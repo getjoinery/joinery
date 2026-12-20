@@ -15,6 +15,7 @@
  * stop the tasks ordered after it, and it cannot leave its row showing a stale
  * last-run-success.
  *
+ * @version 2.12 - a failure whose words are the same and only its counts moved is the same failure, recorded once
  * @version 2.11 - the held line also names dev's follow_main.sh, which takes the same hold across a pull
  * @version 2.10 - a task that starts failing, or fails differently, is recorded as an error (and reported where automatic reports are on)
  * @version 2.9 - a pass holds the pass lock for its length and does nothing while a test holds the hold
@@ -67,18 +68,30 @@ $current_task_id = null;
 $current_task = null;
 
 /**
+ * A failure message without its free-standing numbers. A number that is part
+ * of a name ('w12.example.com', '#123') stays, so another site or order failing
+ * is another failure. Cut short, because the stored message is cut at 500
+ * characters and a longer number moves what falls past the cut.
+ */
+function scheduled_task_failure_words(string $message): string {
+	return mb_substr((string)preg_replace('/(?<![\w#.\-])\d+(?:\.\d+)?(?![\w\-]|\.\w)/u', 'N', $message), 0, 400);
+}
+
+/**
  * Record a task that has started failing, or fails differently, as an error
  * (err_general_errors, and an automatic problem report where they are on),
  * so a failing task is seen without opening the Scheduled Tasks page. A task
  * failing the same way it did last run is already on record: recording every
- * run would write a row a minute for a broken task.
+ * run would write a row a minute for a broken task. The same way means the
+ * same words: a count or a duration that moved is not a new failure.
  *
  * A thrown error is recorded as itself. A task that returned 'error', or
  * ended the process, is recorded at its own file, so each task's failure is
  * its own report.
  */
 function scheduled_task_record_failure(array $task, string $message, ?Throwable $thrown = null): void {
-	if ($task['previous_status'] === 'error' && (string)$task['previous_message'] === mb_substr($message, 0, 500)) {
+	if ($task['previous_status'] === 'error'
+			&& scheduled_task_failure_words((string)$task['previous_message']) === scheduled_task_failure_words(mb_substr($message, 0, 500))) {
 		return;
 	}
 	try {

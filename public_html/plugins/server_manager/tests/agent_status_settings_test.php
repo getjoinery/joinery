@@ -78,7 +78,7 @@ $collect = function ($node) use (&$collect, &$declared) {
 };
 $root = PathHelper::getAbsolutePath('/');
 $collect(json_decode((string)file_get_contents($root . 'settings.json'), true));
-foreach (glob($root . 'plugins/*/plugin.json') as $manifest) {
+foreach (array_keys(harness_plugin_manifests($root . 'plugins')) as $manifest) {
 	$decoded = json_decode((string)file_get_contents($manifest), true);
 	$collect(is_array($decoded) ? ($decoded['settings'] ?? null) : null);
 }

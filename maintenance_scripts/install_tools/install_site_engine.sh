@@ -3,6 +3,7 @@
 # install_site_engine.sh - install or converge the site container engine on a
 # container host (specs/site_container_engine.md D2, D3).
 #
+# Version: 1.8 - a container's health checks are no longer each written to the host's journal
 # Version: 1.7 - preflight: refuses, before install.sh changes anything, a machine that is not the Ubuntu
 #               release every engine is built on (ENGINE_UBUNTU, which build.sh enforces); on 24.04 the
 #               data root was made before the archive's own check refused (B30).
@@ -130,6 +131,10 @@ conf_text() {
 [engine]
 runtime = "runc"
 cgroup_manager = "systemd"
+# A passing health check is not news: each was a journal line carrying every
+# label of the image, twice a minute a site. The state stays on the container
+# (podman ps, podman inspect), which is where the host agent reads it.
+healthcheck_events = false
 helper_binaries_dir = ["/usr/local/lib/joinery-site-engine/current/helpers"]
 # Hooks this host adds (multi_tenant_host.sh's walls check) are read beside the
 # engine's own; every container start runs them.

@@ -119,7 +119,7 @@ try {
 	// Core checks a native plugin by name, meaning its PHP is here: a
 	// sandboxed plugin may never hold one of those names.
 	$native = '';
-	foreach (glob(PathHelper::getIncludePath('plugins') . '/*/plugin.json') ?: array() as $json) {
+	foreach (array_keys(harness_plugin_manifests(PathHelper::getIncludePath('plugins'))) as $json) {
 		if (preg_match(SandboxManifest::NAME_PATTERN, basename(dirname($json)))) {
 			$native = basename(dirname($json));
 			break;

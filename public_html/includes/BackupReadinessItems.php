@@ -13,6 +13,7 @@
  *     the provider console login is the only non-circular way back to the
  *     backups, and the platform cannot check it for you.
  *
+ * @version 1.8.2 - the retired-key warning says a check of a backup that lists those files fails
  * @version 1.8.1 - the data root is compared by the key's whole fingerprint
  * @version 1.8.0 - the recovery-key card warns while a changed key waits for confirmation: backups still seal to
  *                  root's record of the previous key (BackupRecoveryKey::pending_change())
@@ -126,7 +127,8 @@ class BackupReadinessItems {
 		$n = (int)$summary['count'];
 		return $n . ' offloaded file object' . ($n === 1 ? '' : 's') . ' (' . BackupRunner::human((int)$summary['bytes']) . ') in backup storage '
 			. ($n === 1 ? 'opens' : 'open') . ' only with a retired recovery key (epoch' . (count($summary['epochs']) === 1 ? '' : 's') . ' '
-			. implode(', ', $summary['epochs']) . '). Keep that key where you keep this one; nothing copies them again under the current key.';
+			. implode(', ', $summary['epochs']) . '). Keep that key where you keep this one; nothing copies them again under the current key. '
+			. 'This machine\'s own backup key does not open them either, so a check of any backup that lists them fails.';
 	}
 
 	private static function targetItems() {

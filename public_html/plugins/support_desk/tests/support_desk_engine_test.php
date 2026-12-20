@@ -315,7 +315,7 @@ section('Every admin page the shipped menus list is a page');
 // hand a person).
 $real_root = rtrim(PathHelper::getRootDir(), '/');
 $real_manifests = array();
-foreach (glob($real_root . '/plugins/*/plugin.json') ?: array() as $f) {
+foreach (array_keys(harness_plugin_manifests($real_root . '/plugins')) as $f) {
 	$j = json_decode((string)file_get_contents($f), true);
 	if (is_array($j) && ($j['included_in_publish'] ?? true) !== false) {
 		$real_manifests[basename(dirname($f))] = $j;

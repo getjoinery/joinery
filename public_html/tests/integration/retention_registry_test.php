@@ -168,6 +168,10 @@ check(($result['status'] ?? '') === 'success',
 	'the sweep still reports on the rules that did run', json_encode($result));
 check($marker_count() === 0,
 	'the real rule ran even though another rule can fail');
+check(RetentionSweep::summary(array('A: FAILED'), array('B: 3 row(s)'), array('C: nothing to sweep'), 2)
+	=== 'A: FAILED; B: 3 row(s); C: nothing to sweep (2 rule(s) off)',
+	'the result names failures first, so a stored result cut short still says them');
+check(RetentionSweep::summary(array(), array(), array(), 0) === 'nothing to remove', 'and says when there was nothing to do');
 
 // ---------------------------------------------------------------------------
 section('E. An inactive plugin contributes no rules');

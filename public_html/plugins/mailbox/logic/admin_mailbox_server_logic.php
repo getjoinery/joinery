@@ -13,6 +13,8 @@
  * hostname / public IP, and the one-click fixes a check row carries
  * (setup_fix_actions.php). Each redirects so the next render reads fresh state.
  *
+ * @version 1.4 - the publish box also offers a relay's own name at its address while the name does not point there,
+ *                as on a relay's first birth
  * @version 1.3 - a mail hostname that is not a host name is refused, not saved (specs/no_plugin_root.md B4)
  * @version 1.2 - the publish box for an update that moves the relay's mail hostname to a new server
  * @version 1.1 - saving a new mail hostname runs the mail setup again (B11), so the mail server takes the name
@@ -35,15 +37,15 @@ function admin_mailbox_server_logic(array $input): LogicResult {
 	// link could otherwise enable the relay or rewrite the mail identity.
 	$posted = LibraryFunctions::isFormSubmission() ? $input : array();
 
-	// The publish box of an update that moves the relay's mail hostname to its
-	// new server: its buttons are handled first, and only while the update waits
-	// on that name (ServerRollout::nameMovePlan()).
-	$name_move_plan = function () {
+	// The publish box for the relay's mail hostname: an update that moves the
+	// name to its new server (ServerRollout::nameMovePlan()), or a relay whose
+	// name does not point at it yet. Its buttons are handled first.
+	$relay_name_plan = function () {
 		$run = admin_mailbox_relay_live_run();
-		return $run !== null ? $run->nameMovePlan() : null;
+		return $run !== null ? $run->nameMovePlan() : admin_mailbox_relay_address_plan();
 	};
-	$name_move_return = $base . '#relay-section';
-	$dns_redirect = DnsPublishBox::handle($input, $name_move_plan, $name_move_return);
+	$relay_name_return = $base . '#relay-section';
+	$dns_redirect = DnsPublishBox::handle($input, $relay_name_plan, $relay_name_return);
 	if ($dns_redirect !== null) {
 		return $dns_redirect;
 	}
@@ -97,8 +99,8 @@ function admin_mailbox_server_logic(array $input): LogicResult {
 	$checker = new InboundEmailSetupCheck();
 
 	$relay_section = admin_mailbox_relay_tenant_vars();
-	$plan = $name_move_plan();
-	$relay_section['name_move_box'] = $plan !== null ? DnsPublishBox::build($plan, $input, $name_move_return) : null;
+	$plan = $relay_name_plan();
+	$relay_section['relay_name_box'] = $plan !== null ? DnsPublishBox::build($plan, $input, $relay_name_return) : null;
 
 	return LogicResult::render(array(
 		'session'              => $session,

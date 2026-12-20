@@ -17,6 +17,8 @@
  * primitive than the word asked for is refused here, so the list cannot be
  * widened to an operate word by a builder's mapping.
  *
+ * @version 1.13.0 - a node with no paired agent (one handed over, or that left) offers no words: its row keeps the list its
+ *                   agent last reported, and an ask queued a job nothing collects
  * @version 1.12.0 - top_processes, which takes nothing (agent 1.153.0)
  * @version 1.11.0 - kernel_module, module passed through (agent 1.152.0)
  * @version 1.10.0 - an ask naming a parameter its word does not take is refused, naming the ones it takes (KEYS):
@@ -97,9 +99,9 @@ class ObserveWordAsk {
 		return class_exists('JobCommandBuilder') && class_exists('ManagementJob') && class_exists('ManagedNode');
 	}
 
-	/** The WORDS a node reported at its last poll, in WORDS order; empty below the agent floor. */
+	/** The WORDS a node reported at its last poll, in WORDS order; empty below the agent floor, and with no paired agent. */
 	public static function offered($node, array $words = self::WORDS): array {
-		if (!self::available() || !$node || AgentVocabulary::below_floor($node)) {
+		if (!self::available() || !$node || !JobCommandBuilder::has_agent_channel($node) || AgentVocabulary::below_floor($node)) {
 			return array();
 		}
 		$reported = AgentVocabulary::reported_words($node);

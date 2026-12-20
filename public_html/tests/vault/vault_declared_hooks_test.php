@@ -132,7 +132,7 @@ if ($all_active) {
 } else {
 	check(true, 'the five plugins with vault hooks are not all active on this box; the order is pinned where they are');
 }
-foreach ((array)glob(PathHelper::getIncludePath('plugins') . '/*/plugin.json') as $manifest_path) {
+foreach (array_keys(harness_plugin_manifests(PathHelper::getIncludePath('plugins'))) as $manifest_path) {
 	$plugin = basename(dirname((string)$manifest_path));
 	check(VaultDeclaredHooks::errorsFor($plugin) === array(),
 		"{$plugin}: what it owes the vault and what it lists agree", json_encode(VaultDeclaredHooks::errorsFor($plugin)));

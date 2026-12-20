@@ -33,6 +33,7 @@
  *
  * Run: php tests/integration/scheduled_task_crash_containment_test.php
  *
+ * @version 1.6 - H: a failure whose counts moved is recorded once; one naming another site is recorded
  * @version 1.5 - a failing task is recorded as an error once, not every run; G: a fatal (out of memory) still marks the row
  * @version 1.4 - real passes are held off while the fixtures exist: the box's cron pass ran them and broke E
  * @version 1.3 - F: a task whose requires_plugins names an inactive plugin is skipped, not run or retired
@@ -50,7 +51,7 @@ $db = DbConnector::get_instance()->get_db_link();
 $tasks_dir = PathHelper::getIncludePath('tasks');
 $runner = PathHelper::getIncludePath('utils/process_scheduled_tasks.php');
 
-$fixtures = array('CrashTestFatal', 'CrashTestCanary', 'CrashTestParseError', 'CrashTestExit', 'CrashTestRetry', 'CrashTestOtherPass', 'CrashTestNeedsPlugin', 'CrashTestOutOfMemory');
+$fixtures = array('CrashTestFatal', 'CrashTestCanary', 'CrashTestParseError', 'CrashTestExit', 'CrashTestRetry', 'CrashTestOtherPass', 'CrashTestNeedsPlugin', 'CrashTestOutOfMemory', 'CrashTestCounts');
 
 // ---- fixture lifecycle ----------------------------------------------------
 $write_task = function ($class, $body, array $extra_json = array()) use ($tasks_dir) {
@@ -265,6 +266,35 @@ PHP
 	check(count($recorded) === 1 && strpos($recorded[0], 'memory') !== false,
 		'and the fatal is recorded as an error once', json_encode($recorded));
 	check($exit_code !== 0, 'the pass still exits non-zero', (string)$exit_code);
+
+	// -----------------------------------------------------------------------
+	section('H. The same failure with other counts is the same failure');
+
+	$db->exec("DELETE FROM sct_scheduled_tasks WHERE sct_task_class LIKE 'CrashTest%'");
+	@unlink("$tasks_dir/CrashTestOutOfMemory.php");
+	@unlink("$tasks_dir/CrashTestOutOfMemory.json");
+	$write_task('CrashTestCounts', <<<'PHP'
+<?php
+require_once(PathHelper::getIncludePath('includes/ScheduledTaskInterface.php'));
+class CrashTestCounts implements ScheduledTaskInterface {
+	public function run(array $config) {
+		return array('status' => 'error', 'message' => (string)getenv('CRASH_TEST_MESSAGE'));
+	}
+}
+PHP
+	);
+	$activate('CrashTestCounts');
+	$fail_with = function ($message) use ($runner) {
+		exec('CRASH_TEST_MESSAGE=' . escapeshellarg($message) . ' php ' . escapeshellarg($runner) . ' 2>&1');
+	};
+	$fail_with('9 step(s). 1 problem(s): w12.example.com timed out after 998 ms');
+	$fail_with('10 step(s). 1 problem(s): w12.example.com timed out after 1001.5 ms');
+	check(count($errors_at('CrashTestCounts')) === 1, 'counts that moved do not record it again', json_encode($errors_at('CrashTestCounts')));
+	check(strpos((string)$status_of('CrashTestCounts')['sct_last_run_message'], '10 step(s)') === 0, 'the task row still carries the newest message');
+	$fail_with('10 step(s). 1 problem(s): w13.example.com timed out after 1001 ms');
+	check(count($errors_at('CrashTestCounts')) === 2, 'another site failing is recorded', json_encode($errors_at('CrashTestCounts')));
+	$fail_with('10 step(s). 1 problem(s): w13.example.com refused');
+	check(count($errors_at('CrashTestCounts')) === 3, 'and so is another reason', json_encode($errors_at('CrashTestCounts')));
 
 	// -----------------------------------------------------------------------
 	section('D. A task that cannot run yet says retry, and is due again next tick');

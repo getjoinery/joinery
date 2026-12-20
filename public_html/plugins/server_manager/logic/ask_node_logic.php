@@ -22,6 +22,7 @@
  * one's slug, name, host, whether it is on, its Joinery and agent versions, its
  * last poll, and the words it offers. No address, no credential, no job.
  *
+ * @version 1.4.0 - a node whose agent moved away or never paired says so; an ask to one queued a job nothing collects
  * @version 1.3.0 - says whether the answer is a job asked earlier (reused, asked_time): site_validations is asked
  *                  at most once in ten minutes per node
  * @version 1.2.0 - answers 429 busy (Retry-After 5) when the management node already waits on ObserveWordAsk::WAIT_SLOTS answers
@@ -67,6 +68,10 @@ function ask_node_logic(array $input): LogicResult {
 	}
 	if (!$node) {
 		return LogicResult::error("No node with the slug '$slug' on this management node.");
+	}
+	if (!JobCommandBuilder::has_agent_channel($node)) {
+		return LogicResult::error("Node '$slug' has no agent paired with this management node, so nothing can be asked of it from here."
+			. ($node->agent_moved_away() !== null ? ' ' . $node->agent_moved_away_text() : ''));
 	}
 	if (!in_array($word, ObserveWordAsk::offered($node), true)) {
 		return LogicResult::error("Node '$slug' does not report '$word' (agent " . AgentVocabulary::version($node) . ').');

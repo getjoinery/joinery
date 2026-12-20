@@ -148,7 +148,7 @@ foreach (PluginContracts::RETIRED_KEYS as $key => $contract) {
 }
 PluginContracts::resetForTests();
 $with = array();
-foreach ((array)glob(PathHelper::getIncludePath('plugins') . '/*/plugin.json') as $path) {
+foreach (array_keys(harness_plugin_manifests(PathHelper::getIncludePath('plugins'))) as $path) {
 	$manifest = json_decode((string)file_get_contents($path), true);
 	foreach (array_keys(PluginContracts::RETIRED_KEYS) as $key) {
 		if (is_array($manifest) && array_key_exists($key, $manifest)) {

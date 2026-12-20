@@ -68,7 +68,7 @@ if (isset($by_name['mailbox'])) {
 // has to be a plugin badged something other than stable, or the check passes
 // on the ?? 'stable' default and proves nothing.
 $non_stable = null;
-foreach (glob(PathHelper::getAbsolutePath('plugins') . '/*/plugin.json') as $manifest_file) {
+foreach (array_keys(harness_plugin_manifests(PathHelper::getAbsolutePath('plugins'))) as $manifest_file) {
 	$manifest = json_decode((string)file_get_contents($manifest_file), true);
 	$declared = is_array($manifest) ? ($manifest['status'] ?? null) : null;
 	if ($declared !== null && $declared !== 'stable' && isset($by_name[basename(dirname($manifest_file))])) {
@@ -116,7 +116,7 @@ if ($fixture_made) {
 	file_put_contents($fixture_manifest, json_encode(array(
 		'name' => 'Audience Fixture',
 		'version' => '1.0.0',
-		'description' => 'Temporary fixture for the audience catalog test.',
+		'description' => 'Harness fixture; safe to delete',
 		'audience' => array('audience-fixture.example'),
 	), JSON_PRETTY_PRINT));
 	@chmod($fixture_manifest, 0666);

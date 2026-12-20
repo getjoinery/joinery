@@ -44,6 +44,7 @@
  * provisioning, and its up/down alerting must not sit behind a provisioning
  * call that hangs.
  *
+ * @version 1.12 - a run with a failed phase names the failed phases only, so one lasting problem reads the same every run
  * @version 1.11 - Hosted AI: each hosted and bundle site's AI credit key and its cap (ProvisionHostedAi, specs/hosted_ai_credit.md)
  * @version 1.10 - Buyer DNS: a buyer's own-domain DNS list is completed with the site's own records (ProvisionBuyerDns)
  * @version 1.9 - Buyer notices run last: each paid site's buyer is told, once, a state they need to know
@@ -86,9 +87,8 @@ class ServerManagerAdvanceProvisioning implements ScheduledTaskInterface {
 			'Buyer notices'  => array($base . 'HostingBuyerNotices.php', 'HostingBuyerNotices'),
 		);
 
-		$parts = array();
-		$failed = 0;
-		$active = 0;
+		$worked = array();
+		$failed = array();
 
 		foreach ($phases as $label => $phase) {
 			list($file, $class) = $phase;
@@ -101,28 +101,35 @@ class ServerManagerAdvanceProvisioning implements ScheduledTaskInterface {
 				if ($status === 'skipped') {
 					continue; // not configured, or nothing to do
 				}
-				$active++;
+				$line = $label . ': ' . ($result['message'] ?? $status);
 				if ($status === 'error') {
-					$failed++;
+					$failed[] = $line;
+				} else {
+					$worked[] = $line;
 				}
-				$parts[] = $label . ': ' . ($result['message'] ?? $status);
 			} catch (Throwable $e) {
 				// Isolated deliberately — one stalled stage must not strand the
 				// customers already waiting at a later one.
-				$failed++;
-				$active++;
-				$parts[] = $label . ': FAILED — ' . $e->getMessage();
+				$failed[] = $label . ': FAILED — ' . $e->getMessage();
 				error_log('ServerManagerAdvanceProvisioning: ' . $label . ' failed: ' . $e->getMessage());
 			}
 		}
 
-		if ($active === 0) {
+		return self::result($worked, $failed);
+	}
+
+	/**
+	 * The run's result. With a failure, the failed phases alone: what the others
+	 * did changes from run to run, and would make one lasting problem read as a
+	 * new one each time. Pure.
+	 */
+	public static function result(array $worked, array $failed): array {
+		if ($failed) {
+			return array('status' => 'error', 'message' => implode('; ', $failed));
+		}
+		if (!$worked) {
 			return array('status' => 'skipped', 'message' => 'Nothing to provision');
 		}
-
-		return array(
-			'status' => $failed ? 'error' : 'success',
-			'message' => implode('; ', $parts),
-		);
+		return array('status' => 'success', 'message' => implode('; ', $worked));
 	}
 }

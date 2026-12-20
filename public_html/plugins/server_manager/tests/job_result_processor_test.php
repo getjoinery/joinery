@@ -3826,4 +3826,27 @@ check(JobResultProcessor::mailbox_unread_reports('x') === null
 	&& JobResultProcessor::mailbox_unread_reports(array()) === array('counts' => array(), 'newest' => array()),
 	'a section of no shape is none; an empty one is empty');
 
+// ---------------------------------------------------------------------------
+section('follow_plane_upgrade_source: the node row says the new source at once');
+$fs_status = json_encode(array('disk' => 'kept', 'settings' => array('upgrade_source' => 'old.example.com', 'debug' => false)));
+$fs_answer = json_encode(array('api_version' => '1.0', 'data' => array('previous' => 'https://old.example.com',
+	'upgrade_source' => 'https://plane.example.com', 'changed' => true, 'offered' => '0.8.1')));
+$fs_node = jrp_node(array('mgn_last_status_data' => $fs_status));
+check($fs_node->reported_upgrade_source() === 'old.example.com', 'fixture: the last status check named the old source');
+$fs_job = jrp_job($fs_node, 'follow_plane_upgrade_source', $fs_answer);
+JobResultProcessor::process($fs_job);
+$fs_node = new ManagedNode((int)$fs_node->key, TRUE);
+check($fs_node->reported_upgrade_source() === 'plane.example.com', 'the answer replaces it', $fs_node->reported_upgrade_source());
+$fs_data = $fs_node->get('mgn_last_status_data');
+$fs_data = is_string($fs_data) ? json_decode($fs_data, true) : $fs_data;
+check(($fs_data['disk'] ?? null) === 'kept' && ($fs_data['settings']['debug'] ?? null) === false, 'and nothing else of the status changes');
+check(trim((string)$fs_job->get('mjb_result')) !== '', 'the job is recorded as processed');
+$fs_refused = jrp_node(array('mgn_last_status_data' => $fs_status));
+$fs_job = jrp_job($fs_refused, 'follow_plane_upgrade_source', $fs_answer);
+$fs_job->set('mjb_status', 'failed');
+$fs_job->save();
+JobResultProcessor::process($fs_job);
+$fs_refused = new ManagedNode((int)$fs_refused->key, TRUE);
+check($fs_refused->reported_upgrade_source() === 'old.example.com', 'a refused ask changes nothing');
+
 harness_finish();

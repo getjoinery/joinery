@@ -451,6 +451,11 @@ check(in_array($out['status'], array('success', 'error'), true) && strpos($out['
 	'run() reports the rows it walked', $out['message']);
 $src = file_get_contents(PathHelper::getIncludePath('plugins/server_manager/tasks/ServerManagerAdvanceProvisioning.php'));
 check(strpos($src, "'Services'") !== false && strpos($src, 'ServiceTenantWatch') !== false, 'ServerManagerAdvanceProvisioning names the phase, last');
+require_once(PathHelper::getIncludePath('plugins/server_manager/tasks/ServerManagerAdvanceProvisioning.php'));
+check(ServerManagerAdvanceProvisioning::result(array('SSL: 2 done'), array('Hosted mail: broke')) === array('status' => 'error', 'message' => 'Hosted mail: broke'),
+	'a run with a failed phase names that phase alone');
+check(ServerManagerAdvanceProvisioning::result(array('SSL: 2 done', 'Services: 1'), array()) === array('status' => 'success', 'message' => 'SSL: 2 done; Services: 1')
+	&& ServerManagerAdvanceProvisioning::result(array(), array())['status'] === 'skipped', 'a clean run names every phase that acted; none is skipped');
 
 $db->exec("DELETE FROM svo_shelf_objects WHERE svo_svt_service_tenant_id = " . (int)$shelf->key);
 harness_finish();

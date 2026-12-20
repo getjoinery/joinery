@@ -26,6 +26,7 @@
  *     gets the last job; the support desk never offers it; its answer keeps
  *     only words of the right shape.
  *
+ * @version 1.5 - a node with no paired agent is refused, and offers nothing
  * @version 1.4 - site_validations: Re-run keeps the ten minutes too
  * @version 1.3 - site_validations: dropped rows counted; every declared word fits the kept shape (R20)
  * @version 1.2 - site_validations: asked at most once in ten minutes, never by the support desk, its answer held to shape
@@ -179,6 +180,18 @@ check($r->error !== null && strpos((string)$r->error, 'params') !== false, 'para
 $r = ask_node_logic(array('node' => $node->get('mgn_slug')));
 check($r->error !== null && strpos((string)$r->error, 'or neither') !== false, 'a node with no word is refused, naming the list', (string)$r->error);
 check(owa_jobs($node) === $before, 'none of the refusals queued a job');
+
+section('A node whose agent moved to another management node');
+// Its row keeps the words its agent last reported; nothing here collects a job.
+$moved = owa_node(array('mgn_agent_public_key' => null, 'mgn_enabled' => false,
+	'mgn_agent_left_time' => '2026-12-06 14:43:53', 'mgn_agent_left_to' => 'https://plane.example.com'));
+check(ObserveWordAsk::offered($moved) === array(), 'it offers no words, though its row still lists them');
+$r = ask_node_logic(array('node' => $moved->get('mgn_slug'), 'word' => 'check_status', 'wait' => 1));
+check($r->error !== null && strpos((string)$r->error, 'no agent paired') !== false
+	&& strpos((string)$r->error, 'moved to plane.example.com on 2026-12-06') !== false, 'an ask says where its agent went', (string)$r->error);
+check(owa_jobs($moved) === 0, 'and queues nothing');
+$paused = owa_node(array('mgn_enabled' => false));
+check(in_array('host_report', ObserveWordAsk::offered($paused), true), 'a switched-off node whose agent is still here is still asked');
 
 section('ask_node with neither node nor word: the list of nodes');
 

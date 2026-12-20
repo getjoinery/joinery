@@ -54,7 +54,7 @@ $allowed_files = array(
 // ── Every plugin's manifest ──────────────────────────────────────────────
 
 $manifests = array();
-foreach (glob("$root/plugins/*/plugin.json") as $file) {
+foreach (array_keys(harness_plugin_manifests("$root/plugins")) as $file) {
 	$name = basename(dirname($file));
 	$manifest = json_decode((string)file_get_contents($file), true);
 	if (is_array($manifest)) {

@@ -112,11 +112,10 @@ $versions = array('plugins' => array(), 'themes' => array());
 $depends = array();
 
 foreach ($kinds as $kind => $k) {
-	$found = glob(PathHelper::getAbsolutePath($k['dir']) . '/*/' . $k['manifest']) ?: array();
+	$found = $kind === 'plugins' ? harness_plugin_manifests() : harness_theme_manifests();
 	check(count($found) > 0, "$kind: manifests found");
-	foreach ($found as $path) {
+	foreach ($found as $path => $manifest) {
 		$name = basename(dirname($path));
-		$manifest = json_decode((string)file_get_contents($path), true);
 		if (!is_array($manifest)) {
 			check(false, "$name: {$k['manifest']} parses");
 			continue;

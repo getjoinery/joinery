@@ -30,5 +30,14 @@ if ! command -v cargo >/dev/null 2>&1; then
 	fi
 fi
 
+# The app refuses a download that would not leave 6 GB free, and the tests ask
+# the real drive. /tmp is in memory on most machines and too small for that, so
+# their folders go on the disk the tree is on.
+SCRATCH_BASE="$(dirname "$SYNC_DIR")/cache/tests"
+mkdir -p "$SCRATCH_BASE"
+TMPDIR="$(mktemp -d "$SCRATCH_BASE/local_ai_app.XXXXXX")"
+export TMPDIR
+trap 'rm -rf "$TMPDIR"' EXIT
+
 nice -n 19 cargo test -p jla --manifest-path "$SYNC_DIR/Cargo.toml" --quiet
 echo "Joinery Local AI app gate: green"

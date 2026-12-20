@@ -244,6 +244,7 @@ check(BackupObjects::read_retired_file($base . '/objects/does-not-exist.json') =
 $w = BackupReadinessItems::retiredEpochsWarning($base);
 check(strpos($w, '1 offloaded file object (500 B) in backup storage opens only with a retired recovery key (epoch epoch-20260201_000000)') === 0,
 	'the readiness card warning: ' . $w);
+check(strpos($w, 'a check of any backup that lists them fails') !== false, 'and says the backup checks fail for it');
 BackupObjects::write_retired_epochs(array('output_dir' => $base . '/manager', 'profile' => BackupProfile::MANAGER), array());
 check(BackupReadinessItems::retiredEpochsWarning($base) === '', 'and nothing when every epoch opens');
 

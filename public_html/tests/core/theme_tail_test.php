@@ -51,6 +51,7 @@ $rmtree($fixture_dir);
 @mkdir($fixture_dir . '/assets/css', 0755, true);
 file_put_contents($fixture_dir . '/theme.json', json_encode(array(
 	'name' => TTT_FIXTURE, 'display_name' => 'Look fixture', 'version' => '1.0.0',
+	'description' => 'Harness fixture; safe to delete',
 	'styles' => array('assets/css/look.css', 'assets/css/print.css'),
 	'brand_tokens' => array('jy_color_primary' => '#123456'),
 ), JSON_PRETTY_PRINT));
@@ -221,6 +222,7 @@ $rmtree($page_dir);
 @mkdir($page_dir . '/assets/js', 0755, true);
 file_put_contents($page_dir . '/theme.json', json_encode(array(
 	'name' => TTT_PAGE_FIXTURE, 'display_name' => 'Page scripts fixture', 'version' => '1.0.0',
+	'description' => 'Harness fixture; safe to delete',
 	'styles' => array('assets/css/site.css'),
 	'scripts' => array('assets/js/site.js', 'assets/js/missing.js', '../../includes/PathHelper.php', 'assets/css/site.css'),
 )));

@@ -35,7 +35,7 @@ section('every tag a plugin on disk declares is in the catalog, under its label'
 FileSourceDeclarations::resetForTests();
 $catalog = File::source_catalog();
 $declared_count = 0;
-foreach ((array)glob(PathHelper::getIncludePath('plugins') . '/*/plugin.json') as $path) {
+foreach (array_keys(harness_plugin_manifests(PathHelper::getIncludePath('plugins'))) as $path) {
 	$data = json_decode((string)file_get_contents($path), true);
 	check(!array_key_exists('fileSources', (array)$data), basename(dirname($path)) . ' does not carry the retired fileSources key');
 	foreach ((array)($data['contracts']['file_source'] ?? array()) as $spec) {

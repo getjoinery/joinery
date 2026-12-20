@@ -11,6 +11,7 @@
  * and actions post back to the Server tab
  * (admin_mailbox_relay_tenant_actions()).
  *
+ * @version 3.6 - a relay whose own name does not point at it yet offers the record in a publish box
  * @version 3.5 - a new relay's Provider list ends with 'Another provider or existing Ubuntu server', which shows the
  *                server-you-already-have form (hidden otherwise) in place of the hostname, region and Create button
  * @version 3.4 - one short status in place of the health list, the Last tested line and Details: 'Working.' or only what is
@@ -639,6 +640,13 @@ function mailbox_relay_section_render($page, array $v): void {
 		}
 	}
 
+	// The relay's own name, while it does not point at the relay. A run under
+	// way shows its own box below.
+	if (!empty($v['relay_name_box']) && !(!empty($v['cloud_run']) && $v['cloud_run']->isLive())) {
+		require_once(PathHelper::getIncludePath('includes/dns/dns_publish_box.php'));
+		dns_publish_box_render($page, $v['relay_name_box'], 'Point the relay\'s mail hostname at it', 'nested');
+	}
+
 	// One check, on demand: a fresh answer from the relay (its spam scanner
 	// included) and the out-and-back leak probe. A relay that scans and finds
 	// nothing looks exactly like one whose scanner is dead, so the only way to
@@ -800,9 +808,9 @@ function mailbox_relay_section_render($page, array $v): void {
 				}
 				// The name to move, published from here where this site has a
 				// driver for the zone's DNS host (the run's own plan).
-				if ($run_status === 'handing_over' && !empty($v['name_move_box'])) {
+				if ($run_status === 'handing_over' && !empty($v['relay_name_box'])) {
 					require_once(PathHelper::getIncludePath('includes/dns/dns_publish_box.php'));
-					dns_publish_box_render($page, $v['name_move_box'], 'Move the mail hostname to the new server', 'nested');
+					dns_publish_box_render($page, $v['relay_name_box'], 'Move the mail hostname to the new server', 'nested');
 				}
 				// A waiting update can be stopped: draining has touched nothing,
 				// and a name move keeps both servers.

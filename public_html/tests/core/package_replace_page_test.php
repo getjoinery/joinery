@@ -81,6 +81,7 @@ $staged_entries = function () use ($staging): array {
 @mkdir($theme_dir, 0755, true);
 file_put_contents($theme_dir . '/theme.json', json_encode(array(
 	'name' => PRP_FIXTURE, 'version' => '1.0.0', 'author' => 'Fixture', 'receives_upgrades' => true,
+	'description' => 'Harness fixture; safe to delete',
 	'styles' => array('style.css'),
 )));
 file_put_contents($theme_dir . '/style.css', ":root { --fixture: 0; }\n");

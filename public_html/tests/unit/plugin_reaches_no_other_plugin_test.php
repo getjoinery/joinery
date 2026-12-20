@@ -46,10 +46,7 @@ $root = PathHelper::getIncludePath('plugins');
 // A plugin is a folder with a plugin.json. A sandboxed plugin (manifest.json)
 // runs in the jail and reaches the site only through asks core carries, and a
 // sandbox suite may leave its fixture folder here while this test runs.
-$plugins = array_values(array_filter(
-	array_map('basename', (array)glob($root . '/*', GLOB_ONLYDIR)),
-	function ($name) use ($root) { return is_file("$root/$name/plugin.json"); }
-));
+$plugins = array_map(function ($path) { return basename(dirname($path)); }, array_keys(harness_plugin_manifests($root)));
 
 $php_files = function (string $dir): array {
 	$out = array();

@@ -1735,7 +1735,7 @@
 			}
 			$ssl_words = array('pending' => array('Waiting for DNS and certbot', 'warning'), 'failed' => array('Failed: see SSL Setup below', 'danger'),
 				'active' => array('Active', 'success'));
-			$sw = $ssl_words[$ssl_state] ?? array('None configured', 'secondary');
+			$sw = $ssl_words[(string)$ssl_state] ?? array('None configured', 'secondary');
 			if (!$cert_rows) {
 				echo '<span class="badge bg-' . $sw[1] . '">' . htmlspecialchars($sw[0]) . '</span>';
 			}

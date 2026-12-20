@@ -46,7 +46,7 @@ $walk = function ($node) use (&$walk, &$slugs) {
 	}
 };
 $walk(json_decode((string)file_get_contents($root . '/admin_menus.json'), true));
-foreach (glob($root . '/plugins/*/plugin.json') as $manifest) {
+foreach (array_keys(harness_plugin_manifests($root . '/plugins')) as $manifest) {
 	$json = json_decode((string)file_get_contents($manifest), true);
 	foreach (array('adminMenu', 'profileMenu', 'settingsMenu') as $key) {
 		if (isset($json[$key])) {

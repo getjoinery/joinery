@@ -1,6 +1,6 @@
 {
     "name": "Store",
-    "version": "1.0.15",
+    "version": "1.0.16",
     "ownContracts": {
         "fulfillment": {
             "summary": "delivers what a customer bought",

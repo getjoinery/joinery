@@ -193,7 +193,7 @@ check(($keys[0] ?? null) === 'backup_recovery_key', 'the backup recovery key is 
 check(array_key_exists('_plugin', $backup_items[0] ?? array()) && $backup_items[0]['_plugin'] === null, 'and no plugin provides it');
 check(($backup_items[0]['verify'] ?? null) === 'ceremony', 'it is verified by the key ceremony, never as a vault code');
 $declared = 0;
-foreach (glob(PathHelper::getIncludePath('plugins') . '/*/plugin.json') as $manifest) {
+foreach (array_keys(harness_plugin_manifests(PathHelper::getIncludePath('plugins'))) as $manifest) {
 	$json = json_decode((string)file_get_contents($manifest), true);
 	foreach ((array)($json['recoveryReadiness'] ?? array()) as $decl) {
 		if (strpos((string)($decl['call'] ?? ''), 'BackupReadinessItems') !== false || strpos((string)($decl['call'] ?? ''), 'RecoveryReadinessItems') !== false) {

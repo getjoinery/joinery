@@ -463,6 +463,11 @@ One task must never take down the pass. Two mechanisms guarantee it:
   trace: the row would keep its previous status and admin would show the task
   as healthy.
 
+A failure is recorded as an error (and reported, where automatic reports are on)
+when it starts and when its words change. A run that fails with the same words,
+whatever its counts and durations, is already on record. So an `error` message
+names what failed, not what else the run did.
+
 A task can still fail. It cannot stop the tasks ordered after it, and it
 cannot leave a stale last-run-success behind.
 

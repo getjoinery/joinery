@@ -47,10 +47,9 @@ check(count(PluginCompatibility::conflicts($probe_uses, null, $core[0], array())
 section('Each declared pair fits');
 $surfaces = array();
 $pairs = 0;
-foreach ((array)glob($root . '/plugins/*/plugin.json') as $manifest_file) {
+foreach (harness_plugin_manifests($root . '/plugins') as $manifest_file => $manifest) {
 	$plugin = basename(dirname($manifest_file));
-	$manifest = json_decode((string)file_get_contents($manifest_file), true);
-	if (!is_array($manifest) || harness_is_fixture_manifest($manifest)) {
+	if (!is_array($manifest)) {
 		continue;
 	}
 	$targets = PluginRelations::uses($manifest);

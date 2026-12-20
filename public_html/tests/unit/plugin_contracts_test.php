@@ -48,7 +48,7 @@ section('the real tree: every plugin block passes, and search metadata reads it'
 
 $plugin_dir = PathHelper::getIncludePath('plugins');
 $declared_types = array();
-foreach ((array)glob($plugin_dir . '/*/plugin.json') as $path) {
+foreach (array_keys(harness_plugin_manifests($plugin_dir)) as $path) {
 	$plugin = basename(dirname($path));
 	$data = json_decode((string)file_get_contents($path), true);
 	if (!is_array($data) || !isset($data['contracts'])) continue;

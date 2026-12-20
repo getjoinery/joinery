@@ -47,6 +47,7 @@
  * moved the run can never move it back, and save() writes only the columns a
  * copy changed, so it never writes the status at all.
  *
+ * @version 1.7 - addressPlan(): a server's name at its own address, shared by a name move and a relay's first address
  * @version 1.6 - copyAgentKit() copies a kit packed once per set of agent files instead of packing it for every run
  * @version 1.5 - nameMovePlan(): the records an update by name move waits on, for the page's publish box
  * @version 1.4 - a brought target (D4): waiting and confirming, the code, the servers seen, the link value, the
@@ -617,20 +618,29 @@ class ServerRollout extends SystemBase {
 		if ($host === '' || $new_ip === '') {
 			return null;
 		}
+		return self::addressPlan($host, (string)$this->get('sro_payload'), $new_ip, trim((string)$this->get('sro_instance_ipv6')),
+			'The new server. The old one is deleted once this is the only answer.');
+	}
+
+	/**
+	 * The records that point $host at one server and nowhere else: its A
+	 * record, and an AAAA record only where the name answers one now (the
+	 * server's own, or none when it has no IPv6 address).
+	 */
+	public static function addressPlan(string $host, string $owner, string $ip, string $ipv6, string $note): DnsRecordPlan {
 		require_once(PathHelper::getIncludePath('includes/dns/DnsRecordPlan.php'));
-		$plan = new DnsRecordPlan($host, (string)$this->get('sro_payload'));
-		$plan->addRecord('A', $host, $new_ip, null, null, 'The new server. The old one is deleted once this is the only answer.');
+		$plan = new DnsRecordPlan($host, $owner);
+		$plan->addRecord('A', $host, $ip, null, null, $note);
 		try {
 			$aaaa = DnsResolver::getAaaa($host);
 		} catch (\Throwable $e) {
 			$aaaa = array();
 		}
 		if ($aaaa) {
-			$new_ipv6 = trim((string)$this->get('sro_instance_ipv6'));
-			if ($new_ipv6 !== '') {
-				$plan->addRecord('AAAA', $host, $new_ipv6, null, null, 'The new server\'s IPv6 address.');
+			if ($ipv6 !== '') {
+				$plan->addRecord('AAAA', $host, $ipv6, null, null, 'The server\'s IPv6 address.');
 			} else {
-				$plan->addAbsent('AAAA', $host, DnsRecord::ANY_VALUE, 'The new server has no IPv6 address, so this name '
+				$plan->addAbsent('AAAA', $host, DnsRecord::ANY_VALUE, 'The server has no IPv6 address, so this name '
 					. 'must not answer one.');
 			}
 		}

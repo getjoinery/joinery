@@ -772,7 +772,7 @@ $sm_do = function (string $fn, array $args = array(), bool $btn_last = false): s
 		<label class="form-label">What to restore</label>
 		<?php
 		echo '<div id="rm_files_wrap">';
-		$fw_restore->checkboxinput('restore_files', 'Project files (<code>' . htmlspecialchars($node->get('mgn_web_root')) . '</code>)', ['checked' => true, 'id' => 'rm_files']);
+		$fw_restore->checkboxinput('restore_files', 'Project files (<code>' . htmlspecialchars((string)$node->get('mgn_web_root')) . '</code>)', ['checked' => true, 'id' => 'rm_files']);
 		echo '</div>';
 		$fw_restore->checkboxinput('restore_database', 'Database', ['checked' => true, 'id' => 'rm_database']);
 		?>

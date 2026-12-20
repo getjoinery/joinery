@@ -109,7 +109,7 @@ check($sources === $sorted, 'sections come back in a stable (sorted) order', imp
 // on disk. Assert against the filesystem: every plugin declaring settings is
 // either active-and-listed or inactive-and-absent.
 $leaked = array();
-foreach (glob(PathHelper::getIncludePath('plugins') . '/*/plugin.json') as $path) {
+foreach (array_keys(harness_plugin_manifests(PathHelper::getIncludePath('plugins'))) as $path) {
 	$plugin = basename(dirname($path));
 	if (!PluginHelper::isPluginActive($plugin) && in_array($plugin, $sources, true)) {
 		$leaked[] = $plugin;

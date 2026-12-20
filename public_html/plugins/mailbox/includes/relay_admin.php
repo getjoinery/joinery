@@ -122,6 +122,58 @@ function admin_mailbox_relay_live_run(): ?ServerRollout {
 	return ServerRollout::liveFor(MAILBOX_RELAY_PAYLOADS);
 }
 
+/**
+ * The records a relay this site runs needs for its own mail hostname, while
+ * the name does not point at the relay: a new relay is born before anything
+ * answers for its name, and no domain can send mail to it until the name does.
+ * Null when the name is right (its A record, and no AAAA record but the relay's
+ * own: mail arrives over either), when it could not be looked up, for a hosted
+ * relay (its operator publishes the name), a relay switched off, and while a
+ * run is under way (a name move has its own plan, ServerRollout::nameMovePlan()).
+ */
+function admin_mailbox_relay_address_plan(): ?DnsRecordPlan {
+	$relay = MailboxRelay::active();
+	if ($relay === null || (bool)$relay->get('mrl_is_hosted') || admin_mailbox_relay_live_run() !== null) {
+		return null;
+	}
+	$host = strtolower(trim((string)$relay->get('mrl_mx_hostname')));
+	$ip = trim((string)$relay->get('mrl_public_ip'));
+	if ($host === '' || $ip === '') {
+		return null;
+	}
+	try {
+		$found = DnsResolver::getA($host);
+		$found_v6 = DnsResolver::getAaaa($host);
+	} catch (\Throwable $e) {
+		return null;
+	}
+	// The run that made this server knows its IPv6 address, or that it has none;
+	// the relay row does not keep one. Null: nobody here knows.
+	$ipv6 = null;
+	$run_id = intval($relay->get('mrl_sro_server_rollout_id'));
+	if ($run_id > 0) {
+		try {
+			$run = new ServerRollout($run_id, TRUE);
+			if ($run->key && trim((string)$run->get('sro_instance_ip')) === $ip) {
+				$ipv6 = trim((string)$run->get('sro_instance_ipv6'));
+			}
+		} catch (\Throwable $e) {
+			// The run is gone; the name's A record is what mail needs.
+		}
+	}
+	if ($found === array($ip)) {
+		// Of a relay whose IPv6 address is not known, an AAAA record may be its
+		// own: it is never called wrong, nor offered for removal.
+		if (!$found_v6 || $ipv6 === null) {
+			return null;
+		}
+		if ($ipv6 !== '' && count($found_v6) === 1 && @inet_pton($found_v6[0]) === @inet_pton($ipv6)) {
+			return null;
+		}
+	}
+	return ServerRollout::addressPlan($host, 'relay', $ip, (string)$ipv6, 'The relay. Mail for your domains reaches it by this name.');
+}
+
 /** The most recent relay or shard run of any state (the section shows its outcome), or null. */
 function admin_mailbox_relay_latest_run(): ?ServerRollout {
 	return ServerRollout::latestFor(MAILBOX_RELAY_PAYLOADS);

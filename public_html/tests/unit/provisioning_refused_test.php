@@ -76,7 +76,7 @@ check($orphan['state'] === 'error' && strpos($orphan['reason'], 'host_installer'
 	'fixed_by_installer on a plugin with no host_installer is an error: the button would have nothing to run');
 
 section('Shipped manifests');
-foreach (glob(PathHelper::getAbsolutePath('plugins') . '/*/plugin.json') as $manifest_path) {
+foreach (array_keys(harness_plugin_manifests(PathHelper::getAbsolutePath('plugins'))) as $manifest_path) {
 	$m = json_decode((string)file_get_contents($manifest_path), true);
 	$name = basename(dirname($manifest_path));
 	foreach ((array)($m['contracts']['provisioner'] ?? array()) as $p) {

@@ -5,6 +5,8 @@
  * Called when a job transitions to 'completed'. Extracts meaningful data
  * from raw command output and updates related records.
  *
+ * @version 1.198 - follow_plane_upgrade_source's answer is folded into the node's reported settings, so the Updates tab
+ *                  stops offering it at once, not at the next status check
  * @version 1.197 - process_top_processes (agent 1.153.0): what is using a machine's processor and memory, held to
  *                  numbers and names of a short safe set; lists capped
  * @version 1.196 - process_kernel_module (agent 1.152.0): one named module, held to yes or no, numbers and checked names
@@ -8540,12 +8542,36 @@ HTML;
 	}
 
 	/**
-	 * follow_plane_upgrade_source: thin, like restart_agent. The node's answer
-	 * (previous, upgrade_source, changed, offered) is the job's result, and a
-	 * refusal is the job's status; the next apply_update is what it changes.
+	 * follow_plane_upgrade_source: the node's answer (previous, upgrade_source,
+	 * changed, offered) says where its site takes releases from now. That host
+	 * goes into the settings its last status check reported, which is what
+	 * reported_upgrade_source() reads; a refusal is the job's status and
+	 * changes nothing.
 	 */
 	private static function process_follow_plane_upgrade_source($job) {
-		// Deliberately empty: the backstop in process() records the status.
+		if ((string)$job->get('mjb_status') !== 'completed' || !$job->get('mjb_mgn_managed_node_id')) {
+			return;
+		}
+		$answer = self::extract_api_envelope_data($job->get('mjb_output') ?: '');
+		$host = (string)parse_url((string)(is_array($answer) ? ($answer['upgrade_source'] ?? '') : ''), PHP_URL_HOST);
+		$host = (string)(self::status_settings(array('upgrade_source' => $host), null)['upgrade_source'] ?? '');
+		if ($host === '') {
+			return;
+		}
+		try {
+			$node = new ManagedNode((int)$job->get('mjb_mgn_managed_node_id'), TRUE);
+		} catch (Exception $e) {
+			return;
+		}
+		$data = $node->get('mgn_last_status_data');
+		$data = is_string($data) ? json_decode($data, true) : $data;
+		// With no status yet there is nothing to correct; the first check says it.
+		if (!is_array($data) || !is_array($data['settings'] ?? null)) {
+			return;
+		}
+		$data['settings']['upgrade_source'] = $host;
+		$node->set('mgn_last_status_data', json_encode($data));
+		$node->save();
 	}
 
 	/**

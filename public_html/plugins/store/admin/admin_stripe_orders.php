@@ -149,11 +149,11 @@
 			
 			array_push($rowvalues, '('.$chargenum . ') '.gmdate("Y-m-d", $charge->created));
 			
-			if(strpos($charge->description, 'Integral Zen - Order') !== FALSE){
+			if(strpos((string)$charge->description, 'Integral Zen - Order') !== FALSE){
 				//print_r($charge['metadata']);
 				$description = 'Old Website Recurring Donation';
 			}
-			else if(strpos($charge->description, 'Invoice') !== FALSE){
+			else if(strpos((string)$charge->description, 'Invoice') !== FALSE){
 				$description =  $charge->description . ' - New Website Recurring Donation' ;
 			}
 			else if($charge->description){
@@ -199,7 +199,7 @@
 			}
 			array_push($rowvalues, '$'.$charge->amount/100 .'.00'. $refund);
 
-			if(strpos($charge->description, 'Integral Zen - Order') !== FALSE){
+			if(strpos((string)$charge->description, 'Integral Zen - Order') !== FALSE){
 				array_push($rowvalues, $charge['metadata']['customer_name']);
 				array_push($rowvalues, $charge['metadata']['customer_email']);
 				$user = User::GetByEmail(strtolower($charge['metadata']['customer_email']));

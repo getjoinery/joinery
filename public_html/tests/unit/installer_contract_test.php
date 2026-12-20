@@ -2503,7 +2503,7 @@ check(preg_match('/^\s*php[0-9.]*-imap\b/m', $install_src) === 0,
 // require adds it, the declared-dependency resolver installs it on its own and
 // this section becomes the thing that is wrong.
 $declares_imap = strpos(file_get_contents($site_root . '/public_html/composer.json'), 'ext-imap') !== false;
-foreach (glob($site_root . '/public_html/plugins/*/plugin.json') ?: array() as $manifest) {
+foreach (array_keys(harness_plugin_manifests($site_root . '/public_html/plugins')) as $manifest) {
     if (strpos(file_get_contents($manifest), '"imap"') !== false) { $declares_imap = true; }
 }
 check(!$declares_imap, 'and nothing in the tree declares it as a dependency');

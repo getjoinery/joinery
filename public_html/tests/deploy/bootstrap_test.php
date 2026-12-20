@@ -142,7 +142,7 @@ try {
 	}
 	check($lines === array(), 'every vault hook an active plugin declares is read and can be called', implode('; ', $lines));
 	$lines = array();
-	foreach ((array)glob(PathHelper::getIncludePath('plugins') . '/*/plugin.json') as $manifest_path) {
+	foreach (array_keys(harness_plugin_manifests(PathHelper::getIncludePath('plugins'))) as $manifest_path) {
 		$plugin = basename(dirname((string)$manifest_path));
 		foreach (VaultDeclaredHooks::errorsFor($plugin) as $error) {
 			$lines[] = $plugin . ': ' . $error;

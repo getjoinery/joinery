@@ -45,6 +45,7 @@ $rmtree($fixture_dir);
 @mkdir($fixture_dir . '/assets/css', 0755, true);
 file_put_contents($fixture_dir . '/theme.json', json_encode(array(
 	'name' => TLT_FIXTURE, 'display_name' => 'Look model fixture', 'version' => '1.0.0',
+	'description' => 'Harness fixture; safe to delete',
 	'styles' => array('assets/css/look.css'),
 )));
 file_put_contents($fixture_dir . '/assets/css/look.css', ".jy-ui { --jy-radius: 2px }\n");

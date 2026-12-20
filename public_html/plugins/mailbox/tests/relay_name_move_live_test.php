@@ -240,7 +240,7 @@ if ($status !== 'handing_over') {
 section('The publish box offers the change, and its Apply publishes it');
 
 $page = admin_mailbox_server_logic(array('dns_show' => '1'));
-$box = $page->data['relay_section']['name_move_box'] ?? null;
+$box = $page->data['relay_section']['relay_name_box'] ?? null;
 check(is_array($box) && ($box['provider_key'] ?? '') === 'cloudflare' && ($box['state'] ?? '') === DnsPublishBox::STATE_DIFF,
 	'the Server tab builds the box on the zone\'s own host, open on the difference',
 	is_array($box) ? ($box['provider_key'] . ' ' . $box['state']) : 'no box');
@@ -295,6 +295,6 @@ check((string)$relay->get('mrl_public_ip') === $second['ip'] && (string)$relay->
 	'the relay is on the new server and collects from nothing else',
 	(string)$relay->get('mrl_public_ip') . ' / ' . (string)$relay->get('mrl_drain_public_ip'));
 $page = admin_mailbox_server_logic(array());
-check(empty($page->data['relay_section']['name_move_box']), 'the box is gone from the Server tab once the run is done');
+check(empty($page->data['relay_section']['relay_name_box']), 'the box is gone from the Server tab once the run is done');
 
 harness_finish();

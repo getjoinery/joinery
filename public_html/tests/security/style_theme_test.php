@@ -156,7 +156,8 @@ $why = ThemeHelper::styleThemeRefusal($tree('badjson', $bad_json));
 check($why !== null && strpos($why, 'not valid JSON') !== false, 'an unreadable manifest', (string)$why);
 
 section('Every theme shipped in this tree is a page theme');
-foreach (glob(PathHelper::getAbsolutePath('theme') . '/*', GLOB_ONLYDIR) ?: array() as $dir) {
+foreach (array_keys(harness_theme_manifests()) as $manifest) {
+	$dir = dirname($manifest);
 	$why = ThemeHelper::styleThemeRefusal($dir);
 	check($why !== null, basename($dir) . ' registers as page', (string)$why);
 }

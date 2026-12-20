@@ -104,18 +104,9 @@ section('Plugin manifests and license files');
 
 $plugin_dir = PathHelper::getAbsolutePath('plugins');
 $manifests = array();
-foreach (glob($plugin_dir . '/*/plugin.json') as $json_file) {
+foreach (harness_plugin_manifests($plugin_dir) as $json_file => $data) {
 	$name = basename(dirname($json_file));
-	// A fixture another suite wrote for its run may be gone before it is read.
-	$raw = @file_get_contents($json_file);
-	if ($raw === false) {
-		continue;
-	}
-	$data = json_decode($raw, true);
-	if (harness_is_fixture_manifest($data)) {
-		continue;
-	}
-	check(is_array($data), "$name: plugin.json parses", json_last_error_msg());
+	check(is_array($data), "$name: plugin.json parses");
 	if (is_array($data)) {
 		$manifests[$name] = $data;
 	}
@@ -183,10 +174,9 @@ check($unlabeled === array(), 'every plugin declares a maturity status',
 // (adm/admin_themes.php), the same silent default plugins were cured of.
 $theme_dir = PathHelper::getIncludePath('theme');
 $theme_manifests = array();
-foreach (glob($theme_dir . '/*/theme.json') as $json_file) {
+foreach (harness_theme_manifests($theme_dir) as $json_file => $tdata) {
 	$tname = basename(dirname($json_file));
-	$tdata = json_decode(file_get_contents($json_file), true);
-	check(is_array($tdata), "$tname: theme.json parses", json_last_error_msg());
+	check(is_array($tdata), "$tname: theme.json parses");
 	if (is_array($tdata)) {
 		$theme_manifests[$tname] = $tdata;
 	}
@@ -220,6 +210,7 @@ $validate = new ReflectionMethod('PluginManager', 'validatePlugin');
 
 file_put_contents($tmp_dir . '/plugin.json', json_encode(array(
 	'name' => 'Licensing Test Fixture', 'version' => '0.0.1', 'status' => 'alpha-ish',
+	'description' => 'Harness fixture; safe to delete',
 )));
 $result = $validate->invoke($manager, $tmp_name);
 check($result['valid'] === false, 'unknown status value rejected');

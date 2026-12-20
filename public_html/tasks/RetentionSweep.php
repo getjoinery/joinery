@@ -27,6 +27,7 @@
  * A rule that throws is caught and recorded, and the remaining rules still run.
  * One bad table must never leave every other retention window unswept.
  *
+ * @version 1.2 - the result names failed rules first, then what was removed: it is cut at 500 characters where it is stored
  * @version 1.1 - a class may declare a list of retention policies; the registry key is a rule id, and each rule carries its own table
  */
 
@@ -42,7 +43,11 @@ class RetentionSweep implements ScheduledTaskInterface {
 		$settings = Globalvars::get_instance();
 		$rules = ScheduledTaskRegistry::retentionRules();
 
-		$parts = array();
+		// Kept apart so summary() can say failures first: the stored result
+		// keeps only its first 500 characters.
+		$failures = array();
+		$removals = array();
+		$notes = array();
 		$skipped = 0;
 		$failed = 0;
 
@@ -63,28 +68,32 @@ class RetentionSweep implements ScheduledTaskInterface {
 					? $this->runMethodRule($rule, $window)
 					: $this->runAgeRule($table, $policy, $window);
 
-				if ((int)($result['removed'] ?? 0) > 0 || !empty($result['message'])) {
-					$parts[] = $label . ': ' . ($result['message'] ?? $result['removed']);
+				if ((int)($result['removed'] ?? 0) > 0) {
+					$removals[] = $label . ': ' . (!empty($result['message']) ? $result['message'] : $result['removed']);
+				} elseif (!empty($result['message'])) {
+					$notes[] = $label . ': ' . $result['message'];
 				}
 			} catch (Throwable $e) {
 				// Isolated deliberately. A rule pointing at a table an upgrade
 				// dropped, or a purge method that throws, must not cost every
 				// other table its sweep.
 				$failed++;
-				$parts[] = $label . ': FAILED — ' . $e->getMessage();
+				$failures[] = $label . ': FAILED — ' . $e->getMessage();
 				error_log('RetentionSweep: rule ' . $rule_id . ' failed: ' . $e->getMessage());
 			}
 		}
 
-		$summary = $parts ? implode('; ', $parts) : 'nothing to remove';
-		if ($skipped) {
-			$summary .= ' (' . $skipped . ' rule(s) off)';
-		}
-
 		return array(
 			'status' => $failed ? 'error' : 'success',
-			'message' => $summary,
+			'message' => self::summary($failures, $removals, $notes, $skipped),
 		);
+	}
+
+	/** The result line: failed rules, then what was removed, then the rest. Pure. */
+	public static function summary(array $failures, array $removals, array $notes, int $skipped): string {
+		$parts = array_merge($failures, $removals, $notes);
+		return ($parts ? implode('; ', $parts) : 'nothing to remove')
+			. ($skipped ? ' (' . $skipped . ' rule(s) off)' : '');
 	}
 
 	/**

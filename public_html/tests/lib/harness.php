@@ -770,13 +770,49 @@ function harness_is_fixture_plugin_path($path) {
 }
 
 /**
- * Whether a plugin.json is a native fixture plugin's: one a suite writes under
- * plugins/ for its run and removes after it. Told by the description every
- * such fixture carries. A suite that reads every plugin's manifest skips
- * these: a fixture is not one of ours, and it is gone a moment later.
+ * Whether a plugin.json or theme.json is a fixture's: one a suite writes under
+ * plugins/ or theme/ for its run and removes after it. Told by the description
+ * every such fixture carries. A suite that reads every manifest skips these: a
+ * fixture is not one of ours, and it is gone a moment later.
  */
 function harness_is_fixture_manifest($manifest) {
 	return is_array($manifest) && ($manifest['description'] ?? null) === 'Harness fixture; safe to delete';
+}
+
+/**
+ * Every plugin.json of our own, path => decoded manifest (null when it does not
+ * parse). A suite that reads every plugin's manifest asks here, never glob():
+ * suites run side by side, so glob() also finds another suite's fixture plugin,
+ * one half written, or one gone before it is read. A manifest that does not
+ * parse is read again a moment later before it is called broken.
+ */
+function harness_plugin_manifests(?string $plugins_dir = null): array {
+	return harness_own_manifests($plugins_dir ?? PathHelper::getIncludePath('plugins'), 'plugin.json');
+}
+
+/** Every theme.json of our own, as harness_plugin_manifests() gives plugins. */
+function harness_theme_manifests(?string $theme_dir = null): array {
+	return harness_own_manifests($theme_dir ?? PathHelper::getIncludePath('theme'), 'theme.json');
+}
+
+/** The manifests one folder down from $dir, fixtures left out. Use the two above. */
+function harness_own_manifests(string $dir, string $file): array {
+	$out = array();
+	foreach (glob(rtrim($dir, '/') . '/*/' . $file) ?: array() as $path) {
+		$manifest = json_decode((string)@file_get_contents($path), true);
+		if (!is_array($manifest)) {
+			usleep(200000);
+			clearstatcache(true, $path);
+			if (!is_file($path)) {
+				continue;
+			}
+			$manifest = json_decode((string)@file_get_contents($path), true);
+		}
+		if (!harness_is_fixture_manifest($manifest)) {
+			$out[$path] = is_array($manifest) ? $manifest : null;
+		}
+	}
+	return $out;
 }
 
 /** Remove a directory and everything in it, not following links out of it. */

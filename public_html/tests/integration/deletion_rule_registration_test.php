@@ -299,9 +299,31 @@ try {
     $prq_before = count(rules_for_target($db, 'prq_product_requirements'));
     ok('sanity: prq_product_requirements has rules to lose', $prq_before >= 1);
 
-    $db->beginTransaction();
+    // The rename needs the table to itself. Waiting for that without a limit
+    // would hang this suite behind one open reader, and every later reader of
+    // the table behind this suite: ask for five seconds at a time instead.
+    $renamed = false;
+    $blockers = '';
+    for ($try = 0; $try < 12 && !$renamed; $try++) {
+        $db->beginTransaction();
+        try {
+            $db->exec("SET LOCAL lock_timeout = '5s'");
+            $db->exec('ALTER TABLE prq_product_requirements RENAME TO zzfix_prq_hidden');
+            $db->exec('SET LOCAL lock_timeout = 0');
+            $renamed = true;
+        } catch (PDOException $e) {
+            $db->rollBack();
+            if ($e->getCode() !== '55P03') { throw $e; }
+            $blockers = json_encode($db->query("SELECT a.pid, a.state, a.application_name, a.xact_start, left(a.query, 160) AS query
+                FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid
+                WHERE l.granted AND l.relation = 'prq_product_requirements'::regclass")->fetchAll(PDO::FETCH_ASSOC));
+            sleep(1);
+        }
+    }
+    if (!$renamed) {
+        throw new RuntimeException('prq_product_requirements was held by another connection for a minute: ' . $blockers);
+    }
     try {
-        $db->exec('ALTER TABLE prq_product_requirements RENAME TO zzfix_prq_hidden');
         $gone_messages = DeletionRule::pruneOrphanedRules();
         $prq_during = count(rules_for_target($db, 'prq_product_requirements'));
         $stmt = $db->prepare("SELECT COUNT(*) FROM del_deletion_rules WHERE del_deletion_rule_id = ?");

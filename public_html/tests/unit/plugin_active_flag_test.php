@@ -63,12 +63,16 @@ $found = array();
 $scanned = 0;
 foreach ($roots as $root) {
 	if (!is_dir($root)) { continue; }
-	$it = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($root, FilesystemIterator::SKIP_DOTS));
+	// Another suite's fixture plugin may go while this reads: a folder or file
+	// that is no longer there is passed over.
+	$it = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($root, FilesystemIterator::SKIP_DOTS),
+		RecursiveIteratorIterator::LEAVES_ONLY, RecursiveIteratorIterator::CATCH_GET_CHILD);
 	foreach ($it as $file) {
 		$path = $file->getPathname();
 		if (!preg_match('/\.(php|sh)$/', $path) || preg_match('#/(tests|vendor|node_modules)/#', $path)) { continue; }
+		$lines = @file($path);
+		if ($lines === false) { continue; }
 		$scanned++;
-		$lines = file($path);
 		$status_vars = status_variables($lines);
 		foreach ($lines as $n => $line) {
 			if (preg_match('#^\s*(\#|//|\*|/\*)#', $line)) { continue; }   // a comment asks nothing

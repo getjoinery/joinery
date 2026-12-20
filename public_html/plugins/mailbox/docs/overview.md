@@ -3658,7 +3658,9 @@ does until mail already looks wrong.
   this flag - carrying `mrl_cloud_provider`/`mrl_cloud_instance_id`,
   `mrl_identity_fingerprint` and the run that made it, `mrl_sro_server_rollout_id`), pushes the address list as the gate, attempts
   reverse DNS through the provider API (refused until the hostname's A record
-  resolves; the PTR check carries it from there) and, with Server Manager
+  resolves; the PTR check carries it from there; while the name does not point at
+  the relay, the Relay section offers the record in the DNS publish box,
+  `admin_mailbox_relay_address_plan()`) and, with Server Manager
   active, attaches a `ManagedNode` in the disposable posture, its uptime checked
   at `https://<mail hostname>/health`. A relay silent
   past the birth timeout, or whose first boot reports a failure, is failed and
