@@ -291,7 +291,12 @@ class RelaySpoolConsumer {
 		}
 
 		require_once(PathHelper::getIncludePath('includes/joinery_direct/DirectRelayIngest.php'));
-		return DirectRelayIngest::store($container);
+		// Read first: a key that cannot be read leaves the entry on the relay. Inside
+		// the opener it would pass for parts sealed to the recipient's own key.
+		$secret = !empty($container['sealed']) ? $this->relay->transportSecretKey() : null;
+		return DirectRelayIngest::store($container, $secret === null ? null : function (string $sealed) use ($secret): string {
+			return (new SealedBox())->openBinary($sealed, $secret);
+		});
 	}
 
 	private function ingestOne(string $seal_path, string $meta_path, string $spool_id): string {

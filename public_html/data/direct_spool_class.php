@@ -88,6 +88,9 @@ class DirectSpool extends SystemBase {
 		'jdp_recipient_alias_id'  => array('type'=>'int8', 'is_nullable'=>true),
 		'jdp_recipient_domain_id' => array('type'=>'int8', 'is_nullable'=>true),
 		'jdp_manifest'     => array('type'=>'text', 'is_nullable'=>false),
+		// A held sealed delivery's attachment names and types, sealed to the
+		// recipient's vault key (DirectSpoolService::sealNames()).
+		'jdp_sealed_names' => array('type'=>'text', 'is_nullable'=>true),
 		'jdp_key_generation' => array('type'=>'int4', 'is_nullable'=>false, 'default'=>1),
 		// The byte weight charged to the per-domain and per-address caps. Counted
 		// for a decoy delivery too (whose parts are discarded), so a full spool
@@ -204,6 +207,13 @@ class DirectSpool extends SystemBase {
 			}
 		}
 		return $gone;
+	}
+
+	/** Attachment names and types by part, opened; empty when none were sealed. */
+	public function openNames(VaultKey $key): array {
+		$sealed = (string)$this->get('jdp_sealed_names');
+		$names = $sealed === '' ? array() : json_decode((new VaultCrypto())->openBulkDelivery(base64_decode($sealed), $key), true);
+		return is_array($names) ? $names : array();
 	}
 
 	public function manifest(): array {

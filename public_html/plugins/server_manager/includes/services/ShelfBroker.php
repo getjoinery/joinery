@@ -8,7 +8,8 @@
  * one operation, good for an hour, signed with the plane's own credential
  * for its backup storage target. The broker checks, then signs:
  *
- *   begin_run    the tenant is usable (active, date ahead), and the ledger's
+ *   begin_run    the tenant is active and paid up, or inside the grace after
+ *                its date (JoineryServices::inGrace), and the ledger's
  *                completed bytes plus the run's declared sizes fit inside the
  *                allowance; otherwise it refuses with the sentence the run
  *                records as its cause. Answers a run id and the run's base key.
@@ -66,6 +67,7 @@
  * stays readable where it is until retention prunes it. A ledger row whose
  * object is gone is kept, with its time and cause.
  *
+ * @version 1.12 - a tenant past its paid-through date keeps writing until its grace ends, as the notices promise
  * @version 1.11 - writeMissingLedgerFiles() stops trying a space for the rest of the pass once one run's
  *                 ledger file fails there, marking that space's other due runs tried
  * @version 1.10 - writeMissingLedgerFiles() takes each run under its lock and asks again whether it is due, so
@@ -165,7 +167,7 @@ class ShelfBroker {
 		if ($state === ServiceTenant::STATE_SUSPENDED) {
 			return (string)$row->get('svt_notice') ?: JoineryServices::suspendedNotice(ServiceTenant::SERVICE_SHELF);
 		}
-		if (!$row->entitled()) {
+		if (!$row->entitled() && !JoineryServices::inGrace($row)) {
 			return $row->get('svt_paid_until') === null
 				? 'This site is not entitled to the getjoinery backup storage: no paid-through date has been set.'
 				: 'This site\'s paid-through date for the getjoinery backup storage has passed.';

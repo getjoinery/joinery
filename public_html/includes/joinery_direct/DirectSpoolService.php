@@ -144,6 +144,47 @@ class DirectSpoolService {
 		return $row;
 	}
 
+	/**
+	 * A sealed delivery about to wait for its recipient: the sender's parts are
+	 * sealed, but the attachment names and types came beside them in the clear.
+	 * They are sealed here to the same key, as ordinary mail is on arrival, and
+	 * the readable copies go. $public_key null (a decoy) only removes them.
+	 */
+	public static function sealNames(DirectSpool $spool, ?string $public_key): void {
+		$names = array();
+		foreach (DirectSpoolPart::forSpool(intval($spool->key)) as $part) {
+			$names[intval($part->get('jda_sequence'))] = array(
+				'filename'     => (string)$part->get('jda_filename'),
+				'content_id'   => (string)$part->get('jda_content_id'),
+				'content_type' => (string)$part->get('jda_content_type'),
+			);
+		}
+		$manifest = $spool->manifest();
+		foreach ($manifest as $index => $entry) {
+			if (is_array($entry)) {
+				$manifest[$index] = array('filename' => '', 'content_id' => '', 'content_type' => '') + $entry;
+			}
+		}
+		$sealed = $public_key === null ? null
+			: base64_encode((new VaultCrypto())->sealBulkDelivery(json_encode($names, JSON_INVALID_UTF8_SUBSTITUTE), $public_key));
+
+		// One statement: the row never holds the names twice, or not at all.
+		$db = DbConnector::get_instance()->get_db_link();
+		$db->prepare("WITH parts AS (UPDATE jda_direct_spool_parts
+				SET jda_filename = NULL, jda_content_id = NULL, jda_content_type = 'application/octet-stream'
+				WHERE jda_jdp_direct_spool_id = ?)
+			UPDATE jdp_direct_spool SET jdp_sealed_names = ?, jdp_manifest = ? WHERE jdp_direct_spool_id = ?")
+			->execute(array(intval($spool->key), $sealed, json_encode($manifest), intval($spool->key)));
+		$spool->load();
+	}
+
+	/** The key a sealed delivery's parts were sealed to, while it is still the recipient's. */
+	private static function recipientKey(DirectSpool $spool): ?string {
+		$resolved = DirectRecipients::resolve((string)$spool->get('jdp_recipient'));
+		return $resolved !== null && intval($resolved['key_generation']) === intval($spool->get('jdp_key_generation'))
+			? $resolved['vault_public_key'] : null;
+	}
+
 	/** Persist one delivered part against its staging row. */
 	public static function storePart(DirectSession $session, int $index, array $manifest_entry, string $bytes): void {
 		$spool = self::spoolFor($session);
@@ -164,8 +205,8 @@ class DirectSpoolService {
 		$part->set('jda_hash', DirectProtocol::hashBytes($bytes));
 		$part->save();
 
-		self::writeBytes(intval($part->key), $bytes, (string)($manifest_entry['content_type'] ?? ''),
-			(string)($manifest_entry['filename'] ?? ''), intval($spool->get('jdp_usr_user_id')));
+		self::writeBytes(intval($part->key), $bytes,
+			intval($spool->get('jdp_usr_user_id')));
 	}
 
 	/**
@@ -230,6 +271,7 @@ class DirectSpoolService {
 			// left HELD with the charge intact; its null owner means no unlock ever
 			// drains it, so only the ordinary held-retention sweep reclaims it —
 			// exactly as it would a real delivery to a recipient who never unlocks.
+			self::sealNames($spool, null);
 			self::releaseParts($spool);
 			$spool->set('jdp_state', DirectSpool::STATE_HELD);
 			$spool->save();
@@ -237,6 +279,10 @@ class DirectSpoolService {
 		}
 
 		if ($session->get('jds_is_deferred')) {
+			$public_key = $sealed ? self::recipientKey($spool) : null;
+			if ($public_key !== null) {
+				self::sealNames($spool, $public_key);
+			}
 			$spool->set('jdp_state', DirectSpool::STATE_HELD);
 			$spool->save();
 			return;
@@ -284,9 +330,10 @@ class DirectSpoolService {
 
 		$envelope = self::envelopeFor($spool, $vault_key);
 
+		$names = $vault_key !== null ? $spool->openNames($vault_key) : array();
 		$parts = array();
 		foreach (DirectSpoolPart::forSpool(intval($spool->key)) as $stored) {
-			$parts[] = new DirectPart(array(
+			$parts[] = new DirectPart(($names[intval($stored->get('jda_sequence'))] ?? array()) + array(
 				'role'         => (string)$stored->get('jda_role'),
 				'content_type' => (string)$stored->get('jda_content_type'),
 				'filename'     => (string)$stored->get('jda_filename'),
@@ -319,7 +366,7 @@ class DirectSpoolService {
 			'recipient_alias_id'  => intval($spool->get('jdp_recipient_alias_id')),
 			'recipient_domain_id' => intval($spool->get('jdp_recipient_domain_id')),
 			'timestamp'         => (string)$spool->get('jdp_received_time'),
-			'manifest'          => $spool->manifest(),
+			'manifest'          => $vault_key !== null ? array_replace_recursive($spool->manifest(), $spool->openNames($vault_key)) : $spool->manifest(),
 			'key_generation'    => intval($spool->get('jdp_key_generation')),
 			'is_deferred'       => $vault_key !== null,
 			'vault_key'         => $vault_key,
@@ -400,9 +447,7 @@ class DirectSpoolService {
 		$part->set('jda_hash', $hash !== '' ? $hash : DirectProtocol::hashBytes($bytes));
 		$part->save();
 
-		self::writeBytes(intval($part->key), $bytes,
-			(string)($manifest_entry['content_type'] ?? ''),
-			(string)($manifest_entry['filename'] ?? ''), $owner_id);
+		self::writeBytes(intval($part->key), $bytes, $owner_id);
 	}
 
 	/** Throw the whole staging row away. Nothing is signalled to the sender. */
@@ -458,7 +503,7 @@ class DirectSpoolService {
 	 * Put one part's bytes wherever they belong: on the row when small, in the
 	 * private file store when large, so a 40MB attachment is not a 40MB column.
 	 */
-	private static function writeBytes(int $part_id, string $bytes, string $content_type, string $filename, int $owner_id): void {
+	private static function writeBytes(int $part_id, string $bytes, int $owner_id): void {
 		$db = DbConnector::get_instance()->get_db_link();
 
 		if (strlen($bytes) <= DirectSpoolPart::INLINE_MAX_BYTES) {
@@ -474,8 +519,8 @@ class DirectSpoolService {
 		require_once(PathHelper::getIncludePath('data/users_class.php'));
 		$file = File::createFromBytes(
 			$bytes,
-			$filename !== '' ? $filename : 'direct-part',
-			$content_type !== '' ? $content_type : 'application/octet-stream',
+			'direct-part', // the part row says what it is, and may hold that sealed
+			'application/octet-stream',
 			$owner_id > 0 ? $owner_id : User::USER_SYSTEM,
 			array('fil_private' => true)
 		);

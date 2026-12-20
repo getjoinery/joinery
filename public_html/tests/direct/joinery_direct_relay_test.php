@@ -129,7 +129,8 @@ $GROUP = 'group@' . $TEST_DOMAIN;  // an UNENCRYPTED mailbox (group alias, no va
 // A stand-in recipient vault public key, so $REAL reads as an encrypted mailbox
 // the way A2 distinguishes them (a non-null vault key => defer to unlock).
 require_once(PathHelper::getIncludePath('includes/SealedBox.php'));
-$ENCRYPTED_VAULT_KEY = (new SealedBox())->generateKeypair()['public'];
+$ENCRYPTED_VAULT = (new SealedBox())->generateKeypair();
+$ENCRYPTED_VAULT_KEY = $ENCRYPTED_VAULT['public'];
 
 DirectRecipients::resetForTests();
 DirectRecipients::registerResolver(function (string $address) use ($TEST_DOMAIN, $REAL, $GROUP, $ENCRYPTED_VAULT_KEY) {
@@ -336,6 +337,61 @@ if (count(RelayTestHandler::$ingested) === 1) {
 	check((int)RelayTestHandler::$ingested[0]['alias_id'] === 2,
 		'filed into the group alias, not Unmatched');
 }
+
+// ---------------------------------------------------------------------------
+section('Parts sealed to the site\'s transport key are opened at the pull');
+// ---------------------------------------------------------------------------
+
+// The relay names the site's transport key for a recipient without a vault key
+// it may name; only the site can open what a sender then seals.
+$transport = (new SealedBox())->generateKeypair();
+$open_transport = function (string $sealed) use ($transport): string {
+	return (new SealedBox())->openBinary($sealed, $transport['secret']);
+};
+$spool_by = function (string $nonce): ?DirectSpool {
+	$row = (new MultiDirectSpool(array('nonce' => $nonce)))->first();
+	if ($row !== null) { harness_defer(function () use ($row) { try { $row->permanent_delete(); } catch (Throwable $e) {} }); }
+	return $row;
+};
+$plain = 'sealed to the site, not to a person';
+$seal_to_site = function (string $recipient) use ($make_container, $transport, $plain): array {
+	return $make_container((new SealedBox())->sealBinary($plain, $transport['public']), DirectProtocol::newNonce(),
+		array('recipient' => $recipient, 'sealed' => true, 'key_generation' => 1));
+};
+
+RelayTestHandler::$ingested = array();
+$c = $seal_to_site($GROUP);
+check(DirectRelayIngest::store($c, $open_transport) === 'pending', 'mail to a mailbox with no vault leaves the relay');
+$row = $spool_by($c['nonce']);
+check($row !== null && (string)$row->get('jdp_state') === DirectSpool::STATE_DONE && count(RelayTestHandler::$ingested) === 1
+	&& RelayTestHandler::$ingested[0]['bodies'][0] === $plain, 'and is delivered, readable');
+
+$c = $seal_to_site($REAL);
+check(DirectRelayIngest::store($c, $open_transport) === 'pending', 'mail to a mailbox with a vault leaves the relay');
+$row = $spool_by($c['nonce']);
+$held = $row !== null ? DirectSpoolPart::forSpool(intval($row->key)) : array();
+check($row !== null && (string)$row->get('jdp_state') === DirectSpool::STATE_HELD && intval($row->get('jdp_key_generation')) === 3,
+	'and waits for its owner, on their key\'s generation');
+check(count($held) === 1 && (new SealedBox())->openBinary($held[0]->bytes(), $ENCRYPTED_VAULT['secret']) === $plain,
+	'sealed to the owner\'s own key');
+
+$c = $make_container((new SealedBox())->sealBinary($plain, $ENCRYPTED_VAULT['public']), DirectProtocol::newNonce(), array('key_generation' => 3));
+DirectRelayIngest::store($c, $open_transport);
+$row = $spool_by($c['nonce']);
+$held = $row !== null ? DirectSpoolPart::forSpool(intval($row->key)) : array();
+check(count($held) === 1 && $held[0]->bytes() === base64_decode($c['parts'][0]['content']), 'one already sealed to the owner is stored as it came');
+
+// One taken before the pull opened such parts waits sealed to the transport key.
+$owner_bytes = $held[0]->bytes();
+$owner_spool = $row;
+$c = $seal_to_site($REAL);
+DirectRelayIngest::store($c);
+$stuck = $spool_by($c['nonce']);
+DirectSpoolDrain::resealFromTransport($open_transport);
+$stuck->load();
+check((new SealedBox())->openBinary(DirectSpoolPart::forSpool(intval($stuck->key))[0]->bytes(), $ENCRYPTED_VAULT['secret']) === $plain
+	&& intval($stuck->get('jdp_key_generation')) === 3, 'a stuck one is moved to its owner\'s key');
+check(DirectSpoolPart::forSpool(intval($owner_spool->key))[0]->bytes() === $owner_bytes, 'and one the owner can open already is untouched');
 
 // ---------------------------------------------------------------------------
 section('The box re-verifies — a compromised relay cannot forge or tamper');

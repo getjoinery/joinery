@@ -140,6 +140,15 @@ STUB_STOP_RC=1 PATH="$T/bin:$PATH" HOLD_CONTAINER_ETC="$ETC" bash "$SCRIPT" stop
 chk "exit 0, not done, still running" "$rc:$(jv "$T/out.json" done):$(jv "$T/out.json" state)" "0:false:running"
 chk "held, so the health check leaves it for the next try" "$(jv "$T/out.json" held)" "true"
 
+echo "=== A started site gets the host's outbound limits back ==="
+printf '#!/bin/bash\necho "systemctl $*" >> "%s/limits"; echo noise; exit 1\n' "$T" > "$T/bin/systemctl"; chmod +x "$T/bin/systemctl"
+reset; mkdir -p "$ETC/systemd/system"; : > "$ETC/systemd/system/joinery-limits.service"
+hold stop siteone > /dev/null 2>&1
+chk "a stop asks for none" "$([ -e "$T/limits" ] && echo asked || echo none)" "none"
+hold start siteone > "$T/out.json" 2>/dev/null; rc=$?
+chk "the unit is started once, and its failure changes nothing" "$(cat "$T/limits"):$rc:$(jv "$T/out.json" done)" "systemctl start joinery-limits.service:0:true"
+rm -rf "$ETC/systemd"
+
 echo "=== On the site container engine: the same, asked of podman, never docker ==="
 cp "$T/bin/docker" "$T/bin/podman"
 printf '#!/bin/bash\necho "docker $*" >> "%s/direct"\nexit 1\n' "$T" > "$T/bin/docker"

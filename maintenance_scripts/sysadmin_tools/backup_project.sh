@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 
 # backup_project.sh - Complete project backup script
+# Version: 2.14.1 - backup_info.txt: the steps run as written (open is given --archive, the dump's own name, its key)
 # Version: 2.14.0 - a database not on its site's own role is dumped as postgres, root signing in by peer
 #   (_pg_admin.sh, specs/postgres_superuser_peer_auth.md); db_admin.php is not read
 # Version: 2.13.1 - colours only on a terminal: captured output carries no escape codes
@@ -717,6 +718,12 @@ fi
 # Step 4: Create metadata file
 print_info "Creating backup metadata..."
 
+# The dump by its own name, so the instructions can be run as they stand.
+DUMP_FILE=""
+for dump in "${TEMP_DIR}/${BACKUP_NAME}"/*.sql.gz.enc "${TEMP_DIR}/${BACKUP_NAME}"/*.sql.gz; do
+    if [ -f "$dump" ]; then DUMP_FILE="$(basename "$dump")"; break; fi
+done
+
 cat > "${TEMP_DIR}/${BACKUP_NAME}/backup_info.txt" <<EOF
 Project Backup Information
 ==========================
@@ -751,12 +758,16 @@ Excluded from project files:
 
 Restoration Instructions:
 ========================
-1. $(if [ "$ENCRYPT_DB" = true ]; then echo "Recover the archive key, then extract:
-   php backup_envelope.php open --sidecar $FINAL_ARCHIVE.keys.json --private RECOVERY_KEY --key-out /tmp/k
-   openssl enc -aes-256-cbc -d -pbkdf2 -pass file:/tmp/k -in $FINAL_ARCHIVE | tar -xz"; else echo "Extract archive: tar -xzf $FINAL_ARCHIVE"; fi)
-2. Restore database (if included):
-   - Encrypted: openssl enc -aes-256-cbc -d -pbkdf2 -in [database_file].sql.gz.enc | gunzip | psql -U postgres -d $PROJECT_NAME
-   - Plaintext: psql -U postgres -d $PROJECT_NAME < [database_file].sql
+1. $(if [ "$ENCRYPT_DB" = true ]; then echo "Recover this backup's key (RECOVERY_KEY is the file holding the recovery private key; add --index FILE
+   when an offloaded-files index was stored beside the archive), then extract. A backup made with a key of your own has no
+   .keys.json: put that key in /tmp/k instead.
+   php backup_envelope.php open --sidecar $FINAL_ARCHIVE.keys.json --archive $FINAL_ARCHIVE --private RECOVERY_KEY --key-out /tmp/k
+   openssl enc -aes-256-cbc -d -pbkdf2 -pass file:/tmp/k -in $FINAL_ARCHIVE | tar -xz
+   cd $BACKUP_NAME"; else echo "Extract archive: tar -xzf $FINAL_ARCHIVE && cd $BACKUP_NAME"; fi)
+2. $(if [ -z "$DUMP_FILE" ]; then echo "No database is included."; elif [ "$ENCRYPT_DB" = true ]; then echo "Restore the database into an empty one. The dump is encrypted again inside the archive, with the same key:
+   openssl enc -aes-256-cbc -d -pbkdf2 -pass file:/tmp/k -in $DUMP_FILE | gunzip | psql -U postgres -d $PROJECT_NAME
+   Then shred /tmp/k."; else echo "Restore the database into an empty one:
+   gunzip -c $DUMP_FILE | psql -U postgres -d $PROJECT_NAME"; fi)
 3. Restore project files: rsync -a project_files/ /var/www/html/$PROJECT_NAME/
 $(if [ -n "$VHOST_FILE" ]; then echo "4. Restore Apache config: cp apache_config/$(basename "$VHOST_FILE") /etc/apache2/sites-available/
 5. Enable site: a2ensite $PROJECT_NAME

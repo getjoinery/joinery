@@ -22,6 +22,8 @@
  * the no-bounce, held-plugin and decline-is-a-local-disposition rules live in one
  * place.
  *
+ * @version 1.2 - parts the relay had sealed to the site's own transport key are opened here: nothing did, so mail to a
+ *                mailbox without a vault key stayed on the relay and a Fortress mailbox's could never be opened
  * @version 1.1.1 - comment wording: the sealed tier is Private; relay-fronted is a topology
  * @version 1.1 - relayed delivery to an unencrypted mailbox is gated at commit and
  *                ingested, not held for an unlock that never comes; recipient
@@ -48,8 +50,12 @@ class DirectRelayIngest {
 	 * 'dedup' (already stored, a re-pull), 'hold' (recoverable: the recipient or
 	 * the kind is not resolvable yet, so leave it on the relay), or 'unroutable'
 	 * (genuinely undeliverable, ack and drop with a loud log).
+	 *
+	 * $open_transport opens bytes sealed to the site's transport key for this
+	 * relay, or throws: the key the relay names to a sender whose recipient has
+	 * no vault key it may name (openTransportParts()).
 	 */
-	public static function store(array $container): string {
+	public static function store(array $container, ?callable $open_transport = null): string {
 		$recipient = strtolower(trim((string)($container['recipient'] ?? '')));
 		$kind = strtolower(trim((string)($container['kind'] ?? DirectProtocol::KIND_MAIL)));
 		$nonce = (string)($container['nonce'] ?? '');
@@ -99,6 +105,11 @@ class DirectRelayIngest {
 			error_log('DirectRelayIngest: relayed delivery failed signature re-verification'
 				. ' (nonce ' . $nonce . ', sender ' . $sender_domain . '): ' . $verified);
 			return 'unroutable';
+		}
+
+		if ($open_transport !== null && !empty($container['sealed'])) {
+			$container = self::openTransportParts($container, $resolved, $open_transport);
+			$parts = $container['parts'];
 		}
 
 		// The manifest as the sender SIGNED it, not as the relay re-described the
@@ -153,6 +164,11 @@ class DirectRelayIngest {
 					$resolved['user_id'] > 0 ? (int)$resolved['user_id'] : 0);
 			}
 
+			if ($sealed && $resolved['vault_public_key'] !== null
+					&& (int)$resolved['key_generation'] === (int)$spool->get('jdp_key_generation')) {
+				DirectSpoolService::sealNames($spool, $resolved['vault_public_key']);
+			}
+
 			// Disposition, per-mailbox, mirroring the local sealed-tier path (A2). An
 			// ENCRYPTED mailbox stays HELD (set above): its contact book is sealed, so
 			// the gate can only run when the owner unlocks, and the ordinary drain
@@ -182,6 +198,39 @@ class DirectRelayIngest {
 		}
 
 		return 'pending';
+	}
+
+	/**
+	 * Parts sealed to the site's transport key, opened. The relay names that key
+	 * where the recipient has no vault key, or one only their browser holds. With
+	 * no vault the parts go on readable, as they cross without a relay; with one
+	 * they are sealed to it, as a sender does that reaches this site directly.
+	 * Parts the key does not open are sealed to the recipient's own and unchanged.
+	 * Runs after the signatures, which cover the bytes as the sender sealed them.
+	 */
+	private static function openTransportParts(array $container, array $resolved, callable $open): array {
+		$vault_key = $resolved['vault_public_key'];
+		$opened = array();
+		foreach ((array)($container['parts'] ?? array()) as $index => $part) {
+			$bytes = base64_decode((string)($part['content'] ?? ''), true);
+			if ($bytes === false) {
+				return $container;
+			}
+			try {
+				$bytes = $open($bytes);
+			} catch (\Throwable $e) {
+				return $container;
+			}
+			if ($vault_key !== null) {
+				$bytes = (new VaultCrypto())->sealBulkDelivery($bytes, $vault_key);
+			}
+			$opened[$index] = array('content' => base64_encode($bytes), 'hash' => DirectProtocol::hashBytes($bytes)) + $part;
+		}
+		return array(
+			'parts'          => $opened,
+			'sealed'         => $vault_key !== null,
+			'key_generation' => $vault_key !== null ? (int)$resolved['key_generation'] : 0,
+		) + $container;
 	}
 
 	/**

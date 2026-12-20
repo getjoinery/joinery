@@ -608,10 +608,19 @@ if ($rows) {
 		// getjoinery keeps these: there is no bucket or folder of this site's to show.
 		echo '<td>' . ($service ? '<span class="text-muted">kept by getjoinery</span>' : htmlspecialchars((string)$t->get('bkt_bucket'))) . '</td>';
 		echo '<td>' . ($service ? '' : htmlspecialchars((string)$t->get('bkt_path_prefix'))) . '</td>';
-		echo '<td>' . ($t->get('bkt_enabled') ? 'Yes' : 'No') . '</td>';
+		$in_use = (int)$t->key === (int)$settings->get_setting('backup_target_id');
+		echo '<td>' . ($t->get('bkt_enabled') ? 'Yes' : 'No') . ($in_use ? ', backups go here' : '') . '</td>';
 		echo '<td>';
 		if (!$service) {
 			echo '<a class="btn btn-sm btn-outline-secondary" href="/admin/admin_backups?edit=' . (int)$t->key . '#targets">Edit</a>';
+		}
+		if (!$service && !$in_use && $t->get('bkt_enabled')) {
+			$fu = $page->getFormWriter('use_' . (int)$t->key);
+			$fu->begin_form();
+			$fu->hiddeninput('action', '', array('value' => 'use_target'));
+			$fu->hiddeninput('bkt_backup_target_id', '', array('value' => (int)$t->key));
+			$fu->submitbutton('btn_use_' . (int)$t->key, 'Send backups here', array('class' => 'btn btn-sm btn-outline-primary'));
+			$fu->end_form();
 		}
 		$ft = $page->getFormWriter('test_' . (int)$t->key);
 		$ft->begin_form();
@@ -641,25 +650,19 @@ if (!$rows && !$adding) {
 	echo '<p class="text-muted mb-0">No target is set up yet, so backups have nowhere to go.</p>';
 }
 
-// getjoinery's backup storage, offered while backups do not go there: one
-// button once this site is connected to a getjoinery account; the setup
-// step connects it (the connection is the same one the Email step makes).
+// getjoinery's backup storage, offered while backups do not go there, on a
+// site connected to a getjoinery account (ServicesClient::offered()).
 $service_target = ServicesClient::serviceTarget();
 $service_in_use = $service_target !== null && $service_target->get('bkt_enabled')
 	&& (int)Globalvars::get_instance()->get_setting('backup_target_id') === (int)$service_target->key;
-if (!$service_in_use && !$editing && !$adding) {
+if (ServicesClient::offered() && !$service_in_use && !$editing && !$adding) {
 	echo '<div class="mt-3"><strong>Or store backups with getjoinery.</strong> No storage account or keys: backups are '
-	   . 'encrypted here with your recovery key before they leave, and getjoinery keeps them. ';
-	if (ServicesClient::connected()) {
-		echo '</div>';
-		$fs = $page->getFormWriter('services_shelf_use');
-		$fs->begin_form();
-		$fs->hiddeninput('action', '', array('value' => 'services_shelf_use'));
-		$fs->submitbutton('btn_services_shelf_use', 'Store backups with getjoinery', array('class' => 'btn btn-sm btn-outline-primary'));
-		$fs->end_form();
-	} else {
-		echo '<a href="/setup?step=backups">Connect your getjoinery account</a> on the setup page first.</div>';
-	}
+	   . 'encrypted here with your recovery key before they leave, and getjoinery keeps them.</div>';
+	$fs = $page->getFormWriter('services_shelf_use');
+	$fs->begin_form();
+	$fs->hiddeninput('action', '', array('value' => 'services_shelf_use'));
+	$fs->submitbutton('btn_services_shelf_use', 'Store backups with getjoinery', array('class' => 'btn btn-sm btn-outline-primary'));
+	$fs->end_form();
 }
 
 // The form only appears when asked for — the Add a target action on this box,

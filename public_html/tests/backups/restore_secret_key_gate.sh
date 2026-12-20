@@ -31,19 +31,24 @@ bad()  { echo "  FAIL: $1"; fail=$((fail+1)); }
 info() { echo "$@" >&2; }
 
 echo "== The check is the script's own =="
-eval "$(awk '/^check_secret_key\(\) \{/{f=1} f{print} f&&/^}$/{exit}' "${SCRIPT}")"
+TOOLS_DIR="$(dirname "${SCRIPT}")"
+eval "$(grep '^CONFIG_READER=' "${SCRIPT}")"
+for fn in read_literal site_config_of_database check_secret_key; do
+    eval "$(awk -v fn="${fn}() {" 'index($0, fn) == 1 {f=1} f{print} f&&/^}$/{exit}' "${SCRIPT}")"
+done
 if type check_secret_key >/dev/null 2>&1; then
     ok "check_secret_key is lifted out of restore_database.sh"
 else
     bad "restore_database.sh has no check_secret_key() to test"
 fi
 
-CONFIG_FILE="${SITE_ROOT}/config/Globalvars_site.php"
+# No CONFIG_FILE: no caller sets one, so the script finds the site itself.
+unset CONFIG_FILE
 SITE_DB="$(command php -r 'require $argv[1] . "/public_html/includes/PathHelper.php"; echo Globalvars::get_instance()->get_setting("dbname", false, true);' "${SITE_ROOT}" 2>/dev/null)"
 STATE_LOG="$(mktemp)"
 # The real php, with what it answers kept, so a check can say which state the
 # function saw and not only whether it warned.
-php() { command php "$@" | tee -a "${STATE_LOG}"; }
+php() { if [ "$1" = "-r" ]; then command php "$@" | tee -a "${STATE_LOG}"; else command php "$@"; fi; }
 
 echo "== This site's own database =="
 DB_NAME="${SITE_DB}"
@@ -57,11 +62,11 @@ echo "== Another database =="
 DB_NAME="not_${SITE_DB}"
 out="$(check_secret_key 2>&1)"
 state="$(tail -n1 "${STATE_LOG}")"
-[ "${state}" = "other" ] && ok "a restore into another database is passed over" || bad "another database read as '${state}'"
+[ -z "${SITE_CFG:-}" ] && [ "${state}" != "dead" ] && ok "a restore into another database is passed over" || bad "another database read as '${state}'"
 [[ "${out}" != *RESTORE_SECRET_KEY_MISMATCH* ]] && ok "and nothing is said" || bad "another database was warned about: ${out}"
 
 echo "== A canary another site sealed =="
-php() { echo "dead"; }
+php() { if [ "$1" = "-r" ]; then echo "dead"; else command php "$@"; fi; }
 DB_NAME="${SITE_DB}"
 out="$(check_secret_key 2>&1)"
 [[ "${out}" == *RESTORE_SECRET_KEY_MISMATCH* ]] && ok "RESTORE_SECRET_KEY_MISMATCH is printed" || bad "no warning for a canary that does not open: ${out}"

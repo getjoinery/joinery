@@ -408,10 +408,17 @@ and pushes over its own transport while the poll endpoint stays as the fallback.
 A photo or file is uploaded first (so the composer can show it) and claimed onto
 a message when the member presses send:
 
-1. `messenger/messenger_upload` — multipart, one `file` field. Stores a private
+1. `messenger/messenger_upload` — multipart, one `file` field and the
+   `conversation_id` it is for; refused while a protected conversation is
+   locked. Stores a private
    `File` tagged `MessengerUploads::FILE_SOURCE`, owned by the uploader alone.
 2. `messenger/messenger_send` with `attachment_ids` — `MessengerUploads::claim()`
    re-points each file at the conversation and hangs an `msa` row off the message.
+
+An upload's bytes are plain until the message that carries them is sent. Taking
+one out of the composer deletes it (`messenger/messenger_discard_upload`), and
+the Delete unsent chat attachments task deletes any that no message carries and
+no group shows a day after it was uploaded (`MessengerUploads::sweepUnsent()`).
 
 An attachment is exactly as private as its conversation: the `File` carries the
 platform's content access gate (`fil_access_provider = messenger_conversation`,
@@ -501,7 +508,8 @@ session and re-checking participation on every call:
 | `messenger/messenger_send` | `conversation_id` OR `to`; `body`, `reply_to_message_id`, `attachment_ids` | The stored message, in the same shape the poll uses |
 | `messenger/messenger_action` | `action`: `open` / `open_remote` / `reachability` / `mute` / `unmute` / `delete` / `mark_read` / `react` / `delete_message` / `protection` (with `protection_level` to raise and/or `sealed_exits_only` to turn on Nothing leaves unsealed; neither reads the current state) | Per action |
 | `messenger/messenger_group` | `action`: `create` / `rename` / `add_member` / `remove_member` / `leave` / `set_admin` / `set_photo` / `remove_photo`; `create` takes `protection_level` and `sealed_exits_only` | The updated conversation |
-| `messenger/messenger_upload` | multipart, one `file` field | An attachment id for `messenger_send` to claim |
+| `messenger/messenger_upload` | multipart, one `file` field; `conversation_id` | An attachment id for `messenger_send` to claim |
+| `messenger/messenger_discard_upload` | `attachment_id` | Deletes the caller's own upload that no message carries |
 | `messenger/messenger_people` | `q`, `exclude_conversation_id` | Members matching by name — names and pictures only, never addresses |
 
 The four core actions the iOS member surface calls

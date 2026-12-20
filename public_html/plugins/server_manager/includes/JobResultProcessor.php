@@ -1749,7 +1749,8 @@ class JobResultProcessor {
 			&& preg_match('/^\d+\.\d+\.\d+$/', $version)
 			&& version_compare($version, $target) < 0;
 
-		$result['upgraded'] = !$is_behind;
+		$result['upgraded'] = !$is_behind && (string)$job->get('mjb_agent_outcome') !== 'failed'
+			&& (string)$job->get('mjb_status') !== 'failed';
 
 		if ($is_behind) {
 			$node_said = (string)$job->get('mjb_agent_outcome');

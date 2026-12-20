@@ -10,9 +10,15 @@
  * Between the two steps a file belongs to nobody but its uploader — it is a
  * private File, readable by them alone. Claiming re-points it at the
  * conversation, and from then on the people in that conversation can open it
- * and nobody else can (MessengerAttachmentGate). An upload that is never
- * claimed simply stays the uploader's own private file.
+ * and nobody else can (MessengerAttachmentGate).
  *
+ * The bytes are sealed with the message that carries them, so an upload is
+ * plain until it is sent. One for a protected conversation that could not be
+ * sent is refused (assertCanSend()), one the member takes out of the composer
+ * is deleted (discard()), and one nobody sent is swept a day later
+ * (sweepUnsent()).
+ *
+ * @version 1.3.0 - assertCanSend(), discard() and sweepUnsent(): an unsent photo does not stay on the server in plain
  * @version 1.2.0 - a conversation takes only the site's member file types (File::member_upload_allowed())
  * @version 1.1.0 - FILE_SOURCE: the messenger_attachment origin tag lives here, declared
  *   in the plugin's manifest (plugin.json contracts "file_source", specs/community_shared_components.md C6a).
@@ -85,6 +91,57 @@ class MessengerUploads {
 			'fil_private' => true,
 			'fil_source'  => MessengerUploads::FILE_SOURCE,
 		));
+	}
+
+	/** An upload no message carries is deleted once it is this old. */
+	const UNSENT_HOURS = 24;
+
+	/** Refuse an upload for a protected conversation nobody here can seal it into. */
+	public static function assertCanSend(Conversation $conversation): void {
+		if ($conversation->is_sealed() && $conversation->conversation_key() === null) {
+			throw new MessengerRefusal('This conversation is protected — unlock your vault to send in it.');
+		}
+	}
+
+	/** Is this file carried by a message, or a picture something shows? */
+	private static function inUse(int $file_id): bool {
+		return (new MultiMessageAttachment(array('file_id' => $file_id)))->count() > 0
+			|| (new MultiEntityPhoto(array('eph_fil_file_id' => $file_id)))->count() > 0;
+	}
+
+	/** Delete the caller's own upload, taken out of the composer before it was sent. */
+	public static function discard(int $file_id, int $user_id): void {
+		$file = ($file_id > 0 && File::check_if_exists($file_id)) ? new File($file_id, TRUE) : null;
+		if ($file === null || (int)$file->get('fil_usr_user_id') !== $user_id
+				|| $file->get('fil_source') !== self::FILE_SOURCE || self::inUse($file_id)) {
+			throw new MessengerRefusal('That attachment is no longer available.');
+		}
+		// The caller's own unsent upload, checked above.
+		SystemBase::rule_checked_write(function () use ($file) { $file->permanent_delete(); });
+	}
+
+	/**
+	 * Delete the uploads no message carries and no group shows, older than
+	 * UNSENT_HOURS. Returns how many went.
+	 */
+	public static function sweepUnsent(int $limit = 500): int {
+		$q = DbConnector::get_instance()->get_db_link()->prepare(
+			'SELECT fil_file_id FROM fil_files
+			  WHERE fil_source = ? AND fil_create_time < ?
+			    AND NOT EXISTS (SELECT 1 FROM msa_message_attachments WHERE msa_fil_file_id = fil_file_id)
+			    AND NOT EXISTS (SELECT 1 FROM eph_entity_photos WHERE eph_fil_file_id = fil_file_id)
+			  ORDER BY fil_file_id LIMIT ' . max(1, $limit));
+		$q->execute(array(self::FILE_SOURCE, gmdate('Y-m-d H:i:s', time() - self::UNSENT_HOURS * 3600)));
+		$gone = 0;
+		foreach ($q->fetchAll(PDO::FETCH_COLUMN) as $file_id) {
+			try {
+				(new File((int)$file_id, TRUE))->permanent_delete();
+				$gone++;
+			} catch (\Throwable $e) {
+				error_log('MessengerUploads::sweepUnsent: file ' . (int)$file_id . ' was not deleted: ' . $e->getMessage());
+			}
+		}
+		return $gone;
 	}
 
 	/**

@@ -59,6 +59,7 @@
  * Validate with `php -l` only — never the file validator, which executes the
  * file it is checking.
  *
+ * @version 1.4.1 - the closing line promises a forced change only where one is set
  * @version 1.4 - the password file is read before the site loads: the file is the caller's
  *                (root's, mode 600), and once the site has loaded this process may no longer
  *                be the user who can read it (includes/RootEntry.php)
@@ -325,7 +326,9 @@ fwrite(STDOUT, "\nPassword reset for {$email}.\n");
 if ($new_email !== '') {
     fwrite(STDOUT, "Account address changed to {$new_email} — sign in with that from now on.\n");
 }
-fwrite(STDOUT, "They will be asked to choose a new password at their next sign-in.\n");
+if (!$chosen) {
+    fwrite(STDOUT, "They will be asked to choose a new password at their next sign-in.\n");
+}
 if ($clear_second_factor) {
     fwrite(STDOUT, "Authenticator app turned off; all trusted devices signed out.\n");
 } elseif ($totp_on) {

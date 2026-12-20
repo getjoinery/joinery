@@ -193,9 +193,14 @@ class DirectSpoolDrain {
 						$replaced_file_ids[] = $old_file_id;
 					}
 				}
-				$db->prepare('UPDATE jdp_direct_spool SET jdp_key_generation = ?
+				$names = (string)$spool->get('jdp_sealed_names');
+				if ($names !== '') {
+					$names = base64_encode($crypto->sealBulkDelivery(
+						$crypto->openBulkDelivery(base64_decode($names), $old_key), $new_public_key));
+				}
+				$db->prepare('UPDATE jdp_direct_spool SET jdp_key_generation = ?, jdp_sealed_names = ?
 					WHERE jdp_direct_spool_id = ?')
-					->execute(array($new_key_generation, intval($spool->key)));
+					->execute(array($new_key_generation, $names !== '' ? $names : null, intval($spool->key)));
 				if ($owns_txn) {
 					$db->commit();
 				}
@@ -230,6 +235,68 @@ class DirectSpoolDrain {
 	}
 
 	/**
+	 * Held deliveries whose parts are sealed to the site's transport key, which
+	 * no unlock opens: each is opened with it and sealed to its owner's vault
+	 * key, parts and names, in one transaction. A part $open_transport throws on
+	 * is sealed to the owner already and its delivery is left as it is.
+	 *
+	 * @return int deliveries moved
+	 */
+	public static function resealFromTransport(callable $open_transport): int {
+		$db = DbConnector::get_instance()->get_db_link();
+		$crypto = new VaultCrypto();
+		$moved = 0;
+		foreach (new MultiDirectSpool(array('state' => DirectSpool::STATE_HELD, 'deleted' => false)) as $spool) {
+			$resolved = DirectRecipients::resolve((string)$spool->get('jdp_recipient'));
+			$public_key = $resolved['vault_public_key'] ?? null;
+			$parts = DirectSpoolPart::forSpool(intval($spool->key));
+			if ($public_key === null || !$parts) {
+				continue;
+			}
+			$plain = array();
+			try {
+				foreach ($parts as $index => $part) {
+					if (!$part->get('jda_is_sealed')) {
+						continue 2;
+					}
+					$plain[$index] = $open_transport($part->bytes());
+				}
+			} catch (\Throwable $e) {
+				continue;
+			}
+			$superseded = array();
+			$owns_txn = !$db->inTransaction(); // a plugin install holds one around its migrations
+			if ($owns_txn) {
+				$db->beginTransaction();
+			}
+			try {
+				foreach ($parts as $index => $part) {
+					$superseded[] = self::replacePartBytes($part, $crypto->sealBulkDelivery($plain[$index], $public_key),
+						intval($spool->get('jdp_usr_user_id')));
+				}
+				$db->prepare('UPDATE jdp_direct_spool SET jdp_key_generation = ? WHERE jdp_direct_spool_id = ?')
+					->execute(array(intval($resolved['key_generation']), intval($spool->key)));
+				if ((string)$spool->get('jdp_sealed_names') === '') {
+					DirectSpoolService::sealNames($spool, $public_key);
+				}
+				if ($owns_txn) {
+					$db->commit();
+				}
+			} catch (\Throwable $e) {
+				if ($owns_txn) {
+					$db->rollBack();
+				}
+				throw $e;
+			}
+			foreach (array_filter($superseded) as $file_id) {
+				(new File($file_id, TRUE))->permanent_delete();
+			}
+			$moved++;
+		}
+		return $moved;
+	}
+
+	/**
 	 * Put a part's re-sealed bytes back wherever the originals lived — on the
 	 * row (base64) when inline, in the private file store when large. jda_hash
 	 * is restated over the new ciphertext so the stored hash keeps describing
@@ -248,12 +315,10 @@ class DirectSpoolDrain {
 		if ($file_id > 0) {
 			require_once(PathHelper::getIncludePath('data/files_class.php'));
 			require_once(PathHelper::getIncludePath('data/users_class.php'));
-			$filename = (string)$part->get('jda_filename');
-			$content_type = (string)$part->get('jda_content_type');
 			$replacement = File::createFromBytes(
 				$sealed_bytes,
-				$filename !== '' ? $filename : 'direct-part',
-				$content_type !== '' ? $content_type : 'application/octet-stream',
+				'direct-part',
+				'application/octet-stream',
 				$owner_id > 0 ? $owner_id : User::USER_SYSTEM,
 				array('fil_private' => true)
 			);

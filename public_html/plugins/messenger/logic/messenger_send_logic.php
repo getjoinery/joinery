@@ -57,6 +57,7 @@ function messenger_send_logic(array $input): LogicResult {
 
 		// Claim the uploads: an upload is a loose file until a message carries
 		// it, and it may only be claimed by the member who made it.
+		MessengerUploads::assertCanSend($conversation);
 		$files = MessengerUploads::claim($attachment_ids, $user_id, $conversation);
 
 		$message = $conversation->add_message($user_id, $body, array(

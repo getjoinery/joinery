@@ -1151,11 +1151,16 @@ Joinery server, database or network. They run from a copy of the Joinery tree
 (`maintenance_scripts/sysadmin_tools/`, loading `includes/MlKem768.php`,
 `XWing.php` and `SealedBox.php` from the `public_html` beside it, with no
 platform bootstrap) on any machine with PHP's sodium and FFI extensions and
-OpenSSL 3.5 or later, which carries ML-KEM (Ubuntu 26.04 ships it). You need
-three things: the encrypted archive, its envelope (the `{archive}.keys.json`
-sidecar beside a standalone archive; for a chain, the manifest JSON, which
-holds it under `envelope`), and the recovery private key from the password
-manager (one line of base64, a 32-byte seed).
+OpenSSL 3.5 or later, which carries ML-KEM. On Ubuntu 26.04 the `php-cli`
+package is all that has to be installed. The five files needed are
+`backup_envelope.php` and `escrow_keypair.php` from `sysadmin_tools/` and the
+three includes, each at the path it has in the tree. Below, `{archive}` is the
+archive's whole file name, ending in `.tar.gz.enc`.
+
+You need three things: the encrypted backup, its envelope (the
+`{archive}.keys.json` sidecar beside a standalone archive; for a chain, its
+newest `manifest-NNNN.json`, which holds it under `envelope`), and the recovery
+private key from the password manager (one line of base64, a 32-byte seed).
 
 Step 1 — recover the data key from the envelope:
 
@@ -1169,34 +1174,78 @@ It derives the public key the private key makes, opens the recipient whose
 recorded fingerprint matches, checks the archive against the sidecar's tamper
 tag, writes the data key to `data_key.txt` (mode 0600) and prints
 `ENVELOPE_KEY_FILE=data_key.txt`; without `--key-out` it prints the data key
-itself. A tag that is missing or wrong exits 3 and no key is written. A chain
-manifest needs no `--archive`: its tags are checked as it opens, and one that
+itself. A tag that is missing or wrong exits 3 and no key is written. An
+archive stored with an offloaded-files index takes that too, as `--index`. A chain
+manifest is given as `--sidecar manifest-NNNN.json` and needs no `--archive`: its
+tags are checked as it opens, and one that
 carries none takes `--manifest-sha256` (Restoring a chain, above). A key that
 opens nothing is refused, naming the recipients the envelope is sealed to, and
 a public key supplied by mistake is named as the public half.
 
 `escrow_keypair.php unseal` opens one sealed value on its own: give it a
 recipient's `sealed` field (base64, on stdin or `--in FILE`) and it prints the
-data key:
+data key. It checks no tamper tag. (`jq` is a package of its own.)
 
 ```bash
 jq -r '.recipients[] | select(.kind == "recovery") | .sealed' {archive}.keys.json \
     | php maintenance_scripts/sysadmin_tools/escrow_keypair.php unseal --private recovery.key
 ```
 
-Step 2 — decrypt the archive (the data key is the passphrase; the cipher is
-recorded in the envelope's `cipher` field, `aes-256-cbc-pbkdf2`):
+Step 2 — decrypt and unpack (the data key is the passphrase; the cipher is
+recorded in the envelope's `cipher` field, `aes-256-cbc-pbkdf2`). A standalone
+archive:
 
 ```bash
-openssl enc -d -aes-256-cbc -pbkdf2 -pass file:data_key.txt \
-    -in {archive}.tar.gz.enc -out {archive}.tar.gz
+openssl enc -d -aes-256-cbc -pbkdf2 -pass file:data_key.txt -in {archive} | tar -xz
 ```
 
-Then shred `data_key.txt`. The same two steps work with the site key: pass
-`config/backup_site_key` as `--private` — and that is all the
-platform's own restore path does. A chain restores by decrypting the full plus
-each incremental with the one data key from the chain manifest's envelope and
-applying them oldest-first.
+It unpacks into one folder named for the archive: the site's files in
+`project_files/`, the database dump (`*.sql.gz.enc`) and `backup_info.txt`,
+which repeats these steps with this backup's own file names.
+
+A chain keeps the parts of each run in separate files, numbered by run from
+`0000`:
+
+| File | Holds | Unpacks as |
+|---|---|---|
+| `data-NNNN.tar.gz.enc` | Everything in the site but its code | a folder named for the site |
+| `code-NNNN.tar.gz.enc` | The code | `public_html/`, which belongs inside the site's folder |
+| `db-NNNN.sql.gz.enc` | The whole database as of that run | SQL |
+| `meta-NNNN.tar.gz.enc` | `shape.json` and the web server's virtual host | loose files |
+| `objects-NNNN.json.gz` | The index of offloaded files, not encrypted | JSON |
+
+Check each file against the `sha256` the manifest gives it, then unpack every
+data archive up to the run you want, oldest first, and every code archive the
+same way into the site's folder. `{site}` is the folder the data archives make:
+
+```bash
+for f in data-*.tar.gz.enc; do
+    openssl enc -d -aes-256-cbc -pbkdf2 -pass file:data_key.txt -in "$f" \
+        | tar --incremental -xzf - || break
+done
+for f in code-*.tar.gz.enc; do
+    openssl enc -d -aes-256-cbc -pbkdf2 -pass file:data_key.txt -in "$f" \
+        | tar --incremental -xzf - -C {site} || break
+done
+```
+
+**`--incremental` is what removes the files that were deleted between runs.**
+Without it every file ever deleted comes back, and nothing says so. It removes
+whatever the archive does not list, so unpack into an empty folder, never over
+a live site. To stop at an earlier run, leave the later files out.
+
+Step 3 — the database is encrypted on its own, with the same data key, in a
+standalone archive and in a chain alike. A chain needs only the dump of the run
+you want. Load it into an empty database:
+
+```bash
+openssl enc -d -aes-256-cbc -pbkdf2 -pass file:data_key.txt -in {dump}.sql.gz.enc \
+    | gunzip | psql -U postgres -d {database}
+```
+
+Then shred `data_key.txt`. The same steps work with the site key: pass
+`config/backup_site_key` as `--private` — and that is all the platform's own
+restore path does.
 
 A tamper tag can be checked with stock `openssl` as well, in two steps because
 the tag key is raw bytes. Write the statement (*Tamper tags*, above) to a file,
@@ -1323,6 +1372,8 @@ as a deliberate rotation. Three properties make it safe:
 - **The next run starts a fresh chain.** A chain cannot change recipients
   mid-life, so the runner ends the current chain when the recovery recipient no
   longer matches (`recovery_rotated`) and the new chain seals to the new key.
+  Where the site's agent holds the old key on record, that happens once the
+  change is confirmed; until then backups go on, sealed to the previous key.
 - **A restore never undoes it.** A database restored from before a rotation
   holds the key rotated away from. `restore_database.sh` reads the proven key
   the database holds before the load and writes it back after, saying so; an
@@ -2363,6 +2414,11 @@ post; the lock days field shows only for a provider that takes object lock
 A site's first enabled target becomes where its backups go
 (`backup_target_id`) as it is saved. Nothing ever picks "the one enabled
 target" later.
+
+**Send backups here**, beside a target on the Backups page, moves the site's
+backups to it. The target is tested first, and one that fails changes nothing.
+The next run starts a full chain there; what the earlier target holds stays and
+ages out.
 
 The file store is a target row too, of purpose files (`bkt_purpose`), set up on
 the Cloud Storage page through the same form in its files mode

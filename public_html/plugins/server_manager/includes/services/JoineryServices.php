@@ -69,6 +69,22 @@ class JoineryServices {
 		return $raw === '' ? 14 : max(0, intval($raw));
 	}
 
+	/**
+	 * Is this active row past its date but still inside the grace? Everything
+	 * the customer rents keeps working until the day the notices name
+	 * (ServiceTenantLadder::graceEnds). A row the reconcile has not seen lapse
+	 * yet is counted from the paid-through date itself.
+	 */
+	public static function inGrace(ServiceTenant $row, ?string $now = null): bool {
+		if ((string)$row->get('svt_state') !== ServiceTenant::STATE_ACTIVE
+				|| trim((string)$row->get('svt_paid_until')) === '' || $row->entitled($now)) {
+			return false;
+		}
+		$from = trim((string)$row->get('svt_lapse_time')) !== '' ? 'svt_lapse_time' : 'svt_paid_until';
+		$ends = ServiceTenantLadder::graceEnds($row, $from, self::graceDays());
+		return $ends !== null && ($now ?? gmdate('Y-m-d H:i:s')) <= $ends;
+	}
+
 	/** Days before a paid-through date that the reminders begin. Blank reads as the default. */
 	public static function noticeDays(): int {
 		$raw = trim((string)Globalvars::get_instance()->get_setting('server_manager_services_notice_days', false, true));

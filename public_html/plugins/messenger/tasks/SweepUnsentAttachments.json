@@ -1,0 +1,6 @@
+{
+  "name": "Delete unsent chat attachments",
+  "description": "Deletes photos and files that were added to a message but never sent, a day after they were uploaded.",
+  "activate_on_install": true,
+  "default_frequency": "hourly"
+}

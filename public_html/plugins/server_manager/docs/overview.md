@@ -2040,8 +2040,9 @@ adopts the run ledger files in a space; they are the plane's own record.
 **The reconcile** is the `Services` phase of `ServerManagerAdvanceProvisioning`
 (`ServiceTenantWatch`), last, every tick. Per tenant row: the allowance is
 re-read and a changed one re-sets the subaccount limit; the date is compared
-every pass and the row walked down the ladder — `server_manager_services_grace_days`
-(14) after the date passes the row is suspended (mail's subaccount closed;
+every pass and the row walked down the ladder — mail goes on sending and backup
+storage goes on taking backups for `server_manager_services_grace_days`
+(14) after the date passes (`JoineryServices::inGrace()`), then the row is suspended (mail's subaccount closed;
 the backup storage broker refusing) and the retention clock starts, and a new date at
 any point before the prune reactivates in place; an act the provider refused
 (unreachable) is retried next pass. Mail's figure is read from the provider

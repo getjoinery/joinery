@@ -83,6 +83,20 @@ chk "restarted true" "$(jv "$T/out.json" restarted)" "true"
 chk "restart ran once, naming the container" "$(grep -c '^restart siteone$' "$T/calls")" "1"
 chk "no other verb but ps, inspect and restart" "$(grep -v -E '^(ps |inspect |restart siteone$)' "$T/calls" | wc -l)" "0"
 
+echo "=== The host's outbound limits are put back after a restart ==="
+printf '#!/bin/bash\necho "systemctl $*" >> "%s/limits"; echo noise; exit "${STUB_LIMITS_RC:-0}"\n' "$T" > "$T/bin/systemctl"; chmod +x "$T/bin/systemctl"
+rm -f "$T/calls" "$T/was_restarted" "$T/limits"
+RESTART_CONTAINER_ETC="$T/etc" PATH="$T/bin:$PATH" bash "$SCRIPT" siteone > "$T/out.json" 2>/dev/null
+chk "a host without the unit is asked nothing" "$([ -e "$T/limits" ] && cat "$T/limits" || echo none)" "none"
+mkdir -p "$T/etc/systemd/system"; : > "$T/etc/systemd/system/joinery-limits.service"
+rm -f "$T/calls" "$T/was_restarted"
+RESTART_CONTAINER_ETC="$T/etc" STUB_LIMITS_RC=1 PATH="$T/bin:$PATH" bash "$SCRIPT" siteone > "$T/out.json" 2>/dev/null; rc=$?
+chk "the unit is started once" "$(cat "$T/limits")" "systemctl start joinery-limits.service"
+chk "its failure changes neither the answer nor the object" "$rc:$(jv "$T/out.json" restarted)" "0:true"
+rm -f "$T/calls" "$T/was_restarted" "$T/limits"
+RESTART_CONTAINER_ETC="$T/etc" STUB_RESTART_RC=1 PATH="$T/bin:$PATH" bash "$SCRIPT" siteone > /dev/null 2>&1
+chk "a refused restart leaves them alone" "$([ -e "$T/limits" ] && echo asked || echo none)" "none"
+
 echo "=== A refused restart is reported, not hidden ==="
 rm -f "$T/calls" "$T/was_restarted"
 STUB_RESTART_RC=1 PATH="$T/bin:$PATH" bash "$SCRIPT" siteone > "$T/refused.json" 2>/dev/null; rc=$?

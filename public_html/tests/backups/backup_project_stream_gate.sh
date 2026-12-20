@@ -172,6 +172,29 @@ openssl enc -d -aes-256-cbc -pbkdf2 -pass fd:3 -in "$sd" 3< "$W/key" | gunzip > 
 chk "the dumps decrypt to the same SQL" "$(diff <(grep -v '^\\\(un\)\?restrict ' "$W/x/file.sql") <(grep -v '^\\\(un\)\?restrict ' "$W/x/stream.sql") >/dev/null && echo same || echo differ)" "same"
 chk "and the SQL carries the rows" "$(grep -c "^1	one$" "$W/x/stream.sql")" "1"
 
+# ── The instructions inside the archive run as they are written ─────────────
+echo "== backup_info.txt's own steps open the archive =="
+INFO="$F/backup_info.txt"
+chk "step 1 gives open the archive its tamper tag is checked against" \
+    "$(grep -cF -- "open --sidecar $PROJ-file.tar.gz.enc.keys.json --archive $PROJ-file.tar.gz.enc --private" "$INFO")" "1"
+# The written lines, with only the key's place changed and the output kept in a file.
+mkdir -p "$W/x/hand"
+sed -n 's,^ *\(openssl enc .*| tar -xz\)$,\1,p' "$INFO" | sed "s,/tmp/k,$W/key,g" > "$W/x/hand/extract.sh"
+sed -n 's,^ *\(openssl enc .*| gunzip\) | psql .*,\1,p' "$INFO" | sed "s,/tmp/k,$W/key,g" > "$W/x/hand/dump.sh"
+cp "$W/file/$PROJ-file.tar.gz.enc" "$W/x/hand/"
+( cd "$W/x/hand" && bash extract.sh </dev/null >/dev/null 2>&1 ); RC=$?
+chk "the extract line works with no prompt" "$RC" "0"
+( cd "$W/x/hand/$PROJ-file" && bash ../dump.sh </dev/null > ../hand.sql 2>/dev/null ); RC=$?
+chk "the database line works with no prompt" "$RC" "0"
+chk "and gives the same SQL" "$(cmp -s "$W/x/hand/hand.sql" "$W/x/file.sql" && [ -s "$W/x/hand/hand.sql" ] && echo same || echo differ)" "same"
+
+mkdir -p "$W/plain"
+bash "$BACKUP" "$PROJ" --non-interactive --plaintext --output-dir "$W/plain" --project-dir "$W/site" --name "$PROJ-plain" >/dev/null 2>&1
+tar -xzf "$W/plain/$PROJ-plain.tar.gz" -C "$W/plain" 2>/dev/null
+sed -n 's,^ *\(gunzip -c .*\) | psql .*,\1,p' "$W/plain/$PROJ-plain/backup_info.txt" > "$W/plain/dump.sh"
+( cd "$W/plain/$PROJ-plain" && bash ../dump.sh > ../hand.sql 2>/dev/null )
+chk "a plaintext backup's database line gives its SQL" "$(grep -c "^1	one$" "$W/plain/hand.sql")" "1"
+
 # ── restore_project.sh accepts it ───────────────────────────────────────────
 echo "== restore_project.sh reads the streamed archive =="
 cp "$W/stream/out.enc" "$W/x/$PROJ-stream.tar.gz.enc"

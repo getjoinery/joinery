@@ -288,7 +288,9 @@ the domain seals content), so the tiers behave as:
   at the next unlock, running each delivery's deferred `gate` then `ingest`. A
   spooled delivery for a deactivated plugin is held sealed until reactivation or
   expires quietly with the spool's retention; nothing is ever returned to the
-  sender. Held parts are sealed straight to the recipient's vault keypair, so
+  sender. The attachment names and types, which the sender lists in the clear,
+  are sealed to the same key as the delivery starts waiting
+  (`DirectSpoolService::sealNames()`). Held parts are sealed straight to the recipient's vault keypair, so
   the spool is a `reseals: true` vault consumer: on a key rotation
   `DirectSpoolDrain::resealForUser()` re-seals every held delivery's sealed
   parts to the new keypair (each delivery atomically, alongside its
@@ -394,6 +396,12 @@ delivery lands in the *same* Direct spool a locally accepted one does, and the
 ordinary unlock drain gates and ingests it. One deferred path, not two — which is
 what keeps the no-bounce, held-plugin and decline-is-a-local-disposition rules in
 one place.
+
+Where the recipient has no vault key, or one only their browser holds, the relay
+names the site's transport key to the sender. The pull opens those parts with it
+(`DirectRelayIngest::openTransportParts()`): a mailbox with no vault gets the
+message at once, and one with a vault has the parts sealed to that vault and held
+like any other.
 
 **The relay never signs, and the box never trusts it to.** The instance signing key
 stays on the box, exactly as DKIM's does; the relay transports an app-signed request

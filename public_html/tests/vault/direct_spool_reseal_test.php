@@ -102,7 +102,26 @@ DirectSpoolService::storeRelayedPart((int)$other->key, 0,
 	array('role' => 'body_text', 'content_type' => 'text/plain'),
 	$other_sealed, true, DirectProtocol::hashBytes($other_sealed), $user_id);
 
+// Its names are sealed when it starts waiting, and follow the key.
+$named = spool_row($user_id, 1, DirectSpool::STATE_HELD);
+$named->set('jdp_manifest', json_encode(array(array('role' => 'attachment', 'filename' => 'lab-results.pdf', 'content_type' => 'application/pdf', 'content_id' => '', 'size' => 5))));
+$named->save();
+$named_sealed = $crypto->sealBulkDelivery(random_bytes(DirectSpoolPart::INLINE_MAX_BYTES + 10), $old_public);
+DirectSpoolService::storeRelayedPart((int)$named->key, 0,
+	array('role' => 'attachment', 'content_type' => 'application/pdf', 'filename' => 'lab-results.pdf'),
+	$named_sealed, true, DirectProtocol::hashBytes($named_sealed), $user_id);
+DirectSpoolService::sealNames($named, $old_public);
+$named_part = DirectSpoolPart::forSpool((int)$named->key)[0];
+$named_file = new File((int)$named_part->get('jda_fil_file_id'), TRUE);
+$readable = json_encode(array(spool_part_raw((int)$named_part->key), $named->get('jdp_manifest'), $named_file->get('fil_title'), $named_file->get('fil_name')));
+check(strpos($readable, 'lab-results') === false && strpos($readable, 'application\/pdf') === false && strpos($readable, 'application\\/pdf') === false,
+	'a waiting delivery shows no attachment name or type', $readable);
+check($named->openNames($old_secret)[0]['filename'] === 'lab-results.pdf', 'its recipient\'s key opens them');
+
 DirectSpoolDrain::resealForUser($user_id, $old_secret, 1, $new_public, 2);
+$named->load();
+check($named->openNames($new_secret)[0] === array('filename' => 'lab-results.pdf', 'content_id' => '', 'content_type' => 'application/pdf'),
+	'after a key rotation the new key opens them');
 
 $spool_after = new DirectSpool((int)$spool->key, TRUE);
 check((int)$spool_after->get('jdp_key_generation') === 2, 'the delivery moved to the new generation');

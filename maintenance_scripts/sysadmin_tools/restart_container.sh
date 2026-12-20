@@ -3,6 +3,8 @@
 # restart_container.sh - restart one of this host's Joinery containers, and say
 # what its state was before and after, as ONE JSON object on stdout.
 #
+# Version: 1.4 - the host's outbound limits are put back at once (joinery-limits): a restart gives the
+#                site a new bridge with none, and the timer took up to five minutes
 # Version: 1.3 - a container being replaced (recreate_site.sh's mark, /etc/joinery/sites/{site}/replacing,
 #                under an hour old) is refused: a restart in the middle of the swap would start the old
 #                container again (specs/multi_tenant_host_hardening.md D9).
@@ -106,6 +108,11 @@ BEFORE="$(state_object)"
 RESTARTED=false
 if timeout "$RESTART_TIMEOUT" "$ENGINE" restart "$NAME" >/dev/null 2>&1; then
     RESTARTED=true
+    # The restart made the site's bridge anew, without its limits. The host's
+    # unit puts them back; where it fails its timer runs within five minutes.
+    if [[ -f "${RESTART_CONTAINER_ETC:-/etc}/systemd/system/joinery-limits.service" ]]; then
+        timeout 30 systemctl start joinery-limits.service >/dev/null 2>&1 || true
+    fi
 fi
 AFTER="$(state_object)"
 

@@ -5,6 +5,8 @@
  * Provides validation, rollback, and theme/plugin preservation functionality
  * used by both web-based (upgrade.php) and command-line (build_dev_from_source.sh) deployment systems.
  *
+ * @version 1.27 - preserveReason() reads an Updates from Joinery mark root has not written yet (queuedUpdateMarks()):
+ *                 an upgrade in the minute after Keep my changes replaced the edit it was pressed to keep
  * @version 1.25 - publishes(): a site another management node manages never writes a new release number; it
  *                republishes what it received, or has nothing to publish (specs/release_from_one_page.md WP1)
  * @version 1.24 - deliveredVersion(), atOrBelowDelivered() and nextReleasePatch(): a number upstream delivered, and every one below it, is spent, with or without a release row here
@@ -1625,14 +1627,19 @@ class DeploymentHelper {
      *   3. the incoming manifest says receives_upgrades: false — a package
      *      published as preserved-on-deploy.
      *
+     * The operator's word may still be on its way: the page queues the write
+     * for root, which takes a minute or two. A queued mark is read as if the
+     * live manifest already said it (queuedUpdateMarks()).
+     *
      * A manifest that is missing or not JSON is read as saying nothing.
      *
      * @param string $live_path         The installed directory
      * @param string $stage_path        Where the incoming copy is, if there is one
      * @param string $manifest_filename 'theme.json' or 'plugin.json'
+     * @param array|null $queued        queuedUpdateMarks(), read here when not given
      * @return string
      */
-    public static function preserveReason($live_path, $stage_path, $manifest_filename) {
+    public static function preserveReason($live_path, $stage_path, $manifest_filename, $queued = null) {
         if (!is_dir($stage_path)) {
             return 'not in staging';
         }
@@ -1655,13 +1662,60 @@ class DeploymentHelper {
             }
             return $manifest['receives_upgrades'];
         };
-        if ($flag($live_path) === false) {
+        $queued = $queued ?? self::queuedUpdateMarks();
+        $mark = ($manifest_filename === 'theme.json' ? 'theme' : 'plugin') . '/' . basename($live_path);
+        if (array_key_exists($mark, $queued)) {
+            if ($queued[$mark] === false) {
+                return 'local fork (Updates from Joinery was just turned off)';
+            }
+        } elseif ($flag($live_path) === false) {
             return 'local fork (live manifest says receives_upgrades=false)';
         }
         if ($flag($stage_path) === false) {
             return 'published as preserved (incoming manifest says receives_upgrades=false)';
         }
         return '';
+    }
+
+    /**
+     * The Updates from Joinery marks the operator has set that root has not
+     * written into a manifest yet: 'plugin/name' or 'theme/name' => bool, the
+     * newest request for a name winning. Waiting and running requests both
+     * count. RootState is core and does not self-update with this file, so a
+     * site whose core predates it has nothing queued to read.
+     *
+     * @param string|null $queue_dir   The request queue (a test's own)
+     * @param string|null $running_dir Where a request is while root works on it
+     * @return array<string,bool>
+     */
+    public static function queuedUpdateMarks($queue_dir = null, $running_dir = null) {
+        if ($queue_dir === null) {
+            if (!class_exists('RootState')) {
+                return array();
+            }
+            $queue_dir = RootState::queueDir();
+            $running_dir = RootState::outcomeDir() . '/running';
+        }
+        $found = array();
+        foreach (array($queue_dir, $running_dir) as $dir) {
+            foreach ($dir === null ? array() : (glob($dir . '/*.json') ?: array()) as $path) {
+                $body = json_decode((string)@file_get_contents($path), true);
+                $args = is_array($body) ? ($body['args'] ?? null) : null;
+                if (($body['kind'] ?? null) !== 'set_receives_upgrades' || !is_array($args)
+                        || !is_string($args['name'] ?? null) || !array_key_exists('value', $args)) {
+                    continue;
+                }
+                $type = ($args['type'] ?? 'theme') === 'plugin' ? 'plugin' : 'theme';
+                // The name opens with the second it was asked in.
+                $found[basename($path, '.json')] = array($type . '/' . $args['name'], !empty($args['value']));
+            }
+        }
+        ksort($found, SORT_STRING);
+        $marks = array();
+        foreach ($found as $mark) {
+            $marks[$mark[0]] = $mark[1];
+        }
+        return $marks;
     }
 
     // ============================================

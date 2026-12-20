@@ -526,7 +526,25 @@ $row = ServiceTenant::forKey($key_id, 'shelf');
 check(ShelfBroker::refusal($row) === '', 'a new date makes it writable again in place');
 $row->set('svt_paid_until', '2020-01-01 00:00:00');
 $row->save();
-check(strpos(ShelfBroker::refusal($row), 'has passed') !== false, 'a date in the past refuses even while the row is still active');
+check(strpos(ShelfBroker::refusal($row), 'has passed') !== false, 'a date long past refuses even while the row is still active');
+// The grace: the notices say everything keeps working until it ends.
+$grace = JoineryServices::graceDays();
+$days_ago = function (float $d) { return gmdate('Y-m-d H:i:s', time() - (int)round($d * 86400)); };
+$row->set('svt_paid_until', $days_ago(1));
+$row->set('svt_lapse_time', null);
+check($grace > 2 && ShelfBroker::refusal($row) === '', 'a date passed yesterday still writes, before the reconcile has seen it');
+$row->set('svt_lapse_time', $days_ago(0.9));
+$row->save();
+check(ShelfBroker::refusal($row) === '', 'and after it has: the row is in its grace');
+$graced = ShelfBroker::beginRun($row, 'site', 'chain-grace', array(array('name' => 'chain-grace/a', 'bytes' => 1)));
+$put = ShelfBroker::sign($row, (int)$graced['run_id'], 'chain-grace/a', 'put', array('bytes' => 1));
+check((int)$graced['run_id'] > 0 && !empty($put['url']), 'a run begins and is signed inside the grace');
+ShelfBroker::abortRun(new ShelfRun((int)$graced['run_id'], TRUE), 'harness: done');
+$row->set('svt_paid_until', $days_ago($grace + 2));
+$row->set('svt_lapse_time', $days_ago($grace + 1));
+check(strpos(ShelfBroker::refusal($row), 'has passed') !== false, 'past the grace it is refused, whether or not the reconcile has suspended it yet');
+$row->set('svt_lapse_time', null);
+$row->save();
 $row->set('svt_paid_until', '2031-01-01 00:00:00');
 $row->save();
 

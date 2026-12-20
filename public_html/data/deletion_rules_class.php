@@ -8,6 +8,7 @@ require_once(PathHelper::getIncludePath('includes/SystemBase.php'));
  * when a parent record is permanently deleted. Rules are auto-registered during
  * database updates by scanning all model classes for foreign key patterns.
  *
+ * @version 1.7 - a sandboxed plugin's own tables count as declared: its rules are registered before its row names them
  * @version 1.6 - registerModelRules() registers nothing pruneOrphanedRules() would drop: a source table no model declares
  * @version 1.5 - registerModelRules() writes nothing when the rules it works out are the ones stored (every sync rewrote them all)
  * @version 1.4 - a sandboxed plugin's model (SandboxRecord) is left out of the prefix map, so its prefix never
@@ -183,6 +184,13 @@ class DeletionRule extends SystemBase {
         // first sync after the table and its model exist registers it.
         $absent = self::tablesAbsentFromDatabase(array_unique(array_column($pending, 1)));
         $declared = self::getModelRegistry()['all_tables'];
+        // The registry reads sandboxed plugins from their rows, and an install
+        // makes the tables and their rules before it saves the row.
+        if ($sandboxed) {
+            foreach (SandboxModels::classesFor($model_class::sandboxPlugin()) as $own_class) {
+                $declared[$own_class::$tablename] = true;
+            }
+        }
         $pending = array_values(array_filter($pending, function ($p) use ($absent, $declared) {
             return !isset($absent[$p[1]]) && isset($declared[$p[1]]);
         }));

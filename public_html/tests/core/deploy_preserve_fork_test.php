@@ -19,6 +19,7 @@
  *
  * Run: php tests/run.php --only=tests/core/deploy_preserve_fork_test.php
  *
+ * @version 1.2 - a mark still queued for root counts
  * @version 1.1 - a live sandboxed plugin is kept
  * @version 1.0
  */
@@ -158,6 +159,43 @@ file_put_contents("$live/theme/forked/theme.json", json_encode($manifest));
 $put($stage, 'theme', 'forked', array('receives_upgrades' => true, 'version' => '1.4.0'), 'incoming');
 $result = DeploymentHelper::copyPreservedToStaging($live, $stage, false);
 check($marker($stage, 'theme', 'forked') === 'incoming', 'after updates are turned on the incoming copy stands');
+
+section('queuedUpdateMarks(): a mark root has not written yet counts');
+
+$queue = "$work/queue";
+@mkdir("$queue/running", 0770, true);
+$ask = function (string $id, string $type, string $name, bool $value, string $sub = '', string $kind = 'set_receives_upgrades') use ($queue) {
+	file_put_contents("$queue/$sub$id.json", json_encode(array('kind' => $kind,
+		'args' => array('type' => $type, 'name' => $name, 'value' => $value))));
+};
+check(DeploymentHelper::queuedUpdateMarks("$work/none", "$work/none/running") === array(), 'no queue says nothing');
+$ask('1800000001-aaaaaaaa', 'plugin', 'kept', false);
+$ask('1800000002-aaaaaaaa', 'theme', 'keptskin', false, 'running/');
+$ask('1800000003-aaaaaaaa', 'plugin', 'turned', false);
+$ask('1800000004-aaaaaaaa', 'plugin', 'turned', true);
+$ask('1800000005-aaaaaaaa', 'plugin', 'other', false, '', 'install_plugin');
+file_put_contents("$queue/1800000006-aaaaaaaa.json", '{broken');
+$marks = DeploymentHelper::queuedUpdateMarks($queue, "$queue/running");
+check($marks == array('plugin/kept' => false, 'theme/keptskin' => false, 'plugin/turned' => true),
+	'waiting and running marks are read, the newest wins, other requests and broken files are not marks', json_encode($marks));
+
+$live = "$work/queued/live";
+$stage = "$work/queued/stage";
+foreach (array('plugins' => 'kept', 'theme' => 'keptskin') as $sub => $name) {
+	$file = $sub === 'theme' ? 'theme.json' : 'plugin.json';
+	$put($live, $sub, $name, array('receives_upgrades' => true), 'edited');
+	$put($stage, $sub, $name, array('receives_upgrades' => true), 'incoming');
+	check(DeploymentHelper::preserveReason("$live/$sub/$name", "$stage/$sub/$name", $file, array()) === '',
+		"$name: with nothing queued the incoming copy stands");
+	check(strpos(DeploymentHelper::preserveReason("$live/$sub/$name", "$stage/$sub/$name", $file, $marks), 'local fork') === 0,
+		"$name: Keep my changes protects the edit before root has written the mark");
+}
+check(DeploymentHelper::preserveReason("$live/theme/keptskin", "$stage/theme/keptskin", 'theme.json', array('plugin/keptskin' => false)) === '',
+	'a plugin\'s mark says nothing about a theme of the same name');
+$put($live, 'plugins', 'turned', array('receives_upgrades' => false), 'edited');
+$put($stage, 'plugins', 'turned', array('receives_upgrades' => true), 'incoming');
+check(DeploymentHelper::preserveReason("$live/plugins/turned", "$stage/plugins/turned", 'plugin.json', $marks) === '',
+	'a queued true replaces the fork, as the page said the next deploy would');
 
 $rmtree($work);
 harness_finish();

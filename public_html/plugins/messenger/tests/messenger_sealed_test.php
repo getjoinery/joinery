@@ -30,6 +30,7 @@
  *
  * Run: php tests/run.php db --filter=messenger_sealed
  *
+ * @version 1.5 - an upload nobody sent: refused while locked, deleted on discard, swept after a day
  * @version 1.4 - window store is RamStore: no APCu probe, a CLI process holds windows as the web does
  * @version 1.3 - X-Wing test vaults
  * @version 1.2 - Nothing leaves unsealed add-on, picker add-ons, fold migration
@@ -232,7 +233,39 @@ check(SealedFileContainer::openBytes((string)$stored, $key) === $plain_bytes,
 lock_everyone(array($alice, $bob, $carol));
 check(ConversationSealing::attachmentKey($attachment) === null,
 	'with nobody present there is no key, so the bytes stay closed');
+$refused = '';
+try { MessengerUploads::assertCanSend($room); } catch (MessengerRefusal $e) { $refused = $e->getMessage(); }
+check(strpos($refused, 'unlock your vault') !== false, 'and a photo for it is refused before its bytes are stored');
 open_window($alice);
+$refused = '';
+try { MessengerUploads::assertCanSend($room); } catch (MessengerRefusal $e) { $refused = $e->getMessage(); }
+check($refused === '', 'unlocked, it is taken');
+
+section('an upload nobody sent does not stay on the server');
+$unsent = function (int $hours) use ($alice, $suffix) {
+	$file = File::createFromBytes('UNSENT-' . $suffix . $hours, 'unsent-' . $hours . '-' . $suffix . '.txt', 'text/plain',
+		$alice['id'], array('fil_private' => true, 'fil_source' => MessengerUploads::FILE_SOURCE));
+	harness_register_model('File', (int)$file->key);
+	$file->set('fil_create_time', gmdate('Y-m-d H:i:s', time() - $hours * 3600));
+	$file->save();
+	return (int)$file->key;
+};
+$old = $unsent(30);
+$new = $unsent(1);
+$sent = (int)$attachment->key;
+$attachment->set('fil_create_time', gmdate('Y-m-d H:i:s', time() - 30 * 3600));
+$attachment->save();
+MessengerUploads::sweepUnsent();
+check(!File::check_if_exists($old), 'one a day old is deleted');
+check(File::check_if_exists($new), 'one from the last hour is still in someone\'s composer');
+check(File::check_if_exists($sent), 'and one a message carries stays, however old');
+$refusal_of = function (int $id, int $user_id) {
+	try { MessengerUploads::discard($id, $user_id); return ''; } catch (MessengerRefusal $e) { return $e->getMessage(); }
+};
+check($refusal_of($new, $bob['id']) !== '' && File::check_if_exists($new), 'nobody else can delete an upload');
+check($refusal_of($sent, $alice['id']) !== '' && File::check_if_exists($sent), 'nor its owner once it is sent');
+check($refusal_of($new, $alice['id']) === '' && !File::check_if_exists($new), 'taking it out of the composer deletes it');
+$attachment->load();
 
 // =====================================================================
 section('adding a member grants the key; removing takes it away');

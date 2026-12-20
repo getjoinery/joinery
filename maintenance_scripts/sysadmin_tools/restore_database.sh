@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+#Version 3.23 - The key canary check finds the site by its database name (site_config_of_database), as the
+#   hand-over to the site's role does: it waited for a CONFIG_FILE no caller sets, so it never warned
 #Version 3.22 - Every psql this script runs reports errors tersely (VERBOSITY=terse): the message, with no
 #   DETAIL and no CONTEXT line. A failed load used to print the row it stopped on
 #   (CONTEXT: COPY table, line N: the whole row), and this script's output leaves the machine in a job's result
@@ -750,6 +752,36 @@ SQL
     return 0
 }
 
+# The site DB_NAME belongs to is the one whose config names it as dbname, never
+# a config found by path or by guess: on a host with several sites, another
+# site's config would hand this database to another site's role. Sets SITE_CFG
+# (empty when no site names it: a rehearsal copy under another name) and
+# SITE_CFG_KEY, dbname or dbname_test. The literals are read as PHP reads them
+# (_config_value.php); an engine run from a copy without its reader (a tools
+# copy that took only sysadmin_tools) reads the identifiers with sed, which the
+# names here (database and role names, never a password) are safe for.
+CONFIG_READER="$TOOLS_DIR/../install_tools/_config_value.php"
+read_literal() {  # FILE NAME
+    if [ -f "$CONFIG_READER" ]; then
+        php "$CONFIG_READER" "$1" "$2" 2>/dev/null
+    else
+        sed -n "s/^[[:space:]]*\$this->settings\['$2'\][[:space:]]*=[[:space:]]*'\([^']*\)'.*/\1/p" "$1" 2>/dev/null | head -n 1
+    fi
+}
+site_config_of_database() {
+    local cfg key
+    SITE_CFG=""; SITE_CFG_KEY=""
+    for cfg in /var/www/html/*/config/Globalvars_site.php; do
+        [ -r "$cfg" ] || continue
+        for key in dbname dbname_test; do
+            if [ "$(read_literal "$cfg" "$key")" = "$DB_NAME" ]; then
+                SITE_CFG="$cfg"; SITE_CFG_KEY="$key"
+                return 0
+            fi
+        done
+    done
+}
+
 # Every secret setting, and every other sealed value, is sealed with the
 # secret_box_key of the site it was written on, and a database dump does not
 # carry it (config/Globalvars_site.php does). Loaded on a site with another
@@ -757,9 +789,10 @@ SQL
 # so after the load. The restore has succeeded either way, so this only warns,
 # loudly, with the remedy.
 check_secret_key() {
-    [ -n "${CONFIG_FILE:-}" ] || return 0
     local public_html state
-    public_html="$(dirname "$(dirname "$CONFIG_FILE")")/public_html"
+    site_config_of_database
+    [ -n "$SITE_CFG" ] || return 0
+    public_html="$(dirname "$(dirname "$SITE_CFG")")/public_html"
     [ -f "${public_html}/includes/PathHelper.php" ] && command -v php >/dev/null 2>&1 || return 0
     # Only for the site's own database: a restore into another (a backup
     # verification's scratch copy) is not what the site's code would read.
@@ -792,36 +825,15 @@ reown_to_site_role() {
         info "ℹ Restored as '$DB_USER', which owns what it created."
         return 0
     fi
-    # The site this database belongs to is the one whose config names it as
-    # dbname, never a config found by path or by guess: on a host with several
-    # sites, another site's config would hand this database to another site's
-    # role. A database no site names (a rehearsal copy under another name) has
-    # no role to go to and stays with the restorer, as before.
-    # The literals are read as PHP reads them (_config_value.php), and a site's
-    # test database (dbname_test) counts too: left owned by the restorer, the
-    # test runner, as the role, could not drop it on its next rebuild. An engine
-    # run from a copy without its reader (a tools copy that took only
-    # sysadmin_tools) reads the three identifiers with sed, which the names
-    # here (database and role names, never a password) are safe for, and says so.
-    local cfg role="" site_cfg="" key reader="$TOOLS_DIR/../install_tools/_config_value.php"
-    read_literal() {  # FILE NAME
-        if [ -f "$reader" ]; then
-            php "$reader" "$1" "$2" 2>/dev/null
-        else
-            sed -n "s/^[[:space:]]*\$this->settings\['$2'\][[:space:]]*=[[:space:]]*'\([^']*\)'.*/\1/p" "$1" 2>/dev/null | head -n 1
-        fi
-    }
-    [ -f "$reader" ] || info "ℹ ${reader} is not beside this engine; the site's config is read with sed for the hand-over."
-    for cfg in /var/www/html/*/config/Globalvars_site.php; do
-        [ -r "$cfg" ] || continue
-        for key in dbname dbname_test; do
-            if [ "$(read_literal "$cfg" "$key")" = "$DB_NAME" ]; then
-                site_cfg="$cfg"
-                role="$(read_literal "$cfg" "dbusername${key#dbname}")"
-                break 2
-            fi
-        done
-    done
+    # A database no site names (a rehearsal copy under another name) has no role
+    # to go to and stays with the restorer. A site's test database (dbname_test)
+    # counts too: left owned by the restorer, the test runner, as the role, could
+    # not drop it on its next rebuild.
+    local role="" site_cfg
+    [ -f "$CONFIG_READER" ] || info "ℹ ${CONFIG_READER} is not beside this engine; the site's config is read with sed for the hand-over."
+    site_config_of_database
+    site_cfg="$SITE_CFG"
+    [ -z "$site_cfg" ] || role="$(read_literal "$site_cfg" "dbusername${SITE_CFG_KEY#dbname}")"
     if [ -z "$site_cfg" ]; then
         info "ℹ No site names '$DB_NAME' as its database: it stays owned by '$DB_USER'."
         return 0

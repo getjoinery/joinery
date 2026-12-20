@@ -4,6 +4,7 @@
 # stopped, or start it again, and say what became of it, as ONE JSON object on
 # stdout.
 #
+# Version: 1.3 - a started site gets the host's outbound limits back at once (joinery-limits), as a restart does
 # Version: 1.2 - a container being replaced (recreate_site.sh's mark, /etc/joinery/sites/{site}/replacing,
 #                under an hour old) is refused: the swap would start it again under the hold
 #                (specs/multi_tenant_host_hardening.md D9).
@@ -115,6 +116,11 @@ else
     if [[ "$(state_of)" == "running" ]]; then
         rm -f "$HELD"
         DONE=true
+        # The start made the site's bridge anew, without its limits. The host's
+        # unit puts them back; where it fails its timer runs within five minutes.
+        if [[ -f "${HOLD_CONTAINER_ETC:-/etc}/systemd/system/joinery-limits.service" ]]; then
+            timeout 30 systemctl start joinery-limits.service >/dev/null 2>&1 || true
+        fi
     fi
 fi
 

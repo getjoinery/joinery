@@ -10,6 +10,7 @@
  * list_status). Everything but list_status creates a job; list_status returns
  * the cached backup list. Superadmin only (floor 10).
  *
+ * @version 1.9.1 - a local backup is named by the path the node's listing gives (its site's own backups folder)
  * @version 1.9.0 - every cloud action names the storage space its backup is in (space_id); delete is
  *                  checked against that space, upload pairs against the space new backups go to
  * @version 1.8.1 - the target is the one the node names, switched off included; nothing is inferred
@@ -38,6 +39,15 @@
  */
 
 require_once(__DIR__ . '/../../../includes/PathHelper.php');
+
+/**
+ * Is this a file directly inside a node's backups directory, as its listing
+ * names it (/backups/x, or {site root}/backups/x)? No traversal, no subfolder.
+ */
+function backup_actions_is_local_backup(string $path): bool {
+	return preg_match('#^(?:/[A-Za-z0-9._-]+)*/backups/[^/\x00-\x1f]+$#D', $path) === 1
+		&& !preg_match('#(?:^|/)\.{1,2}(?:/|$)#', $path);
+}
 
 /**
  * Does the node's own last scan show the envelope beside this archive?
@@ -111,8 +121,8 @@ function backup_actions_logic(array $input): LogicResult {
 		if (!$local_path && !$cloud_path) {
 			return LogicResult::render(['success' => false, 'message' => 'No file path provided']);
 		}
-		// Validate local_path is within /backups/ to prevent arbitrary file deletion.
-		if ($local_path && !preg_match('#^/backups/[^/]+$#', $local_path)) {
+		// Only a file directly inside a backups directory; the node gets its name.
+		if ($local_path && !backup_actions_is_local_backup($local_path)) {
 			return LogicResult::render(['success' => false, 'message' => 'Invalid local path']);
 		}
 
@@ -167,12 +177,9 @@ function backup_actions_logic(array $input): LogicResult {
 	if ($action === 'upload_file') {
 		$local_path = isset($input['local_path']) ? (string) $input['local_path'] : '';
 
-		// The path is operator-supplied, so it must be a plain file directly under
-		// /backups — no traversal, no subdirectories. Only the basename crosses to
-		// a paired node, which resolves it inside its own compiled-in backup
-		// directory; this guard also covers the unpaired path, where the value
-		// still reaches a shell.
-		if (!preg_match('#^/backups/[^/]+$#', $local_path)) {
+		// The path is the one the node's own listing named. Only its file name
+		// crosses, and the node resolves that inside its own backup directory.
+		if (!backup_actions_is_local_backup($local_path)) {
 			return LogicResult::render(['success' => false, 'message' => 'Invalid local path']);
 		}
 

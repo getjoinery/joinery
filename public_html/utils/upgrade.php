@@ -539,10 +539,10 @@
 		} elseif ($r['status'] === 'restored') {
 			unset($GLOBALS['SELF_UPDATE_ORIGINALS']);
 			if ($r['failed']) {
-				echo "  The upgrade stopped before deploying, and these deployment files could not be put back: "
+				echo "  This release is not in place, and these deployment files could not be put back: "
 					. implode(', ', $r['failed']) . ".\n";
 			} else {
-				echo "  The upgrade stopped before deploying; the deployment files are back as they were.\n";
+				echo "  This release is not in place; the deployment files are back as they were.\n";
 			}
 		}
 	}

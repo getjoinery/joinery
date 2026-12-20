@@ -712,6 +712,8 @@
 			remove.setAttribute('aria-label', 'Remove ' + item.name);
 			remove.addEventListener('click', function () {
 				state.pending.splice(index, 1);
+				// Its bytes go too; one that could not be deleted now is swept later.
+				api('messenger_discard_upload', { attachment_id: item.attachment_id }).catch(function () {});
 				renderTray();
 			});
 			chip.appendChild(remove);
@@ -719,17 +721,18 @@
 		});
 	}
 
-	function upload(file) {
+	function upload(file, conversationId) {
 		// Through the shared transport, so an upload after an idle session
 		// recovers with the fresh-token retry like every other messenger call.
 		var form = new FormData();
 		form.append('file', file);
+		if (conversationId) { form.append('conversation_id', conversationId); }
 		return window.joineryApi.postForm('messenger/messenger_upload', form);
 	}
 
 	function attachFiles(files) {
 		Array.prototype.forEach.call(files, function (file) {
-			upload(file).then(function (data) {
+			upload(file, state.openId).then(function (data) {
 				state.pending.push(data);
 				renderTray();
 			}).catch(fail);

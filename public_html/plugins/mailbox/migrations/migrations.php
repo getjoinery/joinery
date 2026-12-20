@@ -1911,4 +1911,36 @@ return [
 			return true;
 		},
 	],
+	[
+		// Joinery Direct mail a relay took for a mailbox whose key it could not
+		// name is sealed to this site's transport key, and waits for an unlock
+		// that cannot open it. Moved to its owner's key, once.
+		'id' => 'jdp_004_direct_transport_sealed',
+		'version' => '1.0.27',
+		'up' => function ($dbconnector) {
+			if (!DirectRecipients::hasResolver()
+					&& (new MultiDirectSpool(array('state' => DirectSpool::STATE_HELD, 'deleted' => false)))->count() > 0) {
+				return 'defer'; // nobody can say whose the waiting mail is until mailbox is active
+			}
+			$moved = 0;
+			foreach (new MultiMailboxRelay() as $relay) {
+				if ((string)$relay->get('mrl_transport_secret_sealed') === '') {
+					continue;
+				}
+				try {
+					$secret = $relay->transportSecretKey();
+				} catch (\Throwable $e) {
+					// A secret that cannot be read opens nothing, now or later.
+					error_log('jdp_004: relay ' . intval($relay->key) . ': ' . $e->getMessage());
+					continue;
+				}
+				// A failure in here fails the migration, so it runs again.
+				$moved += DirectSpoolDrain::resealFromTransport(function (string $sealed) use ($secret): string {
+					return (new SealedBox())->openBinary($sealed, $secret);
+				});
+			}
+			echo 'jdp_004: ' . $moved . " waiting Direct deliveries moved to their owners' keys.\n";
+			return true;
+		},
+	],
 ];

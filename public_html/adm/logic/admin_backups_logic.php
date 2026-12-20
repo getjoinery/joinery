@@ -361,6 +361,28 @@ function _admin_backups_handle($action, array $input, $session) {
 				return $url;
 			}
 
+			case 'use_target': {
+				// Backups move to another target of this site's: the next run
+				// starts a full chain there, and what the old one holds stays
+				// and ages out. getjoinery's storage has its own button.
+				$target = new BackupTarget((int)($input['bkt_backup_target_id'] ?? 0), TRUE);
+				$target->assert_found();
+				if ($target->is_service() || !$target->get('bkt_enabled')) {
+					$say($target->is_service() ? 'getjoinery backup storage is chosen with its own button.'
+						: 'That target is switched off. Edit it and switch it on first.', false);
+					return $url;
+				}
+				$test = TargetTester::test($target);
+				if (!$test['success']) {
+					$say('Backups still go where they did. "' . $target->get('bkt_name') . '" could not be used: ' . $test['message'], false);
+					return $url;
+				}
+				Setting::put('backup_target_id', (string)(int)$target->key);
+				BackupNightly::maybe_activate();
+				$say('New backups go to "' . $target->get('bkt_name') . '", starting with a full one. Backups already stored elsewhere stay there until they age out.', true);
+				return $url;
+			}
+
 			case 'test_target': {
 				$target = new BackupTarget((int)($input['bkt_backup_target_id'] ?? 0), TRUE);
 				$test = TargetTester::test($target);
