@@ -2,6 +2,8 @@
 /**
  * ManagedNode - A remote Joinery server or container managed by the management node.
  *
+ * @version 1.92 - mgn_agent_left_unasked and agent_left_unasked(): the agent's goodbye was not one this management
+ *                 node asked for, and no person has said it was theirs (plane:agent_left_unasked)
  * @version 1.91 - mgn_hosted_at_stated_time: when a person chose Hosted at (CloudAccounts::hosted_at_known())
  * @version 1.90 - mgn_agent_root_access is gone: no root password is kept (specs/remove_emergency_root_access.md)
  * @version 1.89 - removing a host's own machine removes its emptied host record even when the machine was not placed on it
@@ -465,6 +467,7 @@ class ManagedNode extends SystemBase {
 		// row from reading as a dead agent afterwards. A new pairing clears them.
 		'mgn_agent_left_time'          => array('type'=>'timestamp(6)'),
 		'mgn_agent_left_to'            => array('type'=>'varchar(255)'),
+		'mgn_agent_left_unasked'       => array('type'=>'bool'),
 		// A server its owner runs and added to this plane themselves: the
 		// account it is listed under on Your Sites (JoinedServers).
 		'mgn_owner_usr_user_id'        => array('type'=>'int4'),
@@ -746,6 +749,15 @@ class ManagedNode extends SystemBase {
 			return null;
 		}
 		return array('time' => $left, 'to' => trim((string)$this->get('mgn_agent_left_to')));
+	}
+
+	/**
+	 * Did the agent say goodbye with nothing here having asked it to, and has
+	 * no person said the goodbye was theirs? Marked at the goodbye
+	 * (AgentChannelEndpoint::recordLeave()).
+	 */
+	public function agent_left_unasked(): bool {
+		return $this->agent_moved_away() !== null && (bool)$this->get('mgn_agent_left_unasked');
 	}
 
 	/** One line for a page: 'Its agent moved to getjoinery.com on 2026-10-09.' */

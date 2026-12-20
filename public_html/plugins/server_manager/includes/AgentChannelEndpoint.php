@@ -41,6 +41,9 @@
  * data object itself, so a node cannot hand the plane a payload the plane will
  * store verbatim and later parse as its own.
  *
+ * @version 1.70 - recordLeave marks a goodbye that follows no move asked from here (mgn_agent_left_unasked);
+ *                 approveJoin clears the mark. The goodbye says where the agent is going (moved_to, agent
+ *                 1.154.0): a move counts only when the goodbye names the address this plane asked for
  * @version 1.69 - root_access is accepted from an older agent and not stored (specs/remove_emergency_root_access.md)
  * @version 1.68 - a join may carry site_domain, the site's own domain, kept on the request (ajr_site_domain)
  * @version 1.67 - approveJoin opens no backup folder: a node is given one where it is made, or when its
@@ -1088,6 +1091,7 @@ class AgentChannelEndpoint {
 		$node->set('mgn_agent_last_poll', null);
 		$node->set('mgn_agent_left_time', null);
 		$node->set('mgn_agent_left_to', null);
+		$node->set('mgn_agent_left_unasked', false);
 		// A request its owner claimed from the machine's own admin console
 		// makes a node listed under that account (JoinedServers).
 		if ((int)$request->get('ajr_usr_user_id') > 0 && !(int)$node->get('mgn_owner_usr_user_id')) {
@@ -2853,12 +2857,17 @@ class AgentChannelEndpoint {
 	private static function handle_leave($body) {
 		$node = self::authenticate_node('/api/v1/agent/leave', self::body_hash());
 
-		$in = self::validate($body, ['node_id' => ['type' => 'int', 'required' => true]]);
+		$in = self::validate($body, [
+			'node_id'  => ['type' => 'int', 'required' => true],
+			'moved_to' => ['type' => 'string', 'max' => 255],
+		]);
 		if ((int)$in['node_id'] !== self::$stated_node) {
 			api_error('The signed identity and the stated node do not match.', 'AuthenticationError', 401);
 		}
 
-		self::recordLeave($node);
+		// An agent from 1.154.0 says where it is going, '' for a plain leave.
+		// An older one says nothing, which is null here.
+		self::recordLeave($node, isset($body['moved_to']) && is_string($body['moved_to']) ? $body['moved_to'] : null);
 		api_success(['left' => true], '', 200);
 	}
 
@@ -2866,14 +2875,29 @@ class AgentChannelEndpoint {
 	 * The node's goodbye: the pairing is forgotten, and the node records that
 	 * its agent left, and where to when this plane asked it to move.
 	 */
-	public static function recordLeave($node) {
+	public static function recordLeave($node, ?string $said = null) {
 		// Read before the pairing is forgotten: only a move asked for since
 		// this pairing began counts.
 		$moved_to = self::moveDestination($node);
+		// The move job completes when the join is filed, and the agent stays
+		// here while the other side decides: a goodbye that names nowhere, or
+		// somewhere else, is not that move finishing. $said is null from an
+		// agent too old to say, and from a caller who knows where it went.
+		if ($said !== null && !self::sameAddress($moved_to, $said)) {
+			$moved_to = '';
+		}
 		self::forgetAgent($node);
 		$node->set('mgn_agent_left_time', gmdate('Y-m-d H:i:s'));
 		$node->set('mgn_agent_left_to', $moved_to !== '' ? $moved_to : null);
+		// Nothing here asked for it: plane:agent_left_unasked holds until a person says it was theirs.
+		$node->set('mgn_agent_left_unasked', $moved_to === '');
 		$node->save();
+	}
+
+	/** Are two management node addresses the same one, case and a trailing slash aside? Never true of ''. */
+	public static function sameAddress(string $a, string $b): bool {
+		$a = strtolower(rtrim(trim($a), '/'));
+		return $a !== '' && $a === strtolower(rtrim(trim($b), '/'));
 	}
 
 	/**

@@ -23,6 +23,7 @@
  *
  * Both sides are driven by advance(), from the AdvanceHandovers task.
  *
+ * @version 1.8 - let_go clears mgn_agent_left_unasked: a goodbye the receiver vouched for was asked for
  * @version 1.7 - no kept root password stands in the way of a handover: none is stored (specs/remove_emergency_root_access.md)
  * @version 1.6 - letting go of the last node on a host removes the host record, so no empty unpaired host is left on the giver;
  *   Advance Management Handovers removes one left by an earlier handover (retire_handed_over_hosts)
@@ -599,6 +600,7 @@ class ManagementHandover {
 		StorageSpace::drain_owner(StorageSpace::OWNER_NODE, (int)$node->key);
 		$node->set('mgn_uptime_enabled', false);
 		$node->set('mgn_enabled', false);
+		$node->set('mgn_agent_left_unasked', false);
 		$note = 'Handed over to ' . $to . ' on ' . gmdate('Y-m-d') . '.';
 		if ($folders) {
 			$note .= ' Its backup folders (' . implode(', ', $folders) . ') are managed there now: never delete them from '

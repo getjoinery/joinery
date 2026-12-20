@@ -12,6 +12,8 @@
  * views/, so a partial is never reachable as a standalone URL that would bypass
  * this file's node loading and the router's level.
  *
+ * @version 2.10 - on a server its owner added the unasked-goodbye line names the owner's own disconnect
+ * @version 2.9 - a goodbye nothing here asked for says so, and points at its incident
  * @version 2.8 - smNodeName is gone (nothing read it)
  * @version 2.7 - Diagnostics tab: Install Report, Compare edge and direct, Logs, Diagnose and repair
  * @version 2.6 - opens at 7 (its header); each POST action needs its own level; below 8 only the reading tabs
@@ -150,6 +152,9 @@ if ($node->agent_moved_away() !== null) {
 	echo '<div class="jy-callout jy-callout-info mb-3"><strong>' . htmlspecialchars($node->agent_moved_away_text()) . '</strong> '
 		. 'Nothing here reaches this machine any more: no jobs, backups or updates are sent to it, and its figures are from before then.'
 		. ($node->get('mgn_uptime_enabled') ? ' This management node still checks from outside that its site answers.' : '')
+		. (!$node->agent_left_unasked() ? '' : (JoinedServers::is_owner_added($node)
+			? ' Nothing here asked it to leave. Its owner can disconnect it from the server itself; if they did, say so on its incident.'
+			: ' Nothing here asked it to leave. If that was you, say so on its incident; if not, treat the machine as broken into.'))
 		. '</div>';
 }
 

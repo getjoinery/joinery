@@ -46,6 +46,9 @@
  *
  * Run: php plugins/server_manager/tests/incident_reconciler_test.php
  *
+ * @version 1.11 - an unasked goodbye is a warning on a server its owner added
+ * @version 1.10 - plane:agent_left_unasked: marked at a goodbye that is not a move asked from here finishing, cleared by
+ *                 a person or a new join, and kept on a disabled node
  * @version 1.9 - a node whose agent moved away is asked only the sources that need no agent
  * @version 1.8 - a source that is an IncidentSourceEveryOccurrenceNew opens anew, even within the hour after Ignored
  * @version 1.7 - a node whose alerts are off tells nobody (ManagedNode::sends_alerts()); this suite's node has them on
@@ -384,10 +387,79 @@ sort($still);
 $expected = array('plane:buyer_mail_failed', 'plane:certificate', 'plane:cloud_account_key', 'plane:customer_backups',
 	'plane:data_root_locked', 'plane:fix_ahead_of_ubuntu', 'plane:machine_transfer', 'plane:monitoring_broken', 'plane:never_do',
 	'plane:package_fix_ubuntu_newer', 'plane:release_log', 'plane:release_log_blind', 'plane:release_log_entry',
-	'plane:release_log_tail_blind', 'plane:site_build_failed', 'plane:site_down', 'plane:site_no_relay_slot', 'plane:test_cloud_cleanup');
+	'plane:release_log_tail_blind', 'plane:site_build_failed', 'plane:site_down', 'plane:site_no_relay_slot', 'plane:test_cloud_cleanup', 'plane:agent_left_unasked');
 sort($expected);
 check($still === $expected, 'The sources still asked about a node whose agent moved away are the listed ones',
 	'extra: ' . implode(', ', array_diff($still, $expected)) . '; missing: ' . implode(', ', array_diff($expected, $still)));
+
+// A goodbye nothing here asked for is an alarm of its own, and only a person clears it.
+$unasked = new IncidentSourceAgentLeftUnasked();
+check($unasked instanceof IncidentSourceEveryOccurrenceNew, 'Each unasked goodbye is its own incident');
+$set(array('mgn_agent_left_time' => gmdate('Y-m-d H:i:s', time() - 3600), 'mgn_agent_left_to' => 'https://other.example', 'mgn_agent_left_unasked' => false));
+check($unasked->evaluate($node) === null, 'A goodbye that followed a move asked from here raises nothing');
+$set(array('mgn_agent_public_key' => $key_before, 'mgn_agent_left_time' => null, 'mgn_agent_left_to' => null, 'mgn_agent_paired_time' => gmdate('Y-m-d H:i:s')));
+AgentChannelEndpoint::recordLeave($node);
+$node->load();
+$v = $unasked->evaluate($node);
+check($node->agent_left_unasked() && $v !== null && $v['severity'] === 'critical' && strpos($v['title'], 'disconnected itself') !== false,
+	'A goodbye with no move asked since the agent was paired is marked, and is critical', json_encode($v));
+// A server its owner added: its owner's own Disconnect makes the same goodbye, so it is a warning that says so.
+$set(array('mgn_owner_usr_user_id' => 1));
+$v = $unasked->evaluate($node);
+check($v !== null && $v['severity'] === 'warning' && strpos($v['title'], 'its owner may have pressed Disconnect') !== false
+	&& strpos($v['detail']['Then'], 'Its owner disconnected it') !== false,
+	'On a server its owner added the same goodbye is a warning naming the owner\'s Disconnect', json_encode($v));
+$set(array('mgn_owner_usr_user_id' => null));
+check($unasked->evaluate($node)['severity'] === 'critical', 'and critical again on any other machine');
+$job = new ManagementJob(NULL);
+$job->set('mjb_mgn_managed_node_id', (int)$node->key);
+$job->set('mjb_job_type', 'move_to_plane');
+$job->set('mjb_status', 'completed');
+$job->set('mjb_commands', json_encode(array()));
+$job->set('mjb_parameters', json_encode(array('management_node' => 'https://other.example')));
+$job->save();
+$set(array('mgn_agent_public_key' => $key_before, 'mgn_agent_left_time' => null, 'mgn_agent_left_to' => null,
+	'mgn_agent_left_unasked' => false, 'mgn_agent_paired_time' => gmdate('Y-m-d H:i:s', time() - 60)));
+AgentChannelEndpoint::recordLeave($node);
+$node->load();
+check(!$node->agent_left_unasked() && $node->agent_moved_away()['to'] === 'https://other.example' && $unasked->evaluate($node) === null,
+	'The same goodbye after a move this management node asked for is not marked');
+// The move job completes when the join is filed; the agent stays until the other side decides. A later
+// plain leave is not that move (reviewer2 D1): the goodbye says where it is going, and must name it.
+$again = function ($said) use ($set, $node, $key_before) {
+	$set(array('mgn_agent_public_key' => $key_before, 'mgn_agent_left_time' => null, 'mgn_agent_left_to' => null,
+		'mgn_agent_left_unasked' => false, 'mgn_agent_paired_time' => gmdate('Y-m-d H:i:s', time() - 60)));
+	AgentChannelEndpoint::recordLeave($node, $said);
+	$node->load();
+	return array($node->agent_left_unasked(), $node->agent_moved_away()['to']);
+};
+check($again('') === array(true, ''), 'A plain leave after a move that was asked and never finished is marked, and names nowhere');
+check($again('https://elsewhere.example') === array(true, ''), 'So is a goodbye naming another management node than the one asked for');
+check($again('https://OTHER.example/') === array(false, 'https://other.example'), 'A goodbye naming the one asked for is that move, case and a trailing slash aside');
+check($again(null) === array(false, 'https://other.example'), 'An agent too old to say is judged by the move job alone');
+$job->permanent_delete();
+$set(array('mgn_agent_left_unasked' => true, 'mgn_agent_left_to' => null));
+check($unasked->evaluate($node) !== null, 'The mark stands however long ago the goodbye was');
+$set(array('mgn_agent_left_unasked' => false, 'mgn_agent_public_key' => null));
+check($unasked->evaluate($node) === null && $unasked->cleared_text($node) === 'A person answered for the goodbye.', 'A person answering for it clears it, saying so');
+$set(array('mgn_agent_left_unasked' => true, 'mgn_agent_public_key' => 'a-key'));
+check($unasked->evaluate($node) === null && strpos($unasked->cleared_text($node), 'joined') !== false, 'An agent that joined again clears it too');
+// Unticking Enabled (level 8) must not clear what needs a name (reviewer2 D3).
+$set(array('mgn_agent_public_key' => null, 'mgn_agent_left_time' => gmdate('Y-m-d H:i:s'), 'mgn_agent_left_unasked' => true));
+IncidentReconciler::run(null, array((int)$node->key));
+$open_goodbye = IncidentRecord::open_for((int)$node->key, IncidentSourceAgentLeftUnasked::NAME);
+$set(array('mgn_enabled' => false));
+IncidentReconciler::run(null, array((int)$node->key));
+$still_open = IncidentRecord::open_for((int)$node->key, IncidentSourceAgentLeftUnasked::NAME);
+check($open_goodbye !== null && $still_open !== null && (int)$still_open->key === (int)$open_goodbye->key,
+	'A disabled node keeps its unanswered goodbye an open incident');
+$set(array('mgn_agent_left_unasked' => false));
+IncidentReconciler::run(null, array((int)$node->key));
+check(IncidentRecord::open_for((int)$node->key, IncidentSourceAgentLeftUnasked::NAME) === null, 'and it clears once a person has answered for it');
+$set(array('mgn_enabled' => true, 'mgn_agent_left_time' => null));
+check(SmActionLevels::level('node_detail', 'agent_left_accept') === 10, 'Answering for a goodbye clears a security incident: superadmin');
+$set(array('mgn_agent_left_unasked' => false, 'mgn_agent_public_key' => null));
+
 $set(array('mgn_agent_public_key' => $key_before, 'mgn_agent_left_time' => null, 'mgn_agent_left_to' => null,
 	'mgn_uptime_last_status' => 'up', 'mgn_uptime_down_since' => null));
 ReconcilerTestWarning::$holds = false;

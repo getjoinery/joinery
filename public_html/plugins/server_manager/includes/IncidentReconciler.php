@@ -47,6 +47,7 @@
  * whose alerts are off (ManagedNode::sends_alerts()) sends neither: its
  * incidents open and wait in the inbox.
  *
+ * @version 1.15 - a disabled node is still asked about plane:agent_left_unasked while nobody has answered for its goodbye
  * @version 1.14 - a node whose agent moved away is asked only the sources that need no agent
  *                (IncidentSourceWithoutAgent); what the others had open there is cleared, saying why
  * @version 1.13 - a followed (tracked) incident that clears is settled; one that returns stays tracked and tells where it is followed
@@ -125,12 +126,22 @@ class IncidentReconciler {
 				if ($node_ids !== null && !in_array((int)$node->key, $node_ids, true)) {
 					continue;
 				}
-				if (!$node->is_operational() || !$node->get('mgn_enabled')) {
+				if (!$node->is_operational()) {
+					continue;
+				}
+				// A disabled node is not watched, with one exception: a goodbye
+				// nobody has answered for stays an incident until a person
+				// does, or unticking Enabled would clear it without a name.
+				$only_goodbye = !$node->get('mgn_enabled');
+				if ($only_goodbye && !$node->agent_left_unasked()) {
 					continue;
 				}
 				// Its agent said goodbye: what it reported stopped that day.
 				$moved = $node->agent_moved_away() !== null;
 				foreach ($sources as $source) {
+					if ($only_goodbye && $source->name() !== IncidentSourceAgentLeftUnasked::NAME) {
+						continue;
+					}
 					if ($moved && !($source instanceof IncidentSourceWithoutAgent)) {
 						$left[(int)$node->key . '|' . $source->name()] = $node->agent_moved_away_text();
 						continue;

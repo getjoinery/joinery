@@ -19,6 +19,9 @@
  * is no known action (the shell then renders the page). The shell owns the
  * actual header()/redirect — logic files never exit().
  *
+ * @version 1.120 - agent_left_accept on a server its owner added records that its owner disconnected it
+ * @version 1.119 - agent_left_accept: a person says the agent's unasked goodbye was theirs (level 10), recorded
+ *                  with their name in the incident's history and the error log
  * @version 1.118 - saving Connection Settings records that a person chose Hosted at; "Not recorded" saves nothing
  * @version 1.117 - top_processes: the Diagnostics tab's Busiest programs button (agent 1.153.0)
  * @version 1.116 - kernel_module: the Diagnostics tab's Kernel module field (agent 1.152.0)
@@ -260,6 +263,7 @@ class NodeDetailActions {
 		'auto_reboot'              => 'overview',
 		'never_do_accept'          => 'overview',
 		'never_do_clear'           => 'overview',
+		'agent_left_accept'        => 'overview',
 		'reset_failed_unit'        => 'overview',
 		'restart_unit'             => 'overview',
 		'move_to_plane'            => 'api_keys',
@@ -938,6 +942,36 @@ class NodeDetailActions {
 				$session->save_message(new DisplayMessage(
 					'Marked safe, with your name. Each of these stays quiet until its content changes; the incident clears on the next pass.',
 					'Marked safe', $page_regex, DisplayMessage::MESSAGE_ANNOUNCEMENT, DisplayMessage::MESSAGE_DISPLAY_IN_PAGE));
+				return $base_url;
+			}
+
+			case 'agent_left_accept': {
+				// A person says the agent's goodbye, which nothing here asked
+				// for, was theirs (plane:agent_left_unasked). Recorded with
+				// their name in the incident's history and the error log. The
+				// button is on the incident page only; posted before the first
+				// reconcile pass has opened one, the error log is the record.
+				if (!$node->agent_left_unasked()) {
+					self::fail($session, $page_regex, 'This machine has no goodbye waiting for anyone to answer for.');
+					return $base_url;
+				}
+				$left = $node->agent_moved_away();
+				$who = new User((int)$uid, TRUE);
+				$who = trim((string)$who->display_name()) . ' (user ' . (int)$uid . ')';
+				error_log('[AGENT_LEFT_ACCEPTED] ' . $who . ' said the goodbye of node ' . (int)$node->key . ' on ' . $left['time'] . ' UTC was '
+					. (JoinedServers::is_owner_added($node) ? 'its owner\'s' : 'theirs'));
+				// The record is the incident's own history, which no node setting rewrites.
+				$open = IncidentRecord::open_for((int)$node->key, IncidentSourceAgentLeftUnasked::NAME);
+				if ($open) {
+					// On a server its owner added, the answer on the page is that its owner disconnected it.
+					IncidentTriage::note($open, $who . (JoinedServers::is_owner_added($node)
+						? ' said its owner disconnected this server.' : ' said this goodbye was their doing.'), (int)$uid);
+				}
+				$node->set('mgn_agent_left_unasked', false);
+				$node->save();
+				$session->save_message(new DisplayMessage(
+					'Recorded, with your name. The incident clears on the next pass.',
+					'Recorded', $page_regex, DisplayMessage::MESSAGE_ANNOUNCEMENT, DisplayMessage::MESSAGE_DISPLAY_IN_PAGE));
 				return $base_url;
 			}
 

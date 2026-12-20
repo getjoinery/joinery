@@ -150,7 +150,12 @@ check($refused && $still->get('mgn_enabled') && (int)$still->get('mgn_owner_usr_
 	'a bundle the store cannot cancel stops the let-go before anything is changed');
 $bundle->set('odi_subscription_cancel_at_period_end', true);
 $bundle->save();
+// Its agent said goodbye first and nobody has answered for it: the owner's own let-go answers.
+$mine[0]->set('mgn_agent_left_time', gmdate('Y-m-d H:i:s'));
+$mine[0]->set('mgn_agent_left_unasked', true);
+$mine[0]->save();
 $let_go = JoinedServers::let_go($mine[0], (int)$paying->key);
+check(!(new ManagedNode((int)$mine[0]->key, TRUE))->get('mgn_agent_left_unasked'), 'its owner letting it go answers for a goodbye its agent said before (let_go_node)');
 check($let_go['bundle_cancelled'] === false, 'a bundle already ending is left as it is');
 $gone = new ManagedNode((int)$mine[0]->key, TRUE);
 check(JoinedServers::for_user((int)$paying->key) === array() && !$gone->get('mgn_enabled')

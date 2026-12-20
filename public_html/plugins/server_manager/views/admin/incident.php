@@ -14,6 +14,8 @@
  * goes through IncidentTriage, or IncidentAnalyst for Analyze (shown only
  * where the Joinery AI plugin is active).
  *
+ * @version 1.12 - on a server its owner added the goodbye's answer is Its owner disconnected it
+ * @version 1.11 - an unasked agent goodbye carries its own It was me, the one thing a person does to clear it
  * @version 1.10 - Make a card and Unlink: an incident followed elsewhere says where and offers only Unlink
  * @version 1.9 - saved messages are shown once, by the admin header (they were shown twice)
  * @version 1.8 - the reload is data-jy-reload-after (no inline script)
@@ -167,6 +169,36 @@ if ((string)$inc->get('inc_source') === IncidentSourceNeverDo::NAME && $node_id)
 			. '<button type="button" class="btn btn-sm btn-outline-primary" data-jy-confirm="' . htmlspecialchars($nd_ask, ENT_QUOTES, 'UTF-8') . '" data-jy-submit="incident_never_do_accept">Mark safe</button></form>';
 	} else {
 		echo '<p class="mb-0">The alarm holds nothing now: it was marked safe, or what it held moved to Changes to review on the node page. The incident clears on the next pass.</p>';
+	}
+	$page->end_box();
+}
+
+// ── An unasked goodbye clears only when a person says it was theirs ──
+if ((string)$inc->get('inc_source') === IncidentSourceAgentLeftUnasked::NAME && $node_id) {
+	$al_node = new ManagedNode($node_id, TRUE);
+	$page->begin_box(['title' => 'The agent\'s goodbye']);
+	if (!$inc->is_open()) {
+		echo '<p class="mb-0">This incident has cleared: a person answered for the goodbye, or the agent joined again.</p>';
+	} elseif ($al_node->key && $al_node->agent_left_unasked()) {
+		echo '<p>This incident clears only when someone answers for the goodbye, or the agent joins again. Resolving it does not.</p>';
+		// A server its owner added: the owner's own Disconnect is the likely cause, and the answer says so.
+		$al_owner = JoinedServers::is_owner_added($al_node);
+		if ($al_owner) {
+			echo '<p>Its owner added this server from their account, and can disconnect it from the server\'s own Management Node page. '
+				. 'Press Its owner disconnected it only if you know they did. If they did not, their server may be broken into: tell them.</p>';
+			$al_ask = 'Record that the owner of ' . IncidentViews::node_label($node_id) . ' disconnected it? Your name is kept with it.';
+		} else {
+			echo '<p>Press It was me only if you ran <code>joinery-agent leave</code> on this machine yourself, or know who did. '
+				. 'If nobody did, do not: treat the machine as broken into.</p>';
+			$al_ask = 'Record that the agent on ' . IncidentViews::node_label($node_id) . ' disconnected by your doing? Your name is kept with it.';
+		}
+		$al_url = '/admin/server_manager/node_detail?mgn_managed_node_id=' . $node_id;
+		echo '<form method="post" action="' . $e($al_url) . '" id="incident_agent_left_accept">'
+			. '<input type="hidden" name="action" value="agent_left_accept">' . SmAdminCsrf::field()
+			. '<button type="button" class="btn btn-sm btn-outline-primary" data-jy-confirm="' . htmlspecialchars($al_ask, ENT_QUOTES, 'UTF-8') . '" data-jy-submit="incident_agent_left_accept">'
+			. ($al_owner ? 'Its owner disconnected it' : 'It was me') . '</button></form>';
+	} else {
+		echo '<p class="mb-0">Nobody is waited on now. The incident clears on the next pass.</p>';
 	}
 	$page->end_box();
 }

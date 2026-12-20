@@ -24,6 +24,7 @@
  * Nothing on the box changes and our agent stays (D2): the node carries on as
  * a bring-your-own-cloud node until its customer says otherwise.
  *
+ * @version 1.9 - let_go_node() answers for an unasked goodbye the machine said before it (plane:agent_left_unasked)
  * @version 1.8 - a moved site's AI credit carries on with its email and backups, or ends (specs/hosted_ai_credit.md)
  * @version 1.7 - the done email is send-once on the outbox; the note and alert marks are itx_done_acts
  * @version 1.6 - let_go_node() disables the node last, so a step that throws is run again by pressing again
@@ -443,7 +444,8 @@ class InstanceTransferFinish {
 	 * would leave a node that fails its backups nightly and raises silent-agent
 	 * incidents, so all of it goes: the agent is forgotten, backups and uptime
 	 * checks are switched off and the node disabled, its open incidents close
-	 * (and stay closed — the reconciler does not watch a disabled node), and
+	 * (and stay closed: the reconciler does not watch a disabled node, and a
+	 * goodbye nobody had answered for is answered by this), and
 	 * the backup storage row is released, which starts the 90-day retention
 	 * clock. Mail carries on: it does not depend on the agent.
 	 *
@@ -487,6 +489,13 @@ class InstanceTransferFinish {
 			'Its customer stopped our management of this site; nothing here watches it now.');
 
 		AgentChannelEndpoint::forgetAgent($node);
+		// Their own word, signed in here, also answers for a goodbye the machine
+		// said before it (plane:agent_left_unasked), which a disabled node would
+		// otherwise keep raising.
+		if ($node->get('mgn_agent_left_unasked')) {
+			error_log('[AGENT_LEFT_ACCEPTED] its customer stopped our management of node ' . (int)$node->key . ' after its agent\'s goodbye');
+			$node->set('mgn_agent_left_unasked', false);
+		}
 		$node->set('mgn_backup_policy', json_encode(array('enabled' => false)));
 		$node->set('mgn_uptime_enabled', false);
 		$node->set('mgn_enabled', false);
