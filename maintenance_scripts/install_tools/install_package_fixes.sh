@@ -4,6 +4,8 @@
 # names, and gives each back to Ubuntu once Ubuntu's own build carries the same
 # fixes (specs/package_fixes_ahead_of_ubuntu.md WP3).
 #
+# Version: 1.12 - a tree whose site holds no release keys yet (install.sh server before any site) asks the agent
+#                or says nothing here can check the channel, never that the channel is not ours
 # Version: 1.11 - a box is the channel's issuer only when its root_node names its own site and it holds a signing
 #                key (as PackageFixAuto::role() has it): a site that passes releases on holds a key of its own and
 #                is a mirror, so a named test site takes the set being tested
@@ -342,7 +344,11 @@ channel_serial() {  # DIR
 
 # Is this channel directory one we issued? 0 yes; 1 no (the verdict on
 # stderr); 2 nothing here can tell. The site's own verifier where this copy
-# has a site (the release keys and log the node holds), else the agent's.
+# has a site that holds its release keys (the keys and log the node holds),
+# else the agent's. A tree with no keys yet (install.sh server, before any
+# site is made) cannot tell, which is not the same as a channel that is not ours.
+# A node whose key file has gone missing is meant to fall through to the agent
+# too (the vault health check reports the missing file).
 verify_channel() {  # DIR
     local site out
     if [[ -n "$TROOT" ]]; then
@@ -351,7 +357,8 @@ verify_channel() {  # DIR
         echo "$out" >&2; return 1
     fi
     site="$(cd "$HERE/../.." 2>/dev/null && pwd)"
-    if [[ -f "$site/public_html/utils/verify_package.php" ]] && command -v php > /dev/null 2>&1; then
+    if [[ -f "$site/public_html/utils/verify_package.php" && -s "$site/config/release_verify_keys" ]] \
+            && command -v php > /dev/null 2>&1; then
         out="$(php "$site/public_html/utils/verify_package.php" "$1" 2>&1)" && return 0
         echo "$out" >&2; return 1
     fi
@@ -530,7 +537,7 @@ take_channel() {  # [SERVER]
         vrc=0; why="$(verify_channel "$tmp" 2>&1)" || vrc=$?
         case "$vrc" in
             0) ;;
-            2) say "WARNING - nothing on this machine can check the channel from ${src} (no site verifier, no agent that verifies packages); the set in force stays"
+            2) say "WARNING - nothing on this machine can check the channel from ${src} (no release keys on record here yet, and no agent that verifies packages); the set in force stays"
                [[ -z "$refused" ]] || (( got > refused )) && refused="$got"
                rm -rf "$tmp"; continue ;;
             *) say "WARNING - the channel from ${src} is not ours: ${why}"

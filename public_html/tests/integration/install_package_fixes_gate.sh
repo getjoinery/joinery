@@ -690,5 +690,21 @@ chk "a node is none" "$(role no 'upgrade_server_active=0')" "none"
 chk "a database that cannot be asked is unknown, key or not" \
     "$(rm -f "$T/rolerows"; : > "$RS/config/agent_signing_key"; ROLE_ROWS="$T/rolerows" PATH="$T/rolebin:$PATH" bash "$T/role.sh")" "unknown"
 
+echo "A tree with no release keys yet cannot tell whether a channel is ours (install.sh server, wiz1 2026-12-13)"
+VS="$T/vsite"; mkdir -p "$VS/maintenance_scripts/install_tools" "$VS/public_html/utils" "$VS/config" "$T/vbin" "$T/vchan"
+# The site verifier stands in for verify_package.php: no keys, the words it says on wiz1.
+printf '<?php fwrite(STDERR, "verdict: no_keys\\n"); exit(1);\n' > "$VS/public_html/utils/verify_package.php"
+# No agent here that verifies packages.
+printf '#!/bin/sh\nexit 1\n' > "$T/vbin/joinery-agent"; chmod 755 "$T/vbin/joinery-agent"
+{ echo 'TROOT=""'; echo "HERE='$VS/maintenance_scripts/install_tools'"
+  awk '/^verify_channel\(\) \{/,/^\}/' "$SCRIPT"
+  echo 'verify_channel "$1" 2>&1; echo "rc=$?"'; } > "$T/verify.sh"
+vrc() { PATH="$T/vbin:$PATH" bash "$T/verify.sh" "$T/vchan" | sed -n 's/^rc=//p'; }
+chk "no keys on record: nothing here can tell (2), not a channel that is not ours (1)" "$(vrc)" "2"
+printf 'ed25519 AAAA\n' > "$VS/config/release_verify_keys"
+chk "with keys on record the site's verifier decides, and its refusal stands" "$(vrc)" "1"
+rm -f "$VS/config/release_verify_keys"; : > "$VS/config/release_verify_keys"
+chk "an empty key file is no keys" "$(vrc)" "2"
+
 echo "RESULT: ${passed} passed, ${failed} failed"
 [ "$failed" -eq 0 ]

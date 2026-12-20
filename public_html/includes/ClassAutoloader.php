@@ -16,6 +16,9 @@
  * stat walk when it has not, which is what a probe for a class that does not
  * exist here (an inactive plugin's) comes to.
  *
+ * @version 1.17.0 - a map built from a tree written to while it was scanned (from a second before the scan began
+ *   to a second after it ended) is used for its request and never cached: file times have one-second grain, so a
+ *   file still being written as the scan read it left a map without its class that every later check took as current
  * @version 1.16.0 - restrictToCore($plugin): a core-only process may name one plugin whose includes/ and data/
  *   classes resolve beside core's while that plugin is active, fixed by the first call; for root's tools that are a plugin's own
  *   (RootEntry::PLUGIN_PAIRS, specs/root_loads_no_plugin_class.md D5, WP9 part 3)
@@ -924,6 +927,9 @@ class ClassAutoloader {
 	 * @return array
 	 */
 	public static function rebuild() {
+		// When the scan began: a file written from a second before this to
+		// the end of the scan may have been read before its last write.
+		$started = time();
 		$map = array();
 		$prefixes = array();
 		$complete = true;
@@ -968,6 +974,16 @@ class ClassAutoloader {
 		// matched (B47).
 		self::$stamp = self::fingerprint($roots);
 
+		// A tree written to while it was scanned may have been read before a
+		// write finished: a file made and filled within one second keeps the
+		// mtime the scan read, so the fingerprint would not change and a map
+		// that missed its class would pass every later check. Such a map
+		// serves this request only; the next one builds again.
+		if (!self::stampIsSettled(self::$stamp, $started)) {
+			self::$stamp = null;
+			return $map;
+		}
+
 		// A map missing its plugin half would poison every later lookup, so it
 		// is used for this request only and never written to the cache.
 		if ($complete) {
@@ -1009,6 +1025,27 @@ class ClassAutoloader {
 			$roots[] = $plugin_root . '/data';
 		}
 		return $roots;
+	}
+
+	/**
+	 * Whether a fingerprint can be trusted to change on the next write: no
+	 * file's newest time falls from one second before the scan began to one
+	 * second after it ended. The second before covers the kernel's file clock
+	 * trailing time(); a time further ahead (a release unpacked on a node whose
+	 * clock is behind) is no write in progress, and a later real write stamps
+	 * the present, which changes the fingerprint anyway.
+	 *
+	 * @param string   $stamp   what fingerprint() returned
+	 * @param int      $started time() when the scan began
+	 * @param int|null $now     the time the scan ended (tests); now when null
+	 */
+	public static function stampIsSettled(string $stamp, int $started, ?int $now = null): bool {
+		$parts = explode(':', $stamp);
+		if (count($parts) !== 3) {
+			return false;
+		}
+		$newest = (int)$parts[1];
+		return $newest < $started - 1 || $newest > ($now ?? time()) + 1;
 	}
 
 	/**

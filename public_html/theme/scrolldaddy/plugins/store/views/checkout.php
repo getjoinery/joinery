@@ -149,12 +149,12 @@ Contact Area
 						<?php
 					if($require_login){
 							echo '<div class="alert alert-warning" role="alert">
-							  The email ('.strip_tags($cart->billing_user['billing_email']).') you entered already exists in our system.  <a href="/login">Log in</a> to continue checkout or <form method="post" action="'.htmlspecialchars($page_vars['store_urls']['clear'], ENT_QUOTES, 'UTF-8').'" class="jy-inline-form"><button type="submit" class="jy-link-button">clear the cart</button></form>.
+							  The email ('.htmlspecialchars($cart->billing_user['billing_email'], ENT_QUOTES, 'UTF-8').') you entered already exists in our system.  <a href="/login">Log in</a> to continue checkout or <form method="post" action="'.htmlspecialchars($page_vars['store_urls']['clear'], ENT_QUOTES, 'UTF-8').'" class="jy-inline-form"><button type="submit" class="jy-link-button">clear the cart</button></form>.
 							</div>';
 					}
 					else{							
 						if($cart->is_billing_user_complete()){
-							echo '<p>'.$cart->billing_user['billing_first_name'] . ' ' . $cart->billing_user['billing_last_name'] . ' ('. $cart->billing_user['billing_email'].')</p>';
+							echo '<p>'.htmlspecialchars($cart->billing_user['billing_first_name'] . ' ' . $cart->billing_user['billing_last_name'] . ' (' . $cart->billing_user['billing_email'] . ')', ENT_QUOTES, 'UTF-8').'</p>';
 							echo '<a href="' . htmlspecialchars($page_vars['store_urls']['checkout'] . '?newbilling=1', ENT_QUOTES, 'UTF-8') . '" class="btn btn-secondary">Change billing user</a>';
 							echo '<br><br>';
 						}
@@ -162,9 +162,9 @@ Contact Area
 							$formwriter = $page->getFormWriter('form2', ['action' => $page_vars['store_urls']['checkout']]);
 							$formwriter->begin_form();
 							echo '<div id="new_billing">';
-							echo $formwriter->textinput('billing_first_name', 'First Name', ['value' => htmlspecialchars($cart->billing_user['billing_first_name'], ENT_QUOTES, 'UTF-8'), 'maxlength' => 255, 'required' => true]);
-							echo $formwriter->textinput('billing_last_name', 'Last Name', ['value' => htmlspecialchars($cart->billing_user['billing_last_name'], ENT_QUOTES, 'UTF-8'), 'maxlength' => 255, 'required' => true]);
-							echo $formwriter->textinput('billing_email', 'Email', ['value' => htmlspecialchars($cart->billing_user['billing_email'], ENT_QUOTES, 'UTF-8'), 'maxlength' => 255, 'required' => true, 'type' => 'email']);
+							echo $formwriter->textinput('billing_first_name', 'First Name', ['value' => $cart->billing_user['billing_first_name'] ?? '', 'maxlength' => 255, 'required' => true]);
+							echo $formwriter->textinput('billing_last_name', 'Last Name', ['value' => $cart->billing_user['billing_last_name'] ?? '', 'maxlength' => 255, 'required' => true]);
+							echo $formwriter->textinput('billing_email', 'Email', ['value' => $cart->billing_user['billing_email'] ?? '', 'maxlength' => 255, 'required' => true, 'type' => 'email']);
 							if(!$session->get_user_id()){
 								echo $formwriter->passwordinput('password', 'Create Password', ['required' => true]);
 								echo $formwriter->checkboxinput('privacy', 'I consent to the terms of use and privacy policy.', ['required' => true]);

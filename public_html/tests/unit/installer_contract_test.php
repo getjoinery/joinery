@@ -537,16 +537,31 @@ check($reach_fn !== '' && $site_fn !== '', 'the reach probe and the vhost lookup
 $rr = harness_scratch_dir('reach_probe_' . getmypid() . '_' . bin2hex(random_bytes(3)));
 @mkdir($rr . '/served/static_files', 0755, true);
 @mkdir($rr . '/elsewhere', 0755, true);
-$port = 18000 + (getmypid() % 1000);
-$server = proc_open('exec python3 -m http.server ' . $port . ' --bind 127.0.0.1 --directory ' . escapeshellarg($rr . '/served') . ' >/dev/null 2>&1',
-    array(), $pipes);
-$server_up = false;
-for ($i = 0; $i < 30 && !$server_up; $i++) {
-    usleep(100000);
-    $sock = @fsockopen('127.0.0.1', $port, $errno, $errstr, 0.5);
-    if ($sock) { $server_up = true; fclose($sock); }
+// The system picks the port (0) and the server says which: a port worked out
+// here could be held by another program, and a probe that reached it would
+// test that program instead. The server counts as ours only when it hands
+// back a token file this run wrote.
+$token = bin2hex(random_bytes(8));
+file_put_contents($rr . '/served/ready-' . $token . '.txt', $token);
+$server = proc_open('exec python3 -u -m http.server 0 --bind 127.0.0.1 --directory ' . escapeshellarg($rr . '/served') . ' 2>/dev/null',
+    array(1 => array('pipe', 'w')), $pipes);
+$port = 0;
+$said = '';
+$deadline = microtime(true) + 10;
+if (is_resource($server)) {
+    stream_set_blocking($pipes[1], false);
+    while ($port === 0 && microtime(true) < $deadline) {
+        $r = array($pipes[1]); $w = null; $x = null;
+        if (@stream_select($r, $w, $x, 0, 200000)) {
+            $said .= (string)fread($pipes[1], 512);
+            if (preg_match('/port (\d+)/', $said, $pm)) { $port = (int)$pm[1]; }
+        }
+    }
 }
-check($server_up, 'a local http server is listening for the probe', "127.0.0.1:$port");
+$server_up = $port > 0 && @file_get_contents('http://127.0.0.1:' . $port . '/ready-' . $token . '.txt', false,
+    stream_context_create(array('http' => array('timeout' => 5)))) === $token;
+@unlink($rr . '/served/ready-' . $token . '.txt');
+check($server_up, 'a local http server of this run\'s own is listening for the probe', "127.0.0.1:$port");
 $probe = function (string $base_url, string $dir) use ($reach_fn, $site_fn, $rr): string {
     $script = $rr . '/probe.sh';
     file_put_contents($script, "print_info() { :; }; print_warning() { :; }; print_step() { :; }\n"
@@ -561,12 +576,13 @@ if ($server_up) {
         'a nonce fetched back through the name is a reach');
     check($probe('http://127.0.0.1:' . $port, $rr . '/elsewhere') === '1 none',
         'a nonce that is not what comes back is not a reach (mismatch)');
-    check($probe('http://127.0.0.1:' . ($port + 1), $rr . '/served/static_files') === '1 none',
+    // Port 1 (tcpmux) is never served here, where port + 1 could be.
+    check($probe('http://127.0.0.1:1', $rr . '/served/static_files') === '1 none',
         'nothing answering is not a reach (unreachable)');
     check(count(glob($rr . '/served/static_files/reach-*')) === 0 && count(glob($rr . '/elsewhere/reach-*')) === 0,
         'the nonce file is removed whichever way the probe went');
 }
-if (is_resource($server)) { proc_terminate($server, 9); proc_close($server); }
+if (is_resource($server)) { if (isset($pipes[1]) && is_resource($pipes[1])) { fclose($pipes[1]); } proc_terminate($server, 9); proc_close($server); }
 foreach (array('/served/static_files', '/served', '/elsewhere') as $d) { array_map('unlink', glob($rr . $d . '/*') ?: array()); @rmdir($rr . $d); }
 array_map('unlink', glob($rr . '/*') ?: array());
 @rmdir($rr);
