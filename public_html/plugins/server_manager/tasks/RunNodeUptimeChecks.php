@@ -4,7 +4,8 @@
  *
  * For each managed node where uptime monitoring is enabled, runs the
  * configured check (api or http_status) and updates live state on the
- * node: up, or down after two failing probes in a row, with when it went
+ * node: up, or down after two failing probes in a row (the second comes
+ * CONFIRM_SECONDS after the first), with when it went
  * down and what the check saw. A site going down is an incident
  * (IncidentSourceSiteDown reads these columns; ReconcileIncidents opens it
  * and tells the superadmins), so this task sends no up/down mail.
@@ -22,6 +23,9 @@
  * still answers with its placeholder, as the certificate incident's evidence
  * (mgn_cert_problem). See check_cert_expiry().
  *
+ * @version 2.21 - a first failing probe is confirmed CONFIRM_SECONDS later instead of a whole interval later, and a
+ *                 site just gone down is probed every pass for DOWN_RECHECK_SECONDS, so going down and coming
+ *                 back are both seen within minutes on a five-minute interval
  * @version 2.20 - while a site is down, whether the machine answered at all (mgn_uptime_down_answered): a
  *                refused or timed-out connection is told from an HTTP error (the package fix soak reads it)
  * @version 2.19 - queues never_do_check every NEVER_DO_REFRESH_SECONDS on every machine whose agent offers it
@@ -97,6 +101,10 @@ class RunNodeUptimeChecks implements ScheduledTaskInterface {
 
 	const TIMEOUT_SECONDS         = 10;
 	const FAILURE_THRESHOLD       = 2;
+	/** How soon after a first failing probe the confirming one is due, whatever the node's interval. */
+	const CONFIRM_SECONDS         = 120;
+	/** For how long after a site went down it is probed on every pass, so its return is seen within the minute. */
+	const DOWN_RECHECK_SECONDS    = 900;
 	const CERT_RECHECK_ALERT_DAYS = 3;
 	/** How old an agent node's status facts may be before a check_status is queued. */
 	const STATUS_REFRESH_SECONDS  = 3600;
@@ -346,6 +354,14 @@ class RunNodeUptimeChecks implements ScheduledTaskInterface {
 	 * depends on the node's interval, not on how often cron ticks — tightening
 	 * the tick to improve mail latency does not multiply monitoring traffic.
 	 *
+	 * Two cases are probed sooner, both bounded. A probe that just failed is
+	 * confirmed CONFIRM_SECONDS later, not a whole interval later: down is
+	 * still two failing probes in a row, two minutes apart, so a restart of
+	 * under two minutes never reads as down. And a site that went down within
+	 * DOWN_RECHECK_SECONDS is probed every pass, so the incident clears, or
+	 * never opens, within a minute of the site answering; one that stays down
+	 * longer goes back to its interval.
+	 *
 	 * A node never checked before is always due.
 	 */
 	private function is_node_due($node, $now_utc): bool {
@@ -361,6 +377,15 @@ class RunNodeUptimeChecks implements ScheduledTaskInterface {
 		// A clock skew or bad stored value must not wedge a node permanently.
 		if ($elapsed < 0) {
 			return true;
+		}
+		$now = strtotime($now_utc);
+		if ((string)$node->get('mgn_uptime_last_status') === 'down') {
+			$since = trim((string)$node->get('mgn_uptime_down_since'));
+			if ($since !== '' && $now - strtotime($since) < self::DOWN_RECHECK_SECONDS) {
+				return true;
+			}
+		} elseif ((int)$node->get('mgn_uptime_consecutive_failures') > 0) {
+			return $elapsed >= min($interval, self::CONFIRM_SECONDS);
 		}
 		return $elapsed >= $interval;
 	}

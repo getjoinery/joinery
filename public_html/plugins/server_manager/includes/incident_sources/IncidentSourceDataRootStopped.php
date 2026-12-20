@@ -16,9 +16,12 @@
  * that stops answering after the machine's last report asks for one: the
  * uptime task asks the machine every REBOOT_REFRESH_SECONDS while
  * report_wanted() holds, and the site-down and locked alarms wait for it
- * (awaiting_report()), for HOLD_SECONDS at most, so an agent that cannot
- * answer still raises them within minutes (reviewer2 F1).
+ * (awaiting_report()), for HOLD_SECONDS at most, and only while the machine's
+ * agent is checking in (agent_answering()): a machine whose agent has gone
+ * quiet with its site cannot send the report, so its alarms open at once
+ * (reviewer2 F1).
  *
+ * @version 1.1 - the alarms wait only for a machine whose agent is checking in (AGENT_HEARD_SECONDS)
  * @version 1.0
  */
 class IncidentSourceDataRootStopped implements IncidentSource {
@@ -27,6 +30,13 @@ class IncidentSourceDataRootStopped implements IncidentSource {
 
 	/** The longest the site-down and locked alarms wait for the machine's report. */
 	const HOLD_SECONDS = 600;
+
+	/**
+	 * How long after its last check-in a machine's agent still counts as there
+	 * to send the report: eight missed polls at the cadence this plane
+	 * suggests (AgentChannelEndpoint::SUGGESTED_POLL_INTERVAL).
+	 */
+	const AGENT_HEARD_SECONDS = 120;
 
 	public function name(): string {
 		return self::NAME;
@@ -95,8 +105,8 @@ class IncidentSourceDataRootStopped implements IncidentSource {
 
 	/**
 	 * Whether a node's alarm ($since_column: when it went down, or locked)
-	 * waits for its machine's host report: the machine's agent reports, no
-	 * report has come since, and HOLD_SECONDS have not passed.
+	 * waits for its machine's host report: the machine's agent reports and is
+	 * checking in, no report has come since, and HOLD_SECONDS have not passed.
 	 */
 	public static function awaiting_report(ManagedNode $node, string $since_column): bool {
 		$since = self::time_of($node, $since_column);
@@ -107,8 +117,22 @@ class IncidentSourceDataRootStopped implements IncidentSource {
 		if (!$machine || !$machine->get('mgn_enabled') || !JobCommandBuilder::has_primitive($machine, 'host_report')) {
 			return false;
 		}
+		if (!self::agent_answering($machine)) {
+			return false;
+		}
 		$report = self::time_of($machine, 'mgn_last_host_report_time');
 		return $report === null || $report < $since;
+	}
+
+	/**
+	 * Whether a machine's agent checked in within AGENT_HEARD_SECONDS. A data
+	 * root stopped by hand leaves the agent running, so a machine that is
+	 * silent as well as down was not stopped that way, and no report is coming
+	 * while it stays so.
+	 */
+	public static function agent_answering(ManagedNode $machine): bool {
+		$poll = self::time_of($machine, 'mgn_agent_last_poll');
+		return $poll !== null && time() - $poll < self::AGENT_HEARD_SECONDS;
 	}
 
 	/**

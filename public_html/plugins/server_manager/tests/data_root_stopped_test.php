@@ -19,12 +19,14 @@
  *   - A site that went down after its machine's last report: the machine is
  *     asked for one every REBOOT_REFRESH_SECONDS (report_wanted), and the
  *     alarms wait for it (awaiting_report), for HOLD_SECONDS at most, then
- *     open as before (reviewer2 F1).
+ *     open as before (reviewer2 F1). They wait only while the machine's agent
+ *     is checking in: a machine silent as well as down opens them at once.
  *
  * Throwaway rows are permanently removed in cleanup.
  *
  * Run: php plugins/server_manager/tests/data_root_stopped_test.php
  *
+ * @version 1.2 - the alarms wait only for a machine whose agent is checking in
  * @version 1.1 - reports are stored sanitised, as JobResultProcessor stores them
  * @version 1.0
  */
@@ -131,6 +133,14 @@ section('The alarms wait for the report they asked for (reviewer2 F1)');
 $site->set('mgn_uptime_down_since', gmdate('Y-m-d H:i:s', time() - 60));
 $site->save();
 $report($host_node, null, 300);
+$heard = function (ManagedNode $n, int $ago_seconds) {
+	$n->set('mgn_agent_last_poll', gmdate('Y-m-d H:i:s', time() - $ago_seconds));
+	$n->save();
+};
+$heard($host_node, IncidentSourceDataRootStopped::AGENT_HEARD_SECONDS + 5);
+check(IncidentSourceDataRootStopped::awaiting_report($site, 'mgn_uptime_down_since') === false && is_array($down_src->evaluate($site)),
+	'the machine\'s agent went quiet with its site: no report is coming, so the alarm opens at once');
+$heard($host_node, 10);
 check(IncidentSourceDataRootStopped::report_wanted($host_node) === true,
 	'a site container on the machine went down after its last report: the machine\'s report is wanted');
 check(IncidentSourceDataRootStopped::awaiting_report($site, 'mgn_uptime_down_since') === true && $down_src->evaluate($site) === null,
@@ -157,6 +167,7 @@ check(is_array($down_src->evaluate($site)), 'no report within HOLD_SECONDS: the 
 check(IncidentSourceDataRootStopped::report_wanted($host_node) === false,
 	'and the machine is no longer asked every two minutes for as long as the site stays down');
 $locked->set('mgn_uptime_locked_since', gmdate('Y-m-d H:i:s', time() - 60));
+$heard($locked, 10);
 $report($locked, null, 300);
 check(is_array($locked_src->evaluate($locked)), 'a machine whose agent does not report is never waited for');
 
