@@ -40,6 +40,33 @@ Where no listed contract does what the plugin needs, the answer is a new contrac
 
 The three lines are checked when a plugin is installed and when it is switched on; a plugin that is already on keeps running, and a sync warns of a line that would be refused.
 
+**The compatibility check.** A plugin that lists another under `uses`, or extends it, is read against that plugin's files, and the site says the one thing reading can know for sure: something the plugin names is not there. The reading is `PluginCompatibility` (PHP's own tokenizer over the files; nothing is loaded). It does not say a plugin works: a method that keeps its name and arguments and does something else is not seen.
+
+What counts, in the plugin's own `.php` files outside `vendor/`, `node_modules/` and `tests/`:
+
+| The plugin | Is a conflict when |
+|---|---|
+| calls a static method of one of the other plugin's classes, or reads one of its constants | the class does not have it, on itself or a parent. A class with `__callStatic` is never said to lack a static method |
+| calls a static method or constructs one of its classes | fewer arguments are given than the method requires. A call that spreads an array is not counted, and more arguments than a method takes is no conflict: PHP accepts them |
+
+Where the other plugin's earlier files are at hand to compare with, the reading also finds a class, a table, a column, a file or a method called on an object that the other plugin had and no longer has. A method called on an object counts only when no class on the site has a method of that name any more.
+
+What happens:
+
+- **Switching a plugin on** is refused while a conflict stands, and the refusal names each thing and where the plugin uses it. What is missing is kept on the plugin's row and shown on the Plugins page.
+- **Installing a plugin** is never refused for a conflict. What is missing is stored, and switching it on is refused as above.
+- **Replacing a plugin's files** (an upload, or an install by name) reads every plugin that is on and built on it. One that no longer fits is switched off, together with every plugin that requires it, and an admin notice says which plugin, which plugin changed under it and how many things it lost.
+- **It comes back on by itself** at the next sync after nothing it lost is still missing, and the plugins that went off with it follow in the same sync. It gets one try: if switching it on fails for another reason it stays off and its row says why. A plugin an admin has switched on or off since, or told to stay off with **Keep it off**, is never switched on by the check.
+- **A plugin the active theme needs** (it provides the theme, the theme requires it, or a plugin in that position requires it) is not switched off. It is left on, none of the plugins that require it is touched, and the notice says it is running over a plugin it no longer fits. Each sync asks again: once the theme no longer needs it, it is switched off like any other. A superadmin can accept it as it is with **Keep it on anyway**.
+- **An upgrade** reads the plugins before the new code goes live, while the site still has each plugin's earlier files to compare with. It reads a pair only where one of the two stays as it is on the site (a plugin installed by upload, a local fork, one the release does not carry) and the release replaces the other; two plugins the same release brings are that release's own test's business. A plugin that would no longer fit is switched off before the swap, with every plugin that requires it, and the upgrade's transcript and its result name each thing it lost. If the upgrade does not land, the plugins it switched off are switched back on as they were. A plugin the active theme needs is left on and the upgrade goes ahead with a warning that it may roll back because of it. Nothing in this step stops an upgrade. See [Deploy and Upgrade](deploy_and_upgrade.md#the-compatibility-check-before-the-swap).
+- **Switch on anyway**, on the Plugins page for a superadmin, switches the plugin on over what is missing. Those things are recorded on its row and never switch it off or refuse it again; a different missing thing still does.
+
+A plugin's own `deactivate.php` runs when the check switches it off. If it throws, the plugin is switched off without it. Uninstalling a plugin clears what the check stored for it.
+
+The state is one JSON column on the plugin's row, `plg_compatibility`, and `PluginCompatibilityState` names its keys. `PluginManager::switchOffByCheck()` does the switching off and `PluginManager::compatibilityComeBack()` the coming back on.
+
+`tests/unit/plugin_compatibility_pairs_test.php` reads every plugin in the tree that is built on another against it, and fails when one calls a static method or reads a constant the other does not have. Two plugins shipped in one release are held together by that test before the release.
+
 ### What a status promises
 
 Each contract carries one status.

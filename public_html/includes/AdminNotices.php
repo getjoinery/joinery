@@ -25,6 +25,7 @@
  * its name over a declared notice. The names core holds are listed as
  * reserved in contracts.json.
  *
+ * @version 1.16 - plugin_compatibility joins the core notices (a plugin the compatibility check switched off, left on, or could not bring back)
  * @version 1.15 - dns_recovery joins the core notices (a DNS account recovery waiting, with its Cancel)
  * @version 1.14 - plugin notices are declared in plugin.json (contract admin_notice); no bootstrap is loaded
  * @version 1.13 - tracking joins the core notices (specs/issue_tracking.md WP1)
@@ -110,6 +111,10 @@ class AdminNotices {
 			// follow (received faults, incidents): one line, however many
 			// sources speak. Silent while nothing waits.
 			'tracking'       => array('Tracking', 'notice'),
+			// A plugin built on another that no longer fits it: switched off
+			// by the compatibility check, left on because the theme needs it,
+			// or unable to come back. Silent while every plugin fits.
+			'plugin_compatibility' => array('PluginCompatibilityNotice', 'render'),
 		);
 	}
 

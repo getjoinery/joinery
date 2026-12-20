@@ -839,21 +839,22 @@ A download serves the archive `publish_upgrade.php` wrote to `static_files/theme
    - Bootstrap/core components
 4. DeploymentHelper preserves packages marked `receives_upgrades: false`
 5. Add the new release's missing tables and columns while the old code serves (`DeploymentHelper::schemaAhead`)
-6. Backup current installation to public_html_last/
-7. Give the staged tree the executable set's modes (directories and `*.sh` 755, other files 644), then deploy it to public_html/ behind a holding serve.php that answers 503 while the code moves
-8. Keep the previous maintenance_scripts/ and RELEASE_MANIFEST(.sig) under public_html_last/.release_last, then sync the staged maintenance_scripts/ into the site root (files the release stopped shipping are removed once it passes its deploy tier)
-9. Fix permissions (`fix_permissions.sh --production`: the code to root at 755/644, the data to www-data)
-10. Run composer_install_if_needed.php (composer under umask 022), then fix permissions again, so what composer installed is owned and moded like the tree
-11. Run database migrations (update_database.php)
-12. Run the deploy test tier against the new code
-13. Remove installed composer packages the release no longer needs (`utils/composer_prune.php`, as root): copy vendor/, install the lock into the copy, swap it in with `mv --exchange`, then reload web PHP
+6. Read each kept plugin against the replaced plugins it is built on, and each replaced one against the kept (`DeploymentHelper::readCompatibility`)
+7. Backup current installation to public_html_last/
+8. Give the staged tree the executable set's modes (directories and `*.sh` 755, other files 644), switch off the plugins step 6 found (`utils/plugin_compatibility.php --off`), then deploy the staged tree to public_html/ behind a holding serve.php that answers 503 while the code moves
+9. Keep the previous maintenance_scripts/ and RELEASE_MANIFEST(.sig) under public_html_last/.release_last, then sync the staged maintenance_scripts/ into the site root (files the release stopped shipping are removed once it passes its deploy tier)
+10. Fix permissions (`fix_permissions.sh --production`: the code to root at 755/644, the data to www-data)
+11. Run composer_install_if_needed.php (composer under umask 022), then fix permissions again, so what composer installed is owned and moded like the tree
+12. Run database migrations (update_database.php)
+13. Run the deploy test tier against the new code
+14. Remove installed composer packages the release no longer needs (`utils/composer_prune.php`, as root): copy vendor/, install the lock into the copy, swap it in with `mv --exchange`, then reload web PHP
 
-If ANY of steps 1-12 fails → Automatic rollback of the whole previous release (public_html, maintenance_scripts, the manifest pair)
+If ANY of steps 1-13 fails → Automatic rollback of the whole previous release (public_html, maintenance_scripts, the manifest pair). Steps 6 and 8's switch-off never fail an upgrade
 ```
 
-**The upgrade runs plugin code as the web user.** An upgrade is root's, and three of its steps load plugin code (data classes, migrations, sync hooks): the schema added ahead of the swap (step 5), the database update (step 11), and the theme and plugin sync that follows it. Each builds its command through `DeploymentHelper::asWebUser()`, which runs it as `www-data` when the upgrade is root and leaves it alone when it is not. A machine with neither `runuser` nor `su`, or with no `www-data` account, fails the step and says why: it never falls back to root. Root's staging directory is closed to the web user, so for step 5 its group is the web user's, read and enter only, for that one run. A migration or hook therefore has the web user's reach: the database, and the site's `cache/`, `uploads/` and `logs/`, never the code tree. The switched command starts with a clean environment (`DeploymentHelper::WEB_USER_ENV`), so nothing in root's reaches it. The install keeps the same rule: a container's start command (`_site_start.sh`), a bare-metal install's first database update (`_site_init.sh`) and `build_dev_from_source.sh` run `update_database.php` as `www-data`; the plugin bundle tool fetches as root and hands each plugin's install and activation to a child running as `www-data`; the email setup tool runs as `www-data`. A package a container start finds missing is fetched by `utils/install_extension.php --files-only`, which puts only a signed package in the tree and runs no database step.
+**The upgrade runs plugin code as the web user.** An upgrade is root's, and four of its steps load plugin code (data classes, migrations, sync hooks): the schema added ahead of the swap (step 5), the database update (step 12), the theme and plugin sync that follows it, and the switch-off before the swap (step 8), which runs plugins' `deactivate.php`. Each builds its command through `DeploymentHelper::asWebUser()`, which runs it as `www-data` when the upgrade is root and leaves it alone when it is not. A machine with neither `runuser` nor `su`, or with no `www-data` account, fails the step and says why: it never falls back to root. Root's staging directory is closed to the web user, so for step 5 its group is the web user's, read and enter only, for that one run. A migration or hook therefore has the web user's reach: the database, and the site's `cache/`, `uploads/` and `logs/`, never the code tree. The switched command starts with a clean environment (`DeploymentHelper::WEB_USER_ENV`), so nothing in root's reaches it. The install keeps the same rule: a container's start command (`_site_start.sh`), a bare-metal install's first database update (`_site_init.sh`) and `build_dev_from_source.sh` run `update_database.php` as `www-data`; the plugin bundle tool fetches as root and hands each plugin's install and activation to a child running as `www-data`; the email setup tool runs as `www-data`. A package a container start finds missing is fetched by `utils/install_extension.php --files-only`, which puts only a signed package in the tree and runs no database step.
 
-**Removing composer packages a release no longer needs.** Step 13 runs only after the last rollback point. A rollback restores the old code but not `vendor/`, so removing a package any earlier would leave old code loading a package that is gone. `ComposerValidator::pruneUnneededPackages()` compares the installed packages with the shipped `composer.lock` (the site's `vendor/` is core's alone; a plugin ships its libraries in its own `vendor/`).
+**Removing composer packages a release no longer needs.** Step 14 runs only after the last rollback point. A rollback restores the old code but not `vendor/`, so removing a package any earlier would leave old code loading a package that is gone. `ComposerValidator::pruneUnneededPackages()` compares the installed packages with the shipped `composer.lock` (the site's `vendor/` is core's alone; a plugin ships its libraries in its own `vendor/`).
 - **Copy, install, swap.** It copies `vendor/` to `vendor.prune-new`, runs `composer install` into the copy, checks the copy loads, gives it `vendor/`'s owner and modes, and swaps it in with `mv --exchange -T`, so `vendor/` never stops loading.
 - **Checking the swap.** A per-run marker in the copy proves the swap; where `mv` cannot exchange, it does two renames.
 - **A `vendor/` that is a mount point** (every site container mounts it from its own volume) cannot be renamed. There the copy's composer autoloader files replace the live ones one by one, each by a rename inside `vendor/`. After the opcache revalidation interval the removed packages are deleted, so `vendor/` never names a file that is gone. The update is refused when the copy's autoloader class differs from the live one's.
@@ -882,7 +883,7 @@ The code is swapped by moving, not copying: the live tree's contents move into `
 
 `public_html/` is never without its `serve.php`, which every request is rewritten to (`DeploymentHelper::swapLiveTree()`). A holding script takes its place first, by `rename()`, and answers `503` with `Retry-After` and a page that reloads itself. The rest of the tree then moves out and in around it, and the release's own `serve.php` replaces it last, again by `rename()`. php-fpm's opcache looks at a replaced file again only after `opcache.revalidate_freq` seconds, so the swap waits that long, plus a second, after each `rename()`: no worker runs the old code while it moves out, and none answers with the holding script once the deploy tier asks for the new code. opcache tells a replaced file by its modification time, to the second, so the holding script is dated a second before both real scripts. Visitors see the holding page for about six seconds per upgrade. A run killed while holding leaves the holding script live and the real one beside it as `.serve.php.held`; the next run keeps that one as the previous release's. A run killed after the old code had left, and run again, has no previous release left to keep, because a run clears `public_html_last/` first. A rollback refuses a `public_html_last/` with no real `serve.php` and keeps the code that is live.
 
-The new code serves from the moment it is moved in, so two things are done to it first. Its tables and columns are added while the old code still serves: `DeploymentHelper::schemaAhead()` runs the staged tree's own `utils/update_database.php --schema-ahead`, which creates missing tables and adds missing columns, core and active plugins, and nothing else. Type changes, keys, constraints, indexes and migrations wait for the full run in step 11. The staged tree finds its site's settings and Composer packages beside it, so the site's `config/` and `vendor/` are lent into the staging directory as links for that one run. The release's own `config/`, which carries `default_Globalvars_site.php` for `install.sh`, is set aside for the run and put back after it. The staged tree's own `cache/` and `logs/` are not lent, so nothing it builds reaches the live site. A lock it cannot get within five seconds is given up rather than queued in front of live requests, and a pass that does not complete costs only its head start, since step 11 adds the same. The old code never asks for a column it does not know about. The staged tree is also given the modes `fix_permissions.sh` gives the executable set, so the PHP pool can read it the moment it serves. Only the owner is left to step 9.
+The new code serves from the moment it is moved in, so two things are done to it first. Its tables and columns are added while the old code still serves: `DeploymentHelper::schemaAhead()` runs the staged tree's own `utils/update_database.php --schema-ahead`, which creates missing tables and adds missing columns, core and active plugins, and nothing else. Type changes, keys, constraints, indexes and migrations wait for the full run in step 12. The staged tree finds its site's settings and Composer packages beside it, so the site's `config/` and `vendor/` are lent into the staging directory as links for that one run. The release's own `config/`, which carries `default_Globalvars_site.php` for `install.sh`, is set aside for the run and put back after it. The staged tree's own `cache/` and `logs/` are not lent, so nothing it builds reaches the live site. A lock it cannot get within five seconds is given up rather than queued in front of live requests, and a pass that does not complete costs only its head start, since step 12 adds the same. The old code never asks for a column it does not know about. The staged tree is also given the modes `fix_permissions.sh` gives the executable set, so the PHP pool can read it the moment it serves. Only the owner is left to step 10.
 
 Before downloading, an upgrade checks for free space in the deploy root measured from the size of the live code tree: three times that (the archives, the staged copy, and a failed copy if it rolls back), and never less than 500 MB.
 
@@ -1054,6 +1055,22 @@ There is at most one candidate per active row. Subsequent template versions roll
 
 ---
 
+### The compatibility check before the swap
+
+A plugin that says it is built on another (`uses`, or `extends`) is read against that plugin before the new code goes live, because that is the last moment the site holds both copies: staging has every plugin as it will be, the live tree as it was. The rules of the reading are in the [Plugin Developer Guide](plugin_developer_guide.md#reaching-core-and-other-plugins).
+
+- **Which pairs.** Only where exactly one of the two is kept by the deploy (`DeploymentHelper::preserveReason()`: not in the release, a local fork, published as kept). A kept plugin is read against a replaced one with the live copy as the before; a replaced plugin against a kept one with no before.
+- **Which code reads.** Root reads, with the staged release's own `includes/PluginCompatibility.php`, so a fix to the reader works in the upgrade that brings it. Nothing else is loaded. The live copy is not replaced before the swap, and the file is not one of the deployment files an upgrade updates itself with.
+- **Which code switches off.** `utils/plugin_compatibility.php --off`, the running release's tool, run from the live tree as the web user (`DeploymentHelper::runCompatibilityTool()`), as the last thing before the swap. It calls the running release's `PluginManager`. All that crosses from the incoming release is the findings on its standard input: JSON with `"format": 1`, the release being applied, and for each plugin the things it lost. A format the tool does not know switches nothing off and is said.
+- **Every upgrade runs it**, with no findings on most. It begins by putting back what an earlier run that was killed between the switch-off and the swap left off. A plugin that is in the findings again stays off, and so does every plugin that requires it.
+- **It cannot hang an upgrade.** The tool has 120 seconds, set inside its own command (`timeout`), so the tool is what is stopped. Each plugin it had not reached is named in a warning as possibly still on.
+- **Where it is said.** Each line goes into the transcript and into the run's result under `warnings`, which the management node's job page shows.
+- **When the upgrade does not land.** `performRollback()` ends by running the restored release's tool with `--back-on`, and a swap that fails runs it before stopping. Every plugin the run switched off is switched back on without being read again, the ones others require first, and each row gets back what it held before the run. A plugin a person has switched, or told to stay off, since is left alone.
+- **An upgrade from a release without the tool** switches nothing off: the findings are printed and put in the result's warnings.
+- **An upgrade that applies the release already running** marks nothing, so a failure of it puts nothing back; the next sync reads the plugin again.
+- **It never stops an upgrade.** A reading that fails, a tool that fails or is stopped, a plugin that cannot be switched off: each is a warning.
+
+
 ## DeploymentHelper API
 
 **Validation:**
@@ -1065,6 +1082,12 @@ DeploymentHelper::testBootstrap($stage_dir, $verbose)
 **Rollback:**
 ```php
 DeploymentHelper::performRollback($target_site, $preserve_failed, $verbose)
+```
+
+**Compatibility check:**
+```php
+DeploymentHelper::readCompatibility($live_dir, $stage_dir, $kept_plugins)
+DeploymentHelper::runCompatibilityTool($live_dir, '--off' | '--back-on', $payload)
 ```
 
 All methods return structured arrays with success status, errors, and detailed results.

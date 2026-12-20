@@ -13,6 +13,11 @@ require_once(PathHelper::getIncludePath('data/settings_class.php'));
  * This consolidated class replaces the previous multi-class structure with
  * a single cohesive manager that extends AbstractExtensionManager
  *
+ * @version 1.45 - statusWhenNotStaleSql(): a sync puts a plugin the source lists again back from stale to active or inactive
+ * @version 1.44 - the compatibility check (PluginCompatibility, spec plugin_compatibility_check): a switch-on is refused
+ *                 while the plugin names what a plugin it is built on lacks; install stores what is missing and
+ *                 switches off the plugins a replaced one no longer fits (switchOffByCheck); a sync brings a plugin
+ *                 the check switched off back on once it fits (compatibilityComeBack); uninstall clears what was stored
  * @version 1.43 - a plugin's kind, uses and extends lines are checked when it is validated (PluginRelations); an extension's parent
  *                counts as a plugin it depends on: required for activation, held on and installed while the extension is
  *                and sync warns of them for a plugin that is on
@@ -111,6 +116,15 @@ class PluginManager extends AbstractExtensionManager {
     
     /** @var array<string,string> plugin => the install id install() is making, before its row is saved */
     private $installing_ids = array();
+
+    /** @var array<string,bool> plugins being switched on with the compatibility check left out (see activateUnchecked()) */
+    private $unchecked_activation = array();
+
+    /** @var array<string,bool> plugins being switched off without their deactivate.php (see switchOffByCheck()) */
+    private $hookless_deactivation = array();
+
+    /** @var array<string,array> plugin => the state its row gets when the compatibility check switches it off, written in the same transaction */
+    private $check_deactivation = array();
 
     public function __construct() {
         parent::__construct();
@@ -1129,6 +1143,24 @@ class PluginManager extends AbstractExtensionManager {
             throw new Exception("Cannot activate plugin '$name': " . implode('; ', $validation['errors']));
         }
 
+        // The compatibility check: refused while it names what a plugin it is
+        // built on does not have. An item a superadmin switched it on over
+        // does not count. activate() stores the items after this refusal has
+        // rolled the switch-on back. A switch-on is a person's act (or the
+        // check's own, which marks the row again after it): the check's marks
+        // go, the items it was switched on over stay.
+        $compatibility = PluginCompatibilityState::read($model);
+        if (empty($this->unchecked_activation[$name])) {
+            $open = PluginCompatibility::withoutOverridden(
+                PluginCompatibilityState::itemsFor($name, $this->liveManifest($name), (array)($compatibility['items'] ?? array())),
+                (array)($compatibility['overridden'] ?? array())
+            );
+            if (!empty($open)) {
+                throw new PluginCompatibilityRefusal($name, $open);
+            }
+        }
+        $this->setCompatibility($model, array('overridden' => (array)($compatibility['overridden'] ?? array())));
+
         // A plugin's own libraries (specs/plugin_own_vendor.md): its vendor/
         // is built as the platform requires, needs nothing this PHP lacks,
         // and holds no library core or another active plugin has at another
@@ -1330,37 +1362,11 @@ class PluginManager extends AbstractExtensionManager {
             return;
         }
 
-        // Block if this plugin is the active theme provider
-        require_once(PathHelper::getIncludePath('includes/PluginHelper.php'));
-        try {
-            $plugin_helper = PluginHelper::getInstance($name);
-            if ($plugin_helper->isActiveThemeProvider()) {
-                throw new Exception("Cannot deactivate plugin '$name': it is the active theme provider. Switch to a different theme first.");
-            }
-        } catch (Exception $e) {
-            // If the exception is about theme provider, re-throw it
-            if (strpos($e->getMessage(), 'theme provider') !== false) {
-                throw $e;
-            }
-            // Otherwise plugin helper unavailable — proceed
-        }
-
-        // Block if the active theme requires this plugin
-        try {
-            $settings_obj = Globalvars::get_instance();
-            $active_theme_name = $settings_obj->get_setting('theme_template', true, true);
-            if ($active_theme_name && $active_theme_name !== 'plugin') {
-                $theme_helper = ThemeHelper::getInstance($active_theme_name);
-                $required_plugins = $theme_helper->get('requires_plugins', []);
-                if (is_array($required_plugins) && in_array($name, $required_plugins)) {
-                    throw new Exception("Cannot deactivate plugin '{$name}': the active theme '{$active_theme_name}' requires it. Switch to a different theme first.");
-                }
-            }
-        } catch (Exception $e) {
-            if (strpos($e->getMessage(), 'requires it') !== false) {
-                throw $e;
-            }
-            // Theme helper unavailable or no theme configured — proceed
+        // Block if this plugin provides the active theme, or the active
+        // theme requires it.
+        $theme_hold = $this->themeHold($name);
+        if ($theme_hold !== '') {
+            throw new Exception($theme_hold);
         }
 
         // Block if other active plugins depend on this one
@@ -1371,7 +1377,7 @@ class PluginManager extends AbstractExtensionManager {
 
         // Run deactivate.php hook if it exists
         $deactivate_file = PathHelper::getAbsolutePath("plugins/{$name}/deactivate.php");
-        if (file_exists($deactivate_file)) {
+        if (file_exists($deactivate_file) && empty($this->hookless_deactivation[$name])) {
             require_once($deactivate_file);
             $deactivate_fn = $name . '_deactivate';
             if (function_exists($deactivate_fn)) {
@@ -1396,7 +1402,58 @@ class PluginManager extends AbstractExtensionManager {
         $model->set('plg_activated_time', null);
         $model->set('plg_last_deactivated_time', gmdate('Y-m-d H:i:s'));
 
+        // A switch-off by a person clears the compatibility check's marks,
+        // so the plugin does not come back on by itself; what it lost stays
+        // on the row. The check's own switch-off writes its marks here, in
+        // the same transaction as the switch-off.
+        $this->setCompatibility($model, $this->check_deactivation[$name]
+            ?? PluginCompatibilityState::withoutCheckMarks(PluginCompatibilityState::read($model)));
+
         $this->suspendPluginTasks($name);
+    }
+
+    /**
+     * Put a compatibility state on a row about to be saved. Written only
+     * where it differs from what is stored, so a row with nothing stored is
+     * never touched for it.
+     */
+    private function setCompatibility($model, array $state): void {
+        $encoded = PluginCompatibilityState::encode($state);
+        $stored = $model->get('plg_compatibility');
+        if (($stored === null || $stored === '') ? $encoded !== null : $encoded !== $stored) {
+            $model->set('plg_compatibility', $encoded);
+        }
+    }
+
+    /**
+     * Why a plugin cannot be switched off for the site's theme: it provides
+     * the active theme, or the active theme requires it. '' when neither.
+     * onDeactivate() refuses with this text, and the compatibility check asks
+     * it first, so the two can never differ.
+     */
+    public function themeHold($name): string {
+        if (SandboxPlugins::isSandboxed($name)) {
+            return '';
+        }
+        try {
+            if (PluginHelper::getInstance($name)->isActiveThemeProvider()) {
+                return "Cannot deactivate plugin '$name': it is the active theme provider. Switch to a different theme first.";
+            }
+        } catch (Exception $e) {
+            // Plugin helper unavailable: it provides no theme.
+        }
+        try {
+            $active_theme_name = Globalvars::get_instance()->get_setting('theme_template', true, true);
+            if ($active_theme_name && $active_theme_name !== 'plugin') {
+                $required_plugins = ThemeHelper::getInstance($active_theme_name)->get('requires_plugins', []);
+                if (is_array($required_plugins) && in_array($name, $required_plugins)) {
+                    return "Cannot deactivate plugin '{$name}': the active theme '{$active_theme_name}' requires it. Switch to a different theme first.";
+                }
+            }
+        } catch (Exception $e) {
+            // Theme helper unavailable or no theme configured: nothing requires it.
+        }
+        return '';
     }
 
     /**
@@ -1453,7 +1510,25 @@ class PluginManager extends AbstractExtensionManager {
      * sync tries it again.
      */
     public function activate($name) {
-        parent::activate($name);
+        try {
+            parent::activate($name);
+        } catch (PluginCompatibilityRefusal $refusal) {
+            // The refusal rolled the switch-on back, and anything stored
+            // inside it. Store what it lost now, so the Plugins page can show
+            // it and a superadmin can switch it on over it.
+            try {
+                $row = Plugin::get_by_plugin_name($name);
+                if ($row) {
+                    $state = PluginCompatibilityState::read($row);
+                    $state['items'] = PluginCompatibilityState::mergeItems($refusal->getItems(), array());
+                    $state['time'] = gmdate('Y-m-d H:i:s');
+                    PluginCompatibilityState::write($row, $state);
+                }
+            } catch (Throwable $e) {
+                error_log("Plugin activation ('$name'): what the compatibility check found was not stored: " . $e->getMessage());
+            }
+            throw $refusal;
+        }
         if (SandboxPlugins::isSandboxed($name)) {
             return;
         }
@@ -1582,6 +1657,9 @@ class PluginManager extends AbstractExtensionManager {
                 PluginInstallIdentity::snapshot($name, $install_id);
             });
             unset($this->installing_ids[$name]);
+            // After the commit, never inside it: a switch-off here would join
+            // the install's transaction and could fail the install.
+            $this->compatibilityAfterInstall((string)$name);
         } catch (Throwable $e) {
             unset($this->installing_ids[$name]);
             // Record error on plugin
@@ -1835,6 +1913,8 @@ class PluginManager extends AbstractExtensionManager {
         // the next install's begin() reads.
         $plugin->set('plg_status', Plugin::STATUS_UNINSTALLED);
         $plugin->set('plg_active', 0);
+        // What the compatibility check stored was about this install.
+        $this->setCompatibility($plugin, array());
         $plugin->set('plg_uninstalled_time', gmdate('Y-m-d H:i:s'));
         $plugin->set('plg_install_error', empty($left) ? null
             : 'Uninstall could not remove: ' . implode(', ', $left) . '. The next install of this plugin removes them first.');
@@ -1984,6 +2064,11 @@ class PluginManager extends AbstractExtensionManager {
             }
         }
         return array('messages' => $messages, 'errors' => $errors);
+    }
+
+    /** A plugin is switched on by plg_active, the flag every loader reads: active or inactive by it. */
+    protected function statusWhenNotStaleSql() {
+        return "CASE WHEN COALESCE(plg_active, 0) = 1 THEN 'active' ELSE 'inactive' END";
     }
 
     /**
@@ -2320,6 +2405,18 @@ class PluginManager extends AbstractExtensionManager {
             error_log('PluginManager sync: PluginAddressMoves: ' . $e->getMessage());
         }
 
+        // A plugin the compatibility check switched off comes back on once
+        // it fits again.
+        try {
+            foreach ($this->compatibilityComeBack() as $line) {
+                error_log("PluginManager sync: {$line}");
+                $result['warnings'][] = $line;
+            }
+        } catch (Throwable $e) {
+            $result['warnings'][] = 'The compatibility check did not finish - ' . $e->getMessage();
+            error_log('PluginManager sync: compatibility check: ' . $e->getMessage());
+        }
+
         return $result;
     }
 
@@ -2410,6 +2507,566 @@ class PluginManager extends AbstractExtensionManager {
         }
 
         return array_unique($dependents);
+    }
+
+    // ========== The compatibility check ==========
+    //
+    // A plugin built on another (it names it under "uses", or "extends" it)
+    // is read against that plugin's files by PluginCompatibility. What is
+    // known about each plugin is on its row (PluginCompatibilityState).
+
+    /**
+     * Switch a plugin off because it names things a plugin it is built on
+     * does not have.
+     *
+     * The plugins that require it go with it, and none of them is touched
+     * until all of them can go: where the active theme needs one of them, the
+     * whole group is left on and the plugin's row says so (left_on).
+     * A plugin that is already off only has the items stored, so its
+     * switch-on is refused for them. An item a superadmin switched it on over
+     * counts for nothing.
+     *
+     * @param string      $name         the plugin
+     * @param array       $items        what it lost (PluginCompatibility items)
+     * @param string|null $from_release set by an upgrade: the release running
+     *                                  now, so a run that does not land can put
+     *                                  the row back (backOnAfterFailedUpgrade())
+     * @return array{outcome:string,off:array,lines:array} outcome is one of
+     *   'nothing' (no item counts), 'stored' (it was off), 'off', 'left_on'
+     */
+    public function switchOffByCheck($name, array $items, $from_release = null) {
+        $out = array('outcome' => 'nothing', 'off' => array(), 'lines' => array());
+        $row = Plugin::get_by_plugin_name($name);
+        if (!$row || $row->is_uninstalled() || SandboxPlugins::isSandboxed((string)$name)) {
+            return $out;
+        }
+        $state = PluginCompatibilityState::read($row);
+        $open = PluginCompatibility::withoutOverridden($items, (array)($state['overridden'] ?? array()));
+        if (empty($open)) {
+            return $out;
+        }
+        $now = gmdate('Y-m-d H:i:s');
+        $mark_run = function (array $new_state, array $old_state) use ($from_release) {
+            unset($new_state['from_release'], $new_state['before_run']);
+            $old_mark = (string)($old_state['from_release'] ?? '');
+            // A mark counts only for the release it names: one left by an
+            // earlier upgrade that landed says nothing about this run.
+            $release = ($from_release !== null && $from_release !== '')
+                ? (string)$from_release
+                : ($old_mark !== '' && $old_mark === PluginCompatibilityState::runningRelease() ? $old_mark : '');
+            if ($release === '') {
+                return $new_state;
+            }
+            $new_state['from_release'] = $release;
+            if ($old_mark === $release) {
+                // Already marked by a run of this upgrade (one that was
+                // killed): what the row held before that run is what counts.
+                $new_state['before_run'] = $old_state['before_run'] ?? array('none' => true);
+            } else {
+                unset($old_state['from_release'], $old_state['before_run']);
+                $new_state['before_run'] = $old_state ? $old_state : array('none' => true);
+            }
+            return $new_state;
+        };
+        $what = implode('; ', array_map(array('PluginCompatibility', 'describe'), $open));
+
+        if (!$row->is_active()) {
+            $new = $state;
+            $new['items'] = $open;
+            $new['time'] = $now;
+            PluginCompatibilityState::write($row, $mark_run($new, $state));
+            $out['outcome'] = 'stored';
+            $out['lines'][] = "$name is off and stays off until it fits: $what";
+            return $out;
+        }
+
+        // The group: the plugin and every plugin that is on and requires it,
+        // those that require others first.
+        $group = $this->activeDependentsDeepestFirst((string)$name);
+        $group[] = (string)$name;
+        foreach ($group as $member) {
+            $hold = $this->themeHold($member);
+            if ($hold !== '') {
+                return $this->leaveOnByCheck($row, $state, $open, $mark_run, $out,
+                    "$name no longer fits and STAYS ON, because " . ($member === $name ? 'it' : "$member, which requires it,")
+                    . " cannot be switched off (" . $hold . "). It lost: $what");
+            }
+        }
+
+        $switched = array();
+        foreach ($group as $member) {
+            $member_state = PluginCompatibilityState::read(Plugin::get_by_plugin_name($member));
+            $new = PluginCompatibilityState::withoutCheckMarks($member_state);
+            $new['off_by_check'] = true;
+            $new['time'] = $now;
+            unset($new['note'], $new['note_kind']);
+            if ($member === $name) {
+                $new['items'] = $open;
+            } else {
+                $new['because_of'] = (string)$name;
+            }
+            // The marks go on the row in the switch-off's own transaction.
+            $this->check_deactivation[$member] = $mark_run($new, $member_state);
+            $failure = '';
+            try {
+                try {
+                    $this->deactivate($member);
+                } catch (Throwable $e) {
+                    // Left on it is a plugin running over what it no longer
+                    // fits: off without its deactivate.php.
+                    $failure = $e->getMessage();
+                    $this->hookless_deactivation[$member] = true;
+                    $this->check_deactivation[$member]['note'] = 'Switched off without its deactivate.php, which failed: ' . $failure;
+                    $this->check_deactivation[$member]['note_kind'] = 'failed';
+                    $this->deactivate($member);
+                    error_log("Compatibility check: '$member' was switched off without its deactivate.php, which failed: $failure");
+                }
+            } catch (Throwable $e2) {
+                unset($this->hookless_deactivation[$member], $this->check_deactivation[$member]);
+                // It cannot go, so none of them goes: the ones already
+                // switched off are switched back on, last first.
+                foreach (array_reverse($switched) as $done) {
+                    try {
+                        $before = $done['state'];
+                        $this->activateUnchecked($done['name']);
+                        PluginCompatibilityState::write(Plugin::get_by_plugin_name($done['name']), $before);
+                    } catch (Throwable $e3) {
+                        error_log("Compatibility check: '{$done['name']}' could not be switched back on: " . $e3->getMessage());
+                    }
+                }
+                $out['off'] = array();
+                $out['lines'] = array();
+                return $this->leaveOnByCheck($row, $state, $open, $mark_run, $out,
+                    "$name no longer fits and STAYS ON, because " . ($member === $name ? 'it' : $member)
+                    . " could not be switched off (" . $e2->getMessage() . "). It lost: $what");
+            }
+            unset($this->hookless_deactivation[$member], $this->check_deactivation[$member]);
+            $switched[] = array('name' => $member, 'state' => $member_state);
+            $out['off'][] = $member;
+            $out['lines'][] = $member === $name
+                ? "$name was switched off: $what"
+                : "$member was switched off with $name, which it requires";
+        }
+        $out['outcome'] = 'off';
+        return $out;
+    }
+
+    /** switchOffByCheck()'s other ending: the plugin stays on, and its row says why. */
+    private function leaveOnByCheck($row, array $state, array $open, callable $mark_run, array $out, string $line) {
+        $new = $state;
+        $new['items'] = $open;
+        $new['left_on'] = true;
+        $new['time'] = gmdate('Y-m-d H:i:s');
+        PluginCompatibilityState::write(Plugin::get_by_plugin_name((string)$row->get('plg_name')), $mark_run($new, $state));
+        $out['outcome'] = 'left_on';
+        $out['lines'][] = $line;
+        return $out;
+    }
+
+    /** Every plugin that is on and requires $name, directly or through another, those that require others first. */
+    private function activeDependentsDeepestFirst(string $name, array &$seen = array()): array {
+        $out = array();
+        $seen[$name] = true;
+        foreach ($this->getDependents($name, true) as $dependent) {
+            if (isset($seen[$dependent])) {
+                continue;
+            }
+            foreach ($this->activeDependentsDeepestFirst($dependent, $seen) as $deeper) {
+                $out[] = $deeper;
+            }
+            $out[] = $dependent;
+        }
+        return array_values(array_unique($out));
+    }
+
+    /** Switch a plugin on with the compatibility check left out: putting back what a failed upgrade switched off. */
+    private function activateUnchecked(string $name): void {
+        $this->unchecked_activation[$name] = true;
+        try {
+            $this->activate($name);
+        } finally {
+            unset($this->unchecked_activation[$name]);
+        }
+    }
+
+    /**
+     * After a plugin's files were installed or replaced outside an upgrade:
+     * its own side (what it names against the plugins it is built on) and the
+     * other side (each plugin that is on and built on it). An install is never
+     * refused for this and never fails for it.
+     */
+    private function compatibilityAfterInstall(string $name): void {
+        try {
+            if (SandboxPlugins::isSandboxed($name)) {
+                return;
+            }
+            PluginCompatibilityState::forget($name);
+            $row = Plugin::get_by_plugin_name($name);
+            if ($row && !$row->is_uninstalled()) {
+                $state = PluginCompatibilityState::read($row);
+                $items = PluginCompatibilityState::itemsFor($name, $this->liveManifest($name), (array)($state['items'] ?? array()));
+                if (!empty($items)) {
+                    foreach ($this->switchOffByCheck($name, $items)['lines'] as $line) {
+                        error_log("Plugin install ('$name'): compatibility check: $line");
+                    }
+                } elseif (!empty($state['items']) && empty($state['off_by_check']) && empty($state['left_on'])) {
+                    // Its new files name nothing that is missing.
+                    unset($state['items']);
+                    PluginCompatibilityState::write($row, $state);
+                }
+            }
+            foreach (new MultiPlugin() as $other_row) {
+                $other = (string)$other_row->get('plg_name');
+                if ($other === $name || !$other_row->is_active() || SandboxPlugins::isSandboxed($other)) {
+                    continue;
+                }
+                if (!in_array($name, PluginCompatibilityState::targetsOf($this->liveManifest($other)), true)) {
+                    continue;
+                }
+                $found = PluginCompatibility::conflicts(
+                    PluginCompatibility::uses(PathHelper::getAbsolutePath('plugins/' . $other)),
+                    null, PluginCompatibilityState::surfaceOf($name), PluginCompatibilityState::othersFor($name)
+                );
+                if (!empty($found)) {
+                    foreach ($this->switchOffByCheck($other, $found)['lines'] as $line) {
+                        error_log("Plugin install ('$name'): compatibility check: $line");
+                    }
+                }
+            }
+        } catch (Throwable $e) {
+            error_log("Plugin install ('$name'): the compatibility check did not finish: " . $e->getMessage());
+        }
+    }
+
+    /**
+     * At the end of a sync: a plugin the check switched off comes back on once
+     * nothing it lost is still missing, and a plugin left on has its items
+     * cleared once it fits (or is switched off after all, once the theme no
+     * longer needs it).
+     *
+     * A plugin is tried only when every plugin it requires is on, and the
+     * rows are gone round again while a round switched something on, so a
+     * chain comes back in one sync whatever order the rows are in. One try:
+     * a switch-on that fails for any reason leaves the plugin off as an
+     * ordinary plugin that is off, with a note saying why. A row an upgrade
+     * marked for the release still running is left alone: that upgrade has
+     * not landed, and its target is still the old one.
+     *
+     * @return array lines for the sync's result
+     */
+    public function compatibilityComeBack(): array {
+        $lines = array();
+        PluginCompatibilityState::reset();
+        $release = PluginCompatibilityState::runningRelease();
+        $pending = array();
+        foreach (new MultiPlugin() as $row) {
+            $state = PluginCompatibilityState::read($row);
+            if (!$state || $row->is_uninstalled() || (empty($state['off_by_check']) && empty($state['left_on']))) {
+                continue;
+            }
+            if (isset($state['from_release']) && $release !== '' && $state['from_release'] === $release) {
+                continue;
+            }
+            $pending[] = (string)$row->get('plg_name');
+        }
+        $today = gmdate('j M Y');
+        do {
+            $progress = false;
+            foreach ($pending as $index => $name) {
+                $row = Plugin::get_by_plugin_name($name);
+                $state = PluginCompatibilityState::read($row);
+                $open = PluginCompatibility::withoutOverridden(
+                    PluginCompatibilityState::itemsFor($name, $this->liveManifest($name), (array)($state['items'] ?? array())),
+                    (array)($state['overridden'] ?? array())
+                );
+
+                if (!empty($state['left_on'])) {
+                    unset($pending[$index]);
+                    if ($row->is_active() && !empty($open)) {
+                        // Still missing: switched off now if the theme no
+                        // longer holds its group, left on again if it does.
+                        $again = $this->switchOffByCheck($name, $open);
+                        if ($again['outcome'] === 'off') {
+                            $lines = array_merge($lines, $again['lines']);
+                        }
+                        continue;
+                    }
+                    $clear = PluginCompatibilityState::withoutCheckMarks($state);
+                    unset($clear['items']);
+                    PluginCompatibilityState::write($row, $clear);
+                    $lines[] = "$name fits the plugins it is built on again";
+                    continue;
+                }
+                if ($row->is_active()) {
+                    // Switched on by something that did not clear the mark.
+                    unset($pending[$index]);
+                    PluginCompatibilityState::write($row, PluginCompatibilityState::withoutCheckMarks($state));
+                    continue;
+                }
+
+                // Every plugin it requires must be on. One that the check
+                // holds off may come back in this sync: wait for it. One that
+                // is off for any other reason is not coming back by itself.
+                $give_up = '';
+                $wait = false;
+                foreach (array_keys(PluginRelations::required((array)$this->liveManifest($name))) as $needed) {
+                    $needed_row = Plugin::get_by_plugin_name($needed);
+                    if ($needed_row && !$needed_row->is_uninstalled() && $needed_row->is_active()) {
+                        continue;
+                    }
+                    if ($needed_row && !$needed_row->is_uninstalled() && !empty(PluginCompatibilityState::read($needed_row)['off_by_check'])) {
+                        $wait = true;
+                    } else {
+                        $give_up = "$needed, which it requires, is not coming back on by itself";
+                    }
+                }
+                if ($give_up === '' && $wait) {
+                    continue; // its turn comes when that one is back
+                }
+                if ($give_up === '' && !empty($open)) {
+                    unset($pending[$index]);
+                    $state['items'] = $open;
+                    PluginCompatibilityState::write($row, $state);
+                    continue;
+                }
+                unset($pending[$index]);
+                if ($give_up === '') {
+                    try {
+                        $this->activate($name);
+                    } catch (Throwable $e) {
+                        $give_up = $e->getMessage();
+                    }
+                }
+                $row = Plugin::get_by_plugin_name($name);
+                if ($row->is_active()) {
+                    // On, whatever a step after the switch-on threw.
+                    if ($give_up !== '') {
+                        error_log("PluginManager sync: '$name' came back on, and a step after its switch-on failed: $give_up");
+                    }
+                    $back = PluginCompatibilityState::read($row);
+                    $back['note'] = "Came back on by itself on $today: nothing it uses is missing now.";
+                    $back['note_kind'] = 'back';
+                    $back['time'] = gmdate('Y-m-d H:i:s');
+                    PluginCompatibilityState::write($row, $back);
+                    $lines[] = "$name came back on: nothing it uses is missing now";
+                    $progress = true;
+                    continue;
+                }
+                $off = PluginCompatibilityState::withoutCheckMarks(PluginCompatibilityState::read($row));
+                $off['note'] = "Could not come back on by itself on $today: $give_up";
+                $off['note_kind'] = 'failed';
+                $off['time'] = gmdate('Y-m-d H:i:s');
+                PluginCompatibilityState::write($row, $off);
+                $lines[] = "$name could not come back on and stays off: $give_up";
+                $progress = true; // one that waited on it is now given up too
+            }
+        } while ($progress && $pending);
+        return $lines;
+    }
+
+    /**
+     * Put back what an upgrade's switch-off did when that upgrade did not
+     * land: every row marked for the release still running gets its stored
+     * state back, and each plugin of them that the check still holds off is
+     * switched on again, without the check. Nothing is judged: the files are
+     * the ones the plugin ran over before the upgrade began.
+     *
+     * A row a person has touched since carries no mark and is not one of
+     * them. A plugin named in $keep_off (it is in the findings of the run now
+     * starting) is left as it is. A plugin is switched on once every plugin
+     * it requires is on, so a chain comes back whatever order the rows are in.
+     *
+     * @param array $keep_off plugin names to leave off
+     * @return array lines for the transcript
+     */
+    public function backOnAfterFailedUpgrade(array $keep_off = array()): array {
+        $lines = array();
+        $release = PluginCompatibilityState::runningRelease();
+        if ($release === '') {
+            return $lines;
+        }
+        $marked = array();
+        foreach (new MultiPlugin() as $row) {
+            $state = PluginCompatibilityState::read($row);
+            if (($state['from_release'] ?? null) === $release) {
+                $marked[] = (string)$row->get('plg_name');
+            }
+        }
+        // A plugin that requires one that stays off, directly or through
+        // another, stays as it is too: it cannot come on, and its mark is what
+        // brings it back when the one it requires does.
+        $keep_off = array_values(array_map('strval', $keep_off));
+        do {
+            $grew = false;
+            foreach ($marked as $name) {
+                if (in_array($name, $keep_off, true)) {
+                    continue;
+                }
+                foreach (array_keys(PluginRelations::required((array)$this->liveManifest($name))) as $needed) {
+                    if (in_array((string)$needed, $keep_off, true)) {
+                        $keep_off[] = $name;
+                        $grew = true;
+                        break;
+                    }
+                }
+            }
+        } while ($grew);
+        $pending = array_values(array_diff($marked, $keep_off));
+        $put_back = function (string $name, bool $last_round) use (&$lines) {
+            $row = Plugin::get_by_plugin_name($name);
+            $state = PluginCompatibilityState::read($row);
+            $before = (array)($state['before_run'] ?? array());
+            unset($before['none']);
+            // Off by this run, not by an earlier one whose state is put back.
+            if (!empty($state['off_by_check']) && empty($before['off_by_check']) && !$row->is_active()) {
+                if (!$last_round) {
+                    foreach (array_keys(PluginRelations::required((array)$this->liveManifest($name))) as $needed) {
+                        $needed_row = Plugin::get_by_plugin_name($needed);
+                        if (!$needed_row || !$needed_row->is_active()) {
+                            return false; // after the plugin it requires
+                        }
+                    }
+                }
+                $error = '';
+                try {
+                    $this->activateUnchecked($name);
+                } catch (Throwable $e) {
+                    $error = $e->getMessage();
+                }
+                $row = Plugin::get_by_plugin_name($name);
+                if ($row->is_active()) {
+                    $lines[] = "$name was switched back on: the upgrade it was switched off for did not land";
+                    if ($error !== '') {
+                        error_log("Compatibility check: '$name' was switched back on, and a step after its switch-on failed: $error");
+                    }
+                } else {
+                    $lines[] = "$name could not be switched back on: $error";
+                    $before['note'] = 'Switched off for an upgrade that did not land, and could not be switched back on: ' . $error;
+                    $before['note_kind'] = 'failed';
+                }
+            }
+            PluginCompatibilityState::write($row, $before);
+            return true;
+        };
+        do {
+            $progress = false;
+            foreach ($pending as $index => $name) {
+                if ($put_back($name, false)) {
+                    unset($pending[$index]);
+                    $progress = true;
+                }
+            }
+        } while ($progress && $pending);
+        foreach ($pending as $name) {
+            $put_back($name, true); // what it requires never came on: try, and say why not
+        }
+        return $lines;
+    }
+
+    /**
+     * What an upgrade's reading found, acted on before the swap: the body of
+     * utils/plugin_compatibility.php --off. It begins by putting back what an
+     * earlier run that was killed left switched off (every plugin but those
+     * in these findings: one of them is not switched on and straight off
+     * again), then hands each plugin named to switchOffByCheck().
+     *
+     * $payload is what the incoming release's upgrade hands over, a fixed
+     * format: array('format' => 1, 'release' => the release being applied,
+     * 'findings' => plugin name => list of items). A format this release does
+     * not know switches nothing off and is said. A run that applies the
+     * release already running marks no row: were it to fail there would be
+     * nothing to put back to.
+     *
+     * @param mixed         $payload
+     * @param callable|null $say  called with each line as it happens
+     * @param callable|null $done called with (plugin, outcome) as each finding is handled
+     */
+    public function applyUpgradeFindings($payload, ?callable $say = null, ?callable $done = null): void {
+        $say = $say ?? function ($line) {};
+        $done = $done ?? function ($name, $outcome) {};
+        $findings = array();
+        if (!is_array($payload) || ($payload['format'] ?? null) !== 1) {
+            $say('The findings of the compatibility check came in a format this release does not know, so no plugin was switched off for them.');
+        } else {
+            foreach ((array)($payload['findings'] ?? array()) as $name => $items) {
+                if (!is_string($name) || !preg_match('/^[a-z0-9_\-]+$/', $name) || !is_array($items)) {
+                    continue;
+                }
+                foreach ($items as $item) {
+                    if (!is_array($item)) {
+                        continue;
+                    }
+                    $clean = array();
+                    foreach (array('target', 'kind', 'name', 'where') as $key) {
+                        $clean[$key] = mb_substr((string)($item[$key] ?? ''), 0, 300);
+                    }
+                    if ($clean['target'] !== '' && $clean['kind'] !== '' && $clean['name'] !== '') {
+                        $findings[$name][] = $clean;
+                    }
+                }
+            }
+        }
+        $running = PluginCompatibilityState::runningRelease();
+        $incoming = is_array($payload) ? trim((string)($payload['release'] ?? '')) : '';
+        $from_release = ($running !== '' && $incoming !== $running) ? $running : null;
+
+        foreach ($this->backOnAfterFailedUpgrade(array_keys($findings)) as $line) {
+            $say($line);
+        }
+        foreach ($findings as $name => $items) {
+            try {
+                $result = $this->switchOffByCheck($name, $items, $from_release);
+                foreach ($result['lines'] as $line) {
+                    $say($line);
+                }
+                $done($name, (string)$result['outcome']);
+            } catch (Throwable $e) {
+                $say("$name no longer fits and could not be switched off: " . $e->getMessage());
+            }
+        }
+    }
+
+    /**
+     * An admin's "Keep it off": the plugin the check switched off stays off
+     * until a person switches it on. What it lost stays on its row.
+     */
+    public function keepOffByChoice($name): void {
+        $row = Plugin::get_by_plugin_name($name);
+        if ($row) {
+            PluginCompatibilityState::write($row, PluginCompatibilityState::withoutCheckMarks(PluginCompatibilityState::read($row)));
+        }
+    }
+
+    /**
+     * A superadmin's "Switch on anyway" (or, for a plugin that was left on,
+     * "Keep it on anyway"): everything the plugin lost is recorded as
+     * overridden, and it is switched on where it is off. Those items never
+     * switch it off again and never refuse it.
+     */
+    public function activateOverridingCheck($name): void {
+        $row = Plugin::get_by_plugin_name($name);
+        if (!$row) {
+            throw new Exception("Plugin '$name' not found in database.");
+        }
+        $state = PluginCompatibilityState::read($row);
+        $items = PluginCompatibilityState::itemsFor((string)$name, $this->liveManifest($name), (array)($state['items'] ?? array()));
+        $state = PluginCompatibilityState::withoutCheckMarks($state);
+        $state['overridden'] = PluginCompatibilityState::mergeItems((array)($state['overridden'] ?? array()), $items);
+        unset($state['items'], $state['note'], $state['note_kind']);
+        PluginCompatibilityState::write($row, $state);
+        if (!$row->is_active()) {
+            $this->activate($name);
+        }
+    }
+
+    /** An admin dismissed the one line the check left on a plugin's row. */
+    public function dismissCompatibilityNote($name): void {
+        $row = Plugin::get_by_plugin_name($name);
+        if ($row) {
+            $state = PluginCompatibilityState::read($row);
+            unset($state['note'], $state['note_kind']);
+            PluginCompatibilityState::write($row, $state);
+        }
     }
 
     // ========== Declarative Admin Menus ==========

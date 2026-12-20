@@ -5,6 +5,7 @@
  * parallel: true
  * env: any
  * needs: []
+ * covers: [public_html/plugins/**plugin.json, public_html/theme/**theme.json]
  */
 /**
  * Licensing surface of the plugin manifests and license files.
@@ -29,6 +30,7 @@
  *
  * Run: php tests/unit/manifest_licensing_test.php
  *
+ * @version 1.5.1 - a fixture plugin another suite wrote for its run is not read
  * @version 1.5.0 - development is a status
  * @version 1.4.0 - every first-party plugin is free noncommercial: none requires entitlement
  * @version 1.3.0 - server_manager is a free plugin: boards, forum and store are the ones that require entitlement
@@ -104,7 +106,15 @@ $plugin_dir = PathHelper::getAbsolutePath('plugins');
 $manifests = array();
 foreach (glob($plugin_dir . '/*/plugin.json') as $json_file) {
 	$name = basename(dirname($json_file));
-	$data = json_decode(file_get_contents($json_file), true);
+	// A fixture another suite wrote for its run may be gone before it is read.
+	$raw = @file_get_contents($json_file);
+	if ($raw === false) {
+		continue;
+	}
+	$data = json_decode($raw, true);
+	if (harness_is_fixture_manifest($data)) {
+		continue;
+	}
 	check(is_array($data), "$name: plugin.json parses", json_last_error_msg());
 	if (is_array($data)) {
 		$manifests[$name] = $data;

@@ -1,5 +1,6 @@
 <?php
 /** @joinery-admin class=config */
+// @version 1.24 - a plugin the compatibility check found something missing for says what, where and in which plugin, with Keep it off, Switch on anyway and Dismiss
 // @version 1.23 - table cells that are HTML are built with Markup and handed to disprow as they are
 // @version 1.23 - an extension is listed directly under the plugin it extends and says so; a plugin says which plugins it uses
 // @version 1.22 - an In development badge for a plugin whose status is development
@@ -264,6 +265,54 @@ $page->begin_box(array('altlinks' => $altlinks));
                     }
                     $plugin_cell = Markup::format('%s<br><small class="text-muted" title="It reaches into these plugins directly, where they are on.">Uses: %s</small>',
                         $plugin_cell, implode(', ', $used_names));
+                }
+                // What the compatibility check stored for it: what it names that
+                // a plugin it is built on does not have, and the check's one line.
+                $compat = $plugin['compatibility'] ?? array();
+                $compat_items = PluginCompatibilityState::openItems($compat);
+                $compat_button = function ($label, $action, $confirm = '') use ($plugin) {
+                    $opts = array('hidden' => array('action' => $action, 'plugin_name' => (string)$plugin['name']), 'class' => 'btn btn-sm btn-outline-secondary');
+                    if ($confirm !== '') {
+                        $opts['confirm'] = $confirm;
+                    }
+                    return Markup::of(AdminPage::action_button($label, '/admin/admin_plugins', $opts));
+                };
+                if (!empty($compat_items)) {
+                    if (!empty($compat['left_on'])) {
+                        $compat_lead = 'It no longer fits a plugin it is built on, and was left on because the active theme needs it:';
+                    } elseif (!empty($compat['off_by_check'])) {
+                        $compat_lead = 'Switched off because it no longer fits a plugin it is built on. It comes back on by itself when they fit:';
+                    } else {
+                        $compat_lead = 'It cannot be switched on until it fits the plugin it is built on:';
+                    }
+                    $compat_lines = array();
+                    foreach ($compat_items as $compat_item) {
+                        $compat_lines[] = Markup::format('<li><small>%s</small></li>', PluginCompatibility::describe($compat_item));
+                    }
+                    $plugin_cell = Markup::format('%s<div class="text-danger" style="margin-top:.4rem"><small>%s</small><ul style="margin:.2rem 0 .3rem 1.1rem;padding:0">%s</ul></div>',
+                        $plugin_cell, $compat_lead, Markup::join($compat_lines));
+                    $compat_buttons = array();
+                    if (!empty($compat['off_by_check'])) {
+                        $compat_buttons[] = $compat_button('Keep it off', 'compat_keep_off');
+                    }
+                    if (!empty($compat['left_on']) && !empty($plugin['is_active']) && Access::permits(10, $session)) {
+                        $compat_buttons[] = $compat_button('Keep it on anyway', 'compat_switch_on_anyway',
+                            'Keep this plugin on and stop warning about what it is missing? Pages that reach those things will fail.');
+                    }
+                    if (empty($plugin['is_active']) && Access::permits(10, $session)) {
+                        $compat_buttons[] = $compat_button('Switch on anyway', 'compat_switch_on_anyway',
+                            'Switch this plugin on although the plugin it is built on is missing things it uses? Pages that reach them will fail.');
+                    }
+                    if ($compat_buttons) {
+                        $plugin_cell = Markup::format('%s<div>%s</div>', $plugin_cell, Markup::join($compat_buttons, ' '));
+                    }
+                } elseif (!empty($compat['off_by_check']) && !empty($compat['because_of'])) {
+                    $plugin_cell = Markup::format('%s<div class="text-danger" style="margin-top:.4rem"><small>Switched off with %s, which it requires. It comes back on by itself when that plugin does.</small></div><div>%s</div>',
+                        $plugin_cell, $plugin_display_names[$compat['because_of']] ?? $compat['because_of'], $compat_button('Keep it off', 'compat_keep_off'));
+                }
+                if (!empty($compat['note'])) {
+                    $plugin_cell = Markup::format('%s<div style="margin-top:.4rem"><small class="%s">%s</small> %s</div>', $plugin_cell,
+                        (($compat['note_kind'] ?? '') === 'failed') ? 'text-danger' : 'text-muted', $compat['note'], $compat_button('Dismiss', 'compat_dismiss_note'));
                 }
                 array_push($rowvalues, $plugin_cell);
 

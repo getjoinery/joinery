@@ -30,6 +30,7 @@
  *
  * Run: php tests/run.php db --filter=in_window_email
  *
+ * @version 1.7 - the local server the classifier check reads is this run's own, not what the site has stored
  * @version 1.6 - window store is RamStore: no APCu probe, a CLI process holds windows as the web does
  * @version 1.5 - the consent check gets an unsaved recipe (saving one runs that rule); no clean-up empties a protected mailbox
  * @version 1.4 - X-Wing test vault
@@ -762,6 +763,29 @@ try {
 	AiEndpointRegistry::clearCache();
 	harness_defer(function () use ($saved_anthropic) {
 		harness_set_setting_mem('joinery_ai_anthropic_api_key', $saved_anthropic);
+		AiEndpointRegistry::clearCache();
+	});
+
+	// The operator's own server, as this run's own fact: what the site has
+	// stored for it changes with whoever last set the site up.
+	$saved_local = array();
+	foreach (array('joinery_ai_local_base_url', 'joinery_ai_local_models_seen', 'joinery_ai_local_answering') as $local_setting) {
+		$saved_local[$local_setting] = Globalvars::get_instance()->get_setting($local_setting);
+	}
+	harness_set_setting_mem('joinery_ai_local_base_url', 'http://127.0.0.1:9/v1');
+	harness_set_setting_mem('joinery_ai_local_models_seen', json_encode(array(
+		'base_url' => 'http://127.0.0.1:9/v1',
+		'source' => 'ollama',
+		'models' => array(array('id' => 'qwen3.6:35b-a3b-nvfp4')),
+	)));
+	harness_set_setting_mem('joinery_ai_local_answering', '1');
+	AiLocalModels::clearCache();
+	AiEndpointRegistry::clearCache();
+	harness_defer(function () use ($saved_local) {
+		foreach ($saved_local as $local_setting => $value) {
+			harness_set_setting_mem($local_setting, $value);
+		}
+		AiLocalModels::clearCache();
 		AiEndpointRegistry::clearCache();
 	});
 

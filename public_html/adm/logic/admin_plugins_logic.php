@@ -4,6 +4,7 @@ require_once(__DIR__ . '/../../includes/PathHelper.php');
 /**
  * admin_plugins_logic — the Plugins page.
  *
+ * @version 1.10 - the compatibility check's three actions: Switch on anyway, Keep it off, and dismissing its note
  * @version 1.9 - no composer-packages branch on activate: a plugin ships its libraries in its own vendor/ (specs/plugin_own_vendor.md)
  * @version 1.8 - `remover_declared`: which plugins on disk declare a host_remover, and ?installer_request= also
  *                shows a run_plugin_remover request's panel (specs/plugin_host_removal.md D7)
@@ -280,6 +281,29 @@ function admin_plugins_logic(array $input): LogicResult {
 						$message = 'Failed to activate plugin "' . htmlspecialchars($plugin_name) . '": ' . htmlspecialchars($e->getMessage());
 						$message_type = 'danger';
 					}
+
+				} elseif ($action === 'compat_switch_on_anyway') {
+					// A superadmin switches it on over what the compatibility
+					// check found missing; those items are recorded and never
+					// raised again.
+					try {
+						$plugin_manager->activateOverridingCheck($plugin_name);
+						$message = 'Plugin "' . htmlspecialchars($plugin_name) . '" is on over what it is missing. Those things are recorded and will not switch it off again.';
+						$message_type = 'warning';
+					} catch (Exception $e) {
+						$message = 'Failed to activate plugin "' . htmlspecialchars($plugin_name) . '": ' . htmlspecialchars($e->getMessage());
+						$message_type = 'danger';
+					}
+
+				} elseif ($action === 'compat_keep_off') {
+					$plugin_manager->keepOffByChoice($plugin_name);
+					$message = 'Plugin "' . htmlspecialchars($plugin_name) . '" stays off until someone switches it on.';
+					$message_type = 'success';
+
+				} elseif ($action === 'compat_dismiss_note') {
+					$plugin_manager->dismissCompatibilityNote($plugin_name);
+					$message = 'Dismissed.';
+					$message_type = 'success';
 
 				} elseif ($action === 'deactivate') {
 					try {

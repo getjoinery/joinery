@@ -23,6 +23,7 @@
  *
  * Run: php tests/run.php --only=tests/unit/shell_call_sites_test.php
  *
+ * @version 1.11 - DeploymentHelper::runCompatibilityTool() read: asWebUser()'s command, every argument escaped (11)
  * @version 1.10 - DocumentText::jailProbe() read: an argv array, its caller's list fixed (3)
  * @version 1.9 - install_extension.php starts its web-user children through asWebUser() and an argument list:
  *                the hand-built runuser line and its two command -v probes are gone (3)
@@ -53,7 +54,9 @@ $read = array(
 	'includes/ComposerValidator.php'                                => 3,
 	// 10 read 2026-12-06: schemaAhead() runs the command asWebUser() built (specs/no_plugin_root.md G8):
 	// php and the script path, escapeshellarg'd, behind a fixed cd and runuser or su prefix.
-	'includes/DeploymentHelper.php'                                 => 10,
+	// 11 read 2026-12-19: runCompatibilityTool() runs the command asWebUser() built: timeout with a
+	// constant integer, php, the tool's path and one of two fixed words, both escapeshellarg'd.
+	'includes/DeploymentHelper.php'                                 => 11,
 	// 2 read 2026-11-24: run()'s proc_open and runTool()'s (specs/image_decode_in_the_jail.md). Both
 	// take an argv array, so no shell reads the command; runTool()'s unfenced form names /bin/sh
 	// with a fixed script whose only inserted value is an integer, the program and its arguments

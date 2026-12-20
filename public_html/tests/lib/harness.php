@@ -769,6 +769,16 @@ function harness_is_fixture_plugin_path($path) {
 	return false;
 }
 
+/**
+ * Whether a plugin.json is a native fixture plugin's: one a suite writes under
+ * plugins/ for its run and removes after it. Told by the description every
+ * such fixture carries. A suite that reads every plugin's manifest skips
+ * these: a fixture is not one of ours, and it is gone a moment later.
+ */
+function harness_is_fixture_manifest($manifest) {
+	return is_array($manifest) && ($manifest['description'] ?? null) === 'Harness fixture; safe to delete';
+}
+
 /** Remove a directory and everything in it, not following links out of it. */
 function harness_remove_tree($path) {
 	if (is_link($path) || !is_dir($path)) {

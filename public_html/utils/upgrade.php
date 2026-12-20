@@ -34,6 +34,10 @@
 	 * could have changed in between. The origin
 	 * (root_node) upgrades from nothing and aborts before any of this.
 	 *
+	 * @version 1.55 - ?serve-upgrade and ?serve-release-notes on a site that serves no releases answer 404, not a redirect
+	 * @version 1.54 - the compatibility check: before the swap each kept plugin is read against the replaced plugins it is
+	 *                 built on (and each replaced one against the kept), and the running release's
+	 *                 utils/plugin_compatibility.php switches off what no longer fits; a swap that fails puts it back
 	 * @version 1.53 - the install history's classes load before the deploy: loaded after it, the new
 	 *                release's class met the old base classes in memory and the run died at its end;
 	 *                the APPLY_RESULT line is printed before the run is recorded, so no recording failure hides it
@@ -1114,6 +1118,15 @@
 		exit;
 	}
 
+	// A site that serves no releases says so to the programs that ask, where a
+	// browser is sent on to the Updates page.
+	if (!$is_cli && !$is_upgrade_server && (!empty($_GET['serve-upgrade']) || !empty($_GET['serve-release-notes']))) {
+		header('Content-Type: application/json');
+		http_response_code(404);
+		echo json_encode(array('error' => 'This site serves no releases.')) . PHP_EOL;
+		exit;
+	}
+
 	//CHECK FOR EXISTENCE OF ALL NEEDED DIRECTORIES
 	if(!file_exists($live_directory)){
 		echo $live_directory. ' (live_directory) does not exist or is not readable by the current process.';
@@ -1944,6 +1957,7 @@
 		if ($result['success']) {
 			echo "✓ Themes: {$result['themes_copied']} preserved, {$result['themes_skipped']} will update from staging<br>";
 			echo "✓ Plugins: {$result['plugins_copied']} preserved, {$result['plugins_skipped']} will update from staging<br>";
+			$compat_kept = (array)($result['plugins_kept'] ?? array());
 			// A plugin kept as it was from before releases were logged carries no
 			// release statement, so on a node that installs only logged releases
 			// the converger will not run its host installer (release_transparency
@@ -2015,6 +2029,33 @@
 		}
 
 		// ============================================
+		// PLUGINS THAT NO LONGER FIT A PLUGIN THEY ARE BUILT ON
+		// ============================================
+		// Staging holds every plugin as it will be and the live tree as it was
+		// (spec plugin_compatibility_check §3.1). Read here, by the staged
+		// release's reader; switched off as the last thing before the swap.
+		// Nothing in this step stops the upgrade.
+		$compat_findings = array();
+		$compat = array('findings' => array(), 'lines' => array(), 'error' => '');
+		$compat_warn = function ($line) {
+			upgrade_echo('⚠ ' . htmlspecialchars((string)$line) . '<br>');
+			$GLOBALS['APPLY_RESULT']['warnings'][] = mb_substr((string)$line, 0, 300);
+		};
+		if (method_exists('DeploymentHelper', 'readCompatibility')) {
+			out_step('Checking plugins against the plugins they are built on');
+			$compat = DeploymentHelper::readCompatibility($live_directory, $stage_directory, isset($compat_kept) ? $compat_kept : array());
+			$compat_findings = $compat['findings'];
+			if ($compat['error'] !== '') {
+				out_alert('warning', 'The plugins were not checked', htmlspecialchars($compat['error']) . '. The upgrade goes on.');
+			} elseif (empty($compat_findings)) {
+				upgrade_echo('Every plugin fits<br>');
+			} else {
+				out_alert('warning', 'Plugins that no longer fit a plugin they are built on',
+					nl2br(htmlspecialchars(implode("\n", $compat['lines']))));
+			}
+		}
+
+		// ============================================
 		// PACKAGE FIXES THIS SITE SERVES
 		// ============================================
 		// A site other sites upgrade from serves the package fix archives its
@@ -2081,6 +2122,45 @@
 				. 'find ' . $stage_q . " -type f -name '*.sh' -exec chmod 755 {} + 2>&1; "
 				. 'find ' . $stage_q . " -type f ! -name '*.sh' -exec chmod 644 {} + 2>&1");
 
+			// The last thing before the swap: the running release's own tool
+			// switches off each plugin the reading found, with the plugins that
+			// require it. It runs on every upgrade, findings or none: it begins
+			// by putting back what a run that was killed left switched off.
+			if (method_exists('DeploymentHelper', 'runCompatibilityTool')) {
+				$compat_off = DeploymentHelper::runCompatibilityTool($live_directory, '--off', array(
+					'format' => 1,
+					'release' => trim((string)@file_get_contents($staged_version_path)),
+					'findings' => (object)$compat_findings,
+				));
+				foreach ($compat_off['lines'] as $compat_line) {
+					$compat_warn($compat_line);
+				}
+				$compat_unhandled = array_diff(array_keys($compat_findings), array_keys($compat_off['done']));
+				foreach ($compat_off['done'] as $compat_name => $compat_outcome) {
+					if ($compat_outcome === 'left_on') {
+						$compat_warn($compat_name . ' is still on over a plugin it no longer fits. The upgrade may roll back because of it; '
+							. 'changing the theme, or fixing the plugin, ends that.');
+					}
+				}
+				if (!$compat_off['tool']) {
+					// The release now running came before the check: nothing can
+					// be switched off, and after this upgrade the plugin's earlier
+					// copy is gone, so these lines are the only word of it.
+					foreach ($compat['lines'] as $compat_line) {
+						$compat_warn('Not switched off (the release now running has no tool for it), and no longer fits: ' . $compat_line);
+					}
+				} else {
+					if (!$compat_off['ran']) {
+						$compat_warn('The compatibility check did not finish: ' . $compat_off['reason'] . '. The upgrade goes on.');
+					}
+					// Finished or not: a finding the tool did not say it handled.
+					foreach ($compat_unhandled as $compat_name) {
+						$compat_warn($compat_name . ' no longer fits a plugin it is built on and may still be on. The upgrade may roll back because of it; '
+							. 'switching it off, or fixing it, ends that.');
+					}
+				}
+			}
+
 			if($verbose) echo 'Moving '.$live_directory. ' to '. $backup_directory.'<br>';
 			if($verbose) echo 'Moving '.$stage_directory. ' to '. $live_directory.'<br>';
 
@@ -2090,6 +2170,16 @@
 			$swap = DeploymentHelper::swapLiveTree($live_directory, $stage_directory, $backup_directory);
 			if (!$swap['swapped']) {
 				$swap_error = htmlspecialchars((string)$swap['error']);
+				// Nothing landed: what the check switched off is put back.
+				if (method_exists('DeploymentHelper', 'runCompatibilityTool')) {
+					$compat_back = DeploymentHelper::runCompatibilityTool($live_directory, '--back-on');
+					foreach ($compat_back['lines'] as $compat_line) {
+						$compat_warn($compat_line);
+					}
+					if ($compat_back['tool'] && !$compat_back['ran']) {
+						$compat_warn('Plugins the compatibility check switched off were not all put back: ' . $compat_back['reason']);
+					}
+				}
 				if ($swap['step'] === 'deploy') {
 					upgrade_abort('Deployment Failed', 'Could not move staged files to live. Error: ' . $swap_error . '. '
 						. ($swap['restored'] ? 'The previous release is back in place.' : 'Putting the previous release back FAILED: check the site.'), false);

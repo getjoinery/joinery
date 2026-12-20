@@ -11,6 +11,7 @@ class PluginNotSentException extends PluginException {};
 /**
  * Plugin — a plugin's database row.
  *
+ * @version 1.12 - plg_compatibility: what the compatibility check knows about the plugin; get_all_plugins_with_status() carries it
  * @version 1.11 - get_all_plugins_with_status() carries each plugin's uses list and the plugin it extends
  * @version 1.10 - the collection lists by the built-in query; it writes none of its own
  * @version 1.9 - plg_install_id: one id per install of the plugin, kept while it stays installed and replaced
@@ -86,6 +87,11 @@ class Plugin extends SystemBase {
 	    // is keyed by it, and its ledger (pil_) by it, so the next install of
 	    // the same name reaches neither.
 	    'plg_install_id' => array('type'=>'varchar(32)', 'is_nullable'=>true),
+	    // What the compatibility check knows about this plugin against the
+	    // plugins it is built on (PluginCompatibilityState names the keys):
+	    // the things it names that they lack, and whether the check switched
+	    // it off. JSON; NULL when it fits.
+	    'plg_compatibility' => array('type'=>'text', 'is_nullable'=>true),
 	    'plg_create_time' => array('type'=>'timestamp(6)', 'default'=>'now()'),
 	    'plg_update_time' => array('type'=>'timestamp(6)', 'default'=>'now()'),
 	);
@@ -371,6 +377,7 @@ class MultiPlugin extends SystemMultiBase {
                 'audience' => array(),
                 'uses' => array(),
                 'extends' => null,
+                'compatibility' => array(),
             );
 
             // Read manifest for deprecation metadata
@@ -403,6 +410,8 @@ class MultiPlugin extends SystemMultiBase {
             if (isset($plugins_lookup[$plugin_name])) {
                 $plugin = $plugins_lookup[$plugin_name];
                 $plugin_data['plugin'] = $plugin;
+                // What the compatibility check stored on its row.
+                $plugin_data['compatibility'] = PluginCompatibilityState::read($plugin);
                 $plugin_data['is_active'] = $plugin->is_active();
                 $plugin_data['status_badge'] = $plugin->get_status_badge();
                 $plugin_data['display_name'] = $plugin->get_display_name();

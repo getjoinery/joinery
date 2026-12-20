@@ -184,7 +184,7 @@
         "summary": "shows a notice above every admin page",
         "status": "internal",
         "unique": "name",
-        "reserved": ["managed_domain", "hosted_plan", "second_factor", "dns_recovery", "parser_jail", "unseal_daemon", "vault_host", "secret_replacement", "host_converger", "certificates", "site_backup", "backup_objects", "outbound_transfer", "recipe_case", "agent_log_access", "tracking"],
+        "reserved": ["managed_domain", "hosted_plan", "second_factor", "dns_recovery", "parser_jail", "unseal_daemon", "vault_host", "secret_replacement", "host_converger", "certificates", "site_backup", "backup_objects", "outbound_transfer", "recipe_case", "agent_log_access", "tracking", "plugin_compatibility"],
         "fields": {
             "name":   { "kind": "text",   "required": true },
             "class":  { "kind": "class",  "required": true },

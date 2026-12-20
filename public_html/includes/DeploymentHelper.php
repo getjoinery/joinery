@@ -7,6 +7,10 @@
  *
  * @version 1.27 - preserveReason() reads an Updates from Joinery mark root has not written yet (queuedUpdateMarks()):
  *                 an upgrade in the minute after Keep my changes replaced the edit it was pressed to keep
+ * @version 1.26 - readCompatibility() and runCompatibilityTool(): before the swap, what each plugin names of the
+ *                 plugins it is built on is read with the staged release's reader, and the running release's
+ *                 utils/plugin_compatibility.php switches off what no longer fits; a rollback ends by putting that
+ *                 back. copyPreservedToStaging() names the plugins it kept (plugins_kept)
  * @version 1.25 - publishes(): a site another management node manages never writes a new release number; it
  *                republishes what it received, or has nothing to publish (specs/release_from_one_page.md WP1)
  * @version 1.24 - deliveredVersion(), atOrBelowDelivered() and nextReleasePatch(): a number upstream delivered, and every one below it, is spent, with or without a release row here
@@ -1420,6 +1424,22 @@ class DeploymentHelper {
             }
         }
 
+        // What the upgrade's compatibility check switched off for the release
+        // that did not land is put back, by the restored release's own tool.
+        $back_on = self::runCompatibilityTool($public_html, '--back-on');
+        foreach ($back_on['lines'] as $line) {
+            echo "  $line\n";
+            if (isset($GLOBALS['APPLY_RESULT']['warnings']) && is_array($GLOBALS['APPLY_RESULT']['warnings'])) {
+                $GLOBALS['APPLY_RESULT']['warnings'][] = mb_substr($line, 0, 300);
+            }
+        }
+        if ($back_on['reason'] !== '' && $back_on['tool']) {
+            $result['warnings'][] = 'Plugins the compatibility check switched off were not all put back: ' . $back_on['reason'];
+            if ($verbose) {
+                echo "  WARNING: " . end($result['warnings']) . "\n";
+            }
+        }
+
         $result['success'] = true;
 
         if ($verbose) {
@@ -1502,6 +1522,7 @@ class DeploymentHelper {
             'themes_skipped' => 0,
             'plugins_copied' => 0,
             'plugins_skipped' => 0,
+            'plugins_kept' => [],
             'errors' => []
         ];
 
@@ -1590,6 +1611,7 @@ class DeploymentHelper {
                         if ($verbose) echo "  ERROR: Failed to copy plugin: $plugin_name\n";
                     } else {
                         $result['plugins_copied']++;
+                        $result['plugins_kept'][] = $plugin_name;
                         if ($verbose) echo "  Copied preserved plugin: $plugin_name ($reason)\n";
                     }
                 } else {
@@ -1716,6 +1738,222 @@ class DeploymentHelper {
             $marks[$mark[0]] = $mark[1];
         }
         return $marks;
+    }
+
+    // ============================================
+    // COMPATIBILITY CHECK (spec plugin_compatibility_check §3.1)
+    // ============================================
+
+    /** How long the compatibility tool may run: it runs plugins' deactivate.php, and must never hang an upgrade. */
+    const COMPATIBILITY_TOOL_SECONDS = 120;
+
+    /**
+     * Before the swap: what each plugin in staging names of the plugins it is
+     * built on, against those plugins as they will be. Nothing is loaded but
+     * the reader, and the reader is the staged release's own
+     * (includes/PluginCompatibility.php, a core file whose signature the
+     * upgrade has verified), so a fix to it works in the upgrade that brings
+     * it. The class is never named before that file is required: named
+     * earlier it would load the live copy, and the require would then stop
+     * the upgrade with a class declared twice.
+     *
+     * A pair is read only where exactly one side is kept ($kept: the plugin
+     * folders copyPreservedToStaging() carried over): a kept plugin against a
+     * replaced one with the live copy as the before, a replaced plugin
+     * against a kept one with no before. Two plugins of one release are that
+     * release's own test's business, and two kept ones have not changed.
+     *
+     * Never throws: a failed reading is said in 'error' and the upgrade goes on.
+     *
+     * @return array ['findings' => plugin name => list of items, 'lines' => one per item, 'error' => string]
+     */
+    public static function readCompatibility($live_dir, $stage_dir, array $kept) {
+        $out = array('findings' => array(), 'lines' => array(), 'error' => '');
+        $live_dir = rtrim((string)$live_dir, '/');
+        $stage_dir = rtrim((string)$stage_dir, '/');
+        try {
+            $reader = $stage_dir . '/includes/PluginCompatibility.php';
+            if (!is_file($reader)) {
+                $out['error'] = 'the staged release has no includes/PluginCompatibility.php';
+                return $out;
+            }
+            if (!class_exists('PluginRelations')) {
+                $out['error'] = 'the running release cannot say which plugin is built on which';
+                return $out;
+            }
+            if (!class_exists('PluginCompatibility', false)) {
+                require $reader;
+            }
+            $manifest_of = function ($name) use ($stage_dir) {
+                $manifest = json_decode((string)@file_get_contents($stage_dir . '/plugins/' . $name . '/plugin.json'), true);
+                return is_array($manifest) ? $manifest : null;
+            };
+            $targets_of = function ($manifest) {
+                $targets = PluginRelations::uses($manifest);
+                $parent = PluginRelations::parent($manifest);
+                if ($parent !== null) {
+                    $targets[] = $parent;
+                }
+                return array_values(array_unique(array_map('strval', $targets)));
+            };
+            $surfaces = array();
+            $surface = function ($dir) use (&$surfaces) {
+                if (!isset($surfaces[$dir])) {
+                    $surfaces[$dir] = PluginCompatibility::surface($dir);
+                }
+                return $surfaces[$dir];
+            };
+            $is_kept = array_fill_keys(array_map('strval', $kept), true);
+            $staged_plugins = array_map('basename', glob($stage_dir . '/plugins/*', GLOB_ONLYDIR) ?: array());
+            foreach (glob($stage_dir . '/plugins/*/plugin.json') ?: array() as $manifest_path) {
+                $plugin = basename(dirname($manifest_path));
+                $manifest = $manifest_of($plugin);
+                if ($manifest === null) {
+                    continue;
+                }
+                $uses = null;
+                foreach ($targets_of($manifest) as $target) {
+                    $staged_target = $stage_dir . '/plugins/' . $target;
+                    if ($target === $plugin || !is_dir($staged_target)) {
+                        continue;
+                    }
+                    $plugin_kept = isset($is_kept[$plugin]);
+                    $target_kept = isset($is_kept[$target]);
+                    if ($plugin_kept === $target_kept) {
+                        continue;
+                    }
+                    // Core and every plugin as it will be, the plugin's own
+                    // included: a method called on an object is lost only
+                    // when no class anywhere still has one of that name.
+                    $others = array($surface($stage_dir . '/includes'), $surface($stage_dir . '/data'));
+                    foreach ($staged_plugins as $name) {
+                        if ($name !== $target) {
+                            $others[] = $surface($stage_dir . '/plugins/' . $name);
+                        }
+                    }
+                    $before = null;
+                    if ($plugin_kept && is_dir($live_dir . '/plugins/' . $target)) {
+                        $before = PluginCompatibility::surface($live_dir . '/plugins/' . $target);
+                    }
+                    if ($uses === null) {
+                        $uses = PluginCompatibility::uses($stage_dir . '/plugins/' . $plugin);
+                    }
+                    foreach (PluginCompatibility::conflicts($uses, $before, $surface($staged_target), $others) as $item) {
+                        $out['findings'][$plugin][] = $item;
+                        $out['lines'][] = $plugin . ': ' . PluginCompatibility::describe($item);
+                    }
+                }
+            }
+        } catch (Throwable $e) {
+            $out['error'] = 'the reading failed: ' . $e->getMessage();
+        }
+        return $out;
+    }
+
+    /**
+     * Run the running release's compatibility tool, as the web user: '--off'
+     * with the findings of readCompatibility() on its standard input, or
+     * '--back-on' after an upgrade that did not land. The tool, the
+     * PluginManager it calls and the reader it uses are all the running
+     * release's; what crosses from the incoming release is $payload alone, in
+     * a fixed format.
+     *
+     * The time limit is inside the command, so the tool itself is what is
+     * stopped. Never throws, and a tool that fails or is stopped never stops
+     * an upgrade.
+     * $seconds is how long the output is waited for (a test's is short);
+     * by default a little over the tool's own limit.
+     *
+     * @return array ['tool' => bool, the live tree has the tool,
+     *                'ran' => bool, it ran to its end,
+     *                'lines' => what it did, for the transcript,
+     *                'done' => plugin name => outcome, each finding it handled,
+     *                'reason' => why it did not run or did not end, or '']
+     */
+    public static function runCompatibilityTool($live_dir, $mode, $payload = null, $seconds = null) {
+        $out = array('tool' => false, 'ran' => false, 'lines' => array(), 'done' => array(), 'reason' => '');
+        try {
+            $live_dir = rtrim((string)$live_dir, '/');
+            $tool = $live_dir . '/utils/plugin_compatibility.php';
+            if (!in_array($mode, array('--off', '--back-on'), true)) {
+                $out['reason'] = 'unknown mode';
+                return $out;
+            }
+            if (!file_exists($tool)) {
+                $out['reason'] = 'the running release has no utils/plugin_compatibility.php';
+                return $out;
+            }
+            $out['tool'] = true;
+            $cmd = self::asWebUser('/usr/bin/timeout ' . intval(self::COMPATIBILITY_TOOL_SECONDS) . ' /usr/bin/php '
+                . escapeshellarg($tool) . ' ' . escapeshellarg($mode), $live_dir);
+            if ($cmd['refused'] !== '') {
+                $out['reason'] = $cmd['refused'];
+                return $out;
+            }
+            $pipes = array();
+            $proc = @proc_open($cmd['command'] . ' 2>&1', array(0 => array('pipe', 'r'), 1 => array('pipe', 'w')), $pipes);
+            if (!is_resource($proc)) {
+                $out['reason'] = 'the tool could not be started';
+                return $out;
+            }
+            @fwrite($pipes[0], $payload === null ? '' : (string)json_encode($payload));
+            fclose($pipes[0]);
+            // The read has its own deadline: a process a plugin's
+            // deactivate.php started and detached keeps this pipe open after
+            // timeout has stopped the tool, and nothing here waits on it.
+            $deadline = microtime(true) + ($seconds === null ? intval(self::COMPATIBILITY_TOOL_SECONDS) + 15 : $seconds);
+            $raw = '';
+            $abandoned = false;
+            stream_set_blocking($pipes[1], false);
+            while (!feof($pipes[1]) && strlen($raw) < 1048576) {
+                $left = $deadline - microtime(true);
+                if ($left <= 0) {
+                    $abandoned = true;
+                    break;
+                }
+                $read = array($pipes[1]);
+                $write = null;
+                $except = null;
+                if (@stream_select($read, $write, $except, (int)floor($left), (int)(($left - floor($left)) * 1000000)) > 0) {
+                    $raw .= (string)fread($pipes[1], 65536);
+                }
+            }
+            fclose($pipes[1]);
+            if ($abandoned) {
+                // proc_close() would wait for it: stop what was started, and go on.
+                @proc_terminate($proc, 9);
+                $exit = -1;
+            } else {
+                $exit = proc_close($proc);
+            }
+            $output = preg_split('/\R/', trim($raw));
+            $ended = false;
+            foreach ($output as $line) {
+                if (strpos($line, 'COMPAT_LINE: ') === 0) {
+                    $out['lines'][] = substr($line, strlen('COMPAT_LINE: '));
+                } elseif (preg_match('/^COMPAT_DONE: ([a-z0-9_\-]+) ([a-z_]+)$/', $line, $m)) {
+                    $out['done'][$m[1]] = $m[2];
+                } elseif ($line === 'COMPAT_END') {
+                    $ended = true;
+                }
+            }
+            if ($ended && ($exit === 0 || $abandoned)) {
+                // Reached its end; something it started may still hold the pipe.
+                $out['ran'] = true;
+            } elseif ($abandoned) {
+                $out['reason'] = 'its output was still open after the time it has, and it was left';
+            } elseif ($exit === 124) {
+                $out['reason'] = 'it was stopped after ' . intval(self::COMPATIBILITY_TOOL_SECONDS) . ' seconds';
+            } else {
+                $tail = array_slice(array_values(array_filter($output, function ($l) {
+                    return $l !== '' && strpos($l, 'COMPAT_') !== 0;
+                })), -2);
+                $out['reason'] = 'it ended with exit ' . $exit . ($tail ? ': ' . implode(' ', $tail) : '');
+            }
+        } catch (Throwable $e) {
+            $out['reason'] = $e->getMessage();
+        }
+        return $out;
     }
 
     // ============================================
