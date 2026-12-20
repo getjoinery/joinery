@@ -4,6 +4,8 @@
 # plus upstream's security patches, as every binary package that source makes
 # (specs/package_fixes_ahead_of_ubuntu.md WP1).
 #
+# Version: 1.11 - test_skip may name a single test file below a tests folder, not only a whole folder:
+#                two of php's tests build a 2 GiB string, and the kernel ended each on a 2 GiB box
 # Version: 1.10 - the changelog check follows a changelog, or a doc directory, that links to a sibling
 #                package's, as the hand-back on a machine does: a recipe may name any binary whose
 #                changelog reaches the one that holds it (php8.5's all link to php8.5-common's);
@@ -66,12 +68,15 @@
 #                                         dpkg-buildpackage runs it; a command
 #                                         instead runs in the built source tree
 #                                         and must exit 0
-#                 test_skip=<dir ...>     optional: test folders of the source
-#                                         (paths ending in /tests) removed
-#                                         before the build, so the package's own
-#                                         suite leaves them out: tests of a part
-#                                         no node uses that hang without a
-#                                         server (php's MySQL tests)
+#                 test_skip=<path ...>    optional: test folders of the source
+#                                         (paths ending in /tests), or single
+#                                         test files below one, removed before
+#                                         the build, so the package's own suite
+#                                         leaves them out: tests of a part no
+#                                         node uses that hang without a server
+#                                         (php's MySQL tests), and a test that
+#                                         needs more memory than the box has
+#                                         (two of php's build a 2 GiB string)
 #                 made_by=automatic|person
 #                                         optional, person when left out: who
 #                                         wrote the recipe; FIXINFO carries it
@@ -244,7 +249,8 @@ done
     || die "date must be YYYY-MM-DD"
 [[ -n "$TEST_CMD" ]] || TEST_CMD=default
 for d in $TEST_SKIP; do
-    [[ "$d" =~ ^[A-Za-z0-9_][A-Za-z0-9_./+-]*/tests$ && "$d" != *..* ]] || die "test_skip: '${d}' is not a source path ending in /tests"
+    [[ "$d" =~ ^[A-Za-z0-9_][A-Za-z0-9_./+-]*/tests(/[A-Za-z0-9_][A-Za-z0-9_./+-]*)?$ && "$d" != *..* && "$d" != */ && "$d" != *//* ]] \
+        || die "test_skip: '${d}' is not a source path ending in /tests, nor a file below one"
 done
 
 MADE_BY=""
@@ -489,12 +495,19 @@ done
 # dpkg-source unapplies after the build what it applied before it; the patched
 # tree is what the tests below read, so the patches stay applied.
 rm -f "$SRC/.pc/.dpkg-source-unapply"
-# The recipe's test_skip folders go, after the patches so none is left half
-# patched; the package's own suite then has nothing of theirs to run.
+# The recipe's test_skip folders and single test files go, after the patches so
+# none is left half patched; the package's own suite then has nothing of theirs
+# to run.
 for d in $TEST_SKIP; do
-    [[ -d "$SRC/$d" ]] || die "test_skip: ${SOURCE} ${BASE_VERSION} has no ${d}/"
-    rm -rf "${SRC:?}/$d"
-    say "left out the tests in ${d}/ (test_skip)"
+    if [[ "$d" == */tests ]]; then
+        [[ -d "$SRC/$d" ]] || die "test_skip: ${SOURCE} ${BASE_VERSION} has no ${d}/"
+        rm -rf "${SRC:?}/$d"
+        say "left out the tests in ${d}/ (test_skip)"
+    else
+        [[ -f "$SRC/$d" && ! -L "$SRC/$d" ]] || die "test_skip: ${SOURCE} ${BASE_VERSION} has no test file ${d}"
+        rm -f "${SRC:?}/$d"
+        say "left out the test ${d} (test_skip)"
+    fi
 done
 
 # --- 4. The changelog entry ---------------------------------------------------

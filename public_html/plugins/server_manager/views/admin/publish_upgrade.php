@@ -16,6 +16,8 @@
  * There is no plane-local queue and no other transport — the signing key is
  * root-only, and the root agent is its one reader.
  *
+ * @version 1.33 - the version fields are not put back by the browser on a reload: a reloaded page offered the
+ *                number of the release before, and the publish failed as 'already exists'
  * @version 1.32 - the page starts at the publish form; under Auto-notes a box for each node the release is rolled
  *                out to, with Select all (one box for all past 20 nodes); the one-press button, the stage boxes and
  *                the rollout in an order given by hand are gone (a node's order is its Deploy order setting); a
@@ -723,18 +725,23 @@ $formwriter->numberinput('version_major', 'Major', [
 	'value'    => $next_major,
 	'min'      => 0,
 	'readonly' => !$may_mint,
+	// A browser that reloads the page puts back what the field held before; the
+	// number offered is always the one worked out for this load.
+	'autocomplete' => 'off',
 ]);
 $formwriter->numberinput('version_minor', 'Minor', [
 	'required' => true,
 	'value'    => $next_minor,
 	'min'      => 0,
 	'readonly' => !$may_mint,
+	'autocomplete' => 'off',
 ]);
 $formwriter->numberinput('version_patch', 'Patch', [
 	'required' => true,
 	'value'    => $next_patch,
 	'min'      => 0,
 	'readonly' => !$may_mint,
+	'autocomplete' => 'off',
 ]);
 $formwriter->textarea('release_notes', 'Release notes', [
 	'required'    => true,

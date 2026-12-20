@@ -5,5 +5,7 @@ state=none
 # php8.5-common is the binary whose .deb holds the changelog (the others link their doc
 # folder to it), and PHP's MySQL tests are left out (no node uses MySQL, and each of
 # mysqli's fake-server tests waits out a 60-second timeout, about 50 minutes a build).
+# Two single tests are left out too: each builds a 2 GiB string with no check of free
+# memory, and the kernel ended each on the publishing box.
 changelog_from=php8.5-common
-test_skip=ext/mysqli/tests ext/pdo_mysql/tests
+test_skip=ext/mysqli/tests ext/pdo_mysql/tests ext/soap/tests/soap_qname_crash.phpt ext/standard/tests/strings/gh15613.phpt
