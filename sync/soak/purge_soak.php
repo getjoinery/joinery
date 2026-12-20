@@ -14,7 +14,8 @@
  * One pool per soak line, each kept on its own. A line is an account name
  * with its number taken off: soak-rig-* (the ext4 rig, one account per run,
  * about 70 a day), soak-mac-* (the Mac mini's APFS campaign), soak-mac-fat-*
- * (its FAT line), soak-mac-win-* (the Windows VM's line), and any other
+ * (accounts a FAT line used), soak-mac-win-* (the Windows test box's line),
+ * and any other
  * soak-rig-<word>-* or soak-mac-<word>-* a test line makes. Lines other than
  * the rig's draw from a pool made ahead and use it one run at a time. The
  * newest N accounts STILL HOLDING FILES are kept in each line, so the account

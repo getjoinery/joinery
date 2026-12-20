@@ -125,6 +125,10 @@ fn cmd_login(rest: &[String]) -> Result<(), String> {
         .flag("root")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(jd_platform::default_sync_root);
+    // The settings page's folder rules, in its words, before anything is sent:
+    // never the home folder, a disk's root, the client's own records, or a
+    // FAT or exFAT drive.
+    let sync_root = jd_daemon::setup::check_folder(&sync_root.display().to_string(), &paths, &jd_platform::home_dir())?.path;
 
     // Opened before the ceremony, for two answers needed first: what the link
     // this one replaces holds, read while its key is still the one stored, and

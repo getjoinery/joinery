@@ -594,6 +594,16 @@ Windows directory with per-directory case sensitivity, an exFAT stick on Linux �
 all are the same OS and a different answer. `Personality::probe()` writes one
 file, asks for it back under a different spelling, and believes the result.
 
+**Drives it does not sync on: FAT and exFAT.** A folder on a drive formatted
+FAT or exFAT (USB sticks, memory cards, many external drives) is never synced.
+Their file ids say where a file sits on the drive rather than which file it is,
+so a rename or a move cannot be told from a delete and a new file
+(`jd_vfs::on_fat_or_exfat`, which names the drive by its filesystem type). The
+folder step refuses such a folder, judging a folder not yet made by the drive
+it would be made on. A linked client whose folder is on one, because the drive
+under the folder changed, runs no pass at all and is **Stopped**, saying so and
+that nothing was changed; it asks again before every pass.
+
 ### Three possible names
 
 Every entry is asked what it is called here, and there are exactly three
@@ -1435,7 +1445,7 @@ those reduce to one indicator:
 | **Green** | Converged: everything is in agreement, deliberately not synced here, a system file kept where it was made, or waiting on a key that only arrives from elsewhere. |
 | **Working** | Transfers in flight or queued. |
 | **Attention** | *n* things need a person: name clashes, conflicts, a full Drive, ciphertext that failed to authenticate. |
-| **Stopped** | Cannot sync at all: no server, dead credentials, the folder is missing, a failure on this computer's disk, or paused. |
+| **Stopped** | Cannot sync at all: no server, dead credentials, the folder is missing, the folder is on a FAT or exFAT drive, a failure on this computer's disk, or paused. |
 
 Three rules decide between them, and all of them are about refusing to look
 better than things are. **Attention outranks working** — a cheerful spinner
@@ -2132,9 +2142,10 @@ control thread never waits on the network:
    link to it), and polling every 3 s. A network failure while waiting is said
    and retried; a denial or expiry returns to step 1 saying which.
 3. **Folder** — prefilled with the default sync root. Refused: the whole home
-   folder, a disk's root, and anywhere that holds or sits inside the client's
-   own config, state or logs — checked both as typed and as the path resolves
-   through symlinks, so a link to the home folder is the home folder. A folder that already has things in it asks for
+   folder, a disk's root, a folder on a FAT or exFAT drive, and anywhere that
+   holds or sits inside the client's own config, state or logs — checked both
+   as typed and as the path resolves through symlinks, so a link to the home
+   folder is the home folder. A folder that already has things in it asks for
    confirmation first, because they will be uploaded. "Start Joinery Drive when
    I log in" is on by default.
 

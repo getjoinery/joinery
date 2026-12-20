@@ -60,6 +60,10 @@ pub enum Blocker {
     /// The sync folder is not there — an unmounted volume, or the user moved it.
     /// Emphatically not a mass delete; the engine pauses.
     RootUnavailable { path: String },
+    /// The sync folder is on a FAT or exFAT drive (a USB stick, a memory card,
+    /// many external drives), which Joinery Drive does not sync: such a drive
+    /// cannot say which file is which. Nothing is touched while it stands.
+    UnsupportedDrive { path: String },
     /// The server cannot be reached.
     ServerUnreachable { detail: String },
     /// The server answered, with an error or with nothing this client can use.
@@ -74,11 +78,17 @@ pub enum Blocker {
     Paused,
 }
 
+/// What Joinery Drive says of a FAT or exFAT drive, wherever it refuses one.
+pub const UNSUPPORTED_DRIVE_TEXT: &str = "Joinery Drive does not sync folders on a drive formatted FAT or exFAT, such as a USB stick or a memory card: these drives cannot keep track of which file is which.";
+
 impl Blocker {
     pub fn message(&self) -> String {
         match self {
             Blocker::RootUnavailable { path } => {
                 format!("Your sync folder is not where it was ({path}). Nothing has been deleted — reconnect the drive or move the folder back.")
+            }
+            Blocker::UnsupportedDrive { path } => {
+                format!("{UNSUPPORTED_DRIVE_TEXT} Your sync folder ({path}) is on one, so nothing is being synced and nothing has been changed. Move the folder to this computer's own drive and link it again.")
             }
             Blocker::ServerUnreachable { detail } => {
                 format!("Cannot reach the server: {detail}. Retrying.")
@@ -614,9 +624,18 @@ mod tests {
     }
 
     #[test]
+    fn a_sync_folder_on_a_fat_drive_says_so_and_that_nothing_changed() {
+        let message = Blocker::UnsupportedDrive { path: "/Volumes/STICK/Drive".into() }.message();
+        assert!(message.contains("FAT or exFAT"), "{message}");
+        assert!(message.contains("/Volumes/STICK/Drive"), "{message}");
+        assert!(message.contains("nothing has been changed"), "{message}");
+    }
+
+    #[test]
     fn every_blocker_says_what_to_do_about_it() {
         for blocker in [
             Blocker::RootUnavailable { path: "/x".into() },
+            Blocker::UnsupportedDrive { path: "/x".into() },
             Blocker::ServerUnreachable {
                 detail: "timed out".into(),
             },

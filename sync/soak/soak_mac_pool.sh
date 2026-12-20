@@ -1,9 +1,10 @@
 #!/bin/bash
-# Give one of the Mac mini's soak lines more accounts, and keep them purged.
+# Give the Mac mini's soak line more accounts, and keep them purged.
 #
-# The Mac campaign (~/soak-mac on the mini, accounts soak-mac-N) and the FAT
-# campaign (~/soak-fat, accounts soak-mac-fat-N) each run against the soak rig's
-# instance, one fresh account per run, taken in order from its accounts.txt.
+# The Mac campaign (~/soak-mac on the mini, accounts soak-mac-N) runs against
+# the soak rig's instance, one fresh account per run, taken in order from its
+# accounts.txt. Joinery Drive does not sync on FAT or exFAT drives, so there is
+# no line on one.
 # It cannot make accounts itself: they are made inside the rig's container,
 # the way soak_reset.sh makes soak-rig-N. This runs from the dev box, which
 # can reach both:
@@ -18,7 +19,7 @@
 #
 # It does not start the campaign.
 #
-# usage: soak_mac_pool.sh [count] [line]   (count default 30; line mac or fat, default mac)
+# usage: soak_mac_pool.sh [count] [line]   (count default 30; line mac, the default)
 
 set -euo pipefail
 
@@ -26,8 +27,7 @@ COUNT=${1:-30}
 LINE=${2:-mac}
 case "$LINE" in
 	mac) PREFIX=soak-mac ;;
-	fat) PREFIX=soak-mac-fat ;;
-	*) echo "line must be mac or fat" >&2; exit 1 ;;
+	*) echo "line must be mac" >&2; exit 1 ;;
 esac
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 RIG="root@45.33.72.32"

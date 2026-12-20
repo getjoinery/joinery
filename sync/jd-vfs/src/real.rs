@@ -663,6 +663,18 @@ pub(crate) fn ids_are_positions_on_this_volume(_dir: &Path) -> bool {
     false
 }
 
+/// Is `dir` on a FAT or exFAT drive (a USB stick, a memory card, many external
+/// drives)? Asked of `dir`, or of the nearest folder above it that exists, so a
+/// sync folder about to be made is judged by the drive it will be made on.
+/// Joinery Drive does not sync on these drives: their file ids say where a file
+/// sits rather than which file it is, so a rename or a move cannot be told from
+/// a delete and a new file.
+pub fn on_fat_or_exfat(dir: &Path) -> bool {
+    dir.ancestors()
+        .find(|p| p.exists())
+        .is_some_and(ids_are_positions_on_this_volume)
+}
+
 /// How far this FAT or exFAT volume's ids hold still (F1): Windows ids are a
 /// directory entry's position and move on a rename; Linux FAT and exFAT ids
 /// hold for one mount; macOS FAT32 ids are a file's first data cluster and

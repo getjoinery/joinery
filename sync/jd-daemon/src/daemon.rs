@@ -446,6 +446,21 @@ impl Daemon {
 
     /// Run one pass. True when it stood down (`ExecEnv::stand_down`).
     fn one_pass(&mut self) -> bool {
+        // A sync folder on a FAT or exFAT drive is never synced: such a drive
+        // cannot say which file is which, so a rename reads as a delete and a
+        // new file. Asked before every pass, because the drive under the
+        // folder can change; no pass runs, so neither the server nor the
+        // folder is asked or changed. Paced as any pass is.
+        if jd_vfs::on_fat_or_exfat(&self.config.sync_root) {
+            self.last_poll_ms = now_ms();
+            self.next_retry_ms = None;
+            let blocker = Blocker::UnsupportedDrive { path: self.config.sync_root.display().to_string() };
+            if self.blocker.as_ref() != Some(&blocker) {
+                eprintln!("not syncing: {} is on a FAT or exFAT drive", self.config.sync_root.display());
+            }
+            self.blocker = Some(blocker);
+            return false;
+        }
         // Taken and cleared together with the pass, because the pass walks the
         // whole tree: anything the watcher noticed before it started is covered
         // by it, and carrying those paths forward would mean walking again for
@@ -1689,6 +1704,8 @@ mod tests {
         revoked: Arc<std::sync::atomic::AtomicBool>,
         /// How many requests have been refused that way.
         refusals: Arc<std::sync::atomic::AtomicU64>,
+        /// How many connections the server has been sent, answered or not.
+        connections: Arc<std::sync::atomic::AtomicU64>,
     }
 
     impl Drive {
@@ -1706,13 +1723,16 @@ mod tests {
                 dropped: Arc::default(),
                 revoked: Arc::default(),
                 refusals: Arc::default(),
+                connections: Arc::default(),
             };
             let (server, slow, sent) = (drive.server.clone(), Arc::clone(&drive.slow), Arc::clone(&drive.sent));
             let (spoil, feed_asks) = (Arc::clone(&drive.spoil), Arc::clone(&drive.feed_asks));
             let (revoked, refusals) = (Arc::clone(&drive.revoked), Arc::clone(&drive.refusals));
             let (down, dropped) = (Arc::clone(&drive.down), Arc::clone(&drive.dropped));
+            let connections = Arc::clone(&drive.connections);
             std::thread::spawn(move || {
                 for stream in listener.incoming().flatten() {
+                    connections.fetch_add(1, Ordering::SeqCst);
                     if down.load(Ordering::SeqCst) {
                         dropped.fetch_add(1, Ordering::SeqCst);
                         drop(stream);
@@ -1865,13 +1885,19 @@ mod tests {
     }
 
     fn a_daemon_syncing_with(drive: &Drive, tag: &str) -> Running {
+        a_daemon_syncing_in(drive, tag, None)
+    }
+
+    /// The same, syncing `root` where one is given (its records stay in the
+    /// scratch folder), or the scratch folder's own `Drive`.
+    fn a_daemon_syncing_in(drive: &Drive, tag: &str, root: Option<std::path::PathBuf>) -> Running {
         let dir = std::env::temp_dir().join(format!("jd-daemon-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("Drive")).unwrap();
         // Canonical: on a Mac the temporary directory is a symlink.
         let dir = std::fs::canonicalize(&dir).unwrap();
         let guard = TestDir(dir.clone());
-        let root = dir.join("Drive");
+        let root = root.unwrap_or_else(|| dir.join("Drive"));
         let config = Config {
             base_url: drive.base_url.clone(),
             sync_root: root.clone(),
@@ -1912,6 +1938,40 @@ mod tests {
             assert!(started.elapsed() < within, "{what}: not within {within:?}");
             std::thread::sleep(Duration::from_millis(20));
         }
+    }
+
+    /// A linked client whose sync folder is on a FAT or exFAT drive runs no
+    /// pass: it says why, asks the server nothing, and leaves the folder as it
+    /// was. JD_FAT_DIR names a folder on such a drive: run by hand where one is
+    /// mounted.
+    #[test]
+    #[ignore = "needs a FAT or exFAT drive: JD_FAT_DIR names a folder on one"]
+    fn a_sync_folder_on_a_fat_drive_is_never_synced() {
+        let fat = std::path::PathBuf::from(std::env::var("JD_FAT_DIR").expect("JD_FAT_DIR names a folder on a FAT or exFAT drive"));
+        let root = fat.join(format!("jd-daemon-fat-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let _root_guard = TestDir(root.clone());
+        std::fs::write(root.join("here.txt"), b"made on this computer").unwrap();
+        let drive = Drive::start();
+        drive.slow.store(false, Ordering::SeqCst);
+        drive.server.seed_file(None, "there.txt", b"made on the server");
+        let Running { shared, root: _, exited, dir: _dir } = a_daemon_syncing_in(&drive, "fat", Some(root.clone()));
+        let says_it = || {
+            let (_, status) = handle_control(&shared, &req("GET", "/status", Value::Null));
+            status["blocker"].as_str().is_some_and(|b| b.contains("FAT or exFAT"))
+        };
+        wait_for("the client saying the drive is FAT or exFAT", Duration::from_secs(30), says_it);
+        // A sync-now asks for a pass at once: still none runs.
+        assert_eq!(handle_control(&shared, &req("POST", "/sync-now", Value::Null)).0, 200);
+        std::thread::sleep(Duration::from_secs(3));
+        assert!(says_it(), "still says so");
+        assert_eq!(drive.connections.load(Ordering::SeqCst), 0, "the server was asked something");
+        assert!(!root.join("there.txt").exists(), "a download landed");
+        let left: Vec<_> = std::fs::read_dir(&root).unwrap().flatten().map(|e| e.file_name()).collect();
+        assert_eq!(left, vec![std::ffi::OsString::from("here.txt")], "the folder changed");
+        assert_eq!(handle_control(&shared, &req("POST", "/stop", Value::Null)).0, 200);
+        exited.recv_timeout(Duration::from_secs(15)).expect("the daemon stopped");
     }
 
     #[test]

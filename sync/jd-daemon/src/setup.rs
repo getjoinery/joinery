@@ -277,9 +277,10 @@ pub struct FolderCheck {
 /// The refusals are the ways a sync folder goes badly wrong rather than merely
 /// somewhere unusual: the whole home folder (everything in it would be
 /// uploaded, and a mistake in it would be a mistake everywhere), the root of a
-/// disk, and anywhere that holds or sits inside the client's own state — a state
+/// disk, anywhere that holds or sits inside the client's own state — a state
 /// store that syncs itself has its record of what was agreed overwritten by
-/// another machine's.
+/// another machine's — and a FAT or exFAT drive, which cannot say which file is
+/// which (`jd_vfs::on_fat_or_exfat`).
 pub fn check_folder(typed: &str, paths: &Paths, home: &Path) -> Result<FolderCheck, String> {
     let typed = typed.trim();
     if typed.is_empty() {
@@ -308,6 +309,9 @@ pub fn check_folder(typed: &str, paths: &Paths, home: &Path) -> Result<FolderChe
         &resolved(home),
         &own.map(|p| resolved(&p)),
     )?;
+    if jd_vfs::on_fat_or_exfat(&path) {
+        return Err(format!("{} Choose a folder on this computer's own drive.", crate::health::UNSUPPORTED_DRIVE_TEXT));
+    }
     let existing = match std::fs::metadata(&path) {
         Ok(meta) if !meta.is_dir() => {
             return Err("There is a file at that path, not a folder.".into());
@@ -930,6 +934,23 @@ mod tests {
         std::fs::write(root.join("b.txt"), b"b").unwrap();
         let check = check_folder(&root.display().to_string(), &paths(&dir), &home).unwrap();
         assert_eq!(check.existing, 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// On a real FAT or exFAT drive, named by JD_FAT_DIR (a folder on one, or
+    /// a folder to be made on one, never the drive's top, which is refused as
+    /// a disk's root first): run by hand where such a drive is mounted.
+    #[test]
+    #[ignore]
+    fn a_folder_on_a_fat_or_exfat_drive_is_refused() {
+        let fat = PathBuf::from(std::env::var("JD_FAT_DIR").expect("JD_FAT_DIR names a folder on a FAT or exFAT drive"));
+        let dir = temp("fat");
+        let home = dir.join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let refused = check_folder(&fat.display().to_string(), &paths(&dir), &home).unwrap_err();
+        assert!(refused.contains("FAT or exFAT"), "{refused}");
+        let refused = check_folder(&fat.join("not yet made").display().to_string(), &paths(&dir), &home).unwrap_err();
+        assert!(refused.contains("FAT or exFAT"), "a folder to be made there: {refused}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

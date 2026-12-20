@@ -4,8 +4,8 @@ The soak rig (`../README.md`) on real NTFS: the shipping `joinery-drive`
 daemon and the `jd-soak` orchestrator, both built natively for Windows 11
 x64, running two devices on the Windows test box (`ssh winbox` from the dev
 box) against the soak rig's instance (`https://drivetest.getjoinery.com`). It is the third line
-beside the ext4 rig on 45.33.72.32 and the Mac mini's APFS and FAT lines, and
-it runs the Mac lines' campaign shape: one fresh account per run, 2 cycles of
+beside the ext4 rig on 45.33.72.32 and the Mac mini's APFS line, and
+it runs the Mac line's campaign shape: one fresh account per run, 2 cycles of
 120 s storms, a 900 s settle deadline, a fault every 60 s on average, a 4 s
 actor pace, at most one run every two hours, seeds from 29001.
 

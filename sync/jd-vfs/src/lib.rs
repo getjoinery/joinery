@@ -38,7 +38,7 @@ pub use names::{
 };
 pub use paths::{canonical_root, is_inside, is_verbatim, relative_to, strip_verbatim};
 pub use personality::{birth_as_seen, IdTieBreak, Personality, INDEX_ONLY_BIRTH};
-pub use real::OsVfs;
+pub use real::{on_fat_or_exfat, OsVfs};
 pub use watch::{watch_root, Watcher};
 
 #[derive(Debug, thiserror::Error)]
