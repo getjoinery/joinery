@@ -5,6 +5,7 @@
  * parallel: true
  * env: any
  * needs: []
+ * covers: [public_html/plugins/joinery_ai/**.php]
  */
 /**
  * The untrusted envelope and the deferred-write classification

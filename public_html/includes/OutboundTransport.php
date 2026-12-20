@@ -22,6 +22,8 @@
  * `filesSent` is the PRESETS smtp_files_sent capability: true when the provider's
  * SMTP saves the sent copy itself; false when two-way sync must APPEND it.
  *
+ * @version 1.9 - a relay-fronted site with no provider is not refused whole: Joinery Direct recipients are reached,
+ *                and EmailSender refuses the rest
  * @version 1.8 - a relay that cannot be read refuses the send instead of sending as though there were none
  * @version 1.7 - a site container's relay hides nothing (its address is shared and public), so its
  *                compose sends take the ordinary path (specs/multi_tenant_docker_hosts.md WP9)
@@ -131,13 +133,22 @@ class OutboundTransport {
             ->get_setting('mailbox_relay_cutover_complete') === '1');
         require_once(PathHelper::getIncludePath('plugins/mailbox/includes/receive_mode.php'));
         if ($relay !== null && $cutover_complete && mailbox_site_has_mail_server()) {
+            require_once(PathHelper::getIncludePath('includes/EmailSender.php'));
+            if (EmailSender::getActiveProvider() === null
+                    && trim((string)Globalvars::get_instance()->get_setting('email_fallback_service')) === '') {
+                // Nothing for the rule below to hold back: no provider, and no
+                // fallback the ordinary path would turn to. That path
+                // reaches Joinery Direct recipients, which need no provider,
+                // and says plainly that it cannot reach the others.
+                $t->transport = null;
+                return $t;
+            }
             require_once(PathHelper::getIncludePath('plugins/mailbox/includes/InboundEmailHealth.php'));
             $verdict = InboundEmailHealth::hiddenOriginSendAllowed();
             if (!$verdict['allowed']) {
                 $t->error = $verdict['reason'];
                 return $t;
             }
-            require_once(PathHelper::getIncludePath('includes/EmailSender.php'));
             $provider = EmailSender::getActiveProvider();
             if ($provider instanceof ApiSubmissionRelay) {
                 // Hand a fully formed, app-signed message to the provider's API

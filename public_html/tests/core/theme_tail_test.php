@@ -4,6 +4,7 @@
  * tier: db
  * env: dev-only
  * needs: []
+ * covers: [public_html/includes/PublicPage*.php, public_html/theme/**includes/PublicPage.php]
  */
 /**
  * The theme tail: one emit point for the applied look (specs/style_themes.md WP3).

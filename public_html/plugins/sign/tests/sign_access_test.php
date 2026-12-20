@@ -4,6 +4,7 @@
  * tier: test-db
  * env: dev-only
  * needs: [test-db]
+ * covers: [public_html/plugins/sign/logic/*_logic.php]
  * timeout: 300
  */
 /**

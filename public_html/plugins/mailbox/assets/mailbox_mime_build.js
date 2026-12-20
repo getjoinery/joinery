@@ -370,20 +370,27 @@
 
 	/**
 	 * One message as an mbox entry: the separator, the export header lines
-	 * (MailExport::exportHeaders, handed over by the server), the message with
-	 * its From lines escaped (mboxrd), a blank line.
+	 * (MailExport::exportHeaders, handed over by the server) in place of any an
+	 * earlier export left on top, the message with its From lines escaped
+	 * (mboxrd), a blank line.
 	 */
+	var EARLIER_HEADERS = /^(?:(?:X-Gmail-Labels|Status|X-Mozilla-Status):[^\n]*\n(?:[ \t][^\n]*\n)*)+/i;
 	function mboxEntry(raw, headers, envelope, time) {
 		var text = toBin(raw);
 		var crlf = text.indexOf('\r\n'), lf = text.indexOf('\n');
 		var eol = (crlf !== -1 && crlf <= lf) ? '\r\n' : '\n';
 		// Line starts as PHP's /m sees them: after \n only, never after a bare \r.
-		text = (toBin(utf8(headers.join(eol))) + eol + text).replace(/(^|\n)(>*From )/g, '$1>$2');
+		text = (toBin(utf8(headers.join(eol))) + eol + text.replace(EARLIER_HEADERS, '')).replace(/(^|\n)(>*From )/g, '$1>$2');
 		if (text.slice(-1) !== '\n') text += eol;
 		return fromBin('From ' + envelope + ' ' + asctime(time) + '\n' + text + eol);
 	}
 
-	function marked(bytes) { return concat([utf8(MARKER + '\r\n'), bytes]); }
+	function marked(bytes) {
+		var text = toBin(bytes);
+		var end = text.search(/\r?\n\r?\n/);
+		if (/^X-Joinery-Rebuilt: yes\r?$/mi.test(end === -1 ? text : text.slice(0, end))) return bytes;
+		return concat([utf8(MARKER + '\r\n'), bytes]);
+	}
 
 	var api = { FORMAT: FORMAT, build: build, marked: marked, mboxEntry: mboxEntry, envelopeOf: envelopeOf,
 		parseAddresses: parseAddresses, qp: qp, base64Lines: base64Lines };

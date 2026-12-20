@@ -27,6 +27,7 @@
  * records that provider's layer on the server (provider_layer in the status
  * file), and encrypt_offer says to copy the site onto a new server instead.
  *
+ * @version 1.3 - sealed_to() takes the key's whole fingerprint; useStatusFileForTest()
  * @version 1.2 - encrypt_offer refuses while the provider's own disk encryption is on (provider_layer, B114)
  * @version 1.1 - tpm2_chip() and tpm2_off(): whether the server has a TPM2 chip, and whether it is kept from
  *               opening the data root (B43); TPM2_TEXT says what a chip's slot does and does not protect.
@@ -43,6 +44,14 @@ class DataRootStatus {
 	/** The verified backup an encryption needs first, at most this old. */
 	const BACKUP_MAX_AGE_SECONDS = 86400;
 
+	/** @var string|null a test's status file, in place of the server's */
+	private static $status_file_for_test = null;
+
+	/** Tests: read the status at $path; null goes back to the server's. */
+	public static function useStatusFileForTest(?string $path): void {
+		self::$status_file_for_test = $path;
+	}
+
 	/**
 	 * The status, or null where this site sees none (no data root, or a site
 	 * in a container). Keys: backing, tpm2_chip, tpm2 (off or auto), encrypted, and on an encrypted one open,
@@ -50,7 +59,7 @@ class DataRootStatus {
 	 * sidecar_fingerprint, reencrypt, reencrypt_percent.
 	 */
 	public static function read(?string $path = null): ?array {
-		$raw = @file_get_contents($path ?? self::STATUS_FILE);
+		$raw = @file_get_contents($path ?? self::$status_file_for_test ?? self::STATUS_FILE);
 		if ($raw === false) {
 			return null;
 		}
@@ -72,7 +81,8 @@ class DataRootStatus {
 	 * Whose key the break-glass copy is sealed to: 'this_site' (this site's
 	 * own recovery key), 'operator' (the operator's, which its management node
 	 * set), 'other' (a key this site has retired, or the one given at
-	 * install), or '' when it is not encrypted.
+	 * install), or '' when it is not encrypted. $site_fpr is the key's whole
+	 * fingerprint, 64 characters, as the server records it.
 	 */
 	public static function sealed_to(?array $st, string $site_fpr): string {
 		if (!self::encrypted($st)) {

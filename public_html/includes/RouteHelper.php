@@ -291,6 +291,27 @@ class RouteHelper {
     }
 
     /**
+     * Where a stored redirect sends this request: its target, carrying the
+     * words the visitor's address had after the ?. A word the target sets
+     * itself stays as the target has it.
+     */
+    public static function redirectTarget(string $target, array $query): string {
+        unset($query['__route']);
+        $fragment = '';
+        if (($at = strpos($target, '#')) !== false) {
+            $fragment = substr($target, $at);
+            $target = substr($target, 0, $at);
+        }
+        $own = array();
+        parse_str((string)parse_url($target, PHP_URL_QUERY), $own);
+        $query = array_diff_key($query, $own);
+        if ($query) {
+            $target .= (strpos($target, '?') === false ? '?' : '&') . http_build_query($query);
+        }
+        return $target . $fragment;
+    }
+
+    /**
      * Check for database-stored URL redirects and perform redirect if found
      * 
      * This method queries the url_urls table for custom URL redirects configured 
@@ -344,7 +365,7 @@ class RouteHelper {
                     header("HTTP/1.1 302 Found");
                 }
                 
-                header("Location: " . $url->get('url_redirect_url'));
+                header('Location: ' . self::redirectTarget((string)$url->get('url_redirect_url'), $_GET));
                 exit();
             } else {
                 // URL found but no redirect configured - show 404

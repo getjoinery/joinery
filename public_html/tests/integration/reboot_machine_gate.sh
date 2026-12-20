@@ -92,6 +92,7 @@ refused() {  # code: runs with the caller's env, checks exit 2, the code, every 
 }
 chk "in a site container" "$(GATE_IN_CONTAINER=1 refused)" "2/container/false/0/said"
 chk "the refusal still carries every key" "$(keys < "$T/out")" "$ALL_KEYS"
+chk "and its sentence keeps its apostrophe" "$(field reason < "$T/out" | grep -c "the server's own node")" "1"
 
 printf 'backing=luks-file\nsource=/srv/joinery.img\n' > "$T/etc/joinery/data_root"
 chk "an encrypted data root naming no escrow holder" "$(refused)" "2/no_escrow/false/0/said"

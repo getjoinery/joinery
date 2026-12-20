@@ -5,7 +5,7 @@
  * parallel: true
  * env: dev-only
  * needs: []
- * covers: [public_html/plugins/server_manager/includes/JobResultProcessor.php, public_html/includes/BackupVerifyLauncher.php]
+ * covers: [public_html/plugins/server_manager/includes/JobResultProcessor.php, public_html/includes/BackupVerifyLauncher.php, public_html/plugins/server_manager/includes/*.php, public_html/includes/Backup*.php]
  */
 /**
  * The agent masks every script word's output before it leaves a node, and the

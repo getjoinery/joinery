@@ -286,6 +286,20 @@ if [ "$(id -u)" -ne 0 ] && ! sudo -n -l 2>/dev/null | grep -Eq 'NOPASSWD:([[:spa
     chmod 600 "$W/site/config/admin_credentials.txt" "$W/site/config/some_token"
 fi
 
+echo "== an output directory inside the site =="
+mkdir -p "$W/site/public_html/out" "$W/site/backups"
+bash "$BACKUP" "$PROJ" --non-interactive --key-file "$W/key" --output-dir "$W/site/public_html/out" --project-dir "$W/site" \
+    --name "$PROJ-inside" > "$W/x/inside.err" 2>&1; RC=$?
+chk "inside the site: refused, naming the folder to use" "$RC|$(grep -c 'backups/ folder' "$W/x/inside.err")" "1|1"
+chk "and nothing is left in it" "$(ls -A "$W/site/public_html/out" | wc -l)" "0"
+ln -s "$W/site/public_html/out" "$W/x/outlink"
+bash "$BACKUP" "$PROJ" --non-interactive --key-file "$W/key" --output-dir "$W/x/outlink" --project-dir "$W/site" \
+    --name "$PROJ-link" > /dev/null 2>&1; RC=$?
+chk "reached through a link: refused too" "$RC" "1"
+bash "$BACKUP" "$PROJ" --non-interactive --key-file "$W/key" --output-dir "$W/site/backups" --project-dir "$W/site" \
+    --name "$PROJ-own" > /dev/null 2>&1; RC=$?
+chk "its own backups/ folder, which no backup takes: allowed" "$RC|$([ -s "$W/site/backups/$PROJ-own.tar.gz.enc" ] && echo made)" "0|made"
+
 echo
 echo "RESULT: $([ $failed -eq 0 ] && echo PASS || echo FAIL) $passed $failed"
 [ $failed -eq 0 ]

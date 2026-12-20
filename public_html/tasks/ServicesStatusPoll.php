@@ -2,7 +2,7 @@
 /**
  * ServicesStatusPoll - Scheduled Task
  *
- * The daily status poll for a site connected to getjoinery
+ * The hourly status poll for a site connected to getjoinery
  * (specs/services_phase2_platform.md §9): one status call over the
  * connected key, and the answer written into the five banner settings so
  * HostedPlanNotice renders it exactly as it renders a Managed site's pushed
@@ -13,8 +13,9 @@
  * Skips silently on a site that is not connected. A site with no service
  * rows (connected, never enrolled) clears the banner rather than leaving a
  * stale one. An unreachable operator leaves the banner as it was: one
- * missed day is not news.
+ * missed hour is not news.
  *
+ * @version 1.3 - hourly: a customer who pays after their date sees the banner follow within the hour
  * @version 1.2 - AI credit: its row on the banner, and a site whose agent getjoinery does not reach collects its key
  *               (specs/hosted_ai_credit.md WP8)
  * @version 1.1 - the paid period's own row, from the notice window out (not for a date that renews on its

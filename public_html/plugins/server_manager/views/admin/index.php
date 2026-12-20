@@ -1387,7 +1387,8 @@ function render_node_row($node, $db, $session, $role_badge = '', $show_ip = fals
 	$node_version = $node->get('mgn_joinery_version');
 	$version_cmp  = null;
 	if ($node_version) {
-		$cp_version = LibraryFunctions::get_joinery_version();
+		// What an update from here installs, which can be behind the release this site runs.
+		$cp_version = DeploymentHelper::servedVersion() ?: LibraryFunctions::get_joinery_version();
 		if ($cp_version !== '' && preg_match('/^\d+\.\d+\.\d+$/', $node_version)) {
 			$version_cmp = version_compare($node_version, $cp_version);
 		}
@@ -1440,9 +1441,9 @@ function render_node_row($node, $db, $session, $role_badge = '', $show_ip = fals
 		<?php endif; ?>
 		<span class="js-version-indicator">
 			<?php if ($version_cmp === -1): ?>
-				<span class="badge badge-warning" title="Management node is at <?php echo htmlspecialchars($cp_version ?? ''); ?>">upgrade available</span>
+				<span class="badge badge-warning" title="This management node offers <?php echo htmlspecialchars($cp_version ?? ''); ?>">upgrade available</span>
 			<?php elseif ($version_cmp === 1): ?>
-				<span class="badge badge-danger" title="Management node is at <?php echo htmlspecialchars($cp_version ?? ''); ?>">ahead of management node</span>
+				<span class="badge badge-danger" title="This management node offers <?php echo htmlspecialchars($cp_version ?? ''); ?>">ahead of management node</span>
 			<?php endif; ?>
 		</span>
 		<?php

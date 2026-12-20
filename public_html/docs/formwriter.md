@@ -585,13 +585,17 @@ $formwriter->textbox('body', 'Your reply', [
 ]);
 ```
 
+`preview_doc` names the help doc a field edits (its key, `'plugin/store/overview'`),
+so links to other docs open them from the preview. The `markdown_preview` action
+honours it for superadmins only.
+
 The server still decides: a post's save normalizes its mentions and renders
 through the restricted profile whatever the browser sent.
 
 Definition-time checks: `htmlmode` and `markdownmode` together, a view from
 the other dialect, `editor_cleanup` with `markdownmode`, either option on
-a plain textarea, or `markdown_restricted` / `mention_space` without
-`markdownmode` all throw.
+a plain textarea, or `markdown_restricted` / `mention_space` /
+`preview_doc` without `markdownmode` all throw.
 
 Assets (`assets/css/joinery-editor.css`, `assets/js/html-cleanup.js`,
 `assets/js/joinery-editor.js`) are emitted once per request however many

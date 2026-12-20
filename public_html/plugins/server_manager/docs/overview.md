@@ -460,7 +460,7 @@ A job this plane gives up on records the outcome `lost` (`ManagementJob::OUTCOME
 
 An agent claims a job and then reports. If it never reports — it crashed, the box rebooted, the network went — the job would otherwise sit in `running` holding that node's concurrency lock. **A job is never handed out a second time**: whatever the node was doing may well have happened, and running a move, an upgrade or a restore again, unattended, is worse than not knowing. A lost job fails with the outcome `lost` and a message saying what it did on the node is unknown, and a person decides whether to run it again. It is found lost three ways:
 
-- **The agent checks in idle** (agent 1.72.0+). An agent claims only while it runs nothing and owes no result, and says `idle` on that claim; whatever this plane still has as running for the node is failed as lost at once (`ManagementJob::markLost`). This is what catches an agent or a machine that restarted mid-job.
+- **The agent checks in idle** (agent 1.72.0+). An agent claims only while it runs nothing and owes no result, and says `idle` on that claim; whatever this plane still has as running for the node is failed as lost (`ManagementJob::markLost`), once it was handed out at least two minutes ago (`IDLE_CLAIM_GRACE_SECONDS`): a claim the agent gave up waiting for can be answered late, after the next one took a job, and its `idle` says nothing about that job. This is what catches an agent or a machine that restarted mid-job.
 - **Its claim budget runs out** (`ManagementJob::failStaleClaims`, on every poll and every scheduled uptime pass): 15 minutes, or the primitive's own budget (`PRIMITIVE_CLAIM_BUDGETS`). This covers an agent that never comes back, or one too old to say it is idle.
 - **An operator marks it failed**: **Mark as failed** on a running job's page, behind a confirm. It frees the node for its next job.
 
@@ -2154,7 +2154,7 @@ product on sale: its label, its price, and the Connected sites address),
 `notice_days`, and per service `renews` (the date advances on its own). An
 unpaid row's notice names the offer and where to buy it, which is what the
 site's Email and Backups steps show when they enrol a site not paid for. The
-site's daily status poll writes the paid period onto its banner as a row of
+site's hourly status poll writes the paid period onto its banner as a row of
 its own from `notice_days` before the date, never for a date that renews:
 *paid through* the date, or *ended on* it with the day they stop, urgent
 after it, with two doors, the site's own setup steps first and then

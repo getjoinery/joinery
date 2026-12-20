@@ -4,6 +4,7 @@
  * tier: db
  * env: dev-only
  * needs: []
+ * covers: [public_html/tests/**.php, public_html/plugins/**tests/*.php]
  */
 /**
  * The reconciler and the first plane source (incident_triage.md WP2).

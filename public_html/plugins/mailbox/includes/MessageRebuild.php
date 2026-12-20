@@ -45,6 +45,7 @@
  * The browser builds the same tree for a Fortress message
  * (assets/mailbox_mime_build.js), which the server cannot read.
  *
+ * @version 2.0.1 - marked() marks a message once
  * @version 2.0.0 - FORMAT 2: a part that arrived with no name is written with none (B67)
  * @version 1.0.0
  */
@@ -77,6 +78,9 @@ class MessageRebuild {
 
 	/** The rebuilt bytes with the marker header in front: what a download or export hands over. */
 	public static function marked(string $bytes): string {
+		if (preg_match('/^' . self::MARKER . '\r?$/mi', self::headerOf($bytes))) {
+			return $bytes;
+		}
 		return self::MARKER . "\r\n" . $bytes;
 	}
 

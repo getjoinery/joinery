@@ -4,6 +4,7 @@
  * tier: safe
  * env: any
  * needs: []
+ * covers: [public_html/plugins/**includes/*.php, public_html/plugins/**data/*_class.php]
  */
 /**
  * The class map is data, and nothing executes it.

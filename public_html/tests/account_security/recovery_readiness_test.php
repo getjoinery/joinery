@@ -4,6 +4,7 @@
  * tier: test-db
  * env: dev-only
  * needs: [test-db]
+ * covers: [public_html/plugins/**plugin.json]
  */
 /**
  * Recovery Readiness: the verification ledger, the vault-code DRY RUN (the

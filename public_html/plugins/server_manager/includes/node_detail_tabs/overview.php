@@ -700,7 +700,8 @@
 		$fact('Site', '<span class="text-muted fw-normal">none: a machine only</span>');
 	}
 
-	$cp_version = LibraryFunctions::get_joinery_version();
+	// What an update from here installs, which can be behind the release this site runs.
+	$cp_version = DeploymentHelper::servedVersion() ?: LibraryFunctions::get_joinery_version();
 	$node_version = $node->get('mgn_joinery_version');
 	$version_cmp = ($cp_version !== '' && preg_match('/^\d+\.\d+\.\d+$/', $node_version ?? ''))
 		? version_compare($node_version, $cp_version) : null;

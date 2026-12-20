@@ -4,6 +4,7 @@
  * tier: db
  * env: dev-only
  * needs: []
+ * covers: [public_html/data/*_class.php, public_html/plugins/**data/*_class.php]
  * timeout: 120
  *
  * The generic model re-seal — SystemBase::resealRows() and the

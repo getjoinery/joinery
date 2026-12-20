@@ -30,6 +30,7 @@
  * unlock. A code set's wrappings carry its id and each code's index, and a
  * code used here spends its root-vault twin in the same statement.
  *
+ * @version 1.14 - a rotation ends every other window the member has open (they hold the retired key)
  * @version 1.13 - the rotation re-seals the chain from KEKs an open under its unlocker revealed; a
  *   probe whose key holder did not answer (or is held) says so instead of trying the next row
  * @version 1.12 - a ceremony that opens a window checks the window store first (requireWindowStore()),
@@ -483,6 +484,11 @@ class VaultCeremonies {
 		// completes even if this request does not (completePendingRotation). The
 		// window opens on the new key now, because the session is written before
 		// the answer goes; the re-seal follows the answer.
+		// Every other window the member has open holds the key being retired, which
+		// reads nothing once the re-seal has run: they end here, and each device
+		// asks to unlock again. lockAll() takes every scope; only this one ever
+		// has a window on the server.
+		VaultUnlock::lockAll((int)$user->key, VaultAudit::REASON_CREDENTIAL_EVENT, $old_key, $new_key);
 		if ($open_window) {
 			self::armAfterCommit($user, $new_key, VaultAudit::VIA_ROTATE);
 		} else {
@@ -623,6 +629,9 @@ class VaultCeremonies {
 			}
 		}
 
+		// As in a rotation that runs through, every other window ends. One already on
+		// the current key ends with them, and costs its device one more unlock.
+		VaultUnlock::lockAll((int)$user->key, VaultAudit::REASON_CREDENTIAL_EVENT, $old_key, $current_key);
 		if ($open_window && $current_key !== null) {
 			self::armAfterCommit($user, $current_key, VaultAudit::VIA_REENROLL);
 		} elseif ($current_key !== null) {

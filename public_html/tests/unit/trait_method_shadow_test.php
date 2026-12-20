@@ -4,6 +4,7 @@
  * tier: safe
  * env: any
  * needs: []
+ * covers: [public_html/includes/*.php, public_html/data/*.php, public_html/plugins/**includes/*.php, public_html/plugins/**data/*.php]
  */
 /**
  * A class that uses a trait and also declares one of the trait's methods

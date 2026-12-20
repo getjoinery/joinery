@@ -5,6 +5,7 @@
  * parallel: true
  * env: dev-only
  * needs: []
+ * covers: [public_html/tasks/*.php, public_html/plugins/**tasks/*.php]
  */
 /**
  * The words a scheduled task ends a run with.

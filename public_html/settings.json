@@ -2835,6 +2835,12 @@
       "helptext": "The last result of every active plugin's provisioning checks declared fleet_report, as JSON. Written hourly by the Plugin health report task; read by a management node with the rest of this node's status."
     },
     {
+      "name": "vault_host_report",
+      "default": "",
+      "managed": true,
+      "helptext": "Which of the host checks that keep an open vault's key off the disk were met, as JSON: counts and check names, no reasons. Written by the website when a vault is unlocked, at most hourly unless it changed; read by a management node with the rest of this node's status."
+    },
+    {
       "name": "scheduled_tasks_cron_observed_interval",
       "default": "300",
       "managed": true,

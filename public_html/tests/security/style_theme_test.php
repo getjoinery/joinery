@@ -5,6 +5,7 @@
  * parallel: true
  * env: any
  * needs: []
+ * covers: [public_html/theme/**]
  */
 /**
  * What makes a theme a style theme (specs/style_themes.md WP1).

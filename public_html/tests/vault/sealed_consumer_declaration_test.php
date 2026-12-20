@@ -4,6 +4,7 @@
  * tier: db
  * env: dev-only
  * needs: []
+ * covers: [public_html/data/*_class.php, public_html/plugins/**data/*_class.php]
  * timeout: 180
  *
  * The obligations a vault consumer declares, and what happens when it does not

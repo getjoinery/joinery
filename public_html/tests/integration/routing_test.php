@@ -34,6 +34,7 @@
  * tier: safe
  * env: any
  * needs: []
+ * covers: [public_html/plugins/**admin/*.php]
  */
 require_once(__DIR__ . '/../lib/http.php');
 harness_boot();

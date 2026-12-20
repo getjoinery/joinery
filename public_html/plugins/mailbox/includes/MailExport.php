@@ -44,6 +44,7 @@
  * slice stops at its next piece (MailExportCancelled), leaves no folder
  * behind, and nothing records a failure.
  *
+ * @version 1.2 - the export headers an earlier export left on top of a message are replaced, not added to
  * @version 1.1 - read and starred also travel as Status and X-Mozilla-Status, which mail programs read (B70)
  */
 
@@ -277,9 +278,13 @@ class MailExport {
 		return self::truthy($msg->get('iem_is_archived')) ? 'archive' : 'inbox';
 	}
 
+	/** The lines exportHeaders() writes, where an earlier export left them: at the very top. */
+	const EARLIER_HEADERS = '/\A(?:(?:X-Gmail-Labels|Status|X-Mozilla-Status):[^\n]*\n(?:[ \t][^\n]*\n)*)+/i';
+
 	/**
 	 * One message as an mbox entry: the separator, the export headers
-	 * (exportHeaders()), the message with its From lines escaped, a blank line.
+	 * (exportHeaders()), in place of any an earlier export left on top, the
+	 * message with its From lines escaped, a blank line.
 	 *
 	 * @param string[] $headers header lines, no line endings
 	 */
@@ -287,7 +292,7 @@ class MailExport {
 		$crlf = strpos($raw, "\r\n");
 		$lf = strpos($raw, "\n");
 		$eol = ($crlf !== false && $crlf <= $lf) ? "\r\n" : "\n";
-		$raw = implode($eol, $headers) . $eol . $raw;
+		$raw = implode($eol, $headers) . $eol . preg_replace(self::EARLIER_HEADERS, '', $raw);
 		$raw = preg_replace('/^(>*From )/m', '>$1', $raw);
 		if (substr($raw, -1) !== "\n") {
 			$raw .= $eol;

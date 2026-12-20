@@ -4,6 +4,7 @@
  * tier: db
  * env: dev-only
  * needs: []
+ * covers: [public_html/plugins/**plugin.json]
  */
 /**
  * Plugin distribution catalog and the deliberately ungated download.

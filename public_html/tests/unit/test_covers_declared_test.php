@@ -5,6 +5,7 @@
  * parallel: true
  * env: any
  * needs: []
+ * covers: [public_html/tests/**.php, public_html/plugins/**tests/**.php]
  */
 /**
  * A test that reads a script as text says so in its header.
@@ -17,6 +18,12 @@
  * installer_contract read install.sh with no covers and kept passing after an
  * edit that broke it). This finds every declared PHP test that reads a .sh or
  * .go file through file_get_contents and has no covers line in its header.
+ *
+ * The same holds for a test that lists a folder of the tree with glob(): it
+ * names the folder by a covers glob (plugins/**_class.php: a star followed by
+ * a slash would end the comment). One that walks with
+ * RecursiveDirectoryIterator is counted as covering the whole tree by
+ * discovery (harness_covers_with_walk()).
  */
 
 if (php_sapi_name() !== 'cli') { echo "This test must be run from the command line.\n"; exit(1); }
@@ -94,5 +101,31 @@ foreach ($known_b16 as $rel) {
 check($checked >= 10, 'the tests that read scripts are found', $checked . ' found');
 check($missing === array(), 'each declares covers: in its header (or is named here as reading only its own fixtures, or is a known B16 test)',
 	implode(', ', $missing));
+
+section('A test that lists a folder of the tree names it');
+
+/** Tests whose glob() names no source folder, with why. */
+$not_source = array(
+	'plugins/server_manager/tests/release_manifest_source_test.php' => 'lists the published archives in static_files, which git ignores',
+);
+$folders = 'data|includes|logic|views|adm|admin|utils|tasks|migrations|plugins|theme|maintenance_scripts';
+$listing = 0;
+$unnamed = array();
+foreach ($files as $path) {
+	$src = (string)file_get_contents($path);
+	$rel = substr($path, strlen($root));
+	if (!preg_match('/^[ \t\/*#]*@joinery-test\b(.*?)\*\//ms', $src, $hm) || isset($not_source[$rel])
+			|| strpos($src, 'RecursiveDirectoryIterator') !== false
+			|| !preg_match('~\bglob\([^;\n]*?[\'"/](' . $folders . ')(?=[\'"/])~', $src)) {
+		continue;
+	}
+	$listing++;
+	if (!preg_match('/^[ \t*#\/]*covers\s*:.*\*/mi', $hm[1])) {
+		$unnamed[] = $rel;
+	}
+}
+check($listing >= 30, 'the tests that list source folders are found', $listing . ' found');
+check($unnamed === array(), 'each names the folder in its covers: with a glob (or is named here as listing no source)',
+	implode(', ', $unnamed));
 
 harness_finish();

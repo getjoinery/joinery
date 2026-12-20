@@ -278,6 +278,15 @@ try {
 		$t = OutboundTransport::forHostedAlias('someone@' . DOMAIN);
 		check((string)$t->error !== '', 'bare metal: an SMTP provider is held until the origin-leak probe passes',
 			(string)$t->error);
+		harness_set_setting_mem('email_service', 'none-configured');
+		harness_set_setting_mem('email_fallback_service', 'smtp');
+		$t = OutboundTransport::forHostedAlias('someone@' . DOMAIN);
+		check((string)$t->error !== '', 'bare metal with only a fallback provider: held, or it would send from the hidden address');
+		harness_set_setting_mem('email_fallback_service', ' ');
+		$t = OutboundTransport::forHostedAlias('someone@' . DOMAIN);
+		check((string)$t->error === '' && $t->transport === null,
+			'bare metal with no provider: not refused, so Joinery Direct can still take it', (string)$t->error);
+		harness_set_setting_mem('email_service', 'smtp');
 		harness_set_setting_mem('deployment_environment', 'docker');
 		$t = OutboundTransport::forHostedAlias('someone@' . DOMAIN);
 		check((string)$t->error === '' && $t->transport === null,

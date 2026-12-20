@@ -4,6 +4,7 @@
  * tier: db
  * env: dev-only
  * needs: []
+ * covers: [public_html/data/*.php, public_html/plugins/**data/*.php, public_html/includes/*.php]
  */
 /**
  * A sandboxed plugin's model files (spec sandboxed_plugin_model_files): the

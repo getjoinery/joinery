@@ -102,7 +102,11 @@ $seal_item('third message', 'item:3');
 
 // ---- R1: happy rotation -------------------------------------------------
 section('R1 happy rotation');
+$other_slot = 'vault:other-device:' . (int)$user->key . ':user';
+$plant_other = function () use ($other_slot) { vault_store_put($other_slot, vault_fixture_dummy_key()->slotValue()); };
+$plant_other();
 [$r1, $r1_codes] = $rotate();
+check(vault_store_get($other_slot) === null, 'a window open on another device ends with the key it held');
 check($r1['completed_pending'] === false, 'normal mode');
 check($r1['key_generation'] === 2, 'vault moved to generation 2');
 check(count($consumer->calls) === 1 && $consumer->calls[0]['old_gen'] === 1 && $consumer->calls[0]['new_gen'] === 2, 'consumer drained generation 1 toward 2');
@@ -172,7 +176,9 @@ check(PHP_SAPI !== 'fpm-fcgi', 'here (not a web request) the re-seal runs inside
 // ---- Completion: the retry converges instead of splitting forever -------
 section('Completion mode convergence');
 $consumer->armed = false;
+$plant_other();
 [$r2] = $rotate();
+check(vault_store_get($other_slot) === null, 'and ends another device\'s window, as a whole rotation does');
 check($r2['completed_pending'] === true, 'the retry COMPLETES the pending rotation');
 check($r2['key_generation'] === 3, 'no new generation was minted');
 check($r2['regenerate_recommended'] === true, 'and the user is told to regenerate them');

@@ -814,7 +814,7 @@ function mailbox_relay_section_render($page, array $v): void {
 							: ($run_status === 'provisioning'
 								? 'Stop waiting for this server? It is left as it is; re-image it before trying again.'
 								: 'Stop this update? The relay stays on the new server, and the old one is kept for you to delete '
-									. 'at the provider once the mail hostname points at the new address.'), 'Cancel');
+									. 'at the provider once the mail hostname points at the new address.'), $run_status === 'provisioning' ? 'Stop waiting' : 'Stop the update');
 				}
 			}
 		} else {

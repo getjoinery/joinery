@@ -520,6 +520,10 @@ out="$(lim ceiling 80 --site=s1 --by=plane 2>&1)"
 chk "a site's own set --by=plane: its run spec says so, the status names it, it alone is told the management node set them, and show says so" \
     "$(grep -c '^outbound_set_by=plane$' "$R/etc/joinery/sites/s1/run_spec")|$(status_key site_set_by)|$(grep -c '^set_by=plane$' "$T/told/s1")|$(grep -c '^set_by=$' "$T/told/s4")|$(grep -c 's1: ceiling 80 Mbit/s.*(its own figures, set by the management node)' <<< "$out")" \
     "1|s1|1|1|1"
+lim ceiling default --site=s1 --by=plane > /dev/null 2>&1
+chk "the management node takes it back to the machine's: the site has no figures and nobody set any" \
+    "$(grep -c '^outbound_' "$R/etc/joinery/sites/s1/run_spec")|$(status_key site_set_by)" "0|"
+lim ceiling 80 --site=s1 --by=plane > /dev/null 2>&1
 lim ceiling 90 --site=s1 > /dev/null 2>&1
 chk "the same site's own set by hand on the machine: no longer the management node's" \
     "$(grep -c '^outbound_set_by=' "$R/etc/joinery/sites/s1/run_spec")|$(status_key site_set_by)|$(grep -c '^set_by=$' "$T/told/s1")" "0||1"

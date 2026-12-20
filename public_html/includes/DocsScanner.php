@@ -325,6 +325,14 @@ class DocsScanner {
 		return array('path' => $filepath, 'error' => '');
 	}
 
+	/** The folder a doc's relative links start from; $doc_key is one resolve_path() accepts. */
+	public static function link_dir(string $doc_key, string $docs_dir): string {
+		$segments = explode('/', $doc_key);
+		return $segments[0] === 'plugin' && isset($segments[1])
+			? PathHelper::getIncludePath('plugins/' . $segments[1] . '/docs')
+			: $docs_dir;
+	}
+
 	/**
 	 * Validate and load a doc file by its slug. Returns
 	 * ['content' => string, 'title' => string, 'description' => string, 'error' => string].

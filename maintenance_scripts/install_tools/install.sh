@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+#VERSION 3.75 - the closing note on SSH login says that trying it three times bans the address for an hour (fail2ban)
 #VERSION 3.74 - every run sets umask 022 first: a caller's 077 made the site root, config and the container build context root-only,
 #               so the admin password and the plugin bundle (run as www-data) failed on a fresh install. A site stopped for the port
 #               check is started again on any way out before its container is removed (an answered n, a refusal). apt retries a
@@ -1690,6 +1691,7 @@ configure_ssh_access() {
     service_restart ssh
 
     if [ "$SSH_SEALED" -eq 1 ]; then
+        print_info "Trying to sign in over SSH three times gets your address banned for an hour (fail2ban): SSH then answers 'Connection refused'."
         if root_has_no_password; then
             print_warning "SSH login is now off for every account. To keep SSH login, re-run with --keep-root-login."
         else

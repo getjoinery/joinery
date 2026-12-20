@@ -21,6 +21,7 @@
  * The unproven state remains as the fallback screen: a session that died
  * between save and proof lands there and finishes the same ceremony.
  *
+ * @version 2.10 - while a change waits, the verified line and the rotation text name the key backups still seal to
  * @version 2.9 - pending_change_notice() is public, so the Backups page's recovery key line shows it too (that page
  *   draws no panel for a verified key)
  * @version 2.8 - a verified key root has not recorded yet says backups still seal to the previous key until
@@ -157,9 +158,12 @@ class RecoveryKeySetupPanel {
 	 * (BackupChain::should_start_new, recovery_rotated).
 	 */
 	private static function renderRotate($page, array $state): void {
+		// The key in use is root's record while an earlier change still waits.
+		$current_full = (string)BackupRecoveryKey::key_report()['fingerprint'];
+		$current = substr($current_full, 0, 16);
 		echo '<div class="alert alert-warning">';
 		echo '<strong>Rotating the recovery key.</strong> Backups already made stay openable only with the '
-		   . 'current key (' . htmlspecialchars($state['fingerprint']) . '…) — keep that private key until '
+		   . 'current key (' . htmlspecialchars($current) . '…) — keep that private key until '
 		   . 'every chain sealed to it has been retired. Once the new key is verified and the change is '
 		   . 'confirmed with the current key, every backup from then on seals to it, starting with a fresh '
 		   . 'chain on the next run.';
@@ -177,7 +181,7 @@ class RecoveryKeySetupPanel {
 		$data_root = DataRootStatus::read();
 		$hosted = class_exists('DataRootEscrowSync') ? DataRootEscrowSync::sealing_counts() : array('sealed' => array(), 'behind' => array());
 		$hosted_n = count($hosted['sealed']) + count($hosted['behind']);
-		if (DataRootStatus::sealed_to($data_root, (string)$state['fingerprint']) === 'this_site' || $hosted_n > 0) {
+		if (DataRootStatus::sealed_to($data_root, $current_full) === 'this_site' || $hosted_n > 0) {
 			echo '<p class="mt-2 mb-0"><strong>Could someone else have seen the current key?</strong> '
 			   . ($hosted_n > 0 ? 'The ' . $hosted_n . ' encrypted server' . ($hosted_n === 1 ? '' : 's') . ' this management node hosts '
 				   . ($hosted_n === 1 ? 'is' : 'are') : 'This server\'s encrypted data root is')
@@ -277,7 +281,9 @@ class RecoveryKeySetupPanel {
 		echo '<div class="d-flex align-items-start justify-content-between">';
 		echo '<div>';
 		echo '<p class="mb-1"><strong>Verified.</strong> Key ' . htmlspecialchars($state['fingerprint'])
-		   . '… opens every backup this site makes.</p>';
+		   . (BackupRecoveryKey::pending_change()
+			   ? '… opens the backups made after the change to it is confirmed.</p>'
+			   : '… opens every backup this site makes.</p>');
 		echo '<p class="text-muted small mb-0">Re-check it any time from '
 		   . '<a href="/admin/admin_recovery_readiness">Recovery Readiness</a>.</p>';
 		echo '</div>';

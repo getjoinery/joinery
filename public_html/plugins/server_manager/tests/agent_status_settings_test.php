@@ -5,7 +5,7 @@
  * parallel: true
  * env: dev-only
  * needs: []
- * covers: [public_html/settings.json, public_html/plugins/server_manager/includes/JobResultProcessor.php]
+ * covers: [public_html/settings.json, public_html/plugins/server_manager/includes/JobResultProcessor.php, public_html/plugins/**plugin.json]
  */
 /**
  * The settings a node reports in check_status are a closed list compiled into

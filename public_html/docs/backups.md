@@ -146,7 +146,7 @@ well as writes (`S3LinkReader`):
 
 Its Test button asks getjoinery for the site's standing (`shelf_status`):
 whether a run would be taken now, and how much is stored of the allowance; a
-site at its allowance is told it is full. The daily status poll puts the same
+site at its allowance is told it is full. The hourly status poll puts the same
 figure on the hosted banner (`ServicesStatusPoll`). Disconnecting the site from
 getjoinery is refused while its backups go there; releasing the service switches
 the target off and keeps its row, so the backups already kept read back until
@@ -1997,7 +1997,9 @@ recovery key, managed or not — the copy a person can always get.
 It is the standalone archive a full backup uploads (`backup_project.sh` in
 stream mode, sealed with a fresh data key to the recovery key and the site
 key), written to `{backup working directory}/download/` instead of to a bucket.
-`includes/BackupDownload.php` owns it:
+(Outside stream mode the script stages a copy in its output directory, so it
+refuses one inside the site unless backups leave that folder out, as they do
+`backups/`.) `includes/BackupDownload.php` owns it:
 
 - **Building.** The `backup_download_start` API action checks the recovery key
   and the disk — the archive lands here, so the need is the newest full

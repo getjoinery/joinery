@@ -420,7 +420,7 @@ purchase recorded. It never takes more than is unspent.
   still owes.
 
 **A bundle site with no agent** collects its key over its connected key: its
-daily services status poll calls `services_enroll` with service `ai` when the
+hourly services status poll calls `services_enroll` with service `ai` when the
 plane says a key is waiting, or when the site holds none. Once a site holds a
 key it can collect a fresh one at most once a day; each collection mints a new
 key and retires the one before it in the two steps above.

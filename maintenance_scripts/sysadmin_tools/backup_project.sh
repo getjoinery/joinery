@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 
 # backup_project.sh - Complete project backup script
+# Version: 2.15.0 - an --output-dir inside the site is refused unless backups leave that folder out; a failed run
+#   removes its half-written archive
 # Version: 2.14.1 - backup_info.txt: the steps run as written (open is given --archive, the dump's own name, its key)
 # Version: 2.14.0 - a database not on its site's own role is dumped as postgres, root signing in by peer
 #   (_pg_admin.sh, specs/postgres_superuser_peer_auth.md); db_admin.php is not read
@@ -453,6 +455,41 @@ else
     print_success "Found virtualhost config: $VHOST_FILE"
 fi
 
+# The excludes, shared by the copy (file mode) and the tar (stream mode).
+# backups/ is where this archive is being staged and where earlier archives
+# wait to be uploaded: an archive that carries them grows without limit.
+# target/ is Cargo's build output, regenerable and large.
+TREE_EXCLUDES=(node_modules .git logs cache tmp sessions backups target)
+# An upgrade's own trees, at the site root only: public_html_* (its rollback and
+# failed trees), upgrades/ and upgrade_archives/ (its staging, which holds a
+# whole code tree mid-upgrade, and its downloads) and deploy/ (a container's
+# deploy volume, which holds all of them). They are the machine's, the same set
+# the chain's data part leaves out, and no restore takes them
+# (specs/host_restrictions.md D5).
+UPGRADE_TREES=(deploy upgrades upgrade_archives 'public_html_*')
+# vendor/ is left out at the site root only, with the upgrade's trees: there it
+# is Composer's tree and regenerable; a vendor/ inside public_html is signed code
+# (public_html/assets/vendor, a plugin's own Composer tree).
+ROOT_ONLY_EXCLUDES=("${UPGRADE_TREES[@]}" vendor)
+
+# A copy-mode run stages its copy in the output directory. Inside the site it would copy
+# itself, the host's permission pass would change files while they are packed,
+# and the archive would stay in the site and in every later backup of it. A
+# folder the copy leaves out has none of that.
+OUT_REAL="$(readlink -f "$BACKUP_DIR")/"
+TREE_REAL="$(readlink -f "$PROJECT_DIR")/"
+if [ "$STREAM" != true ] && [[ "$OUT_REAL" == "$TREE_REAL"* ]]; then
+    OUT_LEFT_OUT=false
+    for x in "${TREE_EXCLUDES[@]}"; do
+        [[ "/${OUT_REAL#"$TREE_REAL"}" == *"/${x}/"* ]] && OUT_LEFT_OUT=true
+    done
+    if [ "$OUT_LEFT_OUT" = false ]; then
+        print_error "The output directory ${OUT_REAL%/} (--output-dir, or the current directory) is inside the site being backed up."
+        print_error "Choose one outside ${TREE_REAL%/}, or its backups/ folder."
+        exit 1
+    fi
+fi
+
 # Create the staging directory for the backup.
 #
 # Beside the OUTPUT, not in /tmp. A whole copy of the site passes through here,
@@ -581,22 +618,6 @@ else
     print_info "Environment: Bare metal"
 fi
 
-# The excludes, shared by the copy (file mode) and the tar (stream mode).
-# backups/ is where this archive is being staged and where earlier archives
-# wait to be uploaded: an archive that carries them grows without limit.
-# target/ is Cargo's build output, regenerable and large.
-TREE_EXCLUDES=(node_modules .git logs cache tmp sessions backups target)
-# An upgrade's own trees, at the site root only: public_html_* (its rollback and
-# failed trees), upgrades/ and upgrade_archives/ (its staging, which holds a
-# whole code tree mid-upgrade, and its downloads) and deploy/ (a container's
-# deploy volume, which holds all of them). They are the machine's, the same set
-# the chain's data part leaves out, and no restore takes them
-# (specs/host_restrictions.md D5).
-UPGRADE_TREES=(deploy upgrades upgrade_archives 'public_html_*')
-# vendor/ is left out at the site root only, with the upgrade's trees: there it
-# is Composer's tree and regenerable; a vendor/ inside public_html is signed code
-# (public_html/assets/vendor, a plugin's own Composer tree).
-ROOT_ONLY_EXCLUDES=("${UPGRADE_TREES[@]}" vendor)
 
 if [ "$STREAM" = true ]; then
     # Stream mode archives the LIVE tree straight into the tar below (a second
@@ -880,6 +901,7 @@ else
 fi
 
 if [ "$TAR_STATUS" -ne 0 ]; then
+    rm -f "${BACKUP_DIR:?}/${FINAL_ARCHIVE:?}"
     print_error "Failed to create archive (tar exit ${TAR_STATUS})"
     exit 1
 fi

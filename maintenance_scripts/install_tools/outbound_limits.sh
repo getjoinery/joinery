@@ -7,6 +7,7 @@
 # them; they stop a hacked plugin turning the server into a scanner or a
 # flood, and bound what a runaway site costs.
 #
+# Version: 1.7 - a site back on the machine's figures no longer says the management node set its own
 # Version: 1.6 - a bare-metal site's own ceiling is read with the run's lock closed (9>&-): the web server's
 #           user is never handed a descriptor on root's lock (specs/root_loads_no_plugin_class.md WP9)
 # Version: 1.5 - the sites and their networks are worked out once a run, and each site's four figures read
@@ -1008,7 +1009,7 @@ write_site_figures() {  # SITE BY(plane|empty)
         [[ "$val" == default ]] || lines+=$'\n'"${key}=${val}"
     done
     lines="$(grep -v '^outbound_set_by=' <<< "$lines")"
-    [[ "${2:-}" == plane ]] && lines+=$'\n'"outbound_set_by=plane"
+    if [[ "${2:-}" == plane ]] && grep -q '^outbound_' <<< "$lines"; then lines+=$'\n'"outbound_set_by=plane"; fi
     printf '%s\n' "$lines" | run_spec_write "$1" || die "could not write $1's run spec"
 }
 

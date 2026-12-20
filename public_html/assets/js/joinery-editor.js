@@ -25,9 +25,13 @@
  *                                 can read that space (the mention_search
  *                                 action); choosing one writes @[Name](user:id).
  *
+ *   data-jy-ed-preview-doc="key"  the help doc being edited; links to other docs
+ *                                 in the preview open them.
+ *
  * Self-initialises on DOMContentLoaded and on `jy-repeater-row-added`; no
  * inline script, so it lives under the Content-Security-Policy as is.
  *
+ * @version 1.2.0 - preview links open in a new tab; the preview of a help doc opens its links to other docs
  * @version 1.1.0 - restricted preview and the @ mention picker
  */
 (function () {
@@ -654,11 +658,16 @@
 		if (!window.joineryApi) return;
 
 		var seq = ++state.seq;
-		window.joineryApi.post('markdown_preview', { markdown: markdown, restricted: state.restricted })
+		window.joineryApi.post('markdown_preview', { markdown: markdown, restricted: state.restricted, doc: state.previewDoc })
 			.then(function (data) {
 				if (seq !== state.seq) return;   // a later keystroke already won
 				state.rendered = markdown;
 				state.preview.innerHTML = (data && data.html) ? data.html : '';
+				// A link followed from here must not take the unsaved text with it.
+				state.preview.querySelectorAll('a[href]:not([href^="#"])').forEach(function (a) {
+					a.target = '_blank';
+					a.rel = 'noopener';
+				});
 			})
 			.catch(function () {
 				if (seq !== state.seq) return;
@@ -811,6 +820,7 @@
 			state.timer = null;
 			state.restricted = state.root.getAttribute('data-jy-ed-restricted') === '1';
 			state.mentionSpace = state.root.getAttribute('data-jy-ed-mention-space') || '';
+			state.previewDoc = state.root.getAttribute('data-jy-ed-preview-doc') || '';
 			state.mentionList = null;
 			state.mentionItems = [];
 			state.mentionIndex = 0;

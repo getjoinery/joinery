@@ -5,6 +5,7 @@
  * parallel: true
  * env: any
  * needs: []
+ * covers: [public_html/plugins/**data/*_class.php]
  */
 /**
  * The REST API's lookup of the one model a URL names.

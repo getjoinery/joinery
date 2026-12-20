@@ -2,6 +2,7 @@
 /**
  * ManagementJob - A queued, running, or completed server management operation.
  *
+ * @version 1.53 - an idle claim fails only a hand-out older than IDLE_CLAIM_GRACE_SECONDS
  * @version 1.52 - update_database has a claim budget above its half-hour timeout
  * @version 1.51 - rerun() refuses a word asked at most once in a while (site_validations) inside that while
  * @version 1.50 - no step list is run any more (the SSH install executor is gone, specs/server_rollouts.md D9): createJob()
@@ -713,6 +714,16 @@ class ManagementJob extends SystemBase {
 	}
 
 	/**
+	 * How old a hand-out must be before the agent's word that it is idle can
+	 * fail it: twice the agent's own request timeout (60 s). The agent gives up
+	 * on a claim this site is slow to answer and claims again; the first one,
+	 * still waiting for a web worker, says idle about a moment before the job
+	 * the second one took. Believed, it fails a job that is running and frees
+	 * the node's queue for another beside it.
+	 */
+	const IDLE_CLAIM_GRACE_SECONDS = 120;
+
+	/**
 	 * Fail a node's running jobs as lost, now.
 	 *
 	 * Two callers. The claim endpoint, when the node's agent says it is idle: an
@@ -724,9 +735,10 @@ class ManagementJob extends SystemBase {
 	 * @param int $node_id
 	 * @param string $reason The job's error message.
 	 * @param int|null $job_id Only this job (the job page); NULL for all of the node's.
+	 * @param int $handed_out_before Only jobs handed out at least this many seconds ago.
 	 * @return int How many jobs were failed.
 	 */
-	static function markLost($node_id, $reason, $job_id = null) {
+	static function markLost($node_id, $reason, $job_id = null, $handed_out_before = 0) {
 		$db = DbConnector::get_instance()->get_db_link();
 		$sql = "SELECT mjb_management_job_id FROM mjb_management_jobs
 			 WHERE mjb_mgn_managed_node_id = ? AND mjb_status = 'running'
@@ -735,6 +747,10 @@ class ManagementJob extends SystemBase {
 		if ($job_id !== null) {
 			$sql .= ' AND mjb_management_job_id = ?';
 			$args[] = (int)$job_id;
+		}
+		if ($handed_out_before > 0) {
+			$sql .= ' AND COALESCE(mjb_started_time, mjb_create_time) <= now() - make_interval(secs => ?)';
+			$args[] = (int)$handed_out_before;
 		}
 		$q = $db->prepare($sql);
 		$q->execute($args);

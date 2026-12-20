@@ -30,6 +30,7 @@
  *
  * Run: php tests/run.php db --filter=messenger_sealed
  *
+ * @version 1.6 - a protected chat and its files go with its last member, and not before
  * @version 1.5 - an upload nobody sent: refused while locked, deleted on discard, swept after a day
  * @version 1.4 - window store is RamStore: no APCu probe, a CLI process holds windows as the web does
  * @version 1.3 - X-Wing test vaults
@@ -109,6 +110,8 @@ function raw_body(int $message_id) {
 $alice = sealed_member('SealA' . $suffix);
 $bob   = sealed_member('SealB' . $suffix);
 $carol = sealed_member('SealC' . $suffix);
+$dana = sealed_member('SealD' . $suffix);
+$evan = sealed_member('SealE' . $suffix);
 $novault = make_user('SealN' . $suffix);   // deliberately has no vault
 
 // =====================================================================
@@ -719,6 +722,120 @@ $q->execute(array($room_id));
 check((int)$q->fetchColumn() === 0, 'and every grant went with it');
 check(count(new MultiConversationKeyGrant(array('conversation_id' => $room_id))) === 0,
 	'the grant collection agrees');
+
+check(!File::check_if_exists((int)$attachment->key), 'and the photo sent in it is deleted, not just its link');
+
+// =====================================================================
+section('the last member leaving a protected group deletes it, once they agree');
+
+$going = msgr_track(Conversation::create_conversation(array($alice['id'], $bob['id']), 'Going ' . $suffix,
+	array('admin_user_id' => $alice['id'])));
+$going->raise(ProtectionLevel::PRIVATE_, $alice['id']);
+open_window($alice);
+$going_message = $going->add_message($alice['id'], 'the last words');
+check(!$going->leaving_deletes($alice['id']), 'with two members, leaving deletes nothing');
+$stale = new Conversation((int)$going->key, TRUE);
+$stale->participants();
+check($going->leave($bob['id']) && Conversation::check_if_exists((int)$going->key), 'the first one out leaves it standing');
+
+$asked = null;
+try { $going->leave($alice['id']); } catch (ConversationLastMemberException $e) { $asked = $e->getMessage(); }
+check($asked !== null && strpos($asked, 'for good') !== false, 'the last one is told what leaving does', (string)$asked);
+check(in_array($alice['id'], $going->participant_user_ids(), true) && Message::check_if_exists((int)$going_message->key),
+	'and nothing has changed yet');
+
+$asked = false;
+try { $stale->leave($alice['id']); } catch (ConversationLastMemberException $e) { $asked = true; }
+check($asked && Conversation::check_if_exists((int)$going->key),
+	'a copy that still lists the other member finds out under the lock');
+
+lock_everyone(array($alice, $bob, $carol));
+check($going->leave($alice['id'], true), 'having agreed, they leave, with their vault locked too');
+check(!Conversation::check_if_exists((int)$going->key) && !Message::check_if_exists((int)$going_message->key),
+	'and the group and its messages are gone');
+
+$plain = msgr_track(Conversation::create_conversation(array($alice['id'], $bob['id']), 'Plain ' . $suffix,
+	array('admin_user_id' => $alice['id'])));
+$plain->leave($bob['id']);
+$plain->leave($alice['id']);
+check(Conversation::check_if_exists((int)$plain->key), 'a Standard group stays after its last member leaves');
+
+// =====================================================================
+section('a protected chat goes with its last member, and not before');
+
+$chat_file = function (Conversation $c, array $owner, string $label) use ($suffix): File {
+	$file = File::createFromBytes($label . $suffix, $label . '-' . $suffix . '.txt', 'text/plain',
+		$owner['id'], array('fil_access_provider' => 'messenger_conversation', 'fil_access_ref' => (int)$c->key,
+			'fil_source' => MessengerUploads::FILE_SOURCE));
+	harness_register_model('File', (int)$file->key);
+	return $file;
+};
+$last = msgr_track(Conversation::create_conversation(array($dana['id'], $evan['id']), 'Last ' . $suffix,
+	array('admin_user_id' => $dana['id'])));
+$last_message = $last->add_message($evan['id'], 'from evan');
+$last->raise(ProtectionLevel::PRIVATE_, $dana['id']);
+open_window($dana);
+$photo = $chat_file($last, $dana, 'photo');
+$last->add_message($dana['id'], 'a photo', array('attachments' => array($photo)));
+$picture = $chat_file($last, $evan, 'picture');
+$eph = new EntityPhoto(NULL);
+$eph->set('eph_entity_type', 'conversation');
+$eph->set('eph_entity_id', (int)$last->key);
+$eph->set('eph_fil_file_id', (int)$picture->key);
+$eph->set('eph_sort_order', 0);
+$eph->save();
+harness_register_row('eph_entity_photos', 'eph_entity_photo_id', (int)$eph->key);
+
+$open = msgr_track(Conversation::create_conversation(array($dana['id'], $evan['id']), 'Open ' . $suffix,
+	array('admin_user_id' => $dana['id'])));
+$open->add_message($dana['id'], 'not protected');
+
+// A file another chat's message also carries belongs to both.
+$shared = $chat_file($last, $dana, 'shared');
+$last->add_message($dana['id'], 'shared', array('attachments' => array($shared)));
+$elsewhere = $open->add_message($dana['id'], 'shared here too');
+MessageAttachment::attach($elsewhere, $shared);
+
+// Nor may a group's picture be sent or shown anywhere else.
+$refused = '';
+try { MessengerUploads::claim(array((int)$picture->key), $evan['id'], $open); }
+catch (MessengerRefusal $e) { $refused = $e->getMessage(); }
+check($refused !== '', 'a file a group shows cannot be claimed for another chat');
+
+// Rows that got there anyway: another group's picture is not this chat's to delete.
+$borrowed = $chat_file($last, $dana, 'borrowed');
+$last->add_message($dana['id'], 'borrowed', array('attachments' => array($borrowed)));
+$eph = new EntityPhoto(NULL);
+$eph->set('eph_entity_type', 'conversation');
+$eph->set('eph_entity_id', (int)$open->key);
+$eph->set('eph_fil_file_id', (int)$borrowed->key);
+$eph->set('eph_sort_order', 0);
+$eph->save();
+harness_register_row('eph_entity_photos', 'eph_entity_photo_id', (int)$eph->key);
+
+$previewed = function (array $member): int {
+	foreach ((new User($member['id'], TRUE))->permanent_delete_dry_run()['dependencies'] as $d) {
+		if ($d['table'] === 'cnv_conversations') { return (int)$d['count']; }
+	}
+	return 0;
+};
+check($previewed($evan) === 0, 'with another member left, the delete preview lists no chat');
+(new User($evan['id'], TRUE))->permanent_delete();
+check(Conversation::check_if_exists((int)$last->key), 'the chat stays while a member is left');
+check((new Message((int)$last_message->key, TRUE))->get('msg_body') === 'from evan', 'who can still read what the deleted one wrote');
+check(File::check_if_exists((int)$photo->key) && File::check_if_exists((int)$picture->key), 'and its files stay');
+
+check($previewed($dana) === 1, 'the preview for the last member names the protected chat, and only that one');
+(new User($dana['id'], TRUE))->permanent_delete();
+check(!Conversation::check_if_exists((int)$last->key), 'the chat goes with its last member');
+$q = $db->prepare('SELECT COUNT(*) FROM msg_messages WHERE msg_cnv_conversation_id = ?');
+$q->execute(array((int)$last->key));
+check((int)$q->fetchColumn() === 0, 'with its messages');
+check(!File::check_if_exists((int)$photo->key), 'the photo sent in it');
+check(!File::check_if_exists((int)$picture->key), 'and the group picture');
+check(File::check_if_exists((int)$shared->key), 'a file another chat also carries stays');
+check(File::check_if_exists((int)$borrowed->key), 'and one another group shows');
+check(Conversation::check_if_exists((int)$open->key), 'and a chat that was never protected stays');
 
 lock_everyone(array($alice, $bob, $carol));
 harness_finish();

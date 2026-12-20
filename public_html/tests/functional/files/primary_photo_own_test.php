@@ -4,6 +4,7 @@
  * tier: db
  * env: dev-only
  * needs: []
+ * covers: [public_html/data/*_class.php, public_html/plugins/**data/*_class.php]
  */
 /**
  * A thing's primary photo is one of its own photos.

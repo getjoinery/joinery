@@ -5,6 +5,7 @@
  * parallel: true
  * env: any
  * needs: []
+ * covers: [public_html/migrations/*.php, public_html/plugins/**migrations/*.php]
  */
 /**
  * A plugin's migrations run inside the transaction the plugin installer holds

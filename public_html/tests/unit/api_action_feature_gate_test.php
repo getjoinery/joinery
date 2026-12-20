@@ -5,6 +5,7 @@
  * parallel: true
  * env: any
  * needs: []
+ * covers: [public_html/logic/drive_*_logic.php]
  */
 /**
  * A switched-off feature has no API actions.

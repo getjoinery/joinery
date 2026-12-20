@@ -1928,16 +1928,14 @@ return [
 					continue;
 				}
 				try {
-					$secret = $relay->transportSecretKey();
+					$open = RelaySpoolConsumer::transportOpener($relay);
 				} catch (\Throwable $e) {
 					// A secret that cannot be read opens nothing, now or later.
 					error_log('jdp_004: relay ' . intval($relay->key) . ': ' . $e->getMessage());
 					continue;
 				}
 				// A failure in here fails the migration, so it runs again.
-				$moved += DirectSpoolDrain::resealFromTransport(function (string $sealed) use ($secret): string {
-					return (new SealedBox())->openBinary($sealed, $secret);
-				});
+				$moved += DirectSpoolDrain::resealFromTransport($open);
 			}
 			echo 'jdp_004: ' . $moved . " waiting Direct deliveries moved to their owners' keys.\n";
 			return true;

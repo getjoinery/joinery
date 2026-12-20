@@ -4,6 +4,7 @@
  * tier: db
  * env: dev-only
  * needs: []
+ * covers: [public_html/views/components/*.json]
  * timeout: 120
  */
 /**

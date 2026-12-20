@@ -79,6 +79,95 @@ function _cart_charge_alert_operator(string $subject, string $body) {
 }
 
 /**
+ * Take back what a refused card checkout made at Stripe, record why on its
+ * order, and send the buyer to /checkout with the reason and what happened to
+ * any money. Only "Nothing was charged" when that is known: a take-back that
+ * fails ($undo_failures holds any already met) is reported to the operator.
+ * $declined is false when no card was refused.
+ */
+function _cart_charge_take_back(Order $order, User $billing_user, $stripe_helper, $card_intent, array $subscriptions, string $currency_code, string $message, bool $declined, array $undo_failures = array()): LogicResult {
+	$refunded_cents = 0;
+	if($card_intent){
+		try {
+			$refunded_cents += $stripe_helper->undo_card_payment($card_intent);
+		}
+		catch (Exception $undo_e) {
+			$undo_failures[] = $card_intent->id . ': ' . $undo_e->getMessage();
+		}
+	}
+	foreach($subscriptions as $made_subscription){
+		try {
+			$refunded_cents += $stripe_helper->undo_regular_subscription($made_subscription);
+		}
+		catch (Exception $undo_e) {
+			$undo_failures[] = $made_subscription->id . ': ' . $undo_e->getMessage();
+		}
+	}
+
+	$order->set('ord_status', Order::STATUS_ERROR);
+	$order->set('ord_error', substr($message . ($undo_failures ? ' | NOT UNDONE: ' . implode('; ', $undo_failures) : ''), 0, 250));
+	$order->save();
+	if($undo_failures){
+		error_log('cart_charge: order ' . $order->key . ' subscriptions not undone: ' . implode('; ', $undo_failures));
+		_cart_charge_alert_operator('Order #' . $order->key . ': card payment not cancelled or refunded',
+			"A card checkout failed after Stripe took or held a payment, and taking it back failed.\n\n"
+			. 'Billing user: ' . $billing_user->get('usr_email') . "\n"
+			. 'Why the checkout failed: ' . $message . "\n"
+			. 'Not undone: ' . implode("\n", $undo_failures) . "\n\n"
+			. 'Cancel and refund these in Stripe.');
+	}
+
+	if($declined){
+		require_once(PathHelper::getIncludePath('includes/SignalBus.php'));
+		SignalBus::dispatch('payment.failed', array(
+			'order_id'      => $order->key,
+			'user_id'       => $billing_user->key,
+			'error_message' => substr($message, 0, 160),
+		));
+	}
+
+	if($refunded_cents > 0){
+		// The currency code, not the symbol: the symbol is HTML ('&euro;').
+		$message .= ' A payment of ' . number_format($refunded_cents / 100, 2) . ' ' . strtoupper($currency_code)
+			. ' was taken and has been refunded; it can take a few days to show on your statement.';
+	}
+	else if(!$undo_failures){
+		$message .= ' Nothing was charged.';
+	}
+	return _checkout_error($message);
+}
+
+/**
+ * The buyer is back from their bank's confirmation and the cart is no longer
+ * the one it was for: changed, or emptied, in another tab. What the checkout
+ * made is taken back from its own state and order; the live cart, which may
+ * hold nothing, is not read. The caller holds the payment's lock, so the spent
+ * record leaves Stripe's webhook nothing to complete.
+ */
+function _cart_charge_cart_changed(array $card_resume, Order $order, string $currency_code): LogicResult {
+	_cart_charge_card_pending(null);
+	$state = $card_resume['state'];
+	$stripe_helper = _cart_charge_gateway('StripeHelper');
+	$intent = null;
+	$subscriptions = array();
+	$unread = array();
+	if(!empty($state['intent'])){
+		try { $intent = $stripe_helper->get_card_payment($state['intent']); }
+		catch (Exception $e) { $unread[] = $state['intent'] . ': ' . $e->getMessage(); }
+	}
+	foreach((array)($state['subscriptions'] ?? array()) as $subscription_id){
+		try { $subscriptions[] = $stripe_helper->get_regular_subscription($subscription_id); }
+		catch (Exception $e) { $unread[] = $subscription_id . ': ' . $e->getMessage(); }
+	}
+	$result = _cart_charge_take_back($order, new User((int)$order->get('ord_usr_user_id'), TRUE), $stripe_helper, $intent, $subscriptions,
+		$currency_code, 'Your cart changed while your bank was confirming the payment. Please check out again.', false, $unread);
+	if(!empty($state['awaiting'])){
+		ShoppingCart::forget_payment((string)$state['awaiting'], $order->key, true);
+	}
+	return $result;
+}
+
+/**
  * The buyer's own browser, back for a payment already made into its order
  * (by the webhook, or an earlier return): it shows that order's receipt and
  * empties the cart of what was paid for. Another browser session is only
@@ -118,7 +207,7 @@ function _cart_charge_show_completed(string $ref): LogicResult {
  */
 function _cart_charge_show_receipt_only(array $receipts) {
 	$live_cart = ShoppingCart::current();
-	$live_cart->last_receipt = $receipts;
+	$live_cart->set_receipt($receipts);
 	$live_cart->persist();
 }
 
@@ -144,7 +233,7 @@ function _cart_charge_show_refused(string $ref) {
  */
 function _cart_charge_settle_live_cart(array $record, array $receipts) {
 	$live_cart = ShoppingCart::current();
-	$live_cart->last_receipt = $receipts;
+	$live_cart->set_receipt($receipts);
 	if ($live_cart->holds_lines_of($record)) {
 		$live_cart->clear_cart();
 	} else {
@@ -769,6 +858,11 @@ require_once(PathHelper::getIncludePath('includes/LogicResult.php'));
 	}
 	else{
 		$cart = ShoppingCart::current();
+		// Before anything reads the cart: one emptied meanwhile has no lines,
+		// total or billing details to carry the payment on with.
+		if($card_resume && $card_resume['cart_hash'] !== $cart->get_hash()){
+			return _cart_charge_cart_changed($card_resume, $existing_order, (string)$currency_code);
+		}
 	}
 	$page_vars['cart'] = $cart;
 	$charge_total = $cart->get_total();
@@ -813,7 +907,13 @@ require_once(PathHelper::getIncludePath('includes/LogicResult.php'));
 	
 	
 	if(!$cart->items){
-		return LogicResult::redirect(StoreAddress::get('cart', 'confirm'));		
+		// A second press of Pay finds the cart its first press paid for: the
+		// receipt answers it. With no receipt, or one from before this cart was
+		// filled, the cart was emptied elsewhere. A gateway's return has paid.
+		if($return === null && (!$cart->last_receipt || $cart->filled_since_receipt)){
+			return _checkout_error('Your cart was emptied before you paid, perhaps in another tab. You have not been charged. Add your items again to buy them.');
+		}
+		return LogicResult::redirect(StoreAddress::get('cart', 'confirm'));
 	}
 	
 	//DEBUG
@@ -1034,58 +1134,11 @@ require_once(PathHelper::getIncludePath('includes/LogicResult.php'));
 	$card_intent = null;
 	$payment_refused = function (string $message, bool $declined = true) use ($order, $billing_user, &$stripe_subscriptions, &$card_intent, &$stripe_helper, $currency_code) {
 		_cart_charge_card_pending(null);
-		$undo_failures = array();
-		$refunded_cents = 0;
-		if($card_intent){
-			try {
-				$refunded_cents += $stripe_helper->undo_card_payment($card_intent);
-			}
-			catch (Exception $undo_e) {
-				$undo_failures[] = $card_intent->id . ': ' . $undo_e->getMessage();
-			}
-			$card_intent = null;
-		}
-		foreach($stripe_subscriptions as $made_subscription){
-			try {
-				$refunded_cents += $stripe_helper->undo_regular_subscription($made_subscription);
-			}
-			catch (Exception $undo_e) {
-				$undo_failures[] = $made_subscription->id . ': ' . $undo_e->getMessage();
-			}
-		}
+		$intent = $card_intent;
+		$made = $stripe_subscriptions;
+		$card_intent = null;
 		$stripe_subscriptions = array();
-
-		$order->set('ord_status', Order::STATUS_ERROR);
-		$order->set('ord_error', substr($message . ($undo_failures ? ' | NOT UNDONE: ' . implode('; ', $undo_failures) : ''), 0, 250));
-		$order->save();
-		if($undo_failures){
-			error_log('cart_charge: order ' . $order->key . ' subscriptions not undone: ' . implode('; ', $undo_failures));
-			_cart_charge_alert_operator('Order #' . $order->key . ': card payment not cancelled or refunded',
-				"A card checkout failed after Stripe took or held a payment, and taking it back failed.\n\n"
-				. 'Billing user: ' . $billing_user->get('usr_email') . "\n"
-				. 'Why the checkout failed: ' . $message . "\n"
-				. 'Not undone: ' . implode("\n", $undo_failures) . "\n\n"
-				. 'Cancel and refund these in Stripe.');
-		}
-
-		if($declined){
-			require_once(PathHelper::getIncludePath('includes/SignalBus.php'));
-			SignalBus::dispatch('payment.failed', array(
-				'order_id'      => $order->key,
-				'user_id'       => $billing_user->key,
-				'error_message' => substr($message, 0, 160),
-			));
-		}
-
-		if($refunded_cents > 0){
-			// The currency code, not the symbol: the symbol is HTML ('&euro;').
-			$message .= ' A payment of ' . number_format($refunded_cents / 100, 2) . ' ' . strtoupper((string)$currency_code)
-				. ' was taken and has been refunded; it can take a few days to show on your statement.';
-		}
-		else if(!$undo_failures){
-			$message .= ' Nothing was charged.';
-		}
-		return _checkout_error($message);
+		return _cart_charge_take_back($order, $billing_user, $stripe_helper, $intent, $made, (string)$currency_code, $message, $declined);
 	};
 
 	$payment_service = '';
@@ -1178,11 +1231,6 @@ require_once(PathHelper::getIncludePath('includes/LogicResult.php'));
 				}
 				if(!$card_background){
 					_cart_charge_card_pending(null);
-				}
-				// The webhook's cart IS the record of what was paid for; only
-				// the buyer's live cart can have changed since.
-				if(!$card_background && $card_resume['cart_hash'] !== $cart->get_hash()){
-					return $payment_refused('Your cart changed while your bank was confirming the payment. Please check out again.', false);
 				}
 			}
 
@@ -1837,7 +1885,7 @@ require_once(PathHelper::getIncludePath('includes/LogicResult.php'));
 			// that follows finds nothing to complete.
 			ShoppingCart::forget_payment((string)$card_resume['state']['awaiting'], $order->key);
 		}
-		$cart->last_receipt = $receipts;
+		$cart->set_receipt($receipts);
 		$cart->clear_cart();
 	}
 

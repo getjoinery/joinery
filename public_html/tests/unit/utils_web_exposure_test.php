@@ -5,6 +5,7 @@
  * parallel: true
  * env: any
  * needs: []
+ * covers: [public_html/utils/*.php]
  */
 /**
  * Every script in utils/ says how it answers a browser.

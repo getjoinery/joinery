@@ -26,6 +26,11 @@
  * an hour; an unmet one for five minutes, so an operator who fixes the host
  * sees the notice go soon after.
  *
+ * The management node also hears from an agent, which runs no PHP. So opening
+ * a vault window on the website records the answer in a setting (record()),
+ * and the agent and any CLI caller read that.
+ *
+ * @version 1.3 - record(), recorded(): the web process's answer kept where the agent can read it
  * @version 1.2 - the cache is read and written through ApcuStore
  * @version 1.1 - unmet answers cached for five minutes, apcu_enabled(), one run per request, relevant(),
  *                fromWebProcess(), unknown check names in forStats() (reviewer2 B12-B16)
@@ -36,6 +41,10 @@ class VaultHostHealth {
 	const CACHE_KEY = 'vault_host_health';
 	const CACHE_TTL = 3600;
 	const CACHE_TTL_UNMET = 300;
+
+	/** The setting the web process's last answer is kept in (settings.json). */
+	const REPORT_SETTING = 'vault_host_report';
+	const RECORD_EVERY = 3600;
 
 	/** @var array|null this request's summary */
 	private static $memo = null;
@@ -107,6 +116,52 @@ class VaultHostHealth {
 			ApcuStore::store($key, $summary, $summary['unmet'] ? self::CACHE_TTL_UNMET : self::CACHE_TTL);
 		}
 		return self::$memo = $summary;
+	}
+
+	/**
+	 * Keep this web process's answer in the setting, when it changed or the one
+	 * there is an hour old. VaultUnlock::arm() calls it: a key is in memory from
+	 * then on. Never throws: an unlock does not fail over a report.
+	 */
+	public static function record(): void {
+		if (!self::fromWebProcess() || ($_SERVER['REQUEST_METHOD'] ?? '') !== 'POST') {
+			return;
+		}
+		self::keep(self::forStats(self::summary()), time());
+	}
+
+	/** Write $stats as the recorded answer, unless the one there still stands. */
+	private static function keep(array $stats, int $now): void {
+		try {
+			$report = self::reportToWrite($stats, self::recorded(), $now);
+			if ($report !== null) {
+				DbConnector::savepoint('vault_host_report', function () use ($report) {
+					SealedEgressGuard::contentFree('vault_host', function () use ($report) {
+						Setting::put(self::REPORT_SETTING, json_encode($report));
+					});
+				});
+			}
+		} catch (Throwable $e) {
+			error_log('VaultHostHealth: report not recorded: ' . $e->getMessage());
+		}
+	}
+
+	/** Pure: the report to write over $old, or null when $old still stands. */
+	public static function reportToWrite(array $stats, ?array $old, int $now): ?array {
+		if ($old !== null) {
+			$age = $now - (int)strtotime((string)($old['recorded'] ?? '') . ' UTC');
+			unset($old['recorded']);
+			if ($old === $stats && $age >= 0 && $age < self::RECORD_EVERY) {
+				return null;
+			}
+		}
+		return $stats + array('recorded' => gmdate('Y-m-d H:i:s', $now));
+	}
+
+	/** The web process's last recorded answer, or null when there is none. */
+	public static function recorded(): ?array {
+		$report = json_decode((string)Globalvars::get_instance()->get_setting(self::REPORT_SETTING, true, true), true);
+		return is_array($report) && isset($report['unmet']) ? $report : null;
 	}
 
 	/**

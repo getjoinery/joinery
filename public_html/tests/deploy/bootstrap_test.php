@@ -4,6 +4,7 @@
  * tier: deploy
  * env: any
  * needs: []
+ * covers: [public_html/plugins/**plugin.json]
  * timeout: 60
  */
 /**

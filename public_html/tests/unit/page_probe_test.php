@@ -4,6 +4,7 @@
  * tier: safe
  * env: any
  * needs: []
+ * covers: [public_html/logic/*_logic.php, public_html/plugins/**logic/*_logic.php, public_html/plugins/**admin/*.php]
  */
 
 /**

@@ -1804,3 +1804,12 @@
 	$migration['migration_file'] = 'emergency_root_access_removed.php';
 	$migration['migration_sql'] = NULL;
 	$migrations[] = $migration;
+
+	// The services status poll runs hourly, so a customer who pays after their
+	// date does not read 'ended' until the next morning. Idempotent.
+	$migration = array();
+	$migration['database_version'] = '257';
+	$migration['test'] = NULL;
+	$migration['migration_file'] = NULL;
+	$migration['migration_sql'] = "UPDATE sct_scheduled_tasks SET sct_frequency = 'hourly' WHERE sct_task_class = 'ServicesStatusPoll' AND sct_frequency = 'daily'";
+	$migrations[] = $migration;

@@ -1638,6 +1638,27 @@ class User extends SystemBase {	public static $prefix = 'usr';
 		}
 	}
 
+	/** The rules' preview, plus the protected chats permanent_delete() takes as well. */
+	public function permanent_delete_dry_run() {
+		$results = parent::permanent_delete_dry_run();
+		$conversations = $this->key ? Conversation::protected_only_member((int)$this->key) : array();
+		if ($conversations) {
+			foreach ($conversations as $conversation) {
+				$results['total_affected'] += $conversation->permanent_delete_dry_run()['total_affected']
+					+ count($conversation->file_ids());
+			}
+			$results['dependencies'][] = array(
+				'table'        => 'cnv_conversations',
+				'column'       => 'cnv_conversation_id',
+				'count'        => count($conversations),
+				'action'       => 'permanent_delete',
+				'action_value' => null,
+				'message'      => 'Protected chats with no other member. Their messages and photos are deleted and cannot be recovered.',
+			);
+		}
+		return $results;
+	}
+
 	function permanent_delete($debug=false){
 		$dbhelper = DbConnector::get_instance();
 		$dblink = $dbhelper->get_db_link();
@@ -1712,6 +1733,12 @@ class User extends SystemBase {	public static $prefix = 'usr';
 						DriveHelper::permanent_delete_tree(DriveHelper::ENTITY_FILE, $root_file);
 					}
 				}
+			}
+
+			//DELETE THE PROTECTED CHATS NOBODY IS LEFT IN. Their messages and photos
+			//open only with a member's key, and this is the last member's.
+			if(!$debug){
+				Conversation::delete_protected_left_by((int)$this->key);
 			}
 
 			//DO ANY PREP ABOVE THIS LINE

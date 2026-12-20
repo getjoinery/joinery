@@ -4,7 +4,7 @@
  * tier: safe
  * env: any
  * needs: []
- * covers: [includes/PluginContracts.php, contracts.json, includes/SignalBus.php, includes/joinery_direct/DirectKinds.php, includes/server_rollout/RolloutPayloadRegistry.php, includes/PluginProvisioning.php]
+ * covers: [includes/PluginContracts.php, contracts.json, includes/SignalBus.php, includes/joinery_direct/DirectKinds.php, includes/server_rollout/RolloutPayloadRegistry.php, includes/PluginProvisioning.php, public_html/plugins/**plugin.json]
  */
 /**
  * Signal subscribers, Direct kinds, rollout payloads and dependency checks

@@ -5,7 +5,7 @@
  * parallel: true
  * env: any
  * needs: []
- * covers: includes/PluginContracts.php, contracts.json, data/seo_page_metadata_class.php, includes/EntityPhotoRegistry.php, includes/TierGatedContentRegistry.php, includes/ProfileDashboardRegistry.php, includes/AccessGateRegistry.php, includes/AdminEntityPanelRegistry.php, includes/AdminUserPanelRegistry.php, includes/RecipientGroupProviderRegistry.php, includes/MessageContextRegistry.php, includes/ContactPreferencesRegistry.php, includes/SignupFieldRegistry.php, includes/PublicPageBase.php, includes/SiteLinkRegistry.php, includes/RequestWords.php
+ * covers: includes/PluginContracts.php, contracts.json, data/seo_page_metadata_class.php, includes/EntityPhotoRegistry.php, includes/TierGatedContentRegistry.php, includes/ProfileDashboardRegistry.php, includes/AccessGateRegistry.php, includes/AdminEntityPanelRegistry.php, includes/AdminUserPanelRegistry.php, includes/RecipientGroupProviderRegistry.php, includes/MessageContextRegistry.php, includes/ContactPreferencesRegistry.php, includes/SignupFieldRegistry.php, includes/PublicPageBase.php, includes/SiteLinkRegistry.php, includes/RequestWords.php, public_html/plugins/**plugin.json, public_html/plugins/server_manager/includes/**.php
  */
 /**
  * What a plugin implements, declared under "contracts" in plugin.json.

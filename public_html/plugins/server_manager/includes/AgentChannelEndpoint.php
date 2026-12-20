@@ -1550,7 +1550,8 @@ class AgentChannelEndpoint {
 		// A claim that never came back would otherwise hold this node's
 		// concurrency lock. An agent that says it is idle runs nothing and holds
 		// no undelivered result, so whatever this plane still has as running
-		// for it was lost, and fails now: getjoinery's move (job 536) held the
+		// for it was lost, and fails now (a hand-out younger than
+		// IDLE_CLAIM_GRACE_SECONDS waits: this claim may be older than it): getjoinery's move (job 536) held the
 		// node's queue for four hours after the machine rebooted. An older
 		// agent cannot say so, and its lost job waits out its budget. Neither
 		// is ever handed out again: what it did may well have happened.
@@ -1558,7 +1559,8 @@ class AgentChannelEndpoint {
 			ManagementJob::markLost((int)$node->key,
 				'The node\'s agent checked in with no job running and no result to deliver: the agent or '
 				. 'its machine restarted before it reported, or the job never reached it. What it did on the '
-				. 'node is unknown: check the node before running it again.');
+				. 'node is unknown: check the node before running it again.',
+				null, ManagementJob::IDLE_CLAIM_GRACE_SECONDS);
 		}
 		ManagementJob::failStaleClaims((int)$node->key);
 

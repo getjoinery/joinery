@@ -5,6 +5,7 @@
  * whether it failed, the storage space of each listed backup and chain, and
  * the runs prepared on the node.
  *
+ * @version 1.1 - an upload refused for its missing key file can be sent anyway, asked first
  * @version 1.0
  */
 var BK = (window.joineryPageData && joineryPageData('node-backups-config')) || {};
@@ -208,15 +209,24 @@ function submitRestoreModal() {
 // Push a local-only backup to the node's cloud target. Non-destructive, so no
 // confirm — but it can be a multi-hundred-MB transfer, so it reports progress and
 // waits for the job's real verdict rather than assuming it worked.
-function uploadBackup(filename, localPath, btn) {
+function uploadBackup(filename, localPath, btn, withoutKey) {
 	var status = document.getElementById('backupScanStatus');
 	if (btn) { btn.disabled = true; btn.textContent = 'Uploading...'; }
 	status.style.display = 'block';
 	status.innerHTML = '<span class="text-muted"><span class="spinner-border spinner-border-sm me-1"></span> Uploading '
 		+ smEsc(filename) + ' to cloud storage...</span>';
 
-	smApiPost('backup_actions', { action: 'upload_file', node_id: backupNodeId, local_path: localPath })
+	var ask = { action: 'upload_file', node_id: backupNodeId, local_path: localPath };
+	if (withoutKey) { ask.confirm_unrecoverable = 1; }
+	smApiPost('backup_actions', ask)
 		.then(function(data) {
+			if (data.blocked) {
+				uploadBackupFailed(btn, smEsc(data.message));
+				JoineryModal.confirm(data.message + ' Upload it without its key file?', function() {
+					uploadBackup(filename, localPath, btn, true);
+				}, { confirmLabel: 'Upload anyway' });
+				return;
+			}
 			if (!data.success) {
 				uploadBackupFailed(btn, smEsc(data.message));
 				return;

@@ -148,7 +148,12 @@ stays within one segment). A glob is written from the site root
 `public_html/` (`includes/X.php`); the parser settles which by where its
 fixed part exists (`harness_covers_resolve()`), and
 `tests/unit/covers_globs_resolve_test.php` fails a path that exists in
-neither. A shell gate's `covers:` is its whole
+neither. A suite that walks folders (`RecursiveDirectoryIterator`) finds its
+files at run time: unless its `covers:` names a folder with a `**` glob,
+discovery counts the whole of `public_html/` as covered
+(`harness_covers_with_walk()`). One that lists a folder with `glob()` names it
+in `covers:`, and `tests/unit/test_covers_declared_test.php` fails one that does
+not. A shell gate's `covers:` is its whole
 declaration, so a shell gate without one is never reused, and `--changed`
 selects it on every change.
 

@@ -166,7 +166,8 @@ harness_defer(function () use ($dir) {
 // Raw messages straight into the mbox entry: a bare CR before "From " is not a
 // line start for the server (PCRE /m), so the browser must not escape it either.
 $raw_cases = array("Subject: cr\r\n\r\nline one\rFrom here\r\nFrom a real line\r\n>From quoted\r\n",
-	"Subject: lf\n\nFrom lf start\n>>From deep\nno newline at the end");
+	"Subject: lf\n\nFrom lf start\n>>From deep\nno newline at the end",
+	"X-Gmail-Labels: Old,\r\n Folded\r\nStatus: RO\r\nX-Mozilla-Status: 0001\r\nX-Joinery-Rebuilt: yes\r\nSubject: twice\r\nStatus: kept\r\n\r\nbody\r\n");
 $raw_expected = array();
 foreach ($raw_cases as $i => $r) {
 	$raw_expected[$i] = base64_encode(MailExport::mboxEntry($r, MailExport::exportHeaders('inbox', array(), true, false), 'a@b.example', 1792700000));
@@ -196,6 +197,12 @@ file_put_contents($dir . '/driver.js', $driver);
 $js = PathHelper::getIncludePath('plugins/mailbox/assets/mailbox_mime_build.js');
 exec('node ' . escapeshellarg($dir . '/driver.js') . ' ' . escapeshellarg($js) . ' ' . escapeshellarg($dir . '/in.json') . ' '
 	. escapeshellarg($dir . '/out.json') . ' 2>&1', $lines, $rc);
+section('A message exported, imported and exported again');
+$again = (string)base64_decode($raw_expected[2]);
+check(substr_count($again, 'X-Gmail-Labels:') === 1 && substr_count($again, 'X-Mozilla-Status:') === 1
+	&& strpos($again, 'Folded') === false, 'the earlier export\'s labels and state are replaced', $again);
+check(strpos($again, "Status: kept\r\n") !== false, 'a header further down is the message\'s own and stays');
+check(MessageRebuild::marked($raw_cases[2]) === $raw_cases[2], 'a message marked as rebuilt is not marked again');
 section('The corpus covers what it claims');
 check(count($inputs['attachments']['parts']) === 3 && count($inputs['inline picture']['parts']) === 1
 	&& count($inputs['forwarded']['parts']) >= 2, 'the attachment, inline and forwarded messages carry their parts',

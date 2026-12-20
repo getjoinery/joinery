@@ -54,6 +54,7 @@
  * credential's revocation (lockCredentialWindow()) end it; signing out of one
  * browser does not.
  *
+ * @version 1.36 - lockAll() spares any number of keys its caller still needs; arm() records the host checks
  * @version 1.35 - open() with an unlocker stops a DNS account recovery waiting on the account
  * @version 1.34 - a plugin's hooks are entries in its manifest (VaultDeclaredHooks), merged with core's by declared order;
  *                 what could not be read fails closed at each read site; one wipe that throws no longer stops the rest
@@ -571,6 +572,7 @@ class VaultUnlock {
 		self::touchWindowMarker($user_id, $scope);
 		self::rememberOpen($user_id, $scope, $via, $now);
 		VaultAudit::opened($user_id, $scope, $via, $caps, $sid, ...self::holderOf($key));
+		VaultHostHealth::record();
 
 		// A person's unlock on the website also opens their app credentials'
 		// borrowed windows. Only the server-custody `user` scope is borrowed,
@@ -1396,12 +1398,12 @@ class VaultUnlock {
 
 	/**
 	 * Wipe every scope's window, across every session, for a user (e.g. on
-	 * password change). $keep is a key this request opened and is about to
-	 * make the window (a recovery unlock ends every other window first): its
-	 * daemon window is spared.
+	 * password change). Each $keep is a key this request opened and still needs
+	 * (a recovery unlock's, about to become the window; a rotation's old and new
+	 * keys): its daemon window is spared.
 	 */
 	public static function lockAll(int $user_id, string $reason = VaultAudit::REASON_CREDENTIAL_EVENT,
-			?VaultKey $keep = null): void {
+			?VaultKey ...$keep): void {
 		$closed = array();
 		// The window keys (vault:), their metadata (vaultmeta:), and a borrowed
 		// slot's armed marker (vaultbrw:), found by name: no entry is opened.
@@ -1445,7 +1447,8 @@ class VaultUnlock {
 		if ($rec !== null) {
 			foreach ($handles + array_filter(self::$unarmed, function ($k) use ($user_id) { return $k->userId() === $user_id; })
 					as $id => $key) {
-				if (!($keep instanceof DaemonVaultKey && $key->sameWindow($keep))) {
+				$kept = array_filter($keep, function ($k) use ($key) { return $k instanceof DaemonVaultKey && $key->sameWindow($k); });
+				if (!$kept) {
 					unset(self::$unarmed[$id]);
 					$answer = $key->close();
 					if ($answer !== null) {

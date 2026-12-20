@@ -4,6 +4,7 @@
  * tier: db
  * env: dev-only
  * needs: []
+ * covers: [public_html/utils/*.php]
  */
 /**
  * PluginManager::sync() — the deploy-time schema mutator.

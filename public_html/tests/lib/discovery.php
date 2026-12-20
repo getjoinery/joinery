@@ -57,6 +57,22 @@ function harness_rel($path, $root) {
 }
 
 /**
+ * Pure: a suite's covers, with what it reads by walking folders added. A walk
+ * finds its files at run time, so nothing records them: a suite that walks and
+ * names no folder in its covers (a glob with **) depends on the whole of
+ * public_html, and any change there runs it. One that walks less says so by
+ * declaring that folder's glob.
+ */
+function harness_covers_with_walk(string $source, array $covers): array {
+	if (!preg_match('/new\s+\\\\?RecursiveDirectoryIterator\b/', $source)) return $covers;
+	foreach ($covers as $glob) {
+		if (strpos($glob, '**') !== false) return $covers;
+	}
+	$covers[] = 'public_html/**';
+	return $covers;
+}
+
+/**
  * Discover tests under $root (public_html). Returns
  * ['declared' => [{path, meta}], 'undeclared' => [path, ...]] with paths sorted.
  */
@@ -75,6 +91,9 @@ function harness_discover($root) {
 		if (harness_is_excluded_path($path)) continue;
 		$meta = harness_parse_metadata($path);
 		if ($meta) {
+			if (substr($path, -4) === '.php') {
+				$meta['covers'] = harness_covers_with_walk((string)file_get_contents($path), $meta['covers']);
+			}
 			$declared[] = array('path' => $path, 'meta' => $meta);
 		} else {
 			$base = basename($path);

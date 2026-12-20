@@ -11,7 +11,8 @@
  * with a conversation open, slow on the list alone, paused while the tab is
  * hidden, and poked immediately after the member does something.
  *
- * @version 1.4.1
+ * @version 1.4.2
+ * @changelog 1.4.2 - The last member leaving a protected group is asked before it is deleted
  * @changelog 1.4.1 - People picker heads the member's saved addresses 'From your contacts'
  * @changelog 1.4.0 - Call button: starts a call through the action the page names, sends its link here, opens it; web links in messages are clickable
  * @changelog 1.3.0 - Nothing leaves unsealed add-on: chip shows level plus add-on; both pickers send it (sealed_exits_only)
@@ -1349,8 +1350,7 @@
 
 		if (action === 'leave') {
 			if (!window.confirm('Leave this group? You will stop receiving its messages.')) { return; }
-			api('messenger_group', { action: 'leave', conversation_id: conversation.id })
-				.then(function () { dropConversation(conversation.id); }).catch(fail);
+			leaveGroup(conversation, false);
 			return;
 		}
 
@@ -1359,6 +1359,22 @@
 			api('messenger_action', { action: 'delete', conversation_id: conversation.id })
 				.then(function () { dropConversation(conversation.id); }).catch(fail);
 		}
+	}
+
+	// The server answers left: false when leaving would delete the group, with
+	// the sentence to ask. Only a yes to that sends the agreement.
+	function leaveGroup(conversation, deleteIfLast) {
+		api('messenger_group', {
+			action: 'leave', conversation_id: conversation.id, delete_if_last: deleteIfLast
+		}).then(function (result) {
+			if (result && result.left === false) {
+				if (!deleteIfLast && window.confirm(result.message + ' Delete the group?')) {
+					leaveGroup(conversation, true);
+				}
+				return;
+			}
+			dropConversation(conversation.id);
+		}).catch(fail);
 	}
 
 	function dropConversation(id) {

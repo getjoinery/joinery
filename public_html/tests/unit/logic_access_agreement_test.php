@@ -5,6 +5,7 @@
  * parallel: true
  * env: any
  * needs: []
+ * covers: [public_html/logic/*_logic.php, public_html/plugins/**logic/*_logic.php, public_html/theme/**logic/*_logic.php]
  */
 /**
  * A logic file states who may call it in two places, and they agree.

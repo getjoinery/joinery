@@ -3,6 +3,7 @@
 # reboot_machine.sh - reboot this machine a few seconds from now, so the job
 # that asked reports first, or say why not. ONE JSON object on stdout.
 #
+# Version: 1.1 - a refusal keeps its apostrophes
 # Version: 1.0 - the reboot_machine operate word of
 #                specs/agent_recipes_and_vocabulary.md (the running list,
 #                2026-10-10: a data root move ends with a reboot, and every
@@ -54,7 +55,7 @@ run() { timeout "$CMD_TIMEOUT" "$@" 2>/dev/null; }
 BOOT_ID="$(tr -cd '0-9a-f-' < /proc/sys/kernel/random/boot_id 2>/dev/null | head -c 36)"
 
 emit() {  # scheduled already_scheduled refused reason
-    local reason="${4//[^A-Za-z0-9 ,.:;()\/_-]/}"
+    local reason="${4//[^A-Za-z0-9 ,.:;()\/_\'-]/}"
     printf '{"scheduled":%s,"already_scheduled":%s,"in_seconds":%d,"boot_id_before":"%s","refused":"%s","reason":"%s"}\n' \
         "$1" "$2" "$REBOOT_DELAY" "$BOOT_ID" "$3" "${reason:0:300}"
 }

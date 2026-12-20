@@ -352,8 +352,28 @@ VaultUnlock::close($user_id);
 SealedEgressGuard::reset();
 $set = vault_fixture_code_set($fx['root_salt'], 5);
 $twins = vault_fixture_root_recovery($fx['root_salt'], $set, $fx['root_secret']);
+// Another device's window is open on the key this rotation retires, and a
+// consumer's re-seal reads an item through that key while the rotation runs.
+$other_slot = 'vault:other-device:' . $user_id . ':user';
+$other = DaemonVaultKey::open($sock, $user_id, 'user', 600, 0, $wrapping->unlocker($fx['kek']))['key'];
+RamStore::set($other_slot, $other->slotValue(), 600, RamStore::LIFETIME);
+$drain_dek = random_bytes(32);
+$drain_item = $crypto->sealItemDek($drain_dek, (string)$vault->get('uev_public_key'));
+$drain_read = null;
+VaultUnlock::onReseal(function (int $uid, VaultKey $old_key) use (&$drain_read, $crypto, $drain_item, $user_id) {
+	if ($uid === $user_id) {
+		VaultCrypto::forgetItemDeks();
+		$drain_read = $crypto->openItemDek($drain_item, $old_key);
+	}
+});
 $rotated = (new VaultCeremonies())->rotate($user, new UserEncryptionVault((int)$vault->key, TRUE), (int)$fx['passkey']->key, 'label',
 	$fx['kek'], '', $set['set'], array('recovery' => $twins), false);
+check(!RamStore::exists($other_slot, RamStore::LIFETIME), 'the other device\'s window on the retired key has ended');
+VaultCrypto::forgetItemDeks();
+$ended = false;
+try { $crypto->openItemDek($drain_item, $other); } catch (VaultLockedException $e) { $ended = true; }
+check($ended, 'in the daemon too');
+check($drain_read === $drain_dek, 'while the re-seal still read through the retired key');
 $vault = new UserEncryptionVault((int)$vault->key, TRUE);
 $gens = array_column(VaultPreviousKeys::entries($vault), 'generation');
 check(in_array(0, $gens, true) && in_array(1, $gens, true), 'the chain holds the old entry and the generation the rotation retired', json_encode($gens));

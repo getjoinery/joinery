@@ -337,6 +337,8 @@ returned. Nothing else produces a wrapping: the secret is wrapped only in the
 request that presented an unlocker for it, or that minted it. `$key_generation`
 null resolves to the vault's current generation (correct for every enrollment
 ceremony); rotation passes its computed `new_key_generation` explicitly.
+A rotation ends every other window the member has open, since each holds the
+retired key; those devices ask to unlock again.
 Unlock paths derive each wrapping's KEK from the wrapping's own `uew_salt`
 (falling back to `uev_salt` for a null) and hand `unlocker($kek)` to
 `open()`, so codes and passphrases from a not-yet-drained generation keep
@@ -528,7 +530,7 @@ VaultUnlock::isOpen($user_id, $scope = 'user'): bool;
 VaultUnlock::secretKey($user_id, $scope = 'user'): ?VaultKey;  // null = locked
 VaultUnlock::close($user_id, $scope = 'user'): void;         // current session
 VaultUnlock::lock($user_id, $session_id, $scope = 'user'): void;  // a specific session
-VaultUnlock::lockAll($user_id, $reason, ?VaultKey $keep = null): void;  // every scope, every session
+VaultUnlock::lockAll($user_id, $reason, ?VaultKey ...$keep): void;  // every scope, every session; spares the keys named
 VaultUnlock::hasAnyOpenWindow($user_id, $scope = 'user'): bool;  // ANY session, any SAPI
 ```
 
@@ -836,7 +838,11 @@ never a false pass), and never a gate. Where they show:
   `VaultHostHealth` runs the five from the web process, the one that holds
   windows, and caches its answer for an hour.
 - **The management node:** the node's stats carry `vault_host`, counts and
-  check names only, never a reason (which can name a path or device). An unmet
+  check names only, never a reason (which can name a path or device). Unlocking
+  a vault on the website records the answer in the `vault_host_report` setting
+  (`VaultHostHealth::record()`, at most hourly unless it changed), which the
+  agent's `check_status` carries; a node where no vault has been unlocked sends
+  none. An unmet
   check ambers the node's badge and shows in its Overview as *Vault key safety*;
   it is posture, not an incident.
 - **The shell:** `php maintenance_scripts/dev_tools/check_vault_health.php`
@@ -1402,8 +1408,8 @@ assertion. `$site` must be listed in `SealedEgressGuard::CONTENT_FREE_WRITE_SITE
 the sites are `vault_audit` (a vault window that closes on a hot request is
 still recorded), `vault_keys` (an account vault row's own key material),
 `mail_read_audit` (the record that someone else's mail was read), `email_outbox`
-(the outbox row of a content-free send) and `direct_capability` (a cached DNS
-answer). `tests/vault/sealed_egress_guard_test.php` enumerates the callers
+(the outbox row of a content-free send), `direct_capability` (a cached DNS
+answer) and `vault_host` (the recorded host checks: counts and names). `tests/vault/sealed_egress_guard_test.php` enumerates the callers
 of both this and `consentToValues()`.
 
 **Units of work.** `SealedEgressGuard::isolate()` runs one independent unit with

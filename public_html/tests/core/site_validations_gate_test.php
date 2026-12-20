@@ -5,7 +5,7 @@
  * parallel: true
  * env: any
  * needs: []
- * covers: [includes/SiteValidations.php, includes/CoreValidations.php, plugins/store/includes/StoreValidations.php, plugins/server_manager/includes/ServerManagerValidations.php]
+ * covers: [includes/SiteValidations.php, includes/CoreValidations.php, plugins/store/includes/StoreValidations.php, plugins/server_manager/includes/ServerManagerValidations.php, public_html/plugins/**includes/*Validations.php]
  */
 /**
  * Only words the release wrote leave a node in a site_validations answer

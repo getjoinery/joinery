@@ -5,6 +5,7 @@
  * parallel: true
  * env: any
  * needs: []
+ * covers: [public_html/plugins/**plugin.json]
  */
 /**
  * File origin tags declared by plugins.

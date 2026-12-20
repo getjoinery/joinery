@@ -18,6 +18,7 @@
  * is deleted (discard()), and one nobody sent is swept a day later
  * (sweepUnsent()).
  *
+ * @version 1.3.1 - claim() refuses a file a group already shows, as it does one a message carries
  * @version 1.3.0 - assertCanSend(), discard() and sweepUnsent(): an unsent photo does not stay on the server in plain
  * @version 1.2.0 - a conversation takes only the site's member file types (File::member_upload_allowed())
  * @version 1.1.0 - FILE_SOURCE: the messenger_attachment origin tag lives here, declared
@@ -148,7 +149,7 @@ class MessengerUploads {
 	 * Hand a set of uploads to a conversation.
 	 *
 	 * Refuses anything that is not the caller's own unclaimed messenger upload —
-	 * an id belonging to someone else, or one already hanging off a message, is
+	 * an id belonging to someone else, or one a message or a group already uses, is
 	 * how a stray attachment would end up in a room it was never sent to.
 	 *
 	 * @param int[] $file_ids
@@ -170,8 +171,7 @@ class MessengerUploads {
 				throw new MessengerRefusal('One of those attachments is no longer available.');
 			}
 
-			$already = new MultiMessageAttachment(array('file_id' => $file_id));
-			if ($already->count() > 0) {
+			if (self::inUse($file_id)) {
 				throw new MessengerRefusal('That attachment has already been sent.');
 			}
 

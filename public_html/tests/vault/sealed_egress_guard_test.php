@@ -451,10 +451,10 @@ try {
 		'consent is given only by the action queue\'s approve step and a sent message\'s uploaded file names',
 		implode(', ', $callers['consentToValues(']));
 	sort($callers['contentFree(']);
-	check($callers['contentFree('] === array('data/queued_emails_class.php', 'includes/VaultAudit.php', 'includes/VaultCeremonies.php',
+	check($callers['contentFree('] === array('data/queued_emails_class.php', 'includes/VaultAudit.php', 'includes/VaultCeremonies.php', 'includes/VaultHostHealth.php',
 			'includes/VaultPreviousKeys.php', 'includes/joinery_direct/DirectCapability.php',
 			'plugins/mailbox/includes/MailboxReadAudit.php'),
-		'and only the vault audit, the vault row\'s own key writes, the mail read audit, a content-free email\'s outbox row and the Direct DNS cache declare a content-free write',
+		'and only the vault audit, the vault row\'s own key writes, the mail read audit, a content-free email\'s outbox row, the Direct DNS cache and the vault host checks declare a content-free write',
 		implode(', ', $callers['contentFree(']));
 
 	// =====================================================================

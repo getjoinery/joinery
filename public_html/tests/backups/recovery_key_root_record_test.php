@@ -105,10 +105,41 @@ try {
 	check(strpos($notice, 'Backups still seal to your previous key') !== false
 		&& strpos($notice, substr(hash('sha256', $honest), 0, 16)) !== false,
 		'the notice every verified-key surface shows names the record\'s key as the one backups seal to');
+	$ready = function (): string {
+		ob_start();
+		(new ReflectionMethod('RecoveryKeySetupPanel', 'renderReady'))->invoke(null, array('fingerprint' => 'newkeyfpr'));
+		return (string)ob_get_clean();
+	};
+	check(strpos($ready(), 'opens every backup') === false && strpos($ready(), 'after the change to it is confirmed') !== false,
+		'and the verified line does not say the new key opens backups it does not');
 	rkr_put_setting(BackupRecoveryKey::PUBLIC_KEY_SETTING, '');
 	rkr_put_setting(BackupRecoveryKey::PROOF_SETTING, '');
 	check(BackupRecoveryKey::public_key() === $honest, 'settings emptied: still the record');
 	rkr_settings_key($honest);
+	check(strpos($ready(), 'opens every backup this site makes') !== false, 'with nothing waiting it says so plainly');
+
+	section('A data root sealed to this key is recognised by the whole fingerprint');
+
+	$status = $dir . '/data-root.status';
+	file_put_contents($status, "backing=luks-file\nencrypted=1\nrecipient_fingerprint=" . hash('sha256', $honest) . "\nrecipient_set_by=site\n");
+	DataRootStatus::useStatusFileForTest($status);
+	$rotate = function (): string {
+		ob_start();
+		try {
+			(new ReflectionMethod('RecoveryKeySetupPanel', 'renderRotate'))->invoke(null, new AdminPage(), BackupRecoveryKey::setup_state());
+		} finally { $html = (string)ob_get_clean(); }
+		return $html;
+	};
+	$card = function (): string { return (string)BackupReadinessItems::items()[0]['protects']; };
+	check(strpos($rotate(), 'Could someone else have seen the current key?') !== false, 'rotating the key asks whether the old one could have been seen');
+	check(strpos($card(), 'opens this server\'s encrypted data root') !== false, 'and its card says it opens the data root too');
+	rkr_settings_key($swapped);
+	check(strpos($rotate(), 'Could someone else have seen the current key?') !== false
+		&& strpos($rotate(), 'current key (' . substr(hash('sha256', $honest), 0, 16)) !== false,
+		'while a change waits, the current key is still the one in use');
+	check(strpos($card(), 'encrypted data root') === false, 'and the new key\'s card does not claim the data root');
+	rkr_settings_key($honest);
+	DataRootStatus::useStatusFileForTest(null);
 
 	section('A record is its own database\'s');
 

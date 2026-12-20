@@ -265,6 +265,8 @@ function ccf_charge(CcfStripe $stripe, $watermark, array $post = array('stripePa
 }
 
 function ccf_confirm(CcfStripe $stripe, $watermark) {
+	// The buyer's return is another request: the cart is rebuilt from the session.
+	(new ReflectionProperty('ShoppingCart', 'active'))->setValue(null, null);
 	return ccf_charge($stripe, $watermark, array('card_payment_confirm' => '1'));
 }
 
@@ -468,9 +470,70 @@ check($redirect === StoreAddress::get('cart', 'checkout') && strpos($messages, '
 	&& $stripe->client->paymentIntents->calls('capture') === 0,
 	'a cart changed meanwhile is refused and the authorization released', $messages);
 
+// Emptied, not just changed: there is no line, total or billing detail left to read.
+ccf_cart(array($one_time_id), 'ce');
+$w = ccf_watermark();
+$stripe = new CcfStripe();
+$stripe->intent_status = 'requires_action';
+ccf_charge($stripe, $w);
+ShoppingCart::current()->clear_cart();
+$stripe->intent_status_later = 'requires_capture';
+list($redirect, $order, $messages) = ccf_confirm($stripe, $w);
+check($redirect === StoreAddress::get('cart', 'checkout') && $stripe->client->paymentIntents->calls('cancel') === 1
+	&& $stripe->client->paymentIntents->calls('capture') === 0 && strpos($messages, 'Nothing was charged.') !== false,
+	'a cart emptied meanwhile releases the authorization too', $messages);
+
+// The bank step of a subscription takes the money: it is refunded, and said so.
+$emptied_subscription = function (string $label, ?string $cancel_error) use ($monthly_id) {
+	ccf_cart(array($monthly_id), $label);
+	$w = ccf_watermark();
+	$stripe = new CcfStripe();
+	$stripe->subscription = array('incomplete', 0, 'requires_action', null);
+	ccf_charge($stripe, $w);
+	$awaiting = (string)($_SESSION[StripeHelper::CARD_PENDING_KEY]['state']['awaiting'] ?? '');
+	$record = GatewayPaymentRecord::GetByRef($awaiting);
+	if ($record) { harness_register_row('gpr_gateway_payment_records', 'gpr_cart_payment_record_id', $record->key); }
+	ShoppingCart::current()->clear_cart();
+	$stripe->subscription_later = array('active', 1299, 'succeeded', null);
+	if ($cancel_error) {
+		$stripe->client->subscriptions->answers['cancel'] = function () use ($cancel_error) { throw new \Stripe\Exception\ApiConnectionException($cancel_error); };
+	}
+	list($redirect, $order, $messages) = ccf_confirm($stripe, $w);
+	return array($stripe, $order, $messages, $awaiting);
+};
+list($stripe, $order, $messages, $awaiting) = $emptied_subscription('cs', null);
+check($stripe->client->subscriptions->calls('cancel') === 1 && $stripe->client->refunds->calls('create') === 1
+	&& strpos($messages, '12.99 USD was taken and has been refunded') !== false && strpos($messages, 'not been charged') === false,
+	'a subscription paid at the bank step is cancelled and refunded, and the buyer is told', $messages);
+check(ccf_status($order) === Order::STATUS_ERROR && cart_charge_complete_card_from_webhook($awaiting) === 'no open card checkout record',
+	'and Stripe\'s webhook has nothing left to complete');
+list($stripe, $order, $messages) = $emptied_subscription('cf', 'Stripe is down');
+check(strpos($messages, 'charged') === false && strpos($messages, 'refunded') === false && strpos((string)$order->get('ord_error'), 'NOT UNDONE') !== false,
+	'a refund that fails claims neither, and the order records it', $messages);
+
 // ===========================================================================
 section('Refusals');
 // ===========================================================================
+// Pay pressed on a cart emptied in another tab, and Pay pressed twice.
+ccf_cart(array($one_time_id), 'em');
+ShoppingCart::current()->clear_cart();
+ShoppingCart::current()->last_receipt = null;
+$w = ccf_watermark();
+$stripe = new CcfStripe();
+list($redirect, $order, $messages) = ccf_charge($stripe, $w);
+check($redirect === StoreAddress::get('cart', 'checkout') && strpos($messages, 'You have not been charged') !== false, 'a cart emptied before Pay says so, back at the checkout', $messages);
+check($order === null && $stripe->client->log === array(), 'with no order and nothing asked of Stripe');
+ShoppingCart::current()->set_receipt(array(array('name' => 'x')));
+list($redirect) = ccf_charge($stripe, $w);
+check($redirect === StoreAddress::get('cart', 'confirm'), 'a second press after paying still shows the receipt');
+$receipt = ShoppingCart::current()->last_receipt;
+ccf_cart(array($one_time_id), 'er');
+ShoppingCart::current()->clear_cart();
+check(ShoppingCart::current()->last_receipt === $receipt, 'a cart filled and emptied since keeps the earlier receipt for the confirmation page');
+list($redirect, $order, $messages) = ccf_charge($stripe, ccf_watermark());
+check($redirect === StoreAddress::get('cart', 'checkout') && strpos($messages, 'You have not been charged') !== false, 'but Pay does not answer with it', $messages);
+ShoppingCart::current()->last_receipt = null;
+
 ccf_cart(array($one_time_id), 'rc');
 $w = ccf_watermark();
 $stripe = new CcfStripe();

@@ -58,6 +58,7 @@ $formwriter->textbox('doc_content', 'Markdown', array(
 	'cols'          => 100,
 	'markdownmode'  => 'yes',
 	'editor_view'   => 'split',
+	'preview_doc'   => $selected_doc,
 	'helptext'      => 'The whole file. The first H1 becomes the page title, and the first paragraph becomes its meta description on the public site.',
 ));
 

@@ -4,6 +4,7 @@
  * tier: db
  * env: dev-only
  * needs: []
+ * covers: [public_html/plugins/**views/admin/*.php]
  */
 /**
  * Routing authorization suite — the HTTP half of the routing-security coverage

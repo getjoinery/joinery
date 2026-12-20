@@ -4,6 +4,7 @@
  * tier: db
  * env: dev-only
  * needs: []
+ * covers: [public_html/plugins/**logic/*_logic.php]
  */
 /**
  * A phone that holds a Fortress key (specs/fortress_mobile_apps.md § R2, R8).

@@ -415,7 +415,7 @@ $status_class = match($job->get('mjb_status')) {
 				<form method="post" action="/admin/server_manager/job_detail?job_id=<?php echo $job->key; ?>" id="cancel_job_form" style="display:inline;">
 					<input type="hidden" name="action" value="cancel_job">
 					<?php echo SmAdminCsrf::field(); ?>
-					<button type="button" class="btn btn-sm btn-warning" data-jy-confirm="Cancel this job?" data-jy-submit="cancel_job_form">Cancel</button>
+					<button type="button" class="btn btn-sm btn-warning" data-jy-confirm="Cancel this job?" data-jy-confirm-label="Cancel the job" data-jy-cancel-label="Keep it" data-jy-submit="cancel_job_form">Cancel</button>
 				</form>
 			<?php endif; ?>
 			<?php if ($job->get('mjb_status') === 'running' && $job->isPrimitiveJob()): ?>

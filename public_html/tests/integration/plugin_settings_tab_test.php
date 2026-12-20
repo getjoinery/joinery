@@ -4,6 +4,7 @@
  * tier: db
  * env: dev-only
  * needs: []
+ * covers: [public_html/plugins/**plugin.json]
  */
 /**
  * Plugin Settings tab — the admin page where plugin-owned settings are

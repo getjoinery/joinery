@@ -4,6 +4,7 @@
  * tier: db
  * env: dev-only
  * needs: []
+ * covers: [public_html/theme/**includes/*.php, public_html/plugins/**includes/*.php]
  */
 /**
  * A page served from the page cache never touches the database

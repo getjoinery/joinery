@@ -5,6 +5,7 @@
  * parallel: true
  * env: dev-only
  * needs: []
+ * covers: [public_html/tests/**.php, public_html/plugins/**tests/*.php]
  */
 /**
  * RecipeSchedule — the one answer both schedulers ask for "should this run by

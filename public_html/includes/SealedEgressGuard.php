@@ -81,6 +81,7 @@
  * egressGated() (hot OR a caller-declared durable restriction), while the
  * write-guard keeps asking isHot() alone.
  *
+ * @version 1.13 - vault_host: the recorded vault host checks are a declared content-free write
  * @version 1.12 - consentToValues() has a second caller: the names of a sent message's uploaded files
  * @version 1.11 - direct_capability: DirectCapability's DNS cache row is a declared content-free write
  * @version 1.10 - email_outbox: the outbox row of a content-free send is a declared content-free write
@@ -158,9 +159,12 @@ class SealedEgressGuard {
 	 *                 about a domain's Joinery Direct service (host, port,
 	 *                 published keys, expiry): a page that opened sealed mail
 	 *                 looks up its sender's domain and is hot when it caches.
+	 *   vault_host  — VaultHostHealth's counts and names of the host checks, kept
+	 *                 for the management node: a vault can be unlocked in a
+	 *                 request that already read through an open window.
 	 */
 	const CONTENT_FREE_WRITE_SITES = array('vault_audit', 'vault_keys', 'mail_read_audit', 'email_outbox',
-		'direct_capability');
+		'direct_capability', 'vault_host');
 
 	/** @var bool has this process opened sealed content? */
 	private static $hot = false;

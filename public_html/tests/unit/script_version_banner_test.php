@@ -5,6 +5,7 @@
  * parallel: true
  * env: any
  * needs: []
+ * covers: [maintenance_scripts/**.sh]
  */
 /**
  * A maintenance script tells you the version it actually is.

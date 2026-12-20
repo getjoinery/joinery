@@ -5,6 +5,7 @@
  * parallel: true
  * env: any
  * needs: []
+ * covers: [public_html/data/*_class.php, public_html/plugins/**data/*_class.php]
  */
 /**
  * Unit test for the deletion-rule auto-detector's source-table resolution

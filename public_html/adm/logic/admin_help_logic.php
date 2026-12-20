@@ -33,11 +33,7 @@ function admin_help_logic(array $input): LogicResult {
 		if ($result['error']) {
 			$error = $result['error'];
 		} else {
-			$current_doc_dir = $docs_dir;
-			if (strpos($selected_doc, 'plugin/') === 0) {
-				$parts = explode('/', $selected_doc);
-				$current_doc_dir = PathHelper::getIncludePath('plugins/' . $parts[1] . '/docs');
-			}
+			$current_doc_dir = DocsScanner::link_dir($selected_doc, $docs_dir);
 			$rendered_html = MarkdownRenderer::render($result['content']);
 			$rendered_html = MarkdownRenderer::rewrite_doc_links($rendered_html, $current_doc_dir, $base_url);
 			$page_title = $result['title'];

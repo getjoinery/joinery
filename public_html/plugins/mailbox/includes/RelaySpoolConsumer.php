@@ -29,6 +29,7 @@
  * pinned to the relay's identity, and the relay scopes every path to this
  * tenant's own spool: ids only, no paths, no root.
  *
+ * @version 1.21 - transportOpener(): the one open with a relay's transport key, read from the relay itself
  * @version 1.20 - a second constructor argument collects from the shard a moved hosted slot left
  * @version 1.19 - a transport blob opens with the one (X-Wing) transport secret; nothing tracks a retired one
  * @version 1.18 - a transport blob is opened with the secret its seal version names; a drained pull that met
@@ -293,10 +294,21 @@ class RelaySpoolConsumer {
 		require_once(PathHelper::getIncludePath('includes/joinery_direct/DirectRelayIngest.php'));
 		// Read first: a key that cannot be read leaves the entry on the relay. Inside
 		// the opener it would pass for parts sealed to the recipient's own key.
-		$secret = !empty($container['sealed']) ? $this->relay->transportSecretKey() : null;
-		return DirectRelayIngest::store($container, $secret === null ? null : function (string $sealed) use ($secret): string {
+		return DirectRelayIngest::store($container,
+			!empty($container['sealed']) ? self::transportOpener($this->relay) : null);
+	}
+
+	/**
+	 * What opens a Direct part sealed to this relay's transport key. The key is
+	 * read here, from the relay, so no other key can be opened with it
+	 * (tests/vault/sealed_read_paths_test.php allows the call in this class).
+	 * Throws at once when the key cannot be read.
+	 */
+	public static function transportOpener(MailboxRelay $relay): callable {
+		$secret = $relay->transportSecretKey();
+		return function (string $sealed) use ($secret): string {
 			return (new SealedBox())->openBinary($sealed, $secret);
-		});
+		};
 	}
 
 	private function ingestOne(string $seal_path, string $meta_path, string $spool_id): string {

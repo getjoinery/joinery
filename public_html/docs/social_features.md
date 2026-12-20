@@ -350,6 +350,20 @@ cannot read. Removing deletes their grant. A vault key rotation re-wraps the
 grants (`ConversationKeyGrant::resealForUser()`, through the plugin's declared
 re-seal, `MessengerVaultHooks::reseal()`) and rewrites no message and no attachment.
 
+**Deletion:** permanently deleting a protected conversation's last member deletes
+the conversation, its messages and its files, because no key is left that opens
+them (`Conversation::delete_protected_left_by()`, called by
+`User::permanent_delete()`). The delete preview lists these conversations. The
+last member leaving a protected group deletes it the same way, once they agree:
+`leave($user_id, true)`. Without that argument `leave()` throws
+`ConversationLastMemberException`, and `messenger_group`'s `leave` answers
+`left: false` with the sentence to ask, then takes `delete_if_last`. While
+another member is left the conversation stays, and a Standard one always does.
+`Conversation::permanent_delete()` deletes the files its messages carry and the
+group's pictures, except a file anything else also uses. Members are local
+accounts: a conversation with someone on another server goes with its last local
+member, and the other server keeps its own copy.
+
 **Metadata stays plaintext**, stated plainly: who talks to whom, when, group
 names, group photos and message counts are operational metadata. Sealing covers
 bodies and attachment content, not the social graph.

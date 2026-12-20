@@ -11,6 +11,7 @@
  * A route handler, not a view: a file in views/ is also a page at its own
  * name (/assetlinks), which this must not be.
  *
+ * @version 1.1 - carries no cookie: the answer is the same for everyone and caches keep it
  * @version 1.0
  */
 
@@ -26,6 +27,7 @@ foreach (PasskeyService::androidApps() as $app) {
 	);
 }
 
+header_remove('Set-Cookie');
 header('Content-Type: application/json');
 header('Cache-Control: public, max-age=3600');
 echo json_encode($statements, JSON_UNESCAPED_SLASHES | JSON_PRETTY_PRINT), "\n";

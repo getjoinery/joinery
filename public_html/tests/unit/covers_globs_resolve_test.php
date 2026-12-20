@@ -15,6 +15,9 @@
  * then that every covers: path every declared test carries exists (for a
  * glob, the folder it is fixed to).
  *
+ * A suite that walks folders finds its files at run time; unless its covers
+ * names a folder, discovery adds the whole tree (harness_covers_with_walk()).
+ *
  * Run: php tests/unit/covers_globs_resolve_test.php
  */
 
@@ -22,6 +25,7 @@ if (php_sapi_name() !== 'cli') { echo "This test must be run from the command li
 
 require_once(__DIR__ . '/../lib/harness.php');
 require_once(__DIR__ . '/../lib/discovery.php');
+require_once(__DIR__ . '/../lib/coverage.php');
 harness_boot();
 
 section('Both written forms resolve to the repository-relative path');
@@ -36,6 +40,24 @@ check(harness_covers_resolve('../maintenance_scripts/install_tools/install.sh') 
 	'a leading ../ (public_html\'s parent) is dropped');
 check(harness_covers_resolve('plugins/**composer.json') === 'public_html/plugins/**composer.json',
 	'a glob whose fixed part exists only under public_html/ gains the prefix');
+
+section('A suite that walks folders depends on what it walks');
+
+$walk = '$it = new RecursiveDirectoryIterator($root);';
+check(harness_covers_with_walk('echo 1;', array()) === array(), 'one that walks nothing gains nothing');
+check(harness_covers_with_walk($walk, array()) === array('public_html/**'), 'one that walks and says nothing depends on the whole tree');
+check(harness_covers_with_walk($walk, array('public_html/includes/X.php')) === array('public_html/includes/X.php', 'public_html/**'),
+	'naming single files does not say what is walked');
+check(harness_covers_with_walk($walk, array('public_html/adm/**')) === array('public_html/adm/**'), 'naming the folder does');
+$found = null;
+foreach (harness_discover(dirname(__DIR__, 2))['declared'] as $t) {
+	if ($t['meta']['name'] === 'sealed_read_paths') { $found = $t; }
+}
+check($found !== null && in_array('public_html/**', $found['meta']['covers'], true), 'the sealed read scan is one of them');
+$key = 'public_html/tests/vault/sealed_read_paths_test.php';
+$picked = coverage_select(array(array('path' => $key, 'meta' => $found['meta'])), array($key => array('files' => array(), 'covers' => array())),
+	array('public_html/plugins/mailbox/migrations/migrations.php'));
+check(isset($picked['selected'][$key]), 'so a file it never loads, changed, runs it again');
 
 section('Every covers: path in the tree points at a real place');
 

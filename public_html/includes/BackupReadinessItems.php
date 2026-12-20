@@ -13,6 +13,7 @@
  *     the provider console login is the only non-circular way back to the
  *     backups, and the platform cannot check it for you.
  *
+ * @version 1.8.1 - the data root is compared by the key's whole fingerprint
  * @version 1.8.0 - the recovery-key card warns while a changed key waits for confirmation: backups still seal to
  *                  root's record of the previous key (BackupRecoveryKey::pending_change())
  * @version 1.7.1 - the CLI proof command comes from BackupRecoveryKey::cli_unseal_command() (its own scope)
@@ -56,7 +57,8 @@ class BackupReadinessItems {
 		);
 		// A server whose encrypted data root's break-glass copy is sealed to
 		// this key: it opens that too (specs/hosted_data_promise_disk_encryption.md WP4).
-		if ($state['is_ready'] && DataRootStatus::sealed_to(DataRootStatus::read(), (string)$state['fingerprint']) === 'this_site') {
+		// The whole fingerprint: the state's is shortened for display.
+		if ($state['is_ready'] && DataRootStatus::sealed_to(DataRootStatus::read(), hash('sha256', BackupRecoveryKey::parse_public_key())) === 'this_site') {
 			$item['protects'] .= ' It also opens this server\'s encrypted data root: its break-glass copy is sealed to this key, so it is the key that opens the server\'s data if its other keys are lost.';
 		}
 

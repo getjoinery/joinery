@@ -1,7 +1,7 @@
 <?php
 /** @joinery-test
  * name: vault_host_health
- * tier: safe
+ * tier: db
  * env: any
  * needs: []
  * covers: [includes/VaultHostHealth.php, includes/VaultHostNotice.php, includes/management_api/stats_handler.php]
@@ -13,7 +13,7 @@
  *
  * Run: php tests/run.php --only=tests/vault/vault_host_health_test.php
  *
- * @version 1.1
+ * @version 1.2
  */
 require_once(__DIR__ . '/../lib/harness.php');
 harness_boot();
@@ -50,7 +50,41 @@ $wire = json_encode($stats);
 check(strpos($wire, 'swap.img') === false && strpos($wire, 'plain device') === false && strpos($wire, '/') === false,
 	'and never a reason, which can name a path or device');
 
-check(VaultHostHealth::fromWebProcess() === false, 'a shell is not the web process, so stats send no vault_host from here');
+check(VaultHostHealth::fromWebProcess() === false, 'a shell is not the web process, so it sends what one recorded');
+
+// ---------------------------------------------------------------------------
+section('The recorded answer, which the agent reads');
+// ---------------------------------------------------------------------------
+$now = strtotime('2026-12-20 12:00:00 UTC');
+$first = VaultHostHealth::reportToWrite($stats, null, $now);
+check($first === $stats + array('recorded' => '2026-12-20 12:00:00'), 'the first is written, with its time', json_encode($first));
+$back = json_decode(json_encode($first), true);
+check(VaultHostHealth::reportToWrite($stats, $back, $now + 3599) === null, 'the same answer within the hour is not written again');
+check(VaultHostHealth::reportToWrite($stats, $back, $now + 3600) !== null, 'after an hour it is');
+check(VaultHostHealth::reportToWrite(array('unmet' => 0) + $stats, $back, $now + 5) !== null, 'and a changed answer at once');
+check(VaultHostHealth::reportToWrite($stats, array('unmet' => 1, 'recorded' => 'nonsense'), $now) !== null, 'a record that cannot be read is replaced');
+check(SettingsDeclarations::isDeclared(VaultHostHealth::REPORT_SETTING), 'the setting is declared');
+$before = VaultHostHealth::recorded();
+VaultHostHealth::record();
+check(VaultHostHealth::recorded() === $before, 'a shell records nothing');
+
+// A vault can be unlocked in a request that has already opened sealed content.
+// The write is rolled back: the setting is this site's own.
+$keep = new ReflectionMethod('VaultHostHealth', 'keep');
+$db = DbConnector::get_instance()->get_db_link();
+SealedEgressGuard::isolate(function () use ($keep, $db, $stats, $now) {
+	SealedEgressGuard::markHot('a test');
+	$db->beginTransaction();
+	try {
+		$keep->invoke(null, $stats, $now);
+		$q = $db->query("SELECT stg_value FROM stg_settings WHERE stg_name = 'vault_host_report'");
+		check((json_decode((string)$q->fetchColumn(), true)['recorded'] ?? '') === '2026-12-20 12:00:00',
+			'the answer is recorded in a request that has opened sealed content too');
+	} finally {
+		$db->rollBack();
+		Globalvars::get_instance()->forget_setting(VaultHostHealth::REPORT_SETTING);
+	}
+});
 
 // ---------------------------------------------------------------------------
 section('Swap seen from inside a container');

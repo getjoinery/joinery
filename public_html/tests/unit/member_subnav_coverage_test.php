@@ -5,6 +5,7 @@
  * parallel: true
  * env: any
  * needs: []
+ * covers: [public_html/includes/PublicPage*.php, public_html/theme/**includes/PublicPage.php]
  */
 
 /**

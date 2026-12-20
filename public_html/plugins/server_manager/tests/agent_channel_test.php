@@ -720,6 +720,21 @@ $bystander = ManagementJob::createPrimitiveJob($other->key, 'check_status', 'che
 $db->prepare("UPDATE mjb_management_jobs SET mjb_status='running', mjb_started_time=now(), mjb_claim_attempts=1 WHERE mjb_management_job_id=?")
 	->execute([$bystander->key]);
 
+// A claim the agent gave up on can reach this code after the next one took a
+// job: its 'idle' is older than the hand-out, and fails nothing.
+check(strpos($claim_body, 'null, ManagementJob::IDLE_CLAIM_GRACE_SECONDS') !== false && ManagementJob::IDLE_CLAIM_GRACE_SECONDS === 120,
+	'An idle claim only fails a hand-out older than two of the agent\'s request timeouts');
+$n = ManagementJob::markLost($idle_node->key, 'Idle.', null, ManagementJob::IDLE_CLAIM_GRACE_SECONDS);
+$just_claimed->load();
+check($n === 0 && $just_claimed->get('mjb_status') === 'running', 'a job handed out a moment ago keeps running', 'count ' . $n);
+$db->prepare("UPDATE mjb_management_jobs SET mjb_started_time = now() - interval '121 seconds' WHERE mjb_management_job_id=?")
+	->execute([$just_claimed->key]);
+$n = ManagementJob::markLost($idle_node->key, 'Idle.', null, ManagementJob::IDLE_CLAIM_GRACE_SECONDS);
+$just_claimed->load();
+check($n === 1 && $just_claimed->get('mjb_agent_outcome') === ManagementJob::OUTCOME_LOST, 'and one past it is lost', 'count ' . $n);
+$db->prepare("UPDATE mjb_management_jobs SET mjb_status='running', mjb_agent_outcome=NULL, mjb_started_time=now() WHERE mjb_management_job_id=?")
+	->execute([$just_claimed->key]);
+
 $n = ManagementJob::markLost($idle_node->key, 'The node\'s agent checked in idle.');
 $just_claimed->load(); $bystander->load();
 check($n === 1 && $just_claimed->get('mjb_status') === 'failed'

@@ -5,6 +5,7 @@
  * Pure HTML5 form generation with semantic markup and no CSS framework dependencies.
  * Provides accessible, standards-compliant forms that any theme can style.
  *
+ * @version 2.14.0 - textbox markdownmode option preview_doc (a help doc's preview opens its links to other docs)
  * @version 2.13.0 - one error block and one help line for every field type (buildErrorBlock, buildHelpText); autofocus and autocomplete reach every field type; the checkbox list, time and date-time controls point at their error; the image picker shows its errors and help
  * @version 2.12.0 - a submit button's 'busy' is data-jy-busy
  * @version 2.11.0 - a hidden field with 'browser_timezone' carries data-jy-browser-timezone
@@ -839,7 +840,9 @@ class FormWriterV2HTML5 extends FormWriterV2Base {
      *                       only) turns on the @ mention picker, naming the
      *                       space whose readers it searches ('type:id', e.g.
      *                       'forum_category:12', as the mention_search action
-     *                       takes it).
+     *                       takes it); 'preview_doc' (markdown only) the key of
+     *                       the help doc being edited, so its preview opens links
+     *                       to other docs.
      */
     public function textbox($name, $label = '', $options = []) {
         // THIS OVERRIDE USED TO SKIP REGISTRATION ENTIRELY, and it was the only
@@ -881,8 +884,9 @@ class FormWriterV2HTML5 extends FormWriterV2Base {
             $options['editor_view'] ?? null, $options['editor_cleanup'] ?? null);
         $restricted = !empty($options['markdown_restricted']);
         $mention_space = isset($options['mention_space']) ? (string)$options['mention_space'] : '';
-        if (($restricted || $mention_space !== '') && $dialect !== 'markdown') {
-            throw new Exception("FormWriter: field '{$name}' passes markdown_restricted or mention_space without markdownmode; they belong to the markdown editor.");
+        $preview_doc = isset($options['preview_doc']) ? (string)$options['preview_doc'] : '';
+        if (($restricted || $mention_space !== '' || $preview_doc !== '') && $dialect !== 'markdown') {
+            throw new Exception("FormWriter: field '{$name}' passes markdown_restricted, mention_space or preview_doc without markdownmode; they belong to the markdown editor.");
         }
 
         $has_errors = isset($this->errors[$name]);
@@ -913,6 +917,7 @@ class FormWriterV2HTML5 extends FormWriterV2Base {
                 'label' => $label,
                 'restricted' => $restricted,
                 'mention_space' => $mention_space,
+                'preview_doc' => $preview_doc,
             ]);
             $html .= $chrome['open'];
         }
@@ -1055,8 +1060,8 @@ class FormWriterV2HTML5 extends FormWriterV2Base {
      * script. A cloned repeater row carries this markup already.
      *
      * @param string $dialect 'html' or 'markdown'
-     * @param array  $options view, cleanup (html only), label, restricted and
-     *                        mention_space (markdown only)
+     * @param array  $options view, cleanup (html only), label, restricted,
+     *                        mention_space and preview_doc (markdown only)
      * @return array{open: string, close: string}
      */
     private static function editorChrome($dialect, $options) {
@@ -1064,6 +1069,7 @@ class FormWriterV2HTML5 extends FormWriterV2Base {
         $cleanup = $options['cleanup'] ?? null;
         $restricted = !empty($options['restricted']);
         $mention_space = (string)($options['mention_space'] ?? '');
+        $preview_doc = (string)($options['preview_doc'] ?? '');
         $sep = [null, null, null, null, null];
 
         if ($dialect === 'html') {
@@ -1139,6 +1145,9 @@ class FormWriterV2HTML5 extends FormWriterV2Base {
         }
         if ($mention_space !== '') {
             $open .= ' data-jy-ed-mention-space="' . htmlspecialchars($mention_space) . '"';
+        }
+        if ($preview_doc !== '') {
+            $open .= ' data-jy-ed-preview-doc="' . htmlspecialchars($preview_doc) . '"';
         }
         $open .= '>';
         $open .= '<div class="jy-ed-toolbar" role="toolbar" aria-label="' . htmlspecialchars($toolbar_label) . '">';

@@ -14,6 +14,8 @@ class ShoppingCart {
 	public $items;
 	public $billing_user;
 	public $last_receipt;
+	/** Something was added after last_receipt was given: it is not this cart's. */
+	public $filled_since_receipt = false;
 	public $coupon_codes = array();
 	public $extras = array();
 	public $item_id = 0;
@@ -101,6 +103,7 @@ class ShoppingCart {
 			'extras'       => is_array($this->extras) ? $this->extras : array(),
 			'item_id'      => (int)$this->item_id,
 			'last_receipt' => $this->last_receipt,
+			'filled_since_receipt' => $this->filled_since_receipt,
 		);
 	}
 
@@ -116,6 +119,7 @@ class ShoppingCart {
 		$cart->extras       = (isset($data['extras']) && is_array($data['extras'])) ? $data['extras'] : array();
 		$cart->item_id      = isset($data['item_id']) ? (int)$data['item_id'] : 0;
 		$cart->last_receipt = isset($data['last_receipt']) ? $data['last_receipt'] : null;
+		$cart->filled_since_receipt = !empty($data['filled_since_receipt']);
 		$cart->items        = array();
 
 		if (!empty($data['items']) && is_array($data['items'])) {
@@ -479,6 +483,7 @@ class ShoppingCart {
 
 		// Include ProductVersion as 6th element for easy access in views
 		$this->items[] = array(1,	$product,	$form_data, $price, $discount, $product_version);
+		$this->filled_since_receipt = true;
 
 		// Apply any pending marketing-campaign coupon captured via ?coupon= URL.
 		// This lands the discount on the cart without the user having to type the code.
@@ -819,12 +824,17 @@ class ShoppingCart {
 
 	public function get_hash() {
 		// Return a hash of this shopping cart, so between pages we can compare and make
-		// sure the contents of the cart haven't been changed
-		$hash_string = '';
-		foreach($this->items as $cart_item) {
-			$hash_string .= serialize($cart_item);
+		// sure the contents of the cart haven't been changed. Made of each line's plain
+		// data, never the product objects: those can gather state as a page uses them,
+		// and the next request's are fresh. The version's price now is part of it, so a
+		// price changed since the page was shown counts as a change.
+		$lines = array();
+		foreach($this->to_session_data()['items'] as $key => $line) {
+			$version = $this->items[$key][5];
+			$lines[] = array($line, $version ? (string)$version->get('prv_version_price') : null,
+				$version ? (string)$version->get('prv_price_type') : null);
 		}
-		return md5($hash_string);
+		return md5(serialize($lines));
 	}
 
 	/**
@@ -842,7 +852,7 @@ class ShoppingCart {
 	 */
 	public function record_payment(string $ref, string $gateway, array $extra = array()) {
 		$record = $this->to_session_data();
-		unset($record['last_receipt']);
+		unset($record['last_receipt'], $record['filled_since_receipt']);
 		$session_user = SessionControl::get_instance()->get_user_id();
 		$record['gateway'] = $gateway;
 		$record['payer_user_id'] = $session_user ? (int)$session_user : null;
@@ -918,6 +928,12 @@ class ShoppingCart {
 			$row->set('gpr_ord_order_id', (int)$order_id);
 		}
 		$row->save();
+	}
+
+	/** The receipt of what this cart just paid for. */
+	public function set_receipt(array $receipts): void {
+		$this->last_receipt = $receipts;
+		$this->filled_since_receipt = false;
 	}
 
 	public function clear_cart() {

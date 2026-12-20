@@ -10,6 +10,9 @@
  *   name             for `create` / `rename`
  *   member_id        for add_member / remove_member / set_admin
  *   is_admin         for set_admin
+ *   delete_if_last   for `leave` — the last member of a protected group agrees
+ *                    that leaving deletes it; without it the answer is
+ *                    left: false, deletes: true and a message to ask with
  *   file_id          for set_photo — an id from messenger_upload
  *   protection_level for `create`
  *   sealed_exits_only for `create` — Nothing leaves unsealed on a Private group
@@ -19,7 +22,8 @@
  * leave, and every change writes a system message so the group can see its own
  * history.
  *
- * @version 1.1.1
+ * @version 1.2.0
+ * @changelog 1.2.0 - leave takes delete_if_last; a protected group goes with its last member
  * @changelog 1.1.1 - creating a group and setting its picture run under rule_checked_write()
  * @changelog 1.1.0 - create takes sealed_exits_only (Nothing leaves unsealed)
  */
@@ -60,7 +64,17 @@ function messenger_group_logic(array $input): LogicResult {
 				break;
 
 			case 'leave':
-				$conversation->leave($user_id);
+				try {
+					$conversation->leave($user_id, filter_var($input['delete_if_last'] ?? false, FILTER_VALIDATE_BOOLEAN));
+				} catch (ConversationLastMemberException $e) {
+					return LogicResult::render(array(
+						'action'          => 'leave',
+						'conversation_id' => (int)$conversation->key,
+						'left'            => false,
+						'deletes'         => true,
+						'message'         => $e->getMessage(),
+					));
+				}
 				return LogicResult::render(array(
 					'action'          => 'leave',
 					'conversation_id' => (int)$conversation->key,

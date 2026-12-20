@@ -36,6 +36,7 @@
  * Needs assets/js/vault-crypto.js on the page before it (every emitter puts
  * it there).
  *
+ * @version 2.2.2 - on a page the browser does not trust, a key is not called wrong: it could not be checked
  * @version 2.2.1 - header: a v1 key box is refused (v1_key_retirement WP2)
  * @version 2.4.1 - runs once per page however many panels load it; the page part waits on base.js's joineryDomReady
  * @version 2.4.0 - the page's ceremonies, client check configs and step-up come from #rr-page-config, read here
@@ -63,6 +64,11 @@ window.recoveryReadiness = window.recoveryReadiness || (function () {
 	'use strict';
 
 	function VC() {
+		// The browser hands out its encryption only on a page it trusts.
+		if (window.isSecureContext === false) {
+			throw new Error('This page has no trusted https certificate, so your browser cannot use a recovery key here. ' +
+				'Open the site at its https address, once its certificate works, and try again.');
+		}
 		if (!window.VaultCrypto) {
 			throw new Error('The page\'s encryption script did not load. Reload the page and try again.');
 		}

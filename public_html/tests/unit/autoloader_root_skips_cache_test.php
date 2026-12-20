@@ -5,7 +5,7 @@
  * parallel: true
  * env: any
  * needs: []
- * covers: [includes/ClassAutoloader.php]
+ * covers: [includes/ClassAutoloader.php, public_html/plugins/**includes/*.php]
  */
 /**
  * A process running as root builds its class map itself and never reads or

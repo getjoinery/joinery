@@ -4,7 +4,7 @@
  * tier: db
  * env: dev-only
  * needs: []
- * covers: includes/VaultDeclaredHooks.php, includes/VaultConsumers.php, includes/VaultUnlock.php, includes/VaultDeferredWork.php, data/files_class.php, includes/PluginContracts.php, contracts.json
+ * covers: includes/VaultDeclaredHooks.php, includes/VaultConsumers.php, includes/VaultUnlock.php, includes/VaultDeferredWork.php, data/files_class.php, includes/PluginContracts.php, contracts.json, public_html/plugins/**plugin.json
  *
  * A plugin's vault hooks are entries in its plugin.json (VaultDeclaredHooks).
  * This suite pins the order the hooks run in (VaultChainSweep stores a

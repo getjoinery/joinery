@@ -74,7 +74,7 @@ class HostedPlanNotice {
 	 * A self-hosted site renting services from the operator — outbound mail,
 	 * the backup storage — against a paid-through date, with the site itself in
 	 * the owner's own hands. The site writes the five settings itself from
-	 * the daily status poll (ServicesStatusPoll); no billing sentence.
+	 * the hourly status poll (ServicesStatusPoll); no billing sentence.
 	 */
 	const STATE_SERVICES = 'services';
 

@@ -32,6 +32,7 @@
  * mailbox whose whole promise is that it does not. The protection ceremony
  * checks both at the raise; this is what holds them afterwards.
  *
+ * @version 1.10 - a protected mailbox in the trash says so when it keeps its last member
  * @version 1.9
  * @changelog 1.9 - $anchor_feeds: a grant decides its mailbox's sealed owner, so its writes re-seal the mailbox
  * @changelog 1.8 - permanent_delete() runs the relay-map hook: its own method had hidden the trait's
@@ -343,6 +344,12 @@ class InboundEmailMailboxGrant extends SystemBase {
 					if (intval($uid) !== intval($this->get('ieg_usr_user_id'))) {
 						$remaining[] = intval($uid);
 					}
+				}
+				if (count($remaining) === 0 && $alias->get('iea_delete_time')) {
+					throw new SystemDisplayableError(
+						$alias->get_full_address() . ' is a protected mailbox in the trash and this is its only member. '
+						. 'Restored without one, it would have no one to seal its mail to — delete the mailbox '
+						. 'permanently, or restore it and give it another member, first.');
 				}
 				if (count($remaining) === 0) {
 					throw new SystemDisplayableError(

@@ -5,6 +5,7 @@
  * parallel: true
  * env: dev-only
  * needs: []
+ * covers: [public_html/plugins/**plugin.json, public_html/theme/**theme.json]
  */
 /**
  * The version policy for core, plugins and themes (docs/plugin_developer_guide.md,

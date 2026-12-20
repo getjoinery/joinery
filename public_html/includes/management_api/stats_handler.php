@@ -9,6 +9,7 @@
  *
  * @version 1.11 - the recovery key's state, fingerprint and public half are all the key backups seal to (root's
  *                 record where there is one), from one key_report()
+ * @version 1.11 - vault_host from a CLI caller is the recorded answer
  * @version 1.10 - vault_host: counts and names of the unmet vault host checks (security_weak_spots_2026_11 WP3)
  * @version 1.9 - backup_recovery_public_key: a proven key's public half, so a copy of this site onto a server in its
  *               owner's own account is born encrypted to it (specs/site_copy_final_test.md E1)
@@ -189,13 +190,18 @@ function stats_handler($request) {
 
 	// Whether this host lets an open vault window's key reach the disk: counts
 	// and check names only, never a reason, which can name a path or device.
-	// Only from a web request: three of the checks read the calling process's
+	// Measured only in a web request: three of the checks read the calling process's
 	// own settings, and the web workers are the ones that hold windows, so a
-	// CLI caller (a problem report built from cron) would describe itself.
+	// CLI caller (a problem report built from cron) sends what a web request
+	// last recorded.
 	// Omitted on a site with no vault, which has no key to leak this way.
 	try {
-		if (VaultHostHealth::fromWebProcess() && VaultHostHealth::relevant()) {
-			$result['vault_host'] = VaultHostHealth::forStats(VaultHostHealth::summary());
+		if (VaultHostHealth::relevant()) {
+			$vault_host = VaultHostHealth::fromWebProcess()
+				? VaultHostHealth::forStats(VaultHostHealth::summary()) : VaultHostHealth::recorded();
+			if ($vault_host !== null) {
+				$result['vault_host'] = $vault_host;
+			}
 		}
 	} catch (Throwable $e) {
 		// Omit the key; an old management node ignores it anyway.

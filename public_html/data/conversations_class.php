@@ -8,7 +8,10 @@
  * the realtime NOTIFY live here because messaging is core and several consumers
  * (the messenger UI, the iOS member app, the AI participant) share these rows.
  *
- * @version 1.6
+ * @version 1.7
+ * @changelog 1.7 - permanent_delete() takes the conversation's files with it; a protected
+ *   conversation goes with its last member, when they are deleted
+ *   (delete_protected_left_by()) and when they leave (leave())
  * @changelog 1.6 - a conversation is only made with, and a group only gains, a
  *   live account that can act (assert_can_be_messaged()): no missing, deleted,
  *   disabled or placeholder user
@@ -31,6 +34,9 @@ require_once(PathHelper::getIncludePath('includes/SystemBase.php'));
 require_once(PathHelper::getIncludePath('data/messages_class.php'));
 
 class ConversationException extends SystemBaseException {}
+
+/** The last member of a protected group asked to leave without agreeing to its deletion. */
+class ConversationLastMemberException extends ConversationException {}
 
 class Conversation extends SystemBase {
 
@@ -1155,9 +1161,10 @@ class Conversation extends SystemBase {
 
 	/**
 	 * Remove a member and announce it. An admin removes anyone; leave() is the
-	 * self-service door that needs no admin rights.
+	 * self-service door that needs no admin rights, and $delete_if_last is its
+	 * argument.
 	 */
-	public function remove_participant($user_id, $actor_user_id) {
+	public function remove_participant($user_id, $actor_user_id, bool $delete_if_last = false) {
 		$user_id = (int)$user_id;
 		$is_self = ($user_id === (int)$actor_user_id);
 
@@ -1176,6 +1183,10 @@ class Conversation extends SystemBase {
 		$subject = new User($user_id, TRUE);
 		$actor   = new User($actor_user_id, TRUE);
 
+		if ($this->leaving_deletes($user_id)) {
+			return $this->delete_as_last_member($user_id, $delete_if_last);
+		}
+
 		// Before the grant goes: someone leaving a protected conversation still
 		// has to be able to write "Alice left" into it, and a moment later they
 		// no longer hold a key that opens it.
@@ -1184,15 +1195,26 @@ class Conversation extends SystemBase {
 		// An admin removing someone, or a member leaving (checked above): the
 		// membership row and grant are destroyed outright, which no member's
 		// own level reaches.
-		SystemBase::rule_checked_write(function () use ($row) { $row->permanent_delete(); });
-		$this->forget_membership();
+		$deleted = DbConnector::transaction(function () use ($row, $user_id, $delete_if_last) {
+			// Everyone else may have left since the check above.
+			$this->hold_membership();
+			if ($this->leaving_deletes($user_id)) {
+				return $this->delete_as_last_member($user_id, $delete_if_last);
+			}
+			SystemBase::rule_checked_write(function () use ($row) { $row->permanent_delete(); });
+			$this->forget_membership();
 
-		// Their key grant goes with their membership: from here the server will
-		// not open this conversation for them. What they have already read, they
-		// have already read — revocation is about what happens next.
-		SystemBase::rule_checked_write(function () use ($user_id) {
-			ConversationKeyGrant::revoke($this->key, $user_id);
+			// Their key grant goes with their membership: from here the server will
+			// not open this conversation for them. What they have already read, they
+			// have already read — revocation is about what happens next.
+			SystemBase::rule_checked_write(function () use ($user_id) {
+				ConversationKeyGrant::revoke($this->key, $user_id);
+			});
+			return false;
 		});
+		if ($deleted) {
+			return true;
+		}
 
 		// A group that has lost every admin promotes its longest-standing member,
 		// so membership never becomes unmanageable.
@@ -1205,9 +1227,148 @@ class Conversation extends SystemBase {
 		return true;
 	}
 
-	/** A member showing themselves out. */
-	public function leave($user_id) {
-		return $this->remove_participant($user_id, $user_id);
+	/**
+	 * The files that exist only as part of this conversation: what its messages
+	 * carry, and every picture the group has had. A file anything else also
+	 * uses is not one of them.
+	 *
+	 * @return int[]
+	 */
+	public function file_ids(): array {
+		$q = DbConnector::get_instance()->get_db_link()->prepare(
+			"WITH mine AS (
+			     SELECT msa_fil_file_id AS file_id
+			       FROM msa_message_attachments JOIN msg_messages ON msg_message_id = msa_msg_message_id
+			      WHERE msg_cnv_conversation_id = ?
+			     UNION
+			     SELECT eph_fil_file_id FROM eph_entity_photos
+			      WHERE eph_entity_type = 'conversation' AND eph_entity_id = ?)
+			 SELECT file_id FROM mine
+			  WHERE NOT EXISTS (
+			        SELECT 1 FROM msa_message_attachments JOIN msg_messages ON msg_message_id = msa_msg_message_id
+			         WHERE msa_fil_file_id = file_id AND msg_cnv_conversation_id IS DISTINCT FROM ?)
+			    AND NOT EXISTS (
+			        SELECT 1 FROM eph_entity_photos
+			         WHERE eph_fil_file_id = file_id
+			           AND NOT (eph_entity_type = 'conversation' AND eph_entity_id = ?))
+			  ORDER BY file_id");
+		$q->execute(array_fill(0, 4, (int)$this->key));
+		return array_map('intval', $q->fetchAll(PDO::FETCH_COLUMN));
+	}
+
+	/**
+	 * Delete the conversation, everything the deletion rules hang off it, and
+	 * its files, which the rules do not reach: they run from a file to its
+	 * attachment row, never back.
+	 */
+	public function permanent_delete($debug = false) {
+		if ($debug || !$this->key) {
+			return parent::permanent_delete($debug);
+		}
+		$own_tx = !DbConnector::get_instance()->get_db_link()->inTransaction();
+		$result = DbConnector::transaction(function () {
+			$file_ids = $this->file_ids();
+			$result = parent::permanent_delete();
+			// The conversation's own delete was admitted above; its files may
+			// have been sent by anyone in it.
+			SystemBase::rule_checked_write(function () use ($file_ids) {
+				foreach ($file_ids as $file_id) {
+					if (File::check_if_exists($file_id)) {
+						(new File($file_id, TRUE))->permanent_delete();
+					}
+				}
+			});
+			return $result;
+		});
+		// The files saw a transaction open and left their bytes to the end of
+		// the request; committed here, they can go now.
+		if ($own_tx) {
+			FileBlob::flushDeferredReclaims();
+		}
+		return $result;
+	}
+
+	/**
+	 * The protected conversations this person is the only member of. Their key
+	 * is the last one that opens them.
+	 *
+	 * @param bool $lock hold each row, so that two last members deleted at the
+	 *   same moment do not each see the other and leave the conversation behind
+	 * @return Conversation[]
+	 */
+	public static function protected_only_member(int $user_id, bool $lock = false): array {
+		$db = DbConnector::get_instance()->get_db_link();
+		$q = $db->prepare(
+			'SELECT cnv_conversation_id FROM cnv_conversations
+			   JOIN cnp_conversation_participants ON cnp_cnv_conversation_id = cnv_conversation_id
+			  WHERE cnp_usr_user_id = ?
+			  ORDER BY cnv_conversation_id' . ($lock ? ' FOR UPDATE OF cnv_conversations' : ''));
+		$q->execute(array($user_id));
+		$out = array();
+		// Membership is read per conversation, after its lock is held.
+		foreach ($q->fetchAll(PDO::FETCH_COLUMN) as $conversation_id) {
+			$conversation = new Conversation((int)$conversation_id, TRUE);
+			if ($conversation->is_sealed() && $conversation->participant_user_ids() === array($user_id)) {
+				$out[] = $conversation;
+			}
+		}
+		return $out;
+	}
+
+	/**
+	 * Delete the protected conversations a person being permanently deleted is
+	 * the last member of: nobody could open them again. User::permanent_delete()
+	 * calls this inside its transaction, once its own delete is admitted.
+	 */
+	public static function delete_protected_left_by(int $user_id): void {
+		$conversations = self::protected_only_member($user_id, true);
+		SystemBase::rule_checked_write(function () use ($conversations) {
+			foreach ($conversations as $conversation) {
+				$conversation->permanent_delete();
+			}
+		});
+	}
+
+	/**
+	 * Would this person leaving delete the conversation? Yes for the only member
+	 * of a protected one: their key is the last that opens it.
+	 */
+	public function leaving_deletes(int $user_id): bool {
+		return $this->is_sealed() && $this->participant_user_ids() === array($user_id);
+	}
+
+	/** Hold the conversation's row to the end of the transaction, and read its members afresh. */
+	private function hold_membership(): void {
+		$q = DbConnector::get_instance()->get_db_link()->prepare(
+			'SELECT 1 FROM cnv_conversations WHERE cnv_conversation_id = ? FOR UPDATE');
+		$q->execute(array((int)$this->key));
+		$this->forget_membership();
+	}
+
+	/** The last member leaving: delete the conversation, when they agreed to it. */
+	private function delete_as_last_member(int $user_id, bool $agreed): bool {
+		if (!$agreed) {
+			throw new ConversationLastMemberException(
+				'You are the last member of this protected group. Leaving deletes its messages and photos for good.');
+		}
+		return DbConnector::transaction(function () use ($user_id) {
+			$this->hold_membership();
+			if (!$this->leaving_deletes($user_id)) {
+				throw new ConversationException('The members of this group just changed. Try again.');
+			}
+			// A member may always leave; what goes with them is not theirs alone.
+			SystemBase::rule_checked_write(function () { $this->permanent_delete(); });
+			return true;
+		});
+	}
+
+	/**
+	 * A member showing themselves out. The last member of a protected group
+	 * takes the group with them, and only when $delete_if_last says they agreed
+	 * to that; otherwise ConversationLastMemberException.
+	 */
+	public function leave($user_id, bool $delete_if_last = false) {
+		return $this->remove_participant($user_id, $user_id, $delete_if_last);
 	}
 
 	/** Rename the group and announce it; an empty name clears it. */
