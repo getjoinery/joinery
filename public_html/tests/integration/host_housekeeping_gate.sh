@@ -977,6 +977,32 @@ EOF
     out="$(JOINERY_HOUSEKEEPING_ROOT="$RH" bash "$SCRIPT" 2>&1)"
     chk "a name someone gave the machine is never changed" "$(cat "$RH/etc/hostname")|$(grep -c 'named this machine' <<<"$out")" "web1|0"
 
+    echo "== A Hetzner server's network settings are taken once (section 4d, B46) =="
+    RN="$T/fs_netonce"; NETF="etc/cloud/cloud.cfg.d/91-joinery-network-once.cfg"
+    mkdir -p "$RN/etc/cloud/cloud.cfg.d" "$RN/var/lib/cloud/instance"
+    printf 'DataSourceHetzner: DataSourceHetzner\n' > "$RN/var/lib/cloud/instance/datasource"
+    out="$(JOINERY_HOUSEKEEPING_ROOT="$RN" bash "$SCRIPT" 2>&1)"
+    chk "cloud-init asks for them only on a new server, and it is said" \
+        "$(grep -v '^#' "$RN/$NETF" 2>/dev/null | tr -d ' \n')|$(grep -c 'network settings once' <<<"$out")" "updates:network:when:[boot-new-instance]|1"
+    out="$(JOINERY_HOUSEKEEPING_ROOT="$RN" bash "$SCRIPT" 2>&1)"
+    chk "a second run changes nothing" "$(grep -c 'network settings once' <<<"$out")" "0"
+    rm -f "$RN/var/lib/cloud/instance/datasource"
+    JOINERY_HOUSEKEEPING_ROOT="$RN" bash "$SCRIPT" >/dev/null 2>&1
+    chk "no source on record (cloud-init clean) leaves the file" "$([ -e "$RN/$NETF" ] && echo kept || echo gone)" "kept"
+    printf 'DataSourceAkamai: DataSourceAkamai\n' > "$RN/var/lib/cloud/instance/datasource"
+    out="$(JOINERY_HOUSEKEEPING_ROOT="$RN" bash "$SCRIPT" 2>&1)"
+    chk "the disk carried to another provider loses the file, and it is said" \
+        "$([ -e "$RN/$NETF" ] && echo written || echo none)|$(grep -c 'is not Hetzner' <<<"$out")" "none|1"
+    JOINERY_HOUSEKEEPING_ROOT="$RN" bash "$SCRIPT" >/dev/null 2>&1
+    chk "another provider's server is left as it is" "$([ -e "$RN/$NETF" ] && echo written || echo none)" "none"
+    printf 'updates:\n  network:\n    when: [boot-new-instance]\n' > "$RN/$NETF"
+    JOINERY_HOUSEKEEPING_ROOT="$RN" bash "$SCRIPT" >/dev/null 2>&1
+    chk "a file of the same name someone else wrote is kept" "$([ -e "$RN/$NETF" ] && echo kept || echo gone)" "kept"
+    rm -f "$RN/$NETF"
+    printf 'DataSourceHetzner: DataSourceHetzner\n' > "$RN/var/lib/cloud/instance/datasource"; : > "$RN/.dockerenv"
+    JOINERY_HOUSEKEEPING_ROOT="$RN" bash "$SCRIPT" >/dev/null 2>&1
+    chk "a container is left as it is" "$([ -e "$RN/$NETF" ] && echo written || echo none)" "none"
+
     echo "== An init script an OS upgrade left obsolete (grub-common, jeremytunnell-vps 2026-11-27) =="
     RI="$T/fs_initd"; mkdir -p "$RI/etc/init.d" "$RI/etc/rc2.d" "$RI/etc/rcS.d" "$RI/var/lib/dpkg"
     printf '#!/bin/sh\n# record successful boot\n' > "$RI/etc/init.d/grub-common"

@@ -4,6 +4,9 @@
 # configured and RUNNING, and Apache logging the real client, so that a ban
 # lands on an attacker and never on a proxy.
 #
+# Version: 1.63 - section 4d: at Hetzner, cloud-init takes the network settings once, for a new server, not at
+#               every boot: its refresh races the network card's renaming and left cloud-init units failed; on another
+#               provider's server the file is taken away again
 # Version: 1.62 - section 4 writes and enables zz-joinery-banner.conf on every converge (_host_files.sh 1.9):
 #               only the first install wrote it, so a server installed earlier still named its Apache
 #               version and operating system
@@ -1290,6 +1293,43 @@ if [[ "${MACHINE}" == 0 && "${IN_CONTAINER}" == 0 && -f "${HN_CONFIG}" && -f "${
             fi
             ;;
     esac
+fi
+
+section_mark "4d. A Hetzner server's network settings are taken once"
+# --- 4d. A Hetzner server's network settings are taken once --------------------
+# At Hetzner cloud-init asks for the network settings again at every boot, over
+# the network card's first name, while the settings it wrote on the first boot
+# have udev rename that card to eth0. When the name changes midway cloud-init
+# crashes, and the machine comes up with cloud-init units failed (site_copy
+# B46: seven restarts in ten on a bare Ubuntu 26.04 server). Nothing is lost by
+# asking once: the saved settings take the IPv4 address by DHCP, so one that
+# moved to this server arrives anyway, and the IPv6 address stays with the
+# server. A new server made from this one's disk still asks, for itself.
+#
+# Only where cloud-init names Hetzner as its source: another provider may move
+# an address it hands out no other way, so on any other source (a disk carried
+# to another provider) the file this script wrote is taken away again. No
+# source on record (after cloud-init clean) says nothing, and leaves it.
+NET_ONCE_FILE="${FS_ROOT}/etc/cloud/cloud.cfg.d/91-joinery-network-once.cfg"
+if [[ "${IN_CONTAINER}" == 0 && -d "${FS_ROOT}/etc/cloud/cloud.cfg.d" ]] \
+    && [[ -s "${FS_ROOT}/var/lib/cloud/instance/datasource" ]] \
+    && ! grep -qs 'DataSourceHetzner' "${FS_ROOT}/var/lib/cloud/instance/datasource" \
+    && grep -qs '^# Written by host_housekeeping.sh' "${NET_ONCE_FILE}"; then
+    rm -f "${NET_ONCE_FILE}"
+    say "removed ${NET_ONCE_FILE#"${FS_ROOT}"}: this server's cloud-init source is not Hetzner, so it takes the network settings at every boot again"
+elif [[ "${IN_CONTAINER}" == 0 && -d "${FS_ROOT}/etc/cloud/cloud.cfg.d" ]] \
+    && grep -qs 'DataSourceHetzner' "${FS_ROOT}/var/lib/cloud/instance/datasource"; then
+    CANDIDATE="$(mktemp)"
+    cat > "${CANDIDATE}" <<'EOF'
+# Written by host_housekeeping.sh (Joinery) on every run - edits here do not survive.
+updates:
+  network:
+    when: [boot-new-instance]
+EOF
+    if install_file "${NET_ONCE_FILE}" "${CANDIDATE}"; then
+        say "cloud-init takes this server's network settings once, not at every boot"
+    fi
+    rm -f "${CANDIDATE}"
 fi
 
 section_mark "5. PostgreSQL answers only locally"

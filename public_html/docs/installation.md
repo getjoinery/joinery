@@ -510,6 +510,10 @@ It applies where Apache runs the event worker model (`mods-enabled/mpm_event.loa
 
 Apache names no version and no operating system: the same script writes and enables `conf-available/zz-joinery-banner.conf` (`ServerTokens Prod`, `ServerSignature Off`) on every run, on a server and in a site container alike.
 
+#### A Hetzner server's network settings
+
+On a server whose cloud-init names Hetzner as its source, the same script writes `/etc/cloud/cloud.cfg.d/91-joinery-network-once.cfg`, which has cloud-init take the network settings once, when the server is new, and not at every boot. Hetzner's default asks again at each boot over the network card's first name, while the saved settings rename that card to `eth0`; when the two meet, cloud-init crashes and the server comes up with cloud-init units failed. An IPv4 address moved to the server still arrives, by DHCP. A server made from this one's disk asks once for itself. On a server whose source is any other provider the file is removed, so a disk carried elsewhere takes its network settings at every boot. An IPv6 address changed by hand at Hetzner is set on the server by hand too.
+
 #### What the kernel loads for an unprivileged process
 
 Any process can make the kernel load a module: by opening a socket of a family or protocol not loaded yet, by naming a netlink family, or by giving a terminal a line discipline. On a shared Docker host that process can be a stranger's PHP, and every module it loads is kernel code every site can then reach. The same script keeps that surface small on every machine (Docker host or server; never inside a container, whose kernel is the host's), on every run:
