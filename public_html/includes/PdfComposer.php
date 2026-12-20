@@ -31,6 +31,7 @@
  *
  * See docs/pdf_writer.md.
  *
+ * @version 1.2 - the images are dropped once drawn and the answer is encoded a piece at a time
  * @version 1.1
  */
 class PdfComposer implements SandboxParserInterface {
@@ -227,6 +228,7 @@ class PdfComposer implements SandboxParserInterface {
 			}
 		}
 
+		unset($images);
 		// The finished file's pages, as the library holds them now.
 		$sizes = array();
 		foreach ($pdf->page->getPages() as $made) {
@@ -267,7 +269,15 @@ class PdfComposer implements SandboxParserInterface {
 		} catch (Throwable $e) {
 			throw new DocumentTextException('pdf: the document could not be written: ' . self::words($e));
 		}
-		return (string)json_encode($answer, JSON_UNESCAPED_UNICODE) . "\n" . base64_encode($out);
+		// Encoded a piece at a time onto the one answer: encoding the whole and
+		// then joining it to the line above holds it twice. A piece's length
+		// divides by three, so the pieces join into one valid base64 text.
+		$text = (string)json_encode($answer, JSON_UNESCAPED_UNICODE) . "\n";
+		$length = strlen($out);
+		for ($at = 0; $at < $length; $at += 786432) {
+			$text .= base64_encode(substr($out, $at, 786432));
+		}
+		return $text;
 	}
 
 	/** A new library document: points, subset fonts, and no file or host it may read but the fonts. */

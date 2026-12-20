@@ -34,6 +34,7 @@
  * unsupported type, 5 = secured/encrypted document. DocumentText owns both
  * sides of this contract; nothing else parses it.
  *
+ * @version 1.1.2 - a parser is handed the only copy of its input, so one that drops it frees the memory
  * @version 1.1.1 - extractor_refuse() is declared never
  * @version 1.1.0 - runs under the parser jail: the vendor directory is an
  *   argument, class resolution is core-only, the stale-staging sweep runs
@@ -79,6 +80,16 @@ function extractor_stdin(): string {
 		exit(3);
 	}
 	return $bytes;
+}
+
+/**
+ * Hand $bytes over and keep nothing: the parser then holds the only copy, and
+ * one that is done with its input gives the memory back by unsetting it.
+ */
+function extractor_take(string &$bytes): string {
+	$taken = $bytes;
+	$bytes = '';
+	return $taken;
 }
 
 /** Report a refusal the way the parent expects it: header, reason on stderr, kind as exit code. */
@@ -194,7 +205,7 @@ if ($form === 'parser') {
 	}
 
 	try {
-		$text = $class::sandboxParse($bytes, $options);
+		$text = $class::sandboxParse(extractor_take($bytes), $options);
 	} catch (DocumentTextException $e) {
 		if ($e->category === null) $e->category = $class;
 		extractor_refuse($e);

@@ -4,6 +4,9 @@
 # configured and RUNNING, and Apache logging the real client, so that a ban
 # lands on an attacker and never on a proxy.
 #
+# Version: 1.62 - section 4 writes and enables zz-joinery-banner.conf on every converge (_host_files.sh 1.9):
+#               only the first install wrote it, so a server installed earlier still named its Apache
+#               version and operating system
 # Version: 1.61 - A host of site containers without the proxy's default site (not --multi-tenant) gets the
 #               proxy's sandbox too (proxy_default_site.sh sandbox). pg_peer_converge skips a cluster that is
 #               down and proves an online one on its own port (_pg_admin.sh 1.3).
@@ -933,6 +936,46 @@ if [[ -f "${SCRIPT_DIR}/_host_files.sh" ]]; then
             elif pidof apache2 >/dev/null 2>&1; then
                 apache2ctl graceful >/dev/null 2>&1 || systemctl reload apache2 >/dev/null 2>&1 || true
                 say "Apache reloaded"
+            fi
+        fi
+    fi
+
+    # What Apache says about itself, held on every converge: the Server header
+    # is the one word Apache. The file is the platform's own, so an edited one
+    # is written back, unlike the MPM's sizing above.
+    BANNER_CONF="${APACHE_DIR}/conf-available/zz-joinery-banner.conf"
+    BANNER_LINK="${APACHE_DIR}/conf-enabled/zz-joinery-banner.conf"
+    if [[ -d "${APACHE_DIR}/conf-available" ]]; then
+        BANNER_CHANGED=0
+        CANDIDATE="$(mktemp)"
+        host_files_write_apache_banner "${CANDIDATE}"
+        if install_file "${BANNER_CONF}" "${CANDIDATE}"; then
+            BANNER_CHANGED=1
+            say "wrote ${BANNER_CONF}: Apache names no version and no operating system"
+        fi
+        rm -f "${CANDIDATE}"
+        if [[ ! -e "${BANNER_LINK}" ]]; then
+            if [[ "${RUN_SYSTEM}" == 1 ]]; then
+                a2enconf -q zz-joinery-banner >/dev/null 2>&1 && BANNER_CHANGED=1 && say "enabled zz-joinery-banner.conf"
+                if [[ ! -e "${BANNER_LINK}" ]]; then
+                    warn "zz-joinery-banner.conf could not be enabled - Apache still names its version"
+                    FAILED=1
+                fi
+            else
+                # Override mode stands in for a2enconf so a second run has nothing to do.
+                mkdir -p "${APACHE_DIR}/conf-enabled"
+                ln -s ../conf-available/zz-joinery-banner.conf "${BANNER_LINK}"
+                say "would run: a2enconf zz-joinery-banner"
+            fi
+        fi
+        if [[ "${RUN_SYSTEM}" == 1 && "${BANNER_CHANGED}" == 1 ]] && command -v apache2ctl >/dev/null 2>&1; then
+            if apache_accepts; then
+                apache_reload
+            else
+                rm -f "${BANNER_CONF}" "${BANNER_LINK}"
+                apache2ctl -t >/dev/null 2>&1 \
+                    || warn "Apache's configuration is refused without zz-joinery-banner.conf too - the cause is elsewhere"
+                FAILED=1
             fi
         fi
     fi

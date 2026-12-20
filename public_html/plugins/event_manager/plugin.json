@@ -1,6 +1,6 @@
 {
     "name": "Event Manager",
-    "version": "0.9.7",
+    "version": "0.9.8",
     "contracts": {
         "store.fulfillment": [
             { "key": "event_registration", "class": "EventRegistrationFulfillment" }

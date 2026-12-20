@@ -263,7 +263,7 @@ $page->public_header($page_options);
                                         <div class="accordion-title"><?php echo htmlspecialchars($session_title); ?></div>
                                     </div>
                                     <div class="accordion-content">
-                                        <?php echo preg_replace('#<a.*?>(.*?)</a>#i', '\1', $event_session->get('evs_content')); ?>
+                                        <?php echo preg_replace('#<a.*?>(.*?)</a>#i', '\1', (string)$event_session->get('evs_content')); ?>
                                     </div>
                                     <?php
                                 }
@@ -283,7 +283,7 @@ $page->public_header($page_options);
                                             <div class="accordion-title"><?php echo htmlspecialchars($event_session->get('evs_title') . $time_string); ?></div>
                                         </div>
                                         <div class="accordion-content">
-                                            <?php echo preg_replace('#<a.*?>(.*?)</a>#i', '\1', $event_session->get('evs_content')); ?>
+                                            <?php echo preg_replace('#<a.*?>(.*?)</a>#i', '\1', (string)$event_session->get('evs_content')); ?>
                                         </div>
                                         <?php
                                     }
@@ -305,7 +305,7 @@ $page->public_header($page_options);
                                             <div class="accordion-title"><?php echo htmlspecialchars($event_session->get('evs_title') . $time_string); ?></div>
                                         </div>
                                         <div class="accordion-content">
-                                            <?php echo preg_replace('#<a.*?>(.*?)</a>#i', '\1', $event_session->get('evs_content')); ?>
+                                            <?php echo preg_replace('#<a.*?>(.*?)</a>#i', '\1', (string)$event_session->get('evs_content')); ?>
                                             <p class="jy-event-sesslink-p"><a href="<?php echo htmlspecialchars(PluginHelper::url('event_manager', 'my_events', 'sessions', array('evt_event_id' => $event->key)), ENT_QUOTES, 'UTF-8'); ?>" class="jy-event-sesslink">View videos and materials</a></p>
                                         </div>
                                         <?php

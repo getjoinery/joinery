@@ -78,7 +78,11 @@
 							</tr>
 							<tr>
 								<td class="p-1 text-800 fw-semi-bold">Public Link</td>
+								<?php if (trim((string)$video->get('vid_link')) !== ''): ?>
 								<td class="p-1 text-600"><a href="<?php echo htmlspecialchars($video->get_url()); ?>" target="_blank"><?php echo htmlspecialchars(LibraryFunctions::get_absolute_url($video->get_url())); ?></a></td>
+								<?php else: ?>
+								<td class="p-1 text-600">None. Edit and save the video to give it one.</td>
+								<?php endif; ?>
 							</tr>
 							<tr>
 								<td class="p-1 text-800 fw-semi-bold">Created</td>

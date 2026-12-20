@@ -131,6 +131,12 @@ chk "combined logs %a (the resolved client), not %h (the peer)" "$(grep -c '^Log
 chk "vhost_combined too" "$(grep -c '^LogFormat "%v:%p %a %l %u %t' "$CONF")" "1"
 chk "and no format logs %h" "$(grep '^LogFormat' "$CONF" | grep -c '%h')" "0"
 
+echo "== Apache names no version and no operating system =="
+BANNER="$R/etc/apache2/conf-available/zz-joinery-banner.conf"
+chk "a server installed before the banner file existed gets it" \
+    "$(grep -vE '^[[:space:]]*(#|$)' "$BANNER" 2>/dev/null | paste -sd '|')" "ServerTokens Prod|ServerSignature Off"
+chk "enabled" "$(readlink "$R/etc/apache2/conf-enabled/zz-joinery-banner.conf")" "../conf-available/zz-joinery-banner.conf"
+
 echo "== HTTP/2 for the visitors who reach this Apache (specs/apache_http2.md) =="
 H2="$R/etc/apache2/conf-available/joinery-http2.conf"
 chk "writes conf-available/joinery-http2.conf" "$( [ -f "$H2" ] && echo yes )" "yes"
@@ -234,6 +240,8 @@ R5h="$T/container_event"
 mkdir -p "$R5h/etc/apache2/conf-available" "$R5h/etc/apache2/mods-enabled"
 touch "$R5h/.dockerenv" "$R5h/etc/apache2/mods-enabled/mpm_event.load"
 out5h="$(JOINERY_HOUSEKEEPING_ROOT="$R5h" bash "$SCRIPT" 2>&1)"
+chk "a container's own Apache gets the banner file too" \
+    "$(readlink "$R5h/etc/apache2/conf-enabled/zz-joinery-banner.conf")" "../conf-available/zz-joinery-banner.conf"
 chk "a container gets no joinery-http2.conf, written or enabled" \
     "$( [ ! -e "$R5h/etc/apache2/conf-available/joinery-http2.conf" ] && [ ! -e "$R5h/etc/apache2/conf-enabled/joinery-http2.conf" ] && echo none )" "none"
 chk "and is not told a real run would enable the module" "$(echo "$out5h" | grep -c 'a2enmod http2')" "0"

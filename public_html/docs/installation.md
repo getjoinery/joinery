@@ -508,6 +508,8 @@ The Apache a visitor's browser connects to answers HTTP/2 over TLS, so a page's 
 
 It applies where Apache runs the event worker model (`mods-enabled/mpm_event.load`), which every install sets up. A site container is left on HTTP/1.1: the host's proxy speaks HTTP/1.1 to it, so `mod_http2` is not loaded there. A browser's websocket (the document editor's) opens its own HTTP/1.1 connection.
 
+Apache names no version and no operating system: the same script writes and enables `conf-available/zz-joinery-banner.conf` (`ServerTokens Prod`, `ServerSignature Off`) on every run, on a server and in a site container alike.
+
 #### What the kernel loads for an unprivileged process
 
 Any process can make the kernel load a module: by opening a socket of a family or protocol not loaded yet, by naming a netlink family, or by giving a terminal a line discipline. On a shared Docker host that process can be a stranger's PHP, and every module it loads is kernel code every site can then reach. The same script keeps that surface small on every machine (Docker host or server; never inside a container, whose kernel is the host's), on every run:

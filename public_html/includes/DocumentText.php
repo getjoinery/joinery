@@ -36,6 +36,7 @@
  *
  * See specs/safe_attachment_preview.md and docs/document_text.md.
  *
+ * @version 1.9.1 - scrub() copies a text only when it has something to mend
  * @version 1.9.0 - jailRuns(): one harmless run through the installed launcher, kept; a launcher that is
  *   installed and refuses every run (a kernel below its floor) read as a working jail. jailProbe(),
  *   jailRefusalAdvice()
@@ -2335,11 +2336,15 @@ class DocumentText {
 	/** Drop anything still not valid UTF-8, plus control bytes that are not
 	 *  whitespace (a binary run inside a "text" file). */
 	private static function scrub(string $text): string {
-		$prev = mb_substitute_character();
-		mb_substitute_character(0xFFFD);
-		$out = @mb_convert_encoding($text, 'UTF-8', 'UTF-8');
-		mb_substitute_character($prev);
-		if (!is_string($out)) $out = $text;
+		$out = $text;
+		// Valid text needs no conversion, which would hold a second copy of it.
+		if (!mb_check_encoding($text, 'UTF-8')) {
+			$prev = mb_substitute_character();
+			mb_substitute_character(0xFFFD);
+			$out = @mb_convert_encoding($text, 'UTF-8', 'UTF-8');
+			mb_substitute_character($prev);
+			if (!is_string($out)) $out = $text;
+		}
 		return (string)preg_replace('/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/', '', $out);
 	}
 
