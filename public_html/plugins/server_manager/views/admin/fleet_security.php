@@ -16,6 +16,7 @@
  * (FleetSecurityRunner). The AdvanceFleetSecurityRuns task moves a run;
  * loading this page moves it too.
  *
+ * @version 1.21 - a fix every server has is not shown as on the test servers while another fix is tried
  * @version 1.20 - a fix found and not built yet has its row: being built, on the test servers next
  * @version 1.19 - the runner's record is read only on the box fixes are issued from
  * @version 1.18 - says who a package fix is tried on when the publisher names its test sites
@@ -317,7 +318,9 @@ if ($pf_role !== 'none' || $pf_channel !== null) {
 			}
 		}
 		foreach ($pf_channel['lines'] as $source => $l) {
-			$testing = (isset($soaking[$source]) && $soaking[$source] === $l['version']) || !$pf_channel['wide'];
+			// On the box fixes are issued from, the soak's own list says which fixes are being
+			// tried; a fix every server already has stays so while another is tried beside it.
+			$testing = $soaking ? (isset($soaking[$source]) && $soaking[$source] === $l['version']) : !$pf_channel['wide'];
 			$back = (int)($pf_back[$source] ?? 0);
 			$ours = (int)($pf_ours[$source] ?? 0);
 			$where = 'On every server';

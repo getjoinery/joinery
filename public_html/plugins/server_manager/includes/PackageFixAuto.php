@@ -36,6 +36,8 @@
  * write decides what root signs. A person's Withdraw is the one request read
  * from the database, and only a build the set offers can be withdrawn.
  *
+ * @version 1.24 - a soak starts when its set is sent, not when the run that built the fix began: the page said a fix
+ *                had been on the test servers for the hours its build took, and a soak was called stuck that much early
  * @version 1.23 - a build the machine ends before it finishes (the kernel killing a build process for memory ends the
  *                whole run; the service's time limit; a restart) left no record, so the next run began it again without
  *                end (PHP 8.5 on the publishing box, 2026-12-18: six builds in 21 hours). The build in hand is noted in
@@ -545,7 +547,9 @@ class PackageFixAuto {
 				}
 				// What keeps soaking at the same build keeps the soak's start, so
 				// an incident opened since then still counts (B28).
-				$started = $now;
+				// The soak starts when the set is sent, not when the run began: a
+				// build of hours sits between the two in the run that made the fix.
+				$started = isset($opts['clock']) ? (int)call_user_func($opts['clock']) : ($opts['now'] ?? time());
 				if (isset($state['soak']['started']) && array_intersect_assoc($adds, (array)($state['soak']['sources'] ?? array()))) {
 					$started = (int)$state['soak']['started'];
 				}

@@ -346,6 +346,11 @@ $r = PackageFixAuto::run($opts(array('now' => $now, 'state' => array(), 'dispatc
 check($r['status'] === 'success' && isset($r['state']['automatic']['php8.5']) && isset($r['state']['notified']['found php8.5 CVE-2026-115560'])
 	&& strpos($r['message'], 'could not send') !== false, 'the build and the "told" mark are kept, and the failure said', $r['message']);
 
+// B17: the soak starts when the set is sent, not when the run that built the fix began.
+$sent = array(); $issued = array(); $channel = array();
+$r = PackageFixAuto::run($opts(array('now' => $now, 'state' => array(), 'clock' => function () use ($now) { return $now + 12600; })));
+check((int)($r['state']['soak']['started'] ?? 0) === $now + 12600, 'a soak is dated when its set is sent, after the build', json_encode($r['state']['soak']['started'] ?? null));
+
 // B27: a test machine that has not taken the soaking set is waited for.
 $sent = array(); $issued = array(); $channel = array();
 $nodes = array();
