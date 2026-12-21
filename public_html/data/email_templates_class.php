@@ -42,7 +42,7 @@ class EmailTemplate extends SystemBase {	public static $prefix = 'emt';
 	    'emt_subject' => array('type'=>'varchar(255)'),
 	    'emt_body' => array('type'=>'text'),
 	    'emt_create_time' => array('type'=>'timestamp(6)', 'default'=>'now()'),
-	    'emt_update_time' => array('type'=>'timestamp(6)', 'default'=>'now()'),
+	    'emt_update_time' => array('type'=>'timestamp(6)', 'default'=>'now()', 'stamp_on_save'=>true),
 	    'emt_delete_time' => array('type'=>'timestamp(6)'),
 	);
 

@@ -18,13 +18,13 @@ function post_logic(array $input): LogicResult {
 		$post = Post::get_by_link($input['slug']);
 	}
 	if (!$post || !$post->key) {
-		require_once(LibraryFunctions::display_404_page());
+		return LogicResult::not_found();
 	}
 	$page_vars['post'] = $post;
 
 	// A published post, or one this person may read anyway (unpublished or deleted).
 	if (!PublicRows::mayView($post, $session)) {
-		require_once(LibraryFunctions::display_404_page());
+		return LogicResult::not_found();
 	}
 	
 	//GET AUTHOR

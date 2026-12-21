@@ -20,13 +20,13 @@ function page_logic(array $input): LogicResult {
 		$page = Page::get_by_link($input['slug']);
 	}
 	if (!$page || !$page->key) {
-		require_once(LibraryFunctions::display_404_page());
+		return LogicResult::not_found();
 	}
 	$page_vars['page'] = $page;
 
 	// A published page, or one this person may read anyway (unpublished or deleted).
 	if (!PublicRows::mayView($page, $session)) {
-		require_once(LibraryFunctions::display_404_page());
+		return LogicResult::not_found();
 	}
 
 

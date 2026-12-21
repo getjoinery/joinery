@@ -295,6 +295,49 @@ check(!isset($stored_req[$q_opt_b->key]),
 	'an absent answer is not the same as an empty answer');
 
 // ============================================================================
+section('One bad answer saves nothing, and every question is asked in order');
+// ============================================================================
+
+// A submission is checked whole before any row is written: a page that saved
+// the good answers and refused the bad one would record half a response, and
+// the page shows what was typed again instead.
+$survey_all = sa_make_survey('all_or_nothing');
+$q_good = sa_make_question('Town', Question::TYPE_SHORT_TEXT);
+$q_bad = sa_make_question('A number', Question::TYPE_SHORT_TEXT, array('required' => 1));
+sa_attach($survey_all, $q_good, 1);
+sa_attach($survey_all, $q_bad, 2);
+$enc_all = LibraryFunctions::encode($survey_all->key);
+$res_half = harness_call_logic('logic/survey_logic.php', 'survey_logic', array(
+	'survey_id' => $enc_all,
+	'question_' . $q_good->key => 'Lyon',
+), 'POST');
+check(empty($res_half->redirect), 'a submission with one refused answer is not finished');
+check(count(sa_answers($survey_all->key, $user->key)) === 0,
+	'its good answer is not saved either', json_encode(sa_answers($survey_all->key, $user->key)));
+check(($res_half->data['submitted_answers'][$q_good->key] ?? null) === 'Lyon',
+	'the page gets back what was typed, to show it again');
+
+// More questions than one page used to hold, added out of order: all come
+// back, ordered by their place.
+$survey_long = sa_make_survey('long');
+$placed = array();
+for ($i = 35; $i >= 1; $i--) {
+	$q = sa_make_question('Question ' . $i);
+	sa_attach($survey_long, $q, $i);
+	$placed[$i] = $q->key;
+}
+$res_long = harness_call_logic('logic/survey_logic.php', 'survey_logic', array(
+	'survey_id' => LibraryFunctions::encode($survey_long->key),
+), 'GET');
+$asked = array();
+foreach ($res_long->data['survey_questions'] as $sq) {
+	$asked[] = (int)$sq->get('srq_qst_question_id');
+}
+ksort($placed);
+check(count($asked) === 35, 'all 35 questions are on the page', (string)count($asked));
+check($asked === array_map('intval', array_values($placed)), 'in the order they were placed');
+
+// ============================================================================
 section('What gets persisted');
 // ============================================================================
 

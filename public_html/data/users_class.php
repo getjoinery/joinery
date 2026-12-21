@@ -1287,7 +1287,7 @@ class User extends SystemBase {	public static $prefix = 'usr';
 	}
 
 	function actions_allowed() {
-		if ($this->get('usr_is_disabled') || $this->get('usr_is_admin_disabled')) {
+		if ($this->get('usr_is_disabled')) {
 			return FALSE;
 		}
 		return TRUE;
@@ -1960,10 +1960,6 @@ class MultiUser extends SystemMultiBase {
 
         if (isset($this->options['email_verified'])) {
             $filters[] = ['usr_email_is_verified', $this->options['email_verified'] ? "= TRUE" : "= FALSE"];
-        }
-
-        if (isset($this->options['admin_disabled'])) {
-            $filters[] = ['usr_is_admin_disabled', $this->options['admin_disabled'] ? "= TRUE" : "= FALSE"];
         }
 
         if (isset($this->options['disabled'])) {

@@ -56,11 +56,10 @@ $formwriter->textinput('startdate', 'Start Date', [
 $formwriter->textinput('enddate', 'End Date', [
 	'value' => $enddate
 ]);
-/*
-$optionvals = array("Day"=>"0", "Week"=>"1", "Month"=>"2", "Quarter"=>"3", "Year"=>"4");
-$grouping = array("Day", "Week", "Month", "Quarter", "Year");
-$formwriter->radioinput("Group by:", "interval", "radioinput", $optionvals, $interval, "BlockLabel", "", TRUE);
-*/
+$formwriter->radioinput('interval', 'Group by', [
+	'options' => ['0' => 'Day', '1' => 'Week', '2' => 'Month', '3' => 'Quarter', '4' => 'Year'],
+	'value' => (string)$interval,
+]);
 $formwriter->submitbutton('btn_submit', 'Submit');
 
 echo $formwriter->end_form();

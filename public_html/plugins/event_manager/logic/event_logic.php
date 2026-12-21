@@ -21,14 +21,14 @@ function event_logic(array $input): LogicResult {
 		$event = new Event($input['evt_event_id'], TRUE);
 	}
 	if (!$event || !$event->key) {
-		require_once(LibraryFunctions::display_404_page());
+		return LogicResult::not_found();
 	}
 
 	$instance_date = $input['date'] ?? $input['instance_date'] ?? null;
 
 	// Handle recurring event instance resolution
 	if ($instance_date && !strtotime($instance_date)) {
-		require_once(LibraryFunctions::display_404_page());
+		return LogicResult::not_found();
 	}
 
 	if ($instance_date && $event->is_recurring_parent()) {
@@ -41,7 +41,7 @@ function event_logic(array $input): LogicResult {
 			// Virtual instance — display only, registration not yet open. A
 			// date of an event the visitor may not open is not there either.
 			if (!PublicRows::mayView($event, $session)) {
-				require_once(LibraryFunctions::display_404_page());
+				return LogicResult::not_found();
 			}
 			$virtual = $resolved;
 			$page_vars['event'] = $virtual;
@@ -71,11 +71,11 @@ function event_logic(array $input): LogicResult {
 			return LogicResult::render($page_vars);
 		} else {
 			// Date doesn't match pattern — 404
-			require_once(LibraryFunctions::display_404_page());
+			return LogicResult::not_found();
 		}
 	} else if ($instance_date && !$event->is_recurring_parent()) {
 		// Slug belongs to a non-recurring event but date was provided — 404
-		require_once(LibraryFunctions::display_404_page());
+		return LogicResult::not_found();
 	} else if (!$instance_date && $event->is_recurring_parent()) {
 		// Bare parent URL — redirect to next upcoming instance
 		$next_dates = $event->compute_occurrence_dates(date('Y-m-d'), 1);
@@ -83,12 +83,12 @@ function event_logic(array $input): LogicResult {
 			return LogicResult::redirect(Event::page_url($event, $next_dates[0]));
 		}
 		// No upcoming instances — 404
-		require_once(LibraryFunctions::display_404_page());
+		return LogicResult::not_found();
 	}
 
 	$page_vars['event'] = $event;
 	if (!PublicRows::mayView($event, $session)) {
-		require_once(LibraryFunctions::display_404_page());
+		return LogicResult::not_found();
 	}
 
 		

@@ -40,6 +40,7 @@
  * Every state change writes one [DNS_RECOVERY] log line: account, domain,
  * state. Never the secret, and never the record's value.
  *
+ * @version 1.3 - its reset codes are PASSWORD_RESET codes
  * @version 1.2 - an old passkey no longer lifts the 30 days by itself: it opens the review to its session, and the
  *               holder's answer lifts them (confirmMine()) or first removes what the recovery let in (disown())
  * @version 1.1 - finding the nameservers shares the proof's time budget and its cap on hosts; the hold after a
@@ -637,7 +638,7 @@ final class DnsRecovery {
 			}
 			$code = PasswordResetAuthorizers::issueResetCode($user);
 			$q = $db->prepare('SELECT act_activation_code_id FROM act_activation_codes WHERE act_code = ? AND act_purpose = ?');
-			$q->execute(array(strtolower($code), Activation::EMAIL_VERIFY));
+			$q->execute(array(strtolower($code), Activation::PASSWORD_RESET));
 			$db->prepare('UPDATE drw_dns_recovery_waits SET drw_reset_code_id = ?, drw_last_confirmed_time = NOW()
 				WHERE drw_dns_recovery_wait_id = ?')->execute(array((int)$q->fetchColumn(), $wait_id));
 			self::logState($wait, $user, 'reset code issued');
@@ -658,7 +659,7 @@ final class DnsRecovery {
 		$q = DbConnector::get_instance()->get_db_link()->prepare(
 			'SELECT act_code FROM act_activation_codes WHERE act_activation_code_id = ? AND act_purpose = ?
 			   AND act_delete_time IS NULL AND act_expires_time > NOW()');
-		$q->execute(array($code_id, Activation::EMAIL_VERIFY));
+		$q->execute(array($code_id, Activation::PASSWORD_RESET));
 		$code = $q->fetchColumn();
 		return $code === false ? null : (string)$code;
 	}
@@ -680,7 +681,7 @@ final class DnsRecovery {
 		$q = DbConnector::get_instance()->get_db_link()->prepare(
 			'SELECT act_activation_code_id FROM act_activation_codes WHERE act_code = ? AND act_purpose = ?
 			   AND act_delete_time IS NULL AND act_expires_time > NOW()');
-		$q->execute(array(strtolower($act_code), Activation::EMAIL_VERIFY));
+		$q->execute(array(strtolower($act_code), Activation::PASSWORD_RESET));
 		$code_id = (int)$q->fetchColumn();
 		if ($code_id <= 0) {
 			return null;

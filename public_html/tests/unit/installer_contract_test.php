@@ -230,6 +230,30 @@ check(substr_count($secrets_src, '( umask 077; : > "${tmp}" ) || return 1') === 
 $site_start_src = (string)file_get_contents(dirname(__DIR__, 3) . '/maintenance_scripts/install_tools/_site_start.sh');
 check(strpos($site_start_src, 'config/admin_password_not_set" ]; then') !== false && strpos($site_start_src, '--docker-mode --admin-password-only') !== false,
 	'a container whose first boot set no admin password tries again at its next start');
+// A bare '|| true' inside the && chain swallowed the failure of every step
+// before it, a failed first setup included (12-06 handover rehearsal).
+check(preg_match('/\|\| true && \\\\\s*$/m', $site_start_src) === 0,
+	'no step of the start chain ends in a bare || true, which would swallow an earlier failure');
+$init_at = strpos($site_start_src, '--docker-mode) || \\');
+$refuse_at = strpos($site_start_src, 'config/site_init_failed" ]; then');
+check($init_at !== false && strpos($site_start_src, ': > "/var/www/html/${SITENAME}/config/site_init_failed"', (int)$init_at) !== false
+	&& $refuse_at !== false && $refuse_at < $init_at,
+	'a failed first setup is marked, and a start refuses while the mark is there');
+$pg_start_at = strpos($site_start_src, 'PG_IMAGE_MAJOR=');
+check($refuse_at !== false && $pg_start_at !== false && $refuse_at < $pg_start_at && $refuse_at < strpos($site_start_src, 'pg_ctl" start'),
+	'the refusal comes before PostgreSQL is looked at or started, so a refused start starts nothing');
+check(strpos($install_src, 'site_engine inspect -f \'{{.State.Status}} {{.State.ExitCode}}\' "$SITENAME"') !== false
+	&& strpos($install_src, '"exited "[1-9]*|"restarting "*|"dead "*)') !== false,
+	'the Docker install asks the engine whether the container stopped, since its config is the container\'s volume, not the host\'s');
+$stopped_case = ($p = strpos($install_src, '"exited "[1-9]*|"restarting "*|"dead "*)')) !== false ? substr($install_src, $p, 900) : '';
+check(strpos($stopped_case, 'site_engine stop "$SITENAME"') !== false
+	&& strpos($stopped_case, 'site_engine stop') < strpos($stopped_case, 'exit 1')
+	&& strpos($stopped_case, 'and has been stopped; the site is not installed.') !== false,
+	'a container that stopped during its start is stopped for good, so its restart policy does not loop it, and the install says so');
+check(substr_count($site_start_src, 'Run the install again with -y --wipe-data') === 2 && strpos($install_src, 'run the install again with -y --wipe-data') !== false,
+	'a refused or failed first setup says the one way back: install again with --wipe-data');
+check(preg_match('/exec apache2ctl -D FOREGROUND; fi\n(#[^\n]*\n)*echo "FATAL: \$\{SITENAME\}\'s start stopped: a step above failed[^\n]*\nexit 1\n$/', $site_start_src) === 1,
+	'a start whose chain stopped ends by saying so, after the line a good start never returns from');
 // umask: what the installer makes is read by www-data (live check 2026-12-19:
 // under a caller's umask 077 the password and the plugin bundle failed).
 check(preg_match('/^umask 022$/m', $install_src) === 1 && preg_match('/^umask 022$/m', $site_init_src) === 1,

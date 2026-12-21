@@ -21,7 +21,7 @@ function video_logic(array $input): LogicResult {
 		$video = Video::get_by_link($input['slug']);
 	}
 	if (!$video || !$video->key) {
-		require_once(LibraryFunctions::display_404_page());
+		return LogicResult::not_found();
 	}
 	$page_vars['video'] = $video;
 
@@ -30,7 +30,7 @@ function video_logic(array $input): LogicResult {
 	}
 	else {
 		if(!$video->is_viewable($session)){
-			require_once(LibraryFunctions::display_404_page());	
+			return LogicResult::not_found();
 		}
 	}	
 	

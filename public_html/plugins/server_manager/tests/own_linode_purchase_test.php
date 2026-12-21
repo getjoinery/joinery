@@ -28,6 +28,13 @@ if (php_sapi_name() !== 'cli') { echo "This test must be run from the command li
 
 require_once(__DIR__ . '/../../../tests/lib/harness.php');
 harness_boot();
+// The buyer's sign-in address must be at a domain that takes mail (the setup
+// form asks DNS). This suite answers DNS itself, so no lookup leaves the box.
+require_once(PathHelper::getIncludePath('tests/lib/dns_fixtures.php'));
+$buyer_mail_dns = new FakeDnsBackend(array('buyer-mail.test|' . DNS_MX => array(array('target' => 'mx.buyer-mail.test', 'pri' => 10))));
+DnsResolver::setBackend($buyer_mail_dns);
+harness_defer(function () { DnsResolver::clearBackend(); });
+
 
 // The plans and the bundle on offer are read from the products this box has
 // live. A box with its own hosting or services products switched on (a
@@ -93,7 +100,7 @@ function ol_product(string $name, string $link, array $fields, string $price, st
 
 function ol_post(string $plan, string $domain, bool $services = false): array {
 	$post = array('plan' => $plan, 'cvp_domain_source' => 'own', 'cvp_domain' => $domain,
-		'cvp_sitename' => '', 'cvp_buyer_email' => 'admin@example.com', 'licence_use' => 'free');
+		'cvp_sitename' => '', 'cvp_buyer_email' => 'admin@buyer-mail.test', 'licence_use' => 'free');
 	if ($services) {
 		$post['with_services'] = '1';
 	}

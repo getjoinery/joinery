@@ -62,6 +62,9 @@ interface FileRemote {
  * File — uploaded file records: storage (local/cloud), visibility, resizing,
  * serving gates, and signed URLs (docs/file_signed_urls.md).
  *
+ * @version 1.29.2 - a file stored as .bin under its own extension's name (vault_kdbx_ab12cd34.bin) downloads as
+ *                  its uploader named it (vault.kdbx), not vault.kdbx.bin
+ * @version 1.29.1 - parse_range_header() is ByteRange::parse(), shared with the static file path
  * @version 1.29.0 - a plugin's decrypt hooks are entries in its manifest (contracts.file_decrypt, file_decrypt_stream);
  *                    a file whose hook could not be read is answered 503, never sent as stored
  * @version 1.28.0 - prime_blobs(): a list of files reads its stored-bytes rows in one query, not one per file
@@ -1281,42 +1284,7 @@ public static function get_by_name($name, $search_deleted = false) {
 	 * @return array{start:int,end:int}|null|false range, null to ignore, false = unsatisfiable (416)
 	 */
 	public static function parse_range_header($header, $total) {
-		if (!is_string($header) || trim($header) === '') {
-			return null;
-		}
-		$total = (int)$total;
-		if (!preg_match('/^\s*bytes\s*=\s*(\d*)\s*-\s*(\d*)\s*$/i', $header, $m)) {
-			return null; // multi-range, another unit, or malformed — serve it whole
-		}
-		$first = $m[1];
-		$last  = $m[2];
-		if ($first === '' && $last === '') {
-			return null;
-		}
-
-		if ($first === '') {
-			// Suffix form: the last N bytes. N of 0 asks for nothing, which is
-			// the one suffix form that cannot be satisfied.
-			$suffix = (int)$last;
-			if ($suffix <= 0 || $total <= 0) {
-				return false;
-			}
-			$start = max(0, $total - $suffix);
-			return array('start' => $start, 'end' => $total - 1);
-		}
-
-		$start = (int)$first;
-		if ($total <= 0 || $start >= $total) {
-			return false;
-		}
-		$end = ($last === '') ? $total - 1 : (int)$last;
-		if ($end < $start) {
-			return false;
-		}
-		if ($end > $total - 1) {
-			$end = $total - 1; // a client may ask past the end; clamp, do not refuse
-		}
-		return array('start' => $start, 'end' => $end);
+		return ByteRange::parse($header, $total);
 	}
 
 	/**
@@ -1475,8 +1443,16 @@ public static function get_by_name($name, $search_deleted = false) {
 	 */
 	private function content_disposition($content_type) {
 		$shown = basename(str_replace('\\', '/', (string)$this->get_name()));
-		$stored_ext = pathinfo((string)$this->get('fil_name'), PATHINFO_EXTENSION);
-		if ($stored_ext !== '' && strcasecmp(pathinfo($shown, PATHINFO_EXTENSION), $stored_ext) !== 0) {
+		$stored = (string)$this->get('fil_name');
+		$stored_ext = pathinfo($stored, PATHINFO_EXTENSION);
+		$shown_ext = pathinfo($shown, PATHINFO_EXTENSION);
+		// A name minted for an extension not stored as itself keeps it inside
+		// the stored name (vault.kdbx is stored vault_kdbx_ab12cd34.bin): the
+		// file is still the kind its uploader named, so it saves under that
+		// name. A title renamed to another extension gets the stored one.
+		$kept_inside = $stored_ext === 'bin' && $shown_ext !== ''
+			&& preg_match('/_' . preg_quote(strtolower($shown_ext), '/') . '_[a-z0-9]{1,8}\.bin$/', strtolower($stored)) === 1;
+		if ($stored_ext !== '' && strcasecmp($shown_ext, $stored_ext) !== 0 && !$kept_inside) {
 			$shown .= '.' . $stored_ext;
 		}
 		$ascii = preg_replace('/[^A-Za-z0-9 ._()-]/', '_', $shown);

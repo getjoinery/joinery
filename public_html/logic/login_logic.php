@@ -20,7 +20,6 @@ require_once(PathHelper::getIncludePath('includes/LogicResult.php'));
 
 	$page_vars = array();
 	// Check if the page was requested with jQuery, if so, we should process this page differently
-	$ajax = !(empty($_SERVER['HTTP_X_REQUESTED_WITH']) || $_SERVER['HTTP_X_REQUESTED_WITH'] != 'XMLHttpRequest');
 
 	// AJAX requests will be handled by the new ErrorManager system
 
@@ -33,11 +32,7 @@ require_once(PathHelper::getIncludePath('includes/LogicResult.php'));
 		// kept whether or not an account has it, and every refusal reads the
 		// same, so the limit says nothing about which accounts exist. Passkey
 		// sign-in keeps its own count (passkey_login).
-		$too_many_attempts = function () use ($ajax) {
-			if ($ajax) {
-				require_once(__DIR__ . '/../includes/Exceptions/AuthenticationException.php');
-				throw new AuthenticationException('Too many failed login attempts. Please try again in 15 minutes.');
-			}
+		$too_many_attempts = function () {
 			return LogicResult::redirect('/login?msgtext=too_many_attempts');
 		};
 		if (!RequestLogger::check_attempt_limit('login', 10, 900, false)) {
@@ -51,23 +46,12 @@ require_once(PathHelper::getIncludePath('includes/LogicResult.php'));
 		// form a new token) is sent back to a fresh form with a message saying
 		// so: nothing was checked, so it is not a failed sign-in.
 		if (!SessionControl::form_token_issued($input['_csrf_token'] ?? '')) {
-			if ($ajax) {
-				throw new AuthenticationException('This sign-in form had gone out of date. Reload the page and sign in again.');
-			}
 			return LogicResult::redirect('/login?msgtext=form_expired');
 		}
 
 		if ((empty($input['email']) && empty($input['lbx_email'])) ||
 			(empty($input['password']) && empty($input['lbx_password']))) {
-			if ($ajax) {
-				require_once(__DIR__ . '/../includes/Exceptions/ValidationException.php');
-				throw new ValidationException('Please enter both your email or username and a password to login.', [
-					'email' => 'Email or username is required',
-					'password' => 'Password is required'
-				]);
-			} else {
-				return LogicResult::redirect('/login?retry=1');
-			}
+			return LogicResult::redirect('/login?retry=1');
 		}
 
 		$email = empty($input['email']) ? $input['lbx_email'] : $input['email'];
@@ -106,28 +90,18 @@ require_once(PathHelper::getIncludePath('includes/LogicResult.php'));
 				$failure['user_id'] = $user->key;
 			}
 			RequestLogger::log('login', 'login_attempt', false, $failure);
-			if ($ajax) {
-				require_once(__DIR__ . '/../includes/Exceptions/AuthenticationException.php');
-				throw new AuthenticationException('Your username or password was incorrect. Please try again, or sign up if you don\'t have an account.');
-			} else {
-				// The typed address waits in the session for the retry form,
-				// never in the URL (history, access logs, referers).
-				$_SESSION['login_retry_email'] = (string)$email;
-				return LogicResult::redirect('/login?retry=1');
-			}
+			// The typed address waits in the session for the retry form,
+			// never in the URL (history, access logs, referers).
+			$_SESSION['login_retry_email'] = (string)$email;
+			return LogicResult::redirect('/login?retry=1');
 		}
 
 		// Check IP restriction (if configured for this user): the same
 		// auth-grade address the API key restriction reads.
 		$client_ip = (string)SessionControl::get_client_ip(true);
 		if (!$user->is_ip_allowed($client_ip)) {
-			if ($ajax) {
-				require_once(__DIR__ . '/../includes/Exceptions/AuthenticationException.php');
-				throw new AuthenticationException('Login from this IP address (' . $client_ip . ') is not permitted for this account.');
-			} else {
-				$_SESSION['login_retry_email'] = (string)$email;
-				return LogicResult::redirect("/login?retry=1&ip_blocked=1&ip=" . rawurlencode($client_ip));
-			}
+			$_SESSION['login_retry_email'] = (string)$email;
+			return LogicResult::redirect("/login?retry=1&ip_blocked=1&ip=" . rawurlencode($client_ip));
 		}
 
 		// Here we know the user/password was good and IP is allowed
@@ -144,10 +118,6 @@ require_once(PathHelper::getIncludePath('includes/LogicResult.php'));
 		if($settings->get_setting('activation_required_login') && $user->get('usr_email')){
 			if(!$user->get('usr_is_activated')){
 				Activation::email_activate_send($user);
-				if ($ajax) {
-					require_once(__DIR__ . '/../includes/Exceptions/AuthenticationException.php');
-					throw new AuthenticationException('This account requires email activation before signing in. An activation email has been sent to ' . $user->get('usr_email') . ' — click the link inside to activate.');
-				}
 				return LogicResult::redirect('/login?msgtext=activation_sent&e=' . rawurlencode($user->get('usr_email')));
 			}
 		}
@@ -177,9 +147,6 @@ require_once(PathHelper::getIncludePath('includes/LogicResult.php'));
 			$_SESSION['totp_pending_expires']  = time() + 600;
 			unset($_SESSION['totp_pending_from_cookie']);
 
-			if ($ajax) {
-				return LogicResult::redirect('/verify-totp');
-			}
 			return LogicResult::redirect('/verify-totp');
 		}
 

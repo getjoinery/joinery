@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+#VERSION 3.76 - a Docker site whose first setup failed in its container (config/site_init_failed) fails the install
 #VERSION 3.75 - the closing note on SSH login says that trying it three times bans the address for an hour (fail2ban)
 #VERSION 3.74 - every run sets umask 022 first: a caller's 077 made the site root, config and the container build context root-only,
 #               so the admin password and the plugin bundle (run as www-data) failed on a fresh install. A site stopped for the port
@@ -6829,6 +6830,24 @@ EOF
     [ -n "$LOOK_SECRET" ] && PROBE_COOKIE="joinery_look=${LOOK_SECRET}"
 
     while [ $ATTEMPT -le $MAX_ATTEMPTS ]; do
+        # A start that stopped (a first setup that failed marks its config
+        # and refuses every later start) is never a finished install. The
+        # config is the container's volume, not the host's, and an exited
+        # container answers no exec: its state is what the engine knows. An
+        # engine that cannot answer yet reads as no state (set -e is on).
+        CT_STATE="$(site_engine inspect -f '{{.State.Status}} {{.State.ExitCode}}' "$SITENAME" 2>/dev/null)" || true
+        case "$CT_STATE" in
+            "exited "[1-9]*|"restarting "*|"dead "*)
+                # Stopped, so its restart policy does not start it again and
+                # again on a refusal (unless-stopped keeps it stopped across a
+                # reboot too).
+                site_engine stop "$SITENAME" > /dev/null 2>&1 || true
+                print_error "The site's container stopped during its start ($CT_STATE) and has been stopped; the site is not installed."
+                site_engine logs --tail 20 "$SITENAME" 2>&1 | sed 's/^/    /'
+                print_error "If its first setup failed, run the install again with -y --wipe-data: nothing of this site is worth keeping."
+                exit 1
+                ;;
+        esac
         print_info "Checking site availability (attempt $ATTEMPT/$MAX_ATTEMPTS)..."
 
         # Probe the site the way a user will reach it: same URL, but carrying

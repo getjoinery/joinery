@@ -37,6 +37,7 @@
  * (the address checks in tests/unit/plugin_address_literals_test.php allow
  * this file by name).
  *
+ * @version 1.8.0 - email_lists is adopted (stamp 7): a site with mailing lists that lacks the plugin gets it
  * @version 1.7.0 - links inside a block setting that holds HTML are rewritten too; stamp 6 runs every move over the blocks again
  * @version 1.6.1 - a row is installed when it has an install id, not an install time (the sync stamps one on every row)
  * @version 1.6.0 - pages moved into joinery_pages (ADOPT, stamp 5); each ADOPT entry names its area word, and absentPluginWord() lets the homepage tell a moved plugin's page that is not here
@@ -56,7 +57,7 @@ class PluginAddressMoves {
 	const SETTING = 'plugin_address_moves_done';
 
 	/** The newest stamp a move carries: a site holding it has had every move. */
-	const STAMP = '6';
+	const STAMP = '7';
 
 	/**
 	 * The stamp the blocks' HTML settings were first read in. Before it only
@@ -77,6 +78,7 @@ class PluginAddressMoves {
 	const ADOPT = array(
 		'joinery_blog'  => array('pst_posts', 'blog_active', 4, 'blog'),
 		'joinery_pages' => array('pag_pages', 'page_contents_active', 5, 'page'),
+		'email_lists'   => array('mlt_mailing_lists', 'mailing_lists_active', 7, 'lists'),
 	);
 
 	/**

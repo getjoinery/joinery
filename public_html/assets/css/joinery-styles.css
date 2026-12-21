@@ -2202,7 +2202,8 @@ dialog.jy-ui.cal-form-dialog[open] { display: block; overflow-y: auto; }
 .jy-settings-nav-link.active { background: var(--jy-color-bg-muted, #eef2f7); font-weight: 600; }
 .jy-settings-content { flex: 1; min-width: 0; }
 @media (max-width: 768px) {
-  .jy-settings-layout { flex-direction: column; }
+  /* stretch, so the content takes the screen's width and its own wide parts wrap or scroll */
+  .jy-settings-layout { flex-direction: column; align-items: stretch; }
   .jy-settings-nav { position: static; flex-direction: row; flex-wrap: wrap; width: 100%; }
 }
 .jy-ui .jy-row-center { display: flex; gap: var(--jy-space-4); align-items: center; }

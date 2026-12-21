@@ -35,7 +35,7 @@ function profile_dashboard_logic(array $input): LogicResult {
 	// ---------------------------------------------------------------
 	// USER CARD
 	// ---------------------------------------------------------------
-	$first_address = (new MultiAddress(array('user_id' => $user->key)))->first();
+	$first_address = Address::ForUser($user->key);
 	$address_string = $first_address ? $first_address->get_address_string(', ') : '';
 
 	$out['user'] = array(

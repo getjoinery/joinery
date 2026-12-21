@@ -193,10 +193,10 @@ php_as_request('http', '203.0.113.9');
 $user = new User($user->key, true);
 check($user->check_password('Ordinary_change_4') && exposed_time($user) !== null, 'marked again by a plain-http sign-in');
 php_as_request('https', '203.0.113.9');
-$code = Activation::getTempCode($user->key, '1 day', Activation::EMAIL_VERIFY);
+$code = Activation::getTempCode($user->key, '1 day', Activation::PASSWORD_RESET);
 $res = harness_call_logic('logic/password_reset_2_logic.php', 'password_reset_2_logic',
 	array('act_code' => $code, 'usr_password' => 'Ordinary_change_4', 'usr_password_again' => 'Ordinary_change_4'), 'POST');
-check($res->error !== null && exposed_time($user) !== null && Activation::checkTempCode($code, Activation::EMAIL_VERIFY),
+check($res->error !== null && exposed_time($user) !== null && Activation::checkTempCode($code, Activation::PASSWORD_RESET),
 	'the same password is refused over HTTPS, and the code is still good for another try', (string)$res->error);
 $res = harness_call_logic('logic/password_reset_2_logic.php', 'password_reset_2_logic',
 	array('act_code' => $code, 'usr_password' => 'Reset_over_https_5', 'usr_password_again' => 'Reset_over_https_5'), 'POST');

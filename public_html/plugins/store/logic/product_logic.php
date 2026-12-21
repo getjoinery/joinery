@@ -36,7 +36,7 @@ function product_logic(array $input): LogicResult {
 		$product = new Product($product_id, TRUE);
 	}
 	if (!$product || !$product->key) {
-		require_once(LibraryFunctions::display_404_page());
+		return LogicResult::not_found();
 	}
 
 	if(!empty($input['product_version_id'])){
@@ -56,7 +56,7 @@ function product_logic(array $input): LogicResult {
 
 	// An active product, or one this person may read anyway (inactive or deleted).
 	if (!PublicRows::mayView($product, $session)) {
-		require_once(LibraryFunctions::display_404_page());
+		return LogicResult::not_found();
 	}
 	$page_vars['product'] = $product;
 

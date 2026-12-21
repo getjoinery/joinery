@@ -304,6 +304,13 @@ try {
 		'A, in neither message, is shown none and told of none', 'status ' . $r['status'] . ' num_results ' . json_encode($r['json']['num_results'] ?? null));
 	$r = api_request('GET', '/api/v1/Messages?numperpage=50&user_id_recipient=' . $user_b->key, $hs);
 	check(($r['json']['num_results'] ?? -1) >= 2, 'staff at the read level get the whole count', 'got ' . json_encode($r['json']['num_results'] ?? null));
+	// The same for an address: a member cannot learn whether another person
+	// has an account by asking for it. The answer is the same for an address
+	// that has one and an address that has none.
+	$taken = api_request('GET', '/api/v1/Users?usr_email=' . rawurlencode((string)$user_b->get('usr_email')), $ha);
+	$free = api_request('GET', '/api/v1/Users?usr_email=' . rawurlencode('nobody-' . $suffix . '@example.invalid'), $ha);
+	check($taken['status'] === $free['status'] && $taken['raw'] === $free['raw'],
+		'asking for a registered address answers exactly as for an unknown one', $taken['status'] . ' / ' . $free['status']);
 
 	// ------------------------------------------------------------------
 	section('Layer 3 — write floor (privileged + credential columns dropped)');

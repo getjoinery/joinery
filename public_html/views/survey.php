@@ -43,7 +43,9 @@
                         $question = new Question($survey_question->get('srq_qst_question_id'), true);
 
                         $answer_fill = null;
-                        foreach ($page_vars['survey_answers'] as $survey_answer):
+                        if (array_key_exists($question->key, $page_vars['submitted_answers'] ?? array())) {
+                            $answer_fill = $page_vars['submitted_answers'][$question->key];
+                        } else foreach ($page_vars['survey_answers'] as $survey_answer):
                             if ($survey_answer->get('sva_qst_question_id') == $question->key) {
                                 if ($question->get('qst_type') == Question::TYPE_CHECKBOX_LIST) {
                                     $answer_fill = explode(',', $survey_answer->get('sva_answer'));

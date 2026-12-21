@@ -20,6 +20,7 @@
  *
  * Run: php tests/run.php --only=tests/services/service_skeleton_test.php
  *
+ * @version 1.2 - getjoinery backup storage asks again only when getjoinery could not be reached
  * @version 1.1 - a deployment with no secret_box_key
  * @version 1.0
  */
@@ -118,6 +119,7 @@ try {
 } catch (ServiceClientException $e) {
 	check($e->getMessage() === 'Could not reach harness service: Could not resolve host',
 		'a transport failure says the service could not be reached', $e->getMessage());
+	check($e instanceof ServiceUnreachableException, 'a transport failure is a ServiceUnreachableException, so a caller can ask again');
 }
 $client->reply = array('body' => json_encode(array('status' => 'ok')), 'http' => 200, 'error' => '');
 check($client->call('fleet_status', array()) === array(), 'a 200 with no data array answers an empty array');
@@ -256,5 +258,45 @@ check($step === ServiceTenantLadder::STEP_CHECKED && $row->get('hst_check_time')
 
 check(ServiceTenantLadder::STATES === array('provisioning', 'active', 'suspended', 'released'),
 	'the shared vocabulary is the four states');
+
+section('Backup storage asks again only when getjoinery could not be reached');
+// The broker decides by the kind of failure, not by the wording of it.
+class SskFlakyShelfClient {
+	public $calls = 0;
+	public $failures = array();
+	public function shelfBeginRun($profile, $chain, $artifacts) {
+		$this->calls++;
+		$next = array_shift($this->failures);
+		throw $next ?? new ServiceClientException('getjoinery: no more answers');
+	}
+}
+$fake = new SskFlakyShelfClient();
+ServicesShelfBroker::$client_for_tests = $fake;
+$broker = new ServicesShelfBroker(new BackupTarget(NULL), $fake);
+$call = new ReflectionMethod('ServicesShelfBroker', 'call');
+$fake->failures = array(new ServiceUnreachableException('Could not reach getjoinery: timeout'),
+	new ServiceClientException('getjoinery: That storage is full.'));
+try {
+	$call->invoke($broker, 'begin', array());
+	check(false, 'a refusal after an outage is thrown');
+} catch (S3SignerException $e) {
+	check($fake->calls === 2, 'an unreachable getjoinery is asked again, and a refusal is not', (string)$fake->calls);
+	check($e->getMessage() === 'getjoinery: That storage is full.', 'the refusal is passed on with its sentence', $e->getMessage());
+}
+$fake->calls = 0;
+$fake->failures = array(new ServiceClientException('getjoinery: The key could not reach that storage space.'));
+try {
+	$call->invoke($broker, 'begin', array());
+} catch (S3SignerException $e) {
+	check($fake->calls === 1, 'a refusal whose wording says could not reach is not asked again', (string)$fake->calls);
+}
+$fake->calls = 0;
+$fake->failures = array_fill(0, 5, new ServiceUnreachableException('Could not reach getjoinery: timeout'));
+try {
+	$call->invoke($broker, 'begin', array());
+} catch (S3SignerException $e) {
+	check($fake->calls === ServicesShelfBroker::ATTEMPTS, 'an outage is asked ATTEMPTS times, then given up', (string)$fake->calls);
+}
+ServicesShelfBroker::$client_for_tests = null;
 
 harness_finish();

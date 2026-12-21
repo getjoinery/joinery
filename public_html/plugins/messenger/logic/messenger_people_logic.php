@@ -75,8 +75,7 @@ function messenger_people_logic(array $input): LogicResult {
 		if ($id === User::USER_SYSTEM || $id === User::USER_DELETED) {
 			continue;
 		}
-		if ($user->get('usr_delete_time') || $user->get('usr_is_disabled')
-			|| $user->get('usr_is_admin_disabled')) {
+		if ($user->get('usr_delete_time') || $user->get('usr_is_disabled')) {
 			continue;
 		}
 		$people[] = array(

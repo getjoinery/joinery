@@ -14,12 +14,13 @@
  *           SubscriptionTier) and 'tier_name' added, in tier order
  *   notice  HTML from the provider to show above the plans, or null
  *
+ * @version 1.0.2 - with no live offer the page answers LogicResult::not_found()
  * @version 1.0.1 - the list is TierOfferRegistry::plans()
  * @version 1.0.0
  */
 function pricing_logic(array $input): LogicResult {
 	if (!TierOfferRegistry::isLive()) {
-		LibraryFunctions::display_404_page();
+		return LogicResult::not_found();
 	}
 
 	$period = (($input['page'] ?? '') === 'year') ? 'year' : 'month';

@@ -15,6 +15,7 @@
  * No API descriptor, on purpose: an action would take a form's values with
  * no form drawn and no spam check run (P9).
  *
+ * @version 1.2 - an unknown page or a honeypot post answers LogicResult::not_found()
  * @version 1.1 - the cache judges the request's own query (reviewer2 R3); POST forms counted by the cleaner (R1)
  * @version 1.0
  */
@@ -25,7 +26,7 @@ function sandbox_public_page_logic(array $input): LogicResult {
 	// Which plugin and page come from the address alone.
 	$found = SandboxPublicPages::forPath($path);
 	if ($found === null) {
-		LibraryFunctions::display_404_page();
+		return LogicResult::not_found();
 	}
 	$plugin = $found['plugin'];
 	$page = $found['page'];
@@ -47,7 +48,7 @@ function sandbox_public_page_logic(array $input): LogicResult {
 		if ($posted) {
 			$why = SandboxPublicPages::spamCheck($_POST);
 			if ($why === 'honeypot') {
-				LibraryFunctions::display_404_page();
+				return LogicResult::not_found();
 			}
 			if ($why !== '') {
 				StaticPageCache::skipThisRequest();

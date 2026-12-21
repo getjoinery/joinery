@@ -30,29 +30,12 @@ require_once(PathHelper::getIncludePath('includes/LogicResult.php'));
 	$survey = new Survey($survey_id, TRUE);
 	$page_vars['survey'] = $survey;
 	
-	$numperpage = 30;
-	$offset = 0;
-	if(!empty($input['offset'])){
-		$offset = $input['offset'];
-	}
-
-	$sort = 'survey_question_id';
-	if(!empty($input['sort'])){
-		$sort = $input['sort'];
-	}
-
-	$sdirection = 'DESC';
-	if(!empty($input['sdirection'])){
-		$sdirection = $input['sdirection'];
-	}
-
-	
+	// Every question of the survey is on the one page, in the order they
+	// were placed (srq_order, then the order they were added). The page has
+	// no pager: limiting it would leave the later questions unasked.
 	$survey_questions = new MultiSurveyQuestion(
-		array('survey_id' => $survey->key, 'deleted'=>FALSE),  //SEARCH CRITERIA
-		array($sort=>$sdirection),  //SORT AND DIRECTION array($usrsort=>$usrsdirection)
-		$numperpage,  //NUM PER PAGE
-		$offset,  //OFFSET
-		'AND'  //AND OR OR
+		array('survey_id' => $survey->key, 'deleted' => FALSE),
+		array('srq_order' => 'ASC', 'srq_survey_question_id' => 'ASC')
 	);
 	$survey_questions->load();
 	$page_vars['survey_questions'] = $survey_questions;
@@ -62,6 +45,10 @@ require_once(PathHelper::getIncludePath('includes/LogicResult.php'));
 
 	$invalid_messages = array();
 	if (!empty($_POST)) {
+		// Every answer is checked before any is saved, so a submission with
+		// one bad answer records nothing and the page shows what to fix.
+		$to_save = array();
+		$submitted = array();
 		foreach($survey_questions as $survey_question){
 			$question = new Question($survey_question->get('srq_qst_question_id'), TRUE);
 
@@ -73,6 +60,9 @@ require_once(PathHelper::getIncludePath('includes/LogicResult.php'));
 			// be redirected to the finish page as though the survey were
 			// complete.
 			$raw_answer = $input['question_'.$question->key] ?? NULL;
+			if($raw_answer !== NULL){
+				$submitted[$question->key] = $raw_answer;
+			}
 			$valid = $question->validate_answers($raw_answer);
 			if($valid != 'valid'){
 				$invalid_messages[] = $valid;
@@ -87,31 +77,34 @@ require_once(PathHelper::getIncludePath('includes/LogicResult.php'));
 			}
 
 			$answer = is_array($raw_answer) ? implode(',', $raw_answer) : $raw_answer;
-			$answer = strip_tags(trim($answer));
-
-			$survey_answer = new SurveyAnswer(NULL);
-			$survey_answer->set('sva_svy_survey_id', $survey->key);
-			$survey_answer->set('sva_create_time', 'now()');
-			$survey_answer->set('sva_qst_question_id', $question->key);
-			$survey_answer->set('sva_usr_user_id', $session->get_user_id());
-			$survey_answer->set('sva_answer', $answer);
-
-			// Re-answering updates the row already there rather than adding a
-			// second one, which the (survey, question, user) uniqueness would
-			// refuse anyway. check_for_duplicates() hands back the existing
-			// row, so there is no need to look it up a second time.
-			$existing = $survey_answer->check_for_duplicates();
-			if($existing){
-				$survey_answer = $existing;
-				$survey_answer->set('sva_answer', $answer);
-			}
-			$survey_answer->save();
+			$to_save[$question->key] = strip_tags(trim($answer));
 		}
 		if(empty($invalid_messages)){
+			foreach($to_save as $question_id => $answer){
+				$survey_answer = new SurveyAnswer(NULL);
+				$survey_answer->set('sva_svy_survey_id', $survey->key);
+				$survey_answer->set('sva_create_time', 'now()');
+				$survey_answer->set('sva_qst_question_id', $question_id);
+				$survey_answer->set('sva_usr_user_id', $session->get_user_id());
+				$survey_answer->set('sva_answer', $answer);
+
+				// Re-answering updates the row already there rather than adding a
+				// second one, which the (survey, question, user) uniqueness would
+				// refuse anyway. check_for_duplicates() hands back the existing
+				// row, so there is no need to look it up a second time.
+				$existing = $survey_answer->check_for_duplicates();
+				if($existing){
+					$survey_answer = $existing;
+					$survey_answer->set('sva_answer', $answer);
+				}
+				$survey_answer->save();
+			}
 			return LogicResult::redirect('/survey_finish?survey_id='.LibraryFunctions::encode($survey->key));
 		}
 	}
 	$page_vars['invalid_messages'] = $invalid_messages;
+	// A refused submission is shown again as it was typed, since none of it was saved.
+	$page_vars['submitted_answers'] = $submitted ?? array();
 
 	$survey_answers = new MultiSurveyAnswer(array(
 		'survey_id' => $survey->key,
@@ -130,9 +123,6 @@ function survey_logic_descriptor() {
         'description' => 'Submit survey response',
         'input' => [
             'survey_id' => ['type' => 'string', 'required' => true, 'label' => 'Encoded survey ID'],
-            'offset' => ['type' => 'int', 'required' => false, 'label' => 'Pagination offset'],
-            'sort' => ['type' => 'string', 'required' => false, 'label' => 'Sort column'],
-            'sdirection' => ['type' => 'string', 'required' => false, 'label' => 'Sort direction'],
         ],
     ];
 }

@@ -32,6 +32,13 @@ if (php_sapi_name() !== 'cli') { echo "This test must be run from the command li
 
 require_once(__DIR__ . '/../../../tests/lib/harness.php');
 harness_boot();
+// The buyer's sign-in address must be at a domain that takes mail (the setup
+// form asks DNS). This suite answers DNS itself, so no lookup leaves the box.
+require_once(PathHelper::getIncludePath('tests/lib/dns_fixtures.php'));
+$buyer_mail_dns = new FakeDnsBackend(array('buyer-mail.test|' . DNS_MX => array(array('target' => 'mx.buyer-mail.test', 'pri' => 10))));
+DnsResolver::setBackend($buyer_mail_dns);
+harness_defer(function () { DnsResolver::clearBackend(); });
+
 
 require_once(PathHelper::getIncludePath('plugins/store/includes/FulfillmentRegistry.php'));
 require_once(PathHelper::getIncludePath('plugins/server_manager/includes/fulfillment_providers/CustomerCloudFulfillment.php'));
@@ -77,7 +84,7 @@ function sp_product(string $name, string $link, array $fields) {
 
 function sp_post(string $plan, string $domain): array {
 	return array('plan' => $plan, 'cvp_domain_source' => 'own', 'cvp_domain' => $domain,
-		'cvp_sitename' => '', 'cvp_buyer_email' => 'admin@example.com', 'licence_use' => 'free');
+		'cvp_sitename' => '', 'cvp_buyer_email' => 'admin@buyer-mail.test', 'licence_use' => 'free');
 }
 
 function sp_paid_line($buyer, $product, $version, array $form_data): array {

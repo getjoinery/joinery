@@ -14,6 +14,7 @@
  * Vault recovery codes are deliberately NOT here: they answer "give me my data",
  * never "log me in", and are only ever consumed by vault_unlock_recovery_logic.
  *
+ * @version 1.2 - the reset code is a PASSWORD_RESET code, which a signup link is not
  * @version 1.1 - issueResetCode() and resetUrlFor(): the code alone, for a caller that records which reset it issued
  * @version 1.0
  */
@@ -33,9 +34,9 @@ class PasswordResetAuthorizers {
 
 	/**
 	 * Mint a single-use reset code for a fully-authorized account and return the
-	 * /password-reset-2 URL that consumes it. The code is an ordinary account
-	 * activation code (EMAIL_VERIFY) — the same capability the emailed reset link
-	 * carries — never anything vault-scoped.
+	 * /password-reset-2 URL that consumes it. The code is a password reset code
+	 * (PASSWORD_RESET) — the same capability the emailed reset link carries —
+	 * never anything vault-scoped.
 	 *
 	 * Note: the shared completion path (Activation::ActivateUser) marks a
 	 * previously-unverified login email verified. For a passkey/TOTP/recovery
@@ -52,7 +53,7 @@ class PasswordResetAuthorizers {
 	/** The single-use reset code alone, for a caller that keeps track of it (DnsRecovery). */
 	public static function issueResetCode(User $user): string {
 		return Activation::getTempCode(
-			$user->key, self::CODE_TTL, Activation::EMAIL_VERIFY, NULL, $user->get('usr_email')
+			$user->key, self::CODE_TTL, Activation::PASSWORD_RESET, NULL, $user->get('usr_email')
 		);
 	}
 

@@ -667,6 +667,14 @@ they belong: a plugin claims its own members with a public static method
 `(User): string` named under `contracts.activation_landing` in its
 `plugin.json` (it returns a local path, or `''`), and a member nobody claims lands where a sign-in does.
 
+**A reset code and a signup code are different kinds.** The password reset
+link (and the code every other reset path hands to `/password-reset-2`) is an
+`Activation::PASSWORD_RESET` code; the signup verification link is an
+`Activation::EMAIL_VERIFY` code. `/password-reset-2` takes only the first and
+the verify page only the second, so a 30-day signup link never sets a password
+and a reset link opens nothing on the verify page. A completed reset still
+verifies the address it was mailed to.
+
 **A code is spent once, everywhere.** An activation or reset code is a bearer
 token: for as long as it resolves, it *is* the account. Consuming one
 (`deleteTempCode`) therefore has to end it for every caller, not only the flow

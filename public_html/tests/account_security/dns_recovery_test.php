@@ -386,7 +386,7 @@ dr_sign_out();
 $verify = verify_email_logic(array('act_code' => $reset_code));
 check($verify->redirect === null && ($verify->data['state'] ?? '') === 'invalid' && !$session->get_user_id(),
 	'the reset code is refused at the email-verify page', json_encode(array($verify->redirect, $verify->data['state'] ?? null)));
-check(dr_wait($plain)->get('drw_state') === 'waiting' && Activation::checkTempCode($reset_code, Activation::EMAIL_VERIFY),
+check(dr_wait($plain)->get('drw_state') === 'waiting' && Activation::checkTempCode($reset_code, Activation::PASSWORD_RESET),
 	'and that refusal spends nothing');
 
 $old_hash = (string)dr_reload($plain)->get('usr_password');

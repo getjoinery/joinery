@@ -20,6 +20,7 @@
  *
  * The blocks are written on the test database (harness_test_mode).
  *
+ * @version 1.1 - a newer stamp than the blocks' HTML pass is allowed (email_lists adoption, stamp 7)
  * @version 1.0
  */
 
@@ -59,8 +60,8 @@ $config_of = function (PageContent $block): array {
 $products = PluginAreas::areaPath('store', 'products');
 $checkout = PluginAreas::areaPath('store', 'cart', 'checkout');
 
-check(PluginAddressMoves::STAMP === (string)PluginAddressMoves::BLOCK_HTML_STAMP,
-	'the newest stamp is the one the blocks\' HTML was first read in');
+check((int)PluginAddressMoves::STAMP >= PluginAddressMoves::BLOCK_HTML_STAMP,
+	'a site at the newest stamp has had the blocks\' HTML read');
 
 section('A site from before the blocks\' HTML was read (stamp 5)');
 $html_block = $make_block(array(

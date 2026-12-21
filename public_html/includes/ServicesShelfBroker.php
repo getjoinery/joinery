@@ -24,6 +24,7 @@
  * Never a delete. Retention of these backups is getjoinery's: a site that
  * could erase its own offsite copies would lose them to the first intruder.
  *
+ * @version 1.3 - a call is asked again when getjoinery could not be reached (ServiceUnreachableException), not by its wording
  * @version 1.2 - the re-review: a listing of the offloaded-file store (site/objects/) is the active space's only,
  *                so what a run decides is already held is what its own space holds; a read of a key in
  *                another space finds that space by listing the key's folder once; listing_complete() says
@@ -261,14 +262,13 @@ class ServicesShelfBroker extends BackupBroker implements S3LinkReader {
 		for ($attempt = 1; $attempt <= self::ATTEMPTS; $attempt++) {
 			try {
 				return $this->ask($action, $body);
-			} catch (ServiceClientException $e) {
+			} catch (ServiceUnreachableException $e) {
 				$last = $e->getMessage();
-				if (stripos($last, 'could not reach') === false) {
-					throw new S3SignerException($last);
-				}
 				if ($attempt < self::ATTEMPTS && self::$client_for_tests === null) {
 					sleep(2 * $attempt);
 				}
+			} catch (ServiceClientException $e) {
+				throw new S3SignerException($e->getMessage());
 			}
 		}
 		throw new S3SignerException($last);

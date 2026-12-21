@@ -230,7 +230,7 @@ class RouteHelper {
             foreach (self::uploadedFileHeaders($file_path) as $line) {
                 header($line);
             }
-            readfile($file_path);
+            self::sendFileBody($file_path, $size, $etag ?? null, $mtime);
             return true;
         }
 
@@ -253,8 +253,67 @@ class RouteHelper {
         }
 
         // Serve file
-        readfile($file_path);
+        self::sendFileBody($file_path, $size, $etag ?? null, $mtime);
         return true;
+    }
+
+    /**
+     * Send a static file's bytes: the whole file, or the one range a client
+     * asked for, so a large download that broke off resumes where it stopped.
+     * A range is honoured only while the file is the one the client began
+     * with (If-Range names its tag or its time); otherwise it is sent whole.
+     */
+    private static function sendFileBody($file_path, $size, $etag, $mtime) {
+        if ($size === false) {
+            readfile($file_path);
+            return;
+        }
+        $size = (int)$size;
+        header('Accept-Ranges: bytes');
+        // The static path runs before classes load by name.
+        if (!class_exists('ByteRange', false)) {
+            require_once(__DIR__ . '/ByteRange.php');
+        }
+        $range = ByteRange::parse($_SERVER['HTTP_RANGE'] ?? null, $size);
+        $if_range = trim((string)($_SERVER['HTTP_IF_RANGE'] ?? ''));
+        if ($range !== null && $if_range !== '') {
+            $same = ($etag !== null && $if_range === $etag)
+                || ($mtime > 0 && strtotime($if_range) === $mtime);
+            if (!$same) {
+                $range = null;
+            }
+        }
+        if ($range === false) {
+            http_response_code(416);
+            header('Content-Range: bytes */' . $size);
+            header('Content-Length: 0');
+            return;
+        }
+        if ($range === null) {
+            header('Content-Length: ' . $size);
+            readfile($file_path);
+            return;
+        }
+        $length = $range['end'] - $range['start'] + 1;
+        http_response_code(206);
+        header('Content-Range: bytes ' . $range['start'] . '-' . $range['end'] . '/' . $size);
+        header('Content-Length: ' . $length);
+        $fh = fopen($file_path, 'rb');
+        if ($fh === false) {
+            return;
+        }
+        fseek($fh, $range['start']);
+        $left = $length;
+        while ($left > 0 && !feof($fh)) {
+            $chunk = fread($fh, min(1048576, $left));
+            if ($chunk === false || $chunk === '') {
+                break;
+            }
+            echo $chunk;
+            $left -= strlen($chunk);
+            flush();
+        }
+        fclose($fh);
     }
     
     
@@ -1622,20 +1681,9 @@ class RouteHelper {
             }
         }
         
-        // 2. Plugin routes (if detected) have second priority
-        if (self::$current_plugin) {
-            $plugin_routes_file = "plugins/" . self::$current_plugin . "/serve.php";
-            if (file_exists(PathHelper::getIncludePath($plugin_routes_file))) {
-                $routes = [];
-                include PathHelper::getIncludePath($plugin_routes_file);
-                if (!empty($routes)) {
-                    // Validate routes in debug mode only
-                    self::validateRoutes($routes, $plugin_routes_file);
-                    $all_routes = self::mergeRoutes($all_routes, $routes);
-                }
-            }
-        }
-        
+        // 2. Plugin routes, the current plugin's among them, are put ahead of
+        // these below by loadPluginRoutes(), each held to its own namespace.
+
         // 3. Main routes have lowest priority
         // Validate main routes in debug mode only
         self::validateRoutes($original_routes, "main serve.php");

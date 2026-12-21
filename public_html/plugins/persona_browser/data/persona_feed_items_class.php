@@ -97,7 +97,7 @@ class PersonaFeedItem extends SystemBase {
         'pfi_owner_reviewed_time' => array('type'=>'timestamp(6)', 'is_nullable'=>true),
         'pfi_first_seen_time' => array('type'=>'timestamp(6)', 'default'=>'now()'),
         'pfi_create_time' => array('type'=>'timestamp(6)', 'default'=>'now()'),
-        'pfi_update_time' => array('type'=>'timestamp(6)', 'is_nullable'=>true),
+        'pfi_update_time' => array('type'=>'timestamp(6)', 'is_nullable'=>true, 'stamp_on_save'=>true),
         'pfi_delete_time' => array('type'=>'timestamp(6)', 'is_nullable'=>true),
     );
 

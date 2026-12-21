@@ -2,6 +2,7 @@
 /**
  * AgentHeartbeat - Tracks agent liveness for the server manager.
  *
+ * @version 1.2 - the update time is stamped on every save (stamp_on_save)
  * @version 1.1 - ahb_bundled_version + ahb_update_state: the agent reports
  *                what the shipped agent_dist offers and where its self-update
  *                stands (specs/implemented/agent_release_channel.md).
@@ -24,7 +25,7 @@ class AgentHeartbeat extends SystemBase {
 		'ahb_update_state'    => array('type'=>'varchar(30)'),
 		'ahb_status'          => array('type'=>'varchar(20)'),
 		'ahb_create_time'     => array('type'=>'timestamp(6)', 'default'=>'now()'),
-		'ahb_update_time'     => array('type'=>'timestamp(6)'),
+		'ahb_update_time'     => array('type'=>'timestamp(6)', 'stamp_on_save'=>true),
 	);
 
 	/**

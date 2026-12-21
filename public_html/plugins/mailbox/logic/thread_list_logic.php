@@ -44,6 +44,18 @@ function thread_list_logic(array $input): LogicResult {
 		return LogicResult::error('Sign in required.');
 	}
 
+	// A refresh the page makes because background work finished is not the
+	// person reading mail: it reads the key without counting as activity, so
+	// a long backlog never keeps the unlock window open on its own. A caller
+	// can only shorten its own window this way, never lengthen it.
+	$background = $input['background'] ?? null;
+	if ($background !== null && $background !== false && !in_array(strtolower((string)$background), array('', '0', 'false'), true)) {
+		$input['background'] = null;
+		return VaultDeferredWork::withBackgroundWork(function () use ($input) {
+			return thread_list_logic($input);
+		});
+	}
+
 	$viewer = MailboxViewer::fromSession($session);
 	$service = new MailboxService($viewer);
 
@@ -125,6 +137,7 @@ function thread_list_logic_descriptor() {
 			'trash' => ['type' => 'bool', 'required' => false, 'label' => 'Trash view'],
 			'folder_id' => ['type' => 'int', 'required' => false, 'label' => 'Folder ID'],
 			'page' => ['type' => 'int', 'required' => false, 'min' => 1, 'label' => 'Page number (1 by default)'],
+			'background' => ['type' => 'bool', 'required' => false, 'label' => 'A refresh the page made on its own (background work finished): reading it does not keep the unlock window open'],
 		],
 	];
 }

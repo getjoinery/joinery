@@ -1,5 +1,6 @@
 <?php
 /**
+ * @version 1.7 - takes only a password reset code: a signup verification link sets no password
  * @version 1.6 - a reset code a DNS account recovery issued completes that recovery in the same save as the password
  * @version 1.5 - a reset code that does not open is logged, so the five-tries limit on this form counts something
  * @version 1.4 - refuses the password that crossed plain http as the new one (specs/plain_http_sign_in.md)
@@ -36,7 +37,7 @@ require_once(PathHelper::getIncludePath('includes/LogicResult.php'));
 	$page_vars['terms_already_accepted'] = true;
 	if ($act_code) {
 		require_once(PathHelper::getIncludePath('data/users_class.php'));
-		$pre_user_id = Activation::getIdFromTempCode($act_code, 2);
+		$pre_user_id = Activation::getIdFromTempCode($act_code, Activation::PASSWORD_RESET);
 		if ($pre_user_id) {
 			$pre_user = new User($pre_user_id, true);
 			$page_vars['terms_already_accepted'] = TermsOwed::owed($pre_user) === null;
@@ -49,7 +50,7 @@ require_once(PathHelper::getIncludePath('includes/LogicResult.php'));
 			return LogicResult::error('Too many reset attempts. Please wait a few minutes and try again.');
 		}
 
-		$success = Activation::checkTempCode($act_code, 2);
+		$success = Activation::checkTempCode($act_code, Activation::PASSWORD_RESET);
 
 		if(!$success){
 			// The row the limit above counts: a code that does not open is a guess.
@@ -68,7 +69,7 @@ require_once(PathHelper::getIncludePath('includes/LogicResult.php'));
 		// A password that crossed plain http is not chosen again here, which
 		// would clear the site's ask for a new one (User::save()). Asked before
 		// the code is spent, so the person can try another.
-		$reset_id = Activation::getIdFromTempCode((string)$act_code, Activation::EMAIL_VERIFY);
+		$reset_id = Activation::getIdFromTempCode((string)$act_code, Activation::PASSWORD_RESET);
 		if ($reset_id) {
 			$reset_user = new User($reset_id, TRUE);
 			if ($reset_user->get('usr_password_exposed_time') !== NULL && !PlainHttpPassword::exposing_request()
@@ -186,7 +187,7 @@ function password_reset_2_logic_form($formwriter, $user = null, $input = []) {
 
 	$owed = null;
 	if ($act_code) {
-		$pre_user_id = Activation::getIdFromTempCode($act_code, 2);
+		$pre_user_id = Activation::getIdFromTempCode($act_code, Activation::PASSWORD_RESET);
 		if ($pre_user_id) {
 			$owed = TermsOwed::owed(new User($pre_user_id, true));
 		}

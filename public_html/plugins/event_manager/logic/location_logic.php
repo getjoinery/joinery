@@ -18,13 +18,13 @@ function location_logic(array $input): LogicResult {
 		$location = Location::get_by_link($input['slug']);
 	}
 	if (!$location || !$location->key) {
-		require_once(LibraryFunctions::display_404_page());
+		return LogicResult::not_found();
 	}
 	$page_vars['location'] = $location;
 
 	// A published location, or one this person may read anyway (unpublished or deleted).
 	if (!PublicRows::mayView($location, $session)) {
-		require_once(LibraryFunctions::display_404_page());
+		return LogicResult::not_found();
 	}
 	
 	

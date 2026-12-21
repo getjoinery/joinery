@@ -104,7 +104,7 @@ function boards_members_search_people(string $q, int $searching_user_id): array 
 	$out = array();
 	foreach ($users as $user) {
 		$id = (int)$user->key;
-		if (User::is_placeholder($id) || $user->get('usr_delete_time') || $user->get('usr_is_disabled') || $user->get('usr_is_admin_disabled')) {
+		if (User::is_placeholder($id) || $user->get('usr_delete_time') || $user->get('usr_is_disabled')) {
 			continue;
 		}
 		$out[] = array('id' => $id, 'name' => $user->display_name(), 'avatar' => $user->get_picture_link('avatar'));

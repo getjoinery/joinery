@@ -42,6 +42,13 @@ if (php_sapi_name() !== 'cli') { echo "This test must be run from the command li
 
 require_once(__DIR__ . '/../../../tests/lib/harness.php');
 harness_boot();
+// The buyer's sign-in address must be at a domain that takes mail (the setup
+// form asks DNS). This suite answers DNS itself, so no lookup leaves the box.
+require_once(PathHelper::getIncludePath('tests/lib/dns_fixtures.php'));
+$buyer_mail_dns = new FakeDnsBackend(array('buyer-mail.test|' . DNS_MX => array(array('target' => 'mx.buyer-mail.test', 'pri' => 10))));
+DnsResolver::setBackend($buyer_mail_dns);
+harness_defer(function () { DnsResolver::clearBackend(); });
+
 
 // The plans and the bundle on offer are read from the products this box has
 // live. A box with its own hosting or services products switched on (a
@@ -169,10 +176,13 @@ $_SESSION['permission'] = 0;
 
 function msp_post(array $overrides = array()): array {
 	return array_merge(array(
+		// Named, as the form posts it: whether Starter is also on sale
+		// depends on this box having a starter host with room.
+		'plan'              => 'managed',
 		'cvp_domain_source' => 'register',
 		'cvp_domain'        => 'Msp-Register-Test.COM',
 		'cvp_sitename'      => '',
-		'cvp_buyer_email'   => 'admin@example.com',
+		'cvp_buyer_email'   => 'admin@buyer-mail.test',
 		'md_first_name'           => 'Jane',
 		'md_last_name'            => 'Smith',
 		'usa_cco_country_code_id' => (string)ManagedDomainIntake::countryIdFor('US'),
@@ -242,7 +252,7 @@ check($r['row'] === null && stripos(implode(' ', $r['errors']), 'email') !== fal
 // refuse it and be left as the username admin, with the buyer told otherwise.
 DnsResolver::setBackend(new class { public function getRecords($name, $type) { return array(); } });
 $r = ManagedSiteDraft::save_and_freeze(null, msp_post(array('cvp_buyer_email' => 'owner@no-mail-here.example')), $buyer);
-DnsResolver::clearBackend();
+DnsResolver::setBackend($buyer_mail_dns);
 check($r['row'] === null && stripos(implode(' ', $r['errors']), 'does not receive email today') !== false,
 	'a sign-in email at a domain that takes no mail is refused on the setup form', implode(' | ', $r['errors']));
 $r = ManagedSiteDraft::save_and_freeze(null, msp_post(array('phn_cco_country_code_id' => '')), $buyer);

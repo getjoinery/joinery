@@ -18,7 +18,7 @@ function list_logic(array $input): LogicResult {
 		$mailing_list = MailingList::get_by_link($input['slug']);
 	}
 	if(!$mailing_list || !$mailing_list->key || !$mailing_list->is_public_row()){
-		require_once(LibraryFunctions::display_404_page());
+		return LogicResult::not_found();
 	}
 	$page_vars['mailing_list'] = $mailing_list;
 	
@@ -35,7 +35,7 @@ function list_logic(array $input): LogicResult {
 		if(!$session->get_user_id()){
 			$formwriter = new FormWriterV2HTML5('form1');
 			if(!$formwriter->honeypot_check($_POST)){
-				LibraryFunctions::display_404_page();			
+				return LogicResult::not_found();
 			}
 			
 			if(!$formwriter->antispam_question_check($_POST)){

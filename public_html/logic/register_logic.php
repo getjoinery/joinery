@@ -12,7 +12,6 @@ require_once(__DIR__ . '/../includes/PathHelper.php');
  */
 function register_logic(array $input): LogicResult{
 	// Check if the page was requested with jQuery, if so, we should process this page differently
-	$ajax = !(empty($_SERVER['HTTP_X_REQUESTED_WITH']) || $_SERVER['HTTP_X_REQUESTED_WITH'] != 'XMLHttpRequest');
 
 	require_once(PathHelper::getIncludePath('includes/Activation.php'));
 require_once(PathHelper::getIncludePath('includes/LogicResult.php'));
@@ -139,16 +138,6 @@ require_once(PathHelper::getIncludePath('includes/LogicResult.php'));
 		if (!empty($input['privacy_asked']) && empty($input['privacy'])) {
 			return LogicResult::error('Please tick the box to agree to the privacy policy.', $page_vars);
 		}
-
-		/*
-		$zip_data = SingleRowFetch('zips.zip_codes', 'zip_code_id',
-			$fixed_fields['usa_zip_code_id'], PDO::PARAM_INT, SINGLE_ROW_ALL_COLUMNS);
-
-		if (!$zip_data) {
-			throw new SystemDisplayableError(
-				'We could not find that zip code.  Please try again.');
-		}
-		*/
 
 		$existing = User::GetByEmail($fixed_fields['usr_email']);
 		if ($existing && $existing->get('usr_delete_time')) {

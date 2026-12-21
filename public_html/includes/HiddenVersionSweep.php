@@ -20,6 +20,7 @@
  * the target row (bkt_hidden_sweep), so every pruner can call this on every
  * pass and it costs a lookup until the folder is due.
  *
+ * @version 1.2 - $replaced_too: a file store's folder also loses the older copies of live keys a put replaced
  * @version 1.1 - $test_hooks['run']: a test's offload tick sweeps no real file store
  * @version 1.0
  */
@@ -45,7 +46,13 @@ class HiddenVersionSweep {
 	 */
 	public static $test_hooks = array();
 
-	public static function run(BackupTarget $target, string $prefix, ?int $budget_seconds = null, ?int $now = null): ?array {
+	/*
+	 * $replaced_too: the folder keeps one copy of a key (a file store's), so
+	 * the older copies a later put replaced go too, never the newest. Only
+	 * for such a folder: a backup folder's older copies are not this sweep's.
+	 * Counted in 'replaced' (keys) beside 'versions' and 'bytes'.
+	 */
+	public static function run(BackupTarget $target, string $prefix, ?int $budget_seconds = null, ?int $now = null, bool $replaced_too = false): ?array {
 		if (isset(self::$test_hooks['run'])) {
 			return call_user_func(self::$test_hooks['run'], $target, $prefix);
 		}
@@ -56,7 +63,7 @@ class HiddenVersionSweep {
 		if (is_array($last) && empty($last['left']) && (int)($last['time'] ?? 0) > $now - self::INTERVAL_SECONDS) {
 			return null;
 		}
-		$out = array('keys' => 0, 'versions' => 0, 'bytes' => 0, 'left' => 0, 'refused' => 0, 'problem' => '');
+		$out = array('keys' => 0, 'replaced' => 0, 'versions' => 0, 'bytes' => 0, 'left' => 0, 'refused' => 0, 'problem' => '');
 		try {
 			$creds = $target->get_credentials();
 			$bucket = (string)$target->get('bkt_bucket');
@@ -81,15 +88,20 @@ class HiddenVersionSweep {
 			foreach ($list as $v) {
 				if ($v['latest']) { $hidden = $v['marker']; }
 			}
+			$drop = $list;
 			if (!$hidden) {
-				continue;
+				// A live key: only its older copies, and only where asked.
+				$drop = $replaced_too ? array_values(array_filter($list, function ($v) { return !$v['latest']; })) : array();
+				if (!$drop) {
+					continue;
+				}
 			}
 			if (microtime(true) >= $deadline) {
 				$out['left']++;
 				continue;
 			}
 			$whole = true;
-			foreach ($list as $v) {
+			foreach ($drop as $v) {
 				try {
 					$resp = S3Signer::request_delete_version($creds, $bucket, $key, $v['version_id']);
 					$status = (int)($resp['status'] ?? 0);
@@ -108,7 +120,7 @@ class HiddenVersionSweep {
 				}
 			}
 			if ($whole) {
-				$out['keys']++;
+				$out[$hidden ? 'keys' : 'replaced']++;
 			} else {
 				$out['refused']++;
 			}
@@ -119,11 +131,14 @@ class HiddenVersionSweep {
 
 	/** One line for a pass's message, or '' when a sweep did nothing worth saying. */
 	public static function sentence(?array $r, string $where): string {
-		if ($r === null || ($r['keys'] === 0 && $r['left'] === 0 && $r['refused'] === 0 && $r['problem'] === '')) {
+		$replaced = (int)($r['replaced'] ?? 0);
+		if ($r === null || ($r['keys'] === 0 && $replaced === 0 && $r['left'] === 0 && $r['refused'] === 0 && $r['problem'] === '')) {
 			return '';
 		}
-		$s = 'removed ' . $r['keys'] . ' deleted object' . ($r['keys'] === 1 ? '' : 's') . ' still held as hidden versions in ' . $where
-			. ' (' . BackupRunner::human($r['bytes']) . ')';
+		$parts = array();
+		if ($r['keys'] || !$replaced) { $parts[] = $r['keys'] . ' deleted object' . ($r['keys'] === 1 ? '' : 's') . ' still held as hidden versions'; }
+		if ($replaced) { $parts[] = 'older copies of ' . $replaced . ' file' . ($replaced === 1 ? '' : 's') . ' a later upload replaced'; }
+		$s = 'removed ' . implode(' and ', $parts) . ' in ' . $where . ' (' . BackupRunner::human($r['bytes']) . ')';
 		if ($r['left']) { $s .= ', ' . $r['left'] . ' left for the next pass'; }
 		if ($r['problem'] !== '') { $s .= '; ' . ($r['refused'] ? $r['refused'] . ' refused, first ' : '') . $r['problem']; }
 		return $s;

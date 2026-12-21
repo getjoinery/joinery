@@ -24,7 +24,7 @@
  * column goes once every node reports zero
  * (specs/implemented/mailbox_search_index_blob_leak.md WP7).
  *
- * @version 1.7 - comments: the window lives in RamStore, not APCu (strategy/object_free_window_store.md WP4)
+ * @version 1.8 - the update time is stamped on every save (stamp_on_save)
  * @version 1.6 - the sweep takes SQLite's side files and a restore's orphaned `.opening.` temp too
  * @version 1.5 - sweepLegacyBlobs(): the File era's index bytes that no File
  *   row holds any more are counted and reclaimed by the same sweep
@@ -90,7 +90,7 @@ class InboundMailboxSearchIndex extends SystemBase {
 		// refuses it before reading a byte and the next unlock rebuilds.
 		'imi_format'           => array('type'=>'int4', 'is_nullable'=>true),
 		'imi_create_time'     => array('type'=>'timestamp(6)', 'default'=>'now()'),
-		'imi_update_time'     => array('type'=>'timestamp(6)', 'is_nullable'=>true),
+		'imi_update_time'     => array('type'=>'timestamp(6)', 'is_nullable'=>true, 'stamp_on_save'=>true),
 	);
 
 	/** The one bookkeeping row for a mailbox owner, creating it if absent. */

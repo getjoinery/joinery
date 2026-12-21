@@ -13,7 +13,7 @@
  * DnsResolver::setBackend(). Demonstrates the test seam the consolidation
  * exists to provide. Run:  php tests/unit/dns_resolver_test.php
  *
- * @version 1.0
+ * @version 1.1 - a Null MX domain does not accept mail
  */
 
 require_once(__DIR__ . '/../lib/harness.php');
@@ -38,6 +38,11 @@ DnsResolver::setBackend(new FakeDnsBackend([
     'alias.example.com|' . DNS_CNAME => [['target' => 'real.example.com']],
     // A-only domain (no MX): RFC 5321 implicit MX fallback.
     'aonly.example.com|' . DNS_A => [['ip' => '10.0.0.1']],
+    // Null MX (RFC 7505): the domain takes no mail, though it has an A record.
+    'nullmx.example.com|' . DNS_MX => [['target' => '', 'pri' => 0]],
+    'nullmx.example.com|' . DNS_A  => [['ip' => '10.0.0.2']],
+    // A '.' beside a real mail host is not a Null MX: mail goes to the host.
+    'mixedmx.example.com|' . DNS_MX => [['target' => '', 'pri' => 0], ['target' => 'mx.mixedmx.example.com', 'pri' => 10]],
     // Simulated resolver failure.
     'broken.example.com|' . DNS_MX => false,
     'broken.example.com|' . DNS_A  => false,
@@ -76,6 +81,8 @@ ok('resolver failure throws DnsLookupException', $threw);
 ok('domainAcceptsMail true with MX', DnsResolver::domainAcceptsMail('example.com') === true);
 ok('domainAcceptsMail true with A fallback (no MX)', DnsResolver::domainAcceptsMail('aonly.example.com') === true);
 ok('domainAcceptsMail false when no MX and no A', DnsResolver::domainAcceptsMail('nosuchdomain.example.com') === false);
+ok('domainAcceptsMail false for a Null MX, even with an A record', DnsResolver::domainAcceptsMail('nullmx.example.com') === false);
+ok('domainAcceptsMail true when a . sits beside a real MX', DnsResolver::domainAcceptsMail('mixedmx.example.com') === true);
 ok('domainAcceptsMail fails open on resolver failure', DnsResolver::domainAcceptsMail('broken.example.com') === true);
 
 DnsResolver::clearBackend();

@@ -13,10 +13,13 @@
  * it is not a general shell.
  *
  * Everything is executed through tests/run.php --json in a subprocess (the same
- * tier enforcement, env gate, and subprocess isolation the CLI gets), and the
- * runner's aggregate contract is returned verbatim under `run`.
+ * tier enforcement, env gate, and subprocess isolation the CLI gets). The run
+ * goes on in the background: this action answers with a run_id at once, and
+ * tests_run_result returns the runner's aggregate contract, verbatim under
+ * `run`, once it has finished.
  *
- * @version 1.1.1
+ * @version 1.2.0 - the run is detached and its result read by tests_run_result,
+ *   so no request outlives the proxy's 100 s while a suite runs.
  * @changelog 1.1.0 - Spawn via the CLI binary (harness_php_cli) so it works
  *   under php-fpm; capture child output to temp files to avoid pipe deadlock.
  */
@@ -75,30 +78,61 @@ function tests_run_logic(array $input): LogicResult {
 		if ($filter !== '') $cmd .= ' --filter=' . escapeshellarg($filter);
 	}
 
-	// Capture to temp files, not pipes: with no request-side timeout, a child
-	// that fills a pipe buffer before we drain it would hang the request forever.
-	// Files never block the child; proc_close() waits for exit.
-	$out = tmpfile();
-	$err = tmpfile();
-	$proc = proc_open($cmd, array(1 => $out, 2 => $err), $pipes, $root);
-	if (!is_resource($proc)) {
-		fclose($out); fclose($err);
+	// The run goes on in the background and this request answers at once: a
+	// suite can run far longer than a proxy holds a request open (Cloudflare
+	// gives up at 100 s), so the page asks tests_run_result for the outcome.
+	$dir = tests_run_dir($root);
+	if ($dir === null) {
+		return LogicResult::error('Could not make the folder test runs write their results to.');
+	}
+	tests_run_prune($dir);
+	$run_id = bin2hex(random_bytes(8));
+	$part = $dir . '/' . $run_id . '.part';
+	// The shell's own id first: a run killed before it writes .exit (out of
+	// memory, a restart) is found by tests_run_result as no longer running.
+	$inner = 'echo $$ > ' . escapeshellarg($dir . '/' . $run_id . '.pid') . '; '
+		. $cmd . ' > ' . escapeshellarg($part) . ' 2> ' . escapeshellarg($dir . '/' . $run_id . '.err')
+		. '; echo $? > ' . escapeshellarg($dir . '/' . $run_id . '.exit')
+		. '; mv ' . escapeshellarg($part) . ' ' . escapeshellarg($dir . '/' . $run_id . '.json');
+	// Made before the run starts, so a result asked for at once finds the run.
+	if (@file_put_contents($part, '') === false) {
 		return LogicResult::error('Could not start the test runner.');
 	}
-	$exit = proc_close($proc);
-	rewind($out); $stdout = stream_get_contents($out); fclose($out);
-	rewind($err); $stderr = stream_get_contents($err); fclose($err);
-
-	$run = json_decode(trim($stdout), true);
-	if (!is_array($run)) {
-		return LogicResult::error('Runner produced no parseable result'
-			. ($stderr !== '' ? ': ' . substr(trim($stderr), -300) : '.'));
+	// setsid: its own session, so the request ending does not end it.
+	$launch = 'setsid nohup bash -c ' . escapeshellarg($inner) . ' > /dev/null 2>&1 &';
+	$proc = proc_open(array('bash', '-c', $launch), array(0 => array('file', '/dev/null', 'r'),
+		1 => array('file', '/dev/null', 'w'), 2 => array('file', '/dev/null', 'w')), $pipes, $root);
+	if (!is_resource($proc)) {
+		@unlink($part);
+		return LogicResult::error('Could not start the test runner.');
 	}
+	proc_close($proc);
 
-	return LogicResult::render(array(
-		'run'  => $run,
-		'exit' => $exit,
-	));
+	return LogicResult::render(array('run_id' => $run_id));
+}
+
+/**
+ * The folder dashboard runs write their output to (cache/tests_runs beside
+ * public_html), made on first use; null when it cannot be made.
+ */
+function tests_run_dir(string $root): ?string {
+	$dir = dirname($root) . '/cache/tests_runs';
+	if (!is_dir($dir) && !@mkdir($dir, 0770, true) && !is_dir($dir)) {
+		return null;
+	}
+	// mkdir's mode passes through the umask; the group (the tree's people,
+	// and the tests that check these runs) writes here too.
+	@chmod($dir, 0770);
+	return $dir;
+}
+
+/** Runs older than a day are gone: their page was closed long ago. */
+function tests_run_prune(string $dir): void {
+	foreach (glob($dir . '/*.{json,err,exit,part,pid}', GLOB_BRACE) ?: array() as $f) {
+		if (@filemtime($f) < time() - 86400) {
+			@unlink($f);
+		}
+	}
 }
 
 function tests_run_logic_descriptor() {
@@ -107,7 +141,7 @@ function tests_run_logic_descriptor() {
 		// Superadmin only; browser sessions carry no API key, so skip the
 		// apk_permission capability axis and gate on the user role floor.
 		'auth' => array('capability' => null, 'min_user_permission' => 10),
-		'description' => 'Run a test tier batch or a single declared test and return its result contract',
+		'description' => 'Start a test tier batch or a single declared test; tests_run_result returns its result contract',
 		'input' => [
 			'tier' => ['type' => 'string', 'required' => false, 'label' => 'Tier: safe, db, test-db or live (safe by default)'],
 			'filter' => ['type' => 'string', 'required' => false, 'label' => 'Name filter'],

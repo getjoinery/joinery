@@ -2,6 +2,10 @@
 #
 # _site_start.sh - a site container's start command (specs/site_container_engine.md D6).
 #
+# Version: 1.7 - a step's own failure is a warning and never swallows an earlier one (each '|| true' had
+#                ended the && chain's failure too); a failed first setup marks config/site_init_failed and
+#                every later start refuses, before PostgreSQL is started, instead of starting with the site
+#                half set up
 # Version: 1.6 - a site whose first boot could not set the admin password (config/admin_password_not_set) tries
 #                again at each start until it has one (_site_init.sh --admin-password-only)
 # Version: 1.5 - once the site has its config, the first boot's inputs file (/etc/joinery/first_boot_inputs,
@@ -50,6 +54,9 @@ set +H && \
         echo "       archive, or reinstall this site with install.sh."; \
         exit 1; \
     fi && \
+    if [ -f "/var/www/html/${SITENAME}/config/site_init_failed" ]; then \
+        echo "FATAL: ${SITENAME}'s first setup failed (config/site_init_failed); it does not start half set up. Run the install again with -y --wipe-data: nothing of this site is worth keeping."; exit 1; \
+    fi && \
     PG_IMAGE_MAJOR="$(ls -1 /usr/lib/postgresql 2>/dev/null | sort -n | tail -1)" && \
     PG_DATA_MAJORS="$(for v in /var/lib/postgresql/*/main/PG_VERSION; do [ -f "$v" ] && tr -cd '0-9' < "$v" && echo; done | sort -n | tr '\n' ' ')" && \
     if [ -n "${PG_DATA_MAJORS// /}" ] && [[ " ${PG_DATA_MAJORS}" != *" ${PG_IMAGE_MAJOR} "* ]]; then \
@@ -95,7 +102,9 @@ set +H && \
     fi && \
     if [ ! -f "/var/www/html/${SITENAME}/config/Globalvars_site.php" ]; then \
         (cd "/var/www/html/${SITENAME}/maintenance_scripts/install_tools" && \
-        ./_site_init.sh "${SITENAME}" "" "${DOMAIN_NAME}" --docker-mode); \
+        ./_site_init.sh "${SITENAME}" "" "${DOMAIN_NAME}" --docker-mode) || \
+        { mkdir -p "/var/www/html/${SITENAME}/config" && : > "/var/www/html/${SITENAME}/config/site_init_failed"; \
+          echo "FATAL: ${SITENAME}'s first setup (_site_init.sh) failed; marked config/site_init_failed. Run the install again with -y --wipe-data: nothing of this site is worth keeping."; exit 1; }; \
     elif [ -f "/var/www/html/${SITENAME}/config/admin_password_not_set" ]; then \
         (cd "/var/www/html/${SITENAME}/maintenance_scripts/install_tools" && \
         ./_site_init.sh "${SITENAME}" "" "${DOMAIN_NAME}" --docker-mode --admin-password-only) || \
@@ -112,14 +121,16 @@ set +H && \
     find "/var/www/html/${SITENAME}/public_html" "/var/www/html/${SITENAME}/maintenance_scripts" -type d -exec chmod 755 {} + && \
     find "/var/www/html/${SITENAME}/public_html" "/var/www/html/${SITENAME}/maintenance_scripts" -type f -name '*.sh' -exec chmod 755 {} + && \
     find "/var/www/html/${SITENAME}/public_html" "/var/www/html/${SITENAME}/maintenance_scripts" -type f -not -name '*.sh' -exec chmod 644 {} + && \
-    bash "/var/www/html/${SITENAME}/maintenance_scripts/install_tools/_install_declared_dependencies.sh" "/var/www/html/${SITENAME}/public_html" || true && \
+    { bash "/var/www/html/${SITENAME}/maintenance_scripts/install_tools/_install_declared_dependencies.sh" "/var/www/html/${SITENAME}/public_html" || \
+        echo "WARNING: ${SITENAME}'s declared dependencies were not all installed"; } && \
     { mkdir -p "/var/www/html/${SITENAME}/cache/static_pages" && \
         chown -R www-data:www-data "/var/www/html/${SITENAME}/cache" || \
         echo "WARNING: ${SITENAME}'s cache directory could not be made the web user's"; } && \
     { (cd "/var/www/html/${SITENAME}/public_html" && \
         runuser -u www-data -- env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/var/www LANG=C.UTF-8 php "/var/www/html/${SITENAME}/public_html/utils/update_database.php" 2>/dev/null) || \
         echo "WARNING: update_database did not finish as www-data (exit $?); ${SITENAME} starts on its database as it is"; } && \
-    bash "/var/www/html/${SITENAME}/maintenance_scripts/install_tools/_reconcile_upgradable_assets.sh" || true && \
+    { bash "/var/www/html/${SITENAME}/maintenance_scripts/install_tools/_reconcile_upgradable_assets.sh" || \
+        echo "WARNING: ${SITENAME}'s upgradable assets were not reconciled"; } && \
     echo "* * * * * www-data php /var/www/html/${SITENAME}/public_html/utils/process_scheduled_tasks.php >> /var/www/html/${SITENAME}/logs/cron_scheduled_tasks.log 2>&1" > "/etc/cron.d/joinery-${SITENAME}" && \
     chmod 644 "/etc/cron.d/joinery-${SITENAME}" && \
     echo "" >> "/etc/cron.d/joinery-${SITENAME}" && \
@@ -141,6 +152,11 @@ set +H && \
     if [ -z "${FPM_SERVICE}" ] || [ "${FPM_SERVICE}" = "." ]; then echo "FATAL: no php-fpm init script under /etc/init.d"; exit 1; fi && \
     (bash "/var/www/html/${SITENAME}/maintenance_scripts/sysadmin_tools/tune_php_fpm.sh" --no-restart --container || true) && \
     service "${FPM_SERVICE}" start && \
-    bash "/var/www/html/${SITENAME}/maintenance_scripts/install_tools/_plugin_installers_start.sh" "${SITENAME}" || true && \
+    { bash "/var/www/html/${SITENAME}/maintenance_scripts/install_tools/_plugin_installers_start.sh" "${SITENAME}" || \
+        echo "WARNING: a plugin installer did not finish in ${SITENAME}; the next start runs it again"; } && \
     SUPERVISOR="/var/www/html/${SITENAME}/maintenance_scripts/install_tools/_site_supervisor.sh" && \
     if [ -f "${SUPERVISOR}" ]; then exec bash "${SUPERVISOR}" "${SITENAME}"; else exec apache2ctl -D FOREGROUND; fi
+# Reached only when a step of the chain above failed: a start that succeeds
+# replaces this shell (exec) and never gets here.
+echo "FATAL: ${SITENAME}'s start stopped: a step above failed; see the lines before this one"
+exit 1

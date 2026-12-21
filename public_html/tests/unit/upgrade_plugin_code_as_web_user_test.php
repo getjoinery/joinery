@@ -24,6 +24,7 @@
  * What root actually runs the steps as is a live check: it needs root and a
  * second account.
  *
+ * @version 1.6 - a killed database update is retried once before the rollback
  * @version 1.5 - build_dev_from_source.sh keeps the old maintenance_scripts and its rollbacks put them back;
  *                its exit trap rolls back only a backup the run made
  * @version 1.4 - build_dev_from_source.sh rolls back in its exit trap only
@@ -194,5 +195,19 @@ ck('--files-only stops before the database half, after the verified files are in
 	($files_only_pos = strpos($installer, "if (\$files_only) {\n\t\techo \"files in place")) !== false
 	&& $files_only_pos < strpos($installer, '// ---- the database half')
 	&& $files_only_pos > strpos($installer, '$refreshed = $manager->refreshFromUpstream($name);'));
+
+// A database update the kernel killed (out of memory) runs once more before
+// the upgrade gives up its new code over a schema already moved on.
+$retry_at = strpos($upgrade, 'if ($update_return === 137) {');
+$rollback_at = strpos($upgrade, "apply_result_rolled_back('migrations', true);");
+check($retry_at !== false && $rollback_at !== false && $retry_at < $rollback_at
+	&& strpos(substr($upgrade, $retry_at, 2500), "exec(\$update_cmd['command'] . ' 2>&1', \$retry_output, \$update_return);") !== false,
+	'a killed database update is run once more, as the web user, before the rollback');
+$retry_block = $retry_at !== false ? substr($upgrade, $retry_at, 2500) : '';
+$lock_at = strpos($retry_block, "prepare('SELECT pg_try_advisory_lock(99999)')");
+check($lock_at !== false && strpos($retry_block, "query('SELECT pg_advisory_unlock(99999)')") !== false
+	&& $lock_at < strpos($retry_block, '$retry_output, $update_return')
+	&& strpos($retry_block, '$waited < 120') !== false && strpos($retry_block, 'if ($lock_free) {') !== false,
+	'the retry first waits for the killed run\'s update lock to come free (up to two minutes) and lets it go at once');
 
 harness_finish();

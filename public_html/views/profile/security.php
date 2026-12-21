@@ -234,6 +234,7 @@
                     Your passkey now also protects password sign-ins — you'll confirm it when signing in with your password.
                 </div>
 
+                <div class="jy-scroll-x">
                 <table class="jy-table jy-w-full d-none" id="passkeys-table">
                     <thead>
                         <tr>
@@ -246,6 +247,7 @@
                     </thead>
                     <tbody id="passkeys-table-body"></tbody>
                 </table>
+                </div>
                 <p id="passkeys-empty" class="d-none">No passkeys are enrolled on this account yet.</p>
 
                 <div class="jy-mt-2 d-none" id="passkey-password-row">
@@ -301,12 +303,14 @@
                     <p><strong>Status:</strong> Unlocked <span id="vault-regen-note" class="d-none">— fewer than 3 unused recovery codes remain, consider regenerating.</span></p>
                     <button type="button" class="btn btn-secondary" id="vault-lock-btn">Lock Now</button>
 
+                    <div class="jy-scroll-x">
                     <table class="jy-table jy-w-full jy-mt-2" id="vault-wrappings-table">
                         <thead>
                             <tr><th>Unlocker</th><th>Added</th><th>Status</th></tr>
                         </thead>
                         <tbody id="vault-wrappings-body"></tbody>
                     </table>
+                    </div>
 
                     <p class="jy-security-note jy-mt-2">Passkey unlockers are managed from each passkey's Actions menu in the Passkeys section above.</p>
                 </div>
@@ -354,6 +358,7 @@ $pac_writer->end_form();
                 <h2>Linked Devices</h2>
                 <p>Computers syncing your Drive and phones holding your end-to-end keys. Unlinking one signs it out straight away.</p>
 
+                <div class="jy-scroll-x">
                 <table class="jy-table jy-w-full">
                     <thead>
                         <tr>
@@ -402,6 +407,7 @@ $pac_writer->end_form();
                     <?php endforeach; ?>
                     </tbody>
                 </table>
+                </div>
             </div>
             <?php endif; ?>
 
@@ -410,6 +416,7 @@ $pac_writer->end_form();
                 <h2>App Sessions</h2>
                 <p>Devices and programs signed in to your account. Revoke one to sign it out.</p>
 
+                <div class="jy-scroll-x">
                 <table class="jy-table jy-w-full">
                     <thead>
                         <tr>
@@ -459,6 +466,7 @@ $pac_writer->end_form();
                     <?php endforeach; ?>
                     </tbody>
                 </table>
+                </div>
 
                 <form action="/profile/security" method="POST" class="jy-mt-2"
                       data-jy-confirm="Sign out every device signed in to your account?">

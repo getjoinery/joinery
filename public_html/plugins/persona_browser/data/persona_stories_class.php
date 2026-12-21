@@ -42,7 +42,7 @@ class PersonaStory extends SystemBase {
         'pss_first_seen_time' => array('type'=>'timestamp(6)', 'default'=>'now()'),
         'pss_last_seen_time' => array('type'=>'timestamp(6)', 'is_nullable'=>true),
         'pss_create_time' => array('type'=>'timestamp(6)', 'default'=>'now()'),
-        'pss_update_time' => array('type'=>'timestamp(6)', 'is_nullable'=>true),
+        'pss_update_time' => array('type'=>'timestamp(6)', 'is_nullable'=>true, 'stamp_on_save'=>true),
         'pss_delete_time' => array('type'=>'timestamp(6)', 'is_nullable'=>true),
     );
 

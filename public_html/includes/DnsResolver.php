@@ -19,6 +19,7 @@
  * old answers for their TTL, so a check right after a publish would say a
  * finished domain is broken. A test double, when set, still wins.
  *
+ * @version 1.5 - domainAcceptsMail() says no for a domain that publishes a Null MX (RFC 7505)
  * @version 1.4 - names under a zone registered with preferAuthoritative() are
  *   asked of that zone's own nameservers first (AuthoritativeDns)
  * @version 1.3
@@ -275,7 +276,13 @@ class DnsResolver {
      */
     public static function domainAcceptsMail($domain) {
         try {
-            if (!empty(self::getMx($domain))) {
+            $mx = self::getMx($domain);
+            // A Null MX (RFC 7505): the domain's only MX, target '.', says
+            // it takes no mail. One beside a real mail host is ignored.
+            if (count($mx) === 1 && trim((string)$mx[0]['host'], '.') === '') {
+                return false;
+            }
+            if (!empty($mx)) {
                 return true;
             }
             return !empty(self::getA($domain));

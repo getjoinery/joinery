@@ -18,6 +18,7 @@ class PersonaBlockedSenderException extends SystemBaseException {}
  * of the two: allowing lifts a block, and blocking by hand lifts an allow.
  * Automation (auto_block) never touches an allowed author.
  *
+ * @version 1.2 - the update time is stamped on every save (stamp_on_save)
  * @version 1.1 - unblock(); auto_block defers to the allow list rather than
  *                to the trace of a past unblock
  */
@@ -39,7 +40,7 @@ class PersonaBlockedSender extends SystemBase {
         // (e.g. '3 posts judged ads'). Empty for manual blocks.
         'pbs_note' => array('type'=>'varchar(255)'),
         'pbs_create_time' => array('type'=>'timestamp(6)', 'default'=>'now()'),
-        'pbs_update_time' => array('type'=>'timestamp(6)', 'is_nullable'=>true),
+        'pbs_update_time' => array('type'=>'timestamp(6)', 'is_nullable'=>true, 'stamp_on_save'=>true),
         'pbs_delete_time' => array('type'=>'timestamp(6)', 'is_nullable'=>true),
     );
 

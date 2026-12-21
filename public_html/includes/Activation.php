@@ -27,6 +27,8 @@ class Activation {
 	const DNS_RECOVERY = 6;
 	/** The Cancel link in a DNS account recovery's warning mail. */
 	const DNS_RECOVERY_CANCEL = 7;
+	/** A password reset: only /password-reset-2 takes it, and it verifies the address it was mailed to. */
+	const PASSWORD_RESET = 8;
 
 	/** Minutes after an activation link is mailed during which pressing its button also signs the person in. */
 	const SIGN_IN_MINUTES = 60;
@@ -98,7 +100,10 @@ class Activation {
 	 * is a POST: opening the mailed link only shows the button (verify_email_logic).
 	 */
 	static function ActivateUser($act_code, $user_id_confirm=NULL, $method='activation', $source_user_id=NULL) {
-		$user_id = self::getIdFromTempCode(strtolower($act_code), Activation::EMAIL_VERIFY);
+		// A reset takes only a reset code, and the Verify button only a
+		// signup code: a 30-day signup link never sets a password.
+		$purpose = $method === 'password_reset' ? Activation::PASSWORD_RESET : Activation::EMAIL_VERIFY;
+		$user_id = self::getIdFromTempCode(strtolower($act_code), $purpose);
 		if ($user_id) {
 			$user = new User($user_id, TRUE);
 		} else {
@@ -329,7 +334,7 @@ class Activation {
 	 */
 	static function email_forgotpw_send(User $user){
 		// The reset email tells the member the link expires after 24 hours.
-		$act_code = self::getTempCode($user->key, '24 hours', Activation::EMAIL_VERIFY, NULL, $user->get('usr_email'));
+		$act_code = self::getTempCode($user->key, '24 hours', Activation::PASSWORD_RESET, NULL, $user->get('usr_email'));
 
 		$success = FALSE;
 		if ($user->get('usr_email')) {

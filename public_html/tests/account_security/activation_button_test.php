@@ -185,6 +185,8 @@ $_SESSION = array();   // the button signed that member in
 
 section('A password reset proves the address too');
 list($u2, $c2) = $unverified('ActBtnReset');
+check(Activation::ActivateUser($c2, NULL, 'password_reset') === FALSE, 'a signup code is no password reset code');
+$c2 = Activation::getTempCode($u2->key, '24 hours', Activation::PASSWORD_RESET, NULL, $u2->get('usr_email'));
 $m = $mark();
 $user = Activation::ActivateUser($c2, NULL, 'password_reset');
 $got = $queued($m);

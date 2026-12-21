@@ -37,7 +37,7 @@ function custom_css_retired() {
 		$sent = 0;
 		foreach (new MultiUser(array('permission_range' => array(10, 10), 'deleted' => FALSE)) as $admin) {
 			$to = trim((string)$admin->get('usr_email'));
-			if ($to === '' || $admin->get('usr_is_disabled') || $admin->get('usr_is_admin_disabled')) {
+			if ($to === '' || $admin->get('usr_is_disabled')) {
 				continue;
 			}
 			try {

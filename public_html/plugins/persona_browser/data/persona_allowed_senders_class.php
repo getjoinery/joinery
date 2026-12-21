@@ -30,7 +30,7 @@ class PersonaAllowedSender extends SystemBase {
         // Optional reminder to the owner of why this sender is on the list.
         'pas_note' => array('type'=>'varchar(255)'),
         'pas_create_time' => array('type'=>'timestamp(6)', 'default'=>'now()'),
-        'pas_update_time' => array('type'=>'timestamp(6)', 'is_nullable'=>true),
+        'pas_update_time' => array('type'=>'timestamp(6)', 'is_nullable'=>true, 'stamp_on_save'=>true),
         'pas_delete_time' => array('type'=>'timestamp(6)', 'is_nullable'=>true),
     );
 

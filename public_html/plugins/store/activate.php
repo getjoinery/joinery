@@ -97,15 +97,8 @@ function store_activate() {
     {end}
 
     {~line->is_gift_to}
-      {line->outcome == "event"}{line->act_code}
-        <br><a href="*web_dir*/profile/event_register_finish?act_code=*line->act_code*&eventregistrantid=*line->event_registrant_id*">Confirm your registration for *line->event_name*</a>
-      {end}{end}
-
       {line->outcome == "bundle"}
         <br>Includes:<br>*line->event_list*
-        {line->act_code}
-          <br><a href="*web_dir*/profile/event_register_finish?act_code=*line->act_code*&eventregistrantid=*line->event_registrant_id*">Confirm your bundle registrations</a>
-        {end}
       {end}
 
       {line->outcome == "subscription"}

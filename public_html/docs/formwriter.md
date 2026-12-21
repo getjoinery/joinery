@@ -2065,7 +2065,7 @@ Call before adding fields — fields capture their value when created. Both appl
 | `numberinput` | `number` | `min`/`max`/`step` |
 | `textarea` | `textarea` | |
 | `dropinput` | `drop` | `options`, `empty_option`, `multiple`; `ajaxendpoint` serializes as `search_endpoint` |
-| `checkboxinput` | `checkbox` | `checked_value`, `is_checked`, `visibility_rules` |
+| `checkboxinput` | `checkbox` | `checked` (bool), `value` (ticked when it equals `checked_value`), `checked_value` (default `'1'`), `switch`, `visibility_rules` |
 | `radioinput` | `radio` | `options`, `disabled_values`, `visibility_rules` |
 | `checkboxList` | `checkbox_list` | `options`, `checked`, `disabled_values`, `readonly_values`, `list_type`, `visibility_rules` (`list_type='radio'` only); submits an array under the field name |
 | `dateinput` | `date` | submits `name` => `YYYY-MM-DD` |

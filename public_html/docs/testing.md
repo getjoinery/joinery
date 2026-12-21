@@ -63,9 +63,7 @@ tier that declares it. `--serial` and `--only` run parallel suites serially.
 
 Set `timeout:` only when a suite genuinely needs longer than the 180-second
 default — a multi-minute build gate or a live third-party flow. The runner kills
-a test that exceeds its cap and marks it failed. Tests that explicitly declare a
-timeout beyond the web request window run from the CLI only (see the dashboard
-section).
+a test that exceeds its cap and marks it failed.
 
 A file that looks like a test (`*_test.php`, `test_*.php`, or a `*_gate.sh`) but
 has no header is listed as **undeclared** in the runner's summary — never
@@ -530,12 +528,16 @@ page JS calls `/api/v1` with the browser-session credential. On production
 (`debug` off) `dev-only` tests render locked; `live` and `prod-verify` tests
 require a confirm naming the side effect before they run.
 
-"Run all" runs a tier's tests one request at a time, client-side, rendering each
-result as it lands — so no single request spans a whole tier and results are
-never lost to a proxy timeout. It runs exactly the tests the section shows (the
-CLI keeps cumulative safe+db semantics; the dashboard does not). A test that
-declares a `timeout:` beyond the web request window renders a disabled **CLI**
-button — run it via `php tests/run.php`.
+Every run goes on in the background on the server: `tests_run` answers with a
+run id at once, and the page asks `tests_run_result` for the outcome every two
+seconds, so a suite of any length runs from the page and no request is held
+open past a proxy's timeout. A run's output is kept in `cache/tests_runs/` for a
+day; a run whose runner is killed before it finishes is reported as stopped.
+Each click starts a run that outlives its request, so several can run at once:
+only the runner's gate lock (runs of more than ten suites) holds one back.
+"Run all" runs a tier's tests one at a time, client-side, rendering each result
+as it lands. It runs exactly the tests the section shows (the CLI keeps
+cumulative safe+db semantics; the dashboard does not).
 
 ## Writing a test
 

@@ -3725,7 +3725,11 @@ abstract class SystemBase {
 							break;
 
 						case 'email':
-							if ($rule_param === true && !is_null($field_value) && $field_value !== '') {
+							// An address already stored is checked when it
+							// is written, not on every later save: a save
+							// that leaves it as it was (a password change)
+							// never fails on its domain's DNS of today.
+							if ($rule_param === true && $this->column_value_changed($field_name) && !is_null($field_value) && $field_value !== '') {
 								// Step 1: Format validation
 								if (!filter_var($field_value, FILTER_VALIDATE_EMAIL)) {
 									$is_valid = false;

@@ -1813,3 +1813,22 @@
 	$migration['migration_file'] = NULL;
 	$migration['migration_sql'] = "UPDATE sct_scheduled_tasks SET sct_frequency = 'hourly' WHERE sct_task_class = 'ServicesStatusPoll' AND sct_frequency = 'daily'";
 	$migrations[] = $migration;
+
+	// The footers' event withdraw line, which nothing ever filled in, is
+	// removed from every stored template. Idempotent.
+	$migration = array();
+	$migration['database_version'] = '258';
+	$migration['test'] = NULL;
+	$migration['migration_file'] = 'event_withdraw_footer_line_removed.php';
+	$migration['migration_sql'] = NULL;
+	$migrations[] = $migration;
+
+	// The Attribution menu entry shows only where the store's products are on
+	// (admin_menus.json; the seed leaves an existing row's gate alone).
+	// Idempotent.
+	$migration = array();
+	$migration['database_version'] = '259';
+	$migration['test'] = NULL;
+	$migration['migration_file'] = NULL;
+	$migration['migration_sql'] = "UPDATE amu_admin_menus SET amu_setting_activate = 'products_active' WHERE amu_slug = 'attribution' AND amu_defaultpage = 'admin_analytics_attribution' AND COALESCE(amu_setting_activate, '') = ''";
+	$migrations[] = $migration;

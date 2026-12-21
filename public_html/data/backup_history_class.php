@@ -14,7 +14,7 @@
  * backups have been failing for a month looks identical to a healthy one if only
  * successes are written down.
  *
- * @version 1.12 - a filter that carries a value binds it (SqlCondition); no value is joined into a condition
+ * @version 1.13 - the update time is stamped on every save (stamp_on_save)
  * @version 1.11 - held_until(): when object lock lets this run's objects be deleted (F8)
  * @version 1.10 - bkh_remote_space_id: the management node's storage space a brokered run went to
  *                 (specs/storage_targets.md WP5)
@@ -159,7 +159,7 @@ class BackupHistory extends SystemBase {
 		'bkh_surplus_time'   => array('type'=>'timestamp(6)'),
 
 		'bkh_create_time'   => array('type'=>'timestamp(6)', 'default'=>'now()'),
-		'bkh_update_time'   => array('type'=>'timestamp(6)'),
+		'bkh_update_time'   => array('type'=>'timestamp(6)', 'stamp_on_save'=>true),
 		'bkh_delete_time'   => array('type'=>'timestamp(6)'),
 	);
 

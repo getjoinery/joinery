@@ -43,7 +43,7 @@ class VaultKeyring extends SystemBase {
 			'foreign_key'=>array('table'=>'usr_users', 'column'=>'usr_user_id', 'on_delete'=>'CASCADE')),
 		'vlk_wrapped_dek'   => array('type'=>'text', 'is_nullable'=>false),
 		'vlk_create_time'  => array('type'=>'timestamp(6)', 'default'=>'now()'),
-		'vlk_update_time'  => array('type'=>'timestamp(6)', 'is_nullable'=>true),
+		'vlk_update_time'  => array('type'=>'timestamp(6)', 'is_nullable'=>true, 'stamp_on_save'=>true),
 	);
 
 	/** The keyring row for a user, or null if the store DEK isn't sealed yet. */

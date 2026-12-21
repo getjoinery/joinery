@@ -5,7 +5,7 @@ require_once(PathHelper::getIncludePath('includes/SystemBase.php'));
 /**
  * Theme — a theme's database row.
  *
- * @version 1.3 - the collection lists by the built-in query; it writes none of its own
+ * @version 1.4 - the update time is stamped on every save (stamp_on_save)
  * @version 1.2 - thm_kind: 'page' or 'style', decided by the theme's contents at
  *                registration (specs/style_themes.md WP1); is_style()
  * @version 1.1 - thm_trust records who built the installed files (specs/package_signing.md WP3)
@@ -91,7 +91,7 @@ class Theme extends SystemBase {    public static $prefix = 'thm';
     
         'thm_create_time' => array('type'=>'timestamp(6)', 'default'=>'now()'),
     
-        'thm_update_time' => array('type'=>'timestamp(6)', 'default'=>'now()'),
+        'thm_update_time' => array('type'=>'timestamp(6)', 'default'=>'now()', 'stamp_on_save'=>true),
 
         'thm_install_error' => array('type'=>'text', 'is_nullable'=>true),
 

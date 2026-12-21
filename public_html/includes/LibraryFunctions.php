@@ -1426,6 +1426,10 @@ function process_logic($result) {
         exit();
     }
 
+    if ($result->isNotFound()) {
+        LibraryFunctions::display_404_page();
+    }
+
     if ($result->error) {
         if (empty($result->data) && empty($result->validation_errors)) {
             throw new LogicRefusal($result->error);

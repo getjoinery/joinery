@@ -22,6 +22,12 @@ $page->admin_header(array(
 	'session' => $session,
 ));
 
+if (!empty($page_vars['store_missing'])) {
+	echo '<p>Attribution counts sales, so it needs the store plugin. Switch the store on in <a href="/admin/admin_plugins">Plugins</a> to see which sources and campaigns bring orders.</p>';
+	$page->admin_footer();
+	return;
+}
+
 $formwriter = $page->getFormWriter('form1');
 echo $formwriter->begin_form();
 $formwriter->textinput('startdate', 'Start Date', ['value' => $page_vars['startdate']]);

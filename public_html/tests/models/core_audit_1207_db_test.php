@@ -4,7 +4,7 @@
  * tier: db
  * env: any
  * needs: []
- * covers: [includes/SystemBase.php, data/public_menus_class.php, data/admin_menus_class.php, data/survey_questions_class.php, api/apiv1.php]
+ * covers: [includes/SystemBase.php, includes/DnsResolver.php, data/public_menus_class.php, data/admin_menus_class.php, data/survey_questions_class.php, api/apiv1.php]
  */
 /**
  * Fixes from the 12-07 core audit that need the database: a negative page
@@ -14,6 +14,8 @@
  *
  * Run: php tests/models/core_audit_1207_db_test.php
  *
+ * @version 1.2 - an unchanged address is not checked again; a Null MX domain is refused
+ * @version 1.1 - the user's address (Address::ForUser)
  * @version 1.0
  */
 
@@ -94,5 +96,58 @@ check(strpos($src, "preg_match('/^[0-9]{1,9}$/', \$url_parts['page'])") !== fals
 foreach (array('0' => true, '12' => true, '999999999' => true, '' => false, 'abc' => false, '-1' => false, '1.5' => false, '9999999999' => false, '99999999999999999999' => false) as $v => $ok) {
 	check((bool)preg_match('/^[0-9]{1,9}$/', (string)$v) === $ok, "page '$v' is " . ($ok ? 'taken' : 'refused'));
 }
+
+section('The user\'s address is their default one');
+
+$au = make_user('audit_addr');
+check(Address::ForUser($au->key) === null, 'a user with no address has none');
+$addrs = array();
+harness_defer(function () use (&$addrs) { foreach ($addrs as $a) { if ($a->key) $a->permanent_delete(); } });
+$mk = function ($city) use ($au, &$addrs) {
+	$a = new Address(NULL);
+	$a->set('usa_usr_user_id', $au->key);
+	$a->set('usa_address1', '1 Test St');
+	$a->set('usa_city', $city);
+	$a->set('usa_is_default', FALSE);
+	$a->save();
+	$a->load();
+	$addrs[] = $a;
+	return $a;
+};
+$old = $mk('Oldtown');
+$mid = $mk('Midtown');
+check((int)(Address::ForUser($au->key)->key ?? 0) === (int)$old->key, 'with none marked default, the oldest address is the one');
+Address::SetDefaultAddressForUser($au->key, $mid->key);
+check((int)(Address::ForUser($au->key)->key ?? 0) === (int)$mid->key, 'the default address wins over an older one');
+$mid->permanent_delete();
+check((int)(Address::ForUser($au->key)->key ?? 0) === (int)$old->key, 'with the default gone, the address left is the one');
+
+section('A stored address is checked when it is written, not on every save');
+
+require_once(__DIR__ . '/../lib/dns_fixtures.php');
+$eu = make_user('audit_mx');
+$mx_ok = array(array('target' => 'mx.audit-mail.test', 'pri' => 10));
+$mx_null = array(array('target' => '', 'pri' => 0));
+DnsResolver::setBackend(new FakeDnsBackend(array('audit-mail.test|' . DNS_MX => $mx_ok, 'audit-nomail.test|' . DNS_MX => $mx_null)));
+harness_defer(function () { DnsResolver::setBackend(null); });
+harness_set_setting_mem('email_validation_mx_check', '1');
+check(LibraryFunctions::emailDomainCheckApplies(), 'the domain check is on for this test');
+$eu->set('usr_email', 'audit_mx_' . $eu->key . '@audit-mail.test');
+$eu->save();
+// The domain now publishes a Null MX: it takes no mail.
+DnsResolver::setBackend(new FakeDnsBackend(array('audit-mail.test|' . DNS_MX => $mx_null, 'audit-nomail.test|' . DNS_MX => $mx_null)));
+$reloaded = new User($eu->key, TRUE);
+$reloaded->set('usr_first_name', 'Renamed');
+$threw = null;
+try { $reloaded->save(); } catch (Throwable $e) { $threw = $e->getMessage(); }
+check($threw === null, 'a save that leaves the address alone does not fail on its domain', (string)$threw);
+$reloaded->set('usr_email', $reloaded->get('usr_email'));
+$threw = null;
+try { $reloaded->save(); } catch (Throwable $e) { $threw = $e->getMessage(); }
+check($threw === null, 'setting the address to the value it already has is no change', (string)$threw);
+$reloaded->set('usr_email', 'audit_mx_' . $eu->key . '@audit-nomail.test');
+$threw = null;
+try { $reloaded->save(); } catch (Throwable $e) { $threw = $e->getMessage(); }
+check($threw !== null && stripos($threw, 'does not appear to accept email') !== false, 'a new address on a Null MX domain is refused', (string)$threw);
 
 harness_finish();

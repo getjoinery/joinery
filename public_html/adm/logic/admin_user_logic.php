@@ -105,7 +105,7 @@ function admin_user_logic(array $input): LogicResult {
 			// Activating vouches for an address nobody confirmed.
 			Access::demand('restricted:write', $session);
 			$user->assert_can_write($session);
-			$act_code = Activation::getTempCode($user->key, '30 day', 2, NULL, NULL);
+			$act_code = Activation::getTempCode($user->key, '30 day', Activation::EMAIL_VERIFY, NULL, NULL);
 			if (Activation::ActivateUser($act_code, NULL, 'admin', $session->get_user_id())) {
 				admin_user_say($session, 'User activated.', true);
 			} else {

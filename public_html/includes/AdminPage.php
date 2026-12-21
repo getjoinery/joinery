@@ -13,6 +13,7 @@ if (!class_exists('PublicPage', false)) {
 /**
  * AdminPage — the admin interface's page object.
  *
+ * @version 1.10 - admin_header's page_title is the browser title
  * @version 1.9 - email_audience_table() hands its link cell to the table as Markup, the rest as text
  * @version 1.8 - marketplace_bar(): the full-width Add bar on the Plugins and Themes pages
  * @version 1.7 - admin_header takes no menu-id (the tier edit page warned)
@@ -218,6 +219,11 @@ HTML;
 
 		$options['hide_horizontal_menu'] = true;
 		$options['full_width'] = true;
+		// An admin page names its browser title 'page_title'; 'title' is the
+		// name the page header reads, so it is filled from it when not given.
+		if (empty($options['title']) && !empty($options['page_title'])) {
+			$options['title'] = $options['page_title'];
+		}
 
 		// Store options for use in footer
 		$this->header_options = $options;

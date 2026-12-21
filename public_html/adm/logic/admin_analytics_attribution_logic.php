@@ -16,9 +16,10 @@ function admin_analytics_attribution_logic(array $input): LogicResult {
 
 	$session = SessionControl::get_instance();
 
-	// Revenue attribution reads ord_orders, which only exists with the store plugin.
+	// Revenue attribution reads ord_orders, which only exists with the store
+	// plugin: without it the page says so instead of failing.
 	if (!PluginHelper::isPluginActive('store')) {
-		return LogicResult::error('Store plugin is not installed');
+		return LogicResult::render(array('store_missing' => true));
 	}
 
 	$today = date('Y-m-d');

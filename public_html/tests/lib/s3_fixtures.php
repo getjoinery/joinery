@@ -24,7 +24,9 @@
  *   FIXTURE_VERSIONED=1        the bucket keeps versions, as every Backblaze
  *                              bucket does: a DELETE with no versionId only
  *                              hides the object behind a delete marker, and
- *                              its bytes stay (s3fx_hidden())
+ *                              its bytes stay (s3fx_hidden()); a PUT over an
+ *                              object keeps the copy it replaces as an older
+ *                              version (s3fx_previous())
  *   FIXTURE_LOCK=1             the bucket has object lock on: GetObjectLock-
  *                              Configuration answers Enabled, and a PUT or a
  *                              multipart create carrying the lock headers locks
@@ -39,7 +41,8 @@
  *                              locked for a day all the same
  *
  * ListObjectVersions (?versions) answers every object as one version; a hidden
- * one as a non-current version under a delete marker. A DELETE naming a
+ * one as a non-current version under a delete marker; a replaced copy as a
+ * non-current version p1, p2, ... beside the current one. A DELETE naming a
  * versionId removes that version for good.
  *
  * Keep request bodies under 1 KB: above that curl sends `Expect: 100-continue`,
@@ -53,6 +56,7 @@
  *   s3fx_count($fx, 'complete');       // how many completes were seen
  *
  * @version 1.6 - object lock (FIXTURE_LOCK, FIXTURE_LOCK_DEFAULT, s3fx_lock()); a presigned link's signed headers must be sent
+ * @version 1.6 - FIXTURE_VERSIONED keeps the copy a PUT replaces as an older version (s3fx_previous())
  * @version 1.5 - ListObjectVersions and DELETE by versionId; FIXTURE_VERSIONED, where a plain DELETE only hides
  * @version 1.4 - a ranged GET is answered 206 with the span; every key written is logged in order
  *                (s3fx_put_keys())
@@ -149,6 +153,16 @@ function s3fx_hide($fixture, $bucket, $path) {
 function s3fx_lock($fixture, $bucket, $path) {
 	$f = s3fx_object_file($fixture['dir'], $bucket, $path) . '.lock';
 	return is_file($f) ? (string)file_get_contents($f) : null;
+}
+
+/** Keys ('bucket/key') with a copy a later PUT replaced still kept as an older version, one entry each, sorted (FIXTURE_VERSIONED). */
+function s3fx_previous($fixture) {
+	$out = array();
+	foreach (glob($fixture['dir'] . '/objects/*.of') ?: array() as $p) {
+		$out[] = (string)file_get_contents($p);
+	}
+	sort($out);
+	return $out;
 }
 
 /** Keys ('bucket/key') whose bytes are hidden behind a delete marker, sorted (FIXTURE_VERSIONED). */
@@ -309,6 +323,13 @@ if ($method === "PUT") {
 		echo "<?xml version=\"1.0\"?><Error><Code>AccessDenied</Code><Message>forbidden by object lock</Message></Error>";
 		return true;
 	}
+	if ((int)getenv("FIXTURE_VERSIONED") === 1 && is_file($file)) {
+		// A versioned bucket keeps the copy a PUT replaces, readable by version.
+		$n = 1;
+		while (is_file($file . ".prev" . $n)) { $n++; }
+		@rename($file, $file . ".prev" . $n);
+		file_put_contents($file . ".prev" . $n . ".of", $full);
+	}
 	$sink($file);
 	file_put_contents($file . ".key", $full); @unlink($file . ".marker");
 	if ($lock_until === "" && (int)getenv("FIXTURE_LOCK_DEFAULT") === 1) { $lock_until = gmdate("Y-m-d\\TH:i:s\\Z", time() + 86400); }
@@ -330,6 +351,10 @@ if ($method === "GET" && $key === "" && array_key_exists("versions", $q)) {
 		$f = substr($m, 0, -7);
 		$rows[$stored][] = array("DeleteMarker", "m1", "true", "");
 		if (is_file($f . ".hidden")) { $rows[$stored][] = array("Version", "v1", "false", $f . ".hidden"); }
+	}
+	foreach (glob($dir . "/objects/*.of") ?: array() as $p) {
+		$older = substr($p, 0, -3);
+		$rows[(string)file_get_contents($p)][] = array("Version", "p" . substr($older, strrpos($older, ".prev") + 5), "false", $older);
 	}
 	ksort($rows);
 	foreach ($rows as $stored => $list) {
@@ -417,6 +442,7 @@ if ($method === "DELETE") {
 	}
 	if ($vid === "m1") { @unlink($file . ".marker"); http_response_code(204); return true; }
 	if ($vid === "v1") { @unlink($file . ".hidden"); http_response_code(204); return true; }
+	if ($vid !== null && preg_match('/^p([0-9]+)$/', $vid, $pm)) { @unlink($file . ".prev" . $pm[1]); @unlink($file . ".prev" . $pm[1] . ".of"); http_response_code(204); return true; }
 	if ($locked()) {
 		http_response_code(403);
 		echo "<?xml version=\"1.0\"?><Error><Code>AccessDenied</Code><Message>forbidden by object lock</Message></Error>";

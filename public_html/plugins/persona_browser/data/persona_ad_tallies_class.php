@@ -31,7 +31,7 @@ class PersonaAdTally extends SystemBase {
         'pat_ad_count' => array('type'=>'int4', 'is_nullable'=>false, 'default'=>'0'),
         'pat_last_ad_time' => array('type'=>'timestamp(6)', 'is_nullable'=>true),
         'pat_create_time' => array('type'=>'timestamp(6)', 'default'=>'now()'),
-        'pat_update_time' => array('type'=>'timestamp(6)', 'is_nullable'=>true),
+        'pat_update_time' => array('type'=>'timestamp(6)', 'is_nullable'=>true, 'stamp_on_save'=>true),
         'pat_delete_time' => array('type'=>'timestamp(6)', 'is_nullable'=>true),
     );
 

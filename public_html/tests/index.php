@@ -4,9 +4,10 @@
  *
  * Served by the /tests/* route (min_permission 10 in serve.php). Lists every
  * discovered test grouped by tier with its env and needs, and runs tests
- * through the tests_run API action (which spawns tests/run.php --json in a
- * subprocess). Page JS calls /api/v1 with the browser-session credential
- * (session cookie + X-Joinery-Csrf header read from the meta tag) — no /ajax/.
+ * through the tests_run API action, which starts tests/run.php --json in the
+ * background; the page asks tests_run_result for the outcome every two
+ * seconds, so a suite of any length runs here. Page JS calls /api/v1 with
+ * the browser-session credential (session cookie + X-Joinery-Csrf header read from the meta tag) — no /ajax/.
  *
  * Env awareness: on production (the `debug` setting off) dev-only tests render
  * locked; live-tier and prod-verify tests always require a confirm naming the
@@ -142,15 +143,11 @@ $csrf = $session->get_api_csrf_token();
     <?php foreach ($tests as $t):
       $locked = (!$debug_on && $t['env'] === 'dev-only');
       $confirm = ($tier === 'live' || $t['env'] === 'prod-verify');
-      // A test that EXPLICITLY declared a timeout beyond the proxy request
-      // window (~100s) cannot finish inside one web request — CLI only. Tests on
-      // the default cap stay web-runnable (they finish in seconds in practice).
-      $cli_only = (!empty($t['timeout_explicit']) && $t['timeout'] > 90);
       $pj = htmlspecialchars(json_encode($t['path']), ENT_QUOTES, 'UTF-8');
     ?>
     <div class="row" data-path="<?php echo htmlspecialchars($t['path'], ENT_QUOTES, 'UTF-8'); ?>"
          data-confirm="<?php echo $confirm ? '1' : '0'; ?>"
-         data-runnable="<?php echo (!$locked && !$cli_only) ? '1' : '0'; ?>">
+         data-runnable="<?php echo !$locked ? '1' : '0'; ?>">
       <div class="id">
         <div class="n"><?php echo htmlspecialchars($t['name']); ?></div>
         <div class="p"><?php echo htmlspecialchars($t['path']); ?></div>
@@ -162,8 +159,6 @@ $csrf = $session->get_api_csrf_token();
       <div class="result">—</div>
       <?php if ($locked): ?>
         <button class="locked" disabled title="dev-only: locked because the debug setting is off">Locked</button>
-      <?php elseif ($cli_only): ?>
-        <button class="ghost" disabled title="timeout <?php echo (int)$t['timeout']; ?>s exceeds the web request window — run via php tests/run.php">CLI</button>
       <?php else: ?>
         <button onclick='runTest(<?php echo $pj; ?>, this, <?php echo $confirm ? 'true' : 'false'; ?>)'>Run</button>
       <?php endif; ?>
@@ -185,8 +180,8 @@ $csrf = $session->get_api_csrf_token();
 <script>
 const CSRF = document.querySelector('meta[name="joinery-api-csrf"]').content;
 
-async function callRun(body) {
-  const resp = await fetch('/api/v1/action/tests_run', {
+async function callAction(name, body) {
+  const resp = await fetch('/api/v1/action/' + name, {
     method: 'POST',
     credentials: 'same-origin',
     headers: { 'Content-Type': 'application/json', 'X-Joinery-Csrf': CSRF },
@@ -194,7 +189,18 @@ async function callRun(body) {
   });
   const json = await resp.json();
   if (!resp.ok) throw new Error(json.error || ('HTTP ' + resp.status));
-  return json.data.run; // aggregate contract from tests/run.php
+  return json.data;
+}
+
+// The run goes on in the background on the server; its result is asked for
+// every two seconds, so no request is held open while a suite runs.
+async function callRun(body) {
+  const started = await callAction('tests_run', body);
+  for (;;) {
+    await new Promise(r => setTimeout(r, 2000));
+    const res = await callAction('tests_run_result', { run_id: started.run_id });
+    if (res.done) return res.run; // aggregate contract from tests/run.php
+  }
 }
 
 function rowFor(path) {
@@ -225,9 +231,7 @@ function renderResult(row, r) {
   }
 }
 
-// Run one test in its own request. Each request is bounded by that single
-// test's timeout, so it can never outlive the proxy request window (the tests
-// that could are rendered CLI-only, never runnable here).
+// Run one test as its own run.
 async function runOneRow(row) {
   const path = row.getAttribute('data-path');
   const cell = row.querySelector('.result');

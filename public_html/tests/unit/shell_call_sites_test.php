@@ -78,7 +78,6 @@ $read = array(
 	// proc_open of an argv array (no shell): the launcher and PHP by fixed path, the plugin's name checked by NAME_PATTERN.
 	'includes/SandboxRunner.php'                                    => 1,
 	'includes/TestDatabaseHelper.php'                               => 6,
-	'logic/tests_run_logic.php'                                     => 1,
 	'plugins/joinery_ai/includes/ChatWorkerSpawner.php'             => 1,
 	'plugins/joinery_ai/includes/RecipeWorkerSpawner.php'           => 1,
 	'plugins/mail_apps/includes/MailAppGateway.php'                 => 1,
@@ -100,7 +99,9 @@ $read = array(
 	'utils/root_request.php'                                        => 5,
 	// +3 read 2026-11-22 (email_provider_sdk_removal WP8): upgrade_reload_web_php()'s two calls,
 	// whose $prefix is '' or the run's 'sudo -n ', and the prune script's run.
-	'utils/upgrade.php'                                             => 19,
+	// 1 read 2026-12-21 (batch nine): the retry of a database update the kernel killed (exit 137) runs
+	// the same $update_cmd['command'] DeploymentHelper::asWebUser() built, every argument escaped.
+	'utils/upgrade.php'                                             => 20,
 );
 
 /** The class the classifier gives the one call in $php, placed in a scratch tree. */

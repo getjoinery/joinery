@@ -30,7 +30,7 @@ require_once(PathHelper::getIncludePath('includes/LogicResult.php'));
 		$event_id = LibraryFunctions::fetch_variable_local($input, 'event_id', 0, 'required', 'Event id is required.', 'safemode', 'int');
 	}
 	else{
-		LibraryFunctions::display_404_page();
+		return LogicResult::not_found();
 	}
 
 	$event = new Event($event_id, TRUE);
@@ -45,7 +45,7 @@ require_once(PathHelper::getIncludePath('includes/LogicResult.php'));
 	}
 	else {
 		if($event->get('evt_visibility') == Event::VISIBILITY_PRIVATE || $event->get('evt_delete_time')){
-			require_once(LibraryFunctions::display_404_page());
+			return LogicResult::not_found();
 		}
 	}
 

@@ -118,14 +118,7 @@ array(
 							</td>
 						</tr>
 						<?php endif; ?>
-						<?php if($user->get('usr_is_admin_disabled')): ?>
-						<tr>
-							<td class="p-1" style="width: 35%;">Admin Status:</td>
-							<td class="p-1">
-								<span class="badge badge-warning">Admin Disabled (<?php echo htmlspecialchars($user->get('usr_admin_disabled_comment')); ?>)</span>
-							</td>
-						</tr>
-						<?php elseif($user->get('usr_is_disabled')): ?>
+						<?php if($user->get('usr_is_disabled')): ?>
 						<tr>
 							<td class="p-1" style="width: 35%;">Status:</td>
 							<td class="p-1"><span class="badge badge-warning">Disabled</span></td>

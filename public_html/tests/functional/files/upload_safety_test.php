@@ -34,6 +34,8 @@
  *
  * Run:  php tests/functional/files/upload_safety_test.php
  *
+ * @version 1.8 - the download name keeps an extension the stored name carries inside it
+ * @version 1.7 - the upload branch sends its body through sendFileBody (Range)
  * @version 1.6 - the static route answers an upload by the upload rule; a photo is named for its detected type;
  *   ico and bmp show in place (reviewer2 B7, B8, N1)
  * @version 1.5 - a public upload is typed by its stored name on the fast path; xml is not a kept extension;
@@ -326,7 +328,7 @@ foreach (RouteHelper::UPLOADED_INLINE_TYPES as $ext => $type) {
 check(strpos($hdr("a\"b\r\nX-Evil: 1.zip"), "\r") === false && strpos($hdr("a\"b\r\nX-Evil: 1.zip"), 'filename="ab') !== false, 'a name cannot break out of its header');
 $route_src = (string)file_get_contents(PathHelper::getIncludePath('includes/RouteHelper.php'));
 check(preg_match('/self::serveStaticFile\(\$real_path, 43200, \[\], false, true\);/', $route_src) === 1, 'the /uploads/ fast path asks for the upload rule');
-check(preg_match('/if \(\$uploaded\) \{.*?uploadedFileHeaders\(\$file_path\).*?readfile\(\$file_path\);\s*return true;\s*\}\s*\/\/ Set content type\s*\$content_type = self::getMimeType/s', $route_src) === 1,
+check(preg_match('/if \(\$uploaded\) \{.*?uploadedFileHeaders\(\$file_path\).*?self::sendFileBody\(\$file_path, [^;]*\);\s*return true;\s*\}\s*\/\/ Set content type\s*\$content_type = self::getMimeType/s', $route_src) === 1,
     'and an upload is answered before the content is ever asked for its type');
 // A stored name never ends in xml: an XHTML document in one runs as a page
 // wherever a web server serves it by extension.
@@ -428,5 +430,22 @@ check(!$private->is_owned_by(0), 'a logged-out user id does not own it');
 
 $public = ingest($PNG_BYTES . 'pub', 'public.png', 'image/png', $owner->key);
 check($public->is_public(), 'an unrestricted file is public');
+
+section('A file saves under the name its uploader gave it');
+$cd = new ReflectionMethod('File', 'content_disposition');
+$cd->setAccessible(true);
+foreach (array(
+	array('vault.kdbx', 'vault_kdbx_ab12cd34.bin', 'vault.kdbx', 'an extension stored as .bin under its own name keeps that extension'),
+	array('Report.KDBX', 'report_kdbx_ab12cd34.bin', 'Report.KDBX', 'whatever its case'),
+	array('evil.exe', 'vault_kdbx_ab12cd34.bin', 'evil.exe.bin', 'a title renamed to another extension gets the stored one'),
+	array('My vault', 'vault_kdbx_ab12cd34.bin', 'My vault.bin', 'a title with no extension gets the stored one'),
+	array('renamed.txt', 'photo_ab12cd34.jpg', 'renamed.txt.jpg', 'an inert stored extension is still added to a different title'),
+) as $c) {
+	$f = new File(NULL);
+	$f->set('fil_title', $c[0]);
+	$f->set('fil_name', $c[1]);
+	preg_match('/filename="([^"]*)"/', (string)$cd->invoke($f, 'application/octet-stream'), $m);
+	check(($m[1] ?? '') === $c[2], $c[3] . ' (' . $c[0] . ' stored ' . $c[1] . ' saves as ' . $c[2] . ')', $m[1] ?? '');
+}
 
 harness_finish();

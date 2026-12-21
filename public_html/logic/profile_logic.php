@@ -8,6 +8,7 @@
  *
  * An act_code goes to /verify-email: a page view verifies nothing.
  *
+ * @version 2.3 - the address shown is the default one (Address::ForUser), not whichever row came first
  * @version 2.2
  */
 
@@ -119,7 +120,7 @@ function profile_logic(array $input): LogicResult{
 	// ---------------------------------------------------------------
 	// ADDRESS — for sidebar user card
 	// ---------------------------------------------------------------
-	$address = (new MultiAddress(array('user_id' => $session->get_user_id())))->first() ?? new Address(NULL);
+	$address = Address::ForUser($session->get_user_id()) ?? new Address(NULL);
 	$page_vars['address'] = $address;
 
 	// ---------------------------------------------------------------

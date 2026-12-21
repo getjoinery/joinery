@@ -34,6 +34,7 @@
 	 * could have changed in between. The origin
 	 * (root_node) upgrades from nothing and aborts before any of this.
 	 *
+	 * @version 1.56 - a database update killed partway (exit 137) runs once more before the upgrade rolls back
 	 * @version 1.55 - ?serve-upgrade and ?serve-release-notes on a site that serves no releases answer 404, not a redirect
 	 * @version 1.54 - the compatibility check: before the swap each kept plugin is read against the replaced plugins it is
 	 *                 built on (and each replaced one against the kept), and the running release's
@@ -2622,6 +2623,45 @@
 				$update_return = 1;
 			} else {
 				exec($update_cmd['command'] . ' 2>&1', $update_output, $update_return);
+				// Killed (137: SIGKILL, the kernel's answer to a machine out
+				// of memory) is not a failed migration: it stopped partway,
+				// and each migration that committed is recorded. The updater
+				// runs again once, from where it stopped, before the new code
+				// is given up for the old over a schema already moved on.
+				if ($update_return === 137) {
+					echo "The database update was killed partway (out of memory?); running it once more.<br>\n";
+					$update_output[] = 'The database update was killed partway (exit 137); run once more.';
+					// The killed run's database session holds update_database's
+					// lock (advisory 99999) until PostgreSQL notices it is gone,
+					// which for a long statement is when the statement ends. A
+					// retry started at once would find the lock taken and give
+					// up; it waits for the lock to come free, up to two minutes,
+					// which also gives the machine its memory back.
+					$lock_free = false;
+					try {
+						$lock_db = DbConnector::get_instance()->get_db_link();
+						$try_lock = $lock_db->prepare('SELECT pg_try_advisory_lock(99999)');
+						for ($waited = 0; $waited < 120; $waited++) {
+							$try_lock->execute();
+							if ($try_lock->fetchColumn()) {
+								$lock_db->query('SELECT pg_advisory_unlock(99999)');
+								$lock_free = true;
+								break;
+							}
+							sleep(1);
+						}
+					} catch (\Throwable $e) {
+						$update_output[] = 'Could not ask whether the database update lock is free: ' . $e->getMessage();
+					}
+					if ($lock_free) {
+						$retry_output = array();
+						exec($update_cmd['command'] . ' 2>&1', $retry_output, $update_return);
+						$update_output = array_merge($update_output, $retry_output);
+					} else {
+						echo "The killed database update's lock did not come free in two minutes; not run again.<br>\n";
+						$update_output[] = 'The killed run\'s lock did not come free in two minutes; not run again.';
+					}
+				}
 			}
 
 			// Display the subprocess output

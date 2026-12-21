@@ -50,7 +50,7 @@ require_once(PathHelper::getIncludePath('includes/LogicResult.php'));
 	}
 	else {
 		if($event->get('evt_visibility') == Event::VISIBILITY_PRIVATE || $event->get('evt_delete_time')){
-			require_once(LibraryFunctions::display_404_page());
+			return LogicResult::not_found();
 		}
 	}
 

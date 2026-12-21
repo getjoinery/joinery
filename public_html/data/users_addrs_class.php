@@ -275,6 +275,19 @@ private static function UcAddress($string) {
 		return $address_count->first();
 	}
 
+	/**
+	 * The address a page means by "the user's address": their default, or,
+	 * with none marked, the oldest they have. NULL when the user has none.
+	 */
+	public static function ForUser($user_id): ?Address {
+		$default_id = self::GetDefaultAddressForUser($user_id);
+		if ($default_id) {
+			return new Address($default_id, TRUE);
+		}
+		return (new MultiAddress(array('user_id' => $user_id),
+			array('usa_users_addr_id' => 'ASC')))->first();
+	}
+
 	public static function GetDefaultAddressForUser($user_id) {
 		$dbhelper = DbConnector::get_instance();
 		$dblink = $dbhelper->get_db_link();

@@ -39,7 +39,7 @@ function lists_logic(array $input): LogicResult {
 		if(!$session->get_user_id()){
 			$formwriter = new FormWriterV2HTML5('form1');
 			if(!$formwriter->honeypot_check($_POST)){
-				LibraryFunctions::display_404_page();			
+				return LogicResult::not_found();
 			}
 			
 			if(!$formwriter->antispam_question_check($_POST)){

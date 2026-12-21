@@ -234,7 +234,10 @@ echo "== where it is wired in =="
 TPL="$ROOT/maintenance_scripts/install_tools/Dockerfile.template"
 START="$ROOT/maintenance_scripts/install_tools/_site_start.sh"
 chk "the image runs its start command" "$(grep -c '^CMD \["/bin/bash", "/usr/local/sbin/joinery-site-start"\]$' "$TPL")" "1"
-chk "the start command ends by exec'ing it" "$(tail -1 "$START" | grep -c 'exec bash "${SUPERVISOR}" "${SITENAME}"; else exec apache2ctl -D FOREGROUND; fi')" "1"
+# The exec is the chain's last step; after it come only the lines a start
+# whose chain stopped reaches (a FATAL that says so, and exit 1).
+EXEC_LINE="$(grep -n 'exec bash "${SUPERVISOR}" "${SITENAME}"; else exec apache2ctl -D FOREGROUND; fi' "$START" | tail -1 | cut -d: -f1)"
+chk "the start command ends by exec'ing it" "$( [ -n "$EXEC_LINE" ] && tail -n +"$((EXEC_LINE + 1))" "$START" | grep -v '^#' | grep -v '^[[:space:]]*$' | grep -vc -e '^echo "FATAL: ' -e '^exit 1$' )" "0"
 chk "the health check runs --check, and passes without the file" "$(grep -c '\[ ! -f "$f" \] || bash "$f" --check' "$TPL")" "1"
 chk "PHP's pool is sized before PHP-FPM starts" "$(grep -A1 'tune_php_fpm.sh" --no-restart --container' "$START" | grep -c 'service "${FPM_SERVICE}" start')" "1"
 REB="$ROOT/maintenance_scripts/sysadmin_tools/rebase_site_container.sh"

@@ -6,6 +6,8 @@
  * It works in conjunction with RouteHelper to cache and serve static HTML versions
  * of public pages, dramatically improving performance for anonymous users.
  *
+ * @version 2.9 - a path keeps at most MAX_QUERY_COPIES entries made by query strings: a request with a new
+ *                query past that is built and served but adds no copy and no index entry
  * @version 2.8 - a path holding anything but letters, digits, hyphens and slashes carries its hash in the
  *                cache key, so /a/b and /a_b are two entries
  * @version 2.7 - Strict-Transport-Security is decided per request: an entry records the site's value ('hsts')
@@ -379,6 +381,27 @@ class StaticPageCache {
      * would share one file. A page asked for that way is a filter or a search,
      * and a miss is the safe answer.
      */
+    /** The most index entries (copies or never-cache marks) query strings may make for one path. */
+    const MAX_QUERY_COPIES = 200;
+
+    /**
+     * Whether this request would be a new entry past its path's cap. Every
+     * made-up query string (?x=1, ?x=2, ...) is otherwise one more file and
+     * one more index entry, and the index is rewritten whole on every save.
+     * A request with no query, and one whose entry exists already, is never
+     * held back.
+     */
+    private static function queryCopiesFull($url, $params): bool {
+        if (empty($params)) {
+            return false;
+        }
+        $index = self::loadIndex();
+        if (isset($index[self::generateCacheKey($url, $params)])) {
+            return false;
+        }
+        return self::countPath(parse_url((string)$url, PHP_URL_PATH)) >= self::MAX_QUERY_COPIES;
+    }
+
     private static function hasArrayParam($params): bool {
         if (!is_array($params)) {
             return false;
@@ -751,7 +774,8 @@ class StaticPageCache {
         if (self::$cache_dir === null || self::indexUnavailable()) {
             return false;
         }
-        if (self::hasArrayParam($params) || self::carriesCampaign($params) || self::carriesClickId($params)) {
+        if (self::hasArrayParam($params) || self::carriesCampaign($params) || self::carriesClickId($params)
+                || self::queryCopiesFull($url, $params)) {
             return false;
         }
 
@@ -1324,7 +1348,7 @@ class StaticPageCache {
         }
 
         if (self::hasArrayParam($params) || self::carriesCampaign($params) || self::carriesClickId($params)
-                || self::indexUnavailable()) {
+                || self::indexUnavailable() || self::queryCopiesFull($url, $params)) {
             return false;
         }
 

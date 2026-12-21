@@ -1262,11 +1262,16 @@
 				$activate_lists = $has_rows('SELECT EXISTS (SELECT 1 FROM mlt_mailing_lists)', 'mlt_mailing_lists')
 					|| $has_rows("SELECT EXISTS (SELECT 1 FROM erg_email_recipient_groups WHERE erg_provider = 'mailing_list')", 'erg_email_recipient_groups');
 
+				$lists_pending = false;
 				if ($activate_lists) {
 					require_once(PathHelper::getIncludePath('includes/PluginManager.php'));
 					$q = $dblink->prepare("SELECT plg_active FROM plg_plugins WHERE plg_name = ?");
 					$q->execute(['email_lists']);
 					$active = $q->fetchColumn();
+					// No row: the plugin's files are not here yet (an upgrade
+					// fetches them, PluginAddressMoves::ADOPT). Not done, so a
+					// later run switches it on once they are.
+					$lists_pending = ($active === false);
 					if ($active !== false && (int)$active === 0) {
 						PluginManager::getInstance()->activate('email_lists');
 						echo "✓ Activated plugin 'email_lists'<br>\n";
@@ -1276,7 +1281,7 @@
 
 				// Done only when the run is: a run with errors (an upgrade that
 				// rolls its code back) evaluates this again on the retry.
-				if ($overall_success) {
+				if ($overall_success && !$lists_pending) {
 					$dblink->prepare(
 						"INSERT INTO stg_settings (stg_name, stg_value) VALUES ('_email_lists_autoactivate_v1', '1')
 						 ON CONFLICT (stg_name) DO UPDATE SET stg_value = '1'"

@@ -29,6 +29,8 @@
  * the changeover. Anything else gives up after ~16 hours of certificate
  * attempts and flips mgn_ssl_state='failed' for manual resolution.
  *
+ * @version 1.8 - a certificate attempt that needs a person is the incident plane:ssl_not_issued (waiting_on_someone()),
+ *                no longer an email
  * @version 1.7 - a node under PAIRING_GRACE_SECONDS old with no agent to issue its certificate is waiting, not an
  *                error: a new node's first minutes failed the whole provisioning task and sent a problem report
  *                (dev.getjoinery.com, rkseal and three container sites, 2026-12-02 and 12-03)
@@ -331,14 +333,10 @@ class ProvisionPendingSsl {
 				return self::chain_result(0, 1);
 			}
 
-			// Nothing this plane can do will change the answer, so it says
-			// once, out loud, what would — and then keeps a slow retry going so
-			// that making the change is all an operator has to do.
-			if (SslProvisionOutcome::needs_operator($cert_outcome['state'])
-				&& !$this->alert_sent($jobs, 'certificate_alert_sent')) {
-				$this->send_certificate_alert($node, $domain, $cert_outcome);
-				$this->mark_alert_sent((int)$last['mjb_management_job_id'], 'certificate_alert_sent');
-			}
+			// Nothing this plane can do will change the answer: what would is
+			// an incident (plane:ssl_not_issued, read through
+			// waiting_on_someone()), and a slow retry keeps going so that
+			// making the change is all an operator has to do.
 		}
 
 		// Anything still here is a finished attempt that did not get there.
@@ -347,7 +345,7 @@ class ProvisionPendingSsl {
 			$stuck_on_routing = $is_cloudflare && $last['mjb_job_type'] !== self::JOB_CERTIFICATE;
 			$misses = self::routing_miss_count($jobs);
 			$gap    = self::retry_gap($stuck_on_routing, $misses, $cert_outcome);
-			$since  = strtotime($last['mjb_completed_time'] ?: $last['mjb_create_time']);
+			$since  = strtotime(($last['mjb_completed_time'] ?: $last['mjb_create_time']) . ' UTC');
 
 			if ((time() - $since) < $gap) {
 				// Only a state a person has to act on is worth repeating every
@@ -598,7 +596,7 @@ class ProvisionPendingSsl {
 				// It worked at least once; this is not a node stuck failing.
 				return false;
 			}
-			return ($now - strtotime($job['mjb_create_time'])) > 57600;
+			return ($now - strtotime($job['mjb_create_time'] . ' UTC')) > 57600;
 		}
 		return false;
 	}
@@ -607,18 +605,20 @@ class ProvisionPendingSsl {
 	 * Fetch the probe token through the domain, from out here.
 	 *
 	 * Plain HTTP on purpose: the point is to reach the origin before it has a
-	 * certificate. Redirects are followed because a proxied domain may bounce
-	 * to HTTPS, which is a routing success, not a failure.
+	 * certificate. A redirect is followed while it stays on the domain
+	 * (SameSiteFetch), because a proxied domain may bounce to HTTPS, which is
+	 * a routing success, not a failure.
 	 */
 	private static function fetch_probe_token(string $domain): ?string {
-		$ctx = stream_context_create(['http' => [
-			'timeout'        => 15,
-			'follow_location' => 1,
-			'max_redirects'  => 3,
-			'ignore_errors'  => false,
-		]]);
-		$body = @file_get_contents("http://{$domain}/sm-ssl-probe.txt", false, $ctx);
-		return ($body === false) ? null : trim($body);
+		$ch = curl_init("http://{$domain}/sm-ssl-probe.txt");
+		curl_setopt_array($ch, [
+			CURLOPT_RETURNTRANSFER => true,
+			CURLOPT_TIMEOUT        => 15,
+			CURLOPT_PROTOCOLS      => CURLPROTO_HTTP | CURLPROTO_HTTPS,
+		]);
+		$body = SameSiteFetch::exec($ch, 3);
+		$status = (int)curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
+		return ($body === false || $status < 200 || $status >= 300) ? null : trim((string)$body);
 	}
 
 	/**
@@ -660,22 +660,63 @@ class ProvisionPendingSsl {
 		return ['started' => $started, 'skipped' => $skipped, 'error' => $error, 'note' => $note];
 	}
 
-	private function send_certificate_alert($node, string $domain, array $outcome): void {
-		$to = $this->resolve_alert_recipient();
-		if ($to === '') {
-			return;
+	/** How long a newer attempt that ended before its certificate step still counts as under way. */
+	const ATTEMPT_UNDER_WAY_SECONDS = 1800;
+
+	/**
+	 * The outcome of a pending node's newest finished certificate attempt:
+	 * ['state', 'detail', 'job_id'], or null when there is none or a newer
+	 * attempt has since ended before its certificate step (a routing wait,
+	 * which that wait reports). A newer attempt still under way, or one whose
+	 * probe finished under ATTEMPT_UNDER_WAY_SECONDS ago and whose next step
+	 * is still to come, decides nothing: the finished one stands.
+	 */
+	public static function latest_certificate_outcome(ManagedNode $node): ?array {
+		$task = new self();
+		$jobs = array_values($task->chain_jobs(DbConnector::get_instance()->get_db_link(), $node->key));
+		for ($i = count($jobs) - 1; $i >= 0; $i--) {
+			$j = $jobs[$i];
+			if ($j['mjb_job_type'] !== self::JOB_CERTIFICATE || $j['mjb_status'] !== 'completed') {
+				continue;
+			}
+			$after = array_slice($jobs, $i + 1);
+			if ($after) {
+				$under_way = false;
+				$newest_end = 0;
+				foreach ($after as $a) {
+					if (in_array($a['mjb_status'], array('pending', 'running'), true)) {
+						$under_way = true;
+					}
+					$newest_end = max($newest_end, (int)strtotime((string)($a['mjb_completed_time'] ?: $a['mjb_create_time']) . ' UTC'));
+				}
+				if (!$under_way && time() - $newest_end >= self::ATTEMPT_UNDER_WAY_SECONDS) {
+					return null;
+				}
+			}
+			$outcome = SslProvisionOutcome::classify($j['mjb_output'] ?? '');
+			return array('state' => (string)$outcome['state'], 'detail' => (string)$outcome['detail'],
+				'job_id' => (int)$j['mjb_management_job_id']);
 		}
-		$slug = $node->get('mgn_slug');
-		$body = "SSL provisioning for node '{$slug}' ran, and issued no certificate.\n\n"
-		      . ($domain !== '' ? "Domain: {$domain}\n\n" : '')
-		      . $outcome['detail'] . "\n\n"
-		      . "This is not something retrying will fix, so provisioning has stopped asking hourly. "
-		      . "Once the change above is made, the next scheduled pass picks it up on its own.";
-		try {
-			EmailSender::quickSend($to, "[server-manager] SSL not issued: " . ($domain !== '' ? $domain : $slug), $body);
-		} catch (Exception $e) {
-			error_log('ProvisionPendingSsl: certificate alert send failed: ' . $e->getMessage());
+		return null;
+	}
+
+	/**
+	 * A pending node whose newest finished certificate attempt ended on
+	 * something only a person can change (a file to put on the node, a
+	 * domain to repoint): ['domain', 'detail', 'job_id'], or null. What
+	 * IncidentSourceSslNotIssued raises. A retry under way keeps it standing;
+	 * it clears when a later attempt ends otherwise or the node stops pending.
+	 */
+	public static function waiting_on_someone(ManagedNode $node): ?array {
+		if ((string)$node->get('mgn_ssl_state') !== 'pending') {
+			return null;
 		}
+		$outcome = self::latest_certificate_outcome($node);
+		if ($outcome === null || !SslProvisionOutcome::needs_operator($outcome['state'])) {
+			return null;
+		}
+		$domain = parse_url((string)$node->get('mgn_site_url'), PHP_URL_HOST) ?: (string)$node->get('mgn_name');
+		return array('domain' => (string)$domain, 'detail' => $outcome['detail'], 'job_id' => $outcome['job_id']);
 	}
 
 	/**

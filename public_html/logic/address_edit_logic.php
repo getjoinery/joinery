@@ -21,7 +21,7 @@ function address_edit_logic(array $input): LogicResult{
 		$address->assert_can_write($session);
 	} else {
 		// Load user's first address or create new
-		$address = (new MultiAddress(array('user_id' => $user_id)))->first() ?? new Address(NULL);
+		$address = Address::ForUser($user_id) ?? new Address(NULL);
 	}
 
 	if (!empty($_POST)) {
@@ -79,7 +79,7 @@ function address_edit_logic_form($formwriter, $user = null, $input = []) {
 
 	$address = new Address(NULL);
 	if ($user_id) {
-		$address = (new MultiAddress(array('user_id' => $user_id)))->first() ?? $address;
+		$address = Address::ForUser($user_id) ?? $address;
 	}
 
 	if ($address->key) {

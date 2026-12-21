@@ -58,7 +58,7 @@ class SubscriptionTier extends SystemBase {
         'sbt_features' => array('type'=>'jsonb', 'default'=>'{}'),
         'sbt_is_active' => array('type'=>'bool', 'default'=>true),
         'sbt_create_time' => array('type'=>'timestamp(6)', 'default'=>'now()'),
-        'sbt_update_time' => array('type'=>'timestamp(6)', 'default'=>'now()'),
+        'sbt_update_time' => array('type'=>'timestamp(6)', 'default'=>'now()', 'stamp_on_save'=>true),
         'sbt_delete_time' => array('type'=>'timestamp(6)')
     );
 

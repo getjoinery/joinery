@@ -59,9 +59,9 @@ harness_defer(function () {
 	}
 });
 
-/** Mint an email-verification code for $user and register it for teardown. */
+/** Mint a password reset code for $user and register it for teardown. */
 function pr_code($user, $interval = '30 days') {
-	$code = Activation::getTempCode($user->key, $interval, Activation::EMAIL_VERIFY);
+	$code = Activation::getTempCode($user->key, $interval, Activation::PASSWORD_RESET);
 	harness_defer(function () use ($code) {
 		try {
 			$db = DbConnector::get_instance()->get_db_link();
@@ -97,14 +97,14 @@ check(count(array_unique($batch)) === count($batch),
 	'25 consecutively issued codes are all distinct',
 	'unique: ' . count(array_unique($batch)) . '/' . count($batch));
 
-check(Activation::getIdFromTempCode($code, Activation::EMAIL_VERIFY) == $user->key,
+check(Activation::getIdFromTempCode($code, Activation::PASSWORD_RESET) == $user->key,
 	'a fresh code resolves to the account it was issued for');
-check(Activation::checkTempCode($code, Activation::EMAIL_VERIFY),
+check(Activation::checkTempCode($code, Activation::PASSWORD_RESET),
 	'a fresh code passes the validity check');
 
 // Codes are stored and compared lowercased, so a link mangled to upper case by
 // a mail client still works.
-check(Activation::checkTempCode(strtoupper($code), Activation::EMAIL_VERIFY),
+check(Activation::checkTempCode(strtoupper($code), Activation::PASSWORD_RESET),
 	'code matching is case-insensitive');
 
 // ---------------------------------------------------------------------------
@@ -116,39 +116,39 @@ $q = $db->prepare("UPDATE act_activation_codes SET act_expires_time = NOW() - IN
 	WHERE act_code = ?");
 $q->execute(array(strtolower($expired)));
 
-check(!Activation::checkTempCode($expired, Activation::EMAIL_VERIFY),
+check(!Activation::checkTempCode($expired, Activation::PASSWORD_RESET),
 	'an expired code fails the validity check');
-check(Activation::getIdFromTempCode($expired, Activation::EMAIL_VERIFY) === FALSE,
+check(Activation::getIdFromTempCode($expired, Activation::PASSWORD_RESET) === FALSE,
 	'an expired code resolves to nothing');
-check(Activation::getTempCodeInfo($expired, Activation::EMAIL_VERIFY) === FALSE,
+check(Activation::getTempCodeInfo($expired, Activation::PASSWORD_RESET) === FALSE,
 	'an expired code returns no record');
-check(Activation::ActivateUser($expired) === FALSE,
+check(Activation::ActivateUser($expired, NULL, 'password_reset') === FALSE,
 	'an expired code cannot activate an account');
 
 // ---------------------------------------------------------------------------
 section('Single use — every lookup, not just the guarded one');
 
 $spent = pr_code($user);
-check(Activation::checkTempCode($spent, Activation::EMAIL_VERIFY),
+check(Activation::checkTempCode($spent, Activation::PASSWORD_RESET),
 	'the code is valid before being consumed');
 
 Activation::deleteTempCode($spent);
 
-check(!Activation::checkTempCode($spent, Activation::EMAIL_VERIFY),
+check(!Activation::checkTempCode($spent, Activation::PASSWORD_RESET),
 	'a consumed code fails the validity check');
-check(Activation::getIdFromTempCode($spent, Activation::EMAIL_VERIFY) === FALSE,
+check(Activation::getIdFromTempCode($spent, Activation::PASSWORD_RESET) === FALSE,
 	'a consumed code resolves to nothing (replay through getIdFromTempCode)',
-	'returned: ' . var_export(Activation::getIdFromTempCode($spent, Activation::EMAIL_VERIFY), true));
-check(Activation::getTempCodeInfo($spent, Activation::EMAIL_VERIFY) === FALSE,
+	'returned: ' . var_export(Activation::getIdFromTempCode($spent, Activation::PASSWORD_RESET), true));
+check(Activation::getTempCodeInfo($spent, Activation::PASSWORD_RESET) === FALSE,
 	'a consumed code returns no record (replay through getTempCodeInfo)');
 
 // The path that matters: ActivateUser resolves through getIdFromTempCode and is
 // reached straight from login_logic with no prior checkTempCode. For an account
 // with no password set, that flow SIGNS THE VISITOR IN. A spent code reaching it
 // is account takeover from an old email, so this is the load-bearing check.
-check(Activation::ActivateUser($spent) === FALSE,
+check(Activation::ActivateUser($spent, NULL, 'password_reset') === FALSE,
 	'a consumed code cannot activate an account (replay through ActivateUser)',
-	'returned: ' . var_export(Activation::ActivateUser($spent), true));
+	'returned: ' . var_export(Activation::ActivateUser($spent, NULL, 'password_reset'), true));
 
 // And through the front door it is reached by.
 $passwordless = make_user('ResetPasswordless');
@@ -174,11 +174,11 @@ section('Ownership');
 
 $owned = pr_code($user);
 
-check(Activation::getIdFromTempCode($owned, Activation::EMAIL_VERIFY) == $user->key,
+check(Activation::getIdFromTempCode($owned, Activation::PASSWORD_RESET) == $user->key,
 	'a code resolves to its own account');
-check(Activation::ActivateUser($owned, $other->key) === FALSE,
+check(Activation::ActivateUser($owned, $other->key, 'password_reset') === FALSE,
 	'a code cannot be redeemed against a different account');
-check(Activation::checkTempCode($owned, Activation::EMAIL_VERIFY),
+check(Activation::checkTempCode($owned, Activation::PASSWORD_RESET),
 	'the failed cross-account attempt leaves the code intact for its owner');
 
 // Purpose is part of identity: an email-verification code must not act as a
@@ -189,9 +189,9 @@ check(Activation::getIdFromTempCode($owned, Activation::RECOVERY_VERIFY) === FAL
 	'a code issued for one purpose does not resolve under another');
 
 // A code nobody issued resolves to nobody.
-check(Activation::getIdFromTempCode('nosuchcode123456', Activation::EMAIL_VERIFY) === FALSE,
+check(Activation::getIdFromTempCode('nosuchcode123456', Activation::PASSWORD_RESET) === FALSE,
 	'an unissued code resolves to nothing');
-check(!Activation::checkTempCode('', Activation::EMAIL_VERIFY),
+check(!Activation::checkTempCode('', Activation::PASSWORD_RESET),
 	'an empty code is not valid');
 
 // ---------------------------------------------------------------------------
@@ -226,7 +226,7 @@ check(!$resetter->get('usr_force_password_change'),
 	'a password chosen by reset is not asked for again at sign-in');
 
 // Single use, through the flow rather than the resolver.
-check(!Activation::checkTempCode($reset_code, Activation::EMAIL_VERIFY),
+check(!Activation::checkTempCode($reset_code, Activation::PASSWORD_RESET),
 	'completing a reset consumes the code');
 
 $res = harness_call_logic('logic/password_reset_2_logic.php', 'password_reset_2_logic', array(
@@ -253,8 +253,23 @@ check($res->error !== null && stripos((string)$res->error, 'did not match') !== 
 $resetter->load();
 check($resetter->check_password($new_password),
 	'a refused reset leaves the existing password in place');
-check(Activation::checkTempCode($mismatch_code, Activation::EMAIL_VERIFY),
+check(Activation::checkTempCode($mismatch_code, Activation::PASSWORD_RESET),
 	'a refused reset does not burn the code');
+
+// A signup verification link sets no password, and is not spent trying.
+$signup_code = Activation::getTempCode($resetter->key, '30 days', Activation::EMAIL_VERIFY);
+harness_defer(function () use ($signup_code) {
+	DbConnector::get_instance()->get_db_link()->prepare('DELETE FROM act_activation_codes WHERE act_code = ?')->execute(array(strtolower($signup_code)));
+});
+$res = harness_call_logic('logic/password_reset_2_logic.php', 'password_reset_2_logic', array(
+	'act_code'           => $signup_code,
+	'usr_password'       => 'Signup_Link_Passw0rd',
+	'usr_password_again' => 'Signup_Link_Passw0rd',
+), 'POST');
+$resetter->load();
+check($res->error !== null && $resetter->check_password($new_password), 'a signup verification code does not set a password',
+	'error: ' . var_export($res->error, true));
+check(Activation::checkTempCode($signup_code, Activation::EMAIL_VERIFY), 'and it still verifies the address');
 
 // An account with recovery disabled cannot be reset by this path at all.
 $disabled = make_user('ResetDisabled');

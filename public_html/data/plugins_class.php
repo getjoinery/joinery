@@ -11,7 +11,7 @@ class PluginNotSentException extends PluginException {};
 /**
  * Plugin — a plugin's database row.
  *
- * @version 1.12 - plg_compatibility: what the compatibility check knows about the plugin; get_all_plugins_with_status() carries it
+ * @version 1.13 - the update time is stamped on every save (stamp_on_save)
  * @version 1.11 - get_all_plugins_with_status() carries each plugin's uses list and the plugin it extends
  * @version 1.10 - the collection lists by the built-in query; it writes none of its own
  * @version 1.9 - plg_install_id: one id per install of the plugin, kept while it stays installed and replaced
@@ -93,7 +93,7 @@ class Plugin extends SystemBase {
 	    // it off. JSON; NULL when it fits.
 	    'plg_compatibility' => array('type'=>'text', 'is_nullable'=>true),
 	    'plg_create_time' => array('type'=>'timestamp(6)', 'default'=>'now()'),
-	    'plg_update_time' => array('type'=>'timestamp(6)', 'default'=>'now()'),
+	    'plg_update_time' => array('type'=>'timestamp(6)', 'default'=>'now()', 'stamp_on_save'=>true),
 	);
 
 	/**

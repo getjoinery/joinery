@@ -509,4 +509,16 @@ check($k('/' . str_replace(array('_', '.'), '/', $hashed)) !== $hashed && $k('/'
 	'a path written to look like another path\'s key is a different entry', $hashed);
 check(strpos($k('/blog/a-post'), '.') === false && strpos($hashed, '.') !== false, 'only a hashed key holds a dot');
 
+section('made-up query strings stop adding copies at the path\'s cap');
+
+for ($i = 0; $i < StaticPageCache::MAX_QUERY_COPIES; $i++) {
+    StaticPageCache::createCache('/flood', ['x' => (string)$i], $html);
+}
+check(StaticPageCache::countPath('/flood') === StaticPageCache::MAX_QUERY_COPIES, 'the path fills to its cap', (string)StaticPageCache::countPath('/flood'));
+check(StaticPageCache::createCache('/flood', ['x' => 'one-more'], $html) === false, 'a new query past the cap adds no copy');
+check(StaticPageCache::markAsNostatic('/flood', ['x' => 'two-more']) === false, 'nor a never-cache mark');
+check(StaticPageCache::countPath('/flood') === StaticPageCache::MAX_QUERY_COPIES, 'the index holds no more entries for it');
+check(StaticPageCache::createCache('/flood', ['x' => '3'], $html) !== false, 'a query already held is saved again');
+check(StaticPageCache::createCache('/flood', [], $html) !== false, 'the page itself, with no query, is always saved');
+
 harness_finish();

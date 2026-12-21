@@ -129,7 +129,7 @@ class MessengerFederation {
 					continue;
 				}
 				if (!$user->key || $user->get('usr_delete_time')
-					|| $user->get('usr_is_disabled') || $user->get('usr_is_admin_disabled')) {
+					|| $user->get('usr_is_disabled')) {
 					continue;
 				}
 				if ($holder !== null && $holder['user_id'] !== $uid) {

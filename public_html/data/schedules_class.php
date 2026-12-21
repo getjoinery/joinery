@@ -31,7 +31,7 @@ class Schedule extends SystemBase {
 		'sch_subject_id' => array('type'=>'int8', 'is_nullable'=>false, 'required'=>true),
 		'sch_timezone' => array('type'=>'varchar(64)', 'is_nullable'=>false, 'required'=>true),
 		'sch_create_time' => array('type'=>'timestamp', 'default'=>'now()'),
-		'sch_update_time' => array('type'=>'timestamp'),
+		'sch_update_time' => array('type'=>'timestamp', 'stamp_on_save'=>true),
 		'sch_delete_time' => array('type'=>'timestamp(6)', 'is_nullable'=>true),
 	);
 

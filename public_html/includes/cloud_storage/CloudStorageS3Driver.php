@@ -11,6 +11,7 @@
  * the key its object was written under (CloudFileStore::key()), so a reader
  * hands that key back unchanged.
  *
+ * @version 2.4 - a put removes the versions of its key it replaced, so a remade variant leaves no billed old copy
  * @version 2.3 - a refused call says how many tries it took (S3Signer::failure_text)
  * @version 2.2 - a delete object lock still holds throws with S3Signer::LOCKED as its code
  * @version 2.1 - a ranged get answered with the whole object (200) is cut to the span asked for
@@ -55,6 +56,41 @@ class CloudStorageS3Driver implements CloudStorageDriver {
 		});
 		if ($r['status'] < 200 || $r['status'] >= 300) {
 			throw new RuntimeException('S3 put failed for ' . $remote_key . ': ' . self::why($r));
+		}
+		$this->drop_replaced_versions($remote_key);
+	}
+
+	/**
+	 * A versioned bucket keeps the copy a put replaces (a variant made again,
+	 * a re-crop), billed and readable by version, as a delete would leave a
+	 * hidden one. The file store keeps one copy of a key: after a put, every
+	 * version of the key but the newest goes. A provider that keeps no
+	 * versions is not asked; one that does is asked once per put (a listing
+	 * of the key), so a bulk offload makes one extra request a file. The put
+	 * has landed whatever happens here, so a
+	 * refusal is logged, not thrown: the next put of the key tries again, and
+	 * deleting the file removes every version.
+	 */
+	private function drop_replaced_versions(string $remote_key): void {
+		$key = ltrim($remote_key, '/');
+		try {
+			$list = S3Signer::list_versions($this->creds, $this->bucket, $key);
+			if ($list === null) {
+				return;
+			}
+			foreach ($list as $v) {
+				// The listing is by prefix: only this exact key is ours.
+				if ($v['key'] !== $key || $v['latest']) {
+					continue;
+				}
+				$resp = S3Signer::request_delete_version($this->creds, $this->bucket, $key, $v['version_id']);
+				$status = (int)($resp['status'] ?? 0);
+				if (($status < 200 || $status >= 300) && $status !== 404) {
+					error_log('[cloud_storage] an older version of ' . $key . ' was not removed: ' . self::why($resp));
+				}
+			}
+		} catch (\Throwable $e) {
+			error_log('[cloud_storage] older versions of ' . $key . ' were not removed: ' . $e->getMessage());
 		}
 	}
 

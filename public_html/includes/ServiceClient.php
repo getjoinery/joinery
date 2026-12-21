@@ -15,12 +15,16 @@
  * secret key. The secret is read through SecretBox::open(), so a value the
  * reconciler has sealed and a plaintext one both work.
  *
+ * @version 1.3 - a call that reaches nothing throws ServiceUnreachableException, a ServiceClientException
  * @version 1.2 - authHeaders(): the key pair as headers, for a caller with its own HTTP client
  * @version 1.1 - secretKey() answers on a deployment with no secret_box_key instead of throwing
  * @version 1.0 - lifted from the mailbox FleetClient's configured() and call()
  */
 
 class ServiceClientException extends Exception {}
+
+/** The service could not be reached at all: no answer came back, so the call is safe to ask again. */
+class ServiceUnreachableException extends ServiceClientException {}
 
 class ServiceClient {
 
@@ -128,7 +132,7 @@ class ServiceClient {
 		$response = $this->transport($url, $headers, (string)json_encode($payload));
 
 		if ($response['body'] === false) {
-			throw new ServiceClientException('Could not reach ' . lcfirst($this->label()) . ': ' . $response['error']);
+			throw new ServiceUnreachableException('Could not reach ' . lcfirst($this->label()) . ': ' . $response['error']);
 		}
 		$decoded = json_decode((string)$response['body'], true);
 		if (!is_array($decoded)) {

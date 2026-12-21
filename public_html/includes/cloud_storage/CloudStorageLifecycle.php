@@ -27,6 +27,8 @@
  * health cloud-side counts to its own rows via its optional
  * reverseEligibilityWhere() ownership gate.
  *
+ * @version 3.5 - the daily file store sweep looks in the store's own folder (prefix()) and also removes older copies an
+ *                upload replaced, unless a backup target shares that folder (sweepFolder())
  * @version 3.4 - privacyVerdict() takes the probe's URL: an R2 refusal is a warning naming the r2.dev and
  *                custom-domain settings to check, not a pass
  * @version 3.3 - the move and offload ticks walk StorageProfileRegistry::present(): a never-installed plugin has no table
@@ -259,6 +261,38 @@ class CloudStorageLifecycle {
 	 *
 	 * @return string '' when removed, otherwise why not
 	 */
+	/**
+	 * Where a file store's daily sweep looks, and what keeps it from removing
+	 * older copies there: [the store's own folder ending in '/' (prefix(): a
+	 * blank stored folder is the site's name), the first of $others (live
+	 * targets that are not file stores) sharing that folder, or null].
+	 *
+	 * @param BackupTarget[] $others
+	 */
+	public static function sweepFolder(BackupTarget $store, array $others): array {
+		$mine = $store->prefix() . '/';
+		foreach ($others as $t) {
+			if ($store->overlaps($t)) {
+				return array($mine, $t);
+			}
+			// overlaps() compares endpoints read from credentials; a target
+			// whose credentials do not open reads as no endpoint and may not
+			// match. Such a target with the same bucket name and a folder
+			// inside or around the store's counts as sharing: when in doubt,
+			// older copies stay.
+			try {
+				$t->get_credentials();
+			} catch (\Throwable $e) {
+				$theirs = $t->prefix() . '/';
+				if ((string)$t->get('bkt_bucket') === (string)$store->get('bkt_bucket')
+						&& (strpos($mine, $theirs) === 0 || strpos($theirs, $mine) === 0)) {
+					return array($mine, $t);
+				}
+			}
+		}
+		return array($store->prefix() . '/', null);
+	}
+
 	public static function removeStore(): string {
 		$target = CloudStorageDriverFactory::currentTarget();
 		if ($target === null) {
@@ -557,16 +591,28 @@ class CloudStorageLifecycle {
 		}
 
 		// What earlier deletes only hid in each file store's folder: a deleted
-		// file is gone from its bucket, every version (HiddenVersionSweep, daily
-		// per store, within a budget).
+		// file is gone from its bucket, every version; and the older copies of
+		// a file an upload replaced (HiddenVersionSweep, daily per store,
+		// within a budget).
+		// Older copies go only where nothing but the store keeps objects: a
+		// backup target sharing the store's folder keeps its older copies,
+		// since an overwritten backup is recovered from them.
 		$hidden_left = false;
+		$others = array();
+		foreach (new MultiBackupTarget(array('deleted' => false)) as $t) {
+			if ((string)$t->get('bkt_purpose') !== BackupTarget::PURPOSE_FILES) { $others[] = $t; }
+		}
 		foreach (new MultiBackupTarget(array('deleted' => false, 'purpose' => BackupTarget::PURPOSE_FILES)) as $store) {
 			try {
-				$folder = BackupTarget::normalise_prefix((string)$store->get('bkt_path_prefix')) . '/';
-				$swept = HiddenVersionSweep::run($store, $folder, 60);
+				list($folder, $sharer) = self::sweepFolder($store, $others);
+				$swept = HiddenVersionSweep::run($store, $folder, 60, null, $sharer === null);
 				$hidden_left = $hidden_left || ($swept !== null && $swept['left'] > 0);
 				$line = HiddenVersionSweep::sentence($swept, (string)$store->get('bkt_name'));
 				if ($line !== '') { $msgs[] = $line; }
+				if ($sharer !== null && $swept !== null) {
+					$msgs[] = 'older copies were not removed from ' . $store->get('bkt_name') . ': the backup target '
+						. $sharer->get('bkt_name') . ' shares its folder';
+				}
 			} catch (\Throwable $e) {
 				$msgs[] = 'hidden-version sweep of ' . $store->get('bkt_name') . ': ' . $e->getMessage();
 			}

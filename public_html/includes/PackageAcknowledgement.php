@@ -179,7 +179,7 @@ class PackageAcknowledgement {
 
 		$user = new User($user_id, TRUE);
 		if (!$user->key || !Access::allows(10, (int)$user->get('usr_permission')) || $user->get('usr_delete_time')
-			|| $user->get('usr_is_disabled') || $user->get('usr_is_admin_disabled')) {
+			|| $user->get('usr_is_disabled')) {
 			return 'the acknowledging user is not a live superadmin';
 		}
 

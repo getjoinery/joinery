@@ -116,23 +116,12 @@ $headers = array('ID', 'Level', 'Name', 'Display Name', 'Members', 'Actions');
             $products_with_tiers = [];
 
             foreach (PluginHelper::isPluginActive('store') ? $tiers : [] as $tier) {
-                // Only get products that have this specific tier ID set
-                $dbconnector = DbConnector::get_instance();
-                $dblink = $dbconnector->get_db_link();
-
-                $sql = "SELECT pro_product_id, pro_name
-                        FROM pro_products
-                        WHERE pro_sbt_subscription_tier_id = ?
-                        AND pro_delete_time IS NULL
-                        ORDER BY pro_name ASC";
-
-                $q = $dblink->prepare($sql);
-                $q->execute([$tier->key]);
-
-                while ($row = $q->fetch(PDO::FETCH_ASSOC)) {
+                $products = new MultiProduct(array('pro_sbt_subscription_tier_id' => $tier->key, 'deleted' => false),
+                    array('pro_name' => 'ASC'));
+                foreach ($products as $product) {
                     $products_with_tiers[] = [
-                        'pro_product_id' => $row['pro_product_id'],
-                        'pro_name' => $row['pro_name'],
+                        'pro_product_id' => $product->key,
+                        'pro_name' => $product->get('pro_name'),
                         'sbt_display_name' => $tier->get('sbt_display_name'),
                         'sbt_tier_level' => $tier->get('sbt_tier_level')
                     ];

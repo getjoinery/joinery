@@ -1377,13 +1377,7 @@ require_once(PathHelper::getIncludePath('includes/LogicResult.php'));
 				$line['price'] = $summary['price'];
 				if ($summary['is_gift']) {
 					$line['is_gift_to'] = $summary['recipient_email'];
-				} else {
-					$line['act_code'] = $summary['act_code'];
-					$line['event_registrant_id'] = $summary['event_registrant_id'];
 				}
-			} else {
-				$line['act_code'] = $summary['act_code'];
-				$line['event_registrant_id'] = $summary['event_registrant_id'];
 			}
 			return $line;
 		};
@@ -1655,7 +1649,6 @@ require_once(PathHelper::getIncludePath('includes/LogicResult.php'));
 				'recipient_user' => $user,
 				'is_gift' => $is_gift,
 				'outcome' => $outcome,
-				'act_code' => $user->get('usr_act_code'),
 				'event_registrant_id' => $event_registrant_id,
 				'event_name' => $event_name,
 				'event_list' => $event_list,                       // array of names, or null

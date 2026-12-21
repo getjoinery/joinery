@@ -28,7 +28,7 @@ function event_waiting_list_logic(array $input): LogicResult {
 
 	if(!$event || !$event->get('evt_visibility') || $event->get('evt_delete_time')){
 		if(!$event->can_read($session)){
-			require_once(LibraryFunctions::display_404_page());
+			return LogicResult::not_found();
 		}
 	}
 
@@ -52,7 +52,7 @@ function event_waiting_list_logic(array $input): LogicResult {
 
 			$formwriter = new FormWriterV2HTML5('form1');
 			if(!$formwriter->honeypot_check($_POST)){
-				LibraryFunctions::display_404_page();
+				return LogicResult::not_found();
 			}
 
 			if(!$formwriter->antispam_question_check($_POST)){

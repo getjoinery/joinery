@@ -1,5 +1,6 @@
 /*
  * Mailbox Reader — vanilla-JS Gmail-style inbox over the scoped AJAX endpoints.
+ * @version 3.20 - the list refresh made when background work finishes asks as background, so it does not keep the unlock window open
  * @version 3.19 - a list row whose shown message you sent names who it went to ("To: Ana, Bob") in place of your own name
  * @version 3.18 - the correspondent panel draws what other plugins record about a member from the answer's sections
  * @version 3.17 - a search that finds nothing says "No mail matches this search." under the all-mail scope note,
@@ -1359,7 +1360,9 @@
 	function loadThreads(reset) { listLoad(reset, false); }
 	function refreshThreads() { listLoad(true, true); }
 
-	function listLoad(reset, soft) {
+	// background: the page refreshes on its own (background work finished),
+	// not because the person did anything, so the read is not activity.
+	function listLoad(reset, soft, background) {
 		if (reset) { state.page = 1; state.lastSection = null; }
 		var listEl = $('#mbx-threads');
 		if (reset && !soft) {
@@ -1386,9 +1389,10 @@
 					extra.device_only = '1';
 					extra.q = '';
 				}
+				if (background) { extra = Object.assign(extra || {}, { background: '1' }); }
 				return apiGet(buildListQuery(), extra);
 			})
-			: apiGet(buildListQuery());
+			: apiGet(buildListQuery(), background ? { background: '1' } : null);
 		request.then(fortressList).then(function (data) {
 			if (seq !== listSeq) { return; }   // superseded by a newer load
 			if (soft) {
@@ -6369,7 +6373,7 @@
 			refreshMailboxes();
 			// A soft refresh goes back to page 1. Someone who pressed "Load more"
 			// keeps their place; a thread they open is parsed as it opens.
-			if (state.page === 1) { refreshThreads(); }
+			if (state.page === 1) { listLoad(true, true, true); }
 		});
 
 		// The mail key (end-to-end mail) locks with the rest of the vault — idle, the lock

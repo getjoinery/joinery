@@ -282,7 +282,8 @@
             "title": "Attribution",
             "url": "admin_analytics_attribution",
             "order": 6,
-            "parent": "statistics"
+            "parent": "statistics",
+            "settingActivate": "products_active"
         },
         {
             "slug": "notification-preferences",
