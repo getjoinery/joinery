@@ -4,6 +4,9 @@
 # /srv/joinery, on a filesystem of its own (specs/one_data_root.md), and on an
 # encrypted volume where it was made so (specs/hosted_data_promise_disk_encryption.md).
 #
+# Version: 1.39 - units: the target's and every consumer's units written again (install.sh server runs it once
+#                PHP-FPM is installed). The install room of create --server is measured again: install.sh 3.77 makes the data root
+#                before its packages, and 0.6 GiB of them follow (the 1 GiB stands)
 # Version: 1.38 - tick: a look at the folder under the data root that ended failed or unreachable is tried again
 #                each tick, quietly, and the record and one line follow only when it stands differently, so a
 #                passing failure no longer leaves the folder unlocked until the next boot
@@ -457,7 +460,7 @@ INSTALL_ROOM=$((2 * GIB))       # a first size made without SIZE also leaves thi
 # such a root disk. Each further site on the server takes about 0.5 GiB of it.
 SERVER_KEEPS=$((3 * GIB))
 SERVER_FLOOR=$GIB
-SERVER_INSTALL_ROOM=$GIB        # 0.3 GiB measured on 26.04
+SERVER_INSTALL_ROOM=$GIB        # 0.6 GiB measured on 26.04: all of install.sh server after the system update
 GROW_WHEN_MIN=$((8 * GIB))      # grow when free is under the larger of this...
 GROW_WHEN_PCT=20                # ...and this share of the data root
 GROW_PLUS=$((12 * GIB))         # grow to at least used plus this
@@ -4073,6 +4076,19 @@ luks_status() {
     return 0
 }
 
+# units: the target's and every consumer's units written again, nothing else.
+# A consumer installed after the data root was made (install.sh server makes
+# it before PHP) gets its drop-in here. Nothing to do without a data root.
+do_units() {
+    need_root
+    take_lock
+    if [[ ! -f "$CONF" ]]; then
+        say "No data root here: no units to write"
+        return 0
+    fi
+    ensure_units || die "the units could not all be written; fix the reason above, then run this again"
+}
+
 do_status() {
     local rc=0 why fsize used avail givable d sz
     [[ -f "$CONF" ]] || { say "data root: none on this host"; return 0; }
@@ -4130,6 +4146,7 @@ case "${1:-}" in
     check)  do_check ;;
     grow)   do_grow "${2:-}" ;;
     status) do_status ;;
+    units)  do_units ;;
     tick)   do_tick ;;
     bind)   do_bind "${2:-}" "${3:-}" ;;
     move-in) do_move_in "${2:-}" "${3:-}" ;;
@@ -4143,5 +4160,5 @@ case "${1:-}" in
     stop)    do_stop; write_public_status ;;
     start)   do_start; write_public_status ;;
     tpm2)    do_tpm2 "${2:-}" ;;
-    *) die "usage: joinery_data_root.sh create [--encrypted [--no-tpm2]] [SIZE] [DEVICE] | recipient [--set-by=site|operator] [PUBLIC_KEY] | provider-layer [enabled|disabled] | check | grow [SIZE] | status | tick | bind REL TARGET | move-in REL TARGET | unbind TARGET | remove-site NAME | migrate [SIZE|DEVICE] | encrypt [--keep-provider-layer] [--no-tpm2] | decrypt | rekey | stop | start | tpm2 on|off" ;;
+    *) die "usage: joinery_data_root.sh create [--encrypted [--no-tpm2]] [SIZE] [DEVICE] | recipient [--set-by=site|operator] [PUBLIC_KEY] | provider-layer [enabled|disabled] | check | grow [SIZE] | status | units | tick | bind REL TARGET | move-in REL TARGET | unbind TARGET | remove-site NAME | migrate [SIZE|DEVICE] | encrypt [--keep-provider-layer] [--no-tpm2] | decrypt | rekey | stop | start | tpm2 on|off" ;;
 esac

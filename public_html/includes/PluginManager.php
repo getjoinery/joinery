@@ -13,6 +13,7 @@ require_once(PathHelper::getIncludePath('data/settings_class.php'));
  * This consolidated class replaces the previous multi-class structure with
  * a single cohesive manager that extends AbstractExtensionManager
  *
+ * @version 1.46 - reading a manifest no longer stamps plg_installed_time: only install() does
  * @version 1.45 - statusWhenNotStaleSql(): a sync puts a plugin the source lists again back from stale to active or inactive
  * @version 1.44 - the compatibility check (PluginCompatibility, spec plugin_compatibility_check): a switch-on is refused
  *                 while the plugin names what a plugin it is built on lacks; install stores what is missing and
@@ -304,7 +305,8 @@ class PluginManager extends AbstractExtensionManager {
         $model->set('plg_metadata', $json);
         $model->set('plg_receives_upgrades', $metadata['receives_upgrades'] ?? true);
         $model->set('plg_is_system', $metadata['is_system'] ?? false);
-        $model->set('plg_installed_time', date('Y-m-d H:i:s'));
+        // plg_installed_time is install()'s alone: a row the sync registers
+        // for a folder on disk was never installed.
     }
 
     /**

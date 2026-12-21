@@ -5,7 +5,7 @@
 # env: any
 # needs: []
 # timeout: 300
-# covers: [maintenance_scripts/install_tools/joinery_data_root.sh]
+# covers: [maintenance_scripts/install_tools/joinery_data_root.sh, maintenance_scripts/install_tools/install.sh]
 #
 # The host's data root (specs/one_data_root.md WP1), against a scratch root
 # with the system's commands stubbed: what joinery_data_root.sh writes and
@@ -239,6 +239,11 @@ rm -rf "$T/root/etc/joinery" "$T/root/etc/fstab" "$T/root/srv/joinery.img" "$T/r
 : > "$LOG"
 figs root 100*G 20*G 80*G
 
+echo "=== units with no data root ==="
+out="$(run units 2>&1)"; rc=$?
+chk "units with no data root: exit 0, says so, writes nothing" \
+    "$rc|$(grep -c 'No data root here' <<< "$out")|$(ls "$T/root/etc/systemd/system" 2>/dev/null | wc -l)" "0|1|0"
+
 echo "=== create: a file of the first size D7 gives ==="
 : > "$T/root/lib/systemd/system/php8.5-fpm.service"
 # The root view's stand-in: the folder the mount will hide at /srv/joinery.
@@ -275,6 +280,18 @@ out="$(run create 2>&1)"; rc=$?
 chk "create again: nothing more is done" "$rc|$(grep -c 'already mounted' <<< "$out")|$(grep -c -e '^fallocate' -e '^mkfs' -e daemon-reload "$LOG")|$(grep -c joinery.img "$T/root/etc/fstab")" "0|1|0|1"
 out="$(run create 40G 2>&1)"
 chk "and a size given then is said not to be used (reviewer2 F7)" "$(grep -c 'The size 40G was not used' <<< "$out")" "1"
+
+echo "=== units: a consumer installed after the data root gets its drop-in ==="
+# install.sh server makes the data root before PHP, then runs units.
+rm -rf "$SD/php8.5-fpm.service.d"
+: > "$LOG"
+out="$(run units 2>&1)"; rc=$?
+f="$SD/php8.5-fpm.service.d/joinery-data-root.conf"
+chk "units: exit 0, PHP-FPM requires the target and starts after it, systemd reloaded" \
+    "$rc|$(grep -c '^Requires=joinery-data.target$' "$f" 2>/dev/null)|$(grep -c '^After=joinery-data.target$' "$f" 2>/dev/null)|$(grep -c '^systemctl daemon-reload' "$LOG")" "0|1|1|1"
+: > "$LOG"
+out="$(run units 2>&1)"; rc=$?
+chk "units again: nothing written, no reload, nothing mounted" "$rc|$(grep -c -e daemon-reload -e '^mount ' -e '^systemctl start' "$LOG")" "0|0"
 
 echo "=== check, declared and not right ==="
 unmount
@@ -1602,6 +1619,13 @@ cp "$T/systemctl.plain" "$T/bin/systemctl"
 echo
 chk "the log move never restarts a unit whose restart stops every site (podman-restart.service, docker.service; WP8 review G8)" \
     "$(sed -n '/^reopen_logs() {/,/^}/p' "$SCRIPT" | grep -c '^ *podman-restart.service|docker.service)$')|$(sed -n '/^reopen_logs() {/,/^}/p' "$SCRIPT" | grep -c 'and is not restarted (that would stop every site)')" "1|1"
+
+echo "=== install.sh server: data root before its packages, PHP-FPM's wait written once PHP is in ==="
+INST="$(dirname "$SCRIPT")/install.sh"
+order="$(sed -n '/^do_server_setup() {/,/^}/p' "$INST" | grep -n -e 'apt_update && apt upgrade -y' -e 'server_data_root "\$DATA_ROOT"' -e 'Installing essential packages' -e 'PHP installation completed' -e 'joinery_data_root.sh" units' | cut -d: -f1 | paste -sd' ')"
+read -r o_up o_dr o_ess o_php o_units <<< "$order"
+chk "in do_server_setup: system update, data root, first package, PHP, units, in that order" \
+    "$(( o_up < o_dr && o_dr < o_ess && o_ess < o_php && o_php < o_units ))" "1"
 
 echo "RESULT: ${passed} passed, ${failed} failed"
 [ "$failed" -eq 0 ]

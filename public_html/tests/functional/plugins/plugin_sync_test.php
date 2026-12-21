@@ -27,6 +27,7 @@
  *
  * Run:  php tests/functional/plugins/plugin_sync_test.php
  *
+ * @version 1.1 - reading a manifest leaves the install time unset
  * @version 1.0
  */
 
@@ -287,6 +288,20 @@ foreach (array('table_messages', 'migration_messages', 'settings_messages') as $
     check(count($errors) === 0, "the first sync() reported no errors in $bucket",
         implode(' | ', array_slice(array_values($errors), 0, 3)));
 }
+
+// ---------------------------------------------------------------------------
+section('Reading a manifest does not mark a plugin installed');
+
+// The sync registers a row for every folder it finds. Its install time is
+// install()'s to write: a row the sync made was never installed, and readers
+// (the tag precedence in FileSourceDeclarations, the install id backfill)
+// take the time as when it was.
+$read_into = new Plugin(null);
+$read_into->set('plg_name', $active_names[0]);
+pm_call($manager, 'loadMetadataIntoModel', array($read_into, $active_names[0]));
+check($read_into->get('plg_metadata') !== null, 'the manifest was read into the row');
+check($read_into->get('plg_installed_time') === null, 'reading it left the install time unset',
+    var_export($read_into->get('plg_installed_time'), true));
 
 // ---------------------------------------------------------------------------
 section('A failing plugin does not abort the deploy, but does not vanish either');

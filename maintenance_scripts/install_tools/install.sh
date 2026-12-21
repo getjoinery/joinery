@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+#VERSION 3.77 - server makes the data root right after the system update, before any of its packages: a root
+#              disk too small for one is refused with nothing installed; PHP-FPM's wait for it is written once PHP is in
 #VERSION 3.76 - a Docker site whose first setup failed in its container (config/site_init_failed) fails the install
 #VERSION 3.75 - the closing note on SSH login says that trying it three times bans the address for an hour (fail2ban)
 #VERSION 3.74 - every run sets umask 022 first: a caller's 077 made the site root, config and the container build context root-only,
@@ -4394,6 +4396,16 @@ do_server_setup() {
     package_fix_pins_hold_no_downgrade
     apt_update && apt upgrade -y
 
+    # The data root, before the packages that keep data on it make anything
+    # (specs/one_data_root.md D4), and before any of Joinery's packages: a
+    # root disk too small for it is refused here, with nothing installed yet.
+    # Not in a container image: a site container's data is its volumes.
+    if ! is_docker; then
+        server_data_root "$DATA_ROOT" || exit 1
+    elif [ -n "$DATA_ROOT" ]; then
+        print_warning "--data-root is for a host; a container's data is its volumes. Not used."
+    fi
+
     # Install essential packages
     print_step "Installing essential packages..."
     apt install -y curl wget git unzip rsync software-properties-common apt-transport-https ca-certificates gnupg lsb-release build-essential fail2ban cron
@@ -4494,6 +4506,12 @@ do_server_setup() {
     fi
 
     print_success "PHP installation completed. Version: $(php -v | head -n1)"
+
+    # The data root was made before PHP-FPM existed: its unit gets the drop-in
+    # that starts it after the data root now.
+    if ! is_docker && [ -f /etc/joinery/data_root ]; then
+        bash "$SCRIPT_DIR/joinery_data_root.sh" units || { print_error "PHP-FPM could not be set to wait for the data root (above)"; exit 1; }
+    fi
 
     # Install Composer
     print_step "Installing Composer..."
@@ -4597,15 +4615,6 @@ EOF
     a2enconf -q zz-joinery-banner
 
     print_success "Apache configured"
-
-    # The data root, before the packages that keep data on it make anything
-    # (specs/one_data_root.md D4). Not in a container image: a site
-    # container's data is its volumes.
-    if ! is_docker; then
-        server_data_root "$DATA_ROOT" || exit 1
-    elif [ -n "$DATA_ROOT" ]; then
-        print_warning "--data-root is for a host; a container's data is its volumes. Not used."
-    fi
 
     # Install PostgreSQL Database
     print_step "Installing PostgreSQL server..."
