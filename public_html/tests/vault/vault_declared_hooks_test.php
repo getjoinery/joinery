@@ -53,16 +53,13 @@ function wdh_reseal_labels(): array {
 /** The deferred-work consumer ids, in the order they run. */
 function wdh_work_ids(): array {
 	$load = new ReflectionMethod('VaultDeferredWork', 'loadConsumers');
-	$load->setAccessible(true);
 	$load->invoke(null);
 	$consumers = new ReflectionProperty('VaultDeferredWork', 'consumers');
-	$consumers->setAccessible(true);
 	return array_keys($consumers->getValue());
 }
 
 function wdh_run_wipes(): void {
 	$run = new ReflectionMethod('VaultUnlock', 'runWipeCallbacks');
-	$run->setAccessible(true);
 	$run->invoke(null, 1, null);
 }
 
@@ -208,7 +205,6 @@ $stand_up = function (array $plugins, ?array $active = null) use ($dir) {
 	// Core's consumer files are already included in this process and cannot
 	// register again; mark the loader done so only the fixtures are read.
 	$loaded = new ReflectionProperty('PluginBootstraps', 'loaded');
-	$loaded->setAccessible(true);
 	$loaded->setValue(null, true);
 	WdhHooks::$ran = array();
 };

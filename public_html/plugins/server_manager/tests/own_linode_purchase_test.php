@@ -389,6 +389,57 @@ check(trim((string)(new CustomerCloudAccount((int)$gacct->key, TRUE))->get('cca_
 	'a wider grant the buyer gave for something else is never let go by a build');
 
 // ---------------------------------------------------------------------------
+section('The buyer disconnects the account from the Connect page');
+
+require_once(PathHelper::getIncludePath('plugins/server_manager/logic/profile_connect_cloud_logic.php'));
+$held = function () use ($gacct) { return trim((string)(new CustomerCloudAccount((int)$gacct->key, TRUE))->get('cca_access_token')) !== ''; };
+$ask = function (string $method) {
+	$was = $_SERVER['REQUEST_METHOD'] ?? null;
+	$_SERVER['REQUEST_METHOD'] = $method;
+	$r = profile_connect_cloud_logic(array('action' => 'disconnect'));
+	if ($was === null) { unset($_SERVER['REQUEST_METHOD']); } else { $_SERVER['REQUEST_METHOD'] = $was; }
+	return (string)$r->redirect;
+};
+$_SESSION['usr_user_id'] = (int)$seller->key;
+$_SESSION['loggedin'] = 1;
+$ask('GET');
+check($held(), 'opening the address as a link disconnects nothing');
+$g3->set('cvp_status', 'booting');
+$g3->save();
+check(strpos($ask('POST'), 'error=building') !== false && $held(), 'refused while a server is being built on it');
+$g3->set('cvp_status', 'done');
+$g3->set('cvp_expected_host_key', '1111222233334444');
+$g3->save();
+check(strpos($ask('POST'), 'error=building') !== false && $held(), 'and while its server\'s agents still wait to be let in');
+$g3->set('cvp_expected_host_key', null);
+$g3->save();
+$move = new SiteCopy(NULL);
+$move->set('scp_release', '0.0.0');
+$move->set('scp_status', SiteCopy::STATUS_STARTING);
+$move->set_switch_record(array('swap' => array('source' => array('provision_id' => (int)$g3->key), 'copy' => array('provision_id' => 0))));
+$move->save();
+$move->load();
+harness_register_row('scp_site_copies', 'scp_site_copy_id', $move->key);
+check(strpos($ask('POST'), 'error=moving') !== false && $held(), 'and while a switch-over powers one of its servers off and on');
+$move->set('scp_status', SiteCopy::STATUS_HALTED);
+$move->save();
+check(strpos($ask('POST'), 'error=moving') !== false && $held(), 'also one that stopped part way');
+$move->set('scp_status', SiteCopy::STATUS_FINISHED);
+$move->save();
+$g4 = $mk_done('g4', 'failed');
+check(strpos($ask('POST'), 'disconnected=1') !== false && !$held()
+	&& (string)(new CustomerCloudAccount((int)$gacct->key, TRUE))->get('cca_status') === CustomerCloudAccount::STATUS_RELEASED,
+	'afterwards the stored grant is gone and the account no longer reads connected');
+$_SESSION['usr_user_id'] = 0;
+$_SESSION['loggedin'] = 0;
+$g4->set('cvp_status', 'ready');   // what a retry with no server yet sets (retry_install)
+$g4->save();
+$driver = (new ReflectionMethod('ProvisionCustomerCloud', 'get_driver'))->invoke(new ProvisionCustomerCloud(), $g4);
+$g4->load();
+check($driver === null && (string)$g4->get('cvp_status') === 'pending_connect',
+	'a failed site tried again after that waits for its buyer to connect, and does not fail');
+
+// ---------------------------------------------------------------------------
 section('After the build: the bundle\'s rows, even when the mail leg failed (B3, B4, B5)');
 
 $mk_node = function ($tag) use ($run) {

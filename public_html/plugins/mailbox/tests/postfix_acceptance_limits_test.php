@@ -129,9 +129,11 @@ check(preg_match('/^postconf_set "recipient_delimiter" ""$/m', $relay) === 1,
 check(preg_match('/^RELAY_VERSION="(\d+\.\d+)"/m', $relay, $m) === 1 && version_compare($m[1], '3.10', '>='),
 	'and the relay that does so is 3.10 or later', $m[1] ?? '');
 
-section('Mail leaves every machine over IPv4');
+section('Mail a site sends leaves over IPv4');
 check(preg_match('/^postconf_set "smtp_address_preference" "ipv4"/m', $site) === 1, 'a site box tells Postfix to send over IPv4');
-check(preg_match('/^postconf_set "smtp_address_preference" "ipv4"/m', $relay) === 1, 'and so does a relay');
+check(strpos($relay, 'smtp_address_preference') === false
+	&& strpos((string)@file_get_contents($dir . 'provisioning/relay-sealer/merge.go'), 'closeOutbound()') !== false,
+	'a relay needs no preference: it sends nothing, and every merge closes its outbound port 25');
 $check_src = (string)@file_get_contents($dir . 'includes/InboundEmailSetupCheck.php');
 check(strpos($check_src, "'host.outbound_ipv4'") !== false && strpos($check_src, "postconf -h smtp_address_preference") !== false,
 	'the setup check reads the preference back and names a box that would send over IPv6');

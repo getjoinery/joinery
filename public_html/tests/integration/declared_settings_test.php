@@ -464,7 +464,6 @@ SettingsDeclarations::all();
 SettingsDeclarations::active();
 foreach (array('cache', 'active_cache') as $probe_cache) {
 	$probe_prop = new ReflectionProperty('SettingsDeclarations', $probe_cache);
-	$probe_prop->setAccessible(true);
 	$probe_prop->setValue(null, $probe_prop->getValue() + array('probe_user_setting' => $probe_user_setting));
 }
 harness_defer(function () { SettingsDeclarations::reset(); });

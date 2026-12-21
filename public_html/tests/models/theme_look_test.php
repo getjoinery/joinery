@@ -159,7 +159,6 @@ $rmtree($copy_dir);
 @unlink($fixture_dir . '/' . PackageSignature::MANIFEST_NAME);
 
 $record = new ReflectionMethod(ThemeManager::class, 'recordDiskVerdict');
-$record->setAccessible(true);
 $trust_of = function () { return (string)Theme::get_by_theme_name(TLT_FIXTURE)->get('thm_trust'); };
 $row = Theme::get_by_theme_name(TLT_FIXTURE);
 check($row && (string)$row->get('thm_trust') === '', 'the fixture row has no verdict yet', $row ? json_encode($row->get('thm_trust')) : 'no row');

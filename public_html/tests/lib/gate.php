@@ -43,6 +43,8 @@
  * while the real gate is held; JOINERY_GATE_CUTOFF (same gating) lowers the
  * queue cutoff so such a test can exercise the wait.
  *
+ * @version 1.7 - gate_records_load() yields one record at a time: a box with two days of records held 1.9 GB per
+ *                run, and three runs at once filled it
  * @version 1.6 - a result that drove the web server (`web`, recorded by the harness) is never reach-complete, as a dev-web one
  * @version 1.5 - a shell gate that declares no covers: is never reach-complete, so it is never borrowed
  * @version 1.4 - the tree id survives a cone directory the repository no longer has
@@ -381,10 +383,14 @@ function gate_record_finish($dir, $id, array $extra) {
  * suite path (repo-relative under public_html, as the result carries it).
  * Includes an unfinished record — a run in progress, or one that was killed —
  * because the results that landed are as good as any.
+ *
+ * Yields them one at a time, each read only when it is asked for: the records
+ * of two days come to over a gigabyte, and the plan stops at the first few.
  */
-function gate_records_load($dir, $except_id = '') {
-	$out = array();
-	foreach (glob($dir . '/runs/*.json') ?: array() as $f) {
+function gate_records_load($dir, $except_id = ''): Generator {
+	$files = glob($dir . '/runs/*.json') ?: array();
+	rsort($files, SORT_STRING);
+	foreach ($files as $f) {
 		$id = basename($f, '.json');
 		if ($id === $except_id) continue;
 		$run = json_decode((string)@file_get_contents($f), true);
@@ -402,10 +408,8 @@ function gate_records_load($dir, $except_id = '') {
 			}
 			fclose($fh);
 		}
-		$out[] = $run;
+		yield $run;
 	}
-	usort($out, function ($a, $b) { return strcmp($b['run_id'], $a['run_id']); });
-	return $out;
 }
 
 /** Records older than the TTL go, .json and .jsonl together. */
@@ -468,16 +472,16 @@ function gate_reuse_refusal(array $result, array $meta, $rel, array $changed, $d
 
 /**
  * Decide reuse for a selection. $to_run: discovered records [{path, meta}];
- * $records: gate_records_load(); $my_tree: gate_tree_id(). Returns
+ * $records: gate_records_load(), newest first; $my_tree: gate_tree_id(). Returns
  * [rel path => result with reused_from]. Every record is diffed at most once,
  * and only while a selected suite is still undecided. $why collects, for each
  * suite NOT borrowed, the refusal from the newest record that had it, so the
  * summary can say what blocked reuse (usually one widely loaded file).
  */
-function gate_reuse_plan(array $to_run, array $records, $my_tree, $site_root, $root, $debug_on, &$why = null) {
+function gate_reuse_plan(array $to_run, iterable $records, $my_tree, $site_root, $root, $debug_on, &$why = null) {
 	$reused = array();
 	if (!is_array($why)) $why = array();
-	if ($my_tree === null || !$records) return $reused;
+	if ($my_tree === null) return $reused;
 	$pending = array();
 	foreach ($to_run as $d) $pending[harness_rel($d['path'], $root)] = $d['meta'];
 	foreach ($records as $run) {

@@ -414,7 +414,7 @@ func registerTenant(p relayPaths, slug, publicKey string, domains []string, limi
 	if limits == nil {
 		limits = &tenantLimits{}
 	}
-	if limits.ForwardHourlyLimit < 0 || limits.SpoolMaxMiB < 0 || limits.SpoolMaxEntries < 0 {
+	if limits.SpoolMaxMiB < 0 || limits.SpoolMaxEntries < 0 {
 		return "limits must not be negative"
 	}
 	if why := validateAllowlist(domains); why != "" {
@@ -607,7 +607,6 @@ func runTenantCommand(command string, args []string) int {
 	slug := fs.String("slug", "", "tenant slug")
 	publicKey := fs.String("public-key", "", "tenant Ed25519 public key, base64 (tenant-add)")
 	domains := fs.String("domains", "*", "comma-separated allowlist, or * (tenant-add, tenant-set-domains)")
-	forwardLimit := fs.Int("forward-limit", 0, "forward_hourly_limit (tenant-add)")
 	spoolMaxMiB := fs.Int("spool-max-mib", 0, "spool_max_mib (tenant-add)")
 	spoolMaxEntries := fs.Int("spool-max-entries", 0, "spool_max_entries (tenant-add)")
 	force := fs.Bool("force", false, "remove with undrained entries (tenant-remove)")
@@ -625,7 +624,7 @@ func runTenantCommand(command string, args []string) int {
 		req.Type = requestTypeTenantAdd
 		req.PublicKey = *publicKey
 		req.Domains = splitDomains(*domains)
-		req.Limits = &tenantLimits{ForwardHourlyLimit: *forwardLimit, SpoolMaxMiB: *spoolMaxMiB, SpoolMaxEntries: *spoolMaxEntries}
+		req.Limits = &tenantLimits{SpoolMaxMiB: *spoolMaxMiB, SpoolMaxEntries: *spoolMaxEntries}
 	case "tenant-set-domains":
 		req.Type = requestTypeTenantSetDomains
 		req.Domains = splitDomains(*domains)

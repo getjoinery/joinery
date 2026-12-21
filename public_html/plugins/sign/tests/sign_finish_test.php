@@ -39,7 +39,6 @@ $caught = sign_capture_mail();
 $scratch = harness_scratch_dir('sign_finish');
 $seam = function (string $class, string $property, $value): void {
 	$p = new ReflectionProperty($class, $property);
-	$p->setAccessible(true);
 	$p->setValue(null, $value);
 };
 $signed = function (array $people) use ($aid, $caught): array {

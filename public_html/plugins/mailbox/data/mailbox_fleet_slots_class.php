@@ -83,7 +83,6 @@ class MailboxFleetSlot extends SystemBase {
 		// (specs/relay_without_a_shell.md).
 		'mft_public_key'            => array('type'=>'varchar(64)'),
 		// Shard-policy limits written into the tenant's root-owned limits.json.
-		'mft_forward_hourly_limit'  => array('type'=>'int4', 'is_nullable'=>false, 'default'=>200),
 		'mft_spool_max_mib'         => array('type'=>'int4', 'is_nullable'=>false, 'default'=>512),
 		'mft_spool_max_entries'     => array('type'=>'int4', 'is_nullable'=>false, 'default'=>5000),
 		// The most recent lifecycle job (add-tenant / set-domains / remove-tenant)

@@ -60,13 +60,11 @@ cat > "${WORK}/routing.json" <<JSON
 {
   "version": 7,
   "generated_utc": "2026-07-07T00:00:00Z",
-  "srs_secret": "",
   "recipients": {
     "vault@relay.test": {
       "public_key": "${PUB}",
       "key_kind": "user",
       "mode": "store",
-      "destinations": [],
       "forwarding_domain": "relay.test"
     },
     "fortress@relay.test": {
@@ -75,7 +73,6 @@ cat > "${WORK}/routing.json" <<JSON
       "key_scope": "mail",
       "key_generation": 2,
       "mode": "store",
-      "destinations": [],
       "forwarding_domain": "relay.test"
     }
   },

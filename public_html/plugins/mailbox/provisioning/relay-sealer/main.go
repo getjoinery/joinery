@@ -6,8 +6,8 @@
 // over WireGuard.
 //
 // The relay stack is tenancy-native (specs/mailbox_relay_shared_fleet.md): the
-// routing map carries per-tenant blocks (spool directory, SRS secret, forward
-// identity, transport key, shard-side limits) and every recipient/domain entry
+// routing map carries per-tenant blocks (spool directory, transport key,
+// shard-side limits) and every recipient/domain entry
 // names its tenant. A self-hosted relay is a fleet of one — the same code path
 // with a single tenant block.
 //
@@ -46,7 +46,7 @@
 //
 // Exit codes follow Postfix pipe conventions:
 //
-//	0  = delivered / accepted (sealed + spooled, or forwarded, or silently discarded)
+//	0  = delivered / accepted (sealed + spooled, or silently discarded)
 //	67 = unknown user (permanent rejection)
 //	75 = temporary failure (Postfix will retry) — used whenever mail would
 //	     otherwise be lost (missing key, spool write failure, tenant over quota)
@@ -172,63 +172,24 @@ func run() int {
 		spoolDir = defaultSpoolDir
 	}
 
-	stores := entry.Mode == modeStore || entry.Mode == modeForwardAndStore
-	forwards := entry.Mode == modeForward || entry.Mode == modeForwardAndStore
-
-	if stores {
-		// Per-tenant spool quota (shard policy from the root-owned limits, never
-		// tenant-pushed): a tenant that stops pulling must not fill the shard's
-		// disk for everyone. Such a tenant is refused at RCPT with a 4xx once
-		// collect-status notices (relay_outbound.go), so its mail queues at the
-		// sender; this temp-fail covers the seconds before that.
-		if over, why := spoolQuotaExceeded(spoolDir, tc); over {
-			fmt.Fprintf(os.Stderr, "relay-sealer: tenant %s over spool quota (%s), deferring\n", entry.Tenant, why)
-			return exitTempFail
-		}
-		if code := sealAndSpool(raw, recipient, sender, entry, m, spoolDir); code != exitOK {
-			return code
-		}
+	// A pushed map that asks for another mode is refused; one accepted before the
+	// relay stopped forwarding may still name one (selectFragment). Defer, so
+	// the message waits at the sender until the site pushes a map that stores it.
+	if entry.Mode != modeStore {
+		fmt.Fprintf(os.Stderr, "relay-sealer: %s has mode %q, and a relay only stores; deferring\n", recipient, entry.Mode)
+		return exitTempFail
 	}
 
-	// Forwarding happens here only for a tenant whose site predates the
-	// receive-only release (specs/relay_receive_only_forwarding.md): a current
-	// site sends every recipient as store and forwards at pull through its own
-	// email service. Outbound port 25 is open only while such a tenant exists
-	// (relay_outbound.go).
-	if forwards {
-		if len(entry.Destinations) == 0 {
-			fmt.Fprintln(os.Stderr, "relay-sealer: forward mode with no destinations")
-			// Nothing to forward to; if we also stored, the mail is safe.
-			if stores {
-				return exitOK
-			}
-			return exitUnknown
-		}
-		// Per-tenant forward throttle: forwarding is the fleet's one remaining
-		// sending surface, so one tenant's forwarded flood must degrade only
-		// that tenant. Over the limit: a stored copy makes the mail safe (skip
-		// the forward, never silently); forward-only mail is temp-failed so the
-		// relay's own queue retries once the bucket refills.
-		if !forwardAllowed(spoolDir, tc) {
-			fmt.Fprintf(os.Stderr, "relay-sealer: tenant %s over forward rate limit (%d/hour)\n",
-				entry.Tenant, tc.ForwardHourlyLimit)
-			if stores {
-				return exitOK
-			}
-			return exitTempFail
-		}
-		if err := forwardMessage(raw, recipient, entry, tc); err != nil {
-			fmt.Fprintf(os.Stderr, "relay-sealer: %v\n", err)
-			// Forwarding failed. If we also sealed a copy, the mail is not lost;
-			// accept. Otherwise temp-fail so the sender retries.
-			if stores {
-				return exitOK
-			}
-			return exitTempFail
-		}
+	// Per-tenant spool quota (shard policy from the root-owned limits, never
+	// tenant-pushed): a tenant that stops pulling must not fill the shard's
+	// disk for everyone. Such a tenant is refused at RCPT with a 4xx once
+	// collect-status notices (relay_outbound.go), so its mail queues at the
+	// sender; this temp-fail covers the seconds before that.
+	if over, why := spoolQuotaExceeded(spoolDir, tc); over {
+		fmt.Fprintf(os.Stderr, "relay-sealer: tenant %s over spool quota (%s), deferring\n", entry.Tenant, why)
+		return exitTempFail
 	}
-
-	return exitOK
+	return sealAndSpool(raw, recipient, sender, entry, m, spoolDir)
 }
 
 // sealAndSpool seals the raw message to the recipient's public key and commits

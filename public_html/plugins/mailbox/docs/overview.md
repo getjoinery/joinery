@@ -668,7 +668,7 @@ virtual_mailbox_domains = pgsql:/etc/postfix/joinery-domains.cf
 inet_interfaces = all
 mydestination = localhost, localhost.localdomain
 
-# Mail this box sends leaves over IPv4 (as from the relay): the box's IPv6
+# Mail this box sends leaves over IPv4: the box's IPv6
 # address has no reverse DNS and no SPF entry, and receivers refuse it.
 smtp_address_preference = ipv4
 
@@ -740,9 +740,8 @@ joinery   unix  -  n  n  -  5  pipe
 (Use the PHP CLI path for your system — `install_email.sh` resolves it
 automatically; the official `php` Docker images ship it at `/usr/local/bin/php`.)
 
-Mail leaves every machine over IPv4. `install_email.sh` and
-`provision_relay.sh` both set `smtp_address_preference = ipv4`, and the Setup
-tab's "Mail leaves over IPv4" row reads it back (`host.outbound_ipv4`). It is a
+Mail a server sends leaves over IPv4. `install_email.sh` sets
+`smtp_address_preference = ipv4`, and the Setup tab's "Mail leaves over IPv4" row reads it back (`host.outbound_ipv4`). It is a
 preference: a receiver that publishes only IPv6 mail servers is still reached
 over IPv6.
 
@@ -3299,15 +3298,14 @@ For each accepted message it:
   for the length of that handoff (longer while a delivery is being retried).
 - **Forwards nothing.** Every recipient a site names is spooled, a forwarding
   mailbox and a forwarding catch-all included; the site forwards at pull through
-  its own email service (see [Forwarding relay](#forwarding-relay)). A fragment
-  that still carries forward instructions (from a site on an older release) has
-  them carried out here, with the header treatment
-  `InboundEmailRouter::buildForwardMessage` applies, until that site upgrades.
-- **Sends nothing.** While no tenant's fragment carries a forward instruction,
-  the merge drops outbound port 25 at the firewall and sets Postfix's
-  `default_transport` to an error, which also turns any bounce Postfix would
-  generate into a double bounce for the local postmaster (`relay_outbound.go`).
-  A fragment with forward instructions opens both again until it is gone.
+  its own email service (see [Forwarding relay](#forwarding-relay)). The merge
+  rejects a pushed fragment that asks for a forward and keeps the last accepted
+  one. Where that one asks for a forward itself, its stored mail still flows and
+  the rest is answered `450` at RCPT, so it waits at the sender.
+- **Sends nothing.** Every merge drops outbound port 25 at the firewall and sets
+  Postfix's `default_transport` to an error, which also turns any bounce Postfix
+  would generate into a double bounce for the local postmaster
+  (`relay_outbound.go`).
 - Stores SRS bounces: a delivery-failure notice returning to `SRS0=…@forwardingdomain`
   is accepted (a Postfix regexp map), transport-sealed, and spooled; the pull
   consumer routes it through the same `handleSRSBounce` path colocated ingest uses,

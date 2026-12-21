@@ -521,7 +521,6 @@ section('The management node\'s own machine goes last; a row watching its addres
 
 $own_url = rtrim((string)LibraryFunctions::get_absolute_url(), '/');
 $waits_for = new ReflectionMethod('ManagementHandover', 'waits_for');
-$waits_for->setAccessible(true);
 $self_watch = $make_node('harnessho-self-watch-' . $sfx, array('mgn_skip_joinery_checks' => true, 'mgn_uptime_enabled' => true,
 	'mgn_site_url' => $own_url));
 $self_agent = $agent_node('harnessho-self-agent-' . $sfx);

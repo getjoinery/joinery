@@ -176,7 +176,7 @@ derives all Postfix map lines from the validated routing data, installs
 atomically, and runs `postmap` + `postfix reload` only when the merged output
 changed. Per-tenant verdicts land in
 `/opt/joinery-relay/tenants/<slug>/merge_result.json`. Shard-policy limits
-(`tenants/<slug>/limits.json`: forward rate, spool quota) are stamped into the
+(`tenants/<slug>/limits.json`: spool quota) are stamped into the
 merged tenant block here — a tenant's fragment cannot set its own caps.
 
 ## What it writes
@@ -202,8 +202,7 @@ key (`transport` → Standard/Private, open at pull and run today's ingest).
 The sealer's only source of recipient public keys and routing — the relay holds
 no database. Produced by `merge-maps` from the tenants' pushed fragments.
 Tenancy-native shape (`format: 2`): every recipient/domain entry names its
-tenant, and per-tenant context (spool dir, SRS secret, forward identity,
-transport key, shard-policy limits) lives in `tenants`:
+tenant, and per-tenant context (spool dir, transport key, shard-policy limits) lives in `tenants`:
 
 ```json
 {
@@ -211,13 +210,9 @@ transport key, shard-policy limits) lives in `tenants`:
   "version": 12,
   "tenants": {
     "main": {
-      "srs_secret": "…",
-      "forward_from_name": "Example",
-      "forward_show_via": true,
       "transport_public_key": "<base64url X-Wing>",
       "spool_dir": "/var/spool/joinery-relay/main",
       "forwarding_domains": ["fwd.example.com"],
-      "forward_hourly_limit": 0,
       "spool_max_mib": 0,
       "spool_max_entries": 0
     }
@@ -227,7 +222,6 @@ transport key, shard-policy limits) lives in `tenants`:
       "public_key": "<base64url X-Wing>",
       "key_kind": "user",
       "mode": "store",
-      "destinations": [],
       "forwarding_domain": "fwd.example.com",
       "tenant": "main"
     }
@@ -235,7 +229,6 @@ transport key, shard-policy limits) lives in `tenants`:
   "domains": {
     "example.com": {
       "catch_all_mode": "store",
-      "catch_all_address": "",
       "reject_unmatched": true,
       "public_key": "<base64url transport key>",
       "key_kind": "transport",
@@ -246,12 +239,13 @@ transport key, shard-policy limits) lives in `tenants`:
 }
 ```
 
-A legacy map (top-level `srs_secret` etc., no `tenants`) is normalized on load
+A map with no `tenants` (top-level `transport_public_key`) is normalized on load
 into a single synthesized tenant, so routing survives an in-flight upgrade.
 
-Forward-mode aliases are executed relay-side: the envelope sender is
-SRS-rewritten (byte-compatible with `SRSRewriter.php`, so bounces decode on the
-main box) and re-injected through the relay's own Postfix via `sendmail`.
+`mode` is always `store` and `catch_all_mode` is `store` or `none`: a relay only
+receives. The merge rejects a fragment that asks for anything else, and closes
+outbound port 25 every time it runs. A site forwards at pull, through its own
+email service.
 
 ## Build & test
 

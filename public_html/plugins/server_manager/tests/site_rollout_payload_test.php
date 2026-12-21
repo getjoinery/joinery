@@ -594,7 +594,6 @@ if ($snode->key) {
 // A boot poll the provider refuses: the server installs itself regardless.
 $runner = new ServerRolloutRunner();
 $poll = new ReflectionMethod('ServerRolloutRunner', 'handleBooting');
-$poll->setAccessible(true);
 $vprov = srp_provision('revoke');
 $vrun = SiteRolloutPayload::openRun($vprov, null);
 harness_register_model('ServerRollout', $vrun->key);

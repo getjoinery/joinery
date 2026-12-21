@@ -841,7 +841,6 @@ class FleetService {
 				case 'add_tenant':
 					$mx_hostname = strtolower(trim((string)$slot->get('mft_mx_hostname')));
 					$verdict = $client->tenantAdd($slug, (string)$slot->get('mft_public_key'), $slot->shardDomains(), array(
-						'forward_hourly_limit' => intval($slot->get('mft_forward_hourly_limit')),
 						'spool_max_mib'        => intval($slot->get('mft_spool_max_mib')),
 						'spool_max_entries'    => intval($slot->get('mft_spool_max_entries')),
 					), $mx_hostname);

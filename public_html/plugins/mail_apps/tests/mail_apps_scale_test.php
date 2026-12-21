@@ -26,6 +26,8 @@
  *
  * Run: php plugins/mail_apps/tests/mail_apps_scale_test.php [count]
  *
+ * @version 1.4 - starts from the statistics a deleted mailbox leaves (the messages table believed empty), which
+ *                made the listing take minutes when an earlier run had just removed its rows
  * @version 1.3 - a listing over its limit reports what the planner believed about the three tables it joins
  * @version 1.2 - removes its 100,000 rows itself and checks it did, and first finishes what an earlier
  *                run left (a domain held by its messages that the harness could not delete)
@@ -90,6 +92,14 @@ harness_defer(function () use ($remove_bulk, $domain_id) {
 });
 
 $timed = function (callable $fn) { $t = microtime(true); $r = $fn(); return array($r, microtime(true) - $t); };
+
+// The planner believes a table empty when its rows were deleted and it was
+// analyzed before a vacuum gave its pages back. A mailbox imported next is
+// planned on that until autovacuum looks again, so the run starts from there.
+$db->exec('INSERT INTO iem_inbound_email_messages (iem_ied_inbound_email_domain_id, iem_iea_inbound_email_alias_id, iem_recipient, iem_received_time)
+	SELECT ' . $domain_id . ', ' . $alias_id . ", 'x', now() FROM generate_series(1, 200)");
+$remove_bulk($domain_id);
+$db->exec('ANALYZE iem_inbound_email_messages, mam_mail_app_messages');
 
 section("Seeding $count messages");
 list(, $seed) = $timed(function () use ($db, $alias_id, $domain, $count, $address) {
@@ -158,6 +168,8 @@ list($rows, $listing) = $timed(function () use ($ctx, $inbox) { return MailAppFo
 $json = strlen(json_encode($rows));
 printf("  %.2f s, %.1f MB of JSON\n", $listing, $json / 1048576);
 check(count($rows['messages']) === $count, 'Every message is listed');
+$believed = (int)$db->query("SELECT reltuples FROM pg_class WHERE oid = 'iem_inbound_email_messages'::regclass")->fetchColumn();
+check($believed >= $count * 0.9, 'The first sync left the planner a true count of the messages', "believed $believed");
 echo '  planner view before: ' . $before_listing . "\n";
 check($listing < 6.0, 'The full listing stays under 6 s', sprintf('%.2f s', $listing)
 	. ($listing < 6.0 ? '' : ' | planner view before: ' . $before_listing . ' | after: ' . $planner_view()));

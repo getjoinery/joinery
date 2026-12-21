@@ -433,7 +433,6 @@ check($public->is_public(), 'an unrestricted file is public');
 
 section('A file saves under the name its uploader gave it');
 $cd = new ReflectionMethod('File', 'content_disposition');
-$cd->setAccessible(true);
 foreach (array(
 	array('vault.kdbx', 'vault_kdbx_ab12cd34.bin', 'vault.kdbx', 'an extension stored as .bin under its own name keeps that extension'),
 	array('Report.KDBX', 'report_kdbx_ab12cd34.bin', 'Report.KDBX', 'whatever its case'),

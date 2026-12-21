@@ -2100,7 +2100,6 @@ class DeploymentHelper {
             $body = curl_exec($ch);
             $status = (int)curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
             $err = $body === false ? curl_error($ch) : '';
-            curl_close($ch);
             return array($status, $body === false ? '' : (string)$body, $err);
         };
         $sleep = $sleep ?: function ($s) { sleep($s); };

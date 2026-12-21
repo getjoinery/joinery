@@ -742,7 +742,9 @@ function harness_remove_ram_store($dir) {
  * test that walks the tree skips them: a suite running beside it would
  * otherwise fail it for a file that is gone a second later. Told by the
  * manifest the helper writes: a HarnessTest title, or the id it derives from
- * the folder's name. A folder with a plugin.json is never one.
+ * the folder's name; or by the id of the shipped example of that name, which
+ * sandbox_sample_plugin installs from docs/examples/. A folder with a
+ * plugin.json is never one.
  */
 function harness_is_fixture_plugin_path($path) {
 	static $fixtures = array();
@@ -761,8 +763,10 @@ function harness_is_fixture_plugin_path($path) {
 	if (!is_array($manifest)) {
 		return false;
 	}
+	$example = json_decode((string)@file_get_contents(PathHelper::getIncludePath('docs/examples/' . $m[2] . '/manifest.json')), true);
 	if (strpos((string)($manifest['title'] ?? ''), 'HarnessTest ') === 0
-		|| ($manifest['id'] ?? null) === md5('fixture:' . $m[2])) {
+		|| ($manifest['id'] ?? null) === md5('fixture:' . $m[2])
+		|| (isset($manifest['id']) && $manifest['id'] === ($example['id'] ?? null))) {
 		$fixtures[$m[1]] = true;
 		return true;
 	}
@@ -1284,6 +1288,54 @@ function harness_other_run_live() {
 }
 
 /**
+ * What the PHP suites name a scratch database, before the process id. The names
+ * are spelled out: a site's own database is dropped by nobody's pattern. The
+ * shell gates make theirs as postgres, which the site's role may not drop.
+ */
+const HARNESS_SCRATCH_DATABASES = array('jy_stream', 'jy_objects', 'jy_sst', 'jy_dest_switch', 'jy_vobj', 'jy_bring_back',
+	'jy_restore_objects', 'jy_broker');
+
+/**
+ * The process a scratch database is named for (jy_stream_4711, and the
+ * __restoring twin of one), or 0 for any other name.
+ */
+function harness_scratch_database_pid(string $name): int {
+	return preg_match('~^(?:' . implode('|', HARNESS_SCRATCH_DATABASES) . ')_([1-9]\d{0,6})(?:__restoring)?$~D', $name, $m) ? (int)$m[1] : 0;
+}
+
+/**
+ * Whether a process is gone for certain. The kernel is asked, not /proc alone:
+ * a fenced PHP service (ProtectProc) is not shown other accounts' processes
+ * there. A signal refused for want of permission still names a live process.
+ */
+function harness_process_is_gone(int $pid): bool {
+	if ($pid <= 0 || !function_exists('posix_kill') || is_dir('/proc/' . $pid)) return false;
+	return !posix_kill($pid, 0) && posix_get_last_error() === 3;   // ESRCH: no such process
+}
+
+/**
+ * Drop the scratch databases of suites that were killed: named for a process
+ * that is gone, and owned by the role this suite is connected as.
+ */
+function harness_reclaim_scratch_databases(PDO $db): void {
+	try {
+		foreach ($db->query("SELECT datname FROM pg_database WHERE NOT datistemplate AND datname LIKE 'jy\\_%'
+				AND pg_has_role(current_user, datdba, 'USAGE')")->fetchAll(PDO::FETCH_COLUMN) as $name) {
+			$pid = harness_scratch_database_pid($name);
+			if ($pid === 0 || !harness_process_is_gone($pid)) continue;
+			try {
+				$db->exec('DROP DATABASE IF EXISTS "' . $name . '"');
+				harness_boot_note("  reclaimed scratch database {$name} (a killed run's leftover)\n");
+			} catch (\Throwable $e) {
+				harness_boot_note("  WARNING: could not reclaim scratch database {$name}: " . $e->getMessage() . "\n");
+			}
+		}
+	} catch (\Throwable $e) {
+		harness_boot_note("  WARNING: scratch database lookup failed: " . $e->getMessage() . "\n");
+	}
+}
+
+/**
  * Reclaim fixture rows a KILLED run left behind.
  *
  * Teardown runs on a clean finish, on a crash, and (via the SIGTERM handler
@@ -1405,6 +1457,8 @@ function harness_cleanup_stale_fixtures() {
 	} catch (\Throwable $e) {
 		harness_boot_note("  WARNING: stale fixture user lookup failed: " . $e->getMessage() . "\n");
 	}
+
+	harness_reclaim_scratch_databases($db);
 
 	// Sandboxed plugin fixtures (tests/lib/sandbox.php, the sandbox suites)
 	// are folders plugins/hts… with tables and sequences sbx_hts… and a

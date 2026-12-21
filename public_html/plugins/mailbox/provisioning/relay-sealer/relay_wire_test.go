@@ -439,7 +439,7 @@ func TestRelayTenantRoutesAreTheOperatorsAct(t *testing.T) {
 	add, _ := json.Marshal(map[string]any{
 		"public_key": f.publicB64("acme"),
 		"domains":    []string{"acme.test"},
-		"limits":     map[string]int{"forward_hourly_limit": 50, "spool_max_mib": 100, "spool_max_entries": 0},
+		"limits":     map[string]int{"spool_max_mib": 100, "spool_max_entries": 0},
 	})
 	// A tenant key cannot add tenants.
 	if status, _ := f.call(http.MethodPost, "/relay/tenants/acme", add, "main"); status != http.StatusForbidden {
@@ -453,7 +453,7 @@ func TestRelayTenantRoutesAreTheOperatorsAct(t *testing.T) {
 		t.Fatal("tenant directory not created")
 	}
 	limits := readLimits(filepath.Join(f.paths.tenantDir("acme"), "limits.json"))
-	if limits.ForwardHourlyLimit != 50 || limits.SpoolMaxMiB != 100 {
+	if limits.SpoolMaxMiB != 100 {
 		t.Fatalf("limits not stamped: %+v", limits)
 	}
 	if got := readAllowlist(filepath.Join(f.paths.tenantDir("acme"), "allowed_domains")); len(got) != 1 || got[0] != "acme.test" {
@@ -814,7 +814,7 @@ func TestOperatorEmptiesThenForceRemovesATenant(t *testing.T) {
 	add, _ := json.Marshal(map[string]any{
 		"public_key": f.publicB64("acme"),
 		"domains":    []string{"acme.test"},
-		"limits":     map[string]int{"forward_hourly_limit": 50, "spool_max_mib": 100, "spool_max_entries": 0},
+		"limits":     map[string]int{"spool_max_mib": 100, "spool_max_entries": 0},
 	})
 	if status, out := f.call(http.MethodPost, "/relay/tenants/acme", add, "operator"); status != http.StatusOK {
 		t.Fatalf("operator add: %d %s", status, out)

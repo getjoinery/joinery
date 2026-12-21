@@ -9,69 +9,33 @@ import (
 	"strings"
 )
 
-// The relay only receives (specs/relay_receive_only_forwarding.md). A site on
-// the current release sends no forward instructions: every recipient it names
-// is spooled, and the site forwards at pull through its own email service. So
-// a relay sends nothing, and closes outbound port 25: its firewall drops it,
-// and Postfix's default transport is an error that backstops anything
-// injected locally (a bounce included: it becomes a double bounce delivered
-// to the local postmaster, never mail to the outside).
-//
-// A site still on an older release keeps sending forward instructions, and its
-// relay keeps forwarding for it until it upgrades — otherwise its forwards
-// would stop in between. So the posture follows the merged map: open while any
-// tenant's fragment carries a forward, closed once none does. The merge sets it
-// every time it runs.
+// The relay only receives: every recipient a site names is spooled, and the
+// site forwards at pull through its own email service. So a relay sends
+// nothing, and closes outbound port 25: its firewall drops it, and Postfix's
+// default transport is an error that backstops anything injected locally (a
+// bounce included: it becomes a double bounce delivered to the local
+// postmaster, never mail to the outside). The merge sets it every time it runs.
 
 // outboundClosedTransport is the default transport of a relay that sends nothing.
 const outboundClosedTransport = "error:5.7.1 this relay delivers no outbound mail"
 
-// carriesForwarding reports whether any tenant's routing still asks the relay
-// to forward (a fragment from a site older than the receive-only release).
-func (m *routingMap) carriesForwarding() bool {
-	for _, e := range m.Recipients {
-		if e.Mode == modeForward || e.Mode == modeForwardAndStore {
-			return true
-		}
-	}
-	for _, d := range m.Domains {
-		if d.CatchAllMode == modeForward && d.CatchAllAddress != "" {
-			return true
-		}
-	}
-	return false
-}
-
-// applyOutboundPosture opens or closes outbound port 25 and reports what it
-// changed. Every command has fixed arguments; nothing a tenant sends reaches a
-// command line.
-func applyOutboundPosture(open bool) error {
+// closeOutbound closes outbound port 25 where it is not closed already. Every
+// command has fixed arguments; nothing a tenant sends reaches a command line.
+func closeOutbound() error {
 	var problems []string
 
-	wantTransport := outboundClosedTransport
-	if open {
-		wantTransport = "smtp"
-	}
 	current := strings.TrimSpace(commandOutput("postconf", "-h", "default_transport"))
-	if current != wantTransport {
-		if out, err := exec.Command("postconf", "-e", "default_transport="+wantTransport).CombinedOutput(); err != nil {
+	if current != outboundClosedTransport {
+		if out, err := exec.Command("postconf", "-e", "default_transport="+outboundClosedTransport).CombinedOutput(); err != nil {
 			problems = append(problems, fmt.Sprintf("postconf default_transport: %v: %s", err, strings.TrimSpace(string(out))))
 		} else if out, err := exec.Command("postfix", "reload").CombinedOutput(); err != nil {
 			problems = append(problems, fmt.Sprintf("postfix reload: %v: %s", err, strings.TrimSpace(string(out))))
 		}
 	}
 
-	if _, err := exec.LookPath("ufw"); err == nil {
-		denied := ufwDeniesOutbound25(commandOutput("ufw", "status"))
-		if !open && !denied {
-			if out, err := exec.Command("ufw", "deny", "out", "25/tcp").CombinedOutput(); err != nil {
-				problems = append(problems, fmt.Sprintf("ufw deny out 25: %v: %s", err, strings.TrimSpace(string(out))))
-			}
-		}
-		if open && denied {
-			if out, err := exec.Command("ufw", "delete", "deny", "out", "25/tcp").CombinedOutput(); err != nil {
-				problems = append(problems, fmt.Sprintf("ufw delete deny out 25: %v: %s", err, strings.TrimSpace(string(out))))
-			}
+	if _, err := exec.LookPath("ufw"); err == nil && !ufwDeniesOutbound25(commandOutput("ufw", "status")) {
+		if out, err := exec.Command("ufw", "deny", "out", "25/tcp").CombinedOutput(); err != nil {
+			problems = append(problems, fmt.Sprintf("ufw deny out 25: %v: %s", err, strings.TrimSpace(string(out))))
 		}
 	}
 

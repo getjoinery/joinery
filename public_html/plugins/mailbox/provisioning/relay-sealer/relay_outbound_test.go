@@ -7,36 +7,6 @@ import (
 	"testing"
 )
 
-// A map from current sites carries no forward; one older site's forward
-// recipient or forwarding catch-all keeps outbound open.
-func TestCarriesForwarding(t *testing.T) {
-	m := &routingMap{
-		Tenants: map[string]tenantConfig{"a": {}},
-		Recipients: map[string]routingEntry{
-			"info@a.test": {Mode: modeStore, Tenant: "a"},
-		},
-		Domains: map[string]domainEntry{
-			"a.test": {CatchAllMode: modeStore, Tenant: "a"},
-		},
-	}
-	if m.carriesForwarding() {
-		t.Fatal("a store-only map must close outbound")
-	}
-	m.Recipients["old@a.test"] = routingEntry{Mode: modeForwardAndStore, Destinations: []string{"x@gmail.test"}, Tenant: "a"}
-	if !m.carriesForwarding() {
-		t.Fatal("a forward_and_store recipient keeps outbound open")
-	}
-	delete(m.Recipients, "old@a.test")
-	m.Domains["b.test"] = domainEntry{CatchAllMode: modeForward, CatchAllAddress: "x@gmail.test", Tenant: "a"}
-	if !m.carriesForwarding() {
-		t.Fatal("a forwarding catch-all keeps outbound open")
-	}
-	m.Domains["b.test"] = domainEntry{CatchAllMode: modeForward, Tenant: "a"}
-	if m.carriesForwarding() {
-		t.Fatal("a forward catch-all with no address forwards nothing")
-	}
-}
-
 func TestUfwDeniesOutbound25(t *testing.T) {
 	status := "Status: active\n\nTo                         Action      From\n--                         ------      ----\n" +
 		"25/tcp                     ALLOW       Anywhere\n443/tcp                    ALLOW       Anywhere\n" +

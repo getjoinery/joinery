@@ -201,7 +201,6 @@ check((int)$q->fetchColumn() === 1, 'the filing is visible in the transaction lo
 section('The reports page has a way in once reports arrive');
 
 $reports_row = new ReflectionMethod(InboundEmailSetupCheck::class, 'deliverabilityReportsResult');
-$reports_row->setAccessible(true);
 $checker = new InboundEmailSetupCheck();
 $row = $reports_row->invoke($checker, $name, $dom, false);
 check(is_array($row) && $row['status'] === 'pass'

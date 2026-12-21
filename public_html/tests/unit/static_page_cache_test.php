@@ -192,7 +192,6 @@ $migrated = json_decode((string)file_get_contents($dir . '/index.json'), true);
 check(isset($migrated[StaticPageCache::CONFIG_KEY]) && !isset($migrated['_config']),
     'and the next save writes it under the new key', json_encode(array_keys($migrated)));
 $config_page_key_of = new ReflectionMethod('StaticPageCache', 'generateCacheKey');
-$config_page_key_of->setAccessible(true);
 $config_page_key = $config_page_key_of->invoke(null, '/_config', array());
 check($config_page_key !== StaticPageCache::LEGACY_CONFIG_KEY && $config_page_key !== StaticPageCache::CONFIG_KEY,
     'the page /_config has a key of its own, not the config\'s old one', $config_page_key);
@@ -495,7 +494,6 @@ if (PluginHelper::isPluginActive('email_lists')) {
 
 section('Two paths never share a cache key');
 $key_of = new ReflectionMethod('StaticPageCache', 'generateCacheKey');
-$key_of->setAccessible(true);
 $k = function ($url, $params = array()) use ($key_of) { return $key_of->invoke(null, $url, $params); };
 check($k('/blog/a-post') === 'blog_a-post', 'a path of letters, digits, hyphens and slashes keeps its plain name', $k('/blog/a-post'));
 check($k('/a/b') !== $k('/a_b'), '/a/b and /a_b are two entries');

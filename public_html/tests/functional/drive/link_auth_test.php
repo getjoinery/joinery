@@ -109,15 +109,59 @@ try {
 		$db->prepare("DELETE FROM cht_change_tracking WHERE cht_entity_type='subscription_tier' AND cht_entity_id=?")->execute(array($tier_id));
 		$db->prepare('DELETE FROM grp_groups WHERE grp_group_id=?')->execute(array($group_id));
 	});
+	// Read before joining: the tier found is kept for the rest of the request.
+	$before = SubscriptionTier::getUserFeature((int)$owner->key, 'drive_share_links', 'none');
 	foreach (array($owner, $viewer, $stranger) as $u) {
 		$gm = new GroupMember(NULL);
 		$gm->set('grm_grp_group_id', $group_id);
 		$gm->set('grm_foreign_key_id', (int)$u->key);
 		$gm->save();
 	}
-	SubscriptionTier::clearUserCache((int)$owner->key);
-	SubscriptionTier::clearUserCache((int)$viewer->key);
-	SubscriptionTier::clearUserCache((int)$stranger->key);
+	$after = SubscriptionTier::getUserFeature((int)$owner->key, 'drive_share_links', 'none');
+	check($before === 'none' && $after !== 'none', 'a tier joined mid-request counts at once', 'before ' . json_encode($before) . ', after ' . json_encode($after));
+
+	// A membership whose row is deleted, not removed.
+	$gone = new Group(NULL);
+	$gone->set('grp_name', 'LinkAuthGone ' . $run_id);
+	$gone->set('grp_category', 'subscription_tier');
+	$gone->set('grp_usr_user_id_created', (int)$owner->key);
+	$gone->save();
+	$gone->load();
+	$tier2 = new SubscriptionTier(NULL);
+	foreach (array('sbt_name' => 'LinkAuthGone ' . $run_id, 'sbt_display_name' => 'LinkAuthGone ' . $run_id, 'sbt_tier_level' => 2,
+			'sbt_features' => json_encode(array('drive_share_links' => true)), 'sbt_is_active' => true, 'sbt_grp_group_id' => (int)$gone->key) as $k => $v) {
+		$tier2->set($k, $v);
+	}
+	$tier2->save();
+	$tier2->load();
+	$tier2_id = (int)$tier2->key;
+	$group2_id = (int)$tier2->get('sbt_grp_group_id');
+	harness_defer(function () use ($tier2_id, $group2_id, $gone) {
+		$db = DbConnector::get_instance()->get_db_link();
+		$db->prepare('DELETE FROM grm_group_members WHERE grm_grp_group_id IN (?, ?)')->execute(array($group2_id, (int)$gone->key));
+		$db->prepare('DELETE FROM sbt_subscription_tiers WHERE sbt_subscription_tier_id=?')->execute(array($tier2_id));
+		$db->prepare("DELETE FROM cht_change_tracking WHERE cht_entity_type='subscription_tier' AND cht_entity_id=?")->execute(array($tier2_id));
+		$db->prepare('DELETE FROM grp_groups WHERE grp_group_id IN (?, ?)')->execute(array($group2_id, (int)$gone->key));
+	});
+	$has = function () use ($admin) { return SubscriptionTier::getUserFeature((int)$admin->key, 'drive_share_links', 'none') !== 'none'; };
+	$join = function () use ($admin, $group2_id) {
+		$gm = new GroupMember(NULL);
+		$gm->set('grm_grp_group_id', $group2_id);
+		$gm->set('grm_foreign_key_id', (int)$admin->key);
+		$gm->save();
+		return $gm;
+	};
+	$gm = $join();
+	$held = $has();
+	$gm->permanent_delete();
+	check($held && !$has(), 'a membership deleted mid-request stops counting at once');
+	$refused = false;
+	try {
+		(new Group($group2_id, TRUE))->permanent_delete();
+	} catch (SystemDisplayableError $e) {
+		$refused = true;
+	}
+	check($refused, 'a group that grants a tier is not deleted from under its members');
 
 	// Owner's Drive: a private target file (viewer is a grantee on it); a folder
 	// holding one file; and a private file that lives OUTSIDE that folder.

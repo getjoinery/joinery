@@ -10,6 +10,7 @@
  * Status: 'active' (usable), 'refresh_failed' (token refresh failed; needs
  * re-connect), 'revoked' (provider rejected the grant; needs re-connect).
  *
+ * @version 1.5 - in_use_by(): the work that still needs the grant, so its owner cannot disconnect under it
  * @version 1.4 - live_for_build(): a grant with an hour left; clear_grant() leaves the account released, and
  *                is_build_only_grant() (specs/own_linode_we_install.md W3)
  * @version 1.3 - the list of accounts a server can be created on is HeldCloudAccounts::targets(), ours and customers'
@@ -120,6 +121,46 @@ class CustomerCloudAccount extends SystemBase {
 		$this->set('cca_token_expires', null);
 		$this->set('cca_status', self::STATUS_RELEASED);
 		$this->save();
+	}
+
+	/**
+	 * What still needs this grant, so that its owner may not take it back yet:
+	 *   'building'  a server is being made on it, or its agents still wait to be
+	 *               let in, which asks the provider (ProvisionOwnLinode::joins_owed()).
+	 *               A site waiting for a connection (pending_connect) uses none, and
+	 *               a failed one waits for a person: tried again without a grant, it
+	 *               goes back to asking its owner to connect.
+	 *   'moving'    a site's switch-over powers its servers off and on through it: let
+	 *               go in the middle, a server stays off and nothing can start it.
+	 * Null when nothing does, or when the grant is dead and serves nothing.
+	 */
+	public function in_use_by(): ?string {
+		if (trim((string)$this->get('cca_access_token')) === '' || self::grant_expired($this)) {
+			return null;
+		}
+		$provisions = array();
+		foreach (new MultiCustomerCloudProvision(array('account_id' => (int)$this->key, 'deleted' => false)) as $provision) {
+			$provisions[(int)$provision->key] = true;
+			if (in_array($provision->get('cvp_status'), array('ready', 'booting', 'installing'), true)
+					|| ProvisionOwnLinode::joins_owed($provision)) {
+				return 'building';
+			}
+		}
+		$at_rest = array(SiteCopy::STATUS_WAITING, SiteCopy::STATUS_COPYING, SiteCopy::STATUS_DORMANT);
+		foreach (new MultiSiteCopy(array('deleted' => false)) as $copy) {
+			if (!$copy->is_live() || in_array($copy->status(), $at_rest, true)) {
+				continue;
+			}
+			$switch = $copy->switch_record();
+			foreach (array('swap', 'power') as $plan) {
+				foreach (array('source', 'copy') as $side) {
+					if (isset($provisions[(int)($switch[$plan][$side]['provision_id'] ?? 0)])) {
+						return 'moving';
+					}
+				}
+			}
+		}
+		return null;
 	}
 
 	function prepare() {

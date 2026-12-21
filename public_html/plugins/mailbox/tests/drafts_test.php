@@ -477,7 +477,6 @@ check($quiet, 'an inline image the body no longer shows is left out without comp
 // Sent copy still keeps an uploaded part whose name is long.
 $long_name = str_repeat('quarterly-report-', 5) . 'final.pdf';
 $viewer_prop = new ReflectionProperty('MailboxSender', 'viewer');
-$viewer_prop->setAccessible(true);
 $viewer_prop->setValue($sender_probe, $std_viewer);
 $persist_part = new ReflectionMethod('MailboxSender', 'persistSealedPart');
 $track_part = function ($att) {

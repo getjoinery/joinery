@@ -7,13 +7,12 @@ import (
 	"strings"
 )
 
-// Delivery modes mirror InboundEmailAlias::MODE_* and the catch-all modes on
-// InboundEmailDomain. The relay only needs to know: does this recipient's mail
-// get sealed-and-spooled, forwarded, or both.
+// The relay does one thing with a recipient's mail: seal it and spool it. A site
+// forwards at pull, through its own email service. modeNone is a domain with no
+// catch-all.
 const (
-	modeStore           = "store"
-	modeForward         = "forward"
-	modeForwardAndStore = "forward_and_store"
+	modeStore = "store"
+	modeNone  = "none"
 )
 
 // keyKind tells the pull consumer whether the blob was sealed to a single
@@ -35,17 +34,12 @@ const legacyTenantSlug = "default"
 
 // routingEntry is the per-recipient (or synthesized catch-all) delivery record.
 type routingEntry struct {
-	PublicKey        string   `json:"public_key"`
-	KeyKind          string   `json:"key_kind"`
-	Mode             string   `json:"mode"`
-	Destinations     []string `json:"destinations"`
-	ForwardingDomain string   `json:"forwarding_domain"`
-	// The site's verified From address to rewrite forwarded mail's From header to
-	// (deliverability — the original sender's domain DMARC must not judge us). Same
-	// address InboundEmailRouter::buildForwardMessage rewrites to (defaultemail).
-	ForwardFrom string `json:"forward_from"`
-	// The owning tenant's slug — selects the tenantConfig block (spool dir, SRS
-	// secret, forward identity, limits) this entry delivers under.
+	PublicKey        string `json:"public_key"`
+	KeyKind          string `json:"key_kind"`
+	Mode             string `json:"mode"`
+	ForwardingDomain string `json:"forwarding_domain"`
+	// The owning tenant's slug — selects the tenantConfig block (spool dir,
+	// limits) this entry delivers under.
 	Tenant string `json:"tenant"`
 	// The recipient vault's key generation, answered in a Direct preflight so a
 	// sealed part can be tagged with the generation it was sealed to and an
@@ -65,33 +59,26 @@ type routingEntry struct {
 // domainEntry captures the domain-level catch-all posture, used when no exact
 // recipient match exists (mirrors InboundEmailRouter's catch-all branch).
 type domainEntry struct {
-	CatchAllMode     string `json:"catch_all_mode"` // store | forward | none
-	CatchAllAddress  string `json:"catch_all_address"`
+	CatchAllMode     string `json:"catch_all_mode"` // store | none
 	RejectUnmatched  bool   `json:"reject_unmatched"`
 	PublicKey        string `json:"public_key"`
 	KeyKind          string `json:"key_kind"`
 	KeyScope         string `json:"key_scope"`
 	KeyGeneration    int    `json:"key_generation"`
 	ForwardingDomain string `json:"forwarding_domain"`
-	ForwardFrom      string `json:"forward_from"`
 	Tenant           string `json:"tenant"`
 }
 
 // tenantConfig is one tenant's delivery context on this relay: where its
-// sealed mail spools, the identity its forwards carry, the key its SRS bounces
-// seal to, and the shard-side limits (which come from the root-owned
+// sealed mail spools, the key its SRS bounces seal to, and the shard-side limits (which come from the root-owned
 // limits.json at merge time, never from the tenant's pushed fragment).
 type tenantConfig struct {
-	SRSSecret          string   `json:"srs_secret"`
-	ForwardFromName    string   `json:"forward_from_name"`
-	ForwardShowVia     bool     `json:"forward_show_via"`
 	TransportPublicKey string   `json:"transport_public_key"`
 	SpoolDir           string   `json:"spool_dir"`
 	ForwardingDomains  []string `json:"forwarding_domains"`
 	// Shard policy limits. Zero means "no limit" (self-hosted default).
-	ForwardHourlyLimit int `json:"forward_hourly_limit"`
-	SpoolMaxMiB        int `json:"spool_max_mib"`
-	SpoolMaxEntries    int `json:"spool_max_entries"`
+	SpoolMaxMiB     int `json:"spool_max_mib"`
+	SpoolMaxEntries int `json:"spool_max_entries"`
 	// The tenant's fragment version at merge time (display/debug only).
 	FragmentVersion int64 `json:"fragment_version"`
 
@@ -141,7 +128,7 @@ func (tc tenantConfig) servesKind(kind string) bool {
 // routing — the relay holds no database connection. The map is tenancy-native:
 // every recipient/domain entry names its tenant, and per-tenant context lives
 // in Tenants. A map produced before the tenancy-native format (top-level
-// srs_secret etc., no "tenants") is normalized into a single synthesized
+// transport_public_key, no "tenants") is normalized into a single synthesized
 // tenant on load, so an in-flight upgrade never breaks routing.
 type routingMap struct {
 	Format    int    `json:"format"`
@@ -154,9 +141,6 @@ type routingMap struct {
 
 	// Legacy single-tenant fields (pre-tenancy map format). Read only by
 	// normalize(); never written by the merge.
-	SRSSecret          string   `json:"srs_secret"`
-	ForwardFromName    string   `json:"forward_from_name"`
-	ForwardShowVia     bool     `json:"forward_show_via"`
 	TransportPublicKey string   `json:"transport_public_key"`
 	ForwardingDomains  []string `json:"forwarding_domains"`
 }
@@ -190,9 +174,6 @@ func (m *routingMap) normalize() {
 	}
 	m.Tenants = map[string]tenantConfig{
 		legacyTenantSlug: {
-			SRSSecret:          m.SRSSecret,
-			ForwardFromName:    m.ForwardFromName,
-			ForwardShowVia:     m.ForwardShowVia,
 			TransportPublicKey: m.TransportPublicKey,
 			SpoolDir:           "", // resolved to the flat JOINERY_RELAY_SPOOL default
 			ForwardingDomains:  m.ForwardingDomains,
@@ -291,31 +272,20 @@ func (m *routingMap) resolve(recipient string) (routingEntry, bool) {
 		return routingEntry{}, false
 	}
 
-	switch de.CatchAllMode {
-	case modeStore:
-		return routingEntry{
-			PublicKey:        de.PublicKey,
-			KeyKind:          de.KeyKind,
-			KeyScope:         de.KeyScope,
-			KeyGeneration:    de.KeyGeneration,
-			Mode:             modeStore,
-			ForwardingDomain: fallbackDomain(de.ForwardingDomain, dom),
-			Tenant:           de.Tenant,
-		}, true
-	case modeForward:
-		if de.CatchAllAddress == "" {
-			return routingEntry{}, false
-		}
-		return routingEntry{
-			Mode:             modeForward,
-			Destinations:     []string{de.CatchAllAddress},
-			ForwardingDomain: fallbackDomain(de.ForwardingDomain, dom),
-			ForwardFrom:      de.ForwardFrom,
-			Tenant:           de.Tenant,
-		}, true
-	default:
+	if de.CatchAllMode == modeNone || de.CatchAllMode == "" {
 		return routingEntry{}, false
 	}
+	// Any mode but store comes from a map accepted before the relay stopped
+	// forwarding: the entry carries it, and the sealer defers the message.
+	return routingEntry{
+		PublicKey:        de.PublicKey,
+		KeyKind:          de.KeyKind,
+		KeyScope:         de.KeyScope,
+		KeyGeneration:    de.KeyGeneration,
+		Mode:             de.CatchAllMode,
+		ForwardingDomain: fallbackDomain(de.ForwardingDomain, dom),
+		Tenant:           de.Tenant,
+	}, true
 }
 
 // postmasterFallback is where SMTP delivery takes postmaster when resolve()

@@ -14,6 +14,9 @@
 # comment text changed in them, no setting, so they moved no RELAY_VERSION; a
 # relay picks up the text when it is next rebuilt.
 #
+# Version: 3.22 - the sealer holds no forwarding code: a pushed map that asks the relay to forward is refused (one
+#                accepted earlier still serves, its forwards told to try again), and the merge always closes outbound port 25; the sealer's outbound guard (Direct egress) refuses
+#                every address outside the block the internet's addresses are given from
 # Version: 3.21 - the request applier has no start limit: a few requests seconds apart tripped systemd's
 #                default, which failed its path unit for good and left every later request (a tenant
 #                add, a domain list, a removal) answered timeout; the applier clears stale leftovers
@@ -136,7 +139,7 @@
 set -euo pipefail
 
 # --- shared definitions --------------------------------------------------------
-RELAY_VERSION="3.21"
+RELAY_VERSION="3.22"
 RELAY_HOME="/opt/joinery-relay"
 SEALER_BIN="${RELAY_HOME}/relay-sealer"
 SPOOL_ROOT="/var/spool/joinery-relay"
@@ -572,18 +575,11 @@ postconf_set "myhostname" "${MAIL_HOSTNAME}"
 postconf_set "inet_interfaces" "all"
 postconf_set "mydestination" "localhost, localhost.localdomain"
 
-# The relay sends nothing once every site on it forwards at pull: the merge sets
-# default_transport to an error and drops outbound 25 at the firewall
-# (relay-sealer relay_outbound.go). It leaves it open only while a site older
-# than the receive-only release still sends forward instructions, and for those
-# forwards: prefer IPv4 for outbound. A fresh VPS gets an IPv6
-# address whose PTR is almost never set, and big receivers (Gmail) hard-reject
-# IPv6 mail without a matching PTR + authentication (550 IPv6AuthError). The
-# IPv4 PTR is what the provisioning DNS sets, so send from IPv4.
-postconf_set "smtp_address_preference" "ipv4"
+# The relay sends nothing: the merge sets default_transport to an error and drops
+# outbound 25 at the firewall (relay-sealer relay_outbound.go).
 
 # Box-level acceptance flood control (anvil). Per-tenant enforcement lives in
-# the sealer (forward throttle + spool quota from the tenant's routing block);
+# the sealer (spool quota from the tenant's routing block);
 # these anvil limits bound what any single CLIENT can push at the shard.
 postconf_set "smtpd_client_connection_rate_limit" "120"
 postconf_set "smtpd_client_message_rate_limit" "300"

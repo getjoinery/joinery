@@ -407,7 +407,6 @@ check(is_string($over) && strpos($over, 'may not search again') !== false && str
 $read_after = $read_tool->execute(array('path' => 'docs/backups.md', 'heading' => 'Restore'), $budget_ctx);
 check(is_string($read_after) && strpos($read_after, 'How to restore') !== false, 'a section can still be read after the searches are spent');
 $started_prop = new ReflectionProperty('SupportTurnContext', 'started');
-$started_prop->setAccessible(true);
 $late_ctx = new SupportTurnContext($thread, (int)$assistant->key, SDE_RELEASE, true);
 $started_prop->setValue($late_ctx, microtime(true) - SupportTurnContext::LOOKUP_SECONDS - 1);
 $late_search = $search_tool->execute(array('query' => 'restore backup'), $late_ctx);

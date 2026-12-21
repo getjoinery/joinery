@@ -84,8 +84,11 @@ else
     bad "the race detector found a problem"; sed 's/^/    /' "${WORK}/race" | tail -30
 fi
 
-if (cd "${SRC}" && go test -run=NONE -fuzz=FuzzServeStream -fuzztime=20s . >"${WORK}/fuzz" 2>&1); then
-    ok "20 s of fuzzing the framing and request parser found no input that crashes the daemon"
+# A count of inputs, not a time: a timed run that ends while a worker is busy
+# can report the timer itself ("context deadline exceeded") as a failure, a race
+# in Go's fuzz coordinator that a loaded box hits about one run in forty.
+if (cd "${SRC}" && go test -run=NONE -fuzz=FuzzServeStream -fuzztime=120000x . >"${WORK}/fuzz" 2>&1); then
+    ok "120,000 fuzzed inputs to the framing and request parser found none that crashes the daemon"
 else
     bad "the fuzz target found a crashing input (saved under testdata/fuzz)"; sed 's/^/    /' "${WORK}/fuzz" | tail -30
 fi

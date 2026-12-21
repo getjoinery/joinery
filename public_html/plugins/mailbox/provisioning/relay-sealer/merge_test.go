@@ -100,14 +100,11 @@ func (f *mergeFixture) postfixMap(t *testing.T, name string) string {
 
 func simpleFragment(slug, domain string) mapFragment {
 	return mapFragment{
-		FragmentFormat:  1,
-		Tenant:          slug,
-		Version:         1,
-		SRSSecret:       "sekrit-" + slug,
-		ForwardFromName: "Site " + slug,
+		FragmentFormat: 1,
+		Tenant:         slug,
+		Version:        1,
 		// Every real fragment carries one (RelayMapExporter).
 		TransportPublicKey: testPubKeyB64,
-		ForwardShowVia:     true,
 		Recipients: map[string]routingEntry{
 			"info@" + domain: {Mode: modeStore, PublicKey: testPubKeyB64, KeyKind: keyKindTransport},
 		},
@@ -139,8 +136,8 @@ func TestMergeTwoTenantsIsolatedAndDerived(t *testing.T) {
 	if len(m.Tenants) != 2 {
 		t.Fatalf("expected 2 tenant blocks, got %d", len(m.Tenants))
 	}
-	if m.Tenants["alpha"].SRSSecret != "sekrit-alpha" || m.Tenants["beta"].SRSSecret != "sekrit-beta" {
-		t.Fatal("per-tenant SRS secrets not preserved")
+	if m.Tenants["alpha"].ForwardingDomains[0] != "fwd.alpha.test" || m.Tenants["beta"].ForwardingDomains[0] != "fwd.beta.test" {
+		t.Fatal("per-tenant forwarding domains not preserved")
 	}
 	if got := m.Tenants["alpha"].SpoolDir; got != filepath.Join(f.spool, "alpha") {
 		t.Fatalf("alpha spool dir = %q", got)
@@ -309,13 +306,117 @@ func TestMergeRejectsTenantMismatchAndSymlink(t *testing.T) {
 	}
 }
 
+// A relay only stores. A fragment that asks it to forward, by a recipient's mode
+// or a domain's catch-all, is refused whole, and the last accepted map serves on.
+func TestMergeRefusesForwardInstructions(t *testing.T) {
+	for name, change := range map[string]func(*mapFragment){
+		"recipient forward": func(f *mapFragment) {
+			f.Recipients["info@alpha.test"] = routingEntry{Mode: "forward", PublicKey: testPubKeyB64}
+		},
+		"recipient forward_and_store": func(f *mapFragment) {
+			f.Recipients["info@alpha.test"] = routingEntry{Mode: "forward_and_store", PublicKey: testPubKeyB64}
+		},
+		"recipient with no mode": func(f *mapFragment) { f.Recipients["info@alpha.test"] = routingEntry{PublicKey: testPubKeyB64} },
+		"catch-all forward": func(f *mapFragment) {
+			f.Domains["alpha.test"] = domainEntry{CatchAllMode: "forward", RejectUnmatched: true}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newMergeFixture(t)
+			f.addTenant(t, "alpha", []string{"alpha.test"})
+			f.pushFragment(t, "alpha", simpleFragment("alpha", "alpha.test"))
+			if rc := runMerge(); rc != 0 {
+				t.Fatalf("runMerge rc=%d", rc)
+			}
+			bad := simpleFragment("alpha", "alpha.test")
+			bad.Version = 2
+			change(&bad)
+			f.pushFragment(t, "alpha", bad)
+			if rc := runMerge(); rc != 0 {
+				t.Fatalf("runMerge rc=%d", rc)
+			}
+			v := f.verdict(t, "alpha")
+			if v.Status != "rejected" || !strings.Contains(v.Reason, "only stores mail") || v.FragmentVersion != 1 {
+				t.Fatalf("a forward instruction should be refused and v1 kept, got %+v", v)
+			}
+			if entry, ok := f.mergedMap(t).resolve("info@alpha.test"); !ok || entry.Mode != modeStore {
+				t.Fatalf("the last accepted map should serve on, got %+v ok=%v", entry, ok)
+			}
+		})
+	}
+}
+
+// A map accepted before the relay stopped forwarding, pushed again unchanged,
+// keeps the tenant's stored mail flowing, and what it does not store is told to
+// try again at RCPT, so it waits at the sender. The sealer defers it too, for the
+// seconds before the maps say so.
+func TestMergeServesAnOldForwardingMap(t *testing.T) {
+	f := newMergeFixture(t)
+	f.addTenant(t, "alpha", []string{"alpha.test", "beta.test"})
+	old := simpleFragment("alpha", "alpha.test")
+	old.Recipients["fwd@alpha.test"] = routingEntry{Mode: "forward"}
+	old.Recipients["tag@alpha.test"] = routingEntry{Mode: "forward", AcceptsTag: true}
+	old.Domains["beta.test"] = domainEntry{CatchAllMode: "forward", RejectUnmatched: true}
+	f.pushFragment(t, "alpha", old)
+	data, _ := json.Marshal(old)
+	if err := os.WriteFile(filepath.Join(f.home, "tenants", "alpha", "fragment.accepted.json"), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if rc := runMerge(); rc != 0 {
+		t.Fatalf("runMerge rc=%d", rc)
+	}
+	if v := f.verdict(t, "alpha"); v.Status != "rejected" || !strings.Contains(v.Reason, "keeping last accepted") {
+		t.Fatalf("the push is refused and the accepted map kept, got %+v", v)
+	}
+	if got := f.postfixMap(t, "joinery-relay-domains"); !strings.Contains(got, "alpha.test") || !strings.Contains(got, "beta.test") {
+		t.Fatalf("the tenant's domains must stay the relay's:\n%s", got)
+	}
+	got := f.postfixMap(t, "joinery-recipients")
+	for _, line := range []string{"info@alpha.test\tOK", "fwd@alpha.test\t" + notStoredReply, "beta.test\t" + notStoredReply} {
+		if !strings.Contains("\n"+got, "\n"+line+"\n") {
+			t.Errorf("the recipients map lacks %q:\n%s", line, got)
+		}
+	}
+	if got := f.postfixMap(t, "joinery-srs"); !strings.Contains(got, "$/ "+notStoredReply) {
+		t.Errorf("a sub-address of a recipient that is not stored must wait too:\n%s", got)
+	}
+	t.Setenv("JOINERY_RELAY_ROUTING", filepath.Join(f.home, "routing.json"))
+	for addr, want := range map[string]int{"info@alpha.test": exitOK, "fwd@alpha.test": exitTempFail, "anyone@beta.test": exitTempFail} {
+		if got := deliverForTest(t, addr); got != want {
+			t.Errorf("%s: exit %d, want %d", addr, got, want)
+		}
+	}
+	if got, _ := filepath.Glob(filepath.Join(f.spool, "alpha", "*.seal")); len(got) != 1 {
+		t.Fatalf("only the stored recipient's message is spooled, got %v", got)
+	}
+}
+
+// deliverForTest runs the sealer as Postfix's pipe does: the recipient as its
+// argument, the message on stdin.
+func deliverForTest(t *testing.T, recipient string) int {
+	t.Helper()
+	msg := filepath.Join(t.TempDir(), "msg")
+	if err := os.WriteFile(msg, []byte("From: a@b.test\r\nSubject: x\r\n\r\nbody\r\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	in, err := os.Open(msg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer in.Close()
+	args, stdin := os.Args, os.Stdin
+	defer func() { os.Args, os.Stdin = args, stdin }()
+	os.Args, os.Stdin = []string{"relay-sealer", recipient, "a@b.test"}, in
+	return run()
+}
+
 // Limits are shard policy: stamped from the root-owned limits.json, and a
 // fragment attempting to set its own limits is ignored (the fragment schema
 // has no limit fields — this asserts the merged block carries the root file).
 func TestMergeStampsRootOwnedLimits(t *testing.T) {
 	f := newMergeFixture(t)
 	f.addTenant(t, "alpha", []string{"alpha.test"})
-	limits := tenantLimits{ForwardHourlyLimit: 42, SpoolMaxMiB: 100, SpoolMaxEntries: 500}
+	limits := tenantLimits{SpoolMaxMiB: 100, SpoolMaxEntries: 500}
 	data, _ := json.Marshal(limits)
 	if err := os.WriteFile(filepath.Join(f.home, "tenants", "alpha", "limits.json"), data, 0o644); err != nil {
 		t.Fatal(err)
@@ -325,7 +426,7 @@ func TestMergeStampsRootOwnedLimits(t *testing.T) {
 		t.Fatalf("runMerge rc=%d", rc)
 	}
 	tc := f.mergedMap(t).Tenants["alpha"]
-	if tc.ForwardHourlyLimit != 42 || tc.SpoolMaxMiB != 100 || tc.SpoolMaxEntries != 500 {
+	if tc.SpoolMaxMiB != 100 || tc.SpoolMaxEntries != 500 {
 		t.Fatalf("limits not stamped from root-owned file: %+v", tc)
 	}
 }

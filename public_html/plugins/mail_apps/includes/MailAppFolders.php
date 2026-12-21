@@ -35,6 +35,8 @@
  * change made in the web reader while no mail program was connected is found
  * on the next reconcile, and mailbox needs to know none of this.
  *
+ * @version 1.1.1 - a large numbering refreshes the statistics of the messages table too: believed empty (its
+ *                mail deleted, then a mailbox imported) it made the full listing a nested loop of minutes
  * @version 1.1.0 - no All Mail; a label:<id> key names only the mailbox's own label
  * @version 1.0.0
  */
@@ -383,10 +385,13 @@ class MailAppFolders {
 
 		// After a large change (a first sync, a format reset) the planner's
 		// picture of the numbers table is badly out of date until autovacuum
-		// catches up; refresh it now so the next poll plans on the truth.
+		// catches up; refresh it now so the next poll plans on the truth. Many
+		// new numbers mean many new messages, so the messages table's picture is
+		// as old: planned on an empty one, the full listing (rows()) compares
+		// every number with every message.
 		if ($numbered + count($expunged) >= 1000) {
 			try {
-				$db->exec('ANALYZE mau_mail_app_uids');
+				$db->exec('ANALYZE mau_mail_app_uids' . ($numbered >= 1000 ? ', iem_inbound_email_messages' : ''));
 			} catch (\Throwable $e) {
 				error_log('MailAppFolders: ANALYZE failed: ' . $e->getMessage());
 			}

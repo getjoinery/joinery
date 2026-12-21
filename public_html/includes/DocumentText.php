@@ -1321,7 +1321,6 @@ class DocumentText {
 		$fi = @finfo_open(FILEINFO_MIME_TYPE);
 		if ($fi === false) return '';
 		$mime = @finfo_buffer($fi, $bytes);
-		@finfo_close($fi);
 		return self::normalizeMime($mime === false ? '' : $mime);
 	}
 

@@ -6,6 +6,7 @@
  * here; their provisions and setup progress are shown below. The Connect
  * button is a single-button action form (no user-entered fields).
  *
+ * @version 1.6 - Disconnect: a member takes the connection back
  * @version 1.5 - says the server's size and Linode's price, and what access is asked (walkthrough 65, 72)
  * @version 1.4 - buttons and colours follow the theme: the page sits in the jy-ui kit, buttons are btn btn-primary / btn-secondary, colours are theme tokens
  * @version 1.3 - the reload is data-jy-reload-after
@@ -57,11 +58,19 @@ echo '<div class="jy-ui">';
 		<input type="hidden" name="action" value="connect">
 		<button type="submit" class="btn btn-primary">Reconnect your Linode account</button>
 	</form>
+	<form method="post" action="/profile/server_manager/connect_cloud">
+		<input type="hidden" name="action" value="disconnect">
+		<button type="submit" class="smcc-reconnect-btn">Disconnect</button>
+	</form>
 <?php elseif ($account_connected): ?>
 	<p class="smcc-connected">✓ Your Linode account is connected. Servers are created in your account and billed directly to you by Linode.</p>
 	<form method="post" action="/profile/server_manager/connect_cloud">
 		<input type="hidden" name="action" value="connect">
 		<button type="submit" class="smcc-reconnect-btn">Reconnect</button>
+	</form>
+	<form method="post" action="/profile/server_manager/connect_cloud">
+		<input type="hidden" name="action" value="disconnect">
+		<button type="submit" class="smcc-reconnect-btn">Disconnect</button>
 	</form>
 <?php else: ?>
 	<h2>Connect your Linode account</h2>

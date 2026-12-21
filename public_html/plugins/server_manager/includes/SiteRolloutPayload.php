@@ -360,7 +360,6 @@ class SiteRolloutPayload implements RolloutPayload {
 		$code = (int)curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
 		$final = (string)curl_getinfo($ch, CURLINFO_EFFECTIVE_URL);
 		$err = curl_error($ch);
-		curl_close($ch);
 		if ($code !== 200 || stripos($final, 'https://') !== 0) {
 			throw new RuntimeException('The release at ' . $url . ' could not be found (HTTP ' . $code . ($err !== '' ? ', ' . $err : '') . ').');
 		}
@@ -379,7 +378,6 @@ class SiteRolloutPayload implements RolloutPayload {
 		$ok = curl_exec($ch);
 		$code = (int)curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
 		$err = curl_error($ch);
-		curl_close($ch);
 		if ($ok === false || $code !== 200) {
 			throw new RuntimeException('The release at ' . $url . ' could not be read to pin it (HTTP ' . $code . ($err !== '' ? ', ' . $err : '') . ').');
 		}

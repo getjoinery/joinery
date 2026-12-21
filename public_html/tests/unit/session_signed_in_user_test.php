@@ -30,7 +30,6 @@ $sign_in = function ($user) {
 $statements = function (callable $fn) {
 	// How many times the user row is read while $fn runs, by the held copy's identity.
 	$held = (new ReflectionClass('SessionControl'))->getProperty('_signed_in_user');
-	$held->setAccessible(true);
 	$before = $held->getValue();
 	$fn();
 	return $held->getValue() === $before;

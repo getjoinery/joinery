@@ -864,10 +864,8 @@ $sa_stack->push(\GuzzleHttp\Middleware::history($sa_history));
 $sa_prov = ht_provision('httest-sa-' . $suffix, 'operator', array('cvp_status' => 'done'));
 $sa_step = new ProvisionHostedMail();
 $sa_prop = new ReflectionProperty(ProvisionHostedMail::class, 'client');
-$sa_prop->setAccessible(true);
 $sa_prop->setValue($sa_step, new Smtp2GoClient('k', new \GuzzleHttp\Client(array('handler' => $sa_stack))));
 $sa_make = new ReflectionMethod(ProvisionHostedMail::class, 'create_subaccount');
-$sa_make->setAccessible(true);
 try { $sa_make->invoke($sa_step, $sa_prov); } catch (\Throwable $e) { /* the webhook step's answers are not modelled here */ }
 $sa_body = $sa_history ? json_decode((string)$sa_history[0]['request']->getBody(), true) : array();
 check(($sa_body['fullname'] ?? '') === Smtp2GoClient::subaccountName($sa_prov->external_name_prefix() . 'Joinery hosted — ' . $sa_prov->get('cvp_domain') . ' #' . (int)$sa_prov->key)
@@ -880,11 +878,9 @@ check(($sa_body['fullname'] ?? '') === Smtp2GoClient::subaccountName($sa_prov->e
 // records_published for good (dev w41, 2026-12-18).
 $vd_step = new ProvisionHostedMail();
 $vd_prop = new ReflectionProperty(ProvisionHostedMail::class, 'client');
-$vd_prop->setAccessible(true);
 $vd_prop->setValue($vd_step, new Smtp2GoClient('k', new \GuzzleHttp\Client(array('handler' => \GuzzleHttp\HandlerStack::create(
 	new \GuzzleHttp\Handler\MockHandler(array_fill(0, 4, new \GuzzleHttp\Psr7\Response(200, array(), json_encode(array('data' => array()))))))))));
 $vd_verify = new ReflectionMethod(ProvisionHostedMail::class, 'verify_domain');
-$vd_verify->setAccessible(true);
 $vd_past = gmdate('Y-m-d H:i:s', time() - (ProvisionHostedMail::VERIFY_PATIENCE_HOURS + 1) * 3600);
 $vd_long = ht_provision('httest-vd-long-' . $suffix, 'operator', array('cvp_status' => 'done',
 	'cvp_mail_state' => 'records_published', 'cvp_smtp2go_subaccount_id' => 'sa-vd', 'cvp_mail_records_time' => $vd_past));
@@ -910,7 +906,6 @@ check($vd_long->get('cvp_mail_error') === ProvisionHostedMail::UNVERIFIED_NOTE
 // refuses every message from an unverified domain, so the buyer's records are
 // what lets the site send, and nothing else would notice them (dev w41, 2026-12-19).
 $pv_probe = new ReflectionMethod(ProvisionHostedMail::class, 'probe_verification');
-$pv_probe->setAccessible(true);
 $pv_row = ht_provision('httest-pv-' . $suffix, 'operator', array('cvp_status' => 'done', 'cvp_mail_state' => 'done',
 	'cvp_smtp2go_subaccount_id' => 'sa-pv'));
 $pv_in = function () use ($pv_row) {

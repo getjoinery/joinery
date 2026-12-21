@@ -103,6 +103,26 @@ try {
 	check(!$user_exists($u->key), 'then the next sweep takes it', 'user ' . $u->key . ' survived');
 
 	// ------------------------------------------------------------------
+	section('A killed suite\'s scratch database goes, a running one\'s stays');
+
+	$gone_pid = (int)trim((string)shell_exec('sh -c \'echo $$\''));
+	$databases = array('jy_sst_' . $gone_pid => false, 'jy_sst_' . getmypid() => true, 'jy_sst_' . $gone_pid . 'x' => true);
+	foreach ($databases as $name => $stays) {
+		$db->exec('CREATE DATABASE "' . $name . '" TEMPLATE template0');
+		harness_defer(function () use ($db, $name) { $db->exec('DROP DATABASE IF EXISTS "' . $name . '"'); });
+	}
+	harness_cleanup_stale_fixtures();
+	foreach ($databases as $name => $stays) {
+		$q = $db->prepare('SELECT count(*) FROM pg_database WHERE datname = ?');
+		$q->execute(array($name));
+		check(((int)$q->fetchColumn() === 1) === $stays, $name . ($stays ? ' is left alone' : ' is dropped: its process is gone'));
+	}
+	check(!harness_process_is_gone(1) && !harness_process_is_gone(getmypid()) && harness_process_is_gone($gone_pid),
+		'another account\'s process counts as running, and only one that does not exist is gone');
+	check(harness_scratch_database_pid('jt_2026') === 0 && harness_scratch_database_pid('jy_shop_2026') === 0,
+		'a site\'s database that only looks alike is never one of them');
+
+	// ------------------------------------------------------------------
 	section('With no lock file, the two-hour floor decides');
 
 	$unknown = $other_token();

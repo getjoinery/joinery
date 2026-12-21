@@ -298,14 +298,20 @@ else
         "com.getjoinery.member.MailGateTest#folderPickerFilesThread" \
         "-e mail_picker_subject '$PICKER_SUBJECT' -e mail_folder_name '$MAIL_FOLDER'"
 
-    FOLDER_ROW=$($PSQL "SELECT ilm.ilm_inbound_label_member_id
-                        FROM ilm_inbound_label_members ilm
-                        JOIN ilb_inbound_email_labels ilb
-                          ON ilb.ilb_inbound_email_label_id = ilm.ilm_ilb_inbound_email_label_id
-                        WHERE ilb.ilb_label_name = '$MAIL_FOLDER'
-                          AND ilb.ilb_delete_time IS NULL
-                          AND ilm.ilm_iem_inbound_email_message_id = ${PICKER_SEEDED:-0}
-                          AND ilm.ilm_present_local = true LIMIT 1")
+    # The app shows the folder before its save has answered: wait for the row.
+    FOLDER_ROW=""
+    for i in $(seq 1 15); do
+        FOLDER_ROW=$($PSQL "SELECT ilm.ilm_inbound_label_member_id
+                            FROM ilm_inbound_label_members ilm
+                            JOIN ilb_inbound_email_labels ilb
+                              ON ilb.ilb_inbound_email_label_id = ilm.ilm_ilb_inbound_email_label_id
+                            WHERE ilb.ilb_label_name = '$MAIL_FOLDER'
+                              AND ilb.ilb_delete_time IS NULL
+                              AND ilm.ilm_iem_inbound_email_message_id = ${PICKER_SEEDED:-0}
+                              AND ilm.ilm_present_local = true LIMIT 1")
+        [ -n "$FOLDER_ROW" ] && break
+        sleep 2
+    done
     if [ -n "$FOLDER_ROW" ]; then
         record_pass "Folder membership round-trip (server-side, ilm id $FOLDER_ROW)"
     else

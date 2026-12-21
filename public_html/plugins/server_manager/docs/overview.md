@@ -1512,7 +1512,11 @@ re-connect page if a grant is later revoked). The grant flows through the
 `customer_cloud`, scopes `linodes:read_write`, and `ips:read_write` with
 `firewall:read_only` for a site copy's switch-over by IP swap — no account or
 billing access). Tokens are SecretBox-encrypted on the buyer's
-`CustomerCloudAccount` row.
+`CustomerCloudAccount` row. **Disconnect** on the same page deletes them
+(`clear_grant()`); it is refused while a server is being built on the grant, its
+agents still wait to be let in, or a site copy's switch-over acts on one of the
+account's servers (`in_use_by()`). Nothing is withdrawn at Linode: the grant
+stays listed there until it runs out or the owner removes it.
 
 Each provision is a `CustomerCloudProvision` row that the
 **Provision Customer Cloud** scheduled task advances:

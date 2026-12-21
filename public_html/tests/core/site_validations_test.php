@@ -145,7 +145,6 @@ class SiteValidationsTestThrows {
 	public static function run_check(string $id): array { throw new RuntimeException('Invalid API Key provided: sk_live_xyz'); }
 }
 $m = new ReflectionMethod('SiteValidations', 'run_one');
-$m->setAccessible(true);
 $thrown = $m->invoke(null, 'SiteValidationsTestThrows', 't.throws');
 $gated = SiteValidations::gate_row($thrown, SiteValidationsTestThrows::CHECKS, 't.throws');
 check($gated === $err('t.throws'), 'a throw leaves as error, its text kept off the row', json_encode($gated));

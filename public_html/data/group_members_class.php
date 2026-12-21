@@ -52,6 +52,19 @@ class GroupMember extends SystemBase {	public static $prefix = 'grm';
 	    'grm_foreign_key_id' => array('type'=>'int8'),
 	);	
 
+	function save($debug = false) {
+		$result = parent::save($debug);
+		self::forget_member_tier($this->get('grm_foreign_key_id'));
+		return $result;
+	}
+
+	function permanent_delete($debug = false) {
+		$member = $this->get('grm_foreign_key_id');
+		$result = parent::permanent_delete($debug);
+		self::forget_member_tier($member);
+		return $result;
+	}
+
 function remove(){
 		$this->guard_raw_write('soft_delete');
 		$dbhelper = DbConnector::get_instance();
@@ -61,9 +74,21 @@ function remove(){
 		$q->bindValue(1, $this->key, PDO::PARAM_INT);
 		
 		$success = $q->execute();
+		self::forget_member_tier($this->get('grm_foreign_key_id'));
 		
 		return $success;		
 	}	
+
+	/**
+	 * A subscription tier is held through a group, and the tier a user had is
+	 * kept for the rest of the request: a membership that changes ends that.
+	 * Nothing is kept until the tier class has been used.
+	 */
+	private static function forget_member_tier($foreign_key_id) {
+		if (class_exists('SubscriptionTier', false)) {
+			SubscriptionTier::clearUserCache((int)$foreign_key_id);
+		}
+	}
 
 	// Unique constraints now handled automatically by SystemBase
 	

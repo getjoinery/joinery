@@ -205,7 +205,6 @@ try {
 		curl_setopt_array($ch, array(CURLOPT_RETURNTRANSFER => true, CURLOPT_TIMEOUT => 20, CURLOPT_USERAGENT => 'Mozilla/5.0 (harness)'));
 		$body = (string)curl_exec($ch);
 		$code = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
-		curl_close($ch);
 		return array($code, $body);
 	};
 	list($code, $body) = $fetch('/' . $name . '/about');

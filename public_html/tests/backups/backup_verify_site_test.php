@@ -148,22 +148,25 @@ $landed  = $scratch . '/stdin.txt';
 file_put_contents($probe, '<?php file_put_contents(' . var_export($landed, true) . ', stream_get_contents(STDIN));' . "\n");
 $payload = json_encode(array('chain_id' => 'chain-20260912_040000', 'level' => 2, 'artifact_urls' => array('files-0000.tar.gz.enc' => 'https://shelf.invalid/x?X-Amz-Signature=test')));
 BackupVerifyLauncher::detach($probe, $payload);
-$got = null;
-for ($i = 0; $i < 100 && $got === null; $i++) {
-	usleep(100000);
-	if (is_file($landed)) { $got = (string)file_get_contents($landed); }
-}
+// The script runs on its own and starts when the box gets to it: what is under
+// test is that the request arrives whole, so the wait is long and ends early.
+$wait_for = function (int $bytes) use ($landed) {
+	for ($i = 0; $i < 600; $i++) {
+		clearstatcache(true, $landed);
+		if (is_file($landed) && filesize($landed) >= $bytes) { break; }
+		usleep(100000);
+	}
+	return is_file($landed) ? (string)file_get_contents($landed) : null;
+};
+$got = $wait_for(strlen($payload));
 check($got === $payload, 'the detached script read the whole request from stdin',
-	$got === null ? 'nothing was written within 10 s' : 'read ' . strlen($got) . ' bytes');
+	$got === null ? 'nothing was written within 60 s' : 'read ' . strlen($got) . ' bytes');
 $big = str_repeat('x', 200000);
 @unlink($landed);
 BackupVerifyLauncher::detach($probe, $big);
-$got = null;
-for ($i = 0; $i < 100 && $got === null; $i++) {
-	usleep(100000);
-	if (is_file($landed) && filesize($landed) >= strlen($big)) { $got = (string)file_get_contents($landed); }
-}
-check($got === $big, 'a request larger than a pipe buffer arrives whole (the launcher blocks until the script has read it)');
+$got = $wait_for(strlen($big));
+check($got === $big, 'a request larger than a pipe buffer arrives whole (the launcher blocks until the script has read it)',
+	$got === null ? 'nothing was written within 60 s' : 'read ' . strlen($got) . ' of ' . strlen($big) . ' bytes');
 
 // ── The page renders from fixture rows ──────────────────────────────────────
 section('The Status and Recent backups blocks render, and say verified restorable');

@@ -688,7 +688,6 @@ class PaypalHelper{
 		$response = curl_exec($curl);
 		$code = (int)curl_getinfo($curl, CURLINFO_HTTP_CODE);
 		$transport = $response === false ? (string)curl_error($curl) : '';
-		curl_close($curl);
 		$error = '';
 		if ($code !== 200 && is_string($response)) {
 			$said = json_decode($response, true);

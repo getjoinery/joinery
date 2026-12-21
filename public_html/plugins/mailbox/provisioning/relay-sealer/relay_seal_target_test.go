@@ -23,7 +23,7 @@ func TestSealTargetStatementVerifiesAndBinds(t *testing.T) {
 	id := &relayIdentity{public: pub, private: priv}
 	m := &routingMap{Version: 42, Tenants: map[string]tenantConfig{"a": {}, "b": {}}, Recipients: map[string]routingEntry{
 		"box@fortress.test":    {Tenant: "a", PublicKey: "browser-pk", KeyKind: keyKindClient, KeyScope: "mail", KeyGeneration: 3, Mode: modeStore},
-		"fwd@fortress.test":    {Tenant: "a", Mode: modeForward, Destinations: []string{"x@y.test"}},
+		"fwd@fortress.test":    {Tenant: "a", Mode: "forward"},
 		"other@elsewhere.test": {Tenant: "b", PublicKey: "pk-b", KeyKind: keyKindTransport, Mode: modeStore},
 	}}
 	now := time.Date(2026, 9, 28, 12, 0, 0, 0, time.UTC)
@@ -63,7 +63,7 @@ func TestSealTargetStatementVerifiesAndBinds(t *testing.T) {
 		t.Fatal("another tenant's recipient must not answer")
 	}
 	if _, _, ok := buildSealTarget(m, "a", "fwd@fortress.test", "", id, now); ok {
-		t.Fatal("a forward-only recipient seals nothing and must not answer")
+		t.Fatal("a recipient the relay does not store for must not answer")
 	}
 	if _, _, ok := buildSealTarget(m, "a", "nobody@fortress.test", "", id, now); ok {
 		t.Fatal("an unknown recipient must not answer")

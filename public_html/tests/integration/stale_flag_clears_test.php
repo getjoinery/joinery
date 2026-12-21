@@ -24,7 +24,6 @@ $suffix = substr(bin2hex(random_bytes(4)), 0, 8);
 $db = DbConnector::get_instance()->get_db_link();
 $clear = function ($manager, array $names): int {
 	$m = new ReflectionMethod($manager, 'clearStaleAdvertised');
-	$m->setAccessible(true);
 	return (int)$m->invoke($manager, $names);
 };
 $status = function (string $table, string $prefix, string $name) use ($db): string {

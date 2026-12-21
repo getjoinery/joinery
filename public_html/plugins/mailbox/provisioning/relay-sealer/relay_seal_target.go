@@ -57,7 +57,7 @@ func buildSealTarget(m *routingMap, tenant, recipient, challenge string, id *rel
 	recipient = strings.ToLower(strings.TrimSpace(recipient))
 	entry, matched := m.resolve(recipient)
 	if !matched || entry.Tenant != tenant || entry.PublicKey == "" ||
-		(entry.Mode != modeStore && entry.Mode != modeForwardAndStore) {
+		entry.Mode != modeStore {
 		return "", "", false
 	}
 	st := sealTargetStatement{

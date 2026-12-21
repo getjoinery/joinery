@@ -38,12 +38,12 @@ import (
 //  4. Installs atomically, runs postmap + postfix reload only when the merged
 //     output actually changed, and writes a per-tenant verdict the tenant
 //     shell returns in-band.
-//  5. Opens outbound port 25 while some tenant still sends forward
-//     instructions, and closes it once none does (relay_outbound.go).
+//  5. Keeps outbound port 25 closed: a relay only receives (relay_outbound.go),
+//     and a fragment that asks it to forward is rejected.
 //
 // Shard-side limits (tenants/<slug>/limits.json, root-owned) are stamped into
 // the merged tenant block here — the pushed fragment can never set its own
-// forward or spool caps.
+// spool caps.
 
 // mapFragment is the document a tenant's RelayMapSync pushes: its own routing
 // data plus its per-tenant identity. Postfix map lines are NOT part of the
@@ -52,9 +52,6 @@ type mapFragment struct {
 	FragmentFormat     int                     `json:"fragment_format"`
 	Tenant             string                  `json:"tenant"`
 	Version            int64                   `json:"version"`
-	SRSSecret          string                  `json:"srs_secret"`
-	ForwardFromName    string                  `json:"forward_from_name"`
-	ForwardShowVia     bool                    `json:"forward_show_via"`
 	TransportPublicKey string                  `json:"transport_public_key"`
 	ForwardingDomains  []string                `json:"forwarding_domains"`
 	Recipients         map[string]routingEntry `json:"recipients"`
@@ -84,9 +81,8 @@ type mapFragment struct {
 
 // tenantLimits mirrors tenants/<slug>/limits.json (shard policy, root-owned).
 type tenantLimits struct {
-	ForwardHourlyLimit int `json:"forward_hourly_limit"`
-	SpoolMaxMiB        int `json:"spool_max_mib"`
-	SpoolMaxEntries    int `json:"spool_max_entries"`
+	SpoolMaxMiB     int `json:"spool_max_mib"`
+	SpoolMaxEntries int `json:"spool_max_entries"`
 }
 
 // mergeVerdict is written to tenants/<slug>/merge_result.json after every
@@ -170,13 +166,9 @@ func runMerge() int {
 		}
 
 		merged.Tenants[slug] = tenantConfig{
-			SRSSecret:          frag.SRSSecret,
-			ForwardFromName:    frag.ForwardFromName,
-			ForwardShowVia:     frag.ForwardShowVia,
 			TransportPublicKey: frag.TransportPublicKey,
 			SpoolDir:           filepath.Join(spoolRoot, slug),
 			ForwardingDomains:  normalizeDomainList(frag.ForwardingDomains),
-			ForwardHourlyLimit: limits.ForwardHourlyLimit,
 			SpoolMaxMiB:        limits.SpoolMaxMiB,
 			SpoolMaxEntries:    limits.SpoolMaxEntries,
 			FragmentVersion:    frag.Version,
@@ -247,7 +239,7 @@ func runMerge() int {
 				installed = false
 			}
 		}
-		// routing.json carries SRS secrets + seal targets: root-owned, readable
+		// routing.json carries the tenants' Direct secrets + seal targets: root-owned, readable
 		// by the unprivileged sealer user only.
 		chownToGroup(filepath.Join(relayHome, "routing.json"), "joinery-relay")
 
@@ -267,11 +259,10 @@ func runMerge() int {
 		}
 	}
 
-	// Outbound port 25 is open only while some tenant's fragment still asks the
-	// relay to forward (a site older than the receive-only release); see
-	// relay_outbound.go. Set on every merge, so drift is repaired too.
+	// A relay sends nothing (relay_outbound.go). Set on every merge, so drift is
+	// repaired too.
 	if installed && !noReload {
-		if err := applyOutboundPosture(merged.carriesForwarding()); err != nil {
+		if err := closeOutbound(); err != nil {
 			fmt.Fprintf(os.Stderr, "merge-maps: outbound posture: %v\n", err)
 		}
 	}
@@ -297,7 +288,11 @@ func runMerge() int {
 // revoked domain claim takes effect on the next merge, not never.
 func selectFragment(slug, pushedPath, acceptedPath string, allow []string, claimed map[string]string, v *mergeVerdict) *mapFragment {
 	if frag, err := loadFragment(pushedPath); err == nil {
-		if verr := validateFragment(frag, slug, allow, claimed); verr == nil {
+		verr := validateFragment(frag, slug, allow, claimed)
+		if verr == nil {
+			verr = refuseForwarding(frag)
+		}
+		if verr == nil {
 			if werr := copyAccepted(pushedPath, acceptedPath); werr != nil {
 				fmt.Fprintf(os.Stderr, "merge-maps: persist accepted fragment for %s: %v\n", slug, werr)
 			}
@@ -328,6 +323,14 @@ func selectFragment(slug, pushedPath, acceptedPath string, allow []string, claim
 			v.Reason += "; previously accepted fragment also invalid: " + verr.Error()
 		}
 		return nil
+	}
+	// An accepted map from before the relay stopped forwarding may still ask for
+	// a forward. It serves on: dropping it would make Postfix refuse every
+	// address of the tenant. Its stored mail flows, and mail for a recipient or
+	// catch-all that is not stored waits at the sender (main.go) until the site
+	// pushes a map this relay takes.
+	if ferr := refuseForwarding(frag); ferr != nil {
+		fmt.Fprintf(os.Stderr, "merge-maps: %s still serves a map that forwards: %v\n", slug, ferr)
 	}
 	if v.Status == "rejected" {
 		v.Reason += "; keeping last accepted fragment (v" + strconv.FormatInt(frag.Version, 10) + ")"
@@ -442,6 +445,22 @@ func validateFragment(frag *mapFragment, slug string, allow []string, claimed ma
 	return nil
 }
 
+// refuseForwarding turns away a pushed fragment that asks for anything but
+// storing: a relay only receives, and the site forwards at pull.
+func refuseForwarding(frag *mapFragment) error {
+	for dom, d := range frag.Domains {
+		if d.CatchAllMode != modeStore && d.CatchAllMode != modeNone && d.CatchAllMode != "" {
+			return fmt.Errorf("domain %q has catch-all mode %q: a relay only stores mail; the site forwards it", dom, d.CatchAllMode)
+		}
+	}
+	for addr, e := range frag.Recipients {
+		if e.Mode != modeStore {
+			return fmt.Errorf("recipient %q has mode %q: a relay only stores mail; the site forwards it", addr, e.Mode)
+		}
+	}
+	return nil
+}
+
 // allowlisted: "*" allows everything (the self-hosted fleet-of-one default —
 // no other tenant exists to claim against); otherwise exact match or a
 // subdomain of an allowed domain (forwarding subdomains ride their parent's
@@ -455,6 +474,11 @@ func allowlisted(dom string, allow []string) bool {
 	return false
 }
 
+// notStoredReply is the RCPT answer for an address an old accepted map does not
+// store (refuseForwarding). Accepted, its mail would sit in this relay's queue,
+// and nothing could tell the sender when that expired: a relay sends no bounce.
+const notStoredReply = "450 4.2.1 This mailbox is not ready, try again later"
+
 // derivePostfixMaps ports RelayMapExporter's Postfix artifact derivation to
 // the shard side, from validated routing data only. Deterministic (sorted,
 // deduped) so an unchanged merge hashes identically and skips the reload.
@@ -464,8 +488,10 @@ func derivePostfixMaps(m *routingMap) (relayDomains, recipients, transport, srs 
 	for dom, d := range m.Domains {
 		rdLines = append(rdLines, dom+"\tOK")
 		trLines = append(trLines, dom+"\tjoinery:")
-		acceptAll := d.CatchAllMode != "none" && d.CatchAllMode != "" || !d.RejectUnmatched
-		if acceptAll {
+		catchesAll := d.CatchAllMode != modeNone && d.CatchAllMode != ""
+		if catchesAll && d.CatchAllMode != modeStore {
+			raLines = append(raLines, dom+"\t"+notStoredReply)
+		} else if catchesAll || !d.RejectUnmatched {
 			raLines = append(raLines, dom+"\tOK")
 		} else {
 			raLines = append(raLines, dom+"\tREJECT")
@@ -476,13 +502,17 @@ func derivePostfixMaps(m *routingMap) (relayDomains, recipients, transport, srs 
 		}
 	}
 	for addr, e := range m.Recipients {
-		raLines = append(raLines, addr+"\tOK")
+		answer := "OK"
+		if e.Mode != modeStore {
+			answer = notStoredReply
+		}
+		raLines = append(raLines, addr+"\t"+answer)
 		if e.AcceptsTag {
 			// A handler alias also takes `base+tag@domain`. The access map is
 			// an exact-address hash, so the sub-address is accepted by a regexp
 			// line in the regexp map consulted before it.
 			srsLines = append(srsLines, "/^"+regexpQuoteDomain(localPartOf(addr))+`\+[^@]+@`+
-				regexpQuoteDomain(domainOf(addr))+"$/ OK")
+				regexpQuoteDomain(domainOf(addr))+"$/ "+answer)
 		}
 	}
 	for _, tc := range m.Tenants {

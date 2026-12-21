@@ -14,7 +14,6 @@ PathHelper::setComposerVendorPath((string)$argv[1]);
 
 $set = function (string $class, string $property, $value): void {
 	$p = new ReflectionProperty($class, $property);
-	$p->setAccessible(true);
 	$p->setValue(null, $value);
 };
 if ($argv[6] !== '-') $set('PdfWriter', 'qpdf_override', $argv[6]);

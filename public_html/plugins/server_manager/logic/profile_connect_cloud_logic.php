@@ -16,6 +16,10 @@
  * requested. A grant made before the swap existed lacks the two; re-connecting
  * here grants them.
  *
+ * action=disconnect forgets the stored grant (CustomerCloudAccount::clear_grant),
+ * except while work under way still needs it (CustomerCloudAccount::in_use_by).
+ *
+ * @version 1.6 - action=disconnect
  * @version 1.5 - a buyer with a paid own-Linode site waiting to connect is asked linodes:read_write only, as from a setup
  * @version 1.4 - from an own-Linode site setup: asks linodes:read_write only and returns to that setup
  * @version 1.3 - asks for ips:read_write and firewall:read_only too, for a site copy's switch by IP swap
@@ -87,6 +91,20 @@ function profile_connect_cloud_logic(array $input): LogicResult {
 
 	$account = CustomerCloudAccount::get_for_user($user_id, 'linode');
 
+	if (($input['action'] ?? '') === 'disconnect') {
+		if (!LibraryFunctions::isFormSubmission()) {
+			return LogicResult::redirect($self_url);
+		}
+		if ($account !== null) {
+			$in_use = $account->in_use_by();
+			if ($in_use !== null) {
+				return LogicResult::redirect($self_url . '?error=' . $in_use);
+			}
+			$account->clear_grant();
+		}
+		return LogicResult::redirect($self_url . '?disconnected=1');
+	}
+
 	$provisions = new MultiCustomerCloudProvision(
 		array('user_id' => $user_id, 'deleted' => false),
 		array('cvp_customer_cloud_provision_id' => 'DESC')
@@ -108,6 +126,13 @@ function profile_connect_cloud_logic(array $input): LogicResult {
 		$message = $in_progress
 			? 'Account connected. Your site is built in ' . SmHosting::BUILD_TIME . ', and you will get an email when your site is ready.'
 			: 'Your Linode account is connected.';
+	} elseif (!empty($input['disconnected'])) {
+		$message = 'Your Linode account is disconnected: we have deleted our access to it, and your servers keep running. '
+			. 'Linode may still list Joinery under your authorized apps until you remove it there.';
+	} elseif (($input['error'] ?? '') === 'building') {
+		$message = 'Your site is still being built with this connection. You can disconnect once it is ready.';
+	} elseif (($input['error'] ?? '') === 'moving') {
+		$message = 'Your site is being moved to another server with this connection. You can disconnect once the move is finished.';
 	} elseif (($input['oauth'] ?? '') === 'cancelled') {
 		$message = 'The connection was cancelled. Your site cannot be set up until you connect your account.';
 	} elseif (($input['error'] ?? '') === 'unconfigured') {

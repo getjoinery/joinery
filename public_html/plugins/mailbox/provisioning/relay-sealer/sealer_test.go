@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 )
 
 // TestSealRoundTripInProcess seals to a fresh X-Wing key and confirms the
@@ -61,27 +60,6 @@ func TestDecodePublicKeyRejectsWrongLength(t *testing.T) {
 	}
 }
 
-// TestSRSRewriteMatchesPHPShape checks the structural contract with
-// SRSRewriter.php. The exact HMAC value is verified cross-language in
-// roundtrip_test.sh; here we assert the field layout and the 6-char hash.
-func TestSRSRewriteMatchesPHPShape(t *testing.T) {
-	now := time.Date(2026, 7, 7, 0, 0, 0, 0, time.UTC)
-	got := srsRewrite("alice@gmail.com", "fwd.example.com", "topsecret", now)
-	if !strings.HasPrefix(got, "SRS0=") || !strings.HasSuffix(got, "@fwd.example.com") {
-		t.Fatalf("SRS shape wrong: %q", got)
-	}
-	parts := strings.SplitN(strings.TrimPrefix(strings.Split(got, "@")[0], "SRS0="), "=", 4)
-	if len(parts) != 4 {
-		t.Fatalf("SRS local part should have 4 =-separated fields: %q", got)
-	}
-	if len(parts[0]) != 6 {
-		t.Fatalf("SRS hash should be 6 chars, got %d (%q)", len(parts[0]), parts[0])
-	}
-	if parts[2] != "gmail.com" || parts[3] != "alice" {
-		t.Fatalf("SRS domain/local wrong: %q", got)
-	}
-}
-
 // TestExtractMetaCollectsAllAuthResultsInOrder guards Fix 2: a sender who embeds
 // a forged Authentication-Results (same authserv-id) lower in the header block
 // must not shadow the milter-stamped one. extractMeta must return EVERY A-R in
@@ -104,71 +82,6 @@ func TestExtractMetaCollectsAllAuthResultsInOrder(t *testing.T) {
 	if !strings.Contains(authResults[1], "spf=fail") {
 		t.Fatalf("second (forged) A-R should be the fail line, got %q", authResults[1])
 	}
-}
-
-// TestBuildForwardMessageParity is the Fix 5 parity gate: the Go rewrite must
-// reproduce InboundEmailRouter::buildForwardMessage's header treatment exactly.
-// SRS is disabled (srs_secret empty) so the envelope sender is the From address
-// and there is no timestamp dependency; the expected strings are hand-derived by
-// applying the PHP algorithm step by step.
-func TestBuildForwardMessageParity(t *testing.T) {
-	now := time.Date(2026, 7, 7, 0, 0, 0, 0, time.UTC)
-	tc := tenantConfig{
-		SRSSecret:       "", // SRS off → envelope sender = From address, deterministic
-		ForwardFromName: "Example",
-		ForwardShowVia:  true,
-	}
-	entry := routingEntry{
-		Mode:             modeForward,
-		ForwardingDomain: "example.com",
-		ForwardFrom:      "fwd@example.com",
-	}
-
-	t.Run("named sender, no reply-to", func(t *testing.T) {
-		raw := []byte("From: \"Alice Smith\" <alice@gmail.com>\r\n" +
-			"To: team@example.com\r\n" +
-			"Subject: Hi\r\n" +
-			"\r\n" +
-			"Hello body\r\n")
-		want := "From: Alice Smith via Example <fwd@example.com>\r\n" +
-			"To: team@example.com\r\n" +
-			"Subject: Hi\r\n" +
-			"Reply-To: alice@gmail.com\r\n" +
-			"X-Original-To: team@example.com\r\n" +
-			"X-Forwarded-For: team@example.com\r\n" +
-			"X-Forwarded-By: Joinery Inbound Email" +
-			"\r\n\r\n" +
-			"Hello body\r\n"
-		got, env := buildForwardMessage(raw, "team@example.com", entry, tc, now)
-		if got != want {
-			t.Fatalf("rewrite mismatch:\n--- got ---\n%q\n--- want ---\n%q", got, want)
-		}
-		if env != "alice@gmail.com" {
-			t.Fatalf("envelope sender = %q, want alice@gmail.com", env)
-		}
-	})
-
-	t.Run("existing reply-to stripped, no display name", func(t *testing.T) {
-		raw := []byte("From: bob@x.com\r\n" +
-			"Reply-To: someone@y.com\r\n" +
-			"Subject: Re\r\n" +
-			"\r\n" +
-			"body\r\n")
-		// PHP removes the Reply-To line content but leaves its blank line in place.
-		want := "From: Forwarded via Example <fwd@example.com>\r\n" +
-			"\r\n" +
-			"Subject: Re\r\n" +
-			"Reply-To: bob@x.com\r\n" +
-			"X-Original-To: c@example.com\r\n" +
-			"X-Forwarded-For: c@example.com\r\n" +
-			"X-Forwarded-By: Joinery Inbound Email" +
-			"\r\n\r\n" +
-			"body\r\n"
-		got, _ := buildForwardMessage(raw, "c@example.com", entry, tc, now)
-		if got != want {
-			t.Fatalf("rewrite mismatch:\n--- got ---\n%q\n--- want ---\n%q", got, want)
-		}
-	})
 }
 
 func TestResolveCatchAllStore(t *testing.T) {
@@ -209,7 +122,7 @@ func TestResolvePostmasterOnARefusingDomain(t *testing.T) {
 		Tenants:    map[string]tenantConfig{"main": {TransportPublicKey: "tpk"}},
 		Domains: map[string]domainEntry{
 			"refuse.example": {CatchAllMode: "none", RejectUnmatched: true, PublicKey: "dpk", KeyKind: "client", Tenant: "main"},
-			"fwd.example":    {CatchAllMode: modeForward, CatchAllAddress: "boss@elsewhere.example", RejectUnmatched: true, Tenant: "main"},
+			"all.example":    {CatchAllMode: modeStore, RejectUnmatched: true, PublicKey: "cpk", Tenant: "main"},
 		},
 	}
 	if _, ok := m.resolve("postmaster@refuse.example"); ok {
@@ -225,8 +138,8 @@ func TestResolvePostmasterOnARefusingDomain(t *testing.T) {
 	if _, ok := m.postmasterFallback("postmaster@nosuch.example"); ok {
 		t.Fatal("the fallback is for our domains only")
 	}
-	if entry, ok := m.resolve("postmaster@fwd.example"); !ok || entry.Mode != modeForward {
-		t.Fatalf("a catch-all forward still takes postmaster, got %+v ok=%v", entry, ok)
+	if entry, ok := m.resolve("postmaster@all.example"); !ok || entry.PublicKey != "cpk" {
+		t.Fatalf("a catch-all still takes postmaster, got %+v ok=%v", entry, ok)
 	}
 	m.Recipients["postmaster@refuse.example"] = routingEntry{Mode: modeStore, PublicKey: "alias-pk", KeyKind: "user", Tenant: "main"}
 	if entry, ok := m.resolve("postmaster@refuse.example"); !ok || entry.PublicKey != "alias-pk" {

@@ -76,7 +76,7 @@ function box_from_config($cfg) {
     $g->load($cfg);
     $rc = new ReflectionClass('SecretBox');
     $box = $rc->newInstanceWithoutConstructor();
-    $p = $rc->getProperty('key'); $p->setAccessible(true);
+    $p = $rc->getProperty('key');
     $p->setValue($box, base64_decode($g->settings['secret_box_key'], true));
     return array($box, $g->settings);
 }
@@ -139,7 +139,7 @@ switch ($argv[2]) {
         break;
     case 'same_key': // CONFIG_A CONFIG_B: yes when both carry one key
         list($a) = box_from_config($argv[3]); list($b) = box_from_config($argv[4]);
-        $rc = new ReflectionProperty('SecretBox', 'key'); $rc->setAccessible(true);
+        $rc = new ReflectionProperty('SecretBox', 'key');
         echo hash_equals($rc->getValue($a), $rc->getValue($b)) ? 'yes' : 'no', "\n";
         break;
 }

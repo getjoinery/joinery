@@ -155,7 +155,6 @@ try {
 	});
 	check($ran === 0, "and asking each file its size afterwards reads nothing ($ran)");
 	$held = (new ReflectionClass('File'))->getProperty('_blob_cache');
-	$held->setAccessible(true);
 	$all_held = true;
 	$sizes_match = true;
 	foreach ($page as $file) {

@@ -3894,11 +3894,10 @@ class InboundEmailRouter {
 	 * join through the alias table — and so catch-all stores (alias null)
 	 * remain visible to the domain filter.
 	 *
-	 * Never logs the subject (specs/implemented/inbound_email_encryption_at_rest.md
-	 * § 7 "no sideways copies" — the log viewer is routing metadata only: sender/
-	 * recipient addresses, verdicts, sizes; never subject/body content, sealed
-	 * mailbox or not). On a sealing mailbox the sender is the envelope address
-	 * alone (logFromFor()).
+	 * The log is not sealed, so a mailbox that seals its mail leaves no content
+	 * in it: no subject (logSubjectFor()), and the sender is the envelope
+	 * address alone (logFromFor()). A plaintext mailbox logs both. The body is
+	 * never logged.
 	 */
 	public function logTransaction($parsed, $alias, $status, $to_address, $destinations = null, $error = null, $domain_id = null, $message_id = null) {
 		$entry = InboundEmailLog::CreateEntry(

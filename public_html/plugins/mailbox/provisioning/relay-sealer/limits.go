@@ -1,11 +1,8 @@
 package main
 
 import (
-	"encoding/json"
 	"os"
-	"path/filepath"
 	"strings"
-	"time"
 )
 
 // Per-tenant shard-policy enforcement (specs/mailbox_relay_shared_fleet.md
@@ -46,45 +43,4 @@ func spoolQuotaExceeded(spoolDir string, tc tenantConfig) (bool, string) {
 		return true, "size"
 	}
 	return false, ""
-}
-
-// forwardBucket is the hourly forward counter, persisted in the tenant's spool
-// tmp/ working dir (sealer-writable, excluded from the pull, and the ack verb
-// cannot touch it — ack ids reject path separators).
-type forwardBucket struct {
-	Hour  string `json:"hour"` // UTC YYYYMMDDHH
-	Count int    `json:"count"`
-}
-
-// forwardAllowed consumes one token from the tenant's hourly forward bucket.
-// Best-effort persistence: concurrent pipe deliveries may undercount slightly
-// (the pipe runs a handful of processes), which errs on the permissive side —
-// the limit is flood protection, not billing.
-func forwardAllowed(spoolDir string, tc tenantConfig) bool {
-	if tc.ForwardHourlyLimit <= 0 {
-		return true
-	}
-	path := filepath.Join(spoolDir, "tmp", "forward_bucket.json")
-	hour := time.Now().UTC().Format("2006010215")
-
-	var b forwardBucket
-	if data, err := os.ReadFile(path); err == nil {
-		_ = json.Unmarshal(data, &b)
-	}
-	if b.Hour != hour {
-		b = forwardBucket{Hour: hour}
-	}
-	if b.Count >= tc.ForwardHourlyLimit {
-		return false
-	}
-	b.Count++
-	if data, err := json.Marshal(b); err == nil {
-		if err := os.MkdirAll(filepath.Dir(path), 0o700); err == nil {
-			tmp := path + ".tmp"
-			if os.WriteFile(tmp, data, 0o600) == nil {
-				_ = os.Rename(tmp, path)
-			}
-		}
-	}
-	return true
 }

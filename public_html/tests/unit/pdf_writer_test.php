@@ -41,7 +41,6 @@ require_once(__DIR__ . '/../fixtures/pdf/pdf_fixtures.php');
 $scratch = harness_scratch_dir('pdf_writer');
 $seam = function (string $class, string $property, $value): void {
 	$p = new ReflectionProperty($class, $property);
-	$p->setAccessible(true);
 	$p->setValue(null, $value);
 };
 $read = function (string $pdf): string {

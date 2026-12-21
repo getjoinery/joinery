@@ -29,7 +29,6 @@ foreach (AiHostProfiles::all() as $p) {
 		curl_setopt_array($ch, array(CURLOPT_RETURNTRANSFER => true, CURLOPT_TIMEOUT => 30, CURLOPT_USERAGENT => 'joinery-test'));
 		$body = curl_exec($ch);
 		$code = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
-		curl_close($ch);
 		check($code === 200, "the listing at the pinned revision answers ($dir)", "HTTP $code");
 		foreach ((array)json_decode((string)$body, true) as $entry) {
 			if (isset($entry['path'])) $listed[$entry['path']] = $entry;

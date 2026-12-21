@@ -22,7 +22,6 @@ require_once(__DIR__ . '/../tasks/SignSweep.php');
 	$identity = is_array($minted) ? PdfSeal::fromPem((string)$minted['certificate'], (string)$minted['key']) : null;
 	if ($identity === null) return;
 	$p = new ReflectionProperty('PdfSeal', 'identity');
-	$p->setAccessible(true);
 	$p->setValue(null, $identity);
 })();
 

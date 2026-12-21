@@ -203,7 +203,6 @@ section('A probe request starts no session (home.demona.org, 2026-12-01)');
 // A form on the probed page asks for a session for its token; the probe's
 // viewer lives in memory only, so nothing starts and no cookie is set.
 $probe_grant = new ReflectionProperty(PageProbe::class, 'grant');
-$probe_grant->setAccessible(true);
 $grant_before = $probe_grant->getValue();
 $status_before = session_status();
 $probe_grant->setValue(null, new PageProbeGrant(NULL));
@@ -251,7 +250,6 @@ $src = (string)file_get_contents($root . '/includes/PageProbe.php');
 check(preg_match('/\\$warnings\\[\\] = \\[[^\\]]*errstr/', $src) === 0, 'the collector never stores a warning\'s message');
 
 $held = new ReflectionProperty(PageProbe::class, 'warnings');
-$held->setAccessible(true);
 $held->setValue(null, array());
 $saved_level = error_reporting();
 error_reporting(E_ERROR | E_CORE_ERROR | E_COMPILE_ERROR | E_USER_ERROR | E_RECOVERABLE_ERROR | E_PARSE); // what @ leaves in PHP 8
