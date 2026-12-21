@@ -593,6 +593,7 @@ $hostile = array(
 	'cpus' => '4; reboot',
 	'hostname' => 'web1<script>; rm',
 	'parser_jail' => array('state' => 'refused', 'reason' => 'Landlock "ABI" <4>'),
+	'php_sandbox' => array('state' => 'not_fenced', 'reason' => 'sudo still lets the web user run <b>something</b>', 'extra' => 1),
 	'surprise' => 'key',
 );
 // The modules the kernel never loads, against the machine (host_report 1.66).
@@ -618,7 +619,7 @@ check(JobResultProcessor::sanitise_host_report(array())['never_load'] === null
 		&& JobResultProcessor::sanitise_host_report(JobResultProcessor::sanitise_host_report(array('never_load' => 'unknown')))['never_load'] === 'unknown',
 	'a report from before never_load keeps it null, read back too; unknown stays unknown');
 $capped = JobResultProcessor::sanitise_host_report($hostile);
-check(!isset($capped['surprise']) && count($capped) === 47 && array_key_exists('never_load', $capped) && array_key_exists('last_boot', $capped) && array_key_exists('kernel_event_times_24h', $capped) && array_key_exists('conntrack', $capped) && array_key_exists('parser_jail', $capped) && array_key_exists('script_version', $capped) && array_key_exists('php_workers', $capped) && array_key_exists('security_pending', $capped) && array_key_exists('services_needing_restart', $capped) && array_key_exists('data_root_encryption', $capped) && array_key_exists('sites', $capped) && array_key_exists('site_security', $capped)
+check(!isset($capped['surprise']) && count($capped) === 49 && array_key_exists('never_load', $capped) && array_key_exists('last_boot', $capped) && array_key_exists('kernel_event_times_24h', $capped) && array_key_exists('conntrack', $capped) && array_key_exists('parser_jail', $capped) && array_key_exists('script_version', $capped) && array_key_exists('php_workers', $capped) && array_key_exists('security_pending', $capped) && array_key_exists('services_needing_restart', $capped) && array_key_exists('data_root_encryption', $capped) && array_key_exists('sites', $capped) && array_key_exists('site_security', $capped)
 	&& array_key_exists('mail_gateway', $capped) && array_key_exists('host_restrictions', $capped)
 	&& array_key_exists('data_root_script', $capped) && array_key_exists('boot_id', $capped)
 	&& array_key_exists('site_engine', $capped) && array_key_exists('data_root_stopped', $capped)
@@ -626,6 +627,14 @@ check(!isset($capped['surprise']) && count($capped) === 47 && array_key_exists('
 	&& array_key_exists('data_root_provider_layer', $capped) && array_key_exists('package_fixes', $capped),
 	'unknown keys are dropped and every known key is present (data_root_encryption, host_restrictions, data_root_script, data_root_stopped, data_root_provider_layer, boot_id, site_engine, hardening, site_refresh, security_pending, services_needing_restart, sites, script_version among them)', var_export(array_keys($capped), true));
 check($capped['parser_jail'] === array('state' => 'refused', 'reason' => 'Landlock ABI 4'), 'a parser jail reason keeps plain text only', var_export($capped['parser_jail'], true));
+check($capped['php_sandbox'] === array('state' => 'not_fenced', 'reason' => 'sudo still lets the web user run bsomething/b', 'binding' => 'unknown'), 'a PHP fence reason keeps plain text only', var_export($capped['php_sandbox'], true));
+check(JobResultProcessor::host_report_php_sandbox(array('state' => 'fenced', 'binding' => 'any_page', 'binding_reason' => 'the site <b> is old'))
+		=== array('state' => 'fenced', 'binding' => 'any_page', 'binding_reason' => 'the site b is old'), 'the binding reason keeps plain text only');
+check(JobResultProcessor::host_report_php_sandbox(array('state' => 'fenced', 'reason' => 'x', 'binding' => 'startup', 'binding_reason' => 'y')) === array('state' => 'fenced', 'binding' => 'startup')
+	&& JobResultProcessor::host_report_php_sandbox('none') === 'none'
+	&& JobResultProcessor::host_report_php_sandbox(array('state' => 'open')) === 'unknown'
+	&& JobResultProcessor::sanitise_host_report(array())['php_sandbox'] === null,
+	'fenced carries no reason, none stays none, any other shape is unknown, and an older node has none of it');
 check($capped['hostname'] === 'web1scriptrm', 'a hostname keeps only letters, digits, dots and hyphens', var_export($capped['hostname'], true));
 $hr_lo = JobResultProcessor::host_report_installed_leftovers(array('imagemagick_packages' => 3, 'sandbox_host_units' => 2,
 	'sandbox_host_user' => '1', 'agent_run_switch' => -1, 'opendkim_key_folder' => 1000, 'data_root_old_copies' => 'unknown',
@@ -2879,6 +2888,30 @@ $km_job->load();
 $km_r = json_decode((string)$km_job->get('mjb_result'), true);
 check(($km_r['module'] ?? null) === 'af_alg' && ($km_r['holders'] ?? null) === array('algif_hash') && !array_key_exists('generated_at', $km_r),
 	'a kernel_module job keeps the sanitised answer as its result', var_export($km_r, true));
+
+check(JobResultProcessor::host_report_postgresql_sandbox('none') === 'none'
+		&& JobResultProcessor::host_report_postgresql_sandbox(array('state' => 'fenced', 'reason' => 'x')) === array('state' => 'fenced')
+		&& JobResultProcessor::host_report_postgresql_sandbox(array('state' => 'not_fenced', 'reason' => 'cluster <b>18/main</b>')) === array('state' => 'not_fenced', 'reason' => 'cluster b18/main/b')
+		&& JobResultProcessor::host_report_postgresql_sandbox(array('state' => 'open')) === 'unknown',
+	'the PostgreSQL fence line is none, fenced, not fenced with a plain reason, or unknown');
+
+// php_sandbox_status / php_sandbox (agent 1.155.0): fixed sets, plain text, names of a safe set, counts.
+$psx_in = array('read' => true, 'action' => 'off', 'state' => 'not_fenced', 'reason' => '/etc/joinery/php-sandbox.off is <b>there</b>', 'binding' => 'any_page',
+	'binding_reason' => 'x', 'off_switch' => true, 'failed' => array('release' => '0.8.800', 'reason' => 'the site "a" did not prove', 'extra' => 1), 'binding_failed' => null,
+	'silent' => array('alpha', '../etc', 'bad name', 7), 'binding_silent' => 'no', 'php_started' => '1797768000',
+	'refusals' => array(array('site' => 'alpha', 'count' => '3', 'line' => 'secret'), array('site' => '../x', 'count' => 1), 'no'),
+	'converge' => array('rc' => '0', 'lines' => array('housekeeping: no PHP fence: <script>', 9), 'out' => 'all of it'), 'lines' => array('a log line'));
+$psx = JobResultProcessor::sanitise_php_sandbox($psx_in);
+check($psx === array('read' => true, 'action' => 'off', 'state' => 'not_fenced', 'reason' => '/etc/joinery/php-sandbox.off is bthere/b', 'binding' => 'any_page',
+		'binding_reason' => 'x', 'off_switch' => true, 'failed' => array('release' => '0.8.800', 'reason' => 'the site a did not prove'), 'binding_failed' => null,
+		'silent' => array('alpha'), 'binding_silent' => array(), 'php_started' => 1797768000, 'refusals' => array(array('site' => 'alpha', 'count' => 3, 'capped' => false)), 'refusals_sites_capped' => false,
+		'converge' => array('rc' => 0, 'lines' => array('housekeeping: no PHP fence: script'))),
+	'a PHP fence answer keeps states, plain reasons, safe names and counts, and nothing else the node adds', var_export($psx, true));
+check(JobResultProcessor::sanitise_php_sandbox(array('read' => true, 'state' => 'open', 'binding' => 7))['state'] === 'unknown'
+		&& JobResultProcessor::sanitise_php_sandbox(array('read' => true, 'state' => 'open', 'binding' => 7))['binding'] === 'unknown'
+		&& JobResultProcessor::sanitise_php_sandbox('fenced') === array('read' => false)
+		&& JobResultProcessor::sanitise_php_sandbox(array('read' => false, 'reason' => 'must run as <root>')) === array('read' => false, 'reason' => 'must run as root'),
+	'a state outside the set is unknown, and an answer that is not the shape is unread');
 
 // top_processes (agent 1.153.0): numbers and names of a short safe set, lists capped.
 $tp_row = array('name' => 'cc1', 'user' => 'root', 'unit' => 'joinery-package-fix-auto.service', 'cpu_pct' => 90, 'rss_kb' => 240000, 'age_seconds' => 103);

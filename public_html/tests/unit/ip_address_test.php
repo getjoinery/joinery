@@ -15,6 +15,8 @@
  */
 require_once(__DIR__ . '/../lib/harness.php');
 harness_boot();
+// This suite proves the address rule itself: the strict one, as a web request has it.
+IpAddress::$test_documentation_is_public = false;
 
 section('same()');
 check(IpAddress::same('203.0.113.7', '203.0.113.7'), 'the same IPv4');
@@ -32,6 +34,56 @@ check(IpAddress::isPublic('2600:3c03::1') && IpAddress::isPublic('8.8.8.8'), 'a 
 check(!IpAddress::isPublic('fe80::1') && !IpAddress::isPublic('fd00::1') && !IpAddress::isPublic('::1')
 	&& !IpAddress::isPublic('10.0.0.1') && !IpAddress::isPublic('127.0.0.1'),
 	'link-local, unique-local, loopback and private are not');
+// The one table every outbound guard is held to (the relay's Go guard reads it too).
+$cases = json_decode((string)file_get_contents(__DIR__ . '/../fixtures/outbound_address_cases.json'), true);
+$open = array_values(array_filter(array_column((array)($cases['refused'] ?? array()), 'address'), array('IpAddress', 'isPublic')));
+check(count((array)($cases['refused'] ?? array())) > 60 && $open === array(), 'every address on the shared list to refuse is not public', implode(', ', $open));
+$shut = array_values(array_filter(array_column((array)($cases['allowed'] ?? array()), 'address'), function ($a) { return !IpAddress::isPublic($a); }));
+check(!empty($cases['allowed']) && $shut === array(), 'and every public address on it is', implode(', ', $shut));
+check(IpAddress::isPublic('::ffff:8.8.8.8') && IpAddress::isPublic('[2606:4700:4700::1111]') && IpAddress::isPublic('8.8.8.8/32'),
+	'a public IPv4 written inside IPv6, brackets and a prefix length do not change the answer');
+check(!IpAddress::isPublic('') && !IpAddress::isPublic('example.com') && !IpAddress::isPublic('8.8.8'), 'what is not an address is not public');
+// The test switch: documentation ranges only, on the command line only.
+IpAddress::$test_documentation_is_public = true;
+check(IpAddress::isPublic('192.0.2.1') && IpAddress::isPublic('198.51.100.7') && IpAddress::isPublic('203.0.113.9') && IpAddress::isPublic('2001:db8::1'),
+	'with the test switch on, the four documentation ranges read as public');
+check(!IpAddress::isPublic('10.0.0.1') && !IpAddress::isPublic('169.254.169.254') && !IpAddress::isPublic('100.64.0.1')
+	&& !IpAddress::isPublic('127.0.0.1') && !IpAddress::isPublic('fd00::1'),
+	'and a private, metadata, tailnet or loopback address is still not');
+IpAddress::$test_documentation_is_public = false;
+check(!IpAddress::isPublic('192.0.2.1') && !IpAddress::isPublic('2001:db8::1'), 'off, they are not public');
+$src = (string)file_get_contents(PathHelper::getIncludePath('includes/IpAddress.php'));
+check(strpos($src, "self::\$test_documentation_is_public && PHP_SAPI === 'cli'") !== false, 'the switch is honoured only on the command line');
+$setters = array();
+$root = PathHelper::getIncludePath('');
+foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator($root, FilesystemIterator::SKIP_DOTS)) as $file) {
+	$path = substr($file->getPathname(), strlen($root));
+	if ($file->getExtension() !== 'php' || preg_match('#(^|/)(vendor|specs|cache|uploads|node_modules)/#', $path)) {
+		continue;
+	}
+	if (strpos((string)file_get_contents($file->getPathname()), 'test_documentation_is_public') !== false) {
+		$setters[] = $path;
+	}
+}
+sort($setters);
+check($setters === array('includes/IpAddress.php', 'tests/account_security/dns_recovery_test.php', 'tests/lib/harness.php',
+	'tests/security/safe_http_client_test.php', 'tests/unit/ip_address_test.php'),
+	'only the harness and the suites that prove the rule name the switch', implode(', ', $setters));
+
+// One rule: no other file answers the question with PHP's own filter, which
+// passes the tailnet range and a private IPv4 wrapped in IPv6.
+$own_rule = array();
+$root = PathHelper::getIncludePath('');
+foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator($root, FilesystemIterator::SKIP_DOTS)) as $file) {
+	$path = substr($file->getPathname(), strlen($root));
+	if ($file->getExtension() !== 'php' || preg_match('#(^|/)(vendor|specs|cache|uploads|node_modules|tests)/#', $path) || $path === 'includes/IpAddress.php') {
+		continue;
+	}
+	if (preg_match('/FILTER_FLAG_NO_(PRIV|RES)_RANGE/', (string)file_get_contents($file->getPathname()))) {
+		$own_rule[] = $path;
+	}
+}
+check($own_rule === array(), 'no file but IpAddress asks PHP\'s filter whether an address is public', implode(', ', $own_rule));
 
 section('ipv6Tokens()');
 $tokens = IpAddress::ipv6Tokens('Received: from relay ([2600:3c02::2000:16ff:fe09:883]) at 12:34:56; also ::1');

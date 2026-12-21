@@ -173,8 +173,6 @@ class NodeHealthProbe {
 			CURLOPT_NOBODY         => !$read_body,
 			CURLOPT_CONNECTTIMEOUT => $timeout,
 			CURLOPT_TIMEOUT        => $timeout,
-			CURLOPT_FOLLOWLOCATION => true,
-			CURLOPT_MAXREDIRS      => 5,
 			CURLOPT_SSL_VERIFYPEER => $node->get('mgn_tls_insecure') ? false : true,
 			CURLOPT_SSL_VERIFYHOST => $node->get('mgn_tls_insecure') ? 0 : 2,
 		];
@@ -213,7 +211,7 @@ class NodeHealthProbe {
 		};
 		curl_setopt_array($ch, $opts);
 		$started = microtime(true);
-		$body    = curl_exec($ch);
+		$body    = SameSiteFetch::exec($ch, 5);
 		$elapsed = (int)round((microtime(true) - $started) * 1000);
 		$errno   = curl_errno($ch);
 		$errmsg  = curl_error($ch);

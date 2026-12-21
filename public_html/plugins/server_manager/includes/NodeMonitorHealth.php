@@ -13,6 +13,7 @@
  * It also reports backup recovery problems on this management node
  * (backup_recovery_problems), which the dashboard shows.
  *
+ * @version 1.34 - matches_last_commit() runs git with no optional locks, so it never writes to the checkout
  * @version 1.33 - fleet_backup_health() asks first whether the Fleet Backups task is on here: while it is paused
  *                 or off no run is sent, and the node reads as stopped at once, with reason TASK_OFF (the
  *                 publishing box took over two sites and backed up neither for two days, 2026-12-18)
@@ -578,7 +579,9 @@ class NodeMonitorHealth {
 	public static function matches_last_commit(string $dir, string $rel): bool {
 		if (!is_dir($dir . '/.git') || !is_file($dir . '/' . $rel)) { return false; }
 		// The checkout belongs to whoever deployed it; the web pool may not.
-		$git = 'git -c safe.directory=' . escapeshellarg($dir) . ' -C ' . escapeshellarg($dir);
+		// No optional locks: a diff never tries to refresh the index of a
+		// checkout this process cannot, and should not, write.
+		$git = 'GIT_OPTIONAL_LOCKS=0 git -c safe.directory=' . escapeshellarg($dir) . ' -C ' . escapeshellarg($dir);
 		exec($git . ' ls-files --error-unmatch -- ' . escapeshellarg($rel) . ' 2>/dev/null', $out, $tracked);
 		if ($tracked !== 0) { return false; }
 		exec($git . ' diff --quiet HEAD -- ' . escapeshellarg($rel) . ' 2>/dev/null', $out, $differs);

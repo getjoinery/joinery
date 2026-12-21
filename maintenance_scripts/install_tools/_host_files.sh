@@ -3,6 +3,14 @@
 # converge, and the repair of reclaim_managed_file). Functions only; sourcing
 # it runs nothing.
 #
+# Version: 1.11 - host_files_write_pg_logging(): a cluster's connection logging, for housekeeping to write where a
+#                cluster made after the install has none; host_files_owner_write(), _read(), _remove() and _rmdir(): a file
+#                under a folder that is not root's is read, written and removed as that folder's owner (taken
+#                from the whole path), so a link planted there or above it gains nothing
+# Version: 1.10 - host_files_tune_php_ini() sets allow_url_fopen = Off, and host_files_ensure_url_open_off() is
+#                the step housekeeping re-asserts on every converge: a file function of web PHP opens no web
+#                address (specs/php_service_sandbox.md D13); the platform fetches with curl;
+#                host_files_url_open_overrides() names a conf.d or pool file that turns it back on
 # Version: 1.9 - host_files_write_apache_banner(): the Server header is the one word Apache (install.sh)
 # Version: 1.8 - host_files_tune_php_ini() sets session.gc_maxlifetime = 7200 (never lowering a longer
 #                one), and host_files_ensure_session_lifetime() is the step housekeeping re-asserts: Ubuntu's
@@ -90,6 +98,7 @@ host_files_tune_php_ini() {
     sed -i 's/;date.timezone =/date.timezone = UTC/' "$ini"
     host_files_ensure_ffi_enable "$ini"
     host_files_ensure_upload_progress_off "$ini"
+    host_files_ensure_url_open_off "$ini"
     host_files_ensure_session_lifetime "$ini"
 }
 
@@ -360,4 +369,168 @@ host_files_write_release_verify_keys() {  # $1 the site root
         chown root:root "${required}" 2>/dev/null || true
         chmod 644 "${required}" 2>/dev/null || true
     fi
+}
+
+# True when the php.ini at $1 holds allow_url_fopen off: at least one
+# uncommented allow_url_fopen line, and every one of them an Off form (a
+# trailing "; comment" allowed). PHP keeps the last line, so one line that is
+# anything else means it is not held.
+host_files_url_open_off() {
+    local lines
+    lines="$(grep -iE '^[[:space:]]*allow_url_fopen[[:space:]]*=' "$1" 2>/dev/null)" || return 1
+    ! printf '%s\n' "${lines}" | grep -qviE '^[[:space:]]*allow_url_fopen[[:space:]]*=[[:space:]]*"?(off|0|false|no)"?[[:space:]]*(;.*)?$'
+}
+
+# The files beside the php.ini of the PHP-FPM folder $1 that turn
+# allow_url_fopen back on, one a line: a conf.d settings file, or a pool's
+# php_admin_value, php_admin_flag, php_value or php_flag. They are an owner's
+# files; the caller names them and changes none.
+host_files_url_open_overrides() {
+    local f
+    for f in "$1"/conf.d/*.ini; do
+        [[ -f "${f}" ]] || continue
+        grep -iE '^[[:space:]]*allow_url_fopen[[:space:]]*=' "${f}" 2>/dev/null | tail -n 1 \
+            | grep -qviE '=[[:space:]]*"?(off|0|false|no)"?[[:space:]]*(;.*)?$' && printf '%s\n' "${f}"
+    done
+    for f in "$1"/pool.d/*.conf; do
+        [[ -f "${f}" ]] || continue
+        grep -iE '^[[:space:]]*php_(admin_)?(value|flag)\[[[:space:]]*allow_url_fopen[[:space:]]*\][[:space:]]*=' "${f}" 2>/dev/null \
+            | grep -qviE '=[[:space:]]*"?(off|0|false|no)"?[[:space:]]*(;.*)?$' && printf '%s\n' "${f}"
+    done
+    return 0
+}
+
+# allow_url_fopen = Off, for web PHP only (the caller hands an FPM php.ini;
+# command-line PHP keeps PHP's default). PHP's default is On, under which
+# file_get_contents(), fopen(), copy() and their like open http://, https://
+# and ftp:// addresses: a file name an attacker reaches becomes a fetch from
+# anywhere, past every address check the platform's own fetches go through.
+# The platform fetches with curl, which this does not touch; sockets (mail,
+# TLS) are not touched either. Idempotent, written as
+# host_files_ensure_upload_progress_off() writes: every existing line
+# rewritten in place, otherwise under the commented default, otherwise under
+# a [PHP] section appended at the end. A write that fails is not an error
+# here: the caller checks afterwards.
+host_files_ensure_url_open_off() {
+    local ini="$1"
+    [[ -f "${ini}" ]] || return 0
+    host_files_url_open_off "${ini}" && return 0
+    if grep -qE '^[[:space:]]*allow_url_fopen[[:space:]]*=' "${ini}"; then
+        sed -i --follow-symlinks -E 's/^[[:space:]]*allow_url_fopen[[:space:]]*=.*$/allow_url_fopen = Off/' "${ini}" 2>/dev/null || true
+    elif grep -qE '^;[[:space:]]*allow_url_fopen[[:space:]]*=' "${ini}"; then
+        sed -i --follow-symlinks -E '0,/^;[[:space:]]*allow_url_fopen[[:space:]]*=.*$/s//&\nallow_url_fopen = Off/' "${ini}" 2>/dev/null || true
+    else
+        printf '\n[PHP]\nallow_url_fopen = Off\n' >> "${ini}" 2>/dev/null || true
+    fi
+    return 0
+}
+
+# A file under a folder that is not root's - a PostgreSQL cluster's settings
+# folder above all: /etc/postgresql, the version folder, the cluster folder and
+# its conf.d are all the database user's - is read, written and removed as
+# that folder's owner, never by root. The owner can put a link where root is
+# about to act, at the file or at any folder above it: root writing through it
+# makes or overwrites whatever the link names, a chown through it hands that
+# file over, a remove through it removes a file elsewhere, and root reading
+# through it copies a file the owner may not see into one it may. Done as the
+# owner, the act reaches nothing that account could not already reach, so the
+# account is the defence and the link checks are tidiness.
+#
+# The account is taken from the whole path: from FILE's folder up to /, the
+# first folder (or link) that is not root's names it. A path that is root's all
+# the way up is acted on as the caller. A link on the way that is not root's is
+# refused outright, and so is a folder whose owner has no account name.
+host_files_path_owner() {  # FOLDER -> the account on stdout (nothing: as the caller); 1 when a link not root's is on the way
+    local d="$1" owner found=""
+    while :; do
+        if [[ -e "${d}" || -L "${d}" ]]; then
+            owner="$(stat -c %U "${d}" 2>/dev/null)"
+            if [[ -L "${d}" && "${owner}" != root ]]; then
+                return 1
+            fi
+            # An owner with no account name (a number nobody holds here: a
+            # removed account, a container's remapped one) cannot be acted as,
+            # and is not root: refused, never acted on as root.
+            if [[ -z "${owner}" || "${owner}" == UNKNOWN ]]; then
+                return 1
+            fi
+            if [[ -z "${found}" && "${owner}" != root ]]; then
+                found="${owner}"
+            fi
+        fi
+        [[ "${d}" == / || "${d}" == . || -z "${d}" ]] && break
+        d="$(dirname "${d}")"
+    done
+    [[ "$(id -u)" == 0 ]] && printf '%s' "${found}"
+    return 0
+}
+
+# Write stdin to FILE, mode MODE (644), making FILE's folder (755) when it is
+# missing. The owner writes a new file beside it and moves that into place,
+# which also replaces a file root wrote there earlier. A link in FILE's place
+# is refused (1), nothing written.
+host_files_owner_write() {  # FILE [MODE]
+    local file="$1" mode="${2:-644}" dir owner
+    dir="$(dirname "${file}")"
+    [[ ! -L "${file}" && ! -d "${file}" ]] || return 1
+    owner="$(host_files_path_owner "${dir}")" || return 1
+    if [[ -n "${owner}" ]]; then
+        runuser -u "${owner}" -- sh -c 'umask 077
+            [ -d "$3" ] || mkdir -m 755 "$3" || exit 1
+            rm -f -- "$1.joinery-new" && cat > "$1.joinery-new" && chmod "$2" "$1.joinery-new" && mv -fT -- "$1.joinery-new" "$1"' sh "${file}" "${mode}" "${dir}"
+    else
+        [[ -d "${dir}" ]] || mkdir -m 755 "${dir}" || return 1
+        ( umask 077; cat > "${file}" && chmod "${mode}" "${file}" )
+    fi
+}
+
+# FILE's text on stdout, read as the owner. A link is refused (1).
+host_files_owner_read() {  # FILE
+    local file="$1" owner
+    [[ -f "${file}" && ! -L "${file}" ]] || return 1
+    owner="$(host_files_path_owner "$(dirname "${file}")")" || return 1
+    if [[ -n "${owner}" ]]; then
+        runuser -u "${owner}" -- cat -- "${file}" </dev/null
+    else
+        cat -- "${file}"
+    fi
+}
+
+# Remove FILE (a file or a link, never a folder) as the owner. 0 when it is gone.
+host_files_owner_remove() {  # FILE
+    local file="$1" owner
+    [[ -e "${file}" || -L "${file}" ]] || return 0
+    owner="$(host_files_path_owner "$(dirname "${file}")")" || return 1
+    if [[ -n "${owner}" ]]; then
+        runuser -u "${owner}" -- rm -f -- "${file}" </dev/null
+    else
+        rm -f -- "${file}"
+    fi
+}
+
+# Remove the empty folder DIR as the owner. A folder that is not empty stays (1).
+host_files_owner_rmdir() {  # DIR
+    local dir="$1" owner
+    [[ -d "${dir}" && ! -L "${dir}" ]] || return 1
+    owner="$(host_files_path_owner "$(dirname "${dir}")")" || return 1
+    if [[ -n "${owner}" ]]; then
+        runuser -u "${owner}" -- rmdir -- "${dir}" </dev/null 2>/dev/null
+    else
+        rmdir -- "${dir}" 2>/dev/null
+    fi
+}
+
+# PostgreSQL's connection logging for one cluster, written to the conf.d file
+# $1: who connected and from where (%h is the client address), without which
+# a sign-in that worked leaves no trace. The text install.sh writes at a first
+# install; housekeeping writes it where a cluster has none (one made later:
+# an OS upgrade's pg_upgradecluster copies no conf.d).
+host_files_write_pg_logging() {
+    host_files_owner_write "$1" << 'PGLOG'
+# Managed by Joinery install.sh. Overwritten on reinstall.
+# Attribution for connection attempts: %h is the client address.
+log_connections = on
+log_disconnections = off
+log_line_prefix = '%m [%p] %q%u@%d %h '
+PGLOG
 }

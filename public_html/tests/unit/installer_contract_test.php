@@ -2745,18 +2745,126 @@ check(strpos($install_exec, "include_dir = 'conf.d'") !== false
 // then dies at the next psql with a socket error that names nothing about
 // permissions. Reproduced on a live container 2026-08-06: 0600 leaves the
 // cluster down, 0644 brings it up. So the modes are stated, never inherited.
-check(preg_match('~chmod 644 \$\{PG_CONFIG_DIR\}/conf\.d/10-joinery-logging\.conf~', $install_exec) === 1,
+check(preg_match('~host_files_owner_write \$\{PG_CONFIG_DIR\}/conf\.d/10-joinery-logging\.conf 644 <<~', $install_exec) === 1,
     'the logging drop-in is given an explicit mode, not the caller umask');
-check(preg_match('~chmod 755 \$\{PG_CONFIG_DIR\}/conf\.d~', $install_exec) === 1,
-    'and so is conf.d, which mkdir -p would otherwise create from the umask too');
+// A cluster made after the install (pg_upgradecluster) gets the same file from
+// housekeeping, through _host_files.sh. Two writers, one text: a setting
+// changed in one and not the other would make a server's logging depend on
+// which of them wrote its file.
+$logging_text = function ($source, $end) {
+    return preg_match('~10-joinery-logging\.conf 644 << \'EOF\'[^\n]*\n(.*?)\nEOF\n~s', $source, $m) === 1 ? $m[1]
+        : (preg_match('~host_files_write_pg_logging\(\) \{\n\s*host_files_owner_write "\$1" << \'' . $end . '\'\n(.*?)\n' . $end . '\n~s', $source, $m) === 1 ? $m[1] : null);
+};
+$logging_install = $logging_text((string)file_get_contents($tools_dir . '/install.sh'), 'EOF');
+$logging_shared  = $logging_text((string)file_get_contents($tools_dir . '/_host_files.sh'), 'PGLOG');
+check($logging_install !== null && $logging_install === $logging_shared && strpos($logging_install, 'log_connections = on') !== false,
+    'the installer and housekeeping write the same connection logging file, line for line');
+$owner_write_src = (string)file_get_contents($tools_dir . '/_host_files.sh');
+check(strpos($owner_write_src, 'mkdir -m 755 "$3"') !== false && strpos($owner_write_src, 'chmod "$2" "$1.joinery-new"') !== false,
+    'and so is conf.d, which the writer makes 755 itself, and every file it writes');
 
 // pg_hba.conf escapes this today only because the package created it first and
 // tee keeps an existing file's mode. That is luck, not design: on a layout where
 // it does not already exist the same 0600 root:root stops the server dead.
-check(preg_match('~chmod 640 \$\{PG_CONFIG_DIR\}/pg_hba\.conf~', $install_exec) === 1,
-    'pg_hba.conf states its mode rather than inheriting whatever tee left');
-check(preg_match('~chown postgres:postgres \$\{PG_CONFIG_DIR\}/pg_hba\.conf~', $install_exec) === 1,
-    'and its owner, since 640 is unreadable to the server if it stays root-owned');
+check(preg_match('~host_files_owner_write \$\{PG_CONFIG_DIR\}/pg_hba\.conf 640 <<~', $install_exec) === 1,
+    'pg_hba.conf states its mode rather than inheriting whatever the write left');
+check(preg_match('~chown[^\n]*\$\{?PG_CONFIG_DIR|chown[^\n]*"\$ident"|chown[^\n]*"\$hba"~', $install_exec . (string)file_get_contents($tools_dir . '/_pg_admin.sh')) === 0,
+    'and its owner is the database user because that user wrote it: no chown, which follows a link to any file on the machine');
+
+// The settings folder is the database user's, and so is every folder above it
+// up to /etc/postgresql. Root writing, appending, removing or redirecting there
+// follows a link that user planted, so no script does: every such act goes
+// through host_files_owner_write / _read / _remove. This row is the tripwire;
+// the gates that plant links are the proof.
+$pg_root_writes_in = function ($pg_src, $pg_names) {
+    $found = array();
+    // A command continued over lines is one command.
+    $pg_src = preg_replace('/\\\\\n\s*/', ' ', $pg_src);
+    foreach (explode("\n", $pg_src) as $pg_line) {
+        if (preg_match('/^\s*#/', $pg_line)) { continue; }
+        // What a helper is handed is not the line's own act: cut the helper
+        // and its arguments out, and judge what is left.
+        $rest = preg_replace('~\b(host_files_owner_(?:read|write|remove|rmdir)|host_files_write_pg_logging|pg_settings_(?:sed|backup|fail))((?:\s+(?:"[^"]*"|\$\{[^}]*\}[^\s|;&<>]*|[^\s|;&<>]+))*)~', ' ', $pg_line);
+        $name = '(?:\$\{?(?:' . $pg_names . ')\b|[^\s"\']*etc/postgresql)';
+        $redirect = '~>>?\s*"?(?:\$\{FS_ROOT\})?' . $name . '~';
+        $verb = '~\b(?:tee|cp|mv|ln|rm|mkdir|rmdir|chmod|chown|install|install_file|touch|truncate|cd|dd|sed\s+(?:-\S+\s+)*-\S*i\S*|sed\s+(?:-\S+\s+)*--in-place)\b[^|\n]*' . $name . '~';
+        if (preg_match($redirect, $rest) || preg_match($verb, $rest)) {
+            $found[] = trim($pg_line);
+        }
+    }
+    return $found;
+};
+$pg_slice = function ($src, $from, $to) {
+    $a = strpos($src, $from); $b = $a === false ? false : strpos($src, $to, $a);
+    return ($a === false || $b === false) ? null : substr($src, $a, $b - $a);
+};
+$hk_src_pg = (string)file_get_contents($tools_dir . '/host_housekeeping.sh');
+// In host_housekeeping.sh the two parts that work on a cluster's settings use
+// short names (dir, conf); they are read apart so those names can be watched.
+$pg_writers = array(
+    'install.sh' => array((string)file_get_contents($tools_dir . '/install.sh'), 'PG_CONFIG_DIR'),
+    '_pg_admin.sh' => array((string)file_get_contents($tools_dir . '/_pg_admin.sh'), 'hba|ident|pg_dir'),
+    'tune_postgres_memory.sh' => array((string)file_get_contents(dirname($tools_dir) . '/sysadmin_tools/tune_postgres_memory.sh'), 'PG_CONFIG_DIR|DROPIN'),
+    'host_housekeeping.sh section 5' => array($pg_slice($hk_src_pg, 'PG_ACCESS_FILE="${SITE_ROOT}/config/postgres_access.conf"', "\n# ---"), 'pg_dir|hba|conf|dropin|pg_logging'),
+    'host_housekeeping.sh section 14' => array($pg_slice($hk_src_pg, 'PGS_JIT_NAME="joinery-jit.conf"', "\npostgresql_sandbox\n"), 'dir|3|PGS_JIT_NAME|gone_jit'),
+);
+$pg_root_writes = array(); $pg_unread = array();
+foreach ($pg_writers as $pg_name => $pg_pair) {
+    if (!is_string($pg_pair[0]) || strlen($pg_pair[0]) < 500) { $pg_unread[] = $pg_name; continue; }
+    foreach ($pg_root_writes_in($pg_pair[0], $pg_pair[1]) as $pg_hit) { $pg_root_writes[] = $pg_name . ': ' . $pg_hit; }
+}
+check($pg_unread === array(), 'each script that works on a PostgreSQL settings folder is found and read', implode(', ', $pg_unread));
+check($pg_root_writes === array(), 'no script writes or removes in a PostgreSQL settings folder as root: every such act goes through the owner helpers',
+    implode(' | ', array_slice($pg_root_writes, 0, 6)));
+// The row catches the forms a slip would take (reviewer2's list, 2026-12-21).
+$pg_slips = array(
+    'cat "${work}/${n}.jit" > "${dir}/conf.d/${PGS_JIT_NAME}"' => 'dir',
+    'echo "include_dir = \'conf.d\'" >> "${conf}"' => 'conf',
+    'host_files_owner_read "${hba}" | sed s/a/b/ > "${hba}"' => 'hba',
+    'printf x > "${FS_ROOT}/etc/postgresql/18/main/pg_hba.conf"' => 'hba',
+    'sed -E -i s/a/b/ "${hba}"' => 'hba',
+    'sed --follow-symlinks -i s/a/b/ "$hba"' => 'hba',
+    'mv "$tmp" "$hba"' => 'hba',
+    'ln -sf /x "${dropin}"' => 'dropin',
+    'rm -f "${pg_dir}/conf.d/99-joinery-local-only.conf"' => 'pg_dir',
+    'install_file "${pg_dir}/conf.d/x.conf" "$tmp"' => 'pg_dir',
+    'touch "$hba"' => 'hba', 'truncate -s 0 "$hba"' => 'hba',
+    "cp a \\\n    \"\$hba\"" => 'hba',
+    'cd "$PG_CONFIG_DIR" && echo x > pg_hba.conf' => 'PG_CONFIG_DIR',
+    'chown postgres:postgres "$ident"' => 'ident',
+    'rm -f -- "${gone_jit:?}"' => 'gone_jit',
+    'rmdir "$(dirname "${gone_jit}")" 2>/dev/null || true' => 'gone_jit',
+);
+$pg_missed = array();
+foreach ($pg_slips as $pg_line => $pg_n) { if ($pg_root_writes_in($pg_line, $pg_n) === array()) { $pg_missed[] = $pg_line; } }
+$pg_fine = array('host_files_owner_read "${hba}" > "${hba_now}"', 'printf x | host_files_owner_write "${dropin}"', 'host_files_owner_write "${hba}" 640 < "${kept}"',
+    'host_files_owner_remove "${dir:?}/conf.d/${PGS_JIT_NAME:?}"', 'cmp -s "${kept}" "${hba_now}"', 'rm -f -- "${kept:?}" "${hba_now:?}"');
+foreach ($pg_fine as $pg_line) { if ($pg_root_writes_in($pg_line, 'hba|dropin|dir|PGS_JIT_NAME') !== array()) { $pg_missed[] = 'wrongly caught: ' . $pg_line; } }
+check($pg_missed === array(), 'that row catches each form a slip would take, and leaves the helpers\' own lines alone', implode(' | ', $pg_missed));
+// A script that names the settings folder and is not on this list has not been
+// looked at. reads: it only reads there. writes: it is one of the five above.
+$pg_known = array(
+    'maintenance_scripts/install_tools/install.sh' => 'writes', 'maintenance_scripts/install_tools/_pg_admin.sh' => 'writes',
+    'maintenance_scripts/install_tools/host_housekeeping.sh' => 'writes', 'maintenance_scripts/sysadmin_tools/tune_postgres_memory.sh' => 'writes',
+    'maintenance_scripts/install_tools/_host_files.sh' => 'the helpers',
+    'maintenance_scripts/install_tools/joinery_data_root.sh' => 'reads', 'maintenance_scripts/install_tools/site_db_role.sh' => 'reads',
+    'maintenance_scripts/install_tools/_site_run_spec.sh' => 'reads', 'maintenance_scripts/install_tools/_site_start.sh' => 'reads',
+    'maintenance_scripts/install_tools/_site_supervisor.sh' => 'reads', 'maintenance_scripts/sysadmin_tools/host_report.sh' => 'reads',
+    'maintenance_scripts/sysadmin_tools/quiet_check.sh' => 'reads', 'maintenance_scripts/sysadmin_tools/rebase_site_container.sh' => 'reads',
+    'maintenance_scripts/sysadmin_tools/tune_php_fpm.sh' => 'reads', 'public_html/plugins/mailbox/provisioning/install_email.sh' => 'reads',
+);
+$pg_site_root = dirname(dirname($tools_dir)); $pg_new = array();
+$pg_scan = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($pg_site_root . '/maintenance_scripts', FilesystemIterator::SKIP_DOTS));
+$pg_files = array();
+foreach ($pg_scan as $pg_f) { if ($pg_f->isFile() && substr($pg_f->getFilename(), -3) === '.sh') { $pg_files[] = $pg_f->getPathname(); } }
+foreach (glob($pg_site_root . '/public_html/plugins/*/provisioning/*.sh') as $pg_f) { $pg_files[] = $pg_f; }
+foreach ($pg_files as $pg_f) {
+    $pg_body = (string)file_get_contents($pg_f);
+    if (strpos($pg_body, 'etc/postgresql') === false && strpos($pg_body, 'PG_CONFIG_DIR') === false) { continue; }
+    $pg_rel = substr($pg_f, strlen($pg_site_root) + 1);
+    if (!isset($pg_known[$pg_rel])) { $pg_new[] = $pg_rel; }
+}
+check($pg_new === array(), 'every script that names a PostgreSQL settings folder has been looked at and listed here as a reader or a writer', implode(', ', $pg_new));
 
 
 section('The script reports the version it actually is');

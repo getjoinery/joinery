@@ -175,7 +175,7 @@ func pinnedDial(ctx context.Context, network, addr string) (net.Conn, error) {
 	return nil, lastErr
 }
 
-// isPublicIP refuses what every outbound guard of the platform refuses: the
+// isPublicIP is the platform's IpAddress::isPublic() in Go. It refuses the
 // addresses in tests/fixtures/outbound_address_cases.json, which this guard's
 // test, the platform's UrlSafetyValidator's and the sandboxed plugin host's
 // all read. They must agree: a relay more permissive than the box would be a
@@ -195,6 +195,8 @@ func isPublicIP(ip net.IP) bool {
 		case v4[0] == 192 && v4[1] == 0 && v4[2] == 0: // IETF protocol assignments 192.0.0/24
 			return false
 		case v4[0] == 192 && v4[1] == 0 && v4[2] == 2: // TEST-NET-1 192.0.2/24
+			return false
+		case v4[0] == 192 && v4[1] == 88 && v4[2] == 99: // the retired 6to4 relay address 192.88.99/24
 			return false
 		case v4[0] == 198 && v4[1] == 51 && v4[2] == 100: // TEST-NET-2 198.51.100/24
 			return false
@@ -233,15 +235,15 @@ func isPublicIP(ip net.IP) bool {
 		return false
 	case ip[0] == 0x20 && ip[1] == 0x02: // 2002::/16 (6to4) carries an IPv4 address: judged as that address
 		return isPublicIP(net.IPv4(ip[2], ip[3], ip[4], ip[5]))
-	case ip[0] == 0x20 && ip[1] == 0x01 && ip[2] == 0x00 && ip[3] == 0x00: // 2001::/32 (Teredo) hides its address
+	case ip[0]&0xe0 != 0x20:
+		// Outside 2000::/3, the block the internet's addresses are given from:
+		// discard-only 100::/64, site-local, and every range not handed out.
 		return false
-	case ip[0] == 0x20 && ip[1] == 0x01 && ip[2] == 0x00 && ip[3] == 0x02 && ip[4] == 0 && ip[5] == 0: // 2001:2::/48 benchmarking
-		return false
-	case ip[0] == 0x01 && ip[1] == 0x00 && zero(ip[2:8]): // 100::/64 discard-only
+	case ip[0] == 0x20 && ip[1] == 0x01 && ip[2] <= 0x01: // 2001::/23 protocol assignments (Teredo, benchmarking, ORCHID)
 		return false
 	case ip[0] == 0x20 && ip[1] == 0x01 && ip[2] == 0x0d && ip[3] == 0xb8: // 2001:db8::/32 documentation
 		return false
-	case ip[0] == 0xfe && ip[1]&0xc0 == 0xc0: // fec0::/10 site-local (deprecated)
+	case ip[0] == 0x3f && ip[1] == 0xff && ip[2]&0xf0 == 0: // 3fff::/20 documentation
 		return false
 	}
 	return true

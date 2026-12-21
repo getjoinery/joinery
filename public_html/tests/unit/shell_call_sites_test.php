@@ -80,9 +80,11 @@ $read = array(
 	'includes/TestDatabaseHelper.php'                               => 6,
 	'plugins/joinery_ai/includes/ChatWorkerSpawner.php'             => 1,
 	'plugins/joinery_ai/includes/RecipeWorkerSpawner.php'           => 1,
+	// 1 read 2026-12-20 (specs/php_service_sandbox.md WP3): startChain()'s proc_open starts the background
+	// worker; the script path, the action and the run's id are each escapeshellarg'd, and the one bare word
+	// is the PHP program, which is the literal php or escapeshellarg(PHP_BINARY). The sudo call it replaces is gone.
 	'plugins/mail_apps/includes/MailAppGateway.php'                 => 1,
 	'plugins/mailbox/includes/InboundEmailSetupCheck.php'           => 1,
-	'plugins/office_editor/includes/OfficeEditor.php'               => 1,
 	'plugins/server_manager/includes/AgentLiveProofRun.php'         => 2,
 	'plugins/server_manager/includes/NodeMonitorHealth.php'         => 2,
 	'plugins/server_manager/includes/PublishTestGate.php'           => 1,

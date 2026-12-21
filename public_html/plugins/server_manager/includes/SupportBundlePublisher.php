@@ -40,6 +40,7 @@
  * hash of the manifest body answers "has the content changed" directly, with
  * nothing to keep in step.
  *
+ * @version 1.51 - carries php_sandbox.sh, the script of the two PHP fence words of agent 1.155.0
  * @version 1.50 - carries top_processes.sh, the machine word of agent 1.153.0
  * @version 1.49 - carries kernel_module.sh, the machine word of agent 1.152.0
  * @version 1.48 - the bundle no longer carries disable_root_login.sh (specs/remove_emergency_root_access.md)
@@ -257,6 +258,10 @@ class SupportBundlePublisher {
 		// top_processes (agent 1.153.0): what is using the machine's processor
 		// and memory, and what its kernel killed for memory. Sources nothing.
 		'maintenance_scripts/sysadmin_tools/top_processes.sh',
+		// php_sandbox_status and php_sandbox (agent 1.155.0): the state of
+		// the PHP fence and its off switch. Sources nothing; on and off run
+		// the host runner, which the bundle carries.
+		'maintenance_scripts/sysadmin_tools/php_sandbox.sh',
 		// install_security_updates (agent 1.87.0): a Docker host needs its
 		// fixes the day they ship as much as a site does. Sources nothing.
 		'maintenance_scripts/sysadmin_tools/install_security_updates.sh',

@@ -38,6 +38,14 @@
 // discarded and replaced: a setuid binary that honours the caller's
 // environment is a privilege bug waiting for a library that reads one.
 //
+// Version 2.3.0 - the socket entrance (socket.go, specs/php_service_sandbox.md Piece 2): a caller that
+// cannot become root hands its command line and descriptors to a root daemon over
+// /run/joinery-jail/launch.sock, which starts one serving process per connection. A socket run must name
+// a root-owned program nobody else can write or replace, is granted reads only under the roots in
+// /etc/joinery/jail-roots, has a deadline of at most 120 seconds, and ends when its caller's connection
+// closes. The usage line carries JOINERY_JAIL_FEATURES=watch-fd,stdin-file,socket. The setuid path is
+// unchanged.
+//
 // Version 2.2.0 - --stdin-file=1: for a program that reads a file and not its standard input (qpdf).
 // The launcher copies standard input into a file named input in the run's own scratch folder, as the
 // run's user, before the fence closes; hands the command /dev/null as standard input; and puts the
@@ -136,7 +144,7 @@ const (
 	// interface-2 launcher refuses the option.
 	// A caller looks for the feature it needs after the equals sign;
 	// SandboxRunner's test for "...=watch-fd" still matches this.
-	featuresMark = "JOINERY_JAIL_FEATURES=watch-fd,stdin-file"
+	featuresMark = "JOINERY_JAIL_FEATURES=watch-fd,stdin-file,socket"
 
 	// With --stdin-file=1 the run's input is this file in its scratch folder,
 	// and an argument that is exactly the token becomes the file's path.
@@ -186,12 +194,26 @@ func main() {
 		stage2()
 		return
 	}
-	supervise()
+	if len(os.Args) > 1 && os.Args[1] == "--daemon" {
+		daemon(os.Args[2:])
+		return
+	}
+	if len(os.Args) == 2 && os.Args[1] == "--serve" {
+		serve()
+		return
+	}
+	if syscall.Geteuid() != 0 {
+		// The setuid bit did not take: the caller may not gain privileges, or
+		// the bit is off. Root's daemon does the run.
+		client()
+		return
+	}
+	superviseRun(os.Args[1:], -1)
 }
 
 func fail(code int, format string, args ...interface{}) {
 	fmt.Fprintf(os.Stderr, "joinery-jail: "+format+"\n", args...)
-	os.Exit(code)
+	reportAndExit(code)
 }
 
 // ---- argv ------------------------------------------------------------------
@@ -289,6 +311,10 @@ func parse(args []string) (options, error) {
 	if o.timeout <= 0 {
 		o.timeout = defaultTimeout
 	}
+	if throughSocket && o.timeout > socketTimeout {
+		// A fenced caller holds one of the daemon's slots for the whole run.
+		o.timeout = socketTimeout
+	}
 	if o.rlimitCPU <= 0 {
 		// CPU seconds are a backstop behind the wall-clock: a child that spins
 		// is killed by the kernel even if the supervisor were gone.
@@ -380,11 +406,15 @@ func closeInheritedDescriptors() {
 	d.Close()
 }
 
-func supervise() {
+// superviseRun is the supervisor for one command line. conn is the caller's
+// connection when the run came through the socket, and -1 on the setuid
+// path: there the caller is this process's parent, here it is whoever holds
+// the other end.
+func superviseRun(args []string, conn int) {
 	if syscall.Geteuid() != 0 {
 		fail(exitUsage, "not running as root: the binary must be installed 4755 root:root (install_parser_jail.sh)")
 	}
-	o, err := parse(os.Args[1:])
+	o, err := parse(args)
 	if err != nil {
 		fail(exitUsage, "%v", err)
 	}
@@ -419,6 +449,9 @@ func supervise() {
 	closeInheritedDescriptors()
 
 	env := append(append([]string{}, childEnv...), stageEnv+"="+stageMark, superEnv+"="+strconv.Itoa(os.Getpid()))
+	if conn >= 0 {
+		env = append(env, entranceEnv+"="+entranceMark)
+	}
 	var scratch *scratchDir
 	if o.scratch > 0 {
 		sweepStaleScratch(uid)
@@ -426,7 +459,7 @@ func supervise() {
 		env = append(env, scratchEnv+"="+scratch.path)
 	}
 
-	pid, err := syscall.ForkExec(self, os.Args, &syscall.ProcAttr{
+	pid, err := syscall.ForkExec(self, append([]string{"joinery-jail"}, args...), &syscall.ProcAttr{
 		Env:   env,
 		Files: []uintptr{0, 1, 2},
 		Sys:   &syscall.SysProcAttr{Setpgid: true},
@@ -483,6 +516,10 @@ func supervise() {
 	// died) ends the run. Read as the run's uid; the descriptor is open
 	// already, and never reaches the child (only 0, 1 and 2 do).
 	gone := make(chan struct{})
+	left := make(chan struct{})
+	if conn >= 0 {
+		go watchConn(conn, left)
+	}
 	if o.watchFD > 0 {
 		syscall.CloseOnExec(o.watchFD)
 		go func() {
@@ -506,7 +543,7 @@ func supervise() {
 		if scratch != nil {
 			scratch.remove()
 		}
-		os.Exit(code)
+		reportAndExit(code)
 	}
 
 	deadline := time.After(time.Duration(o.timeout) * time.Second)
@@ -526,8 +563,12 @@ func supervise() {
 			killGroup(pid)
 			ws := <-done
 			finish(exitFor(ws))
+		case <-left:
+			killGroup(pid)
+			ws := <-done
+			finish(exitFor(ws))
 		case <-t.C:
-			if os.Getppid() != caller {
+			if conn < 0 && os.Getppid() != caller {
 				killGroup(pid)
 				ws := <-done
 				finish(exitFor(ws))
@@ -726,6 +767,10 @@ func stage2() {
 	}
 	os.Unsetenv(superEnv)
 	os.Unsetenv(stageEnv)
+	// Set by the supervisor alone: this process's environment is the one it
+	// built, and only root's supervisor starts stage 2.
+	throughSocket = os.Getenv(entranceEnv) == entranceMark
+	os.Unsetenv(entranceEnv)
 	scratchPath := os.Getenv(scratchEnv)
 	os.Unsetenv(scratchEnv)
 	o, err := parse(os.Args[1:])
@@ -742,9 +787,19 @@ func stage2() {
 	os.Setenv("PATH", "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
 	// Root resolves and opens a path the caller named, so every failure
 	// gives the same answer: nothing about a root-only file leaks out.
-	realCmd, interp, ok := resolveCommand(o.argv[0])
+	realCmd, interp, cmdStat, ok := resolveCommand(o.argv[0])
 	if !ok {
 		fail(exitUsage, "not a runnable program: %s", o.argv[0])
+	}
+	if throughSocket {
+		// The caller is fenced and this run is not inside that fence: it may
+		// not bring a program of its own, nor be shown what its fence hid.
+		if !commandIsRoots(realCmd, &cmdStat) {
+			fail(exitUsage, "not a runnable program: %s", o.argv[0])
+		}
+		if err := grantsAllowed(o); err != nil {
+			fail(exitUsage, "%v", err)
+		}
 	}
 
 	rs, env, scratchFD, err := buildRuleset(o, realCmd, interp, scratchPath, uid)
@@ -1033,32 +1088,31 @@ func setLimit(resource int, soft, hard uint64) {
 // is not a program: the real path, opened O_NONBLOCK and without following a
 // link, must be a regular file anyone may execute, and its ELF header is read
 // from that descriptor. Any failure is just "not runnable".
-func resolveCommand(name string) (realCmd, interp string, ok bool) {
+func resolveCommand(name string) (realCmd, interp string, st syscall.Stat_t, ok bool) {
 	path := name
 	if !strings.Contains(path, "/") {
 		found, err := exec.LookPath(path)
 		if err != nil {
-			return "", "", false
+			return "", "", st, false
 		}
 		path = found
 	}
 	real, err := filepath.EvalSymlinks(path)
 	if err != nil || !filepath.IsAbs(real) {
-		return "", "", false
+		return "", "", st, false
 	}
 	fd, err := syscall.Open(real, syscall.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0)
 	if err != nil {
-		return "", "", false
+		return "", "", st, false
 	}
 	f := os.NewFile(uintptr(fd), real)
 	defer f.Close()
-	var st syscall.Stat_t
 	if syscall.Fstat(fd, &st) != nil || st.Mode&syscall.S_IFMT != syscall.S_IFREG || st.Mode&0001 == 0 {
-		return "", "", false
+		return "", "", st, false
 	}
 	interp, err = elfInterpreterOf(f)
 	if err != nil {
-		return "", "", false
+		return "", "", st, false
 	}
-	return real, interp, true
+	return real, interp, st, true
 }

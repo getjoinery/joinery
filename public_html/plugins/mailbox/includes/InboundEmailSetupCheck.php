@@ -31,6 +31,7 @@
  * the user TO the relay end state, so mid-cutover guidance already names the
  * relay. Topology is deployment-level; security level is per-domain.
  *
+ * @version 1.83 - whether Postfix and rspamd run is asked of systemd where it runs the machine, and by process name only in a container
  * @version 1.82 - the PTR-differs fix says first that reverse DNS is set at the server's host, not the DNS provider, and names Linode's screen when the PTR is Linode's default
  * @version 1.81 - domain.own_mail: whether the machine's own mail to root (scheduled jobs, system notices) has anywhere to go
  * @version 1.80 - the Deliverability reports row shows whenever reports have arrived, even when the DMARC lookup fails
@@ -1354,8 +1355,7 @@ class InboundEmailSetupCheck {
 
 		exec('which postfix 2>/dev/null', $o1, $e1);
 		$installed = ($e1 === 0);
-		exec('pgrep -x master 2>/dev/null', $o2, $e2);
-		$running = ($e2 === 0);
+		$running = self::serviceRunning('postfix', 'master');
 		if ($decommissioned) {
 			$out[] = $running
 				? $this->r('host.postfix', '', 'host', 'Postfix installed and running', self::REQUIRED, self::FAIL,
@@ -1463,12 +1463,27 @@ class InboundEmailSetupCheck {
 	 * the row, because both halves are silent otherwise — arriving mail reads
 	 * "unverified" and outgoing mail leaves unsigned.
 	 */
+	/**
+	 * Is a host service running? Asked of systemd where it runs the machine,
+	 * since this process may not be able to see another account's processes;
+	 * by process name where there is no systemd (a container).
+	 */
+	private static function serviceRunning(string $unit, string $process): bool {
+		$out = array();
+		$code = 1;
+		if (is_dir('/run/systemd/system')) {
+			exec('systemctl is-active --quiet ' . escapeshellarg($unit) . ' 2>/dev/null', $out, $code);
+			return $code === 0;
+		}
+		exec('pgrep -x ' . escapeshellarg($process) . ' 2>/dev/null', $out, $code);
+		return $code === 0;
+	}
+
 	private function checkerResult(bool $decommissioned): array {
 		$label = 'rspamd (mail checking and signing)';
 		exec('which rspamd 2>/dev/null', $o1, $e1);
 		$installed = ($e1 === 0);
-		exec('pgrep -x rspamd 2>/dev/null', $o2, $e2);
-		$running = ($e2 === 0);
+		$running = self::serviceRunning('rspamd', 'rspamd');
 		if (!$installed || !$running) {
 			return $this->r('host.checker', '', 'host', $label, self::RECOMMENDED, self::WARN,
 				$installed ? 'rspamd is installed but not running.' : 'rspamd is not installed.',
@@ -1630,8 +1645,7 @@ class InboundEmailSetupCheck {
 		exec('which rspamd 2>/dev/null', $o1, $e1);
 		if ($e1 !== 0) { $issues[] = 'rspamd is not installed'; }
 		else {
-			exec('pgrep -x rspamd 2>/dev/null', $o2, $e2);
-			if ($e2 !== 0) { $issues[] = 'rspamd is not running'; }
+			if (!self::serviceRunning('rspamd', 'rspamd')) { $issues[] = 'rspamd is not running'; }
 		}
 
 		$milters = array();
@@ -5404,6 +5418,6 @@ class InboundEmailSetupCheck {
 	private function isPrivateIp($ip) {
 		return $ip !== ''
 			&& filter_var($ip, FILTER_VALIDATE_IP) !== false
-			&& filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) === false;
+			&& !IpAddress::isPublic($ip);
 	}
 }

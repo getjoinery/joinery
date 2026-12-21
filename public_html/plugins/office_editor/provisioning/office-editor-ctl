@@ -1,8 +1,11 @@
 #!/bin/bash
-# Its own search path, the one stock sudo hands it (secure_path): the web user
-# runs this as root, so no tool it calls by name is looked up where the caller says.
+# Its own search path, whoever runs it: the site asks root for `off`, so no tool
+# it calls by name is looked up where a caller says.
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/snap/bin; export PATH
 # office-editor-ctl - start, report on and idle-stop the document editor.
+# Version: 0.5.0 - no sudo rule: the site starts the editor by writing a file root's path unit watches
+#                  (joinery-office-editor-start.path), and asks for `off` through root's request queue. off
+#                  stops that watch and remove takes it off with the rest.
 # Version: 0.4.0 - starts #!/bin/bash and sets its own PATH, so a sudoers file without secure_path
 #                  cannot hand root a tool from the caller's path (shell_command_audit D8)
 # Version: 0.3.0 - idle-check holds the open-document count to digits before bash arithmetic sees it: a
@@ -10,10 +13,12 @@ PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/snap/bin; exp
 # Version: 0.2.0 - off and remove, for switching the plugin off and uninstalling it
 # Version: 0.1.0
 #
-# Installed root-owned at /usr/local/sbin by install_office_editor.sh. The web
-# user may run `start`, `status`, `off` and `remove` through sudo (opening a
-# document starts the editor; the plugin's deactivate and uninstall hooks run
-# the last two); `stop` and `idle-check` are root's (the cron job).
+# Installed root-owned at /usr/local/sbin by install_office_editor.sh, and
+# root's own: the cron job runs `idle-check`, the site asks for `off` through
+# root's request queue when the plugin is switched off, and the plugin's host
+# remover runs `remove`. Opening a document starts the editor's service
+# through the installer's path unit, not through this command; `start` is
+# here for root's own use.
 #
 #   start       start the editor if it is not running; returns at once
 #   status      print active or inactive; exit 0 either way
@@ -39,6 +44,9 @@ APACHE_CONF="joinery-office-editor"
 # Stop the editor, forget it is installed (the site then offers nothing to
 # open until the installer runs again), and take its Apache drop-in out.
 switch_off() {
+    # The watch first, so the site cannot start the editor again; the
+    # installer puts it back when the plugin is next active.
+    systemctl disable --now joinery-office-editor-start.path >/dev/null 2>&1 || true
     systemctl stop coolwsd 2>/dev/null || true
     rm -f "${STATE_DIR}/installed"
     if [[ -e "/etc/apache2/conf-enabled/${APACHE_CONF}.conf" ]]; then
@@ -81,7 +89,8 @@ case "${1:-}" in
         # counts as nothing open (specs/shell_command_audit.md B1).
         [[ "${open}" =~ ^[0-9]+$ ]] || open=0
         # No answer counts as nothing open: a service just started has its
-        # mark from `start`, and one stuck past IDLE_MINUTES is stopped.
+        # mark from its own start (the installer's drop-in), and one stuck
+        # past IDLE_MINUTES is stopped.
         if (( open > 0 )) || [[ ! -f "${BUSY_MARK}" ]]; then
             touch "${BUSY_MARK}"
             exit 0
@@ -117,7 +126,8 @@ case "${1:-}" in
         if getent passwd cool >/dev/null; then userdel cool >/dev/null 2>&1 || true; fi
         if getent group cool >/dev/null; then groupdel cool >/dev/null 2>&1 || true; fi
         rm -rf "${STATE_DIR}" "${RUN_DIR}"
-        rm -f /etc/sudoers.d/joinery-office-editor
+        rm -f /etc/sudoers.d/joinery-office-editor /etc/systemd/system/joinery-office-editor-start.path
+        systemctl daemon-reload
         rm -f "$0"
         echo "removed"
         ;;

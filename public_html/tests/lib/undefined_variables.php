@@ -30,6 +30,9 @@
  * Psalm is not part of the platform. It is found at $JOINERY_PSALM, or under
  * ~/tools/psalm (composer require --dev vimeo/psalm there).
  *
+ * @version 1.3 - a checked file inside a class folder is left out of that folder (Psalm held its class twice and,
+ *   keeping the original, checked none of the copy and reported nothing); api/apiv1.php is given so api_error() is
+ *   known to never return
  * @version 1.2.1 - no tracked plugin folder at all (git refused) throws: the run fails rather than check less
  * @version 1.2 - Psalm's extra folders are the plugin folders git tracks, never a test's throwaway plugin that can vanish mid-run
  * @version 1.1 - a Psalm run that does not finish is run once more after its cache is cleared
@@ -130,18 +133,36 @@ function undefvar_strip_dynamic_includes(string $src): string {
 }
 
 /**
+ * The files among $originals (real paths) that sit inside one of the folders
+ * $extra_dirs, which Psalm would otherwise read a second time.
+ */
+function undefvar_held_twice(array $originals, array $extra_dirs): array {
+	$twice = array();
+	foreach ($originals as $real) {
+		foreach ($extra_dirs as $dir) {
+			$dir_real = realpath($dir);
+			if ($dir_real !== false && strpos((string)$real, $dir_real . '/') === 0) { $twice[] = (string)$real; break; }
+		}
+	}
+	return $twice;
+}
+
+/**
  * Check $files (each label => the file's path; the label, normally its
  * repo-relative path, is what findings name) and return the findings, each
  * array('file', 'line', 'type', 'variable', 'message'). Throws when Psalm could
  * not run. $work is a directory this call may fill; $cache keeps Psalm's cache
  * between runs. Classes resolve from the tree at $repo_root.
+ * $stands_for names, by label, the tree file a source is an altered copy of
+ * (a test's planted class), where that is not the source itself.
  */
-function undefvar_check(array $files, string $repo_root, string $work, string $cache): array {
+function undefvar_check(array $files, string $repo_root, string $work, string $cache, array $stands_for = array()): array {
 	if (!$files) { return array(); }
 	$bin = undefvar_psalm_bin();
 	if ($bin === null) { throw new RuntimeException('Psalm is not installed (set JOINERY_PSALM, or install it under ~/tools/psalm)'); }
 
 	$copies = array();   // copy path => label
+	$originals = array(); // the real path of each file a copy stands for
 	$n = 0;
 	foreach ($files as $label => $source) {
 		// Numbered, so two labels never share a copy, and kept under the
@@ -152,6 +173,8 @@ function undefvar_check(array $files, string $repo_root, string $work, string $c
 		}
 		file_put_contents($copy, undefvar_strip_dynamic_includes((string)file_get_contents($source)));
 		$copies[realpath($copy)] = (string)$label;
+		$real = realpath((string)($stands_for[$label] ?? $source));
+		if ($real !== false) { $originals[$real] = true; }
 	}
 
 	// Classes resolve from the real tree: core and every plugin's data/ and
@@ -183,13 +206,33 @@ function undefvar_check(array $files, string $repo_root, string $work, string $c
 			$extra[] = $dir;
 		}
 	}
+	// The API's own functions, api_error() above all: it never returns, and a
+	// catch block that ends in it leaves nothing unset. Unknown to Psalm, the
+	// call would count as one that returns. A project file, since Psalm makes
+	// a function global only from one; its own findings name no copy and are
+	// dropped.
+	$extra_files = array();
+	if (is_file($web . '/api/apiv1.php') && !isset($originals[(string)realpath($web . '/api/apiv1.php')])) {
+		$extra_files[] = $web . '/api/apiv1.php';
+	}
 	$x = function ($s) { return htmlspecialchars($s, ENT_QUOTES | ENT_XML1); };
 	$xml = '<?xml version="1.0"?>' . "\n"
 		. '<psalm errorLevel="1" findUnusedCode="false" findUnusedBaselineEntry="false" phpVersion="8.5"'
 		. ' allFunctionsGlobal="true" resolveFromConfigFile="false" cacheDirectory="' . $x($cache) . '">' . "\n<projectFiles>\n";
 	foreach (array_keys($copies) as $copy) { $xml .= '<file name="' . $x($copy) . '"/>' . "\n"; }
+	foreach ($extra_files as $file) { $xml .= '<file name="' . $x($file) . '"/>' . "\n"; }
 	$xml .= "</projectFiles>\n<extraFiles>\n";
 	foreach ($extra as $dir) { $xml .= '<directory name="' . $x($dir) . '"/>' . "\n"; }
+	// A checked file that lives in one of those folders is left out of them:
+	// Psalm would otherwise hold its class twice, the copy and the original,
+	// keep whichever it met first, and where that was the original check
+	// none of the copy's methods and report nothing for the file.
+	$twice = undefvar_held_twice(array_keys($originals), $extra);
+	if ($twice) {
+		$xml .= "<ignoreFiles>\n";
+		foreach ($twice as $real) { $xml .= '<file name="' . $x($real) . '"/>' . "\n"; }
+		$xml .= "</ignoreFiles>\n";
+	}
 	$xml .= "</extraFiles>\n</psalm>\n";
 	file_put_contents($work . '/psalm.xml', $xml);
 

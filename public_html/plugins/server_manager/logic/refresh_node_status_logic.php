@@ -100,8 +100,6 @@ function refresh_node_status_logic(array $input): LogicResult {
 		CURLOPT_NOBODY         => true,
 		CURLOPT_CONNECTTIMEOUT => 5,
 		CURLOPT_TIMEOUT        => 5,
-		CURLOPT_FOLLOWLOCATION => true,
-		CURLOPT_MAXREDIRS      => 5,
 		CURLOPT_SSL_VERIFYPEER => $node->get('mgn_tls_insecure') ? false : true,
 		CURLOPT_SSL_VERIFYHOST => $node->get('mgn_tls_insecure') ? 0 : 2,
 	]);
@@ -112,7 +110,7 @@ function refresh_node_status_logic(array $input): LogicResult {
 		}
 		return strlen($header);
 	});
-	curl_exec($ch);
+	SameSiteFetch::exec($ch, 5);
 	$errno      = curl_errno($ch);
 	$errmsg     = curl_error($ch);
 	$status     = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);

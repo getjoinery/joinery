@@ -27,6 +27,8 @@
 
 require_once(__DIR__ . '/../lib/harness.php');
 harness_boot();
+// This suite proves the address rule itself: the strict one, as a web request has it.
+IpAddress::$test_documentation_is_public = false;
 require_once(PathHelper::getIncludePath('tests/lib/vault_fixtures.php'));
 require_once(PathHelper::getIncludePath('tests/dns/fixtures/FakeDnsDriver.php'));
 require_once(PathHelper::getIncludePath('includes/dns/DnsReconciler.php'));
@@ -282,11 +284,11 @@ $denied = array('127.0.0.1', '10.1.2.3', '172.16.5.5', '192.168.1.1', '169.254.1
 	'::1', '::', 'fe80::1', 'fc00::1', 'fd12:3456::1', 'ff02::1', '::ffff:10.0.0.1', '::ffff:100.64.0.1',
 	'64:ff9b::a00:1', '64:ff9b::6440:1', '2002:0a00:0001::1', '2002:6440:0001::1', '2002:c0a8:0101::1',
 	'2001:db8::1', '2001::1', 'not an address', '');
-$wrongly_allowed = array_values(array_filter($denied, function ($ip) { return !DnsRecovery::addressDenied($ip); }));
+$wrongly_allowed = array_values(array_filter($denied, function ($ip) { return IpAddress::isPublic($ip); }));
 check($wrongly_allowed === array(), 'every private, shared, wrapped and reserved address is denied, IPv4 and IPv6',
 	implode(', ', $wrongly_allowed));
 $allowed = array(DR_NS1, DR_NS2, DR_NS2_V6, '2606:4700:4700::1111', '::ffff:198.41.0.4', '2002:c629:0004::1');
-$wrongly_denied = array_values(array_filter($allowed, function ($ip) { return DnsRecovery::addressDenied($ip); }));
+$wrongly_denied = array_values(array_filter($allowed, function ($ip) { return !IpAddress::isPublic($ip); }));
 check($wrongly_denied === array(), 'public addresses are asked, a wrapped public IPv4 among them', implode(', ', $wrongly_denied));
 
 $asked = array();

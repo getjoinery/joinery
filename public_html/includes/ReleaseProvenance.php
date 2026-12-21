@@ -80,14 +80,19 @@ class ReleaseProvenance {
 		curl_setopt_array($curl, array(
 			CURLOPT_URL => rtrim($source, '/') . '/utils/upgrade?serve-upgrade=1',
 			CURLOPT_RETURNTRANSFER => true,
-			CURLOPT_FOLLOWLOCATION => true,
 			CURLOPT_TIMEOUT => 15,
 			CURLOPT_CONNECTTIMEOUT => 8,
 		));
-		$body = curl_exec($curl);
+		$body = SameSiteFetch::exec($curl, 5);
 		$err  = curl_error($curl);
 		if ($body === false || $err !== '') {
 			return array('version' => '', 'error' => 'Could not reach ' . $source . ': ' . $err);
+		}
+		$status = (int)curl_getinfo($curl, CURLINFO_RESPONSE_CODE);
+		if ($status >= 300 && $status < 400) {
+			$to = (string)parse_url((string)curl_getinfo($curl, CURLINFO_REDIRECT_URL), PHP_URL_HOST);
+			return array('version' => '', 'error' => 'The upgrade source redirects to another site'
+				. ($to !== '' ? ' (' . $to . ')' : '') . '; set the upgrade source to that address.');
 		}
 		$decoded = json_decode((string)$body, true);
 		$version = is_array($decoded) ? trim((string)($decoded['system_version'] ?? '')) : '';

@@ -817,8 +817,9 @@ chk "a directory already gone: done, exit 0, nothing run" "$(rq_exit done "$N-b0
 chk "a plugin that declares no remover: said, and its files go" "$(rq_exit done "$N-b0000005")|$(rq_log "$N-b0000005" | grep -c 'declares no host remover; its files go')|$(test -d "$RPH/plugins/nonep" && echo kept || echo gone)" "0|1|gone"
 chk "a name that is not a plugin name: refused, exit 2" "$(rq_exit failed "$N-b0000006")|$(rq_log "$N-b0000006" | grep -c 'names no plugin this box could have - refused')" "2|1"
 chk "the dispatcher was never handed the kind whole" "$(cat "$RQ"/logs/root_requests/*.log | grep -c 'DISPATCHER WHOLE')" "0"
+# Three refusals: the two plugin kinds handed over whole, and host_helper, which the runner alone carries out.
 chk "the real dispatcher carries both halves and refuses the whole" \
-    "$(grep -c "in_array('--check', \$argv, true)" "$DISPATCHER")|$(grep -c "in_array('--remover-ran', \$argv, true)" "$DISPATCHER")|$(grep -c 'this runner is older than the tree' "$DISPATCHER")" "1|1|2"
+    "$(grep -c "in_array('--check', \$argv, true)" "$DISPATCHER")|$(grep -c "in_array('--remover-ran', \$argv, true)" "$DISPATCHER")|$(grep -c 'this runner is older than the tree' "$DISPATCHER")" "1|1|3"
 unset JOINERY_VERIFY_PACKAGE JOINERY_VERIFY_KEYS
 
 echo

@@ -18,6 +18,9 @@
  *     or Fortress file would put its plaintext in the editor's memory and temp
  *     files, outside the promise those levels make.
  *
+ * @version 0.6.2 - no sudo: the editor is started by writing a file root watches, and switched off through
+ *   root's request queue (RootRequest::helper)
+ * @version 0.6.1 - hostCommand() takes off only; removal is the host remover's
  * @version 0.6.0 - EXTENSIONS: every document, spreadsheet and presentation format Collabora edits (.doc, .xls, .ppt,
  *   .pptx, .odp, .rtf, templates and macro-enabled files), discovery having the last word
  * @version 0.5.0 - openerAvailable(): the opener's `available`, so a feature outside Drive can offer to open a copy
@@ -51,7 +54,7 @@ class OfficeEditor {
 	/** Written by the installer when it finished, read here to know the editor exists. */
 	const INSTALLED_MARK = '/etc/joinery/office_editor/installed';
 
-	/** The one command the web user may run as root (sudoers, installer step 5). */
+	/** The editor's control command, root's own. The site asks for `off` through root's request queue. */
 	const CTL = '/usr/local/sbin/office-editor-ctl';
 
 	/** A parsed discovery the suite stands in for the service with. */
@@ -377,42 +380,56 @@ class OfficeEditor {
 		return !$already && $load['documents'] + 1 > self::MAX_DOCUMENTS;
 	}
 
+	/** The file, under the site's cache folder, whose writing starts the editor. */
+	const START_FILE = 'office_editor_start';
+
 	/**
-	 * Ask root to start the service (sudoers lets the web user run exactly
-	 * `office-editor-ctl start`, `status`, `off` and `remove`). It returns at
-	 * once; the caller polls discovery.
+	 * Start the editor. The site writes a file; a watch root keeps on that
+	 * file (joinery-office-editor-start.path, the installer's) starts the
+	 * editor's service. The web user is handed no way to manage a service:
+	 * all it can do is ask for this one start, and asking while the editor
+	 * runs does nothing. So a document opens at once whatever root is busy
+	 * with. It returns at once; the caller polls discovery.
 	 */
 	public static function requestStart() {
 		if (!self::installed()) {
 			return false;
 		}
-		$out = array();
-		$rc = 1;
-		@exec('sudo -n ' . escapeshellarg(self::CTL) . ' start 2>&1', $out, $rc);
-		if ($rc !== 0) {
-			error_log('[office_editor] start refused (' . $rc . '): ' . implode(' | ', $out));
+		$file = rtrim(PathHelper::getSiteRoot(), '/') . '/cache/' . self::START_FILE;
+		$ok = @file_put_contents($file, gmdate('Y-m-d H:i:s') . "\n") !== false;
+		if (!$ok) {
+			error_log('[office_editor] the start could not be asked for: ' . $file . ' is not writable');
 		}
-		return $rc === 0;
+		return $ok;
 	}
 
 	/**
-	 * Run `office-editor-ctl off` (the plugin is switched off) or `remove` (it is
-	 * uninstalled) as root. A server the editor was never put on has nothing to
-	 * do. Never throws.
+	 * Have root run `office-editor-ctl off` (the plugin is switched off),
+	 * through root's request queue; a caller that is root runs it itself. A server
+	 * the editor was never put on has nothing to do. Never throws. Taking the
+	 * editor off the server is the host remover's work, not this class's.
 	 *
 	 * @return array ['ok' => bool, 'message' => string]
 	 */
 	public static function hostCommand($verb) {
-		if (!in_array($verb, array('off', 'remove'), true)) {
+		if ($verb !== 'off') {
 			return array('ok' => false, 'message' => 'unknown verb ' . $verb);
 		}
 		if (!is_file(self::CTL)) {
 			return array('ok' => true, 'message' => 'the editor is not on this server');
 		}
-		$out = array();
-		$rc = 1;
-		@exec('sudo -n ' . escapeshellarg(self::CTL) . ' ' . $verb . ' 2>&1', $out, $rc);
-		$said = trim(implode(' ', $out));
+		if (!method_exists('RootRequest', 'helper')) {
+			// This plugin on a core from before helper requests: nothing to ask with.
+			return array('ok' => false, 'message' => 'This needs a newer version of Joinery itself (one whose server carries out helper requests). Upgrade the site, then try again.');
+		}
+		$run = RootRequest::helper(basename(self::CTL), array($verb));
+		if ($run['state'] === 'queued') {
+			// Root is busy and will switch it off when it is free. Until then
+			// the editor's pages answer nobody: the plugin is off.
+			return array('ok' => true, 'message' => 'the server has been asked to switch the editor off');
+		}
+		$rc = $run['code'] === null ? 1 : (int)$run['code'];
+		$said = trim(str_replace("\n", ' ', $run['output']));
 		if ($rc !== 0) {
 			return array('ok' => false, 'message' => 'office-editor-ctl ' . $verb . ' failed (' . $rc . '): ' . $said
 				. ' Run as root: sudo ' . self::CTL . ' ' . $verb);

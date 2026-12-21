@@ -128,10 +128,14 @@ if ($action) {
             case 'diagnose_url':
                 $url = LibraryFunctions::fetch_variable('diagnose_url', '', 1, '');
                 if ($url) {
-                    // Add protocol if missing
-                    if (!preg_match('/^https?:\/\//', $url)) {
-                        $url = 'http://' . $_SERVER['HTTP_HOST'] . '/' . ltrim($url, '/');
-                    }
+                    // The check is of this site's own pages. Whatever is typed, only
+                    // its path and query are kept and the address fetched is the
+                    // site's own: this page never fetches an address an admin chose.
+                    $typed = preg_match('/^https?:\/\//i', $url) ? (parse_url($url) ?: array()) : (parse_url('/' . ltrim($url, '/')) ?: array());
+                    $own = LibraryFunctions::get_absolute_url(($typed['path'] ?? '/') . (isset($typed['query']) ? '?' . $typed['query'] : ''));
+                    $other_site = isset($typed['host'])
+                        && strcasecmp((string)$typed['host'], (string)parse_url($own, PHP_URL_HOST)) !== 0 ? (string)$typed['host'] : '';
+                    $url = $own;
                     $diagnosis = StaticPageCache::diagnoseCacheability($url, true);
 
                     // Check for actual cached file and its HTML comment
@@ -167,17 +171,19 @@ if ($action) {
                     }
 
                     // Test live serving - make actual HTTP request to see if cache is served
+                    // A redirect is reported, not followed: it could lead anywhere.
                     $ch = curl_init();
                     curl_setopt($ch, CURLOPT_URL, $url);
                     curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
                     curl_setopt($ch, CURLOPT_HEADER, true);
-                    curl_setopt($ch, CURLOPT_FOLLOWLOCATION, true);
+                    curl_setopt($ch, CURLOPT_FOLLOWLOCATION, false);
+                    curl_setopt($ch, CURLOPT_PROTOCOLS, CURLPROTO_HTTP | CURLPROTO_HTTPS);
                     curl_setopt($ch, CURLOPT_TIMEOUT, 10);
                     curl_setopt($ch, CURLOPT_USERAGENT, 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36');
                     // Don't send cookies - we want to test anonymous access
                     curl_setopt($ch, CURLOPT_COOKIE, '');
 
-                    $response = curl_exec($ch);
+                    $response = $other_site === '' ? curl_exec($ch) : false;
                     $http_code = curl_getinfo($ch, CURLINFO_HTTP_CODE);
                     $header_size = curl_getinfo($ch, CURLINFO_HEADER_SIZE);
 
@@ -207,7 +213,9 @@ if ($action) {
                         $diagnosis['live_size_matches'] = $size_match;
                     } else {
                         $diagnosis['live_serving_status'] = 'failed';
-                        $diagnosis['live_error'] = 'Could not fetch URL';
+                        $diagnosis['live_error'] = $other_site !== ''
+                            ? 'This check fetches this site\'s own pages only; ' . $other_site . ' is another site.'
+                            : 'Could not fetch URL';
                     }
 
                     // Store in session for display
@@ -429,7 +437,7 @@ $page->begin_box(array('altlinks' => $altlinks));
 
                 $formwriter->begin_form();
                 $formwriter->textinput('diagnose_url', 'URL to diagnose', [
-                    'placeholder' => '/about or https://example.com/about',
+                    'placeholder' => '/about (a page of this site)',
                     'validation' => ['required' => true]
                 ]);
                 $formwriter->hiddeninput('action', '', ['value' => 'diagnose_url']);

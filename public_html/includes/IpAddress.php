@@ -14,8 +14,11 @@
  * prefix match, and matchesEntry() reads an allowlist entry, so every check
  * that asks those questions gets the same answer.
  *
- * @version 1.1
- * @changelog 1.1 - family(), network(), inPrefix(), sharePrefix(),
+ * @version 1.2
+ * @changelog 1.2 - isPublic() is the one rule for "an address on the open
+ *   internet", judged by bytes: the outbound guards and the DNS lookups ask
+ *   it, where each had a list of its own and they disagreed.
+ * 1.1 - family(), network(), inPrefix(), sharePrefix(),
  *   matchesEntry(), entryProblem().
  */
 
@@ -59,10 +62,90 @@ class IpAddress {
 		return false;
 	}
 
-	/** Is this a public address — not private, loopback, link-local, unique-local or otherwise reserved? */
+	/**
+	 * The IPv4 ranges that are not the open internet: this host, private,
+	 * carrier-grade (the tailnet's among them), loopback, link-local (the cloud
+	 * metadata address), protocol assignments, documentation, the retired 6to4
+	 * relay, benchmarking, multicast and reserved.
+	 */
+	const NOT_PUBLIC_V4 = array(
+		'0.0.0.0/8', '10.0.0.0/8', '100.64.0.0/10', '127.0.0.0/8', '169.254.0.0/16', '172.16.0.0/12',
+		'192.0.0.0/24', '192.0.2.0/24', '192.88.99.0/24', '192.168.0.0/16', '198.18.0.0/15',
+		'198.51.100.0/24', '203.0.113.0/24', '224.0.0.0/4', '240.0.0.0/4',
+	);
+
+	/** Inside 2000::/3, the parts that are not the open internet: protocol assignments (Teredo, benchmarking, ORCHID), documentation, and 3fff::/20. */
+	const NOT_PUBLIC_V6 = array('2001::/23', '2001:db8::/32', '3fff::/20');
+
+	/** The ranges set aside for examples: they route nowhere, so a test may use one as a stand-in public address. */
+	const DOCUMENTATION = array('192.0.2.0/24', '198.51.100.0/24', '203.0.113.0/24', '2001:db8::/32');
+
+	/**
+	 * For test suites only (tests/lib/harness.php sets it): the documentation
+	 * ranges, and nothing else, read as public, so a fixture can stand a
+	 * machine at an address that reaches no one. Yes or no, so it cannot be
+	 * made to pass a private or metadata address, and honoured only on the
+	 * command line: a web request always has the strict rule.
+	 */
+	public static bool $test_documentation_is_public = false;
+
+	/**
+	 * Is this an address on the open internet? The one rule every outbound
+	 * guard asks (UrlSafetyValidator, the DNS lookups) and every list of a
+	 * machine's public addresses is filtered by. Judged by the address's
+	 * bytes, never its spelling:
+	 *
+	 *   IPv4, and ::ffff:a.b.c.d   public unless in NOT_PUBLIC_V4.
+	 *   64:ff9b::/96 and 2002::/16 carry an IPv4 address (NAT64, 6to4) and
+	 *                              are judged as that address.
+	 *   any other IPv6             public only inside 2000::/3, the block
+	 *                              the internet's addresses are given from,
+	 *                              less NOT_PUBLIC_V6. So loopback,
+	 *                              link-local, unique-local, multicast,
+	 *                              ::a.b.c.d and every range not yet handed
+	 *                              out are refused without being listed.
+	 *
+	 * Anything that is not an address is not public. A trailing /prefix and
+	 * square brackets are ignored. tests/fixtures/outbound_address_cases.json
+	 * lists the cases; the relay's Go guard reads the same list.
+	 */
 	public static function isPublic(string $ip): bool {
-		$ip = trim(explode('/', trim($ip), 2)[0], " []");
-		return filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) !== false;
+		$bin = self::binary($ip);
+		if ($bin === null) {
+			return false;
+		}
+		if (strlen($bin) === 16) {
+			if (substr($bin, 0, 12) === "\x00\x64\xff\x9b" . str_repeat("\0", 8)) {
+				$bin = substr($bin, 12);
+			} elseif (substr($bin, 0, 2) === "\x20\x02") {
+				$bin = substr($bin, 2, 4);
+			}
+		}
+		$text = inet_ntop($bin);
+		if (self::$test_documentation_is_public && PHP_SAPI === 'cli') {
+			foreach (self::DOCUMENTATION as $prefix) {
+				if (self::inPrefix($text, $prefix)) {
+					return true;
+				}
+			}
+		}
+		if (strlen($bin) === 4) {
+			foreach (self::NOT_PUBLIC_V4 as $prefix) {
+				if (self::inPrefix($text, $prefix)) {
+					return false;
+				}
+			}
+			return true;
+		}
+		if (!self::inPrefix($text, '2000::/3')) {
+			return false;
+		}
+		foreach (self::NOT_PUBLIC_V6 as $prefix) {
+			if (self::inPrefix($text, $prefix)) {
+				return false;
+			}
+		}
+		return true;
 	}
 
 	/**

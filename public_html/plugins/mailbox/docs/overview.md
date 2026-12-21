@@ -3073,8 +3073,9 @@ keeps reporting it until it is gone.
 
 Beside the row is a **Destroy the old signing key** action, gated on send
 protection being on **and** every required row of the protected shape passing. It
-runs a fixed-verb root helper — `sudo -n /usr/local/sbin/joinery-dkim-remove
-<domain>`, installed by `provision_relay_main.sh` with its own sudoers line, the
+has root run a fixed-verb helper — `/usr/local/sbin/joinery-dkim-remove
+<domain>`, installed by `provision_relay_main.sh` and asked for through the
+site's root request queue (`RootRequest::helper()`), the
 domain validated against the registered set on both sides, and a `DKIM_REMOVED`
 marker the caller demands — then confirms the file is actually gone before
 reporting success. Where the helper is not installed the row falls back to the
@@ -3085,7 +3086,7 @@ person pressed it.
 **Switching send protection off puts a key back.** Once the sealed key stops
 signing, the domain's ordinary key signs again, so where it was destroyed
 `mailbox_protect_lift()` makes a fresh one through the sibling helper —
-`sudo -n /usr/local/sbin/joinery-dkim-add <domain>`, which writes `mail.private` and `mail.txt` in the layout `provision_dkim.sh`
+`/usr/local/sbin/joinery-dkim-add <domain>`, asked for the same way, which writes `mail.private` and `mail.txt` in the layout `provision_dkim.sh`
 uses, keeps a key already there, and answers `DKIM_ADDED`. The DNS plan then
 prescribes its `mail._domainkey` record and the switch-off lands on the DNS
 difference. Where the helper is not installed, the switch-off message names the
@@ -3093,10 +3094,10 @@ difference. Where the helper is not installed, the switch-off message names the
 
 **Every box with a mail server has the add helper.** The mail installer
 (`install_email.sh`) runs `provision_relay_main.sh --dkim-add-only`, which
-installs `joinery-dkim-add` and a sudoers rule for it alone
-(`/etc/sudoers.d/joinery-dkim-add`); a box that fronts a relay carries it in the
-relay helpers' rule. The helper only adds: a key already there is kept, so the
-web user can neither remove nor replace one through it. Its callers are the
+installs `joinery-dkim-add` alone; a box that fronts a relay has it with the
+other two helpers. The web user holds no sudo rule for any of them. The helper
+only adds: a key already there is kept, so the
+site can neither remove nor replace one through it. Its callers are the
 switch-off above, the DKIM row's **Make a signing key**, and
 `utils/managed_domain_prepare.php`, which runs as the web user and makes a
 managed domain's key this way.
@@ -3507,7 +3508,7 @@ registered answers ok: the removal is already done. An empty
 `tenant-set-domains` list leaves the tenant allowed nothing.
 
 The main box's half is `provisioning/provision_relay_main.sh` (root, once per
-deployment): it installs three narrow root helpers with their sudoers rule —
+deployment): it installs three narrow root helpers, which the site asks for through its root request queue —
 `joinery-mail-listener`, the guarded local-listener switch,
 `joinery-dkim-remove` and `joinery-dkim-add`. With `--dkim-add-only` it installs
 the last alone, which is what a box fronting no relay gets from the mail installer. Nothing about a relay lives on the main box's disk: the
@@ -3886,7 +3887,10 @@ inferred**: the `mailbox_local_listener` setting (`active` |
 `host.port25` / `host.postfix` / `host.checker` setup rows and
 `InboundEmailHealth::checkInboundMailServer()` compare it with reality — under
 `decommissioned`, an answering port 25 is the failure, and silence is the
-healthy state. The helper runs on the deployment's own box via a sudoers rule,
+healthy state. Root runs the helper on the deployment's own box when the site
+asks for it through its root request queue; the request's id is kept from the
+moment it is queued (`mailbox_listener_request`), and if the page never hears
+the answer its outcome is recorded when it comes (`mailbox_listener_settle()`),
 so standalone tenants get the same button with no server_manager dependency.
 
 ### Hosted relay fleet

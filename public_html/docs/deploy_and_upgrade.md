@@ -731,7 +731,7 @@ On any node detail page (`/admin/server_manager/node_detail?mgn_managed_node_id=
 ### publish_upgrade.php
 
 **Location:** `plugins/server_manager/includes/publish_upgrade.php`
-**Access:** Requires the Server Manager plugin to be active. Superadmin only (permission level 10).
+**Access:** Requires the Server Manager plugin to be active. Command line only, run as root by the site's own agent or by root's request queue; a web request to the file is answered 404 and no route names it. The Upgrades page that files a publish is superadmin only (permission level 10).
 
 **Preferred usage:** Use the **Publish Upgrade** form on the Server Manager dashboard (`/admin/server_manager`). Enter release notes and submit — the plugin dispatches a `publish_upgrade` job to the management node's own agent, which builds all archives as root. The management node is a node of itself for this: on its own Management Node page (`/admin/admin_management_node`) it connects to its own URL, and the request is approved at the top of its own Server Manager dashboard — no shell involved (`sudo /usr/local/bin/joinery-agent join --management-node=<own URL>` files the same ask from a terminal). The form says so when that has not happened yet.
 
@@ -1160,6 +1160,7 @@ writes into root's queue for the site, `/var/lib/joinery/sites/{site}/root_reque
 | `write_agent_files` | write `CLAUDE.md` and its siblings from the database |
 | `save_doc` | write one file under `docs/`, in the directory the key names |
 | `set_receives_upgrades` `{type, name, value}` | write the fork mark (`receives_upgrades`) into a theme's or plugin's live manifest: false keeps the operator's copy across deploys, true lets the next deploy replace it |
+| `host_helper` `{helper, argv, stdin?}` | run one of the plugins' root helpers in `/usr/local/sbin` with the words given (see [Root helpers](#root-helpers)) |
 
 A **name** crosses, never a command. The arguments stay in the file and are read
 by the PHP that acts on them, so nothing a web request wrote becomes a shell
@@ -1167,6 +1168,86 @@ word — and no argument names a place. `save_doc` carries the document key, and
 root derives the directory from it: `plugin/<name>/…` is that plugin's `docs/`
 and anything else is core's. `install_package` carries `<staging id>/<name>`,
 and root resolves it under `uploads/staging/` and nowhere else.
+
+### Root helpers
+
+The web user holds no sudo rule. A plugin page that needs root to change the machine (turn the mail gateway on, stop the mail listener, make or destroy a signing key, switch the document editor off) asks for one of the plugin's helpers through the queue: `RootRequest::helper($helper, $argv, $stdin, $wait)`.
+
+- **Root's list decides.** The runner (`_plugin_installers_start.sh`, `host_helper_verbs`) holds the helpers that may be named and the first word each may be given: `joinery-dkim-add` and `joinery-dkim-remove` (one word, a domain), `joinery-mail-listener` (`on`, `off`), `joinery-mail-gateway` (`on`, `off`, `status`, `csr`, `install-cert`), `office-editor-ctl` (`off`). `RootRequest::HELPERS` is the same list, so a mistake is refused before it is queued; `tests/unit/root_request_test.php` holds the two to each other. No helper's `remove` is on it: that is the plugin's host remover.
+- **Every word is held to one pattern**: a letter or digit first, then letters, digits and `. _ : , -`. The mail gateway's verbs take more words (a site, a name, addresses), at most eight; every other helper takes exactly one. No word can be an option, a path or shell syntax. The helper checks its arguments again itself. Input text (a certificate chain) is at most 64 KiB.
+- **The helper must be root's**: a regular file in `/usr/local/sbin`, owned by root, writable by nobody else. It runs for at most ten minutes and is killed if it does not stop then. Its output is the request's transcript; a helper prints nothing secret.
+- **Helper requests go first.** The runner carries them out before it converges, and looks at the queue again before it exits. On a quiet server a call is answered in a few seconds; behind an upgrade or an install it waits for that to finish.
+- **The answer may come late.** `helper()` returns `state`: `done` (with the helper's exit code and output), `refused` (nothing was asked), or `queued` (root had not answered in `$wait` seconds; `RootRequest::await($id, $seconds)` reads it later). A caller that must learn the outcome even if its own request dies during the wait passes `$asked`, which is handed the request's id the moment it is queued. So nothing is recorded on a helper's success unless it is read from a fact on disk or from the request's own outcome: the signing key helpers' callers look at the key file, the mail listener keeps the request's id from the moment it is queued and records its outcome if the page never heard it (`mailbox_listener_settle()`), and the mail gateway holds its switch to the files its helper keeps (`MailAppGateway::settle()`).
+- **A button that is several calls in a row runs them in a background worker**, not in its request: `MailAppGateway::startChain()` starts `plugins/mail_apps/utils/gateway_chain.php`, which holds one kernel lock for the whole change and writes each step to a record the page shows.
+- **A caller that is already root runs the helper itself** (an upgrade switching a plugin off): a request made there would wait on the runner that is running it.
+- **A test never reaches a helper.** The test harness answers every `RootRequest::helper()` call `refused` unless the suite stands in its own answer (`RootRequest::$helper_stand_in`).
+
+Starting the document editor is not a request: the site writes a file and a path unit of root's starts the service (see the office editor plugin's overview). The web user holds no right over any service.
+
+### The PHP service's fence
+
+On a standalone server PHP-FPM runs inside a set of systemd restrictions, written by `host_housekeeping.sh` (section 12) as `/etc/systemd/system/php{version}-fpm.service.d/joinery-sandbox.conf` for every PHP-FPM version on the machine. A site container is not fenced this way: it has no systemd, and its runtime confines it.
+
+**What the fence does.** PHP runs as the web user from its first process and cannot become root (`NoNewPrivileges`, so sudo and every setuid program refuse). The disk is read-only to it (`ProtectSystem=strict`) except:
+
+| Writable | Why |
+|---|---|
+| `{site}/uploads`, `static_files`, `cache`, `logs`, `backups`, `storage`, for every site in `/var/www/html` | The site's data folders |
+| `{site}/config/backup-ledger`, for every site that has one (its arrival restarts PHP once) | The backup engine's record of what it uploaded, the one folder inside `config/` the web user owns; a backup started from the Backups page writes it |
+| `/var/lib/php` | Sessions |
+| `/run/php` | The pool's sockets |
+| `/var/lib/joinery/sites` | The root request queue |
+| `/var/log/joinery-php` | PHP-FPM's own log, `php{version}-fpm.log` (rotated by `/etc/logrotate.d/joinery-php`) |
+
+The code tree, `vendor`, `config`, `/etc` and `/usr` are not writable. Nothing runs from a folder PHP can write, nor from `/tmp`, `/var/tmp` or `/dev/shm` (`NoExecPaths`, and `memfd_create` is refused), though a script handed to an interpreter already on the machine still runs. PHP has its own empty `/tmp`, does not see `/home` or other users' processes, cannot make memory that is both writable and executable, and cannot reach a cloud provider's metadata address (`IPAddressDeny`). `systemd-analyze security php{version}-fpm` scores it about 3.4, against 9.6 unfenced.
+
+**What goes with it.** The same section writes three PHP settings files: `pool.d/zz-joinery-sandbox.conf` (the log's place, and `PHP_INI_SCAN_DIR` so a command-line PHP a page starts also reads `/etc/joinery/php-web-cli.d`), `conf.d/99-joinery-sandbox.ini` and `/etc/joinery/php-web-cli.d/joinery-sandbox.ini` (both `pcre.jit=0`: the regex compiler cannot run under the fence; cron's PHP keeps it). It writes `/etc/joinery/jail-roots`, the site roots and `/usr`, which is where the parser jail's daemon may be granted reads, so the fence and the jail follow a new site together. The fence settings of a PHP version that is no longer installed are removed, and the host report reads the fence only from the versions that are there.
+
+**When it is written.** All three must hold, or no file is written and the run says which did not:
+
+1. sudo lets the web user run nothing (`sudo -l -U www-data`). The section first removes the four sudo rule files plugins once wrote, by name.
+2. The parser jail's launcher is absent, or its daemon runs a command for a caller that may not gain privileges.
+3. Every site set up on the machine (a folder in `/var/www/html` with a config file) is on a release that knows the fence: its tree has `includes/php_sandbox_proof_route.php`. One PHP service serves every site, so one site on an older release, which still reaches root through sudo, holds the fence off them all and is named in the reason. A folder counts whether Apache serves it or not: a set-aside copy of an old site holds the fence off the machine until it is moved out of `/var/www/html`.
+
+A server already fenced stays fenced when one stops holding, and the run warns. A machine where any site's tree belongs to a developer is left alone unless `/etc/joinery/php-sandbox.on` exists. `/etc/joinery/php-sandbox.off` takes the fence off a machine and keeps it off.
+
+**It proves itself.** When a file changed (the first fence, or a site added or removed) the service is restarted and every site Apache serves is asked for `/php_sandbox_proof` over loopback. Each site is asked once before the restart as well: one that does not answer even then (its database down, a fatal error) after three tries is named in the run and not asked afterwards, so a site broken for a reason of its own never takes the fence off the others. Its name is kept in `/var/lib/joinery/php-sandbox.silent`, and every later run asks it once, with no restart: when it proves itself it leaves the list, when it answers and does not, the fence is taken back as below, and while it stays silent the run says so. The proof: PHP writes and removes a file in each of the site's data folders and its request queue, says whether it is fenced, and seals a secret to a new key and opens it again (`PhpSandbox::proof()`). The page answers only a loopback request carrying a token root wrote a moment before into `/var/lib/joinery/sites/{site}/php_sandbox_proof` and removes afterwards; anyone else gets the site's not-found page. A site that does not prove itself within 15 seconds: the fence is removed whole, PHP restarted, the run fails (a failed converge), and `/var/lib/joinery/php-sandbox.failed` records the release and the reason. No fence is written again while that mark names the running release or a newer one; a newer release clears it and tries again. A run killed between the restart and the end of the proof leaves `/var/lib/joinery/php-sandbox.proving`, and the next run restarts and proves again.
+
+**Reading the state.** `host_report.sh` reports `php_sandbox`: its `state` is `fenced`, or `not_fenced` with the reason the section left in `/var/lib/joinery/php-sandbox.why`; its `binding` is `startup`, or `any_page` with the reason section 13 left in `/var/lib/joinery/php-ffi-preload.why`. The node's Overview tab shows them as "PHP fence" and "PHP binds system libraries". The agent words `php_sandbox_status` (the state in full, with a count per site of the writes the fence has refused since PHP started) and `php_sandbox` (`off` writes the off switch, `on` removes it and a failed proof's marks; either then runs housekeeping) are the node's Overview tab's Fence details, Take the fence off and Try the fence again; on the machine the same is `bash maintenance_scripts/sysadmin_tools/php_sandbox.sh status|off|on` as root. In PHP, `PhpSandbox::fenced()` reads the kernel's flag for the running process. On a fenced server the test dashboard does not run suites; it names the terminal command.
+
+### System libraries are bound only at PHP's start
+
+Post-quantum sealing calls OpenSSL directly through FFI. With `ffi.enable = On` any PHP code may bind any function of any library on the machine; on a standalone server `host_housekeeping.sh` (section 13) narrows that to `ffi.enable=preload`, under which only code loaded when PHP-FPM starts may bind.
+
+- **The one class that binds** is a copy root keeps of the newest release's `includes/MlKem768.php` among the sites on the machine, under the class name `JoineryMlKemBound`, at `/usr/local/lib/joinery/ffi/JoineryMlKemBound.php`. It is taken only from a file that is root's in a tree that is root's, checked with `php -l` and moved into place whole. `/usr/local/lib/joinery/ffi/preload.php` loads it at start; a copy that is missing or broken is skipped, PHP starts, and sealing reports itself unavailable until the next converge puts the copy back, restarts PHP and says so as a warning.
+- **The tree's `MlKem768`** hands its work to `JoineryMlKemBound` when that class is loaded and does the work itself otherwise (command-line PHP, a container, a server without the copy). Nothing in a site's tree is loaded at PHP's start.
+- **The settings** are one file per PHP-FPM version, `conf.d/99-joinery-ffi.ini` (`ffi.enable=preload`, `opcache.preload`, `opcache.preload_user`), read after `php.ini`, whose `ffi.enable = On` stays and is what the machine falls back to when the file is removed. Command-line PHP is not touched: cron seals as before.
+- **A page's own `FFI::cdef()` or `FFI::new()` is refused.** A function `MlKem768` already declared can still be called by code that reaches the bound handle by reflection.
+- **Every site must hand off.** The settings are written only when every site set up on the machine has a `MlKem768` that hands its work to the bound class; a site on an older release would lose sealing, so it keeps binding as it was for the whole server and is named in the reason.
+- **What it does not stop.** A page can start command-line PHP, where binding is always allowed, so a library function run as the web user inside the fence stays reachable. What start-up binding takes away is binding inside the PHP-FPM worker itself: its memory, other requests' data, and the code cache every site on the server runs from. A child process reaches none of those.
+- **A change is proven** as the fence's is: PHP is restarted when the settings file or the copy changed (so a release that changes `MlKem768.php` restarts PHP-FPM), and every site answers `bound=1` and `sealing=ok` on its proof page; a site silent at the time is kept in `/var/lib/joinery/php-ffi-preload.silent` and asked by later runs, as for the fence. Otherwise the settings file is removed, PHP restarted, the run fails, and `/var/lib/joinery/php-ffi-preload.failed` holds it off for that release.
+- It stands apart from the fence: either can be on without the other. `/etc/joinery/php-sandbox.off` removes both, and a developer's box gets neither unless `/etc/joinery/php-sandbox.on` exists. One PHP service serves every site on a server, so sites on different releases share the newest release's copy.
+
+### A file function of web PHP opens no web address
+
+`host_housekeeping.sh` (section 4) holds `allow_url_fopen = Off` in every PHP-FPM `php.ini`, on every server, a site container and a developer box included. Under it `file_get_contents()`, `fopen()`, `copy()` and their like refuse an `http://`, `https://` or `ftp://` address on a web request, so a file name an attacker reaches is never a fetch.
+
+- **What still works:** curl, which every fetch of the platform uses; sockets (mail, TLS); local files.
+- **Command-line PHP** keeps PHP's default, On: an upgrade, a scheduled task and a test are not web requests.
+- **A line set back to On** is rewritten at the next run, and PHP-FPM restarted once. A `php.ini` that cannot be written is a housekeeping warning.
+- **A file read after `php.ini` that turns it back on** (a `conf.d` settings file, or a pool's `php_admin_value`, `php_admin_flag`, `php_value` or `php_flag`) is an owner's file: housekeeping names it in a warning on every run and changes nothing in it.
+- The helpers are `host_files_ensure_url_open_off()` and `host_files_url_open_overrides()` in `_host_files.sh`; a first install's tuning applies it too.
+
+### PostgreSQL's fence
+
+On a standalone server each PostgreSQL cluster runs inside a set of systemd restrictions of its own, written by `host_housekeeping.sh` (section 14) as `/etc/systemd/system/postgresql@{version}-{cluster}.service.d/joinery-sandbox.conf`, one file per cluster. A cluster made since the last run (`pg_createcluster`, an OS upgrade's `pg_upgradecluster`) has no file and runs unfenced until the next run fences and proves it. Such a cluster also has no connection logging: section 5 writes `conf.d/10-joinery-logging.conf` (each connection logged with the client's address, the file `install.sh` writes at a first install) to any cluster without one and reloads PostgreSQL. A file of that name already there is left as it is. **A cluster's settings folder belongs to the database user, and no script writes into it as root.** `install.sh`, `_pg_admin.sh`, `host_housekeeping.sh` and `tune_postgres_memory.sh` read and write `pg_hba.conf`, `pg_ident.conf`, `postgresql.conf` and the files in `conf.d` through `host_files_owner_read`, `host_files_owner_write` and `host_files_owner_remove` (`_host_files.sh`). They act as the owner of the path (from the file's folder up to `/`, the first folder that is not root's: `/etc/postgresql` and the version folder are the database user's too) and refuse a link that is not root's anywhere on it. Root acting there would follow a link that user planted, and make, overwrite, hand over or copy out whatever file it names. `installer_contract_test.php` fails on a line in those scripts that writes there any other way. A cluster that does not restart inside its fence has the fence taken back and held off for the release, unless it does not start without the fence either: then the fence is not the cause, nothing is held off, and the first run that finds the cluster running fences it again. A fenced cluster that checkpoints has passed its proof; `jit` found on there (an `ALTER SYSTEM`) is warned of and fails the run, and the fence stays.
+
+- **What it does.** The disk is read-only to the database except the cluster's data folder (as `pg_lsclusters` gives it), the folder a tablespace or a moved write-ahead log points to, `/run/postgresql` and `/var/log/postgresql`. A tablespace's folder is taken only when it is the database user's own and holds a `PG_*` folder. The cluster has its own empty `/tmp` (a `COPY ... TO '/tmp/...'` lands there), does not see `/home` or devices, cannot gain privileges, and cannot make memory that is both writable and executable.
+- **The query compiler is off.** That last restriction stops PostgreSQL's query compiler, which fails a query outright where the planner chose to compile it. The section writes `conf.d/joinery-jit.conf` in each cluster: `jit = off`, and `jit_provider = 'joinery_none'`, a library that does not exist, so a session that turns `jit` back on runs its query uncompiled with no error. A cluster whose `postgresql.conf` reads no `conf.d` folder, or whose data folder cannot be read, gets no fence, and the reason is kept.
+- **It proves itself.** Only a running cluster whose own files change is restarted, once; the others are not touched. It must then answer a `CHECKPOINT` and report `jit` off within 30 seconds. One that does not: every settings file and compiler file on the machine is removed, the fenced clusters restarted, the run fails, and `/var/lib/joinery/postgresql-sandbox.failed` holds the fence off for that release and until a newer one. A stopped cluster gets no file: it is fenced by the first run that finds it running, so every fence is a proven one. Sizing the database never restarts it; this section restarts it only when one of its own files changed.
+- **It waits for a backup.** While `pg_dump`, `pg_dumpall`, `pg_restore` or `pg_basebackup` runs, a change is not made; the next run makes it.
+- **Switches.** `/etc/joinery/postgresql-sandbox.off` takes the fence off the machine and keeps it off. A developer box is left alone unless `/etc/joinery/postgresql-sandbox.on` exists. A site container is not touched.
+- **Reading the state.** `host_report.sh` reports `postgresql_sandbox`: `fenced` when every cluster has its file, else `not_fenced` with the reason the section left in `/var/lib/joinery/postgresql-sandbox.why`; the node's Overview tab shows it as "PostgreSQL fence".
 
 ### Scripts root starts
 
@@ -1550,8 +1631,8 @@ workers the plan gives (80) plus 20.
 
 **One site directly on a machine.** A machine runs one site directly (with its own test site,
 which shares its PHP workers); `install.sh site` refuses a second. Several sites share a
-machine as containers, each sized from a budget of its own. The root helpers a site calls
-through sudo (the mail gateway, the mail listener, DKIM key removal, the office editor) and the
+machine as containers, each sized from a budget of its own. The root helpers a site asks for
+through its root request queue (the mail gateway, the mail listener, the DKIM key helpers, the office editor) and the
 document parser's jail serve that one site and its test site: a helper takes a site or domain
 name and does not check that it belongs to the caller, because on the machine there is no other.
 

@@ -168,6 +168,49 @@ else
     echo "  NOTE: the installed launcher has no --stdin-file; its rows run once install_parser_jail.sh installs launcher 2.2.0"
 fi
 
+if grep -aq 'JOINERY_JAIL_FEATURES=[a-z,-]*socket' "$LAUNCHER" && command -v setpriv >/dev/null 2>&1; then
+    # The second entrance (launcher 2.3.0, specs/php_service_sandbox.md Piece 2):
+    # a caller the kernel forbids new privileges gets nothing from the setuid
+    # bit, and its launcher hands the run to the launcher's daemon. setpriv
+    # makes this shell such a caller. The daemon serves the web user and root
+    # alone, so who runs this gate decides which rows can run; the launcher's
+    # own tests (go test) and the spec's live checks cover the rest.
+    echo "== the socket entrance =="
+    NNP="setpriv --no-new-privs"
+    SOCK=/run/joinery-jail/launch.sock
+    # Never asked as root: root's request is the real thing.
+    if [ "$(id -u)" != 0 ]; then
+        chk "only root starts the daemon" "$("$LAUNCHER" --daemon --peer=www-data 2>&1 | grep -c 'started by root')" "1"
+        chk "only the daemon starts a serving process" "$("$LAUNCHER" --serve 2>&1 | grep -c "started by the launcher's daemon")" "1"
+    fi
+    if [ ! -S "$SOCK" ] && [ "$(id -u)" != 0 ]; then
+        chk "with no daemon the launcher refuses and says why" \
+            "$($NNP "$LAUNCHER" --timeout=5 -- /usr/bin/id -u 2>&1 | grep -c 'daemon does not answer')" "1"
+        echo "  NOTE: the launcher's daemon is not running here; its rows run where it is (a systemd host after install_parser_jail.sh)"
+    elif [ "$(id -u)" = 0 ]; then
+        # Root is root with or without the setuid bit, so it never takes this entrance.
+        echo "  NOTE: run as root, which always uses the direct entrance; the socket's rows run as the web user"
+    elif [ "$(id -un)" = "www-data" ]; then
+        chk "the socket is root's, open to the web user's group alone" "$(stat -c '%U %a' "$SOCK")" "root 660"
+        chk "a caller that may not gain privileges runs as the jail user" "$($NNP "$LAUNCHER" --timeout=5 -- /usr/bin/id -u 2>&1)" "$JAIL_UID"
+        chk "its exit code and input pass through" "$(printf 'hello' | $NNP "$LAUNCHER" --timeout=5 -- /bin/cat; $NNP "$LAUNCHER" --timeout=5 -- /bin/sh -c 'exit 7'; echo ":$?")" "hello:7"
+        start=$(date +%s)
+        $NNP "$LAUNCHER" --timeout=1 -- /bin/sleep 10 >/dev/null 2>&1; code=$?
+        chk "its deadline exits 124, promptly" "$code:$(( $(date +%s) - start < 5 ))" "124:1"
+        mine="$(mktemp -d)"; cp /usr/bin/qpdf "$mine/prog" 2>/dev/null || cp /usr/bin/php "$mine/prog"; chmod 755 "$mine" "$mine/prog"
+        chk "a program the caller wrote is not runnable through the socket" \
+            "$($NNP "$LAUNCHER" --timeout=5 -- "$mine/prog" --version 2>&1 | grep -c 'not a runnable program')" "1"
+        rm -rf "$mine"
+        chk "a read outside the listed folders is refused" \
+            "$($NNP "$LAUNCHER" --timeout=5 --read=/etc/hostname -- /bin/cat /etc/hostname >/dev/null 2>&1; echo $?)" "125"
+    else
+        chk "the daemon refuses a caller that is not the web user" \
+            "$($NNP "$LAUNCHER" --timeout=5 -- /usr/bin/id -u >/dev/null 2>&1; echo $?)" "125"
+    fi
+else
+    echo "  NOTE: the installed launcher has no socket entrance; its rows run once install_parser_jail.sh installs launcher 2.3.0"
+fi
+
 echo "== limits the kernel enforces =="
 start=$(date +%s)
 "$LAUNCHER" --timeout=1 -- /bin/sleep 10 >/dev/null 2>&1; code=$?

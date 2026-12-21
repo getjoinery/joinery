@@ -4,7 +4,7 @@
 # tier: safe
 # env: any
 # needs: []
-# timeout: 60
+# timeout: 150
 # covers: [maintenance_scripts/install_tools/host_housekeeping.sh, maintenance_scripts/sysadmin_tools/tune_php_fpm.sh, maintenance_scripts/sysadmin_tools/tune_postgres_memory.sh, maintenance_scripts/sysadmin_tools/_memory_plan.sh, maintenance_scripts/install_tools/_host_files.sh, maintenance_scripts/install_tools/_kernel_settings.sh, public_html/includes/cloudflare_ip_ranges.txt]
 #
 # host_housekeeping.sh (specs/post_release_fleet_defects.md B2) run in its
@@ -314,7 +314,7 @@ chk "the journal cap absent: written" "$(grep -c '^SystemMaxUse=100M$' "$RH/etc/
 chk "php.ini absent: rebuilt from php.ini-production and tuned" "$(grep -cE '^(upload_max_filesize = 32M|date.timezone = UTC)$' "$RH/etc/php/8.3/fpm/php.ini" 2>/dev/null)" "2"
 chk "the tuning leaves the PostgreSQL extensions to conf.d" "$(grep -c '^;extension=pdo_pgsql$' "$RH/etc/php/8.3/fpm/php.ini" 2>/dev/null)" "1"
 chk "a php.ini that exists keeps its own settings" "$(grep -c '^memory_limit = 999M$' "$RH/etc/php/8.1/fpm/php.ini")" "1"
-chk "and gains only ffi.enable = On (post-quantum sealing), upload progress off (CVE-2026-115560) and a two-hour session lifetime" "$(grep -vcE '^(memory_limit = 999M|\[ffi\]|ffi\.enable = On|\[Session\]|session\.upload_progress\.enabled = Off|session\.gc_maxlifetime = 7200|)$' "$RH/etc/php/8.1/fpm/php.ini"):$(grep -c '^ffi.enable = On$' "$RH/etc/php/8.1/fpm/php.ini"):$(grep -c '^session.upload_progress.enabled = Off$' "$RH/etc/php/8.1/fpm/php.ini"):$(grep -c '^session.gc_maxlifetime = 7200$' "$RH/etc/php/8.1/fpm/php.ini")" "0:1:1:1"
+chk "and gains only ffi.enable = On (post-quantum sealing), upload progress off (CVE-2026-115560), no web address through a file function and a two-hour session lifetime" "$(grep -vcE '^(memory_limit = 999M|\[ffi\]|ffi\.enable = On|\[Session\]|session\.upload_progress\.enabled = Off|session\.gc_maxlifetime = 7200|\[PHP\]|allow_url_fopen = Off|)$' "$RH/etc/php/8.1/fpm/php.ini"):$(grep -c '^ffi.enable = On$' "$RH/etc/php/8.1/fpm/php.ini"):$(grep -c '^session.upload_progress.enabled = Off$' "$RH/etc/php/8.1/fpm/php.ini"):$(grep -c '^session.gc_maxlifetime = 7200$' "$RH/etc/php/8.1/fpm/php.ini"):$(grep -c '^allow_url_fopen = Off$' "$RH/etc/php/8.1/fpm/php.ini")" "0:1:1:1:1"
 chk "and says the session lifetime is held" "$(printf '%s\n' "$out" | grep -c '8.1/fpm/php.ini: session.gc_maxlifetime = 7200')" "1"
 chk "the rebuilt php.ini keeps sessions two hours from the tuning" "$(grep -c '^session.gc_maxlifetime = 7200$' "$RH/etc/php/8.3/fpm/php.ini")" "1"
 chk "and says so" "$(printf '%s\n' "$out" | grep -c '8.1/fpm/php.ini: ffi.enable = On')" "1"
@@ -344,6 +344,42 @@ chk "session.gc_maxlifetime = 1440 is raised to 7200 in place" "$(grep -c '^sess
 printf 'upload_max_filesize = 64M\nffi.enable = On\nsession.upload_progress.enabled = Off\nsession.gc_maxlifetime = 86400\n' > "$RH/etc/php/8.3/fpm/php.ini"
 JOINERY_HOUSEKEEPING_ROOT="$RH" bash "$SCRIPT" >/dev/null 2>&1
 chk "an owner's longer session lifetime is kept" "$(grep -c '^session.gc_maxlifetime = 86400$' "$RH/etc/php/8.3/fpm/php.ini"):$(grep -c '7200' "$RH/etc/php/8.3/fpm/php.ini")" "1:0"
+# A file function of web PHP opens no web address: On is rewritten in place,
+# a commented default gains the line under it, and the command line's php.ini
+# is never touched.
+mkdir -p "$RH/etc/php/8.3/cli"
+printf 'allow_url_fopen = On\n' > "$RH/etc/php/8.3/cli/php.ini"
+printf 'upload_max_filesize = 64M\nffi.enable = On\nsession.upload_progress.enabled = Off\nsession.gc_maxlifetime = 7200\nallow_url_fopen = On\nallow_url_include = Off\n' > "$RH/etc/php/8.3/fpm/php.ini"
+out="$(JOINERY_HOUSEKEEPING_ROOT="$RH" bash "$SCRIPT" 2>&1)"
+chk "allow_url_fopen = On is rewritten to Off in place, and nothing else moves" "$(grep -c '^allow_url_fopen = Off$' "$RH/etc/php/8.3/fpm/php.ini"):$(grep -c 'allow_url_fopen = On' "$RH/etc/php/8.3/fpm/php.ini"):$(grep -c '^allow_url_include = Off$' "$RH/etc/php/8.3/fpm/php.ini"):$(wc -l < "$RH/etc/php/8.3/fpm/php.ini" | tr -d ' ')" "1:0:1:6"
+chk "and says so, once" "$(printf '%s\n' "$out" | grep -c '8.3/fpm/php.ini: allow_url_fopen = Off')" "1"
+chk "the command line's php.ini keeps its own" "$(cat "$RH/etc/php/8.3/cli/php.ini")" "allow_url_fopen = On"
+out="$(JOINERY_HOUSEKEEPING_ROOT="$RH" bash "$SCRIPT" 2>&1)"
+chk "a second converge says nothing of it" "$(printf '%s\n' "$out" | grep -c 'allow_url_fopen')" "0"
+printf 'upload_max_filesize = 64M\nffi.enable = On\nsession.upload_progress.enabled = Off\nsession.gc_maxlifetime = 7200\n;allow_url_fopen = On\n' > "$RH/etc/php/8.3/fpm/php.ini"
+JOINERY_HOUSEKEEPING_ROOT="$RH" bash "$SCRIPT" >/dev/null 2>&1
+chk "a commented default gains the line under it" "$(sed -n '5,6p' "$RH/etc/php/8.3/fpm/php.ini" | tr '\n' '|')" ";allow_url_fopen = On|allow_url_fopen = Off|"
+printf 'upload_max_filesize = 64M\nffi.enable = On\nsession.upload_progress.enabled = Off\nsession.gc_maxlifetime = 7200\nallow_url_fopen = Off\nallow_url_fopen = 1\n' > "$RH/etc/php/8.3/fpm/php.ini"
+JOINERY_HOUSEKEEPING_ROOT="$RH" bash "$SCRIPT" >/dev/null 2>&1
+chk "a later line that turns it back on is rewritten too (PHP keeps the last)" "$(grep -c '^allow_url_fopen = Off$' "$RH/etc/php/8.3/fpm/php.ini"):$(grep -c 'allow_url_fopen = 1' "$RH/etc/php/8.3/fpm/php.ini")" "2:0"
+# PHP keeps the last line, and a comment after the value does not hide it.
+printf 'upload_max_filesize = 64M\nffi.enable = On\nsession.upload_progress.enabled = Off\nsession.gc_maxlifetime = 7200\nallow_url_fopen = Off\nallow_url_fopen = On ; back on for the importer\n' > "$RH/etc/php/8.3/fpm/php.ini"
+out="$(JOINERY_HOUSEKEEPING_ROOT="$RH" bash "$SCRIPT" 2>&1)"
+chk "a later On with a comment after it is not read as held, and is rewritten" "$(printf '%s\n' "$out" | grep -c '8.3/fpm/php.ini: allow_url_fopen = Off'):$(grep -c '^allow_url_fopen = Off$' "$RH/etc/php/8.3/fpm/php.ini"):$(grep -ci 'allow_url_fopen = On' "$RH/etc/php/8.3/fpm/php.ini")" "1:2:0"
+printf 'upload_max_filesize = 64M\nffi.enable = On\nsession.upload_progress.enabled = Off\nsession.gc_maxlifetime = 7200\nallow_url_fopen = Off ; held by the platform\n' > "$RH/etc/php/8.3/fpm/php.ini"
+before="$(cksum < "$RH/etc/php/8.3/fpm/php.ini")"
+out="$(JOINERY_HOUSEKEEPING_ROOT="$RH" bash "$SCRIPT" 2>&1)"
+chk "an Off with a comment after it is held: nothing written, nothing said" "$( [ "$(cksum < "$RH/etc/php/8.3/fpm/php.ini")" = "$before" ] && echo same):$(printf '%s\n' "$out" | grep -c 'allow_url_fopen')" "same:0"
+# An owner's file read after php.ini that turns it back on is named, never rewritten.
+mkdir -p "$RH/etc/php/8.3/fpm/pool.d" "$RH/etc/php/8.3/fpm/conf.d"
+printf 'allow_url_fopen = On\n' > "$RH/etc/php/8.3/fpm/conf.d/90-owner.ini"
+printf 'allow_url_fopen = Off\n' > "$RH/etc/php/8.3/fpm/conf.d/91-off.ini"
+printf '[www]\nphp_admin_flag[allow_url_fopen] = on\n' > "$RH/etc/php/8.3/fpm/pool.d/www.conf"
+printf '[other]\n;php_admin_flag[allow_url_fopen] = on\nphp_admin_value[memory_limit] = 64M\n' > "$RH/etc/php/8.3/fpm/pool.d/other.conf"
+out="$(JOINERY_HOUSEKEEPING_ROOT="$RH" bash "$SCRIPT" 2>&1)"; rc=$?
+chk "a conf.d file and a pool that turn it back on are each named in a warning, the run does not fail, and neither file changes" "$rc:$(printf '%s\n' "$out" | grep -c 'turns allow_url_fopen back on for web PHP'):$(printf '%s\n' "$out" | grep -c 'WARNING - .*conf.d/90-owner.ini turns'):$(printf '%s\n' "$out" | grep -c 'WARNING - .*pool.d/www.conf turns'):$(cat "$RH/etc/php/8.3/fpm/conf.d/90-owner.ini")" "0:2:1:1:allow_url_fopen = On"
+rm -rf "${RH:?}/etc/php/8.3/fpm/pool.d" "${RH:?}/etc/php/8.3/fpm/conf.d"
+rm -rf "${RH:?}/etc/php/8.3/cli"
 # A php.ini an owner set to preload, PHP's default: held at On on every converge.
 printf 'upload_max_filesize = 64M\n[ffi]\nffi.enable = preload\n' > "$RH/etc/php/8.3/fpm/php.ini"
 out="$(JOINERY_HOUSEKEEPING_ROOT="$RH" bash "$SCRIPT" 2>&1)"
@@ -632,6 +668,20 @@ out="$(JOINERY_HOUSEKEEPING_ROOT="$PG" bash "$SCRIPT" x "$T/pg-local-site" 2>&1)
 chk "a standalone server already local keeps its rules byte for byte" "$(cmp -s "$T/pg-local.hba" "$PG/etc/postgresql/16/main/pg_hba.conf" && echo same)" "same"
 chk "and gains the listen drop-in" "$(cat "$PG/etc/postgresql/16/main/conf.d/99-joinery-local-only.conf" 2>/dev/null | tail -1)" "listen_addresses = 'localhost'"
 chk "without a restart, since it was already listening on localhost" "$(printf '%s\n' "$out" | grep -c 'restarting it')" "0"
+chk "a cluster with no connection logging file gets one, as the installer writes it" "$(grep -cxE "log_connections = on|log_disconnections = off|log_line_prefix = '%m \[%p\] %q%u@%d %h '" "$PG/etc/postgresql/16/main/conf.d/10-joinery-logging.conf" 2>/dev/null)/$(printf '%s\n' "$out" | grep -c '10-joinery-logging.conf (connections are logged')" "3/1"
+printf '# mine\nlog_connections = off\n' > "$PG/etc/postgresql/16/main/conf.d/10-joinery-logging.conf"
+out2="$(JOINERY_HOUSEKEEPING_ROOT="$PG" bash "$SCRIPT" x "$T/pg-local-site" 2>&1)"
+chk "a file of that name already there is an owner's: kept, and nothing said" "$(head -1 "$PG/etc/postgresql/16/main/conf.d/10-joinery-logging.conf")/$(printf '%s\n' "$out2" | grep -c 'joinery-logging')" "# mine/0"
+rm -f "$PG/etc/postgresql/16/main/conf.d/10-joinery-logging.conf" "$PG/etc/postgresql/16/main/conf.d/99-joinery-local-only.conf"
+ln -s "$T/planted-new" "$PG/etc/postgresql/16/main/conf.d/10-joinery-logging.conf"
+echo "someone's file" > "$T/planted-old"; ln -s "$T/planted-old" "$PG/etc/postgresql/16/main/conf.d/99-joinery-local-only.conf"
+out3="$(JOINERY_HOUSEKEEPING_ROOT="$PG" bash "$SCRIPT" x "$T/pg-local-site" 2>&1)"
+chk "a link planted in conf.d is never written through: no file made, none overwritten, and the pin's refusal is said (review F1)" "$([ -e "$T/planted-new" ] && echo made || echo none)/$(cat "$T/planted-old")/$(printf '%s\n' "$out3" | grep -c '99-joinery-local-only.conf could not be written')" "none/someone's file/1"
+rm -f "$PG/etc/postgresql/16/main/conf.d/10-joinery-logging.conf" "$PG/etc/postgresql/16/main/conf.d/99-joinery-local-only.conf"
+mv "$PG/etc/postgresql/16/main/conf.d" "$T/real-confd"; ln -s "$T/real-confd" "$PG/etc/postgresql/16/main/conf.d"
+out3="$(JOINERY_HOUSEKEEPING_ROOT="$PG" bash "$SCRIPT" x "$T/pg-local-site" 2>&1)"
+chk "nor through a conf.d that is itself a link" "$(ls "$T/real-confd" | grep -c joinery)" "0"
+rm -f "$PG/etc/postgresql/16/main/conf.d"; mv "$T/real-confd" "$PG/etc/postgresql/16/main/conf.d"
 
 PG="$T/pg-open"; mkpg "$PG" '*' 'local   all             postgres                                md5\nhost    all             all             127.0.0.1/32            md5\nhost    all             all             0.0.0.0/0               md5\nhost    all             all             ::/0                    md5\ninclude_dir extra.d\n'
 out="$(JOINERY_HOUSEKEEPING_ROOT="$PG" bash "$SCRIPT" x "$T/pg-open-site" 2>&1)"
@@ -640,6 +690,37 @@ chk "an open standalone server loses every network rule and include" "$(grep -cE
 chk "and keeps its local and loopback rules" "$(grep -cE '^(local|host +all +all +127\.0\.0\.1/32)' "$PG/etc/postgresql/16/main/pg_hba.conf")" "2"
 chk "the original is kept beside it" "$(grep -c '0\.0\.0\.0/0' "$PG/etc/postgresql/16/main/pg_hba.conf.pre-local-only")" "1"
 chk "and PostgreSQL is restarted onto localhost" "$(printf '%s\n' "$out" | grep -c "was listening on '\*': restarting it on localhost only")" "1"
+# The settings folder is the database user's: a link planted in it is never
+# read or written through (review F1 of 2026-12-21, B15).
+PGL="$T/pg-link"; mkpg "$PGL" '*' 'local   all             postgres                                md5\nhost    all             all             0.0.0.0/0               md5\n'
+echo "a secret" > "$T/hba-secret"; echo "someone's file" > "$T/hba-victim"
+ln -s "$T/hba-victim" "$PGL/etc/postgresql/16/main/pg_hba.conf.pre-local-only"
+out="$(JOINERY_HOUSEKEEPING_ROOT="$PGL" bash "$SCRIPT" x "$T/pg-link-site" 2>&1)"
+chk "a link where the original would be kept is not written through, and the rules are still made local" "$(cat "$T/hba-victim")/$(grep -c '0\.0\.0\.0/0' "$PGL/etc/postgresql/16/main/pg_hba.conf")" "someone's file/0"
+rm -f "$PGL/etc/postgresql/16/main/pg_hba.conf" "$PGL/etc/postgresql/16/main/pg_hba.conf.pre-local-only"; ln -s "$T/hba-secret" "$PGL/etc/postgresql/16/main/pg_hba.conf"
+out="$(JOINERY_HOUSEKEEPING_ROOT="$PGL" bash "$SCRIPT" x "$T/pg-link-site" 2>&1)"
+chk "a link in pg_hba.conf's place is not read, not written, and said" "$(cat "$T/hba-secret")/$(ls "$PGL/etc/postgresql/16/main" | grep -c pre-local-only)/$(printf '%s\n' "$out" | grep -c 'pg_hba.conf could not be read')" "a secret/0/1"
+# The helpers themselves (_host_files.sh): the account and the refusal come
+# from the whole path, not the last folder (review F1, F6, F7 of 2026-12-21).
+(
+    . "$(dirname "$SCRIPT")/_host_files.sh"
+    H="$T/owner-helpers"; mkdir -p "$H/etc/postgresql/16/real-main/conf.d" "$H/elsewhere/conf.d"
+    echo "another service's" > "$H/elsewhere/conf.d/keep.conf"
+    ln -s "$H/elsewhere" "$H/etc/postgresql/16/main"
+    echo x | host_files_owner_write "$H/etc/postgresql/16/main/conf.d/20-joinery-memory.conf"; w=$?
+    host_files_owner_read "$H/etc/postgresql/16/main/conf.d/keep.conf" >/dev/null 2>&1; r=$?
+    host_files_owner_remove "$H/etc/postgresql/16/main/conf.d/keep.conf"; d=$?
+    echo "$w/$r/$d/$(ls "$H/elsewhere/conf.d" | tr '\n' ' ')" > "$T/owner-helpers.linked"
+    mkdir "$H/etc/postgresql/16/real-main/conf.d/in-the-way.conf"
+    echo x | host_files_owner_write "$H/etc/postgresql/16/real-main/conf.d/in-the-way.conf"; echo "$?/$(ls "$H/etc/postgresql/16/real-main/conf.d/in-the-way.conf" | wc -l)" > "$T/owner-helpers.folder"
+    echo text | host_files_owner_write "$H/etc/postgresql/16/real-main/new.d/a.conf" 640
+    echo "$?/$(host_files_owner_read "$H/etc/postgresql/16/real-main/new.d/a.conf")/$(stat -c %a "$H/etc/postgresql/16/real-main/new.d" "$H/etc/postgresql/16/real-main/new.d/a.conf" | tr '\n' ' ')" > "$T/owner-helpers.plain"
+    host_files_owner_remove "$H/etc/postgresql/16/real-main/new.d/a.conf"; echo "$?/$(ls "$H/etc/postgresql/16/real-main/new.d" | wc -l)" > "$T/owner-helpers.removed"
+)
+chk "a cluster folder that is a link: nothing is written, read or removed through it" "$(cat "$T/owner-helpers.linked")" "1/1/1/keep.conf "
+chk "a folder in the file's place is refused, and nothing is moved into it" "$(cat "$T/owner-helpers.folder")" "1/0"
+chk "a plain path: the folder is made 755, the file written at its mode and read back" "$(cat "$T/owner-helpers.plain")" "0/text/755 640 "
+chk "and removed" "$(cat "$T/owner-helpers.removed")" "0/0"
 
 echo "=== root signs in to PostgreSQL by peer (10d2) ==="
 SCRAM_HBA='local   all             postgres                                scram-sha-256\nlocal   all             all                                     scram-sha-256\nhost    all             all             127.0.0.1/32            scram-sha-256\n'
@@ -1027,6 +1108,256 @@ EOF
 else
     echo "  SKIP: no dpkg-query on this machine"
 fi
+
+echo "=== The PHP service's fence (specs/php_service_sandbox.md D1, D8, D11) ==="
+RS="$T/sbx"; SS="$T/sbxsite"
+mkdir -p "$RS/etc/php/8.5/fpm/pool.d" "$RS/etc/php/8.5/fpm/conf.d" "$RS/etc/sudoers.d" "$RS/etc/joinery" "$RS/usr/lib/systemd/system" \
+    "$RS/var/www/html/alpha/public_html" "$RS/var/www/html/alpha/config/backup-ledger" "$RS/var/www/html/beta/public_html" "$RS/var/www/html/bad name/public_html" "$SS/public_html"
+printf '0.8.800\n' > "$SS/public_html/VERSION"
+printf '[Service]\nExecStart=/usr/sbin/php-fpm8.5\nExecStartPost=-/usr/lib/php/php-fpm-socket-helper install /run/php/php-fpm.sock\nExecStopPost=-/usr/lib/php/php-fpm-socket-helper remove /run/php/php-fpm.sock\n' > "$RS/usr/lib/systemd/system/php8.5-fpm.service"
+for f in joinery-relay joinery-dkim-add joinery-mail-gateway joinery-office-editor someone-elses; do echo rule > "$RS/etc/sudoers.d/$f"; done
+SD="$RS/etc/systemd/system/php8.5-fpm.service.d/joinery-sandbox.conf"
+sbx() { JOINERY_HOUSEKEEPING_ROOT="$RS" JOINERY_HOUSEKEEPING_SANDBOX="$1" bash "$SCRIPT" ignored "$SS" 2>&1; }
+out="$(JOINERY_HOUSEKEEPING_ROOT="$RS" bash "$SCRIPT" ignored "$SS" 2>&1)"
+chk "a fixture that does not ask for the section gets no fence" "$([ -e "$SD" ] && echo written || echo none)" "none"
+out="$(sbx 'sudo=rules jail=answers proof=ok')"
+chk "sudo still gives the web user something: no fence, and it says which condition" "$([ -e "$SD" ] && echo written || echo none)/$(grep -c 'no PHP fence: sudo still lets the web user run something' <<<"$out")" "none/1"
+chk "the four rule files the plugins once wrote are removed by name first, and no other" "$(ls "$RS/etc/sudoers.d" | tr '\n' ' ')" "someone-elses "
+out="$(sbx 'sudo=none jail=silent proof=ok')"
+chk "the jail's daemon does not answer: no fence" "$([ -e "$SD" ] && echo written || echo none)/$(grep -c "no PHP fence: the jail launcher daemon does not answer" <<<"$out")" "none/1"
+out="$(sbx 'sudo=none jail=answers proof=ok box=developer')"
+chk "a developer's box is left alone, quietly" "$([ -e "$SD" ] && echo written || echo none)/$(grep -v ' took ' <<<"$out" | grep -ci 'fence')" "none/0"
+out="$(sbx 'sudo=none jail=answers proof=ok')"; rc=$?
+chk "both conditions hold: the fence is written, proven and said" "$rc/$([ -f "$SD" ] && echo written)/$(grep -c 'PHP runs inside its fence' <<<"$out")" "0/written/1"
+chk "it names the web user, no new privileges and a read-only disk" "$(grep -cxE 'User=www-data|Group=www-data|NoNewPrivileges=yes|ProtectSystem=strict|MemoryDenyWriteExecute=yes' "$SD")" "5"
+chk "the packaged socket-helper lines keep root, after an emptying line each" "$(grep -c '^ExecStartPost=$' "$SD")$(grep -c '^ExecStartPost=+-/usr/lib/php/php-fpm-socket-helper install' "$SD")$(grep -c '^ExecStopPost=$' "$SD")$(grep -c '^ExecStopPost=+-/usr/lib/php/php-fpm-socket-helper remove' "$SD")" "1111"
+chk "each site's six folders are writable, the backup ledger of the one site that has it, and PHP's own four" "$(grep -c '^ReadWritePaths=-/var/www/html/alpha/' "$SD")/$(grep -c '^ReadWritePaths=-/var/www/html/beta/' "$SD")/$(grep -cxE 'ReadWritePaths=-(/var/lib/php|/run/php|/var/lib/joinery/sites|/var/log/joinery-php)' "$SD")/$(grep -c '^ReadWritePaths=' "$SD")/$(grep -cxE 'ReadWritePaths=-/var/www/html/(alpha|beta)/config/backup-ledger' "$SD")" "7/6/4/17/1"
+chk "nothing runs from a folder PHP can write, nor from the temp folders" "$(grep -c '^NoExecPaths=' "$SD")/$(grep -cxE 'NoExecPaths=-(/tmp|/var/tmp|/dev/shm)' "$SD")" "20/3"
+chk "a folder whose name could not sit in a settings file is not a site" "$(grep -c 'bad name' "$SD" "$RS/etc/joinery/jail-roots" | tr '\n' ' ')" "$SD:0 $RS/etc/joinery/jail-roots:0 "
+chk "the metadata addresses are refused, both families" "$(grep -c '^IPAddressDeny=169.254.0.0/16 fe80::/10 ' "$SD")" "1"
+mkdir -p "$RS/etc/systemd/system/php7.4-fpm.service.d"; : > "$RS/etc/systemd/system/php7.4-fpm.service.d/joinery-sandbox.conf"; : > "$RS/etc/systemd/system/php7.4-fpm.service.d/someone-elses.conf"
+mkdir -p "$RS/etc/systemd/system/php7.3-fpm.service.d"; : > "$RS/etc/systemd/system/php7.3-fpm.service.d/joinery-sandbox.conf"
+out="$(sbx 'sudo=none jail=answers proof=ok')"
+chk "the fence settings of a PHP version no longer here are removed, said once each, and another's file in the folder stays" "$(grep -c 'removed the fence settings of php7\.[34]-fpm' <<<"$out")/$(ls "$RS/etc/systemd/system/php7.4-fpm.service.d" | tr '\n' ' ')/$([ -e "$RS/etc/systemd/system/php7.3-fpm.service.d" ] && echo kept || echo gone)/$([ -f "$SD" ] && echo fenced)" "2/someone-elses.conf /gone/fenced"
+rm -rf "${RS:?}/etc/systemd/system/php7.4-fpm.service.d"
+chk "the jail's list names the same sites, and /usr" "$(tr '\n' ' ' < "$RS/etc/joinery/jail-roots")" "/var/www/html/alpha /var/www/html/beta /usr "
+chk "PHP's log moves where the web user can write, and a page's command-line PHP reads one more settings folder" "$(grep -cxE 'error_log = /var/log/joinery-php/php8.5-fpm.log|env\[PHP_INI_SCAN_DIR\] = ":/etc/joinery/php-web-cli.d"' "$RS/etc/php/8.5/fpm/pool.d/zz-joinery-sandbox.conf")" "2"
+chk "the regex compiler is off for the pool and for that command-line PHP" "$(grep -c '^pcre.jit = 0$' "$RS/etc/php/8.5/fpm/conf.d/99-joinery-sandbox.ini")$(grep -c '^pcre.jit=0$' "$RS/etc/joinery/php-web-cli.d/joinery-sandbox.ini")" "11"
+chk "the log is rotated as the web user" "$(grep -c 'su www-data adm' "$RS/etc/logrotate.d/joinery-php")" "1"
+before="$(tree_sum "$RS")"
+out="$(sbx 'sudo=none jail=answers proof=ok')"
+chk "a second run changes no file and restarts nothing" "$([ "$(tree_sum "$RS")" == "$before" ] && echo same)/$(grep -c 'would be restarted' <<<"$out")" "same/0"
+out="$(sbx 'sudo=rules jail=answers proof=ok')"
+chk "a fenced server stays fenced when a condition stops holding, and warns" "$([ -f "$SD" ] && echo written)/$(grep -c 'WARNING - the PHP fence stays, though sudo' <<<"$out")" "written/1"
+mkdir -p "$RS/var/www/html/beta/config/backup-ledger"
+out="$(sbx 'sudo=none jail=answers proof=ok')"
+chk "a ledger made later joins the list, which restarts the service with it writable (review F2)" "$(grep -cx 'ReadWritePaths=-/var/www/html/beta/config/backup-ledger' "$SD")/$(grep -c 'would be restarted' <<<"$out")" "1/1"
+rmdir "$RS/var/www/html/beta/config/backup-ledger"; ln -s /etc "$RS/var/www/html/beta/config/backup-ledger"
+out="$(sbx 'sudo=none jail=answers proof=ok')"
+chk "a link in the ledger's place is not listed" "$(grep -c 'beta/config/backup-ledger' "$SD")" "0"
+rm -f "$RS/var/www/html/beta/config/backup-ledger"
+mkdir -p "$RS/var/www/html/gamma/public_html"
+out="$(sbx 'sudo=none jail=answers proof=ok')"
+chk "a new site joins both lists and the service is restarted" "$(grep -c '^ReadWritePaths=-/var/www/html/gamma/' "$SD")/$(grep -c '^/var/www/html/gamma$' "$RS/etc/joinery/jail-roots")/$(grep -c 'would be restarted' <<<"$out")" "6/1/1"
+touch "$RS/etc/joinery/php-sandbox.off"
+out="$(sbx 'sudo=none jail=answers proof=ok')"
+chk "the off switch removes the fence and its PHP settings" "$([ -e "$SD" ] && echo written || echo none)/$(ls "$RS/etc/php/8.5/fpm/pool.d" "$RS/etc/php/8.5/fpm/conf.d" | grep -c joinery-sandbox)/$(grep -c 'the PHP fence was removed: /etc/joinery/php-sandbox.off is there' <<<"$out")" "none/0/1"
+rm -f "$RS/etc/joinery/php-sandbox.off"
+out="$(sbx 'sudo=none jail=answers proof=failed')"; rc=$?
+chk "a failed proof takes the fence back, fails the run and leaves the mark" "$rc/$([ -e "$SD" ] && echo written || echo none)/$(head -n 1 "$RS/var/lib/joinery/php-sandbox.failed" 2>/dev/null)/$(grep -c 'the PHP fence was taken back' <<<"$out")" "1/none/0.8.800/1"
+out="$(sbx 'sudo=none jail=answers proof=ok')"; rc=$?
+chk "the next run on that release writes no fence, and does not fail" "$rc/$([ -e "$SD" ] && echo written || echo none)/$(grep -c 'no PHP fence: it failed its proof on this release' <<<"$out")" "0/none/1"
+printf '0.8.801\n' > "$SS/public_html/VERSION"
+out="$(sbx 'sudo=none jail=answers proof=ok')"
+chk "a newer release clears the mark and fences" "$([ -f "$SD" ] && echo written)/$([ -e "$RS/var/lib/joinery/php-sandbox.failed" ] && echo mark || echo cleared)" "written/cleared"
+mkdir -p "$RS/var/www/html/delta/public_html"
+out="$(sbx 'sudo=none jail=answers proof=ok silent=delta')"; rc=$?
+chk "a site that does not answer even before the change is named and not asked: the fence stays (review F1)" "$rc/$([ -f "$SD" ] && echo written)/$(grep -c 'the site delta does not answer its proof page as it is' <<<"$out")/$(grep -c '^ReadWritePaths=-/var/www/html/delta/' "$SD")" "0/written/1/6"
+SL="$RS/var/lib/joinery/php-sandbox.silent"
+chk "and its name is kept for later runs (review H2)" "$(cat "$SL" 2>/dev/null)" "delta"
+out="$(sbx 'sudo=none jail=answers proof=ok later=silent')"; rc=$?
+chk "a later run that changes nothing asks it again, with no restart; still silent, it stays listed and is said" "$rc/$(grep -c 'would be restarted' <<<"$out")/$(cat "$SL" 2>/dev/null)/$(grep -c 'the site delta still does not answer its proof page' <<<"$out")" "0/0/delta/1"
+out="$(sbx 'sudo=none jail=answers proof=ok later=ok')"; rc=$?
+chk "once it proves itself it leaves the list" "$rc/$([ -e "$SL" ] && echo listed || echo cleared)/$(grep -c 'the site delta, silent when the change was made, now proves' <<<"$out")/$([ -f "$SD" ] && echo written)" "0/cleared/1/written"
+printf 'delta\n' > "$SL"
+out="$(sbx 'sudo=none jail=answers proof=ok later=failed')"; rc=$?
+chk "one that answers later and does not prove it takes the fence back, as any failed proof" "$rc/$([ -e "$SD" ] && echo written || echo none)/$([ -e "$SL" ] && echo listed || echo cleared)/$(sed -n '2p' "$RS/var/lib/joinery/php-sandbox.failed" | grep -c 'the site delta, silent when the change was made, answers now')" "1/none/cleared/1"
+rm -f "$RS/var/lib/joinery/php-sandbox.failed"; sbx 'sudo=none jail=answers proof=ok' >/dev/null
+chk "(the fence is back for the rows below)" "$([ -f "$SD" ] && echo written)" "written"
+: > "$RS/var/lib/joinery/php-sandbox.proving"
+out="$(sbx 'sudo=none jail=answers proof=ok')"
+chk "a run that finds the proving file proves again and clears it (review F3)" "$(grep -c 'would be restarted' <<<"$out")/$([ -e "$RS/var/lib/joinery/php-sandbox.proving" ] && echo left || echo cleared)" "1/cleared"
+printf 'unknown\nno version\n' > "$RS/var/lib/joinery/php-sandbox.failed"
+out="$(sbx 'sudo=none jail=answers proof=ok')"
+chk "a mark that names no version is older than any release (review F2)" "$([ -e "$RS/var/lib/joinery/php-sandbox.failed" ] && echo mark || echo cleared)" "cleared"
+mkdir -p "$RS/var/lib/joinery/sites/alpha"; echo leftover > "$RS/var/lib/joinery/sites/alpha/php_sandbox_proof"
+printf '0.8.900\nlater\n' > "$RS/var/lib/joinery/php-sandbox.failed"; touch "$RS/etc/joinery/php-sandbox.off"; sbx 'sudo=none jail=answers proof=ok' >/dev/null; rm -f "$RS/etc/joinery/php-sandbox.off"
+out="$(sbx 'sudo=none jail=answers proof=ok')"
+chk "a mark from a newer release than this tree's holds" "$([ -e "$SD" ] && echo written || echo none)" "none"
+chk "taking the fence off removes a token a killed run left (review F4)" "$([ -e "$RS/var/lib/joinery/sites/alpha/php_sandbox_proof" ] && echo left || echo gone)" "gone"
+chk "the reason kept for the host report has no apostrophe to lose" "$(cat "$RS/var/lib/joinery/php-sandbox.why" | tr -cd "'" | wc -c)" "0"
+
+RH="$T/sbxold"
+mkdir -p "$RH/etc/php/8.5/fpm/pool.d" "$RH/etc/php/8.5/fpm/conf.d" "$RH/etc/sudoers.d" "$RH/etc/joinery" "$RH/usr/lib/systemd/system" \
+    "$RH/var/www/html/newer/public_html/includes" "$RH/var/www/html/newer/config" "$RH/var/www/html/older/public_html/includes" "$RH/var/www/html/older/config" \
+    "$RH/var/www/html/notsetup/public_html"
+printf '[Service]\nExecStart=/usr/sbin/php-fpm8.5\nExecStartPost=-/usr/lib/php/php-fpm-socket-helper install /run/php/php-fpm.sock\nExecStopPost=-/usr/lib/php/php-fpm-socket-helper remove /run/php/php-fpm.sock\n' > "$RH/usr/lib/systemd/system/php8.5-fpm.service"
+touch "$RH/var/www/html/newer/config/Globalvars_site.php" "$RH/var/www/html/older/config/Globalvars_site.php" "$RH/var/www/html/newer/public_html/includes/php_sandbox_proof_route.php"
+HD="$RH/etc/systemd/system/php8.5-fpm.service.d/joinery-sandbox.conf"
+out="$(JOINERY_HOUSEKEEPING_ROOT="$RH" JOINERY_HOUSEKEEPING_SANDBOX='sudo=none jail=answers proof=ok' bash "$SCRIPT" ignored "$SS" 2>&1)"; rc=$?
+chk "a site on a release from before the fence holds it off the whole server, and is named (review H1)" "$rc/$([ -e "$HD" ] && echo written || echo none)/$(cat "$RH/var/lib/joinery/php-sandbox.why" 2>/dev/null)" "0/none/the site older has no proof page (a release from before the fence, or a tree missing a file)"
+touch "$RH/var/www/html/older/public_html/includes/php_sandbox_proof_route.php"
+out="$(JOINERY_HOUSEKEEPING_ROOT="$RH" JOINERY_HOUSEKEEPING_SANDBOX='sudo=none jail=answers proof=ok' bash "$SCRIPT" ignored "$SS" 2>&1)"
+chk "once every set-up site has the proof page the fence is written; a folder with no config is not asked for one" "$([ -f "$HD" ] && echo written)/$([ -e "$RH/var/lib/joinery/php-sandbox.why" ] && echo why || echo none)" "written/none"
+rm -f "$RH/var/www/html/older/public_html/includes/php_sandbox_proof_route.php"
+out="$(JOINERY_HOUSEKEEPING_ROOT="$RH" JOINERY_HOUSEKEEPING_SANDBOX='sudo=none jail=answers proof=ok' bash "$SCRIPT" ignored "$SS" 2>&1)"
+chk "a fenced server stays fenced when such a site turns up, and warns" "$([ -f "$HD" ] && echo written)/$(grep -c 'the site older has no proof page (a release from before the fence, or a tree missing a file)' <<<"$out")" "written/1"
+
+echo "=== PostgreSQL's fence (specs/php_service_sandbox.md D9) ==="
+RP="$T/pgs"; SP="$T/pgssite"
+mkdir -p "$RP/etc/postgresql/18/main/conf.d" "$RP/etc/postgresql/17/second" "$RP/etc/postgresql/18/bad name" "$RP/etc/joinery" \
+    "$RP/var/lib/postgresql/18/main/pg_tblspc" "$RP/var/lib/postgresql/17/second" "$RP/mnt/fast/ts1/PG_18_202406281" "$RP/mnt/planted" "$SP/public_html"
+printf '0.8.800\n' > "$SP/public_html/VERSION"
+printf "data_directory = '/var/lib/postgresql/18/main'\t\t# where\nport = 5432\ninclude_dir = 'conf.d'\n" > "$RP/etc/postgresql/18/main/postgresql.conf"
+printf "data_directory = '/var/lib/postgresql/17/second'\nport = 5433\ninclude_dir = 'conf.d'\n" > "$RP/etc/postgresql/17/second/postgresql.conf"
+printf "data_directory = '/tmp'\n" > "$RP/etc/postgresql/18/bad name/postgresql.conf"
+ln -s "$RP/mnt/fast/ts1" "$RP/var/lib/postgresql/18/main/pg_tblspc/16400"
+ln -s "$RP/mnt/planted" "$RP/var/lib/postgresql/18/main/pg_tblspc/16401"
+PU="$RP/etc/systemd/system"; PD="$PU/postgresql@18-main.service.d/joinery-sandbox.conf"; PD2="$PU/postgresql@17-second.service.d/joinery-sandbox.conf"
+PJ="$RP/etc/postgresql/18/main/conf.d/joinery-jit.conf"; PL="$RP/var/lib/joinery"
+pgs() { JOINERY_HOUSEKEEPING_ROOT="$RP" JOINERY_HOUSEKEEPING_SANDBOX="$1" bash "$SCRIPT" ignored "$SP" 2>&1; }
+out="$(JOINERY_HOUSEKEEPING_ROOT="$RP" bash "$SCRIPT" ignored "$SP" 2>&1)"
+chk "a fixture that does not ask for it writes nothing" "$(ls "$PU" 2>/dev/null | wc -l)" "0"
+out="$(pgs 'pg=answers')"; rc=$?
+chk "a settings file per cluster, never one for every cluster's unit (review R1)" "$rc/$([ -f "$PD" ] && echo main)/$([ -f "$PD2" ] && echo second)/$([ -e "$PU/postgresql@.service.d" ] && echo template || echo none)/$(ls "$PU" | wc -l)" "0/main/second/none/2"
+chk "each cluster's own data folder, and a real tablespace's folder" \
+    "$(grep -cxE 'ReadWritePaths=-/var/lib/postgresql/18/main|ReadWritePaths=-/mnt/fast/ts1|ReadWritePaths=-/run/postgresql|ReadWritePaths=-/var/log/postgresql' "$PD")/$(grep -c '^ReadWritePaths=' "$PD")/$(grep -cx 'ReadWritePaths=-/var/lib/postgresql/17/second' "$PD2")/$(grep -c '^ReadWritePaths=' "$PD2")" "4/4/1/3"
+chk "a link in the data folder to a folder that is no tablespace widens nothing (review R5)" "$(grep -c 'planted' "$PD")" "0"
+chk "the tried set, with no writable-and-executable memory" "$(grep -cxE 'NoNewPrivileges=yes|ProtectSystem=strict|PrivateTmp=yes|ProtectHome=yes|PrivateDevices=yes|MemoryDenyWriteExecute=yes|RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6' "$PD")" "7"
+chk "the query compiler is off and unavailable, in each cluster" "$(grep -cxE "jit = off|jit_provider = 'joinery_none'" "$PJ")/$([ -f "$RP/etc/postgresql/17/second/conf.d/joinery-jit.conf" ] && echo written)" "2/written"
+chk "a folder that is not a cluster's name gets nothing and holds nothing off" "$(ls "$RP/etc/postgresql/18/bad name" | wc -l)/$(ls "$PU" | wc -l)" "1/2"
+chk "each running cluster is restarted once, it is said, and nothing is left to prove" "$(grep -c 'would be restarted' <<<"$out")/$(grep -c 'PostgreSQL runs inside its fence: 2 cluster' <<<"$out")/$([ -e "$PL/postgresql-sandbox.proving" ] && echo left || echo cleared)" "2/1/cleared"
+chk "the folder it could not name is said, for the host report (review R9)" "$(cat "$PL/postgresql-sandbox.why")" "cluster folder 18/bad_name has a name or settings file this section cannot read"
+rm -rf "$RP/etc/postgresql/18/bad name"; pgs 'pg=answers' >/dev/null
+chk "with it gone no reason is left" "$([ -e "$PL/postgresql-sandbox.why" ] && echo why || echo none)" "none"
+before="$(tree_sum "$RP")"; out="$(pgs 'pg=answers')"
+chk "a second run changes no file and restarts nothing" "$([ "$(tree_sum "$RP")" == "$before" ] && echo same)/$(grep -c 'would be restarted' <<<"$out")" "same/0"
+mkdir -p "$RP/etc/postgresql/19/main" "$RP/var/lib/postgresql/19/main"
+printf "data_directory = '/var/lib/postgresql/19/main'\nport = 5434\ninclude_dir = 'conf.d'\n" > "$RP/etc/postgresql/19/main/postgresql.conf"
+chk "a cluster made after the run has no settings file applied to it (review R1)" "$(ls "$PU" | grep -c '19-main\|postgresql@\.service')" "0"
+out="$(pgs 'pg=answers')"
+chk "the next run gives it its own and proves it; the clusters that did not change are not restarted (review R6)" "$([ -f "$PU/postgresql@19-main.service.d/joinery-sandbox.conf" ] && echo written)/$(grep -c 'would be restarted' <<<"$out")/$(grep -c 'postgresql@19-main would be restarted' <<<"$out")/$(grep -c 'PostgreSQL runs inside its fence: 1 cluster' <<<"$out")" "written/1/1/1"
+rm -f "$RP/etc/postgresql/19/main/postgresql.conf"; out="$(pgs 'pg=answers')"
+chk "a dropped cluster's settings file goes, and the compiler file pg_dropcluster leaves behind, with no restart" "$([ -e "$PU/postgresql@19-main.service.d" ] && echo left || echo gone)/$([ -e "$RP/etc/postgresql/19/main" ] && echo left || echo gone)/$(grep -c 'would be restarted' <<<"$out")" "gone/gone/0"
+rm -rf "$RP/etc/postgresql/19"
+mkdir -p "$PU/postgresql@.service.d"; echo old > "$PU/postgresql@.service.d/joinery-sandbox.conf"; echo keep > "$PU/postgresql@.service.d/joinery-data-root.conf"
+out="$(pgs 'pg=answers')"
+chk "a one-for-all file from an earlier build is removed, and another script's file beside it stays" "$([ -e "$PU/postgresql@.service.d/joinery-sandbox.conf" ] && echo left || echo gone)/$(cat "$PU/postgresql@.service.d/joinery-data-root.conf")/$(grep -c 'would be restarted' <<<"$out")" "gone/keep/2"
+rm -rf "$PU/postgresql@.service.d"
+touch "$RP/etc/joinery/postgresql-sandbox.off"; out="$(pgs 'pg=answers')"
+chk "the off switch removes every settings file and compiler file, restarts, and leaves the reason" "$(ls "$PU" | wc -l)/$([ -e "$PJ" ] && echo written || echo none)/$(grep -c 'would be restarted' <<<"$out")/$(cat "$PL/postgresql-sandbox.why")" "0/none/2//etc/joinery/postgresql-sandbox.off is there"
+rm -f "$RP/etc/joinery/postgresql-sandbox.off"
+out="$(pgs 'pg=busy')"; rc=$?
+chk "a backup or restore is running: nothing is written this run, and it is said (review S1)" "$rc/$(ls "$PU" | wc -l)/$(grep -c 'the PostgreSQL fence waits' <<<"$out")/$(cat "$PL/postgresql-sandbox.why")" "0/0/1/a change waits for a running backup or restore to finish"
+out="$(pgs 'pg=stopped')"; rc=$?
+chk "no cluster running: nothing is written, nothing is said to be proven, and why is kept (reviews R2, R8)" "$rc/$(ls "$PU" | wc -l)/$(grep -c 'answered' <<<"$out")/$([ -e "$PL/postgresql-sandbox.proving" ] && echo owed || echo none)/$(grep -c 'is not running; it is fenced when a run finds it running' "$PL/postgresql-sandbox.why")" "0/0/0/none/1"
+out="$(pgs 'pg=answers pgdown=17-second')"
+chk "one cluster stopped while the other runs: the running one is fenced and proven, the stopped one gets no file" "$([ -f "$PD" ] && echo main)/$([ -e "$PD2" ] && echo second || echo none)/$(grep -c 'would be restarted' <<<"$out")/$([ -e "$PL/postgresql-sandbox.proving" ] && echo owed || echo cleared)/$(grep -c 'cluster 17/second is not running' "$PL/postgresql-sandbox.why")" "main/none/1/cleared/1"
+out="$(pgs 'pg=answers')"
+chk "the run that finds it running fences and proves it, and restarts only it" "$([ -f "$PD2" ] && echo second)/$(grep -c 'would be restarted' <<<"$out")/$(grep -c 'postgresql@17-second would be restarted' <<<"$out")/$([ -e "$PL/postgresql-sandbox.why" ] && echo why || echo none)" "second/1/1/none"
+: > "$PL/postgresql-sandbox.proving"; out="$(pgs 'pg=answers')"
+chk "a run that finds the proving file restarts and proves every running cluster" "$(grep -c 'would be restarted' <<<"$out")/$([ -e "$PL/postgresql-sandbox.proving" ] && echo owed || echo cleared)" "2/cleared"
+touch "$RP/etc/joinery/postgresql-sandbox.off"; pgs 'pg=answers' >/dev/null; rm -f "$RP/etc/joinery/postgresql-sandbox.off"
+out="$(pgs 'pg=answers box=developer')"
+chk "a developer box is left alone" "$(ls "$PU" | wc -l)" "0"
+touch "$RP/etc/joinery/postgresql-sandbox.on"; pgs 'pg=answers box=developer' >/dev/null
+chk "unless it asks" "$([ -e "$PD" ] && echo written || echo none)" "written"
+rm -f "$RP/etc/joinery/postgresql-sandbox.on"; touch "$RP/etc/joinery/postgresql-sandbox.off"; pgs 'pg=answers' >/dev/null; rm -f "$RP/etc/joinery/postgresql-sandbox.off"
+out="$(pgs 'pg=silent')"; rc=$?
+chk "a cluster that does not answer: taken back, the run fails, a mark and a reason are left" "$rc/$(ls "$PU" | wc -l)/$([ -e "$PJ" ] && echo written || echo none)/$(head -n 1 "$PL/postgresql-sandbox.failed" 2>/dev/null)/$([ -e "$PL/postgresql-sandbox.proving" ] && echo left || echo cleared)/$(grep -c 'it failed its proof on release 0.8.800' "$PL/postgresql-sandbox.why")" "1/0/none/0.8.800/cleared/1"
+out="$(pgs 'pg=answers')"; rc=$?
+chk "the next run on that release writes nothing and does not fail" "$rc/$(ls "$PU" | wc -l)/$(grep -c 'no PostgreSQL fence: it failed its proof on this release' <<<"$out")" "0/0/1"
+printf '0.8.801\n' > "$SP/public_html/VERSION"; pgs 'pg=answers' >/dev/null
+chk "a newer release clears the mark and fences" "$([ -f "$PD" ] && echo written)/$([ -e "$PL/postgresql-sandbox.failed" ] && echo mark || echo cleared)" "written/cleared"
+rm -f "$PJ"; out="$(pgs 'pg=broken')"; rc=$?
+chk "a cluster that starts neither with the fence nor without it: the fence is not blamed, no mark is left, the run fails and says so (review Q1)" "$rc/$([ -e "$PL/postgresql-sandbox.failed" ] && echo mark || echo none)/$(grep -c 'does not start, with the fence or without it' <<<"$out")/$(grep -c 'does not start, with the fence or without it' "$PL/postgresql-sandbox.why" 2>/dev/null)" "1/none/1/1"
+out="$(pgs 'pg=answers')"; rc=$?
+chk "and the next run that finds it running fences it again, on the same release" "$rc/$([ -f "$PD" ] && echo written)/$([ -f "$PJ" ] && echo compiler-off)" "0/written/compiler-off"
+mkdir -p "$RP/etc/postgresql/18/gone/conf.d" "$T/pg-elsewhere/conf.d"; : > "$T/pg-elsewhere/conf.d/joinery-jit.conf"; ln -s "$T/pg-elsewhere" "$RP/etc/postgresql/18/linked"; : > "$RP/etc/postgresql/18/gone/conf.d/joinery-jit.conf"
+pgs 'pg=answers' >/dev/null
+chk "a dropped cluster's compiler file and empty folders go; one reached through a link in the version folder is left alone (review F8)" "$([ -e "$RP/etc/postgresql/18/gone" ] && echo left || echo gone)/$([ -e "$T/pg-elsewhere/conf.d/joinery-jit.conf" ] && echo kept || echo REMOVED)" "gone/kept"
+rm -f "$RP/etc/postgresql/18/linked"
+out="$(pgs 'pg=jiton')"; rc=$?
+chk "nothing to restart: a compiler setting is not looked for, and nothing changes" "$rc/$([ -f "$PD" ] && echo written)" "0/written"
+rm -f "$PJ"; out="$(pgs 'pg=jiton')"; rc=$?
+chk "a fenced cluster that answers with its compiler turned on keeps its fence: warned, the run fails, no mark (review F3)" "$rc/$([ -f "$PD" ] && echo written)/$([ -e "$PL/postgresql-sandbox.failed" ] && echo mark || echo none)/$(grep -c 'jit is not off inside the fence' <<<"$out")" "1/written/none/1"
+pgs 'pg=answers' >/dev/null
+sed -i "s|^include_dir.*||" "$RP/etc/postgresql/17/second/postgresql.conf"; out="$(pgs 'pg=answers')"; rc=$?
+chk "a cluster that reads no conf.d loses its fence alone: it is restarted and asked only to checkpoint, the other is not touched (review R6)" "$rc/$([ -e "$PD" ] && echo main)/$([ -e "$PD2" ] && echo second || echo none)/$(grep -c 'would be restarted' <<<"$out")/$(grep -c 'postgresql@17-second would be restarted' <<<"$out")/$(grep -c 'cluster 17/second does not read a conf.d folder' "$PL/postgresql-sandbox.why")/$([ -e "$PL/postgresql-sandbox.failed" ] && echo mark || echo none)" "0/main/none/1/1/1/none"
+mkdir -p "$RP/etc/postgresql/19/main" "$RP/var/lib/postgresql/19/main"
+printf "data_directory = '/var/lib/postgresql/19/main'\nport = 5434\ninclude_dir = 'conf.d'\n" > "$RP/etc/postgresql/19/main/postgresql.conf"
+out="$(pgs 'pg=answers')"; rc=$?
+chk "with an unfenceable cluster running beside it, a new cluster is still fenced and proven, and no fence is taken back (review R6)" "$rc/$([ -f "$PU/postgresql@19-main.service.d/joinery-sandbox.conf" ] && echo written)/$([ -e "$PD" ] && echo main)/$(grep -c 'would be restarted' <<<"$out")/$([ -e "$PL/postgresql-sandbox.failed" ] && echo mark || echo none)" "0/written/main/1/none"
+rm -rf "$RP/etc/postgresql/19"; pgs 'pg=answers' >/dev/null
+printf "port = 5433\ninclude_dir = 'conf.d'\n" > "$RP/etc/postgresql/17/second/postgresql.conf"; out="$(pgs 'pg=answers')"
+chk "a data folder that cannot be read from the settings: that cluster gets no fence, and why" "$([ -e "$PD" ] && echo main)/$([ -e "$PD2" ] && echo second || echo none)/$(grep -c 'the data folder of cluster 17/second could not be read' "$PL/postgresql-sandbox.why")" "main/none/1"
+chk "the stand-in proof reads the files: a fenced cluster with no compiler file does not answer" "$(grep -c 'kind}" == fenced && ! -f "${dir}/conf.d/${PGS_JIT_NAME}"' "$SCRIPT")" "1"
+
+echo "=== Web PHP binds system libraries only at start-up (specs/php_service_sandbox.md D10) ==="
+RF="$T/ffi"; SF="$T/ffisite"
+mkdir -p "$RF/etc/php/8.5/fpm/conf.d" "$RF/etc/joinery" "$RF/var/www/html/alpha/public_html/includes" "$RF/var/www/html/beta/public_html/includes" "$SF/public_html"
+printf '0.8.800\n' > "$SF/public_html/VERSION"; printf '0.8.799\n' > "$RF/var/www/html/alpha/public_html/VERSION"; printf '0.8.800\n' > "$RF/var/www/html/beta/public_html/VERSION"
+printf "<?php\nclass MlKem768 {\n\tconst BOUND_CLASS = 'JoineryMlKemBound';\n\tconst WHICH = 'alpha';\n}\n" > "$RF/var/www/html/alpha/public_html/includes/MlKem768.php"
+printf "<?php\nclass MlKem768 {\n\tconst BOUND_CLASS = 'JoineryMlKemBound';\n\tconst WHICH = 'beta';\n}\n" > "$RF/var/www/html/beta/public_html/includes/MlKem768.php"
+FI="$RF/etc/php/8.5/fpm/conf.d/99-joinery-ffi.ini"; FC="$RF/usr/local/lib/joinery/ffi/JoineryMlKemBound.php"
+ffi() { JOINERY_HOUSEKEEPING_ROOT="$RF" JOINERY_HOUSEKEEPING_SANDBOX="$1" bash "$SCRIPT" ignored "$SF" 2>&1; }
+out="$(ffi 'sudo=rules jail=answers proof=ok')"; rc=$?
+chk "the three settings are written, apart from the fence (which this fixture's sudo refuses)" "$rc/$(grep -cxE 'ffi.enable=preload|opcache.preload=/usr/local/lib/joinery/ffi/preload.php|opcache.preload_user=www-data' "$FI")/$(ls "$RF/etc/systemd/system" 2>/dev/null | wc -l)" "0/3/0"
+chk "the copy is the newest release's class under its other name, and parses" "$(grep -c '^class JoineryMlKemBound {$' "$FC")/$(grep -c "WHICH = 'beta'" "$FC")/$(grep -c 'class MlKem768' "$FC")/$(php -l "$FC" >/dev/null 2>&1 && echo parses)" "1/1/0/parses"
+chk "the start-up file loads the copy inside a try, and parses" "$(grep -c "require \$f;" "$RF/usr/local/lib/joinery/ffi/preload.php")/$(grep -c 'catch (Throwable' "$RF/usr/local/lib/joinery/ffi/preload.php")/$(php -l "$RF/usr/local/lib/joinery/ffi/preload.php" >/dev/null 2>&1 && echo parses)" "1/1/parses"
+chk "and it is said, after a restart" "$(grep -c 'would be restarted' <<<"$out")/$(grep -c 'every site asked proved that sealing works' <<<"$out")" "1/1"
+before="$(tree_sum "$RF")"
+out="$(ffi 'sudo=rules jail=answers proof=ok')"
+chk "a second run changes no file and restarts nothing" "$([ "$(tree_sum "$RF")" == "$before" ] && echo same)/$(grep -c 'would be restarted' <<<"$out")" "same/0"
+printf "<?php\nclass MlKem768 {\n\tconst BOUND_CLASS = 'JoineryMlKemBound';\n\tconst WHICH = 'beta2';\n}\n" > "$RF/var/www/html/beta/public_html/includes/MlKem768.php"
+out="$(ffi 'sudo=rules jail=answers proof=ok')"
+chk "a release that changes the class replaces the copy and restarts PHP" "$(grep -c "WHICH = 'beta2'" "$FC")/$(grep -c 'would be restarted' <<<"$out")" "1/1"
+printf "<?php\nclass MlKem768 {\n\tconst BOUND_CLASS = 'JoineryMlKemBound';\n\tthis does not parse\n}\n" > "$RF/var/www/html/beta/public_html/includes/MlKem768.php"
+out="$(ffi 'sudo=rules jail=answers proof=ok')"
+chk "a class that does not parse never replaces the copy in place" "$(grep -c "WHICH = 'beta2'" "$FC")/$(grep -c 'does not parse; the one in place stays' <<<"$out")/$(ls -A "$RF/usr/local/lib/joinery/ffi" | grep -c '^\.copy')" "1/1/0"
+printf "<?php\nclass MlKem768 {\n\tconst BOUND_CLASS = 'JoineryMlKemBound';\n\tconst WHICH = 'beta3';\n}\n" > "$RF/var/www/html/beta/public_html/includes/MlKem768.php"
+out="$(ffi 'sudo=rules jail=answers seal=failed')"; rc=$?
+chk "sealing not proven: the settings are taken back, the run fails, a mark is left" "$rc/$([ -e "$FI" ] && echo written || echo none)/$(head -n 1 "$RF/var/lib/joinery/php-ffi-preload.failed" 2>/dev/null)" "1/none/0.8.800"
+out="$(ffi 'sudo=rules jail=answers proof=ok')"; rc=$?
+chk "and the next run on that release writes nothing" "$rc/$([ -e "$FI" ] && echo written || echo none)/$(grep -c 'the start-up binding failed its proof on this release' <<<"$out")" "0/none/1"
+rm -f "$RF/var/lib/joinery/php-ffi-preload.failed"; ffi 'sudo=rules jail=answers proof=ok' >/dev/null
+out="$(ffi 'sudo=rules jail=answers proof=ok box=developer')"
+chk "a developer box gets no start-up binding" "$([ -e "$FI" ] && echo written || echo none)" "none"
+ffi 'sudo=rules jail=answers proof=ok' >/dev/null; touch "$RF/etc/joinery/php-sandbox.off"
+out="$(ffi 'sudo=rules jail=answers proof=ok')"
+chk "the off switch removes it" "$([ -e "$FI" ] && echo written || echo none)/$(grep -c "PHP's start-up binding was removed" <<<"$out")" "none/1"
+rm -f "$RF/etc/joinery/php-sandbox.off"; sed -i "s/BOUND_CLASS = 'JoineryMlKemBound'/BOUND_CLASS = null/" "$RF"/var/www/html/*/public_html/includes/MlKem768.php
+ffi 'sudo=rules jail=answers proof=ok' >/dev/null
+chk "no site with a class that hands off: nothing is written" "$([ -e "$FI" ] && echo written || echo none)" "none"
+chk "and the host report is told why" "$(cat "$RF/var/lib/joinery/php-ffi-preload.why" 2>/dev/null)" "no site here has a sealing class of root's that hands off to the start-up class"
+sed -i "s/BOUND_CLASS = null/BOUND_CLASS = 'JoineryMlKemBound'/" "$RF"/var/www/html/*/public_html/includes/MlKem768.php
+out="$(ffi 'sudo=rules jail=answers proof=ok')"
+chk "with the class back it is written again and the reason goes" "$([ -e "$FI" ] && echo written || echo none)/$([ -e "$RF/var/lib/joinery/php-ffi-preload.why" ] && echo why || echo none)" "written/none"
+mkdir -p "$RF/var/www/html/gamma/public_html/includes" "$RF/var/www/html/gamma/config"; touch "$RF/var/www/html/gamma/config/Globalvars_site.php"
+printf "<?php\nclass MlKem768 {\n}\n" > "$RF/var/www/html/gamma/public_html/includes/MlKem768.php"
+out="$(ffi 'sudo=rules jail=answers proof=ok')"
+chk "one set-up site whose sealing class does not hand off keeps binding as it was for the whole server (review H1)" "$([ -e "$FI" ] && echo written || echo none)/$(cat "$RF/var/lib/joinery/php-ffi-preload.why" 2>/dev/null)" "none/the site gamma has a sealing class that does not hand off to the start-up class (an older release, or a tree missing a file)"
+rm -rf "$RF/var/www/html/gamma"; ffi 'sudo=rules jail=answers proof=ok' >/dev/null
+echo 'broken <?php {' > "$FC"
+out="$(ffi 'sudo=rules jail=answers proof=ok')"
+chk "a broken copy is put back, PHP restarted, and it is said as a warning (review G2)" "$(php -l "$FC" >/dev/null 2>&1 && echo parses)/$(grep -c 'would be restarted' <<<"$out")/$(grep -c 'was missing or broken and has been put back' <<<"$out")" "parses/1/1"
+printf 'beta\n' > "$RF/var/lib/joinery/php-ffi-preload.silent"
+out="$(ffi 'sudo=rules jail=answers proof=ok later=ok')"
+chk "a site silent when binding changed is asked by a later run and leaves the list (review H2)" "$([ -e "$RF/var/lib/joinery/php-ffi-preload.silent" ] && echo listed || echo cleared)/$(grep -c 'the site beta, silent when the change was made, now proves that sealing works' <<<"$out")" "cleared/1"
+printf 'beta\n' > "$RF/var/lib/joinery/php-ffi-preload.silent"
+out="$(ffi 'sudo=rules jail=answers proof=ok later=failed')"; rc=$?
+chk "and one that answers without sealing takes binding back" "$rc/$([ -e "$FI" ] && echo written || echo none)/$(grep -c 'it failed its proof on release 0.8.800' "$RF/var/lib/joinery/php-ffi-preload.why")" "1/none/1"
+
 
 echo
 echo "host_housekeeping gate: $passed passed, $failed failed"

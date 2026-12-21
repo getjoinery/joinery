@@ -22,6 +22,8 @@
  * Run: php tests/unit/root_request_test.php
  *
  * @version 1.12 - install_extension.php runs no database half as root, signed package or not
+ * @version 1.12 - sixteen kinds: host_helper, one of a fixed table of root helpers with its words, carried out by
+ *                the runner itself; helper() refuses before it queues, and await() reads the outcome
  * @version 1.11 - fifteen kinds: publish_upgrade, only a republish of the signed release a site runs
  * @version 1.10 - the removal calls pass the request's install id (spec plugin_install_identity A10)
  * @version 1.9 - scratch queue and site are harness_scratch_dir(), removed however the run ends
@@ -73,6 +75,95 @@ foreach (RootRequest::KINDS as $kind) {
 	check(strpos($dispatcher, "case '" . $kind . "'") !== false,
 		"the dispatcher handles the kind '$kind'");
 }
+
+// host_helper: one of the plugins' root helpers, asked for through the queue
+// (specs/php_service_sandbox.md D3). The runner's table decides; PHP's copy
+// refuses a mistake before it is queued. The two must be the same table.
+section('host_helper: the table, the words, and the wait');
+preg_match('/^host_helper_verbs\(\) \{\n(.*?)^\}/ms', $runner, $hv);
+$runner_table = array();
+foreach (explode("\n", $hv[1] ?? '') as $line) {
+	if (preg_match('/^\s*([a-z|-]+)\)\s+echo "([^"]*)" ;;/', $line, $m) && $m[1] !== '*') {
+		foreach (explode('|', $m[1]) as $name) {
+			$runner_table[$name] = $m[2];
+		}
+	}
+}
+ksort($runner_table);
+$php_table = RootRequest::HELPERS;
+ksort($php_table);
+check($runner_table === $php_table && count($php_table) === 5, 'the runner and RootRequest hold the same five helpers and first words',
+	json_encode($runner_table));
+foreach (RootRequest::HELPERS as $verbs) {
+	check(!in_array('remove', explode(' ', $verbs), true), 'no helper may be asked to remove: that is run_plugin_remover');
+}
+check(strpos($runner, "HOST_HELPER_WORD_RE='^[A-Za-z0-9][A-Za-z0-9._:,-]{0,252}\$'\n") !== false
+	&& RootRequest::HELPER_WORD === '/^[A-Za-z0-9][A-Za-z0-9._:,-]{0,252}$/D', 'both hold a word to the same pattern');
+check(strpos($runner, 'HOST_HELPER_MAX_WORDS=' . RootRequest::HELPER_MAX_WORDS . "\n") !== false
+	&& strpos($runner, 'HOST_HELPER_MAX_STDIN=' . RootRequest::HELPER_MAX_STDIN . "\n") !== false
+	&& strpos($runner, 'HOST_HELPER_TIMEOUT=' . RootRequest::HELPER_TIMEOUT . "\n") !== false
+	&& strpos($runner, 'HOST_HELPER_MORE_WORDS="' . implode(' ', RootRequest::HELPER_MORE_WORDS) . "\"\n") !== false,
+	'and to the same sizes and time');
+$ok = array(
+	array('joinery-mail-gateway', array('on', 'site1', 'mail.example.com', '203.0.113.7,2001:db8::7')),
+	array('joinery-mail-gateway', array('install-cert', 'site1', 'mail.example.com')),
+	array('joinery-dkim-add', array('example.com')),
+	array('joinery-mail-listener', array('off')),
+	array('office-editor-ctl', array('off')),
+);
+foreach ($ok as $case) {
+	check(RootRequest::helperRefusal($case[0], $case[1]) === null, $case[0] . ' ' . implode(' ', $case[1]) . ' may be asked for');
+}
+$refused = array(
+	'a helper outside the table'        => array('bash', array('on')),
+	'a path as the helper'              => array('../sbin/joinery-mail-gateway', array('on')),
+	'remove'                            => array('joinery-mail-gateway', array('remove', 'site1')),
+	'start, of the editor'              => array('office-editor-ctl', array('start')),
+	'no first word'                     => array('joinery-mail-gateway', array()),
+	'a word that begins with a dash'    => array('joinery-mail-gateway', array('on', '--site=x')),
+	'a word with a space'               => array('joinery-mail-gateway', array('on', 'a b')),
+	'a word with a slash'               => array('joinery-mail-gateway', array('on', '/etc/passwd')),
+	'a word that ends in a line break'  => array('joinery-mail-gateway', array('on', "site1\n")),
+	'a word that is not text'           => array('joinery-mail-gateway', array('on', 7)),
+	'an empty word'                     => array('joinery-mail-gateway', array('on', '')),
+	'nine words'                        => array('joinery-mail-gateway', array('on', '1', '2', '3', '4', '5', '6', '7', '8')),
+	'a word after the listener\'s verb'  => array('joinery-mail-listener', array('off', 'extra')),
+	'a word after the editor\'s off'     => array('office-editor-ctl', array('off', 'remove')),
+	'two words for the signing key'     => array('joinery-dkim-add', array('a.example', 'b.example')),
+	'none for the signing key'          => array('joinery-dkim-remove', array()),
+);
+foreach ($refused as $what => $case) {
+	check(RootRequest::helperRefusal($case[0], $case[1]) !== null, $what . ' is refused before anything is queued');
+}
+check(RootRequest::helperRefusal('joinery-mail-gateway', array('install-cert', 'site1'), str_repeat('x', RootRequest::HELPER_MAX_STDIN + 1)) !== null
+	&& RootRequest::helperRefusal('joinery-mail-gateway', array('install-cert', 'site1'), str_repeat('x', RootRequest::HELPER_MAX_STDIN)) === null,
+	'input text past the limit is refused, at the limit is taken');
+check(is_callable(RootRequest::$helper_stand_in)
+	&& RootRequest::helper('joinery-dkim-add', array('fixture.example'))['state'] === 'refused',
+	'under the harness no suite reaches a root helper: a call that would be queued is answered refused',
+	'a suite run from a terminal or the dashboard can write root\'s queue, and a helper changes the machine');
+// The real thing, for calls the table refuses before anything is queued.
+RootRequest::$helper_stand_in = null;
+$queue_before = count(glob(RootState::queueDir() . '/*.json') ?: array());
+$answer = RootRequest::helper('bash', array('-c', 'id'));
+check($answer['state'] === 'refused' && $answer['id'] === null && $answer['code'] === null
+	&& count(glob(RootState::queueDir() . '/*.json') ?: array()) === $queue_before, 'helper() answers a refusal without queueing');
+check(RootRequest::await('not-an-id', 0)['state'] === 'queued' && RootRequest::await('1700000000-0badc0de', 0.2)['state'] === 'queued',
+	'await() says queued for a request with no outcome, and returns when its time is up');
+$class_src = (string)file_get_contents(PathHelper::getIncludePath('includes/RootRequest.php'));
+$helper_fn = substr($class_src, (int)strpos($class_src, 'public static function helper('), 1800);
+check(strpos($helper_fn, 'self::helperRefusal(') < strpos($helper_fn, 'posix_geteuid() === 0')
+	&& strpos($helper_fn, 'posix_geteuid() === 0') < strpos($helper_fn, "self::submit('host_helper'"),
+	'helper() checks the table first, then runs the helper itself for a root caller, and only then queues',
+	'a request made under the runner\'s lock would wait on the runner that is running it');
+check(strpos($class_src, "proc_open(array('timeout', '-k', '10', (string)self::HELPER_TIMEOUT, \$path, ...\$argv),") !== false,
+	'a root caller runs the helper with no shell, its words as given');
+$helper_case = substr($dispatcher, (int)strpos($dispatcher, "case 'host_helper':"), 500);
+check(strpos($helper_case, 'exit(2);') !== false && strpos($helper_case, 'proc_open') === false && strpos($helper_case, 'exec(') === false,
+	'the dispatcher refuses host_helper: the runner alone carries it out');
+RootRequest::$helper_stand_in = function ($helper, $argv, $stdin, $wait) { return array('state' => 'done', 'code' => 0, 'output' => $helper . ':' . implode(' ', $argv), 'id' => null); };
+check(RootRequest::helper('joinery-dkim-add', array('example.com'))['output'] === 'joinery-dkim-add:example.com', 'a test can stand in for the helper');
+RootRequest::$helper_stand_in = null;
 
 // The kind that installs a staged upload, and why it is safe to have.
 //
@@ -130,7 +221,7 @@ check(strpos($installer, "'unsigned_package_installed'") !== false
 // this server's data root to the site's own recovery key, which its backups
 // already trust, or republishes the signed release the site runs. If that
 // stops being true, this is the check that should stop it.
-check(count(RootRequest::KINDS) === 15, 'there are fifteen kinds', implode(', ', RootRequest::KINDS));
+check(count(RootRequest::KINDS) === 16, 'there are sixteen kinds', implode(', ', RootRequest::KINDS));
 $dispatcher = (string)file_get_contents(PathHelper::getIncludePath('utils/root_request.php'));
 $publish_case = substr($dispatcher, (int)strpos($dispatcher, "case 'publish_upgrade':"), 1600);
 check(strpos($publish_case, 'if (DeploymentHelper::mayMintReleaseVersion()) {') !== false
@@ -298,6 +389,16 @@ foreach (array('/root_requests', '/root_request_outcomes/running', '/root_reques
                '/root_request_outcomes/failed', '/root_request_logs') as $sub) {
 	@mkdir($rq_scratch . $sub, 0700, true);
 }
+$stand_in = RootRequest::$queue_stand_in;
+check(is_string($stand_in) && strpos($stand_in, PathHelper::getSiteRoot() . '/cache/tests/root_requests/') === 0,
+	'under the harness every request goes to a folder of the run, not root\'s queue', (string)$stand_in);
+$real_before = count(glob(RootState::queueDir() . '/*.json') ?: array());
+$held = RootRequest::submit('write_agent_files', array('note' => 'stand-in'), 4500);
+check(is_file($stand_in . '/' . $held . '.json') && count(glob(RootState::queueDir() . '/*.json') ?: array()) === $real_before
+	&& RootRequest::status($held)['state'] === 'queued',
+	'a request submitted there is in that folder, nothing is added to root\'s queue, and it reads as queued');
+// From here the real path, with root's whole folder stood in for.
+RootRequest::$queue_stand_in = null;
 RootState::$override = $rq_scratch;
 
 $id = RootRequest::submit('write_agent_files', array('note' => 'test'), 4500);
@@ -349,16 +450,16 @@ foreach (array('../../../etc/passwd', 'a/../b', '../secrets', '1789000000-ZZZZZZ
 
 @unlink($path);
 
-section('run_plugin_installer and run_plugin_remover: the two kinds whose argument reaches a shell, and only once per plugin');
+section('run_plugin_installer and run_plugin_remover: two of the three kinds whose arguments reach a shell, and only once per plugin');
 
-// The invariant is stated in three places, and each names its two exceptions.
+// The invariant is stated in three places, and each names its three exceptions.
 $rr_source = (string)file_get_contents(PathHelper::getIncludePath('includes/RootRequest.php'));
-check(strpos($rr_source, 'They are the only kinds that do.') !== false,
-	'RootRequest\'s header names run_plugin_installer and run_plugin_remover as the only kinds whose argument becomes a shell word');
-check(strpos($runner, 'with two exceptions,') !== false && strpos($runner, '^[a-z][a-z0-9_]{1,49}$') !== false,
+check(strpos($rr_source, 'These three are the only kinds whose arguments do.') !== false,
+	'RootRequest\'s header names host_helper, run_plugin_installer and run_plugin_remover as the only kinds whose arguments become shell words');
+check(strpos($runner, 'with three exceptions,') !== false && strpos($runner, '^[a-z][a-z0-9_]{1,49}$') !== false,
 	'so does the runner, with the pattern the name must match first');
-check(substr_count($dispatcher, 'this runner is older than the tree') === 2,
-	'the dispatcher refuses both handed over whole: only the runner carries them out');
+check(substr_count($dispatcher, 'this runner is older than the tree') === 3,
+	'the dispatcher refuses all three handed over whole: only the runner carries them out');
 check(in_array('run_plugin_remover', RootRequest::KINDS, true), "'run_plugin_remover' is a kind");
 $rem_first = RootRequest::submit('run_plugin_remover', array('plugin' => 'rqtest_remover'), 4500);
 check(RootRequest::submit('run_plugin_remover', array('plugin' => 'rqtest_remover'), 4500) === $rem_first,

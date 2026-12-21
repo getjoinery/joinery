@@ -4,6 +4,36 @@
 # configured and RUNNING, and Apache logging the real client, so that a ban
 # lands on an attacker and never on a proxy.
 #
+# Version: 1.70 - section 12: a site's config/backup-ledger is among the folders PHP may write (a backup started
+#               from the Backups page runs inside the fence and could not record what it uploaded), and the fence
+#               settings of a PHP version no longer here are removed; section 5: a cluster with no connection
+#               logging file gets one (_host_files.sh 1.11), as a cluster made by pg_upgradecluster has none.
+#               A file in a cluster's conf.d (the listen pin, the logging file, the query compiler's) is
+#               and its pg_hba.conf are read and written as the folder's owner, never by root through a
+#               folder the database user owns. Section 14: a cluster that does not start without the fence
+#               either leaves no failed mark, so it is fenced again by the first run that finds it running;
+#               a fenced cluster that checkpoints has passed, and a compiler setting turned on is warned
+#               of, never a reason to take the fence back
+# Version: 1.69 - allow_url_fopen = Off in each PHP-FPM php.ini on every converge (_host_files.sh 1.10;
+#               specs/php_service_sandbox.md D13): a file function of web PHP opens no web address; a conf.d or pool
+#               file that turns it back on is named in a warning
+# Version: 1.68 - section 14: PostgreSQL runs inside a fence (specs/php_service_sandbox.md D9): one systemd settings
+#               file per cluster it has named, the query compiler off per cluster, one restart of the clusters
+#               that were running, proven by a checkpoint and taken back when one does not answer; it waits
+#               for a running backup; the reason is kept for the host report
+# Version: 1.67 - sections 12 and 13: the reason says what was seen (a site with no proof page; a sealing class
+#               that does not hand off); the start-up class has no source where a tree's owner record cannot
+#               be read
+# Version: 1.66 - sections 12 and 13: a site on a release from before the fence holds both off the server (read from
+#               its tree); a site silent when a change was made is asked again by each later run; a broken
+#               start-up class is put back with a warning; why binding is not start-up only is kept for the
+#               host report
+# Version: 1.65 - section 13: web PHP binds system libraries only at start-up (specs/php_service_sandbox.md D10):
+#               ffi.enable=preload with a root-kept copy of the sealing class, proven by every site and taken
+#               back when sealing does not work
+# Version: 1.64 - section 12: the PHP service's fence (specs/php_service_sandbox.md D1, D8, D11): one systemd
+#               settings file per PHP-FPM service, written when sudo gives the web user nothing and the jail's
+#               daemon answers, proven by every site after the restart and taken back when it is not
 # Version: 1.63 - section 4d: at Hetzner, cloud-init takes the network settings once, for a new server, not at
 #               every boot: its refresh races the network card's renaming and left cloud-init units failed; on another
 #               provider's server the file is taken away again
@@ -352,7 +382,7 @@ section_mark "mode"
 FS_ROOT=""
 RUN_SYSTEM=1
 if [[ "$(id -u)" == "0" ]]; then
-    for _hook in JOINERY_HOUSEKEEPING_ROOT JOINERY_HOUSEKEEPING_NO_SYSTEMCTL; do
+    for _hook in JOINERY_HOUSEKEEPING_ROOT JOINERY_HOUSEKEEPING_NO_SYSTEMCTL JOINERY_HOUSEKEEPING_SANDBOX; do
         if [[ -n "${!_hook:-}" ]]; then
             say "${_hook} is set but this is root - hook ignored"
             unset "${_hook}"
@@ -1070,6 +1100,23 @@ if [[ -f "${SCRIPT_DIR}/_host_files.sh" ]]; then
                     warn "${php_ini}: could not set session.upload_progress.enabled = Off"
                 fi
             fi
+            # No web address through a file function, on every converge as
+            # upload progress above (specs/php_service_sandbox.md D13).
+            if [[ -f "${php_ini}" ]] && ! host_files_url_open_off "${php_ini}"; then
+                host_files_ensure_url_open_off "${php_ini}"
+                if host_files_url_open_off "${php_ini}"; then
+                    say "${php_ini}: allow_url_fopen = Off (a file function of web PHP opens no web address; the platform fetches with curl)"
+                    restart_php_fpm "${php_ver}" "allow_url_fopen applies"
+                else
+                    warn "${php_ini}: could not set allow_url_fopen = Off"
+                fi
+            fi
+            # The only other ways back on are an owner's files, read after
+            # php.ini: named on every converge, never rewritten.
+            while read -r url_open_file; do
+                [[ -n "${url_open_file}" ]] || continue
+                warn "${url_open_file} turns allow_url_fopen back on for web PHP; remove the line"
+            done < <(host_files_url_open_overrides "${fpm_dir}")
             # Sessions kept two hours idle, as SessionControl sets: Ubuntu's
             # phpsessionclean deletes session files by php.ini's value, and
             # at PHP's 1440 s it signed people out after half an hour.
@@ -1376,6 +1423,14 @@ for pg_dir in "${FS_ROOT}"/etc/postgresql/*/main; do
     # The rules this cluster may keep: every local line, every loopback host
     # line, comments and blanks - minus the lines this section writes itself,
     # which are rebuilt below so they never accumulate.
+    # The folder is the database user's: its file is read and written as that
+    # user (_host_files.sh), never by root through a folder another account owns.
+    hba_now="$(mktemp)"
+    if ! host_files_owner_read "${hba}" > "${hba_now}"; then
+        warn "PostgreSQL ${pg_ver}: ${hba} could not be read (a link in its place?) - its rules are not checked"
+        rm -f -- "${hba_now:?}"; FAILED=1
+        continue
+    fi
     kept="$(mktemp)"; removed=0; method=""
     while IFS= read -r line || [[ -n "${line}" ]]; do
         [[ "${line}" == "# joinery-local-only:"* ]] && continue
@@ -1395,7 +1450,7 @@ for pg_dir in "${FS_ROOT}"/etc/postgresql/*/main; do
             *)
                 printf '%s\n' "${line}" >> "${kept}" ;;
         esac
-    done < "${hba}"
+    done < "${hba_now}"
     [[ "${method}" == "md5" || "${method}" == "scram-sha-256" ]] || method="scram-sha-256"
 
     if [[ "${IN_CONTAINER}" == 1 ]]; then
@@ -1407,10 +1462,19 @@ for pg_dir in "${FS_ROOT}"/etc/postgresql/*/main; do
         fi
     fi
 
-    if ! cmp -s "${kept}" "${hba}"; then
-        [[ -e "${hba}.pre-local-only" ]] || cp -p "${hba}" "${hba}.pre-local-only"
-        cat "${kept}" > "${hba}"
-        say "PostgreSQL ${pg_ver}: pg_hba.conf answers only locally now ($removed network rule(s) removed); the original is ${hba}.pre-local-only"
+    if ! cmp -s "${kept}" "${hba_now}"; then
+        kept_note="the original is ${hba}.pre-local-only"
+        if [[ -L "${hba}.pre-local-only" ]]; then
+            kept_note="the original was not kept: ${hba}.pre-local-only is a link"
+        elif [[ ! -e "${hba}.pre-local-only" ]]; then
+            host_files_owner_write "${hba}.pre-local-only" 640 < "${hba_now}" || kept_note="the original could not be kept"
+        fi
+        if ! host_files_owner_write "${hba}" 640 < "${kept}"; then
+            warn "PostgreSQL ${pg_ver}: ${hba} could not be written - its network rules stay"
+            rm -f -- "${kept:?}" "${hba_now:?}"; FAILED=1
+            continue
+        fi
+        say "PostgreSQL ${pg_ver}: pg_hba.conf answers only locally now ($removed network rule(s) removed); ${kept_note}"
         if [[ "${RUN_SYSTEM}" == 1 ]]; then
             if [[ "${HAVE_SYSTEMD}" == 1 ]]; then
                 systemctl reload postgresql >/dev/null 2>&1 || warn "PostgreSQL could not be reloaded - the rules apply at its next start"
@@ -1428,7 +1492,7 @@ for pg_dir in "${FS_ROOT}"/etc/postgresql/*/main; do
     # on the address postgresql.conf names.
     if [[ "${IN_CONTAINER}" == 1 && -f "${pg_dir}/conf.d/99-joinery-local-only.conf" ]] \
             && grep -qF "# Managed by host_housekeeping.sh" "${pg_dir}/conf.d/99-joinery-local-only.conf"; then
-        rm -f "${pg_dir}/conf.d/99-joinery-local-only.conf"
+        host_files_owner_remove "${pg_dir}/conf.d/99-joinery-local-only.conf"
         say "PostgreSQL ${pg_ver}: removed ${pg_dir}/conf.d/99-joinery-local-only.conf, a standalone server's pin, from this container"
         if [[ "${RUN_SYSTEM}" == 1 ]]; then
             if [[ "${HAVE_SYSTEMD}" == 1 ]]; then
@@ -1458,9 +1522,13 @@ for pg_dir in "${FS_ROOT}"/etc/postgresql/*/main; do
             [[ -n "${auto_listen}" ]] && current="${auto_listen}"
             is_local() { case "$1" in ""|localhost|127.0.0.1|"localhost,::1"|"127.0.0.1,::1"|"::1") return 0 ;; esac; return 1; }
             if [[ "$(cat "${dropin}" 2>/dev/null)" != "# Managed by host_housekeeping.sh: PostgreSQL answers only locally."$'\n'"${want}" ]]; then
-                mkdir -p "${pg_dir}/conf.d"
-                printf '# Managed by host_housekeeping.sh: PostgreSQL answers only locally.\n%s\n' "${want}" > "${dropin}"
-                chmod 644 "${dropin}"
+                # conf.d is the database user's folder: written as that user
+                # (host_files_owner_write), never by root through it.
+                if ! printf '# Managed by host_housekeeping.sh: PostgreSQL answers only locally.\n%s\n' "${want}" | host_files_owner_write "${dropin}"; then
+                    warn "PostgreSQL ${pg_ver}: ${dropin} could not be written (a link in its place, or in conf.d's?) - listen_addresses is not pinned"
+                    FAILED=1
+                    continue
+                fi
                 say "PostgreSQL ${pg_ver}: wrote ${dropin}"
                 if ! is_local "${current}" && [[ -z "${auto_listen}" ]]; then
                     say "PostgreSQL ${pg_ver} was listening on '${current}': restarting it on localhost only"
@@ -1475,6 +1543,27 @@ for pg_dir in "${FS_ROOT}"/etc/postgresql/*/main; do
             fi
         else
             warn "PostgreSQL ${pg_ver}: ${conf} does not include conf.d, so listen_addresses is not pinned - check it by hand"
+        fi
+    fi
+
+    # Who connected, and from where: install.sh writes this at a first
+    # install, and a cluster made later (an OS upgrade's pg_upgradecluster,
+    # which copies no conf.d) would log no sign-in that worked. Written when
+    # absent, so an owner's own file of that name stays; a reload applies it.
+    pg_logging="${pg_dir}/conf.d/10-joinery-logging.conf"
+    if [[ ! -e "${pg_logging}" && ! -L "${pg_logging}" && -f "${pg_dir}/postgresql.conf" ]] \
+            && grep -qE "^[[:space:]]*include_dir[[:space:]]*=[[:space:]]*'conf\.d'" "${pg_dir}/postgresql.conf"; then
+        if ! host_files_write_pg_logging "${pg_logging}"; then
+            warn "PostgreSQL ${pg_ver}: ${pg_logging} could not be written (is conf.d a link?) - connections are not logged"
+        else
+            say "PostgreSQL ${pg_ver}: wrote ${pg_logging} (connections are logged with the client's address)"
+            if [[ "${RUN_SYSTEM}" == 1 ]]; then
+                if [[ "${HAVE_SYSTEMD}" == 1 ]]; then
+                    systemctl reload postgresql >/dev/null 2>&1 || warn "PostgreSQL could not be reloaded - connection logging applies at its next start"
+                else
+                    service postgresql reload >/dev/null 2>&1 || warn "PostgreSQL could not be reloaded - connection logging applies at its next start"
+                fi
+            fi
         fi
     fi
 done
@@ -2332,6 +2421,1343 @@ close_world_postgres_rule() {
 if [[ "${IN_CONTAINER}" == 0 && "${RUN_SYSTEM}" == 1 ]]; then
     close_world_postgres_rule
 fi
+
+section_mark "12. PHP runs inside a fence"
+# --- 12. PHP runs inside a fence ----------------------------------------------
+# One systemd settings file for each PHP-FPM service on this machine: PHP runs
+# as the web user from its first process, cannot become root, sees the disk
+# read-only but for the sites' data folders and its own few, runs nothing from
+# a folder it can write, and cannot reach a cloud provider's metadata address
+# (docs/deploy_and_upgrade.md, "The PHP service's fence").
+#
+# One fenced state and one unfenced state, never a half. The fence is written
+# when all three hold:
+#   1. sudo lets the web user run nothing (every root helper is asked for
+#      through the site's root request queue);
+#   2. the jail launcher is absent, or its daemon runs a command for a caller
+#      that may not gain privileges;
+#   3. every site here is on a release that knows the fence (its tree has the
+#      proof page).
+# A server already fenced stays fenced when one stops holding, and says so.
+#
+# After a change the service is restarted and PROVEN: every site answers its
+# proof page (/php_sandbox_proof: PHP writes and removes a file in each of the
+# site's data folders). No answer within 15 seconds and the fence is taken
+# back, the service restarted, a mark left so the next runs do not try again
+# on this release, and this run fails.
+#
+#   /etc/joinery/php-sandbox.off   no fence on this machine, and any is removed
+#   /etc/joinery/php-sandbox.on    fence a developer's box, which is otherwise left alone
+SBX_WEB_USER="www-data"
+SBX_DROPIN="joinery-sandbox.conf"
+SBX_POOL_FILE="zz-joinery-sandbox.conf"
+SBX_INI_FILE="99-joinery-sandbox.ini"
+SBX_OFF="${FS_ROOT}/etc/joinery/php-sandbox.off"
+SBX_ON="${FS_ROOT}/etc/joinery/php-sandbox.on"
+SBX_FAILED="${FS_ROOT}/var/lib/joinery/php-sandbox.failed"
+# Why this machine has no fence, in one line, for the host report; absent on a fenced machine.
+SBX_WHY="${FS_ROOT}/var/lib/joinery/php-sandbox.why"
+# There from just before a restart until its proof is over: a run that finds
+# it was preceded by one killed in between, and proves again.
+SBX_PROVING="${FS_ROOT}/var/lib/joinery/php-sandbox.proving"
+# The sites that did not answer when the fence was written, one name a line:
+# asked again by each later run until they prove themselves.
+SBX_SILENT_FILE="${FS_ROOT}/var/lib/joinery/php-sandbox.silent"
+SBX_CLI_DIR="/etc/joinery/php-web-cli.d"
+SBX_LOG_DIR="/var/log/joinery-php"
+SBX_ROTATE="${FS_ROOT}/etc/logrotate.d/joinery-php"
+SBX_ROOTS="${FS_ROOT}/etc/joinery/jail-roots"
+SBX_JAIL="/usr/local/sbin/joinery-jail"
+SBX_PROOF_SECONDS=15
+# The sudo rule files the platform's plugins once wrote for the web user. An
+# installer removes its own, but runs only while its plugin is on.
+SBX_SUDO_FILES="joinery-relay joinery-dkim-add joinery-mail-gateway joinery-office-editor"
+
+# A fixture's answers, read only where no system command runs:
+# "sudo=none|rules jail=absent|answers|silent proof=ok|failed seal=ok|failed box=server|developer silent=SITE later=ok|failed|silent pg=answers|silent|broken|jiton|stopped|busy pgdown=VER-NAME".
+sbx_fixture() {  # KEY
+    local pair
+    for pair in ${JOINERY_HOUSEKEEPING_SANDBOX:-}; do
+        [[ "${pair%%=*}" == "$1" ]] && { printf '%s' "${pair#*=}"; return 0; }
+    done
+    return 1
+}
+
+# Keep the one-line reason the host report reads; no reason means fenced.
+sbx_why() {  # [REASON]
+    if [[ -z "${1:-}" ]]; then
+        rm -f -- "${SBX_WHY:?}"
+    elif [[ "$(cat "${SBX_WHY}" 2>/dev/null)" != "$1" ]]; then
+        mkdir -p "$(dirname "${SBX_WHY}")"
+        printf '%s\n' "$1" > "${SBX_WHY}"
+    fi
+}
+
+# The PHP versions with an FPM service here, one a line.
+sbx_versions() {
+    local d v
+    for d in "${FS_ROOT}"/etc/php/*/fpm; do
+        [[ -d "${d}" ]] || continue
+        v="$(basename "$(dirname "${d}")")"
+        [[ "${v}" =~ ^[0-9]+\.[0-9]+$ ]] && printf '%s\n' "${v}"
+    done
+}
+
+# The site roots here, one a line, as PHP sees them (no fixture prefix). A
+# name that could not sit unquoted in a settings file is not a site of ours.
+sbx_sites() {
+    local d name
+    for d in "${FS_ROOT}"/var/www/html/*/public_html; do
+        [[ -d "${d}" && ! -L "${d%/public_html}" ]] || continue
+        name="$(basename "$(dirname "${d}")")"
+        [[ "${name}" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$ ]] || continue
+        printf '/var/www/html/%s\n' "${name}"
+    done
+}
+
+# The sites here that are set up (a config file), one root a line.
+sbx_config_sites() {
+    local site
+    while read -r site; do
+        [[ -f "${FS_ROOT}${site}/config/Globalvars_site.php" ]] && printf '%s\n' "${site}"
+    done < <(sbx_sites)
+}
+
+# The folders PHP may write: each site's six and its backup ledger, and its
+# own few. The ledger (config/backup-ledger, the web user's, 700) is where a
+# backup records what it uploaded; one started from the Backups page runs
+# inside the fence.
+sbx_writable() {
+    local site folder
+    while read -r site; do
+        [[ -n "${site}" ]] || continue
+        for folder in uploads static_files cache logs backups storage; do
+            printf '%s/%s\n' "${site}" "${folder}"
+        done
+        # The backup ledger is made at a site's first backup, later than the
+        # rest. systemd skips a writable folder that is absent when the service
+        # starts, so it is listed only once it is there: its arrival changes
+        # these settings, which restarts PHP with the folder writable.
+        [[ -d "${FS_ROOT}${site}/config/backup-ledger" && ! -L "${FS_ROOT}${site}/config/backup-ledger" ]] \
+            && printf '%s/config/backup-ledger\n' "${site}"
+    done < <(sbx_sites)
+    printf '%s\n' /var/lib/php /run/php /var/lib/joinery/sites "${SBX_LOG_DIR}"
+}
+
+# The packaged unit's socket-helper lines, kept root's: with User= set every
+# command of the service runs as the web user unless it says otherwise.
+sbx_root_exec_lines() {  # VERSION
+    local unit="" f line key val
+    for f in "${FS_ROOT}/usr/lib/systemd/system/php$1-fpm.service" "${FS_ROOT}/lib/systemd/system/php$1-fpm.service"; do
+        [[ -f "${f}" ]] && { unit="${f}"; break; }
+    done
+    [[ -n "${unit}" ]] || return 0
+    for key in ExecStartPost ExecStopPost; do
+        grep -q "^${key}=" "${unit}" || continue
+        printf '%s=\n' "${key}"
+        while IFS= read -r line; do
+            val="${line#"${key}"=}"
+            if [[ "${val}" == -* ]]; then
+                printf '%s=+-%s\n' "${key}" "${val#-}"
+            else
+                printf '%s=+%s\n' "${key}" "${val}"
+            fi
+        done < <(grep "^${key}=" "${unit}")
+    done
+}
+
+sbx_dropin_text() {  # VERSION
+    local path
+    cat <<EOF
+# Written by host_housekeeping.sh (Joinery) on every run - edits here do not survive.
+# The PHP service's fence. /etc/joinery/php-sandbox.off takes it off this machine.
+[Service]
+NoNewPrivileges=yes
+User=${SBX_WEB_USER}
+Group=${SBX_WEB_USER}
+$(sbx_root_exec_lines "$1")
+ProtectSystem=strict
+PrivateTmp=yes
+ProtectHome=yes
+PrivateDevices=yes
+ProtectProc=invisible
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=yes
+MemoryDenyWriteExecute=yes
+RestrictRealtime=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~memfd_create memfd_secret
+SystemCallErrorNumber=EPERM
+IPAddressDeny=169.254.0.0/16 fe80::/10 fd00:a9fe:a9fe::1 fd00:ec2::254 fd20:ce::254 168.63.129.16
+EOF
+    while read -r path; do
+        printf 'ReadWritePaths=-%s\n' "${path}"
+    done < <(sbx_writable)
+    while read -r path; do
+        printf 'NoExecPaths=-%s\n' "${path}"
+    done < <(sbx_writable; printf '%s\n' /tmp /var/tmp /dev/shm)
+}
+
+# Is any PHP-FPM service here fenced now?
+sbx_fenced() {
+    local v
+    while read -r v; do
+        [[ -f "${FS_ROOT}/etc/systemd/system/php${v}-fpm.service.d/${SBX_DROPIN}" ]] && return 0
+    done < <(sbx_versions)
+    return 1
+}
+
+# Restart one version's service. A service that was stopped stays stopped.
+# Fails when one that ran does not run afterwards.
+sbx_restart() {  # VERSION
+    [[ "${RUN_SYSTEM}" == 1 ]] || { say "(fixture) php$1-fpm would be restarted"; return 0; }
+    systemctl is-active --quiet "php$1-fpm" || return 0
+    systemctl restart "php$1-fpm" >/dev/null 2>&1
+    systemctl is-active --quiet "php$1-fpm"
+}
+
+# Take the fence off: every file this section wrote for PHP's own settings,
+# and a restart of each service that had one. The log folder and the jail's
+# list stay; nothing reads them amiss.
+# The fence settings of a PHP version that is no longer here (an OS upgrade
+# removed it): gone, or the host report would read a fence that fences
+# nothing. Only this section's own file; the folder goes when that empties it.
+sbx_sweep_gone() {
+    local d v swept=0
+    for d in "${FS_ROOT}"/etc/systemd/system/php*-fpm.service.d; do
+        [[ -f "${d}/${SBX_DROPIN}" ]] || continue
+        v="${d##*/php}"; v="${v%-fpm.service.d}"
+        [[ "${v}" =~ ^[0-9]+\.[0-9]+$ ]] || continue
+        [[ -d "${FS_ROOT}/etc/php/${v}/fpm" ]] && continue
+        rm -f -- "${d:?}/${SBX_DROPIN}"
+        rmdir "${d}" 2>/dev/null || true
+        say "removed the fence settings of php${v}-fpm: that PHP version is no longer here"
+        swept=1
+    done
+    if [[ "${swept}" == 1 && "${RUN_SYSTEM}" == 1 ]]; then
+        systemctl daemon-reload >/dev/null 2>&1 || true
+    fi
+}
+sbx_remove() {
+    local v f gone removed=0
+    while read -r v; do
+        gone=0
+        for f in "${FS_ROOT}/etc/systemd/system/php${v}-fpm.service.d/${SBX_DROPIN}" \
+                 "${FS_ROOT}/etc/php/${v}/fpm/pool.d/${SBX_POOL_FILE}" \
+                 "${FS_ROOT}/etc/php/${v}/fpm/conf.d/${SBX_INI_FILE}"; do
+            [[ -e "${f}" ]] || continue
+            rm -f -- "${f:?}"
+            gone=1
+        done
+        rmdir "${FS_ROOT}/etc/systemd/system/php${v}-fpm.service.d" 2>/dev/null || true
+        if [[ "${gone}" == 1 ]]; then
+            removed=1
+            [[ "${RUN_SYSTEM}" == 1 ]] && systemctl daemon-reload >/dev/null 2>&1
+            sbx_restart "${v}" || warn "php${v}-fpm did not come back after its fence was removed"
+        fi
+    done < <(sbx_versions)
+    rm -f -- "${SBX_ROTATE:?}" "${SBX_PROVING:?}" "${SBX_SILENT_FILE:?}"
+    for f in "${FS_ROOT}"/var/lib/joinery/sites/*/php_sandbox_proof; do
+        [[ -e "${f}" || -L "${f}" ]] && rm -f -- "${f:?}"
+    done
+    [[ "${removed}" == 1 ]]
+}
+
+# Ask one site for its proof. Prints nothing; 0 when the site answered that it
+# is fenced and wrote every folder. The token is root's, lives for this one
+# question, and is why nobody else is answered.
+sbx_site_proves() {  # SITE_ROOT DOMAIN LINE...  (the lines the answer must hold)
+    local name token tokfile body scheme port rc=1 want ok site_arg="$1" domain_arg="$2"
+    shift 2
+    SBX_ANSWERED=0
+    name="$(basename "${site_arg}")"
+    tokfile="/var/lib/joinery/sites/${name}/php_sandbox_proof"
+    token="$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+    [[ "${token}" =~ ^[0-9a-f]{32}$ ]] || return 1
+    # One a killed run left is removed, never written through.
+    rm -f -- "${tokfile:?}"
+    ( umask 027; printf '%s\n' "${token}" > "${tokfile}" ) || return 1
+    chown root:"${SBX_WEB_USER}" "${tokfile}" && chmod 640 "${tokfile}"
+    for scheme in https http; do
+        [[ "${scheme}" == https ]] && port=443 || port=80
+        body="$(timeout 10 curl -s -k --max-time 8 --max-filesize 4096 -H "X-Joinery-Proof: ${token}" \
+            --resolve "${domain_arg}:${port}:127.0.0.1" "${scheme}://${domain_arg}/php_sandbox_proof" 2>/dev/null)" || continue
+        grep -qE '^fenced=[01]$' <<< "${body}" && SBX_ANSWERED=1
+        ok=1
+        for want in "$@"; do
+            grep -qxF -- "${want}" <<< "${body}" || ok=0
+        done
+        # No line asked for: did the site answer its proof page at all?
+        (( $# > 0 )) || grep -qE '^fenced=[01]$' <<< "${body}" || ok=0
+        if [[ "${ok}" == 1 ]]; then
+            rc=0
+            break
+        fi
+        SBX_PROOF_SAID="$(grep -E '^[a-z_]+=(refused|not_removed|0|unavailable|failed)$' <<< "${body}" | tr '\n' ' ')"
+    done
+    rm -f -- "${tokfile:?}"
+    return "${rc}"
+}
+
+# The sites Apache serves here that can be asked for a proof, as "ROOT DOMAIN"
+# lines.
+sbx_served_sites() {
+    local site name conf domain
+    while read -r site; do
+        [[ -n "${site}" ]] || continue
+        name="$(basename "${site}")"
+        conf="${APACHE_DIR}/sites-enabled/${name}.conf"
+        [[ -f "${site}/config/Globalvars_site.php" && -f "${conf}" ]] || continue
+        domain="$(grep -m1 -oE '^[[:space:]]*ServerName[[:space:]]+\S+' "${conf}" | awk '{print $2}')"
+        [[ "${domain}" =~ ^[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$ ]] || continue
+        if [[ ! -d "/var/lib/joinery/sites/${name}" ]]; then
+            say "the site ${name} has no folder of root's (/var/lib/joinery/sites/${name}) and is not asked for its proof"
+            continue
+        fi
+        printf '%s %s\n' "${site}" "${domain}"
+    done < <(sbx_sites)
+}
+
+# Before PHP is restarted for a change: which sites do not answer their proof
+# page even now? A site that is broken for a reason of its own (its database
+# down, a fatal error) cannot prove anything afterwards either, and must not
+# take the change off every other site on the machine. Each is asked once;
+# the silent ones are named, kept in SBX_SILENT and not asked after the
+# restart. Asked only on a run that is about to restart PHP.
+SBX_SILENT=" "
+SBX_ASKED=0
+sbx_note_silent_sites() {
+    local site domain name
+    [[ "${SBX_ASKED}" == 0 ]] || return 0
+    SBX_ASKED=1
+    if [[ "${RUN_SYSTEM}" != 1 ]]; then
+        name="$(sbx_fixture silent)" || return 0
+        SBX_SILENT=" ${name} "
+        say "the site ${name} does not answer its proof page as it is, so it is not asked to prove this change"
+        return 0
+    fi
+    while read -r site domain; do
+        [[ -n "${site}" ]] || continue
+        name="$(basename "${site}")"
+        # Three tries, a second apart: PHP may have been reloaded a moment
+        # ago by an earlier section of this run.
+        if ! sbx_site_proves "${site}" "${domain}" && { sleep 1; ! sbx_site_proves "${site}" "${domain}"; } \
+            && { sleep 1; ! sbx_site_proves "${site}" "${domain}"; }; then
+            SBX_SILENT+="${name} "
+            say "the site ${name} does not answer its proof page as it is, so it is not asked to prove this change"
+        fi
+    done < <(sbx_served_sites)
+}
+
+# After a proof: keep the names that were not asked, so a later run asks them.
+sbx_keep_silent() {  # FILE
+    local names
+    names="$(tr ' ' '\n' <<< "${SBX_SILENT}" | sed '/^$/d')"
+    if [[ -z "${names}" ]]; then
+        rm -f -- "${1:?}"
+    else
+        mkdir -p "$(dirname "$1")"
+        printf '%s\n' "${names}" > "$1"
+    fi
+}
+
+# On a run that changed nothing: each site that was silent when the change
+# was made is asked once, with no restart. One that now proves itself leaves
+# the list. One that answers and does not prove it fails this (SBX_PROOF_WHY
+# set), and the caller takes the change back as after any failed proof. One
+# still silent stays listed and is said.
+sbx_recheck_silent() {  # FILE WHAT LINE...
+    local file="$1" what="$2" name site domain found left="" answer
+    shift 2
+    [[ -s "${file}" ]] || return 0
+    while read -r name; do
+        [[ "${name}" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$ ]] || continue
+        if [[ "${RUN_SYSTEM}" != 1 ]]; then
+            answer="$(sbx_fixture later)" || answer="silent"
+        else
+            found=0
+            while read -r site domain; do
+                [[ "$(basename "${site}")" == "${name}" ]] || continue
+                found=1
+                if sbx_site_proves "${site}" "${domain}" "$@"; then
+                    answer="ok"
+                elif [[ "${SBX_ANSWERED}" == 1 ]]; then
+                    answer="failed"
+                else
+                    answer="silent"
+                fi
+            done < <(sbx_served_sites)
+            # A site no longer served here has nothing left to prove.
+            [[ "${found}" == 1 ]] || continue
+        fi
+        case "${answer}" in
+            ok)     say "the site ${name}, silent when the change was made, now proves ${what}" ;;
+            failed) SBX_PROOF_WHY="the site ${name}, silent when the change was made, answers now and did not prove ${what}${SBX_PROOF_SAID:+ (${SBX_PROOF_SAID% })}"
+                    return 1 ;;
+            *)      left+="${name} "
+                    say "the site ${name} still does not answer its proof page; it has not proved ${what}" ;;
+        esac
+    done < "${file}"
+    SBX_SILENT=" ${left}"
+    sbx_keep_silent "${file}"
+    SBX_SILENT=" "
+    return 0
+}
+
+# Every site Apache serves here proves itself, within SBX_PROOF_SECONDS in
+# all: its answer holds each LINE given. Sets SBX_PROOF_WHY when one does not.
+# A site that did not answer before the change is not asked.
+sbx_prove() {  # WHAT LINE...
+    local site name domain deadline what="$1"
+    shift
+    SBX_PROOF_WHY=""
+    if [[ "${RUN_SYSTEM}" != 1 ]]; then
+        if [[ "${what}" == "that sealing works" ]]; then
+            [[ "$(sbx_fixture seal)" == "failed" ]] && { SBX_PROOF_WHY="the fixture says sealing failed"; return 1; }
+            return 0
+        fi
+        [[ "$(sbx_fixture proof)" == "failed" ]] && { SBX_PROOF_WHY="the fixture says the proof failed"; return 1; }
+        return 0
+    fi
+    deadline=$(( $(date +%s) + SBX_PROOF_SECONDS ))
+    while read -r site domain; do
+        [[ -n "${site}" ]] || continue
+        name="$(basename "${site}")"
+        [[ "${SBX_SILENT}" != *" ${name} "* ]] || continue
+        SBX_PROOF_SAID=""
+        until sbx_site_proves "${site}" "${domain}" "$@"; do
+            if (( $(date +%s) >= deadline )); then
+                SBX_PROOF_WHY="the site ${name} did not prove ${what}${SBX_PROOF_SAID:+ (${SBX_PROOF_SAID% })}"
+                return 1
+            fi
+            sleep 1
+        done
+    done < <(sbx_served_sites)
+    return 0
+}
+
+# The release this script belongs to, for the failed mark.
+sbx_release() {
+    local v=""
+    [[ -f "${SITE_ROOT}/public_html/VERSION" ]] && v="$(head -n 1 "${SITE_ROOT}/public_html/VERSION" | tr -cd '0-9.')"
+    printf '%s' "${v:-unknown}"
+}
+
+# Does a remembered failure hold the fence off? Yes while it names this
+# release or a newer one; an older one's mark is cleared and the fence tried
+# again, since the release may carry the fix.
+sbx_failure_holds() {  # MARK_FILE WHAT
+    local marked now mark="$1"
+    [[ -f "${mark}" ]] || return 1
+    marked="$(head -n 1 "${mark}" | tr -cd '0-9.a-z')"
+    now="$(sbx_release)"
+    # A mark that names no version (written from a tree with no VERSION) is
+    # older than any release.
+    if [[ "${now}" =~ ^[0-9.]+$ ]] && { [[ ! "${marked}" =~ ^[0-9.]+$ ]] \
+        || [[ "${marked}" != "${now}" && "$(printf '%s\n%s\n' "${marked}" "${now}" | sort -V | tail -n 1)" == "${now}" ]]; }; then
+        rm -f -- "${mark:?}"
+        say "$2 failed its proof on release ${marked}; this is ${now}, so it is tried again"
+        return 1
+    fi
+    return 0
+}
+
+# Which condition keeps the fence from being written, or nothing.
+sbx_condition_failing() {
+    local out uid site
+    # Read from the trees, not asked: a site on a release from before the
+    # fence has no proof page, still reaches root through sudo and starts the
+    # jail in a way the fence refuses. One PHP service serves every site, so
+    # one such site holds the fence off them all.
+    while read -r site; do
+        if [[ ! -f "${FS_ROOT}${site}/public_html/includes/php_sandbox_proof_route.php" ]]; then
+            printf 'the site %s has no proof page (a release from before the fence, or a tree missing a file)' "$(basename "${site}")"
+            return 0
+        fi
+    done < <(sbx_config_sites)
+    if [[ "${RUN_SYSTEM}" != 1 ]]; then
+        [[ "$(sbx_fixture sudo)" == "rules" ]] && { printf 'sudo still lets the web user run something'; return 0; }
+        [[ "$(sbx_fixture jail)" == "silent" ]] && { printf "the jail launcher daemon does not answer"; return 0; }
+        return 0
+    fi
+    # Asked of sudo itself, not read from file text: an include, a group or
+    # an alias gives a right no file names plainly.
+    if command -v sudo >/dev/null 2>&1; then
+        out="$(LC_ALL=C sudo -n -l -U "${SBX_WEB_USER}" 2>&1)"
+        if ! grep -q 'is not allowed to run sudo' <<< "${out}"; then
+            printf 'sudo still lets the web user run something (sudo -l -U %s)' "${SBX_WEB_USER}"
+            return 0
+        fi
+    fi
+    if [[ -e "${SBX_JAIL}" ]]; then
+        uid=""
+        if command -v setpriv >/dev/null 2>&1; then
+            uid="$(setpriv --reuid="${SBX_WEB_USER}" --regid="${SBX_WEB_USER}" --clear-groups --no-new-privs \
+                "${SBX_JAIL}" --timeout=5 -- /usr/bin/id -u 2>/dev/null </dev/null | grep -v '^[[:space:]]*$' | tail -n 1)" || true
+        fi
+        if [[ ! "${uid}" =~ ^[0-9]+$ || "${uid}" == 0 || "${uid}" == "$(id -u "${SBX_WEB_USER}")" ]]; then
+            printf "the jail launcher daemon does not run a command for a caller that may not gain privileges"
+            return 0
+        fi
+    fi
+    return 0
+}
+
+# A developer's box: this site's tree, or any other site's on the machine, is
+# a developer's by its owner record. One PHP service serves them all.
+sbx_developer_box() {
+    local site owner
+    if [[ "${RUN_SYSTEM}" != 1 ]]; then
+        [[ "$(sbx_fixture box)" == "developer" ]]
+        return
+    fi
+    sck_developer_tree && return 0
+    [[ -f "${SCRIPT_DIR}/_tree_trust.sh" ]] || return 1
+    # shellcheck source=_tree_trust.sh
+    . "${SCRIPT_DIR}/_tree_trust.sh"
+    while read -r site; do
+        owner="$(joinery_tree_owner_record "${site}" 2>/dev/null)" || continue
+        [[ -n "${owner}" && "${owner}" != root ]] || continue
+        [[ "$(stat -L -c %U "${site}/maintenance_scripts" 2>/dev/null)" == "${owner}" ]] && return 0
+    done < <(sbx_sites)
+    return 1
+}
+
+php_sandbox() {
+    local want=1 why v changed any_changed=0 failing tmp roots site path was_fenced=0 dropin_dir unproven=0
+    [[ "${IN_CONTAINER}" == 0 && "${MACHINE}" == 0 ]] || return 0
+    # A fixture says so when it wants this section (JOINERY_HOUSEKEEPING_SANDBOX).
+    if [[ "${RUN_SYSTEM}" == 1 ]]; then
+        [[ "${HAVE_SYSTEMD}" == 1 ]] || return 0
+    else
+        [[ -n "${JOINERY_HOUSEKEEPING_SANDBOX:-}" ]] || return 0
+    fi
+    sbx_sweep_gone
+    [[ -n "$(sbx_versions)" ]] || return 0
+    id -u "${SBX_WEB_USER}" >/dev/null 2>&1 || return 0
+
+    if [[ -e "${SBX_OFF}" ]]; then
+        want=0; why="${SBX_OFF#"${FS_ROOT}"} is there"
+    elif [[ ! -e "${SBX_ON}" ]] && sbx_developer_box; then
+        # A developer's box: tests and tools there run PHP in ways a fence
+        # refuses. Quiet, unless there is a fence to take off.
+        want=0; why="this is a developer box (${SBX_ON#"${FS_ROOT}"} asks for the fence)"
+    fi
+    if [[ "${want}" == 0 ]]; then
+        if sbx_remove; then
+            say "the PHP fence was removed: ${why}"
+        fi
+        sbx_why "${why}"
+        return 0
+    fi
+
+    if sbx_failure_holds "${SBX_FAILED}" "the PHP fence"; then
+        say "no PHP fence: it failed its proof on this release ($(sed -n '2p' "${SBX_FAILED}")); a new release tries again"
+        sbx_why "it failed its proof on release $(head -n 1 "${SBX_FAILED}" | tr -cd '0-9.a-z'): $(sed -n '2p' "${SBX_FAILED}")"
+        return 0
+    fi
+
+    # The jail's daemon grants reads under these and nowhere else; the same
+    # sites as the fence's, so both follow a new site together.
+    tmp="$(mktemp)"
+    { sbx_sites; printf '/usr\n'; } > "${tmp}"
+    if install_file "${SBX_ROOTS}" "${tmp}"; then
+        say "wrote ${SBX_ROOTS#"${FS_ROOT}"}: where the jail's daemon may be granted reads"
+    fi
+    rm -f "${tmp}"
+
+    for path in ${SBX_SUDO_FILES}; do
+        if [[ -e "${FS_ROOT}/etc/sudoers.d/${path}" ]]; then
+            rm -f -- "${FS_ROOT}/etc/sudoers.d/${path:?}"
+            say "removed /etc/sudoers.d/${path}: the web user reaches root through the request queue only"
+        fi
+    done
+
+    sbx_fenced && was_fenced=1
+    failing="$(sbx_condition_failing)"
+    if [[ -n "${failing}" ]]; then
+        if [[ "${was_fenced}" == 1 ]]; then
+            warn "the PHP fence stays, though ${failing}"
+        else
+            say "no PHP fence: ${failing}"
+            sbx_why "${failing}"
+            return 0
+        fi
+    fi
+
+    # PHP's own log, in a folder the web user owns: a master that is not root
+    # cannot open root's /var/log/php<ver>-fpm.log.
+    mkdir -p "${FS_ROOT}${SBX_LOG_DIR}" "${FS_ROOT}${SBX_CLI_DIR}"
+    if [[ "${RUN_SYSTEM}" == 1 ]]; then
+        chown "${SBX_WEB_USER}":adm "${SBX_LOG_DIR}" && chmod 750 "${SBX_LOG_DIR}"
+    fi
+    tmp="$(mktemp)"
+    printf '; Written by host_housekeeping.sh (Joinery) - edits here do not survive.\n; A command-line PHP that a page starts inherits the fence, under which the regex compiler cannot run.\npcre.jit=0\n' > "${tmp}"
+    install_file "${FS_ROOT}${SBX_CLI_DIR}/joinery-sandbox.ini" "${tmp}" || true
+    {
+        printf '# Written by host_housekeeping.sh (Joinery) - edits here do not survive.\n'
+        printf '%s/*.log {\n\tsu %s adm\n\tcreate 640 %s adm\n\trotate 12\n\tweekly\n\tmissingok\n\tnotifempty\n\tcompress\n\tdelaycompress\n\tsharedscripts\n\tpostrotate\n' \
+            "${SBX_LOG_DIR}" "${SBX_WEB_USER}" "${SBX_WEB_USER}"
+        while read -r v; do
+            printf '\t\tif [ -x /usr/lib/php/php%s-fpm-reopenlogs ]; then /usr/lib/php/php%s-fpm-reopenlogs; fi\n' "${v}" "${v}"
+        done < <(sbx_versions)
+        printf '\tendscript\n}\n'
+    } > "${tmp}"
+    install_file "${SBX_ROTATE}" "${tmp}" || true
+
+    # A run killed between the restart and the end of its proof left this.
+    [[ -e "${SBX_PROVING}" ]] && unproven=1
+    while read -r v; do
+        changed=0
+        printf '; Written by host_housekeeping.sh (Joinery) - edits here do not survive.\n; The regex compiler cannot run under the PHP fence.\npcre.jit = 0\n' > "${tmp}"
+        install_file "${FS_ROOT}/etc/php/${v}/fpm/conf.d/${SBX_INI_FILE}" "${tmp}" && changed=1
+        cat > "${tmp}" <<EOF
+; Written by host_housekeeping.sh (Joinery) - edits here do not survive.
+; Under the PHP fence: the master's own log where the web user can write it,
+; and a settings folder for a command-line PHP a page starts.
+[global]
+error_log = ${SBX_LOG_DIR}/php${v}-fpm.log
+
+[www]
+env[PHP_INI_SCAN_DIR] = ":${SBX_CLI_DIR}"
+EOF
+        install_file "${FS_ROOT}/etc/php/${v}/fpm/pool.d/${SBX_POOL_FILE}" "${tmp}" && changed=1
+        sbx_dropin_text "${v}" > "${tmp}"
+        dropin_dir="${FS_ROOT}/etc/systemd/system/php${v}-fpm.service.d"
+        install_file "${dropin_dir}/${SBX_DROPIN}" "${tmp}" && changed=1
+        if [[ "${changed}" == 1 || "${unproven}" == 1 ]]; then
+            any_changed=1
+            sbx_note_silent_sites
+            mkdir -p "$(dirname "${SBX_PROVING}")" && : > "${SBX_PROVING}"
+            [[ "${RUN_SYSTEM}" == 1 ]] && systemctl daemon-reload >/dev/null 2>&1
+            if ! sbx_restart "${v}"; then
+                SBX_PROOF_WHY="php${v}-fpm did not start inside the fence"
+                any_changed=2
+                break
+            fi
+        fi
+    done < <(sbx_versions)
+    rm -f "${tmp}"
+
+    if [[ "${any_changed}" == 0 ]]; then
+        if sbx_recheck_silent "${SBX_SILENT_FILE}" "it can write its folders" 'fenced=1' 'proof=ok'; then
+            sbx_why
+            return 0
+        fi
+    elif [[ "${any_changed}" == 1 ]] && sbx_prove "it can write its folders" 'fenced=1' 'proof=ok'; then
+        rm -f -- "${SBX_PROVING:?}"
+        sbx_keep_silent "${SBX_SILENT_FILE}"
+        say "PHP runs inside its fence: the service was restarted and every site asked proved it can write its folders"
+        sbx_why
+        return 0
+    fi
+    # Taken back whole, and remembered: without the mark every later run
+    # would fence, fail and stop PHP for the length of the proof again.
+    sbx_remove || true
+    mkdir -p "$(dirname "${SBX_FAILED}")"
+    printf '%s\n%s\n' "$(sbx_release)" "${SBX_PROOF_WHY}" > "${SBX_FAILED}"
+    warn "the PHP fence was taken back: ${SBX_PROOF_WHY}. No fence is written again on this release (${SBX_FAILED#"${FS_ROOT}"})"
+    sbx_why "it failed its proof on release $(sbx_release): ${SBX_PROOF_WHY}"
+    FAILED=1
+}
+php_sandbox
+
+section_mark "13. PHP binds system libraries only at start-up"
+# --- 13. PHP binds system libraries only at start-up --------------------------
+# Post-quantum sealing calls OpenSSL directly (FFI), so web PHP ran with
+# ffi.enable = On, under which any page may bind any function of any library
+# on the machine. Here web PHP runs with ffi.enable = preload instead: only
+# code loaded when PHP starts may bind. That code is one class, a copy root
+# keeps of the newest release's includes/MlKem768.php under another name,
+# outside every site's tree; the tree's class hands its work to it.
+#
+# Written as one settings file per PHP-FPM version, read after php.ini (whose
+# ffi.enable = On section 4 keeps, and which is what a machine falls back to
+# when this file is gone). After a change PHP is restarted and every site
+# proves that sealing works; one that does not and the file is removed, PHP
+# restarted, and a mark left for the release, as section 12 does.
+#
+# Not in a container (its PHP is the supervisor's, and its settings its
+# image's), and not on a developer's box unless /etc/joinery/php-sandbox.on
+# asks: the copy would be a developer's file loaded into every site.
+FFI_DIR="/usr/local/lib/joinery/ffi"
+FFI_COPY_NAME="JoineryMlKemBound.php"
+FFI_PRELOAD_NAME="preload.php"
+FFI_INI_FILE="99-joinery-ffi.ini"
+FFI_FAILED="${FS_ROOT}/var/lib/joinery/php-ffi-preload.failed"
+FFI_PROVING="${FS_ROOT}/var/lib/joinery/php-ffi-preload.proving"
+FFI_SILENT_FILE="${FS_ROOT}/var/lib/joinery/php-ffi-preload.silent"
+# Why pages here may still bind libraries, in one line, for the host report.
+FFI_WHY="${FS_ROOT}/var/lib/joinery/php-ffi-preload.why"
+
+ffi_why() {  # [REASON]
+    if [[ -z "${1:-}" ]]; then
+        rm -f -- "${FFI_WHY:?}"
+    elif [[ "$(cat "${FFI_WHY}" 2>/dev/null)" != "$1" ]]; then
+        mkdir -p "$(dirname "${FFI_WHY}")"
+        printf '%s\n' "$1" > "${FFI_WHY}"
+    fi
+}
+
+# The newest release's sealing class among the sites here, root's own file.
+ffi_source() {
+    local site f v best="" best_v=""
+    while read -r site; do
+        f="${FS_ROOT}${site}/public_html/includes/MlKem768.php"
+        [[ -f "${f}" && ! -L "${f}" ]] || continue
+        if [[ "${RUN_SYSTEM}" == 1 ]]; then
+            # Root's file in a tree that is root's by its owner record: a
+            # folder on the way that is someone else's could swap the file
+            # between this look and the copy.
+            [[ "$(stat -c '%u' "${f}" 2>/dev/null)" == 0 ]] || continue
+            # With no way to read the owner record there is no source.
+            declare -F joinery_tree_owner_record >/dev/null || continue
+            [[ "$(joinery_tree_owner_record "${site}" 2>/dev/null)" == root ]] || continue
+        fi
+        grep -q '^class MlKem768 {$' "${f}" && grep -q "BOUND_CLASS = 'JoineryMlKemBound'" "${f}" || continue
+        v="$(head -n 1 "${FS_ROOT}${site}/public_html/VERSION" 2>/dev/null | tr -cd '0-9.')"
+        if [[ -z "${best}" || "$(printf '%s\n%s\n' "${best_v:-0}" "${v:-0}" | sort -V | tail -n 1)" != "${best_v:-0}" ]]; then
+            best="${f}"; best_v="${v}"
+        fi
+    done < <(sbx_sites)
+    [[ -n "${best}" ]] && printf '%s' "${best}"
+}
+
+# Remove the settings files; a restart of each service that had one. The copy
+# stays: nothing loads it without the settings.
+ffi_remove() {
+    local v f removed=1
+    while read -r v; do
+        f="${FS_ROOT}/etc/php/${v}/fpm/conf.d/${FFI_INI_FILE}"
+        [[ -e "${f}" ]] || continue
+        rm -f -- "${f:?}"
+        removed=0
+        sbx_restart "${v}" || warn "php${v}-fpm did not come back after its start-up binding was removed"
+    done < <(sbx_versions)
+    rm -f -- "${FFI_PROVING:?}" "${FFI_SILENT_FILE:?}"
+    return "${removed}"
+}
+
+php_ffi_preload() {
+    local src tmp v changed=0 copy_changed=0 why="" site unproven=0 was_on=0 old_copy_bad=0
+    [[ "${IN_CONTAINER}" == 0 && "${MACHINE}" == 0 ]] || return 0
+    if [[ "${RUN_SYSTEM}" == 1 ]]; then
+        [[ "${HAVE_SYSTEMD}" == 1 ]] || return 0
+    else
+        [[ -n "${JOINERY_HOUSEKEEPING_SANDBOX:-}" ]] || return 0
+    fi
+    [[ -n "$(sbx_versions)" ]] || return 0
+
+    if [[ -e "${SBX_OFF}" ]]; then
+        why="${SBX_OFF#"${FS_ROOT}"} is there"
+    elif [[ ! -e "${SBX_ON}" ]] && sbx_developer_box; then
+        why="this is a developer box"
+    fi
+    if [[ -n "${why}" ]]; then
+        if ffi_remove; then
+            say "PHP's start-up binding was removed: ${why}"
+        fi
+        ffi_why "${why}"
+        return 0
+    fi
+    if sbx_failure_holds "${FFI_FAILED}" "PHP's start-up binding"; then
+        say "PHP binds libraries from any page: the start-up binding failed its proof on this release ($(sed -n '2p' "${FFI_FAILED}"))"
+        ffi_why "it failed its proof on release $(head -n 1 "${FFI_FAILED}" | tr -cd '0-9.a-z'): $(sed -n '2p' "${FFI_FAILED}")"
+        return 0
+    fi
+
+    # Every site here must hand its sealing to the start-up class, not only
+    # the newest: a site whose class does not would lose sealing outright,
+    # since its own class may not bind once only start-up code may.
+    while read -r site; do
+        if ! grep -qs "BOUND_CLASS = 'JoineryMlKemBound'" "${FS_ROOT}${site}/public_html/includes/MlKem768.php"; then
+            why="the site $(basename "${site}") has a sealing class that does not hand off to the start-up class (an older release, or a tree missing a file)"
+            ffi_remove && say "PHP's start-up binding was removed: ${why}"
+            ffi_why "${why}"
+            return 0
+        fi
+    done < <(sbx_config_sites)
+
+    if [[ "${RUN_SYSTEM}" == 1 && -f "${SCRIPT_DIR}/_tree_trust.sh" ]]; then
+        # shellcheck source=_tree_trust.sh
+        . "${SCRIPT_DIR}/_tree_trust.sh"
+    fi
+    src="$(ffi_source)" || true
+    if [[ -z "${src}" ]]; then
+        # No release here carries the hand-off yet: On stays, as before.
+        why="no site here has a sealing class of root's that hands off to the start-up class"
+        ffi_remove && say "PHP's start-up binding was removed: ${why}"
+        ffi_why "${why}"
+        return 0
+    fi
+
+    # Was binding on already, and is the copy it loads missing or broken?
+    # Sealing has then been unavailable since PHP last started, which the
+    # repair below must say out loud.
+    while read -r v; do
+        [[ -f "${FS_ROOT}/etc/php/${v}/fpm/conf.d/${FFI_INI_FILE}" ]] && was_on=1
+    done < <(sbx_versions)
+    if [[ "${was_on}" == 1 ]] && ! php -l "${FS_ROOT}${FFI_DIR}/${FFI_COPY_NAME}" >/dev/null 2>&1; then
+        old_copy_bad=1
+    fi
+
+    # The copy: the class under its other name, checked, then moved into place
+    # whole. PHP loads it at start, so a half-written file must never be seen.
+    mkdir -p "${FS_ROOT}${FFI_DIR}"
+    tmp="$(mktemp "${FS_ROOT}${FFI_DIR}/.copy.XXXXXX")"
+    sed 's/^class MlKem768 {$/class JoineryMlKemBound {/' "${src}" > "${tmp}"
+    if ! grep -q '^class JoineryMlKemBound {$' "${tmp}" || ! php -l "${tmp}" >/dev/null 2>&1; then
+        rm -f -- "${tmp:?}"
+        warn "PHP's start-up binding: the copy of ${src#"${FS_ROOT}"} does not parse; the one in place stays"
+        return 0
+    fi
+    if ! cmp -s "${tmp}" "${FS_ROOT}${FFI_DIR}/${FFI_COPY_NAME}"; then
+        chmod 644 "${tmp}"
+        mv -fT "${tmp}" "${FS_ROOT}${FFI_DIR}/${FFI_COPY_NAME}"
+        copy_changed=1
+        if [[ "${old_copy_bad}" == 1 ]]; then
+            warn "the class PHP binds libraries through at start-up was missing or broken and has been put back; sealing was unavailable on every site here since PHP last started"
+        fi
+    else
+        rm -f -- "${tmp:?}"
+    fi
+    tmp="$(mktemp)"
+    cat > "${tmp}" <<EOF
+<?php
+// Written by host_housekeeping.sh (Joinery) - edits here do not survive.
+// Loaded once when PHP-FPM starts (opcache.preload). A copy that is missing
+// or broken is skipped: PHP starts, and sealing says it is unavailable.
+\$f = '${FFI_DIR}/${FFI_COPY_NAME}';
+if (is_file(\$f) && extension_loaded('ffi')) {
+    try {
+        require \$f;
+    } catch (Throwable \$e) {
+        error_log('joinery start-up binding skipped: ' . \$e->getMessage());
+    }
+}
+EOF
+    install_file "${FS_ROOT}${FFI_DIR}/${FFI_PRELOAD_NAME}" "${tmp}" && copy_changed=1
+    printf '; Written by host_housekeeping.sh (Joinery) - edits here do not survive.\n; Only code loaded when PHP starts may bind a system library (section 13).\nffi.enable=preload\nopcache.preload=%s/%s\nopcache.preload_user=%s\n' \
+        "${FFI_DIR}" "${FFI_PRELOAD_NAME}" "${SBX_WEB_USER}" > "${tmp}"
+    [[ -e "${FFI_PROVING}" ]] && unproven=1
+    while read -r v; do
+        if install_file "${FS_ROOT}/etc/php/${v}/fpm/conf.d/${FFI_INI_FILE}" "${tmp}" || [[ "${copy_changed}" == 1 || "${unproven}" == 1 ]]; then
+            changed=1
+            sbx_note_silent_sites
+            mkdir -p "$(dirname "${FFI_PROVING}")" && : > "${FFI_PROVING}"
+            if ! sbx_restart "${v}"; then
+                SBX_PROOF_WHY="php${v}-fpm did not start with the start-up binding"
+                changed=2
+                break
+            fi
+        fi
+    done < <(sbx_versions)
+    rm -f "${tmp}"
+
+    if [[ "${changed}" == 0 ]]; then
+        if sbx_recheck_silent "${FFI_SILENT_FILE}" "that sealing works" 'bound=1' 'sealing=ok'; then
+            ffi_why
+            return 0
+        fi
+    elif [[ "${changed}" == 1 ]] && sbx_prove "that sealing works" 'bound=1' 'sealing=ok'; then
+        rm -f -- "${FFI_PROVING:?}"
+        sbx_keep_silent "${FFI_SILENT_FILE}"
+        say "PHP binds system libraries only at start-up: the service was restarted and every site asked proved that sealing works"
+        ffi_why
+        return 0
+    fi
+    ffi_remove || true
+    mkdir -p "$(dirname "${FFI_FAILED}")"
+    printf '%s\n%s\n' "$(sbx_release)" "${SBX_PROOF_WHY}" > "${FFI_FAILED}"
+    warn "PHP's start-up binding was taken back: ${SBX_PROOF_WHY}. It is not written again on this release (${FFI_FAILED#"${FS_ROOT}"})"
+    ffi_why "it failed its proof on release $(sbx_release): ${SBX_PROOF_WHY}"
+    FAILED=1
+}
+php_ffi_preload
+
+section_mark "14. PostgreSQL runs inside a fence"
+
+# --- 14. PostgreSQL runs inside a fence --------------------------------------
+# specs/php_service_sandbox.md D9. The database already runs as its own user,
+# listens on loopback and holds no shell; this takes the rest of the machine
+# away from it: a read-only disk but for its data folder, its socket folder
+# and its log folder, a temp folder of its own, no /home, no devices, no
+# memory that is both writable and executable.
+#
+# That last one stops the query compiler, which then fails a query outright
+# where the planner chose to compile it. So the same step writes, per cluster,
+# conf.d/joinery-jit.conf: jit off, and a compiler library that does not
+# exist, so a session that turns jit back on runs uncompiled with no error.
+#
+# One settings file PER CLUSTER this section has named,
+# postgresql@VER-NAME.service.d/joinery-sandbox.conf, with that cluster's own
+# folders. Never one for postgresql@.service: that would land on a cluster
+# made later (pg_createcluster, an OS upgrade's pg_upgradecluster) before any
+# run had given it a data folder to write or turned its compiler off, and it
+# would not start. A cluster not yet seen is simply unfenced until a run
+# fences and proves it.
+#
+# Only a running cluster whose own files change is restarted, once; it must
+# then answer: a CHECKPOINT (it can write its data folder) and jit off. One
+# that does not: every file is removed, the fenced clusters restarted, the
+# run fails, and a mark holds the fence off for this release, as for PHP.
+# A stopped cluster gets no new file: it is fenced by the first run that
+# finds it running, so every fence is a proven one.
+#
+#   /etc/joinery/postgresql-sandbox.off   no fence here, and any is removed
+#   /etc/joinery/postgresql-sandbox.on    fence a developer box too
+PGS_UNITS="${FS_ROOT}/etc/systemd/system"
+PGS_DROPIN_NAME="joinery-sandbox.conf"
+PGS_JIT_NAME="joinery-jit.conf"
+PGS_OFF="${FS_ROOT}/etc/joinery/postgresql-sandbox.off"
+PGS_ON="${FS_ROOT}/etc/joinery/postgresql-sandbox.on"
+PGS_FAILED="${FS_ROOT}/var/lib/joinery/postgresql-sandbox.failed"
+PGS_PROVING="${FS_ROOT}/var/lib/joinery/postgresql-sandbox.proving"
+# Why a cluster here is not fenced, in one line, for the host report.
+PGS_WHY_FILE="${FS_ROOT}/var/lib/joinery/postgresql-sandbox.why"
+PGS_PROOF_SECONDS=30
+
+pgs_why() {  # [REASON]
+    if [[ -z "${1:-}" ]]; then
+        rm -f -- "${PGS_WHY_FILE:?}"
+    elif [[ "$(cat "${PGS_WHY_FILE}" 2>/dev/null)" != "$1" ]]; then
+        mkdir -p "$(dirname "${PGS_WHY_FILE}")"
+        printf '%s\n' "$1" > "${PGS_WHY_FILE}"
+    fi
+}
+
+# Every cluster here this section can name: "VERSION NAME CONFDIR", one a line.
+pgs_clusters() {
+    local conf ver name
+    for conf in "${FS_ROOT}"/etc/postgresql/*/*/postgresql.conf; do
+        [[ -f "${conf}" && ! -L "${conf}" ]] || continue
+        name="$(basename "$(dirname "${conf}")")"
+        ver="$(basename "$(dirname "$(dirname "${conf}")")")"
+        [[ "${ver}" =~ ^[0-9]{1,2}(\.[0-9]{1,2})?$ && "${name}" =~ ^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$ ]] || continue
+        printf '%s %s %s\n' "${ver}" "${name}" "$(dirname "${conf}")"
+    done
+}
+
+# One setting's last value in a cluster's postgresql.conf.
+pgs_setting() {  # CONFDIR NAME
+    sed -nE "s/^[[:space:]]*$2[[:space:]]*=[[:space:]]*'?([^'#[:space:]]*)'?.*/\1/p" "$1/postgresql.conf" 2>/dev/null | tail -n 1
+}
+
+# A cluster's port and data folder as PostgreSQL's own tools resolve them
+# (included files too): "PORT DATADIR". A fixture reads the settings file.
+pgs_facts() {  # VERSION NAME CONFDIR
+    local port data
+    if [[ "${RUN_SYSTEM}" == 1 ]] && command -v pg_lsclusters >/dev/null 2>&1; then
+        read -r port data < <(pg_lsclusters -h 2>/dev/null | awk -v v="$1" -v n="$2" '$1 == v && $2 == n { print $3, $6 }')
+    else
+        port="$(pgs_setting "$3" port)"
+        data="$(pgs_setting "$3" data_directory)"
+    fi
+    [[ "${port}" =~ ^[0-9]{2,5}$ ]] || port=5432
+    printf '%s %s\n' "${port}" "${data}"
+}
+
+# A folder the database may be given to write: a real folder that is the
+# database user's own. The links that name these sit in a folder the database
+# itself owns, so a link alone is not taken at its word.
+pgs_own_folder() {  # PATH (without FS_ROOT)
+    [[ "$1" =~ ^/[A-Za-z0-9/_.-]+$ && -d "${FS_ROOT}$1" && ! -L "${FS_ROOT}$1" ]] || return 1
+    [[ "${RUN_SYSTEM}" != 1 ]] && return 0
+    [[ "$(stat -c %U "$1" 2>/dev/null)" == postgres ]]
+}
+
+# The folders one cluster writes: its data folder, where a tablespace points
+# (only a folder that holds a PG_* folder, as a real tablespace does) and a
+# moved write-ahead log. One a line. Fails, printing the reason in their
+# place, when the data folder cannot be read: without it the fence would stop
+# the cluster starting.
+pgs_write_paths() {  # VERSION NAME DATADIR
+    local data="$3" link target
+    if ! pgs_own_folder "${data}"; then
+        printf 'the data folder of cluster %s/%s could not be read from its settings' "$1" "$2"
+        return 1
+    fi
+    {
+        printf '%s\n' "${data}"
+        for link in "${FS_ROOT}${data}"/pg_tblspc/* "${FS_ROOT}${data}/pg_wal"; do
+            [[ -L "${link}" ]] || continue
+            target="$(readlink -f "${link}" 2>/dev/null)" || continue
+            target="${target#"${FS_ROOT}"}"
+            pgs_own_folder "${target}" || continue
+            if [[ "$(basename "${link}")" != pg_wal ]]; then
+                compgen -G "${FS_ROOT}${target}/PG_*" >/dev/null || continue
+            fi
+            printf '%s\n' "${target}"
+        done
+    } | sort -u
+}
+
+pgs_dropin_text() {  # paths on stdin
+    local path
+    printf '# Written by host_housekeeping.sh (Joinery) - edits here do not survive.\n'
+    printf '# The fence around this PostgreSQL cluster. To take it off this machine:\n'
+    printf '#   touch /etc/joinery/postgresql-sandbox.off\n'
+    printf '[Service]\n'
+    printf 'NoNewPrivileges=yes\nProtectSystem=strict\n'
+    while read -r path; do
+        [[ -n "${path}" ]] && printf 'ReadWritePaths=-%s\n' "${path}"
+    done
+    printf 'ReadWritePaths=-/run/postgresql\nReadWritePaths=-/var/log/postgresql\n'
+    printf 'PrivateTmp=yes\nProtectHome=yes\nPrivateDevices=yes\nProtectProc=invisible\n'
+    printf 'ProtectKernelTunables=yes\nProtectKernelModules=yes\nProtectKernelLogs=yes\nProtectControlGroups=yes\n'
+    printf 'ProtectClock=yes\nProtectHostname=yes\n'
+    printf 'RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6\nRestrictNamespaces=yes\nRestrictRealtime=yes\nRestrictSUIDSGID=yes\n'
+    printf 'LockPersonality=yes\nSystemCallArchitectures=native\nMemoryDenyWriteExecute=yes\n'
+}
+
+# Whether one cluster is running now.
+pgs_is_running() {  # VERSION NAME
+    if [[ "${RUN_SYSTEM}" != 1 ]]; then
+        [[ "$(sbx_fixture pg)" != "stopped" && "$(sbx_fixture pgdown)" != "$1-$2" ]]
+        return
+    fi
+    systemctl is-active --quiet "postgresql@$1-$2"
+}
+
+# Restart each cluster of LIST ("VERSION NAME CONFDIR KIND" a line). The
+# first that does not restart is named in PGS_WHY.
+pgs_restart() {  # LIST
+    local ver name dir kind rc=0
+    while read -r ver name dir kind; do
+        [[ -n "${ver}" ]] || continue
+        if [[ "${RUN_SYSTEM}" != 1 ]]; then
+            say "(fixture) postgresql@${ver}-${name} would be restarted"
+            continue
+        fi
+        if ! systemctl restart "postgresql@${ver}-${name}" >/dev/null 2>&1; then
+            [[ -n "${PGS_WHY}" ]] || PGS_WHY="cluster ${ver}/${name} did not restart"
+            rc=1
+        fi
+    done <<< "$1"
+    return "${rc}"
+}
+
+# Every cluster of LIST answers within PGS_PROOF_SECONDS. KIND says what is
+# asked of it: "fenced" must write its data folder (a CHECKPOINT) and have
+# the query compiler off; "bare", one whose fence was just removed, must
+# only checkpoint.
+pgs_prove() {  # LIST
+    local ver name dir kind port data out deadline jit_now jit_lib
+    PGS_WHY=""
+    deadline=$(( $(date +%s) + PGS_PROOF_SECONDS ))
+    while read -r ver name dir kind; do
+        [[ -n "${ver}" ]] || continue
+        if [[ "${RUN_SYSTEM}" != 1 ]]; then
+            # The stand-in answers as the files say: the compiler is off only
+            # where the compiler file is.
+            if [[ "$(sbx_fixture pg)" == "silent" || "$(sbx_fixture pg)" == "broken" ]] || [[ "${kind}" == fenced && ! -f "${dir}/conf.d/${PGS_JIT_NAME}" ]]; then
+                PGS_WHY="cluster ${ver}/${name} did not answer"
+                return 1
+            fi
+            if [[ "${kind}" == fenced && "$(sbx_fixture pg)" == "jiton" ]]; then
+                warn "PostgreSQL ${ver}/${name}: jit is not off inside the fence - a setting read after conf.d turns it on (ALTER SYSTEM, postgresql.auto.conf in the data folder?). The fence stays and nothing is compiled; remove the setting"
+                FAILED=1
+            fi
+            continue
+        fi
+        read -r port data < <(pgs_facts "${ver}" "${name}" "${dir}")
+        while :; do
+            if [[ "${kind}" == fenced ]]; then
+                # A cluster that checkpoints inside the fence has passed: the
+                # fence did not stop it. The compiler's setting is looked at
+                # and said, never a reason to take the fence back - a database
+                # session can turn it on (ALTER SYSTEM, read after conf.d), and
+                # would take the fence off with it. It runs nothing compiled
+                # either way: jit_provider names a library that does not exist.
+                if out="$(timeout 10 runuser -u postgres -- psql -X -q -v ON_ERROR_STOP=1 -p "${port}" -d postgres -Atc 'CHECKPOINT' -c 'SHOW jit' -c 'SHOW jit_provider' 2>/dev/null </dev/null)"; then
+                    jit_now="$(tail -n 2 <<< "${out}" | head -n 1)"; jit_lib="$(tail -n 1 <<< "${out}")"
+                    if [[ "${jit_now}" != "off" || "${jit_lib}" != "joinery_none" ]]; then
+                        if [[ "${jit_lib}" == "joinery_none" ]]; then
+                            warn "PostgreSQL ${ver}/${name}: jit is '${jit_now}' inside the fence - a setting read after conf.d turns it on (ALTER SYSTEM, postgresql.auto.conf in the data folder?). The fence stays and nothing is compiled (jit_provider is still joinery_none); remove the setting"
+                        else
+                            warn "PostgreSQL ${ver}/${name}: jit is '${jit_now}' and jit_provider is '${jit_lib}' inside the fence - settings read after conf.d changed them (ALTER SYSTEM, postgresql.auto.conf in the data folder?). The fence stays; a query PostgreSQL chooses to compile will fail inside it. Remove the settings"
+                        fi
+                        FAILED=1
+                    fi
+                    break
+                fi
+            else
+                timeout 10 runuser -u postgres -- psql -X -q -p "${port}" -d postgres -Atc 'CHECKPOINT' >/dev/null 2>&1 </dev/null && break
+            fi
+            if [[ "$(date +%s)" -ge "${deadline}" ]]; then
+                PGS_WHY="cluster ${ver}/${name} did not answer a checkpoint within ${PGS_PROOF_SECONDS} seconds"
+                return 1
+            fi
+            sleep 1
+        done
+    done <<< "$1"
+    return 0
+}
+
+# Remove one cluster's two files. 0 when something was removed.
+pgs_remove_one() {  # VERSION NAME CONFDIR
+    local removed=1 d="${PGS_UNITS}/postgresql@$1-$2.service.d"
+    if [[ -e "${d}/${PGS_DROPIN_NAME}" ]]; then
+        rm -f -- "${d:?}/${PGS_DROPIN_NAME:?}"
+        rmdir "${d}" 2>/dev/null || true
+        removed=0
+    fi
+    if [[ -e "$3/conf.d/${PGS_JIT_NAME}" ]]; then
+        host_files_owner_remove "${3:?}/conf.d/${PGS_JIT_NAME:?}"
+        removed=0
+    fi
+    return "${removed}"
+}
+
+# The running clusters that carry a settings file: what a removal restarts.
+pgs_fenced_running() {
+    local ver name dir
+    while read -r ver name dir; do
+        [[ -e "${PGS_UNITS}/postgresql@${ver}-${name}.service.d/${PGS_DROPIN_NAME}" || -e "${PGS_UNITS}/postgresql@.service.d/${PGS_DROPIN_NAME}" ]] || continue
+        pgs_is_running "${ver}" "${name}" && printf '%s %s %s bare\n' "${ver}" "${name}" "${dir}"
+    done < <(pgs_clusters)
+}
+
+# Take the fence off the machine: every cluster's settings file (a dropped
+# cluster's too, and the one-for-all file an earlier build wrote) and compiler
+# file, then restart LIST. 0 when something was removed.
+pgs_remove() {  # LIST
+    local ver name dir f removed=1
+    for f in "${PGS_UNITS}"/postgresql@*.service.d/"${PGS_DROPIN_NAME}" "${PGS_UNITS}/postgresql@.service.d/${PGS_DROPIN_NAME}"; do
+        [[ -e "${f}" ]] || continue
+        rm -f -- "${f:?}"
+        rmdir "$(dirname "${f}")" 2>/dev/null || true
+        removed=0
+    done
+    while read -r ver name dir; do
+        if [[ -e "${dir}/conf.d/${PGS_JIT_NAME}" ]]; then
+            host_files_owner_remove "${dir:?}/conf.d/${PGS_JIT_NAME:?}"
+            removed=0
+        fi
+    done < <(pgs_clusters)
+    rm -f -- "${PGS_PROVING:?}"
+    if [[ "${removed}" == 0 ]]; then
+        [[ "${RUN_SYSTEM}" == 1 ]] && systemctl daemon-reload >/dev/null 2>&1
+        pgs_restart "$1" || true
+    fi
+    return "${removed}"
+}
+
+# A backup or restore under way: a restart would kill it.
+pgs_busy() {
+    if [[ "${RUN_SYSTEM}" != 1 ]]; then
+        [[ "$(sbx_fixture pg)" == "busy" ]]
+        return
+    fi
+    pgrep -x 'pg_dump|pg_dumpall|pg_restore|pg_basebackup' >/dev/null 2>&1
+}
+
+postgresql_sandbox() {
+    local why="" gone_jit ver name dir work paths port data any=0 f n=0 unfenced="" stale=0 unproven=0 restart="" differs has had tb down
+    PGS_WHY=""
+    if [[ "${RUN_SYSTEM}" != 1 ]]; then
+        sbx_fixture pg >/dev/null || return 0
+    else
+        [[ "${IN_CONTAINER}" == 0 ]] || return 0
+        command -v systemctl >/dev/null 2>&1 || return 0
+    fi
+    for f in "${FS_ROOT}"/etc/postgresql/*/*/postgresql.conf; do
+        [[ -e "${f}" || -L "${f}" ]] && any=1
+    done
+    [[ "${any}" == 1 ]] || return 0
+
+    if [[ -e "${PGS_OFF}" ]]; then
+        why="${PGS_OFF#"${FS_ROOT}"} is there"
+    elif [[ ! -e "${PGS_ON}" ]] && sbx_developer_box; then
+        why="this is a developer box"
+    fi
+    if [[ -n "${why}" ]]; then
+        if pgs_remove "$(pgs_fenced_running)"; then
+            say "the PostgreSQL fence was removed: ${why}"
+        fi
+        pgs_why "${why}"
+        return 0
+    fi
+    if sbx_failure_holds "${PGS_FAILED}" "the PostgreSQL fence"; then
+        say "no PostgreSQL fence: it failed its proof on this release ($(sed -n '2p' "${PGS_FAILED}"))"
+        pgs_why "it failed its proof on release $(head -n 1 "${PGS_FAILED}" | tr -cd '0-9.a-z'): $(sed -n '2p' "${PGS_FAILED}")"
+        return 0
+    fi
+
+    # A cluster folder this section cannot name is left alone, and said: the
+    # host report counts it as a cluster with no fence.
+    for f in "${FS_ROOT}"/etc/postgresql/*/*/postgresql.conf; do
+        [[ -e "${f}" || -L "${f}" ]] || continue
+        name="$(basename "$(dirname "${f}")")"; ver="$(basename "$(dirname "$(dirname "${f}")")")"
+        pgs_clusters | grep -qxF "${ver} ${name} $(dirname "${f}")" \
+            || unfenced="cluster folder ${ver//[^A-Za-z0-9._-]/_}/${name//[^A-Za-z0-9._-]/_} has a name or settings file this section cannot read"
+    done
+
+    # A run killed between its first file and the end of its proof left this:
+    # every running cluster is then restarted and proven again.
+    [[ -e "${PGS_PROVING}" ]] && unproven=1
+
+    # What each cluster should have, built aside first, so whether anything
+    # differs is known before a file is touched. The plan's lines:
+    #   write VER NAME DIR N     running, fenceable, its files differ
+    #   remove VER NAME DIR      cannot be fenced and carries files
+    # and the restart list: the running clusters among those, or every
+    # running cluster when a killed run left its mark.
+    work="$(mktemp -d)"
+    : > "${work}/plan"
+    while read -r ver name dir; do
+        n=$((n + 1))
+        why=""
+        has=0
+        [[ -e "${PGS_UNITS}/postgresql@${ver}-${name}.service.d/${PGS_DROPIN_NAME}" ]] && has=1
+        had="${has}"
+        [[ -e "${dir}/conf.d/${PGS_JIT_NAME}" ]] && had=1
+        grep -qE "^[[:space:]]*include_dir[[:space:]]*=[[:space:]]*'conf\.d'" "${dir}/postgresql.conf" 2>/dev/null \
+            || why="cluster ${ver}/${name} does not read a conf.d folder, so its compiler cannot be turned off"
+        if [[ -z "${why}" ]]; then
+            read -r port data < <(pgs_facts "${ver}" "${name}" "${dir}")
+            # On failure what it printed is the reason.
+            paths="$(pgs_write_paths "${ver}" "${name}" "${data}")" || why="${paths}"
+        fi
+        if [[ -n "${why}" ]]; then
+            unfenced="${why}"
+            if [[ "${had}" == 1 ]]; then
+                printf 'remove %s %s %s\n' "${ver}" "${name}" "${dir}" >> "${work}/plan"
+                pgs_is_running "${ver}" "${name}" && restart+="${ver} ${name} ${dir} bare"$'\n'
+            elif [[ "${unproven}" == 1 ]] && pgs_is_running "${ver}" "${name}"; then
+                restart+="${ver} ${name} ${dir} bare"$'\n'
+            fi
+            continue
+        fi
+        pgs_dropin_text <<< "${paths}" > "${work}/${n}.dropin"
+        printf "# Written by host_housekeeping.sh (Joinery) - edits here do not survive.\n# The query compiler cannot run under PostgreSQL's fence (no memory that is\n# both writable and executable). The second line makes it unavailable, so a\n# session that turns jit on runs its query uncompiled instead of failing.\njit = off\njit_provider = 'joinery_none'\n" > "${work}/${n}.jit"
+        differs=0
+        cmp -s "${work}/${n}.dropin" "${PGS_UNITS}/postgresql@${ver}-${name}.service.d/${PGS_DROPIN_NAME}" || differs=1
+        cmp -s "${work}/${n}.jit" "${dir}/conf.d/${PGS_JIT_NAME}" || differs=1
+        [[ -e "${PGS_UNITS}/postgresql@.service.d/${PGS_DROPIN_NAME}" ]] && differs=1
+        if ! pgs_is_running "${ver}" "${name}"; then
+            # A stopped cluster gets no new file and keeps any it has: it is
+            # fenced by the first run that finds it running, so every fence
+            # is a proven one.
+            [[ "${differs}" == 1 ]] && unfenced="cluster ${ver}/${name} is not running; it is fenced when a run finds it running"
+            continue
+        fi
+        if [[ "${differs}" == 1 ]]; then
+            printf 'write %s %s %s %s\n' "${ver}" "${name}" "${dir}" "${n}" >> "${work}/plan"
+            restart+="${ver} ${name} ${dir} fenced"$'\n'
+        elif [[ "${unproven}" == 1 ]]; then
+            restart+="${ver} ${name} ${dir} fenced"$'\n'
+        fi
+    done < <(pgs_clusters)
+    # A settings file whose cluster is gone. Removed; nothing runs under it.
+    for f in "${PGS_UNITS}"/postgresql@?*.service.d/"${PGS_DROPIN_NAME}"; do
+        [[ -e "${f}" ]] || continue
+        name="$(basename "$(dirname "${f}")")"; name="${name#postgresql@}"; name="${name%.service.d}"
+        pgs_clusters | grep -qE "^${name%%-*} ${name#*-} " && continue
+        rm -f -- "${f:?}"; rmdir "$(dirname "${f}")" 2>/dev/null || true
+        stale=1
+    done
+    [[ "${stale}" == 1 && "${RUN_SYSTEM}" == 1 ]] && systemctl daemon-reload >/dev/null 2>&1
+    # pg_dropcluster leaves a file it does not know: the compiler file would
+    # sit there for a cluster made later under the same name.
+    # These folders are the database user's: removed as that user.
+    for gone_jit in "${FS_ROOT}"/etc/postgresql/*/*/conf.d/"${PGS_JIT_NAME}"; do
+        [[ -e "${gone_jit}" && ! -e "$(dirname "$(dirname "${gone_jit}")")/postgresql.conf" ]] || continue
+        host_files_owner_remove "${gone_jit:?}" || continue
+        host_files_owner_rmdir "$(dirname "${gone_jit}")" && host_files_owner_rmdir "$(dirname "$(dirname "${gone_jit}")")" || true
+    done
+    pgs_why "${unfenced}"
+    if [[ ! -s "${work}/plan" && -z "${restart}" ]]; then
+        # The one-for-all file with no running cluster under it: just removed.
+        if [[ -e "${PGS_UNITS}/postgresql@.service.d/${PGS_DROPIN_NAME}" ]] && [[ -z "$(pgs_fenced_running)" ]]; then
+            rm -f -- "${PGS_UNITS:?}/postgresql@.service.d/${PGS_DROPIN_NAME:?}"
+            rmdir "${PGS_UNITS}/postgresql@.service.d" 2>/dev/null || true
+        fi
+        rm -rf -- "${work:?}"
+        return 0
+    fi
+    if [[ -n "${restart}" ]] && pgs_busy; then
+        rm -rf -- "${work:?}"
+        say "the PostgreSQL fence waits: a backup or restore is running, and the change restarts the database. The next run does it"
+        [[ -n "${unfenced}" ]] || pgs_why "a change waits for a running backup or restore to finish"
+        return 0
+    fi
+
+    # From here a killed run is found by the next: the mark comes first.
+    mkdir -p "$(dirname "${PGS_PROVING}")"
+    : > "${PGS_PROVING}"
+    rm -f -- "${PGS_UNITS:?}/postgresql@.service.d/${PGS_DROPIN_NAME:?}"
+    rmdir "${PGS_UNITS}/postgresql@.service.d" 2>/dev/null || true
+    while read -r f ver name dir n; do
+        if [[ "${f}" == remove ]]; then
+            pgs_remove_one "${ver}" "${name}" "${dir}" && say "the PostgreSQL fence was removed from cluster ${ver}/${name}"
+            continue
+        fi
+        # conf.d is the database user's folder: written as that user.
+        if ! cmp -s "${work}/${n}.jit" "${dir}/conf.d/${PGS_JIT_NAME}" || [[ -L "${dir}/conf.d/${PGS_JIT_NAME}" ]]; then
+            host_files_owner_write "${dir}/conf.d/${PGS_JIT_NAME}" < "${work}/${n}.jit" \
+                || warn "PostgreSQL ${ver}/${name}: ${dir}/conf.d/${PGS_JIT_NAME} could not be written (a link in its place, or in conf.d's?)"
+        fi
+        install_file "${PGS_UNITS}/postgresql@${ver}-${name}.service.d/${PGS_DROPIN_NAME}" "${work}/${n}.dropin" || true
+    done < "${work}/plan"
+    rm -rf -- "${work:?}"
+    [[ "${RUN_SYSTEM}" == 1 ]] && systemctl daemon-reload >/dev/null 2>&1
+
+    if [[ -z "${restart}" ]]; then
+        # Files removed from stopped clusters only: nothing to restart.
+        rm -f -- "${PGS_PROVING:?}"
+        return 0
+    fi
+    if pgs_restart "${restart}" && pgs_prove "${restart}"; then
+        rm -f -- "${PGS_PROVING:?}"
+        if grep -q ' fenced$' <<< "${restart}"; then
+            say "PostgreSQL runs inside its fence: $(grep -c ' fenced$' <<< "${restart}") cluster(s) restarted and answered"
+        fi
+        return 0
+    fi
+    [[ -n "${PGS_WHY}" ]] || PGS_WHY="a cluster did not restart"
+    why="${PGS_WHY}"
+    # Everything fenced comes off; what is restarted is what was just
+    # restarted (one of those may be down now) and every other running
+    # cluster that carried a fence.
+    tb="$(printf '%s\n%s\n' "$(sed -E 's/ (fenced|bare)$/ bare/' <<< "${restart}")" "$(pgs_fenced_running)" | sed '/^$/d' | sort -u)"
+    pgs_remove "${tb}" || true
+    # A cluster that does not run without the fence either was not stopped by
+    # the fence (its own settings do not load, its disk is full). No mark is
+    # left: a mark holds the fence off for a whole release, which would let
+    # whoever can break the database's settings take its fence off with them.
+    # A stopped cluster is fenced, and proven, by the first run that finds it
+    # running.
+    down=""
+    while read -r ver name dir _; do
+        [[ -n "${ver}" ]] || continue
+        if [[ "${RUN_SYSTEM}" != 1 ]]; then
+            [[ "$(sbx_fixture pg)" == "broken" ]] && down+="${ver}/${name} "
+        elif ! pgs_is_running "${ver}" "${name}"; then
+            down+="${ver}/${name} "
+        fi
+    done <<< "${tb}"
+    if [[ -n "${down}" ]]; then
+        warn "PostgreSQL cluster ${down% } does not start, with the fence or without it (${why}), so the fence is not the cause. Its fence is off while it is stopped and is written again by the first run that finds it running"
+        pgs_why "cluster ${down% } does not start, with the fence or without it: ${why}"
+        FAILED=1
+        return 0
+    fi
+    mkdir -p "$(dirname "${PGS_FAILED}")"
+    printf '%s\n%s\n' "$(sbx_release)" "${why}" > "${PGS_FAILED}"
+    warn "the PostgreSQL fence was taken back: ${why}. It is not written again on this release (${PGS_FAILED#"${FS_ROOT}"})"
+    pgs_why "it failed its proof on release $(sbx_release): ${why}"
+    FAILED=1
+}
+postgresql_sandbox
 
 section_mark ""
 

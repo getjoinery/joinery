@@ -49,11 +49,12 @@ the outer shell only; every value inside it has to be escaped for the inner
 one as it is placed there. Prefer an argument list or a script file with
 arguments over a composed `-c` string.
 
-## Programs the web user runs as root
+## Programs root runs for the site
 
-A helper the web user may run through `sudo` (an `/etc/sudoers.d/` rule written
-by an installer) starts `#!/bin/bash` and sets its own search path before any
-command:
+The web user holds no sudo rule: a page asks for a plugin's root helper through
+the site's root request queue (`RootRequest::helper()`, see
+[Deploy and Upgrade](deploy_and_upgrade.md#root-helpers)). Such a helper starts
+`#!/bin/bash` and sets its own search path before any command:
 
 ```bash
 #!/bin/bash
@@ -61,10 +62,11 @@ PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/snap/bin; exp
 ```
 
 `#!/usr/bin/env bash` would find `bash` on the caller's path, and a tool called
-by name would be found there too; the helper does not depend on `/etc/sudoers`
-to choose either. Each sudoers rule names the helper's verbs, never a bare
-command. `tests/unit/sudo_helper_search_path_test.php` finds every root sudoers
-rule the tree writes and checks each helper it names.
+by name would be found there too; the helper does not depend on whoever runs it
+to choose either. The runner's list names each helper's verbs, never a bare
+command. `tests/unit/sudo_helper_search_path_test.php` checks every helper on
+that list, and fails if any file in the tree writes a sudoers rule granting
+root.
 
 ## The test
 

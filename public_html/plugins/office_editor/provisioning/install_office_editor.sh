@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
 # install_office_editor.sh - host installer for the office_editor plugin.
+# Version: 0.2.0 - no sudo rule. The site starts the editor by writing a file a path unit of root's watches
+#                (joinery-office-editor-start.path); switching it off is asked for through root's request
+#                queue. The service makes its own busy mark as it starts.
 # Version: 0.1.6 - the package signing key is checked against a pinned fingerprint, downloaded or already
 #                in place, and a different one is refused (specs/no_plugin_root.md B2)
 # Version: 0.1.5 - paste works again: the clipboard's GET ends its query with
@@ -48,8 +51,11 @@
 #     to hold it under home mode's limits and the idle stop reads to know it is
 #     idle;
 #   - /usr/local/sbin/office-editor-ctl start|status|stop|idle-check|off|remove,
-#     of which the web user may run start, status, off and remove as root
-#     (sudoers rule);
+#     root's own; the site asks for `off` through root's request queue;
+#   - joinery-office-editor-start.path, a watch on the file
+#     {site}/cache/office_editor_start: the site writes it when someone opens
+#     a document and systemd starts the editor, at once, whatever root is busy
+#     with. The web user is given no right over any service;
 #   - /etc/cron.d/joinery-office-editor, the idle stop.
 #
 # A site container is not served in this version (spec § 1): said, and nothing
@@ -266,6 +272,10 @@ WANT_DROPIN="# Written by ${SCRIPT_DIR}/install_office_editor.sh - do not edit.
 [Service]
 ExecStart=
 ExecStart=${PACKAGED_EXEC} --config-file=${CONF}
+# As root, before the editor: the mark the idle stop reads, so an editor just
+# started is not taken for one that has been idle.
+ExecStartPre=+/usr/bin/install -d -m 755 /run/joinery-office-editor
+ExecStartPre=+/usr/bin/touch /run/joinery-office-editor/last-busy
 Restart=on-failure
 MemoryMax=${MEM_CAP_MB}M"
 install -d -m 755 "${DROPIN_DIR}"
@@ -381,7 +391,7 @@ if [[ "${APACHE_CHANGED}" == "1" ]]; then
     fi
 fi
 
-# --------------------------------------------------- control, sudo, cron
+# --------------------------------------------------- control, start watch, cron
 CANDIDATE="$(mktemp)"
 cp "${SCRIPT_DIR}/office-editor-ctl" "${CANDIDATE}"
 if ! cmp -s "${CANDIDATE}" "${CTL}"; then
@@ -393,18 +403,39 @@ WEB_USER="www-data"
 if ! id -u "${WEB_USER}" >/dev/null 2>&1; then
     refuse "The web server user ${WEB_USER} does not exist here"
 fi
-SUDOERS="/etc/sudoers.d/joinery-office-editor"
+# No sudo rule: the one earlier versions wrote goes.
+rm -f /etc/sudoers.d/joinery-office-editor
+
+# No polkit rule either: nothing here hands the web user a right over a service.
+rm -f /etc/polkit-1/rules.d/49-joinery-office-editor.rules
+
+# The site starts the editor by writing one file, and this watch starts the
+# service when it is written. The web user gets no right over any service (a
+# right to start one unit would also let it choose how the job is queued, and
+# so cancel other jobs on the machine). Writing the file while the editor runs
+# does nothing.
+START_PATH_UNIT="/etc/systemd/system/joinery-office-editor-start.path"
 CANDIDATE="$(mktemp)"
-echo "${WEB_USER} ALL=(root) NOPASSWD: ${CTL} start, ${CTL} status, ${CTL} off, ${CTL} remove" > "${CANDIDATE}"
-if visudo -cf "${CANDIDATE}" >/dev/null 2>&1; then
-    if ! cmp -s "${CANDIDATE}" "${SUDOERS}"; then
-        install -m 440 "${CANDIDATE}" "${SUDOERS}"
-    fi
-    rm -f "${CANDIDATE}"
-else
-    rm -f "${CANDIDATE}"
-    refuse "The sudoers rule for the editor did not validate"
+cat > "${CANDIDATE}" <<STARTPATH
+# Written by ${SCRIPT_DIR}/install_office_editor.sh - do not edit.
+[Unit]
+Description=Joinery: start the document editor when the site asks for it
+
+[Path]
+PathChanged=${SITE_ROOT}/cache/office_editor_start
+Unit=coolwsd.service
+
+[Install]
+WantedBy=multi-user.target
+STARTPATH
+if ! cmp -s "${CANDIDATE}" "${START_PATH_UNIT}"; then
+    install -m 644 -o root -g root "${CANDIDATE}" "${START_PATH_UNIT}"
+    systemctl daemon-reload
+    systemctl stop joinery-office-editor-start.path >/dev/null 2>&1 || true
 fi
+rm -f "${CANDIDATE}"
+systemctl enable --now joinery-office-editor-start.path >/dev/null 2>&1 \
+    || refuse "The watch that starts the editor (joinery-office-editor-start.path) could not be started"
 
 CRON="/etc/cron.d/joinery-office-editor"
 WANT_CRON="# Written by ${SCRIPT_DIR}/install_office_editor.sh - stops the document editor after 30 idle minutes.

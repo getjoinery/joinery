@@ -17,6 +17,7 @@
  *    lands on the DNS difference, says the command when it cannot, and leaves an
  *    existing key alone.
  *
+ * @version 1.4 - no sudo rule: both old rule files removed, helpers renamed into place
  * @version 1.3 - the list's own name refused, the locale, a damaged list put right, three asks at once
  * @version 1.3 - managed_domain_prepare.php switches the mailbox on with the domain it registers
  * @version 1.2 - the add-only install (a box that fronts no relay) and managed_domain_prepare.php's use of it
@@ -32,21 +33,24 @@ section('joinery-dkim-add, in a sandbox');
 
 $main = (string)file_get_contents(PathHelper::getIncludePath('plugins/mailbox/provisioning/provision_relay_main.sh'));
 check(preg_match("/<<'DKIMADDHELPER'\n(.*?)\nDKIMADDHELPER\n/s", $main, $m) === 1, 'the helper is found in provision_relay_main.sh');
-check(strpos($main, 'NOPASSWD: ${DKIM_ADD_HELPER} *') !== false, 'and the web user may run it through sudo');
+check(strpos($main, 'NOPASSWD') === false && RootRequest::helperRefusal('joinery-dkim-add', array('example.com')) === null,
+	'no sudo rule is written for it: the site asks root for it through the request queue, with one word, a domain');
 
-// A box that fronts no relay gets this helper alone (--dkim-add-only): its rule
-// file names the add helper and nothing else, and the other two are not written.
-check(preg_match('/if \[\[ "\$\{MODE\}" == "add-only" \]\]; then\n(.*?)\n    exit 0\nfi\n\nSUDOERS_TMP=/s', $main, $only) === 1, 'the add-only branch is found');
-$only_rules = array();
-preg_match_all('/NOPASSWD: (\S+)/', $only[1] ?? '', $only_rules);
-check(array_values(array_unique($only_rules[1] ?? array())) === array('${DKIM_ADD_HELPER}'), 'its sudoers rule names the add helper and nothing else', json_encode($only_rules[1] ?? null));
-check(strpos($only[1] ?? '', 'visudo -cf') !== false, 'and is checked before it is installed');
-check(strpos($only[1] ?? '', 'grep -q "^${WEB_USER} .*NOPASSWD: ${DKIM_ADD_HELPER} " "${SUDOERS_FILE}"') !== false,
-	'an existing relay rule file is trusted only when the web user\'s own line names the helper');
+// A box that fronts no relay gets this helper alone (--dkim-add-only): the
+// other two are not written. Either run takes away the sudo rule files earlier
+// versions wrote, before the add-only run stops.
+check(preg_match('/\nfor rule in "\$\{SUDOERS_FILE\}" "\$\{ADD_ONLY_SUDOERS_FILE\}"; do\n(.*?)\ndone\nif \[\[ "\$\{MODE\}" == "add-only" \]\]; then\n(.*?)\n    exit 0\nfi\n/s', $main, $only) === 1,
+	'both old rule files are removed, and then the add-only branch stops');
+check(strpos($only[1] ?? '', 'rm -f "${rule:?}"') !== false, 'each by its own name');
+check(strpos($main, 'SUDOERS_FILE="/etc/sudoers.d/joinery-relay"') !== false && strpos($main, 'ADD_ONLY_SUDOERS_FILE="/etc/sudoers.d/joinery-dkim-add"') !== false,
+	'the two files are the relay rule and the add-only rule');
 foreach (array('LISTENERHELPER', 'DKIMREMOVEHELPER') as $marker) {
-	check(preg_match('/if \[\[ "\$\{MODE\}" == "full" \]\]; then\ncat > "\$\{[A-Z_]+\}" <<\'' . $marker . '\'/', $main) === 1,
+	check(preg_match('/if \[\[ "\$\{MODE\}" == "full" \]\]; then\ninstall_helper "\$\{[A-Z_]+\}" <<\'' . $marker . '\'/', $main) === 1,
 		$marker . ' is written only on a full run');
 }
+check(preg_match('/install_helper\(\) \{\n(.*?)\n\}\n/s', $main, $ih) === 1 && strpos($ih[1], 'mktemp "${path%/*}/.${path##*/}.XXXXXX"') !== false
+	&& strpos($ih[1], 'mv -fT "${tmp}" "${path}"') !== false && preg_match('/^cat > "\$\{[A-Z_]+_HELPER\}"/m', $main) === 0,
+	'every helper is written beside its place and renamed in, never written over a copy that may be running');
 $installer = (string)file_get_contents(PathHelper::getIncludePath('plugins/mailbox/provisioning/install_email.sh'));
 check(strpos($installer, 'bash "${RELAY_MAIN}" --dkim-add-only') !== false, 'the mail installer installs it on a box that fronts no relay');
 $prepare = (string)file_get_contents(PathHelper::getIncludePath('plugins/mailbox/utils/managed_domain_prepare.php'));

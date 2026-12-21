@@ -1,7 +1,7 @@
 {
     "name": "Mailbox",
     "description": "Self-hosted email: receiving, forwarding, local mailboxes, webmail reader, IMAP sync, DKIM/SRS",
-    "version": "1.0.31",
+    "version": "1.0.32",
     "author": "Joinery",
     "license": "PolyForm-Noncommercial-1.0.0",
     "status": "stable",
@@ -585,6 +585,12 @@
                 "decommissioned": "Decommissioned (uninstalled)"
             },
             "helptext": "Recorded by the Setup tab's Relay section, which stops or starts Postfix on this server to match. Every deploy re-asserts this state, so change it here only to correct a record that has drifted \u2014 setting it by hand does not itself start or stop anything."
+        },
+        {
+            "name": "mailbox_listener_request",
+            "default": "",
+            "managed": true,
+            "helptext": "A request to stop or start the local mail listener that the server had not carried out when the page stopped waiting (verb:request id). Its outcome is recorded when it comes; empty when nothing waits."
         },
         {
             "name": "mailbox_fleet_auto_enroll_failed_time",

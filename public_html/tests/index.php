@@ -27,6 +27,8 @@ $root = rtrim(PathHelper::getIncludePath(''), '/');
 $debug_on = (bool)Globalvars::get_instance()->get_setting('debug');
 $discovered = harness_discover($root);
 $gate_holder = gate_holder_read(gate_dir($root, $debug_on));
+// A fenced PHP service cannot start the runner: the page lists and says how.
+$fenced = PhpSandbox::fenced();
 
 // Group declared tests by tier in a fixed order.
 $tier_order = array('safe', 'db', 'test-db', 'live');
@@ -125,6 +127,14 @@ $csrf = $session->get_api_csrf_token();
     <?php endif; ?>
   </div>
 
+<?php if ($fenced): ?>
+  <div class="env-banner">
+    Tests cannot be started from this page on this server: its PHP service is fenced, and the runner needs
+    programs and folders outside the fence. Run them in a terminal: <code>php tests/run.php safe</code>
+    (or <code>db</code>, <code>--filter=NAME</code>).
+  </div>
+<?php endif; ?>
+
 <?php if ($gate_holder): ?>
   <div class="env-banner">
     A gate is running on this box: <strong><?php echo htmlspecialchars(gate_holder_describe($gate_holder)); ?></strong>
@@ -138,7 +148,7 @@ $csrf = $session->get_api_csrf_token();
     <div class="tier-head">
       <h2><?php echo htmlspecialchars($tier); ?></h2>
       <span class="blurb"><?php echo htmlspecialchars($tier_blurb[$tier]); ?></span>
-      <button class="ghost" onclick="runTier('<?php echo $tier; ?>', this)">Run all</button>
+      <?php if (!$fenced): ?><button class="ghost" onclick="runTier('<?php echo $tier; ?>', this)">Run all</button><?php endif; ?>
     </div>
     <?php foreach ($tests as $t):
       $locked = (!$debug_on && $t['env'] === 'dev-only');
@@ -157,7 +167,9 @@ $csrf = $session->get_api_csrf_token();
         <?php foreach ($t['needs'] as $need): ?><span class="badge need"><?php echo htmlspecialchars($need); ?></span><?php endforeach; ?>
       </div>
       <div class="result">—</div>
-      <?php if ($locked): ?>
+      <?php if ($fenced): ?>
+        <button class="ghost" disabled title="this server's PHP service is fenced — run via php tests/run.php">CLI</button>
+      <?php elseif ($locked): ?>
         <button class="locked" disabled title="dev-only: locked because the debug setting is off">Locked</button>
       <?php else: ?>
         <button onclick='runTest(<?php echo $pj; ?>, this, <?php echo $confirm ? 'true' : 'false'; ?>)'>Run</button>

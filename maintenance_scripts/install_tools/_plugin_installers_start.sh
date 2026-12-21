@@ -3,6 +3,15 @@
 # _plugin_installers_start.sh - run the platform's host installers: core's
 # first, then every active plugin's.
 #
+# Version: 2.73 - review of 2.72: a helper is killed ten seconds after its time is up (timeout -k); a request's
+#                 kind is read under a clock, the file still being in the web user's folder; only a file
+#                 with a request id's name counts as unseen; the listener and the editor's command take
+#                 one word.
+# Version: 2.72 - host_helper requests (specs/php_service_sandbox.md D3): a plugin's root helper asked for
+#                 through the queue, since a PHP service that may not gain privileges has no sudo. The
+#                 table of helpers and first words, and the pattern every word must match, are here. A
+#                 tick carries the helper requests out first, before the hash and the converge, and every
+#                 run looks at the queue again before it exits.
 # Version: 2.71 - every --when-changed tick removes the temporary files PHP left in /tmp (php_temp_sweep): a
 #                 request PHP ends before the page starts leaves its uploaded files there (CVE-2024-8928),
 #                 and they stayed ten days, or for ever in a site container. Only a file a PHP-FPM pool's
@@ -2183,12 +2192,485 @@ if [[ -f "${RESOLVER}" ]] && [[ "$(id -u)" == "0" ]] && command -v php >/dev/nul
     [[ "${APT_UPDATED}" == "0" ]] || apt-get -q clean >/dev/null 2>&1 || true
 fi
 
+# --- Carry out queued root requests ------------------------------------------
+# The PHP pool cannot write the code tree, so the operator actions that used to
+# do so from inside a web request - the upgrade, plugin and theme installs, the
+# agent-files and docs editors - are queued as small JSON files and carried out
+# here (specs/read_only_tree.md).
+#
+# What crosses is a NAME. `kind` is matched against a fixed list below; the
+# arguments stay in the file and are read by the PHP that acts on them, so
+# nothing a web request wrote becomes a shell word - with three exceptions,
+# run_plugin_installer, run_plugin_remover and host_helper, the kinds this
+# loop carries out itself. host_helper is described at run_host_helper_request.
+# Each of the first two reads exactly one field, `plugin`, and uses it only after it
+# matches ^[a-z][a-z0-9_]{1,49}$ and names, for the installer, an active
+# plugin with a host_installer, or, for the remover, a plugin whose row the
+# dispatcher reads as uninstalled; it is then one quoted word, and everything
+# else (the script, its trust, its signature) comes from the root-owned tree,
+# as in the daily pass. A forged request can make an install happen sooner, or
+# ask for a removal the dispatcher refuses; it cannot change what runs.
+# (plugin_installer_from_the_browser.md D1; plugin_host_removal.md D6.)
+#
+# One at a time, oldest first: these are installs and upgrades, and two of them
+# at once on one machine is not a thing anybody wants to debug.
+# The exit code recorded against a request no run ever finished. 75 is
+# EX_TEMPFAIL: it is not an exit code any handler produces, and it is a number,
+# which is what the page reads.
+REQUEST_ABANDONED_CODE=75
+
+# The one field a run_plugin_installer request is read for. Empty when the
+# file is not a request or the field is not a string.
+plugin_request_name() {
+    php -r '
+        $r = json_decode(file_get_contents($argv[1]), true);
+        $a = is_array($r) && isset($r["args"]) && is_array($r["args"]) ? $r["args"] : [];
+        echo isset($a["plugin"]) && is_string($a["plugin"]) ? $a["plugin"] : "";
+    ' "$1" 2>/dev/null || true
+}
+
+# Carries out one run_plugin_installer request, its output going to the
+# request's transcript. ACTIVE is the active set, already read. Returns the
+# request's exit code: 0 ok, 1 the installer failed, 2 nothing ran.
+# This pass's plugin loop has almost always run the installer already (a
+# queued request is what started the pass); then the run is copied, not
+# repeated, so one click never restarts a plugin's services twice.
+run_plugin_installer_request() {
+    local name="$1" active="$2" rel
+    if [[ ! "${name}" =~ ^[a-z][a-z0-9_]{1,49}$ ]]; then
+        echo "run_plugin_installer: the request names no plugin this box could have - refused"
+        return 2
+    fi
+    if ! grep -qxF -- "${name}" <<< "${active}"; then
+        echo "run_plugin_installer: ${name} is not an active plugin here - nothing ran"
+        return 2
+    fi
+    rel=""
+    if [[ -f "${PUBLIC_HTML}/plugins/${name}/plugin.json" ]]; then
+        rel="$(php -r '
+            $m = json_decode(file_get_contents($argv[1]), true);
+            echo isset($m["host_installer"]) && is_string($m["host_installer"]) ? $m["host_installer"] : "";
+        ' "${PUBLIC_HTML}/plugins/${name}/plugin.json" 2>/dev/null || true)"
+    fi
+    if [[ -z "${rel}" ]]; then
+        echo "run_plugin_installer: ${name} declares no host_installer - nothing ran"
+        return 2
+    fi
+
+    if [[ -n "${PASS_OUTCOME[${name}]+set}" ]]; then
+        INSTALLER_OUTCOME="${PASS_OUTCOME[${name}]}"
+        echo "run_plugin_installer: ${name}'s installer ran in this pass of the host converger; its output:"
+        if [[ -s "${PLUGIN_LOG_DIR}/${name}.log" ]]; then
+            cat "${PLUGIN_LOG_DIR}/${name}.log"
+        else
+            echo "(the installer printed nothing)"
+        fi
+    else
+        run_one_plugin_installer "${name}" 2>&1
+    fi
+    case "${INSTALLER_OUTCOME}" in
+        ok)     return 0 ;;
+        failed) return 1 ;;
+        *)      echo "run_plugin_installer: ${name}: ${INSTALLER_OUTCOME:-nothing ran}"; return 2 ;;
+    esac
+}
+
+# Carries out one run_plugin_remover request (plugin_host_removal.md D6): the
+# uninstall moment of a plugin that declares a host_remover. The dispatcher is
+# asked first whether the plugin may be removed at all (--check: the row says
+# uninstalled and not active, the manifest not is_system, a real directory
+# under plugins/; the same checks remove_plugin asks, so the two kinds cannot
+# drift); then the declared remover runs through run_one_plugin_remover, under
+# the installer's trust and signature checks; then the directory goes through
+# the dispatcher again (--remover-ran), the path remove_plugin takes. A remover
+# that left something keeps the directory, so Run removal again can finish the
+# job once the cause is fixed. Returns the request's exit code: 0 done, 1 the
+# remover or the removal failed, 2 refused with nothing run.
+run_plugin_remover_request() {
+    local name="$1" id="$2" rc=0
+    if [[ ! "${name}" =~ ^[a-z][a-z0-9_]{1,49}$ ]]; then
+        echo "run_plugin_remover: the request names no plugin this box could have - refused"
+        return 2
+    fi
+    php "${PUBLIC_HTML}/utils/root_request.php" run_plugin_remover "--request=${id}" --check 2>&1 || rc=$?
+    case "${rc}" in
+        0) ;;
+        3) echo "run_plugin_remover: plugins/${name} is already gone - done"; return 0 ;;
+        *) echo "run_plugin_remover: ${name}: refused before anything ran (above)"; return 2 ;;
+    esac
+    REMOVERS_LEFT=""
+    run_one_plugin_remover "${name}" 2>&1
+    case "${REMOVER_OUTCOME}" in
+        ok)   ;;
+        none) echo "run_plugin_remover: ${name} declares no host remover; its files go" ;;
+        *)
+            echo "run_plugin_remover: ${name}: the remover left something behind (${REMOVER_OUTCOME}); plugins/${name} is kept so the removal can be run again"
+            return 1
+            ;;
+    esac
+    rc=0
+    php "${PUBLIC_HTML}/utils/root_request.php" run_plugin_remover "--request=${id}" --remover-ran 2>&1 || rc=$?
+    (( rc == 0 )) || return 1
+    return 0
+}
+
+# --- host_helper: one of the plugins' root helpers, run for the web side -------
+# (specs/php_service_sandbox.md D3.) A PHP service that may not gain
+# privileges cannot use sudo, so the few root helpers a plugin's pages call
+# are asked for here. The request names a helper, gives its words, and may
+# carry text for its standard input.
+#
+# Root decides what that means. The table below is the whole list: which
+# helpers, and which first word each may be given. It is what the helpers'
+# sudo rules held, without `remove` (a removal is run_plugin_remover's). A
+# helper not in the table, a first word not in its list, or any word outside
+# the pattern is refused with exit 2 and nothing run. The pattern is a letter
+# or digit first, then letters, digits and . _ : , - only: no word can be an
+# option, a path or shell syntax, and each becomes one quoted argument. The
+# helpers check their arguments again themselves, as they always have.
+#
+# The helper runs from /usr/local/sbin, and only when the file there is
+# root's own and nobody else's to write. Its output is the request's
+# transcript, which the web user reads: a helper prints nothing secret (a
+# public key, a certificate request, status lines).
+HOST_HELPER_DIR="${JOINERY_HOST_HELPER_DIR:-/usr/local/sbin}"
+HOST_HELPER_WORD_RE='^[A-Za-z0-9][A-Za-z0-9._:,-]{0,252}$'
+HOST_HELPER_MAX_WORDS=8
+HOST_HELPER_MAX_STDIN=65536
+HOST_HELPER_TIMEOUT=600
+# The helpers whose verb is followed by more words; every other takes one word.
+HOST_HELPER_MORE_WORDS="joinery-mail-gateway"
+
+# The first words a helper may be given, or "-" for a helper that takes no
+# verb and exactly one word (a domain). Fails for a helper not in the table.
+host_helper_verbs() {
+    case "$1" in
+        joinery-dkim-add|joinery-dkim-remove) echo "-" ;;
+        joinery-mail-listener)                echo "on off" ;;
+        joinery-mail-gateway)                 echo "on off status csr install-cert" ;;
+        office-editor-ctl)                    echo "off" ;;
+        *) return 1 ;;
+    esac
+}
+
+# Carries out one host_helper request, its output going to the request's
+# transcript. FILE is the request, already root's (in running/). Returns the
+# helper's own exit code, or 2 when the request was refused and nothing ran.
+run_host_helper_request() {
+    local file="$1" helper verbs path word input rc=0 found=0
+    local -a words=()
+    input="$(mktemp "${OUTCOME_DIR}/running/.helper-input.XXXXXX" 2>/dev/null)" || {
+        echo "host_helper: could not make a file for the helper's input - nothing ran"
+        return 2
+    }
+    # The request is read once, by PHP, which prints the helper's name and
+    # then one word a line, and writes the input text to INPUT. It prints
+    # nothing unless every part has the right type and size, and the words
+    # are checked again below, in the process that runs them.
+    mapfile -t words < <(php -r '
+        $r = json_decode((string)file_get_contents($argv[1]), true);
+        $a = is_array($r) && isset($r["args"]) && is_array($r["args"]) ? $r["args"] : null;
+        if ($a === null || !isset($a["helper"]) || !is_string($a["helper"])) { exit(3); }
+        $w = isset($a["argv"]) ? $a["argv"] : array();
+        if (!is_array($w) || count($w) > (int)$argv[3]) { exit(3); }
+        foreach ($w as $x) { if (!is_string($x) || strpbrk($x, "\r\n\0") !== false) { exit(3); } }
+        $in = isset($a["stdin"]) ? $a["stdin"] : "";
+        if (!is_string($in) || strlen($in) > (int)$argv[4]) { exit(3); }
+        if (file_put_contents($argv[2], $in) === false) { exit(3); }
+        echo $a["helper"], "\n";
+        foreach (array_values($w) as $x) { echo $x, "\n"; }
+    ' "${file}" "${input}" "${HOST_HELPER_MAX_WORDS}" "${HOST_HELPER_MAX_STDIN}" 2>/dev/null)
+    if (( ${#words[@]} == 0 )); then
+        rm -f -- "${input}"
+        echo "host_helper: the request names no helper, or its words or input are not what a helper takes - refused"
+        return 2
+    fi
+    helper="${words[0]}"
+    words=("${words[@]:1}")
+    if ! verbs="$(host_helper_verbs "${helper}")"; then
+        rm -f -- "${input}"
+        echo "host_helper: no helper of that name may be asked for - refused"
+        return 2
+    fi
+    if (( ${#words[@]} > HOST_HELPER_MAX_WORDS )); then
+        rm -f -- "${input}"
+        echo "host_helper: ${helper}: too many words - refused"
+        return 2
+    fi
+    for word in "${words[@]+"${words[@]}"}"; do
+        if [[ ! "${word}" =~ ${HOST_HELPER_WORD_RE} ]]; then
+            rm -f -- "${input}"
+            echo "host_helper: ${helper}: a word is not letters, digits and . _ : , - with a letter or digit first - refused"
+            return 2
+        fi
+    done
+    if [[ "${verbs}" == "-" ]]; then
+        if (( ${#words[@]} != 1 )); then
+            rm -f -- "${input}"
+            echo "host_helper: ${helper} takes exactly one word - refused"
+            return 2
+        fi
+    else
+        for word in ${verbs}; do
+            [[ "${words[0]:-}" == "${word}" ]] && found=1
+        done
+        if (( found == 0 )); then
+            rm -f -- "${input}"
+            echo "host_helper: ${helper} may be asked for: ${verbs} - refused"
+            return 2
+        fi
+        # A verb and nothing after it, except for the one helper whose verbs
+        # take a site, a name and addresses.
+        if [[ " ${HOST_HELPER_MORE_WORDS} " != *" ${helper} "* ]] && (( ${#words[@]} != 1 )); then
+            rm -f -- "${input}"
+            echo "host_helper: ${helper} takes exactly one word - refused"
+            return 2
+        fi
+    fi
+    path="${HOST_HELPER_DIR}/${helper}"
+    # Root's own file, in root's own folder: a helper somebody else could
+    # write is not run. No fixture has root's files, so the owner is asked
+    # only of a run that is root.
+    if [[ -L "${path}" || ! -f "${path}" || ! -x "${path}" ]]; then
+        rm -f -- "${input}"
+        echo "host_helper: ${helper} is not installed on this server - nothing ran"
+        return 2
+    fi
+    if [[ "$(id -u)" == "0" && "$(stat -c '%u' "${path}" 2>/dev/null)" != "0" ]] \
+       || [[ -n "$(find "${path}" -maxdepth 0 -perm /022 2>/dev/null)" ]]; then
+        rm -f -- "${input}"
+        echo "host_helper: ${path} is not root's own file - nothing ran"
+        return 2
+    fi
+    # -k: a helper that ignores the first signal is killed ten seconds later,
+    # so none can hold the runner's lock past its time.
+    timeout -k 10 "${HOST_HELPER_TIMEOUT}" "${path}" "${words[@]}" < "${input}" 2>&1 || rc=$?
+    rm -f -- "${input}"
+    if (( rc == 124 )); then
+        echo "host_helper: ${helper} was stopped after ${HOST_HELPER_TIMEOUT} seconds"
+    fi
+    return "${rc}"
+}
+
+# Requests this run looked at and left in the queue (one that waits for the
+# database), so the second look does not go round on them.
+declare -A REQUEST_LEFT=()
+
+# True when the queue holds a request this run has not looked at.
+requests_unseen() {
+    local f
+    [[ "${MACHINE}" == "0" && -n "${QUEUE_DIR}" ]] || return 1
+    for f in "${QUEUE_DIR}"/*.json; do
+        [[ -f "${f}" && ! -L "${f}" ]] || continue
+        # Only what the loop would take: a name that is not a request id
+        # stays in the queue for good and must not count as unseen.
+        [[ "$(basename "${f}" .json)" =~ ^[0-9]{9,12}-[0-9a-f]{8}$ ]] || continue
+        [[ -n "${REQUEST_LEFT[$(basename "${f}" .json)]+set}" ]] || return 0
+    done
+    return 1
+}
+
+# run_root_requests [helpers]: with `helpers`, only host_helper requests are
+# carried out and every other request is left where it is. That is the pass
+# made first thing in a tick, before the converge: a helper request is a
+# button somebody is watching, and it needs nothing the converge provides.
+run_root_requests() {
+    local only="${1:-}"
+    [[ "${MACHINE}" == "0" ]] || return 0            # no web user queues anything on a machine
+    local queue="${QUEUE_DIR}"
+    local outcomes="${OUTCOME_DIR}"
+    local logs="${REQUEST_LOG_DIR}"
+    [[ -n "${queue}" && -d "${queue}" ]] || return 0
+    [[ "$(id -u)" == "0" ]] || return 0
+
+    # Root's directories, made with their modes by ensure_site_state_dir: the
+    # queue is the one place the web user writes; running/, done/, failed/ and
+    # the transcripts are root's, read by the pool through the group. A fixture
+    # makes them here, inside its queue.
+    if [[ -z "${SITE_STATE_DIR}" ]]; then
+        mkdir -p "${outcomes}/running" "${outcomes}/done" "${outcomes}/failed" "${logs}" 2>/dev/null || true
+        chown root:www-data "${logs}" 2>/dev/null || true
+        chmod 750 "${logs}" 2>/dev/null || true
+    fi
+
+    # No lock of its own: the runner lock on descriptor 9, taken at the top
+    # before anything changed the host, is still held here and covers the
+    # queue. Two ticks inside one upgrade is what it exists to prevent.
+
+    # A request left in running/ by a killed run. Retrying it blindly could
+    # repeat a half-finished install, so it is reported and set aside instead.
+    #
+    # Aged by the mtime of the file IN running/, which is set when it is moved
+    # there — mv preserves the original mtime, which is submission time, so
+    # ageing on that made a request that waited an hour before starting look
+    # abandoned the moment it began.
+    local now stamp
+    now="$(date -u +%s)"
+    [[ "${only}" == "helpers" ]] || for stale in "${outcomes}"/running/*.json; do
+        [[ -f "${stale}" && ! -L "${stale}" ]] || continue
+        [[ "$(basename "${stale}" .json)" =~ ^[0-9]{9,12}-[0-9a-f]{8}$ ]] || continue
+        stamp="$(stat -c '%Y' "${stale}" 2>/dev/null || echo "${now}")"
+        if (( now - stamp > 3600 )); then
+            echo "root request: $(basename "${stale}" .json) abandoned (a run was killed while it held it)" >&2
+            # A number, because status() reads this as an exit code: the word
+            # `abandoned` cast to 0 and the page said "Failed - exit 0".
+            printf '%s\n' "${REQUEST_ABANDONED_CODE}" > "${stale%.json}.exit" 2>/dev/null || true
+            mv -f "${stale}" "${outcomes}/failed/" 2>/dev/null || true
+            mv -f "${stale%.json}.exit" "${outcomes}/failed/" 2>/dev/null || true
+        fi
+    done
+
+    # Carried-out requests and their transcripts are kept for thirty days and
+    # then removed. They are the record an operator reads to find out what the
+    # Upgrade button actually did, so they are not deleted on the way out - but
+    # a site that upgrades weekly and saves a doc daily accumulates them
+    # forever otherwise, in a directory every queue scan walks.
+    if [[ "${only}" != "helpers" ]]; then
+        find "${outcomes}/done" "${outcomes}/failed" -maxdepth 1 -type f -mtime +30 -delete 2>/dev/null || true
+        find "${logs}" -maxdepth 1 -type f -name '*.log' -mtime +30 -delete 2>/dev/null || true
+    fi
+
+    local req id kind rc
+    for req in $(ls -1 "${queue}"/*.json 2>/dev/null | sort); do
+        # A regular file, never a link: the queue is the web user's to write,
+        # and a link under a request's name would be read by root through it.
+        if [[ -L "${req}" ]]; then
+            echo "root request: $(basename "${req}" .json) is a link - removed, not read" >&2
+            rm -f -- "${req}" 2>/dev/null
+            continue
+        fi
+        [[ -f "${req}" ]] || continue
+        id="$(basename "${req}" .json)"
+
+        # The id shape is fixed by RootRequest::submit. Anything else in this
+        # directory was not put there by the platform.
+        if [[ ! "${id}" =~ ^[0-9]{9,12}-[0-9a-f]{8}$ ]]; then
+            echo "root request: ignoring ${id} (not a request id)" >&2
+            continue
+        fi
+
+        # Under a clock: the file is still in the web user's folder, and one
+        # swapped for a pipe would hold this read, and the lock, for good.
+        kind="$(timeout -k 2 5 php -r '
+            $r = json_decode(file_get_contents($argv[1]), true);
+            echo is_array($r) && isset($r["kind"]) && is_string($r["kind"]) ? $r["kind"] : "";
+        ' "${req}" 2>/dev/null || true)"
+
+        # The first pass of a tick takes the helper requests and nothing else.
+        # What it leaves is not marked as looked at: the full pass takes it.
+        if [[ "${only}" == "helpers" && "${kind}" != "host_helper" ]]; then
+            continue
+        fi
+
+        case "${kind}" in
+            # The same sixteen as RootRequest::KINDS, and no more. install_package
+            # installs a staged upload only after root has verified it against
+            # the release key, or on the owner's acknowledgement checked
+            # against the second-factor marker (RootRequest::PACKAGE_KIND).
+            # remove_plugin deletes plugins/<name> only after root has read the
+            # row as uninstalled and the manifest as not is_system (PluginRemoval);
+            # run_plugin_remover runs the plugin's host_remover first, then the same.
+            upgrade|install_plugin|install_theme|install_package|\
+            write_agent_files|save_doc|set_receives_upgrades|remove_plugin|\
+            data_root_encrypt|data_root_reseal|data_root_rekey|data_root_tpm2_off|\
+            run_plugin_installer|run_plugin_remover|publish_upgrade|host_helper) : ;;
+            *)
+                echo "root request: ${id} names no known kind - refused" >&2
+                printf '2\n' > "${outcomes}/failed/${id}.exit" 2>/dev/null || true
+                mv -f "${req}" "${outcomes}/failed/" 2>/dev/null || true
+                continue
+                ;;
+        esac
+
+        # A run_plugin_installer request needs the active set. When the
+        # database cannot say, the request waits where it is: the pass dropped
+        # its stamp, so the next tick tries again and carries it out.
+        local req_active=""
+        if [[ "${kind}" == "run_plugin_installer" ]]; then
+            if [[ -n "${JOINERY_ACTIVE_PLUGINS:-}" ]]; then
+                req_active="$(printf '%s\n' ${JOINERY_ACTIVE_PLUGINS})"
+            elif ! req_active="$(read_active_plugins)"; then
+                echo "root request: ${id} (${kind}) waits - the site database could not be read" >&2
+                REQUEST_LEFT["${id}"]=1
+                continue
+            fi
+        fi
+
+        echo "root request: ${id} (${kind})"
+        mv -f -T "${req}" "${outcomes}/running/${id}.json" || { REQUEST_LEFT["${id}"]=1; continue; }
+        # Checked again where nothing but root can change it: a link swapped in
+        # between the check above and the move is a link in running/ now, and is
+        # set aside unread, never touched or opened through.
+        if [[ -L "${outcomes}/running/${id}.json" || ! -f "${outcomes}/running/${id}.json" ]]; then
+            echo "root request: ${id} became a link before it was taken - refused" >&2
+            printf '2\n' > "${outcomes}/failed/${id}.exit" 2>/dev/null || true
+            mv -f -T "${outcomes}/running/${id}.json" "${outcomes}/failed/${id}.json" 2>/dev/null || true
+            continue
+        fi
+        # mv keeps the submission mtime; the stale sweep above ages by when a
+        # request STARTED, so stamp it now.
+        touch "${outcomes}/running/${id}.json" 2>/dev/null || true
+
+        # The transcript is what the admin page polls, so it is written as the
+        # run goes rather than collected at the end.
+        rm -f -- "${logs}/${id}.log" 2>/dev/null
+        : > "${logs}/${id}.log"
+        chmod 640 "${logs}/${id}.log" 2>/dev/null || true
+        chown root:www-data "${logs}/${id}.log" 2>/dev/null || true
+
+        if [[ "${kind}" == "run_plugin_installer" ]]; then
+            # Here, not through utils/root_request.php: a second runner started
+            # from a request would wait on this run's own lock and report
+            # success with nothing run.
+            rc=0
+            run_plugin_installer_request "$(plugin_request_name "${outcomes}/running/${id}.json")" "${req_active}" \
+                >> "${logs}/${id}.log" 2>&1 || rc=$?
+        elif [[ "${kind}" == "run_plugin_remover" ]]; then
+            # Here too: the remover runs under this run's lock, and the
+            # dispatcher is asked only for the checks and the files.
+            rc=0
+            run_plugin_remover_request "$(plugin_request_name "${outcomes}/running/${id}.json")" "${id}" \
+                >> "${logs}/${id}.log" 2>&1 || rc=$?
+        elif [[ "${kind}" == "host_helper" ]]; then
+            # Here: the helper is root's own program and the table of what
+            # may be asked of it is this script's.
+            rc=0
+            run_host_helper_request "${outcomes}/running/${id}.json" \
+                >> "${logs}/${id}.log" 2>&1 || rc=$?
+        else
+            php "${PUBLIC_HTML}/utils/root_request.php" "${kind}" "--request=${id}" \
+                >> "${logs}/${id}.log" 2>&1
+            rc=$?
+        fi
+
+        printf '%s\n' "${rc}" > "${outcomes}/running/${id}.exit" 2>/dev/null || true
+        if (( rc == 0 )); then
+            mv -f "${outcomes}/running/${id}.json" "${outcomes}/done/" 2>/dev/null || true
+            mv -f "${outcomes}/running/${id}.exit" "${outcomes}/done/" 2>/dev/null || true
+            echo "root request: ${id} done"
+        else
+            mv -f "${outcomes}/running/${id}.json" "${outcomes}/failed/" 2>/dev/null || true
+            mv -f "${outcomes}/running/${id}.exit" "${outcomes}/failed/" 2>/dev/null || true
+            echo "root request: ${id} failed (exit ${rc})" >&2
+            # A run that already reported a failed or refused installer keeps
+            # saying so: a Run setup again on a failing installer is exactly
+            # that case, and the notice reads the installer outcome. A helper
+            # that answered no is not the converge failing.
+            [[ "${kind}" != "host_helper" && "${CONVERGE_OUTCOME:-}" == "converged" ]] && CONVERGE_OUTCOME="request-failed"
+        fi
+    done
+}
+
+
 # --- Converge only when something changed (--when-changed) -------------------
 if [[ "${WHEN_CHANGED}" == "1" ]]; then
     # Before anything else the tick decides: the agent is how this machine is
     # reached, whatever else this tick does or skips.
     agent_running_hold
     php_temp_sweep
+    # Helper requests first: before the hash, and before a converge that can
+    # take twenty seconds (specs/php_service_sandbox.md D3).
+    run_root_requests helpers
     ACTIVE_PLUGINS_FOR_HASH="$(active_plugins_for_hash 2>/dev/null || echo "db-unreachable")"
     CONVERGE_NOW_HASH="$(converge_hash)"
     last_hash="$(cat "${STAMP_FILE}" 2>/dev/null || true)"
@@ -2203,7 +2685,9 @@ if [[ "${WHEN_CHANGED}" == "1" ]]; then
     REQUESTS_WAITING=0
     if [[ "${MACHINE}" == "0" ]]; then
         for _req in "${QUEUE_DIR}"/*.json; do
-            [[ -f "${_req}" ]] && { REQUESTS_WAITING=1; break; }
+            # Only a request: a file under any other name is never taken, and
+            # must not start a converge every minute.
+            [[ -f "${_req}" && "$(basename "${_req}" .json)" =~ ^[0-9]{9,12}-[0-9a-f]{8}$ ]] && { REQUESTS_WAITING=1; break; }
         done
     fi
     mkdir -p "${STATE_DIR}" 2>/dev/null || true
@@ -2223,6 +2707,9 @@ if [[ "${WHEN_CHANGED}" == "1" ]]; then
             echo "host converger: $(date -u '+%Y-%m-%d %H:%M:%S') checking ${SITENAME}'s code (hourly)"
             run_core_installer site_housekeeping.sh
         fi
+        # A helper request that landed while this tick ran: systemd does not
+        # start a running service again, so it would wait a minute.
+        requests_unseen && run_root_requests helpers
         exit 0
     fi
     if [[ "${REQUESTS_WAITING}" == "1" ]]; then
@@ -2358,295 +2845,16 @@ run_plugin_installers
 write_certificate_summary
 
 # --- Carry out queued root requests ------------------------------------------
-# The PHP pool cannot write the code tree, so the operator actions that used to
-# do so from inside a web request - the upgrade, plugin and theme installs, the
-# agent-files and docs editors - are queued as small JSON files and carried out
-# here (specs/read_only_tree.md).
-#
-# What crosses is a NAME. `kind` is matched against a fixed list below; the
-# arguments stay in the file and are read by the PHP that acts on them, so
-# nothing a web request wrote becomes a shell word - with two exceptions,
-# run_plugin_installer and run_plugin_remover, the kinds this loop carries out
-# itself. Each reads exactly one field, `plugin`, and uses it only after it
-# matches ^[a-z][a-z0-9_]{1,49}$ and names, for the installer, an active
-# plugin with a host_installer, or, for the remover, a plugin whose row the
-# dispatcher reads as uninstalled; it is then one quoted word, and everything
-# else (the script, its trust, its signature) comes from the root-owned tree,
-# as in the daily pass. A forged request can make an install happen sooner, or
-# ask for a removal the dispatcher refuses; it cannot change what runs.
-# (plugin_installer_from_the_browser.md D1; plugin_host_removal.md D6.)
-#
-# One at a time, oldest first: these are installs and upgrades, and two of them
-# at once on one machine is not a thing anybody wants to debug.
-# The exit code recorded against a request no run ever finished. 75 is
-# EX_TEMPFAIL: it is not an exit code any handler produces, and it is a number,
-# which is what the page reads.
-REQUEST_ABANDONED_CODE=75
-
-# The one field a run_plugin_installer request is read for. Empty when the
-# file is not a request or the field is not a string.
-plugin_request_name() {
-    php -r '
-        $r = json_decode(file_get_contents($argv[1]), true);
-        $a = is_array($r) && isset($r["args"]) && is_array($r["args"]) ? $r["args"] : [];
-        echo isset($a["plugin"]) && is_string($a["plugin"]) ? $a["plugin"] : "";
-    ' "$1" 2>/dev/null || true
-}
-
-# Carries out one run_plugin_installer request, its output going to the
-# request's transcript. ACTIVE is the active set, already read. Returns the
-# request's exit code: 0 ok, 1 the installer failed, 2 nothing ran.
-# This pass's plugin loop has almost always run the installer already (a
-# queued request is what started the pass); then the run is copied, not
-# repeated, so one click never restarts a plugin's services twice.
-run_plugin_installer_request() {
-    local name="$1" active="$2" rel
-    if [[ ! "${name}" =~ ^[a-z][a-z0-9_]{1,49}$ ]]; then
-        echo "run_plugin_installer: the request names no plugin this box could have - refused"
-        return 2
-    fi
-    if ! grep -qxF -- "${name}" <<< "${active}"; then
-        echo "run_plugin_installer: ${name} is not an active plugin here - nothing ran"
-        return 2
-    fi
-    rel=""
-    if [[ -f "${PUBLIC_HTML}/plugins/${name}/plugin.json" ]]; then
-        rel="$(php -r '
-            $m = json_decode(file_get_contents($argv[1]), true);
-            echo isset($m["host_installer"]) && is_string($m["host_installer"]) ? $m["host_installer"] : "";
-        ' "${PUBLIC_HTML}/plugins/${name}/plugin.json" 2>/dev/null || true)"
-    fi
-    if [[ -z "${rel}" ]]; then
-        echo "run_plugin_installer: ${name} declares no host_installer - nothing ran"
-        return 2
-    fi
-
-    if [[ -n "${PASS_OUTCOME[${name}]+set}" ]]; then
-        INSTALLER_OUTCOME="${PASS_OUTCOME[${name}]}"
-        echo "run_plugin_installer: ${name}'s installer ran in this pass of the host converger; its output:"
-        if [[ -s "${PLUGIN_LOG_DIR}/${name}.log" ]]; then
-            cat "${PLUGIN_LOG_DIR}/${name}.log"
-        else
-            echo "(the installer printed nothing)"
-        fi
-    else
-        run_one_plugin_installer "${name}" 2>&1
-    fi
-    case "${INSTALLER_OUTCOME}" in
-        ok)     return 0 ;;
-        failed) return 1 ;;
-        *)      echo "run_plugin_installer: ${name}: ${INSTALLER_OUTCOME:-nothing ran}"; return 2 ;;
-    esac
-}
-
-# Carries out one run_plugin_remover request (plugin_host_removal.md D6): the
-# uninstall moment of a plugin that declares a host_remover. The dispatcher is
-# asked first whether the plugin may be removed at all (--check: the row says
-# uninstalled and not active, the manifest not is_system, a real directory
-# under plugins/; the same checks remove_plugin asks, so the two kinds cannot
-# drift); then the declared remover runs through run_one_plugin_remover, under
-# the installer's trust and signature checks; then the directory goes through
-# the dispatcher again (--remover-ran), the path remove_plugin takes. A remover
-# that left something keeps the directory, so Run removal again can finish the
-# job once the cause is fixed. Returns the request's exit code: 0 done, 1 the
-# remover or the removal failed, 2 refused with nothing run.
-run_plugin_remover_request() {
-    local name="$1" id="$2" rc=0
-    if [[ ! "${name}" =~ ^[a-z][a-z0-9_]{1,49}$ ]]; then
-        echo "run_plugin_remover: the request names no plugin this box could have - refused"
-        return 2
-    fi
-    php "${PUBLIC_HTML}/utils/root_request.php" run_plugin_remover "--request=${id}" --check 2>&1 || rc=$?
-    case "${rc}" in
-        0) ;;
-        3) echo "run_plugin_remover: plugins/${name} is already gone - done"; return 0 ;;
-        *) echo "run_plugin_remover: ${name}: refused before anything ran (above)"; return 2 ;;
-    esac
-    REMOVERS_LEFT=""
-    run_one_plugin_remover "${name}" 2>&1
-    case "${REMOVER_OUTCOME}" in
-        ok)   ;;
-        none) echo "run_plugin_remover: ${name} declares no host remover; its files go" ;;
-        *)
-            echo "run_plugin_remover: ${name}: the remover left something behind (${REMOVER_OUTCOME}); plugins/${name} is kept so the removal can be run again"
-            return 1
-            ;;
-    esac
-    rc=0
-    php "${PUBLIC_HTML}/utils/root_request.php" run_plugin_remover "--request=${id}" --remover-ran 2>&1 || rc=$?
-    (( rc == 0 )) || return 1
-    return 0
-}
-
-run_root_requests() {
-    [[ "${MACHINE}" == "0" ]] || return 0            # no web user queues anything on a machine
-    local queue="${QUEUE_DIR}"
-    local outcomes="${OUTCOME_DIR}"
-    local logs="${REQUEST_LOG_DIR}"
-    [[ -n "${queue}" && -d "${queue}" ]] || return 0
-    [[ "$(id -u)" == "0" ]] || return 0
-
-    # Root's directories, made with their modes by ensure_site_state_dir: the
-    # queue is the one place the web user writes; running/, done/, failed/ and
-    # the transcripts are root's, read by the pool through the group. A fixture
-    # makes them here, inside its queue.
-    if [[ -z "${SITE_STATE_DIR}" ]]; then
-        mkdir -p "${outcomes}/running" "${outcomes}/done" "${outcomes}/failed" "${logs}" 2>/dev/null || true
-        chown root:www-data "${logs}" 2>/dev/null || true
-        chmod 750 "${logs}" 2>/dev/null || true
-    fi
-
-    # No lock of its own: the runner lock on descriptor 9, taken at the top
-    # before anything changed the host, is still held here and covers the
-    # queue. Two ticks inside one upgrade is what it exists to prevent.
-
-    # A request left in running/ by a killed run. Retrying it blindly could
-    # repeat a half-finished install, so it is reported and set aside instead.
-    #
-    # Aged by the mtime of the file IN running/, which is set when it is moved
-    # there — mv preserves the original mtime, which is submission time, so
-    # ageing on that made a request that waited an hour before starting look
-    # abandoned the moment it began.
-    local now stamp
-    now="$(date -u +%s)"
-    for stale in "${outcomes}"/running/*.json; do
-        [[ -f "${stale}" && ! -L "${stale}" ]] || continue
-        [[ "$(basename "${stale}" .json)" =~ ^[0-9]{9,12}-[0-9a-f]{8}$ ]] || continue
-        stamp="$(stat -c '%Y' "${stale}" 2>/dev/null || echo "${now}")"
-        if (( now - stamp > 3600 )); then
-            echo "root request: $(basename "${stale}" .json) abandoned (a run was killed while it held it)" >&2
-            # A number, because status() reads this as an exit code: the word
-            # `abandoned` cast to 0 and the page said "Failed - exit 0".
-            printf '%s\n' "${REQUEST_ABANDONED_CODE}" > "${stale%.json}.exit" 2>/dev/null || true
-            mv -f "${stale}" "${outcomes}/failed/" 2>/dev/null || true
-            mv -f "${stale%.json}.exit" "${outcomes}/failed/" 2>/dev/null || true
-        fi
-    done
-
-    # Carried-out requests and their transcripts are kept for thirty days and
-    # then removed. They are the record an operator reads to find out what the
-    # Upgrade button actually did, so they are not deleted on the way out - but
-    # a site that upgrades weekly and saves a doc daily accumulates them
-    # forever otherwise, in a directory every queue scan walks.
-    find "${outcomes}/done" "${outcomes}/failed" -maxdepth 1 -type f -mtime +30 -delete 2>/dev/null || true
-    find "${logs}" -maxdepth 1 -type f -name '*.log' -mtime +30 -delete 2>/dev/null || true
-
-    local req id kind rc
-    for req in $(ls -1 "${queue}"/*.json 2>/dev/null | sort); do
-        # A regular file, never a link: the queue is the web user's to write,
-        # and a link under a request's name would be read by root through it.
-        if [[ -L "${req}" ]]; then
-            echo "root request: $(basename "${req}" .json) is a link - removed, not read" >&2
-            rm -f -- "${req}" 2>/dev/null
-            continue
-        fi
-        [[ -f "${req}" ]] || continue
-        id="$(basename "${req}" .json)"
-
-        # The id shape is fixed by RootRequest::submit. Anything else in this
-        # directory was not put there by the platform.
-        if [[ ! "${id}" =~ ^[0-9]{9,12}-[0-9a-f]{8}$ ]]; then
-            echo "root request: ignoring ${id} (not a request id)" >&2
-            continue
-        fi
-
-        kind="$(php -r '
-            $r = json_decode(file_get_contents($argv[1]), true);
-            echo is_array($r) && isset($r["kind"]) && is_string($r["kind"]) ? $r["kind"] : "";
-        ' "${req}" 2>/dev/null || true)"
-
-        case "${kind}" in
-            # The same fifteen as RootRequest::KINDS, and no more. install_package
-            # installs a staged upload only after root has verified it against
-            # the release key, or on the owner's acknowledgement checked
-            # against the second-factor marker (RootRequest::PACKAGE_KIND).
-            # remove_plugin deletes plugins/<name> only after root has read the
-            # row as uninstalled and the manifest as not is_system (PluginRemoval);
-            # run_plugin_remover runs the plugin's host_remover first, then the same.
-            upgrade|install_plugin|install_theme|install_package|\
-            write_agent_files|save_doc|set_receives_upgrades|remove_plugin|\
-            data_root_encrypt|data_root_reseal|data_root_rekey|data_root_tpm2_off|\
-            run_plugin_installer|run_plugin_remover|publish_upgrade) : ;;
-            *)
-                echo "root request: ${id} names no known kind - refused" >&2
-                printf '2\n' > "${outcomes}/failed/${id}.exit" 2>/dev/null || true
-                mv -f "${req}" "${outcomes}/failed/" 2>/dev/null || true
-                continue
-                ;;
-        esac
-
-        # A run_plugin_installer request needs the active set. When the
-        # database cannot say, the request waits where it is: the pass dropped
-        # its stamp, so the next tick tries again and carries it out.
-        local req_active=""
-        if [[ "${kind}" == "run_plugin_installer" ]]; then
-            if [[ -n "${JOINERY_ACTIVE_PLUGINS:-}" ]]; then
-                req_active="$(printf '%s\n' ${JOINERY_ACTIVE_PLUGINS})"
-            elif ! req_active="$(read_active_plugins)"; then
-                echo "root request: ${id} (${kind}) waits - the site database could not be read" >&2
-                continue
-            fi
-        fi
-
-        echo "root request: ${id} (${kind})"
-        mv -f -T "${req}" "${outcomes}/running/${id}.json" || continue
-        # Checked again where nothing but root can change it: a link swapped in
-        # between the check above and the move is a link in running/ now, and is
-        # set aside unread, never touched or opened through.
-        if [[ -L "${outcomes}/running/${id}.json" || ! -f "${outcomes}/running/${id}.json" ]]; then
-            echo "root request: ${id} became a link before it was taken - refused" >&2
-            printf '2\n' > "${outcomes}/failed/${id}.exit" 2>/dev/null || true
-            mv -f -T "${outcomes}/running/${id}.json" "${outcomes}/failed/${id}.json" 2>/dev/null || true
-            continue
-        fi
-        # mv keeps the submission mtime; the stale sweep above ages by when a
-        # request STARTED, so stamp it now.
-        touch "${outcomes}/running/${id}.json" 2>/dev/null || true
-
-        # The transcript is what the admin page polls, so it is written as the
-        # run goes rather than collected at the end.
-        rm -f -- "${logs}/${id}.log" 2>/dev/null
-        : > "${logs}/${id}.log"
-        chmod 640 "${logs}/${id}.log" 2>/dev/null || true
-        chown root:www-data "${logs}/${id}.log" 2>/dev/null || true
-
-        if [[ "${kind}" == "run_plugin_installer" ]]; then
-            # Here, not through utils/root_request.php: a second runner started
-            # from a request would wait on this run's own lock and report
-            # success with nothing run.
-            rc=0
-            run_plugin_installer_request "$(plugin_request_name "${outcomes}/running/${id}.json")" "${req_active}" \
-                >> "${logs}/${id}.log" 2>&1 || rc=$?
-        elif [[ "${kind}" == "run_plugin_remover" ]]; then
-            # Here too: the remover runs under this run's lock, and the
-            # dispatcher is asked only for the checks and the files.
-            rc=0
-            run_plugin_remover_request "$(plugin_request_name "${outcomes}/running/${id}.json")" "${id}" \
-                >> "${logs}/${id}.log" 2>&1 || rc=$?
-        else
-            php "${PUBLIC_HTML}/utils/root_request.php" "${kind}" "--request=${id}" \
-                >> "${logs}/${id}.log" 2>&1
-            rc=$?
-        fi
-
-        printf '%s\n' "${rc}" > "${outcomes}/running/${id}.exit" 2>/dev/null || true
-        if (( rc == 0 )); then
-            mv -f "${outcomes}/running/${id}.json" "${outcomes}/done/" 2>/dev/null || true
-            mv -f "${outcomes}/running/${id}.exit" "${outcomes}/done/" 2>/dev/null || true
-            echo "root request: ${id} done"
-        else
-            mv -f "${outcomes}/running/${id}.json" "${outcomes}/failed/" 2>/dev/null || true
-            mv -f "${outcomes}/running/${id}.exit" "${outcomes}/failed/" 2>/dev/null || true
-            echo "root request: ${id} failed (exit ${rc})" >&2
-            # A run that already reported a failed or refused installer keeps
-            # saying so: a Run setup again on a failing installer is exactly
-            # that case, and the notice reads the installer outcome.
-            [[ "${CONVERGE_OUTCOME}" == "converged" ]] && CONVERGE_OUTCOME="request-failed"
-        fi
-    done
-}
-
+# (run_root_requests is defined above the converge decision, which calls it
+# first for the helper requests alone.)
 run_root_requests
+# A second look: a request that landed while this pass ran is carried out now
+# and not at the next tick. Bounded, so a queue being filled cannot hold the
+# runner for ever; what is left then is the next tick's.
+for _look in 1 2 3; do
+    requests_unseen || break
+    run_root_requests
+done
 
 if [[ -n "${FULL_RUN_HASH}" && "${CONVERGE_OUTCOME:-}" == "converged" ]]; then
     mkdir -p "${STATE_DIR}" 2>/dev/null || true

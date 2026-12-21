@@ -8,6 +8,13 @@
 # the release upgrade Ubuntu last said it offers, and on a Docker host each
 # site container's state and figures.
 #
+# Version: 1.69 - php_sandbox reads fenced only from a PHP version that is here (the settings of one an OS upgrade
+#                removed fence nothing)
+# Version: 1.68 - postgresql_sandbox: whether every PostgreSQL cluster runs inside its fence (host_housekeeping.sh
+#                section 14), and where one does not, the one-line reason housekeeping left
+# Version: 1.67 - php_sandbox: whether the PHP service runs inside its fence and whether web PHP binds system
+#                libraries only at start-up (host_housekeeping.sh sections 12 and 13), and where either does
+#                not, the one-line reason housekeeping left
 # Version: 1.66 - never_load: the modules this machine's kernel never loads, against the machine: which of the
 #                list are loaded anyway, which its file does not refuse, and an entry left off because a
 #                loaded module is built on it. Names from the list and its holders only
@@ -1925,6 +1932,70 @@ emit_parser_jail() {
     printf '{"state":"refused","reason":"%s"}' "${last:0:160}"
 }
 
+# The PHP service's fence and how web PHP binds system libraries
+# (host_housekeeping.sh sections 12 and 13). state is "fenced" where a PHP-FPM
+# service here carries the fence's settings file, else "not_fenced" with the
+# one-line reason housekeeping left (a condition that does not hold, the off
+# switch, a developer box, a proof that failed), or no reason where
+# housekeeping has not said. binding is "startup" where a PHP-FPM version
+# carries the start-up binding's settings file, else "any_page" with
+# binding_reason the same way. "none" in a container (both are a systemd
+# host's) and on a machine with no PHP-FPM.
+sandbox_reason() {  # FILE: its first line as plain text, capped
+    local why=""
+    [[ -f "$1" && ! -L "$1" ]] && why="$(head -n 1 "$1" 2>/dev/null)"
+    why="${why//[^A-Za-z0-9 .,:;()\/_-]/}"
+    printf '%s' "${why:0:200}"
+}
+# PostgreSQL's fence (host_housekeeping.sh section 14): "fenced" where every
+# cluster on the machine carries its own settings file, else "not_fenced" with
+# the one-line reason housekeeping left, or no reason where it has not said
+# (a cluster made since the last run). "none" in a container and on a machine
+# with no cluster.
+emit_postgresql_sandbox() {
+    local etc="${HOST_REPORT_ETC:-/etc}" why_file="${HOST_REPORT_PG_SANDBOX_WHY:-/var/lib/joinery/postgresql-sandbox.why}" conf ver name any=0 bare=0
+    in_container && { printf '"none"'; return; }
+    for conf in "$etc"/postgresql/*/*/postgresql.conf; do
+        [[ -f "$conf" ]] || continue
+        any=1
+        name="$(basename "$(dirname "$conf")")"; ver="$(basename "$(dirname "$(dirname "$conf")")")"
+        [[ -f "$etc/systemd/system/postgresql@${ver}-${name}.service.d/joinery-sandbox.conf" ]] || bare=1
+    done
+    [[ "$any" == 1 ]] || { printf '"none"'; return; }
+    if [[ "$bare" == 0 ]]; then
+        printf '{"state":"fenced"}'
+    else
+        printf '{"state":"not_fenced","reason":"%s"}' "$(sandbox_reason "$why_file")"
+    fi
+}
+emit_php_sandbox() {
+    local etc="${HOST_REPORT_ETC:-/etc}" why_file="${HOST_REPORT_SANDBOX_WHY:-/var/lib/joinery/php-sandbox.why}"
+    local ffi_why_file="${HOST_REPORT_FFI_WHY:-/var/lib/joinery/php-ffi-preload.why}" d any=0 fenced=0 startup=0
+    in_container && { printf '"none"'; return; }
+    for d in "$etc"/php/*/fpm; do
+        [[ -d "$d" ]] && any=1
+    done
+    [[ "$any" == 1 ]] || { printf '"none"'; return; }
+    # Only a PHP version that is here: the settings of one an OS upgrade
+    # removed fence nothing.
+    for d in "$etc"/php/*/fpm; do
+        [[ -d "$d" && -f "$etc/systemd/system/php$(basename "$(dirname "$d")")-fpm.service.d/joinery-sandbox.conf" ]] && fenced=1
+    done
+    for d in "$etc"/php/*/fpm/conf.d/99-joinery-ffi.ini; do
+        [[ -f "$d" ]] && startup=1
+    done
+    if [[ "$fenced" == 1 ]]; then
+        printf '{"state":"fenced",'
+    else
+        printf '{"state":"not_fenced","reason":"%s",' "$(sandbox_reason "$why_file")"
+    fi
+    if [[ "$startup" == 1 ]]; then
+        printf '"binding":"startup"}'
+    else
+        printf '"binding":"any_page","binding_reason":"%s"}' "$(sandbox_reason "$ffi_why_file")"
+    fi
+}
+
 # The security fixes this machine is waiting for, from its hourly check
 # (security_check.sh, specs/fleet_security_patching.md WP1): "none" where it
 # has never run. Every value is read again here, as the refresh's state is.
@@ -2455,6 +2526,8 @@ printf '"site_engine":%s,' "$(emit_site_engine)"
 printf '"hardening":%s,' "$(emit_hardening)"
 printf '"never_load":%s,' "$(emit_never_load)"
 printf '"parser_jail":%s,' "$(emit_parser_jail)"
+printf '"php_sandbox":%s,' "$(emit_php_sandbox)"
+printf '"postgresql_sandbox":%s,' "$(emit_postgresql_sandbox)"
 printf '"containers":%s,' "$(emit_containers)"
 printf '"sites":%s,' "$(emit_sites)"
 printf '"site_security":%s,' "$(emit_site_security)"

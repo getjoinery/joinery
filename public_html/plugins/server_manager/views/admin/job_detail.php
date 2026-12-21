@@ -6,6 +6,7 @@
  *
  * Shows job output with live polling for running jobs.
  *
+ * @version 1.71 - php_sandbox_status and php_sandbox: the state of a machine's PHP fence and what switching it left
  * @version 1.70 - top_processes: what is using the machine's processor and memory, and what its kernel killed for memory
  * @version 1.69 - kernel_module: whether one named kernel module is loaded and what holds it
  * @version 1.68 - a publish rolled out to its first stage only says so
@@ -1033,6 +1034,56 @@ if ($result) {
 			}
 		}
 		echo '</div>';
+		$result_data = null;
+	} elseif (is_array($result_data) && in_array($job_type, array('php_sandbox_status', 'php_sandbox'), true) && array_key_exists('read', $result_data)) {
+		// The PHP service's fence (agent 1.155.0): its state, and what switching it left.
+		$psx = function ($v) { return htmlspecialchars((string)$v, ENT_QUOTES, 'UTF-8'); };
+		echo '<div class="card mb-3"><div class="card-header"><strong>PHP fence</strong> <small class="text-muted">— states, reasons and counts; no log line is read out</small></div><div class="card-body">';
+		if (empty($result_data['read'])) {
+			echo '<span class="text-muted">' . (($result_data['reason'] ?? '') !== '' ? $psx($result_data['reason']) : 'The node did not answer in a form that could be read.') . '</span>';
+		} else {
+			if (is_array($result_data['converge'] ?? null)) {
+				$psc = $result_data['converge'];
+				echo '<p>' . ($result_data['action'] === 'off' ? 'The off switch was set' : 'The off switch and any failed-proof mark were removed')
+					. ', and the machine ran its housekeeping (' . ((int)$psc['rc'] === 0 ? 'it finished cleanly' : 'it ended with code ' . (int)$psc['rc']) . ').</p>';
+				if (!empty($psc['lines'])) {
+					echo '<pre class="small mb-3">' . $psx(implode("\n", $psc['lines'])) . '</pre>';
+				}
+			}
+			$ps_rows = array();
+			$ps_rows[] = array('Fence', $result_data['state'] === 'fenced' ? 'on' : ($result_data['state'] === 'none' ? 'not on this kind of machine'
+				: 'off' . ($result_data['reason'] !== '' ? ': ' . $result_data['reason'] : '')));
+			$ps_rows[] = array('PHP binds system libraries', $result_data['binding'] === 'startup' ? 'at start-up only' : ($result_data['binding'] === 'none' ? 'not on this kind of machine'
+				: 'from any page' . ($result_data['binding_reason'] !== '' ? ': ' . $result_data['binding_reason'] : '')));
+			$ps_rows[] = array('Off switch', !empty($result_data['off_switch']) ? 'set (/etc/joinery/php-sandbox.off)' : 'not set');
+			foreach (array('failed' => 'The fence failed its proof', 'binding_failed' => 'Start-up binding failed its proof') as $ps_key => $ps_label) {
+				if (is_array($result_data[$ps_key] ?? null)) {
+					$ps_rows[] = array($ps_label, 'on release ' . $result_data[$ps_key]['release'] . ': ' . $result_data[$ps_key]['reason']);
+				}
+			}
+			foreach (array('silent' => 'Sites that have not proved the fence', 'binding_silent' => 'Sites that have not proved sealing') as $ps_key => $ps_label) {
+				if (!empty($result_data[$ps_key])) {
+					$ps_rows[] = array($ps_label, implode(', ', $result_data[$ps_key]));
+				}
+			}
+			if ($result_data['state'] === 'fenced') {
+				$ps_counts = array();
+				foreach ($result_data['refusals'] as $ps_r) {
+					$ps_counts[] = $ps_r['site'] . ': ' . (int)$ps_r['count'] . (!empty($ps_r['capped']) ? ' or more (only the last ' . (int)$ps_r['count'] . ' were counted)' : '');
+				}
+				if (!empty($result_data['refusals_sites_capped'])) {
+					$ps_counts[] = 'more sites than were counted';
+				}
+				$ps_rows[] = array('Writes the fence refused since PHP last started', $ps_counts ? implode(', ', $ps_counts)
+					: 'no site error log could be read');
+			}
+			echo '<table class="table table-sm mb-0"><tbody>';
+			foreach ($ps_rows as $ps_row) {
+				echo '<tr><th scope="row" style="width:22rem;">' . $psx($ps_row[0]) . '</th><td>' . $psx($ps_row[1]) . '</td></tr>';
+			}
+			echo '</tbody></table>';
+		}
+		echo '</div></div>';
 		$result_data = null;
 	} elseif (is_array($result_data) && $job_type === 'top_processes' && array_key_exists('read', $result_data)) {
 		// What is using the machine's processor and memory (agent 1.153.0).

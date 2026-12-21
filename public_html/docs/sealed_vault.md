@@ -210,7 +210,7 @@ Security page's detail list and in logs.
 philosophy as SecretBox: fail closed, never return half-verified plaintext.
 It needs `ext-sodium` (the AEAD, X25519) and ML-KEM-768, which PHP reaches
 through FFI to OpenSSL 3.5 (`includes/MlKem768.php`; Ubuntu 26.04 or later
-with `ffi.enable = On`, see [Installation](installation.md)). `SealedBox::pqReady()`
+with `ffi.enable = On`, or `preload` with the class bound at PHP's start, see [Installation](installation.md)). `SealedBox::pqReady()`
 says whether this process can reach it, and `pqReadyReason()` why not; the
 setup step, Recovery Readiness and the vault health check report the same.
 

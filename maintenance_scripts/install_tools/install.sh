@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+#VERSION 3.78 - PostgreSQL's settings files (pg_hba.conf, pg_ident.conf, postgresql.conf, conf.d) are read and written as the
+#              database user, who owns their folder, never by root: root wrote and chowned through a folder where that
+#              user could plant a link naming any file on the machine (_host_files.sh host_files_owner_write)
 #VERSION 3.77 - server makes the data root right after the system update, before any of its packages: a root
 #              disk too small for one is refused with nothing installed; PHP-FPM's wait for it is written once PHP is in
 #VERSION 3.76 - a Docker site whose first setup failed in its container (config/site_init_failed) fails the install
@@ -4651,9 +4654,30 @@ EOF
 
     print_info "PostgreSQL version detected: ${PG_VERSION}"
 
+    # The settings folder is the database user's. Every file in it is read
+    # and written as that user (host_files_owner_read / host_files_owner_write,
+    # _host_files.sh, loaded above), never by root: on a machine that already
+    # runs a database, that user can put a link where root is about to write
+    # or chown.
+    # One sed over one settings file, the same way.
+    pg_settings_sed() {  # FILE MODE SED-ARGS...
+        local file="$1" mode="$2" tmp rc=0; shift 2
+        tmp="$(mktemp)"
+        { host_files_owner_read "$file" | sed "$@" > "$tmp" && [ -s "$tmp" ] && host_files_owner_write "$file" "$mode" < "$tmp"; } || rc=1
+        rm -f "$tmp"
+        return "$rc"
+    }
+
     # Backup original configuration files
-    cp ${PG_CONFIG_DIR}/pg_hba.conf ${PG_CONFIG_DIR}/pg_hba.conf.backup
-    cp ${PG_CONFIG_DIR}/postgresql.conf ${PG_CONFIG_DIR}/postgresql.conf.backup
+    pg_settings_fail() { print_error "PostgreSQL's settings: $1 could not be $2 as the database user (a link in its place, or in a folder above it?)"; exit 1; }
+    pg_settings_backup() {  # FILE MODE
+        local tmp; tmp="$(mktemp)"
+        host_files_owner_read "$1" > "$tmp" || { rm -f "$tmp"; pg_settings_fail "$1" read; }
+        host_files_owner_write "$1.backup" "$2" < "$tmp" || { rm -f "$tmp"; pg_settings_fail "$1.backup" written; }
+        rm -f "$tmp"
+    }
+    pg_settings_backup ${PG_CONFIG_DIR}/pg_hba.conf 640
+    pg_settings_backup ${PG_CONFIG_DIR}/postgresql.conf 644
 
     # Configure authentication in pg_hba.conf.
     #
@@ -4692,7 +4716,7 @@ EOF
         PG_LISTEN="localhost"
     fi
 
-    tee ${PG_CONFIG_DIR}/pg_hba.conf > /dev/null << EOF
+    host_files_owner_write ${PG_CONFIG_DIR}/pg_hba.conf 640 << EOF || pg_settings_fail ${PG_CONFIG_DIR}/pg_hba.conf written
 # PostgreSQL Client Authentication Configuration File
 # ===================================================
 
@@ -4723,28 +4747,26 @@ EOF
     # postgres:postgres is what the Debian and Ubuntu packages ship: readable by
     # the server, not by the rest of the box, since it is the authentication
     # policy.
-    chown postgres:postgres ${PG_CONFIG_DIR}/pg_hba.conf 2>/dev/null || true
-    chmod 640 ${PG_CONFIG_DIR}/pg_hba.conf
 
     # Who may act as postgres over the socket: root, and the postgres Linux user
     # itself (su postgres -c psql). The marked lines are the ones
     # host_housekeeping.sh keeps (_pg_admin.sh); written inline here because the
     # base image build has install.sh alone.
-    tee ${PG_CONFIG_DIR}/pg_ident.conf > /dev/null << 'EOF'
+    host_files_owner_write ${PG_CONFIG_DIR}/pg_ident.conf 640 << 'EOF' || pg_settings_fail ${PG_CONFIG_DIR}/pg_ident.conf written
 # PostgreSQL User Name Maps
 # MAPNAME       SYSTEM-USERNAME PG-USERNAME
 joinery_admin   root            postgres   # joinery-admin-map
 joinery_admin   postgres        postgres   # joinery-admin-map
 EOF
-    chown postgres:postgres ${PG_CONFIG_DIR}/pg_ident.conf 2>/dev/null || true
-    chmod 640 ${PG_CONFIG_DIR}/pg_ident.conf
 
     # Configure PostgreSQL listening
     print_info "Configuring PostgreSQL to listen on port 5432 (${PG_LISTEN})..."
-    sed -i "s/#listen_addresses = 'localhost'/listen_addresses = '${PG_LISTEN}'/" ${PG_CONFIG_DIR}/postgresql.conf
-    sed -i "s/#port = 5432/port = 5432/" ${PG_CONFIG_DIR}/postgresql.conf
-    sed -i "s/#max_wal_size = 1GB/max_wal_size = 64MB/" ${PG_CONFIG_DIR}/postgresql.conf
-    sed -i "s/max_wal_size = 1GB/max_wal_size = 64MB/" ${PG_CONFIG_DIR}/postgresql.conf
+    pg_settings_sed ${PG_CONFIG_DIR}/postgresql.conf 644 \
+        -e "s/#listen_addresses = 'localhost'/listen_addresses = '${PG_LISTEN}'/" \
+        -e "s/#port = 5432/port = 5432/" \
+        -e "s/#max_wal_size = 1GB/max_wal_size = 64MB/" \
+        -e "s/max_wal_size = 1GB/max_wal_size = 64MB/" \
+        || pg_settings_fail ${PG_CONFIG_DIR}/postgresql.conf changed
 
     # Memory is sized from the RAM this machine owns: shared_buffers 20%,
     # effective_cache_size 50%, as the conf.d drop-in
@@ -4798,8 +4820,7 @@ EOF
     # log_disconnections stays off deliberately - it doubles the line count for
     # a duration figure nothing here needs.
     print_info "Configuring PostgreSQL connection logging..."
-    mkdir -p ${PG_CONFIG_DIR}/conf.d
-    tee ${PG_CONFIG_DIR}/conf.d/10-joinery-logging.conf > /dev/null << 'EOF'
+    host_files_owner_write ${PG_CONFIG_DIR}/conf.d/10-joinery-logging.conf 644 << 'EOF' || pg_settings_fail ${PG_CONFIG_DIR}/conf.d/10-joinery-logging.conf written
 # Managed by Joinery install.sh. Overwritten on reinstall.
 # Attribution for connection attempts: %h is the client address.
 log_connections = on
@@ -4807,22 +4828,18 @@ log_disconnections = off
 log_line_prefix = '%m [%p] %q%u@%d %h '
 EOF
 
-    # State the mode instead of inheriting it. This file is created here rather
-    # than by the package, so `tee` gives it whatever the operator's umask says —
-    # and the postmaster runs as postgres, not as the user running the installer.
-    # Under a restrictive umask (0077, common on hardened images) it lands 0600
-    # root:root, PostgreSQL cannot read it and REFUSES TO START, and the install
-    # then dies at the next psql with a socket error naming nothing about
-    # permissions. Reproduced 2026-08-06. The directory needs the same treatment:
-    # unreadable conf.d is the same failure one level up, and `mkdir -p` takes
-    # the umask too on any layout where the package did not ship it.
-    chmod 755 ${PG_CONFIG_DIR}/conf.d
-    chmod 644 ${PG_CONFIG_DIR}/conf.d/10-joinery-logging.conf
+    # The mode is stated, never inherited (host_files_owner_write: the file 644,
+    # a conf.d it had to make 755, both the database user's). Under a
+    # restrictive umask (0077, common on hardened images) a file left to the
+    # umask lands 0600 root:root, PostgreSQL cannot read it and REFUSES TO
+    # START, and the install then dies at the next psql with a socket error
+    # naming nothing about permissions. Reproduced 2026-08-06.
 
     # conf.d is included by the packaged postgresql.conf on Debian and Ubuntu,
     # but a file that is never read is worse than no file - it looks configured.
     if ! grep -qE "^[[:space:]]*include_dir[[:space:]]*=[[:space:]]*'conf\.d'" ${PG_CONFIG_DIR}/postgresql.conf; then
-        echo "include_dir = 'conf.d'" >> ${PG_CONFIG_DIR}/postgresql.conf
+        pg_settings_sed ${PG_CONFIG_DIR}/postgresql.conf 644 -e "\$a include_dir = 'conf.d'" \
+            || pg_settings_fail ${PG_CONFIG_DIR}/postgresql.conf changed
         print_info "Added include_dir = 'conf.d' to postgresql.conf"
     fi
 

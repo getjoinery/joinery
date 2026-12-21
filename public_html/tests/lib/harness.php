@@ -229,6 +229,42 @@ function harness_boot(array $overrides = array()) {
 		Access::$check_cli_persons = true;
 	}
 
+	// No suite reaches a root helper. RootRequest::helper() queues a real
+	// request for root on this machine, which a suite run from a terminal or
+	// from the dashboard is able to write, and a helper changes the machine: a
+	// signing key made for a fixture's domain, the mail listener stopped.
+	// Every call is answered "refused" unless the suite puts its own answer
+	// in RootRequest::$helper_stand_in (null there is the real thing, for a
+	// suite that proves the refusals made before anything is queued).
+	if (class_exists('RootRequest') && property_exists('RootRequest', 'helper_stand_in')) {
+		RootRequest::$helper_stand_in = function (string $helper, array $argv, string $stdin, int $wait): array {
+			return array('state' => 'refused', 'code' => null, 'id' => null,
+				'output' => 'a test does not reach a root helper; it stands in for one (RootRequest::$helper_stand_in)');
+		};
+	}
+
+	// A fixture stands its machines at documentation addresses (192.0.2.x,
+	// 198.51.100.x, 203.0.113.x, 2001:db8::), which reach no one. The platform's
+	// rule rightly calls those not public, so inside a suite they read as
+	// public; a suite that proves the rule itself sets this back to false.
+	if (class_exists('IpAddress') && property_exists('IpAddress', 'test_documentation_is_public')) {
+		IpAddress::$test_documentation_is_public = true;
+	}
+
+	// Nor does a suite reach root's queue with any other kind of request (a
+	// plugin removed, an upgrade started): what it submits lands in a folder
+	// of this run's that nothing reads, and stays "queued". A suite that
+	// proves the real queue's path sets RootRequest::$queue_stand_in to null.
+	if (class_exists('RootRequest') && property_exists('RootRequest', 'queue_stand_in')) {
+		$queue = PathHelper::getSiteRoot() . '/cache/tests/root_requests/' . $GLOBALS['__harness']['run_token'];
+		RootRequest::$queue_stand_in = $queue;
+		harness_defer(function () use ($queue) {
+			if (is_dir($queue)) {
+				harness_remove_tree($queue);
+			}
+		});
+	}
+
 	// Before any fixture exists: the lock that tells other runs this one is
 	// alive. See harness_hold_run_lock().
 	harness_hold_run_lock();

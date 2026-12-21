@@ -23,6 +23,8 @@ require_once(__DIR__ . '/../includes/PathHelper.php');
  * face correctly refuses cleartext with 426 — so the page cannot fetch its
  * own diagnosis. The API action remains for secure contexts.
  *
+ * @version 1.5 - a name taken from the request by a visitor (no webDir, not the owner) is probed only when
+ *   every address it resolves to is public, and the probe is held to those addresses
  * @version 1.4
  * @changelog 1.4 - The diagnosis names every address the name answers with that is not this server's
  *   (stray), reads the certificate retry's last tick (/etc/joinery/ssl-retry/DOMAIN.status), and
@@ -66,9 +68,36 @@ function setup_https_diagnose(): array {
 		);
 	}
 
+	// A name that came from the request (no webDir set) and was not asked
+	// about by the site's owner is a name any visitor chose: /https-status
+	// needs no sign-in. It is probed only when every address it resolves to
+	// is a public one, and the probe is held to those addresses, so the page
+	// cannot be made to knock on this machine or its network.
+	$pin = array();
+	if (trim((string)Globalvars::get_instance()->get_setting('webDir')) === ''
+		&& !Access::decide(10, SessionControl::get_instance())) {
+		// The name goes into an address, a pin line and file paths: a
+		// visitor's must be a plain host name before anything reads it.
+		if (!preg_match('/^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$/', $domain)) {
+			return array(
+				'applicable' => false,
+				'domain'     => '',
+			);
+		}
+		try {
+			$resolved = UrlSafetyValidator::checkAndResolve('https://' . $domain . '/');
+			$pin = $resolved['ips'];
+		} catch (Throwable $e) {
+			return array(
+				'applicable' => false,
+				'domain'     => $domain,
+			);
+		}
+	}
+
 	// 1. The TLS probe — a completed handshake with a verified certificate is
 	// what "HTTPS works" means; the HTTP status behind it is irrelevant.
-	$probe = setup_https_probe($domain);
+	$probe = setup_https_probe($domain, $pin);
 
 	// 2. DNS vs this server, per address family.
 	$dns_a    = array();
@@ -355,9 +384,14 @@ function setup_https_site_domain(): string {
  * Returns ok, the failure text when not ok, and the certificate's issuer
  * organisation and expiry when the handshake completed.
  */
-function setup_https_probe(string $domain): array {
+function setup_https_probe(string $domain, array $pin = array()): array {
 	$out = array('ok' => false, 'error' => '', 'issuer' => '', 'expires' => '');
 	$ch = curl_init('https://' . $domain . '/');
+	if ($pin) {
+		// Connect only to the addresses already checked, whatever the name
+		// resolves to a moment later.
+		curl_setopt($ch, CURLOPT_RESOLVE, array($domain . ':443:' . implode(',', $pin)));
+	}
 	curl_setopt_array($ch, array(
 		CURLOPT_NOBODY         => true,
 		CURLOPT_RETURNTRANSFER => true,

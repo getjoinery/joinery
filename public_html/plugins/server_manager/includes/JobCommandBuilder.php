@@ -8,6 +8,8 @@
  * the two bootstrap jobs, which the plane runs itself before the machine has an
  * agent to dispatch to.
  *
+ * @version 1.204 - build_php_sandbox_status and build_php_sandbox: the state of a machine's PHP fence, and its off
+ *   switch (agent 1.155.0)
  * @version 1.203 - build_top_processes: what is using a machine's processor and memory, and what its kernel killed
  *                  for memory (agent 1.153.0); takes nothing, asks no leave of the owner's log-access switch
  * @version 1.202 - build_kernel_module: whether one named kernel module is loaded on a machine and what holds it
@@ -916,15 +918,6 @@ class JobCommandBuilder {
 	 */
 	const COPY_HISTORY_MIN_AGENT_VERSION = '1.85.0';
 
-	/**
-	 * IPv4 ranges that pass PHP's private and reserved filters and are still
-	 * nobody's public address: shared address space (100.64.0.0/10, where a
-	 * tailnet lives), IETF protocol assignments, benchmarking, and the
-	 * reserved block. A forward or a trust never names one. The agent refuses
-	 * the same list (forwardAddress).
-	 */
-	const NOT_PUBLIC_V4 = array('100.64.0.0/10', '192.0.0.0/24', '198.18.0.0/15', '240.0.0.0/4');
-
 	/** The most missing objects one backup run names (the agent's own limit). */
 	const BACKUP_RUN_MISSING_MAX = 2000;
 
@@ -1376,10 +1369,8 @@ class JobCommandBuilder {
 			CURLOPT_TIMEOUT        => $timeout,
 			CURLOPT_SSL_VERIFYPEER => true,
 			CURLOPT_SSL_VERIFYHOST => 2,
-			CURLOPT_FOLLOWLOCATION => true,
-			CURLOPT_MAXREDIRS      => 3,
 		]);
-		curl_exec($ch);
+		SameSiteFetch::exec($ch, 3);
 		$errno  = curl_errno($ch);
 		$status = curl_getinfo($ch, CURLINFO_HTTP_CODE);
 		return ['ok' => ($errno === 0 && $status > 0)];
@@ -3642,11 +3633,7 @@ class JobCommandBuilder {
 	/** A public address, as the agent takes it, or an exception. */
 	private static function public_address(string $address): string {
 		$address = trim($address);
-		$shared = false;
-		foreach (self::NOT_PUBLIC_V4 as $range) {
-			$shared = $shared || IpAddress::inPrefix($address, $range);
-		}
-		if ($shared || filter_var($address, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) === false) {
+		if (filter_var($address, FILTER_VALIDATE_IP) === false || !IpAddress::isPublic($address)) {
 			throw new Exception("'" . $address . "' is not a public address.");
 		}
 		return inet_ntop(inet_pton($address));
@@ -4392,6 +4379,48 @@ class JobCommandBuilder {
 
 	public static function build_top_processes_primitive($node) {
 		return ['primitive' => 'top_processes', 'params' => []];
+	}
+
+	/**
+	 * The state of a machine's PHP fence and start-up binding (agent
+	 * 1.155.0): fenced or the reason why not, a failed proof's release and
+	 * reason, the sites that have not proved themselves, and per site a count
+	 * of the writes the fence refused since PHP last started. PRIMITIVE ONLY,
+	 * a machine word that takes nothing; counts and reasons, never a log line.
+	 */
+	public static function build_php_sandbox_status($node) {
+		if (!self::has_primitive($node, 'php_sandbox_status')) {
+			throw new Exception(
+				"Node '{$node->get('mgn_slug')}' cannot say more about its PHP fence than its host report does. "
+				. AgentVocabulary::needs_newer_agent_text($node, ['php_sandbox_status']));
+		}
+		return self::build_php_sandbox_status_primitive($node);
+	}
+
+	public static function build_php_sandbox_status_primitive($node) {
+		return ['primitive' => 'php_sandbox_status', 'params' => []];
+	}
+
+	/**
+	 * Take a machine's PHP fence and start-up binding off and keep them off
+	 * ($action 'off'), or remove that switch and a failed proof's marks and
+	 * try again ('on') (agent 1.155.0). PRIMITIVE ONLY. The node runs its
+	 * housekeeping and answers with the state that left.
+	 */
+	public static function build_php_sandbox($node, $action) {
+		if (!self::has_primitive($node, 'php_sandbox')) {
+			throw new Exception(
+				"The agent on '{$node->get('mgn_slug')}' cannot switch its PHP fence. "
+				. AgentVocabulary::needs_newer_agent_text($node, ['php_sandbox']));
+		}
+		return self::build_php_sandbox_primitive($action);
+	}
+
+	public static function build_php_sandbox_primitive($action) {
+		if (!in_array($action, ['on', 'off'], true)) {
+			throw new Exception("The PHP fence is switched on or off; not '" . (string)$action . "'.");
+		}
+		return ['primitive' => 'php_sandbox', 'params' => ['action' => $action]];
 	}
 
 	/** The hours a mail_log_summary may cover; the node checks the same range. */

@@ -10,6 +10,8 @@
  * request — a round trip with a throwaway app password (sign in, open INBOX,
  * sign out, revoke).
  *
+ * @version 1.7.0 - the switch is MailAppGateway::startChain(): the change runs in a background worker and this page
+ *                  shows the step it is on; settle() holds what the page says to what the host does
  * @version 1.6.1 - status rows are text, or Markup built with format() and join()
  * @version 1.6.0 - in a container: the Mail name form (a name of its own under the web name, for a web name behind
  *                  Cloudflare); it takes effect at Allow, or Switch while mail apps are on
@@ -35,7 +37,7 @@ $flash = function (string $text, string $title) use ($session) {
 
 $round_trip = null;
 if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
-	// Every action changes the host's mail gateway (sudo, the relay, settings) or
+	// Every action changes the host's mail gateway (root's helper, the relay, settings) or
 	// mints an app password: restricted work.
 	Access::demand('restricted:write', $session);
 	$action = $_POST['action'] ?? '';
@@ -43,9 +45,11 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
 		// Switch is Allow again: on by the route and name the rule picks now,
 		// recorded over the old ones (the helper replaces the site's entry; in a
 		// container, the request to the host does).
-		$run = $action === 'disallow' ? MailAppGateway::disallow() : MailAppGateway::allow();
-		$flash($run['message'], !$run['ok'] ? 'Nothing changed'
-			: ($action === 'disallow' ? 'Mail apps off' : ($action === 'switch' ? 'Switched' : 'Mail apps on')));
+		// The change runs in a background worker: its calls to the host can
+		// wait behind whatever the server is doing.
+		$run = MailAppGateway::startChain($action === 'disallow' ? 'disallow' : 'allow');
+		$flash($run['message'], !$run['ok'] ? 'Nothing changed' : (!$run['done'] ? 'Under way'
+			: ($action === 'disallow' ? 'Mail apps off' : ($action === 'switch' ? 'Switched' : 'Mail apps on'))));
 		header('Location: ' . $self);
 		exit;
 	}
@@ -65,6 +69,10 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
 	}
 }
 
+// What this page says is what the host does: a change the server carried
+// out after its page stopped waiting is recorded here.
+MailAppGateway::settle();
+$chain = MailAppGateway::chainRecord();
 $enabled = (bool)Globalvars::get_instance()->get_setting('mail_apps_enabled');
 $imap = MailAppGateway::listening(MailAppGateway::IMAP_PORT);
 $smtp = MailAppGateway::listening(MailAppGateway::SUBMISSION_PORT);
@@ -159,6 +167,21 @@ if (MailAppGateway::inContainer()) {
 	$state['Gateway installed'] = 'Not yet — the host installer puts it in place within minutes of the plugin being switched on';
 }
 
+if ($chain !== null && $chain['state'] !== 'done') {
+	$what = $chain['action'] === 'allow' ? 'Turning mail apps on' : 'Turning mail apps off';
+	$since = ' (' . LibraryFunctions::convert_time(gmdate('Y-m-d H:i:s', (int)$chain['time']), 'UTC', $tz, 'M j, g:i a') . ')';
+	if ($chain['state'] === 'running') {
+		$state['A change is under way'] = Markup::format('%s: %s%s. Reload this page to see it move on.', $what, lcfirst((string)$chain['step']), $since);
+	} elseif ($chain['state'] === 'failed') {
+		$state['The last change'] = Markup::format('<strong>%s did not finish</strong>%s: %s', $what, $since, (string)$chain['message']);
+	} elseif (($chain['action'] === 'allow') !== $enabled) {
+		// Stopped, and the server did not end up where the change was going.
+		$state['The last change'] = Markup::format('<strong>%s was cut short</strong> at "%s"%s, by a restart of the web server\'s PHP. '
+			. 'If the server had already been asked, it finishes the step by itself and this page will show it; otherwise press the button again.',
+			$what, lcfirst((string)$chain['step']), $since);
+	}
+}
+
 $page->tableheader(array('', ''), array('title' => 'Status'));
 foreach ($state as $label => $value) {
 	$page->disprow(array($label, $value));
@@ -200,7 +223,9 @@ if ($route_state !== null && $route_state['state'] === 'offer') {
 if ($why_not !== null && !$enabled) {
 	echo '<p><strong>Not available here yet:</strong> ' . $esc($why_not) . '</p>';
 }
-if ($enabled || $why_not === null) {
+if ($chain !== null && $chain['state'] === 'running') {
+	echo '<p>The buttons return when the change under way has finished.</p>';
+} elseif ($enabled || $why_not === null) {
 	echo '<p>';
 	echo $enabled
 		? AdminPage::action_button('Stop allowing mail apps', $self, array('hidden' => array('action' => 'disallow'),

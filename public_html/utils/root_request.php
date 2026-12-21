@@ -24,6 +24,7 @@
  * Exit 0 = done. Anything else is recorded against the request and shown to
  * whoever submitted it.
  *
+ * @version 1.17 - host_helper is refused here: the host converger carries it out itself (specs/php_service_sandbox.md D3)
  * @version 1.16 - publish_upgrade asks core whether this site publishes (DeploymentHelper::isUpgradeServer), so root
  *                names no plugin class to decide
  * @version 1.15 - every request runs with JOINERY_ROOT_REQUEST set to its id, so what it starts knows root's
@@ -420,6 +421,13 @@ switch ($kind) {
 		if (in_array('--remover-ran', $argv, true)) {
 			root_request_plugin_files((string)($args['plugin'] ?? ''), $kind, false, $request_install_id);
 		}
+		fwrite(STDERR, "root_request: this kind is carried out by the host converger itself; this runner is older than the tree\n");
+		exit(2);
+
+	case 'host_helper':
+		// The runner carries this kind out itself: the table of helpers and
+		// the words each may be given are its own (specs/php_service_sandbox.md
+		// D3). Reaching this case means the runner is older than the tree.
 		fwrite(STDERR, "root_request: this kind is carried out by the host converger itself; this runner is older than the tree\n");
 		exit(2);
 

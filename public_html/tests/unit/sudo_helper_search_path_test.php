@@ -8,21 +8,25 @@
  * covers: [public_html/plugins/mail_apps/provisioning/**, public_html/plugins/office_editor/provisioning/**, public_html/plugins/mailbox/provisioning/**]
  */
 /**
- * Every program the web user may run as root through sudo names its own
- * interpreter and search path (shell_command_audit D8).
+ * The web user holds no sudo rule, and every root helper the site may ask for
+ * names its own interpreter and search path (shell_command_audit D8,
+ * specs/php_service_sandbox.md D3).
  *
- * Stock sudo replaces the caller's PATH (secure_path), but that is a line in
- * /etc/sudoers, which nothing of ours writes or checks. A helper that started
- * `#!/usr/bin/env bash`, or called a tool by name without setting PATH, would
- * run whatever the web user put first on its path the day that line was gone.
- * So each helper begins `#!/bin/bash` and sets PATH before any command.
+ * The site reaches a root helper through root's request queue
+ * (RootRequest::helper, the host_helper kind): the runner holds the list of
+ * helpers and the words each may be given. No installer writes a sudoers rule
+ * for the web user, and each one that used to takes its old rule file away.
+ * A new rule anywhere in the tree fails here.
  *
- * The sudoers rules our installers write are found by search, and each is
- * mapped to the source of the helpers it names: a new rule fails here until
- * its helper is listed and checked.
+ * The helpers still begin `#!/bin/bash` and set PATH before any command: a
+ * helper that started `#!/usr/bin/env bash`, or called a tool by name without
+ * setting PATH, would run whatever sat first on the path of whoever ran it.
+ * Each helper in RootRequest::HELPERS is mapped here to its source; a new one
+ * fails until it is listed and checked.
  *
  * Run: php tests/run.php --only=tests/unit/sudo_helper_search_path_test.php
  *
+ * @version 2.0 - no sudo rule is written; the helpers checked are RootRequest::HELPERS
  * @version 1.1 - joinery-dkim-add is listed
  * @version 1.0
  */
@@ -32,20 +36,20 @@ harness_boot();
 $root = rtrim(PathHelper::getIncludePath(''), '/');
 $repo = dirname($root);
 
-// file that writes a sudoers rule => the helpers that rule lets the web user
-// run, each as [source file, heredoc marker or '' for the whole file].
+// helper => [the installer that puts it in /usr/local/sbin, its source file,
+// heredoc marker or '' for the whole file, the sudoers file that installer
+// takes away].
 $known = array(
-	'public_html/plugins/mail_apps/provisioning/install_mail_gateway.sh' => array(
-		'joinery-mail-gateway' => array('public_html/plugins/mail_apps/provisioning/install_mail_gateway.sh', 'HELPERSCRIPT'),
-	),
-	'public_html/plugins/office_editor/provisioning/install_office_editor.sh' => array(
-		'office-editor-ctl' => array('public_html/plugins/office_editor/provisioning/office-editor-ctl', ''),
-	),
-	'public_html/plugins/mailbox/provisioning/provision_relay_main.sh' => array(
-		'joinery-mail-listener' => array('public_html/plugins/mailbox/provisioning/provision_relay_main.sh', 'LISTENERHELPER'),
-		'joinery-dkim-remove'   => array('public_html/plugins/mailbox/provisioning/provision_relay_main.sh', 'DKIMREMOVEHELPER'),
-		'joinery-dkim-add'      => array('public_html/plugins/mailbox/provisioning/provision_relay_main.sh', 'DKIMADDHELPER'),
-	),
+	'joinery-mail-gateway'  => array('public_html/plugins/mail_apps/provisioning/install_mail_gateway.sh',
+		'public_html/plugins/mail_apps/provisioning/install_mail_gateway.sh', 'HELPERSCRIPT', '/etc/sudoers.d/joinery-mail-gateway'),
+	'office-editor-ctl'     => array('public_html/plugins/office_editor/provisioning/install_office_editor.sh',
+		'public_html/plugins/office_editor/provisioning/office-editor-ctl', '', '/etc/sudoers.d/joinery-office-editor'),
+	'joinery-mail-listener' => array('public_html/plugins/mailbox/provisioning/provision_relay_main.sh',
+		'public_html/plugins/mailbox/provisioning/provision_relay_main.sh', 'LISTENERHELPER', '/etc/sudoers.d/joinery-relay'),
+	'joinery-dkim-remove'   => array('public_html/plugins/mailbox/provisioning/provision_relay_main.sh',
+		'public_html/plugins/mailbox/provisioning/provision_relay_main.sh', 'DKIMREMOVEHELPER', '/etc/sudoers.d/joinery-relay'),
+	'joinery-dkim-add'      => array('public_html/plugins/mailbox/provisioning/provision_relay_main.sh',
+		'public_html/plugins/mailbox/provisioning/provision_relay_main.sh', 'DKIMADDHELPER', '/etc/sudoers.d/joinery-dkim-add'),
 );
 
 /** Every file under the tree that writes a sudoers rule granting root. */
@@ -98,26 +102,31 @@ check(search_path_refusal("#!/bin/bash\nset -euo pipefail\nPATH=/usr/bin; export
 check(search_path_refusal("#!/bin/bash\n# only comments\n") !== null,
 	'a helper that never sets PATH is refused');
 
-section('Every sudoers rule we write is known here');
+section('No sudoers rule is written');
 $writers = sudo_rule_writers($repo);
-$expected = array_keys($known);
-sort($expected);
-check($writers === $expected, 'the files writing a root sudoers rule are exactly the listed ones',
-	'found: ' . implode(', ', $writers));
+check($writers === array(), 'no file in the tree writes a sudoers rule granting root', 'found: ' . implode(', ', $writers));
 
-section('Each helper those rules name sets its own interpreter and search path');
-foreach ($known as $writer => $helpers) {
-	$writer_text = (string)@file_get_contents("$repo/$writer");
-	foreach ($helpers as $name => $src_spec) {
-		check(strpos($writer_text, $name) !== false, "$writer names $name");
-		$src = helper_source($repo, $src_spec[0], $src_spec[1]);
-		if ($src === null) {
-			check(false, "$name: its source is found", $src_spec[0] . ' ' . $src_spec[1]);
-			continue;
-		}
-		$why = search_path_refusal($src);
-		check($why === null, "$name starts #!/bin/bash and sets PATH before any command", (string)$why);
+section('Every helper the site may ask for is known here');
+$asked = array_keys(RootRequest::HELPERS);
+$listed = array_keys($known);
+sort($asked);
+sort($listed);
+check($asked === $listed, 'the helpers listed here are exactly RootRequest::HELPERS', 'RootRequest: ' . implode(', ', $asked));
+
+section('Each helper sets its own interpreter and search path, and its installer takes the old sudo rule away');
+foreach ($known as $name => $spec) {
+	$installer = (string)@file_get_contents("$repo/" . $spec[0]);
+	check(strpos($installer, $name) !== false, $spec[0] . " names $name");
+	check(preg_match('/^\s*rm -f [^\n#]*' . preg_quote(basename($spec[3]), '/') . '/m', $installer) === 1
+		|| (strpos($installer, '"' . $spec[3] . '"') !== false && preg_match('/^\s*rm -f "\$\{rule:\?\}"$/m', $installer) === 1),
+		$spec[0] . ' removes ' . $spec[3]);
+	$src = helper_source($repo, $spec[1], $spec[2]);
+	if ($src === null) {
+		check(false, "$name: its source is found", $spec[1] . ' ' . $spec[2]);
+		continue;
 	}
+	$why = search_path_refusal($src);
+	check($why === null, "$name starts #!/bin/bash and sets PATH before any command", (string)$why);
 }
 
 harness_finish();

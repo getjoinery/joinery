@@ -3,6 +3,10 @@
 # install_parser_jail.sh - install or converge the parser jail's launcher on
 # this machine (specs/parser_jail.md, docs/document_text.md).
 #
+# Version: 2.6 - ships launcher 2.3.0 (JOINERY_JAIL_FEATURES=...,socket) and its daemon
+#              (joinery-jail-daemon.service): a caller that may not gain privileges, which is a PHP
+#              service under "no new privileges", reaches the launcher through the daemon's socket
+#              (specs/php_service_sandbox.md Piece 2); one run through that entrance is the proof
 # Version: 2.5 - a launcher that cannot run here says so with the launcher's own reason and what follows
 #              from it (uploads saved and not processed); the reason was thrown away and the warning
 #              read as a wrong uid
@@ -198,6 +202,7 @@ if [[ "${grant_needed}" == "1" ]]; then
 fi
 
 # --- 3. the launcher ---------------------------------------------------------
+LAUNCHER_CHANGED=0
 if [[ -f "${DEST}" ]] && cmp -s "${SRC}" "${DEST}"; then
     # Same bytes; make sure the mode is what a jail needs and nothing more.
     chown root:root "${DEST}"
@@ -205,6 +210,7 @@ if [[ -f "${DEST}" ]] && cmp -s "${SRC}" "${DEST}"; then
     echo "parser jail: ${DEST} already current"
 else
     if install -o root -g root -m 4755 "${SRC}" "${DEST}.tmp" && mv -f "${DEST}.tmp" "${DEST}"; then
+        LAUNCHER_CHANGED=1
         echo "parser jail: installed ${DEST}"
     else
         rm -f "${DEST}.tmp"
@@ -232,6 +238,83 @@ else
     echo "parser jail: WARNING - uploaded files will be saved and not processed (no image sizes, no file-type check, no document text, no PDF)" >&2
     if [[ "${got}" == *Landlock* ]]; then
         echo "parser jail: WARNING - the kernel must be Linux 6.12 or later; in a container that is the host's kernel" >&2
+    fi
+fi
+
+# --- 4a. the launcher's daemon ------------------------------------------------
+# The setuid bit does nothing for a caller the kernel forbids new privileges:
+# a PHP service fenced with NoNewPrivileges. Such a caller's launcher hands
+# the run to a root daemon over /run/joinery-jail/launch.sock, which checks
+# who connected and starts one launcher per run. The daemon is that same
+# binary; this is its one unit. Kept running on every systemd host, fenced PHP
+# or not: an idle daemon costs nothing, and the socket is then already there
+# on the day the fence goes on.
+#
+# A site container has no systemd and no fenced PHP; nothing is installed.
+DAEMON_UNIT="/etc/systemd/system/joinery-jail-daemon.service"
+WEB_USER="www-data"
+if command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]] \
+        && id -u "${WEB_USER}" >/dev/null 2>&1 \
+        && grep -aq 'JOINERY_JAIL_FEATURES=[a-z,-]*socket' "${DEST}" 2>/dev/null; then
+    unit_body="$(cat <<UNIT
+# Written by install_parser_jail.sh; a change here is undone at the next run.
+[Unit]
+Description=Joinery jail launcher daemon (runs the jail for callers that may not gain privileges)
+
+[Service]
+ExecStart=${DEST} --daemon --peer=${WEB_USER}
+ExecReload=/bin/kill -HUP \$MAINPID
+Restart=always
+RestartSec=1
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+)"
+    unit_changed=0
+    if [[ ! -f "${DAEMON_UNIT}" ]] || [[ "$(cat "${DAEMON_UNIT}" 2>/dev/null)" != "${unit_body}" ]]; then
+        if printf '%s\n' "${unit_body}" > "${DAEMON_UNIT}.joinery-new" \
+                && chown root:root "${DAEMON_UNIT}.joinery-new" && chmod 644 "${DAEMON_UNIT}.joinery-new" \
+                && mv -f "${DAEMON_UNIT}.joinery-new" "${DAEMON_UNIT}"; then
+            unit_changed=1
+            systemctl daemon-reload >/dev/null 2>&1 || true
+        else
+            rm -f "${DAEMON_UNIT}.joinery-new"
+            echo "parser jail: WARNING - could not write ${DAEMON_UNIT}" >&2
+        fi
+    fi
+    if [[ -f "${DAEMON_UNIT}" ]]; then
+        systemctl enable joinery-jail-daemon.service >/dev/null 2>&1 || true
+        # A new launcher or unit takes effect at a restart; runs under way
+        # end with it, and their callers read that as a run that failed.
+        if [[ "${LAUNCHER_CHANGED}" == "1" || "${unit_changed}" == "1" ]] \
+                || ! systemctl is-active --quiet joinery-jail-daemon.service; then
+            systemctl restart joinery-jail-daemon.service >/dev/null 2>&1 || true
+        else
+            # The PHP pools may have changed: the daemon sizes itself from them.
+            systemctl reload joinery-jail-daemon.service >/dev/null 2>&1 || true
+        fi
+        # One run as the web user with new privileges forbidden: the entrance
+        # a fenced PHP service uses.
+        via=""
+        if command -v setpriv >/dev/null 2>&1; then
+            # The run itself is tried again for two seconds: a daemon just
+            # started may not be listening yet, and a socket file left by one
+            # that was killed says nothing about the new one.
+            for _ in 1 2 3 4 5 6 7 8 9 10; do
+                via="$(setpriv --reuid="${WEB_USER}" --regid="${WEB_USER}" --clear-groups --no-new-privs \
+                    "${DEST}" --timeout=5 -- /usr/bin/id -u 2>&1 </dev/null | grep -v '^[[:space:]]*$' | tail -n 1)" || true
+                [[ "${via}" == "${want}" ]] && break
+                sleep 0.2
+            done
+        fi
+        if [[ "${via}" == "${want}" ]]; then
+            echo "parser jail: ok - the daemon runs commands for a caller that may not gain privileges"
+        elif [[ "${got}" == "${want}" ]]; then
+            # Only worth a warning where the direct entrance works: otherwise
+            # the reason is the one already printed above.
+            echo "parser jail: WARNING - the launcher's daemon did not run a command: ${via:-no answer}" >&2
+        fi
     fi
 fi
 

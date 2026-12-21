@@ -444,6 +444,23 @@ check(DocumentText::featuresIn('JOINERY_JAIL_FEATURES=watch-fd,stdin-fileusage')
 check(DocumentText::featuresIn('JOINERY_JAIL_FEATURES=watch-fd usage') === array('watch-fd') && DocumentText::featuresIn('JOINERY_JAIL_INTERFACE=2') === array(),
 	'an older launcher names fewer, and the first allowlist launcher none');
 check(is_array(DocumentText::jailFeatures()) && (DocumentText::jailAvailable() || DocumentText::jailFeatures() === array()), 'with no launcher there are none');
+check(DocumentText::featuresIn('JOINERY_JAIL_INTERFACE=2 JOINERY_JAIL_FEATURES=watch-fd,stdin-file,socket usage') === array('watch-fd', 'stdin-file', 'socket'),
+	'a launcher with a daemon names the socket');
+
+// The launcher has two entrances, and the kept "it runs" answer is one per entrance.
+$status_was = PhpSandbox::$status_path;
+$status_file = tempnam(sys_get_temp_dir(), 'dt_status_');
+file_put_contents($status_file, "Name:\tphp\nNoNewPrivs:\t1\nSeccomp:\t2\n");
+PhpSandbox::$status_path = $status_file;
+$as_fenced = DocumentText::jailEntrance();
+file_put_contents($status_file, "Name:\tphp\nNoNewPrivs:\t0\n");
+$as_free = DocumentText::jailEntrance();
+PhpSandbox::$status_path = $status_was;
+unlink($status_file);
+check($as_fenced === 'socket' && $as_free === 'direct', 'a process that may not gain privileges uses the socket entrance, any other the direct one');
+$dt_source = (string)file_get_contents(PathHelper::getIncludePath('includes/DocumentText.php'));
+check(strpos($dt_source, "php_uname('r') . ':' . \$entrance") !== false && strpos($dt_source, "'/cache/parser_jail_runs_' . \$entrance . '.json'") !== false,
+	'jailRuns() keeps its answer under the entrance, in memory and in the cache folder, so one entrance never answers for the other');
 check(strpos($sources['includes/SandboxRunner.php'] ?? (string)file_get_contents(PathHelper::getIncludePath('includes/SandboxRunner.php')), "DocumentText::jailFeatures()") !== false
 	&& strpos((string)file_get_contents(PathHelper::getIncludePath('includes/SandboxRunner.php')), 'JOINERY_JAIL_FEATURES') === false,
 	'SandboxRunner asks that one reader, and keeps no copy of the mark');

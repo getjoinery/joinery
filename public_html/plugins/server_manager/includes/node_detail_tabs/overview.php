@@ -1982,6 +1982,52 @@
 						. $hr_str($loose ? implode('; ', $loose) : 'the report did not name them') . '</div>';
 				}
 			}
+			// The PHP service's fence (host_report 1.67): on, or the machine's own reason why not.
+			// Said, not alarmed: a machine with no fence serves as it always did.
+			$ps = $hr['php_sandbox'] ?? null;
+			if (is_array($ps)) {
+				echo '<div class="mt-1 text-muted small">PHP fence: ' . ($ps['state'] === 'fenced' ? 'on'
+					: 'off' . (($ps['reason'] ?? '') !== '' ? ' (' . $hr_str($ps['reason']) . ')' : '')) . '</div>';
+				if (($ps['binding'] ?? 'unknown') !== 'unknown') {
+					echo '<div class="mt-1 text-muted small">PHP binds system libraries: ' . ($ps['binding'] === 'startup' ? 'at start-up only'
+						: 'from any page' . (($ps['binding_reason'] ?? '') !== '' ? ' (' . $hr_str($ps['binding_reason']) . ')' : '')) . '</div>';
+				}
+				$pgs = $hr['postgresql_sandbox'] ?? null;
+				if (is_array($pgs)) {
+					echo '<div class="mt-1 text-muted small">PostgreSQL fence: ' . ($pgs['state'] === 'fenced' ? 'on'
+						: 'off' . (($pgs['reason'] ?? '') !== '' ? ' (' . $hr_str($pgs['reason']) . ')' : '')) . '</div>';
+				}
+				// The fence's details, and its switch (agent 1.155.0). The
+				// switch is offered by what the machine last reported: off
+				// where it is fenced, on where the off switch or a failed
+				// proof is what holds it off.
+				$ps_buttons = '';
+				$ps_form = function ($id, $action, $op) use ($hr_str, $base_url) {
+					return '<form id="' . $hr_str($id) . '" method="post" action="' . htmlspecialchars($base_url, ENT_QUOTES, 'UTF-8') . '" hidden>'
+						. '<input type="hidden" name="action" value="' . $hr_str($action) . '">'
+						. ($op !== '' ? '<input type="hidden" name="op" value="' . $hr_str($op) . '">' : '')
+						. SmAdminCsrf::field() . '</form>';
+				};
+				if (JobCommandBuilder::has_primitive($node, 'php_sandbox_status')) {
+					$ps_buttons .= '<button type="button" class="btn btn-sm btn-outline-secondary py-0 px-2 svm-fs-075" data-jy-submit="nodeActionPhpSandboxStatus">Fence details</button>'
+						. $ps_form('nodeActionPhpSandboxStatus', 'php_sandbox_status', '');
+				}
+				if (JobCommandBuilder::has_primitive($node, 'php_sandbox')) {
+					$ps_reason = (string)($ps['reason'] ?? '');
+					if ($ps['state'] === 'fenced') {
+						$ps_buttons .= ' <button type="button" class="btn btn-sm btn-outline-secondary py-0 px-2 svm-fs-075"'
+							. ' data-jy-confirm="' . $hr_str('Take the PHP fence off this machine? PHP restarts once, and code that gets to run inside PHP can again write the code tree and see the whole machine as the web user. It stays off until turned on here or on the machine.')
+							. '" data-jy-submit="nodeActionPhpSandboxOff">Take the fence off</button>' . $ps_form('nodeActionPhpSandboxOff', 'php_sandbox', 'off');
+					} elseif (strpos($ps_reason, 'php-sandbox.off is there') !== false || strpos($ps_reason, 'failed its proof') !== false) {
+						$ps_buttons .= ' <button type="button" class="btn btn-sm btn-outline-secondary py-0 px-2 svm-fs-075"'
+							. ' data-jy-confirm="' . $hr_str('Try the PHP fence again on this machine? PHP restarts once and every site is asked to prove it can still write its folders; if one cannot, the fence is taken back.')
+							. '" data-jy-submit="nodeActionPhpSandboxOn">Try the fence again</button>' . $ps_form('nodeActionPhpSandboxOn', 'php_sandbox', 'on');
+					}
+				}
+				if ($ps_buttons !== '') {
+					echo '<div class="mt-1">' . $ps_buttons . '</div>';
+				}
+			}
 			// The modules the kernel never loads (host_report 1.66): which of the list are loaded
 			// anyway, which the machine's file does not refuse, and one left off for a driver.
 			$nl = $hr['never_load'] ?? null;

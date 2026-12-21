@@ -298,59 +298,6 @@ final class DnsRecovery {
 	// ==================================================================
 
 	/**
-	 * Whether a nameserver address is one a check must never ask. Its own
-	 * list, not IpAddress::isPublic(): that one counts as public the
-	 * carrier-grade range the fleet's own machines sit on, the benchmarking
-	 * range, multicast, and IPv6 forms that carry an IPv4 address inside.
-	 * Compared as addresses. Anything that is not an address is denied.
-	 */
-	public static function addressDenied(string $ip): bool {
-		$bin = IpAddress::binary($ip);
-		if ($bin === null) {
-			return true;
-		}
-		if (strlen($bin) === 16) {
-			// The forms that wrap an IPv4 are judged by the IPv4 inside.
-			if (substr($bin, 0, 12) === str_repeat("\0", 12)) {
-				$bin = substr($bin, 12);                       // ::a.b.c.d, :: and ::1
-			} elseif (substr($bin, 0, 12) === "\x00\x64\xff\x9b" . str_repeat("\0", 8)) {
-				$bin = substr($bin, 12);                       // 64:ff9b::/96
-			} elseif (substr($bin, 0, 2) === "\x20\x02") {
-				$bin = substr($bin, 2, 4);                     // 2002::/16
-			}
-		}
-		$text = inet_ntop($bin);
-		if (strlen($bin) === 4) {
-			foreach (self::DENIED_V4 as $prefix) {
-				if (IpAddress::inPrefix($text, $prefix)) {
-					return true;
-				}
-			}
-			return false;
-		}
-		// Global unicast only, less the parts of it that are not the open internet.
-		if (!IpAddress::inPrefix($text, '2000::/3')) {
-			return true;
-		}
-		foreach (self::DENIED_V6 as $prefix) {
-			if (IpAddress::inPrefix($text, $prefix)) {
-				return true;
-			}
-		}
-		return false;
-	}
-
-	/** This network, private, carrier-grade NAT, loopback, link-local, protocol and documentation ranges, benchmarking, multicast, reserved. */
-	const DENIED_V4 = array(
-		'0.0.0.0/8', '10.0.0.0/8', '100.64.0.0/10', '127.0.0.0/8', '169.254.0.0/16', '172.16.0.0/12',
-		'192.0.0.0/24', '192.0.2.0/24', '192.88.99.0/24', '192.168.0.0/16', '198.18.0.0/15',
-		'198.51.100.0/24', '203.0.113.0/24', '224.0.0.0/4', '240.0.0.0/4',
-	);
-
-	/** Inside 2000::/3: protocol assignments (Teredo among them), documentation, and 3fff::/20. */
-	const DENIED_V6 = array('2001::/23', '2001:db8::/32', '3fff::/20');
-
-	/**
 	 * Ask the domain's own nameservers for the record and say what was seen:
 	 *
 	 *   strict   every nameserver host asked gave at least one clean answer,
@@ -364,7 +311,7 @@ final class DnsRecovery {
 	 *
 	 * Asked with AuthoritativeDns only, never the system resolver's cache, so
 	 * a CNAME or a referral at the name is not a clean answer. At most
-	 * MAX_ADDRESSES addresses are asked, none of them addressDenied(), and
+	 * MAX_ADDRESSES addresses are asked, each one IpAddress::isPublic(), and
 	 * finding the nameservers and asking them share BUDGET_SECONDS. A zone
 	 * with more hosts than that has MAX_ADDRESSES of them picked at random
 	 * each time, before any of their addresses is looked up, so none can
@@ -393,7 +340,7 @@ final class DnsRecovery {
 		$usable = array();
 		foreach ($hosts as $host => $ips) {
 			$usable[$host] = array_values(array_filter((array)$ips, function ($ip) {
-				return !self::addressDenied((string)$ip);
+				return IpAddress::isPublic((string)$ip);
 			}));
 		}
 		$asked = array();

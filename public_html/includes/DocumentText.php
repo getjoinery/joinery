@@ -36,6 +36,8 @@
  *
  * See specs/safe_attachment_preview.md and docs/document_text.md.
  *
+ * @version 1.9.2 - jailRuns() keeps one answer per entrance to the launcher (jailEntrance(): run directly, or through
+ *   its daemon's socket from a PHP service that may not gain privileges), so neither answers for the other
  * @version 1.9.1 - scrub() copies a text only when it has something to mend
  * @version 1.9.0 - jailRuns(): one harmless run through the installed launcher, kept; a launcher that is
  *   installed and refuses every run (a kernel below its floor) read as a working jail. jailProbe(),
@@ -552,9 +554,13 @@ class DocumentText {
 	 * below the fence's Landlock floor (Linux 6.12), which a container gets
 	 * from its host whatever release the container itself runs.
 	 *
-	 * Asked once per launcher and kernel and kept (APCu, and a file in the
-	 * site's cache folder for where APCu is off): a pass for a day, a
+	 * Asked once per launcher, kernel and entrance and kept (APCu, and a file
+	 * in the site's cache folder for where APCu is off): a pass for a day, a
 	 * refusal for ten minutes, so a repaired machine reads right soon after.
+	 * The entrance is part of the question because the launcher has two: a
+	 * caller that may become root runs it directly, and a caller that may not
+	 * (a fenced PHP service) reaches it through its daemon's socket. One can
+	 * work while the other does not, so neither answers for the other.
 	 * With no launcher there is nothing to run, and the answer is a pass:
 	 * jailAvailable() is the reader of that fact.
 	 *
@@ -564,7 +570,8 @@ class DocumentText {
 		static $known = array();
 		if (!self::jailAvailable()) return array('ok' => true, 'reason' => '');
 		$st = @stat(self::JAIL_LAUNCHER);
-		$key = ($st === false ? '' : $st['ino'] . ':' . $st['size'] . ':' . $st['mtime']) . ':' . php_uname('r');
+		$entrance = self::jailEntrance();
+		$key = ($st === false ? '' : $st['ino'] . ':' . $st['size'] . ':' . $st['mtime']) . ':' . php_uname('r') . ':' . $entrance;
 		if (isset($known[$key])) return $known[$key];
 		$apcu = 'joinery_jail_runs_' . md5($key);
 		if (ApcuStore::enabled()) {
@@ -574,7 +581,7 @@ class DocumentText {
 		// Where APCu is off (nothing in the installer puts it in), the answer
 		// is kept in a small file in the site's cache folder, or every admin
 		// page view would pay for the run.
-		$file = PathHelper::getSiteRoot() . '/cache/parser_jail_runs.json';
+		$file = PathHelper::getSiteRoot() . '/cache/parser_jail_runs_' . $entrance . '.json';
 		$kept = self::jailRunsRecall($file, $key, time());
 		if ($kept !== null) return $known[$key] = $kept;
 		// `timeout` bounds a launcher that hangs before its own --timeout starts.
@@ -582,6 +589,15 @@ class DocumentText {
 		ApcuStore::store($apcu, $answer, $answer['ok'] ? self::JAIL_RUNS_PASS_SECONDS : self::JAIL_RUNS_REFUSAL_SECONDS);
 		self::jailRunsRemember($file, $key, $answer, time());
 		return $known[$key] = $answer;
+	}
+
+	/**
+	 * Which of the launcher's two entrances this process uses: 'socket' when
+	 * the process may not gain privileges, so the launcher hands the run to
+	 * its daemon, and 'direct' otherwise.
+	 */
+	public static function jailEntrance(): string {
+		return PhpSandbox::fenced() ? 'socket' : 'direct';
 	}
 
 	/** How long jailRuns() keeps a pass, and a refusal. */

@@ -23,6 +23,7 @@
  * @version 1.119 - agent_left_accept: a person says the agent's unasked goodbye was theirs (level 10), recorded
  *                  with their name in the incident's history and the error log
  * @version 1.118 - saving Connection Settings records that a person chose Hosted at; "Not recorded" saves nothing
+ * @version 1.118 - php_sandbox_status and php_sandbox: the Overview tab's PHP fence details and its switch (agent 1.155.0)
  * @version 1.117 - top_processes: the Diagnostics tab's Busiest programs button (agent 1.153.0)
  * @version 1.116 - kernel_module: the Diagnostics tab's Kernel module field (agent 1.152.0)
  * @version 1.115 - the settings form saves Deploy order (mgn_rollout_order); a publish reads the node boxes
@@ -299,6 +300,8 @@ class NodeDetailActions {
 		'package_signatures'       => 'diagnostics',
 		'kernel_module'            => 'diagnostics',
 		'top_processes'            => 'diagnostics',
+		'php_sandbox_status'       => 'overview',
+		'php_sandbox'              => 'overview',
 		'quiet_check'              => 'diagnostics',
 		'site_validations'         => 'diagnostics',
 		'edge_vs_origin'           => 'diagnostics',
@@ -652,6 +655,14 @@ class NodeDetailActions {
 				return self::jobUrl($job);
 			}
 
+			case 'php_sandbox': {
+				// The machine's PHP fence taken off and kept off, or tried
+				// again (php_service_sandbox WP6).
+				$built = JobCommandBuilder::build_php_sandbox($node, (string)($_POST['op'] ?? ''));
+				$job = ManagementJob::createFromBuild($node->key, 'php_sandbox', $built, null, $uid);
+				return self::jobUrl($job);
+			}
+
 			case 'outbound_limits': {
 				// The machine's outbound limits on or off, or their figures
 				// set, the machine's or one container site's
@@ -761,6 +772,7 @@ class NodeDetailActions {
 			case 'net_health':
 			case 'web_workers':
 			case 'top_processes':
+			case 'php_sandbox_status':
 			case 'vault_unlocker_counts':
 			case 'quiet_check':
 			case 'reboot_machine': {

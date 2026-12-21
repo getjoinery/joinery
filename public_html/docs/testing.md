@@ -305,7 +305,11 @@ paths is reported wherever it is read. A file that is included with variables
 already in scope says which, in one docblock of `@var` lines at its top
 (`includes/setup_steps/encryption_key.php`), and a helper that always exits or
 throws is declared `: never`, so the code after a call to it is not read as
-reachable. Psalm is a developer tool, not part of
+reachable. An edited file that lives in a class folder (`includes/`, `data/`, a
+plugin's) is left out of the folders Psalm resolves classes from, so its
+copy is the one checked, and the suite plants a read in a class of
+`includes/` on every run to prove it. `api/apiv1.php` is given to Psalm so
+`api_error()` is known to never return. Psalm is a developer tool, not part of
 the platform: `needs: [psalm]` finds it at `$JOINERY_PSALM` or under
 `~/tools/psalm`, and a box without it skips the suite.
 
@@ -528,6 +532,11 @@ page JS calls `/api/v1` with the browser-session credential. On production
 (`debug` off) `dev-only` tests render locked; `live` and `prod-verify` tests
 require a confirm naming the side effect before they run.
 
+On a server whose PHP service is fenced (`PhpSandbox::fenced()`) the page lists
+the tests and shows no Run buttons: the runner starts browsers and other
+programs and writes outside PHP's own folders, which a fenced service may not.
+The page names the terminal command, and the `tests_run` action refuses.
+
 Every run goes on in the background on the server: `tests_run` answers with a
 run id at once, and the page asks `tests_run_result` for the outcome every two
 seconds, so a suite of any length runs from the page and no request is held
@@ -710,6 +719,37 @@ checkout is guarded two ways (`tests/lib/repo_guard.php`):
   (`Repository:` in the summary); with no hook standing it fails.
 
 A machine whose site root is not a git checkout has nothing to guard.
+
+### A test never asks root for anything
+
+A suite runs as an account that can write root's request queue, and root carries
+out what it finds there within the minute. `harness_boot()` closes both ways in:
+
+- **A request of any kind** (`RootRequest::submit()`: a plugin removed, an upgrade
+  started) lands in a folder of the run's own, `RootRequest::$queue_stand_in`,
+  that nothing reads. It stays "queued". A suite that checks what was asked reads
+  the request file from that folder.
+- **A root helper call** (`RootRequest::helper()`) is answered "refused". A suite
+  that needs an answer puts its own in `RootRequest::$helper_stand_in`.
+
+Setting either to `null` is the real thing, for a suite that proves the queue's
+own path against a scratch `RootState::$override`.
+
+Both cover the suite's own PHP process only. A suite that drives the site over
+HTTP, or starts a PHP program that does not call `harness_boot()`, reaches the
+real queue from that other process: it must not trigger a page or command that
+submits a request.
+
+### Stand-in addresses are documentation addresses
+
+A fixture that needs a machine's public address uses one from the ranges set
+aside for examples: `192.0.2.x`, `198.51.100.x`, `203.0.113.x`, `2001:db8::`.
+They reach no one, so a suite that ever connects to one harms nothing. The
+platform's rule, `IpAddress::isPublic()`, calls them not public, so
+`harness_boot()` sets `IpAddress::$test_documentation_is_public`: inside a suite
+those four ranges, and no other, read as public. The switch is honoured on the
+command line only. A suite that proves the address rule itself sets it to
+`false` first. Never use a real network's address as a stand-in.
 
 ### Mail a run sends is cleaned up too
 
@@ -955,10 +995,11 @@ keys](#how-the-model-suite-satisfies-foreign-keys).
 
 **The runner keeps the copy current.** A copy goes stale the moment
 `update_database` adds a table or column, and a stale copy fails every
-`test-db` suite with "column does not exist" noise. So when a run is about to
-execute `test-db` suites on a dev environment and the schema comparison says
-the copy is behind, the runner rebuilds it (structure copy, seconds, atomic
-rename) before the lane starts and says so in the output — and in the
+suite that uses it with "column does not exist" noise. So when a run on a dev
+environment is about to execute one (a `test-db` suite, or a suite of another
+tier that calls `harness_test_mode()`) and the schema comparison says the copy
+is behind, the runner rebuilds it (structure copy, seconds, atomic rename)
+before any suite starts and says so in the output — and in the
 aggregate JSON as `test_db_refresh`. A failed rebuild is reported and the
 suites then fail with the real drift errors.
 

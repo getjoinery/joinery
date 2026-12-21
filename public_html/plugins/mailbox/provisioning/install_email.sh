@@ -1065,8 +1065,9 @@ if [[ -x "/usr/local/sbin/joinery-mail-listener" || -x "/usr/local/sbin/joinery-
 elif [[ -f "${RELAY_MAIN}" ]]; then
     # A box that fronts no relay still gives its domains signing keys: the Setup
     # tab's Make a signing key, and a managed domain being prepared, both run as
-    # the web user. It gets the one helper that only adds a key, and a rule for
-    # that helper alone - never the listener switch or the key remover.
+    # the web user, which asks root for it through the site's request queue. It
+    # gets the one helper that only adds a key - never the listener switch or
+    # the key remover.
     if bash "${RELAY_MAIN}" --dkim-add-only; then
         echo "Signing key helper installed."
     else

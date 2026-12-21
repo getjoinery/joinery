@@ -48,22 +48,42 @@ if (MailboxRelay::active() !== null) {
 	harness_skip('the test database already has an active relay');
 }
 
-// The helper, stood in for: every call recorded; status names the relay
-// addresses the gateway was last told and a certificate good for 60 days.
+// The helper, stood in for: every call recorded; it keeps the files the real
+// one keeps for the site (served, under which name, the relay addresses it
+// was last told), and status names a certificate good for 60 days.
 $calls = array();
-$told = '';
-MailAppGateway::standInForHelper(function (array $args, ?string $stdin) use (&$calls, &$told) {
+$host = sys_get_temp_dir() . '/mail_apps_route_host_' . getmypid();
+@mkdir($host . '/sites', 0700, true);
+@mkdir($host . '/cache', 0700, true);
+$site_files = $host . '/sites/' . MailAppGateway::siteName();
+file_put_contents($site_files . '.json', "{}\n");
+MailAppGateway::$host_sites_stand_in = $host . '/sites';
+MailAppGateway::$chain_dir_stand_in = $host . '/cache';
+harness_defer(function () use ($host) {
+	MailAppGateway::$host_sites_stand_in = null;
+	MailAppGateway::$chain_dir_stand_in = null;
+	foreach (array_merge(glob($host . '/sites/*') ?: array(), glob($host . '/cache/*') ?: array()) as $f) { @unlink($f); }
+	@rmdir($host . '/sites');
+	@rmdir($host . '/cache');
+	@rmdir($host);
+});
+MailAppGateway::standInForHelper(function (array $args, ?string $stdin) use (&$calls, $site_files) {
 	$calls[] = $args;
 	switch ($args[0]) {
 		case 'on':
-			$told = isset($args[3]) ? $args[3] : '';
+			file_put_contents($site_files . '.mailhost', $args[2] . "\n");
+			if (isset($args[3])) {
+				file_put_contents($site_files . '.relay', str_replace(',', "\n", $args[3]) . "\n");
+			} else {
+				@unlink($site_files . '.relay');
+			}
+			touch($site_files . '.enabled');
 			return array('code' => 0, 'output' => 'GATEWAY_ON');
 		case 'off':
-			$told = '';
+			@unlink($site_files . '.enabled');
 			return array('code' => 0, 'output' => 'GATEWAY_OFF');
 		case 'status':
-			return array('code' => 0, 'output' => ($told !== '' ? 'relays=' . $told . "\n" : '')
-				. 'relay_cert_expires=' . (time() + 60 * 86400) . "\nGATEWAY_STATUS");
+			return array('code' => 0, 'output' => 'relay_cert_expires=' . (time() + 60 * 86400) . "\nGATEWAY_STATUS");
 	}
 	return array('code' => 2, 'output' => 'unexpected verb ' . $args[0]);
 });
@@ -97,6 +117,86 @@ MailAppGateway::keepReachable();
 check((string)$settings->get_setting('mail_apps_served_name') === 'mail.direct.example' && $calls === array(),
 	'the hourly task keeps the old name and calls nothing');
 Setting::put('mailbox_mail_hostname', 'mail.direct.example');
+
+section('The record is held to what the host does');
+// The helper turned the gateway off with nobody left to record it (a call
+// root answered after its caller stopped waiting).
+@unlink($site_files . '.enabled');
+MailAppGateway::settle();
+check(!$settings->get_setting('mail_apps_enabled') && (string)$settings->get_setting('mail_apps_route') === ''
+	&& (string)$settings->get_setting('mail_apps_served_name') === '', 'host off, record on: recorded off');
+// And the other way: on, directly, under the name in the helper's file.
+touch($site_files . '.enabled');
+MailAppGateway::settle();
+check($settings->get_setting('mail_apps_enabled') && (string)$settings->get_setting('mail_apps_route') === 'direct'
+	&& (string)$settings->get_setting('mail_apps_served_name') === 'mail.direct.example', 'host on, record off: recorded on, direct, by the served name');
+file_put_contents($site_files . '.relay', "198.51.100.7\n2001:db8::7\n");
+Setting::put('mail_apps_enabled', false);
+MailAppGateway::settle();
+check((string)$settings->get_setting('mail_apps_route') === 'relay', 'a host that lets relay addresses in is recorded as the relay route');
+$state_now = MailAppGateway::hostState();
+check($state_now !== null && $state_now['on'] && $state_now['relays'] === array('198.51.100.7', '2001:db8::7'),
+	'hostState() reads the served mark, and each relay address, IPv4 and IPv6');
+@unlink($site_files . '.relay');
+Setting::put('mail_apps_route', 'direct');
+$calls = array();
+MailAppGateway::settle();
+check($calls === array() && $settings->get_setting('mail_apps_enabled'), 'in step: settle() writes nothing and asks the helper nothing');
+@unlink($site_files . '.json');
+@unlink($site_files . '.enabled');
+MailAppGateway::settle();
+check((bool)$settings->get_setting('mail_apps_enabled'), 'a site the installer has not entered is left as recorded');
+file_put_contents($site_files . '.json', "{}\n");
+touch($site_files . '.enabled');
+
+section('One change at a time, in the background');
+$id = bin2hex(random_bytes(6));
+check(MailAppGateway::chainRecord() === null, 'no record before the first change');
+check(MailAppGateway::runChain('disallow', $id), 'the worker\'s job runs disallow');
+$record = MailAppGateway::chainRecord();
+check($record !== null && $record['id'] === $id && $record['action'] === 'disallow' && $record['state'] === 'done'
+	&& $record['step'] === 'Turning the gateway off' && strpos($record['message'], 'Mail apps are off') !== false,
+	'the record names the run, its last step and what it said', json_encode($record));
+check(!$settings->get_setting('mail_apps_enabled') && !file_exists($site_files . '.enabled'), 'and mail apps are off, on the host and on record');
+check(!MailAppGateway::chainUnderWay(), 'the lock is given back at the end');
+check(!MailAppGateway::runChain('remove', $id) && !MailAppGateway::runChain('allow', 'not-an-id'), 'an action or id of another shape is not run');
+// Another process holds the lock: a worker under way.
+$lock_file = $host . '/cache/mail_apps_chain.lock';
+$holder = proc_open(array(PHP_BINARY, '-r', '$h = fopen($argv[1], "c"); flock($h, LOCK_EX); echo "held\n"; fgets(STDIN);', $lock_file),
+	array(0 => array('pipe', 'r'), 1 => array('pipe', 'w')), $holder_pipes);
+fgets($holder_pipes[1]);
+check(MailAppGateway::chainUnderWay(), 'a lock another process holds is seen');
+$calls = array();
+check(!MailAppGateway::runChain('allow', bin2hex(random_bytes(6))) && $calls === array(), 'a second worker finds it held and does nothing');
+$kept = MailAppGateway::keepReachable();
+check($kept['ok'] && $calls === array() && strpos($kept['message'], 'under way') !== false, 'the hourly task stands aside for it');
+$started = MailAppGateway::startChain('allow');
+check(!$started['ok'] && $started['done'] && strpos($started['message'], 'already under way') !== false, 'a button pressed meanwhile starts nothing');
+touch($site_files . '.enabled');
+MailAppGateway::settle();
+check(!$settings->get_setting('mail_apps_enabled'), 'and the record is not rewritten under a change that is still going');
+@unlink($site_files . '.enabled');
+file_put_contents($host . '/cache/mail_apps_chain.json', json_encode(array('id' => 'aaaaaaaaaaaa', 'action' => 'allow', 'state' => 'running',
+	'step' => 'Installing the certificate', 'message' => '', 'time' => time())));
+check(MailAppGateway::chainRecord()['state'] === 'running', 'a record at running, with the lock held, is running');
+fclose($holder_pipes[0]);
+fclose($holder_pipes[1]);
+proc_close($holder);
+check(!MailAppGateway::chainUnderWay(), 'the lock ends with the process that held it');
+$record = MailAppGateway::chainRecord();
+check($record['state'] === 'stopped' && $record['step'] === 'Installing the certificate',
+	'the same record with nobody holding the lock reads as stopped, at the step it reached');
+check(!MailAppGateway::startChain('remove')['ok'], 'startChain() takes allow and disallow only');
+$source = (string)file_get_contents(PathHelper::getIncludePath('plugins/mail_apps/includes/MailAppGateway.php'));
+check(strpos($source, 'sudo -n') === false && strpos($source, "RootRequest::helper(basename(self::HELPER), \$args, (string)\$stdin, self::\$helper_wait)") !== false,
+	'the class asks for the helper through root\'s request queue, and holds no sudo call');
+$page_source = (string)file_get_contents(PathHelper::getIncludePath('plugins/mail_apps/admin/admin_mail_apps.php'));
+$page_source = (string)substr($page_source, (int)strpos($page_source, '$session->set_return();'));   // the code, past the header's history
+check(strpos($page_source, 'MailAppGateway::allow()') === false && strpos($page_source, 'MailAppGateway::disallow()') === false
+	&& strpos($page_source, 'MailAppGateway::startChain(') !== false, 'the admin page starts a change in the background and never runs one itself');
+$on = MailAppGateway::allow();
+check($on['ok'] && (string)$settings->get_setting('mail_apps_route') === 'direct', 'back on, direct, for what follows');
+$calls = array();
 
 // A relay of this deployment's own, 3.12, with its name and address.
 $relay = new MailboxRelay(NULL);

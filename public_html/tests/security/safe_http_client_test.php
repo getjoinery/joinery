@@ -30,6 +30,8 @@
 
 require_once(__DIR__ . '/../lib/harness.php');
 harness_boot();
+// This suite proves the address rule itself: the strict one, as a web request has it.
+IpAddress::$test_documentation_is_public = false;
 
 require_once(PathHelper::getIncludePath('includes/SafeHttpClient.php'));
 

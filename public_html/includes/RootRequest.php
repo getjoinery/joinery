@@ -18,18 +18,26 @@
  * set here and mapped to a command by the runner; `args` are stored verbatim
  * and validated by the CLI that carries the kind out, which is the only thing
  * that knows what a valid argument for it looks like. Nothing in a request file
- * is ever passed to a shell by this class. Two kinds, run_plugin_installer and
- * run_plugin_remover, are carried out by the runner itself, and their `plugin`
+ * is ever passed to a shell by this class. Three kinds are carried out by the
+ * runner itself. host_helper names one of a fixed table of root helpers and
+ * its words, each held to HELPER_WORD (see HELPERS). run_plugin_installer and
+ * run_plugin_remover are the other two, and their `plugin`
  * argument becomes one quoted shell word there - only after it matches
  * ^[a-z][a-z0-9_]{1,49}$ and names, for the installer, an active plugin with a
  * host_installer, or, for the remover, a plugin whose row says uninstalled
- * (PluginRemoval::refusal). They are the only kinds that do.
+ * (PluginRemoval::refusal). These three are the only kinds whose arguments do.
  *
  * A request is a file rather than a database row on purpose: the root actor
  * runs with no settings and no database, and adding either to the one process
  * that repairs a broken box would mean a box too broken to reach its database
  * is a box that cannot be repaired.
  *
+ * @version 1.14 - $queue_stand_in: under the test harness every kind of request goes to a folder nothing reads, where
+ *                only helper calls were stopped before
+ * @version 1.13 - host_helper {helper, argv, stdin}: one of the plugins' root helpers, asked for through the queue
+ *                because a PHP service that may not gain privileges has no sudo (specs/php_service_sandbox.md D3).
+ *                helper() submits one and waits for root's answer, or runs the helper itself when the caller is
+ *                root; await() is the wait. HELPERS mirrors the runner's table.
  * @version 1.12 - publish_upgrade {notes}: a site that republishes what it received publishes from its own
  *                Upgrades page while another management node manages it (its agent takes jobs only from there)
  * @version 1.11 - reconcile_composer is gone: a plugin ships its libraries in its own vendor/ (specs/plugin_own_vendor.md)
@@ -91,7 +99,45 @@ class RootRequest {
 		'run_plugin_installer',    // {plugin}: run one active plugin's host_installer now (carried out by the runner itself)
 		'run_plugin_remover',      // {plugin}: run an uninstalled plugin's host_remover, then delete plugins/<name> (the runner itself)
 		'publish_upgrade',         // {notes}: republish the release this site runs (a site that may not mint only)
+		'host_helper',             // {helper, argv, stdin?}: one of HELPERS, with its words (the runner itself)
 	);
+
+	/**
+	 * The root helpers a host_helper request may name, and the first word
+	 * each may be given; '-' is a helper that takes no verb and exactly one
+	 * word (a domain). The runner holds the same table
+	 * (_plugin_installers_start.sh, host_helper_verbs) and is the one that
+	 * decides: this copy refuses a mistake before anything is queued, and
+	 * tests/unit/root_request_test.php holds the two to each other. A
+	 * removal is not here: that is run_plugin_remover's.
+	 */
+	const HELPERS = array(
+		'joinery-dkim-add'      => '-',
+		'joinery-dkim-remove'   => '-',
+		'joinery-mail-listener' => 'on off',
+		'joinery-mail-gateway'  => 'on off status csr install-cert',
+		'office-editor-ctl'     => 'off',
+	);
+
+	/** The helpers whose verb is followed by more words; every other takes exactly one word. */
+	const HELPER_MORE_WORDS = array('joinery-mail-gateway');
+
+	/** Where the helpers are installed. */
+	const HELPER_DIR = '/usr/local/sbin';
+
+	/**
+	 * Every word handed to a helper: a letter or digit first, then letters,
+	 * digits and . _ : , - only. No word can be an option, a path or shell
+	 * syntax. Verbs, site names, domains and addresses all fit.
+	 */
+	const HELPER_WORD = '/^[A-Za-z0-9][A-Za-z0-9._:,-]{0,252}$/D';
+
+	/** The most words, and the most input text, a helper request carries. */
+	const HELPER_MAX_WORDS = 8;
+	const HELPER_MAX_STDIN = 65536;
+
+	/** How long a root caller lets a helper run, as the runner does. */
+	const HELPER_TIMEOUT = 600;
 	/*
 	 * run_plugin_installer (plugin_installer_from_the_browser.md D1)
 	 * adds no power: root reads only the plugin's name from the request, and
@@ -276,7 +322,7 @@ class RootRequest {
 		// moment between that run's start and this write would be removed with
 		// the old queue and never carried out, so it is taken back and the caller
 		// told, rather than lost in silence (specs/shell_command_audit.md B4).
-		if (RootState::queueDir() !== $dir) {
+		if (self::queue_dir() !== $dir) {
 			@unlink($path);
 			throw new RuntimeException('RootRequest: the server is moving its request queue; try again in a moment.');
 		}
@@ -296,6 +342,147 @@ class RootRequest {
 			}
 		}
 		return null;
+	}
+
+	// ---- a root helper ------------------------------------------------------
+
+	/** Stands in for the whole of helper() in tests: fn(helper, argv, stdin, wait) => helper()'s answer. */
+	public static $helper_stand_in = null;
+
+	/**
+	 * Why these are not a helper request root would carry out, or null when
+	 * they are. The runner asks the same questions again.
+	 */
+	public static function helperRefusal(string $helper, array $argv, string $stdin = ''): ?string {
+		if (!isset(self::HELPERS[$helper])) {
+			return 'no helper of that name may be asked for';
+		}
+		if (count($argv) > self::HELPER_MAX_WORDS) {
+			return 'too many words';
+		}
+		foreach ($argv as $word) {
+			if (!is_string($word) || preg_match(self::HELPER_WORD, $word) !== 1) {
+				return 'a word is not letters, digits and . _ : , - with a letter or digit first';
+			}
+		}
+		$argv = array_values($argv);
+		if (self::HELPERS[$helper] === '-') {
+			if (count($argv) !== 1) {
+				return $helper . ' takes exactly one word';
+			}
+		} elseif (!isset($argv[0]) || !in_array($argv[0], explode(' ', self::HELPERS[$helper]), true)) {
+			return $helper . ' may be asked for: ' . self::HELPERS[$helper];
+		} elseif (count($argv) !== 1 && !in_array($helper, self::HELPER_MORE_WORDS, true)) {
+			return $helper . ' takes exactly one word';
+		}
+		if (strlen($stdin) > self::HELPER_MAX_STDIN) {
+			return 'the input text is too long';
+		}
+		return null;
+	}
+
+	/**
+	 * Run one of the plugins' root helpers and say what came of it.
+	 *
+	 * A caller that is root runs the helper itself: an upgrade or an
+	 * installer already holds the runner's lock, and a request made there
+	 * would wait on the runner that is running it. Any other caller queues a
+	 * host_helper request and waits up to $wait seconds for root's answer.
+	 *
+	 * state is 'done' (the helper ran; code and output are its own),
+	 * 'refused' (nothing was asked: output says why), or 'queued' (root has
+	 * not answered inside $wait; id names the request, and await() or
+	 * status() reads it later). A caller that does something after a helper
+	 * succeeds must cope with 'queued': the helper may still succeed, so what
+	 * the site believes afterwards is read from a fact on disk or from the
+	 * request's outcome, never assumed from this answer. $asked, if given, is
+	 * called with the request's id as soon as it is queued, before the wait.
+	 *
+	 * @return array{state:string, code:?int, output:string, id:?string}
+	 */
+	public static function helper(string $helper, array $argv, string $stdin = '', int $wait = 25, ?int $user_id = null, ?callable $asked = null): array {
+		$argv = array_values($argv);
+		if (self::$helper_stand_in !== null) {
+			return (self::$helper_stand_in)($helper, $argv, $stdin, $wait);
+		}
+		$refusal = self::helperRefusal($helper, $argv, $stdin);
+		if ($refusal !== null) {
+			return array('state' => 'refused', 'code' => null, 'output' => $refusal, 'id' => null);
+		}
+		if (function_exists('posix_geteuid') && posix_geteuid() === 0) {
+			return self::run_helper_as_root($helper, $argv, $stdin);
+		}
+		try {
+			$args = array('helper' => $helper, 'argv' => $argv);
+			if ($stdin !== '') {
+				$args['stdin'] = $stdin;
+			}
+			$id = self::submit('host_helper', $args, $user_id);
+		} catch (\Throwable $e) {
+			return array('state' => 'refused', 'code' => null, 'output' => $e->getMessage(), 'id' => null);
+		}
+		// Before the wait: a caller that must know the outcome whatever
+		// becomes of this process keeps the id now. A PHP restart during the
+		// wait (an upgrade is the usual reason root is slow) ends the caller,
+		// and root still carries the request out.
+		if ($asked !== null) {
+			$asked($id);
+		}
+		$answer = self::await($id, $wait);
+		return array('state' => $answer['state'], 'code' => $answer['code'], 'output' => $answer['output'], 'id' => $id);
+	}
+
+	/**
+	 * Wait up to $seconds for request $id to be carried out.
+	 *
+	 * @return array{state:string, code:?int, output:string} state is 'done'
+	 *         once root has finished with it, whatever the exit code, and
+	 *         'queued' while it has not (waiting, or running).
+	 */
+	public static function await(string $id, float $seconds): array {
+		$until = microtime(true) + max(0.0, $seconds);
+		$pause = 50000;
+		while (true) {
+			clearstatcache();
+			$status = self::status($id);
+			if ($status['state'] === 'done' || $status['state'] === 'failed') {
+				// The exit file is written before the request is moved, so a
+				// finished request always has its code.
+				return array('state' => 'done', 'code' => $status['exit_code'], 'output' => trim(self::transcript($id)));
+			}
+			if (microtime(true) >= $until) {
+				return array('state' => 'queued', 'code' => null, 'output' => '');
+			}
+			usleep($pause);
+			$pause = min(500000, (int)($pause * 1.5));
+		}
+	}
+
+	/** The line a page shows when root has not answered a helper request in time. */
+	public static function helperQueuedNote(): string {
+		$warning = self::actorWarning();
+		return $warning !== '' ? $warning
+			: 'The server has the request and has not carried it out yet; it is busy with an upgrade or an install. It will be done when that finishes.';
+	}
+
+	/** A root caller's own run of a helper: no shell, the words as given. */
+	private static function run_helper_as_root(string $helper, array $argv, string $stdin): array {
+		$path = self::HELPER_DIR . '/' . $helper;
+		if (!is_file($path) || is_link($path)) {
+			return array('state' => 'done', 'code' => 2, 'output' => $helper . ' is not installed on this server', 'id' => null);
+		}
+		$proc = @proc_open(array('timeout', '-k', '10', (string)self::HELPER_TIMEOUT, $path, ...$argv),
+			array(0 => array('pipe', 'r'), 1 => array('pipe', 'w'), 2 => array('redirect', 1)), $pipes);
+		if (!is_resource($proc)) {
+			return array('state' => 'done', 'code' => 2, 'output' => $helper . ' could not be started', 'id' => null);
+		}
+		if ($stdin !== '') {
+			fwrite($pipes[0], $stdin);
+		}
+		fclose($pipes[0]);
+		$output = trim((string)stream_get_contents($pipes[1]));
+		fclose($pipes[1]);
+		return array('state' => 'done', 'code' => proc_close($proc), 'output' => $output, 'id' => null);
 	}
 
 	// ---- reading back ------------------------------------------------------
@@ -457,8 +644,16 @@ class RootRequest {
 
 	// ---- internals ---------------------------------------------------------
 
+	/**
+	 * A folder that stands in for root's queue in tests. A suite run from a
+	 * terminal or from the dashboard is able to write the real queue, and root
+	 * carries out what it finds there, so the harness points every suite at a
+	 * folder nothing reads (tests/lib/harness.php). Null is the real queue.
+	 */
+	public static ?string $queue_stand_in = null;
+
 	private static function queue_dir(): string {
-		return RootState::queueDir();
+		return self::$queue_stand_in ?? RootState::queueDir();
 	}
 
 	/**

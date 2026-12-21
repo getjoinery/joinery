@@ -101,6 +101,17 @@ pg_peer_converge "$F" 0 "" >/dev/null
 chk "and without one the line goes" "$(grep -c "^joinery_admin   $(id -un) " "$F/etc/postgresql/18/main/pg_ident.conf")" "0"
 
 echo "=== the gate holds on what it cannot read (F26) ==="
+# The settings folder is the database user's: a link planted there is never
+# written or chowned through (B15).
+F="$T/link"; mkfs "$F" scram-sha-256; mksite "$F" s1 joinery_s1 pw
+echo "someone's file" > "$T/ident-victim"; rm -f "$F/etc/postgresql/18/main/pg_ident.conf"; ln -s "$T/ident-victim" "$F/etc/postgresql/18/main/pg_ident.conf"
+pg_peer_converge "$F" 0 "" >/dev/null 2>&1 || true
+chk "a link in pg_ident.conf's place is not written through" "$(cat "$T/ident-victim")" "someone's file"
+F="$T/link2"; mkfs "$F" scram-sha-256; mksite "$F" s1 joinery_s1 pw
+echo "local   all             postgres                                trust" > "$T/hba-victim"; rm -f "$F/etc/postgresql/18/main/pg_hba.conf"; ln -s "$T/hba-victim" "$F/etc/postgresql/18/main/pg_hba.conf"
+pg_peer_converge "$F" 0 "" >/dev/null 2>&1 || true
+chk "nor one in pg_hba.conf's" "$(cat "$T/hba-victim")" "local   all             postgres                                trust"
+
 F="$T/gate"; mkfs "$F" scram-sha-256; mksite "$F" s1 joinery_s1 pw
 chk "a site on its own role does not hold the line" "$(pg_peer_gate_holds "$F" >/dev/null && echo open || echo held)" "open"
 mkdir -p "$F/var/www/html/s2/config"; printf "<?php\n\$this->settings['dbusername'] = getenv('X');\n" > "$F/var/www/html/s2/config/Globalvars_site.php"

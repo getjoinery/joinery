@@ -34,6 +34,12 @@ function tests_run_logic(array $input): LogicResult {
 	if (!Access::decide(10, $session)) {
 		return LogicResult::error('Superadmin permission required.');
 	}
+	// The runner starts browsers and other programs and writes outside PHP's
+	// own folders, none of which a fenced PHP service may do.
+	if (PhpSandbox::fenced()) {
+		return LogicResult::error('Tests cannot be started from the browser on this server: its PHP service is fenced. '
+			. 'Run them in a terminal: php tests/run.php safe');
+	}
 
 	$root = PathHelper::getIncludePath(''); // public_html root, trailing slash
 	$root = rtrim($root, '/');

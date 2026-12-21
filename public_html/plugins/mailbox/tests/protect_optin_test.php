@@ -743,8 +743,9 @@ class ProtectOptinTest {
 			'plugins/mailbox/provisioning/provision_relay_main.sh'));
 		check(strpos($sh, 'DKIM_REMOVE_HELPER="/usr/local/sbin/joinery-dkim-remove"') !== false,
 			'provision_relay_main.sh installs the helper');
-		check(strpos($sh, 'NOPASSWD: ${DKIM_REMOVE_HELPER}') !== false,
-			'and adds exactly it to the sudoers drop-in — not a blanket rule');
+		check(strpos($sh, 'NOPASSWD') === false && isset(RootRequest::HELPERS['joinery-dkim-remove'])
+				&& RootRequest::HELPERS['joinery-dkim-remove'] === '-',
+			'writes no sudo rule for it: the site asks root for it by name, with one word, a domain');
 		check(strpos($sh, 'DKIM_REMOVED') !== false,
 			'the helper emits a success marker the caller can demand');
 		check(strpos($sh, 'refusing malformed domain') !== false,

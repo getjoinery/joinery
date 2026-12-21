@@ -79,6 +79,10 @@ return [
         // without it Android offers an app none of this site's passkeys.
         '/.well-known/assetlinks.json' => ['handler' => 'includes/assetlinks_route', 'valid_page' => false],
 
+        // The answer root asks a site for after it fences the PHP service
+        // (PhpSandbox::proof()); not-found to anyone but root's own request.
+        '/php_sandbox_proof' => ['handler' => 'includes/php_sandbox_proof_route', 'valid_page' => false],
+
         // SSL routing probe — serves the one-time token a management node's SSL
         // provisioning job drops in the webroot, proving the domain routes to
         // this installation. Without this route the front controller would 404

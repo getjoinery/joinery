@@ -112,6 +112,8 @@ Two services are not optional. A plugin that does either job another way is unsa
 | Opens a file or bytes that came from outside | The parser jail: [Parsing Outside Bytes](#parsing-outside-bytes) | Alpha |
 | Fetches a web address a user or a remote party supplied | `SafeHttpClient` (`includes/SafeHttpClient.php`) | Alpha |
 
+A file function never opens a web address on a web request: web PHP runs with `allow_url_fopen = Off`, so `file_get_contents('https://...')`, `fopen()`, `copy()` and `get_headers()` on an address fail there. Fetch with `SafeHttpClient`, or with curl for an address the plugin itself fixes.
+
 ### Open points per contract
 
 The parts of each listed contract that are least settled. An author building on one keeps these at arm's length.

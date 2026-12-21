@@ -18,6 +18,7 @@
  * mail and chat use. The 'drive' scope is CLIENT custody and belongs to Fortress
  * folders, whose keys the server must never hold.
  *
+ * @version 1.5.1 - the temporary folder is one per account, mode 0700, and refused when it is anyone else's
  * @version 1.5.0
  * @changelog 1.5.0 - finishLower()'s raw write goes through FortressAnchorRows::write()
  * @changelog 1.4.0 - createSealedFile() split into sealForCreate() and
@@ -653,10 +654,20 @@ class DriveSealed {
 	}
 
 	private static function tempPath($tag) {
-		$dir = sys_get_temp_dir() . '/drive_sealed';
-		if (!is_dir($dir)) {
-			@mkdir($dir, 0777, true);
-			@chmod($dir, 0777);
+		// A folder of this account's own, closed to every other: a shared
+		// one that anyone may write lets another local account pre-place or
+		// swap a file that sealed content is then written through.
+		$uid = function_exists('posix_geteuid') ? posix_geteuid() : getmyuid();
+		$dir = sys_get_temp_dir() . '/drive_sealed_' . $uid;
+		if (!is_dir($dir) && !is_link($dir)) {
+			@mkdir($dir, 0700, true);
+		}
+		clearstatcache(true, $dir);
+		$stat = @lstat($dir);
+		if ($stat === false || ($stat['mode'] & 0170000) !== 0040000 || $stat['uid'] !== $uid
+				|| ($stat['mode'] & 0077) !== 0) {
+			throw new RuntimeException('DriveSealed: the temporary folder ' . $dir
+				. ' is not a private folder of this account.');
 		}
 		return $dir . '/' . $tag . '_' . bin2hex(random_bytes(8));
 	}

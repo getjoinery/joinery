@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # _pg_admin.sh - root reaches PostgreSQL as postgres by who it is (sourced).
 #
+# VERSION: 1.4 - pg_hba.conf and pg_ident.conf are read and written as their folder's owner, the database user
+#               (_host_files.sh): root wrote and chowned through that user's folder, where a planted link
+#               named any file on the machine
 # VERSION: 1.3 - a stopped cluster is written but not proved, and the proof asks the cluster's own port: a
 #               leftover older cluster beside the running one no longer undoes its line and stops the run
 # VERSION: 1.2 - a config with no database pair at all (dev's release-staging tree) does not hold the line
@@ -58,6 +61,11 @@
 #       deferred, or put back), 2 when it was put back after a refusal.
 #
 # Never prints a password.
+
+# The settings folder is the database user's: its files are read and written
+# as that user. The helpers are _host_files.sh's, loaded when the caller has not.
+declare -F host_files_owner_write >/dev/null 2>&1 \
+    || . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/_host_files.sh"
 
 PG_ADMIN_MAP_MARK="# joinery-admin-map"
 PG_ADMIN_READER="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/_config_value.php"
@@ -165,7 +173,7 @@ pg_roles_for_held_sites() {  # FS_ROOT
 
 # The method on the "local all postgres" line, the rest of the line after it.
 _pg_postgres_line_method() {  # HBA
-    awk '$1 == "local" && $2 == "all" && $3 == "postgres" { $1 = $2 = $3 = ""; sub(/^ +/, ""); print; exit }' "$1"
+    host_files_owner_read "$1" | awk '$1 == "local" && $2 == "all" && $3 == "postgres" && !seen { $1 = $2 = $3 = ""; sub(/^ +/, ""); print; seen = 1 }'
 }
 
 _pg_set_postgres_line() {  # HBA METHOD...
@@ -175,28 +183,32 @@ _pg_set_postgres_line() {  # HBA METHOD...
     awk -v m="$*" '
         !done && $1 == "local" && $2 == "all" && $3 == "postgres" {
             printf "local   all             postgres                                %s\n", m; done = 1; next }
-        { print }' "$hba" > "$tmp"
-    cat "$tmp" > "$hba"
+        { print }' < <(host_files_owner_read "$hba") > "$tmp"
+    [[ -s "$tmp" ]] && host_files_owner_write "$hba" 640 < "$tmp"
     rm -f "$tmp"
 }
 
 _pg_write_map() {  # IDENT ACCOUNT
     local ident="$1" account="$2" tmp
     tmp="$(mktemp)"
-    [[ -f "$ident" ]] && grep -vF "$PG_ADMIN_MAP_MARK" "$ident" > "$tmp"
+    [[ -f "$ident" ]] && host_files_owner_read "$ident" | grep -vF "$PG_ADMIN_MAP_MARK" > "$tmp"
     {
         printf 'joinery_admin   root            postgres   %s\n' "$PG_ADMIN_MAP_MARK"
         printf 'joinery_admin   postgres        postgres   %s\n' "$PG_ADMIN_MAP_MARK"
         [[ -n "$account" ]] && printf 'joinery_admin   %-15s postgres   %s\n' "$account" "$PG_ADMIN_MAP_MARK"
     } >> "$tmp"
-    if [[ -f "$ident" ]] && cmp -s "$tmp" "$ident"; then
+    if [[ -f "$ident" ]] && host_files_owner_read "$ident" | cmp -s "$tmp" -; then
         rm -f "$tmp"
         return 1
     fi
-    cat "$tmp" > "$ident"
+    # Written as the folder's owner, the database user: the file is that
+    # user's with no chown, which followed a link to any file on the machine.
+    if ! host_files_owner_write "$ident" 640 < "$tmp"; then
+        rm -f "$tmp"
+        echo "PostgreSQL: WARNING - ${ident} could not be written (a link in its place?)" >&2
+        return 1
+    fi
     rm -f "$tmp"
-    chown postgres:postgres "$ident" 2>/dev/null || true
-    chmod 640 "$ident"
     return 0
 }
 

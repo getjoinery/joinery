@@ -1202,8 +1202,6 @@ class ManagedNode extends SystemBase {
 			CURLOPT_NOBODY         => true,
 			CURLOPT_CONNECTTIMEOUT => 5,
 			CURLOPT_TIMEOUT        => 8,
-			CURLOPT_FOLLOWLOCATION => true,
-			CURLOPT_MAXREDIRS      => 5,
 			CURLOPT_SSL_VERIFYPEER => $this->get('mgn_tls_insecure') ? false : true,
 			CURLOPT_SSL_VERIFYHOST => $this->get('mgn_tls_insecure') ? 0 : 2,
 			CURLOPT_HEADERFUNCTION => function ($curl, $header) use (&$version) {
@@ -1214,7 +1212,7 @@ class ManagedNode extends SystemBase {
 				return strlen($header);
 			},
 		]);
-		curl_exec($ch);
+		SameSiteFetch::exec($ch, 5);
 		return $version;
 	}
 

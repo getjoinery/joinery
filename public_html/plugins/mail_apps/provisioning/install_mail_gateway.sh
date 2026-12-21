@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 # install_mail_gateway.sh - host installer for the mail_apps plugin.
+# Version: 2.10 - no sudo rule: the site asks for the helper through root's request queue (the host_helper kind),
+#                and the rule file earlier versions wrote is removed
 # Version: 2.9 - every certificate is asked for with an elliptic-curve key (--key-type ecdsa), not left to
 #                certbot's default.
 # Version: 2.8 - the helper starts #!/bin/bash and sets its own PATH, so a sudoers file without
@@ -66,7 +68,8 @@
 #   - /etc/joinery/mail-gateway/sites/<site>.json: this site's host name, how
 #     the gateway reaches the site (loopback), and its certificate files;
 #   - /usr/local/sbin/joinery-mail-gateway on|off|status|refresh|remove SITE, the one
-#     thing the web user may run as root for it (sudoers rule), which turns the
+#     thing the site may have root do for it (asked for through root's request
+#     queue; the web user holds no sudo rule), which turns the
 #     gateway on or off for a site, opens or closes 993/tcp and 465/tcp (IPv4
 #     and IPv6, through ufw when it is active), and hands the certificate to the
 #     service through systemd's LoadCredential, so the unprivileged gateway
@@ -232,8 +235,8 @@ HELPER="/usr/local/sbin/joinery-mail-gateway"
 CANDIDATE="$(mktemp)"
 cat > "${CANDIDATE}" <<'HELPERSCRIPT'
 #!/bin/bash
-# Its own search path, the one stock sudo hands it (secure_path): the web user
-# runs this as root, so no tool it calls by name is looked up where the caller says.
+# Its own search path, whoever runs it: the site asks root for this, so no tool
+# it calls by name is looked up where a caller says.
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/snap/bin; export PATH
 # joinery-mail-gateway on|off|status|refresh|remove|csr|install-cert SITE [MAILHOST [RELAY_IPS]]
 # joinery-mail-gateway converge
@@ -267,8 +270,8 @@ PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/snap/bin; exp
 #          to match, and write mail_apps/answer.json beside the request. An
 #          entry whose container is gone is forgotten                      -> GATEWAY_CONVERGED
 # Installed by plugins/mail_apps/provisioning/install_mail_gateway.sh; on a
-# site machine run through sudo by the web user, on a Docker host by root's
-# timer. Takes a site name, never a path.
+# site machine run by root when the site asks for it (root's request queue),
+# on a Docker host by root's timer. Takes a site name, never a path.
 set -euo pipefail
 VERB="${1:-}"
 SITE="${2:-}"
@@ -1074,32 +1077,16 @@ if ! cmp -s "${CANDIDATE}" "${HELPER}"; then
 fi
 rm -f "${CANDIDATE}"
 
-# --- 5. sudoers (a site machine: the web user runs the helper) ----------------------
-# A Docker host has no web user of its own; only root's converge timer runs it.
-if [[ "${MACHINE}" == "0" ]]; then
-WEB_USER="www-data"
-if ! id "${WEB_USER}" >/dev/null 2>&1; then
-    WEB_USER="apache"
+# --- 5. no sudo rule -----------------------------------------------------------------
+# A site machine's PHP asks for the helper through root's request queue, where
+# the runner holds the verbs it may be given (on, off, status, csr,
+# install-cert). The rule earlier versions wrote for the web user goes.
+if [[ -e /etc/sudoers.d/joinery-mail-gateway ]]; then
+    rm -f /etc/sudoers.d/joinery-mail-gateway
+    echo "mail gateway: removed the web user's sudo rule; the site asks through root's request queue"
 fi
-SUDOERS="/etc/sudoers.d/joinery-mail-gateway"
-CANDIDATE="$(mktemp)"
-# The verbs the site's PHP runs, each with its arguments, and no other: refresh,
-# converge and access are root's own passes (the timer, the installer) and a
-# bare-command rule would have let the web user start them too
-# (specs/shell_command_audit.md B2).
-{
-    echo "${WEB_USER} ALL=(root) NOPASSWD: ${HELPER} on *, ${HELPER} off *, ${HELPER} status *, \\"
-    echo "    ${HELPER} remove *, ${HELPER} csr *, ${HELPER} install-cert *"
-} > "${CANDIDATE}"
-if visudo -cf "${CANDIDATE}" >/dev/null 2>&1; then
-    if ! cmp -s "${CANDIDATE}" "${SUDOERS}"; then
-        install -m 440 "${CANDIDATE}" "${SUDOERS}"
-    fi
-else
-    echo "mail gateway: the sudoers rule did not validate - not installed" >&2
-fi
-rm -f "${CANDIDATE}"
-else
+# A Docker host has no web user of its own; only root's converge timer runs the helper.
+if [[ "${MACHINE}" != "0" ]]; then
     # Every minute, the container sites' requests (the helper's converge).
     CONVERGE_UNIT=/etc/systemd/system/joinery-mail-gateway-converge.service
     CONVERGE_TIMER=/etc/systemd/system/joinery-mail-gateway-converge.timer

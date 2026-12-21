@@ -9,6 +9,7 @@
  * The credentials themselves are refused from this moment anyway — the `mail`
  * purpose is no longer declared (AppAccess) — and the tables are kept.
  *
+ * @version 1.3.1 - a turn-off the server has queued is not logged as a failure
  * @version 1.3.0 - a site in a container asks its host to stop serving it (the off request)
  * @version 1.2.0 - forgets the recorded route (mail_apps_route) with the name
  * @version 1.1.0 - a relay-fronted site's relay is sent the change, so it stops passing mail programs through
@@ -20,7 +21,8 @@ function mail_apps_deactivate() {
 		if (Globalvars::get_instance()->get_setting('mail_apps_enabled')
 				&& (MailAppGateway::inContainer() || MailAppGateway::helperInstalled())) {
 			$run = MailAppGateway::turnOff();
-			if (!$run['ok']) {
+			// A call the server has not carried out yet is carried out when it is free.
+			if (!$run['ok'] && empty($run['queued'])) {
 				error_log('mail_apps deactivate: the gateway could not be turned off: ' . $run['message']);
 			}
 		}

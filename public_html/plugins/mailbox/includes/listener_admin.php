@@ -5,13 +5,15 @@
  * Once a relay fronts the deployment, the box's own mail listener (Postfix,
  * port 25) is dead weight with live attack surface. This
  * file is the whole platform action that removes it — and restores it: the
- * guardrail evaluation, the narrow sudo-helper runner
+ * guardrail evaluation, the root helper's runner
  * (/usr/local/sbin/joinery-mail-listener, installed by
- * provision_relay_main.sh), the POST action handlers, and the "Local mail
+ * provision_relay_main.sh, asked for through root's request queue), the POST action handlers, and the "Local mail
  * listener" box the Server tab's Relay section renders. State is recorded in
  * the mailbox_local_listener setting ('active' | 'decommissioned') so the
  * setup and health checks can compare expectation with reality.
  *
+ * @version 1.5 - the helper is asked for through root's request queue (RootRequest::helper); a request's id
+ *                is kept from the moment it is queued, and mailbox_listener_settle() records its outcome if the page never heard it
  * @version 1.4 - a site container has no listener: both actions are refused there; the outbound
  *                check (mailbox_outbound_local_label) also covers a forwarding SMTP host on this box
  * @version 1.3 - the listener is Postfix alone; rspamd is left running
@@ -20,6 +22,7 @@
 
 /** The recorded listener state: 'active' (factory) or 'decommissioned'. */
 function mailbox_listener_setting(): string {
+	mailbox_listener_settle();
 	$v = strtolower(trim((string)Globalvars::get_instance()->get_setting('mailbox_local_listener')));
 	return $v === 'decommissioned' ? 'decommissioned' : 'active';
 }
@@ -168,11 +171,48 @@ function mailbox_listener_guardrail_failures(array $facts): array {
 }
 
 /**
- * Run one helper verb as root via the sudoers rule and demand its success
- * marker. Never throws — the caller flashes ok/message.
+ * Record what a listener request did, once root has carried it out.
+ *
+ * The helper runs through root's request queue, and root may answer after
+ * the page that asked has given up waiting. So the recorded state is never
+ * written from the press alone: the request's id is kept, and the state is
+ * written here from the request's own outcome, root's record on disk. Called
+ * wherever the recorded state is read.
+ */
+function mailbox_listener_settle(): void {
+	static $settled = false;
+	if ($settled) {
+		return;
+	}
+	$settled = true;
+	$kept = trim((string)Globalvars::get_instance()->get_setting('mailbox_listener_request'));
+	if ($kept === '' || !preg_match('/^(on|off):(\d{9,12}-[0-9a-f]{8})$/', $kept, $m)) {
+		return;
+	}
+	$status = RootRequest::status($m[2]);
+	if ($status['state'] === 'queued' || $status['state'] === 'running') {
+		return;
+	}
+	$took = $status['state'] === 'done' && $status['exit_code'] === 0
+		&& strpos(RootRequest::transcript($m[2]), $m[1] === 'off' ? 'LISTENER_OFF' : 'LISTENER_ON') !== false;
+	// A row reconciled from root's record, on whatever request first reads it.
+	SystemBase::server_initiated_write(function () use ($took, $m) {
+		if ($took) {
+			Setting::put('mailbox_local_listener', $m[1] === 'off' ? 'decommissioned' : 'active');
+		}
+		// Done, failed, or a request this server no longer has: nothing waits.
+		Setting::put('mailbox_listener_request', '');
+	});
+}
+
+/**
+ * Run one helper verb as root, through root's request queue, and demand its
+ * success marker. Never throws — the caller flashes ok/message. `queued` is
+ * true when root has not answered yet: the request is kept, and
+ * mailbox_listener_settle() records its outcome when it comes.
  *
  * @param string $verb 'off' | 'on'
- * @return array{ok:bool,message:string}
+ * @return array{ok:bool,message:string,queued?:bool}
  */
 function mailbox_listener_run(string $verb): array {
 	$helper = mailbox_listener_helper_path();
@@ -182,10 +222,29 @@ function mailbox_listener_run(string $verb): array {
 			. 'sudo bash plugins/mailbox/provisioning/provision_relay_main.sh — then retry.');
 	}
 	$marker = ($verb === 'off') ? 'LISTENER_OFF' : 'LISTENER_ON';
-	$output = array();
-	$code = 1;
-	exec('sudo -n ' . escapeshellarg($helper) . ' ' . escapeshellarg($verb) . ' 2>&1', $output, $code);
-	$text = trim(implode("\n", $output));
+	if (!method_exists('RootRequest', 'helper')) {
+		// This plugin on a core from before helper requests: nothing to ask with.
+		return array('ok' => false, 'message' => 'This needs a newer version of Joinery itself (one whose server carries out helper requests). Upgrade the site, then try again.');
+	}
+	// The request's id is kept the moment it is queued, before the wait: a PHP
+	// restart during the wait ends this request while root still carries the
+	// change out, and mailbox_listener_settle() then has the id to read. A
+	// request made now is carried out after any that was still waiting, so
+	// its id takes that one's place.
+	$run = RootRequest::helper(basename($helper), array($verb), '', 30, null, function (string $id) use ($verb) {
+		Setting::put('mailbox_listener_request', $verb . ':' . $id);
+	});
+	if ($run['state'] === 'queued') {
+		return array('ok' => false, 'queued' => true, 'message' =>
+			($verb === 'off' ? 'Uninstalling local mail' : 'Reinstalling local mail') . ' has been asked for and is not done yet: '
+			. RootRequest::helperQueuedNote() . ' This page shows the new state once it is.');
+	}
+	// Answered: the caller records what came of it, so nothing waits.
+	if (trim((string)Globalvars::get_instance()->get_setting('mailbox_listener_request')) !== '') {
+		Setting::put('mailbox_listener_request', '');
+	}
+	$code = $run['code'] === null ? 1 : (int)$run['code'];
+	$text = $run['output'];
 	if ($code !== 0 || strpos($text, $marker) === false) {
 		return array('ok' => false, 'message' =>
 			'The listener helper did not complete (exit ' . intval($code) . '): '
@@ -224,7 +283,7 @@ function mailbox_listener_actions(array $input, $session, string $self_url): ?Lo
 		}
 		$run = mailbox_listener_run('off');
 		if (!$run['ok']) {
-			admin_mailbox_relay_flash($session, $run['message'], 'Listener not decommissioned');
+			admin_mailbox_relay_flash($session, $run['message'], !empty($run['queued']) ? 'Asked for' : 'Listener not decommissioned');
 			return LogicResult::redirect($self_url);
 		}
 		admin_mailbox_relay_write_setting('mailbox_local_listener', 'decommissioned');
@@ -237,7 +296,7 @@ function mailbox_listener_actions(array $input, $session, string $self_url): ?Lo
 
 	$run = mailbox_listener_run('on');
 	if (!$run['ok']) {
-		admin_mailbox_relay_flash($session, $run['message'], 'Listener not restored');
+		admin_mailbox_relay_flash($session, $run['message'], !empty($run['queued']) ? 'Asked for' : 'Listener not restored');
 		return LogicResult::redirect($self_url);
 	}
 	admin_mailbox_relay_write_setting('mailbox_local_listener', 'active');
@@ -257,6 +316,16 @@ function mailbox_listener_actions(array $input, $session, string $self_url): ?Lo
  * enforcement.
  */
 function mailbox_listener_box_render($page, array $state): void {
+	// A change the server has been asked for and has not carried out: say so,
+	// and offer nothing until its outcome is in (mailbox_listener_settle()).
+	$waiting = trim((string)Globalvars::get_instance()->get_setting('mailbox_listener_request'));
+	if ($waiting !== '') {
+		echo '<div class="alert alert-warning" style="margin-top:1rem;"><p>'
+			. (strpos($waiting, 'off:') === 0 ? 'Uninstalling local mail' : 'Reinstalling local mail')
+			. ' has been asked for and is not done yet. ' . htmlspecialchars(RootRequest::helperQueuedNote(), ENT_QUOTES | ENT_HTML5)
+			. ' Reload this page to see the result.</p></div>';
+		return;
+	}
 	if ($state['setting'] === 'decommissioned') {
 		if ($state['listening']) {
 			echo '<div class="alert alert-danger" style="margin-top:1rem;">'

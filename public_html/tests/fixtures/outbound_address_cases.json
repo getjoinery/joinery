@@ -1,5 +1,5 @@
 {
-  "_about": "The one list of addresses every outbound guard must refuse, and public ones it must allow. Read by tests/security/safe_http_client_test.php (UrlSafetyValidator::checkIp) and the relay's TestIsPublicIPMatchesThePlatformTable (plugins/mailbox/provisioning/relay-sealer/direct_wire_test.go). A range added to one guard is added here, and the other must then refuse it too.",
+  "_about": "The one list of addresses every outbound guard must refuse, and public ones it must allow. The platform's rule is IpAddress::isPublic(), which UrlSafetyValidator::checkIp() and the DNS lookups ask; read by tests/security/safe_http_client_test.php and tests/unit/ip_address_test.php, and by the relay's TestIsPublicIPMatchesThePlatformTable (plugins/mailbox/provisioning/relay-sealer/direct_wire_test.go). A range added to one guard is added here, and the other must then refuse it too.",
   "refused": [
     {
       "address": "0.0.0.0",
@@ -208,6 +208,46 @@
     {
       "address": "100::1",
       "why": "100::/64 discard-only"
+    },
+    {
+      "address": "192.88.99.1",
+      "why": "192.88.99.0/24 the retired 6to4 relay address"
+    },
+    {
+      "address": "3fff::1",
+      "why": "3fff::/20 documentation"
+    },
+    {
+      "address": "2001:10::1",
+      "why": "2001:10::/28 ORCHID, inside 2001::/23 protocol assignments"
+    },
+    {
+      "address": "2001:20::1",
+      "why": "2001:20::/28 ORCHIDv2, inside 2001::/23"
+    },
+    {
+      "address": "2001:1::1",
+      "why": "2001::/23 protocol assignments"
+    },
+    {
+      "address": "5f00::1",
+      "why": "outside 2000::/3: not a block the internet is given addresses from"
+    },
+    {
+      "address": "4000::1",
+      "why": "outside 2000::/3"
+    },
+    {
+      "address": "e000::1",
+      "why": "outside 2000::/3"
+    },
+    {
+      "address": "2002:c058:6301::1",
+      "why": "6to4 carrying 192.88.99.1"
+    },
+    {
+      "address": "64:ff9b::c058:6301",
+      "why": "NAT64 carrying 192.88.99.1"
     }
   ],
   "allowed": [
@@ -250,6 +290,14 @@
     {
       "address": "2002:808:808::1",
       "why": "6to4 carrying 8.8.8.8"
+    },
+    {
+      "address": "2a00:1450:4001::1",
+      "why": "public IPv6"
+    },
+    {
+      "address": "3ffe::1",
+      "why": "public block, just below 3fff::/20"
     }
   ]
 }

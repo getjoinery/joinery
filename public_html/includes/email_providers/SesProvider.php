@@ -18,6 +18,7 @@
  * CREDENTIALS ARE TYPED-IN KEYS ONLY. Both ses_access_key_id and
  * ses_secret_access_key must be set; blank keys mean SES is not configured.
  *
+ * @version 1.9 - the two SNS fetches use curl, so web PHP can run with allow_url_fopen off
  * @version 1.8 - inbound: a notification is accepted only from the operator's own SNS topic
  *   (ses_inbound_topic_arn), and only that topic's subscription is confirmed; an Amazon signature alone
  *   proves nothing about whose topic sent it
@@ -684,7 +685,7 @@ class SesProvider implements EmailServiceProvider, InboundEmailProvider, ApiSubm
         if ($type === 'SubscriptionConfirmation') {
             $url = (string)($message['SubscribeURL'] ?? '');
             if ($url !== '' && self::isAwsSnsUrl($url)) {
-                @file_get_contents($url, false, self::noRedirectContext());
+                self::fetchNoRedirect($url);
                 error_log('[SesProvider] confirmed SNS subscription');
             }
             // Nothing to route — the dispatcher will answer 406; SNS treats the
@@ -770,7 +771,7 @@ class SesProvider implements EmailServiceProvider, InboundEmailProvider, ApiSubm
 
         $cert = self::$test_cert_fetcher !== null
             ? (self::$test_cert_fetcher)($cert_url)
-            : @file_get_contents($cert_url, false, self::noRedirectContext());
+            : self::fetchNoRedirect($cert_url);
         if (!is_string($cert) || $cert === '') {
             error_log('[SesProvider] could not fetch SNS signing certificate');
             return false;
@@ -826,17 +827,29 @@ class SesProvider implements EmailServiceProvider, InboundEmailProvider, ApiSubm
     }
 
     /**
-     * A stream context that does NOT follow redirects. The two SNS fetches are
-     * host-pinned to sns.<region>.amazonaws.com and signature-gated, so they are
-     * not a live SSRF — but an open redirect on a genuine SNS host would escape
-     * that pin. file_get_contents follows redirects by default; this turns that
-     * off (specs/safe_http_client.md — SES hardening).
+     * GET $url over https without following a redirect; the body, or false.
+     * The two SNS fetches are host-pinned to sns.<region>.amazonaws.com and
+     * signature-gated, so they are not a live SSRF, but an open redirect on a
+     * genuine SNS host would escape that pin (specs/safe_http_client.md, SES
+     * hardening). curl, not a file function given an address: web PHP runs
+     * with allow_url_fopen off.
      */
-    private static function noRedirectContext()
+    private static function fetchNoRedirect(string $url)
     {
-        return stream_context_create([
-            'http' => ['follow_location' => 0, 'max_redirects' => 0, 'timeout' => 10],
+        $ch = curl_init($url);
+        if ($ch === false) {
+            return false;
+        }
+        curl_setopt_array($ch, [
+            CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_FOLLOWLOCATION => false,
+            CURLOPT_PROTOCOLS      => CURLPROTO_HTTPS,
+            CURLOPT_CONNECTTIMEOUT => 5,
+            CURLOPT_TIMEOUT        => 10,
         ]);
+        $body = curl_exec($ch);
+        $status = (int)curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
+        return ($body === false || $status < 200 || $status >= 300) ? false : $body;
     }
 
     /**

@@ -110,7 +110,7 @@ class ProxiedOriginMove {
 		$out = array(4 => array(), 6 => array());
 		foreach ($candidates as $a) {
 			$a = trim($a);
-			if (filter_var($a, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) === false) {
+			if (filter_var($a, FILTER_VALIDATE_IP) === false || !IpAddress::isPublic($a)) {
 				continue;
 			}
 			$family = filter_var($a, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) !== false ? 4 : 6;

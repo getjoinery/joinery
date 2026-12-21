@@ -235,7 +235,7 @@ class RelayMapExporter {
 		// server's firewall and gateway can trust. A program's own IPv6 address
 		// still reaches the gateway, in the PROXY line.
 		$ip = InboundEmailHealth::originAddresses()['ipv4'];
-		return filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4 | FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE)
+		return filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) !== false && IpAddress::isPublic($ip)
 			? array($ip) : array();
 	}
 

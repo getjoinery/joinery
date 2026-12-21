@@ -19,6 +19,7 @@
  *
  * @version 1.13.0 - a node with no paired agent (one handed over, or that left) offers no words: its row keeps the list its
  *                   agent last reported, and an ask queued a job nothing collects
+ * @version 1.13.0 - php_sandbox_status, which takes nothing (agent 1.155.0)
  * @version 1.12.0 - top_processes, which takes nothing (agent 1.153.0)
  * @version 1.11.0 - kernel_module, module passed through (agent 1.152.0)
  * @version 1.10.0 - an ask naming a parameter its word does not take is refused, naming the ones it takes (KEYS):
@@ -48,6 +49,7 @@ class ObserveWordAsk {
 		'page_probe', 'container_inventory', 'listening_sockets', 'site_state_report', 'net_health',
 		'web_workers', 'mailbox_status', 'relay_status', 'quiet_check', 'mail_log_summary', 'site_validations',
 		'vault_unlocker_counts', 'package_signatures', 'kernel_module', 'top_processes',
+		'php_sandbox_status',
 	);
 
 	/**
@@ -176,6 +178,7 @@ class ObserveWordAsk {
 			case 'net_health':          $built = JobCommandBuilder::build_net_health($node); break;
 			case 'web_workers':         $built = JobCommandBuilder::build_web_workers($node); break;
 			case 'top_processes':       $built = JobCommandBuilder::build_top_processes($node); break;
+			case 'php_sandbox_status':  $built = JobCommandBuilder::build_php_sandbox_status($node); break;
 			case 'vault_unlocker_counts': $built = JobCommandBuilder::build_vault_unlocker_counts($node); break;
 			case 'quiet_check':         $built = JobCommandBuilder::build_quiet_check($node); break;
 			case 'mailbox_status':

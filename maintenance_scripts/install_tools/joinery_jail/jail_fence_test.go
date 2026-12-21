@@ -62,6 +62,10 @@ func TestMain(m *testing.M) {
 		fencedChild(raw)
 		return
 	}
+	if os.Getenv(readRequestEnv) != "" {
+		readRequestChild()
+		return
+	}
 	os.Exit(m.Run())
 }
 
@@ -83,7 +87,7 @@ func fencedChild(raw string) {
 		o.rlimitFsize = f.StdinLimit
 		o.argv = withStdinFile(o.argv, f.Scratch)
 	}
-	realCmd, interp, ok := resolveCommand(f.Argv[0])
+	realCmd, interp, _, ok := resolveCommand(f.Argv[0])
 	if !ok {
 		fail(exitUsage, "not a runnable program: %s", f.Argv[0])
 	}

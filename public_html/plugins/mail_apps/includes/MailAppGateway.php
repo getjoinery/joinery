@@ -12,11 +12,24 @@
  * Turning it on is a guarded platform action, never host surgery: a narrow
  * root helper, /usr/local/sbin/joinery-mail-gateway on|off|status SITE,
  * installed with the plugin's host installer (provisioning/
- * install_mail_gateway.sh), run through sudo by the web user — the mailbox
- * listener switch's pattern. A site in a container has no host to change: it
+ * install_mail_gateway.sh) and asked for through root's request queue
+ * (RootRequest::helper). The web user holds no way to root, so a call can wait
+ * behind whatever root is doing. Two things follow. A button never runs the
+ * helper inside its request: startChain() hands the change to a background
+ * worker (utils/gateway_chain.php, runChain()) that holds one kernel lock for
+ * the whole of it and writes each step to a record the admin page reads. And
+ * what the site records (mail_apps_enabled and the two beside it) is held to
+ * what the host really does, read from the files the helper keeps
+ * (hostState(), settle()), so an answer that comes late cannot leave the two
+ * apart. A site in a container has no host to change: it
  * asks its Docker host in its own storage, and the host's converge timer
  * serves it (specs/mail_apps_plugin.md § A4).
  *
+ * @version 1.11.0 - the helper is asked for through root's request queue, not sudo: startChain()/runChain() run a
+ *                button's change in a background worker under a kernel lock keepReachable() takes too, with a
+ *                record of each step; hostState() reads what the host serves from the helper's own files, settle()
+ *                holds the recorded switch to it, and relayAddressMoved() reads the relay addresses from there
+ * @version 1.10.0 - run() no longer takes remove: the host remover is the one caller of the helper's remove
  * @version 1.9.1 - a container's preferred route is always direct: its programs reach its Docker host, never a
  *                relay, so a container with a relay was offered a switch to a route it cannot use (B176)
  * @version 1.9.0 - a site on a shared relay (relay 3.13) passes mail programs through it under its slot's mail name
@@ -46,6 +59,14 @@ class MailAppGateway {
 	const HELPER = '/usr/local/sbin/joinery-mail-gateway';
 	const IMAP_PORT = 993;
 	const SUBMISSION_PORT = 465;
+
+	/** Where root's helper keeps what it serves, a few files a site, readable by everyone (install_mail_gateway.sh). */
+	const HOST_SITES = '/etc/joinery/mail-gateway/sites';
+
+	/** How long one helper call waits for root: a page's single call, the background worker, the hourly upkeep. */
+	const PAGE_WAIT = 25;
+	const CHAIN_WAIT = 3700;
+	const UPKEEP_WAIT = 300;
 
 	/** The site's name as the host installer knows it (the directory above public_html). */
 	public static function siteName(): string {
@@ -178,6 +199,8 @@ class MailAppGateway {
 	 * Turn mail apps on by the route the rule picks now, and record it: the
 	 * Allow and Switch buttons, and keepReachable() re-pointing a gone route.
 	 * A relay that passes programs through is sent this server's address.
+	 * Several helper calls in a row, each of which may wait on root: a page
+	 * calls startChain('allow'), never this.
 	 *
 	 * @return array{ok:bool, message:string}
 	 */
@@ -205,7 +228,8 @@ class MailAppGateway {
 
 	/**
 	 * Turn mail apps off and record it: the gateway stops serving this site,
-	 * and every borrowed window a mail credential holds ends now.
+	 * and every borrowed window a mail credential holds ends now. A page calls
+	 * startChain('disallow'), never this.
 	 *
 	 * @return array{ok:bool, message:string}
 	 */
@@ -254,12 +278,19 @@ class MailAppGateway {
 		if (self::recordedRoute() !== self::ROUTE_RELAY || $relay === null || !self::relayCarries(self::recordedName())) {
 			return false;
 		}
-		$status = self::helper(array('status', self::siteName()), 'GATEWAY_STATUS');
-		if (!$status['ok'] || !preg_match('/^relays=(.*)$/m', $status['message'], $m)) {
+		// The addresses the gateway was last told, from the helper's own file.
+		$host = self::hostState();
+		if ($host === null || count($host['relays']) === 0) {
 			return false;
 		}
-		$told = preg_split('/\s+/', trim($m[1]), -1, PREG_SPLIT_NO_EMPTY);
-		return !in_array(trim((string)$relay->get('mrl_public_ip')), $told, true);
+		$now = @inet_pton(trim((string)$relay->get('mrl_public_ip')));
+		foreach ($host['relays'] as $told) {
+			$told = @inet_pton($told);
+			if ($told !== false && $told === $now) {
+				return false;
+			}
+		}
+		return true;
 	}
 
 	/**
@@ -271,7 +302,27 @@ class MailAppGateway {
 	 * @return array{ok:bool, message:string}
 	 */
 	public static function keepReachable(): array {
-		if (!Globalvars::get_instance()->get_setting('mail_apps_enabled') || self::inContainer() || !self::helperInstalled()) {
+		if (self::inContainer() || !self::helperInstalled()) {
+			return array('ok' => true, 'message' => 'Mail apps are off here; nothing to keep.');
+		}
+		// One change at a time: the lock a button's worker holds.
+		if (!self::takeChainLock()) {
+			return array('ok' => true, 'message' => 'A change to mail apps is under way; nothing kept this time.');
+		}
+		$wait = self::$helper_wait;
+		self::$helper_wait = self::UPKEEP_WAIT;
+		try {
+			self::settle();
+			return self::keep();
+		} finally {
+			self::$helper_wait = $wait;
+			self::releaseChainLock();
+		}
+	}
+
+	/** keepReachable()'s work, under the lock. */
+	private static function keep(): array {
+		if (!Globalvars::get_instance()->get_setting('mail_apps_enabled')) {
 			return array('ok' => true, 'message' => 'Mail apps are off here; nothing to keep.');
 		}
 		$state = self::routeState();
@@ -487,7 +538,7 @@ class MailAppGateway {
 	/** This server's public IPv4, which the relay reaches the gateway on, or null. */
 	public static function originAddress(): ?string {
 		$ip = trim((string)Globalvars::get_instance()->get_setting('mailbox_public_ip'));
-		return filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4 | FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE)
+		return filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) !== false && IpAddress::isPublic($ip)
 			? $ip : null;
 	}
 
@@ -615,6 +666,7 @@ class MailAppGateway {
 		if (!$csr['ok'] || !preg_match('/-----BEGIN CERTIFICATE REQUEST-----.+?-----END CERTIFICATE REQUEST-----/s', $csr['message'], $m)) {
 			return array('ok' => false, 'message' => 'The certificate request could not be made: ' . $csr['message']);
 		}
+		self::noteChain(array('step' => 'Asking the relay for the certificate'));
 		try {
 			$answer = $relay->withApi(function (RelayClient $c) use ($m) {
 				return $c->mailAppsCertificate($m[0] . "\n");
@@ -746,6 +798,258 @@ class MailAppGateway {
 		return self::$helper_stand_in !== null || is_file(self::HELPER);
 	}
 
+	// ---- what the host does, and the site's record of it -------------------
+
+	/** @var string|null Tests only: a folder standing in for HOST_SITES. */
+	public static $host_sites_stand_in = null;
+
+	/**
+	 * What the host's gateway does for this site, read from the files root's
+	 * helper keeps: whether it serves the site (SITE.enabled), under which
+	 * name (SITE.mailhost), and the relay addresses it lets in (SITE.relay, a
+	 * line each; none when programs connect directly). Null where the site
+	 * cannot see them: in a container, or with no helper installed.
+	 *
+	 * @return array{on:bool, name:?string, relays:string[]}|null
+	 */
+	public static function hostState(): ?array {
+		if (self::inContainer() || !self::helperInstalled()) {
+			return null;
+		}
+		if (self::$host_sites_stand_in === null && self::$helper_stand_in !== null) {
+			return null;   // a stood-in helper keeps no files on the real host
+		}
+		$base = (self::$host_sites_stand_in ?? self::HOST_SITES) . '/' . self::siteName();
+		clearstatcache();
+		if (!is_file($base . '.json')) {
+			return null;   // the installer has not entered this site yet
+		}
+		$name = is_file($base . '.mailhost') ? strtolower(trim((string)@file_get_contents($base . '.mailhost'))) : '';
+		$relays = is_file($base . '.relay')
+			? preg_split('/\s+/', trim((string)@file_get_contents($base . '.relay')), -1, PREG_SPLIT_NO_EMPTY) : array();
+		return array('on' => file_exists($base . '.enabled'), 'name' => $name !== '' ? $name : null, 'relays' => $relays);
+	}
+
+	/**
+	 * Hold the site's record to what the host does. A helper call root
+	 * answers after its caller stopped waiting (or after the worker that made
+	 * it was ended by a PHP restart) changes the host with nobody left to
+	 * record it. So whenever the record is read for an admin, and at each
+	 * upkeep, a record that differs from the host is rewritten from the host:
+	 * on, with the name and route the helper's files give, or off, ending
+	 * every borrowed window as disallow() does. Nothing is done while a
+	 * change is under way in another process.
+	 */
+	public static function settle(): void {
+		$host = self::hostState();
+		if ($host === null || self::chainUnderWay()) {
+			return;
+		}
+		if ($host['on'] === (bool)Globalvars::get_instance()->get_setting('mail_apps_enabled')) {
+			return;
+		}
+		// A row reconciled from root's own files, on whatever request reads it first.
+		SystemBase::server_initiated_write(function () use ($host) {
+			if ($host['on']) {
+				Setting::put('mail_apps_served_name', (string)($host['name'] ?? self::mailHostname()));
+				Setting::put('mail_apps_route', count($host['relays']) > 0 ? self::ROUTE_RELAY : self::ROUTE_DIRECT);
+				Setting::put('mail_apps_enabled', true);
+			} else {
+				Setting::put('mail_apps_enabled', false);
+				Setting::put('mail_apps_served_name', '');
+				Setting::put('mail_apps_route', '');
+				ApiKey::LockBorrowedWindowsForPurpose('mail');
+			}
+		});
+		// A relay passing programs through learns of it from the next fragment.
+		if (class_exists('RelayMapSync')) {
+			try {
+				RelayMapSync::onChange();
+			} catch (\Throwable $e) {
+				error_log('mail_apps settle: the relay was not told: ' . $e->getMessage());
+			}
+		}
+	}
+
+	// ---- a change in the background -----------------------------------------
+
+	/** @var resource|null The chain lock, while this process holds it. */
+	private static $chain_lock = null;
+
+	/** @var array|null The record of the chain this process is running. */
+	private static $chain = null;
+
+	/** @var string|null Tests only: a folder standing in for the site's cache folder. */
+	public static $chain_dir_stand_in = null;
+
+	private static function chainPath(string $file): string {
+		return (self::$chain_dir_stand_in ?? rtrim(PathHelper::getSiteRoot(), '/') . '/cache') . '/mail_apps_' . $file;
+	}
+
+	/**
+	 * Take the lock one change to the gateway holds from start to end. It is
+	 * a kernel lock on an open file, so it ends with the process that holds
+	 * it however that process ends. False when another process has it.
+	 */
+	public static function takeChainLock(): bool {
+		if (self::$chain_lock !== null) {
+			return true;
+		}
+		$handle = @fopen(self::chainPath('chain.lock'), 'c');
+		if ($handle === false) {
+			return false;
+		}
+		if (!flock($handle, LOCK_EX | LOCK_NB)) {
+			fclose($handle);
+			return false;
+		}
+		self::$chain_lock = $handle;
+		return true;
+	}
+
+	public static function releaseChainLock(): void {
+		if (self::$chain_lock !== null) {
+			flock(self::$chain_lock, LOCK_UN);
+			fclose(self::$chain_lock);
+			self::$chain_lock = null;
+		}
+	}
+
+	/** Whether another process holds the chain lock now. */
+	public static function chainUnderWay(): bool {
+		if (self::$chain_lock !== null) {
+			return false;
+		}
+		$handle = @fopen(self::chainPath('chain.lock'), 'c');
+		if ($handle === false) {
+			return false;
+		}
+		$free = flock($handle, LOCK_EX | LOCK_NB);
+		if ($free) {
+			flock($handle, LOCK_UN);
+		}
+		fclose($handle);
+		return !$free;
+	}
+
+	/**
+	 * The last change a button started: which (allow or disallow), where it
+	 * stands, the step it is on or stopped at, and what it said at the end.
+	 * state is running, done, failed, or stopped: a record left at running
+	 * with nobody holding the lock, which is a worker that was ended (a PHP
+	 * restart ends it). No clock decides that: a step can rightly wait a long
+	 * time behind an upgrade.
+	 *
+	 * @return array{id:string, action:string, state:string, step:string, message:string, time:int}|null
+	 */
+	public static function chainRecord(): ?array {
+		$record = json_decode((string)@file_get_contents(self::chainPath('chain.json')), true);
+		if (!is_array($record) || !isset($record['id'], $record['action'], $record['state'])) {
+			return null;
+		}
+		$record += array('step' => '', 'message' => '', 'time' => 0);
+		if ($record['state'] === 'running' && self::$chain_lock === null && !self::chainUnderWay()) {
+			$record['state'] = 'stopped';
+		}
+		return $record;
+	}
+
+	/** Write a change into the record of the chain this process runs; nothing outside one. */
+	private static function noteChain(array $change): void {
+		if (self::$chain === null) {
+			return;
+		}
+		self::$chain = array_merge(self::$chain, $change, array('time' => time()));
+		$tmp = self::chainPath('chain.json.' . getmypid());
+		if (@file_put_contents($tmp, json_encode(self::$chain) . "\n") === false || !@rename($tmp, self::chainPath('chain.json'))) {
+			@unlink($tmp);
+		}
+	}
+
+	/**
+	 * The Allow, Switch and Stop buttons: start the change in a background
+	 * worker and wait $wait seconds for it to finish. Never throws.
+	 *
+	 * A site in a container only writes its request for its host, so it is
+	 * done here. `done` is false when the worker is still going: the admin
+	 * page shows the step it is on (chainRecord()).
+	 *
+	 * @param string $action allow | disallow
+	 * @return array{ok:bool, message:string, done:bool}
+	 */
+	public static function startChain(string $action, int $wait = 8): array {
+		if ($action !== 'allow' && $action !== 'disallow') {
+			return array('ok' => false, 'message' => 'Unknown action.', 'done' => true);
+		}
+		if (self::inContainer()) {
+			return ($action === 'allow' ? self::allow() : self::disallow()) + array('done' => true);
+		}
+		if ($action === 'allow' && ($why_not = self::cannotTurnOn()) !== null) {
+			return array('ok' => false, 'message' => $why_not, 'done' => true);
+		}
+		if (!self::helperInstalled()) {
+			return self::helper(array($action === 'allow' ? 'on' : 'off'), '') + array('done' => true);
+		}
+		if (self::chainUnderWay()) {
+			return array('ok' => false, 'done' => true,
+				'message' => 'A change to mail apps is already under way. This page shows where it stands.');
+		}
+		$id = bin2hex(random_bytes(6));
+		$script = PathHelper::getIncludePath('plugins/mail_apps/utils/gateway_chain.php');
+		// Command-line PHP, not the web tier's php-fpm, which runs no script.
+		$php = PhpCli::command();
+		// Its own session, so the request ending does not end it.
+		$proc = @proc_open('setsid nohup ' . $php . ' ' . escapeshellarg($script) . ' ' . escapeshellarg($action) . ' ' . escapeshellarg($id) . ' > /dev/null 2>&1 &',
+			array(0 => array('file', '/dev/null', 'r'), 1 => array('file', '/dev/null', 'w'), 2 => array('file', '/dev/null', 'w')), $pipes);
+		if (!is_resource($proc)) {
+			return array('ok' => false, 'message' => 'The change could not be started.', 'done' => true);
+		}
+		proc_close($proc);
+		$until = microtime(true) + $wait;
+		$seen = false;
+		do {
+			usleep(150000);
+			$record = json_decode((string)@file_get_contents(self::chainPath('chain.json')), true);
+			if (is_array($record) && ($record['id'] ?? '') === $id) {
+				$seen = true;
+				if ($record['state'] !== 'running') {
+					return array('ok' => $record['state'] === 'done', 'message' => (string)$record['message'], 'done' => true);
+				}
+			}
+		} while (microtime(true) < $until);
+		if (!$seen && !self::chainUnderWay()) {
+			return array('ok' => false, 'message' => 'The change could not be started.', 'done' => true);
+		}
+		return array('ok' => true, 'done' => false, 'message' => ($action === 'allow' ? 'Turning mail apps on' : 'Turning mail apps off')
+			. ' is under way and takes longer than usual: the server is busy. This page shows each step and the result.');
+	}
+
+	/**
+	 * The background worker's whole job (utils/gateway_chain.php): under the
+	 * chain lock, run allow() or disallow() with a long wait on every helper
+	 * call, writing each step and the result to the record. A second worker
+	 * finds the lock held and does nothing.
+	 */
+	public static function runChain(string $action, string $id): bool {
+		if (($action !== 'allow' && $action !== 'disallow') || preg_match('/^[0-9a-f]{12}$/', $id) !== 1 || !self::takeChainLock()) {
+			return false;
+		}
+		self::$chain = array('id' => $id, 'action' => $action, 'state' => 'running', 'step' => 'Starting', 'message' => '', 'time' => time());
+		self::noteChain(array());
+		$wait = self::$helper_wait;
+		self::$helper_wait = self::CHAIN_WAIT;
+		try {
+			$run = $action === 'allow' ? self::allow() : self::disallow();
+		} catch (\Throwable $e) {
+			$run = array('ok' => false, 'message' => $e->getMessage());
+		}
+		self::$helper_wait = $wait;
+		self::noteChain(array('state' => $run['ok'] ? 'done' : 'failed', 'message' => (string)$run['message']));
+		self::$chain = null;
+		self::releaseChainLock();
+		return (bool)$run['ok'];
+	}
+
 	/** @var callable|null Answers helper calls in place of the root helper (tests only; see standInForHelper()). */
 	private static $helper_stand_in = null;
 
@@ -824,14 +1128,14 @@ class MailAppGateway {
 	}
 
 	/**
-	 * Run one helper verb as root via the sudoers rule and demand its success
-	 * marker. Never throws.
+	 * Have root run one helper verb and demand its success marker. Never
+	 * throws. For a caller that is not a page (a test of a real server).
 	 *
-	 * @param string $verb on | off | status | remove (the plugin's uninstall)
+	 * @param string $verb on | off | status
 	 * @return array{ok:bool, message:string}
 	 */
 	public static function run(string $verb): array {
-		if (!in_array($verb, array('on', 'off', 'status', 'remove'), true)) {
+		if (!in_array($verb, array('on', 'off', 'status'), true)) {
 			return array('ok' => false, 'message' => 'Unknown verb.');
 		}
 		if (!self::helperInstalled()) {
@@ -842,15 +1146,30 @@ class MailAppGateway {
 		if ($verb === 'on') {
 			return self::turnOn();
 		}
-		$marker = array('off' => 'GATEWAY_OFF', 'status' => 'GATEWAY_STATUS', 'remove' => 'GATEWAY_REMOVED')[$verb];
+		$marker = array('off' => 'GATEWAY_OFF', 'status' => 'GATEWAY_STATUS')[$verb];
 		return self::helper(array($verb, self::siteName()), $marker);
 	}
 
+	/** @var int How long a helper call waits for root, in seconds: PAGE_WAIT unless a worker or the upkeep set it. */
+	private static $helper_wait = self::PAGE_WAIT;
+
+	/** What each helper verb is, in the words the step record shows. */
+	const STEPS = array(
+		'status'       => 'Reading the gateway\'s certificate',
+		'csr'          => 'Making the certificate request',
+		'install-cert' => 'Installing the certificate',
+		'on'           => 'Turning the gateway on',
+		'off'          => 'Turning the gateway off',
+	);
+
 	/**
-	 * Run the root helper with these arguments (and $stdin on its standard
-	 * input) through the sudoers rule, and demand its success marker. Never throws.
+	 * Have root run the helper with these arguments (and $stdin on its
+	 * standard input), through root's request queue, and demand its success
+	 * marker. Never throws. `queued` is true when root had not answered in the
+	 * time this caller waits: the call may still be carried out, and settle()
+	 * records what came of it.
 	 *
-	 * @return array{ok:bool, message:string}
+	 * @return array{ok:bool, message:string, queued?:bool}
 	 */
 	private static function helper(array $args, string $marker, ?string $stdin = null): array {
 		if (!self::helperInstalled()) {
@@ -858,23 +1177,25 @@ class MailAppGateway {
 				. 'installer puts it in place within a few minutes of the plugin being switched on; or run once as '
 				. 'root: sudo bash plugins/mail_apps/provisioning/install_mail_gateway.sh');
 		}
+		self::noteChain(array('step' => self::STEPS[$args[0] ?? ''] ?? 'Asking the server'));
 		if (self::$helper_stand_in !== null) {
 			$answer = (self::$helper_stand_in)($args, $stdin);
 			$text = trim((string)($answer['output'] ?? ''));
 			$code = (int)($answer['code'] ?? 0);
 		} else {
-			$cmd = 'sudo -n ' . escapeshellarg(self::HELPER) . ' ' . implode(' ', array_map('escapeshellarg', $args)) . ' 2>&1';
-			$proc = proc_open($cmd, array(0 => array('pipe', 'r'), 1 => array('pipe', 'w')), $pipes);
-			if (!is_resource($proc)) {
-				return array('ok' => false, 'message' => 'The mail gateway helper could not be started.');
+			if (!method_exists('RootRequest', 'helper')) {
+				// This plugin on a core from before helper requests: nothing to ask with.
+				return array('ok' => false, 'message' => 'This needs a newer version of Joinery itself (one whose server carries out helper requests). Upgrade the site, then try again.');
 			}
-			if ($stdin !== null) {
-				fwrite($pipes[0], $stdin);
+			$run = RootRequest::helper(basename(self::HELPER), $args, (string)$stdin, self::$helper_wait);
+			if ($run['state'] === 'refused') {
+				return array('ok' => false, 'message' => 'The server was not asked: ' . $run['output']);
 			}
-			fclose($pipes[0]);
-			$text = trim((string)stream_get_contents($pipes[1]));
-			fclose($pipes[1]);
-			$code = proc_close($proc);
+			if ($run['state'] === 'queued') {
+				return array('ok' => false, 'queued' => true, 'message' => RootRequest::helperQueuedNote());
+			}
+			$text = $run['output'];
+			$code = $run['code'] === null ? 1 : (int)$run['code'];
 		}
 		if ($code !== 0 || strpos($text, $marker) === false) {
 			return array('ok' => false, 'message' => 'The mail gateway helper did not finish (exit ' . intval($code) . '): '

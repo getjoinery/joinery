@@ -41,6 +41,8 @@
  * data object itself, so a node cannot hand the plane a payload the plane will
  * store verbatim and later parse as its own.
  *
+ * @version 1.71 - a joining node's address is judged by IpAddress::isPublic(); refuse_unsigned() declares that it
+ *   never returns
  * @version 1.70 - recordLeave marks a goodbye that follows no move asked from here (mgn_agent_left_unasked);
  *                 approveJoin clears the mark. The goodbye says where the agent is going (moved_to, agent
  *                 1.154.0): a move counts only when the goodbye names the address this plane asked for
@@ -495,7 +497,7 @@ class AgentChannelEndpoint {
 	 * Refuse a request whose signature proves no node: 401, or 429 when its
 	 * address is over its limit. Exits.
 	 */
-	private static function refuse_unsigned($message) {
+	private static function refuse_unsigned($message): never {
 		if (self::addressOver() !== null) {
 			self::refuse_address();
 		}
@@ -965,10 +967,7 @@ class AgentChannelEndpoint {
 			return trim((string)$placement->get('mgh_host'));
 		}
 		foreach ($addresses as $a) {
-			// NO_PRIV|NO_RES pass the shared range 100.64.0.0/10 (carrier NAT,
-			// and where a Tailscale address lives), so it is left out by hand.
-			if (filter_var($a, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4 | FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) !== false
-				&& (ip2long($a) & 0xFFC00000) !== (ip2long('100.64.0.0') & 0xFFC00000)) {
+			if (filter_var($a, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) !== false && IpAddress::isPublic($a)) {
 				return $a;
 			}
 		}

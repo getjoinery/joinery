@@ -46,7 +46,8 @@ harness_test_mode();
 
 $manager = PluginManager::getInstance();
 $db = DbConnector::get_instance()->get_db_link();
-$queue_dir = RootState::queueDir(PathHelper::getSiteRoot());
+// The folder the harness stands in for root's queue: the real one is carried out by root within the minute.
+$queue_dir = (string)RootRequest::$queue_stand_in;
 
 $NAME = 'zzinstid';
 $TABLE = 'zzi_rows';

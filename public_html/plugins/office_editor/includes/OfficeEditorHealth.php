@@ -28,11 +28,11 @@ class OfficeEditorHealth {
 		if (!is_file(OfficeEditor::CTL)) {
 			throw new ProvisioningCheckFailed('The editor control command is missing; run the installer again.');
 		}
-		$out = array();
-		$rc = 1;
-		@exec('sudo -n ' . escapeshellarg(OfficeEditor::CTL) . ' status 2>&1', $out, $rc);
-		if ($rc !== 0) {
-			throw new ProvisioningCheckFailed('The site cannot start the editor: ' . trim(implode(' ', $out)));
+		// The site reaches root through root's request queue (to switch the
+		// editor off) and nothing else; a server with nobody reading the
+		// queue cannot be asked.
+		if (RootRequest::actorState() === 'absent') {
+			throw new ProvisioningCheckFailed('The site cannot reach the server to manage the editor: ' . RootRequest::actorWarning());
 		}
 	}
 

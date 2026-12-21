@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 # tune_postgres_memory.sh - size PostgreSQL's memory settings from the machine
+# Version: 1.5.1 - the settings file and postgresql.conf are read and written as their folder's owner, the
+#                  database user (_host_files.sh), never by root through that user's folder
 # Version: 1.5.0 - a machine sized from MemTotal keeps the host reserve back first (_memory_plan.sh
 #                  1.1.0), so shared_buffers is a share of what the site has, not of the whole
 #                  machine; max_connections stays the packaged 100 there, which already holds
@@ -202,19 +204,29 @@ if [ "$DRY_RUN" -eq 1 ]; then
     exit 0
 fi
 
-if [ -f "$DROPIN" ] && [ "$(cat "$DROPIN")" = "$content" ]; then
+# The settings folder is the database user's: read and written as that user
+# (_host_files.sh), never by root through a folder another account owns.
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../install_tools/_host_files.sh"
+if [ -f "$DROPIN" ] && [ "$(host_files_owner_read "$DROPIN")" = "$content" ]; then
     echo "Already tuned; nothing written."
     exit 0
 fi
 
-mkdir -p "${PG_CONFIG_DIR}/conf.d"
-chmod 755 "${PG_CONFIG_DIR}/conf.d"
-printf '%s\n' "$content" > "$DROPIN"
-chmod 644 "$DROPIN"
+if ! printf '%s\n' "$content" | host_files_owner_write "$DROPIN"; then
+    echo "ERROR: $DROPIN could not be written (a link in its place, or in conf.d's?)" >&2
+    exit 1
+fi
 
 # A drop-in nobody reads looks configured. Same guard the installer applies.
 if ! grep -qE "^[[:space:]]*include_dir[[:space:]]*=[[:space:]]*'conf\.d'" "${PG_CONFIG_DIR}/postgresql.conf"; then
-    echo "include_dir = 'conf.d'" >> "${PG_CONFIG_DIR}/postgresql.conf"
+    conf_tmp="$(mktemp)"
+    if ! { host_files_owner_read "${PG_CONFIG_DIR}/postgresql.conf" > "$conf_tmp" && echo "include_dir = 'conf.d'" >> "$conf_tmp" \
+            && host_files_owner_write "${PG_CONFIG_DIR}/postgresql.conf" 644 < "$conf_tmp"; }; then
+        rm -f "$conf_tmp"
+        echo "ERROR: ${PG_CONFIG_DIR}/postgresql.conf could not be changed to read conf.d" >&2
+        exit 1
+    fi
+    rm -f "$conf_tmp"
     echo "Added include_dir = 'conf.d' to postgresql.conf"
 fi
 

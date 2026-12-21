@@ -5,11 +5,18 @@
  * Called when a job transitions to 'completed'. Extracts meaningful data
  * from raw command output and updates related records.
  *
+ * @version 1.201 - host_report keeps postgresql_sandbox (host_report 1.68): whether every PostgreSQL cluster is fenced
+ * @version 1.200 - process_php_sandbox_status and process_php_sandbox (agent 1.155.0): the state of a machine's PHP
+ *   fence and the answer to switching it, held to fixed sets, plain text and counts
+ * @version 1.199 - host_report_php_sandbox() carries binding: whether web PHP binds system libraries only at start-up,
+ *   and the machine's reason where it does not
  * @version 1.198 - follow_plane_upgrade_source's answer is folded into the node's reported settings, so the Updates tab
  *                  stops offering it at once, not at the next status check
  * @version 1.197 - process_top_processes (agent 1.153.0): what is using a machine's processor and memory, held to
  *                  numbers and names of a short safe set; lists capped
  * @version 1.196 - process_kernel_module (agent 1.152.0): one named module, held to yes or no, numbers and checked names
+ * @version 1.196 - sanitise_host_report keeps php_sandbox (host_report 1.67): whether the PHP service runs inside its
+ *   fence, and the reason where it does not
  * @version 1.195 - sanitise_host_report keeps never_load (host_report 1.66): the modules a machine's kernel never
  *                  loads, against the machine; names from the list and its holders only
  * @version 1.194 - process_rollout_status, process_request_publish (specs/release_from_one_page.md WP4)
@@ -1699,8 +1706,6 @@ class JobResultProcessor {
 			CURLOPT_NOBODY         => true,
 			CURLOPT_CONNECTTIMEOUT => 5,
 			CURLOPT_TIMEOUT        => 8,
-			CURLOPT_FOLLOWLOCATION => true,
-			CURLOPT_MAXREDIRS      => 5,
 			CURLOPT_SSL_VERIFYPEER => $node->get('mgn_tls_insecure') ? false : true,
 			CURLOPT_SSL_VERIFYHOST => $node->get('mgn_tls_insecure') ? 0 : 2,
 			CURLOPT_HEADERFUNCTION => function ($curl, $header) use (&$version) {
@@ -1711,7 +1716,7 @@ class JobResultProcessor {
 				return strlen($header);
 			},
 		]);
-		curl_exec($ch);
+		SameSiteFetch::exec($ch, 5);
 		$curl_error = curl_error($ch);
 
 		if ($version) {
@@ -4439,6 +4444,82 @@ HTML;
 	}
 
 	/**
+	 * A php_sandbox_status or php_sandbox job's result (agent 1.155.0),
+	 * rebuilt from what a node may say and nothing else: states from fixed
+	 * sets, reasons as plain capped text, site names of a safe set, counts.
+	 * Anything not its shape is read:false. Pure; the processor test drives it.
+	 */
+	public static function sanitise_php_sandbox($d) {
+		if (!is_array($d) || empty($d['read'])) {
+			$reason = is_array($d) && is_string($d['reason'] ?? null)
+				? substr(preg_replace('#[^A-Za-z0-9 .,:;()/_|-]#', '', $d['reason']), 0, 200) : '';
+			return $reason === '' ? ['read' => false] : ['read' => false, 'reason' => $reason];
+		}
+		$plain = function ($v, $max = 200) {
+			return is_string($v) ? substr(preg_replace('#[^A-Za-z0-9 .,:;()/_=-]#', '', $v), 0, $max) : '';
+		};
+		$one_of = function ($v, array $set, $else) {
+			return in_array($v, $set, true) ? $v : $else;
+		};
+		$mark = function ($v) use ($plain) {
+			return is_array($v) ? ['release' => $plain($v['release'] ?? null, 20), 'reason' => $plain($v['reason'] ?? null)] : null;
+		};
+		$names = function ($v) {
+			$out = [];
+			foreach (is_array($v) ? $v : [] as $name) {
+				if (is_string($name) && preg_match('/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/', $name) && count($out) < 10) {
+					$out[] = $name;
+				}
+			}
+			return $out;
+		};
+		$refusals = [];
+		foreach (is_array($d['refusals'] ?? null) ? $d['refusals'] : [] as $row) {
+			if (is_array($row) && is_string($row['site'] ?? null) && preg_match('/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/', $row['site'])
+					&& count($refusals) < 20) {
+				$refusals[] = ['site' => $row['site'], 'count' => max(0, (int)($row['count'] ?? 0)), 'capped' => !empty($row['capped'])];
+			}
+		}
+		$converge = null;
+		if (is_array($d['converge'] ?? null)) {
+			$lines = [];
+			foreach (is_array($d['converge']['lines'] ?? null) ? $d['converge']['lines'] : [] as $line) {
+				if (is_string($line) && count($lines) < 12) {
+					$lines[] = $plain($line, 300);
+				}
+			}
+			$converge = ['rc' => (int)($d['converge']['rc'] ?? -1), 'lines' => $lines];
+		}
+		return [
+			'read'           => true,
+			'action'         => $one_of($d['action'] ?? null, ['status', 'on', 'off'], 'status'),
+			'state'          => $one_of($d['state'] ?? null, ['fenced', 'not_fenced', 'none'], 'unknown'),
+			'reason'         => $plain($d['reason'] ?? null),
+			'binding'        => $one_of($d['binding'] ?? null, ['startup', 'any_page', 'none'], 'unknown'),
+			'binding_reason' => $plain($d['binding_reason'] ?? null),
+			'off_switch'     => !empty($d['off_switch']),
+			'failed'         => $mark($d['failed'] ?? null),
+			'binding_failed' => $mark($d['binding_failed'] ?? null),
+			'silent'         => $names($d['silent'] ?? null),
+			'binding_silent' => $names($d['binding_silent'] ?? null),
+			'php_started'    => max(0, (int)($d['php_started'] ?? 0)),
+			'refusals'       => $refusals,
+			'refusals_sites_capped' => !empty($d['refusals_sites_capped']),
+			'converge'       => $converge,
+		];
+	}
+
+	private static function process_php_sandbox_status($job) {
+		$job->set('mjb_result', json_encode(self::sanitise_php_sandbox(self::script_json($job))));
+		$job->save();
+	}
+
+	private static function process_php_sandbox($job) {
+		$job->set('mjb_result', json_encode(self::sanitise_php_sandbox(self::script_json($job))));
+		$job->save();
+	}
+
+	/**
 	 * A never_do_check job's result (agent 1.106.0): folded into its node by
 	 * NeverDoCheck, which keeps the baseline, the alarm and the review list.
 	 * The job keeps only counts, and its output is dropped: it runs every five
@@ -6705,6 +6786,9 @@ HTML;
 			'never_load'                   => (array_key_exists('never_load', $in) && $in['never_load'] !== null) ? self::host_report_never_load($in['never_load']) : null,
 			// One run through the parser jail where it is installed (host_report 1.54); null from an older node.
 			'parser_jail'                  => (array_key_exists('parser_jail', $in) && $in['parser_jail'] !== null) ? self::host_report_parser_jail($in['parser_jail']) : null,
+			// Whether the PHP service runs inside its fence (host_report 1.67); null from an older node.
+			'php_sandbox'                  => (array_key_exists('php_sandbox', $in) && $in['php_sandbox'] !== null) ? self::host_report_php_sandbox($in['php_sandbox']) : null,
+			'postgresql_sandbox'           => (array_key_exists('postgresql_sandbox', $in) && $in['postgresql_sandbox'] !== null) ? self::host_report_postgresql_sandbox($in['postgresql_sandbox']) : null,
 			'containers'                   => array_key_exists('containers', $in) ? self::host_report_containers($in['containers']) : null,
 			// The sites in /var/www/html on the machine (host_report 1.32); null from an older node.
 			'sites'                        => array_key_exists('sites', $in) ? self::host_report_names($in['sites']) : null,
@@ -7424,6 +7508,57 @@ HTML;
 		}
 		$reason = is_string($in['reason'] ?? null) ? substr(preg_replace('#[^A-Za-z0-9 .,:;()/_-]#', '', $in['reason']), 0, 160) : '';
 		return array('state' => 'refused', 'reason' => $reason);
+	}
+
+	/**
+	 * The PHP service's fence (host_report 1.67): none where the machine has
+	 * no PHP service of its own to fence (a container, a machine without PHP),
+	 * unknown for anything not its shape, else fenced, or not_fenced with the
+	 * one-line reason the machine left, reduced to plain text and capped; and
+	 * binding, whether web PHP binds system libraries only at start-up.
+	 */
+	public static function host_report_postgresql_sandbox($in) {
+		if ($in === 'none') {
+			return 'none';
+		}
+		if (!is_array($in) || !in_array($in['state'] ?? null, array('fenced', 'not_fenced'), true)) {
+			return 'unknown';
+		}
+		if ($in['state'] === 'fenced') {
+			return array('state' => 'fenced');
+		}
+		$reason = is_string($in['reason'] ?? null) ? substr(preg_replace('#[^A-Za-z0-9 .,:;()/_-]#', '', $in['reason']), 0, 200) : '';
+		return array('state' => 'not_fenced', 'reason' => $reason);
+	}
+
+	/**
+	 * host_report's php_sandbox (the PHP fence and start-up binding), and
+	 * above it postgresql_sandbox (the database's fence, host_report 1.68):
+	 * none, unknown for anything not its shape, fenced, or not_fenced with
+	 * the machine's one-line reason as plain capped text.
+	 */
+	public static function host_report_php_sandbox($in) {
+		if ($in === 'none') {
+			return 'none';
+		}
+		if (!is_array($in) || !in_array($in['state'] ?? null, array('fenced', 'not_fenced'), true)) {
+			return 'unknown';
+		}
+		$plain = function ($v) {
+			return is_string($v) ? substr(preg_replace('#[^A-Za-z0-9 .,:;()/_-]#', '', $v), 0, 200) : '';
+		};
+		$out = array('state' => $in['state']);
+		if ($in['state'] === 'not_fenced') {
+			$out['reason'] = $plain($in['reason'] ?? null);
+		}
+		// How web PHP binds system libraries: startup, any_page with the
+		// machine's reason, or unknown for any other word.
+		$binding = $in['binding'] ?? null;
+		$out['binding'] = in_array($binding, array('startup', 'any_page'), true) ? $binding : 'unknown';
+		if ($out['binding'] === 'any_page') {
+			$out['binding_reason'] = $plain($in['binding_reason'] ?? null);
+		}
+		return $out;
 	}
 
 	/**

@@ -51,7 +51,7 @@ jv() {
     ' "$1" "$2" "${3:-value}"
 }
 
-KEYS="failed_units,expected_units,fail2ban_jails,ssh_auth_failures_24h,kernel_events_24h,kernel_event_times_24h,conntrack,sshd,root_ssh,disk,disk_pool,data_root_encryption,data_root_provider_layer,data_root_script,data_root_stopped,memory,swap,cpus,php_workers,reboot_required,reboot_required_since,boot_id,last_boot,hostname,mail_helpers,installed_leftovers,addresses,unattended_upgrades_last_run,os,answers,served_certificates,host_restrictions,site_engine,hardening,never_load,parser_jail,containers,sites,site_security,site_refresh,security_pending,package_fixes,services_needing_restart,outbound_limits,mail_gateway,script_version,generated_at"
+KEYS="failed_units,expected_units,fail2ban_jails,ssh_auth_failures_24h,kernel_events_24h,kernel_event_times_24h,conntrack,sshd,root_ssh,disk,disk_pool,data_root_encryption,data_root_provider_layer,data_root_script,data_root_stopped,memory,swap,cpus,php_workers,reboot_required,reboot_required_since,boot_id,last_boot,hostname,mail_helpers,installed_leftovers,addresses,unattended_upgrades_last_run,os,answers,served_certificates,host_restrictions,site_engine,hardening,never_load,parser_jail,php_sandbox,postgresql_sandbox,containers,sites,site_security,site_refresh,security_pending,package_fixes,services_needing_restart,outbound_limits,mail_gateway,script_version,generated_at"
 
 echo "=== The real run on this box, unprivileged ==="
 if [ "$(id -u)" = "0" ]; then
@@ -766,6 +766,31 @@ nl "$T/no/_kernel_settings.sh"
 chk "without _kernel_settings.sh beside it: unknown" "$(jv "$T/nl.json" never_load)" "unknown"
 rm "$NL/proc"; nl
 chk "a /proc/modules this run cannot read: unknown" "$(jv "$T/nl.json" never_load)" "unknown"
+echo "=== PostgreSQL's fence (postgresql_sandbox) ==="
+sed -n -e '/^in_container() /p' -e '/^sandbox_reason() {/,/^}/p' -e '/^emit_postgresql_sandbox() {/,/^}/p' "$SCRIPT" > "$T/pgs_fns.sh"
+pgs_() { (HOST_REPORT_ETC="$1"; HOST_REPORT_PG_SANDBOX_WHY="$2"; . "$T/pgs_fns.sh"; in_container() { return 1; }; emit_postgresql_sandbox) 2>/dev/null; }
+mkdir -p "$T/pg0/etc" "$T/pg1/etc/postgresql/18/main" "$T/pg1/etc/postgresql/18/second" "$T/pg1/etc/systemd/system/postgresql@18-main.service.d"
+touch "$T/pg1/etc/postgresql/18/main/postgresql.conf" "$T/pg1/etc/systemd/system/postgresql@18-main.service.d/joinery-sandbox.conf"
+chk "a machine with no cluster: none" "$(pgs_ "$T/pg0/etc" "$T/absent")" '"none"'
+chk "every cluster has its settings file: fenced" "$(pgs_ "$T/pg1/etc" "$T/absent")" '{"state":"fenced"}'
+touch "$T/pg1/etc/postgresql/18/second/postgresql.conf"; printf 'cluster 18/second "x" does not read a conf.d folder\n' > "$T/pgs_why"
+chk "one cluster without: not fenced, with housekeeping's reason as plain text" "$(pgs_ "$T/pg1/etc" "$T/pgs_why")" '{"state":"not_fenced","reason":"cluster 18/second x does not read a conf.d folder"}'
+chk "a cluster made since the last run: not fenced, no reason yet" "$(pgs_ "$T/pg1/etc" "$T/absent")" '{"state":"not_fenced","reason":""}'
+
+echo "=== The PHP service's fence (php_sandbox) ==="
+sed -n -e '/^in_container() /p' -e '/^sandbox_reason() {/,/^}/p' -e '/^emit_php_sandbox() {/,/^}/p' "$SCRIPT" > "$T/sbx_fns.sh"
+ps_() { (HOST_REPORT_ETC="$1"; HOST_REPORT_SANDBOX_WHY="$2"; HOST_REPORT_FFI_WHY="${3:-$T/absent}"; . "$T/sbx_fns.sh"; in_container() { return 1; }; emit_php_sandbox) 2>/dev/null; }
+mkdir -p "$T/sbx0/etc" "$T/sbx1/etc/php/8.5/fpm" "$T/sbx2/etc/php/8.5/fpm/conf.d" "$T/sbx2/etc/systemd/system/php8.5-fpm.service.d"
+touch "$T/sbx2/etc/systemd/system/php8.5-fpm.service.d/joinery-sandbox.conf" "$T/sbx2/etc/php/8.5/fpm/conf.d/99-joinery-ffi.ini"
+chk "a machine with no PHP service: none" "$(ps_ "$T/sbx0/etc" "$T/absent")" '"none"'
+chk "both settings files are there: fenced, bound at start-up" "$(ps_ "$T/sbx2/etc" "$T/absent")" '{"state":"fenced","binding":"startup"}'
+mkdir -p "$T/sbx3/etc/php/8.5/fpm" "$T/sbx3/etc/systemd/system/php8.3-fpm.service.d"; touch "$T/sbx3/etc/systemd/system/php8.3-fpm.service.d/joinery-sandbox.conf"
+chk "the fence settings of a PHP version that is not here fence nothing: not fenced" "$(ps_ "$T/sbx3/etc" "$T/absent")" '{"state":"not_fenced","reason":"","binding":"any_page","binding_reason":""}'
+chk "neither file and nothing said: not fenced, any page, no reasons" "$(ps_ "$T/sbx1/etc" "$T/absent")" '{"state":"not_fenced","reason":"","binding":"any_page","binding_reason":""}'
+printf 'sudo still lets the web user run "something" <b>\nsecond line\n' > "$T/sbx_why"
+printf 'the site beta is on a release whose sealing does not use the start-up class\n' > "$T/ffi_why"
+chk "the reasons housekeeping left, each one's first line as plain text" "$(ps_ "$T/sbx1/etc" "$T/sbx_why" "$T/ffi_why")" '{"state":"not_fenced","reason":"sudo still lets the web user run something b","binding":"any_page","binding_reason":"the site beta is on a release whose sealing does not use the start-up class"}'
+
 echo "=== The parser jail (parser_jail) ==="
 # The reader alone, pointed at a stub launcher: the real one's answer depends
 # on this box's kernel.

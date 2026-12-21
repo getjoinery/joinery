@@ -28,6 +28,8 @@
  * one of FALLBACK_REASONS. The line names the zone and never a record's value,
  * so the agent's site_log_count can count them (marker authoritative_dns_fallback).
  *
+ * @version 1.7 - nameserverIps() keeps only addresses IpAddress::isPublic() passes (loopback, private and
+ *   link-local ranges): a zone's owner chooses its nameservers' addresses, and every lookup asked them as given
  * @version 1.6 - nameserverHosts() takes a cap on hosts and a time budget, for a zone a stranger named
  * @version 1.5 - probeAddresses() asks addresses the caller chose, within a time budget; nameserverHosts() lists a
  *               zone's nameservers by host
@@ -536,7 +538,13 @@ class AuthoritativeDns {
 				if (!empty($a['ipv6'])) { $v6[] = $a['ipv6']; }
 			}
 		}
-		self::$zone_ips[$zone] = array_values(array_unique(array_merge($ips, $v6)));
+		// The zone's owner chooses these addresses, and the zone may be a
+		// member's or a buyer's: one that points into this machine or its
+		// network is never asked. With none left the caller falls back to
+		// the system resolver.
+		self::$zone_ips[$zone] = array_values(array_filter(array_unique(array_merge($ips, $v6)), function ($ip) {
+			return IpAddress::isPublic((string)$ip);
+		}));
 		return self::$zone_ips[$zone];
 	}
 

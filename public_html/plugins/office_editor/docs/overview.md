@@ -218,8 +218,18 @@ root by the host converger once the plugin is active):
    to serve.php internally, and the check runs again for that. Every proxy line has `retry=0` (a refused
    connection while the editor was stopped must not hold Apache off for a
    minute) and `disablereuse=On` (no idle connection outlives its browser).
-5. Installs `/usr/local/sbin/office-editor-ctl` and a sudoers rule that lets the
-   web user run exactly `office-editor-ctl start`, `status`, `off` and `remove`.
+5. Installs `/usr/local/sbin/office-editor-ctl`, root's own command for the
+   editor, and the path unit `joinery-office-editor-start.path`, a watch on
+   the file `{site}/cache/office_editor_start`. Opening a document writes that
+   file (`OfficeEditor::requestStart()`) and systemd starts `coolwsd.service`,
+   so the editor starts at once whatever root is busy with; writing it while
+   the editor runs does nothing. The web user holds no sudo rule and no right
+   over any service: a right to start one unit would also let it choose how
+   the job is queued, which can cancel other jobs on the machine. The site
+   asks for `office-editor-ctl off` through its root request queue
+   (`RootRequest::helper()`); `off` stops the watch too. The service's drop-in makes
+   `/run/joinery-office-editor/last-busy` as the editor starts, the mark the
+   idle stop reads.
 6. Adds `/etc/cron.d/joinery-office-editor`: every minute, `idle-check` stops
    the editor once it has had no document open for 30 minutes (its own count,
    `kit_assigned_count`, from the metrics).
@@ -227,7 +237,7 @@ root by the host converger once the plugin is active):
    editor exists here (`OfficeEditor::installed()`).
 
 The provisioning check `OfficeEditorHealth::checkInstalled` passes when the mark
-is there and `sudo -n office-editor-ctl status` answers.
+is there and the site can reach root's request queue (`RootRequest::actorState()`).
 
 ### Switching off and uninstalling
 
@@ -236,14 +246,14 @@ is there and `sudo -n office-editor-ctl status` answers.
   so neither the editor's pages nor its loopback listener stay up. The package
   stays. Activating the plugin again, the host converger runs the installer,
   which puts it all back.
-- **Uninstalling** (`uninstall.php`) runs `office-editor-ctl remove`: off, then
+- **Uninstalling** has root run the plugin's declared `host_remover`,
+  `provisioning/remove_office_editor.sh`, which runs `office-editor-ctl remove`: off, then
   the editor's packages (`coolwsd` and the `collaboraoffice*` engine), the apt
   source and key, what the purge leaves (`/etc/coolwsd` with the editor's
   signing key, `/opt/cool`, the `cool` user), the drop-ins, the cron job, `/etc/joinery/office_editor`, the
-  sudoers rule and the control command itself. If it fails the plugin stays
-  installed, so the uninstall can be run again.
-- **A site removal** (`remove_account.sh`) runs the same `remove` through the
-  plugin's declared `host_remover`, `provisioning/remove_office_editor.sh`, when
+  start watch and the control command itself. If it leaves something the
+  plugin's folder stays, and **Run removal again** on the Plugins page finishes it.
+- **A site removal** (`remove_account.sh`) runs the same remover when
   the control command is on the server, and does nothing when it is not, so the
   editor leaves the server with the site.
 - A container site has none of it, so all three are no-ops there.

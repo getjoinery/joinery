@@ -22,6 +22,7 @@
  *
  * Run: php tests/run.php --changed (or --filter=undefined_variables)
  *
+ * @version 1.1 - a class-folder file is checked as itself (the row for undefvar_held_twice, and the planted class below)
  * @version 1.0
  */
 
@@ -45,6 +46,12 @@ check(undefvar_files_to_check(array('public_html/tests/unit/x_test.php', 'public
 		'public_html/specs/a.php', 'public_html/no_such_file.php'), $repo_root) === array(),
 	'test files, vendored code, specs, non-PHP and deleted files are not checked');
 
+// A checked file that lives in a class folder must be left out of that folder,
+// or Psalm keeps the original's class and checks none of the copy.
+$web_root = $repo_root . '/public_html';
+check(undefvar_held_twice(array(realpath($web_root . '/includes/PathHelper.php'), realpath($web_root . '/serve.php')),
+		array($web_root . '/includes', $web_root . '/data')) === array(realpath($web_root . '/includes/PathHelper.php')),
+	'a checked file inside a class folder is named to be left out of it, and one outside is not');
 
 // Psalm's cache lives with whoever runs it: it touches its own cache files,
 // which a shared directory under the site's cache/ (the web user's) refuses.
@@ -73,9 +80,35 @@ $files = $changed === null ? array() : undefvar_files_to_check($changed, $repo_r
 $sources = array($probe_label => $work . '/probe.php');
 foreach ($files as $rel) { $sources[$rel] = $repo_root . '/' . $rel; }
 
+// The class probe: the same planted read inside a copy of a class that lives
+// in a class folder, checked as an edited file of that folder is. Psalm then
+// meets the class twice unless the original is left out, and a check that
+// kept the original would report nothing here. A class no edit is in.
+$class_label = 'class probe (the planted read inside a class of includes/)';
+$class_line = 0;
+$stands_for = array();
+foreach (array('includes/SqlCondition.php', 'includes/LogicResult.php', 'includes/PathHelper.php', 'includes/IpAddress.php') as $candidate) {
+	if (in_array('public_html/' . $candidate, $files, true) || !is_file($web_root . '/' . $candidate)) { continue; }
+	$lines = explode("\n", (string)file_get_contents($web_root . '/' . $candidate));
+	foreach ($lines as $i => $line) {
+		if (preg_match('/^(final\s+|abstract\s+)?class\s+\w+[^{]*\{\s*$/', $line)) {
+			array_splice($lines, $i + 1, 0, array('	public static function undefvar_class_probe($x) {', '		if ($x) { $a = 1; } else { $b = 2; }', '		return $a;', '	}'));
+			$class_line = $i + 4;
+			break;
+		}
+	}
+	if ($class_line > 0) {
+		file_put_contents($work . '/class_probe.php', implode("\n", $lines));
+		$sources[$class_label] = $work . '/class_probe.php';
+		$stands_for[$class_label] = $web_root . '/' . $candidate;
+		break;
+	}
+}
+check($class_line > 0, 'a class of includes/ that no edit is in was found to plant the class probe in');
+
 $findings = null;
 try {
-	$findings = undefvar_check($sources, $repo_root, $work, $cache);
+	$findings = undefvar_check($sources, $repo_root, $work, $cache, $stands_for);
 } catch (Throwable $e) {
 	check(false, 'Psalm runs', $e->getMessage());
 }
@@ -86,6 +119,10 @@ if ($findings !== null) {
 	$probe = $by_file[$probe_label] ?? array();
 	check(count($probe) === 1 && $probe[0]['line'] === 5 && $probe[0]['type'] === 'PossiblyUndefinedVariable',
 		'a variable set in one branch only is found, past an include Psalm cannot resolve', json_encode($probe));
+
+	$class_probe = $by_file[$class_label] ?? array();
+	check(count($class_probe) === 1 && $class_probe[0]['line'] === $class_line && $class_probe[0]['type'] === 'PossiblyUndefinedVariable',
+		'the same read planted in a class that lives in a class folder is found', json_encode($class_probe));
 
 	section('The edited PHP files');
 	if ($changed === null) {

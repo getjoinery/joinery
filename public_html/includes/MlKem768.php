@@ -29,6 +29,14 @@
  * public call starts and ends with it cleared: a failure here never reports an
  * earlier openssl_*() error, and openssl_error_string() never reports one of ours.
  *
+ * Where a server binds system libraries only in code loaded when PHP starts
+ * (ffi.enable=preload), root keeps a copy of this file outside every site's
+ * tree under the class name BOUND_CLASS and PHP loads that copy at start-up.
+ * This class then hands every call to it; the copy does the work. Nothing
+ * else differs between the two: the copy is this file with its class line
+ * renamed (specs/php_service_sandbox.md D10).
+ *
+ * @version 1.2 - hands its work to the start-up copy when that class exists; the copy accepts ffi.enable=preload
  * @version 1.1 - unavailableCause(); the shared OpenSSL error queue is cleared
  *                around every call and fail() reads the newest entry
  * @version 1.0
@@ -46,6 +54,9 @@ class MlKem768 {
 	const FLOOR_MESSAGE     = 'Post-quantum sealing needs PHP\'s FFI extension enabled for this process (ffi.enable=On) and OpenSSL 3.5 or later, which ship with Ubuntu 26.04.';
 
 	const LIBCRYPTO = 'libcrypto.so.3';
+
+	/** The name root's start-up copy of this class is loaded under. */
+	const BOUND_CLASS = 'JoineryMlKemBound';
 
 	// Why ML-KEM is unavailable, as a code a caller can branch its advice on:
 	// the first two are fixed by configuration (the host converger sets
@@ -105,6 +116,17 @@ C;
 	private static $unavailable = null;
 	private static $cause = null;
 
+	/** Does the start-up copy exist in this process, and is this not it? */
+	private static function handsOff(): bool {
+		return self::class !== self::BOUND_CLASS && class_exists(self::BOUND_CLASS, false);
+	}
+
+	/** The start-up copy, to do one call. */
+	private static function bound() {
+		$class = self::BOUND_CLASS;
+		return new $class();
+	}
+
 	public function __construct() {
 		$why = self::unavailableReason();
 		if ($why !== null) {
@@ -117,6 +139,9 @@ C;
 	 * life of the process; never throws.
 	 */
 	public static function unavailableReason(): ?string {
+		if (self::handsOff()) {
+			return call_user_func(array(self::BOUND_CLASS, 'unavailableReason'));
+		}
 		if (self::$ffi !== null) {
 			return null;
 		}
@@ -129,7 +154,10 @@ C;
 		}
 		$enable = strtolower((string)ini_get('ffi.enable'));
 		$cli = (PHP_SAPI === 'cli' || PHP_SAPI === 'phpdbg');
-		if (!in_array($enable, ['1', 'on', 'true', 'yes'], true) && !($cli && $enable === 'preload')) {
+		// preload: the command line may bind anywhere; elsewhere only code
+		// loaded at start-up may, which is the copy and never this class.
+		$preloaded = ($enable === 'preload' && ($cli || self::class === self::BOUND_CLASS));
+		if (!in_array($enable, ['1', 'on', 'true', 'yes'], true) && !$preloaded) {
 			self::$cause = self::CAUSE_SETTING;
 			return self::$unavailable = 'ffi.enable is "' . $enable . '" in the ' . PHP_SAPI . ' SAPI';
 		}
@@ -152,6 +180,9 @@ C;
 	 * One of the CAUSE_* codes when unavailableReason() is not null, else null.
 	 */
 	public static function unavailableCause(): ?string {
+		if (self::handsOff()) {
+			return call_user_func(array(self::BOUND_CLASS, 'unavailableCause'));
+		}
 		return self::unavailableReason() === null ? null : self::$cause;
 	}
 
@@ -160,6 +191,7 @@ C;
 	 * ML-KEM.KeyGen_internal). Returns the 1184-byte encapsulation key.
 	 */
 	public function keygen(string $seed): string {
+		if (self::handsOff()) { return self::bound()->keygen($seed); }
 		self::$ffi->ERR_clear_error();
 		$pkey = $this->pkeyFromSeed($seed);
 		try {
@@ -178,6 +210,7 @@ C;
 	 * @return array{0:string,1:string} [ciphertext (1088), shared secret (32)]
 	 */
 	public function encapsulate(string $public_key, ?string $m = null): array {
+		if (self::handsOff()) { return self::bound()->encapsulate($public_key, $m); }
 		if (strlen($public_key) !== self::PUBLIC_KEY_BYTES) {
 			throw new RuntimeException('MlKem768: an encapsulation key is ' . self::PUBLIC_KEY_BYTES . ' bytes.');
 		}
@@ -235,6 +268,7 @@ C;
 	 * refuses it.
 	 */
 	public function decapsulate(string $seed, string $ciphertext): string {
+		if (self::handsOff()) { return self::bound()->decapsulate($seed, $ciphertext); }
 		self::$ffi->ERR_clear_error();
 		$pkey = $this->pkeyFromSeed($seed);
 		try {
@@ -252,6 +286,7 @@ C;
 	 * run against the same OpenSSL code path.
 	 */
 	public function decapsulateExpanded(string $expanded_key, string $ciphertext): string {
+		if (self::handsOff()) { return self::bound()->decapsulateExpanded($expanded_key, $ciphertext); }
 		if (strlen($expanded_key) !== self::EXPANDED_SECRET_KEY_BYTES) {
 			throw new RuntimeException('MlKem768: an expanded decapsulation key is ' . self::EXPANDED_SECRET_KEY_BYTES . ' bytes.');
 		}
@@ -269,6 +304,7 @@ C;
 	 * SHAKE256 with $length bytes of output (PHP's hash() has SHA3 but no XOF).
 	 */
 	public function shake256(string $data, int $length): string {
+		if (self::handsOff()) { return self::bound()->shake256($data, $length); }
 		if ($length < 1) {
 			throw new RuntimeException('MlKem768: SHAKE256 output length must be positive.');
 		}

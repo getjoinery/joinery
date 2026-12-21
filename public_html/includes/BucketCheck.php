@@ -139,15 +139,23 @@ class BucketCheck {
 		if (isset(self::$test_hooks['anonymous_status'])) {
 			return (int)call_user_func(self::$test_hooks['anonymous_status'], $url);
 		}
-		$context = stream_context_create(array('http' => array('method' => 'GET', 'timeout' => 5, 'ignore_errors' => true)));
-		$lines = @get_headers($url, false, $context);
-		if (!$lines || !is_array($lines)) {
+		// curl, not a file function given an address: web PHP runs with
+		// allow_url_fopen off. The first answer's status is the verdict, so a
+		// redirect is not followed and the body is not read: the transfer is
+		// ended at its first bytes, when the status is already known.
+		$ch = curl_init((string)$url);
+		if ($ch === false) {
 			return 0;
 		}
-		if (preg_match('/\s(\d{3})\s/', ' ' . $lines[0] . ' ', $m)) {
-			return (int)$m[1];
-		}
-		return 0;
+		curl_setopt_array($ch, array(
+			CURLOPT_FOLLOWLOCATION => false,
+			CURLOPT_PROTOCOLS      => CURLPROTO_HTTP | CURLPROTO_HTTPS,
+			CURLOPT_CONNECTTIMEOUT => 5,
+			CURLOPT_TIMEOUT        => 5,
+			CURLOPT_WRITEFUNCTION  => function ($ch, $bytes) { return 0; },
+		));
+		curl_exec($ch);
+		return (int)curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
 	}
 
 	/** The address of one object, the form the signer uses. */

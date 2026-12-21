@@ -47,6 +47,7 @@
  * live key is never overwritten or destroyed until its replacement is proven in
  * DNS.
  *
+ * @version 1.11 - the signing key helpers are asked for through root's request queue (RootRequest::helper)
  * @version 1.10 - mailbox_protect_record_list(): every record in one ordered list, in two groups, with what is live
  * @version 1.9 - switching off puts a fresh ordinary key back where it was destroyed (WP2)
  * @version 1.8 - mailbox_protect_press(): send protection on in one press with an API DNS key
@@ -1009,7 +1010,8 @@ function mailbox_protect_lift(InboundEmailDomain $domain, array $deps = array())
  * Give one domain a fresh ordinary on-disk signing key, where it has none.
  *
  * The other half of mailbox_destroy_local_signing_key(), in the same shape: a
- * fixed-verb root helper (joinery-dkim-add, provision_relay_main.sh), one
+ * fixed-verb root helper (joinery-dkim-add, provision_relay_main.sh) asked for
+ * through root's request queue, one
  * argument validated against the registered domains, a success marker the
  * caller demands, and the file checked afterwards. Where the box has no helper,
  * the message names the command to run as root instead.
@@ -1030,10 +1032,20 @@ function mailbox_provision_local_signing_key(string $domain): array {
 			. 'Run once as root: ' . $by_hand . ' — then publish the DKIM record the Setup page shows.');
 	}
 
-	$output = array();
-	$code = 1;
-	exec('sudo -n ' . escapeshellarg($helper) . ' ' . escapeshellarg($domain) . ' 2>&1', $output, $code);
-	$text = trim(implode("\n", $output));
+	if (!method_exists('RootRequest', 'helper')) {
+		// This plugin on a core from before helper requests: nothing to ask with.
+		return array('ok' => false, 'message' => 'This needs a newer version of Joinery itself (one whose server carries out helper requests). Upgrade the site, then try again.');
+	}
+	// Root's request queue carries the call (RootRequest::helper). What this
+	// site believes afterwards is the key file itself, here and on every page.
+	$run = RootRequest::helper(basename($helper), array($domain));
+	if ($run['state'] === 'queued') {
+		return array('ok' => false, 'message' => 'Nothing on this server signs ' . $domain . '\'s mail with a key of '
+			. 'its own yet. A fresh one has been asked for: ' . RootRequest::helperQueuedNote()
+			. ' The Setup page shows its DKIM record once the key exists.');
+	}
+	$code = $run['code'] === null ? 1 : (int)$run['code'];
+	$text = $run['output'];
 	$record = InboundEmailSetupCheck::localSigningKeyPath($domain);
 	if ($code !== 0 || strpos($text, 'DKIM_ADDED') === false || !is_readable($record)) {
 		return array('ok' => false, 'message' => 'Nothing on this server signs ' . $domain . '\'s mail with a key '
@@ -1137,10 +1149,18 @@ function mailbox_destroy_local_signing_key(string $domain): array {
 			. ' --remove ' . $domain);
 	}
 
-	$output = array();
-	$code = 1;
-	exec('sudo -n ' . escapeshellarg($helper) . ' ' . escapeshellarg($domain) . ' 2>&1', $output, $code);
-	$text = trim(implode("\n", $output));
+	if (!method_exists('RootRequest', 'helper')) {
+		return array('ok' => false, 'message' => 'This needs a newer version of Joinery itself (one whose server carries out helper requests). Upgrade the site, then try again.');
+	}
+	$run = RootRequest::helper(basename($helper), array($domain));
+	if ($run['state'] === 'queued') {
+		// The key may still go. The file is what says, so the answer is read
+		// from it: here, and by every page that reports on this key.
+		return array('ok' => false, 'message' => 'The key\'s removal has been asked for and is not done yet: '
+			. RootRequest::helperQueuedNote() . ' Until the Setup page shows it gone, treat the key as live.');
+	}
+	$code = $run['code'] === null ? 1 : (int)$run['code'];
+	$text = $run['output'];
 	if ($code !== 0 || strpos($text, 'DKIM_REMOVED') === false) {
 		return array('ok' => false, 'message' =>
 			'The key was not removed (exit ' . intval($code) . '): ' . ($text !== '' ? $text : 'no output')
