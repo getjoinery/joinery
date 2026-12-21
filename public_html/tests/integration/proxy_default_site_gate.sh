@@ -240,6 +240,22 @@ chk "a.test still answers as itself" "$(ask a.test):$(ask a.test https)" "200 SI
 chk "b.test still answers as itself" "$(ask b.test):$(ask b.test https)" "200 SITE_B:200 SITE_B"
 chk "www.b.test over TLS: b's certificate, redirected to the apex" "$(cert_of www.b.test):$(ask www.b.test https)" "b.test:308 "
 
+echo "=== a certificate challenge on http is answered here, never redirected ==="
+mkdir -p "$T/bb/.well-known/acme-challenge" "$T/le/live/b.test"
+echo tok > "$T/bb/.well-known/acme-challenge/tok"
+cp "$T/ph/b.test/"*.pem "$T/le/live/b.test/"
+apache2ctl graceful
+http_b() { curl -s -o "$T/body" -w '%{http_code} %{redirect_url}' --max-time 5 -H "Host: $1" "http://127.0.0.1:$P80$2"; }
+settle "308 https://b.test/" http_b b.test /
+chk "with a certificate, a page is redirected to https" "$(http_b b.test /)" "308 https://b.test/"
+chk "the challenge reaches the container over http" "$(http_b b.test /.well-known/acme-challenge/tok):$(cat "$T/body")" "200 :tok"
+chk "another path under .well-known is redirected as any page" "$(http_b b.test /.well-known/security.txt)" "308 https://b.test/.well-known/security.txt"
+chk "www sends a challenge to the apex over http" "$(http_b www.b.test /.well-known/acme-challenge/tok)" "308 http://b.test/.well-known/acme-challenge/tok"
+chk "and a page to the apex over https" "$(http_b www.b.test /x)" "308 https://b.test/x"
+rm -rf "${T:?}/le/live/b.test"
+apache2ctl graceful
+settle "200 SITE_B" ask b.test
+
 echo "=== install again: nothing changes, nothing reloads ==="
 : > "$T/calls"
 out="$(bash "$PDS" install 2>&1)"; rc=$?

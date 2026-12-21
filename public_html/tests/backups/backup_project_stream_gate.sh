@@ -5,7 +5,7 @@
 # env: dev-only
 # timeout: 300
 # needs: []
-# covers: [maintenance_scripts/sysadmin_tools/backup_project.sh, maintenance_scripts/sysadmin_tools/restore_project.sh, maintenance_scripts/sysadmin_tools/backup_database.sh, maintenance_scripts/sysadmin_tools/reconcile_site.sh, maintenance_scripts/sysadmin_tools/_backup_root_only_files.sh, maintenance_scripts/sysadmin_tools/host_runner_lock.sh, maintenance_scripts/install_tools/_pg_admin.sh, maintenance_scripts/install_tools/_config_value.php, maintenance_scripts/install_tools/_restore_guard.sh, maintenance_scripts/install_tools/_host_restrictions.sh]
+# covers: [public_html/tests/lib/scratch_databases.sh, maintenance_scripts/sysadmin_tools/backup_project.sh, maintenance_scripts/sysadmin_tools/restore_project.sh, maintenance_scripts/sysadmin_tools/backup_database.sh, maintenance_scripts/sysadmin_tools/reconcile_site.sh, maintenance_scripts/sysadmin_tools/_backup_root_only_files.sh, maintenance_scripts/sysadmin_tools/host_runner_lock.sh, maintenance_scripts/install_tools/_pg_admin.sh, maintenance_scripts/install_tools/_config_value.php, maintenance_scripts/install_tools/_restore_guard.sh, maintenance_scripts/install_tools/_host_restrictions.sh]
 #
 # backup_project.sh stream mode: the standalone whole-site archive streams to
 # stdout with NO copy of the site tree made on the way.
@@ -68,6 +68,11 @@ if ! psql -U "${PGUSER:-postgres}" -c 'select 1' >/dev/null 2>&1; then
     echo "RESULT: PASS 0 0"
     exit 0
 fi
+
+# What a killed run of this gate left behind.
+# shellcheck source=/dev/null
+. "$ROOT/public_html/tests/lib/scratch_databases.sh"
+reclaim_scratch_databases jyps
 
 PROJ="jyps_$$"
 W=$(mktemp -d /tmp/jy_project_stream_gate_XXXXXX)

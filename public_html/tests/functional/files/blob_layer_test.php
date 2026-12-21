@@ -433,6 +433,28 @@ try {
 	$br->clear_variant_refusal();
 	check($fr->resize() === true && !(new FileBlob((int)$br->key, true))->is_variant_refused(), 'refused: clearing the record (what regenerate does) retries and succeeds, clearing it');
 
+	// A decode stopped for time is refused for a day: the machine may only
+	// have been busy, and a retry on every view would hold a worker each time.
+	$failure = new ReflectionMethod('ImageCutter', 'failure');
+	$late = $failure->invoke(null, 'timed out', 1048576);
+	check($late->retry_after === 86400 && !$late->transient, 'late: a decode stopped for time may be tried again in a day', $late->getMessage());
+	$damaged = $failure->invoke(null, 'exit 1', 1048576);
+	check($damaged->retry_after === 0 && !$damaged->transient, 'late: a damaged picture\'s refusal stands', $damaged->getMessage());
+	(new ReflectionMethod('FileBlob', '_record_variant_refusal'))->invoke($br, $late->getMessage(), $late->retry_after);
+	$bl = new FileBlob((int)$br->key, true);
+	check($bl->variant_refusal() === $late->getMessage() && $bl->resize() === false, 'late: until then it is refused, with the reason');
+	FileBlob::updateColumns((int)$br->key, array('fbb_variant_retry_time' => gmdate('Y-m-d H:i:s', time() - 5)));
+	$bl = new FileBlob((int)$br->key, true);
+	check(!$bl->is_variant_refused(), 'late: after it, it is not');
+	$bl->delete_resized();
+	$first = array_key_first(ImageSizeRegistry::get_sizes());
+	$session_was = $_SESSION ?? array();
+	$_SESSION['usr_user_id'] = null; $_SESSION['permission'] = 0; $_SESSION['loggedin'] = 0;
+	check(is_string($bl->ensure_variant($first)), 'late: and a visitor\'s view makes the size');
+	$_SESSION = $session_was;
+	$bl = new FileBlob((int)$br->key, true);
+	check((string)$bl->get('fbb_variant_refused') === '' && !$bl->get('fbb_variant_retry_time'), 'late: which clears the refusal and its time');
+
 	// A decoder child killed by a signal (the kernel's OOM killer) is a
 	// transient refusal: nothing is recorded, so the next attempt decodes.
 	$scratch = harness_scratch_dir('blob_layer');

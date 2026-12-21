@@ -3,6 +3,7 @@
 # _plugin_installers_start.sh - run the platform's host installers: core's
 # first, then every active plugin's.
 #
+# Version: 2.75 - render_vhost.sh is a host installer too: a container host keeps its sites' proxy vhosts current.
 # Version: 2.73 - review of 2.72: a helper is killed ten seconds after its time is up (timeout -k); a request's
 #                 kind is read under a clock, the file still being in the web user's folder; only a file
 #                 with a request id's name counts as unseen; the listener and the editor's command take
@@ -397,8 +398,9 @@ CORE_INSTALLERS="install_agent.sh install_parser_jail.sh install_unseal_daemon.s
 # The host's own installers: what a machine with no site converges to. A
 # subset of CORE_INSTALLERS by construction (each is also a site's), and the
 # whole of what --only may name under --machine. The agent's bundle carries
-# exactly these three plus what they read.
-HOST_INSTALLERS="host_housekeeping.sh host_swap.sh install_host_converger.sh"
+# exactly these four plus what they read. render_vhost.sh renders the proxy
+# vhosts of the machine's container sites there.
+HOST_INSTALLERS="host_housekeeping.sh host_swap.sh render_vhost.sh install_host_converger.sh"
 
 # A plugin's host installer that a machine with no site runs too, from the
 # bundle (plugin/path under public_html/plugins), after the host installers.

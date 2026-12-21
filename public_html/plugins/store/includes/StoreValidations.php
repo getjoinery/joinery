@@ -126,12 +126,14 @@ class StoreValidations {
 			return $answer('fail', 'wrong_key_kind', 'The ' . strtolower($label) . ' keys are not ' . $mode . '-mode keys: the publishable key starts pk_' . $mode
 				. '_ and the secret key sk_' . $mode . '_ or rk_' . $mode . '_.');
 		}
+		$helper = null;
 		try {
 			$helper = self::on_side($mode, function () { return new StripeHelper(); });
 			if (!$helper->is_initialized()) {
 				return $answer('skip', 'not_configured', $label . ' Stripe keys are not set.');
 			}
 			$account = self::on_side($mode, function () use ($helper) {
+				$helper->settle_account();
 				return $helper->get_stripe_client()->accounts->retrieve();
 			});
 		} catch (\Stripe\Exception\AuthenticationException $e) {

@@ -33,6 +33,7 @@ class FileBlobException extends SystemBaseException {}
  *                photo card said nothing)
  * @version 1.5.1 - a blob kept as unknown bytes is asked its type again when the same bytes next arrive: a type
  *                  question that could not be asked no longer stands for good (reviewer2 B9)
+ * @version 1.5.2 - a decode stopped for time is refused until fbb_variant_retry_time, not for good
  * @version 1.5.0 - sizes are cut in the parser jail (ImageCutter): this class writes finished bytes and
  *                  never decodes an image
  * @version 1.4.1 - a deferred reclaim runs only on the database that queued it: one queued in
@@ -98,6 +99,10 @@ class FileBlob extends SystemBase {
 		// image_decode_max_mb), so a thumbnail request does not try again on
 		// every view. Null once a resize succeeds or regenerate clears it.
 		'fbb_variant_refused'   => array('type'=>'varchar(255)','is_nullable'=>true),
+		// When that refusal lapses and the next request tries again (a decode
+		// stopped for time, on a machine that may just have been busy). Null:
+		// it stands.
+		'fbb_variant_retry_time' => array('type'=>'timestamp(6)','is_nullable'=>true),
 		'fbb_create_time'       => array('type'=>'timestamp(6)','is_nullable'=>false,'default'=>'now()'),
 	);
 
@@ -1221,10 +1226,14 @@ class FileBlob extends SystemBase {
 		return $this->last_resize_refusal;
 	}
 
-	/** The reason this blob's last resize was refused, or null. */
+	/** The reason this blob's last resize was refused, or null. A refusal whose retry time has come is none. */
 	public function variant_refusal() {
 		$why = $this->get('fbb_variant_refused');
-		return ($why === null || $why === '') ? null : (string)$why;
+		if ($why === null || $why === '') {
+			return null;
+		}
+		$retry = $this->get('fbb_variant_retry_time');
+		return ($retry && (string)$retry <= gmdate('Y-m-d H:i:s')) ? null : (string)$why;
 	}
 
 	public function is_variant_refused() {
@@ -1233,9 +1242,13 @@ class FileBlob extends SystemBase {
 
 	/** Forget a refusal so the next resize() tries again (a raised ceiling, a regenerate). */
 	public function clear_variant_refusal() {
-		if ($this->key && $this->is_variant_refused()) {
-			self::updateColumns((int)$this->key, array('fbb_variant_refused' => null));
+		if ($this->key && (string)$this->get('fbb_variant_refused') !== '') {
+			// A lapsed refusal is cleared by the view that made the size.
+			SystemBase::server_initiated_write(function () {
+				self::updateColumns((int)$this->key, array('fbb_variant_refused' => null, 'fbb_variant_retry_time' => null));
+			});
 			$this->set_as_stored('fbb_variant_refused', null);
+			$this->set_as_stored('fbb_variant_retry_time', null);
 		}
 	}
 
@@ -1410,7 +1423,7 @@ class FileBlob extends SystemBase {
 				// A transient refusal (the site was out of memory just then) is
 				// not recorded: the next ensure_variant() or regenerate tries again.
 				if ($record && !$e->transient) {
-					$this->_record_variant_refusal($e->getMessage());
+					$this->_record_variant_refusal($e->getMessage(), $e->retry_after);
 				}
 				return false;
 			}
@@ -1432,15 +1445,17 @@ class FileBlob extends SystemBase {
 	 * on-demand variant (ensure_variant() from serve.php) is a page view: the
 	 * one row write that stops the next view decoding the same photo again.
 	 */
-	private function _record_variant_refusal($why) {
+	private function _record_variant_refusal($why, $retry_after = 0) {
 		if (!$this->key) {
 			return;
 		}
 		$why = substr((string)$why, 0, 255);
-		SystemBase::server_initiated_write(function () use ($why) {
-			self::updateColumns((int)$this->key, array('fbb_variant_refused' => $why));
+		$retry = $retry_after > 0 ? gmdate('Y-m-d H:i:s', time() + (int)$retry_after) : null;
+		SystemBase::server_initiated_write(function () use ($why, $retry) {
+			self::updateColumns((int)$this->key, array('fbb_variant_refused' => $why, 'fbb_variant_retry_time' => $retry));
 		});
 		$this->set_as_stored('fbb_variant_refused', $why);
+		$this->set_as_stored('fbb_variant_retry_time', $retry);
 	}
 
 	/**

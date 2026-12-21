@@ -5,7 +5,7 @@
 # env: dev-only
 # needs: []
 # timeout: 600
-# covers: [maintenance_scripts/sysadmin_tools/verify_backup.sh, maintenance_scripts/sysadmin_tools/backup_files.sh, maintenance_scripts/sysadmin_tools/backup_database.sh, maintenance_scripts/sysadmin_tools/backup_envelope.php, maintenance_scripts/sysadmin_tools/restore_chain.sh, maintenance_scripts/sysadmin_tools/restore_database.sh, maintenance_scripts/sysadmin_tools/_backup_root_only_files.sh, maintenance_scripts/sysadmin_tools/_dump_without_owners.sh, maintenance_scripts/sysadmin_tools/host_runner_lock.sh, maintenance_scripts/install_tools/_pg_admin.sh, maintenance_scripts/install_tools/_config_value.php, maintenance_scripts/install_tools/_restore_guard.sh, maintenance_scripts/install_tools/_host_restrictions.sh, public_html/utils/verify_backup.php, public_html/includes/BackupVerifier.php, public_html/includes/BackupStaging.php, public_html/includes/BackupRunner.php, public_html/includes/BackupProfile.php, public_html/includes/BackupChain.php, public_html/includes/BackupEnvelope.php, public_html/includes/BackupObjects.php, public_html/includes/BackupFetch.php, public_html/data/backup_history_class.php, public_html/includes/MlKem768.php, public_html/includes/XWing.php, public_html/includes/SealedBox.php, public_html/includes/BackupRecoveryKey.php, public_html/includes/Globalvars.php, public_html/includes/DbConnector.php]
+# covers: [public_html/tests/lib/scratch_databases.sh, maintenance_scripts/sysadmin_tools/verify_backup.sh, maintenance_scripts/sysadmin_tools/backup_files.sh, maintenance_scripts/sysadmin_tools/backup_database.sh, maintenance_scripts/sysadmin_tools/backup_envelope.php, maintenance_scripts/sysadmin_tools/restore_chain.sh, maintenance_scripts/sysadmin_tools/restore_database.sh, maintenance_scripts/sysadmin_tools/_backup_root_only_files.sh, maintenance_scripts/sysadmin_tools/_dump_without_owners.sh, maintenance_scripts/sysadmin_tools/host_runner_lock.sh, maintenance_scripts/install_tools/_pg_admin.sh, maintenance_scripts/install_tools/_config_value.php, maintenance_scripts/install_tools/_restore_guard.sh, maintenance_scripts/install_tools/_host_restrictions.sh, public_html/utils/verify_backup.php, public_html/includes/BackupVerifier.php, public_html/includes/BackupStaging.php, public_html/includes/BackupRunner.php, public_html/includes/BackupProfile.php, public_html/includes/BackupChain.php, public_html/includes/BackupEnvelope.php, public_html/includes/BackupObjects.php, public_html/includes/BackupFetch.php, public_html/data/backup_history_class.php, public_html/includes/MlKem768.php, public_html/includes/XWing.php, public_html/includes/SealedBox.php, public_html/includes/BackupRecoveryKey.php, public_html/includes/Globalvars.php, public_html/includes/DbConnector.php]
 #
 # Backup verification, end to end, with real tar, real openssl and a real
 # PostgreSQL: the engine (includes/BackupVerifier.php) driven through the
@@ -69,6 +69,11 @@ if ! psql -U "${PGUSER:-postgres}" -c "SELECT 1;" >/dev/null 2>&1; then
 fi
 
 W=$(mktemp -d /tmp/jy_verify_gate_XXXXXX)
+# What a killed run of this gate left behind.
+# shellcheck source=/dev/null
+. "$ROOT/public_html/tests/lib/scratch_databases.sh"
+reclaim_scratch_databases jt_vb_src
+
 SRC="jt_vb_src_$$"
 cleanup() {
     dropdb -U "${PGUSER:-postgres}" --if-exists "$SRC" >/dev/null 2>&1

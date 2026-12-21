@@ -33,6 +33,8 @@
  * setting and the machine's memory can be read, and travels in the options:
  * the fenced side reads no setting.
  *
+ * @version 1.2 - a decode stopped for time is refused for a day, not for good: a busy machine is as likely a
+ *                cause as the picture
  * @version 1.1 - a shrunk copy that would not fit this process beside the source is not asked for (a 30000 x 1250
  *                JPEG answered an 86 MB BMP and the worker died for memory on every view); the scale the fenced
  *                side names is held to a shrink; the palette for a transparent GIF is chosen from the opaque
@@ -62,6 +64,9 @@ class ImageCutter implements SandboxParserInterface {
 	 * full inside the fence, or refused there in words).
 	 */
 	const WORKER_BUDGET_BYTES = 50331648;   // 48 MB
+
+	/** How long a decode that ran out of time is left alone before it is tried again. */
+	const TIMEOUT_RETRY_SECONDS = 86400;
 
 	/** The least a cut's answer may be, however large the source: the registered sizes of one image. */
 	const MIN_ANSWER_BYTES = 16777216;      // 16 MB
@@ -123,14 +128,13 @@ class ImageCutter implements SandboxParserInterface {
 				// that does not fit either.
 				$options['shrink'] = false;
 				$answer = self::ask($bytes, $options);
+			} else {
+				$bmp = ImageDecoder::shrink_jpeg($bytes, $m, $ceiling, $room);
+				unset($bytes);
+				$options['shrunk'] = $info;
+				$answer = self::ask($bmp, $options);
+				unset($bmp);
 			}
-		}
-		if (isset($answer['shrink'])) {
-			$bmp = ImageDecoder::shrink_jpeg($bytes, $m, $ceiling, $room);
-			unset($bytes);
-			$options['shrunk'] = is_array($answer['info'] ?? null) ? $answer['info'] : array();
-			$answer = self::ask($bmp, $options);
-			unset($bmp);
 			if (isset($answer['shrink'])) {
 				throw new ImageDecodeRefused('The image could not be decoded; the file may be damaged.');
 			}
@@ -157,25 +161,7 @@ class ImageCutter implements SandboxParserInterface {
 		if ($r['status'] !== DocumentText::OK) {
 			$detail = (string)($r['detail'] ?? '');
 			error_log('ImageCutter: the fenced decode failed (' . $r['status'] . ')' . ($detail !== '' ? ': ' . $detail : ''));
-			if (stripos($detail, 'memory') !== false) {
-				// Killed for memory, not a bad picture: nothing is recorded, and a later try may fit.
-				$e = new ImageDecodeRefused('The site ran out of memory while making sizes for this photo; it will be tried again later.');
-				$e->transient = true;
-				throw $e;
-			}
-			if (stripos($detail, 'answer too large') !== false) {
-				throw new ImageDecodeRefused('This image is too large to make sizes from (its sizes together are over '
-					. (int)(min(DocumentText::MAX_ANSWER_BYTES, $ceiling) / 1048576) . ' MB). It was saved as uploaded.');
-			}
-			if (stripos($detail, 'timed out') !== false) {
-				throw new ImageDecodeRefused('The image took longer than ' . DocumentText::TIMEOUT_SECONDS . ' seconds to decode and was stopped.');
-			}
-			if (stripos($detail, 'jail') !== false || stripos($detail, 'spawn') !== false || stripos($detail, 'extractor') !== false) {
-				$e = new ImageDecodeRefused('The image decoder could not be started.');
-				$e->transient = true;
-				throw $e;
-			}
-			throw new ImageDecodeRefused('The image could not be decoded; the file may be damaged.');
+			throw self::failure($detail, $ceiling);
 		}
 		$answer = json_decode($r['text'], true);
 		if (!is_array($answer)) {
@@ -189,6 +175,34 @@ class ImageCutter implements SandboxParserInterface {
 			throw $e;
 		}
 		return $answer;
+	}
+
+	/** The refusal a failed run stands for: what a person is told, and whether and when a later try may do better. */
+	private static function failure(string $detail, int $ceiling): ImageDecodeRefused {
+		if (stripos($detail, 'memory') !== false) {
+			// Killed for memory, not a bad picture: nothing is recorded, and a later try may fit.
+			$e = new ImageDecodeRefused('The site ran out of memory while making sizes for this photo; it will be tried again later.');
+			$e->transient = true;
+			return $e;
+		}
+		if (stripos($detail, 'answer too large') !== false) {
+			return new ImageDecodeRefused('This image is too large to make sizes from (its sizes together are over '
+				. (int)(min(DocumentText::MAX_ANSWER_BYTES, $ceiling) / 1048576) . ' MB). It was saved as uploaded.');
+		}
+		if (stripos($detail, 'timed out') !== false) {
+			// The picture or a busy machine: which, only another try can say.
+			// Not on the next view, which would hold a worker this long again.
+			$e = new ImageDecodeRefused('The image took longer than ' . DocumentText::TIMEOUT_SECONDS
+				. ' seconds to decode and was stopped; it will be tried again in a day.');
+			$e->retry_after = self::TIMEOUT_RETRY_SECONDS;
+			return $e;
+		}
+		if (stripos($detail, 'jail') !== false || stripos($detail, 'spawn') !== false || stripos($detail, 'extractor') !== false) {
+			$e = new ImageDecodeRefused('The image decoder could not be started.');
+			$e->transient = true;
+			return $e;
+		}
+		return new ImageDecodeRefused('The image could not be decoded; the file may be damaged.');
 	}
 
 	/** Only what the fenced side reads of each size, as plain JSON-safe values. */

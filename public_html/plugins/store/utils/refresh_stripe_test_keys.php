@@ -66,8 +66,8 @@ if (!$test_public_key || !$test_secret_key) {
 }
 
 echo "Using Stripe test keys:\n";
-echo "- Public Key: " . substr($test_public_key, 0, 20) . "...\n";
-echo "- Secret Key: " . substr($test_secret_key, 0, 20) . "...\n\n";
+echo "- Public Key: ..." . substr($test_public_key, -4) . "\n";
+echo "- Secret Key: ..." . substr($test_secret_key, -4) . "\n\n";
 
 // Ask for confirmation
 if (php_sapi_name() === 'cli') {
@@ -82,6 +82,23 @@ if (php_sapi_name() === 'cli') {
 
 $dbconnector = DbConnector::get_instance();
 $dblink = $dbconnector->get_db_link();
+// The users to remake a customer for are read on both sides of the settle: it
+// sets another account's customers aside and brings this account's back.
+$read_users = function () use ($dblink) {
+    return $dblink->query("SELECT stc_usr_user_id FROM stc_stripe_customers WHERE stc_customer_id_test IS NOT NULL")->fetchAll(PDO::FETCH_COLUMN);
+};
+$users_with_stripe_ids = $read_users();
+
+// Whose keys these are, before an id is cleared or made: what the script makes
+// is filed under that account, and another account's ids are set aside, not
+// cleared (StripeAccountIds).
+try {
+    $stripe_helper->settle_account();
+} catch (Throwable $e) {
+    echo "ERROR: Stripe did not say which account these keys belong to: " . $e->getMessage() . "\n";
+    exit(1);
+}
+
 
 // Track statistics
 $stats = [
@@ -98,11 +115,7 @@ $stats = [
 
 echo "\n=== PHASE 1: Collect and clear existing test IDs ===\n";
 
-// Get users that have Stripe test customer IDs before clearing
-$sql = "SELECT stc_usr_user_id FROM stc_stripe_customers WHERE stc_customer_id_test IS NOT NULL";
-$q = $dblink->prepare($sql);
-$q->execute();
-$users_with_stripe_ids = $q->fetchAll(PDO::FETCH_COLUMN);
+$users_with_stripe_ids = array_values(array_unique(array_merge($users_with_stripe_ids, $read_users())));
 $users_to_refresh = count($users_with_stripe_ids);
 
 // Clear user Stripe customer IDs

@@ -1,8 +1,16 @@
 #!/usr/bin/env bash
 #
 # render_vhost.sh - keep this site's Apache vhost in step with the template the
-# deployed release ships.
+# deployed release ships; on a machine with no site (--machine), the proxy
+# vhost of each of its container sites.
 #
+# Version: 1.14 - The container sites' proxy vhosts are rendered on their host too, where a template
+#                change reached only sites installed after it. Each vhost is a run of its own that never
+#                touches Apache; the run that started them reloads it once, sees that it still runs, and
+#                puts back what they wrote when it does not (a configuration can pass apache2ctl -t and
+#                still stop Apache). A reload a stopped run still owed is made by the next.
+#                One such run at a time on a machine, whatever the number of its sites. An edit is
+#                never lost: what a put-back replaces is kept when it is not this script's render.
 # Version: 1.13 - vhost_is_an_older_render refuses a file it cannot read instead of adopting it
 # Version: 1.12 - The history templates are rendered whole, as they were rendered when shipped, so a companion
 #                test site's old vhost is still recognised and adopted (reviewer2 D3).
@@ -90,11 +98,189 @@
 # exit 0 when not applicable.
 #
 # Usage:  render_vhost.sh [SITENAME] [SITE_ROOT]
+#         render_vhost.sh --machine ROOT     (a machine with no site of its own)
+# Either renders every container site's proxy vhost on the machine as well.
+# Its own runs, one vhost each: --own SITENAME SITE_ROOT, --proxy SITENAME.
 
 set -u
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 say() { echo "vhost: $*"; }
+
+# Where Apache's sites are. Another place is read only without root, for a
+# fixture: root's run always means this machine's own.
+APACHE_ETC="/etc/apache2"
+[[ "$(id -u)" == "0" ]] || APACHE_ETC="${JOINERY_APACHE_ETC:-/etc/apache2}"
+FIXTURE=0
+[[ "${APACHE_ETC}" == "/etc/apache2" ]] || FIXTURE=1
+
+APACHE_PID="/run/apache2/apache2.pid"
+SYSTEMD_RUN="/run/systemd/system"
+VHOST_LOCK="/run/joinery/vhosts.lock"
+SUPERVISOR_HOLD="/run/joinery/supervisor.hold"
+if [[ "${FIXTURE}" == 1 ]]; then
+    APACHE_PID="${APACHE_ETC}/apache2.pid"; SYSTEMD_RUN="${APACHE_ETC}/systemd"; VHOST_LOCK="${APACHE_ETC}/vhosts.lock"
+    SUPERVISOR_HOLD="${APACHE_ETC}/supervisor.hold"
+fi
+
+# The vhosts written and not yet applied, a line each, tab between: the vhost,
+# the copy it replaced, the hash of the render written, and render or reclaim.
+# Written before the vhost is, removed once Apache runs with it, so a run that
+# stopped in between leaves the rest to the next one.
+UNAPPLIED="${APACHE_ETC}/sites-available/.joinery-unapplied"
+
+# Rendered from our proxy template: its comment names it, in every version
+# shipped. Another program's few proxy lines can all be in our template too,
+# so the adoption tests below are not asked about a file without it.
+is_our_proxy_vhost() { grep -q 'Universal Joinery reverse-proxy vhost' "$1" 2>/dev/null; }
+
+apache_runs() { local pid; pid="$(cat "${APACHE_PID}" 2>/dev/null)" && [[ "${pid}" =~ ^[0-9]+$ ]] && kill -0 "${pid}" 2>/dev/null; }
+
+apache_runs_within() { local _; for _ in $(seq "$1"); do apache_runs && return 0; sleep 0.5; done; apache_runs; }
+
+# Started without the machine's lock, which Apache would otherwise hold open.
+start_apache() { { systemctl start apache2 || apache2ctl start; } >/dev/null 2>&1 9>&-; apache_runs_within 10; }
+
+# Is a stopped Apache down on its own account? systemd tells one that failed
+# from one somebody stopped; without systemd it is meant to run, except while
+# a tool that stopped the container's services holds its supervisor.
+apache_is_wanted() {
+    if [[ ! -d "${SYSTEMD_RUN}" ]]; then [[ ! -e "${SUPERVISOR_HOLD}" ]]; return; fi
+    systemctl is-failed --quiet apache2 2>/dev/null
+}
+
+# A dated name no file has: a second copy within one second must not take the
+# place of the first, which may be the one to put back.
+dated() {
+    local name n=1; name="$1.$(date -u +%Y%m%d%H%M%S)"
+    local free="${name}"
+    while [[ -e "${free}" ]]; do n=$((n+1)); free="${name}-${n}"; done
+    printf '%s' "${free}"
+}
+
+file_hash() { sha256sum < "$1" | cut -d' ' -f1; }
+
+# Make Apache serve what is on the list: one reload, whatever the number.
+# Apache reads certificates and opens its log files at the reload, which
+# apache2ctl -t does not, and one that cannot stops serving every site: so it
+# is watched for a moment, and when it has stopped the old vhosts come back.
+apply_vhosts() {
+    [[ -s "${UNAPPLIED}" ]] || return 0
+    local _ conf
+    if apache_runs; then
+        if ! { apache2ctl graceful || systemctl reload apache2; } >/dev/null 2>&1 9>&- && apache_runs; then
+            say "Apache could not be reloaded - the new vhosts apply at its next reload" >&2
+            return 1
+        fi
+        for _ in 1 2 3 4 5 6; do sleep 0.5; apache_runs || break; done
+        if ! apache_runs; then
+            say "Apache stopped at the reload; putting the previous vhosts back" >&2
+            put_back
+            return 1
+        fi
+        say "reloaded Apache"
+    elif ! apache_is_wanted; then
+        say "Apache is not running; the new vhosts apply when it is started"
+        return 0
+    elif start_apache; then
+        say "started Apache"
+    else
+        say "Apache does not start on the new vhosts; putting the previous ones back" >&2
+        put_back
+        return 1
+    fi
+    while IFS=$'\t' read -r conf _; do rm -f "$(refused_of "${conf}")"; done < "${UNAPPLIED}"
+    rm -f "${UNAPPLIED}"
+}
+
+# The previous vhosts back, and Apache started. Each vhost once, to the copy
+# its first line names: that is what Apache last ran. A file that is not the
+# render written there is somebody's edit made since, and is kept beside it.
+# Once Apache runs again the vhosts were the cause, so their render is
+# remembered and not tried again; the next template is.
+put_back() {
+    local conf old hash kind now kept
+    local -A written=() done=()
+    while IFS=$'\t' read -r conf old hash kind; do written["${conf}"]="${hash}"; done < "${UNAPPLIED}"
+    while IFS=$'\t' read -r conf old hash kind; do
+        [[ -z "${done[${conf}]:-}" ]] || continue
+        [[ -f "${conf}" ]] || continue # removed since, with its site: it stays removed
+        if [[ ! -f "${old}" ]]; then
+            say "  ${conf} cannot be put back from ${old}, which is gone" >&2
+            continue
+        fi
+        done["${conf}"]=1
+        now="$(file_hash "${conf}")"
+        if [[ "${now}" != "${written[${conf}]}" && "${now}" != "$(file_hash "${old}")" ]]; then
+            kept="$(dated "${conf}.before-put-back")"
+            cp "${conf}" "${kept}" || { say "  could not keep a copy of ${conf}, which was edited; it is left as it is" >&2; continue; }
+            say "  ${conf} had been edited; that version is kept as ${kept##*/}" >&2
+        fi
+        cp "${old}" "${conf}"
+        # A reclaimed vhost goes back to the owner's own text, never a render.
+        if [[ "${kind}" == reclaim ]]; then
+            rm -f "$(state_of "${conf}")"
+        else
+            cp "${old}" "$(state_of "${conf}")" && chmod 600 "$(state_of "${conf}")"
+        fi
+        say "  ${conf} is ${old##*/} again" >&2
+    done < "${UNAPPLIED}"
+    # The list stays while Apache is down: the next run tries again, and says so.
+    if ! start_apache; then
+        say "Apache is NOT running: it does not start with these vhosts put back either, so something else stops it (apache2ctl -t; journalctl -u apache2)" >&2
+        return
+    fi
+    rm -f "${UNAPPLIED}"
+    for conf in "${!done[@]}"; do echo "${written[${conf}]}" > "$(refused_of "${conf}")"; done
+    say "Apache runs again, on the previous vhosts" >&2
+}
+# Did this render stop Apache here before?
+render_is_refused() {
+    [[ "$(cat "$(refused_of "${CONF}")" 2>/dev/null)" == "$(file_hash "${RENDERED}")" ]] || return 1
+    say "this release's render of ${CONF} stopped Apache when it was tried. It is tried again when the template changes, or when $(refused_of "${CONF}") is removed" >&2
+}
+# Beside a vhost, both root's alone: what this script last wrote, and the hash
+# of a render that stopped Apache.
+state_of() { echo "${1%/*}/.${1##*/}.rendered"; }
+refused_of() { echo "${1%/*}/.${1##*/}.refused"; }
+
+# The run a converge starts: every vhost by a run of this script of its own, so
+# one that cannot be rendered does not stop the next, then one reload.
+MODE="${1:-}"
+if [[ "${MODE}" != "--own" && "${MODE}" != "--proxy" ]]; then
+    [[ "$(id -u)" == "0" || "${FIXTURE}" == 1 ]] || { say "not root - skipping"; exit 0; }
+    command -v apache2ctl >/dev/null 2>&1 || { say "no Apache on this machine - skipping"; exit 0; }
+    # The vhosts and Apache are the machine's, and each site's converge comes
+    # here under a lock of its own: one run at a time, from the first render to
+    # the reload that applies it.
+    mkdir -p "${VHOST_LOCK%/*}" 2>/dev/null
+    exec 9>>"${VHOST_LOCK}" || { say "cannot open ${VHOST_LOCK}" >&2; exit 1; }
+    flock -w 600 9 || { say "another run has held the vhosts for ten minutes; nothing was rendered" >&2; exit 1; }
+    failed=0 own=""
+    if [[ "${MODE}" != "--machine" ]]; then
+        own="${2:+$(basename "$2")}"; own="${own:-${1:-}}"
+        bash "${BASH_SOURCE[0]}" --own "${1:-}" "${2:-}" 9>&- || failed=1
+    fi
+    for conf in "${APACHE_ETC}"/sites-available/*.conf; do
+        name="${conf##*/}"; name="${name%.conf}"
+        [[ "${name}" != "${own}" && -f "${conf}" && -e "${APACHE_ETC}/sites-enabled/${name}.conf" ]] || continue
+        [[ "${name}" =~ ^[a-z0-9][a-z0-9_-]{0,49}$ ]] && is_our_proxy_vhost "${conf}" || continue
+        bash "${BASH_SOURCE[0]}" --proxy "${name}" 9>&- || failed=1
+    done
+    apply_vhosts || failed=1
+    exit "${failed}"
+fi
+shift
+
+# One container site's proxy vhost, on its host. The site has no folder here:
+# only its name is used, and nothing is made or removed under /var/www/html.
+PROXY=0
+if [[ "${MODE}" == "--proxy" ]]; then
+    PROXY=1
+    [[ "${1:-}" =~ ^[a-z0-9][a-z0-9_-]{0,49}$ ]] || { say "--proxy takes a site name" >&2; exit 2; }
+    is_our_proxy_vhost "${APACHE_ETC}/sites-available/$1.conf" || { say "$1 has no proxy vhost of ours here - skipping"; exit 0; }
+    set -- "$1" "/var/www/html/$1"
+fi
 
 SITE_ROOT="${2:-}"
 if [[ -z "${SITE_ROOT}" ]]; then
@@ -107,11 +293,7 @@ if [[ -z "${SITE_ROOT}" ]]; then
 fi
 SITENAME="$(basename "${SITE_ROOT}")"
 
-[[ "$(id -u)" == "0" ]] || { say "not root - skipping"; exit 0; }
-command -v apache2ctl >/dev/null 2>&1 || command -v apachectl >/dev/null 2>&1 || {
-    say "no Apache on this machine - skipping"; exit 0; }
-
-CONF="/etc/apache2/sites-available/${SITENAME}.conf"
+CONF="${APACHE_ETC}/sites-available/${SITENAME}.conf"
 # The facts a render needs (the domain, the proxy port, the address) are read
 # out of the vhost on disk. The one exception is a reclaim: the agent's
 # reclaim_managed_file moves an edited vhost to a dated copy and leaves a
@@ -140,6 +322,9 @@ if grep -q 'ProxyPass' "${SOURCE}"; then
     PORT="$(grep -oE 'ProxyPass[[:space:]]+/[[:space:]]+http://(127\.0\.0\.1|localhost):[0-9]+' "${SOURCE}" \
         | grep -oE '[0-9]+$' | head -1)"
     [[ -n "${PORT}" ]] || { say "could not read the proxy port out of ${SOURCE} - skipping"; exit 0; }
+elif [[ "${PROXY}" == 1 ]]; then
+    say "${SOURCE} proxies to no container - skipping"
+    exit 0
 else
     TEMPLATE="${SCRIPT_DIR}/default_virtualhost.conf"
     PORT=""
@@ -212,7 +397,7 @@ vhost_is_render_plus_certbot() {
 # file that looks like configuration but is not is worse than no file. Only the
 # exact content we shipped is removed; anything an operator put there is theirs.
 LEGACY_HTACCESS="${SITE_ROOT}/static_files/uploads/.htaccess"
-if [[ -f "${LEGACY_HTACCESS}" ]] \
+if [[ "${PROXY}" == 0 && -f "${LEGACY_HTACCESS}" ]] \
    && grep -q 'RewriteRule \^(\.\*)\$ /uploads/\$1' "${LEGACY_HTACCESS}" 2>/dev/null \
    && [[ "$(wc -l < "${LEGACY_HTACCESS}")" -le 5 ]]; then
     rm -f "${LEGACY_HTACCESS}" && say "removed ${LEGACY_HTACCESS} (its rule is in the vhost)"
@@ -220,7 +405,7 @@ fi
 
 # What this script last wrote, so an operator's edits can be told from an old
 # render. 0600 root:root beside the vhost: it is a record, not configuration.
-STATE="/etc/apache2/sites-available/.${SITENAME}.conf.rendered"
+STATE="$(state_of "${CONF}")"
 
 # One render, the one _site_init.sh writes a site's first vhost with
 # (_vhost_render.sh): plain substitutions over the whole template, and for a
@@ -243,8 +428,9 @@ render_history() {
 # {site}_test/logs, and Apache refuses a configuration whose ErrorLog directory
 # does not exist. _site_init.sh and the container image create both; a box
 # whose vhost was hand-trimmed may never have had them. A companion test site
-# renders no test site, so it needs neither.
-if ! vhost_is_companion_test_site "${SITE_ROOT}"; then
+# renders no test site, so it needs neither, and a container site's folders are
+# in its container.
+if [[ "${PROXY}" == 0 ]] && ! vhost_is_companion_test_site "${SITE_ROOT}"; then
     mkdir -p "${SITE_ROOT}_test/public_html" "${SITE_ROOT}_test/logs" 2>/dev/null || true
 fi
 
@@ -276,24 +462,40 @@ vhost_matches_history() {
     return 1
 }
 
+# This run's own line on the list, and off it again when the file it replaced
+# is back: a line an earlier run left is still owed.
+UNAPPLIED_LINE=""
+unapplied() {
+    UNAPPLIED_LINE="${CONF}"$'\t'"$1"$'\t'"$(file_hash "${RENDERED}")"$'\t'"$2"
+    printf '%s\n' "${UNAPPLIED_LINE}" >> "${UNAPPLIED}"
+}
+not_unapplied() {
+    local rest
+    rest="$(grep -vxF -- "${UNAPPLIED_LINE}" "${UNAPPLIED}" 2>/dev/null)"
+    if [[ -n "${rest}" ]]; then printf '%s\n' "${rest}" > "${UNAPPLIED}"; else rm -f "${UNAPPLIED}"; fi
+}
+
 # Reclaiming: the render goes where the moved file was, checked first, and the
 # moved copy comes back if Apache will not parse the render.
 if [[ "${RECLAIMING}" == 1 ]]; then
+    if render_is_refused; then
+        cp "${SOURCE}" "${CONF}"
+        say "${SOURCE} is back in its place" >&2
+        exit 1
+    fi
+    unapplied "${SOURCE}" reclaim
     cp "${RENDERED}" "${CONF}"
     chmod 644 "${CONF}"
     if ! parse_out="$(apache2ctl -t 2>&1)"; then
         say "the reclaimed vhost does not parse; putting ${SOURCE} back" >&2
         say "  $(printf '%s' "${parse_out}" | grep -viE 'AH00558|Syntax' | head -3 | tr '\n' ' ')" >&2
         cp "${SOURCE}" "${CONF}"
+        not_unapplied
         exit 1
     fi
     cp "${RENDERED}" "${STATE}" 2>/dev/null || true
     chmod 600 "${STATE}" 2>/dev/null || true
-    if apache2ctl graceful >/dev/null 2>&1 || systemctl reload apache2 >/dev/null 2>&1; then
-        say "reclaimed ${CONF} from ${TEMPLATE##*/} (the edited copy is kept at ${SOURCE}) and reloaded Apache"
-    else
-        say "reclaimed ${CONF} (the edited copy is kept at ${SOURCE}); Apache could not be reloaded - it applies at the next restart" >&2
-    fi
+    say "reclaimed ${CONF} from ${TEMPLATE##*/} (the edited copy is kept at ${SOURCE})"
     exit 0
 fi
 
@@ -359,7 +561,7 @@ if [[ ! -f "${STATE}" ]]; then
         say "  candidate: ${CONF}.new"
         say "  diff:      diff -u ${CONF} ${CONF}.new"
         say "  apply:     cp ${CONF}.new ${CONF} && apache2ctl -t && apache2ctl graceful"
-        say "  It carries AllowOverride None and refuses PHP under static_files (specs/read_only_tree.md)."
+        [[ "${PROXY}" == 1 ]] || say "  It carries AllowOverride None and refuses PHP under static_files (specs/read_only_tree.md)."
         exit 0
     fi
 fi
@@ -382,15 +584,18 @@ fi
 # old check tested the live configuration, which says nothing about the file
 # about to replace it, and a vhost that does not parse takes every site on the
 # box down at the next reload.
-BACKUP="${CONF}.before-render.$(date -u +%Y%m%d%H%M%S)"
+render_is_refused && exit 0
+BACKUP="$(dated "${CONF}.before-render")"
 cp "${CONF}" "${BACKUP}" || { say "could not back up ${CONF} - not touching it" >&2; exit 0; }
+unapplied "${BACKUP}" render
 cp "${RENDERED}" "${CONF}"
 chmod 644 "${CONF}"
 
 if ! parse_out="$(apache2ctl -t 2>&1)"; then
     say "the re-rendered vhost does not parse; putting the previous one back" >&2
     say "  $(printf '%s' "${parse_out}" | grep -viE 'AH00558|Syntax' | head -3 | tr '\n' ' ')" >&2
-    cp "${BACKUP}" "${CONF}"
+    cp "${BACKUP}" "${CONF}" && rm -f "${BACKUP}"
+    not_unapplied
     exit 1
 fi
 
@@ -400,10 +605,5 @@ fi
 cp "${RENDERED}" "${STATE}" 2>/dev/null || true
 chmod 600 "${STATE}" 2>/dev/null || true
 
-if apache2ctl graceful >/dev/null 2>&1 || systemctl reload apache2 >/dev/null 2>&1; then
-    say "re-rendered ${CONF} from ${TEMPLATE##*/} (previous kept at ${BACKUP##*/}) and reloaded Apache"
-else
-    say "re-rendered ${CONF} (previous kept at ${BACKUP##*/}); Apache could not be reloaded - it applies at the next restart" >&2
-fi
-
+say "re-rendered ${CONF} from ${TEMPLATE##*/} (previous kept at ${BACKUP##*/})"
 exit 0

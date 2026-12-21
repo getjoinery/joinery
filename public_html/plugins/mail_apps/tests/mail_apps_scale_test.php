@@ -26,6 +26,8 @@
  *
  * Run: php plugins/mail_apps/tests/mail_apps_scale_test.php [count]
  *
+ * @version 1.5 - the numbers table starts as new as on a site's first sync, which then ran for hours; a statement
+ *                over two minutes is stopped, so a run fails in minutes and removes its rows
  * @version 1.4 - starts from the statistics a deleted mailbox leaves (the messages table believed empty), which
  *                made the listing take minutes when an earlier run had just removed its rows
  * @version 1.3 - a listing over its limit reports what the planner believed about the three tables it joins
@@ -100,6 +102,14 @@ $db->exec('INSERT INTO iem_inbound_email_messages (iem_ied_inbound_email_domain_
 	SELECT ' . $domain_id . ', ' . $alias_id . ", 'x', now() FROM generate_series(1, 200)");
 $remove_bulk($domain_id);
 $db->exec('ANALYZE iem_inbound_email_messages, mam_mail_app_messages');
+// And what a site's first mail program finds: a numbers table with no rows,
+// and no column statistics on any of the three, where earlier runs left some.
+$db->exec('VACUUM mau_mail_app_uids');
+$db->query("SELECT pg_clear_attribute_stats('public', c.relname::text, a.attname::text, false)
+	FROM pg_class c JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped
+	WHERE c.relnamespace = 'public'::regnamespace
+	  AND c.relname IN ('mau_mail_app_uids', 'iem_inbound_email_messages', 'mam_mail_app_messages')")->fetchAll();
+$db->exec("SET statement_timeout = '120s'");
 
 section("Seeding $count messages");
 list(, $seed) = $timed(function () use ($db, $alias_id, $domain, $count, $address) {

@@ -4,6 +4,7 @@
 # definition: move it aside to a dated copy, run the installer that owns it,
 # and report what the installer said.
 #
+# Version: 1.2 - A file its owner put back unchanged is not called the platform's.
 # Version: 1.1 - review 2026-09-23: a machine with no site is known by its
 #                missing site config, as the runner knows it (B6); the dated
 #                copies live under /var/lib/joinery/reclaimed, which no
@@ -176,6 +177,10 @@ if [[ -n "${BACKUP}" && ! -e "${FILE}" && "${NAME}" != fail2ban_jail_local ]]; t
     else
         echo "reclaim: WARNING - ${OWNER} did not write ${FILE} and the copy at ${BACKUP} could not be moved back" >&2
     fi
+elif [[ -n "${BACKUP}" && -e "${FILE}" ]] && cmp -s "${BACKUP}" "${FILE}"; then
+    # The owner put it back (a vhost Apache stopped on), or it was the
+    # platform's already.
+    echo "reclaim: ${FILE} is the same as before; the lines above say whether ${OWNER} refused to replace it (copy at ${BACKUP})"
 elif [[ -n "${BACKUP}" ]]; then
     echo "reclaim: ${FILE} is the platform's again; the previous version is kept at ${BACKUP}"
 fi

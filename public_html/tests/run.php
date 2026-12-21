@@ -632,20 +632,28 @@ foreach ($to_run as $d) {
 $overlap = !$want_serial && $only === '' && count($lane_tests) > 0 && count($main_tests) > 0;
 
 // The test database is a COPY of live, so it goes stale the moment
-// update_database adds a table or column - and then every test-db suite fails
+// update_database adds a table or column - and then every suite on it fails
 // with "column does not exist" noise until someone refreshes it by hand
 // (which is how the gate stayed red for a day on 2026-08-30 over a column
 // added that morning). The copy is disposable by design, so when this run is
-// about to use it and it is behind, rebuild it here: structure + reference
+// about to use it (the test-db lane, and any suite of another tier that
+// switches to it) and it is behind, rebuild it here: structure + reference
 // tables, ~seconds, atomic rename. Failure to refresh is reported and the
 // suites then fail with the real drift errors, exactly as before.
 $test_db_refresh = '';
-if (count($lane_tests) > 0 && $debug_on) {
+$uses_test_db = count($lane_tests) > 0;
+foreach ($uses_test_db ? array() : $main_tests as $d) {
+	if (preg_match('/\b(?:harness_test_mode|set_test_mode)\s*\(/', (string)file_get_contents($d['path']))) {
+		$uses_test_db = true;
+		break;
+	}
+}
+if ($uses_test_db && $debug_on) {
 	try {
 		if (!TestDatabaseHelper::isInSync()) {
 			$r = TestDatabaseHelper::copy(TestDatabaseHelper::MODE_STRUCTURE);
 			$test_db_refresh = $r['success']
-				? 'test database was behind live - refreshed (structure copy) before the test-db suites ran'
+				? 'test database was behind live - refreshed (structure copy) before the suites that use it ran'
 				: 'test database is behind live and the refresh FAILED: ' . $r['message'];
 		}
 	} catch (\Throwable $e) {

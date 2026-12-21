@@ -1832,3 +1832,13 @@
 	$migration['migration_file'] = NULL;
 	$migration['migration_sql'] = "UPDATE amu_admin_menus SET amu_setting_activate = 'products_active' WHERE amu_slug = 'attribution' AND amu_defaultpage = 'admin_analytics_attribution' AND COALESCE(amu_setting_activate, '') = ''";
 	$migrations[] = $migration;
+
+	// A photo whose decode ran out of time was refused its sizes for good;
+	// such a refusal lapses after a day. The ones already recorded lapse at
+	// once. Idempotent.
+	$migration = array();
+	$migration['database_version'] = '260';
+	$migration['test'] = NULL;
+	$migration['migration_file'] = NULL;
+	$migration['migration_sql'] = "UPDATE fbb_file_blobs SET fbb_variant_retry_time = now() AT TIME ZONE 'UTC' WHERE fbb_variant_refused LIKE 'The image took longer than %' AND fbb_variant_retry_time IS NULL";
+	$migrations[] = $migration;

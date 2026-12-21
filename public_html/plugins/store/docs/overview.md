@@ -23,6 +23,7 @@ The plugin is free for noncommercial use (`license: PolyForm-Noncommercial-1.0.0
 | `includes/FulfillmentRegistry.php` | Post-purchase fulfillment providers. A product carries `pro_fulfillment_provider` + `pro_fulfillment_ref`; checkout resolves the provider at charge time. A plugin offers a provider by declaring it in its `plugin.json` under `contracts` as `store.fulfillment` (`{ "key": ..., "class": ... }`, a class implementing `FulfillmentProvider`); the store declares that contract, and `store.checkout_requirement`, under `ownContracts` in its own. event_manager declares `event_registration`. A provider's `fulfill()` may return `after_purchase_message` (HTML): what the buyer is told about that line on the confirmation page and in its receipt, in place of the product's fixed message, for a purchase that needs something next (a hosting site waiting for its Linode connection says to connect first) |
 | `includes/StripeHelper.php` / `PaypalHelper.php` | Payment provider clients |
 | `includes/requirements/` | Product requirements (data collected from buyers at checkout) — see [Product Requirements](product_requirements.md) |
+| `includes/StripeAccountIds.php` | Keeps the Stripe ids in use with the account the keys belong to — see [The Stripe account behind the ids](#the-stripe-account-behind-the-ids) |
 | `data/stripe_customers_class.php` | User ↔ Stripe customer mapping (`StripeCustomer::GetForUser()`) |
 | `includes/SubscriptionEmails.php` | Every email the store sends a subscriber about a subscription — see [Subscription emails](#subscription-emails) |
 | `tasks/` | `ReconcileSubscriptions` (daily backstop against the payment providers), `SubscriptionRenewalReminders` scheduled tasks |
@@ -262,6 +263,25 @@ version's own amount (`prv_version_price`), interval and trial, and stores it.
 Called with any other amount (a coupon-discounted or buyer-priced line), it
 finds or creates a Stripe price at that amount for that one charge and never
 writes the version.
+
+### The Stripe account behind the ids
+
+Every Stripe id the site keeps (`pro_stripe_product_id`, `prv_stripe_price_id`,
+`stc_customer_id`, the `store_stripe_portal_configuration_*` settings, and the
+`_test` one of each) is known only to the Stripe account that made it.
+`StripeAccountIds::settle()` runs before one is used: when a mode's keys belong
+to another account than the ids in use, it files those ids under their own
+account in `ski_stripe_kept_ids` and puts back any kept for the new one.
+While Stripe does not answer whose keys they are, a kept id is still used and no
+new one is made. Whatever has no id in the new account gets one at its next checkout, so a site's
+Stripe account is changed by saving the new keys, and going back finds the old
+account's products and customers. Subscriptions do not move: one started in an
+account is billed there, and the site reaches it only with that account's keys.
+
+The settings `store_stripe_account_live` and `_test` record the account the ids
+in use belong to and a fingerprint of the key it was read with, so Stripe is
+asked once for each key. A restricted key has to be able to read its account;
+one that may not leaves the ids as they are and says so in the error log.
 
 ### Requirement-contributed companion lines
 

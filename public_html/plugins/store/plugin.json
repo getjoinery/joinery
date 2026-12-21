@@ -1,6 +1,6 @@
 {
     "name": "Store",
-    "version": "1.0.19",
+    "version": "1.0.20",
     "ownContracts": {
         "fulfillment": {
             "summary": "delivers what a customer bought",
@@ -584,6 +584,20 @@
             "default": "",
             "group": "stripe",
             "label": "Stripe billing portal configuration (test)",
+            "helptext": "As above, for Stripe test mode."
+        },
+        {
+            "name": "store_stripe_account_live",
+            "default": "",
+            "group": "stripe",
+            "label": "Stripe account of the stored ids (live)",
+            "helptext": "Set by the store: the Stripe account its live product, price and customer ids belong to. When the live keys belong to another account, those ids are set aside and the new account gets its own."
+        },
+        {
+            "name": "store_stripe_account_test",
+            "default": "",
+            "group": "stripe",
+            "label": "Stripe account of the stored ids (test)",
             "helptext": "As above, for Stripe test mode."
         },
         {

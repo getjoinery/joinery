@@ -5,7 +5,7 @@
 # env: dev-only
 # needs: []
 # timeout: 180
-# covers: [maintenance_scripts/sysadmin_tools/restore_database.sh, maintenance_scripts/sysadmin_tools/backup_database.sh, maintenance_scripts/sysadmin_tools/_dump_without_owners.sh, maintenance_scripts/install_tools/_pg_admin.sh, maintenance_scripts/install_tools/_config_value.php]
+# covers: [public_html/tests/lib/scratch_databases.sh, maintenance_scripts/sysadmin_tools/restore_database.sh, maintenance_scripts/sysadmin_tools/backup_database.sh, maintenance_scripts/sysadmin_tools/_dump_without_owners.sh, maintenance_scripts/install_tools/_pg_admin.sh, maintenance_scripts/install_tools/_config_value.php]
 #
 # The single restore engine (maintenance_scripts/sysadmin_tools/restore_database.sh)
 # is the code every restore path now delegates to, yet nothing ever EXECUTED a
@@ -72,6 +72,12 @@ if ! psql -U postgres -c "SELECT 1;" >/dev/null 2>&1; then
     echo "RESULT: PASS 0 0"
     exit 0
 fi
+
+# What a killed run of this gate left behind.
+# shellcheck source=/dev/null
+. "$ROOT/public_html/tests/lib/scratch_databases.sh"
+PGUSER=postgres reclaim_scratch_databases jt_rt_src jt_rt_dst
+PGUSER=postgres reclaim_scratch_roles "jt_rt_role_" "Jt Rt Role "
 
 SUF=$$
 SRC="jt_rt_src_$SUF"

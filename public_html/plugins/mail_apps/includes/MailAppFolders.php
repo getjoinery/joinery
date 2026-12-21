@@ -35,6 +35,8 @@
  * change made in the web reader while no mail program was connected is found
  * on the next reconcile, and mailbox needs to know none of this.
  *
+ * @version 1.1.2 - a large numbering refreshes the statistics before the next step joins the numbers to the
+ *                messages: believed empty, that join made a first sync of 100,000 messages run for hours
  * @version 1.1.1 - a large numbering refreshes the statistics of the messages table too: believed empty (its
  *                mail deleted, then a mailbox imported) it made the full listing a nested loop of minutes
  * @version 1.1.0 - no All Mail; a label:<id> key names only the mailbox's own label
@@ -217,6 +219,29 @@ class MailAppFolders {
 
 	// ── reconcile ───────────────────────────────────────────────────────────
 
+	/** From how many rows numbered or expunged at once the planner is told. */
+	const ANALYZE_FROM = 1000;
+
+	/**
+	 * After a large change (a first sync, a format reset) the planner's picture
+	 * of these tables is badly out of date until autovacuum catches up. Many new
+	 * numbers mean many new messages, so the messages table's picture is as old:
+	 * planned on an empty one, a join of the two compares every number with every
+	 * message, for minutes or hours. Inside a transaction a failure is undone
+	 * alone, so it never costs the sync.
+	 */
+	private static function analyze(PDO $db, string $tables): void {
+		$inside = $db->inTransaction();
+		try {
+			if ($inside) { $db->exec('SAVEPOINT mail_app_analyze'); }
+			$db->exec('ANALYZE ' . $tables);
+			if ($inside) { $db->exec('RELEASE SAVEPOINT mail_app_analyze'); }
+		} catch (\Throwable $e) {
+			if ($inside) { $db->exec('ROLLBACK TO SAVEPOINT mail_app_analyze'); }
+			error_log('MailAppFolders: ANALYZE failed: ' . $e->getMessage());
+		}
+	}
+
 	/**
 	 * Reconcile one folder (see the class comment). Returns the folder's state
 	 * afterwards.
@@ -275,8 +300,8 @@ class MailAppFolders {
 			// size. A NOT IN subquery is hashed only while it fits work_mem —
 			// about 260,000 numbers — and above that is re-run per message. What
 			// made the anti-join slow once was stale statistics after a bulk
-			// numbering (a nested loop, 100,000 x 100,000); the ANALYZE after a
-			// large reconcile, below, keeps the planner's picture current.
+			// numbering (a nested loop, 100,000 x 100,000); analyze(), after a
+			// large numbering or expunge, keeps the planner's picture current.
 			$numbered_sql = "NOT EXISTS (SELECT 1 FROM mau_mail_app_uids
 				WHERE mau_iea_inbound_email_alias_id = ? AND mau_folder = ? AND mau_expunged_time IS NULL
 				  AND mau_iem_inbound_email_message_id = iem_inbound_email_message_id)";
@@ -297,6 +322,10 @@ class MailAppFolders {
 				$stmt->execute(array($alias, $key, $uidnext, $m, $alias, $key));
 				$numbered = $stmt->rowCount();
 				$uidnext += $numbered;
+				// Before the next step joins the numbers to the messages.
+				if ($numbered >= self::ANALYZE_FROM) {
+					self::analyze($db, 'mau_mail_app_uids, iem_inbound_email_messages');
+				}
 			} else {
 				$numbered = 0;
 			}
@@ -383,18 +412,8 @@ class MailAppFolders {
 			throw $e;
 		}
 
-		// After a large change (a first sync, a format reset) the planner's
-		// picture of the numbers table is badly out of date until autovacuum
-		// catches up; refresh it now so the next poll plans on the truth. Many
-		// new numbers mean many new messages, so the messages table's picture is
-		// as old: planned on an empty one, the full listing (rows()) compares
-		// every number with every message.
-		if ($numbered + count($expunged) >= 1000) {
-			try {
-				$db->exec('ANALYZE mau_mail_app_uids' . ($numbered >= 1000 ? ', iem_inbound_email_messages' : ''));
-			} catch (\Throwable $e) {
-				error_log('MailAppFolders: ANALYZE failed: ' . $e->getMessage());
-			}
+		if (count($expunged) >= self::ANALYZE_FROM) {
+			self::analyze($db, 'mau_mail_app_uids');
 		}
 
 		sort($expunged);

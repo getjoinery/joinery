@@ -5,7 +5,7 @@
 # env: dev-only
 # needs: []
 # timeout: 300
-# covers: [maintenance_scripts/sysadmin_tools/restore_chain.sh, public_html/includes/SiteCensus.php, maintenance_scripts/sysadmin_tools/backup_envelope.php, maintenance_scripts/sysadmin_tools/backup_files.sh, maintenance_scripts/sysadmin_tools/backup_database.sh, maintenance_scripts/sysadmin_tools/restore_database.sh, maintenance_scripts/sysadmin_tools/reconcile_site.sh, maintenance_scripts/install_tools/_restore_guard.sh, public_html/utils/restore_objects.php]
+# covers: [public_html/tests/lib/scratch_databases.sh, maintenance_scripts/sysadmin_tools/restore_chain.sh, public_html/includes/SiteCensus.php, maintenance_scripts/sysadmin_tools/backup_envelope.php, maintenance_scripts/sysadmin_tools/backup_files.sh, maintenance_scripts/sysadmin_tools/backup_database.sh, maintenance_scripts/sysadmin_tools/restore_database.sh, maintenance_scripts/sysadmin_tools/reconcile_site.sh, maintenance_scripts/install_tools/_restore_guard.sh, public_html/utils/restore_objects.php]
 #
 # A copy onto new hardware, end to end on throwaway projects and databases
 # (specs/site_copy.md WP2 and WP3): a chain of a source project, restored with
@@ -55,6 +55,11 @@ TEMPLATE_DB="test_${TEMPLATE_DB}"
 if ! psql -U "${PGUSER:-postgres}" -d "$TEMPLATE_DB" -XtAc "SELECT 1" >/dev/null 2>&1; then
     echo "  SKIP: no test database ($TEMPLATE_DB) to take a schema from"; finish
 fi
+
+# What a killed run of this gate left behind.
+# shellcheck source=/dev/null
+. "$ROOT/public_html/tests/lib/scratch_databases.sh"
+reclaim_scratch_databases jt_copy jt_copy_src
 
 PROJ="jt_copy_$$"            # the site's name on both machines, and the target's database
 SRC_DB="jt_copy_src_$$"      # the source's database

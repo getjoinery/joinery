@@ -5,7 +5,7 @@
 # env: dev-only
 # needs: []
 # timeout: 300
-# covers: [maintenance_scripts/sysadmin_tools/restore_chain.sh, maintenance_scripts/sysadmin_tools/restore_database.sh, maintenance_scripts/sysadmin_tools/backup_files.sh, maintenance_scripts/sysadmin_tools/backup_database.sh]
+# covers: [public_html/tests/lib/scratch_databases.sh, maintenance_scripts/sysadmin_tools/restore_chain.sh, maintenance_scripts/sysadmin_tools/restore_database.sh, maintenance_scripts/sysadmin_tools/backup_files.sh, maintenance_scripts/sysadmin_tools/backup_database.sh]
 #
 # A chain restore finishes with its own release's tools (B23).
 #
@@ -48,6 +48,11 @@ fi
 if ! psql -U "${PGUSER:-postgres}" -XtAc "SELECT 1" >/dev/null 2>&1; then
     echo "  SKIP: no postgres connection available"; finish
 fi
+
+# What a killed run of this gate left behind.
+# shellcheck source=/dev/null
+. "$ROOT/public_html/tests/lib/scratch_databases.sh"
+reclaim_scratch_databases jt_owntools jt_owntools_src
 
 PROJ="jt_owntools_$$"          # the site's name, and the restored database
 SRC_DB="jt_owntools_src_$$"    # the database the chain was taken of

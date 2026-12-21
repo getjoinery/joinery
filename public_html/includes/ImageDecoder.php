@@ -72,6 +72,8 @@ class ImageDecodeRefused extends RuntimeException {
 	public $ceiling_mb = null;
 	/** @var bool true when the same decode may well succeed later (the site was out of memory just then) */
 	public $transient = false;
+	/** @var int seconds until the same decode is worth trying again, when the refusal is worth keeping till then; 0 = it stands */
+	public $retry_after = 0;
 }
 
 /**

@@ -126,6 +126,43 @@ class StripeHelper {
 	}
 
 	/**
+	 * Make the Stripe ids in use the ones of the account the keys belong to
+	 * (StripeAccountIds). Called before an id is made at Stripe and kept, which
+	 * must not happen while whose keys they are is unknown.
+	 *
+	 * @throws Throwable what Stripe said, when it does not answer that
+	 */
+	public function settle_account(): void {
+		StripeAccountIds::settle($this->stripe, (string)$this->api_secret_key, (bool)$this->test_mode);
+	}
+
+	/**
+	 * The same before a kept id is only read. With no answer from Stripe the
+	 * kept id stands: the call it is read for meets Stripe itself.
+	 */
+	private function settle_account_if_answered(): void {
+		try {
+			$this->settle_account();
+		} catch (\Exception $e) {
+			error_log('StripeHelper: whose keys these are could not be settled (' . get_class($e) . '): ' . $e->getMessage());
+		}
+	}
+
+	/**
+	 * The Stripe id in use on a row, from the database: a row loaded before
+	 * another request changed the account's ids still holds the old one. An id
+	 * set on the row and not saved yet is the caller's own, and kept.
+	 */
+	private function id_in_use($row, string $column): string {
+		$this->settle_account_if_answered();
+		if ($row->key && !in_array($column, $row->changed_columns(), true)) {
+			$class = get_class($row);
+			$row->set_as_stored($column, (new $class($row->key, TRUE))->get($column));
+		}
+		return (string)$row->get($column);
+	}
+
+	/**
 	 * Get the validated Stripe client for direct API calls
 	 * @return \Stripe\StripeClient Validated Stripe client using secret key
 	 * @throws StripeHelperException if not initialized
@@ -723,6 +760,7 @@ class StripeHelper {
 	}
 
 	public function get_customer($user, $return_type='object') {
+		$this->settle_account();
 		// Stripe's SDK drops a null parameter, so a search with no email would be an
 		// unfiltered list and its first customer someone else's: an account with
 		// no email is never looked up, only created (get_or_create_stripe_customer).
@@ -768,6 +806,7 @@ class StripeHelper {
 	 * lives in the store-owned stc_stripe_customers table, not the users table.
 	 */
 	public function read_customer_id($user) {
+		$this->settle_account_if_answered();
 		require_once(PathHelper::getIncludePath('plugins/store/data/stripe_customers_class.php'));
 		$sc = StripeCustomer::GetForUser($user->key);
 		return $this->test_mode ? $sc->get('stc_customer_id_test') : $sc->get('stc_customer_id');
@@ -786,6 +825,7 @@ class StripeHelper {
 	}
 
 	public function create_customer_at_stripe($user, $return_type='object') {
+		$this->settle_account();
 		$name = trim($user->get('usr_first_name') . ' ' . $user->get('usr_last_name'));
 		$params = array(
 			'name' => $name,
@@ -1205,6 +1245,7 @@ class StripeHelper {
 	 * price id is not asked: it may be a coupon's.
 	 */
 	public function item_bills_line($item, $line): bool {
+		$this->settle_account_if_answered();
 		$product = new Product((int)$line->get('odi_pro_product_id'), TRUE);
 		if (!$product->key) {
 			return false;
@@ -1577,6 +1618,7 @@ class StripeHelper {
 	 * named; a feature not named is off). Null when Stripe would not answer.
 	 */
 	public function portal_configuration_id(bool $refresh = false): ?string {
+		$this->settle_account_if_answered();
 		$setting = 'store_stripe_portal_configuration_' . ($this->test_mode ? 'test' : 'live');
 		$kept = trim((string)Globalvars::get_instance()->get_setting($setting, false, true));
 		if ($kept !== '' && !$refresh) {
@@ -1584,6 +1626,7 @@ class StripeHelper {
 		}
 		$id = null;
 		try {
+			$this->settle_account();
 			foreach ($this->client()->billingPortal->configurations->all(['active' => true, 'limit' => 100])->data as $config) {
 				if ((string)($config->metadata['joinery_portal'] ?? '') === self::PORTAL_CONFIG_MARK) {
 					$id = (string)$config->id;
@@ -1703,12 +1746,13 @@ class StripeHelper {
 	 */
 	public function ensure_stripe_product($product){
 		$column = $this->test_mode ? 'pro_stripe_product_id_test' : 'pro_stripe_product_id';
-		$stripe_product_id = (string)$product->get($column);
+		$stripe_product_id = $this->id_in_use($product, $column);
 		if($stripe_product_id !== ''){
 			return $stripe_product_id;
 		}
 
 		try{
+			$this->settle_account();
 			$stripe_product = $this->create_product(array('name' => $product->get('pro_name')));
 		}
 		catch (Exception $e) {
@@ -1751,6 +1795,8 @@ class StripeHelper {
 		$amount_cents = (int)round((float)$price * 100);
 		$is_canonical = ($amount_cents === (int)round((float)$version_price * 100));
 
+		$price_id_field = $this->test_mode ? 'prv_stripe_price_id_test' : 'prv_stripe_price_id';
+		$stored_id = $this->id_in_use($product_version, $price_id_field);
 		$product = new Product($product_version->get('prv_pro_product_id'), TRUE);
 		
 		$settings = Globalvars::get_instance();
@@ -1775,9 +1821,7 @@ class StripeHelper {
 			SystemBase::server_initiated_write(function () use ($product) { $product->save(); });
 		}
 
-		$price_id_field = $this->test_mode ? 'prv_stripe_price_id_test' : 'prv_stripe_price_id';
-		$stored_id = (string)$product_version->get($price_id_field);
-		
+
 		//FIND AN ACTIVE PRICE OF THIS PRODUCT AT THIS AMOUNT, INTERVAL AND TRIAL
 		$stripe_prices = $this->client()->prices->all([
 			'product' => $stripe_product_id,

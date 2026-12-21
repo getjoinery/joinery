@@ -40,6 +40,7 @@
  * hash of the manifest body answers "has the content changed" directly, with
  * nothing to keep in step.
  *
+ * @version 1.52 - carries render_vhost.sh and the proxy templates: a container host keeps its sites' proxy vhosts current
  * @version 1.51 - carries php_sandbox.sh, the script of the two PHP fence words of agent 1.155.0
  * @version 1.50 - carries top_processes.sh, the machine word of agent 1.153.0
  * @version 1.49 - carries kernel_module.sh, the machine word of agent 1.152.0
@@ -386,6 +387,20 @@ class SupportBundlePublisher {
 		'maintenance_scripts/install_tools/_kernel_settings.sh',
 		// The machine's swap: compressed memory, never a disk (B32).
 		'maintenance_scripts/install_tools/host_swap.sh',
+		// The proxy vhosts of the machine's container sites: the renderer, the
+		// render it shares with the installer, the template, and every proxy
+		// template shipped before it, which is how it knows an old vhost is ours.
+		'maintenance_scripts/install_tools/render_vhost.sh',
+		'maintenance_scripts/install_tools/_vhost_render.sh',
+		'maintenance_scripts/install_tools/default_proxy_vhost.conf',
+		'maintenance_scripts/install_tools/vhost_history/default_proxy_vhost-1.00.conf',
+		'maintenance_scripts/install_tools/vhost_history/default_proxy_vhost-1.01-308.conf',
+		'maintenance_scripts/install_tools/vhost_history/default_proxy_vhost-1.01.conf',
+		'maintenance_scripts/install_tools/vhost_history/default_proxy_vhost-1.02.conf',
+		'maintenance_scripts/install_tools/vhost_history/default_proxy_vhost-1.03.conf',
+		'maintenance_scripts/install_tools/vhost_history/default_proxy_vhost-1.03a.conf',
+		'maintenance_scripts/install_tools/vhost_history/default_proxy_vhost-1.04.conf',
+		'maintenance_scripts/install_tools/vhost_history/default_proxy_vhost-1.05.conf',
 		'maintenance_scripts/install_tools/install_host_converger.sh',
 		'public_html/includes/cloudflare_ip_ranges.txt',
 		// host_housekeeping.sh runs proxy_default_site.sh install on a

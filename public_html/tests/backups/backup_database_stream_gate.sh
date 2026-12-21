@@ -5,7 +5,7 @@
 # env: dev-only
 # timeout: 180
 # needs: []
-# covers: [maintenance_scripts/sysadmin_tools/backup_database.sh, maintenance_scripts/install_tools/_pg_admin.sh, maintenance_scripts/install_tools/_config_value.php]
+# covers: [public_html/tests/lib/scratch_databases.sh, maintenance_scripts/sysadmin_tools/backup_database.sh, maintenance_scripts/install_tools/_pg_admin.sh, maintenance_scripts/install_tools/_config_value.php]
 #
 # backup_database.sh: pg_dump | gzip | openssl in one pipeline, and a stream
 # mode that puts the encrypted dump on stdout.
@@ -62,6 +62,11 @@ if ! psql -U "${PGUSER:-postgres}" -c 'select 1' >/dev/null 2>&1; then
     echo "RESULT: PASS 0 0"
     exit 0
 fi
+
+# What a killed run of this gate left behind.
+# shellcheck source=/dev/null
+. "$ROOT/public_html/tests/lib/scratch_databases.sh"
+reclaim_scratch_databases jyds_src jyds_dst
 
 SRC="jyds_src_$$"
 DST="jyds_dst_$$"

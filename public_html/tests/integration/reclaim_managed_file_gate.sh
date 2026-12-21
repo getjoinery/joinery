@@ -98,6 +98,16 @@ out="$(run apache_site 2>&1)"
 chk "the runner saw the marker naming the copy" "$(printf '%s\n' "$out" | grep -c "marker names: $REC/etc_apache2_sites-available_mysite.conf.reclaimed-")" "1"
 chk "and the marker is gone afterwards" "$([ -e "$REC/vhost-pending.mysite" ] && echo left || echo gone)" "gone"
 
+echo "=== A vhost its owner put back is not called the platform's ==="
+cat > "$SITE/maintenance_scripts/install_tools/_plugin_installers_start.sh" <<STUB
+#!/bin/bash
+echo "\$*" >> "$T/runner.calls"
+cp "\$(cat "$REC/vhost-pending.mysite")" "$FS/etc/apache2/sites-available/mysite.conf"
+STUB
+echo "<VirtualHost *:80>" > "$FS/etc/apache2/sites-available/mysite.conf"
+out="$(run apache_site 2>&1)"
+chk "the last line says it is the same as before" "$(printf '%s\n' "$out" | tail -1 | grep -c 'is the same as before'):$(printf '%s\n' "$out" | grep -c "the platform's again")" "1:0"
+
 echo "=== The move waits for the runner's lock ==="
 echo "held" > "$FS/etc/apache2/mods-available/mpm_event.conf"
 ( exec 9>>"$SITE/cache/host_installers.lock"; flock 9; sleep 1.8 ) &

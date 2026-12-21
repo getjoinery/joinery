@@ -70,6 +70,14 @@ function undefvar_cache_dir(): string {
 	return $dir;
 }
 
+/** How large Psalm's cache may grow before a run starts it afresh. */
+const UNDEFVAR_CACHE_LIMIT_BYTES = 8 * 1024 * 1024 * 1024;
+
+/** What Psalm's cache takes on disk; 0 when it cannot be measured. */
+function undefvar_cache_bytes(string $cache): int {
+	return (int)shell_exec('du -sk ' . escapeshellarg($cache) . ' 2>/dev/null') * 1024;
+}
+
 /**
  * The repo-relative PHP files a check covers out of a changed set: existing
  * files under public_html/ or maintenance_scripts/, not vendored code, specs
@@ -235,6 +243,13 @@ function undefvar_check(array $files, string $repo_root, string $work, string $c
 	}
 	$xml .= "</extraFiles>\n</psalm>\n";
 	file_put_contents($work . '/psalm.xml', $xml);
+
+	// Psalm keeps every version of every file it has read and removes none: 1
+	// to 4 GB a day here. Past the limit the whole cache goes, never a part,
+	// since its folders refer to each other.
+	if (undefvar_cache_bytes($cache) > UNDEFVAR_CACHE_LIMIT_BYTES) {
+		exec('nice ' . escapeshellarg($bin) . ' -c ' . escapeshellarg($work . '/psalm.xml') . ' --clear-cache 2>&1');
+	}
 
 	$report = $work . '/report.json';
 	@unlink($report);

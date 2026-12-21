@@ -783,6 +783,7 @@ check(is_file($history_dir . '/default_virtualhost-2.11.conf'), 'vhost_history c
 check(preg_match_all('/<Directory \/var\/www\/html\/\{\{SITE_NAME\}\}(?:_test)?\/public_html>(?:(?!<\/Directory>).)*?\n\s*DirectorySlash Off\n/s', $t210) === 2,
     'DirectorySlash Off in both public_html blocks');
 check(is_file($history_dir . '/default_virtualhost-2.12.conf'), 'vhost_history carries 2.12');
+check(is_file($history_dir . '/default_virtualhost-2.13.conf'), 'vhost_history carries 2.13');
 $oe = (string)file_get_contents(PathHelper::getIncludePath('plugins/office_editor/provisioning/install_office_editor.sh'));
 check(strpos($oe, "ProxyPass http://127.0.0.1:9980/cool upgrade=websocket retry=0 disablereuse=On nocanon\n") !== false,
     'the office editor proxies /cool with nocanon');
@@ -830,7 +831,7 @@ if ($cool_rule !== '') {
     }
 }
 
-foreach (array('default_virtualhost.conf' => '2.13', 'default_proxy_vhost.conf' => '1.05') as $tpl => $ver) {
+foreach (array('default_virtualhost.conf' => '2.14', 'default_proxy_vhost.conf' => '1.06') as $tpl => $ver) {
     $t = (string)file_get_contents($tools_dir . '/' . $tpl);
     check(strpos($t, '#Version ' . $ver) === 0, "$tpl is $ver");
     preg_match_all('/<VirtualHost [^>]*:443>(.*?)<\/VirtualHost>/s', $t, $hosts);
@@ -3899,6 +3900,7 @@ check(is_file($history_dir . '/default_proxy_vhost-1.03.conf'),
 	'vhost_history carries proxy 1.03 so a Docker host\'s vhosts adopt before 1.04 is applied');
 check(is_file($history_dir . '/default_proxy_vhost-1.04.conf'),
 	'vhost_history carries proxy 1.04 so a Docker host\'s vhosts adopt before 1.05 is applied');
+check(is_file($history_dir . '/default_proxy_vhost-1.05.conf'), 'and proxy 1.05');
 
 // The gate exists and is declared, so the runner runs it.
 $hk_gate = PathHelper::getIncludePath('tests/integration/host_housekeeping_gate.sh');
@@ -3975,7 +3977,7 @@ foreach ([
     check(strpos($bundle_src, "'" . $bundled . "',") !== false,
         "the support bundle carries $bundled");
 }
-foreach (['install_parser_jail.sh', 'render_vhost.sh', 'fix_permissions.sh', '_config_secrets.sh'] as $site_only) {
+foreach (['install_parser_jail.sh', 'fix_permissions.sh', '_config_secrets.sh'] as $site_only) {
     check(strpos($bundle_src, "'maintenance_scripts/install_tools/$site_only'") === false,
         "and not the site installer $site_only (a site installer in the bundle would run on a machine with no site)");
 }
@@ -3989,8 +3991,12 @@ $runner_machine = (string)file_get_contents(dirname(PathHelper::getRootDir())
     . '/maintenance_scripts/install_tools/_plugin_installers_start.sh');
 check(preg_match('/^HOST_INSTALLERS="[^"]*install_agent\.sh/m', $runner_machine) === 0,
     '  and the runner never runs it as a host installer on a machine with no site');
-check(preg_match('/^HOST_INSTALLERS="host_housekeeping\.sh host_swap\.sh install_host_converger\.sh"$/m', $runner_machine) === 1,
-    'the runner names the host installer set: housekeeping, the swap and the host timer, nothing else');
+check(preg_match('/^HOST_INSTALLERS="host_housekeeping\.sh host_swap\.sh render_vhost\.sh install_host_converger\.sh"$/m', $runner_machine) === 1,
+    'the runner names the host installer set: housekeeping, the swap, its sites\' proxy vhosts and the host timer, nothing else');
+foreach (array_merge(array('render_vhost.sh', '_vhost_render.sh', 'default_proxy_vhost.conf'),
+		array_map(function ($f) { return 'vhost_history/' . basename($f); }, glob($tools_dir . '/vhost_history/default_proxy_vhost-*.conf') ?: array())) as $carried) {
+	check(strpos($bundle_src, "'maintenance_scripts/install_tools/$carried',") !== false, "  and the bundle carries $carried, which the vhost render reads");
+}
 check(strpos($bundle_src, "'maintenance_scripts/install_tools/host_swap.sh'") !== false,
     'and the support bundle carries the swap installer a machine runs');
 check(preg_match('/^HOST_PLUGIN_INSTALLERS="mail_apps\/provisioning\/install_mail_gateway\.sh"$/m', $runner_machine) === 1,
@@ -4778,7 +4784,7 @@ check(strpos($render_src_b1, '. "${SCRIPT_DIR}/_vhost_render.sh"') !== false
 $b1_dirs = strpos($init_src_b1, 'if ! vhost_is_companion_test_site "$SITE_ROOT"; then');
 check($b1_dirs !== false && $b1_dirs < strpos($init_src_b1, 'site_data_on_data_root "${SITENAME}_test" logs'),
     '_site_init.sh makes the <site>_test folders and logs bind only for a site that is not itself a companion test site');
-check(preg_match('/if ! vhost_is_companion_test_site "\$\{SITE_ROOT\}"; then\s+mkdir -p "\$\{SITE_ROOT\}_test\/public_html"/', $render_src_b1) === 1,
+check(preg_match('/if \[\[ \"\$\{PROXY\}\" == 0 \]\] && ! vhost_is_companion_test_site "\$\{SITE_ROOT\}"; then\s+mkdir -p "\$\{SITE_ROOT\}_test\/public_html"/', $render_src_b1) === 1,
     'and render_vhost.sh likewise');
 $inst_b1 = (string)file_get_contents($tools_dir . '/install.sh');
 $name_check = strpos($inst_b1, 'if ! [[ "$SITENAME" =~ ^[a-z0-9][a-z0-9_-]{1,49}$ ]]; then');

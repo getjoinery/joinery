@@ -75,7 +75,10 @@ section('One render, recorded, on every path that changes a domain');
 check(preg_match('/^vhost_install\(\) \{/m', $install) === 1, '_vhost_install.sh defines vhost_install');
 check(strpos($install, '. "${BASH_SOURCE[0]%/*}/_vhost_render.sh"') !== false, 'it renders with _vhost_render.sh, the converge\'s render');
 check(strpos($install, '/etc/apache2/sites-available/.${sitename}.conf.rendered') !== false
-	&& strpos($render, 'STATE="/etc/apache2/sites-available/.${SITENAME}.conf.rendered"') !== false,
+	&& preg_match('/^state_of\(\) \{.*\}$/m', $render, $state_of) === 1
+	&& strpos($render, 'APACHE_ETC="/etc/apache2"') !== false
+	&& trim((string)shell_exec('bash -c ' . escapeshellarg($state_of[0] . '; state_of /etc/apache2/sites-available/mysite.conf')))
+		=== '/etc/apache2/sites-available/.mysite.conf.rendered',
 	'it records the render where render_vhost.sh reads its last one');
 check(strpos($install, 'apache2ctl -t') !== false && strpos($install, 'cp -p "${previous}" "${conf}"') !== false,
 	'a render Apache cannot parse is refused and the previous file put back');
