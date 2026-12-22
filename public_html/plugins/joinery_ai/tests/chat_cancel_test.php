@@ -157,6 +157,18 @@ check(($res4['stop_reason'] ?? '') === 'end_turn', 'a normal generation ends end
 check($ctx4->isCancelRequested() === false, 'the control row was never flagged');
 
 // ==========================================================================
+section('A refusal ends the turn as a refusal, not as a finished empty answer');
+$msg_r = $make_running_msg((int)$convA->key);
+$prov_ref = new class extends FakeLlmProvider {
+    public function createMessageStreamed(array $params, callable $onTextDelta, ?callable $shouldAbort = null): array {
+        $this->calls++;
+        return ['stop_reason' => 'refusal', 'content' => [], 'usage' => []];
+    }
+};
+$res_r = AgentLoop::run($prov_ref->resolution('stub'), $SYSTEM, $HISTORY, [], new ChatTurnContext($convA, $uidA, (int)$msg_r->key), 3, 1000);
+check(($res_r['stop_reason'] ?? '') === 'refusal' && $prov_ref->calls === 1, 'a refusal with no tool call stops as refusal', $res_r['stop_reason'] ?? '');
+
+// ==========================================================================
 section('Finalize writes CANCELLED, keeps the partial, clears the flag');
 $msg5 = $make_running_msg((int)$convA->key, 'half an answer');
 AiConversationMessage::updateColumns((int)$msg5->key, ['aim_cancel_requested' => true]);

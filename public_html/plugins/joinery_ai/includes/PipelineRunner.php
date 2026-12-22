@@ -25,6 +25,7 @@ require_once(PathHelper::getIncludePath('plugins/joinery_ai/includes/llm/LlmProv
  *   provider_error -> the provider stopped answering mid-drain; the items
  *     already judged and the tokens already spent travel with the result
  *
+ * @version 1.4 - an item the model declines is skipped at once; a retry after an empty answer sends no empty turn
  * @version 1.3 - a provider failure is recorded with LlmProviderException::recordedError()
  * @version 1.2
  * @changelog 1.2 - systemText(): the system prompt as text, public, for a run
@@ -250,6 +251,11 @@ class PipelineRunner {
             $cw += (int)($usage['cache_creation_input_tokens'] ?? 0);
             $cr += (int)($usage['cache_read_input_tokens'] ?? 0);
 
+            // The model declined this item. Asked again it would decline again.
+            if (($response['stop_reason'] ?? '') === 'refusal') {
+                return [null, $in, $out, $cw, $cr, 'the model declined to judge this item'];
+            }
+
             $text = self::responseText($response);
             [$verdict, $error] = self::parseVerdict($text, $verdict_descriptor, $job);
 
@@ -259,7 +265,8 @@ class PipelineRunner {
 
             $last_error = $error;
             if ($attempt < self::MAX_VERDICT_ATTEMPTS) {
-                $messages[] = ['role' => 'assistant', 'content' => $text];
+                // An empty turn is refused by the provider, and that would end the drain.
+                if (trim($text) !== '') $messages[] = ['role' => 'assistant', 'content' => $text];
                 $messages[] = ['role' => 'user', 'content' =>
                     "That response was invalid: $error\n\nRespond again with ONLY the corrected JSON object."];
             }

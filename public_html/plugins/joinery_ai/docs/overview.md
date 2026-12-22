@@ -806,7 +806,7 @@ says so), whether it accepts `temperature`/`top_p` (`sampling`, default true;
 false for a model that refuses any non-default value), whether it can drive
 tools, its nominal `context` window, its attachment support, its per-Mtok `cost`
 (absent means free), per-model sampling `defaults`, and an optional `retired` flag.
-The Claude 5 models (Fable 5.1, Opus 5.5, Sonnet 5.5, Haiku 5.5) are `always` /
+The Claude 5 models (Fable 5.1, Opus 5.5, Sonnet 5.6, Sonnet 5.5, Haiku 5.5) are `always` /
 `adaptive` / no sampling, as is Claude Opus 4.7 apart from thinking `optional`. Every
 Claude entry accepts all five effort levels.
 `AiModelResolution::send()` applies the answering model's rules to each call

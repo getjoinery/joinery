@@ -382,6 +382,13 @@ check(is_array($last['content']) && ($last['content'][0]['cache_control'] ?? nul
 	&& strpos($last['content'][0]['text'], '(Asked from the page /admin/admin_backups)') === 0,
 	'the question carries its page and the conversation breakpoint');
 check(SupportTurn::requirement()->thinkingLevel() === 'medium', 'the desk asks its model to reason at medium');
+$default_model = (string)(SettingsDeclarations::get('support_desk_model')['default'] ?? '');
+$shipped_model = null;
+foreach (json_decode((string)file_get_contents(PathHelper::getIncludePath('plugins/joinery_ai/ai_endpoints.json')), true)['endpoints'] ?? array() as $endpoint) {
+	foreach ($endpoint['models'] ?? array() as $m) { if (($m['id'] ?? '') === $default_model) $shipped_model = $m; }
+}
+check($shipped_model !== null && !empty($shipped_model['tools']) && empty($shipped_model['retired']),
+	'the model a new desk starts with is in the shipped catalog, takes tools and is not retired', $default_model);
 $thread->load();
 check((int)$thread->get('sth_input_tokens') === 760 && (int)$thread->get('sth_output_tokens') === 90, 'the thread totals the turn');
 
@@ -449,6 +456,7 @@ $hist = SupportTurn::history(new AiConversation((int)$thread->get('sth_aic_conve
 $hist_text = json_encode($hist);
 check(strpos($hist_text, '[What you did in this answer: handed the thread to a person.]') !== false,
 	'the next turn sees what the earlier answer did, not only its words');
+check(strpos(SupportTurn::stopNote('refusal'), 'Ask for a person') !== false, 'a question the model declined offers a person');
 check(SupportTurn::actionsRecord(json_encode(array(
 		array('name' => 'search_docs', 'output' => 'x'),
 		array('name' => 'file_bug_report', 'output' => 'Filed as bug report #134 on this node. Tell the person it is filed.'),

@@ -308,6 +308,20 @@ $shipped = AiEndpointRegistry::modelsFor('anthropic')['claude-sonnet-5-5'] ?? nu
 check($shipped !== null && $shipped['effort_levels'] === $five, 'the shipped catalog gives Sonnet 5.5 all five levels',
     json_encode($shipped['effort_levels'] ?? null));
 
+$s56 = AiEndpointRegistry::modelsFor('anthropic')['claude-sonnet-5-6'] ?? null;
+check($s56 !== null && $s56['effort_levels'] === $five && empty($s56['retired']), 'the shipped catalog has Sonnet 5.6, with all five levels',
+    json_encode($s56['effort_levels'] ?? null));
+$sent = [];
+$m56 = AiModelResolution::forProvider(jai_recording_anthropic($thinking_sse, $sent), 'claude-sonnet-5-6', (array)$s56);
+$params = jai_min_params();
+$params['temperature'] = 0.3;
+$params['thinking'] = AiModelResolver::thinkingDirectiveFor((array)$s56, $req_at('medium'));
+$m56->send($params, static function (string $d): void {});
+$body = json_decode((string)$sent[0]['request']->getBody(), true);
+check(($body['model'] ?? '') === 'claude-sonnet-5-6' && ($body['thinking'] ?? null) === ['type' => 'adaptive']
+    && ($body['output_config'] ?? null) === ['effort' => 'medium'] && !isset($body['temperature']) && !isset($body['tool_choice']),
+    'as shipped it is asked by its name for adaptive thinking at a stated effort, with nothing it refuses', json_encode($body));
+
 $sent = [];
 $xh = AiModelResolution::forProvider(jai_recording_anthropic($thinking_sse, $sent), 'claude-sonnet-5-5',
     $claude5 + ['sampling' => false]);

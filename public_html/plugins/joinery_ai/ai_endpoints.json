@@ -391,6 +391,20 @@
                     "defaults": {"max_output_tokens": 32000}
                 },
                 {
+                    "id": "claude-sonnet-5-6",
+                    "effort_levels": ["low", "medium", "high", "xhigh", "max"],
+                    "label": "Claude Sonnet 5.6",
+                    "tier": "frontier",
+                    "thinking": "always",
+                    "thinking_style": "adaptive",
+                    "sampling": false,
+                    "tools": true,
+                    "context": 1000000,
+                    "attachments": {"vision": true, "document": true},
+                    "cost": {"input": 2.00, "output": 10.00, "cache_write": 2.50, "cache_read": 0.10},
+                    "defaults": {"max_output_tokens": 32000}
+                },
+                {
                     "id": "claude-haiku-5-5",
                     "effort_levels": ["low", "medium", "high", "xhigh", "max"],
                     "label": "Claude Haiku 5.5",

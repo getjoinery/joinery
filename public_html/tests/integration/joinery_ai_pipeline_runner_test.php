@@ -247,6 +247,30 @@ ok('exactly 3 items attempted before abort (6 calls: 2 per item)', $provider4->c
 $logged4 = (new MultiAipRecipeItemLog(['recipe_id' => (int)$recipe4->key]))->count_all();
 ok('3 items logged (d4 never attempted)', $logged4 === 3);
 
+// --- 3c. The model declines an item, or answers with nothing -----------------
+section('3c. a declined item is skipped, and an empty answer is asked again without an empty turn');
+FixtureJudgeJob::$items = [
+    ['item_key' => 'r1', 'digest' => 'item R1', 'label' => 'Item R1'],
+    ['item_key' => 'r2', 'digest' => 'item R2', 'label' => 'Item R2'],
+];
+FixtureJudgeJob::$recorded = [];
+[$recipe_r, $run_r, $ctx_r] = make_recipe_and_run($owner_uid, 5, 5000);
+$provider_r = new class extends FakeLlmProvider {
+    public $sent = [];
+    public function createMessageStreamed(array $params, callable $onTextDelta, ?callable $shouldAbort = null): array {
+        $this->sent[] = $params['messages'];
+        return [
+            ['stop_reason' => 'refusal', 'content' => [], 'usage' => []],   // r1: declined
+            ['stop_reason' => 'end_turn', 'content' => [], 'usage' => []],  // r2 attempt 1: nothing written
+            self::textResponse('{"verdict": "keep"}'),                      // r2 attempt 2
+        ][$this->calls++];
+    }
+};
+$result_r = PipelineRunner::run($provider_r->resolution('fake/test-model'), $recipe_r, $ctx_r, 5, 5000, null, null);
+ok('the declined item is asked once, and the next one is judged', $provider_r->calls === 3 && FixtureJudgeJob::$recorded === ['r2' => ['verdict' => 'keep']]);
+ok('the retry after an empty answer sends no empty turn', array_column($provider_r->sent[2], 'role') === ['user', 'user']);
+ok('the run is not failed by either', $result_r['stop_reason'] === 'end_turn');
+
 // --- 4. Kill switch: no provider calls at all -------------------------------
 section('4. kill switch');
 FixtureJudgeJob::$items = [['item_key' => 'e1', 'digest' => 'e1', 'label' => 'E1']];

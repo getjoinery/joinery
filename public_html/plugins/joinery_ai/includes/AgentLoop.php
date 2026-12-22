@@ -209,17 +209,19 @@ class AgentLoop {
                 break;
             }
 
-            if ($api_stop === 'end_turn' || empty($tool_uses)) {
-                $assistant_text = $iter_text;
-                $stop_reason = 'end_turn';
-                $detail = '';
-                break;
-            }
-
+            // Before the end_turn branch too: a refusal usually carries no tool
+            // call, and read there it would pass for a finished, empty answer.
             if ($api_stop === 'refusal') {
                 $assistant_text = $iter_text;
                 $stop_reason = 'refusal';
                 $detail = 'Model refused: ' . ($iter_text ?: '(no message)');
+                break;
+            }
+
+            if ($api_stop === 'end_turn' || empty($tool_uses)) {
+                $assistant_text = $iter_text;
+                $stop_reason = 'end_turn';
+                $detail = '';
                 break;
             }
 

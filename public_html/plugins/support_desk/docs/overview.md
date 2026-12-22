@@ -52,8 +52,10 @@ heading). Neither is a page: a public FAQ is an ordinary page.
 the reserved user (`support_desk_system_user_id`, made by the sync, disabled)
 owns the transcript, which is an `AiConversation` with `aic_support_thread_id`
 set; the thread's own nonce wraps everything from another machine. The model
-is `support_desk_model`, asked to reason at medium (`SupportTurn::THINKING_LEVEL`)
-whatever Joinery AI's chat default is.
+is `support_desk_model` (Claude Sonnet 5.6 unless the operator names another),
+asked to reason at medium (`SupportTurn::THINKING_LEVEL`) whatever Joinery AI's
+chat default is. Where the named model is not available, or the setting is
+blank, any model with tools that the node can reach answers.
 
 A turn ends at `SupportTurnContext::PER_TURN_SECONDS` with no answer when the
 model has not written one, so the documentation tools turn it to writing while

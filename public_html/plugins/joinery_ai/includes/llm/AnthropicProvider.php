@@ -94,8 +94,8 @@ class AnthropicProvider implements LlmProviderInterface {
             // (output_config.effort, which also sets how much the whole answer
             // spends), and left alone it does what it does by default (the
             // Claude 5 models think adaptively anyway, at their own default
-            // effort: high on Sonnet 5.5 and Fable 5.1, medium on Opus 5.5 and
-            // Haiku 5.5).
+            // effort: high on Sonnet 5.5 and Fable 5.1, medium on Sonnet 5.6,
+            // Opus 5.5 and Haiku 5.5).
             if (($directive['style'] ?? 'budget') === 'adaptive') {
                 if (!empty($directive['enabled'])) {
                     $params['thinking'] = ['type' => 'adaptive'];

@@ -10,6 +10,7 @@
  * FAILED with a sentence the asking person can read, never a provider's error
  * text (that goes to the worker log).
  *
+ * @version 0.1.4 - a question the model declined says so, and offers a person
  * @version 0.1.3 - an earlier answer carries a record of the reports it filed and the handovers it made
  * @version 0.1.2 - answers reason at medium, not the chat default
  * @version 0.1.1 - cached tokens on their own columns, and the turn's cost
@@ -280,6 +281,7 @@ class SupportTurn {
 			case 'max_iterations':
 			case 'token_budget':   return '_(I ran out of room for one answer. Ask me to continue.)_';
 			case 'tool_errors':    return '_(I ran into repeated errors reading what I needed. Ask for a person if this keeps happening.)_';
+			case 'refusal':        return '_(I cannot answer that one. Ask for a person if you still need help with it.)_';
 			default:               return '_(No answer was written. Try again.)_';
 		}
 	}
