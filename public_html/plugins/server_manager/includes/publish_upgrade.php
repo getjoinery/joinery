@@ -1,25 +1,28 @@
 <?php
-/** @joinery-admin level=8 */
-	$is_cli = php_sapi_name() === 'cli';
+/**
+ * The release publisher. Command line only: root's request queue and the
+ * site's own agent run it (utils/root_request.php, the agent's publish_upgrade);
+ * the Upgrades page (views/admin/publish_upgrade.php) files the request and
+ * never runs this in a web request.
+ *
+ * Usage: php publish_upgrade.php [major.minor.patch] ["release notes"]
+ */
+	if (php_sapi_name() !== 'cli') {
+		http_response_code(404);
+		exit;
+	}
 
-	if ($is_cli) {
-		// CLI bootstrap: load core dependencies manually (session/AdminPage not available)
-		require_once(__DIR__ . '/../../../includes/PathHelper.php');
-		require_once(PathHelper::getIncludePath('includes/Globalvars.php'));
-		require_once(PathHelper::getIncludePath('includes/DbConnector.php'));
-		require_once(PathHelper::getIncludePath('includes/LibraryFunctions.php'));
-		require_once(PathHelper::getIncludePath('data/upgrades_class.php'));
-		// The Server Manager plugin is off on this site: its classes do not
-		// resolve, and a publish would stop part-way on the first one it names.
-		if (!class_exists('PublishTestGate')) {
-			fwrite(STDERR, "publish_upgrade: the Server Manager plugin is not active on this site, so nothing can be published from it\n");
-			exit(1);
-		}
-	} else {
-		// Web: PathHelper, Globalvars, SessionControl are pre-loaded
-		require_once(PathHelper::getIncludePath('includes/AdminPage.php'));
-		require_once(PathHelper::getIncludePath('includes/LibraryFunctions.php'));
-		require_once(PathHelper::getIncludePath('data/upgrades_class.php'));
+	// Bootstrap: load core dependencies by hand, as no front controller has run
+	require_once(__DIR__ . '/../../../includes/PathHelper.php');
+	require_once(PathHelper::getIncludePath('includes/Globalvars.php'));
+	require_once(PathHelper::getIncludePath('includes/DbConnector.php'));
+	require_once(PathHelper::getIncludePath('includes/LibraryFunctions.php'));
+	require_once(PathHelper::getIncludePath('data/upgrades_class.php'));
+	// The Server Manager plugin is off on this site: its classes do not
+	// resolve, and a publish would stop part-way on the first one it names.
+	if (!class_exists('PublishTestGate')) {
+		fwrite(STDERR, "publish_upgrade: the Server Manager plugin is not active on this site, so nothing can be published from it\n");
+		exit(1);
 	}
 
 	$settings = Globalvars::get_instance();
@@ -39,135 +42,127 @@
 	// Usage: php publish_upgrade.php [major.minor] ["release notes"]
 	// If version omitted, auto-detects next minor version.
 	// =====================================================
-	if ($is_cli) {
-		$cli_args = array_slice($argv, 1);
+	$cli_args = array_slice($argv, 1);
 
-		// Parse version argument (e.g. "3.27" or "3" "27")
-		$cli_major = null;
-		$cli_minor = null;
-		$cli_patch = null;
-		$cli_notes = '';
+	// Parse version argument (e.g. "3.27" or "3" "27")
+	$cli_major = null;
+	$cli_minor = null;
+	$cli_patch = null;
+	$cli_notes = '';
 
-		if (!empty($cli_args[0]) && preg_match('/^\d+\.\d+(\.\d+)?$/', $cli_args[0])) {
-			// Strictly numeric dotted version — anything else with a dot
-			// ("install.sh fixed...") is release notes, not a version.
-			$parts = explode('.', $cli_args[0], 3);
-			$cli_major = $parts[0];
-			$cli_minor = $parts[1] ?? null;
-			$cli_patch = $parts[2] ?? null;
-			$cli_notes = $cli_args[1] ?? 'CLI publish';
-		} elseif (!empty($cli_args[0]) && is_numeric($cli_args[0])) {
-			$cli_major = $cli_args[0];
-			$cli_minor = $cli_args[1] ?? null;
-			$cli_patch = $cli_args[2] ?? null;
-			$cli_notes = $cli_args[3] ?? 'CLI publish';
-		} else {
-			$cli_notes = $cli_args[0] ?? 'CLI publish';
-		}
+	if (!empty($cli_args[0]) && preg_match('/^\d+\.\d+(\.\d+)?$/', $cli_args[0])) {
+		// Strictly numeric dotted version — anything else with a dot
+		// ("install.sh fixed...") is release notes, not a version.
+		$parts = explode('.', $cli_args[0], 3);
+		$cli_major = $parts[0];
+		$cli_minor = $parts[1] ?? null;
+		$cli_patch = $parts[2] ?? null;
+		$cli_notes = $cli_args[1] ?? 'CLI publish';
+	} elseif (!empty($cli_args[0]) && is_numeric($cli_args[0])) {
+		$cli_major = $cli_args[0];
+		$cli_minor = $cli_args[1] ?? null;
+		$cli_patch = $cli_args[2] ?? null;
+		$cli_notes = $cli_args[3] ?? 'CLI publish';
+	} else {
+		$cli_notes = $cli_args[0] ?? 'CLI publish';
+	}
 
-		// A site running exactly what upstream delivered has authored nothing,
-		// so it does not choose its release number: it serves what it runs,
-		// under the number that arrived with it. Handled BEFORE the
-		// auto-detect block below, because an explicitly supplied version
-		// skips that block entirely — and the documented relay workflow used
-		// to ask the operator to supply one by hand, which is a number
-		// nothing then checked against the code being published.
-		if (($nothing = DeploymentHelper::nothingToPublishText()) !== '') {
-			echo $nothing . " Nothing has been written.\n";
+	// A site running exactly what upstream delivered has authored nothing,
+	// so it does not choose its release number: it serves what it runs,
+	// under the number that arrived with it. Handled BEFORE the
+	// auto-detect block below, because an explicitly supplied version
+	// skips that block entirely — and the documented relay workflow used
+	// to ask the operator to supply one by hand, which is a number
+	// nothing then checked against the code being published.
+	if (($nothing = DeploymentHelper::nothingToPublishText()) !== '') {
+		echo $nothing . " Nothing has been written.\n";
+		exit(1);
+	}
+	if (!DeploymentHelper::mayMintReleaseVersion()) {
+		require_once(PathHelper::getIncludePath('includes/LibraryFunctions.php'));
+		$running = LibraryFunctions::get_joinery_version();
+		if (!preg_match('/^(\d+)\.(\d+)\.(\d+)$/', (string)$running, $rm)) {
+			echo "This deployment republishes the version it is running -- but that version could not be read.\n";
 			exit(1);
 		}
-		if (!DeploymentHelper::mayMintReleaseVersion()) {
-			require_once(PathHelper::getIncludePath('includes/LibraryFunctions.php'));
-			$running = LibraryFunctions::get_joinery_version();
-			if (!preg_match('/^(\d+)\.(\d+)\.(\d+)$/', (string)$running, $rm)) {
-				echo "This deployment republishes the version it is running -- but that version could not be read.\n";
-				exit(1);
-			}
-			$asked = ($cli_major !== null && $cli_minor !== null && $cli_patch !== null)
-				? $cli_major . '.' . $cli_minor . '.' . $cli_patch : null;
-			if ($asked !== null && $asked !== $running) {
-				echo "Refusing to publish {$asked} from a deployment that is running {$running}.\n";
-				echo "This site is running exactly what upstream delivered ({$running}), so it serves what it\n";
-				echo "received rather than authoring new work. Publishing {$asked} here would mint a number for\n";
-				echo "a tree this site did not write, and the authoring site would later mint that same number\n";
-				echo "from a different tree.\n";
-				echo "Upgrade this site first if you meant to serve newer code. Nothing has been written.\n";
-				exit(1);
-			}
-			if ($asked === null) {
-				echo "Republishing {$running} -- this deployment is running exactly what it received, not new work.\n";
-			}
-			$cli_major = $rm[1];
-			$cli_minor = $rm[2];
-			$cli_patch = $rm[3];
+		$asked = ($cli_major !== null && $cli_minor !== null && $cli_patch !== null)
+			? $cli_major . '.' . $cli_minor . '.' . $cli_patch : null;
+		if ($asked !== null && $asked !== $running) {
+			echo "Refusing to publish {$asked} from a deployment that is running {$running}.\n";
+			echo "This site is running exactly what upstream delivered ({$running}), so it serves what it\n";
+			echo "received rather than authoring new work. Publishing {$asked} here would mint a number for\n";
+			echo "a tree this site did not write, and the authoring site would later mint that same number\n";
+			echo "from a different tree.\n";
+			echo "Upgrade this site first if you meant to serve newer code. Nothing has been written.\n";
+			exit(1);
 		}
+		if ($asked === null) {
+			echo "Republishing {$running} -- this deployment is running exactly what it received, not new work.\n";
+		}
+		$cli_major = $rm[1];
+		$cli_minor = $rm[2];
+		$cli_patch = $rm[3];
+	}
 
-		// Auto-detect next version if not specified. Prefer the VERSION file as source of
-		// truth (it's authoritative for "what's currently published"); fall back to the
-		// last upg_upgrades row if VERSION doesn't exist yet.
-		if ($cli_major === null || $cli_minor === null || $cli_patch === null) {
-			require_once(PathHelper::getIncludePath('includes/LibraryFunctions.php'));
-			$current = LibraryFunctions::get_joinery_version();
+	// Auto-detect next version if not specified. Prefer the VERSION file as source of
+	// truth (it's authoritative for "what's currently published"); fall back to the
+	// last upg_upgrades row if VERSION doesn't exist yet.
+	if ($cli_major === null || $cli_minor === null || $cli_patch === null) {
+		require_once(PathHelper::getIncludePath('includes/LibraryFunctions.php'));
+		$current = LibraryFunctions::get_joinery_version();
 
-			if ($current !== '' && preg_match('/^(\d+)\.(\d+)\.(\d+)$/', $current, $m)) {
-				// A VERSION with no release row names a release that was prepared
-				// and not yet published: the previous publish wrote it, refused
-				// because the tree was not committed, and the owner has since
-				// committed it (specs/release_transparency.md D1). Publish THAT
-				// version; bumping again would mint a number for every retry.
-				$prepared = new MultiUpgrade(
-					array('major_version' => $m[1], 'minor_version' => $m[2], 'patch_version' => $m[3]), array(), 1);
-				$prepared->load();
-				// A number upstream delivered is spent, whatever the rows here
-				// say: a box that becomes the origin was installed from the one
-				// before it and may hold no row for the release it runs.
-				$next_patch = DeploymentHelper::nextReleasePatch((int)$m[3], $prepared->count() > 0,
-					(string)Globalvars::get_instance()->get_setting('upgrade_received_version'), $current);
-				$spent = $next_patch !== (int)$m[3];
-				$cli_major = $cli_major ?? $m[1];
-				$cli_minor = $cli_minor ?? $m[2];
-				$cli_patch = $cli_patch ?? $next_patch;
-				// A number whose statement reached the public log is spent even
-				// when its publish failed after logging: one number, one
-				// statement (ReleaseLogEntry).
+		if ($current !== '' && preg_match('/^(\d+)\.(\d+)\.(\d+)$/', $current, $m)) {
+			// A VERSION with no release row names a release that was prepared
+			// and not yet published: the previous publish wrote it, refused
+			// because the tree was not committed, and the owner has since
+			// committed it (specs/release_transparency.md D1). Publish THAT
+			// version; bumping again would mint a number for every retry.
+			$prepared = new MultiUpgrade(
+				array('major_version' => $m[1], 'minor_version' => $m[2], 'patch_version' => $m[3]), array(), 1);
+			$prepared->load();
+			// A number upstream delivered is spent, whatever the rows here
+			// say: a box that becomes the origin was installed from the one
+			// before it and may hold no row for the release it runs.
+			$next_patch = DeploymentHelper::nextReleasePatch((int)$m[3], $prepared->count() > 0,
+				(string)Globalvars::get_instance()->get_setting('upgrade_received_version'), $current);
+			$spent = $next_patch !== (int)$m[3];
+			$cli_major = $cli_major ?? $m[1];
+			$cli_minor = $cli_minor ?? $m[2];
+			$cli_patch = $cli_patch ?? $next_patch;
+			// A number whose statement reached the public log is spent even
+			// when its publish failed after logging: one number, one
+			// statement (ReleaseLogEntry).
+			while (class_exists('ReleaseLogEntry') && ReleaseLogEntry::versionLogged("{$cli_major}.{$cli_minor}.{$cli_patch}")) {
+				echo "{$cli_major}.{$cli_minor}.{$cli_patch} was logged publicly by a publish that did not finish, so it is not used again.\n";
+				$cli_patch++;
+			}
+			if (!$spent && "{$cli_major}.{$cli_minor}.{$cli_patch}" === $current) {
+				echo "VERSION names {$current}, which has no release yet: publishing it rather than the next number.\n";
+			}
+		} else {
+			$latest = new MultiUpgrade(array(), array('upgrade_id' => 'DESC'), 1);
+			$latest->load();
+			if ($latest->count() > 0) {
+				$last = $latest->get(0);
+				$cli_major = $cli_major ?? $last->get('upg_major_version');
+				$cli_minor = $cli_minor ?? $last->get('upg_minor_version');
+				$cli_patch = $cli_patch ?? ($last->get('upg_patch_version') + 1);
 				while (class_exists('ReleaseLogEntry') && ReleaseLogEntry::versionLogged("{$cli_major}.{$cli_minor}.{$cli_patch}")) {
-					echo "{$cli_major}.{$cli_minor}.{$cli_patch} was logged publicly by a publish that did not finish, so it is not used again.\n";
 					$cli_patch++;
 				}
-				if (!$spent && "{$cli_major}.{$cli_minor}.{$cli_patch}" === $current) {
-					echo "VERSION names {$current}, which has no release yet: publishing it rather than the next number.\n";
-				}
 			} else {
-				$latest = new MultiUpgrade(array(), array('upgrade_id' => 'DESC'), 1);
-				$latest->load();
-				if ($latest->count() > 0) {
-					$last = $latest->get(0);
-					$cli_major = $cli_major ?? $last->get('upg_major_version');
-					$cli_minor = $cli_minor ?? $last->get('upg_minor_version');
-					$cli_patch = $cli_patch ?? ($last->get('upg_patch_version') + 1);
-					while (class_exists('ReleaseLogEntry') && ReleaseLogEntry::versionLogged("{$cli_major}.{$cli_minor}.{$cli_patch}")) {
-						$cli_patch++;
-					}
-				} else {
-					$cli_major = $cli_major ?? 0;
-					$cli_minor = $cli_minor ?? 8;
-					$cli_patch = $cli_patch ?? 1;
-				}
+				$cli_major = $cli_major ?? 0;
+				$cli_minor = $cli_minor ?? 8;
+				$cli_patch = $cli_patch ?? 1;
 			}
 		}
-
-		$_REQUEST['version_major'] = $cli_major;
-		$_REQUEST['version_minor'] = $cli_minor;
-		$_REQUEST['version_patch'] = $cli_patch;
-		$_REQUEST['release_notes'] = $cli_notes;
 	}
 
-	if ($is_cli) {
-		$session = null;
-	} else {
-		// Its header is the gate: the router checks it on /admin/server_manager/publish.
-		$session = SessionControl::get_instance();
-	}
+	$_REQUEST['version_major'] = $cli_major;
+	$_REQUEST['version_minor'] = $cli_minor;
+	$_REQUEST['version_patch'] = $cli_patch;
+	$_REQUEST['release_notes'] = $cli_notes;
+
 
 	// Increase execution time for large zip file creation (5 minutes)
 	set_time_limit(300);
@@ -243,49 +238,9 @@
 
 	// Output helper: strips HTML for CLI, flushes for web
 	function publish_output($text) {
-		global $is_cli;
 		$plain = strip_tags(str_replace(['<br>', '<br />', '<br/>'], "\n", $text));
 		PublishLog::record($plain);
-		if ($is_cli) {
-			echo $plain . "\n";
-		} else {
-			echo nl2br(htmlspecialchars($text)) . "<br>\n";
-			flush();
-		}
-	}
-
-	// Handle delete request - process before rendering page. A button (POST):
-	// a link is a GET any other site can make the browser follow.
-	if(($_SERVER['REQUEST_METHOD'] ?? '') === 'POST' && isset($_POST['delete']) && is_numeric($_POST['delete'])){
-		$delete_id = intval($_POST['delete']);
-		$upgrade_to_delete = new Upgrade($delete_id, TRUE);
-
-		if($upgrade_to_delete->key){
-			// Get the archive filename before deleting
-			$archive_filename = $upgrade_to_delete->get('upg_name');
-			$archive_path = $full_site_dir.'/static_files/'.$archive_filename;
-
-			// Delete the archive file if it exists
-			if(file_exists($archive_path)){
-				unlink($archive_path);
-			}
-
-			// Delete the database record using permanent_delete
-			$version_string = $upgrade_to_delete->get('upg_major_version').'.'.$upgrade_to_delete->get('upg_minor_version').'.'.$upgrade_to_delete->get('upg_patch_version');
-			$upgrade_to_delete->permanent_delete();
-
-			// Store success message in session and redirect to clean URL
-			$page_regex = '/\/utils\/publish_upgrade/';
-			$session->save_message(new DisplayMessage(
-				'Upgrade version ' . $version_string . ' has been deleted.',
-				'Success',
-				$page_regex,
-				DisplayMessage::MESSAGE_ANNOUNCEMENT,
-				DisplayMessage::MESSAGE_DISPLAY_IN_PAGE
-			));
-			header('Location: /admin/server_manager/publish');
-			exit;
-		}
+		echo $plain . "\n";
 	}
 
 	if(isset($_REQUEST['version_major']) && isset($_REQUEST['version_minor']) && isset($_REQUEST['version_patch'])){
@@ -293,7 +248,6 @@
 		$version_major = $_REQUEST['version_major'];
 		$version_minor = $_REQUEST['version_minor'];
 		$version_patch = $_REQUEST['version_patch'];
-		$verbose = isset($_GET['verbose']) ? true : false;
 
 		// The three parts become archive and directory names below, so each is
 		// a plain number or nothing is written: a part carrying a slash or ".."
@@ -1734,157 +1688,6 @@
 
 		publish_output("\nPublish log: " . PublishLog::path());
 
-	}
-	else{
-		$page = new AdminPage();
-		$page->admin_header(
-		array(
-			'menu-id'=> 'server-manager',
-			'page_title' => 'Publish Upgrade',
-			'readable_title' => 'Publish Upgrade',
-			'breadcrumbs' => array(
-				'Server Manager' => '/admin/server_manager',
-				'Publish Upgrade' => '',
-			),
-			'session' => $session,
-		)
-		);
-		
-		// Display session messages
-		$display_messages = $session->get_messages('/admin/server_manager/publish');
-		if (!empty($display_messages)) {
-			foreach ($display_messages as $msg) {
-				$alert_class = 'alert-info';
-				if ($msg->display_type == DisplayMessage::MESSAGE_ERROR) {
-					$alert_class = 'alert-danger';
-				} elseif ($msg->display_type == DisplayMessage::MESSAGE_WARNING) {
-					$alert_class = 'alert-warning';
-				} elseif ($msg->display_type == DisplayMessage::MESSAGE_ANNOUNCEMENT) {
-					$alert_class = 'alert-success';
-				}
-				echo '<div class="alert ' . $alert_class . '" role="alert">';
-				if ($msg->message_title) {
-					echo '<strong>' . htmlspecialchars($msg->message_title) . ':</strong> ';
-				}
-				echo htmlspecialchars($msg->message);
-				echo ' ' . $msg->report_link_html();
-				echo '<button type="button" class="alert-close" aria-label="Close">&times;</button>';
-				echo '</div>';
-			}
-			// Rendered above, so these are spent; the footer drops them.
-			$session->mark_shown($display_messages);
-		}
-
-		$pageoptions['title'] = "Publish Upgrade";
-		$page->begin_box($pageoptions);
-
-		echo '<h4>Upgrade History</h4>';
-		
-		$upgrades = new MultiUpgrade(array(), array('upgrade_id' => 'DESC'), 10, 0);
-		$upgrades->load();
-		foreach ($upgrades as $upgrade){
-			$version_string = 'Version '.$upgrade->get('upg_major_version'). '.'. $upgrade->get('upg_minor_version'). '.'. $upgrade->get('upg_patch_version'). ' - '. $upgrade->get_local('upg_create_time') . ' - '. substr($upgrade->get('upg_release_notes'), 0, 500);
-
-			// Check if archive file exists (supports both old .zip and new .tar.gz)
-			$archive_filename = $upgrade->get('upg_name');
-			$archive_path = $full_site_dir.'/static_files/'.$archive_filename;
-			if (!file_exists($archive_path)) {
-				$version_string .= ' <span class="svm-tag-missing">[ARCHIVE FILE MISSING]</span>';
-			} else {
-				// Show file format
-				if (strpos($archive_filename, '.tar.gz') !== false) {
-					$version_string .= ' <span class="svm-tag-targz">[tar.gz]</span>';
-				} else if (strpos($archive_filename, '.zip') !== false) {
-					$version_string .= ' <span class="svm-tag-zip">[zip - legacy]</span>';
-				}
-			}
-
-			// Add delete button
-			$version_label = $upgrade->get('upg_major_version') . '.' . $upgrade->get('upg_minor_version') . '.' . $upgrade->get('upg_patch_version');
-			$version_string .= ' ' . AdminPage::action_button('Delete', '/admin/server_manager/publish', array(
-				'hidden'  => array('delete' => $upgrade->key),
-				'confirm' => 'Delete version ' . $version_label . '? This will delete both the archive file and database record.',
-				'class'   => 'btn btn-link btn-sm svm-delete-link',
-			));
-
-			echo $version_string.'<br />';
-		}
-		echo '<br><br>';
-
-
-		// Get FormWriter using theme-aware pattern
-		$formwriter = $page->getFormWriter('form1', ['action' => '/admin/server_manager/publish', 'method' => 'POST']);
-		$formwriter->begin_form();
-
-		
-		// The number offered follows VERSION, as the dashboard's form does: the
-		// release rows are read only when VERSION cannot be.
-		require_once(PathHelper::getIncludePath('includes/LibraryFunctions.php'));
-		$latest = new MultiUpgrade(array(), array('upgrade_id' => 'DESC'), 1);
-		$latest->load();
-		if (preg_match('/^(\d+)\.(\d+)\.(\d+)$/', (string)LibraryFunctions::get_joinery_version(), $vm)) {
-			$major_version = (int)$vm[1];
-			$minor_version = (int)$vm[2];
-			$patch_version = (int)$vm[3] + 1;
-		} elseif ($latest->count() > 0) {
-			$last_upgrade = $latest->get(0);
-			$major_version = $last_upgrade->get('upg_major_version');
-			$minor_version = $last_upgrade->get('upg_minor_version');
-			$patch_version = $last_upgrade->get('upg_patch_version') + 1;
-		} else {
-			$major_version = 0;
-			$minor_version = 8;
-			$patch_version = 1;
-		}
-
-		// On a site running exactly what upstream delivered, the number is not
-		// the operator's to pick: it republishes the version it is running.
-		// Offering the next patch here is what made a bumped number one
-		// unremarkable click.
-		$may_mint = DeploymentHelper::mayMintReleaseVersion();
-		if (!$may_mint) {
-			require_once(PathHelper::getIncludePath('includes/LibraryFunctions.php'));
-			$running = LibraryFunctions::get_joinery_version();
-			if (preg_match('/^(\d+)\.(\d+)\.(\d+)$/', (string)$running, $rm)) {
-				list(, $major_version, $minor_version, $patch_version) = $rm;
-			}
-			echo '<div class="jy-callout jy-callout-info">This deployment is running exactly the version '
-				. 'upstream delivered (' . htmlspecialchars((string)$running) . '), so it republishes that '
-				. 'version rather than minting a new number. Upgrade it first to serve newer code.</div>';
-		}
-
-		echo $formwriter->textinput('version_major', 'Major Version', [
-			'value' => $major_version,
-			'readonly' => !$may_mint,
-			'validation' => ['required' => true]
-		]);
-		echo $formwriter->textinput('version_minor', 'Minor Version', [
-			'value' => $minor_version,
-			'readonly' => !$may_mint,
-			'validation' => ['required' => true]
-		]);
-		echo $formwriter->textinput('version_patch', 'Patch Version', [
-			'value' => $patch_version,
-			'readonly' => !$may_mint,
-			'validation' => ['required' => true]
-		]);
-		echo $formwriter->textbox('release_notes', 'Release notes', [
-			'validation' => ['required' => true]
-		]);
-
-		echo '<p class="text-muted">Publishing creates: core archive + individual theme/plugin archives for every theme/plugin with included_in_publish=true.</p>';
-
-		// Disabled once pressed, so a second click cannot start a second publish.
-		echo $formwriter->submitbutton('submit_button', 'Publish Upgrade', array('busy' => 'Publishing…'));
-
-		echo $formwriter->end_form();
-
-
-		$page->end_box();
-
-		$page->admin_footer();		
-		
-		
 	}
 	
 	/**

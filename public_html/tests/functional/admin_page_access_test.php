@@ -39,15 +39,15 @@ check(AdminPageAccess::fileForPath('/plugins/store/admin/admin_orders') === 'plu
 	'/plugins/{plugin}/admin/{name} is the plugin\'s admin/ file');
 check(AdminPageAccess::fileForPath('/admin/server_manager') === 'plugins/server_manager/views/admin/index.php',
 	'/admin/{plugin} is the plugin\'s views/admin/index.php');
-check(AdminPageAccess::fileForPath('/admin/server_manager/publish', 'plugins/server_manager/includes/publish_upgrade')
-	=== 'plugins/server_manager/includes/publish_upgrade.php', 'a dynamic route\'s view is its page file');
+check(AdminPageAccess::fileForPath('/admin/server_manager/publish_theme', 'plugins/server_manager/includes/publish_theme')
+	=== 'plugins/server_manager/includes/publish_theme.php', 'a dynamic route\'s view is its page file');
 check(AdminPageAccess::fileForPath('/plugins/store/admin/admin_orders/x') === null, 'a segment after a plugin page\'s name maps to nothing');
 check(AdminPageAccess::fileForPath('/plugins/store/admin/logic/admin_coupon_code_logic') === null, 'a file below a plugin\'s admin directory is not a page');
 check(AdminPageAccess::fileForPath('/admin/no_such_page_here') === null, 'a path with no file maps to nothing (it 404s)');
 check(AdminPageAccess::fileForPath('/admin/../serve') === null, 'a parent segment maps to nothing');
 check(AdminPageAccess::levelForFile('adm/admin_users.php') === 6, 'a personal page needs 6');
 check(AdminPageAccess::levelForFile('adm/admin_settings.php') === 8, 'a config page needs 8');
-check(AdminPageAccess::levelForFile('plugins/server_manager/includes/publish_upgrade.php') === 8, 'a level= header is its number');
+check(AdminPageAccess::levelForFile('plugins/server_manager/views/admin/database.php') === 8, 'a level= header is its number');
 check(AdminPageAccess::levelForFile('adm/logic/admin_users_logic.php') === 10, 'a file without a header needs 10');
 check(AdminPageAccess::levelForFile('adm/admin_api_keys.php') === AdminPageAccess::headerLevel('adm/admin_api_keys.php'),
 	'a page\'s level is its header\'s alone');

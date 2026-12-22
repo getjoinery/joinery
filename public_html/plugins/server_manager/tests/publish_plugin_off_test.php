@@ -23,7 +23,7 @@ harness_boot();
 section('A paired tool whose plugin is off says so first');
 $dir = PathHelper::getIncludePath('plugins/server_manager/includes');
 $publisher = (string)file_get_contents($dir . '/publish_upgrade.php');
-$guard_at = strpos($publisher, "if (!class_exists('PublishTestGate')) {\n\t\t\tfwrite(STDERR, \"publish_upgrade: the Server Manager plugin is not active on this site");
+$guard_at = strpos($publisher, "if (!class_exists('PublishTestGate')) {\n\t\tfwrite(STDERR, \"publish_upgrade: the Server Manager plugin is not active on this site");
 $first_use = strpos($publisher, 'Globalvars::get_instance()');
 check($guard_at !== false && $first_use !== false && $guard_at < $first_use,
 	'the publisher checks before it reads a setting or names a plugin class');
