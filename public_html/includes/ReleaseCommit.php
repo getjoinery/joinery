@@ -897,7 +897,7 @@ class ReleaseCommit {
 			if ($base !== null && $remote_head !== '' && $remote_head !== $base) {
 				return array('ok' => false, 'commit' => null, 'moved' => true, 'reason' => "{$remote} {$branch} moved to "
 					. substr($remote_head, 0, 12) . ' while this release was built from ' . substr($base, 0, 12)
-					. '. Nothing was committed. Publish again once this checkout has the new commit; it builds from that.');
+					. '. Nothing was committed.');
 			}
 		}
 		// Added first: a path git does not know yet (a new jail binary, a first
