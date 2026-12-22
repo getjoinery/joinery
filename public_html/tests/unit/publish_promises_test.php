@@ -453,7 +453,7 @@ check(strpos($publisher_src, 'ReleaseCommit::commitRelease(') !== false, 'publis
 // A newer commit already public but not yet pulled here is refused like a
 // commit that landed, never built past (2026-11-29: agent 1.139.1).
 $behind = $at("isset(\$remote['remote_head']) && \$remote['remote_head'] !== \$head");
-check($behind > 0 && $behind < $at("' is committed and public')")
+check($behind > 0 && $behind < $at('publish_output("{$name} commit {$head} is committed and public")')
     && strpos(substr($publisher_src, $behind, 600), '$moved[$name] = $root;') !== false,
     'a box behind its public remote refuses before the release is built, and is caught up like a commit that landed');
 
