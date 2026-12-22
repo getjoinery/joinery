@@ -23,6 +23,7 @@
  * still answers with its placeholder, as the certificate incident's evidence
  * (mgn_cert_problem). See check_cert_expiry().
  *
+ * @version 2.22 - text is cut between characters, never inside one: the database refuses half a character, and the save recording a failure failed itself.
  * @version 2.21 - a first failing probe is confirmed CONFIRM_SECONDS later instead of a whole interval later, and a
  *                 site just gone down is probed every pass for DOWN_RECHECK_SECONDS, so going down and coming
  *                 back are both seen within minutes on a five-minute interval
@@ -152,7 +153,7 @@ class RunNodeUptimeChecks implements ScheduledTaskInterface {
 			$target = NodeMonitorHealth::describe_target($node);
 			if ($target['problem'] !== '') {
 				$skipped++;
-				$node->set('mgn_uptime_last_error', substr($target['problem'], 0, 255));
+				$node->set('mgn_uptime_last_error', mb_substr($target['problem'], 0, 255));
 				$node->save();
 				$errors[] = "Node '" . $node->get('mgn_slug') . "': " . $target['problem'];
 				continue;
@@ -176,7 +177,7 @@ class RunNodeUptimeChecks implements ScheduledTaskInterface {
 				// indistinguishable from a healthy one on every surface, which is
 				// how broken monitoring stays invisible.
 				$node->set('mgn_uptime_last_error',
-					substr($result['message'] ?? 'check could not conclude up or down', 0, 255));
+					mb_substr($result['message'] ?? 'check could not conclude up or down', 0, 255));
 				// Persist the attempt stamp anyway: a node that cannot conclude
 				// up/down must still respect its interval, or it would be retried
 				// on every single tick.

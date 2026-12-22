@@ -103,7 +103,7 @@ function admin_settings_logic(array $input): LogicResult {
 		// Which page the homepage serves changed, so only the homepage is stale.
 		if (isset($changed['alternate_homepage']) || isset($changed['alternate_loggedin_homepage'])) {
 			require_once(PathHelper::getIncludePath('includes/StaticPageCache.php'));
-			StaticPageCache::invalidateUrl('/');
+			StaticPageCache::invalidatePath('/');
 		}
 
 		// A different theme means different markup on every page, so nothing

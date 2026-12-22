@@ -21,6 +21,7 @@
  * so a purchase landing during the setup leg's roll is never overwritten by the
  * leg's older copy.
  *
+ * @version 1.3 - claim_collection(): a site that never collected may; it was refused as one that had just done so
  * @version 1.2 - claim_collection(): a bundle site's key collection is claimed under the row lock (B12); a site
  *   back in the month it left gets no second free usage (B13)
  * @version 1.1 - row locks on every figure change (B7); a replaced key is switched off, settled, and deleted
@@ -141,7 +142,9 @@ class HostedAiCredit {
 					HostedAiAccount::STATE_REMOVING, HostedAiAccount::STATE_FAILED, HostedAiAccount::STATE_DISABLED), true)) {
 				throw new HostedAiAccountException('This site has no AI credit to collect a key for.');
 			}
-			$stamped = strtotime((string)$account->get('hai_key_time') . ' UTC');
+			// Never stamped is a first collection: strtotime(' UTC') is now, which read as one a moment ago.
+			$stamp = trim((string)$account->get('hai_key_time'));
+			$stamped = $stamp !== '' ? strtotime($stamp . ' UTC') : false;
 			if ($stamped !== false) {
 				$age = time() - $stamped;
 				$has_key = trim((string)$account->get('hai_key_hash')) !== '';

@@ -21,6 +21,7 @@
  *
  * @see specs/implemented/inbound_email_filters.md
  * @see specs/inbound_email_filter_import.md
+ * @version 2.2 - text cut to a length is cut between characters, never inside one
  * @version 2.1 - labels are the filter's mailbox's; a domain-wide filter cannot apply one
  *   (mailbox_per_mailbox_labels.md)
  * @version 2.0
@@ -903,7 +904,7 @@ function _filter_create_from_candidate(array $cand, ?int $labelId, ?int $alias_i
 	$filter = new InboundEmailFilter(NULL);
 	$filter->set('ief_iea_inbound_email_alias_id', $alias_id);
 	$filter->set('ief_ied_inbound_email_domain_id', $domain_id);
-	$filter->set('ief_name', substr((string)$cand['name'], 0, 255));
+	$filter->set('ief_name', mb_substr((string)$cand['name'], 0, 255));
 
 	foreach (array('ief_match_from', 'ief_match_to', 'ief_match_subject',
 			'ief_match_has_words', 'ief_match_excludes', 'ief_action_forward_to') as $c) {

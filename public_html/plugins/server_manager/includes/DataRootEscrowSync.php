@@ -37,6 +37,7 @@
  * does a node removed permanently (ManagedNode::permanent_delete, B69); a
  * hidden one keeps its key, as it keeps every record, until it is restored.
  *
+ * @version 1.13 - text is cut between characters, never inside one: the database refuses half a character, and the save recording a failure failed itself.
  * @version 1.12 - sealed_to_operator(): on a management node that holds no cloud account every machine is sealed
  *                to its key, and a machine hosted Elsewhere that reports this node set its key stays sealed to it
  * @version 1.11 - a machine sealed to this node's key that does not record it as the operator's is sent it again,
@@ -82,7 +83,7 @@ class DataRootEscrowSync {
 			$row = new DataRootEscrow(NULL);
 			$row->set('dre_identity_key', $identity);
 			$row->set('dre_status', 'known');
-			$row->set('dre_hostname', substr((string)$node->get('mgn_name'), 0, 255));
+			$row->set('dre_hostname', mb_substr((string)$node->get('mgn_name'), 0, 255));
 		}
 		if ((string)$row->get('dre_status') === 'retired') {
 			return;

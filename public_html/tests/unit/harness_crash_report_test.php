@@ -57,4 +57,15 @@ check(strpos($text, 'test crashed before harness_finish()') !== false && strpos(
 check(preg_match('/RuntimeException: (long message ){20,}[^\n]{0,20}\.\.\.$/m', $text) === 1
 	&& strpos($text, str_repeat('long message ', 40) . 'at ') === false, 'a long message is cut short in the report');
 
+section('Half a character in a detail does not lose the result');
+$half = $dir . '/half_character_test.php';
+file_put_contents($half, "<?php\nrequire " . var_export(PathHelper::getSiteRoot() . '/public_html/tests/lib/harness.php', true) . ";\n"
+	. "harness_boot(array('name' => 'half_character', 'tier' => 'safe', 'env' => 'any', 'needs' => array()));\n"
+	. "section('one');\ncheck(false, 'a failing check', substr('caf\xC3\xA9', 0, 4));\nharness_finish();\n");
+$out = array();
+exec('php ' . escapeshellarg($half) . ' --json 2>&1', $out, $rc);
+$at = strpos(implode("\n", $out), JOINERY_RESULT_SENTINEL);
+$result = $at === false ? null : json_decode(substr(implode("\n", $out), $at + strlen(JOINERY_RESULT_SENTINEL)), true);
+check(is_array($result) && ($result['stats']['failed'] ?? null) === 1, 'the runner still reads which check failed', substr(implode(' ', $out), -200));
+
 harness_finish();

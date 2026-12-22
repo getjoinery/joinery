@@ -113,7 +113,7 @@ try {
                     $order->set('ord_stripe_payment_intent_id', $sessionobject->payment_intent);
                     $order->set('ord_stripe_subscription_id_temp', $sessionobject->subscription);
                     $order->set('ord_status', Order::STATUS_PAID);
-                    $order->set('ord_error', substr('Paid at Stripe Checkout, not completed: ' . $why, 0, 250));
+                    $order->set('ord_error', mb_substr('Paid at Stripe Checkout, not completed: ' . $why, 0, 250));
                     $order->prepare();
                     $order->save();
                     _cart_charge_alert_operator('Order #' . $order->key . ': a Stripe Checkout payment not completed',

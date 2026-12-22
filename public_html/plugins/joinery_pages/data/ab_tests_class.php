@@ -8,6 +8,7 @@
  *
  * @see /specs/ab_testing_framework.md
  *
+ * @version 1.2 - a test started, stopped or changed drops every kept copy of its record's pages
  * @version 1.1 - prefix abx, table abx_ab_tests, primary key abx_ab_test_id: abt is
  *   AppBridgeToken's alone (specs/implemented/shared_prefixes_first_three.md)
  * @version 1.2 - AbTestVersionsPanel's actions need the right to edit the entity, not
@@ -79,12 +80,9 @@ class AbTest extends SystemBase {
 		if (!$test) return;
 		if ($test->get('abx_status') !== self::STATUS_ACTIVE) return;
 
-		// Bust the static cache on first render after activation, and ensure
-		// this URL is flagged nostatic so future requests skip the cache and
-		// run PHP (where assignment happens).
-		if (isset($_SERVER['REQUEST_URI'])) {
-			StaticPageCache::markAsNostatic($_SERVER['REQUEST_URI']);
-		}
+		// Every visitor's page is built for them: assignment happens here, and
+		// a kept copy would show one visitor's variant to everybody after.
+		StaticPageCache::skipThisRequest();
 
 		// Load variants for this test
 		$variants = new MultiAbTestVariant(
@@ -314,8 +312,8 @@ class AbTest extends SystemBase {
 
 	/**
 	 * Single dispatcher for every lifecycle event that needs the cache busted.
-	 * Prefers per-URL invalidation when the entity declares get_tested_cache_urls();
-	 * falls back to clearAll() otherwise.
+	 * Drops the pages the entity may show on (kept_page_roots()); clearAll() for
+	 * an entity that names none.
 	 */
 	public static function invalidate_cache_for_test(AbTest $test) {
 		$class = $test->get('abx_entity_type');
@@ -328,14 +326,9 @@ class AbTest extends SystemBase {
 			StaticPageCache::clearAll();
 			return;
 		}
-		if (method_exists($entity, 'get_tested_cache_urls')) {
-			$urls = $entity->get_tested_cache_urls();
-			if (is_array($urls)) {
-				foreach ($urls as $url) {
-					StaticPageCache::invalidateUrl($url);
-				}
-				return;
-			}
+		if ($entity->kept_page_roots()) {
+			$entity->drop_kept_pages();
+			return;
 		}
 		StaticPageCache::clearAll();
 	}

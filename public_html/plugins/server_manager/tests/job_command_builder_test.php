@@ -404,7 +404,7 @@ check(JobCommandBuilder::can_run($probe_node, 'check_status'),
 $lb_threw = '';
 try { JobCommandBuilder::build_list_backups($ssh_node); }
 catch (Exception $e) { $lb_threw = $e->getMessage(); }
-check(strpos($lb_threw, 'cannot run list_backups') !== false,
+check(strpos($lb_threw, 'no agent connected') !== false,
 	'a node with SSH credentials alone is refused a listing — SSH is not a transport',
 	$lb_threw);
 
@@ -413,8 +413,8 @@ check(strpos($lb_threw, 'cannot run list_backups') !== false,
 $db_threw = '';
 try { JobCommandBuilder::build_delete_backup($ssh_node, array('local_path' => '/backups/x.sql.gz')); }
 catch (Exception $e) { $db_threw = $e->getMessage(); }
-check(strpos($db_threw, 'paired agent') !== false,
-	'an unpaired node is refused delete_backup and told to pair', $db_threw);
+check(strpos($db_threw, 'no agent connected') !== false,
+	'an unpaired node is refused delete_backup, saying it has no agent', $db_threw);
 
 $ub_threw = '';
 try { JobCommandBuilder::build_upload_backup($ssh_node, array('filename' => 'x.sql.gz')); }

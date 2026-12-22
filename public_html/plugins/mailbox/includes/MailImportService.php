@@ -14,6 +14,7 @@
  *
  * See specs/mail_archive_import.md § 10.
  *
+ * @version 1.9 - text cut to a length is cut between characters, never inside one
  * @version 1.8 - setupStepActive() and setupStepStatus() are gone with the wizard step they served
  * @version 1.7 - authorizeUpload(), uploadRestrictions(), setupStepActive() and setupStepStatus(), named in plugin.json (contracts)
  * @version 1.6
@@ -414,7 +415,7 @@ class MailImportService {
 		$run->set('mir_iea_inbound_email_alias_id', $aliasId);
 		$run->set('mir_usr_user_id', $this->viewer->getUserId());
 		$run->set('mir_fil_file_id', intval($file->key));
-		$run->set('mir_source_name', substr($name, 0, 500));
+		$run->set('mir_source_name', mb_substr($name, 0, 500));
 		$run->set('mir_format', $reader::key());
 		$run->set('mir_state', MailImportRun::STATE_QUEUED);
 		$run->set('mir_own_addresses', implode("\n", MailImportRun::parseAddressList(implode("\n", $ownAddresses))));

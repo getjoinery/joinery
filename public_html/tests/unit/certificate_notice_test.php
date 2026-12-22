@@ -68,6 +68,9 @@ check($r['expires'] === $now + 80 * $day, 'and expires is the unix notAfter for 
 section('No lineage for the name: how to issue, and the Strict-before-first-certificate limit');
 $r = $verdict($summary(['lineages' => []]));
 check($r['state'] === 'advice', 'no lineage with the name resolving to an edge is advice', $r['lead']);
+check(strpos($r['lead'], 'does not point at this box') !== false && strpos($r['lead'], 'edge') === false && strpos($r['body'], '104.16.1.1') !== false
+	&& strpos($r['body'], 'If that is an edge') !== false && strpos($r['body'], 'If it is another server') !== false,
+	'it says where the name points and claims no edge: it may be the server a copy was made from', $r['lead'] . ' ' . $r['body']);
 check(strpos($r['body'], 'Full (Strict)') !== false && strpos($r['body'], 'HTTP-01') !== false,
 	'and says to keep the edge on Full until the first certificate lands, because the challenge cannot get through Strict');
 check(strpos($r['command'], 'setup_ssl.sh example.com') !== false, 'and the command is setup_ssl.sh for the name', $r['command']);

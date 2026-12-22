@@ -38,6 +38,7 @@
  * has four states rather than one call: waiting for an answer is a state the
  * phase already knew how to be in, because an unstamped step is simply retried.
  *
+ * @version 1.9 - the web records wait while the site is moving to a copy
  * @version 1.8 - a domain's apex and www get an A record and an AAAA record where the server has
  *                both addresses (NodeDnsPlan::publicAddresses), not one record of one family
  * @version 1.7 - a mail record set with no MX for the domain is published but not stamped, so the
@@ -412,6 +413,11 @@ class ProvisionManagedDomains {
 	 * never touches DNS and never sees a certificate error.
 	 */
 	private function bootstrap_dns($row, $node): int {
+		// A site being moved to its copy: the switch-over decides which server
+		// the name points at. Asked again on the next run.
+		if ($node->quiet_in_site_copy()) {
+			return 0;
+		}
 		$domain = (string)$row->get('rdm_domain');
 		// Both families, where the server has both.
 		$addresses = NodeDnsPlan::publicAddresses($node);

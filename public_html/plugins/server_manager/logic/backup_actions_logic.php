@@ -10,6 +10,7 @@
  * list_status). Everything but list_status creates a job; list_status returns
  * the cached backup list. Superadmin only (floor 10).
  *
+ * @version 1.9.2 - a delete the server cannot do is refused before the cloud copy is gone; a scan it cannot do says why
  * @version 1.9.1 - a local backup is named by the path the node's listing gives (its site's own backups folder)
  * @version 1.9.0 - every cloud action names the storage space its backup is in (space_id); delete is
  *                  checked against that space, upload pairs against the space new backups go to
@@ -106,9 +107,11 @@ function backup_actions_logic(array $input): LogicResult {
 	}
 
 	if ($action === 'refresh_list') {
-		// A paired node reads its own backup directory as a primitive; an
-		// unpaired one still gets steps. createFromBuild stores either.
-		$built = JobCommandBuilder::build_list_backups($node);
+		try {
+			$built = JobCommandBuilder::build_list_backups($node);
+		} catch (Exception $e) {
+			return LogicResult::render(['success' => false, 'message' => $e->getMessage()]);
+		}
 		$job = ManagementJob::createFromBuild($node->key, 'list_backups', $built, null, $session->get_user_id());
 		return LogicResult::render(['success' => true, 'job_id' => $job->key]);
 	}
@@ -128,6 +131,23 @@ function backup_actions_logic(array $input): LogicResult {
 
 		$want_cloud = ($target === 'cloud' || $target === 'both') && $cloud_path !== '';
 		$want_local = ($target === 'local' || $target === 'both') && $local_path !== '';
+
+		// Asked first: a node that cannot delete its copy is refused before the
+		// cloud copy is gone.
+		$built = $params = null;
+		if ($want_local) {
+			$params = [
+				'target'     => 'local',
+				'local_path' => $local_path,
+				'cloud_path' => '',
+				'filename'   => basename($local_path),
+			];
+			try {
+				$built = JobCommandBuilder::build_delete_backup($node, $params);
+			} catch (Exception $e) {
+				return LogicResult::render(['success' => false, 'message' => $e->getMessage()]);
+			}
+		}
 
 		// The cloud copy is deleted straight from the management node via S3Signer. It
 		// needs no live node and no agent, and it reports a real success/failure —
@@ -159,13 +179,6 @@ function backup_actions_logic(array $input): LogicResult {
 		// The local copy lives on the node's disk, so its removal must run there —
 		// a plain rm over SSH with no sealed credentials, which any agent can run.
 		if ($want_local) {
-			$params = [
-				'target'     => 'local',
-				'local_path' => $local_path,
-				'cloud_path' => '',
-				'filename'   => basename($local_path),
-			];
-			$built = JobCommandBuilder::build_delete_backup($node, $params);
 			$job = ManagementJob::createFromBuild($node->key, 'delete_backup', $built, $params, $session->get_user_id());
 			return LogicResult::render(['success' => true, 'job_id' => $job->key]);
 		}

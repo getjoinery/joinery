@@ -319,13 +319,48 @@ $p = new Page($page->key, true);
 assert_eq('Challenger Title', $p->get('pag_title'), 'Parent page pag_title now matches winner override');
 
 // ---------------------------------------------------------------------------
+// A tested page is never kept
+// ---------------------------------------------------------------------------
+section("A tested page is built for each visitor, never kept");
+$cache_scratch = harness_scratch_dir('ab_cache') . '/run-' . getmypid();
+$kept_uri = $_SERVER['REQUEST_URI'] ?? null;
+foreach (['a new visitor' => null, 'a returning visitor' => (int)$variantB->key] as $who => $holds) {
+	foreach (['' => [], '?a=1' => ['a' => '1']] as $query => $params) {
+		StaticPageCache::setCacheDirForTests($cache_scratch);
+		reset_cookies();
+		if ($holds !== null) $_COOKIE['ab_' . $test->key] = (string)$holds;
+		$_SERVER['REQUEST_URI'] = '/page/' . $pag_link_fixture . $query;
+		$p = new Page($page->key, true);
+		AbTest::apply_variant($p);
+		$saved = StaticPageCache::createCache('/page/' . $pag_link_fixture, $params, '<html><body>one variant</body></html>');
+		assert_true($saved === false && StaticPageCache::checkCache('/page/' . $pag_link_fixture, $params) === false, "$who asking with '$query' leaves no copy");
+	}
+}
+StaticPageCache::setCacheDirForTests($cache_scratch);
+$_SERVER['REQUEST_URI'] = '/page/' . $pag_link_fixture . '?a=1';
+StaticPageCache::createCache('/page/' . $pag_link_fixture, ['a' => '1'], '<html><body>before the test</body></html>');
+AbTest::invalidate_cache_for_test($test);
+assert_true(StaticPageCache::countPath('/page/' . $pag_link_fixture) === 0, 'starting a test drops the copies made with a query too', (string)StaticPageCache::countPath('/page/' . $pag_link_fixture));
+// The tested page can be the homepage, whose copies are of /.
+foreach ([[], ['a' => '1']] as $params) {
+	$_SERVER['REQUEST_URI'] = '/' . ($params ? '?a=1' : '');
+	StaticPageCache::createCache('/', $params, '<html><body>before the test</body></html>');
+}
+assert_true(StaticPageCache::countPath('/') === 2, 'the homepage has a copy with and one without a query', (string)StaticPageCache::countPath('/'));
+AbTest::invalidate_cache_for_test($test);
+assert_true(StaticPageCache::countPath('/') === 0, 'and starting a test drops both', (string)StaticPageCache::countPath('/'));
+StaticPageCache::setCacheDirForTests(null);
+array_map('unlink', array_merge(glob($cache_scratch . '/*') ?: [], glob($cache_scratch . '/.index.lock') ?: []));
+@rmdir($cache_scratch);
+if ($kept_uri === null) { unset($_SERVER['REQUEST_URI']); } else { $_SERVER['REQUEST_URI'] = $kept_uri; }
+reset_cookies();
+
+// ---------------------------------------------------------------------------
 // Test 11: Cache invalidation dispatcher (targeted URL)
 // ---------------------------------------------------------------------------
 section("Cache invalidation dispatcher");
 
-// Page class implements get_tested_cache_urls() returning [$this->get_url()].
-// Just confirm invalidate_cache_for_test runs cleanly; deeper verification
-// requires StaticPageCache spy which is out of scope for this harness.
+// A record's pages are its kept_page_roots(); that every copy goes is checked above.
 try {
 	AbTest::invalidate_cache_for_test($test2);
 	assert_true(true, 'invalidate_cache_for_test runs without exception');

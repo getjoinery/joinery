@@ -135,12 +135,12 @@ if ($page_vars['view'] === 'database') {
 		array_push($rowvalues, $error['type']);
 
 		// Message (truncated)
-		$message = substr($error['message'], 0, 100);
-		if (strlen($error['message']) > 100) $message .= '...';
+		$message = mb_substr($error['message'], 0, 100);
+		if (mb_strlen($error['message']) > 100) $message .= '...';
 		array_push($rowvalues, $message);
 
 		// Location
-		$location = basename($error['file']) . ':' . $error['line'];
+		$location = $error['file'] !== '' ? basename($error['file']) . ':' . $error['line'] : '';
 		array_push($rowvalues, Markup::format('<small class="text-monospace">%s</small>', $location));
 
 		// Last seen
@@ -225,7 +225,7 @@ if ($page_vars['view'] === 'database') {
 		array_push($rowvalues, $error['message']);
 
 		// Location
-		$location = basename($error['file']) . ':' . $error['line'];
+		$location = $error['file'] !== '' ? basename($error['file']) . ':' . $error['line'] : '';
 		array_push($rowvalues, Markup::format('<small class="text-monospace">%s</small>', $location));
 
 		// User
@@ -249,7 +249,11 @@ if ($page_vars['view'] === 'database') {
 $page->endtable($pager);
 
 if (($page_vars['view'] !== 'database') && empty($page_vars['file_errors'])) {
-	echo '<div class="alert alert-info">No errors found in the log file.</div>';
+	echo $page_vars['log_problem'] !== null
+		? '<div class="alert alert-warning">' . htmlspecialchars($page_vars['log_problem']) . '</div>'
+		: '<div class="alert alert-info">' . htmlspecialchars($page_vars['log_since'] !== null
+			? 'No errors since ' . LibraryFunctions::convert_time(date('Y-m-d H:i:s', $page_vars['log_since']), 'UTC', $session->get_timezone(), 'M j, h:ia') . '.'
+			: 'The error log is empty.') . '</div>';
 }
 
 // Show parsing statistics for grouped view

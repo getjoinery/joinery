@@ -61,6 +61,11 @@ class ProductVersion extends SystemBase {	public static $prefix = 'prv';
 	/** The price types the version edit form offers. Empty is a legacy one-time price. */
 	const PRICE_TYPES = array('single', 'user', 'day', 'week', 'month', 'year');
 
+	/** A version has no page of its own: its price stands on its product's. */
+	public function kept_page_roots(): array {
+		return self::area_roots('store', 'products');
+	}
+
 	/**
 	 * The version form's rules, so a write from anywhere else keeps them. Each
 	 * checks a value only when this save changes it, so a stored row that

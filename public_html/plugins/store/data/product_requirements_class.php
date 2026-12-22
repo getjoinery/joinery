@@ -55,6 +55,11 @@ class ProductRequirement extends SystemBase {	public static $prefix = 'prq';
 	    'prq_delete_time' => array('type'=>'timestamp(6)'),
 	); 
 
+	/** A requirement has no page of its own: it is a question on a product's. */
+	public function kept_page_roots(): array {
+		return self::area_roots('store', 'products');
+	}
+
 function get_link_to_append(){
 		$settings = Globalvars::get_instance();
 		if($this->get('prq_link')){

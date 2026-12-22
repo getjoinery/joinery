@@ -48,6 +48,7 @@
  *             would take the www address dark while the apex looks healthy
  *   met     — renewing on schedule; the expiry date is stated
  *
+ * @version 1.4 - a name pointing at another address is said to, not called an edge
  * @version 1.3 - (comment) the summary is refreshed every quarter hour, not only on a converge
  * @version 1.2 - the summary is read from RootState::certificatesFile() (specs/shell_command_audit.md D1)
  * @version 1.1 - the edge advice names the placeholder Strict refuses (WP12)
@@ -166,9 +167,10 @@ class CertificateNotice {
 					$issue);
 			}
 			if (!$resolves_here) {
-				return $out('advice', 'No certificate is issued for ' . $name . ' yet, and the name resolves to an edge.',
-					'Keep the edge on Full, not Full (Strict), until the first certificate lands: Strict refuses the placeholder certificate '
-					. 'this box answers with until then, and the HTTP-01 challenge cannot get through. Then issue it on the host:' . $others,
+				return $out('advice', 'No certificate is issued for ' . $name . ' yet, and the name does not point at this box.',
+					'It points at ' . implode(', ', $apex) . '. If that is an edge such as Cloudflare in front of this box, keep it on Full, not Full (Strict), '
+					. 'until the first certificate lands: Strict refuses the placeholder certificate this box answers with until then, and the HTTP-01 '
+					. 'challenge cannot get through. If it is another server, point DNS at this box first. Then issue it on the host:' . $others,
 					$issue);
 			}
 			return $out('advice', 'No certificate is issued for ' . $name . ' yet.',

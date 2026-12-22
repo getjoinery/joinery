@@ -256,6 +256,11 @@ public static function GetBySessionNumber($event_id, $session_number){
 	
 
 
+	/** A session has no page of its own: it stands on its event's. */
+	public function kept_page_roots(): array {
+		return self::area_roots('event_manager', 'events');
+	}
+
 	function prepare() {
 		// Both local times are in the parent event's timezone, so they compare directly.
 		$start = (string)$this->get('evs_start_time_local');

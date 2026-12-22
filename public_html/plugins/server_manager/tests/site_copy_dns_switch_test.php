@@ -416,6 +416,7 @@ check(strpos(implode(' ', (array)($sw['address_facts'] ?? array())), 'names ip4:
 	'the switch-over keeps the list of what still names the old address', json_encode($sw['address_facts'] ?? null));
 $drive($copy, SiteCopy::STATUS_FREEZING);
 check($copy->status() === SiteCopy::STATUS_READY, 'the final copy matches', $copy->status() . ' ' . $copy->get('scp_halt_reason'));
+check($copy->frozen_for_visitors(), 'and until the address moves the site is called frozen');
 
 // ---------------------------------------------------------------------------
 section('The move: the copy proven at its own address, then the records');
@@ -716,8 +717,10 @@ for ($i = 0; $i < 5 && $copy->status() === SiteCopy::STATUS_SETTLING; $i++) {
 }
 check($copy->status() === SiteCopy::STATUS_HALTED && ($copy->switch_record()['phase'] ?? '') === 'settle', 'the settle stopped',
 	$copy->status() . ' ' . $copy->get('scp_halt_reason'));
+check(!$copy->frozen_for_visitors(), 'and the site is not called frozen: the copy serves it');
 SiteCopyRunner::retry_settle($copy);
 $copy->load();
+check($copy->status() === SiteCopy::STATUS_SETTLING && !$copy->frozen_for_visitors(), 'nor while it settles');
 check($copy->status() === SiteCopy::STATUS_SETTLING && $op_list($copy) === array('trust_forwarder:untrust@source', 'site_quiet:on@copy'),
 	'tried again: every settle step laid again', json_encode(array($copy->status(), $op_list($copy))));
 $drive($copy, SiteCopy::STATUS_SETTLING);

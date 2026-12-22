@@ -26,6 +26,7 @@
  * on the SyncDevice row for that key — created here on the first handover,
  * reused after — and only the bound user may approve it.
  *
+ * @version 1.4 - text cut to a length is cut between characters, never inside one
  * @version 1.3 - not gated on the Drive setting, so a site with end-to-end mail and Drive off can approve a phone.
  *   With Drive off an approval must hand over a vault other than Drive's: no link, and no credential, for less
  * @version 1.2 - bound ceremonies (a signed-in app): mint nothing, record the handover on its key's device;
@@ -144,7 +145,7 @@ function drive_device_link_approve_logic(array $input): LogicResult {
 	$device = new SyncDevice(NULL);
 	$device->set('sde_usr_user_id', $user_id);
 	$device->set('sde_apk_api_key_id', (int)$api_key->key);
-	$device->set('sde_device_name', substr($device_name, 0, 64));
+	$device->set('sde_device_name', mb_substr($device_name, 0, 64));
 	$device->set('sde_platform', (string)$link->get('dlk_platform'));
 	if ($handed_scopes && $device_pubkey !== '') {
 		$device->set('sde_device_pubkey', $device_pubkey);
@@ -207,7 +208,7 @@ function _device_link_approve_bound(DeviceLink $link, int $user_id, string $devi
 		$device->set('sde_apk_api_key_id', (int)$api_key->key);
 		$device->set('sde_platform', (string)$link->get('dlk_platform'));
 	}
-	$device->set('sde_device_name', substr((string)$link->get('dlk_device_name'), 0, 64));
+	$device->set('sde_device_name', mb_substr((string)$link->get('dlk_device_name'), 0, 64));
 	$device->set('sde_device_pubkey', $device_pubkey);
 	$device->set('sde_vault_scopes', implode(',', $scopes));
 	$device->save();

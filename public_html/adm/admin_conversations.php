@@ -3,7 +3,7 @@
 /**
  * Admin conversation list
  *
- * @version 1.2
+ * @version 1.3
  * @changelog 1.1 - a Kind column: group name where there is one, and the
  *   protection level where it is above Standard.
  */
@@ -96,7 +96,7 @@ foreach ($conversations as $cnv) {
 	if (isset($latest_message_of[(int)$cnv->key])) {
 		$latest = $latest_message_of[(int)$cnv->key];
 		try {
-			$latest_preview = substr(strip_tags((string)$latest->get('msg_body')), 0, 50);
+			$latest_preview = mb_substr(strip_tags((string)$latest->get('msg_body')), 0, 50);
 		} catch (VaultLockedException $e) {
 			// A protected conversation shows a preview to nobody, here included.
 			$latest_preview = 'Protected';

@@ -9,6 +9,7 @@
  * In scope: $node, $page, $session, $base_url, $node_name, $page_regex,
  * $skip_joinery, $tab.
  *
+ * @version 1.146 - a server its site moved away from counts as quiet: no database update, no late tasks
  * @version 1.145 - what Remove Permanently asks is NodeRemoval::removal_texts()
  * @version 1.144 - the Agent box reads its state from ManagedNode::agent_connection(): Not connected once the pairing is gone
  * @version 1.143 - Hosted at reads "Not recorded" for a node nothing places, and its form offers that until one is chosen
@@ -458,9 +459,9 @@
 			<?php
 			// The site's schema pass alone (agent 1.150.3): what an apply runs
 			// after its swap, without the redeploy. Not offered for a machine
-			// with no site, or for a copy.
+			// with no site, or one a site copy keeps quiet.
 			if (JobCommandBuilder::has_primitive($node, 'update_database') && $node->hosts_site()
-				&& !in_array(trim((string)$node->get('mgn_install_state')), array('copy', 'switching'), true)): ?>
+				&& !$node->quiet_in_site_copy()): ?>
 				<li><a class="dropdown-item" href="#" data-jy-confirm="Run the site's database update on this node? It brings the site's tables and columns in line with the release it already has and runs any migration not yet run. No release is installed, and no column or table is dropped." data-jy-submit="update_database_form">Run Database Update</a></li>
 			<?php endif; ?>
 			<?php
@@ -1258,11 +1259,11 @@
 			return array('Unknown', 'secondary');
 		};
 		$units_known = $hr && count(array_filter($hr['expected_units'], function ($st) { return $st !== 'unknown'; })) > 0;
-		// A quiet site (a dormant copy, a frozen source) runs none of its
+		// A quiet site (a dormant copy, a frozen or a left source) runs none of its
 		// scheduled tasks, and the last-run time in its database is whatever
 		// was there before it went quiet: on a copy, its source's, from before
 		// its backup. Neither may read as this machine's tasks running.
-		$site_quiet = in_array(trim((string)$node->get('mgn_install_state')), array('copy', 'switching'), true);
+		$site_quiet = $node->quiet_in_site_copy();
 		$tasks_held = '<div class="small text-muted">site tasks held while the site is quiet</div>';
 		// When the site's tasks last ran, said only as far as it was measured:
 		// the time comes from the last status check, so it is told against

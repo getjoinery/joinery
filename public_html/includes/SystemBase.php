@@ -773,6 +773,36 @@ abstract class SystemBase {
 		}
 	}
 	
+	/**
+	 * The addresses this record's public pages stand under: its plugin area, or
+	 * /{url_namespace}. Everything there (its own page, the lists, the feeds)
+	 * may show it. None for a model with no page, or while its plugin is off. A
+	 * record shown only on another's page names that page's area.
+	 */
+	public function kept_page_roots(): array {
+		if (isset(static::$url_area)) {
+			return self::area_roots(static::$url_area[0], static::$url_area[1]);
+		}
+		return isset(static::$url_namespace) ? array('/' . static::$url_namespace) : array();
+	}
+
+	/** A plugin area's address as kept_page_roots() answers it: none while the plugin is off. */
+	protected static function area_roots(string $plugin, string $area): array {
+		return PluginHelper::isPluginActive($plugin) ? array(PluginAreas::areaPath($plugin, $area)) : array();
+	}
+
+	/**
+	 * Drop the kept copies (StaticPageCache) of every page this record may show
+	 * on: all of kept_page_roots(), and /, which can be any of them. Copies of
+	 * its address before a changed link go with the rest.
+	 */
+	public function drop_kept_pages(): void {
+		$roots = $this->kept_page_roots();
+		if ($roots) {
+			StaticPageCache::invalidatePaths(array('/'), $roots);
+		}
+	}
+
 	//END LINK FUNCTIONS
 	
 	function set($key, $value, $check_existance=TRUE) {
@@ -3333,6 +3363,10 @@ abstract class SystemBase {
 			throw $e;
 		}
 
+		if (!$debug) {
+			$this->drop_kept_pages();
+		}
+
 		return true;
 	}
 
@@ -4160,21 +4194,7 @@ abstract class SystemBase {
 
 		// --- END: SQL generation and execution ---
 
-		// AUTO CACHE INVALIDATION - Simple approach
-		// Only invalidate the model's own URL if it has one. Check for
-		// $url_namespace (the thing get_url() actually needs), not
-		// method_exists() — every SystemBase inherits get_url(), so the old
-		// check let through models that legitimately have no public URL
-		// (Component, Plugin, etc.) and triggered get_url()'s "namespace
-		// not set" error_log on every save.
-		if (class_exists('StaticPageCache') && (isset(static::$url_namespace) || isset(static::$url_area))) {
-			$url = $this->get_url();
-			if ($url) {
-				require_once(PathHelper::getIncludePath('includes/StaticPageCache.php'));
-				StaticPageCache::invalidateUrl($url);
-			}
-		}
-
+		$this->drop_kept_pages();
 
 	}
 

@@ -2680,7 +2680,7 @@ customer work out of everyone's marketplace, not to keep a secret.
 ```json
 {
   "name": "my-theme",
-  "displayName": "My Custom Theme",
+  "display_name": "My Custom Theme",
   "version": "1.0.0",
   "description": "A custom theme for my site",
   "author": "Your Name",
@@ -2701,7 +2701,7 @@ customer work out of everyone's marketplace, not to keep a secret.
 ```json
 {
   "name": "advanced-theme",
-  "displayName": "Advanced Plugin-Integrated Theme",
+  "display_name": "Advanced Plugin-Integrated Theme",
   "version": "2.1.0",
   "description": "Theme with full plugin integration",
   "author": "Developer Team",
@@ -2727,7 +2727,7 @@ customer work out of everyone's marketplace, not to keep a secret.
 ```json
 {
   "name": "custom-theme",
-  "displayName": "Custom HTML5 Theme",
+  "display_name": "Custom HTML5 Theme",
   "version": "1.0.0",
   "description": "Framework-agnostic theme with custom styling",
   "author": "Developer",
@@ -2747,7 +2747,7 @@ customer work out of everyone's marketplace, not to keep a secret.
 ```json
 {
   "name": "scrolldaddy-theme",
-  "displayName": "ScrollDaddy Theme",
+  "display_name": "ScrollDaddy Theme",
   "version": "1.0.0",
   "requires_plugins": ["scrolldaddy"],
   "cssFramework": "html5",

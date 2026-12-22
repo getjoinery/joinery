@@ -1,5 +1,6 @@
 <?php
 /** @joinery-admin class=config */
+// @version 1.8 - the theme's folder under its name where the two differ
 // @version 1.7 - an In development badge for a theme whose status is development; a theme whose status is deprecated shows the Deprecated badge
 // @version 1.6 - a full-width bar above the list leads to the Marketplace (AdminPage::marketplace_bar)
 // @version 1.5 - each action is a single-button POST form (no javascript: links, no inline script)
@@ -269,6 +270,9 @@ $page->begin_box(array('altlinks' => $altlinks));
                                 echo '<tr>';
                                 echo '<td>';
                                 echo '<strong>' . htmlspecialchars($display_name) . '</strong>';
+                                if ($display_name !== $theme_name) {
+                                    echo '<br><small class="text-muted">' . htmlspecialchars($theme_name) . '</small>';
+                                }
                                 if ($description) {
                                     echo '<br><small class="text-muted">' . htmlspecialchars($description) . '</small>';
                                 }

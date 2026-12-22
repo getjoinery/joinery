@@ -40,6 +40,7 @@
  * server without one, so the driver makes one for that call and forgets it;
  * nobody holds it. The first boot turns SSH password login off.
  *
+ * @version 2.37 - text is cut between characters, never inside one: the database refuses half a character, and the save recording a failure failed itself.
  * @version 2.36 - stores no root password and keeps no password state: the driver makes the one its provider requires
  *                 and forgets it; the retire sweep, its job and the kept state are gone
  *                 (specs/remove_emergency_root_access.md)
@@ -1030,7 +1031,7 @@ class ProvisionCustomerCloud {
 		if ((int)$host->get('mgh_max_sites') < 1) {
 			$host->set('mgh_max_sites', ManagedHost::STARTER_PLACES);
 		}
-		$host->set('mgh_name', substr('Starter ' . (string)$node->get('mgn_name'), 0, 100));
+		$host->set('mgh_name', mb_substr('Starter ' . (string)$node->get('mgn_name'), 0, 100));
 		$host->set('mgh_cloud_account', (string)$node->get('mgn_cloud_account') ?: $host->get('mgh_cloud_account'));
 		$host->prepare();
 		$host->save();

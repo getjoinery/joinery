@@ -1,7 +1,7 @@
 {
     "name": "galactictribune-html5",
     "display_name": "Galactic Tribune HTML5",
-    "version": "1.0.0",
+    "version": "1.0.1",
     "requires_plugins": [
         "joinery_blog"
     ],

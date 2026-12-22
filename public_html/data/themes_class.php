@@ -181,7 +181,7 @@ class Theme extends SystemBase {    public static $prefix = 'thm';
                 $theme_data['kind'] = ThemeHelper::styleThemeRefusal($theme_path) === null ? 'style' : 'page';
                 $theme_data['is_active'] = false;
                 if ($metadata) {
-                    $theme_data['display_name'] = $metadata['name'] ?? $theme_name;
+                    $theme_data['display_name'] = ComponentBase::display_name_of($metadata, $theme_name);
                     $theme_data['description'] = $metadata['description'] ?? null;
                     $theme_data['version'] = $metadata['version'] ?? '1.0.0';
                     $theme_data['author'] = $metadata['author'] ?? 'Unknown';

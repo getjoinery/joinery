@@ -29,6 +29,7 @@
  * ImapFetchBusyException whoever the two callers are. Callers decide what a
  * busy account means to them (skip, warn); this helper just lets it through.
  *
+ * @version 1.3 - text is cut between characters, never inside one: the database refuses half a character, and the save recording a failure failed itself.
  * @version 1.2 - timing ledger into iia_last_status; optional deadline with
  *   budget_exhausted + leaveDue(); injectable client for tests
  * @version 1.1 - observes the outcome on the account (feed health, announced on transition)
@@ -109,7 +110,7 @@ class ImapFetch {
 		$status = (string)($result['status'] ?? '');
 		$suffix = ' · ' . ImapIngestor::describeTiming($result['timing'], $took, false)
 			. (!empty($result['push_deferred']) ? '; push deferred to the next poll (time budget)' : '');
-		$account->set('iia_last_status', substr($status . $suffix, 0, 500));
+		$account->set('iia_last_status', mb_substr($status . $suffix, 0, 500));
 		$account->observeFetchOutcome(true, '', (int)($result['stored'] ?? 0));
 		return $result;
 	}

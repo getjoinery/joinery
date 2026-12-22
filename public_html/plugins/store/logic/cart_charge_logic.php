@@ -108,7 +108,7 @@ function _cart_charge_take_back(Order $order, User $billing_user, $stripe_helper
 	}
 
 	$order->set('ord_status', Order::STATUS_ERROR);
-	$order->set('ord_error', substr($message . ($undo_failures ? ' | NOT UNDONE: ' . implode('; ', $undo_failures) : ''), 0, 250));
+	$order->set('ord_error', mb_substr($message . ($undo_failures ? ' | NOT UNDONE: ' . implode('; ', $undo_failures) : ''), 0, 250));
 	$order->save();
 	if($undo_failures){
 		error_log('cart_charge: order ' . $order->key . ' subscriptions not undone: ' . implode('; ', $undo_failures));
@@ -125,7 +125,7 @@ function _cart_charge_take_back(Order $order, User $billing_user, $stripe_helper
 		SignalBus::dispatch('payment.failed', array(
 			'order_id'      => $order->key,
 			'user_id'       => $billing_user->key,
-			'error_message' => substr($message, 0, 160),
+			'error_message' => mb_substr($message, 0, 160),
 		));
 	}
 
@@ -286,7 +286,7 @@ function _cart_charge_refused_after_payment(array $return, string $message, ?str
 	$order->set('ord_total_cost', $return['cart']->get_total());
 	$order->set('ord_serialized_cart', serialize($return['cart']->get_items_generic()));
 	$order->set('ord_status', Order::STATUS_ERROR);
-	$order->set('ord_error', substr('Paid but not completed: ' . $message, 0, 250));
+	$order->set('ord_error', mb_substr('Paid but not completed: ' . $message, 0, 250));
 	$order->prepare();
 	$order->save();
 	ShoppingCart::forget_payment($return['ref'], $order->key, true, array('refused_message' => $buyer_message));
@@ -1271,7 +1271,7 @@ require_once(PathHelper::getIncludePath('includes/LogicResult.php'));
 					foreach($cart->items as $key => $cart_item) {
 						list($quantity, $product, $data, $price, $discount, $product_version) = $cart_item;
 						if(!$product_version->is_subscription()){
-							$stripe_item_list[] = substr($product->get('pro_name').' '.$product_version->get('prv_version_name'), 0, 40) .' ('.$quantity.') - '. ($price - $discount);
+							$stripe_item_list[] = mb_substr($product->get('pro_name').' '.$product_version->get('prv_version_name'), 0, 40) .' ('.$quantity.') - '. ($price - $discount);
 						}
 					}
 					$card_intent = $stripe_helper->authorize_card_payment($one_time_total, $stripe_customer_id, $payment_method_id,
@@ -1601,7 +1601,7 @@ require_once(PathHelper::getIncludePath('includes/LogicResult.php'));
 						. $product->get('pro_fulfillment_provider')
 						. '" on product #' . $product->key . ' — purchase completed without fulfillment.';
 					error_log('cart_charge_logic: ' . $fulfillment_error . ' (order #' . $order->key . ')');
-					$order->set('ord_error', substr($fulfillment_error, 0, 250));
+					$order->set('ord_error', mb_substr($fulfillment_error, 0, 250));
 					$order->save();
 				}
 			}
@@ -1833,7 +1833,7 @@ require_once(PathHelper::getIncludePath('includes/LogicResult.php'));
 		error_log("Post-charge work failed for order {$order->key}: " . $post_charge_e->getMessage() . " in " . $post_charge_e->getFile() . ":" . $post_charge_e->getLine());
 
 		try {
-			$order->set('ord_error', substr($post_charge_e->getMessage(), 0, 250));
+			$order->set('ord_error', mb_substr($post_charge_e->getMessage(), 0, 250));
 			$order->save();
 		}
 		catch (Exception $inner_e) {

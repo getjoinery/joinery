@@ -2,48 +2,68 @@
 require_once(__DIR__ . '/PathHelper.php');
 require_once(PathHelper::getIncludePath('includes/Globalvars.php'));
 
+/**
+ * Reads the site's web server error log and picks out what PHP said in it.
+ *
+ * PHP-FPM hands its messages to Apache, which writes them as
+ *   [time] [proxy_fcgi:error] [pid N:tid N] [remote IP:port] AH01071: Got error 'PHP message: PHP Warning:  ... in FILE on line N; PHP message: ...'
+ * with several messages to a line. PHP inside Apache writes
+ *   [time] [php:warn] [pid N] [client IP:port] PHP Warning:  ... in FILE on line N
+ * and PHP's own log file [time] PHP Warning:  ... in FILE on line N. All three are read.
+ * An uncaught exception our own handler caught (FileErrorLogger) is a JSON object
+ * where PHP's words would stand.
+ *
+ * @version 2.0 - PHP-FPM's lines and our handler's entries in them, every level in the recent list, logPath(), problem()
+ */
 class ErrorLogParser {
+    /** How much of the log's end is read. Both lists come from the same read. */
+    const TAIL_BYTES = 8388608;
+
+    /** What PHP calls its own messages. A cut one is still known by it. */
+    const TYPES = 'PHP (?:(?:Recoverable fatal|Catchable fatal|Fatal|Parse|Core|Compile) error|(?:Core |Compile |User )?Warning|Notice|Deprecated|Strict Standards)';
+
     private $logFile;
-    private $maxLines;
+    private $tailBytes;
+    private static $readFrom = null;
     private $cacheDuration = 60; // Cache parsed results for 60 seconds
     private static $cache = null;
     private static $cacheTime = 0;
     private $lastParsingStats = [];
     
-    public function __construct($logFile = null, $maxLines = 5000) {
+    public function __construct($logFile = null, $tailBytes = self::TAIL_BYTES) {
         if ($logFile) {
             $this->logFile = $logFile;
         } else {
-            // Use apache_error_log setting from database
-            $settings = Globalvars::get_instance();
-            $this->logFile = $settings->get_setting('apache_error_log');
-            
-            // Fallback to PHP's error_log setting if apache_error_log not configured
-            if (!$this->logFile) {
-                $this->logFile = ini_get('error_log') ?: '/var/log/php_errors.log';
-            }
+            $this->logFile = self::logPath();
         }
-        $this->maxLines = $maxLines;
+        $this->tailBytes = $tailBytes;
     }
     
+    /** The site's error log: the apache_error_log setting, else logs/error.log in the site folder. */
+    public static function logPath(): string {
+        $path = trim((string)Globalvars::get_instance()->get_setting('apache_error_log'));
+        return $path !== '' ? $path : PathHelper::getSiteRoot() . '/logs/error.log';
+    }
+
+    /** Why the log cannot be read, for the person looking; null when it can. */
+    public function problem(): ?string {
+        if (!file_exists($this->logFile)) {
+            return 'There is no error log at ' . $this->logFile . '.';
+        }
+        return is_readable($this->logFile) ? null : 'The error log at ' . $this->logFile . ' cannot be read by the website.';
+    }
+
     /**
-     * Get recent errors from log file
-     * @param int $limit Maximum number of unique errors to return
-     * @param bool $lightweight Skip heavy processing for speed
+     * Get recent errors from log file, newest first
+     * @param int $limit Maximum number of errors to return
      * @return array
      */
-    public function getRecentErrors($limit = 100, $lightweight = false) {
-        if ($lightweight) {
-            $allErrors = $this->parseLogFile($limit * 3, true); // Read 3x limit, skip heavy processing
-        } else {
-            $allErrors = $this->parseLogFile();
-        }
-        
-        // Sort by timestamp descending
+    public function getRecentErrors($limit = 100) {
+        $allErrors = $this->parseLogFile();
         usort($allErrors, function($a, $b) {
             return $b['unix_time'] - $a['unix_time'];
         });
-        
+
         return array_slice($allErrors, 0, $limit);
     }
     
@@ -57,7 +77,6 @@ class ErrorLogParser {
         
         // Store stats for debugging
         $this->lastParsingStats = [
-            'lines_read' => $this->maxLines,
             'errors_parsed' => count($allErrors),
             'groups_created' => 0
         ];
@@ -110,114 +129,76 @@ class ErrorLogParser {
     
     /**
      * Parse the log file
-     * @param int $maxLines Override default max lines
-     * @param bool $lightweight Skip heavy processing (no cache, less parsing)
      * @return array
      */
-    private function parseLogFile($maxLines = null, $lightweight = false) {
-        $linesToRead = $maxLines ?? $this->maxLines;
-        
-        // Skip cache in lightweight mode
-        if (!$lightweight) {
-            // Check cache
-            if (self::$cache !== null && (time() - self::$cacheTime) < $this->cacheDuration) {
-                return self::$cache;
-            }
+    private function parseLogFile() {
+        if (self::$cache !== null && (time() - self::$cacheTime) < $this->cacheDuration) {
+            return self::$cache;
         }
-        
-        if (!file_exists($this->logFile) || !is_readable($this->logFile)) {
+        if ($this->problem() !== null) {
             return [];
         }
-        
+
         $errors = [];
-        $lines = $this->readLastLines($this->logFile, $linesToRead);
-        
-        foreach ($lines as $line) {
+        self::$readFrom = null;
+        foreach ($this->readTail() as $line) {
             $line = trim($line);
-            if (empty($line)) continue;
-            
-            if ($lightweight) {
-                // Lightweight mode: simple string matching instead of complex regex
-                if (strpos($line, '[php:warn]') !== false && strpos($line, 'PHP Warning:') !== false) {
-                    $parsed = $this->parseStandardErrorLine($line);
-                    if ($parsed) {
-                        $errors[] = $parsed;
-                    }
-                }
-            } else {
-                // Full mode: try JSON first, then complex parsing
-                $decoded = json_decode($line, true);
-                if (json_last_error() === JSON_ERROR_NONE && isset($decoded['timestamp'])) {
-                    $errors[] = $decoded;
-                } else {
-                    $parsed = $this->parseStandardErrorLine($line);
-                    if ($parsed) {
-                        $errors[] = $parsed;
-                    }
-                }
+            if ($line === '') continue;
+            if (self::$readFrom === null && preg_match('/^\[([^\]]+)\]/', $line, $m)) {
+                self::$readFrom = self::timeOf($m[1]);
+            }
+            foreach ($this->parseLine($line) as $error) {
+                $errors[] = $error;
             }
         }
-        
-        // Update cache only in full mode
-        if (!$lightweight) {
-            self::$cache = $errors;
-            self::$cacheTime = time();
-        }
-        
+
+        self::$cache = $errors;
+        self::$cacheTime = time();
         return $errors;
     }
-    
+
     /**
-     * Parse standard PHP error log format
+     * What PHP said in one log line: none, one, or several messages.
      * @param string $line
-     * @return array|null
+     * @return array
      */
-    private function parseStandardErrorLine($line) {
-        // Try Apache error log format first: [timestamp] [php:level] [pid] [client IP:port] PHP Warning: message in file on line X
-        $apache_pattern = '/\[(.*?)\]\s+\[php:(.*?)\]\s+\[pid\s+\d+\]\s+\[client\s+[^\]]+\]\s+(PHP\s+.*?):\s+(.*?)\s+in\s+(.*?)\s+on\s+line\s+(\d+)/';
-        
-        if (preg_match($apache_pattern, $line, $matches)) {
-            $timestamp = $matches[1];
-            $apache_level = trim($matches[2]);
-            $php_type = trim($matches[3]);
-            $message = trim($matches[4]);
-            $file = trim($matches[5]);
-            $line_num = intval($matches[6]);
-            
-            // Convert Apache timestamp to Unix timestamp
-            // Apache format: "Wed Aug 20 11:30:39.792566 2025"
-            $unix_time = strtotime(preg_replace('/\.\d+/', '', $timestamp));
-            
-            // Map Apache levels to our levels - this should match the actual log level
-            $level = 'ERROR';
-            switch (strtolower($apache_level)) {
-                case 'warn':
-                    $level = 'WARNING';
-                    break;
-                case 'error':
-                    $level = 'ERROR';
-                    break;
-                case 'crit':
-                case 'critical':
-                    $level = 'CRITICAL';
-                    break;
-                case 'alert':
-                case 'emerg':
-                    $level = 'CRITICAL';
-                    break;
-                case 'notice':
-                    $level = 'INFO';  // Keep notices but label them correctly
-                    break;
-                default:
-                    $level = 'ERROR'; // fallback
+    private function parseLine($line) {
+        if (!preg_match('/^(?:\[([^\]]+)\]\s+)?(.*)$/s', $line, $m)) {
+            return [];
+        }
+        $timestamp = $m[1];
+        if (preg_match('/AH01071: Got error \'(.*)$/s', $m[2], $fpm)) {
+            // Apache writes a control character, a backslash and a byte above ASCII as a C escape.
+            $said = preg_split('/(?:^|; )PHP message: /', stripcslashes(preg_replace('/\'(?:, referer: .*)?$/s', '', $fpm[1])));
+        } else {
+            $said = [preg_replace('/^(?:\[[^\]]*\]\s+)*/', '', $m[2])];
+        }
+
+        $errors = [];
+        foreach ($said as $text) {
+            if (strncmp($text, '{"timestamp":', 13) === 0) {
+                $errors[] = $this->parseEntry($text);
+                continue;
             }
-            
+            if (!preg_match('/^(' . self::TYPES . '):\s+(.*)$/s', $text, $php)) {
+                continue;
+            }
+            $message = $php[2];
+            $file = '';
+            $line_num = 0;
+            // An uncaught exception names FILE:LINE and then its trace; the rest end in
+            // 'on line N'. One the server cut short names neither, and stays as it is.
+            if (preg_match('/^(.*?) in (\/[^\s:]+?)(?: on line (\d+)|:(\d+)(?=\n|$))/s', $message, $at)) {
+                $message = $at[1];
+                $file = $at[2];
+                $line_num = intval($at[3] !== '' ? $at[3] : $at[4]);
+            }
             $error = [
                 'timestamp' => $timestamp,
-                'unix_time' => $unix_time,
-                'level' => $level,
-                'type' => $php_type,
-                'message' => $message,
+                'unix_time' => self::timeOf($timestamp),
+                'level' => self::levelOf($php[1]),
+                'type' => $php[1],
+                'message' => trim($message),
                 'file' => $file,
                 'line' => $line_num,
                 'user_id' => null,
@@ -227,39 +208,56 @@ class ErrorLogParser {
                 'user_agent' => '',
                 'hash' => null
             ];
-            
             $error['hash'] = $this->generateHash($error);
-            return $error;
+            $errors[] = $error;
         }
-        
-        // Fallback to standard PHP error format: [timestamp] PHP type: message in file on line X
-        $standard_pattern = '/\[(.*?)\]\s+(?:PHP\s+)?(.*?):\s+(.*?)\s+in\s+(.*?)\s+on\s+line\s+(\d+)/';
-        
-        if (preg_match($standard_pattern, $line, $matches)) {
-            $error = [
-                'timestamp' => $matches[1],
-                'unix_time' => strtotime($matches[1]),
-                'level' => 'ERROR',
-                'type' => trim($matches[2]),
-                'message' => trim($matches[3]),
-                'file' => trim($matches[4]),
-                'line' => intval($matches[5]),
-                'user_id' => null,
-                'request_uri' => $this->extractRequestUri($line),
-                'request_method' => 'UNKNOWN',
-                'ip_address' => 'unknown',
-                'user_agent' => '',
-                'hash' => null
-            ];
-            
-            $error['hash'] = $this->generateHash($error);
-            return $error;
-        }
-        
-        return null;
+        return $errors;
     }
-    
-    
+
+    /**
+     * An entry our own handler wrote (FileErrorLogger): one JSON object, often
+     * cut inside its trace. What comes before the trace is read field by field.
+     */
+    private function parseEntry($text) {
+        $entry = json_decode($text, true);
+        if (!is_array($entry)) {
+            $entry = [];
+            foreach (['timestamp', 'unix_time', 'level', 'type', 'message', 'file', 'line', 'user_id', 'request_uri', 'request_method', 'ip_address', 'user_agent'] as $field) {
+                if (preg_match('/"' . $field . '":("(?:[^"\\\\]|\\\\.)*"|-?\d+(?=[,}]))/s', $text, $value)) {
+                    $entry[$field] = json_decode($value[1], true);
+                }
+            }
+        }
+        $entry += ['timestamp' => '', 'level' => 'ERROR', 'type' => '', 'message' => '', 'file' => '', 'line' => 0, 'user_id' => null,
+            'request_uri' => null, 'request_method' => 'UNKNOWN', 'ip_address' => 'unknown', 'user_agent' => ''];
+        $entry['unix_time'] = (int)($entry['unix_time'] ?? strtotime((string)$entry['timestamp']));
+        foreach (['type', 'message', 'file'] as $field) {
+            $entry[$field] = (string)$entry[$field];
+        }
+        // Never the entry's own hash: it stands behind the browser's name, where a cut can take it.
+        $entry['hash'] = $this->generateHash($entry);
+        return $entry;
+    }
+
+    /** Apache writes "Wed Aug 20 11:30:39.792566 2025". */
+    private static function timeOf($timestamp) {
+        return strtotime(preg_replace('/\.\d+/', '', $timestamp));
+    }
+
+    /** The page's level for a PHP message type ('PHP Fatal error', 'PHP Warning', ...). */
+    private static function levelOf($type) {
+        switch ($type) {
+            case 'PHP Notice':
+            case 'PHP Deprecated':
+            case 'PHP Strict Standards':
+                return 'INFO';
+        }
+        if (str_ends_with($type, 'Warning')) {
+            return 'WARNING';
+        }
+        return 'ERROR';
+    }
+
     /**
      * Extract request URI from error line if present
      * @param string $line
@@ -278,7 +276,7 @@ class ErrorLogParser {
      * @return string
      */
     private function extractIpAddress($line) {
-        if (preg_match('/\[client\s+([^:]+):/', $line, $matches)) {
+        if (preg_match('/\[(?:client|remote)\s+([^\]]+?)(?::\d+)?\]/', $line, $matches)) {
             return $matches[1];
         }
         return 'unknown';
@@ -296,47 +294,23 @@ class ErrorLogParser {
         return md5($identifier);
     }
     
-    /**
-     * Read last N lines from file efficiently
-     * @param string $filepath
-     * @param int $lines
-     * @return array
-     */
-    private function readLastLines($filepath, $lines = 1000) {
-        $handle = fopen($filepath, "r");
-        if (!$handle) {
-            return [];
+    /** The lines in the log's last $tailBytes bytes, read as one block. */
+    private function readTail() {
+        $size = (int)filesize($this->logFile);
+        $from = max(0, $size - $this->tailBytes);
+        $tail = (string)file_get_contents($this->logFile, false, null, $from, $this->tailBytes);
+        $lines = explode("\n", $tail);
+        if ($from > 0) {
+            array_shift($lines); // cut mid-line
         }
-        
-        $linecounter = $lines;
-        $pos = -2;
-        $beginning = false;
-        $text = [];
-        
-        while ($linecounter > 0) {
-            $t = " ";
-            while ($t != "\n") {
-                if (fseek($handle, $pos, SEEK_END) == -1) {
-                    $beginning = true;
-                    break;
-                }
-                $t = fgetc($handle);
-                $pos--;
-            }
-            $linecounter--;
-            if ($beginning) {
-                rewind($handle);
-            }
-            $text[$lines - $linecounter - 1] = fgets($handle);
-            if ($beginning) {
-                break;
-            }
-        }
-        fclose($handle);
-        
-        return array_reverse($text);
+        return $lines;
     }
-    
+
+    /** The time of the first line the last read looked at; null when it found none. */
+    public function readFrom(): ?int {
+        return self::$readFrom ?: null;
+    }
+
     /**
      * Clear the cache
      */

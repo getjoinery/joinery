@@ -6,6 +6,7 @@ require_once(PathHelper::getIncludePath('data/themes_class.php'));
 /**
  * ThemeManager - Manages theme installation, activation, and configuration
  *
+ * @version 1.5 - the stored display name is the manifest's display_name (ComponentBase::display_name_of)
  * @version 1.4 - statusWhenNotStaleSql(): a theme the source lists again goes back from stale to active or installed
  * @version 1.3 - component sync also scans each plugin's views/components/; a plugin component requires its plugin
  * @version 1.2 - writeManifestReceivesUpgrades() moves to the base class so a
@@ -117,6 +118,11 @@ class ThemeManager extends AbstractExtensionManager {
         );
     }
     
+    /** The theme's readable name, cut to what thm_display_name holds. */
+    private static function storedDisplayName(array $metadata, string $name): string {
+        return mb_substr(ComponentBase::display_name_of($metadata, $name), 0, 100);
+    }
+
     /**
      * Load metadata from theme.json into model.
      * Calls parent for manifest validation, then sets theme-specific fields.
@@ -129,7 +135,7 @@ class ThemeManager extends AbstractExtensionManager {
         if ($metadata === false) return; // Error already set by parent
 
         $model->set('thm_metadata', json_encode($metadata));
-        $model->set('thm_display_name', $metadata['name'] ?? $name);
+        $model->set('thm_display_name', self::storedDisplayName($metadata, $name));
         $model->set('thm_description', $metadata['description'] ?? '');
         $model->set('thm_version', $metadata['version'] ?? '1.0.0');
         $model->set('thm_author', $metadata['author'] ?? 'Unknown');
@@ -383,7 +389,7 @@ class ThemeManager extends AbstractExtensionManager {
         if (json_last_error() !== JSON_ERROR_NONE || !$metadata) return false;
 
         $desired = array(
-            'thm_display_name' => $metadata['name'] ?? $name,
+            'thm_display_name' => self::storedDisplayName($metadata, $name),
             'thm_description'  => $metadata['description'] ?? '',
             'thm_version'      => $metadata['version'] ?? '1.0.0',
             'thm_author'       => $metadata['author'] ?? 'Unknown',

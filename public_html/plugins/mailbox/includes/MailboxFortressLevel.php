@@ -31,6 +31,7 @@
  * vault client drives on every page while the window is open; the receipt and
  * the mailbox banner only count (mailbox/fortress_backlog).
  *
+ * @version 1.8 - text cut to a length is cut between characters, never inside one
  * @version 1.7 - loweringChanges(): which mailboxes the lowering backlog belongs to and the level each is at now
  * @version 1.6 - the backlog reads only the user's Fortress mailboxes, found first in the alias and domain
  *                tables: with none, no message is read (the heartbeat asks on every beat); the settle
@@ -269,7 +270,7 @@ class MailboxFortressLevel {
 					$bytes = (string)$part->getContents();
 					$read += strlen($bytes);
 					$raw_parts[] = array('bytes' => $bytes, 'mime_part' => substr((string)$part->getMimeId(), 0, 40),
-						'filename' => $part->getName() ? substr((string)$part->getName(), 0, 500) : '',
+						'filename' => $part->getName() ? mb_substr((string)$part->getName(), 0, 500) : '',
 						'content_type' => substr((string)$part->getType() ?: 'application/octet-stream', 0, 255),
 						'content_id' => $cid !== '' ? substr(trim($cid, '<>'), 0, 255) : '',
 						'inline' => ($disp === 'inline') || ($cid !== '' && $disp !== 'attachment'));
@@ -464,7 +465,7 @@ class MailboxFortressLevel {
 				WHERE ima_inbound_message_attachment_id = ? AND ima_iem_inbound_email_message_id = ?');
 			foreach (is_array($manifest) ? $manifest : array() as $entry) {
 				$update->execute(array(
-					substr((string)($entry['filename'] ?? ''), 0, 500) ?: null,
+					mb_substr((string)($entry['filename'] ?? ''), 0, 500) ?: null,
 					substr((string)($entry['content_type'] ?? ''), 0, 255) ?: 'application/octet-stream',
 					substr((string)($entry['content_id'] ?? ''), 0, 255) ?: null,
 					intval($entry['id'] ?? 0), $message_id));

@@ -15,6 +15,7 @@
  * refused here, before a byte is sent (head_moved / moved_since), and again,
  * authoritatively, where the version is written (FileVersion::save_new_content).
  *
+ * @version 1.2 - text cut to a length is cut between characters, never inside one
  * @version 1.1 - base_sha256 / base_metadata_sha256 guard a new version (B10)
  * @version 1.2 - a collaborator's deduped upload into the owner's tree is written under rule_checked_write() behind can_write()
  */
@@ -329,7 +330,7 @@ function drive_upload_init_logic(array $input): LogicResult {
 	$up->set('fup_usr_user_id', $user_id);
 	if ($folder_id) { $up->set('fup_fol_folder_id', $folder_id); }
 	if ($file_id)   { $up->set('fup_fil_file_id', $file_id); }
-	$up->set('fup_display_name', $name !== '' ? substr($name, 0, 255) : ($target_file ? $target_file->get('fil_title') : 'upload.bin'));
+	$up->set('fup_display_name', $name !== '' ? mb_substr($name, 0, 255) : ($target_file ? $target_file->get('fil_title') : 'upload.bin'));
 	$up->set('fup_mime_type', substr($mime, 0, 128));
 	$up->set('fup_expected_bytes', $size_bytes);
 	if ($sha256 !== '') { $up->set('fup_expected_sha256', $sha256); }
@@ -396,7 +397,7 @@ function drive_upload_init_for_purpose(string $purpose, int $user_id, array $inp
 	$up->set('fup_token_sha256', hash('sha256', $raw_token));
 	$up->set('fup_usr_user_id', $user_id);
 	$up->set('fup_purpose', substr($purpose, 0, 64));
-	$up->set('fup_display_name', substr($name, 0, 255));
+	$up->set('fup_display_name', mb_substr($name, 0, 255));
 	$up->set('fup_mime_type', substr($mime, 0, 128));
 	$up->set('fup_expected_bytes', $size_bytes);
 	$sha256 = isset($input['sha256']) ? strtolower(trim((string)$input['sha256'])) : '';

@@ -45,7 +45,21 @@ abstract class ComponentBase {
      * Get display name
      */
     public function getDisplayName() { 
-        return $this->manifestData['displayName'] ?? $this->getName(); 
+        return self::display_name_of($this->manifestData, (string)$this->name);
+    }
+
+    /**
+     * The name a person reads for the component whose manifest this is:
+     * display_name, else displayName, else name, else its folder.
+     */
+    public static function display_name_of(array $manifest, string $folder): string {
+        foreach (['display_name', 'displayName', 'name'] as $key) {
+            $value = $manifest[$key] ?? null;
+            if (is_string($value) && trim($value) !== '') {
+                return trim($value);
+            }
+        }
+        return $folder;
     }
     
     /**

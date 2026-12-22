@@ -55,9 +55,14 @@ class Comment extends SystemBase {	public static $prefix = 'cmt';
 	    'cmt_delete_time' => array('type'=>'timestamp(6)'),
 	);
 
-function display_title(){
+	/** A comment has no page of its own: it stands on its post's. */
+	public function kept_page_roots(): array {
+		return self::area_roots('joinery_blog', 'blog');
+	}
+
+	function display_title(){
 		if($this->get('cmt_body')){
-			return substr(strip_tags($this->get('cmt_body')), 0, 100);
+			return mb_substr(strip_tags($this->get('cmt_body')), 0, 100);
 		}
 		else{
 			return '';

@@ -2,6 +2,7 @@
 /**
  * ManagedNode - A remote Joinery server or container managed by the management node.
  *
+ * @version 1.94 - quiet_in_site_copy(): the dormant copy, a source switching over, the server left behind
  * @version 1.93 - agent_connection(): the agent's state in words, which is Not connected without a pairing however
  *                recent its last check-in; agent_being_deleted()
  * @version 1.92 - mgn_agent_left_unasked and agent_left_unasked(): the agent's goodbye was not one this management
@@ -889,6 +890,16 @@ class ManagedNode extends SystemBase {
 	/** The node's active storage space: where its new backups go, or null (its own disk only). */
 	public function backup_space(): ?StorageSpace {
 		return $this->key ? StorageSpace::active_for(StorageSpace::OWNER_NODE, (int)$this->key) : null;
+	}
+
+	/**
+	 * Whether this server is kept quiet by a site copy: the dormant copy, a
+	 * source frozen while it switches over, or the server the site moved away
+	 * from. It runs none of the site's tasks, its data is not to change, and
+	 * the switch-over, not this row, says where the site's name points.
+	 */
+	public function quiet_in_site_copy(): bool {
+		return in_array(trim((string)$this->get('mgn_install_state')), array('copy', 'switching', 'retired'), true);
 	}
 
 	/** The rule is_operational() applies, over anything that answers get() for the column. */

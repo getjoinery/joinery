@@ -36,7 +36,7 @@ echo $post->get('pst_title');   // returns the variant's override if one is assi
 - no test row is attached to `(entity_type, entity_id)`,
 - or the test status is not `active`.
 
-When active, it marks the URL `nostatic` via `StaticPageCache`, reads / writes the `ab_{test_id}` cookie, stashes the assignment, and overrides the entity's fields in memory.
+When active, it keeps the page out of the static cache (`StaticPageCache::skipThisRequest()`), reads / writes the `ab_{test_id}` cookie, stashes the assignment, and overrides the entity's fields in memory.
 
 ## Mounting the admin panel
 
@@ -60,18 +60,18 @@ The global cross-entity list is at `/plugins/joinery_pages/admin/admin_ab_tests`
 
 ## Cache lifecycle
 
-Entities may declare `get_tested_cache_urls(): array` to opt into targeted cache invalidation. Without it, lifecycle transitions fall back to `StaticPageCache::clearAll()` (correct but coarse).
+A lifecycle transition drops every kept copy under the addresses the entity may show on (`kept_page_roots()`: its plugin area or its `$url_namespace`) and `/`. An entity that names none falls back to `StaticPageCache::clearAll()`.
 
 | Event | Cache action |
 |-------|--------------|
 | Created (draft) | — |
-| Activated | invalidate per-URL (or clearAll) |
-| Paused | invalidate per-URL |
-| Crowned | invalidate per-URL |
-| Deleted (was active) | invalidate per-URL |
-| Variant add/edit (while active) | — (page is already nostatic) |
+| Activated | invalidate the page's address (or clearAll) |
+| Paused | invalidate the page's address |
+| Crowned | invalidate the page's address |
+| Deleted (was active) | invalidate the page's address |
+| Variant add/edit (while active) | — (the page is never kept) |
 
-The nostatic flag is set on every render through `apply_variant()`; invalidating the cached file by deleting it also removes the nostatic entry (see `StaticPageCache::invalidateUrl()`).
+A page with an active test is built for each visitor and leaves no copy, whoever asks and with whatever query. Invalidating drops every copy of the page's address made before the test, those made with a query included (`StaticPageCache::invalidatePath()`).
 
 ## Cookie semantics
 

@@ -32,6 +32,7 @@
  * the shape format_contract() prints; nothing here prints, and nothing here
  * accepts a key other than the file it is pointed at.
  *
+ * @version 1.9 - text is cut between characters, never inside one: the database refuses half a character, and the save recording a failure failed itself.
  * @version 1.8 - a failed rehearsal's reason carries what the tools said and nothing a row or a file was called:
  *   the reason is stored on the management node
  * @version 1.7 - rehearse() checks the sampled objects' bytes against the index before it replays
@@ -712,12 +713,12 @@ class BackupVerifier {
 				$result['run_time'] = (string)$row->get('bkh_start_time');
 			}
 			if ($outcome === self::RESULT_SKIPPED) {
-				$row->set('bkh_verify_message', substr(self::describe($result), 0, 4000));
+				$row->set('bkh_verify_message', mb_substr(self::describe($result), 0, 4000));
 			} else {
 				$row->set('bkh_verify_time', gmdate('Y-m-d H:i:s'));
 				$row->set('bkh_verify_level', (int)($result['level'] ?? 0));
 				$row->set('bkh_verify_outcome', $outcome);
-				$row->set('bkh_verify_message', substr(self::describe($result), 0, 4000));
+				$row->set('bkh_verify_message', mb_substr(self::describe($result), 0, 4000));
 			}
 			$row->save();
 			if ($outcome === self::RESULT_PASS) {
@@ -760,7 +761,7 @@ class BackupVerifier {
 	public static function note_history($chain_id, $seq, $profile, $message) {
 		$stamped = 0;
 		foreach (self::history_rows($chain_id, $seq, $profile) as $row) {
-			$row->set('bkh_verify_message', substr('Could not verify the backup of '
+			$row->set('bkh_verify_message', mb_substr('Could not verify the backup of '
 				. self::when_words((string)$row->get('bkh_start_time')) . ': ' . trim((string)$message), 0, 4000));
 			$row->save();
 			$stamped++;

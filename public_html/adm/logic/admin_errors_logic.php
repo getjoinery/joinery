@@ -20,6 +20,8 @@ function admin_errors_logic(array $input): LogicResult {
 	$file_errors = array();
 	$all_errors = array();
 	$numrecords = 0;
+	$log_problem = null;
+	$log_since = null;
 
 	if ($view === 'database') {
 		// Database errors - original functionality
@@ -36,6 +38,7 @@ function admin_errors_logic(array $input): LogicResult {
 		// File-based errors - new functionality
 		$parser = new ErrorLogParser();
 		$parser->clearCache(); // Ensure fresh data
+		$log_problem = $parser->problem();
 
 		if ($view === 'grouped') {
 			$all_errors = $parser->getGroupedErrors();
@@ -59,8 +62,10 @@ function admin_errors_logic(array $input): LogicResult {
 			}
 		} else {
 			// Recent errors view
-			$all_errors = $parser->getRecentErrors(200, true); // Get last 200 errors in lightweight mode
+			$all_errors = $parser->getRecentErrors(200);
 		}
+
+		$log_since = $parser->readFrom();
 
 		// Paginate file-based results
 		$numrecords = count($all_errors);
@@ -85,6 +90,8 @@ function admin_errors_logic(array $input): LogicResult {
 		'errors' => $errors,
 		'file_errors' => $file_errors,
 		'parsing_stats' => $parsing_stats,
+		'log_problem' => $log_problem,
+		'log_since' => $log_since,
 	);
 
 	return $result;

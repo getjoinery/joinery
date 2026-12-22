@@ -67,7 +67,7 @@
 	)
 	);
 
-	$options['title'] = substr($comment->get('cmt_body'), 0, 40). '...';
+	$options['title'] = mb_substr($comment->get('cmt_body'), 0, 40). '...';
 	$options['altlinks'] = array();
 	if(!$comment->get('cmt_delete_time')) {
 		$options['altlinks'] += array('Edit Comment' => '/plugins/joinery_blog/admin/admin_comment_edit?cmt_comment_id='.$comment->key);

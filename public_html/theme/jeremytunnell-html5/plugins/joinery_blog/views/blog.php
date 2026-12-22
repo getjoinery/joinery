@@ -56,7 +56,7 @@
 					if($post->get('pst_short_description')){
 						echo htmlspecialchars($post->get('pst_short_description'));
 					} else {
-						echo htmlspecialchars(substr(strip_tags($post->get('pst_body')), 0, 300)) . '&hellip;';
+						echo htmlspecialchars($post->bodyExcerpt(300));
 					}
 				?></p>
 				<a href="<?php echo $post->get_url(); ?>" class="btn-read-on">Read on</a>

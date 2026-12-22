@@ -455,7 +455,7 @@ function security_logic(array $input): LogicResult{
 		} elseif ($owned && $action === 'rename_sync_device') {
 			$new_name = trim((string)($input['sde_device_name'] ?? ''));
 			if ($new_name !== '') {
-				$device->set('sde_device_name', substr($new_name, 0, 64));
+				$device->set('sde_device_name', mb_substr($new_name, 0, 64));
 				$device->save();
 			}
 		}

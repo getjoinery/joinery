@@ -34,6 +34,7 @@
  * the stored grant power SMTP send (SmtpConfig::fromConnectedAccount), and the
  * outbound helpers below report SMTP send-capability and granted-scope state.
  *
+ * @version 1.9 - text is cut between characters, never inside one: the database refuses half a character, and the save recording a failure failed itself.
  * @version 1.8 - a filter that carries a value binds it (SqlCondition); no value is joined into a condition
  * @version 1.7 - pointing an account at another mailbox clears its folders' label bindings
  * @version 1.6 - no plaintext encryption mode; resolveImapHost() refuses internal
@@ -869,7 +870,7 @@ class InboundImapAccount extends SystemBase {
 	 */
 	function recordStatus(string $status): void {
 		$this->set('iia_last_poll_time', gmdate('Y-m-d H:i:s'));
-		$this->set('iia_last_status', substr($status, 0, 500));
+		$this->set('iia_last_status', mb_substr($status, 0, 500));
 		$this->save();
 	}
 

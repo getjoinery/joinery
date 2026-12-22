@@ -306,8 +306,8 @@ class PaypalHelper{
 	
 		// Strip HTML and truncate description to PayPal's 127 char limit
 		$description = trim(strip_tags($product->get('pro_description') ?? ''));
-		if (strlen($description) > 127) {
-			$description = substr($description, 0, 124) . '...';
+		if (mb_strlen($description) > 127) {
+			$description = mb_substr($description, 0, 124) . '...';
 		}
 		if (empty($description)) {
 			$description = $product->get('pro_name');

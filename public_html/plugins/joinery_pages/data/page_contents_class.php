@@ -9,6 +9,7 @@
  *
  * @see /specs/ab_testing_framework.md
  *
+ * @version 2.0.1 - a block saved drops the kept copies of every page
  * @version 2.0.0 - in the Joinery Pages plugin; script_check_html() (was ContentScriptCheck::component_html())
  */
 
@@ -287,19 +288,20 @@ class PageContent extends SystemBase {
 		}
 	}
 
-	/** Clear the cached copy of every live page whose layout holds this block. */
+	/** When a live page's layout holds this block, drop the pages' kept copies. */
 	private function invalidate_placing_pages() {
-		if (!$this->key || !class_exists('StaticPageCache')) {
+		if (!$this->key) {
 			return;
 		}
 		$q = DbConnector::get_instance()->get_db_link()->prepare(
 			"SELECT pag_page_id FROM pag_pages
 			  WHERE pag_component_layout IS NOT NULL
 			    AND pag_component_layout::jsonb @> to_jsonb(?::int)
-			    AND pag_delete_time IS NULL");
+			    AND pag_delete_time IS NULL
+			  LIMIT 1");
 		$q->execute(array((int)$this->key));
-		foreach ($q->fetchAll(PDO::FETCH_COLUMN) as $page_id) {
-			(new Page((int)$page_id, TRUE))->invalidate_cached_copies();
+		if ($q->fetchColumn() !== false) {
+			(new Page(NULL))->drop_kept_pages();
 		}
 	}
 

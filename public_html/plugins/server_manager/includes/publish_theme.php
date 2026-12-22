@@ -104,7 +104,7 @@ if (isset($_GET['list']) && $_GET['list'] === 'themes') {
                 $themes[] = [
                     'name' => $theme_data['name'] ?? basename(dirname($json_file)),
                     'directory_name' => basename(dirname($json_file)),
-                    'display_name' => $theme_data['display_name'] ?? $theme_data['displayName'] ?? $theme_data['name'] ?? basename(dirname($json_file)),
+                    'display_name' => ComponentBase::display_name_of($theme_data, basename(dirname($json_file))),
                     'version' => $published['version'],
                     'description' => $theme_data['description'] ?? '',
                     'author' => $theme_data['author'] ?? '',

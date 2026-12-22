@@ -2739,7 +2739,7 @@
       "group": "paths",
       "label": "Apache Error Log Path",
       "type": "text",
-      "helptext": "Read by the admin log viewer. Must be a readable file — an unreadable path makes the settings page refuse every save. Plain path characters only.",
+      "helptext": "Read by the admin log viewer. Empty means logs/error.log in the site folder. Must be a readable file — an unreadable path makes the settings page refuse every save. Plain path characters only.",
       "validation": {
         "pattern": "/^(?:\\\/[A-Za-z0-9._-]+)+\\\/?$/",
         "messages": { "pattern": "An absolute path made of letters, digits, dots, _ and -." }

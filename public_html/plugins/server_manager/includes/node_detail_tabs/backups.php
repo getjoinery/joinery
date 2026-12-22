@@ -9,6 +9,7 @@
  * In scope: $node, $page, $session, $base_url, $node_name, $page_regex,
  * $skip_joinery, $tab.
  *
+ * @version 1.27 - a server that cannot list its own backups says why, and is not asked at every page load
  * @version 1.26 - a location word the node's scan reports outside the known three is escaped where it prints
  * @version 1.25 - no inline script or handlers: buttons name a tab function in data-sm-do, the code is
  *                 assets/js/node-backups.js with #node-backups-config
@@ -422,7 +423,9 @@ $sm_do = function (string $fn, array $args = array(), bool $btn_last = false): s
 	} else {
 		echo '<small class="text-muted">No scan performed yet</small>';
 	}
-	echo '<button type="button" class="btn btn-sm btn-outline-primary" id="refreshBackupsBtn" data-sm-do="refreshBackupList">Scan for Backups</button>';
+	$no_scan = JobCommandBuilder::no_backup_word($node, 'list_backups');
+	echo $no_scan !== '' ? '<small class="text-muted">' . htmlspecialchars($no_scan) . '</small>'
+		: '<button type="button" class="btn btn-sm btn-outline-primary" id="refreshBackupsBtn" data-sm-do="refreshBackupList">Scan for Backups</button>';
 	echo '</div>';
 
 	echo '<table class="table table-striped table-sm" id="backupFilesTable">';
@@ -490,7 +493,7 @@ $sm_do = function (string $fn, array $args = array(), bool $btn_last = false): s
 			echo '</tr>';
 		}
 	} else {
-		echo '<tr><td colspan="5" class="text-muted text-center">' . ($last_scan ? 'None' : 'Click "Scan for Backups" to see files') . '</td></tr>';
+		echo '<tr><td colspan="5" class="text-muted text-center">' . ($last_scan || $no_scan !== '' ? 'None' : 'Click "Scan for Backups" to see files') . '</td></tr>';
 	}
 
 	echo '</tbody></table>';
@@ -826,11 +829,13 @@ $sm_do = function (string $fn, array $args = array(), bool $btn_last = false): s
 	</dialog>
 
 <?php
-// Suppress auto-refresh if the most recent list_backups attempt (any status) failed.
+// The page scans by itself only where the node can scan and the most recent
+// list_backups attempt (any status) did not fail.
 // Without this guard, every page load triggers a new scan that also fails, creating
 // an infinite loop of failed jobs whenever the remote endpoint is unavailable.
 $bk_last = ManagementJob::latestForNode($node->key, 'list_backups');
-$backup_last_attempt_failed = ($bk_last && $bk_last->get('mjb_status') === 'failed');
+$scan_by_itself = JobCommandBuilder::no_backup_word($node, 'list_backups') === ''
+	&& !($bk_last && $bk_last->get('mjb_status') === 'failed');
 $space_of_path = [];
 foreach (($files ?? []) as $f) {
 	if (!empty($f['cloud_path']) && !empty($f['space_id'])) { $space_of_path[(string)$f['cloud_path']] = (int)$f['space_id']; }
@@ -842,7 +847,7 @@ foreach ((($chain_list ?? [])['chains'] ?? []) as $c) {
 echo PageScript::json('node-backups-config', array(
 	'node_id'             => (int)$node->key,
 	'last_scan_age'       => $last_scan ? (time() - strtotime($last_scan)) : 99999,
-	'last_attempt_failed' => (bool)$backup_last_attempt_failed,
+	'scan_by_itself'      => $scan_by_itself,
 	'space_of_path'       => (object)$space_of_path,
 	'space_of_chain'      => (object)$space_of_chain,
 	'staged_runs'         => (object)($staged_runs ?? array()),

@@ -13,6 +13,7 @@
  * it sat in the trash, so its keys are put right the same way before anything
  * comes back.
  *
+ * @version 1.4 - text cut to a length is cut between characters, never inside one
  * @version 1.3 - a restore in place puts the keys right first (keys_needed), the folder and file paths alike
  * @version 1.2 - every refusal says why (reason)
  * @version 1.1 - a re-rooted Fortress folder re-keys its files; a protected file waits for its folder
@@ -79,7 +80,7 @@ function drive_restore_logic(array $input): LogicResult {
 						for ($i = 2; DriveHelper::folder_name_taken($owner_id, 0, $name, (int)$entity->key) && $i < 100; $i++) {
 							$name = $base . ' ' . $i;
 						}
-						$entity->set('fol_name', substr($name, 0, 255));
+						$entity->set('fol_name', mb_substr($name, 0, 255));
 					}
 					try {
 						$saved = DriveHelper::reparent_and_tell(DriveHelper::ENTITY_FOLDER, (int)$entity->key, $parent_id, 0,

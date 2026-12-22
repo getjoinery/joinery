@@ -59,7 +59,7 @@ $page->public_header($hoptions);
                                     if($post->get('pst_short_description')){
                                         echo htmlspecialchars($post->get('pst_short_description'));
                                     } else {
-                                        echo htmlspecialchars(substr(strip_tags($post->get('pst_body')),0,150)) . '...';
+                                        echo htmlspecialchars($post->bodyExcerpt(150));
                                     }
                                     ?>
                                 </p>

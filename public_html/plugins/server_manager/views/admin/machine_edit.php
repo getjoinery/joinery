@@ -11,6 +11,7 @@
  * (specs/fleet_security_patching.md WP8, FleetHandMachine). Saving it confirms
  * it as true now; Confirm does that alone.
  *
+ * @version 1.2 - text is cut between characters, never inside one: the database refuses half a character, and the save recording a failure failed itself.
  * @version 1.1 - a note on a node with no agent (ref node:N)
  * @version 1.0
  */
@@ -69,7 +70,7 @@ if ($_POST && ($_POST['action'] ?? '') === 'remove_machine' && $is_edit) {
 	$ref = (string)($_GET['ref'] ?? '');
 	if (preg_match('/^([a-z]+:[0-9]+:[A-Za-z0-9-]{1,64}|node:[0-9]+)$/', $ref)) {
 		$machine->set('fhm_instance_ref', $ref);
-		$machine->set('fhm_name', substr((string)($_GET['name'] ?? ''), 0, 120));
+		$machine->set('fhm_name', mb_substr((string)($_GET['name'] ?? ''), 0, 120));
 		$machine->set('fhm_address', substr((string)($_GET['address'] ?? ''), 0, 64));
 	}
 }

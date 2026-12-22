@@ -19,13 +19,14 @@
  * Query params:
  *   limit   — max number of lines to return (default 20, hard cap 200)
  *
+ * @version 1.2 - what counts as an error line is ProblemReportBundle::isErrorLine()
  * @version 1.1 - lines are masked with LogRedactor::text()
  */
 
 function errors_recent_handler_api() {
 	return [
 		'method'      => 'GET',
-		'description' => 'Last N error.log lines matching Fatal|Exception|Error (default 20, cap 200).',
+		'description' => 'Last N error.log lines that record a PHP error, warning or exception (default 20, cap 200).',
 	];
 }
 
@@ -59,7 +60,7 @@ function errors_recent_handler($request) {
 
 	$matched = [];
 	foreach (array_reverse($lines) as $line) {
-		if (preg_match('/fatal|exception|error/i', $line)) {
+		if (ProblemReportBundle::isErrorLine($line)) {
 			$matched[] = LogRedactor::text(rtrim($line));
 			if (count($matched) >= $limit) break;
 		}

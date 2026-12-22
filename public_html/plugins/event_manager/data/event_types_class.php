@@ -57,6 +57,11 @@ class EventType extends SystemBase {	public static $prefix = 'ety';
 	    'ety_name' => array('type'=>'varchar(100)'),
 	);
 
+	/** An event type has no page of its own: it is a tab on the list of events. */
+	public function kept_page_roots(): array {
+		return self::area_roots('event_manager', 'events');
+	}
+
 }
 
 class MultiEventType extends SystemMultiBase {

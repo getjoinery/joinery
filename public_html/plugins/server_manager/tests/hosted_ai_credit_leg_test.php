@@ -425,11 +425,14 @@ check($acct_k !== null && (string)$acct_k->get('hai_state') === HostedAiAccount:
 	&& JoineryServices::aiStatus($buyer, (int)$tenant_k->get('svt_apk_api_key_id'))['needs_key'] === true,
 	'a paid bundle site with no agent has an account waiting for it to collect its key');
 $key_id = (int)$tenant_k->get('svt_apk_api_key_id');
+check(trim((string)$acct_k->get('hai_key_time')) === '', 'and it carries no collection time yet');
 $fake->fail_on = array('create');
-$threw = false;
-try { JoineryServices::enrolAi($buyer, $key_id); } catch (Throwable $e) { $threw = true; }
+$threw = '';
+try { JoineryServices::enrolAi($buyer, $key_id); } catch (Throwable $e) { $threw = $e->getMessage(); }
 $acct_k->load();
-check($threw && (string)$acct_k->get('hai_state') === HostedAiAccount::STATE_PENDING
+check($threw !== '' && strpos($threw, 'less than a day ago') === false,
+	'the first collection reaches the mint: a site that never collected is not told it just did', $threw);
+check($threw !== '' && (string)$acct_k->get('hai_state') === HostedAiAccount::STATE_PENDING
 	&& JoineryServices::aiStatus($buyer, $key_id)['needs_key'] === true,
 	'a mint that fails leaves it pending, so the site asks again (B3)');
 $fake->fail_on = array();

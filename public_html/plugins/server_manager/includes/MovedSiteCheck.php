@@ -24,6 +24,7 @@
  * shows them at once and asks again when they are older than STALE_SECONDS,
  * or when the operator presses Check again.
  *
+ * @version 1.3 - text is cut between characters, never inside one: the database refuses half a character, and the save recording a failure failed itself.
  * @version 1.2 - leftover_certificates: what the host still holds for a removed container's domain
  * @version 1.1 - the second proof: the domain reaches the new server (moved_site_reach); the site reads as
  *                moved only when both pass, and the removal needs a fresh pass
@@ -188,7 +189,7 @@ class MovedSiteCheck {
 			[$state, $detail] = self::judge_reach($domain, $token, $new_label);
 			self::clear_new_server($job, $victim_id);
 		}
-		$detail = substr(preg_replace('/[\x00-\x1f]/', ' ', $detail), 0, 500);
+		$detail = mb_substr(preg_replace('/[\x00-\x1f]/', ' ', $detail), 0, 500);
 		if ($victim) {
 			self::record_reach($victim, $state, $detail);
 		}
@@ -264,7 +265,7 @@ class MovedSiteCheck {
 
 	private static function record_reach($node, string $state, string $detail): void {
 		$node->set('mgn_moved_reach_state', $state);
-		$node->set('mgn_moved_reach_detail', substr($detail, 0, 500));
+		$node->set('mgn_moved_reach_detail', mb_substr($detail, 0, 500));
 		$node->set('mgn_moved_reach_time', gmdate('Y-m-d H:i:s'));
 		$node->save();
 	}
@@ -349,6 +350,7 @@ class MovedSiteCheck {
 			'failed' => ['text-warning', '? The check did not run'],
 		];
 		$extra = '';
+		$class = $text = null;
 		if ($state === 'moved') {
 			if ($reach === 'reached') {
 				[$class, $text] = ['text-success', '✓ Moved: the domain reaches ' . $new_label];
@@ -372,7 +374,7 @@ class MovedSiteCheck {
 			}
 		}
 
-		if (isset($class)) {
+		if ($class !== null) {
 			$ago = $when !== '' ? LibraryFunctions::time_ago_or_time($when, 'UTC', $timezone, 'M j, g:i A') : '';
 			$out = '<span class="' . $class . '" title="' . $h($detail) . '">' . $h($text) . '</span>';
 			if ($ago !== '') {

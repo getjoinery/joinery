@@ -421,6 +421,14 @@ $phase = new PmdPhase($registrar, $reconciler);
 $row = pmd_row($buyer, $node, 'pmd-dns-' . $suffix . '.com');
 pmd_tick($phase, $row);                       // register
 
+$node->set('mgn_install_state', 'switching');
+$node->save();
+check(pmd_tick($phase, $row) === 0 && $reconciler->published === array(),
+	'while the site is moving to its copy nothing is published', implode(' | ', $reconciler->published));
+check(trim((string)$row->get('rdm_dns_bootstrap_time')) === '', 'and the step stays owed');
+$node->set('mgn_install_state', NULL);
+$node->save();
+
 check(pmd_tick($phase, $row) === 1, 'the next tick publishes the web records');
 check(trim((string)$row->get('rdm_dns_bootstrap_time')) !== '', 'and stamps the step');
 $web = implode(' | ', $reconciler->published);

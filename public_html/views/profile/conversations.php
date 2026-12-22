@@ -2,7 +2,7 @@
 /**
  * Conversations inbox — list of conversations
  *
- * @version 2.0
+ * @version 2.1
  */
 require_once(PathHelper::getIncludePath('includes/LibraryFunctions.php'));
 require_once(PathHelper::getThemeFilePath('conversations_logic.php', 'logic'));
@@ -65,7 +65,7 @@ $other_users = $page_vars['other_users'];
 				$latest_time = isset($cnv->latest_message_time) ? $cnv->latest_message_time : $cnv->get('cnv_create_time');
 				$last_read = isset($cnv->cnp_last_read_time) ? $cnv->cnp_last_read_time : null;
 
-				$preview = htmlspecialchars(substr(strip_tags($latest_body), 0, 100), ENT_QUOTES, 'UTF-8');
+				$preview = htmlspecialchars(mb_substr(strip_tags($latest_body), 0, 100), ENT_QUOTES, 'UTF-8');
 
 				$is_unread = ($last_read === null && $latest_time) || ($last_read && $latest_time && $latest_time > $last_read);
 				$unread_class = $is_unread ? ' msg-row-unread' : '';

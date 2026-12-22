@@ -15,7 +15,8 @@
 #     there: every address passes through the route rewrite to serve.php, and
 #     what comes back from it is never redirected;
 #   - www sends a challenge to the apex over http, and a page over https;
-#   - with no certificate nothing is redirected.
+#   - with no certificate nothing is redirected;
+#   - an address reaches the router whatever is encoded in it.
 #
 # serve.php is a plain file here: what matters is which address Apache sends
 # where, not what the router then says. Nothing of this machine's Apache is
@@ -88,5 +89,10 @@ chk "  and a page over https" "$(ask www.s.test /about)" "308 https://s.test/abo
 
 echo "=== a site with none ==="
 stop; rm -rf "${T:?}/le/live/s.test"
-if up; then chk "a page is answered on http" "$(ask s.test /about)" "200 "; else chk "Apache runs it with no certificate" "$(cat "$T/start.err")" ""; fi
+if up; then
+    chk "a page is answered on http" "$(ask s.test /about)" "200 "
+    for a in '/a%20b' '/a+b' '/a%2Fb' '/tag/a%2Bb' '/a%3Fb' '/a%26b%3Dc' '/a%25b' '/a%7fb' '/a%0ab' '/caf%C3%A9' '/a%20b?q=c%20d'; do
+        chk "$a reaches the router" "$(ask s.test "$a" --path-as-is) $(cat "$T/body")" "200  ROUTER"
+    done
+else chk "Apache runs it with no certificate" "$(cat "$T/start.err")" ""; fi
 finish

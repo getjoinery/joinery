@@ -20,6 +20,7 @@ class OrderItemException extends SystemBaseException {}
 /**
  * OrderItem - one line of an order; a subscription line carries its billing state.
  *
+ * @version 1.19 - a sale drops the kept copies of the product pages (kept_page_roots)
  * @version 1.18 - a test-mode order's subscription is cancelled and resumed at the provider's test account, whatever
  *                side the request is on; what the provider throws at a cancel is said, not a raw error
  * @version 1.17 - get_data() returns what was recorded as text; it no longer escapes, and its callers escape on output
@@ -122,6 +123,11 @@ class OrderItem extends SystemBase {	public static $prefix = 'odi';
 	    'odi_play_purchase_token' => array('access_class' => 'restricted', 'type'=>'varchar(255)'),
 	    'odi_store_environment' => array('type'=>'varchar(20)'),
 	);
+
+	/** A sale has no page of its own: whether a product is sold out stands on the product's. */
+	public function kept_page_roots(): array {
+		return self::area_roots('store', 'products');
+	}
 
 function get_order() {
 		$order = new Order($this->get('odi_ord_order_id'), TRUE);

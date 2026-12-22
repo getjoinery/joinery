@@ -40,7 +40,7 @@ foreach ($comments as $comment){
 	}
 
 	$rowvalues = array();
-	array_push($rowvalues, Markup::format("(%d) <a href='/plugins/joinery_blog/admin/admin_comment?cmt_comment_id=%d'>%s</a>", $comment->key, $comment->key, substr($comment->get('cmt_body'), 0,40)));
+	array_push($rowvalues, Markup::format("(%d) <a href='/plugins/joinery_blog/admin/admin_comment?cmt_comment_id=%d'>%s</a>", $comment->key, $comment->key, mb_substr($comment->get('cmt_body'), 0,40)));
 	array_push($rowvalues, $comment->get('cmt_author_name'));
 	array_push($rowvalues, $comment->get_local('cmt_create_time'));
 

@@ -18,6 +18,8 @@
  * In scope: $node, $page, $session, $base_url, $node_name, $page_regex,
  * $skip_joinery, $tab.
  *
+ * @version 1.45 - a site the copy serves is not called frozen while the old server is let go; every step has a name
+ * @version 1.44 - a proof asked at the copy's own address does not say the site's name reached the copy
  * @version 1.43 - the Switch-over box trimmed: what still names the old address folds away, one line says when
  *                 Keep opens, the way back says what is lost and nothing more
  * @version 1.42 - a switch-over shows its three stages, which one this is and whether it waits on a press, above the
@@ -123,6 +125,8 @@ $copy_step_labels = array(
 	'copy_take_key/copy'    => 'Open the backup with the recovery key',
 	'power_off:source/source'  => 'Power this site\'s server off',
 	'power_on:source/source'   => 'Power this site\'s server on',
+	'power_off:copy/source'    => 'Power the copy\'s server off',
+	'power_on:copy/source'     => 'Power the copy\'s server on',
 	'ip_swap:over/source'      => 'Swap the IP addresses at the provider',
 	'ip_swap:back/source'      => 'Swap the IP addresses back',
 	'power_cycle:copy/copy'    => 'Restart the copy\'s server on the address it holds',
@@ -132,6 +136,7 @@ $copy_step_labels = array(
 	'site_quiet_host:on/source_host'   => 'Freeze the site from outside: its host keeps it off the network',
 	'site_quiet_host:off/source_host'  => 'Let the site back on the network: its host lifts the freeze',
 	'site_quiet_host:off/copy_host'    => 'Let the copy on the network: its host lifts its quiet',
+	'site_quiet:on/copy'               => 'The old server goes quiet again',
 	'site_quiet:forward/copy'          => 'The old server forwards visitors still sent to it to the copy',
 	'site_quiet_host:forward/source_host' => 'The old container\'s host lets it reach the copy, to forward',
 	'trust_forwarder:trust/source'     => 'The copy believes the addresses the old server forwards',
@@ -1052,8 +1057,7 @@ if ($copy_status === SiteCopy::STATUS_DORMANT && !$in_switch) {
 	// Frozen is said only while it is true for visitors: once the address
 	// names the copy and the copy is starting, they are on their way there.
 	$copy_serving_soon = $copy_address_at_copy && $copy_status === SiteCopy::STATUS_STARTING;
-	if (!$copy_dead_source && !empty($copy_switch['frozen_time']) && !$copy_serving_soon
-			&& !in_array($copy_status, array(SiteCopy::STATUS_SWITCHED, SiteCopy::STATUS_RETURNING), true)) {
+	if ($site_copy->frozen_for_visitors()) {
 		echo '<p><strong>This site has been frozen since ' . $copy_h($copy_switch['frozen_time']) . ' UTC.</strong> Visitors see the '
 			. 'maintenance page.</p>';
 	} elseif ($copy_serving_soon) {
@@ -1066,7 +1070,12 @@ if ($copy_status === SiteCopy::STATUS_DORMANT && !$in_switch) {
 			. 'their caches let go: it cannot forward them. ' . $copy_h($copy_switch['no_forward']) . '</div>';
 	}
 	if (!empty($copy_switch['proof']['proven']) && $copy_status === SiteCopy::STATUS_STARTING) {
-		echo '<p class="text-success small">The site\'s name reached the copy after ' . (int)$copy_switch['proof']['seconds'] . ' s.</p>';
+		// A proof asked at the copy's own address says nothing about where the
+		// name leads for visitors, whose resolvers may still hold the old one.
+		$copy_asked_direct = (string)($copy_switch['probe_at'] ?? ($copy_switch['forward_to'] ?? '')) !== '';
+		echo '<p class="text-success small">' . ($copy_asked_direct
+			? 'The copy answers under the site\'s name at its own address (checked after ' : 'The site\'s name reached the copy (after ')
+			. (int)$copy_switch['proof']['seconds'] . ' s).</p>';
 	}
 	if (!empty($copy_switch['move_failure'])) {
 		echo '<div class="alert alert-warning small">The last move did not finish (' . $copy_h($copy_switch['move_failure']) . ')'

@@ -4,6 +4,7 @@
  * /{blog area word}/post/{pst_link} (Post::$url_area); its tag listing is
  * Post::tagUrl().
  *
+ * @version 2.1.0 - bodyExcerpt(): the plain start of a post, for a listing
  * @version 2.0.0 - in the Joinery Blog plugin; the post page is under the blog area
  */
 
@@ -45,6 +46,21 @@ class Post extends SystemBase {	public static $prefix = 'pst';
 	/** The listing page of one tag: {blog area}/tag/{tag}. */
 	public static function tagUrl(string $tag): string {
 		return PluginAreas::areaPath('joinery_blog', 'blog', 'tag/' . rawurlencode($tag));
+	}
+
+	/**
+	 * The start of the post's text as one plain line, at most $length
+	 * characters, with an ellipsis where it was cut. It is text, not HTML: a
+	 * page escapes it.
+	 */
+	public function bodyExcerpt(int $length): string {
+		$html = (string)$this->get('pst_body');
+		$html = preg_replace('#<(script|style)\b.*?</\1\s*>#is', ' ', $html) ?? $html;
+		// Two blocks, or two lines, are two words.
+		$html = preg_replace('#<(?=/?(?:p|div|h[1-6]|li|ul|ol|dl|dt|dd|blockquote|pre|table|tr|td|th|figure|figcaption|section|article|hr|br)\b)#i', ' <', $html) ?? $html;
+		$text = html_entity_decode(strip_tags($html), ENT_QUOTES | ENT_HTML5, 'UTF-8');
+		$text = trim(preg_replace('/[\s\x{00A0}]+/u', ' ', $text) ?? $text);
+		return mb_strlen($text) > $length ? rtrim(mb_substr($text, 0, $length)) . '…' : $text;
 	}
 
 	protected static $foreign_key_actions = [

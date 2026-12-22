@@ -17,6 +17,7 @@
  *
  * See specs/two_way_imap_sync.md (§5, §6) and ImapSyncer.
  *
+ * @version 1.6 - text cut to a length is cut between characters, never inside one
  * @version 1.5 - access_owner_is(): a feed folder is its feed's mailbox's grant holders'
  * @version 1.4 - ensureLabel() binds the feed's mailbox's label and replaces a binding to a gone or
  *   foreign one; clearLabelBindingsForAccount() for an account pointed at another mailbox
@@ -318,7 +319,7 @@ class InboundImapFolder extends SystemBase {
 		}
 		$folder = new InboundImapFolder(NULL);
 		$folder->set('iif_iia_inbound_imap_account_id', $accountId);
-		$folder->set('iif_name', substr($name, 0, 255));
+		$folder->set('iif_name', mb_substr($name, 0, 255));
 		$folder->set('iif_role', $role);
 		$folder->set('iif_is_tracked', $trackedDefault);
 		// Discovered/seeded folders already exist on the source.

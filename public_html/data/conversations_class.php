@@ -8,7 +8,7 @@
  * the realtime NOTIFY live here because messaging is core and several consumers
  * (the messenger UI, the iOS member app, the AI participant) share these rows.
  *
- * @version 1.7
+ * @version 1.8
  * @changelog 1.7 - permanent_delete() takes the conversation's files with it; a protected
  *   conversation goes with its last member, when they are deleted
  *   (delete_protected_left_by()) and when they leave (leave())
@@ -482,9 +482,9 @@ class Conversation extends SystemBase {
 		// notification — the member is told there is something to read, never
 		// what it says.
 		$content_ok = !$this->sealed_exits_only();
-		$preview = $content_ok ? substr($clean_body, 0, 100) : 'Open Messages to read it.';
+		$preview = $content_ok ? mb_substr($clean_body, 0, 100) : 'Open Messages to read it.';
 		if ($message_type === self::TYPE_SYSTEM) {
-			$preview = $content_ok ? substr($clean_body, 0, 100) : '';
+			$preview = $content_ok ? mb_substr($clean_body, 0, 100) : '';
 		}
 		$title = ($message_type === self::TYPE_SYSTEM)
 			? 'Update in ' . $this->display_title()
@@ -521,7 +521,8 @@ class Conversation extends SystemBase {
 						$sender_user_id
 					);
 				} catch (Exception $e) {
-					// Notification system may not be installed — continue
+					// The message itself is saved; only this person's notice is missing.
+					error_log('Conversation ' . $this->key . ': no notification for user ' . $p_user_id . ': ' . $e->getMessage());
 				}
 			}
 		}

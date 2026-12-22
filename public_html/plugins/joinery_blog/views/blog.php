@@ -67,7 +67,7 @@ $page->public_header([
                                     if ($post->get('pst_short_description')) {
                                         echo htmlspecialchars($post->get('pst_short_description'));
                                     } else {
-                                        echo htmlspecialchars(substr(strip_tags($post->get('pst_body')), 0, 250)) . '...';
+                                        echo htmlspecialchars($post->bodyExcerpt(250));
                                     }
                                     ?>
                                 </p>

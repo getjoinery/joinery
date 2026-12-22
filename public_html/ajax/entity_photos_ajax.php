@@ -5,6 +5,7 @@
  * Manages entity photo associations (upload, delete, reorder, update_caption).
  * Does not load or know about entity models — only manages eph_entity_photos rows.
  *
+ * @version 1.3.1 - text cut to a length is cut between characters, never inside one
  * @version 1.3.0 - a record type nobody registered (EntityPhotoRegistry) is refused, for every action
  * @version 1.2.2 - the warning also covers sizes not made just then (the image decoder could not start): File::resize_for_upload()
  * @version 1.2.1 - the photo is named for its detected type (photo.jpg), never the browser's name: a picture named
@@ -119,7 +120,7 @@ switch ($action) {
 				// The title keeps the name the person gave it: a title names a
 				// file to a reader and never decides how it is served.
 				['fil_source' => File::SOURCE_ENTITY_PHOTO,
-				 'fil_title' => substr(trim(str_replace(array("\r", "\n", "\0"), '', basename((string)$uploaded_file['name']))), 0, 255) ?: 'photo']
+				 'fil_title' => mb_substr(trim(str_replace(array("\r", "\n", "\0"), '', basename((string)$uploaded_file['name']))), 0, 255) ?: 'photo']
 			);
 		} catch (Exception $e) {
 			http_response_code(500);

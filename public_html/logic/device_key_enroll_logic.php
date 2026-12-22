@@ -20,6 +20,7 @@
  * App session key only: a browser has nothing to enroll, and a machine key is
  * not a person's device.
  *
+ * @version 1.2 - text cut to a length is cut between characters, never inside one
  * @version 1.1 - the device key is a 1216-byte X-Wing key (specs/post_quantum_sealing.md R3)
  * @version 1.0 - specs/fortress_mobile_apps.md § R2
  */
@@ -70,7 +71,7 @@ function device_key_enroll_logic(array $input): LogicResult {
 	$link = new DeviceLink(NULL);
 	$link->set('dlk_code_hash', DeviceLink::hash_code($code));
 	$link->set('dlk_poll_token_hash', DeviceLink::hash_token($poll_token));
-	$link->set('dlk_device_name', substr($device_name, 0, 64));
+	$link->set('dlk_device_name', mb_substr($device_name, 0, 64));
 	$link->set('dlk_platform', $platform);
 	$link->set('dlk_device_pubkey', $pubkey);
 	$link->set('dlk_code_nonce', $code_nonce);

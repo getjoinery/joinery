@@ -83,7 +83,7 @@ class CoreSettingOptions {
 		$options = array();
 		foreach (ThemeHelper::getAvailableThemes() as $name => $theme) {
 			if (isset($style[$name])) continue;
-			$options[$name] = $theme->get('display_name', $name);
+			$options[$name] = $theme->getDisplayName();
 		}
 		return $options;
 	}

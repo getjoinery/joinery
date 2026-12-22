@@ -22,6 +22,7 @@
  * class owns only the transport concerns — method checks, request parsing,
  * request logging, and response shaping (user_summary).
  *
+ * @version 1.16.1 - text cut to a length is cut between characters, never inside one
  * @version 1.16.0 - auth/login holds the website's sign-in limits on the same counts: per network, per name typed, per account
  * @version 1.15.0 - auth/passkey_options + auth/passkey_login: an app signs in with a passkey; the account refusals of both doors share refuseAccount()
  * @version 1.14.0 - auth/session carries 'hold': what the person owes before the API answers them (AccountHold), or null
@@ -413,7 +414,7 @@ class ApiAuthEndpoint {
 		$link = new DeviceLink(NULL);
 		$link->set('dlk_code_hash', DeviceLink::hash_code($code));
 		$link->set('dlk_poll_token_hash', DeviceLink::hash_token($poll_token));
-		$link->set('dlk_device_name', substr($device_name, 0, 64));
+		$link->set('dlk_device_name', mb_substr($device_name, 0, 64));
 		$link->set('dlk_platform', $platform);
 		if ($pubkey !== '') {
 			$link->set('dlk_device_pubkey', $pubkey);

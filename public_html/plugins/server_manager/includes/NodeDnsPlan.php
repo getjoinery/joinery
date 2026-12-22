@@ -13,6 +13,8 @@
  * still has a human at the publish step. What it no longer has is a copy-paste
  * step.
  *
+ * @version 1.2 - a server in a switch-over, waiting to take over or left behind has no plan: the
+ *                switch-over moves the address, and this would point the site at the wrong server
  * @version 1.1 - the site's name gets an A record for the machine's IPv4 and an AAAA record for
  *                its IPv6, each where the machine has one (the IPv4-and-IPv6 rule). A site on
  *                a shared host has no provision of its own, so it takes its host's addresses
@@ -28,9 +30,13 @@ class NodeDnsPlan {
 
 	/**
 	 * The plan for one node, or null when there is nothing to publish — no site
-	 * domain, or no address to point it at.
+	 * domain, no address to point it at, or a site copy that decides where the
+	 * domain points (the dormant copy, a source switching over, a retired one).
 	 */
 	public static function forNode($node): ?DnsRecordPlan {
+		if ($node->quiet_in_site_copy()) {
+			return null;
+		}
 		$domain = self::siteDomain($node);
 		$addresses = self::publicAddresses($node);
 		if ($domain === '' || ($addresses['A'] === '' && $addresses['AAAA'] === '')) {

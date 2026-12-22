@@ -20,7 +20,7 @@
  * is for). Anything a kind needs to say travels in its parts, never in new
  * envelope fields; that is what keeps the envelope kind-independent.
  *
- * @version 1.2
+ * @version 1.3
  * @changelog 1.2 - the header part carries To and Cc, so the receiver stores
  *   who else the message went to (iem_to / iem_cc)
  * @version 1.1
@@ -167,7 +167,7 @@ class MailDirectHandler implements DirectKindHandler {
 			$name = strtolower(trim($pair[0]));
 			$value = trim($pair[1]);
 			switch ($name) {
-				case 'subject':     $out['subject'] = substr($value, 0, 4000); break;
+				case 'subject':     $out['subject'] = mb_substr($value, 0, 4000); break;
 				case 'message-id':  $out['message_id'] = substr($value, 0, 255); break;
 				case 'references':  $out['references'] = $value; break;
 				case 'in-reply-to': $out['in_reply_to'] = $value; break;

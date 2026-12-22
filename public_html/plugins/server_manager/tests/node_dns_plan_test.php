@@ -15,6 +15,7 @@
  *     provision of its own, so its host's node's provision answers for it;
  *   - a node known only by its connection address: the one family that is;
  *   - a hostname as the connection address is never resolved;
+ *   - a server in a site copy: none, the switch-over moves the address;
  *   - publicIp() stays the IPv4 where there is one, else the IPv6.
  *
  * Run: php plugins/server_manager/tests/node_dns_plan_test.php
@@ -110,5 +111,14 @@ check(NodeDnsPlan::forNode($named) === null && NodeDnsPlan::publicIp($named) ===
 	'a hostname as the connection address is never resolved: nothing to publish');
 $no_site = $mk_node('nosite', array('mgn_host' => '203.0.113.40'));
 check(NodeDnsPlan::forNode($no_site) === null, 'a node with no site name has nothing to publish');
+
+section('A server in a site copy: the switch-over says where the name points');
+
+foreach (array('copy' => 'the dormant copy', 'switching' => 'a source switching over', 'retired' => 'the server left behind') as $state => $what) {
+	$v4->set('mgn_install_state', $state);
+	check(NodeDnsPlan::forNode($v4) === null, $what . ' has nothing to publish');
+}
+$v4->set('mgn_install_state', NULL);
+check(NodeDnsPlan::forNode($v4) !== null, 'and the same server has once the copy is over');
 
 harness_finish();

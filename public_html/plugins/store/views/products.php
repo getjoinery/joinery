@@ -51,7 +51,7 @@ $page->public_header([
                     <p class="jy-products-desc">
                         <?php
                         $desc = strip_tags($product->get('pro_description'));
-                        echo strlen($desc) > 120 ? substr($desc, 0, 120) . '...' : $desc;
+                        echo mb_strlen($desc) > 120 ? mb_substr($desc, 0, 120) . '...' : $desc;
                         ?>
                     </p>
                     <?php else: ?>

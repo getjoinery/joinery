@@ -33,6 +33,7 @@
  * profile sweeps its own working directory by age, because the machine holding
  * the files is the only one that can.
  *
+ * @version 1.48 - text is cut between characters, never inside one: the database refuses half a character, and the save recording a failure failed itself.
  * @version 1.47 - a manager run's index names each epoch's re-sealed envelope from the links its
  *                 request carried; it named one only on the run that did the re-seal
  * @version 1.46 - folder deletes go through PathHelper::deleteTree(), which removes a link and never what it points to
@@ -3330,7 +3331,7 @@ class BackupRunner {
 	private static function fail(BackupHistory $history, $message) {
 		$history->set('bkh_outcome', 'failed');
 		$history->set('bkh_finish_time', gmdate('Y-m-d H:i:s'));
-		$history->set('bkh_message', substr((string)$message, 0, 4000));
+		$history->set('bkh_message', mb_substr((string)$message, 0, 4000));
 		try {
 			$history->save();
 			return;

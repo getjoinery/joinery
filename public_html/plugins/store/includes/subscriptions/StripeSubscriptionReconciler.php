@@ -12,6 +12,7 @@
  * working set, and applies each via StripeHelper::apply_subscription_to_order_item()
  * — no per-item round-trip. One EventLog summary row is written per run.
  *
+ * @version 1.2 - text is cut between characters, never inside one: the database refuses half a character, and the save recording a failure failed itself.
  * @version 1.1 - the working set is every current subscription (is_current_subscription): one cancelled to end at a
  *               period end still to come keeps reconciling, so a cancel taken back in Stripe reaches the row
  * @version 1.0
@@ -225,7 +226,7 @@ class StripeSubscriptionReconciler {
         $event_log->set('evl_event', self::EVENT_NAME);
         $event_log->set('evl_usr_user_id', User::USER_SYSTEM);
         $event_log->set('evl_was_success', $success ? 1 : 0);
-        $event_log->set('evl_note', substr($note, 0, 255));
+        $event_log->set('evl_note', mb_substr($note, 0, 255));
         $event_log->save();
     }
 

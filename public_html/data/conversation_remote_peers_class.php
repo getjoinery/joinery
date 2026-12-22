@@ -14,7 +14,7 @@
  * A message from such a peer carries msg_remote_sender_address and no
  * msg_usr_user_id_sender; display resolves the name through this table.
  *
- * @version 1.1
+ * @version 1.2
  * @changelog 1.1 - crp_create_time is stamped when the row is made; it was left empty
  */
 
@@ -54,7 +54,7 @@ class ConversationRemotePeer extends SystemBase {
 		if ($existing) {
 			// A peer whose display name we did not know before, and now do.
 			if ($display_name !== null && $display_name !== '' && !$existing->get('crp_display_name')) {
-				$existing->set('crp_display_name', substr($display_name, 0, 255));
+				$existing->set('crp_display_name', mb_substr($display_name, 0, 255));
 				$existing->save();
 			}
 			return $existing;
@@ -65,7 +65,7 @@ class ConversationRemotePeer extends SystemBase {
 		$row->set('crp_cnv_conversation_id', (int)$conversation_id);
 		$row->set('crp_address', $address);
 		$row->set('crp_domain', $at === false ? '' : substr($address, $at + 1));
-		$row->set('crp_display_name', $display_name !== null ? substr($display_name, 0, 255) : null);
+		$row->set('crp_display_name', $display_name !== null ? mb_substr($display_name, 0, 255) : null);
 		$row->set('crp_create_time', gmdate('Y-m-d H:i:s'));
 		$row->save();
 		return $row;

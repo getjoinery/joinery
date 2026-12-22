@@ -3,6 +3,7 @@
  * Page: a page an admin writes, at /{page area word}/{pag_link}, built from
  * blocks (PageContent) placed by pag_component_layout.
  *
+ * @version 2.0.1 - its kept copies are dropped by SystemBase
  * @version 2.0.0 - in the Joinery Pages plugin; the page address is the page area's
  */
 
@@ -101,16 +102,6 @@ class Page extends SystemBase {	public static $prefix = 'pag';
 		'pag_fil_file_id' => ['action' => 'null'],
 		'pag_usr_user_id' => ['action' => 'set_value', 'value' => User::USER_DELETED]
 	];
-
-/**
-	 * A/B testing: URLs to invalidate from the static cache when this page's
-	 * test lifecycle changes state. Scoped per-page so activation/pause/crown
-	 * don't wipe unrelated cached pages.
-	 */
-	function get_tested_cache_urls() {
-		$url = $this->get_url();
-		return $url ? [$url] : [];
-	}
 
 	/**
 	 * Get typed component-layout array. Tolerates both raw JSON strings
@@ -259,33 +250,6 @@ class Page extends SystemBase {	public static $prefix = 'pag';
 		}
 
 		parent::save($debug);
-
-		// The save above clears /page/{link}; the home page may show it too.
-		$this->invalidate_home_copy();
-	}
-
-	/**
-	 * Clear every cached copy of this page: /page/{link}, and / when the
-	 * alternate_homepage setting shows this page there. A block's save calls
-	 * it for each page the block is on.
-	 */
-	function invalidate_cached_copies() {
-		if (!class_exists('StaticPageCache')) {
-			return;
-		}
-		$url = $this->get_url();
-		if ($url) {
-			StaticPageCache::invalidateUrl($url);
-		}
-		$this->invalidate_home_copy();
-	}
-
-	private function invalidate_home_copy() {
-		$link = (string)$this->get('pag_link');
-		if ($link !== '' && class_exists('StaticPageCache')
-			&& rtrim((string)Globalvars::get_instance()->get_setting('alternate_homepage'), '/') === (string)$this->get_url()) {
-			StaticPageCache::invalidateUrl('/');
-		}
 	}
 
 }

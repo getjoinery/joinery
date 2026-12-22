@@ -6,6 +6,7 @@
  *
  * Shows job output with live polling for running jobs.
  *
+ * @version 1.72 - the page is drawn again whenever the job's status changes; Cancel pressed too late says so
  * @version 1.71 - php_sandbox_status and php_sandbox: the state of a machine's PHP fence and what switching it left
  * @version 1.70 - top_processes: what is using the machine's processor and memory, and what its kernel killed for memory
  * @version 1.69 - kernel_module: whether one named kernel module is loaded and what holds it
@@ -146,6 +147,16 @@ if ($post_action === 'mark_job_lost' && $job->get('mjb_status') === 'running' &&
 		'Marked failed from the job page while it showed as running. What it did on the node is unknown: '
 		. 'check the node before running it again. A result the node sends later replaces this.',
 		(int)$job->key);
+	header('Location: /admin/server_manager/job_detail?job_id=' . $job_id);
+	exit;
+}
+
+// The job moved on between the page and the press.
+if ($post_action === 'cancel_job' || $post_action === 'mark_job_lost') {
+	$session->save_message(new DisplayMessage(
+		'Nothing was changed: this job is ' . $job->get('mjb_status') . ' now.', 'Too late', '#^/admin/server_manager#',
+		DisplayMessage::MESSAGE_WARNING, DisplayMessage::MESSAGE_DISPLAY_IN_PAGE
+	));
 	header('Location: /admin/server_manager/job_detail?job_id=' . $job_id);
 	exit;
 }
@@ -2073,11 +2084,9 @@ if ($commands_data && isset($commands_data['steps'])) {
 <?php if (in_array($job->get('mjb_status'), ['queued', 'pending', 'running'])): ?>
 <?php echo SmAssets::script_tag(); ?>
 <?php echo PageScript::json('job-detail-config', array(
-	'job_id'             => (int)$job->key,
-	'offset'             => strlen(SmSecretRedactor::redact($job->transcript() ?: '')),
-	'total_steps'        => (int)$total_steps,
-	'reload_on_complete' => $deploy_all !== null,
-	'reload_on_end'      => $then_publish !== null,
+	'job_id' => (int)$job->key,
+	'status' => (string)$job->get('mjb_status'),
+	'offset' => strlen(SmSecretRedactor::redact($job->transcript() ?: '')),
 )), PageScript::src('plugins/server_manager/assets/js/job-detail.js'); ?>
 <?php endif; ?>
 

@@ -20,7 +20,7 @@
  * Postgres advisory lock for the row; whoever waits re-reads the row and finds
  * the token the first caller stored.
  *
- * @version 1.0.0
+ * @version 1.0.1
  */
 
 class MarketConnections {
@@ -127,7 +127,7 @@ class MarketConnections {
 	public static function lapsed(MarketConnection $row, string $why): void {
 		$row->eraseTokens();
 		$row->set('mkc_status', MarketConnection::STATUS_RECONNECT);
-		$row->set('mkc_last_error', substr($why, 0, 255));
+		$row->set('mkc_last_error', mb_substr($why, 0, 255));
 		$row->save();
 	}
 

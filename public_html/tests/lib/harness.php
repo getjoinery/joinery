@@ -1309,6 +1309,7 @@ function harness_named_fixture_families() {
 		array('OperatorCloudAccount', 'oca_operator_cloud_accounts', 'oca_account_name', 'oca_create_time', 'HarnessTest %'),
 		array('BackupHistory', 'bkh_backup_history', 'bkh_target_name', 'bkh_create_time', 'HarnessTest %'),
 		array('BackupTarget', 'bkt_backup_targets', 'bkt_name', 'bkt_create_time', 'HarnessTest %'),
+		array('Video', 'vid_videos', 'vid_title', 'vid_create_time', 'HarnessTest %'),
 	);
 }
 
@@ -2021,7 +2022,9 @@ function harness_emit_json($sections = null) {
 	if ($functions !== null) $contract['functions'] = $functions;
 	// It requested pages from this site's web server (tests/lib/http.php).
 	if (!empty($GLOBALS['HARNESS_DROVE_WEB'])) $contract['web'] = true;
-	$json = json_encode($contract);
+	// A detail may hold half a character (a cut log line): shown as a mark, never
+	// the whole result lost.
+	$json = json_encode($contract, JSON_INVALID_UTF8_SUBSTITUTE);
 	if (php_sapi_name() === 'cli') {
 		echo "\n" . JOINERY_RESULT_SENTINEL . $json . "\n";
 	} else {

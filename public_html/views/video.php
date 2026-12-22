@@ -24,7 +24,7 @@
             <div class="page-title-content">
                 <h1><?php echo htmlspecialchars($video->get('vid_title')); ?></h1>
                 <?php if ($video->get('vid_description')): ?>
-                <span><?php echo htmlspecialchars(substr(strip_tags($video->get('vid_description')), 0, 120)); ?></span>
+                <span><?php echo htmlspecialchars(mb_substr(strip_tags($video->get('vid_description')), 0, 120)); ?></span>
                 <?php endif; ?>
             </div>
             <nav aria-label="breadcrumb">

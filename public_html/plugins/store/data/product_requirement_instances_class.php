@@ -55,6 +55,11 @@ class ProductRequirementInstance extends SystemBase {	public static $prefix = 'p
 	    'pri_create_time' => array('type'=>'timestamp(6)', 'default'=>'now()'),
 	);
 
+	/** A product's requirement has no page of its own: it is a question on the product's. */
+	public function kept_page_roots(): array {
+		return self::area_roots('store', 'products');
+	}
+
 	public static $json_vars = array('pri_config'); 
 
 }

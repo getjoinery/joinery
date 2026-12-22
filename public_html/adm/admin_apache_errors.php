@@ -39,9 +39,9 @@
 	);
 	$page->tableheader($headers, $table_options, $pager);
 
-	$settings = Globalvars::get_instance();
-	$error_log = $settings->get_setting('apache_error_log');
-	if(file_exists($error_log)){
+	$error_log = ErrorLogParser::logPath();
+	$log_problem = (new ErrorLogParser($error_log))->problem();
+	if($log_problem === null){
 		$lines = explode("\n", shell_exec("tail -n 500 " . escapeshellarg($error_log)));
 		$lines = array_reverse($lines);
 
@@ -49,7 +49,7 @@
 		foreach ($lines as $line) {
 			if(trim($line) === '') continue;
 			$rowvalues = array();
-			if(strpos($line, '[php7:error]') !== false || strpos($line, '[php:error]') !== false){
+			if(preg_match('/PHP (?:Fatal|Parse|Recoverable fatal) error:/', $line)){
 				array_push($rowvalues, Markup::format('<span style="color: #a80000">%s</span>', $line));
 			}
 			else{
@@ -61,7 +61,7 @@
 		}
 	}
 	else{
-		echo "No error file found at ".htmlspecialchars($error_log);
+		echo htmlspecialchars($log_problem);
 	}
 
 	$page->endtable($pager);

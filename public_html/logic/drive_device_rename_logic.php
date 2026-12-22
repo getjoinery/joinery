@@ -33,7 +33,7 @@ function drive_device_rename_logic(array $input): LogicResult {
 		return LogicResult::error('Device not found.');
 	}
 
-	$device->set('sde_device_name', substr($name, 0, 64));
+	$device->set('sde_device_name', mb_substr($name, 0, 64));
 	$device->save();
 
 	return LogicResult::render(array('ok' => true, 'device' => $device->export()));

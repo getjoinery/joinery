@@ -122,7 +122,7 @@ public static function GenerateKey($key) {
 		$api_key = new ApiKey(NULL);
 		$api_key->set('apk_usr_user_id', $user_id);
 		$api_key->set('apk_name', $device_label !== NULL && trim($device_label) !== ''
-			? substr(trim($device_label), 0, 32) : 'App session');
+			? mb_substr(trim($device_label), 0, 32) : 'App session');
 		$api_key->set('apk_public_key', $public_key);
 		$api_key->set('apk_secret_key', hash('sha256', $secret_plaintext));
 		$api_key->set('apk_type', self::TYPE_SESSION);

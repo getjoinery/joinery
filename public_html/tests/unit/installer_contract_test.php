@@ -875,7 +875,7 @@ $t = (string)file_get_contents($tools_dir . '/default_virtualhost.conf');
 preg_match_all('/<Directory \/var\/www\/html\/\{\{SITE_NAME\}\}(?:_test)?\/public_html>(.*?)<\/Directory>/s', $t, $site_dirs);
 $refusing = array_filter($site_dirs[1], function ($b) {
     $refuse = strpos($b, "RewriteCond %{REQUEST_METHOD} =CONNECT\n    RewriteRule ^ - [R=405,L]");
-    $route = strpos($b, 'RewriteRule ^(.*)$ serve.php?__route=$1');
+    $route = strpos($b, 'RewriteRule ^(.*)$ serve.php?__route=$1 [QSA,L,B]');
     return $refuse !== false && $route !== false && $refuse < $route;
 });
 check(count($site_dirs[1]) === 2 && count($refusing) === 2, 'both site directories answer CONNECT with 405 before the route rewrite', count($refusing) . ' of ' . count($site_dirs[1]));

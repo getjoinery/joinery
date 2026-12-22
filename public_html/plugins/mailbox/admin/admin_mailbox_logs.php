@@ -3,6 +3,7 @@
 /**
  * Inbound Email - Logs
  *
+ * @version 1.6 - text cut to a length is cut between characters, never inside one
  * @version 1.5 - text cells go to the row helper unescaped, the status badge as Markup
  * @version 1.4 - a report_filed line links to the deliverability reports page
  * @version 1.3
@@ -113,7 +114,7 @@ foreach ($logs as $log) {
 	array_push($rowvalues, $log->get_local('iel_create_time', 'M j g:i A'));
 	array_push($rowvalues, substr($log->get('iel_from_address'), 0, 50));
 	array_push($rowvalues, substr($log->get('iel_to_address'), 0, 50));
-	array_push($rowvalues, substr($log->get('iel_subject'), 0, 60));
+	array_push($rowvalues, mb_substr($log->get('iel_subject'), 0, 60));
 	array_push($rowvalues, substr($log->get('iel_destinations') ?: '-', 0, 50));
 	$badge = Markup::format('<span class="badge %s">%s</span>', $status_class, $status);
 	// A filed report is read on the reports page, not here: the line links there.

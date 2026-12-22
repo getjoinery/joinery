@@ -8,6 +8,8 @@
  * the two bootstrap jobs, which the plane runs itself before the machine has an
  * agent to dispatch to.
  *
+ * @version 1.205 - no_backup_word(): why a server's own backups cannot be listed or deleted, in plain words;
+ *                  a database update is refused for a server its site moved away from
  * @version 1.204 - build_php_sandbox_status and build_php_sandbox: the state of a machine's PHP fence, and its off
  *   switch (agent 1.155.0)
  * @version 1.203 - build_top_processes: what is using a machine's processor and memory, and what its kernel killed
@@ -2168,6 +2170,12 @@ class JobCommandBuilder {
 			throw new Exception(
 				"Node '{$node->get('mgn_slug')}' is being switched over to its copy and is frozen, so its database is not "
 				. 'updated now. Run it on the site that is live once the switch-over has finished.');
+		}
+		// What the way back starts again, as it was left.
+		if ($state === 'retired') {
+			throw new Exception(
+				"Node '{$node->get('mgn_slug')}' is the server its site moved away from, so its database is not updated. "
+				. 'Run it on the site that is live.');
 		}
 		if (!self::has_primitive($node, 'update_database')) {
 			throw new Exception(
@@ -5993,14 +6001,24 @@ class JobCommandBuilder {
 	 * Routes primitive first, then the management API.
 	 */
 	public static function build_list_backups($node) {
-		if (self::has_primitive($node, 'list_backups')) {
-			return self::build_list_backups_primitive($node);
+		$why = self::no_backup_word($node, 'list_backups');
+		if ($why !== '') {
+			throw new Exception($why);
 		}
-		throw new Exception(
-			"Node '{$node->get('mgn_slug')}' cannot run list_backups: it has no paired agent "
-			. "reporting the list_backups primitive, and that is the only way to ask a node "
-			. "what is in its backup storage."
-		);
+		return self::build_list_backups_primitive($node);
+	}
+
+	/**
+	 * Why this server's own backup files cannot be listed ('list_backups') or
+	 * deleted ('delete_backup'), in words an admin reads on the Backups tab;
+	 * '' where they can.
+	 */
+	public static function no_backup_word($node, string $operation): string {
+		if (self::has_primitive($node, $operation)) {
+			return '';
+		}
+		return (self::has_agent_channel($node) ? 'The agent on this server is too old for it' : 'This server has no agent connected')
+			. ', so its own backups cannot be ' . ($operation === 'delete_backup' ? 'deleted' : 'listed') . '.';
 	}
 
 	/**
@@ -6502,10 +6520,9 @@ class JobCommandBuilder {
 	 * $params: filename (or local_path, from which the basename is taken), profile
 	 */
 	public static function build_delete_backup($node, $params) {
-		if (!self::has_primitive($node, 'delete_backup')) {
-			throw new Exception(
-				"Node '{$node->get('mgn_slug')}' cannot delete a local backup: that needs a "
-				. 'paired agent. Pair the node.');
+		$why = self::no_backup_word($node, 'delete_backup');
+		if ($why !== '') {
+			throw new Exception($why);
 		}
 		return self::build_delete_backup_primitive($node, $params);
 	}

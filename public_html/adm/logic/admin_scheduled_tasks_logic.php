@@ -5,6 +5,7 @@
  * Handles task discovery, activation, deactivation, configuration,
  * and run-now functionality.
  *
+ * @version 1.8 - text is cut between characters, never inside one: the database refuses half a character, and the save recording a failure failed itself.
  * @version 1.7 - pause and resume clear a status left by an earlier retirement
  * @version 1.6 - Run Now and Dry Run refuse a task whose requires_plugins names an inactive plugin; the list says so live
  * @version 1.5 - no mailing lists loaded: select config fields resolve their own options
@@ -379,7 +380,7 @@ function _handle_run_now($task_id) {
 	} catch (Exception $e) {
 		$task->set('sct_last_run_time', 'now()');
 		$task->set('sct_last_run_status', 'error');
-		$task->set('sct_last_run_message', substr($e->getMessage(), 0, 500));
+		$task->set('sct_last_run_message', mb_substr($e->getMessage(), 0, 500));
 		$task->save();
 		return array('error' => 'Task error: ' . $e->getMessage());
 	}

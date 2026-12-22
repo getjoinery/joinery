@@ -6,6 +6,7 @@
  * via entity_type + entity_id pattern. Supports ordering, primary flag,
  * and captions.
  *
+ * @version 1.2.1 - a photo saved or removed drops the kept copies of its record's pages (kept_page_roots)
  * @version 1.2.0 - fileOfPhotoFor(): the one check every set_primary_photo() asks; a photo is the thing's own or refused
  * @version 1.1.0 - access_owner_is(): a user's own photo, and a photo of a file they uploaded, are theirs
  * @version 1.0.0
@@ -88,6 +89,12 @@ class EntityPhoto extends SystemBase {
 			throw new SystemDisplayablePermanentError($refusal);
 		}
 		return (int)$photo->get('eph_fil_file_id');
+	}
+
+	/** A photo has no page of its own: it stands on its record's. */
+	public function kept_page_roots(): array {
+		$map = EntityPhotoRegistry::get((string)$this->get('eph_entity_type'));
+		return $map ? (new $map['class'](NULL))->kept_page_roots() : array();
 	}
 
 	/**

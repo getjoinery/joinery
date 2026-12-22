@@ -8,7 +8,7 @@
  * key. Same shape the inbound-mail attachment manifest established, so the two
  * read alike.
  *
- * @version 1.2
+ * @version 1.3
  * @changelog 1.1 - msa_create_time is stamped when the row is made; it was left empty
  */
 
@@ -61,7 +61,7 @@ class MessageAttachment extends SystemBase {
 		$row = new MessageAttachment(NULL);
 		$row->set('msa_msg_message_id', (int)$message->key);
 		$row->set('msa_fil_file_id', (int)$file->key);
-		$row->set('msa_filename', substr((string)($file->get('fil_title') ?: $file->get('fil_name')), 0, 500));
+		$row->set('msa_filename', mb_substr((string)($file->get('fil_title') ?: $file->get('fil_name')), 0, 500));
 		$row->set('msa_mime_type', substr((string)$file->get('fil_type'), 0, 255));
 		$row->set('msa_byte_size', (int)$file->size_bytes());
 		$row->set('msa_is_sealed', (bool)$sealed);

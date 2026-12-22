@@ -15,6 +15,7 @@
  * (the admin endpoint per its backing rules, the member endpoint via
  * MailboxViewer scope) and only then retrieves.
  *
+ * @version 1.4.1 - text cut to a length is cut between characters, never inside one
  * @version 1.4.0 - a Fortress attachment is handed over as stored (ciphertext): only the
  *   owner's browser opens it, and the stream names and types nothing
  * @version 1.3.0
@@ -138,7 +139,7 @@ function mailbox_attachment_safe_filename(string $name): string {
 	if ($name === '') {
 		$name = 'attachment';
 	}
-	return substr($name, 0, 255);
+	return mb_substr($name, 0, 255);
 }
 
 /**

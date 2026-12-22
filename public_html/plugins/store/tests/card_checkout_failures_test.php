@@ -580,6 +580,29 @@ list($redirect, $order, $messages) = ccf_charge($stripe, $w);
 check($redirect === StoreAddress::get('cart', 'checkout') && $order && strpos((string)$order->get('ord_error'), 'NOT UNDONE') !== false,
 	'a take-back that fails says what is left for the operator', $order ? (string)$order->get('ord_error') : '');
 
+// The reason is cut to fit the order between characters: half of one is
+// refused by the database, and the operator is told only after the save.
+$log_was = ini_get('error_log');
+$log = harness_scratch_dir('ccf') . '/alert-' . getmypid() . '.log';
+foreach (array('' => 'odd', 'a' => 'even') as $pad => $what) {
+	ccf_cart(array($monthly_id, $one_time_id), 'u' . $what);
+	$w = ccf_watermark();
+	$stripe = new CcfStripe();
+	$stripe->capture_error = 'Your card was declined.';
+	$stripe->client->subscriptions->answers['cancel'] = function () use ($pad) {
+		throw new \Stripe\Exception\ApiConnectionException($pad . str_repeat('é', 300));
+	};
+	ini_set('error_log', $log);
+	try { list($redirect, $order, $messages) = ccf_charge($stripe, $w); }
+	finally { ini_set('error_log', $log_was); }
+	$said = (string)@file_get_contents($log);
+	@unlink($log);
+	$kept = $order ? (string)$order->get('ord_error') : '';
+	check(mb_strlen($kept) === 250 && mb_check_encoding($kept, 'UTF-8'), "a reason with an accent across the cut ($what) is kept", json_encode(array(mb_strlen($kept), $messages)));
+	check(strpos($said, 'order ' . ($order ? $order->key : '?') . ' subscriptions not undone') !== false && strpos($said, 'Operator notification failed') === false,
+		'and the operator is told', mb_substr($said, 0, 300));
+}
+
 ccf_cart(array($monthly_id), 'pe');
 $w = ccf_watermark();
 $stripe = new CcfStripe();

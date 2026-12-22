@@ -89,6 +89,11 @@ class EventRegistrant extends SystemBase {	public static $prefix = 'evr';
 	    'evr_survey_sent_time' => array('type'=>'timestamp(6)'),
 	);
 
+	/** A registration has no page of its own: whether a place is left stands on its event's. */
+	public function kept_page_roots(): array {
+		return self::area_roots('event_manager', 'events');
+	}
+
 static function check_if_registrant_exists($userid, $eventid){
 		$sql = 'SELECT * FROM evr_event_registrants WHERE evr_usr_user_id = ? AND evr_evt_event_id = ?';
 

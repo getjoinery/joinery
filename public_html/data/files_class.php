@@ -62,6 +62,7 @@ interface FileRemote {
  * File — uploaded file records: storage (local/cloud), visibility, resizing,
  * serving gates, and signed URLs (docs/file_signed_urls.md).
  *
+ * @version 1.29.3 - text cut to a length is cut between characters, never inside one
  * @version 1.29.2 - a file stored as .bin under its own extension's name (vault_kdbx_ab12cd34.bin) downloads as
  *                  its uploader named it (vault.kdbx), not vault.kdbx.bin
  * @version 1.29.1 - parse_range_header() is ByteRange::parse(), shared with the static file path
@@ -563,7 +564,7 @@ public static function get_by_name($name, $search_deleted = false) {
 		try {
 			$file = new File(NULL);
 			$file->set('fil_name', $name);
-			$file->set('fil_title', substr((string)$display_name, 0, 255));
+			$file->set('fil_title', mb_substr((string)$display_name, 0, 255));
 			$file->set('fil_type', $blob->get('fbb_mime_type'));
 			$file->set('fil_usr_user_id', $owner_id);
 			$file->set('fil_fbb_file_blob_id', $blob->key);
@@ -686,7 +687,7 @@ public static function get_by_name($name, $search_deleted = false) {
 			$name = self::_mint_unique_name($display_name);
 			$file = new File(NULL);
 			$file->set('fil_name', $name);
-			$file->set('fil_title', substr((string)($display_name !== '' ? $display_name : 'file'), 0, 255));
+			$file->set('fil_title', mb_substr((string)($display_name !== '' ? $display_name : 'file'), 0, 255));
 			$file->set('fil_type', $blob->get('fbb_mime_type') ?: $mime);
 			$file->set('fil_usr_user_id', (int)$owner_id);
 			$file->set('fil_fbb_file_blob_id', (int)$blob->key);

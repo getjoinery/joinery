@@ -49,6 +49,7 @@
  * File::is_viewable() (owner-or-admin), so a session-gated /uploads URL can
  * never authorize this content.
  *
+ * @version 1.75 - text cut to a length is cut between characters, never inside one
  * @version 1.74 - a list row whose newest message the member sent carries recipients (its To list)
  * @version 1.73 - a PDF attachment previews as 'pdf' (pages and words drawn in the browser)
  * @version 1.72 - a message carries reply_to (iem_reply_to, or its retained header block's Reply-To)
@@ -1036,7 +1037,7 @@ class MailboxService {
 		if ($name === '' || $aliasId <= 0) {
 			return null;
 		}
-		$name = substr($name, 0, 255);
+		$name = mb_substr($name, 0, 255);
 		if (!$this->viewer->isAllAccess() && !$this->viewer->canAccess($aliasId)) {
 			return null;
 		}

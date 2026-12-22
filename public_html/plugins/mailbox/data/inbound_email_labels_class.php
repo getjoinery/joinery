@@ -20,6 +20,7 @@
  *
  * See mailbox_per_mailbox_labels.md.
  *
+ * @version 2.2 - text cut to a length is cut between characters, never inside one
  * @version 2.1 - access_owner_is(): a label is its mailbox's grant holders' (MailboxViewer::holdsMailbox)
  * @version 2.0 - a label belongs to one mailbox: ilb_iea_inbound_email_alias_id, ilb_label_name
  *   unique within the mailbox; getByName()/findOrCreate() take the mailbox; belongsTo()
@@ -71,7 +72,7 @@ class InboundEmailLabel extends SystemBase {
 		$stmt = $db->prepare(
 			'SELECT ilb_inbound_email_label_id FROM ilb_inbound_email_labels
 			 WHERE ilb_iea_inbound_email_alias_id = ? AND ilb_label_name = ? AND ilb_delete_time IS NULL LIMIT 1');
-		$stmt->execute(array($alias_id, substr($name, 0, 255)));
+		$stmt->execute(array($alias_id, mb_substr($name, 0, 255)));
 		$id = $stmt->fetchColumn();
 		return $id ? new InboundEmailLabel(intval($id), TRUE) : null;
 	}
@@ -88,7 +89,7 @@ class InboundEmailLabel extends SystemBase {
 		}
 		$label = new InboundEmailLabel(NULL);
 		$label->set('ilb_iea_inbound_email_alias_id', $alias_id);
-		$label->set('ilb_label_name', substr($name, 0, 255));
+		$label->set('ilb_label_name', mb_substr($name, 0, 255));
 		$label->prepare();
 		$label->save();
 		$label->load();

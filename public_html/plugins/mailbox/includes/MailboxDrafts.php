@@ -28,6 +28,7 @@
  * for the browser to open. saveDraft refuses such a mailbox, so a plaintext draft
  * cannot land there.
  *
+ * @version 1.11 - text cut to a length is cut between characters, never inside one
  * @version 1.10 - a draft's uploaded part is stored by MailboxSender::storeUploadedPart(), so a save made
  *   after sealed mail was opened keeps a long-named upload
  * @version 1.9 - draft_state keeps quote (in_body or original); getDraft() returns it and the thread key
@@ -116,7 +117,7 @@ class MailboxDrafts {
 		$to = trim((string)($params['to'] ?? ''));
 		$cc = trim((string)($params['cc'] ?? ''));
 		$bcc = trim((string)($params['bcc'] ?? ''));
-		$subject = substr((string)($params['subject'] ?? ''), 0, 4000);
+		$subject = mb_substr((string)($params['subject'] ?? ''), 0, 4000);
 
 		$body_html_param = trim((string)($params['body_html'] ?? ''));
 		$body_html = $body_html_param !== ''
@@ -950,7 +951,7 @@ class MailboxDrafts {
 	private function safeFilename(string $name): string {
 		$name = str_replace(array("\r", "\n", '"', '\\', '/'), '', $name);
 		$name = trim($name);
-		return $name !== '' ? substr($name, 0, 255) : 'attachment';
+		return $name !== '' ? mb_substr($name, 0, 255) : 'attachment';
 	}
 }
 ?>

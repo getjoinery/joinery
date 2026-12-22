@@ -64,6 +64,7 @@
  * source or dead (runs_from_backups()); a living source is still frozen and
  * copied once more at the switch.
  *
+ * @version 1.7 - frozen_for_visitors(): not once the copy answers, the letting go included
  * @version 1.6 - scp_dns_credential: the DNS token typed to start a switch-over, sealed, held until the
  *                switch-over is kept or gone back from, or DNS_CREDENTIAL_HOURS pass, so it is typed once
  * @version 1.5 - the settling status: a DNS move that has settled lets go of the old server's forward
@@ -283,6 +284,21 @@ class SiteCopy extends SystemBase {
 	/** Is the source a running site, frozen and copied once more at the switch? */
 	public function source_alive(): bool {
 		return !$this->from_backups();
+	}
+
+	/**
+	 * Whether visitors of the source's name meet its maintenance page: it was
+	 * frozen for the switch-over and the copy does not answer for it yet. Not
+	 * once the address names the copy and it is starting, nor from then on,
+	 * while the old server is let go (settle) included.
+	 */
+	public function frozen_for_visitors(): bool {
+		$switch = $this->switch_record();
+		$dead_source = $this->from_backups() && !$this->on_host();
+		return !$dead_source && !empty($switch['frozen_time'])
+			&& ($switch['phase'] ?? '') !== 'settle'
+			&& !($this->status() === self::STATUS_STARTING && ($switch['address_at'] ?? '') === 'copy')
+			&& !in_array($this->status(), array(self::STATUS_SWITCHED, self::STATUS_RETURNING), true);
 	}
 
 	/**

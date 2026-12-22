@@ -5,6 +5,7 @@
  * whether it failed, the storage space of each listed backup and chain, and
  * the runs prepared on the node.
  *
+ * @version 1.2 - the page scans by itself only where the node can (scan_by_itself)
  * @version 1.1 - an upload refused for its missing key file can be sent anyway, asked first
  * @version 1.0
  */
@@ -13,7 +14,7 @@ var backupNodeId = BK.node_id | 0;
 var backupLastScanAge = BK.last_scan_age | 0;
 var BACKUP_STALE_SECONDS = 60;
 // smApiPost / smEsc come from the shared server_manager.js asset.
-var backupLastAttemptFailed = !!BK.last_attempt_failed;
+var backupScansByItself = !!BK.scan_by_itself;
 // The storage space each listed backup is in, so every action reaches the
 // bucket that holds it (a node moved to another target keeps its older
 // backups where they were).
@@ -29,6 +30,7 @@ var BACKUP_POLL_MAX_RETRIES = 5;
 function refreshBackupList() {
 	var btn = document.getElementById('refreshBackupsBtn');
 	var status = document.getElementById('backupScanStatus');
+	if (!btn) { window.location.reload(); return; }   // a server that cannot list its files
 	btn.disabled = true;
 	btn.textContent = 'Scanning...';
 	status.style.display = 'block';
@@ -51,9 +53,10 @@ function refreshBackupList() {
 		});
 }
 
-// Auto-refresh local listing on page load if stale — but not if the last attempt
-// failed, to avoid an infinite loop of failing jobs on every page load.
-if (backupLastScanAge > BACKUP_STALE_SECONDS && !backupLastAttemptFailed) {
+// Auto-refresh local listing on page load if stale — but not where the node cannot
+// scan, or its last attempt failed, to avoid an infinite loop of failing jobs on
+// every page load.
+if (backupLastScanAge > BACKUP_STALE_SECONDS && backupScansByItself) {
 	window.addEventListener('DOMContentLoaded', refreshBackupList);
 }
 

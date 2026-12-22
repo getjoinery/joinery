@@ -31,6 +31,7 @@
  * live there. A failure of any kind is recorded rather than ever aborting
  * ingest of the carrying message.
  *
+ * @version 1.4 - text is cut between characters, never inside one: the database refuses half a character, and the save recording a failure failed itself.
  * @version 1.3 - a report the jail failed on keeps the launcher's own refusal words (jailFailureText())
  * @version 1.2 - an unread report says why, as a compiled word (dvr_unread_reason), with the shape of the last
  *   part tried (name, type, real size, first four bytes) and who sent it; dvr_parse_error states that reason
@@ -457,10 +458,10 @@ class DeliverabilityReportIngest {
 		$row->set('dvr_kind', $kind);
 		$row->set('dvr_org_name', $extract !== null ? substr($extract['org_name'], 0, 255) : '');
 		$row->set('dvr_org_email', $extract !== null ? substr($extract['org_email'], 0, 255) : '');
-		$row->set('dvr_report_id', substr($report_id, 0, 255));
+		$row->set('dvr_report_id', mb_substr($report_id, 0, 255));
 		$row->set('dvr_domain', $extract !== null ? substr($extract['domain'], 0, 255)
 			: (string)$arriving_domain->get('ied_domain'));
-		$row->set('dvr_recipient', substr($recipient, 0, 500));
+		$row->set('dvr_recipient', mb_substr($recipient, 0, 500));
 		$row->set('dvr_parse_status', $status);
 		if ($extract !== null) {
 			if ($extract['begin'] !== null) { $row->set('dvr_begin_time', $extract['begin']); }
@@ -504,8 +505,8 @@ class DeliverabilityReportIngest {
 					if ($s['dkim'] !== null) { $src->set('dvs_dkim_result', substr($s['dkim'], 0, 16)); }
 					if ($s['spf'] !== null)  { $src->set('dvs_spf_result', substr($s['spf'], 0, 16)); }
 					$src->set('dvs_aligned', $s['aligned']);
-					if ($s['header_from'] !== '')   { $src->set('dvs_header_from', substr($s['header_from'], 0, 255)); }
-					if ($s['envelope_from'] !== '') { $src->set('dvs_envelope_from', substr($s['envelope_from'], 0, 255)); }
+					if ($s['header_from'] !== '')   { $src->set('dvs_header_from', mb_substr($s['header_from'], 0, 255)); }
+					if ($s['envelope_from'] !== '') { $src->set('dvs_envelope_from', mb_substr($s['envelope_from'], 0, 255)); }
 					if (!empty($s['auth_detail'])) { $src->set('dvs_auth_detail', json_encode($s['auth_detail'])); }
 					if ($extract['end'] !== null) { $src->set('dvs_end_time', $extract['end']); }
 					$src->save();

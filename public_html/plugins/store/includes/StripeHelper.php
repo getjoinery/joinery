@@ -1492,7 +1492,7 @@ class StripeHelper {
 			'payment_method_types' => ['card'],
 			'capture_method' => 'manual',
 			'confirm' => true,
-			'description' => substr((string)$description, 0, 1000),
+			'description' => mb_substr((string)$description, 0, 1000),
 			'metadata' => [
 				'ord_order_id' => $order->key,
 				'customer_name' => $billing_user->display_name(),

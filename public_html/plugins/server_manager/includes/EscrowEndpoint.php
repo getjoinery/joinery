@@ -38,6 +38,7 @@
  * volume is ciphertext, cannot make one, so it can neither move the address
  * check to its own address nor reset the one-answer rule.
  *
+ * @version 1.4 - text is cut between characters, never inside one: the database refuses half a character, and the save recording a failure failed itself.
  * @version 1.3 - an enrolment or state report that carries the machine's addresses keeps them on its node too
  *                (mgn_addresses, specs/slow_request_diagnosis_words.md WP4)
  * @version 1.2 - a vouched enrolment is named by its node (B21); enrol refuses a new enrolment while this holder takes none (DataRootEscrow::takes_new_enrolments,
@@ -238,7 +239,7 @@ class EscrowEndpoint {
 		if ($node || $status !== 'approved') {
 			// Its node's name where its node vouches: a machine's own name may
 			// be the "localhost" its image was born with.
-			$row->set('dre_hostname', substr($node ? (string)$node->get('mgn_name') : trim((string)($body['hostname'] ?? '')), 0, 255));
+			$row->set('dre_hostname', mb_substr($node ? (string)$node->get('mgn_name') : trim((string)($body['hostname'] ?? '')), 0, 255));
 			$row->set_stated_addresses((array)($body['addresses'] ?? array()));
 			$row->note_seen_address($addr);
 			$row->note_box((string)($body['box'] ?? ''));

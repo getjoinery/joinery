@@ -53,6 +53,7 @@
  * cid-rewritten into the stored/sent HTML). The stored iem_body_plain is derived from
  * the final sanitized HTML.
  *
+ * @version 1.32 - text cut to a length is cut between characters, never inside one
  * @version 1.31 - a part saved on a draft whose bytes cannot be read refuses the send (it was skipped);
  *   a send whose Sent copy could not keep an upload says so in its warning; a Sent copy's part keeps a
  *   name of any length after sealed mail was opened: storeUploadedPart(), the one writer of an uploaded
@@ -1668,7 +1669,7 @@ class MailboxSender {
 	private function safeFilename(string $name): string {
 		$name = str_replace(array("\r", "\n", '"', '\\', '/'), '', $name);
 		$name = trim($name);
-		return $name !== '' ? substr($name, 0, 255) : 'attachment';
+		return $name !== '' ? mb_substr($name, 0, 255) : 'attachment';
 	}
 
 	/**
@@ -2088,7 +2089,7 @@ class MailboxSender {
 		$bcc_str = implode(', ', array_column($bcc, 'email'));
 		$body_plain = (string)$email->getTextBody();
 		$body_html = (string)$email->getHtmlBody();
-		$subject_trunc = substr($subject, 0, 4000);
+		$subject_trunc = mb_substr($subject, 0, 4000);
 
 		$seal = self::sealTargetFor($alias);
 		$vault = $seal['vault'];
