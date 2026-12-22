@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+#VERSION 2.27 - render_vhost.sh's records of the site's vhost (.SITE.conf.rendered, .SITE.conf.refused) go with
+#               the vhost, and its own test site's: a new site of the same name was compared with the old
+#               one's, read as edited by hand, and never took a template change
 #VERSION 2.26 - root signs in as postgres by peer (_pg_admin.sh, specs/postgres_superuser_peer_auth.md); the
 #               db_admin.php, config and /root/.joinery_postgres_password lookups go
 #VERSION 2.25 - a site container's state volume (SITE_state) is one of the site's volumes and goes with it
@@ -446,12 +449,27 @@ pg_databases() {
     PGPASSWORD="$DB_PASSWORD" timeout 60 psql -w -U postgres -d postgres -AtXc 'SELECT datname FROM pg_database' < /dev/null 2>&1
 }
 
+# render_vhost.sh's records beside a vhost: what it last wrote (.rendered) and
+# the hash of a render that stopped Apache (.refused). Lists those left of this
+# site's vhost, and of its own test site's, once the vhost itself is gone: a
+# vhost still here is still compared with its record.
+vhost_records() {
+    local vh record
+    for vh in "$VIRTUALHOST_FILE" $( [ "$OWN_TEST_SITE" = true ] && printf '%s' "$TEST_VHOST_FILE" ); do
+        [ -f "$vh" ] && continue
+        for record in "${vh%/*}/.${vh##*/}.rendered" "${vh%/*}/.${vh##*/}.refused"; do
+            [ -f "$record" ] && printf '%s\n' "$record"
+        done
+    done
+    return 0
+}
+
 # The marks other scripts leave for this site by exact path: hold_container.sh's
 # 'held' (a switch-over's old container held stopped), site_quiet_host.sh's
 # 'quiet' (the host's record of a dormant copy or a frozen source) and 'forward'
 # (where it forwards a switched site's requests), site_certificate_stage.sh's
 # 'certificate-staged', suspended_page.sh's 'suspended', and the run spec
-# (_site_run_spec.sh's run_spec_path). Cleared on
+# (_site_run_spec.sh's run_spec_path); and the records above. Cleared on
 # every path through this script, so a new site given this name starts clean.
 # Only a plain file is a mark: on a bare-metal site held/ is _site_state.sh's
 # folder of the site's cron files while it is quiet, which is not this
@@ -464,6 +482,9 @@ clear_site_marks() {
         if [ -f "$path" ] || [ -L "$path" ]; then
             rm -f "$path"
         fi
+    done
+    for f in $(vhost_records); do
+        rm -f "$f" || echo "WARNING: $f could not be removed"
     done
     # The site's XFS projects on a disk pool (docker_disk_pool.sh): the
     # allowance's and its own backups and deploy volumes', by exact name. Each
@@ -992,6 +1013,10 @@ for vh in $SITE_VHOSTS; do
     if [ -f "$vh" ]; then
         LEFTOVERS="${LEFTOVERS}  - Virtual host still present: $vh"$'\n'
     fi
+done
+
+for record in $(vhost_records); do
+    LEFTOVERS="${LEFTOVERS}  - Record of its virtual host still present: $record"$'\n'
 done
 
 if [ -d "$SITE_ROOT" ]; then

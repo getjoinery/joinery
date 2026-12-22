@@ -177,6 +177,9 @@ container_site() {
     printf 'ServerName %s.example\nServerAlias www.%s.example\nSSLCertificateFile /etc/letsencrypt/live/%s.example/fullchain.pem\nErrorLog /var/www/html/%s/logs/proxy_error.log\n' "$s" "$s" "$s" "$s" \
         > "$T/fs/etc/apache2/sites-available/$s.conf"
 }
+# render_vhost.sh's two records beside a site's vhost, and how many of them are there.
+records() { local s; for s in "$@"; do touch "$T/fs/etc/apache2/sites-available/.$s.conf.rendered" "$T/fs/etc/apache2/sites-available/.$s.conf.refused"; done; }
+kept_records() { ls -A "$T/fs/etc/apache2/sites-available" | grep -cE "^\\.$1\\.conf\\.(rendered|refused)\$"; }
 in_use() { local v; for v in $mine; do echo "${1}_${v}" >> "$D/in_use"; done; }
 run() { PATH="$BIN:$PATH" REMOVE_ACCOUNT_ROOT="$T/fs" bash "$RUN/remove_account.sh" "$@" -y 2>&1; }
 logged() { grep -c -- "$1" "$D/log" | tr -d ' '; }
@@ -203,6 +206,7 @@ touch "$T/fs/etc/joinery/sites/getjoinery/disk_allowance"
 printf 'joinery_getjoinery:1000000001\njoinery_getjoinery.backups:1000000002\njoinery_getjoinery.deploy:1000000003\njoinery_getjoinery_developers:1000000004\njoinery_getjoinery_deploy:1000000005\n' > "$T/fs/etc/projid"
 printf '1000000001:/v/getjoinery_uploads\n1000000001:/v/getjoinery_code\n1000000002:/v/getjoinery_backups\n1000000003:/v/getjoinery_deploy\n1000000004:/v/getjoinery_developers_uploads\n1000000005:/v/getjoinery_deploy_uploads\n' > "$T/fs/etc/projects"
 cp "$T/fs/etc/apache2/sites-available/getjoinery.conf" "$T/fs/etc/apache2/sites-available/getjoinery.conf.before-render.1"
+records getjoinery getjoinery_developers getjoinery_orgs getjoinery_test
 out="$(run getjoinery)"; rc=$?
 chk "A: getjoinery removal verifies" "$(echo "$out" | grep -c '^DECOMMISSION_VERIFIED getjoinery$')" "1"
 chk "A: exit 0" "$rc" "0"
@@ -219,6 +223,8 @@ chk "A: getjoinery's images gone" "$(grep -c '^joinery-getjoinery:' "$D/images")
 chk "A: sibling getjoinery_test's host folder kept" "$(there /var/www/html/getjoinery_test/logs)" "yes"
 chk "A: sibling vhosts kept" "$(ls "$T/fs/etc/apache2/sites-available" | grep -c '^getjoinery_')" "3"
 chk "A: getjoinery's vhost and its backup gone" "$(ls "$T/fs/etc/apache2/sites-available" | grep -c '^getjoinery\.conf')" "0"
+chk "A: the records of its vhost go, every sibling's stay" \
+    "$(kept_records getjoinery):$(kept_records 'getjoinery_(developers|orgs|test)')" "0:6"
 chk "A: no database dropped on a Docker host" "$(logged '^dropdb')" "0"
 chk "A: rebase work dir gone" "$(there /root/rebase/getjoinery)" "no"
 chk "A: a sibling's rebase work dir kept" "$(there /root/rebase/getjoinery_orgs)" "yes"
@@ -334,10 +340,12 @@ chk "G3: the verdict says the databases could not be checked, in PostgreSQL's wo
 reset
 bare_site hay hay.example
 bare_site hay_test test.hay.example
+records hay hay_test
 printf 'hay\nhay_test\ntest_hay\ntest_hay_test\npostgres\n' > "$D/databases"
 out="$(run_nodocker hay)"; rc=$?
 chk "H: verifies" "$(echo "$out" | grep -c '^DECOMMISSION_VERIFIED hay$')|$rc" "1|0"
 chk "H: the test site's files and vhost go" "$(there /var/www/html/hay_test):$(there /etc/apache2/sites-available/hay_test.conf)" "no:no"
+chk "H: the records of both vhosts go" "$(kept_records 'hay(_test)?')" "0"
 chk "H: its vhost is disabled first" "$(logged '^a2dissite hay_test.conf')" "1"
 chk "H: all four databases go" "$(grep -c 'hay' "$D/databases")" "0"
 
@@ -345,11 +353,14 @@ chk "H: all four databases go" "$(grep -c 'hay' "$D/databases")" "0"
 reset
 bare_site hay hay.example
 bare_site hay_test other.example
+records hay hay_test
 printf 'hay\nhay_test\npostgres\n' > "$D/databases"
 out="$(run_nodocker hay)"; rc=$?
 chk "H2: verifies" "$(echo "$out" | grep -c '^DECOMMISSION_VERIFIED hay$')" "1"
 chk "H2: hay_test's files, vhost and database are kept" \
     "$(there /var/www/html/hay_test/config/Globalvars_site.php):$(there /etc/apache2/sites-available/hay_test.conf):$(grep -cxF hay_test "$D/databases")" "yes:yes:1"
+
+chk "H2: hay's records go, hay_test's are kept" "$(kept_records hay):$(kept_records hay_test)" "0:2"
 
 # --- I (B3): the removal holds the host converger's lock throughout, and a
 # --- lock already held past the wait refuses before anything goes.
@@ -445,6 +456,39 @@ out="$(run getjoinery)"; rc=$?
 chk "F3: verifies" "$(echo "$out" | grep -c '^DECOMMISSION_VERIFIED getjoinery$')" "1"
 chk "F3: no database dropped" "$(logged '^dropdb')" "0"
 chk "F3: says it removed the proxy" "$(echo "$out" | grep -c "Removing the container's proxy")" "1"
+
+# --- F4: only the records are left, by a removal that did not take them: a
+# --- re-run clears them, and those of a site that is still here stay.
+reset
+bare_site mow_test other.example
+records mow mow_test
+out="$(run_nodocker mow)"; rc=$?
+chk "F4: nothing else to remove, and the records go" \
+    "$(echo "$out" | grep -c '^REMOVE_ACCOUNT_NOTHING mow$')|$rc|$(kept_records mow)" "1|0|0"
+chk "F4: the records of a site still here stay" "$(kept_records mow_test)" "2"
+
+# --- F5: a record that cannot be removed: the site is not verified gone.
+reset
+container_site rye
+records rye
+printf '#!/bin/bash\ncase "$*" in *.rendered) exit 1 ;; esac\nexec %s "$@"\n' "$(command -v rm)" > "$BIN/rm"
+chmod +x "$BIN/rm"
+out="$(run rye)"; rc=$?
+rm -f "$BIN/rm"
+chk "F5: the verdict names it" \
+    "$(echo "$out" | grep -c 'Record of its virtual host still present: .*/\.rye\.conf\.rendered$')|$(echo "$out" | grep -c '^DECOMMISSION_FAILED_VERIFY rye$')|$rc" "1|1|1"
+
+# --- F6: a removal that stops before the vhost goes keeps the records beside
+# --- it: the vhost still there is still compared with what was last written.
+reset
+container_site oat
+records oat
+printf '#!/bin/bash\ncase "$*" in *html/oat) exit 1 ;; esac\nexec %s "$@"\n' "$(command -v rm)" > "$BIN/rm"
+chmod +x "$BIN/rm"
+out="$(run oat)"; rc=$?
+rm -f "$BIN/rm"
+chk "F6: stopped part way, the vhost and its records stay" \
+    "$rc|$(there /etc/apache2/sites-available/oat.conf)|$(kept_records oat)" "1|yes|2"
 
 # --- C3: Docker's socket is there but no docker command on this PATH: refuse.
 reset
