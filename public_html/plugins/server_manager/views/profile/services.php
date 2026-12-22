@@ -6,6 +6,7 @@
  * was connected, and per service the state, the paid-through date and the
  * figure against the allowance. Disconnect (a POST) cuts a site off.
  *
+ * @version 1.6 - a long site name wraps on a phone
  * @version 1.5 - store links built with PluginHelper::url(), shown only while the store answers them
  * @version 1.4 - buttons and colours follow the theme: the page sits in the jy-ui kit, buttons are btn btn-primary / btn-secondary, colours are theme tokens
  * @version 1.3 - not found where this site does not sell hosting (SmHosting)
@@ -124,7 +125,7 @@ echo '<div class="jy-ui">';
 <style>
 .sms-lead { color: var(--jy-color-text-muted); }
 .sms-site { padding: 16px 0; border-bottom: 1px solid var(--jy-color-border); }
-.sms-site h3 { margin: 0 0 .25em; }
+.sms-site h3 { margin: 0 0 .25em; overflow-wrap: anywhere; }
 .sms-facts { display: grid; grid-template-columns: max-content 1fr; gap: 4px 16px; margin: .5em 0 1em; }
 .sms-facts dt { font-weight: 600; }
 .sms-facts dd { margin: 0; }

@@ -8,6 +8,7 @@
  *
  * Loaded deferred, after passkeys.js, vault-crypto.js and recovery-readiness.js.
  *
+ * @version 1.7 - renaming a passkey redraws the vault's unlocker table, and leaves recovery codes on screen
  * @version 1.6 - every action call goes through joineryApi.post(): the session's current token, one retry on a stale
  *   one, and the signed-out notice
  * @version 1.5 - the change-passphrase button also asks the second factor before the phrase is typed
@@ -271,6 +272,7 @@ document.addEventListener('DOMContentLoaded', function () {
                 body: JSON.stringify({ credential_id: passkey.pkc_passkey_credential_id, label: label.trim() }),
             });
             await loadPasskeys();
+            document.dispatchEvent(new CustomEvent('joinery:passkey-renamed'));
         } catch (e) {
             JoineryModal.alert(e.message || 'Could not rename passkey.');
         }
@@ -636,6 +638,14 @@ document.addEventListener('DOMContentLoaded', function () {
         });
         document.getElementById('vault-regen-note').classList.toggle('d-none', !status.regenerate_recommended);
     }
+
+    // The unlocker table names each passkey. Only the table is drawn again:
+    // refresh() would put away recovery codes shown once and not yet saved.
+    document.addEventListener('joinery:passkey-renamed', function () {
+        apiFetch('vault_status', { method: 'POST', body: '{}' }).then(function (json) {
+            if (json.data && json.data.set_up) { renderWrappings(json.data); }
+        }).catch(function () { /* the next load shows the name */ });
+    });
 
     function refresh() {
         return apiFetch('vault_status', { method: 'POST', body: '{}' }).then(function (json) {

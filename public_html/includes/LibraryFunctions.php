@@ -599,7 +599,12 @@ class LibraryFunctions {
 	}
 
 	static function IsValidEmail($email) {
-		if (preg_match('/^[A-Z0-9._%+\\-\\#!$%&\'*\/=?^_`{}|~]+@[A-Z0-9.-]+\.[A-Z]{2,10}$/i', $email) === 0) {
+		if (preg_match('/^[A-Z0-9._%+\\-\\#!$%&\'*\/=?^_`{}|~]+@[A-Z0-9.-]+\.[A-Z][A-Z0-9-]{1,62}$/i', $email) === 0) {
+			return false;
+		}
+		// The rule an account's own email field is saved under (SystemBase), so
+		// nothing passes here that the save then refuses: a..b@, .a@, @-bad.com.
+		if (filter_var($email, FILTER_VALIDATE_EMAIL) === false) {
 			return false;
 		}
 		// DNS MX-with-A-fallback check (fail-open), when it applies.

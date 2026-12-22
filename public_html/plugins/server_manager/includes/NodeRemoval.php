@@ -43,6 +43,8 @@
  * retry kept for a server never made (cvp_kept_address_ids) are let go of,
  * since nothing will take them.
  *
+ * @version 1.11 - removal_texts(): what the page asks before a removal is written here, and no sentence names
+ *                "Not recorded" as a place (at_account)
  * @version 1.10 - a removed node whose machine's account is on no record says so, not "keeps running at Not recorded"
  * @version 1.9 - a machine of ours whose agent moved away has no machine guard (it keeps running);
  *                remove() says so in its notes and logs [NODE_REMOVE_LEFT_RUNNING]
@@ -85,6 +87,88 @@ class NodeRemoval {
 	public static function account_label(ManagedNode $node): string {
 		$account = HeldCloudAccounts::node_account($node);
 		return $account !== null ? $account->label() : CloudAccounts::hosted_at_text($node);
+	}
+
+	/**
+	 * Where a machine is, as the words after 'its machine' or 'deleted':
+	 * ' at Linode test'. When no record says, $unrecorded: "Not recorded" is
+	 * a column's value, never a place to name in a sentence.
+	 */
+	public static function at_account(string $label, string $unrecorded = ''): string {
+		return $label === CloudAccounts::NOT_RECORDED ? $unrecorded : ' at ' . $label;
+	}
+
+	/**
+	 * What the page asks before Remove Permanently, from records alone: the
+	 * provider is asked only on submit.
+	 *   block           why it is not offered yet, or '' (a hidden node's stored
+	 *                   backups, a container not yet verified gone, a machine with
+	 *                   nothing on record to confirm it by)
+	 *   message         what goes and what must be done first
+	 *   attest          the instance ID or address the person types to say they
+	 *                   deleted the machine, or '' when nobody is asked that
+	 *   attest_message  the statement they confirm by typing it
+	 *
+	 * @return array{block: string, message: string, attest: string, attest_message: string}
+	 */
+	public static function removal_texts(ManagedNode $node, ?callable $resolve = null): array {
+		$kind = self::machine_kind($node);
+		$at = self::at_account(self::account_label($node));
+		$block = $node->get('mgn_delete_time') ? self::backups_refusal($node) : '';
+		$attest = '';
+		$attest_host = false;
+		if ($block === '' && $kind === self::MACHINE_CONTAINER) {
+			$block = self::container_refusal($node, $resolve);
+			// Its host has no node here to remove the container: the person
+			// confirms the host machine deleted, by its address (B76).
+			if ($block !== '' && ($attest = self::host_attest_text($node, $resolve)) !== '') {
+				$block = '';
+				$attest_host = true;
+			}
+		}
+		if ($block === '' && $kind === self::MACHINE_ATTEST) {
+			$attest = self::attest_text($node, $resolve);
+			if ($attest === '') {
+				$block = 'No instance or address is on record for this machine, so there is nothing to confirm it by. '
+					. 'Set its Host to the machine\'s IP address in Connection Settings.';
+			}
+		}
+
+		// A machine with no site (a Docker host, a relay) is a machine, not a site (B94).
+		$what = trim((string)$node->get('mgn_web_root')) !== '' ? 'site' : 'machine';
+		$message = 'Remove this ' . $what . ' permanently? Every record of it goes: its jobs and history, its incidents, its provisioning record and its backup storage records. This cannot be undone.';
+		if ($kind === self::MACHINE_NONE && CloudAccounts::is_ours($node)) {
+			$message .= ' ' . $node->agent_moved_away_text()
+				. self::left_running_text(self::account_token($node) !== '', self::account_label($node));
+		} elseif ($kind === self::MACHINE_NONE) {
+			$message .= ' It is hosted at ' . CloudAccounts::hosted_at_label(CloudAccounts::hosted_at($node)) . ': the ' . $what
+				. ' keeps running there and is no longer managed from here.';
+		} elseif ($kind === self::MACHINE_PROVIDER) {
+			$message .= ' Its machine' . $at . ' must already be deleted: the provider is asked first, and nothing is removed while the machine is still there.';
+		} elseif ($kind === self::MACHINE_ATTEST) {
+			$message .= ' Its machine' . $at . ' must already be deleted; you confirm that next.';
+		} elseif ($attest_host) {
+			$message .= ' Its host machine' . $at . ' must already be deleted: its host has no node here to remove the container. You confirm that next.';
+		}
+		if ($attest === '') {
+			return array('block' => $block, 'message' => $message, 'attest' => '', 'attest_message' => '');
+		}
+
+		if ($attest_host) {
+			$statement = 'Nothing here can remove its container: its host has no node on this management node. Confirm you deleted the host machine' . $at . '.';
+		} elseif (HeldCloudAccounts::node_account($node) === null) {
+			// B93: no provision record names the account (a machine joined by
+			// hand), so which of our accounts holds it is not known here, even
+			// when this management node holds that account's key.
+			$statement = 'No record here says which of our cloud accounts this machine is in, so none can be asked whether it is gone.'
+				. ' Confirm you deleted it' . $at . '.';
+		} else {
+			$statement = 'This management node cannot ask ' . self::account_label($node) . ' about its machines. Confirm you deleted this machine there.';
+		}
+		$by_id = !$attest_host && self::instance_id($node) !== '';
+		return array('block' => $block, 'message' => $message, 'attest' => $attest,
+			'attest_message' => $statement . ' Your confirmation is logged. I deleted ' . ($attest_host ? 'its host machine' : 'this machine') . $at
+				. '. Its ' . ($by_id ? 'instance ID' : 'IP address') . ' is ' . $attest . '.');
 	}
 
 	/**
@@ -131,7 +215,9 @@ class NodeRemoval {
 		if ($node->get('mgn_site_removed_time') || !self::site_ever_confirmed($node)) {
 			return '';
 		}
-		$on = 'Its site may still be running in its container on ' . self::account_label($node) . '. ';
+		$label = self::account_label($node);
+		$on = 'Its site may still be running in its container on '
+			. ($label === CloudAccounts::NOT_RECORDED ? 'its host' : $label) . '. ';
 		$server = self::host_server($node);
 		if ($server !== null) {
 			return $on . ($server->get('mgn_delete_time')
@@ -420,7 +506,7 @@ class NodeRemoval {
 				}
 				$typed = trim($typed_attest);
 				if ($typed === '' || IpAddress::binary($typed) === null || !IpAddress::in($typed, self::host_addresses($node, $resolve))) {
-					return 'Type the IP address of its host machine to confirm you deleted it at ' . self::account_label($node)
+					return 'Type the IP address of its host machine to confirm you deleted it' . self::at_account(self::account_label($node))
 						. '. Nothing was removed.';
 				}
 				return '';
@@ -431,14 +517,13 @@ class NodeRemoval {
 				}
 				return self::provider_refusal($node, $driver, $resolve);
 			case self::MACHINE_ATTEST:
-				$account = self::account_label($node);
 				if (self::attest_text($node, $resolve) === '') {
 					return 'No instance or address is on record for this machine, so there is nothing to confirm it by. '
 						. 'Set its Host to the machine\'s IP address in Connection Settings.';
 				}
 				if (!self::attest_matches($node, $typed_attest, $resolve)) {
 					return 'Type the machine\'s ' . (self::instance_id($node) !== '' ? 'instance ID' : 'IP address')
-						. ' to confirm you deleted it at ' . $account . '. Nothing was removed.';
+						. ' to confirm you deleted it' . self::at_account(self::account_label($node)) . '. Nothing was removed.';
 				}
 				return '';
 		}
@@ -461,13 +546,13 @@ class NodeRemoval {
 		$kind = self::machine_kind($node, $account_token);
 		if ($kind === self::MACHINE_CONTAINER && self::host_attest_text($node, $resolve) !== '') {
 			error_log('[NODE_REMOVE_ATTEST] user ' . $user_id . ' attested the host machine of container site "' . $node->get('mgn_name')
-				. '" (' . $node->get('mgn_slug') . ', #' . (int)$node->key . ') deleted at '
-				. self::account_label($node) . '; typed "' . trim($typed_attest) . '"');
+				. '" (' . $node->get('mgn_slug') . ', #' . (int)$node->key . ') deleted'
+				. self::at_account(self::account_label($node), ', its account on no record') . '; typed "' . trim($typed_attest) . '"');
 		}
 		if ($kind === self::MACHINE_ATTEST) {
 			error_log('[NODE_REMOVE_ATTEST] user ' . $user_id . ' attested the machine of node "' . $node->get('mgn_name')
-				. '" (' . $node->get('mgn_slug') . ', #' . (int)$node->key . ') deleted at '
-				. self::account_label($node) . '; typed "' . trim($typed_attest) . '"');
+				. '" (' . $node->get('mgn_slug') . ', #' . (int)$node->key . ') deleted'
+				. self::at_account(self::account_label($node), ', its account on no record') . '; typed "' . trim($typed_attest) . '"');
 		}
 		// Addresses a retry kept for a server that was never made: no server
 		// will take them now, and they are billed until let go of. Found
@@ -490,8 +575,8 @@ class NodeRemoval {
 			$held = $account_token !== '';
 			error_log('[NODE_REMOVE_LEFT_RUNNING] user ' . $user_id . ' removed node "' . $node->get('mgn_name')
 				. '" (' . $node->get('mgn_slug') . ', #' . (int)$node->key . '), a machine still running'
-				. (self::account_label($node) === CloudAccounts::NOT_RECORDED ? ', its account on no record'
-					: ' at ' . self::account_label($node) . ($held ? '' : ' (account not held here)')) . '; '
+				. self::at_account(self::account_label($node), ', its account on no record')
+				. ($held || self::account_label($node) === CloudAccounts::NOT_RECORDED ? '' : ' (account not held here)') . '; '
 				. ($instance !== '' ? 'instance ' . $instance : 'address ' . trim((string)$node->get('mgn_host')))
 				. '; its agent left on ' . $moved['time'] . ($moved['to'] !== '' ? ' for ' . $moved['to'] : ', naming no management node'));
 			$left_note = $left . self::left_running_text($held, self::account_label($node));

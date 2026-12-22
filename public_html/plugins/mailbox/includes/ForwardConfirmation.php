@@ -17,6 +17,7 @@
  * waits on a send. Each request is throttled per destination, and a
  * destination is never asked again unless an operator presses Resend.
  *
+ * @version 1.3 - confirm() saves for the person the token was mailed to, who has no account here
  * @version 1.2 - the page is the name page /mailbox/forward-confirm (PAGE_PATH)
  * @version 1.1 - the queued request goes on the outbox through EmailSender::queue(), about its destination
  * @version 1.0
@@ -155,7 +156,11 @@ class ForwardConfirmation {
 		return LibraryFunctions::get_absolute_url(self::PAGE_PATH . '?t=' . rawurlencode($token));
 	}
 
-	/** Mark the destination a token names as confirmed. Returns the row, or null for an unknown token. */
+	/**
+	 * Mark the destination a token names as confirmed. Returns the row, or null
+	 * for an unknown token. The person at the destination has no account here:
+	 * the mailed token is the authority.
+	 */
 	static function confirm(string $token): ?InboundForwardDestination {
 		$row = InboundForwardDestination::GetByToken($token);
 		if (!$row) {
@@ -164,7 +169,7 @@ class ForwardConfirmation {
 		if (!$row->is_confirmed()) {
 			$row->set('ifd_status', InboundForwardDestination::STATUS_CONFIRMED);
 			$row->set('ifd_confirmed_time', gmdate('Y-m-d H:i:s'));
-			$row->save();
+			SystemBase::rule_checked_write(function () use ($row) { $row->save(); });
 		}
 		return $row;
 	}

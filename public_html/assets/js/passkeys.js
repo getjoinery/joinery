@@ -5,6 +5,8 @@
  * pass them to register()/authenticate()/derive(), then POST the returned
  * object back to the matching verify action.
  *
+ * @version 1.9 - a dismissed prompt and a device that already has a passkey are said in plain words; the browser's
+ *   error is the cause
  * @version 1.8 - confirmForms(): a form marked data-stepup is confirmed here before it posts, and
  *   remembered across a /profile/verify-stepup trip and submitted on return
  * @version 1.7 - stepUp() and withStepUp(): the one browser path for an API
@@ -192,6 +194,23 @@ window.JoineryPasskeys = (function () {
 	// so a racing second call must fail HERE with a message that names the
 	// real problem instead of reaching the platform authenticator.
 	var ceremonyInFlight = false;
+
+	// The browser words a refusal for developers, with a link to the WebAuthn
+	// standard. A person sees what happened instead. The name stays (callers
+	// read it) and the browser's error rides along as the cause.
+	function inOurWords(kind, err) {
+		var words = null;
+		if (err && err.name === 'NotAllowedError') {
+			words = 'The passkey prompt was cancelled or timed out. Try again.';
+		} else if (err && err.name === 'InvalidStateError' && kind === 'register') {
+			words = 'This device already has a passkey for this account.';
+		}
+		if (words === null) return err;
+		var ours = new Error(words, { cause: err });
+		ours.name = err.name;
+		return ours;
+	}
+
 	async function exclusiveCeremony(kind, run) {
 		var started = performance.now();
 		if (ceremonyInFlight) {
@@ -205,7 +224,7 @@ window.JoineryPasskeys = (function () {
 			return await run();
 		} catch (err) {
 			reportFailure(kind, err, started);
-			throw err;
+			throw inOurWords(kind, err);
 		} finally {
 			ceremonyInFlight = false;
 		}

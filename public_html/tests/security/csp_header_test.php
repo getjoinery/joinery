@@ -24,6 +24,7 @@
  *
  * Run: php tests/run.php safe --filter=csp_header
  *
+ * @version 1.16 - reCAPTCHA's own requests are allowed, to its path and not to all of www.google.com
  * @version 1.15 - header names compared without case: over HTTP/2 the site sends them lower-cased
  * @version 1.14 - declares the tree it sweeps (covers:), so a new or changed PHP or JS file reruns it instead of reusing an older pass
  * @version 1.13 - the site's own form addresses (csp_form_hosts): exact https origins only, and the live check expects them
@@ -79,7 +80,9 @@ check($has('script-src', 'https://js.stripe.com') && $has('frame-src', 'https://
 check($has('script-src', 'https://www.paypal.com') && $has('frame-src', 'https://www.paypal.com') && $has('form-action', 'https://www.paypal.com'),
 	'PayPal: script, frames and the redirect form');
 check($has('script-src', 'https://*.hcaptcha.com') && $has('frame-src', 'https://*.hcaptcha.com'), 'hCaptcha: script and frame');
-check($has('script-src', 'https://www.google.com') && $has('frame-src', 'https://www.google.com'), 'reCAPTCHA: script and frame');
+check($has('script-src', 'https://www.google.com') && $has('frame-src', 'https://www.google.com')
+	&& $has('connect-src', 'https://www.google.com/recaptcha/') && !$has('connect-src', 'https://www.google.com'),
+	'reCAPTCHA: script, frame, and requests to its own path only');
 check($has('frame-src', 'https://www.youtube.com') && $has('frame-src', 'https://www.youtube-nocookie.com'), 'YouTube embeds');
 check($has('style-src', 'https://fonts.googleapis.com') && $has('font-src', 'https://fonts.gstatic.com'), 'Google Fonts: stylesheet host and font-file host');
 check($has('frame-src', 'https://player.vimeo.com'), 'Vimeo player');

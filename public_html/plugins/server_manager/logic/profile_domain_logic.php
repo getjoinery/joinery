@@ -14,6 +14,7 @@
  * window. A buyer who finds it early and graduates early is a good outcome;
  * only the notice on their box waits.
  *
+ * @version 1.1 - the notice to the operator is plain text (EmailSender::sendText())
  * @version 1.0
  */
 
@@ -107,7 +108,7 @@ function profile_domain_alert_operator($row): void {
 		. "account, then mark it sent on /admin/server_manager/domains. The pipeline notices on its\n"
 		. "own once the domain actually leaves the account.\n";
 	try {
-		EmailSender::quickSend($to, '[managed-domain] Hand-over requested: ' . $row->get('rdm_domain'), $body);
+		EmailSender::sendText($to, '[managed-domain] Hand-over requested: ' . $row->get('rdm_domain'), $body);
 	} catch (Throwable $e) {
 		error_log('profile_domain_logic: push alert send failed: ' . $e->getMessage());
 	}

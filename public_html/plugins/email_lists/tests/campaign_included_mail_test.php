@@ -100,7 +100,16 @@ check(CampaignSender::send_test($email, $member), 'send_test() goes out');
 section('On the site\'s own provider it queues');
 $own();
 check(CampaignRules::refusal() === null && CampaignRules::banner() === '', 'no refusal, no banner');
-check($email->queue() >= 1, 'the same campaign queues');
+$long = array('usr_first_name' => 'A' . str_repeat('b', 59), 'usr_last_name' => 'C' . str_repeat('d', 59), 'usr_nickname' => str_repeat('n', 32));
+foreach ($long as $column => $value) {
+	$member->set($column, $value);
+}
+$member->save();
+check($email->queue() >= 1, 'the same campaign queues, to a member with a long name');
+$q = $db->prepare('SELECT erc_name FROM erc_email_recipients WHERE erc_eml_email_id = ? AND erc_usr_user_id = ?');
+$q->execute(array($email->key, $member->key));
+$held_name = (string)$q->fetchColumn();
+check(mb_strlen($held_name) > 70 && $held_name === (new User($member->key, TRUE))->display_name(), 'and the recipient row holds the whole name', $held_name);
 
 section('Held at send time once back on included email');
 $included();

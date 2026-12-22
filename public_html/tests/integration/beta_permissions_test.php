@@ -149,6 +149,11 @@ check(strpos($html, 'name="allow_log_access"') === false && strpos($html, 'name=
 Setting::put('agent_log_access_notice_seen', '');
 Setting::put('problem_reports_auto_send', '0');
 $services = rtrim((string)Globalvars::get_instance()->get_setting('services_url'), '/');
+// The name the step gives a management node: getjoinery for its own, else the host.
+$named = function (string $url): string {
+	$host = strtolower((string)parse_url($url, PHP_URL_HOST));
+	return $host === 'getjoinery.com' ? 'getjoinery' : $host;
+};
 $res = harness_call_logic('logic/setup_logic.php', 'setup_logic',
 	array('action' => 'beta_permissions_save', 'btn_help_connect' => '1', 'allow_log_access' => '1'), 'POST');
 $req = json_decode((string)$stored('agent_join_request'), true);
@@ -173,7 +178,7 @@ check(preg_match('/name="allow_log_access"[^>]*checked/', $render_step()) !== 1,
 
 Setting::put('agent_join_state', json_encode(array('status' => 'pending', 'url' => $services, 'fingerprint' => 'ab12cd34ef56ab78')));
 $html = $render_step();
-check(strpos($html, 'Finish connecting on getjoinery') !== false
+check(strpos($html, 'Finish connecting on ' . $named($services)) !== false
 	&& strpos($html, htmlspecialchars($services . '/profile/server_manager?claim=ab12cd34ef56ab78')) !== false,
 	'waiting: the page links to getjoinery to finish, with the fingerprint');
 $res = harness_call_logic('logic/setup_logic.php', 'setup_logic',
@@ -187,7 +192,7 @@ Setting::put('agent_join_state', json_encode(array('status' => 'connected', 'url
 $html = $render_step();
 check(strpos($html, 'Managed by <code>manage.example.org</code>') !== false && strpos($html, 'name="btn_help_connect"') === false,
 	'another management node: named, with no Connect');
-foreach (array('error' => 'could not reach getjoinery', 'rejected' => 'was rejected') as $failed_status => $words) {
+foreach (array('error' => 'could not reach ' . $named($services), 'rejected' => 'was rejected') as $failed_status => $words) {
 	Setting::put('agent_join_state', json_encode(array('status' => $failed_status, 'url' => $services, 'error' => 'connection refused')));
 	Setting::put('agent_join_request', json_encode(array('url' => $services, 'requested_time' => gmdate('Y-m-d H:i:s'))));
 	$html = $render_step();
@@ -195,7 +200,23 @@ foreach (array('error' => 'could not reach getjoinery', 'rejected' => 'was rejec
 		"a join that ended $failed_status says so and offers Connect again, never Connecting for ever");
 }
 Setting::put('agent_join_state', json_encode(array('status' => 'pending', 'url' => 'http://plain.example.org', 'fingerprint' => 'ab12cd34ef56ab78')));
-check(strpos($render_step(), 'Finish connecting on getjoinery') === false, 'a claim address on plain http gets no Finish link');
+check(strpos($render_step(), 'Finish connecting on') === false, 'a claim address on plain http gets no Finish link');
+
+// The log box is a consent: it names who gets the logs.
+$asks = function (string $html): string { return preg_match('/Let (\S+) read the site logs for troubleshooting\. We do not send any private data\./', $html, $m) ? $m[1] : ''; };
+foreach (array('https://manage.example.org' => 'manage.example.org', 'https://dev.getjoinery.com' => 'dev.getjoinery.com', 'https://getjoinery.com' => 'getjoinery.com') as $joined => $reader) {
+	harness_set_setting_mem('services_url', $reader === 'dev.getjoinery.com' ? $joined : $services);
+	Setting::put('agent_join_state', json_encode(array('status' => 'connected', 'url' => $joined)));
+	check($asks($render_step()) === $reader, "joined to $reader: the log box asks for $reader", $asks($render_step()));
+}
+harness_set_setting_mem('services_url', $services);
+Setting::put('agent_join_state', json_encode(array('status' => 'pending', 'url' => 'https://manage.example.org', 'fingerprint' => 'ab12cd34ef56ab78')));
+check(strpos($render_step(), 'Finish connecting on manage.example.org') !== false, 'a join waiting on another management node names it');
+Setting::put('agent_join_state', json_encode(array('status' => 'error', 'url' => 'https://manage.example.org', 'error' => 'refused')));
+check(strpos($render_step(), 'could not reach manage.example.org') !== false, 'and so does one that failed there');
+Setting::put('agent_join_state', '');
+Setting::put('agent_join_request', json_encode(array('url' => 'https://getjoinery.com', 'requested_time' => gmdate('Y-m-d H:i:s'))));
+check($asks($render_step()) === 'getjoinery.com', 'asked, with no answer yet: the box asks for getjoinery.com');
 
 $res = harness_call_logic('logic/setup_logic.php', 'setup_logic',
 	array('action' => 'beta_permissions_save'), 'POST');

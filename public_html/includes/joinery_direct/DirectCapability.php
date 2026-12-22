@@ -26,7 +26,8 @@
  * so it is not the SSRF surface SafeHttpClient addresses — the concern here is
  * the VOLUME of attacker-driven lookups.
  *
- * @version 1.5
+ * @version 1.6
+ * @changelog 1.6 - srvTargetAnswers(): whether the target a zone serves is the one planned, for the readers that compare the two
  * @changelog 1.5 - the cache write is a declared content-free write: a request that opened sealed
  *   mail still caches what DNS said instead of being refused by the hot-turn rule
  * @changelog 1.4 - the cache row is the server's own write (server_initiated_write): a page view that
@@ -196,6 +197,26 @@ class DirectCapability {
 			return $domain;
 		}
 		return $srv_target;
+	}
+
+	/**
+	 * Whether the SRV target a zone serves answers the one planned for $domain.
+	 *
+	 * Equal ones do. So does Cloudflare's rewritten target where the plan names
+	 * the domain or a host under it: senders turn every rewritten target into
+	 * the domain (decodeSrvTarget()), so whichever proxied host the zone names,
+	 * they connect to the same place. Whether that place answers is the
+	 * endpoint check's business.
+	 */
+	public static function srvTargetAnswers(string $served, string $planned, string $domain): bool {
+		$served = strtolower(rtrim($served, '.'));
+		$planned = strtolower(rtrim($planned, '.'));
+		$domain = strtolower(rtrim($domain, '.'));
+		if ($served === $planned) {
+			return true;
+		}
+		return strpos($served, '_dc-srv.') === 0 && $domain !== ''
+			&& ($planned === $domain || substr($planned, -strlen('.' . $domain)) === '.' . $domain);
 	}
 
 	/**

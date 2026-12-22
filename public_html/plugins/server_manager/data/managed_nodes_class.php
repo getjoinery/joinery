@@ -2,6 +2,8 @@
 /**
  * ManagedNode - A remote Joinery server or container managed by the management node.
  *
+ * @version 1.93 - agent_connection(): the agent's state in words, which is Not connected without a pairing however
+ *                recent its last check-in; agent_being_deleted()
  * @version 1.92 - mgn_agent_left_unasked and agent_left_unasked(): the agent's goodbye was not one this management
  *                 node asked for, and no person has said it was theirs (plane:agent_left_unasked)
  * @version 1.91 - mgn_hosted_at_stated_time: when a person chose Hosted at (CloudAccounts::hosted_at_known())
@@ -768,6 +770,42 @@ class ManagedNode extends SystemBase {
 		}
 		$to = $moved['to'] !== '' ? (parse_url($moved['to'], PHP_URL_HOST) ?: $moved['to']) : '';
 		return 'Its agent ' . ($to !== '' ? 'moved to ' . $to : 'disconnected itself') . ' on ' . substr($moved['time'], 0, 10) . '.';
+	}
+
+	/**
+	 * Is this plane deleting the machine, with nothing heard from its agent
+	 * since? Its silence is expected. The two stamps are compared, not
+	 * cleared, so a machine that came back reads as alive with no extra write.
+	 */
+	public function agent_being_deleted(): bool {
+		$quiet_time = trim((string)$this->get('mgn_agent_quiet_time'));
+		return $quiet_time !== '' && trim((string)$this->get('mgn_agent_last_poll')) <= $quiet_time;
+	}
+
+	/**
+	 * How the agent stands with this management node, in words, with the badge
+	 * colour for them. The pairing is asked first: a machine whose agent left,
+	 * or was disconnected from here, checked in moments before it went.
+	 *
+	 * @return array{label: string, tone: string}
+	 */
+	public function agent_connection(): array {
+		$last_poll = trim((string)$this->get('mgn_agent_last_poll'));
+		if ($this->agent_being_deleted()) {
+			return array('label' => 'Being deleted', 'tone' => 'secondary');
+		}
+		if (trim((string)$this->get('mgn_agent_public_key')) === '') {
+			return array('label' => 'Not connected', 'tone' => $this->agent_left_unasked() ? 'danger' : 'secondary');
+		}
+		if ($last_poll === '') {
+			return array('label' => 'Has not checked in yet', 'tone' => 'warning');
+		}
+		$age = time() - strtotime($last_poll . ' UTC');
+		if ($age < 900) {
+			return array('label' => 'Connected', 'tone' => 'success');
+		}
+		return $age < 7200 ? array('label' => 'Late to check in', 'tone' => 'warning')
+			: array('label' => 'Not checking in', 'tone' => 'danger');
 	}
 
 	public function sends_alerts(): bool {

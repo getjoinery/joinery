@@ -137,6 +137,19 @@ check(count(glob($dir . '/*') ?: array()) === 0 && count(glob($dir . '/.*.part')
 check(strpos($got['error'], 'https://') === false,
 	'the signed link is never quoted back into the transcript', $got['error']);
 
+// A disk too small is said with its two numbers, so a verify can tell 'no room
+// to look' from 'this backup does not open'.
+$room = BackupFetch::no_room('chain-x/manifest.json', 9000, $dir, 94400000);
+check($room !== null && $room['ok'] === false && strpos($room['error'], 'not enough disk') === 0
+	&& $room['short'] === array('needs_bytes' => 9000 + BackupFetch::MIN_HEADROOM_BYTES, 'free_bytes' => 94400000),
+	'a small file still needs the headroom, and the refusal carries both numbers', json_encode($room));
+check(BackupFetch::no_room('x', 9000, $dir, 9000 + BackupFetch::MIN_HEADROOM_BYTES) === null
+	&& BackupFetch::no_room('x', 9000, $dir, false) === null,
+	'exactly enough is enough, and an unknown free space refuses nothing');
+$e = new BackupStagingException('no room', BackupStagingException::FAILED, $room['short']);
+check($e->short === $room['short'] && (new BackupStagingException('other'))->short === null,
+	'the staging exception carries them, and nothing for any other failure');
+
 // ── Asking again ────────────────────────────────────────────────────────────
 section('A transient storage failure is asked again; a refusal is not');
 

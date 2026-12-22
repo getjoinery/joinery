@@ -18,6 +18,7 @@
  *
  * Run: php tests/run.php db --filter=updates_page
  *
+ * @version 1.2 - the history row of a run whose database connection was closed under it
  * @version 1.1 - what the upgrade source offers, and the node Updates tab asking it for this node's own row
  * @version 1.0
  */
@@ -102,7 +103,7 @@ section('What the upgrade records for each run');
 // Requiring upgrade.php runs an upgrade, so the two functions are taken from
 // its source and defined here: this exercises the code that ships.
 $upgrade_src = file_get_contents(PathHelper::getIncludePath('utils/upgrade.php'));
-foreach (array('upgrade_plain_text', 'upgrade_install_fields', 'apply_result_stop') as $fn) {
+foreach (array('upgrade_plain_text', 'upgrade_install_fields', 'upgrade_record_install', 'apply_result_stop') as $fn) {
 	$start = strpos($upgrade_src, "function $fn(");
 	$open = strpos($upgrade_src, '{', $start);
 	for ($depth = 0, $i = $open; $i < strlen($upgrade_src); $i++) {
@@ -153,6 +154,30 @@ foreach (array($installed, $refused, $rolled, $stopped) as $row) {
 		check(isset(ReleaseInstall::$field_specifications[$field]), "$field is a column of the install history");
 	}
 }
+
+// PostgreSQL restarts under an upgrade when housekeeping puts it in its fence.
+$marker = 'history probe ' . bin2hex(random_bytes(6));
+$GLOBALS['UPGRADE_RECORD'] = true;
+$GLOBALS['UPGRADE_STOP'] = array('outcome' => 'stopped', 'detail' => $marker);
+$close_link = function () {
+	try {
+		DbConnector::get_instance()->get_db_link()->query('SELECT pg_terminate_backend(pg_backend_pid())');
+	} catch (PDOException $e) {
+		// the server hung up, as it was asked to
+	}
+};
+$close_link();
+$dead = false;
+try { DbConnector::get_instance()->get_db_link()->query('SELECT 1'); } catch (PDOException $e) { $dead = true; }
+check($dead, 'the connection is closed before the row is written');
+ob_start();
+upgrade_record_install($result);
+$said = ob_get_clean();
+unset($GLOBALS['UPGRADE_RECORD'], $GLOBALS['UPGRADE_STOP']);
+$kept = new MultiReleaseInstall(array('rin_detail' => $marker));
+check(count($kept) === 1 && $said === '', 'the row of a run that lost its connection is written', count($kept) . ' row(s) ' . $said);
+foreach ($kept as $probe) { $probe->permanent_delete(); }
+check(count(new MultiReleaseInstall(array('rin_detail' => $marker))) === 0, 'and the probe row is removed');
 
 section('Only a POST asks for an update');
 

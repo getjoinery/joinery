@@ -77,6 +77,7 @@
  * Updates from Joinery is turned on. The by-name form writes no mark: the catalog's
  * copy is ours and keeps receiving upgrades.
  *
+ * @version 1.23 - the unsigned-package alert is plain text whatever the package calls itself (sendText())
  * @version 1.22 - root runs no package's database half, signed or not: a root run starts it as the web user
  *                 (root resolves core's classes alone, specs/root_loads_no_plugin_class.md WP9 part 3), and
  *                 --register run as root does the same; the email to the superadmins is sent by a web-user
@@ -555,7 +556,7 @@ function install_extension_tell_admins(string $type, string $name, string $subje
 			continue;
 		}
 		try {
-			if (EmailSender::quickSend($to, $subject, $body)) {
+			if (EmailSender::sendText($to, $subject, $body)) {
 				$sent++;
 				continue;
 			}

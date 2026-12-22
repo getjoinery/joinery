@@ -22,6 +22,7 @@
  * records. Nothing on this screen came from the management node, which is the
  * party being checked.
  *
+ * @version 1.8 - the expiry sentence names the scope's own decline button
  * @version 1.7 - no inline script: the config is the JSON block #rr-approval-config, the reload is data-jy-reload-after
  * @version 1.6 - the answered notice is the scope's own (answered_approved, answered_declined)
  * @version 1.5 - the key box is X-Wing only: no ephemeralPublic
@@ -94,10 +95,11 @@ class ApprovalChallengePanel {
 		}
 		echo '</tbody></table>';
 
-		// expiry_tail is the scope's own markup, written in ApprovalChallenge.
+		// expiry_tail is the scope's own markup, written in ApprovalChallenge;
+		// it names the button below by the words that are on it.
 		echo '<p class="text-muted small mb-2">This request expires in about '
 		   . htmlspecialchars(self::humanise_wait((int)$pending['seconds_left']))
-		   . $s['expiry_tail'] . '</p>';
+		   . str_replace('{decline_button}', htmlspecialchars($s['decline_button']), $s['expiry_tail']) . '</p>';
 
 		// The key box. Outside the form on purpose, exactly as the possession
 		// ceremony does it: the recovery key is used in the page and never

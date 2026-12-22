@@ -70,6 +70,17 @@ check(strpos($html, '<img') === false, 'A forged note is escaped');
 check(strlen($html) < 2500, 'A forged reason is bounded', strlen($html) . ' bytes');
 check(!preg_match('#href=#', $html), 'A URL in a forged field is never a link');
 
+check(strpos($html, 'repair attempt') === false, 'An attempt that was only recorded is not said to have failed');
+$tried = $open;
+$tried['body'] = array('mode' => 'armed', 'attempts' => array(
+	array('word' => 'restart_unit', 'outcome' => 'failed'), array('word' => 'restart_unit', 'outcome' => 'interrupted'),
+	array('word' => 'restart_unit', 'outcome' => 'failed')));
+check(strpos(RecipeCaseNotice::forRecord($tried), 'and 3 repair attempts did not fix it. Reason:') !== false, 'Real attempts are counted');
+$no_repair = $open;
+$no_repair['body'] = array('mode' => 'armed', 'attempts' => array());
+$html = RecipeCaseNotice::forRecord($no_repair);
+check(strpos($html, 'Its check has failed since 2026-09-14T12:10:00Z. Reason:') !== false, 'A recipe with no repair claims no attempt', $html);
+
 $paired = $open; $paired['delivery'] = 'management node';
 check(strpos(RecipeCaseNotice::forRecord($paired), 'management node this host is paired to has the case too') !== false,
 	'A case the management node has says so');

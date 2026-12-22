@@ -206,6 +206,19 @@ check(DirectCapability::decodeSrvTarget('_dc-srv.0bd1a8c73c02._joinery._tcp.exam
 check(DirectCapability::decodeSrvTarget('a_dc-srv.example.com', 'example.com') === 'a_dc-srv.example.com',
 	'the marker only counts as a leading label, not as a substring');
 
+$rewritten = '_dc-srv.0bd1a8c73c02._joinery._tcp.example.com';
+foreach (array(
+	array('example.com', 'Example.com.', true, 'the same host, however it is written'),
+	array($rewritten, 'example.com', true, 'a rewritten target, planned at the domain'),
+	array($rewritten, 'www.example.com', true, 'a rewritten target, planned at a host under the domain'),
+	array($rewritten, 'relay1.example.net', false, 'a rewritten target, planned at another domain\'s host'),
+	array($rewritten, 'badexample.com', false, 'a rewritten target, planned at a look-alike domain'),
+	array('other.example.com', 'example.com', false, 'an ordinary target on another host'),
+) as list($served, $planned, $answers, $what)) {
+	check(DirectCapability::srvTargetAnswers($served, $planned, 'example.com') === $answers,
+		$what . ($answers ? ' answers' : ' does not answer'));
+}
+
 // ---------------------------------------------------------------------------
 section('Decoy keys are valid, deterministic, and generation 1');
 // ---------------------------------------------------------------------------

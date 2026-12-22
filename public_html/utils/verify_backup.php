@@ -96,6 +96,7 @@
  * Validate with `php -l` only — never the file validator (this is a CLI with a
  * run-on-include body).
  *
+ * @version 1.6 - a disk too small for the next download is a skip with its two numbers, not a backup that failed to open
  * @version 1.5 - the refuse and finish helpers are declared never; a failed offloaded-file read before the plan is known still reports the run
  * @version 1.4 - a verify that read from backup storage stamps the machine (BackupVerifyLauncher::note_verified)
  * @version 1.3 - by hand, a chain folder may hold a version-3 chain's run manifests in place of manifest.json; the
@@ -436,6 +437,10 @@ try {
 		'run_time' => isset($manifest, $plan) ? BackupVerifier::run_time($manifest, $plan['seq']) : '',
 		'reason'   => $reason,
 	);
+	if ($e->short !== null) {
+		// No room to fetch it says nothing about the backup.
+		$failed = array('result' => BackupVerifier::RESULT_SKIPPED, 'reason' => 'disk') + $e->short + $failed;
+	}
 	verify_backup_stamp($failed, $chain_id, isset($plan) ? $plan['seq'] : $GLOBALS['verify_backup_row']['seq'], $profile);
 	verify_backup_finish($failed);
 }

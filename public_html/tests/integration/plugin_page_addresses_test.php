@@ -276,7 +276,11 @@ $moved_pages = array(
 	array('store', 'cart', 'confirm', null, 'products_active'),
 	array('store', 'cart', 'clear', null, 'products_active'),
 	array('store', 'account', 'orders', null, 'products_active'),
-	array('store', 'account', 'subscriptions', null, 'subscriptions_active'),
+	// What a buyer already has is theirs to see, pay for and cancel while the
+	// store is on; only the tiers wait for subscriptions_active.
+	array('store', 'account', 'billing', null, 'products_active'),
+	array('store', 'account', 'subscriptions', null, 'products_active'),
+	array('store', 'account', 'recurring_action', null, 'products_active'),
 	array('store', 'account', 'change_tier', null, 'subscriptions_active'),
 	array('store', 'products', null, 'any-product', 'products_active'),
 	array('event_manager', 'events', 'events', null, 'events_active'),
@@ -313,6 +317,7 @@ if (PluginHelper::isPluginActive('mailbox')) {
 
 section('A moved page answers 404 with its feature off (R1)');
 foreach (array(array('store', 'cart', 'cart', 'products_active'), array('event_manager', 'events', 'events', 'events_active'),
+		array('store', 'account', 'change_tier', 'subscriptions_active'),
 		array('bookings', 'book', 'manage', 'bookings_active')) as list($plugin, $area, $page, $gate)) {
 	if (!PluginHelper::isPluginActive($plugin)) {
 		continue;
@@ -320,6 +325,19 @@ foreach (array(array('store', 'cart', 'cart', 'products_active'), array('event_m
 	$address = PluginHelper::url($plugin, $area, $page);
 	list($status) = ppa_child($child, array('route', $address, "$gate=0"));
 	check($status === 404, "$address with $gate off answers 404", "status $status");
+}
+
+if (PluginHelper::isPluginActive('store')) {
+	section('No page links to the product list while it is off');
+	$list = 'href="' . PluginHelper::url('store', 'products', 'products') . '"';
+	foreach (array('cart', 'checkout') as $page) {
+		$address = PluginHelper::url('store', 'cart', $page);
+		list($status, $off) = ppa_child($child, array('route', $address, 'products_list_items_active=0', 'products_list_events_active=1'));
+		check($status === 200 && strpos($off, 'Your cart is empty') !== false && strpos($off, $list) === false,
+			"$address, empty, has no link to a list that is a 404", "status $status");
+		list($status, $on) = ppa_child($child, array('route', $address, 'products_list_items_active=1'));
+		check($status === 200 && strpos($on, $list) !== false, "$address links to the list while it is on", "status $status");
+	}
 }
 
 section("Today's old addresses answer nowhere");

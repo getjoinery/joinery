@@ -14,6 +14,7 @@
  *   $component_type_record - Component object (the type definition)
  *   $component_slug - The component's slug
  *
+ * @version 1.7.2 - first and last name take 64 characters
  * @version 1.7.1 - comment: posts to the lists area's pages
  * @version 1.7.0 - names optional (require_name_fields); labels beside fields; no timezone
  */
@@ -187,8 +188,8 @@ $settings = Globalvars::get_instance();
 			<?php if (!$is_logged_in): ?>
 				<?php if ($show_name_fields): ?>
 					<?php
-					$first_name_options = ['maxlength' => 32];
-					$last_name_options = ['maxlength' => 32];
+					$first_name_options = ['maxlength' => 64];
+					$last_name_options = ['maxlength' => 64];
 					if ($require_name_fields) {
 						$first_name_options += [
 							'required' => true,

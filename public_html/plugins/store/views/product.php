@@ -45,7 +45,9 @@
             <nav aria-label="breadcrumb">
                 <ol class="breadcrumb">
                     <li class="breadcrumb-item"><a href="/">Home</a></li>
+                    <?php if ($settings->get_setting('products_list_items_active')): ?>
                     <li class="breadcrumb-item"><a href="<?php echo htmlspecialchars(StoreAddress::get('products', 'products'), ENT_QUOTES, 'UTF-8'); ?>">Products</a></li>
+                    <?php endif; ?>
                     <li class="breadcrumb-item active"><?php echo htmlspecialchars($product->get('pro_name'), ENT_QUOTES, 'UTF-8'); ?></li>
                 </ol>
             </nav>
@@ -142,7 +144,7 @@
                 endif; ?>
 
                 <div class="jy-product-backwrap">
-                    <?php $products_list_on = $settings->get_setting('products_list_items_active') || $settings->get_setting('products_list_events_active'); ?>
+                    <?php $products_list_on = $settings->get_setting('products_list_items_active'); ?>
                     <a href="<?= $products_list_on ? StoreAddress::get('products', 'products') : '/' ?>" class="jy-product-back">&#8592; <?= $products_list_on ? 'Back to Products' : 'Back to Home' ?></a>
                 </div>
             </div>

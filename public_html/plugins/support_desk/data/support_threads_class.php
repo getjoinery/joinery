@@ -23,6 +23,7 @@
  *                        the model unless an operator pinned it to themselves
  *   closed               nobody is expected to say anything more
  *
+ * @version 0.1.2 - member() and canBeAnswered(): a signed-in member can be answered, a guest cannot
  * @version 0.1.1
  */
 
@@ -163,6 +164,28 @@ class SupportThread extends SystemBase {
 		}
 		$c = new AiConversation($id, TRUE);
 		return $c->key ? $c : null;
+	}
+
+	/**
+	 * The signed-in member a widget conversation belongs to, or null for a
+	 * guest's, a site's, or a closed account's.
+	 */
+	public function member(): ?User {
+		$id = (int)$this->get('sth_account_user_id');
+		if ((string)$this->get('sth_surface') !== self::SURFACE_WIDGET || $id <= 0 || User::is_placeholder($id)) {
+			return null;
+		}
+		$user = new User($id, TRUE);
+		return ($user->key && !$user->get('usr_delete_time')) ? $user : null;
+	}
+
+	/**
+	 * Whether a person's reply reaches whoever asked: a site reads it in its
+	 * Help panel and a member on the Ask page. A guest's conversation lives in
+	 * their browser and leaves no address.
+	 */
+	public function canBeAnswered(): bool {
+		return (string)$this->get('sth_surface') === self::SURFACE_SITE || $this->member() !== null;
 	}
 
 	/** The managed node, when the thread came from a joined host and the node is still there. */

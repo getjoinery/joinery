@@ -39,7 +39,7 @@ $session = SessionControl::get_instance();
 		'validation' => [
 			'required' => true,
 			'minlength' => 1,
-			'maxlength' => 32,
+			'maxlength' => 64,
 			'custom' => ['rule' => 'required', 'message' => 'Please enter your first name.']
 		]
 	]);
@@ -47,7 +47,7 @@ $session = SessionControl::get_instance();
 		'validation' => [
 			'required' => true,
 			'minlength' => 2,
-			'maxlength' => 32
+			'maxlength' => 64
 		]
 	]);
 

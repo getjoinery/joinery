@@ -2,6 +2,7 @@
 /** @joinery-test
  * name: plugin_uninstall
  * tier: test-db
+ * alone: true
  * env: dev-only
  * needs: []
  * covers: [public_html/includes/PluginRemoval.php]

@@ -178,8 +178,25 @@ try {
 		'and confirms nothing');
 	check(forward_confirm_logic(array('t' => str_repeat('a', 64), 'confirm' => true))->data['is_valid_page'] === false,
 		'an unknown token is not a valid page');
-	$view = forward_confirm_logic(array('t' => $token, 'confirm' => true))->data;
-	check($view['confirmed_now'], 'the button confirms');
+	// As the request the person makes: signed out, over the web, where the
+	// write check applies.
+	$sapi = Access::$sapi;
+	$method = $_SERVER['REQUEST_METHOD'] ?? null;
+	$user = $_SESSION['usr_user_id'] ?? null;
+	unset($_SESSION['usr_user_id']);
+	Access::$sapi = 'apache2handler';
+	$_SERVER['REQUEST_METHOD'] = 'POST';
+	$refused = '';
+	try {
+		$view = forward_confirm_logic(array('t' => $token, 'confirm' => true))->data;
+	} catch (SystemAuthenticationError $e) {
+		$refused = $e->getMessage();
+	} finally {
+		Access::$sapi = $sapi;
+		if ($method === null) { unset($_SERVER['REQUEST_METHOD']); } else { $_SERVER['REQUEST_METHOD'] = $method; }
+		if ($user !== null) { $_SESSION['usr_user_id'] = $user; }
+	}
+	check($refused === '' && $view['confirmed_now'], 'the button confirms, for a person with no account', $refused);
 	$router = new RofRouter();
 	$router->processEmail(rof_raw('fwd@' . $std->get('ied_domain'), 'u3-' . $suffix), 'fwd@' . $std->get('ied_domain'));
 	check($router->relay->calls === array(array('friend@example.test')), 'a confirmed destination receives the forward');

@@ -6,8 +6,11 @@
  */
 function _checkout_error($message) {
 	$session = SessionControl::get_instance();
-	$session->save_message(new DisplayMessage($message, 'Payment Error', null, DisplayMessage::MESSAGE_ERROR));
-	return LogicResult::redirect(StoreAddress::get('cart', 'checkout'));
+	// For the checkout page alone: it may carry text the buyer typed, and
+	// checkout is the page that prints it escaped.
+	$checkout = StoreAddress::get('cart', 'checkout');
+	$session->save_message(new DisplayMessage($message, 'Payment Error', $checkout, DisplayMessage::MESSAGE_ERROR));
+	return LogicResult::redirect($checkout);
 }
 
 /**

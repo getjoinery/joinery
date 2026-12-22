@@ -31,6 +31,7 @@
  *
  * See docs/pdf_writer.md.
  *
+ * @version 1.3 - a source page comes out as a reader shows it, wherever its boxes start and whichever way they are written
  * @version 1.2 - the images are dropped once drawn and the answer is encoded a piece at a time
  * @version 1.1
  */
@@ -123,8 +124,10 @@ class PdfComposer implements SandboxParserInterface {
 
 		$src = null;
 		$source_pages = 0;
+		$visible = array();
 		if ($source !== null) {
 			try {
+				$visible = self::visibleBoxes($source);
 				$src = $pdf->setImportSourceData($source);
 				$source_pages = (int)$pdf->getSourcePageCount($src);
 			} catch (Throwable $e) {
@@ -175,11 +178,13 @@ class PdfComposer implements SandboxParserInterface {
 						throw new DocumentTextException('pdf: page ' . $number . ' names source page ' . $from . ' of ' . $source_pages);
 					}
 					// What the library's addPageFromImport() does, with margins.
-					$tpl = $pdf->importPage($src, $from);
-					$w = (float)$pdf->toUnit($tpl->getWidth());
-					$h = (float)$pdf->toUnit($tpl->getHeight());
+					// The library places any box at 0,0 as if it started there, so
+					// the whole page is imported and put where its visible part
+					// fills the new page, whose edge crops the rest.
+					$tpl = $pdf->importPage($src, $from, array('box' => 'MediaBox'));
+					list($w, $h, $right, $down) = array_map(array($pdf, 'toUnit'), self::placement($tpl, $visible[$from - 1]));
 					$pdf->addPage(array('format' => '', 'width' => $w, 'height' => $h, 'orientation' => $w > $h ? 'L' : 'P') + $extra);
-					$pdf->useImportedPage($tpl, 0.0, 0.0, $w, $h, array('keepAspectRatio' => false));
+					$pdf->useImportedPage($tpl, $right, $down);
 				} elseif (is_array($page) && is_array($page['blank'] ?? null)) {
 					$w = (float)($page['blank'][0] ?? 0);
 					$h = (float)($page['blank'][1] ?? 0);
@@ -278,6 +283,57 @@ class PdfComposer implements SandboxParserInterface {
 			$text .= base64_encode(substr($out, $at, 786432));
 		}
 		return $text;
+	}
+
+	/**
+	 * What a reader shows of each source page: its crop box, cut to its media
+	 * box, or the media box when that leaves nothing. In the page's own
+	 * coordinates, before it is turned.
+	 *
+	 * @return array<int, array{0:float,1:float,2:float,3:float}> left, bottom, right, top; page 1 first
+	 */
+	private static function visibleBoxes(string $source): array {
+		$document = new \Com\Tecnick\Pdf\Import\SourceDocument($source);
+		$resolver = new \Com\Tecnick\Pdf\Import\PageResolver();
+		$index = $resolver->buildPageIndex($document);
+		$boxes = array();
+		foreach (array_keys($index) as $i) {
+			$page = $resolver->resolveFromIndex($document, $index, $i + 1);
+			$media = self::cornersInOrder($page['mediaBox']);
+			$crop = self::cornersInOrder($page['cropBox']);
+			$both = array(max($media[0], $crop[0]), max($media[1], $crop[1]), min($media[2], $crop[2]), min($media[3], $crop[3]));
+			$boxes[] = ($both[2] > $both[0] && $both[3] > $both[1]) ? $both : $media;
+		}
+		return $boxes;
+	}
+
+	/** A box as left, bottom, right, top: a file may name any two opposite corners. */
+	private static function cornersInOrder(array $box): array {
+		return array(min($box[0], $box[2]), min($box[1], $box[3]), max($box[0], $box[2]), max($box[1], $box[3]));
+	}
+
+	/**
+	 * Where an imported page goes so that its visible box fills the new page.
+	 * The library turns the page about 0,0; the last two are how far the
+	 * turned page moves to bring the visible box's corner to the new page's.
+	 *
+	 * @param array $visible visibleBoxes()'s answer for the page
+	 * @return array{0:float,1:float,2:float,3:float} the new page's width and height, then right and down, in points
+	 */
+	private static function placement($tpl, array $visible): array {
+		list($left, $bottom, $right, $top) = $visible;
+		list($x0, $y0, $x1, $y1) = $tpl->getMediaBox();
+		$across = $right - $left;
+		$up = $top - $bottom;
+		switch ((($tpl->getRotation() % 360) + 360) % 360) {
+			case 90:  list($w, $h, $x, $y) = array($up, $across, $bottom, ($x1 - $x0) - $right); break;
+			case 180: list($w, $h, $x, $y) = array($across, $up, ($x1 - $x0) - $right, ($y1 - $y0) - $top); break;
+			case 270: list($w, $h, $x, $y) = array($up, $across, ($y1 - $y0) - $top, $left); break;
+			default:  list($w, $h, $x, $y) = array($across, $up, $left, $bottom);
+		}
+		// $x, $y is the visible box's lower left corner as turned; the library
+		// measures down from the new page's top to the imported page's.
+		return array((float)$w, (float)$h, (float)-$x, (float)($h - $tpl->getHeight() + $y));
 	}
 
 	/** A new library document: points, subset fonts, and no file or host it may read but the fonts. */

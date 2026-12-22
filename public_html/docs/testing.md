@@ -48,6 +48,7 @@ running anything:
  * covers: []            # optional repo-relative globs the suite reaches WITHOUT loading
  * timeout: 180          # optional wall-clock cap in seconds (default 180, max 1800; 5400 for a live suite)
  * parallel: true        # optional, safe tier only: runs beside other suites
+ * alone: true           # optional: runs last, with nothing else of its run beside it
  */
 ```
 
@@ -60,6 +61,16 @@ space. Two parts of that are enforced. The harness makes a parallel suite's
 database session read-only, so a write fails on the spot, and skips the shared
 mail and fixture cleanup passes. The runner fails any suite outside the safe
 tier that declares it. `--serial` and `--only` run parallel suites serially.
+
+`alone: true` holds a suite back until the pool, the serial batch and the
+test-db lane have all ended, then runs it alone in its own run. Declare it on a
+suite that would otherwise be in the lane or the pool and that writes a fixture
+into the real `plugins/` or `theme/` folder, or that walks the tree from the
+lane: a walk that listed a folder just before a fixture was removed crashes, and
+a suite that discovers plugins would judge the fixture as if it were ours.
+`harness_contract` fails a suite that needs the line and lacks it. It says
+nothing about another session's run: a run of ten suites or fewer takes no gate
+lock and can be beside this one.
 
 Set `timeout:` only when a suite genuinely needs longer than the 180-second
 default — a multi-minute build gate or a live third-party flow. The runner kills
@@ -89,7 +100,7 @@ php tests/run.php db --timeout=30   # override every test's declared wall-clock 
 php tests/run.php --list       # list discovered tests, run nothing
 php tests/run.php --json       # emit the aggregate JSON contract (for CI)
 php tests/run.php db --fresh   # run every selected suite; borrow no earlier result
-php tests/run.php db --no-wait # exit 3 at once if another run holds the gate
+php tests/run.php db --no-wait # exit 3 at once if another run holds the gate or the test database
 php tests/run.php --help       # the usage text; runs nothing
 ```
 
@@ -257,8 +268,8 @@ The kernel owns the lock, so a killed runner frees it at once and nothing
 needs cleaning up. `gate.holder.json` beside the lock names the holder — pid,
 tier, arguments, and the Claude session it runs under, resolved to the name
 the `work` launcher gave it — and is believed only while the lock is held.
-`--no-wait` exits with code 3 instead of waiting, for a caller that would
-rather come back later.
+`--no-wait` exits with code 3 instead of waiting, for the gate or for [the test
+database](#the-test-database), for a caller that would rather come back later.
 
 What does not queue:
 
@@ -1001,7 +1012,9 @@ tier that calls `harness_test_mode()`) and the schema comparison says the copy
 is behind, the runner rebuilds it (structure copy, seconds, atomic rename)
 before any suite starts and says so in the output — and in the
 aggregate JSON as `test_db_refresh`. A failed rebuild is reported and the
-suites then fail with the real drift errors.
+suites then fail with the real drift errors. Runs of any size share the copy:
+a run holds it until it ends, and a rebuild waits for the runs using it, then
+checks again before it starts.
 
 A full copy, content included, is a second button on the same page. It exists
 to reproduce a problem against real data; no test needs it, and it duplicates

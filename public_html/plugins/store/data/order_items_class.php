@@ -20,6 +20,8 @@ class OrderItemException extends SystemBaseException {}
 /**
  * OrderItem - one line of an order; a subscription line carries its billing state.
  *
+ * @version 1.18 - a test-mode order's subscription is cancelled and resumed at the provider's test account, whatever
+ *                side the request is on; what the provider throws at a cancel is said, not a raw error
  * @version 1.17 - get_data() returns what was recorded as text; it no longer escapes, and its callers escape on output
  * @version 1.16 - buyer_notes(): the answers a buyer gave, as text, for the order lists
  * @version 1.15 - odi_receipted_invoice_id and odi_renewal_reminded_for are gone: the receipt and the reminder are
@@ -432,23 +434,25 @@ function get_order() {
 		if (!$this->can_resume()) {
 			throw new SystemDisplayablePermanentError('This subscription has no cancel waiting to be taken back.');
 		}
-		$stripe_helper = $this->stripe_helper();
-		try {
-			$ok = $stripe_helper->reactivate_subscription((string)$this->get('odi_stripe_subscription_id'));
-		} catch (Exception $e) {
-			throw new SystemDisplayablePermanentError('The payment provider would not take back the cancel: ' . $e->getMessage());
-		}
-		if (!$ok) {
-			throw new SystemDisplayablePermanentError('The payment provider would not take back the cancel. Please contact support.');
-		}
-		// Every field the cancel set, as the provider now has it; and by hand
-		// if the read back fails, since the provider has taken it back.
-		if (!$stripe_helper->update_subscription_in_order_item($this)) {
-			$this->set('odi_subscription_cancel_at_period_end', false);
-			$this->set('odi_subscription_cancelled_time', null);
-			$this->set('odi_subscription_status', 'active');
-			$this->save();
-		}
+		$this->on_its_side(function () {
+			try {
+				$stripe_helper = $this->stripe_helper();
+				$ok = $stripe_helper->reactivate_subscription((string)$this->get('odi_stripe_subscription_id'));
+			} catch (Exception $e) {
+				throw new SystemDisplayablePermanentError('The payment provider would not take back the cancel: ' . $e->getMessage());
+			}
+			if (!$ok) {
+				throw new SystemDisplayablePermanentError('The payment provider would not take back the cancel. Please contact support.');
+			}
+			// Every field the cancel set, as the provider now has it; and by hand
+			// if the read back fails, since the provider has taken it back.
+			if (!$stripe_helper->update_subscription_in_order_item($this)) {
+				$this->set('odi_subscription_cancel_at_period_end', false);
+				$this->set('odi_subscription_cancelled_time', null);
+				$this->set('odi_subscription_status', 'active');
+				$this->save();
+			}
+		});
 	}
 
 	/**
@@ -605,33 +609,54 @@ function get_order() {
 		if ($blocker !== null) {
 			throw new SystemDisplayablePermanentError($blocker);
 		}
+		return $this->on_its_side(function () use ($cancel_type) {
+			return $this->cancel_at_provider($cancel_type);
+		});
+	}
 
-		$provider_id = '';
-		if ($this->get_payment_source() === 'paypal') {
-			$provider_id = (string)$this->get('odi_paypal_subscription_id');
-			if (!$this->paypal_helper()->cancel_subscription($provider_id)) {
-				throw new SystemDisplayablePermanentError("We were unable to cancel that subscription (" . $provider_id . ") Please contact the webmaster.");
+	/**
+	 * Run $fn on the side of the payment provider this line was bought on. A
+	 * test-mode order's subscription lives in the provider's test account, which
+	 * live keys cannot reach. $fn makes its own provider client: a client picks
+	 * its keys when it is made.
+	 */
+	private function on_its_side(callable $fn) {
+		return $this->get_order()->get('ord_test_mode') ? TestMode::on_test_side($fn) : $fn();
+	}
+
+	/** cancel_with_provider(), once the cancel is allowed and the provider's side is chosen. */
+	private function cancel_at_provider($cancel_type): string {
+		$paypal = $this->get_payment_source() === 'paypal';
+		$provider_id = (string)$this->get($paypal ? 'odi_paypal_subscription_id' : 'odi_stripe_subscription_id');
+		$stripe_helper = null;
+		try {
+			if ($paypal) {
+				$done = $this->paypal_helper()->cancel_subscription($provider_id);
+			} else {
+				$stripe_helper = $this->stripe_helper();
+				$done = $stripe_helper->cancel_subscription($provider_id, $cancel_type);
 			}
+		} catch (Exception $e) {
+			throw new SystemDisplayablePermanentError('The payment provider would not cancel the subscription: ' . $e->getMessage());
+		}
+		if (!$done) {
+			throw new SystemDisplayablePermanentError("We were unable to cancel that subscription (" . $provider_id . ") Please contact the webmaster.");
+		}
+		if ($paypal) {
 			$this->set('odi_subscription_cancelled_time', gmdate('Y-m-d H:i:s'));
 			$this->set('odi_subscription_status', 'canceled');
 			$this->save();
+			return $provider_id;
 		}
-		else {
-			$provider_id = (string)$this->get('odi_stripe_subscription_id');
-			$stripe_helper = $this->stripe_helper();
-			if (!$stripe_helper->cancel_subscription($provider_id, $cancel_type)) {
-				throw new SystemDisplayablePermanentError("We were unable to cancel that subscription (" . $provider_id . ") Please contact the webmaster.");
-			}
-			$now = $stripe_helper->update_subscription_in_order_item($this);
-			// The cancel is the whole subscription's: every other line it pays
-			// for (a site's services, bought with it) takes the same state now,
-			// so nothing reads a line as running after its subscription was
-			// cancelled here.
-			if ($provider_id !== '' && (is_object($now) || is_array($now))) {
-				foreach (StripeHelper::subscription_current_lines($provider_id) as $other) {
-					if ((int)$other->key !== (int)$this->key) {
-						$stripe_helper->apply_subscription_to_order_item($other, $now);
-					}
+		$now = $stripe_helper->update_subscription_in_order_item($this);
+		// The cancel is the whole subscription's: every other line it pays
+		// for (a site's services, bought with it) takes the same state now,
+		// so nothing reads a line as running after its subscription was
+		// cancelled here.
+		if ($provider_id !== '' && (is_object($now) || is_array($now))) {
+			foreach (StripeHelper::subscription_current_lines($provider_id) as $other) {
+				if ((int)$other->key !== (int)$this->key) {
+					$stripe_helper->apply_subscription_to_order_item($other, $now);
 				}
 			}
 		}

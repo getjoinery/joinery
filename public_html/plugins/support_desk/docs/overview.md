@@ -156,15 +156,17 @@ the person and starts no model turn.
 `/plugins/support_desk/admin/admin_support_threads` (permission 9):
 
 - **Threads**, waiting on a person first. A thread's page shows the site's
-  facts, every turn with its tool trace and tokens, and the reply form. A
-  reply is an assistant-role message with `aim_author` set; the site's panel
-  marks it "From a person", a connected site's account gets one content-free
-  email (`SupportNotify`), and the next question goes back to the model unless
-  the operator took the thread.
+  facts or the member who asked, every turn with its tool trace and tokens, and
+  the reply form (not on a guest's conversation, which a reply cannot reach:
+  `SupportThread::canBeAnswered()`). A reply is an assistant-role message with
+  `aim_author` set; the site's panel, or the member's conversation on the Ask
+  page, marks it "From a person", a connected site's account or the member gets
+  one content-free email (`SupportNotify`), and the next question goes back to
+  the model unless the operator took the thread.
 - **Questions the docs could not answer**: turns that handed off or were
   thumbed down, with the searches the model ran. **Answer once** opens an
   empty FAQ entry beside the thread; saving indexes the entry and sends the
-  answer to a site's thread as a reply.
+  answer to a site's or a member's thread as a reply.
 - **Words the site could not read**: node words the model reached for that a
   site's agent does not offer, by word and agent version (`SupportWordGap`).
 - **FAQ entries**, oldest written first.

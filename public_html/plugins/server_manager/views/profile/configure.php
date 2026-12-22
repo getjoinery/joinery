@@ -10,6 +10,7 @@
  * Every question about the site lives here. Adding one later is a column on
  * the provision row and a field on this form — never a change to the store.
  *
+ * @version 1.21 - the registrant's names take 64 characters, what an account holds
  * @version 1.20 - store links built with PluginHelper::url(), shown only while the store answers them
  * @version 1.19 - the own-Linode review names the server and what Linode charges for it (walkthrough 65)
  * @version 1.18 - the bare purchase layout: the logo and the step strip, no menus (walkthrough Q21)
@@ -234,8 +235,8 @@ if ($sellable) {
 	echo '<div id="md_registrant" class="smc-subsection"' . ($registrant_kept ? ' data-keep="1"' : '') . '>';
 	echo '<p id="md_intro" class="smc-subhead">Registration contact <span>Kept private from public lookups, at no cost.</span></p>';
 	echo '<div class="smc-row">';
-	$formwriter->textinput('md_first_name', 'First name', array('value' => $values['md_first_name'] ?? '', 'maxlength' => 255));
-	$formwriter->textinput('md_last_name', 'Last name', array('value' => $values['md_last_name'] ?? '', 'maxlength' => 255));
+	$formwriter->textinput('md_first_name', 'First name', array('value' => $values['md_first_name'] ?? '', 'maxlength' => 64));
+	$formwriter->textinput('md_last_name', 'Last name', array('value' => $values['md_last_name'] ?? '', 'maxlength' => 64));
 	echo '</div>';
 
 	// The address and the phone are the platform's own form blocks, prefilled

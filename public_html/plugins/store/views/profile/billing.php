@@ -239,13 +239,18 @@ $page->public_header([
                 <div class="jy-billing-empty-icon">&#128179;</div>
                 <h4 class="jy-mb-2">No billing information</h4>
                 <p class="muted jy-mb-5">You don't have any active subscriptions or past purchases.</p>
+                <?php if ($settings->get_setting('products_list_items_active')): ?>
                 <a href="<?php echo htmlspecialchars(StoreAddress::get('products', 'products'), ENT_QUOTES, 'UTF-8'); ?>" class="btn btn-primary">Browse Products</a>
+                <?php endif; ?>
             </div>
             <?php endif; ?>
 
             <!-- Navigation -->
             <div class="jy-billing-nav">
                 <a href="/profile" class="muted">&larr; Back to Profile</a>
+                <?php if ($page_vars['has_current_subscription']): ?>
+                <a href="<?php echo htmlspecialchars(StoreAddress::get('account', 'subscriptions'), ENT_QUOTES, 'UTF-8'); ?>">My subscriptions</a>
+                <?php endif; ?>
                 <?php if ($page_vars['has_tier_subscription']): ?>
                 <a href="<?php echo htmlspecialchars(StoreAddress::get('account', 'change_tier'), ENT_QUOTES, 'UTF-8'); ?>">Manage Subscription Plan</a>
                 <?php endif; ?>

@@ -7,6 +7,8 @@
  * with. The Connect card renders only for a bring-your-own-cloud site that is
  * still waiting for its account link; a hosted buyer connects nothing.
  *
+ * @version 2.38 - a DNS provider the buyer chose is not called the one their domain is at
+ * @version 2.37 - a long site name wraps on a phone
  * @version 2.36 - a missing sending record says the site cannot send email until it is in place, not that mail lands in spam
  * @version 2.35 - store links built with PluginHelper::url(), shown only while the store answers them
  * @version 2.34 - the claim step says management starts at once for every account; a server you run says whether its
@@ -265,8 +267,11 @@ echo $page->render_messages();
 		// written for the buyer in one press; the lists stay for doing it by hand.
 		if ($site['dns_box'] !== null && !empty($site['dns_box']['provider_label'])) {
 			require_once(PathHelper::getIncludePath('includes/dns/dns_publish_box.php'));
-			echo '<section class="sms-dns"><h3>Let us add your records</h3><p>Your domain\'s DNS is at '
-				. htmlspecialchars($site['dns_box']['provider_label']) . '. We can add every record below there '
+			$dns_at = htmlspecialchars($site['dns_box']['provider_label']);
+			echo '<section class="sms-dns"><h3>Let us add your records</h3><p>'
+				. ($site['dns_box']['detected_label'] === $site['dns_box']['provider_label']
+					? 'Your domain\'s DNS is at ' . $dns_at . '. We can add every record below there '
+					: 'We can add every record below at ' . $dns_at . ' ')
 				. 'for you: you see each one before anything is written, and the access you give us is used for that '
 				. 'one write and not kept.</p>';
 			dns_publish_box_render($page, $site['dns_box'],
@@ -605,6 +610,7 @@ if ($chat_on || $support_email !== ''): ?>
 .sms-password code { max-width: 100%; box-sizing: border-box; overflow-wrap: anywhere; font-size: 1.4em; letter-spacing: .05em; background: var(--jy-color-bg); padding: 8px 14px;
 	border: 1px solid var(--jy-color-border); border-radius: 4px; display: inline-block; }
 .sms-site { padding: 16px 0; border-bottom: 1px solid var(--jy-color-border); }
+.sms-site h2, .sms-site h3 { overflow-wrap: anywhere; }
 .sms-facts { display: grid; grid-template-columns: max-content 1fr; gap: 4px 16px; margin: .5em 0 1em; }
 .sms-facts dt { font-weight: 600; }
 .sms-add-server { margin: 1.5em 0; }

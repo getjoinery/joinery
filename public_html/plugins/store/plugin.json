@@ -1,6 +1,6 @@
 {
     "name": "Store",
-    "version": "1.0.20",
+    "version": "1.0.21",
     "ownContracts": {
         "fulfillment": {
             "summary": "delivers what a customer bought",
@@ -260,12 +260,13 @@
             "default": "1",
             "legacy_core": true,
             "group": "subscriptions",
-            "label": "Subscriptions enabled",
+            "label": "Sell subscription tiers",
             "type": "select",
             "options": {
                 "1": "Yes",
                 "0": "No"
-            }
+            },
+            "helptext": "No: no tier plans are offered or changed. Anyone who already has a subscription can still see, pay for and cancel it."
         },
         {
             "name": "checkout_type",

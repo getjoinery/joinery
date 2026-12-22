@@ -30,6 +30,7 @@
  * unlock. A code set's wrappings carry its id and each code's index, and a
  * code used here spends its root-vault twin in the same statement.
  *
+ * @version 1.15 - an unlocker is named by its passkey's present name (display_label())
  * @version 1.14 - a rotation ends every other window the member has open (they hold the retired key)
  * @version 1.13 - the rotation re-seals the chain from KEKs an open under its unlocker revealed; a
  *   probe whose key holder did not answer (or is held) says so instead of trying the next row
@@ -395,7 +396,7 @@ class VaultCeremonies {
 			if ($wrapping->get('uew_unlocker_type') === UserEncryptionWrapping::TYPE_PASSKEY
 					&& (int)$wrapping->get('uew_key_generation') === $old_generation
 					&& (int)$wrapping->get('uew_pkc_passkey_credential_id') !== $passkey_credential_id) {
-				$dropped_passkeys[] = ['credential_id' => (int)$wrapping->get('uew_pkc_passkey_credential_id'), 'label' => $wrapping->get('uew_label')];
+				$dropped_passkeys[] = ['credential_id' => (int)$wrapping->get('uew_pkc_passkey_credential_id'), 'label' => $wrapping->display_label()];
 			}
 		}
 
@@ -548,7 +549,7 @@ class VaultCeremonies {
 			if ($wrapping->get('uew_unlocker_type') === UserEncryptionWrapping::TYPE_PASSKEY
 					&& (int)$wrapping->get('uew_key_generation') === $old_generation
 					&& empty($has_current[(int)$wrapping->get('uew_pkc_passkey_credential_id')])) {
-				$dropped_passkeys[] = ['credential_id' => (int)$wrapping->get('uew_pkc_passkey_credential_id'), 'label' => $wrapping->get('uew_label')];
+				$dropped_passkeys[] = ['credential_id' => (int)$wrapping->get('uew_pkc_passkey_credential_id'), 'label' => $wrapping->display_label()];
 			}
 		}
 

@@ -113,6 +113,26 @@ check($d['reboot'] === 1, 'an agent too old to ask, owed two days: rebooted in t
 $d = $decide(array($m(1, array('owed_since' => $NIGHT - 2 * 86400)), $m(2, array('owed_since' => $NIGHT - 3 * 86400))), array(1 => $quiet($NIGHT - 60)), array(), $NIGHT);
 check($d['reboot'] === 2, 'in the window, the one owed longest goes first, one at a time', json_encode($d));
 
+section('A machine whose agent is not checking in');
+
+// A silent machine was queued one more reboot every night, and every one of
+// them would have run when it came back.
+$silent = function (string $last) {
+	$n = new ManagedNode(NULL);
+	$n->set('mgn_agent_public_key', 'k');
+	$n->set('mgn_agent_last_poll', $last);
+	return $n;
+};
+$why = RebootWhenQuietRunner::refusal($silent(gmdate('Y-m-d H:i:s', $NIGHT - 3 * 86400)), $NIGHT);
+check(is_string($why) && strpos($why, 'has not checked in since') !== false, 'three days silent: refused, and why', json_encode($why));
+$d = $decide(array($m(1, array('owed_since' => $NIGHT - 3 * 86400, 'refusal' => $why)), $m(2, array('owed_since' => $NIGHT - 2 * 86400))), array(), array(), $NIGHT);
+check($d['reboot'] === 2 && $d['ask'] === array(), 'in the window a silent machine is passed over and the next one reboots', json_encode($d));
+check(RebootWhenQuietRunner::refusal($silent(gmdate('Y-m-d H:i:s', $NIGHT - 60)), $NIGHT) === null, 'one heard a minute ago is not refused');
+$src_u = file_get_contents(__DIR__ . '/../includes/RebootWhenQuietRunner.php');
+check(strpos($src_u, "\$owed !== null ? self::refusal(\$n, \$now) : null") !== false && strpos($src_u, "\$refusal = self::refusal(\$node, \$now);") !== false,
+	'the task and the words on the pages judge it by the same rule');
+check(strpos($src_u, "self::unheard(\$nodes[\$cid], \$now) !== ''") !== false, 'a silent site is not asked: its machine waits for the window');
+
 section('A quiet_check answer read');
 
 $r = JobResultProcessor::sanitise_quiet_check(array('quiet' => true, 'busy' => array(), 'unknown' => array(), 'logins' => 0, 'signed_in' => 0,

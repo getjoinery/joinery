@@ -24,6 +24,7 @@ require_once(PathHelper::getIncludePath('includes/ScheduledTaskInterface.php'));
  * forged by the web user: a forged case is a lie to the admin and one mail,
  * nothing anyone acts on by clicking.
  *
+ * @version 1.2 - the mail is plain text whatever the case holds (sendText())
  * @version 1.1 - a case the agent has not rendered within a day is not mailed
  * @version 1.0
  */
@@ -36,7 +37,7 @@ class RecipeCaseMail implements ScheduledTaskInterface {
 		$result = self::mail(RecipeCaseNotice::records(), self::log(), time(), self::superadmin_addresses(),
 			$site !== '' ? $site : 'this site',
 			function (string $to, string $subject, string $body): void {
-				EmailSender::quickSend($to, $subject, $body);
+				EmailSender::sendText($to, $subject, $body);
 			});
 		self::save_log($result['log']);
 		return array('status' => 'success', 'message' => $result['message']);

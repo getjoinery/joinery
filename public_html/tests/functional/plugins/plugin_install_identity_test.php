@@ -2,6 +2,7 @@
 /** @joinery-test
  * name: plugin_install_identity
  * tier: test-db
+ * alone: true
  * env: dev-only
  * needs: []
  * covers: [public_html/includes/PluginInstallIdentity.php, public_html/data/plugin_install_ledger_class.php]

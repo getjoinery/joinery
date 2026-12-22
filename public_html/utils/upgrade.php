@@ -34,6 +34,7 @@
 	 * could have changed in between. The origin
 	 * (root_node) upgrades from nothing and aborts before any of this.
 	 *
+	 * @version 1.57 - the install history row is written over a fresh database connection when the run lost its own
 	 * @version 1.56 - a database update killed partway (exit 137) runs once more before the upgrade rolls back
 	 * @version 1.55 - ?serve-upgrade and ?serve-release-notes on a site that serves no releases answer 404, not a redirect
 	 * @version 1.54 - the compatibility check: before the swap each kept plugin is read against the replaced plugins it is
@@ -387,6 +388,14 @@
 			foreach (upgrade_install_fields($r, $GLOBALS['UPGRADE_STOP'] ?? null,
 					$GLOBALS['decode_response']['system_version'] ?? null, $running) as $field => $value) {
 				$row->set($field, $value);
+			}
+			// Host housekeeping restarts PostgreSQL when it puts it in its
+			// fence, which closes the connection this run has held since it began.
+			$db = DbConnector::get_instance();
+			try {
+				$db->get_db_link()->query('SELECT 1');
+			} catch (PDOException $e) {
+				$db->reconnect();
 			}
 			$row->save();
 		} catch (Throwable $e) {

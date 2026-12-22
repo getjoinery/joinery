@@ -400,6 +400,31 @@ DnsResolver::setBackend(new class {
 $rows = $reconciler->diffAgainstPublicDns($srv_plan);
 check($rows[0]['outcome'] !== DnsReconciler::MATCHES,
 	'a live SRV pointing somewhere else is not reported as matching', $rows[0]['outcome']);
+
+// Cloudflare serves a proxied target under a made-up name. It answers for the
+// domain and the hosts under it, and for nothing else.
+$rewritten = new class {
+	public $port = 443;
+	public function getRecords($n, $t) {
+		return ($n === '_joinery._tcp.example.com' && $t === DNS_SRV)
+			? array(array('target' => '_dc-srv.0bd1a8c73c02._joinery._tcp.example.com', 'port' => $this->port, 'pri' => 0, 'weight' => 5)) : array();
+	}
+};
+DnsResolver::setBackend($rewritten);
+$read_srv = function (string $target) use ($reconciler) {
+	$plan = new DnsRecordPlan(ZONE, 'joinery_direct');
+	$plan->addRecord('SRV', '_joinery._tcp.example.com', '0 5 443 ' . $target, null, null, 'Joinery Direct endpoint');
+	return $reconciler->diffAgainstPublicDns($plan)[0];
+};
+check($read_srv('example.com')['outcome'] === DnsReconciler::MATCHES, 'a target Cloudflare rewrote matches a plan naming the domain');
+check($read_srv('www.example.com')['outcome'] === DnsReconciler::MATCHES, 'and one naming a host under it');
+foreach (array('relay1.example.net' => 'another domain\'s host', 'badexample.com' => 'a look-alike domain') as $target => $what) {
+	$row = $read_srv($target);
+	check($row['outcome'] === DnsReconciler::CONFLICTS && strpos(json_encode($row['live'] ?? $row), '_dc-srv.') !== false,
+		'a plan naming ' . $what . ' conflicts, and the row shows what DNS holds', $row['outcome']);
+}
+$rewritten->port = 8443;
+check($read_srv('example.com')['outcome'] === DnsReconciler::CONFLICTS, 'another port is still a difference');
 DnsResolver::clearBackend();
 
 // ---------------------------------------------------------------------------

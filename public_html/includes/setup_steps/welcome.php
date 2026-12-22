@@ -3,6 +3,7 @@
  * Setup wizard step: Welcome (specs/setup_wizard.md § Step 0).
  * Included by views/setup.php with $page, $viewer, $permission, $settings in scope.
  *
+ * @version 1.5 - a name takes 64 characters, what the account holds
  * @version 1.4 - the timezone prefill is assets/js/setup/welcome.js (no inline script)
  * @version 1.3
  * @changelog 1.3 - The site name is the declared field (SettingsFieldRenderer),
@@ -41,9 +42,11 @@ $formwriter->hiddeninput('step', '', array('value' => 'welcome'));
 
 echo $formwriter->textinput('usr_first_name', 'First name', array(
 	'required' => true,
+	'maxlength' => 64,
 	'value' => (string)$viewer->get('usr_first_name'),
 ));
 echo $formwriter->textinput('usr_last_name', 'Last name', array(
+	'maxlength' => 64,
 	'value' => (string)$viewer->get('usr_last_name'),
 ));
 echo $formwriter->dropinput('usr_timezone', 'Your timezone', array(

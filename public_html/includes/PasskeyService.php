@@ -21,6 +21,7 @@
  * for the same reason. RP ID/origin come from the site's own domain
  * (LibraryFunctions::get_absolute_url()) - no separate setting.
  *
+ * @version 1.20 - rename() cuts a label to what its column holds
  * @version 1.19 - a passkey that answers tells DnsRecovery (it stops a waiting recovery and lifts a finished one's brake);
  *                a new passkey ends the sign-in waiver a recovery left
  * @version 1.18 - verifiedCredentialId(): which passkey a sign-in verified, from its own row
@@ -325,7 +326,7 @@ class PasskeyService {
 		if ($attachment !== null) {
 			$passkey->set('pkc_attachment', $attachment);
 		}
-		$passkey->set('pkc_label', trim($label) !== '' ? trim($label) : 'Passkey');
+		$passkey->set('pkc_label', trim($label) !== '' ? self::label_that_fits(trim($label)) : 'Passkey');
 		try {
 			$passkey->save();
 		} catch (Exception $e) {
@@ -915,13 +916,19 @@ class PasskeyService {
 			. ' target=' . (int)$target->key . ' credential=' . $credential_id . ' result=done');
 	}
 
+	/** A label cut to what its column holds. */
+	private static function label_that_fits(string $label): string {
+		preg_match('/\((\d+)\)/', Passkey::$field_specifications['pkc_label']['type'], $width);
+		return mb_substr($label, 0, (int)$width[1]);
+	}
+
 	public function rename(int $credential_id, User $actor, string $label): void {
 		$passkey = $this->_loadOwnedPasskey($credential_id, $actor);
 		$label = trim($label);
 		if ($label === '') {
 			throw new PasskeyException('Please enter a label for this passkey.');
 		}
-		$passkey->set('pkc_label', $label);
+		$passkey->set('pkc_label', self::label_that_fits($label));
 		$passkey->save();
 	}
 

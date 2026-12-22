@@ -43,6 +43,11 @@ DnsResolver::setBackend(new FakeDnsBackend([
     'mail._domainkey.dkimcname.example.com|' . DNS_CNAME => [['target' => 'k.dkimhost.example.net']],
     'k.dkimhost.example.net|' . DNS_TXT                  => [['txt' => $dkim_txt]],
 
+    'mail._domainkey.dkimrevoked.example.com|' . DNS_TXT  => [['txt' => 'v=DKIM1; p=']],
+    'other._domainkey.dkimrevoked.example.com|' . DNS_TXT => [['txt' => 'v=DKIM1; p=']],
+    'old._domainkey.dkimrotated.example.com|' . DNS_TXT   => [['txt' => 'v=DKIM1; p=']],
+    'new._domainkey.dkimrotated.example.com|' . DNS_TXT   => [['txt' => $dkim_txt]],
+
     // ── DMARC ──
     '_dmarc.reject.example.com|' . DNS_TXT      => [['txt' => 'v=DMARC1; p=reject; rua=mailto:r@example.com']],
     '_dmarc.monitor.example.com|' . DNS_TXT     => [['txt' => 'v=DMARC1; p=none']],
@@ -78,6 +83,18 @@ $dkim_ok = DnsAuthChecker::checkDKIM('dkimok.example.com', ['mail']);
 ok('checkDKIM pass via TXT',        $dkim_ok['status'] === 'pass' && $dkim_ok['selector'] === 'mail');
 $dkim_cname = DnsAuthChecker::checkDKIM('dkimcname.example.com', ['mail']);
 ok('checkDKIM pass via CNAME',      $dkim_cname['status'] === 'pass');
+// A record without a public key is not a working key: empty (revoked), or missing.
+foreach (['v=DKIM1; p=' => false, 'v=DKIM1; p=; s=email' => false, 'v=DKIM1; k=rsa' => false, 'k=rsa; p=' => false,
+        'v=DMARC1; p=reject' => false, $dkim_txt => true, 'k=rsa; p=MIGf' => true, 'p=' . str_repeat('A', 120) => true]
+        as $record => $is_key) {
+    ok('isDKIMRecord ' . ($is_key ? 'reads a key in ' : 'finds no key in ') . substr($record, 0, 24),
+        DnsAuthChecker::isDKIMRecord($record) === $is_key);
+}
+$revoked = DnsAuthChecker::checkDKIM('dkimrevoked.example.com', ['mail', 'other']);
+ok('checkDKIM fails on a wildcard of revoked keys', $revoked['status'] === 'fail', json_encode($revoked));
+$rotated = DnsAuthChecker::checkDKIM('dkimrotated.example.com', ['old', 'new']);
+ok('checkDKIM passes a revoked key and finds the good one after it',
+    $rotated['status'] === 'pass' && $rotated['selector'] === 'new', json_encode($rotated));
 ok('checkDKIM fail when absent',    DnsAuthChecker::checkDKIM('dkimnone.example.com', ['mail'])['status'] === 'fail');
 
 // ── checkDMARC ───────────────────────────────────────────────────────────

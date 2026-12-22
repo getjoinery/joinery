@@ -18,6 +18,7 @@
  * whose API is open to everyone. The gated hosts are also named as such in the
  * provider list — a fact about the vendor, not a tier label.
  *
+ * @version 1.15 - choosing another provider keeps the page it was chosen on
  * @version 1.14 - a press that needs the vault open waits behind an in-place unlock (VaultGate)
  * @version 1.13 - a press box (vars['press']): one confirmed action in place of the ticks, for a ceremony
  *   that writes the records it lists (specs/send_protection_one_press.md)
@@ -595,8 +596,12 @@ function dns_publish_box_chooser($page, array $vars): void {
 		}
 		$options[$key] = $option_label;
 	}
-	$form = $page->getFormWriter('dns_provider_form', array('method' => 'GET', 'action' => $vars['return_url']));
+	list($action, $carried) = DnsPublishBox::getFormParts($vars['return_url']);
+	$form = $page->getFormWriter('dns_provider_form', array('method' => 'GET', 'action' => $action));
 	echo $form->begin_form();
+	foreach (array_diff_key($carried, array('dns_provider' => 1, 'dns_choose' => 1)) as $name => $value) {
+		$form->hiddeninput($name, '', array('value' => $value));
+	}
 	$form->dropinput('dns_provider', 'DNS provider', array(
 		'options' => $options,
 		'value'   => $vars['provider_key'],

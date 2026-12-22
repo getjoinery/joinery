@@ -48,8 +48,14 @@ if ($action === 'copy_live_to_test' && $_SERVER['REQUEST_METHOD'] === 'POST') {
         $mode = ($_POST['mode'] ?? '') === TestDatabaseHelper::MODE_FULL
             ? TestDatabaseHelper::MODE_FULL
             : TestDatabaseHelper::MODE_STRUCTURE;
+        // A test run holds this lock while it uses the copy (tests/lib/gate.php).
+        $test_db_lock = @fopen(PathHelper::getSiteRoot() . '/cache/tests/test-db.lock', 'r');
         try {
-            $result = TestDatabaseHelper::copy($mode);
+            if ($test_db_lock && !flock($test_db_lock, LOCK_EX | LOCK_NB)) {
+                $result = array('success' => false, 'message' => 'A test run is using the test database. Try again when it ends.');
+            } else {
+                $result = TestDatabaseHelper::copy($mode);
+            }
             $message = $result['message'];
             $message_type = $result['success'] ? 'success' : 'danger';
         } catch (Exception $e) {

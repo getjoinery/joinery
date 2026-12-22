@@ -9,6 +9,8 @@
  * one of the buyer's own active ones. The card is one per Stripe customer,
  * shown once.
  *
+ * @version 1.4 - the page answers while the store is on, whether or not it sells tiers; it says whether the buyer
+ *                has a subscription to manage
  * @version 1.3 - store page addresses come from the store's area words (StoreAddress), never written here
  * @version 1.2 - each subscription carries what its line was bought for (a site's name); the history
  *                lists one-time purchases beside the subscription invoices
@@ -88,7 +90,7 @@ function billing_logic(array $input): LogicResult {
         return LogicResult::redirect('/login');
     }
 
-    if (!$settings->get_setting('products_active') || !$settings->get_setting('subscriptions_active')) {
+    if (!$settings->get_setting('products_active')) {
         return LogicResult::redirect('/profile');
     }
 
@@ -108,8 +110,11 @@ function billing_logic(array $input): LogicResult {
     $systems = array_column($page_vars['subscriptions'], 'payment_system');
     $page_vars['has_stripe'] = in_array('stripe', $systems, true);
     $page_vars['has_paypal'] = in_array('paypal', $systems, true);
+    // One cancelled to end later counts: its cancel can be taken back.
+    $page_vars['has_current_subscription'] = count(new MultiOrderItem(
+        array('user_id' => $user_id, 'is_current_subscription' => true))) > 0;
     // Change tier manages a tier subscription; hosting is managed elsewhere.
-    $page_vars['has_tier_subscription'] = count(new MultiOrderItem(
+    $page_vars['has_tier_subscription'] = TierBilling::sellsTiers() && count(new MultiOrderItem(
         array('user_id' => $user_id, 'is_active_subscription' => true, 'grants_tier' => true))) > 0;
 
     // Get Stripe customer ID (identity lives in the store's stc_stripe_customers table)

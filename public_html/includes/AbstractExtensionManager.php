@@ -14,6 +14,7 @@ require_once(PathHelper::getIncludePath('includes/Globalvars.php'));
  * utils/install_extension.php. refreshFromUpstream() refuses at the door when
  * called under the web server.
  *
+ * @version 1.16 - the unsigned-package alert is plain text whatever the package calls itself (sendText())
  * @version 1.15 - a fetched extension is extracted under umask 022, whatever the caller's; the status a cleared row
  *                takes is the subclass's own (statusWhenNotStaleSql()), so a theme goes back to active or installed
  * @version 1.14 - a sync clears the stale flag of an extension the source advertises again (clearStaleAdvertised())
@@ -837,7 +838,7 @@ abstract class AbstractExtensionManager {
                 continue;
             }
             try {
-                EmailSender::quickSend($to, $subject, $body);
+                EmailSender::sendText($to, $subject, $body);
             } catch (Throwable $e) {
                 error_log("Could not tell $to about the unsigned $type '$name': " . $e->getMessage());
             }

@@ -24,6 +24,7 @@
  *   diff           the four outcomes, with cutovers called out
  *   all_green      every record is published as planned
  *
+ * @version 1.12 - getFormParts(): choosing another provider keeps the page it was chosen on
  * @version 1.11
  * @changelog 1.11 - urlWith() keeps a fragment last, so a page returning to its own section keeps the box's query
  * @changelog 1.10 - handle() takes the floor a page sets for its own box (a buyer publishing their own domain), carried to the OAuth callback
@@ -661,6 +662,23 @@ class DnsPublishBox {
 			$url .= (strpos($url, '?') === false ? '?' : '&') . rawurlencode($key) . '=' . rawurlencode((string)$value);
 		}
 		return $url . $fragment;
+	}
+
+	/**
+	 * A page address split for a GET form: the action, and the fields to carry.
+	 * A browser replaces a GET form's query with the form's own fields, so what
+	 * the address says (which site, which domain, which step) is lost unless it
+	 * travels as fields.
+	 *
+	 * @return array{0:string,1:array<string,string>}
+	 */
+	public static function getFormParts(string $url): array {
+		$hash = strpos($url, '#');
+		$fragment = $hash === false ? '' : substr($url, $hash);
+		$parts = explode('?', $hash === false ? $url : substr($url, 0, $hash), 2);
+		$fields = array();
+		parse_str($parts[1] ?? '', $fields);
+		return array($parts[0] . $fragment, array_filter($fields, 'is_string'));
 	}
 
 	/**

@@ -98,6 +98,7 @@
  * that keeps advancing the copy until it waits on an agent job or stops, so a
  * machine's reboot is followed in seconds rather than at the next task tick.
  *
+ * @version 1.47 - the room for a copy is the data root's where the server has one (copy_room), and a new server's plan allows for what its root disk keeps
  * @version 1.46 - a sold Starter site may be copied onto another starter host (O2); a sold Managed site is never
  *                 copied onto a host, where its purchase would follow the old server (hosting_paid_launch B5)
  * @version 1.45 - a suspended site is refused as a copy's source: only Unsuspend lifts a suspension (reviewer2 B2)
@@ -239,8 +240,20 @@ class SiteCopyRunner {
 	 */
 	const HOST_COPY_RELEASE_FILE = 'maintenance_scripts/sysadmin_tools/site_quiet_host.sh';
 
-	/** What the operating system and the installed release take on the copy's disk, beside what the copy needs. */
-	const OS_DISK = 6442450944;
+	/**
+	 * What a new server's disk holds beside what the copy needs: the operating
+	 * system and the installed release (6 GiB), and the 3 GiB the root disk
+	 * keeps free beside the data root (SERVER_KEEPS in joinery_data_root.sh).
+	 */
+	const OS_DISK = 9663676416;
+
+	/**
+	 * What a root disk keeps free beside a data root whose record names no
+	 * figure: the larger of these (RESERVE_MIN and RESERVE_PCT in
+	 * joinery_data_root.sh).
+	 */
+	const ROOT_RESERVE_MIN = 6442450944;
+	const ROOT_RESERVE_PERCENT = 15;
 
 	/**
 	 * A running site's agent must have polled within this to be copied as a
@@ -2397,7 +2410,11 @@ class SiteCopyRunner {
 	public static function fit_refusal(SiteCopy $copy, ManagedNode $source, ManagedNode $node): ?string {
 		$t = json_decode((string)$node->get('mgn_last_host_report'), true);
 		$s = json_decode((string)$source->get('mgn_last_host_report'), true);
-		if (!is_array($t) || empty($t['disk']['avail_bytes'])) {
+		if (is_array($t) && ($t['disk_pool'] ?? null) === 'not_mounted') {
+			return 'the copy\'s server has a data root that is not mounted, so there is nowhere to put the copy';
+		}
+		$avail = is_array($t) ? self::copy_room($t) : null;
+		if ($avail === null) {
 			return 'the copy\'s server did not report its disk';
 		}
 		$t_mem = (int)($t['memory']['total_bytes'] ?? 0);
@@ -2415,12 +2432,39 @@ class SiteCopyRunner {
 			return $e->getMessage();
 		}
 		$need = self::disk_needed($chain);
-		$avail = (int)$t['disk']['avail_bytes'];
 		if ($avail < $need) {
 			return 'the copy\'s server has ' . BackupRunner::human($avail) . ' free, and this copy needs about '
 				. BackupRunner::human($need) . ' (the chain staged, the files unpacked, the database loaded, and room to spare)';
 		}
 		return null;
+	}
+
+	/**
+	 * The bytes a copy can have on a server, from its host report, or null when
+	 * the report does not say. Where the server has a data root (disk_pool),
+	 * the backups, the files and the database are all on it: its free space,
+	 * and, when it is a file, what the root disk can still give it as it grows.
+	 */
+	public static function copy_room(array $report): ?int {
+		$disk = is_array($report['disk'] ?? null) ? $report['disk'] : array();
+		$disk_free = is_int($disk['avail_bytes'] ?? null) ? $disk['avail_bytes'] : null;
+		$pool = $report['disk_pool'] ?? null;
+		if (!is_array($pool)) {
+			return $disk_free;
+		}
+		if (!is_int($pool['avail_bytes'] ?? null)) {
+			return null;
+		}
+		if ((string)($pool['device'] ?? '') !== '') {
+			return $pool['avail_bytes'];
+		}
+		// What the root disk keeps for itself: joinery_data_root.sh root_reserve().
+		$keeps = (int)($pool['root_keeps_bytes'] ?? 0);
+		if ($keeps <= 0) {
+			$total = is_int($disk['total_bytes'] ?? null) ? $disk['total_bytes'] : 0;
+			$keeps = max(self::ROOT_RESERVE_MIN, intdiv($total * self::ROOT_RESERVE_PERCENT, 100));
+		}
+		return $pool['avail_bytes'] + max(0, (int)$disk_free - $keeps);
 	}
 
 	/** About how much free disk a copy run needs, from the chain's sizes. */

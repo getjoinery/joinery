@@ -139,6 +139,7 @@ p { margin-bottom: 1rem; }
 p:last-child { margin-bottom: 0; }
 hr { border: none; border-top: 1px solid var(--border); margin: 1.5rem 0; }
 small { font-size: 0.75rem; }
+code, .form-help, .jy-callout { overflow-wrap: anywhere; }
 strong, b { font-weight: 700; }
 table { width: 100%; border-collapse: collapse; }
 input, select, textarea, button { font-family: inherit; font-size: inherit; }
@@ -423,6 +424,7 @@ input, select, textarea, button { font-family: inherit; font-size: inherit; }
     align-items: center;
     gap: 0.25rem;
     margin-left: auto;
+    flex-shrink: 0;
 }
 
 .topbar-nav .nav-item { position: relative; }
@@ -641,6 +643,7 @@ button.dropdown-item {
 .btn:disabled { opacity: 0.65; cursor: not-allowed; }
 .btn-sm { padding: 0.25rem 0.625rem; font-size: 0.8125rem; }
 .btn-lg { padding: 0.625rem 1.25rem; font-size: 1rem; }
+.btn-wrap { white-space: normal; } /* a label longer than a phone is wide */
 
 .btn-primary    { background: var(--primary); border-color: var(--primary); color: #fff; }
 .btn-primary:hover { background: var(--primary-dark); border-color: var(--primary-dark); color: #fff; }
@@ -1168,6 +1171,10 @@ a.form-check.jy-radio-card:hover {
 .breadcrumb-item a:hover { color: var(--primary); }
 .breadcrumb-item.active { color: var(--body-color); }
 .breadcrumb-separator { color: var(--border); }
+/* In the top bar the page name gives way, never the buttons beside it */
+.topbar .breadcrumb { min-width: 0; }
+.topbar .breadcrumb-item { white-space: nowrap; }
+.topbar .breadcrumb-item.active { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 
 /* Page header */
 .page-header {
@@ -1383,6 +1390,7 @@ a.form-check.jy-radio-card:hover {
     .social-btns { grid-template-columns: 1fr; }
     .page-header { flex-direction: column; }
     .topbar { padding: 0 1rem; }
+    .topbar .breadcrumb-item:not(.active), .topbar .breadcrumb-separator { display: none; }
 }
 @media (max-width: 480px) {
     .stats-grid { grid-template-columns: 1fr; }
@@ -1397,7 +1405,8 @@ a.form-check.jy-radio-card:hover {
         margin-left: 0 !important;
         width: 100%;
     }
-    .card-header-actions form { flex-wrap: wrap; }
+    .card-header-actions form { flex-wrap: wrap; min-width: 0; }
+    .card-header-actions select { min-width: 0; max-width: 100%; }
     .card-header-actions input[type="text"] {
         width: auto !important;
         flex: 1 1 140px;
@@ -1407,7 +1416,7 @@ a.form-check.jy-radio-card:hover {
     /* Shared flex-row components that otherwise run off a narrow screen: the
        settings/section tabs and alert callouts wrap instead of overflowing. */
     .nav-tabs { flex-wrap: wrap; }
-    .nav-tabs .nav-link { white-space: normal; }
+    .nav-tabs .nav-link, .subtabs .subtab { white-space: normal; }
     .alert { flex-wrap: wrap; }
 
     /* Hand-rolled tables (plugin admin pages not using the core renderer) scroll

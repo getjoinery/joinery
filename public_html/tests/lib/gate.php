@@ -11,7 +11,7 @@
  * made the gate lie — most of the flaky reds on record happened only when two
  * runs overlapped.
  *
- * Three things live here, all used by tests/run.php and nothing else:
+ * Four things live here, all used by tests/run.php and nothing else:
  *
  *   The lock. An exclusive flock() on {gate dir}/gate.lock, taken before a
  *   run's first suite and held until its last result. The kernel releases it
@@ -38,11 +38,16 @@
  *   selection (coverage_select) so the two can never disagree about what a
  *   change reaches.
  *
+ *   The test database. {gate dir}/test-db.lock, held shared by every run whose
+ *   suites use the copy and exclusively while a run rebuilds it, so runs too
+ *   small for the gate lock never rebuild it at once or under each other.
+ *
  * The gate dir is {site root}/cache/tests. JOINERY_GATE_DIR relocates it when
  * the `debug` setting is on, which is how a test of the runner spawns runners
  * while the real gate is held; JOINERY_GATE_CUTOFF (same gating) lowers the
  * queue cutoff so such a test can exercise the wait.
  *
+ * @version 1.8 - gate_test_db_hold(): one run at a time rebuilds the test database, and never under another run using it
  * @version 1.7 - gate_records_load() yields one record at a time: a box with two days of records held 1.9 GB per
  *                run, and three runs at once filled it
  * @version 1.6 - a result that drove the web server (`web`, recorded by the harness) is never reach-complete, as a dev-web one
@@ -143,6 +148,50 @@ function gate_try_lock($fh) {
 
 function gate_unlock($fh) {
 	if ($fh !== null) { @flock($fh, LOCK_UN); @fclose($fh); }
+}
+
+/** Set for every process a run holding the test database starts: a runner a
+ *  suite spawns uses the copy as it stands, and never waits for its parent. */
+const GATE_TEST_DB_HELD_ENV = 'JOINERY_TEST_DB_HELD';
+
+/**
+ * Hold the test database for the rest of this run, rebuilt first when it is
+ * behind live. A rebuild drops and replaces the copy, so it waits for the runs
+ * using it, and looks again before it starts: the run it waited for may have
+ * rebuilt it. The kernel releases the hold when the run ends, however it ends.
+ *
+ * @param string   $dir      gate_dir()
+ * @param callable $in_sync  whether the copy matches live, read fresh
+ * @param callable $rebuild  rebuilds it, and returns the line to report
+ * @param callable $say      told once when this run has to wait
+ * @param bool     $no_wait  give up instead of waiting: `held` then says why
+ * @return array{fh:?resource, note:string, held:?string} keep fh until the run ends
+ */
+function gate_test_db_hold($dir, callable $in_sync, callable $rebuild, callable $say, $no_wait = false) {
+	if ((string)getenv(GATE_TEST_DB_HELD_ENV) !== '') {
+		return array('fh' => null, 'held' => null, 'note' => $in_sync() ? ''
+			: 'test database is behind live - not refreshed, the run this one is part of is using it');
+	}
+	$fh = @fopen($dir . '/test-db.lock', 'c');
+	if ($fh === false) $say("$dir/test-db.lock is not writable; using the test database without the lock.");
+	$take = function ($mode, $why) use ($fh, $say, $no_wait) {
+		if ($fh === false || @flock($fh, $mode | LOCK_NB)) return true;
+		if ($no_wait) return false;
+		$say('Waiting: ' . $why);
+		return @flock($fh, $mode);
+	};
+	$why = 'another run is refreshing the test database.';
+	if (!$take(LOCK_SH, $why)) return array('fh' => null, 'note' => '', 'held' => $why);
+	$note = '';
+	if (!$in_sync()) {
+		if ($fh !== false) @flock($fh, LOCK_UN);
+		$why = 'the test database is behind live, and another run is using it.';
+		if (!$take(LOCK_EX, $why)) return array('fh' => null, 'note' => '', 'held' => $why);
+		if (!$in_sync()) $note = $rebuild();
+		if ($fh !== false) @flock($fh, LOCK_SH);
+	}
+	putenv(GATE_TEST_DB_HELD_ENV . '=1');
+	return array('fh' => $fh === false ? null : $fh, 'note' => $note, 'held' => null);
 }
 
 /** Written the moment the lock is taken; removed when it is released. */

@@ -13,6 +13,7 @@
  * It also reports backup recovery problems on this management node
  * (backup_recovery_problems), which the dashboard shows.
  *
+ * @version 1.35 - a node that reports good backups while its storage holds nothing from them says so (NOT_LANDING)
  * @version 1.34 - matches_last_commit() runs git with no optional locks, so it never writes to the checkout
  * @version 1.33 - fleet_backup_health() asks first whether the Fleet Backups task is on here: while it is paused
  *                 or off no run is sent, and the node reads as stopped at once, with reason TASK_OFF (the
@@ -923,6 +924,12 @@ class NodeMonitorHealth {
 	/** fleet_backup_health()'s 'reason' when this management node's Fleet Backups task is paused or off. */
 	const TASK_OFF = 'task_off';
 
+	/** fleet_backup_health()'s 'reason' when the node reports successes and its storage holds nothing from them. */
+	const NOT_LANDING = 'not_landing';
+
+	/** How many of a node's latest runs backup_runs_from_here() reads unless asked for more. */
+	const RUNS_READ = 60;
+
 	/** How long the run that follows one missed night has to finish before a daily node's backups count as stopped. */
 	const RUN_GRACE_SECONDS = 10800;
 
@@ -943,8 +950,10 @@ class NodeMonitorHealth {
 			$r = self::kind(self::result('backups', 'Cannot be backed up: the Fleet Backups task is ' . $is . ' here',
 				'This management node sends no scheduled backup to any node while its Fleet Backups task is ' . $is . '. '
 				. ($task === 'paused' ? 'Resume' : 'Activate') . ' it under Admin > System > Scheduled Tasks. '
-				. ($last ? 'The last backup of this node from here was ' . self::humanize(time() - strtotime($last . ' UTC')) . ' ago.'
-					: 'This node has never been backed up from here.'), true), 'stopped');
+				. (!$last ? 'This node has never been backed up from here.'
+					: (($good = self::last_good_backup($node)) !== null
+						? 'The last backup of this node from here that worked was ' . self::humanize(time() - strtotime($good . ' UTC')) . ' ago.'
+						: 'No recent backup of this node from here has worked.')), true), 'stopped');
 			$r['reason'] = self::TASK_OFF;
 			return $r;
 		}
@@ -1037,10 +1046,12 @@ class NodeMonitorHealth {
 		$claimed = strtotime($last . ' UTC');
 		if ($checked !== false && $claimed !== false && $checked > $claimed
 			&& ($newest === false || $newest < $claimed - 3600)) {
-			return self::kind(self::result('backups', 'Backups are not landing',
+			$r = self::kind(self::result('backups', 'Backups are not landing',
 				'This node reports its backups succeeding, but its backup storage was listed '
 				. self::humanize(time() - $checked) . ' ago and nothing has actually arrived since the '
 				. 'run it reported. The archive either never uploaded or went somewhere else.', true), 'stopped');
+			$r['reason'] = self::NOT_LANDING;
+			return $r;
 		}
 
 		if ($age > $window) {
@@ -1182,7 +1193,9 @@ class NodeMonitorHealth {
 		$text .= $summary['last_success'] !== null
 			? ' The last one that worked was ' . self::local($summary['last_success']) . ' ('
 				. self::humanize(time() - strtotime($summary['last_success'] . ' UTC')) . ' ago).'
-			: ' None taken from here has ever worked.';
+			: (($summary['read'] ?? 0) >= self::RUNS_READ
+				? ' None of the last ' . self::RUNS_READ . ' runs worked.'
+				: ' None taken from here has ever worked.');
 		if ($summary['reason'] !== '') {
 			$text .= ' The node said: ' . $summary['reason'];
 		}
@@ -1214,7 +1227,7 @@ class NodeMonitorHealth {
 	 * what process_backup_run recorded — 'success', 'skipped', or a failure —
 	 * and a terminal job the sweep has not read yet has no outcome at all.
 	 */
-	public static function backup_runs_from_here(int $node_id, int $limit = 60): array {
+	public static function backup_runs_from_here(int $node_id, int $limit = self::RUNS_READ): array {
 		$db = DbConnector::get_instance()->get_db_link();
 		$q = $db->prepare(
 			'SELECT mjb_management_job_id, mjb_status, mjb_result, mjb_error_message, mjb_completed_time, mjb_create_time '
@@ -1268,6 +1281,7 @@ class NodeMonitorHealth {
 	 *   last_success time of the newest run that worked, or null
 	 *   reason       the newest failed run's message
 	 *   job_id       that run's job, for the link
+	 *   read         how many rows were given
 	 *
 	 * Rows are newest first. 'skipped' runs and rows with no outcome (a job the
 	 * sweep has not read) are neither success nor failure and are stepped over;
@@ -1275,7 +1289,7 @@ class NodeMonitorHealth {
 	 * the node stamp reads them.
 	 */
 	public static function backup_run_summary(array $rows): array {
-		$summary = array('failures' => 0, 'since' => null, 'last_success' => null, 'reason' => '', 'job_id' => null);
+		$summary = array('failures' => 0, 'since' => null, 'last_success' => null, 'reason' => '', 'job_id' => null, 'read' => count($rows));
 		foreach ($rows as $row) {
 			$outcome = (string)($row['outcome'] ?? '');
 			if ($outcome === '' || $outcome === 'skipped') continue;
@@ -1291,6 +1305,23 @@ class NodeMonitorHealth {
 			}
 		}
 		return $summary;
+	}
+
+	/**
+	 * When this node was last backed up from here for certain, or null. Its
+	 * stamp (mgn_last_backup_time) is the last RUN, good or bad, so it answers
+	 * only when that run succeeded; otherwise the run history does. Nothing is
+	 * claimed under a verdict that the reported successes never arrived.
+	 */
+	public static function last_good_backup($node, array $verdict = array(), ?array $rows = null): ?string {
+		if (($verdict['reason'] ?? '') === self::NOT_LANDING) {
+			return null;
+		}
+		if ((string)$node->get('mgn_last_backup_outcome') === 'success') {
+			return trim((string)$node->get('mgn_last_backup_time')) ?: null;
+		}
+		$rows = $rows ?? (isset($node->key) && $node->key ? self::backup_runs_from_here((int)$node->key) : array());
+		return self::backup_run_summary($rows)['last_success'];
 	}
 
 	private static function result($state, $label, $detail, $is_problem): array {

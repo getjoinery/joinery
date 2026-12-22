@@ -23,6 +23,7 @@
  * the root's secret — and nothing else. A passphrase wrapping is accepted only
  * on the root, and only for an account whose passkeys cannot hold a key (R8).
  *
+ * @version 1.15 - an unlocker is named by its passkey's present name (display_label())
  * @version 1.14 - a rotation's commit scrubs a passphrase row it retires, as every other removal does (reviewer2, vault_unlocker_counts B1)
  * @version 1.13 - a rotation's commit promotes only the pending key its proof named (reviewer2 WP2)
  * @version 1.12 - FortressProof: a rotation's begin and commit and a new content vault take the vault's proof;
@@ -627,7 +628,7 @@ class VaultClientCustody {
 			'credential_id'      => self::credentialB64ForWrapping($w),
 			'wrapped_secret_key' => $w->get('uew_wrapped_secret_key'),
 			'salt'               => $w->get('uew_salt'),
-			'label'              => $w->get('uew_label'),
+			'label'              => $w->display_label(),
 			'is_used'            => (bool)$w->get('uew_is_used'),
 			'code_set'           => $w->get('uew_code_set'),
 			'code_index'         => $w->get('uew_code_index') !== null ? (int)$w->get('uew_code_index') : null,

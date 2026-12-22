@@ -6,6 +6,8 @@
  * instances it creates are billed by Linode to the customer. Requires the
  * 'linodes:read_write' OAuth scope.
  *
+ * @version 1.28 - the transfer check reads an instance's locks from v4beta, the only version that answers them; locks it
+ *                cannot read are a blocker, not a pass
  * @version 1.27 - regionSupportsMetadata() reads the region answer regionInfo() keeps: one request per region, not two per create
  * @version 1.26 - CloudFirstBootScript: the Metadata service where the region has it, else a private StackScript per
  *                template; CloudRebuildFirstBoot, since a rebuild takes both (specs/server_rollouts.md D3)
@@ -585,14 +587,7 @@ class LinodeComputeDriver implements CloudComputeProvider, CloudInstanceTransfer
 		}
 		$add('instance', 'The instance is on this account', 'pass');
 
-		$locks = array();
-		foreach ((array)($instance['locks'] ?? array()) as $lock) {
-			$locks[] = is_array($lock) ? (string)($lock['lock_type'] ?? $lock['type'] ?? 'lock') : (string)$lock;
-		}
-		$locks
-			? $add('locks', 'No resource lock', 'blocker', 'Locked: ' . implode(', ', $locks) . '.',
-				'Remove the lock in Cloud Manager (the instance\'s Settings).')
-			: $add('locks', 'No resource lock', 'pass');
+		$this->transferLockCheck($add, $base);
 
 		$this->transferListCheck($add, 'firewalls', 'No Cloud Firewall attached', $base . '/firewalls',
 			'Cloud Firewall', 'Detach the firewall from the instance in Cloud Manager.');
@@ -710,6 +705,29 @@ class LinodeComputeDriver implements CloudComputeProvider, CloudInstanceTransfer
 		}
 
 		return $out;
+	}
+
+	/** An instance's locks. v4 leaves them out of its answer; v4beta names them. */
+	private function transferLockCheck(callable $add, string $base): void {
+		$could_not = '';
+		$locks = null;
+		try {
+			$locks = $this->request('GET', '/v4beta/' . $base)['locks'] ?? null;
+			if (!is_array($locks)) {
+				$could_not = 'the answer names no locks';
+			}
+		} catch (CloudComputeException $e) {
+			$could_not = $e->getMessage();
+		}
+		if ($could_not !== '') {
+			$add('locks', 'No resource lock', 'blocker', 'Could not be read: ' . $could_not . '.',
+				'Check the operator token\'s scopes, then re-check.');
+			return;
+		}
+		$locks
+			? $add('locks', 'No resource lock', 'blocker', 'Locked: ' . implode(', ', array_map('strval', $locks)) . '.',
+				'Remove the lock in Cloud Manager (the instance\'s Settings).')
+			: $add('locks', 'No resource lock', 'pass');
 	}
 
 	/** One "nothing of this kind is attached" check over a paginated listing. */

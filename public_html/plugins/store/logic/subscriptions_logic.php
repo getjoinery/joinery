@@ -24,7 +24,7 @@ require_once(PathHelper::getIncludePath('includes/LogicResult.php'));
 	$session->check_permission(0);
 	$session->set_return();
 
-	if (!$settings->get_setting('products_active') || !$settings->get_setting('subscriptions_active')) {
+	if (!$settings->get_setting('products_active')) {
 		return LogicResult::redirect('/profile');
 	}
 

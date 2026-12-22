@@ -30,7 +30,9 @@
         <div class="jy-cart-empty-icon">&#128722;</div>
         <h2 class="jy-cart-empty-title">Your cart is empty</h2>
         <p class="jy-cart-empty-text">Add some items to get started.</p>
+        <?php if ($settings->get_setting('products_list_items_active')): ?>
         <a href="<?php echo htmlspecialchars(StoreAddress::get('products', 'products'), ENT_QUOTES, 'UTF-8'); ?>" class="btn btn-primary">Browse Products</a>
+        <?php endif; ?>
     </div>
 <?php else: ?>
 
@@ -201,7 +203,9 @@ foreach ($cart->items as $cart_item) {
     </a>
 
     <div class="jy-cart-addmore">
+        <?php if ($settings->get_setting('products_list_items_active')): ?>
         <a href="<?php echo htmlspecialchars(StoreAddress::get('products', 'products'), ENT_QUOTES, 'UTF-8'); ?>" class="jy-cart-addmore-link">+ Add another item</a>
+        <?php endif; ?>
     </div>
 </div>
 

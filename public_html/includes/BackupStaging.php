@@ -25,6 +25,7 @@
  * should use — 2 for a malformed request, 1 for a transfer, envelope or
  * integrity failure — and whose message is exactly what the script used to say.
  *
+ * @version 1.11 - an exception for want of disk carries the two numbers (BackupStagingException::$short)
  * @version 1.10 - write_chain_key() checks a tagged chain's tamper tags before it writes the key
  * @version 1.9 - prepare_workspace() names the owner of a workspace this run cannot write
  * @version 1.8 - recovery_box() carries the recipient's alg, so its opener knows the seal version
@@ -63,8 +64,12 @@ class BackupStagingException extends Exception {
 	/** Exit status for a transfer, envelope or integrity failure. */
 	const FAILED = 1;
 
-	public function __construct($message, $code = self::FAILED) {
+	/** @var array|null needs_bytes and free_bytes when the disk was too small; null for any other failure. */
+	public $short;
+
+	public function __construct($message, $code = self::FAILED, ?array $short = null) {
 		parent::__construct($message, (int)$code);
+		$this->short = $short;
 	}
 }
 
@@ -274,7 +279,8 @@ class BackupStaging {
 		$got = BackupFetch::fetch_artifact(
 			$profile, $work, $chain_id . '/' . BackupChain::MANIFEST_NAME, BackupChain::MANIFEST_NAME, $manifest_url);
 		if (!$got['ok']) {
-			throw new BackupStagingException('could not bring back the chain manifest: ' . $got['error']);
+			throw new BackupStagingException('could not bring back the chain manifest: ' . $got['error'],
+				BackupStagingException::FAILED, $got['short'] ?? null);
 		}
 		$manifest = self::read_manifest($work, $chain_id);
 		// The manifest's bytes matched the ledger, so the artifacts it names
@@ -487,7 +493,14 @@ class BackupStaging {
 			if ($progress) { $progress('fetching', $name); }
 			$got = BackupFetch::fetch_artifact($profile, $work, $chain_id . '/' . $name, $name, $artifact_urls[$name]);
 			if (!$got['ok']) {
-				throw new BackupStagingException($got['error']);
+				$short = $got['short'] ?? null;
+				if ($short !== null) {
+					// The files already here are removed with the workspace, so both
+					// numbers are said as they were before the set was fetched.
+					$short['needs_bytes'] += $bytes;
+					$short['free_bytes']  += $bytes;
+				}
+				throw new BackupStagingException($got['error'], BackupStagingException::FAILED, $short);
 			}
 			$fetched++;
 			$bytes += (int)$got['bytes'];
@@ -624,7 +637,8 @@ class BackupStaging {
 		$name = BackupChain::artifact_name('objects', (int)$seq);
 		$got = BackupFetch::fetch_artifact($profile, $work, $chain_id . '/' . $name, $name, $index_url);
 		if (!$got['ok']) {
-			throw new BackupStagingException('could not bring back the offloaded-files index of run ' . (int)$seq . ': ' . $got['error']);
+			throw new BackupStagingException('could not bring back the offloaded-files index of run ' . (int)$seq . ': ' . $got['error'],
+				BackupStagingException::FAILED, $got['short'] ?? null);
 		}
 		try {
 			return BackupObjects::read_index_file($got['path']);

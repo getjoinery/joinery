@@ -694,9 +694,10 @@ class RecipeRunner {
                   . "Further failure emails for this recipe will be suppressed for the next "
                   . round($throttle_secs / 3600, 1) . " hours.";
 
+            // Plain text always: an error can echo tags from the content that caused it.
             // Same rule as the success email: content-free only because the
             // error detail was withheld a few lines above.
-            (new EmailSender())->send(EmailMessage::create($to, $subject, $body), true, null,
+            (new EmailSender())->send((new EmailMessage())->to($to)->subject($subject)->text($body), true, null,
                 $run->rowIsSealed() ? EmailSender::EGRESS_CONTENT_FREE : '');
 
             // Record last-sent time: one column, written directly, since the

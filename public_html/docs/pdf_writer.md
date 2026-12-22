@@ -66,7 +66,7 @@ $result = PdfWriter::compose(array(
 ));
 ```
 
-- Positions are in points from the top-left corner of the page as displayed. `page` numbers the recipe's pages from 1. A page stored rotated comes out upright, at the size `describe()` reported.
+- Positions are in points from the top-left corner of the page as displayed. `page` numbers the recipe's pages from 1. A page stored rotated comes out upright, at the size `describe()` reported. A cropped page comes out cropped: what a PDF reader shows of the page (its crop box, cut to its media box) fills the finished page.
 - A text mark is one line; its `y` is the baseline, and a tab or line break in it is a space. `size` is in points, `color` is `#rrggbb`, and `bold` is a flag.
 - A `source` is always normalized first, so its warnings appear in the result.
 - With no `source`, `pages` is required and every page is blank.

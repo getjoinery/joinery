@@ -618,4 +618,23 @@ try {
 SealedEgressGuard::reset();
 EmailSender::$capture = null;
 
+section('sendText() is plain text whatever its body holds');
+$captured = array();
+$worded = "From: A Person <person@example.com>\nThey wrote: <a href=\"https://example.com\">click</a> 1.0<!--\nThe end.";
+EmailSender::$capture = $capture_ok;
+check(EmailSender::sendText('outbox-' . $run . '@example.com', 'Plain sent ' . $run, $worded) === true && count($captured) === 1, 'it is sent');
+$plain = $captured[0]['message'] ?? null;
+check($plain && !$plain->getHtmlBody() && $plain->getTextBody() === $worded, 'as text, every character as written',
+	$plain ? (string)$plain->getTextBody() : 'nothing sent');
+EmailSender::$capture = $capture_fail;
+EmailSender::sendText('outbox-' . $run . '@example.com', 'Plain kept ' . $run, $worded);
+EmailSender::$capture = null;
+$kept = $rows('Plain kept ' . $run);
+check(count($kept) === 1, 'one that could not be sent waits in the outbox');
+$again = $kept ? (new QueuedEmail((int)$kept[0]['equ_queued_email_id'], TRUE))->to_message() : null;
+check($again && !$again->getHtmlBody() && $again->getTextBody() === $worded, 'and its retry is the same text',
+	$again ? (string)$again->getTextBody() : 'no row');
+foreach (array_merge($kept, $rows('Plain sent ' . $run)) as $r) { (new QueuedEmail((int)$r['equ_queued_email_id'], TRUE))->permanent_delete(); }
+check(EmailSender::sendText('', 'Nobody', 'Body') === false, 'to no address it answers false');
+
 harness_finish();

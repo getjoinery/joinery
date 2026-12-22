@@ -213,7 +213,7 @@ function xfer_items(array $check, string $result): array {
 function xfer_linode(array $routes, array &$seen = null): LinodeComputeDriver {
 	$seen = array();
 	$handler = function (RequestInterface $request, array $options) use ($routes, &$seen) {
-		$path = ltrim(str_replace('/v4/', '', $request->getUri()->getPath()), '/');
+		$path = preg_replace('#^/v4/#', '', $request->getUri()->getPath());
 		$key = $request->getMethod() . ' ' . $path;
 		$seen[] = $key;
 		list($status, $body) = $routes[$key] ?? array(200, array('data' => array()));
@@ -226,8 +226,10 @@ function xfer_linode(array $routes, array &$seen = null): LinodeComputeDriver {
 section('The provider-side check sees what is attached, and says so');
 
 $clean = array(
-	'GET linode/instances/42' => array(200, array('id' => 42, 'locks' => array(), 'interface_generation' => 'legacy_config',
+	// As Linode answers: v4 names no locks at all, v4beta does (seen 2026-12-22).
+	'GET linode/instances/42' => array(200, array('id' => 42, 'interface_generation' => 'legacy_config',
 		'backups' => array('enabled' => false))),
+	'GET /v4beta/linode/instances/42' => array(200, array('id' => 42, 'locks' => array())),
 	'GET linode/instances/42/ips' => array(200, array('ipv4' => array('public' => array(array('address' => '203.0.113.9', 'reserved' => false)),
 		'shared' => array()), 'ipv6' => array('global' => array()))),
 	'GET linode/instances/42/configs' => array(200, array('data' => array(array('interfaces' => array(array('purpose' => 'public')))))),
@@ -238,8 +240,9 @@ check(xfer_items($check, 'blocker') === array() && xfer_items($check, 'warning')
 	'an instance with nothing attached passes every check', json_encode(xfer_items($check, 'blocker')));
 
 $dirty = $clean;
-$dirty['GET linode/instances/42'] = array(200, array('id' => 42, 'locks' => array('cannot_delete'),
+$dirty['GET linode/instances/42'] = array(200, array('id' => 42,
 	'interface_generation' => 'legacy_config', 'backups' => array('enabled' => true)));
+$dirty['GET /v4beta/linode/instances/42'] = array(200, array('id' => 42, 'locks' => array('cannot_delete')));
 $dirty['GET linode/instances/42/firewalls'] = array(200, array('data' => array(array('id' => 7, 'label' => 'fw-a'))));
 $dirty['GET linode/instances/42/volumes'] = array(200, array('data' => array(array('id' => 8, 'label' => 'vol-a'))));
 $dirty['GET linode/instances/42/nodebalancers'] = array(200, array('data' => array(array('id' => 9, 'label' => 'nb-a'))));
@@ -279,6 +282,16 @@ $fw = null;
 foreach ($check as $item) { if ($item['key'] === 'firewalls') { $fw = $item; } }
 check($fw !== null && $fw['result'] === 'blocker' && strpos($fw['detail'], 'Could not be read') === 0,
 	'a check the token cannot make is a blocker that says so — never a pass', json_encode($fw));
+
+foreach (array('names none' => array(200, array('id' => 42)),
+		'is refused' => array(404, array('errors' => array(array('reason' => 'Not found'))))) as $how => $answer) {
+	$unread = $clean;
+	$unread['GET /v4beta/linode/instances/42'] = $answer;
+	$lock = null;
+	foreach (xfer_linode($unread)->transferEligibility('42') as $item) { if ($item['key'] === 'locks') { $lock = $item; } }
+	check($lock !== null && $lock['result'] === 'blocker' && strpos($lock['detail'], 'Could not be read') === 0,
+		"locks that cannot be read (the answer $how) are a blocker, never a pass", json_encode($lock));
+}
 
 $gone = array('GET linode/instances/42' => array(404, array('errors' => array(array('reason' => 'Not found')))));
 $check = xfer_linode($gone)->transferEligibility('42');

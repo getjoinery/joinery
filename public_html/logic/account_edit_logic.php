@@ -204,10 +204,10 @@ function account_edit_logic_form($formwriter, $user = null, $input = []) {
 	}
 
 	$formwriter->textinput('usr_first_name', 'First Name', [
-		'maxlength' => 255
+		'maxlength' => 64
 	]);
 	$formwriter->textinput('usr_last_name', 'Last Name', [
-		'maxlength' => 255
+		'maxlength' => 64
 	]);
 
 	$nickname_display = $settings->get_setting('nickname_display_as');

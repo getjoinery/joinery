@@ -10,6 +10,7 @@
  * /profile/billing). The plans page, /pricing, is core's; the store
  * supplies its offers (includes/bootstrap.php, TierOfferRegistry).
  *
+ * @version 1.4.0 - billing, subscriptions and their cancel answer while the store is on, whether or not it sells tiers
  * @version 1.3.0 - the change-tier page routes in the account area; the 404 page's pricing link is core's
  * @version 1.2.0 - the store's pages route here, at its areas; it offers the 404 page its products and pricing pages
  * @version 1.1.0 - the SEO entity registers from includes/bootstrap.php
@@ -31,10 +32,12 @@ $routes = array(
 		'/store/cart/confirm'  => array('view' => 'views/cart_confirm', 'check_setting' => 'products_active', 'static_cache' => false),
 		'/store/cart/clear'    => array('view' => 'views/cart_clear',   'check_setting' => 'products_active', 'static_cache' => false),
 
-		'/profile/store/account'                         => array('view' => 'views/profile/billing',                 'check_setting' => 'subscriptions_active'),
+		// Seeing, paying for and cancelling what one already has needs only the
+		// store; subscriptions_active is about selling tiers.
+		'/profile/store/account'                         => array('view' => 'views/profile/billing',                 'check_setting' => 'products_active'),
 		'/profile/store/account/orders'                  => array('view' => 'views/profile/orders',                  'check_setting' => 'products_active'),
-		'/profile/store/account/subscriptions'           => array('view' => 'views/profile/subscriptions',           'check_setting' => 'subscriptions_active'),
-		'/profile/store/account/orders_recurring_action' => array('view' => 'views/profile/orders_recurring_action', 'check_setting' => 'subscriptions_active'),
+		'/profile/store/account/subscriptions'           => array('view' => 'views/profile/subscriptions',           'check_setting' => 'products_active'),
+		'/profile/store/account/orders_recurring_action' => array('view' => 'views/profile/orders_recurring_action', 'check_setting' => 'products_active'),
 		'/profile/store/account/change-tier'             => array('view' => 'views/profile/change-tier',             'check_setting' => 'subscriptions_active'),
 	),
 );

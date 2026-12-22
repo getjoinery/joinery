@@ -354,6 +354,21 @@ check(strpos($guard_src, 'FleetService::site_inbound_records(') === false
 $provision->set('cvp_inbound_dns_state', null);
 check(ProvisionBuyerDns::plane_inbound_records($provision) === array(), 'a site whose buyer adds no inbound records has none');
 
+section('A Joinery Direct record behind Cloudflare');
+$direct = array('type' => 'SRV', 'name' => DirectProtocol::SRV_PREFIX . $domain, 'value' => '0 5 443 www.' . $domain);
+$serve = function (string $target, int $port = 443) use ($direct) {
+	DnsResolver::setBackend(new FakeDnsBackend(array(
+		$direct['name'] . '|' . DNS_SRV => array(array('target' => $target, 'port' => $port, 'pri' => 0, 'weight' => 5)),
+	)));
+};
+$serve('_dc-srv.0bd1a8c73c02.' . $direct['name']);
+check(profile_sites_record_in_place($direct), 'the record Cloudflare serves under its own name reads as in place');
+$serve('www.' . $domain);
+check(profile_sites_record_in_place($direct), 'and so does the record as asked for');
+$serve('elsewhere.example.net');
+check(!profile_sites_record_in_place($direct), 'another host is still to be added');
+$serve('_dc-srv.0bd1a8c73c02.' . $direct['name'], 8443);
+check(!profile_sites_record_in_place($direct), 'and so is another port');
 DnsResolver::setBackend(null);
 
 harness_finish();

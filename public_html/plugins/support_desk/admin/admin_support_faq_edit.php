@@ -10,6 +10,7 @@
  * on) and sends the answer to that thread as a reply from a person. An edit
  * re-indexes; Delete takes it out of the index.
  *
+ * @version 0.1.1 - Answer once says so for every thread that can be answered
  * @version 0.1.0
  */
 $session = SessionControl::get_instance();
@@ -48,7 +49,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
 	try {
 		$saved = SupportAdmin::saveFaq($entry, $_POST, $entry ? null : $thread, (int)$session->get_user_id());
 		$session->save_message(new DisplayMessage(
-			($entry ? 'Saved; the index reads it as it is now.' : 'Saved and indexed.') . ((!$entry && $thread && $thread->get('sth_surface') === SupportThread::SURFACE_SITE) ? ' The answer went to thread #' . (int)$thread->key . ' as your reply.' : ''),
+			($entry ? 'Saved; the index reads it as it is now.' : 'Saved and indexed.') . ((!$entry && $thread && $thread->canBeAnswered()) ? ' The answer went to thread #' . (int)$thread->key . ' as your reply.' : ''),
 			'FAQ entry', NULL, DisplayMessage::MESSAGE_ANNOUNCEMENT));
 		header('Location: ' . $list);
 		exit;
@@ -74,7 +75,7 @@ echo '<div style="display:flex;gap:2rem;flex-wrap:wrap;align-items:flex-start">'
 echo '<div style="flex:1 1 28rem;min-width:20rem">';
 echo '<p>Write the question the way the next person will ask it, and the answer the way you would want the model to give it. '
 	. 'The model reads this entry, never the thread it came from.'
-	. ($thread && !$entry && $thread->get('sth_surface') === SupportThread::SURFACE_SITE ? ' Saving also sends the answer to thread #' . (int)$thread->key . ' as your reply.' : '') . '</p>';
+	. ($thread && !$entry && $thread->canBeAnswered() ? ' Saving also sends the answer to thread #' . (int)$thread->key . ' as your reply.' : '') . '</p>';
 $fw = $page->getFormWriter('support_faq', array('action' => $self));
 $fw->begin_form();
 if ($entry) {
@@ -89,7 +90,7 @@ $fw->textarea('sfq_answer', 'Answer (Markdown)', array('rows' => 12, 'required' 
 	'value' => $entry ? (string)$entry->get('sfq_answer') : (string)($_POST['sfq_answer'] ?? '')));
 $fw->textinput('sfq_topic', 'Topic', array('helptext' => 'Optional: install, upgrade, mail, backups, …',
 	'value' => $entry ? (string)$entry->get('sfq_topic') : (string)($_POST['sfq_topic'] ?? '')));
-$fw->submitbutton('btn_save', ($thread && !$entry && $thread->get('sth_surface') === SupportThread::SURFACE_SITE) ? 'Save and answer the thread' : 'Save');
+$fw->submitbutton('btn_save', ($thread && !$entry && $thread->canBeAnswered()) ? 'Save and answer the thread' : 'Save');
 $fw->end_form();
 if ($entry) {
 	echo '<p style="margin-top:1rem">' . AdminPage::action_button('Delete', $self, array(

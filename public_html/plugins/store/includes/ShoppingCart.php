@@ -265,11 +265,44 @@ class ShoppingCart {
 			return 'Please enter your billing details first.';
 		}
 		$billing_account = User::GetByEmail($email);
+		if (!$billing_account && ($refusal = self::new_account_email_refusal($email)) !== null) {
+			return $refusal;
+		}
 		if ($billing_account && (int)$billing_account->key !== (int)SessionControl::get_instance()->get_user_id()) {
 			return 'An account already uses ' . $email . '. Log in to check out with it.';
 		}
+		// A line for someone else makes their account on the return too.
+		foreach ($this->items as $item) {
+			$line_email = trim((string)($item[2]['email'] ?? ''));
+			if ($line_email === '') {
+				continue;
+			}
+			$line_account = User::GetByEmail($line_email);
+			if ($line_account && $line_account->get('usr_delete_time')) {
+				return $line_email . ': ' . User::CLOSED_ACCOUNT_MESSAGE;
+			}
+			if (!$line_account && ($refusal = self::new_account_email_refusal($line_email)) !== null) {
+				return $refusal;
+			}
+		}
 		require_once(PathHelper::getIncludePath('plugins/store/includes/FulfillmentRegistry.php'));
 		return FulfillmentRegistry::cartRefusal($this) ?? $this->card_checkout_refusal();
+	}
+
+	/**
+	 * Why no account could be made for this address, or null. A hosted payment
+	 * makes the account when the buyer comes back, so an address the account
+	 * would refuse has to be refused before the money is taken.
+	 */
+	private static function new_account_email_refusal(string $email): ?string {
+		preg_match('/\((\d+)\)/', User::$field_specifications['usr_email']['type'], $width);
+		if (mb_strlen($email) > (int)$width[1]) {
+			return 'The email address ' . $email . ' is too long: use one of ' . (int)$width[1] . ' characters or fewer.';
+		}
+		if (!LibraryFunctions::IsValidEmail($email)) {
+			return 'We cannot send mail to ' . $email . '. Check the address for a typing mistake.';
+		}
+		return null;
 	}
 
 	/**

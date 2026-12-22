@@ -20,7 +20,7 @@
  *   php tests/run.php --list          # list discovered tests, run nothing
  *   php tests/run.php --help          # usage; an option nobody declared is refused, not ignored
  *   php tests/run.php db --fresh      # run every selected suite; borrow no result
- *   php tests/run.php db --no-wait    # exit 3 at once if another run holds the gate
+ *   php tests/run.php db --no-wait    # exit 3 at once if another run holds the gate or the test database
  *
  * One run at a time per box. A run selecting more than GATE_QUEUE_CUTOFF
  * suites takes the gate lock and holds it to its last result; a second such
@@ -53,6 +53,7 @@ if (php_sapi_name() !== 'cli') {
 
 require_once(__DIR__ . '/lib/harness.php');    // parser + Globalvars, no side effects until harness_boot()
 require_once(__DIR__ . '/lib/discovery.php');  // harness_discover(), harness_rel()
+require_once(__DIR__ . '/lib/batches.php');    // harness_split_batches(): the pool, the lane, the serial batch, the suites that run alone
 require_once(__DIR__ . '/lib/coverage.php');   // coverage map + --changed selection
 require_once(__DIR__ . '/lib/gate.php');       // the lock, run records, result reuse
 require_once(__DIR__ . '/lib/php_warnings.php'); // warnings the site logs during the run
@@ -111,7 +112,7 @@ function runner_usage(): string {
 		. "  --only=PATH      run just this one declared test, by repo-relative path\n"
 		. "  --changed[=REF]  only the suites the edited files can reach (not for live or deploy)\n"
 		. "  --fresh          run every selected suite; borrow no earlier result\n"
-		. "  --no-wait        exit 3 at once if another run holds the gate\n"
+		. "  --no-wait        exit 3 at once if another run holds the gate or the test database\n"
 		. "  --serial         disable the test-db lane overlap\n"
 		. "  --timeout=SECS   override every test's declared timeout\n"
 		. "  --json           emit the aggregate JSON contract\n"
@@ -582,6 +583,50 @@ if ($tier_arg !== 'deploy' && count($to_run) > $gate_cutoff) {
 	}
 }
 
+// The test database is a COPY of live, so it goes stale the moment
+// update_database adds a table or column - and then every suite on it fails
+// with "column does not exist" noise until someone refreshes it by hand
+// (which is how the gate stayed red for a day on 2026-08-30 over a column
+// added that morning). The copy is disposable by design, so when this run is
+// about to use it (the test-db lane, and any suite of another tier that
+// switches to it) and it is behind, rebuild it here: structure + reference
+// tables, ~seconds, atomic rename. Failure to refresh is reported and the
+// suites then fail with the real drift errors. gate_test_db_hold() keeps two
+// runs from rebuilding it at once, or one from replacing it under another.
+$test_db_refresh = '';
+$uses_test_db = false;
+foreach ($to_run as $d) {
+	if ($d['meta']['tier'] === 'test-db' || preg_match('/\b(?:harness_test_mode|set_test_mode)\s*\(/', (string)file_get_contents($d['path']))) {
+		$uses_test_db = true;
+		break;
+	}
+}
+if ($uses_test_db && $debug_on) {
+	try {
+		$test_db_hold = gate_test_db_hold($gate_dir, function () {
+			TestDatabaseHelper::clearCache();
+			return TestDatabaseHelper::isInSync();
+		}, function () {
+			$r = TestDatabaseHelper::copy(TestDatabaseHelper::MODE_STRUCTURE);
+			return $r['success']
+				? 'test database was behind live - refreshed (structure copy) before the suites that use it ran'
+				: 'test database is behind live and the refresh FAILED: ' . $r['message'];
+		}, function ($line) use ($want_json) {
+			if (!$want_json) echo $line . "\n";
+		}, $no_wait);
+		$test_db_refresh = $test_db_hold['note'];
+		if ($test_db_hold['held'] !== null) {
+			$msg = 'Test database held: ' . $test_db_hold['held'] . ' --no-wait, so not waiting.';
+			if ($want_json) echo json_encode(array('error' => 'test_db_held', 'message' => $msg)) . "\n";
+			else fwrite(STDERR, $msg . "\n");
+			exit(GATE_EXIT_HELD);
+		}
+	} catch (\Throwable $e) {
+		$test_db_refresh = 'test database sync check failed: ' . $e->getMessage();
+	}
+	if ($test_db_refresh !== '' && !$want_json) echo $test_db_refresh . "\n";
+}
+
 $run_info = array(
 	'pid' => getmypid(), 'started' => gmdate('Y-m-d\TH:i:s\Z'), 'started_ts' => time(),
 	'tier' => $tier_arg, 'args' => array_values(array_filter($args, function ($a) { return strpos($a, '--') === 0; })),
@@ -624,82 +669,41 @@ foreach ($reused as $rel => $r) {
 // main batch runs here — the lane's wall clock hides inside the batch's.
 // The needs probe already ran during selection, so an unrunnable lane
 // (no test-db copy) was skipped above and never spawns a worker.
-$lane_tests = array();
-$main_tests = array();
-foreach ($to_run as $d) {
-	if ($d['meta']['tier'] === 'test-db') { $lane_tests[] = $d; } else { $main_tests[] = $d; }
+//
+// An `alone: true` suite writes into the real tree, or walks all of it: it
+// waits for the lane to be joined and runs last, with nothing of this run
+// beside it (tests/lib/batches.php).
+$batches = harness_split_batches($to_run, !$want_serial && $only === '');
+$lane_tests = $batches['lane'];
+$pool_tests = $batches['pool'];
+$main_tests = $batches['serial'];
+foreach ($batches['refused'] as $refused) {
+	list($d, $note) = $refused;
+	$r = array('name' => $d['meta']['name'], 'path' => harness_rel($d['path'], $ROOT),
+		'tier' => $d['meta']['tier'], 'env' => $d['meta']['env'], 'status' => 'fail',
+		'stats' => array('total' => 0, 'passed' => 0, 'failed' => 1, 'skipped' => 0),
+		'sections' => array(), 'duration_ms' => 0, 'exit' => 0, 'note' => $note);
+	$land($r);
+	if (!$want_json) print_human_line($r, $ROOT);
 }
-$overlap = !$want_serial && $only === '' && count($lane_tests) > 0 && count($main_tests) > 0;
-
-// The test database is a COPY of live, so it goes stale the moment
-// update_database adds a table or column - and then every suite on it fails
-// with "column does not exist" noise until someone refreshes it by hand
-// (which is how the gate stayed red for a day on 2026-08-30 over a column
-// added that morning). The copy is disposable by design, so when this run is
-// about to use it (the test-db lane, and any suite of another tier that
-// switches to it) and it is behind, rebuild it here: structure + reference
-// tables, ~seconds, atomic rename. Failure to refresh is reported and the
-// suites then fail with the real drift errors, exactly as before.
-$test_db_refresh = '';
-$uses_test_db = count($lane_tests) > 0;
-foreach ($uses_test_db ? array() : $main_tests as $d) {
-	if (preg_match('/\b(?:harness_test_mode|set_test_mode)\s*\(/', (string)file_get_contents($d['path']))) {
-		$uses_test_db = true;
-		break;
-	}
-}
-if ($uses_test_db && $debug_on) {
-	try {
-		if (!TestDatabaseHelper::isInSync()) {
-			$r = TestDatabaseHelper::copy(TestDatabaseHelper::MODE_STRUCTURE);
-			$test_db_refresh = $r['success']
-				? 'test database was behind live - refreshed (structure copy) before the suites that use it ran'
-				: 'test database is behind live and the refresh FAILED: ' . $r['message'];
-		}
-	} catch (\Throwable $e) {
-		$test_db_refresh = 'test database sync check failed: ' . $e->getMessage();
-	}
-	if ($test_db_refresh !== '' && !$want_json) echo $test_db_refresh . "\n";
-}
-
-// `parallel: true` suites run in a pool ahead of the serial batch. The line is
-// honoured only on the safe tier — anything else declaring it fails by name
-// rather than running beside suites it could collide with — and --serial or
-// --only turns the pool off.
-$pool_tests = array();
-$split_pool = function (array $list) use (&$pool_tests, $land, $want_serial, $only, $ROOT, $want_json) {
-	$serial = array();
-	foreach ($list as $d) {
-		if (empty($d['meta']['parallel'])) { $serial[] = $d; continue; }
-		if ($d['meta']['tier'] !== 'safe') {
-			$r = array('name' => $d['meta']['name'], 'path' => harness_rel($d['path'], $ROOT),
-				'tier' => $d['meta']['tier'], 'env' => $d['meta']['env'], 'status' => 'fail',
-				'stats' => array('total' => 0, 'passed' => 0, 'failed' => 1, 'skipped' => 0),
-				'sections' => array(), 'duration_ms' => 0, 'exit' => 0,
-				'note' => "'parallel: true' is for safe-tier suites only; this one is tier '" . $d['meta']['tier'] . "'");
-			$land($r);
-			if (!$want_json) print_human_line($r, $ROOT);
-			continue;
-		}
-		if ($want_serial || $only !== '') { $serial[] = $d; continue; }
-		$pool_tests[] = $d;
-	}
-	return $serial;
-};
 $pool_done = function ($r) use ($land, $ROOT, $want_json) {
 	$land($r);
 	if (!$want_json) print_human_line($r, $ROOT);
 };
 
-if (!$overlap) {
-	$to_run = $split_pool($to_run);
-	run_pool($pool_tests, $ROOT, $timeout_override, $pool_done, function () {});
-	foreach ($to_run as $d) {
+$run_serially = function (array $list, ?callable $after_each = null) use ($land, $ROOT, $want_json, $timeout_override) {
+	foreach ($list as $d) {
 		// A test uses its own declared timeout unless --timeout= overrides all tests.
 		$effective_timeout = $timeout_override !== null ? $timeout_override : ($d['meta']['timeout'] ?? 180);
 		$r = $land(run_one($d, $ROOT, $effective_timeout));
 		if (!$want_json) print_human_line($r, $ROOT);
+		if ($after_each) $after_each();
 	}
+};
+
+if (!$lane_tests) {
+	run_pool($pool_tests, $ROOT, $timeout_override, $pool_done, function () {});
+	$run_serially($main_tests);
 } else {
 	$payload = array();
 	foreach ($lane_tests as $d) {
@@ -741,16 +745,12 @@ if (!$overlap) {
 		}
 	};
 
-	$main_tests = $split_pool($main_tests);
 	run_pool($pool_tests, $ROOT, $timeout_override, $pool_done, function () use (&$absorb, &$lane_state) {
 		$absorb(lane_drain($lane_state));
 	});
-	foreach ($main_tests as $d) {
-		$effective_timeout = $timeout_override !== null ? $timeout_override : ($d['meta']['timeout'] ?? 180);
-		$r = $land(run_one($d, $ROOT, $effective_timeout));
-		if (!$want_json) print_human_line($r, $ROOT);
+	$run_serially($main_tests, function () use (&$absorb, &$lane_state) {
 		$absorb(lane_drain($lane_state)); // print lane completions as they land
-	}
+	});
 
 	$lane_exit = proc_close($lane_proc); // join: wait for the lane to finish
 	$absorb(lane_drain($lane_state));
@@ -780,6 +780,7 @@ if (!$overlap) {
 		if (!$want_json) print_human_line($r, $ROOT, 'test-db');
 	}
 }
+$run_serially($batches['alone']);
 
 /** Read any newly completed lane results from the worker's output file.
  *  Returns the decoded result records; parse state (read handle + partial-line

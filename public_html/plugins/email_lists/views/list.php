@@ -9,6 +9,7 @@
  * Markup is the .jy-ui kit and every field comes from FormWriter, so the page
  * carries a theme's own look without knowing which theme is active.
  *
+ * @version 2.0.3 - first and last name take 64 characters
  * @version 2.0.2 - comment: the page is the lists area's
  * @version 2.0.1
  */
@@ -64,13 +65,13 @@
             } else {
                 if (!$is_logged_in) {
                     $formwriter->textinput('usr_first_name', 'First Name', [
-                        'maxlength' => 32,
+                        'maxlength' => 64,
                         'required' => true,
                         'validation' => ['messages' => ['required' => 'Please enter your first name.']],
                     ]);
 
                     $formwriter->textinput('usr_last_name', 'Last Name', [
-                        'maxlength' => 32,
+                        'maxlength' => 64,
                         'required' => true,
                         'validation' => ['messages' => ['required' => 'Please enter your last name.']],
                     ]);

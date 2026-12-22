@@ -4,6 +4,7 @@
  *
  * #passkey-lab-config: { credentials }.
  *
+ * @version 1.2 - shows the browser's own words, which passkeys.js keeps as the error's cause
  * @version 1.1 - calls go through joineryApi.post()
  * @version 1.0
  */
@@ -74,7 +75,9 @@ document.addEventListener('DOMContentLoaded', function () {
 		} catch (err) {
 			var elapsedMs = Math.round(performance.now() - started);
 			var name = (err && err.name && err.name !== 'Error') ? err.name : 'Error';
-			var message = (err && err.message) ? err.message : String(err);
+			// The lab is for the browser's own words, which passkeys.js keeps as the cause.
+			var raw = (err && err.cause) || err;
+			var message = (raw && raw.message) ? raw.message : String(raw);
 			report({
 				variant: variant.key,
 				outcome: 'error',

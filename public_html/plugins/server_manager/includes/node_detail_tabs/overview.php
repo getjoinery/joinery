@@ -9,6 +9,8 @@
  * In scope: $node, $page, $session, $base_url, $node_name, $page_regex,
  * $skip_joinery, $tab.
  *
+ * @version 1.145 - what Remove Permanently asks is NodeRemoval::removal_texts()
+ * @version 1.144 - the Agent box reads its state from ManagedNode::agent_connection(): Not connected once the pairing is gone
  * @version 1.143 - Hosted at reads "Not recorded" for a node nothing places, and its form offers that until one is chosen
  * @version 1.142 - Remove Permanently of a machine of ours whose agent moved away says it keeps running, and asks for
  *                no confirmation that it was deleted (NodeRemoval 1.9)
@@ -428,63 +430,9 @@
 	// offered the host-teardown action (the decommission job would find nothing).
 	$site_ever_confirmed = NodeRemoval::site_ever_confirmed($node);
 
-	// Remove Permanently (spec node_hide_and_remove §4). What can be known
-	// without asking a provider is said up front: backups still stored (listed
-	// from the target, only for a hidden node, as before), a container on a
-	// server of ours not yet verified gone, an attestation with nothing to type.
-	// The provider is asked only on submit.
-	$remove_kind = NodeRemoval::machine_kind($node);
-	$remove_hosted_at = $remove_kind === NodeRemoval::MACHINE_NONE
-		? CloudAccounts::hosted_at_label(CloudAccounts::hosted_at($node)) : NodeRemoval::account_label($node);
-	$remove_block = '';
-	$remove_attest = '';
-	if ($is_removed) {
-		$remove_block = NodeRemoval::backups_refusal($node);
-	}
-	$attest_host = false;
-	if ($remove_block === '' && $remove_kind === NodeRemoval::MACHINE_CONTAINER) {
-		$remove_block = NodeRemoval::container_refusal($node);
-		// Its host has no node here to remove the container: the person
-		// confirms the host machine deleted, by its address (B76).
-		if ($remove_block !== '' && ($remove_attest = NodeRemoval::host_attest_text($node)) !== '') {
-			$remove_block = '';
-			$attest_host = true;
-		}
-	}
-	if ($remove_block === '' && $remove_kind === NodeRemoval::MACHINE_ATTEST) {
-		$remove_attest = NodeRemoval::attest_text($node);
-		if ($remove_attest === '') {
-			$remove_block = 'No instance or address is on record for this machine, so there is nothing to confirm it by. '
-				. 'Set its Host to the machine\'s IP address in Connection Settings.';
-		}
-	}
-	// A machine with no site (a Docker host, a relay) is a machine, not a site (B94).
-	$remove_what = trim((string)$node->get('mgn_web_root')) !== '' ? 'site' : 'machine';
-	$remove_message = 'Remove this ' . $remove_what . ' permanently? Every record of it goes: its jobs and history, its incidents, its provisioning record and its backup storage records. This cannot be undone.';
-	if ($remove_kind === NodeRemoval::MACHINE_NONE && CloudAccounts::is_ours($node)) {
-		$remove_message .= ' ' . $node->agent_moved_away_text() . ' Its machine at ' . NodeRemoval::account_label($node)
-			. ' keeps running and is no longer managed from here; deleting the machine there stays yours.';
-	} elseif ($remove_kind === NodeRemoval::MACHINE_NONE) {
-		$remove_message .= ' It is hosted at ' . $remove_hosted_at . ': the ' . $remove_what . ' keeps running there and is no longer managed from here.';
-	} elseif ($remove_kind === NodeRemoval::MACHINE_PROVIDER) {
-		$remove_message .= ' Its machine at ' . $remove_hosted_at . ' must already be deleted: the provider is asked first, and nothing is removed while the machine is still there.';
-	} elseif ($remove_kind === NodeRemoval::MACHINE_ATTEST) {
-		$remove_message .= ' Its machine at ' . $remove_hosted_at . ' must already be deleted; you confirm that next.';
-	} elseif ($attest_host) {
-		$remove_message .= ' Its host machine at ' . $remove_hosted_at . ' must already be deleted: its host has no node here to remove the container. You confirm that next.';
-	}
-	$attest_message = $attest_host
-		? 'Nothing here can remove its container: its host has no node on this management node. Confirm you deleted the host machine at ' . $remove_hosted_at . '. Your confirmation is logged.'
-		: (HeldCloudAccounts::node_account($node) === null
-			// B93: no provision record names the account (a machine joined by
-			// hand), so which of our accounts holds it is not known here, even
-			// when this management node holds that account's key.
-			? 'No record here says which of our cloud accounts this machine is in, so none can be asked whether it is gone.'
-				. ' Confirm you deleted it at ' . $remove_hosted_at . '.'
-			: 'This management node cannot ask ' . $remove_hosted_at . ' about its machines. Confirm you deleted this machine there.')
-			. ' Your confirmation is logged.';
-	$attest_is_id = !$attest_host && NodeRemoval::instance_id($node) !== '';
-	$attest_machine = $attest_host ? 'its host machine' : 'this machine';
+	// Remove Permanently (spec node_hide_and_remove §4): what it asks, and what
+	// stands in its way, as far as records say.
+	$removal = NodeRemoval::removal_texts($node);
 
 	// Restore is refused while another live site has taken the slug.
 	$restore_block = '';
@@ -576,22 +524,22 @@
 				</li>
 			<?php endif; ?>
 			<li>
-				<?php if ($remove_block !== ''): ?>
-					<button type="button" class="dropdown-item text-danger" data-jy-alert="<?php echo htmlspecialchars('Removal not allowed. ' . $remove_block, ENT_QUOTES); ?>">Remove Permanently&hellip;</button>
+				<?php if ($removal['block'] !== ''): ?>
+					<button type="button" class="dropdown-item text-danger" data-jy-alert="<?php echo htmlspecialchars('Removal not allowed. ' . $removal['block'], ENT_QUOTES); ?>">Remove Permanently&hellip;</button>
 				<?php else: ?>
 					<form method="post" action="<?php echo $base_url; ?>" id="purge_node_form" style="margin:0;">
 						<input type="hidden" name="action" value="purge_node">
 						<input type="hidden" name="confirm_slug" value="<?php echo htmlspecialchars($node->get('mgn_slug')); ?>">
 						<input type="hidden" name="confirm_machine" value="">
 						<?php echo SmAdminCsrf::field(); ?>
-						<?php if ($remove_attest !== ''): ?>
+						<?php if ($removal['attest'] !== ''): ?>
 							<button type="button" class="dropdown-item text-danger" data-sm-remove-node
-								data-message="<?php echo htmlspecialchars($remove_message, ENT_QUOTES); ?>"
+								data-message="<?php echo htmlspecialchars($removal['message'], ENT_QUOTES); ?>"
 								data-typed="<?php echo htmlspecialchars($node->get('mgn_slug'), ENT_QUOTES); ?>"
-								data-attest-message="<?php echo htmlspecialchars($attest_message . ' I deleted ' . $attest_machine . ' at ' . $remove_hosted_at . '. Its ' . ($attest_is_id ? 'instance ID' : 'IP address') . ' is ' . $remove_attest . '.', ENT_QUOTES); ?>"
-								data-attest="<?php echo htmlspecialchars($remove_attest, ENT_QUOTES); ?>">Remove Permanently&hellip;</button>
+								data-attest-message="<?php echo htmlspecialchars($removal['attest_message'], ENT_QUOTES); ?>"
+								data-attest="<?php echo htmlspecialchars($removal['attest'], ENT_QUOTES); ?>">Remove Permanently&hellip;</button>
 						<?php else: ?>
-							<button type="button" class="dropdown-item text-danger" data-jy-confirm="<?php echo htmlspecialchars($remove_message, ENT_QUOTES); ?>" data-jy-confirm-typed="<?php echo htmlspecialchars($node->get('mgn_slug'), ENT_QUOTES); ?>" data-jy-submit="purge_node_form">Remove Permanently&hellip;</button>
+							<button type="button" class="dropdown-item text-danger" data-jy-confirm="<?php echo htmlspecialchars($removal['message'], ENT_QUOTES); ?>" data-jy-confirm-typed="<?php echo htmlspecialchars($node->get('mgn_slug'), ENT_QUOTES); ?>" data-jy-submit="purge_node_form">Remove Permanently&hellip;</button>
 						<?php endif; ?>
 					</form>
 				<?php endif; ?>
@@ -2679,26 +2627,13 @@
 	if ($agent_key !== '' || count($recipes) > 0) {
 		ob_start();
 		echo '<div class="svm-grid">';
-		$ag_tone = 'ok';
 		$ag_bits = array();
 
 		// Checking in
 		$last_poll = $node->get('mgn_agent_last_poll');
-		$quiet_time = $node->get('mgn_agent_quiet_time');
-		$being_deleted = $quiet_time && (!$last_poll || $last_poll <= $quiet_time);
-		$age = $last_poll ? time() - strtotime($last_poll . ' UTC') : null;
-		if ($being_deleted) {
-			$conn = array('Being deleted', 'secondary');
-		} elseif ($age === null) {
-			$conn = array('Has not checked in yet', 'warning');
-		} elseif ($age < 900) {
-			$conn = array('Connected', 'success');
-		} elseif ($age < 7200) {
-			$conn = array('Late to check in', 'warning');
-		} else {
-			$conn = array('Not checking in', 'danger');
-		}
-		$ag_tone = $worse($ag_tone, array('success' => 'ok', 'warning' => 'warn', 'danger' => 'bad', 'secondary' => 'info')[$conn[1]]);
+		$conn = $node->agent_connection();
+		$conn = array($conn['label'], $conn['tone']);
+		$ag_tone = array('success' => 'ok', 'warning' => 'warn', 'danger' => 'bad', 'secondary' => 'info')[$conn[1]];
 		$ag_bits[] = $conn[0] . ($last_poll && $conn[1] !== 'success'
 			? ' (last ' . LibraryFunctions::time_ago($last_poll, $session->get_timezone()) . ')' : '');
 		echo '<div><div class="border rounded p-3 h-100">';
@@ -2945,7 +2880,9 @@
 
 		echo '</div>';
 		echo '<div class="small mt-2"><a href="' . $base_url . '&tab=api_keys">Keys and pairing</a></div>';
-		if ($recipes_failing) {
+		if ($agent_key === '') {
+			// Without a pairing these are the answers from before it left.
+		} elseif ($recipes_failing) {
 			$ag_tone = 'bad';
 			$ag_bits[] = 'failing: ' . implode(', ', $recipes_failing);
 		} elseif ($recipes_ok > 0) {
@@ -3129,8 +3066,8 @@
 		$inc_all = '<div class="small mt-2"><a href="' . htmlspecialchars(IncidentViews::LIST_URL . '?view=all&node=' . (int)$node->key) . '">All of this node\'s incidents</a></div>';
 		if (count($node_incident_rows) === 0) {
 			$inc_row = array('tone' => 'ok', 'summary' => 'None',
-				'body' => '<p class="small text-muted mb-0">An incident opens when a recipe on the node gives up: three attempts in an hour '
-					. 'and its check still fails. A check-only recipe opens one as soon as its check fails.</p>');
+				'body' => '<p class="small text-muted mb-0">An incident opens when a recipe on the node gives up: three repair attempts since '
+					. 'its check last passed, and it still fails. A check-only recipe opens one as soon as its check fails.</p>');
 		} elseif ($node_incidents['needs_you'] > 0) {
 			$n = $node_incidents['needs_you'];
 			$inc_row = array('tone' => $node_incidents['critical'] > 0 ? 'bad' : 'warn',
@@ -3226,7 +3163,7 @@
 			if (!$bk_target->get('bkt_enabled')) {
 				$bk_tone = 'bad';
 			}
-			$bk_last = trim((string)$node->get('mgn_last_backup_time'));
+			$bk_last = $bk_kind === 'ok' ? trim((string)$node->get('mgn_last_backup_time')) : (string)NodeMonitorHealth::last_good_backup($node, $bk);
 			$bk_row = array('tone' => $bk_tone,
 				'summary' => htmlspecialchars((string)($bk['label'] ?? 'Unknown'))
 					. ($bk_last !== '' && $bk_kind !== 'ok' ? ' · last success ' . htmlspecialchars(LibraryFunctions::time_ago($bk_last, $session->get_timezone())) : '')

@@ -634,6 +634,61 @@ check(strpos($why, 'of memory') !== false, 'a 1 GB copy of a 4 GB bare-metal ser
 $big->set('mgn_container_name', 'scpsite');
 check(SiteCopyRunner::fit_refusal($copy, $big, $small) === null, 'a 1 GB copy of a container site on a 4 GB shared server is not');
 
+// The room is the data root's where the server has one, and what its root disk
+// can still give it. $need_of sets a chain that needs about that many bytes.
+$own_lister = SiteCopyRunner::$chain_lister;
+$need_of = function (int $need) use ($chain_time) {
+	$files = intdiv($need - SiteCopyRunner::DISK_HEADROOM, 2);
+	SiteCopyRunner::$chain_lister = function ($node) use ($files, $chain_time) {
+		return array('chains' => array(array('chain_id' => 'chain-room', 'profile' => BackupProfile::MANAGER, 'bytes' => 0,
+			'runs' => array(array('seq' => 0, 'time' => $chain_time, 'artifacts' => array('files' => $files, 'db' => 0))))),
+			'objects' => array(), 'error' => null);
+	};
+};
+$room = function (array $disk, $pool) use ($copy, $big, $small): string {
+	$report = array('memory' => array('total_bytes' => 1000000000), 'disk' => $disk);
+	if ($pool !== null) { $report['disk_pool'] = $pool; }
+	$small->set('mgn_last_host_report', json_encode($report));
+	return (string)SiteCopyRunner::fit_refusal($copy, $big, $small);
+};
+$gb = 1000000000;
+$nanode = array('avail_bytes' => 5026254848, 'total_bytes' => 26319294464);
+$nanode_pool = array('avail_bytes' => 16623452160, 'device' => '', 'root_keeps_bytes' => 3221225472);
+$need_of(8 * $gb);
+check($room($nanode, $nanode_pool) === '', 'a 1 GB server with 5 GB free on its root disk and 16 on its data root takes a copy of 8');
+check(SiteCopyRunner::copy_room(array('disk' => $nanode, 'disk_pool' => $nanode_pool)) === 16623452160 + 5026254848 - 3221225472,
+	'its room is the data root\'s free space and what the root disk has above the figure it keeps');
+$why = $room(array('avail_bytes' => 3 * $gb, 'total_bytes' => 25 * $gb), array('avail_bytes' => 700000000, 'device' => '', 'root_keeps_bytes' => 3221225472));
+check(strpos($why, BackupRunner::human(700000000) . ' free') !== false, 'a full data root the root disk can add nothing to is refused, naming its figure', $why);
+$need_of(20 * $gb);
+$wide = array('avail_bytes' => 54 * $gb, 'total_bytes' => 84 * $gb);
+check($room($wide, array('avail_bytes' => 16 * $gb, 'device' => '', 'root_keeps_bytes' => 3221225472)) === '',
+	'an 80 GB server whose data root has 16 GB free now, and room to grow, takes a copy of 20');
+$why = $room($wide, array('avail_bytes' => 16 * $gb, 'device' => '/dev/disk/by-id/scsi-x', 'root_keeps_bytes' => 0));
+check(strpos($why, ' free') !== false, 'the same figures on a device of its own do not: the root disk gives it nothing', $why);
+check(SiteCopyRunner::copy_room(array('disk' => $wide, 'disk_pool' => array('avail_bytes' => 16 * $gb, 'device' => '', 'root_keeps_bytes' => 0)))
+		=== 16 * $gb + 54 * $gb - intdiv(84 * $gb * 15, 100)
+	&& SiteCopyRunner::copy_room(array('disk' => array('avail_bytes' => 10 * $gb, 'total_bytes' => 25 * $gb),
+		'disk_pool' => array('avail_bytes' => $gb, 'device' => '', 'root_keeps_bytes' => 0))) === $gb + 10 * $gb - 6442450944,
+	'where no kept figure is recorded the root disk keeps the larger of 6 GiB and 15%');
+foreach (array('none', 'unknown', null) as $pool) {
+	check($room($wide, $pool) === '' && strpos($room(array('avail_bytes' => 19 * $gb), $pool), ' free') !== false,
+		'with disk_pool ' . var_export($pool, true) . ' the root disk is what counts');
+}
+check(strpos($room($wide, array('avail_bytes' => 'unknown', 'device' => '')), 'did not report its disk') !== false,
+	'a data root whose free space was not read is not judged by the root disk');
+check(strpos($room($wide, 'not_mounted'), 'not mounted') !== false, 'a data root that is down takes no copy');
+$n = new ManagedNode($src->key, TRUE);
+$n->set('mgn_container_name', 'scpsite');
+$n->set('mgn_last_host_report', null);
+$n->set('mgn_last_status_data', json_encode(array('memory_total_mb' => 960)));
+$need_of(19 * $gb);
+check(SiteCopyRunner::same_size_type($n, SiteCopy::FROM_SOURCE, $plans, 'linode') === 'g6-standard-1',
+	'a copy of 19 GB is not put on the 25 GB plan, whose data root cannot hold it');
+$need_of(16 * $gb);
+check(SiteCopyRunner::same_size_type($n, SiteCopy::FROM_SOURCE, $plans, 'linode') === 'g6-nanode-1', 'one of 16 GB is');
+SiteCopyRunner::$chain_lister = $own_lister;
+
 // The source moved to another release: the copy cannot follow. The Refresh
 // is refused before anything moves, and the copy is left as it was.
 $src->set('mgn_joinery_version', '0.8.581');

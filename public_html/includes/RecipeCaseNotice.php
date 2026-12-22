@@ -5,8 +5,8 @@
  * (specs/agent_tier1_recipes.md, "The case", settled Q3 "Unpaired").
  *
  * A recipe compiled into the agent checks one aspect of this host every ten
- * minutes and repairs it when it can. When it gives up — three attempts in an
- * hour and the check still fails — it opens a case. On a paired node the case
+ * minutes and repairs it when it can. When it gives up — three repair attempts
+ * since its check last passed — it opens a case. On a paired node the case
  * rides the poll to the management node, whose node page shows it. On an
  * unpaired node there is nobody to ride to, so the agent writes a rendered
  * copy of the case outward under this site's cache directory
@@ -31,6 +31,7 @@
  * that the record may be out of date; the mail stops until the agent
  * renders it again.
  *
+ * @version 1.2 - the notice counts the repair attempts in the record; a recipe with no repair claims none
  * @version 1.1 - the rendered time is read: the notice shows when the agent last reported the case
  *                and says so when that is more than a day ago; the mail is sent only for a case
  *                the agent rendered within the day, so a stopped agent's frozen record mails once
@@ -129,8 +130,11 @@ class RecipeCaseNotice {
 		$id = (int)($rec['id'] ?? 0);
 		$paired = ($rec['delivery'] ?? '') === self::DELIVERY_PLANE;
 		$lead = 'The ' . $recipe . ' recipe on this host has given up: case #' . $id . ' is open, ' . self::AS_REPORTED . '.';
-		$body = 'Its check has failed since ' . self::text($rec['opened'] ?? 'an unknown time') . ' and three repair attempts in an hour '
-			. 'did not fix it. Reason: ' . self::text($rec['reason'] ?? '') . '.';
+		$attempts = count(array_filter((array)($rec['body']['attempts'] ?? array()),
+			function ($a) { return is_array($a) && ($a['outcome'] ?? '') !== 'report-only'; }));
+		$body = 'Its check has failed since ' . self::text($rec['opened'] ?? 'an unknown time')
+			. ($attempts === 0 ? '' : ' and ' . ($attempts === 1 ? 'one repair attempt' : $attempts . ' repair attempts') . ' did not fix it')
+			. '. Reason: ' . self::text($rec['reason'] ?? '') . '.';
 		$notes = (int)($rec['notes'] ?? 0);
 		if ($notes > 0) {
 			$body .= ' ' . $notes . ' failing check' . ($notes === 1 ? '' : 's') . ' since; the newest says: ' . self::text($rec['last_note'] ?? '') . '.';

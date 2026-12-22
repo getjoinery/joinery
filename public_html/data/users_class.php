@@ -174,8 +174,8 @@ class User extends SystemBase {	public static $prefix = 'usr';
 	 */
 	public static $field_specifications = array(
 	    'usr_user_id' => array('type'=>'int8', 'is_nullable'=>false, 'serial'=>true),
-	    'usr_first_name' => array('type'=>'varchar(32)', 'required'=>true),
-	    'usr_last_name' => array('type'=>'varchar(32)'),
+	    'usr_first_name' => array('type'=>'varchar(64)', 'required'=>true),
+	    'usr_last_name' => array('type'=>'varchar(64)'),
 	    'usr_email' => array('type'=>'varchar(64)', 'validation' => array('email' => true)),
 	    // An account has an email, a username, or both (check_identifiers()).
 	    'usr_username' => array('type'=>'varchar(32)'),
@@ -214,7 +214,7 @@ class User extends SystemBase {	public static $prefix = 'usr';
 	    'usr_authhash' => array('access_class' => 'restricted', 'type'=>'varchar(32)'),
 	    'usr_signup_ip' => array('type'=>'varchar(64)'),
 	    'usr_contact_preference_last_changed' => array('type'=>'timestamp(6)'),
-	    'usr_organization_name' => array('type'=>'varchar(32)'),
+	    'usr_organization_name' => array('type'=>'varchar(128)'),
 	    'usr_delete_time' => array('type'=>'timestamp(6)'),
 	    'usr_password_recovery_disabled' => array('type'=>'bool'),
 	    'usr_allowed_ips' => array('access_class' => 'config', 'type'=>'jsonb'),
@@ -597,6 +597,17 @@ class User extends SystemBase {	public static $prefix = 'usr';
 		foreach (array('usr_first_name', 'usr_last_name') as $column) {
 			if ($this->column_value_changed($column)) {
 				$this->set($column, User::UcName($this->get($column)));
+			}
+		}
+
+		// A name longer than its column is cut to fit, never refused: a form's
+		// maxlength is only the browser's, and names also arrive from a checkout
+		// already paid, from another site's sign-in and from the API.
+		foreach (array('usr_first_name', 'usr_last_name', 'usr_nickname', 'usr_organization_name') as $column) {
+			if ($this->get($column) !== NULL && $this->column_value_changed($column)
+					&& preg_match('/\((\d+)\)/', self::$field_specifications[$column]['type'], $width)
+					&& mb_strlen((string)$this->get($column)) > (int)$width[1]) {
+				$this->set($column, rtrim(mb_substr((string)$this->get($column), 0, (int)$width[1])));
 			}
 		}
 	}

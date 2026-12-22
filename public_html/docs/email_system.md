@@ -200,6 +200,11 @@ $success = EmailSender::quickSend(
 );
 ```
 
+`quickSend()` sends a body holding any `<...>` as HTML. A body that carries
+words someone else wrote (a visitor's question, a site's report) goes through
+`EmailSender::sendText($to, $subject, $body)`, which sends plain text whatever
+the body holds.
+
 ### Template-based Sending
 
 ```php

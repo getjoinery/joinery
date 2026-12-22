@@ -12,6 +12,7 @@ require_once(PathHelper::getIncludePath('data/mail_send_outcomes_class.php'));
  * test-mode guards, Joinery Direct first, then the injected transport or the
  * configured service with its fallback.
  *
+ * @version 2.4 - sendText(): a plain-text email whatever its body holds, for a body carrying someone else's words
  * @version 2.3 - the Direct-first attempt is declared in plugin.json (contract email_direct_attempt); no bootstrap is loaded for it
  * @version 2.2 - every outbox row says whether it is a member's own mail (equ_is_member_mail): true for a
  *                USER_COMPOSE or ACKNOWLEDGED_FORWARD send, false for every other (specs/agent_words_outbox_email_window.md B1)
@@ -1082,6 +1083,19 @@ class EmailSender {
 
         $sender = new self();
         return $sender->send($message);
+    }
+
+    /**
+     * Send a plain-text email, whatever its body holds. For a body carrying
+     * words someone else wrote: quickSend() reads any <...> in them as HTML
+     * and sends the whole body as a page.
+     */
+    public static function sendText($to, string $subject, string $body): bool {
+        if (self::noAddress($to, 'sendText "' . $subject . '"')) {
+            return false;
+        }
+        $message = (new EmailMessage())->to($to)->subject($subject)->text($body);
+        return (bool)(new self())->send($message);
     }
 
     /**

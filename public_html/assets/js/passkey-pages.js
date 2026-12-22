@@ -12,6 +12,7 @@
  *
  * Needs assets/js/passkeys.js, loaded before this file.
  *
+ * @version 1.1 - an error said in our own words carries no error-name prefix
  * @version 1.0
  */
 (function () {
@@ -83,9 +84,10 @@
 				window.location.href = back && sameSite(back) ? back : '/profile';
 			} catch (e) {
 				btn.disabled = false;
-				// The error's name says which layer refused (browser, server or helper).
+				// The error's name says which layer refused (browser, server or helper);
+				// one said in our own words needs none.
 				if (errEl) {
-					errEl.textContent = ((e && e.name && e.name !== 'Error') ? e.name + ': ' : '')
+					errEl.textContent = ((e && e.name && e.name !== 'Error' && !e.cause) ? e.name + ': ' : '')
 						+ ((e && e.message) || 'Could not confirm with your passkey.');
 				}
 			}

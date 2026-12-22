@@ -129,6 +129,17 @@ if ($vu) {
 	check(($res->data['state'] ?? '') === 'invalid', 'the link does not work twice');
 }
 
+section('A long typed name survives the wait');
+$w = $address('longname');
+$cleanup_address($w);
+$_SESSION = array();
+$sixty = array('first_name' => 'A' . str_repeat('b', 59), 'last_name' => 'C' . str_repeat('d', 59));
+EmailListSubscriptions::request(null, $w, array($a->key), EmailListSubscriptions::FROM_FORM, $sixty);
+$res = harness_call_logic('plugins/email_lists/logic/confirm_logic.php', 'confirm_logic', array('t' => $known_token($w)), 'POST');
+$wu = User::GetByEmail($w);
+check($wu && $wu->get('usr_first_name') === $sixty['first_name'] && $wu->get('usr_last_name') === $sixty['last_name'],
+	'60 letters of each name reach the account', json_encode($res->data['state'] ?? null) . ($wu ? ' ' . $wu->get('usr_first_name') : ''));
+
 section('A row cannot be written without its consent');
 $raw = make_user('DoiRaw');
 $row = new MailingListRegistrant(NULL);

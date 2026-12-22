@@ -31,6 +31,8 @@
  * the user TO the relay end state, so mid-cutover guidance already names the
  * relay. Topology is deployment-level; security level is per-domain.
  *
+ * @version 1.84 - the send-protection row also shows when protection is off and leftover strict records reject the domain's own
+ *                mail (ownMailRejected), and only when no ordinary signature works; foreignDkimSigner() reads the service's own records
  * @version 1.83 - whether Postfix and rspamd run is asked of systemd where it runs the machine, and by process name only in a container
  * @version 1.82 - the PTR-differs fix says first that reverse DNS is set at the server's host, not the DNS provider, and names Linode's screen when the PTR is Linode's default
  * @version 1.81 - domain.own_mail: whether the machine's own mail to root (scheduled jobs, system notices) has anywhere to go
@@ -2452,9 +2454,13 @@ class InboundEmailSetupCheck {
 		// Is the sending lock actually finished? Emitted for every domain that
 		// asked for it (or has it on) in both branches above, because the
 		// question is the same either way and the answer is what makes the
-		// add-on mean what it says. A domain that never asked is not judged.
-		if ($model && ($model->send_lock_requested() || $model->is_protected_identity())) {
-			$out[] = $this->sendProtectionResult($domain, $model);
+		// add-on mean what it says. A domain that never asked is not judged,
+		// unless a lock that was switched off left records that reject its mail.
+		if ($model) {
+			$rejecting = $this->ownMailRejected($domain, $model, $out);
+			if ($rejecting || $model->send_lock_requested() || $model->is_protected_identity()) {
+				$out[] = $this->sendProtectionResult($domain, $model, $rejecting);
+			}
 		}
 
 		// The one check DNS cannot answer: does real mail from this domain pass
@@ -3959,10 +3965,39 @@ class InboundEmailSetupCheck {
 			. 'not reach this platform — reports arriving is the only proof it is right.');
 	}
 
-	private function sendProtectionResult($domain, $model) {
+	/**
+	 * Do the published records reject this domain's own mail? True when the
+	 * sealed key it holds is not signing, the records reject anything unsigned,
+	 * and no ordinary signature is known to work.
+	 *
+	 * The sealed key alone proves nothing: it stays stored after protection goes
+	 * off. Strict records alone prove nothing either: they are what a domain that
+	 * sends no mail should publish. $rows are the domain's rows so far.
+	 */
+	private function ownMailRejected(string $domain, InboundEmailDomain $model, array $rows): bool {
+		if ($model->is_protected_identity() || (string)$model->get('ied_dkim_sealed_key') === ''
+				|| !$this->strictRecordsPublished($model)) {
+			return false;
+		}
+		foreach ($rows as $row) {
+			if (self::isSigningKeyRow($row) && in_array($row['status'], array(self::PASS, self::UNKNOWN), true)) {
+				return false;   // it signs, or nobody could look: neither is a reason to alarm
+			}
+		}
+		// A service that cannot report its records gets a row that never read DNS.
+		return !($this->dkimPlan()['class'] === null && $this->foreignDkimSigner($domain, $model) !== null);
+	}
+
+	/** Is this row about a key that signs the domain's ordinary mail? A service's other records are named for their own purpose. */
+	private static function isSigningKeyRow(array $row): bool {
+		return preg_match('/^domain\.dkim(_provider)?(\.\d+)?$/', (string)$row['id']) === 1
+			&& strpos((string)$row['label'], 'DKIM') === 0;
+	}
+
+	/** @param bool $rejecting ownMailRejected()'s answer */
+	private function sendProtectionResult($domain, $model, bool $rejecting = false) {
 		$label = 'Send protection';
 		$signing = (bool)$model->is_protected_identity();
-		$strict  = $this->strictRecordsPublished($model);
 
 		// THE DANGEROUS ONE. The records say reject anything the sealed key did
 		// not sign, and the sealed key is signing nothing — so the domain's own
@@ -3974,16 +4009,23 @@ class InboundEmailSetupCheck {
 		// leads the Setup page while that is unanswered).
 		$finish = array('url' => $model->send_protection_setup_url(), 'label' => 'Finish send protection');
 
-		if (!$signing && $strict) {
+		if ($rejecting) {
+			$restore = array('text' => 'Publish the ordinary records, so mail flows the normal way. '
+				. 'Do it now; until then receivers throw this domain\'s mail away. '
+				. 'Turning send protection on again also makes the published records correct.',
+				'link' => array('url' => '/plugins/mailbox/admin/admin_mailbox_setup?domain_id=' . (int)$model->key
+					. '&dns_show=1', 'label' => 'Show the records to change'));
 			return $this->r('domain.send_protection', $domain, 'domain', $label, self::REQUIRED, self::FAIL,
 				'Your DNS is rejecting your own mail from ' . $domain . '.',
 				'The published records tell every mail server to reject anything ' . $domain . ' sends that its '
 				. 'sealed key did not sign — but send protection is off, so nothing is signing with that key. '
 				. 'Mail leaving this domain is being accepted by your provider and then discarded by the '
 				. 'recipient, usually with no bounce you would see.',
-				array('text' => 'Two ways out, and either is fine: finish turning send protection on, which makes '
-					. 'the published records correct — or restore the ordinary records so mail flows the normal way. '
-					. 'Do one of them now; this state sends nothing.', 'link' => $finish));
+				$model->send_lock_requested()
+					? array('text' => 'Two ways out, and either is fine: finish turning send protection on, which makes '
+						. 'the published records correct — or restore the ordinary records so mail flows the normal way. '
+						. 'Do one of them now; this state sends nothing.', 'link' => $finish)
+					: $restore);
 		}
 
 		if (!$signing) {
@@ -3996,7 +4038,7 @@ class InboundEmailSetupCheck {
 					'link' => $finish));
 		}
 
-		if (!$strict) {
+		if (!$this->strictRecordsPublished($model)) {
 			return $this->r('domain.send_protection', $domain, 'domain', $label, self::REQUIRED, self::WARN,
 				'Mail from ' . $domain . ' is signed with your sealed key, but forgeries are not rejected yet.',
 				'Only you can sign as this domain now. What is missing is the other side: the DNS records that '
@@ -4410,10 +4452,12 @@ class InboundEmailSetupCheck {
 		$class = $this->activeProviderClass();
 		if ($class !== null && in_array('DkimRecordSource', class_implements($class) ?: array(), true)) {
 			$status = $this->providerDkimStatus($class, $domain);
-			if (($status['status'] ?? '') === 'registered') {
+			if ($status['status'] === 'ok') {
 				foreach ((array)($status['records'] ?? array()) as $rec) {
 					$name = strtolower(rtrim(trim((string)($rec['name'] ?? '')), '.'));
-					if ($name === '' || strpos($name, '._domainkey.') === false) { continue; }
+					// This domain's own key names only: a key for another domain, or for a
+					// sending subdomain, does not sign as this one.
+					if (!str_ends_with($name, '._domainkey.' . $domain)) { continue; }
 					$selector = substr($name, 0, strpos($name, '.'));
 					if (isset($ours[$selector])) { continue; }
 					$type = $this->dkimSelectorType($name);

@@ -39,6 +39,7 @@
  * request detail. The agent's site_log_count counts these (marker
  * dns_reconciler_failed); the reason itself stays on the result row.
  *
+ * @version 1.10 - a Joinery Direct target Cloudflare serves under its own name reads as the planned one it answers for
  * @version 1.9 - apply() refuses to publish, change or adopt an account recovery record (DnsRecovery::isRecoveryRecord(),
  *                and DnsRecovery::refuseRecord() before each write to the driver)
  * @version 1.8 - a removal forgets a receipt for the record it was written for, or when nothing of its kind is left at the name; a zone counts as all ours by value
@@ -386,9 +387,18 @@ class DnsReconciler {
 					// the "priority weight port target" spelling. Without this case a
 					// published capability record never matches its own plan and the
 					// operator is told to re-publish forever.
+					// Cloudflare serves a proxied Direct target under a name of its
+					// own; where that name answers for the planned host the row
+					// carries the planned host, and otherwise what DNS really holds.
+					$planned = preg_split('/\s+/', trim($record->value));
+					$planned = (string)end($planned);
+					$direct_domain = strpos($record->name, DirectProtocol::SRV_PREFIX) === 0
+						? substr($record->name, strlen(DirectProtocol::SRV_PREFIX)) : '';
 					foreach (DnsResolver::getSrv($record->name) as $srv) {
+						$host = ($direct_domain !== '' && DirectCapability::srvTargetAnswers((string)$srv['host'], $planned, $direct_domain))
+							? $planned : $srv['host'];
 						$live[] = new DnsRecord(DnsRecord::TYPE_SRV, $record->name,
-							$srv['pri'] . ' ' . $srv['weight'] . ' ' . $srv['port'] . ' ' . $srv['host']);
+							$srv['pri'] . ' ' . $srv['weight'] . ' ' . $srv['port'] . ' ' . $host);
 					}
 					break;
 			}

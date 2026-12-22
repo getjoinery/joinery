@@ -108,4 +108,21 @@ check(DnsPublishBox::urlWith('/admin/page#relay-section', array('dns_show' => '1
 check(DnsPublishBox::urlWith('/admin/page?id=4', array('dns_show' => '1')) === '/admin/page?id=4&dns_show=1',
 	'a query already there is added to');
 
+section('Choosing another provider stays on the page it was chosen on');
+
+check(DnsPublishBox::getFormParts('/profile/sites?dns_site=7&tab=dns#records') === array('/profile/sites#records', array('dns_site' => '7', 'tab' => 'dns')),
+	'the address is split into an action with no query and the fields that carry it');
+check(DnsPublishBox::getFormParts('/admin/page') === array('/admin/page', array()), 'an address with no query carries nothing');
+require_once(PathHelper::getIncludePath('includes/dns/dns_publish_box.php'));
+$form_page = new class {
+	public function getFormWriter($name, $options) { return new FormWriterV2HTML5($name, $options); }
+};
+ob_start();
+dns_publish_box_chooser($form_page, array('show_chooser' => true, 'return_url' => '/profile/sites?dns_site=7&dns_provider=linode',
+	'provider_options' => array('cloudflare' => 'Cloudflare', 'digitalocean' => 'DigitalOcean DNS'), 'provider_key' => 'cloudflare'));
+$chooser = (string)ob_get_clean();
+check(preg_match('/<form[^>]*action="\/profile\/sites"/', $chooser) === 1 && preg_match('/<input[^>]*name="dns_site"[^>]*value="7"/', $chooser) === 1,
+	'the form carries which site it is about as a field', $chooser);
+check(preg_match_all('/name="dns_provider"/', $chooser) === 1, 'and names the provider once, from the list', $chooser);
+
 harness_finish();

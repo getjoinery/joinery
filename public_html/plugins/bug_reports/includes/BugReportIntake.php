@@ -28,6 +28,7 @@
  * claimed host is used for exactly one thing, the callback, and that goes
  * through SafeHttpClient, which refuses private and internal addresses.
  *
+ * @version 1.7.1 - the new-problem email is plain text whatever a site claims (sendText())
  * @version 1.7.0 - a suggestion (bundle kind) is stored as one, with no error and no fault to group under
  * @version 1.6.0 - a report of a followed fault is filed tracked and tells where it is followed; one from a version older than the fix stays resolved (rbr_fixed_in)
  * @version 1.5.0 - a report of a snoozed or ignored fault is filed as the fault stands (ReceivedBugReport 1.4.0)
@@ -345,7 +346,7 @@ class BugReportIntake {
 			. 'Where: ' . ($report->get('rbr_error_location') ?: 'not recorded') . "\n\n"
 			. 'Read it: ' . $link . "\n";
 		try {
-			EmailSender::quickSend($to, 'New problem report from ' . $report->get('rbr_claimed_host'), $body);
+			EmailSender::sendText($to, 'New problem report from ' . $report->get('rbr_claimed_host'), $body);
 		} catch (\Throwable $e) {
 			error_log('bug_reports: the new-problem email was not sent: ' . $e->getMessage());
 		}

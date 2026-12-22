@@ -23,6 +23,7 @@
  * tests/unit/changed_selection_test.php exercises the selection logic with
  * fabricated maps and change lists.
  *
+ * @version 1.7 - tests/lib/batches.php (who runs beside whom) changing runs the whole batch
  * @version 1.6 - a suite whose last run drove the web server (map entry `web`) selects as dev-web, declared or not
  * @version 1.5 - a shell gate that declares no covers: is selected by every change (it never said what it tests)
  * @version 1.4 - function-level reach: a suite records the functions it ran (xhprof), and a change
@@ -543,7 +544,8 @@ function coverage_select($tests, $map, $changed, $code_unchanged = array(), $fn_
 	// and recorded in their reach, so it selects like any other file.
 	$harness = array('public_html/tests/run.php', 'public_html/tests/lib/harness.php',
 		'public_html/tests/lib/coverage.php', 'public_html/tests/lib/discovery.php',
-		'public_html/tests/lib/gate.php', 'public_html/tests/lib/function_trace.php');
+		'public_html/tests/lib/gate.php', 'public_html/tests/lib/batches.php',
+		'public_html/tests/lib/function_trace.php');
 	foreach ($changed as $c) {
 		if (in_array($c, $harness, true) && !isset($code_unchanged[$c])) {
 			return array('run_all' => 'the test harness itself changed (' . $c . ')',

@@ -55,11 +55,11 @@
                             <div class="row g-3 mb-4">
                                 <div class="col-md-6">
                                     <label for="usr_first_name" class="form-label fw-semibold">First Name</label>
-                                    <input type="text" name="usr_first_name" id="usr_first_name" class="form-control" placeholder="Enter your first name" maxlength="32">
+                                    <input type="text" name="usr_first_name" id="usr_first_name" class="form-control" placeholder="Enter your first name" maxlength="64">
                                 </div>
                                 <div class="col-md-6">
                                     <label for="usr_last_name" class="form-label fw-semibold">Last Name</label>
-                                    <input type="text" name="usr_last_name" id="usr_last_name" class="form-control" placeholder="Enter your last name" maxlength="32">
+                                    <input type="text" name="usr_last_name" id="usr_last_name" class="form-control" placeholder="Enter your last name" maxlength="64">
                                 </div>
 
                                 <?php

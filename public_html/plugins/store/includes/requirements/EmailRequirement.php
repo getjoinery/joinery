@@ -5,6 +5,7 @@
  * Tier 2 custom requirement: collects email address.
  * Used by cart_charge_logic for user lookup/creation.
  *
+ * @version 1.0.1 - the address takes 64 characters, what the account holds
  * @version 1.0
  */
 require_once(PathHelper::getIncludePath('plugins/store/includes/requirements/AbstractProductRequirement.php'));
@@ -18,7 +19,7 @@ class EmailRequirement extends AbstractProductRequirement {
 
         $formwriter->textinput('email', 'Email', [
             'value' => $email,
-            'maxlength' => 255,
+            'maxlength' => 64,
             'validation' => ['required' => true],
         ]);
     }

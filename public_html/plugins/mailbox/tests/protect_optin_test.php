@@ -147,14 +147,14 @@ class ProtectOptinTest {
 		// Four states, four fixes. Driven by stubbing the two facts the row reads,
 		// so no DNS is touched: is it signing, and do the published records already
 		// demand that signature.
-		$row = function (bool $signing, bool $strict) use ($m) {
+		$row = function (bool $signing, bool $strict, bool $rejecting = false) use ($m) {
 			$check = new class($strict) extends InboundEmailSetupCheck {
 				private $strict;
 				public function __construct($strict) { parent::__construct(); $this->strict = $strict; }
 				public function strictRecordsPublished(InboundEmailDomain $model): bool { return $this->strict; }
 			};
 			$mm = new ReflectionMethod($check, 'sendProtectionResult');
-			return $mm->invoke($check, 'example.com', new PoFakeDomain($signing, 'private', true));
+			return $mm->invoke($check, 'example.com', new PoFakeDomain($signing, 'private', true), $rejecting);
 		};
 
 		$done = $row(true, true);
@@ -175,7 +175,7 @@ class ProtectOptinTest {
 		// accepted by the provider and silently discarded by recipients. This is
 		// the state the whole change exists to catch, and it must not read as one
 		// more amber row.
-		$broken = $row(false, true);
+		$broken = $row(false, true, true);
 		check($broken['status'] === InboundEmailSetupCheck::FAIL,
 			'strict records without signing is a failure');
 		check(stripos($broken['summary'], 'rejecting your own mail') !== false,
@@ -371,8 +371,6 @@ class ProtectOptinTest {
 			'the sealed key and its staged rotation are excluded — those belong there');
 		check(strpos($fn, 'providerDkimStatus') !== false,
 			'the configured provider is asked which records it issues, rather than guessed at');
-		check(strpos($fn, "'registered'") !== false,
-			'and only a domain the provider still holds counts');
 
 		// The probe is sixteen selectors of two lookups each, and both the check row
 		// and the DNS plan ask for it on one page render.
@@ -813,5 +811,14 @@ class ProtectOptinTest {
 }
 
 (new ProtectOptinTest())->run();
+section('An unfinished checklist holds back Save, not its own fixes');
+require_once(PathHelper::getIncludePath('plugins/mailbox/includes/protection_ceremony.php'));
+$editor_js = (string)file_get_contents(PathHelper::getIncludePath('plugins/mailbox/assets/admin_domains.js'));
+check(strpos($editor_js, "find.call(form.elements, function (el) { return el.type === 'submit'; })") !== false
+	&& preg_match('/form\\.querySelector\\([^)]*submit/', $editor_js) === 0,
+	'Save is read from form.elements, which leaves out buttons that belong to another form');
+check(strpos(mailbox_protection_fix_button('Fix', '/x', array('a' => 1), 'btn-primary'), 'form="' . MAILBOX_PROTECTION_FIX_FORM . '"') !== false,
+	'and a fix button belongs to the fix form');
+
 harness_finish();
 ?>

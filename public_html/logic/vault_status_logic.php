@@ -68,7 +68,7 @@ function vault_status_logic(array $input): LogicResult {
 			'id'            => (int)$w->key,
 			'unlocker_type' => $type,
 			'credential_id' => $w->get('uew_pkc_passkey_credential_id') ? (int)$w->get('uew_pkc_passkey_credential_id') : null,
-			'label'         => $w->get('uew_label'),
+			'label'         => $w->display_label(),
 			'is_used'       => (bool)$w->get('uew_is_used'),
 			'created_time'  => $w->get('uew_create_time'),
 		];
@@ -93,6 +93,7 @@ function vault_status_logic(array $input): LogicResult {
 	]);
 }
 
+// @version 1.5 - an unlocker is named by its passkey's present name (display_label())
 // @version 1.4 - step_up_outstanding before the vault exists too, so a passphrase setup asks for the step-up before the phrase
 // @version 1.3 - step_up_outstanding: the page confirms the step-up before an action's own ceremonies, not after them
 // @version 1.2 - borrowed: the open windows app credentials borrowed from this unlock

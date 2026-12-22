@@ -32,13 +32,13 @@ $formwriter = $page->getFormWriter('form1', [
 
 $formwriter->begin_form();
 
-$formwriter->textinput('usr_first_name', 'First Name');
-$formwriter->textinput('usr_last_name', 'Last Name');
-$formwriter->textinput('usr_organization_name', 'Organization Name');
+$formwriter->textinput('usr_first_name', 'First Name', array('maxlength' => 64));
+$formwriter->textinput('usr_last_name', 'Last Name', array('maxlength' => 64));
+$formwriter->textinput('usr_organization_name', 'Organization Name', array('maxlength' => 128));
 
 $nickname_display = $settings->get_setting('nickname_display_as');
 if($nickname_display){
-	$formwriter->textinput('usr_nickname', $nickname_display);
+	$formwriter->textinput('usr_nickname', $nickname_display, array('maxlength' => 32));
 }
 
 $optionvals = array(0=>'On', 1=>'Off');

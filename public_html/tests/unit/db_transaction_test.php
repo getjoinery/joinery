@@ -2,6 +2,7 @@
 /** @joinery-test
  * name: db_transaction
  * tier: test-db
+ * alone: true
  * env: dev-only
  * needs: []
  */
@@ -111,7 +112,10 @@ ini_set('error_log', $was_log === false ? '' : $was_log);
 /**
  * Run a child PHP process that opens a transaction on the test database and
  * leaves it open: 'exit' ends the process, 'throw' throws past the error
- * handler. Returns what the child wrote to its error log.
+ * handler. 'dead' opens none and has the server close its link instead, and
+ * logs what DbConnector::transaction() and savepoint() throw when it is
+ * closed under their work.
+ * Returns what the child wrote to its error log.
  */
 function b15_leaving_child($how, $marker) {
 	$root = realpath(__DIR__ . '/../..');
@@ -123,6 +127,34 @@ require_once ' . var_export($root . '/includes/PathHelper.php', true) . ';
 require_once(PathHelper::getIncludePath("includes/Globalvars.php"));
 DbConnector::get_instance()->set_test_mode();
 $link = DbConnector::get_instance()->get_db_link();
+if (' . var_export($how, true) . ' === "dead") {
+	try { $link->query("SELECT pg_terminate_backend(pg_backend_pid())"); } catch (PDOException $e) {}
+	error_log("link closed, in transaction: " . ($link->inTransaction() ? "yes" : "no"));
+	$cut = function ($db) {
+		try { $db->query("SELECT pg_terminate_backend(pg_backend_pid())"); } catch (PDOException $e) {}
+		throw new RuntimeException("the work\'s own error");
+	};
+	DbConnector::get_instance()->reconnect();
+	try { DbConnector::transaction($cut); } catch (Throwable $e) { error_log("transaction threw: " . $e->getMessage()); }
+	DbConnector::get_instance()->reconnect();
+	DbConnector::get_instance()->get_db_link()->beginTransaction();
+	try { DbConnector::savepoint("b37", $cut); } catch (Throwable $e) { error_log("savepoint threw: " . $e->getMessage()); }
+	// Closed from a second connection: nothing on the first has noticed when the work throws.
+	$s = Globalvars::get_instance();
+	$unseen = function ($db) use ($s) {
+		$pid = (int)$db->query("SELECT pg_backend_pid()")->fetchColumn();
+		$other = new PDO("pgsql:host=localhost port=5432 dbname=" . $s->get_setting("dbname_test"), $s->get_setting("dbusername_test"), $s->get_setting("dbpassword_test"));
+		$other->query("SELECT pg_terminate_backend($pid)");
+		for ($i = 0; $i < 50 && $other->query("SELECT count(*) FROM pg_stat_activity WHERE pid = $pid")->fetchColumn(); $i++) { usleep(20000); }
+		throw new RuntimeException("the work\'s own error");
+	};
+	DbConnector::get_instance()->reconnect();
+	try { DbConnector::transaction($unseen); } catch (Throwable $e) { error_log("unnoticed, transaction threw: " . $e->getMessage()); }
+	DbConnector::get_instance()->reconnect();
+	DbConnector::get_instance()->get_db_link()->beginTransaction();
+	try { DbConnector::savepoint("b37", $unseen); } catch (Throwable $e) { error_log("unnoticed, savepoint threw: " . $e->getMessage()); }
+	exit(0);
+}
 $link->beginTransaction();
 $link->query("SELECT 1");
 if (' . var_export($how, true) . ' === "throw") {
@@ -141,6 +173,18 @@ exit(0);
 $said = b15_leaving_child('exit', '');
 check(strpos($said, 'TRANSACTION_LEFT_OPEN at the end of the process') !== false,
 	'a process that ends with one open logs it', trim($said));
+
+// A server restart under a run (host housekeeping fences PostgreSQL during an
+// upgrade) closes the link; PDO then says it is in a transaction.
+$said = b15_leaving_child('dead', '');
+check(strpos($said, 'link closed, in transaction: yes') !== false, 'a link the server closed reads as in a transaction', trim($said));
+check(strpos($said, "transaction threw: the work's own error") !== false,
+	'work whose link is closed under it throws its own error from transaction()', trim($said));
+check(strpos($said, "savepoint threw: the work's own error") !== false, 'and from savepoint()', trim($said));
+check(strpos($said, "unnoticed, transaction threw: the work's own error") !== false
+	&& strpos($said, "unnoticed, savepoint threw: the work's own error") !== false,
+	'also when the link was closed from outside and nothing had noticed', trim($said));
+check(strpos($said, 'TRANSACTION_LEFT_OPEN') === false, 'and no transaction is reported left open for it', trim($said));
 
 $marker = 'b15 abandoned probe ' . bin2hex(random_bytes(4));
 $said = b15_leaving_child('throw', $marker);

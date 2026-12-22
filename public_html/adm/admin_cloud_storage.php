@@ -13,6 +13,7 @@
  * new offloads go to; Older file stores lists the stores still serving files,
  * with Move files and, once empty, Delete.
  *
+ * @version 3.2 - the long button wraps on a phone
  * @version 3.1 - an older store that does not answer says so, and its key is replaced on its own row
  * @version 3.0 - the file store is a target row (specs/storage_targets.md WP6): the shared target form,
  *                Switch to another bucket, Older file stores with Move files, its progress and Stop
@@ -282,7 +283,7 @@ if (!$configured) {
 		echo AdminPage::action_button('Disable and Pull Files Back to Local', '/admin/admin_cloud_storage', array(
 			'hidden'  => array('action' => 'disable_and_pull'),
 			'confirm' => 'Disable cloud storage and pull all ' . (int)$cloud_count . ' offloaded files back to this server? Local disk: ' . $free_label . '. Ensure several GB of free space before continuing.',
-			'class'   => 'btn btn-secondary',
+			'class'   => 'btn btn-secondary btn-wrap',
 		));
 	}
 	if ((int)$cloud_count === 0 && !$draining && !$enabled) {

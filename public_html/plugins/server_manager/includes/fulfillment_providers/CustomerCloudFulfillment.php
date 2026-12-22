@@ -256,12 +256,7 @@ class CustomerCloudFulfillment implements FulfillmentProvider, FulfillmentCancel
 		return (int)$answer;
 	}
 
-	/**
-	 * On the subscriptions page's cancel question: what happens to the site
-	 * this line pays for. It runs to the end of the paid period, then the
-	 * grace, then it is shut down; its backups are kept from the end of the
-	 * period (HostedTrialSignals). (hosting_after_purchase S2)
-	 */
+	/** A site this store sold: its notices tell its buyer (HostingBuyerNotices). */
 	public function tellsBuyerOfEnding(OrderItem $order_item): bool {
 		// A site this store sold: HostingBuyerNotices tells its buyer of a
 		// cancel, the grace and the shutdown, and a site refused, discarded or
@@ -276,6 +271,12 @@ class CustomerCloudFulfillment implements FulfillmentProvider, FulfillmentCancel
 		return false;
 	}
 
+	/**
+	 * On the subscriptions page's cancel question: what happens to the site
+	 * this line pays for. It runs to the end of the paid period, then the
+	 * grace, then it is shut down; its backups are kept from the end of the
+	 * period (HostedTrialSignals). (hosting_after_purchase S2)
+	 */
 	public function cancelNotice(OrderItem $order_item): string {
 		// A PayPal cancel ends the subscription at once: there is no period
 		// left for the site to run to (B29).

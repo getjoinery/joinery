@@ -43,6 +43,7 @@ class RfStripe extends StripeHelper {
 	public $refunds = array();
 	public $cancels = array();
 	public $refuse_cancel = false;
+	public $throw_cancel = '';
 	public $subscriptions;
 	public function __construct() {
 		$this->test_mode = true;
@@ -66,6 +67,7 @@ class RfStripe extends StripeHelper {
 	}
 	public function cancel_subscription($id, $type) {
 		$this->cancels[] = array($id, $type);
+		if ($this->throw_cancel !== '') { throw new Exception($this->throw_cancel); }
 		return $this->refuse_cancel ? false : (object)array('id' => $id);
 	}
 	public function update_subscription_in_order_item($item) {
@@ -202,6 +204,20 @@ check(end($stripe->refunds) === array('ch_nocancel', 12.99) && abs((float)$nc_li
 	'a refused cancel leaves the refund made and recorded (R8)');
 check($result['cancelled'] === false && strpos((string)$result['cancel_error'], 'unable to cancel') !== false,
 	'and is reported beside it', json_encode($result));
+
+// The provider throwing, not answering no: the page used to say only that
+// something went wrong, with the refund made.
+$stripe->add_charge('ch_throws', 1299);
+$stripe->subscriptions->invoices['sub_throws'] = array('id' => 'in_th', 'object' => 'invoice', 'charge' => 'ch_throws', 'number' => 'INV-4', 'created' => time());
+$th_order = rf_order(array('ord_total_cost' => '12.99'));
+$th_line = rf_line($th_order, '12.99', array('odi_is_subscription' => true, 'odi_stripe_subscription_id' => 'sub_throws', 'odi_payment_source' => 'stripe'));
+$stripe->throw_cancel = 'No such subscription: sub_throws';
+$said = null;
+try { $result = $th_line->refund_payment(12.99, '', true); } catch (Throwable $e) { $said = $e; }
+$stripe->throw_cancel = '';
+check($said === null && $result['refunded'] == 12.99 && $result['cancelled'] === false
+	&& strpos((string)$result['cancel_error'], 'No such subscription') !== false,
+	'a cancel the provider throws at leaves the refund made and says why', $said ? get_class($said) . ': ' . $said->getMessage() : json_encode($result));
 
 // ===========================================================================
 section('Other payments');

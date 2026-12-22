@@ -13,6 +13,7 @@
  * API is. Plain words only; the one term of art allowed is "A record", named
  * because that is the label they must find at their registrar.
  *
+ * @version 1.7 - adding the record by hand names the host the domain is at, not a provider only chosen
  * @version 1.6
  * @changelog 1.6 - A name that also points at another server, and the last certificate attempt's own reason (a
  *                  firewall, a rate limit), are said when the name points here (setup_https_findings); a site
@@ -115,7 +116,9 @@ if (LibraryFunctions::isSecure()) {
 			// asked for only at the write and lives for that one request.
 			require_once(PathHelper::getIncludePath('includes/dns/dns_publish_box.php'));
 			dns_publish_box_render($page, $https_box, 'Add the record at ' . $https_box['provider_label'] . ' for me');
-			echo '<p><strong>Or add it yourself:</strong> sign in at ' . htmlspecialchars($https_box['provider_label'])
+			echo '<p><strong>Or add it yourself:</strong> sign in '
+				. ($https_box['detected_label'] !== '' ? 'at ' . htmlspecialchars($https_box['detected_label'])
+					: 'where your web address\'s DNS is managed')
 				. ', open ' . htmlspecialchars($d['domain']) . ', and add an <strong>A record</strong> pointing at <strong>'
 				. htmlspecialchars($server_ip) . '</strong>.</p>';
 		} else {

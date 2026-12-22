@@ -71,7 +71,9 @@
             <div class="jy-checkout-empty-icon">&#128722;</div>
             <h2 class="jy-checkout-empty-h">Your cart is empty</h2>
             <p class="jy-checkout-empty-p">Add some items to get started.</p>
+            <?php if ($settings->get_setting('products_list_items_active')): ?>
             <a href="<?php echo htmlspecialchars(StoreAddress::get('products', 'products'), ENT_QUOTES, 'UTF-8'); ?>" class="btn btn-primary">Browse Products</a>
+            <?php endif; ?>
         </div>
     <?php else:
         // CHECKOUT_START conversion event — fires once per cart cycle when the visitor
@@ -209,14 +211,14 @@
                             <div class="jy-checkout-namegrid">
                                 <div>
                                     <label for="billing_first_name" class="jy-checkout-label">First Name <span class="jy-checkout-req">*</span></label>
-                                    <input type="text" id="billing_first_name" name="billing_first_name"
+                                    <input type="text" id="billing_first_name" name="billing_first_name" maxlength="64"
                                            value="<?php echo htmlspecialchars($cart->billing_user['billing_first_name'] ?? $user->get('usr_first_name') ?? '', ENT_QUOTES, 'UTF-8'); ?>"
                                            class="jy-checkout-input"
                                            required autocomplete="given-name">
                                 </div>
                                 <div>
                                     <label for="billing_last_name" class="jy-checkout-label">Last Name <span class="jy-checkout-req">*</span></label>
-                                    <input type="text" id="billing_last_name" name="billing_last_name"
+                                    <input type="text" id="billing_last_name" name="billing_last_name" maxlength="64"
                                            value="<?php echo htmlspecialchars($cart->billing_user['billing_last_name'] ?? $user->get('usr_last_name') ?? '', ENT_QUOTES, 'UTF-8'); ?>"
                                            class="jy-checkout-input"
                                            required autocomplete="family-name">
@@ -226,7 +228,7 @@
                             <!-- Email -->
                             <div class="jy-checkout-field">
                                 <label for="contact_email" class="jy-checkout-label">Email Address <span class="jy-checkout-req">*</span></label>
-                                <input type="email" id="contact_email" name="billing_email"
+                                <input type="email" id="contact_email" name="billing_email" maxlength="64"
                                        value="<?php echo htmlspecialchars($cart->billing_user['billing_email'] ?? '', ENT_QUOTES, 'UTF-8'); ?>"
                                        class="jy-checkout-input"
                                        required autocomplete="email" placeholder="your@email.com">
@@ -239,14 +241,14 @@
                             <div class="jy-checkout-namegrid">
                                 <div>
                                     <label for="billing_first_name" class="jy-checkout-label">First Name <span class="jy-checkout-req">*</span></label>
-                                    <input type="text" id="billing_first_name" name="billing_first_name"
+                                    <input type="text" id="billing_first_name" name="billing_first_name" maxlength="64"
                                            value="<?php echo htmlspecialchars($cart->billing_user['billing_first_name'] ?? $prefill_name['first'], ENT_QUOTES, 'UTF-8'); ?>"
                                            class="jy-checkout-input"
                                            required autocomplete="given-name">
                                 </div>
                                 <div>
                                     <label for="billing_last_name" class="jy-checkout-label">Last Name <span class="jy-checkout-req">*</span></label>
-                                    <input type="text" id="billing_last_name" name="billing_last_name"
+                                    <input type="text" id="billing_last_name" name="billing_last_name" maxlength="64"
                                            value="<?php echo htmlspecialchars($cart->billing_user['billing_last_name'] ?? $prefill_name['last'], ENT_QUOTES, 'UTF-8'); ?>"
                                            class="jy-checkout-input"
                                            required autocomplete="family-name">
@@ -474,7 +476,9 @@
                     </div>
 
                     <div class="jy-checkout-addmore">
+                        <?php if ($settings->get_setting('products_list_items_active')): ?>
                         <a href="<?php echo htmlspecialchars(StoreAddress::get('products', 'products'), ENT_QUOTES, 'UTF-8'); ?>" class="jy-checkout-link-muted">+ Add another item</a>
+                        <?php endif; ?>
                     </div>
                 </div>
             </div><!-- /order summary -->

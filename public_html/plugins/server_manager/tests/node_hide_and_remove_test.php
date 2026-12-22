@@ -653,6 +653,38 @@ check(NodeRemoval::attest_text($a_ip, $no_dns) === '198.51.100.75', 'with no ins
 check(NodeRemoval::attest_matches($a_ip, ' 198.51.100.75 ', $no_dns) && !NodeRemoval::attest_matches($a_ip, '198.51.100.76', $no_dns),
 	'compared as an address');
 
+section('What the page asks names a place, or says that none is on record');
+$says = function (ManagedNode $node) use ($no_dns): string {
+	$t = NodeRemoval::removal_texts($node, $no_dns);
+	return $t['block'] . ' ' . $t['message'] . ' ' . $t['attest_message'];
+};
+$by_hand = nhr_node('byhand', array('mgn_web_root' => '/var/www/html/x/public_html'));
+$texts = NodeRemoval::removal_texts($by_hand, $no_dns);
+check(CloudAccounts::hosted_at_text($by_hand) === CloudAccounts::NOT_RECORDED && $texts['attest'] === '198.51.100.71'
+	&& strpos($says($by_hand), CloudAccounts::NOT_RECORDED) === false
+	&& strpos($texts['message'], 'Remove this site permanently?') === 0
+	&& strpos($texts['message'], 'Its machine must already be deleted; you confirm that next.') !== false
+	&& strpos($texts['attest_message'], 'I deleted this machine. Its IP address is 198.51.100.71.') !== false,
+	'a machine joined by hand: no place is named, and its address is what is typed', $says($by_hand));
+$why = NodeRemoval::refusal($by_hand, '', null, $no_dns);
+check(strpos($why, 'to confirm you deleted it. Nothing was removed.') !== false, 'nor in the refusal of a wrong address', $why);
+$left_hand = nhr_node('lefthand', array('mgn_agent_left_time' => gmdate('Y-m-d H:i:s'), 'mgn_agent_left_to' => ''));
+check(strpos($says($left_hand), CloudAccounts::NOT_RECORDED) === false && strpos($says($left_hand), 'No record here says which account it is in') !== false,
+	'one whose agent left says its account is on no record, as it does once removed', $says($left_hand));
+$texts = NodeRemoval::removal_texts($a, $no_dns);
+$a_label = NodeRemoval::account_label($a);
+check(strpos($texts['message'], 'Its machine at ' . $a_label . ' must already be deleted') !== false
+	&& strpos($texts['attest_message'], 'I deleted this machine at ' . $a_label . '. Its instance ID is 515151.') !== false
+	&& strpos($texts['attest_message'], 'cannot ask ' . $a_label) !== false,
+	'one whose account is named and not held still says where it is', $says($a));
+$cont_hand = nhr_node('conthand', array('mgn_container_name' => 'nhrh', 'mgn_joinery_version' => '0.8.1'));
+$why = NodeRemoval::container_refusal($cont_hand, $no_dns);
+check($why !== '' && strpos($why, CloudAccounts::NOT_RECORDED) === false && strpos($says($cont_hand), CloudAccounts::NOT_RECORDED) === false,
+	'nor does a container site with nothing on record', $why);
+check(NodeRemoval::at_account('Linode test', ', x') === ' at Linode test' && NodeRemoval::at_account(CloudAccounts::NOT_RECORDED) === ''
+	&& NodeRemoval::at_account(CloudAccounts::NOT_RECORDED, ', its account on no record') === ', its account on no record',
+	'the log lines say the account is on no record instead of leaving it out');
+
 $log = tempnam(sys_get_temp_dir(), 'nhr');
 $was_log = ini_set('error_log', $log);
 try {

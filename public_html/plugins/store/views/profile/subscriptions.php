@@ -1,4 +1,5 @@
 <?php
+	// @version 1.10 - shown while the store is on; the change-tier link only while it sells tiers
 	// @version 1.9 - the change-tier link is the account area's page
 	// @version 1.8 - store page addresses come from the store's area words (StoreAddress), never written here
 	// @version 1.7 - a subscription's state is said in words (OrderItem::subscription_state_words), not the provider's code
@@ -60,7 +61,7 @@
             </div>
 
             <!-- Active Subscriptions -->
-            <?php if($page_vars['settings']->get_setting('products_active') && $page_vars['settings']->get_setting('subscriptions_active')): ?>
+            <?php if($page_vars['settings']->get_setting('products_active')): ?>
             <div class="card">
                 <div class="card-header">
                     <h5 class="jy-tight">Your Subscriptions</h5>
@@ -147,7 +148,9 @@
                     <?php endif; ?>
 
                     <div class="jy-subs-links">
+                        <?php if (TierBilling::sellsTiers()): ?>
                         <a href="<?php echo htmlspecialchars(StoreAddress::get('account', 'change_tier'), ENT_QUOTES, 'UTF-8'); ?>" class="text-sm">Change Subscription Plan</a>
+                        <?php endif; ?>
                         <a href="<?php echo htmlspecialchars(StoreAddress::get('account', 'billing'), ENT_QUOTES, 'UTF-8'); ?>" class="text-sm">Manage Payment Method</a>
                     </div>
                 </div>

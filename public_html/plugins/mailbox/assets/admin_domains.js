@@ -7,6 +7,7 @@
  *   ceremony       the protection change's checklist and submit gating, with
  *                  the domain's current level and add-ons.
  *
+ * @version 1.2 - an unfinished checklist holds back Save, never the checklist's own fix buttons
  * @version 1.1 - the passkey confirmation calls go through joineryApi.post
  */
 (function () {
@@ -126,7 +127,10 @@ if (CFG.ceremony) {
 	var form = document.querySelector('form[name="domain_form"], #domain_form') ||
 		(document.querySelector('input[name="ied_security_level"]') || {}).form;
 	if (!form) return;
-	var submit = form.querySelector('button[type="submit"], input[type="submit"]');
+	// The form's own Save. The checklist's fix buttons sit inside this form but
+	// belong to another one (protection-fix-form), and must stay usable while
+	// Save waits for them; form.elements holds only what belongs to the form.
+	var submit = Array.prototype.find.call(form.elements, function (el) { return el.type === 'submit'; });
 	function ticked(name) {
 		var box = form.querySelector('input[type="checkbox"][name="' + name + '"]');
 		return !!(box && box.checked);

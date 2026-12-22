@@ -372,6 +372,14 @@ check(JoineryServices::finishMailRelease($row, $client) === true
 check($paths($drain()) === array('subaccount/reopen', 'domain/remove', 'subaccount/close'),
 	'on a subaccount it reopens for the removal and closes again');
 $row = ServiceTenant::forKey($key_id, 'mail');
+$row->set('svt_provider_domain', $released_domain);
+$row->save();
+$reply(array(array(), array('error' => 'An error occurred fetching the sender domain ' . $released_domain . ' or it doesn\'t exist'), array()));
+check(JoineryServices::finishMailRelease($row, $client) === true
+	&& trim((string)ServiceTenant::forKey($key_id, 'mail')->get('svt_provider_domain')) === '',
+	'a domain the provider no longer has counts as removed, in the provider\'s own words');
+$drain();
+$row = ServiceTenant::forKey($key_id, 'mail');
 check((string)$row->get('svt_state') === 'released' && $row->get('svt_revoked_time') !== null
 	&& $row->get('svt_prune_after_time') === null, 'released; revoked stamped; mail has nothing to prune');
 check(count($rel['records']) === 2 && $rel['released'] === true, 'the records the plane published are listed for replacement');

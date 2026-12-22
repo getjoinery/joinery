@@ -406,6 +406,7 @@ $rule_permitted = array(
 	'plugins/joinery_ai/includes/ChatAttachmentIngest.php' => 'dropping a broken upload in the member\'s own chat',
 	'plugins/office_editor/includes/OfficeEditorWopi.php' => 'the document editor saving a member\'s edit (PutFile): the signed token, the proof and can_write() admit it; the file, its versions and the change feed are the owner\'s',
 	'plugins/mailbox/data/inbound_email_filters_class.php' => 'a device-run rule\'s match log and forward bookkeeping (confirmation request and its queued email, attempt record), the mailbox\'s own records, for a message its callers checked the caller holds',
+	'plugins/mailbox/includes/ForwardConfirmation.php' => 'the person at a forwarding destination agrees to it, signed out: the mailed token is the authority',
 	'plugins/mailbox/includes/MailboxDrafts.php' => 'a draft\'s own purges after the grant and authorship checks (loadDraftInScope, canAccess)',
 	'plugins/mailbox/includes/MailboxFortressParse.php' => 'a refused device parse removes the part Files it made; standing() checked the sealed owner',
 	'plugins/mailbox/includes/DeliverabilityReportDownload.php' => 'the event-log row a report original\'s download writes, once Access::decide(personal:write) admitted the download',

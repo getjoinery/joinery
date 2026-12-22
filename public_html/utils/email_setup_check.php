@@ -826,6 +826,10 @@ class EmailAuthChecker {
     }
     
     private function isDKIMRecord($record) {
+        if (!DnsAuthChecker::hasPublicKey($record)) {
+            return false;
+        }
+
         // Delegate basic detection to shared class
         if (DnsAuthChecker::isDKIMRecord($record)) {
             return true;
@@ -1039,12 +1043,8 @@ class EmailAuthChecker {
                         $details['hash_algorithms'] = $value;
                         break;
                     case 'p':
-                        if (empty($value)) {
-                            $details['public_key'] = 'REVOKED (empty p= tag)';
-                        } else {
-                            $keyLength = strlen(base64_decode($value)) * 8;
-                            $details['public_key'] = substr($value, 0, 50) . '... (' . $keyLength . ' bits)';
-                        }
+                        $keyLength = strlen(base64_decode($value)) * 8;
+                        $details['public_key'] = substr($value, 0, 50) . '... (' . $keyLength . ' bits)';
                         break;
                     case 's':
                         $details['service_type'] = $value;

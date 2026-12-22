@@ -4,6 +4,7 @@
  * tier: db
  * env: dev-only
  * needs: []
+ * covers: [public_html/plugins/store/views/checkout.php, public_html/theme/**plugins/store/views/checkout.php]
  * timeout: 300
  */
 
@@ -184,6 +185,40 @@ check($row && $row->get('gpr_state') === 'open' && $row->started_in_this_session
 
 list($result, $messages) = hco_request('POST', array(), array('start_hosted_checkout' => '1', 'cart_cs' => 'stale'));
 check($result->redirect === StoreAddress::get('cart', 'checkout') && strpos($messages, 'cart changed') !== false, 'a cart changed since the page was shown is shown again', $messages);
+
+// ===========================================================================
+section('An address no account could take is refused before the payment');
+// ===========================================================================
+$kept = array(ShoppingCart::current()->billing_user, ShoppingCart::current()->items);
+harness_set_setting_mem('email_validation_mx_check', '1');
+$no_mail_domain = 'buyer@no-such-domain-' . $run_id . '.invalid';
+foreach (array('too long' => str_repeat('a', 81) . '@example.com', 'not an address' => 'not-an-address', 'a form no account takes' => 'a..b@example.com', 'a domain that takes no mail' => $no_mail_domain) as $what => $bad) {
+	foreach (array('the buyer', 'a cart line') as $whose) {
+		$cart = ShoppingCart::current();
+		list($cart->billing_user, $cart->items) = $kept;
+		if ($whose === 'the buyer') {
+			$cart->billing_user['billing_email'] = $bad;
+		} else {
+			$line = array_key_first($cart->items);
+			$cart->items[$line][2]['email'] = $bad;
+		}
+		$before = $records();
+		$at_stripe = count($stripe->made);
+		list($result, $messages) = hco_request('POST', array(), array('start_hosted_checkout' => '1', 'cart_cs' => $cart->get_hash()));
+		check($result->redirect === StoreAddress::get('cart', 'checkout') && strpos($messages, $bad) !== false
+			&& $records() === $before && count($stripe->made) === $at_stripe, $what . ', for ' . $whose . ': named, and no payment starts', $messages);
+	}
+}
+$session = SessionControl::get_instance();
+check(count($session->get_messages(StoreAddress::get('cart', 'checkout') . '?s=1')) > 0 && count($session->get_messages('/profile/billing')) === 0,
+	'the refusal shows on the checkout page, with or without a query string, and on no other page');
+foreach (array_merge(array('plugins/store/views/checkout.php'), array_map(function ($p) { return substr($p, strlen(PathHelper::getIncludePath(''))); },
+		glob(PathHelper::getIncludePath('theme') . '/*/plugins/store/views/checkout.php'))) as $view) {
+	check(strpos((string)file_get_contents(PathHelper::getIncludePath($view)), '$session->mark_shown($checkout_messages)') !== false, $view . ' shows why a payment was refused');
+}
+unset($_SESSION['saved_messages']);
+harness_set_setting_mem('email_validation_mx_check', '0');
+list(ShoppingCart::current()->billing_user, ShoppingCart::current()->items) = $kept;
 
 // ===========================================================================
 section('The return, in the browser that paid');

@@ -12,6 +12,7 @@
  * One action button at a time: Connect alone until the site has asked to
  * connect, then the boxes with Save and continue. Connect saves nothing.
  *
+ * @version 2.5 - the log box, a waiting join and a failed one name the management node this site joined
  * @version 2.4 - the emergency root access box is gone (specs/remove_emergency_root_access.md)
  * @version 2.3 - one action button: Connect alone until the site has asked to connect, then the boxes and Save and
  *                continue; titled Help from Joinery (owner, 2026-12-13)
@@ -37,6 +38,11 @@ $beta_fpr      = (string)($beta_state['fingerprint'] ?? '');
 $beta_services = rtrim(trim((string)$settings->get_setting('services_url')), '/');
 $beta_join_host = BetaPermissions::join_host();
 $beta_ours     = $beta_join_host !== '' && $beta_join_host === BetaPermissions::services_host();
+
+// Who the owner is asked about: the management node this site joined, by name
+// (a site may join another than getjoinery), else getjoinery.
+$beta_log_reader = $beta_join_host !== '' ? $beta_join_host : 'getjoinery.com';
+$beta_who = $beta_log_reader === 'getjoinery.com' ? 'getjoinery' : $beta_log_reader;
 
 // One action at a time. Until the site has asked to connect, the step offers
 // Connect and nothing else; once it has (asking, waiting, connected, or
@@ -82,7 +88,7 @@ if ($beta_hosted) {
 	$beta_claim_at = rtrim((string)($beta_state['url'] ?? $beta_request['url'] ?? ''), '/');
 	if (preg_match('#^https://[^/\s]+$#', $beta_claim_at)) {
 		echo '<p><a class="btn btn-primary" target="_blank" rel="noopener" href="'
-			. htmlspecialchars($beta_claim_at . '/profile/server_manager?claim=' . rawurlencode($beta_fpr)) . '">Finish connecting on getjoinery</a> '
+			. htmlspecialchars($beta_claim_at . '/profile/server_manager?claim=' . rawurlencode($beta_fpr)) . '">Finish connecting on ' . htmlspecialchars($beta_who) . '</a> '
 			. '<a href="/setup?step=beta_permissions">Refresh</a></p>';
 	} else {
 		echo '<p>Finish on the <a href="/admin/admin_management_node">Management Node page</a>.</p>';
@@ -96,7 +102,7 @@ if ($beta_hosted) {
 	if ($beta_status === 'rejected') {
 		echo '<div class="jy-alert jy-alert-error">The request to connect was rejected. You can ask again.</div>';
 	} elseif ($beta_status === 'error') {
-		echo '<div class="jy-alert jy-alert-error">This site could not reach getjoinery: '
+		echo '<div class="jy-alert jy-alert-error">This site could not reach ' . htmlspecialchars($beta_who) . ': '
 			. htmlspecialchars((string)($beta_state['error'] ?? 'no answer')) . '. It keeps trying; you can also ask again.</div>';
 	}
 	echo '<div class="jy-mt-2">';
@@ -109,7 +115,7 @@ if ($beta_asked) {
 	// until its switch is first used, the reports box
 	// until the step is answered. After that each shows what was saved.
 	$beta_log_unused = (string)$settings->get_setting('agent_log_access_notice_seen', true, true) === '';
-	echo $formwriter->checkboxinput('allow_log_access', 'Let getjoinery.com read the site logs for troubleshooting. We do not send any private data.', array(
+	echo $formwriter->checkboxinput('allow_log_access', 'Let ' . $beta_log_reader . ' read the site logs for troubleshooting. We do not send any private data.', array(
 		'checked' => BetaPermissions::log_access_on() || $beta_log_unused,
 	));
 	echo $formwriter->checkboxinput('allow_auto_reports', 'Send automatic problem reports if something goes wrong', array(

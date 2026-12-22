@@ -1425,6 +1425,10 @@ abstract class PublicPageBase {
 				'https://api.stripe.com', 'https://r.stripe.com', 'https://m.stripe.network',
 				'https://www.paypal.com', 'https://www.sandbox.paypal.com', 'https://*.paypal.com',
 				'https://hcaptcha.com', 'https://*.hcaptcha.com',
+				// The path, not the host: it is what Google's reCAPTCHA
+				// instructions ask for, and a script gets no fetch to the
+				// rest of www.google.com.
+				'https://www.google.com/recaptcha/',
 				'https://cloudflareinsights.com'),
 			'frame-src'       => array("'self'",
 				'https://js.stripe.com', 'https://hooks.stripe.com', 'https://checkout.stripe.com',

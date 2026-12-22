@@ -59,6 +59,7 @@
  * Beyond that, a machine whose web tier you suspect is not a machine to
  * restore in place — it is a machine to rebuild.
  *
+ * @version 1.11 - expiry_tail names the scope's own decline button ({decline_button}), not "Decline"
  * @version 1.10 - answered_approved and answered_declined: what the panel says once a request is answered, per scope
  * @version 1.9 - vault-crypto.js opens the rekey challenge; its headline no longer repeats the agent's summary
  * @version 1.8 - the rekey scope: the holder of the previous recovery key confirms a change of it, which the
@@ -104,7 +105,8 @@ class ApprovalChallenge {
 	 *   id_prefix        DOM id prefix for the key box
 	 *   box_title … answered_declined     the screen, in reading order; plain text,
 	 *                    escaped by the panel, except expiry_tail, which is
-	 *                    markup written here and echoed as it is
+	 *                    markup written here; {decline_button} in it is filled
+	 *                    with the scope's own decline_button
 	 */
 	const SCOPES = array(
 		self::RESTORE => array(
@@ -137,7 +139,7 @@ class ApprovalChallenge {
 			// else while it waits — which makes declining strictly better than
 			// walking away, and nothing else would say so.
 			'expiry_tail'     => '. Until you answer it, <strong>this machine runs nothing else</strong> — no backup, no '
-			                   . 'status check, no upgrade. If you are not going to approve it, press <em>Decline</em> '
+			                   . 'status check, no upgrade. If you are not going to approve it, press <em>{decline_button}</em> '
 			                   . 'rather than closing this page: declining frees the machine now, and letting it expire '
 			                   . 'leaves it waiting. Either way nothing is restored, and the restore can be asked for '
 			                   . 'again.',
@@ -181,7 +183,7 @@ class ApprovalChallenge {
 			                   . 'container from its server; only its offsite backups survive. Check the last-upload line '
 			                   . 'below before you decide — it is this site\'s own record of when something of it last '
 			                   . 'reached offsite storage.',
-			'expiry_tail'     => '. If you are not going to approve it, press <em>Decline</em> rather than closing this '
+			'expiry_tail'     => '. If you are not going to approve it, press <em>{decline_button}</em> rather than closing this '
 			                   . 'page — declining answers now, and letting it expire leaves the host waiting. Either way '
 			                   . 'nothing is deleted, and the removal can be asked for again.',
 			'key_label'       => 'Paste this site\'s recovery key to approve its destruction',
@@ -228,7 +230,7 @@ class ApprovalChallenge {
 			                   . 'by this machine. Before you approve, open the copy\'s own admin page and check that its '
 			                   . 'agent key fingerprint is the one shown here. If it is not, decline.',
 			'expiry_tail'     => '. Until you answer it, <strong>this machine runs nothing else</strong> — no backup, no '
-			                   . 'status check, no upgrade. If you are not going to approve it, press <em>Decline</em> '
+			                   . 'status check, no upgrade. If you are not going to approve it, press <em>{decline_button}</em> '
 			                   . 'rather than closing this page: declining frees the machine now. Either way nothing '
 			                   . 'leaves until you approve, and the copy can ask again.',
 			'key_label'       => 'Paste your recovery key to approve',

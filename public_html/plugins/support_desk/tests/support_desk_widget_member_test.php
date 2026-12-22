@@ -4,7 +4,7 @@
  * tier: db
  * env: any
  * needs: []
- * covers: [plugins/support_desk/includes/SupportWidget.php, plugins/support_desk/includes/SupportIntake.php, plugins/support_desk/logic/widget_escalate_logic.php]
+ * covers: [plugins/support_desk/includes/SupportWidget.php, plugins/support_desk/includes/SupportIntake.php, plugins/support_desk/logic/widget_escalate_logic.php, plugins/support_desk/includes/SupportAdmin.php, plugins/support_desk/includes/SupportNotify.php, plugins/support_desk/admin/admin_support_thread.php]
  */
 /**
  * A signed-in member's widget conversation is theirs
@@ -74,10 +74,33 @@ check(SupportTurn::route('/profile/server_manager/site/7') !== '' && SupportTurn
 	'only a plain local path is taken as the page asked from');
 
 section('They can hand it to a person');
+$mailed = array();
+EmailSender::$capture = function ($template, $to, $vars, $message) use (&$mailed) { $mailed[] = $message; return true; };
+harness_set_setting_mem('support_desk_notify_email', 'operator@example.com');
 $out = SupportWidget::escalate((int)$thread->key);
 $fresh = new SupportThread((int)$thread->key, TRUE);
 check($out['state'] === SupportThread::STATE_WAITING && (string)$fresh->get('sth_state') === SupportThread::STATE_WAITING,
 	'the thread waits for a person');
+check(count($mailed) === 1 && !$mailed[0]->getHtmlBody() && strpos($mailed[0]->getTextBody(), '<' . $member->get('usr_email') . '>') !== false,
+	'the operator\'s email is plain text and holds the member\'s address', $mailed ? $mailed[0]->getTextBody() : 'none sent');
+
+section('A person can answer them');
+check($fresh->canBeAnswered() && (int)$fresh->member()->key === (int)$member->key, 'a reply reaches the member who asked');
+$admin = make_user('WidgetAdmin', 10);
+$_SESSION['usr_user_id'] = (int)$admin->key;
+$_SESSION['permission'] = 10;
+$mailed = array();
+SupportAdmin::reply($fresh, (int)$admin->key, 'Use the Accounts tab.');
+check(count($mailed) === 1 && strpos($mailed[0]->getTextBody(), '/support_desk/ask?thread=' . (int)$thread->key) !== false,
+	'the reply mails the member a link to their conversation', $mailed ? $mailed[0]->getTextBody() : 'none sent');
+unset($_SESSION['permission']);
+EmailSender::$capture = null;
+harness_set_setting_mem('support_desk_notify_email', '');
+$page_source = (string)file_get_contents(PathHelper::getIncludePath('plugins/support_desk/admin/admin_support_thread.php'));
+check(strpos($page_source, 'if (!$thread->canBeAnswered())') !== false, 'the thread page offers its reply form by the same rule');
+$faq_source = (string)file_get_contents(PathHelper::getIncludePath('plugins/support_desk/admin/admin_support_faq_edit.php'));
+check(substr_count($faq_source, '$thread->canBeAnswered()') === 3 && strpos($faq_source, 'SURFACE_SITE') === false,
+	'and Answer once says it answers the thread by it too');
 
 section('Nobody else can');
 $_SESSION['usr_user_id'] = (int)$other->key;
@@ -98,6 +121,7 @@ harness_defer(function () use ($guest_thread) {
 	$t = new SupportThread((int)$guest_thread->key, TRUE);
 	if ($t->key) { $t->permanent_delete(); }
 });
+check(!$guest_thread->canBeAnswered() && $guest_thread->member() === null, 'a guest\'s cannot be replied to');
 $_SESSION[SupportWidget::SESSION_KEY] = array((int)$guest_thread->key => $guest_token);
 $_SESSION['usr_user_id'] = (int)$member->key;
 $_SESSION['loggedin'] = true;

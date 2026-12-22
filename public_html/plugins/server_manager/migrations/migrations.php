@@ -1289,4 +1289,28 @@ return [
 				. (int)$errors . ' stale error(s) cleared, ' . $closed . ' incident(s) closed.');
 		},
 	],
+	[
+		// The email that confirms a cancel names the end of the paid period and
+		// no more, as the cancel question and Your Sites do: the days a site
+		// runs past it are ours to give, not a term. A template its operator
+		// has reworded no longer holds these two sentences and is left alone.
+		// Idempotent.
+		'id' => 'sm_046_cancel_email_names_the_period_only',
+		'version' => '1.0.93',
+		'up' => function($dbconnector) {
+			$q = $dbconnector->get_db_link()->prepare("UPDATE emt_email_templates
+				SET emt_body = replace(emt_body, ?, ?), emt_update_time = now()
+				WHERE emt_name = 'hosting_cancel_scheduled' AND position(? IN emt_body) > 0");
+			$new = "<li>Your site keeps running until *period_end*, the end of what you have paid for, then it is shut down.</li>";
+			$reworded = 0;
+			// A template saved in the admin editor holds CRLF line ends.
+			foreach (array("\n", "\r\n") as $eol) {
+				$old = '<li>Your site keeps running until *period_end*, the end of what you have paid for.</li>' . $eol
+					. '<li>After that it stays up for *grace_days* more days, then it is shut down.</li>';
+				$q->execute(array($old, $new, $old));
+				$reworded += $q->rowCount();
+			}
+			error_log('sm_046: ' . $reworded . ' cancel email template(s) reworded.');
+		},
+	],
 ];

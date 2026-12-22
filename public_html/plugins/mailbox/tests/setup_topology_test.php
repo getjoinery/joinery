@@ -35,6 +35,7 @@
  *
  * Run: php tests/run.php db --filter=setup_topology
  *
+ * @version 1.3 - records left behind when send protection is switched off, and the service's own signing key
  * @version 1.2 - behind a relay where the app signs, the on-disk key is prescribed beside the provider's
  * @version 1.1
  */
@@ -384,6 +385,128 @@ try {
 	$rows = call_private($c, 'providerDkimRows', null, 'SomeMail', 'generic.example', 'domain.dkim');
 	check($rows[0]['status'] === 'warn' && strpos($rows[0]['summary'], 'SomeMail') !== false,
 		'capability-less provider gets a generic row naming it — never a local signing key prescription');
+
+	// -----------------------------------------------------------------------
+	section('Send protection switched off: the row says when leftover records reject the domain\'s own mail');
+
+	$left = 'left-' . bin2hex(random_bytes(4)) . '.example';
+	$domain = new InboundEmailDomain(NULL);
+	$domain->set('ied_domain', $left);
+	$domain->prepare();
+	$domain->set('ied_is_enabled', true);
+	$domain->set('ied_security_level', 'private');   // a sending lock counts only on a domain that seals
+	$domain->save();
+	harness_defer(function () use ($domain) { $domain->permanent_delete(); });
+
+	/**
+	 * The domain's whole check, as the Setup tab runs it. $published is what
+	 * krs._domainkey answers (null nothing, false a failed lookup).
+	 */
+	$whole = function (array $case) use ($domain, $left) {
+		$case += array('sealed' => true, 'asked' => false, 'strict' => true, 'published' => null, 'service' => 'mailgun',
+			'extra' => array(), 'other' => array());
+		$domain->set('ied_dkim_sealed_key', $case['sealed'] ? 'harness-sealed-key' : null);
+		$domain->set('ied_dkim_selector', $case['sealed'] ? 'sealed1' : null);
+		$domain->set('ied_send_lock_requested', $case['asked']);
+		$domain->save();
+		$answers = $case['other'] + array(
+			$left . '|' . DNS_TXT => array(array('txt' => $case['strict'] ? 'v=spf1 -all' : 'v=spf1 include:mailgun.org ~all')),
+			'_dmarc.' . $left . '|' . DNS_TXT => array(array('txt' => 'v=DMARC1; p=reject; adkim=s; aspf=s')),
+		);
+		if ($case['published'] !== null) {
+			$answers['krs._domainkey.' . $left . '|' . DNS_TXT] = $case['published'] === false
+				? false : array(array('txt' => $case['published']));
+		}
+		DnsResolver::setBackend(new FakeDnsBackend($answers));
+		harness_set_setting_mem('email_service', $case['service']);
+		$c = topo_checker(topo('self_hosted', SELF_MX, RELAY_IP, true));
+		set_private($c, 'dkim_statuses', array('MailgunProvider|' . $left => array('status' => 'ok', 'records' => array_merge(
+			array(array('type' => 'TXT', 'name' => 'krs._domainkey.' . $left, 'value' => 'k=rsa; p=MIGfPUBLICKEY')), $case['extra']))));
+		foreach (call_private($c, 'checkDomain', $left, true) as $row) {
+			if ($row['id'] === 'domain.send_protection') { return $row; }
+		}
+		return null;
+	};
+	$rejecting = function (?array $row): bool {
+		return $row !== null && $row['status'] === 'fail' && strpos($row['summary'], 'rejecting your own mail') !== false;
+	};
+	$say = function (?array $row): string { return $row === null ? 'no row' : $row['status'] . ': ' . $row['summary']; };
+
+	$row = $whole(array());
+	check($rejecting($row), 'a kept sealed key, strict records and no ordinary key published: the row fails', $say($row));
+	check(strpos((string)($row['fix']['link']['url'] ?? ''), 'domain_id=' . (int)$domain->key . '&dns_show=1') !== false
+		&& strpos((string)$row['fix']['text'], 'Publish the ordinary records') === 0,
+		'  and it leads to the DNS difference, not back to turning protection on', json_encode($row['fix'] ?? null));
+	$row = $whole(array('published' => 'k=rsa; p='));
+	check($rejecting($row), 'an ordinary key that was revoked counts as none', $say($row));
+	$row = $whole(array('published' => 'k=rsa; p=MIGfPUBLICKEY'));
+	check($row === null, 'the ordinary key is published: its mail passes, so nothing is said', $say($row));
+	$row = $whole(array('published' => false));
+	check($row === null, 'the lookup failed: not a reason to alarm', $say($row));
+	$row = $whole(array('sealed' => false));
+	check($row === null, 'strict records on a domain that never held a sealed key: nothing is said', $say($row));
+	$row = $whole(array('strict' => false));
+	check($row === null, 'ordinary records and a kept sealed key: nothing is said', $say($row));
+
+	$return_path = array('extra' => array(array('type' => 'CNAME', 'name' => 'em.' . $left, 'value' => 'return.mail.example',
+		'purpose' => 'return path')), 'other' => array('em.' . $left . '|' . DNS_CNAME => array(array('target' => 'return.mail.example'))));
+	$row = $whole($return_path);
+	check($rejecting($row), 'the service\'s return-path record is not a signature', $say($row));
+
+	$row = $whole(array('asked' => true, 'published' => 'k=rsa; p=MIGfPUBLICKEY'));
+	check($row !== null && !$rejecting($row) && strpos($row['summary'], 'is not finished') !== false,
+		'a lock asked for while the ordinary key signs is not finished, and nothing is rejected', $say($row));
+	$row = $whole(array('asked' => true));
+	check($rejecting($row) && ($row['fix']['link']['label'] ?? '') === 'Finish send protection',
+		'a lock asked for with nothing signing rejects its own mail, and finishing is one way out', $say($row));
+
+	$row = $whole(array('service' => 'smtp'));
+	check($rejecting($row), 'a service that cannot report its records, and no signing key found: the row fails', $say($row));
+	$row = $whole(array('service' => 'smtp', 'other' => array('k1._domainkey.' . $left . '|' . DNS_TXT
+		=> array(array('txt' => 'k=rsa; p=MIGfPUBLICKEY')))));
+	check($row === null, 'the same service with a live key at a known name: nothing is said', $say($row));
+
+	section('A service\'s live signing key is found at the name the service gives');
+	DnsResolver::setBackend(new FakeDnsBackend(array('krs._domainkey.' . $left . '|' . DNS_TXT
+		=> array(array('txt' => 'k=rsa; p=MIGfPUBLICKEY')))));
+	harness_set_setting_mem('email_service', 'mailgun');
+	foreach (array('ok' => 'krs', 'not_registered' => null, 'unreachable' => null) as $status => $want) {
+		$c = topo_checker(topo('self_hosted', SELF_MX, RELAY_IP, true));
+		set_private($c, 'dkim_statuses', array('MailgunProvider|' . $left => array('status' => $status, 'records' => $status === 'ok'
+			? array(array('type' => 'TXT', 'name' => 'krs._domainkey.' . $left, 'value' => 'k=rsa; p=MIGfPUBLICKEY')) : array())));
+		$signer = call_private($c, 'foreignDkimSigner', $left, $domain);
+		check(($signer['selector'] ?? null) === $want, 'the service answers ' . $status . ': ' . ($want ?? 'no key named'),
+			json_encode($signer));
+	}
+
+	// The service may hold another domain, or a sending subdomain of this one.
+	// Those keys belong there: neither the row nor the plan may ask for them.
+	$domain->set('ied_is_protected_identity', true);
+	$domain->set('ied_dkim_sealed_key', 'harness-sealed-key');
+	$domain->set('ied_dkim_selector', 'sealed1');
+	$domain->save();
+	foreach (array('other-shop.example' => false, 'mail.' . $left => false, $left => true) as $holds => $flagged) {
+		$key_name = 's77._domainkey.' . $holds;
+		DnsResolver::setBackend(new FakeDnsBackend(array(
+			$left . '|' . DNS_TXT => array(array('txt' => 'v=spf1 -all')),
+			$key_name . '|' . DNS_CNAME => array(array('target' => 'dkim.service.example')))));
+		$c = topo_checker(topo('self_hosted', SELF_MX, RELAY_IP, true));
+		set_private($c, 'dkim_statuses', array('MailgunProvider|' . $left => array('status' => 'ok',
+			'records' => array(array('type' => 'CNAME', 'name' => $key_name, 'value' => 'dkim.service.example')))));
+		$provider_row = null;
+		foreach (call_private($c, 'checkDomain', $left, true) as $r) {
+			if ($r['id'] === 'domain.provider') { $provider_row = $r; }
+		}
+		$removes = array();
+		foreach ($c->dnsPlan($left)->getRecords() as $rec) {
+			if ($rec->absent) { $removes[] = $rec->name; }
+		}
+		$who = $holds === $left ? 'this domain' : ($holds === 'mail.' . $left ? 'its sending subdomain' : 'another domain');
+		check($provider_row !== null && ($provider_row['status'] === 'fail') === $flagged,
+			'the service holds ' . $who . ': the row ' . ($flagged ? 'fails' : 'passes'), $say($provider_row));
+		check(in_array($key_name, $removes, true) === $flagged,
+			'  and the plan ' . ($flagged ? 'offers to remove its key' : 'leaves its key alone'), json_encode($removes));
+	}
 
 } catch (\Throwable $e) {
 	check(false, 'uncaught ' . get_class($e), $e->getMessage());

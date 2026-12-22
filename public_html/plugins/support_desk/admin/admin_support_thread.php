@@ -13,6 +13,7 @@
  *
  * The site's facts and words are untrusted text, escaped here.
  *
+ * @version 0.1.1 - a signed-in member's conversation from the public pages names them and can be replied to
  * @version 0.1.0
  */
 $session = SessionControl::get_instance();
@@ -67,7 +68,8 @@ if ((int)$thread->get('sth_pinned_user_id')) {
 	$facts['Taken by'] = $p->key ? $p->display_name() : '—';
 }
 if ((string)$thread->get('sth_surface') === SupportThread::SURFACE_WIDGET) {
-	$facts['From'] = 'A visitor on the public pages';
+	$member = $thread->member();
+	$facts['From'] = $member ? $member->display_name() . ' <' . $member->login_label() . '>, a member, on the public pages' : 'A visitor on the public pages';
 } else {
 	$facts['Site'] = (string)$thread->get('sth_host');
 	$facts['Release'] = (string)$thread->get('sth_version');
@@ -118,16 +120,21 @@ if ($bundle) {
 echo ChatTranscript::assets(false);
 echo '<div style="max-width:52rem">' . SupportAdmin::transcriptHtml($thread, $tz) . '</div>';
 
-if ((string)$thread->get('sth_surface') === SupportThread::SURFACE_WIDGET) {
+if (!$thread->canBeAnswered()) {
 	echo '<h4 style="margin-top:1.5rem">Teach the desk</h4>';
 	echo '<p>A visitor on the public pages leaves no address and the widget shows only answers to their own questions, so a reply would reach nobody. '
 		. 'When the answer here was missing or wrong, <a href="/plugins/support_desk/admin/admin_support_faq_edit?sth_support_thread_id=' . (int)$thread->key
 		. '">write it once as a FAQ entry</a>: the next person who asks gets it.</p>';
 } else {
 	echo '<h4 style="margin-top:1.5rem">Reply as a person</h4>';
-	echo '<p>The site\'s Help panel shows your reply marked as from a person. '
+	$reaches = $thread->member() !== null
+		? 'The member reads your reply in their conversation on the Ask page, marked as from a person'
+			. (trim((string)$thread->member()->get('usr_email')) !== '' ? ', and gets one email with a link to it.' : '. Their account has no email address, so they are not mailed.')
+			. ' Their next question goes back to the model unless you take the thread.'
+		: 'The site\'s Help panel shows your reply marked as from a person. '
 		. ($thread->isConnected() ? 'The site\'s account gets one email saying there is a reply; the email carries none of its words.' : 'This site is not connected to an account, so it learns of the reply from the mark on its Help button.')
-		. ' The next question from the site goes back to the model unless you take the thread.</p>';
+		. ' The next question from the site goes back to the model unless you take the thread.';
+	echo '<p>' . $reaches . '</p>';
 	$fw = $page->getFormWriter('support_reply', array('action' => $self));
 	$fw->begin_form();
 	$fw->hiddeninput('action', '', array('value' => 'reply'));

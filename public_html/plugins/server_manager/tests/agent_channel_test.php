@@ -314,6 +314,22 @@ check(is_array($moved) && $moved['to'] === '' && empty($mover->get('mgn_agent_pu
 	'A goodbye with no move behind it records that the agent left, and not where', json_encode($moved));
 check(strpos($mover->agent_moved_away_text(), 'disconnected itself') !== false, 'and says the agent disconnected itself',
 	$mover->agent_moved_away_text());
+$mover->set('mgn_agent_last_poll', gmdate('Y-m-d H:i:s'));
+check($mover->agent_connection() === array('label' => 'Not connected', 'tone' => 'danger'),
+	'an agent that left unasked reads Not connected, however recently it checked in', json_encode($mover->agent_connection()));
+$mover->set('mgn_agent_left_unasked', false);
+check($mover->agent_connection() === array('label' => 'Not connected', 'tone' => 'secondary'),
+	'and is no alarm once a person has said the goodbye was theirs', json_encode($mover->agent_connection()));
+$mover->set('mgn_agent_public_key', base64_encode($public));
+foreach (array(array(60, 'Connected'), array(3600, 'Late to check in'), array(8000, 'Not checking in')) as list($ago, $label)) {
+	$mover->set('mgn_agent_last_poll', gmdate('Y-m-d H:i:s', time() - $ago));
+	check($mover->agent_connection()['label'] === $label, "a paired agent last heard $ago seconds ago reads $label", $mover->agent_connection()['label']);
+}
+$mover->set('mgn_agent_last_poll', null);
+check($mover->agent_connection()['label'] === 'Has not checked in yet', 'and one never heard says that');
+$mover->set('mgn_agent_quiet_time', gmdate('Y-m-d H:i:s'));
+check($mover->agent_connection()['label'] === 'Being deleted', 'a machine this plane is deleting says so');
+$mover->set('mgn_agent_quiet_time', null);
 
 $pair();
 $move_job('completed', 'https://elsewhere.example', 60);

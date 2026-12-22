@@ -784,6 +784,7 @@ check(preg_match_all('/<Directory \/var\/www\/html\/\{\{SITE_NAME\}\}(?:_test)?\
     'DirectorySlash Off in both public_html blocks');
 check(is_file($history_dir . '/default_virtualhost-2.12.conf'), 'vhost_history carries 2.12');
 check(is_file($history_dir . '/default_virtualhost-2.13.conf'), 'vhost_history carries 2.13');
+check(is_file($history_dir . '/default_virtualhost-2.14.conf'), 'vhost_history carries 2.14');
 $oe = (string)file_get_contents(PathHelper::getIncludePath('plugins/office_editor/provisioning/install_office_editor.sh'));
 check(strpos($oe, "ProxyPass http://127.0.0.1:9980/cool upgrade=websocket retry=0 disablereuse=On nocanon\n") !== false,
     'the office editor proxies /cool with nocanon');
@@ -831,7 +832,7 @@ if ($cool_rule !== '') {
     }
 }
 
-foreach (array('default_virtualhost.conf' => '2.14', 'default_proxy_vhost.conf' => '1.06') as $tpl => $ver) {
+foreach (array('default_virtualhost.conf' => '2.15', 'default_proxy_vhost.conf' => '1.06') as $tpl => $ver) {
     $t = (string)file_get_contents($tools_dir . '/' . $tpl);
     check(strpos($t, '#Version ' . $ver) === 0, "$tpl is $ver");
     preg_match_all('/<VirtualHost [^>]*:443>(.*?)<\/VirtualHost>/s', $t, $hosts);

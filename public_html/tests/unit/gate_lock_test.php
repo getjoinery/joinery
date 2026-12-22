@@ -267,4 +267,54 @@ file_put_contents($gate_dir . '/gate.holder.json', json_encode(array('pid' => 1,
 check(gate_holder_read($gate_dir) === null, 'a holder file with no lock behind it is not believed');
 @unlink($gate_dir . '/gate.holder.json');
 
+section('The test database: one rebuild at a time, never under a run using it');
+// Each child is a run: a file stands for "the copy matches live".
+$db_run = function (string $name, float $use_s) use ($ROOT, $gate_dir) {
+	$code = 'require $argv[1]; $d=$argv[2]; $log=function($w) use($d,$argv){file_put_contents("$d/tdb.log", $argv[3]." ".$w."\n", FILE_APPEND);};'
+		. '$h=gate_test_db_hold($d, function() use($d){clearstatcache(); return file_exists("$d/tdb.synced");},'
+		. 'function() use($d,$log){$log("rebuild starts"); usleep(500000); touch("$d/tdb.synced"); $log("rebuild ends"); return "rebuilt";},'
+		. 'function($l) use($log){if($l!=="") $log("waits");});'
+		. '$log("uses it"); usleep((int)($argv[4]*1000000)); $log("ends"); $n=$h["note"]; echo $n===""?"-":$n;';
+	return proc_open('exec env -u ' . GATE_TEST_DB_HELD_ENV . ' ' . escapeshellarg(PHP_BINARY) . ' -r ' . escapeshellarg($code) . ' '
+		. escapeshellarg($ROOT . '/tests/lib/gate.php') . ' ' . escapeshellarg($gate_dir) . ' ' . escapeshellarg($name) . ' ' . $use_s,
+		array(1 => array('file', '/dev/null', 'w')), $pipes);
+};
+$db_log = function () use ($gate_dir) { return array_filter(explode("\n", (string)@file_get_contents($gate_dir . '/tdb.log'))); };
+$wait_for = function (string $line) use ($db_log): bool {
+	for ($i = 0; $i < 100; $i++) {
+		if (in_array($line, $db_log(), true)) return true;
+		usleep(50000);
+	}
+	return false;
+};
+$both = array($db_run('one', 0.1), $db_run('two', 0.1));
+foreach ($both as $proc) proc_close($proc);
+$lines = $db_log();
+check(count(preg_grep('/rebuild starts$/', $lines)) === 1, 'two runs that find it behind rebuild it once', implode(', ', $lines));
+check(count(preg_grep('/uses it$/', $lines)) === 2, 'and both go on to use it');
+
+@unlink($gate_dir . '/tdb.log');
+$user = $db_run('user', 1.0);
+check($wait_for('user uses it'), 'a run is using an up-to-date copy');
+unlink($gate_dir . '/tdb.synced');
+$late = $db_run('late', 0);
+proc_close($user);
+proc_close($late);
+$lines = array_values($db_log());
+check(array_search('user ends', $lines, true) < array_search('late rebuild starts', $lines, true) && in_array('late waits', $lines, true),
+	'a run that finds it behind waits for the one using it', implode(', ', $lines));
+
+@unlink($gate_dir . '/tdb.log');
+$user = $db_run('user', 1.0);
+$wait_for('user uses it');
+$impatient = gate_test_db_hold($gate_dir, function () { return false; }, function () { return 'rebuilt'; }, function () {}, true);
+check($impatient['held'] !== null && $impatient['note'] === '', '--no-wait gives up at once instead, and says why', (string)$impatient['held']);
+proc_close($user);
+
+putenv(GATE_TEST_DB_HELD_ENV . '=1');
+$rebuilt = false;
+$held = gate_test_db_hold($gate_dir, function () { return false; }, function () use (&$rebuilt) { $rebuilt = true; return ''; }, function () {});
+putenv(GATE_TEST_DB_HELD_ENV);
+check(!$rebuilt && strpos($held['note'], 'not refreshed') !== false, 'a runner a suite starts never rebuilds it under its parent', $held['note']);
+
 harness_finish();

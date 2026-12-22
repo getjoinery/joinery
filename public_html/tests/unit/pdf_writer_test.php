@@ -481,6 +481,52 @@ if ($qpdf === null) {
 	$words = $read((string)$r['bytes']);
 	check(strpos($words, 'Upright mark') !== false && strpos($words, 'Sideways words') !== false, 'with its own words and the mark');
 
+	// A page a reader shows only part of, or whose boxes start away from 0,0
+	// or are written back to front. Where the visible box's corners come out,
+	// followed through the turn and the placing, has to be the new page's own
+	// corners: nothing moved, nothing cut.
+	$lands = function (string $bytes, array $visible) use ($tmp, $run, $qpdf): array {
+		@unlink($tmp . '/lands-plain.pdf');
+		file_put_contents($tmp . '/lands.pdf', $bytes);
+		$run(array($qpdf, '--qdf', '--object-streams=disable', $tmp . '/lands.pdf', $tmp . '/lands-plain.pdf'));
+		$plain = (string)@file_get_contents($tmp . '/lands-plain.pdf');
+		$numbers = function (string $s): array { return array_map('floatval', preg_split('/\\s+/', trim($s))); };
+		if (!preg_match('/\\/Matrix \\[(.*?)\\]/s', $plain, $turn) || !preg_match('/q ([-\\d. ]+) cm/', $plain, $put)) {
+			return array();
+		}
+		$at = array_chunk($visible, 2);
+		foreach (array($numbers($turn[1]), $numbers($put[1])) as $m) {
+			foreach ($at as $i => $p) {
+				$at[$i] = array($m[0] * $p[0] + $m[2] * $p[1] + $m[4], $m[1] * $p[0] + $m[3] * $p[1] + $m[5]);
+			}
+		}
+		return array_map('intval', array_map('round', array(min($at[0][0], $at[1][0]), min($at[0][1], $at[1][1]),
+			max($at[0][0], $at[1][0]), max($at[0][1], $at[1][1]))));
+	};
+	$letter = '[0 0 612 792]';
+	$crop = '/CropBox [100 200 500 700]';
+	foreach (array(
+		array('a plain page', $letter, '', array(0, 0, 612, 792), 612, 792),
+		array('a cropped page', $letter, $crop, array(100, 200, 500, 700), 400, 500),
+		array('a cropped page turned 90', $letter, $crop . ' /Rotate 90', array(100, 200, 500, 700), 500, 400),
+		array('a cropped page turned 180', $letter, $crop . ' /Rotate 180', array(100, 200, 500, 700), 400, 500),
+		array('a cropped page turned 270', $letter, $crop . ' /Rotate 270', array(100, 200, 500, 700), 500, 400),
+		array('a page starting away from 0,0', '[-90 30 522 822]', '', array(-90, 30, 522, 822), 612, 792),
+		array('a page box written back to front', '[0 792 612 0]', '', array(0, 0, 612, 792), 612, 792),
+		array('a crop box written back to front', $letter, '/CropBox [500 700 100 200]', array(100, 200, 500, 700), 400, 500),
+		array('a crop reaching outside the page', $letter, '/CropBox [-90 100 800 999]', array(0, 100, 612, 792), 612, 692),
+		array('one turned 270', $letter, '/CropBox [-90 100 800 999] /Rotate 270', array(0, 100, 612, 792), 692, 612),
+		array('a crop wholly outside the page', $letter, '/CropBox [700 800 900 900]', array(0, 0, 612, 792), 612, 792),
+	) as list($what, $media, $extra, $visible, $w, $h)) {
+		$source = str_replace($letter, $media, pdffix_simple('Some words', $extra));
+		$size = array(array('width' => (float)$w, 'height' => (float)$h));
+		$d = PdfWriter::describe($source);
+		$r = PdfWriter::compose(array('source' => $source));
+		$on = $lands((string)$r['bytes'], $visible);
+		check($d['pages'] === $size && $r['pages'] === $size && $on === array(0, 0, $w, $h),
+			$what . ' comes out as a reader shows it, at the size it was described', json_encode(array($d['pages'], $r['pages'], $on)));
+	}
+
 	$r = PdfWriter::compose(array('source' => pdffix_simple('One page'), 'pages' => array(array('source' => 1), array('blank' => array(612, 792)), array('source' => 1))));
 	check($r['status'] === PdfWriter::OK && count($r['pages']) === 3, 'pages can be chosen, repeated and mixed with blank ones', $r['status'] . ' ' . (string)$r['detail']);
 	$r = PdfWriter::compose(array('source' => "%PDF-1.4\nthis is damage, not a document\n%%EOF\n"));

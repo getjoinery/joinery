@@ -5,6 +5,7 @@
  * Markup is the .jy-ui kit and every field comes from FormWriter, so the page
  * carries a theme's own look without knowing which theme is active.
  *
+ * @version 2.0.3 - first and last name take 64 characters
  * @version 2.0.2 - the form posts to the lists area's page, not a written address
  * @version 2.0.1
  */
@@ -58,13 +59,13 @@
                     echo '<h2>Your details</h2>';
 
                     $formwriter->textinput('usr_first_name', 'First Name', [
-                        'maxlength' => 32,
+                        'maxlength' => 64,
                         'required' => true,
                         'validation' => ['messages' => ['required' => 'Please enter your first name.']],
                     ]);
 
                     $formwriter->textinput('usr_last_name', 'Last Name', [
-                        'maxlength' => 32,
+                        'maxlength' => 64,
                         'required' => true,
                         'validation' => ['messages' => ['required' => 'Please enter your last name.']],
                     ]);

@@ -200,7 +200,7 @@ check(substr_count($installer, "refusing to run it as root") === 1 && strpos($in
 	'and refuses rather than falling back to root when it cannot switch accounts');
 check(substr_count($installer, "\$as = DeploymentHelper::asWebUser('/usr/bin/php ' . escapeshellarg(__FILE__)") === 1 && strpos($installer, 'command -v runuser') === false && strpos($installer, 'PHP_BINARY') === false,
 	'both of root\'s children are started through asWebUser(), with its clean environment: no hand-built runuser line');
-check(substr_count($installer, 'EmailSender::') === 1 && strpos($installer, "if (EmailSender::quickSend(\$to, \$subject, \$body)) {\n\t\t\t\t\$sent++;") !== false
+check(substr_count($installer, 'EmailSender::') === 1 && strpos($installer, "if (EmailSender::sendText(\$to, \$subject, \$body)) {\n\t\t\t\t\$sent++;") !== false
 	&& strpos($installer, "if (install_extension_is_root()) {\n\t\t\$rc = install_extension_child(\$type, \$name, '--tell-admins'") !== false,
 	'the email to the superadmins is sent only by a process that is not root, and counts only mail the sender took');
 check(strpos($installer, "return function_exists('posix_geteuid') ? (posix_geteuid() === 0) : (trim((string)shell_exec('id -u')) === '0');") !== false
@@ -213,7 +213,7 @@ check(preg_match('/^\s*install_extension_register\(\$type, \$name, \$manager\);/
 	&& substr_count($installer, "if (!install_extension_is_root()) {\n\t\t\tinstall_extension_register(\$type, \$name, \$manager);") === 1,
 	'the database half runs in this process only where the process is not root, signed package or not, --register included');
 check(strpos($installer, "'unsigned_package_installed'") !== false
-	&& strpos($installer, 'EmailSender::quickSend($to, $subject, $body)') !== false,
+	&& strpos($installer, 'EmailSender::sendText($to, $subject, $body)') !== false,
 	'every superadmin is emailed and the event log has a row');
 
 // Every kind either fetches from the configured upgrade source and verifies,

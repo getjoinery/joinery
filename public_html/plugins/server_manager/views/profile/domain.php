@@ -10,6 +10,7 @@
  * the renewal until they are, and a lapsed domain takes the site and the email
  * address with it.
  *
+ * @version 1.3 - a long domain name wraps on a phone
  * @version 1.2 - buttons and colours follow the theme: the page sits in the jy-ui kit, buttons are btn btn-primary / btn-secondary, colours are theme tokens
  * @version 1.1 - not found where this site does not sell hosting (SmHosting)
  * @version 1.0
@@ -126,6 +127,7 @@ echo '<div class="jy-ui">';
 
 <style>
 .smdm-domain { margin: 0 0 2.5rem; padding: 0 0 2rem; border-bottom: 1px solid var(--jy-color-border); }
+.smdm-domain h2 { overflow-wrap: anywhere; }
 .smdm-domain:last-child { border-bottom: 0; }
 .smdm-owned { color: var(--jy-color-success); }
 .smdm-done { color: var(--jy-color-success); font-weight: 600; }

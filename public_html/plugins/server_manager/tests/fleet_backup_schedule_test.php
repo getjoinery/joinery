@@ -386,6 +386,9 @@ FleetBackupPolicy::assume_task_state('paused');
 $h = NodeMonitorHealth::fleet_backup_health($fresh, $policy);
 check($h['is_problem'] && $h['kind'] === 'stopped' && strpos($h['label'], 'is paused here') !== false && strpos($h['detail'], 'Resume it') !== false,
 	'task paused: stopped, and the words say resume', $h['label'] . ' | ' . $h['detail']);
+$h = NodeMonitorHealth::fleet_backup_health($health_node(array('mgn_last_backup_outcome' => 'failed')), $policy);
+check(strpos($h['detail'], 'No recent backup of this node from here has worked') !== false && strpos($h['detail'], ' ago') === false,
+	'a failed last run is not given as a backup', $h['detail']);
 $h = NodeMonitorHealth::fleet_backup_health($health_node(array('mgn_last_backup_time' => null, 'mgn_last_backup_outcome' => null)), $policy);
 check(strpos($h['detail'], 'never been backed up from here') !== false, 'a node never backed up says so in the same verdict', $h['detail']);
 FleetBackupPolicy::assume_task_state('on');
@@ -428,6 +431,20 @@ check($sum['since'] === '2026-08-31 04:45:20', 'since is the oldest failure in t
 check($sum['last_success'] === '2026-08-30 23:20:23', 'the last success is named', $sum['last_success']);
 check($sum['job_id'] === 40 && strpos($sum['reason'], 'Refused by the node') === 0,
 	'the reason and the job come from the newest failure', var_export($sum, true));
+
+// What the node page calls the last success is never the failed run itself.
+$stamped = function (string $outcome) { return new FbsHealthNode(array('mgn_last_backup_time' => '2026-09-02 04:45:12', 'mgn_last_backup_outcome' => $outcome)); };
+check(NodeMonitorHealth::last_good_backup($stamped('failed'), array('kind' => 'failed'), $rows) === '2026-08-30 23:20:23', 'after a failed run, the last success is the good one before it');
+check(NodeMonitorHealth::last_good_backup($stamped('failed'), array('kind' => 'failed'), array_slice($rows, 0, 3)) === null, 'with only failures there is none to name');
+$warned = array_merge(array(array('id' => 42, 'outcome' => 'warning', 'time' => '2026-09-02 04:45:12', 'message' => 'small')), array_slice($rows, 3));
+check(NodeMonitorHealth::last_good_backup($stamped('warning'), array('kind' => 'unverified'), $warned) === '2026-08-30 23:20:23', 'a suspiciously small run is not a success either');
+check(NodeMonitorHealth::last_good_backup($stamped('success'), array('kind' => 'stopped')) === '2026-09-02 04:45:12', 'a successful last run is the last success');
+check(NodeMonitorHealth::last_good_backup($stamped('success'), array('kind' => 'stopped', 'reason' => NodeMonitorHealth::NOT_LANDING)) === null, 'nothing is called a success when the storage shows nothing arrived');
+$sixty = array_fill(0, NodeMonitorHealth::RUNS_READ, array('id' => 7, 'outcome' => 'error', 'time' => '2026-09-01 04:45:00', 'message' => ''));
+$said = new ReflectionMethod('NodeMonitorHealth', 'failed_backup_detail');
+check(strpos($said->invoke(null, NodeMonitorHealth::backup_run_summary($sixty), 60), 'None of the last 60 runs worked.') !== false
+	&& strpos($said->invoke(null, NodeMonitorHealth::backup_run_summary(array_slice($sixty, 0, 5)), 60), 'has ever worked') !== false,
+	'a full page of failures speaks of those runs, not of ever');
 
 // A job the sweep has not read yet has no outcome and casts no vote.
 $sum = NodeMonitorHealth::backup_run_summary(array(

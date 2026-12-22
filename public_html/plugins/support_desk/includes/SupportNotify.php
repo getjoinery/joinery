@@ -15,6 +15,7 @@
  *                    has no address and learns of it from the Help button's
  *                    mark.
  *
+ * @version 0.3.1 - both emails are plain text whatever a visitor wrote (sendText())
  * @version 0.3.0 - the waiting-thread email names a member's sites and the page they asked from
  * @version 0.2.0 - a widget thread's reply notice links the conversation on this node's own page
  * @version 0.1.0
@@ -73,7 +74,7 @@ class SupportNotify {
 			. "Last message:\n" . mb_substr($last, 0, 1500) . "\n\n"
 			. 'Open it: ' . SupportDesk::baseUrl() . '/plugins/support_desk/admin/admin_support_thread?sth_support_thread_id=' . $id . "\n";
 		try {
-			EmailSender::quickSend($to, 'Support thread waiting: ' . ($thread->get('sth_host') ?: 'public widget'), $body);
+			EmailSender::sendText($to, 'Support thread waiting: ' . ($thread->get('sth_host') ?: 'public widget'), $body);
 		} catch (\Throwable $e) {
 			error_log('[support_desk] the waiting-thread email was not sent: ' . $e->getMessage());
 		}
@@ -107,7 +108,7 @@ class SupportNotify {
 				. LibraryFunctions::get_absolute_url('/support_desk/ask?thread=' . $id) . "\n"
 			: self::REPLY_BODY;
 		try {
-			EmailSender::quickSend($email, self::REPLY_SUBJECT, $body);
+			EmailSender::sendText($email, self::REPLY_SUBJECT, $body);
 		} catch (\Throwable $e) {
 			error_log('[support_desk] the reply notice was not sent: ' . $e->getMessage());
 		}

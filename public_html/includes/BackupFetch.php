@@ -39,6 +39,7 @@
  * The ledger already knows the exact size, so the transfer carries that as a
  * ceiling and aborts the moment it is passed.
  *
+ * @version 1.4 - a refusal for want of disk carries its two numbers ('short'), so a verify can skip instead of fail
  * @version 1.3 - fetch() retries a transient failure (storage 429/5xx, a dropped or timed-out connection) up to
  *                RETRY_ATTEMPTS times with a growing pause; a refusal (size, ledger, 4xx) is never retried
  * @version 1.2 - human() counts in decimal units, matching BackupRunner::human()
@@ -94,6 +95,20 @@ class BackupFetch {
 	/** Is this an https URL? A signature is a bearer token; plaintext leaks it. */
 	public static function is_signed_url($url) {
 		return is_string($url) && strpos($url, 'https://') === 0;
+	}
+
+	/**
+	 * The refusal for a file $dir has no room for, or null when it fits. $free
+	 * is the free space there, false when it cannot be known.
+	 */
+	public static function no_room($relname, int $expected, $dir, $free): ?array {
+		$needed = $expected + max(self::MIN_HEADROOM_BYTES, (int)($expected * 0.25));
+		if ($free === false || $expected <= 0 || $free >= $needed) {
+			return null;
+		}
+		return array('ok' => false, 'error' => 'not enough disk: ' . $relname . ' needs about '
+			. self::human($needed) . ' free in ' . $dir . ', and there is ' . self::human((int)$free),
+			'short' => array('needs_bytes' => $needed, 'free_bytes' => (int)$free));
 	}
 
 	/**
@@ -256,7 +271,8 @@ class BackupFetch {
 	 * @param string $filename Bare name it lands under, inside $dir
 	 * @param string $url      Pre-signed GET URL
 	 *
-	 * @return array ['ok'=>bool, 'error'=>string, 'bytes'=>int, 'sha256'=>string, 'path'=>string]
+	 * @return array ['ok'=>bool, 'error'=>string, 'bytes'=>int, 'sha256'=>string, 'path'=>string], and on a refusal
+	 *               for want of disk 'short' => ['needs_bytes'=>int, 'free_bytes'=>int]
 	 */
 	public static function fetch_artifact($profile, $dir, $relname, $filename, $url) {
 		// Is the record worth consulting at all? A ledger anything on this
@@ -281,11 +297,9 @@ class BackupFetch {
 		}
 
 		$expected = (int)($entry['bytes'] ?? 0);
-		$free = @disk_free_space($dir);
-		$needed = $expected + max(self::MIN_HEADROOM_BYTES, (int)($expected * 0.25));
-		if ($free !== false && $expected > 0 && $free < $needed) {
-			return array('ok' => false, 'error' => 'not enough disk: ' . $relname . ' needs about '
-				. self::human($needed) . ' free in ' . $dir . ', and there is ' . self::human((int)$free));
+		$no_room = self::no_room($relname, $expected, $dir, @disk_free_space($dir));
+		if ($no_room !== null) {
+			return $no_room;
 		}
 
 		$final = rtrim($dir, '/') . '/' . $filename;

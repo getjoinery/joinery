@@ -47,6 +47,7 @@
  * live key is never overwritten or destroyed until its replacement is proven in
  * DNS.
  *
+ * @version 1.12 - the notice after switching protection off says what receivers reject: mail the sealed key did not sign
  * @version 1.11 - the signing key helpers are asked for through root's request queue (RootRequest::helper)
  * @version 1.10 - mailbox_protect_record_list(): every record in one ordered list, in two groups, with what is live
  * @version 1.9 - switching off puts a fresh ordinary key back where it was destroyed (WP2)
@@ -1102,7 +1103,7 @@ function mailbox_protect_restore_ambient_dns(InboundEmailDomain $domain): array 
 	}
 
 	$msg = 'Your DNS still tells other servers to reject anything ' . $name . ' sends that the sealed key '
-		. 'signed — and nothing is signing with it now, so mail from this domain will be thrown away until '
+		. 'did not sign — and nothing is signing with it now, so mail from this domain will be thrown away until '
 		. 'the records change.';
 	if (!empty($wanted)) {
 		$msg .= ' Publish these: ' . implode('  |  ', $wanted) . '.';

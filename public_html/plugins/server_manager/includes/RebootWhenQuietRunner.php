@@ -7,6 +7,8 @@
  * ours unless a person pressed Reboot. Each tick (the RebootWhenQuiet task,
  * every cron run):
  *
+ *   - An ask or a reboot it queued that no agent took is withdrawn
+ *     (withdraw_untaken()): its agent is not checking in, or a day has passed.
  *   - Nothing starts while a reboot is awaited on any node of this plane
  *     (JobResultProcessor::reboot_awaited()), one came back less than
  *     SETTLE_SECONDS ago, or a plane:reboot_not_back incident is open: one
@@ -14,8 +16,8 @@
  *   - A candidate is a machine (not a site container) that has owed a reboot
  *     OWED_SECONDS or more (owed_since: the kernel's reboot-required flag, or
  *     a service on replaced code that nothing restarts, services_owing_reboot), whose switch
- *     (mgn_auto_reboot) is not 'never', and that reboot_machine would not
- *     refuse (JobCommandBuilder::reboot_refusal()).
+ *     (mgn_auto_reboot) is not 'never', whose agent is checking in, and that
+ *     reboot_machine would not refuse (refusal()).
  *   - 'quiet' (the default): quiet_check is asked of the machine and of every
  *     site container it hosts, each at most every ASK_SECONDS; when every
  *     answer is quiet and younger than FRESH_SECONDS, it is rebooted.
@@ -31,6 +33,9 @@
  * 'automatic' => 'reboot_when_quiet' in its parameters. decide() is pure; the
  * test drives it with arrays.
  *
+ * @version 1.5 - a machine whose agent is not checking in is not a candidate, and a silent site is not asked: each night
+ *                 queued one more reboot for it, all of them run one after another when it came back. What was queued and
+ *                 not taken is withdrawn (withdraw_untaken)
  * @version 1.4 - a reboot is owed for a service left on replaced code that nothing restarts (dbus; networkd-dispatcher
  *                 and unattended-upgrades once security_check.sh has had two hours to restart them), from when it was
  *                 first seen (owed_since, services_owing_reboot), not only for the kernel's flag; waiting_words says
@@ -175,6 +180,11 @@ class RebootWhenQuietRunner {
 			}
 			$nodes[(int)$n->key] = $n;
 		}
+		$silent = array();
+		foreach ($nodes as $id => $n) {
+			if (self::unheard($n, $now) !== '') { $silent[] = $id; }
+		}
+		self::withdraw_untaken($silent, $now);
 		$self = ManagedNode::self_node();
 		$containers = array();
 		foreach ($nodes as $id => $n) {
@@ -210,7 +220,7 @@ class RebootWhenQuietRunner {
 			$owed = self::owed_since(self::host_report_of($n), $now);
 			$can_ask = JobCommandBuilder::has_primitive($n, 'quiet_check');
 			foreach ($containers[$id] ?? array() as $cid) {
-				if (!JobCommandBuilder::has_primitive($nodes[$cid], 'quiet_check')) { $can_ask = false; }
+				if (!JobCommandBuilder::has_primitive($nodes[$cid], 'quiet_check') || self::unheard($nodes[$cid], $now) !== '') { $can_ask = false; }
 			}
 			$machines[] = array(
 				'id'         => $id,
@@ -219,7 +229,7 @@ class RebootWhenQuietRunner {
 				'owed_since' => $owed,
 				'containers' => $containers[$id] ?? array(),
 				'can_ask'    => $can_ask,
-				'refusal'    => $owed !== null ? JobCommandBuilder::reboot_refusal($n) : null,
+				'refusal'    => $owed !== null ? self::refusal($n, $now) : null,
 			);
 		}
 		$ids = array();
@@ -248,6 +258,36 @@ class RebootWhenQuietRunner {
 			return 'Waiting: ' . $d['why'] . '.';
 		}
 		return $d['ask'] ? 'Asked ' . count($d['ask']) . ' node(s) whether they are quiet.' : 'No machine owes a reboot it can take now.';
+	}
+
+	/**
+	 * Cancel the asks and reboots this task queued that no agent took: every
+	 * one on a node whose agent is not checking in, and any older than the time
+	 * a reboot is watched for. Left waiting, one would run at whatever moment
+	 * the machine came back, after a boot that may have settled what it owed,
+	 * and until then a waiting reboot holds every other machine. A job already
+	 * taken is not touched, nor is a reboot a person pressed.
+	 *
+	 * @param int[] $silent the nodes whose agent is not checking in
+	 * @return int how many were cancelled
+	 */
+	public static function withdraw_untaken(array $silent, int $now): int {
+		$at = gmdate('Y-m-d H:i:s', $now);
+		$args = array('Its agent did not take this; it is asked again once the agent is checking in and the machine still owes a reboot.',
+			$at, $at, gmdate('Y-m-d H:i:s', $now - JobResultProcessor::REBOOT_WATCH_HOURS * 3600));
+		$on = '';
+		if ($silent) {
+			$on = ' OR mjb_mgn_managed_node_id IN (' . implode(', ', array_fill(0, count($silent), '?')) . ')';
+			$args = array_merge($args, array_map('intval', array_values($silent)));
+		}
+		$q = DbConnector::get_instance()->get_db_link()->prepare("UPDATE mjb_management_jobs
+			SET mjb_status = 'cancelled', mjb_error_message = ?, mjb_completed_time = ?, mjb_update_time = ?
+			WHERE mjb_status = 'pending' AND mjb_delete_time IS NULL
+			  AND mjb_job_type IN ('reboot_machine', 'quiet_check')
+			  AND mjb_parameters->>'automatic' = 'reboot_when_quiet'
+			  AND (mjb_create_time <= ?" . $on . ")");
+		$q->execute($args);
+		return $q->rowCount();
 	}
 
 	/**
@@ -303,6 +343,23 @@ class RebootWhenQuietRunner {
 		$hr = $node->get('mgn_last_host_report');
 		if (is_string($hr)) { $hr = json_decode($hr, true); }
 		return is_array($hr) ? JobResultProcessor::sanitise_host_report($hr) : array();
+	}
+
+	/**
+	 * Why a machine is not rebooted by itself now, or null: reboot_machine would
+	 * refuse it, or its agent is not checking in. A job for a silent agent waits
+	 * unclaimed and runs whenever the agent comes back, busy or not.
+	 */
+	public static function refusal($node, int $now): ?string {
+		$refusal = JobCommandBuilder::reboot_refusal($node);
+		if ($refusal !== null) { return $refusal; }
+		$unheard = self::unheard($node, $now);
+		return $unheard === '' ? null : $unheard;
+	}
+
+	/** Why a node cannot answer now, or '': its agent is not checking in, by the rule backups use. */
+	private static function unheard($node, int $now): string {
+		return FleetBackupPolicy::agent_unheard($node, gmdate('Y-m-d H:i:s', $now));
 	}
 
 	/** A machine's switch: 'quiet' unless set to 'window' or 'never'. */
@@ -361,7 +418,7 @@ class RebootWhenQuietRunner {
 		if ($mode === 'never') {
 			return 'set to never reboot automatically';
 		}
-		$refusal = JobCommandBuilder::reboot_refusal($node);
+		$refusal = self::refusal($node, $now);
 		if ($refusal !== null) {
 			return $refusal;
 		}
@@ -380,6 +437,9 @@ class RebootWhenQuietRunner {
 			}
 			if (!JobCommandBuilder::has_primitive($c, 'quiet_check')) {
 				return 'a site it hosts (' . $c->get('mgn_name') . ') has an agent too old to say whether it is quiet; it reboots in the nightly window once it has owed one a day';
+			}
+			if (self::unheard($c, $now) !== '') {
+				return 'a site it hosts (' . $c->get('mgn_name') . ') is not checking in to say whether it is quiet; it reboots in the nightly window once it has owed one a day';
 			}
 		}
 		foreach (array_merge(array((int)$node->key), array_map('intval', $container_ids)) as $id) {

@@ -45,7 +45,7 @@ class EmailRecipient extends SystemBase {	public static $prefix = 'erc';
 	    'erc_email_recipient_id' => array('type'=>'int8', 'is_nullable'=>false, 'serial'=>true),
 	    'erc_usr_user_id' => array('type'=>'int4'),
 	    'erc_email' => array('type'=>'varchar(64)', 'required'=>true),
-	    'erc_name' => array('type'=>'varchar(70)'),
+	    'erc_name' => array('type'=>'varchar(255)'),
 	    'erc_eml_email_id' => array('type'=>'int4', 'required'=>true),
 	    'erc_sent_time' => array('type'=>'timestamp(6)'),
 	    'erc_status' => array('type'=>'int2'),

@@ -1,5 +1,7 @@
 <?php
 /**
+ * @version 1.11 - open_transaction_on(): a link the server has closed holds no transaction, so transaction() and
+ *                savepoint() rethrow the error that ended the work, and none is reported left open
  * @version 1.10 - the misspelt _destruct() that never ran is gone
  * @version 1.9 - savepoint_release() lets the anchor's savepoint mark go (reviewer2 R12)
  * @version 1.8 - savepoint() and savepoint_begin/release/rollback: every savepoint, and the anchor's entries with it
@@ -263,11 +265,25 @@ class DbConnector {
 			$dblink->commit();
 			return $result;
 		} catch (Throwable $e) {
-			if ($dblink->inTransaction()) {
-				$dblink->rollBack();
+			if (self::open_transaction_on($dblink)) {
+				try {
+					$dblink->rollBack();
+				} catch (PDOException $lost) {
+					// The link was dead and nothing had noticed: the work's own error stands.
+					if (self::open_transaction_on($dblink)) { throw $lost; }
+				}
 			}
 			throw $e;
 		}
+	}
+
+	/**
+	 * Is there a transaction on this link to roll back? On a link the server
+	 * has closed, PDO's inTransaction() answers yes, though whatever was open
+	 * there ended with the connection.
+	 */
+	private static function open_transaction_on(PDO $link): bool {
+		return $link->inTransaction() && $link->getAttribute(PDO::ATTR_CONNECTION_STATUS) !== 'Bad connection.';
 	}
 
 	/**
@@ -316,8 +332,12 @@ class DbConnector {
 	/** Roll back to the savepoint (when the transaction is still there) and drop what the anchor wrote since $mark. */
 	public static function savepoint_rollback(string $name, int $mark): void {
 		$db = self::get_instance()->get_db_link();
-		if ($db->inTransaction()) {
-			$db->exec('ROLLBACK TO SAVEPOINT ' . $name);
+		if (self::open_transaction_on($db)) {
+			try {
+				$db->exec('ROLLBACK TO SAVEPOINT ' . $name);
+			} catch (PDOException $lost) {
+				if (self::open_transaction_on($db)) { throw $lost; }
+			}
 		}
 		FortressAnchor::rolledBackTo($mark);
 	}
@@ -349,7 +369,7 @@ class DbConnector {
 				continue;
 			}
 			try {
-				if (!$link->inTransaction()) {
+				if (!self::open_transaction_on($link)) {
 					continue;
 				}
 				$link->rollBack();

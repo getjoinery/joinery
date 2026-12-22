@@ -255,12 +255,12 @@ function register_logic_form($formwriter, $user = null, $input = [], string $sub
 		return is_string($input[$name] ?? null) ? trim($input[$name]) : '';
 	};
 	$formwriter->textinput('usr_first_name', 'First Name:', [
-		'maxlength' => 32,
+		'maxlength' => 64,
 		'required' => true,
 		'value' => $kept('usr_first_name'),
 	]);
 	$formwriter->textinput('usr_last_name', 'Last Name:', [
-		'maxlength' => 32,
+		'maxlength' => 64,
 		'required' => true,
 		'value' => $kept('usr_last_name'),
 	]);

@@ -32,6 +32,7 @@
  * lines go and the move's card tells the whole story, with "Stop managing this
  * site" once the customer wants us gone.
  *
+ * @version 1.31 - a Joinery Direct target is compared as its senders read it (DirectCapability::srvTargetAnswers())
  * @version 1.30 - a missing sending record is marked 'sends': until SMTP2GO verifies the domain it refuses the site's mail
  * @version 1.29 - store links built with PluginHelper::url(), shown only while the store answers them
  * @version 1.28 - the claim step carries no instant flag: every account is approved at once; a server it added carries
@@ -688,7 +689,8 @@ function profile_sites_plane_mail_records($provision): array {
 /**
  * Whether a record (type, name, value) already answers in public DNS. An SRV
  * value is its four fields, 'priority weight port target'; the target and port
- * are what is compared. A lookup that fails is read as not in place: the
+ * are what is compared, a Joinery Direct target as its senders read it
+ * (DirectCapability::srvTargetAnswers()). A lookup that fails is read as not in place: the
  * record is harmless to repeat.
  */
 function profile_sites_record_in_place(array $record): bool {
@@ -715,8 +717,9 @@ function profile_sites_record_in_place(array $record): bool {
 			$fields = preg_split('/\s+/', trim($value));
 			$target = strtolower((string)end($fields));
 			$port = count($fields) >= 4 ? (int)$fields[count($fields) - 2] : 0;
+			$direct_domain = strpos($name, DirectProtocol::SRV_PREFIX) === 0 ? substr($name, strlen(DirectProtocol::SRV_PREFIX)) : '';
 			foreach (DnsResolver::getSrv($name) as $srv) {
-				if (strtolower((string)$srv['host']) === $target && ($port === 0 || (int)$srv['port'] === $port)) {
+				if (DirectCapability::srvTargetAnswers((string)$srv['host'], $target, $direct_domain) && ($port === 0 || (int)$srv['port'] === $port)) {
 					return true;
 				}
 			}
@@ -986,7 +989,7 @@ function profile_sites_alert_rename($provision, string $previous, string $domain
 		. "site's own domain (the node's site URL, its certificate, its mail domain) still says the old name\n"
 		. "and has to be renamed by hand.\n";
 	try {
-		EmailSender::quickSend($to, '[managed-hosting] Rename needed: ' . $previous . ' -> ' . $domain, $body);
+		EmailSender::sendText($to, '[managed-hosting] Rename needed: ' . $previous . ' -> ' . $domain, $body);
 	} catch (Throwable $e) {
 		error_log('profile_sites_logic: rename alert failed: ' . $e->getMessage());
 	}

@@ -114,7 +114,7 @@ foreach ($items as $i => $item) {
 		echo '<p class="mb-2">' . htmlspecialchars($item['instructions']) . '</p>';
 	}
 	if ($item['action_url'] !== '') {
-		echo '<p class="mb-2"><a href="' . htmlspecialchars($item['action_url'], ENT_QUOTES) . '" target="_blank" rel="noopener" class="btn btn-sm btn-outline-secondary">'
+		echo '<p class="mb-2"><a href="' . htmlspecialchars($item['action_url'], ENT_QUOTES) . '" target="_blank" rel="noopener" class="btn btn-sm btn-outline-secondary btn-wrap">'
 			. htmlspecialchars($item['action_url_label'] !== '' ? $item['action_url_label'] : 'Open') . ' ↗</a></p>';
 	}
 	switch ($item['verify']) {

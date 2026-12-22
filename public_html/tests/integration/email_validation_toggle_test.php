@@ -72,6 +72,15 @@ ok(
 	LibraryFunctions::IsValidEmail('not-an-email') === false
 );
 
+// The form is the one an account's email is saved under: long and encoded
+// endings are real, and what the save refuses is refused here.
+foreach (array('ann@studio.photography', 'ann@example.xn--p1ai', "o'brien@example.com", 'ann+tag@example.com') as $good) {
+	ok('MX off: ' . $good . ' accepted', LibraryFunctions::IsValidEmail($good) === true);
+}
+foreach (array('a..b@example.com', '.ann@example.com', 'ann@-bad.com', '"<b>x</b>"@example.com', 'ann@example.c') as $bad) {
+	ok('MX off: ' . $bad . ' refused', LibraryFunctions::IsValidEmail($bad) === false);
+}
+
 // Valid syntax on a no-MX domain should now be accepted
 ok(
 	'MX off: example.test accepted by IsValidEmail (syntax-only)',

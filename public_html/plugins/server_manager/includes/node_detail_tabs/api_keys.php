@@ -9,6 +9,7 @@
  * In scope: $node, $page, $session, $base_url, $node_name, $page_regex,
  * $skip_joinery, $tab.
  *
+ * @version 1.12 - the Agent Channel badge is ManagedNode::agent_connection(), as on the Overview tab
  * @version 1.11 - the API probe is assets/js/api-probe.js
  * @version 1.10 - the silence note is for a node being deleted: no agent is switched off by its operator
  * @version 1.9 - a join for a site in a container on a provisioned machine is not called refused (B102)
@@ -77,6 +78,8 @@
 	$agent_paired      = (bool)$node->get('mgn_agent_public_key');
 	$agent_last_poll   = $node->get_local('mgn_agent_last_poll');
 	$agent_paired_time = $node->get_local('mgn_agent_paired_time');
+	$agent_connection  = $node->agent_connection();
+	$agent_badge       = '<span class="badge bg-' . $agent_connection['tone'] . '">' . htmlspecialchars($agent_connection['label']) . '</span>';
 
 	$page->begin_box(['title' => 'Agent Channel']);
 	echo '<p class="text-muted small mb-3">The node\'s own agent polls this management node over an outbound HTTPS connection and takes work from it. '
@@ -84,9 +87,9 @@
 	   . 'This management node holds only the public half of a key the node generated and kept, so there is no credential here that could act on the node.</p>';
 
 	if ($agent_paired) {
-		echo '<div class="mb-2"><span class="badge bg-success">Connected</span>';
+		echo '<div class="mb-2">' . $agent_badge;
 		if ($agent_paired_time) {
-			echo ' <span class="text-muted small ms-2">since ' . htmlspecialchars($agent_paired_time) . '</span>';
+			echo ' <span class="text-muted small ms-2">paired ' . htmlspecialchars($agent_paired_time) . '</span>';
 		}
 		if ($node->get('mgn_agent_version')) {
 			echo ' <span class="text-muted small ms-2">agent ' . htmlspecialchars($node->get('mgn_agent_version')) . '</span>';
@@ -99,14 +102,9 @@
 		}
 		echo '</div>';
 
-		// Silence has two meanings. A node this plane is deleting goes silent on
-		// purpose; one that broke does too. Comparing the two stamps rather than
-		// clearing either keeps a node that came back looking alive with no
-		// extra write.
-		$quiet_time = $node->get('mgn_agent_quiet_time');
-		$being_deleted = $quiet_time && (!$node->get('mgn_agent_last_poll')
-			|| $node->get('mgn_agent_last_poll') <= $quiet_time);
-
+		// Silence has two meanings: a node this plane is deleting goes silent on
+		// purpose; one that broke does too.
+		$being_deleted = $node->agent_being_deleted();
 		if ($being_deleted) {
 			echo '<div class="alert alert-secondary py-2 small mb-2">'
 			   . '<strong>Being deleted</strong> since ' . htmlspecialchars($node->get_local('mgn_agent_quiet_time'))
@@ -139,7 +137,7 @@
 			   . '</form>';
 		}
 	} else {
-		echo '<div class="mb-2"><span class="badge bg-secondary">Not connected</span> <span class="text-muted small ms-2">This node\'s work waits for its agent to pair; only the API can reach it now.</span></div>';
+		echo '<div class="mb-2">' . $agent_badge . ' <span class="text-muted small ms-2">This node\'s work waits for its agent to pair; only the API can reach it now.</span></div>';
 
 		// Enrollment starts ON THE NODE and shares no secret (A6): the node's
 		// admin enters this management node's URL, the node's root agent

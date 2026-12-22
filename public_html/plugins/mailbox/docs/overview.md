@@ -3053,6 +3053,10 @@ means *signing*, and the strict shape is prescribed exactly once signing is live
 (PASS); not signing (FAIL, the requested lock is unfinished); signing without the strict
 records (WARN, forgeries not rejected yet); and strict records without signing
 (FAIL), which is not a gap but an outage: the domain is rejecting its own mail.
+That last state also shows for a domain whose lock is off, as long as it still
+holds a sealed key, publishes the strict records and has no ordinary signature
+known to work; its link opens the DNS difference. A lookup that failed is never a
+reason to say it.
 
 **Lifting protection does not strand the DNS.** `protect_disable` clears the
 flag and then computes the ambient shape, because leaving the strict records up

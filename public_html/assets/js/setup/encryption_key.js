@@ -2,6 +2,7 @@
  * The encryption key step: the passkey route, the bypass-phrase route, and the shown-once recovery codes (includes/setup_steps/encryption_key.php and vault_shown_once.php).
  * Loaded by views/setup.php for this step.
  *
+ * @version 1.1 - while the codes are unacknowledged the step's own Back, Skip and Finish later are hidden, and Continue ignores the keyboard too; leaving any other way asks first
  * @version 1.0
  */
 // The shown-once panel: the codes and the gate on Continue.
@@ -29,16 +30,22 @@ window.setupVaultShowResult = function (result, hideElementId) {
 
 	// Continue stays inert until the codes are acknowledged — this screen is
 	// the only time they exist.
+	// The page's other ways on (Back, Skip for now, Finish later) go away until then too.
 	var saved = document.getElementById('setup-vault-saved');
 	var cont = document.getElementById('setup-vault-continue');
-	cont.style.pointerEvents = 'none';
-	cont.style.opacity = '0.5';
-	saved.addEventListener('change', function () {
+	var others = Array.prototype.slice.call(document.querySelectorAll('.setup-nav, #setup-finish-later'));
+	function gate() {
 		var on = saved.checked;
 		cont.style.pointerEvents = on ? '' : 'none';
 		cont.style.opacity = on ? '' : '0.5';
 		cont.setAttribute('aria-disabled', on ? 'false' : 'true');
-	});
+		others.forEach(function (el) { el.classList.toggle('d-none', !on); });
+	}
+	cont.addEventListener('click', function (e) { if (!saved.checked) { e.preventDefault(); } });
+	saved.addEventListener('change', gate);
+	// Any other way off the page (a link, a reload, the browser's Back) asks first.
+	window.addEventListener('beforeunload', function (e) { if (!saved.checked) { e.preventDefault(); } });
+	gate();
 };
 
 document.addEventListener('DOMContentLoaded', function () {

@@ -125,7 +125,7 @@ function harness_parse_metadata($filepath) {
 	// the dashboard only marks a test CLI-only when its author explicitly set a
 	// long cap, so default-cap tests stay web-runnable.
 	$meta = array('name' => '', 'tier' => 'safe', 'env' => 'dev-only', 'needs' => array(),
-		'covers' => array(), 'timeout' => 180, 'timeout_explicit' => false, 'parallel' => false);
+		'covers' => array(), 'timeout' => 180, 'timeout_explicit' => false, 'parallel' => false, 'alone' => false);
 	$after = substr($head, $marker_offset);
 	$lines = preg_split('/\r\n|\r|\n/', $after);
 	foreach ($lines as $i => $raw) {
@@ -135,7 +135,7 @@ function harness_parse_metadata($filepath) {
 		if ($line === '' ) continue;
 		// End of the comment block.
 		if (strpos($raw, '*/') !== false && strpos($raw, ':') === false) break;
-		if (!preg_match('/^(name|tier|env|needs|covers|timeout|parallel)\s*:\s*(.*)$/i', $line, $m)) {
+		if (!preg_match('/^(name|tier|env|needs|covers|timeout|parallel|alone)\s*:\s*(.*)$/i', $line, $m)) {
 			// A non key:value line ends the header region (blank framing aside).
 			if (strpos($line, '@') === 0) continue;
 			break;
@@ -163,9 +163,9 @@ function harness_parse_metadata($filepath) {
 			// below, once the tier is known (HARNESS_TIMEOUT_MAX).
 			$meta['timeout'] = is_numeric($val) ? max(1, (int)$val) : 180;
 			$meta['timeout_explicit'] = true;
-		} elseif ($key === 'parallel') {
-			// Only the literal `true` opts in; anything else is serial.
-			$meta['parallel'] = (strtolower($val) === 'true');
+		} elseif ($key === 'parallel' || $key === 'alone') {
+			// Only the literal `true` opts in; anything else is the serial batch.
+			$meta[$key] = (strtolower($val) === 'true');
 		} else {
 			$meta[$key] = $val;
 		}

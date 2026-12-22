@@ -32,7 +32,14 @@ require_once(PathHelper::getIncludePath('plugins/store/logic/orders_recurring_ac
 class ScFakeStripe {
 	public $cancels = array();
 	public $refreshed = 0;
-	public function cancel_subscription($id, $type) { $this->cancels[] = array($id, $type); return (object)array('id' => $id); }
+	public $sides = array();
+	public $refuses = '';
+	private function asked() {
+		$this->sides[] = TestMode::active() ? 'test' : 'live';
+		if ($this->refuses !== '') { throw new Exception($this->refuses); }
+	}
+	public function cancel_subscription($id, $type) { $this->asked(); $this->cancels[] = array($id, $type); return (object)array('id' => $id); }
+	public function reactivate_subscription($id) { $this->asked(); return true; }
 	public function update_subscription_in_order_item($item) { $this->refreshed++; return true; }
 }
 
@@ -45,7 +52,8 @@ class ScFakePaypal {
 class ScOrderItem extends OrderItem {
 	public static $stripe;
 	public static $paypal;
-	protected function stripe_helper() { return self::$stripe; }
+	public static $made_on = array();
+	protected function stripe_helper() { self::$made_on[] = TestMode::active() ? 'test' : 'live'; return self::$stripe; }
 	protected function paypal_helper() { return self::$paypal; }
 	public static $notices = array();
 	protected function send_notice($to, array $values) { self::$notices[] = array($to, $values); }
@@ -146,6 +154,41 @@ check(strpos($bare, 'not linked to a payment provider') !== false, 'one with no 
 check(ScOrderItem::$stripe->cancels === array() && ScOrderItem::$paypal->cancels === array(), 'and no provider is asked');
 check($apple_item->subscription_cancel_blocker() !== null && $stripe_item->subscription_cancel_blocker() === null
 	&& $paypal_item->subscription_cancel_blocker() === null, 'the pages read the same answer to show text instead of a button');
+
+// ---------------------------------------------------------------------------
+section('A cancel goes to the side of Stripe the order was bought on');
+
+// getjoinery took a test-mode order and then ran on live keys: its cancel asked
+// the live account for a subscription only the test one has (2026-12-22).
+harness_set_setting_mem('debug', '0');
+$test_order = new Order(NULL);
+$test_order->set('ord_usr_user_id', $buyer->key);
+$test_order->set('ord_test_mode', true);
+$test_order->save();
+$test_order->load();
+harness_register_row('ord_orders', 'ord_order_id', $test_order->key);
+foreach (array('test' => $test_order, 'live' => $order) as $side => $of) {
+	ScOrderItem::$stripe = new ScFakeStripe();
+	ScOrderItem::$made_on = array();
+	$sided = sc_item($of, $buyer, array('odi_stripe_subscription_id' => 'sub_sc_' . $side . $suffix));
+	$sided->cancel_subscription_order_item(false, 'period_end');
+	check(ScOrderItem::$stripe->sides === array($side) && ScOrderItem::$made_on === array($side),
+		"a $side order's cancel makes its client and asks on the $side side", json_encode(array(ScOrderItem::$made_on, ScOrderItem::$stripe->sides)));
+	$sided->set('odi_payment_source', 'stripe');
+	$sided->set('odi_subscription_cancel_at_period_end', true);
+	$sided->set('odi_subscription_cancelled_time', gmdate('Y-m-d H:i:s', time() + 86400));
+	$sided->save();
+	$sided->resume_subscription_order_item();
+	check(ScOrderItem::$stripe->sides === array($side, $side), 'and so does taking the cancel back', json_encode(ScOrderItem::$stripe->sides));
+	check(TestMode::active() === false, 'the request itself stays on the live side');
+	ScOrderItem::$stripe->refuses = 'No such subscription';
+	$refused = null;
+	try { $sided->cancel_subscription_order_item(false, 'period_end'); } catch (Throwable $e) { $refused = $e; }
+	check($refused instanceof SystemDisplayablePermanentError && strpos($refused->getMessage(), 'No such subscription') !== false,
+		'what the provider throws is said to the person cancelling', $refused ? get_class($refused) . ': ' . $refused->getMessage() : 'nothing thrown');
+	check(TestMode::active() === false, 'and the side is given back after it');
+}
+harness_set_setting_mem('debug', '1');
 
 // ---------------------------------------------------------------------------
 section('The cancel route refuses a GET');

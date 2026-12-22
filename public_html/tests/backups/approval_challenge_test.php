@@ -336,6 +336,13 @@ foreach (ApprovalChallenge::SCOPES as $name => $s) {
 	check(strpos($html, '"keyInputId":"' . $s['id_prefix'] . '-privkey"') !== false,
 		'the ceremony bridge names this panel\'s own key box');
 	check(strpos($html, htmlspecialchars($s['approve_button'])) !== false, 'the approve button says what it does');
+	// The sentence that sends the reader to the decline button uses its words.
+	$tail = preg_match('#This request expires in about.*?</p>#s', $html, $m) ? $m[0] : '';
+	$names_it = strpos($s['expiry_tail'], '{decline_button}') !== false;
+	check($tail !== '' && strpos($tail, '{') === false && strpos($tail, '<em>Decline</em>') === false
+		&& strpos($tail, '<em>' . htmlspecialchars($s['decline_button']) . '</em>') === ($names_it ? strpos($tail, '<em>') : false),
+		'the expiry sentence names the decline button by the words on it', $tail);
+	check($names_it === ($name !== ApprovalChallenge::REKEY), 'every scope but the key change points at that button');
 	ApprovalChallenge::answer($name, 6000, rtrim($s['info'], ':') . ' ' . base64_encode('x'));
 	ob_start();
 	ApprovalChallengePanel::render($page, $name);

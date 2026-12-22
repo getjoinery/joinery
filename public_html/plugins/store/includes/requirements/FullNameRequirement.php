@@ -5,6 +5,7 @@
  * Tier 2 custom requirement: collects first and last name.
  * Used by cart_charge_logic for user creation.
  *
+ * @version 1.0.1 - a name takes 64 characters, what the account holds
  * @version 1.0
  */
 require_once(PathHelper::getIncludePath('plugins/store/includes/requirements/AbstractProductRequirement.php'));
@@ -19,12 +20,12 @@ class FullNameRequirement extends AbstractProductRequirement {
 
         $formwriter->textinput('full_name_first', 'First Name', [
             'value' => $first_name,
-            'maxlength' => 255,
+            'maxlength' => 64,
             'validation' => ['required' => true],
         ]);
         $formwriter->textinput('full_name_last', 'Last Name', [
             'value' => $last_name,
-            'maxlength' => 255,
+            'maxlength' => 64,
             'validation' => ['required' => true],
         ]);
     }

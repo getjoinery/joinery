@@ -20,6 +20,7 @@
  * limit the request is kept without its email (the list page shows it, with
  * a Resend; asking again mails it), and the held count goes up.
  *
+ * @version 2.3 - a typed first or last name keeps 64 characters, what the account holds
  * @version 2.2 - the confirmation link is the lists area's confirm page (/lists/confirm)
  * @version 2.1 - a visitor's typed names ride on the pending rows and name the account confirming creates
  * @version 2.0 - double opt-in: request(), confirm(), resend(); set_lists() asks through request()
@@ -561,7 +562,7 @@ class EmailListSubscriptions {
 		foreach (array('first_name' => 'mlp_first_name', 'last_name' => 'mlp_last_name', 'nickname' => 'mlp_nickname') as $key => $column) {
 			$value = trim(strip_tags((string)($opts[$key] ?? '')));
 			if ($value !== '') {
-				$out[$column] = mb_substr($value, 0, 32);
+				$out[$column] = mb_substr($value, 0, $key === 'nickname' ? 32 : 64);
 			}
 		}
 		return $out;

@@ -26,6 +26,18 @@ Contact Area
 
 <div class="space">
         <div class="container">
+<?php
+	// Why a payment was refused (_checkout_error()), and any other message for this page.
+	$checkout_messages = $session->get_messages(StoreAddress::get('cart', 'checkout'));
+	$session->mark_shown($checkout_messages);
+	foreach ($checkout_messages as $msg) {
+		echo '<div class="alert ' . ($msg->get_message_class() === 'error' ? 'alert-danger' : 'alert-warning') . '" role="alert">';
+		if ($msg->message_title) {
+			echo '<strong>' . htmlspecialchars($msg->message_title, ENT_QUOTES, 'UTF-8') . ':</strong> ';
+		}
+		echo htmlspecialchars($msg->message, ENT_QUOTES, 'UTF-8') . ' ' . $msg->report_link_html() . '</div>';
+	}
+?>
 <?php // Removing a line or a coupon is a POST: one empty form, and each Remove is a button that sends through it (no nested forms). ?>
 <form id="jy-cart-act" method="post" action="<?php echo htmlspecialchars($page_vars['store_urls']['checkout'], ENT_QUOTES, 'UTF-8'); ?>"></form>
 
@@ -162,9 +174,9 @@ Contact Area
 							$formwriter = $page->getFormWriter('form2', ['action' => $page_vars['store_urls']['checkout']]);
 							$formwriter->begin_form();
 							echo '<div id="new_billing">';
-							echo $formwriter->textinput('billing_first_name', 'First Name', ['value' => $cart->billing_user['billing_first_name'] ?? '', 'maxlength' => 255, 'required' => true]);
-							echo $formwriter->textinput('billing_last_name', 'Last Name', ['value' => $cart->billing_user['billing_last_name'] ?? '', 'maxlength' => 255, 'required' => true]);
-							echo $formwriter->textinput('billing_email', 'Email', ['value' => $cart->billing_user['billing_email'] ?? '', 'maxlength' => 255, 'required' => true, 'type' => 'email']);
+							echo $formwriter->textinput('billing_first_name', 'First Name', ['value' => $cart->billing_user['billing_first_name'] ?? '', 'maxlength' => 64, 'required' => true]);
+							echo $formwriter->textinput('billing_last_name', 'Last Name', ['value' => $cart->billing_user['billing_last_name'] ?? '', 'maxlength' => 64, 'required' => true]);
+							echo $formwriter->textinput('billing_email', 'Email', ['value' => $cart->billing_user['billing_email'] ?? '', 'maxlength' => 64, 'required' => true, 'type' => 'email']);
 							if(!$session->get_user_id()){
 								echo $formwriter->passwordinput('password', 'Create Password', ['required' => true]);
 								echo $formwriter->checkboxinput('privacy', 'I consent to the terms of use and privacy policy.', ['required' => true]);

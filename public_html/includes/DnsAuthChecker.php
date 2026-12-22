@@ -8,6 +8,7 @@
  * Lookups go through DnsResolver — the single raw-DNS chokepoint — so this
  * class is fully unit-testable via DnsResolver::setBackend().
  *
+ * @version 1.6 - hasPublicKey(): a revoked or keyless DKIM record is not a signing key
  * @version 1.5 - governingDmarc() and dmarcForSubdomain(): a subdomain with no DMARC record is under its parent domain's
  * @version 1.4 - on hosted mail (a key name the management node told the site) a missing SPF record is
  *   advice, not a failure: the provider's return address carries its own (hosting_paid_launch B4)
@@ -302,12 +303,24 @@ class DnsAuthChecker {
 	}
 
 	/**
-	 * Check if a DNS TXT record looks like a DKIM record
+	 * Does a TXT record carry a public key? Every DKIM record that can verify a
+	 * signature does; an empty p= is a revoked key (RFC 6376 3.6.1).
+	 */
+	public static function hasPublicKey($record): bool {
+		return preg_match('/(?:^|;)\s*p\s*=\s*[A-Za-z0-9+\/]/', (string)$record) === 1;
+	}
+
+	/**
+	 * Check if a DNS TXT record looks like a DKIM record with a working key.
+	 * DMARC has a p= too, so the key alone does not make it one.
 	 *
 	 * @param string $record
 	 * @return bool
 	 */
 	public static function isDKIMRecord($record) {
+		if (!self::hasPublicKey($record)) {
+			return false;
+		}
 		$record_lower = strtolower($record);
 
 		if (strpos($record_lower, 'v=dkim1') !== false) {

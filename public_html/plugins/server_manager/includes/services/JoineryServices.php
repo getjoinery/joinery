@@ -32,6 +32,7 @@
  * node's fleet backups, so its suspend and reactivate switch those, and its
  * figure is what the node's backups occupy.
  *
+ * @version 1.17 - a sending domain SMTP2GO says it "doesn't" hold counts as removed, not as a removal to retry
  * @version 1.16 - the mail subaccount name carries the tenant number (a closed name is never free again)
  * @version 1.15 - the forwarding address also knows linode (its referral link), backblaze and amazon_s3
  * @version 1.14 - a row paid for with a test-mode payment names its things test_, whatever the sandbox switch says
@@ -764,7 +765,7 @@ class JoineryServices {
 			try {
 				$client->$method($subaccount, $name);
 			} catch (\Throwable $e) {
-				if (!preg_match('/not found|does not exist|no such|unknown (domain|user)/i', $e->getMessage())) {
+				if (!preg_match('/not found|does not exist|doesn\'?t exist|no such|unknown (domain|user)/i', $e->getMessage())) {
 					error_log('JoineryServices: release could not remove ' . $name . ' (' . $column . '): ' . $e->getMessage());
 					$cleared = false;
 					continue;
