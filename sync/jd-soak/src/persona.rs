@@ -212,6 +212,23 @@ pub fn workspace(device: &str, persona: &str) -> String {
     }
 }
 
+/// The remote actor, which works through the server's API rather than on a
+/// device, and journals under this name as both actor and persona.
+pub const REMOTE_USER: &str = "remote-user";
+
+/// Where a persona's file stands, relative to a device's sync root: its
+/// workspace, then its path inside it. The remote actor journals paths from
+/// the server's root (its home folder is a top-level folder there), so its
+/// paths stand as they are. The oracle files claims and finds them on disk by
+/// this one rule: two workspaces holding the same relative path are two
+/// files, and a remote file is judged where it is.
+pub fn standing_path(device: &str, persona: &str, path: &str) -> String {
+    if persona == REMOTE_USER {
+        return path.to_string();
+    }
+    format!("{}/{path}", workspace(device, persona))
+}
+
 // ---------------------------------------------------------------------------
 // office — the safe-save dance, with a lock file for company
 // ---------------------------------------------------------------------------

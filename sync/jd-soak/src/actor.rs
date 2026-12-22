@@ -596,8 +596,8 @@ mod tests {
         let on_disk = std::fs::read(bed.root.join("a/b.txt")).unwrap();
         assert_eq!(on_disk.len(), 1234);
         let oracle = journal::last_committed(&bed.records());
-        assert_eq!(oracle["a/b.txt"].sha256, hash_bytes(&on_disk));
-        assert_eq!(oracle["a/b.txt"].size, 1234);
+        assert_eq!(oracle["Shared-scripted/a/b.txt"].sha256, hash_bytes(&on_disk));
+        assert_eq!(oracle["Shared-scripted/a/b.txt"].size, 1234);
     }
 
     /// A directory's identity as this platform's custody check reads it.
@@ -723,8 +723,8 @@ mod tests {
         assert!(bed.root.join("Report.docx").exists());
         assert!(!bed.root.join("tmp0001.tmp").exists());
         let oracle = journal::last_committed(&bed.records());
-        assert!(oracle.contains_key("Report.docx"));
-        assert!(!oracle.contains_key("tmp0001.tmp"));
+        assert!(oracle.contains_key("Shared-scripted/Report.docx"));
+        assert!(!oracle.contains_key("Shared-scripted/tmp0001.tmp"));
     }
 
     #[test]
@@ -806,9 +806,9 @@ mod tests {
         actor.step().unwrap();
 
         let oracle = journal::last_committed(&bed.records());
-        assert!(!oracle.contains_key("old.txt"));
+        assert!(!oracle.contains_key("Shared-scripted/old.txt"));
         let content = std::fs::read(bed.root.join("new.txt")).unwrap();
-        assert_eq!(oracle["new.txt"].sha256, hash_bytes(&content));
+        assert_eq!(oracle["Shared-scripted/new.txt"].sha256, hash_bytes(&content));
     }
 
     #[test]
@@ -845,8 +845,8 @@ mod tests {
         assert!(!bed.root.join(".swap-1.tmp").exists());
 
         let oracle = journal::last_committed(&bed.records());
-        assert_eq!(oracle["a.dat"].size, 200);
-        assert_eq!(oracle["b.dat"].size, 100);
+        assert_eq!(oracle["Shared-scripted/a.dat"].size, 200);
+        assert_eq!(oracle["Shared-scripted/b.dat"].size, 100);
     }
 
     #[test]
@@ -873,8 +873,8 @@ mod tests {
         let content = std::fs::read(bed.root.join("log.txt")).unwrap();
         assert_eq!(content.len(), 150);
         let oracle = journal::last_committed(&bed.records());
-        assert_eq!(oracle["log.txt"].sha256, hash_bytes(&content));
-        assert_eq!(oracle["log.txt"].size, 150);
+        assert_eq!(oracle["Shared-scripted/log.txt"].sha256, hash_bytes(&content));
+        assert_eq!(oracle["Shared-scripted/log.txt"].size, 150);
     }
 
     #[test]
@@ -897,7 +897,10 @@ mod tests {
 
         let oracle = journal::last_committed(&bed.records());
         assert!(oracle.len() > 1, "the run produced almost nothing");
-        for (path, claim) in &oracle {
+        // Keyed under the persona's workspace; the bed's root is the
+        // workspace itself, so the claim's own path is where it stands.
+        for claim in oracle.values() {
+            let path = &claim.path;
             let on_disk = bed.root.join(path);
             assert!(on_disk.exists(), "{path} is claimed but not on disk");
             let (sha, size) = hash_file(&on_disk).unwrap();

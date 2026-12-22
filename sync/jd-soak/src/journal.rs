@@ -309,6 +309,14 @@ pub fn read_file(path: &Path) -> Result<Vec<Record>> {
 /// the last completed write put there. Only commits count — an intent with no
 /// commit is an operation nobody can say happened.
 ///
+/// **A claim is keyed by where it stands under the sync root**
+/// (`persona::standing_path`): the persona's workspace and the path in it.
+/// Keyed by the path inside the workspace alone, `office` and its vault twin
+/// both writing `Report 1.docx`, or the four sqlite workspaces' `app.db-wal`,
+/// were one claim: each write took the other workspace's, and on soak run
+/// 6646 42 of 516 last-written contents were held to by no claim. A folder
+/// rename moves only its own workspace's claims, for the same reason.
+///
 /// **A claim follows its directory.** Renaming or deleting a directory moves or
 /// destroys everything under it, and claims keyed by full path have to move or
 /// go with it. Without that, a file written inside a folder that is later
@@ -349,7 +357,10 @@ pub fn last_committed_on(
     records: &[Record],
     personality: &jd_vfs::Personality,
 ) -> std::collections::BTreeMap<String, Committed> {
-    let key = |p: &str| crate::tree::key_for(p, personality);
+    let key = |actor: &str, persona: &str, p: &str| {
+        let device = actor.split('/').next().unwrap_or_default();
+        crate::tree::key_for(&crate::persona::standing_path(device, persona, p), personality)
+    };
     let mut out: std::collections::BTreeMap<String, Committed> = std::collections::BTreeMap::new();
     // A rename journals its source and then its destination, in that order —
     // but only within one actor's own stream. These records are every actor on
@@ -360,7 +371,9 @@ pub fn last_committed_on(
     // and each one becomes a path nothing is at — reported as a loss for the
     // rest of the campaign. One campaign spent four cycles reporting a file the
     // user had simply overwritten seven seconds after renaming its folder.
-    let mut renamed_from: std::collections::HashMap<String, String> =
+    // Actor -> the key of the folder or file it is renaming, and how many
+    // names deep that is inside its workspace.
+    let mut renamed_from: std::collections::HashMap<String, (String, usize)> =
         std::collections::HashMap::new();
     // The other names each folder is known by. Only ever added to: a name a
     // device used is a name a claim may have been filed under, and that stays
@@ -385,7 +398,7 @@ pub fn last_committed_on(
                 // directory that means everything inside it, which went too.
                 "remove" | "remove_dir" | "trash" => {
                     renamed_from.remove(actor);
-                    let gone = key(path);
+                    let gone = key(actor, persona, path);
                     out.remove(&gone);
                     for inside in under(&out, &gone) {
                         out.remove(&inside);
@@ -396,14 +409,14 @@ pub fn last_committed_on(
                 // which arrives in this actor's next record, though not
                 // necessarily in the next record overall.
                 "rename" => {
-                    out.remove(&key(path));
-                    renamed_from.insert(actor.clone(), key(path));
+                    let from = key(actor, persona, path);
+                    out.remove(&from);
+                    renamed_from.insert(actor.clone(), (from, path.split('/').count()));
                 }
                 "rename_into" => {
-                    let to = key(path);
-                    if let Some(from) = renamed_from.remove(actor) {
+                    let to = key(actor, persona, path);
+                    if let Some((from, depth)) = renamed_from.remove(actor) {
                         aliases.union(&from, &to);
-                        let depth = from.split('/').count();
                         for inside in under(&out, &from) {
                             let Some(mut claim) = out.remove(&inside) else {
                                 continue;
@@ -420,10 +433,10 @@ pub fn last_committed_on(
                 }
                 _ => {
                     renamed_from.remove(actor);
-                    let mut at = key(path);
+                    let mut at = key(actor, persona, path);
                     let mut spelled = path.clone();
                     supersede_aliases(&mut out, &aliases, &at);
-                    if let Some(earlier) = replaced_elsewhere(&out, &aliases, &at, replaces_sha256.as_deref(), actor, persona) {
+                    if let Some(earlier) = replaced_elsewhere(&out, &aliases, &at, replaces_sha256.as_deref()) {
                         if let Some(old) = out.remove(&earlier) {
                             let name = path.rsplit('/').next().unwrap_or(path);
                             spelled = match old.path.rfind('/') {
@@ -540,8 +553,8 @@ fn supersede_aliases(
 /// The claim an overwrite replaces, when it is filed under another path.
 ///
 /// A write over a file names the content it replaced. Where the write's own
-/// path holds no claim with that content, but exactly one claim elsewhere in
-/// the same workspace does, under the same file name, that claim is the file
+/// path holds no claim with that content, but exactly one claim elsewhere
+/// does, under the same file name, that claim is the file
 /// the user saved over: its folders were renamed on another device, and the
 /// writer's device had not yet seen the renames, so the two name one folder
 /// differently. `Aliases` joins one renamed folder level at a time, and two
@@ -551,9 +564,11 @@ fn supersede_aliases(
 /// that path on both disks (soak run 6646). The new version takes the old
 /// claim's place, so it is judged where the file actually is.
 ///
-/// Content, workspace and name must all agree, the claim must stand in the
-/// write's own folder under other names (`same_folder`: the folder renames
-/// the journal holds, through any number of levels), and one claim only. A
+/// Content and name must agree, the claim must stand in the write's own
+/// folder under other names (`same_folder`: the folder renames the journal
+/// holds, through any number of levels, which never cross from one workspace
+/// to another, since claims are keyed with their workspace), and one claim
+/// only. A
 /// file with the same name and content in another folder is a different
 /// file, never touched by this write, and taking its claim would stop the
 /// checker holding the sync to it. Two candidates leave the claims as they
@@ -563,23 +578,14 @@ fn replaced_elsewhere(
     aliases: &Aliases,
     at: &str,
     replaces: Option<&str>,
-    actor: &str,
-    persona: &str,
 ) -> Option<String> {
     let replaces = replaces?;
     if out.get(at).is_some_and(|c| c.sha256 == replaces) {
         return None;
     }
     let (dir, name) = split_dir(at);
-    let workspace = |actor: &str, persona: &str| {
-        crate::persona::workspace(actor.split('/').next().unwrap_or_default(), persona)
-    };
-    let mine = workspace(actor, persona);
     let mut found = out.iter().filter(|(k, c)| {
-        c.sha256 == replaces
-            && split_dir(k).1 == name
-            && workspace(&c.actor, &c.persona) == mine
-            && same_folder(aliases, dir, split_dir(k).0)
+        c.sha256 == replaces && split_dir(k).1 == name && same_folder(aliases, dir, split_dir(k).0)
     });
     let (first, _) = found.next()?;
     if found.next().is_some() {
@@ -778,11 +784,11 @@ mod tests {
         let out = last_committed(&records);
         let keys: Vec<&String> = out.keys().collect();
         assert!(
-            out.contains_key("Projects (18)/doc.txt"),
+            out.contains_key("Shared-messy-human/Projects (18)/doc.txt"),
             "the claim should have followed the folder: {keys:?}"
         );
         assert!(
-            !out.contains_key("Projects/doc.txt"),
+            !out.contains_key("Shared-messy-human/Projects/doc.txt"),
             "and must not be left behind at a path that no longer exists: {keys:?}"
         );
     }
@@ -863,8 +869,8 @@ mod tests {
         ];
         let out = last_committed(&records);
         let keys: Vec<&String> = out.keys().collect();
-        assert!(out.contains_key("A2/x.txt"), "{keys:?}");
-        assert!(out.contains_key("B2/y.txt"), "{keys:?}");
+        assert!(out.contains_key("Shared-messy-human/A2/x.txt"), "{keys:?}");
+        assert!(out.contains_key("Shared-messy-human/B2/y.txt"), "{keys:?}");
     }
 
     fn tmp(tag: &str) -> PathBuf {
@@ -956,8 +962,8 @@ mod tests {
             commit(2, "write", "real.docx", Some("aa"), 10),
         ];
         let oracle = last_committed(&records);
-        assert!(oracle.contains_key("real.docx"));
-        assert!(!oracle.contains_key("never.docx"));
+        assert!(oracle.contains_key("Shared-office/real.docx"));
+        assert!(!oracle.contains_key("Shared-office/never.docx"));
     }
 
     #[test]
@@ -1002,8 +1008,8 @@ mod tests {
             commit(4, "remove", "b.txt", None, 40),
         ];
         let oracle = last_committed(&records);
-        assert_eq!(oracle["a.txt"].sha256, "second");
-        assert!(!oracle.contains_key("b.txt"));
+        assert_eq!(oracle["Shared-office/a.txt"].sha256, "second");
+        assert!(!oracle.contains_key("Shared-office/b.txt"));
     }
 
     #[test]
@@ -1016,7 +1022,7 @@ mod tests {
         ];
         let all = all_committed_content(&records);
         assert!(all.contains("first") && all.contains("second"));
-        assert_eq!(last_committed(&records)["a.txt"].sha256, "second");
+        assert_eq!(last_committed(&records)["Shared-office/a.txt"].sha256, "second");
     }
 
     #[test]
@@ -1029,8 +1035,8 @@ mod tests {
             commit(3, "rename_into", "Report.docx", Some("aa"), 20),
         ];
         let oracle = last_committed(&records);
-        assert!(!oracle.contains_key("tmp1234.tmp"));
-        assert_eq!(oracle["Report.docx"].sha256, "aa");
+        assert!(!oracle.contains_key("Shared-office/tmp1234.tmp"));
+        assert_eq!(oracle["Shared-office/Report.docx"].sha256, "aa");
     }
 }
 
@@ -1070,7 +1076,7 @@ mod claim_follows_its_folder {
         let latest = last_committed(&records);
         assert_eq!(
             latest.keys().collect::<Vec<_>>(),
-            vec!["Projects (19)/Sub 12 (18)/Copy of doc-9.txt"],
+            vec!["Shared-office/Projects (19)/Sub 12 (18)/Copy of doc-9.txt"],
             "one file, at the one path it is actually at"
         );
         assert_eq!(latest.values().next().unwrap().sha256, "37a2");
@@ -1087,7 +1093,7 @@ mod claim_follows_its_folder {
         let latest = last_committed(&records);
         assert_eq!(
             latest.keys().collect::<Vec<_>>(),
-            vec!["Workbook.txt"],
+            vec!["Shared-office/Workbook.txt"],
             "the folder went and took its contents; the similarly named file stayed"
         );
     }
@@ -1103,7 +1109,7 @@ mod claim_follows_its_folder {
         let latest = last_committed(&records);
         let mut keys: Vec<_> = latest.keys().cloned().collect();
         keys.sort();
-        assert_eq!(keys, vec!["Sub 1 (2)/a.txt", "Sub 12/b.txt"]);
+        assert_eq!(keys, vec!["Shared-office/Sub 1 (2)/a.txt", "Shared-office/Sub 12/b.txt"]);
     }
 
     #[test]
@@ -1116,7 +1122,7 @@ mod claim_follows_its_folder {
             commit(3, "rename_into", "new.txt", Some("aaaa"), 20),
         ];
         let latest = last_committed(&records);
-        assert_eq!(latest.keys().collect::<Vec<_>>(), vec!["new.txt"]);
+        assert_eq!(latest.keys().collect::<Vec<_>>(), vec!["Shared-office/new.txt"]);
     }
 }
 
@@ -1166,7 +1172,7 @@ mod overwrite_follows_the_file {
             !latest.values().any(|c| c.sha256 == "old"),
             "the replaced version is still owed: {latest:?}"
         );
-        let claim = &latest["Projects (32)/Sub 1 (31)/Sub 10 (15)/Copy of DOC-2.TXT"];
+        let claim = &latest["Shared-messy-human/Projects (32)/Sub 1 (31)/Sub 10 (15)/Copy of DOC-2.TXT"];
         assert_eq!(claim.sha256, "new");
         assert_eq!(claim.path, "Projects (32)/Sub 1 (31)/Sub 10 (15)/Copy of DOC-2.TXT");
         assert_eq!(latest.len(), 1);
@@ -1185,7 +1191,7 @@ mod overwrite_follows_the_file {
         );
         let latest = last_committed(&records);
         assert_eq!(latest.values().filter(|c| c.sha256 == "old").count(), 2);
-        assert_eq!(latest["Projects/Sub 1/Sub 10 (15)/Copy of DOC-2.TXT"].sha256, "new");
+        assert_eq!(latest["Shared-messy-human/Projects/Sub 1/Sub 10 (15)/Copy of DOC-2.TXT"].sha256, "new");
     }
 
     fn write(seq: u64, actor: &str, persona: &str, path: &str, sha: &str, replaces: Option<&str>) -> Record {
@@ -1210,7 +1216,7 @@ mod overwrite_follows_the_file {
             write(4, b, p, "Docs/C.txt", "stale-save", Some("twin-content")),
         ];
         let latest = last_committed(&records);
-        assert_eq!(latest["Other/C.txt"].sha256, "twin-content", "{latest:?}");
+        assert_eq!(latest["Shared-messy-human/Other/C.txt"].sha256, "twin-content", "{latest:?}");
     }
 
     /// From reviewer2: the same, where the write's own key holds another
@@ -1225,6 +1231,76 @@ mod overwrite_follows_the_file {
             write(4, a, "messy-human", "Docs/C.txt", "next", Some("twin-content")),
         ];
         let latest = last_committed(&records);
-        assert_eq!(latest["Other/C.txt"].sha256, "twin-content", "{latest:?}");
+        assert_eq!(latest["Shared-messy-human/Other/C.txt"].sha256, "twin-content", "{latest:?}");
+    }
+}
+
+#[cfg(test)]
+mod claims_keep_their_workspace {
+    use super::*;
+
+    fn rec(seq: u64, actor: &str, persona: &str, op: &str, path: &str, sha: Option<&str>) -> Record {
+        Record::ActorCommit {
+            seq,
+            actor: actor.into(),
+            persona: persona.into(),
+            op: op.into(),
+            path: path.into(),
+            sha256: sha.map(String::from),
+            size: 10,
+            mtime_ms: Some(seq),
+            parent_inode: None,
+            parent_birth_ns: None,
+            replaces_sha256: None,
+            ts_ms: seq,
+        }
+    }
+
+    fn vault(path: &str) -> String {
+        format!("{}/{path}", crate::vault::VAULT_FOLDER)
+    }
+
+    /// `office` and its vault twin both keep a `Report 1.docx`: two files in
+    /// two folders, so two claims, each held to its own content.
+    #[test]
+    fn two_workspaces_writing_one_relative_path_keep_two_claims() {
+        let records = vec![
+            rec(1, "device-a/office", "office", "write", "Report 1.docx", Some("plain")),
+            rec(2, "device-a/vault-office", "vault-office", "write", "Report 1.docx", Some("sealed")),
+        ];
+        let latest = last_committed(&records);
+        assert_eq!(latest.len(), 2, "{latest:?}");
+        assert_eq!(latest["Shared-office/Report 1.docx"].sha256, "plain");
+        assert_eq!(latest[&vault("Shared-office/Report 1.docx")].sha256, "sealed");
+    }
+
+    /// Each device's sqlite app has a workspace of its own: the same file name
+    /// on two devices is two files.
+    #[test]
+    fn each_devices_private_workspace_keeps_its_own_claim() {
+        let records = vec![
+            rec(1, "device-a/sqlite-app", "sqlite-app", "write", "app.db-wal", Some("a-wal")),
+            rec(2, "device-b/sqlite-app", "sqlite-app", "write", "app.db-wal", Some("b-wal")),
+        ];
+        let latest = last_committed(&records);
+        assert_eq!(latest["device-a-sqlite-app/app.db-wal"].sha256, "a-wal");
+        assert_eq!(latest["device-b-sqlite-app/app.db-wal"].sha256, "b-wal");
+    }
+
+    /// The vault twin renaming its own `Docs` moves its claims only; the
+    /// plain workspace's `Docs` is another folder and keeps its claim in place.
+    #[test]
+    fn a_folder_rename_moves_only_its_own_workspaces_claims() {
+        let (plain, sealed) = ("device-a/office", "device-a/vault-office");
+        let records = vec![
+            rec(1, plain, "office", "write", "Docs/a.txt", Some("aa")),
+            rec(2, sealed, "vault-office", "write", "Docs/b.txt", Some("bb")),
+            rec(3, sealed, "vault-office", "rename", "Docs", None),
+            rec(4, sealed, "vault-office", "rename_into", "Docs2", None),
+        ];
+        let latest = last_committed(&records);
+        assert_eq!(latest["Shared-office/Docs/a.txt"].sha256, "aa", "{latest:?}");
+        assert_eq!(latest[&vault("Shared-office/Docs2/b.txt")].sha256, "bb", "{latest:?}");
+        assert_eq!(latest.len(), 2, "{latest:?}");
     }
 }

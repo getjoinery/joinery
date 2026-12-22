@@ -539,11 +539,12 @@ pub fn unaccounted(records: &[Record], recoverable: &Recoverable) -> BTreeSet<St
 /// (two programs writing one database is a corrupt file, not a sync bug), and
 /// everyone else shares. `orchestrate::run` decides that, and this has to agree
 /// with it — disagree and every claim looks dead, which would turn the guard
-/// below into a switch that quietly disables half the oracle.
+/// below into a switch that quietly disables half the oracle. The claims are
+/// filed by the same rule (`persona::standing_path`), so this is the claim's
+/// own key.
 fn standing_key(claim: &journal::Committed, personality: &Personality) -> String {
     let device = claim.actor.split('/').next().unwrap_or_default();
-    let workspace = crate::persona::workspace(device, &claim.persona);
-    tree::key_for(&format!("{workspace}/{}", claim.path), personality)
+    tree::key_for(&crate::persona::standing_path(device, &claim.persona, &claim.path), personality)
 }
 
 /// Every path a file is standing at, across the whole fleet, keyed for
@@ -2559,6 +2560,34 @@ mod tests {
             &Personality::linux(),
         );
         assert!(still_there.ok, "{}", still_there.detail);
+    }
+
+    #[test]
+    fn a_lost_remote_file_is_reported_where_it_stands() {
+        // The remote user's paths start at the server's root (its home folder
+        // `Web` is a top-level folder), so its files stand at `Web/...` on every
+        // disk. Looked for under a workspace, a lost one was a path nothing is at
+        // and was dropped unjudged.
+        let records = vec![Record::ActorCommit {
+            seq: 1,
+            actor: crate::persona::REMOTE_USER.into(),
+            persona: crate::persona::REMOTE_USER.into(),
+            op: "remote_upload".into(),
+            path: "Web/web-001.txt".into(),
+            sha256: Some("rr".into()),
+            size: 10,
+            mtime_ms: None,
+            parent_inode: None,
+            parent_birth_ns: None,
+            replaces_sha256: None,
+            ts_ms: 1,
+        }];
+        let live: BTreeSet<String> = [tree::key_for("Web/web-001.txt", &Personality::linux())].into_iter().collect();
+        let (verdict, _losses, coverage) =
+            check_no_loss(&records, &recoverable(&[], &[], &[]), &BTreeSet::new(), &live, &Personality::linux());
+        assert!(!verdict.ok, "{}", verdict.detail);
+        assert!(verdict.detail.contains("Web/web-001.txt"), "{}", verdict.detail);
+        assert_eq!(coverage.at_dead_paths, 0);
     }
 
     #[test]
