@@ -24,6 +24,11 @@
 #     fstab line for a plain device that is not on now; each zeroed, made swap
 #     again under its own UUID, its line behind the marker, its unit masked;
 #     device-mapper swap and swap with no room are kept; a second run is quiet.
+#   - a swap line whose tag no device here carries goes behind the marker,
+#     nofail or not, and nothing is masked; noauto, LVM and a closed
+#     device-mapper line stay, and so does every line when blkid reads nothing.
+#   - fstab that cannot be written is left byte for byte as it was, said, and
+#     tried again; one that is written keeps its mode.
 #   - zeroing is real: the bytes are read back as zero (shred is never used:
 #     Ubuntu 26.04's fails on a block device); one that cannot be zeroed is
 #     said so, never called zeroed, and tried again the next run.
@@ -62,10 +67,14 @@ if [ "$1" = show ] && [ -f "$GATE_T/units" ]; then U="${@: -1}" awk "\$1 == ENVI
 exit 0'
 stub swapoff 'echo "swapoff $*" >> "$GATE_LOG"; d="${1#"$GATE_T/root"}"; [ "$d" = /dev/mapper/cryptswap ] && d=/dev/dm-0; sed -i "\#^$d #d" "$GATE_T/root/proc/swaps"'
 # blkid: the fixture's map of tags to devices (blkmap: TAG=VALUE DEVICE UUID LABEL).
-stub blkid 'if [ "$1" = -s ] && [ "$2" = TYPE ]; then [ -f "$GATE_T/notswap" ] && echo ext4 || echo swap; exit 0; fi
-m="$GATE_T/blkmap"; [ -f "$m" ] || exit 2
+# It lists the root disk with them unless blkid_blind says it reads nothing;
+# a tag it does not know is exit 2, as is a machine it cannot read.
+stub blkid 'if [ "$1" = -s ] && [ "$2" = TYPE ]; then d="${@: -1}"; [ -e "$d" ] || exit 2; [ -f "$GATE_T/notswap" ] && echo ext4 || echo swap; exit 0; fi
+m="$GATE_T/blkmap"
+if [ "$*" = "-o device" ]; then [ -f "$GATE_T/blkid_blind" ] && exit 2; echo /dev/sda; [ -f "$m" ] && awk "{ print \$2 }" "$m"; exit 0; fi
+[ -f "$m" ] || exit 2
 case "$1" in
-  -o) awk -v t="$4" "\$1 == t { print \$2 }" "$m" ;;
+  -o) awk -v t="$4" "\$1 == t { print \$2; f = 1 } END { exit f ? 0 : 2 }" "$m"; exit $? ;;
   -s) d="${@: -1}"; d="${d#"$GATE_T/root"}"; f=$([ "$2" = UUID ] && echo 3 || echo 4); awk -v d="$d" -v f="$f" "\$2 == d && \$f != \"-\" { print \$f }" "$m" ;;
 esac; exit 0'
 stub shred 'echo "shred $*" >> "$GATE_LOG"; exit 1'
@@ -74,11 +83,14 @@ secret() { for _ in $(seq 1 200); do printf 'vault-key-page '; done > "$1"; }
 state() { local n; n="$(stat -c %s "$1")"; if (( n > 0 )) && cmp -s -n "$n" "$1" /dev/zero; then echo "zeroed $n"; else echo "left $n"; fi; }
 SECRET_SIZE=3000
 stub mkswap 'echo "mkswap $*" >> "$GATE_LOG"'
+# cp: with disk_full, the copy is /dev/full, where every write finds no room.
+stub cp 'if [ -f "$GATE_T/disk_full" ]; then ln -s /dev/full "${@: -1}"; else exec /usr/bin/cp "$@"; fi'
 stub sleep ':'
 stub systemd-detect-virt 'exit 1'
 
 fixture() {  # USED_KB AVAIL_KB
-    rm -rf "$T/root" "$T/pkg_installed" "$T/zram_fails" "$T/apt_fails" "$T/blkmap" "$T/units" "$T/notswap"; : > "$LOG"
+    [ -d "$T/root/etc" ] && chmod 755 "$T/root/etc"
+    rm -rf "$T/root" "$T/pkg_installed" "$T/zram_fails" "$T/apt_fails" "$T/blkmap" "$T/units" "$T/notswap" "$T/blkid_blind" "$T/disk_full"; : > "$LOG"
     R="$T/root"
     mkdir -p "$R/etc/systemd" "$R/proc" "$R/dev/mapper"
     printf '# <target name>\t<source device>\t<key file>\t<options>\ncryptswap /swapfile /dev/urandom swap,cipher=aes-xts-plain64,size=256,nofail\n' > "$R/etc/crypttab"
@@ -193,6 +205,54 @@ out="$(run 2>&1)"
 chk "behind the marker so it stays off at boot, nothing switched off" \
     "$(grep -c '^#joinery-host-swap /dev/sdc' "$T/root/etc/fstab")|$(grep -c '^swapoff' "$LOG")|$(grep -c 'stays off at boot' <<< "$out")" "1|0|1"
 chk "  and zeroed: an earlier boot may have used it" "$(state "$T/root/dev/sdc")|$(grep -c 'zeroed /dev/sdc' <<< "$out")" "zeroed $SECRET_SIZE|1"
+
+echo "=== a swap line for a disk this machine does not have (Linode's image, no swap disk) ==="
+plainfix 500000
+printf 'UUID=gone none swap sw 0 0\nLABEL=lost none swap sw,nofail 0 0\nUUID=later none swap sw,noauto 0 0\n/dev/vg0/swap none swap sw 0 0\n' >> "$T/root/etc/fstab"
+printf 'dev-vg0-swap.swap /dev/vg0/swap\n' > "$T/units"
+out="$(run 2>&1)"
+chk "behind the marker, nofail or not, and said once each" \
+    "$(grep -c -e '^#joinery-host-swap UUID=gone none swap sw 0 0$' -e '^#joinery-host-swap LABEL=lost none swap sw,nofail 0 0$' "$T/root/etc/fstab")|$(grep -c 'is not on this machine' <<< "$out")" "2|2"
+chk "  noauto and LVM lines stay, the root line too; nothing masked, switched off or zeroed" \
+    "$(grep -c -e '^UUID=later none' -e '^/dev/vg0/swap none' -e '^UUID=abc / ext4' "$T/root/etc/fstab")|$(grep -c -e mask -e '^swapoff' -e '^mkswap' "$LOG")|$(grep -c WARNING <<< "$out")" "3|0|0"
+chk "  systemd is told" "$(grep -c '^systemctl daemon-reload$' "$LOG")" "1"
+: > "$LOG"; out="$(run 2>&1)"
+chk "  a second run says nothing and changes nothing" "${#out}|$(grep -c -e mask -e '^mkswap' -e daemon-reload "$LOG")" "0|0"
+plainfix 500000; touch "$T/blkid_blind"
+printf 'UUID=gone none swap sw 0 0\n' >> "$T/root/etc/fstab"
+out="$(run 2>&1)"
+chk "  a blkid that reads nothing is no answer: the line stays" "$(grep -c '^UUID=gone none' "$T/root/etc/fstab")|${#out}" "1|0"
+
+echo "=== fstab that cannot be written stays whole ==="
+plainfix 500000 "/dev/sdb partition 524284 1000 -2"
+secret "$T/root/dev/sdb"
+printf '/dev/sdb none swap sw 0 0\n/dev/sdc none swap sw 0 0\nUUID=gone none swap sw 0 0\n# no newline at the end' >> "$T/root/etc/fstab"
+secret "$T/root/dev/sdc"
+chmod 640 "$T/root/etc/fstab"; cp "$T/root/etc/fstab" "$T/fstab.was"
+chmod 555 "$T/root/etc"
+out="$(run 2>&1)"
+chk "byte for byte as it was, nothing left beside it, warned once" \
+    "$(cmp -s "$T/fstab.was" "$T/root/etc/fstab" && echo same)|$(ls "$T/root/etc" | grep -c joinery-swap)|$(grep -c 'could not write /etc/fstab, so it is as it was' <<< "$out")" "same|0|1"
+chk "  never said to be behind the marker" "$(grep -c -e 'now behind' -e 'kept behind' <<< "$out")" "0"
+chk "  the disk that was on is off and zeroed all the same" \
+    "$(grep -c "^swapoff $T/root/dev/sdb$" "$LOG")|$(state "$T/root/dev/sdb")|$(grep -c 'is off and zeroed' <<< "$out")" "1|zeroed $SECRET_SIZE|1"
+chmod 755 "$T/root/etc"
+out="$(run 2>&1)"
+chk "  the next run that can write does all three, and says so" \
+    "$(grep -c '^#joinery-host-swap ' "$T/root/etc/fstab")|$(grep -c 'now behind' <<< "$out")|$(sed 's/^#joinery-host-swap //' "$T/root/etc/fstab" | diff - <(cat "$T/fstab.was"; echo) >/dev/null && echo rest)" "3|3|rest"
+chk "  and keeps the file's mode" "$(stat -c %a "$T/root/etc/fstab")" "640"
+
+plainfix 500000; touch "$T/disk_full"
+printf 'UUID=gone none swap sw 0 0\n' >> "$T/root/etc/fstab"; cp "$T/root/etc/fstab" "$T/fstab.was"
+out="$(run 2>&1)"
+chk "  no room on the disk for the copy: as it was, and said" \
+    "$(cmp -s "$T/fstab.was" "$T/root/etc/fstab" && echo same)|$(ls "$T/root/etc" | grep -c joinery-swap)|$(grep -c 'could not write /etc/fstab' <<< "$out")|$(grep -c 'now behind' <<< "$out")" "same|0|1|0"
+
+echo "=== a closed device-mapper swap line is left alone ==="
+plainfix 500000
+printf '/dev/mapper/mine none swap sw 0 0\n' >> "$T/root/etc/fstab"
+out="$(run 2>&1)"
+chk "its line as it was, its unit not masked" "$(grep -c '^/dev/mapper/mine none' "$T/root/etc/fstab")|$(grep -c mask "$LOG")|${#out}" "1|0|0"
 
 echo "=== a swap disk with no fstab line left, found by its signature (jeremytunnell-vps) ==="
 plainfix 500000

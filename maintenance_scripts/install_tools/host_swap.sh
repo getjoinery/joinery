@@ -2,6 +2,12 @@
 #
 # host_swap.sh - this host's swap: compressed memory (zram), never a disk.
 #
+# Version: 1.5 - A swap line naming a disk this machine does not have goes behind the marker too. Linode's
+#                image always names its swap disk, and a server made without one waited 90 s for it at
+#                every start, before the network and the site. A line for a device-mapper swap that is
+#                closed is left alone, like an open one. fstab is written beside itself, checked and moved into
+#                place: with no room on the disk it was left empty, and a data root it names was not mounted.
+#                A new server's very first start still waits: nothing of ours is on it yet.
 # Version: 1.4 - A swap disk that is off is zeroed whether or not fstab still names it: one found by its
 #                swap signature (blkid) counts as much as one behind the marker. jeremytunnell-vps's
 #                /dev/sdb had no fstab line left and kept every page.
@@ -46,6 +52,9 @@
 #      and VaultHealth names one that is not dm-crypt. A plain swap that is
 #      off - behind the marker, or any device with a swap signature (blkid) -
 #      is zeroed once and recorded in /var/lib/joinery/host_swap_zeroed.
+#      A line whose tag (UUID= and the like) no device here carries goes
+#      behind the marker as well: the start waits 90 s for it, nofail or not.
+#      One marked noauto is not waited for, and stays.
 #
 # Usage:  host_swap.sh [SITENAME] [SITE_ROOT]
 #         host_swap.sh --machine ROOT
@@ -167,6 +176,7 @@ retire_platform_file
 # --- 3. plain swap goes -----------------------------------------------------
 MARK="#joinery-host-swap "
 ZEROED_LIST="${FS_ROOT}/var/lib/joinery/host_swap_zeroed"   # one path per line, each read back as zero
+FSTAB_WARNED=0  # said once a run
 FAILED_NOW=""   # paths this run could not zero: warned once, tried again next run
 
 # zero_swap PATH: every byte of a swap that is off written as zero, then read
@@ -228,23 +238,59 @@ plain() {
     [[ "$1" == /dev/* ]]
 }
 
-# The fstab swap lines (not commented) naming PATH, by what each resolves to.
+# tag_absent SPEC: SPEC is a tag, and no device on this machine carries it.
+# blkid's 2 also means it could not read, so it counts only from a blkid that
+# lists devices here.
+tag_absent() {
+    case "$1" in UUID=*|LABEL=*|PARTUUID=*|PARTLABEL=*) ;; *) return 1 ;; esac
+    blkid -o device -t "$1" >/dev/null 2>&1
+    (( $? == 2 )) || return 1
+    [[ -n "$(blkid -o device 2>/dev/null)" ]]
+}
+
+# The fstab swap lines (not commented) naming PATH, by what each resolves to;
+# with SPEC, the lines written with exactly that spec, and PATH is not used
+# (a device that is not here resolves to nothing, and so do others). Written to
+# a copy, checked, and moved into place: fstab is whole at every moment, or it
+# mounts nothing at the next start. Fails, with fstab as it was, when the copy
+# could not be written.
 comment_fstab() {
-    local path="$1" n=0 line spec type
+    local path="$1" by_spec="${2:-}" n=0 bad=0 line spec type opts hit
     [[ -f "$FSTAB" ]] || return 0
     local tmp="${FSTAB}.joinery-swap.$$"
-    : > "$tmp"
-    while IFS= read -r line || [[ -n "$line" ]]; do
-        read -r spec _ type _ <<< "$line"
-        if [[ "$line" != \#* && "$type" == "swap" && -n "$spec" && "$(resolve "$spec")" == "$path" ]]; then
-            printf '%s%s\n' "$MARK" "$line" >> "$tmp"
-            n=$((n + 1))
-        else
-            printf '%s\n' "$line" >> "$tmp"
-        fi
-    done < "$FSTAB"
-    if (( n > 0 )); then cat "$tmp" > "$FSTAB"; fi
+    # cp first: the owner and mode are kept.
+    cp -p "$FSTAB" "$tmp" 2>/dev/null || bad=1
+    if (( ! bad )); then
+        {
+            while IFS= read -r line || [[ -n "$line" ]]; do
+                read -r spec _ type opts _ <<< "$line"
+                hit=0
+                if [[ "$line" != \#* && "$type" == "swap" && -n "$spec" ]]; then
+                    if [[ -n "$by_spec" ]]; then
+                        [[ "$spec" == "$by_spec" && ",$opts," != *,noauto,* ]] && hit=1
+                    else
+                        [[ "$(resolve "$spec")" == "$path" ]] && hit=1
+                    fi
+                fi
+                if (( hit )); then
+                    printf '%s%s\n' "$MARK" "$line" || bad=1
+                    n=$((n + 1))
+                else
+                    printf '%s\n' "$line" || bad=1
+                fi
+            done < "$FSTAB"
+        } 2>/dev/null > "$tmp" || bad=1
+    fi
+    if (( ! bad && n == 0 )); then rm -f "$tmp"; return 0; fi
+    if (( ! bad )) && [[ "$(grep -c '' "$tmp" 2>/dev/null)" == "$(grep -c '' "$FSTAB")" ]] \
+        && sync "$tmp" 2>/dev/null && mv -f "$tmp" "$FSTAB"; then
+        sync "$(dirname "$FSTAB")" 2>/dev/null
+        return 0
+    fi
     rm -f "$tmp"
+    (( FSTAB_WARNED )) || warn "could not write ${FSTAB#"$FS_ROOT"}, so it is as it was; tried again next run"
+    FSTAB_WARNED=1
+    return 1
 }
 
 # Every swap unit whose device is PATH, masked: an fstab line's and a GPT
@@ -273,13 +319,14 @@ retire_plain() {
     local zeroed=1
     zero_swap "$path" || { zeroed=0; FAILED_NOW+="${path}"$'\n'; warn "could not zero ${path}: its old pages may still be readable; tried again next run"; }
     remake_swap "$path" "$uuid" "$label"
-    comment_fstab "$path"
+    local kept="; its fstab line is kept behind ${MARK% }"
+    comment_fstab "$path" || kept=""
     mask_units "$path"
     if (( zeroed )); then
         record_zeroed "$path"
-        say "plain swap ${path} ($(( used_kb / 1024 )) MiB held) is off and zeroed: swap is compressed memory only. To keep disk swap, encrypt it (dm-crypt); its fstab line is kept behind ${MARK% }"
+        say "plain swap ${path} ($(( used_kb / 1024 )) MiB held) is off and zeroed: swap is compressed memory only. To keep disk swap, encrypt it (dm-crypt)${kept}"
     else
-        say "plain swap ${path} ($(( used_kb / 1024 )) MiB held) is off, not yet zeroed: swap is compressed memory only. To keep disk swap, encrypt it (dm-crypt); its fstab line is kept behind ${MARK% }"
+        say "plain swap ${path} ($(( used_kb / 1024 )) MiB held) is off, not yet zeroed: swap is compressed memory only. To keep disk swap, encrypt it (dm-crypt)${kept}"
     fi
     retired=1
 }
@@ -300,14 +347,22 @@ if zram_on; then
     if [[ -f "$FSTAB" ]]; then
         # A snapshot: comment_fstab rewrites the file this reads.
         fstab_now="$(cat "$FSTAB")"
-        while read -r spec _ type _; do
+        while read -r spec _ type opts _; do
             [[ "$spec" != \#* && "$type" == "swap" ]] || continue
+            # Device-mapper that is closed: no dm-N to know it by, so by its name.
+            [[ "$spec" == /dev/mapper/* && ! -e "${FS_ROOT}${spec}" ]] && continue
             path="$(resolve "$spec")"
-            [[ -n "$path" ]] || continue
+            if [[ -z "$path" ]]; then
+                [[ ",$opts," != *,noauto,* ]] && tag_absent "$spec" || continue
+                comment_fstab "" "$spec" || continue
+                say "swap ${spec} is not on this machine, and its fstab line is now behind ${MARK% }: every start waited for it"
+                retired=1
+                continue
+            fi
             grep -qxF -- "$path" <<< "$active" && continue
             ptype="partition"; [[ -f "${FS_ROOT}${path}" && "$path" != /dev/* ]] && ptype="file"
             plain "$path" "$ptype" || continue
-            comment_fstab "$path"
+            comment_fstab "$path" || continue
             mask_units "$path"
             say "plain swap ${path} is not on, and its fstab line is now behind ${MARK% } so it stays off at boot"
             retired=1
