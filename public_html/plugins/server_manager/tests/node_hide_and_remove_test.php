@@ -590,7 +590,13 @@ ini_set('error_log', (string)$nhr_log_was);
 $nhr_logged = is_file($nhr_log) ? (string)file_get_contents($nhr_log) : '';
 check(strpos($m_left_notes, 'disconnected itself') !== false && strpos($m_left_notes, 'keeps running') !== false,
 	'removing it says its machine keeps running and is no longer managed from here', $m_left_notes);
-check(strpos($m_left_notes, 'does not hold that account') !== false && strpos($m_left_notes, 'billed until deleted') !== false,
+check(strpos(NodeRemoval::left_running_text(false, CloudAccounts::NOT_RECORDED), 'running at Not recorded') === false
+		&& strpos(NodeRemoval::left_running_text(false, CloudAccounts::NOT_RECORDED), 'No record here says which account') !== false
+		&& strpos(NodeRemoval::left_running_text(true, 'Linode test'), 'keeps running at Linode test') !== false
+		&& strpos(NodeRemoval::left_running_text(true, 'Linode test'), 'billed') === false
+		&& strpos(NodeRemoval::left_running_text(false, 'Linode test'), 'does not hold that account') !== false,
+	'an account on no record is said as that, never named as a place');
+check(strpos($m_left_notes, 'No record here says which account it is in, so nothing here lists the machine any more') !== false && strpos($m_left_notes, 'billed until deleted') !== false,
 	'and, the account not being held here, that nothing here lists the machine any more', $m_left_notes);
 check(strpos($nhr_logged, '[NODE_REMOVE_LEFT_RUNNING] user 1 ') !== false && strpos($nhr_logged, $m_left_slug) !== false
 	&& strpos($nhr_logged, 'address 198.51.100.75') !== false && strpos($nhr_logged, 'naming no management node') !== false,

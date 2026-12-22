@@ -30,6 +30,8 @@
  * The words a rollout needs from each node are declared here
  * (AgentVocabulary: one place, the standard state when a node lacks them).
  *
+ * @version 1.19 - a node whose agent went silent before the rollout started is skipped, not waited for: a machine
+ *                already gone says nothing about the release (silent_skip)
  * @version 1.18 - a rollout takes its nodes one at a time in each node's Deploy order (mgn_rollout_order); a publish
  *                names the nodes it is rolled out to (posted_nodes, node_boxes), the two stage boxes are gone
  * @version 1.17 - a management node in the usual stages republishes and rolls out to its own nodes, and its step
@@ -155,6 +157,33 @@ class StagedRolloutRunner {
 		}
 		return 'not updated: this site has a copy (' . strtolower($copy->status_label()) . '), and a new release would leave the '
 			. 'copy unusable. Switch over to the copy or discard it, then update this site';
+	}
+
+	/**
+	 * Why a node's update is passed over, or null: its agent has been silent
+	 * for as long as opens the plane:agent_silent incident, and since before
+	 * this rollout started, so its silence says nothing about the release. One
+	 * that fell silent since the start is waited for, and halts the rollout.
+	 *
+	 * Never before the release has passed on a node of this rollout (the nodes
+	 * that go first are there to try it, and a silent one tried nothing), never
+	 * a management node (its own nodes would miss the release), and never a
+	 * node something of this rollout is already queued on.
+	 */
+	private static function silent_skip(StagedRollout $rollout, ManagedNode $node, array $steps, $pos): ?string {
+		if (!empty($steps[$pos]['preflight_job_id']) || !empty($steps[$pos]['probes_before'])
+				|| !in_array('passed', array_column($steps, 'verdict'), true)
+				|| $node->is_management_node()) {
+			return null;
+		}
+		$last = strtotime(trim((string)$node->get('mgn_agent_last_poll')) . ' UTC');
+		$started = strtotime((string)$rollout->get('srl_create_time') . ' UTC');
+		if (trim((string)$node->get('mgn_agent_last_poll')) === '' || !$last || !$started || $last >= $started
+				|| time() - $last < IncidentSourceAgentSilent::SILENT_AFTER) {
+			return null;
+		}
+		return 'not updated: its agent has not checked in since ' . gmdate('Y-m-d H:i', $last)
+			. ' UTC, before this rollout started. Update it once it checks in again, or remove the node if its server is gone';
 	}
 
 	/**
@@ -955,7 +984,7 @@ class StagedRolloutRunner {
 				}
 				return;
 			}
-			$passed_over = self::copy_skip($node);
+			$passed_over = self::copy_skip($node) ?? self::silent_skip($rollout, $node, $steps, $pos);
 			if ($passed_over !== null) {
 				$steps[$pos]['verdict'] = 'skipped';
 				$steps[$pos]['reason'] = $passed_over;

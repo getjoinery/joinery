@@ -15,6 +15,8 @@
 # kernel does with the table is the live check's (needs root).
 
 set -u
+# This box's own apt must not hold a tick here.
+export JOINERY_PACKAGE_RUN=no
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 TOOLS="$ROOT/maintenance_scripts/install_tools"
 SYSTOOLS="$ROOT/maintenance_scripts/sysadmin_tools"

@@ -4,7 +4,7 @@
 # tier: safe
 # env: any
 # needs: []
-# timeout: 150
+# timeout: 300
 # covers: [maintenance_scripts/install_tools/host_housekeeping.sh, maintenance_scripts/sysadmin_tools/tune_php_fpm.sh, maintenance_scripts/sysadmin_tools/tune_postgres_memory.sh, maintenance_scripts/sysadmin_tools/_memory_plan.sh, maintenance_scripts/install_tools/_host_files.sh, maintenance_scripts/install_tools/_kernel_settings.sh, public_html/includes/cloudflare_ip_ranges.txt]
 #
 # host_housekeeping.sh (specs/post_release_fleet_defects.md B2) run in its
@@ -303,8 +303,13 @@ out="$(JOINERY_HOUSEKEEPING_ROOT="$R" bash "$SCRIPT" --machine "$T/absent-root" 
 chk "--machine with no such root skips, exit 0" "$rc:$(printf '%s\n' "$out" | grep -c -- '--machine needs the bundle root')" "0:1"
 chk "the flag is the first argument and the root the second" "$(grep -c '^if \[\[ "\${1:-}" == "--machine" \]\]; then$' "$SCRIPT")" "1"
 
+# A fixture machine with these PHP versions: PHP-FPM's program is what says a
+# version is here, not its settings folder.
+php_here() { local r="$1" v; shift; mkdir -p "$r/usr/sbin"; for v in "$@"; do : > "$r/usr/sbin/php-fpm$v"; done; }
+
 echo "=== Host files: written when absent, never over an owner's edit ==="
 RH="$T/hostfiles"
+php_here "$RH" 8.1 8.3 8.5
 mkdir -p "$RH/etc/apache2/mods-available" "$RH/etc/php/8.3/fpm" "$RH/etc/php/8.1/fpm" "$RH/usr/lib/php/8.3"
 printf 'upload_max_filesize = 2M\nmemory_limit = 128M\n;date.timezone =\n;extension=pdo_pgsql\n' > "$RH/usr/lib/php/8.3/php.ini-production"
 printf 'memory_limit = 999M\n' > "$RH/etc/php/8.1/fpm/php.ini"
@@ -917,6 +922,7 @@ chk "no Postfix configuration: nothing to create" "$(printf '%s\n' "$out" | grep
 
 echo "=== PHP-FPM's status listener (specs/slow_request_diagnosis_words.md WP3) ==="
 PF="$T/fpmstatus"
+php_here "$PF" 7.4 8.1 8.3
 mkdir -p "$PF/etc/apache2/conf-enabled" "$PF/etc/php/8.3/fpm/pool.d" "$PF/etc/php/8.1/fpm/pool.d" "$PF/etc/php/7.4/fpm/pool.d"
 touch "$PF/etc/apache2/conf-enabled/php8.3-fpm.conf"
 printf 'stale\n' > "$PF/etc/php/8.1/fpm/pool.d/zz-joinery-status.conf"
@@ -932,8 +938,32 @@ rm -f "$PF/etc/apache2/conf-enabled/php8.3-fpm.conf"
 out="$(JOINERY_HOUSEKEEPING_ROOT="$PF" bash "$SCRIPT" 2>&1)"
 chk "no PHP handed to by Apache: none kept anywhere" "$(ls "$PF"/etc/php/*/fpm/pool.d/zz-joinery-status.conf 2>/dev/null | wc -l)" "0"
 
+echo "=== The settings folder a removed PHP left behind ==="
+# 2026-12-21, dev: PHP 8.3 went with the OS upgrade, an owner's backup file
+# kept /etc/php/8.3 there, and every run tuned, fenced and named that PHP.
+GO="$T/phpgone"; php_here "$GO" 8.5; GS="$T/phpgonesite"
+mkdir -p "$GO/etc/apache2/conf-enabled" "$GO/usr/lib/systemd/system" "$GO/etc/joinery" "$GO/var/www/html/alpha/public_html" "$GS/public_html" \
+    "$GO/etc/php/8.3/fpm/pool.d" "$GO/etc/php/8.3/fpm/conf.d" "$GO/etc/php/8.3/apache2" "$GO/etc/php/8.2/fpm/pool.d" "$GO/etc/php/8.2/fpm/conf.d" \
+    "$GO/etc/php/8.5/fpm/pool.d" "$GO/etc/php/8.5/fpm/conf.d" "$GO/etc/systemd/system/php8.3-fpm.service.d"
+printf '0.8.800\n' > "$GS/public_html/VERSION"
+printf '[Service]\nExecStart=/usr/sbin/php-fpm8.5\n' > "$GO/usr/lib/systemd/system/php8.5-fpm.service"
+printf 'memory_limit = 999M\n' > "$GO/etc/php/8.5/fpm/php.ini"
+: > "$GO/etc/php/8.3/fpm/pool.d/www.conf.bak"; : > "$GO/etc/php/8.3/apache2/php.ini.backup"
+for v in 8.2 8.3 8.5; do for f in pool.d/zz-joinery-memory.conf pool.d/zz-joinery-sandbox.conf conf.d/99-joinery-sandbox.ini; do echo ours > "$GO/etc/php/$v/fpm/$f"; done; done
+echo ours > "$GO/etc/systemd/system/php8.3-fpm.service.d/joinery-sandbox.conf"
+gone() { JOINERY_HOUSEKEEPING_ROOT="$GO" JOINERY_HOUSEKEEPING_SANDBOX='sudo=none jail=answers proof=ok' bash "$SCRIPT" ignored "$GS" 2>&1; }
+out="$(gone)"
+chk "our files go from it and the owner's stay" "$(cd "$GO/etc/php/8.3" && find . -type f | sort | tr '\n' ' ')" "./apache2/php.ini.backup ./fpm/pool.d/www.conf.bak "
+chk "a folder that held only ours goes whole" "$([ -e "$GO/etc/php/8.2" ] && echo kept || echo gone)" "gone"
+chk "said once for each version" "$(grep -c 'settings file(s) of ours for PHP 8\.[23]: that PHP version is no longer here' <<<"$out")" "2"
+chk "its fence settings go too, and the PHP that is here is fenced" "$([ -e "$GO/etc/systemd/system/php8.3-fpm.service.d" ] && echo kept || echo gone)/$([ -f "$GO/etc/systemd/system/php8.5-fpm.service.d/joinery-sandbox.conf" ] && echo fenced)" "gone/fenced"
+chk "the PHP that is here keeps its settings" "$(ls "$GO/etc/php/8.5/fpm/pool.d/zz-joinery-sandbox.conf" "$GO/etc/php/8.5/fpm/conf.d/99-joinery-sandbox.ini" 2>/dev/null | wc -l)" "2"
+out="$(gone)"
+chk "the next run writes nothing there and never names it" "$(cd "$GO/etc/php/8.3" && find . -type f | wc -l)/$(grep -c '8\.3' <<<"$out")" "2/0"
+
 echo "=== PHP's workers and PostgreSQL's memory follow the machine (specs/php_fpm_sizing_bare_metal.md WP4) ==="
 MT="$T/metal"
+php_here "$MT" 8.3
 mkdir -p "$MT/proc" "$MT/usr/bin" "$MT/etc/php/8.3/fpm/pool.d" "$MT/etc/postgresql/16/main/conf.d"
 printf 'MemTotal:        2057216 kB\n' > "$MT/proc/meminfo"    # 2009 MB, one CPU: jeremytunnell.com
 touch "$MT/usr/bin/rspamd"
@@ -1111,6 +1141,7 @@ fi
 
 echo "=== The PHP service's fence (specs/php_service_sandbox.md D1, D8, D11) ==="
 RS="$T/sbx"; SS="$T/sbxsite"
+php_here "$RS" 8.5
 mkdir -p "$RS/etc/php/8.5/fpm/pool.d" "$RS/etc/php/8.5/fpm/conf.d" "$RS/etc/sudoers.d" "$RS/etc/joinery" "$RS/usr/lib/systemd/system" \
     "$RS/var/www/html/alpha/public_html" "$RS/var/www/html/alpha/config/backup-ledger" "$RS/var/www/html/beta/public_html" "$RS/var/www/html/bad name/public_html" "$SS/public_html"
 printf '0.8.800\n' > "$SS/public_html/VERSION"
@@ -1198,6 +1229,7 @@ chk "taking the fence off removes a token a killed run left (review F4)" "$([ -e
 chk "the reason kept for the host report has no apostrophe to lose" "$(cat "$RS/var/lib/joinery/php-sandbox.why" | tr -cd "'" | wc -c)" "0"
 
 RH="$T/sbxold"
+php_here "$RH" 8.5
 mkdir -p "$RH/etc/php/8.5/fpm/pool.d" "$RH/etc/php/8.5/fpm/conf.d" "$RH/etc/sudoers.d" "$RH/etc/joinery" "$RH/usr/lib/systemd/system" \
     "$RH/var/www/html/newer/public_html/includes" "$RH/var/www/html/newer/config" "$RH/var/www/html/older/public_html/includes" "$RH/var/www/html/older/config" \
     "$RH/var/www/html/notsetup/public_html"
@@ -1305,6 +1337,7 @@ chk "the stand-in proof reads the files: a fenced cluster with no compiler file 
 
 echo "=== Web PHP binds system libraries only at start-up (specs/php_service_sandbox.md D10) ==="
 RF="$T/ffi"; SF="$T/ffisite"
+php_here "$RF" 8.5
 mkdir -p "$RF/etc/php/8.5/fpm/conf.d" "$RF/etc/joinery" "$RF/var/www/html/alpha/public_html/includes" "$RF/var/www/html/beta/public_html/includes" "$SF/public_html"
 printf '0.8.800\n' > "$SF/public_html/VERSION"; printf '0.8.799\n' > "$RF/var/www/html/alpha/public_html/VERSION"; printf '0.8.800\n' > "$RF/var/www/html/beta/public_html/VERSION"
 printf "<?php\nclass MlKem768 {\n\tconst BOUND_CLASS = 'JoineryMlKemBound';\n\tconst WHICH = 'alpha';\n}\n" > "$RF/var/www/html/alpha/public_html/includes/MlKem768.php"

@@ -5,6 +5,7 @@
  * Called when a job transitions to 'completed'. Extracts meaningful data
  * from raw command output and updates related records.
  *
+ * @version 1.202 - switching the PHP fence asks for a host report, so the node page says what the machine is now
  * @version 1.201 - host_report keeps postgresql_sandbox (host_report 1.68): whether every PostgreSQL cluster is fenced
  * @version 1.200 - process_php_sandbox_status and process_php_sandbox (agent 1.155.0): the state of a machine's PHP
  *   fence and the answer to switching it, held to fixed sets, plain text and counts
@@ -4183,7 +4184,7 @@ HTML;
 			'unlock_fingerprint' => preg_match('/^[0-9a-f]{16}$/', (string)($data['unlock_fingerprint'] ?? '')) ? $data['unlock_fingerprint'] : '',
 		]));
 		$job->save();
-		self::report_after_data_root_job($job);
+		self::report_after_machine_change($job);
 	}
 
 	/**
@@ -4193,22 +4194,23 @@ HTML;
 	 * are under way; the report then says how far, and the uptime pass keeps
 	 * asking while it does (RunNodeUptimeChecks::data_root_run_under_way).
 	 */
-	private static function process_data_root_encrypt($job) { self::report_after_data_root_job($job); }
-	private static function process_data_root_decrypt($job) { self::report_after_data_root_job($job); }
-	private static function process_data_root_rekey($job) { self::report_after_data_root_job($job); }
-	private static function process_data_root_migrate($job) { self::report_after_data_root_job($job); }
-	private static function process_data_root_recipient($job) { self::report_after_data_root_job($job); }
-	private static function process_data_root_provider_layer($job) { self::report_after_data_root_job($job); }
+	private static function process_data_root_encrypt($job) { self::report_after_machine_change($job); }
+	private static function process_data_root_decrypt($job) { self::report_after_machine_change($job); }
+	private static function process_data_root_rekey($job) { self::report_after_machine_change($job); }
+	private static function process_data_root_migrate($job) { self::report_after_machine_change($job); }
+	private static function process_data_root_recipient($job) { self::report_after_machine_change($job); }
+	private static function process_data_root_provider_layer($job) { self::report_after_machine_change($job); }
 
 	/**
-	 * A data root job ended, so the machine's data root, its escrow holder or
-	 * its sealed copy may have changed, and the node page, the enrolment
-	 * (DataRootEscrowSync) and the address swap's check (IpSwapMove) all read
-	 * the last host report. One is queued now, unless one is already on its
+	 * A job that changed what the host report says about a machine ended: a
+	 * data root job (the data root, its escrow holder, its sealed copy) or the
+	 * PHP fence's switch. The node page, the enrolment (DataRootEscrowSync)
+	 * and the address swap's check (IpSwapMove) all read the last host
+	 * report. One is queued now, unless one is already on its
 	 * way; a report finished before this job ended describes the machine
 	 * before it (B62).
 	 */
-	private static function report_after_data_root_job($job) {
+	private static function report_after_machine_change($job) {
 		$node_id = (int)$job->get('mjb_mgn_managed_node_id');
 		if (!$node_id) {
 			return;
@@ -4514,9 +4516,11 @@ HTML;
 		$job->save();
 	}
 
+	/** The switch: the node page reads the fence and which button to offer from the last host report. */
 	private static function process_php_sandbox($job) {
 		$job->set('mjb_result', json_encode(self::sanitise_php_sandbox(self::script_json($job))));
 		$job->save();
+		self::report_after_machine_change($job);
 	}
 
 	/**

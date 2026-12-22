@@ -367,7 +367,8 @@ check(count(PushSender::queued()) === 1, 'the account\'s apps are sent a push');
 
 $r = DnsRecovery::finish($request['address'], $request['secret']);
 check($r['state'] === 'waiting', 'Finish is refused before the hour', $r['state']);
-check(DnsRecovery::check($request['address'], 'f' . substr($request['secret'], 1))['state'] !== 'waiting',
+$other_secret = ($request['secret'][0] === 'f' ? '0' : 'f') . substr($request['secret'], 1);   // one in sixteen starts with f
+check(DnsRecovery::check($request['address'], $other_secret)['state'] !== 'waiting',
 	'another secret reads nothing of the wait');
 
 dr_elapse($plain);

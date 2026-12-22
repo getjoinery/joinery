@@ -28,6 +28,8 @@
 # without them it is skipped with a logged reason rather than silently passing.
 
 set -uo pipefail
+# This box's own apt must not hold a tick here.
+export JOINERY_PACKAGE_RUN=no
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd)"
 SCRIPT="$ROOT/maintenance_scripts/sysadmin_tools/remove_account.sh"

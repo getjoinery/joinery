@@ -23,6 +23,8 @@
 #   - the dispatcher (utils/root_request.php) is never reached for this kind.
 
 set -u
+# This box's own apt must not hold a tick here.
+export JOINERY_PACKAGE_RUN=no
 TOOLS="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)/maintenance_scripts/install_tools"
 RUNNER="$TOOLS/_plugin_installers_start.sh"
 T=$(mktemp -d)
@@ -179,6 +181,34 @@ out=$(JOINERY_ACTIVE_PLUGINS=alphap timeout 120 bash "$T/nogate.sh" --when-chang
 chk "with an installer request beside it, both are carried out" "$(exitcode done "$N-e0000002"):$(exitcode done "$N-e0000003")" "0:0"
 h_at="$(cat "$T/helper.at")"; i_at="$(cat "$T/installer.at")"
 chk "and the helper ran before the converge's installer" "$( [ -n "$h_at" ] && [ -n "$i_at" ] && [ "$h_at" -lt "$i_at" ] && echo first || echo late)" "first"
+
+echo "== a plugin's off leaves the next tick to converge in full =="
+# The site saves the switch-off only after the answer, so the tick that ran it
+# may still read the plugin as on; one back on by the next tick gets its host
+# part back then, not a day later.
+tick() { JOINERY_ACTIVE_PLUGINS=alphap timeout 120 bash "$T/nogate.sh" --when-changed --site-root="$T" 2>&1; }
+rm -f "$H/office-editor-ctl"; helper office-editor-ctl 'echo "$1"'
+tick >/dev/null; : > "$T/installer.at"
+chk "a tick with nothing changed converges nothing" "$(tick | grep -c converging):$(test -s "$T/installer.at" && echo ran || echo quiet)" "0:quiet"
+request "$N-e0000004" '{"helper":"office-editor-ctl","argv":["off"]}'
+out="$(tick)"
+chk "off is carried out" "$(exitcode done "$N-e0000004")" "0"
+chk "and the tick that carried it out converges nothing" "$(printf '%s\n' "$out" | grep -c converging):$(test -s "$T/installer.at" && echo ran || echo quiet)" "0:quiet"
+tick >/dev/null
+chk "and the tick after it runs the installer of a plugin that is on" "$(test -s "$T/installer.at" && echo ran || echo quiet)" "ran"
+: > "$T/installer.at"; tick >/dev/null
+chk "once, and not at every tick" "$(test -s "$T/installer.at" && echo ran || echo quiet)" "quiet"
+helper joinery-mail-listener 'echo "$1"'
+request "$N-e0000006" '{"helper":"joinery-mail-listener","argv":["off"]}'
+tick >/dev/null; tick >/dev/null
+chk "the listener's off, which no installer undoes, starts none" "$(exitcode done "$N-e0000006"):$(test -s "$T/installer.at" && echo ran || echo quiet)" "0:quiet"
+request "$N-e0000007" '{"helper":"office-editor-ctl","argv":["off","now"]}'
+tick >/dev/null; tick >/dev/null
+chk "nor does an off that is refused" "$(exitcode failed "$N-e0000007"):$(test -s "$T/installer.at" && echo ran || echo quiet)" "2:quiet"
+request "$N-e0000005" '{"helper":"office-editor-ctl","argv":["off"]}'
+JOINERY_ACTIVE_PLUGINS=alphap timeout 120 bash "$T/nogate.sh" --site-root="$T" >/dev/null 2>&1
+: > "$T/installer.at"; tick >/dev/null
+chk "the same after a full run that carried out an off" "$(test -s "$T/installer.at" && echo ran || echo quiet)" "ran"
 
 echo "== a request that lands during the pass is carried out in it =="
 # The helper itself queues the next request, as a press during the pass would.

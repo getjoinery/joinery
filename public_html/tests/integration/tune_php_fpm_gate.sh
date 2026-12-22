@@ -55,10 +55,11 @@ for f in "$FPM" "$PG" "$TOOLS/_memory_plan.sh"; do
     chk "$(basename "$f") parses" "$(bash -n "$f" 2>/dev/null && echo yes || echo no)" "yes"
 done
 
-mkdir -p "$T/php/8.5/fpm/pool.d" "$T/php/8.3/fpm/pool.d"
+mkdir -p "$T/etc/php/8.5/fpm/pool.d" "$T/etc/php/8.3/fpm/pool.d"
+mkdir -p "$T/usr/sbin" "$T/usr/lib/systemd/system"; : > "$T/usr/sbin/php-fpm8.5"; : > "$T/usr/lib/systemd/system/php8.3-fpm.service"
 # The budget table pins memory alone: 16 CPUs hold up to 128 workers.
 export MEMORY_PLAN_CPUS=16
-fpm() { FPM_ROOT="$T/php" bash "$FPM" "$@" 2>&1; }
+fpm() { FPM_ROOT="$T/etc/php" bash "$FPM" "$@" 2>&1; }
 children_for() { fpm --dry-run --ram-mb="$1" | sed -n 's/^pm.max_children = //p'; }
 
 echo "== workers follow the budget =="
@@ -128,10 +129,10 @@ fi
 echo "== writing, and writing nothing the second time =="
 out="$(fpm --no-restart --ram-mb=512)"
 chk "both PHP versions written, named by version" "$(echo "$out" | grep '^Written for PHP')" "Written for PHP 8.3 8.5"
-chk "8.5's drop-in names 7 workers" "$(grep -c '^pm.max_children = 7$' "$T/php/8.5/fpm/pool.d/zz-joinery-memory.conf")" "1"
-chk "8.3's drop-in is the same file" "$(cmp -s "$T/php/8.5/fpm/pool.d/zz-joinery-memory.conf" "$T/php/8.3/fpm/pool.d/zz-joinery-memory.conf" && echo same)" "same"
+chk "8.5's drop-in names 7 workers" "$(grep -c '^pm.max_children = 7$' "$T/etc/php/8.5/fpm/pool.d/zz-joinery-memory.conf")" "1"
+chk "8.3's drop-in is the same file" "$(cmp -s "$T/etc/php/8.5/fpm/pool.d/zz-joinery-memory.conf" "$T/etc/php/8.3/fpm/pool.d/zz-joinery-memory.conf" && echo same)" "same"
 chk "a re-run writes nothing" "$(fpm --no-restart --ram-mb=512 | tail -1)" "Already tuned; nothing written."
-chk "a new budget rewrites it" "$(fpm --no-restart --ram-mb=1024 >/dev/null; grep -c '^pm.max_children = 17$' "$T/php/8.5/fpm/pool.d/zz-joinery-memory.conf")" "1"
+chk "a new budget rewrites it" "$(fpm --no-restart --ram-mb=1024 >/dev/null; grep -c '^pm.max_children = 17$' "$T/etc/php/8.5/fpm/pool.d/zz-joinery-memory.conf")" "1"
 
 echo "== PostgreSQL's limit is read without PAM, and a failed read lifts no cap =="
 chk "never su or runuser (a PAM session pair in auth.log every minute)" "$(grep -v '^[[:space:]]*#' "$FPM" | grep -c -E '\bsu -|\brunuser\b')" "0"
@@ -140,6 +141,10 @@ chk "a failed read leaves the drop-in before anything is written" \
 
 echo "== refusals =="
 chk "a bad --ram-mb is refused" "$(fpm --dry-run --ram-mb=lots >/dev/null; echo $?)" "1"
+mkdir -p "$T/etc/php/8.1/fpm/pool.d"
+fpm --no-restart --ram-mb=1024 >/dev/null
+chk "a settings folder whose PHP-FPM was removed gets nothing" "$(ls "$T/etc/php/8.1/fpm/pool.d" | wc -l)" "0"
+rm -rf "${T:?}/etc/php/8.1"
 chk "no pool directory is exit 1" "$(FPM_ROOT="$T/none" bash "$FPM" --dry-run --ram-mb=512 >/dev/null 2>&1; echo $?)" "1"
 
 echo "== php-fpm reads the drop-in over www.conf =="
@@ -148,7 +153,7 @@ if [ -n "$BIN" ]; then
     mkdir -p "$T/real/pool.d"
     printf '[global]\npid = %s/real/fpm.pid\nerror_log = %s/real/err.log\ninclude = %s/real/pool.d/*.conf\n' "$T" "$T" "$T" > "$T/real/fpm.conf"
     printf '[www]\nlisten = 127.0.0.1:9\npm = dynamic\npm.max_children = 5\npm.start_servers = 2\npm.min_spare_servers = 1\npm.max_spare_servers = 3\n' > "$T/real/pool.d/www.conf"
-    cp "$T/php/8.5/fpm/pool.d/zz-joinery-memory.conf" "$T/real/pool.d/"
+    cp "$T/etc/php/8.5/fpm/pool.d/zz-joinery-memory.conf" "$T/real/pool.d/"
     chk "the configuration is valid" "$("$BIN" -t -y "$T/real/fpm.conf" > /dev/null 2>&1 && echo valid)" "valid"
     chk "the pool runs 17 workers, not the packaged 5" "$("$BIN" -tt -y "$T/real/fpm.conf" 2>&1 | grep -o 'pm.max_children = [0-9]*' | tail -1)" "pm.max_children = 17"
 

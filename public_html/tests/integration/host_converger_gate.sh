@@ -42,6 +42,8 @@ chk() {
     fi
 }
 
+# This box's own apt must not hold a tick here; the package-run rows say yes.
+export JOINERY_PACKAGE_RUN=no
 mkdir -p "$T/public_html/plugins" "$T/config" "$T/cache"
 # A real site carries its own maintenance_scripts, and that is where the runner
 # resolves its installers from — not from wherever the runner itself was
@@ -82,8 +84,12 @@ bash "$RUNNER" --site-root="$T" >/dev/null 2>&1   # a plain run that cannot read
 # next tick sees "unchanged". Mirrors converge_hash() in the runner: VERSION,
 # every script in the fixture's install_tools with its owner and mode, the
 # vhost templates and their history, every plugin manifest and sandboxed
-# manifest, the active-plugin list (unreachable here), and the database user
-# lines of this machine's site configs.
+# manifest, the active-plugin list (unreachable here), the PHP-FPM versions in
+# the fixture's own root, and the database user lines of this machine's site
+# configs.
+export JOINERY_PHP_ROOT="$T/phproot"
+mkdir -p "$JOINERY_PHP_ROOT/usr/sbin" "$JOINERY_PHP_ROOT/usr/lib/systemd/system"
+: > "$JOINERY_PHP_ROOT/usr/sbin/php-fpm8.5"
 expected_stamp() {
     local tools="$T/maintenance_scripts/install_tools"
     { cat "$T/public_html/VERSION" "$tools"/*.sh "$tools"/default_*.conf "$tools"/vhost_history/*.conf 2>/dev/null
@@ -91,12 +97,35 @@ expected_stamp() {
       for m in "$T"/public_html/plugins/*/plugin.json; do [ -f "$m" ] && cat "$m"; done
       for m in "$T"/public_html/plugins/*/manifest.json; do [ -f "$m" ] && cat "$m"; done
       echo "db-unreachable"
+      echo "$JOINERY_PHP_ROOT/usr/sbin/php-fpm8.5"
       grep -h "settings\['dbusername" /var/www/html/*/config/Globalvars_site.php 2>/dev/null; } | sha256sum | cut -d' ' -f1
 }
 expected_stamp > "$STAMP"
 out=$(bash "$RUNNER" --when-changed --site-root="$T" 2>&1)
 chk "runs nothing" "$(echo "$out" | grep -c 'core installers: running')" "0"
 chk "prints nothing" "${#out}" "0"
+
+echo "== a PHP version arriving or leaving converges; a file of a package run in progress does not =="
+: > "$JOINERY_PHP_ROOT/usr/sbin/php-fpm8.6.dpkg-new"
+expected_stamp > "$STAMP"; printf '%s converged\n' "$(date -u +%s)" > "$LAST"
+out=$(bash "$RUNNER" --when-changed --site-root="$T" 2>&1)
+chk "a half-unpacked program is not a version" "$(echo "$out" | grep -c 'core installers: running')" "0"
+: > "$JOINERY_PHP_ROOT/usr/lib/systemd/system/php8.6-fpm.service"
+before=$(cat "$STAMP")
+out=$(JOINERY_PACKAGE_RUN=yes bash "$RUNNER" --when-changed --site-root="$T" 2>&1)
+chk "a change waits while a package run is under way" "$(echo "$out" | grep -c 'core installers: running')|$(echo "$out" | grep -c 'waits for the package run')" "0|1"
+chk "  and its stamp stays, so the next tick asks again" "$(cat "$STAMP")" "$before"
+kept=$(cat "$LAST"); printf '%s converged\n' "$(( $(date -u +%s) - 90000 ))" > "$LAST"
+out=$(JOINERY_PACKAGE_RUN=yes bash "$RUNNER" --when-changed --site-root="$T" 2>&1)
+chk "  but not past a day" "$(echo "$out" | grep -c 'core installers: running')" "$CORE_COUNT"
+printf '%s\n' "$before" > "$STAMP"; printf '%s\n' "$kept" > "$LAST"
+out=$(bash "$RUNNER" --when-changed --site-root="$T" 2>&1)
+chk "a PHP that arrived runs the installers" "$(echo "$out" | grep -c 'core installers: running')" "$CORE_COUNT"
+rm -f "$JOINERY_PHP_ROOT"/usr/lib/systemd/system/php8.6-fpm.service "$JOINERY_PHP_ROOT"/usr/sbin/php-fpm8.6.dpkg-new "$JOINERY_PHP_ROOT/usr/sbin/php-fpm8.5"
+expected_stamp > "$STAMP"; printf '%s converged\n' "$(date -u +%s)" > "$LAST"
+out=$(bash "$RUNNER" --when-changed --site-root="$T" 2>&1)
+chk "a PHP that left runs them too" "$(echo "$out" | grep -c 'core installers: running')" "$CORE_COUNT"
+: > "$JOINERY_PHP_ROOT/usr/sbin/php-fpm8.5"
 
 echo "== a changed release converges =="
 echo 0.8.385 > "$T/public_html/VERSION"
@@ -158,6 +187,9 @@ printf '{"kind":"write_agent_files","args":{},"requested_at":%s}\n' "$(date -u +
 out=$(bash "$RUNNER" --when-changed --site-root="$T" 2>&1)
 chk "a queued request makes the run converge" \
     "$(echo "$out" | grep -c 'converging.*a root request is queued')" "1"
+printf 'other\n' > "$STAMP"
+chk "  and does not wait for a package run, though a change would" \
+    "$(JOINERY_PACKAGE_RUN=yes bash "$RUNNER" --when-changed --site-root="$T" 2>&1 | grep -c 'converging.*a root request is queued')" "1"
 chk "and the queue is checked before the stamp exit" \
     "$( [ "$(grep -n 'REQUESTS_WAITING=0' "$RUNNER" | cut -d: -f1)" -lt "$(grep -n 'Nothing changed, nothing queued' "$RUNNER" | cut -d: -f1)" ] && echo yes )" "yes"
 rm -f "$T/cache/root_requests"/*.json

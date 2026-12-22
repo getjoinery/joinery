@@ -17,6 +17,8 @@
 # temporary folder, and an install_agent.sh stub that writes an entry there.
 
 set -u
+# This box's own apt must not hold a tick here.
+export JOINERY_PACKAGE_RUN=no
 TOOLS="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)/maintenance_scripts/install_tools"
 RUNNER="$TOOLS/_plugin_installers_start.sh"
 T=$(mktemp -d)
@@ -73,7 +75,7 @@ chk "the folder's mtime is unchanged after a tick" "$(stat -c %Y "$CD")" "$befor
 
 echo "== the settle is wired to every exit =="
 chk "set as the run's exit trap after the lock" "$(grep -c "^trap 'cron_d_settle' EXIT$" "$RUNNER")" "1"
-chk "and kept when the converge sets its own" "$(grep -c "trap 'record_last \"\${CONVERGE_OUTCOME}\"; cron_d_settle' EXIT" "$RUNNER")" "1"
+chk "and kept when the converge sets its own" "$(grep -cE "^ +trap 'record_last \"\\$\{CONVERGE_OUTCOME\}\"; (.*; )?cron_d_settle' EXIT$" "$RUNNER")" "1"
 chk "no other EXIT trap replaces it" "$(grep -E "^\s*trap .* EXIT" "$RUNNER" | grep -vc cron_d_settle)" "0"
 
 echo

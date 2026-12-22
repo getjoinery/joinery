@@ -3,7 +3,13 @@
 # _plugin_installers_start.sh - run the platform's host installers: core's
 # first, then every active plugin's.
 #
+# Version: 2.76 - a PHP-FPM version arriving or leaving converges on the next tick, not the daily run: a PHP that
+#                 came back had no fence, no status listener and the packaged pool until then. A change waits
+#                 for a package run under way to end: dpkg puts the program there before it sets the package up.
 # Version: 2.75 - render_vhost.sh is a host installer too: a container host keeps its sites' proxy vhosts current.
+# Version: 2.74 - an off carried out for a plugin leaves no converge stamp, so the next tick converges in full: the
+#                 stamp named the plugin as on (the site saves its switch-off only after the answer), and a
+#                 plugin back on within the minute kept its host part off until the daily run.
 # Version: 2.73 - review of 2.72: a helper is killed ten seconds after its time is up (timeout -k); a request's
 #                 kind is read under a clock, the file still being in the web user's folder; only a file
 #                 with a request id's name counts as unseen; the listener and the editor's command take
@@ -2112,6 +2118,24 @@ active_plugins_for_hash() {
     fi
 }
 
+# Which PHP-FPM versions are on this machine, by the two paths housekeeping's
+# php_fpm_here reads. JOINERY_PHP_ROOT is a gate's fixture; nothing in a root
+# timer's environment sets it.
+php_fpm_versions_for_hash() {
+    ls -d "${JOINERY_PHP_ROOT:-}"/usr/sbin/php-fpm* "${JOINERY_PHP_ROOT:-}"/usr/lib/systemd/system/php*-fpm.service 2>/dev/null \
+        | grep -E '/(php-fpm[0-9]+\.[0-9]+|php[0-9]+\.[0-9]+-fpm\.service)$' || true
+}
+
+# Is apt or dpkg at work on this machine? unattended-upgrade is found by its
+# command line: its process name, cut to 15 characters, is also that of its
+# shutdown helper, which always runs. JOINERY_PACKAGE_RUN (yes or no) is a
+# gate's fixture; nothing in a root timer's environment sets it.
+package_run_under_way() {
+    case "${JOINERY_PACKAGE_RUN:-}" in yes) return 0 ;; no) return 1 ;; esac
+    pgrep -x 'apt-get|apt|dpkg|aptitude' >/dev/null 2>&1 \
+        || pgrep -f 'unattended-upgrade( |$)' >/dev/null 2>&1
+}
+
 converge_hash() {
     {
         # What "the release changed" means here: a site's VERSION, or the
@@ -2132,6 +2156,9 @@ converge_hash() {
         # A sandboxed plugin's manifest: one arriving or leaving is a change.
         for m in "${PUBLIC_HTML}"/plugins/*/manifest.json; do [[ -f "${m}" ]] && cat "${m}"; done
         echo "${ACTIVE_PLUGINS_FOR_HASH:-}"
+        # A PHP installed, removed or put back: housekeeping writes its fence,
+        # pool size and status listener, or takes ours out of what it left.
+        php_fpm_versions_for_hash
         # Which database user each site here signs in as: a site moved off
         # postgres (site_db_role.sh) is what lets host housekeeping switch root
         # to peer sign-in (_pg_admin.sh), so that edit converges within the
@@ -2358,6 +2385,21 @@ host_helper_verbs() {
 # Carries out one host_helper request, its output going to the request's
 # transcript. FILE is the request, already root's (in running/). Returns the
 # helper's own exit code, or 2 when the request was refused and nothing ran.
+#
+# HELPER_SWITCHED_OFF: this run carried out the off a plugin sends as it is
+# switched off, whose host part its installer puts back (HELPERS_OFF_WITH_PLUGIN).
+# Not the mail listener's or the mail gateway's: each follows a switch of its
+# own, which no installer turns on again. The site saves that the plugin is off
+# only after it has the answer, and an off that waited behind an upgrade can run
+# after the plugin is back on, so what this run knows of which plugins are on may
+# be wrong either way. It ends without a stamp (stamp_after_off): the next tick
+# converges in full, with the plugins as they are by then. This run starts no
+# converge for it.
+HELPERS_OFF_WITH_PLUGIN="office-editor-ctl"
+HELPER_SWITCHED_OFF=0
+stamp_after_off() {
+    [[ "${HELPER_SWITCHED_OFF}" == "0" ]] || rm -f -- "${STAMP_FILE:?}" 2>/dev/null || true
+}
 run_host_helper_request() {
     local file="$1" helper verbs path word input rc=0 found=0
     local -a words=()
@@ -2443,6 +2485,9 @@ run_host_helper_request() {
         rm -f -- "${input}"
         echo "host_helper: ${path} is not root's own file - nothing ran"
         return 2
+    fi
+    if [[ "${words[0]}" == "off" && " ${HELPERS_OFF_WITH_PLUGIN} " == *" ${helper} "* ]]; then
+        HELPER_SWITCHED_OFF=1
     fi
     # -k: a helper that ignores the first signal is killed ten seconds later,
     # so none can hold the runner's lock past its time.
@@ -2693,11 +2738,23 @@ if [[ "${WHEN_CHANGED}" == "1" ]]; then
         done
     fi
     mkdir -p "${STATE_DIR}" 2>/dev/null || true
+    # A change waits while a package run is under way: a PHP just unpacked is
+    # not set up yet, and an installer that needs apt would find it locked and
+    # not be tried again for a day. The stamp stays as it was, so the next tick
+    # asks again; a run that is a day old, or never was, does not wait.
+    CHANGE_WAITS=0
+    if [[ "${REQUESTS_WAITING}" == "0" ]] \
+       && [[ "${last_hash}" != "${CONVERGE_NOW_HASH}" ]] \
+       && (( now - ${last_time:-0} < CONVERGE_MAX_AGE )) \
+       && package_run_under_way; then
+        CHANGE_WAITS=1
+        echo "host converger: $(date -u '+%Y-%m-%d %H:%M:%S') ${SITENAME} has a change to converge; it waits for the package run under way to end"
+    fi
 
     if [[ "${REQUESTS_WAITING}" == "0" ]] \
-       && [[ "${last_hash}" == "${CONVERGE_NOW_HASH}" ]] \
+       && [[ "${last_hash}" == "${CONVERGE_NOW_HASH}" || "${CHANGE_WAITS}" == "1" ]] \
        && (( now - ${last_time:-0} < CONVERGE_MAX_AGE )); then
-        # Nothing changed, nothing queued, the last run is fresh: this tick
+        # Nothing changed, nothing queued, the last run is fresh, or a change waits: this tick
         # costs a hash, one directory read and the kernel settings read, the
         # certificate summary when it is due, and the code check once an hour.
         kernel_settings_hold
@@ -2712,6 +2769,7 @@ if [[ "${WHEN_CHANGED}" == "1" ]]; then
         # A helper request that landed while this tick ran: systemd does not
         # start a running service again, so it would wait a minute.
         requests_unseen && run_root_requests helpers
+        stamp_after_off
         exit 0
     fi
     if [[ "${REQUESTS_WAITING}" == "1" ]]; then
@@ -2729,7 +2787,7 @@ if [[ "${WHEN_CHANGED}" == "1" ]]; then
     # A permissions sweep that failed this tick (apply_tree_permissions, above)
     # is what this run records, not overwritten by the converge that follows.
     [[ "${CONVERGE_OUTCOME:-}" == "permissions-failed" ]] || CONVERGE_OUTCOME="converged"
-    trap 'record_last "${CONVERGE_OUTCOME}"; cron_d_settle' EXIT
+    trap 'record_last "${CONVERGE_OUTCOME}"; stamp_after_off; cron_d_settle' EXIT
 fi
 
 # --- A full run of a site's installers is a converge ------------------------
@@ -2863,5 +2921,6 @@ if [[ -n "${FULL_RUN_HASH}" && "${CONVERGE_OUTCOME:-}" == "converged" ]]; then
     printf '%s\n' "${FULL_RUN_HASH}" > "${STAMP_FILE}" 2>/dev/null || true
     record_last "converged"
 fi
+stamp_after_off
 
 exit 0

@@ -1514,6 +1514,7 @@ S=/var/www/html/encsite
 mkdir -p "$R/dev/mapper"; : > "$R/dev/mapper/joinery-data"
 rm -f "$SD/tmp.mount"
 mkdir -p "$R/var/log/apt" "$R/var/lib/php/sessions" "$R/etc/php/8.3/fpm/conf.d" "$R/usr/lib/systemd/system"
+mkdir -p "$R/usr/sbin" "$R/etc/php/8.1/fpm/conf.d"; : > "$R/usr/sbin/php-fpm8.3"   # 8.1: only the folder a removed PHP left
 printf '[Unit]\nDescription=Record System Boot/Shutdown in UTMP\nDefaultDependencies=no\nRequiresMountsFor=/var/log/wtmp\nBefore=sysinit.target\n\n[Service]\nType=oneshot\nExecStart=/usr/lib/systemd/systemd-update-utmp reboot\n' > "$R/usr/lib/systemd/system/systemd-update-utmp.service"
 printf '[Unit]\nDescription=Flush Journal to Persistent Storage\nDefaultDependencies=no\nRequiresMountsFor=/var/log/journal /var/lib/x\n\n[Service]\nExecStart=journalctl --flush\n' > "$R/usr/lib/systemd/system/systemd-journal-flush.service"
 echo boot > "$R/var/log/syslog"; echo history > "$R/var/log/apt/history.log"; echo s > "$R/var/lib/php/sessions/sess_1"
@@ -1559,6 +1560,7 @@ chk "no core dumps: none in systemd, none from the kernel" \
     "$(grep -c '^DefaultLimitCORE=0$' "$R/etc/systemd/system.conf.d/joinery-data-root.conf")|$(grep -c '^Storage=none$' "$R/etc/systemd/coredump.conf.d/joinery-data-root.conf")|$(grep -c '^kernel.core_pattern=|/bin/false$' "$R/etc/sysctl.d/60-joinery-data-root.conf")" "1|1|1"
 chk "/tmp in memory from the next boot (enabled, not started)" \
     "$(grep -c -e '^What=tmpfs$' -e '^Where=/tmp$' -e '^Options=mode=1777,strictatime,nosuid,nodev,size=50%%,nr_inodes=1m$' "$SD/tmp.mount")|$(grep -c '^systemctl enable tmp.mount$' "$LOG")|$(grep -c '^systemctl start tmp.mount' "$LOG")" "3|1|0"
+chk "and none for the settings folder a removed PHP left behind" "$(ls "$R/etc/php/8.1/fpm/conf.d" | wc -l)" "0"
 chk "PHP's temporary files go to the data root, and PHP-FPM is reloaded for it" \
     "$(grep -c -e '^upload_tmp_dir = /var/lib/php/tmp$' -e '^sys_temp_dir = /var/lib/php/tmp$' "$R/etc/php/8.3/fpm/conf.d/99-joinery-data-root.ini")|$(grep -c '^systemctl try-reload-or-restart php8.3-fpm.service$' "$LOG")" "2|1"
 chk "the root disk's /var/log underneath stays writable, for the boot's early writers" "$(stat -c %a "$T/hidden/var/log")" "$(stat -c %a "$R/srv/joinery/log")"

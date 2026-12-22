@@ -4,6 +4,9 @@
 # configured and RUNNING, and Apache logging the real client, so that a ban
 # lands on an attacker and never on a proxy.
 #
+# Version: 1.71 - a PHP version is here only while its PHP-FPM is (php_fpm_here): the settings folder an OS upgrade
+#               leaves behind was tuned, fenced and named on every run. The platform's own files in such a folder
+#               are removed, and the folder when that empties it (php_sweep_gone); anyone else's stay
 # Version: 1.70 - section 12: a site's config/backup-ledger is among the folders PHP may write (a backup started
 #               from the Backups page runs inside the fence and could not record what it uploaded), and the fence
 #               settings of a PHP version no longer here are removed; section 5: a cluster with no connection
@@ -945,6 +948,37 @@ if [[ "${RUN_SYSTEM}" == 1 ]] && command -v sshd >/dev/null 2>&1; then
 fi
 
 section_mark "4. Host files, written when absent"
+
+# Is this version's PHP-FPM on the machine? Its settings folder does not say so:
+# removing the package leaves /etc/php/<version> behind while any file of ours
+# or the owner's is in it. The program or its service file does.
+php_fpm_here() {  # VERSION
+    [[ -e "${FS_ROOT}/usr/sbin/php-fpm$1" || -e "${FS_ROOT}/usr/lib/systemd/system/php$1-fpm.service" ]]
+}
+
+# The platform's own files in the settings folder of a PHP version that is no
+# longer here, each written by name by a script of ours; the folders go when
+# that empties them. The owner's files stay. A new file of ours in a PHP
+# settings folder is added to this list too, or the folder never empties.
+php_sweep_gone() {
+    local d v f n
+    for d in "${FS_ROOT}"/etc/php/*/fpm; do
+        [[ -d "${d}" ]] || continue
+        v="$(basename "$(dirname "${d}")")"
+        [[ "${v}" =~ ^[0-9]+\.[0-9]+$ ]] || continue
+        php_fpm_here "${v}" && continue
+        n=0
+        for f in pool.d/zz-joinery-status.conf pool.d/zz-joinery-memory.conf pool.d/zz-joinery-sandbox.conf \
+                 conf.d/99-joinery-sandbox.ini conf.d/99-joinery-ffi.ini conf.d/99-joinery-data-root.ini; do
+            [[ -e "${d}/${f}" || -L "${d}/${f}" ]] || continue
+            rm -f -- "${d:?}/${f}" 2>/dev/null && n=$((n + 1))
+        done
+        [[ "${n}" == 0 ]] && continue
+        rmdir "${d}/pool.d" "${d}/conf.d" "${d}" "${d%/fpm}" 2>/dev/null || true
+        say "removed ${n} settings file(s) of ours for PHP ${v}: that PHP version is no longer here"
+    done
+}
+php_sweep_gone
 # --- 4. Host files, written when absent ---------------------------------------
 # The files install.sh once wrote and nothing rewrote (specs/agent_recipes_and_
 # vocabulary.md, "Host files"): the event MPM's sizing, the journal's cap, and
@@ -1029,8 +1063,8 @@ if [[ -f "${SCRIPT_DIR}/_host_files.sh" ]]; then
     fi
 
     # php.ini: rebuilt from the distribution's own production template, then
-    # tuned. A version whose fpm directory exists and holds no php.ini is one
-    # somebody moved aside; one with no template to rebuild from is named.
+    # tuned. A version that is here and holds no php.ini is one somebody moved
+    # aside; one with no template to rebuild from is named.
     #
     # A php.ini byte-identical to that template is tuned too. It is the
     # untouched copy a PHP package installs, which is what a new PHP version
@@ -1041,7 +1075,7 @@ if [[ -f "${SCRIPT_DIR}/_host_files.sh" ]]; then
     for fpm_dir in "${FS_ROOT}"/etc/php/*/fpm; do
         [[ -d "${fpm_dir}" ]] || continue
         php_ver="$(basename "$(dirname "${fpm_dir}")")"
-        [[ "${php_ver}" =~ ^[0-9]+\.[0-9]+$ ]] || continue
+        [[ "${php_ver}" =~ ^[0-9]+\.[0-9]+$ ]] && php_fpm_here "${php_ver}" || continue
         php_ini="${fpm_dir}/php.ini"
         production="${FS_ROOT}/usr/lib/php/${php_ver}/php.ini-production"
         # The two extension lines the platform's tuning once wrote. They are the
@@ -1132,8 +1166,7 @@ if [[ -f "${SCRIPT_DIR}/_host_files.sh" ]]; then
             continue
         fi
         if [[ ! -f "${production}" ]]; then
-            # A leftover directory of a PHP version no longer installed:
-            # named, and not a failure of every converge. A reclaim of a
+            # Named, and not a failure of every converge. A reclaim of a
             # php.ini here puts its copy back.
             say "${php_ini} is absent and there is no ${production} to rebuild it from - left as it is"
             continue
@@ -1201,7 +1234,7 @@ FPMSTATUS
 for pool_dir in "${FS_ROOT}"/etc/php/*/fpm/pool.d; do
     [[ -d "${pool_dir}" ]] || continue
     php_ver="$(basename "$(dirname "$(dirname "${pool_dir}")")")"
-    [[ "${php_ver}" =~ ^[0-9]+\.[0-9]+$ ]] || continue
+    [[ "${php_ver}" =~ ^[0-9]+\.[0-9]+$ ]] && php_fpm_here "${php_ver}" || continue
     dropin="${pool_dir}/${FPM_STATUS_DROPIN}"
     changed=0
     # pm.status_listen is PHP 8.0's; an older PHP keeps no drop-in.
@@ -1258,7 +1291,11 @@ else
         tune_env=(FPM_ROOT="${FS_ROOT}/etc/php" PG_ETC="${FS_ROOT}/etc/postgresql" MEMORY_PLAN_ROOT="${FS_ROOT}")
         tune_mode=(--no-restart)
     fi
-    if compgen -G "${FS_ROOT}/etc/php/*/fpm/pool.d" >/dev/null; then
+    fpm_pools=0
+    for pool_dir in "${FS_ROOT}"/etc/php/*/fpm/pool.d; do
+        [[ -d "${pool_dir}" ]] && php_fpm_here "$(basename "$(dirname "$(dirname "${pool_dir}")")")" && fpm_pools=1
+    done
+    if [[ "${fpm_pools}" == 1 ]]; then
         if out="$(env "${tune_env[@]}" bash "${TUNERS_DIR}/tune_php_fpm.sh" "${tune_mode[@]}" 2>&1)"; then
             if grep -q '^Left as it is' <<<"${out}"; then
                 warn "PHP's workers: $(grep '^Left as it is' <<<"${out}")"
@@ -2499,7 +2536,7 @@ sbx_versions() {
     for d in "${FS_ROOT}"/etc/php/*/fpm; do
         [[ -d "${d}" ]] || continue
         v="$(basename "$(dirname "${d}")")"
-        [[ "${v}" =~ ^[0-9]+\.[0-9]+$ ]] && printf '%s\n' "${v}"
+        [[ "${v}" =~ ^[0-9]+\.[0-9]+$ ]] && php_fpm_here "${v}" && printf '%s\n' "${v}"
     done
 }
 
@@ -2636,7 +2673,7 @@ sbx_sweep_gone() {
         [[ -f "${d}/${SBX_DROPIN}" ]] || continue
         v="${d##*/php}"; v="${v%-fpm.service.d}"
         [[ "${v}" =~ ^[0-9]+\.[0-9]+$ ]] || continue
-        [[ -d "${FS_ROOT}/etc/php/${v}/fpm" ]] && continue
+        php_fpm_here "${v}" && continue
         rm -f -- "${d:?}/${SBX_DROPIN}"
         rmdir "${d}" 2>/dev/null || true
         say "removed the fence settings of php${v}-fpm: that PHP version is no longer here"

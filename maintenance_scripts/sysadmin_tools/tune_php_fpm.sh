@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # tune_php_fpm.sh - size PHP-FPM's worker pool from the memory this site owns
+# Version: 1.1.1 - only a PHP version whose PHP-FPM is on the machine, not a settings folder one left behind
 # Version: 1.1.0 - every machine, not only a container: a machine sized from MemTotal keeps the
 #                  host reserve back, the pool is held to 8 workers a CPU and never fewer than 3,
 #                  the drop-in names the plan in one line the host report reads, and a change
@@ -142,10 +143,15 @@ FPM_ROOT="${FPM_ROOT:-/etc/php}"
 [ "$(id -u)" -eq 0 ] && FPM_ROOT=/etc/php
 pools=()
 for d in "$FPM_ROOT"/*/fpm/pool.d; do
-    [ -d "$d" ] && pools+=("$d")
+    [ -d "$d" ] || continue
+    # Removing PHP leaves its settings folder behind while a file is in it:
+    # the program, or its service file, says the version is here.
+    v="$(basename "$(dirname "$(dirname "$d")")")"
+    [ -e "${FPM_ROOT%/etc/php}/usr/sbin/php-fpm${v}" ] || [ -e "${FPM_ROOT%/etc/php}/usr/lib/systemd/system/php${v}-fpm.service" ] || continue
+    pools+=("$d")
 done
 if [ "${#pools[@]}" -eq 0 ]; then
-    echo "No PHP-FPM pool directory under ${FPM_ROOT}/*/fpm/pool.d" >&2
+    echo "No PHP-FPM here with a pool directory under ${FPM_ROOT}/*/fpm/pool.d" >&2
     exit 1
 fi
 

@@ -43,6 +43,7 @@
  * retry kept for a server never made (cvp_kept_address_ids) are let go of,
  * since nothing will take them.
  *
+ * @version 1.10 - a removed node whose machine's account is on no record says so, not "keeps running at Not recorded"
  * @version 1.9 - a machine of ours whose agent moved away has no machine guard (it keeps running);
  *                remove() says so in its notes and logs [NODE_REMOVE_LEFT_RUNNING]
  * @version 1.8 - instance_id() of a host's own node is the server made for a site on it (HeldCloudAccounts 1.2)
@@ -103,6 +104,16 @@ class NodeRemoval {
 		}
 		$account_token = $account_token ?? self::account_token($node);
 		return $account_token !== '' ? self::MACHINE_PROVIDER : self::MACHINE_ATTEST;
+	}
+
+	/** What a removed node's machine still does, by its account: held here, named but not held, or on no record. */
+	public static function left_running_text(bool $held, string $account): string {
+		if (!$held && $account === CloudAccounts::NOT_RECORDED) {
+			return ' Its machine keeps running and is no longer managed from here. No record here says which account it is in,'
+				. ' so nothing here lists the machine any more: it is billed until deleted at its provider.';
+		}
+		return ' Its machine keeps running at ' . $account . ' and is no longer managed from here.'
+			. ($held ? '' : ' This management node does not hold that account, so nothing here lists the machine any more: it is billed until deleted there.');
 	}
 
 	/**
@@ -478,12 +489,12 @@ class NodeRemoval {
 			$instance = self::instance_id($node);
 			$held = $account_token !== '';
 			error_log('[NODE_REMOVE_LEFT_RUNNING] user ' . $user_id . ' removed node "' . $node->get('mgn_name')
-				. '" (' . $node->get('mgn_slug') . ', #' . (int)$node->key . '), a machine still running at '
-				. self::account_label($node) . ($held ? '' : ' (account not held here)') . '; '
+				. '" (' . $node->get('mgn_slug') . ', #' . (int)$node->key . '), a machine still running'
+				. (self::account_label($node) === CloudAccounts::NOT_RECORDED ? ', its account on no record'
+					: ' at ' . self::account_label($node) . ($held ? '' : ' (account not held here)')) . '; '
 				. ($instance !== '' ? 'instance ' . $instance : 'address ' . trim((string)$node->get('mgn_host')))
 				. '; its agent left on ' . $moved['time'] . ($moved['to'] !== '' ? ' for ' . $moved['to'] : ', naming no management node'));
-			$left_note = $left . ' Its machine keeps running at ' . self::account_label($node) . ' and is no longer managed from here.'
-				. ($held ? '' : ' This management node does not hold that account, so nothing here lists the machine any more: it is billed until deleted there.');
+			$left_note = $left . self::left_running_text($held, self::account_label($node));
 		}
 		$released = $node->remove_permanently();
 		if ($left_note !== '') {

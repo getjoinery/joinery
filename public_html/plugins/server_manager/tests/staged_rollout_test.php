@@ -18,6 +18,7 @@
  * machine, management nodes last), and writes what became of it onto the
  * publish job.
  *
+ * @version 1.9 - a node silent since before the rollout is skipped, once the release has passed on another
  * @version 1.8 - stages of a publish, a rollout asked for with a root publish, and a management node passing a release on
  * @version 1.7 - the box's own scheduled-task passes are held off while the fixtures exist
  * @version 1.6 - stages: a stage's nodes at once, one per machine; the next stage only when all passed; a miss halts
@@ -418,6 +419,69 @@ StagedRolloutRunner::advance($r2); $r2->load(); $steps = $r2->steps();
 check((string)$r2->get('srl_status') === StagedRollout::STATUS_HALTED && empty($steps[0]['job_id'])
 	&& strpos((string)$r2->get('srl_halt_reason'), 'public_html/utils/upgrade.php') !== false,
 	'a failing check halts the rollout at that node with no apply ever queued', (string)$r2->get('srl_halt_reason'));
+
+// ---------------------------------------------------------------------------
+section('A node silent since before the rollout started');
+
+// 0.8.790: a test server deleted eight hours earlier was still in the node
+// list, and its unanswered readiness check stopped the rollout one node short.
+$ago = function ($hours) { return gmdate('Y-m-d H:i:s', time() - (int)($hours * 3600)); };
+$polled = function ($node, $hours) use ($ago) { $node->set('mgn_agent_last_poll', $ago($hours)); $node->save(); return $node; };
+$words = 'apply_update,check_status,upgrade_preflight';
+// Starts a rollout over the nodes, begun $hours ago, and passes its first node.
+$passed_first = function (array $nodes, $hours = 0) use ($finish, $release, $ago) {
+	$prior = StagedRollout::running();
+	if ($prior) { StagedRolloutRunner::stop($prior, null); }
+	$r = StagedRolloutRunner::start(array_map(function ($n) { return $n->key; }, $nodes), null);
+	harness_register_row('srl_staged_rollouts', 'srl_staged_rollout_id', $r->key);
+	if ($hours) { $r->set('srl_create_time', $ago($hours)); $r->save(); }
+	$job = new ManagementJob($r->steps()[0]['job_id'], TRUE);
+	harness_register_row('mjb_management_jobs', 'mjb_management_job_id', $job->key);
+	$finish($job, 'completed', srl_apply(array('version_after' => $release)));
+	for ($i = 0; $i < 3; $i++) { StagedRolloutRunner::advance($r); $r->load(); }
+	foreach ($r->steps() as $x) {
+		foreach (array('job_id', 'preflight_job_id') as $k) {
+			if (!empty($x[$k]) && (int)$x[$k] !== (int)$job->key) { harness_register_row('mjb_management_jobs', 'mjb_management_job_id', $x[$k]); }
+		}
+	}
+	return $r;
+};
+
+$r = $passed_first(array($mk('sgood'), $polled($mk('sgone', $words), 9), $mk('safter')));
+$steps = $r->steps();
+check($steps[1]['verdict'] === 'skipped' && empty($steps[1]['preflight_job_id']) && strpos($steps[1]['reason'], 'has not checked in since') !== false,
+	'is skipped with the reason, and asked nothing', json_encode($steps[1]));
+check($r->is_running() && !empty($steps[2]['job_id']), 'and the node after it is upgraded', json_encode($steps[2]));
+
+$r = $passed_first(array($mk('sgood2'), $polled($mk('squiet', $words), 1)));
+check(!empty($r->steps()[1]['preflight_job_id']), 'one silent for an hour is still asked', json_encode($r->steps()[1]));
+
+$r = $passed_first(array($mk('sgood3'), $polled($mk('sfell', $words), 3)), 5);
+check(!empty($r->steps()[1]['preflight_job_id']), 'one that fell silent after the rollout started is not passed over', json_encode($r->steps()[1]));
+
+$mgr = $polled($mk('smgr', $words), 9);
+$mgr->set('mgn_agent_server_manager', 'active'); $mgr->save();
+$r = $passed_first(array($mk('sgood4'), $mgr));
+check(!empty($r->steps()[1]['preflight_job_id']), 'nor is a management node, whose own nodes would miss the release', json_encode($r->steps()[1]));
+StagedRolloutRunner::stop($r, null);
+
+$r = StagedRolloutRunner::start(array($polled($mk('sfirst', $words), 9)->key, $mk('ssecond')->key), null);
+harness_register_row('srl_staged_rollouts', 'srl_staged_rollout_id', $r->key);
+harness_register_row('mjb_management_jobs', 'mjb_management_job_id', $r->steps()[0]['preflight_job_id'] ?? 0);
+check(!empty($r->steps()[0]['preflight_job_id']) && $r->steps()[1]['verdict'] === 'pending',
+	'nor one that comes before the release has passed anywhere: the first node is there to try it', json_encode($r->steps()));
+StagedRolloutRunner::stop($r, null);
+
+// A halted rollout is taken up again from the Upgrades page, wherever its
+// release is already published: a site that publishes for itself, and one its
+// management node upgrades (which had no such form).
+$page_src = (string)file_get_contents(PathHelper::getIncludePath('plugins/server_manager/views/admin/publish_upgrade.php'));
+$from = strpos($page_src, 'if ($root_publish) {');
+$own = strpos($page_src, '} elseif ($nothing_to_publish) {');
+$after = $from === false ? false : strpos($page_src, "\n\t} else {", $from);
+check($from !== false && $after !== false && strpos(substr($page_src, $from, $after - $from), '$rollout_only_form();') !== false,
+	'a site upgraded by its management node offers the rollout with no publish once its release is published');
+check($own !== false && strpos(substr($page_src, $own, 500), '$rollout_only_form();') !== false, 'and so does one with nothing new to publish');
 
 // ---------------------------------------------------------------------------
 section('The page check before and after each node\'s apply (page_probe)');

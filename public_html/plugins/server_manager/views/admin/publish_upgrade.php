@@ -16,6 +16,8 @@
  * There is no plane-local queue and no other transport — the signing key is
  * root-only, and the root agent is its one reader.
  *
+ * @version 1.34 - a site upgraded by its management node offers the rollout with no publish too: with its release
+ *                already published there was no way to take up a halted rollout again
  * @version 1.33 - the version fields are not put back by the browser on a reload: a reloaded page offered the
  *                number of the release before, and the publish failed as 'already exists'
  * @version 1.32 - the page starts at the publish form; under Auto-notes a box for each node the release is rolled
@@ -617,6 +619,21 @@ $render_rollout = function (StagedRollout $r) use ($verdict_class) {
 	echo '</tbody></table>';
 };
 
+// Nothing to publish, and still a release to roll out: to the nodes a halted
+// rollout never reached, say.
+$rollout_only_form = function () use ($page, $published, $running, $deploy_plan) {
+	if ($published === null || $running || !$deploy_plan['nodes']) {
+		return;
+	}
+	$fw = $page->getFormWriter('rollout_only_form');
+	$fw->begin_form();
+	$fw->hiddeninput('action', '', ['value' => 'publish_upgrade']);
+	$fw->hiddeninput(SmAdminCsrf::FIELD, '', ['value' => SmAdminCsrf::token()]);
+	StagedRolloutRunner::node_boxes($fw, $deploy_plan);
+	$fw->submitbutton('btn_rollout_only', 'Roll out ' . htmlspecialchars($published) . ' without publishing');
+	$fw->end_form();
+};
+
 // ── Publish: the form, the nodes to roll out to ──
 $page->begin_box(['title' => 'Publish']);
 // A rollout asked for with a publish root carries out: where it stands.
@@ -645,6 +662,7 @@ if ($root_publish) {
 	if ($already_published) {
 		echo '<p class="text-muted mb-0">' . htmlspecialchars($current) . ' is already published here. ' . $manager_link
 			. ' upgrades this site; publish again once it runs a newer release.</p>';
+		$rollout_only_form();
 	} else {
 		echo '<p>' . $manager_link . ' upgrades this site; what this site offers the sites that take releases from it '
 			. 'is published here. Publishing republishes ' . htmlspecialchars($current) . ', file for file as this site '
@@ -690,16 +708,7 @@ if ($root_publish) {
 } elseif ($nothing_to_publish) {
 	echo '<p class="text-muted mb-0">There is nothing new to publish until the upgrade source offers a newer release'
 		. ($offer_error !== '' ? ' (asking it just now: ' . htmlspecialchars($offer_error) . ')' : '') . '.</p>';
-	// Nothing to publish, and still a release to roll out.
-	if ($published !== null && !$running && $deploy_plan['nodes']) {
-		$fw = $page->getFormWriter('rollout_only_form');
-		$fw->begin_form();
-		$fw->hiddeninput('action', '', ['value' => 'publish_upgrade']);
-		$fw->hiddeninput(SmAdminCsrf::FIELD, '', ['value' => SmAdminCsrf::token()]);
-		StagedRolloutRunner::node_boxes($fw, $deploy_plan);
-		$fw->submitbutton('btn_rollout_only', 'Roll out ' . htmlspecialchars($published) . ' without publishing');
-		$fw->end_form();
-	}
+	$rollout_only_form();
 } else {
 ?>
 <?php if ($may_mint): ?>

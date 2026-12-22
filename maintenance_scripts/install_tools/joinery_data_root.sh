@@ -4,6 +4,7 @@
 # /srv/joinery, on a filesystem of its own (specs/one_data_root.md), and on an
 # encrypted volume where it was made so (specs/hosted_data_promise_disk_encryption.md).
 #
+# Version: 1.40 - PHP's temporary folder is set only for a PHP version whose PHP-FPM is on the machine
 # Version: 1.39 - units: the target's and every consumer's units written again (install.sh server runs it once
 #                PHP-FPM is installed). The install room of create --server is measured again: install.sh 3.77 makes the data root
 #                before its packages, and 0.6 GiB of them follow (the 1 GiB stands)
@@ -1795,12 +1796,14 @@ luks_hardening() {
     # PHP's temporary files on the data root (php/tmp in LUKS_PLACES).
     for ini in "${ROOT}"/etc/php/*/fpm/conf.d; do
         [[ -d "$ini" ]] || continue
+        # A settings folder a removed PHP left behind is no PHP.
+        v="${ini%/fpm/conf.d}"; v="${v##*/}"
+        [[ -e "${ROOT}/usr/sbin/php-fpm${v}" || -e "${ROOT}/usr/lib/systemd/system/php${v}-fpm.service" ]] || continue
         if [[ ! -e "${ROOT}${PHP_TMP_DIR}" ]]; then
             mkdir -p "${ROOT}${PHP_TMP_DIR}" && chmod 1733 "${ROOT}${PHP_TMP_DIR}"
         fi
         if write_if_changed "${ini}/${PHP_TMP_INI_NAME}" "$(printf '%s\n' '; Written by joinery_data_root.sh (specs/hosted_data_promise_disk_encryption.md D10).' \
             "upload_tmp_dir = ${PHP_TMP_DIR}" "sys_temp_dir = ${PHP_TMP_DIR}")"; then
-            v="${ini%/fpm/conf.d}"; v="${v##*/}"
             unit="php${v}-fpm.service"
             systemctl try-reload-or-restart "$unit" >/dev/null 2>&1 || true
         fi

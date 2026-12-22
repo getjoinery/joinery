@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # install_office_editor.sh - host installer for the office_editor plugin.
+# Version: 0.2.1 - the editor stopped at the end of a first install is not left marked failed
 # Version: 0.2.0 - no sudo rule. The site starts the editor by writing a file a path unit of root's watches
 #                (joinery-office-editor-start.path); switching it off is asked for through root's request
 #                queue. The service makes its own busy mark as it starts.
@@ -288,7 +289,10 @@ fi
 if [[ "${FRESH_INSTALL:-0}" == "1" ]]; then
     # The package starts the editor as it installs; nobody has opened a
     # document yet, so it stops until someone does.
+    # Stopped while it is still starting, it exits with an error, and the mark
+    # "failed" would stand in the host report until the first document.
     systemctl stop coolwsd || true
+    systemctl reset-failed coolwsd >/dev/null 2>&1 || true
 elif [[ "${RESTART:-0}" == "1" ]] && systemctl is-active --quiet coolwsd; then
     systemctl restart coolwsd || true
 fi

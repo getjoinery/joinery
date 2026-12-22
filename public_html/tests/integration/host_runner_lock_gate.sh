@@ -26,6 +26,8 @@
 # run the lock's holder starts itself exits at once instead of waiting.
 
 set -u
+# This box's own apt must not hold a tick here.
+export JOINERY_PACKAGE_RUN=no
 TOOLS="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)/maintenance_scripts/install_tools"
 RUNNER="$TOOLS/_plugin_installers_start.sh"
 INSTALLER="$TOOLS/install_host_converger.sh"
