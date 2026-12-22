@@ -3870,6 +3870,54 @@ check(JobResultProcessor::mailbox_unread_reports('x') === null
 	'a section of no shape is none; an empty one is empty');
 
 // ---------------------------------------------------------------------------
+section('An apply on a site that cannot be asked its version is judged by what the apply reported');
+// dk1-sitea, 0.8.793's rollout (job 338720): no site URL on record, releases
+// taken from another site. Its reinstall was never judged, so the rollout
+// halted on it where it skips such a site.
+$au_output = function (string $before, string $after, string $from, bool $same) {
+	return json_encode(array('api_version' => '1.0', 'data' => array('output' =>
+		($same ? "[INFO] SAME VERSION\n  Current version ({$before}) is the same as server version.\n" : "[OK] UPGRADE\n  {$before} -> {$after}\n")
+		. "Downloading core archive: {$from}/static_files/joinery-core-{$after}.tar.gz\n"
+		. 'APPLY_RESULT: ' . json_encode(array('version_before' => $before, 'version_after' => $after, 'outcome' => 'completed',
+			'deploy_tier' => array('verdict' => 'passed', 'failed_tests' => array()),
+			'rolled_back' => array('rolled_back' => false, 'step' => null, 'schema_ahead_of_code' => false))) . "\n")));
+};
+$au_run = function (array $node_fields, string $output, string $outcome = 'completed') {
+	$node = jrp_node($node_fields);
+	$job = jrp_job($node, 'apply_update', $output);
+	$job->set('mjb_agent_outcome', $outcome);
+	if ($outcome === 'failed') { $job->set('mjb_status', 'failed'); $job->set('mjb_error_message', 'php: out of memory'); }
+	$job->save();
+	JobResultProcessor::process($job);
+	$job->load();
+	return array($job, json_decode((string)$job->get('mjb_result'), true), new ManagedNode((int)$node->key, TRUE));
+};
+$au_plane = rtrim((string)LibraryFunctions::get_absolute_url(), '/');
+$au_served = JobResultProcessor::apply_target(new ManagementJob(NULL));
+$au_url = array('mgn_site_url' => 'http://127.0.0.1:9');   // nothing listens there
+foreach (array('no site URL' => array(), 'a site that does not answer' => $au_url) as $label => $fields) {
+	list($job, $r, $node) = $au_run($fields, $au_output('0.0.7', '0.0.7', 'https://releases.example.com', true));
+	check($job->get('mjb_status') === 'completed' && ($r['source_elsewhere'] ?? '') === 'https://releases.example.com',
+		$label . ': releases from another site are named, and the job stays completed', json_encode($r));
+	check(strpos((string)StagedRolloutRunner::skip_reason($job), 'upgrades from https://releases.example.com') !== false,
+		$label . ': so a rollout skips the node with that reason', (string)StagedRolloutRunner::skip_reason($job));
+	check($node->get('mgn_joinery_version') === '0.0.7' && ($r['apply']['version_after'] ?? '') === '0.0.7',
+		$label . ': the node row carries the version the apply reported');
+	list($job, $r) = $au_run($fields, $au_output('0.0.7', '0.0.7', $au_plane, true));
+	check($job->get('mjb_status') === 'failed' && StagedRolloutRunner::skip_reason($job) === null,
+		$label . ': a site that takes releases from here and is still behind is not skipped', json_encode($r));
+	list($job, $r, $node) = $au_run($fields, $au_output('0.0.7', $au_served, $au_plane, false));
+	check($job->get('mjb_status') === 'completed' && !empty($r['upgraded']) && $node->get('mgn_joinery_version') === $au_served,
+		$label . ': one that reached the release passes', json_encode($r));
+	list($job, $r) = $au_run($fields, "Fatal error\n", 'failed');
+	check($job->get('mjb_status') === 'failed' && $job->get('mjb_error_message') === 'php: out of memory' && empty($r['upgraded']),
+		$label . ': a run that failed without a report keeps its own reason', json_encode($r));
+	list($job, $r) = $au_run($fields, "no result line\n");
+	check($job->get('mjb_status') === 'completed' && array_key_exists('version', $r) && $r['version'] === null,
+		$label . ': no answer and no report is not guessed to be behind', json_encode($r));
+}
+
+// ---------------------------------------------------------------------------
 section('follow_plane_upgrade_source: the node row says the new source at once');
 $fs_status = json_encode(array('disk' => 'kept', 'settings' => array('upgrade_source' => 'old.example.com', 'debug' => false)));
 $fs_answer = json_encode(array('api_version' => '1.0', 'data' => array('previous' => 'https://old.example.com',

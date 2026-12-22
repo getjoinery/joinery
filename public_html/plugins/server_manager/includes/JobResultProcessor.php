@@ -5,6 +5,9 @@
  * Called when a job transitions to 'completed'. Extracts meaningful data
  * from raw command output and updates related records.
  *
+ * @version 1.203 - process_apply_update: a site that could not be asked its version (no site URL on record, or no
+ *                  answer) is judged by the version its own apply reported, so one that takes releases from
+ *                  another site is skipped by a rollout, not failed (0.8.793 halted on it)
  * @version 1.202 - switching the PHP fence asks for a host report, so the node page says what the machine is now
  * @version 1.201 - host_report keeps postgresql_sandbox (host_report 1.68): whether every PostgreSQL cluster is fenced
  * @version 1.200 - process_php_sandbox_status and process_php_sandbox (agent 1.155.0): the state of a machine's PHP
@@ -1680,8 +1683,10 @@ class JobResultProcessor {
 	 * Updates tab reflects reality the moment the job completes, instead of
 	 * waiting for someone to refresh the dashboard. The running site is the
 	 * authority — X-Joinery-Version from a HEAD probe of the node's site URL.
+	 * A site with no URL on record, or one that did not answer, is read from
+	 * the version its own apply reported (APPLY_RESULT's version_after).
 	 *
-	 * The probe is also the verdict. upgrade.php exits 0 in states where nothing
+	 * That version is also the verdict. upgrade.php exits 0 in states where nothing
 	 * was installed — most notably after refreshing its own deployment tooling,
 	 * where a version predating the automatic re-run stops and waits for a human.
 	 * Trusting the exit code alone reports those jobs as successful upgrades and
@@ -1698,27 +1703,30 @@ class JobResultProcessor {
 		}
 		if (!$node->key) { return self::record_apply_update_result($job, ['probed' => false, 'reason' => 'node not found']); }
 		$site_url = rtrim((string)$node->get('mgn_site_url'), '/');
-		if ($site_url === '') { return self::record_apply_update_result($job, ['probed' => false, 'reason' => 'node has no site URL']); }
-
 		$version = null;
-		$ch = curl_init($site_url . '/');
-		curl_setopt_array($ch, [
-			CURLOPT_RETURNTRANSFER => true,
-			CURLOPT_NOBODY         => true,
-			CURLOPT_CONNECTTIMEOUT => 5,
-			CURLOPT_TIMEOUT        => 8,
-			CURLOPT_SSL_VERIFYPEER => $node->get('mgn_tls_insecure') ? false : true,
-			CURLOPT_SSL_VERIFYHOST => $node->get('mgn_tls_insecure') ? 0 : 2,
-			CURLOPT_HEADERFUNCTION => function ($curl, $header) use (&$version) {
-				if (stripos($header, 'X-Joinery-Version:') === 0) {
-					$v = trim(substr($header, strlen('X-Joinery-Version:')));
-					if ($v !== '') { $version = $v; }
-				}
-				return strlen($header);
-			},
-		]);
-		SameSiteFetch::exec($ch, 5);
-		$curl_error = curl_error($ch);
+		$curl_error = '';
+		if ($site_url !== '') {
+			$ch = curl_init($site_url . '/');
+			curl_setopt_array($ch, [
+				CURLOPT_RETURNTRANSFER => true,
+				CURLOPT_NOBODY         => true,
+				CURLOPT_CONNECTTIMEOUT => 5,
+				CURLOPT_TIMEOUT        => 8,
+				CURLOPT_SSL_VERIFYPEER => $node->get('mgn_tls_insecure') ? false : true,
+				CURLOPT_SSL_VERIFYHOST => $node->get('mgn_tls_insecure') ? 0 : 2,
+				CURLOPT_HEADERFUNCTION => function ($curl, $header) use (&$version) {
+					if (stripos($header, 'X-Joinery-Version:') === 0) {
+						$v = trim(substr($header, strlen('X-Joinery-Version:')));
+						if ($v !== '') { $version = $v; }
+					}
+					return strlen($header);
+				},
+			]);
+			SameSiteFetch::exec($ch, 5);
+			$curl_error = curl_error($ch);
+		}
+		$reported = self::apply_result((string)($job->get('mjb_output') ?: ''));
+		$version = $version ?? ($reported['version_after'] ?? null);
 
 		if ($version) {
 			$node->set('mgn_joinery_version', $version);
@@ -1742,16 +1750,16 @@ class JobResultProcessor {
 		$target = self::apply_target($job);
 
 		$result = [
-			'probed'         => true,
-			'site_url'       => $site_url,
+			'probed'         => $site_url !== '',
+			'site_url'       => $site_url !== '' ? $site_url : null,
 			'version'        => $version,
 			'target_version' => $target !== '' ? $target : null,
 			'error'          => $curl_error !== '' ? $curl_error : null,
 		];
 
-		// Only a positive reading counts against the target. An unreachable node
-		// or a missing header tells us nothing, and guessing failure there would
-		// turn every probe hiccup into a red job.
+		// Only a positive reading counts against the target. A node that neither
+		// answered nor reported a version tells us nothing, and guessing failure
+		// there would turn every probe hiccup into a red job.
 		$is_behind = $version !== null
 			&& $target !== ''
 			&& preg_match('/^\d+\.\d+\.\d+$/', $version)
