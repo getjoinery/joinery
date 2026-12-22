@@ -4,6 +4,8 @@
 # configured and RUNNING, and Apache logging the real client, so that a ban
 # lands on an attacker and never on a proxy.
 #
+# Version: 1.74 - why there is no PostgreSQL fence: a stopped cluster's line no longer takes the place of a running
+#               one's
 # Version: 1.72 - the list of PostgreSQL clusters is read whole before it is searched: with two clusters every run
 #               printed a broken pipe
 # Version: 1.71 - a PHP version is here only while its PHP-FPM is (php_fpm_here): the settings folder an OS upgrade
@@ -3685,8 +3687,8 @@ postgresql_sandbox() {
         if ! pgs_is_running "${ver}" "${name}"; then
             # A stopped cluster gets no new file and keeps any it has: it is
             # fenced by the first run that finds it running, so every fence
-            # is a proven one.
-            [[ "${differs}" == 1 ]] && unfenced="cluster ${ver}/${name} is not running; it is fenced when a run finds it running"
+            # is a proven one. Its line never takes the place of another's.
+            [[ "${differs}" == 1 && -z "${unfenced}" ]] && unfenced="cluster ${ver}/${name} is not running; it is fenced when a run finds it running"
             continue
         fi
         if [[ "${differs}" == 1 ]]; then

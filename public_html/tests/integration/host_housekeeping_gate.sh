@@ -1326,6 +1326,9 @@ chk "a fenced cluster that answers with its compiler turned on keeps its fence: 
 pgs 'pg=answers' >/dev/null
 sed -i "s|^include_dir.*||" "$RP/etc/postgresql/17/second/postgresql.conf"; out="$(pgs 'pg=answers')"; rc=$?
 chk "a cluster that reads no conf.d loses its fence alone: it is restarted and asked only to checkpoint, the other is not touched (review R6)" "$rc/$([ -e "$PD" ] && echo main)/$([ -e "$PD2" ] && echo second || echo none)/$(grep -c 'would be restarted' <<<"$out")/$(grep -c 'postgresql@17-second would be restarted' <<<"$out")/$(grep -c 'cluster 17/second does not read a conf.d folder' "$PL/postgresql-sandbox.why")/$([ -e "$PL/postgresql-sandbox.failed" ] && echo mark || echo none)" "0/main/none/1/1/1/none"
+rm -f "$PJ"; pgs 'pg=answers pgdown=18-main' >/dev/null
+chk "a running cluster that cannot be fenced is the reason kept, not a stopped one listed after it" "$(cat "$PL/postgresql-sandbox.why")" "cluster 17/second does not read a conf.d folder, so its compiler cannot be turned off"
+pgs 'pg=answers' >/dev/null
 mkdir -p "$RP/etc/postgresql/19/main" "$RP/var/lib/postgresql/19/main"
 printf "data_directory = '/var/lib/postgresql/19/main'\nport = 5434\ninclude_dir = 'conf.d'\n" > "$RP/etc/postgresql/19/main/postgresql.conf"
 out="$(pgs 'pg=answers')"; rc=$?

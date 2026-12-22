@@ -122,6 +122,34 @@ OUT=$(HOME="$FAKE_HOME" bash "$BACKUP_DB" --non-interactive --key-file "$WORK/em
 chk "an empty key file is refused" "$(echo "$OUT" | grep -ci 'is empty')" "1"
 
 echo
+echo "== backup_database.sh reads its options wherever they stand =="
+mkdir -p "$WORK/after"
+( cd "$WORK/after" && HOME="$FAKE_HOME" bash "$BACKUP_DB" "$SRC" --non-interactive --key-file "$RUN_KEY" </dev/null >/dev/null 2>&1 )
+AFTER=$(ls "$WORK/after/${SRC}"-*.sql.gz.enc 2>/dev/null | head -1)
+chk "options after the name are used: the dump opens with the key they name" \
+    "$( { openssl enc -aes-256-cbc -d -pbkdf2 -pass fd:3 -in "$AFTER" 3< "$RUN_KEY" | gunzip | grep -c 'CREATE TABLE public.t '; } 2>/dev/null)" "1"
+# Run from an empty folder: a refusal that came too late would leave a dump in it.
+mkdir -p "$WORK/refused"
+refusal() { ( cd "$WORK/refused" && HOME="$FAKE_HOME" timeout 20 bash "$BACKUP_DB" "$@" </dev/null 2>&1 ); }
+OUT=$(refusal --non-interactive --key-file "$RUN_KEY" "$SRC" "$DST"); RC=$?
+chk "a second name is refused, and nothing is dumped" \
+    "$RC/$(echo "$OUT" | grep -c "both '$SRC' and '$DST' were named")/$(ls "$WORK/refused" | wc -l)" "1/1/0"
+OUT=$(refusal "$SRC" --no-such-option); RC=$?
+chk "an unknown option after the name is refused, and nothing is dumped" \
+    "$RC/$(echo "$OUT" | grep -c 'Unknown option --no-such-option')/$(ls "$WORK/refused" | wc -l)" "1/1/0"
+for OPT in --key-file --report; do
+    OUT=$(refusal --non-interactive "$SRC" $OPT); RC=$?
+    chk "$OPT with no value is refused at once" "$RC/$(echo "$OUT" | grep -c -- "$OPT needs a value")/$(ls "$WORK/refused" | wc -l)" "1/1/0"
+done
+
+for OPT in --key-file --db-user --restored-run; do
+    OUT=$(timeout 20 bash "$RESTORE_DB" "$DST" "$ARCHIVE" --non-interactive $OPT </dev/null 2>/dev/null); RC=$?
+    chk "restore_database.sh: $OPT with no value is refused at once" "$RC/$OUT" "1/RESTORE_USAGE_ERROR"
+done
+OUT=$(timeout 20 bash "$RESTORE_DB" "$DST" "$ARCHIVE" --no-such-option </dev/null 2>/dev/null); RC=$?
+chk "restore_database.sh: an unknown option is refused with the same marker" "$RC/$OUT" "1/RESTORE_USAGE_ERROR"
+
+echo
 echo "== backup_project.sh never downgrades to plaintext =="
 # No --key-file, no BACKUP_ENCRYPTION_KEY, no key in $HOME: an automated run has
 # no way to encrypt and must stop. This check runs before the project directory

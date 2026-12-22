@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+#Version 4.1 - Options are read wherever they stand: one after the database name was dropped without a word. A second
+#              name, and an option with no value (it looped forever), are refused
 #Version 4.0 - A database not on its site's own role is dumped as postgres, root signing in by peer
 #              (_pg_admin.sh, specs/postgres_superuser_peer_auth.md); the .pgpass advice and the password prompt go
 #Version 3.9 - A database whose site is on its own role (site_db_role.sh) is dumped as that role with the pair its
@@ -452,7 +454,15 @@ show_help() {
     echo "  openssl enc -aes-256-cbc -d -pbkdf2 -in backup.sql.gz.enc | gunzip > restored.sql"
 }
 
-# Parse command line arguments
+# An option that takes a value, and has none after it.
+need_value() {  # OPTION ARGUMENTS-LEFT
+    [ "$2" -ge 2 ] && return 0
+    echo "Error: $1 needs a value" >&2
+    exit 1
+}
+
+# Parse command line arguments. Options may stand before or after the name.
+DATABASE_NAME=""
 while [[ $# -gt 0 ]]; do
     case $1 in
         --plaintext|-p)
@@ -464,6 +474,7 @@ while [[ $# -gt 0 ]]; do
             shift
             ;;
         --key-file)
+            need_value "$1" $#
             KEY_FILE="$2"
             shift 2
             ;;
@@ -480,7 +491,8 @@ while [[ $# -gt 0 ]]; do
             shift 2
             ;;
         --report)
-            REPORT_FILE="${2:-}"
+            need_value "$1" $#
+            REPORT_FILE="$2"
             shift 2
             ;;
         --help|-h)
@@ -493,10 +505,12 @@ while [[ $# -gt 0 ]]; do
             exit 1
             ;;
         *)
-            # This is a database name, store it and break
+            if [ -n "${DATABASE_NAME:-}" ]; then
+                echo "Error: one database at a time: both '$DATABASE_NAME' and '$1' were named" >&2
+                exit 1
+            fi
             DATABASE_NAME="$1"
             shift
-            break
             ;;
     esac
 done

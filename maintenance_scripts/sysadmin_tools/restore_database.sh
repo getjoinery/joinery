@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+#Version 3.24 - An option with no value after it is refused (the script looped on it forever), and an unknown
+#   option prints RESTORE_USAGE_ERROR like every other usage error
 #Version 3.23 - The key canary check finds the site by its database name (site_config_of_database), as the
 #   hand-over to the site's role does: it waited for a CONFIG_FILE no caller sets, so it never warned
 #Version 3.22 - Every psql this script runs reports errors tersely (VERBOSITY=terse): the message, with no
@@ -136,14 +138,22 @@ DB_USER="postgres"
 # there would be removed by the very restore it exists to undo.
 POSITIONAL=()
 
+# An option that takes a value, and has none after it.
+need_value() {  # OPTION ARGUMENTS-LEFT
+    [ "$2" -ge 2 ] && return 0
+    info "✗ Error: $1 needs a value"
+    echo "RESTORE_USAGE_ERROR"
+    exit 1
+}
+
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --non-interactive|-n) NON_INTERACTIVE=true; shift ;;
-        --key-file)           KEY_FILE="$2"; shift 2 ;;
+        --key-file)           need_value "$1" $#; KEY_FILE="$2"; shift 2 ;;
         --key-file=*)         KEY_FILE="${1#*=}"; shift ;;
-        --db-user)            DB_USER="$2"; shift 2 ;;
+        --db-user)            need_value "$1" $#; DB_USER="$2"; shift 2 ;;
         --db-user=*)          DB_USER="${1#*=}"; shift ;;
-        --restored-run)       RESTORED_RUN="$2"; shift 2 ;;
+        --restored-run)       need_value "$1" $#; RESTORED_RUN="$2"; shift 2 ;;
         --help|-h)
             info "Usage: $0 DB_NAME FILE [--non-interactive] [--key-file PATH] [--db-user USER] [--restored-run CHAIN:SEQ:LEVEL:BYTES:UNIXTIME]"
             info ""
@@ -151,7 +161,7 @@ while [[ $# -gt 0 ]]; do
             info "Markers (stdout): RESTORE_OK BACKUP_KEY_MISSING DECRYPT_FAILED ARCHIVE_CORRUPT RESTORE_LOAD_FAILED DB_UNREACHABLE RESTORE_USAGE_ERROR RESTORE_SERVER_TOO_OLD RESTORE_ROLE_MISSING"
             exit 0
             ;;
-        -*) info "✗ Unknown option: $1"; exit 1 ;;
+        -*) info "✗ Unknown option: $1"; echo "RESTORE_USAGE_ERROR"; exit 1 ;;
         *)  POSITIONAL+=("$1"); shift ;;
     esac
 done

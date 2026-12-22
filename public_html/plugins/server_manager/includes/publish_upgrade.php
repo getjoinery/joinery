@@ -1806,7 +1806,7 @@
 			if ($commit_own_writes && $base_head !== null) {
 				$now = ReleaseCommit::head($root);
 				if ($now !== $base_head) {
-					publish_output("\nRefusing to publish {$version} — a commit landed in the {$name} repository while this publish ran ("
+					publish_output("\nWaiting to publish {$version} — a commit landed in the {$name} repository while this publish ran ("
 						. substr((string)$base_head, 0, 12) . ' -> ' . substr((string)$now, 0, 12) . '), after this release was built from '
 						. substr((string)$base_head, 0, 12) . '.');
 					$moved[$name] = $root;
@@ -1817,9 +1817,11 @@
 			if ($commit_own_writes && $own !== array()) {
 				$result = ReleaseCommit::commitRelease($root, $own, 'Release ' . $version);
 				if (!$result['ok']) {
-					publish_output("\nRefusing to publish {$version} — the release files could not be committed and pushed: {$result['reason']}");
 					if (!empty($result['moved'])) {
+						publish_output("\nWaiting to publish {$version} — a commit landed in the {$name} repository while this publish ran: {$result['reason']}");
 						$moved[$name] = $root;
+					} else {
+						publish_output("\nRefusing to publish {$version} — the release files could not be committed and pushed: {$result['reason']}");
 					}
 					$refused = true;
 					continue;
@@ -1838,17 +1840,17 @@
 			// A newer commit is public but this box has not pulled it yet (dev
 			// follows main once a minute): building now would release the older
 			// commit, and refuse it as stale if the newer one raised a version
-			// (2026-11-29, agent 1.139.1). Refused as a commit that landed.
+			// (2026-11-29, agent 1.139.1). It waits like a commit that landed.
 			if (!$commit_own_writes && isset($remote['remote_head']) && $remote['remote_head'] !== $head) {
-				publish_output("\nRefusing to publish {$version} — the {$name} repository's public remote has a newer commit ("
-					. substr($remote['remote_head'], 0, 12) . ') than this box holds (' . substr($head, 0, 12)
-					. '). This box takes it within a minute.');
+				publish_output("\nWaiting to publish {$version} — picking up a newer commit of the {$name} repository first ("
+					. substr($head, 0, 12) . ' -> ' . substr($remote['remote_head'], 0, 12) . ').');
 				$moved[$name] = $root;
 				$refused = true;
 				continue;
 			}
 			$commits[$name] = $head;
-			publish_output("{$name} commit {$head} is committed and public");
+			// Short, as every other line here: LogRedactor takes the full hash for a key.
+			publish_output("{$name} commit " . substr($head, 0, 12) . ' is committed and public');
 		}
 		if ($refused) {
 			// Leave the checkout as this publish found it. Its own files left
@@ -1886,6 +1888,9 @@
 	 * fast-forward and runs again from the top, tests and all, at most twice.
 	 * From the admin page, it says to publish again. Returns only when it
 	 * does not run again.
+	 *
+	 * What sends a publish here is said as "Waiting to publish"; "Refusing to
+	 * publish" is for what the owner has to fix.
 	 */
 	function publish_catch_up_and_rerun(array $moved, $version) {
 		$runs = (int)getenv('JOINERY_PUBLISH_CATCH_UP');

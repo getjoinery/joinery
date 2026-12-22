@@ -767,8 +767,11 @@ chk "without _kernel_settings.sh beside it: unknown" "$(jv "$T/nl.json" never_lo
 rm "$NL/proc"; nl
 chk "a /proc/modules this run cannot read: unknown" "$(jv "$T/nl.json" never_load)" "unknown"
 echo "=== PostgreSQL's fence (postgresql_sandbox) ==="
-sed -n -e '/^in_container() /p' -e '/^sandbox_reason() {/,/^}/p' -e '/^emit_postgresql_sandbox() {/,/^}/p' "$SCRIPT" > "$T/pgs_fns.sh"
-pgs_() { (HOST_REPORT_ETC="$1"; HOST_REPORT_PG_SANDBOX_WHY="$2"; . "$T/pgs_fns.sh"; in_container() { return 1; }; emit_postgresql_sandbox) 2>/dev/null; }
+sed -n -e '/^in_container() /p' -e '/^sandbox_reason() {/,/^}/p' -e '/^run() {/p' -e '/^pg_cluster_stopped() {/,/^}/p' -e '/^emit_postgresql_sandbox() {/,/^}/p' "$SCRIPT" > "$T/pgs_fns.sh"
+# UNIT_SAYS is systemctl's word for every cluster asked about, UNIT_WAITS the seconds before it says it;
+# PG_RUN is where the pid files are.
+mkdir -p "$T/fencebin"; printf '#!/bin/sh\nsleep "${UNIT_WAITS:-0}"\nprintf "%%s\\n" "${UNIT_SAYS-active}"\n' > "$T/fencebin/systemctl"; chmod 755 "$T/fencebin/systemctl"
+pgs_() { (HOST_REPORT_ETC="$1"; HOST_REPORT_PG_SANDBOX_WHY="$2"; HOST_REPORT_PG_RUN="${PG_RUN:-$T/absent}"; . "$T/pgs_fns.sh"; in_container() { return 1; }; CMD_TIMEOUT=1; PATH="$T/fencebin:$PATH"; export UNIT_SAYS="${UNIT_SAYS-active}" UNIT_WAITS="${UNIT_WAITS:-0}"; emit_postgresql_sandbox) 2>/dev/null; }
 mkdir -p "$T/pg0/etc" "$T/pg1/etc/postgresql/18/main" "$T/pg1/etc/postgresql/18/second" "$T/pg1/etc/systemd/system/postgresql@18-main.service.d"
 touch "$T/pg1/etc/postgresql/18/main/postgresql.conf" "$T/pg1/etc/systemd/system/postgresql@18-main.service.d/joinery-sandbox.conf"
 chk "a machine with no cluster: none" "$(pgs_ "$T/pg0/etc" "$T/absent")" '"none"'
@@ -776,6 +779,13 @@ chk "every cluster has its settings file: fenced" "$(pgs_ "$T/pg1/etc" "$T/absen
 touch "$T/pg1/etc/postgresql/18/second/postgresql.conf"; printf 'cluster 18/second "x" does not read a conf.d folder\n' > "$T/pgs_why"
 chk "one cluster without: not fenced, with housekeeping's reason as plain text" "$(pgs_ "$T/pg1/etc" "$T/pgs_why")" '{"state":"not_fenced","reason":"cluster 18/second x does not read a conf.d folder"}'
 chk "a cluster made since the last run: not fenced, no reason yet" "$(pgs_ "$T/pg1/etc" "$T/absent")" '{"state":"not_fenced","reason":""}'
+chk "the one without is stopped, and the running one has its file: fenced" "$(UNIT_SAYS=inactive pgs_ "$T/pg1/etc" "$T/pgs_why")|$(UNIT_SAYS=failed pgs_ "$T/pg1/etc" "$T/pgs_why")" '{"state":"fenced"}|{"state":"fenced"}'
+mkdir -p "$T/pgrun"; echo 4242 > "$T/pgrun/18-second.pid"
+chk "systemd calls it stopped and its pid file is there (started past systemd): not fenced" "$(PG_RUN="$T/pgrun" UNIT_SAYS=inactive pgs_ "$T/pg1/etc" "$T/absent")" '{"state":"not_fenced","reason":""}'
+chk "systemd does not say, or says it is starting: counted as running, not fenced" "$(UNIT_SAYS= pgs_ "$T/pg1/etc" "$T/absent")|$(UNIT_SAYS=activating pgs_ "$T/pg1/etc" "$T/absent")" '{"state":"not_fenced","reason":""}|{"state":"not_fenced","reason":""}'
+chk "systemd does not answer in time: not waited for, counted as running, not fenced" "$(UNIT_SAYS=inactive UNIT_WAITS=5 pgs_ "$T/pg1/etc" "$T/absent")" '{"state":"not_fenced","reason":""}'
+mkdir -p "$T/pg2/etc/postgresql/18/main"; touch "$T/pg2/etc/postgresql/18/main/postgresql.conf"; printf 'cluster 18/main is not running; it is fenced when a run finds it running\n' > "$T/pgs_why2"
+chk "every cluster is stopped and none has a file: not fenced, and why" "$(UNIT_SAYS=inactive pgs_ "$T/pg2/etc" "$T/pgs_why2")" '{"state":"not_fenced","reason":"cluster 18/main is not running; it is fenced when a run finds it running"}'
 
 echo "=== The PHP service's fence (php_sandbox) ==="
 sed -n -e '/^in_container() /p' -e '/^sandbox_reason() {/,/^}/p' -e '/^emit_php_sandbox() {/,/^}/p' "$SCRIPT" > "$T/sbx_fns.sh"

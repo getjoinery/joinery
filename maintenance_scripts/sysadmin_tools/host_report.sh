@@ -8,6 +8,8 @@
 # the release upgrade Ubuntu last said it offers, and on a Docker host each
 # site container's state and figures.
 #
+# Version: 1.70 - postgresql_sandbox is decided by the clusters that run: a stopped one (what an OS upgrade leaves
+#                beside the new version) read as a machine with no fence
 # Version: 1.69 - php_sandbox reads fenced only from a PHP version that is here (the settings of one an OS upgrade
 #                removed fence nothing)
 # Version: 1.68 - postgresql_sandbox: whether every PostgreSQL cluster runs inside its fence (host_housekeeping.sh
@@ -1947,22 +1949,33 @@ sandbox_reason() {  # FILE: its first line as plain text, capped
     why="${why//[^A-Za-z0-9 .,:;()\/_-]/}"
     printf '%s' "${why:0:200}"
 }
-# PostgreSQL's fence (host_housekeeping.sh section 14): "fenced" where every
-# cluster on the machine carries its own settings file, else "not_fenced" with
-# the one-line reason housekeeping left, or no reason where it has not said
-# (a cluster made since the last run). "none" in a container and on a machine
-# with no cluster.
+# PostgreSQL's fence (host_housekeeping.sh section 14): "fenced" where a
+# cluster carries its own settings file and no running one is without, else
+# "not_fenced" with the one-line reason housekeeping left, or no reason where
+# it has not said (a cluster made since the last run). A stopped cluster has no
+# process to fence, and one that is started counts from then on. "none" in a
+# container and on a machine with no cluster.
+pg_cluster_stopped() {  # VERSION NAME: 0 only when it is known to be stopped
+    # A cluster started past systemd has only its pid file to show for it.
+    [[ -e "${HOST_REPORT_PG_RUN:-/run/postgresql}/$1-$2.pid" ]] && return 1
+    case "$(run systemctl show -p ActiveState --value "postgresql@$1-$2")" in inactive|failed) return 0 ;; esac
+    return 1
+}
 emit_postgresql_sandbox() {
-    local etc="${HOST_REPORT_ETC:-/etc}" why_file="${HOST_REPORT_PG_SANDBOX_WHY:-/var/lib/joinery/postgresql-sandbox.why}" conf ver name any=0 bare=0
+    local etc="${HOST_REPORT_ETC:-/etc}" why_file="${HOST_REPORT_PG_SANDBOX_WHY:-/var/lib/joinery/postgresql-sandbox.why}" conf ver name any=0 fenced=0 bare=0
     in_container && { printf '"none"'; return; }
     for conf in "$etc"/postgresql/*/*/postgresql.conf; do
         [[ -f "$conf" ]] || continue
         any=1
         name="$(basename "$(dirname "$conf")")"; ver="$(basename "$(dirname "$(dirname "$conf")")")"
-        [[ -f "$etc/systemd/system/postgresql@${ver}-${name}.service.d/joinery-sandbox.conf" ]] || bare=1
+        if [[ -f "$etc/systemd/system/postgresql@${ver}-${name}.service.d/joinery-sandbox.conf" ]]; then
+            fenced=1
+        elif ! pg_cluster_stopped "$ver" "$name"; then
+            bare=1
+        fi
     done
     [[ "$any" == 1 ]] || { printf '"none"'; return; }
-    if [[ "$bare" == 0 ]]; then
+    if [[ "$fenced" == 1 && "$bare" == 0 ]]; then
         printf '{"state":"fenced"}'
     else
         printf '{"state":"not_fenced","reason":"%s"}' "$(sandbox_reason "$why_file")"
