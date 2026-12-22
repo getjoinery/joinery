@@ -4,7 +4,7 @@
  * tier: db
  * env: any
  * needs: []
- * covers: plugins/joinery_blog/serve.php, plugins/joinery_blog/plugin.json, plugins/joinery_blog/data/posts_class.php, includes/RouteHelper.php, includes/core_routes.php
+ * covers: plugins/joinery_blog/serve.php, plugins/joinery_blog/plugin.json, plugins/joinery_blog/data/posts_class.php, theme/**joinery_blog/views/blog.php, includes/RouteHelper.php, includes/core_routes.php
  */
 /**
  * The blog lives in the Joinery Blog plugin (specs/blog_plugin.md §2, §3, §7):
@@ -31,6 +31,7 @@
 if (php_sapi_name() !== 'cli') { echo "This test must be run from the command line.\n"; exit(1); }
 
 require_once(__DIR__ . '/../../../tests/lib/harness.php');
+require_once(__DIR__ . '/../../../tests/lib/route.php');
 harness_boot();
 
 $NAME = 'joinery_blog';
@@ -55,26 +56,23 @@ function bw_child(string $child, array $args): array {
 
 /** What routing would do with a path, without doing it. */
 function bw_match(string $path): ?array {
-	RouteHelper::$match_only_mode = true;
-	RouteHelper::$match_only_result = null;
-	$_REQUEST['__route'] = ltrim($path, '/');
-	$_SERVER['REQUEST_METHOD'] = $_SERVER['REQUEST_METHOD'] ?? 'GET';
-	// serve.php sends a version header, after this test has already printed.
-	set_error_handler(function ($no, $msg) {
-		return strpos($msg, 'Cannot modify header information') === 0;
-	}, E_WARNING);
-	try {
-		include(PathHelper::getIncludePath('serve.php'));
-	} finally {
-		restore_error_handler();
-	}
-	RouteHelper::$match_only_mode = false;
-	unset($_REQUEST['__route']);
-	$m = RouteHelper::$match_only_result;
-	if (is_array($m) && isset($m['config']) && $m['config'] instanceof Closure) {
-		$m['config'] = 'closure';
-	}
-	return $m;
+	return harness_match_route($path);
+}
+
+section('The start of a post, as text');
+$excerpt = function (string $body, int $length) {
+	$post = new Post(null);
+	$post->set('pst_body', $body);
+	return $post->bodyExcerpt($length);
+};
+check($excerpt('<p>it&nbsp;is &amp; caf&eacute; &rsquo;</p>', 100) === "it is & café \u{2019}", 'entities are the characters they stand for', $excerpt('<p>it&nbsp;is &amp; caf&eacute; &rsquo;</p>', 100));
+check($excerpt('<h2>From the past</h2><p>Protocols</p>one<br>two <b>bo</b>ld', 100) === 'From the past Protocols one two bold', 'two blocks are two words, a bold part is not', $excerpt('<h2>From the past</h2><p>Protocols</p>one<br>two <b>bo</b>ld', 100));
+check($excerpt('a<script>x()</script><style>p{}</style><!-- note -->b', 100) === 'a b', 'code and comments are not text', $excerpt('a<script>x()</script><style>p{}</style><!-- note -->b', 100));
+check($excerpt('caféé au lait', 5) === 'caféé…' && $excerpt('caféé', 5) === 'caféé', 'it is cut by characters, and only a cut one ends in an ellipsis', $excerpt('caféé au lait', 5));
+check($excerpt('&lt;b&gt;', 100) === '<b>', 'it is text: a page escapes it');
+foreach (array_merge(array('plugins/joinery_blog/views/blog.php'), glob(PathHelper::getIncludePath('theme') . '/*/plugins/joinery_blog/views/blog.php') ?: array()) as $listing) {
+	$source = (string)file_get_contents($listing[0] === '/' ? $listing : PathHelper::getIncludePath($listing));
+	check(strpos($source, 'strip_tags(') === false && !preg_match('/echo \$\w+->bodyExcerpt/', $source), basename(dirname($listing, 4)) . ' cuts no post of its own and escapes the excerpt');
 }
 
 section('Core no longer has the blog');

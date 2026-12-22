@@ -33,6 +33,7 @@
  * @version 1.0
  */
 require_once(__DIR__ . '/../lib/harness.php');
+require_once(__DIR__ . '/../lib/route.php');
 harness_boot();
 
 $root = rtrim(PathHelper::getIncludePath(''), '/');
@@ -56,23 +57,7 @@ function ppa_child(string $child, array $args): array {
 
 /** What routing would do with a path, without doing it. */
 function ppa_match(string $path): ?array {
-	RouteHelper::$match_only_mode = true;
-	RouteHelper::$match_only_result = null;
-	$_REQUEST['__route'] = ltrim($path, '/');
-	$_SERVER['REQUEST_METHOD'] = $_SERVER['REQUEST_METHOD'] ?? 'GET';
-	// serve.php sends a version header, after this test has already printed.
-	set_error_handler(function ($no, $msg) {
-		return strpos($msg, 'Cannot modify header information') === 0;
-	}, E_WARNING);
-	try {
-		include(PathHelper::getIncludePath('serve.php'));
-	} finally {
-		restore_error_handler();
-	}
-	RouteHelper::$match_only_mode = false;
-	unset($_REQUEST['__route']);
-	$GLOBALS['ppa_core_routes'] = $routes;
-	return RouteHelper::$match_only_result;
+	return harness_match_route($path, null, $GLOBALS['ppa_core_routes']);
 }
 
 // ── R1 ──────────────────────────────────────────────────────────────────────

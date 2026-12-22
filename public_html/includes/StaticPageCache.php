@@ -6,6 +6,7 @@
  * It works in conjunction with RouteHelper to cache and serve static HTML versions
  * of public pages, dramatically improving performance for anonymous users.
  *
+ * @version 2.10 - a page asked for by another spelling of its address is served the copy and never makes it
  * @version 2.9 - a path keeps at most MAX_QUERY_COPIES entries made by query strings: a request with a new
  *                query past that is built and served but adds no copy and no index entry
  * @version 2.8 - a path holding anything but letters, digits, hyphens and slashes carries its hash in the
@@ -118,6 +119,18 @@ class StaticPageCache {
             }
         }
         return false;
+    }
+
+    /**
+     * Whether this request asked for the page by another spelling of its
+     * address (/products/ or /products%2F for /products). Such a request is
+     * served the page's copy and never makes it, for the reason a click id
+     * never does (carriesClickId()): the page's links and its canonical
+     * address are built from the address asked for.
+     */
+    public static function askedByAnotherAddress($url): bool {
+        $uri = (string)($_SERVER['REQUEST_URI'] ?? '');
+        return $uri !== '' && explode('?', $uri, 2)[0] !== '/' . trim((string)$url, '/');
     }
 
     /** The query a page is looked up by: the request's, less its click ids. */
@@ -775,7 +788,7 @@ class StaticPageCache {
             return false;
         }
         if (self::hasArrayParam($params) || self::carriesCampaign($params) || self::carriesClickId($params)
-                || self::queryCopiesFull($url, $params)) {
+                || self::askedByAnotherAddress($url) || self::queryCopiesFull($url, $params)) {
             return false;
         }
 
@@ -908,8 +921,9 @@ class StaticPageCache {
         }
         // A campaign-tagged request is always built (carriesCampaign()), and
         // one carrying a click id never makes the copy (carriesClickId()): no
-        // verdict about either is worth keeping.
-        if (self::carriesCampaign($params) || self::carriesClickId($params)) {
+        // verdict about either is worth keeping. Nor one about another spelling
+        // of the address (askedByAnotherAddress()).
+        if (self::carriesCampaign($params) || self::carriesClickId($params) || self::askedByAnotherAddress($request_path)) {
             return true;
         }
         if (isset($params['sig']) || isset($params['signature'])

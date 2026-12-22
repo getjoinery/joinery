@@ -45,7 +45,7 @@ if ($mode === "dir") {
 		"page" => PathHelper::getThemeFilePath("PublicPage.php", "includes")));
 	exit;
 }
-register_shutdown_function(function () { fwrite(STDOUT, "\nSTATUS " . http_response_code() . "\n"); });
+register_shutdown_function(function () { fwrite(STDOUT, "\nSTATUS " . (http_response_code() ?: 200) . "\n"); });
 require ' . var_export($root . 'serve.php', true) . ';
 ');
 harness_defer(function () use ($child) { @unlink($child); });

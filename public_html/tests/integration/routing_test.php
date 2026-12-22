@@ -37,6 +37,7 @@
  * covers: [public_html/plugins/**admin/*.php]
  */
 require_once(__DIR__ . '/../lib/http.php');
+require_once(__DIR__ . '/../lib/route.php');
 harness_boot();
 
 // Result helpers funnel into the shared harness. A pass/fail becomes a recorded
@@ -494,19 +495,7 @@ class HttpRoutingTestRunner {
         }
 
         // Core's route table, read without routing anything.
-        RouteHelper::$match_only_mode = true;
-        $_REQUEST['__route'] = '';
-        $_SERVER['REQUEST_METHOD'] = $_SERVER['REQUEST_METHOD'] ?? 'GET';
-        set_error_handler(function ($no, $msg) {
-            return strpos($msg, 'Cannot modify header information') === 0;
-        }, E_WARNING);
-        try {
-            include(PathHelper::getIncludePath('serve.php'));
-        } finally {
-            restore_error_handler();
-            RouteHelper::$match_only_mode = false;
-            unset($_REQUEST['__route']);
-        }
+        harness_match_route('/', null, $routes);
         $routed_views = $routes['dynamic'] ?? [];
 
         foreach ($active_plugins as $plugin_name => $plugin_info) {

@@ -27,6 +27,7 @@
 if (php_sapi_name() !== 'cli') { echo "This test must be run from the command line.\n"; exit(1); }
 
 require_once(__DIR__ . '/../lib/harness.php');
+require_once(__DIR__ . '/../lib/route.php');
 harness_boot();
 
 // A browser-ish agent: the User-Agent rules are not what is under test here,
@@ -480,13 +481,7 @@ check(($fc_routes['dynamic']['/mailbox/forward-confirm']['static_cache'] ?? null
 // visitor asks for it, through the lists area's word.
 if (PluginHelper::isPluginActive('email_lists')) {
 	$lc_path = PluginHelper::url('email_lists', 'lists', 'confirm');
-	RouteHelper::$match_only_mode = true;
-	RouteHelper::$match_only_result = null;
-	$_REQUEST['__route'] = ltrim($lc_path, '/');
-	include(PathHelper::getIncludePath('serve.php'));
-	$lc_match = RouteHelper::$match_only_result;
-	RouteHelper::$match_only_mode = false;
-	unset($_REQUEST['__route']);
+	$lc_match = harness_match_route($lc_path);
 	check(is_array($lc_match) && !empty($lc_match['matched']) && is_array($lc_match['config'] ?? null)
 		&& ($lc_match['config']['static_cache'] ?? null) === false,
 		"$lc_path (the list confirmation) is a route that is never cached", json_encode($lc_match));
@@ -509,6 +504,8 @@ check(strpos($k('/blog/a-post'), '.') === false && strpos($hashed, '.') !== fals
 
 section('made-up query strings stop adding copies at the path\'s cap');
 
+StaticPageCache::setCacheDirForTests($dir);   // never the site's own cache
+
 for ($i = 0; $i < StaticPageCache::MAX_QUERY_COPIES; $i++) {
     StaticPageCache::createCache('/flood', ['x' => (string)$i], $html);
 }
@@ -518,5 +515,23 @@ check(StaticPageCache::markAsNostatic('/flood', ['x' => 'two-more']) === false, 
 check(StaticPageCache::countPath('/flood') === StaticPageCache::MAX_QUERY_COPIES, 'the index holds no more entries for it');
 check(StaticPageCache::createCache('/flood', ['x' => '3'], $html) !== false, 'a query already held is saved again');
 check(StaticPageCache::createCache('/flood', [], $html) !== false, 'the page itself, with no query, is always saved');
+
+section('a page is kept only when it was asked for by its own address');
+$kept_uri = $_SERVER['REQUEST_URI'] ?? null;
+foreach (array('/kept/', '/kept%2F', '/%6bept', '/other') as $typed) {
+	$_SERVER['REQUEST_URI'] = $typed . '?q=1';
+	check(StaticPageCache::createCache('/kept', array(), $html) === false
+		&& StaticPageCache::shouldIgnore('/kept', array()) && StaticPageCache::checkCache('/kept', array()) === false,
+		"asked for as $typed, /kept is neither saved nor marked");
+}
+$_SERVER['REQUEST_URI'] = '/kept?q=1';
+check(StaticPageCache::createCache('/kept', array(), $html) !== false && !StaticPageCache::shouldIgnore('/kept', array()), 'asked for as /kept it is saved');
+$_SERVER['REQUEST_URI'] = '/kept/';
+check(is_string(StaticPageCache::checkCache('/kept', array())) && StaticPageCache::checkCache('/kept', array()) !== 'nostatic', 'and /kept/ is served that copy');
+$_SERVER['REQUEST_URI'] = '/';
+check(!StaticPageCache::askedByAnotherAddress('/'), 'the home page\'s own address is /');
+$_SERVER['REQUEST_URI'] = '/admin/admin_static_cache';
+check(StaticPageCache::markAsNostatic('/kept') !== false && StaticPageCache::checkCache('/kept', array()) === 'nostatic', 'an admin can mark a page from the cache\'s own admin page');
+if ($kept_uri === null) { unset($_SERVER['REQUEST_URI']); } else { $_SERVER['REQUEST_URI'] = $kept_uri; }
 
 harness_finish();

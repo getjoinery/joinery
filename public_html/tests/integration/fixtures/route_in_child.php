@@ -50,7 +50,6 @@ register_shutdown_function(function () use ($cache_dir) {
 $_SERVER['REQUEST_METHOD'] = 'GET';
 if ($mode === 'route') {
 	$_SERVER['REQUEST_URI'] = '/' . ltrim($positional[0], '/');
-	$_REQUEST['__route'] = ltrim($positional[0], '/');
 	include(PathHelper::getIncludePath('serve.php'));
 } elseif ($mode === 'handler') {
 	$pattern = $positional[0];

@@ -37,6 +37,7 @@
 if (php_sapi_name() !== 'cli') { echo "This test must be run from the command line.\n"; exit(1); }
 
 require_once(__DIR__ . '/../lib/harness.php');
+require_once(__DIR__ . '/../lib/route.php');
 harness_boot();
 harness_test_mode();
 
@@ -92,28 +93,7 @@ $fixture = function (string $name, array $areas, array $routes, array $views) us
 
 /** What routing would do with a path, without doing it. */
 function paw_match(string $path, array $get = array()): ?array {
-	RouteHelper::$match_only_mode = true;
-	RouteHelper::$match_only_result = null;
-	$saved_get = $_GET;
-	$_GET = $get;
-	$_REQUEST['__route'] = ltrim($path, '/');
-	$_SERVER['REQUEST_METHOD'] = $_SERVER['REQUEST_METHOD'] ?? 'GET';
-	set_error_handler(function ($no, $msg) {
-		return strpos($msg, 'Cannot modify header information') === 0;
-	}, E_WARNING);
-	try {
-		include(PathHelper::getIncludePath('serve.php'));
-	} finally {
-		restore_error_handler();
-		$_GET = $saved_get;
-	}
-	RouteHelper::$match_only_mode = false;
-	unset($_REQUEST['__route']);
-	$m = RouteHelper::$match_only_result;
-	if (is_array($m) && isset($m['config']) && $m['config'] instanceof Closure) {
-		$m['config'] = 'closure';
-	}
-	return $m;
+	return harness_match_route($path, $get);
 }
 function paw_location(?array $m): string {
 	return ($m['type'] ?? '') === 'area_redirect' ? (string)$m['config']['location'] : '(no redirect: ' . json_encode($m) . ')';

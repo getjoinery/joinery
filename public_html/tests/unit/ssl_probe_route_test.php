@@ -20,6 +20,7 @@
  */
 
 require_once(__DIR__ . '/../lib/harness.php');
+require_once(__DIR__ . '/../lib/route.php');
 harness_boot();
 
 $probe_file = PathHelper::getIncludePath('sm-ssl-probe.txt');
@@ -28,13 +29,7 @@ $probe_view = PathHelper::getIncludePath('views/sm_ssl_probe.php');
 
 section('The route exists');
 
-RouteHelper::$match_only_mode  = true;
-RouteHelper::$match_only_result = null;
-$_REQUEST['__route'] = 'sm-ssl-probe.txt';
-include(PathHelper::getIncludePath('serve.php'));
-$match = RouteHelper::$match_only_result;
-RouteHelper::$match_only_mode = false;
-unset($_REQUEST['__route']);
+$match = harness_match_route('/sm-ssl-probe.txt');
 
 check(is_array($match) && !empty($match['matched']),
 	'/sm-ssl-probe.txt matches a route',

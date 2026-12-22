@@ -306,7 +306,6 @@ $_SERVER['SCRIPT_NAME'] = '/serve.php';
 $profile_url = parse_url($profile_path);
 parse_str($profile_url['query'] ?? '', $_GET);
 $_SERVER['QUERY_STRING'] = $profile_url['query'] ?? '';
-$_GET['__route'] = ltrim($profile_url['path'] ?? '/', '/');
 $_REQUEST = $_GET;
 if ($profile_user) {
 	$_SESSION = array(

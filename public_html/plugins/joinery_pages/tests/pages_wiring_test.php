@@ -34,6 +34,7 @@
 if (php_sapi_name() !== 'cli') { echo "This test must be run from the command line.\n"; exit(1); }
 
 require_once(__DIR__ . '/../../../tests/lib/harness.php');
+require_once(__DIR__ . '/../../../tests/lib/route.php');
 harness_boot();
 
 $NAME = 'joinery_pages';
@@ -58,25 +59,7 @@ function pw_child(string $child, array $args): array {
 
 /** What routing would do with a path, without doing it. */
 function pw_match(string $path): ?array {
-	RouteHelper::$match_only_mode = true;
-	RouteHelper::$match_only_result = null;
-	$_REQUEST['__route'] = ltrim($path, '/');
-	$_SERVER['REQUEST_METHOD'] = $_SERVER['REQUEST_METHOD'] ?? 'GET';
-	set_error_handler(function ($no, $msg) {
-		return strpos($msg, 'Cannot modify header information') === 0;
-	}, E_WARNING);
-	try {
-		include(PathHelper::getIncludePath('serve.php'));
-	} finally {
-		restore_error_handler();
-	}
-	RouteHelper::$match_only_mode = false;
-	unset($_REQUEST['__route']);
-	$m = RouteHelper::$match_only_result;
-	if (is_array($m) && isset($m['config']) && $m['config'] instanceof Closure) {
-		$m['config'] = 'closure';
-	}
-	return $m;
+	return harness_match_route($path);
 }
 
 section('Core no longer has pages');

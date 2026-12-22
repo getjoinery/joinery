@@ -33,8 +33,9 @@ if ($test_url) {
     RouteHelper::$match_only_mode = true;
     RouteHelper::$match_only_result = null;
 
-    // Override the request path that serve.php will use
-    $_REQUEST['__route'] = ltrim($normalized_url, '/');
+    // The address serve.php will route
+    $page_uri = $_SERVER['REQUEST_URI'] ?? null;
+    $_SERVER['REQUEST_URI'] = $normalized_url;
 
     // Include serve.php - it will call processRoutes which will store result instead of executing
     include(PathHelper::getIncludePath('serve.php'));
@@ -44,6 +45,7 @@ if ($test_url) {
 
     // Reset for safety
     RouteHelper::$match_only_mode = false;
+    $_SERVER['REQUEST_URI'] = $page_uri;
 }
 
 ?>

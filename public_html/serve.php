@@ -1,6 +1,8 @@
 <?php
 // serve.php - Hybrid routing system with RouteHelper
 // Core dependencies (PathHelper, Globalvars, SessionControl) are loaded by RouteHelper after static route check
+// @version 1.20.0 — the route is the path of the address asked for (REQUEST_URI, read by RouteHelper), never a
+// __route a request can carry itself.
 // @version 1.19.1 — route examples name core pages only.
 // @version 1.19.0 — the route table lives in includes/core_routes.php, which returns it.
 // @version 1.18.0 — /profile/devices/link answers with Drive off: a phone reading end-to-end mail is linked there
@@ -117,4 +119,4 @@ if (is_file($_vjv_file) && ($v = trim(@file_get_contents($_vjv_file))) !== '') {
 unset($_vjv_file, $v);
 
 // ROUTE PROCESSING - All logic moved to RouteHelper::processRoutes()
-RouteHelper::processRoutes($routes, $_REQUEST['__route'] ?? '');
+RouteHelper::processRoutes($routes);

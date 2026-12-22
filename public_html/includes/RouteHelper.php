@@ -464,8 +464,9 @@ class RouteHelper {
         // Remove any leading/trailing slashes (normalize to relative path)
         $path = trim($path, '/');
         
-        // Check for null bytes (security risk)
-        if (strpos($path, "\0") !== false) {
+        // A control character names nothing, and one in a log is a line of the
+        // sender's own.
+        if (preg_match('/[\x00-\x1F\x7F]/', $path)) {
             return false;
         }
         
@@ -1186,13 +1187,29 @@ class RouteHelper {
     }
 
     /**
+     * REQUEST_URI as an address on this site: a proxy's absolute form
+     * (https://host/path) without its host, and always a leading slash.
+     */
+    private static function originForm(string $uri): string {
+        $uri = preg_replace('#^[a-z][a-z0-9+.\-]*://[^/?]*#i', '', $uri);
+        return ($uri === '' || $uri[0] !== '/') ? '/' . $uri : $uri;
+    }
+
+    /** The path of a clean address, decoded once: what routing goes by. */
+    public static function pathAsked(string $uri): string {
+        return '/' . ltrim(rawurldecode(explode('?', $uri, 2)[0]), '/');
+    }
+
+    /**
      * The clean spelling of a request address (path and query as the client
-     * sent them): no empty segment and no '.' segment, so one leading slash.
+     * sent them): no empty segment and no '.' segment, so one leading slash,
+     * and no letter, digit, '-', '.', '_' or '~' written as a %-code.
      * Returns null when the address is already clean or is not a path
      * (a proxy's absolute form), the clean address when it is not, and false
      * for one no client has reason to send: a '..' segment, plain or encoded,
      * which Apache had to work out before the path could be served.
-     * Encoding is left as it was sent, so the result is clean when asked again.
+     * Every other code is left as it was sent. The result is clean when asked
+     * again.
      *
      * @param string $uri REQUEST_URI
      * @return string|null|false
@@ -1215,6 +1232,11 @@ class RouteHelper {
                 return false;
             }
             if ($segment !== '' && $decoded !== '.') {
+                do {
+                    $segment = preg_replace_callback('/%(?:2[DE]|3[0-9]|[46][1-9A-F]|[57][0-9A]|5F|7E)/i', function ($m) {
+                        return rawurldecode($m[0]);
+                    }, $segment, -1, $plain);
+                } while ($plain > 0);
                 $kept[] = $segment;
             }
         }
@@ -1340,16 +1362,16 @@ class RouteHelper {
      * 7. 404 fallback
      *
      * @param array $routes Route configuration array
-     * @param string $request_path The request path from $_REQUEST['path']
      * @return void Exits on successful route match, or stores result in $match_only_result if $match_only_mode is true
      */
-    public static function processRoutes($routes, $request_path) {
+    public static function processRoutes($routes) {
 
-        // __route is routing metadata injected by the Apache rewrite
-        // (RewriteRule ^(.*)$ serve.php?__route=$1). It must not reach page logic
+        // __route is what the Apache rewrite writes beside the path
+        // (RewriteRule ^(.*)$ serve.php?__route=$1). Routing does not read it
+        // (it goes by REQUEST_URI below), and it must not reach page logic
         // ($input = array_merge($_GET, $_POST)) — otherwise `if($input)` style
-        // submission guards misfire on every GET. The route value is already in
-        // $request_path, so strip it from the request superglobals at dispatch entry.
+        // submission guards misfire on every GET. So it is stripped from the
+        // request superglobals at dispatch entry.
         unset($_GET['__route'], $_POST['__route'], $_REQUEST['__route']);
 
         // Initialize global variables
@@ -1357,8 +1379,41 @@ class RouteHelper {
         if (!isset($is_valid_page)) {
             $is_valid_page = false;
         }
+        // The address asked for, in one spelling, and the path routing goes by
+        // taken from it. Everything that asks where this request is (the
+        // navigation gates, the canonical link, paging, the way back after a
+        // sign-in) reads REQUEST_URI, so the page shown and the address it
+        // believes it has cannot be two different things. It arrives as it was
+        // typed: //login, /./login and /%6cogin are /login, and '//host/...'
+        // read as an address is another site. From here on REQUEST_URI is the
+        // clean spelling.
+        $asked_uri = self::originForm((string)($_SERVER['REQUEST_URI'] ?? ''));
+        $clean_uri = self::cleanRequestUri($asked_uri);
+        $request_path = self::pathAsked(is_string($clean_uri) ? $clean_uri : $asked_uri);
+
+        // The door. A malformed path (a '..' segment, a backslash, a control
+        // character, a traversal encoded at any depth, as in the doubly encoded
+        // /assets/%252e%252e/%252e%252e/logs/error.log) is refused once, here,
+        // before it is written to a log, before any route is matched and before
+        // any file is looked up. Every name check further in is then only ever
+        // catching programmer error.
+        if ($clean_uri === false || self::validatePath($request_path) === false) {
+            if (self::$match_only_mode) {
+                self::$match_only_result = ['matched' => false, 'type' => 'malformed', 'path' => $request_path];
+                return;
+            }
+            http_response_code(404);
+            header('Content-Type: text/plain; charset=utf-8');
+            echo "404 Not Found\n";
+            exit();
+        }
+
         // Handle .php extension - strict 404 policy
         if (substr($request_path, -4) === '.php') {
+            if (self::$match_only_mode) {
+                self::$match_only_result = ['matched' => false, 'type' => 'php_extension', 'path' => $request_path];
+                return;
+            }
             $clean_path = substr($request_path, 0, -4);
             // Log error for monitoring
             error_log("ROUTING ERROR: .php extension in URL - returning 404: {$request_path} (should be: {$clean_path})");
@@ -1374,55 +1429,15 @@ class RouteHelper {
             exit();
         }
         
-        // Normalize request path to always have leading slash for consistent pattern matching
-        if (empty($request_path)) {
-            $request_path = '/';
-        } elseif ($request_path[0] !== '/') {
-            $request_path = '/' . $request_path;
-        }
-
-        // The door. Apache decodes the URL once and PHP decodes __route again,
-        // so a double-encoded /assets/%252e%252e/%252e%252e/logs/error.log
-        // arrives here as 'assets/../../logs/error.log', past Apache's own
-        // dot-segment removal; the static route below then served the error
-        // log from outside the web root. A malformed path (a '..' segment, a
-        // backslash, a NUL byte, an encoded traversal) is refused once, here,
-        // before any route is matched or any file is looked up. Every name
-        // check further in is then only ever catching programmer error.
-        if (self::validatePath($request_path) === false) {
-            if (self::$match_only_mode) {
-                self::$match_only_result = ['matched' => false, 'type' => 'malformed', 'path' => $request_path];
-                return;
-            }
-            http_response_code(404);
-            header('Content-Type: text/plain; charset=utf-8');
-            echo "404 Not Found\n";
-            exit();
-        }
-        
-        // One spelling of an address. Apache works out '//' and '/./' before
-        // the path arrives here, so /login is also served at //login and
-        // /./login, while REQUEST_URI stays as it was typed: that string is
-        // what pages store as the way back, record as the page viewed and
-        // redirect to, and '//host/...' read as an address is another site.
-        // From here on REQUEST_URI is the clean spelling; a browser asking for
-        // a page is sent to it, so the address bar agrees.
+        // A browser asking for a page is sent to the clean spelling, so the
+        // address bar agrees.
         if (!self::$match_only_mode && isset($_SERVER['REQUEST_URI'])) {
-            $clean_uri = self::cleanRequestUri((string)$_SERVER['REQUEST_URI']);
-            if ($clean_uri === false) {
-                http_response_code(404);
-                header('Content-Type: text/plain; charset=utf-8');
-                echo "404 Not Found\n";
+            $_SERVER['REQUEST_URI'] = $clean_uri ?? $asked_uri;
+            if ($clean_uri !== null && in_array($_SERVER['REQUEST_METHOD'] ?? '', array('GET', 'HEAD'), true)
+                    && stripos((string)($_SERVER['HTTP_ACCEPT'] ?? ''), 'text/html') !== false) {
+                header('Cache-Control: no-store');
+                header('Location: ' . $clean_uri, true, 301);
                 exit();
-            }
-            if ($clean_uri !== null) {
-                $_SERVER['REQUEST_URI'] = $clean_uri;
-                if (in_array($_SERVER['REQUEST_METHOD'] ?? '', array('GET', 'HEAD'), true)
-                        && stripos((string)($_SERVER['HTTP_ACCEPT'] ?? ''), 'text/html') !== false) {
-                    header('Cache-Control: no-store');
-                    header('Location: ' . $clean_uri, true, 301);
-                    exit();
-                }
             }
         }
 
@@ -1530,9 +1545,13 @@ class RouteHelper {
         // value on a request the cache is never asked about (signed in, or not a GET).
         $cache_result = null;
 
-        // Filter out the '__route' parameter from $_GET as it's just routing metadata
+        // A visitor's own __route is a word of the query like any other: the
+        // page's links may repeat it, so its copy is its own.
         $cache_params = $_GET;
-        unset($cache_params['__route']);
+        parse_str(explode('?', (string)($_SERVER['REQUEST_URI'] ?? ''), 2)[1] ?? '', $asked_query);
+        if (isset($asked_query['__route'])) {
+            $cache_params['__route'] = $asked_query['__route'];
+        }
 
         // A match-only call asks where an address goes; it never serves a cached copy.
         if (!self::$match_only_mode && !SessionControl::get_instance()->is_logged_in() && $_SERVER['REQUEST_METHOD'] === 'GET') {

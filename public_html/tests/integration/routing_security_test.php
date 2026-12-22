@@ -18,6 +18,7 @@
  */
 
 require_once(__DIR__ . '/../lib/harness.php');
+require_once(__DIR__ . '/../lib/route.php');
 require_once(__DIR__ . '/../../includes/PathHelper.php');
 require_once(PathHelper::getIncludePath('includes/RouteHelper.php'));
 
@@ -105,21 +106,15 @@ try {
 ok('a caller that asks to throw still gets the slash refusal', $threw);
 
 section('the door: a malformed decoded path matches no route');
-// Apache decodes the URL once and PHP decodes __route again, so a request for
-// /assets/%252e%252e/%252e%252e/logs/error.log reaches processRoutes() as
-// 'assets/../../logs/error.log', past Apache's own dot-segment removal. The
-// static route then served the error log from outside the web root (200 on
-// production, 2026-10-23). processRoutes() refuses the path before any route
-// is matched, and the static handler refuses it again on its own.
-foreach (array('assets/../../logs/error.log', 'assets/../CLAUDE.md', 'a\\b/c', "assets/app.css\0") as $bad) {
-	RouteHelper::$match_only_mode = true;
-	RouteHelper::$match_only_result = null;
-	$_REQUEST['__route'] = $bad;
-	include(PathHelper::getIncludePath('serve.php'));
-	$match = RouteHelper::$match_only_result;
-	RouteHelper::$match_only_mode = false;
-	unset($_REQUEST['__route']);
-	ok('request ' . addcslashes($bad, "\0") . ' matches no route',
+// A request for /assets/%2e%2e/%2e%2e/logs/error.log is asked for in REQUEST_URI
+// just so. The static route once served the error log from outside the web root
+// for a doubly encoded one (200 on production, 2026-10-23). processRoutes()
+// refuses the path before any route is matched, and the static handler refuses
+// it again on its own.
+foreach (array('/assets/../../logs/error.log', '/assets/%2e%2e/%2e%2e/logs/error.log', '/assets/%252e%252e/%252e%252e/logs/error.log',
+		'/assets/../CLAUDE.md', '/a%5Cb/c', '/assets/app.css%00', '/a%0Ab', '/a%7Fb', '/x%0AROUTING%20ERROR.php') as $bad) {
+	$match = harness_match_route($bad);
+	ok("request $bad matches no route",
 		is_array($match) && empty($match['matched']) && ($match['type'] ?? '') === 'malformed', json_encode($match));
 }
 ob_start();
@@ -134,7 +129,7 @@ $trim = RouteHelper::validatePath('/leading/and/trailing/');
 ok('trims leading+trailing slashes', $trim === 'leading/and/trailing', var_export($trim, true));
 
 section('one spelling of a request address');
-foreach (array('/', '/login', '/login/', '/blog/a-post?x=//y&z=/./', '/files/a%2Fb.txt', '/x/..y/z', '/caf%C3%A9', 'https://site.test/x', '') as $clean) {
+foreach (array('/', '/login', '/login/', '/blog/a-post?x=//y&z=/./', '/files/a%2Fb.txt', '/x/..y/z', '/caf%C3%A9', '/%2570roducts', '/a%20b%40%5B%60%7B%2F', 'https://site.test/x', '') as $clean) {
 	ok('already clean: ' . var_export($clean, true), RouteHelper::cleanRequestUri($clean) === null, var_export(RouteHelper::cleanRequestUri($clean), true));
 }
 foreach (array(
@@ -147,6 +142,10 @@ foreach (array(
 	'/%2e/login' => '/login',
 	'/%252e/login' => '/login',
 	'///' => '/',
+	'/%6cogin' => '/login',
+	'/%6Cog%69n?a=%6c' => '/login?a=%6c',
+	'/a%2Db%2dc%2E%5F%7e%39%5a%7A' => '/a-b-c._~9Zz',
+	'/%%36%63ogin' => '/login',
 ) as $typed => $want) {
 	$got = RouteHelper::cleanRequestUri($typed);
 	ok("$typed becomes $want", $got === $want, var_export($got, true));
@@ -155,6 +154,30 @@ foreach (array(
 }
 foreach (array('//evil.example/../login', '/a/../b', '/a/%2e%2e/b', '/a/%252e%252e/b', '/..') as $refused) {
 	ok("$refused is refused", RouteHelper::cleanRequestUri($refused) === false, var_export(RouteHelper::cleanRequestUri($refused), true));
+}
+
+section('the path routed is the path of the address asked for');
+foreach (array(
+	'/' => '/', '/login?__route=x' => '/login', '/blog/tag/a%20b' => '/blog/tag/a b', '/tag/a+b' => '/tag/a+b', '/tag/a%2Bb' => '/tag/a+b',
+	'/a%26__route=x' => '/a&__route=x', '/a%23b' => '/a#b', '/a%3Fb?c=1' => '/a?b', '/a%252Fb' => '/a%2Fb', '/a%2Fb' => '/a/b', '/caf%C3%A9' => '/café',
+) as $typed => $want) {
+	$got = RouteHelper::pathAsked($typed);
+	ok("$typed is routed as '$want'", $got === $want, var_export($got, true));
+}
+$plain = harness_match_route('/login');
+foreach (array('/login?__route=register', '/login?a=1&__route=register', '//login', '/./login', '/%6cogin', '/l%6Fgin', 'https://site.test/login?x=1') as $typed) {
+	ok("$typed is routed as /login", !empty($plain['matched']) && harness_match_route($typed) === $plain, json_encode(harness_match_route($typed)));
+}
+$_REQUEST['__route'] = $_POST['__route'] = 'register';
+ok('a posted __route chooses nothing', harness_match_route('/login') === $plain);
+unset($_REQUEST['__route'], $_POST['__route']);
+ok('an absolute form with no path is the home page', harness_match_route('https://site.test?x=1') === harness_match_route('/'));
+foreach (array('/login%23x', '/%256cogin', '/login%26a=1', '/login%3Fa=1') as $typed) {
+	ok("$typed is not /login", harness_match_route($typed) !== $plain, json_encode(harness_match_route($typed)));
+}
+foreach (array('/serve.php?__route=login', '/%73erve.php', '//serve.php', '/./serve.php', '/serve%2Ephp', 'https://site.test/serve.php?__route=login') as $typed) {
+	$match = harness_match_route($typed);
+	ok("$typed is a .php address, not found", empty($match['matched']) && ($match['type'] ?? '') === 'php_extension', json_encode($match));
 }
 
 harness_finish();

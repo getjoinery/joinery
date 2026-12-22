@@ -240,7 +240,11 @@ try {
 	};
 	$public_logic = function (string $slug, array $data, string $method) use ($name) {
 		$_SERVER['REQUEST_URI'] = '/' . $name . '/' . $slug;
-		return harness_call_logic('logic/sandbox_public_page_logic.php', 'sandbox_public_page_logic', $data, $method);
+		try {
+			return harness_call_logic('logic/sandbox_public_page_logic.php', 'sandbox_public_page_logic', $data, $method);
+		} finally {
+			unset($_SERVER['REQUEST_URI']);   // the copies made below are not this request's
+		}
 	};
 	$before = $count_logs($name);
 	$r = $public_logic('board', array(), 'GET');
@@ -542,6 +546,7 @@ PHP;
 	$own = array('public_pages' => array(array('slug' => 'board', 'title' => 'Board')));
 	$run_own = function (string $plugin, string $label) use ($public_logic, $answer, $dir) {
 		StaticPageCache::setCacheDirForTests($dir);
+		unset($_SERVER['REQUEST_URI']);
 		StaticPageCache::createCache('/' . $plugin . '/about', array(), '<html><body>a</body></html>', array('headers' => array(), 'https_redirect' => false));
 		$_SERVER['REQUEST_URI'] = '/' . $plugin . '/board';
 		$r = harness_call_logic('logic/sandbox_public_page_logic.php', 'sandbox_public_page_logic', array(), 'GET');

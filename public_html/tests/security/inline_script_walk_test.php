@@ -61,6 +61,7 @@
  */
 
 require_once(__DIR__ . '/../lib/harness.php');
+require_once(__DIR__ . '/../lib/route.php');
 require_once(__DIR__ . '/../lib/http.php');
 harness_boot();
 harness_http_boot($argv);
@@ -170,12 +171,7 @@ foreach (glob("$root/views/*.php") ?: array() as $f) {
 // carries a record ({slug}) needs a record, so it is not walked. The route's
 // plugin is its 'plugin' option, else the plugin its address names, as the
 // router reads it.
-RouteHelper::$match_only_mode = true;
-RouteHelper::$match_only_result = null;
-$_REQUEST['__route'] = '';
-include(PathHelper::getIncludePath('serve.php'));
-RouteHelper::$match_only_mode = false;
-unset($_REQUEST['__route']);
+harness_match_route('/', null, $routes);
 $routed_views = array(); // "plugin:views/name" => address, or null when it needs a record
 foreach (array_merge(RouteHelper::loadPluginRoutes()['dynamic'] ?? array(), $routes['dynamic'] ?? array()) as $pattern => $route) {
 	if (!is_array($route) || empty($route['view']) || !is_string($route['view']) || strpos($route['view'], '{') !== false) {

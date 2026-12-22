@@ -30,6 +30,7 @@
  *
  * Run: php tests/run.php --only=tests/core/cached_page_no_database_test.php
  *
+ * @version 1.7 - a __route of the request's own chooses nothing, and an oddly spelled address keeps its own copy
  * @version 1.6 - Strict-Transport-Security goes to a cached request that came over HTTPS, from a copy built over HTTP
  * @version 1.5 - the cache carries no nonce (WP10): the nonce swap checks are replaced by one that none is saved or served
  * @version 1.4 - the URL in the cached page's comment cannot close it
@@ -158,9 +159,6 @@ $router = $dir . '/router.php';
 file_put_contents($router, '<?php
 $root = getenv("CPT_ROOT");
 chdir($root);
-$path = (string)parse_url($_SERVER["REQUEST_URI"], PHP_URL_PATH);
-$_GET["__route"] = ltrim($path, "/");
-$_REQUEST["__route"] = $_GET["__route"];
 require_once($root . "/includes/PathHelper.php");
 require_once($root . "/includes/Globalvars.php");
 StaticPageCache::setCacheDirForTests(getenv("CPT_CACHE"));
@@ -216,7 +214,7 @@ if (!is_resource($proc)) {
 }
 
 $jar = $dir . '/cookies.txt';
-$get = function (string $path, array $send = array()) use ($port, $jar, $log) {
+$get = function (string $path, array $send = array(), ?string $post = null) use ($port, $jar, $log) {
 	$ch = curl_init('http://127.0.0.1:' . $port . $path);
 	curl_setopt_array($ch, array(
 		CURLOPT_RETURNTRANSFER => true,
@@ -227,6 +225,9 @@ $get = function (string $path, array $send = array()) use ($port, $jar, $log) {
 		CURLOPT_COOKIEFILE => $jar,
 		CURLOPT_USERAGENT => 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36',
 	));
+	if ($post !== null) {
+		curl_setopt($ch, CURLOPT_POSTFIELDS, $post);
+	}
 	$raw = (string)curl_exec($ch);
 	$status = (int)curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
 	$head = substr($raw, 0, (int)curl_getinfo($ch, CURLINFO_HEADER_SIZE));
@@ -244,7 +245,8 @@ $get = function (string $path, array $send = array()) use ($port, $jar, $log) {
 	sort($security);
 	$lines = is_file($log) ? file($log, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) : array();
 	$last = $lines ? json_decode((string)end($lines), true) : null;
-	return array('status' => $status, 'log' => is_array($last) ? $last : array(), 'security' => $security, 'hsts' => $hsts);
+	return array('status' => $status, 'log' => is_array($last) ? $last : array(), 'security' => $security, 'hsts' => $hsts,
+		'title' => preg_match('#<title>(.*?)</title>#s', $raw, $m) ? trim($m[1]) : '', 'body' => $raw);
 };
 
 // The first public page the cache will hold. One in a hundred cached
@@ -314,6 +316,35 @@ if ($served === null) {
 		check($secure_hit['hsts'] === $policy, $served['path'] . ': the cached page sends the site\'s value over HTTPS',
 			'sent: ' . json_encode($secure_hit['hsts']) . ' wanted: ' . $policy);
 		check(($secure_hit['log']['connected'] ?? true) === false, 'and still opened no database link');
+	}
+}
+
+section('The page is the one at the address asked for, whatever __route the request carries');
+$login = $get('/login');
+check($login['status'] === 200 && $login['title'] !== '', '/login answers with its page', $login['status'] . ' ' . $login['title']);
+foreach (array('/zz-none?__route=login', '/zz-none?a=1&__route=login', '/zz-none?%5F_route=login', '/zz-none?__route[]=login',
+		'/serve.php?__route=login', '/%73erve.php?__route=login', '//serve.php?__route=login', '/./serve.php?__route=login', '/serve%2ephp?__route=login') as $asked) {
+	$r = $get($asked);
+	check($r['status'] === 404 && $r['title'] !== $login['title'], "$asked answers 404", $r['status'] . ' ' . $r['title']);
+}
+$r = $get('/zz-none', array(), '__route=login');
+check($r['status'] === 404 && $r['title'] !== $login['title'], 'a form field named __route chooses nothing either', $r['status'] . ' ' . $r['title']);
+$r = $get('/login?__route=zz-none');
+check($r['status'] === 200 && $r['title'] === $login['title'], '/login?__route=zz-none is still /login', $r['status'] . ' ' . $r['title']);
+
+if ($served !== null && $served['path'] !== '/') {
+	section('A page asked for in an odd way is not the copy the next visitor gets');
+	StaticPageCache::setCacheDirForTests($dir . '/cache');
+	$page = $served['path'];
+	$odd_path = '/%' . bin2hex($page[1]) . substr($page, 2);
+	foreach (array("$page?__route=zz-marker" => 'zz-marker', $odd_path => $odd_path, "/.$page?x&__route[]=zz-marker" => 'zz-marker',
+			"$page/" => "$page/\"", "$page%2F" => '%2F') as $odd => $mark) {
+		array_map('unlink', array_filter(glob($dir . '/cache/{,.}*', GLOB_BRACE) ?: array(), 'is_file'));
+		$first = $get($odd);
+		check($first['status'] === 200, "$odd answers with the page", (string)$first['status']);
+		$next = $get($page);
+		check(strpos($next['body'], $mark) === false, "after $odd, $page carries only its own address");
+		check((int)preg_match('#<link rel="canonical" href="[^"]*' . preg_quote($page, '#') . '">#', $next['body']) === 1, "and its canonical address is $page");
 	}
 }
 

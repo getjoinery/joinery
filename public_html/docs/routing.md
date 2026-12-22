@@ -308,19 +308,28 @@ Redirects to login if not authenticated, shows 403 if insufficient permission.
 - Query parameters (`?key=value`) pass through routing unchanged and are available in `$_GET`.
 - **A malformed path is refused at the door.** `RouteHelper::processRoutes()` runs
   the decoded request path through `RouteHelper::validatePath()` before any route is
-  matched or any file is looked up: a `..` segment, a backslash, a NUL byte or an
-  encoded traversal at any decoding depth answers a plain 404. Apache decodes the URL
-  once and PHP decodes `__route` again, so `%252e%252e` arrives as `..`, past Apache's
-  own dot-segment removal; the door is where that is caught. Every later name check
+  matched or any file is looked up: a `..` segment, a backslash, a control character or
+  an encoded traversal at any decoding depth answers a plain 404. Every later name check
   (`PathHelper::getThemeFilePath()`, the static handler's own `validatePath()` call)
   only ever catches programmer error.
+
+## The path a request is routed by
+
+`RouteHelper::processRoutes()` takes the path from `$_SERVER['REQUEST_URI']`, decoded
+once: `/tag/a%20b` is `/tag/a b`, `/tag/a+b` is `/tag/a+b`. It first writes the address
+in one spelling (`cleanRequestUri()`: `//login`, `/./login` and `/%6cogin` are `/login`,
+and a proxy's `https://host/login` loses its host), puts that back in `REQUEST_URI` and
+sends a browser there. Pages read their own address from the same string, so the page a
+request gets and the address that page believes it has always agree. A page is kept in
+the static cache only when it was asked for by exactly its own address. A test asks the router about an address with `harness_match_route()`
+(`tests/lib/route.php`).
 
 ## The `__route` parameter
 
 The Apache rewrite sends every request through the front controller as
-`serve.php?__route=<path>`, so `$_GET['__route']` is set on every request. It is
-**routing metadata, not page input** — the route value is passed to dispatch as
-`$request_path`. `RouteHelper::processRoutes()` therefore **unsets**
+`serve.php?__route=<path>`, so `$_GET['__route']` is set on every request. Nothing reads
+it: a visitor's own query or form can carry a `__route` too, and it chooses nothing.
+`RouteHelper::processRoutes()` **unsets**
 `__route` from `$_GET` / `$_POST` / `$_REQUEST` at dispatch entry, so page logic
 never sees it.
 
@@ -377,6 +386,9 @@ invalidation covers the common cases (see below), so manual clearing should rare
 **Automatic invalidation:**
 - `alternate_homepage` or `alternate_loggedin_homepage` settings saved → `/` invalidated
 - `active_theme` setting saved → entire cache flushed
+- A record with a page of its own (a page, post, product, event, video) saved or deleted → every copy
+  under its area (its page, the lists, the feeds, whatever the query string) and `/`. The model names the area
+  in `kept_page_roots()`, and a record shown on another's page (a comment) names that page's
 - An upgrade (`utils/upgrade.php`) or a restore (`reconcile_site.sh`) → every saved page deleted;
   `index.json`, which holds whether the cache is on and which URLs are `nostatic`, is kept, and an
   entry whose page is gone is dropped the next time it is asked for
