@@ -14,8 +14,9 @@
  * prefix match, and matchesEntry() reads an allowlist entry, so every check
  * that asks those questions gets the same answer.
  *
- * @version 1.2
- * @changelog 1.2 - isPublic() is the one rule for "an address on the open
+ * @version 1.3
+ * @changelog 1.3 - ofThisMachine(): this machine's own addresses, inside the PHP service's fence too.
+ * 1.2 - isPublic() is the one rule for "an address on the open
  *   internet", judged by bytes: the outbound guards and the DNS lookups ask
  *   it, where each had a list of its own and they disagreed.
  * 1.1 - family(), network(), inPrefix(), sharePrefix(),
@@ -352,6 +353,58 @@ class IpAddress {
 			}
 		}
 		return true;
+	}
+
+	/**
+	 * Every address on this machine's own interfaces, loopback included. No
+	 * packet is sent.
+	 *
+	 * The kernel's own tables are read first: net_get_interfaces() asks over a
+	 * netlink socket, which the PHP service's fence refuses, and then answers
+	 * with nothing. It is asked where the tables cannot be read or name no
+	 * IPv4 address (a container whose kernel keeps none).
+	 *
+	 * @return string[]
+	 */
+	public static function ofThisMachine(): array {
+		$out = self::inKernelTables((string)@file_get_contents('/proc/net/fib_trie'), (string)@file_get_contents('/proc/net/if_inet6'));
+		foreach ($out as $ip) {
+			if (self::family($ip) === 4) {
+				return $out;
+			}
+		}
+		$interfaces = function_exists('net_get_interfaces') ? @net_get_interfaces() : false;
+		foreach (($interfaces ?: array()) as $iface) {
+			foreach ((array)($iface['unicast'] ?? array()) as $unicast) {
+				$ip = (string)($unicast['address'] ?? '');
+				if (self::binary($ip) !== null) {
+					$out[] = $ip;
+				}
+			}
+		}
+		return array_values(array_unique($out));
+	}
+
+	/**
+	 * The addresses the kernel's two tables call this machine's own: the /32
+	 * entries of type LOCAL in /proc/net/fib_trie, and every line of
+	 * /proc/net/if_inet6 (32 hex digits, then the interface's figures).
+	 *
+	 * @return string[]
+	 */
+	public static function inKernelTables(string $fib_trie, string $if_inet6): array {
+		$out = array();
+		preg_match_all('~\|-- (\S+)\n(?:[ \t]+/\d+ [^\n]*\n)*?[ \t]+/32 host LOCAL~', $fib_trie, $v4);
+		foreach ($v4[1] as $ip) {
+			if (self::family($ip) === 4) {
+				$out[] = $ip;
+			}
+		}
+		preg_match_all('/^([0-9a-f]{32}) /m', $if_inet6, $v6);
+		foreach ($v6[1] as $hex) {
+			$out[] = (string)inet_ntop((string)hex2bin($hex));
+		}
+		return array_values(array_unique($out));
 	}
 
 	/**

@@ -161,6 +161,26 @@ foreach (array('2001:db8::/129', '192.0.2.0/33', 'fe80::1%eth0', '[2001:db8::1]'
 	check($problem !== null && ($bad === '' || strpos($problem, $bad) !== false), "refused, naming it: '$bad'", (string)$problem);
 }
 
+section('ofThisMachine()');
+// As the kernel writes them (test server 7, addresses changed). A route to a
+// neighbour is a /32 too, and is not this machine's own.
+$fib = "Main:\n  +-- 0.0.0.0/0 3 0 5\n     |-- 0.0.0.0\n        /0 universe UNICAST\n     |-- 192.0.2.1\n        /32 link UNICAST\n"
+	. "Local:\n  +-- 0.0.0.0/0 3 0 5\n        |-- 127.0.0.0\n           /8 host LOCAL\n        |-- 127.0.0.1\n           /32 host LOCAL\n"
+	. "        |-- 127.255.255.255\n           /32 link BROADCAST\n     |-- 192.0.2.231\n        /32 link UNICAST\n        /32 host LOCAL\n"
+	. "     |-- 192.0.2.255\n        /32 link BROADCAST\n";
+$inet6 = "20010db800000000200059fffe7a5032 02 40 00 00     eth0\n00000000000000000000000000000001 01 80 10 80       lo\n";
+check(IpAddress::inKernelTables($fib, $inet6) === array('127.0.0.1', '192.0.2.231', '2001:db8::2000:59ff:fe7a:5032', '::1'),
+	'the kernel tables: its own addresses of both families, no route, network or broadcast', json_encode(IpAddress::inKernelTables($fib, $inet6)));
+check(IpAddress::inKernelTables('', '') === array(), 'nothing read, nothing named');
+$own = IpAddress::ofThisMachine();
+check(IpAddress::in('127.0.0.1', $own), 'this machine\'s own loopback address is among them', json_encode($own));
+$asked = array();
+foreach ((@net_get_interfaces() ?: array()) as $iface) {
+	foreach ((array)($iface['unicast'] ?? array()) as $unicast) { if (IpAddress::binary((string)($unicast['address'] ?? '')) !== null) { $asked[] = $unicast['address']; } }
+}
+$missing = array_values(array_filter($asked, function ($ip) use ($own) { return !IpAddress::in($ip, $own); }));
+check($missing === array(), 'and every address the interfaces answer with outside the fence', json_encode($missing));
+
 section('detectPublicIpv6()');
 $mine = IpAddress::detectPublicIpv6();
 check($mine === '' || (filter_var($mine, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6) !== false && IpAddress::isPublic($mine)),

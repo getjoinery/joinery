@@ -41,6 +41,7 @@
  * data object itself, so a node cannot hand the plane a payload the plane will
  * store verbatim and later parse as its own.
  *
+ * @version 1.72 - isThisMachine() reads IpAddress::ofThisMachine(), which answers inside PHP's fence
  * @version 1.71 - a joining node's address is judged by IpAddress::isPublic(); refuse_unsigned() declares that it
  *   never returns
  * @version 1.70 - recordLeave marks a goodbye that follows no move asked from here (mgn_agent_left_unasked);
@@ -976,14 +977,7 @@ class AgentChannelEndpoint {
 
 	/** True when the address a join came from is one of this machine's own. */
 	public static function isThisMachine(string $ip): bool {
-		$ip = strtolower(trim($ip));
-		if ($ip === '' || !function_exists('net_get_interfaces')) { return false; }
-		foreach ((net_get_interfaces() ?: []) as $iface) {
-			foreach (($iface['unicast'] ?? []) as $u) {
-				if (strtolower((string)($u['address'] ?? '')) === $ip) { return true; }
-			}
-		}
-		return false;
+		return IpAddress::in($ip, IpAddress::ofThisMachine());
 	}
 
 	/** The provision whose machine a join's address belongs to, or null. */

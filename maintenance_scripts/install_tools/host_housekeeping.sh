@@ -4,6 +4,8 @@
 # configured and RUNNING, and Apache logging the real client, so that a ban
 # lands on an attacker and never on a proxy.
 #
+# Version: 1.72 - the list of PostgreSQL clusters is read whole before it is searched: with two clusters every run
+#               printed a broken pipe
 # Version: 1.71 - a PHP version is here only while its PHP-FPM is (php_fpm_here): the settings folder an OS upgrade
 #               leaves behind was tuned, fenced and named on every run. The platform's own files in such a folder
 #               are removed, and the folder when that empties it (php_sweep_gone); anyone else's stay
@@ -3634,7 +3636,7 @@ postgresql_sandbox() {
     for f in "${FS_ROOT}"/etc/postgresql/*/*/postgresql.conf; do
         [[ -e "${f}" || -L "${f}" ]] || continue
         name="$(basename "$(dirname "${f}")")"; ver="$(basename "$(dirname "$(dirname "${f}")")")"
-        pgs_clusters | grep -qxF "${ver} ${name} $(dirname "${f}")" \
+        grep -qxF "${ver} ${name} $(dirname "${f}")" <<< "$(pgs_clusters)" \
             || unfenced="cluster folder ${ver//[^A-Za-z0-9._-]/_}/${name//[^A-Za-z0-9._-]/_} has a name or settings file this section cannot read"
     done
 
@@ -3698,7 +3700,7 @@ postgresql_sandbox() {
     for f in "${PGS_UNITS}"/postgresql@?*.service.d/"${PGS_DROPIN_NAME}"; do
         [[ -e "${f}" ]] || continue
         name="$(basename "$(dirname "${f}")")"; name="${name#postgresql@}"; name="${name%.service.d}"
-        pgs_clusters | grep -qE "^${name%%-*} ${name#*-} " && continue
+        grep -qE "^${name%%-*} ${name#*-} " <<< "$(pgs_clusters)" && continue
         rm -f -- "${f:?}"; rmdir "$(dirname "${f}")" 2>/dev/null || true
         stale=1
     done

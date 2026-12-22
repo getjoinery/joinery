@@ -159,7 +159,8 @@ fi
 echo "== the runner refuses an installer it cannot attribute =="
 
 FIX="$SITE/maintenance_scripts/install_tools/_plugin_installers_start.sh"
-TMP="$(mktemp -d)"
+# As root, an empty name here would build the tree at the top of the disk.
+TMP="$(mktemp -d)" && [ -d "$TMP" ] || { chk "a folder for the test tree" "none made" "made"; echo; echo "read_only_tree gate: $passed passed, $failed failed"; exit 1; }
 mkdir -p "$TMP/public_html/plugins" "$TMP/config" "$TMP/cache" "$TMP/maintenance_scripts/install_tools"
 printf '<?php\n' > "$TMP/config/Globalvars_site.php"
 for h in _config_secrets.sh _tree_trust.sh; do
@@ -190,6 +191,15 @@ if [ "$(id -u)" = "0" ] && [ -d /run/joinery ]; then
 fi
 chk "the run leaves no lock file of its own behind" \
     "$(ls /run/joinery/host-installers.tmp.*.lock 2>/dev/null | wc -l)" "0"
+# Root's state for a site lives in /var/lib/joinery/sites/<tree name>, and
+# outlives the tree the same way. A folder of that shape is an earlier run's
+# once it is an hour old: no run takes that long.
+if [ "$(id -u)" = "0" ]; then
+    name="$(basename "$TMP")"
+    case "$name" in tmp.??????????) rm -rf "/var/lib/joinery/sites/${name:?}" ;; esac
+    find /var/lib/joinery/sites -mindepth 1 -maxdepth 1 -type d -name 'tmp.??????????' -mmin +60 -exec rm -rf -- {} + 2>/dev/null
+fi
+chk "nor a state folder" "$([ -e "/var/lib/joinery/sites/$(basename "$TMP")" ] && echo left || echo none)" "none"
 
 echo "== a submitted request is carried out =="
 

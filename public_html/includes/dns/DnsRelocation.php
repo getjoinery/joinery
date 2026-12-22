@@ -41,6 +41,7 @@
  * records by hand instead. The check fails closed: when this server's own
  * address cannot be established, the offer is withheld, never mis-shown.
  *
+ * @version 1.3 - this server's addresses come from IpAddress::ofThisMachine(), which answers inside PHP's fence
  * @version 1.2 - foreignUse()/classifyForeign(): the lived-in detection that
  *                gates whether a move is offered at all
  * @version 1.1 - registrarNameserverHelp knows a Cloudflare-hosted source: the
@@ -194,20 +195,10 @@ class DnsRelocation {
 	 * and correct: a proxied domain is configured, not fresh.
 	 */
 	private static function serverAddresses(): array {
-		$out = array();
+		$out = IpAddress::ofThisMachine();
 		$addr = trim((string)($_SERVER['SERVER_ADDR'] ?? ''));
 		if ($addr !== '') {
 			$out[] = $addr;
-		}
-		if (function_exists('net_get_interfaces')) {
-			foreach ((array)@net_get_interfaces() as $iface) {
-				foreach ((array)($iface['unicast'] ?? array()) as $unicast) {
-					$ip = (string)($unicast['address'] ?? '');
-					if ($ip !== '' && filter_var($ip, FILTER_VALIDATE_IP)) {
-						$out[] = $ip;
-					}
-				}
-			}
 		}
 		return array_values(array_unique($out));
 	}
