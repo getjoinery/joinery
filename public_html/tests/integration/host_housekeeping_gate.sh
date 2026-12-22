@@ -1156,8 +1156,24 @@ chk "sudo still gives the web user something: no fence, and it says which condit
 chk "the four rule files the plugins once wrote are removed by name first, and no other" "$(ls "$RS/etc/sudoers.d" | tr '\n' ' ')" "someone-elses "
 out="$(sbx 'sudo=none jail=silent proof=ok')"
 chk "the jail's daemon does not answer: no fence" "$([ -e "$SD" ] && echo written || echo none)/$(grep -c "no PHP fence: the jail launcher daemon does not answer" <<<"$out")" "none/1"
-out="$(sbx 'sudo=none jail=answers proof=ok box=developer')"
-chk "a developer's box is left alone, quietly" "$([ -e "$SD" ] && echo written || echo none)/$(grep -v ' took ' <<<"$out" | grep -ci 'fence')" "none/0"
+touch "$RS/etc/joinery/php-sandbox.off"; out="$(sbx 'sudo=none jail=answers proof=ok')"
+chk "a machine that opted out is left alone, quietly" "$([ -e "$SD" ] && echo written || echo none)/$(grep -v ' took ' <<<"$out" | grep -ci 'fence')" "none/0"
+rm -f "$RS/etc/joinery/php-sandbox.off"
+# Whose code tree the machine holds is no reason to leave it unfenced: the same
+# script beside a stub that says this site's tree is a developer's account's.
+DV="$T/dev_scripts"; mkdir -p "$DV/install_tools" "$DV/sysadmin_tools"
+ln -s "$(dirname "$SCRIPT")"/* "$DV/install_tools/"; ln -s "$(dirname "$SCRIPT")"/../sysadmin_tools/* "$DV/sysadmin_tools/"
+rm -f "$DV/install_tools/_tree_trust.sh"
+printf 'joinery_tree_owner_record() { echo "%s"; }\n' "$(id -un)" > "$DV/install_tools/_tree_trust.sh"
+chk "the stub makes this machine a developer's by its record" "$( SCRIPT_DIR="$DV/install_tools"; SITE_ROOT="$SS"; SCK="$DV/sysadmin_tools/security_check.sh"; MACHINE=0; FS_ROOT="$RS"
+    eval "$(sed -n '/^sck_developer_tree() {/,/^}/p' "$SCRIPT")"; sck_developer_tree && echo developer || echo node )" "developer"
+dsbx() { JOINERY_HOUSEKEEPING_ROOT="$RS" JOINERY_HOUSEKEEPING_SANDBOX="$1" bash "$DV/install_tools/$(basename "$SCRIPT")" ignored "$SS" 2>&1; }
+dsbx 'sudo=none jail=answers proof=ok' >/dev/null
+chk "and it is fenced like any other" "$([ -e "$SD" ] && echo written || echo none)" "written"
+touch "$RS/etc/joinery/php-sandbox.off"; dsbx 'sudo=none jail=answers proof=ok' >/dev/null; rm -f "$RS/etc/joinery/php-sandbox.off"
+chk "until it opts out" "$([ -e "$SD" ] && echo written || echo none)" "none"
+# An exemption that answers from the fixture in a test run passes the lines above, so none may be in the script.
+chk "no fence asks the fixture whose machine this is, and no .on file is read" "$(grep -cE 'sbx_fixture box|(php|postgresql)-sandbox\.on\b' "$SCRIPT")" "0"
 out="$(sbx 'sudo=none jail=answers proof=ok')"; rc=$?
 chk "both conditions hold: the fence is written, proven and said" "$rc/$([ -f "$SD" ] && echo written)/$(grep -c 'PHP runs inside its fence' <<<"$out")" "0/written/1"
 chk "it names the web user, no new privileges and a read-only disk" "$(grep -cxE 'User=www-data|Group=www-data|NoNewPrivileges=yes|ProtectSystem=strict|MemoryDenyWriteExecute=yes' "$SD")" "5"
@@ -1300,11 +1316,9 @@ chk "the run that finds it running fences and proves it, and restarts only it" "
 : > "$PL/postgresql-sandbox.proving"; out="$(pgs 'pg=answers')"
 chk "a run that finds the proving file restarts and proves every running cluster" "$(grep -c 'would be restarted' <<<"$out")/$([ -e "$PL/postgresql-sandbox.proving" ] && echo owed || echo cleared)" "2/cleared"
 touch "$RP/etc/joinery/postgresql-sandbox.off"; pgs 'pg=answers' >/dev/null; rm -f "$RP/etc/joinery/postgresql-sandbox.off"
-out="$(pgs 'pg=answers box=developer')"
-chk "a developer box is left alone" "$(ls "$PU" | wc -l)" "0"
-touch "$RP/etc/joinery/postgresql-sandbox.on"; pgs 'pg=answers box=developer' >/dev/null
-chk "unless it asks" "$([ -e "$PD" ] && echo written || echo none)" "written"
-rm -f "$RP/etc/joinery/postgresql-sandbox.on"; touch "$RP/etc/joinery/postgresql-sandbox.off"; pgs 'pg=answers' >/dev/null; rm -f "$RP/etc/joinery/postgresql-sandbox.off"
+JOINERY_HOUSEKEEPING_ROOT="$RP" JOINERY_HOUSEKEEPING_SANDBOX='pg=answers' bash "$DV/install_tools/$(basename "$SCRIPT")" ignored "$SP" >/dev/null 2>&1
+chk "a machine whose code tree is a developer's by its record is fenced like any other" "$([ -e "$PD" ] && echo written || echo none)" "written"
+touch "$RP/etc/joinery/postgresql-sandbox.off"; pgs 'pg=answers' >/dev/null; rm -f "$RP/etc/joinery/postgresql-sandbox.off"
 out="$(pgs 'pg=silent')"; rc=$?
 chk "a cluster that does not answer: taken back, the run fails, a mark and a reason are left" "$rc/$(ls "$PU" | wc -l)/$([ -e "$PJ" ] && echo written || echo none)/$(head -n 1 "$PL/postgresql-sandbox.failed" 2>/dev/null)/$([ -e "$PL/postgresql-sandbox.proving" ] && echo left || echo cleared)/$(grep -c 'it failed its proof on release 0.8.800' "$PL/postgresql-sandbox.why")" "1/0/none/0.8.800/cleared/1"
 out="$(pgs 'pg=answers')"; rc=$?
@@ -1367,11 +1381,12 @@ chk "sealing not proven: the settings are taken back, the run fails, a mark is l
 out="$(ffi 'sudo=rules jail=answers proof=ok')"; rc=$?
 chk "and the next run on that release writes nothing" "$rc/$([ -e "$FI" ] && echo written || echo none)/$(grep -c 'the start-up binding failed its proof on this release' <<<"$out")" "0/none/1"
 rm -f "$RF/var/lib/joinery/php-ffi-preload.failed"; ffi 'sudo=rules jail=answers proof=ok' >/dev/null
-out="$(ffi 'sudo=rules jail=answers proof=ok box=developer')"
-chk "a developer box gets no start-up binding" "$([ -e "$FI" ] && echo written || echo none)" "none"
 ffi 'sudo=rules jail=answers proof=ok' >/dev/null; touch "$RF/etc/joinery/php-sandbox.off"
 out="$(ffi 'sudo=rules jail=answers proof=ok')"
 chk "the off switch removes it" "$([ -e "$FI" ] && echo written || echo none)/$(grep -c "PHP's start-up binding was removed" <<<"$out")" "none/1"
+rm -f "$RF/etc/joinery/php-sandbox.off"
+JOINERY_HOUSEKEEPING_ROOT="$RF" JOINERY_HOUSEKEEPING_SANDBOX='sudo=rules jail=answers proof=ok' bash "$DV/install_tools/$(basename "$SCRIPT")" ignored "$SF" >/dev/null 2>&1
+chk "a machine whose code tree is a developer's by its record gets the binding like any other" "$([ -e "$FI" ] && echo written || echo none)" "written"
 rm -f "$RF/etc/joinery/php-sandbox.off"; sed -i "s/BOUND_CLASS = 'JoineryMlKemBound'/BOUND_CLASS = null/" "$RF"/var/www/html/*/public_html/includes/MlKem768.php
 ffi 'sudo=rules jail=answers proof=ok' >/dev/null
 chk "no site with a class that hands off: nothing is written" "$([ -e "$FI" ] && echo written || echo none)" "none"

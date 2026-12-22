@@ -208,6 +208,19 @@ check(!TreeManifestPublisher::maySign($upstream, $own, true, array($upstream))['
 check(!TreeManifestPublisher::maySign($old, '', true, array($old, ''))['may_sign'],
 	'no key of its own: nothing to sign with');
 
+// A page inside the PHP fence sees no home folder, where the agent source is.
+check(TreeManifestPublisher::buildsAgentHere(true, false, false) && !TreeManifestPublisher::buildsAgentHere(false, false, true),
+	'outside the fence, the source on the disk is the whole answer');
+check(TreeManifestPublisher::buildsAgentHere(false, true, true), 'inside it, the box every release comes from builds the agent');
+check(!TreeManifestPublisher::buildsAgentHere(false, true, false), 'and any other fenced site does not');
+$tmp_src = (string)file_get_contents(PathHelper::getIncludePath('plugins/server_manager/includes/TreeManifestPublisher.php'));
+$tm_body = function ($name) use ($tmp_src) {
+	$at = strpos($tmp_src, 'function ' . $name . '(');
+	return substr($tmp_src, $at, strpos($tmp_src, "\n\t}\n", $at) - $at);
+};
+check(strpos($tm_body('signsItsOwnTree'), 'self::buildsAgentHere(') !== false && strpos($tm_body('authority'), 'buildsAgentHere') === false,
+	'the reader asks that way; authority(), which hands out the key, looks at the disk');
+
 section('A site that may not sign carries the received manifest forward');
 
 $upstream_keys = tm_keys();

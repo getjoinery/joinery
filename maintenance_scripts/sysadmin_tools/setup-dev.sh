@@ -1,5 +1,7 @@
 #!/bin/bash
 # setup-dev.sh - Works as both setup and reset script
+# VERSION 1.2 - Keeps the PHP and PostgreSQL fences off this machine: tests and tools here run PHP in ways a
+#               fence refuses, and housekeeping fences every machine that does not say so
 # VERSION 1.1 - Centralized permissions to fix_permissions.sh
 
 # Get the directory where this script is located
@@ -20,6 +22,17 @@ else
     echo "No git repository found - running SETUP mode (converting deployment to dev)"
     MODE="setup"
 fi
+
+# A developer's machine opts out of the fences housekeeping puts around PHP and
+# PostgreSQL. First, so no housekeeping run finds this machine without them.
+sudo mkdir -p /etc/joinery
+sudo touch /etc/joinery/php-sandbox.off /etc/joinery/postgresql-sandbox.off
+if [ ! -f /etc/joinery/php-sandbox.off ] || [ ! -f /etc/joinery/postgresql-sandbox.off ]; then
+    echo "ERROR: could not make /etc/joinery/php-sandbox.off and postgresql-sandbox.off (did sudo refuse?)." >&2
+    echo "Without them housekeeping fences this machine at its next run, and tests here fail. Nothing was changed." >&2
+    exit 1
+fi
+echo "  PHP and PostgreSQL fences are kept off this machine (/etc/joinery/*-sandbox.off)"
 
 # Create project Claude directory
 mkdir -p "$CLAUDE_DIR"

@@ -5,8 +5,9 @@
  * release reads from this disk instead of from the commit (held), the other
  * uncommitted files a release leaves out, and any repository git cannot read.
  *
- * The same question the Publish Upgrade button and publish_upgrade.php ask
- * first (ReleaseCommit::ownerBlockers), so the rule is not written twice.
+ * ReleaseCommit::ownerBlockers(): the Upgrades page asks its core half
+ * (coreBlockers) and publish_upgrade.php the same rules, so none is written
+ * twice.
  * `work --held` runs this and adds the session behind each file.
  *
  * Usage: php held_blockers.php

@@ -6,6 +6,7 @@
  *
  * Shows job output with live polling for running jobs.
  *
+ * @version 1.73 - php_sandbox is gone; a fence's details are php_sandbox_status alone
  * @version 1.72 - the page is drawn again whenever the job's status changes; Cancel pressed too late says so
  * @version 1.71 - php_sandbox_status and php_sandbox: the state of a machine's PHP fence and what switching it left
  * @version 1.70 - top_processes: what is using the machine's processor and memory, and what its kernel killed for memory
@@ -1046,21 +1047,13 @@ if ($result) {
 		}
 		echo '</div>';
 		$result_data = null;
-	} elseif (is_array($result_data) && in_array($job_type, array('php_sandbox_status', 'php_sandbox'), true) && array_key_exists('read', $result_data)) {
-		// The PHP service's fence (agent 1.155.0): its state, and what switching it left.
+	} elseif (is_array($result_data) && $job_type === 'php_sandbox_status' && array_key_exists('read', $result_data)) {
+		// The PHP service's fence (agent 1.155.0): its state.
 		$psx = function ($v) { return htmlspecialchars((string)$v, ENT_QUOTES, 'UTF-8'); };
 		echo '<div class="card mb-3"><div class="card-header"><strong>PHP fence</strong> <small class="text-muted">— states, reasons and counts; no log line is read out</small></div><div class="card-body">';
 		if (empty($result_data['read'])) {
 			echo '<span class="text-muted">' . (($result_data['reason'] ?? '') !== '' ? $psx($result_data['reason']) : 'The node did not answer in a form that could be read.') . '</span>';
 		} else {
-			if (is_array($result_data['converge'] ?? null)) {
-				$psc = $result_data['converge'];
-				echo '<p>' . ($result_data['action'] === 'off' ? 'The off switch was set' : 'The off switch and any failed-proof mark were removed')
-					. ', and the machine ran its housekeeping (' . ((int)$psc['rc'] === 0 ? 'it finished cleanly' : 'it ended with code ' . (int)$psc['rc']) . ').</p>';
-				if (!empty($psc['lines'])) {
-					echo '<pre class="small mb-3">' . $psx(implode("\n", $psc['lines'])) . '</pre>';
-				}
-			}
 			$ps_rows = array();
 			$ps_rows[] = array('Fence', $result_data['state'] === 'fenced' ? 'on' : ($result_data['state'] === 'none' ? 'not on this kind of machine'
 				: 'off' . ($result_data['reason'] !== '' ? ': ' . $result_data['reason'] : '')));

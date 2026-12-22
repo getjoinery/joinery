@@ -7,13 +7,12 @@
 # timeout: 60
 # covers: [maintenance_scripts/sysadmin_tools/php_sandbox.sh]
 #
-# php_sandbox.sh is what the agent's php_sandbox_status and php_sandbox words
-# run as root (specs/php_service_sandbox.md WP6). This gate pins its contract
-# against a fixture machine: the state read from the files housekeeping
-# leaves; reasons cut to plain text; site names of a safe set only; refused
-# writes counted per site since PHP started and no log line carried; off
-# writes the one switch file, on removes it and the two failure marks; and
-# nothing but status, on or off is accepted.
+# php_sandbox.sh is what the agent's php_sandbox_status word runs as root
+# (specs/php_service_sandbox.md WP6). This gate pins its contract against a
+# fixture machine: the state read from the files housekeeping leaves; reasons
+# cut to plain text; site names of a safe set only; refused writes counted per
+# site since PHP started and no log line carried; nothing but status is
+# accepted, and it changes nothing on the machine.
 
 set -u
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
@@ -36,10 +35,10 @@ for k in sys.argv[2].split("."):
 print(json.dumps(d) if isinstance(d,(list,dict,bool)) or d is None else d)' "$1" "$2" 2>/dev/null; }
 run() { JOINERY_PHP_SANDBOX_ROOT="$R" bash "$SCRIPT" "$@" 2>&1; }
 
-echo "=== The script parses, and takes one word of three ==="
+echo "=== The script parses, and takes the one word ==="
 chk "bash -n" "$(bash -n "$SCRIPT" 2>&1 && echo ok)" "ok"
 R="$T/m0"; mkdir -p "$R"
-for bad in "" "toggle" "status extra" "--help" "off;reboot"; do
+for bad in "" "on" "off" "toggle" "status extra" "--help" "off;reboot"; do
     # shellcheck disable=SC2086
     out="$(run $bad)"; rc=$?
     chk "refused: '$bad'" "$rc/$(jv "$out" read)" "2/false"
@@ -82,7 +81,7 @@ out="$(run status)"
 chk "more than twenty sites: twenty counted, and it says so" "$(grep -o '"site"' <<<"$out" | wc -l)/$(jv "$out" refusals_sites_capped)" "20/true"
 for i in $(seq 1 22); do rm -rf "${R:?}/var/www/html/s$i"; done
 chk "no log line leaves" "$(grep -c 'SECRET-MARKER\|fopen' <<<"$out")" "0"
-chk "status writes nothing" "$(jv "$out" converge)/$([ -e "$R/etc/joinery/php-sandbox.off" ] && echo written || echo none)" "null/none"
+chk "the off switch reads as not set" "$(jv "$out" off_switch)" "false"
 
 echo "=== Not fenced: reasons, marks, silent sites ==="
 R="$T/m2"
@@ -103,18 +102,13 @@ ln -s /etc/hostname "$R/var/lib/joinery/php-sandbox.silent.link"; rm -f "$R/var/
 chk "a reason file that is a link is not read" "$(jv "$(run status)" reason)" ""
 rm -f "$R/var/lib/joinery/php-sandbox.why"
 
-echo "=== off and on ==="
-out="$(run off)"; rc=$?
-chk "off writes the one switch file and says so" "$rc/$(jv "$out" action)/$(jv "$out" off_switch)/$([ -f "$R/etc/joinery/php-sandbox.off" ] && echo written)" "0/off/true/written"
-chk "off leaves the marks" "$([ -f "$R/var/lib/joinery/php-sandbox.failed" ] && echo kept)/$([ -f "$R/var/lib/joinery/php-ffi-preload.failed" ] && echo kept)" "kept/kept"
-out="$(run on)"; rc=$?
-chk "on removes the switch and both marks" "$rc/$(jv "$out" off_switch)/$(jv "$out" failed)/$(jv "$out" binding_failed)/$(ls "$R/var/lib/joinery" | grep -c failed)" "0/false/null/null/0"
-chk "on does not ask a developer box for the fence" "$([ -e "$R/etc/joinery/php-sandbox.on" ] && echo written || echo none)" "none"
-chk "the silent list is housekeeping's to clear" "$([ -f "$R/var/lib/joinery/php-sandbox.silent" ] && echo kept)" "kept"
-
-echo "=== The script writes no settings file, and converges through the host runner ==="
-chk "no settings file is named for writing" "$(grep -cE '(>|tee|cp|mv|install) .*(joinery-sandbox\.conf|99-joinery-ffi\.ini)' "$SCRIPT")" "0"
-chk "the runner is called with housekeeping only, or as a machine" "$(grep -c -- '--only=host_housekeeping.sh' "$SCRIPT")/$(grep -c -- '"${RUNNER}" --machine' "$SCRIPT")" "1/1"
+echo "=== The off switch is read, and nothing on the machine is changed ==="
+mkdir -p "$R/etc/joinery"; touch "$R/etc/joinery/php-sandbox.off"
+before="$(find "$R" | sort | md5sum)$(find "$R" -type f -exec md5sum {} + | sort | md5sum)"
+out="$(run status)"; rc=$?
+chk "a machine that opted out says so" "$rc/$(jv "$out" off_switch)/$(jv "$out" state)" "0/true/not_fenced"
+chk "no file is made, changed or removed" "$([ "$before" = "$(find "$R" | sort | md5sum)$(find "$R" -type f -exec md5sum {} + | sort | md5sum)" ] && echo same || echo changed)" "same"
+chk "the script runs no housekeeping" "$(grep -cE '_plugin_installers_start|bash +"' "$SCRIPT")" "0"
 
 echo
 echo "php_sandbox words gate: $passed passed, $failed failed"

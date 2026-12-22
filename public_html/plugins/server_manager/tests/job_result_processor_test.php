@@ -2895,17 +2895,16 @@ check(JobResultProcessor::host_report_postgresql_sandbox('none') === 'none'
 		&& JobResultProcessor::host_report_postgresql_sandbox(array('state' => 'open')) === 'unknown',
 	'the PostgreSQL fence line is none, fenced, not fenced with a plain reason, or unknown');
 
-// php_sandbox_status / php_sandbox (agent 1.155.0): fixed sets, plain text, names of a safe set, counts.
+// php_sandbox_status (agent 1.155.0): fixed sets, plain text, names of a safe set, counts.
 $psx_in = array('read' => true, 'action' => 'off', 'state' => 'not_fenced', 'reason' => '/etc/joinery/php-sandbox.off is <b>there</b>', 'binding' => 'any_page',
 	'binding_reason' => 'x', 'off_switch' => true, 'failed' => array('release' => '0.8.800', 'reason' => 'the site "a" did not prove', 'extra' => 1), 'binding_failed' => null,
 	'silent' => array('alpha', '../etc', 'bad name', 7), 'binding_silent' => 'no', 'php_started' => '1797768000',
 	'refusals' => array(array('site' => 'alpha', 'count' => '3', 'line' => 'secret'), array('site' => '../x', 'count' => 1), 'no'),
 	'converge' => array('rc' => '0', 'lines' => array('housekeeping: no PHP fence: <script>', 9), 'out' => 'all of it'), 'lines' => array('a log line'));
 $psx = JobResultProcessor::sanitise_php_sandbox($psx_in);
-check($psx === array('read' => true, 'action' => 'off', 'state' => 'not_fenced', 'reason' => '/etc/joinery/php-sandbox.off is bthere/b', 'binding' => 'any_page',
+check($psx === array('read' => true, 'state' => 'not_fenced', 'reason' => '/etc/joinery/php-sandbox.off is bthere/b', 'binding' => 'any_page',
 		'binding_reason' => 'x', 'off_switch' => true, 'failed' => array('release' => '0.8.800', 'reason' => 'the site a did not prove'), 'binding_failed' => null,
-		'silent' => array('alpha'), 'binding_silent' => array(), 'php_started' => 1797768000, 'refusals' => array(array('site' => 'alpha', 'count' => 3, 'capped' => false)), 'refusals_sites_capped' => false,
-		'converge' => array('rc' => 0, 'lines' => array('housekeeping: no PHP fence: script'))),
+		'silent' => array('alpha'), 'binding_silent' => array(), 'php_started' => 1797768000, 'refusals' => array(array('site' => 'alpha', 'count' => 3, 'capped' => false)), 'refusals_sites_capped' => false),
 	'a PHP fence answer keeps states, plain reasons, safe names and counts, and nothing else the node adds', var_export($psx, true));
 check(JobResultProcessor::sanitise_php_sandbox(array('read' => true, 'state' => 'open', 'binding' => 7))['state'] === 'unknown'
 		&& JobResultProcessor::sanitise_php_sandbox(array('read' => true, 'state' => 'open', 'binding' => 7))['binding'] === 'unknown'
@@ -2913,15 +2912,11 @@ check(JobResultProcessor::sanitise_php_sandbox(array('read' => true, 'state' => 
 		&& JobResultProcessor::sanitise_php_sandbox(array('read' => false, 'reason' => 'must run as <root>')) === array('read' => false, 'reason' => 'must run as root'),
 	'a state outside the set is unknown, and an answer that is not the shape is unread');
 
-// Switching the fence asks for a host report: the page's line and its on/off button come from the last one.
-$psx_node = jrp_node(array('mgn_agent_public_key' => base64_encode(random_bytes(32)), 'mgn_agent_version' => AgentVocabulary::FLOOR, 'mgn_agent_primitives' => 'check_status,host_report,php_sandbox_status,php_sandbox'));
+// Asking for a fence's details changes nothing on the machine, so no host report is asked for.
+$psx_node = jrp_node(array('mgn_agent_public_key' => base64_encode(random_bytes(32)), 'mgn_agent_version' => AgentVocabulary::FLOOR, 'mgn_agent_primitives' => 'check_status,host_report,php_sandbox_status'));
 $psx_out = "=== [Step 1/1] word ===\n" . json_encode(array('api_version' => '1.0', 'data' => array('output' => json_encode($psx_in), 'output_bytes' => 1)));
 JobResultProcessor::process(jrp_job($psx_node, 'php_sandbox_status', $psx_out));
 check(jrp_pending_host_reports($psx_node->key) === array(), 'asking for the fence\'s details queues no host report');
-JobResultProcessor::process(jrp_job($psx_node, 'php_sandbox', $psx_out));
-$psx_queued = jrp_pending_host_reports($psx_node->key);
-foreach ($psx_queued as $id) { harness_register_row('mjb_management_jobs', 'mjb_management_job_id', $id); }
-check(count($psx_queued) === 1, 'switching the fence queues one host report', var_export($psx_queued, true));
 
 // top_processes (agent 1.153.0): numbers and names of a short safe set, lists capped.
 $tp_row = array('name' => 'cc1', 'user' => 'root', 'unit' => 'joinery-package-fix-auto.service', 'cpu_pct' => 90, 'rss_kb' => 240000, 'age_seconds' => 103);

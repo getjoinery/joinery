@@ -22,6 +22,7 @@
  * site's selection policy), under joinery_ai's monthly token ceiling. Without
  * joinery_ai active, available() is false and the form offers no button.
  *
+ * @version 1.8 - a draft says when the agent's own commits could not be read, as on a fenced machine
  * @version 1.7 - upstreamNotes(), carriedNotes(), notesByVersion(): a site that republishes publishes with the notes
  *               the release came with, no model asked (specs/release_from_one_page.md WP2)
  * @version 1.6 - a draft is cut to what a publish carries in bytes, at a whole line (it was cut by characters,
@@ -167,13 +168,26 @@ class ReleaseNotesDrafter {
 		if ($core === null) {
 			throw new ReleaseNotesDrafterException('Could not read the commit history of this site\'s repository.');
 		}
-		$agent = array();
 		$agent_commit = (string)$last->get('upg_agent_commit');
-		if (preg_match('/^[0-9a-f]{40}$/', $agent_commit)) {
-			$agent = self::commitsSince(AgentDistPublisher::sourcePath(), $agent_commit) ?? array();
-		}
+		$agent = preg_match('/^[0-9a-f]{40}$/', $agent_commit)
+			? self::commitsSince(AgentDistPublisher::sourcePath(), $agent_commit) : array();
+		return self::commitsText($version, $core, $agent);
+	}
+
+	/**
+	 * What a draft from commits is written from, and says it was. $agent is
+	 * null where the agent source could not be read: a fenced machine's web PHP
+	 * sees no home folder, and the source is in one. The draft then says so; a
+	 * change to both repositories is in the core's history under the same words.
+	 *
+	 * @param string[] $core
+	 * @param string[]|null $agent
+	 */
+	private static function commitsText(string $version, array $core, ?array $agent): array {
+		$unread = $agent === null ? ' (the server agent\'s own commits cannot be read from this page)' : '';
+		$agent = $agent ?? array();
 		if (!$core && !$agent) {
-			throw new ReleaseNotesDrafterException('Nothing has been committed since ' . $version . '.');
+			throw new ReleaseNotesDrafterException('Nothing has been committed since ' . $version . $unread . '.');
 		}
 		$items = array();
 		foreach ($core as $c) {
@@ -185,7 +199,7 @@ class ReleaseNotesDrafter {
 		$count = count($core) + count($agent);
 		return array(
 			'kind'   => 'commits',
-			'source' => $count . ' commit' . ($count === 1 ? '' : 's') . ' since ' . $version,
+			'source' => $count . ' commit' . ($count === 1 ? '' : 's') . ' since ' . $version . $unread,
 			'intro'  => 'The commit messages since release ' . $version . ', newest first:',
 			'text'   => self::joinCapped($items),
 		);

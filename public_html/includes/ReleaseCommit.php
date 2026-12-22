@@ -61,6 +61,8 @@
  * and commits and pushes exactly those itself (commitRelease()), as
  * 'Release <version>', so one run goes from a committed tree to a release.
  *
+ * @version 1.19 - coreBlockers(): the core repository's half of ownerBlockers(), for a page, which cannot see the
+ *                 agent source on a fenced machine
  * @version 1.18 - gitAnswer() keeps git's answer apart from what it said, and status(), knownFiles() and commitFiles()
  *                read paths from the answer only: a warning (a folder git could not open) was listed as a held file,
  *                and glued itself to the first path of a file list. status() asks for -z, so a path with a space or
@@ -646,13 +648,44 @@ class ReleaseCommit {
 	 * is in 'left_out' (agent paths prefixed 'agent: '): it does not refuse, it
 	 * is simply not in the release.
 	 *
+	 * A command-line answer (`work --held`): it reads the agent source, which a
+	 * web request may not be able to. A page asks coreBlockers().
+	 *
 	 * @param string|null $agent_root null when the box has no agent source path
 	 * @return array{core:string[], left_out:string[], agent:string[], unreadable:string[]} 'agent' is
 	 *         always empty: nothing in the agent source is held
 	 *         'unreadable' names a repository git could not read, with the reason
 	 */
 	public static function ownerBlockers($core_root, $agent_root) {
-		$out = array('core' => array(), 'left_out' => array(), 'agent' => array(), 'unreadable' => array());
+		$out = self::coreBlockers($core_root) + array('agent' => array());
+		if ($agent_root === null || $agent_root === '' || !is_dir($agent_root . '/.git')) {
+			$out['unreadable'][] = 'the agent source at ' . ($agent_root ?: '(no path set)')
+				. ' is not a git checkout this site can read (missing, not a checkout, or inside a folder closed to'
+				. ' the site account), and a release names the agent commit it was built from';
+		} else {
+			$agent = self::agentBlockers($agent_root);
+			if ($agent === null) {
+				$out['unreadable'][] = 'the agent repository at ' . $agent_root . ' could not be read by git';
+			} else {
+				foreach ($agent as $path) {
+					$out['left_out'][] = 'agent: ' . $path;
+				}
+			}
+		}
+		return $out;
+	}
+
+	/**
+	 * The core repository's half of ownerBlockers(), and all a page needs:
+	 * nothing in the agent source is ever held, and a page cannot ask about it
+	 * on a fenced machine, whose web PHP sees no home folder (host_housekeeping.sh
+	 * section 12) while the agent source is in one. The publish job reads both
+	 * repositories itself, outside the fence, and refuses if it cannot.
+	 *
+	 * @return array{core:string[], left_out:string[], unreadable:string[]}
+	 */
+	public static function coreBlockers($core_root) {
+		$out = array('core' => array(), 'left_out' => array(), 'unreadable' => array());
 		$core = self::joineryBlockers($core_root);
 		if ($core === null) {
 			$out['unreadable'][] = 'the core repository at ' . $core_root . ' could not be read by git';
@@ -670,20 +703,6 @@ class ReleaseCommit {
 					$out['core'][] = $path;
 				} else {
 					$out['left_out'][] = $path;
-				}
-			}
-		}
-		if ($agent_root === null || $agent_root === '' || !is_dir($agent_root . '/.git')) {
-			$out['unreadable'][] = 'the agent source at ' . ($agent_root ?: '(no path set)')
-				. ' is not a git checkout this site can read (missing, not a checkout, or inside a folder closed to'
-				. ' the site account), and a release names the agent commit it was built from';
-		} else {
-			$agent = self::agentBlockers($agent_root);
-			if ($agent === null) {
-				$out['unreadable'][] = 'the agent repository at ' . $agent_root . ' could not be read by git';
-			} else {
-				foreach ($agent as $path) {
-					$out['left_out'][] = 'agent: ' . $path;
 				}
 			}
 		}

@@ -5,6 +5,7 @@
  * Called when a job transitions to 'completed'. Extracts meaningful data
  * from raw command output and updates related records.
  *
+ * @version 1.204 - process_php_sandbox is gone with the switch it read; a fence's details carry no switch's run
  * @version 1.203 - process_apply_update: a site that could not be asked its version (no site URL on record, or no
  *                  answer) is judged by the version its own apply reported, so one that takes releases from
  *                  another site is skipped by a rollout, not failed (0.8.793 halted on it)
@@ -4454,7 +4455,7 @@ HTML;
 	}
 
 	/**
-	 * A php_sandbox_status or php_sandbox job's result (agent 1.155.0),
+	 * A php_sandbox_status job's result (agent 1.155.0),
 	 * rebuilt from what a node may say and nothing else: states from fixed
 	 * sets, reasons as plain capped text, site names of a safe set, counts.
 	 * Anything not its shape is read:false. Pure; the processor test drives it.
@@ -4490,19 +4491,8 @@ HTML;
 				$refusals[] = ['site' => $row['site'], 'count' => max(0, (int)($row['count'] ?? 0)), 'capped' => !empty($row['capped'])];
 			}
 		}
-		$converge = null;
-		if (is_array($d['converge'] ?? null)) {
-			$lines = [];
-			foreach (is_array($d['converge']['lines'] ?? null) ? $d['converge']['lines'] : [] as $line) {
-				if (is_string($line) && count($lines) < 12) {
-					$lines[] = $plain($line, 300);
-				}
-			}
-			$converge = ['rc' => (int)($d['converge']['rc'] ?? -1), 'lines' => $lines];
-		}
 		return [
 			'read'           => true,
-			'action'         => $one_of($d['action'] ?? null, ['status', 'on', 'off'], 'status'),
 			'state'          => $one_of($d['state'] ?? null, ['fenced', 'not_fenced', 'none'], 'unknown'),
 			'reason'         => $plain($d['reason'] ?? null),
 			'binding'        => $one_of($d['binding'] ?? null, ['startup', 'any_page', 'none'], 'unknown'),
@@ -4515,20 +4505,12 @@ HTML;
 			'php_started'    => max(0, (int)($d['php_started'] ?? 0)),
 			'refusals'       => $refusals,
 			'refusals_sites_capped' => !empty($d['refusals_sites_capped']),
-			'converge'       => $converge,
 		];
 	}
 
 	private static function process_php_sandbox_status($job) {
 		$job->set('mjb_result', json_encode(self::sanitise_php_sandbox(self::script_json($job))));
 		$job->save();
-	}
-
-	/** The switch: the node page reads the fence and which button to offer from the last host report. */
-	private static function process_php_sandbox($job) {
-		$job->set('mjb_result', json_encode(self::sanitise_php_sandbox(self::script_json($job))));
-		$job->save();
-		self::report_after_machine_change($job);
 	}
 
 	/**

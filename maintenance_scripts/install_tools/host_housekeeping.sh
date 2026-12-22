@@ -4,6 +4,9 @@
 # configured and RUNNING, and Apache logging the real client, so that a ban
 # lands on an attacker and never on a proxy.
 #
+# Version: 1.75 - every standalone machine is fenced: whose code tree it holds no longer keeps the PHP fence,
+#               start-up binding or the PostgreSQL fence off it. A machine opts out with its .off files alone;
+#               the .on files are not read
 # Version: 1.74 - why there is no PostgreSQL fence: a stopped cluster's line no longer takes the place of a running
 #               one's
 # Version: 1.72 - the list of PostgreSQL clusters is read whole before it is searched: with two clusters every run
@@ -2487,14 +2490,14 @@ section_mark "12. PHP runs inside a fence"
 # back, the service restarted, a mark left so the next runs do not try again
 # on this release, and this run fails.
 #
-#   /etc/joinery/php-sandbox.off   no fence on this machine, and any is removed
-#   /etc/joinery/php-sandbox.on    fence a developer's box, which is otherwise left alone
+#   /etc/joinery/php-sandbox.off   no fence on this machine, and any is removed:
+#                                  a developer's machine, where tests and tools
+#                                  run PHP in ways a fence refuses
 SBX_WEB_USER="www-data"
 SBX_DROPIN="joinery-sandbox.conf"
 SBX_POOL_FILE="zz-joinery-sandbox.conf"
 SBX_INI_FILE="99-joinery-sandbox.ini"
 SBX_OFF="${FS_ROOT}/etc/joinery/php-sandbox.off"
-SBX_ON="${FS_ROOT}/etc/joinery/php-sandbox.on"
 SBX_FAILED="${FS_ROOT}/var/lib/joinery/php-sandbox.failed"
 # Why this machine has no fence, in one line, for the host report; absent on a fenced machine.
 SBX_WHY="${FS_ROOT}/var/lib/joinery/php-sandbox.why"
@@ -2515,7 +2518,7 @@ SBX_PROOF_SECONDS=15
 SBX_SUDO_FILES="joinery-relay joinery-dkim-add joinery-mail-gateway joinery-office-editor"
 
 # A fixture's answers, read only where no system command runs:
-# "sudo=none|rules jail=absent|answers|silent proof=ok|failed seal=ok|failed box=server|developer silent=SITE later=ok|failed|silent pg=answers|silent|broken|jiton|stopped|busy pgdown=VER-NAME".
+# "sudo=none|rules jail=absent|answers|silent proof=ok|failed seal=ok|failed silent=SITE later=ok|failed|silent pg=answers|silent|broken|jiton|stopped|busy pgdown=VER-NAME".
 sbx_fixture() {  # KEY
     local pair
     for pair in ${JOINERY_HOUSEKEEPING_SANDBOX:-}; do
@@ -2952,26 +2955,6 @@ sbx_condition_failing() {
     return 0
 }
 
-# A developer's box: this site's tree, or any other site's on the machine, is
-# a developer's by its owner record. One PHP service serves them all.
-sbx_developer_box() {
-    local site owner
-    if [[ "${RUN_SYSTEM}" != 1 ]]; then
-        [[ "$(sbx_fixture box)" == "developer" ]]
-        return
-    fi
-    sck_developer_tree && return 0
-    [[ -f "${SCRIPT_DIR}/_tree_trust.sh" ]] || return 1
-    # shellcheck source=_tree_trust.sh
-    . "${SCRIPT_DIR}/_tree_trust.sh"
-    while read -r site; do
-        owner="$(joinery_tree_owner_record "${site}" 2>/dev/null)" || continue
-        [[ -n "${owner}" && "${owner}" != root ]] || continue
-        [[ "$(stat -L -c %U "${site}/maintenance_scripts" 2>/dev/null)" == "${owner}" ]] && return 0
-    done < <(sbx_sites)
-    return 1
-}
-
 php_sandbox() {
     local want=1 why v changed any_changed=0 failing tmp roots site path was_fenced=0 dropin_dir unproven=0
     [[ "${IN_CONTAINER}" == 0 && "${MACHINE}" == 0 ]] || return 0
@@ -2987,10 +2970,6 @@ php_sandbox() {
 
     if [[ -e "${SBX_OFF}" ]]; then
         want=0; why="${SBX_OFF#"${FS_ROOT}"} is there"
-    elif [[ ! -e "${SBX_ON}" ]] && sbx_developer_box; then
-        # A developer's box: tests and tools there run PHP in ways a fence
-        # refuses. Quiet, unless there is a fence to take off.
-        want=0; why="this is a developer box (${SBX_ON#"${FS_ROOT}"} asks for the fence)"
     fi
     if [[ "${want}" == 0 ]]; then
         if sbx_remove; then
@@ -3127,8 +3106,9 @@ section_mark "13. PHP binds system libraries only at start-up"
 # restarted, and a mark left for the release, as section 12 does.
 #
 # Not in a container (its PHP is the supervisor's, and its settings its
-# image's), and not on a developer's box unless /etc/joinery/php-sandbox.on
-# asks: the copy would be a developer's file loaded into every site.
+# image's), and only from a class file of root's in a tree that is root's
+# (ffi_source): where every tree is an account's there is nothing to copy, and
+# pages go on binding. /etc/joinery/php-sandbox.off keeps it off as well.
 FFI_DIR="/usr/local/lib/joinery/ffi"
 FFI_COPY_NAME="JoineryMlKemBound.php"
 FFI_PRELOAD_NAME="preload.php"
@@ -3199,8 +3179,6 @@ php_ffi_preload() {
 
     if [[ -e "${SBX_OFF}" ]]; then
         why="${SBX_OFF#"${FS_ROOT}"} is there"
-    elif [[ ! -e "${SBX_ON}" ]] && sbx_developer_box; then
-        why="this is a developer box"
     fi
     if [[ -n "${why}" ]]; then
         if ffi_remove; then
@@ -3354,12 +3332,10 @@ section_mark "14. PostgreSQL runs inside a fence"
 # finds it running, so every fence is a proven one.
 #
 #   /etc/joinery/postgresql-sandbox.off   no fence here, and any is removed
-#   /etc/joinery/postgresql-sandbox.on    fence a developer box too
 PGS_UNITS="${FS_ROOT}/etc/systemd/system"
 PGS_DROPIN_NAME="joinery-sandbox.conf"
 PGS_JIT_NAME="joinery-jit.conf"
 PGS_OFF="${FS_ROOT}/etc/joinery/postgresql-sandbox.off"
-PGS_ON="${FS_ROOT}/etc/joinery/postgresql-sandbox.on"
 PGS_FAILED="${FS_ROOT}/var/lib/joinery/postgresql-sandbox.failed"
 PGS_PROVING="${FS_ROOT}/var/lib/joinery/postgresql-sandbox.proving"
 # Why a cluster here is not fenced, in one line, for the host report.
@@ -3617,8 +3593,6 @@ postgresql_sandbox() {
 
     if [[ -e "${PGS_OFF}" ]]; then
         why="${PGS_OFF#"${FS_ROOT}"} is there"
-    elif [[ ! -e "${PGS_ON}" ]] && sbx_developer_box; then
-        why="this is a developer box"
     fi
     if [[ -n "${why}" ]]; then
         if pgs_remove "$(pgs_fenced_running)"; then

@@ -725,6 +725,17 @@ check(count($u['unreadable']) === 1 && strpos($u['unreadable'][0], 'not a git ch
 	'an agent source that is not a git checkout is named, not skipped', json_encode($u['unreadable']));
 check(count(ReleaseCommit::ownerBlockers($own_core, null)['unreadable']) === 1, 'and so is no agent source path at all');
 
+// What a page asks: the core alone. A fenced machine's web PHP cannot see the agent source, and nothing in it is held.
+$page_asks = ReleaseCommit::coreBlockers($own_core);
+check($page_asks === array('core' => array('public_html/data/x_class.php'), 'left_out' => array('public_html/a.php'), 'unreadable' => array()),
+	'a page asks about the core alone and gets the same answer for it', json_encode($page_asks));
+check(count(ReleaseCommit::coreBlockers($nogit)['unreadable']) === 1, 'a core repository git cannot read is still named');
+$advice_src = (string)file_get_contents(PathHelper::getIncludePath('plugins/server_manager/includes/AgentDistPublisher.php'));
+$advice_at = strpos($advice_src, 'function uncommittedAdvice(');
+$advice_body = substr($advice_src, $advice_at, strpos($advice_src, "\n\t}\n", $advice_at) - $advice_at);
+check(strpos($advice_body, 'ReleaseCommit::coreBlockers(') !== false && strpos($advice_body, 'sourcePath') === false && strpos($advice_body, 'ownerBlockers') === false,
+	'the Upgrades page never asks about the agent source: on a fenced machine the answer is always that it cannot be read');
+
 // ---------------------------------------------------------------------------
 section('What each refusing file is, and who holds it (blockerNotes)');
 

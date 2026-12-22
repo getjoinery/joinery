@@ -69,6 +69,23 @@ check(strpos($items[0] ?? '', 'Fix the event calendar on phones') === 0, 'Newest
 check(strpos($items[1] ?? '', 'The renew button sits beside the expiry date.') !== false, 'A commit body is carried');
 check(stripos(implode("\n", $items), 'Co-Authored-By') === false, 'Attribution trailers are dropped');
 check($commits_since->invoke(null, $repo, str_repeat('0', 40)) === null, 'An unknown commit is "cannot read", not "nothing since"');
+check($commits_since->invoke(null, $repo . '/not_there', $released) === null, 'and so is a repository this process cannot see, as the agent source is on a fenced machine');
+
+$commits_text = new ReflectionMethod('ReleaseNotesDrafter', 'commitsText');
+$both = $commits_text->invoke(null, '1.2.3', array('Core change'), array('Agent change'));
+check($both['source'] === '2 commits since 1.2.3' && strpos($both['text'], '[server agent] Agent change') !== false, 'Both repositories are summarized', json_encode($both));
+$unread = $commits_text->invoke(null, '1.2.3', array('Core change'), null);
+check($unread['source'] === "1 commit since 1.2.3 (the server agent's own commits cannot be read from this page)",
+	'A draft without the agent\'s commits says so; it does not pass for the whole release', $unread['source']);
+$said = '';
+try { $commits_text->invoke(null, '1.2.3', array(), null); } catch (ReleaseNotesDrafterException $e) { $said = $e->getMessage(); }
+check(strpos($said, 'cannot be read from this page') !== false, 'and so does "nothing has been committed"', $said);
+$drafter_src = (string)file_get_contents(PathHelper::getIncludePath('plugins/server_manager/includes/ReleaseNotesDrafter.php'));
+$material_at = strpos($drafter_src, 'function commitsMaterial(');
+$material = substr($drafter_src, $material_at, strpos($drafter_src, "\n\t}\n", $material_at) - $material_at);
+check(strpos($material, 'self::commitsSince(AgentDistPublisher::sourcePath(), $agent_commit) : array();') !== false
+	&& strpos($material, 'self::commitsText($version, $core, $agent)') !== false && strpos($material, '??') === false,
+	'"cannot read" reaches the draft as it is, never turned into "nothing since" on the way');
 
 exec('rm -rf ' . escapeshellarg($repo));
 

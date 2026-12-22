@@ -49,6 +49,8 @@
  * here is that rule. vendor/ is excluded at the site root only: a plugin's
  * Composer tree ships with the plugin and is listed (specs/package_signing.md WP0).
  *
+ * @version 1.9 - signsItsOwnTree(): inside the PHP fence, where no home folder can be seen, the box every
+ *                release comes from answers as the one that builds the agent (buildsAgentHere())
  * @version 1.8 - maySign(): on the box that builds the agent, a bundle built with another key that trusts
  *                this site's key may be signed over (a key rotation's step 4); authority() and signsItsOwnTree()
  *                pass the bundle's baked release keys (release_key_rotation rehearsal B3)
@@ -114,8 +116,20 @@ class TreeManifestPublisher {
 		$src = AgentDistPublisher::sourcePath();
 		$verdict = self::maySign(AgentDistPublisher::bundleSigningKey($full_site_dir),
 			$public === false ? '' : trim($public),
-			is_dir($src) && file_exists($src . '/main.go'), self::bundleTrusts($full_site_dir));
+			self::buildsAgentHere(is_dir($src) && file_exists($src . '/main.go'), PhpSandbox::fenced(), DeploymentHelper::isOriginNode()),
+			self::bundleTrusts($full_site_dir));
 		return $verdict['may_sign'];
+	}
+
+	/**
+	 * Is the agent built on this box, as far as this process can tell? Where it
+	 * sees the source, yes. A page inside the PHP fence sees no home folder,
+	 * and the source is in one, so not seeing it there says nothing: the box
+	 * every release comes from ($origin) builds the agent. Only a reader asks
+	 * this way. authority(), which hands out the key, looks at the disk.
+	 */
+	public static function buildsAgentHere(bool $source_seen, bool $fenced, bool $origin): bool {
+		return $source_seen || ($fenced && $origin);
 	}
 
 	/** The release keys the shipped agent bundle's binaries trust (baked in at their build), base64. */

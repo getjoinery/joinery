@@ -19,6 +19,7 @@
  * is no known action (the shell then renders the page). The shell owns the
  * actual header()/redirect — logic files never exit().
  *
+ * @version 1.121 - php_sandbox, the switch for a machine's PHP fence, is gone
  * @version 1.120 - agent_left_accept on a server its owner added records that its owner disconnected it
  * @version 1.119 - agent_left_accept: a person says the agent's unasked goodbye was theirs (level 10), recorded
  *                  with their name in the incident's history and the error log
@@ -301,7 +302,6 @@ class NodeDetailActions {
 		'kernel_module'            => 'diagnostics',
 		'top_processes'            => 'diagnostics',
 		'php_sandbox_status'       => 'overview',
-		'php_sandbox'              => 'overview',
 		'quiet_check'              => 'diagnostics',
 		'site_validations'         => 'diagnostics',
 		'edge_vs_origin'           => 'diagnostics',
@@ -652,14 +652,6 @@ class NodeDetailActions {
 				$built = JobCommandBuilder::build_site_limits($node, (string)($_POST['name'] ?? ''),
 					(string)($_POST['memory'] ?? ''), (string)($_POST['cpus'] ?? ''), (string)($_POST['disk'] ?? ''));
 				$job = ManagementJob::createFromBuild($node->key, 'site_limits', $built, null, $uid);
-				return self::jobUrl($job);
-			}
-
-			case 'php_sandbox': {
-				// The machine's PHP fence taken off and kept off, or tried
-				// again (php_service_sandbox WP6).
-				$built = JobCommandBuilder::build_php_sandbox($node, (string)($_POST['op'] ?? ''));
-				$job = ManagementJob::createFromBuild($node->key, 'php_sandbox', $built, null, $uid);
 				return self::jobUrl($job);
 			}
 

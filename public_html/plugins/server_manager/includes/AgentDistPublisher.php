@@ -26,6 +26,8 @@
  * happen, which publish_upgrade.php treats as a reason to refuse the release
  * rather than ship a bundle it already knows is stale.
  *
+ * @version 2.16 - uncommittedAdvice() reads the core repository alone: a fenced machine's pages see no home folder,
+ *                 where the agent source is, and were told there was nothing to publish
  * @version 2.15 - a root publish compiles as the repository's owner: the build is GoBinaryPublisher::goBuild()
  *                 (specs/root_loads_no_plugin_class.md WP8a part 2)
  * @version 2.14 - folder deletes go through PathHelper::deleteTree(), which removes a link and never what it points to
@@ -386,7 +388,8 @@ class AgentDistPublisher {
 	 * job makes the same check as its first step after the tests; asking it here
 	 * means the form is not offered to be refused. Nothing is said about a box
 	 * that republishes the release it received (it builds from signed files, not
-	 * from its own tree).
+	 * from its own tree). The agent source is not asked about: nothing in it is
+	 * held, a page on a fenced machine cannot see it, and the job looks for itself.
 	 *
 	 * @return array{lines:string[]} one entry per repository, each naming its files
 	 */
@@ -394,7 +397,7 @@ class AgentDistPublisher {
 		if (!DeploymentHelper::mayMintReleaseVersion()) {
 			return array('lines' => array());
 		}
-		$b = ReleaseCommit::ownerBlockers(PathHelper::getSiteRoot(), self::sourcePath());
+		$b = ReleaseCommit::coreBlockers(PathHelper::getSiteRoot());
 		$lines = array();
 		$show = function (array $paths) {
 			$shown = array_slice($paths, 0, 12);

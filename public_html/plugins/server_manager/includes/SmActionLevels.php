@@ -13,6 +13,7 @@
  * A page asks refuse_post() before its handlers run. An action not named for
  * its page needs 10, so a new one is refused until it is placed.
  *
+ * @version 1.34 - php_sandbox, the switch for a machine's PHP fence, is gone
  * @version 1.33 - agent_left_accept clears a security incident (10)
  * @version 1.33 - php_sandbox_status (the state of a machine's PHP fence) is a look: 7; php_sandbox (its switch) is a change: 8
  * @version 1.32 - top_processes (what is using a machine's processor and memory) is a look: 7
@@ -62,7 +63,7 @@ final class SmActionLevels {
 			// Changes (8)
 			'host_converge' => 8, 'install_security_updates' => 8, 'refresh_site_containers' => 8,
 			'reset_failed_unit' => 8, 'restart_unit' => 8, 'unban_address' => 8, 'mail_test_send' => 8, 'restart_container' => 8, 'hold_container' => 8,
-			'site_limits' => 8, 'outbound_limits' => 8, 'php_sandbox' => 8, 'run_installer' => 8, 'reclaim_managed_file' => 8,
+			'site_limits' => 8, 'outbound_limits' => 8, 'run_installer' => 8, 'reclaim_managed_file' => 8,
 			'restore_release_file' => 8, 'repair_release_files' => 8, 'backup_run' => 8, 'save_backup_policy' => 8,
 			'apply_update' => 8, 'apply_update_all_on_host' => 8, 'publish_upgrade' => 8, 'retry_install' => 8,
 			'provision_ssl' => 8, 'run_plugin_installers' => 8, 'update_database' => 8, 'restart_agent' => 8, 'set_reverse_dns' => 8,

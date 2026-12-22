@@ -3345,23 +3345,13 @@ section('The running list\'s words: listening_sockets, container_inventory, mail
 	check(strpos($said, 'kernel_module') !== false, 'an agent without kernel_module is told it needs a newer one', $said);
 	check(JobCommandBuilder::transports_for('kernel_module') === array('primitive'), 'kernel_module has one transport, the primitive');
 
-	// php_sandbox_status and php_sandbox (agent 1.155.0).
+	// php_sandbox_status (agent 1.155.0): a look, with no switch beside it.
 	check(JobCommandBuilder::build_php_sandbox_status_primitive($rl_node) === array('primitive' => 'php_sandbox_status', 'params' => array()),
 		'php_sandbox_status travels as its name alone');
-	check(JobCommandBuilder::build_php_sandbox_primitive('off') === array('primitive' => 'php_sandbox', 'params' => array('action' => 'off'))
-			&& JobCommandBuilder::build_php_sandbox_primitive('on') === array('primitive' => 'php_sandbox', 'params' => array('action' => 'on')),
-		'php_sandbox carries on or off and nothing else');
-	foreach (array('status', '', 'off --machine', 'toggle') as $ps_bad) {
-		$said = '';
-		try { JobCommandBuilder::build_php_sandbox_primitive($ps_bad); } catch (Exception $e) { $said = $e->getMessage(); }
-		check($said !== '', "php_sandbox refuses '" . $ps_bad . "'", $said);
-	}
-	$said = '';
-	try { JobCommandBuilder::build_php_sandbox($rl_old, 'off'); } catch (Exception $e) { $said = $e->getMessage(); }
-	check(strpos($said, 'php_sandbox') !== false, 'an agent without php_sandbox is told it needs a newer one', $said);
-	check(JobCommandBuilder::transports_for('php_sandbox') === array('primitive') && JobCommandBuilder::transports_for('php_sandbox_status') === array('primitive'),
-		'both PHP fence words have one transport, the primitive');
-	check(SmActionLevels::level('node_detail', 'php_sandbox_status') === 7 && SmActionLevels::level('node_detail', 'php_sandbox') === 8, 'the look is a 7, the switch an 8');
+	check(!method_exists('JobCommandBuilder', 'build_php_sandbox') && SmActionLevels::level('node_detail', 'php_sandbox') === 10,
+		'nothing here switches a machine\'s PHP fence');
+	check(JobCommandBuilder::transports_for('php_sandbox_status') === array('primitive'), 'php_sandbox_status has one transport, the primitive');
+	check(SmActionLevels::level('node_detail', 'php_sandbox_status') === 7, 'the look is a 7');
 
 	// top_processes (agent 1.153.0): its name alone.
 	check(JobCommandBuilder::build_top_processes_primitive($rl_node) === array('primitive' => 'top_processes', 'params' => array()),

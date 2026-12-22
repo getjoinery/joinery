@@ -1,23 +1,14 @@
 #!/usr/bin/env bash
 #
-# php_sandbox.sh - what the php_sandbox_status and php_sandbox agent words
-# carry: the state of the PHP service's fence and of start-up binding
-# (host_housekeeping.sh sections 12 and 13), and the machine's off switch
-# for both, as one JSON object on stdout.
+# php_sandbox.sh - what the php_sandbox_status agent word carries: the state
+# of the PHP service's fence and of start-up binding (host_housekeeping.sh
+# sections 12 and 13), as one JSON object on stdout. It reads and changes
+# nothing: housekeeping alone writes and removes a fence.
 #
 # Usage: bash php_sandbox.sh status
-#        bash php_sandbox.sh off     keep both off this machine: writes
-#                                    /etc/joinery/php-sandbox.off, then converges
-#        bash php_sandbox.sh on      remove the off switch and the marks a failed
-#                                    proof left, then converge, which tries again
-#
-# on and off run host_housekeeping.sh through the host runner, the one place
-# that writes or removes the fence; this script writes no settings file.
-# On a developer box "on" does not ask for the fence: that is
-# /etc/joinery/php-sandbox.on, a choice made on the machine.
 #
 # The answer:
-#   {"read":true,"action":"status|on|off","state":"fenced|not_fenced|none",
+#   {"read":true,"state":"fenced|not_fenced|none",
 #    "reason":"...","binding":"startup|any_page|none","binding_reason":"...",
 #    "off_switch":true|false,
 #    "failed":null|{"release":"...","reason":"..."},
@@ -25,14 +16,14 @@
 #    "silent":["site",...],"binding_silent":["site",...],
 #    "php_started":EPOCH|0,
 #    "refusals":[{"site":"name","count":N,"capped":true|false},...],
-#    "refusals_sites_capped":true|false,
-#    "converge":null|{"rc":N,"lines":["...",...]}}
+#    "refusals_sites_capped":true|false}
 # refusals counts the "Read-only file system" lines in each site's error log
 # since the PHP service last started: something PHP tried to write that the
 # fence refused. Only the count leaves; no log line does.
 #
-# Fixtures: JOINERY_PHP_SANDBOX_ROOT stands in for / and runs no converge.
+# Fixtures: JOINERY_PHP_SANDBOX_ROOT stands in for /.
 #
+# Version: 1.2 - status only: the on and off that switched a machine's fence are gone with their agent word
 # Version: 1.1 - refusals are counted by one pipeline a log, and a count that met a cap says so; a machine
 #   with no site says the switch waits for a site's run
 # Version: 1.0 - the php_sandbox words (specs/php_service_sandbox.md D8, WP6)
@@ -40,15 +31,12 @@
 set -u
 export LC_ALL=C
 
-ACTION="${1:-}"
-if [[ $# -ne 1 || ! "${ACTION}" =~ ^(status|on|off)$ ]]; then
-    printf '{"read":false,"reason":"usage: php_sandbox.sh status|on|off"}\n'
+if [[ $# -ne 1 || "$1" != status ]]; then
+    printf '{"read":false,"reason":"usage: php_sandbox.sh status"}\n'
     exit 2
 fi
 
 ROOT="${JOINERY_PHP_SANDBOX_ROOT:-}"
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-RUNNER="${SCRIPT_DIR}/../install_tools/_plugin_installers_start.sh"
 LIB="${ROOT}/var/lib/joinery"
 OFF="${ROOT}/etc/joinery/php-sandbox.off"
 
@@ -145,39 +133,6 @@ refusals_json() {  # SINCE
     printf '[%s]' "${out}"
 }
 
-# The change, and the converge that carries it out.
-CONVERGE="null"
-note=""
-if [[ "${ACTION}" != status ]]; then
-    if in_container; then
-        printf '{"read":false,"reason":"a container has no PHP fence: it is the host systemd service that is fenced"}\n'
-        exit 1
-    fi
-    mkdir -p "$(dirname "${OFF}")"
-    if [[ "${ACTION}" == off ]]; then
-        : > "${OFF}"
-    else
-        rm -f -- "${OFF:?}" "${LIB:?}/php-sandbox.failed" "${LIB:?}/php-ffi-preload.failed"
-    fi
-    if [[ -n "${ROOT}" ]]; then
-        CONVERGE='{"rc":0,"lines":["fixture: no converge is run"]}'
-    else
-        if [[ -f "${SCRIPT_DIR}/../../config/Globalvars_site.php" ]]; then
-            out="$(bash "${RUNNER}" --only=host_housekeeping.sh 2>&1)"; rc=$?
-        else
-            out="$(bash "${RUNNER}" --machine 2>&1)"; rc=$?
-            # A machine's run does not touch the fence: it is written and
-            # removed by a site's run.
-            note="no site beside this script: the switch takes effect at the next run of a site on this machine"
-        fi
-        lines="${note:+\"${note}\"}"
-        while IFS= read -r line; do
-            lines+="${lines:+,}\"$(plain "${line}" 300)\""
-        done < <(grep -a -i -E 'fence|binds|start-up binding|proof' <<< "${out}" | grep -a -v ' took [0-9.]*s$' | tail -n 12)
-        CONVERGE="$(printf '{"rc":%d,"lines":[%s]}' "${rc}" "${lines}")"
-    fi
-fi
-
 # The state, read from what housekeeping left.
 state="not_fenced"; binding="any_page"; any=0
 for d in "${ROOT}"/etc/php/*/fpm; do
@@ -206,9 +161,9 @@ if [[ "${state}" == fenced && "${started}" -gt 0 ]]; then
         && SITES_CAPPED=true
 fi
 
-printf '{"read":true,"action":"%s","state":"%s","reason":"%s","binding":"%s","binding_reason":"%s","off_switch":%s,"failed":%s,"binding_failed":%s,"silent":%s,"binding_silent":%s,"php_started":%d,"refusals":%s,"refusals_sites_capped":%s,"converge":%s}\n' \
-    "${ACTION}" "${state}" "${reason}" "${binding}" "${binding_reason}" \
+printf '{"read":true,"state":"%s","reason":"%s","binding":"%s","binding_reason":"%s","off_switch":%s,"failed":%s,"binding_failed":%s,"silent":%s,"binding_silent":%s,"php_started":%d,"refusals":%s,"refusals_sites_capped":%s}\n' \
+    "${state}" "${reason}" "${binding}" "${binding_reason}" \
     "$([[ -e "${OFF}" ]] && echo true || echo false)" \
     "$(mark_json "${LIB}/php-sandbox.failed")" "$(mark_json "${LIB}/php-ffi-preload.failed")" \
     "$(names_json "${LIB}/php-sandbox.silent")" "$(names_json "${LIB}/php-ffi-preload.silent")" \
-    "${started}" "${refusals}" "${SITES_CAPPED}" "${CONVERGE}"
+    "${started}" "${refusals}" "${SITES_CAPPED}"

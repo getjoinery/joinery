@@ -259,9 +259,8 @@ class SupportBundlePublisher {
 		// top_processes (agent 1.153.0): what is using the machine's processor
 		// and memory, and what its kernel killed for memory. Sources nothing.
 		'maintenance_scripts/sysadmin_tools/top_processes.sh',
-		// php_sandbox_status and php_sandbox (agent 1.155.0): the state of
-		// the PHP fence and its off switch. Sources nothing; on and off run
-		// the host runner, which the bundle carries.
+		// php_sandbox_status (agent 1.155.0): the state of the PHP fence.
+		// Reads only, and sources nothing.
 		'maintenance_scripts/sysadmin_tools/php_sandbox.sh',
 		// install_security_updates (agent 1.87.0): a Docker host needs its
 		// fixes the day they ship as much as a site does. Sources nothing.

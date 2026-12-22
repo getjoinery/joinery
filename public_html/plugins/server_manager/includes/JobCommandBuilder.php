@@ -8,6 +8,7 @@
  * the two bootstrap jobs, which the plane runs itself before the machine has an
  * agent to dispatch to.
  *
+ * @version 1.206 - build_php_sandbox, the switch for a machine's PHP fence, is gone
  * @version 1.205 - no_backup_word(): why a server's own backups cannot be listed or deleted, in plain words;
  *                  a database update is refused for a server its site moved away from
  * @version 1.204 - build_php_sandbox_status and build_php_sandbox: the state of a machine's PHP fence, and its off
@@ -4407,28 +4408,6 @@ class JobCommandBuilder {
 
 	public static function build_php_sandbox_status_primitive($node) {
 		return ['primitive' => 'php_sandbox_status', 'params' => []];
-	}
-
-	/**
-	 * Take a machine's PHP fence and start-up binding off and keep them off
-	 * ($action 'off'), or remove that switch and a failed proof's marks and
-	 * try again ('on') (agent 1.155.0). PRIMITIVE ONLY. The node runs its
-	 * housekeeping and answers with the state that left.
-	 */
-	public static function build_php_sandbox($node, $action) {
-		if (!self::has_primitive($node, 'php_sandbox')) {
-			throw new Exception(
-				"The agent on '{$node->get('mgn_slug')}' cannot switch its PHP fence. "
-				. AgentVocabulary::needs_newer_agent_text($node, ['php_sandbox']));
-		}
-		return self::build_php_sandbox_primitive($action);
-	}
-
-	public static function build_php_sandbox_primitive($action) {
-		if (!in_array($action, ['on', 'off'], true)) {
-			throw new Exception("The PHP fence is switched on or off; not '" . (string)$action . "'.");
-		}
-		return ['primitive' => 'php_sandbox', 'params' => ['action' => $action]];
 	}
 
 	/** The hours a mail_log_summary may cover; the node checks the same range. */
