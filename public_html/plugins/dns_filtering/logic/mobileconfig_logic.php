@@ -22,6 +22,8 @@ function mobileconfig_logic(array $input): LogicResult{
 	$page_vars['user'] = $user;
 
 	$device = new SdDevice($device_id, TRUE);
+	// Its address opens the device's filter to whoever holds it.
+	$device->assert_can_read($session);
 	$page_vars['device'] = $device;
 
 	$dns_host = $settings->get_setting('dns_filtering_dns_host');
