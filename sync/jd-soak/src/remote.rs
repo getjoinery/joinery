@@ -53,6 +53,19 @@ impl RemoteOp {
     }
 }
 
+/// A file the remote user made, as it last left it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MadeFile {
+    pub id: i64,
+    pub name: String,
+    /// The folder it stands in; `None` is the drive root.
+    pub folder: Option<i64>,
+    /// What it holds now: the bytes of its last upload, or of the version it
+    /// was last restored to.
+    pub sha256: String,
+    pub size: u64,
+}
+
 /// The remote actor's own memory of what it has made.
 ///
 /// Deliberately its own rather than a re-read of the server: an actor that
@@ -62,11 +75,42 @@ impl RemoteOp {
 #[derive(Debug, Default)]
 pub struct Made {
     pub folders: Vec<(i64, String)>,
-    pub files: Vec<(i64, String)>,
+    pub files: Vec<MadeFile>,
     pub trashed: Vec<i64>,
     pub versioned: Vec<i64>,
 }
 
+/// One completed operation as the oracle reads it: an ordinary actor op
+/// (`write`, `rename` then `rename_into`, `trash`, ...) at the path a device
+/// will see, so a file changed on the website is followed exactly as one
+/// changed on a disk.
+struct Commit {
+    op: &'static str,
+    path: String,
+    sha256: Option<String>,
+    size: u64,
+    replaces: Option<String>,
+}
+
+impl Commit {
+    /// Nothing stands at `path` any more: a trash, or the old half of a move.
+    fn gone(op: &'static str, path: String) -> Commit {
+        Commit { op, path, sha256: None, size: 0, replaces: None }
+    }
+
+    /// `file` stands at `path` with what it holds now.
+    fn stands(op: &'static str, path: String, file: &MadeFile, replaces: Option<String>) -> Commit {
+        Commit { op, path, sha256: Some(file.sha256.clone()), size: file.size, replaces }
+    }
+}
+
+/// The web user, one for a whole campaign.
+///
+/// Its memory is the only record of what it made and where, so it lives
+/// across storms: a fresh one each storm knew no home folder, asked the server
+/// for `Web` again, was refused (the folder exists), and did nothing else for
+/// the rest of the campaign (soak run 6646: 25 of 26 folder creates refused,
+/// 3 uploads in six storms).
 pub struct RemoteActor<'a> {
     api: &'a dyn DriveApi,
     rng: Rng,
@@ -77,6 +121,21 @@ pub struct RemoteActor<'a> {
     /// than a finding.
     home: Option<i64>,
     home_name: String,
+    /// One idempotency key for making the home folder, kept until it is made:
+    /// a create whose answer was lost is asked again under the same key and
+    /// answered with the folder it made, rather than refused as a second one.
+    home_key: String,
+    /// Where idempotency keys come from: the campaign's seed mixed with the
+    /// moment the actor started, apart from `rng` so the choice of what to do
+    /// stays the seed's alone. Keys from the seed only would repeat when a run
+    /// is started again under its seed (a deploy restarts the run in flight),
+    /// and the server, holding them for its retention window, would answer
+    /// with folders and files the purge between the two had deleted.
+    keys: Rng,
+    /// Uploads chosen so far, which names the next one. Counted when chosen,
+    /// not when answered: a file the server made whose answer was lost still
+    /// holds its name, and asking for that name again is refused every time.
+    uploads: u64,
     ops: u64,
 }
 
@@ -87,6 +146,18 @@ impl<'a> RemoteActor<'a> {
         home_name: &str,
         journal_dir: &std::path::Path,
     ) -> Result<RemoteActor<'a>, crate::journal::JournalError> {
+        let started = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos() as u64)
+            .unwrap_or_default();
+        // And a count of actors this process has started, for two started in
+        // the same tick of a coarse clock.
+        static STARTED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let nth = STARTED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let mut keys = Rng::new(
+            seed ^ started ^ u64::from(std::process::id()).rotate_left(32) ^ nth.wrapping_mul(0x9e37_79b9_7f4a_7c15),
+        );
+        let home_key = new_key(&mut keys);
         Ok(RemoteActor {
             api,
             rng: Rng::new(seed),
@@ -94,6 +165,9 @@ impl<'a> RemoteActor<'a> {
             made: Made::default(),
             home: None,
             home_name: home_name.to_string(),
+            home_key,
+            keys,
+            uploads: 0,
             ops: 0,
         })
     }
@@ -105,11 +179,17 @@ impl<'a> RemoteActor<'a> {
     /// Pick something to do and do it.
     pub fn step(&mut self) -> Result<(), crate::journal::JournalError> {
         let op = self.choose();
+        self.run(op)
+    }
+
+    /// Do `op` and journal it: the intent, then what it left where, or the
+    /// server's refusal.
+    fn run(&mut self, op: RemoteOp) -> Result<(), crate::journal::JournalError> {
         let seq = self.journal.next_seq();
         self.journal.write(&Record::ActorIntent {
             seq,
-            actor: "remote-user".into(),
-            persona: "remote-user".into(),
+            actor: crate::persona::REMOTE_USER.into(),
+            persona: crate::persona::REMOTE_USER.into(),
             op: op.kind().into(),
             path: describe(&op),
             ts_ms: now_ms(),
@@ -118,21 +198,21 @@ impl<'a> RemoteActor<'a> {
         self.ops += 1;
         match self.perform(&op) {
             Ok(commits) => {
-                for (path, sha, size) in commits {
+                for commit in commits {
                     let seq = self.journal.next_seq();
                     self.journal.write(&Record::ActorCommit {
                         seq,
-                        actor: "remote-user".into(),
-                        persona: "remote-user".into(),
-                        op: op.kind().into(),
-                        path,
-                        sha256: sha,
-                        size,
+                        actor: crate::persona::REMOTE_USER.into(),
+                        persona: crate::persona::REMOTE_USER.into(),
+                        op: commit.op.into(),
+                        path: commit.path,
+                        sha256: commit.sha256,
+                        size: commit.size,
                         mtime_ms: None,
                         // The server has no directory for it to have landed in.
                         parent_inode: None,
                         parent_birth_ns: None,
-                        replaces_sha256: None,
+                        replaces_sha256: commit.replaces,
                         ts_ms: now_ms(),
                     })?;
                 }
@@ -142,8 +222,8 @@ impl<'a> RemoteActor<'a> {
                 let seq = self.journal.next_seq();
                 self.journal.write(&Record::ActorFailed {
                     seq,
-                    actor: "remote-user".into(),
-                    persona: "remote-user".into(),
+                    actor: crate::persona::REMOTE_USER.into(),
+                    persona: crate::persona::REMOTE_USER.into(),
                     op: op.kind().into(),
                     path: describe(&op),
                     error: e.to_string(),
@@ -163,22 +243,15 @@ impl<'a> RemoteActor<'a> {
             .made
             .files
             .iter()
-            .map(|(id, _)| *id)
+            .map(|f| f.id)
             .filter(|id| !self.made.trashed.contains(id))
             .collect();
         if live.len() < 3 {
-            let n = self.made.files.len() + 1;
-            return RemoteOp::Upload {
-                name: format!("web-{n:03}.txt"),
-                folder: self.home,
-            };
+            return self.upload();
         }
         let file_id = live[self.rng.below(live.len())];
         match self.rng.below(10) {
-            0 | 1 => RemoteOp::Upload {
-                name: format!("web-{:03}.txt", self.made.files.len() + 1),
-                folder: self.home,
-            },
+            0 | 1 => self.upload(),
             2 | 3 => RemoteOp::NewVersion { file_id },
             4 => RemoteOp::Rename {
                 file_id,
@@ -191,35 +264,54 @@ impl<'a> RemoteActor<'a> {
                 folder: if self.rng.chance(50) { None } else { self.home },
             },
             6 => RemoteOp::Trash { file_id },
-            7 => match self.made.trashed.first().copied() {
-                // A restore is the classification the engine is most likely to
-                // get wrong — it looks exactly like a create at a path that used
-                // to exist.
+            // A restore is the classification the engine is most likely to
+            // get wrong — it looks exactly like a create at a path that used to
+            // exist. Any trashed file, not the first: one whose restore was
+            // answered but the answer lost would otherwise be asked for ever.
+            7 => match self.pick(self.made.trashed.clone()) {
                 Some(id) => RemoteOp::Restore { file_id: id },
                 None => RemoteOp::Trash { file_id },
             },
-            _ => match self.made.versioned.first().copied() {
-                Some(id) => RemoteOp::RestoreVersion { file_id: id },
-                None => RemoteOp::NewVersion { file_id },
-            },
+            // A file in the trash is not one the user is editing.
+            _ => {
+                let versioned: Vec<i64> = self.made.versioned.iter().copied().filter(|id| live.contains(id)).collect();
+                match self.pick(versioned) {
+                    Some(id) => RemoteOp::RestoreVersion { file_id: id },
+                    None => RemoteOp::NewVersion { file_id },
+                }
+            }
         }
     }
 
-    /// Returns the `(path, sha256, size)` triples to journal as commits.
-    fn perform(&mut self, op: &RemoteOp) -> Result<Vec<(String, Option<String>, u64)>, ProtoError> {
+    /// The next upload, under a name never asked for before.
+    fn upload(&mut self) -> RemoteOp {
+        self.uploads += 1;
+        RemoteOp::Upload {
+            name: format!("web-{:03}.txt", self.uploads),
+            folder: self.home,
+        }
+    }
+
+    /// One of `ids` at random, or `None` when there are none.
+    fn pick(&mut self, ids: Vec<i64>) -> Option<i64> {
+        if ids.is_empty() {
+            return None;
+        }
+        Some(ids[self.rng.below(ids.len())])
+    }
+
+    /// The commits to journal for a completed operation.
+    fn perform(&mut self, op: &RemoteOp) -> Result<Vec<Commit>, ProtoError> {
         match op {
             RemoteOp::CreateFolder { name } => {
-                let answer = self.api.action_idempotent(
-                    "drive_folder_create",
-                    json!({ "name": name }),
-                    &new_key(&mut self.rng),
-                )?;
+                let key = if *name == self.home_name { self.home_key.clone() } else { new_key(&mut self.keys) };
+                let answer = self.api.action_idempotent("drive_folder_create", json!({ "name": name }), &key)?;
                 let id = folder_id(&answer)?;
                 self.made.folders.push((id, name.clone()));
                 if self.home.is_none() {
                     self.home = Some(id);
                 }
-                Ok(vec![(name.clone(), None, 0)])
+                Ok(vec![Commit::gone("mkdir", name.clone())])
             }
             RemoteOp::Upload { name, folder } => {
                 let seed = self.rng.next_u64();
@@ -228,56 +320,49 @@ impl<'a> RemoteActor<'a> {
                 let sha = hash_bytes(&bytes);
                 let mut params =
                     UploadParams::plain(name.clone(), *folder, bytes.len() as u64, sha.clone());
-                params.idempotency_key = Some(new_key(&mut self.rng));
+                params.idempotency_key = Some(new_key(&mut self.keys));
                 let outcome = self.api.upload(&params, &mut Cursor::new(bytes.clone()))?;
-                let id = file_id(&outcome.file)?;
-                self.made.files.push((id, name.clone()));
-                Ok(vec![(
-                    self.path_of(name, *folder),
-                    Some(sha),
-                    bytes.len() as u64,
-                )])
+                let file = MadeFile {
+                    id: file_id(&outcome.file)?,
+                    name: name.clone(),
+                    folder: *folder,
+                    sha256: sha,
+                    size: bytes.len() as u64,
+                };
+                let commit = Commit::stands("write", self.path_of(&file.name, file.folder), &file, None);
+                self.made.files.push(file);
+                Ok(vec![commit])
             }
             RemoteOp::NewVersion { file_id: id } => {
-                let name = self.name_of(*id);
+                let before = self.file(*id);
                 let seed = self.rng.next_u64();
                 let size = self.rng.range(200, 200_000) as usize;
                 let bytes = content_bytes(seed, size);
                 let sha = hash_bytes(&bytes);
                 let mut params =
-                    UploadParams::plain(name.clone(), self.home, bytes.len() as u64, sha.clone());
+                    UploadParams::plain(before.name.clone(), before.folder, bytes.len() as u64, sha.clone());
                 params.file_id = Some(*id);
-                params.idempotency_key = Some(new_key(&mut self.rng));
+                params.idempotency_key = Some(new_key(&mut self.keys));
                 self.api.upload(&params, &mut Cursor::new(bytes.clone()))?;
                 if !self.made.versioned.contains(id) {
                     self.made.versioned.push(*id);
                 }
-                Ok(vec![(
-                    self.path_of(&name, self.home),
-                    Some(sha),
-                    bytes.len() as u64,
-                )])
+                let after = self.update(*id, |f| {
+                    f.sha256 = sha;
+                    f.size = bytes.len() as u64;
+                });
+                let path = self.path_of(&after.name, after.folder);
+                Ok(vec![Commit::stands("write", path, &after, Some(before.sha256))])
             }
             RemoteOp::Rename { file_id: id, to } => {
                 self.api.action_idempotent(
                     "drive_rename",
                     json!({ "entity_type": "file", "entity_id": id, "name": to }),
-                    &new_key(&mut self.rng),
+                    &new_key(&mut self.keys),
                 )?;
-                let old = self.name_of(*id);
-                for entry in self.made.files.iter_mut() {
-                    if entry.0 == *id {
-                        entry.1 = to.clone();
-                    }
-                }
-                // The old path stops being a place anything should be, and the
-                // new one carries the same content forward. Journaled as a pair
-                // so the oracle follows the file rather than losing it.
-                let home = self.home;
-                Ok(vec![
-                    (self.path_of(&old, home), None, 0),
-                    (self.path_of(to, home), None, 0),
-                ])
+                let before = self.file(*id);
+                let after = self.update(*id, |f| f.name = to.clone());
+                Ok(self.moved(&before, &after))
             }
             RemoteOp::Move {
                 file_id: id,
@@ -292,64 +377,117 @@ impl<'a> RemoteActor<'a> {
                     body["parent_id"] = json!(f);
                 }
                 self.api
-                    .action_idempotent("drive_move", body, &new_key(&mut self.rng))?;
-                Ok(Vec::new())
+                    .action_idempotent("drive_move", body, &new_key(&mut self.keys))?;
+                let before = self.file(*id);
+                let after = self.update(*id, |f| f.folder = *folder);
+                Ok(self.moved(&before, &after))
             }
             RemoteOp::Trash { file_id: id } => {
                 self.api.action_idempotent(
                     "drive_trash",
                     json!({ "entity_type": "file", "entity_id": id }),
-                    &new_key(&mut self.rng),
+                    &new_key(&mut self.keys),
                 )?;
                 if !self.made.trashed.contains(id) {
                     self.made.trashed.push(*id);
                 }
-                let name = self.name_of(*id);
-                let home = self.home;
                 // A trash withdraws the live claim. The content still has to be
                 // findable — the server's trash is one of the legitimate places
                 // — but no device is expected to hold it any more.
-                Ok(vec![(self.path_of(&name, home), None, 0)])
+                let file = self.file(*id);
+                Ok(vec![Commit::gone("trash", self.path_of(&file.name, file.folder))])
             }
             RemoteOp::Restore { file_id: id } => {
                 self.api.action_idempotent(
                     "drive_restore",
                     json!({ "entity_type": "file", "entity_id": id }),
-                    &new_key(&mut self.rng),
+                    &new_key(&mut self.keys),
                 )?;
                 self.made.trashed.retain(|t| t != id);
-                Ok(Vec::new())
+                // Back where it was, with what it held: its folder is never
+                // trashed, and its name is its own. Were the server to suffix
+                // it, the claim names a path nothing is at, which the oracle
+                // counts as unjudged rather than lost.
+                let file = self.file(*id);
+                Ok(vec![Commit::stands("restore", self.path_of(&file.name, file.folder), &file, None)])
             }
             RemoteOp::RestoreVersion { file_id: id } => {
                 let versions = self
                     .api
                     .action("drive_versions", json!({ "file_id": id }))?;
-                let Some(version) = versions
+                let Some(chosen) = versions
                     .get("versions")
                     .and_then(Value::as_array)
                     .and_then(|list| list.last())
-                    .and_then(|v| v.get("version_id"))
-                    .and_then(Value::as_i64)
+                    .cloned()
                 else {
                     return Ok(Vec::new());
                 };
-                self.api.action_idempotent(
+                let Some(version) = chosen.get("version_id").and_then(Value::as_i64) else {
+                    return Ok(Vec::new());
+                };
+                let answer = self.api.action_idempotent(
                     "drive_version_restore",
                     json!({ "file_id": id, "version_id": version }),
-                    &new_key(&mut self.rng),
+                    &new_key(&mut self.keys),
                 )?;
-                Ok(Vec::new())
+                // What the file holds now: the server's own word for its head,
+                // else the version it was restored to. Without either the
+                // content cannot be named, and nothing is claimed.
+                let head = answer.get("file").unwrap_or(&Value::Null);
+                let sha = head
+                    .get("content_sha256")
+                    .and_then(Value::as_str)
+                    .or_else(|| chosen.get("content_sha256").and_then(Value::as_str))
+                    .map(String::from);
+                let size = head
+                    .get("size")
+                    .and_then(Value::as_u64)
+                    .or_else(|| chosen.get("size").and_then(Value::as_u64));
+                let (Some(sha), Some(size)) = (sha, size) else {
+                    return Ok(Vec::new());
+                };
+                let before = self.file(*id);
+                let after = self.update(*id, |f| {
+                    f.sha256 = sha;
+                    f.size = size;
+                });
+                let path = self.path_of(&after.name, after.folder);
+                Ok(vec![Commit::stands("restore_version", path, &after, Some(before.sha256))])
             }
         }
     }
 
-    fn name_of(&self, id: i64) -> String {
+    /// The file as the actor last left it. Every id it acts on is one it made.
+    fn file(&self, id: i64) -> MadeFile {
         self.made
             .files
             .iter()
-            .find(|(f, _)| *f == id)
-            .map(|(_, n)| n.clone())
-            .unwrap_or_else(|| format!("file-{id}"))
+            .find(|f| f.id == id)
+            .cloned()
+            .expect("the remote actor acts only on files it made")
+    }
+
+    /// Change the remembered file and return it as it now is.
+    fn update(&mut self, id: i64, change: impl FnOnce(&mut MadeFile)) -> MadeFile {
+        let file = self
+            .made
+            .files
+            .iter_mut()
+            .find(|f| f.id == id)
+            .expect("the remote actor acts only on files it made");
+        change(file);
+        file.clone()
+    }
+
+    /// A rename or a move: the old path stops being a place anything should
+    /// be, and the new one carries the same content forward. Journaled as the
+    /// pair a device's own rename is, so the oracle follows the file.
+    fn moved(&self, before: &MadeFile, after: &MadeFile) -> Vec<Commit> {
+        vec![
+            Commit::gone("rename", self.path_of(&before.name, before.folder)),
+            Commit::stands("rename_into", self.path_of(&after.name, after.folder), after, None),
+        ]
     }
 
     /// The path a device will see this file at, which is what the oracle keys
@@ -435,6 +573,7 @@ mod tests {
             Ok(match name {
                 "drive_folder_create" => json!({"folder": {"id": self.take_id()}}),
                 "drive_versions" => json!({"versions": [{"version_id": 7}]}),
+                "drive_version_restore" => json!({"ok": true, "file": {"content_sha256": "c0ffee", "size": 5}}),
                 _ => json!({"ok": true}),
             })
         }
@@ -558,10 +697,23 @@ mod tests {
             actor.step().unwrap();
         }
         let records = crate::journal::read_dir(&dir).unwrap();
-        let trashed = records
+        let trashed: Vec<&str> = records
             .iter()
-            .any(|r| matches!(r, Record::ActorCommit { op, .. } if op == "remote_trash"));
-        assert!(trashed);
+            .filter_map(|r| match r {
+                Record::ActorCommit { op, path, .. } if op == "trash" => Some(path.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(!trashed.is_empty());
+        // Withdrawn for real: the last trash's path holds no claim unless the
+        // file came back after it.
+        let last_trash = records
+            .iter()
+            .rposition(|r| matches!(r, Record::ActorCommit { op, .. } if op == "trash"))
+            .unwrap();
+        let oracle = crate::journal::last_committed(&records[..=last_trash]);
+        let path = trashed.last().unwrap();
+        assert!(!oracle.contains_key(*path), "{path} is still claimed after its trash");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -574,14 +726,17 @@ mod tests {
             actor.step().unwrap();
         }
         let records = crate::journal::read_dir(&dir).unwrap();
-        let renames: Vec<&Record> = records
-            .iter()
-            .filter(|r| matches!(r, Record::ActorCommit { op, .. } if op == "remote_rename"))
-            .collect();
+        let count = |name: &str| {
+            records
+                .iter()
+                .filter(|r| matches!(r, Record::ActorCommit { op, .. } if op == name))
+                .count()
+        };
         assert!(
-            renames.len() >= 2 && renames.len().is_multiple_of(2),
-            "renames are journaled in pairs (old path away, new path in): {}",
-            renames.len()
+            count("rename") >= 1 && count("rename") == count("rename_into"),
+            "renames and moves are journaled in pairs (old path away, new path in): {} and {}",
+            count("rename"),
+            count("rename_into")
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -627,5 +782,251 @@ mod tests {
             .any(|r| matches!(r, Record::ActorFailed { .. })));
         assert!(crate::journal::last_committed(&records).is_empty());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The oracle's claims after the given ops, done in order.
+    fn claims_after(tag: &str, ops: &[RemoteOp]) -> std::collections::BTreeMap<String, crate::journal::Committed> {
+        let dir = dir(tag);
+        let api = Spy::new();
+        let mut actor = RemoteActor::new(&api, 1, "Web", &dir).unwrap();
+        actor.step().unwrap(); // makes Web, folder 101
+        for op in ops {
+            actor.run(op.clone()).unwrap();
+        }
+        let claims = crate::journal::last_committed(&crate::journal::read_dir(&dir).unwrap());
+        let _ = std::fs::remove_dir_all(&dir);
+        claims
+    }
+
+    fn upload() -> RemoteOp {
+        RemoteOp::Upload { name: "web-001.txt".into(), folder: Some(101) }
+    }
+
+    #[test]
+    fn a_move_to_the_root_and_a_new_version_there_are_claimed_where_the_file_is() {
+        // File 102 is the upload. Moved to the root, it stands at its bare
+        // name; its next version is saved there, not in Web/.
+        let claims = claims_after(
+            "moveroot",
+            &[upload(), RemoteOp::Move { file_id: 102, folder: None }, RemoteOp::NewVersion { file_id: 102 }],
+        );
+        assert!(!claims.contains_key("Web/web-001.txt"), "{claims:?}");
+        assert_eq!(claims.len(), 1, "{claims:?}");
+        let moved = claims_after("moveonly", &[upload(), RemoteOp::Move { file_id: 102, folder: None }]);
+        let uploaded = claims_after("upfirst", &[upload()]);
+        assert_eq!(moved["web-001.txt"].sha256, uploaded["Web/web-001.txt"].sha256, "the move carries the content");
+        assert_ne!(claims["web-001.txt"].sha256, uploaded["Web/web-001.txt"].sha256, "the new version is what is claimed");
+    }
+
+    #[test]
+    fn a_trash_withdraws_the_claim_and_a_restore_puts_it_back_with_its_content() {
+        let trashed = claims_after("trashonly", &[upload(), RemoteOp::Trash { file_id: 102 }]);
+        assert!(trashed.is_empty(), "{trashed:?}");
+
+        let uploaded = claims_after("uponly", &[upload()]);
+        let restored = claims_after(
+            "restore",
+            &[upload(), RemoteOp::Trash { file_id: 102 }, RemoteOp::Restore { file_id: 102 }],
+        );
+        assert_eq!(restored["Web/web-001.txt"].sha256, uploaded["Web/web-001.txt"].sha256);
+    }
+
+    #[test]
+    fn a_version_restore_is_claimed_with_what_the_server_says_the_file_now_holds() {
+        let claims = claims_after(
+            "verrestore",
+            &[upload(), RemoteOp::NewVersion { file_id: 102 }, RemoteOp::RestoreVersion { file_id: 102 }],
+        );
+        assert_eq!(claims["Web/web-001.txt"].sha256, "c0ffee");
+        assert_eq!(claims["Web/web-001.txt"].size, 5);
+    }
+
+    #[test]
+    fn a_campaign_started_again_under_its_seed_asks_under_new_keys() {
+        // A deploy restarts the run in flight under the same seed. Keys from
+        // the seed alone would be the first start's, which the server still
+        // holds and answers with ids the purge has since deleted.
+        let (one, two) = (dir("seedkeys1"), dir("seedkeys2"));
+        let api = Spy::new();
+        let first = RemoteActor::new(&api, 7, "Web", &one).unwrap();
+        let again = RemoteActor::new(&api, 7, "Web", &two).unwrap();
+        assert_ne!(first.home_key, again.home_key);
+        let _ = std::fs::remove_dir_all(&one);
+        let _ = std::fs::remove_dir_all(&two);
+    }
+
+    #[test]
+    fn a_lost_answer_to_making_the_home_folder_is_asked_again_under_the_same_key() {
+        // A create the server carried out, whose answer never arrived, asked
+        // again under a new key is a second folder by the same name: refused,
+        // and the web user would ask for ever.
+        struct LosesFirstAnswer {
+            keys: RefCell<Vec<String>>,
+        }
+        impl DriveApi for LosesFirstAnswer {
+            fn action(&self, _n: &str, _b: Value) -> Result<Value, ProtoError> {
+                Ok(json!({"ok": true}))
+            }
+            fn action_idempotent(&self, name: &str, _b: Value, key: &str) -> Result<Value, ProtoError> {
+                assert_eq!(name, "drive_folder_create");
+                self.keys.borrow_mut().push(key.to_string());
+                if self.keys.borrow().len() == 1 {
+                    return Err(ProtoError::Transport("connection reset".into()));
+                }
+                Ok(json!({"folder": {"id": 9}}))
+            }
+            fn upload(
+                &self,
+                _p: &UploadParams,
+                _r: &mut dyn jd_proto::ReadSeek,
+            ) -> Result<jd_proto::UploadOutcome, ProtoError> {
+                Ok(jd_proto::UploadOutcome { deduped: false, file: json!({"id": 10}) })
+            }
+            fn download(&self, _u: &str, _f: u64, _o: &mut dyn Write) -> Result<u64, ProtoError> {
+                unimplemented!()
+            }
+        }
+        unsafe impl Sync for LosesFirstAnswer {}
+        let dir = dir("homekey");
+        let api = LosesFirstAnswer { keys: RefCell::new(Vec::new()) };
+        let mut actor = RemoteActor::new(&api, 1, "Web", &dir).unwrap();
+        actor.step().unwrap();
+        actor.step().unwrap();
+        let keys = api.keys.borrow().clone();
+        assert_eq!(keys.len(), 2);
+        assert_eq!(keys[0], keys[1], "the retry carried a new key");
+        assert_eq!(actor.home, Some(9));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// The web user against a server that keeps state, from reviewer2's review
+/// of this actor: names clash, a key repeats its answer, and an answer can be
+/// lost after the work was done. What the actor claims has to be what the
+/// server holds, and a lost answer must not stop it.
+#[cfg(test)]
+mod against_a_server_with_state {
+    use super::*;
+    use std::cell::RefCell;
+    use std::collections::BTreeMap;
+    use std::io::Write;
+    #[derive(Clone)]
+    struct F { name: String, folder: Option<i64>, trashed: bool, versions: Vec<(i64, String, u64)> }
+    /// A server with state: names clash, keys repeat their answer, and an answer may be lost after the work was done.
+    struct Model { files: RefCell<BTreeMap<i64, F>>, folders: RefCell<BTreeMap<i64, String>>, keys: RefCell<BTreeMap<String, Value>>, next: RefCell<i64>, lose: RefCell<Rng>, pct: u64, lost: RefCell<u64>, only_first_upload: RefCell<bool> }
+    fn taken() -> ProtoError { ProtoError::Api { status: 422, errortype: "ActionError".into(), message: "already exists here.".into(), data: json!({"reason": "name_taken"}) } }
+    fn no(m: &str) -> ProtoError { ProtoError::Api { status: 422, errortype: "ActionError".into(), message: m.into(), data: json!({}) } }
+    impl Model {
+        fn new(pct: u64) -> Model { Model { files: Default::default(), folders: Default::default(), keys: Default::default(), next: RefCell::new(100), lose: RefCell::new(Rng::new(99)), pct, lost: RefCell::new(0), only_first_upload: RefCell::new(false) } }
+        fn id(&self) -> i64 { *self.next.borrow_mut() += 1; *self.next.borrow() }
+        fn holder(&self, folder: Option<i64>, name: &str, but: i64) -> bool { self.files.borrow().iter().any(|(i, f)| *i != but && !f.trashed && f.folder == folder && f.name == name) }
+        fn loses(&self) -> bool { let l = self.pct > 0 && self.lose.borrow_mut().chance(self.pct as _); if l { *self.lost.borrow_mut() += 1; } l }
+        fn truth(&self) -> BTreeMap<String, String> {
+            self.files.borrow().values().filter(|f| !f.trashed).map(|f| {
+                let p = match f.folder { Some(i) => format!("{}/{}", self.folders.borrow()[&i], f.name), None => f.name.clone() };
+                (p, f.versions.last().unwrap().1.clone())
+            }).collect()
+        }
+    }
+    impl DriveApi for Model {
+        fn action(&self, name: &str, b: Value) -> Result<Value, ProtoError> {
+            assert_eq!(name, "drive_versions");
+            let files = self.files.borrow();
+            let f = files.get(&b["file_id"].as_i64().unwrap()).ok_or_else(|| no("File not found."))?;
+            Ok(json!({"versions": f.versions.iter().rev().map(|(i, s, z)| json!({"version_id": i, "content_sha256": s, "size": z})).collect::<Vec<_>>()}))
+        }
+        fn action_idempotent(&self, name: &str, b: Value, key: &str) -> Result<Value, ProtoError> {
+            if let Some(v) = self.keys.borrow().get(key) { return Ok(v.clone()); }
+            let answer = if name == "drive_folder_create" {
+                let n = b["name"].as_str().unwrap().to_string();
+                if self.folders.borrow().values().any(|x| *x == n) { return Err(taken()); }
+                let id = self.id(); self.folders.borrow_mut().insert(id, n); json!({"folder": {"id": id}})
+            } else {
+                let id = b.get("entity_id").or(b.get("file_id")).and_then(Value::as_i64).unwrap();
+                let was = self.files.borrow().get(&id).cloned().ok_or_else(|| no("not found"))?;
+                let mut f = was.clone();
+                match name {
+                    "drive_rename" => { f.name = b["name"].as_str().unwrap().into(); if self.holder(f.folder, &f.name, id) { return Err(taken()); } }
+                    "drive_move" => { f.folder = b.get("parent_id").and_then(Value::as_i64); if self.holder(f.folder, &f.name, id) { return Err(taken()); } }
+                    "drive_trash" => { if f.trashed { return Err(no("already in trash")); } f.trashed = true; }
+                    "drive_restore" => { if !f.trashed { return Err(no("not in trash")); } f.trashed = false; }
+                    "drive_version_restore" => { let v = f.versions.iter().find(|v| v.0 == b["version_id"].as_i64().unwrap()).cloned().unwrap(); let vid = self.id(); f.versions.push((vid, v.1, v.2)); }
+                    other => panic!("{other}"),
+                }
+                let head = f.versions.last().unwrap().clone();
+                self.files.borrow_mut().insert(id, f);
+                if name == "drive_restore" { json!({"ok": true}) } else { json!({"ok": true, "file": {"content_sha256": head.1, "size": head.2}}) }
+            };
+            self.keys.borrow_mut().insert(key.into(), answer.clone());
+            if self.loses() { return Err(ProtoError::Transport("connection reset".into())); }
+            Ok(answer)
+        }
+        fn upload(&self, p: &UploadParams, _r: &mut dyn jd_proto::ReadSeek) -> Result<jd_proto::UploadOutcome, ProtoError> {
+            let vid = self.id();
+            let id = if let Some(id) = p.file_id {
+                let mut files = self.files.borrow_mut();
+                let f = files.get_mut(&id).unwrap();
+                if f.trashed { return Err(no("That file is in the trash.")); }
+                f.versions.push((vid, p.sha256.clone(), p.size_bytes)); id
+            } else {
+                if self.holder(p.folder_id, &p.name, 0) { return Err(taken()); }
+                let id = self.id();
+                self.files.borrow_mut().insert(id, F { name: p.name.clone(), folder: p.folder_id, trashed: false, versions: vec![(vid, p.sha256.clone(), p.size_bytes)] }); id
+            };
+            let first = std::mem::take(&mut *self.only_first_upload.borrow_mut());
+            if first || self.loses() { return Err(ProtoError::Transport("connection reset".into())); }
+            Ok(jd_proto::UploadOutcome { deduped: false, file: json!({"id": id}) })
+        }
+        fn download(&self, _u: &str, _f: u64, _o: &mut dyn Write) -> Result<u64, ProtoError> { unimplemented!() }
+    }
+    unsafe impl Sync for Model {}
+    fn dir(tag: &str) -> std::path::PathBuf { let d = std::env::temp_dir().join(format!("r2-model-{tag}-{}", std::process::id())); let _ = std::fs::remove_dir_all(&d); std::fs::create_dir_all(&d).unwrap(); d }
+    fn ops(records: &[Record]) -> (BTreeMap<String, usize>, usize) {
+        let mut m = BTreeMap::new(); let mut failed = 0;
+        for r in records { match r { Record::ActorCommit { op, .. } => *m.entry(op.clone()).or_insert(0) += 1, Record::ActorFailed { .. } => failed += 1, _ => {} } }
+        (m, failed)
+    }
+    #[test]
+    fn claims_are_the_servers_own_state() {
+        for seed in 1..=6u64 {
+            let d = dir(&format!("s{seed}")); let api = Model::new(0);
+            let mut a = RemoteActor::new(&api, seed, "Web", &d).unwrap();
+            for n in 1..=600 { a.step().unwrap(); if n % 60 == 0 {
+                let l = crate::journal::last_committed(&crate::journal::read_dir(&d).unwrap());
+                let claims: BTreeMap<String, String> = l.iter().map(|(k, c)| (k.clone(), c.sha256.clone())).collect();
+                assert_eq!(claims, api.truth(), "seed {seed} step {n}");
+            } }
+            let _ = std::fs::remove_dir_all(&d);
+        }
+    }
+    #[test]
+    fn one_lost_upload_answer() {
+        let d = dir("up"); let api = Model::new(0); *api.only_first_upload.borrow_mut() = true;
+        let mut a = RemoteActor::new(&api, 1, "Web", &d).unwrap();
+        for _ in 0..200 { a.step().unwrap(); }
+        // The lost one costs its own step and no other: the next upload asks
+        // for a name the server has not given out.
+        let (m, failed) = ops(&crate::journal::read_dir(&d).unwrap());
+        let _ = std::fs::remove_dir_all(&d);
+        assert_eq!(failed, 1, "{m:?}");
+        assert!(m.get("write").copied().unwrap_or(0) >= 3, "{m:?}");
+    }
+    #[test]
+    fn answers_lost_now_and_then() {
+        for seed in 1..=4u64 {
+            let d = dir(&format!("l{seed}")); let api = Model::new(2);
+            let mut a = RemoteActor::new(&api, seed, "Web", &d).unwrap();
+            for _ in 0..600 { a.step().unwrap(); }
+            let r = crate::journal::read_dir(&d).unwrap();
+            let held: std::collections::BTreeSet<String> = api.files.borrow().values().flat_map(|f| f.versions.iter().map(|v| v.1.clone())).collect();
+            let l = crate::journal::last_committed(&r);
+            let nowhere = l.values().filter(|c| !held.contains(&c.sha256)).count();
+            let (m, failed) = ops(&r);
+            let _ = std::fs::remove_dir_all(&d);
+            assert_eq!(nowhere, 0, "seed {seed}: a claim names content the server never held");
+            // About one answer in fifty lost costs a handful of steps each, not
+            // the rest of the campaign.
+            assert!(failed < 60, "seed {seed}: {failed} of 600 steps failed, {} answers lost: {m:?}", api.lost.borrow());
+        }
     }
 }

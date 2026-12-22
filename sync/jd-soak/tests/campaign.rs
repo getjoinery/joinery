@@ -38,6 +38,10 @@ use serde_json::{json, Value};
 struct Paper {
     files: Mutex<Vec<(i64, String, String)>>,
     calls: Mutex<BTreeMap<String, u64>>,
+    /// Folder name -> the idempotency key that made it and the answer given.
+    /// Asked again under that key, the server repeats the answer; under any
+    /// other it refuses the name, as the real one does.
+    folders: Mutex<BTreeMap<String, (String, Value)>>,
 }
 
 impl Paper {
@@ -80,6 +84,24 @@ impl DriveApi for Paper {
 
     fn action_idempotent(&self, name: &str, body: Value, key: &str) -> Result<Value, ProtoError> {
         assert!(!key.is_empty(), "{name} carried no idempotency key");
+        if name == "drive_folder_create" {
+            let folder = body.get("name").and_then(Value::as_str).unwrap_or_default().to_string();
+            if let Some((made_by, answer)) = self.folders.lock().unwrap().get(&folder) {
+                self.note(name);
+                if made_by == key {
+                    return Ok(answer.clone());
+                }
+                return Err(ProtoError::Api {
+                    status: 422,
+                    errortype: "ActionError".into(),
+                    message: "A folder with that name already exists here.".into(),
+                    data: json!({ "reason": "name_taken" }),
+                });
+            }
+            let answer = self.action(name, body)?;
+            self.folders.lock().unwrap().insert(folder, (key.to_string(), answer.clone()));
+            return Ok(answer);
+        }
         self.action(name, body)
     }
 
@@ -277,6 +299,52 @@ fn a_campaign_storms_settles_and_leaves_a_full_timeline_behind() {
             "the settle never reached a verdict on {expected}: {assertions:?}"
         );
     }
+}
+
+#[test]
+fn the_web_user_keeps_working_in_every_storm_of_a_campaign() {
+    // Soak run 6646: each storm made a new web user that remembered nothing,
+    // asked for its folder again, was refused (the folder existed), and did
+    // nothing more. Six storms held three uploads, all from the first.
+    let rig = Rig::new("webuser");
+    let api = Paper::default();
+    let reach = Unreachable::default();
+    let stop = AtomicBool::new(false);
+    let mut campaign = rig.campaign();
+    campaign.cycles = Some(3);
+    // No client runs here, so every settle fails; the campaign must go on.
+    campaign.stop_on_violation = false;
+
+    let outcome = orchestrate::run(&rig.fleet, &campaign, &api, &reach, &stop, &orchestrate::probe_fleet(&rig.fleet).unwrap()).unwrap();
+    assert_eq!(outcome.cycles, 3);
+
+    let records = journal::read_dir(&rig.fleet.journal_dir).unwrap();
+    let storm_start = |n: u64| {
+        records
+            .iter()
+            .find_map(|r| match r {
+                Record::Segment { index, kind, ts_ms, .. } if *index == n && kind == "storm" => Some(*ts_ms),
+                _ => None,
+            })
+            .unwrap()
+    };
+    let web_commits_since = |from: u64| {
+        records
+            .iter()
+            .filter(|r| matches!(r, Record::ActorCommit { actor, ts_ms, sha256: Some(_), .. }
+                if actor == "remote-user" && *ts_ms >= from))
+            .count()
+    };
+    let folder_asks = records
+        .iter()
+        .filter(|r| matches!(r, Record::ActorIntent { actor, op, .. } if actor == "remote-user" && op == "remote_folder"))
+        .count();
+    assert_eq!(folder_asks, 1, "the web user asked for its folder more than once");
+    assert!(web_commits_since(storm_start(3)) > 0, "the web user did nothing in the last storm");
+    assert!(
+        web_commits_since(storm_start(2)) > web_commits_since(storm_start(3)),
+        "the web user did nothing in the second storm"
+    );
 }
 
 #[test]

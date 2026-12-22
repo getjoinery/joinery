@@ -141,6 +141,15 @@ pub fn run(
     let personality = *personality;
     let mut conductor = Journal::open(&fleet.journal_dir, "orchestrator")?;
     let mut chaos = Chaos::new(reach, &server_host(&fleet.server), &fleet.journal_dir)?;
+    // The web user, one for the whole campaign: what it made in one storm is
+    // still on the server in the next, and only its own memory says where.
+    let mut remote = match RemoteActor::new(api, campaign.seed, "Web", &fleet.journal_dir) {
+        Ok(actor) => Some(actor),
+        Err(e) => {
+            eprintln!("warning: the remote actor could not start: {e}");
+            None
+        }
+    };
     let excluded = excluded_per_device(fleet);
 
     let mut outcome = Outcome::default();
@@ -168,7 +177,7 @@ pub fn run(
             detail: format!("personas: {}", mix.join(", ")),
             ts_ms: now_ms(),
         })?;
-        storm(fleet, campaign, api, &mut chaos, &mix, cycle, stop)?;
+        storm(fleet, campaign, &mut chaos, remote.as_mut(), &mix, cycle, stop)?;
 
         // ---- settle -------------------------------------------------------
         let seq = conductor.next_seq();
@@ -255,8 +264,8 @@ pub fn run(
 fn storm(
     fleet: &Fleet,
     campaign: &Campaign,
-    api: &dyn DriveApi,
     chaos: &mut Chaos<'_>,
+    remote: Option<&mut RemoteActor<'_>>,
     mix: &[String],
     cycle: u64,
     stop: &AtomicBool,
@@ -311,22 +320,11 @@ fn storm(
             }
         }
 
-        // The remote actor: the web user, with no device of its own.
-        {
+        // The remote actor: the web user, with no device of its own, carried
+        // over from the storm before.
+        if let Some(actor) = remote {
             let quiet = &quiet;
             scope.spawn(move || {
-                let mut actor = match RemoteActor::new(
-                    api,
-                    campaign.seed.wrapping_add(cycle),
-                    "Web",
-                    &fleet.journal_dir,
-                ) {
-                    Ok(a) => a,
-                    Err(e) => {
-                        eprintln!("warning: the remote actor could not start: {e}");
-                        return;
-                    }
-                };
                 // An order of magnitude slower than the local actors, because a
                 // remote change costs a round trip and the point is realism
                 // rather than throughput. Derived from the campaign's own pace
