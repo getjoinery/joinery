@@ -1,6 +1,6 @@
 {
     "name": "Joinery Calls",
-    "version": "0.9.2",
+    "version": "0.9.3",
     "contracts": {
         "site_link": [
             { "role": "call", "key": "joinery_calls", "class": "JoineryCallsSiteLinks", "method": "call" }

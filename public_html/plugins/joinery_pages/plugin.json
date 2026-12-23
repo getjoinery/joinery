@@ -1,6 +1,6 @@
 {
     "name": "Joinery Pages",
-    "version": "1.0.7",
+    "version": "1.0.8",
     "contracts": {
         "seo_entity": [
             { "type": "page", "class": "Page", "multi": "MultiPage",
