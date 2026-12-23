@@ -2050,6 +2050,11 @@ dialog.jy-ui::backdrop { background: rgba(0, 0, 0, 0.45); }
 .jy-ui .calgrid-chip.is-locked { background: var(--jy-color-surface-alt); color: var(--jy-color-text-muted); border-left-color: var(--chip-color); font-style: italic; }
 .jy-ui .calgrid-chip.is-locked::before { content: "\1F512\00A0"; font-style: normal; font-size: .85em; }
 .jy-ui .calgrid-chip.is-locked:hover { filter: none; background: var(--jy-color-surface); }
+/* A cancelled item is struck through and pale; a tentative one has a dashed
+   outline. Neither rests on colour, and the chip says the word as well. */
+.jy-ui .calgrid-chip.is-cancelled { background: var(--jy-color-surface); background: color-mix(in srgb, var(--chip-color) 10%, var(--jy-color-bg)); color: var(--jy-color-text-muted); border-left-color: var(--chip-color); text-decoration: line-through; }
+.jy-ui .calgrid-chip.is-tentative { background: var(--jy-color-bg); color: var(--jy-color-text); border: 1px dashed var(--chip-color); border-left: 3px solid var(--chip-color); }
+.jy-ui .calgrid-chip.is-tentative.is-past, .jy-ui .calgrid-chip.is-tentative.is-locked { background: var(--jy-color-surface-alt); color: var(--jy-color-text-muted); }
 /* The calendar's protection-level chip in the page header, beside Actions. */
 .jy-ui.cal-level-chip, .jy-ui .cal-level-chip { display: inline-flex; align-items: center; margin-right: .5rem; padding: .2rem .6rem; border-radius: 999px; border: 1px solid var(--jy-color-border); background: var(--jy-color-surface-alt); color: var(--jy-color-text-muted); font-size: .8rem; font-weight: 600; text-decoration: none; vertical-align: middle; }
 .jy-ui.cal-level-chip.is-private, .jy-ui .cal-level-chip.is-private { border-color: var(--jy-color-primary); color: var(--jy-color-primary); background: var(--jy-color-bg); }
@@ -2450,7 +2455,8 @@ dialog.jy-ui.cal-form-dialog[open] { display: block; overflow-y: auto; }
 .jy-ui .jy-tier-card.is-current .card-header { background: var(--jy-color-primary); color: #fff; }
 .jy-ui .jy-tier-name { margin: 0; }
 .jy-ui .jy-tier-card.is-current .jy-tier-name { color: #fff; }
-.jy-ui .jy-tier-current-label { margin: var(--jy-space-1) 0 0; font-size: var(--jy-text-sm); color: rgba(255,255,255,.85); }
+.jy-ui .jy-tier-current-label { margin: var(--jy-space-1) 0 0; font-size: var(--jy-text-sm); color: var(--jy-color-text-muted); }
+.jy-ui .jy-tier-card.is-current .jy-tier-current-label { color: rgba(255,255,255,.85); }
 .jy-ui .jy-tier-sub { margin: var(--jy-space-1) 0 0; }
 .jy-ui .jy-tier-section { margin-bottom: var(--jy-space-5); }
 .jy-ui .jy-tier-product { border-top: 1px solid var(--jy-color-border); padding-top: var(--jy-space-3); margin-top: var(--jy-space-3); }
@@ -3050,6 +3056,11 @@ dialog.jy-ui.cal-form-dialog[open] { display: block; overflow-y: auto; }
 .jy-chat-row--mine .jy-chat-bubble {
     background: var(--jy-color-primary);
     color: var(--jy-color-primary-text);
+}
+/* A link reads in the bubble's own colour: the page's link colour is the bubble's background. */
+.jy-chat-bubble a:not(.jy-btn) {
+    color: inherit;
+    text-decoration: underline;
 }
 .jy-chat-bubble--deleted {
     background: transparent;

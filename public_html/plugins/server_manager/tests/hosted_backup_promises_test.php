@@ -109,7 +109,7 @@ check(profile_sites_plan_line($trial, $item, $session) === 'Shut down', 'no keep
 // ---------------------------------------------------------------------------
 section('The notices to staff carry it');
 $signals = json_decode((string)file_get_contents(PathHelper::getIncludePath('plugins/server_manager/plugin.json')), true)['signals'];
-foreach (array('hosted.deletion_required', 'hosted.container_held') as $name) {
+foreach (array('hosted.deletion_required', 'hosted.instance_gone', 'hosted.container_held') as $name) {
 	check(isset($signals[$name]['payload']['backups']) && strpos($signals[$name]['notify']['body_template'], '{backups}') !== false
 		&& strpos($signals[$name]['notify']['body_template'], 'backups are kept') === false, $name . ' says what is stored, not a fixed promise');
 }

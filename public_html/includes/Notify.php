@@ -26,7 +26,8 @@
  * whose notify block says `"push_text": "generic"`, or a dispatch whose
  * payload carries `push_protected` true, is pushed as the generic text only.
  *
- * @version 2.9
+ * @version 2.10
+ * @changelog 2.10 - A disabled account gets nothing either, even when a signal names it.
  * @changelog 2.9 - A topic subscription holds while the account may follow the topic (may_follow()), read at delivery and on save; a closed account gets nothing at all.
  * @changelog 2.8 - The email goes on the outbox through EmailSender::queue(), about the recipient's account (specs/email_outbox.md).
  * @changelog 2.7 - The queued email saves as the server's own write: a member who causes a signal does not own the recipient's mail.
@@ -303,9 +304,10 @@ class Notify {
 			}
 			// Nor is a closed account, or a user deleted since the recipients
 			// were read: their deletion already took their notifications, so a
-			// row written now would outlive them.
+			// row written now would outlive them. A disabled account cannot
+			// sign in, so nothing it is told is for it to act on.
 			$user = User::GetByColumn('usr_user_id', $uid);
-			if (!$user) {
+			if (!$user || $user->get('usr_is_disabled')) {
 				continue;
 			}
 

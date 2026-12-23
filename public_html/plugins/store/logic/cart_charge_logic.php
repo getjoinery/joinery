@@ -1768,10 +1768,10 @@ require_once(PathHelper::getIncludePath('includes/LogicResult.php'));
 				error_log("run_product_scripts failed for product {$product->key} (order {$order->key}): " . $e->getMessage());
 			}
 
-			//Requirement post_purchase hooks.
+			//Requirement post_purchase hooks: the product's own requirements and
+			//those its fulfillment provider asked beside them (an event's survey).
 			try {
-				require_once(PathHelper::getIncludePath('plugins/store/includes/requirements/AbstractProductRequirement.php'));
-				foreach (AbstractProductRequirement::getProductRequirements($product->key) as $requirement) {
+				foreach ($product->get_product_requirements() as $requirement) {
 					$requirement->post_purchase($data, $order_item, $user, $order);
 				}
 			}

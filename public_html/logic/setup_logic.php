@@ -6,6 +6,8 @@
  * step mounts an existing ceremony or panel; this logic owns only the shell:
  * step resolution, dismissal, "not now" decisions, and the welcome save.
  *
+ * @version 2.27 - leaving Joinery's email or unlinking keeps the subscription that goes on paying, for the step to say
+ *                 (setup_services_left); a site already managed names the node that manages it
  * @version 2.26 - _setup_mail_sending_state(): what the provider says of the sending domain, for utils/install_mail_provider.php
  * @version 2.25 - beta_permissions_save no longer saves an emergency root access answer: there is none
  * @version 2.24 - the beta_permissions step's Connect saves no box: the step shows its boxes only once the site has asked
@@ -273,7 +275,7 @@ function setup_logic(array $input): LogicResult {
 		if (!empty($input['btn_help_connect'])) {
 			$state = BetaPermissions::join_state();
 			if (HostedPlanNotice::hostedHere()) {
-				$error = 'getjoinery already manages this site.';
+				$error = BetaPermissions::manager_name() . ' already manages this site.';
 			} elseif (in_array((string)($state['status'] ?? ''), array('connected', 'pending'), true)) {
 				$error = 'This site is already connected or connecting. See the Management Node page.';
 			} else {
@@ -411,7 +413,7 @@ function setup_logic(array $input): LogicResult {
 				&& (int)Globalvars::get_instance()->get_setting('backup_target_id') === (int)$shelf_target->key) {
 			$error = 'This site\'s backups still go to getjoinery backup storage. Choose storage of your own on the Backups page first.';
 		} else {
-			_setup_services_disconnect();
+			$_SESSION['setup_services_left'] = _setup_services_disconnect();
 			ServicesClient::clearConnection();
 			_setup_state_changed();
 			return LogicResult::redirect('/setup?step=' . urlencode((string)($input['step'] ?? 'mail_send')));
@@ -1016,17 +1018,19 @@ function _setup_refresh_receiving_verdict(string $domain): void {
  * site never held ("holds no ... service") is the same outcome as a release
  * and says nothing; any other refusal — a key the operator already cut off —
  * is logged, since the outcome is the same and the site is leaving anyway.
- * Answers the services released.
+ * Answers the services released, and the subscription that goes on paying
+ * for the site as the last release told it (null when none).
  */
 function _setup_services_disconnect(): array {
 	$released = array();
+	$paying = null;
 	if (!ServicesClient::connected()) {
-		return $released;
+		return array('released' => $released, 'paying' => $paying);
 	}
 	$client = new ServicesClient();
 	foreach (array('mail', 'shelf') as $service) {
 		try {
-			$client->release($service);
+			$paying = $client->release($service)['paying'] ?? null;
 			$released[] = $service;
 		} catch (\Throwable $e) {
 			if (strpos($e->getMessage(), 'holds no') === false) {
@@ -1034,7 +1038,7 @@ function _setup_services_disconnect(): array {
 			}
 		}
 	}
-	return $released;
+	return array('released' => $released, 'paying' => $paying);
 }
 
 /**
@@ -1077,7 +1081,7 @@ function _setup_services_release_mail_if_switched(): ?array {
 		}
 	}
 	return array('error' => '', 'records' => (array)($answer['records'] ?? $state['records'] ?? array()),
-		'domain' => (string)($answer['domain'] ?? $state['domain'] ?? ''));
+		'domain' => (string)($answer['domain'] ?? $state['domain'] ?? ''), 'paying' => $answer['paying'] ?? null);
 }
 
 /**

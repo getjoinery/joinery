@@ -6,8 +6,10 @@
  * own act, once their own provider is proven: mail's subaccount is closed and
  * the records this plane published are listed for replacement; backup storage is
  * marked released so the broker refuses it, and its copies are kept
- * RETENTION_DAYS from today before pruning. Idempotent.
+ * RETENTION_DAYS from today before pruning. Idempotent. A subscription that
+ * pays for the site goes on: the answer says so and where to cancel it.
  *
+ * @version 1.1 - the answer names the subscription that goes on paying
  * @version 1.0
  */
 function services_release_logic(array $input): LogicResult {

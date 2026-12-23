@@ -1,6 +1,6 @@
 # Joinery Pages
 
-Pages an admin writes, at `/page/{slug}`, each built from blocks placed in an order, with A/B tests on a page or a block. Pages show while the plugin is active and `page_contents_active` is on.
+Pages an admin writes, at `/page/{slug}`, each built from blocks placed in an order, with A/B tests on a page. Pages show while the plugin is active and `page_contents_active` is on.
 
 ## Never press Uninstall
 
@@ -15,7 +15,7 @@ The plugin owns the `pag_pages`, `pac_page_contents`, `abx_ab_tests` and `abv_va
 | View and logic | `views/page.php`; `logic/page_logic.php` |
 | Page admin | `/plugins/joinery_pages/admin/admin_pages` and the pages it links to (`admin_page`, `admin_page_edit`, `admin_page_permanent_delete`) |
 | Block admin | `/plugins/joinery_pages/admin/admin_components` (`admin_component_edit`) |
-| A/B test admin | `/plugins/joinery_pages/admin/admin_ab_tests`, and the versions panel on the page and block editors |
+| A/B test admin | `/plugins/joinery_pages/admin/admin_ab_tests`, and the versions panel on the page editor |
 | Admin scripts | `assets/js/admin-page-edit.js`, `assets/js/admin-component-edit.js` |
 | Admin menu | Pages, with Pages list and Page Components under it, shown while `page_contents_active` is on |
 | Setting | the plugin's settings tab, group Pages: `page_contents_active` (`legacy_core`, keeping its name and stored value) |
@@ -32,7 +32,7 @@ Before a block is saved, its HTML is checked against the site's script policy: `
 
 ## A/B tests
 
-An A/B test belongs to one page or one block (`abx_entity_type` is `Page` or `PageContent`, the two models that set `$ab_testable`). Each test has variants; visitors are shown a variant and their conversions are counted, and the best variant can be crowned. See [A/B Testing](ab_testing.md).
+An A/B test belongs to one page (`abx_entity_type` is `Page`, the model that sets `$ab_testable`). Each test has variants; visitors are shown a variant and their conversions are counted, and the best variant can be crowned. The page can then have another test; the finished one's result stays on its panel. See [A/B Testing](ab_testing.md).
 
 ## Addresses
 

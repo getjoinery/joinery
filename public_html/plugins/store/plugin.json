@@ -1,6 +1,6 @@
 {
     "name": "Store",
-    "version": "1.0.26",
+    "version": "1.0.27",
     "ownContracts": {
         "fulfillment": {
             "summary": "delivers what a customer bought",
@@ -32,6 +32,10 @@
         "entity_photo": [
             { "type": "product", "class": "Product" }
         ],
+        "record_kinds": [
+            { "type": "order" },
+            { "type": "order_item" }
+        ],
         "tier_gated_content": [
             { "label": "Products", "class": "Product" }
         ],
@@ -53,7 +57,7 @@
             { "word": "coupon", "class": "ShoppingCart", "method": "capture_coupon_word" }
         ],
         "tier_offers": [
-            { "class": "TierBilling", "offers": "tierOffers", "notice": "tierNotice", "live": "sellsTiers" }
+            { "class": "TierBilling", "offers": "tierOffers", "notice": "tierNotice", "live": "sellsTiers", "paid": "paidTier" }
         ],
         "email_template_vars": [
             { "templates": ["subscription_cancelled", "subscription_downgraded", "subscription_expired",
@@ -824,7 +828,7 @@
         },
         "subscription.cancelled": {
             "label": "Subscription cancelled",
-            "description": "A subscription was cancelled by the user or the provider.",
+            "description": "A subscription was cancelled by the user or the provider, or suspended by PayPal after failed payments.",
             "category": "Subscriptions",
             "payload": {
                 "order_item_id": "Order item id",
@@ -839,6 +843,17 @@
                 "title_template": "Subscription cancelled",
                 "body_template": "A subscription was cancelled ({provider} subscription {provider_subscription_id}).",
                 "link_template": "/admin/admin_subscription_tiers"
+            }
+        },
+        "subscription.refunded": {
+            "label": "Subscription refunded and over",
+            "description": "The whole latest payment of a subscription that is over went back, on the refund page. Sent after subscription.cancelled when one press did both.",
+            "category": "Subscriptions",
+            "payload": {
+                "order_item_id": "Order item id",
+                "user_id": "Subscriber user id",
+                "provider": "Payment provider (stripe / paypal)",
+                "provider_subscription_id": "Provider-side subscription id"
             }
         },
         "subscription.payment_failed": {

@@ -51,14 +51,15 @@ function eb_settings(): void {
 	EmailSender::$capture = function () { return true; };
 }
 
-/** Sign $user in with one of each product in the cart. */
-function eb_cart(User $user, array $product_ids): void {
+/** Sign $user in with one of each product in the cart; $form is what else they fill in on the product's page. */
+function eb_cart(User $user, array $product_ids, array $form = array()): void {
 	$_SESSION = array('loggedin' => 1, 'usr_user_id' => (int)$user->key, 'permission' => 0, 'test_mode' => true, 'send_emails' => false);
 	(new ReflectionProperty('ShoppingCart', 'active'))->setValue(null, null);
 	$cart = ShoppingCart::current();
 	foreach ($product_ids as $id) {
 		$product = new Product((int)$id, TRUE);
-		$cart->add_item($product, array('product_version' => $product->get_product_versions(TRUE)->get(0)->key));
+		$data = array('product_version' => $product->get_product_versions(TRUE)->get(0)->key);
+		$cart->add_item($product, $form ? $product->validate_form($data + $form, SessionControl::get_instance())[0] : $data);
 	}
 	$cart->determine_billing_user(array('billing_first_name' => 'Event', 'billing_last_name' => 'Buyer', 'billing_email' => $user->get('usr_email')), true);
 }

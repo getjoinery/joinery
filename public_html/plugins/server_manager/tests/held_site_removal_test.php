@@ -17,8 +17,9 @@
  *    an unmarked one keeps asking for the site's approval, and a host agent
  *    without the word refuses rather than falling back.
  *  - **When the host verifies the site gone**, its unpaid subscription is
- *    cancelled, its mail account and open suspension are closed and its node
- *    goes, as for any removal.
+ *    cancelled (one PayPal has suspended too, which it could take up again),
+ *    its mail account and open suspension are closed and its node goes, as for
+ *    any removal.
  *
  * Every row is made inside one transaction and rolled back.
  */
@@ -229,6 +230,12 @@ check($asked === array((int)$item->key) && $item->get('odi_subscription_cancelle
 $asked = array();
 HostedHeldRemoval::finish($site, function () { return null; }, function ($i) use (&$asked) { $asked[] = (int)$i->key; });
 check($asked === array(), 'one already cancelled is left alone');
+$item->set('odi_subscription_status', 'suspended');
+$item->save();
+HostedHeldRemoval::finish($site, function () { return null; }, function ($i) use (&$asked) { $asked[] = (int)$i->key; });
+check($asked === array((int)$item->key), 'one PayPal only suspended is cancelled there, so that it never charges again', json_encode($asked));
+$item->set('odi_subscription_status', 'canceled');
+$item->save();
 check(JobCommandBuilder::held_removal_accepted_date($trial) === gmdate('Y-m-d', strtotime((string)$trial->get('htr_shutdown_time') . ' UTC') + 55 * 86400 + 86399),
 	'the day its host accepts the removal is 55 days after the hold');
 

@@ -159,7 +159,7 @@
 								<?php elseif($order_item->get('odi_subscription_status')): ?>
 								<div class="fs-11 text-600">
 									<?php if($order_item->get('odi_subscription_cancelled_time')): ?>
-										<span class="badge badge-subtle-warning me-2">Cancelled Subscription</span>
+										<span class="badge badge-subtle-warning me-2"><?php echo $order_item->is_suspended() ? 'Suspended' : 'Cancelled'; ?> Subscription</span>
 										Status: <?php echo htmlspecialchars($order_item->get('odi_subscription_status')); ?>
 									<?php else: ?>
 										<span class="badge badge-subtle-success me-2">Active Subscription</span>
@@ -173,7 +173,7 @@
 								<?php endif; ?>
 								<?php if($order_item->get('odi_subscription_cancelled_time')): ?>
 								<div class="fs-11 text-600 mt-1">
-									Cancelled at: <?php echo $order_item->get_local('odi_subscription_cancelled_time'); ?>
+									<?php echo $order_item->is_suspended() ? 'Suspended' : 'Cancelled'; ?> at: <?php echo $order_item->get_local('odi_subscription_cancelled_time'); ?>
 								</div>
 								<?php endif; ?>
 								<?php endif; ?>
@@ -184,7 +184,7 @@
 									<?php if(Access::decide(OrderItem::access_level('write'), $session)):
 										echo AdminPage::action_button('Take back what it gave', '/plugins/store/admin/admin_order', array(
 											'hidden' => array('action' => 'settle_refund', 'ord_order_id' => $order->key, 'odi_order_item_id' => $order_item->key),
-											'confirm' => 'End the plan and the licences this line gave its buyer?',
+											'confirm' => 'End what this line gave its buyer: a plan, a licence, an event registration?',
 										));
 									endif; ?>
 								</div>

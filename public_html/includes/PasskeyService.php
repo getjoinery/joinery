@@ -3,12 +3,16 @@
  * PasskeyService - the single owner of every WebAuthn ceremony on the platform.
  *
  * Wraps web-auth/webauthn-lib (pure-PHP, pinned per docs/passkeys.md) so
- * consumers never touch the library directly. Four ceremonies:
+ * consumers never touch the library directly. The ceremonies:
  *
  *   - register / verifyRegistration  - enroll a credential on a signed-in,
  *     step-up-verified session.
  *   - authenticate / verifyAuthentication - passwordless sign-in.
  *   - stepup / verifyStepUp - re-confirm before a sensitive action.
+ *   - secondFactor / verifySecondFactor - the passkey beside a password at
+ *     sign-in, the one place a touch alone is taken, from a key that can give
+ *     no more (Passkey::touch_only()). appSetup / verifyAppSetup is the same
+ *     touch with the password, for setting up an authenticator app.
  *   - derive / verifyDerivation - the WebAuthn PRF extension, producing a
  *     stable 32-byte secret per (credential, context) that the server never
  *     holds at rest.
@@ -21,6 +25,10 @@
  * for the same reason. RP ID/origin come from the site's own domain
  * (LibraryFunctions::get_absolute_url()) - no separate setting.
  *
+ * @version 1.23 - passwordless sign-in takes no touch alone for an account that has a password
+ * @version 1.22 - password sign-in has a ceremony of its own (getSecondFactorOptions(), verifySecondFactor()) that takes a
+ *                touch from a key that can give no more and marks no step-up for it; the same touch with the password
+ *                proves the set-up of an authenticator app (verifyAppSetup(), appSetupProven()); answerWasVerified()
  * @version 1.21 - verifyAuthentication() asks the account checks every sign-in door shares before a session opens, so an
  *                unactivated account is refused; verifyAccount() is the same checks for a door that opens none
  * @version 1.20 - rename() cuts a label to what its column holds
@@ -127,8 +135,26 @@ class PasskeyService {
 	const CHALLENGE_TTL_SECONDS = 300;
 	const STEPUP_MARKER_TTL_SECONDS = 3600;
 
+	/** The row that proves the set-up of an authenticator app (appSetupProven()). Never 'stepup', which opens
+	 *  every sensitive action (SessionControl::has_recent_second_factor() reads the kind alone). */
+	const APP_SETUP_KIND = 'app_setup';
+	const APP_SETUP_SECONDS = 900;
+
+	/** The row that makes a sign-in's next ceremony require verification, for as long as a sign-in waits for its factor. */
+	const MUST_VERIFY_KIND = 'must_verify';
+	const MUST_VERIFY_SECONDS = 600;
+
+	/** What a page says when a key that can verify its person did not, and is asked again. */
+	const VERIFY_AGAIN = 'That passkey did not check that it is you. Try again with its PIN, fingerprint or face.';
+
 	/** @var string the passkey the last sign-in verified (verifiedCredentialId()) */
 	private $verified_credential_id = '';
+
+	/** @var bool whether that passkey verified its person in that answer (answerWasVerified()) */
+	private $answer_verified = false;
+
+	/** @var bool whether that passkey can only be touched (Passkey::touch_only()) */
+	private $answered_by_touch_only = false;
 
 	/**
 	 * PRF contexts a consumer may request: one per registered vault scope, so a
@@ -387,6 +413,9 @@ class PasskeyService {
 		}
 
 		$challenge = random_bytes(32);
+		if ($this->_mustVerify('authenticate')) {
+			$user_verification = 'required';
+		}
 		$options = PublicKeyCredentialRequestOptions::create($challenge, $this->rp_id, $allow, $user_verification, 120000);
 		$this->_stashChallenge('authenticate', $challenge);
 		return json_decode($this->serializer->serialize($options, 'json'), true);
@@ -433,6 +462,8 @@ class PasskeyService {
 
 		$this->_checkAssertion($pk_credential, $passkey, $challenge, $user_verification);
 		$this->verified_credential_id = (string)$passkey->get('pkc_credential_id');
+		$this->answer_verified = $this->_answerVerified($pk_credential);
+		$this->answered_by_touch_only = $passkey->touch_only();
 
 		$user = new User((int)$passkey->get('pkc_usr_user_id'), TRUE);
 		if (!$user || !$user->key) {
@@ -451,11 +482,33 @@ class PasskeyService {
 	}
 
 	/**
+	 * Whether the passkey the last sign-in on this object verified also
+	 * verified its person (a PIN, a fingerprint, a face), and was not only
+	 * touched. False before one.
+	 */
+	public function answerWasVerified(): bool {
+		return $this->answer_verified;
+	}
+
+	/**
 	 * The passkey sign-in on the website: the assertion, then the account
 	 * checks a password sign-in makes, then the session.
+	 *
+	 * A touch alone opens no session of an account that has a password: whoever
+	 * found the key would be signed in, and from there could choose that
+	 * password. A key that can only be touched signs in beside it
+	 * (getSecondFactorOptions()); any other is asked again, to verify its
+	 * person. With no password on the account the touch is all there is.
 	 */
 	public function verifyAuthentication(string $client_response_json): User {
 		$user = $this->verifyAccount($client_response_json, true);
+		if (!$this->answer_verified && (string)$user->get('usr_password') !== '') {
+			if ($this->answered_by_touch_only) {
+				throw new PasskeyException(Passkey::TOUCH_ONLY_WORDS . ' Sign in with your password, then touch your key.');
+			}
+			$this->_keepRow(self::MUST_VERIFY_KIND, 'authenticate', self::MUST_VERIFY_SECONDS);
+			throw new PasskeyException(self::VERIFY_AGAIN);
+		}
 
 		SessionControl::get_instance()->store_session_variables($user);
 		SessionControl::get_instance()->mark_known_device($user);
@@ -532,15 +585,7 @@ class PasskeyService {
 		// confirm a sensitive action.
 		$this->_checkAssertion($pk_credential, $passkey, $challenge, 'required');
 
-		$this->_deleteCeremonyRows('stepup');
-		$marker = new PasskeyCeremony(NULL);
-		$marker->set('pks_session_id', $this->_sessionId());
-		$marker->set('pks_kind', 'stepup');
-		$marker->set('pks_purpose', 'stepup_verified');
-		$marker->set('pks_expires_time', gmdate('Y-m-d H:i:s', time() + self::STEPUP_MARKER_TTL_SECONDS));
-		// The marker is keyed by the browser session, not a person: the
-		// server's record that the passkey just answered.
-		SystemBase::server_initiated_write(function () use ($marker) { $marker->save(); });
+		$this->_keepRow('stepup', 'stepup_verified', self::STEPUP_MARKER_TTL_SECONDS);
 
 		return (string)$passkey->get('pkc_credential_id');
 	}
@@ -551,6 +596,145 @@ class PasskeyService {
 		foreach ($markers as $marker) {
 			$verified_at = strtotime($marker->get('pks_create_time') . ' UTC');
 			if ($verified_at && (time() - $verified_at) <= $max_age_seconds) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	// ========================================================================
+	// Beside a password: the second factor at sign-in, and setting up an app
+	// ========================================================================
+
+	/**
+	 * Options for the passkey a password sign-in asks for. Verification is
+	 * required, unless one of the account's keys can only be touched
+	 * (Passkey::touch_only()): then it is preferred, and a browser still asks
+	 * a key that has a PIN for it. The challenge has a name of its own, so an
+	 * answer given here is no step-up, nor a step-up's answer one here.
+	 */
+	public function getSecondFactorOptions(User $user): array {
+		return $this->_besidePasswordOptions('login2fa:' . $user->key, $user);
+	}
+
+	/**
+	 * Checks that answer; throws when it may not sign the account in. A key
+	 * that can only be touched may answer with a touch, and then no step-up
+	 * is marked: the session is signed in and has confirmed nothing sensitive.
+	 *
+	 * @return bool whether the key verified its person, which marks the step-up
+	 */
+	public function verifySecondFactor(string $client_response_json, User $user): bool {
+		$verified = $this->_checkBesidePassword('login2fa:' . $user->key, $client_response_json, $user);
+		if ($verified) {
+			$this->_keepRow('stepup', 'stepup_verified', self::STEPUP_MARKER_TTL_SECONDS);
+		}
+		return $verified;
+	}
+
+	/**
+	 * Options for the touch that, with the password, lets an account whose
+	 * keys can only be touched set up an authenticator app. The caller has
+	 * asked SessionControl::only_touch_factors().
+	 */
+	public function getAppSetupOptions(User $user): array {
+		return $this->_besidePasswordOptions('appsetup:' . $user->key, $user);
+	}
+
+	/**
+	 * Checks the touch and then the password, and records for
+	 * APP_SETUP_SECONDS that this session gave both (appSetupProven()).
+	 * Throws, recording nothing, when either is wrong: a stolen password may
+	 * have opened this session with no key, a stolen key with no password.
+	 */
+	public function verifyAppSetup(string $client_response_json, User $user, string $password): void {
+		$this->_checkBesidePassword('appsetup:' . $user->key, $client_response_json, $user);
+		if ($password === '' || (string)$user->get('usr_password') === '' || !$user->check_password($password)) {
+			throw new PasskeyException('That password is not correct.');
+		}
+		$this->_keepRow(self::APP_SETUP_KIND, (string)(int)$user->key, self::APP_SETUP_SECONDS);
+	}
+
+	/**
+	 * Whether this browser session proved the set-up of an authenticator app
+	 * for this account (verifyAppSetup()). Read by the two set-up actions of
+	 * security_logic and by nothing else: it confirms no other action.
+	 */
+	public static function appSetupProven(User $user): bool {
+		$sid = (string)session_id();
+		if ($sid === '' || !$user->key) {
+			return false;
+		}
+		$now = gmdate('Y-m-d H:i:s');
+		foreach (new MultiPasskeyCeremony(['session_id' => $sid, 'kind' => self::APP_SETUP_KIND]) as $row) {
+			if ($row->get('pks_purpose') === (string)(int)$user->key && $row->get('pks_expires_time') > $now) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/** The app is on: this session's proof for setting it up is spent. */
+	public static function endAppSetup(): void {
+		DbConnector::get_instance()->get_db_link()
+			->prepare('DELETE FROM pks_passkey_ceremonies WHERE pks_session_id = ? AND pks_kind = ?')
+			->execute([(string)session_id(), self::APP_SETUP_KIND]);
+	}
+
+	/** Options for an answer given beside a password (getSecondFactorOptions()), stashed under $purpose. */
+	private function _besidePasswordOptions(string $purpose, User $user): array {
+		$creds = new MultiPasskey(['user_id' => $user->key]);
+		$allow = [];
+		$touch_only = false;
+		foreach ($creds as $passkey) {
+			$touch_only = $touch_only || $passkey->touch_only();
+			$allow[] = PublicKeyCredentialDescriptor::create(
+				PublicKeyCredentialDescriptor::CREDENTIAL_TYPE_PUBLIC_KEY,
+				Base64UrlSafe::decodeNoPadding($passkey->get('pkc_credential_id'))
+			);
+		}
+		if (!$allow) {
+			throw new PasskeyException('No passkeys are enrolled on this account.');
+		}
+
+		$user_verification = $touch_only && !$this->_mustVerify($purpose) ? 'preferred' : 'required';
+		$challenge = random_bytes(32);
+		$options = PublicKeyCredentialRequestOptions::create($challenge, $this->rp_id, $allow, $user_verification, 120000);
+		$this->_stashChallenge($purpose, $challenge);
+		return json_decode($this->serializer->serialize($options, 'json'), true);
+	}
+
+	/**
+	 * Checks an answer given beside a password. Verification is required of
+	 * every key but one that could only be touched as its record stood before
+	 * this answer. Returns whether the key verified its person, by the
+	 * answer's own flag: checking the assertion rewrites the record.
+	 */
+	private function _checkBesidePassword(string $purpose, string $client_response_json, User $user): bool {
+		$challenge = $this->_consumeChallenge($purpose);
+		$pk_credential = $this->_decodeAssertionResponse($client_response_json);
+		$passkey = $this->_findLivePasskeyByRawId($pk_credential->rawId);
+		if ((int)$passkey->get('pkc_usr_user_id') !== (int)$user->key) {
+			throw new PasskeyException('This passkey does not belong to your account.');
+		}
+
+		$touch_only = $passkey->touch_only();
+		$verified = $this->_answerVerified($pk_credential);
+		if (!$verified && !$touch_only) {
+			// 'preferred' let it off; asked the same way again it would be
+			// refused each time, so this sign-in's next ceremony requires it.
+			$this->_keepRow(self::MUST_VERIFY_KIND, $purpose, self::MUST_VERIFY_SECONDS);
+			throw new PasskeyException(self::VERIFY_AGAIN);
+		}
+		$this->_checkAssertion($pk_credential, $passkey, $challenge, $touch_only ? 'preferred' : 'required');
+		return $verified;
+	}
+
+	/** Whether a key that can verify its person answered this ceremony in this session without doing so. */
+	private function _mustVerify(string $purpose): bool {
+		$now = gmdate('Y-m-d H:i:s');
+		foreach (new MultiPasskeyCeremony(['session_id' => $this->_sessionId(), 'kind' => self::MUST_VERIFY_KIND]) as $row) {
+			if ($row->get('pks_purpose') === $purpose && $row->get('pks_expires_time') > $now) {
 				return true;
 			}
 		}
@@ -1048,6 +1232,11 @@ class PasskeyService {
 		return $pk_credential;
 	}
 
+	/** Whether the key verified its person in this answer: the flag it signed, true only once the assertion checks out. */
+	private function _answerVerified(PublicKeyCredential $pk_credential): bool {
+		return $pk_credential->response->authenticatorData->isUserVerified();
+	}
+
 	private function _findLivePasskeyByRawId(string $raw_id): Passkey {
 		$credential_id_b64url = Base64UrlSafe::encodeUnpadded($raw_id);
 		$candidates = new MultiPasskey(['credential_id' => $credential_id_b64url, 'deleted' => false]);
@@ -1166,6 +1355,21 @@ class PasskeyService {
 		$dblink = DbConnector::get_instance()->get_db_link();
 		$stmt = $dblink->prepare('DELETE FROM pks_passkey_ceremonies WHERE pks_session_id = ? AND pks_kind = ?');
 		$stmt->execute([$this->_sessionId(), $kind]);
+	}
+
+	/**
+	 * Keeps one row of $kind for this session, in place of any before it. The
+	 * row is keyed by the browser session, not a person: the server's record of
+	 * what was just answered in it.
+	 */
+	private function _keepRow(string $kind, string $purpose, int $seconds): void {
+		$this->_deleteCeremonyRows($kind);
+		$row = new PasskeyCeremony(NULL);
+		$row->set('pks_session_id', $this->_sessionId());
+		$row->set('pks_kind', $kind);
+		$row->set('pks_purpose', $purpose);
+		$row->set('pks_expires_time', gmdate('Y-m-d H:i:s', time() + $seconds));
+		SystemBase::server_initiated_write(function () use ($row) { $row->save(); });
 	}
 
 	/** This session's pending challenge for one purpose. */

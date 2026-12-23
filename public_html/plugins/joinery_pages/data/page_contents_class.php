@@ -7,8 +7,7 @@
  * Page::pag_component_layout (an ordered array of pac_page_content_id values) —
  * components themselves no longer carry a parent page FK.
  *
- * @see /specs/ab_testing_framework.md
- *
+ * @version 2.0.4 - no A/B test on a block: what a test changed (pac_body) is not what a block shows
  * @version 2.0.3 - the list searches: title_like, slug_like, and an any group of its options; every option of one
  *                 column holds (component_id beside components_only)
  * @version 2.0.2 - a refused block type is named by its title, with why it is off
@@ -42,10 +41,6 @@ class PageContent extends SystemBase {
 	public static $ai_owner_field     = false; // no owner, and no public-row rule: not open to a member
 	public static $ai_description     = 'Component blocks rendered on public pages.';
 	public static $ai_excluded_fields = [];
-
-	// A/B testing opt-in. pac_config is deferred for now (component-specific schema).
-	public static $ab_testable = true;
-	public static $ab_testable_fields = array('pac_body');
 
 	protected static $foreign_key_actions = [
 		'pac_usr_user_id' => ['action' => 'set_value', 'value' => User::USER_DELETED],
@@ -181,9 +176,8 @@ class PageContent extends SystemBase {
 	}
 
 	/**
-	 * A/B testing: every page that includes this component in its
-	 * pag_component_layout. Used by the admin panel's shared-entity
-	 * disclosure to warn admins that a test here will affect multiple pages.
+	 * Every page that includes this component in its pag_component_layout.
+	 * Deleting a page reads it, to leave the components other pages show.
 	 *
 	 * @param int|null $exclude_page_id Page id to omit from the result (e.g. the
 	 *                                  page currently being deleted, so its own

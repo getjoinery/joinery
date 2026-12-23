@@ -1,6 +1,6 @@
 {
     "name": "Event Manager",
-    "version": "0.9.13",
+    "version": "0.9.14",
     "contracts": {
         "store.fulfillment": [
             { "key": "event_registration", "class": "EventRegistrationFulfillment" }
@@ -18,6 +18,13 @@
         "entity_photo": [
             { "type": "event", "class": "Event" },
             { "type": "location", "class": "Location" }
+        ],
+        "content_versions": [
+            { "type": "event" },
+            { "type": "location" }
+        ],
+        "record_kinds": [
+            { "type": "event_session" }
         ],
         "tier_gated_content": [
             { "label": "Events", "class": "Event" }

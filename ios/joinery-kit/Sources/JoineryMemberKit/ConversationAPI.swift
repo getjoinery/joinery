@@ -23,13 +23,18 @@ public struct ConversationAPI: Sendable {
     }
 
     /// Load an existing conversation, or dedup into one for `to` in compose
-    /// mode. `before`/`after` are ISO UTC cursors; omit both for the newest
-    /// page. Marks the conversation read as a side effect.
+    /// mode. One page of 50 messages, oldest first: `newest` for the last
+    /// ones, `beforeMessageID` for the ones before that message, `before` or
+    /// `after` for the ones around an ISO UTC time, and with none of them the
+    /// first ones of the conversation. Marks the conversation read as a side
+    /// effect, except with `beforeMessageID`.
     public func thread(
         conversationID: Int?,
         to: Int?,
         before: String? = nil,
-        after: String? = nil
+        after: String? = nil,
+        newest: Bool = false,
+        beforeMessageID: Int? = nil
     ) async throws -> ThreadPayload {
         var body: [(key: String, value: JSONValue)] = []
         if let conversationID {
@@ -39,6 +44,10 @@ public struct ConversationAPI: Sendable {
         }
         if let before { body.append((key: "before", value: .string(before))) }
         if let after { body.append((key: "after", value: .string(after))) }
+        if newest { body.append((key: "newest", value: .bool(true))) }
+        if let beforeMessageID {
+            body.append((key: "before_message_id", value: .number(Double(beforeMessageID))))
+        }
         let envelope = try await client.submitAction("conversation_thread", body: .object(body))
         guard let payload = ThreadPayload(data: envelope["data"]) else {
             throw JoineryAPIError.malformedResponse

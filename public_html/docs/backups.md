@@ -138,7 +138,7 @@ well as writes (`S3LinkReader`):
   concludes nothing;
 - a passed verify of a run kept there is reported to getjoinery
   (`BackupVerifier::report_to_service()`, `shelf_verified_run`), whose retention
-  keeps the newest verified chain and whose alarm otherwise counts the site
+  keeps the newest verified backup and whose alarm otherwise counts the site
   never verified;
 - a base key from getjoinery other than the one the target names (getjoinery
   moved the site's storage) refuses that run and writes the new place onto the
@@ -160,8 +160,9 @@ On getjoinery, a tenant's storage is pruned by `ServiceTenantWatch`, which files
 the ledger into restore points as a node's storage is filed
 (`FleetBackupRetention::group()`): a chain by its directory, a standalone archive
 with its sidecar and index, ordered by the stamp in their names; the newest N
-stay, and the newest verified chain and everything newer (keyed by the chain each
-run recorded at finish). The offloaded-file store is no point: its objects go
+whole ones stay, and the newest verified one and everything newer (a verified
+run is named by the chain it recorded at finish, or by the archive it stored).
+The offloaded-file store is no point: its objects go
 once no kept point's index names them (`FleetBackupRetention::prune_objects()`),
 never while one of the tenant's runs is open in that space, and all at once in a
 space the tenant moved away from once no point is left there, so it can retire. On the Recovery Readiness page the target's item is the
@@ -1747,8 +1748,24 @@ node's prune of its nodes and its customers:
   default for that reason, and storage grows while nothing passes. A verify
   counts for the copies it read: one of the site's own backups, verified from
   the management node's Backups tab, protects and releases nothing the
-  management node keeps.
-- **The newest backup stays**, whatever the rule says.
+  management node keeps. The last verify of a backup is the one that counts
+  (for a chain, the last of each run); one that ended without a verdict
+  (skipped, refused, timed out) changes nothing.
+- **A backup goes only for one that could replace it.** A database-only backup
+  that passed lets older database-only ones go and never a whole-site one; a
+  whole-site backup that passed lets go of both.
+- **Only a backup whose files are all there counts.** An archive needs its key
+  file, a chain its manifest. What a deleted backup or an interrupted run left
+  behind takes no backup's place and ages out itself. A verified backup whose
+  files are gone, that failed later, or whose storage could not be listed
+  releases nothing: it keeps what is newer than it while no other verified one
+  is there. The backups a pass leans on are looked into each time: a chain's
+  manifest names every file it needs and storage must hold each one, and a
+  site's own backups must have every file their rows name. When storage does
+  not answer that question, nothing goes in that pass.
+- **The newest backup stays**, whatever the rule says, **and so does the newest
+  whole-site one**: a site that changes to database-only backups keeps the last
+  copy of its files, verified or not.
 - **Nothing goes the first time it is surplus.** A pass that finds a point
   surplus records when — `bkh_surplus_time` on its rows on a site,
   `sps_surplus` on its storage space on the management node — and deletes
@@ -1762,11 +1779,15 @@ follows the window alone; the management node applies these rules to the
 objects.
 
 The site's Backups page says when no backup of its own has finished going
-offsite for two nights, and when none has passed verification for a day past
-the verify interval (`BackupSafety::site_warnings()`; nothing before the
-site's first run is that old). The management node raises the same two as
-incidents for its nodes (`plane:backups_stopped`, `plane:backup_unverified`)
-and for its customers of backup storage (`plane:customer_backups`).
+offsite for longer than its schedule allows, two nights on a daily one and nine
+days on a weekly one (`BackupSafety::backup_gap_days()`), and when none has
+passed verification for a day past the verify interval, or for as long as
+backups may be apart when that is longer, since a verification needs a newer
+backup (`BackupSafety::site_warnings()`; nothing before the site's first run is
+that old). The management node raises the same two as incidents for its nodes
+(`plane:backups_stopped`, `plane:backup_unverified`) and for its customers of
+backup storage (`plane:customer_backups`), whose sites say their schedule with
+each hourly status call; one that has not said it is judged as daily.
 
 ## Restoring
 

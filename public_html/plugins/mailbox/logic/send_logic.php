@@ -31,6 +31,12 @@
  * reported as not sent — everything after the hand-off comes back as a
  * result — with a reference that finds its line in the error log.
  *
+ * A draft_id that was already sent, or that is no longer there, is refused with
+ * data.reason `draft_sent`, `draft_gone` or (another request is sending it)
+ * `draft_sending`, and nothing is sent. Without draft_id the same words go as a
+ * new message, with only the files posted beside them.
+ *
+ * @version 1.7 - a draft already sent or deleted elsewhere is refused, with a reason code
  * @version 1.5.1 - upload_count
  * @version 1.6 - quote=in_body: the body already holds the quote as the writer left it; quote_tz
  * @version 1.5 - source_open: an end-to-end source as the browser opened it, for the quote
@@ -87,6 +93,8 @@ function send_logic(array $input): LogicResult {
 		// return locked instead of erroring so the native client runs the unlock
 		// ceremony and resumes the send, rather than showing a failure.
 		return LogicResult::render(array('locked' => true, 'message' => $e->getMessage()));
+	} catch (MailboxDraftRefusal $e) {
+		return LogicResult::error($e->getMessage(), array('reason' => $e->reason));
 	} catch (MailboxSenderException $e) {
 		return LogicResult::error($e->getMessage());
 	} catch (Throwable $e) {

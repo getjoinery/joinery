@@ -26,9 +26,10 @@
  *    under its own, and when its box is on the Main side of the dashboard;
  *    the Docker host's node goes before the site's;
  *  - the subscription is cancelled on the test side, and the line stamped
- *    cancelled when the provider's part did not; a subaccount SMTP2GO no
- *    longer lists counts as gone.
+ *    cancelled when the provider's part did not, one PayPal has suspended too;
+ *    a subaccount SMTP2GO no longer lists counts as gone.
  *
+ * @version 1.6 - a subscription PayPal suspended is cancelled too
  * @version 1.5 - a line the discard itself stamps cancelled has its end announced
  * @version 1.4 - its rows are named by harness_fixture_name(), so another run leaves them alone while this one lives
  * @version 1.3 - a Starter site whose host machine is already deleted finishes without asking that host
@@ -408,10 +409,16 @@ check($out['finished'] && tsd_paths($history) === array('subaccounts/search'), '
 section('A subaccount SMTP2GO no longer lists');
 
 list($p4) = $site('m4');
+$line4 = new OrderItem((int)$p4->get('cvp_external_order_item_id'), TRUE);
+$line4->set('odi_subscription_status', 'suspended');
+$line4->set('odi_subscription_cancelled_time', gmdate('Y-m-d H:i:s', time() - 60));
+$line4->save();
 $history = array();
+$cancelled = array();
 $out = TestSiteDiscard::discard($p4, array('dns' => new FakeDiscardDns(), 'mail' => tsd_mail('sub-someone-else', 'Active', $history),
-	'cancel' => function ($i) {}));
+	'cancel' => function ($i) use (&$cancelled) { $cancelled[] = (int)$i->key; }));
 check($out['finished'] && tsd_paths($history) === array('subaccounts/search'), 'counts as gone, and the discard finishes', json_encode($out));
+check($cancelled === array((int)$line4->key), 'its subscription, which PayPal had only suspended, is cancelled too', json_encode($cancelled));
 
 section('A server already deleted from the test account');
 

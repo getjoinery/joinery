@@ -20,6 +20,7 @@
  *   echo ComponentRenderer::render_component($component_instance);
  *
  * @see /specs/page_component_system.md
+ * @version 1.9.0 - a block has no A/B test, so drawing one picks no variant
  * @version 1.8.0 - saved blocks and A/B tests belong to Joinery Pages: slug mode finds nothing without it
  * @version 1.7.0 - a plugin component's logic function is found in its plugin's logic/components/
  * @version 1.6.1 - a component type's template path and logic function are bounded at the sink (unseal_daemon.md C3)
@@ -123,12 +124,6 @@ class ComponentRenderer {
 		}
 		if (!$component_instance->is_visible()) {
 			return self::debug_output("Component is deleted", $debug_label);
-		}
-
-		// A/B variant application — no-op unless PageContent has an active test.
-		// Runs before fields are read so variant body overrides flow into rendering.
-		if (class_exists('AbTest')) {
-			AbTest::apply_variant($component_instance);
 		}
 
 		$component_type = $component_instance->get_component_type();

@@ -19,6 +19,7 @@
  * (https://anymail.readthedocs.io/en/stable/esps/sendgrid/); the live check
  * confirms the delivered message carries it.
  *
+ * @version 2.2 - a personal message to several people is one message with everyone in its To line
  * @version 2.1 - a key that may send but not read the account (a "Mail Send" restricted key answers 403 at
  *   /v3/user/account) validates as API Key Valid (Restricted), read from GET /v3/scopes, so
  *   install_mail_provider.php accepts it; batch personalizations never carry the pinned Message-ID
@@ -174,12 +175,14 @@ class SendGridProvider implements EmailServiceProvider, InboundEmailProvider, Si
             return false;
         }
 
-        $personalizations = [];
-        foreach ($message->getRecipients() as $recipient) {
+        // A person's own message goes as one; any other gives each To address
+        // its own copy.
+        $personalizations = $message->isPersonal() ? [self::sharedPersonalization($message)] : [];
+        foreach ($message->isPersonal() ? [] : $message->getRecipients() as $recipient) {
             $personalizations[] = ['to' => [self::address($recipient['email'], $recipient['name'] ?? null)]];
         }
         // CC and BCC apply per personalization in SendGrid; add to the first.
-        if (!empty($personalizations)) {
+        if (!$message->isPersonal() && !empty($personalizations)) {
             $cc = [];
             foreach ($message->getCc() as $r) {
                 $cc[] = self::address($r['email'], $r['name'] ?? null);
@@ -220,6 +223,25 @@ class SendGridProvider implements EmailServiceProvider, InboundEmailProvider, Si
             'success' => empty($failed),
             'failed_recipients' => $failed,
         ];
+    }
+
+    /**
+     * The one personalization of a person's own message: everyone in To and Cc
+     * is named to everyone who gets it. SendGrid refuses an address named twice
+     * in one personalization, so each is kept where it comes first (To, Cc, Bcc).
+     */
+    private static function sharedPersonalization(EmailMessage $message): array {
+        $seen = [];
+        $out = [];
+        foreach (['to' => $message->getRecipients(), 'cc' => $message->getCc(), 'bcc' => $message->getBcc()] as $field => $people) {
+            foreach ($people as $r) {
+                $key = strtolower(trim((string)$r['email']));
+                if (isset($seen[$key])) { continue; }
+                $seen[$key] = true;
+                $out[$field][] = self::address($r['email'], $r['name'] ?? null);
+            }
+        }
+        return $out;
     }
 
     /** POST /v3/mail/send; true on a 2xx (SendGrid answers 202). */

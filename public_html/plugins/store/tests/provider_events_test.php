@@ -16,8 +16,12 @@
  *    subscription.payment_recovered, whoever writes it first (B291).
  *  - **PayPal keeps a subscription active while its payments fail**: here it is
  *    past_due until its count of failures is back to 0 (B305).
- *  - **A suspended subscription resumed at PayPal runs again here**, also when
- *    the event that says so is lost (B326).
+ *  - **A subscription PayPal suspends ends as a cancelled one does**, told of or
+ *    found by the nightly check, and gets its plan back when PayPal says it runs
+ *    again, also when the event that says so is lost (B326).
+ *  - **An app store plan whose last notice was lost ends** when Apple or Google,
+ *    asked at night about those past the day they were paid to, says so; no
+ *    answer ends nothing.
  *  - **An event whose handling failed comes again** (B227): it is not counted
  *    as seen, its second try acts, and one a newer event has overtaken does not.
  *  - **A late event undoes nothing newer** (B442), by PayPal's own time for it,
@@ -45,6 +49,7 @@ require_once(__DIR__ . '/../../../tests/lib/harness.php');
 harness_boot();
 
 require_once(PathHelper::getIncludePath('plugins/store/includes/subscriptions/PaypalSubscriptionReconciler.php'));
+require_once(PathHelper::getIncludePath('plugins/store/tasks/ReconcileSubscriptions.php'));
 
 /** Hears every signal, in place of the site's subscribers. */
 class PeSignals {
@@ -277,6 +282,166 @@ $nightly();
 $nightly();
 check($state($line) === 'active' && PeSignals::count('subscription.payment_recovered', $line) === 1,
 	'one resumed at PayPal with no event received is active after the nightly check, announced once', $state($line));
+check($has_tier($user), 'and its member has the plan back');
+
+// ---------------------------------------------------------------------------
+section('PayPal suspends a subscription after failed payments, and takes it up again');
+
+/** The line as stored: [state, whether it is over, whether an end is on record]. */
+$stands = function (OrderItem $line): array {
+	$l = new OrderItem((int)$line->key, TRUE);
+	return array((string)$l->get('odi_subscription_status'), $l->subscription_has_ended(), $l->get('odi_subscription_cancelled_time') !== null);
+};
+$over = array('suspended', true, true);
+$runs = array('active', false, false);
+foreach (array('by its event' => 'event', 'found by the nightly check' => 'check') as $how => $by) {
+	list($user, $line, $sub) = $member('SUS' . $by);
+	$event('PAYMENT.FAILED', $sub, 'sus-fail-' . $by, array(), 60);
+	check($has_tier($user), "$how: a failed payment alone leaves the plan");
+	$sent = array();
+	PeReconciler::$paypal->details[$sub] = $says('SUSPENDED', 3);
+	$by === 'event' ? $event('SUSPENDED', $sub, 'sus-' . $by, array(), 50) : $nightly();
+	check($stands($line) === $over && !$has_tier($user), "$how: a suspension ends the line and its plan", json_encode($stands($line)));
+	check($sent === array('subscription_expired') && PeSignals::count('subscription.cancelled', $line) === 1, "$how: the member is told, and it is announced, once",
+		json_encode($sent));
+	$event('PAYMENT.FAILED', $sub, 'sus-late-' . $by, array(), 0);
+	$event('SUSPENDED', $sub, 'sus-again-' . $by, array(), 0);
+	$nightly();
+	check($stands($line) === $over && !$has_tier($user) && count($sent) === 1 && PeSignals::count('subscription.cancelled', $line) === 1
+		&& PeSignals::count('subscription.payment_failed', $line) === 1, "$how: the failed payment heard of after it, and hearing it again, change and say nothing",
+		json_encode(array($stands($line), $sent)));
+	PeReconciler::$paypal->details[$sub] = $says('ACTIVE', 0);
+	$by === 'event' ? $event('ACTIVATED', $sub, 'sus-back-' . $by, $says('ACTIVE', 0), 0) : $nightly();
+	check($stands($line) === $runs && $has_tier($user) && PeSignals::count('subscription.payment_recovered', $line) === 1,
+		"$how: once PayPal says it is active the line runs and the member has the plan again", json_encode(array($stands($line), $has_tier($user))));
+}
+$event('CANCELLED', $sub, 'sus-over');
+check($stands($line)[0] === 'cancelled' && !$has_tier($user) && PeSignals::count('subscription.cancelled', $line) === 2, 'one that ran again and is cancelled is announced again');
+
+list($user, $line, $sub) = $member('SUSGONE');
+$event('SUSPENDED', $sub, 'susgone', array(), 60);
+$event('CANCELLED', $sub, 'susgone-can', array(), 30);
+check($stands($line) === array('cancelled', true, true) && PeSignals::count('subscription.cancelled', $line) === 1, 'one cancelled while suspended is recorded so, and not announced twice',
+	json_encode($stands($line)));
+$event('ACTIVATED', $sub, 'susgone-act', $says('ACTIVE', 0), 0);
+check($stands($line)[0] === 'cancelled' && !$has_tier($user), 'and nothing brings it back');
+
+list($user, $line, $sub) = $member('SUSOWES');
+$event('SUSPENDED', $sub, 'susowes');
+$event('RE-ACTIVATED', $sub, 'susowes-back', $says('ACTIVE', 2));
+check($stands($line) === array('past_due', false, false) && $has_tier($user) && PeSignals::count('subscription.payment_recovered', $line) === 0,
+	'one PayPal runs again while a payment is still owed has its plan, as any with a failed payment', json_encode($stands($line)));
+
+// Recorded by an earlier release: suspended, with no end and the plan still held.
+list($user, $line, $sub) = $member('SUSOLD', array('odi_subscription_status' => 'suspended'));
+$sent = array();
+PeReconciler::$paypal->details[$sub] = $says('SUSPENDED', 3);
+$nightly();
+$nightly();
+check($stands($line) === $over && !$has_tier($user) && $sent === array('subscription_expired'), 'a suspension stored with no end is ended by the nightly check, once',
+	json_encode(array($stands($line), $sent)));
+
+list($user, $line, $sub) = $member('SUSHIGH');
+$event('SUSPENDED', $sub, 'sushigh');
+$higher = $make_tier(9370, 'Higher');
+$higher->addUser((int)$user->key, 'manual', 'admin');
+$event('ACTIVATED', $sub, 'sushigh-back', $says('ACTIVE', 0));
+$now = SubscriptionTier::GetUserTier((int)$user->key);
+check($stands($line) === $runs && $now && (int)$now->key === (int)$higher->key, 'a member who holds a higher plan by then keeps it');
+
+$paypal_line = new class((int)$line->key, TRUE) extends OrderItem {
+	protected function paypal_helper() {
+		return new class { public function cancel_subscription($id) { $GLOBALS['pe_cancelled'][] = $id; return true; } };
+	}
+};
+$event('SUSPENDED', $sub, 'sushigh-2');
+$paypal_line->load();
+$paypal_line->cancel_subscription_by_system('immediate');
+check(($GLOBALS['pe_cancelled'] ?? array()) === array($sub) && $stands($line) === array('canceled', true, true), 'a suspended one can still be cancelled at PayPal, for good',
+	json_encode(array($GLOBALS['pe_cancelled'] ?? null, $stands($line))));
+
+// ---------------------------------------------------------------------------
+section('An app store plan whose last notice was lost');
+
+foreach (array('store_app_store_issuer_id', 'store_app_store_key_id', 'store_app_store_private_key', 'store_play_service_account_json') as $name) {
+	harness_set_setting_mem($name, 'stand-in');   // what the stores answer is given below; no key is used
+}
+harness_set_setting_mem('store_play_package_names', 'com.test.pe');
+foreach (array('cached_access_token' => 'pe', 'cached_access_token_expires' => time() + 3600) as $name => $value) {
+	(new ReflectionProperty('GooglePlayHelper', $name))->setValue(null, $value);
+}
+harness_defer(function () {
+	AppStoreHelper::$api_response_override = null;
+	GooglePlayHelper::$http_override = null;
+	(new ReflectionProperty('GooglePlayHelper', 'cached_access_token'))->setValue(null, null);
+});
+$apple_says = array();    // transaction => Apple's status number; another has no answer
+$google_says = array();   // purchase token => [HTTP status, body]; another has no answer
+$google_asked = array();
+$apple = function () use (&$apple_says) {
+	$rows = array();
+	foreach ($apple_says as $id => $status) { $rows[] = array('originalTransactionId' => (string)$id, 'status' => $status); }
+	AppStoreHelper::$api_response_override = array('data' => array(array('lastTransactions' => $rows)));
+};
+GooglePlayHelper::$http_override = function ($method, $url) use (&$google_says, &$google_asked) {
+	$token = rawurldecode(basename($url));
+	$google_asked[] = $token;
+	return $google_says[$token] ?? array(503, '');
+};
+$bought_in = function (string $name, string $source, ?int $paid_to, array $fields = array()) use ($member, $run) {
+	return $member($name, $fields + array('odi_payment_source' => $source, 'odi_paypal_subscription_id' => null,
+		$source === 'app_store' ? 'odi_app_store_original_transaction_id' : 'odi_play_purchase_token' => 'pe-' . $name . '-' . $run,
+		'odi_subscription_period_end' => $paid_to === null ? null : gmdate('Y-m-d H:i:s', $paid_to)));
+};
+$app_stores = (new ReflectionMethod('ReconcileSubscriptions', 'providers'))->invoke(new ReconcileSubscriptions())['App stores'] ?? null;
+check($app_stores !== null, 'the nightly task has the app stores among its providers');
+$night = function () use ($app_stores): array {
+	if ($app_stores === null) { return array('status' => 'no such check'); }
+	require_once(PathHelper::getIncludePath($app_stores[0]));
+	return (new $app_stores[1]())->run(array());
+};
+$past = time() - 3600;
+list($a_user, $a_line) = $bought_in('AOVER', 'app_store', $past);
+list($g_user, $g_line) = $bought_in('GOVER', 'play_store', $past);
+list($r_user, $r_line) = $bought_in('GRENEW', 'play_store', $past);
+list($m_user, $m_line) = $bought_in('AMUTE', 'app_store', $past);
+list($d_user, $d_line) = $bought_in('GDOWN', 'play_store', $past);
+list($l_user, $l_line) = $bought_in('GLATER', 'play_store', time() + 86400);
+$later = time() + 20 * 86400;
+$google_says['pe-GRENEW-' . $run] = array(200, json_encode(array('subscriptionState' => 'SUBSCRIPTION_STATE_ACTIVE',
+	'lineItems' => array(array('expiryTime' => gmdate('Y-m-d\TH:i:s\Z', $later))))));
+$google_says['pe-GLATER-' . $run] = array(200, '{"subscriptionState":"SUBSCRIPTION_STATE_EXPIRED"}');
+$apple();
+$sent = array();
+$result = $night();
+check($state($a_line) === 'active' && $has_tier($a_user) && $state($g_line) === 'active' && $has_tier($g_user) && !$sent,
+	'a night Apple and Google give no answer ends nothing', json_encode(array($state($a_line), $state($g_line), $sent)));
+check($result['status'] === 'error', 'and the task says it could not ask', json_encode($result));
+
+$apple_says['pe-AOVER-' . $run] = 2;
+$apple_says['pe-AMUTE-' . $run] = 99;
+$google_says['pe-GOVER-' . $run] = array(200, '{"subscriptionState":"SUBSCRIPTION_STATE_EXPIRED"}');
+$apple();
+$google_asked = array();
+$result = $night();
+check($state($a_line) === 'expired' && !$has_tier($a_user), 'a plan Apple says is over ends, and its tier with it', $state($a_line) . ' ' . json_encode($result));
+check($state($g_line) === 'expired' && !$has_tier($g_user), 'so does one of Google\'s', $state($g_line));
+check(PeSignals::count('subscription.cancelled', $a_line) === 1 && PeSignals::count('subscription.cancelled', $g_line) === 1 && $sent === array('subscription_expired', 'subscription_expired'),
+	'each announced once, and told to its member', json_encode($sent));
+$renewed = new OrderItem((int)$r_line->key, TRUE);
+check($renewed->get('odi_subscription_status') === 'active' && $has_tier($r_user) && strtotime($renewed->get('odi_subscription_period_end') . ' UTC') === $later,
+	'one that was renewed runs on, to the day Google gives', (string)$renewed->get('odi_subscription_period_end'));
+check($state($m_line) === 'active' && $has_tier($m_user) && $state($d_line) === 'active' && $has_tier($d_user), 'an answer that names no state, or none at all, leaves the plan');
+check($state($l_line) === 'active' && $has_tier($l_user) && !in_array('pe-GLATER-' . $run, $google_asked, true) && in_array('pe-GOVER-' . $run, $google_asked, true),
+	'one paid to a later day is not asked about', json_encode($google_asked));
+$google_asked = array();
+$night();
+check(!in_array('pe-GOVER-' . $run, $google_asked, true) && !in_array('pe-GRENEW-' . $run, $google_asked, true) && in_array('pe-GDOWN-' . $run, $google_asked, true),
+	'the next night asks again only about the one left without an answer', json_encode($google_asked));
+harness_set_setting_mem('store_play_service_account_json', '');
+$google_asked = array();
+$night();
+check(!$google_asked && $state($d_line) === 'active' && $has_tier($d_user), 'a store with no API key here is not asked, and its plans run on');
 
 foreach (array(
 	array(array('status' => 'ACTIVE'), 'active'), array($says('ACTIVE', 0), 'active'), array($says('ACTIVE', 1), 'past_due'),
@@ -484,6 +649,15 @@ check($got === 200 && !$owns($line) && (float)$line->get('odi_refund_amount') ==
 	json_encode(array($got, $owns($line), $line->get('odi_refund_amount'), $total_back($order))));
 check($state($line) === 'active' && $has_tier($user), 'and the tier stays while the subscription runs', $state($line));
 check($sale_back('sale2', '-5.00', array('sale_id' => 'PESALE' . $run)) === 200 && $total_back($order) === 9.0, 'the same event again adds nothing', (string)$total_back($order));
+
+list($user, $line, $sub) = $member('SALESUS');
+$event('SUSPENDED', $sub, 'salesus');
+$sent = array();
+$got = $sale_back('salesusback', '-9.00', array('billing_agreement_id' => $sub));
+$line->load();
+check($got === 200 && (float)$line->get('odi_refund_amount') === 9.0 && $stands($line) === $over && $sent === array()
+	&& PeSignals::count('subscription.cancelled', $line) === 1, 'one refunded at PayPal while it is suspended: the refund is recorded, it stays suspended, and nothing is said twice',
+	json_encode(array($got, $line->get('odi_refund_amount'), $stands($line), $sent)));
 
 list($user, $line, $sub) = $member('AGREED');
 $grant($line);

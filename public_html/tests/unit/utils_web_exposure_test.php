@@ -46,6 +46,9 @@ $answers_a_browser = array(
 	'email_send_test' => 'checks permission (level 5) as its first act, after a conditional load of the Composer autoloader',
 );
 
+/** Every script that runs for a signed-in admin who asks: a new one, or one that lost its check, is looked at here. */
+$checks_permission = array('component_preview', 'email_setup_check', 'fix_sequences', 'regenerate_image_sizes', 'update_database');
+
 /**
  * The script's top-level statements, in order, comments removed: each as
  * array(first token id or character, text). Bodies of functions and classes
@@ -133,6 +136,7 @@ $counts = array('refuses' => 0, 'declares' => 0, 'permission' => 0, 'listed' => 
 $silent = array();
 $needless = array();
 $seen = array();
+$checked = array();
 foreach ($files as $path) {
 	$name = basename($path, '.php');
 	$seen[$name] = true;
@@ -149,6 +153,9 @@ foreach ($files as $path) {
 		continue;
 	}
 	$counts[$kind]++;
+	if ($kind === 'permission') {
+		$checked[] = $name;
+	}
 }
 
 check(!$silent, 'no script runs for a browser without a refusal, a permission check or a place on the list',
@@ -156,8 +163,9 @@ check(!$silent, 'no script runs for a browser without a refusal, a permission ch
 check(!$needless, 'no listed script protects itself already', implode(', ', $needless));
 $gone = array_keys(array_diff_key($answers_a_browser, $seen));
 check(!$gone, 'every listed script exists', implode(', ', $gone));
-check($counts['refuses'] > 20 && $counts['permission'] > 5,
-	'each way of passing was seen', json_encode($counts));
+check($counts['refuses'] > 20, 'most refuse a browser', json_encode($counts));
+sort($checked);
+check($checked === $checks_permission, 'the ones that check permission are exactly the ones listed', implode(', ', $checked));
 
 section('The reader tells the shapes apart');
 

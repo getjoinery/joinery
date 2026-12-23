@@ -1,4 +1,5 @@
 <?php
+// @version 1.13 - a message whose move to Fortress failed can be kept as it is (action fortress_keep_message)
 // @version 1.12 - deleting, restoring and removing a domain are a POST only: a link changes none
 // @version 1.11 - restoring a domain restores its mailboxes through FortressAnchorRows::bulkWrite()
 // @version 1.10 - the AI switch is kept on Fortress, where the member's own model reads the mail
@@ -232,6 +233,28 @@ function admin_mailbox_domains_logic(array $input): LogicResult {
 		}
 		return LogicResult::redirect($editor_base . '?ied_inbound_email_domain_id=' . $domain_id
 			. '&unsealed_now=1');
+	}
+
+	// Keep a message at the level it is stored at, when its move to Fortress
+	// failed: it leaves that message out of the domain's level, so it asks for the
+	// confirmation a change of the level asks for.
+	if (LibraryFunctions::isFormSubmission() && ($input['action'] ?? '') === 'fortress_keep_message') {
+		$domain = new InboundEmailDomain(intval($input['ied_inbound_email_domain_id'] ?? 0), TRUE);
+		if (!$domain->key) {
+			return LogicResult::redirect($accounts_url);
+		}
+		$domain->assert_can_write($session);
+		$receipt_url = $editor_base . '?ied_inbound_email_domain_id=' . intval($domain->key) . '&fortress_now=1';
+		$stepup = $session->require_recent_second_factor($receipt_url);
+		if ($stepup !== null) {
+			return $stepup;
+		}
+		if (!MailboxFortressLevel::keepAsItIs(intval($session->get_user_id()), intval($domain->key), intval($input['message_id'] ?? 0))) {
+			$session->save_message(new DisplayMessage(
+				'That message is no longer waiting to move, so nothing was changed.', 'Nothing to keep',
+				'~/plugins/mailbox/admin/~', DisplayMessage::MESSAGE_ANNOUNCEMENT, DisplayMessage::MESSAGE_DISPLAY_IN_PAGE));
+		}
+		return LogicResult::redirect($receipt_url);
 	}
 
 	// Known IMAP-source provider domains (shared with the IMAP editor). Selecting

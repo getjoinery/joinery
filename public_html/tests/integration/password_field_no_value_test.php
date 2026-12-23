@@ -521,7 +521,7 @@ foreach ($iter as $file) {
 	$path = $file->getPathname();
 	$rel = substr($path, strlen($root) + 1);
 	if (!preg_match('/\.(php|js)$/', $rel)) continue;
-	if (preg_match('#^(tests|specs|docs|vendor|node_modules|utils/forms_example)#', $rel)) continue;
+	if (preg_match('#^(tests|specs|docs|vendor|node_modules)#', $rel)) continue;
 	if (strpos($rel, '/tests/') !== false) continue;
 	$src = @file_get_contents($path);
 	if ($src === false) continue;

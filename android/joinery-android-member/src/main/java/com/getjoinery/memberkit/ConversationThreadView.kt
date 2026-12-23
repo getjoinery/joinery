@@ -55,8 +55,9 @@ import kotlinx.coroutines.launch
 
 /**
  * One conversation: message bubbles in a scroll with a compose bar pinned to
- * the bottom, cursor pagination on scroll, and a mute/delete menu. Opening the
- * thread marks it read server-side as a side effect of the load call.
+ * the bottom, opened on the newest messages with older ones loaded from a
+ * button at the top, and a mute/delete menu. Opening the thread marks it read
+ * server-side as a side effect of the load call.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -177,9 +178,23 @@ private fun Transcript(store: ConversationThreadStore, modifier: Modifier = Modi
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
 
-    // Keep the newest message in view as the transcript grows.
-    LaunchedEffect(store.messages.size) {
-        if (store.messages.isNotEmpty()) listState.animateScrollToItem(store.messages.size - 1)
+    // Where a message is in the list: after the "Load older messages" row,
+    // when there is one.
+    fun listIndex(message: Int): Int = if (store.hasMore) message + 1 else message
+
+    // A message added at the end comes into view.
+    LaunchedEffect(store.messages.lastOrNull()?.messageId) {
+        if (store.messages.isNotEmpty()) listState.animateScrollToItem(listIndex(store.messages.size - 1))
+    }
+
+    // Older ones go in above, and the reader stays at the message they were on.
+    fun loadOlder() {
+        val readingFrom = store.messages.firstOrNull()?.messageId
+        scope.launch {
+            store.loadOlder()
+            val index = store.messages.indexOfFirst { it.messageId == readingFrom }
+            if (index > 0) listState.scrollToItem(listIndex(index))
+        }
     }
 
     LazyColumn(
@@ -194,7 +209,9 @@ private fun Transcript(store: ConversationThreadStore, modifier: Modifier = Modi
                     if (store.isLoadingMore) {
                         CircularProgressIndicator(Modifier.size(20.dp))
                     } else {
-                        TextButton(onClick = { scope.launch { store.loadMore() } }) { Text("Load more") }
+                        TextButton(onClick = { loadOlder() }, modifier = Modifier.testTag("member_conversation_load_older")) {
+                            Text("Load older messages")
+                        }
                     }
                 }
             }

@@ -1,12 +1,14 @@
 /*
  * The block editor (views/profile/scheduled_block_edit.php). The page's
- * #sd-block-config carries: block_id, always_on, and for a scheduled block
- * the category metadata and the tier flags (can_edit_main, has_advanced).
+ * #sd-block-config carries: block_id, always_on, held (the device's lock is
+ * closed today: what is blocked stays blocked), and for a scheduled block the
+ * category metadata and has_advanced (the plan has the advanced filters).
  *   - the domain rules list adds and removes rules;
  *   - an always-on block saves each Block|Allow change at once;
  *   - a scheduled block has the overnight hint, the Weekdays / Every day links
  *     ([data-sd-days]), and the override list.
  *
+ * @version 1.3 - follows the device's lock; an always-on change that is refused goes back, and says why
  * @version 1.2 - the overnight hint shows by the hidden property too
  * @version 1.1 - a rule's error shows by the hidden property (it starts [hidden], which beats style.display)
  * @version 1.0
@@ -61,7 +63,8 @@ var CFG = (window.joineryPageData && joineryPageData('sd-block-config')) || {};
 			if(empty){ empty.remove(); }
 			var tr = document.createElement('tr');
 			tr.setAttribute('data-rule-id', data.rule_id);
-			tr.innerHTML = '<td></td><td>'+(data.action_label)+'</td><td><button type="button" class="th-btn style5 sd-rule-delete dnsf-btn-danger" data-rule-id="'+data.rule_id+'">Delete</button></td>';
+			var del = (CFG.held && data.action === 0) ? '' : '<button type="button" class="th-btn style5 sd-rule-delete dnsf-btn-danger" data-rule-id="'+data.rule_id+'">Delete</button>';
+			tr.innerHTML = '<td></td><td>'+(data.action_label)+'</td><td>'+del+'</td>';
 			tr.firstChild.textContent = data.hostname;
 			tbody.appendChild(tr);
 			hostInput.value = '';
@@ -109,6 +112,14 @@ if (CFG.always_on) {
 	var blockId = CFG.block_id | 0;
 	if(!blockId){ return; }
 
+	var errEl = document.getElementById('sd-filter-error');
+	function showError(msg, row){
+		if(!errEl){ return; }
+		row.after(errEl);
+		errEl.textContent = msg;
+		errEl.hidden = !msg;
+	}
+
 	function flash(row, cls){
 		row.classList.remove('sd-saving','sd-saved','sd-save-error');
 		row.classList.add(cls);
@@ -126,21 +137,31 @@ if (CFG.always_on) {
 	rows.forEach(function(row){
 		var key = row.getAttribute('data-key');
 		var type = row.getAttribute('data-type');
-		row.querySelectorAll('input[type="radio"]').forEach(function(r){
+		var radios = row.querySelectorAll('input[type="radio"]');
+		var saved = row.querySelector('input[type="radio"]:checked');
+		// A change that was not saved is not left showing.
+		function notSaved(msg){
+			flash(row, 'sd-save-error');
+			if(saved){ saved.checked = true; }
+			showError(msg, row);
+		}
+		radios.forEach(function(r){
 			r.addEventListener('change', function(){
 				if(!r.checked){ return; }
 				flash(row, 'sd-saving');
+				showError('', row);
 				dnsfApiPost('block_filter_set', {
 					block_id: blockId, type: type, key: key, action: r.value
 				})
 				.then(function(j){
-					flash(row, j.success ? 'sd-saved' : 'sd-save-error');
-					if(!j.success && j.error){ console.error('Save failed:', j.error); }
+					if(!j.success){ notSaved(j.error || 'Could not save. Try again.'); return; }
+					flash(row, 'sd-saved');
+					saved = r;
+					if(CFG.held && r.value === '0'){
+						radios.forEach(function(other){ other.disabled = other !== r; });
+					}
 				})
-				.catch(function(e){
-					flash(row, 'sd-save-error');
-					console.error('Save failed:', e);
-				});
+				.catch(function(){ notSaved('Network error. Try again.'); });
 			});
 		});
 	});
@@ -168,7 +189,7 @@ document.addEventListener('DOMContentLoaded', function() {
 function selectDays(days) {
 	var checkboxes = document.querySelectorAll('[name="days_blocked[]"]');
 	checkboxes.forEach(function(cb) {
-		cb.checked = days.indexOf(cb.value) !== -1;
+		if(!cb.disabled){ cb.checked = days.indexOf(cb.value) !== -1; }
 	});
 }
 
@@ -216,7 +237,7 @@ function selectDays(days) {
 				'<div class="sd-segmented" role="radiogroup">' +
 					'<input type="radio" name="' + escapeHtml(nameAttr) + '" id="' + escapeHtml(idBlock) + '" value="0"' + blockChecked + '>' +
 					'<label for="' + escapeHtml(idBlock) + '">Block</label>' +
-					'<input type="radio" name="' + escapeHtml(nameAttr) + '" id="' + escapeHtml(idAllow) + '" value="1"' + allowChecked + '>' +
+					'<input type="radio" name="' + escapeHtml(nameAttr) + '" id="' + escapeHtml(idAllow) + '" value="1"' + allowChecked + (CFG.held ? ' disabled' : '') + '>' +
 					'<label for="' + escapeHtml(idAllow) + '">Allow</label>' +
 				'</div>' +
 				'<button type="button" class="btn-remove-override" aria-label="Remove filter">&times;</button>' +
@@ -270,12 +291,11 @@ function selectDays(days) {
 		row.remove();
 		showEmptyMessageIfNeeded();
 
-		// Restore the option to the picker (only if user can edit this category).
+		// Restore the option to the picker (only if the plan has this category).
 		if(addCat){
 			var meta = CFG.category_meta && CFG.category_meta[key];
 			if(meta){
-				var canRestore = isAdvanced ? !!CFG.has_advanced : !!CFG.can_edit_main;
-				if(canRestore){
+				if(!isAdvanced || CFG.has_advanced){
 					var groupName = meta.group;
 					var og = addCat.querySelector('optgroup[label="' + CSS.escape(groupName) + '"]');
 					if(!og){

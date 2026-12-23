@@ -7,8 +7,13 @@
  * service: figure, allowance, paid_until, state, notice, and the first door
  * (action_label, action_url). The site writes these into its banner settings
  * and never interprets them further. The host label on each row is refreshed
- * from the call; a mail domain not yet verified is asked about once.
+ * from the call; a mail domain not yet verified is asked about once. The site
+ * also says where its own backups stand, which the reminders read, and with
+ * backup storage here its own backup schedule, which decides when its backups
+ * are late (IncidentSourceCustomerBackups).
  *
+ * @version 1.2 - the site says where its own backups stand (JoineryServices::BACKUP_WORDS)
+ * @version 1.1 - backup_frequency and verify_every_days: the site's own backup schedule
  * @version 1.0
  */
 function services_status_logic(array $input): LogicResult {
@@ -25,7 +30,8 @@ function services_status_logic(array $input): LogicResult {
 	}
 	// A POST, so the host label and a verification probe fold into the
 	// tenant rows as any action's writes do.
-	return LogicResult::render(JoineryServices::status($user_id, $key_id, trim((string)($input['host'] ?? ''))));
+	return LogicResult::render(JoineryServices::status($user_id, $key_id, trim((string)($input['host'] ?? '')), null,
+		array_intersect_key($input, array('backups' => true, 'backup_frequency' => true, 'verify_every_days' => true))));
 }
 
 function services_status_logic_descriptor(): array {
@@ -36,6 +42,9 @@ function services_status_logic_descriptor(): array {
 		'mutates'          => false,
 		'input'            => array(
 			'host' => array('type' => 'string', 'required' => false, 'label' => 'This site\'s hostname'),
+			'backup_frequency'  => array('type' => 'string',  'required' => false, 'label' => 'How often the site backs itself up (daily or weekly)'),
+			'verify_every_days' => array('type' => 'integer', 'required' => false, 'label' => 'Days between verifications of its newest backup, 0 for never'),
+			'backups' => array('type' => 'string', 'required' => false, 'label' => 'Where this site\'s backups stand: no_key, elsewhere or ready'),
 		),
 	);
 }

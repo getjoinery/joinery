@@ -15,7 +15,8 @@
  *    answers it as it is, for a client that writes it as text.
  *  - /profile/conversation opens on the newest messages, in the order they were
  *    said; older ones are a page further on. What is marked read is what the
- *    page showed.
+ *    page showed. The thread action, which the phone apps call, gives the newest
+ *    messages and the ones before a message when asked, and the oldest when not.
  *  - The inbox and the dashboard mark a conversation unread for what the other
  *    person said, never for the member's own words.
  *
@@ -27,6 +28,7 @@
  *
  * Run: php tests/functional/conversation_pages_test.php
  *
+ * @version 1.3 - the thread action's newest page, and paging back from a message
  * @version 1.2 - the admin's delete buttons delete, and a link does not
  * @version 1.1 - the unread marks
  * @version 1.0
@@ -169,6 +171,31 @@ check(strpos($html, 'Load older messages') !== false && strpos($html, 'offset=50
 $html = $page($bob, 'views/profile/conversation.php', '/profile/conversation?id=' . $long->key . '&offset=100');
 check(strpos($html, 'Load newer messages') !== false && strpos($html, 'offset=50') !== false && strpos($html, 'Load older messages') === false,
 	'the last page links back to the newer ones, and to none older');
+
+// The phone apps' action. An app that asks for no page is answered with the
+// oldest one, as every installed one expects.
+$thread = function (array $page) use ($bob, $long, $as): array {
+	$as($bob);
+	$r = harness_call_logic('logic/conversation_thread_logic.php', 'conversation_thread_logic', array('conversation_id' => (int)$long->key) + $page);
+	$ids = array_column($r->data['messages'], 'message_id');
+	return array(array_map(function ($m) { return (int)substr($m['body'], 5); }, $r->data['messages']), $r->data['has_more'], $ids ? $ids[0] : 0);
+};
+list($lines, $more) = $thread(array());
+check($lines === range(1, 50) && $more === true, 'the thread action, asked for no page, answers the first fifty', json_encode(array($lines, $more)));
+list($lines, $more) = $thread(array('after' => $at(119)));
+check($lines === array(120) && $more === false, 'and what came after a time', json_encode(array($lines, $more)));
+list($lines, $more, $first) = $thread(array('newest' => true));
+check($lines === range(71, 120) && $more === true, 'asked for the newest, the last fifty, oldest first, and that there are more', json_encode(array($lines, $more)));
+$now = $read_to();
+check($now < $at(1) && $now > gmdate('Y-m-d H:i:s', time() - 60), 'which marks it read up to now', $now);
+$db->prepare("UPDATE cnp_conversation_participants SET cnp_last_read_time = '2029-01-01 00:00:00' WHERE cnp_cnv_conversation_id = ? AND cnp_usr_user_id = ?")->execute(array((int)$long->key, (int)$bob->key));
+list($lines, $more, $first) = $thread(array('before_message_id' => $first));
+check($lines === range(21, 70) && $more === true, 'the page before its first message misses none, not even the one of the same second', json_encode(array($lines, $more)));
+list($lines, $more, $first) = $thread(array('before_message_id' => $first));
+check($lines === range(1, 20) && $more === false, 'and the page before that is the rest', json_encode(array($lines, $more)));
+check($read_to() === '2029-01-01 00:00:00', 'paging back marks nothing read', $read_to());
+list($lines, $more) = $thread(array('before_message_id' => (int)$message->key));
+check($lines === array() && $more === false, 'a message of another conversation names no page here', json_encode(array($lines, $more)));
 
 $quiet = $room($alice, $bob);
 $as($bob);

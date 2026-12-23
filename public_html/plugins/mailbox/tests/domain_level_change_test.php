@@ -12,7 +12,8 @@
  *   - a raise is refused until the checklist passes, and nothing is written;
  *   - lowering to Standard needs the acting admin's window when they hold a
  *     vault, and none when they do not (other holders converge in theirs);
- *   - a change that goes through flips the level and lands on its receipt.
+ *   - a change that goes through flips the level and lands on its receipt;
+ *   - keeping a message out of a move to Fortress asks for the same confirmation.
  * Each case runs in a transaction that is rolled back.
  */
 if (php_sapi_name() !== 'cli') { echo "This test must be run from the command line.\n"; exit(1); }
@@ -44,19 +45,24 @@ function dlc_domain(string $level, ?int $owner_id): InboundEmailDomain {
 
 /** Post the editor's save for $domain at $level as $admin_id. */
 function dlc_save(InboundEmailDomain $domain, string $level, int $admin_id, array $extra = array()): LogicResult {
+	return dlc_post(array(
+		'domain_type' => 'custom',
+		'edit_primary_key_value' => intval($domain->key),
+		'ied_domain' => $domain->get('ied_domain'),
+		'ied_is_enabled' => '1',
+		'ied_catch_all_mode' => 'store',
+		'ied_security_level' => $level,
+	) + $extra, $admin_id);
+}
+
+/** Post $input to the editor as $admin_id. */
+function dlc_post(array $input, int $admin_id): LogicResult {
 	$session = SessionControl::get_instance();
 	$session->set_api_user($admin_id);
 	$was_method = $_SERVER['REQUEST_METHOD'] ?? null;
 	$_SERVER['REQUEST_METHOD'] = 'POST';
 	try {
-		return admin_mailbox_domains_logic(array(
-			'domain_type' => 'custom',
-			'edit_primary_key_value' => intval($domain->key),
-			'ied_domain' => $domain->get('ied_domain'),
-			'ied_is_enabled' => '1',
-			'ied_catch_all_mode' => 'store',
-			'ied_security_level' => $level,
-		) + $extra);
+		return admin_mailbox_domains_logic($input);
 	} finally {
 		if ($was_method === null) { unset($_SERVER['REQUEST_METHOD']); } else { $_SERVER['REQUEST_METHOD'] = $was_method; }
 		$session->clear_api_user();
@@ -229,7 +235,28 @@ if (!$has_session || session_id() === '') {
 		} finally {
 			$session->clear_api_user();
 		}
+		// Keeping a message out of the move asks the same as moving the domain.
+		$fort = dlc_domain(InboundEmailDomain::LEVEL_STANDARD, intval($twofa->key));
+		$fort->set_security_level(InboundEmailDomain::LEVEL_FORTRESS);
+		$fort->save();
+		$m = new InboundEmailMessage(NULL);
+		$m->set('iem_ied_inbound_email_domain_id', intval($fort->key));
+		$m->set('iem_direction', 'inbound');
+		$m->set('iem_sender', 'sender@example.test');
+		$m->set('iem_recipient', 'inbox@' . $fort->get('ied_domain'));
+		$m->set('iem_subject', 'Would not move');
+		$m->save();
+		$failed_at = gmdate('Y-m-d H:i:s');
+		InboundEmailMessage::updateColumns(intval($m->key), array('iem_fortress_move_attempt_time' => $failed_at));
+		$keep = array('action' => 'fortress_keep_message', 'ied_inbound_email_domain_id' => intval($fort->key), 'message_id' => intval($m->key));
+		$time = function () use ($m) { return (string)(new InboundEmailMessage(intval($m->key), TRUE))->get('iem_fortress_move_attempt_time'); };
+		$r = dlc_post($keep, intval($twofa->key));
+		check($r->redirect !== null && strpos($r->redirect, '/profile/verify-stepup') === 0 && strpos($time(), $failed_at) === 0,
+			'keeping a message as it is sends the admin to confirm, and changes nothing', $r->redirect . ' ' . $time());
 		$session->stamp_second_factor();
+		$r = dlc_post($keep, intval($twofa->key));
+		check(strpos((string)$r->redirect, 'fortress_now=1') !== false && $time() === MailboxFortressLevel::KEPT,
+			'once confirmed, it is kept', $r->redirect . ' ' . $time());
 		$r = dlc_save($domain, InboundEmailDomain::LEVEL_PRIVATE, intval($twofa->key));
 		check(dlc_level($domain) === InboundEmailDomain::LEVEL_PRIVATE, 'once confirmed, the same save raises the domain',
 			(string)$r->redirect . ' ' . (string)($r->data['error'] ?? ''));

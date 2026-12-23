@@ -49,7 +49,7 @@ function elp_event(string $name, int $max): Event {
 	$event = new Event(NULL);
 	foreach (array('evt_name' => harness_fixture_name($name), 'evt_start_time' => gmdate('Y-m-d H:i:s', time() + 86400),
 		'evt_end_time' => gmdate('Y-m-d H:i:s', time() + 90000), 'evt_status' => Event::STATUS_ACTIVE,
-		'evt_visibility' => Event::VISIBILITY_PUBLIC, 'evt_max_signups' => $max) as $field => $value) { $event->set($field, $value); }
+		'evt_visibility' => Event::VISIBILITY_PUBLIC, 'evt_max_signups' => $max, 'evt_is_accepting_signups' => true) as $field => $value) { $event->set($field, $value); }
 	$event->save();
 	$event->load();
 	harness_register_row('evt_events', 'evt_event_id', $event->key);

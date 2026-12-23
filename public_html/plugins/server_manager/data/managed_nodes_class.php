@@ -1617,12 +1617,12 @@ class ManagedNode extends SystemBase {
 		// Remove Permanently must not let that go unnoticed.
 		foreach (new MultiCustomerCloudProvision(['cvp_mgn_managed_node_id' => (int)$this->key]) as $provision) {
 			$item = $provision->paying_line();
-			if ($item === null || !$item->get('odi_is_subscription') || $item->get('odi_subscription_cancelled_time')
-					|| !in_array((string)$item->get('odi_subscription_status'), ['active', 'trialing', 'grace_period', 'past_due'], true)) {
+			if ($item === null || !$item->get('odi_is_subscription') || $item->subscription_is_cancelled()
+					|| !in_array((string)$item->get('odi_subscription_status'), ['active', 'trialing', 'grace_period', 'past_due', 'suspended'], true)) {
 				continue;
 			}
 			return 'The hosting subscription for ' . $provision->get('cvp_domain') . ' (order '
-				. (int)$item->get('odi_ord_order_id') . ') still bills its buyer. End the hosting first: cancel the '
+				. (int)$item->get('odi_ord_order_id') . ') ' . ($item->is_suspended() ? 'is only suspended at PayPal, which can bill its buyer again' : 'still bills its buyer') . '. End the hosting first: cancel the '
 				. 'subscription on the buyer\'s user page under Subscriptions, or refund and cancel it from the order. '
 				. 'Nothing was changed.';
 		}

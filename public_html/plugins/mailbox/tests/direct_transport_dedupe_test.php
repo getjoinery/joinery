@@ -16,6 +16,7 @@
  * other, it arrives twice across the very split the design makes invisible. The
  * recipient list is deduped before any of that, case-insensitively.
  *
+ * @version 1.1 - which messages are never split
  * @version 1.0
  */
 
@@ -48,5 +49,20 @@ $lower = array_map(function ($a) { return strtolower(trim((string)$a)); }, $rema
 check(count($lower) === count(array_unique($lower)), 'no address appears twice');
 check(in_array('dup@x.test', $lower, true) && in_array('other@x.test', $lower, true),
 	'and both distinct recipients are still present');
+
+section('A message whose people see each other is never split');
+
+$to = function (int $people, bool $personal) {
+	$m = (new EmailMessage())->from('sender@example.com');
+	for ($i = 1; $i <= $people; $i++) {
+		$m->to('p' . $i . '@x.test');
+	}
+	return $personal ? $m->personal() : $m;
+};
+check(DirectMailTransport::staysWhole($to(2, true), 2), 'a person\'s own message to two people goes to both the ordinary way');
+check(!DirectMailTransport::staysWhole($to(1, true), 1), 'to one person, Direct is tried');
+check(!DirectMailTransport::staysWhole($to(2, false), 2), 'mail the site writes to two people may be split: neither learns of the other');
+check(DirectMailTransport::staysWhole($to(1, true)->cc('c@x.test'), 1) && DirectMailTransport::staysWhole($to(1, true)->bcc('b@x.test'), 1),
+	'a Cc or a Bcc keeps it whole');
 
 harness_finish();

@@ -12,6 +12,7 @@
  * One action button at a time: Connect alone until the site has asked to
  * connect, then the boxes with Save and continue. Connect saves nothing.
  *
+ * @version 2.6 - a hosted site names the management node that manages it
  * @version 2.5 - the log box, a waiting join and a failed one name the management node this site joined
  * @version 2.4 - the emergency root access box is gone (specs/remove_emergency_root_access.md)
  * @version 2.3 - one action button: Connect alone until the site has asked to connect, then the boxes and Save and
@@ -74,7 +75,7 @@ $formwriter->hiddeninput('step', '', array('value' => 'beta_permissions'));
 </div>
 <?php
 if ($beta_hosted) {
-	echo '<p><strong>getjoinery manages this site.</strong></p>';
+	echo '<p><strong>' . htmlspecialchars(BetaPermissions::manager_name()) . ' manages this site.</strong></p>';
 } elseif ($beta_status === 'connected') {
 	if ($beta_ours) {
 		echo '<p><strong>Connected to getjoinery.</strong> To disconnect, use the <a href="/admin/admin_management_node">Management Node page</a>.</p>';

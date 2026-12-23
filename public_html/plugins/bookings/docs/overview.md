@@ -35,7 +35,7 @@ Admin CRUD: `/plugins/bookings/admin/admin_booking_types` (list) and `admin_book
 ## Host & admin operations
 
 - Host "my bookings": `/profile/bookings/my_bookings` — upcoming bookings with a host-side cancel (the invitee is emailed a rebook link). The notice-minutes rule does not bind hosts.
-- Admin: `/plugins/bookings/admin/admin_bookings` (list with status filter) and `admin_booking` (detail with cancel / mark no-show / mark completed; shows intake answers). Either-party cancellation emails the other side.
+- Admin: `/plugins/bookings/admin/admin_bookings` (list with status filter) and `admin_booking` (detail with cancel / mark no-show / mark completed; shows intake answers). Either-party cancellation emails the other side, with the reason typed for that cancellation; the host's and the admin's forms say that the invitee will read it.
 
 ## Reminders & follow-ups
 

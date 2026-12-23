@@ -471,9 +471,10 @@ and a mark.
 
 - The transport adapter attempts Direct per recipient. Recipients it delivered are
   dropped from the message, so the ordinary send that follows is never a duplicate
-  for them. A message carrying Cc or Bcc stays whole on the ordinary path — Direct
-  addresses one person at a time, and splitting a message across two paths with
-  different header sets is not something the channel can express.
+  for them. A message carrying Cc or Bcc, and a person's own message to several
+  people (`EmailMessage::personal()`), stays whole on the ordinary path — Direct
+  addresses one person at a time, and split across two paths the emailed copies
+  would name only the people Direct did not reach.
 - A delivered message is stored from its parts directly into
   `iem_inbound_email_messages` and `imc_inbound_message_attachment` — no MIME
   document is assembled and taken apart again, so attachments land as individual

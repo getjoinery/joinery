@@ -87,6 +87,20 @@ class ErrorMappingTest {
         error as JoineryApiError.Validation
         assertEquals("Fix the form", error.text)
         assertEquals("Bad address", error.fields["usr_email"])
+        assertEquals("", error.reason)
+    }
+
+    @Test
+    fun actionError422CarriesTheServersReason() {
+        val error = client().mapError(
+            422,
+            env("""{"api_version":"1.0","errortype":"ActionError","error":"It went.","data":{"reason":"draft_sent"}}"""),
+            authenticated = true,
+        )
+        assertTrue(error is JoineryApiError.Validation)
+        error as JoineryApiError.Validation
+        assertEquals("draft_sent", error.reason)
+        assertEquals("It went.", error.displayMessage)
     }
 
     @Test

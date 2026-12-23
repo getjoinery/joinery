@@ -8,6 +8,8 @@
  * record into the block both pages show:
  *
  *   - when it last looked and how many files it checked;
+ *   - each file store that does not answer, by name and since when: its files
+ *     are not all checked, so nothing here says that all are present;
  *   - "N offloaded files are missing from the file store; the backup holds M
  *     of them" when any are, with the one action that follows — Bring them
  *     back — which on a site with a backup target of its own runs here
@@ -18,6 +20,7 @@
  *
  * Pure over the summary it is handed; nothing here reads a setting or a row.
  *
+ * @version 1.0.3 - names a file store that does not answer, and does not say "All present." while one is silent
  * @version 1.0.2 - one file store: "no store is configured" names no visibility
  * @version 1.0.1 - the button hides while a Bring them back is running by the launcher's own rule
  *                  (BackupObjectRestoreLauncher::in_progress), not for ever after one dies unreported
@@ -61,7 +64,7 @@ class CloudStoreInventoryPanel {
 	 * that has never happened is a blank the page should not spend a box on.
 	 */
 	public static function has_content(array $summary) {
-		return $summary['checked_at'] !== null || $summary['running'] || is_array($summary['bring_back'] ?? null);
+		return $summary['checked_at'] !== null || $summary['running'] || $summary['silent'] || is_array($summary['bring_back'] ?? null);
 	}
 
 	/**
@@ -79,10 +82,14 @@ class CloudStoreInventoryPanel {
 			if ((int)$summary['unchecked'] > 0) {
 				$line .= '; ' . number_format((int)$summary['unchecked']) . ' could not be checked (no store is configured)';
 			}
-			$line .= (int)$summary['missing_count'] === 0 ? '. All present.' : '.';
-			$out .= '<p class="mb-1' . ((int)$summary['missing_count'] === 0 ? ' text-muted' : '') . '">' . $h($line) . '</p>';
+			$all_present = (int)$summary['missing_count'] === 0 && !$summary['silent'];
+			$line .= $all_present ? '. All present.' : '.';
+			$out .= '<p class="mb-1' . ($all_present ? ' text-muted' : '') . '">' . $h($line) . '</p>';
 		} else {
 			$out .= '<p class="mb-1 text-muted">The file store has not been checked yet. The check runs once a day while any file is offloaded.</p>';
+		}
+		foreach ($summary['silent'] as $store) {
+			$out .= '<div class="alert alert-warning mb-2">' . $h(ucfirst(CloudStoreInventory::silent_sentence($store))) . '.</div>';
 		}
 		if ($summary['running']) {
 			$out .= '<p class="mb-1 text-muted small">A check is running now (started ' . $h(BackupVerifier::when_words((string)$summary['running_since']))

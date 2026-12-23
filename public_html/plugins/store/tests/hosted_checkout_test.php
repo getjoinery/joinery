@@ -113,7 +113,7 @@ harness_defer(function () use ($run_id) {
 });
 
 /** A guest's fresh cart, in browser session $sid. */
-function hco_cart($label, $sid) {
+function hco_cart($label, $sid, array $answers = array()) {
 	hco_session($sid);
 	unset($_SESSION['loggedin'], $_SESSION['usr_user_id'], $_SESSION['permission'], $_SESSION[ShoppingCart::SESSION_KEY]);
 	harness_set_setting_mem('checkout_type', 'none');
@@ -121,7 +121,7 @@ function hco_cart($label, $sid) {
 	$email = harness_fixture_email('hco_' . $label . '_' . $GLOBALS['run_id']);
 	$product = new Product($GLOBALS['product_id'], TRUE);
 	$post = array('product_id' => $product->key, 'product_version' => $product->get_product_versions(TRUE)->get(0)->key, 'cart' => '1',
-		'full_name_first' => 'Hosted', 'full_name_last' => 'Buyer', 'email' => $email);
+		'full_name_first' => 'Hosted', 'full_name_last' => 'Buyer', 'email' => $email) + $answers;
 	$_POST = $post; $_REQUEST = $post; product_logic($post); $_POST = array(); $_REQUEST = array();
 	ShoppingCart::current()->billing_user_prefill_from_items();
 	harness_set_setting_mem('checkout_type', 'stripe_checkout');
@@ -421,11 +421,29 @@ if (!PluginHelper::isPluginActive('event_manager')) {
 		foreach (new MultiEventRegistrant(array('event_id' => $event->key)) as $r) { $ids[(int)$r->get('evr_usr_user_id')] = (int)$r->key; }
 		return $ids;
 	};
+	// Its survey is asked before the purchase, on the product's page.
+	$survey = new Survey(NULL);
+	$survey->set('svy_name', harness_fixture_name('HCO survey ' . $run_id));
+	$survey->save();
+	$survey->load();
+	harness_register_row('svy_surveys', 'svy_survey_id', $survey->key);
+	$question = new Question(NULL);
+	$question->set('qst_question', 'Why this one?');
+	$question->set('qst_type', Question::TYPE_SHORT_TEXT);
+	$question->save();
+	$question->load();
+	harness_register_row('qst_questions', 'qst_question_id', $question->key);
+	$asks = new SurveyQuestion(NULL);
+	foreach (array('srq_svy_survey_id' => $survey->key, 'srq_qst_question_id' => $question->key, 'srq_order' => 1) as $field => $value) { $asks->set($field, $value); }
+	$asks->save();
+	$asks->load();
+	harness_register_row('srq_survey_questions', 'srq_survey_question_id', $asks->key);
 	foreach (array('the return', 'the webhook, then the return', 'PayPal', 'the return, with room') as $n => $way) {
 		$event = new Event(NULL);
 		foreach (array('evt_name' => harness_fixture_name('HCO Event ' . $n), 'evt_start_time' => gmdate('Y-m-d H:i:s', time() + 86400),
 			'evt_end_time' => gmdate('Y-m-d H:i:s', time() + 90000), 'evt_status' => Event::STATUS_ACTIVE,
-			'evt_visibility' => Event::VISIBILITY_PUBLIC, 'evt_max_signups' => $way === 'the return, with room' ? 2 : 1) as $field => $value) { $event->set($field, $value); }
+			'evt_visibility' => Event::VISIBILITY_PUBLIC, 'evt_max_signups' => $way === 'the return, with room' ? 2 : 1,
+			'evt_is_accepting_signups' => true, 'evt_svy_survey_id' => $survey->key, 'evt_survey_display' => 'required_before_purchase') as $field => $value) { $event->set($field, $value); }
 		$event->save();
 		$event->load();
 		harness_register_row('evt_events', 'evt_event_id', $event->key);
@@ -433,7 +451,7 @@ if (!PluginHelper::isPluginActive('event_manager')) {
 		$ticket->set('pro_fulfillment_ref', $event->key);
 		$ticket->save();
 
-		hco_cart('full' . $n, 'hcosessFull' . $n . $run_id);
+		hco_cart('full' . $n, 'hcosessFull' . $n . $run_id, array('question_' . $question->key => 'The hills ' . $n));
 		if ($way === 'PayPal') {
 			$recorded = harness_call_logic('plugins/store/logic/checkout_record_paypal_logic.php', 'checkout_record_paypal_logic', array('cart_cs' => ShoppingCart::current()->get_hash()), 'POST');
 			$GLOBALS['hco_paypal_refs'][] = $custom_id = (string)($recorded->data['custom_id'] ?? '');
@@ -468,6 +486,13 @@ if (!PluginHelper::isPluginActive('event_manager')) {
 		}
 		check($order && (int)$order->get('ord_status') === Order::STATUS_PAID && isset($seated[(int)$order->get('ord_usr_user_id')]) && count($seated) === 2,
 			$way . ': the buyer has paid and has the place', json_encode($seated) . ' ' . ($order ? $order->get('ord_status') : 'no order'));
+		$answers = array();
+		foreach ($order ? new MultiSurveyAnswer(array('sva_svy_survey_id' => $survey->key, 'sva_usr_user_id' => (int)$order->get('ord_usr_user_id'))) : array() as $answer) {
+			harness_register_row('sva_survey_answers', 'sva_survey_answer_id', $answer->key);
+			$answers[] = $answer->get('sva_answer');
+		}
+		check($answers === array('The hills ' . $n) && (new EventRegistrant($seated[(int)$order->get('ord_usr_user_id')], TRUE))->get('evr_survey_completed'),
+			$way . ': their survey answers are saved, once, and the survey marked completed', json_encode($answers));
 		if ($way === 'the return, with room') {
 			check($mailed === array() && !$order->get('ord_error'), $way . ': nobody is told anything', json_encode($mailed));
 			continue;

@@ -13,6 +13,9 @@
  * on that site's schedule, under its own key, and are not this management node's
  * to schedule, count or alarm about.
  *
+ * @version 1.18 - a slot counts by its own date (newest_slot()): one just before midnight UTC is still filled, retried
+ *                 and explained after it, and a node with no run since its newest slot, a new one included, is due at
+ *                 once; the verify alarm waits as long as the node's backups may be apart
  * @version 1.17 - only digits are a number of days: "-1" or ".5" is the shipped default, not 0
  * @version 1.16 - a number of days or minutes that is blank or a word is the shipped default (whole()), in the fleet
  *                 settings, a node's saved schedule and the form that saves it; it read as 0 days: a floor of one day,
@@ -73,12 +76,13 @@ class FleetBackupPolicy {
 
 	/**
 	 * Days without a passed verify before a node's backups are a problem: a
-	 * day past its interval, both for a node never verified (counted from its
-	 * first backup from here) and for one whose last pass has gone stale.
-	 * 0 when its verification is switched off.
+	 * day past its interval, or as far apart as its backups may be when that
+	 * is longer, both for a node never verified (counted from its first backup
+	 * from here) and for one whose last pass has gone stale. 0 when its
+	 * verification is switched off.
 	 */
 	public static function verify_alarm_days(array $policy): int {
-		return BackupSafety::verify_alarm_days((int)($policy['verify_every_days'] ?? 0));
+		return BackupSafety::verify_alarm_days((int)($policy['verify_every_days'] ?? 0), $policy['frequency'] ?? null);
 	}
 
 	/**
@@ -333,15 +337,28 @@ class FleetBackupPolicy {
 	 * every tick — a value that moved would make "is it due yet" meaningless.
 	 *
 	 * A window crossing midnight wraps: a slot past 24:00 lands in the early
-	 * hours of the SAME calendar day, so a weekly policy fires in the small hours
-	 * of its configured weekday rather than the day after. The shipped window
-	 * (03:00 + 120) never wraps.
+	 * hours of the SAME calendar day, so a weekly policy's slot is in the small
+	 * hours of its configured weekday rather than the day after. The shipped
+	 * window (03:00 + 120) never wraps.
 	 */
 	public static function slot_minute(array $policy, string $slug): int {
 		list($h, $m) = explode(':', $policy['window_start']);
 		$start = ((int)$h * 60) + (int)$m;
 		$offset = crc32($slug) % $policy['window_minutes'];
 		return ($start + $offset) % 1440;
+	}
+
+	/**
+	 * When the newest slot at or before $now_ts was, as a timestamp: today's
+	 * (or the scheduled weekday's), or the one before it while that is still to
+	 * come. A slot keeps its own date, so one just before midnight is still the
+	 * newest just after it.
+	 */
+	public static function newest_slot(array $policy, string $slug, int $now_ts): int {
+		$weekly = $policy['frequency'] === 'weekly';
+		$days_back = $weekly ? ((int)gmdate('w', $now_ts) - (int)$policy['day_of_week'] + 7) % 7 : 0;
+		$slot_ts = strtotime(gmdate('Y-m-d', $now_ts) . ' UTC') - ($days_back * 86400) + (self::slot_minute($policy, $slug) * 60);
+		return $slot_ts <= $now_ts ? $slot_ts : $slot_ts - (($weekly ? 7 : 1) * 86400);
 	}
 
 	/** The slot as HH:MM UTC, for showing a person. */
@@ -361,11 +378,12 @@ class FleetBackupPolicy {
 	/**
 	 * Whether this node is due, given its last run.
 	 *
-	 * "Due" means: the slot has passed today (or on the scheduled weekday), and
-	 * no run has been started since that slot. Keyed on the last job's creation
-	 * rather than on its outcome — a run that failed has still been attempted,
-	 * and retrying it every fifteen minutes until the next slot would hammer a
-	 * node that is already unwell.
+	 * "Due" means: no run has been started since the newest slot
+	 * (newest_slot()), however long ago that was; a node never backed up from
+	 * here is due at once. Keyed on the last job's creation rather than on its
+	 * outcome — a run that failed has still been attempted, and retrying it
+	 * every fifteen minutes until the next slot would hammer a node that is
+	 * already unwell.
 	 *
 	 * One exception: the first run after the slot that FAILED is tried once more,
 	 * RETRY_AFTER_SECONDS after it finished. A storage provider's "busy, try
@@ -385,15 +403,7 @@ class FleetBackupPolicy {
 		$now_ts = strtotime($now . ' UTC');
 		if ($now_ts === false) { return false; }
 
-		if ($policy['frequency'] === 'weekly' && (int)gmdate('w', $now_ts) !== $policy['day_of_week']) {
-			return false;
-		}
-
-		$slot_ts = strtotime(gmdate('Y-m-d', $now_ts) . ' UTC') + (self::slot_minute($policy, $slug) * 60);
-		if ($now_ts < $slot_ts) {
-			return false;
-		}
-
+		$slot_ts = self::newest_slot($policy, $slug, $now_ts);
 		if ($last_job) {
 			$started = strtotime(((string)$last_job->get('mjb_create_time')) . ' UTC');
 			if ($started !== false && $started >= $slot_ts) {
@@ -474,15 +484,15 @@ class FleetBackupPolicy {
 
 	/**
 	 * Why a node's backup has not started and when it is tried again, or ''
-	 * when none waits: its newest run found the machine busy, in today's slot,
-	 * and is_due() sends it again at that time. $earlier_job as in is_due().
+	 * when none waits: its newest run found the machine busy, after the newest
+	 * slot, and is_due() sends it again at that time. $earlier_job as in is_due().
 	 */
 	public static function busy_text(array $policy, string $slug, $last_job, string $now, $earlier_job = null): string {
 		$now_ts = strtotime($now . ' UTC');
 		if (empty($policy['enabled']) || $now_ts === false || !self::was_busy($last_job)) {
 			return '';
 		}
-		$slot_ts = strtotime(gmdate('Y-m-d', $now_ts) . ' UTC') + (self::slot_minute($policy, $slug) * 60);
+		$slot_ts = self::newest_slot($policy, $slug, $now_ts);
 		$started = strtotime(((string)$last_job->get('mjb_create_time')) . ' UTC');
 		$again = self::busy_retry($last_job, $earlier_job, $slot_ts);
 		if ($started === false || $started < $slot_ts || $again === null

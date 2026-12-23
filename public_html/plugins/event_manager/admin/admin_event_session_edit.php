@@ -140,7 +140,7 @@
 
 	// A refused save draws the form again with what was typed; nothing is saved.
 	if ($refused !== '') {
-		foreach (array('evs_title', 'evs_session_number', 'evs_content', 'evs_vid_video_id', 'evs_tier_min_level') as $field) {
+		foreach (array('evs_title', 'evs_session_number', 'evs_content', 'evs_vid_video_id') as $field) {
 			if (isset($_POST[$field]) && is_scalar($_POST[$field])) {
 				$event_session->set($field, $_POST[$field] === '' ? NULL : $_POST[$field]);
 			}
@@ -285,18 +285,6 @@
 	$formwriter->dropinput('evs_vid_video_id', 'Video', [
 		'options' => $optionvals,
 		'empty_option' => '-- Select --'
-	]);
-
-	// Tier Gating
-	require_once(PathHelper::getIncludePath('data/subscription_tiers_class.php'));
-	$tier_options = ['' => 'No tier required'];
-	$all_tiers = MultiSubscriptionTier::GetAllActive();
-	foreach ($all_tiers as $tier) {
-		$tier_options[$tier->get('sbt_tier_level')] = htmlspecialchars($tier->get('sbt_display_name')) . ' (Level ' . $tier->get('sbt_tier_level') . ')';
-	}
-	$formwriter->dropinput('evs_tier_min_level', 'Minimum Tier Required', [
-		'options' => $tier_options,
-		'helptext' => 'Restrict this session to users with this subscription tier or higher'
 	]);
 
 	$formwriter->submitbutton('btn_submit', 'Submit');

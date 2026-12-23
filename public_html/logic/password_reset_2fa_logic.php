@@ -13,6 +13,7 @@
  * On success it hands off to the built completion path (/password-reset-2), which
  * sets the new password and fires the credential-event wiring.
  *
+ * @version 1.3 - says so when the passkeys left to answer can only be touched
  * @version 1.2 - wrong codes are limited for the account too, whatever networks they come from (SecondFactorCode)
  * @version 1.1
  */
@@ -43,6 +44,7 @@ function password_reset_2fa_logic(array $input): LogicResult {
 	$req = PasswordResetAuthorizers::secondFactorRequirement($user, $used_cred);
 	$page_vars['has_totp'] = $req['has_totp'];
 	$page_vars['has_passkey'] = $req['other_passkeys'] && (bool)$page_vars['settings']->get_setting('passkeys_enabled');
+	$page_vars['touch_only'] = $page_vars['has_passkey'] && $req['touch_only'];
 	$page_vars['error'] = null;
 
 	// No usable second factor to offer (e.g. the only independent factor is another

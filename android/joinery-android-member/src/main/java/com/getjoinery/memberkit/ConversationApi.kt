@@ -10,7 +10,7 @@ import com.getjoinery.android.JsonValue
  * server-side, matching the web conversation page's checks (which the same
  * actions back — specs/implemented/mobile_native_member_screens.md).
  */
-class ConversationApi(val client: ApiClient) {
+open class ConversationApi(val client: ApiClient) {
 
     enum class Mutation(val slug: String) {
         MUTE("mute"),
@@ -27,13 +27,18 @@ class ConversationApi(val client: ApiClient) {
     }
 
     /** Load an existing conversation, or dedup into one for [to] in compose
-     *  mode. [before]/[after] are ISO UTC cursors; omit both for the newest
-     *  page. Marks the conversation read as a side effect. */
-    suspend fun thread(
+     *  mode. One page of 50 messages, oldest first: [newest] for the last
+     *  ones, [beforeMessageId] for the ones before that message, [before] or
+     *  [after] for the ones around an ISO UTC time, and with none of them the
+     *  first ones of the conversation. Marks the conversation read as a side
+     *  effect, except with [beforeMessageId]. */
+    open suspend fun thread(
         conversationId: Int?,
         to: Int?,
         before: String? = null,
         after: String? = null,
+        newest: Boolean = false,
+        beforeMessageId: Int? = null,
     ): ThreadPayload {
         val body = ArrayList<Pair<String, JsonValue>>()
         if (conversationId != null) {
@@ -43,6 +48,8 @@ class ConversationApi(val client: ApiClient) {
         }
         if (before != null) body.add("before" to JsonValue.Str(before))
         if (after != null) body.add("after" to JsonValue.Str(after))
+        if (newest) body.add("newest" to JsonValue.Bool(true))
+        if (beforeMessageId != null) body.add("before_message_id" to JsonValue.Num(beforeMessageId.toDouble()))
         val envelope = client.submitAction("conversation_thread", JsonValue.Obj(body))
         return ThreadPayload.from(envelope["data"]) ?: throw JoineryApiError.Malformed
     }

@@ -40,11 +40,11 @@ class ScrollDaddyHelper {
 	/**
 	 * What the block editor shows, in its order: set => group => key => its label
 	 * there, and 'type', the rules table the key belongs to (filter or service).
-	 * The lifestyle set follows the device's edit lock, the advanced set the plan
-	 * (editableSets()).
+	 * The general set is on every plan, the advanced set on the plans that have it
+	 * (hasAdvancedFilters()): its filters are getRestrictedFilters().
 	 */
 	public static $editor_groups = array(
-		'lifestyle' => array(
+		'general' => array(
 			'General' => array(
 				'porn' => array('label' => 'Adult content', 'type' => 'filter'),
 				'drugs' => array('label' => 'Illegal drugs', 'type' => 'filter'),
@@ -75,13 +75,13 @@ class ScrollDaddyHelper {
 				'telegram' => array('label' => 'Telegram', 'type' => 'service'),
 				'whatsapp' => array('label' => 'WhatsApp', 'type' => 'service'),
 			),
-		),
-		'advanced' => array(
 			'Ads & Trackers' => array(
 				'ads_small' => array('label' => 'Ads & Trackers (Light)', 'type' => 'filter'),
 				'ads_medium' => array('label' => 'Ads & Trackers (Balanced)', 'type' => 'filter'),
 				'ads' => array('label' => 'Ads & Trackers (Strict)', 'type' => 'filter'),
 			),
+		),
+		'advanced' => array(
 			'Malware & Phishing' => array(
 				'malware' => array('label' => 'Malware (Light)', 'type' => 'filter'),
 				'ip_malware' => array('label' => 'Malware (Balanced)', 'type' => 'filter'),
@@ -97,16 +97,9 @@ class ScrollDaddyHelper {
 		return array_keys(array_merge(...array_values(self::$editor_groups[$set])));
 	}
 
-	/**
-	 * Which sets of the block editor this member may edit on this device:
-	 * set => bool. The page draws its controls by it, and the save removes a rule
-	 * the form did not send only where it says the form could.
-	 */
-	public static function editableSets($device, int $user_id): array {
-		return array(
-			'lifestyle' => (bool)$device->are_filters_editable(),
-			'advanced' => (bool)SubscriptionTier::getUserFeature($user_id, 'dns_filtering_scrolldaddy_advanced_filters', false),
-		);
+	/** Whether this member's plan has the advanced set of filters. */
+	public static function hasAdvancedFilters(int $user_id): bool {
+		return (bool)SubscriptionTier::getUserFeature($user_id, 'dns_filtering_scrolldaddy_advanced_filters', false);
 	}
 
 	public static $service_categories = array(

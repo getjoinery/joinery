@@ -16,6 +16,11 @@ $page_vars = process_logic(scheduled_block_edit_logic(array_merge($_GET, $_POST,
 	$tier = $page_vars['tier'];
 	$user = $page_vars['user'];
 	$session = SessionControl::get_instance();
+	// On a day this device's lock is closed, what the save would refuse is left out
+	// or disabled here. DeviceLock answers both.
+	$held = $page_vars['held'];
+	$stored = $page_vars['stored'];
+	$has_advanced = $page_vars['has_advanced'];
 
 	$is_edit = $block->key ? true : false;
 	$is_always_on = $is_edit && $block->get('sdb_is_always_on');
@@ -43,6 +48,7 @@ $page_vars = process_logic(scheduled_block_edit_logic(array_merge($_GET, $_POST,
 	$page->public_header($hoptions,NULL);
 
 	echo PublicPage::BeginPage($page_title, $hoptions);
+	echo $page->render_messages();
 
 	$name = 'New Device';
 	if($device->get('sdd_device_name')){
@@ -61,6 +67,9 @@ $page_vars = process_logic(scheduled_block_edit_logic(array_merge($_GET, $_POST,
 		</div>
 	</div>
 <?php
+	if($held){
+		echo '<div class="alert alert-warning" role="status">'.htmlspecialchars(DeviceLock::MESSAGE).'</div>';
+	}
 
 	$formwriter->hiddeninput('device_id', '', ['value' => $device->key]);
 	$formwriter->hiddeninput('action', '', ['value' => 'edit']);
@@ -89,18 +98,31 @@ $page_vars = process_logic(scheduled_block_edit_logic(array_merge($_GET, $_POST,
 			"16:00" => "4:00 PM", "17:00" => "5:00 PM", "18:00" => "6:00 PM", "19:00" => "7:00 PM",
 			"20:00" => "8:00 PM", "21:00" => "9:00 PM", "22:00" => "10:00 PM", "23:00" => "11:00 PM"
 		];
+		$start = (string)$block->get('sdb_schedule_start');
+		$end = (string)$block->get('sdb_schedule_end');
+		foreach(array($start, $end) as $time){
+			if(DeviceLock::minuteOfDay($time) !== null && !isset($time_options[$time])){
+				$time_options[$time] = date('g:i A', strtotime($time)); // set through the API
+			}
+		}
+		ksort($time_options);
+
+		// Whether the stored schedule may be given this day, start or end today
+		$may_become = function(array $change) use ($device, $session, $stored) {
+			return !DeviceLock::refuses($device, $session, $stored, array('schedule' => $change + $stored['schedule']) + $stored);
+		};
 
 		echo '<div class="row">';
 		echo '<div class="col-md-6">';
 		$formwriter->dropinput('start_time', 'Start Time', [
-			'options' => $time_options,
-			'value' => $block->get('sdb_schedule_start') ?: ''
+			'options' => array_filter($time_options, function($time) use ($may_become) { return $may_become(['start' => $time]); }, ARRAY_FILTER_USE_KEY),
+			'value' => $start
 		]);
 		echo '</div>';
 		echo '<div class="col-md-6">';
 		$formwriter->dropinput('end_time', 'End Time', [
-			'options' => $time_options,
-			'value' => $block->get('sdb_schedule_end') ?: ''
+			'options' => array_filter($time_options, function($time) use ($may_become) { return $may_become(['end' => $time]); }, ARRAY_FILTER_USE_KEY),
+			'value' => $end
 		]);
 		echo '</div>';
 		echo '</div>';
@@ -112,10 +134,24 @@ $page_vars = process_logic(scheduled_block_edit_logic(array_merge($_GET, $_POST,
 			'fri' => 'Friday', 'sat' => 'Saturday', 'sun' => 'Sunday',
 		);
 		$checked_days = $block->get('sdb_schedule_days') ? json_decode($block->get('sdb_schedule_days'), true) : array();
+		$fixed_days = array(); // ticked days that stay ticked, and others that stay off
+		foreach(array_keys($day_options) as $day){
+			$with_or_without = in_array($day, $stored['schedule']['days'], true)
+				? array_values(array_diff($stored['schedule']['days'], array($day)))
+				: array_merge($stored['schedule']['days'], array($day));
+			if(!$may_become(['days' => $with_or_without])){
+				$fixed_days[] = $day;
+			}
+		}
 		$formwriter->checkboxList('days_blocked', 'Days of the week', [
 			'options' => $day_options,
-			'checked' => $checked_days
+			'checked' => $checked_days,
+			'disabled' => $fixed_days
 		]);
+		foreach(array_intersect($checked_days, $fixed_days) as $day){
+			// A disabled box is not sent, and a day that is not sent is taken off
+			echo '<input type="hidden" name="days_blocked[]" value="'.htmlspecialchars($day).'">';
+		}
 
 		echo '<p>';
 		echo '<a href="#" data-sd-days="mon,tue,wed,thu,fri">Weekdays</a>';
@@ -132,17 +168,15 @@ $page_vars = process_logic(scheduled_block_edit_logic(array_merge($_GET, $_POST,
 	// always-on baseline would silently erase any "Block" override on a scheduled block.
 	// Scheduled blocks are an overrides list — only the rows the user has chosen to
 	// override against the always-on baseline are shown; "Add override" appends new rows.
-	// Which categories there are, and which of them this member may edit here, come
-	// from ScrollDaddyHelper: the save (scheduled_block_edit_logic) asks it the same.
-	$can_edit = ScrollDaddyHelper::editableSets($device, (int)$session->get_user_id());
-	$can_edit_main = $can_edit['lifestyle'];
-	$has_advanced = $can_edit['advanced'];
-	$lifestyle_groups = ScrollDaddyHelper::$editor_groups['lifestyle'];
+	// Which categories there are comes from ScrollDaddyHelper, as it does for the save
+	// (scheduled_block_edit_logic). On a locked day a category that is blocked stays
+	// blocked, and none can be set to Allow.
+	$general_groups = ScrollDaddyHelper::$editor_groups['general'];
 	$advanced_groups = ScrollDaddyHelper::$editor_groups['advanced'];
 
 	// Flatten metadata for quick lookup by key
 	$category_meta = [];
-	foreach($lifestyle_groups as $gname => $items){
+	foreach($general_groups as $gname => $items){
 		foreach($items as $k => $v){ $category_meta[$k] = $v + ['advanced' => false, 'group' => $gname]; }
 	}
 	foreach($advanced_groups as $gname => $items){
@@ -157,7 +191,7 @@ $page_vars = process_logic(scheduled_block_edit_logic(array_merge($_GET, $_POST,
 	// Renders a Block | Allow segmented radio. $allow_submit_value differs by mode:
 	//   always-on -> '' (so submitting "Allow" deletes the row, see resolver-merge note above)
 	//   scheduled -> '1' (explicit allow row, intentionally overrides always-on Block)
-	$render_segmented = function($key, $current_action, $allow_submit_value, $disabled = false) {
+	$render_segmented = function($key, $current_action, $allow_submit_value, $disabled = false) use ($held) {
 		$name = 'rule_' . $key;
 		$id_block = $name . '_block';
 		$id_allow = $name . '_allow';
@@ -166,10 +200,11 @@ $page_vars = process_logic(scheduled_block_edit_logic(array_merge($_GET, $_POST,
 		// No existing row -> default Allow (no row in DB == not blocked at the resolver)
 		if(!$is_block && !$is_allow){ $is_allow = true; }
 		$dis = $disabled ? ' disabled' : '';
+		$allow_dis = ($disabled || ($held && $is_block)) ? ' disabled' : '';
 		$h  = '<div class="sd-segmented" role="radiogroup">';
 		$h .= '<input type="radio" name="'.htmlspecialchars($name).'" id="'.htmlspecialchars($id_block).'" value="0"'.($is_block?' checked':'').$dis.'>';
 		$h .= '<label for="'.htmlspecialchars($id_block).'">Block</label>';
-		$h .= '<input type="radio" name="'.htmlspecialchars($name).'" id="'.htmlspecialchars($id_allow).'" value="'.htmlspecialchars((string)$allow_submit_value).'"'.($is_allow?' checked':'').$dis.'>';
+		$h .= '<input type="radio" name="'.htmlspecialchars($name).'" id="'.htmlspecialchars($id_allow).'" value="'.htmlspecialchars((string)$allow_submit_value).'"'.($is_allow?' checked':'').$allow_dis.'>';
 		$h .= '<label for="'.htmlspecialchars($id_allow).'">Allow</label>';
 		$h .= '</div>';
 		return $h;
@@ -177,40 +212,19 @@ $page_vars = process_logic(scheduled_block_edit_logic(array_merge($_GET, $_POST,
 
 	if($is_always_on){
 		// ===== ALWAYS-ON: BASELINE EDITOR (binary Block | Allow per category) =====
-		if($can_edit_main){
-			foreach($lifestyle_groups as $group_name => $items){
-				echo '<h5>'.htmlspecialchars($group_name).'</h5>';
-				echo '<div class="sd-rule-section">';
-				foreach($items as $key => $meta){
-					$cur = $lookup_action($key, $meta['type']);
-					echo '<div class="sd-rule-row sd-auto-save" data-key="'.htmlspecialchars($key).'" data-type="'.htmlspecialchars($meta['type']).'">';
-					echo '<span class="sd-rule-label">'.htmlspecialchars($meta['label']).'</span>';
-					echo $render_segmented($key, $cur, '');
-					echo '</div>';
-				}
+		foreach($general_groups + ($has_advanced ? $advanced_groups : array()) as $group_name => $items){
+			echo '<h5>'.htmlspecialchars($group_name).'</h5>';
+			echo '<div class="sd-rule-section">';
+			foreach($items as $key => $meta){
+				$cur = $lookup_action($key, $meta['type']);
+				echo '<div class="sd-rule-row sd-auto-save" data-key="'.htmlspecialchars($key).'" data-type="'.htmlspecialchars($meta['type']).'">';
+				echo '<span class="sd-rule-label">'.htmlspecialchars($meta['label']).'</span>';
+				echo $render_segmented($key, $cur, '');
 				echo '</div>';
 			}
+			echo '</div>';
 		}
-		else{
-			echo '<div class="alert alert-warning" role="alert">
-			  Since you have chosen to allow edits only on Sunday. Edits are disabled, except for ad and malware blocking.
-			</div>';
-		}
-
-		if($has_advanced){
-			foreach($advanced_groups as $group_name => $items){
-				echo '<h5>'.htmlspecialchars($group_name).'</h5>';
-				echo '<div class="sd-rule-section">';
-				foreach($items as $key => $meta){
-					$cur = $lookup_action($key, $meta['type']);
-					echo '<div class="sd-rule-row sd-auto-save" data-key="'.htmlspecialchars($key).'" data-type="'.htmlspecialchars($meta['type']).'">';
-					echo '<span class="sd-rule-label">'.htmlspecialchars($meta['label']).'</span>';
-					echo $render_segmented($key, $cur, '');
-					echo '</div>';
-				}
-				echo '</div>';
-			}
-		}
+		echo '<p id="sd-filter-error" class="text-danger" role="alert" hidden></p>';
 	}
 	else{
 		// ===== SCHEDULED: FILTERS LIST =====
@@ -236,15 +250,14 @@ $page_vars = process_logic(scheduled_block_edit_logic(array_merge($_GET, $_POST,
 		foreach($overrides as $key => $action){
 			$meta = $category_meta[$key];
 			$is_advanced = !empty($meta['advanced']);
-			// Editable when: $can_edit_main allows lifestyle edits, OR (advanced editing is gated only by tier)
-			$editable = $is_advanced ? $has_advanced : $can_edit_main;
+			$editable = !$is_advanced || $has_advanced;
 			echo '<div class="sd-rule-row sd-override-row" data-key="'.htmlspecialchars($key).'" data-advanced="'.($is_advanced?'1':'0').'">';
 			echo '<span class="sd-rule-label">'.htmlspecialchars($meta['label']).'</span>';
 			echo '<div class="sd-rule-controls">';
 			echo $render_segmented($key, $action, '1', !$editable);
-			if($editable || ($is_advanced && !$has_advanced)){
-				// Allow remove for editable rows always; for downgraded users, remove on
-				// advanced is the option-C escape hatch (visible + removable, not editable).
+			if(!$held || $action !== '0'){
+				// For downgraded users, remove on advanced is the option-C escape hatch
+				// (visible + removable, not editable).
 				echo '<button type="button" class="btn-remove-override" aria-label="Remove filter">&times;</button>';
 			}
 			echo '</div>';
@@ -254,32 +267,27 @@ $page_vars = process_logic(scheduled_block_edit_logic(array_merge($_GET, $_POST,
 
 		// Add picker — selecting a category auto-adds it (default action: Block).
 		// Categories already in the list are filtered out client-side.
-		if($can_edit_main || $has_advanced){
-			echo '<div id="sd-add-override" class="sd-add-override">';
-			echo '<select id="sd-add-category" aria-label="Add a filter">';
-			echo '<option value="">Add a filter…</option>';
-			$render_optgroup = function($groups, $is_advanced_group) use ($overrides, $can_edit_main, $has_advanced){
-				foreach($groups as $group_name => $items){
-					$g_html = '';
-					foreach($items as $k => $meta){
-						if(isset($overrides[$k])) continue; // already in list
-						if(!$is_advanced_group && !$can_edit_main) continue; // lifestyle locked
-						if($is_advanced_group && !$has_advanced) continue; // advanced gated
-						$g_html .= '<option value="'.htmlspecialchars($k).'" data-type="'.htmlspecialchars($meta['type']).'" data-advanced="'.($is_advanced_group?'1':'0').'">'.htmlspecialchars($meta['label']).'</option>';
-					}
-					if($g_html !== ''){
-						echo '<optgroup label="'.htmlspecialchars($group_name).'">'.$g_html.'</optgroup>';
-					}
+		echo '<div id="sd-add-override" class="sd-add-override">';
+		echo '<select id="sd-add-category" aria-label="Add a filter">';
+		echo '<option value="">Add a filter…</option>';
+		$render_optgroup = function($groups, $is_advanced_group) use ($overrides){
+			foreach($groups as $group_name => $items){
+				$g_html = '';
+				foreach($items as $k => $meta){
+					if(isset($overrides[$k])) continue; // already in list
+					$g_html .= '<option value="'.htmlspecialchars($k).'" data-type="'.htmlspecialchars($meta['type']).'" data-advanced="'.($is_advanced_group?'1':'0').'">'.htmlspecialchars($meta['label']).'</option>';
 				}
-			};
-			$render_optgroup($lifestyle_groups, false);
+				if($g_html !== ''){
+					echo '<optgroup label="'.htmlspecialchars($group_name).'">'.$g_html.'</optgroup>';
+				}
+			}
+		};
+		$render_optgroup($general_groups, false);
+		if($has_advanced){
 			$render_optgroup($advanced_groups, true);
-			echo '</select>';
-			echo '</div>';
 		}
-		else{
-			echo '<p class="text-muted"><em>Adding new filters is locked while accountability mode is active.</em></p>';
-		}
+		echo '</select>';
+		echo '</div>';
 	}
 
 	// Always-on edits save-on-change via AJAX, so the explicit submit button is unnecessary.
@@ -299,8 +307,9 @@ $page_vars = process_logic(scheduled_block_edit_logic(array_merge($_GET, $_POST,
 			foreach($domain_rules as $rule){
 				$rid = (int)$rule->key;
 				$host = htmlspecialchars($rule->get('sbr_hostname'));
-				$action_label = $rule->get('sbr_action') == 1 ? 'Allow' : 'Block';
-				echo '<tr data-rule-id="'.$rid.'"><td>'.$host.'</td><td>'.$action_label.'</td><td><button type="button" class="th-btn style5 sd-rule-delete dnsf-btn-danger" data-rule-id="'.$rid.'">Delete</button></td></tr>';
+				$is_allow_rule = $rule->get('sbr_action') == 1;
+				$delete_button = ($held && !$is_allow_rule) ? '' : '<button type="button" class="th-btn style5 sd-rule-delete dnsf-btn-danger" data-rule-id="'.$rid.'">Delete</button>';
+				echo '<tr data-rule-id="'.$rid.'"><td>'.$host.'</td><td>'.($is_allow_rule ? 'Allow' : 'Block').'</td><td>'.$delete_button.'</td></tr>';
 			}
 			if(count($domain_rules) == 0){
 				echo '<tr id="domain-rules-empty"><td colspan="3" class="text-muted">No custom rules yet.</td></tr>';
@@ -309,7 +318,7 @@ $page_vars = process_logic(scheduled_block_edit_logic(array_merge($_GET, $_POST,
 
 			echo '<div id="domain-rules-add" class="dnsf-rules-add">';
 			echo '<input type="text" id="sd-new-hostname" class="form-control dnsf-flex1" placeholder="example.com">';
-			echo '<select id="sd-new-action" class="form-control dnsf-w-auto"><option value="0">Block</option><option value="1">Allow</option></select>';
+			echo '<select id="sd-new-action" class="form-control dnsf-w-auto"><option value="0">Block</option>'.($held ? '' : '<option value="1">Allow</option>').'</select>';
 			echo '<button type="button" class="th-btn" id="sd-add-rule">Add</button>';
 			echo '</div>';
 			echo '<p id="sd-rule-error" class="text-danger dnsf-mt8" hidden></p>';
@@ -333,6 +342,6 @@ $page_vars = process_logic(scheduled_block_edit_logic(array_merge($_GET, $_POST,
 	'block_id'      => (int)$block->key,
 	'always_on'     => (bool)$is_always_on,
 	'category_meta' => (object)($category_meta ?? array()),
-	'can_edit_main' => !empty($can_edit_main),
-	'has_advanced'  => !empty($has_advanced),
+	'held'          => $held,
+	'has_advanced'  => $has_advanced,
 )), PageScript::src('plugins/dns_filtering/assets/js/scheduled-block-edit.js'); ?>

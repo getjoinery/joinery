@@ -14,6 +14,10 @@
  * Stripe/PayPal/App Store/Play webhooks, and the mobile claim actions) are all
  * store-side.
  *
+ * @version 1.11.0 - inRefundOf(): a refund made here tells its buyer in one email, so a tier of theirs it ends gets none
+ *                of its own
+ * @version 1.10.0 - a tier an admin gave by hand is kept: a plan that ends or moves leaves the member the higher of it and
+ *                what they pay for; paidTier(), for core's admin page; giveBackTier(): a suspended plan runs again
  * @version 1.9.2 - settleRefund() (was handleRefund()) settles and leaves the telling to its caller, so it can run in
  *                the write that marks the line
  * @version 1.9.1 - whether a line's whole price went back is asked of the line (OrderItem::refunded_in_full())
@@ -34,6 +38,11 @@
 require_once(PathHelper::getIncludePath('data/subscription_tiers_class.php'));
 
 class TierBilling {
+
+    /** @var int the member whose refund's own email tells what ended, while inRefundOf() runs; 0 for none */
+    private static $refund_of = 0;
+    /** @var array what ended or dropped for them meanwhile, each as settleTier() returns it */
+    private static $refund_changes = array();
 
     /**
      * Grant the product's subscription tier to the buyer on purchase.
@@ -196,9 +205,10 @@ class TierBilling {
     /**
      * A plan line has ended, or a tier bought once was refunded, and that was
      * saved: set the member's tier to the highest one they still pay for or
-     * have bought (highestTierStillPaidFor()), or to none when there is none. A
-     * line whose product grants no tier (hosting, our services) changes nothing. A tier an admin gave by hand is not told
-     * apart from a bought one: it goes when the member's plan line ends.
+     * have bought (highestTierStillPaidFor()) or that an admin gave them by
+     * hand (SubscriptionTier::GetGivenTier()), or to none when there is
+     * neither. A line whose product grants no tier (hosting, our services)
+     * changes nothing.
      *
      * Every place that marks a plan line ended calls this, itself or through
      * handleSubscriptionExpired(); a second call finds the tier settled and
@@ -214,7 +224,8 @@ class TierBilling {
             return null;
         }
         $from = SubscriptionTier::GetUserTier($user_id);
-        $to = self::highestTierStillPaidFor((int)$user_id, (int)$ended_line->key, (string)$ended_line->get('odi_stripe_subscription_id'));
+        $to = self::higher(self::highestTierStillPaidFor((int)$user_id, (int)$ended_line->key, (string)$ended_line->get('odi_stripe_subscription_id')),
+            SubscriptionTier::GetGivenTier($user_id));
         if (($from ? (int)$from->key : 0) === ($to ? (int)$to->key : 0)) {
             return null;
         }
@@ -237,18 +248,17 @@ class TierBilling {
      * A member's plan line was moved to the plan that grants $plan_tier, up or
      * down, by them or by its provider: set their tier to that one, or to a
      * higher one that something else of theirs pays for
-     * (highestTierStillPaidFor()). The right to it is the caller's: the
-     * member's own request, or the provider that moved the plan.
+     * (highestTierStillPaidFor()) or that an admin gave them by hand. The right
+     * to it is the caller's: the member's own request, or the provider that
+     * moved the plan.
      *
      * @param OrderItem $line the line that holds the new plan
      * @param string    $reference_type what the change log points at ('order', 'order_item'), with $reference_id
      * @return SubscriptionTier the tier the member holds after it
      */
     public static function settlePlanChange($user_id, $line, SubscriptionTier $plan_tier, string $reference_type, $reference_id): SubscriptionTier {
-        $to = self::highestTierStillPaidFor((int)$user_id, (int)$line->key);
-        if (!$to || $plan_tier->get('sbt_tier_level') >= $to->get('sbt_tier_level')) {
-            $to = $plan_tier;
-        }
+        $to = self::higher($plan_tier, self::higher(self::highestTierStillPaidFor((int)$user_id, (int)$line->key),
+            SubscriptionTier::GetGivenTier($user_id)));
         $from = SubscriptionTier::GetUserTier($user_id);
         if (!$from || (int)$from->key !== (int)$to->key) {
             // 'subscription_change' is the reason that permits a move in
@@ -258,6 +268,39 @@ class TierBilling {
             });
         }
         return $to;
+    }
+
+    /**
+     * PayPal took up again a plan line it had suspended: give its member the
+     * tier the line grants, unless they hold one as high. Throws when it could
+     * not, so the save it belongs to is undone and tried again.
+     */
+    public static function giveBackTier($line): void {
+        $user_id = (int)$line->get('odi_usr_user_id');
+        $tier = self::lineTier($line);
+        $held = $user_id ? SubscriptionTier::GetUserTier($user_id) : null;
+        if (!$user_id || !$tier || ($held && $held->get('sbt_tier_level') >= $tier->get('sbt_tier_level'))) {
+            return;
+        }
+        SystemBase::rule_checked_write(function () use ($tier, $user_id, $line) {
+            $tier->addUser($user_id, 'subscription_resumed', 'order_item', $line->key);
+        });
+    }
+
+    /** The highest tier a member's current plans pay for or they bought once, or null: what is theirs without a gift. */
+    public static function paidTier(int $user_id): ?SubscriptionTier {
+        return self::highestTierStillPaidFor($user_id, 0);
+    }
+
+    /** The tier an order line's product grants, or null. */
+    public static function lineTier($line): ?SubscriptionTier {
+        $product = Product::GetByColumn('pro_product_id', (int)$line->get('odi_pro_product_id'), true);
+        return $product ? SubscriptionTier::GetByColumn('sbt_subscription_tier_id', (int)$product->get('pro_sbt_subscription_tier_id')) : null;
+    }
+
+    /** The higher of two tiers, the first when they are as high; null when neither is one. */
+    private static function higher(?SubscriptionTier $one, ?SubscriptionTier $other): ?SubscriptionTier {
+        return !$one || ($other && $other->get('sbt_tier_level') > $one->get('sbt_tier_level')) ? $other : $one;
     }
 
     /**
@@ -285,11 +328,7 @@ class TierBilling {
                     continue;
                 }
             }
-            $product = new Product((int)$line->get('odi_pro_product_id'), TRUE);
-            $tier = SubscriptionTier::GetByColumn('sbt_subscription_tier_id', (int)$product->get('pro_sbt_subscription_tier_id'));
-            if ($tier && (!$highest || $tier->get('sbt_tier_level') > $highest->get('sbt_tier_level'))) {
-                $highest = $tier;
-            }
+            $highest = self::higher($highest, self::lineTier($line));
         }
         return $highest;
     }
@@ -333,6 +372,26 @@ class TierBilling {
     }
 
     /**
+     * Run $fn, a refund made here that tells member $user_id of it in one
+     * email: a tier of theirs that ends or drops meanwhile, by the refund or
+     * by the cancel that goes with it, gets no email of its own. Anybody else
+     * whose tier ends is told as ever.
+     *
+     * @return array{0: mixed, 1: array} what $fn answered, and each such change as settleTier() returns it
+     */
+    public static function inRefundOf(int $user_id, callable $fn): array {
+        self::$refund_of = $user_id;
+        self::$refund_changes = array();
+        try {
+            $answer = $fn();
+            return array($answer, self::$refund_changes);
+        } finally {
+            self::$refund_of = 0;
+            self::$refund_changes = array();
+        }
+    }
+
+    /**
      * Tell the member and the operator what settleTier() did, when the tier
      * ended or dropped. Never throws. Apart from settleTier() so a webhook can
      * settle in the transaction that saves the ended lines, and tell after it.
@@ -344,10 +403,16 @@ class TierBilling {
         }
         $was = $change['from'];
         $now = $change['to'];
+        $refund_tells = self::$refund_of > 0 && (int)$user_id === self::$refund_of;
+        if ($refund_tells) {
+            self::$refund_changes[] = $change;
+        }
 
         try {
             $user = new User($user_id, TRUE);
-            if ($user->key && $now) {
+            if ($refund_tells) {
+                // One email for one refund (RefundEmail).
+            } elseif ($user->key && $now) {
                 EmailSender::sendTemplate('subscription_downgraded', $user->get('usr_email'), [
                     'recipient' => $user->export_as_array(),
                     'tier_name' => $now->get('sbt_display_name'),

@@ -1,5 +1,7 @@
 <?php
 /**
+ * @version 1.9 - a code mailed to a mailbox of this site sets no password for an account a touch alone signs in; one
+ *                mailed to a recovery address elsewhere does
  * @version 1.8 - the two passwords are compared exactly: two number-like ones ('1e7', '10000000') are not the same
  * @version 1.7 - takes only a password reset code: a signup verification link sets no password
  * @version 1.6 - a reset code a DNS account recovery issued completes that recovery in the same save as the password
@@ -76,6 +78,17 @@ require_once(PathHelper::getIncludePath('includes/LogicResult.php'));
 			if ($reset_user->get('usr_password_exposed_time') !== NULL && !PlainHttpPassword::exposing_request()
 					&& $reset_user->check_password($input['usr_password'])) {
 				return LogicResult::error('Choose a password different from the one that crossed unprotected.');
+			}
+			// With no password on the account, whoever found its key is signed
+			// in by a touch, and can read a code mailed to a mailbox here; one
+			// mailed to a recovery address elsewhere stands. A DNS account
+			// recovery's code was not mailed.
+			$mailed_to = (string)Activation::getTempCodeInfo((string)$act_code, Activation::PASSWORD_RESET)->act_usr_email;
+			if ((string)$reset_user->get('usr_password') === '' && $session->only_touch_factors($reset_user)
+					&& class_exists('InboundEmailDomain') && InboundEmailDomain::isHostedEmailAddress($mailed_to)
+					&& DnsRecovery::waitForResetCode((string)$act_code) === null) {
+				return LogicResult::error('This code was sent to a mailbox on this site, and the key of this account can only confirm that you have it, not that it is you. '
+					. Passkey::TOUCH_ONLY_ADMIN);
 			}
 		}
 

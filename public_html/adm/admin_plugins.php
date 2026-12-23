@@ -1,5 +1,8 @@
 <?php
 /** @joinery-admin class=config */
+// @version 1.29 - a plugin whose files are missing says what becomes of it, and one that is off offers Uninstall
+// @version 1.28 - the question before an uninstall says when photos, earlier versions and search texts go too
+// @version 1.27 - Deactivate asks first, saying what stops and what stays
 // @version 1.26 - a plugin whose files were put back after its removal offers Install however long ago the removal was
 // @version 1.25 - an uninstalled plugin whose files root did not remove says so and offers Run removal again, host remover or not
 // @version 1.24 - a plugin the compatibility check found something missing for says what, where and in which plugin, with Keep it off, Switch on anyway and Dismiss
@@ -538,7 +541,15 @@ $page->begin_box(array('altlinks' => $altlinks));
                         $status_parts[] = Markup::of('<br><small class="text-muted">Data and files removed</small>');
                     }
                 } elseif (!$plugin['directory_exists']) {
-                    $status_parts[] = Markup::of('<br><small class="text-warning"><i class="fas fa-exclamation-triangle"></i> Directory missing</small>');
+                    $status_parts[] = Markup::format('<br><small class="text-warning"><i class="fas fa-exclamation-triangle"></i> %s</small>',
+                        $plugin['plugin'] && $plugin['plugin']->files_missing_since() !== ''
+                            ? 'Its files are missing, so it was switched off. Its records are kept, and it comes back on once its files are back.'
+                            : 'Its files are missing. Its records are kept.');
+                    $status_parts[] = Markup::format('<br><small class="text-muted">%s</small>', $plugin['plugin'] && $plugin['plugin']->receives_upgrades()
+                        ? 'The next upgrade fetches them, if the upgrade source has this plugin.'
+                        : 'Deploys leave this plugin alone, so put them back by hand.');
+                } elseif ($plugin['plugin'] && !$plugin['plugin']->is_active() && $plugin['plugin']->files_missing_since() !== '') {
+                    $status_parts[] = Markup::of('<br><small class="text-muted">It was switched off while its files were missing. They are back, and the next sync switches it on again.</small>');
                 }
 
                 // Show install error if any
@@ -630,7 +641,8 @@ $page->begin_box(array('altlinks' => $altlinks));
                     // Build actions array
                     $actions = array();
 
-                    $uninstall_warning = "This will drop all of this plugin's tables and delete its data now. The host removes the plugin files within a few minutes. This cannot be undone.";
+                    $uninstall_warning = "This will drop all of this plugin's tables and delete its data now.%s The host removes the plugin files within a few minutes. This cannot be undone.";
+                    $deactivate_warning = 'Its pages and background work stop. Its data stays.';
 
                     if ($plugin_status === Plugin::STATUS_UNINSTALLED && $files_back) {
                         $actions['Install'] = $act('Install', 'install');
@@ -650,7 +662,7 @@ $page->begin_box(array('altlinks' => $altlinks));
                             $actions['Repair'] = $act('Repair', 'repair_plugin');
                         }
                         if ($plugin['plugin']->is_active()) {
-                            $actions['Deactivate'] = $act('Deactivate', 'deactivate');
+                            $actions['Deactivate'] = $act('Deactivate', 'deactivate', $deactivate_warning);
                             if ($is_sandboxed) {
                                 $review_label = $waits_on_approval ? 'Review new permissions' : 'What it may do';
                                 $actions[$review_label] = $go($review_label, SandboxPluginManager::approvalUrl($plugin['name']));
@@ -665,7 +677,17 @@ $page->begin_box(array('altlinks' => $altlinks));
                                 $actions['Activate'] = $act('Activate', 'activate');
                             }
                             if (!$is_active_theme_provider) {
-                                $actions['Uninstall'] = $act('Uninstall', 'uninstall', $uninstall_warning);
+                                // Said only when uninstall has something of the kind to clear.
+                                $shared_rows = '';
+                                try {
+                                    if (!$is_sandboxed && PluginSharedRows::count($raw_name, $plugin['plugin']->get_plugin_metadata() ?? array())) {
+                                        $shared_rows = ' Photos, earlier versions and search texts of its records are deleted too.';
+                                    }
+                                } catch (Throwable $e) {
+                                    // Whose they are could not be told, and uninstall clears none then either.
+                                    error_log("Plugins page: shared rows of '$raw_name' could not be counted: " . $e->getMessage());
+                                }
+                                $actions['Uninstall'] = $act('Uninstall', 'uninstall', sprintf($uninstall_warning, $shared_rows));
                             }
                         }
                     }
@@ -742,6 +764,17 @@ $page->begin_box(array('altlinks' => $altlinks));
                         $action_cell = Markup::of('<span class="text-muted">Not published by the upgrade source</span>');
                     }
                     array_push($rowvalues, $action_cell);
+                } elseif ($plugin['plugin'] && !$plugin['plugin']->is_active()) {
+                    // Files gone and not uninstalled: whether its records go is
+                    // for a person to say.
+                    array_push($rowvalues, Markup::format('<div class="dropdown">'
+                        . '<button class="btn btn-soft-default dropdown-toggle" type="button" data-toggle="dropdown" aria-haspopup="true" aria-expanded="false">Actions</button>'
+                        . '<div class="dropdown-menu dropdown-menu-end py-0">%s</div></div>',
+                        Markup::of(AdminPage::action_button('Uninstall', '/admin/admin_plugins', array(
+                            'hidden'  => array('action' => 'uninstall', 'plugin_name' => (string)$plugin['name']),
+                            'class'   => 'dropdown-item',
+                            'confirm' => "This will drop all of this plugin's tables and delete its data now, with the photos, earlier versions and search texts of its records. This cannot be undone.",
+                        )))));
                 } else {
                     array_push($rowvalues, Markup::of('<em class="text-muted">N/A</em>'));
                 }

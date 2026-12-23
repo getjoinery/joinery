@@ -6,6 +6,7 @@
  * This class extracts the core functionality from update_database.php to make it
  * reusable for plugin installations and system repairs.
  *
+ * @version 1.11 - advanceSequence(): a sequence set forward to a number, for syncSequenceForward() and a plugin's install
  * @version 1.10 - schema work a page starts (plugin sync, install, activate) has no database time limits
  * @version 1.9 - isPrimaryKeyColumn() asks pg_catalog instead of information_schema, and a column whose nullability
  *                already matches its spec is not asked at all (a no-op plugin sync: ~22 s to ~4 s)
@@ -2089,16 +2090,27 @@ class DatabaseUpdater {
         // is_called=false means the NEXT nextval() returns last_value itself,
         // so the sequence is behind whenever max >= last_value in that state.
         $behind = $is_called ? ($max > $current) : ($max >= $current && $max > 0);
-        $advanced = false;
-        if ($behind && $apply) {
-            $q = $dblink->prepare("SELECT setval(:seq, :val, true)");
-            $q->bindValue(':seq', $sequence_name, PDO::PARAM_STR);
-            $q->bindValue(':val', $max, PDO::PARAM_INT);
-            $q->execute();
-            $advanced = true;
-        }
+        $advanced = $behind && $apply && self::advanceSequence($sequence_name, $max, $dblink);
 
         return ['current' => $current, 'is_called' => $is_called, 'max' => $max, 'behind' => $behind, 'advanced' => $advanced];
+    }
+
+    /**
+     * Set a sequence forward so that the next number it gives is above $number;
+     * one already there or past it is left alone, never moved backwards.
+     * syncSequenceForward() goes on from the numbers in a table; this goes on
+     * from a number the caller knows was given (a plugin's note, PluginInstallIdentity).
+     *
+     * @return bool whether it moved
+     */
+    public static function advanceSequence(string $sequence_name, int $number, $dblink): bool {
+        $q = $dblink->prepare("SELECT setval(:seq, :val, true) FROM {$sequence_name}
+            WHERE CASE WHEN is_called THEN last_value < :given ELSE last_value <= :given END AND :given > 0");
+        $q->bindValue(':seq', $sequence_name, PDO::PARAM_STR);
+        $q->bindValue(':val', $number, PDO::PARAM_INT);
+        $q->bindValue(':given', $number, PDO::PARAM_INT);
+        $q->execute();
+        return $q->fetchColumn() !== false;
     }
 
     /**

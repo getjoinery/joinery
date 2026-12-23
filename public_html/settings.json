@@ -1135,17 +1135,16 @@
     },
     {
       "name": "cookie_consent_mode",
-      "default": "auto",
+      "default": "gdpr",
       "group": "cookie_consent",
       "label": "Cookie consent mode",
       "type": "select",
       "options": {
         "off": "Off",
-        "auto": "Auto-detect by location (recommended)",
-        "gdpr": "GDPR (opt-in required)",
+        "gdpr": "Strict banner: ask first (GDPR, recommended)",
         "ccpa": "CCPA (opt-out)"
       },
-      "helptext": "Auto picks by visitor location. GDPR asks before setting cookies; CCPA offers an opt-out."
+      "helptext": "The strict banner asks before any tracking starts. CCPA tracks until the visitor opts out."
     },
     {
       "name": "default_email_template",

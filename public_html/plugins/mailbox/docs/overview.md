@@ -2197,7 +2197,15 @@ editor opens the owner's mail vault first (made on first use), then saves.
   DEK, fields re-framed, parts re-stored nameless, search text and manifest written,
   the raw dropped). A row that fails is stamped `iem_fortress_move_attempt_time` and
   passed by for an hour. The Fortress receipt and the mailbox banner count what is
-  left (`mailbox/fortress_backlog`). Standard → Fortress seals straight to the mail
+  left (`mailbox/fortress_backlog`), and the receipt lists the messages whose move
+  failed (`MailboxFortressLevel::notMoved()`: date, and sender and subject where they
+  can be shown). Each has a button that keeps it as it is, at the level it is stored
+  at (`fortress_keep_message` on the domain editor, own messages only, behind the same
+  second factor as the level change): the stamp becomes the last day there is
+  (`MailboxFortressLevel::KEPT`), no pass takes it, and the move counts as finished.
+  The Setup tab's "Mail sealed at rest" row then passes and says how many are kept and
+  how they are stored. A domain that leaves Fortress forgets it, so a later raise tries
+  every message again. Standard → Fortress seals straight to the mail
   key in one pass.
 - **Lower.** The level flips first, then the owner's browser moves each row's DEK to
   the server key (`JoinerySealed.changeCustody('mail')`, the core custody-change
@@ -4174,7 +4182,8 @@ place mail is read, by staff and members alike:
   confirmed oversight sees every mailbox plus **All mail** and **Unmatched**.
 - `?mailbox=N` opens on that mailbox instead of the last one viewed, when the
   viewer's rail holds it (the admin Accounts tab's **Read** buttons use it);
-  `?open=N` opens a conversation.
+  `?open=N` opens a conversation, and `?compose=ADDRESS` a new message to that
+  address (Messages uses it for **Send an email instead**).
 - `/plugins/mailbox/admin/admin_mailbox_reader` redirects here, carrying
   `mailbox` and `open`, so admin links land in the reader.
 - The page is for any signed-in member. A member with no grants gets a short "no mailboxes are assigned to your
@@ -4770,7 +4779,13 @@ confirm (hard-deletes the row, its attachment manifest, and the backing Files). 
 with `draft_id`, the draft **morphs into the Sent row** in place — direction flips, the
 final From alias/domain are written (a mid-draft From change files the Sent copy in the
 right mailbox), and the already-uploaded attachments are reused — or the draft is deleted
-in the Gmail pending-Sent-ingest case.
+in the Gmail pending-Sent-ingest case. One request at a time sends a draft. A send that
+names a draft which is no longer there sends nothing (`MailboxDraftRefusal`), since
+without the row it would leave out the attachments saved with it: HTTP 422 with
+`data.reason` `draft_sent` (it already went), `draft_gone` (sent or deleted elsewhere, or
+not this person's) or `draft_sending` (another request is sending it). What was typed
+stays in the compose window, which names the files to attach again and, once the writer
+confirms, sends the rest as a new message by leaving `draft_id` out.
 
 Attachments persist onto the draft on save; the save response returns the authoritative
 attachment list so the client never re-uploads bytes it already sent, and a saved chip's
@@ -5098,7 +5113,7 @@ The mailbox is exposed to API clients (the native mobile mail screens,
 | `thread_list` | Paged threads for a mailbox view — params `alias_id`, `q`, `unread_only`, `starred_only`, `spam`, `inbox`, `folder_id`, `drafts`, `page`; same row shapes as the web reader's list endpoint. `alias_id` takes a mailbox id, `unmatched:{domain_id}` for a domain's catch-all box, or nothing for all accessible mail |
 | `thread` | One full thread: messages with plain/HTML bodies, attachment manifest, and the thread's folder ids |
 | `thread_action` | The reader's full mutation set: `mark_read`/`mark_unread`, `star`/`unstar`, `archive`/`unarchive`, `delete`, `mark_spam`/`mark_not_spam`, `set_membership`, `create_folder` — targets `ids[]`, a `thread_key`, or `thread_keys[]` (the list's multi-select); `delete_label` takes no targets, just `folder_id` (the label) and `alias_id` |
-| `send` | Reply / reply-all / forward / new message as the mailbox — `source_id` or `alias_id`, plus optional `bcc`, `body_html`, `inline_manifest`, `draft_id` (morph a draft); plain JSON or multipart `attachments[]`; forwards re-attach the original's parts server-side |
+| `send` | Reply / reply-all / forward / new message as the mailbox — `source_id` or `alias_id`, plus optional `bcc`, `body_html`, `inline_manifest`, `draft_id` (morph a draft; one already sent or deleted is refused, `reason` `draft_sent`, `draft_gone` or `draft_sending`); plain JSON or multipart `attachments[]`; forwards re-attach the original's parts server-side |
 | `draft_save` / `draft_get` / `draft_delete` | Create/update, reopen, and discard a compose draft (multipart attachments + `inline_manifest` on save; save returns the persisted `attachments`/`inline` lists) |
 | `draft_attachment_delete` | Remove one saved attachment from a draft — `draft_id`, `attachment_id` (author-scoped, non-inline) |
 | `signature_save` | Save the caller's compose signature for one of their mailboxes |

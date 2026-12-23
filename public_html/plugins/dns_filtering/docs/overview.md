@@ -35,7 +35,7 @@ Three subscription tiers, set via `sbt_subscription_tiers.sbt_features` JSON on 
 
 **`scrolldaddy_custom_rules`** gates the ability to add/edit custom domain rules (the `sbr_*` table) in any block. The Custom Domain Rules section of the block editor is locked with an upsell prompt for free users.
 
-**`scrolldaddy_advanced_filters`** gates the "advanced" filter category rows (ads, malware, fake news, phishing). Category filters at the general level (social, gambling, adult, drugs, etc.) are **not gated** — see below.
+**`scrolldaddy_advanced_filters`** gates the "advanced" filter category rows (malware, phishing, fake news: `ScrollDaddyHelper::getRestrictedFilters()`, which the editor, the catalog and the save all follow). Category filters at the general level (ads, social, gambling, adult, drugs, etc.) are **not gated** — see below.
 
 **`scrolldaddy_max_scheduled_blocks`** counts only scheduled blocks (`sdb_is_always_on = false`). The always-on block is exempt — it always exists, one per device.
 
@@ -43,17 +43,33 @@ Three subscription tiers, set via `sbt_subscription_tiers.sbt_features` JSON on 
 
 Content-category filtering on the always-on block is intentionally ungated. ScrollDaddy's free tier supports people who need full-time category blocking (especially adult content) as a recovery aid — putting that behind a paywall is off-limits. See `specs/implemented/scrolldaddy_unified_blocks.md` for the full rationale.
 
+## The Sunday Lock
+
+A member may set a device so that it can be loosened only on Sundays (`sdd_allow_device_edits` off; "Only on Sundays" on the device page). `SdDevice::are_filters_editable()` says whether the lock is open: always with the setting on, on Sunday in the device's time zone, and for 24 hours after the device is created or activated.
+
+While it is closed the device can be made stricter and not looser. `DeviceLock` (`includes/DeviceLock.php`) is the one place that decides. Every action that changes a device, a schedule or a rule calls `DeviceLock::refuses()` with what it touches, before and after, ahead of any write, so the web and the API get one answer:
+
+| Refused while the lock is closed | Always allowed |
+|---|---|
+| Adding an Allow rule, setting a category or service to Allow | Adding a Block rule, blocking a category or service |
+| Deleting a Block rule, taking a blocked category or service away | Deleting an Allow rule, taking an Allow away |
+| Deleting a schedule, or changing its days or times so that it runs in fewer hours | Adding a schedule that only blocks |
+| Giving a schedule more hours while it has an Allow in it | Giving a schedule that only blocks more hours |
+| Deleting or deactivating the device, changing its time zone, switching the lock off | Renaming the device, switching the lock on |
+
+A change that is partly looser is refused whole, with `DeviceLock::MESSAGE`. The pages ask `DeviceLock` too, and leave out or disable what would be refused. The lock holds the device's own member: staff who may write another member's device are not held, and neither is a plan that ends. A new action that can loosen a device must ask it as well.
+
 ## Editor UI
 
 A single editor (`views/profile/scheduled_block_edit.php`) serves both always-on and scheduled blocks, with two render modes branching on `sdb_is_always_on`.
 
 **Always-on mode** — the baseline policy. Page title reads "Always-On Rules", name is fixed, schedule controls are hidden. Each category renders as a binary `Block | Allow` segmented radio. The form submits `'0'` for Block (writes/keeps an `action=0` row) and the empty string for Allow (deletes any existing row). **Critical:** "Allow" must mean "no row," not an explicit `action=1` row, because the resolver merge (`resolver.go:183-239`) unions `AllowKeys` from every active block to delete categories from the effective block set — an explicit allow row on always-on would silently erase a `Block` override on a scheduled block. The resolver default (no row → not blocked) gives free Allow on the baseline.
 
-**Scheduled mode** — an overrides list against the always-on baseline. Existing overrides render as one row each (category label + `Block | Allow` segmented radio + Remove button). Adding an override uses an inline `<select>`-into-list picker at the bottom (a category dropdown with `<optgroup>`s mirroring the always-on grouping, plus a `Block | Allow` action dropdown and an "Add override" button). Categories already overridden are filtered out of the picker. Empty list shows a muted "No overrides — this schedule uses your always-on rules" placeholder.
+**Scheduled mode** — an overrides list against the always-on baseline. Existing overrides render as one row each (category label + `Block | Allow` segmented radio + Remove button). A scheduled block needs at least one day, a start time and an end time: a save without them is refused, on the web and through the API, and the page keeps what was typed. Adding an override uses an inline `<select>`-into-list picker at the bottom (a category dropdown with `<optgroup>`s mirroring the always-on grouping, plus a `Block | Allow` action dropdown and an "Add override" button). Categories already overridden are filtered out of the picker. Empty list shows a muted "No overrides — this schedule uses your always-on rules" placeholder.
 
-**What a save removes** — the page draws controls only for the categories the member may edit on that device (`ScrollDaddyHelper::editableSets()`: the lifestyle set follows the Sunday lock, the advanced set the plan), and what it does not draw is not sent. `scheduled_block_edit_logic.php` asks the same function: a category that was not sent loses its rule only where the page could have edited it, and every other rule stays, including one for a category the editor never shows. A category sent as the empty string loses its rule.
+**What a save removes** — the page draws controls only for the categories the member's plan has (`ScrollDaddyHelper::$editor_groups`: the general set is on every plan, the advanced set follows `ScrollDaddyHelper::hasAdvancedFilters()`), and what it does not draw is not sent. `scheduled_block_edit_logic.php` asks the same function: a category that was not sent loses its rule only where the page could have edited it, and every other rule stays, including one for a category the editor never shows. A category sent as the empty string loses its rule. `SdScheduledBlock::rules_if_saved()` is that reading: the lock is asked about its answer, and `save_rules()` writes it.
 
-**Tier downgrade behavior** (option C): when a user with existing advanced-filter overrides (ads, malware, fakenews, typo — the `advanced` set of `ScrollDaddyHelper::$editor_groups`) loses `scrolldaddy_advanced_filters`, the rows render in the override list with a **disabled** segmented radio (cannot edit action) but a **working** Remove button. Remove appends `<input name="remove_advanced_keys[]">` to the form so `scheduled_block_edit_logic.php` can explicitly delete the row. The picker excludes advanced filters for downgraded users, so they can't add new ones.
+**Tier downgrade behavior** (option C): when a user with existing advanced-filter overrides (malware, fakenews, typo — the `advanced` set of `ScrollDaddyHelper::$editor_groups`) loses `scrolldaddy_advanced_filters`, the rows render in the override list with a **disabled** segmented radio (cannot edit action) but a **working** Remove button. Remove appends `<input name="remove_advanced_keys[]">` to the form so `scheduled_block_edit_logic.php` can explicitly delete the row. The picker excludes advanced filters for downgraded users, so they can't add new ones.
 
 Custom domain rules render at the bottom of the editor with inline add/delete via the `dns_filtering/block_rule_add` and `dns_filtering/block_rule_delete` API actions, decoupled from the main save button — adding rules is iterative, while category toggles are set-and-forget.
 
@@ -180,6 +196,7 @@ Only a machine key scoped to this action can call it (`requires_scoped_key`; see
 - **API actions:** `POST /api/v1/action/dns_filtering/{scan_url|test_domain|purge_querylog|block_rule_add|block_rule_delete|block_filter_set}` — the editor's page JS calls these with the browser-session credential; each has a `_logic_descriptor()` on its logic file
 - **Resolver snapshot & keys:** `plugins/dns_filtering/logic/resolver_snapshot_logic.php`, `resolver_key_issue_logic.php`, `resolver_key_revoke_logic.php`, `includes/DnsResolverAccess.php`, `includes/settings_actions.php`
 - **Blocklist sources:** `plugins/dns_filtering/blocklist_sources.json`, read by `includes/BlocklistSources.php`
+- **Sunday lock:** `plugins/dns_filtering/includes/DeviceLock.php`
 - **Category list & API exports:** `plugins/dns_filtering/includes/ScrollDaddyHelper.php` (`$filters`, `$services`, `exportDevice()`, `exportBlock()`, `getHardBlockHostnames()`)
 - **DNS resolver source:** `/home/user1/scrolldaddy-dns/` (Go)
 

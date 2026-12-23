@@ -33,6 +33,12 @@
  *    POSTs, cancel or change one, or ask Stripe to.
  *  - **The day a changed plan is paid to is stored in UTC** (B558), whatever
  *    PHP's zone is.
+ *  - **A change made at once takes a waiting cancel back**, in the one request
+ *    that changes the price, and the page says so before the button is pressed.
+ *  - **A tier an admin gave by hand is kept** when a paid plan ends or moves,
+ *    and goes when an admin takes it away.
+ *  - **The page names both plans** when the one held is not the one the
+ *    subscription is for.
  *
  * Stripe is a stand-in HTTP client. Every row is made inside one transaction
  * and rolled back.
@@ -70,6 +76,7 @@ class PcStripe implements \Stripe\HttpClient\ClientInterface {
 	public $prices = array();     // price id => price array
 	public $schedule = null;
 	public $status = 'active';
+	public $cancels = array();    // subscription id => when it ends: 'period_end', or a day of its own
 	public $asked = array();      // [method path, params]
 	public function calls(): array { return array_column($this->asked, 0); }
 	public function request($method, $absUrl, $headers, $params, $hasFile, $apiMode = 'v1') {
@@ -103,14 +110,28 @@ class PcStripe implements \Stripe\HttpClient\ClientInterface {
 				return array(json_encode(array('error' => array('type' => 'invalid_request_error',
 					'message' => 'The subscription is managed by the subscription schedule ' . $this->schedule))), 400, array());
 			}
+			$sub = basename($path);
+			if (isset($params['cancel_at'], $params['cancel_at_period_end'])) {
+				return array(json_encode(array('error' => array('type' => 'invalid_request_error',
+					'message' => 'You cannot set `cancel_at` when `cancel_at_period_end` is set'))), 400, array());
+			}
+			if (isset($params['cancel_at_period_end'])) {
+				if (filter_var($params['cancel_at_period_end'], FILTER_VALIDATE_BOOLEAN)) { $this->cancels[$sub] = 'period_end'; }
+				elseif (($this->cancels[$sub] ?? '') === 'period_end') { unset($this->cancels[$sub]); }
+			} elseif (isset($params['cancel_at']) && $params['cancel_at'] === '') {
+				unset($this->cancels[$sub]);
+			}
+			$ends = $this->cancels[$sub] ?? null;
+			$period_end = time() + 30 * 86400;
 			foreach ((array)($params['items'] ?? array()) as $change) {
 				if (isset($this->items[$change['id']])) { $this->items[$change['id']] = $this->prices[$change['price']]; }
 			}
 			$data = array();
 			foreach ($this->items as $id => $price) { $data[] = array('id' => $id, 'object' => 'subscription_item', 'price' => $price); }
-			return $answer(array('id' => basename($path), 'object' => 'subscription', 'status' => $method === 'delete' ? 'canceled' : $this->status,
-				'schedule' => $this->schedule, 'cancel_at_period_end' => filter_var($params['cancel_at_period_end'] ?? false, FILTER_VALIDATE_BOOLEAN),
-				'canceled_at' => $method === 'delete' ? time() : null, 'current_period_end' => time() + 30 * 86400,
+			return $answer(array('id' => $sub, 'object' => 'subscription', 'status' => $method === 'delete' ? 'canceled' : $this->status,
+				'schedule' => $this->schedule, 'cancel_at_period_end' => $ends === 'period_end',
+				'cancel_at' => $ends === 'period_end' ? $period_end : $ends,
+				'canceled_at' => $method === 'delete' || $ends !== null ? time() : null, 'current_period_end' => $period_end,
 				'items' => array('object' => 'list', 'data' => $data)));
 		}
 		return array(json_encode(array('error' => array('type' => 'invalid_request_error', 'message' => 'not in this test: ' . $path))), 400, array());
@@ -482,6 +503,177 @@ $visit('POST', 'change-tier', array('action' => 'cancel'));
 check(pc_lines($sender)[0][3] === 'canceled' && pc_tier_of($sender) === 0 && $changes() === array('delete /v1/subscriptions/sub_pc_m_' . $run),
 	'a cancel sent by the page\'s button ends the plan at Stripe', json_encode(array(pc_lines($sender), pc_tier_of($sender), $changes())));
 check(array_column($sent, 0) === array('subscription_cancelled'), 'with its email', json_encode(array_column($sent, 0)));
+
+// ---------------------------------------------------------------------------
+section('A plan changed at once while its cancel waits carries on');
+
+/** What the change-tier page says when it is opened: [its text, the card of each tier with a button to press => its message]. */
+$opened = function () use ($visit): array {
+	$cards = array();
+	foreach (change_tier_logic(array())->data['tier_display_data'] as $card) {
+		if ($card['button_enabled']) { $cards[(int)$card['tier']->key] = $card['message']; }
+	}
+	return array(html_entity_decode(strip_tags($visit('GET', 'change-tier', array())), ENT_QUOTES), $cards);
+};
+$words = 'Choosing this plan takes back your cancellation. It renews until you cancel it.';
+/** A member on the middle plan whose cancel waits, at Stripe and here: for the period's end, or for $day. */
+$leaving = function (string $name, $day = 'period_end') use ($member, $stripe) {
+	list($user, $plan) = $member($name);
+	$stripe->cancels[(string)$plan->get('odi_stripe_subscription_id')] = $day;
+	$plan->set('odi_subscription_cancel_at_period_end', $day === 'period_end');
+	$plan->set('odi_subscription_cancelled_time', gmdate('Y-m-d H:i:s', $day === 'period_end' ? time() + 20 * 86400 : $day));
+	$plan->save();
+	$stripe->asked = array();
+	return array($user, (string)$plan->get('odi_stripe_subscription_id'));
+};
+/** The changes asked of subscription $sub: the parameters of each. */
+$asked_to_change = function (string $sub) use ($stripe): array {
+	return array_values(array_map(function ($a) { return $a[1]; }, array_filter($stripe->asked, function ($a) use ($sub) {
+		return $a[0] === 'post /v1/subscriptions/' . $sub;
+	})));
+};
+/** The member's newest line: [product, when its subscription ends, whether a cancel waits]. */
+$newest = function ($user): array {
+	$l = (new MultiOrderItem(array('user_id' => (int)$user->key), array('order_item_id' => 'DESC')))->first();
+	return array((int)$l->get('odi_pro_product_id'), $l->get('odi_subscription_cancelled_time'), (bool)$l->get('odi_subscription_cancel_at_period_end'));
+};
+$to_high = array('action' => 'upgrade', 'product_id' => (int)$high_product->key, 'product_version_id' => (int)$high_month->key);
+$to_low = array('action' => 'downgrade', 'product_id' => (int)$low_product->key, 'product_version_id' => (int)$low_month->key);
+
+list($up, $sub) = $leaving('up');
+list($text, $cards) = $opened();
+check(($cards[(int)$high->key] ?? null) === $words && strpos($text, $words) !== false, 'the page says an upgrade takes the cancel back, before it is pressed',
+	json_encode($cards));
+check(($cards[(int)$low->key] ?? null) === '', 'and says no such thing of a downgrade at the period\'s end', json_encode($cards));
+$sent = array();
+$done = change_tier_logic($to_high)->data;
+$asks = $asked_to_change($sub);
+check(count($asks) === 1 && isset($asks[0]['items']) && ($asks[0]['cancel_at_period_end'] ?? null) === 'false' && !isset($stripe->cancels[$sub]),
+	'one request to Stripe changes the price and takes the cancel back', json_encode($asks));
+check($newest($up) === array((int)$high_product->key, null, false) && array_column($sent, 0) === array('subscription_upgraded'),
+	'the new plan has no end, as its email\'s next billing date says', json_encode(array($newest($up), array_column($sent, 0))));
+check(strpos($done['success_message'] ?? '', 'Your cancellation was taken back') !== false && !$done['has_cancelled_subscription'] && !$done['show_reactivate_button'],
+	'the page says the cancel was taken back, and offers no way to take it back again',
+	json_encode(array($done['success_message'] ?? $done['error_message'] ?? null, $done['has_cancelled_subscription'], $done['show_reactivate_button'])));
+
+list($dated, $sub) = $leaving('day', time() + 9 * 86400);
+change_tier_logic($to_high);
+$asks = $asked_to_change($sub);
+check(count($asks) === 1 && isset($asks[0]['items']) && ($asks[0]['cancel_at'] ?? null) === '' && !isset($stripe->cancels[$sub]) && $newest($dated)[1] === null,
+	'so is an end on a day of its own, set in Stripe\'s dashboard', json_encode(array($asks, $newest($dated))));
+
+harness_set_setting_mem('subscription_downgrade_timing', 'immediate');
+list($down, $sub) = $leaving('down');
+list(, $cards) = $opened();
+$done = change_tier_logic($to_low)->data;
+$asks = $asked_to_change($sub);
+harness_set_setting_mem('subscription_downgrade_timing', 'end_of_period');
+check(($cards[(int)$low->key] ?? null) === $words && count($asks) === 1 && ($asks[0]['cancel_at_period_end'] ?? null) === 'false'
+	&& $newest($down) === array((int)$low_product->key, null, false) && strpos($done['success_message'] ?? '', 'Your cancellation was taken back') !== false,
+	'a downgrade at once does the same, and says so', json_encode(array($cards, $asks, $newest($down), $done['success_message'] ?? $done['error_message'] ?? null)));
+
+$member('stay');
+list($text, $cards) = $opened();
+check(array_unique(array_values($cards)) === array(''), 'a member who has not cancelled is told nothing of it', json_encode($cards));
+$done = change_tier_logic($to_high)->data;
+check(($done['success_message'] ?? '') === 'Successfully upgraded to ' . $high->get('sbt_display_name'), 'before or after', $done['success_message'] ?? $done['error_message'] ?? '');
+list(, $sub) = $leaving('cycle');
+(new StripeHelper())->change_subscription($sub, 'si_plan', 'price_pc_' . $mid_year->key);
+check(isset($stripe->cancels[$sub]) && array_keys($asked_to_change($sub)[0]) === array('items'), 'a new price asked for alone leaves the cancel waiting',
+	json_encode($asked_to_change($sub)));
+
+// ---------------------------------------------------------------------------
+section('A tier given by hand outlasts a paid plan');
+
+$admin = make_user_row('pc-admin-' . $run, 10);
+$given_of = function ($user): int { $t = SubscriptionTier::GetGivenTier((int)$user->key); return $t ? (int)$t->key : 0; };
+/** A member given $given by hand, who then buys $plan: [user, the plan's line]. */
+$given_member = function (string $name, SubscriptionTier $given, Product $plan) use ($run, $admin) {
+	$user = make_user_row('pc-given-' . $name . '-' . $run);
+	SystemBase::rule_checked_write(function () use ($given, $user, $admin) { $given->giveByHand((int)$user->key, (int)$admin->key); });
+	pc_as($user);
+	$line = pc_line($user, $plan, array('odi_stripe_subscription_id' => 'sub_pc_given_' . $name . $run));
+	SystemBase::rule_checked_write(function () use ($user, $plan, $line) { TierBilling::handleProductPurchase($user, $plan, $line, $line->get_order()); });
+	return array($user, $line);
+};
+list($gifted, $line) = $given_member('under', $mid, $high_product);
+check(pc_tier_of($gifted) === (int)$high->key && $given_of($gifted) === (int)$mid->key, 'a member given the middle plan who buys the higher one has that, and the gift is remembered',
+	json_encode(array(pc_tier_of($gifted), $given_of($gifted))));
+$sent = array();
+$over($line);
+$expire($gifted, $line);
+check(pc_tier_of($gifted) === (int)$mid->key && $given_of($gifted) === (int)$mid->key, 'when the paid plan ends they are back on the one they were given', (string)pc_tier_of($gifted));
+check(array_column($sent, 0) === array('subscription_downgraded') && $sent[0][2]['tier_name'] === $mid->get('sbt_display_name'), 'and the email names it', json_encode(array_column($sent, 0)));
+$again = pc_line($gifted, $low_product, array('odi_stripe_subscription_id' => 'sub_pc_given_again' . $run));
+$over($again);
+$expire($gifted, $again);
+check(pc_tier_of($gifted) === (int)$mid->key, 'however many plans of theirs end', (string)pc_tier_of($gifted));
+
+list($gifted, $line) = $given_member('over', $high, $mid_product);
+check(pc_tier_of($gifted) === (int)$high->key, 'a cheaper plan bought takes nothing from a member given the higher one', (string)pc_tier_of($gifted));
+SystemBase::rule_checked_write(function () use ($gifted, $line, $low) { TierBilling::settlePlanChange((int)$gifted->key, $line, $low, 'order_item', $line->key); });
+check(pc_tier_of($gifted) === (int)$high->key, 'nor does that plan moved lower by its provider', (string)pc_tier_of($gifted));
+
+$stripe->items = array('si_plan' => $stripe->prices['price_pc_' . $mid_month->key]);
+$stripe->schedule = null;
+list($text, ) = $opened();
+$both = 'You have ' . $high->get('sbt_display_name') . '. The subscription you manage on this page is for ' . $mid->get('sbt_display_name') . '.';
+check(strpos(preg_replace('/\s+/', ' ', $text), $both) !== false, 'the page names the plan they have and the one their subscription is for', trim(preg_replace('/\s+/', ' ', substr($text, (int)strpos($text, 'Choose Your'), 300))));
+$card = array();
+foreach (change_tier_logic(array())->data['tier_display_data'] as $c) { $card[(int)$c['tier']->key] = array($c['button_text'], $c['button_enabled'], $c['is_current'], $c['is_paid_for']); }
+check($card[(int)$high->key] === array('Current Plan', false, true, false) && $card[(int)$mid->key] === array('Your Subscription', false, false, true),
+	'the card of the one they pay for says so, with nothing to press', json_encode(array($card[(int)$high->key], $card[(int)$mid->key])));
+
+harness_set_setting_mem('subscription_downgrade_timing', 'immediate');
+$done = change_tier_logic($to_low)->data;
+harness_set_setting_mem('subscription_downgrade_timing', 'end_of_period');
+check(pc_tier_of($gifted) === (int)$high->key && strpos($done['success_message'] ?? '', 'You keep ' . $high->get('sbt_display_name') . ', which was given to you.') !== false,
+	'their own downgrade leaves the given plan, and says why', $done['success_message'] ?? $done['error_message'] ?? '');
+
+// Given before gifts were remembered: the change log knows (store_005).
+$store_005 = array_column(include PathHelper::getIncludePath('plugins/store/migrations/migrations.php'), 'up', 'id')['store_005_tiers_given_by_hand_before'];
+$forgotten = function ($user) use ($store_005, $given_of, $db): array {
+	$db->prepare('UPDATE grm_group_members SET grm_sbt_subscription_tier_id_given = NULL WHERE grm_foreign_key_id = ?')->execute(array((int)$user->key));
+	$before = $given_of($user);
+	$store_005(DbConnector::get_instance(), (int)$user->key);
+	return array($before, $given_of($user));
+};
+$early = make_user_row('pc-early-' . $run);
+SystemBase::rule_checked_write(function () use ($mid, $early, $admin) { $mid->giveByHand((int)$early->key, (int)$admin->key); });
+check($forgotten($early) === array(0, (int)$mid->key), 'a plan given before gifts were remembered is remembered from the change log', json_encode($forgotten($early)));
+list($bought, ) = $given_member('bought', $low, $high_product);
+check($forgotten($bought) === array(0, 0) && pc_tier_of($bought) === (int)$high->key, 'a member whose newest change is a purchase has nothing marked as given');
+pc_as($gifted);
+
+/** An admin's page about $user, as text. */
+$admin_page = function ($user, string $page = 'admin_tier_edit', string $id = 'user_id') use ($admin): string {
+	$kept = array($_GET, $_SESSION, $_SERVER);
+	pc_as($admin);
+	$_SESSION['permission'] = 10;
+	$_GET = array($id => (string)$user->key);
+	$_SERVER['REQUEST_METHOD'] = 'GET';
+	$_SERVER['REQUEST_URI'] = '/admin/' . $page . '?' . $id . '=' . $user->key;
+	ob_start();
+	try { include(PathHelper::getIncludePath('adm/' . $page . '.php')); }
+	finally { $html = (string)ob_get_clean(); list($_GET, $_SESSION, $_SERVER) = $kept; }
+	return preg_replace('/\s+/', ' ', html_entity_decode(strip_tags($html), ENT_QUOTES));
+};
+$text = $admin_page($gifted);
+check(strpos($text, 'Given by hand: ' . $high->get('sbt_display_name')) !== false && strpos($text, $low->get('sbt_display_name') . ' (Level 9300), the plan they bought') !== false,
+	'the admin\'s page says the plan was given by hand, and which one they bought', substr($text, (int)strpos($text, 'Change Subscription Tier'), 600));
+$text = $admin_page($gifted, 'admin_user', 'usr_user_id');
+check(preg_match('/' . preg_quote($high->get('sbt_display_name'), '/') . '[^,]{0,20}, given by hand/', $text) === 1, 'so does the user\'s own page, beside the plan',
+	substr($text, max(0, (int)strpos($text, $high->get('sbt_display_name')) - 100), 300));
+
+SystemBase::rule_checked_write(function () use ($low, $gifted, $admin) { $low->giveByHand((int)$gifted->key, (int)$admin->key); });
+check(pc_tier_of($gifted) === (int)$low->key && $given_of($gifted) === 0, 'an admin who chooses the plan they pay for takes the given one away', json_encode(array(pc_tier_of($gifted), $given_of($gifted))));
+check(strpos($admin_page($gifted), 'Given by hand:') === false, 'and the page says nothing is given any more');
+list($text, ) = $opened();
+check(strpos($text, 'Current tier: ' . $low->get('sbt_display_name')) !== false && strpos($text, 'The subscription you manage') === false, 'with one plan held and paid for, the page names one');
+$line = (new MultiOrderItem(array('user_id' => (int)$gifted->key), array('order_item_id' => 'DESC')))->first();
+$over($line);
+$expire($gifted, $line);
+check(pc_tier_of($gifted) === 0, 'and that one goes with its subscription', (string)pc_tier_of($gifted));
 
 section('A plan moved to a lower one leaves the higher tier they also pay for');
 

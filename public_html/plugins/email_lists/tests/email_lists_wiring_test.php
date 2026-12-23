@@ -64,6 +64,12 @@ $on_list = function (User $u) use ($list): bool {
 	return (bool)$list->is_user_in_list($u->key);
 };
 
+section('The list form');
+require_once(__DIR__ . '/../../../tests/lib/page.php');
+list($form, , $form_errors) = harness_page_in_child('plugins/email_lists/admin/admin_mailing_list_edit.php', array(
+	'get' => array('mlt_mailing_list_id' => (int)$list->key), 'user' => (int)make_user('WiringAdmin', 10)->key, 'level' => 10));
+check(strpos($form, 'name="mlt_name"') !== false && strpos($form, 'mlt_tier_min_level') === false, 'offers no plan limit, which nothing would keep', substr($form_errors, -300));
+
 section('G5: the registration box');
 ob_start();
 $fw = new FormWriterV2HTML5('form1');

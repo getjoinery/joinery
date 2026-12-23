@@ -147,9 +147,13 @@ function admin_event_edit_logic(array $input): LogicResult {
 		}
 
 		if($input['evt_is_accepting_signups'] && !$input['evt_external_register_link']){
-			//CHECK THAT THERE IS AN ASSOCIATED PRODUCT
+			//CHECK THAT THERE IS AN ASSOCIATED PRODUCT, THE EVENT'S OWN OR A BUNDLE'S
 			$products = new MultiProduct(array('fulfillment_provider' => 'event_registration', 'fulfillment_ref' => $event->key));
 			$numproducts = $products->count_all();
+			foreach ($event->key && !$numproducts ? new MultiGroupMember(array('foreign_key_id' => $event->key)) : array() as $in_group) {
+				$numproducts += (new MultiProduct(array('fulfillment_provider' => 'event_registration',
+					'pro_grp_group_id' => (int)$in_group->get('grm_grp_group_id'))))->count_all();
+			}
 			if(!$numproducts){
 				$input['evt_is_accepting_signups'] = 0;
 				SessionControl::get_instance()->save_message(new DisplayMessage(

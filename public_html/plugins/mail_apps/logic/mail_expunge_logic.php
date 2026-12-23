@@ -3,10 +3,11 @@
  * mail_apps/mail_expunge — carry out the \Deleted messages in a folder (IMAP
  * EXPUNGE), or only those in a UID set (UID EXPUNGE). In Trash that deletes
  * for good; in a label it takes the label off; in Drafts it deletes the
- * draft; anywhere else it moves the message to Trash. Answers the numbers
- * expunged.
+ * draft; anywhere else it moves the message to Trash, unless the person just
+ * copied it from there to a label (MailAppMutations::copiedToLabel()), when
+ * it is archived. Answers the numbers expunged.
  *
- * @version 1.0.0
+ * @version 1.0.1 - comment: a message just copied to a label is archived
  */
 
 function mail_expunge_logic(array $input): LogicResult {

@@ -20,6 +20,7 @@ class GroupMember extends SystemBase {	public static $prefix = 'grm';
 
 	protected static $foreign_key_actions = [
 		'grm_grp_group_id' => ['action' => 'cascade'],
+		'grm_sbt_subscription_tier_id_given' => ['action' => 'null'],
 	];
 
 	// AI auto-discovery (read)
@@ -50,6 +51,9 @@ class GroupMember extends SystemBase {	public static $prefix = 'grm';
   0 => 'grm_foreign_key_id',
 )),
 	    'grm_foreign_key_id' => array('type'=>'int8'),
+	    // On a member's subscription tier membership alone: the tier an admin gave them by hand
+	    // (SubscriptionTier::GetGivenTier()), which may be a lower one than this group's.
+	    'grm_sbt_subscription_tier_id_given' => array('type'=>'int4'),
 	);	
 
 	function save($debug = false) {

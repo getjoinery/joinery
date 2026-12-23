@@ -34,6 +34,8 @@
  * nothing: with no hosted_plan_state there is no notice, which is what keeps a
  * self-hosted install silent.
  *
+ * @version 1.10 - a site that only rents backup storage is told, as a hosted one is, that its backups are off until its
+ *                recovery key exists (an allowance row marked backs_up)
  * @version 1.9 - a services site told its email is pending (a pending allowance row) counts as included and being set up
  * @version 1.8 - includedMailPending() and includedMailPendingLine(): a hosted site whose included email is still being
  *                set up says that, wherever it would otherwise ask for a mail provider
@@ -82,6 +84,8 @@ class HostedPlanNotice {
 	 * The states in which the management node backs this site up. Every one of
 	 * those backups seals to the site's own proven recovery key and none runs
 	 * without it, so in these states a missing key means no backups at all.
+	 * A site renting services is backed up only while backup storage is one of
+	 * them: backupKeyMissing() reads that off its allowance rows.
 	 */
 	const BACKED_UP_STATES = array('trial', 'subscribed', 'grace');
 
@@ -173,15 +177,28 @@ class HostedPlanNotice {
 	}
 
 	/**
-	 * Is this a site the management node backs up that holds no proven
-	 * recovery key — so the backups the plan includes are not happening?
+	 * Is this a site whose hosting or services include backups, and which
+	 * holds no proven recovery key — so those backups are not happening?
 	 */
 	public static function backupKeyMissing(): bool {
-		if (!in_array(self::state(), self::BACKED_UP_STATES, true)) {
+		if (!in_array(self::state(), self::BACKED_UP_STATES, true) && !self::rentsBackups()) {
 			return false;
 		}
 		require_once(PathHelper::getIncludePath('includes/BackupRecoveryKey.php'));
 		return !BackupRecoveryKey::is_ready();
+	}
+
+	/** Does this site rent backup storage that is switched on? Its row says so (backs_up). */
+	private static function rentsBackups(): bool {
+		if (self::state() !== self::STATE_SERVICES) {
+			return false;
+		}
+		foreach (self::allowances() as $row) {
+			if (!empty($row['backs_up'])) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	/**
@@ -272,6 +289,8 @@ class HostedPlanNotice {
 				'service'      => (string)($entry['service'] ?? ''),
 				// Paid for and still being set up by the management node.
 				'pending'      => !empty($entry['pending']),
+				// Backup storage this site rents, switched on.
+				'backs_up'     => !empty($entry['backs_up']),
 				'action_label' => (string)($entry['action_label'] ?? ''),
 				'action_url'   => (string)($entry['action_url'] ?? ''),
 				'second_label' => (string)($entry['second_label'] ?? ''),

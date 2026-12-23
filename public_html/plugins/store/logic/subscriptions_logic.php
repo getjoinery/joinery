@@ -32,9 +32,10 @@ require_once(PathHelper::getIncludePath('includes/LogicResult.php'));
 	$page_vars['user'] = $user;
 
 	// Subscriptions the buyer still has: active, or cancelled to end at a
-	// period end still to come (billed through it, and shown with that date).
+	// period end still to come (billed through it, and shown with that date),
+	// or suspended by PayPal, which can take it up again until it is cancelled.
 	$active_subscriptions = new MultiOrderItem(
-	array('user_id' => $user->key, 'is_current_subscription' => true), //SEARCH CRITERIA
+	array('user_id' => $user->key, 'is_current_subscription' => true, 'with_suspended' => true), //SEARCH CRITERIA
 	array('order_item_id' => 'DESC'),  // SORT, SORT DIRECTION
 	15, //NUMBER PER PAGE
 	NULL //OFFSET
@@ -67,7 +68,7 @@ require_once(PathHelper::getIncludePath('includes/LogicResult.php'));
 	$search_criteria['user_id'] = $session->get_user_id();
 	// Orders that were paid. A declined card leaves an attempt on record for
 	// the store's own pages; to the buyer it is not an order they made.
-	$search_criteria['ord_status'] = Order::STATUS_PAID;
+	$search_criteria['paid'] = true;
 
 	$orders = new MultiOrder(
 		$search_criteria,

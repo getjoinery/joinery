@@ -18,7 +18,8 @@
  * brings it back. Leaving a group is a membership change and lives in
  * messenger_group.
  *
- * @version 1.2.1
+ * @version 1.2.2
+ * @changelog 1.2.2 - email_url comes from MessengerFederation::emailUrl()
  * @changelog 1.2.1 - opening a conversation, reacting and delete-for-everyone run under rule_checked_write()
  * @changelog 1.2.0 - protection turns on the Nothing leaves unsealed add-on (sealed_exits_only)
  * @changelog 1.1.0 - Reachability spec: local addresses resolve internally (R1), `fresh` re-checks past the capability cache (rate-limited)
@@ -66,7 +67,7 @@ function messenger_action_logic(array $input): LogicResult {
 	// conversation lookup because neither starts from one.
 	if ($action === 'reachability' || $action === 'open_remote') {
 		$address = strtolower(trim((string)($input['address'] ?? '')));
-		$email_url = '/profile/mailbox/mailbox?compose=' . rawurlencode($address);
+		$email_url = MessengerFederation::emailUrl($address);
 
 		// An address on this site's own mail domains resolves internally and
 		// never goes over the wire (spec R1). It either names a member — one

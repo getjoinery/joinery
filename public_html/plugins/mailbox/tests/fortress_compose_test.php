@@ -23,11 +23,15 @@
  *  - a Fortress draft is sent from what the browser posts, never morphed, and
  *    a draft is refused by a mailbox of the other custody.
  *
- * The send itself (a transport, uploaded files) is walked in the browser; the
+ *  - sent (EmailSender::$capture, nothing leaves), the draft is gone and a
+ *    second send of it is refused as already sent.
+ *
+ * A send with uploaded files is walked in the browser; the
  * Sent copy's shape is pinned by fortress_ingest.
  *
  * Run: php tests/run.php test-db --filter=fortress_compose
  *
+ * @version 1.3 - a second send of a sent Fortress draft is refused
  * @version 1.2 - post-quantum sealing: keys from generateKeypair() (X-Wing), v2 seal prefixes
  * @version 1.1 - review of 2026-09-27: a plaintext draft on a Fortress mailbox stays one (B2, B9)
  * @version 1.0
@@ -262,6 +266,30 @@ try {
 	$hollow_row = $drafts->saveFortressDraft(array('alias_id' => $alias_id, 'mode' => 'new'));
 	check(MailboxDrafts::isHollowDraft(new InboundEmailMessage(intval($hollow_row['draft_id']), TRUE)),
 		'a draft the first Fortress call made is hollow');
+
+	$went = 0;
+	EmailSender::$capture = function () use (&$went) { $went++; return true; };
+	$press = function () use ($sender, $alias_id, $id): array {
+		return $sender->send(array('mode' => 'new', 'alias_id' => $alias_id, 'draft_id' => $id, 'to' => 'pat@elsewhere.example',
+			'subject' => 'Re: Plans', 'body_html' => '<p>Words</p>'));
+	};
+	$noted = function () use ($id): array {
+		$q = DbConnector::get_instance()->get_db_link()->prepare("SELECT rql_request_log_id FROM rql_request_logs
+			WHERE rql_feature = 'mailbox_draft_sent' AND rql_key = ?");
+		$q->execute(array((string)$id));
+		return $q->fetchAll(PDO::FETCH_COLUMN);
+	};
+	try {
+		$sent = $press();
+		foreach ($noted() as $log_id) { harness_register_model('RequestLog', intval($log_id)); }
+		check($went === 1 && intval($sent['outbound_id'] ?? 0) > 0 && !(new InboundEmailMessage($id, TRUE))->key,
+			'a Fortress draft is sent, and is gone', json_encode($sent));
+		$again = '';
+		try { $press(); } catch (MailboxSenderException $e) { $again = (string)($e->reason ?? get_class($e)); }
+		check($went === 1 && $again === 'draft_sent', 'a second send of it sends nothing and says it was sent', $again);
+	} finally {
+		EmailSender::$capture = null;
+	}
 
 	$src_file = file_get_contents(PathHelper::getIncludePath('plugins/mailbox/includes/MailboxSender.php'));
 	check(strpos($src_file, "\$params['upload_count']") !== false, 'a send says how many files it posted, and a short count is refused');

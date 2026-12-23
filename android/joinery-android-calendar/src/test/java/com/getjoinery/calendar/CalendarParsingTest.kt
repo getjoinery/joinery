@@ -57,6 +57,22 @@ class CalendarParsingTest {
         }
     }
 
+    /** A cancelled or tentative item carries its word; an answer that does not
+     *  say (a site on an older version) reads as confirmed. */
+    @Test
+    fun itemStatusParses() {
+        fun item(status: String) =
+            CalItem.from(JsonValue.parse("{\"start\": \"2026-07-01 14:00:00\"$status}"))!!
+        val cancelled = item(", \"status\": \"cancelled\"")
+        assertTrue(cancelled.isCancelled)
+        assertEquals("Cancelled", cancelled.statusWord)
+        val tentative = item(", \"status\": \"tentative\"")
+        assertTrue(tentative.isTentative)
+        assertEquals("Tentative", tentative.statusWord)
+        assertNull(item(", \"status\": \"confirmed\"").statusWord)
+        assertNull(item("").statusWord)
+    }
+
     @Test
     fun entryFixtureParses() {
         val detail = CalEntryDetail.from(fixtureData("calendar_entry"))!!

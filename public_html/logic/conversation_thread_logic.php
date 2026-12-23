@@ -5,12 +5,18 @@
  * POST /api/v1/action/conversation_thread (session key). Params:
  * conversation_id (existing thread) OR to (compose-mode dedup — returns
  * the existing 1:1 conversation with that user if one exists, otherwise
- * an empty compose-mode payload); before / after (ISO UTC cursors, 50
- * messages per page). Marks the conversation read up to now
- * (cnp_last_read_time). The participant checks are conversation_logic.php's.
+ * an empty compose-mode payload); and which 50 messages, oldest first:
+ *   newest              the last 50. has_more: older ones exist
+ *   before_message_id   the 50 before that message. has_more: older ones exist
+ *   before / after      the 50 before or after an ISO UTC time
+ *   none of these       the first 50. has_more: newer ones exist
+ * Marks the conversation read up to now (cnp_last_read_time), except when
+ * paging back with before_message_id: those are messages the reader already
+ * passed. The participant checks are conversation_logic.php's.
  * A protected conversation's messages are the words while the reader's vault is
  * open, and "Protected message" while it is locked, as in the inbox.
  *
+ * @version 1.1.0 - newest and before_message_id: a client opens on the last messages and pages back; a call with neither is answered as ever
  * @version 1.0.2 - a sealed body is opened through the model, and never answered as stored
  * @version 1.0.1
  */
@@ -102,7 +108,15 @@ function conversation_thread_logic(array $input): LogicResult {
 	$params = array($conversation_id);
 	$order = 'ASC';
 
-	if (!empty($input['before'])) {
+	$before_message_id = (int)($input['before_message_id'] ?? 0);
+
+	if ($before_message_id > 0) {
+		// By place, not by time: two messages can share a second.
+		$where[] = '(msg_sent_time, msg_message_id) < (SELECT msg_sent_time, msg_message_id FROM msg_messages
+				WHERE msg_message_id = ? AND msg_cnv_conversation_id = ?)';
+		array_push($params, $before_message_id, $conversation_id);
+		$order = 'DESC';
+	} elseif (!empty($input['before'])) {
 		$where[] = 'msg_sent_time < ?';
 		$params[] = (string)$input['before'];
 		$order = 'DESC'; // fetch the most recent page below the cursor, then reverse to chronological order
@@ -110,6 +124,8 @@ function conversation_thread_logic(array $input): LogicResult {
 		$where[] = 'msg_sent_time > ?';
 		$params[] = (string)$input['after'];
 		$order = 'ASC';
+	} elseif (!empty($input['newest'])) {
+		$order = 'DESC';
 	}
 
 	$dbconnector = DbConnector::get_instance();
@@ -146,7 +162,7 @@ function conversation_thread_logic(array $input): LogicResult {
 		);
 	}
 
-	// Mark the conversation read.
+	// Mark the conversation read, unless this is an older page of one already open.
 	$participants = new MultiConversationParticipant(
 		array('conversation_id' => $conversation_id, 'user_id' => $current_user_id)
 	);
@@ -154,9 +170,11 @@ function conversation_thread_logic(array $input): LogicResult {
 	$is_muted = false;
 	if ($participants->count() > 0) {
 		$my_participant = $participants->get(0);
-		$my_participant->set('cnp_last_read_time', gmdate('Y-m-d H:i:s'));
-		// Observation: that it was read, on the view that read it.
-		SystemBase::server_initiated_write(function () use ($my_participant) { $my_participant->save(); });
+		if (!$before_message_id) {
+			$my_participant->set('cnp_last_read_time', gmdate('Y-m-d H:i:s'));
+			// Observation: that it was read, on the view that read it.
+			SystemBase::server_initiated_write(function () use ($my_participant) { $my_participant->save(); });
+		}
 		$is_muted = (bool)$my_participant->get('cnp_is_muted');
 	}
 	$_SESSION['message_unread_count'] = null;
@@ -178,12 +196,14 @@ function conversation_thread_logic_descriptor() {
 	return [
 		'auth' => ['min_user_permission' => 0],
 		'requires_session' => true,
-		'description' => 'One conversation\'s messages, cursor-paginated; marks it read. Given `to` instead of conversation_id, dedups to an existing 1:1 conversation for compose mode.',
+		'description' => 'One conversation\'s messages, 50 to a page: the oldest page, the newest one (newest), or the one before a message (before_message_id); marks it read, except when paging back. Given `to` instead of conversation_id, dedups to an existing 1:1 conversation for compose mode.',
 		'input' => [
 			'conversation_id' => ['type' => 'int', 'required' => false, 'label' => 'Conversation ID'],
 			'to' => ['type' => 'int', 'required' => false, 'label' => 'Recipient user ID (compose mode)'],
 			'before' => ['type' => 'string', 'required' => false, 'label' => 'Cursor: messages sent before this time'],
 			'after' => ['type' => 'string', 'required' => false, 'label' => 'Cursor: messages sent after this time'],
+			'newest' => ['type' => 'bool', 'required' => false, 'label' => 'Open on the newest page instead of the oldest'],
+			'before_message_id' => ['type' => 'int', 'required' => false, 'label' => 'Page back from this message'],
 		],
 	];
 }

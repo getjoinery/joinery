@@ -69,6 +69,9 @@ function passkey_register_verify_logic(array $input): LogicResult {
 		'vault_activated' => $vault_activated,
 		'vault_activation_error' => $vault_activation_error,
 		'became_second_factor' => !$had_second_factor && $session->user_has_second_factor($user),
+		// A key that can only be touched protects password sign-in and confirms
+		// nothing sensitive: the page says that an app is needed for the rest.
+		'touch_only' => $passkey->touch_only(),
 	]);
 }
 

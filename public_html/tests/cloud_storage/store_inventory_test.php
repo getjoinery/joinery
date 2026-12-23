@@ -16,9 +16,12 @@
  *   - it is due once a day, continued while in progress, idle in between
  *   - a pass is taken a slice per tick, leaving a cursor, and a row that
  *     recovers between slices leaves the list
- *   - a bucket that does not answer its ping stalls the tick and names nothing
- *     missing; a HEAD that says absent is asked twice; with no store
+ *   - a bucket that does not answer its ping has none of its files checked or
+ *     called missing; a HEAD that says absent is asked twice; with no store
  *     configured every row is counted as unchecked
+ *   - of two stores, one silent: the other's files are all checked and the pass
+ *     finishes, the silent one is named and keeps its place, and its check goes
+ *     on from there when it answers, however many days later
  *   - the summary counts how many of the missing a backup storage holds, and the
  *     sentence reads the way the pages say it
  *   - a Bring them back's names leave the missing list; the panel renders the
@@ -29,6 +32,7 @@
  *
  * Run: php tests/cloud_storage/store_inventory_test.php
  *
+ * @version 1.3 - a file store that does not answer holds up only its own files, and is named
  * @version 1.2 - a file with no driver for its file store is counted unchecked, in those words
  * @version 1.1 - one file store: one driver, rows carry no visibility
  * @version 1.0
@@ -60,11 +64,14 @@ $driver = $store;
 
 CloudStoreInventory::$test_hooks = array(
 	'record' => array(),
-	'rows'   => function ($after, $limit) use (&$rows) {
+	'rows'   => function ($after, $limit, $target_id) use (&$rows) {
 		$out = array();
-		foreach ($rows as $r) { if ($r['id'] > $after) { $out[] = $r; } }
+		foreach ($rows as $r) {
+			if ($r['id'] > $after && ($target_id === null || (int)($r['target_id'] ?? 0) === $target_id)) { $out[] = $r; }
+		}
 		return array_slice($out, 0, $limit);
 	},
+	'name'   => function ($target_id) { return array(0 => 'The store', 1 => 'Current', 2 => 'Older')[$target_id]; },
 	'driver' => function () use (&$driver) { return $driver; },
 );
 harness_defer(function () { CloudStoreInventory::$test_hooks = array('record' => array()); });
@@ -130,9 +137,11 @@ $mute = new class extends InMemoryBlobDriver {
 };
 $driver = $mute;
 $r = CloudStoreInventory::tick('2026-09-22 04:01:00', 60);
-check($r['status'] === 'waiting' && strpos($r['message'], 'the file store did not answer') !== false, 'the tick waits and says so', json_encode($r));
+check($r['status'] === 'waiting' && $r['silent'] === array('The store')
+	&& strpos($r['message'], 'the file store "The store" has not answered since 2026-09-22 04:01 UTC') !== false, 'the tick waits and names it', json_encode($r));
 $rec = $record();
-check(is_array($rec['pass']) && $rec['pass']['cursor'] === 0 && $rec['pass']['missing'] === array(), 'nothing was checked and nothing called missing', json_encode($rec['pass']));
+check($rec['last']['checked'] === 0 && array_keys($rec['last']['missing']) === array('e.bin') && $rec['last']['behind'][0]['cursor'] === 0,
+	'nothing was checked and nothing more called missing', json_encode($rec['last']));
 $driver = $store;
 
 // Absent is asked twice before it counts.
@@ -168,6 +177,93 @@ $driver = $store;
 $rec = $record(); $rec['last']['finished'] = '2026-09-20 00:00:00'; CloudStoreInventory::write($rec);
 $r = CloudStoreInventory::tick('2026-09-22 05:30:00', 60);
 check($r['status'] === 'finished' && $record()['last']['checked'] === 7, 'with the store back every row is checked', json_encode($r));
+
+// ─────────────────────────────────────────────────────────────────────────────
+section('Two stores, one of them silent');
+
+$site_record = $record();
+$one_store = $rows;
+CloudStoreInventory::write(CloudStoreInventory::blank_record());
+$rows = array();
+foreach (array(10 => 2, 20 => 1, 30 => 2, 40 => 1, 50 => 2, 60 => 1) as $id => $target_id) {
+	$rows[] = array('id' => $id, 'name' => "f$id", 'target_id' => $target_id, 'remote_key' => "f$id", 'size' => 3);
+}
+$current = new InMemoryBlobDriver(); $current->objects = array('f20' => 'abc', 'f60' => 'abc');   // f40 is lost
+$older   = new InMemoryBlobDriver(); $older->objects   = array('f10' => 'abc', 'f50' => 'abc');   // f30 is lost
+$silent  = array();
+CloudStoreInventory::$test_hooks['driver'] = function ($target_id) use (&$silent, $mute, $current, $older) {
+	return in_array($target_id, $silent, true) ? $mute : ($target_id === 1 ? $current : $older);
+};
+$panel = function () use ($record) {
+	return CloudStoreInventoryPanel::render(CloudStoreInventory::summary($record(), array()), CloudStoreInventoryPanel::SOURCE_NONE, '/admin/admin_cloud_storage');
+};
+
+// The older store goes silent after its first file was checked.
+$r = CloudStoreInventory::tick('2026-10-01 03:00:00', 60, 1);
+check($r['status'] === 'running' && $record()['pass']['cursor'] === 10, 'its first file is checked');
+$silent = array(2);
+$r = CloudStoreInventory::tick('2026-10-01 03:01:00');
+$last = $record()['last'];
+check($record()['pass'] === null && $last['checked'] === 4 && array_keys($last['missing']) === array('f40'),
+	'every file of the store that answers is checked, and its lost one found', json_encode($last));
+check($r['status'] === 'waiting' && $r['silent'] === array('Older')
+	&& strpos($r['message'], '4 offloaded files checked, 1 missing') !== false && strpos($r['message'], '"Older" has not answered since 2026-10-01 03:01 UTC') !== false,
+	'the task says what was checked and which store is silent', json_encode($r));
+check($last['behind'][2]['cursor'] === 20, 'its place is before its first file not checked', json_encode($last['behind']));
+check(strpos($panel(), 'alert-warning') !== false && strpos($panel(), 'The file store &quot;Older&quot; has not answered since 2026-10-01 03:01 UTC') !== false,
+	'and so does the page', $panel());
+$current->objects['f40'] = 'abc';
+$clear = $record(); $clear['last']['missing'] = array();
+$html = CloudStoreInventoryPanel::render(CloudStoreInventory::summary($clear, array()), CloudStoreInventoryPanel::SOURCE_NONE, '/admin/admin_cloud_storage');
+check(strpos($html, 'All present.') === false, 'with no file missing it does not say that all are present', $html);
+$r = CloudStoreInventory::tick('2026-10-01 03:16:00');
+check($r['status'] === 'waiting' && $r['checked'] === 0 && $r['silent'] === array('Older')
+	&& strpos($r['message'], 'since 2026-10-01 03:01 UTC') !== false, 'asked again and silent still: named, with the same since', json_encode($r));
+
+// The next day's pass checks the rest again and keeps the place.
+$r = CloudStoreInventory::tick('2026-10-02 03:16:00');
+$last = $record()['last'];
+check($last['checked'] === 3 && $last['missing'] === array() && $last['finished'] === '2026-10-02 03:16:00' && $r['silent'] === array('Older'),
+	'a day later the rest is checked again', json_encode($last));
+check($last['behind'][2]['since'] === '2026-10-01 03:01:00' && $last['behind'][2]['cursor'] === 20, 'and the silent store keeps its place and its since', json_encode($last['behind']));
+
+// It answers: its check goes on from its place, a slice a tick, and is over.
+$silent = array();
+$r = CloudStoreInventory::tick('2026-10-02 03:31:00', 60, 1);
+check($r['status'] === 'running' && $r['checked'] === 1 && $r['silent'] === array() && $record()['last']['behind'][2]['cursor'] === 30,
+	'it answers: its check goes on at the first file it had not reached', json_encode($r));
+check(CloudStoreInventory::summary($record(), array())['running'], 'the page says a check is running');
+$r = CloudStoreInventory::tick('2026-10-02 03:46:00');
+$last = $record()['last'];
+check($r['status'] === 'finished' && $r['checked'] === 1 && $last['behind'] === array() && array_keys($last['missing']) === array('f30') && $last['checked'] === 5,
+	'and finishes, its lost file found', json_encode($last));
+check(CloudStoreInventory::tick('2026-10-02 04:01:00')['status'] === 'idle', 'then nothing runs until the next day');
+
+// Silent from the start: what was known missing from it stays known.
+$silent = array(2);
+$r = CloudStoreInventory::tick('2026-10-03 03:16:00');
+check(array_keys($record()['last']['missing']) === array('f30') && $r['silent'] === array('Older'), 'a file known missing from a silent store stays on the list', json_encode($record()['last']));
+$older->objects['f30'] = 'abc';
+$r = CloudStoreInventory::tick('2026-10-04 03:16:00', 60, 1);
+check($r['status'] === 'running' && $r['silent'] === array('Older'), 'a pass over several ticks names it in each', json_encode($r));
+$silent = array();
+$r = CloudStoreInventory::tick('2026-10-04 03:17:00', 60, 1);
+check($r['status'] === 'running' && $r['silent'] === array(), 'and stops once it answers', json_encode($r));
+CloudStoreInventory::tick('2026-10-04 03:18:00');
+check($record()['last']['missing'] === array() && $record()['last']['checked'] === 6, 'until the store answers and has it', json_encode($record()['last']));
+check(strpos($panel(), 'All present.') !== false, 'and then all are present');
+
+// A silent store is waited for longer than the tick may spend on files.
+$slow = new class extends InMemoryBlobDriver {
+	public function ping(): array { usleep(400000); return array('ok' => false, 'message' => 'timed out'); }
+};
+CloudStoreInventory::$test_hooks['driver'] = function ($target_id) use ($slow, $current) { return $target_id === 1 ? $current : $slow; };
+$r = CloudStoreInventory::tick('2026-10-05 03:18:00', 0.3);
+check($r['status'] === 'waiting' && $r['checked'] === 3, 'the time spent waiting for it is not taken from the others', json_encode($r));
+
+$rows = $one_store;
+CloudStoreInventory::$test_hooks['driver'] = function () use (&$driver) { return $driver; };
+CloudStoreInventory::write($site_record);
 
 // ─────────────────────────────────────────────────────────────────────────────
 section('The summary and the sentence');

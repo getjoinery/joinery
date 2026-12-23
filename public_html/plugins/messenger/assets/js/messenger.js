@@ -11,7 +11,8 @@
  * with a conversation open, slow on the list alone, paused while the tab is
  * hidden, and poked immediately after the member does something.
  *
- * @version 1.4.3
+ * @version 1.4.4
+ * @changelog 1.4.4 - A message that did not reach the other site offers a link that opens a new email to that person, where the member can write mail here
  * @changelog 1.4.3 - A message that could not be delivered says so in words beside its mark; an open chat shows a waiting message arrive or fail; a chat opened by its address is kept up to date like one picked from the list; a send brings what arrived before it, and lands in the chat it was sent in
  * @changelog 1.4.2 - The last member leaving a protected group is asked before it is deleted
  * @changelog 1.4.1 - People picker heads the member's saved addresses 'From your contacts'
@@ -563,11 +564,19 @@
 			tick.title = 'Delivered to the other site';
 		} else if (message.delivery_state === 'failed') {
 			tick.innerHTML = ICONS.warn;
-			// Said in words: a phone has no hover. Where nothing may leave
-			// unsealed, email is not offered as the way round.
+			// Said in words: a phone has no hover. Email is offered only where it
+			// can be sent: the member has a mailbox here (the peer's email_url),
+			// and the conversation lets things leave unsealed.
+			var said = node('span', null, 'Not delivered to the other site.');
 			var conversation = conversationById(state.openId);
-			tick.appendChild(node('span', null, 'Not delivered to the other site.'
-				+ (conversation && !conversation.sealed_exits_only ? ' You can send an email instead.' : '')));
+			var peer = conversation && !conversation.sealed_exits_only ? (conversation.remote_peers || [])[0] : null;
+			if (peer && peer.email_url) {
+				var email = node('a', null, 'Send an email instead');
+				email.href = peer.email_url;
+				said.appendChild(document.createTextNode(' '));
+				said.appendChild(email);
+			}
+			tick.appendChild(said);
 		} else {
 			tick.innerHTML = ICONS.clock;
 			tick.title = 'Waiting to reach the other site';

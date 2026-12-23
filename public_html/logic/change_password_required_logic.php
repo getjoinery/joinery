@@ -2,6 +2,8 @@
 /**
  * /change-password-required: an account flagged to choose its own password does so here.
  *
+ * @version 1.5 - an account whose keys can only be touched gives its current password too: a key alone may have opened
+ *               this session, and must not choose the password that goes with it
  * @version 1.4 - afterwards only someone who may open the users page goes to it; anyone else goes home
  * @version 1.3 - also asks for a password that crossed plain http (usr_password_exposed_time), on HTTPS only,
  *               and says why
@@ -46,7 +48,25 @@ function change_password_required_logic(array $input): LogicResult{
 		? 'You signed in before this site had a secure connection, so your password crossed the internet unprotected. Choose a new one.'
 		: '';
 
+	// Such an account's key signs in on a touch, and password plus touch set up
+	// its authenticator app (PasskeyService::verifyAppSetup()). Whoever found
+	// the key would hold both. It has no step-up to ask for instead.
+	$page_vars['ask_current'] = $session->only_touch_factors($user);
+
 	if (!empty($_POST)) {
+		if ($page_vars['ask_current']) {
+			$row = ['user_id' => (int)$user->key, 'key' => 'app_setup:' . (int)$user->key];
+			list($max, $seconds) = SecondFactorCode::ACCOUNT;
+			if (!RequestLogger::rate_limit_state('totp', $max, $seconds, false, null, $row['key'])['allowed']) {
+				return LogicResult::error('Too many attempts. Please wait a few minutes and try again.');
+			}
+			$current = is_string($input['current_password'] ?? null) ? $input['current_password'] : '';
+			if ($current === '' || (string)$user->get('usr_password') === '' || !$user->check_password($current)) {
+				RequestLogger::log('totp', 'password_required', false, $row);
+				return LogicResult::error('That is not your current password. If you do not know it, log out and use Forgot Password.');
+			}
+		}
+
 		// Validate passwords
 		if (empty($input['new_password'])) {
 			return LogicResult::error('Please enter a new password.');
@@ -104,6 +124,7 @@ function change_password_required_logic_descriptor(): array {
 		'requires_session' => true,
 		'mutates'          => true,
 		'input'            => [
+			'current_password' => ['type' => 'password', 'required' => false, 'label' => 'Current password (asked of an account whose only second factor is a key that can only be touched)'],
 			'new_password' => ['type' => 'password', 'required' => true, 'label' => 'New password'],
 			'confirm_password' => ['type' => 'password', 'required' => true, 'label' => 'Confirm password'],
 		],

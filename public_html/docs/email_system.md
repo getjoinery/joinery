@@ -54,6 +54,7 @@ $message = EmailMessage::create('user@example.com', 'Subject', 'Body content')
 - `header($name, $value)` - Add a custom header. The name must be a header token and the value one line (no CR, LF or NUL); a header the message's own fields write (From, Sender, To, Cc, Bcc, Reply-To, Return-Path, Subject, Date, Message-ID, MIME-Version, Content-Type, Content-Transfer-Encoding, Content-Disposition, Content-ID, DKIM-Signature, Received) is refused, since the sender's guards read those fields. Throws `InvalidArgumentException`
 - A subject or display name is kept to one line: CR, LF and NUL become spaces; so are an attachment's name and Content-ID, and an attachment type that does not start with type/subtype is `application/octet-stream`
 - `messageId($id)` - Pin the outgoing Message-ID (angle-bracketed) instead of letting the transport auto-generate one
+- `personal()` - Mark one person's own message (the mailbox compose and a mail program's send do). A message to several people then goes out as one, and everyone sees who is in To and Cc. Without it, Mailgun and SendGrid send each To address its own copy that names only them. A Bcc address is shown to nobody either way. Every other provider sends one message with the whole To line, so mail the site writes to several people goes through `sendBatch()` or one `send()` each
 
 ### EmailSender Class
 
@@ -495,6 +496,8 @@ its credentials, send the test, press *It arrived* — and the getjoinery
 service is released on that click (`services_release`), its subaccount closed
 on the plane, the dead SMTP values cleared here, and the `mail.<host>` records
 listed to remove. The new provider is proven before the old one is closed.
+While a subscription that paid for the service still renews, the step says so
+and links the page where its owner cancels it.
 
 **Mailgun Configuration:**
 ```php

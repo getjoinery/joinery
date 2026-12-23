@@ -9,6 +9,7 @@
  * billing_url, the pages it opens for them. Shares
  * subscriptions_logic.php's query path.
  *
+ * @version 1.4.0 - a subscription PayPal suspended is among the active ones, as 'suspended', and can be cancelled
  * @version 1.3.0 - change_plan_url and billing_url: the pages the apps open, never written in them
  * @version 1.2.0 - can_cancel reads OrderItem::subscription_cancel_blocker(), the cancel's own rule
  */
@@ -44,17 +45,18 @@ function subscription_summary_logic(array $input): LogicResult {
 			'product_name'  => $product ? $product->get('pro_name') : '',
 			'period'        => $product_version ? $product_version->is_subscription() : '',
 			'price'         => $sub->get('odi_price'),
-			'status'        => $sub->get('odi_subscription_cancelled_time') ? 'cancelled' : ($sub->get('odi_subscription_status') ?: 'active'),
-			'renewal_or_end_date' => $sub->get('odi_subscription_cancelled_time') ?: $sub->get('odi_subscription_period_end'),
+			'status'        => $sub->subscription_is_cancelled() ? 'cancelled' : ($sub->get('odi_subscription_status') ?: 'active'),
+			// One PayPal suspended has neither date.
+			'renewal_or_end_date' => $sub->is_suspended() ? null : ($sub->get('odi_subscription_cancelled_time') ?: $sub->get('odi_subscription_period_end')),
 			// The cancel's own rule: store-billed subscriptions cancel in their
 			// store, and one with no provider has nothing to cancel.
-			'can_cancel'    => !$sub->get('odi_subscription_cancelled_time') && $sub->subscription_cancel_blocker() === null,
+			'can_cancel'    => !$sub->subscription_is_cancelled() && $sub->subscription_cancel_blocker() === null,
 			'payment_source' => $payment_source,
 		);
 	};
 
 	$active_subscriptions = new MultiOrderItem(
-		array('user_id' => $user_id, 'is_active_subscription' => true),
+		array('user_id' => $user_id, 'is_active_subscription' => true, 'with_suspended' => true),
 		array('order_item_id' => 'DESC')
 	);
 	$active_subscriptions->load();
@@ -65,9 +67,13 @@ function subscription_summary_logic(array $input): LogicResult {
 	);
 	$cancelled_subscriptions->load();
 
+	// The apps show the first as the member's plan: one that runs goes before one PayPal suspended.
+	$listed = iterator_to_array($active_subscriptions, false);
+	usort($listed, function ($a, $b) { return $a->is_suspended() <=> $b->is_suspended(); });
+
 	$active_out = array();
 	$overall_payment_source = 'none';
-	foreach ($active_subscriptions as $sub) {
+	foreach ($listed as $sub) {
 		$row = $build_row($sub);
 		$active_out[] = $row;
 		if ($overall_payment_source === 'none') {

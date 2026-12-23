@@ -227,6 +227,10 @@ class MultiMailingListRegistrant extends SystemMultiBase {
 			$filters['mlr_confirm_email'] = "= (SELECT lower(usr_email) FROM usr_users WHERE usr_user_id = mlr_usr_user_id AND usr_delete_time IS NULL)";
 		}
 
+		// Leaves out disabled accounts: they stay subscribed, and no campaign goes to them.
+		if (!empty($this->options['account_enabled'])) {
+			$filters['(mlr_usr_user_id'] = "IN (SELECT usr_user_id FROM usr_users WHERE usr_is_disabled IS NOT TRUE))";
+		}
 
 		return $this->_get_resultsv2('mlr_mailing_list_registrants', $filters, $this->order_by, $only_count, $debug);
 	}

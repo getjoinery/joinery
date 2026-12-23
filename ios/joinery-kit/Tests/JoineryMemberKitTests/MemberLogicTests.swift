@@ -23,24 +23,25 @@ final class MemberLogicTests: XCTestCase {
 
     // MARK: ThreadCursorMath
 
-    func testNextAfterCursorUsesLastMessageTime() {
-        let messages = [
-            ThreadMessage(messageID: 1, senderID: 1, body: "hi", time: "2026-07-01 10:00:00", isMine: true),
-            ThreadMessage(messageID: 2, senderID: 2, body: "hey", time: "2026-07-01 10:05:00", isMine: false),
-        ]
-        let cursor = ThreadCursorMath.nextAfterCursor(messages: messages, hasMore: true)
-        XCTAssertEqual(cursor, "2026-07-01 10:05:00")
+    private func message(_ id: Int) -> ThreadMessage {
+        ThreadMessage(messageID: id, senderID: 1, body: "line \(id)", time: "2026-07-01 10:00:00", isMine: true)
     }
 
-    func testNextAfterCursorNilWhenNoMore() {
-        let messages = [
-            ThreadMessage(messageID: 1, senderID: 1, body: "hi", time: "2026-07-01 10:00:00", isMine: true),
-        ]
-        XCTAssertNil(ThreadCursorMath.nextAfterCursor(messages: messages, hasMore: false))
+    func testOlderCursorIsTheFirstLoadedMessage() {
+        XCTAssertEqual(ThreadCursorMath.olderCursor(messages: [message(7), message(8)], hasMore: true), 7)
     }
 
-    func testNextAfterCursorNilWhenEmpty() {
-        XCTAssertNil(ThreadCursorMath.nextAfterCursor(messages: [], hasMore: true))
+    func testOlderCursorNilWhenNoMore() {
+        XCTAssertNil(ThreadCursorMath.olderCursor(messages: [message(7)], hasMore: false))
+    }
+
+    func testOlderCursorNilWhenEmpty() {
+        XCTAssertNil(ThreadCursorMath.olderCursor(messages: [], hasMore: true))
+    }
+
+    func testOlderPageGoesInFrontEachMessageOnce() {
+        let merged = ThreadCursorMath.withOlder([message(5), message(6), message(7)], before: [message(7), message(8)])
+        XCTAssertEqual(merged.map(\.messageID), [5, 6, 7, 8])
     }
 
     // MARK: MemberDisplay

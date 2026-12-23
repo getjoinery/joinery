@@ -8,6 +8,7 @@
  * Registered from the store's serve.php, so it appears on /admin/admin_user only
  * when the store plugin is active.
  *
+ * @version 1.4 - a subscription PayPal suspended is listed with a cancel button
  * @version 1.3 - the cancel question of a subscription bought for nothing says it ends now
  * @version 1.2 - store page addresses come from the store's area words (StoreAddress), never written here
  * @version 1.1 - cancel is a POST button with a confirm, and an app-store subscription shows where its
@@ -43,7 +44,7 @@ class SubscriptionsPanel implements AdminUserPanel {
 		$show_all_url = $context['show_all_url'] ?? null;
 
 		$active_subscriptions = new MultiOrderItem(
-			array('user_id' => $user->key, 'is_active_subscription' => true),
+			array('user_id' => $user->key, 'is_active_subscription' => true, 'with_suspended' => true),
 			array('order_item_id' => 'DESC'),
 			$list_limit,
 			NULL);
@@ -76,7 +77,9 @@ class SubscriptionsPanel implements AdminUserPanel {
 						<?php
 						$stripe_helper = new StripeHelper();
 						$stripe_helper->update_subscription_in_order_item($subscription);
-						$status_words = $subscription->get('odi_subscription_status') ? $subscription->get('odi_subscription_status') : 'active';
+						$status_words = $subscription->is_suspended()
+							? 'suspended by PayPal after a failed payment; it gives nothing, and PayPal can start it again until it is cancelled'
+							: ($subscription->get('odi_subscription_status') ?: 'active');
 						?>
 						<div class="mb-3 p-2 bg-body-tertiary rounded">
 							<div class="fw-semi-bold">
@@ -85,7 +88,7 @@ class SubscriptionsPanel implements AdminUserPanel {
 								</a> - <?php echo htmlspecialchars($subscription->subscription_price_label()); ?>
 							</div>
 							<div class="fs-11 text-600 mt-1">
-								Status: <span class="text-success"><?php echo htmlspecialchars($status_words); ?></span><br>
+								Status: <span class="<?php echo $subscription->is_suspended() ? 'text-danger' : 'text-success'; ?>"><?php echo htmlspecialchars($status_words); ?></span><br>
 								<?php if ($subscription->get('odi_subscription_period_end')): ?>
 									Period ends: <?php echo $subscription->get_local('odi_subscription_period_end'); ?><br>
 								<?php endif; ?>

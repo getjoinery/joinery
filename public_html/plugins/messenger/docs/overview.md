@@ -76,7 +76,8 @@ conversation with the member behind it (exact address only, and only when one
 live member holds the mailbox — a shared mailbox stays email-only); a domain
 that publishes the `chat` capability becomes a remote chip; anything else says
 that chat reaches people on Joinery sites and that the address's domain is not
-answering as one, and offers **Send an email instead** plus
+answering as one, and offers **Send an email instead** (a new mail to that
+address, open in the mailbox: `?compose=ADDRESS`) plus
 **Check again**, which re-resolves past the reachability cache (rate-limited)
 so a network blip's cached "no" cannot answer for the retry. Both halves of
 the DNS handshake are verified before anything sends: if this site's own

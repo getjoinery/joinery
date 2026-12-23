@@ -1477,30 +1477,46 @@ class StripeHelper {
 	 * change set for the period end). Stripe refuses a cancel, a second
 	 * schedule or another change while one is attached, or undoes it when the
 	 * schedule's next phase starts; the member's newest choice is the one that
-	 * counts. The subscription itself carries on as it is.
+	 * counts. The subscription itself carries on as it is. Returns it as it was
+	 * read here.
 	 */
-	private function release_schedule($subscription_id): void {
-		$schedule = $this->get_subscription($subscription_id)->schedule ?? null;
+	private function release_schedule($subscription_id) {
+		$subscription = $this->get_subscription($subscription_id);
+		$schedule = $subscription->schedule ?? null;
 		$schedule_id = is_object($schedule) ? (string)$schedule->id : (string)$schedule;
 		if ($schedule_id !== '') {
 			$this->client()->subscriptionSchedules->release($schedule_id);
 		}
+		return $subscription;
 	}
 
-	public function change_subscription($subscription_id, $item_id_to_update, $new_stripe_price){
-		$this->release_schedule($subscription_id);
-		$subscription = $this->client()->subscriptions->update(
-			$subscription_id,
-			[
-				'items' => [
-					[
-						'id' => $item_id_to_update, // Specify the subscription item ID
-						'price' => $new_stripe_price, // Specify the new stripe price id
-					],
+	/**
+	 * Bill one item of a subscription at another price from this moment.
+	 *
+	 * With $take_back_cancel, a cancel that waits (for the period's end, or for
+	 * a day set in Stripe's dashboard) is undone in the same request, so Stripe
+	 * takes the new price and the taken-back cancel together or neither. Without
+	 * it a waiting cancel stands, and the subscription ends on that day.
+	 */
+	public function change_subscription($subscription_id, $item_id_to_update, $new_stripe_price, bool $take_back_cancel = false){
+		$before = $this->release_schedule($subscription_id);
+		$change = [
+			'items' => [
+				[
+					'id' => $item_id_to_update, // Specify the subscription item ID
+					'price' => $new_stripe_price, // Specify the new stripe price id
 				],
-			]
-		);
-		return $subscription;
+			],
+		];
+		if ($take_back_cancel) {
+			// Stripe refuses the two fields together. A chosen day is on cancel_at alone.
+			if (!empty($before->cancel_at) && empty($before->cancel_at_period_end)) {
+				$change['cancel_at'] = '';
+			} else {
+				$change['cancel_at_period_end'] = false;
+			}
+		}
+		return $this->client()->subscriptions->update($subscription_id, $change);
 	}
 	
 	/**

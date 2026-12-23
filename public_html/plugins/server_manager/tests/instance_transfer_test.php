@@ -572,6 +572,29 @@ $t->load();
 check((string)$t->get('htr_state') === HostedTrial::STATE_TRANSFERRED && !$t->get('htr_grace_ends_time'),
 	'a transferred hosting row never enters grace');
 
+section('A subscription PayPal has suspended is cancelled with the move');
+
+// It bills nothing here (no price, no provider), so no provider is asked.
+$so = new Order(NULL);
+$so->set('ord_usr_user_id', (int)$p->get('cvp_usr_user_id'));
+$so->save();
+$sl = new OrderItem(NULL);
+foreach (array('odi_ord_order_id' => $so->key, 'odi_usr_user_id' => (int)$p->get('cvp_usr_user_id'), 'odi_pro_product_id' => 999999004, 'odi_price' => '0.00',
+	'odi_status' => OrderItem::STATUS_PAID, 'odi_is_subscription' => true, 'odi_subscription_status' => 'suspended',
+	'odi_subscription_cancelled_time' => gmdate('Y-m-d H:i:s', time() - 60),
+	'odi_subscription_period_end' => gmdate('Y-m-d H:i:s', time() + 86400)) as $k => $v) { $sl->set($k, $v); }
+$sl->save();
+list($sp) = xfer_site('xfer-susp-' . $suffix, array('cvp_origin' => 'buyer', 'cvp_external_order_item_id' => (int)$sl->key));
+$srow = new InstanceTransfer(NULL);
+$srow->set('itx_cvp_customer_cloud_provision_id', (int)$sp->key);
+$srow->set('itx_instance_id', (string)$sp->get('cvp_instance_id'));
+$srow->set('itx_state', InstanceTransfer::STATE_FINISHING);
+$srow->save();
+(new ReflectionMethod('InstanceTransferFinish', 'step_billing'))->invoke(null, $srow, $sp);
+$sl->load();
+check((string)$sl->get('odi_subscription_status') === 'canceled' && trim((string)$srow->get('itx_operator_todo')) === '',
+	'so that PayPal never takes it up again', $sl->get('odi_subscription_status') . ' ' . $srow->get('itx_operator_todo'));
+
 section('Reverse DNS is the customer\'s now');
 
 $said = '';

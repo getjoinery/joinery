@@ -23,9 +23,21 @@ data class CalItem(
     val type: String,           // event | booking | external | personal
     val sourceKey: String,
     val blocksAvailability: Boolean,
+    val status: String,         // confirmed | tentative | cancelled
     val entryId: Int?,
     val occurrenceDate: String?, // "yyyy-MM-dd", virtual occurrences only
 ) {
+    val isCancelled: Boolean get() = status == "cancelled"
+    val isTentative: Boolean get() = status == "tentative"
+
+    /** The word shown beside an item that is not simply on; null when it is. */
+    val statusWord: String?
+        get() = when {
+            isCancelled -> "Cancelled"
+            isTentative -> "Tentative"
+            else -> null
+        }
+
     /** Native entries are the ones this module can edit in place. */
     val isEditableEntry: Boolean get() = entryId != null
     val isRecurringOccurrence: Boolean get() = occurrenceDate != null
@@ -45,6 +57,7 @@ data class CalItem(
                 sourceKey = json["source_key"]?.stringValue
                     ?: "$start-${json["title"]?.stringValue ?: ""}",
                 blocksAvailability = json["blocks_availability"]?.boolValue ?: true,
+                status = json["status"]?.stringValue ?: "confirmed",
                 entryId = json["entry_id"]?.takeUnless { it.isNull }?.intValue,
                 occurrenceDate = json["occurrence_date"]?.takeUnless { it.isNull }?.stringValue,
             )

@@ -28,6 +28,10 @@
  *     active incident on it is cleared, saying so;
  *   - a warning source sends incident.opened, a critical one
  *     incident.opened_critical;
+ *   - an open warning that becomes critical tells them once more: not again
+ *     while it stays, nor when it falls back and rises the same day; again a
+ *     day later; an ignored one tells nobody, and one that opened critical
+ *     has been told already;
  *   - a source that throws leaves its incident as it was;
  *   - a second pass while one holds the lock does nothing;
  *   - a node removed from the dashboard has every active incident cleared,
@@ -57,6 +61,7 @@
  * @version 1.6 - the incident signal is addressed by its declared audience, not a recipient list
  * @version 1.5 - a full pass leaves fixture nodes alone, removed nodes kept in it; fixture node names carry the
  *                prefix, and outside a test process no node takes it
+ * @version 1.5 - an open warning that becomes critical (IncidentReconciler::worsened)
  * @version 1.4 - a cleared incident nobody had settled is resolved (settle_cleared)
  * @version 1.3 - an unproven fix goes back to new after a day (return_unproven); Looking is gone
  * @version 1.2 - a removed node's incidents, of any source, are cleared
@@ -340,6 +345,67 @@ check($c['cleared'] === 0 && count($w) === 1 && $w[0]->is_open(), 'A source that
 ReconcilerTestWarning::$throws = false;
 ReconcilerTestWarning::$holds = false;
 $pass(array($warn->name() => $warn));
+
+// ---------------------------------------------------------------------------
+section('An open warning that becomes critical is told once per rise');
+
+class ReconcilerTestRising implements IncidentSource {
+	public static $severity = 'warning';
+	public function name(): string { return 'plane:harness_rising'; }
+	public function evaluate(ManagedNode $node): ?array {
+		return self::$severity === '' ? null
+			: array('title' => 'A harness condition', 'severity' => self::$severity, 'detail' => array('Level' => self::$severity));
+	}
+	public function cleared_text(ManagedNode $node): string { return 'gone'; }
+}
+$rising = new ReconcilerTestRising();
+$rise = function (string $severity) use ($pass, $rising, &$signals): array {
+	ReconcilerTestRising::$severity = $severity;
+	$signals = array();
+	$pass(array($rising->name() => $rising));
+	return array_map(function ($s) { return $s[0]; }, $signals);
+};
+$rise('warning');
+$r = $incidents('plane:harness_rising')[0] ?? null;
+check($rise('warning') === array(), 'Setup: a warning that stays a warning says nothing more');
+$got = $rise('critical');
+check($got === array(IncidentReconciler::SIGNAL_CRITICAL) && strpos((string)$signals[0][1]['summary'], 'It became critical on ') === 0
+	&& $signals[0][1]['severity'] === 'critical', 'It becomes critical: one incident.opened_critical, saying so', json_encode($signals));
+if ($r !== null) {
+	$id = (int)$r->key;
+	$ev = IncidentEvent::for_incident($id);
+	check($kinds($id) === array('opened', 'worsened') && strpos(IncidentViews::timeline(array(end($ev))), 'Became critical.') !== false,
+		'and its timeline says it became critical', json_encode($kinds($id)));
+	check($rise('critical') === array(), 'Still critical on the next pass: nothing more');
+	$told = array_merge($rise('warning'), $rise('critical'), $rise('warning'), $rise('critical'));
+	check($told === array() && $kinds($id) === array('opened', 'worsened'), 'Back and forth the same day: nothing more', json_encode($told));
+	$rise('warning');
+	foreach (IncidentEvent::for_incident($id) as $e) {
+		$e->set('ine_time', gmdate('Y-m-d H:i:s', time() - IncidentReconciler::WORSENED_WINDOW - 60));
+		$e->save();
+	}
+	check($rise('critical') === array(IncidentReconciler::SIGNAL_CRITICAL), 'A rise a day after the last one is told');
+
+	$r->load();
+	IncidentTriage::set($r, IncidentRecord::TRIAGE_IGNORED, (int)make_user('rec4_' . bin2hex(random_bytes(3)), 10)->key);
+	$rise('warning');
+	foreach (IncidentEvent::for_incident($id) as $e) {
+		$e->set('ine_time', gmdate('Y-m-d H:i:s', time() - IncidentReconciler::WORSENED_WINDOW - 60));
+		$e->save();
+	}
+	check($rise('critical') === array(), 'An ignored incident that becomes critical tells nobody');
+
+	// Cleared, past the hour, then a new one that opens critical at once.
+	$rise('');
+	$r->load();
+	$r->set('inc_closed_time', gmdate('Y-m-d H:i:s', time() - IncidentReconciler::REOPEN_WINDOW - 60));
+	$r->save();
+	check($rise('critical') === array(IncidentReconciler::SIGNAL_CRITICAL), 'Setup: a new incident opens critical, told');
+	check(array_merge($rise('warning'), $rise('critical')) === array(), 'One told as critical when it opened is not told again when it falls and rises');
+	$rise('');
+	$incidents('plane:harness_rising');
+}
+$signals = array();
 
 // ---------------------------------------------------------------------------
 section('A node whose agent moved away is asked only what needs no agent');

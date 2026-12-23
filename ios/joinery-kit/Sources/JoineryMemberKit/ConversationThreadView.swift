@@ -2,7 +2,8 @@ import SwiftUI
 import JoineryKit
 
 /// One conversation: message bubbles in a scroll with a compose bar pinned
-/// to the bottom, cursor pagination on scroll, and a mute/delete menu.
+/// to the bottom, opened on the newest messages with older ones loaded from a
+/// button at the top, and a mute/delete menu.
 /// Opening the thread marks it read server-side as a side effect of the
 /// load call. New-conversation compose (`origin: .compose`) dedups to an
 /// existing 1:1 conversation on load, or creates one on first send.
@@ -11,6 +12,8 @@ public struct ConversationThreadView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var showDeleteConfirm = false
     @State private var deleteError: String?
+    /// The first message on screen when older ones were asked for.
+    @State private var readingFrom: Int?
 
     public init(client: APIClient, origin: ThreadOrigin) {
         _store = StateObject(wrappedValue: ConversationThreadStore(api: ConversationAPI(client: client), origin: origin))
@@ -77,8 +80,12 @@ public struct ConversationThreadView: View {
                             if store.isLoadingMore {
                                 ProgressView()
                             } else {
-                                Button("Load more") { Task { await store.loadMore() } }
-                                    .font(.caption)
+                                Button("Load older messages") {
+                                    readingFrom = store.messages.first?.id
+                                    Task { await store.loadOlder() }
+                                }
+                                .font(.caption)
+                                .accessibilityIdentifier("conversation_load_older")
                             }
                             Spacer()
                         }
@@ -96,8 +103,15 @@ public struct ConversationThreadView: View {
                 .padding(.top, 12)
             }
             .accessibilityIdentifier("conversation_transcript")
-            .onChange(of: store.messages.count) { _ in
+            // A message added at the end comes into view. Older ones go in
+            // above, and the reader stays at the message they were on.
+            .onChange(of: store.messages.last?.id) { _ in
                 withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(bottomAnchor, anchor: .bottom) }
+            }
+            .onChange(of: store.messages.first?.id) { _ in
+                guard let message = readingFrom else { return }
+                readingFrom = nil
+                proxy.scrollTo(message, anchor: .top)
             }
             .onAppear { proxy.scrollTo(bottomAnchor, anchor: .bottom) }
         }

@@ -49,6 +49,7 @@ function ec_make_event($name, $max) {
 	$event->set('evt_status', Event::STATUS_ACTIVE);
 	$event->set('evt_visibility', Event::VISIBILITY_PUBLIC);
 	$event->set('evt_max_signups', (int)$max);
+	$event->set('evt_is_accepting_signups', true);
 	$event->save();
 	$event->load();
 	harness_register_row('evt_events', 'evt_event_id', $event->key);
@@ -99,6 +100,15 @@ function ec_make_bundle($owner_user_id, array $events) {
 }
 
 $provider = new EventRegistrationFulfillment();
+/** What the checkout is told about $people tickets, each for somebody of their own: one person takes one place. */
+$room = function (Product $product, int $ref, int $people) use ($provider): ?string {
+	if ($people === 1) {
+		return $provider->checkAvailability($product, $ref, 1);
+	}
+	return $provider->checkLinesTogether(array_map(function ($i) use ($product, $ref) {
+		return array('product' => $product, 'ref' => $ref, 'quantity' => 1, 'data' => array(), 'email' => "ec$i@example.com");
+	}, range(1, $people)));
+};
 
 // ---------------------------------------------------------------------------
 section('The availability contract');
@@ -123,20 +133,20 @@ $product_uncapped = ec_make_product($uncapped->key);
 $u1 = make_user('EvCapU1');
 ec_seat($uncapped, $u1);
 
-check($provider->checkAvailability($product_uncapped, $uncapped->key, 1) === null,
+check($room($product_uncapped, $uncapped->key, 1) === null,
 	'an event with no seat limit is always available');
-check($provider->checkAvailability($product_uncapped, $uncapped->key, 500) === null,
-	'an uncapped event accepts any quantity');
+check($room($product_uncapped, $uncapped->key, 40) === null,
+	'an uncapped event accepts any number of people');
 
 $capped = ec_make_event('Capped', 3);
 $product_capped = ec_make_product($capped->key);
 
-check($provider->checkAvailability($product_capped, $capped->key, 1) === null,
+check($room($product_capped, $capped->key, 1) === null,
 	'an empty capped event has room');
-check($provider->checkAvailability($product_capped, $capped->key, 3) === null,
+check($room($product_capped, $capped->key, 3) === null,
 	'a quantity exactly filling the event is allowed');
 
-$over = $provider->checkAvailability($product_capped, $capped->key, 4);
+$over = $room($product_capped, $capped->key, 4);
 check($over !== null, 'a quantity exceeding the limit is refused',
 	'answer: ' . var_export($over, true));
 check(is_string($over) && stripos($over, 'left') !== false,
@@ -149,15 +159,15 @@ $s2 = make_user('EvCapS2');
 $s3 = make_user('EvCapS3');
 
 ec_seat($capped, $s1);
-check($provider->checkAvailability($product_capped, $capped->key, 2) === null,
+check($room($product_capped, $capped->key, 2) === null,
 	'with one of three seats taken, two more are available');
-check($provider->checkAvailability($product_capped, $capped->key, 3) !== null,
+check($room($product_capped, $capped->key, 3) !== null,
 	'with one of three seats taken, three more are refused');
 
 ec_seat($capped, $s2);
 ec_seat($capped, $s3);
 
-$full = $provider->checkAvailability($product_capped, $capped->key, 1);
+$full = $room($product_capped, $capped->key, 1);
 check($full !== null, 'a full event refuses a single seat',
 	'answer: ' . var_export($full, true));
 check(is_string($full) && stripos($full, 'full') !== false,
@@ -179,7 +189,7 @@ $e2 = make_user('EvCapE2');
 
 ec_seat($expiring, $e1);
 ec_seat($expiring, $e2);
-check($provider->checkAvailability($product_expiring, $expiring->key, 1) !== null,
+check($room($product_expiring, $expiring->key, 1) !== null,
 	'two live registrations fill a two-seat event');
 
 $db = DbConnector::get_instance()->get_db_link();
@@ -187,9 +197,9 @@ $q = $db->prepare("UPDATE evr_event_registrants SET evr_expires_time = NOW() - I
 	WHERE evr_evt_event_id = ? AND evr_usr_user_id = ?");
 $q->execute(array($expiring->key, $e1->key));
 
-check($provider->checkAvailability($product_expiring, $expiring->key, 1) === null,
+check($room($product_expiring, $expiring->key, 1) === null,
 	'an expired registration releases its seat');
-check($provider->checkAvailability($product_expiring, $expiring->key, 2) !== null,
+check($room($product_expiring, $expiring->key, 2) !== null,
 	'only the expired seat is released, not both');
 
 // ---------------------------------------------------------------------------
@@ -202,10 +212,10 @@ $bundle_open = ec_make_event('BundleOpen', 2);
 $bundle_group = ec_make_bundle($u1->key, array($uncapped, $bundle_open));
 $product_bundle = ec_make_product(0, $bundle_group->key);
 
-check($provider->checkAvailability($product_bundle, 0, 1) === null,
+check($room($product_bundle, 0, 1) === null,
 	'a bundle whose events all have room is available');
 
-$bundle_over = $provider->checkAvailability($product_bundle, 0, 3);
+$bundle_over = $room($product_bundle, 0, 3);
 check($bundle_over !== null,
 	'a quantity exceeding a member event\'s remaining places is refused',
 	'answer: ' . var_export($bundle_over, true));
@@ -215,7 +225,7 @@ check(is_string($bundle_over) && strpos($bundle_over, $bundle_open->get('evt_nam
 
 $full_member = ec_make_bundle($u1->key, array($uncapped, $capped, $bundle_open));
 $product_full_bundle = ec_make_product(0, $full_member->key);
-$bundle_full = $provider->checkAvailability($product_full_bundle, 0, 1);
+$bundle_full = $room($product_full_bundle, 0, 1);
 check($bundle_full !== null, 'a bundle containing a full event is refused',
 	'answer: ' . var_export($bundle_full, true));
 check(is_string($bundle_full) && strpos($bundle_full, $capped->get('evt_name')) !== false
@@ -223,25 +233,25 @@ check(is_string($bundle_full) && strpos($bundle_full, $capped->get('evt_name')) 
 	'the refusal names the full event',
 	'answer: ' . var_export($bundle_full, true));
 
-check($provider->checkAvailability($product_full_bundle, -1, 1) !== null,
+check($room($product_full_bundle, -1, 1) !== null,
 	'a negative reference is treated as a bundle and still checked');
 
 // Robustness: a group member pointing at a deleted event is skipped, a bundle
 // with no group at all is not checked, and neither takes checkout down.
 $ghost_member = $bundle_group->add_member(999999999);
 harness_register_row('grm_group_members', 'grm_group_member_id', $ghost_member->key);
-check($provider->checkAvailability($product_bundle, 0, 1) === null,
+check($room($product_bundle, 0, 1) === null,
 	'a group member pointing at a missing event is skipped');
 
 $product_groupless = ec_make_product(0);
-check($provider->checkAvailability($product_groupless, 0, 1) === null,
+check($room($product_groupless, 0, 1) === null,
 	'a bundle product with no group is not capacity checked');
 
 // ---------------------------------------------------------------------------
 section('Enforcement boundary');
 
 // A reference pointing at nothing must not take checkout down.
-check($provider->checkAvailability($product_capped, 999999999, 1) === null,
+check($room($product_capped, 999999999, 1) === null,
 	'a reference to a missing event does not refuse the purchase');
 
 // add_registrant is NOT the gate and must not be mistaken for one: it runs after
@@ -261,7 +271,7 @@ check($overflow instanceof EventRegistrant && $overflow->key,
 check((int)$after === (int)$before + 1,
 	'the overflow registration really landed',
 	"before: $before after: $after");
-check($provider->checkAvailability($product_capped, $capped->key, 1) !== null,
+check($room($product_capped, $capped->key, 1) !== null,
 	'the event still reports itself full to the pre-charge check');
 
 // The same person twice is one seat, not two.

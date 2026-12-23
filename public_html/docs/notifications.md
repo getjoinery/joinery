@@ -106,7 +106,7 @@ row where `ntp_subscribed = true`), de-duplicates, and drops `source_user_id` so
 nobody is notified of their own action. The system and deleted users
 (`User::is_placeholder()`) are never recipients on either channel: they are not
 people, and their email addresses are placeholders on a domain nobody here
-controls. Nor is a closed (soft-deleted) account.
+controls. Nor is a closed (soft-deleted) or a disabled account.
 
 A topic is an alert for the people who run the site, so a topic subscription
 holds only while its owner could open the page that offers it: a live, enabled

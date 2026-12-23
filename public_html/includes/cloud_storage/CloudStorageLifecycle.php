@@ -27,6 +27,7 @@
  * health cloud-side counts to its own rows via its optional
  * reverseEligibilityWhere() ownership gate.
  *
+ * @version 3.7 - a file store that does not answer the daily check makes the tick an error naming it
  * @version 3.6 - the tick asks again for what a store would not delete, and stays active while any is left (B575)
  * @version 3.5 - the daily file store sweep looks in the store's own folder (prefix()) and also removes older copies an
  *                upload replaced, unless a backup target shares that folder (sweepFolder())
@@ -593,13 +594,14 @@ class CloudStorageLifecycle {
 		// slice: every offloaded file HEADed once a day, the ones the bucket
 		// cannot serve written down for the cloud-storage and Backups pages. A
 		// paused store serves the same files as an active one, so the check
-		// does not stop with the offloading. Its failure is its own line, never
-		// the tick's status: a bucket that will not answer a HEAD is not a
-		// reason to stop offloading.
+		// does not stop with the offloading. A store that does not answer it is
+		// named and makes the tick an error, for an admin to see: files are
+		// served from there. The offloading above has had its turn either way.
 		if ($cloud_rows > 0) {
 			try {
 				$inv = CloudStoreInventory::tick();
 				if (($inv['message'] ?? '') !== '') $msgs[] = $inv['message'];
+				if ($inv['silent']) $had_error = true;
 			} catch (\Throwable $e) {
 				$msgs[] = 'file store check: ' . $e->getMessage();
 			}

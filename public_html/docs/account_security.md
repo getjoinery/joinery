@@ -97,7 +97,8 @@ link, keeps none. The silent hash upgrade at sign-in is not a change. Pinned by
 
 **A passkey never opens both the session and the vault on the same account.**
 
-- An account **without** a vault may use a passkey for passwordless sign-in —
+- An account **without** a vault may use a passkey for passwordless sign-in,
+  verified by it where the account also has a password —
   there is nothing behind the second door, so the single credential guards a
   single door.
 - Activating a vault flips it: setup refuses to start until the account has a
@@ -127,6 +128,16 @@ exists, or proceeds otherwise. An API action, which must answer a caller rather
 than redirect, asks `SessionControl::step_up_outstanding($user, $ttl)` and
 replies `requires_stepup` in the error envelope's `data` so the page can run the
 ceremony and retry.
+
+**A key that can only be touched confirms nothing here.** Step-up requires the
+passkey to verify its user, which an old U2F key, or one with no PIN, cannot do
+([Passkeys § Keys that can only be touched](passkeys.md#keys-that-can-only-be-touched)).
+When every factor of an account is such a key
+(`SessionControl::only_touch_factors()`), `/profile/verify-stepup` says so and
+leads to setting up an authenticator app
+([Enrollment is guarded](#enrollment-is-guarded)); an account with no password is
+sent to the site's administrator. The passkey stays on offer under "I have set a
+PIN on this key": an answer that verifies its user is a step-up like any other.
 
 A form that posts a gated action carries `data-stepup="KEY"` on its form tag
 (`getFormWriter($id, ['data-stepup' => KEY])`, KEY unique on the page), and the
@@ -365,9 +376,11 @@ cadence** (`usr_2fa_cadence`): `every_login` asks it on each sign-in;
 `sensitive_only` signs in password-only and defers the factor to the step-up
 gate above. When it is asked, the sign-in stashes a pending-login state and
 diverts to `/verify-totp` (the **"Confirm it's you"** interstitial), which
-offers **either** a TOTP/backup code **or a passkey step-up**
+offers **either** a TOTP/backup code **or a passkey**
 (`login_2fa_passkey_options`/`_verify`) — both finish through the same
-`Login2fa::completePendingLogin()`. The divert fires whenever the
+`Login2fa::completePendingLogin()`. The passkey must verify its user, except one
+that can only be touched, whose touch beside the password signs in and marks no
+step-up. The divert fires whenever the
 account holds *any* usable second factor (`user_has_second_factor()` — TOTP,
 or a live passkey while `passkeys_enabled` is on), so a passkey-only account is
 asked for its passkey at sign-in rather than silently skipping the second
@@ -481,6 +494,17 @@ be able to quietly enroll their own key:
   [DNS account recovery](#dns-account-recovery), whose holder may have no
   passkey left. Pinned by
   `tests/account_security/totp_enroll_stepup_test.php`.
+- **An authenticator app where every factor is a key that can only be touched**:
+  requires the account password **and** a touch of the key, given together
+  (`totp_setup_passkey_options`/`_verify`). Either alone is refused: with the
+  `sensitive_only` cadence a password opens a session without the key. The proof is a row of its own
+  kind (`app_setup`), bound to the browser session and the account, good for 15
+  minutes and removed once the app is on. Only starting and confirming that
+  set-up read it (`PasskeyService::appSetupProven()`); it is never a step-up.
+  An account with no password cannot add an app this way, nor choose a first
+  password at `/password-set`, which asks for a step-up when the account holds a
+  factor: the site's administrator helps. Pinned by
+  `tests/account_security/touch_only_key_test.php`.
 - **Vault unlockers** (another passkey wrapping, regenerated recovery codes,
   a passphrase): require an unlocker the vault already has (a passkey, the
   passphrase or a recovery code) presented in the same request as the change,
@@ -723,7 +747,16 @@ consumed by `password_reset_2_logic`, never anything vault-scoped):
   — without it a stolen authenticator could reset, sign in, and unlock with one
   key, the collapse [the role split](#the-role-split-a-passkey-never-opens-both-doors)
   forbids. A vault holder with no independent factor accepts passkey-alone as
-  their floor, consistent with declining 2FA everywhere else.
+  their floor, consistent with declining 2FA everywhere else. Where all of an
+  account's factors are keys that can only be touched, a touch never resets the
+  password on its own: it is what password sign-in and the app set-up take
+  beside that password. The page names the reset by email and the site's
+  administrator instead. For the same reason a touch alone opens no session of
+  an account that has a password
+  ([Passkeys](passkeys.md#keys-that-can-only-be-touched)),
+  `/change-password-required` asks such an account for its current password, and
+  a reset code mailed to a mailbox of this site sets no first password for one
+  that has none.
 - **TOTP alone** — for accounts **without** a vault only
   (`password_reset_totp_logic`); a vault holder is refused and steered to the
   passkey path *before* any code is verified, so a denied reset never burns a
@@ -1134,9 +1167,9 @@ not on each later request.
 
 | Action | Requires |
 |---|---|
-| Sign in | Password — or passkey, only while the account has no vault |
+| Sign in | Password — or passkey, only while the account has no vault, and verified (PIN, fingerprint, face) where the account has a password |
 | Sign in from another site (Single Sign-On) | A sign-in at the account's home site, on this site's accept list, and the person's one-time agreement there; never for a staff account; opens the session, never the vault |
-| Second factor at sign-in | Asked when cadence is `every_login` and the account holds any factor: a TOTP/backup code or a passkey step-up — skipped on a device the user chose to trust (`sf_trusted`) |
+| Second factor at sign-in | Asked when cadence is `every_login` and the account holds any factor: a TOTP/backup code or a passkey (user verification, or a touch from a key that can give no more, which confirms nothing sensitive) — skipped on a device the user chose to trust (`sf_trusted`) |
 | Read sealed content | Open unlock window |
 | Open the window | Unlocker ceremony (passkey + user verification / recovery code / passphrase); the same touch opens every browser-held vault |
 | Enroll first passkey | Session + password re-entry |
@@ -1144,6 +1177,8 @@ not on each later request.
 | Add a vault unlocker | Open window (+ step-up for codes/passphrase); a passphrase only where no passkey can hold a key |
 | Deactivate a passkey for the vault | Session + recent step-up; refused if it breaks the unlocker floor |
 | Revoke a passkey | Session; refused if it breaks the unlocker floor, or if it is a vault holder's last passkey while TOTP is off; trusted devices re-earn |
+| Change another user's password or email address, or one's own on the Users pages | The page's level; + recent step-up when the acting admin's account holds a factor |
+| Set up an authenticator app | Session; + recent step-up when the account holds a passkey; the password and a touch in its place when every factor is a key that can only be touched |
 | Turn off the authenticator app | Session + a current TOTP/backup code; refused for a vault holder with no live passkey; ends all windows; trusted devices re-earn |
 | Test the authenticator app | Session only (`/profile/test-authenticator`, reached from the Actions menu on the Security page). Accepts a 6-digit code, never a backup code; a match consumes the time step exactly as a sign-in does, so a tested code cannot be replayed |
 | Forget trusted devices | Session; rotates the device-trust HMAC key so every skip-second-factor cookie dies — no session ends, factor methods untouched |
@@ -1163,6 +1198,7 @@ not on each later request.
 | Strip a factor in the 30 days after a DNS recovery | The earlier holder's answer to the recovery's review, from a session in which a passkey older than the recovery was confirmed |
 | Passkey reset on a vault account | Passkey **plus** an independent second factor (TOTP or a different passkey), when one is enrolled |
 | Set / verify an external recovery address | Session + recent step-up; a hosted-domain or over-length address is refused |
+| Choose a first password | Session + recent step-up when the account holds a factor |
 | Change the account password | Session + recent step-up; ends all windows + alerts |
 | Change the account (login) email | Session + recent step-up, then the link mailed to the new address; a hosted address needs a non-email reset path first |
 | Change or remove the username, or remove the email | Session + recent step-up; an account keeps at least one of the two |

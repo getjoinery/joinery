@@ -7,6 +7,7 @@
  * https://api.mailgun.net or the mailgun_eu_api_link when set. Mailgun
  * answers success with 200, 201 or 202.
  * Supports batch sending in groups of 500 using Mailgun recipient-variables.
+ * A personal message (EmailMessage::personal()) is one message to everyone.
  * Also implements ApiSubmissionRelay (messages.mime) so inbound forwarding and
  * the hidden-origin compose path can relay raw MIME through the same
  * mailgun_api_key, with no separate SMTP credential — over an HTTP API, so the
@@ -20,6 +21,7 @@
  * Implements SendingDomainRegistrar: the same API can create a sending domain,
  * which is what makes the machine sender ceremony's register step a button.
  *
+ * @version 1.18 - a personal message to several people is one message with everyone in its To line
  * @version 1.17 - "Name <address>" is EmailMessage::addressText()'s
  * @version 1.16 - a display name with a comma or other special character is quoted, so it is one recipient
  * @version 1.15 - an inbound signature must be recent (a day), and names its signed pair so the webhook takes it once
@@ -264,15 +266,19 @@ class MailgunProvider implements EmailServiceProvider, InboundEmailProvider, Api
         // matches the From address for DMARC (B169); else the configured domain.
         $domain = self::apiDomainForSender((string)$message->getFrom());
 
+        // A person's own message is one message whose To line names everyone;
+        // any other goes to each address as a copy of its own.
+        $groups = $message->isPersonal() ? [$message->getRecipients()]
+            : array_chunk($message->getRecipients(), self::CHUNK, true);
         $all_sent = true;
-        foreach (array_chunk($message->getRecipients(), self::CHUNK, true) as $group) {
+        foreach ($groups as $group) {
             $to = [];
             $vars = [];
             foreach ($group as $recipient) {
                 $to[] = $this->formatAddress($recipient);
                 $vars[$recipient['email']] = ['name' => $recipient['name'] ?? ''];
             }
-            $response = $this->postMessage($domain, $fields, $to, $vars);
+            $response = $this->postMessage($domain, $fields, $to, $message->isPersonal() ? null : $vars);
             if ($response === null) {
                 $all_sent = false;
                 continue;
@@ -326,21 +332,24 @@ class MailgunProvider implements EmailServiceProvider, InboundEmailProvider, Api
 
     /**
      * One POST /v3/{domain}/messages for one chunk of recipients. The chunk's
-     * To line and recipient-variables join the shared fields. Returns the
-     * response when Mailgun accepted it, null (logged) when not.
+     * To line and recipient-variables join the shared fields; $vars is null
+     * for a personal message, which everyone gets with one shared To line.
+     * Returns the response when Mailgun accepted it, null (logged) when not.
      */
-    private function postMessage(string $domain, array $fields, array $to, array $vars): ?ProviderHttpResponse {
-        // recipient-variables is what makes Mailgun send each address its own
-        // copy. A chunk never goes without it: a name that is not valid UTF-8
-        // is substituted, and anything else that cannot be encoded fails the
-        // chunk rather than sending every recipient one shared To line.
-        $encoded = json_encode($vars, JSON_INVALID_UTF8_SUBSTITUTE | JSON_UNESCAPED_SLASHES);
-        if ($encoded === false) {
-            error_log('[MailgunProvider] Send failed: recipient-variables could not be encoded: ' . json_last_error_msg());
-            return null;
-        }
+    private function postMessage(string $domain, array $fields, array $to, ?array $vars): ?ProviderHttpResponse {
         $fields[] = ['name' => 'to', 'contents' => implode(',', $to)];
-        $fields[] = ['name' => 'recipient-variables', 'contents' => $encoded];
+        if ($vars !== null) {
+            // recipient-variables is what makes Mailgun send each address its own
+            // copy. Such a chunk never goes without it: a name that is not valid
+            // UTF-8 is substituted, and anything else that cannot be encoded fails
+            // the chunk rather than sending every recipient one shared To line.
+            $encoded = json_encode($vars, JSON_INVALID_UTF8_SUBSTITUTE | JSON_UNESCAPED_SLASHES);
+            if ($encoded === false) {
+                error_log('[MailgunProvider] Send failed: recipient-variables could not be encoded: ' . json_last_error_msg());
+                return null;
+            }
+            $fields[] = ['name' => 'recipient-variables', 'contents' => $encoded];
+        }
         try {
             $resp = self::postThroughDomain($domain, '/messages', $fields);
         } catch (ProviderHttpException $e) {

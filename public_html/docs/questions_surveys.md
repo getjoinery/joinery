@@ -62,7 +62,7 @@ SurveyQuestion   (srq_survey_questions)  — join: survey ↔ question (with ord
 SurveyAnswer     (sva_survey_answers)    — one row per user per question per survey
 ```
 
-`SurveyAnswer` is unique on `(sva_svy_survey_id, sva_qst_question_id, sva_usr_user_id)` — resubmitting overwrites rather than duplicates.
+`SurveyAnswer` is unique on `(sva_svy_survey_id, sva_qst_question_id, sva_usr_user_id)` — resubmitting overwrites rather than duplicates. An answer outlives its person's account, with `sva_usr_user_id` empty (`person_name()` says `Deleted account`).
 
 ## Public survey page
 

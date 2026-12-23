@@ -19,6 +19,7 @@
  *
  * Run: php plugins/server_manager/tests/incident_sources_test.php
  *
+ * @version 1.18 - a node with no backup yet is told its first run comes at once
  * @version 1.17 - its rows are named by harness_fixture_name(), so another run leaves them alone while this one lives
  * @version 1.16 - plane:security_fix_pending: a report held until the publishing site's next publish does not read as a check that stopped
  * @version 1.15 - plane:copy_holds_updates: a warning once a site's copy is three days old, since the site takes no release
@@ -870,7 +871,7 @@ $set(array('mgn_create_time' => gmdate('Y-m-d H:i:s', time() - 3 * 86400)));
 check($holding() === array('stopped'), 'Past its first two days, the same node opens it', json_encode($holding()));
 // From here on the node holds a proven key, so each case is judged on its runs.
 $set(array('mgn_last_status_data' => array('backup_recovery_state' => 'proven'), 'mgn_backup_recovery_fpr' => str_repeat('ab', 16)));
-check($holding() === array() && strpos($backup_sources['stopped']->cleared_text($node), 'Its first run is scheduled for') !== false,
+check($holding() === array() && strpos($backup_sources['stopped']->cleared_text($node), 'Its first run starts as soon as the node is free') !== false,
 	'Its key just proven: the incident clears, saying the first run is still to come', $backup_sources['stopped']->cleared_text($node));
 $set(array('mgn_backups_resumed_time' => gmdate('Y-m-d H:i:s', time() - 9 * 86400)));
 // The task that sends the runs is paused or off on this management node: the

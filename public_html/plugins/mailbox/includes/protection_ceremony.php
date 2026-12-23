@@ -30,6 +30,7 @@
  * caller-scoped, since unsealing needs each holder's own unlock window —
  * and mailbox_lowering_receipt_render() is the downgrade's receipt card.
  *
+ * @version 2.22 - the Fortress receipt lists the messages that could not move, each with a button to keep it as it is
  * @version 2.21 - the backlog also counts a sealed message some of whose files a stopped lowering may have opened (B573)
  * @version 2.20 - the backlog also counts a sealed message with an attachment that is not (B585)
  * @version 2.19 - a raise's counts include the messages in Trash, which it seals too
@@ -725,7 +726,11 @@ function mailbox_receipt_open(string $attrs): string {
  *   Off Fortress, relay-sealed messages still waiting to be opened (`waiting`)
  *   have their own row: the browser opens them first, and only then can they
  *   move back (specs/client_custody_mail.md B46).
- * $state: raise_backlog, lower_backlog, waiting, window_open, is_fortress.
+ * At Fortress it also lists the messages whose move failed, each with a button
+ * that keeps it as it is (the domain editor's fortress_keep_message action).
+ * $state: raise_backlog, lower_backlog, waiting, window_open, is_fortress,
+ * not_moved (MailboxFortressLevel::notMoved()), kept (how many are kept as they
+ * are) and editor_url, which the buttons post to.
  */
 function mailbox_fortress_receipt_render(InboundEmailDomain $domain, array $state): string {
 	$raise = intval($state['raise_backlog'] ?? 0);
@@ -733,6 +738,8 @@ function mailbox_fortress_receipt_render(InboundEmailDomain $domain, array $stat
 	$waiting = intval($state['waiting'] ?? 0);
 	$is_fortress = !empty($state['is_fortress']);
 	$window_open = !empty($state['window_open']);
+	$kept = intval($state['kept'] ?? 0);
+	$not_moved = $is_fortress ? (array)($state['not_moved'] ?? array()) : array();
 	$plural = function (int $n, string $one) { return $n . ' ' . $one . ($n === 1 ? '' : 's'); };
 	$row = function (string $id, string $status, string $text) {
 		return mailbox_receipt_row($status, $text, ' id="' . $id . '"', ' class="fortress-receipt-text"');
@@ -742,6 +749,7 @@ function mailbox_fortress_receipt_render(InboundEmailDomain $domain, array $stat
 		. ' data-domain-id="' . intval($domain->key) . '"'
 		. ' data-direction="' . ($is_fortress ? 'raise' : 'lower') . '"'
 		. ' data-backlog="' . ($is_fortress ? $raise : $lower) . '"'
+		. ($kept > 0 ? ' data-kept="' . $kept . '"' : '')
 		// What the browser names when it asks before moving anything.
 		. (!$is_fortress && $lower > 0 ? ' data-changes="' . htmlspecialchars(json_encode(MailboxFortressLevel::loweringChanges(
 			(int)SessionControl::get_instance()->get_user_id(), intval($domain->key))), ENT_QUOTES) . '"' : ''));
@@ -750,7 +758,8 @@ function mailbox_fortress_receipt_render(InboundEmailDomain $domain, array $stat
 	if ($is_fortress) {
 		$html .= $row('fortress-new-row', 'pass', 'New mail is sealed to your devices\' key as it arrives');
 		if ($raise === 0) {
-			$html .= $row('fortress-move-row', 'pass', 'Every earlier message is on your device key');
+			$html .= $row('fortress-move-row', 'pass', 'Every earlier message is on your device key'
+				. ($kept > 0 ? ', except ' . $kept . ' kept as ' . ($kept === 1 ? 'it was' : 'they were') : ''));
 		} elseif ($window_open) {
 			$html .= $row('fortress-move-row', 'warn', 'Moving earlier messages to your device key — '
 				. $plural($raise, 'message') . ' to go&hellip;');
@@ -774,6 +783,31 @@ function mailbox_fortress_receipt_render(InboundEmailDomain $domain, array $stat
 		}
 	}
 	$html .= '</ul>';
+	if ($not_moved) {
+		$html .= '<div id="fortress-not-moved" style="margin-top:.75rem;"><p>' . (count($not_moved) === 1 ? 'This message' : 'These messages')
+			. ' could not be moved. The move is tried again every hour or so while your vault is unlocked, but a message that is '
+			. 'damaged never moves. Keeping a message as it is means this server can go on reading it, as it could before.</p>'
+			. '<ul style="list-style:none;padding:0;margin:0;">';
+		foreach ($not_moved as $m) {
+			list($stored, $stays) = $m['sealed']
+				? array('sealed at Private', 'It stays sealed at Private: this server can open it while your vault is unlocked.')
+				: array('stored unencrypted', 'It stays stored unencrypted on this server.');
+			$html .= '<li style="margin:.5rem 0;">' . htmlspecialchars($m['received'])
+				. ((string)$m['sender'] !== '' ? ', from ' . htmlspecialchars($m['sender']) : '')
+				. ((string)$m['subject'] !== '' ? ': <strong>' . htmlspecialchars($m['subject']) . '</strong>' : '')
+				. ($m['sender'] === null && !$window_open ? ' (unlock your vault to see who sent it)' : '')
+				. ', ' . $stored . ($m['in_trash'] ? ', in Trash' : '') . ' '
+				. PublicPageBase::action_button('Keep this message as it is', (string)($state['editor_url'] ?? ''), array(
+					'hidden' => array('action' => 'fortress_keep_message', 'ied_inbound_email_domain_id' => intval($domain->key),
+						'message_id' => $m['id']),
+					'class' => 'btn btn-sm btn-secondary',
+					'confirm' => 'Keep this message as it is? ' . $stays . ' It is not moved to your device key.',
+					'confirm_label' => 'Keep it as it is',
+					'model' => $domain, 'verb' => 'write',
+				)) . '</li>';
+		}
+		$html .= '</ul>' . (count($not_moved) >= MailboxFortressLevel::NOT_MOVED_SHOWN ? '<p>More are shown once these are dealt with.</p>' : '') . '</div>';
+	}
 	$html .= '<div style="margin-top:.75rem;display:flex;gap:.5rem;flex-wrap:wrap;">';
 	if (!$is_fortress && $lower > 0) {
 		$html .= '<button type="button" id="fortress-lower-button" class="btn btn-primary">Move them now</button>';

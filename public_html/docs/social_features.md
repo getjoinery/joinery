@@ -490,7 +490,9 @@ endpoint a way to probe whose contacts you are in.
 message typed into a chat bubble stays one. A failure that might change is queued
 with a doubling backoff and drained by the `DrainChatOutbox` scheduled task; a
 refusal is final and never retried. Delivery state drives the sender's ticks:
-`queued` (clock) → `delivered` (check). Read receipts and typing do not cross
+`queued` (clock) → `delivered` (check), or `failed`, said in words on the message with
+a link that opens a new mail to that person. The link is there only for a member who
+has a mailbox here, and not where nothing may leave unsealed. Read receipts and typing do not cross
 instances.
 
 **Before the member types**, the compose surface asks
@@ -538,13 +540,15 @@ session and re-checking participation on every call:
 | `messenger/messenger_discard_upload` | `attachment_id` | Deletes the caller's own upload that no message carries |
 | `messenger/messenger_people` | `q`, `exclude_conversation_id` | Members matching by name — names and pictures only, never addresses |
 
-The four core actions the iOS member surface calls
-(`ios/joinery-kit/Sources/JoineryMemberKit`) are unchanged and stay that way:
+The four core actions the phone apps' member surface calls
+(`ios/joinery-kit/Sources/JoineryMemberKit`, `android/joinery-android-member`).
+Installed apps depend on them: a new behavior is a new parameter, and a call
+without it is answered the same as ever:
 
 | Action | Params | Returns |
 |--------|--------|---------|
 | `conversation_list` | `offset` (20/page) | Paginated inbox |
-| `conversation_thread` | `conversation_id` OR `to`; `before`/`after` ISO UTC cursors | One conversation's messages; marks it read |
+| `conversation_thread` | `conversation_id` OR `to`; `newest`, `before_message_id`, or `before`/`after` ISO UTC cursors | 50 of one conversation's messages, oldest first: the last ones with `newest`, the ones before a message with `before_message_id`, and the first ones with no cursor. `has_more` says there are more in the direction asked. Marks it read, except with `before_message_id` |
 | `conversation_send` | `body` + (`conversation_id` OR `to`) | The created message |
 | `conversation_action` | `conversation_id`, `action` (`mute` / `unmute` / `delete`) | `{conversation_id, action}` |
 
@@ -808,7 +812,7 @@ The language is the constant `FullTextSearch::CONFIG` (`english`), not a setting
 
 ## Attachments on posts
 
-`EntityAttachment` (`eat_entity_attachments`) lists the files on any row a member writes, by entity type and id, with name, type, size and order. The bytes are an ordinary `File`, which the consumer gates on the entity: `fil_access_provider` names its `AccessGateProvider`, `fil_access_ref` the entity, so the file is exactly as visible as the post through core's file serving. Each consumer stamps its own origin tag (`fil_source`), listed under `contracts.file_source` in its `plugin.json`.
+`EntityAttachment` (`eat_entity_attachments`) lists the files on any row a member writes, by entity type and id, with name, type, size and order. The bytes are an ordinary `File`, which the consumer gates on the entity: `fil_access_provider` names its `AccessGateProvider`, `fil_access_ref` the entity, so the file is exactly as visible as the post through core's file serving. Each consumer stamps its own origin tag (`fil_source`), listed under `contracts.file_source` in its `plugin.json`. It also declares the type it attaches to (`contracts.record_kinds`), so uninstalling the plugin removes them: see [Kinds of record in shared tables](plugin_developer_guide.md#kinds-of-record-in-shared-tables).
 
 ```php
 EntityAttachment::forEntities('forum_post', $post_ids);   // one query for a page

@@ -5,6 +5,8 @@
  * Called when a job transitions to 'completed'. Extracts meaningful data
  * from raw command output and updates related records.
  *
+ * @version 1.212 - a verify's stored result says whether the backup was judged at all ('verdict'): a job that was refused,
+ *                  or that ended without an answer, says nothing about it
  * @version 1.211 - a run's BACKUP_CLEANUP_PROBLEM line is kept on its result ('cleanup'): what clean-ups on the node
  *                  have not finished for days, for the node's Backups line
  * @version 1.210 - a run a node reports is the run held when it started within SAME_RUN_SECONDS of it, so a node on an
@@ -1458,6 +1460,7 @@ class JobResultProcessor {
 		);
 		$result = [
 			'verify_status' => $verdict['result'],
+			'verdict'       => $verdict['verdict'],
 			'level'         => (int)($verdict['level'] ?? 0),
 			'message'       => $verdict['message'],
 		];
@@ -1642,7 +1645,12 @@ class JobResultProcessor {
 	 * result (the node refused the script, the agent timed out) is a failed
 	 * verify with the job's own error as its reason — never an unknown.
 	 *
-	 * @return array the parsed contract plus 'message' in plain words
+	 * 'verdict' says whether the backup itself was judged: the script printed a
+	 * result and the level it read at. A verify the agent or the script
+	 * refused, or one that timed out, is failed without one, and retention
+	 * takes nothing from it (FleetBackupRetention::verified_chains()).
+	 *
+	 * @return array the parsed contract plus 'verdict' and 'message', in plain words
 	 */
 	public static function parse_verify_backup_result(string $output, string $job_status, string $job_error = ''): array {
 		require_once(PathHelper::getIncludePath('includes/BackupVerifier.php'));
@@ -1653,6 +1661,7 @@ class JobResultProcessor {
 		}
 
 		$parsed = BackupVerifier::parse_contract($output);
+		$parsed['verdict'] = preg_match('/^VERIFY_RESULT=(pass|fail|skipped)\s*$/m', $output) === 1 && (int)($parsed['level'] ?? 0) > 0;
 		if (!preg_match('/^VERIFY_RESULT=/m', $output)) {
 			$parsed['result'] = 'fail';
 			$parsed['reason'] = ($job_status === 'failed' && $job_error !== '')

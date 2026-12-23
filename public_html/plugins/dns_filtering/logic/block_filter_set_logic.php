@@ -11,6 +11,7 @@
  * The web editor's page JS calls
  * POST /api/v1/action/dns_filtering/block_filter_set.
  *
+ * @version 1.1 - taking a filter away or allowing it waits for Sunday on a device locked to Sundays (DeviceLock)
  * @version 1.0.1 - clearing a toggle removes the owner's row under rule_checked_write()
  */
 
@@ -75,6 +76,13 @@ function block_filter_set_logic(array $input): LogicResult{
 		if (!$service_known) {
 			return LogicResult::error('Unknown service key.');
 		}
+	}
+
+	$stored = $type === 'filter' ? $block->get_filter_rules() : $block->get_service_rules();
+	if (DeviceLock::refuses($device, $session,
+			array('rules' => isset($stored[$key]) ? array($key => $stored[$key]) : array()),
+			array('rules' => $action !== '' ? array($key => (int)$action) : array()))) {
+		return LogicResult::error(DeviceLock::MESSAGE);
 	}
 
 	if ($type === 'filter') {

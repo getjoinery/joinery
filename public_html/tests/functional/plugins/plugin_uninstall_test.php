@@ -31,12 +31,14 @@
  *   - files put back after a finished removal are offered Install, never
  *     removal, once root no longer keeps the request's outcome too
  *   - the vault health row names an unsigned plugin only while its files are here
+ *   - the Plugins page asks before it switches a plugin off, for every plugin
  *
  * Writes go to the test database; the fixture directory and the request file
  * are removed by the test itself.
  *
  * Run:  php tests/functional/plugins/plugin_uninstall_test.php
  *
+ * @version 1.8 - Deactivate asks first
  * @version 1.7 - a finished removal is remembered past root's outcome, seen by the page or by a sync
  * @version 1.6 - a failed removal is asked for again from the page, its transcript shows, and an uninstalled plugin's
  *                record is not named as unsigned code
@@ -409,6 +411,12 @@ $install_id = (string)Plugin::get_by_plugin_name($NAME)->get('plg_install_id');
 list($cell, , $err) = $page();
 check(strpos($cell, 'files being removed by the host (request queued; ') !== false && strpos($cell, 'data-run-remover') === false,
     'while the request waits the page says so and offers nothing', $cell !== '' ? $cell : substr($err, 0, 400));
+list(, $html) = $page();
+preg_match_all('~<button[^>]*>Deactivate</button>~', $html, $switch_off);
+$asks = array_filter($switch_off[0], function ($b) {
+    return strpos($b, 'type="button"') !== false && strpos($b, 'data-jy-confirm="Its pages and background work stop. Its data stays."') !== false;
+});
+check($asks && count($asks) === count($switch_off[0]), 'Deactivate asks first, for every plugin that is on', count($asks) . ' of ' . count($switch_off[0]));
 list(, $html) = $page(array('installer_request' => $first));
 check(strpos($html, 'data-request="' . $first . '"') !== false, 'its transcript link shows the remove_plugin request');
 $answer = $ask_again($NAME);

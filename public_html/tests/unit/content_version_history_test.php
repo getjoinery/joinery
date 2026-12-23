@@ -95,4 +95,37 @@ foreach (array_merge(glob(PathHelper::getIncludePath('data') . '/*_class.php'), 
 }
 check(count($saving) >= 8 && $saving === $deleting, 'every model that saves versions deletes them with the record', implode(', ', array_diff($saving, $deleting)));
 
+section('The versions left by records deleted before');
+
+$kept = new EmailTemplate(NULL);
+$kept->set('emt_name', 'Harness template kept ' . $suffix);
+$kept->set('emt_body', 'kept v1');
+$kept->set('emt_type', 1);
+$kept->save();
+harness_register_model('EmailTemplate', (int)$kept->key);
+$kept = new EmailTemplate($kept->key, TRUE);
+$kept->set('emt_body', 'kept v2');
+$kept->save();
+$gone = (int)$kept->key + 1000000;
+SystemBase::server_initiated_write(function () use ($gone) { ContentVersion::NewVersion(ContentVersion::TYPE_EMAIL_TEMPLATE, $gone, 'the text of a template that is gone'); });
+require_once(PathHelper::getIncludePath('migrations/versions_of_deleted_records.php'));
+ob_start();
+versions_of_deleted_records();
+$said = ob_get_clean();
+check($versions_of(ContentVersion::TYPE_EMAIL_TEMPLATE, $gone) === 0 && $versions_of(ContentVersion::TYPE_EMAIL_TEMPLATE, $kept->key) === 1,
+	'go, and those of a record that is still there stay', trim($said));
+
+// A site without one of the plugins has no table of its records. Renamed inside
+// a transaction, the test database's own is back as soon as it is taken back.
+$db = DbConnector::get_instance()->get_db_link();
+$db->beginTransaction();
+$db->exec('ALTER TABLE IF EXISTS itm_items RENAME TO itm_items_away');
+SystemBase::server_initiated_write(function () use ($gone) { ContentVersion::NewVersion(ContentVersion::TYPE_ITEM, $gone, 'an item'); });
+$threw = '';
+ob_start();
+try { versions_of_deleted_records(); } catch (PDOException $e) { $threw = $e->getMessage(); }
+ob_end_clean();
+check($threw === '' && $versions_of(ContentVersion::TYPE_ITEM, $gone) === 1, 'a kind whose table is not on this site is left alone', $threw);
+$db->rollBack();
+
 harness_finish();

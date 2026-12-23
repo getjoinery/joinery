@@ -10,6 +10,7 @@ $page_vars = process_logic(device_edit_logic(array_merge($_GET, $_POST, $params 
 	$device = $page_vars['device'];
 	$num_devices =  $page_vars['num_devices'];
 	$user = $page_vars['user'];
+	$held = $page_vars['held'];
 	$session = SessionControl::get_instance();
 
 	$page = new PublicPage();
@@ -42,11 +43,14 @@ $page_vars = process_logic(device_edit_logic(array_merge($_GET, $_POST, $params 
                     <div class="job-content">
                         <div class="job-post_date">
 							<h3><?php echo $name; ?></h3>
-                            <div class="icon"><a href="/profile/dns_filtering/device_delete?device_id=<?php echo $device->key; ?>"><svg xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="dnsf-icon"><polyline points="3,6 5,6 21,6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg> Delete</a></div>
+                            <?php if(!$held){ ?><div class="icon"><a href="/profile/dns_filtering/device_delete?device_id=<?php echo $device->key; ?>"><svg xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="dnsf-icon"><polyline points="3,6 5,6 21,6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg> Delete</a></div><?php } ?>
                         </div>
                     </div>
 	<?php
 
+		if($held){
+			echo '<div class="alert alert-warning" role="status">'.htmlspecialchars(DeviceLock::MESSAGE).'</div>';
+		}
 		$formwriter->hiddeninput('device_id', '', ['value' => $device->key]);
 	}
 
@@ -76,7 +80,7 @@ $page_vars = process_logic(device_edit_logic(array_merge($_GET, $_POST, $params 
 		]);
 	}
 
-	if($device->are_filters_editable()){
+	if(!$held){
 		$optionvals = array(0=>"Only on Sundays", 1=>"Anytime");
 		$formwriter->dropinput('sdd_allow_device_edits', 'I want to be able to edit my blocked sites', [
 			'options' => $optionvals,
@@ -87,7 +91,8 @@ $page_vars = process_logic(device_edit_logic(array_merge($_GET, $_POST, $params 
 	$optionvals = Address::get_timezone_drop_array($device->get('sdd_timezone'));
 	$formwriter->dropinput('sdd_timezone', 'Time zone for scheduling', [
 		'options' => $optionvals,
-		'value' => $device->get('sdd_timezone')
+		'value' => $device->get('sdd_timezone'),
+		'disabled' => $held
 	]);
 
 	if ($device->key) {

@@ -56,6 +56,27 @@ data class OpenedDraft(
 class DraftException(message: String) : Exception(message)
 
 /**
+ * A send refused because its draft was sent or deleted from another window or
+ * device (`draft_sent`, `draft_gone`). The compose goes on without that draft:
+ * what was typed stays, its next save makes a new draft, and its next send is
+ * a new message, once the writer says so. A draft another request is sending
+ * (`draft_sending`) is not gone. [text] is the server's words.
+ */
+data class DraftGone(val text: String) {
+    /** What the compose says. [lost] names the files saved with that draft and
+     *  not held here: the new message does not have them. */
+    fun notice(lost: List<String>): String =
+        "$text What you typed is still here: press Send again to send it as a new message." +
+            if (lost.isEmpty()) "" else " First attach again: " + lost.joinToString(", ") + "."
+
+    companion object {
+        fun from(e: Exception): DraftGone? =
+            (e as? JoineryApiError.Validation)?.takeIf { it.reason == "draft_sent" || it.reason == "draft_gone" }
+                ?.let { DraftGone(it.text) }
+    }
+}
+
+/**
  * Drafts on the phone, at every level (specs/fortress_mobile_apps.md § R12).
  *
  * Standard and Private: `draft_save` with the plain columns, new files as
@@ -87,6 +108,14 @@ class MailDrafts(
         fun wipe() {
             dek?.fill(0)
             dek = null
+        }
+
+        /** Go on without the draft this was saved to: the next save makes a new one. */
+        fun leaveDraft() {
+            wipe()
+            draftId = null
+            adPrefix = null
+            parts.clear()
         }
     }
 

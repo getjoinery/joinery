@@ -11,7 +11,8 @@
  * (specs/hosting_after_purchase.md WP2): waiting to connect, held, failed,
  * cancel scheduled, payment needed or hosting ended, shuts down soon, shut
  * down. A setup state left and reached again is told again; a site another
- * store sold is not told here. Also: Retry setup and Retry email setup, and
+ * store sold is not told here. A buyer whose site has no backup recovery key is
+ * reminded after 3 and 14 days. Also: Retry setup and Retry email setup, and
  * a row whose order was closed may be dismissed. Each notice is a send-once
  * email on the outbox (specs/email_outbox.md).
  */
@@ -460,6 +461,72 @@ $tpl->execute(array('hosting_dns_reminder'));
 $tpl_row = $tpl->fetch(PDO::FETCH_ASSOC);
 check($tpl_row && strpos($tpl_row['emt_body'], '*sites_url*') !== false && strpos($tpl_row['emt_subject'], '*domain*') !== false,
 	'hosting_dns_reminder exists and links the sites page (run update_database if not)');
+
+// ---------------------------------------------------------------------------
+section('No backup recovery key: reminded after 3 and 14 days, each once, never once the key exists');
+if (!(new MultiEmailTemplate(array('email_template_name' => 'hosting_recovery_key')))->count_all()) {
+	// Its migration has not run here yet: a stand-in to send.
+	$stand_in = new EmailTemplate(NULL);
+	foreach (array('emt_name' => 'hosting_recovery_key', 'emt_type' => 2, 'emt_subject' => '*domain*', 'emt_body' => '<p>*backups_url*</p>') as $k => $v) {
+		$stand_in->set($k, $v);
+	}
+	$stand_in->save();
+	harness_register_row('emt_email_templates', 'emt_email_template_id', $stand_in->key);
+}
+/** A hosted site of $days days whose status check of $checked_ago seconds found $state. */
+$keyed = function (string $tag, string $state, int $days, array $cols = array(), string $trial_state = HostedTrial::STATE_SUBSCRIBED, int $checked_ago = 600) use ($fresh) {
+	$site = $fresh($tag, $cols + array('ssl' => 'active'), $trial_state, 0);
+	$node = new ManagedNode((int)$site->get('cvp_mgn_managed_node_id'), TRUE);
+	$node->set('mgn_last_status_data', json_encode(array('backup_recovery_state' => $state)));
+	$node->set('mgn_backup_recovery_fpr', in_array($state, array('proven', 'unproven'), true) ? 'abcdef0123456789' : null);
+	$node->set('mgn_last_status_check', gmdate('Y-m-d H:i:s', time() - $checked_ago));
+	$node->save();
+	$trial = HostedTrial::for_provision((int)$site->key);
+	$trial->set('htr_create_time', gmdate('Y-m-d H:i:s', time() - $days * 86400 - 60));
+	$trial->save();
+	return $site;
+};
+$again = function ($site) use (&$sent) {
+	$sent = array();
+	HostingBuyerNotices::tell(new CustomerCloudProvision((int)$site->key, TRUE));
+	return array_values(array_filter($sent, function ($s) { return $s['template'] === 'hosting_recovery_key'; }));
+};
+$site = $keyed('k3', 'unconfigured', 2);
+check($again($site) === array(), 'two days in: nothing yet');
+$trial = HostedTrial::for_provision((int)$site->key);
+$trial->set('htr_create_time', gmdate('Y-m-d H:i:s', time() - 3 * 86400 - 60));
+$trial->save();
+$got = $again($site);
+check(count($got) === 1 && $got[0]['vars']['backups_url'] === 'https://' . $site->get('cvp_domain') . '/admin/admin_backups',
+	'three days in: one email, linking the page of the site where the key is made', json_encode($got));
+check($again($site) === array(), 'once');
+$trial->set('htr_create_time', gmdate('Y-m-d H:i:s', time() - 14 * 86400 - 60));
+$trial->save();
+check(count($again($site)) === 1 && $again($site) === array(), 'fourteen days in: the second, and no third');
+check(count($again($keyed('ku', 'unproven', 5))) === 1, 'a key never proven opens nothing: reminded too');
+check(count($again($keyed('kl', 'unconfigured', 40))) === 1, 'a site found late gets one email, not two');
+check($again($keyed('kp', 'proven', 20)) === array(), 'a site whose key exists is not reminded');
+check($again($keyed('kn', '', 20)) === array(), 'nor one that has not said');
+check($again($keyed('ks', 'unconfigured', 20, array(), HostedTrial::STATE_SUBSCRIBED, 3 * 86400)) === array(), 'nor one last heard from days ago: the key may exist');
+check($again($keyed('kg', 'unconfigured', 20, array(), HostedTrial::STATE_GRACE)) === array(), 'nor one in grace, which is told its grace');
+check($again($keyed('kc', 'unconfigured', 20, array('cancelled' => true))) === array(), 'nor a cancelled one');
+check($again($keyed('ka', 'unconfigured', 20, array('ssl' => 'pending'))) === array(), 'nor one its buyer cannot open yet');
+// A site on its buyer's own server, renting backup storage.
+$own = $keyed('kt', 'unconfigured', 20, array(), HostedTrial::STATE_TRANSFERRED);
+check($again($own) === array(), 'a site moved to its buyer\'s own account, with no backup storage rented: nothing');
+$shelf = new ServiceTenant(NULL);
+foreach (array('svt_usr_user_id' => (int)$buyer->key, 'svt_mgn_managed_node_id' => (int)$own->get('cvp_mgn_managed_node_id'),
+	'svt_service' => ServiceTenant::SERVICE_SHELF, 'svt_state' => ServiceTenant::STATE_ACTIVE, 'svt_host' => (string)$own->get('cvp_domain'),
+	'svt_paid_until' => gmdate('Y-m-d H:i:s', time() + 90 * 86400)) as $k => $v) { $shelf->set($k, $v); }
+$shelf->save();
+$shelf->load();
+harness_register_row('svt_service_tenants', 'svt_service_tenant_id', $shelf->key);
+check($again($own) === array(), 'its backup storage started today: nothing yet');
+$shelf->set('svt_create_time', gmdate('Y-m-d H:i:s', time() - 4 * 86400));
+$shelf->save();
+check(count($again($own)) === 1 && $again($own) === array(), 'four days into it: reminded once');
+$banner = json_decode(ServiceTenantWatch::node_banner_settings((int)$own->get('cvp_mgn_managed_node_id'))['allowances'], true);
+check(($banner[0]['backs_up'] ?? null) === true, 'and its banner is told that backups are part of what it rents', json_encode($banner));
 
 HostingBuyerNotices::$now = null;
 harness_finish();

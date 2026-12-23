@@ -19,6 +19,7 @@ class DisplayablePermanentMailingListException extends MailingListException impl
 /**
  * MailingList — a list people subscribe to, at /lists/{link}.
  *
+ * @version 1.3 - nor is a disabled account counted, or among the people a campaign goes to
  * @version 1.2 - a closed account is no subscriber (the registrants' consented filter)
  * @version 1.1 - $url_area (the lists area) in place of /list/; RESERVED_SLUGS refused in prepare() when the link is set
  */
@@ -123,7 +124,7 @@ class MailingList extends SystemBase {	public static $prefix = 'mlt';
 	/**
 	 * The people a campaign to this list goes to: confirmed subscribers whose
 	 * account still has the address that confirmed (spec email_lists_plugin
-	 * §10, consent follows the address).
+	 * §10, consent follows the address) and is not disabled.
 	 */
 
 	function get_subscribed_users($return='object'){
@@ -131,6 +132,7 @@ class MailingList extends SystemBase {	public static $prefix = 'mlt';
 		$searches['deleted'] = false;
 		$searches['mailing_list_id'] = $this->key;
 		$searches['consented'] = true;
+		$searches['account_enabled'] = true;
 		$registrants = new MultiMailingListRegistrant($searches);
 		$registrants->load();	
 		
@@ -157,6 +159,7 @@ class MailingList extends SystemBase {	public static $prefix = 'mlt';
 			'mailing_list_id' => $this->key,
 			'deleted' => false,
 			'consented' => true,
+			'account_enabled' => true,
 		));
 		
 		$numrecords = $count->count_all();

@@ -40,6 +40,8 @@
  * server without one, so the driver makes one for that call and forgets it;
  * nobody holds it. The first boot turns SSH password login off.
  *
+ * @version 2.40 - an order whose create was never answered looks for its server by name before it asks again: its own is taken
+ *                 on, one that is not certainly its own stops the order with an alert naming it (server_already_made)
  * @version 2.39 - the alert emails are plain text whatever a name or a provider answer holds (EmailSender::sendText())
  * @version 2.38 - the reconnect email ends with this site's own name and support address
  * @version 2.37 - text is cut between characters, never inside one: the database refuses half a character, and the save recording a failure failed itself.
@@ -228,6 +230,28 @@ class ProvisionCustomerCloud {
 		if ($driver === null) return 0;
 
 		list($region, $type, $image) = self::create_choices($provision, $driver);
+		$encrypted = (bool)$provision->get('cvp_data_root_encrypted');
+		// cvp id suffix keeps labels unique on the customer's account
+		// across re-provisions of the same domain. A test purchase's
+		// label starts with test_, so it is never mistaken for a
+		// customer's machine in the provider's console.
+		$label = $provision->external_name_prefix() . $provision->get('cvp_slug') . '-' . $provision->key;
+
+		// An earlier pass may have asked for the server and had no answer.
+		// Looked for before the first boot is staged: that gives the run a new
+		// token, and the server already made carries the old one.
+		try {
+			$made = self::server_already_made($provision, $driver, $label);
+		} catch (CloudComputeException $e) {
+			return $this->handle_compute_failure($provision, $e, 'ready');
+		} catch (RuntimeException $e) {
+			$this->alert_and_fail($provision, $e->getMessage());
+			return 1;
+		}
+		if ($made !== null) {
+			self::release_kept_address($provision, $driver, $made);
+			return $this->take_server($provision, SiteRolloutPayload::runOf($provision), $made, (string)($made['region'] ?? '') ?: $region, $type);
+		}
 
 		// One layer of encryption, never two (specs/hosted_data_promise_disk_encryption.md D1a):
 		// a data root we encrypt asks the provider's own disk encryption off at
@@ -235,7 +259,6 @@ class ProvisionCustomerCloud {
 		// layer is off (D10). Refused before anything is created when it cannot
 		// be done: no recovery key to seal the volume's break-glass copy to, or
 		// a region where the provider's layer cannot be turned off.
-		$encrypted = (bool)$provision->get('cvp_data_root_encrypted');
 		if ($encrypted) {
 			$refusal = trim((string)$provision->get('cvp_recovery_public_key')) !== '' ? '' : self::recovery_key_refusal();
 			if ($refusal !== '') {
@@ -301,11 +324,7 @@ class ProvisionCustomerCloud {
 		}
 
 		$create = array(
-			// cvp id suffix keeps labels unique on the customer's account
-			// across re-provisions of the same domain. A test purchase's
-			// label starts with test_, so it is never mistaken for a
-			// customer's machine in the provider's console.
-			'label'           => $provision->external_name_prefix() . $provision->get('cvp_slug') . '-' . $provision->key,
+			'label'           => $label,
 			'region'          => $region,
 			'type'            => $type,
 			'image'           => $image,
@@ -352,7 +371,78 @@ class ProvisionCustomerCloud {
 			}
 			return $this->handle_compute_failure($provision, $e, 'ready');
 		}
+		return $this->take_server($provision, $run, $instance, (string)$region, $type);
+	}
 
+	/**
+	 * The server an earlier ask of this order made at the provider without its
+	 * answer arriving here, as getInstance() reports it, or null when there is
+	 * none. Asked for only when the order has a run that never got a server:
+	 * a first ask, and a retry whose old server was deleted, have made none.
+	 *
+	 * It is this order's only when it holds the order's own name (the provision
+	 * id is in it), the account the order is built on lists it, it was made
+	 * after the order's run was opened, and that run still waits with a live
+	 * token: the token in the server's first boot is the run's, and nothing
+	 * else is needed from the lost answer (the first admin password is sealed
+	 * on the run). Nothing is deleted here, whatever is found.
+	 *
+	 * @throws CloudComputeException when the provider does not answer
+	 * @throws RuntimeException naming a server with that name that is not certainly this order's
+	 */
+	private static function server_already_made($provision, $driver, string $label): ?array {
+		$run = SiteRolloutPayload::runOf($provision);
+		if ($run === null || trim((string)$run->get('sro_instance_id')) !== '' || !($driver instanceof CloudInstancesByLabel)) {
+			return null;
+		}
+		$found = array_values(array_filter($driver->instancesLabelled($label), function ($s) {
+			return (string)($s['status'] ?? '') !== 'deleting';
+		}));
+		if (!$found) {
+			return null;
+		}
+		// A time that is missing is 0: an empty one read by strtotime() is now.
+		$stamp = function ($utc) { return trim((string)$utc) !== '' ? (int)strtotime($utc . ' UTC') : 0; };
+		$opened = $stamp($run->get('sro_create_time'));
+		$made = $stamp($found[0]['created'] ?? '');
+		$token_ends = $stamp($run->get('sro_run_token_expires'));
+		if (count($found) > 1) {
+			$doubt = 'more than one server has that name';
+		} elseif ((string)$run->get('sro_status') !== 'awaiting_grant' || !$token_ends || $token_ends <= time()) {
+			$doubt = 'the install it was made for has ended, so it can no longer install itself';
+		} elseif (!$opened || !$made || $made < $opened - self::CLOCK_ALLOWANCE_SECONDS) {
+			$doubt = 'it was made before this order asked for a server';
+		} else {
+			return $driver->getInstance((string)$found[0]['id']);
+		}
+		throw new RuntimeException('The provider account already has ' . implode(' and ', array_map(function ($s) {
+			return 'server ' . $s['id'] . ' (' . $s['label'] . ', made ' . (($s['created'] ?? '') ?: 'at an unknown time') . ' UTC)';
+		}, $found)) . ', the name of this order\'s server, but it is not certain that it is this order\'s: ' . $doubt
+			. '. Nothing was created and nothing was deleted. Look at it at the provider; once it is deleted or renamed there, start this order again.');
+	}
+
+	/** How far the provider's clock may be behind this one's when a server's making is compared with the order's ask. */
+	const CLOCK_ALLOWANCE_SECONDS = 120;
+
+	/**
+	 * The kept IPv4 address a server took goes with that server again. The
+	 * driver does it when a create answers; a server found by its name had no
+	 * answer, and its address would stay billed after it is deleted.
+	 */
+	private static function release_kept_address($provision, $driver, array $instance): void {
+		$address = trim((string)($instance['ip'] ?? ''));
+		if (!self::kept_addresses($provision) || $address === '' || !($driver instanceof CloudAddressRelease)) {
+			return;
+		}
+		try {
+			$driver->releaseAddressWithServer($address);
+		} catch (CloudComputeException $e) {
+			error_log('ProvisionCustomerCloud: the kept address ' . $address . ' stays past the deletion of server ' . $instance['id'] . ': ' . $e->getMessage());
+		}
+	}
+
+	/** The provider made $instance for this provision: record it and hand it to its run. Returns 1. */
+	private function take_server($provision, ServerRollout $run, array $instance, string $region, string $type): int {
 		$provision->set('cvp_instance_id',   $instance['id']);
 		$provision->set('cvp_kept_address_ids', null);
 		$provision->set('cvp_instance_ip',   $instance['ip']);
@@ -368,7 +458,7 @@ class ProvisionCustomerCloud {
 		// attaches it), never makes another, and a failed provision is found
 		// and cleaned up by its instance.
 		$provision->save();
-		if ($encrypted && $layer === 'enabled') {
+		if ((bool)$provision->get('cvp_data_root_encrypted') && $layer === 'enabled') {
 			$this->alert_and_fail($provision, CustomerCloudProvision::two_layers_reason((string)$instance['id']));
 			return 1;
 		}

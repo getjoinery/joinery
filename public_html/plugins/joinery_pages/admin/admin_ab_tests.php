@@ -117,7 +117,10 @@ foreach ($tests as $test) {
 	$leader_cell = $leader ? $leader->get('abv_name') : Markup::of('<span class="text-muted">—</span>');
 	$rate_cell = $leader ? number_format($leader_rate * 100, 2) . '%' : Markup::of('<span class="text-muted">—</span>');
 
+	// A test of something that cannot be tested (a block) does not run,
+	// whatever its row says.
 	$status = $test->get('abx_status');
+	if ($status !== AbTest::STATUS_CROWNED && !AbTest::can_test($entity_class)) $status = 'ended';
 	$status_badge = Markup::format('<span class="badge bg-%s">%s</span>', ab_status_color($status), $status);
 
 	$started = $test->get('abx_create_time');
@@ -140,13 +143,12 @@ $paget->admin_footer();
 /**
  * Figure out where to deep-link for an entity edit page. Testable entities
  * are expected to follow the /admin/admin_{singular}?prefix_pkey_column=ID
- * convention (Page → admin_page, PageContent → admin_component_edit). Keep
- * this small and explicit — a dispatcher grows better than a smart guess.
+ * convention (Page → admin_page). Keep this small and explicit — a
+ * dispatcher grows better than a smart guess.
  */
 function get_entity_deep_link($entity_class, $entity_id) {
 	switch ($entity_class) {
-		case 'Page':        return '/plugins/joinery_pages/admin/admin_page?pag_page_id=' . $entity_id;
-		case 'PageContent': return '/plugins/joinery_pages/admin/admin_component_edit?pac_page_content_id=' . $entity_id;
+		case 'Page': return '/plugins/joinery_pages/admin/admin_page?pag_page_id=' . $entity_id;
 	}
 	return null;
 }

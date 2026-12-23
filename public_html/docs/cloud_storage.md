@@ -286,13 +286,18 @@ thousand files never hold the scheduler. A file the bucket does not have, or
 holds at a size other than its row records, goes on the missing list by name.
 
 The check never calls a file missing on a bucket's silence: a tick pings each
-store before its first file and waits when it does not answer, and a HEAD that
-says absent is asked once more before it counts. A file whose store this site
+store before its first file and checks nothing in one that does not answer, and
+a HEAD that says absent is asked once more before it counts. A silent store
+holds up no other: the pass goes on with the rest and finishes, and the silent
+store keeps its place (`behind`). Every tick asks it again, and when it answers
+its files are checked from that place on; what was known missing from it stays
+on the list meanwhile. Until then the tick's status is `error`, and its message
+and both pages name the store and since when it has not answered. A file whose store this site
 has no driver for cannot be checked, and is counted as such.
 
 The result is one settings row, `cloud_storage_inventory` (JSON: the pass in
-progress, the last completed pass with its missing names, and what the last
-Bring them back did). No schema. Both the cloud-storage page and the Backups
+progress, the last completed pass with its missing names, each with the stores
+that are behind, and what the last Bring them back did). No schema. Both the cloud-storage page and the Backups
 page read it (`CloudStoreInventoryPanel`) and say: "N offloaded files are
 missing from the file store; the backup holds M of them" — M counted against
 what the enabled backup profiles' shelves hold (`BackupObjects::held_sets()`),

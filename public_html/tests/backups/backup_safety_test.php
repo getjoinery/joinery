@@ -12,7 +12,10 @@
  *
  *   - BackupSafety::confirm(): the newest point is never deleted; the newest
  *     verified point and everything newer stay; a point goes only once a pass
- *     CONFIRM_HOURS earlier found it surplus too
+ *     CONFIRM_HOURS earlier found it surplus too; a whole-site backup goes only
+ *     for a verified whole site, and only one whose files can be seen releases
+ *   - a site that moved from chains to a full backup every time, one that backs
+ *     up its database alone, and one that never verified a whole site
  *   - a site's chain retention: an old verified chain survives while newer
  *     unverified ones age; a first pass deletes nothing and the second deletes
  *     only what both found surplus, each from its bucket
@@ -29,6 +32,9 @@
  *
  * Run: php tests/backups/backup_safety_test.php
  *
+ * @version 1.7 - a backup is released only by one that could replace it: a site that moved to a full backup every time,
+ *                and one on database-only backups
+ * @version 1.6 - both limits follow the schedule: a weekly site, and a customer's own as its row holds it
  * @version 1.5 - a clean-up the storage refuses is on record until one finishes, and said after about three days
  * @version 1.4 - a surplus backup whose target is gone does not stop the others being deleted
  * @version 1.3 - the newest offloaded-files index, past any number of runs without one
@@ -50,8 +56,8 @@ $D = 86400;
 section('The decision: newest, verified, confirmed');
 
 $now = 2000000000;
-$pt = function ($item, $days_ago, $verified = false) use ($now, $D) {
-	return array('item' => $item, 'time' => $now - $days_ago * $D, 'verified' => $verified);
+$pt = function ($item, $days_ago, $verified = false, $type = 'project', $complete = true) use ($now, $D) {
+	return array('item' => $item, 'time' => $now - $days_ago * $D, 'verified' => $verified, 'type' => $type, 'complete' => $complete);
 };
 $points = array($pt('p1', 1), $pt('p10', 10), $pt('p20', 20), $pt('p30', 30));
 
@@ -74,10 +80,56 @@ check($d['delete'] === array('p30') && ($d['held']['p20'] ?? '') === 'verified' 
 	'the newest verified point and everything newer stay, however old', json_encode($d));
 check(!isset($d['listed']['p20']), 'and a kept point is not listed, so it starts over if it becomes surplus again');
 
-$d = BackupSafety::confirm($points, array('p20', 'p30'), array('p20' => 0, 'p30' => 0), $now, $now - 25 * $D);
+$d = BackupSafety::confirm($points, array('p20', 'p30'), array('p20' => 0, 'p30' => 0), $now, array($pt('other', 25, true)));
 check($d['delete'] === array('p30'), 'a verified point of another family keeps everything newer than it here too', json_encode($d));
-check(BackupSafety::protect_since($vpoints) === $now - 20 * $D, 'protect_since is the newest verified point\'s start');
+check(BackupSafety::protect_since($vpoints, 'project') === $now - 20 * $D, 'protect_since is the newest verified point\'s start');
 check(BackupSafety::verify_alarm_days(7) === 8 && BackupSafety::verify_alarm_days(0) === 0, 'the verify alarm is a day past the interval, never when off');
+
+// ─────────────────────────────────────────────────────────────────────────
+section('The decision: released only by a backup that could replace it');
+
+// What would go on a pass that confirms: every item was found surplus long ago.
+$goes = function (array $points, array $surplus, array $others = array()) use ($now) {
+	return BackupSafety::confirm($points, $surplus, array_fill_keys($surplus, 0), $now, $others)['delete'];
+};
+$mixed = array($pt('d1', 1, true, 'database'), $pt('d5', 5, false, 'database'), $pt('w10', 10), $pt('d15', 15, false, 'database'),
+	$pt('w20', 20, true), $pt('d25', 25, false, 'database'), $pt('w30', 30), $pt('w40', 40, true));
+$all = array('d5', 'w10', 'd15', 'w20', 'd25', 'w30', 'w40');
+check($goes($mixed, $all) === array('d5', 'd15', 'd25', 'w30', 'w40'),
+	'a passed database releases older databases only; the newest passed whole site keeps itself and every newer whole site', json_encode($goes($mixed, $all)));
+$whole = array($pt('w1', 1, true), $pt('d5', 5, false, 'database'), $pt('d15', 15, true, 'database'), $pt('w20', 20));
+check($goes($whole, array('d5', 'd15', 'w20')) === array('d15', 'w20'), 'a passed whole site releases an older database, whether that one passed or not',
+	json_encode($goes($whole, array('d5', 'd15', 'w20'))));
+$dumps = array($pt('d1', 1, true, 'database'), $pt('d5', 5, false, 'database'), $pt('w300', 300), $pt('w310', 310));
+check($goes($dumps, array('d5', 'w300', 'w310')) === array('d5', 'w310'), 'the newest whole site stays though nothing ever verified one',
+	json_encode($goes($dumps, array('d5', 'w300', 'w310'))));
+
+// A verified backup nobody can see may hold, never release.
+$seen60 = array($pt('w1', 1), $pt('w30', 30), $pt('w50', 50), $pt('w60', 60, true), $pt('w70', 70));
+$gone40 = array($pt('w40', 40, true, 'project', false));
+check($goes($seen60, array('w50', 'w60', 'w70'), $gone40) === array('w70'), 'one whose files are gone does not release the verified one still there',
+	json_encode($goes($seen60, array('w50', 'w60', 'w70'), $gone40)));
+$none = array($pt('w1', 1), $pt('w30', 30), $pt('w50', 50), $pt('w70', 70));
+check($goes($none, array('w30', 'w50', 'w70'), $gone40) === array('w50', 'w70'), 'with no other it still keeps everything newer than it',
+	json_encode($goes($none, array('w30', 'w50', 'w70'), $gone40)));
+$dump_seen = array($pt('d5', 5, true, 'database'), $pt('w30', 30), $pt('w50', 50), $pt('w70', 70));
+check($goes($dump_seen, array('w30', 'w50', 'w70'), $gone40) === array('w50', 'w70'), 'and does so for whole sites though a database is there and passed');
+$half = array($pt('w1', 1, true, 'project', false), $pt('w2', 2), $pt('w3', 3), $pt('w60', 60, true), $pt('w70', 70));
+check($goes($half, array('w2', 'w3', 'w60', 'w70')) === array('w70'), 'a passed backup with a file missing releases nothing and is not the newest',
+	json_encode($goes($half, array('w2', 'w3', 'w60', 'w70'))));
+$odd = array($pt('w1', 1, true), $pt('odd', 5, true, ''), $pt('d15', 15, true, 'database'), $pt('odd20', 20, false, ''));
+check(BackupSafety::protect_since(array($odd[1]), 'database') === null && BackupSafety::protect_since(array($odd[2]), '') === null
+	&& BackupSafety::protect_since($odd, '') === $now - 1 * $D, 'a type not known protects nothing, and only a whole site releases it');
+
+check(!BackupSafety::releases('', array()) && !BackupSafety::releases('', array('database')), 'nothing passed: no old storage space is let go, an empty one neither');
+check(BackupSafety::releases('project', array('project', 'database', '')), 'a passed whole site lets any old space go');
+check(BackupSafety::releases('database', array('database')) && BackupSafety::releases('database', array())
+	&& !BackupSafety::releases('database', array('database', 'project')) && !BackupSafety::releases('database', array('')),
+	'a passed database only one that holds nothing but databases');
+
+$window = array($pt('w1', 1), array('complete' => false) + $pt('left', 29), $pt('w35', 35), $pt('w45', 45));
+check(BackupRunner::surplus($window, 28, $now) === array('w45'), 'a leftover does not stand for the newest backup before the window',
+	json_encode(BackupRunner::surplus($window, 28, $now)));
 
 // ─────────────────────────────────────────────────────────────────────────
 section('What a site\'s Backups page says');
@@ -92,6 +144,32 @@ check($w === array(), 'nothing is said about verification when it is switched of
 $w = BackupSafety::site_warnings($now - 1 * $D, null, null, 7, $now);
 check($w === array(), 'a site whose first run was yesterday hears nothing yet');
 check(BackupSafety::site_warnings(null, null, null, 7, $now) === array(), 'nor one that never ran');
+
+// A weekly site: a week and two days between backups, and between a verify and
+// the next backup there is to verify.
+$kinds = function (?string $frequency, float $offsite, float $verified, int $every) use ($now, $D) {
+	return array_column(BackupSafety::site_warnings($now - 60 * $D, (int)($now - $offsite * $D), (int)($now - $verified * $D), $every, $now, $frequency), 'kind');
+};
+check($kinds('weekly', 6.9, 6.9, 1) === array(), 'a weekly site verified daily hears nothing the night before its next backup', json_encode($kinds('weekly', 6.9, 6.9, 1)));
+check($kinds('weekly', 9.1, 9.1, 1) === array('offsite', 'verify'), 'past nine days it hears both', json_encode($kinds('weekly', 9.1, 9.1, 1)));
+check($kinds('weekly', 1, 30, 30) === array() && $kinds('weekly', 1, 31.1, 30) === array('verify'), 'a longer verify interval still decides');
+check($kinds('daily', 2.1, 2.1, 1) === array('offsite', 'verify') && $kinds(null, 2.1, 2.1, 1) === array('offsite', 'verify'),
+	'a daily site, and one whose schedule is not known, hear both after two days');
+
+// What a customer's site says of its schedule, on its backup storage row.
+$row = new ServiceTenant(NULL);
+check($row->backup_frequency() === null && $row->verify_every_days() === BackupSafety::DEFAULT_VERIFY_EVERY_DAYS,
+	'a customer that has not said its schedule: not known, at the shipped verify interval');
+check($row->take_backup_schedule(array('backup_frequency' => 'weekly', 'verify_every_days' => 2))
+	&& $row->backup_frequency() === 'weekly' && $row->verify_every_days() === 2, 'what it says is kept');
+check(!$row->take_backup_schedule(array('backup_frequency' => 'weekly', 'verify_every_days' => 2)), 'and said again changes nothing');
+check($row->take_backup_schedule(array('backup_frequency' => 'weekly', 'verify_every_days' => 0)) && $row->verify_every_days() === 0,
+	'0 is never, not unknown');
+$row->take_backup_schedule(array('backup_frequency' => 'fortnightly', 'verify_every_days' => 99999999999));
+check($row->backup_frequency() === null && $row->verify_every_days() === 3650, 'a frequency not known here is not known, and the days are bounded',
+	$row->backup_frequency() . ' ' . $row->verify_every_days());
+$row->take_backup_schedule(array());
+check($row->backup_frequency() === null && $row->verify_every_days() === BackupSafety::DEFAULT_VERIFY_EVERY_DAYS, 'a site that stops saying is not known again');
 
 $c = IncidentSourceCustomerBackups::condition(array('acme.example' => array(array('kind' => 'verify', 'since' => null))));
 check($c !== null && strpos($c['title'], 'acme.example') === 0 && strpos($c['title'], 'no backup has passed verification yet') !== false,
@@ -313,9 +391,18 @@ harness_defer(function () use (&$y_rows, $db) {
 	}
 	$db->commit();
 });
-$y_row = function (array $o) use ($target, $years, &$y_rows) {
+$y_row = function (array $o) use ($target, $years, &$y_rows, $fx) {
+	static $n = 0;
+	if (!isset($o['artifacts'])) {
+		// One archive, stored: written straight into the fixture, a request each would take minutes.
+		$key = 'jb/' . ($o['slug'] ?? $years) . '/site/' . (isset($o['chain']) ? $o['chain'] . '/' : '') . 'row-' . (++$n) . '.tar.gz.enc';
+		$file = s3fx_object_file($fx['dir'], 'bkt', '/' . $key);
+		file_put_contents($file, 'x');
+		file_put_contents($file . '.key', 'bkt/' . $key);
+		$o['artifacts'] = array(array('name' => basename($key), 'kind' => 'archive', 'key' => $key));
+	}
 	$h = new BackupHistory(NULL);
-	$h->set('bkh_type', 'project');
+	$h->set('bkh_type', $o['type'] ?? 'project');
 	$h->set('bkh_outcome', $o['outcome'] ?? 'success');
 	$h->set('bkh_slug', $o['slug'] ?? $years);
 	$h->set('bkh_profile', $o['profile'] ?? 'site');
@@ -325,7 +412,7 @@ $y_row = function (array $o) use ($target, $years, &$y_rows) {
 	if (isset($o['chain'])) { $h->set('bkh_chain_id', $o['chain']); $h->set('bkh_chain_seq', $o['seq'] ?? 0); }
 	$h->set('bkh_start_time', gmdate('Y-m-d H:i:s', $o['time']));
 	if (!array_key_exists('up', $o) || $o['up']) { $h->set('bkh_upload_time', gmdate('Y-m-d H:i:s', $o['time'] + 600)); }
-	$h->set_artifacts($o['artifacts'] ?? array());
+	$h->set_artifacts($o['artifacts']);
 	if (!empty($o['verified'])) { $h->set('bkh_verify_outcome', 'pass'); $h->set('bkh_verify_time', gmdate('Y-m-d H:i:s', $o['time'] + 3600)); }
 	$h->save();
 	$y_rows[] = (int)$h->key;
@@ -446,6 +533,151 @@ check($picture['lost'] === array($epoch . '/both.jpg') && $picture['lost_epochs'
 check($previous->invoke(null, array_merge($o_plan, array('slug' => $years))) === '', 'a site with a hundred runs and no index has none');
 
 // ─────────────────────────────────────────────────────────────────────────
+section('A site that moved from chains to a full backup every time');
+
+$listed_of = function (array $rows) {
+	$q = DbConnector::get_instance()->get_db_link()->prepare("SELECT bkh_backup_history_id FROM bkh_backup_history
+		WHERE bkh_surplus_time IS NOT NULL AND bkh_delete_time IS NULL AND bkh_backup_history_id = ANY(?::bigint[])");
+	$q->execute(array('{' . implode(',', $rows) . '}'));
+	$ids = array_map('intval', $q->fetchAll(PDO::FETCH_COLUMN));
+	$out = array_keys(array_intersect($rows, $ids));
+	sort($out);
+	return $out;
+};
+$pass = function (int $id) { DbConnector::get_instance()->get_db_link()->prepare("UPDATE bkh_backup_history SET bkh_verify_outcome = 'pass',
+	bkh_verify_time = now(), bkh_verify_level = 2 WHERE bkh_backup_history_id = ?")->execute(array($id)); };
+$both = function (array $a_plan, $at) use (&$idx) {
+	return BackupRunner::enforce_chain_retention($a_plan, $idx, $at) + BackupRunner::enforce_cloud_retention($a_plan, $idx, $at);
+};
+$moved = 'safety-moved-' . getmypid();
+$m_plan = array_merge($plan, array('slug' => $moved, 'keep_days' => 28));
+$db->beginTransaction();
+$m_chain = $y_row(array('slug' => $moved, 'chain' => 'chain-moved-200', 'time' => $real_now - 200 * $D - 7200, 'verified' => true));
+$nights = array();
+for ($i = 0; $i < 200; $i++) { $nights[$i] = $y_row(array('slug' => $moved, 'time' => $real_now - $i * $D - 3600)); }
+$db->commit();
+$n = $both($m_plan, $real_now);
+$n += $both($m_plan, $real_now + 21 * $H);
+check($n === 0 && $listed_of($nights) === array(), 'while only the old chain is verified, all 200 nights stay and none is found surplus', (string)$n);
+$pass($nights[0]);
+$n = $both($m_plan, $real_now + 22 * $H);
+check($n === 0 && $listed_of($nights) === range(29, 199), 'the first pass after a night is verified deletes none, and finds surplus the ones the window lets go',
+	$n . ' deleted, ' . count($listed_of($nights)) . ' found surplus');
+$n = $both($m_plan, $real_now + 41 * $H);
+check($n === 0 && $still($nights) === 200 && $still(array($m_chain)) === 1, '19 hours on, still none', (string)$n);
+$n = $both($m_plan, $real_now + 43 * $H);
+check($n === 171 && $still(array_slice($nights, 0, 29)) === 29 && $still(array_slice($nights, 29)) === 0,
+	'21 hours on, exactly those outside the window go; the newest before it stays, as does the verified one', (string)$n);
+check($still(array($m_chain)) === 1, 'and the newest chain');
+
+section('A site whose newest passes are of its database alone');
+$types = 'safety-types-' . getmypid();
+$t_plan = array_merge($plan, array('slug' => $types, 'keep_days' => 7));
+$t_row = function ($days, $type, $verified = false) use ($y_row, $types, $real_now, $D) {
+	return $y_row(array('slug' => $types, 'type' => $type, 'time' => $real_now - $days * $D, 'verified' => $verified));
+};
+$w = array(70 => $t_row(70, 'project'), 60 => $t_row(60, 'project', true), 50 => $t_row(50, 'project'), 40 => $t_row(40, 'project'));
+$d_rows = array(30 => $t_row(30, 'database'), 20 => $t_row(20, 'database'), 10 => $t_row(10, 'database'), 1 => $t_row(1, 'database', true));
+$n = $both($t_plan, $real_now);
+check($listed_of($w) === array(70) && $listed_of($d_rows) === array(20, 30),
+	'a passed database finds older databases surplus; the whole sites since the last verified one are not', json_encode(array($listed_of($w), $listed_of($d_rows))));
+$n = $both($t_plan, $real_now + 21 * $H);
+check($n === 3 && $still(array($w[60], $w[50], $w[40])) === 3 && $still(array($d_rows[10], $d_rows[1])) === 2,
+	'and a day later no whole-site backup has gone for it', (string)$n);
+$late = $t_row(0.5, 'project', true);
+$n = $both($t_plan, $real_now + 22 * $H);
+check($listed_of($w) === array(40, 50, 60) && $listed_of($d_rows) === array(), 'a passed whole site does release the older whole sites',
+	json_encode(array($listed_of($w), $listed_of($d_rows))));
+$old_dump_row = $t_row(12, 'database');
+$n = $both($t_plan, $real_now + 23 * $H);
+check($listed_of(array(12 => $old_dump_row)) === array(12), 'and an older database-only one');
+
+section('A site on database-only backups for a year, none of its whole sites ever verified');
+$year = 'safety-year-' . getmypid();
+$yr_plan = array_merge($plan, array('slug' => $year, 'keep_days' => 28));
+$db->beginTransaction();
+$yr_w = array();
+foreach (array(368, 367, 366) as $i) { $yr_w[$i] = $y_row(array('slug' => $year, 'time' => $real_now - $i * $D)); }
+$yr_d = array();
+for ($i = 0; $i < 60; $i++) { $yr_d[$i] = $y_row(array('slug' => $year, 'type' => 'database', 'time' => $real_now - $i * $D - 3600)); }
+$db->commit();
+$both($yr_plan, $real_now);
+check($listed_of($yr_w) === array(367, 368), 'the newest whole site is not even found surplus', json_encode($listed_of($yr_w)));
+$both($yr_plan, $real_now + 21 * $H);
+check($still(array($yr_w[366])) === 1 && $still(array($yr_w[367], $yr_w[368])) === 0, 'and is still there when the ones before it have gone');
+$pass($yr_d[0]);
+$both($yr_plan, $real_now + 22 * $H);
+$both($yr_plan, $real_now + 60 * $H);
+check($still(array($yr_w[366])) === 1 && $still($yr_d) === 29, 'also once a database passed', $still($yr_d) . ' databases left');
+
+section('A backup whose files somebody deleted in the bucket');
+$gutted = 'safety-gutted-' . getmypid();
+$g_plan = array_merge($plan, array('slug' => $gutted, 'keep_days' => 28));
+$stored_as = function (int $id): string { return '/' . (new BackupHistory($id, TRUE))->object_keys()[0]; };
+foreach (array('chain' => true, 'standalone run' => false) as $kind => $chained) {
+	$g = array();
+	foreach (array(1 => false, 35 => false, 40 => true, 50 => false, 60 => true, 70 => false) as $days => $verified) {
+		$g[$days] = $y_row(array('slug' => $gutted, 'time' => $real_now - $days * $D, 'verified' => $verified) + ($chained ? array('chain' => 'chain-gutted-' . $days) : array()));
+	}
+	S3Signer::delete($creds, 'bkt', $stored_as($g[40]));
+	$both($g_plan, $real_now);
+	$both($g_plan, $real_now + 21 * $H);
+	check($still(array($g[1], $g[35], $g[50], $g[60])) === 4 && $still(array($g[70])) === 0,
+		'a verified ' . $kind . ' that is gone lets nothing go; the one verified before it does', json_encode(array($still(array($g[60])), $still(array($g[70])))));
+	foreach ($g as $id) { (new BackupHistory($id, TRUE))->soft_delete(); }
+}
+$g = array();
+foreach (array(40, 50, 60) as $days) { $g[$days] = $y_row(array('slug' => $gutted, 'time' => $real_now - $days * $D)); }
+S3Signer::delete($creds, 'bkt', $stored_as($g[40]));
+$both($g_plan, $real_now);
+$both($g_plan, $real_now + 21 * $H);
+check($still(array($g[50])) === 1 && $still(array($g[60])) === 0, 'where the newest is gone, the newest that is there stays', (string)$still($g));
+// The same across a site's two kinds of backup, each judged with the other beside it.
+foreach (array('standalone run' => false, 'chain' => true) as $kind => $newer_chained) {
+	foreach (array(true, false) as $delete) {
+		$g = array();
+		foreach (array(60 => true, 50 => false, 40 => true, 1 => false) as $days => $verified) {
+			$chained = ($days >= 50) !== $newer_chained;
+			$g[$days] = $y_row(array('slug' => $gutted, 'time' => $real_now - $days * $D, 'verified' => $verified)
+				+ ($chained ? array('chain' => 'chain-two-' . $kind[0] . (int)$delete . '-' . $days) : array()));
+		}
+		if ($delete) { S3Signer::delete($creds, 'bkt', $stored_as($g[40])); }
+		$both($g_plan, $real_now);
+		$both($g_plan, $real_now + 21 * $H);
+		check($still(array($g[60])) === (int)$delete && $still(array($g[50], $g[1])) === 2, $delete
+			? 'a verified ' . $kind . ' that is gone releases nothing of the other kind either'
+			: 'one that is there does release what is older of the other kind, all but its newest', json_encode(array_map(function ($id) use ($still) { return $still(array($id)); }, $g)));
+		foreach ($g as $id) { (new BackupHistory($id, TRUE))->soft_delete(); }
+	}
+}
+
+section('What a decision leans on is looked into, and no more');
+$asked = array();
+$say = function (array $answers) use (&$asked) {
+	$asked = array();
+	return function (string $item) use ($answers, &$asked) { $asked[] = $item; return array_key_exists($item, $answers) ? $answers[$item] : true; };
+};
+$pt = function ($item, $days, $verified = false, $type = 'project') use ($real_now, $D) {
+	return array('item' => $item, 'time' => $real_now - $days * $D, 'type' => $type, 'verified' => $verified, 'complete' => true);
+};
+$six = array($pt('a', 1), $pt('b', 35), $pt('c', 40, true), $pt('d', 50), $pt('e', 60, true), $pt('f', 70));
+$old = array('c' => $real_now - 30 * $H, 'd' => $real_now - 30 * $H, 'e' => $real_now - 30 * $H, 'f' => $real_now - 30 * $H);
+$x = BackupSafety::confirm($six, array('c', 'd', 'e', 'f'), $old, $real_now, array(), $say(array()));
+check($x['delete'] === array('d', 'e', 'f') && $asked === array('a', 'c'), 'two are asked about: the newest and the newest verified one', json_encode(array($x['delete'], $asked)));
+$x = BackupSafety::confirm($six, array('c', 'd', 'e', 'f'), $old, $real_now, array(), $say(array('c' => false)));
+check($x['delete'] === array('f') && $asked === array('a', 'c', 'e'), 'one not all there releases nothing, and the next verified one is asked', json_encode(array($x['delete'], $asked)));
+$x = BackupSafety::confirm($six, array('c', 'd', 'e', 'f'), $old, $real_now, array(), $say(array('c' => null)));
+check($x['delete'] === array() && $x['listed'] === $old && $x['held']['f'] === 'unseen', 'storage that does not answer lets nothing go, and what was found surplus keeps its time', json_encode($x));
+$beside = array($pt('p', 20, true), $pt('q', 30, true), array('complete' => false) + $pt('r', 10, true));
+$x = BackupSafety::confirm($six, array('c', 'd', 'e', 'f'), $old, $real_now, $beside, $say(array('p' => false)));
+check($x['delete'] === array('c', 'd', 'e', 'f') && $asked === array('a', 'c', 'p', 'q'),
+	'another kind of the same site is asked the same way, but for one that is known not to be seen', json_encode(array($x['delete'], $asked)));
+$x = BackupSafety::confirm($six, array('c', 'd', 'e', 'f'), $old, $real_now, $beside, $say(array('p' => null)));
+check($x['delete'] === array() && $x['listed'] === $old, 'and no answer about it lets nothing go either', json_encode($x));
+$x = BackupSafety::confirm($six, array(), $old, $real_now, array(), $say(array()));
+check($asked === array(), 'and nothing is asked when nothing is surplus');
+
+// ─────────────────────────────────────────────────────────────────────────
 section('The local sweep keeps what never went offsite');
 
 $sweep_dir = $work . '/sweep';
@@ -534,5 +766,17 @@ $gaps = IncidentSourceCustomerBackups::gaps($real_now + 10 * $D);
 $label = 'safety-' . $suffix . '.example';
 check(isset($gaps[$label]) && in_array('offsite', array_column($gaps[$label], 'kind'), true),
 	'ten days on with no run finished since, the customer is named for the incident', json_encode($gaps[$label] ?? null));
+$columns = DbConnector::get_instance()->get_db_link()->query("SELECT count(*) FROM information_schema.columns
+	WHERE table_name = 'svt_service_tenants' AND column_name IN ('svt_backup_frequency', 'svt_verify_every_days')")->fetchColumn();
+if ($columns < 2) {
+	harness_skip('a weekly customer', 'the backup schedule columns are not in the database yet: run update_database');
+} else {
+	check(isset(IncidentSourceCustomerBackups::gaps($real_now + 5 * $D)[$label]), 'five days on, too, while its schedule is not known');
+	$tenant->take_backup_schedule(array('backup_frequency' => 'weekly', 'verify_every_days' => 7));
+	$tenant->save();
+	check(!isset(IncidentSourceCustomerBackups::gaps($real_now + 5 * $D)[$label])
+		&& isset(IncidentSourceCustomerBackups::gaps($real_now + 10 * $D)[$label]),
+		'one that says it backs up weekly is not named after five days, and is after ten');
+}
 
 harness_finish();

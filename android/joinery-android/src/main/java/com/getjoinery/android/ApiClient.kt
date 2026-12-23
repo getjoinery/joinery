@@ -317,12 +317,13 @@ class ApiClient(
         }
         if (status == 422) {
             // ValidationError carries a field-keyed map; other 422s (model save
-            // failures surface as ActionError) carry only the message.
+            // failures surface as ActionError) carry only the message, and some
+            // a reason code.
             val fields = LinkedHashMap<String, String>()
             envelope["validation_errors"]?.objectValue?.forEach { (key, value) ->
                 fields[key] = value.stringValue ?: ""
             }
-            return JoineryApiError.Validation(message, fields)
+            return JoineryApiError.Validation(message, fields, envelope["data"]?.get("reason")?.stringValue ?: "")
         }
         return JoineryApiError.Server(errortype, message, status)
     }

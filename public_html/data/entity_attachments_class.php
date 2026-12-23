@@ -12,6 +12,7 @@
  * The attachment row is the list a page shows (name, type, size, order); the
  * File is what serves. removeAllFor() takes both away when the entity goes.
  *
+ * @version 1.0.2 - removeWithFile(): one attachment and its File, for removeAllFor() and a plugin's uninstall
  * @version 1.0.1
  */
 
@@ -90,12 +91,17 @@ class EntityAttachment extends SystemBase {
 	 */
 	public static function removeAllFor(string $type, int $id): void {
 		foreach (new MultiEntityAttachment(array('eat_entity_type' => $type, 'eat_entity_id' => $id)) as $attachment) {
-			$file_id = (int)$attachment->get('eat_fil_file_id');
-			$attachment->permanent_delete();
-			if ($file_id > 0 && File::check_if_exists($file_id)) {
-				$file = new File($file_id, TRUE);
-				$file->permanent_delete();
-			}
+			$attachment->removeWithFile();
+		}
+	}
+
+	/** Remove this attachment for good: the row, and the File under it. */
+	public function removeWithFile(): void {
+		$file_id = (int)$this->get('eat_fil_file_id');
+		$this->permanent_delete();
+		if ($file_id > 0 && File::check_if_exists($file_id)) {
+			$file = new File($file_id, TRUE);
+			$file->permanent_delete();
 		}
 	}
 }

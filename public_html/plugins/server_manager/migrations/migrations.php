@@ -6,6 +6,7 @@
  * Menu migrations (sm_002 through sm_005) have been removed -- they are
  * already marked as applied in existing installations and are no longer needed.
  *
+ * @version 1.15 - sm_048 adds the email that reminds a buyer to make the backup recovery key
  * @version 1.14 - sm_029 marks the provisioning service account as a machine account
  * @version 1.13 - sm_028 moves a send allowance still at the old 1,000 default to 2,000
  * @version 1.12 - sm_027 raises a provisioning service account sm_026 cannot find (no id setting) to 8
@@ -1341,6 +1342,24 @@ return [
 				$reworded += $q->rowCount();
 			}
 			error_log('sm_047: ' . $reworded . ' buyer email template(s) say what is stored of a site.');
+		},
+	],
+	[
+		// The reminder to a buyer whose site has no backup recovery key, so
+		// none of its backups run (HostingBuyerNotices 'recovery_key').
+		'id' => 'sm_048_hosting_recovery_key_template',
+		'version' => '1.0.100',
+		'up' => function($dbconnector) {
+			$dblink = $dbconnector->get_db_link();
+			$insert = $dblink->prepare("INSERT INTO emt_email_templates (emt_name, emt_type, emt_subject, emt_body, emt_create_time, emt_update_time)
+				SELECT ?, 2, ?, ?, now(), now()
+				WHERE NOT EXISTS (SELECT 1 FROM emt_email_templates WHERE emt_name = ?)");
+			$insert->execute(array('hosting_recovery_key', '*domain* has no backups yet: it needs your recovery key',
+				'<p>Hi *buyer_name*,</p>
+<p><strong>*domain*</strong> has no recovery key yet, so nothing on it is being backed up. Every backup is locked with that key, so only you can open it and only you can make it.</p>
+<p><a href="*backups_url*">Create your recovery key</a> on your site\'s Backups page. Backups start on their own after that.</p>
+<p>If you have just created it, there is nothing more to do.</p>
+{support_email}<p>Stuck? Write to <a href="mailto:*support_email*">*support_email*</a>.</p>{end}', 'hosting_recovery_key'));
 		},
 	],
 ];

@@ -7,11 +7,12 @@
  * Provider webhooks are the authoritative real-time path; this catches anything
  * a webhook missed — a cancellation that never arrived, a status change that
  * was dropped. Each provider reconciles independently, so a Stripe API outage
- * cannot leave PayPal subscriptions unchecked, and a third provider costs a
+ * cannot leave PayPal subscriptions unchecked, and another provider costs a
  * reconciler class rather than another scheduled task.
  *
  * Dry run previews every enabled provider in one view.
  *
+ * @version 1.1 - the App Store and Google Play are asked about subscriptions past the day they were paid to
  * @version 1.0
  */
 
@@ -25,6 +26,7 @@ class ReconcileSubscriptions implements ScheduledTaskInterface, ScheduledTaskDry
 		return array(
 			'Stripe' => array($base . 'StripeSubscriptionReconciler.php', 'StripeSubscriptionReconciler'),
 			'PayPal' => array($base . 'PaypalSubscriptionReconciler.php', 'PaypalSubscriptionReconciler'),
+			'App stores' => array($base . 'MobileSubscriptionReconciler.php', 'MobileSubscriptionReconciler'),
 		);
 	}
 

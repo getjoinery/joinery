@@ -21,6 +21,9 @@
  *   - Retention: chains pruned whole to the keep count, per profile, newest
  *     kept, a chain with an open run untouched; a stopped tenant's whole
  *     prefix pruned once its day comes, and the row says so.
+ *   - What retention counts as a backup: a verified standalone archive
+ *     protects like a chain, leftovers of interrupted runs take no kept
+ *     place, and each old space is let go by what it holds.
  *   - An act the provider refused is retried on the next pass.
  *
  * The mail provider is a Guzzle MockHandler; backup storage is the local S3
@@ -28,6 +31,8 @@
  *
  * Run: php tests/run.php --only=plugins/server_manager/tests/service_tenant_watch_test.php
  *
+ * @version 1.9 - its chains carry a manifest, without which none is a backup; verified standalone archives, two old
+ *                spaces and leftover key files
  * @version 1.8 - a service that comes back is no longer marked pruned, and is pruned again after a later stop
  * @version 1.7 - the objects pass waits while a run of the tenant is open in the space (WP4 re-review R2)
  * @version 1.6 - a site's standalone archives are points of their own and its offloaded-file store takes no keep slot (WP4 review H2)
@@ -265,18 +270,24 @@ $base = 'hb/' . $slug . '/';
 
 // Three chains in backup storage through the broker, oldest first.
 $run_ids = array();
+// Each a real manifest: retention reads the newest verified one before it lets others go.
+$manifest = function (string $chain): string {
+	return json_encode(array('version' => 1, 'chain_id' => $chain, 'envelope' => array('v' => 1),
+		'runs' => array(array('seq' => 0, 'artifacts' => array(array('name' => 'db', 'bytes' => 10))))));
+};
+$m = strlen($manifest('chain-20260901_010000'));
 foreach (array('chain-20260901_010000', 'chain-20260910_010000', 'chain-20260920_010000') as $chain) {
-	$b = ShelfBroker::beginRun($shelf, 'site', $chain, array(array('name' => $chain . '/db', 'bytes' => 10), array('name' => $chain . '/files', 'bytes' => 20, 'sha256' => str_repeat('a', 64))));
+	$b = ShelfBroker::beginRun($shelf, 'site', $chain, array(array('name' => $chain . '/db', 'bytes' => 10), array('name' => $chain . '/manifest-0000.json', 'bytes' => $m, 'sha256' => str_repeat('a', 64))));
 	$run_ids[] = (int)$b['run_id'];
 	$cleanup[] = array('svr_shelf_runs', 'svr_shelf_run_id', (int)$b['run_id']);
-	foreach (array('db' => 10, 'files' => 20) as $name => $bytes) {
+	foreach (array('db' => 10, 'manifest-0000.json' => $m) as $name => $bytes) {
 		ShelfBroker::sign($shelf, (int)$b['run_id'], $chain . '/' . $name, 'put', array('bytes' => $bytes));
-		$put_raw($base . 'site/' . $chain . '/' . $name, str_repeat('x', $bytes));
+		$put_raw($base . 'site/' . $chain . '/' . $name, $name === 'db' ? str_repeat('x', $bytes) : $manifest($chain));
 	}
-	ShelfBroker::finishRun($shelf, (int)$b['run_id'], array(array('name' => $chain . '/db', 'bytes' => 10, 'sha256' => str_repeat('a', 64)), array('name' => $chain . '/files', 'bytes' => 20, 'sha256' => str_repeat('a', 64))));
+	ShelfBroker::finishRun($shelf, (int)$b['run_id'], array(array('name' => $chain . '/db', 'bytes' => 10, 'sha256' => str_repeat('a', 64)), array('name' => $chain . '/manifest-0000.json', 'bytes' => $m, 'sha256' => str_repeat('a', 64))));
 }
 $shelf = ServiceTenant::forKey($key_id, 'shelf');
-check((int)$shelf->get('svt_figure') === 90, 'three chains: 90 bytes on the ledger');
+check((int)$shelf->get('svt_figure') === 3 * (10 + $m), 'three chains: their bytes on the ledger');
 
 section('shelf: retention keeps the newest chains per profile, whole');
 $oldest_db = 'shelf/' . $base . 'site/chain-20260901_010000/db';
@@ -296,11 +307,11 @@ $watch->watch($shelf, '2036-09-22 18:00:00');
 $shelf = ServiceTenant::forKey($key_id, 'shelf');
 $keys = s3fx_keys($fx);
 check(!in_array('shelf/' . $base . 'site/chain-20260901_010000/db', $keys, true)
-	&& !in_array('shelf/' . $base . 'site/chain-20260901_010000/files', $keys, true),
+	&& !in_array('shelf/' . $base . 'site/chain-20260901_010000/manifest-0000.json', $keys, true),
 	'the oldest chain is gone from backup storage, both objects');
 check(in_array('shelf/' . $base . 'site/chain-20260910_010000/db', $keys, true)
-	&& in_array('shelf/' . $base . 'site/chain-20260920_010000/files', $keys, true), 'the newest two stay');
-check((int)$shelf->get('svt_figure') === 60 && ShelfObject::completedBytes((int)$shelf->key) === 60, 'the figure follows: 60 bytes');
+	&& in_array('shelf/' . $base . 'site/chain-20260920_010000/manifest-0000.json', $keys, true), 'the newest two stay');
+check((int)$shelf->get('svt_figure') === 2 * (10 + $m) && ShelfObject::completedBytes((int)$shelf->key) === 2 * (10 + $m), 'the figure follows');
 check(substr((string)$shelf->get('svt_reconciled_time'), 0, 19) === '2036-09-22 18:00:00',
 	'the reconcile ran against the listing once a day: last on the pass a day and more after the first');
 
@@ -309,11 +320,11 @@ $open = ShelfBroker::beginRun($shelf, 'site', 'chain-20260830_010000', array(arr
 $cleanup[] = array('svr_shelf_runs', 'svr_shelf_run_id', (int)$open['run_id']);
 ShelfBroker::sign($shelf, (int)$open['run_id'], 'chain-20260830_010000/db', 'put', array('bytes' => 1));
 $put_raw($base . 'site/chain-20260830_010000/db', 'x');
-$m = ShelfBroker::beginRun($shelf, 'manager', 'chain-20260801_010000', array(array('name' => 'chain-20260801_010000/db', 'bytes' => 5, 'sha256' => str_repeat('a', 64))));
-$cleanup[] = array('svr_shelf_runs', 'svr_shelf_run_id', (int)$m['run_id']);
-ShelfBroker::sign($shelf, (int)$m['run_id'], 'chain-20260801_010000/db', 'put', array('bytes' => 5));
+$mgr_run = ShelfBroker::beginRun($shelf, 'manager', 'chain-20260801_010000', array(array('name' => 'chain-20260801_010000/db', 'bytes' => 5, 'sha256' => str_repeat('a', 64))));
+$cleanup[] = array('svr_shelf_runs', 'svr_shelf_run_id', (int)$mgr_run['run_id']);
+ShelfBroker::sign($shelf, (int)$mgr_run['run_id'], 'chain-20260801_010000/db', 'put', array('bytes' => 5));
 $put_raw($base . 'manager/chain-20260801_010000/db', 'xxxxx');
-ShelfBroker::finishRun($shelf, (int)$m['run_id'], array(array('name' => 'chain-20260801_010000/db', 'bytes' => 5, 'sha256' => str_repeat('a', 64))));
+ShelfBroker::finishRun($shelf, (int)$mgr_run['run_id'], array(array('name' => 'chain-20260801_010000/db', 'bytes' => 5, 'sha256' => str_repeat('a', 64))));
 $watch->watch($shelf, '2036-09-22 18:10:00');
 $keys = s3fx_keys($fx);
 check(in_array('shelf/' . $base . 'site/chain-20260830_010000/db', $keys, true), 'an older chain with an open run is left alone');
@@ -346,7 +357,7 @@ $keys = s3fx_keys($fx);
 check(!in_array($standalone[0], $keys, true) && !in_array($standalone[1], $keys, true),
 	'standalone archives older than the newest verified chain are pruned, each a point of its own', json_encode($keys));
 check(in_array('shelf/' . $base . 'site/chain-20260910_010000/db', $keys, true)
-	&& in_array('shelf/' . $base . 'site/chain-20260920_010000/files', $keys, true),
+	&& in_array('shelf/' . $base . 'site/chain-20260920_010000/manifest-0000.json', $keys, true),
 	'the offloaded-file store takes no keep slot: the newest two chains stay');
 check(in_array('shelf/' . $base . 'site/objects/e1/obj1', $keys, true),
 	'and it is not pruned as a point: no kept index can be read to judge it, so nothing goes');
@@ -358,7 +369,7 @@ $shelf->save();
 // Something in backup storage the ledger never saw, and a ledger row for something gone.
 $put_raw($base . 'site/chain-20260920_010000/stray', str_repeat('s', 7));
 // And an object whose run recorded its size and hash, replaced with other bytes.
-$put_raw($base . 'site/chain-20260920_010000/files', str_repeat('z', 25));
+$put_raw($base . 'site/chain-20260920_010000/manifest-0000.json', str_repeat('z', 25));
 $db->exec("UPDATE svo_shelf_objects SET svo_key = '" . $base . "site/chain-20260920_010000/vanished' WHERE svo_key = '" . $base . "site/chain-20260910_010000/db'");
 $watch->watch($shelf, '2036-09-23 00:00:00');
 $shelf = ServiceTenant::forKey($key_id, 'shelf');
@@ -370,8 +381,8 @@ check(count($gone) === 1 && (string)$gone->get(0)->get('svo_pruned_cause') === '
 $stray = ShelfObject::forKey((int)$space->key, $base . 'site/chain-20260920_010000/stray');
 check($stray !== null && (int)$stray->get('svo_bytes') === 7 && $stray->get('svo_completed_time') !== null
 	&& (string)$stray->get('svo_chain') === 'chain-20260920_010000', 'an object the ledger did not have is adopted at its listed size');
-$replaced = ShelfObject::forKey((int)$space->key, $base . 'site/chain-20260920_010000/files');
-check($replaced !== null && (int)$replaced->get('svo_bytes') === 20 && $replaced->get('svo_sha256') === str_repeat('a', 64),
+$replaced = ShelfObject::forKey((int)$space->key, $base . 'site/chain-20260920_010000/manifest-0000.json');
+check($replaced !== null && (int)$replaced->get('svo_bytes') === $m && $replaced->get('svo_sha256') === str_repeat('a', 64),
 	'a size that differs under a row recorded with its hash is said, never adopted');
 $ledger_keys = preg_grep('#^shelf/' . preg_quote($base, '#') . 'ledger/\d+\.json$#', s3fx_keys($fx));
 $ledger_rows = $db->query("SELECT count(*) FROM svo_shelf_objects WHERE svo_key LIKE '" . $base . "ledger/%'")->fetchColumn();
@@ -438,7 +449,7 @@ check(ServiceTenant::forKey($key_id, 'shelf')->get('svt_pruned_time') !== null, 
 section('shelf: a lapse prune that meets a locked object finishes only once it is gone');
 $shelf->set('svt_pruned_time', null);
 $shelf->save();
-$locked_keys = array($base . 'site/chain-20370101_000000/db', $base . 'site/chain-20370101_000000/files');
+$locked_keys = array($base . 'site/chain-20370101_000000/db', $base . 'site/chain-20370101_000000/manifest-0000.json');
 foreach ($locked_keys as $k) {
 	S3Signer::put_file(S3Signer::with_lock($fx_creds, 1), 'shelf', '/' . $k, tempnam_with('locked ' . $k));
 }
@@ -504,6 +515,164 @@ check(ServerManagerAdvanceProvisioning::result(array('SSL: 2 done'), array('Host
 	'a run with a failed phase names that phase alone');
 check(ServerManagerAdvanceProvisioning::result(array('SSL: 2 done', 'Services: 1'), array()) === array('status' => 'success', 'message' => 'SSL: 2 done; Services: 1')
 	&& ServerManagerAdvanceProvisioning::result(array(), array())['status'] === 'skipped', 'a clean run names every phase that acted; none is skipped');
+
+// ── What retention counts as a backup ───────────────────────────────────────
+// Each case is a customer of its own, its runs taken through the broker.
+$own = array();
+harness_defer(function () use (&$own, $db) {   // before $tenant_cleanup: last registered runs first
+	foreach ($own as $id) {
+		$db->exec("DELETE FROM svo_shelf_objects WHERE svo_svt_service_tenant_id = " . (int)$id);
+		$db->exec("DELETE FROM svr_shelf_runs WHERE svr_svt_service_tenant_id = " . (int)$id);
+	}
+});
+$more_target = function (string $bucket) use ($fx_creds, &$cleanup) {
+	$t = new BackupTarget(NULL);
+	$t->set('bkt_name', 'harnesstest tenant watch ' . $bucket);
+	$t->set('bkt_provider', 's3');
+	$t->set('bkt_bucket', $bucket);
+	$t->set('bkt_path_prefix', 'hb');
+	$t->set('bkt_credentials', json_encode($fx_creds));
+	$t->set('bkt_enabled', true);
+	$t->save();
+	$cleanup[] = array('bkt_backup_targets', 'bkt_backup_target_id', (int)$t->key);
+	return new BackupTarget((int)$t->key, TRUE);
+};
+$customer = function (string $label) use ($owner, &$own, &$cleanup) {
+	$t = new ServiceTenant(NULL);
+	$t->set('svt_usr_user_id', (int)$owner->key);
+	$t->set('svt_service', ServiceTenant::SERVICE_SHELF);
+	$t->set('svt_state', ServiceTenant::STATE_ACTIVE);
+	$t->set('svt_paid_until', '2038-01-01 00:00:00');
+	$t->set('svt_slug', 'hw' . $label . bin2hex(random_bytes(4)));
+	$t->set('svt_host', $label . '-' . bin2hex(random_bytes(4)) . '.example.com');
+	$t->save();
+	$cleanup[] = array('svt_service_tenants', 'svt_service_tenant_id', (int)$t->key);
+	$own[] = (int)$t->key;
+	return new ServiceTenant((int)$t->key, TRUE);
+};
+$stores_on = function (ServiceTenant $t, BackupTarget $on) use (&$cleanup) {
+	$space = StorageSpace::active_for(StorageSpace::OWNER_TENANT, (int)$t->key) === null
+		? StorageSpace::open($on, StorageSpace::OWNER_TENANT, (int)$t->key, (string)$t->get('svt_slug'))
+		: StorageSpace::move(StorageSpace::OWNER_TENANT, (int)$t->key, $on);
+	$cleanup[] = array('sps_storage_spaces', 'sps_storage_space_id', (int)$space->key);
+	return $space;
+};
+/** A finished standalone run of the site: the archive, its key file and its index. */
+$take = function (ServiceTenant $t, StorageSpace $space, string $archive, bool $verified = false) use ($fx_creds) {
+	$bucket = (string)(new BackupTarget((int)$space->get('sps_bkt_backup_target_id'), TRUE))->get('bkt_bucket');
+	$t = new ServiceTenant((int)$t->key, TRUE);
+	$names = array($archive . '.keys.json', $archive, BackupNaming::index_for_archive($archive));
+	$run = (int)ShelfBroker::beginRun($t, 'site', '', array_map(function ($n) { return array('name' => $n, 'bytes' => strlen($n)); }, $names))['run_id'];
+	foreach ($names as $n) {
+		ShelfBroker::sign($t, $run, $n, 'put', array('bytes' => strlen($n)));
+		S3Signer::put_file($fx_creds, $bucket, '/' . $space->base() . 'site/' . $n, tempnam_with($n));
+	}
+	ShelfBroker::finishRun($t, $run, array_map(function ($n) { return array('name' => $n, 'bytes' => strlen($n), 'sha256' => hash('sha256', $n)); }, $names));
+	if ($verified) { ShelfBroker::verifiedRun($t, $run); }
+};
+$look = function (ServiceTenant $t, string $now) use ($watch) { $watch->watch(new ServiceTenant((int)$t->key, TRUE), $now); };
+/** What a space records as found surplus: what the next pass may delete. */
+$surplus_of = function (StorageSpace $space) {
+	$names = array_keys((new StorageSpace((int)$space->key, TRUE))->surplus_listed());
+	sort($names);
+	return $names;
+};
+/** How many files of the backup $archive the space's bucket holds. */
+$files_of = function (StorageSpace $space, string $archive) use ($fx) {
+	$bucket = (string)(new BackupTarget((int)$space->get('sps_bkt_backup_target_id'), TRUE))->get('bkt_bucket');
+	$stem = substr($archive, 0, strpos($archive, '.'));
+	return count(preg_grep('#^' . preg_quote($bucket . '/' . $space->base() . 'site/' . $stem, '#') . '#', s3fx_keys($fx)));
+};
+$whole = function (string $day) { return 'jy-2036' . $day . '_010000.tar.gz.enc'; };
+$dump = function (string $day) { return 'jy-2036' . $day . '_010000.sql.gz.enc'; };
+
+section('shelf: a verified standalone backup protects itself and everything newer');
+$t = $customer('full');
+$sp = $stores_on($t, $target);
+foreach (array('0601', '0602', '0603', '0604', '0605', '0606') as $day) { $take($t, $sp, $whole($day), $day === '0602'); }
+$look($t, '2036-07-01 00:00:00');
+check($surplus_of($sp) === array('site/' . $whole('0601')), 'with two kept, only the one before the verified one is found surplus', json_encode($surplus_of($sp)));
+$look($t, '2036-07-01 21:00:00');
+check($files_of($sp, $whole('0601')) === 0, 'and goes a day later, with its key file and index');
+check($files_of($sp, $whole('0602')) === 3 && $files_of($sp, $whole('0603')) === 3 && $files_of($sp, $whole('0606')) === 3, 'the verified one and all newer stay');
+foreach (array('', '.keys.json') as $end) { S3Signer::delete($fx_creds, 'shelf', '/' . $sp->base() . 'site/' . $whole('0602') . $end); }
+$look($t, '2036-07-03 00:00:00');
+$look($t, '2036-07-04 00:00:00');
+check($surplus_of($sp) === array(), 'with its files gone, everything newer than it still stays', json_encode($surplus_of($sp)));
+check($files_of($sp, $whole('0603')) === 3 && $files_of($sp, $whole('0604')) === 3, 'none of it was deleted');
+
+section('shelf: a verified backup whose files are gone lets no other go');
+$t = $customer('gone');
+$sp = $stores_on($t, $target);
+foreach (array('0601', '0602', '0603', '0604', '0605', '0606', '0607') as $day) { $take($t, $sp, $whole($day), in_array($day, array('0602', '0604'), true)); }
+foreach (array('', '.keys.json') as $end) { S3Signer::delete($fx_creds, 'shelf', '/' . $sp->base() . 'site/' . $whole('0604') . $end); }
+$look($t, '2036-07-01 00:00:00');
+$look($t, '2036-07-02 00:00:00');
+$look($t, '2036-07-03 00:00:00');
+check($files_of($sp, $whole('0602')) === 3 && $files_of($sp, $whole('0603')) === 3 && $files_of($sp, $whole('0601')) === 0,
+	'the one verified before it stays, with what is newer; what is older goes', json_encode($surplus_of($sp)));
+
+$t = $customer('gutted');
+$sp = $stores_on($t, $target);
+foreach (array('0601', '0602', '0603', '0604', '0605', '0606') as $day) {
+	$chain = 'chain-2036' . $day . '_010000';
+	$row = new ServiceTenant((int)$t->key, TRUE);
+	$files = array('db' => str_repeat('x', 10), 'manifest-0000.json' => $manifest($chain));
+	// 0604's archive never arrived whole: the manifest names 10 bytes.
+	if ($day === '0604') { $files['db'] = 'xxx'; }
+	$named = function (bool $hash) use ($files, $chain) {
+		$out = array();
+		foreach ($files as $n => $body) { $out[] = array('name' => $chain . '/' . $n, 'bytes' => strlen($body)) + ($hash || $n !== 'db' ? array('sha256' => hash('sha256', $body)) : array()); }
+		return $out;
+	};
+	$run = (int)ShelfBroker::beginRun($row, 'site', $chain, $named(false))['run_id'];
+	foreach ($files as $n => $body) {
+		ShelfBroker::sign($row, $run, $chain . '/' . $n, 'put', array('bytes' => strlen($body)));
+		S3Signer::put_file($fx_creds, 'shelf', '/' . $sp->base() . 'site/' . $chain . '/' . $n, tempnam_with($body));
+	}
+	ShelfBroker::finishRun($row, $run, $named(true));
+	if ($day === '0602' || $day === '0604') { ShelfBroker::verifiedRun($row, $run); }
+}
+$look($t, '2036-07-01 00:00:00');
+check($surplus_of($sp) === array('site/chain-20360601_010000'), 'nor does a chain that does not hold what its manifest names', json_encode($surplus_of($sp)));
+check(ServiceTenantWatch::holds_verified_run(new StorageSpace((int)$sp->key, TRUE)) === 'project', 'the space still answers for an old one, by the chain that does');
+
+section('shelf: each old storage space is let go by what it holds');
+$t = $customer('moved');
+$old_w = $stores_on($t, $target);
+foreach (array('0501', '0502') as $day) { $take($t, $old_w, $whole($day)); }
+$old_d = $stores_on($t, $more_target('shelfb'));
+foreach (array('0511', '0512') as $day) { $take($t, $old_d, $dump($day)); }
+$sp = $stores_on($t, $more_target('shelfc'));
+foreach (array('0521', '0522', '0523') as $day) { $take($t, $sp, $dump($day), $day === '0523'); }
+check(ServiceTenantWatch::holds_verified_run(new StorageSpace((int)$sp->key, TRUE)) === 'database', 'a verified database-only run says it was a database');
+$look($t, '2036-07-01 00:00:00');
+check($surplus_of($old_d) === array('site/' . $dump('0511'), 'site/' . $dump('0512')) && $surplus_of($old_w) === array('site/' . $whole('0501')),
+	'the older databases are found surplus; the newest whole site is not', json_encode(array($surplus_of($old_d), $surplus_of($old_w))));
+$look($t, '2036-07-01 21:00:00');
+check($files_of($old_d, $dump('0511')) + $files_of($old_d, $dump('0512')) === 0 && (new StorageSpace((int)$old_d->key, TRUE))->is_retired(),
+	'the old space of databases is emptied and retired');
+check($files_of($old_w, $whole('0501')) === 3 && $files_of($old_w, $whole('0502')) === 3 && (new StorageSpace((int)$old_w->key, TRUE))->is_draining(),
+	'the one holding whole sites loses nothing');
+$take($t, $sp, $whole('0524'), true);
+$look($t, '2036-07-01 22:00:00');
+$look($t, '2036-07-02 19:00:00');
+check($files_of($old_w, $whole('0501')) + $files_of($old_w, $whole('0502')) === 0 && (new StorageSpace((int)$old_w->key, TRUE))->is_retired(),
+	'once a whole site is verified in the new space, it goes too');
+check($files_of($sp, $whole('0524')) === 3 && $files_of($sp, $dump('0523')) === 3, 'and the newest backups stay');
+
+section('shelf: what interrupted runs left behind takes no kept place');
+harness_set_setting_mem('server_manager_services_shelf_keep_chains', '4');
+$t = $customer('left');
+$sp = $stores_on($t, $target);
+foreach (array('0601', '0602', '0603', '0604') as $day) { $take($t, $sp, $whole($day)); }
+foreach (array('0520', '0605', '0606', '0607', '0608') as $day) { $put_raw($sp->base() . 'site/' . $whole($day) . '.keys.json', '{}'); }
+$look($t, '2036-07-01 00:00:00');
+check($surplus_of($sp) === array('site/' . $whole('0520')), 'four key files newer than the four whole backups make none of those surplus', json_encode($surplus_of($sp)));
+$look($t, '2036-07-01 21:00:00');
+$left = array();
+foreach (array('0601', '0602', '0603', '0604') as $day) { $left[] = $files_of($sp, $whole($day)); }
+check($left === array(3, 3, 3, 3) && $files_of($sp, $whole('0520')) === 0, 'all four stay a day on, and an older leftover is deleted', json_encode($left));
 
 $db->exec("DELETE FROM svo_shelf_objects WHERE svo_svt_service_tenant_id = " . (int)$shelf->key);
 harness_finish();

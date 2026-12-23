@@ -540,4 +540,31 @@ check(count($dropdown) === 2,
 	'the option list is scoped to its own question',
 	'found ' . count($dropdown) . ' options');
 
+section('The people who answered are deleted');
+
+$q_kept = sa_make_question('Kept answer');
+$survey_kept = sa_make_survey('kept');
+$kept = array();
+foreach (array('SaGoneA', 'SaGoneB') as $label) {
+	$gone = make_user($label);
+	$answer = SurveyAnswer::record($survey_kept->key, $q_kept->key, $gone->key, $label);
+	harness_register_row('sva_survey_answers', 'sva_survey_answer_id', $answer->key);
+	$kept[(int)$answer->key] = $gone;
+}
+check(count($kept) === 2, 'two people answered one question');
+$refused = '';
+foreach ($kept as $gone) {
+	try {
+		$gone->permanent_delete();
+	} catch (Throwable $e) {
+		$refused = $e->getMessage();
+	}
+}
+check($refused === '', 'both accounts can be deleted for good', $refused);
+foreach (array_keys($kept) as $id) {
+	$answer = new SurveyAnswer($id, TRUE);
+	check($answer->key && $answer->get('sva_usr_user_id') === null && $answer->person_name() === 'Deleted account',
+		'an answer stays, without the person', json_encode(array($answer->get('sva_usr_user_id'), $answer->get('sva_answer'))));
+}
+
 harness_finish();

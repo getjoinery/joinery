@@ -47,11 +47,16 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.getjoinery.android.ApiClient
@@ -418,8 +423,21 @@ private fun Agenda(store: CalendarStore, onOpenItem: (CalItem) -> Unit) {
     }
 }
 
+/** A dashed line around a tentative item's row. */
+private fun Modifier.dashedOutline(color: Color): Modifier = drawBehind {
+    drawRoundRect(
+        color = color,
+        cornerRadius = CornerRadius(8.dp.toPx()),
+        style = Stroke(
+            width = 1.dp.toPx(),
+            pathEffect = PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 3.dp.toPx())),
+        ),
+    )
+}
+
 /** One agenda row: color bar, title, time label, and the item's kind when
- *  it isn't a personal entry. */
+ *  it isn't a personal entry. A cancelled item is struck through and pale, a
+ *  tentative one has a dashed outline, and both say so in words. */
 @Composable
 private fun AgendaRow(item: CalItem, onOpenItem: (CalItem) -> Unit) {
     val color = parseHexColor(item.colorHex)
@@ -428,7 +446,9 @@ private fun AgendaRow(item: CalItem, onOpenItem: (CalItem) -> Unit) {
         Modifier
             .fillMaxWidth()
             .then(if (tappable) Modifier.clickable { onOpenItem(item) } else Modifier)
-            .padding(horizontal = 16.dp, vertical = 8.dp)
+            .padding(horizontal = 8.dp, vertical = 4.dp)
+            .then(if (item.isTentative) Modifier.dashedOutline(color) else Modifier)
+            .padding(horizontal = 8.dp, vertical = 4.dp)
             .testTag("cal_agenda_row"),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -444,10 +464,20 @@ private fun AgendaRow(item: CalItem, onOpenItem: (CalItem) -> Unit) {
                 item.title.ifEmpty { "Busy" },
                 style = MaterialTheme.typography.bodyMedium,
                 fontWeight = FontWeight.Medium,
+                color = if (item.isCancelled) MaterialTheme.colorScheme.onSurfaceVariant else Color.Unspecified,
+                textDecoration = if (item.isCancelled) TextDecoration.LineThrough else null,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                item.statusWord?.let { word ->
+                    Text(
+                        word,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
                 Text(
                     CalDisplay.timeLabel(item),
                     style = MaterialTheme.typography.labelSmall,

@@ -1,4 +1,5 @@
 <?php
+	// @version 1.14 - a subscription PayPal suspended is listed, with Cancel
 	// @version 1.13 - a member with no subscription, and one with no order, is told so
 	// @version 1.12 - Start a New Subscription only for a member who has none; an order's total is in the site's currency
 	// @version 1.11 - a subscription bought for nothing has a Cancel button, and its question says it ends now
@@ -77,7 +78,7 @@
                     <?php else: ?>
                         <?php foreach($page_vars['active_subscriptions'] as $subscription): ?>
                         <?php
-                        if($subscription->get('odi_subscription_cancelled_time')){
+                        if($subscription->subscription_is_cancelled()){
                             // The time it ends: still to come for a cancel at period end.
                             $ends = (string)$subscription->get('odi_subscription_cancelled_time');
                             $status = (strtotime($ends . ' UTC') > time() ? 'Cancelled — active until ' : 'Canceled on ')

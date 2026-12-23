@@ -24,9 +24,15 @@
  *  - **An ending whose announcement was lost starts the wind-down on the next
  *    pass** (B512), once. A line that is past due, set to end later, or
  *    replaced by a plan change does not start it there.
+ *  - **A subscription PayPal suspends winds the site down as a cancelled one
+ *    does**, no sooner, and the site runs on once PayPal takes it up again.
  *  - **A site whose buyer changed plan follows the newer line** (B553): the row
  *    moves to it on the next pass, its payments and its end wind the site down,
  *    and whatever cancels or refuses for the site's billing asks that line.
+ *  - **A server deleted by hand at the provider counts as shut down**, only
+ *    when the account on record answers and does not list it; its backups are
+ *    then kept at least the days that normally follow a shutdown. The cloud is
+ *    a stand-in.
  *  - **A second grace period stops the site again**: only a stop asked for
  *    since it began counts.
  *
@@ -282,7 +288,7 @@ $passed = function ($line_row, string $state = HostedTrial::STATE_SUBSCRIBED) us
 	$h->load();
 	return array($h, $p);
 };
-foreach (array('canceled' => HostedTrial::STATE_SUBSCRIBED, 'expired' => HostedTrial::STATE_SUBSCRIBED, 'cancelled' => HostedTrial::STATE_TRIAL) as $status => $state) {
+foreach (array('canceled' => HostedTrial::STATE_SUBSCRIBED, 'expired' => HostedTrial::STATE_SUBSCRIBED, 'suspended' => HostedTrial::STATE_SUBSCRIBED, 'cancelled' => HostedTrial::STATE_TRIAL) as $status => $state) {
 	list($h, $p) = $passed($line($status, true), $state);
 	$left = strtotime($h->get('htr_grace_ends_time') . ' UTC') - time();
 	check((string)$h->get('htr_state') === HostedTrial::STATE_GRACE && abs($left - HostedTrialSignals::grace_days() * 86400) < 300,
@@ -298,6 +304,50 @@ HostedTrialSignals::handle_signal('subscription.cancelled', array('order_item_id
 $h->load();
 $is = array_map(function ($c) use ($h) { return (string)$h->get($c); }, $dates);
 check($is === $was, 'neither the next pass nor the announcement coming after all starts it again: the same dates stand', json_encode(array($was, $is)));
+
+$bus = new ReflectionProperty('SignalBus', 'subscribers_cache');
+$bus->setValue(null, array('hosted_trial' => array('class' => 'HostedTrialSignals', 'method' => 'handle_signal',
+	'signals' => array('subscription.payment_failed', 'subscription.payment_recovered', 'subscription.cancelled'))));
+/** $l is over in the state $status, as its provider's event records it. */
+$ends = function (OrderItem $l, string $status) {
+	$l->set('odi_subscription_status', $status);
+	$l->subscription_ends_by_now();
+	if ($l->save_ended()) { $l->tell_ended(); }
+};
+$left = array();
+foreach (array('canceled', 'suspended') as $status) {
+	$l = $line('active');
+	list($h, $p) = $passed($l);
+	$ends($l, $status);
+	$h->load();
+	$left[$status] = array((string)$h->get('htr_state'), (int)round((strtotime($h->get('htr_grace_ends_time') . ' UTC') - time()) / 3600));
+}
+check($left['suspended'] === $left['canceled'] && $left['suspended'] === array(HostedTrial::STATE_GRACE, HostedTrialSignals::grace_days() * 24),
+	'a subscription PayPal suspends leaves its site the same days as one cancelled', json_encode($left));
+$l = $line('active');
+list($h, $p) = $passed($l);
+$l->set('odi_subscription_status', 'past_due');
+$l->save();
+HostedTrialSignals::handle_signal('subscription.payment_failed', array('order_item_id' => (int)$l->key));
+$db->prepare("UPDATE htr_hosted_trials SET htr_payment_failed_time = htr_payment_failed_time - interval '3 days',
+	htr_grace_ends_time = htr_grace_ends_time - interval '3 days' WHERE htr_hosted_trial_id = ?")->execute(array((int)$h->key));
+$h->load();
+$was = array_map(function ($c) use ($h) { return (string)$h->get($c); }, $dates);
+$ends($l, 'suspended');
+$held = (new ManagedNode((int)$p->get('cvp_mgn_managed_node_id'), TRUE))->hosting_billing_refusal();
+check(!$p->order_closed() && strpos($held, 'only suspended at PayPal') !== false,
+	'suspended is not cancelled: its order is not closed, and its site is not removed before the subscription is cancelled', $held);
+$pass->invoke($watch, $p);
+$h->load();
+check(array_map(function ($c) use ($h) { return (string)$h->get($c); }, $dates) === $was, 'after a failed payment the days already running stand', json_encode($was));
+$l->load();
+$l->set('odi_subscription_status', 'active');
+$l->save_provider_state();
+$pass->invoke($watch, $p);
+$h->load();
+check((string)$h->get('htr_state') === HostedTrial::STATE_SUBSCRIBED && !$h->get('htr_grace_ends_time') && !$p->order_closed(),
+	'and the site runs on once PayPal takes the subscription up again', (string)$h->get('htr_state'));
+$bus->setValue(null, null);
 
 foreach (array('past_due', 'unpaid', 'active', 'paused', '') as $status) {
 	list($h) = $passed($line($status));
@@ -437,6 +487,130 @@ $new->set('mjb_result', json_encode(array('action' => 'stop', 'done' => true)));
 $new->save();
 check($shut->invoke($watch, $p, $h) === 1 && (string)$h->get('htr_state') === HostedTrial::STATE_SHUTDOWN,
 	'once that stop is done the site is recorded as shut down');
+
+section('A server deleted by hand at the provider counts as shut down');
+/** A cloud account as its driver shows it: what it calls itself, the servers it lists, how it answers a shutdown. */
+class LateReturnCloud implements CloudComputeProvider, CloudMachineTransfer, CloudAccountIdentity {
+	public $name = 'Harness Cloud (user ours)';
+	public $ids = array();
+	public $refuse_shutdown = 404;
+	public $refuse_list = 0;
+	public $asked = array();
+	public function shutdownInstance(string $id): void {
+		$this->asked[] = 'shutdown';
+		if ($this->refuse_shutdown) { throw new CloudComputeException('Harness API failed (' . $this->refuse_shutdown . ')', $this->refuse_shutdown); }
+	}
+	public function listInstances(): array {
+		$this->asked[] = 'list';
+		if ($this->refuse_list) { throw new CloudComputeException('Harness API failed (' . $this->refuse_list . ')', $this->refuse_list); }
+		return array_map(function ($id) { return array('id' => $id, 'label' => 'x' . $id); }, $this->ids);
+	}
+	public function accountName(): string { return $this->name; }
+	public function getInstanceTransfer(string $id): array { throw new CloudComputeException('not used'); }
+	public function bootInstance(string $id): void { throw new CloudComputeException('not used'); }
+	public function getTransfer(): array { throw new CloudComputeException('not used'); }
+	public function createInstance(array $opts): array { throw new CloudComputeException('not used'); }
+	public function getInstance(string $id): array { throw new CloudComputeException('not used'); }
+	public function rebuildInstance(string $id, array $opts): array { throw new CloudComputeException('not used'); }
+	public function deleteInstance(string $id): void { throw new CloudComputeException('nothing here may delete a server'); }
+	public function setReverseDns(string $id, string $ip, string $hostname): array { throw new CloudComputeException('not used'); }
+}
+/** The same account at a provider whose API names no account. */
+class LateReturnNamelessCloud implements CloudComputeProvider, CloudMachineTransfer {
+	public $ids = array();
+	public function shutdownInstance(string $id): void { throw new CloudComputeException('Harness API failed (404)', 404); }
+	public function listInstances(): array { return array_map(function ($id) { return array('id' => $id, 'label' => 'x' . $id); }, $this->ids); }
+	public function getInstanceTransfer(string $id): array { throw new CloudComputeException('not used'); }
+	public function bootInstance(string $id): void { throw new CloudComputeException('not used'); }
+	public function getTransfer(): array { throw new CloudComputeException('not used'); }
+	public function createInstance(array $opts): array { throw new CloudComputeException('not used'); }
+	public function getInstance(string $id): array { throw new CloudComputeException('not used'); }
+	public function rebuildInstance(string $id, array $opts): array { throw new CloudComputeException('not used'); }
+	public function deleteInstance(string $id): void { throw new CloudComputeException('nothing here may delete a server'); }
+	public function setReverseDns(string $id, string $ip, string $hostname): array { throw new CloudComputeException('not used'); }
+}
+$cloud = new LateReturnCloud();
+OperatorCloudAccount::$driver_factory = function ($token, $provider) use (&$cloud) { return $cloud; };
+harness_defer(function () { OperatorCloudAccount::$driver_factory = null; });
+$account = new OperatorCloudAccount(NULL);
+$account->store_credential('hlr-token-' . $t);
+$account->set('oca_account_name', 'Harness Cloud (user ours)');
+$account->save();
+$account->load();
+// One listener stands in for all of them, so no superadmin is told.
+$bus = new ReflectionProperty('SignalBus', 'subscribers_cache');
+$bus->setValue(null, array('hlr' => array('signals' => array('*'), 'class' => 'LateReturnHeard', 'method' => 'hear')));
+harness_defer(function () use ($bus) { $bus->setValue(null, null); });
+class LateReturnHeard {
+	public static $heard = array();
+	public static function hear($signal, array $payload): void { self::$heard[] = array($signal, $payload); }
+}
+/** A Managed site at the end of its grace, its server $id in the account; its backups go $shelf_days from today. */
+$managed = function (string $id, int $shelf_days = 59) use ($site, $line, $account) {
+	list($p, $h) = $site($line('canceled', true), array('htr_shelf_ends_time' => gmdate('Y-m-d H:i:s', time() + $shelf_days * 86400)), false);
+	$p->set('cvp_instance_id', $id);
+	$p->set('cvp_oca_operator_cloud_account_id', (int)$account->key);
+	$p->save();
+	return array($p, $h);
+};
+$watch = new HostedTrialWatch();
+$state = function ($p, $h) use ($watch, $shut, $problems) {
+	$problems->setValue($watch, array());
+	LateReturnHeard::$heard = array();
+	$did = $shut->invoke($watch, $p, $h);
+	$h->load();
+	return array($did, (string)$h->get('htr_state'), implode(' ', $problems->getValue($watch)));
+};
+$days_kept = function ($h) { return (int)round((strtotime($h->get('htr_shelf_ends_time') . ' UTC') - time()) / 86400); };
+$normal = HostedTrialSignals::shelf_days() - HostedTrialSignals::grace_days();
+
+list($p, $h) = $managed('880001');
+foreach (array(
+	'a token that reaches another account' => function ($c) { $c->name = 'Somebody Else (user other)'; $c->ids = array('990009'); },
+	'an account that does not answer its list' => function ($c) { $c->refuse_list = 500; },
+	'a refused token' => function ($c) { $c->refuse_list = 401; },
+	'an account that still lists the server' => function ($c) { $c->ids = array('880001'); },
+	'a provider that is down' => function ($c) { $c->refuse_shutdown = 503; },
+) as $what => $as) {
+	$cloud = new LateReturnCloud();
+	$as($cloud);
+	list($did, $is, $why) = $state($p, $h);
+	check($did === 0 && $is === HostedTrial::STATE_GRACE && $why !== '' && !LateReturnHeard::$heard, $what . ': nothing is recorded, and the run says why', $is . ' / ' . $why);
+}
+$cloud = new LateReturnCloud();
+$cloud->ids = array('880002');
+list($did, $is, $why) = $state($p, $h);
+check($did === 1 && $is === HostedTrial::STATE_SHUTDOWN && trim((string)$h->get('htr_shutdown_time')) !== '' && $why === '',
+	'the account on record answers and does not list it: it is shut down', $is . ' / ' . $why);
+check($cloud->asked === array('shutdown', 'list'), 'asked in that same pass, and nothing else is asked of the cloud', json_encode($cloud->asked));
+check($days_kept($h) === max(59, $normal), 'its backups go on the day already named', $days_kept($h) . ' days');
+check(count(LateReturnHeard::$heard) === 1 && LateReturnHeard::$heard[0][0] === 'hosted.instance_gone', 'the operator is told it is gone, not asked to delete it',
+	json_encode(array_column(LateReturnHeard::$heard, 0)));
+$n = new ManagedNode((int)$p->get('cvp_mgn_managed_node_id'), TRUE);
+check(strpos((string)$n->get('mgn_notes'), 'already deleted at the provider') !== false && !$n->get('mgn_uptime_enabled'), 'its node says so and is quiet', (string)$n->get('mgn_notes'));
+
+list($p, $h) = $managed('880003', -20);
+list($did, $is) = $state($p, $h);
+check($did === 1 && $days_kept($h) === $normal, 'noticed late, past the day its backups were to go: they are kept the days that normally follow a shutdown', $days_kept($h) . ' days');
+check($prune->invoke($watch, $p, $h) === 0 && trim((string)$h->get('htr_shelf_ends_time')) !== '', 'so the next pass prunes nothing');
+check(HostedTrialWatch::keep_shelf_wait('') === '', 'a row with no day to prune gets none');
+
+list($p, $h) = $managed('880004');
+$cloud = new LateReturnCloud();
+$cloud->refuse_shutdown = 0;
+list($did, $is) = $state($p, $h);
+check($did === 1 && $is === HostedTrial::STATE_SHUTDOWN && $cloud->asked === array('shutdown') && LateReturnHeard::$heard[0][0] === 'hosted.deletion_required',
+	'one that is there is powered off and its deletion asked of a person', json_encode(array($cloud->asked, array_column(LateReturnHeard::$heard, 0))));
+
+$cloud = new LateReturnNamelessCloud();
+list($p, $h) = $managed('880005');
+$cloud->ids = array('770001');
+list($did, $is, $why) = $state($p, $h);
+check($did === 0 && $is === HostedTrial::STATE_GRACE && strpos($why, 'lists none of the servers on record') !== false,
+	'a provider that names no account: a token that sees none of our other servers proves nothing', $why);
+$cloud->ids = array('880001');
+list($did, $is) = $state($p, $h);
+check($did === 1 && $is === HostedTrial::STATE_SHUTDOWN, 'one that sees another server of ours does');
 
 $db->rollBack();
 harness_finish();

@@ -15,6 +15,15 @@
  *                 window (server_manager_services_notice_days).
  *   ended         one when the date has passed (grace has started).
  *   stopped       one when the grace ran out and the services stopped.
+ *   recovery_key  one 3 and one 14 days after the site first said it has no
+ *                 backup recovery key, while it still says so: nothing on it
+ *                 is backed up until the key exists.
+ *   no_backup     one when backup storage is paid for and no backup has come
+ *                 for three days (JoineryServices::paidWithoutBackup()), never
+ *                 while the missing key is why.
+ *
+ * The last two are sent once per site, whatever happens later, and name no
+ * way to keep going: they link the page of the site where it is put right.
  *
  * The three date emails are never sent for a date that renews on its own (a
  * subscription not cancelled): it advances before it arrives. A quiet
@@ -25,12 +34,16 @@
  * that runs every minute sends each once. A Managed site moved to its own
  * account (a node-linked row) is told by ServiceTenantWatch's own two emails.
  *
+ * @version 1.2 - the recovery key reminders and the email about paid backup storage that no backup reaches
  * @version 1.1 - a site paid for and never switched on is owed the date reminders too (reviewer2 B3)
  * @version 1.0
  */
 class ServicesNudge {
 
 	const TEMPLATE = 'services_nudge';
+
+	/** Notes never dropped to make room: the site's own word, and the emails sent once for good. */
+	const KEPT_NOTES = array(JoineryServices::BACKUP_WORD_KEY, 'recovery_key:', 'no_backup');
 
 	/** Send every reminder owed across these rows. Returns how many were sent. */
 	public static function sendDue($rows, string $now): int {
@@ -82,6 +95,10 @@ class ServicesNudge {
 		$date = self::dateEvent($rows, $host, $now);
 		if ($date !== null) {
 			$events[] = $date;
+		}
+		$backups = self::backupsEvent($rows, $host, $now);
+		if ($backups !== null) {
+			$events[] = $backups;
 		}
 
 		$sent = self::sentKeys($rows);
@@ -185,6 +202,68 @@ class ServicesNudge {
 		return null;
 	}
 
+	/**
+	 * The one email owed about backups that do not run at all, or null: the
+	 * site has no recovery key, or it pays for backup storage and no backup
+	 * has come. Never both: a site known to lack its key has that one reason.
+	 */
+	private static function backupsEvent(array $rows, string $host, string $now): ?array {
+		foreach ($rows as $row) {
+			if ((string)$row->get('svt_service') !== ServiceTenant::SERVICE_SHELF || !$row->entitled($now)
+					|| !in_array((string)$row->get('svt_state'), array(ServiceTenant::STATE_ACTIVE, ServiceTenant::STATE_UNPAID), true)) {
+				continue;
+			}
+			$stamp = (int)strtotime($now . ' UTC');
+			$said = JoineryServices::backupWord($row);
+			if ($said['word'] === JoineryServices::BACKUPS_NO_KEY) {
+				$stage = HostingBuyerNotices::key_stage($said['since'], $now);
+				return $stage !== null && self::still_no_key($row, $stamp) ? self::keyEvent($host, $stage) : null;
+			}
+			$none = JoineryServices::paidWithoutBackup($row, $stamp);
+			return $none !== null ? self::noBackupEvent($host, $none['on']) : null;
+		}
+		return null;
+	}
+
+	/**
+	 * Is the site's word that it has no key still its last one? Read again
+	 * from the database, since a pass takes a while, and only from a site
+	 * that has been in touch within a day: one gone silent may have its key.
+	 */
+	private static function still_no_key(ServiceTenant $row, int $now): bool {
+		$key = new ApiKey((int)$row->get('svt_apk_api_key_id'), TRUE);
+		$heard = $key->key ? trim((string)$key->get('apk_last_used_time')) : '';
+		return $heard !== '' && $now - strtotime($heard . ' UTC') <= 86400
+			&& JoineryServices::backupWord(new ServiceTenant((int)$row->key, TRUE))['word'] === JoineryServices::BACKUPS_NO_KEY;
+	}
+
+	private static function keyEvent(string $host, int $stage): array {
+		return array(
+			'key'      => 'recovery_key:' . $stage,
+			'subject'  => 'Backups of ' . $host . ' are off: it has no recovery key',
+			'sentence' => $host . ' has no recovery key yet, so nothing on it is being backed up.',
+			'doors'    => '<p>To switch backups on: '
+				. self::link('https://' . $host . HostedPlanNotice::RECOVERY_KEY_URL, 'create your recovery key') . ' on your site\'s Backups page.</p>',
+			'keeps'    => 'Every backup is locked with that key, so only you can open it and only you can make it. '
+				. 'If you have just created it, there is nothing more to do.',
+		);
+	}
+
+	private static function noBackupEvent(string $host, bool $on): array {
+		return array(
+			'key'      => 'no_backup',
+			'subject'  => 'No backup of ' . $host . ' has reached getjoinery',
+			'sentence' => $on
+				? 'Backup storage with getjoinery is on for ' . $host . ', but no backup of it has arrived yet.'
+				: 'getjoinery backup storage is paid for ' . $host . ', but the site does not use it, so no backup of it is kept with us.',
+			'doors'    => $on
+				? '<p>To see why: ' . self::link('https://' . $host . HostedPlanNotice::RECOVERY_KEY_URL, 'open your site\'s Backups page') . '.</p>'
+				: '<p>To switch it on: ' . self::link('https://' . $host . '/setup', 'open your site\'s setup')
+					. ' and choose Joinery in its Backups step.</p>',
+			'keeps'    => 'The site itself keeps working. If you keep its backups somewhere else, there is nothing to do.',
+		);
+	}
+
 	/** The two doors for a date: own accounts through the site's setup, or the offer. */
 	private static function dateDoors(string $host): string {
 		$own = self::link('https://' . $host . '/setup', 'use your own email and storage accounts')
@@ -204,16 +283,32 @@ class ServicesNudge {
 		return '<a href="' . htmlspecialchars($url) . '">' . htmlspecialchars($text) . '</a>';
 	}
 
+	/** What a row's svt_nudged holds: event key => UTC time sent, and the site's word on its backups. */
+	public static function notes(ServiceTenant $row): array {
+		$raw = json_decode((string)$row->get('svt_nudged'), true);
+		return is_array($raw) ? $raw : array();
+	}
+
 	/** Event keys already sent for any row of the site. */
 	public static function sentKeys(array $rows): array {
 		$out = array();
 		foreach ($rows as $row) {
-			$raw = json_decode((string)$row->get('svt_nudged'), true);
-			if (is_array($raw)) {
-				$out += $raw;
-			}
+			$out += self::notes($row);
 		}
 		return $out;
+	}
+
+	/** $notes with only the last 24 of those that may go; KEPT_NOTES always stay. */
+	public static function trimmed(array $notes): array {
+		$kept = array_filter($notes, function ($key) {
+			foreach (self::KEPT_NOTES as $prefix) {
+				if (strpos((string)$key, $prefix) === 0) { return true; }
+			}
+			return false;
+		}, ARRAY_FILTER_USE_KEY);
+		$rest = array_diff_key($notes, $kept);
+		asort($rest);
+		return $kept + array_slice($rest, -24, null, true);
 	}
 
 	/** Send one event to the account holder and record it on every row. */
@@ -248,15 +343,12 @@ class ServicesNudge {
 		}
 		$stamp = gmdate('Y-m-d H:i:s');
 		foreach ($rows as $row) {
-			$raw = json_decode((string)$row->get('svt_nudged'), true);
-			$raw = is_array($raw) ? $raw : array();
+			// From the row as it stands: the site may have reported its
+			// backups since this pass read it. Only the last few months of
+			// monthly and date emails matter; the oldest go.
+			$raw = self::notes(new ServiceTenant((int)$row->key, TRUE));
 			$raw[$event['key']] = $stamp;
-			// Only the last few months matter; the oldest go.
-			if (count($raw) > 24) {
-				asort($raw);
-				$raw = array_slice($raw, -24, null, true);
-			}
-			$row->set('svt_nudged', json_encode($raw));
+			$row->set('svt_nudged', json_encode(self::trimmed($raw)));
 			$row->save();
 		}
 		return true;

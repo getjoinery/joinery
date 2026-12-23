@@ -15,6 +15,7 @@ class ContentVersionException extends SystemBaseException {}
  * location, item, agent file), keyed by cvn_type + cvn_foreign_key_id and
  * chained through cvn_previous_version_id / cvn_next_version_id.
  *
+ * @version 1.5 - type_of() reads a kind by its name, and delete_kind() deletes every version of one kind (a plugin's uninstall)
  * @version 1.4 - delete_with(): a record deleted for good takes its versions along; they kept its text (B606)
  * @version 1.3 - show_in_record(): an edit form shows a loaded version (the pages read it and then showed the live record)
  * @version 1.2 - foreign_key_id NULL (an unsaved record) matches no versions instead of every record's
@@ -188,6 +189,43 @@ function get_previous_version(){
 				->execute(array((string)$type, (int)$foreign_key_id));
 			return $done;
 		});
+	}
+
+	/** @var array<string,int> a test process's own kinds, beside the constants */
+	private static $test_types = array();
+
+	/** Give a test process a kind of its own, so that its versions are no real kind's. */
+	static function useTypeForTest(string $kind, int $type): void {
+		self::$test_types[$kind] = $type;
+	}
+
+	/**
+	 * The number a kind of record is stored under, by the kind's name: 'event'
+	 * is TYPE_EVENT. Null for a name that is none of them.
+	 */
+	static function type_of(string $kind): ?int {
+		if (isset(self::$test_types[$kind])) {
+			return self::$test_types[$kind];
+		}
+		$constant = self::class . '::TYPE_' . strtoupper($kind);
+		return preg_match('/^[a-z][a-z0-9_]*$/D', $kind) && defined($constant) ? (int)constant($constant) : null;
+	}
+
+	/**
+	 * Delete every version of one kind of record in one statement, as
+	 * delete_with() does for one record: the records' table is going
+	 * (PluginSharedRows).
+	 *
+	 * @return int how many were deleted
+	 */
+	static function delete_kind(string $kind): int {
+		$type = self::type_of($kind);
+		if ($type === null) {
+			throw new ContentVersionException("No kind of record named '" . $kind . "' has saved versions.");
+		}
+		$q = DbConnector::get_instance()->get_db_link()->prepare('DELETE FROM cvn_content_versions WHERE cvn_type = ?');
+		$q->execute(array((string)$type));
+		return $q->rowCount();
 	}
 
 	/**

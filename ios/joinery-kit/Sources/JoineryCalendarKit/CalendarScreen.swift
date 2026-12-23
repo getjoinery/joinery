@@ -277,7 +277,8 @@ struct DayCell: View {
 }
 
 /// One agenda row: color bar, title, time label, and the item's kind when
-/// it isn't a personal entry.
+/// it isn't a personal entry. A cancelled item is struck through and pale, a
+/// tentative one has a dashed outline, and both say so in words.
 struct AgendaRowView: View {
     let item: CalItem
     var showsChevron = false
@@ -290,8 +291,13 @@ struct AgendaRowView: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(item.title.isEmpty ? "Busy" : item.title)
                     .font(.subheadline.weight(.medium))
+                    .strikethrough(item.isCancelled)
+                    .foregroundStyle(item.isCancelled ? Color.secondary : Color.primary)
                     .lineLimit(1)
                 HStack(spacing: 6) {
+                    if let word = item.statusWord {
+                        Text(word).fontWeight(.semibold)
+                    }
                     Text(CalDisplay.timeLabel(item))
                     if item.type != "personal" {
                         Text(item.type.capitalized)
@@ -308,6 +314,14 @@ struct AgendaRowView: View {
                 Image(systemName: "chevron.right")
                     .font(.caption)
                     .foregroundStyle(.tertiary)
+            }
+        }
+        .overlay {
+            if item.isTentative {
+                // Drawn outside the row's content, so nothing in it moves.
+                RoundedRectangle(cornerRadius: 8)
+                    .strokeBorder(Color(hex: item.colorHex), style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
+                    .padding(-5)
             }
         }
     }

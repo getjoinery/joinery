@@ -15,6 +15,7 @@
  *  - status and scheduled time move only when there is someone to send to;
  *  - a mailing-list email expands its subscribers;
  *  - a closed account is on no campaign: not counted, not queued, not sent to;
+ *    nor is a disabled one, which keeps its subscription;
  *  - the core `user` provider is an audience of one, absent from the picker;
  *  - MultiEmail's recipient_group filter matches the add side only.
  *
@@ -179,6 +180,41 @@ try {
 	$status = array();
 	foreach (new MultiEmailRecipient(array('email_id' => $to_group->key)) as $row) { $status[(int)$row->get('erc_usr_user_id')] = (int)$row->get('erc_status'); }
 	check(($status[(int)$e->key] ?? null) === EmailRecipient::UNSUBSCRIBED, 'its line on the campaign is not left waiting');
+
+	section('A disabled account gets no campaign');
+	$f = make_user('EqF');
+	$g = make_user('EqG');
+	foreach (array($f, $g) as $u) {
+		$list->add_registrant($u->key, array('source' => MailingListRegistrant::SOURCE_ADMIN));
+		harness_register_model('MailingListRegistrant', $list->is_user_in_list($u->key)->key);
+	}
+	HarnessFakeRecipientProvider::$audiences[5] = array($ida, (int)$f->key, (int)$g->key);
+	$disable = function (User $u) { $u->set('usr_is_disabled', true); $u->save(); };
+	$disable($f);
+	check($list->count_subscribed_users() === 3 && !in_array((int)$f->key, array_map('intval', $list->get_subscribed_users('array')), true),
+		'the list counts its subscribers without it', (string)$list->count_subscribed_users());
+	check($list->is_consented($f->key), 'but it stays subscribed');
+	$to_list = eq_make_email('DisabledList');
+	$to_list->set('eml_mlt_mailing_list_id', $list->key);
+	$to_list->save();
+	check($to_list->queue() === 3 && !in_array((int)$f->key, eq_recipient_ids($to_list), true), 'a list campaign is not queued to it', json_encode(eq_recipient_ids($to_list)));
+	$to_group = eq_make_email('DisabledGroup');
+	$to_group->add_recipient_group('harness_fake', 5);
+	$ng = $to_group->queue();
+	check($ng === 2 && !in_array((int)$f->key, eq_recipient_ids($to_group), true), 'nor a group campaign', "got $ng: " . json_encode(eq_recipient_ids($to_group)));
+	// Someone on the campaign with no account is asked nothing about one.
+	$bare = new EmailRecipient(NULL);
+	$bare->set('erc_email', 'eq-bare-' . getmypid() . '@example.com');
+	$bare->set('erc_name', 'Bare');
+	$bare->set('erc_eml_email_id', $to_group->key);
+	$bare->save();
+	$disable($g);
+	$to = array();
+	$r = CampaignSender::send_email($with_template($to_group));
+	check($r === array('sent' => 2, 'failed' => 0, 'skipped' => 1), 'disabled since it was queued: skipped at send time', json_encode($r));
+	$sent_to = array_map('strtolower', $to);
+	check(!in_array(strtolower((string)$g->get('usr_email')), $sent_to, true), 'nothing was sent to its address', json_encode($sent_to));
+	check(in_array(strtolower((string)$bare->get('erc_email')), $sent_to, true), 'and a recipient without an account is sent to as before');
 
 	section('The user provider');
 	$provider = RecipientGroupProviderRegistry::get('user');

@@ -9,7 +9,9 @@
  * pencil (and "More options" on the create popover) loads this page with the
  * entry in the URL (?edit_entry, ?d, or /entry/{id}/occurrence/{date}) and the
  * full form opens in its own <dialog> straight away; the grid returns to the
- * month the entry is in (?m).
+ * month the entry is in (?m). What was typed in the create popover follows
+ * "More options" into the form through the tab's own storage, not the address
+ * (assets/js/calendar-page.js).
  *
  * The form dialog is page-owned (#cal-form-dialog), not the kit's JoineryModal:
  * the kit dialog is a singleton whose content is replaced on every open, and it
@@ -467,6 +469,7 @@ $is_recurring_delete = $is_edit && ($display_entry->is_recurring_parent() || $is
          notes arrive from the calendar_entry action a moment later. -->
     <div class="cal-popup-view" id="cal-popup-view" hidden>
         <div class="cal-popup-when" id="cal-popup-when"></div>
+        <div class="cal-popup-line" id="cal-popup-status" hidden></div>
         <div class="cal-popup-line" id="cal-popup-zone" hidden></div>
         <div class="cal-popup-line" id="cal-popup-repeats" hidden></div>
         <div class="cal-popup-line" id="cal-popup-location" hidden></div>
@@ -526,6 +529,11 @@ $popwriter->checkboxinput('entry_blocks', 'Block this time (removes from booking
     'back_url'        => '/profile/calendar' . ($e_date ? '?m=' . $e_date : ''),
     'occurrence_date' => $is_occurrence ? $occurrence_date : '',
     'level_remaining' => (int)($level_remaining ?? 0),
+    // The date an empty form for a new entry opened on, null when there is no such
+    // form: only that form takes what "More options" carried over, and only from
+    // the person who typed it.
+    'new_entry_date'  => ($show_full_form && !$is_edit && !$posted) ? $e_date : null,
+    'viewer'          => (int)$session->get_user_id(),
 )), PageScript::src('assets/js/calendar-page.js'); ?>
 <?php
 echo PublicPage::EndPage();

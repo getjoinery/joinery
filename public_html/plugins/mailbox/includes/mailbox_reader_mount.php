@@ -36,6 +36,8 @@
  * mailbox is open. See plugins/mailbox/docs/overview.md § The list toolbar and
  * multi-select.
  *
+ * @version 1.42.0 - the Fortress banner links to where the messages that could not move are listed
+ * @version 1.41.0 - compose_to: an address to open a new message to
  * @version 1.40.0 - loads joinery-pdf-pages.js for the PDF page preview
  * @version 1.39.0 - loads zip-writer.js for Download all (a message's attachments in one zip)
  * @version 1.38.0 - the compose names the message it answers (#mbx-compose-context)
@@ -105,6 +107,7 @@ require_once(PathHelper::getIncludePath('plugins/mailbox/includes/MailboxSender.
  *   - open_mailbox        (int|null)         a mailbox to show on load in place of
  *                                            the last one viewed; ignored unless it
  *                                            is in initial_mailboxes
+ *   - compose_to          (string|null)      an address to open a new message to on load
  */
 /**
  * Does the viewer see a Fortress mailbox (its own level, or an unmatched box on
@@ -168,7 +171,14 @@ function mailbox_reader_emit_fortress_banner(callable $asset_ver, bool $vault_cl
 	} else {
 		echo '<div class="mbx-catchup-banner" data-fortress-level data-direction="raise" data-backlog="' . $raise . '">'
 			. '<span class="mbx-catchup-text" data-fortress-text>' . htmlspecialchars($plural($raise))
-			. ' still being moved to your device key. Until then they read as before.</span></div>';
+			. ' still being moved to your device key. Until then they read as before.</span>';
+		// Shown once nothing else can move (mailbox_fortress_level.js), to someone who may open the page it is on.
+		$stuck = MailboxFortressLevel::notMovedIds($user_id, 0, 1);
+		if ($stuck && Access::permits('config:write')) {
+			echo ' <a href="/plugins/mailbox/admin/admin_mailbox_domains?ied_inbound_email_domain_id=' . reset($stuck)
+				. '" data-fortress-not-moved hidden>See which</a>';
+		}
+		echo '</div>';
 	}
 	echo '<script src="' . htmlspecialchars($asset_ver('mailbox_fortress_level.js')) . '"></script>';
 }
@@ -255,6 +265,8 @@ function mailbox_render_mailbox_reader($page, array $opts): void {
 		// A mailbox a link asked for (?mailbox=N, a mailbox's Read link on the admin Accounts
 		// page); the script shows it only when the viewer's seed holds it.
 		'openMailbox'       => !empty($opts['open_mailbox']) ? intval($opts['open_mailbox']) : null,
+		// An address a link asked to write to (?compose=ADDRESS).
+		'composeTo'         => $opts['compose_to'] ?? null,
 		// What a copy of an attachment saved to the member's Drive could open in
 		// (the document editor's "Open in editor"): the reader draws the button
 		// on an attachment whose extension one takes. The mailbox names no

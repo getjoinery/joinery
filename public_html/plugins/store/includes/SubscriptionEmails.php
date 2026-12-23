@@ -23,8 +23,10 @@
  * on the outbox (EmailSender::sendTemplateOnce(), specs/email_outbox.md), about
  * the subscription's oldest line: receipt:<invoice id>, renewal:<period end>,
  * payment_failed:<when>. The ended notice is one about its own line:
- * ended:<subscription id>.
+ * ended:<subscription id>, and for one PayPal suspended, which can run again
+ * and end again, the time with it.
  *
+ * @version 1.8 - ended() tells each suspension by PayPal
  * @version 1.7 - an amount's currency and cents are CurrencyHelper's; a currency with no symbol is named, not shown as $
  * @version 1.6 - payment_failed(): the one place a failed-payment email is sent from; ended() goes once for a line's
  *   subscription, whether an event or a check of the provider finds the ending first
@@ -191,7 +193,8 @@ class SubscriptionEmails {
 			return self::send_once('subscription_expired', $user, array(
 				'recipient' => $user->export_as_array(),
 				'tier_name' => self::labels(array($line)),
-			), $line, 'ended:' . $line->provider_subscription_id(), 'already told');
+			), $line, 'ended:' . $line->provider_subscription_id()
+				. ($line->is_suspended() ? ':' . $line->get('odi_subscription_cancelled_time') : ''), 'already told');
 		} catch (Throwable $e) {
 			error_log('SubscriptionEmails::ended: line #' . (int)$line->key . ': ' . $e->getMessage());
 			return 'failed: ' . $e->getMessage();

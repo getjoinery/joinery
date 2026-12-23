@@ -13,6 +13,7 @@
  *
  * Run: php tests/run.php --filter=provider_wire_sendgrid
  *
+ * @version 1.2 - a personal message to several people is one personalization that names them all
  * @version 1.1 - a send-only key validates as restricted through /v3/scopes; no pinned Message-ID in
  *   batch (B15); headers is an object (B20); transport failure, no 5xx retry, the empty-field check sees
  *   a real request (T1-T3)
@@ -94,6 +95,22 @@ check(($atts[1]['disposition'] ?? '') === 'attachment' && !isset($atts[1]['conte
 	'a regular attachment has disposition attachment');
 check(($b['tracking_settings']['click_tracking']['enable'] ?? null) === false, 'click tracking is stated even when off');
 check(!isset($b['mail_settings']), 'no sandbox setting when sandbox mode is off');
+
+section('A personal message to several people');
+$m = (new EmailMessage())->from('sender@example.com')->to('one@example.com', 'One')->to('two@example.com')
+	->cc('cc@example.com', 'Cee')->cc('ONE@example.com')->bcc('secret@example.com')->bcc('two@example.com')
+	->subject('Hello')->text('Hi')->personal();
+sw_mock(array(new Response(202)));
+check((new SendGridProvider())->send($m) === true, 'it is sent');
+$b = sw_body();
+$p = $b['personalizations'] ?? array();
+check(count($p) === 1 && ($p[0]['to'] ?? null) === array(array('email' => 'one@example.com', 'name' => 'One'), array('email' => 'two@example.com')),
+	'one personalization whose To names everyone', json_encode($p));
+check(($p[0]['cc'] ?? null) === array(array('email' => 'cc@example.com', 'name' => 'Cee')), 'an address in To and Cc is named once: SendGrid refuses it twice', json_encode($p[0]['cc'] ?? null));
+$rest = $b;
+unset($rest['personalizations'][0]['bcc']);
+check(($p[0]['bcc'] ?? null) === array(array('email' => 'secret@example.com')) && strpos(json_encode($rest), 'secret@example.com') === false,
+	'the Bcc address is in the bcc field and nowhere else', json_encode($p[0]['bcc'] ?? null));
 
 harness_set_setting_mem('sendgrid_sandbox_mode', '1');
 harness_set_setting_mem('sendgrid_click_tracking', '1');

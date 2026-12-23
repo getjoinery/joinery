@@ -12,6 +12,8 @@
  * read. No network.
  *
  *  - send: multipart fields, named file parts, the pinned Message-Id, basic auth
+ *  - a personal message: one To line with everyone, no recipient-variables;
+ *    any other goes to each address as its own copy
  *  - sendBatch: carries Reply-To, headers, attachments and the text part (B2)
  *  - an unreadable attachment fails the send and nothing is sent (B6)
  *  - messages.mime: one 'to' per destination, the message always as content
@@ -22,6 +24,7 @@
  *
  * Run: php tests/run.php --filter=provider_wire_mailgun
  *
+ * @version 1.3 - a personal message to several people is one message that names them all
  * @version 1.2 - a picked domain the key may not send through falls back to the configured one (B25)
  * @version 1.1 - recipient-variables survive a name that is not UTF-8 (B13); file parts carry our own
  *   quoted Content-Disposition (B18); the pre-send domain lookup is not retried (B21); a batch leaves
@@ -154,6 +157,35 @@ check((new MailgunProvider())->send(mg_message()) === true, '202 counts as succe
 
 mg_mock(array(mg_json(array('message' => 'Forbidden'), 401)));
 check((new MailgunProvider())->send(mg_message()) === false, 'a 401 fails the send');
+
+section('Several people: a personal message, and any other');
+
+$several = function (bool $personal): EmailMessage {
+	$m = mg_message()->to('two@example.com', 'Two, Ann')->cc('three@example.com', 'Three')->bcc('secret@example.com')
+		->messageId('<pinned-p@mg.example.test>');
+	return $personal ? $m->personal() : $m;
+};
+mg_mock(array(mg_json(array('id' => '<p1@x>', 'message' => 'ok'))));
+check((new MailgunProvider())->send($several(true)) === true && count($GLOBALS['mg_history']) === 1, 'a personal message is one call');
+$parts = mg_parts(mg_req());
+check(mg_field($parts, 'to') === array('One <one@example.com>,"Two, Ann" <two@example.com>'), 'its To line names everyone', json_encode(mg_field($parts, 'to')));
+check(mg_field($parts, 'recipient-variables') === array(), 'and it carries no recipient-variables, which would give each person a copy naming them alone');
+check(mg_field($parts, 'cc') === array('Three <three@example.com>') && mg_field($parts, 'h:Message-Id') === array('<pinned-p@mg.example.test>'),
+	'Cc and the Message-Id go with it');
+$shown = array_filter($parts, function ($p) { return $p[0] !== 'bcc' && strpos((string)$p[3], 'secret@example.com') !== false; });
+check(mg_field($parts, 'bcc') === array('secret@example.com') && !$shown, 'the Bcc address is in the bcc field and nowhere else');
+
+mg_mock(array(mg_json(array('id' => '<p2@x>', 'message' => 'ok'))));
+(new MailgunProvider())->send($several(false));
+$parts = mg_parts(mg_req());
+check(array_keys((array)json_decode(mg_field($parts, 'recipient-variables')[0] ?? '', true)) === array('one@example.com', 'two@example.com'),
+	'any other message still goes to each To address as its own copy');
+
+$crowd = mg_message()->personal();
+for ($i = 0; $i < 600; $i++) { $crowd->to('c' . $i . '@example.com'); }
+mg_mock(array(mg_json(array('id' => '<p3@x>', 'message' => 'ok'))));
+(new MailgunProvider())->send($crowd);
+check(count($GLOBALS['mg_history']) === 1, 'a personal message is never split into chunks that see only each other');
 
 section('An unreadable attachment fails the send (B6)');
 

@@ -6,6 +6,7 @@
  * mailbox). This page supplies the theme chrome, the member attachment
  * endpoint, and no detail-page deep links.
  *
+ * @version 1.20.0 - ?compose=ADDRESS opens a new message to that address
  * @version 1.19.0 - ?mailbox=N opens on that mailbox
  * @version 1.18.0 - no AI button or panel when there is no model to run against
  * @version 1.17.0 - the gear links Download a mailbox
@@ -108,6 +109,7 @@ if (!$has_mailboxes) {
 		'fortress'            => $fortress_visible,
 		'open_message'        => $open_message ?? null,
 		'open_mailbox'        => $open_mailbox ?? null,
+		'compose_to'          => $compose_to ?? null,
 	));
 
 	if ($ai_panel_active) {

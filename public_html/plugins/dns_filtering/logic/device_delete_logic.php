@@ -33,7 +33,13 @@ function device_delete_logic(array $input): LogicResult{
 	$device->assert_can_write($session);
 	$page_vars['device'] = $device;
 
+	// Without the device there is nothing left to filter with.
+	$page_vars['held'] = DeviceLock::refuses($device, $session, array('active' => true), array('active' => false));
+
 	if(isset($_POST['confirm'])){
+		if($page_vars['held']){
+			return LogicResult::error(DeviceLock::MESSAGE);
+		}
 		// assert_can_write() above: the owner removes their own device and its
 		// blocks for good, past an owner's level.
 		SystemBase::rule_checked_write(function () use ($device) { $device->permanent_delete(); });

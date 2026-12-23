@@ -24,6 +24,8 @@
  * Store-owned registry. Fail soft: a product with no fulfillment provider simply
  * has nothing to fulfill.
  *
+ * @version 1.11.0 - FulfillmentTakesBack: a provider ends what a line gave when its whole price goes back (takesBack());
+ *                  a line of checkLinesTogether() says whose it is ('email')
  * @version 1.10.0 - the last of a limited supply is not sold twice: FulfillmentSharedSupply names what its lines take
  *                  (limitedSupplies()), which the checkout holds while it is paid for; fulfill() may return 'problem',
  *                  which reaches the operator
@@ -122,6 +124,39 @@ interface FulfillmentTellsBuyer {
 }
 
 /**
+ * Optional, for a provider that can end what it gave (an event's place) when a
+ * line's whole price goes back. The store asks it for a refund made here and
+ * for one made at the payment provider alike (OrderItem::take_back()), and the
+ * admin who refunds can leave what was given as it is.
+ */
+interface FulfillmentTakesBack {
+    /**
+     * What takeBack() would end for this line, each named as its buyer would
+     * ('registration for Yoga'). Empty: nothing, or no more.
+     *
+     * @return string[]
+     */
+    public function givenBy(OrderItem $order_item): array;
+    /**
+     * What this line was bought for that its person has and takeBack() would
+     * leave, because something else gave it: each named as givenBy() does, with
+     * until when. For the admin who is about to refund.
+     *
+     * @return string[]
+     */
+    public function staysAfter(OrderItem $order_item): array;
+    /**
+     * End what this line gave, and only that. Called in the transaction that
+     * records the refund, so it sends nothing itself: it answers with what it
+     * ended, each as 'label' (as givenBy() names it) and the 'signal' and
+     * 'payload' the store dispatches once the refund is kept.
+     *
+     * @return array<int, array{label: string, signal: string, payload: array}>
+     */
+    public function takeBack(OrderItem $order_item): array;
+}
+
+/**
  * Optional, for a provider whose cart lines can draw on the same finite supply
  * (two tickets to one event, or a ticket and a bundle that holds the event).
  * checkAvailability() sees one line, so each of them finds the last place
@@ -130,9 +165,11 @@ interface FulfillmentTellsBuyer {
  */
 interface FulfillmentSharedSupply {
     /**
-     * Why these lines cannot all be delivered, as the buyer-facing sentence, or null.
+     * Why these lines cannot all be delivered, as the buyer-facing sentence, or
+     * null. 'email' is whose the line is: the person named on it, else the
+     * buyer; '' while nobody has said who buys.
      *
-     * @param array<int, array{product: Product, ref: int, quantity: int, data: array}> $lines
+     * @param array<int, array{product: Product, ref: int, quantity: int, data: array, email: string}> $lines
      */
     public function checkLinesTogether(array $lines): ?string;
     /**
@@ -141,7 +178,7 @@ interface FulfillmentSharedSupply {
      * buyer pays, and checkLinesTogether() counts what others hold
      * (LimitedSupply::held_by_others()). A supply with no limit is left out.
      *
-     * @param array<int, array{product: Product, ref: int, quantity: int, data: array}> $lines
+     * @param array<int, array{product: Product, ref: int, quantity: int, data: array, email: string}> $lines
      * @return array<string, int>
      */
     public function limitedSupplies(array $lines): array;
@@ -287,10 +324,24 @@ class FulfillmentRegistry {
             $key = (string)$product->get('pro_fulfillment_provider');
             if ($key !== '' && self::get($key) instanceof FulfillmentSharedSupply) {
                 $together[$key][] = array('product' => $product,
-                    'ref' => (int)$product->get('pro_fulfillment_ref'), 'quantity' => (int)$quantity, 'data' => (array)$data);
+                    'ref' => (int)$product->get('pro_fulfillment_ref'), 'quantity' => (int)$quantity, 'data' => (array)$data,
+                    'email' => self::holderEmail($cart, (array)$data));
             }
         }
         return $together;
+    }
+
+    /** Whose a cart line is, as the charge decides it (cart_charge_logic): the person named on it, else the buyer. */
+    private static function holderEmail($cart, array $data): string {
+        return strtolower(trim((string)($data['email'] ?? '')) ?: trim((string)($cart->billing_user['billing_email'] ?? '')));
+    }
+
+    /** The provider that can end what this line gave, or null when nothing it bought can be. */
+    public static function takesBack(OrderItem $order_item): ?FulfillmentTakesBack {
+        // A product removed for good leaves its lines.
+        $product = Product::GetByColumn('pro_product_id', (int)$order_item->get('odi_pro_product_id'), true);
+        $provider = $product ? self::get((string)$product->get('pro_fulfillment_provider')) : null;
+        return $provider instanceof FulfillmentTakesBack ? $provider : null;
     }
 
     /** Clear what was registered in code (tests only). */

@@ -110,6 +110,7 @@ class DisplayMessage {
 }
 
 /**
+ * @version 1.46 - only_touch_factors(): the account's only second factor is a key that can be touched and no more
  * @version 1.45 - DNS account recovery: must_enroll_after_recovery() gate; a remembered sign-in is not asked the factor while
  *                the waiver runs; an administrator's session opening and a factor confirmed stop a waiting recovery
  * @version 1.44 - every session id change goes through SessionGuard::rotate(); a request sent no session cookie is
@@ -1736,6 +1737,27 @@ class SessionControl{
 		$creds = new MultiPasskey(array('user_id' => (int)$user->key));
 		$creds->load();
 		return count($creds) >= $passkeys_needed;
+	}
+
+	/** True when every factor the user holds is a key that can only be touched
+	 *  (Passkey::touch_only()): no authenticator app, and at least one live
+	 *  passkey while passkey sign-in is enabled, none of which has verified its
+	 *  person. Password sign-in takes such a touch, a step-up does not, so the
+	 *  account has a second factor (user_has_second_factor(), the same list) and
+	 *  no way to confirm anything sensitive until it adds an app. */
+	function only_touch_factors($user): bool {
+		if (!$user || !$user->key || $user->has_totp_enabled()
+				|| !Globalvars::get_instance()->get_setting('passkeys_enabled')) {
+			return false;
+		}
+		require_once(PathHelper::getIncludePath('data/passkey_credentials_class.php'));
+		$creds = new MultiPasskey(array('user_id' => (int)$user->key));
+		foreach ($creds as $passkey) {
+			if (!$passkey->touch_only()) {
+				return false;
+			}
+		}
+		return count($creds) > 0;
 	}
 
 	/** True when THIS session re-confirmed a second factor within $ttl seconds. */

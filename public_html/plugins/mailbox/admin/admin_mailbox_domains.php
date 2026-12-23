@@ -13,6 +13,7 @@
  * in place and resolves into the completed facts. A lowering lands on its
  * mirror (specs/mailbox_lowering_unseal.md), which unseals them back.
  *
+ * @version 4.16 - the Fortress receipt lists the messages that could not move, each with a button to keep it as it is
  * @version 4.15 - the AI switch starts on for a new domain and shows on Fortress
  * @version 4.14 - its Setup links come from InboundEmailDomain::send_protection_setup_url()
  * @version 4.13 - the Protected sending identity box states who owns the key and links to Setup, where it is chosen
@@ -142,6 +143,11 @@ if ($show_form) {
 			'lower_backlog' => $ceremony['fortress_lower_backlog'],
 			'waiting'       => $ceremony['fortress_waiting'],
 			'window_open'   => VaultUnlock::isOpen(intval($ceremony['acting_user_id'])),
+			'editor_url'    => $ceremony['editor_url'],
+			'not_moved'     => $edit_domain->is_fortress()
+				? MailboxFortressLevel::notMoved(intval($ceremony['acting_user_id']), intval($edit_domain->key)) : array(),
+			'kept'          => $edit_domain->is_fortress()
+				? MailboxFortressLevel::keptCount(intval($ceremony['acting_user_id']), intval($edit_domain->key)) : 0,
 		));
 		echo '<script defer src="/plugins/mailbox/assets/mailbox_fortress_level.js?v='
 			. (@filemtime(PathHelper::getIncludePath('plugins/mailbox/assets/mailbox_fortress_level.js')) ?: '1') . '"></script>';

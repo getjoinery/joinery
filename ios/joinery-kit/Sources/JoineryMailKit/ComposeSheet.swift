@@ -48,6 +48,10 @@ struct ComposeSheet: View {
     @State private var restoring = false
     @State private var restoreFailed = false
     @State private var sent = false
+    /// What the writer was told when the draft was gone, until they send what
+    /// is here as a new message.
+    @State private var draftGone: DraftGone?
+    @State private var confirmNewMessage = false
     @State private var lockEpochAtOpen = 0
     /// A reopened reply or forward draft: its own mode and source.
     @State private var restoredMode: MailAPI.ComposeMode?
@@ -279,7 +283,7 @@ struct ComposeSheet: View {
         }
         ToolbarItem(placement: .topBarTrailing) {
             Button {
-                Task { await send() }
+                if draftGone != nil { confirmNewMessage = true } else { Task { await send() } }
             } label: {
                 if isSending {
                     ProgressView()
@@ -332,6 +336,15 @@ struct ComposeSheet: View {
     private func pickers<V: View>(_ content: V) -> some View {
         content
         .interactiveDismissDisabled(isSending)
+        .alert("Send what is here as a new message?", isPresented: $confirmNewMessage) {
+            Button("Send") {
+                draftGone = nil
+                Task { await send() }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text(draftGone?.text ?? "")
+        }
         .photosPicker(isPresented: $showPhotoPicker, selection: $photoSelection,
                       maxSelectionCount: max(0, Self.maxAttachments - attachments.count), matching: .images)
         .onChange(of: photoSelection) { items in
@@ -388,17 +401,34 @@ struct ComposeSheet: View {
             if d.fortress {
                 // Parts are tracked by the attachment's identity, not its name (F20).
                 try await d.save(content, files: attachments, keepSaved: restoredParts.map(\.mimePart))
+                // Its draft was found gone meanwhile (leaveDraft).
+                guard d === draft else { return }
             } else {
                 let fresh = attachments
                 try await d.save(content, files: fresh)
+                guard d === draft else { return }
                 attachments.removeAll { a in fresh.contains { $0.id == a.id } }
                 savedPlain = d.savedAttachments
             }
             draftNote = "Draft saved."
         } catch {
+            guard d === draft else { return }
             draftNote = "The draft could not be saved: " + ((error as? LocalizedError)?.errorDescription
                 ?? (error as? JoineryAPIError)?.displayMessage ?? error.localizedDescription)
         }
+    }
+
+    /// Go on without the draft this was saved to; the files it alone holds are
+    /// returned by name. The attachments still in memory go with the next save
+    /// or send.
+    private func leaveDraft() -> [String] {
+        let lost = restoredParts.map(\.filename) + savedPlain.map(\.filename)
+        restoredParts = []
+        savedPlain = []
+        draftNote = nil
+        draft?.forgetKeys()
+        draft = DraftSession(api: api, fortress: fortress, isFortress: isFortress)
+        return lost
     }
 
     /// Reopen a saved draft (from the Drafts view).
@@ -577,6 +607,11 @@ struct ComposeSheet: View {
             }
         } catch {
             isSending = false
+            if let gone = DraftGone(error) {
+                draftGone = gone
+                failure = gone.notice(lost: leaveDraft())
+                return
+            }
             failure = (error as? LocalizedError)?.errorDescription
                 ?? (error as? JoineryAPIError)?.displayMessage ?? error.localizedDescription
         }

@@ -15,6 +15,7 @@
  * neither skips: it cannot check this, and saying so beats a green run that
  * verified nothing.
  *
+ * @version 1.2 - suites that run side by side share the program without meeting a half-written one
  * @version 1.1 - spool, registry and applier helpers for the plane-side consumer tests
  * @version 1.0
  */
@@ -51,13 +52,22 @@ class RelayPingProbe {
 		// The shipped binary, but only when it was built from THIS source: a
 		// stale bin/ would make the test pass against yesterday's relay. It is
 		// not executable in the tree (GoBinaryPublisher writes it 0644; the
-		// relay's installer sets the mode), so run a private copy.
+		// relay's installer sets the mode), so run a private copy. Suites run
+		// side by side and share that copy: it is written beside its place and
+		// moved there whole, so none starts a half-written one.
+		if (!is_dir(dirname($out)) && !@mkdir(dirname($out), 0700, true) && !is_dir(dirname($out))) {
+			return null;
+		}
+		$made = $out . '.' . getmypid();
 		if (is_file($prebuilt)
 				&& RelaySealerPublisher::readStamp(dirname($prebuilt)) === RelaySealerPublisher::sourceHash($src)) {
-			if (!is_dir(dirname($out))) { mkdir(dirname($out), 0700, true); }
-			if (copy($prebuilt, $out) && chmod($out, 0700)) {
+			if (is_executable($out) && hash_file('sha256', $out) === hash_file('sha256', $prebuilt)) {
 				return $out;
 			}
+			if (copy($prebuilt, $made) && chmod($made, 0700) && rename($made, $out)) {
+				return $out;
+			}
+			@unlink($made);
 		}
 		$go = trim((string)shell_exec('command -v go 2>/dev/null'));
 		if ($go === '') {
@@ -72,10 +82,10 @@ class RelayPingProbe {
 			}
 		}
 		if ($stale) {
-			if (!is_dir(dirname($out))) { mkdir(dirname($out), 0700, true); }
 			exec(sprintf('cd %s && CGO_ENABLED=0 %s build -buildvcs=false -o %s . 2>&1',
-				escapeshellarg($src), escapeshellarg($go), escapeshellarg($out)), $lines, $code);
-			if ($code !== 0) {
+				escapeshellarg($src), escapeshellarg($go), escapeshellarg($made)), $lines, $code);
+			if ($code !== 0 || !rename($made, $out)) {
+				@unlink($made);
 				return null;
 			}
 		}

@@ -4,10 +4,13 @@
  * is not on the page. The page's values come from #profile-security-config:
  *   user_id   the signed-in user, for the passkey list;
  *   lab_hint  whether a failed activation may point at /admin/admin_passkey_lab;
- *   stepup    the step-up state handed to JoineryPasskeys.confirmForms.
+ *   stepup    the step-up state handed to JoineryPasskeys.confirmForms;
+ *   only_touch  whether the account's keys can only be touched, so none confirms a sensitive action.
  *
  * Loaded deferred, after passkeys.js, vault-crypto.js and recovery-readiness.js.
  *
+ * @version 1.8 - an account whose keys can only be touched sets up an authenticator app with its password and a touch, is
+ *   told so when it adds the key, and is not asked for a confirmation its key cannot give
  * @version 1.7 - renaming a passkey redraws the vault's unlocker table, and leaves recovery codes on screen
  * @version 1.6 - every action call goes through joineryApi.post(): the session's current token, one retry on a stale
  *   one, and the signed-out notice
@@ -35,6 +38,42 @@ document.addEventListener('DOMContentLoaded', function () {
         block.classList.remove('d-none');
         block.querySelector('input[name="confirm_code"]').focus();
     });
+});
+
+// ── Authenticator app, for keys that can only be touched ─────────────────
+// The password and a touch prove the set-up; the form then posts without the
+// password, and the page starts the set-up as it does for anyone.
+document.addEventListener('DOMContentLoaded', function () {
+    var form = document.getElementById('app-setup-form');
+    if (!form || !window.JoineryPasskeys) return;
+    var password = document.getElementById('app-setup-password');
+    var button = form.querySelector('[type="submit"]');
+    // On the window and before the form's own handlers: the validator leaves a
+    // submit alone that is already stopped, and would post the password otherwise.
+    window.addEventListener('submit', async function (e) {
+        if (e.target !== form) return;
+        e.preventDefault();
+        if (button.disabled) return;
+        if (!password.value) { password.focus(); return; }
+        button.disabled = true;
+        try {
+            var answer = await joineryApi.post('totp_setup_passkey_options', {});
+            if (!answer.second_factor_required) {
+                var credential = await JoineryPasskeys.authenticate(answer.options);
+                answer = await joineryApi.post('totp_setup_passkey_verify',
+                    { credential: credential, current_password: password.value });
+            }
+            if (answer.second_factor_required) {
+                window.location = '/profile/verify-stepup?return=' + encodeURIComponent('/profile/security');
+                return;
+            }
+            password.disabled = true;
+            form.submit();
+        } catch (err) {
+            button.disabled = false;
+            JoineryModal.alert((err && err.message) || 'Could not set up the app.');
+        }
+    }, true);
 });
 
 // ── Guided-flow return ────────────────────────────────────────────────────
@@ -299,7 +338,7 @@ document.addEventListener('DOMContentLoaded', function () {
     async function withSecondFactor(url, body, hint) {
         var json = await apiFetch(url, { method: 'POST', body: body, stepUpHere: true });
         if (!(json.data && json.data.second_factor_required)) return json;
-        if (credentialCount === 0) return goVerifyStepUp();
+        if (credentialCount === 0 || CFG.only_touch) return goVerifyStepUp();
         if (hint) showFlowHint(hint);
         try {
             await JoineryPasskeys.stepUp();
@@ -448,7 +487,8 @@ document.addEventListener('DOMContentLoaded', function () {
             // First factor enrolled: sign-in behavior just changed — say so
             // inline, once, right where the enrollment happened.
             if (regResult.data && regResult.data.became_second_factor) {
-                document.getElementById('passkey-second-factor-notice').classList.remove('d-none');
+                document.getElementById(regResult.data.touch_only ? 'touch-only-notice' : 'passkey-second-factor-notice')
+                    .classList.remove('d-none');
             }
             pwRow.classList.add('d-none');
             pwInput.value = '';

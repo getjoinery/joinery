@@ -3,10 +3,12 @@
  * shelf_verified_run - the site reports that a verify of its chain, read
  * through one finished run, passed (specs/storage_targets.md F1).
  *
- * Retention keeps the customer's newest verified chain and everything newer,
- * whatever their age, and a customer with nothing verified for eight days is
- * an incident on this management node.
+ * Retention keeps the customer's newest verified backup and everything newer,
+ * whatever their age, and a customer with nothing verified for longer than its
+ * schedule allows is an incident on this management node.
  *
+ * @version 1.2 - says retention keeps the newest verified backup, a chain or a standalone one
+ * @version 1.1 - the comment says a customer is judged by its schedule
  * @version 1.0
  */
 function shelf_verified_run_logic(array $input): LogicResult {
@@ -31,7 +33,7 @@ function shelf_verified_run_logic(array $input): LogicResult {
 function shelf_verified_run_logic_descriptor(): array {
 	return array(
 		'auth' => array('min_user_permission' => 0),
-		'description'      => 'Report that a verify of the chain a finished backup storage run belongs to passed. Retention keeps the newest verified chain and everything newer.',
+		'description'      => 'Report that a verify of the chain a finished backup storage run belongs to passed. Retention keeps the newest verified backup and everything newer.',
 		'requires_session' => true,
 		'mutates'          => true,
 		'input'            => array(

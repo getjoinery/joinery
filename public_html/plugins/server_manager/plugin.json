@@ -1,6 +1,6 @@
 {
   "name": "Server Manager",
-  "version": "1.0.100",
+  "version": "1.0.101",
   "description": "Remote server management for Joinery instances",
   "author": "Joinery",
   "license": "PolyForm-Noncommercial-1.0.0",
@@ -25,6 +25,7 @@
   "contracts": {
     "signal_subscriber": [
       {"name": "hosted_trial", "class": "HostedTrialSignals", "method": "handle_signal", "signals": ["subscription.payment_failed", "subscription.payment_recovered", "subscription.cancelled"]},
+      {"name": "services_refund", "class": "JoineryServicesFulfillment", "method": "handle_signal", "signals": ["subscription.refunded"]},
       {"name": "hosted_disputes", "class": "HostedSuspensions", "method": "handle_signal", "signals": ["order.disputed", "order.dispute_closed"]}
     ],
     "rollout_payload": [
@@ -1088,6 +1089,28 @@
         "link_template": "/admin/server_manager/node_detail?mgn_managed_node_id={node_id}"
       }
     },
+    "hosted.instance_gone": {
+      "label": "Hosted instance was already deleted at the provider",
+      "description": "A hosted site's grace period ran out and its instance is not at the provider: somebody deleted it there. The site is recorded as shut down, and its backups are kept for the normal time.",
+      "category": "Hosting",
+      "payload": {
+        "provision_id": "Customer cloud provision id",
+        "domain": "The site's domain",
+        "instance_id": "Provider instance id",
+        "buyer_email": "The customer's address",
+        "shelf_ends_time": "When this customer's backups are pruned (UTC)",
+        "backups": "Until when the site's backups are kept, or that none is stored"
+      },
+      "notify": {
+        "audience": "superadmins",
+        "ntf_type": "system",
+        "supports_topic": true,
+        "default_email": true,
+        "title_template": "The hosted instance for {domain} is already deleted",
+        "body_template": "Hosting for {domain} ended unpaid, and instance {instance_id} is not at the provider: somebody deleted it there. Nothing is left to delete. {backups}",
+        "link_template": "/admin/server_manager"
+      }
+    },
     "hosted.deletion_required": {
       "label": "Hosted instance needs deleting by a person",
       "description": "A hosted site's grace period ran out. The platform has powered its instance off — the strongest thing it does on its own — and somebody has to delete it at the provider to stop the bill.",
@@ -1136,7 +1159,7 @@
     },
     "incident.opened_critical": {
       "label": "A critical incident opened on a node",
-      "description": "Visitors or data are at risk now on a node: a site that does not answer, and the like. Opens once, again if it comes back or is still happening a day after it was resolved; never per check.",
+      "description": "Visitors or data are at risk now on a node: a site that does not answer, and the like. Sent once when it opens or when an open warning becomes critical, again if it comes back or is still happening a day after it was resolved; never per check.",
       "category": "Server Manager",
       "payload": {
         "incident_id": "Incident id",
@@ -1144,7 +1167,7 @@
         "node_name": "The node's number and name",
         "title": "What the incident is, in plain words",
         "severity": "critical",
-        "summary": "When and where it started or came back, or that it is still happening a day after it was resolved",
+        "summary": "When and where it started, came back or became critical, or that it is still happening a day after it was resolved",
         "detail": "The incident's evidence, one 'Label: text' line each",
         "link": "The incident's page"
       },

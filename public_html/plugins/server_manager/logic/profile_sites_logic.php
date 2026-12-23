@@ -908,7 +908,7 @@ function profile_sites_plan_line(HostedTrial $trial, ?OrderItem $item, $session)
 		$when = trim((string)$when);
 		return $when === '' ? '' : LibraryFunctions::convert_time($when, 'UTC', $session->get_timezone(), 'F j, Y');
 	};
-	$cancelled = $item !== null && trim((string)$item->get('odi_subscription_cancelled_time')) !== '';
+	$cancelled = $item !== null && $item->subscription_is_cancelled();
 	$period_end = $item !== null ? $day($item->get('odi_subscription_period_end')) : '';
 	switch ((string)$trial->get('htr_state')) {
 		case HostedTrial::STATE_TRIAL:

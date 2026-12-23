@@ -1,5 +1,6 @@
 <?php
 /** @joinery-admin class=personal */
+// @version 1.5 - the Subscription Tier card says when a tier was given by hand
 // @version 1.4 - a passkey made for another domain says so on the Security card
 // @version 1.3 - the last-factor removal warning names the cost as password-only sign-in, not a weaker vault
 // @version 1.2 - the Security card's notes follow the vault alone: no mail protection level or add-on requires a second factor
@@ -31,6 +32,7 @@ $num_logins = $page_vars['num_logins'];
 $dropdown_button = $page_vars['dropdown_button'];
 $show_all_url = $page_vars['show_all_url'];
 $user_tier = $page_vars['user_tier'];
+$given_tier = $page_vars['given_tier'];
 $tier_changes = $page_vars['tier_changes'];
 $groups = $page_vars['groups'];
 $group_member_ids = $page_vars['group_member_ids'] ?? array();
@@ -373,7 +375,12 @@ array(
 							<td class="p-1">
 								<?php if($user_tier): ?>
 									<strong><?php echo htmlspecialchars($user_tier->get('sbt_display_name')); ?></strong>
-									(Level <?php echo $user_tier->get('sbt_tier_level'); ?>)
+									(Level <?php echo $user_tier->get('sbt_tier_level'); ?>)<?php
+									if ($given_tier) {
+										echo (int)$given_tier->key === (int)$user_tier->key ? ', given by hand'
+											: ', and ' . htmlspecialchars($given_tier->get('sbt_display_name')) . ' given by hand';
+									}
+									?>
 								<?php else: ?>
 									<strong>Free</strong> (No active tier)
 								<?php endif; ?>

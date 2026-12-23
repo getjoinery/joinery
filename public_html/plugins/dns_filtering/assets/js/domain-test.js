@@ -2,8 +2,10 @@
  * /profile/dns_filtering/test: test a domain against a device's filters, and
  * add a rule from the answer.
  *
- * #domain-test-config: { device_id, can_add_rules }.
+ * #domain-test-config: { device_id, can_add_rules, held }. held: the device's lock is
+ * closed today, so a domain may be blocked and not allowed.
  *
+ * @version 1.2 - on a locked day Block is offered and Allow is not
  * @version 1.1 - the result shows by the hidden property: it starts [hidden], which beats
  *   style.display, so a test's answer never appeared
  * @version 1.0
@@ -11,7 +13,7 @@
 (function () {
 	var TCFG = (window.joineryPageData && joineryPageData('domain-test-config')) || {};
 	var deviceId     = TCFG.device_id | 0;
-	var scdCanAddRules = !!TCFG.can_add_rules;
+	function canAddRule(action) { return !!TCFG.can_add_rules && !(TCFG.held && action === 1); }
 
 	var _svgAttrs = 'xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="dnsf-icon-mr4"';
 	var _icons = {
@@ -108,7 +110,7 @@
 		if (data.detail)   html += '<div class="dnsf-result-detail">' + escHtml(data.detail) + '</div>';
 		if (data.profile)  html += '<div class="dnsf-result-profile">Active profile: ' + escHtml(data.profile) + '</div>';
 
-		if (scdCanAddRules
+		if (TCFG.can_add_rules
 				&& data.reason !== 'custom_block_rule' && data.reason !== 'custom_allow_rule'
 				&& data.reason !== 'safesearch_rewrite' && data.reason !== 'safeyoutube_rewrite') {
 			var ruleAction, ruleLabel;
@@ -117,7 +119,7 @@
 			} else if (data.result === 'FORWARDED') {
 				ruleAction = 0; ruleLabel = 'Block this domain';
 			}
-			if (ruleAction !== undefined) {
+			if (ruleAction !== undefined && canAddRule(ruleAction)) {
 				html += '<div class="dnsf-result-actions">';
 				html += '<button type="button" class="scd-add-rule-btn th-btn"'
 					  + ' data-domain="' + escHtml(data.domain) + '"'
@@ -145,7 +147,7 @@
 			html += '<div class="dnsf-fs14">' + escHtml(r.domain) + '</div>';
 			if (r.detail) html += '<div class="dnsf-scan-detail">' + escHtml(r.detail) + '</div>';
 			html += '</div>';
-			if (scdCanAddRules && ruleAction !== null && r.result !== 'ERROR'
+			if (ruleAction !== null && canAddRule(ruleAction) && r.result !== 'ERROR'
 					&& r.reason !== 'custom_block_rule' && r.reason !== 'custom_allow_rule') {
 				var btnLabel = ruleAction === 1 ? 'Allow' : 'Block';
 				html += '<button type="button" class="scd-add-rule-btn th-btn"'

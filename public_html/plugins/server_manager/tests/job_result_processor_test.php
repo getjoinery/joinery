@@ -1896,6 +1896,16 @@ check($v['result'] === 'fail' && strpos($v['reason'], 'Refused by the node') ===
 $v = JobResultProcessor::parse_verify_backup_result('', 'completed');
 check($v['result'] === 'fail', 'and a completed job with no result line is never read as a pass');
 
+// Whether the backup was judged at all: retention lets a later failure undo a
+// pass, and a job that never opened the backup is no failure of it.
+$judged = function ($output, $status, $error = '') { return JobResultProcessor::parse_verify_backup_result($output, $status, $error)['verdict']; };
+check($judged($vpass, 'completed') === true && $judged($wrapped, 'completed') === true && $judged($vfail, 'failed') === true && $judged($vskip, 'completed') === true,
+	'a result the script printed at the level it read is a verdict');
+check($judged('', 'failed', 'timed out after 7200 seconds') === false && $judged("=== [Step 1/1] ===\nsome agent noise\n", 'failed', 'Refused by the node') === false
+	&& $judged('', 'completed') === false, 'a job that timed out, was refused or printed no result is none');
+check($judged("VERIFY_RESULT=fail\nVERIFY_REASON=this machine takes no backups of its own\n", 'failed') === false,
+	'nor is the script\'s own refusal, which read nothing and names no level');
+
 // The fold onto the node: pass and fail stamp the four columns; a skip stamps
 // only the message and leaves the last real result standing.
 $jrp_vnode = new ManagedNode(NULL);
@@ -1939,6 +1949,13 @@ $vfail_job->load();
 $vres = json_decode((string)$vfail_job->get('mjb_result'), true);
 check(is_array($vres) && $vres['verify_status'] === 'fail' && strpos($vres['message'], 'failed:') !== false,
 	'and the job records the result and the sentence', (string)$vfail_job->get('mjb_result'));
+check(($vres['verdict'] ?? null) === true, 'and that it is a verdict on the backup');
+$vlate_job = $mk_vjob('', 'failed');
+JobResultProcessor::process($vlate_job);
+$vlate_job->load();
+$vres = json_decode((string)$vlate_job->get('mjb_result'), true);
+check(($vres['verify_status'] ?? '') === 'fail' && ($vres['verdict'] ?? null) === false, 'a job that ended without an answer is recorded as failed, without a verdict',
+	(string)$vlate_job->get('mjb_result'));
 
 section('A verify the node ran itself is adopted from its status report, never rolled back');
 

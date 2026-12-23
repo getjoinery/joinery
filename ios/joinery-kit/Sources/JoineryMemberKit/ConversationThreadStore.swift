@@ -9,11 +9,9 @@ public enum ThreadOrigin: Equatable, Sendable {
     case compose(to: Int, otherDisplayName: String)
 }
 
-/// State for one conversation: its messages and the compose bar. The server
-/// returns messages oldest-first from the start of the thread (no cursor);
-/// `loadMore()` pages forward with an `after` cursor when scrolled to the
-/// bottom, matching the read action's ordering
-/// (logic/conversation_thread_logic.php). All writes go through
+/// State for one conversation: its messages, oldest first, and the compose
+/// bar. It opens on the newest page; `loadOlder()` puts the page before it in
+/// front (logic/conversation_thread_logic.php). All writes go through
 /// ConversationAPI and reconcile against the server.
 @MainActor
 public final class ConversationThreadStore: ObservableObject {
@@ -28,6 +26,7 @@ public final class ConversationThreadStore: ObservableObject {
     @Published public private(set) var conversationID: Int?
     @Published public private(set) var otherDisplayName: String
     @Published public private(set) var isMuted = false
+    /// Whether the conversation has messages older than the ones loaded.
     @Published public private(set) var hasMore = false
     @Published public private(set) var isLoadingMore = false
     @Published public var composerText = ""
@@ -65,17 +64,17 @@ public final class ConversationThreadStore: ObservableObject {
         }
     }
 
-    public func loadMore() async {
-        guard hasMore, !isLoadingMore, let cursor = messages.last?.time else { return }
+    public func loadOlder() async {
+        guard !isLoadingMore,
+              let cursor = ThreadCursorMath.olderCursor(messages: messages, hasMore: hasMore) else { return }
         isLoadingMore = true
         defer { isLoadingMore = false }
         do {
-            let payload = try await api.thread(conversationID: conversationID, to: nil, after: cursor)
-            let known = Set(messages.map(\.messageID))
-            messages += payload.messages.filter { !known.contains($0.messageID) }
+            let payload = try await api.thread(conversationID: conversationID, to: nil, beforeMessageID: cursor)
+            messages = ThreadCursorMath.withOlder(payload.messages, before: messages)
             hasMore = payload.hasMore
         } catch {
-            // Paging failures are silent; the next scroll retries.
+            // Paging failures are silent; the button is still there to retry.
         }
     }
 
@@ -125,10 +124,10 @@ public final class ConversationThreadStore: ObservableObject {
 
     private func fetch() async throws -> ThreadPayload {
         if let conversationID {
-            return try await api.thread(conversationID: conversationID, to: nil)
+            return try await api.thread(conversationID: conversationID, to: nil, newest: true)
         }
         if case .compose(let to, _) = origin {
-            return try await api.thread(conversationID: nil, to: to)
+            return try await api.thread(conversationID: nil, to: to, newest: true)
         }
         throw JoineryAPIError.malformedResponse
     }
@@ -144,13 +143,19 @@ public final class ConversationThreadStore: ObservableObject {
     }
 }
 
-/// Pure cursor math for paging a message list forward from the oldest
-/// message (unit-tested directly): the `after` cursor for the next page is
-/// always the last loaded message's time, and there is nothing to page while
-/// the list is empty or the server reported no more.
+/// Pure math for paging a message list back from the newest message
+/// (unit-tested directly): the page before is asked for by the id of the first
+/// loaded message, since two messages can share a second, and there is nothing
+/// to page while the list is empty or the server reported no more.
 public enum ThreadCursorMath {
-    public static func nextAfterCursor(messages: [ThreadMessage], hasMore: Bool) -> String? {
-        guard hasMore, let last = messages.last else { return nil }
-        return last.time
+    public static func olderCursor(messages: [ThreadMessage], hasMore: Bool) -> Int? {
+        guard hasMore else { return nil }
+        return messages.first?.messageID
+    }
+
+    /// The older page in front of what is loaded, each message once.
+    public static func withOlder(_ older: [ThreadMessage], before messages: [ThreadMessage]) -> [ThreadMessage] {
+        let known = Set(messages.map(\.messageID))
+        return older.filter { !known.contains($0.messageID) } + messages
     }
 }

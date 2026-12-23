@@ -107,6 +107,12 @@ $sign_in($member);
 $data = $page();
 check(array_slice($data['register_urls'], 0, 2) === $both && ($data['register_urls'][2]['label'] ?? '') === 'View Course' && count($data['register_urls']) === 3,
 	'a registrant gets the same buttons, then View Course', json_encode($data['register_urls']));
+$event->set('evt_is_accepting_signups', false);
+$event->save();
+$data = $page();
+check(array_column($data['register_urls'], 'label') === array('View Course'), 'with registration closed, which the store refuses, only View Course', json_encode($data['register_urls']));
+$event->set('evt_is_accepting_signups', true);
+$event->save();
 
 section('A product that cannot be bought gets no button');
 $sign_in(null);

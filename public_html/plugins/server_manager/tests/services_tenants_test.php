@@ -34,6 +34,8 @@
  *
  * Run: php tests/run.php --only=plugins/server_manager/tests/services_tenants_test.php
  *
+ * @version 1.4 - the status action keeps the site's word on its backups
+ * @version 1.3 - the status action keeps the backup schedule the site says, on its backup storage row only
  * @version 1.2 - the subaccount name carries the tenant number
  * @version 1.1 - the sender domain is the host itself (B165)
  * @version 1.0
@@ -519,9 +521,22 @@ section('the actions run as the key\'s user');
 $saved_session = $_SESSION ?? array();
 $_SESSION = array('loggedin' => 1, 'usr_user_id' => (int)$owner->key, 'permission' => 0, 'api_key_id' => $key_id);
 try {
-	$r = harness_call_logic('plugins/server_manager/logic/services_status_logic.php', 'services_status_logic', array('host' => $host2));
+	$r = harness_call_logic('plugins/server_manager/logic/services_status_logic.php', 'services_status_logic', array('host' => $host2, 'backups' => 'no_key'));
 	check(!$r->error && isset($r->data['services']['mail']) && isset($r->data['services']['shelf']),
 		'services_status answers both rows for the key');
+	check(JoineryServices::backupWord(ServiceTenant::forKey($key_id, 'shelf'))['word'] === 'no_key',
+		'and keeps what the site says of its own backups');
+	if ($db->query("SELECT count(*) FROM information_schema.columns WHERE table_name = 'svt_service_tenants'
+			AND column_name IN ('svt_backup_frequency', 'svt_verify_every_days')")->fetchColumn() < 2) {
+		harness_skip('the backup schedule columns are not in the test database yet: run update_database, then copy live to test');
+	} else {
+		$r = harness_call_logic('plugins/server_manager/logic/services_status_logic.php', 'services_status_logic',
+			array('host' => $host2, 'backup_frequency' => 'weekly', 'verify_every_days' => 3));
+		$said = ServiceTenant::forKey($key_id, 'shelf');
+		check(!$r->error && $said->backup_frequency() === 'weekly' && $said->verify_every_days() === 3
+			&& ServiceTenant::forKey($key_id, 'mail')->backup_frequency() === null,
+			'the backup schedule the site says is kept on its backup storage row');
+	}
 	$r = harness_call_logic('plugins/server_manager/logic/services_enroll_logic.php', 'services_enroll_logic',
 		array('service' => 'bogus', 'host' => $host2));
 	check($r->error !== '' && $r->error !== null, 'services_enroll refuses an unknown service', (string)$r->error);

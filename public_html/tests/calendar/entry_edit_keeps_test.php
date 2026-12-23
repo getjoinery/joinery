@@ -10,7 +10,8 @@
  * the day the series started, and a moved date moves the series, its days, its
  * end and its skipped dates by the same number of days. An entry over several
  * days, or past midnight, keeps its length whichever occurrences are edited,
- * and the form's time lists hold the times the entry has. Deleting a series, or
+ * and the form's time lists hold the times the entry has; the page of a new
+ * entry says which date and person it is for. Deleting a series, or
  * the rest of one, takes the occurrences edited on their own with it.
  *
  *   php tests/calendar/entry_edit_keeps_test.php
@@ -220,6 +221,16 @@ $quarter = entry(array('date' => '2031-08-04', 'start_time' => '09:15', 'end_tim
 $html = form_page(array('edit_entry' => $quarter->key));
 check(preg_match('~<option value="09:15:00"[^>]*selected~', $html) === 1, 'a start off the half hour is in the list, and chosen');
 check(preg_match('~<option value="10:50:00"[^>]*selected~', $html) === 1, 'so is the end');
+// Only an empty form for a new entry takes what "More options" carried over (assets/js/calendar-page.js).
+$page_data = function (string $html): array {
+	return preg_match('~id="calendar-page-config"[^>]*>(.*?)</script>~s', $html, $m) ? (array)json_decode($m[1], true) : array();
+};
+$edit_data = $page_data($html);
+check(array_key_exists('new_entry_date', $edit_data) && $edit_data['new_entry_date'] === null, 'the page of an entry being edited asks for nothing carried over', json_encode($edit_data));
+$new = form_page(array('d' => '2031-08-04'));
+check(($page_data($new)['new_entry_date'] ?? null) === '2031-08-04' && ($page_data($new)['viewer'] ?? null) === (int)$user->key,
+	'that of a new entry names its date and who is asking', json_encode($page_data($new)));
+check(strpos($new, 'id="cal-popup-status"') !== false, 'the view popover has a line for a cancelled or tentative entry');
 check(strpos($html, 'Ends 1 day later, on Tue, Aug 5. A new date keeps that length.') !== false, 'an entry that ends on a later day says so');
 
 harness_finish();

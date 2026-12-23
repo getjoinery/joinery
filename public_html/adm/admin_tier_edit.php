@@ -66,13 +66,7 @@
 						// Add user to new tier
 						$tier = new SubscriptionTier($_POST['tier_id'], TRUE);
 						$tier->assert_found();
-						$tier->addUser(
-							$user_id,
-							'manual',
-							'admin',
-							null,
-							$session->get_user_id()
-						);
+						$tier->giveByHand($user_id, $session->get_user_id());
 					}
 				});
 
@@ -88,6 +82,8 @@
 	// Get current tier
 	$current_tier = SubscriptionTier::GetUserTier($user_id);
 	$current_tier_id = $current_tier ? $current_tier->key : 0;
+	$given_tier = SubscriptionTier::GetGivenTier($user_id);
+	$paid_tier = TierOfferRegistry::paidTier($user_id);
 
 	// Get all available tiers
 	$all_tiers = MultiSubscriptionTier::GetAllActive();
@@ -105,18 +101,25 @@
 	$page->begin_box(array('title' => 'Change Subscription Tier'));
 	echo Markup::format('<p>User: <strong>%s</strong> (%s)</p>', $user->display_name(), (string)$user->get('usr_email'));
 
+	if ($given_tier) {
+		echo Markup::format('<p>Given by hand: <strong>%s</strong></p>', $given_tier->get('sbt_display_name'));
+	}
+
 	if (isset($error_message)) {
 		echo Markup::format('<div class="alert alert-danger">%s</div>', $error_message);
 	}
 
 	$tier_options = array('0' => 'Free (No tier)');
 	foreach ($all_tiers as $tier) {
-		$tier_options[(string)$tier->key] = $tier->get('sbt_display_name') . ' (Level ' . $tier->get('sbt_tier_level') . ')';
+		$tier_options[(string)$tier->key] = $tier->get('sbt_display_name') . ' (Level ' . $tier->get('sbt_tier_level') . ')'
+			. ($paid_tier && (int)$paid_tier->key === (int)$tier->key ? ', the plan they bought' : '');
 	}
 
 	$formwriter = $page->getFormWriter('form1', array('action' => '/admin/admin_tier_edit?user_id=' . $user_id));
 	echo $formwriter->begin_form();
-	$formwriter->dropinput('tier_id', 'Select Tier', array('options' => $tier_options, 'value' => (string)$current_tier_id));
+	$formwriter->dropinput('tier_id', 'Select Tier', array('options' => $tier_options, 'value' => (string)$current_tier_id,
+		'helptext' => 'A tier chosen here is given by hand: the user keeps it when a plan they pay for ends.'
+			. ($paid_tier ? ' Choose the plan they bought to take a given one away.' : '')));
 	$formwriter->submitbutton('btn_submit', 'Update Tier');
 	echo $formwriter->end_form();
 

@@ -181,6 +181,7 @@ $post = array('edit_primary_key_value' => $dated->key, 'evs_title' => 'Typed tit
 $html = event_page('admin_event_session_edit', array('evs_event_session_id' => $dated->key));
 check(drawn_time($html, 'evs_start_time') === '2030-03-04 6:00 PM' && drawn_time($html, 'evs_end_time') === '2030-03-04 7:00 PM',
 	'is drawn at its own time for an admin in another timezone', drawn_time($html, 'evs_start_time') . ' - ' . drawn_time($html, 'evs_end_time'));
+check(strpos($html, 'name="evs_title"') !== false && strpos($html, 'evs_tier_min_level') === false, 'the form offers no plan limit, which nothing would keep');
 $html = event_page('admin_event_session_edit', array(), time_fields('evs_start_time', '2030-04-05', '') + time_fields('evs_end_time', '', '') + $post);
 check(strpos($html, 'Session start time: the date has no hour.') !== false && $session_times() === $was, 'a date with no hour is refused, and nothing is saved');
 check(strpos($html, 'value="Typed title"') !== false && strpos($html, 'value="2030-04-05"') !== false, 'the form holds what was typed');

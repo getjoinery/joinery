@@ -634,7 +634,13 @@ check(count($kept) === 1, 'one that could not be sent waits in the outbox');
 $again = $kept ? (new QueuedEmail((int)$kept[0]['equ_queued_email_id'], TRUE))->to_message() : null;
 check($again && !$again->getHtmlBody() && $again->getTextBody() === $worded, 'and its retry is the same text',
 	$again ? (string)$again->getTextBody() : 'no row');
-foreach (array_merge($kept, $rows('Plain sent ' . $run)) as $r) { (new QueuedEmail((int)$r['equ_queued_email_id'], TRUE))->permanent_delete(); }
+EmailSender::$capture = $capture_fail;
+(new EmailSender())->send(EmailMessage::create('outbox-' . $run . '@example.com', 'Own kept ' . $run, 'Hello')->personal());
+EmailSender::$capture = null;
+$own = $rows('Own kept ' . $run);
+check(count($own) === 1 && (new QueuedEmail((int)$own[0]['equ_queued_email_id'], TRUE))->to_message()->isPersonal()
+	&& $again && !$again->isPersonal(), 'a personal message is still one on its retry, and no other is');
+foreach (array_merge($kept, $own, $rows('Plain sent ' . $run)) as $r) { (new QueuedEmail((int)$r['equ_queued_email_id'], TRUE))->permanent_delete(); }
 check(EmailSender::sendText('', 'Nobody', 'Body') === false, 'to no address it answers false');
 
 harness_finish();

@@ -34,15 +34,7 @@ function event_withdraw_logic(array $input): LogicResult {
 				$event_registrant = new EventRegistrant($evr_event_registrant_id, TRUE);
 				$event = new Event($event_registrant->get('evr_evt_event_id'), true);
 				$event_registrant->assert_can_write($session);
-				$event_registrant->remove();
-
-				require_once(PathHelper::getIncludePath('includes/SignalBus.php'));
-				SignalBus::dispatch('event.withdrawn', array(
-					'event_id'       => $event->key,
-					'event_name'     => $event->get('evt_name'),
-					'user_id'        => $event_registrant->get('evr_usr_user_id'),
-					'source_user_id' => $event_registrant->get('evr_usr_user_id'),
-				));
+				SignalBus::dispatch('event.withdrawn', $event_registrant->withdraw());
 
 				$msgtxt = 'You have now withdrawn from ' . $event->get('evt_name') . '.';
 				$message = new DisplayMessage($msgtxt, 'Success', '/\/profile\/account/', DisplayMessage::MESSAGE_ANNOUNCEMENT, DisplayMessage::MESSAGE_DISPLAY_IN_PAGE, 'userbox', TRUE);

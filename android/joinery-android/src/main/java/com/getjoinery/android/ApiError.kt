@@ -38,8 +38,9 @@ sealed class JoineryApiError(message: String) : Exception(message) {
     data class AccountHold(val owed: String, val settle: String, val text: String) : JoineryApiError(text)
 
     /** 422 with a field-keyed `validation_errors` map (may be empty when the
-     *  server produced only a top-level message). */
-    data class Validation(val text: String, val fields: Map<String, String>) : JoineryApiError(text)
+     *  server produced only a top-level message). [reason] is the code the
+     *  server gives beside its words (`data.reason`), empty when it gives none. */
+    data class Validation(val text: String, val fields: Map<String, String>, val reason: String = "") : JoineryApiError(text)
 
     /** Any other 4xx/5xx API error envelope. */
     data class Server(val errortype: String, val text: String, val status: Int) : JoineryApiError(text)

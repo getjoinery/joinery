@@ -1510,6 +1510,8 @@ A contract may name one field whose value a single plugin holds (`unique`), such
 | `mailbox.message_action` (Mailbox's, internal) | `key`, `label`, `url`, optional `icon` | [Mailbox: buttons on a message](../plugins/mailbox/docs/overview.md#buttons-on-a-message-in-the-reader) |
 | `seo_entity` | `type`, `class`, `multi`, `namespace`, `admin_edit_url`, optional `og_type` | [SEO Metadata](seo_metadata.md#what-is-enumerated) |
 | `entity_photo` (internal) | `type`, `class` | [Photo System](photo_system.md) |
+| `content_versions` (internal) | `type` (a kind `ContentVersion` has a number for, by name: `event` is `TYPE_EVENT`) | [Kinds of record in shared tables](#kinds-of-record-in-shared-tables) |
+| `record_kinds` (internal) | `type` | [Kinds of record in shared tables](#kinds-of-record-in-shared-tables) |
 | `tier_gated_content` (internal) | `label`, `class` | [Subscription Tiers](subscription_tiers.md) |
 | `profile_dashboard_section` (internal) | `id`, `class`, `method` | [Adding to Core Pages](#adding-to-core-pages) |
 | `email_audience` | `key`, `class` (a `RecipientGroupProvider`) | [Email System](email_system.md) |
@@ -1532,7 +1534,7 @@ A contract may name one field whose value a single plugin holds (`unique`), such
 | `admin_notice` (internal) | `name`, `class`, `method` | [Admin Pages](admin_pages.md) |
 | `drive_opener` (internal) | `key`, `label`, `extensions`, `class`, `url`, optional `explain`, `available` | [Drive](drive.md#opening-files-with-a-plugin) |
 | `drive_creator` (internal) | `key`, `label`, `action`, `class`, optional `params`, `available` | [Drive](drive.md#opening-files-with-a-plugin) |
-| `tier_offers` (internal) | `class`, `offers`, optional `notice`, `live` | [Subscription Tiers](subscription_tiers.md) |
+| `tier_offers` (internal) | `class`, `offers`, optional `notice`, `live`, `paid` | [Subscription Tiers](subscription_tiers.md) |
 | `email_template_vars` (internal) | `templates`, `class`, `method` | [Page Addresses](#page-addresses) |
 | `setup_step` (internal) | `key`, `title`, `scope`, `order`, `copy`, `render_file`, `class`, `status`, and optional ones | [Admin Pages](admin_pages.md#setup-steps-the-setup-wizard-registry) |
 | `upload_purpose` (internal) | `purpose`, `source`, `label`, `class`, `authorize`, optional `max_bytes`, `restrictions`, `on_complete` | [API](api.md), `includes/UploadPurposeRegistry.php` |
@@ -1796,8 +1798,8 @@ A plugin whose `plugin.json` says `"is_system": true` cannot be uninstalled: it 
 **Install** (`PluginManager::install($name)`)
 1. Fetches a fresh archive from the upgrade endpoint and extracts over `plugins/{name}/`, so plugins with `included_in_publish: true` on the upgrade server get current code on every install; plugins not in the publisher's catalog 404 silently and install proceeds with on-disk files.
 2. Validates plugin structure and dependencies
-3. Creates/updates database tables from data class `$field_specifications` (via `DatabaseUpdater::runPluginTablesOnly()`)
-4. Runs pending `.sql` migration files in `plugins/{name}/migrations/`
+3. Creates/updates database tables from data class `$field_specifications` (via `DatabaseUpdater::runPluginTablesOnly()`), and sets their sequences above every number an earlier install gave ([Record numbers](#record-numbers-across-installs))
+4. Runs pending `.sql` migration files in `plugins/{name}/migrations/`, then does the same for the sequences of tables they made
 5. Records the plugin in `plg_plugins` with status `inactive`
 
 **Activate** (`PluginManager::activate($name)`)
@@ -1806,7 +1808,7 @@ A plugin whose `plugin.json` says `"is_system": true` cannot be uninstalled: it 
 3. Runs `activate.php` hook (calls `{plugin_name}_activate()` if defined)
 4. Registers deletion rules via PluginHelper
 5. Creates rows for tasks declaring `activate_on_install`, then runs the `sync.php` hook
-6. Resumes any suspended scheduled tasks for this plugin
+6. Resumes the plugin's scheduled tasks that its deactivation suspended; one an admin had switched off stays off
 7. Sets `plg_active = 1`
 8. After the activation commits: applies the plugin's [content packs](#content-packs) not applied since its install
 
@@ -1828,10 +1830,12 @@ Sync is the recommended way to apply schema changes after code deploys. It is al
 **Deactivate** (`PluginManager::deactivate($name)`)
 1. Runs `deactivate.php` hook (`{plugin_name}_deactivate($by_check)`; `$by_check` is true when the compatibility check does it)
 2. Removes deletion rules for this plugin
-3. Suspends active scheduled tasks (`sct_is_active = false`) — tasks resume on reactivation
+3. Suspends active scheduled tasks (`sct_is_active = false`) and notes which on the plugin's row (`plg_metadata._suspended_tasks`): those resume on reactivation
 4. Sets `plg_active = 0`
 
 **Uninstall** (`PluginManager::uninstall($name, $requested_by = null)`) — **destructive, cannot be undone.** Refused for an active plugin, for one other installed plugins depend on, and for one marked `is_system` (on its row or in its manifest).
+
+First it notes the last number each of the plugin's sequences gave ([Record numbers](#record-numbers-across-installs)); when that cannot be written, nothing is removed.
 
 0. Deletes every app credential of the purposes its `appAccess` declares, live and revoked alike, so reinstalling the plugin brings none of them back. A purpose an active plugin declares is left alone.
 1. Deletes declared settings (from current `plugin.json`). A setting an earlier version declared goes in step 7b.
@@ -1840,6 +1844,7 @@ Sync is the recommended way to apply schema changes after code deploys. It is al
 4. Deletes scheduled task records
 5. Deletes version, dependency, and migration records
 6. Runs `uninstall.php` hook if present. Tables are still available here for external teardown (e.g., revoking cached external state).
+6b. Clears what the plugin's records left in core's shared tables ([Kinds of record in shared tables](#kinds-of-record-in-shared-tables)). A row that cannot be deleted stays, its table is named in `plg_install_error`, and the uninstall goes on.
 7. Drops plugin tables and orphan sequences
 7b. Removes everything else the install's [ledger](#install-ids-and-the-install-ledger) names: settings an earlier version declared, app credentials of a purpose it no longer declares, tables a migration made, records under its name, and its model classes and actions in hand-made API key scopes. What could not be removed stays in the ledger and is named in `plg_install_error`; the next install of the plugin removes it first.
 8. Marks the `plg_plugins` row `uninstalled` (`plg_uninstalled_time` set, `plg_active` cleared). The row stays as the record, with its install id.
@@ -1847,9 +1852,45 @@ Sync is the recommended way to apply schema changes after code deploys. It is al
 
 Root does not trust the request (the queue is web-writable). Before deleting, `PluginRemoval::refusal()` checks that the name is a plugin name, that `plugins/<name>` is a real directory directly under `plugins/`, that the manifest does not say `is_system`, that the row reads `uninstalled` and not active, and that the row still holds the install id the request names (a later install of the name is never removed by an earlier one's request); any check failing leaves the directory and records why in the request's transcript. `PluginRemoval::remove()` never follows a symlink inside the plugin.
 
-**Hook failure is fatal.** If step 6 throws or returns false, steps 7 to 9 do NOT run — tables and the row remain intact. Steps 0–5 are idempotent, so the operator fixes the hook and re-runs uninstall. Use this to guard external work: if you can't revoke an API key, don't let the plugin's local state be destroyed.
+**Hook failure is fatal.** If step 6 throws or returns false, steps 6b to 9 do NOT run — tables, shared rows and the row remain intact. Steps 0–5 are idempotent, so the operator fixes the hook and re-runs uninstall. Use this to guard external work: if you can't revoke an API key, don't let the plugin's local state be destroyed.
 
-**A plugin whose folder is gone is uninstalled by sync.** Nothing can switch such a plugin on again, so every sync uninstalls each plugin that is off, not yet uninstalled, and has no folder under `plugins/` (`PluginManager::inactivePluginsWithFilesGone()`). With no `plugin.json` to read, the settings and menus come from the manifest the row stored. An active plugin whose folder disappears is only switched off on that sync and is uninstalled on the next, so a folder missing for a moment never costs the plugin its data. A refusal (another plugin depends on it, or it is `is_system`) is reported as a sync warning, and the row stays.
+**A plugin whose folder is missing keeps its records.** A folder can be gone because the upgrade source did not answer when a container started, so sync never deletes a plugin's records for it (`PluginManager::pluginsWithFilesGone()`):
+
+- One that is on is switched off, for its code cannot run, and its row is marked (`plg_metadata._files_missing_since`, read by `Plugin::files_missing_since()`). The first sync that finds its files back switches it on again, after any plugin it requires; one that cannot be switched on is tried by every later sync, and the reason is a sync warning.
+- One that a person switched off stays off, and its records stay.
+- A row sync made for a folder it found, and nobody ever installed, holds nothing and is uninstalled.
+
+The files come back by a container's start (`_reconcile_upgradable_assets.sh`, which runs `update_database` once more when it fetched something), by the next upgrade, which downloads every plugin the site has, takes upgrades for and has no folder of, or by hand. The Plugins page says which plugins are missing their files. **Uninstall** there is what deletes the records; with no `plugin.json` to read, the settings and menus come from the manifest the row stored.
+
+#### Kinds of record in shared tables
+
+Core keeps photos, saved versions, search texts, attachments, reactions and content reports in tables of its own, each row naming its record by kind and number (`event`, 12). A plugin declares the kinds it writes under, and uninstall deletes the rows of those kinds (`PluginSharedRows::clear()`):
+
+| Table | The contract that names the kind |
+|---|---|
+| `eph_entity_photos` | `entity_photo`. The row goes; the photo's file stays in Files |
+| `spm_seo_page_metadata` | `seo_entity` |
+| `cvn_content_versions` | `content_versions` |
+| `eat_entity_attachments` | `record_kinds`. The row goes with its file |
+| `rct_reactions` | `reaction_entity_type`, `record_kinds` |
+| `rpt_content_reports` | `content_report_handler`, `record_kinds` |
+
+```json
+"contracts": {
+    "content_versions": [ { "type": "event" }, { "type": "location" } ],
+    "record_kinds": [ { "type": "event_session" } ]
+}
+```
+
+- **Declare every kind the plugin writes under.** `record_kinds` is for one no other contract names: attachments, reactions, and the kinds written to the tables left in place (below). A kind nobody declares is never guessed: its rows stay. `tests/unit/plugin_shared_kinds_test.php` fails on a plugin class that saves versions, attachments or reactions under a kind its manifest does not declare.
+- **One owner per kind.** A kind of core's (`PluginSharedRows::CORE_KINDS`), and one that another installed plugin declares, on or off, is not cleared.
+- **Left in place:** visits (`sev_session_analytics`, `vse_visitor_events`), who changed what (`cht_change_tracking`), mail (`equ_queued_emails`), files (`fil_files`) and group members (`grm_group_members`). They are the site's history, not the plugin's content.
+
+#### Record numbers across installs
+
+A record number is never given twice, so a row left in a shared table never becomes a new record's. Uninstall notes the highest number of each of the plugin's sequences on the plugin's row (`plg_last_ids`, JSON, by sequence name): the higher of the sequence's last number and the highest in the table. The next install sets its sequences above the note before any migration runs, and clears it. A note is only raised, never lowered, and an install that fails keeps it. With no note for a sequence, install starts it above the highest number any shared table holds for the plugin's kinds; the mail queue names a record by its table, so the plugin's table names count as kinds there (`PluginSharedRows::highestNumber()`).
+
+A plugin therefore cannot expect its first record to be number 1. A migration that needs the row it made reads its number back.
 
 #### Install ids and the install ledger
 
@@ -1968,7 +2009,7 @@ SettingsWriter::reportTo($write, '~/plugins/myplugin/admin/~');
 
 ### Uninstall Script
 
-`uninstall.php` is **optional**. Most plugins don't need one — the system automatically drops tables, deletes declared settings and menus and the app credentials of its declared purposes, removes scheduled task / version / dependency / migration records, and marks the `plg_plugins` row uninstalled (the row stays as the record). The files are root's to remove: the uninstall queues one root request, `run_plugin_remover` when the manifest declares a `host_remover` (the remover runs first, then the directory goes) and `remove_plugin` otherwise (see [Host setup](#host-setup-the-last-install-run-and-run-setup-again)).
+`uninstall.php` is **optional**. Most plugins don't need one — the system automatically drops tables, clears what the plugin's records left in core's shared tables, deletes declared settings and menus and the app credentials of its declared purposes, removes scheduled task / version / dependency / migration records, and marks the `plg_plugins` row uninstalled (the row stays as the record). The files are root's to remove: the uninstall queues one root request, `run_plugin_remover` when the manifest declares a `host_remover` (the remover runs first, then the directory goes) and `remove_plugin` otherwise (see [Host setup](#host-setup-the-last-install-run-and-run-setup-again)).
 
 Create `uninstall.php` only when you need external cleanup the system can't do:
 - Revoking an API key or token with a third-party service

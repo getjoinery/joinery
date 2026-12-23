@@ -110,6 +110,7 @@ class SdDevice extends SystemBase {
 
 	// Sunday-only impulse-lock for the recovery audience: prevents a user from
 	// removing their own filters at 2am. Opt out via sdd_allow_device_edits.
+	// Whether the lock is open; DeviceLock says what it holds while it is not.
 	// Edits are also permitted for 24 hours after the device is created or activated.
 	function are_filters_editable(){
 		if($this->get('sdd_allow_device_edits')){

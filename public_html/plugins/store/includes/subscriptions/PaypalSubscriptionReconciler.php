@@ -5,6 +5,7 @@
  * Safety net: checks PayPal subscription status for every PayPal subscription not recorded as over.
  * Catches cancellations or status changes that webhooks may have missed.
  *
+ * @version 1.6 - a subscription it finds suspended ends the member's tier, and one it finds running again gives it back
  * @version 1.5 - a subscription PayPal could not be asked about keeps its state and is asked about again the next time; a
  *               line whose stored state is empty is looked at
  * @version 1.4 - looks at a suspended subscription too: one resumed at PayPal whose event was lost stayed suspended here
@@ -35,7 +36,7 @@ class PaypalSubscriptionReconciler {
         $dbconnector = DbConnector::get_instance();
         $dblink = $dbconnector->get_db_link();
 
-        $sql = "SELECT odi_order_item_id, odi_paypal_subscription_id, odi_subscription_status, odi_subscription_period_end
+        $sql = "SELECT odi_order_item_id, odi_paypal_subscription_id, odi_subscription_status, odi_subscription_period_end, odi_subscription_cancelled_time
                 FROM odi_order_items
                 WHERE odi_paypal_subscription_id IS NOT NULL
                 AND odi_paypal_subscription_id != ''
@@ -72,14 +73,13 @@ class PaypalSubscriptionReconciler {
                 $current_status = $item['odi_subscription_status'];
                 $new_status = PaypalHelper::line_state($details);
 
-                if ($new_status !== $current_status) {
+                // One stored as suspended with no end time has not ended its plan yet.
+                if ($new_status !== $current_status || ($new_status === 'suspended' && $item['odi_subscription_cancelled_time'] === null)) {
                     $order_item = new OrderItem($item['odi_order_item_id'], TRUE);
                     $order_item->set('odi_subscription_status', $new_status);
 
-                    if (in_array($new_status, ['canceled', 'expired'])) {
-                        if (!$order_item->get('odi_subscription_cancelled_time')) {
-                            $order_item->set('odi_subscription_cancelled_time', gmdate('Y-m-d H:i:s'));
-                        }
+                    if ($order_item->recorded_as_ended()) {
+                        $order_item->subscription_ends_by_now();
                     }
 
                     // Update period end if available

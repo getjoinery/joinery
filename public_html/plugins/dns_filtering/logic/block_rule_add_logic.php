@@ -15,6 +15,7 @@
  * The web editor's page JS calls
  * POST /api/v1/action/dns_filtering/block_rule_add.
  *
+ * @version 1.1 - an Allow rule waits for Sunday on a device locked to Sundays (DeviceLock)
  * @version 1.0
  */
 
@@ -82,6 +83,10 @@ function block_rule_add_logic(array $input): LogicResult{
 		if (!$block->get('sdb_is_always_on')) {
 			return LogicResult::error('Hard block is only available on always-on block rules.');
 		}
+	}
+
+	if (DeviceLock::refuses($device, $session, array(), array('rules' => array('domain' => $action)))) {
+		return LogicResult::error(DeviceLock::MESSAGE);
 	}
 
 	$rule = $block->add_rule($hostname, $action, $hard_block);

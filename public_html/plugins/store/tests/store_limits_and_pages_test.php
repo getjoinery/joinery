@@ -22,6 +22,9 @@
  *  - **Date ranges are whole days, both ends** on the Orders page (B222) and the
  *    donations report (B223).
  *  - **The apps' order list is the web page's** (B224).
+ *  - **An order with a paid item is on its buyer's lists** whatever the order
+ *    itself says: the Orders page, the apps' list, the Subscriptions page and
+ *    the payment history.
  *  - **An item's admin page** reads the columns an item has: published, description (B226).
  *
  * No payment provider is asked anything.
@@ -336,6 +339,30 @@ foreach ($web['orders'] as $o) { $web_ids[] = (int)$o->key; }
 $app_ids = array_column($app['orders'], 'order_id');
 check($app_ids === $web_ids && !in_array($declined, $app_ids, true) && (int)$app['total_count'] === (int)$web['numorders'],
 	'a declined card\'s attempt is on neither', json_encode(array($app_ids, $web_ids)));
+
+$holder = make_user('SlpHolder' . $run);
+$as($holder, 0);
+$paid_item = array();
+foreach (array('unpaid' => Order::STATUS_UNPAID, 'an error' => Order::STATUS_ERROR, 'nothing' => null, 'paid' => Order::STATUS_PAID) as $status) {
+	$paid_item[] = (int)slp_sold($any, $holder, array('ord_status' => $status))->key;
+}
+slp_sold($any, $holder, array('ord_status' => Order::STATUS_UNPAID), array('odi_status' => OrderItem::STATUS_UNPAID));
+slp_sold($any, $buyer, array('ord_status' => Order::STATUS_UNPAID));
+$ids = function ($orders): array {
+	$out = array();
+	foreach ($orders as $o) { $out[] = (int)$o->key; }
+	return $out;
+};
+$lists = array(
+	'the Orders page' => $ids(harness_call_logic('plugins/store/logic/orders_profile_logic.php', 'orders_profile_logic', array(), 'GET')->data['orders']),
+	'the apps\' list' => array_column(harness_call_logic('plugins/store/logic/order_list_logic.php', 'order_list_logic', array())->data['orders'], 'order_id'),
+	'the Subscriptions page' => $ids(harness_call_logic('plugins/store/logic/subscriptions_logic.php', 'subscriptions_logic', array(), 'GET')->data['orders']),
+	'the payment history' => array_map(function ($i) { return (int)str_replace('Order #', '', $i['description']); },
+		harness_call_logic('plugins/store/logic/billing_logic.php', 'billing_logic', array(), 'GET')->data['invoices']),
+);
+foreach ($lists as $where => $shown) {
+	check($shown === array_reverse($paid_item), $where . ' has every order of theirs with a paid item, and no other', json_encode(array($shown, $paid_item)));
+}
 
 // ---------------------------------------------------------------------------
 section('An item\'s admin page reads columns an item has');

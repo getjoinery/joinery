@@ -11,6 +11,10 @@
  *
  * Registered from event_manager's serve.php.
  *
+ * @version 1.8 - the refund page is told of a registration that stays, and until when (staysAfter())
+ * @version 1.7 - the refund of a line's whole price ends the registrations it made (FulfillmentTakesBack); an event with
+ *                registration closed is refused; so is a second place for one person, whom one place holds, and the
+ *                places counted are of the people who have none yet
  * @version 1.6 - the last place is not sold twice: places another checkout is paying for count as taken
  *                (limitedSupplies()); a purchase that leaves an event over its limit is reported to the operator
  * @version 1.5 - a cancelled or deleted event is refused before the charge; places are counted over the whole cart
@@ -22,7 +26,7 @@
  * @version 1.1 - checkAvailability() takes the line's form data (interface change); unused here
  */
 
-class EventRegistrationFulfillment implements FulfillmentProvider, FulfillmentSharedSupply {
+class EventRegistrationFulfillment implements FulfillmentProvider, FulfillmentSharedSupply, FulfillmentTakesBack {
 
     public function key(): string {
         return 'event_registration';
@@ -58,13 +62,14 @@ class EventRegistrationFulfillment implements FulfillmentProvider, FulfillmentSh
     }
 
     /**
-     * Refuse a purchase of an event that is cancelled or deleted, and one that
+     * Refuse a purchase of an event that is cancelled or deleted or whose
+     * registration is closed, a second place for the same person, and one that
      * would seat more people than the event holds.
      *
-     * evt_max_signups decides whether the Register button renders, but the
-     * button is not the only way to reach checkout — a product URL reaches it
-     * directly. Asking here means a full event stops selling seats instead of
-     * charging for one that does not exist.
+     * The event page offers no Register button then, but the button is not the
+     * only way to reach checkout — a product URL reaches it directly. Asking
+     * here means a full event stops selling seats instead of charging for one
+     * that does not exist.
      *
      * A bundle ($ref <= 0) registers the buyer into every event in its group,
      * so every capped event in the group must have room; the first full one
@@ -72,13 +77,28 @@ class EventRegistrationFulfillment implements FulfillmentProvider, FulfillmentSh
      * it. An event with no evt_max_signups is uncapped.
      */
     public function checkAvailability(Product $product, int $ref, int $quantity, array $data = []): ?string {
-        return $this->checkLinesTogether(array(array('product' => $product, 'ref' => $ref, 'quantity' => $quantity, 'data' => $data)));
+        return $this->checkLinesTogether(array(array('product' => $product, 'ref' => $ref, 'quantity' => $quantity, 'data' => $data,
+            'email' => strtolower(trim((string)($data['email'] ?? ''))))));
     }
 
-    /** The places all the cart's tickets and bundles take of each event, against the places it has. */
+    /**
+     * Each event of the cart's tickets and bundles: is it on sale, does anybody
+     * pay twice for one place, and has it the places these lines take?
+     */
     public function checkLinesTogether(array $lines): ?string {
-        foreach ($this->placesTaken($lines) as list($event, $places)) {
-            $answer = $this->eventAvailability($event, $places);
+        $taken = $this->placesTaken($lines);
+        foreach ($taken as list($event)) {
+            $answer = $this->notOnSale($event);
+            if ($answer !== null) {
+                return $answer;
+            }
+        }
+        $answer = $this->paidTwice($lines);
+        if ($answer !== null) {
+            return $answer;
+        }
+        foreach ($taken as list($event, $places)) {
+            $answer = $this->tooFewPlaces($event, $places);
             if ($answer !== null) {
                 return $answer;
             }
@@ -90,7 +110,7 @@ class EventRegistrationFulfillment implements FulfillmentProvider, FulfillmentSh
     public function limitedSupplies(array $lines): array {
         $takes = array();
         foreach ($this->placesTaken($lines) as list($event, $places)) {
-            if ((int)$event->get('evt_max_signups') > 0) {
+            if ($places > 0 && (int)$event->get('evt_max_signups') > 0) {
                 $takes[self::supplyName($event)] = $places;
             }
         }
@@ -103,18 +123,68 @@ class EventRegistrationFulfillment implements FulfillmentProvider, FulfillmentSh
     }
 
     /**
-     * Every event these lines register for, and how many places they take of it.
+     * Every event these lines register for, and how many places they take of
+     * it: one for each person who has none yet, as registering them does.
      *
      * @return array<int, array{0: Event, 1: int}>
      */
     private function placesTaken(array $lines): array {
         $taken = array();
+        $people = array();
         foreach ($lines as $line) {
             foreach ($this->eventsOf($line['product'], $line['ref']) as $id => $event) {
-                $taken[$id] = array($event, ($taken[$id][1] ?? 0) + $line['quantity']);
+                $taken[$id] = $taken[$id] ?? array($event, 0);
+                if (!isset($people[$id][$line['email']])) {
+                    $people[$id][$line['email']] = true;
+                    $taken[$id][1] += self::placeOf($line['email'], $event) ? 0 : 1;
+                }
             }
         }
         return $taken;
+    }
+
+    /** The registration that holds a place at $event for the person with this address now, or null. */
+    private static function placeOf(string $email, Event $event): ?EventRegistrant {
+        $user = User::GetByEmail($email);
+        $registrant = $user ? EventRegistrant::check_if_registrant_exists($user->key, $event->key) : null;
+        return $registrant && !$registrant->has_run_out() ? $registrant : null;
+    }
+
+    /**
+     * Why a line would charge for a place its person has, or null. One person
+     * takes one place at an event, so a line is refused when it gives its
+     * person no event they do not have already: by another line here, or by a
+     * registration with no end. One whose access is timed is bought more time.
+     * A bundle that adds another event passes.
+     */
+    private function paidTwice(array $lines): ?string {
+        $events = array_map(function ($line) { return $this->eventsOf($line['product'], $line['ref']); }, $lines);
+        foreach ($lines as $i => $line) {
+            $person = $line['email'] !== '' ? $line['email'] : 'the same person';
+            $again = null;
+            foreach ($events[$i] as $id => $event) {
+                $name = trim((string)$event->get('evt_name'));
+                $place = self::placeOf($line['email'], $event);
+                $twice = $line['quantity'] > 1;
+                foreach ($lines as $j => $other) {
+                    $twice = $twice || ($j !== $i && $other['email'] === $line['email'] && isset($events[$j][$id]));
+                }
+                if ($place && !$place->get('evr_expires_time')) {
+                    $again = $again ?? $person . ' is already registered for ' . $name
+                        . '. To bring someone else, edit it in your cart and enter that person\'s name and email.';
+                } elseif ($twice) {
+                    $again = $again ?? 'Your cart has more than one place at ' . $name . ' for ' . $person
+                        . '. Edit one of them and enter the other person\'s name and email, or remove it.';
+                } else {
+                    $again = null;
+                    break;
+                }
+            }
+            if ($again !== null) {
+                return $again;
+            }
+        }
+        return null;
     }
 
     /**
@@ -143,18 +213,22 @@ class EventRegistrationFulfillment implements FulfillmentProvider, FulfillmentSh
         return $events;
     }
 
-    /** One event's answer for $quantity places: is it still on, and has it room? */
-    private function eventAvailability(Event $event, int $quantity): ?string {
-        // A finished event stays on sale: a bundle sells its recordings.
+    /** Why this event cannot be bought at all, or null. A finished one can while its registration is open: a bundle sells its recordings. */
+    private function notOnSale(Event $event): ?string {
+        $name = trim((string)$event->get('evt_name'));
         if ($event->get('evt_delete_time')) {
-            return trim((string)$event->get('evt_name')) . ' is no longer available.';
+            return $name . ' is no longer available.';
         }
         if ((int)$event->get('evt_status') === Event::STATUS_CANCELED) {
-            return trim((string)$event->get('evt_name')) . ' has been cancelled.';
+            return $name . ' has been cancelled.';
         }
+        return $event->get('evt_is_accepting_signups') ? null : 'Registration for ' . $name . ' is closed.';
+    }
 
+    /** Why this event has not $quantity places more, or null. */
+    private function tooFewPlaces(Event $event, int $quantity): ?string {
         $max = (int)$event->get('evt_max_signups');
-        if ($max <= 0) {
+        if ($max <= 0 || $quantity <= 0) {
             return null;
         }
 
@@ -183,10 +257,16 @@ class EventRegistrationFulfillment implements FulfillmentProvider, FulfillmentSh
      * Register someone for an event. When that leaves the event over its limit
      * (a hosted payment is paid after the last place was asked about) the
      * buyer keeps the place, and $problem gains a sentence for the operator.
+     * So it does for a ticket paid that way for someone who had a place already.
      */
     private function register(Event $event, User $user, OrderItem $order_item, $bundle_id, $expires, ?string &$problem): EventRegistrant {
         $max = (int)$event->get('evt_max_signups');
         $before = $max > 0 ? self::registered($event) : 0;
+        $place = self::placeOf((string)$user->get('usr_email'), $event);
+        if (!$bundle_id && $place && !$place->get('evr_expires_time') && (int)$place->get('evr_odi_order_item_id') !== (int)$order_item->key) {
+            $problem = trim($problem . ' ' . $user->display_name() . ' already had a place at ' . trim((string)$event->get('evt_name'))
+                . ', so this payment gave them nothing.');
+        }
         $registrant = $event->add_registrant($user->key, $order_item, $bundle_id, $expires);
         // Someone already registered takes no second place, so the count stands still.
         if ($max > 0 && ($now = self::registered($event)) > max($max, $before)) {
@@ -249,6 +329,86 @@ class EventRegistrationFulfillment implements FulfillmentProvider, FulfillmentSh
         }
 
         return array('ref_id' => null, 'label' => null, 'labels' => null);
+    }
+
+    public function givenBy(OrderItem $order_item): array {
+        $labels = array();
+        foreach (self::madeBy($order_item) as $registrant) {
+            if (!$this->laterPurchase($registrant, $order_item)) {
+                $labels[] = self::placeLabel($registrant, $order_item);
+            }
+        }
+        return $labels;
+    }
+
+    public function staysAfter(OrderItem $order_item): array {
+        $product = Product::GetByColumn('pro_product_id', (int)$order_item->get('odi_pro_product_id'), true);
+        $stays = array();
+        foreach ($product ? $this->eventsOf($product, (int)$product->get('pro_fulfillment_ref')) : array() as $event_id => $event) {
+            $registrant = EventRegistrant::check_if_registrant_exists((int)$order_item->get('odi_usr_user_id'), $event_id);
+            if (!$registrant || $registrant->has_run_out()
+                    || ((int)$registrant->get('evr_odi_order_item_id') === (int)$order_item->key && !$this->laterPurchase($registrant, $order_item))) {
+                continue;
+            }
+            $until = $registrant->get('evr_expires_time') ? $registrant->get_local('evr_expires_time', 'M j, Y') : '';
+            $stays[] = self::placeLabel($registrant, $order_item) . ($until !== '' ? ', until ' . $until : ', with no end date');
+        }
+        return $stays;
+    }
+
+    /**
+     * End every registration this line made, a bundle's one for each event, as
+     * a withdrawal does. One that its person has since paid for again stays,
+     * and belongs to that purchase from here.
+     */
+    public function takeBack(OrderItem $order_item): array {
+        $ended = array();
+        foreach (self::madeBy($order_item) as $registrant) {
+            $later = $this->laterPurchase($registrant, $order_item);
+            if ($later) {
+                $registrant->set('evr_ord_order_id', $later->get('odi_ord_order_id'));
+                $registrant->set('evr_odi_order_item_id', $later->key);
+                $registrant->save();
+                continue;
+            }
+            $label = self::placeLabel($registrant, $order_item);
+            $ended[] = array('label' => $label, 'signal' => 'event.withdrawn', 'payload' => $registrant->withdraw());
+            // As remove() wrote it, so a later save of this line does not bring it back.
+            if ((int)$order_item->get('odi_evr_event_registrant_id') === (int)$registrant->key) {
+                $order_item->set('odi_evr_event_registrant_id', NULL);
+            }
+        }
+        return $ended;
+    }
+
+    /** The registrations this line made (Event::add_registrant()): not one that was there before it, or was given by hand. */
+    private static function madeBy(OrderItem $order_item): MultiEventRegistrant {
+        return new MultiEventRegistrant(array('evr_odi_order_item_id' => (int)$order_item->key), array('evr_event_registrant_id' => 'ASC'));
+    }
+
+    /** The next purchase of the same event for this registration's person after $order_item, when its price has not gone back; or null. */
+    private function laterPurchase(EventRegistrant $registrant, OrderItem $order_item): ?OrderItem {
+        $lines = new MultiOrderItem(array('user_id' => (int)$registrant->get('evr_usr_user_id'), 'odi_status' => OrderItem::STATUS_PAID),
+            array('odi_order_item_id' => 'ASC'));
+        foreach ($lines as $line) {
+            if ((int)$line->key <= (int)$order_item->key || $line->refunded_in_full()) {
+                continue;
+            }
+            $product = Product::GetByColumn('pro_product_id', (int)$line->get('odi_pro_product_id'), true);
+            if ($product && $product->get('pro_fulfillment_provider') === $this->key()
+                    && isset($this->eventsOf($product, (int)$product->get('pro_fulfillment_ref'))[(int)$registrant->get('evr_evt_event_id')])) {
+                return $line;
+            }
+        }
+        return null;
+    }
+
+    /** A registration as the buyer of $order_item knows it, with its person's name when that is somebody else. */
+    private static function placeLabel(EventRegistrant $registrant, OrderItem $order_item): string {
+        $event = new Event((int)$registrant->get('evr_evt_event_id'), TRUE);
+        $holder = (int)$registrant->get('evr_usr_user_id');
+        $whose = $holder !== (int)$order_item->get_order()->get('ord_usr_user_id') ? ' (' . (new User($holder, TRUE))->display_name() . ')' : '';
+        return 'registration for ' . trim((string)$event->get('evt_name')) . $whose;
     }
 
     public function displayReference(int $ref): string {

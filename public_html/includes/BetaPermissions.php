@@ -5,6 +5,7 @@
  * request). One reader and one writer for the setup wizard's Help from
  * Joinery step and the Management Node page, so the two never disagree.
  *
+ * @version 1.5 - manager_name(): what the management node that manages this site is called on its pages
  * @version 1.4 - emergency root access is gone: no management node keeps a root password
  *                (specs/remove_emergency_root_access.md)
  * @version 1.3 - join_url_refusal() and ask_to_join(): the one writer of a join request (which also records
@@ -115,6 +116,19 @@ class BetaPermissions {
 	/** getjoinery's host as this site knows it (services_url), lower-cased, or ''. */
 	public static function services_host(): string {
 		return strtolower((string)parse_url(trim((string)Globalvars::get_instance()->get_setting('services_url')), PHP_URL_HOST));
+	}
+
+	/**
+	 * The management node that manages this site, as its pages name it: the one
+	 * its agent is connected to; else the one its hosting plan came from
+	 * (hosted_plan_manage_url), the one it asked to join, or the one it rents
+	 * from. getjoinery.com reads "getjoinery"; any other is its host.
+	 */
+	public static function manager_name(): string {
+		$plan_host = strtolower((string)parse_url(trim((string)Globalvars::get_instance()->get_setting('hosted_plan_manage_url', false, true)), PHP_URL_HOST));
+		$hosts = array(self::connected() ? self::join_host() : '', $plan_host, self::join_host(), self::services_host());
+		$host = (string)(array_values(array_filter($hosts, 'strlen'))[0] ?? '');
+		return in_array($host, array('', 'getjoinery.com', 'www.getjoinery.com'), true) ? 'getjoinery' : $host;
 	}
 
 	/** Record the owner's answer on log access, as the Management Node page's switch does. */

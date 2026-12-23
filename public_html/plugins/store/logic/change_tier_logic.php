@@ -3,6 +3,10 @@
  * The change-tier page and API action: a member moves their plan up or down,
  * cancels it, or takes a cancel back.
  *
+ * @version 1.9 - a member whose plan's subscription PayPal suspended is told so (suspended_subscription)
+ * @version 1.8 - an upgrade, or a downgrade at once, takes a waiting cancellation back and says so first; the page names
+ *                both plans when the one held is not the one the subscription is for; after an action it shows the
+ *                subscription as the action left it
  * @version 1.7 - the day a changed plan is paid to is stored in UTC whatever the site's time zone
  * @version 1.6 - a downgrade leaves the member the higher tier something else they bought grants, and says so
  * @version 1.5 - only a button on the page (a POST) acts; a link shows the page and changes nothing
@@ -26,10 +30,88 @@ function _change_tier_buy(array $input): LogicResult {
 
 /** What the member's plan line is called: the tier its product grants, else the tier they hold. */
 function _change_tier_plan_name($line, $current_tier): string {
-    $product = Product::GetByColumn('pro_product_id', (int)$line->get('odi_pro_product_id'), true);
-    $tier = $product ? SubscriptionTier::GetByColumn('sbt_subscription_tier_id', (int)$product->get('pro_sbt_subscription_tier_id')) : null;
-    $tier = $tier ?: $current_tier;
+    $tier = TierBilling::lineTier($line) ?: $current_tier;
     return $tier ? (string)$tier->get('sbt_display_name') : 'your plan';
+}
+
+/**
+ * The member's plan subscription as the page shows it and acts on it:
+ * current_subscription (the line, or null), has_active_subscription,
+ * has_cancelled_subscription, is_expired, is_paypal, store_billed_source,
+ * suspended_subscription (with no current one: whether PayPal suspended a plan's
+ * subscription, which it can take up again and charge for), and
+ * takes_back_cancel (a cancel is waiting that a change made here at once takes
+ * back).
+ */
+function _change_tier_subscription(int $user_id): array {
+    $state = array(
+        'current_subscription' => null,
+        'has_active_subscription' => false,
+        'has_cancelled_subscription' => false,
+        'is_expired' => false,
+        'is_paypal' => false,
+        'store_billed_source' => null,
+        'suspended_subscription' => false,
+        'takes_back_cancel' => false,
+    );
+
+    // Find the current tier subscription: active, or scheduled to cancel at a
+    // future period end (still entitled, and the row reactivation acts on).
+    // Only a line whose product grants a tier: the buyer's hosting or service
+    // subscription is never re-priced or cancelled from this page.
+    $line = (new MultiOrderItem(
+        array('user_id' => $user_id, 'is_current_subscription' => true, 'grants_tier' => true),
+        array('order_item_id' => 'DESC')
+    ))->first();
+    if (!$line) {
+        $state['suspended_subscription'] = (new MultiOrderItem(
+            array('user_id' => $user_id, 'odi_subscription_status' => 'suspended', 'odi_status' => OrderItem::STATUS_PAID, 'grants_tier' => true)
+        ))->first() !== null;
+        return $state;
+    }
+    $state['current_subscription'] = $line;
+
+    // Check subscription status
+    if ($line->check_subscription_status()) {
+        $state['has_active_subscription'] = true;
+    } else {
+        $state['is_expired'] = true;
+    }
+
+    if ($line->get('odi_subscription_cancelled_time')) {
+        $state['has_cancelled_subscription'] = true;
+        $cancelled_time = strtotime($line->get('odi_subscription_cancelled_time'));
+        if ($cancelled_time < time()) {
+            $state['is_expired'] = true;
+        }
+    }
+
+    // Detect PayPal provider
+    if ($line->get('odi_paypal_subscription_id')) {
+        $state['is_paypal'] = true;
+    } elseif (!$line->is_free_subscription()) {
+        // Also check the order's payment method
+        $sub_order_id = $line->get('odi_ord_order_id');
+        if ($sub_order_id) {
+            $sub_order = new Order($sub_order_id, TRUE);
+            if ($sub_order->key) {
+                $payment_method = $sub_order->get('ord_payment_method');
+                if ($payment_method === 'paypal' || $payment_method === 'venmo') {
+                    $state['is_paypal'] = true;
+                }
+            }
+        }
+    }
+
+    // Store-billed subscriptions (App Store / Google Play) are managed in
+    // their store — source exclusivity means no web-side changes to them.
+    if (in_array($line->get_payment_source(), array('app_store', 'play_store'))) {
+        $state['store_billed_source'] = $line->get_payment_source();
+    }
+
+    $state['takes_back_cancel'] = $state['has_cancelled_subscription'] && !$line->subscription_has_ended()
+        && !$state['is_paypal'] && (string)$line->get('odi_stripe_subscription_id') !== '';
+    return $state;
 }
 
 function change_tier_logic(array $input): LogicResult {
@@ -81,73 +163,11 @@ function change_tier_logic(array $input): LogicResult {
     $current_tier_level = $current_tier ? $current_tier->get('sbt_tier_level') : 0;
 
     // Get user's current subscription
-    $current_subscription = null;
-    $has_active_subscription = false;
-    $has_cancelled_subscription = false;
-    $is_expired = false;
-
-    // Find the current tier subscription: active, or scheduled to cancel at a
-    // future period end (still entitled, and the row reactivation acts on).
-    // Only a line whose product grants a tier: the buyer's hosting or service
-    // subscription is never re-priced or cancelled from this page.
-    $subscriptions = new MultiOrderItem(
-        array('user_id' => $user_id, 'is_current_subscription' => true, 'grants_tier' => true),
-        array('order_item_id' => 'DESC')
-    );
-    $subscriptions->load();
-
-    if ($subscriptions->count() > 0) {
-        $current_subscription = $subscriptions->get(0);
-
-        // Check subscription status
-        if ($current_subscription->check_subscription_status()) {
-            $has_active_subscription = true;
-        } else {
-            $is_expired = true;
-        }
-
-        if ($current_subscription->get('odi_subscription_cancelled_time')) {
-            $has_cancelled_subscription = true;
-            $cancelled_time = strtotime($current_subscription->get('odi_subscription_cancelled_time'));
-            if ($cancelled_time < time()) {
-                $is_expired = true;
-            }
-        }
-    }
-
-    // Detect PayPal provider
-    $is_paypal = false;
-    if ($current_subscription) {
-        if ($current_subscription->get('odi_paypal_subscription_id')) {
-            $is_paypal = true;
-        } elseif (!$current_subscription->is_free_subscription()) {
-            // Also check the order's payment method
-            $sub_order_id = $current_subscription->get('odi_ord_order_id');
-            if ($sub_order_id) {
-                $sub_order = new Order($sub_order_id, TRUE);
-                if ($sub_order->key) {
-                    $payment_method = $sub_order->get('ord_payment_method');
-                    if ($payment_method === 'paypal' || $payment_method === 'venmo') {
-                        $is_paypal = true;
-                    }
-                }
-            }
-        }
-    }
-
-    $page_vars['current_subscription'] = $current_subscription;
-    $page_vars['has_active_subscription'] = $has_active_subscription;
-    $page_vars['has_cancelled_subscription'] = $has_cancelled_subscription;
-    $page_vars['is_expired'] = $is_expired;
-    $page_vars['is_paypal'] = $is_paypal;
-
-    // Store-billed subscriptions (App Store / Google Play) are managed in
-    // their store — source exclusivity means no web-side changes to them.
-    $store_billed_source = null;
-    if ($current_subscription && in_array($current_subscription->get_payment_source(), array('app_store', 'play_store'))) {
-        $store_billed_source = $current_subscription->get_payment_source();
-    }
-    $page_vars['store_billed_source'] = $store_billed_source;
+    $page_vars = _change_tier_subscription($user_id) + $page_vars;
+    $current_subscription = $page_vars['current_subscription'];
+    $is_expired = $page_vars['is_expired'];
+    $is_paypal = $page_vars['is_paypal'];
+    $store_billed_source = $page_vars['store_billed_source'];
 
     // Handle POST actions: a link is a GET any other site can make the browser follow.
     if (LibraryFunctions::isFormSubmission() && isset($input['action'])) {
@@ -175,6 +195,8 @@ function change_tier_logic(array $input): LogicResult {
             return LogicResult::render($page_vars);
         }
 
+        $cancel_taken_back = $page_vars['takes_back_cancel']
+            ? '. Your cancellation was taken back: the plan renews until you cancel it.' : '';
         $stripe_helper = new StripeHelper();
         $result = null;
         $error = null;
@@ -246,9 +268,10 @@ function change_tier_logic(array $input): LogicResult {
                     }
 
 
-                    // Update subscription with Stripe
+                    // Update subscription with Stripe. A cancel that waits is taken
+                    // back in the same request: the new plan carries on.
                     try {
-                        $updated_subscription = $stripe_helper->change_subscription($subscription_id, $item_id, $new_price_id);
+                        $updated_subscription = $stripe_helper->change_subscription($subscription_id, $item_id, $new_price_id, true);
                     } catch (Exception $e) {
                         throw new Exception('Failed to update your subscription with the payment processor: ' . $e->getMessage());
                     }
@@ -305,7 +328,7 @@ function change_tier_logic(array $input): LogicResult {
                     }
 
                     // Success message
-                    $page_vars['success_message'] = 'Successfully upgraded to ' . $new_tier->get('sbt_display_name');
+                    $page_vars['success_message'] = 'Successfully upgraded to ' . $new_tier->get('sbt_display_name') . $cancel_taken_back;
                     break;
 
                 case 'downgrade':
@@ -413,9 +436,10 @@ function change_tier_logic(array $input): LogicResult {
                         break;
                     }
 
-                    // Update subscription with Stripe
+                    // Update subscription with Stripe. A cancel that waits is taken
+                    // back in the same request: the new plan carries on.
                     try {
-                        $updated_subscription = $stripe_helper->change_subscription($subscription_id, $item_id, $new_price_id);
+                        $updated_subscription = $stripe_helper->change_subscription($subscription_id, $item_id, $new_price_id, true);
                     } catch (Exception $e) {
                         throw new Exception('Failed to update your subscription with the payment processor: ' . $e->getMessage());
                     }
@@ -466,9 +490,11 @@ function change_tier_logic(array $input): LogicResult {
                     }
 
                     // Success message
-                    $page_vars['success_message'] = 'Successfully downgraded to ' . $new_tier->get('sbt_display_name');
+                    $page_vars['success_message'] = 'Successfully downgraded to ' . $new_tier->get('sbt_display_name') . $cancel_taken_back;
                     if ((int)$tier_held->key !== (int)$new_tier->key) {
-                        $page_vars['success_message'] .= '. You keep ' . $tier_held->get('sbt_display_name') . ', which you also bought.';
+                        $given = SubscriptionTier::GetGivenTier($user_id);
+                        $page_vars['success_message'] = rtrim($page_vars['success_message'], '.') . '. You keep ' . $tier_held->get('sbt_display_name')
+                            . ($given && (int)$given->key === (int)$tier_held->key ? ', which was given to you.' : ', which you also bought.');
                     }
                     break;
 
@@ -678,7 +704,17 @@ function change_tier_logic(array $input): LogicResult {
         $current_tier = SubscriptionTier::GetUserTier($user_id);
         $page_vars['current_tier'] = $current_tier;
         $current_tier_level = $current_tier ? $current_tier->get('sbt_tier_level') : 0;
+        $page_vars = _change_tier_subscription($user_id) + $page_vars;
+        $current_subscription = $page_vars['current_subscription'];
     }
+
+    // The plan the subscription is for, when it is not the one the member has
+    // (they were given a higher one, or bought it another way).
+    $paid_tier = $current_subscription ? TierBilling::lineTier($current_subscription) : null;
+    if (!$current_tier || !$paid_tier || (int)$paid_tier->key === (int)$current_tier->key) {
+        $paid_tier = null;
+    }
+    $page_vars['paid_tier'] = $paid_tier;
 
     // Get all available tiers
     $all_tiers = MultiSubscriptionTier::GetAllActive();
@@ -692,6 +728,7 @@ function change_tier_logic(array $input): LogicResult {
             'tier' => $tier,
             'products' => array(),
             'is_current' => false,
+            'is_paid_for' => $paid_tier && (int)$tier->key === (int)$paid_tier->key,
             'action_type' => null,
             'button_text' => '',
             'button_enabled' => false,
@@ -739,6 +776,10 @@ function change_tier_logic(array $input): LogicResult {
             $tier_data['action_type'] = 'upgrade';
             $tier_data['button_text'] = 'Upgrade Now';
             $tier_data['button_enabled'] = true;
+        } elseif ($tier_level <= $current_tier_level && $tier_data['is_paid_for']) {
+            // Nothing to move: the subscription is for this plan already.
+            $tier_data['action_type'] = 'paid_for';
+            $tier_data['button_text'] = 'Your Subscription';
         } elseif ($tier_level < $current_tier_level) {
             // Downgrade - check settings
             if (!$page_vars['settings']['subscription_downgrades_enabled']) {
@@ -754,6 +795,13 @@ function change_tier_logic(array $input): LogicResult {
             }
         }
 
+        // Said before the button is pressed. A downgrade at the period's end
+        // changes nothing at once and takes no cancel back.
+        if ($page_vars['takes_back_cancel'] && $tier_data['button_enabled'] && ($tier_data['action_type'] === 'upgrade'
+                || strtolower($page_vars['settings']['subscription_downgrade_timing']) == 'immediate')) {
+            $tier_data['message'] = 'Choosing this plan takes back your cancellation. It renews until you cancel it.';
+        }
+
         $page_vars['tier_display_data'][] = $tier_data;
     }
 
@@ -762,7 +810,7 @@ function change_tier_logic(array $input): LogicResult {
     $page_vars['cancel_button_text'] = '';
     $page_vars['cancel_confirm_text'] = '';
 
-    if ($has_active_subscription && !$has_cancelled_subscription) {
+    if ($page_vars['has_active_subscription'] && !$page_vars['has_cancelled_subscription']) {
         // No button for a plan an app store bills: the page says where that is cancelled.
         $page_vars['show_cancel_button'] = $page_vars['settings']['subscription_cancellation_enabled']
             && $current_subscription->subscription_cancel_blocker() === null;
@@ -779,7 +827,7 @@ function change_tier_logic(array $input): LogicResult {
     // Prepare reactivation button data
     $page_vars['show_reactivate_button'] = false;
 
-    if ($has_cancelled_subscription && !$is_expired) {
+    if ($page_vars['has_cancelled_subscription'] && !$page_vars['is_expired']) {
         $page_vars['show_reactivate_button'] = $page_vars['settings']['subscription_reactivation_enabled'];
     }
 
@@ -789,7 +837,7 @@ function change_tier_logic(array $input): LogicResult {
 function change_tier_logic_descriptor(): array {
 	return [
 		'auth' => ['min_user_permission' => 0],
-		'description'      => 'Change the current user\'s subscription tier. action=upgrade or downgrade requires product_id, and product_version_id when the plan is sold at more than one price; cancel and reactivate need neither.',
+		'description'      => 'Change the current user\'s subscription tier. action=upgrade or downgrade requires product_id, and product_version_id when the plan is sold at more than one price; cancel and reactivate need neither. An upgrade, or a downgrade that takes effect at once, takes back a cancellation that is waiting for the end of the period.',
 		'requires_session' => true,
 		'mutates'          => true,
 		'ai_agent'         => 'confirm',

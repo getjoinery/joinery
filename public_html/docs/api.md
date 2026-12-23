@@ -1191,6 +1191,8 @@ inputs. A plugin's action is named `{plugin}/{action}` and answers while that pl
 | `passkey_register_verify` | Complete passkey enrollment and persist the new credential | Yes |
 | `passkey_stepup_options` | Begin passkey step-up confirmation (WebAuthn request options scoped to the current user) | Yes |
 | `passkey_stepup_verify` | Complete passkey step-up confirmation, marking the session recently re-verified | Yes |
+| `totp_setup_passkey_options` | Begin the touch that, with the password, lets an account whose keys can only be touched set up an authenticator app; any other account gets `second_factor_required` | Yes |
+| `totp_setup_passkey_verify` | Check that touch and `current_password` together; proves the app's set-up and nothing else | Yes |
 | `passkey_rename` | Rename an enrolled passkey | Yes |
 | `passkey_revoke` | Revoke an enrolled passkey (a consumer's unlocker floor may veto) | Yes |
 | `vault_setup_options` | Begin Sealed Vault setup (WebAuthn PRF request options); requires an existing account password | Yes |

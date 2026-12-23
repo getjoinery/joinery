@@ -1852,3 +1852,22 @@
 	$migration['migration_file'] = NULL;
 	$migration['migration_sql'] = "DELETE FROM stg_settings WHERE stg_name IN ('comment_notification_emails', 'single_purchase_notification_emails')";
 	$migrations[] = $migration;
+
+	// Saved versions of records deleted for good, which kept their text.
+	// Idempotent.
+	$migration = array();
+	$migration['database_version'] = '262';
+	$migration['test'] = NULL;
+	$migration['migration_file'] = 'versions_of_deleted_records.php';
+	$migration['migration_sql'] = NULL;
+	$migrations[] = $migration;
+
+	// The cookie banner's 'Auto-detect by location' choice is gone: it never
+	// had a location to go by and always showed the strict banner. A site that
+	// stored it is stored as what it shows. Idempotent.
+	$migration = array();
+	$migration['database_version'] = '263';
+	$migration['test'] = NULL;
+	$migration['migration_file'] = NULL;
+	$migration['migration_sql'] = "UPDATE stg_settings SET stg_value = 'gdpr' WHERE stg_name = 'cookie_consent_mode' AND stg_value = 'auto'";
+	$migrations[] = $migration;

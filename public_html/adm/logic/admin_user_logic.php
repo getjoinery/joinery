@@ -7,6 +7,7 @@ require_once(__DIR__ . '/../../includes/PathHelper.php');
 /**
  * admin_user_logic — the user detail page.
  *
+ * @version 1.9 - the tier given to the user by hand goes to the page
  * @version 1.8 - an administrator recovered through DNS in the last 30 days resets no one's factors, and no
  *   administrator resets those of an account in its own 30 days, or deletes it
  * @version 1.7 - each passkey on the Security card says whether it works on this domain
@@ -289,6 +290,7 @@ function admin_user_logic(array $input): LogicResult {
 
 	// Get tier info
 	$user_tier = SubscriptionTier::GetUserTier($user->key);
+	$given_tier = SubscriptionTier::GetGivenTier($user->key);
 
 	// Get tier change history
 	$tier_changes = new MultiChangeTracking([
@@ -328,6 +330,7 @@ function admin_user_logic(array $input): LogicResult {
 	$page_vars['dropdown_button'] = $dropdown_button;
 	$page_vars['show_all_url'] = $show_all_url;
 	$page_vars['user_tier'] = $user_tier;
+	$page_vars['given_tier'] = $given_tier;
 	$page_vars['tier_changes'] = $tier_changes;
 	$page_vars['groups'] = $groups;
 	$page_vars['group_member_ids'] = $group_member_ids;

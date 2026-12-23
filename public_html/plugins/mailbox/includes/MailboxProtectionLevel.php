@@ -31,6 +31,7 @@
  * have their own gates, and a mailbox lowers before its grants sync and raises
  * after.
  *
+ * @version 1.13 - a domain leaving Fortress forgets which messages were kept as they are
  * @version 1.12 - what a stopped lowering left open is settled before a message is sealed (B573), and a raw copy that may be
  *   cut short is sealed whole, as it is, not left in the clear (B545)
  * @version 1.11 - the attachments a message keeps in files of their own are sealed too (B585)
@@ -761,6 +762,9 @@ class MailboxDomainLevel extends MailboxLevelScope {
 	public function flip(string $target): void {
 		$was = $this->currentLevel();
 		self::drainBefore('domain', intval($this->domain->key), $was, $target);
+		if ($was === ProtectionLevel::FORTRESS) {
+			MailboxFortressLevel::forgetKept(intval($this->domain->key));
+		}
 		$this->domain->set_security_level($target);
 		$this->domain->prepare();
 		$this->domain->save();

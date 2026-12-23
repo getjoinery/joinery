@@ -7,6 +7,7 @@ require_once(PathHelper::getThemeFilePath('device_soft_delete_logic.php', 'logic
 
 $page_vars = process_logic(device_soft_delete_logic(array_merge($_GET, $_POST, $params ?? [])));
 	$device = $page_vars['device'];
+	$held = $page_vars['held'];
 	$user = $page_vars['user'];
 	$session = SessionControl::get_instance();
 	$name = $device->get_readable_name();
@@ -23,7 +24,7 @@ $page_vars = process_logic(device_soft_delete_logic(array_merge($_GET, $_POST, $
 
 	echo PublicPage::BeginPage('Delete Device', $hoptions);
 
-	$formwriter = $page->getFormWriter('delete_form', ['action' => '/profile/device_soft_delete', 'method' => 'POST']);
+	$formwriter = $page->getFormWriter('delete_form', ['action' => '/profile/dns_filtering/device_soft_delete', 'method' => 'POST']);
 
 
 	echo $formwriter->begin_form();
@@ -31,16 +32,21 @@ $page_vars = process_logic(device_soft_delete_logic(array_merge($_GET, $_POST, $
 		?>
                     <div class="job-content">
                         <div class="job-post_date">
-							<h3><?php echo $name; ?></h3>
+							<h3><?php echo htmlspecialchars($name); ?></h3>
                         </div>
                     </div>
 	<?php
 
 	$formwriter->hiddeninput('device_id', '', ['value' => $device->key]);
 
-	echo '<p>You are about to delete this device. </p>';
+	if($held){
+		echo '<div class="alert alert-warning" role="status">'.htmlspecialchars(DeviceLock::MESSAGE).'</div>';
+	}
+	else{
+		echo '<p>You are about to delete this device. </p>';
 
-	echo $formwriter->submitbutton('btn_submit', 'Confirm Delete', ['class' => 'btn btn-primary']);
+		echo $formwriter->submitbutton('btn_submit', 'Confirm Delete', ['class' => 'btn btn-primary']);
+	}
 	echo $formwriter->end_form();
 
 	echo PublicPage::EndPage();

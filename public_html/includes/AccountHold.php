@@ -26,6 +26,7 @@
  * setup wizard itself is an introduction a person may dismiss, not a debt,
  * and holds nothing here.
  *
+ * @version 1.3 - the security page's touch for setting up an authenticator app is answered too
  * @version 1.2 - an account in the days after a DNS account recovery owes a new second factor
  * @version 1.1 - a second factor owed holds the API too, less what the security page calls
  * @version 1.0
@@ -52,6 +53,7 @@ final class AccountHold {
 	const ENROLLING_ACTIONS = array(
 		'passkey_register_options', 'passkey_register_verify', 'passkey_rename', 'passkey_revoke',
 		'passkey_stepup_options', 'passkey_stepup_verify', 'passkey_client_report',
+		'totp_setup_passkey_options', 'totp_setup_passkey_verify',
 		'vault_status', 'vault_lock', 'vault_heartbeat', 'vault_deferred_work', 'vault_key_file',
 		'vault_setup_options', 'vault_setup_verify', 'vault_setup_passphrase',
 		'vault_add_passkey_options', 'vault_add_passkey_verify', 'vault_passkey_deactivate',

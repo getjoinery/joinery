@@ -8,10 +8,10 @@
     "description": "Maximum number of DNS filtering devices allowed"
   },
   "scrolldaddy_advanced_filters": {
-    "label": "Advanced Filters (Ad/Malware)",
+    "label": "Advanced Filters (Malware/Phishing/Hoaxes)",
     "type": "boolean",
     "default": false,
-    "description": "Enable advanced ad and malware blocking filters"
+    "description": "Enable the malware, phishing and hoax filters. Ad filters are on every plan."
   },
   "scrolldaddy_custom_rules": {
     "label": "Custom DNS Rules",

@@ -327,6 +327,8 @@ every entry is immediately visible on both:
   (events, bookings) show their type chip and push their web page in the
   authenticated webview (`WebScreen`) — the calendar never edits what it
   doesn't own.
+  An item whose `status` is `cancelled` is struck through and pale, a
+  `tentative` one has a dashed outline, and the row says the word.
 - **Entry editor** (`EntryEditorSheet`) — title, date, all-day or timed,
   block-availability toggle, and the full recurrence surface (frequency,
   interval, weekly day chips, monthly same-day / ordinal-weekday, ends
@@ -473,8 +475,9 @@ mutations:
 - **Conversations** (`ConversationsScreen` + `ConversationListStore` for the
   inbox, `ConversationThreadView` + `ConversationThreadStore` for one thread,
   registry name `conversations`) — a paginated (20/page) inbox with
-  mute/unmute/delete, opening into a bubble thread with cursor-paginated
-  messages (50/page, `before`/`after` ISO cursors) and a compose bar. Opening
+  mute/unmute/delete, opening into a bubble thread on its newest 50 messages
+  (`newest`), with a **Load older messages** button at the top for the 50
+  before (`before_message_id`), and a compose bar. Opening
   a thread marks it read as a side effect of the `conversation_thread` call,
   exactly as the web conversation page does — both ride the same actions, so
   read state and messages are shared in real time. A `to`-addressed thread
@@ -838,7 +841,10 @@ Fortress draft takes the browser's two-step sealed save (one DEK for the
 draft's life, the fields sealed under it, each new part sealed and posted in
 its own request, `keep` authoritative), and its saved parts come back through
 their signed URLs. The background lock saves an open Fortress draft first,
-then closes the sheet.
+then closes the sheet. A send whose draft was sent or deleted elsewhere
+is refused (`draft_sent`, `draft_gone`): the sheet keeps what was typed, names
+the files to attach again, and sends the rest as a new message once the writer
+confirms.
 
 **Search on the phone.** Fortress mail is searched on the device: a port of
 the browser's shard index (`mailbox_search_core.js`), built from
@@ -912,6 +918,8 @@ platforms' test suites but no client code is:
   (events, bookings) show their type chip and push their web page in the
   authenticated webview (`WebScreen`) — the calendar never edits what it
   doesn't own.
+  An item whose `status` is `cancelled` is struck through and pale, a
+  `tentative` one has a dashed outline, and the row says the word.
 - **Entry editor** (`EntryEditorSheet`) — title, date, all-day or timed
   (platform date/time pickers), availability blocking, and the full
   recurrence surface: frequency, interval stepper, weekly day chips
@@ -1061,8 +1069,9 @@ passes the pop lambda for a pushed screen and null at a navigation root, and
   registry name `conversations`) — a paginated (20/page) inbox with swipe
   mute/unmute (right, immediate) and delete (left, which arms a confirmation
   dialog rather than deleting outright — deletion is destructive with no undo),
-  opening into a bubble thread with cursor-paginated messages (`before`/`after`
-  ISO cursors) and a compose bar.
+  opening into a bubble thread on its newest 50 messages (`newest`), with a
+  **Load older messages** button at the top for the 50 before
+  (`before_message_id`), and a compose bar.
   Opening a thread marks it read as a side effect of the `conversation_thread`
   call, exactly as the web page does. There is no new-conversation entry
   point — the compose/member-picker is parked on a product decision on both

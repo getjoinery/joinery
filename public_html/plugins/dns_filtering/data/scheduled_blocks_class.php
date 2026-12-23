@@ -81,125 +81,86 @@ class SdScheduledBlock extends SystemBase {
 	}
 
 	/**
-	 * Update filter rules for this scheduled block.
-	 * Each filter can be: action=0 (block), action=1 (allow), or '' (its rule is removed).
-	 * One that is not present has its rule removed if it is in $editable_keys, and is
-	 * left alone otherwise.
+	 * The filter and service rules a save of these values would leave on this block:
+	 * array('filters' => key => action, 'services' => key => action). save_rules()
+	 * writes them, and DeviceLock is asked about them first.
 	 *
-	 * @param array $newvalues POST data with keys like 'rule_filter_key' => '0'|'1'|''
-	 * @param array $skip_keys Filter keys to leave untouched (preserves rows for tier-gated keys
-	 *                        when the current user lacks the feature; matches them by exclusion
-	 *                        from the iteration so neither updates nor deletes happen)
-	 * @param array $editable_keys Keys the form could edit: not present means removed there
-	 * @return int Number of changes made
+	 * Each key is sent as 'rule_{key}': 0 (block), 1 (allow), or '' (its rule is
+	 * removed). One that is not sent has its rule removed if it is in $editable_keys,
+	 * and is left alone otherwise.
+	 *
+	 * @param array $sent The form's values
+	 * @param array $skip_keys Keys to leave untouched whatever was sent (a filter the member's plan lacks)
+	 * @param array $editable_keys Keys the form could edit: not sent means removed there
 	 */
-	function update_filters($newvalues, $skip_keys, $editable_keys) {
-		$numchanges = 0;
-		$all_filters = ScrollDaddyHelper::$filters;
-
-		// Load existing filter rules for this block
-		$existing = new MultiSdScheduledBlockFilter(
-			array('block_id' => $this->key)
+	function rules_if_saved(array $sent, array $skip_keys, array $editable_keys): array {
+		$rules = array('filters' => $this->get_filter_rules(), 'services' => $this->get_service_rules());
+		$known = array(
+			'filters' => array_keys(ScrollDaddyHelper::$filters),
+			'services' => array_keys(array_merge(...array_values(ScrollDaddyHelper::$services))),
 		);
-		$existing->load();
-		$cached = array();
-		foreach ($existing as $item) {
-			$cached[$item->get('sbf_filter_key')] = $item;
-		}
-
-		foreach ($all_filters as $filter_key => $filter_desc) {
-			if (in_array($filter_key, $skip_keys, true)) {
-				continue;
-			}
-			$post_key = 'rule_' . $filter_key;
-			$has_value = isset($newvalues[$post_key]) && $newvalues[$post_key] !== '';
-
-			if ($has_value) {
-				$action = (int)$newvalues[$post_key]; // 0=block, 1=allow
-				if (isset($cached[$filter_key])) {
-					// Update existing if changed
-					if ($cached[$filter_key]->get('sbf_action') != $action) {
-						$cached[$filter_key]->set('sbf_action', $action);
-						$cached[$filter_key]->save();
-						$numchanges++;
-					}
-				} else {
-					// Create new
-					$new_rule = new SdScheduledBlockFilter(NULL);
-					$new_rule->set('sbf_sdb_scheduled_block_id', $this->key);
-					$new_rule->set('sbf_filter_key', $filter_key);
-					$new_rule->set('sbf_action', $action);
-					$new_rule->save();
-					$numchanges++;
-				}
-			} elseif (isset($newvalues[$post_key]) || in_array($filter_key, $editable_keys, true)) {
-				// No value = remove rule if it exists
-				if (isset($cached[$filter_key])) {
-					$cached[$filter_key]->permanent_delete();
-					$numchanges++;
+		foreach ($known as $kind => $keys) {
+			foreach (array_diff($keys, $skip_keys) as $key) {
+				$value = $sent['rule_' . $key] ?? null;
+				if ($value !== null && $value !== '') {
+					$rules[$kind][$key] = (int)$value;
+				} elseif ($value !== null || in_array($key, $editable_keys, true)) {
+					unset($rules[$kind][$key]);
 				}
 			}
 		}
-		return $numchanges;
+		return $rules;
+	}
+
+	/** Write this block's filter and service rules as rules_if_saved() gave them. */
+	function save_rules(array $rules): void {
+		$this->save_rules_of_kind(new MultiSdScheduledBlockFilter(array('block_id' => $this->key)), 'SdScheduledBlockFilter', 'sbf', 'filter', $rules['filters']);
+		$this->save_rules_of_kind(new MultiSdScheduledBlockService(array('block_id' => $this->key)), 'SdScheduledBlockService', 'sbs', 'service', $rules['services']);
+	}
+
+	private function save_rules_of_kind($stored, string $class, string $prefix, string $kind, array $rules): void {
+		foreach ($stored as $row) {
+			$key = $row->get($prefix . '_' . $kind . '_key');
+			if (!isset($rules[$key])) {
+				$row->permanent_delete();
+			} elseif ((int)$row->get($prefix . '_action') !== $rules[$key]) {
+				$row->set($prefix . '_action', $rules[$key]);
+				$row->save();
+			}
+			unset($rules[$key]);
+		}
+		foreach ($rules as $key => $action) {
+			$row = new $class(NULL);
+			$row->set($prefix . '_sdb_scheduled_block_id', $this->key);
+			$row->set($prefix . '_' . $kind . '_key', $key);
+			$row->set($prefix . '_action', $action);
+			$row->save();
+		}
 	}
 
 	/**
-	 * Update service rules for this scheduled block.
-	 *
-	 * @param array $newvalues POST data with keys like 'rule_servicename' => '0'|'1'|''
-	 * @param array $skip_keys Service keys to leave untouched (see update_filters() docs)
-	 * @param array $editable_keys Keys the form could edit (see update_filters() docs)
-	 * @return int Number of changes made
+	 * This block as DeviceLock compares it: its schedule and the rules in effect.
+	 * With $filter_and_service_rules (from rules_if_saved()), as a save would leave it.
 	 */
-	function update_services($newvalues, $skip_keys, $editable_keys) {
-		$numchanges = 0;
-
-		$all_services = [];
-		foreach (ScrollDaddyHelper::$services as $category => $items) {
-			$all_services = array_merge($all_services, $items);
+	function lock_state(?array $filter_and_service_rules = null): array {
+		$sets = $filter_and_service_rules ?? array('filters' => $this->get_filter_rules(), 'services' => $this->get_service_rules());
+		$rules = array();
+		foreach ($sets as $kind => $actions) {
+			foreach ($actions as $key => $action) {
+				$rules[$kind . ' ' . $key] = $action;
+			}
 		}
-
-		// Load existing service rules for this block
-		$existing = new MultiSdScheduledBlockService(
-			array('block_id' => $this->key)
+		foreach (($this->key ? new MultiSdScheduledBlockRule(array('block_id' => $this->key, 'active' => true)) : array()) as $rule) {
+			$rules['domain rule ' . $rule->key] = (int)$rule->get('sbr_action');
+		}
+		return array(
+			'schedule' => array(
+				'days' => json_decode((string)$this->get('sdb_schedule_days'), true) ?: array(),
+				'start' => $this->get('sdb_schedule_start'),
+				'end' => $this->get('sdb_schedule_end'),
+			),
+			'rules' => $rules,
 		);
-		$existing->load();
-		$cached = array();
-		foreach ($existing as $item) {
-			$cached[$item->get('sbs_service_key')] = $item;
-		}
-
-		foreach ($all_services as $service_key => $service_desc) {
-			if (in_array($service_key, $skip_keys, true)) {
-				continue;
-			}
-			$post_key = 'rule_' . $service_key;
-			$has_value = isset($newvalues[$post_key]) && $newvalues[$post_key] !== '';
-
-			if ($has_value) {
-				$action = (int)$newvalues[$post_key]; // 0=block, 1=allow
-				if (isset($cached[$service_key])) {
-					if ($cached[$service_key]->get('sbs_action') != $action) {
-						$cached[$service_key]->set('sbs_action', $action);
-						$cached[$service_key]->save();
-						$numchanges++;
-					}
-				} else {
-					$new_rule = new SdScheduledBlockService(NULL);
-					$new_rule->set('sbs_sdb_scheduled_block_id', $this->key);
-					$new_rule->set('sbs_service_key', $service_key);
-					$new_rule->set('sbs_action', $action);
-					$new_rule->save();
-					$numchanges++;
-				}
-			} elseif (isset($newvalues[$post_key]) || in_array($service_key, $editable_keys, true)) {
-				if (isset($cached[$service_key])) {
-					$cached[$service_key]->permanent_delete();
-					$numchanges++;
-				}
-			}
-		}
-		return $numchanges;
 	}
 
 	/**
@@ -321,6 +282,9 @@ class SdScheduledBlock extends SystemBase {
 	 * @return array ['filter_key' => action_int, ...]
 	 */
 	function get_filter_rules() {
+		if (!$this->key) {
+			return array();   // an unsaved block has none, and no id to look by
+		}
 		$rules = new MultiSdScheduledBlockFilter(['block_id' => $this->key]);
 		$rules->load();
 		$result = [];
@@ -335,6 +299,9 @@ class SdScheduledBlock extends SystemBase {
 	 * @return array ['service_key' => action_int, ...]
 	 */
 	function get_service_rules() {
+		if (!$this->key) {
+			return array();   // an unsaved block has none, and no id to look by
+		}
 		$rules = new MultiSdScheduledBlockService(['block_id' => $this->key]);
 		$rules->load();
 		$result = [];

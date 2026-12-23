@@ -93,11 +93,22 @@ final class ErrorMappingTests: XCTestCase {
             envelope: try envelope(#"{"api_version":"1.0","errortype":"ValidationError","error":"Fix the form","data":{},"validation_errors":{"usr_email":"Bad address"}}"#),
             authenticated: true
         )
-        guard case .validation(let message, let fields) = error else {
+        guard case .validation(let message, let fields, let reason) = error else {
             return XCTFail("expected validation, got \(error)")
         }
         XCTAssertEqual(message, "Fix the form")
         XCTAssertEqual(fields["usr_email"], "Bad address")
+        XCTAssertEqual(reason, "")
+    }
+
+    func testActionError422CarriesTheServersReason() throws {
+        let error = client.mapError(
+            status: 422,
+            envelope: try envelope(#"{"api_version":"1.0","errortype":"ActionError","error":"It went.","data":{"reason":"draft_sent"}}"#),
+            authenticated: true
+        )
+        XCTAssertEqual(error.reason, "draft_sent")
+        XCTAssertEqual(error.displayMessage, "It went.")
     }
 
     func testActionError422WithEmptyArrayData() throws {
@@ -105,11 +116,12 @@ final class ErrorMappingTests: XCTestCase {
         let raw = try fixture("validation_422.json")
         let wrapper = try JSONValue.parse(raw)
         let error = client.mapError(status: 422, envelope: wrapper["body"]!, authenticated: true)
-        guard case .validation(let message, let fields) = error else {
+        guard case .validation(let message, let fields, let reason) = error else {
             return XCTFail("expected validation for 422, got \(error)")
         }
         XCTAssertTrue(message.contains("usr_first_name"))
         XCTAssertTrue(fields.isEmpty)
+        XCTAssertEqual(reason, "")
     }
 
     func testUnknownServerErrorMaps() throws {

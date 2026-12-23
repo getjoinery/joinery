@@ -11,12 +11,16 @@
  * was opened while it loaded (B517); nor does a conversation that loads late, and
  * a message begun meanwhile stays open beside it (B527). A file that is up late
  * puts no older words back (B549), and a page left while its message is on its
- * way keeps that message as a draft only when it does go (B547).
+ * way keeps that message as a draft only when it does go (B547). A link that names
+ * an address opens a new message to it (?compose=ADDRESS).
  *
  * The draft functions are sliced out of mailbox_reader.js by their markers and
  * run over a small stand-in for the page and the server; a slice that no longer
  * resolves is a failure (see sender_name.mjs).
  *
+ * @version 1.9 - the line that says a message goes directly
+ * @version 1.8 - a send whose draft was sent or deleted elsewhere
+ * @version 1.7 - a new message to the address a link named
  * @version 1.6 - the page going away: during a file's upload, and during a send
  * @version 1.5 - where a reply opens, and the reply buttons beside an open compose (B578)
  * @version 1.4 - opening a conversation: what else was opened while it loaded
@@ -52,6 +56,7 @@ const code = slice('var pendingFiles = [];', 'function renderAttachStrip(')
 	+ slice('function openComposeNew(', '// ---- drafts (autosave')
 	+ slice('// ---- drafts (autosave', '// ---- end-to-end (Fortress) compose')
 	+ slice('function composeIsFortress(', 'function aliasIsFortress(')
+	+ slice('function leaveDraft()', '// A From change across custody')
 	+ slice('function submitCompose(e)', '// Showing a conversation marks it read')
 	+ slice('function parkCompose()', '// The compose error on screen')
 	+ slice('var saveOnGoing = function', '// Rich-text toolbar')
@@ -63,7 +68,7 @@ const code = slice('var pendingFiles = [];', 'function renderAttachStrip(')
 /** A compose on a page of its own, over a server that keeps its drafts. */
 function compose(level = 'standard') {
 	const fields = { mbx_mode: 'new', mbx_source_id: '', mbx_to: 'ann@x.example', mbx_cc: '', mbx_bcc: '', mbx_subject: 'Letter' };
-	const page = { html: 'words', error: null, alerts: [], timers: [], closed: false, api: [], level, repaints: 0, threadsClosed: 0,
+	const page = { asked: [], says: true, html: 'words', error: null, alerts: [], timers: [], closed: false, api: [], level, repaints: 0, threadsClosed: 0,
 		send: { tagName: 'BUTTON', disabled: false, textContent: 'Send' }, unlocks: true, on: {} };
 	// The page goes: is the writer asked first, and what does it do once it goes?
 	page.leave = () => { let asked = false; page.on.beforeunload({ preventDefault() { asked = true; } }); return asked; };
@@ -191,7 +196,7 @@ function compose(level = 'standard') {
 		text => page.alerts.push(text), fn => { page.timers.push(fn); return page.timers.length; }, () => { page.timers.length = 0; },
 		joineryApi, page, sel => sel === '#mbx-compose-error' ? errorBox : (sel === '#mbx-compose' ? panel
 			: (sel === '#mbx-compose-title' ? {} : sel === '#mbx-thread' ? { appendChild(n) { page.under = n; }, classList: { add() {} } } : (['.mbx-main', '#mbx-reader', '#mbx-read-pane'].includes(sel) ? { appendChild() {}, classList: { add() {} } } : null))),
-		{ createObjectURL: () => 'blob:x' }, MailboxFortress, () => true);
+		{ createObjectURL: () => 'blob:x' }, MailboxFortress, text => { page.asked.push(text); return page.says; });
 	return { page, server, fields, panel, ...reader,
 		save: sync => new Promise(done => reader.autosaveDraft(!!sync, done)),
 		only: () => Object.values(server.drafts)[0] || {},
@@ -523,6 +528,49 @@ for (const level of ['standard', 'fortress']) {
 	await settle();
 	ok('once', same(c.drafts(), [['no send at all', '']]) && c.server.made === 1, [c.drafts(), c.server.made]);
 
+	console.log('== a draft sent or deleted elsewhere: ' + level + ' ==');
+	const refusal = reason => body => { if (body.get('draft_id')) throw Object.assign(new Error('It was sent elsewhere.'), { status: 422, data: { reason } }); };
+	const gone = async reason => {
+		const x = compose(level);
+		x.type('the letter');
+		x.addFiles([file('one.txt')]);
+		x.insertInlineImage(image('pic.png'));
+		await x.save();
+		x.server.drafts = {};              // sent, or deleted, in another window
+		x.server.sendAnswer = refusal(reason);
+		x.page.timers.length = 0;
+		return x;
+	};
+	for (const reason of ['draft_sent', 'draft_gone']) {
+		c = await gone(reason);
+		const typed = c.page.html;
+		c.submit(); await settle();
+		ok(reason + ': nothing goes, the writer is told why, and what is typed stays', c.server.sent.length === 0 && !c.page.closed && c.page.html === typed
+			&& /It was sent elsewhere\./.test(c.page.error || '') && /still here/.test(c.page.error || ''), [c.server.sent, c.page.error, c.page.html]);
+		ok('the file kept only with that draft is named, the picture held here is not', /attach again: one\.txt\.$/.test(c.page.error || ''), c.page.error);
+		ok('nobody wrote since, so no new draft is made', c.page.timers.length === 0 && c.state.draftId === null && same(c.drafts(), []), [c.page.timers.length, c.state.draftId, c.drafts()]);
+		c.page.says = false;
+		c.submit(); await settle();
+		ok('Send pressed again asks first, and no means no', c.page.asked.length === 1 && /as a new message/.test(c.page.asked[0]) && c.server.sent.length === 0, [c.page.asked, c.server.sent]);
+		c.page.says = true;
+		c.submit(); await settle();
+		ok('yes sends it once as a new message, with the picture', c.server.sent.length === 1 && c.server.sent[0].body === typed && /^[^+]*pic\.png$/.test(c.server.sent[0].files) && c.page.closed, [c.server.sent, c.page.closed]);
+	}
+	c = await gone('draft_gone');
+	c.type('the letter, and more');
+	c.submit(); await settle();
+	c.server.answer = null;
+	c.page.timers.pop()(); await settle();
+	ok('words not saved before are saved, as a draft of their own', same(c.drafts().map(d => d[0]), ['the letter, and more']) && c.state.draftId !== null, c.drafts());
+	c = await gone('draft_sent');
+	c.type('the letter');
+	c.server.sendHold = new Promise(r => { c.go = () => { c.server.sendHold = null; r(); }; });
+	c.submit(); await settle();
+	c.openComposeNew();                    // left before the answer came
+	c.go(); await settle();
+	ok('left meanwhile: its words are kept as a draft of their own and the writer is told once, without alarm', same(c.drafts().map(d => d[0]), ['the letter'])
+		&& c.page.alerts.length === 1 && /^It was sent elsewhere\. The message is in Drafts/.test(c.page.alerts[0]), [c.drafts(), c.page.alerts]);
+
 	console.log('== a compose opened while a send runs: ' + level + ' ==');
 	const posted = async (x = compose(level)) => {
 		x.type('the letter');
@@ -797,6 +845,61 @@ c.type('the last words');
 await c.save(true);
 up(); await saving;
 ok('a file that is up after the last words leaves them, and is on the draft', JSON.stringify(c.drafts()) === '[["the last words","one.txt"]]', c.drafts());
+
+console.log('== a link that names someone to write to ==');
+const onLoad = slice("// A link from another feature (?open=N", "} else if (seed.oversight === 'needs_stepup'");
+let address = '';
+const opened = (CFG) => {
+	const x = compose();
+	x.closeCompose();
+	const window = { location: { href: 'https://mail.example/profile/mailbox/mailbox?compose=bob%40far.example&box=7' },
+		history: { state: null, replaceState: (s, t, url) => { address = String(url); } } };
+	address = window.location.href;
+	new Function('CFG', 'seed', 'selectMailbox', 'openThread', 'openComposeNew', 'window', onLoad)(CFG, { mailboxes: [] }, () => {}, () => {}, x.openComposeNew, window);
+	return [x.page.closed, x.fields.mbx_to, x.fields.mbx_mode, x.state.draftDirty];
+};
+ok('a new message is open, to that address, and not a draft until something is written', JSON.stringify(opened({ composeTo: 'bob@far.example' })) === '[false,"bob@far.example","new",false]', opened({ composeTo: 'bob@far.example' }));
+ok('and the address no longer names them, so a reload opens no second one', address === 'https://mail.example/profile/mailbox/mailbox?box=7', address);
+ok('without one the mailbox opens as usual', opened({ composeTo: null })[0] === true, opened({ composeTo: null }));
+c = compose();
+const button = { addEventListener(name, fn) { this.click = fn; } };
+new Function('$', 'openComposeNew', slice("var newMsgBtn = $('#mbx-new-message');", '// Compose: × is save-and-close'))(() => button, c.openComposeNew);
+button.click({ type: 'click' });
+ok('New message starts with no address', c.fields.mbx_to === '', c.fields.mbx_to);
+
+console.log('== the line that says a message goes directly ==');
+const speaks = ['ann@d.example', 'bob@d.example'];
+const directLine = async (to, cc = '', bcc = '') => {
+	const f = { mbx_to: { value: to }, mbx_cc: { value: cc }, mbx_bcc: { value: bcc } };
+	const line = { hidden: false, textContent: 'Goes directly, from the compose before' };
+	const asks = [];
+	const post = async (url, body) => { asks.push(body.to); await line.wait;
+		return { addresses: Object.fromEntries(body.to.split(', ').map(a => [a, speaks.includes(a)])) }; };
+	const run = new Function('document', 'CFG', 'joineryApi', 'composeAliasId', 'setTimeout', 'clearTimeout',
+		slice('var directHintTimer = null;', '// ---- compose attachments') + '; return refreshDirectHint;')(
+		{ getElementById: id => id === 'mbx-direct-hint' ? line : f[id] }, { directStatusUrl: 'direct' }, { post }, () => 7, () => 0, () => {});
+	run(); await settle();
+	return { line, asks, f, run, shown: () => line.hidden ? '' : line.textContent };
+};
+const goes = 'Goes directly — no third party in the middle.';
+ok('to one person who has it, it says so', (await directLine('ann@d.example')).shown() === goes);
+ok('to one who has not, nothing', (await directLine('cat@x.example')).shown() === '');
+ok('to two who both have it, nothing: it goes to both as ordinary email', (await directLine('ann@d.example, bob@d.example')).shown() === '');
+ok('to one of two, nothing', (await directLine('ann@d.example, cat@x.example')).shown() === '');
+ok('with a Cc, nothing', (await directLine('ann@d.example', 'cat@x.example')).shown() === '');
+ok('with a Bcc, nothing', (await directLine('ann@d.example', '', 'cat@x.example')).shown() === '');
+let d = await directLine('ann@d.example'), answered;
+d.line.wait = new Promise(done => { answered = done; });
+d.run(); d.f.mbx_cc.value = 'cat@x.example'; d.run();
+answered(); await settle();
+ok('an answer that comes after a Cc was written shows nothing', d.shown() === '', d.shown());
+const heard = [];
+new Function('document', 'queueDirectHint', 'markDraftDirty', slice('// Autosave: any edit to a compose field', 'var aliasSel = document'))(
+	{ getElementById: id => ({ addEventListener: (name, fn) => heard.push([id, name, fn]) }) }, 'hint', 'dirty');
+ok('it looks again when To, Cc or Bcc changes', heard.filter(h => h[2] === 'hint').map(h => h[0] + ' ' + h[1]).join() === 'mbx_to input,mbx_cc input,mbx_bcc input', heard);
+let again = 0;
+new Function('document', 'queueDirectHint', slice('function setCc(value) {', '\n\t}\n') + '\n}; setCc("");')({ getElementById: () => null }, () => { again++; });
+ok('and when a compose is opened', again === 1, again);
 
 console.log('RESULT: ' + (failed ? 'FAIL ' : 'PASS ') + passed + ' ' + failed);
 process.exit(failed ? 1 : 0);

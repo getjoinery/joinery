@@ -24,6 +24,7 @@
  * Nothing on the box changes and our agent stays (D2): the node carries on as
  * a bring-your-own-cloud node until its customer says otherwise.
  *
+ * @version 1.12 - cancels a subscription PayPal suspended too, which PayPal could take up again
  * @version 1.11 - the line cancelled, and the day paid to, are those of the line that pays for the site now, which a
  *                 plan change moves
  * @version 1.10 - a moved site's sending domain says verified only when it is: one still waiting for its buyer's
@@ -151,7 +152,8 @@ class InstanceTransferFinish {
 				. ' in the store that sold it (it is not on this site). Immediately, no refund.');
 			return true;
 		}
-		if (!$item->get('odi_is_subscription') || $item->get('odi_subscription_cancelled_time')
+		if (!$item->get('odi_is_subscription')
+				|| ($item->get('odi_subscription_cancelled_time') && !$item->is_suspended())
 				|| in_array((string)$item->get('odi_subscription_status'), array('canceled', 'cancelled'), true)) {
 			return true;
 		}

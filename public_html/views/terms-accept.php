@@ -26,7 +26,7 @@
 
         <p class="jy-auth-note">
             <?php if (!empty($owed['joinery'])): ?>
-            getjoinery manages this site. Before continuing, please confirm that you agree to <?php echo TermsOwed::linksHtml($owed); ?>.
+            <?php echo htmlspecialchars(BetaPermissions::manager_name()); ?> manages this site. Before continuing, please confirm that you agree to <?php echo TermsOwed::linksHtml($owed); ?>.
             <?php else: ?>
             Before continuing, please confirm that you agree to <?php echo TermsOwed::linksHtml($owed); ?>.
             <?php endif; ?>

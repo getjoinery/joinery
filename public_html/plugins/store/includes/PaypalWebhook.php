@@ -9,6 +9,8 @@
  * therefore run twice: what it writes is written whole before anything is
  * announced, and an event a newer one has overtaken is left alone.
  *
+ * @version 1.5 - a subscription PayPal suspends after failed payments ends as a cancelled one does, and its plan comes back
+ *                when PayPal says it runs again
  * @version 1.4 - an amount added to what is recorded is one write with what follows from it, as on a subscription (B600)
  * @version 1.3 - a payment refunded or reversed at PayPal is recorded, and one that went back whole takes back what it bought
  * @version 1.2 - an ending is announced once, by whatever records it first (this event, a cancel made here, the nightly
@@ -81,7 +83,10 @@ class PaypalWebhook {
         return self::logged($event, function (?int $when) use ($event_type, $event, $event_id, $order_item, $subscription_id) {
             if (WebhookLog::overtaken($event_id, $subscription_id, self::OVERTAKEN_BY[$event_type] ?? array(), $when)) {
                 error_log("PayPal webhook: $event_type $event_id came after a newer event was handled; nothing to do");
-            } elseif ($order_item->recorded_as_ended() && !in_array($event_type, self::ENDINGS, true)) {
+            } elseif ($order_item->is_suspended() && $event_type === 'BILLING.SUBSCRIPTION.PAYMENT.FAILED') {
+                // The failed payment it was suspended for, heard of after it.
+                error_log("PayPal webhook: $event_type $event_id is about subscription $subscription_id, which is suspended; nothing to do");
+            } elseif ($order_item->recorded_as_ended() && !$order_item->is_suspended() && !in_array($event_type, self::ENDINGS, true)) {
                 // Final at PayPal: only an event made before the end says otherwise.
                 error_log("PayPal webhook: $event_type $event_id is about subscription $subscription_id, which is over; nothing to do");
             } else {
@@ -181,9 +186,7 @@ class PaypalWebhook {
         if ($amount <= 0) {
             throw new PaypalHelperException("$event_type on subscription $subscription_id names no amount");
         }
-        DbConnector::transaction(function () use ($order_item, $amount, $note) {
-            $order_item->record_refund($amount, $note);
-        });
+        $order_item->record_refund($amount, $note);
         error_log("PayPal webhook: $event_type of $amount on subscription $subscription_id");
     }
 
@@ -218,9 +221,10 @@ class PaypalWebhook {
                 break;
 
             case 'BILLING.SUBSCRIPTION.SUSPENDED':
-                $order_item->set('odi_subscription_status', 'suspended');
-                $order_item->save();
-                error_log("PayPal webhook: subscription $subscription_id suspended");
+                // PayPal charges nothing while it lasts. When it takes the
+                // subscription up again, the save that records it gives the
+                // tier back (OrderItem::is_suspended()).
+                self::end($order_item, 'suspended', $subscription_id);
                 break;
 
             case 'BILLING.SUBSCRIPTION.EXPIRED':

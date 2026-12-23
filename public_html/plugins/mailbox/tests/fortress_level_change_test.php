@@ -33,8 +33,12 @@
  *    same for an attachment kept in a source mailbox that does not answer
  *    (B485), and for a raw copy that may be cut short (B499).
  *
+ *  - a message that cannot move is listed for its owner, who may keep it as it is: the move is then
+ *    finished without it, until the domain leaves Fortress.
+ *
  * Run: php tests/run.php test-db --filter=fortress_level_change
  *
+ * @version 1.10 - a message that cannot move, kept as it is by its owner
  * @version 1.9 - B560: what the Setup tab says of a copy that would not go; B573: a raise after a stopped lowering
  * @version 1.8 - B519: what the Setup tab says of messages that could not move
  * @version 1.7 - B499: raw copies that may be cut short
@@ -546,6 +550,118 @@ try {
 	MailboxFortressLevel::drainRaise($owner_id, $key, microtime(true) + 60);
 	check($on_mail_key($cut_known) && $on_mail_key($cut_unlisted) && $with_files($cut_known) === 3 && $with_files($cut_unlisted) === 3 && !$store->objects,
 		'whole again, both move with every attachment, and the copies go');
+
+	// ------------------------------------------------- kept as it is
+	section('A message that cannot move is kept as it is by its owner');
+
+	require_once(PathHelper::getIncludePath('plugins/mailbox/logic/admin_mailbox_domains_logic.php'));
+	$domain = flc_level($domain, InboundEmailDomain::LEVEL_STANDARD);
+	$cut = $arrives($in_raw, 'Cut <b>short</b>');
+	$cut_key = $key_of($cut);
+	$whole = $store->objects[$cut_key];
+	$store->objects[$cut_key] = substr($whole, 0, strrpos($whole, "--OUT\r\n") + 40);
+	$domain = flc_level($domain, InboundEmailDomain::LEVEL_PRIVATE);
+	$shut = $arrives(function (string $subject) use ($fx) { return fortress_ingest($fx, $subject, 'quokkafig'); }, 'Shut away');
+	$domain = flc_level($domain, InboundEmailDomain::LEVEL_FORTRESS);
+	InboundEmailMessage::updateColumns($shut, array('iem_fortress_move_attempt_time' => gmdate('Y-m-d H:i:s'))); // its move failed just now
+	MailboxFortressLevel::drainRaise($owner_id, $key, microtime(true) + 60);
+	$domain_id = intval($domain->key);
+	$rows_were = array(fortress_row($cut), fortress_row($shut));
+
+	$said = $setup_says();
+	check($said['status'] === InboundEmailSetupCheck::WARN && strpos($said['summary'], '1 message is still stored unencrypted, because the move to Fortress did not work for it.') === 0
+		&& strpos($said['summary'], '1 message is still sealed at Private, because the move to Fortress did not work for it.') !== false,
+		'the Setup tab calls the Private one sealed, not unencrypted', $said['summary']);
+
+	$list = function () use ($owner_id, $domain_id): array {
+		return SealedEgressGuard::isolate(function () use ($owner_id, $domain_id) {
+			return array_column(MailboxFortressLevel::notMoved($owner_id, $domain_id), null, 'id');
+		});
+	};
+	$listed = $list();
+	check(count($listed) === 2 && $listed[$cut]['subject'] === 'Cut <b>short</b>' && $listed[$cut]['sealed'] === false
+		&& $listed[$shut]['subject'] === 'Shut away' && $listed[$shut]['sealed'] === true
+		&& $listed[$shut]['sender'] !== '' && $listed[$shut]['received'] !== '', 'both are listed for the owner', json_encode($listed));
+	VaultUnlock::lockAll($owner_id);
+	$listed = $list();
+	check($listed[$shut]['sender'] === null && $listed[$shut]['subject'] === null && $listed[$shut]['received'] !== ''
+		&& $listed[$cut]['subject'] === 'Cut <b>short</b>', 'with the vault locked, the Private one shows its date only', json_encode($listed));
+	$key = vault_fixture_open_window($owner_id, $server_secret);
+
+	/** The receipt's button, pressed by $as: where it lands, or the refusal's class. */
+	$keep = function (int $message_id, int $as) use ($domain_id): string {
+		SessionControl::get_instance()->set_api_user($as);
+		$_SERVER['REQUEST_METHOD'] = 'POST';
+		try {
+			return (string)admin_mailbox_domains_logic(array('action' => 'fortress_keep_message',
+				'ied_inbound_email_domain_id' => $domain_id, 'message_id' => $message_id))->redirect;
+		} catch (\Throwable $e) {
+			return get_class($e);
+		} finally {
+			unset($_SERVER['REQUEST_METHOD']);
+			SessionControl::get_instance()->clear_api_user();
+		}
+	};
+	require_once(PathHelper::getIncludePath('plugins/mailbox/includes/mailbox_reader_mount.php'));
+	/** The mailbox page's banner, as the owner sees it. */
+	$banner = function () use ($owner_id): string {
+		SessionControl::get_instance()->set_api_user($owner_id);
+		ob_start();
+		mailbox_reader_emit_fortress_banner(function (string $f): string { return '/' . $f; }, true);
+		SessionControl::get_instance()->clear_api_user();
+		return (string)ob_get_clean();
+	};
+	$link = 'admin_mailbox_domains?ied_inbound_email_domain_id=' . $domain_id . '" data-fortress-not-moved hidden>';
+	$plain_banner = $banner();
+	$owner = new User($owner_id, TRUE);
+	$no_admin = $keep($cut, $owner_id);
+	check($no_admin === 'SystemAuthenticationError' && fortress_row($cut) == $rows_were[0], 'its owner, who may not change the domain, may not keep it', $no_admin);
+	$owner->set('usr_permission', 10);
+	SystemBase::rule_checked_write(function () use ($owner) { $owner->save(); });
+	check(strpos($plain_banner, '2 messages still being moved') !== false && strpos($plain_banner, $link) === false && strpos($banner(), $link) !== false,
+		'the mailbox page links to the list, for someone who may open that page', $plain_banner);
+	$listed = $list();
+	SessionControl::get_instance()->set_api_user($owner_id);
+	$receipt = mailbox_fortress_receipt_render($domain, array('is_fortress' => true, 'raise_backlog' => 2, 'window_open' => true,
+		'not_moved' => $listed, 'editor_url' => '/plugins/mailbox/admin/admin_mailbox_domains?ied_inbound_email_domain_id=' . $domain_id));
+	SessionControl::get_instance()->clear_api_user();
+	check(substr_count($receipt, 'value="fortress_keep_message"') === 2 && substr_count($receipt, '<form method="POST"') === 2
+		&& strpos($receipt, 'Cut &lt;b&gt;short') !== false && strpos($receipt, 'Shut away') !== false,
+		'the receipt gives each a button of its own', $receipt);
+	$other = make_user('FortressLevelOther', 10);
+	$keep($cut, intval($other->key));
+	check(fortress_row($cut) == $rows_were[0], 'nor may an admin whose message it is not');
+
+	$landed = $keep($cut, $owner_id);
+	check(strpos($landed, 'ied_inbound_email_domain_id=' . $domain_id . '&fortress_now=1') !== false
+		&& MailboxFortressLevel::backlogCount($owner_id) === 1 && MailboxFortressLevel::keptCount($owner_id, $domain_id) === 1,
+		'the owner keeps the damaged one: one is left to move', $landed . ' ' . MailboxFortressLevel::backlogCount($owner_id));
+	$keep($shut, $owner_id);
+	check(MailboxFortressLevel::backlogCount($owner_id) === 0 && !MailboxFortressLevel::hasRaiseWork($owner_id) && !$list(),
+		'and the other: the move is finished', (string)MailboxFortressLevel::backlogCount($owner_id));
+	MailboxFortressLevel::drainRaise($owner_id, $key, microtime(true) + 60);
+	$now = array(fortress_row($cut), fortress_row($shut));
+	foreach (array(0, 1) as $i) { unset($now[$i]['iem_fortress_move_attempt_time'], $rows_were[$i]['iem_fortress_move_attempt_time']); }
+	check($now == $rows_were && isset($store->objects[$cut_key]), 'nothing else about either message changed, and no pass takes them');
+	$read = SealedEgressGuard::isolate(function () use ($shut) { return (string)(new InboundEmailMessage($shut, TRUE))->get('iem_subject'); });
+	check($read === 'Shut away', 'the Private one reads in the window as before', $read);
+	$said = $setup_says();
+	check($said['status'] === InboundEmailSetupCheck::PASS && strpos($said['summary'],
+		'2 messages are kept at an older level, as their owner chose: 1 stored unencrypted and 1 sealed at Private.') === 0,
+		'the Setup tab passes, and says how many are kept at an older level', $said['status'] . ' — ' . $said['summary']);
+	check($banner() === '', 'the mailbox page has nothing more to say');
+	check(strpos(mailbox_fortress_receipt_render($domain, array('is_fortress' => true, 'raise_backlog' => 0, 'kept' => 2)),
+		'Every earlier message is on your device key, except 2 kept as they were') !== false, 'and so does the receipt');
+
+	// Off Fortress and back: every message is tried again.
+	(new MailboxDomainLevel($domain, $owner_id))->flip(InboundEmailDomain::LEVEL_PRIVATE);
+	InboundEmailMessage::forgetSealScopes();
+	$domain = flc_level($domain, InboundEmailDomain::LEVEL_FORTRESS);
+	check(MailboxFortressLevel::keptCount($owner_id, $domain_id) === 0 && MailboxFortressLevel::backlogCount($owner_id) === 2,
+		'after the domain left Fortress, a new raise tries both again', (string)MailboxFortressLevel::backlogCount($owner_id));
+	$store->objects[$cut_key] = $whole;
+	MailboxFortressLevel::drainRaise($owner_id, $key, microtime(true) + 60);
+	check($on_mail_key($cut) && $on_mail_key($shut) && MailboxFortressLevel::backlogCount($owner_id) === 0, 'and moves them, whole again');
 
 	// ------------------------------------------------- after a stopped lowering
 	section('Private → Fortress after a lowering that was stopped (B573)');

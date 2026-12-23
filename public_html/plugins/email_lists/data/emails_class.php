@@ -155,9 +155,10 @@ class Email extends SystemBase {	public static $prefix = 'eml';
 		return array_values(array_diff(array_unique($added), array_unique($removed)));
 	}
 
-	/** Whether a campaign may go to this account: it exists, is not closed, and has an address. */
+	/** Whether a campaign may go to this account: it exists, is not closed or disabled, and has an address. */
 	public static function may_receive(User $user): bool {
-		return $user->key && !$user->get('usr_delete_time') && trim((string)$user->get('usr_email')) !== '';
+		return $user->key && !$user->get('usr_delete_time') && !$user->get('usr_is_disabled')
+			&& trim((string)$user->get('usr_email')) !== '';
 	}
 
 	/** The audience a recipient group names, or a refusal when it cannot be found. */

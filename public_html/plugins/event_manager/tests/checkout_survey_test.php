@@ -23,16 +23,18 @@
  *
  * Sections: the registration requirement; the survey-belongs-to-event binding;
  * the replay guard; the answers actually written; the same survey asked by a
- * second event; ticked boxes; and a survey asked before the purchase.
+ * second event; ticked boxes; and a survey asked before the purchase, whose
+ * answers a purchase saves, free or by card (a payment page's way:
+ * plugins/store/tests/hosted_checkout_test.php).
  *
  * Run: php plugins/event_manager/tests/checkout_survey_test.php
  */
 
 if (php_sapi_name() !== 'cli') { echo "This test must be run from the command line.\n"; exit(1); }
 
-require_once(__DIR__ . '/../../../tests/lib/harness.php');
-require_once(__DIR__ . '/../../../tests/lib/logic.php');
+require_once(__DIR__ . '/support/event_buyer.php');
 harness_boot();
+harness_test_mode();
 
 require_once(PathHelper::getIncludePath('plugins/event_manager/data/events_class.php'));
 require_once(PathHelper::getIncludePath('plugins/event_manager/data/event_registrants_class.php'));
@@ -282,6 +284,40 @@ check(cs_answer_count($survey->key, $buyer2->key) === 1,
 	'the second registrant gets their own answer row');
 check(cs_answer_count($survey->key, $buyer->key) === 1,
 	'the first registrant\'s answer is untouched');
+
+// ---------------------------------------------------------------------------
+section('Answered before the purchase');
+
+eb_settings();
+harness_defer(function () { EmailSender::$capture = null; });
+$event->set('evt_is_accepting_signups', true);
+$event->save();
+foreach (array('a free registration' => '0.00', 'one paid by card' => '20.00') as $what => $price) {
+	$slug = bin2hex(random_bytes(4));
+	$product = new Product(NULL);
+	foreach (array('pro_name' => harness_fixture_name('Asking ' . $slug), 'pro_link' => 'harnesstest-cs-' . $slug, 'pro_is_active' => true,
+		'pro_fulfillment_provider' => 'event_registration', 'pro_fulfillment_ref' => $event->key) as $field => $value) { $product->set($field, $value); }
+	$product->save();
+	$product->load();
+	harness_register_row('pro_products', 'pro_product_id', $product->key);
+	$version = new ProductVersion(NULL);
+	foreach (array('prv_pro_product_id' => $product->key, 'prv_version_name' => 'One', 'prv_version_price' => $price, 'prv_status' => 1,
+		'prv_price_type' => 'single') as $field => $value) { $version->set($field, $value); }
+	$version->save();
+	$version->load();
+	harness_register_row('prv_product_versions', 'prv_product_version_id', $version->key);
+
+	$person = make_user('CsBefore' . $slug);
+	eb_cart($person, array((int)$product->key), array('question_' . $question->key => 'I look forward to it'));
+	$said = eb_pay($person, eb_stripe());
+	foreach (new MultiSurveyAnswer(array('sva_usr_user_id' => $person->key)) as $kept) { harness_register_row('sva_survey_answers', 'sva_survey_answer_id', $kept->key); }
+	$q->execute(array($survey->key, $person->key));
+	$rows = $q->fetchAll(PDO::FETCH_ASSOC);
+	check($said['paid'] && count($rows) === 1 && $rows[0]['sva_answer'] === 'I look forward to it', $what . ' saves the answers for the survey\'s reports',
+		json_encode(array($said, $rows)));
+	$registrant = EventRegistrant::check_if_registrant_exists($person->key, $event->key);
+	check($registrant && $registrant->get('evr_survey_completed'), 'and marks the registration\'s survey completed');
+}
 
 $_SESSION = array();
 harness_finish();

@@ -854,20 +854,25 @@ check($res->redirect && strpos($res->redirect, 'cancel_error=1') !== false,
 $type_n->set('bty_send_native_emails', true);
 $type_n->save();
 $bk_mails = array();
-EmailSender::$capture = function ($m) use (&$bk_mails) { $bk_mails[] = 1; return true; };
+EmailSender::$capture = function ($template, $to, $vars, $message) use (&$bk_mails) { $bk_mails[] = $message->getHtmlBody(); return true; };
 $bk_admin = make_user('BkAdmin', 10);
 $bk_cancel = array(
-	'the host' => function ($b) use ($host_n) {
+	'the host' => function ($b, $reason = 'from a stale page') use ($host_n) {
 		bk_signin($host_n);
 		return (string)harness_call_logic('plugins/bookings/logic/my_bookings_logic.php', 'my_bookings_logic',
-			array('cancel_booking' => '1', 'bkn_booking_id' => $b->key, 'cancel_reason' => 'from a stale page'), 'POST')->redirect;
+			array('cancel_booking' => '1', 'bkn_booking_id' => $b->key, 'cancel_reason' => $reason), 'POST')->redirect;
 	},
-	'an admin' => function ($b) use ($bk_admin) {
+	'an admin' => function ($b, $reason = 'from a stale page') use ($bk_admin) {
 		bk_signin($bk_admin);
 		$_SESSION['permission'] = 10;
 		return (string)harness_call_logic('plugins/bookings/logic/admin_booking_logic.php', 'admin_booking_logic',
-			array('cancel_booking' => '1', 'bkn_booking_id' => $b->key, 'cancel_reason' => 'from a stale page'), 'POST')->redirect;
+			array('cancel_booking' => '1', 'bkn_booking_id' => $b->key, 'cancel_reason' => $reason), 'POST')->redirect;
 	},
+);
+require_once(__DIR__ . '/../../../tests/lib/page.php');
+$bk_forms = array(
+	'the host' => array('plugins/bookings/views/profile/my_bookings.php', array('uri' => '/profile/bookings/my_bookings', 'user' => (int)$host_n->key, 'level' => 0)),
+	'an admin' => array('plugins/bookings/admin/admin_booking.php', array('uri' => '/plugins/bookings/admin/admin_booking', 'get' => array('bkn_booking_id' => (int)$bn2->key), 'user' => (int)$bk_admin->key, 'level' => 10)),
 );
 foreach ($bk_cancel as $who => $cancel) {
 	foreach (array(
@@ -887,11 +892,26 @@ foreach ($bk_cancel as $who => $cancel) {
 	}
 	$bn2->set('bkn_status', Booking::BOOKING_STATUS_BOOKED);
 	SystemBase::rule_checked_write(function () use ($bn2) { $bn2->save(); });
+	list($html) = harness_page_in_child(...$bk_forms[$who]);
+	check(preg_match('~<label[^>]*>([^<]*)<br><input type="text" name="cancel_reason">~', $html, $m) === 1 && strpos($m[1], 'The invitee will read it') !== false,
+		"The form of $who says who reads the reason", $m[1] ?? substr(strip_tags($html), 0, 200));
 	$bk_mails = array();
 	$to = $cancel($bn2);
 	$bn2->load();
 	check(strpos($to, '_error') === false && (int)$bn2->get('bkn_status') === Booking::BOOKING_STATUS_CANCELED && count($bk_mails) === 1,
 		"One still booked is cancelled by $who, and its invitee is mailed once", $to . ' ' . count($bk_mails) . ' mails');
+	// The invitee reads the reason typed for this cancellation, and only that one.
+	foreach (array('I am <ill> & away' => 'Reason: I am  &amp; away<', '' => null) as $typed => $said) {
+		$bn2->set('bkn_status', Booking::BOOKING_STATUS_BOOKED);
+		$bn2->set('bkn_cancel_reason', 'an old private note');
+		SystemBase::rule_checked_write(function () use ($bn2) { $bn2->save(); });
+		$bk_mails = array();
+		$cancel($bn2, $typed);
+		$mail = (string)($bk_mails[0] ?? 'no mail');
+		check(count($bk_mails) === 1 && strpos($mail, 'an old private note') === false
+			&& ($said === null ? strpos($mail, 'Reason') === false : strpos($mail, $said) !== false),
+			$said === null ? "With no reason typed by $who, the mail gives none, though an old one is saved" : "A reason typed by $who is in the invitee's mail", $mail);
+	}
 }
 EmailSender::$capture = null;
 // The last one is cancelled: neither of the other two buttons of a stale admin page undoes that.

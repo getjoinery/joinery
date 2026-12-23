@@ -9,6 +9,7 @@
  * A question's field is question_N, as Question::output_question() names it;
  * what the order keeps of it is survey_q_N.
  *
+ * @version 1.4 - a registration's survey is marked completed only by a purchase that was asked it
  * @version 1.3 - a question a QuestionRequirement on the same product also asks is read as given, not as shown
  * @version 1.2 - reads the fields the form posts (question_N), ticked lists included; buying again changes the answers already there
  * @version 1.1 - EventRegistrant resolves by name; no require of the event plugin's file
@@ -116,9 +117,11 @@ class SurveyRequirement extends AbstractProductRequirement {
     public function post_purchase($data, $order_item, $user, $order) {
         $questions = $this->getSurveyQuestions();
         $survey_id = $this->config['survey_id'];
+        $asked = false;
 
         foreach ($questions as $question) {
             $field_name = 'survey_q_' . $question->key;
+            $asked = $asked || isset($data[$field_name]);
             $answer = trim((string)($data[$field_name]['answer'] ?? ''));
             if ($user && $answer !== '') {
                 SurveyAnswer::record($survey_id, $question->key, $user->key, $answer);
@@ -129,7 +132,7 @@ class SurveyRequirement extends AbstractProductRequirement {
         // evr_survey_completed column and the EventRegistrant class belong to the
         // event_manager plugin, so this only runs when that plugin is active —
         // which is exactly when a product carries an event survey requirement.
-        if (!empty($this->config['event_id']) && $user
+        if ($asked && !empty($this->config['event_id']) && $user
             && class_exists('PluginHelper') && PluginHelper::isPluginActive('event_manager')) {
             $registrant = EventRegistrant::check_if_registrant_exists($user->key, $this->config['event_id']);
             if ($registrant) {

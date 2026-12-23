@@ -13,6 +13,7 @@
  * nothing a node or a note said becomes a link. The only links here are the
  * plane's own pages by id.
  *
+ * @version 1.9 - the timeline names a warning that became critical
  * @version 1.8 - a note is set off by a line at its left, and dates and labels do not wrap
  * @version 1.7 - a tracked incident has no tick in the table and says where it is followed
  * @version 1.6 - the resolve note's script is assets/js/resolve-note.js (no inline script)
@@ -253,6 +254,9 @@ class IncidentViews {
 					break;
 				case IncidentEvent::KIND_REOPENED:
 					$line = '<strong>Came back.</strong>' . ($text !== '' ? ' ' . self::e($text) : '');
+					break;
+				case IncidentEvent::KIND_WORSENED:
+					$line = '<strong>Became critical.</strong>' . ($text !== '' ? ' ' . self::e($text) : '');
 					break;
 				case IncidentEvent::KIND_TRIAGE:
 					$to = (string)($data['to'] ?? '');

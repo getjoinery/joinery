@@ -3,6 +3,7 @@
  * .joinery-calgrid on the page, each reading its items and settings from its
  * own markup.
  *
+ * @version 1.1 - a cancelled item is struck through and pale, a tentative one has a dashed outline, and both say so in words
  * @version 1.0
  */
 (function(){
@@ -25,6 +26,8 @@
     }
     function startOfWeek(d){ var x = new Date(d); x.setDate(x.getDate() - x.getDay()); x.setHours(0,0,0,0); return x; }
     var DOW = ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
+    // An item that is not going to happen, or may not (the feed's `status`).
+    var STATUS_WORDS = { cancelled: 'Cancelled', tentative: 'Tentative' };
     var MONTHS = ['January','February','March','April','May','June','July','August','September','October','November','December'];
 
     function CalGrid(root){
@@ -126,6 +129,16 @@
         if (isPast) { el.className += ' is-past'; }
         el.style.setProperty('--chip-color', color);
         el.title = label + (it.location ? ' \u00b7 ' + it.location : '');
+        // The strike and the dashes are for the eye: a screen reader gets the word.
+        var word = STATUS_WORDS[it.status];
+        if (word) {
+            el.className += ' is-' + it.status;
+            el.title += ' \u00b7 ' + word;
+            var said = document.createElement('span');
+            said.className = 'jy-sr-only';
+            said.textContent = word + ': ';
+            el.appendChild(said);
+        }
         if (!it.all_day && s) {
             var tspan = document.createElement('span');
             tspan.className = 'calgrid-chip-time';

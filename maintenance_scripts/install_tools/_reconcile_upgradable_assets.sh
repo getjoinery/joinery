@@ -59,6 +59,8 @@ fi
 
 echo "[sync] Syncing upgradable assets from ${UPGRADE_SOURCE}..."
 
+FETCHED=0
+
 # Download upgradable items registered in the local DB that are missing from disk.
 # Args: TYPE_LABEL (plugin|theme)  TARGET_DIR  SQL_QUERY
 sync_items() {
@@ -92,6 +94,7 @@ sync_items() {
                 | sed 's/^/[sync]   /' \
             && [ -d "${target_dir}/${name}" ]; then
             echo "[sync] Installed ${name}"
+            FETCHED=1
         else
             echo "[sync] Did not install ${name}"
         fi
@@ -103,6 +106,17 @@ sync_items "plugin" "${PUBLIC_HTML}/plugins" \
 
 sync_items "theme"  "${PUBLIC_HTML}/theme" \
     "SELECT thm_name FROM thm_themes WHERE thm_receives_upgrades = true AND thm_status IS DISTINCT FROM 'uninstalled'"
+
+# update_database ran just before this with those files missing: it switched
+# off a plugin that was on, and the page blocks of a theme. Run again, it
+# switches them back on (PluginManager::sync(), ThemeManager::sync()). As the
+# web user, for it loads the plugins' code.
+if [ "$FETCHED" = 1 ]; then
+    echo "[sync] Running update_database again, for the files that are back"
+    (cd "$PUBLIC_HTML" && \
+        runuser -u www-data -- env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/var/www LANG=C.UTF-8 php "$PUBLIC_HTML/utils/update_database.php" >/dev/null 2>&1) \
+        || echo "[sync] WARNING: update_database did not finish; what it switched off comes back on at its next run"
+fi
 
 echo "[sync] Upgradable asset sync complete"
 exit 0

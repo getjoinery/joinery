@@ -186,7 +186,12 @@ $err = pkt_throws(function () use ($sign_in, $es, $owner) { $sign_in($es, $owner
 check($err === null, 'a sign-count that goes backwards is logged, not refused');
 
 $err = pkt_throws(function () use ($sign_in, $es, $owner) { $sign_in($es, $owner, array('flags' => FLAG_UP)); });
-check($err === null, 'sign-in without user verification is accepted (sign-in asks for preferred)', (string)$err);
+check(strpos((string)$err, 'did not check that it is you') !== false, 'sign-in without user verification is refused for an account with a password', (string)$err);
+check((new PasskeyService())->getAuthenticationOptions()['userVerification'] === 'required', 'and that browser is asked again with verification required');
+$err = pkt_throws(function () use ($sign_in, $es, $owner) { $sign_in($es, $owner); });
+check($err === null, 'which signs it in', (string)$err);
+DbConnector::get_instance()->get_db_link()->prepare("DELETE FROM pks_passkey_ceremonies WHERE pks_session_id = ? AND pks_kind = 'must_verify'")
+	->execute(array(session_id()));
 
 $err = pkt_throws(function () use ($sign_in, $es, $owner) { $sign_in($es, $owner, array('user_handle' => '')); });
 check($err === null, 'an empty user handle is skipped, not refused', (string)$err);

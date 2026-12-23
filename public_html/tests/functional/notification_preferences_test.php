@@ -28,11 +28,12 @@
  *  - push follows the alert: on wherever the alert is on, until unticked;
  *  - a topic subscription belongs to someone who may follow the topic: a member
  *    cannot save one by any door, one kept by an admin who stepped down or was
- *    disabled delivers nothing, and a closed account gets nothing even when it
- *    is named.
+ *    disabled delivers nothing, and a closed or disabled account gets nothing
+ *    even when it is named.
  *
  * Run: php tests/run.php test-db --filter=notification_preferences
  *
+ * @version 1.3 - a disabled account gets nothing, even when a signal names it
  * @version 1.2 - who may hold a topic subscription; closed accounts
  * @version 1.1 - each state carries push
  */
@@ -269,11 +270,12 @@ try {
 	check($got($closed) === array(false, false), 'nor one whose account is closed');
 
 	// ------------------------------------------------------------------
-	section('A closed account gets nothing, even when it is named');
+	section('A closed or disabled account gets nothing, even when it is named');
 	if ($about !== null) {
-		list($bell, $mail) = $reached($about, array('recipients' => array((int)$member->key, (int)$steps->key, (int)$closed->key)));
+		list($bell, $mail) = $reached($about, array('recipients' => array((int)$member->key, (int)$steps->key, (int)$closed->key, (int)$blocked->key)));
 		check($got($member) === array(true, true) && $got($steps)[0], 'the members a signal names hear it', json_encode(array($about, $bell, $mail)));
 		check($got($closed) === array(false, false), 'the closed account does not');
+		check($got($blocked) === array(false, false), 'nor does the disabled one');
 	} else {
 		harness_skip('a signal that names its people', 'none active here');
 	}

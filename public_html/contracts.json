@@ -89,6 +89,24 @@
             "class": { "kind": "class", "required": true }
         }
     },
+    "content_versions": {
+        "summary": "keeps earlier versions of a kind of record",
+        "status": "internal",
+        "unique": "type",
+        "reserved": ["email", "email_template", "agent_file"],
+        "fields": {
+            "type": { "kind": "text", "required": true }
+        }
+    },
+    "record_kinds": {
+        "summary": "has a kind of record the site keeps attachments, reactions or history for",
+        "status": "internal",
+        "unique": "type",
+        "reserved": ["user", "file", "folder", "video", "group", "conversation", "message", "subscription_tier", "admin", "admin_action", "email", "email_template", "agent_file"],
+        "fields": {
+            "type": { "kind": "text", "required": true }
+        }
+    },
     "header_menu_item": {
         "summary": "adds an item to the public page header",
         "status": "internal",
@@ -334,7 +352,8 @@
             "class":  { "kind": "class",  "required": true },
             "offers": { "kind": "method", "required": true,  "of": "class" },
             "notice": { "kind": "method", "required": false, "of": "class" },
-            "live":   { "kind": "method", "required": false, "of": "class" }
+            "live":   { "kind": "method", "required": false, "of": "class" },
+            "paid":   { "kind": "method", "required": false, "of": "class" }
         }
     },
     "upload_purpose": {

@@ -5,6 +5,8 @@
  * Data model for the scheduled tasks system. Rows are created when
  * an admin activates a discovered task, not via migrations.
  *
+ * @version 1.5.0 - the site's backup counts a slot by its own date (FILLS_EVERY_SLOT, newest_slot()): one due just before
+ *                  midnight, or whose machine was busy until after it, runs late; it was skipped. is_weekly()
  * @version 1.4.1 - resolve_task_file() requires a class name (unseal_daemon.md C3)
  * @version 1.4.0
  */
@@ -43,6 +45,37 @@ class ScheduledTask extends SystemBase {
 	);
 
 	/**
+	 * Tasks that are run for every slot, late rather than never: one stays due
+	 * after midnight, until a run after the slot. The rest look at today's time
+	 * only, so that a report is not sent on a day it is not for.
+	 */
+	const FILLS_EVERY_SLOT = array('BackupRun');
+
+	/**
+	 * Whether it runs once a week. A weekly task with no day chosen runs daily.
+	 */
+	public function is_weekly(): bool {
+		$day = $this->get('sct_schedule_day_of_week');
+		return $this->get('sct_frequency') === 'weekly' && $day !== null && $day !== '';
+	}
+
+	/** Whether this daily or weekly task is one that is run for every slot. */
+	private function fills_every_slot(): bool {
+		return in_array($this->get('sct_task_class'), self::FILLS_EVERY_SLOT, true);
+	}
+
+	/** When a daily or weekly task's newest slot at or before $now was, in $now's time zone. */
+	private function newest_slot(DateTime $now): DateTime {
+		$slot = new DateTime($now->format('Y-m-d') . ' ' . ($this->get('sct_schedule_time') ?: '00:00:00'), $now->getTimezone());
+		$weekly = $this->is_weekly();
+		$day = max(0, min(6, (int)$this->get('sct_schedule_day_of_week')));
+		while ($slot > $now || ($weekly && (int)$slot->format('w') !== $day)) {
+			$slot->modify('-1 day');
+		}
+		return $slot;
+	}
+
+	/**
 	 * Check whether this task is due to run.
 	 *
 	 * Behavior depends on sct_frequency:
@@ -50,6 +83,7 @@ class ScheduledTask extends SystemBase {
 	 * - hourly: Due if not already run in the current hour
 	 * - daily: Due if past schedule time and not already run today
 	 * - weekly: Due if correct day of week, past schedule time, not run today
+	 * - daily or weekly, and in FILLS_EVERY_SLOT: due if not run since its newest slot
 	 *
 	 * @return bool
 	 */
@@ -88,6 +122,10 @@ class ScheduledTask extends SystemBase {
 				return false;
 			}
 			return true;
+		}
+
+		if ($this->fills_every_slot()) {
+			return $last_run_dt === null || $last_run_dt < $this->newest_slot($now);
 		}
 
 		// weekly: check day of week
@@ -158,6 +196,14 @@ class ScheduledTask extends SystemBase {
 			}
 			// Due this hour
 			return $current_hour;
+		}
+
+		if ($this->fills_every_slot()) {
+			$slot = $this->newest_slot($now);
+			if ($last_run_dt && $last_run_dt >= $slot) {
+				$slot->modify($this->is_weekly() ? '+7 days' : '+1 day');
+			}
+			return $slot;
 		}
 
 		if ($frequency === 'daily') {

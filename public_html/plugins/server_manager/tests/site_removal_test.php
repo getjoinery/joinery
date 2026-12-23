@@ -151,6 +151,16 @@ $other_site->set('odi_subscription_cancelled_time', gmdate('Y-m-d H:i:s', time()
 $other_site->set('odi_subscription_status', 'canceled');
 $other_site->save();
 check(SiteRemoval::bundle_cancellable((int)$bundle->key), 'once that one has ended, it is');
+$bundle->set('odi_subscription_status', 'suspended');
+$bundle->set('odi_subscription_cancelled_time', gmdate('Y-m-d H:i:s', time() - 60));
+$bundle->save();
+check(SiteRemoval::bundle_cancellable((int)$bundle->key), 'so is one PayPal has only suspended, which it could take up again');
+$bundle->set('odi_subscription_status', 'canceled');
+$bundle->save();
+check(!SiteRemoval::bundle_cancellable((int)$bundle->key), 'and one that is cancelled is not cancelled again');
+$bundle->set('odi_subscription_status', 'active');
+$bundle->set('odi_subscription_cancelled_time', null);
+$bundle->save();
 $bundle->set('odi_subscription_cancel_at_period_end', true);
 $bundle->save();
 check(strpos(SiteRemoval::question($later), 'subscription is cancelled') === false, 'a bundle already ending is not said to be cancelled');

@@ -30,6 +30,11 @@
  * within a tick of every fire point, would claim each one first and the sealed
  * half of a mixed clock recipe would never run at all.
  *
+ * The arrival frequency has no fire point: it is due whenever the job reports
+ * unhandled items. A run that fails before it judges any leaves them all there,
+ * so after a failure the next automatic run waits, longer each time and never
+ * more than an hour, until a run gets somewhere (failureWait()).
+ *
  * Fire points are computed in UTC from the stored UTC time, so a local
  * schedule drifts by an hour across a DST boundary — the same trade-off the
  * schedule column has always carried.
@@ -37,6 +42,7 @@
  * The stored day of week is UTC's too, so the day and the time are only ever
  * converted together: localDayTime() for a page, utcDayTime() for a save.
  *
+ * @version 1.3.0 - an arrival recipe whose runs fail waits longer after each failure, up to an hour
  * @version 1.2.0 - localDayTime() and utcDayTime(): a weekly schedule's day moves with its time
  * @version 1.1.0
  */
@@ -57,6 +63,11 @@ class RecipeSchedule {
 
 	/** The frequencies answered from a fire point. */
 	const CLOCK_FREQUENCIES = array(self::FREQ_HOURLY, self::FREQ_DAILY, self::FREQ_WEEKLY);
+
+	/** What an arrival recipe waits after one failed run, in seconds. Each
+	 *  failure in a row doubles it, up to the longest wait. */
+	const FIRST_FAILURE_WAIT   = 60;
+	const LONGEST_FAILURE_WAIT = 3600;
 
 	/**
 	 * Not a stored value — what the UI and both schedulers call a recipe that
@@ -102,14 +113,18 @@ class RecipeSchedule {
 	 *
 	 * $posture is a PipelineJobInterface::POSTURE_* constant — cron asks about
 	 * the standard subset of the binding, the in-window drain about the sealed
-	 * one. For the arrival frequency dueness IS the job's own answer about
-	 * unhandled items; for a clock frequency the posture decides which runs
+	 * one. For the arrival frequency dueness is the job's own answer about
+	 * unhandled items, held back for a while after a failed run
+	 * (failureWait()); for a clock frequency the posture decides which runs
 	 * can have satisfied the fire point (satisfyingTriggers()).
+	 *
+	 * Only automatic runs ask here. Run Now queues its row without asking.
 	 */
 	public static function isDue(Recipe $recipe, string $posture, string $now_utc): bool {
 		$freq = self::frequencyOf($recipe);
 		if ($freq === self::FREQ_ARRIVAL) {
-			return self::hasArrivals($recipe, $posture);
+			return self::hasArrivals($recipe, $posture)
+				&& self::failureWait($recipe, $posture, $now_utc) === 0;
 		}
 		if (!self::isClockFrequency($freq)) {
 			return false;
@@ -141,6 +156,67 @@ class RecipeSchedule {
 			return array(RecipeRun::TRIGGER_WINDOW);
 		}
 		return null;
+	}
+
+	/**
+	 * How many more seconds an arrival recipe is held back after failed runs:
+	 * 0 when its last run got somewhere, or once the wait is over.
+	 *
+	 * Read from the run history: the failures in a row since the last run that
+	 * got somewhere, counted from the end of the latest. A run got somewhere
+	 * when it succeeded, or when it judged at least one item before it stopped
+	 * (a full batch that used up its token budget): what it judged is off the
+	 * list, so the next run does not repeat it. A run that never began, because
+	 * the recipe is over its monthly cap, is a failure like any other. A
+	 * cancelled run says nothing either way.
+	 *
+	 * On a MIXED binding a window run and a worker's run read different halves,
+	 * so each posture counts its own: trouble with the sealed half does not hold
+	 * back the mail a worker can read.
+	 */
+	public static function failureWait(Recipe $recipe, string $posture, string $now_utc): int {
+		if (!$recipe->key) {
+			return 0;
+		}
+		$triggers = $posture === PipelineJobInterface::POSTURE_STANDARD
+			? array(RecipeRun::TRIGGER_SCHEDULE, RecipeRun::TRIGGER_MANUAL)
+			: self::satisfyingTriggers($recipe, $posture);
+
+		// Past this many failures the wait is the longest one whatever came before.
+		$enough = 1 + (int)ceil(log(self::LONGEST_FAILURE_WAIT / self::FIRST_FAILURE_WAIT, 2));
+		$ended = array(RecipeRun::STATUS_SUCCESS, RecipeRun::STATUS_FAILED, RecipeRun::STATUS_TIMEOUT,
+			RecipeRun::STATUS_SKIPPED, RecipeRun::STATUS_INCOMPLETE);
+		$sql = "SELECT COALESCE(rcr_completed_time, rcr_started_time) AS ended,
+			       (rcr_status = ? OR EXISTS (SELECT 1 FROM aip_recipe_item_log
+			            WHERE aip_rcp_recipe_id = rcr_rcp_recipe_id
+			              AND aip_rcr_recipe_run_id = rcr_recipe_run_id
+			              AND aip_status = ?))::int AS got_somewhere
+			  FROM rcr_recipe_runs
+			 WHERE rcr_rcp_recipe_id = ?
+			   AND rcr_delete_time IS NULL
+			   AND rcr_status IN (" . implode(',', array_fill(0, count($ended), '?')) . ")";
+		$params = array_merge(array(RecipeRun::STATUS_SUCCESS, AipRecipeItemLog::STATUS_DONE, (int)$recipe->key), $ended);
+		if ($triggers !== null) {
+			$sql .= " AND rcr_trigger IN (" . implode(',', array_fill(0, count($triggers), '?')) . ")";
+			$params = array_merge($params, $triggers);
+		}
+		$q = DbConnector::get_instance()->get_db_link()->prepare($sql . " ORDER BY rcr_recipe_run_id DESC LIMIT " . $enough);
+		$q->execute($params);
+
+		$failures = 0;
+		$last_ended = 0;
+		foreach ($q->fetchAll(PDO::FETCH_ASSOC) as $run) {
+			if ((int)$run['got_somewhere'] === 1) {
+				break;
+			}
+			$failures++;
+			$last_ended = max($last_ended, (int)strtotime($run['ended'] . ' UTC'));
+		}
+		if ($failures === 0) {
+			return 0;
+		}
+		$wait = min(self::LONGEST_FAILURE_WAIT, self::FIRST_FAILURE_WAIT * 2 ** ($failures - 1));
+		return max(0, $last_ended + $wait - (int)strtotime($now_utc . ' UTC'));
 	}
 
 	/**

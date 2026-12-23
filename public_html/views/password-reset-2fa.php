@@ -47,8 +47,11 @@
 
         <?php if (!empty($page_vars['has_passkey']) && $passkeys_enabled): ?>
             <?php if (!empty($page_vars['has_totp'])): ?><p class="jy-auth-hint jy-mt-2">or</p><?php endif; ?>
+            <?php if (!empty($page_vars['touch_only'])): ?>
+            <p><?php echo htmlspecialchars(Passkey::TOUCH_ONLY_WORDS . ' ' . Passkey::TOUCH_ONLY_ADMIN); ?></p>
+            <?php endif; ?>
             <div class="jy-mt-2">
-                <button type="button" class="btn btn-secondary jy-w-full" id="pwreset-2fa-passkey-btn">Confirm with another passkey</button>
+                <button type="button" class="btn btn-secondary jy-w-full" id="pwreset-2fa-passkey-btn"><?php echo !empty($page_vars['touch_only']) ? 'I have set a PIN on this key' : 'Confirm with another passkey'; ?></button>
             </div>
         <?php endif; ?>
 

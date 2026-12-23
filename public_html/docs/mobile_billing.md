@@ -113,6 +113,11 @@ is answered 200 and logged with the reason: no later delivery could find it. An
 App Store notification signed before one already handled for the same
 subscription is left alone (`WebhookLog::overtaken()`).
 
+A notification that never comes is caught by the daily `ReconcileSubscriptions`
+task: it asks Apple or Google about each subscription still recorded as running
+past the day it was paid to (`MobileSubscriptionReconciler`). A store that gives
+no answer ends nothing.
+
 Event handling lives in `plugins/store/includes/MobileBilling.php`
 (`applyAppStoreEvent` / `applyPlayEvent`), shared with the claim actions:
 

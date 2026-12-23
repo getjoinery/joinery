@@ -16,12 +16,18 @@
  *     split forbids). So the response demands the second factor first; the
  *     browser runs it against /password-reset-2fa, then completes.
  *
+ * An account whose keys can only be touched (SessionControl::only_touch_factors())
+ * is not reset by a touch alone. Password sign-in and the set-up of an
+ * authenticator app take that touch beside the password, so whoever found the key
+ * would choose the password too and hold both.
+ *
  * No session is opened: a reset must NOT leave a passkey-only login standing —
  * least of all for a vault holder, for whom sole passkey sign-in is disabled
  * account-wide. What the browser's session held is dropped, and a second factor
  * still owed leaves a scoped, expiring reset ticket in it. Authorization always
  * completes on /password-reset-2.
  *
+ * @version 1.6 - a touch alone does not reset the password of an account whose keys can only be touched
  * @version 1.5 - no session is opened and thrown away; an account whose email is unconfirmed may still reset
  * @version 1.4 - the session id changes through SessionGuard::rotate()
  * @version 1.3 - the reset ticket names the passkey that was verified, from its own row, not the id the browser sent
@@ -69,13 +75,20 @@ function password_reset_passkey_verify_logic(array $input): LogicResult {
 	// would make the same passkey look like a second one at the next step.
 	$used_cred = $service->verifiedCredentialId();
 	$second    = PasswordResetAuthorizers::secondFactorRequirement($user, $used_cred);
+	$second_owed = $is_vault && $second['needs'];
+
+	if (!$second_owed && !$service->answerWasVerified()
+			&& SessionControl::get_instance()->only_touch_factors($user)) {
+		RequestLogger::log('password_reset', 'passkey_verify', false, ['user_id' => $uid]);
+		return LogicResult::error(Passkey::TOUCH_ONLY_WORDS . ' Reset your password by email instead, or ask this site\'s administrator to help you.');
+	}
 
 	// Whoever this browser was signed in as, the reset starts from an empty
 	// session with an id of its own.
 	$_SESSION = array();
 	SessionGuard::rotate();
 
-	if ($is_vault && $second['needs']) {
+	if ($second_owed) {
 		// Stash a scoped, expiring ticket: passkey proven, second factor pending.
 		$_SESSION['pwreset_pk_user_id']  = $uid;
 		$_SESSION['pwreset_pk_used_cred'] = $used_cred;

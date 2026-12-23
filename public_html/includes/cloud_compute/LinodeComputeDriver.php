@@ -6,6 +6,7 @@
  * instances it creates are billed by Linode to the customer. Requires the
  * 'linodes:read_write' OAuth scope.
  *
+ * @version 1.29 - CloudInstancesByLabel: the instances holding a label
  * @version 1.28 - the transfer check reads an instance's locks from v4beta, the only version that answers them; locks it
  *                cannot read are a blocker, not a pass
  * @version 1.27 - regionSupportsMetadata() reads the region answer regionInfo() keeps: one request per region, not two per create
@@ -76,7 +77,7 @@ use GuzzleHttp\Client;
 use GuzzleHttp\Exception\GuzzleException;
 use GuzzleHttp\Exception\RequestException;
 
-class LinodeComputeDriver implements CloudComputeProvider, CloudInstanceTransfers, CloudAddressSwap, CloudAccountIdentity, CloudMachineTransfer, CloudAccountCleanup, CloudRegionFacts, CloudProviderEvents, CloudVolumeFacts, CloudKeyExpiry, CloudInstanceTypes, CloudTokenScopes, CloudFirstBootScript, CloudRebuildFirstBoot {
+class LinodeComputeDriver implements CloudComputeProvider, CloudInstanceTransfers, CloudAddressSwap, CloudAccountIdentity, CloudInstancesByLabel, CloudAccountCleanup, CloudRegionFacts, CloudProviderEvents, CloudVolumeFacts, CloudKeyExpiry, CloudInstanceTypes, CloudTokenScopes, CloudFirstBootScript, CloudRebuildFirstBoot {
 
 	const API_BASE = 'https://api.linode.com/v4/';
 
@@ -397,6 +398,10 @@ class LinodeComputeDriver implements CloudComputeProvider, CloudInstanceTransfer
 			$page++;
 		} while ($page <= $pages);
 		return $out;
+	}
+
+	public function instancesLabelled(string $label): array {
+		return array_values(array_filter($this->listInstances(), function ($i) use ($label) { return $i['label'] === $label; }));
 	}
 
 	/**

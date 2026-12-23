@@ -273,6 +273,8 @@ Plugin deletion rules are registered/removed through PluginManager lifecycle ope
 2. **Plugin Deactivate**: `PluginManager::deactivate()` (`onDeactivate()`) removes rules for that plugin
 3. **Plugin Uninstall**: `PluginManager::uninstall()` removes rules for that plugin
 
+Uninstall drops a plugin's tables whole, so no rule and no `permanent_delete()` runs for its rows. What those records left in core's shared tables, which name a record by kind and number, is deleted by `PluginSharedRows::clear()` for the kinds the plugin's manifest declares. See [Kinds of record in shared tables](plugin_developer_guide.md#kinds-of-record-in-shared-tables).
+
 ### Manual Registration
 
 To manually register deletion rules for all active plugins:
@@ -368,7 +370,7 @@ class User extends SystemBase {
 
 **Important**: Custom methods should call `parent::permanent_delete()` to use the deletion system.
 
-A model that saves versions of itself (`ContentVersion::NewVersion()` in its `save()`) deletes through `ContentVersion::delete_with()`, so the versions, which hold the record's text, go with it. A version names its record by kind and id, so no deletion rule reaches it:
+A model that saves versions of itself (`ContentVersion::NewVersion()` in its `save()`) deletes through `ContentVersion::delete_with()`, so the versions, which hold the record's text, go with it. A version names its record by kind and id, so no deletion rule reaches it. A plugin's kind is also declared in its `plugin.json` (`contracts.content_versions`), so an uninstall deletes the versions too:
 
 ```php
 function permanent_delete($debug = false) {

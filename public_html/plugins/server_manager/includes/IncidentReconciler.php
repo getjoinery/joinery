@@ -9,7 +9,8 @@
  *     one incident, not one per flap), and tell the superadmins; a source
  *     that is an IncidentSourceEveryOccurrenceNew always opens a new one;
  *   - it holds and one is active: refresh its title, severity and detail when
- *     they changed, with no event and no notice;
+ *     they changed, with no event and no notice, except that a warning which
+ *     became critical tells the superadmins (worsened);
  *   - it is gone and one is active: clear it, with an event.
  * Then a cleared incident nobody had settled (new, or snoozed) is resolved,
  * saying it cleared before anyone looked: needs-you holds only what is still
@@ -40,13 +41,15 @@
  * Only a scheduled task runs this (ReconcileIncidents): a page view never
  * writes. One advisory lock, so two overlapping ticks never open twice.
  *
- * Notification: one signal per open, per reopen and per unproven fix sent back, never per tick:
+ * Notification: one signal per open, per reopen, per rise from warning to critical
+ * and per unproven fix sent back, never per tick:
  * incident.opened for a warning, incident.opened_critical for a critical one,
  * each addressed to every superadmin. Notify gives each the bell, and email
  * by the signal's default (critical: on) or their own preference. A node
  * whose alerts are off (ManagedNode::sends_alerts()) sends neither: its
  * incidents open and wait in the inbox.
  *
+ * @version 1.16 - an open warning that becomes critical tells the superadmins, once a day at most (worsened)
  * @version 1.15 - a disabled node is still asked about plane:agent_left_unasked while nobody has answered for its goodbye
  * @version 1.14 - a node whose agent moved away is asked only the sources that need no agent
  *                (IncidentSourceWithoutAgent); what the others had open there is cleared, saying why
@@ -78,6 +81,9 @@ class IncidentReconciler {
 
 	/** How long a fix waits for its condition to clear before it is news again. A day covers nightly jobs. */
 	const PROOF_WINDOW = 86400;
+
+	/** An incident called critical this recently is not called critical again when it falls back and rises. */
+	const WORSENED_WINDOW = 86400;
 
 	/** The timeline's words when a cleared incident nobody had settled is resolved. */
 	const SETTLED_TEXT = 'It cleared before anyone looked, so nothing needs doing.';
@@ -159,7 +165,7 @@ class IncidentReconciler {
 						$counts[self::open_or_reopen($node, $source->name(), $verdict,
 							$source instanceof IncidentSourceEveryOccurrenceNew)]++;
 					} elseif ($verdict !== null) {
-						if (self::refresh($active, $verdict)) {
+						if (self::refresh($active, $verdict, $node)) {
 							$counts['refreshed']++;
 						}
 					} elseif ($active !== null) {
@@ -332,7 +338,7 @@ class IncidentReconciler {
 			$recent->set('inc_last_seen_time', $now);
 			$recent->save();
 			IncidentEvent::record((int)$recent->key, IncidentEvent::KIND_REOPENED, $now, null,
-				'It came back within an hour of clearing.', array('triage_was' => $was));
+				'It came back within an hour of clearing.', array('triage_was' => $was, 'severity' => (string)$recent->get('inc_severity')));
 			if ($followed) {
 				Tracking::note(IncidentTracking::SOURCE, (string)(int)$recent->key,
 					'It came back on ' . self::node_label($node) . ' at ' . gmdate('H:i') . ' UTC, within an hour of clearing.');
@@ -356,13 +362,14 @@ class IncidentReconciler {
 		$inc->set('inc_last_seen_time', $now);
 		self::apply_verdict($inc, $verdict);
 		$inc->save();
-		IncidentEvent::record((int)$inc->key, IncidentEvent::KIND_OPENED, $now);
+		IncidentEvent::record((int)$inc->key, IncidentEvent::KIND_OPENED, $now, null, '', array('severity' => (string)$inc->get('inc_severity')));
 		self::notify($inc, $node, 'It started on ' . self::node_label($node) . ' at ' . gmdate('H:i') . ' UTC.');
 		return 'opened';
 	}
 
 	/** Refresh an active incident from the source's verdict. True when anything changed. */
-	private static function refresh(IncidentRecord $inc, array $verdict): bool {
+	private static function refresh(IncidentRecord $inc, array $verdict, ManagedNode $node): bool {
+		$was_critical = $inc->is_critical();
 		$before = array((string)$inc->get('inc_title'), (string)$inc->get('inc_severity'), self::detail_json($inc->get('inc_detail')));
 		self::apply_verdict($inc, $verdict);
 		$after = array((string)$inc->get('inc_title'), (string)$inc->get('inc_severity'), self::detail_json($inc->get('inc_detail')));
@@ -370,7 +377,39 @@ class IncidentReconciler {
 			return false;
 		}
 		$inc->save();
+		if (!$was_critical && $inc->is_critical()) {
+			self::worsened($inc, $node);
+		}
 		return true;
+	}
+
+	/**
+	 * An open warning became critical: a timeline line, and the superadmins are
+	 * told (where it is followed, when it is tracked; nobody, when it is
+	 * ignored). One that was already called critical within WORSENED_WINDOW, by
+	 * the notice of its opening or of an earlier rise, is not told again: a
+	 * condition moving back and forth across the line is one piece of news.
+	 */
+	private static function worsened(IncidentRecord $inc, ManagedNode $node): void {
+		foreach (array_reverse(IncidentEvent::for_incident((int)$inc->key)) as $ev) {
+			$kind = (string)$ev->get('ine_kind');
+			$critical = $kind === IncidentEvent::KIND_WORSENED
+				|| (in_array($kind, array(IncidentEvent::KIND_OPENED, IncidentEvent::KIND_REOPENED), true)
+					&& ($ev->data()['severity'] ?? '') === IncidentRecord::SEVERITY_CRITICAL);
+			if ($critical && strtotime((string)$ev->get('ine_time') . ' UTC') > time() - self::WORSENED_WINDOW) {
+				return;
+			}
+		}
+		IncidentEvent::record((int)$inc->key, IncidentEvent::KIND_WORSENED, gmdate('Y-m-d H:i:s'));
+		$text = 'It became critical on ' . self::node_label($node) . ' at ' . gmdate('H:i') . ' UTC.';
+		if ($inc->triage() === IncidentRecord::TRIAGE_IGNORED) {
+			return;
+		}
+		if (Tracking::open_link_for(IncidentTracking::SOURCE, (string)(int)$inc->key) !== null) {
+			Tracking::note(IncidentTracking::SOURCE, (string)(int)$inc->key, $text);
+			return;
+		}
+		self::notify($inc, $node, $text);
 	}
 
 	/**

@@ -99,7 +99,7 @@ See: docs/backups.md > Rotating the key
 
 From the first failure, every admin page shows superadmins a notice: when the run failed, which target, and the last line of the backup's output. The next successful backup clears it.
 
-A backup that cannot read part of the site fails and names the file, rather than storing an incomplete backup. The Backups page also warns when no backup has reached the bucket for two nights.
+A backup that cannot read part of the site fails and names the file, rather than storing an incomplete backup. The Backups page also warns when no backup has reached the bucket for two nights, or for nine days on a weekly schedule.
 
 See: docs/backups.md > Scheduling
 

@@ -23,6 +23,7 @@
  * The HTML is read with patterns, never a C parser: a rendered page carries
  * what members wrote, and the probe runs as root (specs/parser_jail.md).
  *
+ * @version 1.1 - a folder that goes while the code is read is passed over
  * @version 1.0
  */
 class PageOutline {
@@ -66,7 +67,9 @@ class PageOutline {
 			if (!is_dir($path)) { continue; }
 			$it = new RecursiveIteratorIterator(new RecursiveCallbackFilterIterator(
 				new RecursiveDirectoryIterator($path, FilesystemIterator::SKIP_DOTS),
-				function ($f) { return !($f->isDir() && in_array($f->getFilename(), array('vendor', 'tests', 'node_modules', 'docs'), true)); }));
+				function ($f) { return !($f->isDir() && in_array($f->getFilename(), array('vendor', 'tests', 'node_modules', 'docs'), true)); }),
+				// A folder gone since the walk saw it (a plugin's, while an upgrade swaps it) is passed over.
+				RecursiveIteratorIterator::LEAVES_ONLY, RecursiveIteratorIterator::CATCH_GET_CHILD);
 			foreach ($it as $f) {
 				$name = $f->getFilename();
 				if (substr($name, -4) === '.php') {

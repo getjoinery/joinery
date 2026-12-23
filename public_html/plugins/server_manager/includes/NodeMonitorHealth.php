@@ -13,6 +13,8 @@
  * It also reports backup recovery problems on this management node
  * (backup_recovery_problems), which the dashboard shows.
  *
+ * @version 1.40 - how long backups may be apart is BackupSafety::backup_gap_days(), asked by the node's schedule; a run
+ *                 that does not wait for its slot (FleetBackupPolicy::is_due()) is not said to be scheduled for it
  * @version 1.39 - a node backed up from here whose clean-ups have not finished for days says so (kind uncleaned)
  * @version 1.38 - a node's run history is read without the runs that never started: a night of busy tries pushed the
  *                 failure before them out of the runs read, and the card lost its reason and its count
@@ -1004,8 +1006,14 @@ class NodeMonitorHealth {
 		// A daily node that missed one night starts its next run exactly two days
 		// after its last success, and that run needs time to finish before the
 		// node counts as stopped.
-		$window = ($policy['frequency'] === 'weekly') ? (9 * 86400) : (2 * 86400 + self::RUN_GRACE_SECONDS);
-		$next_run = FleetBackupPolicy::next_run_text($policy, (string)$node->get('mgn_slug'));
+		$window = BackupSafety::backup_gap_days($policy['frequency']) * 86400
+			+ ($policy['frequency'] === 'weekly' ? 0 : self::RUN_GRACE_SECONDS);
+		// A node with no run since its newest slot does not wait for the next one.
+		$slug = (string)$node->get('mgn_slug');
+		$next_run = FleetBackupPolicy::next_run_text($policy, $slug);
+		$next_run = !$last || strtotime($last . ' UTC') < FleetBackupPolicy::newest_slot($policy, $slug, time())
+			? 'starts as soon as the node is free, and later ones are scheduled for ' . $next_run
+			: 'is scheduled for ' . $next_run;
 
 		if (!$last) {
 			// Never yet, which is normal until its first run is over and a real
@@ -1013,7 +1021,7 @@ class NodeMonitorHealth {
 			$age = max($resumed, (int)strtotime((string)$node->get('mgn_create_time') . ' UTC'));
 			if ((time() - $age) < $window) {
 				return self::kind(self::result('backups', 'No backup yet',
-					'This node has not been backed up from here yet. Its first run is scheduled for ' . $next_run . '.', false), 'ok')
+					'This node has not been backed up from here yet. Its first run ' . $next_run . '.', false), 'ok')
 					+ array('reason' => self::NEXT_RUN_DUE);
 			}
 			return self::kind(self::result('backups', 'Never backed up',
@@ -1064,7 +1072,7 @@ class NodeMonitorHealth {
 		// for as a new node's first is, and nothing is said of the time between.
 		if ($resumed > (int)strtotime($last . ' UTC') && time() - $resumed < $window) {
 			return self::kind(self::result('backups', 'Next backup is scheduled',
-				'Backups of this node were off or not possible until ' . self::humanize(time() - $resumed) . ' ago. The next run is scheduled for '
+				'Backups of this node were off or not possible until ' . self::humanize(time() - $resumed) . ' ago. The next run '
 				. $next_run . '. The last one before that was '
 				. self::humanize($age) . ' ago.', false), 'ok') + array('reason' => self::NEXT_RUN_DUE);
 		}
@@ -1116,8 +1124,8 @@ class NodeMonitorHealth {
 	 *                   to the end, or a rehearsal did not restore. A problem,
 	 *                   in the node's own words, surfaced exactly like a failed
 	 *                   backup and never acted on automatically.
-	 *   stale           the last pass is older than a day past the verify
-	 *                   interval (FleetBackupPolicy::verify_alarm_days()). A
+	 *   stale           the last pass is older than the node's schedule allows
+	 *                   (FleetBackupPolicy::verify_alarm_days()). A
 	 *                   problem: the schedule should have verified again by now,
 	 *                   and retention is keeping every backup since that pass.
 	 *   never           information for the same number of days after the

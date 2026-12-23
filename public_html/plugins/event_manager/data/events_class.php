@@ -394,65 +394,55 @@ function get_leader() {
 
 	}
 	
+	/**
+	 * Register a person for this event, or carry on the registration they
+	 * have. Whether they may, and whether there is a place, is asked before
+	 * this (EventRegistrationFulfillment).
+	 *
+	 * With $days_until_expire the access is timed. Days bought while an earlier
+	 * access still runs are added to its end; once that has passed they start
+	 * now. A purchase without days gives access with no end, and access with
+	 * no end keeps having none.
+	 *
+	 * A registration belongs to the order line that made it, or that brought it
+	 * back after it ran out: that line's refund ends it. A line that adds to one
+	 * still running does not take it over, whoever gave it.
+	 */
 	function add_registrant($usr_user_id, $order_item=NULL, $bundle_id=NULL, $days_until_expire=NULL){
-		$order = NULL;
-		if($order_item){
-			$order = $order_item->get_order();
-		}
-		
-		if($event_registrant = EventRegistrant::check_if_registrant_exists($usr_user_id, $this->get('evt_event_id'))){
-			//PLAIN PERMANENT PURCHASES GET PRIORITY, THEN BUNDLES AND SUBSCRIPTIONS
-			if($order_item && !$order_item->get('odi_is_subscription') && !$bundle_id){
-				//STRAIGHT PURCHASE...REPLACE OLD ORDER WITH NEW INFO
-				$event_registrant->set('evr_ord_order_id', $order->key);
-				$event_registrant->set('evr_odi_order_item_id', $order_item->key);
-				$event_registrant->set('evr_grp_group_id', NULL);
-			}
-			
-			//IF THE REGISTRANT HAD EXPIRED, SET A NEW EXPIRATION DATE OR REMOVE EXPIRATION DATE
-			if($event_registrant->get('evr_expires_time') && $event_registrant->get('evr_expires_time') < date("Y-m-d H:i:s")){
-				if($days_until_expire){
-					$date = new DateTime();
-					$date->add(new DateInterval('P'.$days_until_expire.'D'));
-					$event_registrant->set('evr_expires_time', $date->format('Y-m-d H:i:s'));	
-				}
-				else{
-					$event_registrant->set('evr_expires_time', NULL);
-				}
-			}
-			
-			//AN ORDERLESS CALL (FREE REGISTRATION PATH) MUST NOT TOUCH THE ORDER
-			//LINKAGE — SETTING IT FROM A NULL ORDER WIPED THE PAID ORDER ID
-			if($order){
-				$event_registrant->set('evr_ord_order_id', $order->key);
-			}
-			$event_registrant->save();
-			return $event_registrant;
-		}
-		else{
+		$days = (int)$days_until_expire;
+		$now = gmdate('Y-m-d H:i:s');
+
+		$event_registrant = EventRegistrant::check_if_registrant_exists($usr_user_id, $this->get('evt_event_id'));
+		$is_new = !$event_registrant;
+		if($is_new){
 			$event_registrant = new EventRegistrant(NULL);
 			$event_registrant->set('evr_usr_user_id', $usr_user_id);
-			
-			if($bundle_id){
-				$event_registrant->set('evr_grp_group_id', $bundle_id);
-			}
-			
-			if($order){
-				$event_registrant->set('evr_ord_order_id', $order->key);
-				$event_registrant->set('evr_odi_order_item_id', $order_item->key);
-			}
-			$event_registrant->set('evr_evt_event_id', $this->get('evt_event_id'));		
+			$event_registrant->set('evr_evt_event_id', $this->get('evt_event_id'));
+		}
+		$until = (string)$event_registrant->get('evr_expires_time');
+		$ran_out = $until !== '' && $until < $now;
 
-			if($days_until_expire){
-				$date = new DateTime();
-				$date->add(new DateInterval('P'.$days_until_expire.'D'));
-				$event_registrant->set('evr_expires_time', $date->format('Y-m-d H:i:s'));	
+		if($order_item && ($is_new || $ran_out)){
+			$event_registrant->set('evr_ord_order_id', $order_item->get('odi_ord_order_id'));
+			$event_registrant->set('evr_odi_order_item_id', $order_item->key);
+			$event_registrant->set('evr_grp_group_id', $bundle_id ?: NULL);
+		}
+
+		if($days > 0){
+			if($is_new || $until !== ''){
+				$event_registrant->set('evr_expires_time',
+					LibraryFunctions::time_shift($is_new || $ran_out ? $now : $until, $days . ' days', 'Y-m-d H:i:s'));
 			}
-			$event_registrant->save();	
-			$event_registrant->load();	
-			return $event_registrant;
-		}	
-		
+		}
+		else if($order_item || $ran_out){
+			$event_registrant->set('evr_expires_time', NULL);
+		}
+
+		$event_registrant->save();
+		if($is_new){
+			$event_registrant->load();
+		}
+		return $event_registrant;
 	}
 	
 	function remove_registrant($usr_user_id){

@@ -2,6 +2,8 @@
 /**
  * Store plugin migrations.
  *
+ * @version 1.3 - store_005 remembers the tiers admins gave by hand before gifts were remembered
+ * @version 1.2 - store_004 adds the refund email template
  * @version 1.1 - store_002 carries the receipt and reminder marks to the outbox and drops their columns
  * @version 1.0 - store_001 adds the renewal receipt and renewal reminder email templates
  */
@@ -99,6 +101,57 @@ return [
 			foreach (array('subscription_cancellation_prorate', 'subscription_downgrade_prorate', 'subscription_upgrade_prorate') as $name) {
 				$stmt->execute(array($name));
 			}
+		},
+	],
+	[
+		// The template RefundEmail sends, as store_001 adds its own: only where
+		// no row of its name exists, live or deleted.
+		'id' => 'store_004_order_refunded_template',
+		'version' => '1.0.26',
+		'up' => function($dbconnector) {
+			$dblink = $dbconnector->get_db_link();
+			$exists = $dblink->prepare('SELECT 1 FROM emt_email_templates WHERE emt_name = ? LIMIT 1');
+			$exists->execute(array('order_refunded'));
+			if (!$exists->fetchColumn()) {
+				$body = rtrim((string)file_get_contents(PathHelper::getIncludePath('plugins/store/email_templates/order_refunded.html')), "\n");
+				$dblink->prepare('INSERT INTO emt_email_templates (emt_name, emt_type, emt_subject, emt_body, emt_create_time, emt_update_time)
+					VALUES (?, ?, ?, ?, now(), now())')->execute(array('order_refunded', 2, 'Your refund from *site_name*', $body));
+			}
+			return true;
+		},
+	],
+	[
+		// A tier an admin gives by hand is remembered on the membership
+		// (grm_sbt_subscription_tier_id_given), so it outlasts a paid plan. One
+		// given before that is known by the change log: the member's newest tier
+		// change is an admin's choice, and they still hold that tier. The tier
+		// they pay for is theirs without a gift, as SubscriptionTier::giveByHand()
+		// has it. Idempotent. $only_user_id: one member, for its test.
+		'id' => 'store_005_tiers_given_by_hand_before',
+		'version' => '1.0.26',
+		'up' => function($dbconnector, ?int $only_user_id = null) {
+			$db = $dbconnector->get_db_link();
+			$held = $db->prepare("SELECT m.grm_group_member_id, m.grm_foreign_key_id, t.sbt_subscription_tier_id
+				FROM grm_group_members m
+				JOIN sbt_subscription_tiers t ON t.sbt_grp_group_id = m.grm_grp_group_id AND t.sbt_delete_time IS NULL
+				JOIN LATERAL (SELECT cht_entity_id, cht_change_reason, cht_reference_type FROM cht_change_tracking
+					WHERE cht_entity_type = 'subscription_tier' AND cht_usr_user_id = m.grm_foreign_key_id
+					ORDER BY cht_change_time DESC, cht_change_tracking_id DESC LIMIT 1) c
+					ON c.cht_entity_id = t.sbt_subscription_tier_id AND c.cht_change_reason = 'manual' AND c.cht_reference_type = 'admin'
+				WHERE m.grm_sbt_subscription_tier_id_given IS NULL AND (?::int IS NULL OR m.grm_foreign_key_id = ?::int)");
+			$held->execute(array($only_user_id, $only_user_id));
+			$given = $db->prepare('UPDATE grm_group_members SET grm_sbt_subscription_tier_id_given = ? WHERE grm_group_member_id = ?');
+			$count = 0;
+			foreach ($held->fetchAll(PDO::FETCH_ASSOC) as $row) {
+				$paid = TierBilling::paidTier((int)$row['grm_foreign_key_id']);
+				if ($paid && (int)$paid->key === (int)$row['sbt_subscription_tier_id']) {
+					continue;
+				}
+				$given->execute(array((int)$row['sbt_subscription_tier_id'], (int)$row['grm_group_member_id']));
+				$count++;
+			}
+			error_log('store_005: ' . $count . ' member(s) hold a tier an admin gave them by hand; it is remembered.');
+			return true;
 		},
 	],
 ];

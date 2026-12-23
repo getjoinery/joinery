@@ -8,6 +8,7 @@
  *   - .mbx-catchup-banner[data-outstanding]: its Catch up button drains the long lane, where the
  *     AI work runs.
  *
+ * @version 1.2 - the last line says the work is done for now: a recipe whose run failed waits before it tries again
  * @version 1.1 - the AI catch-up box is found by its own data-outstanding: other banners share the class
  *               (the Fortress level and waiting lines) and stand before it on the page
  * @version 1.0
@@ -46,7 +47,7 @@
 			done += did;
 			out.textContent = done ? ('Processed ' + done + '\u2026') : 'Working\u2026';
 			if (!d.long_more && !d.more) {
-				out.textContent = 'All caught up.';
+				out.textContent = 'Done for now.';
 				stop();
 				return;
 			}

@@ -653,6 +653,7 @@ class InboundEmailMessage extends SystemBase {
 		// When a move to the mail key last failed for this row
 		// (MailboxFortressLevel): the raise passes it by for a while, so one
 		// message that cannot move never holds up the ones behind it.
+		// MailboxFortressLevel::KEPT: its owner keeps it as it is.
 		'iem_fortress_move_attempt_time' => array('type'=>'timestamp(6)', 'is_nullable'=>true),
 		// When unsealing this row last failed (MailboxUnsealConvergence): the
 		// lowering's passes take the rows behind it for a while, so a row that

@@ -52,6 +52,23 @@ final class CalendarParsingTests: XCTestCase {
         }
     }
 
+    /// A cancelled or tentative item carries its word; an answer that does not
+    /// say (a site on an older version) reads as confirmed.
+    func testItemStatusParses() throws {
+        func item(_ status: String) throws -> CalItem {
+            let json = try JSONValue.parse(Data("{\"start\": \"2026-07-01 14:00:00\"\(status)}".utf8))
+            return try XCTUnwrap(CalItem(json: json))
+        }
+        let cancelled = try item(", \"status\": \"cancelled\"")
+        XCTAssertTrue(cancelled.isCancelled)
+        XCTAssertEqual(cancelled.statusWord, "Cancelled")
+        let tentative = try item(", \"status\": \"tentative\"")
+        XCTAssertTrue(tentative.isTentative)
+        XCTAssertEqual(tentative.statusWord, "Tentative")
+        XCTAssertNil(try item(", \"status\": \"confirmed\"").statusWord)
+        XCTAssertNil(try item("").statusWord)
+    }
+
     func testEntryFixtureParses() throws {
         let detail = try XCTUnwrap(CalEntryDetail(data: fixture("calendar_entry")))
         XCTAssertEqual(detail.title, "CalAPI Probe weekly")

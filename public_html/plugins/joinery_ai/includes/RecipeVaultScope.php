@@ -12,6 +12,7 @@
  * dispatcher and refused by the spawner outright; a mixed binding still runs
  * from cron for its standard remainder.
  *
+ * @version 1.5.2 - comment: an arrival recipe held back after a failed run is not due (RecipeSchedule 1.3.0)
  * @version 1.5.1 - comments: the window lives in RamStore, not APCu (strategy/object_free_window_store.md WP4)
  * @version 1.5.0
  * @changelog 1.5.0 - consentTrustFloor() binds for every pipeline recipe with a
@@ -307,10 +308,11 @@ class RecipeVaultScope {
 	 *
 	 *  - it is due by its own Runs setting, answered from the SEALED subset of
 	 *    its binding (RecipeSchedule::isDue). An arrival recipe is due when
-	 *    sealed mail is waiting; a clock recipe is due once its fire point has
-	 *    passed unmet, whether or not it will find anything — the fire-point
-	 *    comparison then suppresses it until the next period, so an empty run
-	 *    costs at most one row per period;
+	 *    sealed mail is waiting and no failed run is holding it back; a clock
+	 *    recipe is due once its fire point has passed unmet, whether or not it
+	 *    will find anything — the fire-point comparison then suppresses it
+	 *    until the next period, so an empty run costs at most one row per
+	 *    period;
 	 *  - a person pressed Run Now and the resulting row is still pending on a
 	 *    recipe no worker can ever claim (§ adoption in drain()). Dueness is
 	 *    about AUTOMATIC runs, so a human's request outranks it entirely —

@@ -38,7 +38,7 @@
 		// The payment is found again here from the line, never taken from the
 		// form, and the amount is checked against what that line may refund.
 		$result = $order_item->refund_payment($_POST['refund_amount'] ?? 0, (string)($_POST['odi_refund_note'] ?? ''),
-			!empty($_POST['cancel_subscription']));
+			!empty($_POST['cancel_subscription']), !empty($_POST['end_delivered']));
 		$order = $order_item->get_order();
 
 		$pageoptions = array('title' => 'Refund confirm');
@@ -51,6 +51,14 @@
 		}
 		else if ($result['cancel_error'] !== null) {
 			echo ' <strong>The subscription was not cancelled:</strong> ' . htmlspecialchars($result['cancel_error']);
+		}
+		if ($result['ended']) {
+			echo ' Ended with it: ' . htmlspecialchars(implode(', ', $result['ended'])) . '.';
+		}
+		if ($result['end_error'] !== null) {
+			echo ' <strong>What it bought was not taken back:</strong> ' . htmlspecialchars($result['end_error'])
+				. ($order_item->refund_unsettled() ? ' Stripe\'s report of this refund tries again within minutes; the order page has a button for it too.'
+					: ' End it by hand.');
 		}
 
 	}
@@ -102,10 +110,24 @@ else{
 				'value' => $order_item->get('odi_refund_note')
 			]);
 			if ($order_item->get('odi_is_subscription') && !$order_item->subscription_has_ended()) {
-				$formwriter->checkboxinput('cancel_subscription', 'Also cancel the subscription now: billing stops today. What happens to the service follows the product (a hosted site keeps its grace period before it is shut down).', [
+				$formwriter->checkboxinput('cancel_subscription', 'Also cancel the subscription now: billing stops today. What happens to the service follows the product (a hosted site keeps its grace period before it is shut down; after a full refund, email and backups sold to a site on its own server do too, from today).', [
 					'value' => 1,
 					'checked' => false,
 				]);
+			}
+			// What the product's fulfilment gave (an event's place) ends with the whole price, unless this says not to.
+			$provider = FulfillmentRegistry::takesBack($order_item);
+			$given = $provider ? $provider->givenBy($order_item) : array();
+			if ($given) {
+				$formwriter->checkboxinput('end_delivered', 'When the whole price goes back'
+					. ($order_item->get('odi_is_subscription') && !$order_item->subscription_has_ended() ? ' and the subscription is cancelled' : '')
+					. ', also end: ' . implode(', ', $given), [
+					'value' => 1,
+					'checked' => true,
+				]);
+			}
+			foreach ($provider ? $provider->staysAfter($order_item) : array() as $stays) {
+				echo '<p>Stays after this refund: ' . htmlspecialchars($stays) . '. This purchase did not start it, or it was paid for again since.</p>';
 			}
 			$formwriter->hiddeninput('confirm', '', ['value' => 1]);
 			$formwriter->hiddeninput('order_item_id', '', ['value' => $order_item->key]);

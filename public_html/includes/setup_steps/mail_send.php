@@ -31,6 +31,7 @@
  * The expensive work (provider API lookups, the record plan) runs only when
  * its stage renders — the step's status closure stays cheap.
  *
+ * @version 3.19 - a site that stops using Joinery's email, or unlinks, is told that its subscription goes on and where to cancel it
  * @version 3.18 - the Joinery email service shows only on a site already linked (ServicesClient::offered)
  * @version 3.17 - the Joinery email service is one press: linking returns here and the save follows by itself; its row and
  *                 screen say what is free
@@ -181,6 +182,8 @@ $setup_services_connect = $_SESSION['setup_services_connect_result'] ?? null;
 unset($_SESSION['setup_services_connect_result']);
 $setup_services_released = $_SESSION['setup_services_released'] ?? null;
 unset($_SESSION['setup_services_released']);
+$setup_services_left = $_SESSION['setup_services_left'] ?? null;
+unset($_SESSION['setup_services_left']);
 $setup_services_connected = ServicesClient::connected();
 $setup_services_account = ServicesClient::account();
 $setup_services_mail = ServicesClient::mailState();
@@ -202,8 +205,13 @@ if (is_array($setup_services_released)) {
 			}
 			echo '</ul>';
 		}
-		echo '</div>';
+		$setup_services_paying = ServicesClient::stillPayingLine($setup_services_released['paying'] ?? null);
+		echo ($setup_services_paying !== '' ? '<p>' . $setup_services_paying . '</p>' : '') . '</div>';
 	}
+}
+if (is_array($setup_services_left)) {
+	echo '<div class="jy-alert jy-alert-info">This site is no longer linked to Joinery. '
+		. ServicesClient::stillPayingLine($setup_services_left['paying'] ?? null) . '</div>';
 }
 
 // ---- Which face renders, derived from live state ----

@@ -25,6 +25,13 @@
  * One owner per thing: a thing another install's ledger holds is refused
  * (record()), so finishing one ledger never removes what another uses.
  *
+ * A record number is never given twice. Core's shared tables name a plugin's
+ * record by kind and number, and they outlive its tables, so the highest
+ * number each sequence gave is noted on the row before anything removes it
+ * (noteNumbers(), plg_last_ids), and the next install of the name goes on from
+ * there (raiseNumbers(), clearNote()).
+ *
+ * @version 1.2 - noteNumbers(), raiseNumbers(), clearNote(): a new install goes on above the numbers the earlier one gave
  * @version 1.1 - reviewer2 R1-R10: a sequence is its longest-named table's; nothing core or another installed
  *               plugin holds is removed; keys and approvals are scrubbed whatever their state
  * @version 1.0
@@ -315,7 +322,27 @@ class PluginInstallIdentity {
 		$dblink = DbConnector::get_instance()->get_db_link();
 		$strike = $dblink->prepare('DELETE FROM pil_plugin_install_ledger WHERE pil_install_id = ? AND pil_kind = ? AND pil_name = ?');
 		$left = array();
-		foreach (self::entries($id) as $e) {
+		$entries = self::entries($id);
+		// Their numbers first. Tables and sequences whose numbers could not be
+		// noted stay, in the ledger, for the next install to finish.
+		$noted = true;
+		try {
+			$names = array('table' => array(), 'sequence' => array());
+			foreach ($entries as $e) {
+				$names[$e['kind']][] = $e['name'];
+			}
+			if ($entries) {
+				self::noteNumbers($entries[0]['plugin'], $names['table'], $names['sequence']);
+			}
+		} catch (Throwable $t) {
+			error_log("[PluginInstallIdentity] could not note the last numbers of '{$entries[0]['plugin']}': " . $t->getMessage());
+			$noted = false;
+		}
+		foreach ($entries as $e) {
+			if (!$noted && in_array($e['kind'], array('table', 'sequence'), true)) {
+				$left[] = $e['kind'] . ' ' . $e['name'];
+				continue;
+			}
 			try {
 				$gone = self::remove($e['kind'], $e['name'], $e['plugin']);
 			} catch (Throwable $t) {
@@ -329,6 +356,176 @@ class PluginInstallIdentity {
 			}
 		}
 		return $left;
+	}
+
+	/**
+	 * Note the numbers of everything install $id of $name holds, before an
+	 * uninstall removes any of it: what its classes name and what its ledger
+	 * does.
+	 */
+	public static function noteNumbersOf(string $name, string $id): void {
+		$held = self::tablesAndSequences($name, $id);
+		self::noteNumbers($name, $held['table'], $held['sequence']);
+	}
+
+	/**
+	 * Note on $name's row (plg_last_ids) the highest number that each of these
+	 * sequences, and each sequence feeding one of these tables, has given. A
+	 * note is raised, never lowered. A sequence that gave none is not noted.
+	 *
+	 * @param string[] $tables
+	 * @param string[] $sequences
+	 */
+	public static function noteNumbers(string $name, array $tables, array $sequences): void {
+		$given = array_filter(self::givenNumbers($tables, $sequences));
+		$row = $given ? Plugin::get_by_plugin_name($name) : null;
+		if (!$row) {
+			return;
+		}
+		$before = self::notedNumbers($name);
+		$note = $before;
+		foreach ($given as $sequence => $number) {
+			$note[$sequence] = max($number, $note[$sequence] ?? 0);
+		}
+		if ($note !== $before) {
+			Plugin::updateColumns((int)$row->key, array('plg_last_ids' => json_encode($note)));
+		}
+	}
+
+	/** @return array<string,int> what $name's row notes: sequence => the highest number it gave */
+	public static function notedNumbers(string $name): array {
+		$row = Plugin::get_by_plugin_name($name);
+		$note = $row ? json_decode((string)$row->get('plg_last_ids'), true) : null;
+		$out = array();
+		foreach (is_array($note) ? $note : array() as $sequence => $number) {
+			if (preg_match(self::SQL_NAME, (string)$sequence) && is_int($number) && $number > 0) {
+				$out[(string)$sequence] = $number;
+			}
+		}
+		return $out;
+	}
+
+	/**
+	 * Set the sequences of an install going on now above every number an
+	 * earlier install of $name gave. Install calls it when the tables are
+	 * made, before a migration can add a row, and again after the migrations,
+	 * for a table one of them made. A sequence only ever moves forward.
+	 *
+	 * A noted sequence goes on from its note. One this install made that no
+	 * note names goes on from the highest number a shared table still holds
+	 * for the plugin's kinds (PluginSharedRows::highestNumber()).
+	 *
+	 * @param array<string,string> $before relations(), as it was before the install made anything
+	 * @param int|null $above what the first call answered: the second sets the
+	 *                        same number, not one the migrations' own rows raised
+	 * @return int|null the number the sequences without a note went above, null when there were none
+	 */
+	public static function raiseNumbers(string $name, string $id, array $before, ?int $above = null): ?int {
+		$dblink = DbConnector::get_instance()->get_db_link();
+		$relations = self::relations();
+		$noted = self::notedNumbers($name);
+		foreach ($noted as $sequence => $number) {
+			if (($relations[$sequence] ?? '') === 'sequence') {
+				DatabaseUpdater::advanceSequence($sequence, $number, $dblink);
+			}
+		}
+		$made = array_keys(array_diff_key($relations, $before, $noted), 'sequence', true);
+		if (!$made) {
+			return $above;
+		}
+		$held = self::tablesAndSequences($name, $id);
+		$made = array_intersect($made, $held['sequence']);
+		if (!$made) {
+			return $above;
+		}
+		if ($above === null) {
+			$manifest = PluginManager::getInstance()->liveManifest($name);
+			$above = PluginSharedRows::highestNumber(is_array($manifest) ? $manifest : array(), $held['table']);
+		}
+		foreach ($made as $sequence) {
+			DatabaseUpdater::advanceSequence($sequence, $above, $dblink);
+		}
+		return $above;
+	}
+
+	/**
+	 * The note has been gone on from. Written on its own, inside the install's
+	 * transaction: an install that rolls back keeps its note.
+	 */
+	public static function clearNote(string $name): void {
+		$row = Plugin::get_by_plugin_name($name);
+		if ($row && $row->get('plg_last_ids') !== null) {
+			Plugin::updateColumns((int)$row->key, array('plg_last_ids' => null));
+		}
+	}
+
+	/** @return array{table: string[], sequence: string[]} what $name's classes name and install $id's ledger does */
+	private static function tablesAndSequences(string $name, string $id): array {
+		$held = self::holdings($name);
+		$out = array('table' => $held['table'] ?? array(), 'sequence' => $held['sequence'] ?? array());
+		foreach (self::entries($id) as $e) {
+			if (isset($out[$e['kind']])) {
+				$out[$e['kind']][] = $e['name'];
+			}
+		}
+		return array_map(function ($names) { return array_values(array_unique($names)); }, $out);
+	}
+
+	/**
+	 * The highest number each of these sequences, and each sequence feeding
+	 * one of these tables, may have given: the higher of its own last number
+	 * and the highest in the column it fills, since rows can be brought in
+	 * with numbers of their own. The column is the one whose default the
+	 * sequence is, whatever the sequence is called.
+	 *
+	 * @return array<string,int> 0 for one that gave none
+	 */
+	private static function givenNumbers(array $tables, array $sequences): array {
+		if (!$tables && !$sequences) {
+			return array();
+		}
+		$names = function (array $list) {
+			// Never an empty IN (): '' names no relation.
+			return array_values(preg_grep(self::SQL_NAME, array_map('strval', $list))) ?: array('');
+		};
+		$tables = $names($tables);
+		$sequences = $names($sequences);
+		$marks = function (array $list) { return implode(',', array_fill(0, count($list), '?')); };
+		$dblink = DbConnector::get_instance()->get_db_link();
+		$stmt = $dblink->prepare("SELECT s.relname AS sequence, t.relname AS filled, a.attname AS filled_column
+			FROM pg_class s
+			JOIN pg_namespace n ON n.oid = s.relnamespace
+			LEFT JOIN (
+				SELECT d.refobjid AS sequence_id, f.adrelid AS table_id, f.adnum AS column_number
+				FROM pg_depend d JOIN pg_attrdef f ON f.oid = d.objid
+				WHERE d.classid = 'pg_attrdef'::regclass AND d.refclassid = 'pg_class'::regclass
+				UNION
+				SELECT d.objid, d.refobjid, d.refobjsubid
+				FROM pg_depend d
+				WHERE d.classid = 'pg_class'::regclass AND d.refclassid = 'pg_class'::regclass
+				  AND d.refobjsubid > 0 AND d.deptype IN ('a', 'i')
+			) fills ON fills.sequence_id = s.oid
+			LEFT JOIN pg_class t ON t.oid = fills.table_id AND t.relkind = 'r'
+			LEFT JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = fills.column_number
+				AND a.atttypid IN ('int2'::regtype, 'int4'::regtype, 'int8'::regtype)
+			WHERE n.nspname = current_schema() AND s.relkind = 'S'
+			  AND (s.relname IN (" . $marks($sequences) . ') OR t.relname IN (' . $marks($tables) . '))');
+		$stmt->execute(array_merge($sequences, $tables));
+		$out = array();
+		foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $r) {
+			$sequence = (string)$r['sequence'];
+			if (!preg_match(self::SQL_NAME, $sequence)) {
+				continue;
+			}
+			if (!isset($out[$sequence])) {
+				$out[$sequence] = (int)$dblink->query('SELECT CASE WHEN is_called THEN last_value ELSE last_value - 1 END FROM ' . $sequence)->fetchColumn();
+			}
+			if ($r['filled_column'] !== null && preg_match(self::SQL_NAME, (string)$r['filled'])
+					&& preg_match(self::SQL_NAME, (string)$r['filled_column'])) {
+				$out[$sequence] = max($out[$sequence], (int)$dblink->query('SELECT COALESCE(MAX(' . $r['filled_column'] . '), 0) FROM ' . $r['filled'])->fetchColumn());
+			}
+		}
+		return $out;
 	}
 
 	/**
@@ -677,7 +874,9 @@ class PluginInstallIdentity {
 		$stmt = $dblink->prepare("SELECT c.relname, c.relkind FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
 			WHERE n.nspname = current_schema() AND c.relkind IN ('r', 'S') AND c.relname LIKE ? ORDER BY c.relkind DESC");
 		$stmt->execute(array($prefix));
-		foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $rel) {
+		$relations = $stmt->fetchAll(PDO::FETCH_ASSOC);
+		self::noteNumbers($name, array(), array_column(array_filter($relations, function ($rel) { return $rel['relkind'] === 'S'; }), 'relname'));
+		foreach ($relations as $rel) {
 			$kind = $rel['relkind'] === 'S' ? 'sequence' : 'table';
 			$held->execute(array($kind, $rel['relname']));
 			if (!$held->fetchColumn()) {

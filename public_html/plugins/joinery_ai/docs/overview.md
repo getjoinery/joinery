@@ -153,6 +153,10 @@ within a tick cannot starve the sealed half. Items are still judged once each:
 scheduler's posture. `hasWork()` is contract-bound to a single indexed EXISTS,
 so the dispatcher affords one call per tick per arrival recipe.
 
+After a failed run it is held back: one minute, doubling with each failure in a
+row, up to an hour, until a run succeeds or judges an item (`RecipeSchedule::failureWait()`).
+Run Now is never held back.
+
 **Where each scheduler asks.** `RecipeDispatcher::scheduleDueRecipes()` skips a
 recipe that is not `cronRunnable`, then asks `RecipeSchedule::isDue(…,
 POSTURE_STANDARD)`. `RecipeVaultScope::pendingForOwner()` — the in-window

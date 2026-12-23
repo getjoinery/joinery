@@ -32,6 +32,10 @@
  * node's fleet backups, so its suspend and reactivate switch those, and its
  * figure is what the node's backups occupy.
  *
+ * @version 1.21 - a site's status call says where its own backups stand (noteBackupWord()); paidWithoutBackup(): a
+ *                 customer who pays for backup storage and has had no backup here for three days; a release
+ *                 answers the subscription that goes on paying (stillPaying())
+ * @version 1.20 - status() keeps the site's own backup schedule on its backup storage row
  * @version 1.19 - the grace and notice days take a whole number only; anything else is the shipped one
  * @version 1.18 - a service that comes back is no longer marked pruned: its new backups can be read, and go again
  *                 90 days after a later stop
@@ -539,8 +543,12 @@ class JoineryServices {
 	/**
 	 * Every service the site holds a row for, in the C2 shape. Refreshes the
 	 * host label and, for mail not yet verified, asks the provider once.
+	 * $said: what the call said of the site itself, kept on its backup storage
+	 * row; what a site's release does not say is absent. 'backups' is its word
+	 * on its own backups (BACKUP_WORDS), 'backup_frequency' and
+	 * 'verify_every_days' its backup schedule (ServiceTenant::take_backup_schedule()).
 	 */
-	public static function status(int $user_id, int $key_id, string $host, ?Smtp2GoClient $client = null): array {
+	public static function status(int $user_id, int $key_id, string $host, ?Smtp2GoClient $client = null, array $said = array()): array {
 		$host = self::cleanHost($host);
 		$services = array();
 		$rows = new MultiServiceTenant(array('api_key_id' => $key_id, 'deleted' => false),
@@ -554,6 +562,12 @@ class JoineryServices {
 			if ($host !== '' && $host !== (string)$row->get('svt_host')) {
 				$row->set('svt_host', $host);
 				$row->save();
+			}
+			if ((string)$row->get('svt_service') === ServiceTenant::SERVICE_SHELF) {
+				if ($row->take_backup_schedule($said)) {
+					$row->save();
+				}
+				self::noteBackupWord($row, trim((string)($said['backups'] ?? '')));
 			}
 			if ((string)$row->get('svt_service') === ServiceTenant::SERVICE_MAIL
 					&& (string)$row->get('svt_mail_state') === ServiceTenant::MAIL_DOMAIN_ADDED) {
@@ -580,6 +594,89 @@ class JoineryServices {
 			'notice_days' => self::noticeDays(),
 			'ai'         => self::aiStatus($user_id, $key_id),
 		);
+	}
+
+	// ── A site's own backups, as it reports them ──────────────────────────────
+
+	/** No proven recovery key on the site: nothing on it is backed up. */
+	const BACKUPS_NO_KEY    = 'no_key';
+	/** They run, and are kept somewhere other than here. */
+	const BACKUPS_ELSEWHERE = 'elsewhere';
+	/** They can run, and none is kept elsewhere. */
+	const BACKUPS_READY     = 'ready';
+	const BACKUP_WORDS = array(self::BACKUPS_NO_KEY, self::BACKUPS_ELSEWHERE, self::BACKUPS_READY);
+
+	/** The svt_nudged entry holding the site's word, with the time it first said it. */
+	const BACKUP_WORD_KEY = 'site:';
+
+	/** Days a customer may pay for backup storage before having no backup here is a problem; longer on a weekly schedule. */
+	const NO_BACKUP_DAYS = 3;
+
+	/** Keep the site's word, and since when: written only when it changes. */
+	public static function noteBackupWord(ServiceTenant $row, string $word, ?string $now = null): bool {
+		if (!in_array($word, self::BACKUP_WORDS, true) || self::backupWord($row)['word'] === $word) {
+			return false;
+		}
+		$notes = array_filter(ServicesNudge::notes($row), function ($key) {
+			return strpos($key, self::BACKUP_WORD_KEY) !== 0;
+		}, ARRAY_FILTER_USE_KEY);
+		$notes[self::BACKUP_WORD_KEY . $word] = $now ?? gmdate('Y-m-d H:i:s');
+		$row->set('svt_nudged', json_encode($notes));
+		$row->save();
+		return true;
+	}
+
+	/** The site's last word on its backups and when it first said it; both '' when it never did. */
+	public static function backupWord(ServiceTenant $row): array {
+		foreach (ServicesNudge::notes($row) as $key => $since) {
+			if (strpos((string)$key, self::BACKUP_WORD_KEY) === 0) {
+				return array('word' => substr($key, strlen(self::BACKUP_WORD_KEY)), 'since' => (string)$since);
+			}
+		}
+		return array('word' => '', 'since' => '');
+	}
+
+	/**
+	 * A customer connected by key who pays for backup storage and whose
+	 * backups have never finished here, NO_BACKUP_DAYS after they could have:
+	 * since the storage was switched on, or paid for when it never was, or the
+	 * site got its recovery key. A site that backs up weekly has the days a
+	 * weekly backup may take (BackupSafety::backup_gap_days()). Null for everybody else: one whose site has
+	 * no key yet (the key reminder tells them, ServicesNudge) or keeps its
+	 * backups elsewhere, and one given the service without a payment who has
+	 * not switched it on.
+	 *
+	 * @return array{since:int, on:bool}|null since: when it was switched on, or
+	 *         paid for; on: the site switched it on
+	 */
+	public static function paidWithoutBackup(ServiceTenant $row, int $now): ?array {
+		if ((string)$row->get('svt_service') !== ServiceTenant::SERVICE_SHELF || $row->is_node_linked()
+				|| !$row->entitled(gmdate('Y-m-d H:i:s', $now))) {
+			return null;
+		}
+		$said = self::backupWord($row);
+		if ($said['word'] === self::BACKUPS_NO_KEY || $said['word'] === self::BACKUPS_ELSEWHERE) {
+			return null;
+		}
+		$on = (string)$row->get('svt_state') === ServiceTenant::STATE_ACTIVE;
+		$start = '';
+		if ($on) {
+			$space = StorageSpace::active_for(StorageSpace::OWNER_TENANT, (int)$row->key);
+			$start = $space !== null ? trim((string)$space->get('sps_opened_time')) : '';
+		} elseif ((string)$row->get('svt_state') === ServiceTenant::STATE_UNPAID && class_exists('JoineryServicesFulfillment')) {
+			$line = JoineryServicesFulfillment::line_of($row);
+			$start = $line !== null ? trim((string)(new Order((int)$line->get('odi_ord_order_id'), TRUE))->get('ord_timestamp')) : '';
+		}
+		if ($start === '') {
+			return null;
+		}
+		$since = (int)strtotime($start . ' UTC');
+		$could = $said['since'] !== '' ? max($since, (int)strtotime($said['since'] . ' UTC')) : $since;
+		if ($now - $could < max(self::NO_BACKUP_DAYS, BackupSafety::backup_gap_days($row->backup_frequency())) * 86400) {
+			return null;
+		}
+		$finished = new MultiShelfRun(array('tenant_id' => (int)$row->key, 'state' => ShelfRun::STATE_FINISHED, 'deleted' => false));
+		return $finished->count_all() > 0 ? null : array('since' => $since, 'on' => $on);
 	}
 
 	/** One row's C2 fields. */
@@ -681,7 +778,11 @@ class JoineryServices {
 
 	// ── Release, grant, and the ladder's two acts ─────────────────────────────
 
-	/** The customer's exit: stop the service now, start the retention clock. */
+	/**
+	 * The customer's exit: stop the service now, start the retention clock.
+	 * The answer names the subscription that goes on paying ('paying'), which
+	 * the site cannot cancel itself.
+	 */
 	public static function release(int $user_id, int $key_id, string $service, ?Smtp2GoClient $client = null): array {
 		$row = ServiceTenant::forKey($key_id, $service);
 		if ($row === null || (int)$row->get('svt_usr_user_id') !== $user_id) {
@@ -690,7 +791,28 @@ class JoineryServices {
 		if ((string)$row->get('svt_state') !== ServiceTenant::STATE_RELEASED) {
 			self::stop($row, ServiceTenant::STATE_RELEASED, $client);
 		}
-		return self::statusOf($row) + array('released' => true);
+		return self::statusOf($row) + array('released' => true, 'paying' => self::stillPaying($row));
+	}
+
+	/**
+	 * The subscription that pays for this row's site and renews on its own,
+	 * or null: where its owner cancels it, and which of the site's services
+	 * are still on and end with it.
+	 *
+	 * @return array{cancel_url:string, still_on:string[]}|null
+	 */
+	public static function stillPaying(ServiceTenant $row): ?array {
+		if (!class_exists('JoineryServicesFulfillment') || JoineryServicesFulfillment::renewing_line($row) === null) {
+			return null;
+		}
+		$on = array();
+		foreach ($row->siteRows() as $sibling) {
+			if ((string)$sibling->get('svt_state') === ServiceTenant::STATE_ACTIVE) {
+				$on[(string)$sibling->get('svt_service')] = true;
+			}
+		}
+		return array('cancel_url' => (string)PluginHelper::url('store', 'account', 'subscriptions', array(), true) ?: self::manageUrl(),
+			'still_on' => array_keys($on));
 	}
 
 	/** Release from the operator's side (the admin page, the Disconnect path). */

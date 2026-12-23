@@ -22,6 +22,9 @@
  *  - shut down
  *  - still waiting for its DNS records, a day and again a week after the
  *    records were listed for the buyer (a built site nobody can open)
+ *  - no backup recovery key, 3 and again 14 days after its hosting (or its
+ *    backup storage, for a site on its buyer's own server) started: nothing
+ *    of it is backed up until the buyer makes the key
  *
  * Only a site this site's store sold is told (CustomerCloudProvision::
  * local_order_item()): a site sold by another store is that store's to tell.
@@ -34,6 +37,8 @@
  * date, so a second grace period is a new key. A notice that fails for good
  * is tried again on the next pass.
  *
+ * @version 1.9 - recovery_key: a site whose backups are off because its buyer has not made the recovery key is reminded
+ *                after 3 and 14 days
  * @version 1.8 - a buyer who changed plan is told of the line that pays for the site now, not that their plan is cancelled
  * @version 1.7 - store links built with PluginHelper::url(), shown only while the store answers them
  * @version 1.6 - each notice is a send-once email on the outbox; cvp_buyer_notices and told() are gone (specs/email_outbox.md)
@@ -61,7 +66,15 @@ class HostingBuyerNotices {
 		'shut_down'        => 'hosting_shut_down',
 		'domain_expiring'  => 'hosting_domain_expiring',
 		'dns_reminder'     => 'hosting_dns_reminder',
+		'recovery_key'     => 'hosting_recovery_key',
 	);
+
+	/**
+	 * Days without a backup recovery key after which the site's buyer is
+	 * reminded, each once. ServicesNudge reminds the owner of a self-hosted
+	 * site connected by key on the same days.
+	 */
+	const KEY_REMINDER_DAYS = array(3, 14);
 
 	/**
 	 * Days after a built site's DNS list was shown to its buyer that they are
@@ -170,6 +183,7 @@ class HostingBuyerNotices {
 
 		$trial = HostedTrial::for_provision((int)$provision->key);
 		$due += self::dns_reminder($provision, $item, $trial);
+		$due += self::key_reminder($provision, $item, $trial);
 		if ($trial === null) {
 			return $due;
 		}
@@ -197,7 +211,7 @@ class HostingBuyerNotices {
 		elseif ($state === HostedTrial::STATE_GRACE && $grace_ends !== '') {
 			// The grace a cancel ends in reads differently from the one a
 			// failed payment starts: there is no card to fix.
-			$ended = trim((string)$item->get('odi_subscription_cancelled_time')) !== '';
+			$ended = $item->subscription_is_cancelled();
 			$due['plan:grace:' . $grace_ends] = array('kind' => $ended ? 'grace_ended' : 'grace_payment', 'vars' => $plan_vars);
 			$left = (int)ceil((strtotime($grace_ends . ' UTC') - strtotime($now . ' UTC')) / 86400);
 			if ($left <= self::SOON_DAYS && $left > 0) {
@@ -230,18 +244,72 @@ class HostingBuyerNotices {
 		if (trim((string)$item->get('odi_subscription_cancelled_time')) !== '') {
 			return array();
 		}
-		$days = (int)floor((strtotime(self::now() . ' UTC') - strtotime($listed . ' UTC')) / 86400);
-		$stage = null;
-		foreach (self::DNS_REMINDER_DAYS as $lead) {
-			if ($days >= $lead) {
-				$stage = $lead;
-			}
-		}
+		$days = self::days_since($listed, self::now());
+		$stage = self::stage(self::DNS_REMINDER_DAYS, $days);
 		if ($stage === null) {
 			return array();
 		}
 		return array('dns:' . substr($listed, 0, 10) . ':' . $stage => array('kind' => 'dns_reminder',
 			'vars' => array('listed_date' => self::day($listed), 'days_waiting' => (string)$days)));
+	}
+
+	/** Whole days from one UTC time to another. */
+	private static function days_since(string $since, string $now): int {
+		return (int)floor((strtotime($now . ' UTC') - strtotime($since . ' UTC')) / 86400);
+	}
+
+	/** The latest of $stages (days, ascending) reached after $days, or null before the first. */
+	private static function stage(array $stages, int $days): ?int {
+		$reached = null;
+		foreach ($stages as $lead) {
+			if ($days >= $lead) {
+				$reached = $lead;
+			}
+		}
+		return $reached;
+	}
+
+	/** The recovery key reminder reached by a site that has had no key since $since, or null. */
+	public static function key_stage(string $since, string $now): ?int {
+		return trim($since) === '' ? null : self::stage(self::KEY_REMINDER_DAYS, self::days_since($since, $now));
+	}
+
+	/**
+	 * A site this management node backs up whose buyer has not made (or not
+	 * proven) its recovery key: every backup seals to that key, so none runs.
+	 * Counted from the day its hosting started, or its backup storage did for
+	 * a site on its buyer's own server. Only on what the site said within a
+	 * day, and only while its buyer can open it and goes on paying for it: a
+	 * site without its address, ending or stopped has its own email. Each
+	 * stage goes once for good, the latest reached alone.
+	 */
+	private static function key_reminder(CustomerCloudProvision $provision, OrderItem $item, ?HostedTrial $trial): array {
+		$node_id = (int)$provision->get('cvp_mgn_managed_node_id');
+		if ((string)$provision->get('cvp_status') !== 'done' || $node_id <= 0) {
+			return array();
+		}
+		if ($trial !== null && (string)$trial->get('htr_state') !== HostedTrial::STATE_TRANSFERRED) {
+			$paying = in_array((string)$trial->get('htr_state'), array(HostedTrial::STATE_TRIAL, HostedTrial::STATE_SUBSCRIBED), true)
+				&& trim((string)$item->get('odi_subscription_cancelled_time')) === ''
+				&& HostedSuspension::open_for((int)$provision->key) === null;
+			$since = $paying ? (string)$trial->get('htr_create_time') : '';
+		} else {
+			$shelf = ServiceTenant::forNode($node_id, ServiceTenant::SERVICE_SHELF);
+			$since = $shelf !== null && (string)$shelf->get('svt_state') === ServiceTenant::STATE_ACTIVE && $shelf->entitled(self::now())
+				? (string)$shelf->get('svt_create_time') : '';
+		}
+		$stage = self::key_stage($since, self::now());
+		if ($stage === null || SmHosting::awaits_address($provision)) {
+			return array();
+		}
+		$node = new ManagedNode($node_id, TRUE);
+		$checked = $node->key ? trim((string)$node->get('mgn_last_status_check')) : '';
+		if ($checked === '' || $node->get('mgn_delete_time') || self::days_since($checked, self::now()) >= 1
+				|| !in_array(RecoveryKeyFleet::node_state($node)['state'], array('missing', 'unproven'), true)) {
+			return array();
+		}
+		return array('recovery_key:' . $stage => array('kind' => 'recovery_key', 'vars' => array(
+			'backups_url' => 'https://' . $provision->get('cvp_domain') . HostedPlanNotice::RECOVERY_KEY_URL)));
 	}
 
 	/**

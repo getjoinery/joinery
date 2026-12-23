@@ -22,6 +22,9 @@
  *                         cancelled. A cancelled or failing line stops
  *                         advancing; the date falls into the past and the
  *                         ladder (grace, then suspension) runs with no new code.
+ *                         A cancelled line whose whole current period was
+ *                         refunded paid through the day of the refund:
+ *                         the date moves back to it (refunded()).
  *   a line bought once    the date moves by the plan's term from the later of
  *                         today and the current date, so buying early loses
  *                         nothing.
@@ -32,6 +35,7 @@
  *
  * A Managed site never buys this: its hosting is the entitlement.
  *
+ * @version 1.7 - a line cancelled with a full refund of its current period paid through the day of the refund (refunded())
  * @version 1.6 - the alert emails are plain text whatever a name or a provider answer holds (EmailSender::sendText())
  * @version 1.5 - cancelNotice(): the cancel question says email and backups through us stop, and the site keeps running
  * @version 1.4 - a bundle bought with its site says it is set up for the buyer (after_purchase_message)
@@ -302,6 +306,65 @@ class JoineryServicesFulfillment implements FulfillmentProvider, FulfillmentCanc
 		}
 		self::write_date($row, $end);
 		return 1;
+	}
+
+	/** What the store announces of a line (plugin.json contracts.signal_subscriber). */
+	public static function handle_signal(string $signal, array $payload): void {
+		if ($signal !== 'subscription.refunded') {
+			return;
+		}
+		$item = new OrderItem((int)($payload['order_item_id'] ?? 0), TRUE);
+		if ($item->key) {
+			self::refunded($item);
+		}
+	}
+
+	/** Days a date may lie past its line's period end and still be that line's: the first term is written before the provider names the period. */
+	const TERM_SLACK_DAYS = 3;
+
+	/**
+	 * The line's whole current period went back and its subscription is over
+	 * (subscription.refunded): what it paid for ran until the refund. Every row
+	 * it pays for takes that day as its paid date, so the ladder's grace starts
+	 * on the next pass and its notice names the day the services stop, instead
+	 * of the end of a period nobody paid for. A date further off than the
+	 * line's own period was paid for otherwise and stays; while the provider
+	 * has not named the period, it is the plan's term from the purchase, as
+	 * grant_line() writes it. Returns the rows moved.
+	 */
+	public static function refunded(OrderItem $item): int {
+		$day = substr(trim((string)$item->get('odi_refund_time')), 0, 19);
+		if ($day === '' || self::line_paying($item)) {
+			return 0;
+		}
+		$period_end = trim((string)$item->get('odi_subscription_period_end'));
+		if ($period_end === '') {
+			$product = Product::GetByColumn('pro_product_id', (int)$item->get('odi_pro_product_id'), true);
+			$plan = $product ? self::plan((int)$product->get('pro_fulfillment_ref')) : null;
+			$bought = trim((string)$item->get_order()->get('ord_timestamp'));
+			if ($plan === null || $bought === '') {
+				return 0;   // what the line paid for cannot be told
+			}
+			$period_end = self::plus_days($bought, (int)$plan['term_days']);
+		}
+		$last = self::plus_days($period_end, self::TERM_SLACK_DAYS);
+		$moved = 0;
+		foreach (new MultiServiceTenant(array('svt_odi_order_item_id' => (int)$item->key, 'deleted' => false)) as $row) {
+			$until = trim((string)$row->get('svt_paid_until'));
+			if ($until <= $day || $until > $last) {
+				continue;
+			}
+			// The refund is an order person's act, the row a setting: what the
+			// line paid for decides the date, not who refunded it.
+			SystemBase::rule_checked_write(function () use ($row, $day) {
+				$row->set('svt_paid_until', $day);
+				$row->save();
+			});
+			error_log('JoineryServicesFulfillment: ' . $row->get('svt_service') . ' of ' . $row->get('svt_host') . ' is paid through '
+				. $day . ' UTC, not ' . $until . ': order line #' . (int)$item->key . ' was cancelled and its period refunded.');
+			$moved++;
+		}
+		return $moved;
 	}
 
 	/**

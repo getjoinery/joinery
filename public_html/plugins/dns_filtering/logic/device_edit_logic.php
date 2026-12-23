@@ -57,8 +57,16 @@ function device_edit_logic(array $input): LogicResult{
 
 			// What was not sent stays as it is: the form leaves out what the member
 			// may not change today, and the app may send the name alone.
-			$device->set('sdd_device_name', $device_name);
 			$timezone = strip_tags((string)($_POST['sdd_timezone'] ?? ''));
+			$stored = array('any_day' => $device->get('sdd_allow_device_edits'), 'timezone' => (string)$device->get('sdd_timezone'));
+			if(DeviceLock::refuses($device, $session, $stored, array(
+				'any_day' => $_POST['sdd_allow_device_edits'] ?? $stored['any_day'],
+				'timezone' => $timezone !== '' ? $timezone : $stored['timezone'],
+			))){
+				return LogicResult::error(DeviceLock::MESSAGE);
+			}
+
+			$device->set('sdd_device_name', $device_name);
 			if($timezone !== ''){
 				$device->set('sdd_timezone', $timezone);
 			}
@@ -110,6 +118,7 @@ function device_edit_logic(array $input): LogicResult{
 			$device->set('sdd_timezone', 'America/New_York');
 			$page_vars['device'] = $device;
 		}
+		$page_vars['held'] = DeviceLock::holds($device, $session);
 
 	}
 

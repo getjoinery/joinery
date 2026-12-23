@@ -62,7 +62,7 @@ The email goes through core `EmailSender` (everyday mail, allowed on included em
 
 ## Sending campaigns
 
-`CampaignSender` sends: `send_due()` (the `SendCampaigns` task and the "Send queued emails" button), `send_email()`, `send_test()`, and `queue_to_list()` for code that writes a campaign. Each recipient is checked again at send time: someone who left the campaign's list, unsubscribed from its contact type, or closed their account since it was queued is marked unsubscribed and not sent to. A closed account is never queued, to a list or a group, and is not in a list's subscriber count. A recipient is marked sent only once the provider took the message, so a pass that stops resumes where it stopped.
+`CampaignSender` sends: `send_due()` (the `SendCampaigns` task and the "Send queued emails" button), `send_email()`, `send_test()`, and `queue_to_list()` for code that writes a campaign. Each recipient is checked again at send time: someone who left the campaign's list, unsubscribed from its contact type, or whose account was closed or disabled since it was queued is marked unsubscribed and not sent to. A closed or disabled account is never queued, to a list or a group, and is not in a list's subscriber count; a disabled one keeps its subscription. A recipient is marked sent only once the provider took the message, so a pass that stops resumes where it stopped.
 
 ## Campaign templates
 

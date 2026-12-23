@@ -1,6 +1,6 @@
 {
     "name": "Joinery Pages",
-    "version": "1.0.10",
+    "version": "1.0.11",
     "contracts": {
         "seo_entity": [
             { "type": "page", "class": "Page", "multi": "MultiPage",
@@ -10,6 +10,10 @@
         ],
         "entity_photo": [
             { "type": "page", "class": "Page" }
+        ],
+        "content_versions": [
+            { "type": "page" },
+            { "type": "page_content" }
         ],
         "tier_gated_content": [
             { "label": "Pages", "class": "Page" }

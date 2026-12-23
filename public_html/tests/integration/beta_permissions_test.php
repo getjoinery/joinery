@@ -4,7 +4,7 @@
  * tier: test-db
  * env: any
  * needs: []
- * covers: [maintenance_scripts/install_tools/install.sh, maintenance_scripts/install_tools/_site_init.sh, includes/BetaPermissions.php, includes/setup_steps/beta_permissions.php, logic/setup_logic.php]
+ * covers: [maintenance_scripts/install_tools/install.sh, maintenance_scripts/install_tools/_site_init.sh, includes/BetaPermissions.php, includes/setup_steps/beta_permissions.php, logic/setup_logic.php, views/terms-accept.php]
  */
 /**
  * The setup wizard's Help from Joinery step (specs/wizard_help_from_getjoinery.md):
@@ -16,12 +16,15 @@
  *   - its save writes log access and automatic problem reports
  *   - Connect saves no box and asks the agent to join services_url; its page
  *     shows each join state; both boxes show ticked until answered
+ *   - a hosted site names the management node that manages it, on the step,
+ *     in Connect's refusal and on the terms page
  *   - no setting, box or action offers emergency root access
  *     (specs/remove_emergency_root_access.md), and install.sh site
  *     --beta-root-access is accepted and does nothing
  *
  * Rows go to the test database and are deleted.
  *
+ * @version 1.3 - a hosted site names the management node that manages it
  * @version 1.2 - emergency root access is gone: its cases go, and its absence is checked
  * @version 1.1 - Help from getjoinery: Connect, the join states on the page (failed and rejected too), every box unticked until answered
  * @version 1.0
@@ -223,6 +226,29 @@ $res = harness_call_logic('logic/setup_logic.php', 'setup_logic',
 check(SetupSteps::hasDecision('beta_permissions', NULL), 'Save and continue answers the step');
 Setting::put('agent_join_request', '');
 Setting::put('agent_join_state', '');
+
+// ======================================================================
+section('A hosted site names the management node that manages it');
+// ======================================================================
+harness_set_setting_mem('hosted_plan_state', 'trial');
+harness_set_setting_mem('hosted_plan_manage_url', 'https://sold.example.org/profile/server_manager/hosting');
+check(HostedPlanNotice::hostedHere(), 'Setup: the site reads as hosted');
+$connect = function (): string {
+	$res = harness_call_logic('logic/setup_logic.php', 'setup_logic',
+		array('action' => 'beta_permissions_save', 'btn_help_connect' => '1'), 'POST');
+	return (string)($res->data['error'] ?? '');
+};
+foreach (array('https://dev.getjoinery.com' => 'dev.getjoinery.com', 'https://getjoinery.com' => 'getjoinery') as $joined => $name) {
+	Setting::put('agent_join_state', json_encode(array('status' => 'connected', 'url' => $joined)));
+	check(strpos($render_step(), '<strong>' . $name . ' manages this site.</strong>') !== false, "managed by $joined: the step says $name");
+	check($connect() === $name . ' already manages this site.', '  and so does the refusal of Connect', $connect());
+}
+Setting::put('agent_join_state', '');
+check(BetaPermissions::manager_name() === 'sold.example.org', 'its agent not connected: the management node its hosting plan came from', BetaPermissions::manager_name());
+check(strpos((string)file_get_contents(PathHelper::getIncludePath('views/terms-accept.php')), 'BetaPermissions::manager_name()') !== false,
+	'the terms page names it by the same reader');
+harness_set_setting_mem('hosted_plan_state', '');
+harness_set_setting_mem('hosted_plan_manage_url', '');
 
 unset($_SESSION['usr_user_id'], $_SESSION['loggedin'], $_SESSION['permission']);
 SetupSteps::resetViewer();

@@ -30,6 +30,7 @@
  * Nothing here can stop the removal: the container is already gone. Each step
  * that fails says so in the job's notes and in the error log.
  *
+ * @version 1.5 - cancels a subscription PayPal suspended too, which PayPal could take up again
  * @version 1.4 - cancels the line that pays for the site now, which a plan change moves
  * @version 1.3 - a line the store's own refresh did not mark cancelled is ended through OrderItem::end_here_now(), which
  *                announces it
@@ -72,7 +73,8 @@ class HostedHeldRemoval {
 		// Only a line this site's store sold: another store's line id names
 		// somebody else's purchase here.
 		$item = $provision->paying_line();
-		if ($item === null || !$item->get('odi_is_subscription') || $item->get('odi_subscription_cancelled_time')) {
+		if ($item === null || !$item->get('odi_is_subscription')
+				|| ($item->get('odi_subscription_cancelled_time') && !$item->is_suspended())) {
 			return array();
 		}
 		$order = (int)$item->get('odi_ord_order_id');

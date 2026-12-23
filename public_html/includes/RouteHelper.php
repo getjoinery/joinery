@@ -39,7 +39,7 @@ class RouteHelper {
 
     /**
      * When true, processRoutes returns match info instead of executing
-     * Used by utils/route_debug.php to test routes
+     * Used by tests/lib/route.php to test routes
      */
     public static $match_only_mode = false;
 
@@ -2001,12 +2001,6 @@ class RouteHelper {
             return;
         }
 
-        $GLOBALS['route_debug_info'] = [
-            'requested_path' => $request_path,
-            'attempted_view_file' => $view_file,
-            'attempted_full_path' => $view_full_path ?: ('views/' . trim($request_path, '/') . '.php'),
-            'request_method' => $_SERVER['REQUEST_METHOD'] ?? 'unknown'
-        ];
         $is_valid_page = true; // Set before include
 
         if ($view_full_path) {

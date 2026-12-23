@@ -17,6 +17,7 @@
  *                    instance, 'enabled' or 'disabled'; null when the provider
  *                    does not say (unknown, never read as on)
  *
+ * @version 1.20 - CloudInstancesByLabel: the instances holding a label, so a create that was never answered is looked for
  * @version 1.19 - CloudAddressCarryOver: a server's addresses kept past its deletion and given to the server made in
  *                its place; createInstance() takes kept_addresses (specs/server_rollouts.md Q-WP5-1)
  * @version 1.18 - CloudAddressRelease: a moved address goes with its server (specs/server_rollouts.md D3a)
@@ -403,6 +404,23 @@ interface CloudMachineTransfer {
 	 * @throws CloudComputeException
 	 */
 	public function getInstanceTransfer(string $instance_id): array;
+}
+
+/**
+ * Optional capability: the account's instances that hold a label, asked before
+ * a create is sent again whose answer was lost. The driver compares, since a
+ * provider may store a label in a form of its own (Hetzner's server names).
+ * The caller asks `instanceof CloudInstancesByLabel`.
+ */
+interface CloudInstancesByLabel extends CloudMachineTransfer {
+
+	/**
+	 * The instances an ask of createInstance() with this label would have
+	 * made, as listInstances() lists them, whoever made them.
+	 *
+	 * @throws CloudComputeException
+	 */
+	public function instancesLabelled(string $label): array;
 }
 
 /**

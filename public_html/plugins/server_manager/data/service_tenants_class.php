@@ -45,6 +45,8 @@
  * the ledger's completed objects, which the broker keeps exact; the broker
  * refuses a run that would cross the allowance.
  *
+ * @version 1.9 - svt_nudged also keeps the site's word on its own backups (JoineryServices::noteBackupWord())
+ * @version 1.8 - svt_backup_frequency, svt_verify_every_days: the site's own backup schedule as it last reported it
  * @version 1.7 - a backups row that becomes active tells the servers it pays for (JoinedServers::backups_started)
  * @version 1.6 - a filter that carries a value binds it (SqlCondition); no value is joined into a condition
  * @version 1.5 - svt_mail_probed_time: the hourly provider check of an unverified node-linked mail row
@@ -139,7 +141,8 @@ class ServiceTenant extends SystemBase {
 		// reconcile moves the date to its period end on every pass.
 		'svt_odi_order_item_id'  => array('type'=>'int8'),
 		// The reminder emails already sent for this row, as a JSON object of
-		// event key => UTC time (ServicesNudge), so each is sent once.
+		// event key => UTC time (ServicesNudge), so each is sent once; and the
+		// site's word on its own backups, site:WORD => when it first said so.
 		'svt_nudged'             => array('type'=>'text'),
 		// The figure against the allowance and when it was measured, plus when
 		// the plane last looked at this row at all.
@@ -148,6 +151,11 @@ class ServiceTenant extends SystemBase {
 		'svt_checked_time'       => array('type'=>'timestamp(6)'),
 		// Shelf: when the ledger was last reconciled against a real listing.
 		'svt_reconciled_time'    => array('type'=>'timestamp(6)'),
+		// Shelf: the site's own backup schedule, as its status call last said it:
+		// 'daily' or 'weekly', and the days between verifications (0 never).
+		// Null when it has not said. What is late is judged by it.
+		'svt_backup_frequency'   => array('type'=>'varchar(10)'),
+		'svt_verify_every_days'  => array('type'=>'int4'),
 		// The ladder's clock: when the date was first seen passed. Grace ends
 		// svt_lapse_time + server_manager_services_grace_days.
 		'svt_lapse_time'         => array('type'=>'timestamp(6)'),
@@ -300,6 +308,39 @@ class ServiceTenant extends SystemBase {
 			return $row;
 		}
 		return null;
+	}
+
+	/**
+	 * Keep the backup schedule a site's status call said (backup_frequency,
+	 * verify_every_days), on this row only: the caller saves it. What it does
+	 * not say, or says in no form known here, is not known. Returns whether
+	 * anything changed.
+	 */
+	public function take_backup_schedule(array $said): bool {
+		$frequency = $said['backup_frequency'] ?? null;
+		$days = LibraryFunctions::whole_number($said['verify_every_days'] ?? '', -1);
+		$new = array(
+			'svt_backup_frequency'  => in_array($frequency, array('daily', 'weekly'), true) ? $frequency : null,
+			'svt_verify_every_days' => $days < 0 ? null : min($days, 3650),
+		);
+		$changed = false;
+		foreach ($new as $field => $value) {
+			if ((string)$this->get($field) !== (string)$value) {
+				$this->set($field, $value);
+				$changed = true;
+			}
+		}
+		return $changed;
+	}
+
+	/** How often the site backs up ('daily', 'weekly', null when not known). */
+	public function backup_frequency(): ?string {
+		return $this->get('svt_backup_frequency') ?: null;
+	}
+
+	/** Days between the site's verifications, 0 for never; the shipped interval when not known. */
+	public function verify_every_days(): int {
+		return LibraryFunctions::whole_number($this->get('svt_verify_every_days'), BackupSafety::DEFAULT_VERIFY_EVERY_DAYS);
 	}
 
 	/** Is the date set and still ahead of now? The one question entitlement asks. */

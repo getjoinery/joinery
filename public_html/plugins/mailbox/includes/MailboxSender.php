@@ -53,6 +53,8 @@
  * cid-rewritten into the stored/sent HTML). The stored iem_body_plain is derived from
  * the final sanitized HTML.
  *
+ * @version 1.38 - a send that names a draft already sent or deleted elsewhere is refused (MailboxDraftRefusal), and
+ *   one draft is sent by one request at a time; a compose is marked personal, so everyone sees its To and Cc
  * @version 1.37.1 - Cc and Bcc people the message could not be sent to are named too
  * @version 1.37 - a send Joinery Direct had partly delivered when the carrier failed is recorded partial, and the words
  *   say who has the message already (failedSend())
@@ -158,6 +160,35 @@ class MailboxSenderException extends Exception {
  */
 class MailboxLockedException extends MailboxSenderException {}
 
+/**
+ * The draft a send names can no longer be sent as that draft, so nothing was
+ * sent: a send without it would leave out the attachments saved with it.
+ * $reason is the code an API caller reads; the caller may send what it holds
+ * as a new message by leaving draft_id out.
+ */
+class MailboxDraftRefusal extends MailboxSenderException {
+	/** It was sent. */
+	const SENT = 'draft_sent';
+	/** It is not there any more: sent or deleted, or never this person's. */
+	const GONE = 'draft_gone';
+	/** Another request is sending it at this moment. */
+	const SENDING = 'draft_sending';
+
+	const WORDS = array(
+		self::SENT    => 'This message was already sent, from another window or device. It was not sent again.',
+		self::GONE    => 'This draft was sent or deleted in another window or on another device. Nothing was sent now.',
+		self::SENDING => 'This message is being sent from another window or device. Look in Sent in a minute.',
+	);
+
+	/** @var string one of the constants above */
+	public $reason;
+
+	public function __construct(string $reason) {
+		parent::__construct(self::WORDS[$reason]);
+		$this->reason = $reason;
+	}
+}
+
 class MailboxSender {
 
 	const MODE_REPLY      = 'reply';
@@ -169,6 +200,9 @@ class MailboxSender {
 	const MAX_UPLOAD_FILES = 10;
 	const MAX_UPLOAD_BYTES = 10485760;   // 10 MB per file
 	const MAX_TOTAL_BYTES  = 26214400;   // 25 MB total (incl. re-attached originals)
+
+	/** The request-log feature a sent Fortress draft's id is noted under. */
+	const DRAFT_SENT_FEATURE = 'mailbox_draft_sent';
 
 	/** @var MailboxViewer */
 	private $viewer;
@@ -182,13 +216,37 @@ class MailboxSender {
 	 * outbound_id 0 plus a 'warning' when the message left but its Sent copy
 	 * could not be stored. Throws MailboxSenderException with a user-facing
 	 * message on any failure before the message left (validation, transport,
-	 * original-no-longer-available, send failure).
+	 * original-no-longer-available, send failure). A send that names a draft
+	 * (draft_id) which was already sent or deleted throws MailboxDraftRefusal.
 	 *
 	 * @param array $params  mode, source_id (reply/reply_all/forward) or
 	 *                       alias_id (new), to, cc, subject, body
 	 * @param array $files   normalized upload entries (name,type,tmp_name,size,error)
 	 */
 	public function send(array $params, array $files = array()): array {
+		$draft_id = intval($params['draft_id'] ?? 0);
+		if ($draft_id <= 0) {
+			return $this->compose($params, $files);
+		}
+		// One request at a time sends a draft: a second one (the button pressed in
+		// two windows) waits here and then finds it sent.
+		$db = DbConnector::get_instance()->get_db_link();
+		$lock = 'mailbox_draft_send:' . $draft_id;
+		try {
+			$db->prepare('SELECT pg_advisory_lock(hashtextextended(?, 0))')->execute(array($lock));
+		} catch (PDOException $e) {
+			if ($e->getCode() !== '55P03') { throw $e; }   // anything but a wait that ran out
+			throw new MailboxDraftRefusal(MailboxDraftRefusal::SENDING);
+		}
+		try {
+			return $this->compose($params, $files);
+		} finally {
+			$db->prepare('SELECT pg_advisory_unlock(hashtextextended(?, 0))')->execute(array($lock));
+		}
+	}
+
+	/** send(), once the draft it names (if any) is this request's alone. */
+	private function compose(array $params, array $files): array {
 		$mode = (string)($params['mode'] ?? '');
 		if (!in_array($mode, array(self::MODE_REPLY, self::MODE_REPLY_ALL, self::MODE_FORWARD, self::MODE_NEW), true)) {
 			throw new MailboxSenderException('Unknown compose action.');
@@ -267,6 +325,7 @@ class MailboxSender {
 		foreach ($bcc as $r) { $email->bcc($r['email'], $r['name'] !== '' ? $r['name'] : null); }
 		$email->subject($subject);
 		$email->messageId($message_id);
+		$email->personal();
 
 		// Threading: replies are In-Reply-To/References the original; a forward
 		// starts a fresh external thread (no reply headers) but still files into
@@ -303,8 +362,8 @@ class MailboxSender {
 		$morph_dek = null;
 		$fortress_draft = null;
 		if ($draft_id > 0) {
-			$draft = $this->loadDraftInScope($draft_id);
-			if ($draft !== null && $this->isFortressDraft($draft, $alias)) {
+			$draft = $this->draftToSend($draft_id);
+			if ($this->isFortressDraft($draft, $alias)) {
 				$fortress_draft = $draft;
 				$draft = null;
 			}
@@ -431,6 +490,10 @@ class MailboxSender {
 		$this->recordForSpamFilter($alias, $mode, $to, $cc, $bcc, $source, intval($stored['id']));
 		$unkept = $this->storeCopyParts($stored, $uploads, $from_address, $subject, $email);
 		if ($fortress_draft !== null) {
+			// The draft goes and its Sent row is another one, so this is what tells a
+			// second send of it that it was sent (draftToSend()).
+			RequestLogger::log(self::DRAFT_SENT_FEATURE, 'send', true,
+				array('user_id' => $this->viewer->getUserId(), 'key' => (string)intval($fortress_draft->key)));
 			try {
 				// loadDraftInScope() checked the mailbox grant and that the viewer wrote it.
 				SystemBase::rule_checked_write(function () use ($fortress_draft) {
@@ -737,6 +800,7 @@ class MailboxSender {
 		foreach ($bcc as $r) { $email->bcc($r['email'], null); }
 		$email->subject($decode($first('subject')));
 		$email->messageId($message_id);
+		$email->personal();
 		$reply_to = $this->headerRecipients($first('reply-to'));
 		if ($reply_to) {
 			$email->replyTo($reply_to[0]['email']);
@@ -1359,9 +1423,36 @@ class MailboxSender {
 	}
 
 	/**
+	 * The draft a send names, or a refusal saying what became of it. A sent
+	 * draft is known by its row, which became the Sent row; by an attempt that
+	 * went out while its Sent copy could not be stored; or, for a Fortress one,
+	 * by the line its send left in the request log.
+	 *
+	 * @throws MailboxDraftRefusal
+	 */
+	private function draftToSend(int $draft_id): InboundEmailMessage {
+		$draft = $this->loadDraftInScope($draft_id);
+		if ($draft !== null) {
+			$went = new MultiMailboxSendAttempt(array('message_id' => $draft_id,
+				'mst_outcome' => MailboxSendAttempt::OUTCOME_SENT));
+			if ($went->count_all() > 0) {
+				throw new MailboxDraftRefusal(MailboxDraftRefusal::SENT);
+			}
+			return $draft;
+		}
+		$row = new InboundEmailMessage($draft_id, TRUE);
+		$sent = $row->key && $row->get('iem_direction') === 'outbound'
+			&& $this->viewer->canAccess(intval($row->get('iem_iea_inbound_email_alias_id')));
+		if (!$row->key) {
+			$sent = (new MultiRequestLog(array('feature' => self::DRAFT_SENT_FEATURE,
+				'user_id' => $this->viewer->getUserId(), 'rql_key' => (string)$draft_id)))->count_all() > 0;
+		}
+		throw new MailboxDraftRefusal($sent ? MailboxDraftRefusal::SENT : MailboxDraftRefusal::GONE);
+	}
+
+	/**
 	 * Load a draft row iff it is a draft, not deleted, and in the viewer's scope
-	 * (§ Phase 2 draft-morph). Returns null otherwise — a bad draft_id simply sends
-	 * a fresh outbound row rather than failing.
+	 * (§ Phase 2 draft-morph). Returns null otherwise.
 	 */
 	private function loadDraftInScope(int $draft_id): ?InboundEmailMessage {
 		if ($draft_id <= 0) {

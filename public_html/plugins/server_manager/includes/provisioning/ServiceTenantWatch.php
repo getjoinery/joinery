@@ -24,10 +24,12 @@
  *      aborted on the plane's side (its open multipart cancelled with the
  *      plane's credential, its unfinished ledger rows dropped).
  *   5. Retention. Every active tenant's backup storage is pruned to the newest
- *      server_manager_services_shelf_keep_chains chains per profile, chains
- *      whole, a chain with an open run never touched, and only as
- *      BackupSafety allows (the newest verified chain and everything newer
- *      stay; a chain goes a day after it was first found surplus). A suspended or released
+ *      server_manager_services_shelf_keep_chains backups per profile (chains
+ *      and standalone archives alike, counting only those whose files are all
+ *      there), chains whole, a chain with an open run never touched, and only as
+ *      BackupSafety allows (the newest verified backup and everything newer
+ *      stay, and so does the newest whole site; one goes a day after it was
+ *      first found surplus). A suspended or released
  *      tenant whose prune-after day has come loses its whole prefix, once,
  *      and the row says so.
  *
@@ -38,7 +40,8 @@
  * each space is listed, reconciled and pruned against its own target, and a
  * space that cannot be reached is reported and left alone, never read as
  * empty. A space the tenant was moved away from (draining) is kept whole
- * until the active space holds a verified run, then ages out by the same
+ * until the active space holds a verified run that could replace everything
+ * filed in it, then ages out by the same
  * chain retention; once nothing is left in it, it is retired. An object
  * that goes keeps its ledger row, marked with when and why.
  *
@@ -51,6 +54,13 @@
  * and a prune empties the node's prefix — so the broker's ledger, its stale
  * runs and its chain retention do not apply.
  *
+ * @version 1.18 - a chain retention leans on is held against its own manifest, as a node's is (is_whole())
+ * @version 1.17 - a backup is let go only by a verified one that could replace it, and that the ledger still holds whole; a
+ *                verified standalone run is named by the archive it stored, and protects like a chain; leftovers of
+ *                interrupted runs take none of the kept places; each draining space is released on its own, by what
+ *                it holds
+ * @version 1.16 - a node-linked site's backup storage row says it is switched on (backs_up), so its banner warns when the
+ *                site has no recovery key
  * @version 1.15 - keep_chains() takes a whole number only; anything else is the shipped one
  * @version 1.14 - a row in service again, or holding copies newer than its last prune, is no longer marked pruned
  *                (its backups could not be read, nor pruned after a second stop); a node-linked mail row called
@@ -429,6 +439,7 @@ class ServiceTenantWatch {
 				'percent'      => (int)$s['percent'],
 				'action_label' => (string)$s['action_label'],
 				'action_url'   => (string)$s['action_url'],
+				'backs_up'     => (string)$s['service'] === ServiceTenant::SERVICE_SHELF && (string)$s['state'] === ServiceTenant::STATE_ACTIVE,
 			);
 			$paid = trim((string)$s['paid_until']);
 			if ($paid !== '' && ($until === '' || $paid < $until)) {
@@ -712,14 +723,17 @@ class ServiceTenantWatch {
 	// ── 5. Retention ─────────────────────────────────────────────────────────
 
 	/**
-	 * The newest N chains per profile stay, counted across the tenant's
-	 * spaces; older ones go whole, each from its own space's target, and only
-	 * as BackupSafety allows: the newest verified chain and everything newer
-	 * stay, the newest stays, and a chain goes only once a pass CONFIRM_HOURS
-	 * earlier found it surplus too (recorded on its space). A space the tenant
-	 * moved away from is kept whole until the active space holds a verified
-	 * run, so there is never a night with no copy to restore. A draining space
-	 * left empty is retired.
+	 * The newest N backups per profile stay, chains and standalone archives
+	 * alike, counted across the tenant's spaces; older ones go whole, each from
+	 * its own space's target, and only as BackupSafety allows: the newest
+	 * verified backup and everything newer stay, the newest and the newest whole
+	 * site stay, and one goes only once a pass CONFIRM_HOURS earlier found it
+	 * surplus too (recorded on its space). The ledger says which are whole
+	 * (FleetBackupRetention::is_complete()): what an interrupted run left behind
+	 * counts for none of this. A space the tenant moved away from is kept whole
+	 * until the active space holds a verified run that could replace everything
+	 * filed in it, so there is never a night with no copy to restore. A draining
+	 * space left empty is retired.
 	 */
 	private function retain_chains(ServiceTenant $row, ?int $now = null): int {
 		$now = $now ?? time();
@@ -733,8 +747,6 @@ class ServiceTenantWatch {
 		if (!$spaces) {
 			return 0;
 		}
-		$hold_draining = !self::holds_verified_run($active);
-
 		$objects = new MultiShelfObject(array('tenant_id' => (int)$row->key, 'completed' => true, 'pruned' => false,
 			'deleted' => false));
 		// The ledger as a listing per space and profile, filed into restore
@@ -780,20 +792,35 @@ class ServiceTenantWatch {
 		}
 		$busy = array();
 		$open_in = array();   // space id => true while a run of this tenant is open there
-		$verified = array();
-		$floor = array();   // profile => start of its newest verified chain, from the runs alone
-		$runs = new MultiShelfRun(array('tenant_id' => (int)$row->key, 'deleted' => false));
+		$runs = new MultiShelfRun(array('tenant_id' => (int)$row->key, 'state' => ShelfRun::STATE_OPEN, 'deleted' => false));
 		foreach ($runs as $run) {
-			if ((string)$run->get('svr_state') === ShelfRun::STATE_OPEN) {
-				$busy[(string)$run->get('svr_chain')] = true;
-				$open_in[(int)$run->get('svr_sps_storage_space_id')] = true;
+			$busy[(string)$run->get('svr_chain')] = true;
+			$open_in[(int)$run->get('svr_sps_storage_space_id')] = true;
+		}
+		$verified = array();   // profile => "point|space" => true
+		$passes = array();     // profile => every verified backup as a point that may only hold: its files may be gone
+		foreach (self::verified_backups((int)$row->key) as $v) {
+			$verified[$v['profile']][$v['name'] . '|' . $v['space_id']] = true;
+			$t = FleetBackupRetention::start_time_of($v['name']);
+			if ($t > 0) {
+				$passes[$v['profile']][] = array('item' => $v['name'], 'time' => $t,
+					'type' => FleetBackupRetention::type_of($v['name']), 'verified' => true, 'complete' => false);
 			}
-			if ($run->get('svr_verified_time')) {
-				$verified[(string)$run->get('svr_chain') . '|' . (int)$run->get('svr_sps_storage_space_id')] = true;
-				$profile = (string)$run->get('svr_profile');
-				$t = FleetBackupRetention::start_time_of((string)$run->get('svr_chain'));
-				if ($t > 0 && $t > ($floor[$profile] ?? 0)) { $floor[$profile] = $t; }
+		}
+		// Each space the tenant was moved away from is let go on its own, by
+		// what is filed in it.
+		$passed = null;
+		$held = array();   // space id => true for a draining space kept whole
+		foreach ($spaces as $sid => $space) {
+			if (!$space->is_draining()) { continue; }
+			$passed = $passed ?? self::holds_verified_run($active);
+			$types = array();
+			foreach ($families as $chains) {
+				foreach ($chains as $family) {
+					if ((int)$family['space']->key === $sid) { $types[] = FleetBackupRetention::type_of($family['chain']); }
+				}
 			}
+			if (!BackupSafety::releases($passed, $types)) { $held[$sid] = true; }
 		}
 
 		// Each space's surplus listing, by "profile/chain".
@@ -816,16 +843,30 @@ class ServiceTenantWatch {
 			$families[$profile] = $chains;
 			$points = array();
 			$before = array();
+			$surplus = array();
+			$have = 0;
 			foreach ($chains as $id => $family) {
 				$sid = (int)$family['space']->key;
+				$complete = FleetBackupRetention::is_complete($family['group']);
 				$points[] = array('item' => $id, 'time' => FleetBackupRetention::start_time_of($family['chain']),
-					'verified' => isset($verified[$id]));
+					'type' => FleetBackupRetention::type_of($family['chain']), 'complete' => $complete,
+					'verified' => isset($verified[$profile][$id]));
+				// Everything older than the newest N whole backups; what is not
+				// whole takes none of those places.
+				if ($have >= $keep) { $surplus[] = $id; } elseif ($complete) { $have++; }
 				if (isset($listed_before[$sid][$profile . '/' . $family['chain']])) {
 					$before[$id] = $listed_before[$sid][$profile . '/' . $family['chain']];
 				}
 			}
-			$surplus = array_keys(array_slice($chains, $keep, null, true));
-			$decision = BackupSafety::confirm($points, $surplus, $before, $now, $floor[$profile] ?? null);
+			$whole = function (string $id) use ($chains): ?bool {
+				$keys = array();
+				foreach ($chains[$id]['objects'] as $object) { $keys[(string)$object->get('svo_key')] = (int)$object->get('svo_bytes'); }
+				return self::is_whole($chains[$id]['space'], $chains[$id]['chain'], $keys);
+			};
+			$decision = BackupSafety::confirm($points, $surplus, $before, $now, $passes[$profile] ?? array(), $whole);
+			if (in_array('unseen', $decision['held'], true)) {
+				$this->errors[] = $this->label($row) . ': the newest ' . $profile . ' backups could not be read in backup storage, so none was let go';
+			}
 			foreach ($decision['listed'] as $id => $first) {
 				$listed[(int)$chains[$id]['space']->key][$profile . '/' . $chains[$id]['chain']] = $first;
 			}
@@ -838,7 +879,7 @@ class ServiceTenantWatch {
 			foreach ($ids as $id) {
 				$family = $families[$profile][$id];
 				$space = $family['space'];
-				if (isset($busy[$family['chain']]) || ($space->is_draining() && $hold_draining)) {
+				if (isset($busy[$family['chain']]) || isset($held[(int)$space->key])) {
 					continue;
 				}
 				try {
@@ -891,7 +932,7 @@ class ServiceTenantWatch {
 			$space = $spaces[$sid];
 			// Held while the tenant moves; and left alone while a run is open
 			// there, whose index (not yet uploaded) may name what no kept one does.
-			if (($space->is_draining() && $hold_draining) || isset($open_in[$sid])) {
+			if (isset($held[$sid]) || isset($open_in[$sid])) {
 				continue;
 			}
 			foreach ($profiles as $profile => $list) {
@@ -940,8 +981,8 @@ class ServiceTenantWatch {
 		if ($pruned || $pruned_objects) {
 			ShelfBroker::refreshFigure($row);
 		}
-		foreach ($spaces as $space) {
-			if ($space->is_draining() && !$hold_draining) {
+		foreach ($spaces as $sid => $space) {
+			if ($space->is_draining() && !isset($held[$sid])) {
 				$pruned += $this->retire_if_empty($row, $space);
 			}
 		}
@@ -949,23 +990,92 @@ class ServiceTenantWatch {
 	}
 
 	/**
-	 * Has the space, since it became active, taken a run the site has since
-	 * verified restorable? A space that has not holds no proven chain yet: an
-	 * unverified run, or one from an earlier time the tenant was here, proves
-	 * nothing about now.
+	 * The tenant's backups its site reported verified, by the name each is
+	 * filed under: a chain's folder, or the archive a standalone run stored
+	 * (such a run names no chain, so its ledger rows name it, kept ones and
+	 * pruned ones alike). Whether the files are still there is not said here.
+	 * 'proves' is whether the run speaks for its space as it is now: finished
+	 * there with something stored, since the space became active.
+	 *
+	 * @return array list of ['profile' => string, 'space_id' => int, 'name' => string, 'proves' => bool]
 	 */
-	public static function holds_verified_run(?StorageSpace $space): bool {
-		if ($space === null) {
-			return false;
+	private static function verified_backups(int $tenant_id): array {
+		$q = DbConnector::get_instance()->get_db_link()->prepare("SELECT DISTINCT r.svr_profile AS profile,
+				r.svr_sps_storage_space_id AS space_id, r.svr_chain AS chain, substr(o.svo_key, length(r.svr_base_key) + 1) AS file,
+				CASE WHEN r.svr_state = 'finished' AND r.svr_create_time >= s.sps_opened_time
+				  AND EXISTS (SELECT 1 FROM svo_shelf_objects x WHERE x.svo_svr_shelf_run_id = r.svr_shelf_run_id
+				              AND x.svo_completed_time IS NOT NULL AND x.svo_delete_time IS NULL) THEN 1 ELSE 0 END AS proves
+			FROM svr_shelf_runs r
+			LEFT JOIN sps_storage_spaces s ON s.sps_storage_space_id = r.svr_sps_storage_space_id
+			LEFT JOIN svo_shelf_objects o ON o.svo_svr_shelf_run_id = r.svr_shelf_run_id AND COALESCE(r.svr_chain, '') = ''
+				AND o.svo_completed_time IS NOT NULL AND o.svo_delete_time IS NULL
+				AND strpos(substr(o.svo_key, length(r.svr_base_key) + 1), '/') = 0
+			WHERE r.svr_svt_service_tenant_id = ? AND r.svr_verified_time IS NOT NULL AND r.svr_delete_time IS NULL");
+		$q->execute(array($tenant_id));
+		$out = array();
+		foreach ($q->fetchAll(PDO::FETCH_ASSOC) as $r) {
+			$name = (string)$r['chain'] !== '' ? (string)$r['chain'] : (string)$r['file'];
+			// Beside a standalone archive the run stored its key file and index.
+			if ((string)$r['chain'] === '' && !BackupNaming::is_backup($name)) { continue; }
+			$out[] = array('profile' => (string)$r['profile'], 'space_id' => (int)$r['space_id'], 'name' => $name, 'proves' => (int)$r['proves'] === 1);
 		}
-		$q = DbConnector::get_instance()->get_db_link()->prepare("SELECT 1 FROM svr_shelf_runs r
-			WHERE r.svr_sps_storage_space_id = ? AND r.svr_state = 'finished' AND r.svr_delete_time IS NULL
-			  AND r.svr_verified_time IS NOT NULL AND r.svr_create_time >= ?
-			  AND EXISTS (SELECT 1 FROM svo_shelf_objects o WHERE o.svo_svr_shelf_run_id = r.svr_shelf_run_id
-			              AND o.svo_completed_time IS NOT NULL AND o.svo_delete_time IS NULL)
-			LIMIT 1");
-		$q->execute(array((int)$space->key, (string)$space->get('sps_opened_time')));
-		return (bool)$q->fetchColumn();
+		return $out;
+	}
+
+	/**
+	 * Whether a restore point the ledger calls complete holds what its manifest
+	 * names (FleetBackupRetention::is_whole()): the manifest is read from the
+	 * space, its files are the ledger's.
+	 *
+	 * @param array $keys the point's files in the ledger, key => bytes
+	 */
+	private static function is_whole(StorageSpace $space, string $name, array $keys): ?bool {
+		$present = array();
+		$dir_key = '';
+		foreach ($keys as $key => $bytes) {
+			$present[basename((string)$key)] = $bytes > 0 ? (int)$bytes : null;
+			$dir_key = dirname((string)$key) . '/';
+		}
+		return FleetBackupRetention::is_whole($name, $present, $dir_key, (int)$space->key, function (string $key) use ($space) {
+			list(, $creds, $bucket) = $space->reach();
+			return FleetBackupRetention::shelf_reader($creds, $bucket)($key);
+		});
+	}
+
+	/**
+	 * What the space has proven since it became active: 'project' when it holds
+	 * a whole-site backup the site has since verified restorable, 'database'
+	 * when only a database-only one, '' for none. The ledger must still hold
+	 * the backup's files, all its manifest names: an unverified run, one from
+	 * an earlier time the tenant was here, or one whose files are gone or could
+	 * not be read proves nothing about now.
+	 */
+	public static function holds_verified_run(?StorageSpace $space): string {
+		$passed = '';
+		if ($space === null) {
+			return $passed;
+		}
+		$keys = null;
+		$groups = array();
+		foreach (self::verified_backups($space->owner_id()) as $v) {
+			if (!$v['proves'] || $v['space_id'] !== (int)$space->key) { continue; }
+			if ($keys === null) {
+				$q = DbConnector::get_instance()->get_db_link()->prepare("SELECT svo_key, svo_bytes FROM svo_shelf_objects WHERE svo_sps_storage_space_id = ?
+					AND svo_completed_time IS NOT NULL AND svo_pruned_time IS NULL AND svo_delete_time IS NULL");
+				$q->execute(array((int)$space->key));
+				$keys = $q->fetchAll(PDO::FETCH_KEY_PAIR);
+			}
+			$groups[$v['profile']] = $groups[$v['profile']] ?? FleetBackupRetention::group(array_keys($keys), $space->base() . $v['profile'] . '/');
+			$group = $groups[$v['profile']][$v['name']] ?? null;
+			if ($group === null || !FleetBackupRetention::is_complete($group)
+					|| self::is_whole($space, $v['name'], array_intersect_key($keys, array_flip($group['keys']))) !== true) { continue; }
+			$type = FleetBackupRetention::type_of($v['name']);
+			if ($type === 'project') {
+				return $type;
+			}
+			$passed = $type;
+		}
+		return $passed;
 	}
 
 	/** A draining space whose ledger and listing are both empty is retired. 1 when it was. */

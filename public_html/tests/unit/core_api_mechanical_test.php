@@ -428,6 +428,7 @@ $rule_permitted = array(
 	'plugins/messenger/logic/messenger_group_logic.php' => 'creating a group; a group admin\'s picture',
 	'plugins/messenger/logic/messenger_send_logic.php' => 'opening a 1:1 after requireMember and the recipient check; the sender\'s federated delivery state',
 	'plugins/server_manager/includes/HostedTrialSignals.php' => 'a hosted site\'s plan row follows what the store announced of the line that pays for it, from whoever\'s request it was announced (a buyer cancelling their own line): the line decides it, never the request',
+	'plugins/server_manager/includes/fulfillment_providers/JoineryServicesFulfillment.php' => 'the paid date of a site\'s service rows, once the store announced that the line paying for them is over and its period refunded: the line decides it, never who made the refund',
 	'plugins/server_manager/logic/profile_services_logic.php' => 'a member disconnecting their own site (its rows are looked up by their account): its key, its service rows, their storage spaces and the paying line',
 	'plugins/server_manager/logic/services_enroll_logic.php' => 'a site enrolling in a service makes or finds its own tenant and space',
 	'plugins/server_manager/logic/services_release_logic.php' => 'a site releasing its own service (the tenant is its own key\'s) ends it',

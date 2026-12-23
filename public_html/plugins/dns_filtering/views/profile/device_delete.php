@@ -7,6 +7,7 @@ require_once(PathHelper::getThemeFilePath('device_delete_logic.php', 'logic', 's
 
 $page_vars = process_logic(device_delete_logic(array_merge($_GET, $_POST, $params ?? [])));
 	$device = $page_vars['device'];
+	$held = $page_vars['held'];
 	$user = $page_vars['user'];
 	$session = SessionControl::get_instance();
 	$name = $device->get_readable_name();
@@ -31,18 +32,23 @@ $page_vars = process_logic(device_delete_logic(array_merge($_GET, $_POST, $param
 		?>
                     <div class="job-content">
                         <div class="job-post_date">
-							<h3><?php echo $name; ?></h3>
+							<h3><?php echo htmlspecialchars($name); ?></h3>
                         </div>
                     </div>
 	<?php
 
 	$formwriter->hiddeninput('device_id', '', ['value' => $device->key]);
 
-	echo '<p>You are about to delete this device. If you want to reactivate you will need to set up a new device.</p>';
+	if($held){
+		echo '<div class="alert alert-warning" role="status">'.htmlspecialchars(DeviceLock::MESSAGE).'</div>';
+	}
+	else{
+		echo '<p>You are about to delete this device. If you want to reactivate you will need to set up a new device.</p>';
 
-	echo $formwriter->checkboxinput('confirm', 'Confirm deletion', ['value' => 1]);
+		echo $formwriter->checkboxinput('confirm', 'Confirm deletion', ['value' => 1]);
 
-	echo $formwriter->submitbutton('btn_submit', 'Delete', ['class' => 'btn btn-primary']);
+		echo $formwriter->submitbutton('btn_submit', 'Delete', ['class' => 'btn btn-primary']);
+	}
 	echo $formwriter->end_form();
 
 	echo PublicPage::EndPage();

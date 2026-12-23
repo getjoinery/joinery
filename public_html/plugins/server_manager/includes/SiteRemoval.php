@@ -17,6 +17,7 @@
  * bundle) is not offered here: money has to go back first, which is a
  * person's step.
  *
+ * @version 1.4 - a bundle whose subscription PayPal suspended is cancelled too: PayPal could take it up again
  * @version 1.3 - a bundle whose subscription also pays for something the buyer keeps is not cancelled, and the question
  *                and the message say so (bundle_shares(), bundle_words()); shared with Disconnect on Connected sites
  * @version 1.2 - cancel_bundle() and bundle_cancellable(), shared with a server its owner added (JoinedServers::let_go)
@@ -80,13 +81,14 @@ class SiteRemoval {
 		return self::bundle_running($order_item_id) !== null && !self::bundle_shares($order_item_id, $leaving);
 	}
 
-	/** The bundle's line while its subscription runs with no end set, or null. */
+	/** The bundle's line while its subscription runs with no end set, or PayPal has only suspended it; else null. */
 	private static function bundle_running(int $order_item_id): ?OrderItem {
 		if ($order_item_id <= 0 || !class_exists('OrderItem')) {
 			return null;
 		}
 		$line = new OrderItem($order_item_id, TRUE);
-		return $line->key && $line->get('odi_is_subscription') && !$line->get('odi_subscription_cancelled_time')
+		return $line->key && $line->get('odi_is_subscription')
+			&& (!$line->get('odi_subscription_cancelled_time') || $line->is_suspended())
 			&& !$line->get('odi_subscription_cancel_at_period_end') ? $line : null;
 	}
 

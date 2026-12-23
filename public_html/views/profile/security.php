@@ -87,7 +87,7 @@
                 <?php endif; ?>
 
                 <div class="d-flex justify-content-between align-items-center jy-mt-4">
-                    <h3>Authenticator app</h3>
+                    <h3 id="authenticator-app">Authenticator app</h3>
                     <?php if (!empty($page_vars['totp_enabled']) && empty($page_vars['backup_codes'])): ?>
                     <details class="jy-actions-dropdown">
                         <summary class="btn btn-secondary">Actions</summary>
@@ -185,10 +185,26 @@
                     <p>Off</p>
                     <p>An authenticator app on your phone generates a 6-digit code that confirms sign-ins as a second-factor method. This protects your account even if your password is compromised.</p>
 
+                    <?php if (($page_vars['app_setup_asks'] ?? null) === 'admin'): ?>
+                    <p><?php echo htmlspecialchars(Passkey::TOUCH_ONLY_WORDS . ' ' . Passkey::TOUCH_ONLY_ADMIN); ?></p>
+                    <?php elseif (($page_vars['app_setup_asks'] ?? null) === 'key'): ?>
+                    <p>To set it up, enter your password and then touch your key.</p>
+                    <?php
+                    // Its script (profile-security.js) asks for the touch, sends both
+                    // and then posts the form without the password.
+                    $app_setup_fw = $page->getFormWriter('app-setup-form', ['action' => '/profile/security', 'method' => 'POST']);
+                    $app_setup_fw->begin_form();
+                    $app_setup_fw->hiddeninput('action', '', ['value' => 'start_enable']);
+                    $app_setup_fw->passwordinput('current_password', 'Your password', ['id' => 'app-setup-password', 'autocomplete' => 'current-password']);
+                    $app_setup_fw->submitbutton('btn_app_setup', 'Set Up Authenticator App', ['class' => 'btn btn-primary']);
+                    $app_setup_fw->end_form();
+                    ?>
+                    <?php else: ?>
                     <form action="/profile/security" method="POST">
                         <input type="hidden" name="action" value="start_enable">
                         <button type="submit" class="btn btn-primary">Set Up Authenticator App</button>
                     </form>
+                    <?php endif; ?>
                 <?php endif; ?>
 
             </div>
@@ -232,6 +248,9 @@
 
                 <div class="jy-alert jy-alert-success d-none" id="passkey-second-factor-notice">
                     Your passkey now also protects password sign-ins — you'll confirm it when signing in with your password.
+                </div>
+                <div class="jy-alert jy-alert-success d-none" id="touch-only-notice">
+                    Your key now also protects password sign-ins. For sensitive changes you also need an authenticator app.
                 </div>
 
                 <div class="jy-scroll-x">
@@ -589,6 +608,7 @@ $pac_writer->end_form();
                 'user_id'  => (int)SessionControl::get_instance()->get_user_id(),
                 'lab_hint' => Access::permits(10),
                 'stepup'   => $page_vars['stepup'] ?? array('needed' => false, 'passkey' => false),
+                'only_touch' => !empty($page_vars['only_touch_factors']),
             )), PageScript::src('assets/js/profile-security.js'); ?>
             <?php echo PublicPage::settings_layout_end(); ?>
         </div>

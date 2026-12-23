@@ -8,6 +8,8 @@
  * so this needs no login session of its own — it mirrors the sessionless dispatch
  * of the reset ceremonies while operating on the pending-login user.
  *
+ * @version 1.1 - asks the sign-in's own ceremony (PasskeyService::getSecondFactorOptions()), which a key that can only be
+ *   touched may answer
  * @version 1.0
  */
 require_once(__DIR__ . '/../includes/PathHelper.php');
@@ -40,7 +42,7 @@ function login_2fa_passkey_options_logic(array $input): LogicResult {
 
 	try {
 		$service = new PasskeyService();
-		$options = $service->getStepUpOptions($user);
+		$options = $service->getSecondFactorOptions($user);
 	} catch (Exception $e) {
 		return LogicResult::error($e->getMessage());
 	}

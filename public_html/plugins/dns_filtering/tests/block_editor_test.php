@@ -8,9 +8,12 @@
 /**
  * What a member's block editor and device page save, through their logic as web
  * POSTs:
- *   - a save changes only the categories the form could edit: a locked day keeps
- *     the lifestyle filters, a lost plan keeps the ad and malware ones, and a
- *     category the editor never shows keeps its rule;
+ *   - a save changes only the categories the form could edit: a lost plan keeps
+ *     the malware filters, and a category the editor never shows keeps its rule;
+ *   - on a day a device's Sunday lock is closed, every action refuses what would
+ *     loosen it and takes what makes it stricter, and the pages offer the same;
+ *   - a schedule with no day, or no time, is refused, and the page keeps what was typed;
+ *   - the ad filters are on every plan;
  *   - a rule row carries its own id, so its Delete button removes it;
  *   - a custom rule is stored as the bare host in lower case, and the migration
  *     puts right the stored ones that are not;
@@ -19,6 +22,7 @@
  *
  * Run: php tests/run.php --filter=dns_block_editor
  *
+ * @version 1.1 - the Sunday lock, a schedule without days or times, ads on every plan
  * @version 1.0
  */
 require_once(__DIR__ . '/../../../tests/lib/harness.php');
@@ -28,6 +32,7 @@ harness_test_mode();
 $db = DbConnector::get_instance()->get_db_link();
 $run_id = strtoupper(LibraryFunctions::random_string(6));
 $member = make_user('SdEditor' . $run_id, 0);
+$staff = make_user('SdStaff' . $run_id, 10);
 $member_id = (int)$member->key;
 
 $tier = new SubscriptionTier(NULL);
@@ -48,6 +53,7 @@ harness_defer(function () use ($group_id, $tier_id, $member_id) {
 	$db->exec("DELETE FROM sbr_scheduled_block_rules WHERE sbr_sdb_scheduled_block_id IN ($blocks)");
 	$db->exec("DELETE FROM sdb_scheduled_blocks WHERE sdb_scheduled_block_id IN ($blocks)");
 	$db->exec("DELETE FROM sdd_devices WHERE sdd_usr_user_id = $member_id");
+	$db->exec("DELETE FROM sbk_device_backups WHERE sbk_usr_user_id = $member_id");
 	$db->prepare('DELETE FROM grm_group_members WHERE grm_grp_group_id=?')->execute(array($group_id));
 	$db->prepare('DELETE FROM sbt_subscription_tiers WHERE sbt_subscription_tier_id=?')->execute(array($tier_id));
 	$db->prepare("DELETE FROM cht_change_tracking WHERE cht_entity_type='subscription_tier' AND cht_entity_id=?")->execute(array($tier_id));
@@ -58,7 +64,7 @@ $gm->set('grm_grp_group_id', $group_id);
 $gm->set('grm_foreign_key_id', $member_id);
 $gm->save();
 
-/** The member's plan, with or without the ad and malware filters. */
+/** The member's plan, with or without the advanced (malware) filters. */
 function be_plan(bool $advanced): void {
 	global $tier_id, $member_id;
 	DbConnector::get_instance()->get_db_link()->prepare('UPDATE sbt_subscription_tiers SET sbt_features = ? WHERE sbt_subscription_tier_id = ?')
@@ -84,7 +90,7 @@ harness_defer(function () use ($previous_method, $session) {
 	$session->clear_api_user();
 	$_POST = array();
 });
-foreach (array('device_edit', 'scheduled_block_edit', 'block_rule_add', 'block_rule_delete') as $action) {
+foreach (array('device_edit', 'device_delete', 'device_soft_delete', 'scheduled_block_edit', 'block_rule_add', 'block_rule_delete', 'block_filter_set') as $action) {
 	require_once(PathHelper::getIncludePath('plugins/dns_filtering/logic/' . $action . '_logic.php'));
 }
 
@@ -109,13 +115,15 @@ function be_rules(int $block_id): array {
 	return array_map('intval', $rules);
 }
 
-/** Set a block's rules outright. */
-function be_set_rules(int $block_id, array $filters, array $services): void {
+/** Set a block's rules outright: these blocked, and $allowed filters allowed. */
+function be_set_rules(int $block_id, array $filters, array $services, array $allowed = array()): void {
 	$db = DbConnector::get_instance()->get_db_link();
 	$db->exec("DELETE FROM sbf_scheduled_block_filters WHERE sbf_sdb_scheduled_block_id = $block_id");
 	$db->exec("DELETE FROM sbs_scheduled_block_services WHERE sbs_sdb_scheduled_block_id = $block_id");
 	$f = $db->prepare('INSERT INTO sbf_scheduled_block_filters (sbf_sdb_scheduled_block_id, sbf_filter_key, sbf_action) VALUES (?, ?, 0)');
 	foreach ($filters as $key) $f->execute(array($block_id, $key));
+	$a = $db->prepare('INSERT INTO sbf_scheduled_block_filters (sbf_sdb_scheduled_block_id, sbf_filter_key, sbf_action) VALUES (?, ?, 1)');
+	foreach ($allowed as $key) $a->execute(array($block_id, $key));
 	$s = $db->prepare('INSERT INTO sbs_scheduled_block_services (sbs_sdb_scheduled_block_id, sbs_service_key, sbs_action) VALUES (?, ?, 0)');
 	foreach ($services as $key) $s->execute(array($block_id, $key));
 }
@@ -154,19 +162,209 @@ $fresh = SdDevice::createDevice(new SdDevice(NULL), $member, array('device_name'
 	'sdd_timezone' => $locked_zone, 'sdd_allow_device_edits' => 0));
 check($fresh->are_filters_editable(), 'a device answers so before it is read back, as the app is told on making one');
 
-section('a save on a locked day');
-$lifestyle = array('porn', 'gambling');
-be_set_rules($block_id, array_merge($lifestyle, array('ads', 'malware', 'noai')), array('reddit', 'spotify'));
-$before = be_rules($block_id);
-// The page sends the ad and malware rows, and nothing for the disabled ones.
-$result = be_post('scheduled_block_edit_logic', $schedule + array('rule_ads' => '0', 'rule_malware' => '0'));
-check($result instanceof LogicResult && be_rules($block_id) === $before, 'changes no filter the member did not touch', json_encode(be_rules($block_id)));
-be_post('scheduled_block_edit_logic', $schedule + array('rule_ads' => '1'));
-check(be_rules($block_id) === array_diff_key(array_merge($before, array('ads' => 1)), array('malware' => 0)),
-	'an ad filter set to Allow and a malware filter taken off are saved, and nothing else moves', json_encode(be_rules($block_id)));
+const BE_LOCKED = 'Changes that loosen this device open again on Sunday.';
+
+/** What a page shows this member, as a signed-in browser gets it. */
+function be_page(string $view, array $get, array $post = array()): string {
+	global $member_id, $session;
+	$_SERVER['REQUEST_METHOD'] = $post ? 'POST' : 'GET';
+	$_GET = $get;
+	$_POST = $post;
+	$session->clear_api_user();
+	$signed_in_before = $_SESSION ?? array();   // the page is included here and sets its own names
+	$_SESSION['usr_user_id'] = $member_id;
+	$_SESSION['loggedin'] = true;
+	$_SESSION['permission'] = 0;
+	$is_valid_page = true;   // as the router sets it
+	ob_start();
+	try {
+		require(PathHelper::getIncludePath('plugins/dns_filtering/views/profile/' . $view . '.php'));
+		return (string)ob_get_contents();
+	} catch (Throwable $e) {
+		return get_class($e) . ': ' . $e->getMessage();
+	} finally {
+		ob_end_clean();
+		$_SESSION = $signed_in_before;
+		$_GET = array();
+		$_POST = array();
+		$_SERVER['REQUEST_METHOD'] = 'POST';
+		$session->set_api_user($member_id, null, 0);
+	}
+}
+
+/** The device, its schedules and their rules as stored: one text to compare. */
+function be_everything(int $device_id): string {
+	$db = DbConnector::get_instance()->get_db_link();
+	$out = array($db->query("SELECT sdd_device_name, sdd_is_active, sdd_timezone, sdd_allow_device_edits, sdd_delete_time FROM sdd_devices WHERE sdd_device_id = $device_id")->fetch(PDO::FETCH_ASSOC));
+	foreach ($db->query("SELECT sdb_scheduled_block_id, sdb_name, sdb_schedule_start, sdb_schedule_end, sdb_schedule_days, sdb_schedule_timezone
+			FROM sdb_scheduled_blocks WHERE sdb_sdd_device_id = $device_id ORDER BY 1")->fetchAll(PDO::FETCH_ASSOC) as $block) {
+		$id = (int)$block['sdb_scheduled_block_id'];
+		$out[] = $block + array('rules' => be_rules($id),
+			'domains' => $db->query("SELECT sbr_hostname, sbr_action FROM sbr_scheduled_block_rules WHERE sbr_sdb_scheduled_block_id = $id ORDER BY 1, 2")->fetchAll(PDO::FETCH_NUM));
+	}
+	return json_encode($out);
+}
+
+/** A change on the locked day: refused with the lock's words and nothing stored. */
+function be_refused(string $what, string $logic, array $post): void {
+	global $device_id;
+	$before = be_everything($device_id);
+	$result = be_post($logic, $post);
+	$error = $result instanceof LogicResult ? (string)$result->error : (string)$result;
+	$after = be_everything($device_id);
+	check($error === BE_LOCKED && $after === $before, "refused: $what", $error . ($after === $before ? '' : " stored $after"));
+}
+
+/** A change on the locked day that goes through, and changes what is stored. */
+function be_taken(string $what, string $logic, array $post): void {
+	global $device_id;
+	$before = be_everything($device_id);
+	$result = be_post($logic, $post);
+	$error = $result instanceof LogicResult ? (string)$result->error : (string)$result;
+	check($error === '' && be_everything($device_id) !== $before, "taken: $what", $error);
+}
+
+/** Add a custom rule outright; its id. */
+function be_domain(int $block_id, string $host, int $action): int {
+	return (int)DbConnector::get_instance()->get_db_link()->query("INSERT INTO sbr_scheduled_block_rules (sbr_sdb_scheduled_block_id, sbr_hostname, sbr_is_active, sbr_action)
+		VALUES ($block_id, '$host', 1, $action) RETURNING sbr_scheduled_block_rule_id")->fetchColumn();
+}
+
+$always_on_id = (int)$db->query("SELECT sdb_scheduled_block_id FROM sdb_scheduled_blocks WHERE sdb_sdd_device_id = $device_id AND sdb_is_always_on")->fetchColumn();
+$always_on = array('block_id' => $always_on_id, 'type' => 'filter');
+
+section('a locked day: one filter or service at a time');
+be_set_rules($always_on_id, array('porn'), array('reddit'), array('games'));
+be_refused('a blocked filter taken away', 'block_filter_set_logic', $always_on + array('key' => 'porn', 'action' => ''));
+be_refused('a blocked filter set to Allow', 'block_filter_set_logic', $always_on + array('key' => 'porn', 'action' => '1'));
+be_refused('a blocked service taken away', 'block_filter_set_logic', array('block_id' => $always_on_id, 'type' => 'service', 'key' => 'reddit', 'action' => ''));
+be_refused('a filter with no rule set to Allow', 'block_filter_set_logic', $always_on + array('key' => 'dating', 'action' => '1'));
+be_taken('a filter blocked', 'block_filter_set_logic', $always_on + array('key' => 'gambling', 'action' => '0'));
+be_taken('an Allow taken away', 'block_filter_set_logic', $always_on + array('key' => 'games', 'action' => ''));
+
+section('a locked day: custom rules');
+$block_rule = be_domain($always_on_id, 'blocked.example.com', 0);
+$allow_rule = be_domain($always_on_id, 'allowed.example.com', 1);
+be_refused('an Allow rule added', 'block_rule_add_logic', array('block_id' => $always_on_id, 'hostname' => 'x.example.com', 'action' => 1));
+be_refused('an Allow rule added by the device, as the Test page does', 'block_rule_add_logic', array('device_id' => $device_id, 'sdr_hostname' => 'x.example.com', 'sdr_action' => '1'));
+be_refused('a Block rule deleted', 'block_rule_delete_logic', array('rule_id' => $block_rule));
+be_taken('a Block rule added', 'block_rule_add_logic', array('block_id' => $always_on_id, 'hostname' => 'x.example.com', 'action' => 0));
+be_taken('an Allow rule deleted', 'block_rule_delete_logic', array('rule_id' => $allow_rule));
+
+section('a locked day: a schedule (Mon and Tue, 21:00 to 07:00) that blocks porn and reddit');
+be_set_rules($block_id, array('porn'), array('reddit'));
+$rules_sent = array('rule_porn' => '0', 'rule_reddit' => '0');
+$save = $schedule + $rules_sent;
+be_refused('a day taken off', 'scheduled_block_edit_logic', array_merge($save, array('days_blocked' => array('mon'))));
+be_refused('every day taken off', 'scheduled_block_edit_logic', array_diff_key($save, array('days_blocked' => 1)));
+be_refused('one day exchanged for another', 'scheduled_block_edit_logic', array_merge($save, array('days_blocked' => array('mon', 'wed'))));
+be_refused('a later start', 'scheduled_block_edit_logic', array_merge($save, array('start_time' => '22:00')));
+be_refused('an earlier end', 'scheduled_block_edit_logic', array_merge($save, array('end_time' => '06:30')));
+be_refused('a start and an end that change night into day', 'scheduled_block_edit_logic', array_merge($save, array('start_time' => '08:00', 'end_time' => '20:00')));
+be_refused('a filter left off the list', 'scheduled_block_edit_logic', $schedule + array('rule_porn' => '0'));
+be_refused('a filter set to Allow', 'scheduled_block_edit_logic', array_merge($save, array('rule_porn' => '1')));
+be_refused('a new Allow', 'scheduled_block_edit_logic', $save + array('rule_games' => '1'));
+be_refused('one filter added and one taken away in the same save', 'scheduled_block_edit_logic', $schedule + array('rule_porn' => '0', 'rule_games' => '0'));
+be_refused('the schedule deleted', 'scheduled_block_edit_logic', array('action' => 'delete', 'block_id' => $block_id));
+$anytime = SdDevice::createDevice(new SdDevice(NULL), $member, array('device_name' => 'Laptop', 'device_type' => 'desktop-mac',
+	'sdd_timezone' => $locked_zone, 'sdd_allow_device_edits' => 1));
+be_refused('a filter left off, sent with the id of another device that is open', 'scheduled_block_edit_logic', array_merge($schedule, array('device_id' => $anytime->key)));
+be_refused('a new schedule with an Allow in it', 'scheduled_block_edit_logic', array_diff_key($schedule, array('block_id' => 1)) + array('rule_games' => '1'));
+$other_zone = $locked_zone === 'Asia/Tokyo' ? 'Europe/Lisbon' : 'Asia/Tokyo';
+$db->exec("UPDATE sdb_scheduled_blocks SET sdb_schedule_timezone = '$other_zone' WHERE sdb_scheduled_block_id = $block_id");
+be_refused('hours that move, because the schedule held another time zone than its device', 'scheduled_block_edit_logic', $save + array('rule_games' => '0'));
+$db->exec("UPDATE sdb_scheduled_blocks SET sdb_schedule_timezone = '$locked_zone' WHERE sdb_scheduled_block_id = $block_id");
+be_taken('a filter added', 'scheduled_block_edit_logic', $save + array('rule_games' => '0'));
+$save['rule_games'] = '0';
+be_taken('a day added', 'scheduled_block_edit_logic', array_merge($save, array('days_blocked' => array('mon', 'tue', 'wed'))));
+be_taken('an earlier start and a later end', 'scheduled_block_edit_logic', array_merge($save, array('days_blocked' => array('mon', 'tue', 'wed'), 'start_time' => '20:00', 'end_time' => '08:00')));
+be_taken('a new name alone', 'scheduled_block_edit_logic', array_merge($save, array('days_blocked' => array('mon', 'tue', 'wed'), 'start_time' => '20:00', 'end_time' => '08:00', 'sdb_name' => 'Bedtime')));
+be_taken('a new schedule that only blocks', 'scheduled_block_edit_logic', array_diff_key($schedule, array('block_id' => 1)) + array('rule_porn' => '0'));
+be_set_rules($block_id, array('porn'), array(), array('games'));
+$save = array_merge($schedule, array('days_blocked' => array('mon', 'tue', 'wed'), 'start_time' => '20:00', 'end_time' => '08:00', 'rule_porn' => '0', 'rule_games' => '1'));
+be_refused('more hours for a schedule with an Allow in it', 'scheduled_block_edit_logic', array_merge($save, array('days_blocked' => array('mon', 'tue', 'wed', 'thu'))));
+be_taken('its Allow taken off', 'scheduled_block_edit_logic', array_diff_key($save, array('rule_games' => 1)));
+
+section('a locked day: the device');
+$device_form = array('device_id' => $device_id, 'device_name' => 'Phone', 'sdd_timezone' => $locked_zone);
+be_refused('the lock switched off', 'device_edit_logic', $device_form + array('sdd_allow_device_edits' => '1'));
+be_refused('another time zone', 'device_edit_logic', array_merge($device_form, array('sdd_timezone' => 'Europe/Lisbon')));
+be_refused('the device deleted', 'device_delete_logic', array('device_id' => $device_id, 'confirm' => '1'));
+be_refused('the device deactivated', 'device_soft_delete_logic', array('device_id' => $device_id));
+be_taken('a new name, with the zone and the lock as they were', 'device_edit_logic', array_merge($device_form, array('device_name' => 'My phone', 'sdd_allow_device_edits' => '0')));
+$result = be_post('device_edit_logic', array('device_id' => $anytime->key, 'device_name' => 'Laptop', 'sdd_allow_device_edits' => '0'));
+check((int)$db->query('SELECT sdd_allow_device_edits FROM sdd_devices WHERE sdd_device_id = ' . (int)$anytime->key)->fetchColumn() === 0,
+	'taken: the lock switched on, on another device', $result instanceof LogicResult ? (string)$result->error : $result);
+
+section('a locked day: what the pages offer');
+be_set_rules($block_id, array('porn'), array(), array('games'));
+be_domain($block_id, 'blocked.example.com', 0);
+be_domain($block_id, 'allowed.example.com', 1);
+$html = be_page('scheduled_block_edit', array('device_id' => $device_id, 'block_id' => $block_id));
+check(strpos($html, BE_LOCKED) !== false, 'the schedule page says when loosening opens again', substr(strip_tags($html), 0, 300));
+$input = function (string $html, string $id): string { return preg_match('/<input[^>]*id="' . $id . '"[^>]*>/', $html, $m) ? $m[0] : ''; };
+check(strpos($input($html, 'rule_porn_allow'), 'disabled') !== false && strpos($input($html, 'rule_porn_block'), 'disabled') === false,
+	'a blocked filter cannot be set to Allow, and is still sent', $input($html, 'rule_porn_allow'));
+check($input($html, 'rule_games_allow') !== '' && strpos($input($html, 'rule_games_block'), 'disabled') === false, 'an allowed one can be blocked');
+$rows = preg_split('/data-key="/', $html);
+$with_remove = array();
+foreach (array_slice($rows, 1) as $row) if (strpos($row, 'btn-remove-override') !== false) $with_remove[] = strtok($row, '"');
+check($with_remove === array('games'), 'only the allowed filter has a Remove button', json_encode($with_remove));
+check(substr_count($html, 'sd-rule-delete') === 1 && strpos($html, '<option value="1">Allow</option>') === false,
+	'only the Allow rule has a Delete button, and no Allow rule is offered', (string)substr_count($html, 'sd-rule-delete'));
+check(strpos($input($html, 'days_blocked_mon'), 'disabled') !== false && strpos($html, '<input type="hidden" name="days_blocked[]" value="mon">') !== false,
+	'a chosen day cannot be unticked, and is still sent', $input($html, 'days_blocked_mon'));
+check(strpos($input($html, 'days_blocked_sun'), 'disabled') !== false, 'and with an Allow in it no day can be added');
+be_set_rules($block_id, array('porn'), array());
+$db->exec("DELETE FROM sbr_scheduled_block_rules WHERE sbr_sdb_scheduled_block_id = $block_id");
+$html = be_page('scheduled_block_edit', array('device_id' => $device_id, 'block_id' => $block_id));
+$times = function (string $html, string $name): array {
+	preg_match('/<select[^>]*name="' . $name . '".*?<\/select>/s', $html, $m);
+	preg_match_all('/<option value="([^"]*)"/', $m[0] ?? '', $o);
+	return $o[1];
+};
+check(strpos($input($html, 'days_blocked_sun'), 'disabled') === false, 'a schedule that only blocks can be given another day');
+check(in_array('19:00', $times($html, 'start_time'), true) && in_array('20:00', $times($html, 'start_time'), true) && !in_array('21:00', $times($html, 'start_time'), true),
+	'an earlier start is offered and a later one is not', json_encode($times($html, 'start_time')));
+check(in_array('09:00', $times($html, 'end_time'), true) && !in_array('07:00', $times($html, 'end_time'), true),
+	'a later end is offered and an earlier one is not', json_encode($times($html, 'end_time')));
+$html = be_page('device_edit', array('device_id' => $device_id));
+check(strpos($html, BE_LOCKED) !== false && strpos($html, 'device_delete') === false && strpos($html, 'name="sdd_allow_device_edits"') === false
+	&& preg_match('/<select name="sdd_timezone"[^>]* disabled/', $html) === 1, 'the device page offers no delete, no other zone and no way to switch the lock off');
+foreach (array('device_delete', 'device_soft_delete') as $view) {
+	$html = be_page($view, array('device_id' => $device_id));
+	check(strpos($html, BE_LOCKED) !== false && strpos($html, 'type="submit"') === false, "the $view page says when, and has no button", substr(strip_tags($html), 0, 200));
+}
+
+section('staff are not held');
+$session->clear_api_user();
+$session->set_api_user((int)$staff->key, null, 10);
+$extra = (int)$db->query("SELECT max(sdb_scheduled_block_id) FROM sdb_scheduled_blocks WHERE sdb_sdd_device_id = $device_id")->fetchColumn();
+$result = be_post('scheduled_block_edit_logic', array('action' => 'delete', 'block_id' => $extra));
+check($extra !== $block_id && (int)$db->query("SELECT count(*) FROM sdb_scheduled_blocks WHERE sdb_scheduled_block_id = $extra")->fetchColumn() === 0,
+	'an admin deletes a member\'s schedule on a locked day', $result instanceof LogicResult ? (string)$result->error : $result);
+$session->clear_api_user();
+$session->set_api_user($member_id, null, 0);
+
+section('a schedule needs a day, a start and an end');
+$db->exec("UPDATE sdd_devices SET sdd_allow_device_edits = 1 WHERE sdd_device_id = $device_id");
+$before = be_everything($device_id);
+foreach (array('days_blocked' => 'Choose at least one day', 'start_time' => 'Choose a start time and an end time', 'end_time' => 'Choose a start time and an end time') as $missing => $words) {
+	$result = be_post('scheduled_block_edit_logic', array_diff_key($schedule, array($missing => 1)) + array('rule_porn' => '0'));
+	check($result instanceof LogicResult && strpos((string)$result->error, $words) === 0 && $result->data === array() && be_everything($device_id) === $before,
+		"without $missing the save is refused through the API, and nothing is stored", $result instanceof LogicResult ? (string)$result->error : $result);
+}
+$html = be_page('scheduled_block_edit', array(), array_merge(array_diff_key($schedule, array('days_blocked' => 1)),
+	array('sdb_name' => 'Typed name', 'start_time' => '10:00', 'end_time' => '11:00', 'rule_dating' => '0')));
+check(strpos($html, 'Choose at least one day') !== false && be_everything($device_id) === $before, 'on the web the page says so, and nothing is stored', substr(strip_tags($html), 0, 300));
+check(strpos($html, 'value="Typed name"') !== false && strpos($html, '<option value="10:00" selected') !== false && strpos($html, '<option value="11:00" selected') !== false
+	&& strpos($html, 'data-key="dating"') !== false && strpos($input($html, 'days_blocked_mon'), 'checked') === false,
+	'and it keeps the name, the times, the filters and the days as they were typed');
+$count = (int)$db->query("SELECT count(*) FROM sdb_scheduled_blocks WHERE sdb_sdd_device_id = $device_id")->fetchColumn();
+be_page('scheduled_block_edit', array(), array_diff_key($schedule, array('days_blocked' => 1, 'block_id' => 1)));
+check((int)$db->query("SELECT count(*) FROM sdb_scheduled_blocks WHERE sdb_sdd_device_id = $device_id")->fetchColumn() === $count, 'a new schedule that is refused leaves none behind');
 
 section('a save when the member may edit');
-$db->exec("UPDATE sdd_devices SET sdd_allow_device_edits = 1 WHERE sdd_device_id = $device_id");
 be_set_rules($block_id, array('porn', 'gambling', 'ads', 'noai'), array('reddit', 'spotify'));
 be_post('scheduled_block_edit_logic', $schedule + array('rule_porn' => '0', 'rule_ads' => '0'));
 $rules = be_rules($block_id);
@@ -176,16 +374,23 @@ check(isset($rules['noai'], $rules['spotify']), 'and a category the editor never
 be_post('scheduled_block_edit_logic', $schedule + array('rule_porn' => '0', 'rule_ads' => '0', 'rule_noai' => ''));
 check(!isset(be_rules($block_id)['noai']), 'unless it is sent as empty, which removes it');
 
-section('a save after the plan lost the ad and malware filters');
+section('a save on a plan without the advanced filters');
 be_plan(false);
-be_set_rules($block_id, array('porn', 'ads', 'ads_small', 'malware', 'typo'), array());
-be_post('scheduled_block_edit_logic', $schedule + array('rule_porn' => '0'));
+be_set_rules($block_id, array('porn', 'ads', 'malware', 'typo'), array());
+be_post('scheduled_block_edit_logic', $schedule + array('rule_porn' => '0', 'rule_ads' => '0', 'rule_ads_small' => '0', 'rule_ai_malware' => '0'));
 $rules = be_rules($block_id);
-check(array_keys($rules) === array('ads', 'ads_small', 'malware', 'porn', 'typo'), 'keeps every one of them', json_encode($rules));
-be_post('scheduled_block_edit_logic', $schedule + array('rule_porn' => '0', 'remove_advanced_keys' => array('ads', 'malware', 'porn')));
+check(isset($rules['ads'], $rules['ads_small']), 'the ad filters are saved: they are on every plan', json_encode($rules));
+check(isset($rules['malware'], $rules['typo']) && !isset($rules['ai_malware']), 'the malware ones it had stay, and a new one is not saved', json_encode($rules));
+be_post('scheduled_block_edit_logic', $schedule + array('rule_porn' => '0', 'rule_malware' => '1', 'remove_advanced_keys' => array('malware', 'porn')));
 $rules = be_rules($block_id);
-check(!isset($rules['ads']) && !isset($rules['malware']), 'the Remove button takes off an ad filter and a malware filter', json_encode($rules));
-check(isset($rules['ads_small'], $rules['typo'], $rules['porn']), 'and nothing else', json_encode($rules));
+check(!isset($rules['malware']), 'the Remove button takes off a malware filter', json_encode($rules));
+check(isset($rules['typo'], $rules['porn']), 'and nothing else', json_encode($rules));
+be_set_rules($block_id, array('porn'), array());   // no ad filter of its own: the page has to offer one
+foreach (array($block_id => 'a schedule', $always_on_id => 'the always-on block') as $id => $which) {
+	// Without the script's settings, which name every filter there is.
+	$html = preg_replace('#<script.*?</script>#s', '', be_page('scheduled_block_edit', array('device_id' => $device_id, 'block_id' => $id)));
+	check(strpos($html, 'Ads &amp; Trackers (Strict)') !== false && strpos($html, 'Malware (Strict)') === false, "the page of $which offers ads, and no malware filter");
+}
 be_plan(true);
 
 section('a custom rule is stored as its bare host');
@@ -200,30 +405,7 @@ $result = be_post('block_rule_add_logic', array('block_id' => $block_id, 'hostna
 check($result instanceof LogicResult && (string)$result->error !== '', 'text with no hostname in it is refused');
 
 section('the editor page lists each rule under its own id');
-$render = function () use ($device_id, $block_id) {
-	$_SERVER['REQUEST_METHOD'] = 'GET';
-	$_GET = array('device_id' => $device_id, 'block_id' => $block_id);
-	SessionControl::get_instance()->clear_api_user();
-	$held = $_SESSION ?? array();
-	$_SESSION['usr_user_id'] = $GLOBALS['member_id'];
-	$_SESSION['loggedin'] = true;
-	$_SESSION['permission'] = 0;
-	$is_valid_page = true;   // as the router sets it
-	ob_start();
-	try {
-		require(PathHelper::getIncludePath('plugins/dns_filtering/views/profile/scheduled_block_edit.php'));
-		return (string)ob_get_contents();
-	} catch (Throwable $e) {
-		return get_class($e) . ': ' . $e->getMessage();
-	} finally {
-		ob_end_clean();
-		$_SESSION = $held;
-		$_GET = array();
-		$_SERVER['REQUEST_METHOD'] = 'POST';
-		SessionControl::get_instance()->set_api_user($GLOBALS['member_id'], null, 0);
-	}
-};
-$html = $render();
+$html = be_page('scheduled_block_edit', array('device_id' => $device_id, 'block_id' => $block_id));
 $ids = $db->query("SELECT sbr_scheduled_block_rule_id FROM sbr_scheduled_block_rules WHERE sbr_sdb_scheduled_block_id = $block_id ORDER BY 1")->fetchAll(PDO::FETCH_COLUMN);
 preg_match_all('/<button[^>]*sd-rule-delete[^>]*data-rule-id="([^"]*)"/', $html, $m);
 $drawn = $m[1];
@@ -241,7 +423,7 @@ foreach (require(PathHelper::getIncludePath('plugins/dns_filtering/migrations/mi
 }
 check($up !== null, 'the migration is declared');
 $db->exec("DELETE FROM sbr_scheduled_block_rules WHERE sbr_sdb_scheduled_block_id = $block_id");
-$always_on_id = (int)$db->query("SELECT sdb_scheduled_block_id FROM sdb_scheduled_blocks WHERE sdb_sdd_device_id = $device_id AND sdb_is_always_on")->fetchColumn();
+$db->exec("DELETE FROM sbr_scheduled_block_rules WHERE sbr_sdb_scheduled_block_id = $always_on_id");
 $add = $db->prepare('INSERT INTO sbr_scheduled_block_rules (sbr_sdb_scheduled_block_id, sbr_hostname, sbr_is_active, sbr_action) VALUES (?, ?, 1, ?)');
 foreach (array(
 	array($block_id, 'reddit.com', 1), array($block_id, 'Reddit.com/r/all', 0),   // one in effect, one that never matched

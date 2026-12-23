@@ -22,6 +22,12 @@
  * incrementals whose full is gone, which is not a smaller backup — it is no
  * backup, and it looks like a restore point right up until someone needs it.
  *
+ * @version 1.20 - a chain retention leans on is held against its own manifest: one with a file gone releases nothing
+ *                 (is_whole()); a manifest that cannot be read lets nothing go in that pass
+ * @version 1.19 - a backup is let go only by a verified one that could replace it (its type travels to BackupSafety) and that
+ *                 is whole in this pass's listing (is_complete()); the newest pass or fail on a backup is what counts, read
+ *                 from every verify job there is, failed ones included; each draining space is released on its own, by
+ *                 what it holds
  * @version 1.18 - only a verify of this node's own copies protects or releases them: one of the site's own
  *                 backups, sent from the Backups tab, says nothing about them
  * @version 1.17 - object_store() and index_links() take the node's recovery fingerprint: an epoch's
@@ -93,17 +99,22 @@ class FleetBackupRetention {
 	 * Each point is deleted from its own space's target.
 	 *
 	 * What the window finds surplus goes only as BackupSafety allows: the
-	 * newest chain a verify passed (verified_chains()) and everything newer
-	 * stay, the newest point stays, and a point is deleted only once a pass
-	 * CONFIRM_HOURS earlier found it surplus too. Each space records what was
-	 * found surplus in it (StorageSpace::record_surplus()).
+	 * newest backup a verify passed (verified_chains()) and everything newer
+	 * stay, the newest point and the newest whole site stay, and a point is
+	 * deleted only once a pass CONFIRM_HOURS earlier found it surplus too. Each
+	 * space records what was found surplus in it
+	 * (StorageSpace::record_surplus()). Only a point whose files are all there
+	 * (is_complete()) counts as a backup in any of this; one that is not takes
+	 * no backup's place and ages out like the rest.
 	 *
 	 * A space the node was moved away from (draining) is kept whole until the
-	 * node's active space holds a chain a verify has passed, so there is never
-	 * a night with no restorable copy anywhere (specs/storage_targets.md §5).
-	 * After that its points age out by the same rule; once none is left, the
-	 * rest of it (offloaded files no kept run names) goes too, and an empty
-	 * draining space is retired.
+	 * node's active space holds a backup a verify has passed that could replace
+	 * everything filed in it, so there is never a night with no restorable copy
+	 * anywhere (specs/storage_targets.md §5): a database-only pass lets go of a
+	 * space of database-only backups, and of no other. After that its points
+	 * age out by the same rule; once none is left, the rest of it (offloaded
+	 * files no kept run names) goes too, and an empty draining space is
+	 * retired.
 	 *
 	 * Called immediately BEFORE dispatching that node's next run, which is the
 	 * right moment for two reasons: it is once per backup cycle rather than once
@@ -149,7 +160,7 @@ class FleetBackupRetention {
 		$listed = array();     // space id => point name => first found surplus, for this pass to record
 		$decided = false;
 		$segment = BackupProfile::path_segment(BackupProfile::MANAGER) . '/';
-		$spaces = array();     // space id => [space, creds, bucket, base, objects, groups]
+		$spaces = array();     // space id => [space, creds, bucket, base, objects, groups, held]
 		$active = null;
 		foreach (StorageSpace::of_owner(StorageSpace::OWNER_NODE, (int)$node->key) as $space) {
 			try {
@@ -174,41 +185,71 @@ class FleetBackupRetention {
 			$result['base'] = $spaces[$active]['base'];
 			$result['newest_object_time'] = self::newest_object_time($spaces[$active]['objects']);
 		}
-		$hold_draining = !self::active_verified($node, $active !== null ? $spaces[$active]['space'] : null);
+		// Whether a point holds all its files, by its own manifest: asked of the
+		// one or two that would let others go.
+		$whole_of = array();
+		$whole = function (string $item) use ($spaces, $read, &$whole_of): ?bool {
+			if (!array_key_exists($item, $whole_of)) {
+				list($id, $name) = explode('|', $item, 2);
+				$sp = $spaces[(int)$id];
+				$present = array();
+				foreach ($sp['objects'] as $obj) {
+					$key = (string)($obj['key'] ?? $obj['Key'] ?? '');
+					$size = $obj['size'] ?? $obj['Size'] ?? null;
+					if (dirname($key) . '/' === $sp['base'] . $name . '/') { $present[basename($key)] = is_numeric($size) ? (int)$size : null; }
+				}
+				$whole_of[$item] = self::is_whole($name, $present, $sp['base'] . $name . '/', (int)$id,
+					$read ?? self::shelf_reader($sp['creds'], $sp['bucket']));
+			}
+			return $whole_of[$item];
+		};
+		// Each draining space is let go on its own, by what is filed in it.
+		$passed = null;
+		foreach ($spaces as $id => $sp) {
+			$spaces[$id]['held'] = false;
+			if (!$sp['space']->is_draining()) { continue; }
+			$passed = $passed ?? ($active === null ? '' : self::active_verified($node, $spaces[$active]['space'], $spaces[$active]['groups'],
+				function (string $name) use ($whole, $active) { return $whole($active . '|' . $name) === true; }));
+			$spaces[$id]['held'] = !BackupSafety::releases($passed, array_map(array(self::class, 'type_of'), array_keys($sp['groups'])));
+		}
 
 		try {
+			$verified = self::verified_chains($node);
 			// One window across every space: a point's age is its name's stamp,
 			// wherever it lives.
 			$points = array();
 			foreach ($spaces as $id => $sp) {
 				foreach ($sp['groups'] as $name => $group) {
-					$points[] = array('item' => $id . '|' . $name, 'time' => self::start_time_of($name));
+					$points[] = array('item' => $id . '|' . $name, 'time' => self::start_time_of($name),
+						'type' => self::type_of($name), 'complete' => self::is_complete($group),
+						'verified' => !empty($verified[$id . '|' . $name]) || !empty($verified['|' . $name]));
 				}
 			}
 			// surplus() reads its points newest first: the first one before the
 			// window is the one kept. Across spaces that order is not given.
 			usort($points, function ($x, $y) { return $y['time'] <=> $x['time'] ?: strcmp($y['item'], $x['item']); });
-			$verified = self::verified_chains($node);
 			$listed_before = array();
 			foreach ($spaces as $id => $sp) {
 				foreach ($sp['space']->surplus_listed() as $name => $first) {
 					$listed_before[$id . '|' . $name] = $first;
 				}
 			}
-			foreach ($points as &$p) {
-				list($sid, $name) = explode('|', $p['item'], 2);
-				$p['verified'] = isset($verified[$sid . '|' . $name]) || isset($verified['|' . $name]);
-			}
-			unset($p);
-			// The floor comes from the verify jobs alone (a chain's start is in its
-			// name): a space that could not be listed this pass must not hide the
-			// newest verified chain and let what is newer than it go.
-			$floor = null;
+			// Every backup that ever passed, from the verify jobs alone (its start
+			// is in its name). Its files may be gone, a later verify may have
+			// failed, its space may not have been listed this pass: it can then
+			// still hold what is newer than it, and let go of nothing.
+			$passes = array();
 			foreach (array_keys($verified) as $key) {
-				$t = self::start_time_of(substr($key, strpos($key, '|') + 1));
-				if ($t > 0 && ($floor === null || $t > $floor)) { $floor = $t; }
+				$name = substr($key, strpos($key, '|') + 1);
+				if (self::start_time_of($name) > 0) {
+					$passes[] = array('item' => $key, 'time' => self::start_time_of($name), 'type' => self::type_of($name),
+						'verified' => true, 'complete' => false);
+				}
 			}
-			$decision = BackupSafety::confirm($points, BackupRunner::surplus($points, $keep_days, $now), $listed_before, $now, $floor);
+			$decision = BackupSafety::confirm($points, BackupRunner::surplus($points, $keep_days, $now), $listed_before, $now, $passes, $whole);
+			if (in_array('unseen', $decision['held'], true)) {
+				$errors[] = 'the newest backups could not be read in backup storage, so none was let go';
+			}
 			$surplus_items = array_flip($decision['delete']);
 			$decided = true;
 			$result['kept'] = count($points) - count($surplus_items);
@@ -239,7 +280,7 @@ class FleetBackupRetention {
 			};
 
 			foreach ($spaces as $id => &$sp) {
-				$held = $sp['space']->is_draining() && $hold_draining;
+				$held = $sp['held'];
 				$delete = $deleter($sp);
 				$sp['pruned_keys'] = array();
 				$kept_groups = array();
@@ -348,7 +389,7 @@ class FleetBackupRetention {
 			}
 			// Retired only once the whole folder is empty: a site's own backups
 			// beside ours keep it claimed.
-			if ($left === 0 && $sp['space']->is_draining() && !$hold_draining && $sp['space']->is_empty()) {
+			if ($left === 0 && $sp['space']->is_draining() && !$sp['held'] && $sp['space']->is_empty()) {
 				$sp['space']->retire();
 				$result['retired']++;
 			}
@@ -358,66 +399,147 @@ class FleetBackupRetention {
 	}
 
 	/**
-	 * The chains of this node a verify has passed, as 'space id|chain id' and,
-	 * for a verify sent before verifies named their space, '|chain id'. Read
-	 * from the completed verify_backup jobs, newest first. The copies this
-	 * management node took only: the site's own backups can be verified from
-	 * here too, and those are not what this retention keeps or deletes.
+	 * Every backup of this node a verify has ever passed: 'space id|name' =>
+	 * whether the pass still stands. The name is the one the backup is filed
+	 * under: a chain's folder, or a standalone archive's file name. A verify
+	 * sent before verifies named their space gives '|name'.
+	 *
+	 * The newest pass or fail on a backup is what counts, for a chain the
+	 * newest on each of its runs, so a chain stands while any of its runs does.
+	 * A fail that names no run, or no space, is taken for all of them. A skip
+	 * changes nothing, nor does a job that never judged the backup (refused,
+	 * timed out).
+	 *
+	 * Read from all of the node's verify jobs, however old: a node verified
+	 * daily has hundreds newer than the one that matters. A bad backup is
+	 * reported by a job that failed, a good one only by a job that completed.
+	 * The copies this management node took only (a job that names no profile
+	 * read one, sign_chain_links()): the site's own backups can be verified
+	 * from here too, and those are not what this retention keeps or deletes.
+	 *
+	 * $since reads only the verifies sent from that time on (UTC).
 	 */
-	public static function verified_chains($node): array {
-		$db = DbConnector::get_instance()->get_db_link();
-		$q = $db->prepare("SELECT mjb_parameters, mjb_result FROM mjb_management_jobs
-			WHERE mjb_mgn_managed_node_id = ? AND mjb_job_type = 'verify_backup' AND mjb_status = 'completed'
-			  AND mjb_delete_time IS NULL
-			ORDER BY mjb_management_job_id DESC LIMIT 200");
-		$q->execute(array((int)$node->key));
+	public static function verified_chains($node, ?string $since = null): array {
+		$q = DbConnector::get_instance()->get_db_link()->prepare("SELECT mjb_parameters, mjb_result FROM mjb_management_jobs
+			WHERE mjb_mgn_managed_node_id = ? AND mjb_job_type = 'verify_backup' AND mjb_delete_time IS NULL
+			  AND ((mjb_status = 'completed' AND mjb_result->>'verify_status' = 'pass')
+			    OR (mjb_status IN ('completed', 'failed') AND mjb_result->>'verify_status' = 'fail'))
+			  AND COALESCE(NULLIF(trim(mjb_parameters->>'profile'), ''), 'manager') = ?"
+			. ($since !== null ? ' AND mjb_create_time >= ?' : '') . "
+			ORDER BY mjb_management_job_id");
+		$q->execute(array_merge(array((int)$node->key, BackupProfile::MANAGER), $since !== null ? array($since) : array()));
+		$standing = array();   // name => space id ('' when not named) => run ('' when not named) => true
 		$out = array();
-		foreach ($q->fetchAll(PDO::FETCH_ASSOC) as $row) {
-			$params = json_decode((string)$row['mjb_parameters'], true);
-			$res = json_decode((string)$row['mjb_result'], true);
-			if (!is_array($params) || !is_array($res) || ($res['verify_status'] ?? '') !== 'pass'
-					|| !self::is_of_our_copies($params)) {
+		while ($row = $q->fetch(PDO::FETCH_ASSOC)) {
+			$params = (array)json_decode((string)$row['mjb_parameters'], true);
+			$res = (array)json_decode((string)$row['mjb_result'], true);
+			$chain = (string)($params['chain_id'] ?? '');
+			$name = $chain !== '' ? $chain : (string)($params['filename'] ?? '');
+			if ($name === '') { continue; }
+			$space = (int)($params['space_id'] ?? 0) ?: '';
+			$run = ($chain !== '' && preg_match('#/(\d+)\z#', (string)($res['run'] ?? ''), $m)) ? $m[1] : '';
+			if ($res['verify_status'] === 'pass') {
+				$standing[$name][$space][$run] = true;
+				$out[$space . '|' . $name] = true;
 				continue;
 			}
-			$chain = (string)($params['chain_id'] ?? '');
-			if ($chain === '') { continue; }
-			$space = (int)($params['space_id'] ?? 0);
-			$out[($space > 0 ? $space : '') . '|' . $chain] = true;
+			// A result stored before 'verdict' was: one without a verdict has no level.
+			if (!($res['verdict'] ?? (int)($res['level'] ?? 0) > 0)) { continue; }
+			foreach (array_keys($standing[$name] ?? array()) as $at) {
+				if ($space !== '' && $at !== '' && $at !== $space) { continue; }
+				if ($run === '') {
+					$standing[$name][$at] = array();
+				} else {
+					unset($standing[$name][$at][$run], $standing[$name][$at]['']);
+				}
+				$out[$at . '|' . $name] = (bool)$standing[$name][$at];
+			}
 		}
 		return $out;
 	}
 
-	/** Did a verify job read a copy this management node took? No profile named means that (sign_chain_links()). */
-	private static function is_of_our_copies(array $params): bool {
-		return BackupProfile::normalize(trim((string)($params['profile'] ?? '')) ?: BackupProfile::MANAGER) === BackupProfile::MANAGER;
+	/**
+	 * What the node's active space has proven since it became active: 'project'
+	 * when it holds a whole-site backup whose verify stands, 'database' when
+	 * only a database-only one, '' for none. The verify job names the space it
+	 * read (space_id), and a pass sent after the space was (re)opened means the
+	 * space holds a restore point of its own, provided its files are all there
+	 * still ($groups, the space's listing as group() files it, and $whole,
+	 * fn(string $name): bool, by its manifest: is_whole()). A pass from an
+	 * earlier time the node backed up there says nothing about now.
+	 */
+	public static function active_verified($node, ?StorageSpace $active, array $groups, callable $whole): string {
+		$passed = '';
+		if ($active === null) {
+			return $passed;
+		}
+		foreach (array_keys(array_filter(self::verified_chains($node, (string)$active->get('sps_opened_time')))) as $key) {
+			list($space, $name) = explode('|', $key, 2);
+			if ((int)$space !== (int)$active->key || !isset($groups[$name]) || !self::is_complete($groups[$name]) || !$whole((string)$name)) {
+				continue;
+			}
+			if (self::type_of($name) === 'project') {
+				return 'project';
+			}
+			$passed = self::type_of($name);
+		}
+		return $passed;
 	}
 
 	/**
-	 * Does the node's active space hold a chain a verify has passed since it
-	 * became active? The verify job names the space it read (space_id); a
-	 * pass for a chain there, sent after the space was (re)opened, means the
-	 * space holds a complete restore point of its own. A pass from an earlier
-	 * time the node backed up there says nothing about now.
+	 * What a restore point brings back, by the name it is filed under:
+	 * 'project' for a whole site (a chain always is one), 'database' for a
+	 * database alone, '' for a name that is no backup's.
 	 */
-	public static function active_verified($node, ?StorageSpace $active) {
-		if ($active === null) {
+	public static function type_of($name): string {
+		return BackupNaming::restore_type($name)
+			?: (strpos((string)$name, BackupChain::DIR_PREFIX) === 0 ? 'project' : '');
+	}
+
+	/**
+	 * Whether a restore point, as group() files it, has every file a restore
+	 * starts from: a chain its manifest, an archive the archive itself and,
+	 * when it is encrypted, its key file. What an interrupted run or a delete
+	 * by hand leaves behind has not, and is no backup.
+	 */
+	public static function is_complete(array $group): bool {
+		$name = (string)$group['name'];
+		$files = array_map('basename', $group['keys']);
+		if (BackupNaming::is_backup($name)) {
+			return in_array($name, $files, true)
+				&& (!BackupNaming::is_encrypted($name) || in_array(BackupEnvelope::sidecar_name($name), $files, true));
+		}
+		return self::type_of($name) !== '' && BackupChain::newest_manifest_name($files) !== '';
+	}
+
+	/**
+	 * Whether a restore point that is complete by its file names holds what its
+	 * own manifest names, at the recorded sizes. Files are listed and deleted by
+	 * name, a chain's archives before its manifest: a delete by hand that stops
+	 * halfway leaves a folder that looks complete and restores nothing. Asked
+	 * before a point lets another one go. A standalone archive names nothing
+	 * else and is not read. Null when storage did not answer.
+	 *
+	 * @param array    $present the folder's files, bare name => bytes, null for a size not known
+	 * @param string   $dir_key the folder's key, ending in '/'
+	 * @param callable $read    shelf_reader(), or a test's
+	 */
+	public static function is_whole(string $name, array $present, string $dir_key, int $space_id, callable $read): ?bool {
+		if (strpos($name, BackupChain::DIR_PREFIX) !== 0) {
+			return true;
+		}
+		$manifest_name = ShelfObject::preferredManifestName($space_id, $dir_key, array_keys($present));
+		if ($manifest_name === '') {
 			return false;
 		}
-		$db = DbConnector::get_instance()->get_db_link();
-		$q = $db->prepare("SELECT mjb_parameters, mjb_result FROM mjb_management_jobs
-			WHERE mjb_mgn_managed_node_id = ? AND mjb_job_type = 'verify_backup' AND mjb_status = 'completed'
-			  AND mjb_delete_time IS NULL AND mjb_create_time >= ?
-			ORDER BY mjb_management_job_id DESC LIMIT 50");
-		$q->execute(array((int)$node->key, (string)$active->get('sps_opened_time')));
-		foreach ($q->fetchAll(PDO::FETCH_ASSOC) as $row) {
-			$params = json_decode((string)$row['mjb_parameters'], true);
-			$res = json_decode((string)$row['mjb_result'], true);
-			if (is_array($params) && (int)($params['space_id'] ?? 0) === (int)$active->key
-					&& self::is_of_our_copies($params) && is_array($res) && ($res['verify_status'] ?? '') === 'pass') {
-				return true;
-			}
+		try {
+			$manifest = $read($dir_key . $manifest_name);
+		} catch (BackupChainException $e) {
+			return false;   // it came, and is no manifest
+		} catch (Throwable $e) {
+			return (int)$e->getCode() === 404 ? false : null;
 		}
-		return false;
+		return is_array($manifest) && !empty($manifest['runs']) && self::compare_manifest($manifest, $present) === '';
 	}
 
 	/**
@@ -716,7 +838,7 @@ class FleetBackupRetention {
 		return function ($key) use ($creds, $bucket) {
 			$resp = S3Signer::get($creds, $bucket, '/' . ltrim($key, '/'));
 			if ((int)($resp['status'] ?? 0) !== 200) {
-				throw new Exception('HTTP ' . (int)($resp['status'] ?? 0));
+				throw new Exception('HTTP ' . (int)($resp['status'] ?? 0), (int)($resp['status'] ?? 0));
 			}
 			$body = (string)($resp['body'] ?? '');
 			if (substr($key, -8) === '.json.gz') {

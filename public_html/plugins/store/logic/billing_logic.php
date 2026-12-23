@@ -9,6 +9,7 @@
  * one of the buyer's own active ones. The card is one per Stripe customer,
  * shown once.
  *
+ * @version 1.10 - an order with a paid item is in the history whatever its own status says
  * @version 1.9 - an invoice lost to a chargeback reads as refunded (B598)
  * @version 1.8 - PayPal is asked for the year up to now whatever the site's time zone
  * @version 1.7 - only a button on the page (a POST) acts; a link shows the page and changes nothing
@@ -264,22 +265,19 @@ function billing_logic(array $input): LogicResult {
     // Fall back to local order history if no Stripe or PayPal invoices
     if (empty($page_vars['invoices'])) {
         $orders = new MultiOrder(
-            array('user_id' => $user_id),
+            array('user_id' => $user_id, 'paid' => true),
             array('ord_order_id' => 'DESC'),
             10
         );
-        $orders->load();
         foreach ($orders as $order) {
-            if ($order->get('ord_status') == Order::STATUS_PAID) {
-                $page_vars['invoices'][] = array(
-                    'date' => $order->get_local('ord_timestamp', 'M j, Y'),
-                    'description' => 'Order #' . $order->key,
-                    'amount' => (float)$order->get('ord_total_cost'),
-                    'currency' => $site_currency,
-                    'status' => billing_payment_status('paid', (float)$order->get('ord_total_cost'), (float)$order->get('ord_refund_amount')),
-                    'pdf_url' => null,
-                );
-            }
+            $page_vars['invoices'][] = array(
+                'date' => $order->get_local('ord_timestamp', 'M j, Y'),
+                'description' => 'Order #' . $order->key,
+                'amount' => (float)$order->get('ord_total_cost'),
+                'currency' => $site_currency,
+                'status' => billing_payment_status('paid', (float)$order->get('ord_total_cost'), (float)$order->get('ord_refund_amount')),
+                'pdf_url' => null,
+            );
         }
     }
 

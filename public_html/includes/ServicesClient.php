@@ -16,6 +16,10 @@
  * sender domain; storeConnection() seals the pair; the daily poll writes the
  * banner settings from status().
  *
+ * @version 1.7 - status() says where this site's own backups stand (backupWord()); stillPayingLine(): what an owner who
+ *                stopped using a service is told while its subscription goes on
+ * @version 1.6 - status() tells the operator this site's backup schedule while it has backup storage there, so a weekly
+ *                schedule is not reported there as stopped
  * @version 1.5 - offered(): Joinery's email and backup storage show only on a site already linked
  * @version 1.4 - mailOffered(): whether this site can offer the email service as a choice; signupUrl(): the operator's
  *                forwarding address for an outside service's sign-up
@@ -207,13 +211,59 @@ class ServicesClient extends ServiceClient {
 		return $this->call('services_enroll', array('service' => 'shelf', 'host' => self::host()));
 	}
 
-	/** Every service this site holds, in the C2 shape; the mail answer is recorded. */
+	/**
+	 * Where this site's backups stand, in the word the operator's reminders
+	 * go by: no_key (no proven recovery key, so none run), elsewhere (kept
+	 * somewhere other than its backup storage) or ready.
+	 */
+	public static function backupWord(): string {
+		if (!BackupRecoveryKey::is_ready()) {
+			return 'no_key';
+		}
+		$target_id = (int)Globalvars::get_instance()->get_setting('backup_target_id');
+		$target = $target_id > 0 ? new BackupTarget($target_id, TRUE) : null;
+		if ($target !== null && $target->key && !$target->get('bkt_delete_time') && $target->get('bkt_enabled') && !$target->is_service()) {
+			return 'elsewhere';
+		}
+		return ManagementNodeStatus::backs_up_this_site() ? 'elsewhere' : 'ready';
+	}
+
+	/**
+	 * Every service this site holds, in the C2 shape; the mail answer is
+	 * recorded. The site says where its own backups stand, and with backup
+	 * storage there how often it backs up and verifies: the operator reports
+	 * backups that stop, by that schedule.
+	 */
 	public function status(): array {
-		$answer = $this->call('services_status', array('host' => self::host()));
+		$say = array('host' => self::host(), 'backups' => self::backupWord());
+		if (self::serviceTarget() !== null) {
+			$say['backup_frequency'] = BackupNightly::frequency();
+			$say['verify_every_days'] = BackupRunner::verify_every_days();
+		}
+		$answer = $this->call('services_status', $say);
 		if (isset($answer['services']['mail']) && is_array($answer['services']['mail'])) {
 			self::recordMailAnswer($answer['services']['mail']);
 		}
 		return $answer;
+	}
+
+	/**
+	 * What an owner who stopped using a service is told while the
+	 * subscription for it goes on: HTML, or '' when a release answered none
+	 * ($paying, the answer's own field). Only its owner can cancel it, on the
+	 * operator's site.
+	 */
+	public static function stillPayingLine($paying): string {
+		$url = is_array($paying) ? (string)($paying['cancel_url'] ?? '') : '';
+		if (!preg_match('#^https://#i', $url)) {
+			return '';
+		}
+		$line = 'The subscription you pay Joinery with still renews on its own. To stop paying, <a href="'
+			. htmlspecialchars($url, ENT_QUOTES, 'UTF-8') . '">cancel it on your Joinery account</a>.';
+		$names = array('mail' => 'email', 'shelf' => 'backup storage');
+		$on = array_values(array_intersect_key($names, array_flip(array_filter((array)($paying['still_on'] ?? array()), 'is_string'))));
+		return $line . ($on ? ' It also pays for this site\'s ' . implode(' and ', $on)
+			. ', which would then stop at the end of the period you have paid for.' : '');
 	}
 
 	public function release(string $service): array {

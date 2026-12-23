@@ -316,7 +316,7 @@ section('The operator hears of it without opting in');
 // superadmin: nobody has to find the topic on a preferences page first.
 $catalog = SignalBus::signals();
 foreach (array('order.disputed', 'order.dispute_closed', 'hosted.container_held', 'hosted.removal_ready',
-		'hosted.deletion_required', 'hosted.deletion_withdrawn', 'hosted.transfer_attention', 'hosted.transfer_pool_high') as $sig) {
+		'hosted.deletion_required', 'hosted.instance_gone', 'hosted.deletion_withdrawn', 'hosted.transfer_attention', 'hosted.transfer_pool_high') as $sig) {
 	check((($catalog[$sig]['notify']['audience'] ?? null) === 'superadmins'), $sig . ' notifies every superadmin',
 		json_encode($catalog[$sig]['notify'] ?? null));
 }

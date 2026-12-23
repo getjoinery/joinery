@@ -34,6 +34,13 @@
         <?php
         $formwriter = $page->getFormWriter('form1', ['action' => '/change-password-required', 'method' => 'POST']);
         $formwriter->begin_form();
+        if (!empty($page_vars['ask_current'])) {
+            echo $formwriter->passwordinput('current_password', 'Current Password', [
+                'required'     => true,
+                'autocomplete' => 'current-password',
+                'validation'   => ['required' => true],
+            ]);
+        }
         echo $formwriter->passwordinput('new_password', 'New Password', [
             'required'     => true,
             'minlength'    => 8,

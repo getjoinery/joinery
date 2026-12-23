@@ -21,7 +21,10 @@ $currency = Globalvars::get_instance()->get_setting('site_currency');
             <div class="jy-page-header-bar">
                 <div>
                     <h1>Choose Your Membership Level</h1>
-                    <?php if ($page_vars['current_tier']): ?>
+                    <?php if ($page_vars['paid_tier']): ?>
+                    <span class="muted">You have <strong><?php echo htmlspecialchars($page_vars['current_tier']->get('sbt_display_name')); ?></strong>.
+                        The subscription you manage on this page is for <strong><?php echo htmlspecialchars($page_vars['paid_tier']->get('sbt_display_name')); ?></strong>.</span>
+                    <?php elseif ($page_vars['current_tier']): ?>
                     <span class="muted">Current tier: <strong><?php echo htmlspecialchars($page_vars['current_tier']->get('sbt_display_name')); ?></strong></span>
                     <?php endif; ?>
                 </div>
@@ -63,6 +66,13 @@ $currency = Globalvars::get_instance()->get_setting('site_currency');
         </div>
         <?php endif; ?>
 
+        <?php if (!empty($page_vars['suspended_subscription'])): ?>
+        <div class="alert alert-warn">
+            PayPal suspended your subscription after a failed payment, and can start it again and charge for it.
+            Settle the payment at PayPal, or <a href="<?php echo htmlspecialchars(StoreAddress::get('account', 'subscriptions')); ?>">cancel that subscription</a>, before you choose a new plan.
+        </div>
+        <?php endif; ?>
+
         <?php if (!empty($page_vars['store_billed_source'])): ?>
         <div class="alert alert-info">
             Your subscription is billed through <?php echo $page_vars['store_billed_source'] === 'app_store' ? 'the App Store' : 'Google Play'; ?>.
@@ -92,6 +102,8 @@ $currency = Globalvars::get_instance()->get_setting('site_currency');
                     <h4 class="jy-tier-name"><?php echo htmlspecialchars($tier->get('sbt_display_name')); ?></h4>
                     <?php if ($is_current): ?>
                     <p class="jy-tier-current-label">Your Current Plan</p>
+                    <?php elseif ($tier_data['is_paid_for']): ?>
+                    <p class="jy-tier-current-label">Your Subscription</p>
                     <?php elseif ($tier_data['action_type'] == 'downgrade' || $tier_data['action_type'] == 'downgrade_disabled'): ?>
                     <p class="muted text-sm jy-tier-sub">Downgrade</p>
                     <?php endif; ?>
@@ -161,7 +173,7 @@ $currency = Globalvars::get_instance()->get_setting('site_currency');
                             </button>
                             <?php $formwriter->end_form(); ?>
                         <?php endif; ?>
-                    <?php else: ?>
+                    <?php elseif ($tier_data['button_text'] !== ''): ?>
                         <button class="btn btn-block" disabled><?php echo htmlspecialchars($tier_data['button_text']); ?></button>
                     <?php endif; ?>
                 </div>

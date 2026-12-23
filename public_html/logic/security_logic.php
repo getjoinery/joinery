@@ -235,14 +235,20 @@ function security_logic(array $input): LogicResult{
 	// account's passkeys, and a new app is the factor the recovery leads to;
 	// what a session with only that new app may not do is DnsRecovery's
 	// 30-day brake. Registering a passkey is not excepted.
+	//
+	// An account whose keys can only be touched has no step-up to give. It
+	// proves these two actions, and no other, with its password and a touch
+	// (totp_setup_passkey_verify, PasskeyService::appSetupProven()).
 	$enrol_after_recovery = DnsRecovery::factorWaived($user);
-	if ($action === 'start_enable' && !$page_vars['totp_enabled'] && !$enrol_after_recovery) {
+	$app_setup_proven = !$page_vars['totp_enabled'] && in_array($action, array('start_enable', 'confirm_enable'), true)
+		&& PasskeyService::appSetupProven($user);
+	if ($action === 'start_enable' && !$page_vars['totp_enabled'] && !$enrol_after_recovery && !$app_setup_proven) {
 		$stepup = $session->require_recent_second_factor('/profile/security');
 		if ($stepup !== null) {
 			return $stepup;
 		}
 	}
-	if ($action === 'confirm_enable' && !$page_vars['totp_enabled'] && !$enrol_after_recovery) {
+	if ($action === 'confirm_enable' && !$page_vars['totp_enabled'] && !$enrol_after_recovery && !$app_setup_proven) {
 		$stepup = $session->require_recent_second_factor('/profile/security', 900);
 		if ($stepup !== null) {
 			return $stepup;
@@ -301,6 +307,7 @@ function security_logic(array $input): LogicResult{
 		$user->enable_totp($_SESSION['totp_setup_secret']);
 		$backup_codes = $user->generate_backup_codes();
 		unset($_SESSION['totp_setup_secret']);
+		PasskeyService::endAppSetup();
 
 		$page_vars['totp_enabled'] = true;
 		$page_vars['totp_enabled_time'] = $user->get('usr_totp_enabled_time');
@@ -477,8 +484,20 @@ function security_logic(array $input): LogicResult{
 		return LogicResult::redirect('/profile/security');
 	}
 
+	// Keys that can only be touched: setting up the app starts with the
+	// password and a touch ('key'), or needs the site's administrator where the
+	// account has no password ('admin'). A set-up left until its proof ran out
+	// starts again.
+	$only_touch = $session->only_touch_factors($user);
+	$page_vars['only_touch_factors'] = $only_touch;
+	$page_vars['app_setup_asks'] = null;
+	if ($only_touch && !$enrol_after_recovery && !$session->has_recent_second_factor()
+			&& !PasskeyService::appSetupProven($user)) {
+		$page_vars['app_setup_asks'] = (string)$user->get('usr_password') !== '' ? 'key' : 'admin';
+	}
+
 	// Default render — set up display state if a setup is currently in progress
-	if (!$page_vars['totp_enabled'] && !empty($_SESSION['totp_setup_secret'])) {
+	if (!$page_vars['totp_enabled'] && !empty($_SESSION['totp_setup_secret']) && $page_vars['app_setup_asks'] === null) {
 		$page_vars['setup_in_progress'] = true;
 		$page_vars['secret'] = $_SESSION['totp_setup_secret'];
 		$page_vars['provisioning_uri'] = _build_totp_uri($_SESSION['totp_setup_secret'], $user, $settings);
@@ -518,7 +537,7 @@ function security_logic(array $input): LogicResult{
 	// place before they post (JoineryPasskeys.confirmForms).
 	$page_vars['stepup'] = array(
 		'needed'  => $page_vars['has_second_factor'] && !$session->has_recent_second_factor(),
-		'passkey' => $live_passkey_count > 0,
+		'passkey' => $live_passkey_count > 0 && !$only_touch,
 	);
 
 	// Linked sync devices. Listed separately from app sessions even though each

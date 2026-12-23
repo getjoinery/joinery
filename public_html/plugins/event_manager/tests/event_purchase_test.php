@@ -9,11 +9,13 @@
 /**
  * A cart of event tickets and bundles, before the charge and after it.
  *
- * Before: a cancelled or deleted event is refused, a finished one is not; the
- * places of one event are counted over every line of the cart, a single ticket
- * and a bundle alike. After: a bundle keeps its product's expiry and tells of
- * each registration as a single ticket does, and the confirmation page's
- * survey is asked only of a buyer who holds the ticket.
+ * Before: an event that is cancelled or deleted, or whose registration is
+ * closed, is refused, a finished one is not; so is a second place for one
+ * person; the places of one event are counted over every line of the cart, a
+ * single ticket and a bundle alike. After: a bundle keeps its product's expiry
+ * and tells of each registration as a single ticket does, more timed access is
+ * added to what still runs, and the confirmation page's survey is asked only of
+ * a buyer who holds the ticket.
  *
  * The signal is seen as a receiver sees it: a delivery row queued for one that
  * wants it. The receiver is a sandboxed plugin's that does not exist, so
@@ -21,6 +23,7 @@
  *
  * Run: php plugins/event_manager/tests/event_purchase_test.php
  *
+ * @version 1.1 - registration closed, one place a person, more time bought while access runs
  * @version 1.0
  */
 
@@ -40,6 +43,7 @@ function ep_event(string $name, int $max = 0, array $more = array()): Event {
 	$event->set('evt_status', Event::STATUS_ACTIVE);
 	$event->set('evt_visibility', Event::VISIBILITY_PUBLIC);
 	$event->set('evt_max_signups', $max);
+	$event->set('evt_is_accepting_signups', true);
 	foreach ($more as $field => $value) { $event->set($field, $value); }
 	$event->save();
 	$event->load();
@@ -73,10 +77,15 @@ function ep_bundle(User $owner, array $events): Group {
 	return $group;
 }
 
-/** What the checkout is told about a cart holding one line of each product. */
-$asked = function (Product ...$products): ?string {
-	$cart = (object)array('items' => array_map(function ($p) { return array(1, $p, array(), 0, 0, null); }, $products));
-	return FulfillmentRegistry::cartRefusal($cart);
+/** What the checkout is told about a cart of [product, the person's email, quantity] lines. */
+$asked_for = function (array ...$lines): ?string {
+	return FulfillmentRegistry::cartRefusal((object)array('items' => array_map(function ($line) {
+		return array($line[2] ?? 1, $line[0], array('email' => $line[1]), 0, 0, null);
+	}, $lines)));
+};
+/** The same for a cart holding one line of each product, each for a person of its own. */
+$asked = function (Product ...$products) use ($asked_for, $run): ?string {
+	return $asked_for(...array_map(function ($p, $i) use ($run) { return array($p, "ep$i-$run@example.com"); }, $products, array_keys($products)));
 };
 
 section('An event that is not on any more');
@@ -91,6 +100,13 @@ check($asked(ep_product($done->key)) === null, 'a finished event is still sold')
 $open = ep_event('Open');
 $answer = $asked(ep_product(0, ep_bundle($owner, array($open, $cancelled))));
 check($answer === $cancelled->get('evt_name') . ' has been cancelled.', 'a bundle holding a cancelled event is refused, naming it', var_export($answer, true));
+
+section('Registration is closed');
+$shut = ep_event('Shut', 0, array('evt_is_accepting_signups' => false));
+$answer = $asked(ep_product($shut->key));
+check($answer === 'Registration for ' . $shut->get('evt_name') . ' is closed.', 'a ticket reached by its own link is refused, saying so', var_export($answer, true));
+$answer = $asked(ep_product(0, ep_bundle($owner, array($open, $shut))));
+check($answer === 'Registration for ' . $shut->get('evt_name') . ' is closed.', 'so is a bundle that holds the event, naming it', var_export($answer, true));
 
 section('One place left, two in the cart');
 $last = ep_event('Last', 1);
@@ -175,6 +191,54 @@ $told = function (User $holder) use ($receiver): array {
 	return array($titles, $signalled);
 };
 
+section('One place for one person');
+$holder = make_user('EpHolder' . $run);
+$his = (string)$holder->get('usr_email');
+$course = ep_event('Course', 3);
+$ticket = ep_product($course->key);
+$name = $course->get('evt_name');
+$twice = 'Your cart has more than one place at ' . $name . ' for ' . strtolower($his) . '.';
+$answer = (string)$asked_for(array($ticket, $his), array($ticket, strtoupper($his)));
+check(strpos($answer, $twice) === 0 && strpos($answer, 'enter the other person\'s name and email') !== false, 'two lines for one person are refused, asking for the other\'s details', $answer);
+$answer = (string)$asked_for(array($ticket, $his, 2));
+check(strpos($answer, $twice) === 0, 'so is one line of two', $answer);
+check($asked_for(array($ticket, $his), array($ticket, 'friend-' . $his)) === null, 'a line for each of two people is not');
+$pair = ep_product(0, ep_bundle($owner, array($open, $course)));
+$answer = (string)$asked_for(array($pair, $his), array($ticket, $his));
+check(strpos($answer, $twice) === 0, 'a ticket beside a bundle that holds the event is refused', $answer);
+
+$mine = function (User $user, Event $event): EventRegistrant { return EventRegistrant::check_if_registrant_exists($user->key, $event->key); };
+$buy($holder, $holder, $ticket);
+$answer = (string)$asked_for(array($ticket, $his));
+check($answer === strtolower($his) . ' is already registered for ' . $name . '. To bring someone else, edit it in your cart and enter that person\'s name and email.',
+	'someone registered with no end date is refused another place', $answer);
+check($asked_for(array($pair, $his)) === null, 'and may buy a bundle that adds an event');
+$answer = $buy($holder, $holder, $ticket);
+check(strpos((string)$answer['problem'], 'already had a place at ' . $name) !== false, 'one paid for all the same, on a payment page, is reported to the operator', json_encode($answer));
+
+section('More time, bought while access still runs');
+$timed_event = ep_event('Timed', 1);
+$month = ep_product($timed_event->key, null, 30);
+$reader = make_user('EpReader' . $run);
+$buy($reader, $reader, $month);
+$first = $mine($reader, $timed_event);
+$first_end = (string)$first->get('evr_expires_time');
+check($asked_for(array($month, (string)$reader->get('usr_email'))) === null, 'they may buy more, though the event is full: they take no second place');
+$answer = (string)$asked_for(array($month, 'new-' . $his));
+check($answer === $timed_event->get('evt_name') . ' is full.', 'which nobody new can have', $answer);
+$answer = $buy($reader, $reader, $month);
+$now_end = (string)$mine($reader, $timed_event)->get('evr_expires_time');
+check(empty($answer['problem']) && abs(strtotime($now_end) - strtotime($first_end) - 30 * 86400) <= 3600, 'the 30 days are added to the end of the first 30', $first_end . ' ' . $now_end . ' ' . json_encode($answer));
+$over = $mine($reader, $timed_event);
+$over->set('evr_expires_time', gmdate('Y-m-d H:i:s', time() - 5 * 86400));
+$over->save();
+$buy($reader, $reader, $month);
+$now_end = (string)$mine($reader, $timed_event)->get('evr_expires_time');
+check(abs(strtotime($now_end . ' UTC') - time() - 30 * 86400) <= 3600, 'bought after it ran out, they start now', $now_end);
+$buy($holder, $holder, ep_product($course->key, null, 30));
+check(!$mine($holder, $course)->get('evr_expires_time'), 'access with no end is not given one');
+
+section('What a purchase tells');
 $one = ep_event('Alpha');
 $two = ep_event('Beta');
 $member = make_user('EpMember' . $run);

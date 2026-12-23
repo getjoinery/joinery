@@ -59,6 +59,8 @@ bn_put_setting('backup_recovery_public_key', base64_encode($pub_raw));
 check(BackupNightly::maybe_activate() === false, 'target + UNPROVEN key: refuses');
 check(bn_active_task_count() === 0, 'still no task row');
 
+check(BackupNightly::frequency() === null, 'a site that does not back itself up has no schedule');
+
 // ── Activation ──────────────────────────────────────────────────────────
 section('Both halves ready: activates once');
 
@@ -68,6 +70,23 @@ check(BackupRecoveryKey::is_ready() === true, 'fixture key reads as proven');
 check(BackupNightly::maybe_activate() === true, 'target + proven key: activates');
 check(bn_active_task_count() === 1, 'exactly one active BackupRun task exists');
 check(bn_active_verify_count() === 1, 'and its verification task is switched on with it — one decision, two tasks');
+
+$task = (new MultiScheduledTask(array('task_class' => 'BackupRun')))->first();
+$task->set('sct_frequency', 'daily');
+$task->save();
+check(BackupNightly::frequency() === 'daily', 'a daily task: the site backs up daily');
+$task->set('sct_frequency', 'weekly');
+$task->set('sct_schedule_day_of_week', null);
+$task->save();
+check(BackupNightly::frequency() === 'daily', 'a weekly one with no day chosen runs daily, and is said to');
+$task->set('sct_schedule_day_of_week', 0);
+$task->save();
+check(BackupNightly::frequency() === 'weekly', 'with a day chosen, Sunday, weekly');
+
+// What the management API's stats call says of it.
+require_once(PathHelper::getIncludePath('includes/management_api/stats_handler.php'));
+$said = _mgmt_stats_backup_profile(BackupProfile::SITE);
+check($said['scheduled'] === true && ($said['frequency'] ?? '') === 'weekly', 'a management node is told that the site backs itself up, and how often', json_encode($said));
 
 check(BackupNightly::maybe_activate() === false, 'already active: second call is a no-op');
 check(bn_active_task_count() === 1, 'and does not add another task');

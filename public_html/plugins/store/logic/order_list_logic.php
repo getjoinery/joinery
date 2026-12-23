@@ -7,6 +7,7 @@
  * item summaries: the orders the web page lists (orders_profile_logic.php),
  * paid ones only.
  *
+ * @version 1.0.3 - an order with a paid item is listed whatever its own status says
  * @version 1.0.2 - paid orders only; a declined card's attempt was listed as an order
  * @version 1.0.1
  */
@@ -29,7 +30,7 @@ function order_list_logic(array $input): LogicResult {
 	$page_offset = isset($input['offset']) ? max(0, (int)$input['offset']) : 0;
 
 	$orders = new MultiOrder(
-		array('user_id' => $user_id, 'ord_status' => Order::STATUS_PAID),
+		array('user_id' => $user_id, 'paid' => true),
 		array('ord_order_id' => 'DESC'),
 		$numperpage,
 		$page_offset

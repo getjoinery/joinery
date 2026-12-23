@@ -29,6 +29,7 @@ class PasskeyPrfUnsupportedException extends PasskeyException {}
  * (`any_domain`, for the lists a person removes them from). A row from before
  * the column existed (NULL) is taken as made here.
  *
+ * @version 1.4 - touch_only(): a key of its own that has never verified its person, and the words a page says to one
  * @version 1.3 - $test_fixture: the model testers' rows carry no domain, so they count as made here
  * @version 1.2 - pkc_rp_id: the domain a passkey was made on; one from another domain does not count
  * @version 1.1
@@ -40,6 +41,13 @@ class Passkey extends SystemBase {
 	const VAULT_CAPABLE   = 'capable';
 	const VAULT_INCAPABLE = 'incapable';
 	const VAULT_UNKNOWN   = 'unknown';
+
+	/** What a page says to a person whose only keys are touch_only(), and the
+	 *  two ways on: the first where an authenticator app would do, the second
+	 *  where only an administrator can help. */
+	const TOUCH_ONLY_WORDS  = 'This key can only confirm that you have it, not that it is you.';
+	const TOUCH_ONLY_APP    = 'Add an authenticator app to do this.';
+	const TOUCH_ONLY_ADMIN  = 'Ask this site\'s administrator to help you.';
 
 	public static $prefix = 'pkc';
 	public static $tablename = 'pkc_passkey_credentials';
@@ -201,6 +209,32 @@ class Passkey extends SystemBase {
 		$source = json_decode((string)$this->get('pkc_source_json'), true);
 		return is_array($source) && array_key_exists('uvInitialized', $source)
 			&& $source['uvInitialized'] === false;
+	}
+
+	/**
+	 * Whether this key answers to a touch and proves nothing about who touched
+	 * it: it has never verified its person (uv_never_performed()), and it is a
+	 * key of its own, not one built into a device. An old U2F key is one, and so
+	 * is a newer key whose PIN was never set.
+	 *
+	 * What the browser reported at registration (pkc_attachment) says whether it
+	 * is a key of its own; the transports decide only where it said nothing. A
+	 * passkey with neither on record is not touch-only.
+	 *
+	 * Password sign-in takes a touch from such a key
+	 * (PasskeyService::verifySecondFactor()), and nothing sensitive does. The
+	 * first verified answer ends it for good. Not vault_capability()
+	 * `incapable`, which keys that can verify also reach.
+	 */
+	public function touch_only(): bool {
+		if (!$this->uv_never_performed()) {
+			return false;
+		}
+		$attachment = (string)$this->get('pkc_attachment');
+		if ($attachment !== '') {
+			return $attachment === 'cross-platform';
+		}
+		return !$this->is_platform_authenticator();
 	}
 
 	/** Carries the derived capability alongside the columns, so every reader —

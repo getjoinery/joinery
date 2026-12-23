@@ -75,7 +75,7 @@ class StoreDashboard {
 			$product = new Product($sub->get('odi_pro_product_id'), TRUE);
 			// A cancel at the period end leaves it running until then: cancelled
 			// time is when it ENDS, so one still to come reads as ending, not ended.
-			$ends = (string)$sub->get('odi_subscription_cancelled_time');
+			$ends = $sub->subscription_is_cancelled() ? (string)$sub->get('odi_subscription_cancelled_time') : '';
 			$ending = $ends !== '' && strtotime($ends . ' UTC') > time();
 			$status = $ends === ''
 				? ($sub->get('odi_subscription_status') ?: 'active')

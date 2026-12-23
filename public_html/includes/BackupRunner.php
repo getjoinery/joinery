@@ -33,6 +33,11 @@
  * profile sweeps its own working directory by age, because the machine holding
  * the files is the only one that can.
  *
+ * @version 1.57 - a backup of this site's own that retention leans on is looked for in the bucket: one with a file gone
+ *                 releases nothing (is_stored()); storage that does not answer lets nothing go in that pass
+ * @version 1.56 - each restore point tells retention its type, and the other family's points go to BackupSafety whole, so a
+ *                 database-only backup never releases a whole-site one; surplus() passes over a point some of whose
+ *                 files are missing
  * @version 1.55 - an offloaded object that changed is stored again, and said as of when it was right (B526); local copies are
  *                 released from a listing made at the end of the run
  * @version 1.54 - a clean-up that does not finish is kept with since when (BackupCleanup), for the pages that say it after
@@ -2000,13 +2005,15 @@ class BackupRunner {
 			return 0;
 		}
 		$now = ($now === null) ? time() : (int)$now;
+		$targets = array();
 		$deletes = !empty($plan['prunes_cloud']);
 		list($points, $chains) = self::retention_points($plan, true);
 		$surplus = self::surplus($points, $plan['keep_days'], $now);
 		if ($deletes) {
-			list($other) = self::retention_points($plan, false);
-			$decision = BackupSafety::confirm($points, $surplus, self::listed_before($chains), $now,
-				BackupSafety::protect_since($other));
+			list($other, $runs) = self::retention_points($plan, false);
+			$decision = BackupSafety::confirm($points, $surplus, self::listed_before($chains), $now, $other,
+				function (string $item) use ($plan, $chains, $runs, &$targets) { return self::is_stored($plan, $chains[$item] ?? $runs[$item], $targets); });
+			self::say_unseen($decision);
 			self::stamp_surplus($chains, $decision['listed']);
 			$surplus = $decision['delete'];
 		}
@@ -2014,7 +2021,6 @@ class BackupRunner {
 			return 0;
 		}
 
-		$targets = array();
 		$pruned = 0;
 		$until = microtime(true) + self::PRUNE_PASS_SECONDS;
 		foreach ($surplus as $cid) {
@@ -2140,7 +2146,10 @@ class BackupRunner {
 	 * One family of this plan's offsite restore points, newest first, for
 	 * retention: chains (each point a chain, started when its oldest run
 	 * did, verified when any of its runs passed a verify) or standalone runs
-	 * (each point one row). Returns [points, item => rows], the rows as
+	 * (each point one row). A chain is a whole site, a standalone run what its
+	 * row says. Every point is complete: a run whose files were deleted is no
+	 * longer among the rows read, and is_stored() looks at the ones a decision
+	 * leans on. Returns [points, item => rows], the rows as
 	 * BackupHistory::kept_offsite() reads them; runs_of() loads the ones acted
 	 * on. Every kept run is read, however many: a cut-off list would keep all
 	 * that lies past it for ever.
@@ -2159,10 +2168,59 @@ class BackupRunner {
 				if ((string)$r['verify_outcome'] === 'pass') { $verified = true; }
 			}
 			// Rows came back newest first: the last is where the point started.
-			$points[] = array('item' => (string)$item, 'verified' => $verified,
+			$points[] = array('item' => (string)$item, 'verified' => $verified, 'complete' => true,
+				'type' => $chained ? 'project' : (string)$group[0]['type'],
 				'time' => (int)strtotime(end($group)['start_time'] . ' UTC'));
 		}
 		return array($points, $groups);
+	}
+
+	/**
+	 * Whether every object a restore point's rows name is in its storage: the
+	 * rows do not know of a delete made in the bucket by hand. Asked by
+	 * BackupSafety::confirm() of the few points that would let others go. A
+	 * point whose target this site no longer has, or that getjoinery keeps,
+	 * cannot be seen from here and lets nothing go; null when storage did not
+	 * answer.
+	 */
+	private static function is_stored(array $plan, array $rows, array &$targets): ?bool {
+		$listed = array();
+		foreach (self::runs_of($rows) as $row) {
+			try {
+				$target = self::row_plan($plan, $row, $targets)['target'];
+			} catch (\Throwable $e) {
+				return false;
+			}
+			$keys = $row->object_keys();
+			if (!$keys || ($target instanceof BackupTarget && $target->is_service())) {
+				return false;
+			}
+			foreach ($keys as $key) {
+				$key = ltrim((string)$key, '/');
+				// A chain's folder once; a standalone run's files by their own
+				// names, since its folder is the whole site's.
+				$prefix = $row->get('bkh_chain_id') ? dirname($key) . '/' : $key;
+				$at = (int)($target->key ?? 0) . '|' . $prefix;
+				if (!isset($listed[$at])) {
+					try {
+						$listed[$at] = array_column(S3Signer::list($target->get_credentials(), trim((string)$target->get('bkt_bucket')), $prefix), 'size', 'key');
+					} catch (\Throwable $e) {
+						return null;
+					}
+				}
+				if (!isset($listed[$at][$key])) {
+					return false;
+				}
+			}
+		}
+		return true;
+	}
+
+	/** Say it when a retention pass let nothing go because storage did not answer. */
+	private static function say_unseen(array $decision): void {
+		if (in_array('unseen', $decision['held'], true)) {
+			self::could_not('retention', 'the newest backups could not be looked at in backup storage, so none was let go');
+		}
 	}
 
 	/** The runs behind one retention point's rows, as models. */
@@ -2968,13 +3026,15 @@ class BackupRunner {
 		$now = ($now === null) ? time() : (int)$now;
 		// Records only for a plan that does not prune the bucket, as for chains;
 		// what may go is BackupSafety's decision, as for chains.
+		$targets = array();
 		$deletes = !empty($plan['prunes_cloud']);
 		list($points, $runs) = self::retention_points($plan, false);
 		$surplus = self::surplus($points, $plan['keep_days'], $now);
 		if ($deletes) {
-			list($other) = self::retention_points($plan, true);
-			$decision = BackupSafety::confirm($points, $surplus, self::listed_before($runs), $now,
-				BackupSafety::protect_since($other));
+			list($other, $chains) = self::retention_points($plan, true);
+			$decision = BackupSafety::confirm($points, $surplus, self::listed_before($runs), $now, $other,
+				function (string $item) use ($plan, $chains, $runs, &$targets) { return self::is_stored($plan, $runs[$item] ?? $chains[$item], $targets); });
+			self::say_unseen($decision);
 			self::stamp_surplus($runs, $decision['listed']);
 			$surplus = $decision['delete'];
 		}
@@ -2982,7 +3042,6 @@ class BackupRunner {
 			return 0;
 		}
 
-		$targets = array();
 		$pruned = 0;
 		$until = microtime(true) + self::PRUNE_PASS_SECONDS;
 		foreach ($surplus as $item) {
@@ -3217,7 +3276,9 @@ class BackupRunner {
 	 * Each point is `['item' => mixed, 'time' => unix start]`, and the surplus
 	 * comes back as the items, newest first. A point that started inside the
 	 * window is kept, and so is the newest one that started before it: a
-	 * restore to the window's first day replays from that one. The window is
+	 * restore to the window's first day replays from that one. One marked
+	 * `'complete' => false` (files a restore needs are missing) cannot be that
+	 * one: it is passed over, and the next takes the place. The window is
 	 * days rather than a count because a count is spent by whatever starts
 	 * points — every code-tree swap starts a chain, and a count of chains
 	 * shrinks to a few days of history once releases come daily.
@@ -3230,7 +3291,7 @@ class BackupRunner {
 		$covered = false;
 		foreach ($points as $p) {
 			if ((int)$p['time'] >= $cutoff) { continue; }
-			if (!$covered) { $covered = true; continue; }
+			if (!$covered) { $covered = $p['complete'] ?? true; continue; }
 			$surplus[] = $p['item'];
 		}
 		return $surplus;

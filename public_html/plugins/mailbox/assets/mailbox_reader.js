@@ -1,5 +1,10 @@
 /*
  * Mailbox Reader — vanilla-JS Gmail-style inbox over the scoped AJAX endpoints.
+ * @version 3.31 - the line that says a message goes directly is shown for a message to one person only, and never left over
+ *   from the compose before
+ * @version 3.30 - a send whose draft was sent or deleted elsewhere says so and keeps what was typed; sent again, it goes
+ *   as a new message, once the writer confirms
+ * @version 3.29 - a link can open a new message to an address (CFG.composeTo, ?compose=ADDRESS)
  * @version 3.28 - a draft's file is sent as one whose words are saved already, so an upload that ends late puts no older
  *   words back (B549); a page left while its message is on its way asks first, and saves that message as a draft only when
  *   it does go (B547); the sender card is the open conversation's, in whatever order the answers come (B537)
@@ -3767,7 +3772,10 @@
 	// that the recipient's domain speaks the channel. Whether that person
 	// accepts a direct delivery from you is theirs to answer live and is
 	// deliberately not queryable, so the hint promises "can", never "will".
+	// A message to one person only: one to several, in To, Cc or Bcc, goes to all
+	// of them as ordinary email (DirectMailTransport::staysWhole()).
 	var directHintTimer = null;
+	var directHintAsk = 0;   // which question the line waits for: an older answer is not shown
 	function queueDirectHint() {
 		if (!CFG.directStatusUrl) return;
 		clearTimeout(directHintTimer);
@@ -3777,30 +3785,27 @@
 		var hint = document.getElementById('mbx-direct-hint');
 		var field = document.getElementById('mbx_to');
 		if (!hint || !field) return;
+		var ask = ++directHintAsk;
 		var to = field.value.trim();
-		if (!to) { hint.hidden = true; return; }
+		var copies = ['mbx_cc', 'mbx_bcc'].some(function (id) {
+			var f = document.getElementById(id);
+			return !!f && f.value.trim() !== '';
+		});
+		if (!to || copies) { hint.hidden = true; return; }
 
 		// The From mailbox goes along: a message only goes direct from a domain
 		// this site holds a signing identity for, so a connected account's
 		// address (or an unpublished hosted one) never earns the mark.
 		joineryApi.post(CFG.directStatusUrl, { to: to, alias_id: composeAliasId() }).then(function (data) {
+			if (ask !== directHintAsk) return;
 			var map = (data && data.addresses) || {};
 			var names = Object.keys(map);
-			if (!names.length) { hint.hidden = true; return; }
-			var capable = names.filter(function (a) { return map[a]; });
-			if (!capable.length) {
-				// Silence rather than a green-bubble counterpart: telling someone
-				// their ordinary email is ordinary every time they address a
-				// message is noise, and the absence of the fade is the signal.
-				hint.hidden = true;
-				return;
-			}
-			hint.hidden = false;
-			hint.textContent = (capable.length === names.length)
-				? 'Goes directly — no third party in the middle.'
-				: capable.length + ' of ' + names.length
-					+ ' can go directly; the rest go as ordinary email.';
-		}).catch(function () { hint.hidden = true; });
+			// Silence rather than a green-bubble counterpart: telling someone
+			// their ordinary email is ordinary every time they address a
+			// message is noise, and the absence of the fade is the signal.
+			hint.hidden = names.length !== 1 || !map[names[0]];
+			if (!hint.hidden) hint.textContent = 'Goes directly — no third party in the middle.';
+		}).catch(function () { if (ask === directHintAsk) hint.hidden = true; });
 	}
 
 	// ---- compose attachments (AI chat pattern: paperclip, chips, drag-and-drop) ----
@@ -5337,8 +5342,10 @@
 
 	// Cc hides behind its own toggle exactly like Bcc. Setting a value decides
 	// the presentation: a populated field (reply-all, a saved draft) is shown, an
-	// empty one goes back behind its toggle.
+	// empty one goes back behind its toggle. Every compose is filled through here,
+	// so the line under To is worked out again for the new one's people.
 	function setCc(value) {
+		queueDirectHint();
 		var row = document.getElementById('mbx-cc-row');
 		var toggle = document.getElementById('mbx-cc-toggle');
 		var f = document.getElementById('mbx_cc');
@@ -5465,8 +5472,9 @@
 
 	// New message: no source thread/message, so identity comes from the From
 	// selector — always shown in this mode (even with a single grant, as a plain
-	// statement of the sending address, per the new-message compose spec).
-	function openComposeNew() {
+	// statement of the sending address, per the new-message compose spec). `to` is
+	// the address a link named, if one did.
+	function openComposeNew(to) {
 		saveOnLeaving();   // a compose already open gives its place
 		$('#mbx-compose-title').textContent = 'New message';
 		setComposeContext('');
@@ -5479,7 +5487,7 @@
 		var fromRow = document.getElementById('mbx-from-row');
 		if (fromRow) fromRow.hidden = false;
 
-		document.getElementById('mbx_to').value = '';
+		document.getElementById('mbx_to').value = to || '';
 		setCc('');
 		document.getElementById('mbx_subject').value = '';
 		clearComposer();
@@ -5613,7 +5621,7 @@
 		send.message = takeMessage();
 		autosaveDraft(false, function (saved) {
 			if (cb) cb();
-			if (send.error) alert('Not sent: ' + send.error + (saved ? ' The message is in Drafts.' : ''));
+			if (send.error) alert((send.draftGone ? '' : 'Not sent: ') + send.error + (saved ? ' The message is in Drafts.' : ''));
 		}, true);
 	}
 
@@ -5717,7 +5725,11 @@
 	// the save that runs, or that save alone. Null when nothing runs. A message
 	// that went leaves nothing to save.
 	function waitsFor(d, running, send) {
-		if (send) return send.done.then(function () { if (send.sent) d.dropped = true; });
+		if (send) return send.done.then(function () {
+			if (send.sent) d.dropped = true;
+			// Its draft was sent or deleted elsewhere: these words get one of their own.
+			if (send.draftGone) Object.assign(d, { id: null, stored: [], parts: [], dek: null });
+		});
 		return running ? running.done : null;
 	}
 
@@ -5767,6 +5779,7 @@
 		// holds this one's saves back. Nor does a send.
 		state.draftSaving = false;
 		composeSend = null;
+		draftGone = '';
 		showSendButton();
 	}
 
@@ -5965,6 +5978,19 @@
 		return !!(m && m.security_level === 'fortress');
 	}
 
+	// The compose goes on without the draft it was saved to: its next save makes a
+	// new one, and a send names none. The saved chips live on the old draft, so
+	// they are not part of this one; an image still held here is stored again.
+	function leaveDraft() {
+		composeGen++;
+		state.draftSaving = false;
+		state.draftId = null;
+		state.fortressDraft = null;
+		state.draftAttachments = [];
+		inlineImages.forEach(function (im) { im.saved = false; im.part = null; });
+		renderAttachStrip();
+	}
+
 	// A From change across custody: the saved draft's parts are under a key the
 	// other side does not use, so the compose continues as a new draft and the
 	// old one stays in Drafts as it was. A save still in flight belongs to the
@@ -5972,14 +5998,7 @@
 	// whether or not a draft id has come back yet.
 	function startFreshDraftIfCustodyChanged(fromAliasId, toAliasId) {
 		if (aliasIsFortress(fromAliasId) === aliasIsFortress(toAliasId)) return;
-		composeGen++;
-		state.draftSaving = false;
-		state.draftId = null;
-		state.fortressDraft = null;
-		// Saved chips live on the old draft; they are not part of the new one.
-		state.draftAttachments = [];
-		inlineImages.forEach(function (im) { im.saved = false; im.part = null; });
-		renderAttachStrip();
+		leaveDraft();
 	}
 
 	// Open a saved draft from the Drafts list into the composer.
@@ -6225,6 +6244,10 @@
 			refusedFiles = [];
 			renderAttachStrip();
 		}
+		// Its draft was sent or deleted elsewhere, and the writer was told: what is
+		// here goes only if they say so.
+		if (draftGone && !confirm(draftGone + '\n\nSend what is here as a new message?')) return;
+		draftGone = '';
 		clearTimeout(draftTimer);
 		var send = { threadKey: state.threadKey, message: null, waiting: false, posted: false, stopped: false, sent: false, error: '', done: null };
 		composeSend = send;
@@ -6326,14 +6349,33 @@
 		if (data.warning) alert(data.warning);
 	}
 
+	// The server refused a send because its draft was sent or deleted from another
+	// window or device. What was typed stays, on no draft from here on. The files
+	// saved with that draft are not here any more, so they are named.
+	// draftGone = what the writer was told, until they send this as a new message.
+	var draftGone = '';
+
+	function draftIsGone(text) {
+		var lost = (state.draftAttachments || []).map(function (a) { return a.filename; });
+		var held = inlineImages.filter(function (im) { return im.file; }).map(function (im) { return 'cid:' + im.localId; });
+		if ((composerHtml().match(/cid:[^"']+/g) || []).some(function (c) { return held.indexOf(c) === -1; })) lost.push('the pictures in the text');
+		leaveDraft();
+		draftGone = text;
+		return text + ' What you typed is still here: press Send again to send it as a new message.'
+			+ (lost.length ? ' First attach again: ' + lost.join(', ') + '.' : '');
+	}
+
 	// The message did not go. Its compose says why, if it is still open; else the
 	// save that waits for this send does, once the message is a draft again.
 	function sendFailed(send, text, err) {
 		send.posted = false;
 		send.error = text;
+		var reason = err && err.data && err.data.reason;
+		send.draftGone = reason === 'draft_sent' || reason === 'draft_gone';
 		if (composeSend !== send) return;
 		composeSend = null;
 		showSendButton();
+		if (send.draftGone) text = draftIsGone(text);
 		showComposeError(text, err);
 		if (state.draftDirty) saveSoon();
 	}
@@ -6731,7 +6773,7 @@
 		}
 
 		var newMsgBtn = $('#mbx-new-message');
-		if (newMsgBtn) newMsgBtn.addEventListener('click', openComposeNew);
+		if (newMsgBtn) newMsgBtn.addEventListener('click', function () { openComposeNew(); });
 
 		// Compose: × is save-and-close (the panel is always safe to close, § Phase 2);
 		// the 🗑 discards after a confirm; a fetch-intercepted submit sends.
@@ -6752,8 +6794,10 @@
 			var f = document.getElementById(id);
 			if (f) f.addEventListener('input', markDraftDirty);
 		});
-		var toField = document.getElementById('mbx_to');
-		if (toField) toField.addEventListener('input', queueDirectHint);
+		['mbx_to', 'mbx_cc', 'mbx_bcc'].forEach(function (id) {
+			var f = document.getElementById(id);
+			if (f) f.addEventListener('input', queueDirectHint);
+		});
 		var aliasSel = document.getElementById('mbx_alias_id');
 		if (aliasSel) aliasSel.addEventListener('change', function () {
 			var fromAlias = state.draftAlias;
@@ -6942,6 +6986,14 @@
 					selectMailbox(box.alias_id, box.address);
 					openThread({ thread_key: deep.thread_key, subject: deep.subject || '', unread_count: 0 }, null);
 				}
+			}
+			// A link that names someone to write to (?compose=ADDRESS, Messages' "Send an email instead").
+			// Used once: a reload after the message went opens no second one.
+			if (CFG.composeTo) {
+				var here = new URL(window.location.href);
+				here.searchParams.delete('compose');
+				try { window.history.replaceState(window.history.state, '', here); } catch (e) {}
+				openComposeNew(CFG.composeTo);
 			}
 		} else if (seed.oversight === 'needs_stepup' || seed.oversight === 'needs_second_factor') {
 			// A level-10 account with no mailbox of its own: the rail already

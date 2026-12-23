@@ -74,6 +74,7 @@
 					//CREATE AN EVENT REGISTRANT IF DOESN'T EXIST
 					$event = new Event($fulfillment_event_id, TRUE);
 					$event_registrant = $event->add_registrant($user->key);
+					$made_registrant = $event_registrant;
 					$order_item->set('odi_evr_event_registrant_id', $event_registrant->key);
 				}
 			}
@@ -87,6 +88,12 @@
 		
 		$order_item->prepare();
 		$order_item->save();
+		if(!empty($made_registrant)){
+			//THIS LINE MADE IT, SO THIS LINE'S REFUND ENDS IT
+			$made_registrant->set('evr_ord_order_id', $order_item->get('odi_ord_order_id'));
+			$made_registrant->set('evr_odi_order_item_id', $order_item->key);
+			$made_registrant->save();
+		}
 		
 		LibraryFunctions::redirect('/plugins/store/admin/admin_order?ord_order_id='.$order->key);
 		return;

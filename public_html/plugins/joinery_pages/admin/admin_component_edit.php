@@ -556,11 +556,6 @@ echo '</div></div>';
 
 $page->end_box();
 
-// A/B Testing panel — only if PageContent is opted in and the component is saved
-if ($content->key && !empty(PageContent::$ab_testable)) {
-	AbTestVersionsPanel::render('PageContent', $content->key);
-}
-
 // JavaScript for advanced fields toggle
 ?>
 <?php echo PageScript::src('plugins/joinery_pages/assets/js/admin-component-edit.js'); ?>

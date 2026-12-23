@@ -5,6 +5,7 @@ require_once(__DIR__ . '/EmailTemplateRenderer.php');
 /**
  * EmailMessage - one outgoing message, composed fluently and sent by EmailSender.
  *
+ * @version 1.6 - personal(): a person's own message, so everyone it is written to is shown in To and Cc
  * @version 1.5 - addressText(): "Name <address>" for every provider that takes addresses as text, the name quoted
  *   when it must be
  * @version 1.4 - the text version of an HTML body is LibraryFunctions::htmlToText()'s, as a template's is
@@ -36,6 +37,7 @@ class EmailMessage {
     private $headers = [];
     private $metadata = [];
     private $messageId;
+    private $personal = false;
 
     /** The outbox (specs/email_outbox.md): never sent with the message, never in toTransfer(). */
     private $aboutType = null;
@@ -186,6 +188,18 @@ class EmailMessage {
      */
     public function unrecorded(string $why) {
         $this->unrecordedWhy = trim($why) !== '' ? trim($why) : 'unrecorded';
+        return $this;
+    }
+
+    /**
+     * This is one person's own message (a compose, a mail program's send), so
+     * a provider sends it as one message: everyone in To and Cc sees who else
+     * it went to, and Bcc is shown to nobody. Without this, a provider that
+     * sends each To address its own copy goes on doing so, and no recipient
+     * learns of the others: the way for mail the site writes to several people.
+     */
+    public function personal() {
+        $this->personal = true;
         return $this;
     }
 
@@ -484,6 +498,7 @@ class EmailMessage {
     public function getAttachments() { return $this->attachments; }
     public function getHeaders() { return $this->headers; }
     public function getMessageId() { return $this->messageId; }
+    public function isPersonal(): bool { return $this->personal; }
 
     /**
      * One attachment's bytes and name, read now, for a provider building its
@@ -542,7 +557,7 @@ class EmailMessage {
             'to' => $this->recipients, 'cc' => $this->ccRecipients, 'bcc' => $this->bccRecipients,
             'subject' => $this->subject, 'html' => $this->htmlBody, 'text' => $this->textBody,
             'attachments' => $attachments, 'headers' => $this->headers, 'metadata' => $this->metadata,
-            'message_id' => $this->messageId,
+            'message_id' => $this->messageId, 'personal' => $this->personal,
         );
     }
 
@@ -598,6 +613,7 @@ class EmailMessage {
         $m->htmlBody = $text($d['html'] ?? null, 'html');
         $m->textBody = $text($d['text'] ?? null, 'text');
         $m->messageId = $text($d['message_id'] ?? null, 'message_id');
+        $m->personal = ($d['personal'] ?? false) === true;
         foreach (array('headers', 'metadata') as $field) {
             $value = $d[$field] ?? array();
             if (!is_array($value)) {

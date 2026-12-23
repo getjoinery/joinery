@@ -25,6 +25,7 @@
  *
  * Run: php tests/integration/cloud_storage_guards_test.php
  *
+ * @version 4.2 - a file store the daily check gets no answer from makes the tick an error naming it
  * @version 4.1 - its rows are named by harness_fixture_name(), so another run leaves them alone while this one lives
  * @version 4.0 - the file store is a target row: R1 on it, the backup form refuses it, lists keep the
  *                purposes apart, the factory's latch and per-row store; the binding guard is gone
@@ -36,6 +37,7 @@
 
 require_once(__DIR__ . '/../lib/harness.php');
 harness_boot();
+require_once(__DIR__ . '/../lib/cloud_fixtures.php');
 // The offload tick sweeps every file store in this database for hidden
 // versions; a test must not list or delete in a real bucket (or wait out
 // retries against the fixture store's unresolvable endpoint).
@@ -153,6 +155,16 @@ try {
 	ok('runOffloadTick: status success when idle', ($tick['status'] ?? '') === 'success');
 	ok('runOffloadTick: the daily check took its slice', strpos((string)$tick['message'], 'not checked (no driver for their file store') !== false
 		|| strpos((string)$tick['message'], 'under the daily check') !== false);
+	// A store that does not answer: the tick is no success, and names it.
+	$mute = new class extends InMemoryBlobDriver {
+		public function ping(): array { return array('ok' => false, 'message' => 'timed out'); }
+	};
+	CloudStoreInventory::$test_hooks['driver'] = function () use ($mute) { return $mute; };
+	CloudStoreInventory::$test_hooks['record'] = array();
+	$tick = CloudStorageLifecycle::runOffloadTick();
+	ok('runOffloadTick: a silent file store ⇒ status error, naming it', ($tick['status'] ?? '') === 'error'
+		&& strpos((string)$tick['message'], '" has not answered since') !== false);
+	CloudStoreInventory::$test_hooks['driver'] = function () { return null; };
 	// The stand-in driver stays for the last tick: without it the daily check
 	// would HEAD real objects in this database's real file stores.
 	CloudStoreInventory::$test_hooks['record'] = array();

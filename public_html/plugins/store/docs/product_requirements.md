@@ -9,7 +9,7 @@ See also: [Questions & Surveys](../../../docs/questions_surveys.md) — the unde
 1. An admin attaches one or more requirement instances to a product via the product edit page.
 2. On the public product page, `$product->get_product_requirements()` returns the ordered list of requirements. Each requirement renders its fields via `render_fields($formwriter, $product)`.
 3. On form submission, `$product->validate_form($form_data, $session)` calls `validate()` then `process()` on each requirement in order.
-4. After successful payment, `cart_charge_logic.php` calls `post_purchase()` on each requirement **attached to the product as a `pri_` row** (e.g. to subscribe the buyer to a newsletter). Requirements injected at read time — the auto-added event survey, and anything a fulfillment provider contributes through `extraRequirements()` — render and validate normally but never receive `post_purchase()`. A requirement whose real work happens after payment has to be attached, not injected.
+4. After successful payment, `cart_charge_logic.php` calls `post_purchase()` on each of the product's requirements (e.g. to subscribe the buyer to a newsletter): those attached as `pri_` rows, and those a fulfillment provider contributes through `extraRequirements()`, such as an event's survey.
 
 ## Built-in requirement types
 
@@ -60,7 +60,7 @@ $requirements = $product->get_product_requirements();
 
 A survey reaches a product through its event. When the product's fulfillment is an event registration and that event has a survey with `evt_survey_display = 'required_before_purchase'`, `EventRegistrationFulfillment::extraRequirements()` adds a `SurveyRequirement` to the list `Product::get_product_requirements()` returns. There is no `ProductRequirementInstance` row for it.
 
-The buyer's answers are kept on the order line as labelled answers (`survey_q_{question_id}`), shown on the cart and on the admin's order page. No `SurveyAnswer` is saved for them, since a requirement added this way gets no `post_purchase()`.
+The buyer's answers are kept on the order line as labelled answers (`survey_q_{question_id}`), shown on the cart and on the admin's order page. Once the purchase is complete, `post_purchase()` saves each as a `SurveyAnswer` of the person registered, for the survey reports, and marks their registration's survey completed.
 
 ## Writing a custom requirement (plugin use)
 
@@ -112,7 +112,7 @@ A requirement class inside the store registers itself at the foot of its own fil
 | `render_fields($formwriter, $product, $existing_data)` | Output form fields |
 | `validate($post_data, $product)` | Return array of error strings (empty = valid) |
 | `process($post_data, $product, $order_detail, $user)` | Return `[$data_array, $display_array]` |
-| `post_purchase($data, $order_item, $user, $order)` | Side effects after successful payment. Runs for `pri_`-attached requirements only |
+| `post_purchase($data, $order_item, $user, $order)` | Side effects after successful payment |
 | `extra_cart_lines($form_data, $product)` | Return `['product_id' => int, 'form_data' => array]` entries — companion cart lines this requirement contributes |
 | `get_validation_info()` | Return client-side validation rules for JoineryValidation |
 | `get_script_files()` | Return the script files the fields need, as paths from the site root; each loads once by `src` (a page runs no inline script) |

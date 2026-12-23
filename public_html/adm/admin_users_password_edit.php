@@ -24,6 +24,14 @@
 	// Only a user above this one's level may change their password (10 excepted).
 	$user->assert_can_write($session);
 
+	// Choosing a password, one's own too, is confirmed with the second factor,
+	// as on the account's own page. Asked before the form, so nothing typed is
+	// lost. A no-op for an administrator who has none.
+	$stepup = $session->require_recent_second_factor('/admin/admin_users_password_edit?usr_user_id=' . (int)$user->key);
+	if ($stepup !== null) {
+		process_logic($stepup);
+	}
+
 	if(LibraryFunctions::isFormSubmission()){
 
 		try {

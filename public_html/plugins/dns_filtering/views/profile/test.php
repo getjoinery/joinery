@@ -10,6 +10,7 @@ $device_id     = (int)$device->key;
 $device_name   = htmlspecialchars($device->get_readable_name());
 $is_active     = $device->get('sdd_is_active');
 $can_add_rules = $page_vars['can_add_rules'];
+$held          = $page_vars['held'];
 
 $page    = new PublicPage();
 $hoptions = array(
@@ -45,6 +46,7 @@ if (!$is_active) {
 						<div class="job-content">
 							<h3 class="box-title">' . $device_name . '</h3>
 							<p class="dnsf-test-sub">Enter a domain to check how your filter handles it, or paste a full page URL to scan all domains that page loads.</p>
+							' . ($can_add_rules && $held ? '<p class="dnsf-note">' . htmlspecialchars(DeviceLock::MESSAGE) . '</p>' : '') . '
 						</div>
 						<div class="job-post_author dnsf-test-inputrow">
 							<div class="job-wrapp dnsf-test-inputwrap">
@@ -64,7 +66,7 @@ if (!$is_active) {
 
 echo PublicPage::EndPage();
 ?>
-<?php echo PageScript::json('domain-test-config', array('device_id' => (int)$device_id, 'can_add_rules' => !empty($can_add_rules))), PageScript::src('plugins/dns_filtering/assets/js/domain-test.js'); ?>
+<?php echo PageScript::json('domain-test-config', array('device_id' => (int)$device_id, 'can_add_rules' => !empty($can_add_rules), 'held' => $held)), PageScript::src('plugins/dns_filtering/assets/js/domain-test.js'); ?>
 <?php
 	$page->public_footer($foptions = array('track' => TRUE, 'show_survey' => TRUE));
 ?>

@@ -630,7 +630,7 @@ check(strpos($wording->invoke(null, 'trial', 'on December 1, 2026', false)[1], '
 	'a trial says there is nothing to do only while the backups it includes are actually running');
 check(!in_array('services', HostedPlanNotice::BACKED_UP_STATES, true)
 	&& !in_array('shutdown', HostedPlanNotice::BACKED_UP_STATES, true),
-	'the key warning is for sites the management node backs up, not a self-hosted services site or a shut-down one');
+	'the key warning is by state for a hosted site only: a services site has it by the backup storage it rents, a shut-down one never');
 check(!HostedPlanNotice::backupKeyMissing(), 'a deployment nobody hosts is never told its backups are off');
 
 check(HostedPlanNotice::daysUntil('') === null && HostedPlanNotice::daysUntil('soon') === null,

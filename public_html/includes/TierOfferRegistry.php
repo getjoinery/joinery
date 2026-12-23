@@ -8,13 +8,14 @@
  * declares the provider in its plugin.json:
  *
  *     "contracts": { "tier_offers": [
- *         { "class": "TierBilling", "offers": "tierOffers", "notice": "tierNotice", "live": "sellsTiers" } ] }
+ *         { "class": "TierBilling", "offers": "tierOffers", "notice": "tierNotice", "live": "sellsTiers", "paid": "paidTier" } ] }
  *
  * Each names a public static method of the class:
  *     offers  (SubscriptionTier $tier, string $period, ?int $user_id): array
  *     notice  (): ?string   optional: a notice above the plans (HTML)
  *     live    (): bool      optional: whether the plugin sells tiers right now;
  *                           without it, it does whenever it is active
+ *     paid    (int $user_id): ?SubscriptionTier   optional: the highest tier the member pays for or bought
  *
  * Each offer:
  *     name          string  the plan's name
@@ -32,6 +33,7 @@
  * One provider at a time: the first declared one that is live. register() is
  * for a test's stand-in, which is the provider while it is registered.
  *
+ * @version 1.3.0 - paidTier(): the tier a member pays for, for the admin page that gives one by hand
  * @version 1.2.0 - the provider is declared in plugin.json (contract tier_offers); no bootstrap is loaded
  * @version 1.1.0 - plans(): every active tier's offers, for any page that lists them
  * @version 1.0.0
@@ -44,12 +46,16 @@ class TierOfferRegistry {
 	/** @var callable|null */
 	private static $notice = null;
 
-	public static function register(callable $offers, ?callable $notice = null): void {
+	/** @var callable|null */
+	private static $paid = null;
+
+	public static function register(callable $offers, ?callable $notice = null, ?callable $paid = null): void {
 		self::$offers = $offers;
 		self::$notice = $notice;
+		self::$paid = $paid;
 	}
 
-	/** @var array{0:int,1:?callable,2:?callable}|null the declared provider found, with the reader's generation it was read at */
+	/** @var array{0:int,1:?callable,2:?callable,3:?callable}|null the declared provider found, with the reader's generation it was read at */
 	private static $declared = null;
 
 	/** Whether a plugin offers tiers right now. */
@@ -58,19 +64,19 @@ class TierOfferRegistry {
 	}
 
 	/**
-	 * The provider: [offers, notice]. The one registered in code, else the
-	 * first declared one that says it is live.
+	 * The provider: [offers, notice, paid]. The one registered in code, else
+	 * the first declared one that says it is live.
 	 *
-	 * @return array{0:?callable,1:?callable}
+	 * @return array{0:?callable,1:?callable,2:?callable}
 	 */
 	private static function provider(): array {
 		if (self::$offers !== null) {
-			return array(self::$offers, self::$notice);
+			return array(self::$offers, self::$notice, self::$paid);
 		}
 		if (self::$declared !== null && self::$declared[0] === PluginContracts::generation()) {
-			return array(self::$declared[1], self::$declared[2]);
+			return array(self::$declared[1], self::$declared[2], self::$declared[3]);
 		}
-		$found = array(null, null);
+		$found = array(null, null, null);
 		try {
 			foreach (PluginContracts::entries('tier_offers') as $entry) {
 				$offers = PluginContracts::callableOf($entry, 'offers');
@@ -83,15 +89,16 @@ class TierOfferRegistry {
 						continue;
 					}
 				}
-				$found = array($offers, isset($entry['notice']) ? PluginContracts::callableOf($entry, 'notice') : null);
+				$found = array($offers, isset($entry['notice']) ? PluginContracts::callableOf($entry, 'notice') : null,
+					isset($entry['paid']) ? PluginContracts::callableOf($entry, 'paid') : null);
 				break;
 			}
 		} catch (\Throwable $e) {
 			// The plans page is not a page, and nothing links to it.
 			error_log('[TierOfferRegistry] the declared provider could not be read: ' . $e->getMessage());
-			return array(null, null);
+			return array(null, null, null);
 		}
-		self::$declared = array(PluginContracts::generation(), $found[0], $found[1]);
+		self::$declared = array(PluginContracts::generation(), $found[0], $found[1], $found[2]);
 		return $found;
 	}
 
@@ -149,10 +156,17 @@ class TierOfferRegistry {
 		return is_string($notice) && $notice !== '' ? $notice : null;
 	}
 
+	/** The highest tier the member pays for or bought, or null: also with no provider that says. */
+	public static function paidTier(int $user_id): ?SubscriptionTier {
+		$paid = self::provider()[2];
+		return $paid === null ? null : call_user_func($paid, $user_id);
+	}
+
 	/** Forget the provider registered in code and the declared one found (tests). */
 	public static function forget(): void {
 		self::$offers = null;
 		self::$notice = null;
+		self::$paid = null;
 		self::$declared = null;
 	}
 }

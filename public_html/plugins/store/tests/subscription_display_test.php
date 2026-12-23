@@ -19,9 +19,14 @@
  * - The member dashboard says where a subscription stands in the buyer's words,
  *   never the payment provider's code for it ('past_due').
  *
+ * - One PayPal suspended after failed payments is on the buyer's page, in the
+ *   apps' summary and on the admin's panel as suspended, with Cancel: PayPal can
+ *   take it up again and charge for it. Change Plan says so before a new plan is
+ *   chosen.
+ *
  * Run: php tests/run.php test-db --filter=subscription_display
  *
- * @version 1.1
+ * @version 1.2
  */
 require_once(__DIR__ . '/../../../tests/lib/harness.php');
 harness_boot();
@@ -183,5 +188,77 @@ check(strpos($shown('past_due', null), 'Payment failed') === 0, 'one whose renew
 $until = $shown('active', gmdate('Y-m-d H:i:s', time() + 86400));
 check(strpos($until, 'Active until ') === 0, 'one cancelled to end later', $until);
 check($shown('canceled', gmdate('Y-m-d H:i:s', time() - 86400)) === 'Cancelled', 'and one that has ended', $shown('canceled', gmdate('Y-m-d H:i:s', time() - 86400)));
+
+require_once(PathHelper::getIncludePath('plugins/store/logic/subscription_summary_logic.php'));
+require_once(PathHelper::getIncludePath('plugins/store/includes/admin_user_panels/SubscriptionsPanel.php'));
+section('One PayPal suspended is listed as that, and can be cancelled');
+$item = new class((int)$item->key, TRUE) extends OrderItem {
+	public $cancelled_at_paypal = array();
+	protected function paypal_helper() {
+		$line = $this;
+		return new class($line) {
+			private $line;
+			public function __construct($line) { $this->line = $line; }
+			public function cancel_subscription($id) { $this->line->cancelled_at_paypal[] = $id; return true; }
+		};
+	}
+	protected function send_notice($to, array $values) {}
+};
+foreach (array('odi_paypal_subscription_id' => 'I-SUBDISPLAY', 'odi_stripe_subscription_id' => null, 'odi_payment_source' => 'paypal', 'odi_subscription_status' => 'suspended',
+	'odi_subscription_cancelled_time' => gmdate('Y-m-d H:i:s', time() - 86400), 'odi_subscription_period_end' => gmdate('Y-m-d H:i:s', time() - 86400)) as $k => $v) { $item->set($k, $v); }
+$item->save();
+$subs_page = function (): string {
+	$_GET = $_POST = array();
+	$_SERVER['REQUEST_METHOD'] = 'GET';
+	$_SERVER['REQUEST_URI'] = '/profile/store/subscriptions';
+	ob_start();
+	include(PathHelper::getIncludePath('plugins/store/views/profile/subscriptions.php'));
+	return (string)ob_get_clean();
+};
+$cancels = 'name="order_item_id" value="' . (int)$item->key . '"';
+$summary = function (): array {
+	$data = subscription_summary_logic(array())->data;
+	return array(array_map(function ($r) { return array($r['order_item_id'], $r['status'], $r['renewal_or_end_date'], $r['can_cancel']); }, $data['active_subscriptions']),
+		array_column($data['cancelled_subscriptions'], 'order_item_id'));
+};
+$html = $subs_page();
+check(strpos($html, 'Suspended by PayPal after a failed payment') !== false && strpos($html, $cancels) !== false && strpos($html, 'Canceled on') === false,
+	'the subscriptions page says so and has its Cancel button', substr(strip_tags($html), 0, 900));
+check(strpos((string)(StoreDashboard::subscriptions($owner)->items[0]->subtitle ?? ''), 'Suspended by PayPal') === 0, 'so does the dashboard');
+check(!in_array((int)$item->key, $ids('is_current_subscription'), true) && !in_array((int)$item->key, $ids('is_cancelled_subscription'), true),
+	'it counts as neither running nor cancelled');
+check($summary() === array(array(array((int)$item->key, 'suspended', null, true)), array()), 'the apps are told the same, and that it can be cancelled', json_encode($summary()));
+$panel = new SubscriptionsPanel();
+$admin_sees = function () use ($panel, $owner): string { return $panel->render(new User((int)$owner->key, TRUE), new AdminPage()); };
+$html = $admin_sees();
+check(strpos($html, 'suspended by PayPal after a failed payment') !== false && strpos($html, $cancels) !== false && strpos($html, 'No cancelled subscriptions') !== false,
+	'and so is an admin, with the button', substr(strip_tags($html), 0, 900));
+$tier = new SubscriptionTier(NULL);
+foreach (array('sbt_name' => 'subdisplay' . bin2hex(random_bytes(4)), 'sbt_display_name' => 'Display plan', 'sbt_tier_level' => random_int(500000, 900000), 'sbt_is_active' => true) as $k => $v) { $tier->set($k, $v); }
+$tier->save();
+harness_register_row('sbt_subscription_tiers', 'sbt_subscription_tier_id', $tier->key);
+$change_page = function (): string {
+	$_GET = $_POST = array();
+	$_SERVER['REQUEST_METHOD'] = 'GET';
+	$_SERVER['REQUEST_URI'] = StoreAddress::get('account', 'change_tier');
+	ob_start();
+	include(PathHelper::getIncludePath('plugins/store/views/profile/change-tier.php'));
+	return (string)ob_get_clean();
+};
+$told = 'PayPal suspended your subscription after a failed payment';
+check(strpos($change_page(), $told) === false, 'Change Plan says nothing of a suspended subscription that is not for a plan');
+$product->set('pro_sbt_subscription_tier_id', $tier->key);
+$product->save();
+$html = $change_page();
+check(strpos($html, $told) !== false && strpos($html, 'href="' . StoreAddress::get('account', 'subscriptions') . '">cancel that subscription') !== false,
+	'of a plan\'s it does, with the way to cancel it', substr(strip_tags($html), 0, 600));
+$item->cancel_subscription_order_item(true, 'period_end');
+check(strpos($change_page(), $told) === false, 'and no more once it is cancelled');
+$product->load();
+$product->set('pro_sbt_subscription_tier_id', NULL);
+$product->save();
+check($item->cancelled_at_paypal === array('I-SUBDISPLAY') && $item->subscription_is_cancelled(), 'its buyer cancels it: PayPal is told, and it is cancelled',
+	json_encode(array($item->cancelled_at_paypal, $item->get('odi_subscription_status'))));
+check(strpos($subs_page(), $cancels) === false && $summary() === array(array(), array((int)$item->key)), 'then it is among the cancelled, with nothing left to press', json_encode($summary()));
 
 harness_finish();

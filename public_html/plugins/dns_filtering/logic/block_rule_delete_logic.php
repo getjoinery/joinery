@@ -8,6 +8,7 @@
  * The web editor's page JS calls
  * POST /api/v1/action/dns_filtering/block_rule_delete.
  *
+ * @version 1.1 - deleting a Block rule waits for Sunday on a device locked to Sundays (DeviceLock)
  * @version 1.0.1 - the owner's delete runs under rule_checked_write()
  */
 
@@ -46,6 +47,10 @@ function block_rule_delete_logic(array $input): LogicResult{
 	// Feature gate (delete is also gated, mirroring add)
 	if (!SubscriptionTier::getUserFeature($session->get_user_id(), 'dns_filtering_scrolldaddy_custom_rules', false)) {
 		return LogicResult::error('Custom rules are available on Premium and Pro plans.');
+	}
+
+	if (DeviceLock::refuses($device, $session, array('rules' => array('domain' => (int)$rule->get('sbr_action'))), array())) {
+		return LogicResult::error(DeviceLock::MESSAGE);
 	}
 
 	// The device's owner (checked above) removes their own rule for good.

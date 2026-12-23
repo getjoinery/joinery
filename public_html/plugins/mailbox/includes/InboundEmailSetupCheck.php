@@ -33,6 +33,8 @@
  * not in front, and the checklist walks the mail back here. Topology is
  * deployment-level; security level is per-domain.
  *
+ * @version 1.99 - the sealed-at-rest row passes with the messages their owner keeps at an older level, and says how many; one
+ *                that stayed at Private after a failed move is named as sealed there, not as unencrypted
  * @version 1.98 - the parent's DMARC record is DnsAuthChecker::parentDmarc()'s, found under .me.uk and its like too (B605)
  * @version 1.97 - every address check compares addresses, IPv4 and IPv6 alike, and an IPv6 address is prescribed as one
  *                (addressesOf(), addressFix(), spfTerm()); an IPv6-only server is asked whether a relay's name points at it (B552);
@@ -2560,8 +2562,12 @@ class InboundEmailSetupCheck {
 			$copy_ids   = array();
 			$files      = 0;                // sealed, but not every attachment could be
 			$file_ids   = array();
-			$moves      = 0;                // Standard still: the move to Fortress failed
+			$moves      = 0;                // in the clear still: the move to Fortress failed
 			$move_ids   = array();
+			$stays      = 0;                // at Private still, sealed: the same
+			$stay_ids   = array();
+			$kept_plain = 0;                // the same, and their owner keeps them as they are
+			$kept_sealed = 0;
 			$moved      = 0;                // at Fortress, but the raw copy would not go
 			$moved_ids  = array();
 			$moving     = 0;                // at Fortress, waiting for its owner's window
@@ -2578,12 +2584,15 @@ class InboundEmailSetupCheck {
 				// correct, not backlog, and counting it would report a stuck seal
 				// that nothing is trying to perform. A message in Trash is owed the
 				// seal like any other; it is parsed only once it is restored.
-				$copy_left = mailbox_protection_plain_raw_sql('m') . ' AND m.iem_pending_parse = false AND m.iem_seal_attempt_time IS NOT NULL';
-				$file_left = mailbox_protection_plain_files_sql('m') . ' AND NOT ' . mailbox_protection_plain_raw_sql('m')
+				$failed = MailboxFortressLevel::notMovedSql('m', 'a', 'd', false);
+				$kept = MailboxFortressLevel::notMovedSql('m', 'a', 'd', true);
+				$copy_left = 'NOT ' . $failed . ' AND ' . mailbox_protection_plain_raw_sql('m')
+					. ' AND m.iem_pending_parse = false AND m.iem_seal_attempt_time IS NOT NULL';
+				$file_left = 'NOT ' . $failed . ' AND ' . mailbox_protection_plain_files_sql('m') . ' AND NOT ' . mailbox_protection_plain_raw_sql('m')
 					. ' AND m.iem_pending_parse = false AND m.iem_seal_attempt_time IS NOT NULL';
 				$copy_stays = mailbox_protection_plain_raw_sql('m') . ' AND ' . InboundEmailMessage::mailKeySql('m.iem_sealed_key');
-				$not_moved = 'm.iem_content_sealed = false AND m.iem_pending_parse = false AND m.iem_fortress_move_attempt_time IS NOT NULL'
-					. ' AND ' . InboundEmailAlias::effectiveLevelSql('a', 'd') . " = '" . InboundEmailDomain::LEVEL_FORTRESS . "'";
+				$not_moved = $failed . ' AND ' . mailbox_protection_unsealed_sql('m');
+				$stayed = $failed . ' AND NOT ' . mailbox_protection_unsealed_sql('m');
 				$few_ids = function (string $where): string {
 					return "ARRAY_TO_STRING((ARRAY_AGG(m.iem_inbound_email_message_id ORDER BY m.iem_inbound_email_message_id)
 					            FILTER (WHERE " . $where . "))[1:5], ',')";
@@ -2600,13 +2609,23 @@ class InboundEmailSetupCheck {
 					        COUNT(*) FILTER (WHERE " . $copy_stays . ") AS moved,
 					        " . $few_ids($copy_stays) . " AS moved_ids,
 					        COUNT(*) FILTER (WHERE " . $not_moved . ") AS moves,
-					        " . $few_ids($not_moved) . " AS move_ids
+					        " . $few_ids($not_moved) . " AS move_ids,
+					        COUNT(*) FILTER (WHERE " . $stayed . ") AS stays,
+					        " . $few_ids($stayed) . " AS stay_ids
 					   FROM iem_inbound_email_messages m
 					   " . mailbox_protection_posture_join() . "
 					  WHERE m.iem_ied_inbound_email_domain_id = ?
 					    AND " . mailbox_protection_seals_sql() . "
+					    AND NOT " . $kept . "
 					  GROUP BY m.iem_iea_inbound_email_alias_id");
 				$stmt->execute(array(intval($model->key)));
+				$q = $db->prepare('SELECT COUNT(*) FILTER (WHERE ' . mailbox_protection_unsealed_sql('m') . ') AS plain, COUNT(*) AS n
+					FROM iem_inbound_email_messages m ' . mailbox_protection_posture_join() . '
+					WHERE m.iem_ied_inbound_email_domain_id = ? AND ' . $kept);
+				$q->execute(array(intval($model->key)));
+				$as_it_is = $q->fetch(PDO::FETCH_ASSOC);
+				$kept_plain = intval($as_it_is['plain']);
+				$kept_sealed = intval($as_it_is['n']) - $kept_plain;
 
 				require_once(PathHelper::getIncludePath('data/user_encryption_vaults_class.php'));
 				require_once(PathHelper::getIncludePath('plugins/mailbox/data/inbound_email_aliases_class.php'));
@@ -2614,6 +2633,8 @@ class InboundEmailSetupCheck {
 				require_once(PathHelper::getIncludePath('plugins/mailbox/data/inbound_email_mailbox_grants_class.php'));
 				foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $group) {
 					$pending += intval($group['pending']);
+					$stays += intval($group['stays']);
+					$stay_ids = array_merge($stay_ids, array_filter(explode(',', (string)$group['stay_ids'])));
 					$n = intval($group['unsealed']);
 					if ($n === 0) {
 						continue;
@@ -2751,7 +2772,7 @@ class InboundEmailSetupCheck {
 					. 'Those messages stay readable on the server, which is the one thing this '
 					. 'security level exists to prevent.',
 					array('text' => $action));
-			} elseif ($copies + $files + $moves + $moved > 0) {
+			} elseif ($copies + $files + $moves + $stays + $moved > 0) {
 				// Tried, and left: another pass alone may not change that, so it is
 				// not reported as mail that waits for one.
 				$which = function (int $n, array $ids): string {
@@ -2781,10 +2802,19 @@ class InboundEmailSetupCheck {
 				if ($moves > 0) {
 					$summary[] = $moves . ($moves === 1 ? ' message is' : ' messages are')
 						. ' still stored unencrypted, because the move to Fortress did not work for ' . ($moves === 1 ? 'it.' : 'them.');
+				}
+				if ($stays > 0) {
+					$summary[] = $stays . ($stays === 1 ? ' message is' : ' messages are')
+						. ' still sealed at Private, because the move to Fortress did not work for ' . ($stays === 1 ? 'it.' : 'them.');
+				}
+				if ($moves + $stays > 0) {
+					$ids = array_merge($move_ids, $stay_ids);
+					sort($ids, SORT_NUMERIC);
 					$detail[] = 'A message moves whole or stays as it was. It stays when an attachment or its original copy cannot be '
-						. 'read, or when that copy may be cut short. ' . $which($moves, $move_ids);
+						. 'read, or when that copy may be cut short. ' . $which($moves + $stays, $ids);
 					$action[] = 'The move is tried again, an hour or more later, while the owner has the mailbox open and the vault '
-						. 'unlocked. A message whose original copy is cut short stays unencrypted until it is deleted for good.';
+						. 'unlocked. A message whose original copy is cut short cannot move: its owner can keep it as it is, on this '
+						. 'domain\'s page, or delete it for good.';
 				}
 				if ($moved > 0) {
 					$summary[] = $moved . ($moved === 1 ? ' message that moved to Fortress still has its' : ' messages that moved to Fortress still have their')
@@ -2852,9 +2882,15 @@ class InboundEmailSetupCheck {
 					array('text' => 'Open the domain editor, or the mailbox\'s own when only that mailbox is '
 						. 'Private, to run the pass.'));
 			} elseif ($counted) {
+				$kept_now = $kept_plain + $kept_sealed;
+				$how = array_filter(array($kept_plain > 0 ? $kept_plain . ' stored unencrypted' : '',
+					$kept_sealed > 0 ? $kept_sealed . ' sealed at Private' : ''));
 				$out[] = $this->r('domain.sealed_backlog', $domain, 'domain', 'Mail sealed at rest',
 					self::REQUIRED, self::PASS,
-					'Every stored message on this protected domain is sealed.'
+					($kept_now === 0 ? 'Every stored message on this protected domain is sealed.'
+						: $kept_now . ($kept_now === 1 ? ' message is' : ' messages are') . ' kept at an older level, as '
+							. ($kept_now === 1 ? 'its' : 'their') . ' owner chose: ' . implode(' and ', $how) . '. Every other stored '
+							. 'message on this protected domain is sealed.')
 					. ($pending > 0
 						? ' ' . $pending . ' arrived through the relay and open at your next vault unlock.'
 						: ''));

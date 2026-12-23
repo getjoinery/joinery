@@ -3,12 +3,16 @@
  * Passkey as a second factor at password sign-in — verify
  * (specs/mailbox_security_levels.md § 5.4).
  *
- * Verifies the step-up assertion against the pending-login user and, on success,
+ * Verifies the passkey's answer against the pending-login user and, on success,
  * completes the login through the shared Login2fa helper — the same completion the
  * TOTP path uses. This is what makes a passkey a first-class alternative to TOTP
  * at sign-in, closing the quirk where a passkey-only user was never asked a second
  * factor.
  *
+ * A touch is enough from a key that can give no more, and then the session has
+ * confirmed nothing sensitive (PasskeyService::verifySecondFactor()).
+ *
+ * @version 1.3 - checks the sign-in's own ceremony, not a step-up
  * @version 1.2.1 - comment wording
  */
 require_once(__DIR__ . '/../includes/PathHelper.php');
@@ -47,7 +51,7 @@ function login_2fa_passkey_verify_logic(array $input): LogicResult {
 
 	try {
 		$service = new PasskeyService();
-		$service->verifyStepUp(json_encode($credential), $user);
+		$service->verifySecondFactor(json_encode($credential), $user);
 	} catch (Exception $e) {
 		RequestLogger::log('totp', 'passkey_2fa', false, ['user_id' => (int)$uid]);
 		return LogicResult::error($e->getMessage());

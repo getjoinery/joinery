@@ -104,9 +104,13 @@ class SubscriptionTier extends SystemBase {
 
     /**
      * Add user to this subscription tier
+     *
+     * @param bool|null $given_by_hand true: an admin gives them this tier, which is remembered
+     *                  (GetGivenTier()); false: nothing is given to them by hand any more; null: what was
+     *                  given stays remembered beside this tier
      */
     public function addUser($user_id, $reason = 'manual', $reference_type = null,
-                            $reference_id = null, $changed_by_user_id = null) {
+                            $reference_id = null, $changed_by_user_id = null, ?bool $given_by_hand = null) {
         // Get current tier before change
         $current_tier = self::GetUserTier($user_id);
         $old_tier_level = $current_tier ? $current_tier->get('sbt_tier_level') : null;
@@ -118,6 +122,9 @@ class SubscriptionTier extends SystemBase {
                 return false;
             }
         }
+
+        // The membership that remembers a tier given by hand is replaced below.
+        $given = $given_by_hand === null ? self::GetGivenTier($user_id) : ($given_by_hand ? $this : null);
 
         // Get all subscription tier groups
         $tier_groups = new MultiGroup(['category' => 'subscription_tier']);
@@ -140,6 +147,7 @@ class SubscriptionTier extends SystemBase {
         $group_member = new GroupMember(NULL);
         $group_member->set('grm_grp_group_id', $this->get('sbt_grp_group_id'));
         $group_member->set('grm_foreign_key_id', $user_id);
+        $group_member->set('grm_sbt_subscription_tier_id_given', $given ? $given->key : null);
         $group_member->save();
         self::clearUserCache($user_id);
 
@@ -158,6 +166,17 @@ class SubscriptionTier extends SystemBase {
         );
 
         return true;
+    }
+
+    /**
+     * An admin chooses this tier for the user: it is given by hand, and they
+     * keep it when a plan they pay for ends. The tier they pay for is theirs
+     * without a gift, so choosing that one takes a given one away.
+     */
+    public function giveByHand($user_id, $admin_user_id) {
+        $paid = TierOfferRegistry::paidTier((int)$user_id);
+        return $this->addUser($user_id, 'manual', 'admin', null, $admin_user_id,
+            !$paid || (int)$paid->key !== (int)$this->key);
     }
 
     /**
@@ -191,7 +210,20 @@ class SubscriptionTier extends SystemBase {
         return $current_tier;
     }
 
-
+    /**
+     * The tier an admin gave this user by hand, or null. They keep it when a
+     * plan they pay for ends (the store asks here), so it can be lower than the
+     * tier they are in (GetUserTier()), and is never higher.
+     */
+    public static function GetGivenTier($user_id): ?SubscriptionTier {
+        foreach (new MultiGroupMember(['foreign_key_id' => (int)$user_id]) as $member) {
+            $given_id = (int)$member->get('grm_sbt_subscription_tier_id_given');
+            if ($given_id && ($tier = self::GetByColumn('sbt_subscription_tier_id', $given_id))) {
+                return $tier;
+            }
+        }
+        return null;
+    }
 
     /**
      * Check if user meets minimum tier level

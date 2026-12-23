@@ -9,13 +9,14 @@
  * profile set to New York reads the same from a laptop in London.
  *
  * Config (via ComponentRenderer::render):
- *   'items'        - array of ['start','end','title','url','color','type','all_day']
+ *   'items'        - array of ['start','end','title','url','color','type','all_day','status']
  *   'view'         - 'month' | 'week' (default 'month')
  *   'feed_url'     - optional JSON endpoint; when set, paging refetches per range
  *   'initial_date' - Y-m-d to open on (default: today)
  *   'timezone'     - IANA zone items render in (default: the browser's; a feed
  *                    reply's `timezone` overrides)
  *
+ * @version 1.6.2 - an item's `status` is shown: cancelled struck through and pale, tentative with a dashed outline
  * @version 1.6.1 - the items block is written with PageScript::encode(), so an item's text cannot close it
  * @version 1.6.0 - its script is assets/js/calendar-grid.js (no inline script)
  * @version 1.5.0 - items render in the calendar's timezone, not the browser's

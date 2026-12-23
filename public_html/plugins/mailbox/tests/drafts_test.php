@@ -25,10 +25,15 @@
  *  - Fix 3/7 deleteDraftAttachment (author-scoped, non-inline only), getDraft inline
  *    round-trip (content_id + signed url), and stale-inline prune on save.
  *
- * The live send draft-morph (row flip + attachment reuse), the sealed-window preflight
+ * Also: a send that names a draft already sent or deleted is refused, saying which
+ * (MailboxDraftRefusal), and one that names none is not.
+ *
+ * The live send draft-morph's attachment reuse, the sealed-window preflight
  * (Fix 2), and the refold queue (Fix 6, see drafts_fts_test.php) need a real transport
  * or an open window and are verified there / on dev with Playwright (§ Tests).
  *
+ * @version 1.5 - sending a draft (EmailSender::$capture, nothing leaves): it is personal mail, one request sends
+ *   it at a time, and one already sent or deleted is refused with a reason code
  * @version 1.4 - a file whose upload ends after newer words were saved (words_saved)
  * @version 1.3 - the quote state round-trips (original by default, in_body when the writer edited it);
  *   buildBody adds no quote to a body that holds one
@@ -629,6 +634,77 @@ foreach ((array)($r['value']['attachments'] ?? array()) as $a) {
 	if ($row_a->key && intval($row_a->get('ima_fil_file_id')) > 0) harness_register_model('File', intval($row_a->get('ima_fil_file_id')));
 }
 $std_drafts->deleteDraft($send_did);
+
+// ── A draft that was already sent, or is gone ────────────────────────────────
+section('Send: a draft already sent or deleted elsewhere');
+
+require_once(PathHelper::getIncludePath('plugins/mailbox/logic/send_logic.php'));
+$went = array();
+EmailSender::$capture = function ($template, $to, $vars, $message) use (&$went, $db) {
+	$locks = intval($db->query("SELECT COUNT(*) FROM pg_locks WHERE locktype = 'advisory' AND pid = pg_backend_pid()")->fetchColumn());
+	$went[] = array('message' => $message, 'locks' => $locks);
+	return true;
+};
+harness_defer(function () { EmailSender::$capture = null; });
+SessionControl::get_instance()->set_api_user($std_uid, null);
+harness_defer(function () { SessionControl::get_instance()->clear_api_user(); });
+/** One press of Send: [outbound id, reason code, message]. */
+$press = function (int $draft_id, array $extra = array()) use ($std_alias) {
+	$r = send_logic($extra + array('mode' => 'new', 'alias_id' => $std_alias, 'to' => 'ann@x.example, bob@x.example',
+		'cc' => 'carol@x.example', 'bcc' => 'secret@x.example', 'subject' => 'The letter', 'body_html' => '<p>words</p>',
+		'draft_id' => $draft_id));
+	$id = intval($r->data['outbound_id'] ?? 0);
+	if ($id > 0) harness_register_model('InboundEmailMessage', $id);
+	return array($id, (string)($r->data['reason'] ?? ''), (string)$r->error);
+};
+$new_draft = function () use ($std_drafts, $std_alias) {
+	return intval($std_drafts->saveDraft(array('alias_id' => $std_alias, 'to' => 'ann@x.example', 'subject' => 'The letter', 'body_html' => '<p>words</p>'))['draft_id']);
+};
+
+$sent_did = $new_draft();
+list($first) = $press($sent_did);
+check($first === $sent_did && count($went) === 1, 'the first press sends it: the draft is the Sent row', json_encode(array($first, $sent_did, count($went))));
+$m = $went[0]['message'] ?? null;
+check($m !== null && method_exists($m, 'isPersonal') && $m->isPersonal(),
+	'what goes out is marked personal, so a provider shows everyone in To and Cc');
+check(($went[0]['locks'] ?? 0) === 1 && intval($db->query("SELECT COUNT(*) FROM pg_locks WHERE locktype = 'advisory' AND pid = pg_backend_pid()")->fetchColumn()) === 0,
+	'the draft is held for one request while it goes, and let go after', (string)($went[0]['locks'] ?? 0));
+list($second, $reason, $error) = $press($sent_did);
+check($second === 0 && $reason === 'draft_sent' && count($went) === 1, 'the second press sends nothing', json_encode(array($second, $reason, count($went))));
+check(strpos($error, 'already sent') !== false, 'and says it was sent', $error);
+
+$gone_did = $new_draft();
+$std_drafts->deleteDraft($gone_did);
+list($id_gone, $reason, $error) = $press($gone_did);
+check($id_gone === 0 && $reason === 'draft_gone' && count($went) === 1 && strpos($error, 'Nothing was sent') !== false,
+	'a deleted draft is refused, saying so', json_encode(array($id_gone, $reason, $error)));
+
+// A sent Fortress draft leaves no row: its send notes the id.
+$log_before = intval($db->query('SELECT COALESCE(MAX(rql_request_log_id), 0) FROM rql_request_logs')->fetchColumn());
+RequestLogger::log('mailbox_draft_sent', 'send', true, array('user_id' => $std_uid, 'key' => (string)$gone_did));
+$noted = intval($db->query("SELECT rql_request_log_id FROM rql_request_logs WHERE rql_feature = 'mailbox_draft_sent' AND rql_key = '$gone_did'
+	AND rql_request_log_id > $log_before")->fetchColumn());
+harness_register_model('RequestLog', $noted);
+list(, $reason) = $press($gone_did);
+check($reason === 'draft_sent' && count($went) === 1, 'one whose send was noted (a Fortress draft) is said to be sent', $reason);
+
+// It went, and only its Sent copy could not be stored: still a draft, already sent.
+$unkept_did = $new_draft();
+$attempt_id = (int)MailboxSendAttempt::record(array('mst_kind' => MailboxSendAttempt::KIND_COMPOSE, 'mst_iea_inbound_email_alias_id' => $std_alias,
+	'mst_usr_user_id' => $std_uid, 'mst_iem_inbound_email_message_id' => $unkept_did, 'mst_outcome' => MailboxSendAttempt::OUTCOME_SENT));
+harness_register_model('MailboxSendAttempt', $attempt_id);
+list(, $reason) = $press($unkept_did);
+check($attempt_id > 0 && $reason === 'draft_sent' && count($went) === 1, 'so is one that went while its Sent copy could not be stored', $reason);
+$std_drafts->deleteDraft($unkept_did);
+
+SessionControl::get_instance()->set_api_user($co_uid, null);
+list(, $reason) = $press($authz_did);
+check($reason === 'draft_gone' && count($went) === 1, 'another person\'s draft is refused as not there', $reason);
+SessionControl::get_instance()->set_api_user($std_uid, null);
+
+list($fresh, $reason, $error) = $press(0);
+check($fresh > 0 && $reason === '' && count($went) === 2, 'the same words without a draft go as a new message', json_encode(array($fresh, $reason, $error)));
+EmailSender::$capture = null;
 
 $std_drafts->deleteDraft($authz_did);
 

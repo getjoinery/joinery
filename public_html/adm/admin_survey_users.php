@@ -52,6 +52,10 @@
 	$page->tableheader($headers, $table_options, $pager);
 
 	foreach ($users as $userrow){
+		if ($userrow->sva_usr_user_id === null) {
+			$page->disprow(array('Deleted accounts', (int)$userrow->count . ' answers'));
+			continue;
+		}
 		$user = new User($userrow->sva_usr_user_id, TRUE);
 
 		$rowvalues = array();

@@ -1,8 +1,8 @@
 <?php
 
 /**
- * Admin booking detail + actions: cancel (notifies the invitee with a rebook
- * link), mark no-show, mark completed.
+ * Admin booking detail + actions: cancel (emails the invitee the reason, if one
+ * is typed, and a rebook link), mark no-show, mark completed.
  */
 function admin_booking_logic(array $input): LogicResult {
 	require_once(PathHelper::getIncludePath('includes/LogicResult.php'));
@@ -38,7 +38,7 @@ function admin_booking_logic(array $input): LogicResult {
 		if ($reason !== '') { $booking->set('bkn_cancel_reason', $reason); }
 		$booking->set('bkn_update_time', gmdate('Y-m-d H:i:s'));
 		$booking->save();
-		if ($type->key) { booking_notify_cancellation($booking, $type, $host, $client, $settings, 'admin'); }
+		if ($type->key) { booking_notify_cancellation($booking, $type, $host, $client, $settings, 'admin', $reason); }
 		return LogicResult::redirect('/plugins/bookings/admin/admin_booking?bkn_booking_id=' . $booking->key);
 	}
 	if (isset($_POST['mark_no_show'])) {

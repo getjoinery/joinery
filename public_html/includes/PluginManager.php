@@ -13,6 +13,12 @@ require_once(PathHelper::getIncludePath('data/settings_class.php'));
  * This consolidated class replaces the previous multi-class structure with
  * a single cohesive manager that extends AbstractExtensionManager
  *
+ * @version 1.52 - a missing folder never costs a plugin its records: sync() switches one that is on off, marks its row and
+ *                switches it on again once the files are back (filesCameBack()); it uninstalls only a row nobody ever
+ *                installed (pluginsWithFilesGone()). Switching a plugin on again leaves a scheduled task an admin
+ *                switched off as it is (plg_metadata._suspended_tasks)
+ * @version 1.51 - uninstall notes the last number each of the plugin's sequences gave and install goes on above it; uninstall
+ *                clears what the plugin's records left in shared tables (PluginSharedRows)
  * @version 1.50 - recordFinishedRemovals(): an uninstalled plugin's row remembers that its files were removed, past the
  *                30 days root keeps the request's outcome
  * @version 1.49 - requestRemoval(): the root request that removes an uninstalled plugin's files, asked by uninstall()
@@ -387,27 +393,6 @@ class PluginManager extends AbstractExtensionManager {
      * @param string[] $names plugin names whose metadata changed
      * @return array plugin name => 'installed' or the error message
      */
-    /**
-     * Names of the plugins that are off, not uninstalled, and whose folder is
-     * gone: nothing can switch them on again, so sync() uninstalls them.
-     *
-     * @return string[]
-     */
-    public function inactivePluginsWithFilesGone(): array {
-        $names = array();
-        foreach (new MultiPlugin(array()) as $plugin) {
-            $name = (string)$plugin->get('plg_name');
-            if ($name === '' || $plugin->is_active() || $plugin->is_uninstalled()
-                    || SandboxPlugins::isSandboxed($name)) {
-                continue;
-            }
-            if (!is_dir($this->getExtensionPath($name))) {
-                $names[] = $name;
-            }
-        }
-        return $names;
-    }
-
     public function retryErroredPlugins(array $names) {
         $retried = array();
         foreach ($names as $name) {
@@ -1098,6 +1083,7 @@ class PluginManager extends AbstractExtensionManager {
     }
 
     protected function onActivate($name, $model, $dblink) {
+        $was_on = $model->is_active();
         // What this activation applies, and nothing from an earlier one.
         $this->activation_migrations = array();
         // An uninstalled row has no tables: activating it would run the plugin
@@ -1138,9 +1124,10 @@ class PluginManager extends AbstractExtensionManager {
             $model->set('plg_activated_time', $now);
             $model->set('plg_last_activated_time', $now);
             $model->set('plg_install_error', null);
-            $this->resumePluginTasks($name);
             $this->syncMenus($name, SandboxPluginManager::menus($name));
             $this->keepStoredMetadata($model);
+            $this->setFilesMissing($model, '');
+            if (!$was_on) { $this->resumePluginTasks($name, $model); }
             PluginInstallIdentity::snapshot($name);
             return;
         }
@@ -1311,8 +1298,6 @@ class PluginManager extends AbstractExtensionManager {
             }
         }
 
-        $this->resumePluginTasks($name);
-
         // Each area without a word takes its suggested word where it is free;
         // one that is taken answers at its fallback address. Never fails.
         foreach (PluginAreas::assign($name) as $note) {
@@ -1322,6 +1307,8 @@ class PluginManager extends AbstractExtensionManager {
         // Sync declarative menus (admin sidebar + user dropdown) from plugin.json
         $this->syncMenus($name);
         $this->keepStoredMetadata($model);
+        $this->setFilesMissing($model, '');
+        if (!$was_on) { $this->resumePluginTasks($name, $model); }
 
         // What the activation made (settings, tasks, rules, menus), into the
         // install's ledger.
@@ -1362,17 +1349,28 @@ class PluginManager extends AbstractExtensionManager {
     }
 
     /**
-     * Resume the scheduled tasks that belong to a plugin, when it is
-     * activated again. A retired task is left alone: it is off because its
-     * code file is gone, not because the plugin was, and resuming it would
-     * put back a row that cannot run.
+     * Resume the scheduled tasks that suspendPluginTasks() switched off, when
+     * the plugin is activated again. One an admin had switched off stays off.
+     * A row that says nothing of its tasks was switched off before that was
+     * noted, so all of them resume. A retired task is left alone: it is off
+     * because its code file is gone, not because the plugin was, and resuming
+     * it would put back a row that cannot run.
+     *
+     * @param Plugin $model the plugin's row, saved by the caller
      */
-    protected function resumePluginTasks($name) {
+    protected function resumePluginTasks($name, $model) {
+        $meta = json_decode((string)$model->get('plg_metadata'), true);
+        $meta = is_array($meta) ? $meta : array();
+        $ours = isset($meta['_suspended_tasks']) ? array_map('intval', (array)$meta['_suspended_tasks']) : null;
+        unset($meta['_suspended_tasks']);
+        if ($ours !== null) {
+            $model->set('plg_metadata', json_encode($meta));
+        }
         require_once(PathHelper::getIncludePath('data/scheduled_tasks_class.php'));
         $suspended = new MultiScheduledTask(array('plugin_name' => $name, 'active' => false, 'deleted' => false));
         $suspended->load();
         foreach ($suspended as $task) {
-            if ($task->get('sct_last_run_status') === 'retired') {
+            if ($task->get('sct_last_run_status') === 'retired' || ($ours !== null && !in_array((int)$task->key, $ours, true))) {
                 continue;
             }
             $task->set('sct_is_active', true);
@@ -1391,6 +1389,7 @@ class PluginManager extends AbstractExtensionManager {
      * @throws Exception to roll back the transaction
      */
     protected function onDeactivate($name, $model, $dblink) {
+        $was_on = $model->is_active();
         // A sandboxed plugin is no theme provider and nothing depends on it.
         if (SandboxPlugins::isSandboxed($name)) {
             SandboxPluginManager::deactivate($name);
@@ -1399,7 +1398,7 @@ class PluginManager extends AbstractExtensionManager {
             $model->set('plg_active', 0);
             $model->set('plg_activated_time', null);
             $model->set('plg_last_deactivated_time', gmdate('Y-m-d H:i:s'));
-            $this->suspendPluginTasks($name);
+            $this->suspendPluginTasks($name, $model, $was_on);
             return;
         }
 
@@ -1452,7 +1451,7 @@ class PluginManager extends AbstractExtensionManager {
         $this->setCompatibility($model, $this->check_deactivation[$name]
             ?? PluginCompatibilityState::withoutCheckMarks(PluginCompatibilityState::read($model)));
 
-        $this->suspendPluginTasks($name);
+        $this->suspendPluginTasks($name, $model, $was_on);
     }
 
     /**
@@ -1518,14 +1517,29 @@ class PluginManager extends AbstractExtensionManager {
         }
     }
 
-    /** Suspend the scheduled tasks that belong to a plugin, when it is deactivated. */
-    protected function suspendPluginTasks($name) {
+    /**
+     * Suspend the scheduled tasks that belong to a plugin, when it is
+     * deactivated, and note on its row which (plg_metadata._suspended_tasks),
+     * for resumePluginTasks().
+     *
+     * @param Plugin $model the plugin's row, saved by the caller
+     */
+    protected function suspendPluginTasks($name, $model, $was_on) {
         require_once(PathHelper::getIncludePath('data/scheduled_tasks_class.php'));
         $active_tasks = new MultiScheduledTask(array('plugin_name' => $name, 'active' => true, 'deleted' => false));
         $active_tasks->load();
+        $meta = json_decode((string)$model->get('plg_metadata'), true);
+        $meta = is_array($meta) ? $meta : array();
+        // Switched off twice: what the first time noted still stands.
+        $ours = array_map('intval', (array)($meta['_suspended_tasks'] ?? array()));
         foreach ($active_tasks as $task) {
             $task->set('sct_is_active', false);
             $task->save();
+            $ours[] = (int)$task->key;
+        }
+        if ($was_on || isset($meta['_suspended_tasks'])) {
+            $meta['_suspended_tasks'] = array_values(array_unique($ours));
+            $model->set('plg_metadata', json_encode($meta));
         }
     }
 
@@ -1638,11 +1652,17 @@ class PluginManager extends AbstractExtensionManager {
 
                 // Create plugin tables
                 require_once(PathHelper::getIncludePath('includes/DatabaseUpdater.php'));
+                $relations_before = PluginInstallIdentity::relations();
                 $database_updater = new DatabaseUpdater();
                 $table_result = $database_updater->runPluginTablesOnly($name);
                 if (!$table_result['success']) {
                     throw new Exception("Plugin table creation failed: " . implode('; ', $table_result['errors']));
                 }
+
+                // A number an earlier install of this name gave is never given
+                // again: shared tables may still name that record. Set before a
+                // migration can add a row.
+                $above = PluginInstallIdentity::raiseNumbers((string)$name, $install_id, $relations_before);
 
                 // Run migrations
                 $migration_results = $this->runPendingMigrations($name);
@@ -1656,6 +1676,9 @@ class PluginManager extends AbstractExtensionManager {
                 if (!empty($migration_errors)) {
                     throw new Exception("Plugin migration failed: " . implode('; ', $migration_errors));
                 }
+                // And the sequence of a table a migration made.
+                PluginInstallIdentity::raiseNumbers((string)$name, $install_id, $relations_before, $above);
+                PluginInstallIdentity::clearNote((string)$name);
 
                 // Materialize declared foreign keys on the plugin's tables (after
                 // migrations, so a data-fix migration can clear orphans first)
@@ -1669,6 +1692,10 @@ class PluginManager extends AbstractExtensionManager {
                     throw new Exception("Plugin foreign key sync failed: " . implode('; ', $fk_result['errors']));
                 }
 
+                // What a switch-off noted on the row of an installed plugin outlives
+                // new files; an uninstall ended it.
+                $noted = $plugin->is_uninstalled() ? array() : array_intersect_key((array)json_decode((string)$plugin->get('plg_metadata'), true),
+                    array('_files_missing_since' => 1, '_suspended_tasks' => 1));
                 // Load metadata
                 $this->loadMetadataIntoModel($plugin, $name);
 
@@ -1679,6 +1706,7 @@ class PluginManager extends AbstractExtensionManager {
                 $plugin->set('plg_uninstalled_time', null);
                 $plugin->set('plg_install_error', null);
                 $this->setRemoveRequestId($plugin, '');
+                $plugin->set('plg_metadata', json_encode($noted + (array)json_decode((string)$plugin->get('plg_metadata'), true)));
                 $plugin->save();
 
                 // A copy of a public page an earlier install of this name
@@ -1718,10 +1746,12 @@ class PluginManager extends AbstractExtensionManager {
     }
 
     /**
-     * Uninstall a plugin — destructive. Deletes the app credentials of the
+     * Uninstall a plugin — destructive. Notes the last number each of its
+     * sequences gave (plg_last_ids), deletes the app credentials of the
      * purposes it declares (appAccess), removes scaffolding (settings, menus,
      * deletion rules, scheduled tasks, version/dependency/migration records),
-     * runs the plugin's optional uninstall.php hook, drops plugin tables, marks
+     * runs the plugin's optional uninstall.php hook, clears what the plugin's
+     * records left in shared tables (PluginSharedRows), drops plugin tables, marks
      * the plg_plugins row `uninstalled` (the row stays as the record), and asks
      * root to remove the files: the tree is root's, so the web side queues a
      * `remove_plugin` root request that the host timer carries out on its next
@@ -1783,6 +1813,9 @@ class PluginManager extends AbstractExtensionManager {
         } catch (Throwable $e) {
             error_log("Plugin uninstall ('$name'): " . $e->getMessage());
         }
+        // The last number each of its sequences gave, noted on the row before
+        // anything can drop one: the next install goes on above it.
+        PluginInstallIdentity::noteNumbersOf((string)$name, $install_id);
 
         // Step 0: Delete the app credentials of the purposes it declares. First,
         // so a refusal leaves everything else in place for a retry.
@@ -1861,7 +1894,11 @@ class PluginManager extends AbstractExtensionManager {
             $migration->permanent_delete();
         }
 
+        $cleared = array('removed' => array(), 'failed' => array());
         if ($sandboxed) {
+            // Its manifest has no contracts to name a kind of record by, so no
+            // shared row is known to be its own: nothing is cleared, and its
+            // numbers are noted like any plugin's (above).
             SandboxPluginManager::teardown($name);
         } else {
             // Step 6: Run uninstall hook. Runs after scaffolding cleanup but before
@@ -1878,6 +1915,11 @@ class PluginManager extends AbstractExtensionManager {
                     }
                 }
             }
+
+            // Step 6b: What its records left in core's shared tables, which name
+            // them by kind and number (photos, saved versions, search texts,
+            // attachments, reactions, reports).
+            $cleared = PluginSharedRows::clear((string)$name, is_array($manifest) ? $manifest : array());
 
             // Step 7: Drop plugin tables. Regex-extracts table names from *_class.php
             // files rather than loading the classes (avoids missing-dep issues when
@@ -1948,6 +1990,8 @@ class PluginManager extends AbstractExtensionManager {
             // Its tables went with the ledger, so their rules go now.
             DeletionRule::pruneOrphanedRules();
         }
+        // The note was written to the row beside this copy of it.
+        $plugin->set_as_stored('plg_last_ids', Plugin::get_by_plugin_name($name)->get('plg_last_ids'));
 
         // Step 8: The row stays, as the record. Data is gone; the files are
         // root's to remove. sync() leaves an uninstalled row alone, so the
@@ -1959,11 +2003,20 @@ class PluginManager extends AbstractExtensionManager {
         // What the compatibility check stored was about this install.
         $this->setCompatibility($plugin, array());
         $plugin->set('plg_uninstalled_time', gmdate('Y-m-d H:i:s'));
-        $plugin->set('plg_install_error', empty($left) ? null
-            : 'Uninstall could not remove: ' . implode(', ', $left) . '. The next install of this plugin removes them first.');
+        $problems = array();
         if (!empty($left)) {
+            $problems[] = 'Uninstall could not remove: ' . implode(', ', $left) . '. The next install of this plugin removes them first.';
             error_log("Plugin uninstall ('$name'): could not remove " . implode(', ', $left));
         }
+        if (!empty($cleared['failed'])) {
+            $problems[] = 'Uninstall could not clear everything its records left in: ' . implode(', ', array_keys($cleared['failed']))
+                . '. Those rows stay, and no new record is given their numbers.';
+            error_log("Plugin uninstall ('$name'): shared rows not cleared: " . json_encode($cleared['failed']));
+        }
+        if (!empty($cleared['removed'])) {
+            error_log("Plugin uninstall ('$name'): shared rows cleared: " . json_encode($cleared['removed']));
+        }
+        $plugin->set('plg_install_error', $problems ? implode(' ', $problems) : null);
 
         // Step 9: Ask root to remove the files.
         return $this->requestRemoval($plugin, $requested_by === null ? null : (int)$requested_by);
@@ -2025,14 +2078,15 @@ class PluginManager extends AbstractExtensionManager {
     /**
      * Record (or clear, with '') the removal request on the row, under a
      * runtime key of plg_metadata so sync()'s metadata refresh carries it over.
-     * Either way no earlier removal's finish stands for this one.
+     * Either way no earlier removal's finish stands for this one, and files
+     * that were missing are not waited for any more.
      */
     protected function setRemoveRequestId(Plugin $plugin, string $request_id): void {
         $meta = json_decode((string)$plugin->get('plg_metadata'), true);
         if (!is_array($meta)) {
             $meta = array();
         }
-        unset($meta['_removal_finished']);
+        unset($meta['_removal_finished'], $meta['_files_missing_since'], $meta['_suspended_tasks']);
         if ($request_id === '') {
             unset($meta['_remove_request_id']);
         } else {
@@ -2042,6 +2096,117 @@ class PluginManager extends AbstractExtensionManager {
     }
 
     // ========== Public API Methods (Backward Compatibility) ==========
+
+    /**
+     * The plugins of this site, uninstalled ones left out, whose folder is not
+     * there, in two lists of names:
+     *
+     *   'on'     those that are on. The folder may be back within the minute
+     *            (a container that fetches it at its start) or with the next
+     *            upgrade, so sync() switches one off and marks its row.
+     *   'found'  those nobody ever installed or switched on: a row sync() made
+     *            for a folder it found. There is nothing of theirs to lose, so
+     *            sync() uninstalls them.
+     *
+     * One that was installed and is off is in neither. A folder can be missing
+     * because the upgrade source did not answer, and uninstalling deletes a
+     * plugin's records: that is a person's to ask for, on the Plugins page.
+     *
+     * @return array{on: string[], found: string[]}
+     */
+    public function pluginsWithFilesGone(): array {
+        $out = array('on' => array(), 'found' => array());
+        foreach (new MultiPlugin(array()) as $plugin) {
+            $name = (string)$plugin->get('plg_name');
+            if ($name === '' || $plugin->is_uninstalled() || is_dir($this->getExtensionPath($name))) {
+                continue;
+            }
+            if ($plugin->is_active()) {
+                $out['on'][] = $name;
+            } elseif (!$plugin->get('plg_installed_time') && !$plugin->get('plg_last_activated_time') && !$plugin->get('plg_install_id')) {
+                $out['found'][] = $name;
+            }
+        }
+        return $out;
+    }
+
+    /**
+     * Mark the row of each plugin sync() has just switched off because its
+     * folder is missing (plg_metadata._files_missing_since), so filesCameBack()
+     * switches it on again. Switching it on, by whoever, and uninstalling it
+     * end the mark.
+     *
+     * @param string[] $names the plugins that were on
+     * @return string[] a line for each, for the sync's result
+     */
+    private function markFilesMissing(array $names): array {
+        $lines = array();
+        foreach ($names as $name) {
+            $plugin = Plugin::get_by_plugin_name($name);
+            if (!$plugin) {
+                continue;
+            }
+            if ($plugin->is_active()) {
+                $lines[] = "Plugin '$name': its files are missing, and it could not be switched off.";
+                continue;
+            }
+            $this->setFilesMissing($plugin, gmdate('Y-m-d H:i:s'));
+            $plugin->save();
+            $lines[] = "Plugin '$name': its files are missing, so it was switched off. Its records are kept, and it comes back on once its files are back.";
+        }
+        return $lines;
+    }
+
+    /** Write (or, with '', end) the mark of a plugin switched off because its files were missing. The caller saves the row. */
+    private function setFilesMissing($plugin, string $since): void {
+        $meta = json_decode((string)$plugin->get('plg_metadata'), true);
+        $meta = is_array($meta) ? $meta : array();
+        unset($meta['_files_missing_since']);
+        if ($since !== '') {
+            $meta['_files_missing_since'] = $since;
+        }
+        $plugin->set('plg_metadata', json_encode($meta));
+    }
+
+    /**
+     * Switch on again each plugin a sync switched off because its folder was
+     * missing, once the folder is there. One that requires another waits for
+     * it, so the rows are gone round again while a round switched one on. One
+     * that cannot be switched on keeps its mark and is tried by the next sync.
+     *
+     * @return string[] lines for the sync's result
+     */
+    private function filesCameBack(): array {
+        $lines = array();
+        $waiting = array();
+        foreach (new MultiPlugin(array(), array('plg_name' => 'ASC')) as $plugin) {
+            $name = (string)$plugin->get('plg_name');
+            if ($plugin->files_missing_since() !== '' && !$plugin->is_active() && !$plugin->is_uninstalled()
+                    && is_dir($this->getExtensionPath($name))) {
+                $waiting[$name] = '';
+            }
+        }
+        do {
+            $progress = false;
+            foreach (array_keys($waiting) as $name) {
+                try {
+                    $this->activate($name);
+                } catch (Throwable $e) {
+                    $waiting[$name] = $e->getMessage();
+                }
+                // On, whatever a step after the switch-on threw.
+                if (Plugin::get_by_plugin_name($name)->is_active()) {
+                    unset($waiting[$name]);
+                    $lines[] = "Plugin '$name': its files are back, so it was switched on again.";
+                    $progress = true;
+                }
+            }
+        } while ($progress && $waiting);
+        foreach ($waiting as $name => $why) {
+            $lines[] = "Plugin '$name': its files are back, but it could not be switched on again; the next sync tries again - $why";
+        }
+        return $lines;
+    }
 
     /**
      * Comprehensive plugin sync: filesystem scan, table updates, migrations, deletion rules.
@@ -2157,18 +2322,22 @@ class PluginManager extends AbstractExtensionManager {
     }
 
     public function sync(array $options = array()) {
-        // Plugins already off whose folder is gone, taken before the parent's
-        // pass switches off an active one whose folder went: that one waits a
-        // sync, so a folder missing for a moment never costs its data.
-        $gone = $this->inactivePluginsWithFilesGone();
+        // Taken before the parent's pass, which switches off a plugin that is
+        // on and has no folder.
+        $gone = $this->pluginsWithFilesGone();
 
         $result = parent::sync($options);
 
-        foreach ($gone as $gone_name) {
+        foreach ($this->markFilesMissing($gone['on']) as $line) {
+            error_log("PluginManager sync: {$line}");
+            $result['warnings'][] = $line;
+        }
+
+        foreach ($gone['found'] as $gone_name) {
             try {
                 $this->uninstall($gone_name);
                 $result['removed_gone'][] = $gone_name;
-                error_log("PluginManager sync: plugin '{$gone_name}' was off and its folder is gone; uninstalled.");
+                error_log("PluginManager sync: plugin '{$gone_name}' was never installed and its folder is gone; uninstalled.");
             } catch (Throwable $e) {
                 $result['warnings'][] = "Plugin '{$gone_name}': its folder is gone, and uninstalling it failed - " . $e->getMessage();
                 error_log("PluginManager sync: plugin '{$gone_name}' folder gone, uninstall failed: " . $e->getMessage());
@@ -2482,6 +2651,19 @@ class PluginManager extends AbstractExtensionManager {
         } catch (Throwable $e) {
             $result['warnings'][] = 'Stored links to moved plugin pages were not rewritten; the next sync tries again - ' . $e->getMessage();
             error_log('PluginManager sync: PluginAddressMoves: ' . $e->getMessage());
+        }
+
+        // A plugin that was switched off because its files were missing comes
+        // back on once they are there. First, for one the check below holds
+        // off may require it.
+        try {
+            foreach ($this->filesCameBack() as $line) {
+                error_log("PluginManager sync: {$line}");
+                $result['warnings'][] = $line;
+            }
+        } catch (Throwable $e) {
+            $result['warnings'][] = 'Plugins whose files are back were not all switched on again - ' . $e->getMessage();
+            error_log('PluginManager sync: plugins whose files are back: ' . $e->getMessage());
         }
 
         // A plugin the compatibility check switched off comes back on once

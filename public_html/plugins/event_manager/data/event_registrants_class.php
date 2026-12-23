@@ -119,6 +119,28 @@ static function check_if_registrant_exists($userid, $eventid){
 		}
 	}
 
+	/** Whether this registration's timed access has passed: it holds no place. */
+	public function has_run_out(): bool {
+		$until = (string)$this->get('evr_expires_time');
+		return $until !== '' && $until < gmdate('Y-m-d H:i:s');
+	}
+
+	/**
+	 * End this registration and free its place: a person withdrawing, or the
+	 * refund of the line that made it. Returns the payload of the
+	 * event.withdrawn signal, which the caller sends once this is kept.
+	 */
+	public function withdraw(): array {
+		$event = new Event($this->get('evr_evt_event_id'), TRUE);
+		$this->remove();
+		return array(
+			'event_id'       => $event->key,
+			'event_name'     => $event->get('evt_name'),
+			'user_id'        => $this->get('evr_usr_user_id'),
+			'source_user_id' => $this->get('evr_usr_user_id'),
+		);
+	}
+
 	function remove(){
 		$this->guard_raw_write('soft_delete');
 		$dbhelper = DbConnector::get_instance();
@@ -133,6 +155,8 @@ static function check_if_registrant_exists($userid, $eventid){
 		$q->bindValue(1, $this->key, PDO::PARAM_INT);
 		
 		$success = $q->execute();
+		// A full event's page has a place to offer again.
+		$this->drop_kept_pages();
 		
 		return $success;		
 	}	

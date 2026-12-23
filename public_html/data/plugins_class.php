@@ -11,6 +11,8 @@ class PluginNotSentException extends PluginException {};
 /**
  * Plugin — a plugin's database row.
  *
+ * @version 1.16 - files_missing_since(): a plugin sync() switched off because its files were missing
+ * @version 1.15 - plg_last_ids: the highest numbers an uninstalled plugin's records had, for its next install to go on from
  * @version 1.14 - removal_finished(): root has removed an uninstalled plugin's files, so files here since were put back
  * @version 1.13 - the update time is stamped on every save (stamp_on_save)
  * @version 1.11 - get_all_plugins_with_status() carries each plugin's uses list and the plugin it extends
@@ -93,6 +95,12 @@ class Plugin extends SystemBase {
 	    // the things it names that they lack, and whether the check switched
 	    // it off. JSON; NULL when it fits.
 	    'plg_compatibility' => array('type'=>'text', 'is_nullable'=>true),
+	    // The highest number each of the plugin's sequences gave before an
+	    // uninstall removed it, JSON: { "evt_events_evt_event_id_seq": 5321 }.
+	    // Core's shared tables name a record by kind and number, so the next
+	    // install goes on above these (PluginInstallIdentity::noteNumbers(),
+	    // raiseNumbers()), which clears it. NULL when there is nothing to go on from.
+	    'plg_last_ids' => array('type'=>'text', 'is_nullable'=>true),
 	    'plg_create_time' => array('type'=>'timestamp(6)', 'default'=>'now()'),
 	    'plg_update_time' => array('type'=>'timestamp(6)', 'default'=>'now()', 'stamp_on_save'=>true),
 	);
@@ -158,6 +166,16 @@ class Plugin extends SystemBase {
 		return $plugins->count() > 0 ? $plugins->get(0) : null;
 	}
 	
+	/**
+	 * Since when this plugin is off because its files were missing (UTC), or ''.
+	 * PluginManager::sync() switched it off, and switches it on again once the
+	 * files are back.
+	 */
+	public function files_missing_since(): string {
+		$meta = json_decode((string)$this->get('plg_metadata'), true);
+		return is_array($meta) ? (string)($meta['_files_missing_since'] ?? '') : '';
+	}
+
 	/**
 	 * Get formatted activation status for display
 	 * @return string HTML badge showing status

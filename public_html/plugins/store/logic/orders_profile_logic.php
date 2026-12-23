@@ -3,6 +3,7 @@
  * Orders profile logic — full order history with pagination, plus what the
  * user owns (own-once products, and any license key attached to one).
  *
+ * @version 1.4 - an order with a paid item is listed whatever its own status says
  * @version 1.3
  */
 
@@ -28,7 +29,7 @@ function orders_profile_logic(array $input): LogicResult {
 	$search_criteria['user_id'] = $session->get_user_id();
 	// Orders that were paid. A declined card leaves an attempt on record for
 	// the store's own pages; to the buyer it is not an order they made.
-	$search_criteria['ord_status'] = Order::STATUS_PAID;
+	$search_criteria['paid'] = true;
 
 	$orders = new MultiOrder(
 		$search_criteria,

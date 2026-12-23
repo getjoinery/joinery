@@ -47,6 +47,28 @@ public struct DraftContent: Equatable, Sendable {
     }
 }
 
+/// A send refused because its draft was sent or deleted from another window or
+/// device (`draft_sent`, `draft_gone`). The compose goes on without that draft:
+/// what was typed stays, its next save makes a new draft, and its next send is
+/// a new message, once the writer says so. A draft another request is sending
+/// (`draft_sending`) is not gone.
+struct DraftGone: Equatable {
+    /// The server's words.
+    let text: String
+
+    init?(_ error: Error) {
+        guard let e = error as? JoineryAPIError, ["draft_sent", "draft_gone"].contains(e.reason) else { return nil }
+        text = e.displayMessage
+    }
+
+    /// What the compose says. `lost` names the files saved with that draft and
+    /// not held here: the new message does not have them.
+    func notice(lost: [String]) -> String {
+        text + " What you typed is still here: press Send again to send it as a new message."
+            + (lost.isEmpty ? "" : " First attach again: " + lost.joined(separator: ", ") + ".")
+    }
+}
+
 @MainActor
 public final class DraftSession {
     public private(set) var draftID: Int?

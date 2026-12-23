@@ -14,6 +14,7 @@
  * Vault recovery codes are deliberately NOT here: they answer "give me my data",
  * never "log me in", and are only ever consumed by vault_unlock_recovery_logic.
  *
+ * @version 1.4 - secondFactorRequirement() says when every passkey left to answer can only be touched
  * @version 1.3 - a reset code names the address its holder proved, or none: only a DNS account recovery's does here
  * @version 1.2 - the reset code is a PASSWORD_RESET code, which a signup link is not
  * @version 1.1 - issueResetCode() and resetUrlFor(): the code alone, for a caller that records which reset it issued
@@ -84,7 +85,10 @@ class PasswordResetAuthorizers {
 	 * A factor is independent when it is NOT the passkey that authorized the
 	 * reset — TOTP always qualifies; any OTHER live passkey qualifies.
 	 *
-	 * @return array{needs:bool, has_totp:bool, other_passkeys:bool}
+	 * 'touch_only': no authenticator app, and none of the other passkeys can do
+	 * more than be touched (Passkey::touch_only()), which this step does not take.
+	 *
+	 * @return array{needs:bool, has_totp:bool, other_passkeys:bool, touch_only:bool}
 	 */
 	public static function secondFactorRequirement(User $user, string $used_credential_id): array {
 		$has_totp = $user->has_totp_enabled();
@@ -93,10 +97,11 @@ class PasswordResetAuthorizers {
 		$creds = new MultiPasskey(['user_id' => (int)$user->key]);
 		$creds->load();
 		$other_passkeys = false;
+		$can_verify = $has_totp;
 		foreach ($creds as $passkey) {
 			if ($passkey->get('pkc_credential_id') !== $used_credential_id) {
 				$other_passkeys = true;
-				break;
+				$can_verify = $can_verify || !$passkey->touch_only();
 			}
 		}
 
@@ -104,6 +109,7 @@ class PasswordResetAuthorizers {
 			'needs'          => ($has_totp || $other_passkeys),
 			'has_totp'       => $has_totp,
 			'other_passkeys' => $other_passkeys,
+			'touch_only'     => $other_passkeys && !$can_verify,
 		);
 	}
 }

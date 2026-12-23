@@ -5,6 +5,7 @@
  * Provides a minimal-friction cookie consent system that enables compliance
  * with major privacy regulations while minimizing disruption to users.
  *
+ * @version 1.6 - the mode is the setting's, for every visitor: no lookup by location (it never found one), and a value it does not know is the strict banner
  * @version 1.5 - CCPA: tracking runs until the visitor opts out (it was held back until a cookie existed), the opt-out link is printed, and an opt-out is honoured server-side
  * @version 1.4 - the banner's script is assets/js/consent.js, its settings a JSON block; the CCPA link has no inline handler
  * @version 1.3 - the banner adds room below the page, so nothing at the bottom stays under it (B5)
@@ -69,68 +70,19 @@ class ConsentHelper {
     }
 
     /**
-     * Get current consent mode based on settings and geo
+     * The consent mode the site is set to. A value that is none of them is the
+     * strict banner (gdpr).
      *
-     * @return string 'off', 'gdpr', 'ccpa', or 'auto'
+     * @return string 'off', 'gdpr' or 'ccpa'
      */
     public function getMode() {
-        $settings = Globalvars::get_instance();
-        $mode = $settings->get_setting('cookie_consent_mode');
+        $mode = Globalvars::get_instance()->get_setting('cookie_consent_mode');
 
         if (empty($mode) || $mode === 'off') {
             return 'off';
         }
 
-        if ($mode === 'auto') {
-            return $this->detectModeByGeo();
-        }
-
-        return $mode;
-    }
-
-    /**
-     * Auto-detect mode based on visitor location
-     * Uses session cache to avoid repeated lookups
-     *
-     * @return string 'gdpr', 'ccpa', or 'off'
-     */
-    private function detectModeByGeo() {
-        // Check session cache first
-        if (isset($_SESSION['consent_mode'])) {
-            return $_SESSION['consent_mode'];
-        }
-
-        $session = SessionControl::get_instance();
-        $location = $session->get_location_data();
-
-        $mode = 'gdpr'; // Default to strictest
-
-        if ($location && isset($location['country_code'])) {
-            $country = strtoupper($location['country_code']);
-
-            // EU/EEA countries require GDPR
-            $gdpr_countries = [
-                'AT','BE','BG','HR','CY','CZ','DK','EE','FI','FR',
-                'DE','GR','HU','IE','IT','LV','LT','LU','MT','NL',
-                'PL','PT','RO','SK','SI','ES','SE','GB','IS','LI','NO'
-            ];
-
-            if (in_array($country, $gdpr_countries)) {
-                $mode = 'gdpr';
-            } elseif ($country === 'US') {
-                // Check state for CCPA
-                if (isset($location['region']) && $location['region'] === 'CA') {
-                    $mode = 'ccpa';
-                } else {
-                    $mode = 'off'; // No consent required
-                }
-            } else {
-                $mode = 'off';
-            }
-        }
-
-        $_SESSION['consent_mode'] = $mode;
-        return $mode;
+        return $mode === 'ccpa' ? 'ccpa' : 'gdpr';
     }
 
     /**

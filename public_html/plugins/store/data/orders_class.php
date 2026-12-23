@@ -214,16 +214,19 @@ function is_stripe_order(){
 	 * @param string $note  where it went back, kept on each line it covers
 	 */
 	public function money_went_back(float $total, string $note): void {
-		$ended = DbConnector::transaction(function () use ($total, $note) {
-			$this->refresh_refund_amount($total);
-			if (!$this->get('ord_refund_time')) {
-				$this->set('ord_refund_time', gmdate('Y-m-d H:i:s'));
-			}
-			$this->save();
-			return $this->settle_refunds($note);
+		// A refund this site is making itself is recorded first (OrderItem::refund_payment()).
+		$ended = self::with_payment_lock('refund:' . (int)$this->key, function () use ($total, $note) {
+			return DbConnector::transaction(function () use ($total, $note) {
+				$this->refresh_refund_amount($total);
+				if (!$this->get('ord_refund_time')) {
+					$this->set('ord_refund_time', gmdate('Y-m-d H:i:s'));
+				}
+				$this->save();
+				return $this->settle_refunds($note);
+			});
 		});
-		foreach ($ended as list($user_id, $change)) {
-			TierBilling::tellTierEnded($user_id, $change);
+		foreach ($ended as list($line, $taken)) {
+			$line->tell_taken_back($taken);
 		}
 	}
 
@@ -231,14 +234,14 @@ function is_stripe_order(){
 	 * Take back what this order's lines bought with money that has all gone
 	 * back (OrderItem::take_back()): each line the order's refund total
 	 * covers and that does not say so itself. One that does was settled then,
-	 * and what a person gave back since stays. Returns whom to tell of what,
-	 * [user id, what take_back() returned] for each line.
+	 * and what a person gave back since stays. Returns what to tell
+	 * (OrderItem::tell_taken_back()), [line, what take_back() returned] for each line.
 	 */
 	private function settle_refunds(string $note): array {
 		$ended = array();
 		foreach ($this->get_order_items() as $line) {
 			if ($line->refund_unsettled()) {
-				$ended[] = array((int)$line->get('odi_usr_user_id'), $line->take_back(null, $note));
+				$ended[] = array($line, $line->take_back(null, $note));
 			}
 		}
 		return $ended;
@@ -294,6 +297,15 @@ class MultiOrder extends SystemMultiBase {
 			} else {
 				$filters['ord_test_mode'] = "IS NOT TRUE";
 			}
+		}
+
+		// What its buyer calls an order of theirs: one that was paid, or that
+		// holds a line that was, whatever the order itself says. An attempt
+		// whose card was declined is neither.
+		if (!empty($this->options['paid'])) {
+			$filters['(ord_status'] = SqlCondition::bind(
+				'= ? OR ord_order_id IN (SELECT odi_ord_order_id FROM odi_order_items WHERE odi_status = ?))',
+				Order::STATUS_PAID, OrderItem::STATUS_PAID);
 		}
 
 		if (isset($this->options['order_finished'])) {

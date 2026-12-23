@@ -19,6 +19,7 @@
  *
  * Used by the domain editor's receipt card and the mailbox page's banner.
  *
+ * @version 1.3 - says where the messages that could not move are listed, and how many are kept as they are
  * @version 1.2 - the move asks first whether the person made the change, naming the mailbox and its new level
  *   (data-changes); a no moves nothing and says so
  * @version 1.1 - progress goes to the receipt's move row, not its first row; the raise
@@ -58,13 +59,19 @@
 			var ready = parseInt(d.raise_ready, 10) || 0;
 			if (left === 0) {
 				setDot(el, '#28a745');
-				if (text) text.textContent = 'Every earlier message is on your device key';
+				var kept = parseInt(el.dataset.kept, 10) || 0;
+				if (text) text.textContent = 'Every earlier message is on your device key'
+					+ (kept > 0 ? ', except ' + kept + ' kept as ' + (kept === 1 ? 'it was' : 'they were') : '');
 				el.dispatchEvent(new CustomEvent('fortress:done', { bubbles: true }));
 				return;
 			}
 			if (ready === 0) {
 				setDot(el, '#dc3545');
-				if (text) text.textContent = plural(left, 'earlier message') + ' could not be moved to your device key. They stay as they were.';
+				var see = el.querySelector('[data-fortress-not-moved]');   // the mailbox banner's link to the receipt
+				if (see) see.hidden = false;
+				if (text) text.textContent = plural(left, 'earlier message') + ' could not be moved to your device key.'
+					+ (el.querySelector('#fortress-not-moved') ? ' See below.'
+						: (el.id === 'fortress-receipt' ? ' Reload this page to see which.' : ' They read as before.'));
 				return;
 			}
 			if (!d.window_open) {

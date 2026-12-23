@@ -62,7 +62,7 @@ function booking_manage_logic(array $input): LogicResult {
 		// (Booking::GetByToken above) and the notice window just checked.
 		SystemBase::rule_checked_write(function () use ($booking) { $booking->save(); });
 
-		booking_notify_cancellation($booking, $type, $host, $client, $settings, 'invitee');
+		booking_notify_cancellation($booking, $type, $host, $client, $settings, 'invitee', $reason);
 		return LogicResult::redirect($booking->manage_url(false, array('canceled' => 1)));
 	}
 
@@ -121,22 +121,28 @@ function booking_manage_logic(array $input): LogicResult {
 	return LogicResult::render($page_vars);
 }
 
-/** Notify the other party when a booking is canceled, with a rebook link for invitees. */
-function booking_notify_cancellation($booking, $type, $host, $client, $settings, $by) {
+/**
+ * Notify the other party when a booking is canceled, with a rebook link for invitees.
+ *
+ * $reason is what was typed for this cancellation, on a form that said who would
+ * read it. A reason saved on the booking earlier is never sent.
+ */
+function booking_notify_cancellation($booking, $type, $host, $client, $settings, $by, $reason = '') {
 	$rebook = (string)$type->page_url(true);
+	$reason_line = $reason !== '' ? '<p>Reason: ' . htmlspecialchars($reason) . '</p>' : '';
 
 	// Tell the host when the invitee cancels; tell the invitee when the host/admin cancels.
 	if ($by === 'invitee' && $host->get('usr_email')) {
 		$when = LibraryFunctions::convert_time($booking->get('bkn_start_time'), 'UTC', $host->get('usr_timezone') ?: 'UTC', 'l, M j, Y g:i A T');
 		$body = '<p>A booking was canceled.</p><p><strong>' . htmlspecialchars($type->get('bty_name')) . '</strong><br>'
 			. htmlspecialchars($when) . '</p><p>By: ' . htmlspecialchars($client->display_name()) . '</p>'
-			. ($booking->get('bkn_cancel_reason') ? '<p>Reason: ' . htmlspecialchars($booking->get('bkn_cancel_reason')) . '</p>' : '');
+			. $reason_line;
 		try { (new EmailSender())->send(EmailMessage::create($host->get('usr_email'), 'Booking canceled: ' . $type->get('bty_name'), $body)); }
 		catch (Exception $e) { error_log('cancel notify host failed: ' . $e->getMessage()); }
 	} elseif ($by !== 'invitee' && $client->get('usr_email')) {
 		$when = LibraryFunctions::convert_time($booking->get('bkn_start_time'), 'UTC', $client->get('usr_timezone') ?: 'UTC', 'l, M j, Y g:i A T');
 		$body = '<p>Your booking was canceled.</p><p><strong>' . htmlspecialchars($type->get('bty_name')) . '</strong><br>'
-			. htmlspecialchars($when) . '</p><p><a href="' . htmlspecialchars($rebook) . '">Pick a new time</a></p>';
+			. htmlspecialchars($when) . '</p>' . $reason_line . '<p><a href="' . htmlspecialchars($rebook) . '">Pick a new time</a></p>';
 		try { (new EmailSender())->send(EmailMessage::create($client->get('usr_email'), 'Your booking was canceled', $body)); }
 		catch (Exception $e) { error_log('cancel notify invitee failed: ' . $e->getMessage()); }
 	}

@@ -114,7 +114,7 @@ class EventSession extends SystemBase {
 	// AI auto-discovery (read)
 	public static $ai_readable        = true;
 	public static $ai_owner_field     = false; // no owner: a member reads the rows the site shows (PublicRows)
-	public static $ai_description     = 'Sessions within an event (e.g. day 1, day 2 of a multi-day workshop). Each session has its own start/end time, content, and tier gating.';
+	public static $ai_description     = 'Sessions within an event (e.g. day 1, day 2 of a multi-day workshop). Each session has its own start/end time and content.';
 	public static $ai_excluded_fields = [];
 
 	protected static $foreign_key_actions = [

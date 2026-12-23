@@ -280,12 +280,14 @@ public final class APIClient: @unchecked Sendable {
         }
         if status == 422 {
             // ValidationError carries a field-keyed map; other 422s (model
-            // save failures surface as ActionError) carry only the message.
+            // save failures surface as ActionError) carry only the message, and
+            // some a reason code.
             var fields: [String: String] = [:]
             if let pairs = envelope["validation_errors"]?.objectValue {
                 for (key, value) in pairs { fields[key] = value.stringValue ?? "" }
             }
-            return .validation(message: message, fieldErrors: fields)
+            return .validation(message: message, fieldErrors: fields,
+                               reason: envelope["data"]?["reason"]?.stringValue ?? "")
         }
         return .server(errortype: errortype, message: message, status: status)
     }

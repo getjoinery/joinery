@@ -30,7 +30,8 @@ class SurveyAnswer extends SystemBase {	public static $prefix = 'sva';
 	public static $ai_untrusted_fields = ['sva_answer'];
 
 	protected static $foreign_key_actions = [
-		'sva_usr_user_id' => ['action' => 'set_value', 'value' => User::USER_DELETED],
+		// No person, not the shared deleted account: one person has one answer to a question.
+		'sva_usr_user_id' => ['action' => 'null'],
 		'sva_svy_survey_id' => ['action' => 'cascade'],
 		'sva_qst_question_id' => ['action' => 'cascade']
 	];
@@ -88,6 +89,12 @@ class SurveyAnswer extends SystemBase {	public static $prefix = 'sva';
 		$survey_answer->set('sva_answer', $answer);
 		$survey_answer->save();
 		return $survey_answer;
+	}
+
+	/** Whose answer it is, by name. It outlives a deleted account, without the person. */
+	public function person_name(): string {
+		$user_id = (int)$this->get('sva_usr_user_id');
+		return $user_id ? (new User($user_id, TRUE))->display_name() : 'Deleted account';
 	}
 
 	// Unique constraints now handled automatically by SystemBase

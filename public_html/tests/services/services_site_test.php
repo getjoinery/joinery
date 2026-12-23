@@ -27,6 +27,9 @@
  *
  * Run: php tests/run.php --only=tests/services/services_site_test.php
  *
+ * @version 1.7 - a site that stops using a service is told the subscription goes on and where to cancel it
+ * @version 1.6 - backup storage and no recovery key: the banner says backups are off, and the status call says why
+ * @version 1.5 - the status call says the backup schedule of a site with backup storage there
  * @version 1.4 - the enrol records the included-mail identity
  * @version 1.3 - HostedMailSettingsMap::defaultFrom gives a blank site hello@ its domain, once (B166)
  * @version 1.2 - the operator fakes name the host itself as the sending domain
@@ -117,7 +120,8 @@ $touched = array('services_url', 'services_api_public_key', 'services_api_secret
 	'services_mail_state', 'email_service', 'smtp_host', 'smtp_port', 'smtp_username', 'smtp_password',
 	'smtp_sender', 'smtp_helo', 'smtp_hostname', 'smtp_auth', 'hosted_plan_state', 'hosted_plan_until_time',
 	'hosted_plan_notice', 'hosted_plan_allowances', 'hosted_plan_manage_url', 'email_test_send_last_success',
-	'defaultemail', 'defaultreplyto', 'included_mail_identity');
+	'defaultemail', 'defaultreplyto', 'included_mail_identity', 'backup_target_id',
+	BackupRecoveryKey::PUBLIC_KEY_SETTING, BackupRecoveryKey::PROOF_SETTING);
 $before = array();
 foreach ($touched as $name) { $before[$name] = (string)get_setting_raw($name); }
 harness_defer(function () use ($touched, $before) {
@@ -183,6 +187,22 @@ $reqs = svc_operator_requests($op);
 check(count($reqs) === 1 && $reqs[0]['action'] === 'services_status' && $reqs[0]['public_key'] === 'public_sitekey123'
 	&& $reqs[0]['secret_key'] === 'secret_sitekey123' && ($reqs[0]['body']['host'] ?? '') === $site_host,
 	'the status call went over the new key pair with the host', json_encode($reqs));
+if (ServicesClient::serviceTarget() === null) {
+	check(!array_key_exists('verify_every_days', $reqs[0]['body']), 'a site with no backup storage there says nothing of its backups', json_encode($reqs[0]['body']));
+}
+$shelf = new BackupTarget(NULL);
+$shelf->set('bkt_name', harness_fixture_name('Site shelf'));
+$shelf->set('bkt_provider', StorageProvider::SERVICE);
+$shelf->set('bkt_bucket', 'shelf-bucket');
+$shelf->set('bkt_enabled', true);
+$shelf->save();
+harness_register_row('bkt_backup_targets', 'bkt_backup_target_id', $shelf->key);
+(new ServicesClient())->status();
+$body = svc_operator_requests($op)[0]['body'];
+check(($body['host'] ?? '') === $site_host && ($body['verify_every_days'] ?? null) === BackupRunner::verify_every_days()
+	&& array_key_exists('backup_frequency', $body) && $body['backup_frequency'] === BackupNightly::frequency(),
+	'one with backup storage there says how often it backs up and verifies', json_encode($body));
+$shelf->permanent_delete();
 
 section('connect: the landing page logic');
 $_SERVER['HTTP_HOST'] = $site_host;
@@ -303,6 +323,42 @@ check(strpos($html, 'getjoinery') !== false && strpos($html, 'Email sent this mo
 	&& strpos($html, 'https://smtp2go.example/ref') !== false && strpos($html, 'Your sites on getjoinery') !== false,
 	'the banner names the services, the allowance and the door at 81%');
 check(strpos($html, 'subscription') === false && strpos($html, 'card') === false, 'no billing sentence');
+
+section('backup storage and no recovery key: the banner says the backups are off');
+$put(BackupRecoveryKey::PUBLIC_KEY_SETTING, '');
+$put(BackupRecoveryKey::PROOF_SETTING, '');
+$put('backup_target_id', '0');
+$off = 'Your backups are off until you create your recovery key';
+$banner = function (string $shelf_state) {
+	ServicesStatusPoll::writeBanner(array('services' => array(
+		'mail' => array('service' => 'mail', 'state' => 'active', 'label' => 'Email sent this month', 'paid_until' => '2030-01-01 23:59:59'),
+		'shelf' => array('service' => 'shelf', 'state' => $shelf_state, 'label' => 'Backups stored', 'paid_until' => '2030-01-01 23:59:59'))));
+	return HostedPlanNotice::render();
+};
+check(strpos($html, $off) === false, 'a site that only sends email through us is not warned');
+$shown = $banner('active');
+check(strpos($shown, $off) !== false && strpos($shown, 'href="/admin/admin_backups"') !== false && strpos($shown, 'jy-hosted-plan--urgent') !== false,
+	'one that rents backup storage is, urgently, with the page where the key is made', $shown);
+check(strpos($banner('suspended'), $off) === false && strpos($banner('unpaid'), $off) === false, 'not while the storage is stopped, or never switched on');
+check(!ManagementNodeStatus::backs_up_this_site(), 'and it does not read as a site its management node backs up');
+svc_operator_requests($op);
+(new ServicesClient())->status();
+check((svc_operator_requests($op)[0]['body']['backups'] ?? '') === 'no_key', 'the status call says the key is missing');
+$raw_key = random_bytes(XWing::PUBLIC_KEY_BYTES);
+$put(BackupRecoveryKey::PUBLIC_KEY_SETTING, base64_encode($raw_key));
+check(ServicesClient::backupWord() === 'no_key', 'a key never proven is no key yet');
+$put(BackupRecoveryKey::PROOF_SETTING, hash('sha256', $raw_key));
+check(strpos($banner('active'), $off) === false && ServicesClient::backupWord() === 'ready', 'a proven key ends both');
+$bucket = new BackupTarget(NULL);
+foreach (array('bkt_name' => harness_fixture_name('own bucket'), 'bkt_provider' => 'b2', 'bkt_bucket' => 'svc-own', 'bkt_enabled' => true) as $k => $v) { $bucket->set($k, $v); }
+$bucket->save();
+harness_register_row('bkt_backup_targets', 'bkt_backup_target_id', $bucket->key);
+$put('backup_target_id', (string)$bucket->key);
+check(ServicesClient::backupWord() === 'elsewhere', 'backups kept in a bucket of the site\'s own are said to be elsewhere');
+$put('backup_target_id', '0');
+$put(BackupRecoveryKey::PUBLIC_KEY_SETTING, '');
+$put(BackupRecoveryKey::PROOF_SETTING, '');
+
 $_SERVER['REQUEST_METHOD'] = 'GET';
 $cleared = ServicesStatusPoll::writeBanner(array('services' => array('mail' => array('state' => 'released'))));
 check($cleared === 0 && (string)get_setting_raw('hosted_plan_state') === '' && !HostedPlanNotice::applies(), 'a site with no live service clears the banner');
@@ -315,7 +371,8 @@ svc_operator_requests($op);
 $put('email_service', 'mailgun');
 svc_operator_answer($op, 'services_release', array('status' => 'success', 'data' => array(
 	'service' => 'mail', 'state' => 'released', 'released' => true, 'domain' => $site_host, 'records' => $records,
-	'notice' => 'Outbound mail through getjoinery is closed.')));
+	'notice' => 'Outbound mail through getjoinery is closed.',
+	'paying' => array('cancel_url' => 'https://op.example/profile/store/subscriptions', 'still_on' => array('shelf')))));
 $rel = _setup_services_release_mail_if_switched();
 check(is_array($rel) && $rel['error'] === '' && count($rel['records']) === 2 && $rel['domain'] === $site_host,
 	'the release happens and lists the records to remove', json_encode($rel));
@@ -325,15 +382,44 @@ check((string)get_setting_raw('smtp_password') === '' && (string)get_setting_raw
 	&& (string)get_setting_raw('email_service') === 'mailgun', 'the dead credential is cleared; the new provider stays');
 check(_setup_services_release_mail_if_switched() === null, 'a second proof releases nothing (the state is released)');
 
+section('the subscription goes on: the Email step says so, and where its owner cancels it');
+/** What the Email step shows with $keys in the session. */
+$step = function (array $keys) use ($site_host) {
+	$_SESSION = $keys + $_SESSION;
+	$viewer = new User(1, TRUE);
+	$settings = Globalvars::get_instance();
+	$site_name = $site_host;
+	$page = new PublicPage();
+	ob_start();
+	include(PathHelper::getIncludePath('includes/setup_steps/mail_send.php'));
+	return ob_get_clean();
+};
+$said = $step(array('setup_services_released' => $rel));
+check(strpos($said, 'still renews on its own') !== false && strpos($said, 'href="https://op.example/profile/store/subscriptions"') !== false
+	&& strpos($said, 'also pays for this site&#039;s backup storage') + strpos($said, 'also pays for this site\'s backup storage') > 0,
+	'after the switch: it still renews, the link to cancel it, and that backup storage ends with it', substr($said, 0, 900));
+$said = $step(array('setup_services_released' => array('paying' => null) + $rel));
+check(strpos($said, 'email through getjoinery is closed') !== false && strpos($said, 'renews on its own') === false,
+	'a site not known to pay by a subscription is told nothing of one');
+$said = $step(array('setup_services_left' => array('released' => array('mail', 'shelf'),
+	'paying' => array('cancel_url' => 'https://op.example/profile/store/subscriptions', 'still_on' => array()))));
+check(strpos($said, 'no longer linked') !== false && strpos($said, 'cancel it on your Joinery account') !== false
+	&& strpos($said, 'also pays') === false, 'after a disconnect: the same, with nothing left on');
+check(strpos($step(array()), 'cancel it on your Joinery account') === false, 'said once');
+check(ServicesClient::stillPayingLine(array('cancel_url' => 'javascript:alert(1)', 'still_on' => array())) === '', 'only an https address is linked');
+
 section('disconnect releases both services, and a service never held is no refusal');
 svc_operator_requests($op);
 svc_operator_answer($op, 'services_release', array('status' => 'error', 'error' => 'This site holds no mail service to release.'), 400);
-check(_setup_services_disconnect() === array(), 'a plane that holds neither service: nothing released, nothing raised');
+check(_setup_services_disconnect()['released'] === array(), 'a plane that holds neither service: nothing released, nothing raised');
 $reqs = svc_operator_requests($op);
 $asked = array_map(function ($r) { return (string)($r['body']['service'] ?? ''); }, $reqs);
 check($asked === array('mail', 'shelf'), 'both services are asked for', json_encode($asked));
-svc_operator_answer($op, 'services_release', array('status' => 'success', 'data' => array('service' => 'shelf', 'state' => 'released', 'released' => true)));
-check(_setup_services_disconnect() === array('mail', 'shelf'), 'what the plane releases is answered');
+svc_operator_answer($op, 'services_release', array('status' => 'success', 'data' => array('service' => 'shelf', 'state' => 'released', 'released' => true,
+	'paying' => array('cancel_url' => 'https://op.example/profile/store/subscriptions', 'still_on' => array()))));
+$left = _setup_services_disconnect();
+check($left['released'] === array('mail', 'shelf'), 'what the plane releases is answered');
+check(($left['paying']['cancel_url'] ?? '') === 'https://op.example/profile/store/subscriptions', 'and the subscription that goes on paying');
 svc_operator_requests($op);
 
 section('the map is one list');

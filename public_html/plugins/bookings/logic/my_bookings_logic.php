@@ -2,7 +2,7 @@
 
 /**
  * Host "my bookings": the logged-in host's upcoming bookings, with host-side
- * cancel (the invitee is emailed a rebook link). The notice-minutes rule does
+ * cancel (the invitee is emailed the reason, if one is typed, and a rebook link). The notice-minutes rule does
  * not bind hosts.
  */
 function my_bookings_logic(array $input): LogicResult {
@@ -37,7 +37,7 @@ function my_bookings_logic(array $input): LogicResult {
 		$type = new BookingType($booking->get('bkn_bty_booking_type_id'), TRUE);
 		$host = new User($user_id, TRUE);
 		$client = new User($booking->get('bkn_usr_user_id_client'), TRUE);
-		if ($type->key) { booking_notify_cancellation($booking, $type, $host, $client, $settings, 'host'); }
+		if ($type->key) { booking_notify_cancellation($booking, $type, $host, $client, $settings, 'host', $reason); }
 		return LogicResult::redirect('/profile/bookings/my_bookings?canceled=1');
 	}
 

@@ -18,15 +18,23 @@
  * the same files as an active one — and stops when none remains. One pass a day, taken a slice at a time: each tick checks rows for
  * TICK_BUDGET_SECONDS and then leaves a cursor, so a bucket of ten thousand
  * files is walked over a few ticks without holding the scheduler. Every
- * answer is bound by the store's own word: a tick asks the bucket to ping
- * first and checks nothing while it does not answer, and a HEAD that says
- * absent is asked again before the file is called missing — a moment's
+ * answer is bound by the store's own word: a tick asks a store to ping
+ * first and checks nothing in it while it does not answer, and a HEAD that
+ * says absent is asked again before the file is called missing — a moment's
  * outage must never read as ten thousand lost files.
+ *
+ * A store that does not answer holds nothing up but its own files. The pass
+ * goes on with the others and finishes; the silent store is named, by the
+ * task and on the pages, and keeps its place ('behind'). Every tick asks it
+ * again, and once it answers its files are checked from that place on. What
+ * was known missing from it stays known meanwhile.
  *
  * The record is one declared setting (SETTING), JSON: the pass in progress,
  * the last completed pass, and what the last Bring them back did. No schema.
  * It carries names, sizes and counts; never a key or a credential.
  *
+ * @version 1.3 - a file store that does not answer no longer stops the check of the others: it is named, and its own
+ *                check goes on from its place when it answers
  * @version 1.2 - each file is checked in the file store its record names, each store pinged once per tick
  *                (specs/storage_targets.md WP6)
  * @version 1.1 - one file store: one driver per tick, one "did not answer" state; a row carries no visibility
@@ -59,9 +67,11 @@ class CloudStoreInventory {
 
 	/**
 	 * Test seams. Keys:
-	 *   rows    callable(int $after_id, int $limit): array   the cloud rows past a cursor, each
-	 *           ['id','name','remote_key','size'], instead of fbb_file_blobs
+	 *   rows    callable(int $after_id, int $limit, ?int $target_id): array   the cloud rows past a cursor,
+	 *           of one file store when it is named, each ['id','name','target_id','remote_key','size'],
+	 *           instead of fbb_file_blobs
 	 *   driver  callable(int $target_id): ?CloudStorageDriver   a file store's driver, instead of the factory
+	 *   name    callable(int $target_id): string   a file store's name, instead of its target row's
 	 *   record  array|null   the record, held here instead of the setting (array_key_exists decides)
 	 */
 	public static $test_hooks = array();
@@ -123,109 +133,202 @@ class CloudStoreInventory {
 
 	/**
 	 * One tick's worth of the inventory. Starts a pass when one is due,
-	 * continues the one in progress, finishes it when the rows run out.
+	 * continues the one in progress, finishes it when the rows run out; then
+	 * goes on with each store that is behind, from its own place, if it
+	 * answers.
 	 *
 	 * @param string|null $now        UTC 'Y-m-d H:i:s' (tests); the clock otherwise
 	 * @param int         $budget     seconds of HEADs this tick may spend
 	 * @param int         $max_rows   rows this tick may check (tests)
-	 * @return array ['status' => 'idle'|'running'|'finished'|'waiting', 'message' => string, 'checked' => n]
+	 * @return array ['status' => 'idle'|'running'|'finished'|'waiting', 'message' => string, 'checked' => n,
+	 *                'silent' => names of the file stores that do not answer]
 	 */
 	public static function tick($now = null, $budget = self::TICK_BUDGET_SECONDS, $max_rows = PHP_INT_MAX) {
 		$now_ts = $now !== null ? strtotime($now . ' UTC') : time();
 		$stamp  = gmdate('Y-m-d H:i:s', $now_ts);
 		$record = self::read();
-		if (!self::due($record, $now_ts)) {
-			return array('status' => 'idle', 'message' => '', 'checked' => 0);
+		$due = self::due($record, $now_ts);
+		if (!$due && empty($record['last']['behind'])) {
+			return array('status' => 'idle', 'message' => '', 'checked' => 0, 'silent' => array());
 		}
-		$pass = $record['pass'];
-		if (!is_array($pass)) {
-			$pass = array('started' => $stamp, 'cursor' => 0, 'checked' => 0, 'missing' => array(), 'unchecked' => 0);
-		}
-		$pass['missing'] = is_array($pass['missing'] ?? null) ? $pass['missing'] : array();
 
 		$started_at = microtime(true);
-		$checked_this_tick = 0;
-		$drivers = array(); // target id => null (no driver for it) | a driver that answered its ping
-		$stalled = false;   // a store did not answer its ping this tick
+		$checked = 0;
+		// Waiting for a store that does not answer can take longer than the
+		// budget; that time is not taken from the others.
+		self::$ping_seconds = 0.0;
+		$spent = function () use (&$checked, $started_at, $budget, $max_rows) {
+			return $checked >= $max_rows || (microtime(true) - $started_at - self::$ping_seconds) >= $budget;
+		};
+		$drivers = array(); // target id => what answering() said of it this tick
 
-		$exhausted = false;
-		while (!$exhausted && !$stalled) {
-			$rows = self::rows((int)$pass['cursor'], self::BATCH);
-			if (!$rows) {
-				$exhausted = true;
-				break;
-			}
-			foreach ($rows as $row) {
-				if ($checked_this_tick >= $max_rows || (microtime(true) - $started_at) >= $budget) {
-					break 2;
+		if ($due) {
+			$pass = $record['pass'];
+			if (!is_array($pass)) {
+				$pass = array('started' => $stamp, 'cursor' => 0, 'checked' => 0, 'missing' => array(), 'unchecked' => 0,
+					'behind' => array());
+				foreach ((array)($record['last']['behind'] ?? array()) as $target_id => $store) {
+					$pass['behind'][$target_id] = array('left' => 0) + $store;
 				}
-				$target_id = (int)($row['target_id'] ?? 0);
-				if (!array_key_exists($target_id, $drivers)) {
-					$asked = self::driver($target_id);
-					if ($asked !== null) {
-						try {
-							$ping = $asked->ping();
-							if (empty($ping['ok'])) { $stalled = true; }
-						} catch (\Throwable $e) {
-							$stalled = true;
+			}
+			$pass['missing'] = is_array($pass['missing'] ?? null) ? $pass['missing'] : array();
+			$pass['behind']  = is_array($pass['behind'] ?? null) ? $pass['behind'] : array();
+			self::ask_behind($pass, $stamp, $drivers);
+
+			$exhausted = false;
+			while (!$exhausted) {
+				$rows = self::rows((int)$pass['cursor'], self::BATCH);
+				foreach ($rows as $row) {
+					if ($spent()) {
+						break 2;
+					}
+					$target_id = (int)($row['target_id'] ?? 0);
+					if (!isset($pass['behind'][$target_id]) && self::answering($target_id, $drivers) === false) {
+						// Its place is before this file: its own check starts here.
+						$pass['behind'][$target_id] = array('name' => self::store_name($target_id),
+							'cursor' => (int)$pass['cursor'], 'since' => $stamp, 'left' => 0);
+					}
+					if (isset($pass['behind'][$target_id])) {
+						$name = (string)$row['name'];
+						if (isset($record['last']['missing'][$name])) {
+							$pass['missing'][$name] = $record['last']['missing'][$name];
 						}
-					}
-					$drivers[$target_id] = $asked;
-				}
-				$driver = $drivers[$target_id];
-				if ($stalled) {
-					// The store did not answer its ping this tick: nothing is
-					// called missing on its word; the cursor stays here.
-					break 2;
-				}
-				$name = (string)$row['name'];
-				if ($driver === null) {
-					$pass['unchecked']++;
-				} else {
-					$reason = self::check($driver, $row);
-					if ($reason !== null) {
-						$pass['missing'][$name] = array(
-							'id' => (int)$row['id'], 'size' => (int)($row['size'] ?? 0), 'reason' => $reason,
-						);
+						if ((int)$row['id'] > (int)$pass['behind'][$target_id]['cursor']) {
+							$pass['behind'][$target_id]['left']++;
+						}
 					} else {
-						unset($pass['missing'][$name]);
+						self::check_row($pass, $row, $drivers[$target_id]);
+						$checked++;
 					}
-					$pass['checked']++;
+					$pass['cursor'] = (int)$row['id'];
 				}
-				$pass['cursor'] = (int)$row['id'];
-				$checked_this_tick++;
+				$exhausted = count($rows) < self::BATCH;
 			}
-			if (count($rows) < self::BATCH) {
-				$exhausted = true;
-			}
-		}
 
-		if ($exhausted) {
+			if (!$exhausted) {
+				$record['pass'] = $pass;
+				self::write($record);
+				return self::answer($record, $checked);
+			}
 			$record['last'] = array(
 				'started'   => $pass['started'],
 				'finished'  => $stamp,
 				'checked'   => (int)$pass['checked'],
 				'unchecked' => (int)$pass['unchecked'],
 				'missing'   => $pass['missing'],
+				// A store with no file left past its place has nothing to go on with.
+				'behind'    => array_filter($pass['behind'], function ($store) { return $store['left'] > 0; }),
 			);
 			$record['pass'] = null;
-			self::write($record);
-			$n = count($pass['missing']);
-			return array('status' => 'finished', 'checked' => $checked_this_tick,
-				'message' => 'file store check finished: ' . number_format((int)$pass['checked']) . ' offloaded file'
-					. ((int)$pass['checked'] === 1 ? '' : 's') . ' checked, ' . ($n === 0 ? 'none missing' : number_format($n) . ' missing')
-					. ($pass['unchecked'] > 0 ? ', ' . number_format((int)$pass['unchecked']) . ' not checked (no driver for their file store)' : ''));
+		} else {
+			self::ask_behind($record['last'], $stamp, $drivers);
 		}
 
-		$record['pass'] = $pass;
-		self::write($record);
-		if ($stalled) {
-			return array('status' => 'waiting', 'checked' => $checked_this_tick,
-				'message' => 'file store check paused: the file store did not answer; it resumes next tick');
+		// Each store that is behind and answers goes on from its own place.
+		foreach (array_keys($record['last']['behind']) as $target_id) {
+			$driver = self::answering((int)$target_id, $drivers);
+			if ($driver === false) {
+				continue;
+			}
+			while ($rows = self::rows((int)$record['last']['behind'][$target_id]['cursor'], self::BATCH, (int)$target_id)) {
+				foreach ($rows as $row) {
+					if ($spent()) {
+						break 3;
+					}
+					self::check_row($record['last'], $row, $driver);
+					$record['last']['behind'][$target_id]['cursor'] = (int)$row['id'];
+					$checked++;
+				}
+			}
+			unset($record['last']['behind'][$target_id]);
 		}
-		return array('status' => 'running', 'checked' => $checked_this_tick,
-			'message' => 'file store check: ' . number_format((int)$pass['checked']) . ' offloaded files checked so far'
-				. (count($pass['missing']) ? ', ' . number_format(count($pass['missing'])) . ' missing' : ''));
+		self::write($record);
+		return self::answer($record, $checked);
+	}
+
+	/** Ask each store that is behind again: since when it has not answered, or null when it does. */
+	private static function ask_behind(array &$walk, string $stamp, array &$drivers): void {
+		foreach ($walk['behind'] as $target_id => $store) {
+			$walk['behind'][$target_id]['since'] = self::answering((int)$target_id, $drivers) === false ? ($store['since'] ?? $stamp) : null;
+		}
+	}
+
+	/** One file of a store that answers, or has no driver (null), into the walk's counts and missing list. */
+	private static function check_row(array &$walk, array $row, ?CloudStorageDriver $driver): void {
+		if ($driver === null) {
+			$walk['unchecked']++;
+			return;
+		}
+		$name = (string)$row['name'];
+		$reason = self::check($driver, $row);
+		if ($reason !== null) {
+			$walk['missing'][$name] = array('id' => (int)$row['id'], 'size' => (int)($row['size'] ?? 0), 'reason' => $reason);
+		} else {
+			unset($walk['missing'][$name]);
+		}
+		$walk['checked']++;
+	}
+
+	/** @var float seconds this tick spent waiting for pings */
+	private static $ping_seconds = 0.0;
+
+	/**
+	 * A store's driver when it answers its ping, null when there is no driver
+	 * for it, false when it does not answer: nothing is called missing on its
+	 * word. Asked once a tick.
+	 *
+	 * @return CloudStorageDriver|null|false
+	 */
+	private static function answering(int $target_id, array &$drivers) {
+		if (!array_key_exists($target_id, $drivers)) {
+			$driver = self::driver($target_id);
+			if ($driver !== null) {
+				$asked_at = microtime(true);
+				try {
+					if (empty($driver->ping()['ok'])) { $driver = false; }
+				} catch (\Throwable $e) {
+					$driver = false;
+				}
+				self::$ping_seconds += microtime(true) - $asked_at;
+			}
+			$drivers[$target_id] = $driver;
+		}
+		return $drivers[$target_id];
+	}
+
+	/** What a tick did: the counts so far, and every store that does not answer. Pure over the record. */
+	private static function answer(array $record, int $checked): array {
+		$walk = $record['pass'] ?? $record['last'];
+		$silent = self::silent($record);
+		$running = is_array($record['pass']) || count($walk['behind']) > count($silent);
+		$n = count($walk['missing']);
+		$message = ($running || $silent ? 'file store check: ' : 'file store check finished: ')
+			. number_format((int)$walk['checked']) . ' offloaded file' . ((int)$walk['checked'] === 1 ? '' : 's') . ' checked'
+			. ($running ? ' so far' : '') . ($n > 0 ? ', ' . number_format($n) . ' missing' : ($running ? '' : ', none missing'))
+			. ($walk['unchecked'] > 0 ? ', ' . number_format((int)$walk['unchecked']) . ' not checked (no driver for their file store)' : '');
+		foreach ($silent as $store) {
+			$message .= '; ' . self::silent_sentence($store);
+		}
+		return array(
+			'status'  => $running ? 'running' : ($silent ? 'waiting' : 'finished'),
+			'message' => $message,
+			'checked' => $checked,
+			'silent'  => array_column($silent, 'name'),
+		);
+	}
+
+	/** The file stores that do not answer, each ['name', 'since' => UTC]. Pure over the record. */
+	public static function silent(array $record): array {
+		$walk = $record['pass'] ?? $record['last'] ?? array();
+		return array_values(array_filter((array)($walk['behind'] ?? array()), function ($store) {
+			return ($store['since'] ?? null) !== null;
+		}));
+	}
+
+	/** What both pages and the task say of one of them. */
+	public static function silent_sentence(array $store): string {
+		return 'the file store "' . $store['name'] . '" has not answered since ' . BackupVerifier::when_words((string)$store['since'])
+			. ', so not all its files are checked; its check goes on from where it stopped when it answers';
 	}
 
 	/**
@@ -250,15 +353,16 @@ class CloudStoreInventory {
 		return null;
 	}
 
-	/** The cloud rows past a cursor, in id order. */
-	private static function rows($after_id, $limit) {
+	/** The cloud rows past a cursor, in id order; one file store's only when it is named. */
+	private static function rows($after_id, $limit, ?int $target_id = null) {
 		if (isset(self::$test_hooks['rows'])) {
-			return (array)call_user_func(self::$test_hooks['rows'], (int)$after_id, (int)$limit);
+			return (array)call_user_func(self::$test_hooks['rows'], (int)$after_id, (int)$limit, $target_id);
 		}
 		$db = DbConnector::get_instance()->get_db_link();
 		$q = $db->prepare("SELECT fbb_file_blob_id FROM fbb_file_blobs WHERE fbb_storage_driver = 'cloud'"
-			. ' AND fbb_file_blob_id > ? ORDER BY fbb_file_blob_id ASC LIMIT ' . (int)$limit);
-		$q->execute(array((int)$after_id));
+			. ' AND fbb_file_blob_id > ?' . ($target_id !== null ? ' AND fbb_bkt_backup_target_id = ?' : '')
+			. ' ORDER BY fbb_file_blob_id ASC LIMIT ' . (int)$limit);
+		$q->execute($target_id !== null ? array((int)$after_id, $target_id) : array((int)$after_id));
 		$out = array();
 		foreach ($q->fetchAll(PDO::FETCH_COLUMN) as $id) {
 			$blob = new FileBlob((int)$id, true);
@@ -281,6 +385,15 @@ class CloudStoreInventory {
 			return call_user_func(self::$test_hooks['driver'], $target_id);
 		}
 		return CloudStorageDriverFactory::forTarget($target_id);
+	}
+
+	/** A file store's name, as its target row and the Cloud Storage page have it. */
+	private static function store_name(int $target_id): string {
+		if (isset(self::$test_hooks['name'])) {
+			return (string)call_user_func(self::$test_hooks['name'], $target_id);
+		}
+		$target = new BackupTarget($target_id, TRUE);
+		return trim((string)$target->get('bkt_name')) ?: '#' . $target_id;
 	}
 
 	// ---------------------------------------------------------- bring back
@@ -315,7 +428,8 @@ class CloudStoreInventory {
 	 * @param array $held     profile => (name => entry) | null — BackupObjects::held_sets() of the enabled profiles
 	 * @return array ['checked_at' => string|null, 'checked' => n, 'unchecked' => n, 'missing' => name => entry,
 	 *                'missing_count' => n, 'held' => n (of the missing, in backup storage; null when no
-	 *                profile has a held set to say), 'running' => bool,
+	 *                profile has a held set to say), 'silent' => the stores that do not answer (silent()),
+	 *                'running' => bool,
 	 *                'running_since' => string|null, 'running_checked' => n, 'bring_back' => array|null]
 	 */
 	public static function summary(array $record, array $held) {
@@ -335,6 +449,9 @@ class CloudStoreInventory {
 				}
 			}
 		}
+		$silent = self::silent($record);
+		$catching_up = $pass === null && count((array)($last['behind'] ?? array())) > count($silent);
+		$walk = $pass ?? ($catching_up ? $last : null);
 		return array(
 			'checked_at'      => $last ? (string)$last['finished'] : null,
 			'checked'         => $last ? (int)$last['checked'] : 0,
@@ -342,9 +459,10 @@ class CloudStoreInventory {
 			'missing'         => $missing,
 			'missing_count'   => count($missing),
 			'held'            => $on_shelf,
-			'running'         => $pass !== null,
-			'running_since'   => $pass ? (string)$pass['started'] : null,
-			'running_checked' => $pass ? (int)$pass['checked'] : 0,
+			'silent'          => $silent,
+			'running'         => $walk !== null,
+			'running_since'   => $walk ? (string)$walk['started'] : null,
+			'running_checked' => $walk ? (int)$walk['checked'] : 0,
 			'bring_back'      => is_array($record['bring_back'] ?? null) ? $record['bring_back'] : null,
 		);
 	}

@@ -38,6 +38,8 @@ ok('item carries title at details level', $item->title === 'Dentist');
 ok('event type maps to a colour', $item->getColor() === CalendarItem::TYPE_COLORS[CalendarItem::TYPE_EVENT]);
 $arr = $item->toArray();
 ok('toArray exposes start/end/color/source_key', $arr['start'] === '2026-07-01 14:00:00' && $arr['source_key'] === 'events:evt-9');
+ok('an item is confirmed unless its source says otherwise, and the feed says which', ($arr['status'] ?? null) === 'confirmed'
+    && ((new CalendarItem(['start_utc' => '2026-07-01 14:00:00', 'end_utc' => '2026-07-01 15:00:00', 'status' => 'cancelled']))->toArray()['status'] ?? null) === 'cancelled');
 
 section('1.2 / projection boundary: visibility stripping');
 $busy = $item->atVisibility(CalendarItem::VIS_BUSY);

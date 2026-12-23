@@ -19,6 +19,7 @@
  * sealed path, because SMTP there is the edge-sealing ingest relay. Falling back
  * never drops to a less-protected path; at worst it drops to a more-sealed one.
  *
+ * @version 1.1 - a person's own message to several people stays whole on the ordinary path, as one with a Cc does
  * @version 1.0.1 - comment wording: Private plus the relay-sealing and sending-lock add-ons
  * @version 1.0
  */
@@ -76,11 +77,7 @@ class DirectMailTransport {
 			// can verify.
 			return $result;
 		}
-		// Direct addresses one recipient at a time — consent is per-person, and
-		// the receiver answers live for each. A cc/bcc list is not a group the
-		// channel can address, so a message carrying one stays whole on SMTP
-		// rather than being split across two paths with different header sets.
-		if (!empty($message->getCc()) || !empty($message->getBcc())) {
+		if (self::staysWhole($message, count($recipients))) {
 			return $result;
 		}
 
@@ -108,5 +105,19 @@ class DirectMailTransport {
 		}
 		$result['remaining'] = $remaining;
 		return $result;
+	}
+
+	/**
+	 * Whether a message goes to all its people the ordinary way. Direct
+	 * addresses one recipient at a time: consent is per person, and the receiver
+	 * answers live for each. A Cc or Bcc list is not a group the channel can
+	 * address, and a person's own message (EmailMessage::personal()) shows
+	 * everyone who else it went to. Split across two paths, the emailed copies
+	 * would name only the people Direct did not reach.
+	 *
+	 * @param int $people how many different addresses are in To
+	 */
+	public static function staysWhole(EmailMessage $message, int $people): bool {
+		return !empty($message->getCc()) || !empty($message->getBcc()) || ($people > 1 && $message->isPersonal());
 	}
 }

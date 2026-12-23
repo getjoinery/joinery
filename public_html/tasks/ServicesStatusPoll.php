@@ -15,6 +15,8 @@
  * stale one. An unreachable operator leaves the banner as it was: one
  * missed hour is not news.
  *
+ * @version 1.4 - the backup storage row is marked while it is switched on (backs_up), so the banner warns when the
+ *               site has no recovery key
  * @version 1.3 - hourly: a customer who pays after their date sees the banner follow within the hour
  * @version 1.2 - AI credit: its row on the banner, and a site whose agent getjoinery does not reach collects its key
  *               (specs/hosted_ai_credit.md WP8)
@@ -75,6 +77,7 @@ class ServicesStatusPoll implements ScheduledTaskInterface {
 				// link renders only at 80%, and only over https (HostedPlanNotice).
 				'action_label' => (string)($s['action_label'] ?? ''),
 				'action_url'   => (string)($s['action_url'] ?? ''),
+				'backs_up'     => (string)($s['service'] ?? '') === 'shelf' && (string)($s['state'] ?? '') === 'active',
 			);
 			// The banner carries one date: the nearest paid-through day that
 			// does not renew on its own. One that renews advances before it

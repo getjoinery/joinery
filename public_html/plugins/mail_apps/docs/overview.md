@@ -89,6 +89,7 @@ The gateway names folders by **key** (`inbox`, `sent`, `drafts:{user id}`, `arch
 | `\Deleted` + `EXPUNGE` in Trash | `purgeFromTrash()` — gone for good |
 | `\Deleted` + `EXPUNGE` in a label | the label comes off; the message stays |
 | `\Deleted` + `EXPUNGE` in Drafts | the draft is deleted |
+| `\Deleted` + `EXPUNGE` in Inbox or Archive, within ten minutes of the same person copying the message from there to a label | `setArchived(true)`: a program that does not use `MOVE` moves by copying and then deleting |
 | `\Deleted` + `EXPUNGE` elsewhere | `softDelete()` |
 | Create / delete a folder | `createFolder()` / `deleteLabel()` (one of the mailbox's own labels) |
 | Rename a folder | refused: labels cannot be renamed |

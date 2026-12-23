@@ -28,10 +28,11 @@
  * A machine that stops looking is the third case.
  *
  * The third case reads the plane's clock, so it needs reports that keep
- * coming. One thing stops them by design: on the site that publishes
+ * coming. One thing can stop them by design: on the site that publishes
  * releases, a host_report.sh committed after the last publish is not run by
  * the agent until the next publish re-signs the tree (mgn_script_trust
- * unpublished_file, a warning on the node page). A report that showed the
+ * unpublished_file, a warning on the node page), when the agent holds no
+ * signed copy of the last one to run instead. A report that showed the
  * check passing, on a node in that state, is a report that stopped, not a
  * check that stopped, and raises nothing (held_report()).
  *

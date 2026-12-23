@@ -8,7 +8,8 @@
  * message to the browser in exactly the same shape. Both live here so the
  * answers cannot drift between endpoints.
  *
- * @version 1.2.1
+ * @version 1.2.2
+ * @changelog 1.2.2 - a remote peer carries email_url, where a mail to them is written, for a member who can write mail here
  * @changelog 1.2.1 - excerpt() shortens a message and leaves its "<" alone; the page writes it as text
  * @changelog 1.2.0 - the Nothing leaves unsealed add-on: its default, its flag in the
  *   conversation payload, and the level-plus-add-ons summary for the chip
@@ -27,6 +28,9 @@ class Messenger {
 
 	/** @var array<int,array> per-request cache of the people we have described */
 	protected static $people = array();
+
+	/** @var array<int,bool> who was found able to write mail here, this request; a no asks again */
+	protected static $writes_mail = array();
 
 	// ------------------------------------------------------------------
 	// Gates
@@ -152,6 +156,15 @@ class Messenger {
 	// Describing conversations
 	// ------------------------------------------------------------------
 
+	/** Can this member write mail on this site: have they a mailbox to write it from? */
+	public static function canWriteMail(int $user_id): bool {
+		if (empty(self::$writes_mail[$user_id])) {
+			self::$writes_mail[$user_id] = PluginHelper::isPluginActive('mailbox')
+				&& MailboxViewer::forUser($user_id, 0)->canCompose();
+		}
+		return self::$writes_mail[$user_id];
+	}
+
 	/**
 	 * One row of the conversation list.
 	 *
@@ -184,7 +197,8 @@ class Messenger {
 		// id and never will — a remote peer is an address, not an account here.
 		$remote = array();
 		foreach ($conversation->remote_peers() as $address => $peer_name) {
-			$remote[] = array('address' => $address, 'name' => $peer_name);
+			$remote[] = array('address' => $address, 'name' => $peer_name,
+				'email_url' => self::canWriteMail($user_id) ? MessengerFederation::emailUrl($address) : null);
 			$participants[] = array(
 				'user_id'  => null,
 				'address'  => $address,

@@ -19,6 +19,14 @@
  * write an order line. A line that was never paid has no part in its order's
  * refund.
  *
+ * The buyer gets one email for a refund made here (RefundEmail), which names a
+ * plan that ends with it; the provider's event about that refund sends nothing.
+ * What a refund does to an event's ticket: event_manager's event_refund_test.php.
+ *
+ * All of a subscription's latest payment going back, once it is over, is
+ * announced (subscription.refunded); a part of it, or a refund of one that runs
+ * on, is not.
+ *
  * Stripe is doubled through OrderItem's stripe_helper() seam; nothing
  * reaches Stripe.
  *
@@ -50,6 +58,7 @@ class RfStripe extends StripeHelper {
 	public $cancels = array();
 	public $refuse_cancel = false;
 	public $throw_cancel = '';
+	public $ends_plans = false;
 	public $subscriptions;
 	public function __construct() {
 		$this->test_mode = true;
@@ -67,7 +76,10 @@ class RfStripe extends StripeHelper {
 	public function get_charge($id) { return clone $this->charges[$id]; }
 	protected function get_disputes(string $charge_id): iterable { return $this->disputes[$charge_id] ?? array(); }
 	public function get_charge_from_payment_intent($id) { return isset($this->intents[$id]) ? clone $this->charges[$this->intents[$id]] : false; }
+	public $locks_held = 0;   // while Stripe was asked for a refund
 	public function refund_charge($id, $amount) {
+		$this->locks_held = (int)DbConnector::get_instance()->get_db_link()->query("SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND objsubid = 1
+			AND pid = pg_backend_pid()")->fetchColumn();
 		$this->refunds[] = array($id, $amount);
 		$this->charges[$id]->amount_refunded += (int)round($amount * 100);
 		return (object)array('id' => 're_' . count($this->refunds));
@@ -80,7 +92,8 @@ class RfStripe extends StripeHelper {
 	public function update_subscription_in_order_item($item) {
 		$item->set('odi_subscription_status', 'canceled');
 		$item->set('odi_subscription_cancelled_time', gmdate('Y-m-d H:i:s'));
-		$item->save();
+		// The real one keeps a checked state, which ends the plan with it.
+		$this->ends_plans ? $item->save_checked_state() : $item->save();
 		return true;
 	}
 }
@@ -96,6 +109,18 @@ $_SESSION['loggedin'] = 1;
 $_SESSION['usr_user_id'] = (int)$admin->key;
 $_SESSION['permission'] = 10;
 $buyer = make_user('RfBuyer');
+
+require_once(__DIR__ . '/support/refund_template.php');
+rt_refund_template();
+$rf_sent = array();   // the templates sent to the buyer
+$rf_said = array();   // what each refund email said
+EmailSender::$capture = function ($template, $to, $vars, $message = null) use (&$rf_sent, &$rf_said, $buyer) {
+	if ($to === $buyer->get('usr_email')) { $rf_sent[] = $template; }
+	if ($template === 'order_refunded') { $rf_said[] = $vars + array('html' => $message ? $message->getHtmlBody() : ''); }
+	return true;
+};
+harness_defer(function () { EmailSender::$capture = null; });
+$rf_money = function (float $amount): string { return CurrencyHelper::money($amount, (string)Globalvars::get_instance()->get_setting('site_currency')); };
 
 function rf_order(array $fields) {
 	global $buyer;
@@ -158,8 +183,13 @@ check(abs($domain->refundable_amount($stripe->refundable_charge_for_item($domain
 $over = rf_throws(function () use ($domain) { $domain->refund_payment(16); });
 check(strpos($over, 'at most 15.00') !== false && count($stripe->refunds) === 1,
 	'more than is left is refused before Stripe is asked', $over);
+check($rf_sent === array('order_refunded') && $rf_said[0]['amount'] === $rf_money(5) && $rf_said[0]['order_id'] === (int)$order->key && $rf_said[0]['what_ends'] === ''
+	&& strpos($rf_said[0]['html'], $rf_money(5)) !== false, 'the buyer is emailed the amount, once: the refused one sends nothing', json_encode(array($rf_sent, $rf_said)));
+check($stripe->locks_held > 0, 'Stripe is asked while the order is held, so its own event waits for the record', (string)$stripe->locks_held);
 
+$rf_sent = $rf_said = array();
 $result = $hosting->refund_payment(12.99, 'customer left', true);
+check($rf_sent === array('order_refunded') && strpos($rf_said[0]['what_ends'], 'Subscription to ') === 0, 'one email tells the refund and the end of the subscription', json_encode(array($rf_sent, $rf_said)));
 check(end($stripe->refunds) === array('ch_invoice', 12.99), 'the hosting refund goes to its invoice\'s charge', json_encode($stripe->refunds));
 check($stripe->cancels === array(array('sub_host', 'immediate')), 'refund and cancel cancels the subscription now', json_encode($stripe->cancels));
 check($result['cancelled'] === true, 'and says so');
@@ -249,6 +279,48 @@ check($said === null && $result['refunded'] == 12.99 && $result['cancelled'] ===
 	'a cancel the provider throws at leaves the refund made and says why', $said ? get_class($said) . ': ' . $said->getMessage() : json_encode($result));
 
 // ===========================================================================
+section('All of the current payment of a subscription that is over is announced');
+// ===========================================================================
+class RfHeard {
+	public static $heard = array();
+	public static function hear($signal, array $payload): void {
+		if (strpos($signal, 'subscription.') === 0) { self::$heard[] = array($signal, (int)$payload['order_item_id']); }
+	}
+}
+$rf_bus = new ReflectionProperty('SignalBus', 'subscribers_cache');
+$rf_bus_was = $rf_bus->getValue();
+$rf_bus->setValue(null, array('rf' => array('signals' => array('*'), 'class' => 'RfHeard', 'method' => 'hear')));
+$rf_seq = 0;
+/** A subscription paid $12.99 with what was refunded before; then $do(line). The signals sent, and the line's id. */
+$rf_said = function (callable $do, float $before = 0) use ($stripe, &$rf_seq): array {
+	$n = ++$rf_seq;
+	$stripe->add_charge('ch_said' . $n, 1299);
+	$stripe->subscriptions->invoices['sub_said' . $n] = array('id' => 'in_s' . $n, 'object' => 'invoice', 'charge' => 'ch_said' . $n, 'number' => 'INV-S' . $n, 'created' => time());
+	$line = rf_line(rf_order(array('ord_total_cost' => '12.99')), '12.99', array('odi_is_subscription' => true, 'odi_stripe_subscription_id' => 'sub_said' . $n,
+		'odi_payment_source' => 'stripe', 'odi_subscription_status' => 'active'));
+	if ($before) { $line->refund_payment($before); }
+	RfHeard::$heard = array();
+	$do($line);
+	return array_map(function ($h) use ($line) { return $h[1] === (int)$line->key ? $h[0] : 'another line'; }, RfHeard::$heard);
+};
+$rf_tell = function ($line) { $line->set('odi_subscription_status', 'canceled'); $line->set('odi_subscription_cancelled_time', gmdate('Y-m-d H:i:s')); $line->save(); };
+$is = $rf_said(function ($line) { $line->refund_payment(12.99, '', true); });
+check(in_array('subscription.refunded', $is, true), 'the whole of it back with the cancel: subscription.refunded', json_encode($is));
+$is = $rf_said(function ($line) { $line->refund_payment(7.99, '', true); }, 5);
+check(in_array('subscription.refunded', $is, true), 'the rest of it, after an earlier part refund, is the whole of it', json_encode($is));
+$is = $rf_said(function ($line) use ($rf_tell) { $rf_tell($line); $line->refund_payment(12.99); });
+check($is === array('subscription.refunded'), 'so is a refund made after the subscription was cancelled', json_encode($is));
+$is = $rf_said(function ($line) { $line->refund_payment(5, 'goodwill', true); });
+check(!in_array('subscription.refunded', $is, true), 'a part of it with the cancel is not', json_encode($is));
+$is = $rf_said(function ($line) { $line->refund_payment(12.99, 'goodwill'); });
+check($is === array(), 'nor is all of it while the subscription runs on', json_encode($is));
+$stripe->refuse_cancel = true;
+$is = $rf_said(function ($line) { $line->refund_payment(12.99, '', true); });
+$stripe->refuse_cancel = false;
+check($is === array(), 'nor when the cancel was refused: it still runs', json_encode($is));
+$rf_bus->setValue(null, $rf_bus_was);
+
+// ===========================================================================
 section('Other payments');
 // ===========================================================================
 $stripe->add_charge('ch_hosted', 4500);
@@ -279,11 +351,13 @@ $full_licence = rf_line($full_order, '399.00');
 $full_hosting = rf_line($full_order, '9.99', array('odi_is_subscription' => true, 'odi_stripe_subscription_id' => 'sub_full',
 	'odi_subscription_status' => 'active'));
 $cancels_before = count($stripe->cancels);
+$rf_sent = array();
 check(abs($full_licence->refund_in_full('refused') - 399.00) < 0.001 && end($stripe->refunds) === array('ch_full_once', 399.0),
 	'a one-time line is refunded whole from the order\'s charge', json_encode(end($stripe->refunds)));
 check(abs($full_hosting->refund_in_full('refused') - 9.99) < 0.001 && end($stripe->refunds) === array('ch_full_inv', 9.99)
 	&& count($stripe->cancels) === $cancels_before + 1 && end($stripe->cancels)[0] === 'sub_full',
 	'a subscription line is refunded from its invoice and cancelled now', json_encode(array(end($stripe->refunds), end($stripe->cancels))));
+check(!$rf_sent, 'the store sends nothing: whoever will not fulfil the order tells the buyer', json_encode($rf_sent));
 // The whole price back takes back what the line bought; a part refund does not.
 $own_full = new Ownership(NULL);
 $own_full->set('own_usr_user_id', $buyer->key); $own_full->set('own_tag', 'rf-test-licence');
@@ -330,15 +404,7 @@ check($again_licence->refund_in_full('refused') === 0.0 && $again_hosting->refun
 section('A tier bought once goes with the whole price back');
 // ===========================================================================
 $rf_run = substr(bin2hex(random_bytes(4)), 0, 8);
-$rf_sent = array();
-EmailSender::$capture = function ($template, $to, $vars) use (&$rf_sent, $buyer) {
-	if ($to === $buyer->get('usr_email')) { $rf_sent[] = $template; }
-	return true;
-};
-harness_defer(function () use ($buyer) {
-	EmailSender::$capture = null;
-	SubscriptionTier::removeUserFromAllTiers($buyer->key);
-});
+harness_defer(function () use ($buyer) { SubscriptionTier::removeUserFromAllTiers($buyer->key); });
 $rf_plan = function (string $name, int $level) use ($rf_run): array {
 	$tier = new SubscriptionTier(NULL);
 	foreach (array('sbt_name' => 'rf_' . $name . '_' . $rf_run, 'sbt_display_name' => 'RF ' . $name, 'sbt_tier_level' => $level, 'sbt_is_active' => true) as $k => $v) { $tier->set($k, $v); }
@@ -370,34 +436,51 @@ $rf_buys = function (string $charge, Product $product, SubscriptionTier $tier, a
 };
 $gold_line = $rf_buys('ch_gold', $gold_product, $gold);
 check($rf_holds() === 'RF gold', 'bought once, the tier is held', $rf_holds());
+$rf_sent = $rf_said = array();
 $gold_line->refund_payment(15);
-check($rf_holds() === 'RF gold' && !$rf_sent, 'a part of its price back leaves it', $rf_holds());
+check($rf_holds() === 'RF gold' && $rf_sent === array('order_refunded') && $rf_said[0]['what_ends'] === '', 'a part of its price back leaves it', $rf_holds() . ' ' . json_encode($rf_said));
 $gold_line = new RfOrderItem((int)$gold_line->key, TRUE);
+$rf_sent = $rf_said = array();
 $gold_line->refund_payment(25);
-check($rf_holds() === 'none' && $rf_sent === array('subscription_expired'), 'the rest back takes it, and the member is told', $rf_holds() . ' ' . json_encode($rf_sent));
+check($rf_holds() === 'none' && $rf_sent === array('order_refunded') && $rf_said[0]['what_ends'] === 'RF gold plan' && $rf_said[0]['amount'] === $rf_money(25),
+	'the rest back takes it, and one email tells the member of the money and the plan', $rf_holds() . ' ' . json_encode(array($rf_sent, $rf_said)));
+$gold_line->get_order()->money_went_back(40.0, 'Refunded in Stripe');
+check(count($rf_sent) === 1, 'Stripe\'s own event about that refund sends no second one', json_encode($rf_sent));
 $q = DbConnector::get_instance()->get_db_link()->prepare("SELECT cht_change_reason || ' ' || cht_changed_by_usr_user_id FROM cht_change_tracking
 	WHERE cht_usr_user_id = ? AND cht_field_name = 'tier_removed' ORDER BY cht_change_tracking_id DESC LIMIT 1");
 $q->execute(array((int)$buyer->key));
 $logged = (string)$q->fetchColumn();
 check($logged === 'refunded ' . (int)$admin->key, 'and the tier\'s history says it was refunded, and by whom', $logged);
 
-$rf_sent = array();
 $rf_buys('ch_silver', $silver_product, $silver);
+$rf_sent = $rf_said = array();
 $gold_line = $rf_buys('ch_gold2', $gold_product, $gold);
 $gold_line->refund_payment(40);
-check($rf_holds() === 'RF silver' && $rf_sent === array('subscription_downgraded'), 'a lower tier also bought is what the member is left with',
-	$rf_holds() . ' ' . json_encode($rf_sent));
-$rf_sent = array();
+check($rf_holds() === 'RF silver' && $rf_sent === array('order_refunded') && $rf_said[0]['what_ends'] === 'RF gold plan (you have RF silver instead)',
+	'a lower tier also bought is what the member is left with, and the email says so', $rf_holds() . ' ' . json_encode(array($rf_sent, $rf_said)));
+$rf_sent = $rf_said = array();
 $gold->addUser($buyer->key, 'manual');
 $silver_again = $rf_buys('ch_silver2', $silver_product, $silver);
 $silver_again->refund_payment(40);
-check($rf_holds() === 'RF gold' && !$rf_sent, 'a tier this purchase did not give stays', $rf_holds() . ' ' . json_encode($rf_sent));
+check($rf_holds() === 'RF gold' && $rf_sent === array('order_refunded') && $rf_said[0]['what_ends'] === '', 'a tier this purchase did not give stays', $rf_holds() . ' ' . json_encode($rf_said));
 SubscriptionTier::removeUserFromAllTiers($buyer->key);
 $stripe->subscriptions->invoices['sub_gold'] = array('id' => 'in_gold', 'object' => 'invoice', 'charge' => 'ch_gold3', 'number' => 'INV-G', 'created' => time());
 $gold_plan = $rf_buys('ch_gold3', $gold_product, $gold, array('odi_is_subscription' => true, 'odi_stripe_subscription_id' => 'sub_gold',
 	'odi_payment_source' => 'stripe', 'odi_subscription_status' => 'active'));
+$rf_sent = $rf_said = array();
 $gold_plan->refund_payment(40);
-check($rf_holds() === 'RF gold' && !$rf_sent, 'a month of a plan refunded, with the plan running on, leaves its tier', $rf_holds() . ' ' . json_encode($rf_sent));
+check($rf_holds() === 'RF gold' && $rf_sent === array('order_refunded') && $rf_said[0]['what_ends'] === '', 'a month of a plan refunded, with the plan running on, leaves its tier', $rf_holds() . ' ' . json_encode($rf_said));
+list($ruby, $ruby_product) = $rf_plan('ruby', 9025);
+$stripe->subscriptions->invoices['sub_ruby'] = array('id' => 'in_ruby', 'object' => 'invoice', 'charge' => 'ch_ruby', 'number' => 'INV-R', 'created' => time());
+$ruby_plan = $rf_buys('ch_ruby', $ruby_product, $ruby, array('odi_is_subscription' => true, 'odi_stripe_subscription_id' => 'sub_ruby',
+	'odi_payment_source' => 'stripe', 'odi_subscription_status' => 'active'));
+$rf_sent = $rf_said = array();
+$stripe->ends_plans = true;
+$ruby_plan->refund_payment(40, '', true);
+$stripe->ends_plans = false;
+check($rf_holds() === 'RF gold' && $rf_sent === array('order_refunded')
+	&& $rf_said[0]['what_ends'] === 'Subscription to ' . $ruby_plan->buyer_label() . ', RF ruby plan (you have RF gold instead)',
+	'refunded and cancelled in one, a plan\'s end is in the refund\'s email and has none of its own', $rf_holds() . ' ' . json_encode(array($rf_sent, $rf_said)));
 
 // ===========================================================================
 section('A subscription set to end later is still running: money back can end it now');

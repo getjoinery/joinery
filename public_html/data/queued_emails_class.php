@@ -507,6 +507,7 @@ class QueuedEmail extends SystemBase {	public static $prefix = 'equ';
 			'headers' => $extras['headers'] ?? array(),
 			'metadata' => $extras['metadata'] ?? array(),
 			'message_id' => $extras['message_id'] ?? null,
+			'personal' => !empty($extras['personal']),
 			'attachments' => $extras['attachments'] ?? array(),
 		);
 		if ($extras === array()) {

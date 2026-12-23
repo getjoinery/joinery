@@ -16,7 +16,9 @@
  *      dispatched a job every fifteen minutes forever would be a load, a job
  *      log nobody can read, and no better a banner.
  *   3. A grace period that ran out shuts the instance down and raises a
- *      deletion task for a person.
+ *      deletion task for a person. An instance already deleted at the provider
+ *      counts as shut down, once its account proves it is gone
+ *      (instance_not_gone()).
  *   4. A shelf whose keep-period ran out is pruned.
  *   5. Once per billing period, the operator is told if the ACCOUNT's outbound
  *      transfer pool is nearly spent.
@@ -43,6 +45,8 @@
  * unsigned events and would duplicate a decision the provider already makes
  * with better information.
  *
+ * @version 1.20 - an instance deleted by hand at the provider counts as shut down, when the same account answers and does
+ *                 not list it; its backups still wait the normal time (instance_not_gone, keep_shelf_wait)
  * @version 1.19 - each pass first moves a row to the line a plan change put in its line's place
  *                 (HostedTrialSignals::follow_plan_change)
  * @version 1.18 - a trial length that is no whole number is none
@@ -591,13 +595,30 @@ class HostedTrialWatch {
 		}
 
 		$instance_id = trim((string)$provision->get('cvp_instance_id'));
+		$gone = false;
 		if ($instance_id !== '') {
 			try {
 				$held = HeldCloudAccounts::provision_token($provision);
 				if ($held['token'] === '') {
 					throw new Exception($held['reason']);
 				}
-				OperatorCloudAccount::driver_for($held['token'], $held['provider'])->shutdownInstance($instance_id);
+				$driver = OperatorCloudAccount::driver_for($held['token'], $held['provider']);
+				try {
+					$driver->shutdownInstance($instance_id);
+				} catch (CloudComputeException $e) {
+					if ((int)$e->getCode() !== 404) {
+						throw $e;
+					}
+					// Not found: deleted there by hand, or a token that reaches
+					// another account. Only the first is a shutdown.
+					$doubt = InstanceTransfer::open_for_provision((int)$provision->key) !== null
+						? 'It is being handed to its customer\'s account.'
+						: self::instance_not_gone($driver, $instance_id, $held['account']);
+					if ($doubt !== '') {
+						throw new Exception($e->getMessage() . ' ' . $doubt);
+					}
+					$gone = true;
+				}
 			} catch (Throwable $e) {
 				// The date has passed and the machine is still on. Say so and
 				// try again next tick — the deletion task below would be
@@ -610,6 +631,9 @@ class HostedTrialWatch {
 
 		$trial->set('htr_state', HostedTrial::STATE_SHUTDOWN);
 		$trial->set('htr_shutdown_time', gmdate('Y-m-d H:i:s'));
+		if ($gone) {
+			$trial->set('htr_shelf_ends_time', self::keep_shelf_wait((string)$trial->get('htr_shelf_ends_time')) ?: null);
+		}
 		$trial->save();
 
 		// A powered-off machine is not a broken one, and everything that watches
@@ -624,8 +648,9 @@ class HostedTrialWatch {
 				$node->set('mgn_backup_policy', json_encode(array('enabled' => false)));
 				$node->set('mgn_uptime_enabled', false);
 				$node->set('mgn_notes', trim((string)$node->get('mgn_notes') . "\n"
-					. 'Hosting ended unpaid on ' . gmdate('Y-m-d') . '; instance powered off and '
-					. 'awaiting deletion at the provider. Backups and uptime checks switched off here.'));
+					. 'Hosting ended unpaid on ' . gmdate('Y-m-d') . '; '
+					. ($gone ? 'the instance was already deleted at the provider.' : 'instance powered off and awaiting deletion at the provider.')
+					. ' Backups and uptime checks switched off here.'));
 				$node->save();
 			} catch (Throwable $e) {
 				$this->errors[] = $provision->get('cvp_domain')
@@ -633,17 +658,84 @@ class HostedTrialWatch {
 			}
 		}
 
-		SignalBus::dispatch('hosted.deletion_required', array(
+		$kept = NodeBackupShelf::kept_note($provision, trim((string)$trial->get('htr_shelf_ends_time')));
+		if ($gone && !NodeBackupShelf::of_site($provision)) {
+			$kept = 'No backup of it is stored.';
+		}
+		// Nothing is owed at the provider for an instance that is not there; the
+		// operator still hears, while its backups are kept.
+		SignalBus::dispatch($gone ? 'hosted.instance_gone' : 'hosted.deletion_required', array(
 			'provision_id'    => (int)$provision->key,
 			'domain'          => (string)$provision->get('cvp_domain'),
 			'instance_id'     => $instance_id,
 			'buyer_email'     => (string)$provision->get('cvp_buyer_email'),
 			'shelf_ends_time' => (string)$trial->get('htr_shelf_ends_time'),
-			'backups'         => NodeBackupShelf::kept_note($provision, trim((string)$trial->get('htr_shelf_ends_time'))),
+			'backups'         => $kept,
 		));
 		error_log('HostedTrialWatch: ' . $provision->get('cvp_domain')
-			. ' shut down after its grace period; deletion is owed to a person at the provider.');
+			. ($gone ? ' was already deleted at the provider when its grace period ended; recorded as shut down.'
+				: ' shut down after its grace period; deletion is owed to a person at the provider.'));
 		return 1;
+	}
+
+	/**
+	 * Why "not found" does not prove an instance deleted, or '' when it does.
+	 * A token for another account finds none of ours either, so the account is
+	 * asked, in the same pass: it answers its list of instances without this
+	 * one, and it is the account on record, by the provider's name for it, or,
+	 * where the provider names none (a Hetzner project), by another server of
+	 * ours it lists when the record has any.
+	 */
+	public static function instance_not_gone($driver, string $instance_id, ?OperatorCloudAccount $account): string {
+		if ($account === null || !($driver instanceof CloudMachineTransfer)) {
+			return 'Whether it was deleted cannot be checked with this account.';
+		}
+		try {
+			$listed = array();
+			foreach ($driver->listInstances() as $i) {
+				$listed[(string)$i['id']] = true;
+			}
+			if (isset($listed[$instance_id])) {
+				return 'The account still lists it.';
+			}
+			if ($driver instanceof CloudAccountIdentity) {
+				$name = trim($driver->accountName());
+				$ours = trim((string)$account->get('oca_account_name'));
+				return ($name !== '' && $name === $ours) ? ''
+					: 'The token answers for ' . ($name !== '' ? $name : 'an account with no name') . ', and the account on record is '
+						. ($ours !== '' ? $ours : 'not named') . ': check it on the Hosting tab of Provisioning Setup.';
+			}
+		} catch (CloudComputeException $e) {
+			return 'Its account could not be asked whether it was deleted (' . $e->getMessage() . ').';
+		}
+		$others = 0;
+		foreach (new MultiCustomerCloudProvision(array('cvp_oca_operator_cloud_account_id' => (int)$account->key, 'deleted' => false)) as $p) {
+			$id = trim((string)$p->get('cvp_instance_id'));
+			if ($id === '' || $id === $instance_id) {
+				continue;
+			}
+			if (isset($listed[$id])) {
+				return '';
+			}
+			$others++;
+		}
+		return $others === 0 ? '' : 'The token lists none of the servers on record in this account: check it on the Hosting tab of Provisioning Setup.';
+	}
+
+	/**
+	 * When the backups of an instance found deleted go: the day on record, and
+	 * never sooner than the days that normally lie between a shutdown and the
+	 * prune. A deletion noticed late would otherwise be followed by the prune
+	 * on the next pass. '' when no day is on record.
+	 */
+	public static function keep_shelf_wait(string $shelf_ends): string {
+		$shelf_ends = trim($shelf_ends);
+		if ($shelf_ends === '') {
+			return '';
+		}
+		$wait = max(0, HostedTrialSignals::shelf_days() - HostedTrialSignals::grace_days());
+		$earliest = gmdate('Y-m-d H:i:s', time() + $wait * 86400);
+		return strtotime($shelf_ends . ' UTC') < strtotime($earliest . ' UTC') ? $earliest : $shelf_ends;
 	}
 
 	/**

@@ -179,6 +179,7 @@ $names = $db->query("SELECT ima_filename FROM ima_inbound_message_attachments WH
 	. (int)$fa['outbound_id'] . " ORDER BY ima_filename")->fetchAll(PDO::FETCH_COLUMN);
 $carry = new ReflectionMethod('MailboxSender', 'carryOverRaw');
 $carried = $carry->invoke($sender, $outer, array('alice@example.org'), $alias, $address);
+check($carried['email']->isPersonal(), 'It is marked personal, so a provider shows everyone in To and Cc');
 $sent_names = array();
 foreach ($carried['email']->getAttachments() as $a) { $sent_names[] = $a['name'] ?? ($a['filename'] ?? json_encode(array_keys($a))); }
 check($sent_names === array('Inner.eml'), 'What is sent carries the forwarded message as one attachment, its insides not loose beside it',

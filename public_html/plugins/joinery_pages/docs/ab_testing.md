@@ -1,6 +1,6 @@
 # A/B Testing
 
-Multi-armed bandit (epsilon-greedy) A/B testing, part of the Joinery Pages plugin. Tests attach to **entities** — any `SystemBase` data class that opts in; today those are `Page` and `PageContent`. No per-test code: admins configure variants and crown winners from a reusable admin panel.
+Multi-armed bandit (epsilon-greedy) A/B testing, part of the Joinery Pages plugin. Tests attach to **entities** — any `SystemBase` data class that opts in; that is `Page`. A block (`PageContent`) cannot be tested on its own; a page's layout can (see Layout tests). No per-test code: admins configure variants and crown winners from a reusable admin panel.
 
 - Server-side assignment, server-side reward tracking.
 - Sticky cookie persists a visitor's variant for 30 days.
@@ -55,8 +55,11 @@ The panel renders:
 - Variants CRUD — inputs auto-generated from `$ab_testable_fields`.
 - Test settings (conversion event type, epsilon, cold-start threshold).
 - Reset-counters button (explicit on-demand zeroing — otherwise counters persist across pause/activate cycles).
+- Finished tests, newest first: each one's counts, its winner and what each variant changed, to read only.
 
-The global cross-entity list is at `/plugins/joinery_pages/admin/admin_ab_tests`. An entity class outside this plugin that opts in needs the plugin active: `AbTest` and the panel resolve only then.
+An entity has one test at a time. Crowning a variant finishes the test: no action changes it after that, and the panel offers to start another.
+
+The global cross-entity list is at `/plugins/joinery_pages/admin/admin_ab_tests`. A test whose entity class has not opted in does not run (`AbTest::can_test()`): no variant is shown, nothing is counted, and the list says `ended` unless it has a winner. An entity class outside this plugin that opts in needs the plugin active: `AbTest` and the panel resolve only then.
 
 ## Cache lifecycle
 
@@ -88,14 +91,10 @@ Rewards are attributed to the variant the visitor's cookie points to on the conv
 
 Trials and rewards both go through `SessionControl::save_visitor_event()`, so they share a single bot filter and a single eligibility criterion. The ratio `rewards / trials` is always computed over the same population.
 
-## Shared-entity disclosure
-
-Entities that can appear in multiple contexts (`PageContent`, referenced by multiple pages via `pag_component_layout`) should declare `get_test_contexts(): array` returning `[ ['label' => '...', 'url' => '/admin/...'], ... ]`. The admin panel surfaces this list so admins know a test will affect every page the component lives on.
-
 ## Layout tests
 
-Pages are testable on `pag_title`, `pag_body`, and `pag_component_layout`. Reorder / show-hide / swap / replace all map to different values of the same JSON array — no special framework support needed.
+Pages are testable on `pag_title` and `pag_component_layout`. Reorder / show-hide / swap / replace all map to different values of the same JSON array — no special framework support needed.
 
 ## Side-effects caveat
 
-Entity `save()` implementations used by `$ab_testable` classes must not perform external side effects (email, webhook, outbound API) — the crown action wraps the parent-save in a DB transaction, and side effects fire regardless of rollback. Today's opt-ins (`Page`, `PageContent`) only write to the DB.
+Entity `save()` implementations used by `$ab_testable` classes must not perform external side effects (email, webhook, outbound API) — the crown action wraps the parent-save in a DB transaction, and side effects fire regardless of rollback. `Page` only writes to the DB.

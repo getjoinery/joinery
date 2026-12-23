@@ -12,7 +12,10 @@
  * _reconcile_upgradable_assets.sh fetches each registered plugin and theme that
  * takes upgrades and has no files. One an admin took off (its row says
  * uninstalled) is not among them, whatever became of the request that removes
- * its files; every other status is.
+ * its files; every other status is. Where something came back, update_database
+ * runs once more as the web user, for the run before it switched off that
+ * plugin (plugin_files_missing_test.php) or that theme's page blocks; where
+ * nothing did, it does not.
  *
  * The script runs here as it is, as the test's own user, for a site that does
  * not exist: `psql` is the real one pointed at the test database, `php` only
@@ -21,6 +24,7 @@
  *
  * Run:  php tests/integration/reconcile_upgradable_assets_test.php
  *
+ * @version 1.1 - update_database runs again where a plugin or theme came back
  * @version 1.0
  */
 if (php_sapi_name() !== 'cli') { echo "This test must be run from the command line.\n"; exit(1); }
@@ -77,5 +81,39 @@ foreach (array('plugin' => $plugins, 'theme' => $themes) as $type => $statuses) 
 	}
 }
 check(!in_array('plugin ' . $name('fork') . ' --files-only', $asked, true), 'a local fork is not fetched');
+
+check(!is_file($scratch . '/ran_as'), 'with nothing fetched, update_database is not run again', (string)@file_get_contents($scratch . '/ran_as'));
+
+section('Where something came back, update_database runs again');
+
+// The same script over a site folder of the test's own, with a fetch that puts the folder there.
+$site = $scratch . '/sites';
+@mkdir($site . '/zznosuchsite/public_html/plugins', 0700, true);
+@mkdir($site . '/zznosuchsite/public_html/theme', 0700, true);
+$moved = str_replace('PUBLIC_HTML="/var/www/html/${SITENAME}/public_html"', 'PUBLIC_HTML="' . $site . '/${SITENAME}/public_html"',
+	(string)file_get_contents($tools . '/_reconcile_upgradable_assets.sh'), $places);
+check($places === 1, 'the script names the site folder in one place');
+file_put_contents($scratch . '/moved.sh', $moved);
+file_put_contents($scratch . '/bin/runuser', "#!/bin/bash\necho \"\$*\" >> " . escapeshellarg($scratch . '/ran_as') . "\n");
+chmod($scratch . '/bin/runuser', 0700);
+$start = function (string $fetch) use ($scratch): string {
+	file_put_contents($scratch . '/bin/php', "#!/bin/bash\n" . $fetch . "\n");
+	@unlink($scratch . '/ran_as');
+	$out = array();
+	exec('SITENAME=zznosuchsite PATH=' . escapeshellarg($scratch . '/bin') . ':"$PATH" bash ' . escapeshellarg($scratch . '/moved.sh') . ' 2>&1', $out);
+	return trim((string)@file_get_contents($scratch . '/ran_as'));
+};
+$folder = escapeshellarg($site . '/zznosuchsite/public_html');
+$ran = $start('exit 1');
+check($ran === '', 'not when every fetch was refused', $ran);
+$as_web_user = function (string $ran): bool {
+	return substr_count($ran, "\n") === 0 && strpos($ran, '-u www-data -- env -i ') === 0 && substr($ran, -strlen('/public_html/utils/update_database.php')) === '/public_html/utils/update_database.php';
+};
+$ran = $start('[ "$2" = theme ] && mkdir -p ' . $folder . '/theme/"$3"; exit 0');
+check($as_web_user($ran) && is_dir($site . '/zznosuchsite/public_html/theme/' . $name('active')), 'once for the themes that came back, as the web user with a clean environment', $ran);
+$ran = $start('[ "$2" = plugin ] && mkdir -p ' . $folder . '/plugins/"$3"; exit 0');
+check($as_web_user($ran), 'once for the plugins that came back', $ran);
+$ran = $start('exit 0');
+check($ran === '', 'and at the next start, with everything there, not at all', $ran);
 
 harness_finish();

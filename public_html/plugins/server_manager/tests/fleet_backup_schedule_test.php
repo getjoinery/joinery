@@ -90,8 +90,11 @@ $day    = '2026-08-06';
 $before = gmdate('Y-m-d H:i:s', strtotime($day . ' UTC') + (($slot - 5) * 60));
 $after  = gmdate('Y-m-d H:i:s', strtotime($day . ' UTC') + (($slot + 5) * 60));
 
-check(!FleetBackupPolicy::is_due($policy, 'alpha', null, $before),
-	'before the slot, not due');
+$ran_last_night = new FbsJob(gmdate('Y-m-d H:i:s', strtotime($day . ' UTC') - 86400 + ($slot * 60) + 60));
+check(!FleetBackupPolicy::is_due($policy, 'alpha', $ran_last_night, $before),
+	'before the slot, with a run in yesterday\'s, not due');
+check(FleetBackupPolicy::is_due($policy, 'alpha', null, $before),
+	'a node never backed up is due at once');
 check(FleetBackupPolicy::is_due($policy, 'alpha', null, $after),
 	'after the slot with no run today, due');
 
@@ -158,25 +161,51 @@ check(FleetBackupPolicy::busy_text($policy, 'alpha', $was_busy(200), $at(210), $
 	&& FleetBackupPolicy::busy_text(array_merge($policy, array('enabled' => false)), 'alpha', $was_busy(1), $at(10)) === '',
 	'and nothing when no backup waits');
 // A weekly node's machine found busy by a run made by hand, on another day
-// than its own, and a daily one whose next try would fall past midnight.
+// than its own.
 $slot_day = (int)gmdate('w', strtotime($at(1) . ' UTC'));
 $on_day  = array_merge($policy, array('frequency' => 'weekly', 'day_of_week' => $slot_day));
 $off_day = array_merge($policy, array('frequency' => 'weekly', 'day_of_week' => ($slot_day + 1) % 7));
 check(FleetBackupPolicy::busy_text($on_day, 'alpha', $was_busy(1), $at(10)) === FleetBackupPolicy::busy_text($policy, 'alpha', $was_busy(1), $at(10))
 	&& FleetBackupPolicy::busy_text($on_day, 'alpha', $was_busy(1), $at(10)) !== '',
 	'a weekly node is told the same on its own day');
-check(!FleetBackupPolicy::is_due($off_day, 'alpha', $was_busy(1), $at(32)) && FleetBackupPolicy::busy_text($off_day, 'alpha', $was_busy(1), $at(10)) === '',
-	'and is promised no try on a day it makes none', FleetBackupPolicy::busy_text($off_day, 'alpha', $was_busy(1), $at(10)));
-$late = array_merge($policy, array('window_start' => '23:30', 'window_minutes' => 1));
-$late_busy = new FbsJob('2026-09-14 23:31:00', 'completed', '2026-09-14 23:32:00', json_encode(array('backup_status' => 'skipped', 'busy' => true)));
-check(FleetBackupPolicy::busy_text($late, 'alpha', $late_busy, '2026-09-14 23:40:00') === '',
-	'nor past midnight, where the next slot is waited for', FleetBackupPolicy::busy_text($late, 'alpha', $late_busy, '2026-09-14 23:40:00'));
+$on_its_day = new FbsJob($at(-6 * 1440 + 1));   // the run of the off day's own slot, six days before
+check(!FleetBackupPolicy::is_due($off_day, 'alpha', $was_busy(1), $at(32), $on_its_day)
+	&& FleetBackupPolicy::busy_text($off_day, 'alpha', $was_busy(1), $at(10), $on_its_day) === '',
+	'and is promised no try when this week has its backup', FleetBackupPolicy::busy_text($off_day, 'alpha', $was_busy(1), $at(10), $on_its_day));
+check(!FleetBackupPolicy::is_due($off_day, 'alpha', $on_its_day, $at(32)),
+	'a weekly node backed up on its day waits for that day again');
+check(FleetBackupPolicy::is_due($off_day, 'alpha', new FbsJob($at(-7 * 1440)), $at(32)),
+	'one whose day went by with no run is due on the days after it');
 
-$weekly = array_merge($policy, array('frequency' => 'weekly', 'day_of_week' => 3));
-check((int)gmdate('w', strtotime($after . ' UTC')) !== 3
-	? !FleetBackupPolicy::is_due($weekly, 'alpha', null, $after)
-	: FleetBackupPolicy::is_due($weekly, 'alpha', null, $after),
-	'a weekly policy only fires on its weekday');
+// ── Around midnight ─────────────────────────────────────────────────────────
+section('A slot belongs to its own date, whatever the clock says when it is looked at');
+
+// The window's only minute is 23:58 UTC; the nodes are looked at every quarter
+// of an hour, so the first look after it is on the next day.
+$late  = array_merge($policy, array('window_start' => '23:58', 'window_minutes' => 1));
+$monday_run = new FbsJob('2026-09-14 00:00:10');   // Sunday's slot, filled at Monday's first look
+check(!FleetBackupPolicy::is_due($late, 'alpha', $monday_run, '2026-09-14 23:45:00'), 'before the slot, last night\'s run counts');
+check(FleetBackupPolicy::is_due($late, 'alpha', $monday_run, '2026-09-15 00:00:10'),
+	'two minutes after the slot, past midnight, the night\'s backup is due');
+$tuesday_run = new FbsJob('2026-09-15 00:00:10', 'failed', '2026-09-15 00:01:00');
+check(!FleetBackupPolicy::is_due($late, 'alpha', $tuesday_run, '2026-09-15 00:30:00', $monday_run)
+	&& FleetBackupPolicy::is_due($late, 'alpha', $tuesday_run, '2026-09-15 01:15:00', $monday_run),
+	'a failed one is tried once more an hour later, on the same slot');
+$before_midnight = new FbsJob('2026-09-14 23:58:30', 'failed', '2026-09-14 23:59:00');
+check(FleetBackupPolicy::is_due($late, 'alpha', $before_midnight, '2026-09-15 01:15:00', $monday_run),
+	'and so is one that failed before midnight');
+$late_busy = new FbsJob('2026-09-14 23:58:30', 'completed', '2026-09-14 23:59:00', json_encode(array('backup_status' => 'skipped', 'busy' => true)));
+check(FleetBackupPolicy::busy_text($late, 'alpha', $late_busy, '2026-09-14 23:59:30', $monday_run)
+		=== 'another backup or a verification was running on its machine; tried again at 00:29 UTC'
+	&& FleetBackupPolicy::is_due($late, 'alpha', $late_busy, '2026-09-15 00:30:00', $monday_run),
+	'a busy machine is tried again past midnight, and a person is told so', FleetBackupPolicy::busy_text($late, 'alpha', $late_busy, '2026-09-14 23:59:30', $monday_run));
+$late_weekly = array_merge($late, array('frequency' => 'weekly', 'day_of_week' => 1));   // Mondays
+check(FleetBackupPolicy::is_due($late_weekly, 'alpha', new FbsJob('2026-09-08 00:00:10'), '2026-09-15 00:00:10')
+	&& !FleetBackupPolicy::is_due($late_weekly, 'alpha', new FbsJob('2026-09-15 00:00:10'), '2026-09-15 00:15:00'),
+	'a weekly one due on Monday just before midnight runs on Tuesday, once');
+$before_slot = gmdate('Y-m-d H:i:s', strtotime('2026-09-14 00:00:00 UTC') + (FleetBackupPolicy::slot_minute($late_weekly, 'alpha') - 5) * 60);
+check(!FleetBackupPolicy::is_due($late_weekly, 'alpha', new FbsJob('2026-09-08 00:00:10'), $before_slot),
+	'and five minutes before its hour on its own day it is not due yet: last week\'s run stands', $before_slot);
 
 // ── Policy resolution ───────────────────────────────────────────────────────
 section('A node with no policy of its own is backed up anyway');
@@ -488,8 +517,8 @@ $resumed = function (int $ago, array $extra) use ($now, $health_node) {
 };
 $pruned = array('mgn_backup_shelf_checked_time' => gmdate('Y-m-d H:i:s', $now - 3600), 'mgn_backup_shelf_newest_time' => null);
 $h = NodeMonitorHealth::fleet_backup_health($resumed(600, $pruned), $daily);
-check(!$h['is_problem'] && $h['kind'] === 'ok' && strpos($h['detail'], 'The next run is scheduled for') !== false,
-	'a site back after its backups were pruned waits for its next run', $h['label'] . ' | ' . $h['detail']);
+check(!$h['is_problem'] && $h['kind'] === 'ok' && strpos($h['detail'], 'The next run starts as soon as the node is free') !== false,
+	'a site back after its backups were pruned is told its next run comes at once', $h['label'] . ' | ' . $h['detail']);
 $h = NodeMonitorHealth::fleet_backup_health($resumed(3 * 86400, array()), $daily);
 check($h['is_problem'] && $h['label'] === 'Backups have stopped', 'three days on with no run, it has stopped', $h['label']);
 $h = NodeMonitorHealth::fleet_backup_health($resumed(600, array('mgn_last_backup_outcome' => 'failed')), $daily);
@@ -503,13 +532,13 @@ $h = NodeMonitorHealth::fleet_backup_health($resumed(3 * 86400, $first), $daily)
 check($h['is_problem'] && $h['label'] === 'Never backed up', 'and three days later it was never backed up', $h['label']);
 $weekly = array_merge($policy, array('frequency' => 'weekly', 'day_of_week' => 2));
 $h = NodeMonitorHealth::fleet_backup_health($resumed(3 * 86400, $first), $weekly);
-check(!$h['is_problem'] && strpos($h['detail'], 'scheduled for Tuesday at ') !== false, 'a weekly node waits for its day, which is named', $h['detail']);
+check(!$h['is_problem'] && strpos($h['detail'], 'scheduled for Tuesday at ') !== false, 'a weekly node\'s later runs name their day', $h['detail']);
 $h = NodeMonitorHealth::fleet_backup_health($health_node(array('mgn_create_time' => gmdate('Y-m-d H:i:s', $now - 3 * 86400)) + $first), $weekly);
 check(!$h['is_problem'], 'so does a new weekly node', $h['label']);
 $h = NodeMonitorHealth::fleet_backup_health($resumed(10 * 86400, array('mgn_create_time' => gmdate('Y-m-d H:i:s', $now - 30 * 86400)) + $first), $weekly);
 check($h['is_problem'] && $h['label'] === 'Never backed up', 'ten days on, it was never backed up', $h['label']);
 $h = NodeMonitorHealth::fleet_backup_health($resumed(600, array()), $weekly);
-check(strpos($h['detail'], 'The next run is scheduled for Tuesday at ') !== false, 'and the wait after a pause names it too', $h['detail']);
+check(strpos($h['detail'], 'later ones are scheduled for Tuesday at ') !== false, 'and so after a pause', $h['detail']);
 
 section('A failing node is reported from its run history, not just its stamp');
 
@@ -595,6 +624,16 @@ check(FleetBackupPolicy::DEFAULTS['verify_every_days'] === 7, 'the shipped defau
 check(FleetBackupPolicy::fleet_defaults()['verify_every_days'] === 7, 'and the fleet default reads it from the declared setting');
 check(FleetBackupPolicy::verify_alarm_days(FleetBackupPolicy::DEFAULTS) === 8, 'a verify is a problem a day past the interval: 8 days at the default');
 check(FleetBackupPolicy::verify_alarm_days(array('verify_every_days' => 0)) === 0, 'and never when verification is off');
+$alarm = function (int $every, string $frequency) {
+	return FleetBackupPolicy::verify_alarm_days(array('verify_every_days' => $every, 'frequency' => $frequency));
+};
+check($alarm(1, 'weekly') === 9 && $alarm(5, 'weekly') === 9 && $alarm(30, 'weekly') === 31 && $alarm(1, 'daily') === 2,
+	'a weekly node has no newer backup to verify for a week: never under the 9 days its backups may be apart',
+	implode(',', array($alarm(1, 'weekly'), $alarm(5, 'weekly'), $alarm(30, 'weekly'), $alarm(1, 'daily'))));
+$h = NodeMonitorHealth::fleet_backup_health($health_node(array('mgn_last_backup_time' => gmdate('Y-m-d H:i:s', $now - 8 * 86400))), $weekly);
+check(!$h['is_problem'], 'a weekly node backed up eight days ago has not stopped', $h['label']);
+$h = NodeMonitorHealth::fleet_backup_health($health_node(array('mgn_last_backup_time' => gmdate('Y-m-d H:i:s', $now - 9 * 86400 - 60))), $weekly);
+check($h['is_problem'] && $h['label'] === 'Backups have stopped', 'past nine days it has', $h['label']);
 
 check(FleetBackupPolicy::is_verify_due($vpolicy, $vnode(array()), $vnow),
 	'never verified and the first backup is hours old: due — the backup stamp comes from a completed upload, and on a daily node the next backup would always beat a settling wait');

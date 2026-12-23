@@ -6,13 +6,14 @@
  * and "Send test" buttons on the campaign admin pages call send_due() and
  * send_test(). Each recipient is checked again at send time (spec
  * email_lists_plugin B6): someone who left the campaign's list,
- * unsubscribed from its contact type, or closed their account since it was
- * queued is not sent to.
+ * unsubscribed from its contact type, or whose account was closed or disabled
+ * since it was queued is not sent to.
  * A recipient is marked sent only after the provider took the message, and a
  * second pass skips anyone already sent, so a pass that stops part way
  * resumes where it stopped. On the included email nothing is queued or sent
  * (CampaignRules); a test send to yourself still is.
  *
+ * @version 1.4 - nor is an account that is disabled
  * @version 1.3 - an account closed since the campaign was queued is not sent to
  * @version 1.2 - campaign mail is unrecorded: each send has its own erc_email_recipients row
  * @version 1.1 - campaigns go out with the mailing_list_footer footer

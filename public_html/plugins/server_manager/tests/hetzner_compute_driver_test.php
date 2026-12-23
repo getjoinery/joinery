@@ -24,6 +24,7 @@
  *  - the account: added under the name typed, checked without losing it, its
  *    key replaced only by a token that reaches the same servers.
  *
+ * @version 1.6 - a server is found by the name it was asked for with (CloudInstancesByLabel)
  * @version 1.5 - a server's addresses kept past its deletion and given to the server made in its place
  * @version 1.4 - servers carry their location at the top, datacenter null, as the API answers now (B43)
  * @version 1.3 - root's password by runcmd from its hash, the plaintext nowhere in the user data (B32)
@@ -356,6 +357,12 @@ check(abs($t['used_gb'] - 35000) < 0.001 && abs($t['quota_gb'] - 40000) < 0.001 
 $list = $driver->listInstances();
 check(count($list) === 2 && $list[0]['ipv4_public'] === array('198.51.100.10') && $list[0]['region'] === 'fsn1' && $list[0]['created'] === '2026-10-01 10:00:00',
 	'every server, for the transfer watch and for matching nodes');
+// The stand-in calls server 1001 'srv1001'; Hetzner takes no underscore in a name, so the driver makes it a dash.
+$first = $list[0]['label'];
+check($driver instanceof CloudInstancesByLabel && array_column($driver->instancesLabelled($first), 'id') === array('1001')
+	&& $driver->instancesLabelled($first . '-9') === array(), 'a server is found by the name it was asked for with', $first);
+check(array_column($driver->instancesLabelled(strtoupper($first) . '_'), 'id') === array('1001'),
+	'compared in the form Hetzner stores a name');
 check($driver->keyExpiry() === null, 'a Hetzner token never expires');
 $api['unauthorized'] = true;
 $threw = null;

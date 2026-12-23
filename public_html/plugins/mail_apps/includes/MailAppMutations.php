@@ -21,7 +21,10 @@
  *   \Deleted + EXPUNGE in Trash         purgeFromTrash() — gone for good
  *   \Deleted + EXPUNGE in a label       the label comes off (the message stays)
  *   \Deleted + EXPUNGE in Drafts        deleteDraft()
- *   \Deleted + EXPUNGE elsewhere        softDelete()
+ *   \Deleted + EXPUNGE elsewhere        softDelete(); in Inbox or Archive, a message the
+ *                                       same person copied from there to a label within
+ *                                       COPIED_WINDOW is archived instead: that is how a
+ *                                       program without MOVE moves it to the label
  *   APPEND to Drafts                    saveDraft(), parsed from the MIME
  *   APPEND to Sent                      nothing when it is the copy of a message
  *                                       this mailbox sent; else storeRawOutbound()
@@ -32,6 +35,7 @@
  * it by comparing the truth with what programs were told, the same as a
  * change made in the web reader.
  *
+ * @version 1.0.4 - a message copied from Inbox or Archive to a label and then deleted there is archived, not trashed
  * @version 1.0.3 - a draft's recipients are split first and decoded after, so an encoded name may hold a comma; a
  *   program's reply draft says its quote is in its body
  * @version 1.0.2 - a draft's header keeps its raw UTF-8 (MailHeaderText, B30)
@@ -39,6 +43,12 @@
  */
 
 class MailAppMutations {
+
+	/** Seconds after a copy to a label in which a delete where it was copied from is the end of a move. */
+	const COPIED_WINDOW = 600;
+
+	/** The request-log feature such a copy is noted under; its key is the copied number's row id. */
+	const COPIED_FEATURE = 'mail_app_copied_to_label';
 
 	// ── flags ──────────────────────────────────────────────────────────────
 
@@ -134,6 +144,12 @@ class MailAppMutations {
 		$ids = array_values(array_unique($by_uid));
 		if ($ids) {
 			self::applyPlacement($ctx, $from, $to, $ids, $move);
+			if (!$move && $to['view'] === 'label' && in_array($from['view'], array('inbox', 'archive'), true)) {
+				foreach (array_keys($by_uid) as $uid) {
+					RequestLogger::log(self::COPIED_FEATURE, $to['key'], true,
+						array('user_id' => $ctx->user_id, 'key' => (string)$rows[$uid]['id']));
+				}
+			}
 		}
 
 		$from_state = MailAppFolders::reconcile($ctx, $from);
@@ -214,6 +230,32 @@ class MailAppMutations {
 	// ── expunge ───────────────────────────────────────────────────────────
 
 	/**
+	 * Which of these numbers (row id => message id) this person copied to a
+	 * label within COPIED_WINDOW, the label still being on: their delete is the
+	 * second half of a move. The copy is noted on the number, not the message,
+	 * so a message that comes back to the folder is deleted when it is deleted.
+	 * A label given any other way (the web reader, a filter, another person)
+	 * leaves no note, and neither does a copy whose note could not be written.
+	 *
+	 * @param array<int,int> $messages
+	 * @return int[] message ids
+	 */
+	private static function copiedToLabel(MailAppContext $ctx, array $messages): array {
+		$q = DbConnector::get_instance()->get_db_link()->prepare('SELECT rql_key, rql_action FROM rql_request_logs
+			WHERE rql_feature = ? AND rql_usr_user_id = ? AND rql_key = ANY(?::text[])
+			  AND rql_create_time > now() - make_interval(secs => ?)');
+		$q->execute(array(self::COPIED_FEATURE, $ctx->user_id, '{' . implode(',', array_keys($messages)) . '}', self::COPIED_WINDOW));
+		$out = array();
+		foreach ($q->fetchAll(PDO::FETCH_ASSOC) as $r) {
+			$id = $messages[intval($r['rql_key'])];
+			if (InboundLabelMember::isMember($id, intval(substr((string)$r['rql_action'], strlen('label:'))))) {
+				$out[$id] = $id;
+			}
+		}
+		return array_values($out);
+	}
+
+	/**
 	 * EXPUNGE: carry out every \Deleted message in the folder (or only those
 	 * in $uids, for UID EXPUNGE), and retire their numbers. Answers the
 	 * numbers expunged.
@@ -243,7 +285,7 @@ class MailAppMutations {
 		$ids = array();
 		foreach ($rows as $r) {
 			if ($r['mau_iem_inbound_email_message_id'] !== null) {
-				$ids[] = intval($r['mau_iem_inbound_email_message_id']);
+				$ids[intval($r['mau_mail_app_uid_id'])] = intval($r['mau_iem_inbound_email_message_id']);
 			}
 		}
 		if ($ids) {
@@ -257,6 +299,12 @@ class MailAppMutations {
 					break;
 				case 'label':
 					$svc->setMembership($ids, intval($folder['label_id']), false);
+					break;
+				case 'inbox':
+				case 'archive':
+					$filed = self::copiedToLabel($ctx, $ids);
+					$svc->setArchived($filed, true);
+					$svc->softDelete(array_values(array_diff($ids, $filed)));
 					break;
 				default:
 					$svc->softDelete($ids);

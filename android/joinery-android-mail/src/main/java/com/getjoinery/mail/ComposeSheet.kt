@@ -22,6 +22,7 @@ import androidx.compose.material.icons.outlined.AttachFile
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Image
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -35,6 +36,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -64,6 +66,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import com.getjoinery.android.JsonValue
 import com.getjoinery.android.vault.BiometricGate
 import com.getjoinery.mail.drafts.ComposeContent
+import com.getjoinery.mail.drafts.DraftGone
 import com.getjoinery.mail.drafts.MailDrafts
 import com.getjoinery.mail.drafts.SavedPart
 import com.getjoinery.mail.fortress.FortressMail
@@ -143,6 +146,10 @@ internal fun ComposeSheet(
     var dirty by remember { mutableStateOf(false) }
     var saving by remember { mutableStateOf<Job?>(null) }
     var autosaveJob by remember { mutableStateOf<Job?>(null) }
+    // What the writer was told when the draft was gone, until they send what is
+    // here as a new message.
+    var draftGone by remember { mutableStateOf<DraftGone?>(null) }
+    var confirmNewMessage by remember { mutableStateOf(false) }
 
     val composeMailbox = mailboxes.firstOrNull { it.aliasId == fromAlias }
     val isFortress = composeMailbox?.isFortress == true
@@ -352,6 +359,20 @@ internal fun ComposeSheet(
                     }
                 }
             } catch (e: Exception) {
+                val gone = DraftGone.from(e)
+                if (gone != null) {
+                    // The compose goes on without that draft. The files it alone
+                    // holds are named; the words are on no draft until the next save.
+                    saving?.join()
+                    session.leaveDraft()
+                    draftGone = gone
+                    failure = gone.notice(savedParts.map { it.filename })
+                    savedParts.clear()
+                    notice = null
+                    dirty = true
+                    isSending = false
+                    return@launch
+                }
                 isSending = false
                 failure = (e as? JoineryApiError)?.displayMessage ?: (e.message ?: "Send failed.")
             }
@@ -372,6 +393,24 @@ internal fun ComposeSheet(
         onDismissRequest = { if (!isSending) closeSavingFirst() },
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = true),
     ) {
+        if (confirmNewMessage) {
+            AlertDialog(
+                onDismissRequest = { confirmNewMessage = false },
+                title = { Text("Send what is here as a new message?") },
+                text = { Text(draftGone?.text ?: "") },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            confirmNewMessage = false
+                            draftGone = null
+                            send()
+                        },
+                        modifier = Modifier.testTag("mail_compose_send_new"),
+                    ) { Text("Send") }
+                },
+                dismissButton = { TextButton(onClick = { confirmNewMessage = false }) { Text("Cancel") } },
+            )
+        }
         Surface(Modifier.fillMaxSize()) {
             Scaffold(topBar = {
                 TopAppBar(
@@ -399,7 +438,7 @@ internal fun ComposeSheet(
                             onPickFiles = { filePicker.launch("*/*") },
                         )
                         IconButton(
-                            onClick = { send() },
+                            onClick = { if (draftGone != null) confirmNewMessage = true else send() },
                             enabled = canSend,
                             modifier = Modifier.testTag("mail_compose_send"),
                         ) {

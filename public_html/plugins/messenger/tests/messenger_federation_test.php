@@ -36,7 +36,8 @@
  *
  * Run: php tests/run.php db --filter=messenger_federation
  *
- * @version 1.3
+ * @version 1.4
+ * @changelog 1.4 - Where a mail to a remote peer is written, and that the mailbox opens it
  * @changelog 1.3 - A message crosses as it was typed, both ways
  * @changelog 1.2 - Sender-side ladder (S2-S4) and R1 local resolution
  * @changelog 1.1 - People picker contacts section
@@ -471,6 +472,22 @@ if (!PluginHelper::isPluginActive('mailbox')) {
 		'S4: a member without a signable mailbox has no sending address');
 	check(MessengerFederation::addressFor($bob_id) !== null,
 		'while the mailbox holder has one');
+
+	section('a message that did not reach the other site: an email instead, for who can write one');
+	require_once(__DIR__ . '/../../../tests/lib/page.php');
+	$offered = array();
+	foreach (array($bob_id, $alice_id) as $reader) {
+		$offered[] = Messenger::conversationPayload($conversation, $reader)['remote_peers'][0]['email_url'] ?? null;
+	}
+	check($offered === array('/profile/mailbox/mailbox?compose=' . rawurlencode($alice_address), null),
+		'the member with a mailbox is told where to write to that person, the one without is not', json_encode($offered));
+	$composes_to = function (string $asked) use ($bob_id) {
+		list($html) = harness_page_in_child('plugins/mailbox/views/profile/mailbox.php', array('uri' => '/profile/mailbox/mailbox?compose=' . rawurlencode($asked),
+			'get' => array('compose' => $asked), 'user' => $bob_id, 'level' => 0));
+		return preg_match('~"composeTo":("[^"]*"|null)~', $html, $m) ? json_decode($m[1]) : 'no such setting';
+	};
+	check($composes_to($alice_address) === $alice_address, 'and that page opens a new mail to them', (string)$composes_to($alice_address));
+	check($composes_to($alice_address . ', b@far-away.example') === null, 'a link that names anything but one address opens no mail');
 
 
 	section('R1: an address on this site resolves internally, never over the wire');

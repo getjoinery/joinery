@@ -11,6 +11,7 @@
  * Backup verification (BackupVerify) is switched on with it: a site that
  * backs itself up proves its backups restorable, on the same decision.
  *
+ * @version 1.2 - frequency(): how often this site backs itself up, for what is judged against its schedule
  * @version 1.1 - activates BackupVerify alongside BackupRun, and turns the pair on when either is off
  * @version 1.0
  */
@@ -19,6 +20,16 @@ class BackupNightly {
 
 	/** The two tasks one decision switches on. */
 	const TASKS = array('BackupRun', 'BackupVerify');
+
+	/**
+	 * How often this site backs itself up: 'weekly', or 'daily' for a schedule
+	 * that runs at least once a day. Null while the task is not switched on,
+	 * so there is no schedule.
+	 */
+	public static function frequency(): ?string {
+		$task = (new MultiScheduledTask(array('task_class' => 'BackupRun', 'active' => true, 'deleted' => false)))->first();
+		return $task === null ? null : ($task->is_weekly() ? 'weekly' : 'daily');
+	}
 
 	/**
 	 * Turn the nightly task on if everything it needs exists and it is not

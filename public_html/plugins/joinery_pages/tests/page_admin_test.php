@@ -4,7 +4,7 @@
  * tier: db
  * env: dev-only
  * needs: []
- * covers: [public_html/plugins/joinery_pages/admin/admin_component_edit.php, public_html/plugins/joinery_pages/admin/admin_page_edit.php, public_html/plugins/joinery_pages/admin/admin_components.php, public_html/plugins/joinery_pages/data/page_contents_class.php, public_html/plugins/joinery_pages/data/ab_tests_class.php, public_html/includes/SessionControl.php]
+ * covers: [public_html/plugins/joinery_pages/admin/admin_component_edit.php, public_html/plugins/joinery_pages/admin/admin_page_edit.php, public_html/plugins/joinery_pages/admin/admin_components.php, public_html/plugins/joinery_pages/data/page_contents_class.php, public_html/plugins/joinery_pages/data/ab_tests_class.php, public_html/plugins/joinery_pages/admin/admin_ab_tests.php, public_html/includes/ComponentRenderer.php, public_html/includes/SessionControl.php]
  */
 /**
  * What the page and block editors save, and what their list finds.
@@ -15,6 +15,10 @@
  *  - **Restoring a version saves it**: the form's address still names the
  *    version when the form is sent.
  *  - **The components list's search** looks at title and slug.
+ *  - **A page can be tested again** once its last test has a winner; that test's
+ *    result stays on the panel, and a form left open from it changes nothing.
+ *  - **A block has no A/B test**: its editor offers none, and one stored as
+ *    running picks nothing, counts nothing and leaves the block as it is.
  *
  * Each request runs in a process of its own (tests/lib/page.php).
  *
@@ -161,5 +165,109 @@ check($list('nothing-' . $run) === array(false, false), 'and what neither holds 
 $found = array();
 foreach (new MultiPageContent(array('components_only' => true, 'component_id' => (int)$type->key, 'slug' => 'pga-second-' . $run)) as $b) { $found[] = (int)$b->key; }
 check($found === array((int)$other->key), 'a component type asked for holds beside "components only"', json_encode($found));
+
+// ---------------------------------------------------------------------------
+section('A page\'s next A/B test');
+
+$page_screen = 'plugins/joinery_pages/admin/admin_page.php';
+$at_page = $as_admin + array('get' => array('pag_page_id' => (string)$page->key));
+$panel = function () use ($page_screen, $at_page): string {
+	return harness_page_in_child($page_screen, $at_page)[0];
+};
+$tests_of = function (string $class, int $id): array {
+	$ids = array();
+	foreach (new MultiAbTest(array('entity_type' => $class, 'entity_id' => $id), array('abx_ab_test_id' => 'ASC')) as $t) $ids[] = (int)$t->key;
+	return $ids;
+};
+$variants_of = function (int $test_id): array {
+	$held = array();
+	foreach (new MultiAbTestVariant(array('test_id' => $test_id, 'deleted' => false), array('abv_variant_id' => 'ASC')) as $v) {
+		$held[$v->get('abv_name')] = array((int)$v->get('abv_trials'), (int)$v->get('abv_rewards'));
+	}
+	return $held;
+};
+$press = function (string $action, ?int $test_id = null, array $more = array()) use ($page_screen, $at_page, $page) {
+	return harness_page_in_child($page_screen, $at_page + array('post' => array('abtest_entity_class' => 'Page', 'abtest_entity_id' => (string)$page->key,
+		'abtest_action' => $action) + ($test_id === null ? array() : array('abtest_test_id' => (string)$test_id)) + $more));
+};
+// The rows the panel makes go with the run.
+harness_defer(function () use ($tests_of, $page, $test) {
+	foreach (array_diff($tests_of('Page', (int)$page->key), array((int)$test->key)) as $id) {
+		foreach (new MultiAbTestVariant(array('test_id' => $id)) as $v) (new AbTestVariant((int)$v->key, TRUE))->permanent_delete();
+		(new AbTest($id, TRUE))->permanent_delete();
+	}
+});
+
+$press('create_test');
+check($tests_of('Page', (int)$page->key) === array((int)$test->key), 'while a test runs, no second one starts', json_encode($tests_of('Page', (int)$page->key)));
+check(strpos($panel(), 'value="create_test"') === false && strpos($panel(), 'name="abtest_test_id" value="' . $test->key . '"') !== false, 'and the panel offers none; its forms name the test they are about');
+
+$variant = new AbTestVariant((int)$variant->key, TRUE);
+$variant->set('abv_trials', 40);
+$variant->set('abv_rewards', 10);
+$variant->set('abv_overrides', array('pag_title' => 'Winning title ' . $run));
+$variant->save();
+$press('crown', (int)$test->key, array('winner_abv_variant_id' => (string)$variant->key));
+$now = new AbTest((int)$test->key, TRUE);
+check($now->get('abx_status') === AbTest::STATUS_CROWNED && (new Page((int)$page->key, TRUE))->get('pag_title') === 'Winning title ' . $run, 'the winner is the page\'s title', $now->get('abx_status'));
+$html = $panel();
+check(strpos($html, 'Start another A/B test') !== false, 'with a winner chosen, the panel offers another test');
+check(strpos($html, '25.00%') !== false && strpos($html, '>Winner<') !== false && strpos($html, 'Title: Winning title ' . $run) !== false, 'and shows the finished one\'s counts, winner and what it changed');
+check(strpos($html, 'value="reset_counters"') === false && strpos($html, 'value="save_variant"') === false && strpos($html, 'value="activate"') === false, 'which nothing on the panel can change');
+
+$press('reset_counters', (int)$test->key);
+$press('activate', (int)$test->key);
+check($variants_of((int)$test->key) === array('shown' => array(40, 10)) && (new AbTest((int)$test->key, TRUE))->get('abx_status') === AbTest::STATUS_CROWNED, 'a form left open from before leaves its counts and its winner', json_encode($variants_of((int)$test->key)));
+
+$press('create_test');
+$ids = $tests_of('Page', (int)$page->key);
+check(count($ids) === 2 && $variants_of((int)end($ids)) === array('control' => array(0, 0)), 'the next test starts, with a control of its own', json_encode($ids));
+$second = (int)end($ids);
+check(strpos($panel(), 'name="abtest_test_id" value="' . $second . '"') !== false && strpos($panel(), 'Title: Winning title ' . $run) !== false, 'the panel is about the new test, with the finished one\'s result below it');
+
+$press('save_variant', (int)$test->key, array('abv_variant_id' => (string)$variant->key, 'abv_name' => 'moved'));
+$press('crown', (int)$test->key, array('winner_abv_variant_id' => (string)$variant->key));
+check($variants_of((int)$test->key) === array('shown' => array(40, 10)) && count($variants_of($second)) === 1 && (new AbTest($second, TRUE))->get('abx_status') === AbTest::STATUS_DRAFT,
+	'a form of the finished test changes neither that test nor the new one', json_encode(array($variants_of((int)$test->key), $variants_of($second))));
+$press('activate', $second);
+check((new AbTest($second, TRUE))->get('abx_status') === AbTest::STATUS_ACTIVE, 'and the new test\'s own form works on it', (string)(new AbTest($second, TRUE))->get('abx_status'));
+
+// ---------------------------------------------------------------------------
+section('A block has no A/B test');
+
+$block_test = new AbTest(NULL);
+$block_test->set('abx_entity_type', 'PageContent');
+$block_test->set('abx_entity_id', (int)$block->key);
+$block_test->set('abx_status', AbTest::STATUS_ACTIVE);
+$block_test->set('abx_conversion_event_type', VisitorEvent::TYPE_PURCHASE);
+$block_test->save();
+$block_test->load();
+harness_register_row('abx_ab_tests', 'abx_ab_test_id', $block_test->key);
+$block_variant = new AbTestVariant(NULL);
+$block_variant->set('abv_abx_ab_test_id', (int)$block_test->key);
+$block_variant->set('abv_name', 'other body');
+$block_variant->set('abv_overrides', array('pac_body' => 'Body of the variant'));
+$block_variant->save();
+$block_variant->load();
+harness_register_row('abv_variants', 'abv_variant_id', $block_variant->key);
+
+list($html, $status) = harness_page_in_child('plugins/joinery_pages/admin/admin_component_edit.php', $as_admin + array('get' => array('pac_page_content_id' => (string)$block->key)));
+check($status === 200 && strpos($html, 'value="Pga hello ' . $run . '"') !== false && strpos($html, 'abtest_') === false, 'the block editor has no test panel', $status . ' ' . strlen($html) . ' bytes');
+
+list($said, $status, $err) = harness_page_in_child('', array('uri' => '/', 'code' => '
+	$block = new PageContent(' . (int)$block->key . ', TRUE);
+	$before = $block->get("pac_body");
+	ComponentRenderer::render_component($block);
+	$chosen = (new ReflectionProperty("AbTest", "request_assignments"))->getValue();
+	echo json_encode(array($block->get("pac_body") === $before, count($chosen), isset($_COOKIE["ab_' . (int)$block_test->key . '"])));'));
+check($said === '[true,0,false]', 'a test of a block stored as running: the block is drawn as it is, and no variant is picked', $said . ' ' . trim(substr($err, 0, 200)));
+
+harness_page_in_child('', array('uri' => '/cart_confirm', 'post' => array(), 'cookie' => array('ab_' . $block_test->key => (string)$block_variant->key),
+	'code' => 'AbTest::flush_request_accounting(' . (int)VisitorEvent::TYPE_PURCHASE . ');'));
+check($variants_of((int)$block_test->key) === array('other body' => array(0, 0)), 'and a visitor shown one before counts for nothing', json_encode($variants_of((int)$block_test->key)));
+
+list($html) = harness_page_in_child('plugins/joinery_pages/admin/admin_ab_tests.php', $as_admin);
+$row = preg_match('/<tr[^>]*>(?:(?!<\/tr>).)*PageContent #' . (int)$block->key . '\\b(?:(?!<\/tr>).)*<\/tr>/s', $html, $m) ? $m[0] : '';
+check(strpos($row, '>ended<') !== false, 'the list of tests says it has ended', $row === '' ? 'no row, ' . strlen($html) . ' bytes' : trim(strip_tags($row)));
 
 harness_finish();

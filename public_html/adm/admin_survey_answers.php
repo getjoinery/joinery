@@ -44,10 +44,9 @@
 	$page->tableheader($headers, $table_options, $pager);
 
 	foreach ($answers as $answer){
-		$user = new User($answer->get('sva_usr_user_id'), TRUE);
 		$rowvalues = array();
 
-		array_push($rowvalues, $user->display_name());
+		array_push($rowvalues, $answer->person_name());
 		array_push($rowvalues, $answer->get('sva_answer'));
 
 		array_push($rowvalues, LibraryFunctions::convert_time($answer->get('sva_create_time'), "UTC", $session->get_timezone(), 'M j, Y'));

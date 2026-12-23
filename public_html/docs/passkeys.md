@@ -38,6 +38,8 @@ and reused across every ceremony call in `PasskeyService`.
 | Password reset | `getAuthenticationOptions()` / `verifyAccount($response, false)` | Names the account a passkey proves and opens no session |
 | App sign-in | `useCeremonyToken()` + `getAuthenticationOptions(null, 'required')` / `verifySignInAssertion()` | Passwordless sign-in from an Android app the site vouches for (see [App sign-in](#app-sign-in)) |
 | Step-up | `getStepUpOptions()` / `verifyStepUp()` / `hasRecentStepUp()` | Re-confirm with an existing passkey before a sensitive action (user verification required) |
+| Second factor at password sign-in | `getSecondFactorOptions()` / `verifySecondFactor()` | The passkey beside the password. User verification required, except of a key that [can only be touched](#keys-that-can-only-be-touched) |
+| Authenticator app set-up | `getAppSetupOptions()` / `verifyAppSetup()` / `appSetupProven()` | A touch and the password together, for an account whose keys can only be touched |
 | Secret derivation | `getDerivationOptions()` / `verifyDerivation()` | WebAuthn PRF extension — a stable 32-byte secret per (credential, context) that the server never holds at rest |
 | Signing a statement | `getSigningOptions()` / `verifySigning()` | A passkey signs a caller's statement: the caller's 32-byte challenge is the statement's hash (user verification required) |
 
@@ -57,8 +59,9 @@ immediately** (single-use — a replay finds nothing), and only then runs the
 WebAuthn verification. A mismatched purpose or an expired stash raises
 `PasskeyException`. Ceremony state lives in that table rather than `$_SESSION`
 because browser-session API requests are read-only on the web session (`ApiAuth`
-releases the session lock before dispatch); the step-up-verified marker is a row
-of the same table. One ceremony is in flight per session — a new options call
+releases the session lock before dispatch); the step-up-verified marker, the
+proof for an authenticator app's set-up (kind `app_setup`) and a sign-in's demand
+for verification (kind `must_verify`) are rows of the same table. One ceremony is in flight per session — a new options call
 replaces any pending challenge — and expired rows are swept on every stash.
 
 RP ID and origin come from the site's own domain
@@ -179,6 +182,45 @@ stops an attempt. Only `incapable` is acted on, and only in one direction:
 withholding a vault action. That is provably safe, because a credential that
 never supported PRF cannot have completed a derivation and so cannot hold a
 wrapping — excluding it can never remove a working unlocker.
+
+### Keys that can only be touched
+
+An old U2F key, or a FIDO2 key with no PIN, answers with a touch and proves
+nothing about who touched it. `Passkey::touch_only()` says whether a passkey is
+one: it has never verified its user (`uvInitialized`, above), and it is a key of
+its own. `pkc_attachment` decides the second part (`cross-platform` yes,
+`platform` no); only where it is empty do the transports decide, and a
+credential that records neither is not touch-only. It is not `vault_capability()`
+`incapable`, which keys that can verify a user also reach. The first verified
+answer ends it for good.
+
+Where such a key is taken:
+
+- **At password sign-in** a touch is enough. `getSecondFactorOptions()` asks for
+  verification as `preferred` when the account holds such a key and `required`
+  otherwise; a browser still asks a key that has a PIN for it.
+  `verifySecondFactor()` requires verification of every other key, judged on its
+  record as it stood before the answer. A key that can verify and did not is
+  refused, and the next ceremony of that sign-in asks `required`. A step-up is
+  marked only when the answer itself was verified, so a touch signs in and
+  confirms nothing sensitive.
+- **At "Sign in with a passkey"** only for an account that has no password. With
+  one, `verifyAuthentication()` refuses an answer that was only a touch, whatever
+  key gave it: a key that can only be touched is told to sign in with the
+  password and then the touch, any other is asked again with verification
+  `required`.
+- **To set up an authenticator app**, together with the account's password, when
+  every factor the account holds is such a key
+  (`SessionControl::only_touch_factors()`). See
+  [Account Security](account_security.md#enrollment-is-guarded).
+- **Not for anything sensitive.** Step-up, the second factor of a password
+  reset, signing and vault unlock require verification of every key, and a
+  passkey password reset is refused when a touch is all an account's keys can
+  give.
+
+An account whose only key records neither attachment nor transports cannot sign
+in with its touch and is not offered the app set-up: its owner needs an
+administrator to [remove the passkey](account_security.md#administrative-factor-reset).
 
 `vault_capability` rides along on the API export as a derived field, so the
 owner's security page and the [lab](#diagnostics) read the same answer rather
@@ -301,7 +343,7 @@ difference is the whole point of passing it:
 
 ## API surface
 
-Eight descriptor-declared actions under `/api/v1/action/*` (see [API](api.md) for the
+Ten descriptor-declared actions under `/api/v1/action/*` (see [API](api.md) for the
 full table) plus the free CRUD read `GET /api/v1/Passkeys` for the credential
 list — no bespoke listing endpoint. Enrollment always demands proof beyond the
 session cookie: a second (or later) passkey requires a fresh step-up assertion

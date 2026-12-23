@@ -19,8 +19,9 @@ when neither is left. The provider paths go through
 the tier ended or dropped. A plan moved to another, by the member or by its
 provider, asks the same question (`TierBilling::settlePlanChange()`): the member
 gets the new plan's tier, or keeps a higher one that something else they bought
-grants. A tier an admin gave by hand is not told apart from
-a bought one: it goes when the member's plan ends. A tier bought once goes when
+grants. A tier an admin gave by hand counts beside what the member pays for: a
+plan they pay for that ends or moves never takes it, and when it is the highest
+one left they fall back to it. A tier bought once goes when
 its whole price is refunded, here or at the payment provider, or lost to a
 chargeback (`TierBilling::settleRefund()`), unless the member's tier is one that purchase
 did not give.
@@ -117,8 +118,9 @@ and keeps the declared default number of versions (50, or 5 for a large file).
 - If the new tier is lower level than current, assignment is skipped (upgrade-only)
 
 **Manual Assignment (Admin):**
-- Navigate to Subscription Tiers → View Members
-- Add/remove users manually
+- Open the user's admin page and press [change] beside Current Tier
+- The tier chosen is given by hand (`SubscriptionTier::giveByHand()`), and the user's page says so. It is remembered on their membership (`SubscriptionTier::GetGivenTier()`), so they keep it when a plan they pay for ends, and fall back to it when a higher one does
+- To take it away, choose the plan they bought (marked in the list) or, with none, *Free (No tier)*
 - Useful for promotions, migrations, or support cases
 
 ### 5. Viewing Tier Members
@@ -157,11 +159,13 @@ their tier when their subscription lapses, so move them off the tier first.
 **View Current Tier:**
 - See their current subscription tier and features
 - View billing information and renewal date
+- When the tier they have is not the one their subscription is for (they were given a higher one, or bought it another way), the page names both
 
 **Upgrade:**
 - Always available
 - See higher tiers and their features
 - Purchase immediately with prorated billing
+- Takes back a cancellation that waits for the end of the period, in the same Stripe request as the new price; the plan's card says so before the button is pressed. A downgrade that takes effect at once does the same
 
 **Downgrade:**
 - Only if `subscription_downgrades_enabled = true`
@@ -236,12 +240,12 @@ Tiers themselves are **core**: the model, tier levels, group membership (`grp_ca
 ```json
 "contracts": {
   "tier_offers": [
-    { "class": "TierBilling", "offers": "tierOffers", "notice": "tierNotice", "live": "sellsTiers" }
+    { "class": "TierBilling", "offers": "tierOffers", "notice": "tierNotice", "live": "sellsTiers", "paid": "paidTier" }
   ]
 }
 ```
 
-Each names a public static method of the class: `offers(SubscriptionTier $tier, string $period, ?int $user_id): array`, the optional `notice(): ?string` (HTML above the plans) and the optional `live(): bool`.
+Each names a public static method of the class: `offers(SubscriptionTier $tier, string $period, ?int $user_id): array`, the optional `notice(): ?string` (HTML above the plans), the optional `live(): bool` and the optional `paid(int $user_id): ?SubscriptionTier` (the highest tier the member pays for or bought, which `SubscriptionTier::giveByHand()` asks through `TierOfferRegistry::paidTier()`).
 
 Each offer is an array: `name`, `summary` (HTML), `description` (HTML), `price` (formatted, no period), `period_suffix` (e.g. `/month`), `url` and `action`. `$period` is `month` or `year` (the page's `?page=year`). The `action` depends on who is looking: a visitor, or a member with no tier subscription, gets `buy`, with `url` naming the chosen price (the product page with `?product_version_id=`). A subscriber (a paid tier subscription, one cancelled at period end included) gets `current` for their own tier and `switch` for the others, whose `url` is the store's change-tier page with `?period=`; the member chooses the new tier there.
 

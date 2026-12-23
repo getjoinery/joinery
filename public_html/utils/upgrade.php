@@ -34,6 +34,8 @@
 	 * could have changed in between. The origin
 	 * (root_node) upgrades from nothing and aborts before any of this.
 	 *
+	 * @version 1.58 - a plugin or theme this site has and whose files are missing is downloaded with the rest (extensions_to_download()),
+	 *                 and a missing active theme says whether the upgrade source has it
 	 * @version 1.57 - the install history row is written over a fresh database connection when the run lost its own
 	 * @version 1.56 - a database update killed partway (exit 137) runs once more before the upgrade rolls back
 	 * @version 1.55 - ?serve-upgrade and ?serve-release-notes on a site that serves no releases answer 404, not a redirect
@@ -1435,14 +1437,11 @@
 		// upgrade take effect on the very next deploy.
 		$source_published_theme_names  = array_column($source_published_themes,  'name');
 		$source_published_plugin_names = array_column($source_published_plugins, 'name');
-		$themes_to_download  = array_values(array_intersect(
-			get_installed_extension_names($live_directory . '/theme',   'theme'),
-			$source_published_theme_names
-		));
-		$plugins_to_download = array_values(array_intersect(
-			get_installed_extension_names($live_directory . '/plugins', 'plugin'),
-			$source_published_plugin_names
-		));
+		// What this site has, and whose files are missing, comes with the rest.
+		$theme_choice  = extensions_to_download($live_directory . '/theme',   'theme',  $source_published_theme_names);
+		$plugin_choice = extensions_to_download($live_directory . '/plugins', 'plugin', $source_published_plugin_names);
+		$themes_to_download  = $theme_choice['names'];
+		$plugins_to_download = $plugin_choice['names'];
 		// A site other sites upgrade from republishes only what is on its own
 		// disk, so it takes every package its source publishes, installed here
 		// or not. One it lacked would be missing from every release it serves,
@@ -1490,14 +1489,19 @@
 
 		// Summary
 		$total_themes = count($all_themes_info);
-		$themes_to_upgrade_count = count($themes_to_download) - count($taken_to_serve['theme']);
+		$themes_to_upgrade_count = count($themes_to_download) - count($taken_to_serve['theme']) - count($theme_choice['missing']);
 		$total_plugins = count($all_plugins_info);
-		$plugins_to_upgrade_count = count($plugins_to_download) - count($taken_to_serve['plugin']);
+		$plugins_to_upgrade_count = count($plugins_to_download) - count($taken_to_serve['plugin']) - count($plugin_choice['missing']);
 
 		if ($is_cli) {
 			echo "Summary: {$themes_to_upgrade_count}/{$total_themes} themes and {$plugins_to_upgrade_count}/{$total_plugins} plugins will be upgraded\n\n";
 		} else {
 			upgrade_echo("<p><strong>Summary:</strong> {$themes_to_upgrade_count}/{$total_themes} themes and {$plugins_to_upgrade_count}/{$total_plugins} plugins will be upgraded</p>");
+		}
+		foreach (array('theme' => $theme_choice['missing'], 'plugin' => $plugin_choice['missing']) as $missing_type => $missing_names) {
+			foreach ($missing_names as $missing_name) {
+				upgrade_echo("Fetching $missing_type " . htmlspecialchars($missing_name) . ' again: this site has it and its files are missing<br>');
+			}
 		}
 
 		upgrade_echo('Downloading core archive: ' . htmlspecialchars($sourceFile) . '<br>');
@@ -1925,7 +1929,11 @@
 					$detail = "The currently active theme '<strong>" . htmlspecialchars($active_theme) . "</strong>' is not included in this upgrade package. "
 						. "If the upgrade proceeds, your site would lose its theme.<br><br>"
 						. "It is not in the upgrade package and not on this site either. "
-						. "To fix: republish the upgrade with the theme selected, or switch to a theme this site has.";
+						. (in_array($active_theme, $source_published_theme_names, true)
+							? (in_array($active_theme, $themes_to_download, true)
+								? "The upgrade source has it, and downloading it failed. To fix: run the upgrade again, or switch to a theme this site has."
+								: "The upgrade source has it, but upgrades leave this theme alone on this site. To fix: put its files back by hand, or switch to a theme this site has.")
+							: "The upgrade source does not have it. To fix: publish it there, or switch to a theme this site has.");
 					upgrade_abort('UPGRADE BLOCKED: Active Theme Missing', $detail);
 				}
 			} else {
@@ -3174,6 +3182,40 @@
 			$names[] = basename(dirname($json_file));
 		}
 		return $names;
+	}
+
+	/**
+	 * The themes or plugins this site has whose folder is not there, by the
+	 * queries a container's start fetches by (_reconcile_upgradable_assets.sh).
+	 */
+	function extensions_with_files_missing($extension_dir, $type) {
+		$names = [];
+		try {
+			$rows = DbConnector::get_instance()->get_db_link()->query($type === 'theme'
+				? "SELECT thm_name FROM thm_themes WHERE thm_receives_upgrades = true AND thm_status IS DISTINCT FROM 'uninstalled' ORDER BY thm_name"
+				: "SELECT plg_name FROM plg_plugins WHERE plg_receives_upgrades = true AND plg_status IS DISTINCT FROM 'uninstalled' ORDER BY plg_name");
+			foreach ($rows->fetchAll(PDO::FETCH_COLUMN) as $name) {
+				if ((string)$name !== '' && !is_dir($extension_dir . '/' . $name)) {
+					$names[] = (string)$name;
+				}
+			}
+		} catch (Throwable $e) {
+			upgrade_echo("The {$type}s whose files are missing could not be listed, so none is fetched again: " . htmlspecialchars($e->getMessage()) . '<br>');
+		}
+		return $names;
+	}
+
+	/**
+	 * What an upgrade downloads of one type, among what the source publishes:
+	 * 'names' is all of it, those on disk and those whose files are missing,
+	 * and 'missing' the latter. A plugin's records wait for its files
+	 * (PluginManager::sync()), and a site whose active theme is missing cannot
+	 * be upgraded without it.
+	 */
+	function extensions_to_download($extension_dir, $type, array $published_names) {
+		$missing = array_values(array_intersect(extensions_with_files_missing($extension_dir, $type), $published_names));
+		$here = array_values(array_intersect(get_installed_extension_names($extension_dir, $type), $published_names));
+		return array('names' => array_merge($here, $missing), 'missing' => $missing);
 	}
 
 	/**

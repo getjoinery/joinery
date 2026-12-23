@@ -19,11 +19,15 @@
  *  - Origin rules: order-origin requires an order item, admin-origin does
  *    not; install-parameter validation (docker mode, install mode,
  *    from-backup source); defaults reproduce the order-flow behavior.
+ *  - A create that is never answered: the next pass finds the server by the
+ *    order's own name and takes it on; one that is not certainly the order's
+ *    stops it, named. Nothing is made twice and nothing is deleted.
  *  - CustomerCloudConsumer: a grant upserts the account link and flips the
  *    user's pending_connect provisions (same provider only) to ready.
  *
  * Run: php plugins/server_manager/tests/customer_cloud_provisioning_test.php
  *
+ * @version 1.15 - a create that is never answered: its server is looked for by name before another ask
  * @version 1.14 - its rows are named by harness_fixture_name(), so another run leaves them alone while this one lives
  * @version 1.13 - no root password is handed to the provider or stored; the retire cases are gone and a done provision
  *                 leaves the dashboard at once (specs/remove_emergency_root_access.md)
@@ -99,6 +103,7 @@ class CustomerCloudProvisioningTest {
 			$this->test_consumer();
 			$this->test_reverse_dns();
 			$this->test_keyless_provisioning();
+			$this->test_unanswered_create();
 			$this->test_machine_joins();
 		} catch (Exception $e) {
 			check(false, 'uncaught exception', $e->getMessage() . ' @ ' . $e->getFile() . ':' . $e->getLine());
@@ -1090,6 +1095,134 @@ class CustomerCloudProvisioningTest {
 		check($quiet_fail['reconnect'] === false, 'and a node with no provision is not a reconnect');
 	}
 
+	/** A create that had no answer: the server is looked for by its name before another is asked for. */
+	private function test_unanswered_create() {
+		section('A create that is never answered');
+		$suffix = substr(bin2hex(random_bytes(4)), 0, 8);
+		$this->suffixes[] = $suffix;
+		$utc = function ($ago) { return gmdate('Y-m-d H:i:s', time() - $ago); };
+		$seq = 0;
+		/** An order whose first ask had no answer: [probe, its cloud, the provision, its run, the name asked for]. */
+		$asked = function (string $mode = 'operator') use ($suffix, &$seq): array {
+			$fake = new NamedProbeDriver();
+			$probe = new KeylessProbeProvision();
+			$probe->fakeDriver = $fake;
+			$prov = new CustomerCloudProvision(NULL);
+			$name = 'lost' . (++$seq) . '-' . $suffix;
+			foreach (array('cvp_origin' => 'admin', 'cvp_usr_user_id' => $this->user_id, 'cvp_domain' => $name . '.example.com', 'cvp_slug' => $name,
+				'cvp_docker_mode' => 'docker', 'cvp_install_mode' => 'fresh', 'cvp_hosting_mode' => $mode, 'cvp_buyer_email' => $name . '@example.com',
+				'cvp_status' => 'ready') as $k => $v) { $prov->set($k, $v); }
+			$prov->save();
+			$fake->createRefusal = new CloudComputeException('Linode API POST linode/instances failed (0): timed out', 0);
+			$probe->probeReady($prov);
+			$prov->load();
+			$label = (string)($fake->lastCreateOpts['label'] ?? '');
+			$fake->createRefusal = null;
+			$fake->lastCreateOpts = null;
+			$looked = $fake->looked;
+			$fake->looked = array();
+			return array($probe, $fake, $prov, SiteRolloutPayload::runOf($prov), $label, $looked);
+		};
+
+		list($probe, $fake, $prov, $run, $label, $looked) = $asked();
+		check($looked === array(), 'the first ask looks for nothing: none was made before it');
+		check((string)$prov->get('cvp_status') === 'ready' && strpos((string)$prov->get('cvp_error'), 'Transient') === 0 && $label !== '',
+			'with no answer the order waits for the next pass', (string)$prov->get('cvp_error'));
+		$token = (string)$run->get('sro_sealed_run_token');
+		$fake->servers = array(array('id' => '88001', 'label' => $label, 'status' => 'running', 'created' => $utc(20), 'region' => 'us-ord'));
+		$fake->getInstanceResult = array('id' => '88001', 'ip' => '203.0.113.88', 'ipv6' => '2001:db8::88', 'status' => 'running', 'region' => 'us-ord');
+		$probe->probeReady($prov);
+		$prov->load();
+		$run->load();
+		check($fake->looked === array($label) && $fake->lastCreateOpts === null, 'the next pass looks for it by that name and makes no second one');
+		check((string)$prov->get('cvp_status') === 'booting' && (string)$prov->get('cvp_instance_id') === '88001'
+			&& (string)$prov->get('cvp_instance_ip') === '203.0.113.88' && (string)$prov->get('cvp_instance_ipv6') === '2001:db8::88'
+			&& (string)$prov->get('cvp_region') === 'us-ord' && trim((string)$prov->get('cvp_error')) === '',
+			'its id, addresses and region are recorded and the build goes on', json_encode(array($prov->get('cvp_status'), $prov->get('cvp_instance_id'), $prov->get('cvp_error'))));
+		check((int)$prov->get('cvp_sro_server_rollout_id') === (int)$run->key && (string)$run->get('sro_status') === 'booting'
+			&& (string)$run->get('sro_instance_id') === '88001', 'the run it was asked for with takes it', (string)$run->get('sro_status'));
+		check($token !== '' && (string)$run->get('sro_sealed_run_token') === $token, 'with the token that is in the server\'s first boot, not a new one');
+		$opened = (new SecretBox())->open((string)$prov->get('cvp_admin_pass_sealed'));
+		check(($opened['state'] ?? '') === 'ok' && (string)$opened['value'] !== '', 'and the first admin password from that ask is still held');
+
+		// Not in the provider's list yet, and the second ask is not answered either.
+		list($probe, $fake, $prov, $run, $label) = $asked();
+		$token = $run->unsealRunToken();
+		$run->set('sro_run_token_expires', $utc(-300));
+		$run->save();
+		$fake->createRefusal = new CloudComputeException('Linode API POST linode/instances failed (0): timed out', 0);
+		$probe->probeReady($prov);
+		$run->load();
+		check($fake->lastCreateOpts !== null && $token !== '' && $run->unsealRunToken() === $token && (string)$run->get('sro_run_token_expires') > $utc(-1800),
+			'a second ask carries the first one\'s token, for as long again', (string)$run->get('sro_run_token_expires'));
+		$fake->createRefusal = $fake->lastCreateOpts = null;
+		$fake->servers = array(array('id' => '88001', 'label' => $label, 'status' => 'running', 'created' => $utc(20), 'region' => 'us-ord'));
+		$fake->getInstanceResult = array('id' => '88001', 'ip' => '203.0.113.88', 'ipv6' => '2001:db8::88', 'status' => 'running', 'region' => 'us-ord');
+		$prov->load();
+		$probe->probeReady($prov);
+		$prov->load();
+		check((string)$prov->get('cvp_status') === 'booting' && (string)$prov->get('cvp_instance_id') === '88001' && $fake->lastCreateOpts === null,
+			'so the server either of them made can be taken', (string)$prov->get('cvp_error'));
+
+		foreach (array(
+			'none with that name' => array(),
+			'a neighbour\'s, whose name only begins the same' => array(array('id' => '88002', 'label' => 'LABEL9', 'status' => 'running', 'created' => $utc(10))),
+			'one already being deleted' => array(array('id' => '88003', 'label' => 'LABEL', 'status' => 'deleting', 'created' => $utc(10))),
+		) as $what => $servers) {
+			list($probe, $fake, $prov, $run, $label) = $asked();
+			$fake->servers = array_map(function ($s) use ($label) { $s['label'] = str_replace('LABEL', $label, $s['label']); return $s; }, $servers);
+			$probe->probeReady($prov);
+			$prov->load();
+			check($fake->lastCreateOpts !== null && (string)$prov->get('cvp_instance_id') === '77001' && $probe->lastFailReason === null,
+				$what . ': the server is asked for again', (string)$prov->get('cvp_error'));
+		}
+
+		foreach (array(
+			'one made before the order asked' => array(array('created' => $utc(3 * 86400)), null),
+			'one with no time of making' => array(array('created' => ''), null),
+			'two with that name' => array(array(), array('id' => '88005', 'status' => 'running', 'created' => $utc(5))),
+			'one whose install has ended' => array(array(), 'fail'),
+			'one whose token has run out' => array(array(), 'expire'),
+		) as $what => $case) {
+			list($probe, $fake, $prov, $run, $label) = $asked();
+			$fake->servers = array($case[0] + array('id' => '88004', 'label' => $label, 'status' => 'running', 'created' => $utc(10)));
+			if (is_array($case[1])) { $fake->servers[] = $case[1] + array('label' => $label); }
+			if ($case[1] === 'fail') { $run->failIfLive('test'); }
+			if ($case[1] === 'expire') { $run->set('sro_run_token_expires', $utc(60)); $run->save(); }
+			$probe->probeReady($prov);
+			$prov->load();
+			$why = (string)$probe->lastFailReason;
+			check($fake->lastCreateOpts === null && (string)$prov->get('cvp_status') === 'failed' && trim((string)$prov->get('cvp_instance_id')) === ''
+				&& strpos($why, '88004') !== false && strpos($why, $label) !== false && strpos($why, 'nothing was deleted') !== false,
+				$what . ': the order stops, naming it, and nothing is made', $why);
+			check($fake->deleted === array(), 'and nothing is deleted');
+		}
+		// The person deleted it at the provider and started the order again.
+		$fake->servers = array();
+		$prov->set('cvp_status', 'ready');
+		$prov->save();
+		$probe->probeReady($prov);
+		$prov->load();
+		check((string)$prov->get('cvp_instance_id') === '77001' && (string)$prov->get('cvp_status') === 'booting',
+			'started again with that server gone, it is built', (string)$prov->get('cvp_error'));
+
+		list($probe, $fake, $prov) = $asked();
+		$fake->lookRefusal = new CloudComputeException('Linode API GET linode/instances failed (502)', 502);
+		$probe->probeReady($prov);
+		$prov->load();
+		check($fake->lastCreateOpts === null && (string)$prov->get('cvp_status') === 'ready', 'a provider that cannot be asked is asked again next pass, and nothing is made',
+			(string)$prov->get('cvp_error'));
+
+		// A server deleted by a retry is no lost ask: its run had it.
+		list($probe, $fake, $prov, $run, $label) = $asked();
+		(new ServerRolloutRunner())->attachServer($run, array('id' => '88006', 'ip' => '203.0.113.86'));
+		$run->failIfLive('its install stopped');
+		$fake->servers = array(array('id' => '88006', 'label' => $label, 'status' => 'shutting_down', 'created' => $utc(10)));
+		$probe->probeReady($prov);
+		$prov->load();
+		check($fake->looked === array() && (string)$prov->get('cvp_instance_id') === '77001', 'a retry whose failed server was just deleted makes the new one at once');
+	}
+
 	private $rdns_node_ids = [];
 
 	/**
@@ -1199,6 +1332,25 @@ class KeylessProbeDriver implements CloudComputeProvider {
 	public function setReverseDns(string $instance_id, string $ip, string $hostname): array {
 		return ['ip' => $ip, 'rdns' => $hostname];
 	}
+}
+
+/** KeylessProbeDriver at a provider that lists its servers by name. */
+class NamedProbeDriver extends KeylessProbeDriver implements CloudInstancesByLabel {
+	public $servers = array();
+	public $looked = array();
+	public $deleted = array();
+	public $lookRefusal = null;
+
+	public function instancesLabelled(string $label): array {
+		$this->looked[] = $label;
+		if ($this->lookRefusal !== null) {
+			throw $this->lookRefusal;
+		}
+		return array_values(array_filter($this->servers, function ($s) use ($label) { return $s['label'] === $label; }));
+	}
+	public function listInstances(): array { return $this->servers; }
+	public function getInstanceTransfer(string $instance_id): array { throw new CloudComputeException('not used'); }
+	public function deleteInstance(string $instance_id): void { $this->deleted[] = $instance_id; }
 }
 
 /** Runs the pipeline's handlers against a fake driver, no OAuth, no network. */

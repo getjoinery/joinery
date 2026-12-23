@@ -1,6 +1,6 @@
 {
     "name": "Forum",
-    "version": "0.9.8",
+    "version": "0.9.9",
     "description": "A discussion forum: categories, topics and replies that members find and read months later, with public categories search engines can index.",
     "author": "Joinery",
     "license": "PolyForm-Noncommercial-1.0.0",
@@ -27,6 +27,9 @@
         ],
         "content_report_handler": [
             { "type": "forum_post", "class": "ForumReportHandler" }
+        ],
+        "record_kinds": [
+            { "type": "forum_post" }
         ],
         "admin_menu_count": [
             { "slug": "forum-admin-held", "class": "Forum", "method": "heldCount" }

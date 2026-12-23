@@ -144,7 +144,11 @@ saying what the hosting arrangement is, when the next date falls, and where an
 allowance is running out. While the site holds no proven backup recovery key,
 the banner is urgent and says the backups are off until the key exists, with a
 link to the Backups page (`HostedPlanNotice::backupKeyMissing()`, for the trial,
-subscribed and grace states).
+subscribed and grace states, and for a self-hosted site whose rented backup
+storage is on). The buyer is reminded by email 3 and 14 days after the hosting
+started (`HostingBuyerNotices`, template `hosting_recovery_key`), each once, while
+the site's last status check still finds no proven key; not while the site waits
+for its address, is suspended, or its hosting is cancelled or ending.
 
 ## Doctrine
 
@@ -479,6 +483,7 @@ payment and cancels the subscription.
 |---|---|
 | A charge fails | The grace period starts and the site's banner says so. It does not restart on a second failed retry — a card that never works would otherwise buy unlimited hosting. |
 | The grace ends | The instance is **shut down** by API and `hosted.deletion_required` is raised, asking a person to delete it at the provider. The notice says until when the site's backups are kept, or that none is stored and the server holds the only copy. It keeps billing until they do; that is the price of rule 4. The node's fleet backups and uptime checks are switched off in the same step, so a machine somebody turned off on purpose does not spend the next month failing runs and tripping down-alerts over the one line that is actually actionable. |
+| The grace ends, and the instance is not at the provider | Somebody deleted it there. It counts as shut down, but only when the same account answers in the same pass without listing it: the provider's name for the account matches the one on record, or, where the provider names none, the account lists another server on record in it (or none is on record). A token that reaches another account, an account that does not answer and a server being handed to its customer are problems the task's result names, and nothing is recorded. `hosted.instance_gone` tells the operator that nothing is left to delete, and the backups are kept at least as long as they normally are after a shutdown, however late the deletion was noticed. |
 | The grace ends, for a Starter site | Its host's agent stops the site's container and keeps it stopped (`hold_container`); the host and its other sites are not touched, and nothing is deleted. The site is recorded as shut down only when the host's answer says the container is stopped and held (the job's `done`, not its status): until then it stays in grace, its backups and uptime checks stay on, and its backup storage is not pruned. A hold that failed or did not take is asked for again once an hour, and said in the task's result each run. Once held, backups and uptime checks are switched off and `hosted.container_held` is raised: the container still takes a place on its host until a person removes the site. |
 | Backup storage date passes | The customer's whole prefix is pruned. Between the shutdown and this, a returning customer is recoverable — a fresh install plus restore-over-agent, with **their** recovery key. That holds only for a site with a backup stored (`NodeBackupShelf::of_site()`): everything said to the buyer and to staff asks it first. A Starter site is then marked ready to remove and `hosted.removal_ready` is raised; a person removes it with Permanently Delete Site on its node page, and its host does so only for a container it has held stopped for 55 days. Nothing removes it on its own. A late payment clears the mark. |
 | A payment arrives | Everything pending is cancelled. After a shutdown, bringing the site back is a deliberate manual step: the machine may have been deleted by then, and a signal cannot know that. For a Starter site that step is **Bring back** on its node page (see O3 below). |

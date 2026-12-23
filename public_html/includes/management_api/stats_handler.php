@@ -7,6 +7,8 @@
  * from SSH output, so the two transports populate mgn_last_status_data
  * identically.
  *
+ * @version 1.12 - a site's own backup schedule is said: its task was looked up by a column that does not exist, so
+ *                 every site read as not scheduled
  * @version 1.11 - the recovery key's state, fingerprint and public half are all the key backups seal to (root's
  *                 record where there is one), from one key_report()
  * @version 1.11 - vault_host from a CLI caller is the recorded answer
@@ -309,7 +311,7 @@ function _mgmt_stats_backup_profile($profile) {
 		$out['scheduled'] = false;
 		try {
 			$tasks = new MultiScheduledTask(array('task_class' => 'BackupRun', 'deleted' => false),
-				array('sct_id' => 'DESC'), 1, 0);
+				array('sct_scheduled_task_id' => 'DESC'), 1, 0);
 			$tasks->load();
 			foreach ($tasks as $task) {
 				$out['scheduled'] = (bool)$task->get('sct_is_active');

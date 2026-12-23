@@ -2,8 +2,10 @@
  * /profile/calendar: import and download, the entry form dialog, occurrence
  * scope, and a protection change carried on (views/profile/calendar.php).
  *
- * #calendar-page-config: { tz, back_url, occurrence_date, level_remaining }.
+ * #calendar-page-config: { tz, back_url, occurrence_date, level_remaining,
+ * new_entry_date, viewer }.
  *
+ * @version 1.1 - "More options" takes what was typed along to the full form; the view popover says when an entry is cancelled or tentative
  * @version 1.0
  */
 (function(){
@@ -140,6 +142,51 @@
         formDialog.showModal();
     }
 
+    // =========================================================================
+    // "More options": what was typed in the create popover comes along to the
+    // full form through this tab's own storage. A title is private, so it never
+    // goes into the address. Read once and gone, whichever calendar page opens
+    // next; a new entry started any other way is empty.
+    // =========================================================================
+    var CARRY_KEY = 'calNewEntry';
+
+    function carryToFullForm(typed){
+        typed.viewer = CAL.viewer;
+        try { sessionStorage.setItem(CARRY_KEY, JSON.stringify(typed)); } catch (e) { /* no storage: the form opens on the date alone */ }
+    }
+
+    // The form's times are half-hour lists; a 9:15 typed in the popover is added.
+    function chooseTime(select, time){
+        if (!select || !time) { return; }
+        var value = time.slice(0, 5) + ':00';
+        var options = Array.prototype.slice.call(select.querySelectorAll('option'));
+        if (!options.some(function(o){ return o.value === value; })) {
+            var hour = parseInt(value, 10);
+            var added = document.createElement('option');
+            added.value = value;
+            added.textContent = ((hour % 12) || 12) + value.slice(2, 5) + (hour < 12 ? ' AM' : ' PM');
+            select.insertBefore(added, options.filter(function(o){ return o.value > value; })[0] || null);
+        }
+        select.value = value;
+    }
+
+    (function(){
+        var typed = null;
+        try {
+            typed = JSON.parse(sessionStorage.getItem(CARRY_KEY) || 'null');
+            sessionStorage.removeItem(CARRY_KEY);
+        } catch (e) { /* no storage, nothing carried */ }
+        if (!typed || !fullForm || typed.viewer !== CAL.viewer || typed.date !== CAL.new_entry_date) { return; }
+        var field = function(name){ return fullForm.querySelector('[name="' + name + '"]'); };
+        field('entry_title').value = typed.title;
+        field('entry_location').value = typed.location;
+        // Before the form's show/hide rules start (DOMContentLoaded), which read the box.
+        field('entry_all_day').checked = typed.all_day;
+        field('entry_blocks').checked = typed.blocks;
+        chooseTime(field('entry_start'), typed.start);
+        chooseTime(field('entry_end'), typed.end);
+    })();
+
     // Occurrence edit: the first submit is stopped here and the question asked
     // on top; the choice fills the hidden scope field and requestSubmit() runs
     // the real submit (validator included). The submit event fires again on
@@ -210,6 +257,7 @@
     var timesEl  = document.getElementById('cal-pop-times');
     var allDayEl = form ? form.querySelector('[name="entry_all_day"]') : null;
     var viewed   = null;   // the feed item currently shown in view mode
+    var STATUS_WORDS = { cancelled: 'Cancelled', tentative: 'Tentative' };
 
     if (form) { form.submit = function(){}; }
 
@@ -314,6 +362,7 @@
         viewed = it;
         titleEl.textContent = it.title || 'Busy';
         setLine('cal-popup-when', whenText(it));
+        setLine('cal-popup-status', STATUS_WORDS[it.status]);
         setLine('cal-popup-zone', zoneText(it));
         setLine('cal-popup-repeats', '');
         setLine('cal-popup-location', it.location || '');
@@ -472,6 +521,15 @@
     });
 
     moreBtn.addEventListener('click', function(){
+        carryToFullForm({
+            date:     getField('entry_date'),
+            title:    getField('entry_title'),
+            all_day:  !!getField('entry_all_day'),
+            start:    getField('entry_start'),
+            end:      getField('entry_end'),
+            location: getField('entry_location'),
+            blocks:   !!getField('entry_blocks')
+        });
         window.location.href = '/profile/calendar?d=' + encodeURIComponent(getField('entry_date'));
     });
 

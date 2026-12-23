@@ -17,6 +17,8 @@
  *   declares $ab_testable (unseal_daemon.md C3)
  * @version 1.4 - a panel action returns to the page it was posted from; it no longer
  *   follows a posted abtest_redirect, which no form sent and which named any URL
+ * @version 1.7 - pages only: a block has no test. A finished test no longer keeps its page from another; its result
+ *   stays on the panel, and nothing changes it
  * @version 1.6 - in the Joinery Pages plugin
  * @version 1.5 - the Delete variant confirm is a type="button" the kit submits, so it never posts unasked
  */
@@ -60,6 +62,11 @@ class AbTest extends SystemBase {
 	 * SessionControl::save_visitor_event() after its bot filter passes.
 	 */
 	private static $request_assignments = array();
+
+	/** Whether $entity_class is a model whose rows can be tested. A test of any other class does not run. */
+	public static function can_test($entity_class): bool {
+		return class_exists($entity_class) && !empty($entity_class::$ab_testable);
+	}
 
 	// ---- Runtime: variant selection + rendering hook ------------------------
 
@@ -187,8 +194,8 @@ class AbTest extends SystemBase {
 	 *
 	 * Trials: one per stashed (test_id, variant_id) for this request.
 	 * Rewards: for every active test whose abx_conversion_event_type matches
-	 *          $vse_type, increments the cookied variant (if it belongs to
-	 *          that test).
+	 *          $vse_type and whose entity can be tested, increments the cookied
+	 *          variant (if it belongs to that test).
 	 */
 	public static function flush_request_accounting($vse_type) {
 		$dblink = DbConnector::get_instance()->get_db_link();
@@ -214,7 +221,7 @@ class AbTest extends SystemBase {
 		if ($vse_type <= 0) return;
 
 		try {
-			$sql = 'SELECT abx_ab_test_id
+			$sql = 'SELECT abx_ab_test_id, abx_entity_type
 					  FROM abx_ab_tests
 					 WHERE abx_status = ?
 					   AND abx_delete_time IS NULL
@@ -230,7 +237,7 @@ class AbTest extends SystemBase {
 		foreach ($test_rows as $row) {
 			$test_id = (int)$row['abx_ab_test_id'];
 			$cookie_name = 'ab_' . $test_id;
-			if (empty($_COOKIE[$cookie_name])) continue;
+			if (empty($_COOKIE[$cookie_name]) || !self::can_test($row['abx_entity_type'])) continue;
 			$variant_id = (int)$_COOKIE[$cookie_name];
 			if ($variant_id <= 0) continue;
 
@@ -250,9 +257,10 @@ class AbTest extends SystemBase {
 	// ---- Lookups ------------------------------------------------------------
 
 	/**
-	 * Find the non-deleted test attached to a given entity, if any. Returns
-	 * the test regardless of status (draft/active/paused/crowned); callers
-	 * decide how to react based on abx_status.
+	 * Find the newest non-deleted test attached to a given entity, if any.
+	 * Returns the test regardless of status (draft/active/paused/crowned);
+	 * callers decide how to react based on abx_status. Every older one is
+	 * crowned: a new test starts only once the last one has a winner.
 	 */
 	public static function get_active_test_for_entity($entity_class, $entity_id) {
 		$dblink = DbConnector::get_instance()->get_db_link();
@@ -291,7 +299,7 @@ class AbTest extends SystemBase {
 
 		$class = $test->get('abx_entity_type');
 		// The row names the class built below: only a model that opted in.
-		if (!class_exists($class) || empty($class::$ab_testable)) return;
+		if (!self::can_test($class)) return;
 		$entity_id = (int)$test->get('abx_entity_id');
 		$entity = new $class($entity_id, true);
 		if (!$entity->key) return;
@@ -317,7 +325,7 @@ class AbTest extends SystemBase {
 	 */
 	public static function invalidate_cache_for_test(AbTest $test) {
 		$class = $test->get('abx_entity_type');
-		if (!class_exists($class) || empty($class::$ab_testable)) {
+		if (!self::can_test($class)) {
 			StaticPageCache::clearAll();
 			return;
 		}
@@ -371,7 +379,8 @@ class MultiAbTest extends SystemMultiBase {
  *
  * Handles its own POST actions (create, edit, delete variants; activate / pause /
  * crown / reset counters; create test) so the host page does not have to know
- * anything about the framework.
+ * anything about the framework. A test with a winner is finished: its result is
+ * shown, no action changes it, and another test can be started.
  */
 class AbTestVersionsPanel {
 
@@ -379,8 +388,7 @@ class AbTestVersionsPanel {
 	 * The public entry point. Handles POST → redirect and then renders the panel.
 	 */
 	public static function render($entity_class, $entity_id) {
-		if (!class_exists($entity_class)) return;
-		if (empty($entity_class::$ab_testable)) return;
+		if (!AbTest::can_test($entity_class)) return;
 
 		$entity_id = (int)$entity_id;
 		if ($entity_id <= 0) return;
@@ -414,15 +422,24 @@ class AbTestVersionsPanel {
 		}
 		echo '</div><div class="card-body">';
 
-		self::render_shared_entity_disclosure($entity);
+		if (!empty($_SESSION['abtest_flash_error'])) {
+			echo '<div class="alert alert-danger">' . htmlspecialchars($_SESSION['abtest_flash_error']) . '</div>';
+			unset($_SESSION['abtest_flash_error']);
+		}
 
-		if (!$test) {
-			self::render_start_form($entity_class, $entity_id);
+		if (!$test || self::is_finished($test)) {
+			self::render_start_form($entity_class, $entity_id, $test);
 		} else {
 			self::render_test_panel($entity_class, $entity_id, $test, $entity);
 		}
+		self::render_finished_tests($entity_class, $entity_id);
 
 		echo '</div></div>';
+	}
+
+	/** A test with a winner is finished. */
+	protected static function is_finished(AbTest $test): bool {
+		return $test->get('abx_status') === AbTest::STATUS_CROWNED;
 	}
 
 	// ---- POST routing -------------------------------------------------------
@@ -432,6 +449,13 @@ class AbTestVersionsPanel {
 		$test = AbTest::get_active_test_for_entity($entity_class, $entity_id);
 
 		try {
+			// Every action but a start is on the test the page showed. One left
+			// open while that test was finished must not change its result, nor
+			// the test started since.
+			if ($action !== 'create_test'
+				&& (!$test || self::is_finished($test) || (int)($_POST['abtest_test_id'] ?? 0) !== (int)$test->key)) {
+				throw new Exception('That test is finished. Nothing was changed.');
+			}
 			switch ($action) {
 				case 'create_test':
 					self::action_create_test($entity_class, $entity_id);
@@ -475,7 +499,7 @@ class AbTestVersionsPanel {
 
 	protected static function action_create_test($entity_class, $entity_id) {
 		$existing = AbTest::get_active_test_for_entity($entity_class, $entity_id);
-		if ($existing) return; // idempotent — one live test per entity
+		if ($existing && !self::is_finished($existing)) return; // idempotent — one live test per entity
 		$test = new AbTest(null);
 		$test->set('abx_entity_type', $entity_class);
 		$test->set('abx_entity_id', $entity_id);
@@ -580,9 +604,9 @@ class AbTestVersionsPanel {
 	}
 
 	/**
-	 * For JSON-typed testable fields (pag_component_layout, pac_config, etc.),
-	 * the admin form submits a JSON string which we decode once so the value
-	 * stored in abv_overrides is a real array — not a double-encoded string.
+	 * For JSON-typed testable fields (pag_component_layout), the admin form
+	 * submits a JSON string which we decode once so the value stored in
+	 * abv_overrides is a real array — not a double-encoded string.
 	 */
 	protected static function maybe_decode_json($entity_class, $field, $raw_value) {
 		$spec = $entity_class::$field_specifications[$field] ?? null;
@@ -606,43 +630,31 @@ class AbTestVersionsPanel {
 		}
 	}
 
-	protected static function render_shared_entity_disclosure($entity) {
-		if (!method_exists($entity, 'get_test_contexts')) return;
-		$contexts = $entity->get_test_contexts();
-		if (!is_array($contexts) || empty($contexts)) return;
-
-		if (count($contexts) === 1) {
-			echo '<p class="text-muted small mb-3">Appears on: ';
-			echo '<a href="' . htmlspecialchars($contexts[0]['url']) . '">' . htmlspecialchars($contexts[0]['label']) . '</a>';
-			echo '</p>';
-			return;
-		}
-
-		echo '<div class="alert alert-warning">';
-		echo '<strong>This component appears on multiple pages:</strong><ul class="mb-0">';
-		foreach ($contexts as $ctx) {
-			echo '<li><a href="' . htmlspecialchars($ctx['url']) . '">' . htmlspecialchars($ctx['label']) . '</a></li>';
-		}
-		echo '</ul>';
-		echo '<small>Launching a test will affect all of them.</small>';
-		echo '</div>';
-	}
-
-	protected static function render_start_form($entity_class, $entity_id) {
-		echo '<p>No A/B test attached to this entity yet.</p>';
+	protected static function render_start_form($entity_class, $entity_id, ?AbTest $last = null) {
+		echo '<p>' . ($last ? 'The last test has a winner. You can start another.' : 'No A/B test yet.') . '</p>';
 		echo '<form method="post">';
 		self::hidden_keys($entity_class, $entity_id);
 		echo '<input type="hidden" name="abtest_action" value="create_test">';
-		echo '<button type="submit" class="btn btn-sm btn-primary">Start A/B test</button>';
+		echo '<button type="submit" class="btn btn-sm btn-primary">' . ($last ? 'Start another A/B test' : 'Start A/B test') . '</button>';
 		echo '</form>';
 	}
 
-	protected static function render_test_panel($entity_class, $entity_id, AbTest $test, $entity) {
-		if (!empty($_SESSION['abtest_flash_error'])) {
-			echo '<div class="alert alert-danger">' . htmlspecialchars($_SESSION['abtest_flash_error']) . '</div>';
-			unset($_SESSION['abtest_flash_error']);
+	/** Each finished test's result, newest first, to read only. */
+	protected static function render_finished_tests($entity_class, $entity_id) {
+		$finished = new MultiAbTest(
+			['entity_type' => $entity_class, 'entity_id' => (int)$entity_id, 'status' => AbTest::STATUS_CROWNED, 'deleted' => false],
+			['abx_ab_test_id' => 'DESC']
+		);
+		foreach ($finished as $test) {
+			$variants = new MultiAbTestVariant(
+				['test_id' => (int)$test->key, 'deleted' => false],
+				['abv_variant_id' => 'ASC']
+			);
+			self::render_leaderboard($test, $variants, $entity_class);
 		}
+	}
 
+	protected static function render_test_panel($entity_class, $entity_id, AbTest $test, $entity) {
 		// Variants
 		$variants = new MultiAbTestVariant(
 			['test_id' => (int)$test->key, 'deleted' => false],
@@ -661,15 +673,15 @@ class AbTestVersionsPanel {
 		echo '<div class="mb-3">';
 
 		if ($status === AbTest::STATUS_DRAFT || $status === AbTest::STATUS_PAUSED) {
-			echo self::action_form($entity_class, $entity_id, 'activate', 'Activate', 'btn-success btn-sm me-2');
+			echo self::action_form($entity_class, $entity_id, $test, 'activate', 'Activate', 'btn-success btn-sm me-2');
 		}
 		if ($status === AbTest::STATUS_ACTIVE) {
-			echo self::action_form($entity_class, $entity_id, 'pause', 'Pause', 'btn-warning btn-sm me-2');
+			echo self::action_form($entity_class, $entity_id, $test, 'pause', 'Pause', 'btn-warning btn-sm me-2');
 		}
 
-		if ($status !== AbTest::STATUS_CROWNED && $variants->count() > 0) {
+		if ($variants->count() > 0) {
 			echo '<form method="post" class="d-inline-block me-2" data-jy-confirm="Crown this variant? This copies its values onto the parent entity and ends the test.">';
-			self::hidden_keys($entity_class, $entity_id);
+			self::hidden_keys($entity_class, $entity_id, $test);
 			echo '<input type="hidden" name="abtest_action" value="crown">';
 			echo '<div class="input-group input-group-sm">';
 			echo '<select name="winner_abv_variant_id" class="form-select form-select-sm" required>';
@@ -686,7 +698,7 @@ class AbTestVersionsPanel {
 		}
 
 		echo '<form method="post" class="d-inline-block" data-jy-confirm="Zero trials and rewards for every variant of this test?">';
-		self::hidden_keys($entity_class, $entity_id);
+		self::hidden_keys($entity_class, $entity_id, $test);
 		echo '<input type="hidden" name="abtest_action" value="reset_counters">';
 		echo '<button type="submit" class="btn btn-outline-secondary btn-sm">Reset Counters</button>';
 		echo '</form>';
@@ -694,8 +706,9 @@ class AbTestVersionsPanel {
 		echo '</div>';
 	}
 
-	protected static function render_leaderboard(AbTest $test, $variants) {
-		echo '<h6 class="mt-3">Leaderboard</h6>';
+	/** The variants' counts. $finished_class, the entity's class, draws a finished test's: when it ended, and what each variant changed. */
+	protected static function render_leaderboard(AbTest $test, $variants, $finished_class = null) {
+		echo '<h6 class="mt-3">' . ($finished_class ? 'Finished ' . htmlspecialchars($test->get_local('abx_update_time', 'M j, Y')) : 'Leaderboard') . '</h6>';
 		if ($variants->count() === 0) {
 			echo '<p class="text-muted">No variants yet.</p>';
 			return;
@@ -729,6 +742,10 @@ class AbTestVersionsPanel {
 			echo '<td>' . htmlspecialchars($name);
 			if ($is_winner) echo ' <span class="badge bg-primary">Winner</span>';
 			elseif ($is_leader) echo ' <span class="badge bg-success">Leader</span>';
+			foreach ($finished_class ? (array)$v->get_json_decoded('abv_overrides') : [] as $field => $value) {
+				echo '<br><small class="text-muted">' . htmlspecialchars(self::field_label($finished_class, $field) . ': '
+					. (is_array($value) ? json_encode($value) : $value)) . '</small>';
+			}
 			echo '</td>';
 			echo '<td class="text-end">' . (int)$v->get('abv_trials') . '</td>';
 			echo '<td class="text-end">' . (int)$v->get('abv_rewards') . '</td>';
@@ -758,7 +775,7 @@ class AbTestVersionsPanel {
 
 		echo '<div class="card mb-2"><div class="card-body py-2">';
 		echo '<form method="post">';
-		self::hidden_keys($entity_class, $entity_id);
+		self::hidden_keys($entity_class, $entity_id, $test);
 		echo '<input type="hidden" name="abtest_action" value="save_variant">';
 		if ($is_edit) echo '<input type="hidden" name="abv_variant_id" value="' . (int)$variant->key . '">';
 
@@ -774,7 +791,7 @@ class AbTestVersionsPanel {
 		foreach ($fields as $field) {
 			$has_override = array_key_exists($field, $overrides);
 			$stored = $has_override ? $overrides[$field] : null;
-			$label = ucwords(str_replace('_', ' ', preg_replace('/^' . preg_quote($entity_class::$prefix ?? '', '/') . '_/', '', $field)));
+			$label = self::field_label($entity_class, $field);
 			$field_spec = $entity_class::$field_specifications[$field] ?? [];
 			$field_type = $field_spec['type'] ?? '';
 			$display_value = is_array($stored) || is_object($stored) ? json_encode($stored, JSON_PRETTY_PRINT) : ($stored ?? '');
@@ -798,10 +815,15 @@ class AbTestVersionsPanel {
 		echo '</form></div></div>';
 	}
 
+	/** A field's name as the panel shows it: pag_component_layout is Component Layout. */
+	protected static function field_label($entity_class, $field) {
+		return ucwords(str_replace('_', ' ', preg_replace('/^' . preg_quote($entity_class::$prefix ?? '', '/') . '_/', '', $field)));
+	}
+
 	protected static function render_settings($entity_class, $entity_id, AbTest $test) {
 		echo '<details class="mt-3"><summary class="text-muted small">Test settings</summary>';
 		echo '<form method="post" class="mt-2">';
-		self::hidden_keys($entity_class, $entity_id);
+		self::hidden_keys($entity_class, $entity_id, $test);
 		echo '<input type="hidden" name="abtest_action" value="save_settings">';
 
 		$conversion_type = $test->get('abx_conversion_event_type');
@@ -833,19 +855,22 @@ class AbTestVersionsPanel {
 		echo '</form></details>';
 	}
 
-	protected static function action_form($entity_class, $entity_id, $action, $label, $button_class) {
+	protected static function action_form($entity_class, $entity_id, AbTest $test, $action, $label, $button_class) {
 		$out = '<form method="post" class="d-inline-block">';
 		$out .= '<input type="hidden" name="abtest_entity_class" value="' . htmlspecialchars($entity_class) . '">';
 		$out .= '<input type="hidden" name="abtest_entity_id" value="' . (int)$entity_id . '">';
+		$out .= '<input type="hidden" name="abtest_test_id" value="' . (int)$test->key . '">';
 		$out .= '<input type="hidden" name="abtest_action" value="' . htmlspecialchars($action) . '">';
 		$out .= '<button type="submit" class="btn ' . $button_class . '">' . htmlspecialchars($label) . '</button>';
 		$out .= '</form>';
 		return $out;
 	}
 
-	protected static function hidden_keys($entity_class, $entity_id) {
+	/** The fields every form of the panel posts: the entity, and the test the form is about. */
+	protected static function hidden_keys($entity_class, $entity_id, ?AbTest $test = null) {
 		echo '<input type="hidden" name="abtest_entity_class" value="' . htmlspecialchars($entity_class) . '">';
 		echo '<input type="hidden" name="abtest_entity_id" value="' . (int)$entity_id . '">';
+		if ($test) echo '<input type="hidden" name="abtest_test_id" value="' . (int)$test->key . '">';
 	}
 }
 ?>

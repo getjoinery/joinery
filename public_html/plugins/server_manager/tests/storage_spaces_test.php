@@ -27,9 +27,15 @@
  *     retention keeps a draining space until the active one holds a finished
  *     run, then prunes it and keeps the ledger rows, marked
  *   - a target's refusals name the owners of its spaces
+ *   - what counts as a backup in a node's retention: only one whose files are
+ *     all in the listing releases an older one, by the newest verify of it,
+ *     and only one that could replace it; each old space is let go by what
+ *     it holds
  *
  * Run: php plugins/server_manager/tests/storage_spaces_test.php
  *
+ * @version 1.5 - a node's backups are judged by what is there, by the last verify of each and by type: a deleted verified
+ *                copy, leftovers of a delete, 250 newer verifies, a later failure, and two old spaces
  * @version 1.4 - its rows are named by harness_fixture_name(), so another run leaves them alone while this one lives
  * @version 1.3 - an owner has one active space: opening one active on another target drains the other
  * @version 1.2 - a verified chain in a space that cannot be listed still sets the floor
@@ -89,6 +95,29 @@ $put = function (string $bucket, string $key, string $bytes = 'x') use ($creds) 
 };
 $has = function (string $bucket, string $key) use ($fx) {
 	return in_array($bucket . '/' . $key, s3fx_keys($fx), true);
+};
+/** A chain's manifest naming $files (name => bytes), as retention reads it. */
+$manifest_of = function (string $chain, array $files): string {
+	$artifacts = array();
+	foreach ($files as $name => $bytes) { $artifacts[] = array('name' => $name, 'bytes' => $bytes); }
+	return json_encode(array('version' => 1, 'chain_id' => $chain, 'envelope' => array('v' => 1), 'runs' => array(array('seq' => 0, 'artifacts' => $artifacts))));
+};
+/** Store a whole chain, one archive and a manifest naming it, in the folder $dir. */
+$put_chain = function (string $bucket, string $dir, string $manifest = 'manifest.json') use ($put, $manifest_of) {
+	$put($bucket, $dir . '/files-0000.tar.gz.enc');
+	$put($bucket, $dir . '/' . $manifest, $manifest_of(basename($dir), array('files-0000.tar.gz.enc' => 1)));
+};
+/** What a verify in the space the node backs up to has proven, by the space's own listing. */
+$proven = function ($node, StorageSpace $space) {
+	list(, $c, $bucket) = $space->reach();
+	$base = $space->base() . 'manager/';
+	$objects = S3Signer::list($c, $bucket, $base);
+	return FleetBackupRetention::active_verified($node, $space, FleetBackupRetention::group($objects, $base),
+		function (string $name) use ($objects, $base, $space, $c, $bucket) {
+			$present = array();
+			foreach ($objects as $o) { if (dirname($o['key']) === $base . $name) { $present[basename($o['key'])] = $o['size']; } }
+			return FleetBackupRetention::is_whole($name, $present, $base . $name . '/', (int)$space->key, FleetBackupRetention::shelf_reader($c, $bucket)) === true;
+		});
 };
 
 $a = $make_target('A', 'spa');
@@ -176,11 +205,10 @@ $old1 = 'chain-20200101_000000';
 $old2 = 'chain-20200201_000000';
 $new1 = 'chain-' . gmdate('Ymd_His', time() - 86400);
 foreach (array($old1, $old2) as $c) {
-	$put('spa', $sa->base() . 'manager/' . $c . '/manifest.json', '{}');
-	$put('spa', $sa->base() . 'manager/' . $c . '/files-0000.tar.gz.enc');
+	$put_chain('spa', $sa->base() . 'manager/' . $c);
 }
 $put('spa', $sa->base() . 'manager/objects/epoch-20200101_000000/envelope.json', '{}');
-$put('spb', $sb->base() . 'manager/' . $new1 . '/manifest.json', '{}');
+$put_chain('spb', $sb->base() . 'manager/' . $new1);
 
 // The site's own newest backup, verified from the Backups tab: nothing of ours was opened.
 $site_verify = new ManagementJob(NULL);
@@ -194,7 +222,7 @@ $site_verify->set('mjb_completed_time', gmdate('Y-m-d H:i:s'));
 $site_verify->save();
 harness_register_row('mjb_management_jobs', 'mjb_management_job_id', $site_verify->key);
 check(FleetBackupRetention::verified_chains($node) === array(), 'a verify of the site\'s own backup protects none of ours');
-check(!FleetBackupRetention::active_verified($node, $sb), 'nor does it let the draining space go');
+check($proven($node, $sb) === '', 'nor does it let the draining space go');
 
 $r = FleetBackupRetention::prune($node, 7);
 check($r['error'] === '' && $r['listed'] && (int)$r['space']->key === (int)$sb->key, 'the pass lists every space, the active one reported', $r['error']);
@@ -210,7 +238,7 @@ $job->set('mjb_result', json_encode(array('verify_status' => 'pass', 'level' => 
 $job->set('mjb_completed_time', gmdate('Y-m-d H:i:s'));
 $job->save();
 harness_register_row('mjb_management_jobs', 'mjb_management_job_id', $job->key);
-check(FleetBackupRetention::active_verified($node, $sb), 'a passed verify naming the active space counts');
+check($proven($node, $sb) === 'project', 'a passed verify naming the active space counts');
 
 // A day on: the pass before already found the oldest chain surplus (BackupSafety, F3).
 $r = FleetBackupRetention::prune($node, 7, null, time() + 21 * 3600);
@@ -220,7 +248,7 @@ check($has('spb', $sb->base() . 'manager/' . $new1 . '/manifest.json'), 'the act
 check((new StorageSpace($sa->key, TRUE))->is_draining(), 'a draining space that still holds a kept point is not retired');
 
 $new0 = 'chain-' . gmdate('Ymd_His', time() - 10 * 86400);
-$put('spb', $sb->base() . 'manager/' . $new0 . '/manifest.json', '{}');
+$put_chain('spb', $sb->base() . 'manager/' . $new0);
 $r = FleetBackupRetention::prune($node, 7, null, time() + 22 * 3600);
 check($has('spa', $sa->base() . 'manager/' . $old2 . '/manifest.json'), 'a point newly found surplus waits a day');
 check(isset((new StorageSpace($sa->key, TRUE))->surplus_listed()[$old2]), 'and its space records it as found surplus');
@@ -275,7 +303,7 @@ check(($ids['chain-20250101_000000'] ?? 0) === (int)$adopted->key,
 // ── A customer's ledger across its spaces ───────────────────────────────
 section('A customer\'s ledger: each space against its own target');
 $ta = $track(StorageSpace::open($a, StorageSpace::OWNER_TENANT, (int)$tenant->key, 't' . (int)$tenant->key));
-$x_key = $ta->base() . 'site/chain-20260101_000000/db';
+$x_key = $ta->base() . 'site/chain-20260101_000000/manifest.json';
 $put('spa', $x_key, str_repeat('a', 11));
 $x = new ShelfObject(NULL);
 $x->set('svo_svt_service_tenant_id', (int)$tenant->key);
@@ -288,8 +316,9 @@ $x->save();
 harness_register_row('svo_shelf_objects', 'svo_shelf_object_id', $x->key);
 
 $tb = $track(StorageSpace::move(StorageSpace::OWNER_TENANT, (int)$tenant->key, $b));
-$y_key = $tb->base() . 'site/chain-20260201_000000/db';
-$put('spb', $y_key, str_repeat('b', 5));
+$y_key = $tb->base() . 'site/chain-20260201_000000/manifest.json';
+$y_body = $manifest_of('chain-20260201_000000', array('manifest.json' => 0));
+$put('spb', $y_key, $y_body);
 $why = '';
 try { ShelfBroker::beginRun($tenant, 'site', 'chain-20260101_000000', array(array('name' => 'chain-20260101_000000/more', 'bytes' => 1))); }
 catch (ShelfBrokerException $e) { $why = $e->getMessage(); }
@@ -302,8 +331,8 @@ $xl = ShelfObject::forKey((int)$ta->key, $x_key);
 $yl = ShelfObject::forKey((int)$tb->key, $y_key);
 if ($yl) { harness_register_row('svo_shelf_objects', 'svo_shelf_object_id', $yl->key); }
 check($xl !== null, 'the draining space\'s row is kept: its own bucket lists it');
-check($yl !== null && (int)$yl->get('svo_bytes') === 5, 'an object in the new space is adopted there at its listed size');
-check(ShelfObject::completedBytes((int)$tenant->key) === 16, 'the figure counts both spaces');
+check($yl !== null && (int)$yl->get('svo_bytes') === strlen($y_body), 'an object in the new space is adopted there at its listed size');
+check(ShelfObject::completedBytes((int)$tenant->key) === 11 + strlen($y_body), 'the figure counts both spaces');
 check($has('spa', $x_key), 'with no finished run in the new space, the old chain is kept whole');
 
 $run = new ShelfRun(NULL);
@@ -314,14 +343,14 @@ $run->set('svr_base_key', $tb->base() . 'site/');
 $run->set('svr_state', ShelfRun::STATE_FINISHED);
 $run->save();
 harness_register_row('svr_shelf_runs', 'svr_shelf_run_id', $run->key);
-check(!ServiceTenantWatch::holds_verified_run(new StorageSpace($tb->key, TRUE)),
+check(ServiceTenantWatch::holds_verified_run(new StorageSpace($tb->key, TRUE)) === '',
 	'a finished run that stored nothing does not release the old space');
 $yl->set('svo_svr_shelf_run_id', (int)$run->key);
 $yl->save();
-check(!ServiceTenantWatch::holds_verified_run(new StorageSpace($tb->key, TRUE)),
+check(ServiceTenantWatch::holds_verified_run(new StorageSpace($tb->key, TRUE)) === '',
 	'nor does one that stored something, until the site reports it verified');
 ShelfBroker::verifiedRun(new ServiceTenant($tenant->key, TRUE), (int)$run->key);
-check(ServiceTenantWatch::holds_verified_run(new StorageSpace($tb->key, TRUE)), 'a verified run in the new space does');
+check(ServiceTenantWatch::holds_verified_run(new StorageSpace($tb->key, TRUE)) === 'project', 'a verified run in the new space does');
 $tenant = new ServiceTenant($tenant->key, TRUE);
 $tenant->set('svt_reconciled_time', gmdate('Y-m-d H:i:s'));
 $tenant->save();
@@ -366,9 +395,9 @@ $n3a = new StorageSpace($n3a->key, TRUE);
 $a35 = 'chain-' . gmdate('Ymd_His', time() - 35 * 86400);
 $b45 = 'chain-' . gmdate('Ymd_His', time() - 45 * 86400);
 $b01 = 'chain-' . gmdate('Ymd_His', time() - 86400);
-$put('spa', $n3a->base() . 'manager/' . $a35 . '/manifest.json', '{}');
-$put('spb', $n3b->base() . 'manager/' . $b45 . '/manifest.json', '{}');
-$put('spb', $n3b->base() . 'manager/' . $b01 . '/manifest.json', '{}');
+$put_chain('spa', $n3a->base() . 'manager/' . $a35);
+$put_chain('spb', $n3b->base() . 'manager/' . $b45);
+$put_chain('spb', $n3b->base() . 'manager/' . $b01);
 $put('spa', $n3a->base() . 'site/chain-20260101_000000/manifest.json', '{}');
 $v3 = new ManagementJob(NULL);
 $v3->set('mjb_mgn_managed_node_id', (int)$node3->key);
@@ -394,7 +423,7 @@ $v30 = 'chain-' . gmdate('Ymd_His', time() - 30 * 86400);
 $b20 = 'chain-' . gmdate('Ymd_His', time() - 20 * 86400);
 $b10 = 'chain-' . gmdate('Ymd_His', time() - 10 * 86400);
 $b1  = 'chain-' . gmdate('Ymd_His', time() - 86400);
-foreach (array($b20, $b10, $b1) as $c) { $put('spb', $n4b->base() . 'manager/' . $c . '/manifest.json', '{}'); }
+foreach (array($b20, $b10, $b1) as $c) { $put_chain('spb', $n4b->base() . 'manager/' . $c); }
 $v4 = new ManagementJob(NULL);
 $v4->set('mjb_mgn_managed_node_id', (int)$node4->key);
 $v4->set('mjb_job_type', 'verify_backup');
@@ -414,7 +443,7 @@ check($has('spb', $n4b->base() . 'manager/' . $b20 . '/manifest.json'),
 section('Evidence from before a space was given back does not release anything');
 StorageSpace::move(StorageSpace::OWNER_NODE, (int)$node3->key, $a);
 StorageSpace::move(StorageSpace::OWNER_NODE, (int)$node3->key, $b);
-check(!FleetBackupRetention::active_verified($node3, StorageSpace::active_for(StorageSpace::OWNER_NODE, (int)$node3->key)),
+check($proven($node3, StorageSpace::active_for(StorageSpace::OWNER_NODE, (int)$node3->key)) === '',
 	'a verify from an earlier time on the target does not count once the node comes back to it');
 
 section('A space is retired only once its whole folder is empty');
@@ -437,7 +466,7 @@ $lkeys = array();
 foreach (array($l45, $l30, $l01) as $c) {
 	foreach (array('manifest-0000.json', 'data-0000.tar.gz.enc') as $name) {
 		$f = tempnam(sys_get_temp_dir(), 'sps');
-		file_put_contents($f, $c . $name);
+		file_put_contents($f, strpos($name, 'manifest') === 0 ? $manifest_of($c, array('data-0000.tar.gz.enc' => strlen($c . 'data-0000.tar.gz.enc'))) : $c . $name);
 		S3Signer::put_file($lt->write_credentials(), 'spl', '/' . $n5->base() . 'manager/' . $c . '/' . $name, $f);
 		@unlink($f);
 		$lkeys[$c][] = $n5->base() . 'manager/' . $c . '/' . $name;
@@ -482,7 +511,7 @@ $skeys = array();
 foreach (array($s45, $s30, $s01) as $c) {
 	foreach (array('data-0000.tar.gz.enc', 'manifest-0000.json') as $name) {
 		$f = tempnam(sys_get_temp_dir(), 'sps');
-		file_put_contents($f, $c . $name);
+		file_put_contents($f, strpos($name, 'manifest') === 0 ? $manifest_of($c, array('data-0000.tar.gz.enc' => strlen($c . 'data-0000.tar.gz.enc'))) : $c . $name);
 		S3Signer::put_file($st->get_credentials(), 'sps', '/' . $n_h->base() . 'manager/' . $c . '/' . $name, $f);
 		@unlink($f);
 		$skeys[$c][] = $n_h->base() . 'manager/' . $c . '/' . $name;
@@ -540,5 +569,219 @@ check((int)$n6a2->key === (int)$n6a->key && $n6a2->is_active() && $n6b->is_drain
 	'given back the first, the second drains', $n6b->get('sps_state'));
 StorageSpace::open($b, StorageSpace::OWNER_NODE, (int)$node6->key, $slug6, StorageSpace::STATE_DRAINING);
 check((new StorageSpace($n6a->key, TRUE))->is_active(), 'opening one draining leaves the active one alone');
+
+// ── What counts as a backup, in a node's retention ─────────────────────
+// Every case is one node of its own, window 28 days. A pass 21 hours after the
+// first deletes what the first found surplus.
+$at = function (int $days) { return gmdate('Ymd_His', time() - $days * 86400); };
+$chain_at = function (int $days) use ($at) { return 'chain-' . $at($days); };
+$whole_at = function (int $days) use ($at) { return 'jy-' . $at($days) . '.tar.gz.enc'; };
+$dump_at = function (int $days) use ($at) { return 'jy-' . $at($days) . '.sql.gz.enc'; };
+$bucket_of = function (StorageSpace $space) { return (string)(new BackupTarget((int)$space->get('sps_bkt_backup_target_id'), TRUE))->get('bkt_bucket'); };
+/** Store one backup whole: a chain with its manifest, an archive with its key file. */
+$store = function (StorageSpace $space, string $name) use ($put, $put_chain, $bucket_of) {
+	$base = $space->base() . 'manager/' . $name;
+	if (strpos($name, 'chain-') === 0) {
+		$put_chain($bucket_of($space), $base, 'manifest-0000.json');
+		return;
+	}
+	$put($bucket_of($space), $base);
+	$put($bucket_of($space), $base . '.keys.json', '{}');
+};
+/** One finished verify of the backup $name, as the job row records it. */
+$verify = function ($node, StorageSpace $space, string $name, array $result = array(), string $status = 'completed', string $profile = 'manager') {
+	$job = new ManagementJob(NULL);
+	$job->set('mjb_mgn_managed_node_id', (int)$node->key);
+	$job->set('mjb_job_type', 'verify_backup');
+	$job->set('mjb_status', $status);
+	$job->set('mjb_commands', array());
+	$job->set('mjb_parameters', json_encode(array((strpos($name, 'chain-') === 0 ? 'chain_id' : 'filename') => $name,
+		'space_id' => (int)$space->key, 'profile' => $profile)));
+	$job->set('mjb_result', json_encode($result + array('verify_status' => 'pass', 'verdict' => true, 'level' => 2, 'run' => $name . '/0')));
+	$job->set('mjb_completed_time', gmdate('Y-m-d H:i:s'));
+	$job->save();
+	harness_register_row('mjb_management_jobs', 'mjb_management_job_id', $job->key);
+};
+$failed = array('verify_status' => 'fail');
+$no_verdict = array('verify_status' => 'fail', 'verdict' => false, 'level' => 0, 'run' => '');
+/** What the space records as found surplus, newest first: what the next pass may delete. */
+$surplus_of = function (StorageSpace $space) {
+	$names = array_map('strval', array_keys((new StorageSpace($space->key, TRUE))->surplus_listed()));
+	usort($names, function ($x, $y) { return FleetBackupRetention::start_time_of($y) <=> FleetBackupRetention::start_time_of($x); });
+	return $names;
+};
+$stored = function (StorageSpace $space, string $name) use ($fx, $bucket_of) {
+	return (bool)preg_grep('#^' . preg_quote($bucket_of($space) . '/' . $space->base() . 'manager/' . $name, '#') . '#', s3fx_keys($fx));
+};
+$on_b = function (string $label) use ($make_node, $track, $b) {
+	$node = $make_node($label);
+	return array($node, $track(StorageSpace::open($b, StorageSpace::OWNER_NODE, (int)$node->key, (string)$node->get('mgn_slug'))));
+};
+$later = time() + 21 * 3600;
+
+section('A verified backup that somebody deleted releases nothing');
+list($nd, $sp) = $on_b('Gone');
+foreach (array(1, 20, 35, 50, 60, 70) as $d) { $store($sp, $chain_at($d)); }
+$c = array(50 => $chain_at(50), 60 => $chain_at(60), 70 => $chain_at(70));
+$verify($nd, $sp, $c[60]);
+$verify($nd, $sp, $chain_at(40));
+FleetBackupRetention::prune($nd, 28);
+check($surplus_of($sp) === array($c[70]), 'day 60, the only verified one left, is not found surplus, nor is what is newer than it', json_encode($surplus_of($sp)));
+FleetBackupRetention::prune($nd, 28, null, $later);
+check($stored($sp, $c[60]) && $stored($sp, $c[50]) && !$stored($sp, $c[70]), 'and is still there a day on');
+
+section('A chain deleted by hand that kept its manifest releases nothing');
+foreach (array('all but the manifest' => array('files-0000.tar.gz.enc'), 'the first archive alone' => array('code-0000.tar.gz.enc')) as $what => $lost) {
+	list($nd, $sp) = $on_b('Gutted ' . strlen($what));
+	foreach (array(1, 35, 50, 60, 70) as $d) { $store($sp, $chain_at($d)); }
+	$c = array(40 => $chain_at(40), 50 => $chain_at(50), 60 => $chain_at(60), 70 => $chain_at(70));
+	$dir = $sp->base() . 'manager/' . $c[40];
+	foreach (array('code-0000.tar.gz.enc', 'files-0000.tar.gz.enc') as $name) { if (!in_array($name, $lost, true)) { $put('spb', $dir . '/' . $name); } }
+	$put('spb', $dir . '/manifest-0000.json', $manifest_of($c[40], array('code-0000.tar.gz.enc' => 1, 'files-0000.tar.gz.enc' => 1)));
+	$verify($nd, $sp, $c[60]);
+	$verify($nd, $sp, $c[40]);
+	FleetBackupRetention::prune($nd, 28);
+	check($surplus_of($sp) === array($c[70]), $what . ' gone: the older verified one stays, with what is newer than it', json_encode($surplus_of($sp)));
+	FleetBackupRetention::prune($nd, 28, null, $later);
+	check($stored($sp, $c[60]) && $stored($sp, $c[50]) && !$stored($sp, $c[70]), 'and is there a day on');
+}
+$nd = $make_node('Gutted new');
+$old = $track(StorageSpace::open($a, StorageSpace::OWNER_NODE, (int)$nd->key, (string)$nd->get('mgn_slug')));
+$store($old, $chain_at(90));
+$sp = $track(StorageSpace::move(StorageSpace::OWNER_NODE, (int)$nd->key, $b));
+$put('spb', $sp->base() . 'manager/' . $chain_at(1) . '/manifest-0000.json', $manifest_of($chain_at(1), array('files-0000.tar.gz.enc' => 1)));
+$verify($nd, $sp, $chain_at(1));
+check($proven($nd, $sp) === '', 'nor does it answer for an old storage space');
+FleetBackupRetention::prune($nd, 28);
+FleetBackupRetention::prune($nd, 28, null, $later);
+check($stored($old, $chain_at(90)) && (new StorageSpace($old->key, TRUE))->is_draining(), 'which keeps what it holds');
+list($nd, $sp) = $on_b('Unread');
+foreach (array(1, 35, 50, 60) as $d) { $store($sp, $chain_at($d)); }
+$verify($nd, $sp, $chain_at(1));
+$refuse = function ($key) { throw new Exception('HTTP 503', 503); };
+FleetBackupRetention::prune($nd, 28, $refuse);
+$r = FleetBackupRetention::prune($nd, 28, $refuse, $later);
+check($stored($sp, $chain_at(60)) && $stored($sp, $chain_at(50)) && strpos($r['error'], 'none was let go') !== false,
+	'a manifest that storage does not hand over lets nothing go on that pass, and the pass says so', $r['error']);
+
+section('What a deleted backup left behind is no backup');
+list($nd, $sp) = $on_b('Leftover');
+$left = $whole_at(40);
+foreach (array($dump_at(1), $dump_at(30), $whole_at(60), $whole_at(70)) as $name) { $store($sp, $name); }
+$w60 = $whole_at(60);
+$put('spb', $sp->base() . 'manager/' . $left . '.keys.json', '{}');
+FleetBackupRetention::prune($nd, 28);
+check(!in_array($w60, $surplus_of($sp), true) && count($surplus_of($sp)) === 2,
+	'a newer key file alone does not take the newest whole site\'s place', json_encode($surplus_of($sp)));
+FleetBackupRetention::prune($nd, 28, null, $later);
+check($stored($sp, $w60) && !$stored($sp, $left), 'the whole site stays a day on, and the leftover itself is deleted');
+
+foreach (array('an encrypted archive without its key file' => 'archive', 'a chain without its manifest' => 'chain') as $what => $kind) {
+	list($nd, $sp) = $on_b('Half ' . $kind);
+	foreach (array(1, 35, 50, 60, 70) as $d) { $store($sp, $chain_at($d)); }
+	$c = array(60 => $chain_at(60), 70 => $chain_at(70));
+	$half = ($kind === 'archive') ? $whole_at(5) : $chain_at(5);
+	$put('spb', $sp->base() . 'manager/' . $half . ($kind === 'archive' ? '' : '/files-0000.tar.gz.enc'));
+	$verify($nd, $sp, $c[60]);
+	$verify($nd, $sp, $half);
+	FleetBackupRetention::prune($nd, 28);
+	check($surplus_of($sp) === array($c[70]), $what . ' releases nothing, though it passed once', json_encode($surplus_of($sp)));
+}
+
+section('A pass does not drop out of view behind newer ones');
+$nd = $make_node('Many');
+$old = $track(StorageSpace::open($a, StorageSpace::OWNER_NODE, (int)$nd->key, (string)$nd->get('mgn_slug')));
+$w90 = $chain_at(90);
+$store($old, $w90);
+$sp = $track(StorageSpace::move(StorageSpace::OWNER_NODE, (int)$nd->key, $b));
+$old = new StorageSpace($old->key, TRUE);
+$m = array(1 => $dump_at(1), 30 => $dump_at(30), 50 => $chain_at(50), 60 => $chain_at(60), 70 => $chain_at(70));
+foreach ($m as $name) { $store($sp, $name); }
+$verify($nd, $sp, $m[60]);
+for ($i = 0; $i < 250; $i++) { $verify($nd, $sp, $m[1]); }
+check((FleetBackupRetention::verified_chains($nd)[(int)$sp->key . '|' . $m[60]] ?? false) === true,
+	'a whole site that passed before 250 database-only passes still counts as verified');
+check($proven($nd, $sp) === 'project', 'and still answers for the old storage space');
+FleetBackupRetention::prune($nd, 28);
+check($surplus_of($sp) === array($m[70]) && $surplus_of($old) === array($w90), 'so it and what is newer stay, and only what is older is found surplus',
+	json_encode(array($surplus_of($sp), $surplus_of($old))));
+FleetBackupRetention::prune($nd, 28, null, $later);
+check($stored($sp, $m[60]) && !$stored($old, $w90) && (new StorageSpace($old->key, TRUE))->is_retired(), 'and the old space is emptied and retired');
+
+section('The last verify of a backup is the one that counts');
+$five = function (string $label) use ($on_b, $store, $chain_at) {
+	list($nd, $sp) = $on_b($label);
+	$c = array();
+	foreach (array(1, 35, 50, 60, 70) as $d) { $c[$d] = $chain_at($d); $store($sp, $c[$d]); }
+	return array($nd, $sp, $c);
+};
+list($nd, $sp, $c) = $five('Failed');
+$verify($nd, $sp, $c[60]);
+$verify($nd, $sp, $c[50]);
+$verify($nd, $sp, $c[50], $failed, 'failed');
+FleetBackupRetention::prune($nd, 28);
+check($surplus_of($sp) === array($c[70]), 'one that passed and then failed releases nothing', json_encode($surplus_of($sp)));
+
+list($nd, $sp, $c) = $five('Failed before');
+$verify($nd, $sp, $c[60]);
+$verify($nd, $sp, $c[50], $failed, 'failed');
+$verify($nd, $sp, $c[50]);
+$verify($nd, $sp, $c[50], array('verify_status' => 'skipped'));
+$verify($nd, $sp, $c[50], $no_verdict, 'failed');
+$verify($nd, $sp, $c[50], array('verdict' => null) + $no_verdict, 'failed');
+FleetBackupRetention::prune($nd, 28);
+check($surplus_of($sp) === array($c[60], $c[70]), 'one that failed and then passed counts, and a skip or a job that timed out after it changes nothing',
+	json_encode($surplus_of($sp)));
+
+list($nd, $sp, $c) = $five('Runs');
+$verify($nd, $sp, $c[50], array('run' => $c[50] . '/2'));
+$verify($nd, $sp, $c[50], array('run' => $c[50] . '/1') + $failed, 'failed');
+check(FleetBackupRetention::verified_chains($nd) === array((int)$sp->key . '|' . $c[50] => true), 'a chain stands while one of its runs does');
+$verify($nd, $sp, $c[50], array('run' => $c[50] . '/2', 'verdict' => null) + $failed, 'failed');
+check(FleetBackupRetention::verified_chains($nd) === array((int)$sp->key . '|' . $c[50] => false), 'and not once that one failed too');
+FleetBackupRetention::prune($nd, 28);
+check($surplus_of($sp) === array($c[60], $c[70]), 'where the only pass failed later, it and what is newer than it stay', json_encode($surplus_of($sp)));
+
+section('A verified copy that cannot be listed releases nothing');
+list($nd, $sp, $c) = $five('Unlisted');
+$far = $track(StorageSpace::adopt(new BackupTarget($bad->key, TRUE), 'gone5-' . $suffix, StorageSpace::OWNER_NODE, (int)$nd->key));
+$verify($nd, $sp, $c[60]);
+$verify($nd, $far, $chain_at(40));
+$r = FleetBackupRetention::prune($nd, 28);
+check($r['error'] !== '' && $surplus_of($sp) === array($c[70]), 'an older verified one that can be listed stays, with what is newer than it',
+	json_encode($surplus_of($sp)));
+
+section('A database-only backup releases databases, and an old space only of databases');
+$c_target = $make_target('C', 'spc');
+$nd = $make_node('Kinds');
+$slug_k = (string)$nd->get('mgn_slug');
+$old_w = $track(StorageSpace::open($a, StorageSpace::OWNER_NODE, (int)$nd->key, $slug_k));
+$old_d = $track(StorageSpace::move(StorageSpace::OWNER_NODE, (int)$nd->key, $c_target));
+$sp = $track(StorageSpace::move(StorageSpace::OWNER_NODE, (int)$nd->key, $b));
+$k = array('d1' => $dump_at(1), 'w2' => $whole_at(2), 'd30' => $dump_at(30), 'd50' => $dump_at(50), 'd55' => $dump_at(55),
+	'w60' => $whole_at(60), 'w70' => $whole_at(70));
+foreach (array('d1', 'd30') as $n) { $store($sp, $k[$n]); }
+foreach (array('d50', 'd55') as $n) { $store($old_d, $k[$n]); }
+foreach (array('w60', 'w70') as $n) { $store($old_w, $k[$n]); }
+$verify($nd, $sp, $k['d1']);
+check($proven($nd, $sp) === 'database', 'a passed job that names an archive counts, as what the archive is');
+FleetBackupRetention::prune($nd, 28);
+check($surplus_of($old_d) === array($k['d50'], $k['d55']) && $surplus_of($old_w) === array($k['w70']),
+	'the older databases are found surplus; the newest whole site is not', json_encode(array($surplus_of($old_d), $surplus_of($old_w))));
+$r = FleetBackupRetention::prune($nd, 28, null, $later);
+check(!$stored($old_d, 'jy-') && (new StorageSpace($old_d->key, TRUE))->is_retired(), 'the old space of databases is emptied and retired', $r['error']);
+check($stored($old_w, $k['w60']) && $stored($old_w, $k['w70']) && (new StorageSpace($old_w->key, TRUE))->is_draining(),
+	'in the same pass the one holding whole sites loses nothing, a surplus one neither');
+$store($sp, $k['w2']);
+$verify($nd, $sp, $k['w2'], array(), 'completed', 'site');
+check($proven($nd, $sp) === 'database', 'a verify of the site\'s own copy of a whole site changes nothing');
+FleetBackupRetention::prune($nd, 28, null, $later + 3600);
+check($stored($old_w, $k['w70']) && $stored($old_w, $k['w60']), 'and releases nothing');
+$verify($nd, $sp, $k['w2']);
+FleetBackupRetention::prune($nd, 28, null, $later + 2 * 3600);
+check(!$stored($old_w, $k['w70']) && $stored($old_w, $k['w60']), 'one of ours that opened a whole site lets the old space age out');
+FleetBackupRetention::prune($nd, 28, null, $later + 24 * 3600);
+check(!$stored($old_w, 'jy-') && (new StorageSpace($old_w->key, TRUE))->is_retired(), 'and a day later that space is emptied and retired too');
+check($stored($sp, $k['w2']) && $stored($sp, $k['d1']) && $stored($sp, $k['d30']), 'the space in use keeps its own');
 
 harness_finish();

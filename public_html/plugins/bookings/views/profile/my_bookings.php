@@ -38,7 +38,7 @@ echo PublicPage::BeginPage('My Bookings', array());
 			<span class="bkn-with">with <?php echo htmlspecialchars($client->display_name()); ?></span>
 			<form method="post" class="bkn-cancel-form">
 				<input type="hidden" name="bkn_booking_id" value="<?php echo $b->key; ?>">
-				<label class="bkn-reason-label">Reason (optional)<br><input type="text" name="cancel_reason"></label>
+				<label class="bkn-reason-label">Reason (optional). The invitee will read it in the email.<br><input type="text" name="cancel_reason"></label>
 				<button type="submit" name="cancel_booking" value="1" class="bkn-cancel-btn">Cancel</button>
 			</form>
 		</div>

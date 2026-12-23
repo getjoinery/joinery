@@ -8,6 +8,12 @@
  * TOTP/backup code (verified here, then stamped via
  * SessionControl::stamp_second_factor()), and returns to the origin action.
  *
+ * An account whose keys can only be touched (SessionControl::only_touch_factors())
+ * cannot confirm here: the page says so and leads it to an authenticator app, or
+ * to the site's administrator where the app could not be set up or would not do.
+ * The passkey stays on offer, for a key that has been given a PIN since.
+ *
+ * @version 1.3 - an account whose keys can only be touched is told what to do instead
  * @version 1.2 - wrong codes are limited for the account too, whatever networks they come from (SecondFactorCode)
  * @version 1.1 - the review of a DNS account recovery is not skipped on a recent confirmation by another factor
  * @version 1.0
@@ -42,6 +48,11 @@ function verify_stepup_logic(array $input): LogicResult {
 	$passkeys->load();
 	$has_passkey = (count($passkeys) > 0) && (bool)$settings->get_setting('passkeys_enabled');
 
+	// Keys that can only be touched: an app is the way on. Setting one up takes
+	// the password, and the review of a recovery takes no app.
+	$touch_only = $session->only_touch_factors($user);
+	$touch_only_app = $touch_only && !$for_review && (string)$user->get('usr_password') !== '';
+
 	// TOTP step-up submission.
 	if (!empty($_POST) && $has_totp) {
 		$checked = SecondFactorCode::check('stepup', $user, $input['totp_code'] ?? '');
@@ -55,6 +66,7 @@ function verify_stepup_logic(array $input): LogicResult {
 			return LogicResult::render(array(
 				'session' => $session, 'settings' => $settings,
 				'return' => $return, 'has_totp' => $has_totp, 'has_passkey' => $has_passkey,
+				'touch_only' => $touch_only, 'touch_only_app' => $touch_only_app,
 				'error' => 'That code did not match. Please try again.',
 			));
 		}
@@ -65,6 +77,7 @@ function verify_stepup_logic(array $input): LogicResult {
 	return LogicResult::render(array(
 		'session' => $session, 'settings' => $settings,
 		'return' => $return, 'has_totp' => $has_totp, 'has_passkey' => $has_passkey,
+		'touch_only' => $touch_only, 'touch_only_app' => $touch_only_app,
 		'error' => null,
 	));
 }

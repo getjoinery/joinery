@@ -26,6 +26,7 @@
  *   - A server's primary IPv4 and IPv6 can outlive it (CloudAddressCarryOver):
  *     kept, they are given to the server made in its place.
  *
+ * @version 1.12 - CloudInstancesByLabel: the servers holding a label, compared in the form Hetzner stores it
  * @version 1.11 - createInstance handed no root password makes one, sets it and forgets it, so Hetzner's own, which it
  *                 mails to the account, never works (specs/remove_emergency_root_access.md)
  * @version 1.10 - CloudAddressCarryOver: a server's primary IPv4 and IPv6 kept past its deletion and given to the
@@ -56,7 +57,7 @@ use GuzzleHttp\Client;
 use GuzzleHttp\Exception\GuzzleException;
 use GuzzleHttp\Exception\RequestException;
 
-class HetznerComputeDriver implements CloudComputeProvider, CloudAddressSwap, CloudSwapWhileStopped, CloudAddressRelease, CloudAddressCarryOver, CloudMachineTransfer,
+class HetznerComputeDriver implements CloudComputeProvider, CloudAddressSwap, CloudSwapWhileStopped, CloudAddressRelease, CloudAddressCarryOver, CloudInstancesByLabel,
 		CloudRegionFacts, CloudProviderEvents, CloudInstanceTypes, CloudKeyExpiry {
 
 	const API_BASE = 'https://api.hetzner.cloud/v1/';
@@ -538,6 +539,11 @@ class HetznerComputeDriver implements CloudComputeProvider, CloudAddressSwap, Cl
 				'tags' => array_values(array_map('strval', array_keys((array)($s['labels'] ?? array())))));
 		}
 		return $out;
+	}
+
+	public function instancesLabelled(string $label): array {
+		$name = self::serverName($label);
+		return array_values(array_filter($this->listInstances(), function ($s) use ($name) { return $s['label'] === $name; }));
 	}
 
 	public function getInstanceTransfer(string $instance_id): array {

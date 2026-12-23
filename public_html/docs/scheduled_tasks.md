@@ -424,6 +424,8 @@ Behavior depends on `sct_frequency`:
 - **`daily`** — Due if past `sct_schedule_time` today (site timezone) and not already run today
 - **`weekly`** — Due if correct `sct_schedule_day_of_week`, past `sct_schedule_time`, and not already run today
 
+A task named in `ScheduledTask::FILLS_EVERY_SLOT` (the site's own backup, `BackupRun`) is due, daily or weekly, until it has run after its newest scheduled time, on whatever day that is: a backup due just before midnight, or whose machine was busy until after it, runs late and is not skipped.
+
 All checks use the site's configured timezone (`default_timezone` setting).
 
 ### `ScheduledTask::resolve_task_file()`
@@ -613,8 +615,8 @@ Each plugin task record stores the owning plugin name in `sct_plugin_name`. This
 
 Plugin-owned tasks follow the plugin lifecycle:
 
-- **Plugin activated** — Tasks declaring `activate_on_install` get rows created (see [Activate on install](#activate-on-install)), then suspended tasks are resumed (`sct_is_active = true`). A task retired because its code file is gone is left alone: resuming it would put back a row that cannot run.
-- **Plugin deactivated** — All tasks with matching `sct_plugin_name` are suspended (`sct_is_active = false`). They will not run until the plugin is reactivated.
+- **Plugin activated** — Tasks declaring `activate_on_install` get rows created (see [Activate on install](#activate-on-install)), then the tasks its deactivation suspended are resumed (`sct_is_active = true`). One an admin had switched off stays off. A task retired because its code file is gone is left alone: resuming it would put back a row that cannot run.
+- **Plugin deactivated** — All tasks with matching `sct_plugin_name` are suspended (`sct_is_active = false`), and the plugin's row notes which were running (`plg_metadata._suspended_tasks`). They will not run until the plugin is reactivated.
 - **Plugin uninstalled** — Task records with matching `sct_plugin_name` are permanently deleted (not just suspended).
 
 ### PollImapAccounts — task-floor vs. per-account cadence
@@ -757,7 +759,7 @@ that hangs.
 Webhooks are the authoritative real-time path for subscription state;
 `ReconcileSubscriptions` is the daily backstop that catches anything a webhook
 missed (cancellations, period rollovers, status changes). It loops the enabled
-providers, so a third provider costs a reconciler class rather than another task,
+providers, so another provider costs a reconciler class rather than another task,
 and one provider's API outage cannot leave another's subscriptions unchecked.
 
 `StripeSubscriptionReconciler` loads the global working set (every current
@@ -766,7 +768,10 @@ while its stored state still says it runs), then **pages Stripe's subscription
 list endpoint** (`get_subscriptions(['status' => 'all', 'limit' => 100])`, up to
 100 per call, stopping once every wanted id is found) and applies each via
 `StripeHelper::apply_subscription_to_order_item()` — one bulk fetch rather than
-a per-item round-trip. A plan either reconciler finds over ends the member's
+a per-item round-trip. `MobileSubscriptionReconciler` asks Apple and Google only
+about lines still recorded as running past the day they were paid to, one call
+each; a store that gives no answer leaves the line as it is. A plan any
+reconciler finds over ends the member's
 tier (`OrderItem::save_checked_state()`), and a charge found paid after failing
 sends `subscription.payment_recovered`. The Stripe one writes one `EventLog` summary
 row per run and supplies the dry-run preview, which `ReconcileSubscriptions`

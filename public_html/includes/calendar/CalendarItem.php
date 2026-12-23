@@ -126,6 +126,7 @@ class CalendarItem {
             'type'                => $this->type,
             'source_key'          => $this->source_key,
             'blocks_availability' => $this->blocks_availability,
+            'status'              => $this->status,
             'entry_id'            => $this->entry_id,
             'occurrence_date'     => $this->occurrence_date,
             'timezone'            => $this->timezone,

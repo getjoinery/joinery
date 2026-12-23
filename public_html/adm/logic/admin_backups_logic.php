@@ -6,6 +6,7 @@
  * opens them, how many are kept, and what has actually happened. No fleet, no
  * agent — server_manager is a layer on top of this, not a prerequisite for it.
  *
+ * @version 1.34 - safety is judged against the site's own backup schedule (BackupNightly::frequency())
  * @version 1.33 - 'cleanup': what clean-ups after either profile's backups have not finished for days (BackupCleanup)
  * @version 1.32 - the verify interval is BackupRunner::verify_every_days(), the one the verification task reads
  * @version 1.31 - a refused settings save draws the form again with what was typed
@@ -626,7 +627,7 @@ function _admin_backups_safety() {
 		$time(array(), array('bkh_start_time' => 'ASC'), 'bkh_start_time'),
 		$time(array('outcome' => 'success', 'offsite' => true, 'deleted' => false), array('bkh_upload_time' => 'DESC'), 'bkh_upload_time'),
 		$time(array('bkh_verify_outcome' => 'pass', 'deleted' => false), array('bkh_verify_time' => 'DESC'), 'bkh_verify_time'),
-		BackupRunner::verify_every_days(), time());
+		BackupRunner::verify_every_days(), time(), BackupNightly::frequency());
 }
 
 /**

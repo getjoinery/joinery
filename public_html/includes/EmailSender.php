@@ -12,6 +12,7 @@ require_once(PathHelper::getIncludePath('data/mail_send_outcomes_class.php'));
  * test-mode guards, Joinery Direct first, then the injected transport or the
  * configured service with its fallback.
  *
+ * @version 2.5 - a stored message keeps that it is personal (EmailMessage::personal())
  * @version 2.4 - sendText(): a plain-text email whatever its body holds, for a body carrying someone else's words
  * @version 2.3 - the Direct-first attempt is declared in plugin.json (contract email_direct_attempt); no bootstrap is loaded for it
  * @version 2.2 - every outbox row says whether it is a member's own mail (equ_is_member_mail): true for a
@@ -875,6 +876,9 @@ class EmailSender {
         );
         if ($html === '') {
             $extras['plain'] = true;
+        }
+        if ($t['personal']) {
+            $extras['personal'] = true;
         }
         if ($owed !== null) {
             $extras['owed'] = array_values($owed);

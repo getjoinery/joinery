@@ -13,6 +13,7 @@
  * new offloads go to; Older file stores lists the stores still serving files,
  * with Move files and, once empty, Delete.
  *
+ * @version 3.4 - a file store the daily check gets no answer from is a problem, named
  * @version 3.3 - says how many old copies a store would not delete, and what it answered
  * @version 3.2 - the long button wraps on a phone
  * @version 3.1 - an older store that does not answer says so, and its key is replaced on its own row
@@ -142,7 +143,7 @@ if ((int)$c['missing'] > 0) {
 // What is worth knowing.
 if (CloudStoreInventoryPanel::has_content($inventory)) {
 	$panel = CloudStoreInventoryPanel::render($inventory, $objects_source, '/admin/admin_cloud_storage', $manager_url);
-	if ((int)$inventory['missing_count'] > 0) { $problem($panel); } else { $info($panel); }
+	if ((int)$inventory['missing_count'] > 0 || $inventory['silent']) { $problem($panel); } else { $info($panel); }
 }
 $waiting_line = BackupObjectsStatus::waiting_sentence($objects_status);
 if ($waiting_line !== '') {

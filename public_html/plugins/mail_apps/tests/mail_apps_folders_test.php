@@ -22,6 +22,9 @@
  *    plugin's row; MOVE to Trash trashes; MOVE into a label from Inbox labels
  *    and archives; EXPUNGE in a label takes the label off and leaves the
  *    message; EXPUNGE in Trash deletes for good
+ *  - COPY to a label and then \Deleted + EXPUNGE, from Inbox or Archive: the
+ *    message is archived. Any other delete there trashes it: a label given
+ *    another way, by another person, too long ago or taken off again
  *  - APPEND to Inbox stores the message and numbers it
  *  - UID sets: ranges, *, reversed ranges
  *  - a new message format (MessageRebuild::FORMAT) starts a folder over: a
@@ -29,6 +32,7 @@
  *
  * Run: php plugins/mail_apps/tests/mail_apps_folders_test.php
  *
+ * @version 1.3 - a program that moves by copying and then deleting
  * @version 1.2 - a new message format starts a folder over
  * @version 1.1 - APPEND to INBOX answers its number (APPENDUID)
  */
@@ -184,6 +188,81 @@ MailAppMutations::store($ctx, $trash, array($t), 'add', array('\\Deleted'));
 MailAppMutations::expunge($ctx, $trash);
 check(!$db->query("SELECT 1 FROM iem_inbound_email_messages WHERE iem_inbound_email_message_id = $m2")->fetchColumn(),
 	'EXPUNGE in Trash deletes it for good');
+
+section('A program that moves by copying to a label and then deleting');
+$fate = function (int $id) use ($db): string {
+	$r = $db->query("SELECT iem_delete_time, iem_is_archived FROM iem_inbound_email_messages WHERE iem_inbound_email_message_id = $id")->fetch(PDO::FETCH_ASSOC);
+	return !$r ? 'gone' : ($r['iem_delete_time'] !== null ? 'trash' : (in_array($r['iem_is_archived'], array(true, 't', 1, '1'), true) ? 'archive' : 'inbox'));
+};
+$notes = function (int $by) use ($db): array {
+	$ids = array_map('intval', $db->query("SELECT rql_request_log_id FROM rql_request_logs WHERE rql_feature = 'mail_app_copied_to_label' AND rql_usr_user_id = $by")->fetchAll(PDO::FETCH_COLUMN));
+	return $ids;
+};
+$noted = array();
+$copy = function (MailAppContext $as, array $from, int $id) use ($label_folder, $uid_of, $notes, &$noted) {
+	MailAppFolders::reconcile($as, $from);
+	MailAppMutations::place($as, $from, array($uid_of($from, $id)), $label_folder, false);
+	foreach ($notes($as->user_id) as $n) {
+		if (!isset($noted[$n])) { $noted[$n] = true; harness_register_model('RequestLog', $n); }
+	}
+};
+$delete = function (MailAppContext $as, array $from, int $id) use ($uid_of) {
+	MailAppFolders::reconcile($as, $from);
+	$n = $uid_of($from, $id);
+	MailAppMutations::store($as, $from, array($n), 'add', array('\\Deleted'));
+	$gone = MailAppMutations::expunge($as, $from, array($n));
+	MailAppFolders::reconcile($as, $from);
+	return $gone === array($n);
+};
+$arrive = function (string $subject) use ($alias, $domain, $address) { return mafx_deliver($alias, $domain, mafx_raw($address, $subject, 'text')); };
+
+$moved = $arrive('Moved to the label');
+$copy($ctx, $inbox, $moved);
+check(count($notes($uid)) === 1 && $fate($moved) === 'inbox', 'The copy labels it, and it is still in INBOX', $fate($moved));
+check($delete($ctx, $inbox, $moved), 'The delete expunges its INBOX number');
+check($fate($moved) === 'archive' && InboundLabelMember::isMember($moved, (int)$label['id']), 'The message is archived with its label, not in Trash', $fate($moved));
+
+$copy($ctx, $archive, $moved);
+$delete($ctx, $archive, $moved);
+check($fate($moved) === 'archive', 'From Archive too: it stays there', $fate($moved));
+
+$ctx->service->setArchived(array($moved), false);
+$delete($ctx, $inbox, $moved);
+check($fate($moved) === 'trash', 'Back in INBOX and deleted, it goes to Trash: the copy was of its old number', $fate($moved));
+
+$web = $arrive('Labelled on the website');
+$ctx->service->setMembership(array($web), (int)$label['id'], true);
+MailAppFolders::reconcile($ctx, $label_folder);
+$delete($ctx, $inbox, $web);
+check($fate($web) === 'trash', 'A label given on the website changes nothing: a delete deletes', $fate($web));
+
+$late = $arrive('Copied long ago');
+$before_notes = $notes($uid);
+$copy($ctx, $inbox, $late);
+foreach (array_diff($notes($uid), $before_notes) as $n) {
+	$db->exec("UPDATE rql_request_logs SET rql_create_time = rql_create_time - interval '11 minutes' WHERE rql_request_log_id = " . (int)$n);
+}
+$delete($ctx, $inbox, $late);
+check($fate($late) === 'trash', 'Eleven minutes after the copy, a delete deletes', $fate($late));
+
+$off = $arrive('Label taken off again');
+$copy($ctx, $inbox, $off);
+$ctx->service->setMembership(array($off), (int)$label['id'], false);
+$delete($ctx, $inbox, $off);
+check($fate($off) === 'trash', 'With the label off again, a delete deletes', $fate($off));
+
+$other = make_user('MailAppsOther', 0);
+$g = new InboundEmailMailboxGrant(NULL);
+$g->set('ieg_iea_inbound_email_alias_id', $ctx->alias_id);
+$g->set('ieg_usr_user_id', (int)$other->key);
+$g->save();
+harness_register_row('ieg_inbound_email_mailbox_grants', 'ieg_inbound_email_mailbox_grant_id', (int)$g->key);
+$shared = $arrive('Copied by somebody else');
+$other_ctx = mafx_context((int)$other->key, $address);
+$copy($other_ctx, $inbox, $shared);
+$ctx = mafx_context($uid, $address);
+$delete($ctx, $inbox, $shared);
+check($fate($shared) === 'trash', 'Another person\'s copy changes nothing: a delete deletes', $fate($shared));
 
 section('Junk is a move to Spam, never a keyword');
 $m4 = mafx_deliver($alias, $domain, mafx_raw($address, 'Maybe spam', 'buy now'));

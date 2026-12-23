@@ -35,6 +35,8 @@
  * vault client drives on every page while the window is open; the receipt and
  * the mailbox banner only count (mailbox/fortress_backlog).
  *
+ * @version 1.15 - a message whose move failed can be kept as it is by its owner (keepAsItIs()): the move is finished
+ *                without it
  * @version 1.14 - what a stopped lowering left open is settled before a message moves (B573); a part is recorded with its
  *                decoded length (B568)
  * @version 1.13 - fileIsGone()
@@ -71,6 +73,16 @@ class MailboxFortressLevel {
 	const RAISE_RETRY_SECONDS = 3600;
 
 	/**
+	 * iem_fortress_move_attempt_time of a message its owner keeps as it is
+	 * (keepAsItIs()): never tried again, and no part of the backlog. The last
+	 * day there is, not 'infinity', which PHP cannot read as a time.
+	 */
+	const KEPT = '9999-12-31 00:00:00';
+
+	/** The most messages whose move failed that the receipt lists at once. */
+	const NOT_MOVED_SHOWN = 50;
+
+	/**
 	 * $user_id's messages on a Fortress mailbox not yet sealed to the mail key:
 	 * theirs by a grant on the mailbox, or, for mail kept for no mailbox, by
 	 * owning the domain. Soft-deleted rows count (a deleted message is
@@ -86,10 +98,14 @@ class MailboxFortressLevel {
 	 * $raw_left asks instead for the rows already on the mail key whose raw copy
 	 * would not go: what is left of the move is to remove it.
 	 *
+	 * A message its owner keeps as it is (KEPT) waits for nothing, so it is in
+	 * none of these; $kept asks for those instead.
+	 *
 	 * Null when $user_id has no Fortress mailbox (fortressScopeSql()): there is
 	 * no backlog, and the message table is not read to learn it.
 	 */
-	private static function backlogWhere(int $user_id, int $domain_id, bool $ready = false, bool $raw_left = false): ?string {
+	private static function backlogWhere(int $user_id, int $domain_id, bool $ready = false, bool $raw_left = false,
+			bool $kept = false): ?string {
 		$scope = self::fortressScopeSql($user_id, $domain_id);
 		if ($scope === null) {
 			return null;
@@ -100,6 +116,7 @@ class MailboxFortressLevel {
 			WHERE " . $scope . "
 			  AND " . InboundEmailAlias::effectiveLevelSql('a', 'd') . " = '" . InboundEmailDomain::LEVEL_FORTRESS . "'
 			  AND m.iem_pending_parse = false
+			  AND m.iem_fortress_move_attempt_time IS " . ($kept ? 'NOT ' : '') . "DISTINCT FROM '" . self::KEPT . "'
 			  AND " . ($raw_left
 				? InboundEmailMessage::mailKeySql('m.iem_sealed_key') . " AND m.iem_raw_storage_driver IN ('local', 'cloud')"
 				: '(m.iem_sealed_key IS NULL OR NOT ' . InboundEmailMessage::mailKeySql('m.iem_sealed_key') . ')') . "
@@ -202,6 +219,92 @@ class MailboxFortressLevel {
 			$count += intval($stmt->fetchColumn());
 		}
 		return $count;
+	}
+
+	/**
+	 * SQL: a message row, `$m`, that a move to Fortress did not take. Its
+	 * mailbox (`$a`) and domain (`$d`) give the level. $kept: one its owner keeps
+	 * as it is; otherwise one whose move failed and is tried again.
+	 */
+	public static function notMovedSql(string $m, string $a, string $d, bool $kept): string {
+		return "({$m}.iem_fortress_move_attempt_time IS NOT NULL
+			AND {$m}.iem_fortress_move_attempt_time " . ($kept ? '=' : '<>') . " '" . self::KEPT . "'
+			AND {$m}.iem_pending_parse = false
+			AND ({$m}.iem_sealed_key IS NULL OR NOT " . InboundEmailMessage::mailKeySql("{$m}.iem_sealed_key") . ")
+			AND " . InboundEmailAlias::effectiveLevelSql($a, $d) . " = '" . InboundEmailDomain::LEVEL_FORTRESS . "')";
+	}
+
+	/** $user_id's messages whose move failed, newest first: message id => domain id. */
+	public static function notMovedIds(int $user_id, int $domain_id = 0, int $limit = self::NOT_MOVED_SHOWN): array {
+		$where = self::backlogWhere($user_id, $domain_id);
+		if ($where === null) {
+			return array();
+		}
+		$stmt = DbConnector::get_instance()->get_db_link()->prepare('SELECT m.iem_inbound_email_message_id, m.iem_ied_inbound_email_domain_id ' . $where
+			. ' AND m.iem_fortress_move_attempt_time IS NOT NULL
+			ORDER BY m.iem_received_time DESC, m.iem_inbound_email_message_id DESC LIMIT ' . intval($limit));
+		$stmt->execute(array(':uid' => $user_id));
+		return array_map('intval', $stmt->fetchAll(PDO::FETCH_KEY_PAIR));
+	}
+
+	/**
+	 * Those messages on $domain_id, as the receipt lists them: [{id, received
+	 * (local time), in_trash, sealed, sender, subject}]. sender and subject are
+	 * null where they cannot be shown now (a Private message with the vault
+	 * locked, or one that does not open).
+	 */
+	public static function notMoved(int $user_id, int $domain_id): array {
+		$out = array();
+		foreach (array_keys(self::notMovedIds($user_id, $domain_id)) as $id) {
+			$msg = new InboundEmailMessage($id, TRUE);
+			$shown = array('sender' => null, 'subject' => null);
+			try {
+				$shown = array('sender' => (string)$msg->get('iem_sender'), 'subject' => (string)$msg->get('iem_subject'));
+			} catch (\Throwable $e) {
+				// Locked, or damaged: its date is what there is to show.
+			}
+			$out[] = $shown + array('id' => $id,
+				'received' => (string)$msg->get_local('iem_received_time'), 'in_trash' => (bool)$msg->get('iem_delete_time'),
+				'sealed' => $msg->rowIsSealed());
+		}
+		return $out;
+	}
+
+	/** How many of $user_id's messages on $domain_id they keep as they are. */
+	public static function keptCount(int $user_id, int $domain_id): int {
+		$where = self::backlogWhere($user_id, $domain_id, false, false, true);
+		if ($where === null) {
+			return 0;
+		}
+		$stmt = DbConnector::get_instance()->get_db_link()->prepare('SELECT COUNT(*) ' . $where);
+		$stmt->execute(array(':uid' => $user_id));
+		return intval($stmt->fetchColumn());
+	}
+
+	/**
+	 * Keep one of $user_id's messages at the level it is stored at: the move to
+	 * Fortress failed for it, and is finished without it. False when it is not
+	 * such a message (it moved after all, or is gone). The caller has asked for
+	 * what a change of the domain's level asks for. Undone by forgetKept().
+	 */
+	public static function keepAsItIs(int $user_id, int $domain_id, int $message_id): bool {
+		$where = self::backlogWhere($user_id, $domain_id);
+		if ($where === null) {
+			return false;
+		}
+		// One statement: a pass that moves the message meanwhile clears the time, and nothing is marked.
+		$stmt = DbConnector::get_instance()->get_db_link()->prepare("UPDATE iem_inbound_email_messages
+			SET iem_fortress_move_attempt_time = '" . self::KEPT . "'
+			WHERE iem_inbound_email_message_id = :id AND iem_fortress_move_attempt_time IS NOT NULL
+			  AND iem_inbound_email_message_id IN (SELECT m.iem_inbound_email_message_id " . $where . ')');
+		$stmt->execute(array(':id' => $message_id, ':uid' => $user_id));
+		return $stmt->rowCount() > 0;
+	}
+
+	/** $domain_id leaves Fortress: what was kept as it is was kept from that move, and a later one tries it again. */
+	public static function forgetKept(int $domain_id): void {
+		DbConnector::get_instance()->get_db_link()->prepare("UPDATE iem_inbound_email_messages SET iem_fortress_move_attempt_time = NULL
+			WHERE iem_ied_inbound_email_domain_id = ? AND iem_fortress_move_attempt_time = '" . self::KEPT . "'")->execute(array($domain_id));
 	}
 
 	/** The deferred-work predicate: an indexed probe of the messages, then of the send attempts. */

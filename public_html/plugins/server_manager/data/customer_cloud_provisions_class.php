@@ -1139,7 +1139,8 @@ class CustomerCloudProvision extends SystemBase {
 
 	/**
 	 * Has the order behind this row been dealt with, so the row may leave the
-	 * board: its subscription cancelled, or what was paid refunded in full.
+	 * board: its subscription cancelled (not only suspended by PayPal, which
+	 * can start it again), or what was paid refunded in full.
 	 * Only a line this site's store sold can be read; another store's never is.
 	 */
 	public function order_closed(): bool {
@@ -1148,7 +1149,7 @@ class CustomerCloudProvision extends SystemBase {
 			return false;
 		}
 		if ($item->get('odi_is_subscription')) {
-			return trim((string)$item->get('odi_subscription_cancelled_time')) !== '';
+			return $item->subscription_is_cancelled();
 		}
 		// A line that cost nothing (the free own-Linode install) has nothing
 		// to refund or cancel (hosting_after_purchase B21).

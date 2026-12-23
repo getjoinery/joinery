@@ -97,11 +97,10 @@ sealed class ThreadOrigin {
 }
 
 /**
- * State for one conversation: its messages and the compose bar. The server
- * returns messages oldest-first from the start of the thread (no cursor);
- * [loadMore] pages forward with an `after` cursor when scrolled to the bottom,
- * matching the read action's ordering (logic/conversation_thread_logic.php).
- * All writes go through ConversationApi and reconcile against the server.
+ * State for one conversation: its messages, oldest first, and the compose bar.
+ * It opens on the newest page; [loadOlder] puts the page before it in front
+ * (logic/conversation_thread_logic.php). All writes go through ConversationApi
+ * and reconcile against the server.
  */
 class ConversationThreadStore(
     val api: ConversationApi,
@@ -117,6 +116,7 @@ class ConversationThreadStore(
         private set
     var isMuted by mutableStateOf(false)
         private set
+    /** Whether the conversation has messages older than the ones loaded. */
     var hasMore by mutableStateOf(false)
         private set
     var isLoadingMore by mutableStateOf(false)
@@ -152,17 +152,19 @@ class ConversationThreadStore(
         }
     }
 
-    suspend fun loadMore() {
-        val cursor = messages.lastOrNull()?.time
+    /** The page before the first loaded message, asked for by its id: two
+     *  messages can share a second. */
+    suspend fun loadOlder() {
+        val cursor = messages.firstOrNull()?.messageId
         if (!hasMore || isLoadingMore || cursor == null) return
         isLoadingMore = true
         try {
-            val payload = api.thread(conversationId = conversationId, to = null, after = cursor)
+            val payload = api.thread(conversationId = conversationId, to = null, beforeMessageId = cursor)
             val known = messages.map { it.messageId }.toHashSet()
-            messages = messages + payload.messages.filter { !known.contains(it.messageId) }
+            messages = payload.messages.filter { !known.contains(it.messageId) } + messages
             hasMore = payload.hasMore
         } catch (e: Exception) {
-            // Paging failures are silent; the next scroll retries.
+            // Paging failures are silent; the button is still there to retry.
         } finally {
             isLoadingMore = false
         }
@@ -214,8 +216,8 @@ class ConversationThreadStore(
         (origin as? ThreadOrigin.Compose)?.to
 
     private suspend fun fetch(): ThreadPayload {
-        conversationId?.let { return api.thread(conversationId = it, to = null) }
-        (origin as? ThreadOrigin.Compose)?.let { return api.thread(conversationId = null, to = it.to) }
+        conversationId?.let { return api.thread(conversationId = it, to = null, newest = true) }
+        (origin as? ThreadOrigin.Compose)?.let { return api.thread(conversationId = null, to = it.to, newest = true) }
         throw com.getjoinery.android.JoineryApiError.Malformed
     }
 

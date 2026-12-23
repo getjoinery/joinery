@@ -20,6 +20,15 @@ class OrderItemException extends SystemBaseException {}
 /**
  * OrderItem - one line of an order; a subscription line carries its billing state.
  *
+ * @version 1.32 - a refund and what it takes back are one write (record_refund()); two refunds sent at once are judged one after the other
+ * @version 1.31 - a subscription PayPal suspended is listed with those its buyer can cancel (with_suspended), never as
+ *                cancelled (subscription_is_cancelled())
+ * @version 1.30 - refund_payment(): the whole current payment of a subscription that is over going back is announced
+ *                (subscription.refunded)
+ * @version 1.29 - a refund of the whole price ends what the line's fulfilment provider gave (FulfillmentTakesBack), unless
+ *                the admin who refunds says not to; a refund made here tells the buyer once (RefundEmail)
+ * @version 1.28 - a subscription PayPal suspended is over while that lasts, and gets its plan back when PayPal says it
+ *                runs again (is_suspended()); is_past_paid_date: lines that run on past the day they were paid to
  * @version 1.27 - a refund counts what the charge lost to chargebacks as gone back (B598)
  * @version 1.26 - a line settled for a refund its order alone records carries its whole price as its own refund, so a
  *                later refund event does not take back what a person restored (refund_unsettled()); a line that was
@@ -101,8 +110,8 @@ class OrderItem extends SystemBase {	public static $prefix = 'odi';
 	/** Set when this object's subscription is cancelled here: whoever cancels tells the buyer, so no ended email goes. It decides nothing else. */
 	private bool $cancelled_here = false;
 
-	/** Subscription states that mean it is over. */
-	public const ENDED_STATES = array('canceled', 'cancelled', 'expired', 'incomplete_expired');
+	/** Subscription states that mean it is over; PayPal's suspended only for as long as it lasts (is_suspended()). */
+	public const ENDED_STATES = array('canceled', 'cancelled', 'expired', 'incomplete_expired', 'suspended');
 
 	/** Subscription states that are paid up. */
 	public const PAID_STATES = array('active', 'trialing');
@@ -328,6 +337,7 @@ function get_order() {
 			'incomplete_expired' => 'Payment not completed',
 			'canceled'           => 'Cancelled',
 			'paused'             => 'Paused',
+			'suspended'          => 'Suspended by PayPal after a failed payment. PayPal can start it again and charge you, unless you cancel it.',
 		);
 		$status = strtolower(trim((string)$this->get('odi_subscription_status')));
 		return $status === '' ? 'Active' : ($words[$status] ?? ucfirst(str_replace('_', ' ', $status)));
@@ -505,6 +515,25 @@ function get_order() {
 	}
 
 	/**
+	 * Whether PayPal suspended this subscription, as it does after failed
+	 * charges. It is over as a cancelled one is, with an end time and its tier
+	 * settled, but PayPal can take it up again and charge for it: whoever must
+	 * be sure that it never charges again cancels it still.
+	 */
+	public function is_suspended(): bool {
+		return (string)$this->get('odi_subscription_status') === 'suspended';
+	}
+
+	/**
+	 * Whether this subscription was cancelled, or is set to end on a day still
+	 * to come. One PayPal suspended was not: its end time says since when it
+	 * gives nothing, and its buyer can still cancel it.
+	 */
+	public function subscription_is_cancelled(): bool {
+		return trim((string)$this->get('odi_subscription_cancelled_time')) !== '' && !$this->is_suspended();
+	}
+
+	/**
 	 * Save this line with the state its payment provider gave for it, and say
 	 * so when that takes it from a failed charge to a paid one: whatever began
 	 * to wind down on subscription.payment_failed (a hosted site) hears
@@ -584,6 +613,10 @@ function get_order() {
 	 * now ('' for a new line). The row is locked while it is read and until the
 	 * save is committed, in the caller's transaction when there is one: of two
 	 * that save the same news at once, one sees the old state and tells it.
+	 *
+	 * One that PayPal suspended and says runs again has no end any more, and its
+	 * member gets the tier back in the same write. A suspension stored without
+	 * an end time ended nothing yet, so it is answered as a failed charge.
 	 */
 	private function save_replacing_state(): string {
 		if (!$this->key) {
@@ -591,11 +624,19 @@ function get_order() {
 			return '';
 		}
 		return DbConnector::transaction(function ($dblink) {
-			$q = $dblink->prepare('SELECT odi_subscription_status FROM odi_order_items WHERE odi_order_item_id = ? FOR UPDATE');
+			$q = $dblink->prepare('SELECT odi_subscription_status, odi_subscription_cancelled_time FROM odi_order_items WHERE odi_order_item_id = ? FOR UPDATE');
 			$q->execute(array((int)$this->key));
-			$was = (string)$q->fetchColumn();
+			list($was, $ended) = $q->fetch(PDO::FETCH_NUM) ?: array('', null);
+			$runs_again = $was === 'suspended' && !$this->recorded_as_ended();
+			if ($runs_again) {
+				$this->set('odi_subscription_cancelled_time', null);
+				$this->set('odi_subscription_cancel_at_period_end', false);
+			}
 			$this->save();
-			return $was;
+			if ($runs_again) {
+				TierBilling::giveBackTier($this);
+			}
+			return $was === 'suspended' && $ended === null ? 'past_due' : (string)$was;
 		});
 	}
 
@@ -730,80 +771,173 @@ function get_order() {
 	 * on the line and the order. With $and_cancel, a subscription line is then
 	 * cancelled now, through the same cancel as everywhere else, so whatever
 	 * listens for a cancelled subscription (a hosted site's wind-down) hears it.
+	 * The buyer gets one email with the amount and what ended (RefundEmail).
 	 *
+	 * When all that was left of a subscription line's latest payment goes back
+	 * and the subscription is over, cancelled with this refund or before it,
+	 * subscription.refunded is sent: a service paid through the end of that
+	 * period is paid no longer. A part refund, and any refund of a
+	 * subscription that runs on, send nothing. It is announced and not left to
+	 * be read off the line, whose refunded total adds up every period.
+	 *
+	 * @param bool $end_delivered false leaves what the line's fulfilment provider gave (an event's place) as it is
+	 * @param bool $email_buyer   false for a caller that tells the buyer itself
 	 * @return array ['refunded' => float, 'what' => string, 'cancelled' => bool,
-	 *         'cancel_error' => ?string, why a cancel asked for did not happen]
+	 *         'cancel_error' => ?string, why a cancel asked for did not happen,
+	 *         'ended' => string[], what the line bought that ended with it (tell_taken_back()),
+	 *         'end_error' => ?string, why taking that back failed: the money is back all the same]
 	 * @throws SystemDisplayableError when nothing can be refunded, the amount is
 	 *         out of range, or Stripe refuses; nothing is recorded then.
 	 */
-	public function refund_payment($amount, string $note = '', bool $and_cancel = false): array {
+	public function refund_payment($amount, string $note = '', bool $and_cancel = false, bool $end_delivered = true, bool $email_buyer = true): array {
 		$stripe_helper = $this->stripe_helper();
-		try {
-			$found = $stripe_helper->refundable_charge_for_item($this);
-		} catch (StripeHelperException $e) {
-			throw new SystemDisplayableError('The payment cannot be read: ' . $e->getMessage());
-		}
-		if (empty($found['charge'])) {
-			throw new SystemDisplayableError($found['reason']);
-		}
 		$amount = round((float)$amount, 2);
-		$max = $this->refundable_amount($found);
-		if ($amount <= 0 || $amount > $max) {
-			throw new SystemDisplayableError('The refund must be more than 0 and at most ' . number_format($max, 2) . '.');
-		}
+		$max = 0.0;
+		$refund_id = '';
+		$buyer_id = $email_buyer ? (int)$this->get_order()->get('ord_usr_user_id') : 0;
+		list($result, $tiers) = TierBilling::inRefundOf($buyer_id, function () use ($stripe_helper, $amount, $note, $and_cancel, $end_delivered, &$max, &$refund_id) {
+			$by = (int)SessionControl::get_instance()->get_user_id() ?: null;
+			$end_error = null;
+			$what = '';
+			// Stripe's own event about this refund waits until it is recorded
+			// (Order::money_went_back()), and then finds nothing left to do. So
+			// does a second refund sent at the same time, and is judged by what
+			// this one left.
+			$ended = Order::with_payment_lock('refund:' . (int)$this->get('odi_ord_order_id'), function () use ($stripe_helper, $amount, $note, $end_delivered, $by, &$max, &$refund_id, &$end_error, &$what) {
+				$this->load();
+				try {
+					$found = $stripe_helper->refundable_charge_for_item($this);
+				} catch (StripeHelperException $e) {
+					throw new SystemDisplayableError('The payment cannot be read: ' . $e->getMessage());
+				}
+				if (empty($found['charge'])) {
+					throw new SystemDisplayableError($found['reason']);
+				}
+				$what = (string)$found['what'];
+				$max = $this->refundable_amount($found);
+				if ($amount <= 0 || $amount > $max) {
+					throw new SystemDisplayableError('The refund must be more than 0 and at most ' . number_format($max, 2) . '.');
+				}
+				try {
+					$refund_id = (string)($stripe_helper->refund_charge($found['charge']->id, $amount)->id ?? '');
+				} catch (StripeHelperException $e) {
+					throw new SystemDisplayableError('The refund was not made: ' . $e->getMessage());
+				}
+				// Stripe's own figure for the order's charge, this refund included, so an
+				// earlier dashboard refund and a chargeback stay counted.
+				$order_charge_back = !empty($found['is_order_charge']) ? ($found['gone_back'] / 100) + $amount : null;
+				try {
+					return $this->record_refund($amount, $note, $order_charge_back, $by, $end_delivered);
+				} catch (Throwable $e) {
+					$end_error = $e->getMessage();
+					error_log('Refund ' . $refund_id . ' of ' . $amount . ' on line #' . (int)$this->key . ' was made, but what it bought was not taken back: ' . $end_error);
+					$this->record_refund_alone($amount, $note, $order_charge_back);
+					return array();
+				}
+			});
 
-		try {
-			$stripe_helper->refund_charge($found['charge']->id, $amount);
-		} catch (StripeHelperException $e) {
-			throw new SystemDisplayableError('The refund was not made: ' . $e->getMessage());
-		}
-
-		// Stripe's own figure for the order's charge, this refund included, so an
-		// earlier dashboard refund and a chargeback stay counted.
-		$this->record_refund($amount, $note, !empty($found['is_order_charge']) ? ($found['gone_back'] / 100) + $amount : null,
-			(int)SessionControl::get_instance()->get_user_id() ?: null);
-
-		// The refund stands whatever the cancel does; a refused cancel is
-		// reported beside it rather than in place of it.
-		$cancelled = false;
-		$cancel_error = null;
-		if ($and_cancel && $this->get('odi_is_subscription') && !$this->subscription_has_ended()) {
-			try {
-				$this->cancel_subscription_order_item(true, 'immediate');
-				$cancelled = true;
-			} catch (SystemBaseException $e) {
-				$cancel_error = $e->getMessage();
+			// The refund stands whatever the cancel does; a refused cancel is
+			// reported beside it rather than in place of it.
+			$cancelled = false;
+			$cancel_error = null;
+			if ($and_cancel && $this->get('odi_is_subscription') && !$this->subscription_has_ended()) {
+				try {
+					$this->cancel_subscription_order_item(true, 'immediate');
+					$cancelled = true;
+				} catch (SystemBaseException $e) {
+					$cancel_error = $e->getMessage();
+				}
 			}
+			if ($cancelled) {
+				// What a subscription gave stays while it runs: it ends now.
+				try {
+					$ended = array_merge($ended, $this->settle_refund($by, '', $end_delivered));
+					$end_error = null;
+				} catch (Throwable $e) {
+					$end_error = $e->getMessage();
+					error_log('Line #' . (int)$this->key . ' was refunded and cancelled, but what it bought was not taken back: ' . $end_error);
+				}
+			}
+			return array('refunded' => $amount, 'what' => $what, 'cancelled' => $cancelled, 'cancel_error' => $cancel_error, 'ended' => $ended, 'end_error' => $end_error);
+		});
+		if ($amount >= $max && $this->get('odi_is_subscription') && $this->subscription_has_ended()
+				&& !StripeHelper::line_was_replaced($this)) {
+			$this->signal('subscription.refunded');
 		}
-		return array('refunded' => $amount, 'what' => $found['what'], 'cancelled' => $cancelled, 'cancel_error' => $cancel_error);
+		if ($email_buyer) {
+			RefundEmail::send($this, $refund_id, $result, $tiers);
+		}
+		return $result;
 	}
 
 	/**
 	 * $amount more of what this line was paid went back: record it on the line
-	 * and in its order's total, and act on it (settle_refund()).
+	 * and in its order's total, and act on it (take_back()), as one write, then
+	 * tell of it (tell_taken_back()). When any of it fails none of it is kept:
+	 * a line that said it was refunded would never be taken back from again.
 	 *
 	 * @param float|null $order_charge_back all that has gone back on the
 	 *        order's own charge, when it was that one (Order::refresh_refund_amount())
 	 * @param int|null $by the person who made the refund, for the change log
+	 * @param bool $end_delivered see take_back()
+	 * @return string[] what ended with it (tell_taken_back())
 	 */
-	public function record_refund(float $amount, string $note, ?float $order_charge_back = null, ?int $by = null): void {
+	public function record_refund(float $amount, string $note, ?float $order_charge_back = null, ?int $by = null, bool $end_delivered = true): array {
+		return $this->tell_taken_back(DbConnector::transaction(function () use ($amount, $note, $order_charge_back, $by, $end_delivered) {
+			$this->write_refund($amount, $note);
+			$this->write_order_refund($order_charge_back);
+			return $this->take_back($by, '', $end_delivered);
+		}));
+	}
+
+	/**
+	 * A refund that was made, when record_refund() failed: the money alone. One
+	 * of the order's own charge goes on the order, and stays off the line where
+	 * that says it is still to be settled (refund_unsettled()): by Stripe's
+	 * event about it, or by the order page's button. Where the order cannot say
+	 * so, for a part refund or beside another paid line, the line holds it, and
+	 * so it does for a subscription's payment.
+	 */
+	private function record_refund_alone(float $amount, string $note, ?float $order_charge_back): void {
+		try {
+			$this->load();
+			DbConnector::transaction(function () use ($amount, $note, $order_charge_back) {
+				if ($order_charge_back !== null) {
+					$this->write_order_refund($order_charge_back);
+					if ($this->refund_unsettled()) {
+						return;
+					}
+				}
+				$this->write_refund($amount, $note);
+				$this->write_order_refund($order_charge_back);
+			});
+		} catch (Throwable $e) {
+			error_log('Line #' . (int)$this->key . ': the refund of ' . $amount . ' is recorded nowhere here: ' . $e->getMessage());
+		}
+	}
+
+	/** $amount more went back, on the line. */
+	private function write_refund(float $amount, string $note): void {
 		$this->set('odi_refund_amount', round((float)$this->get('odi_refund_amount') + $amount, 2));
 		$this->set('odi_refund_note', $note);
 		$this->set('odi_refund_time', 'now()');
 		$this->save();
+	}
 
+	/** Its order's refund total, worked out again. */
+	private function write_order_refund(?float $order_charge_back): void {
 		$order = $this->get_order();
 		$order->refresh_refund_amount($order_charge_back);
 		$order->set('ord_refund_time', 'now()');
 		$order->save();
-		$this->settle_refund($by);
 	}
 
 	/**
 	 * A refund that may cover this line was recorded, on it or on its order.
 	 * The whole price back takes back what it bought: the ownerships (a
-	 * licence, a one-time product) and, bought once, the tier
-	 * (TierBilling::settleRefund()). A part refund leaves both, and a person
+	 * licence, a one-time product), what its fulfilment provider gave (an
+	 * event's place: FulfillmentTakesBack) and, bought once, the tier
+	 * (TierBilling::settleRefund()). A part refund leaves them all, and a person
 	 * can restore an ownership on the Ownership page.
 	 *
 	 * A refund only the order records (refund_unsettled()) is written on the
@@ -812,21 +946,27 @@ function get_order() {
 	 *
 	 * @param int|null $by   the person who made the refund, for the change log
 	 * @param string   $note where a refund only the order records came from
+	 * @param bool     $end_delivered see take_back()
+	 * @return string[] what ended with it (tell_taken_back())
 	 */
-	public function settle_refund(?int $by = null, string $note = ''): void {
-		TierBilling::tellTierEnded((int)$this->get('odi_usr_user_id'), $this->take_back($by, $note));
+	public function settle_refund(?int $by = null, string $note = '', bool $end_delivered = true): array {
+		return $this->tell_taken_back($this->take_back($by, $note, $end_delivered));
 	}
 
 	/**
-	 * settle_refund() without a word to the member, for a caller whose own
+	 * settle_refund() without a word to anybody, for a caller whose own
 	 * transaction this is part of: it hands what is returned to
-	 * TierBilling::tellTierEnded() once that is committed.
+	 * tell_taken_back() once that is committed.
+	 *
+	 * @param bool $end_delivered false leaves what the fulfilment provider gave: the
+	 *        line is settled all the same, so a later event about the refund does too
+	 * @return array{tier: ?array, ended: array}|null null when the line's whole price has not gone back
 	 */
-	public function take_back(?int $by = null, string $note = ''): ?array {
+	public function take_back(?int $by = null, string $note = '', bool $end_delivered = true): ?array {
 		if (!$this->refunded_in_full()) {
 			return null;
 		}
-		return DbConnector::transaction(function () use ($by, $note) {
+		return DbConnector::transaction(function () use ($by, $note, $end_delivered) {
 			if ($this->refund_unsettled()) {
 				$this->set('odi_refund_amount', $this->get('odi_price'));
 				$this->set('odi_refund_time', gmdate('Y-m-d H:i:s'));
@@ -835,9 +975,34 @@ function get_order() {
 				}
 				$this->save();
 			}
-			$this->revoke_ownerships();
-			return TierBilling::settleRefund($this, $by);
+			$ended = $this->revoke_ownerships() > 0 ? array(array('label' => 'ownership of ' . $this->buyer_label())) : array();
+			// A subscription that runs on, one of its payments refunded, keeps what it gives.
+			$runs_on = $this->get('odi_is_subscription') && !$this->subscription_has_ended();
+			$provider = $end_delivered && !$runs_on ? FulfillmentRegistry::takesBack($this) : null;
+			if ($provider) {
+				$ended = array_merge($ended, $provider->takeBack($this));
+			}
+			return array('tier' => TierBilling::settleRefund($this, $by), 'ended' => $ended);
 		});
+	}
+
+	/**
+	 * Tell of what take_back() did, once it is kept: the member whose tier
+	 * ended, and whatever listens for what a fulfilment provider ended.
+	 *
+	 * @return string[] what ended apart from a tier, as its buyer names it
+	 */
+	public function tell_taken_back(?array $taken): array {
+		if ($taken === null) {
+			return array();
+		}
+		TierBilling::tellTierEnded((int)$this->get('odi_usr_user_id'), $taken['tier']);
+		foreach ($taken['ended'] as $one) {
+			if (isset($one['signal'])) {
+				SignalBus::dispatch($one['signal'], $one['payload']);
+			}
+		}
+		return array_column($taken['ended'], 'label');
 	}
 
 	/**
@@ -873,7 +1038,8 @@ function get_order() {
 	 * Give back all that is left of what this line was paid and, for a
 	 * subscription, cancel it now: an order we will not fulfil. A line with
 	 * nothing left to refund (free, or refunded already) is not an error, so
-	 * the call can be made again after a part-finished run.
+	 * the call can be made again after a part-finished run. The caller tells
+	 * the buyer.
 	 *
 	 * @return float what this call refunded
 	 */
@@ -890,9 +1056,12 @@ function get_order() {
 			}
 			$left = $this->refundable_amount($found);
 			if ($left > 0) {
-				$result = $this->refund_payment($left, $note, true);
+				$result = $this->refund_payment($left, $note, true, true, false);
 				if ($result['cancel_error'] !== null) {
 					throw new SystemDisplayableError('Refunded, but the subscription was not cancelled: ' . $result['cancel_error']);
+				}
+				if ($result['end_error'] !== null) {
+					throw new SystemDisplayableError('Refunded, but what it bought was not taken back: ' . $result['end_error']);
 				}
 				return (float)$result['refunded'];
 			}
@@ -1204,17 +1373,23 @@ class MultiOrderItem extends SystemMultiBase {
 			$filters['odi_is_subscription'] = "= TRUE";
 		}
 
+		// with_suspended, beside is_active_subscription or is_current_subscription:
+		// the ones PayPal suspended too, for a page that offers to cancel them.
 		if (isset($this->options['is_active_subscription'])) {
-			$filters['odi_is_subscription'] = SqlCondition::bind('= TRUE AND odi_subscription_cancelled_time IS NULL AND odi_status = ?', OrderItem::STATUS_PAID);
+			$filters['odi_is_subscription'] = !empty($this->options['with_suspended'])
+				? SqlCondition::bind("= TRUE AND odi_status = ? AND (odi_subscription_cancelled_time IS NULL OR odi_subscription_status = 'suspended')", OrderItem::STATUS_PAID)
+				: SqlCondition::bind('= TRUE AND odi_subscription_cancelled_time IS NULL AND odi_status = ?', OrderItem::STATUS_PAID);
 		}
 
 		// Currently-entitled subscriptions: never cancelled OR scheduled to
 		// cancel at a future time (end-of-period cancellations stay current —
 		// and reactivatable — until they lapse).
 		if (isset($this->options['is_current_subscription'])) {
-			$filters['odi_is_subscription'] = SqlCondition::bind(
-				'= TRUE AND odi_status = ? AND (odi_subscription_cancelled_time IS NULL OR odi_subscription_cancelled_time > now())',
-				OrderItem::STATUS_PAID);
+			$filters['odi_is_subscription'] = !empty($this->options['with_suspended'])
+				? SqlCondition::bind("= TRUE AND odi_status = ? AND (odi_subscription_cancelled_time IS NULL OR odi_subscription_cancelled_time > now() OR odi_subscription_status = 'suspended')", OrderItem::STATUS_PAID)
+				: SqlCondition::bind(
+					'= TRUE AND odi_status = ? AND (odi_subscription_cancelled_time IS NULL OR odi_subscription_cancelled_time > now())',
+					OrderItem::STATUS_PAID);
 		}
 
 		// A cancel date that passed in the last 30 days while the stored state
@@ -1222,6 +1397,14 @@ class MultiOrderItem extends SystemMultiBase {
 		if (!empty($this->options['is_lapsed_subscription'])) {
 			$filters['odi_is_subscription'] = SqlCondition::bind(
 				"= TRUE AND odi_status = ? AND odi_subscription_cancelled_time BETWEEN now() - interval '30 days' AND now()",
+				OrderItem::STATUS_PAID);
+			$filters['odi_subscription_status'] = SqlCondition::bind('NOT IN (?)', OrderItem::ENDED_STATES);
+		}
+
+		// Still recorded as running past the day it was paid to: a renewal or
+		// an ending nobody told of, or a charge its provider still tries.
+		if (!empty($this->options['is_past_paid_date'])) {
+			$filters['odi_is_subscription'] = SqlCondition::bind('= TRUE AND odi_status = ? AND odi_subscription_period_end < now()',
 				OrderItem::STATUS_PAID);
 			$filters['odi_subscription_status'] = SqlCondition::bind('NOT IN (?)', OrderItem::ENDED_STATES);
 		}
@@ -1234,7 +1417,7 @@ class MultiOrderItem extends SystemMultiBase {
 		}
 
 		if (isset($this->options['is_cancelled_subscription'])) {
-			$filters['odi_is_subscription'] = SqlCondition::bind('= TRUE AND odi_subscription_cancelled_time IS NOT NULL AND odi_status = ?', OrderItem::STATUS_PAID);
+			$filters['odi_is_subscription'] = SqlCondition::bind("= TRUE AND odi_subscription_cancelled_time IS NOT NULL AND odi_subscription_status IS DISTINCT FROM 'suspended' AND odi_status = ?", OrderItem::STATUS_PAID);
 		}
 
 		return $this->_get_resultsv2('odi_order_items', $filters, $this->order_by, $only_count, $debug);

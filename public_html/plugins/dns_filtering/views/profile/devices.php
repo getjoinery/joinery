@@ -95,6 +95,7 @@ else{
 	foreach($devices as $device){
 
 		if($device->get('sdd_is_active')){
+			$held = DeviceLock::holds($device, $session);
 			$seen_label = '';
 			if(isset($last_seen[$device->key])){
 				if($last_seen[$device->key]['seen']){
@@ -119,6 +120,7 @@ else{
 									<div class="scd-actions-wrap"><button class="scd-actions-btn" aria-expanded="false" aria-label="Device actions"><svg xmlns="http://www.w3.org/2000/svg" width="1.2em" height="1.2em" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" class="dnsf-icon"><circle cx="12" cy="5" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="12" cy="19" r="1.5"/></svg></button><div class="scd-actions-menu" role="menu"><a href="/profile/dns_filtering/activation?device_id='.$device->key.'" role="menuitem">Connection Details</a><a href="/profile/dns_filtering/device_edit?device_id='.$device->key.'" role="menuitem">Edit Device</a><a href="/profile/dns_filtering/test?device_id='.$device->key.'" role="menuitem">Test a Domain/Page</a>'.($device->get('sdd_log_queries') ? '<a href="/profile/dns_filtering/querylog?device_id='.$device->key.'" role="menuitem">View Query Log</a>' : '').'</div></div>
 								</div>
 								<h3 class="box-title">'.$device->get_readable_name().'</h3>
+								'.($held ? '<p class="dnsf-note">'.htmlspecialchars(DeviceLock::MESSAGE).'</p>' : '').'
 							</div>
 							<div class="job-post_author">
 								<div class="job-wrapp">
@@ -142,6 +144,11 @@ else{
 									$block_name = htmlspecialchars($sblock->get('sdb_name') ?: 'Unnamed');
 									$schedule_display = htmlspecialchars($sblock->get_schedule_display());
 									$rule_count = $sblock->count_rules();
+									$delete_form = DeviceLock::refuses($device, $session, $sblock->lock_state(), array()) ? '' : '<form method="POST" action="/profile/dns_filtering/scheduled_block_edit" class="dnsf-inline" data-jy-confirm="Delete this scheduled filter?">
+											<input type="hidden" name="action" value="delete">
+											<input type="hidden" name="block_id" value="'.$sblock->key.'">
+											<button type="submit" class="th-btn style5 dnsf-btn-danger">Delete</button>
+										</form>';
 									$active_badge = $sblock->is_active_now() ? ' <span class="badge dnsf-badge-active">Active now</span>' : '';
 
 									echo '
@@ -158,11 +165,7 @@ else{
 									</div>
 									<div class="dnsf-row6">
 										<a class="th-btn style5" href="/profile/dns_filtering/scheduled_block_edit?device_id='.$device->key.'&block_id='.$sblock->key.'">Edit</a>
-										<form method="POST" action="/profile/dns_filtering/scheduled_block_edit" class="dnsf-inline" data-jy-confirm="Delete this scheduled filter?">
-											<input type="hidden" name="action" value="delete">
-											<input type="hidden" name="block_id" value="'.$sblock->key.'">
-											<button type="submit" class="th-btn style5 dnsf-btn-danger">Delete</button>
-										</form>
+										'.$delete_form.'
 									</div>
 								</div>';
 								}

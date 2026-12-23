@@ -16,6 +16,7 @@
  * that signed the request. A stranger cannot open a conversation with you, for
  * exactly the reason a stranger cannot send you direct mail.
  *
+ * @version 1.3.3 - emailUrl(): where a new mail to an address is written
  * @version 1.3.2 - an unreachable address names its domain and says chat reaches Joinery sites
  * @version 1.3.1 - addressFor() names the mailbox's classes without requiring their files
  * @version 1.3.0 - require_sealed follows the Nothing leaves unsealed add-on
@@ -212,6 +213,11 @@ class MessengerFederation {
 		return $signable;
 	}
 
+	/** Where a new mail to $address is written: the member's mailbox, its compose open. */
+	public static function emailUrl(string $address): string {
+		return '/profile/mailbox/mailbox?compose=' . rawurlencode($address);
+	}
+
 	/**
 	 * Can this address be reached by chat?
 	 *
@@ -320,8 +326,9 @@ class MessengerFederation {
 	 *
 	 * Chat maps NO result to email. A message typed into a chat bubble stays a
 	 * chat bubble: a failure is retried, and a final one is shown to the sender in
-	 * words on the message itself, which say an email can be sent instead
-	 * (left out where nothing may leave unsealed) — never a silent
+	 * words on the message itself, with a link to write an email instead
+	 * (left out where nothing may leave unsealed, and for a member with no
+	 * mailbox here) — never a silent
 	 * transmutation of one into the other.
 	 *
 	 * @return string the resulting msg_delivery_state

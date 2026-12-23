@@ -33,7 +33,13 @@ function device_soft_delete_logic(array $input): LogicResult{
 	$device->assert_can_write($session);
 	$page_vars['device'] = $device;
 
+	// Without the device there is nothing left to filter with.
+	$page_vars['held'] = DeviceLock::refuses($device, $session, array('active' => true), array('active' => false));
+
 	if(isset($_POST['device_id'])){
+		if($page_vars['held']){
+			return LogicResult::error(DeviceLock::MESSAGE);
+		}
 		$device->set('sdd_is_active', false);
 		$device->set('sdd_delete_time', 'now()');
 		$device->save();

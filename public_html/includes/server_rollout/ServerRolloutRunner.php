@@ -30,6 +30,7 @@
  *
  * Test seam: $driver_factory.
  *
+ * @version 1.10 - firstBootOptionsFor() asked again hands out the same token: a create that was not answered may have made its server
  * @version 1.9 - finish() calls a payload's afterDone() once the run is done
  * @version 1.8 -firstBootOptionsFor() and attachServer(): a feature that makes the server itself (a site's provision)
  *                hands it the run's first boot; the payload's own driver() is asked first (specs/server_rollouts.md D9);
@@ -217,7 +218,12 @@ class ServerRolloutRunner {
 	 * @return array{template:string, rendered:string, fields:array}
 	 */
 	private function prepareFirstBoot(ServerRollout $run): array {
-		return $this->renderFirstBoot($run, $this->stage($run, self::BOOT_TIMEOUT_SECONDS + $run->payload()->reportTimeoutSeconds() + 600));
+		return $this->renderFirstBoot($run, $this->stage($run, self::firstBootSeconds($run)));
+	}
+
+	/** How long a first boot's token lives: the boot, the wait for the report, and some. */
+	private static function firstBootSeconds(ServerRollout $run): int {
+		return self::BOOT_TIMEOUT_SECONDS + $run->payload()->reportTimeoutSeconds() + 600;
 	}
 
 	/** Copy what the payload asks for onto the run and issue a fresh token for $ttl seconds. Saves; returns the token. */
@@ -277,6 +283,9 @@ class ServerRolloutRunner {
 	 * run's first boot: the run is staged with a fresh token, its script
 	 * rendered, and the options for $driver's create or rebuild call returned.
 	 * The run must be awaiting_grant; it stays there until attachServer().
+	 * Asked again while its token lives, it hands out what was staged the first
+	 * time, the token and the run's copies: a create that was never answered
+	 * may have made its server all the same, and that is what it carries.
 	 *
 	 * @throws RuntimeException|InvalidArgumentException when the first boot cannot be prepared
 	 * @throws CloudComputeException from the driver
@@ -286,7 +295,14 @@ class ServerRolloutRunner {
 			throw new RuntimeException('the run is ' . (string)$run->get('sro_status') . ', not waiting for its server');
 		}
 		$run->set('sro_region', substr($region, 0, 50));
-		$first_boot = $this->prepareFirstBoot($run);
+		$token = $run->unsealRunToken();
+		if ($token !== '' && $run->runTokenMatches($token)) {
+			$run->extendRunToken(self::firstBootSeconds($run));
+			$run->save();
+			$first_boot = $this->renderFirstBoot($run, $token);
+		} else {
+			$first_boot = $this->prepareFirstBoot($run);
+		}
 		return $this->firstBootOptions($driver, $region, $first_boot);
 	}
 

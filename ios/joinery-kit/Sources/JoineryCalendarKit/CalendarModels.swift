@@ -15,10 +15,16 @@ public struct CalItem: Identifiable, Equatable, Sendable {
     public let type: String         // event | booking | external | personal
     public let sourceKey: String
     public let blocksAvailability: Bool
+    public let status: String       // confirmed | tentative | cancelled
     public let entryID: Int?
     public let occurrenceDate: String?  // "yyyy-MM-dd", virtual occurrences only
 
     public var id: String { sourceKey }
+
+    public var isCancelled: Bool { status == "cancelled" }
+    public var isTentative: Bool { status == "tentative" }
+    /// The word shown beside an item that is not simply on; nil when it is.
+    public var statusWord: String? { isCancelled ? "Cancelled" : isTentative ? "Tentative" : nil }
 
     /// Native entries are the ones this module can edit in place.
     public var isEditableEntry: Bool { entryID != nil }
@@ -35,6 +41,7 @@ public struct CalItem: Identifiable, Equatable, Sendable {
         type = json["type"]?.stringValue ?? "personal"
         sourceKey = json["source_key"]?.stringValue ?? "\(start)-\(json["title"]?.stringValue ?? "")"
         blocksAvailability = json["blocks_availability"]?.boolValue ?? true
+        status = json["status"]?.stringValue ?? "confirmed"
         entryID = json["entry_id"]?.intValue
         occurrenceDate = json["occurrence_date"]?.stringValue
     }
