@@ -8,6 +8,8 @@
 # the release upgrade Ubuntu last said it offers, and on a Docker host each
 # site container's state and figures.
 #
+# Version: 1.73 - failed_units: also a service that keeps failing while systemd waits to start it again, which
+#                systemd does not call failed (host_housekeeping.sh section 10g)
 # Version: 1.72 - security_pending: lists_failing_since, since when the hourly check could not refresh every package
 #                list (security_check.sh 1.12)
 # Version: 1.71 - a site answers through PHP when its page carries X-Joinery (or X-Joinery-Version, from a site on a
@@ -386,13 +388,22 @@ emit_expected_units() {
     printf '}'
 }
 
+# A service with a Restart is "activating (auto-restart)" between tries, never
+# "failed", however long it has been down. It counts from its second restart on:
+# the first is no failure yet. systemd counts since the service was last started
+# by hand or by a boot, so one that was restarted twice long ago is listed for
+# the few seconds of its next restart too.
 emit_failed_units() {
-    local out n=0 name first=1
-    out="$(run systemctl list-units --state=failed --plain --no-legend --no-pager)" \
+    local out n=0 name sub tries first=1
+    out="$(run systemctl list-units --state=failed,auto-restart --plain --no-legend --no-pager)" \
         || { printf '"unknown"'; return; }
     printf '['
-    while read -r name _; do
+    while read -r name _ _ sub _; do
         [[ -n "$name" ]] || continue
+        if [[ "$sub" == auto-restart ]]; then
+            tries="$(run systemctl show -p NRestarts --value "$name")"
+            [[ "$tries" =~ ^[0-9]+$ ]] && (( tries >= 2 )) || continue
+        fi
         (( n < MAX_LIST )) || break
         (( first )) || printf ','
         first=0

@@ -353,14 +353,16 @@ sed -i '/^reencrypt=/d' "$T/root/etc/joinery/data_root"; rm -rf "$T/root/usr/loc
 
 echo "=== stop and start by hand (B17) ==="
 cp "$T/bin/systemctl" "$T/systemctl.b17"
-# docker.socket starts Docker, a consumer; Apache and a PostgreSQL cluster run.
+# docker.socket starts Docker, a consumer; a PostgreSQL cluster runs, Apache is
+# in the middle of a reload, and Postfix failed and waits for systemd's next try ("activating").
 stub systemctl 'echo "systemctl $*" >> "$GATE_LOG"
 case "$*" in
   "list-units --type=socket"*) echo "docker.socket loaded active running Docker Socket" ;;
   "show -p Triggers --value docker.socket") echo docker.service ;;
-  "is-active --quiet apache2.service") exit 0 ;;
-  "is-active --quiet"*) exit 3 ;;
-  "list-units --type=service"*) echo "postgresql@16-main.service loaded active running PostgreSQL" ;;
+  "is-active apache2.service") echo reloading; exit 0 ;;
+  "is-active postfix.service") echo activating; exit 3 ;;
+  "is-active "*) echo inactive; exit 3 ;;
+  "list-units --type=service --state=active,activating,reloading,refreshing "*) echo "postgresql@16-main.service loaded active running PostgreSQL" ;;
   "stop srv-joinery.mount") rm -f "$GATE_T/mounted" ;;
   "start joinery-data.target") touch "$GATE_T/mounted" ;;
 esac
@@ -373,9 +375,9 @@ rm -f "$T/root/etc/joinery/data_binds"
 chk "stop: the socket that would start a consumer goes first, then the mount" \
     "$rc|$(grep -n -e '^systemctl stop docker.socket$' -e '^systemctl stop srv-joinery.mount$' "$LOG" | cut -d: -f2 | paste -sd,)" \
     "0|systemctl stop docker.socket,systemctl stop srv-joinery.mount"
-chk "and what it stopped is recorded, with when, and said" \
+chk "and what it stopped is recorded, one waiting for its next try too, with when, and said" \
     "$(head -n 1 "$SF" | grep -c '^stopped by hand at ')|$(tail -n +2 "$SF" | paste -sd,)|$(grep -c 'It stays stopped until joinery_data_root.sh start, or the next boot' <<< "$out")" \
-    "1|apache2.service,docker.socket,postgresql@16-main.service|1"
+    "1|apache2.service,docker.socket,postfix.service,postgresql@16-main.service|1"
 chk "the status file the site and the host report read says when, at once (reviewer2 B17 D2)" \
     "$(grep -c '^stopped_by_hand=[0-9]\{4\}-[0-9]\{2\}-[0-9]\{2\} [0-9:]\{8\} UTC$' "$T/root/run/joinery/data-root.status")" "1"
 chk "a stop that worked clears its mounts' failed results: a folder mount found busy on the first unmount stays 'failed' otherwise (drs1, 2026-10-17)" \
@@ -391,8 +393,8 @@ chk "stop again: nothing to stop, and since when" "$rc|$(grep -c 'not running; n
 : > "$LOG"
 out="$(run start 2>&1)"; rc=$?
 chk "start: the data root, then what the stop stopped, then the record gone" \
-    "$rc|$(grep -e '^systemctl start joinery-data.target$' -e '^systemctl start apache2.service docker.socket postgresql@16-main.service$' "$LOG" | paste -sd,)|$( [ -e "$SF" ] && echo kept || echo gone)|$(grep -c '^data root: started, with apache2.service docker.socket postgresql@16-main.service$' <<< "$out")" \
-    "0|systemctl start joinery-data.target,systemctl start apache2.service docker.socket postgresql@16-main.service|gone|1"
+    "$rc|$(grep -e '^systemctl start joinery-data.target$' -e '^systemctl start apache2.service docker.socket postfix.service postgresql@16-main.service$' "$LOG" | paste -sd,)|$( [ -e "$SF" ] && echo kept || echo gone)|$(grep -c '^data root: started, with apache2.service docker.socket postfix.service postgresql@16-main.service$' <<< "$out")" \
+    "0|systemctl start joinery-data.target,systemctl start apache2.service docker.socket postfix.service postgresql@16-main.service|gone|1"
 chk "and the status file says it is not stopped" "$(grep -c '^stopped_by_hand=$' "$T/root/run/joinery/data-root.status")" "1"
 # Something keeps the filesystem mounted elsewhere, and no service owns it.
 mkdir -p "$T/root/proc/self"
@@ -401,7 +403,7 @@ stub fuser 'exit 1'
 : > "$LOG"
 out="$(run stop 2>&1)"; rc=$?
 chk "a filesystem something will not let go of: exit 1, said, started again, no record left" \
-    "$rc|$(grep -c 'still mounted at /srv/joinery /var/spool/postfix/dev/log' <<< "$out")|$(grep -c -e '^systemctl start joinery-data.target$' -e '^systemctl start --no-block apache2.service docker.socket postgresql@16-main.service$' "$LOG")|$( [ -e "$SF" ] && echo kept || echo gone)" \
+    "$rc|$(grep -c 'still mounted at /srv/joinery /var/spool/postfix/dev/log' <<< "$out")|$(grep -c -e '^systemctl start joinery-data.target$' -e '^systemctl start --no-block apache2.service docker.socket postfix.service postgresql@16-main.service$' "$LOG")|$( [ -e "$SF" ] && echo kept || echo gone)" \
     "1|1|2|gone"
 rm -rf "$T/root/proc" "$T/bin/fuser"
 echo 'reencrypt=encrypt' >> "$T/root/etc/joinery/data_root"; touch "$T/mounted"; : > "$LOG"
@@ -743,14 +745,15 @@ rm -rf "$T/root/etc/joinery" "$T/root/etc/fstab" "$T/root/srv/joinery.img" "$T/r
 unmount; : > "$LOG"
 figs root 100*G 20*G 80*G
 figs data 25*G 1*G 24*G
-# list-units: the services running now; a mount start can be made to fail for
+# list-units: the services in the states asked for; a mount start can be made to fail for
 # one unit named in bind_fail. With hide_on_mount, a mount over a folder that
 # holds files hides them under hidden/, as a real mount does.
 stub systemctl 'echo "systemctl $*" >> "$GATE_LOG"
 case "$1" in
-  list-units) shift; pats=(); for a in "$@"; do case "$a" in -*) ;; *) pats+=("$a") ;; esac; done
+  list-units) shift; pats=(); st=; for a in "$@"; do case "$a" in --state=*) st=",${a#--state=}," ;; -*) ;; *) pats+=("$a") ;; esac; done
     while read -r u rest; do
       [ -n "$u" ] || continue
+      read -r _ up _ <<< "$rest"; case "$st" in ""|*",$up,"*) ;; *) continue ;; esac
       if [ ${#pats[@]} -eq 0 ]; then echo "$u $rest"; continue; fi
       for p in "${pats[@]}"; do case "$u" in $p) echo "$u $rest"; break ;; esac; done
     done < "$GATE_T/active_units" 2>/dev/null; exit 0 ;;
@@ -776,9 +779,11 @@ case "$1 $2" in
 esac
 exit 0'
 printf '%s\n' 'postgresql@18-main.service loaded active running PostgreSQL Cluster 18-main' \
-    'apache2.service loaded active running The Apache HTTP Server' \
+    'apache2.service loaded reloading reload The Apache HTTP Server' \
     'cron.service loaded active running Regular background program processing daemon' \
-    'ssh.service loaded active running OpenBSD Secure Shell server' > "$T/active_units"
+    'ssh.service loaded active running OpenBSD Secure Shell server' \
+    'postfix.service loaded activating auto-restart Postfix Mail Transport Agent' \
+    'rspamd.service loaded failed failed rspamd' > "$T/active_units"
 R="$T/root"
 mkdir -p "$R/var/lib/postgresql/18/main" "$R/etc/postgresql/18/main" "$R/var/spool/postfix/maildrop" "$R/proc"
 echo 18 > "$R/var/lib/postgresql/18/main/PG_VERSION"
@@ -841,15 +846,15 @@ echo "--- the move ---"
 out="$(run migrate 2>&1)"; rc=$?
 chk "exit 0, and says what moved" "$rc|$(grep -c 'onto the data root: 9 folder(s)' <<< "$out")" "0|1"
 chk "the data root was made first: D7's first size" "$(grep -c "^fallocate -l $((25 * G)) " "$LOG")" "1"
-chk "the converger's timer and path stop first, then a run waiting on the lock, then the running services in one go; ssh is not touched (reviewer2 F1)" \
+chk "the converger's timer and path stop first, then a run waiting on the lock, then the running services in one go, one waiting for its next try with them; ssh and one that failed are not touched (reviewer2 F1)" \
     "$(grep '^systemctl stop ' "$LOG" | grep -v '\.mount' | paste -sd'|')" \
-    "systemctl stop joinery-host-converger.timer joinery-host-converger.path|systemctl stop joinery-host-converger.service|systemctl stop postgresql@18-main.service apache2.service cron.service"
+    "systemctl stop joinery-host-converger.timer joinery-host-converger.path|systemctl stop joinery-host-converger.service|systemctl stop postgresql@18-main.service apache2.service cron.service postfix.service"
 chk "held down for the move (masked, with logrotate and unattended upgrades), unmasked before they start (reviewer2 F4)" \
     "$(grep -e '^systemctl mask' -e '^systemctl unmask' -e '^systemctl start postgresql' "$LOG" | paste -sd'|')" \
-    "systemctl mask --runtime postgresql@18-main.service apache2.service cron.service logrotate.service apt-daily-upgrade.service joinery-host-converger.service|systemctl unmask --runtime postgresql@18-main.service apache2.service cron.service logrotate.service apt-daily-upgrade.service joinery-host-converger.service|systemctl start postgresql@18-main.service"
+    "systemctl mask --runtime postgresql@18-main.service apache2.service cron.service postfix.service logrotate.service apt-daily-upgrade.service joinery-host-converger.service|systemctl unmask --runtime postgresql@18-main.service apache2.service cron.service postfix.service logrotate.service apt-daily-upgrade.service joinery-host-converger.service|systemctl start postgresql@18-main.service"
 chk "and started again after the mounts, the target first, the converger's timer and path last" \
-    "$(grep -e '^systemctl start' "$LOG" | grep -v '\.mount' | tail -n 5 | cut -d' ' -f3- | paste -sd,)" \
-    "joinery-data.target,postgresql@18-main.service,apache2.service,cron.service,joinery-host-converger.timer joinery-host-converger.path"
+    "$(grep -e '^systemctl start' "$LOG" | grep -v '\.mount' | tail -n 6 | cut -d' ' -f3- | paste -sd,)" \
+    "joinery-data.target,postgresql@18-main.service,apache2.service,cron.service,postfix.service,joinery-host-converger.timer joinery-host-converger.path"
 chk "every place recorded: the packages, the site's six folders, the test site's logs" \
     "$(grep -c -e '^postgresql /var/lib/postgresql$' -e '^mail/postfix /var/spool/postfix$' -e '^sites/s1/' -e '^sites/s1_test/logs ' "$B")" "9"
 chk "the data is where it was, read through its mount" \

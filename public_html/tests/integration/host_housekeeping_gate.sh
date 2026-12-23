@@ -1182,6 +1182,38 @@ NC="$T/nr-ctr"; mkdir -p "$NC/etc/needrestart/conf.d"; touch "$NC/.dockerenv"
 out="$(JOINERY_HOUSEKEEPING_ROOT="$NC" bash "$SCRIPT" x "$T/nr-ctr-site" 2>&1)"
 chk "a container gets nothing: its image is rebuilt, not updated" "$([ -e "$NC/etc/needrestart/conf.d/joinery-agent.conf" ] && echo written || echo none)" "none"
 
+echo "=== One process ended for want of memory does not end its service ==="
+OM="$T/oom"; OU="$OM/etc/systemd/system"; mkdir -p "$OM/usr/lib/systemd/system" "$OU"
+for u in postgresql@ postfix php8.5-fpm apache2; do printf '[Service]\nExecStart=/bin/true\n' > "$OM/usr/lib/systemd/system/$u.service"; done
+printf '[Service]\nExecStart=/bin/true\nRestart=always\n' > "$OU/joinery-agent.service"
+out="$(JOINERY_HOUSEKEEPING_ROOT="$OM" bash "$SCRIPT" x "$T/oom-site" 2>&1)"
+oomf() { cat "$OU/$1.service.d/joinery-oom.conf" 2>/dev/null; }
+chk "PostgreSQL, Postfix, PHP and the agent go on when one of their processes is ended" \
+    "$(for u in postgresql@ postfix php8.5-fpm joinery-agent; do oomf "$u" | grep -cx 'OOMPolicy=continue'; done | tr '\n' ' ')" "1 1 1 1 "
+chk "the run says so, once each" "$(printf '%s\n' "$out" | grep -c 'no longer stops it')" "4"
+chk "PostgreSQL and Postfix start again when they fail, less and less often" \
+    "$(for u in postgresql@ postfix; do oomf "$u" | grep -E '^Restart' | tr '\n' ' '; done)" \
+    "Restart=on-failure RestartSec=5s RestartSteps=5 RestartMaxDelaySec=1min Restart=on-failure RestartSec=5s RestartSteps=5 RestartMaxDelaySec=1min "
+chk "PHP and the agent keep the Restart they have" "$(for u in php8.5-fpm joinery-agent; do oomf "$u" | grep -c '^Restart'; done | tr '\n' ' ')" "0 0 "
+chk "Apache, whose own unit says it, gets no file" "$([ -e "$OU/apache2.service.d/joinery-oom.conf" ] && echo written || echo none)" "none"
+if command -v systemd-analyze >/dev/null 2>&1; then
+    mkdir -p "$T/oomv/x.service.d"; printf '[Service]\nType=forking\nExecStart=/bin/true\n' > "$T/oomv/x.service"; oomf postgresql@ > "$T/oomv/x.service.d/joinery-oom.conf"
+    chk "systemd reads every line of it" "$(SYSTEMD_UNIT_PATH="$T/oomv:" systemd-analyze --user verify "$T/oomv/x.service" 2>&1 | grep -c 'joinery-oom.conf')" "0"
+    echo 'NoSuchSetting=1' >> "$T/oomv/x.service.d/joinery-oom.conf"
+    chk "and would name one it does not know" "$(SYSTEMD_UNIT_PATH="$T/oomv:" systemd-analyze --user verify "$T/oomv/x.service" 2>&1 | grep -c 'joinery-oom.conf')" "1"
+fi
+before="$(tree_sum "$OM")"
+out="$(JOINERY_HOUSEKEEPING_ROOT="$OM" bash "$SCRIPT" x "$T/oom-site" 2>&1)"
+chk "a second converge changes nothing and says nothing" "$( [ "$(tree_sum "$OM")" = "$before" ] && echo same):$(printf '%s\n' "$out" | grep -c 'joinery-oom.conf')" "same:0"
+echo 'OOMPolicy=stop' > "$OU/postfix.service.d/joinery-oom.conf"; mv "$OM/usr/lib/systemd/system/php8.5-fpm.service" "$OM/usr/lib/systemd/system/php8.6-fpm.service"
+touch "$OU/postgresql@.service.d/other.conf"; rm "$OM/usr/lib/systemd/system/postgresql@.service"
+JOINERY_HOUSEKEEPING_ROOT="$OM" bash "$SCRIPT" x "$T/oom-site" > /dev/null 2>&1
+chk "an edited file is written again, and a new PHP version has its own" "$(oomf postfix | grep -cx 'OOMPolicy=continue'):$(oomf php8.6-fpm | grep -cx 'OOMPolicy=continue')" "1:1"
+chk "a service that is gone takes its file with it, and nobody else's" "$([ -e "$OU/php8.5-fpm.service.d" ] && echo kept || echo gone):$(ls "$OU/postgresql@.service.d" | tr '\n' ' ')" "gone:other.conf "
+ON="$T/oom-ctr"; mkdir -p "$ON/usr/lib/systemd/system"; touch "$ON/.dockerenv"; printf '[Service]\n' > "$ON/usr/lib/systemd/system/postgresql@.service"
+JOINERY_HOUSEKEEPING_ROOT="$ON" bash "$SCRIPT" x "$T/oom-ctr-site" > /dev/null 2>&1
+chk "a container gets nothing: it has no systemd to read it" "$([ -e "$ON/etc/systemd/system/postgresql@.service.d" ] && echo written || echo none)" "none"
+
 # Postfix's queue: a container whose Postfix never started has none, and
 # sendmail waits on it forever.
 PQ="$T/postfix-ctr"; mkdir -p "$PQ/etc/postfix" "$PQ/usr/sbin" "$PQ/var/spool/postfix/dev"; touch "$PQ/.dockerenv" "$PQ/etc/postfix/main.cf"

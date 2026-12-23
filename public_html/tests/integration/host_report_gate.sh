@@ -159,7 +159,7 @@ mkdir -p "$T/bin"
 cat > "$T/bin/systemctl" <<'STUB'
 #!/bin/bash
 case "$*" in
-    *"list-units --state=failed"*)
+    *"list-units --state=failed,auto-restart"*)
         for i in $(seq 1 25); do echo "broken$i.service loaded failed failed Broken thing $i"; done
         echo 'evil"name;$(reboot)<b>.service loaded failed failed X'
         ;;
@@ -934,6 +934,25 @@ sed -i 's/for i in $(seq 1 25); do echo "broken$i.service loaded failed failed B
 PATH="$T/bin:$PATH" bash "$SCRIPT" > "$T/root2.json" 2>/dev/null
 chk "a hostile unit name is reduced to safe characters" "$(jv "$T/root2.json" failed_units.0)" "evilnamerebootb.service"
 chk "and the object still parses" "$(jv "$T/root2.json" "" type)" "object"
+# Between tries systemd calls a service that keeps failing "activating
+# (auto-restart)": down for hours, it would be in nobody's list.
+mkdir -p "$T/bin3"
+cat > "$T/bin3/systemctl" <<'STUB'
+#!/bin/bash
+case "$*" in
+    *"list-units --state=failed,auto-restart"*)
+        echo 'postgresql@18-main.service loaded activating auto-restart PostgreSQL Cluster 18-main'
+        echo 'blip.service loaded activating auto-restart Started again once'
+        echo 'unsaid.service loaded activating auto-restart Its count cannot be read'
+        echo 'broken.service loaded failed failed Broken' ;;
+    *"-p NRestarts"*postgresql@18-main*) echo 2 ;;
+    *"-p NRestarts"*blip*) echo 1 ;;
+    *) exit 1 ;;
+esac
+STUB
+chmod 755 "$T/bin3/systemctl"
+PATH="$T/bin3:$T/bin:$PATH" bash "$SCRIPT" > "$T/root3.json" 2>/dev/null
+chk "a service two tries have not brought back is a failed one; one started again once is not" "$(jv "$T/root3.json" failed_units.0) $(jv "$T/root3.json" failed_units.1) $(jv "$T/root3.json" failed_units count)" "postgresql@18-main.service broken.service 2"
 
 echo "=== 120 sites: the first 100 listed, one docker inspect, every site asked at once ==="
 # Each site takes 2 s to answer: asked one after another, 100 would take 200 s,

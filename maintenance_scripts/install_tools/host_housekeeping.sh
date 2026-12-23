@@ -4,6 +4,8 @@
 # configured and RUNNING, and Apache logging the real client, so that a ban
 # lands on an attacker and never on a proxy.
 #
+# Version: 1.80 - one process of PostgreSQL, Postfix, PHP or the agent ended for want of memory no longer stops the
+#               whole service, and PostgreSQL and Postfix start again when they do go down (section 10g, B619)
 # Version: 1.79 - a list is read whole before it is searched: a loop or search that stopped at its answer left the
 #               list's writer with a broken pipe, said on every run under systemd (B187). The answers were right.
 #               A site with no folder of root's is said, not taken for a site called 'housekeeping:' and asked (B188)
@@ -2920,6 +2922,72 @@ if [[ -f "${DPKG_ADMINDIR}/status" ]] && command -v dpkg-query >/dev/null 2>&1; 
         systemctl reset-failed logrotate.service >/dev/null 2>&1 || true
         systemctl start --no-block logrotate.service >/dev/null 2>&1 || true
         say "logrotate's failure cleared and a run started"
+    fi
+fi
+
+section_mark "10g. One process ended for want of memory does not end its service"
+# --- 10g. One process ended for want of memory does not end its service --------
+# When the machine runs out of memory the kernel ends one process, and systemd
+# then stops the whole service it belonged to (OOMPolicy=stop, its default).
+# These services each run many processes and replace a lost one by themselves:
+# PostgreSQL is back in under a second. Stopped, PostgreSQL and Postfix stay
+# down until a person starts them, since Ubuntu gives them no Restart
+# (localdev, 2026-12-23: no database for ten minutes after one query's process
+# was ended); PHP and the agent come back, without the pages and jobs under way.
+# So a lost process ends nothing else, and the two that had none are started
+# again when they fail, after 5 seconds at first and at most a minute apart: a
+# database whose disk was full comes back once there is room. systemd counts
+# every restart since the service was last started by hand or by a boot, and
+# running well in between does not clear the count: from the sixth on, each
+# waits the full minute. That is why the longest wait is short. It is not a flat
+# 5 seconds, because one that starts and fails at once would then look up at
+# most of host_report.sh's looks, which lists one that waits for its next try
+# among the failed units (systemd itself does not).
+# One stopped on purpose stays stopped. Read at a daemon-reload: nothing is
+# restarted for it. Apache's own unit already says this. A container has no
+# systemd: _site_supervisor.sh starts PostgreSQL, PHP-FPM, Apache and cron
+# there, and cron the agent; it has no mail server.
+OOM_DROPIN="joinery-oom.conf"
+OOM_UNITS="${FS_ROOT}/etc/systemd/system"
+oom_unit_is_here() {  # UNIT
+    [[ -f "${FS_ROOT}/usr/lib/systemd/system/$1" || -f "${OOM_UNITS}/$1" ]]
+}
+if [[ "${IN_CONTAINER}" == 0 ]]; then
+    OOM_CHANGED=0
+    OOM_LIST=(postgresql@.service postfix.service joinery-agent.service)
+    for f in "${FS_ROOT}"/usr/lib/systemd/system/php*-fpm.service; do
+        [[ -f "${f}" ]] && OOM_LIST+=("$(basename "${f}")")
+    done
+    CANDIDATE="$(mktemp)"
+    for unit in "${OOM_LIST[@]}"; do
+        oom_unit_is_here "${unit}" || continue
+        {
+            echo '# Written by host_housekeeping.sh (Joinery) on every run - edits here do not survive.'
+            echo '# One process of this service ended for want of memory does not stop the service.'
+            printf '[Service]\nOOMPolicy=continue\n'
+            case "${unit}" in
+                postgresql@.service|postfix.service)
+                    printf '# Started again when it fails, and after a longer wait each time, up to a minute.\n'
+                    printf 'Restart=on-failure\nRestartSec=5s\nRestartSteps=5\nRestartMaxDelaySec=1min\n' ;;
+            esac
+        } > "${CANDIDATE}"
+        if install_file "${OOM_UNITS}/${unit}.d/${OOM_DROPIN}" "${CANDIDATE}"; then
+            say "wrote ${OOM_UNITS}/${unit}.d/${OOM_DROPIN}: one of its processes ended for want of memory no longer stops it"
+            OOM_CHANGED=1
+        fi
+    done
+    rm -f -- "${CANDIDATE:?}"
+    # A service that is gone (an old PHP version, Postfix removed) takes its file with it.
+    for f in "${OOM_UNITS}"/*.service.d/"${OOM_DROPIN}"; do
+        [[ -f "${f}" ]] || continue
+        unit="$(basename "$(dirname "${f}")" .d)"
+        oom_unit_is_here "${unit}" && continue
+        rm -f -- "${f:?}"
+        rmdir "$(dirname "${f}")" 2>/dev/null || true
+        OOM_CHANGED=1
+    done
+    if [[ "${OOM_CHANGED}" == 1 && "${HAVE_SYSTEMD}" == 1 ]]; then
+        systemctl daemon-reload >/dev/null 2>&1 || { warn "systemd did not read its settings again (daemon-reload)"; FAILED=1; }
     fi
 fi
 

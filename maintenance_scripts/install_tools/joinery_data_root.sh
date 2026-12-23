@@ -4,6 +4,8 @@
 # /srv/joinery, on a filesystem of its own (specs/one_data_root.md), and on an
 # encrypted volume where it was made so (specs/hosted_data_promise_disk_encryption.md).
 #
+# Version: 1.42 - a service systemd is waiting to start again, or that is reloading, counts as running: a stop ended its waiting, and nothing
+#                started it again (host_housekeeping.sh section 10g gives PostgreSQL and Postfix a Restart)
 # Version: 1.41 - fstab is moved into place only when every line of it was written: with no room on the root disk
 #                a cut one was, and the machine's own disks stood in it. Not written, it is as it was, said, and
 #                a data root being made is not made; the tick writes a plain data root's missing line
@@ -351,6 +353,12 @@ mail/dkim /etc/rspamd/dkim"
 # web user stopped and the folder closed to it (move_in_one).
 POOL_PLACES="/var/lib/php/sessions /var/lib/php/tmp"
 POOL_UNITS=('php*-fpm.service' 'apache2.service' 'cron.service')
+# What counts as running, for what is stopped here and started again after: a
+# service that failed and waits for systemd's next try is "activating". A stop
+# ends the waiting, so one left out here would stay down, listed nowhere; one
+# not stopped could start in the middle of a copy. One caught in a reload runs,
+# and says so in its own word. The four host_report.sh reads as active.
+UP_STATES="active,activating,reloading,refreshing"
 # Writers of /var/log that wait for the data root, as the consumers do, while
 # /var/log is on it (an encrypted machine's, D10, or one decrypted since).
 LOG_CONSUMERS="rsyslog.service fail2ban.service sysstat.service"
@@ -1568,7 +1576,7 @@ move_in_one() {  # REL TARGET
     # folder is closed to everyone but root, which holds against anything else
     # the web user starts meanwhile. The second copy then finds nothing new.
     mode="$(stat -c %a "$t")" || { say "${target} could not be read; nothing was changed"; return 1; }
-    mapfile -t paused < <(systemctl list-units --type=service --state=active --plain --no-legend "${POOL_UNITS[@]}" 2>/dev/null | awk '{ print $1 }')
+    mapfile -t paused < <(systemctl list-units --type=service --state="$UP_STATES" --plain --no-legend "${POOL_UNITS[@]}" 2>/dev/null | awk '{ print $1 }')
     # Run from one of them (a cron job), stopping it would stop this run.
     own="$(ps -o unit= -p $$ 2>/dev/null | tr -d ' ')"
     if [[ -n "$own" && " ${paused[*]} " == *" ${own} "* ]]; then
@@ -2366,7 +2374,7 @@ do_migrate() {
             # shellcheck disable=SC2053
             [[ "$u" == $pat ]] && { MIGRATE_STOPPED+=("$u"); break; }
         done
-    done < <(systemctl list-units --type=service,socket --state=active --plain --no-legend 2>/dev/null | awk '{ print $1 }')
+    done < <(systemctl list-units --type=service,socket --state="$UP_STATES" --plain --no-legend 2>/dev/null | awk '{ print $1 }')
     # Docker's containers first, by Docker, while containerd still runs: stopped
     # with Docker in one go, Docker cannot reach containerd to stop them, and
     # a container left running keeps writing to its volumes. Each one running
@@ -2707,16 +2715,16 @@ xfs_sector() {
     xfs_info "$1" 2>/dev/null | awk '/sectsz=/ { for (i = 1; i <= NF; i++) if ($i ~ /^sectsz=/) { print substr($i, 8); exit } }' | tr -d ','
 }
 
-# The consumers running now, to start again after the start step.
+# The consumers running now (UP_STATES), to start again after the start step.
 active_consumers() {
     local u
     while IFS= read -r u; do
         case "$u" in
             *@.service) continue ;;
         esac
-        systemctl is-active --quiet "$u" 2>/dev/null && printf '%s\n' "$u"
+        [[ ",${UP_STATES}," == *",$(systemctl is-active "$u" 2>/dev/null),"* ]] && printf '%s\n' "$u"
     done < <(consumer_units | sort -u)
-    systemctl list-units --type=service --state=active --plain --no-legend 'postgresql@*' 'postfix@*' 2>/dev/null | awk '{ print $1 }'
+    systemctl list-units --type=service --state="$UP_STATES" --plain --no-legend 'postgresql@*' 'postfix@*' 2>/dev/null | awk '{ print $1 }'
 }
 
 # Sockets that would start a consumer again the moment the data root stops
