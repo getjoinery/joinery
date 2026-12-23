@@ -42,6 +42,7 @@
  */
 require_once(__DIR__ . '/../../includes/PathHelper.php');
 require_once(PathHelper::getIncludePath('tests/lib/harness.php'));
+require_once(PathHelper::getIncludePath('tests/lib/tree_walk.php'));
 harness_boot();
 
 $callers = array(
@@ -161,12 +162,9 @@ function outbound_calls_in(string $file): array {
 function outbound_callers_under(string $root): array {
 	$root = rtrim($root, '/');
 	$skip = '#^(vendor|tests|specs|node_modules|\.git)(/|$)|/(vendor|tests|node_modules)(/|$)#';
-	$it = new RecursiveIteratorIterator(new RecursiveCallbackFilterIterator(
-		new RecursiveDirectoryIterator($root, FilesystemIterator::SKIP_DOTS),
-		function ($f) use ($root, $skip) {
+	$it = tree_walk($root, RecursiveIteratorIterator::LEAVES_ONLY, function ($f) use ($root, $skip) {
 			return !preg_match($skip, substr($f->getPathname(), strlen($root) + 1));
-		}
-	));
+		});
 	$out = array();
 	foreach ($it as $f) {
 		if (substr($f->getFilename(), -4) !== '.php') {

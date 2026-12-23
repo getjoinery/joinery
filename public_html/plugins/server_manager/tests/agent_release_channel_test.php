@@ -10,8 +10,8 @@
  * Agent release channel — the publish-side half of agent self-update.
  *
  * It reads the agent source, which lives outside the repository
- * (AgentDistPublisher::sourcePath()). covers cannot name it, so a change there
- * does not select this test under --changed.
+ * (AgentDistPublisher::sourcePath()). covers cannot name it; the runner sees that
+ * this test reads it (coverage_reads_agent()).
  *
  * The agent will only install a binary whose Ed25519 signature verifies
  * against the public key baked into it at build time. That makes the

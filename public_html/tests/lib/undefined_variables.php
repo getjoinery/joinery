@@ -70,6 +70,9 @@ function undefvar_cache_dir(): string {
 	return $dir;
 }
 
+/** How many files one Psalm run is given: with some 500 its workers are killed for memory. */
+const UNDEFVAR_FILES_AT_ONCE = 90;
+
 /** How large Psalm's cache may grow before a run starts it afresh. */
 const UNDEFVAR_CACHE_LIMIT_BYTES = 8 * 1024 * 1024 * 1024;
 

@@ -74,12 +74,18 @@ database, stops programs by name, or builds with cargo without needing `rust`. `
 `alone: true` holds a suite back until the pool, the serial batch and the
 test-db lane have all ended, then runs it alone in its own run. Declare it on a
 suite that would otherwise be in the lane or the pool and that writes a fixture
-into the real `plugins/` or `theme/` folder, or that walks the tree from the
-lane: a walk that listed a folder just before a fixture was removed crashes, and
-a suite that discovers plugins would judge the fixture as if it were ours.
+into the real `plugins/` or `theme/` folder: a suite that discovers plugins would
+judge the fixture as if it were ours.
 `harness_contract` fails a suite that needs the line and lacks it. It says
 nothing about another session's run: a run of ten suites or fewer takes no gate
 lock and can be beside this one.
+
+**Walking folders.** Some suites put a plugin or theme folder into the tree while
+they run. A suite that can run beside one walks folders with `tree_walk($dir)`
+(`tests/lib/tree_walk.php`): it passes over a folder that goes before it is opened, and
+leaves out other suites' throwaway plugins and themes. `harness_contract` fails a
+serial or `test-db` suite that builds a `RecursiveDirectoryIterator` itself. A
+`parallel: true` PHP suite may, since the pool ends before any of those folders is made.
 
 Set `timeout:` only when a suite genuinely needs longer than the 180-second
 default — a multi-minute build gate or a live third-party flow. The runner kills
@@ -166,7 +172,7 @@ stays within one segment). A glob is written from the site root
 `public_html/` (`includes/X.php`); the parser settles which by where its
 fixed part exists (`harness_covers_resolve()`), and
 `tests/unit/covers_globs_resolve_test.php` fails a path that exists in
-neither. A suite that walks folders (`RecursiveDirectoryIterator`) finds its
+neither. A suite that walks folders (`tree_walk()`, `RecursiveDirectoryIterator`) finds its
 files at run time: unless its `covers:` names a folder with a `**` glob,
 discovery counts the whole of `public_html/` as covered
 (`harness_covers_with_walk()`). One that lists a folder with `glob()` names it
@@ -250,6 +256,15 @@ other file:
   helpers, selects the suites that load it.
 - A shared fixture (`tests/fixtures/`) selects the suites whose own text, or a
   test file they load, says `fixtures` (`coverage_fixture_readers()`).
+
+**What a change to the agent selects.** The agent is a repository of its own, so no
+file list here shows a change to it. The runner names its source by the files as they
+stand (`gate_agent_id()`, uncommitted edits included) and keeps with each suite that
+reads it which one it last passed on. On any other, `--changed` and `--mine` select
+that suite, and no earlier pass is borrowed. A suite reads it when its text names it
+(`JOINERY_AGENT_SOURCE`, `AgentDistPublisher::sourcePath()`), a test file it loads
+does, or its process ran the code that finds it (`coverage_reads_agent()`): nothing is
+declared.
 
 A stale or missing map can only widen a run, never wrongly narrow it.
 

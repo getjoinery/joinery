@@ -24,6 +24,7 @@
  */
 
 require_once(__DIR__ . '/../../../tests/lib/harness.php');
+require_once(__DIR__ . '/../../../tests/lib/tree_walk.php');
 harness_boot();
 
 /** A second provider: plans, defaults, and every power call recorded. */
@@ -175,7 +176,7 @@ $allowed = array(
 	'includes/cloud_compute/LinodeComputeDriver.php',
 );
 $offenders = array();
-$it = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($root, FilesystemIterator::SKIP_DOTS));
+$it = tree_walk($root);
 foreach ($it as $f) {
 	$path = str_replace('\\', '/', substr((string)$f, strlen($root)));
 	if (substr($path, -4) !== '.php' || strpos($path, '/tests/') !== false || strpos($path, 'tests/') === 0

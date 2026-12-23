@@ -204,6 +204,7 @@ $git($tmp . '/agent', '-c user.name=t -c user.email=t@example.com commit -q -m t
 private_copy_agent($tmp . '/agent', $tmp . '/one');
 check(file_get_contents($agent . '/main.go') === 'being edited' && file_exists($agent . '/new.go'), 'the next run brings it up to date');
 check(private_copy_agent($tmp . '/home', $tmp . '/one') === '', 'a folder that is no repository gives none');
+check(gate_agent_id($agent) === gate_agent_id($tmp . '/agent') && gate_agent_id($agent) !== null, 'the copy and what it was made from are one agent to the runner, so either borrows the other\'s passes');
 $probe = 'require_once ' . var_export($ROOT . '/tests/lib/launch.php', true) . '; require_once ' . var_export($ROOT . '/tests/lib/gate.php', true) . '; require_once ' . var_export($ROOT . '/tests/lib/repo_guard.php', true) . ';'
 	. '$d = array("path" => $argv[1] . "/tests/x_gate.sh", "meta" => array("name" => "x", "tier" => "safe", "env" => "any", "covers" => array("a")));'
 	. '$r = array(run_one($d, $argv[1], 20), run_one($d + array("_in_place" => $argv[2]), $argv[1], 20)); echo json_encode($r);';

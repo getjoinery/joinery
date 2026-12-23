@@ -47,6 +47,7 @@
  * while the real gate is held; JOINERY_GATE_CUTOFF (same gating) lowers the
  * queue cutoff so such a test can exercise the wait.
  *
+ * @version 2.0 - a pass of a suite that reads the agent's source is lent only on the same agent (gate_agent_id())
  * @version 1.9 - a shared fixture refuses only the suites whose test code names one (coverage_fixture_readers())
  * @version 1.8 - gate_test_db_hold(): one run at a time rebuilds the test database, and never under another run using it
  * @version 1.7 - gate_records_load() yields one record at a time: a box with two days of records held 1.9 GB per
@@ -328,6 +329,14 @@ function gate_tree_id($site_root) {
 	return $tree;
 }
 
+/**
+ * Which agent the suites of this run read: the tree id of its source as it stands,
+ * 'none' on a box without it, or null when git cannot say, which no pass matches.
+ */
+function gate_agent_id($source) {
+	return is_dir($source) ? gate_tree_id($source) : 'none';
+}
+
 function gate_tree_id_unlink($tmp) {
 	@unlink($tmp);
 	return null;
@@ -530,11 +539,12 @@ function gate_reuse_refusal(array $result, array $meta, $rel, array $changed, $d
  * and only while a selected suite is still undecided. A run in a private copy
  * lends only to another: a copy lacks what git ignores and nobody linked (a
  * built app, for one), and a suite that found nothing to check there has not
- * checked it in the real tree. $why collects, for each
+ * checked it in the real tree. $agent is gate_agent_id(): a suite that reads the
+ * agent's source borrows only from a run on the same one. $why collects, for each
  * suite NOT borrowed, the refusal from the newest record that had it, so the
  * summary can say what blocked reuse (usually one widely loaded file).
  */
-function gate_reuse_plan(array $to_run, iterable $records, $my_tree, $site_root, $root, $debug_on, &$why = null) {
+function gate_reuse_plan(array $to_run, iterable $records, $my_tree, $site_root, $root, $debug_on, &$why = null, $agent = null) {
 	$reused = array();
 	if (!is_array($why)) $why = array();
 	if ($my_tree === null) return $reused;
@@ -550,6 +560,7 @@ function gate_reuse_plan(array $to_run, iterable $records, $my_tree, $site_root,
 		$local = array_filter($fn_changes, 'is_array');
 		if ($changed === null) continue;
 		$debug_matches = (bool)($run['debug_env'] ?? false) === (bool)$debug_on;
+		$same_agent = $agent !== null && ($run['agent'] ?? null) === $agent;
 		foreach ($wanted as $rel => $r) {
 			// The function set is read only when a loaded file changed inside
 			// function bodies: only then can it spare the suite.
@@ -559,6 +570,7 @@ function gate_reuse_plan(array $to_run, iterable $records, $my_tree, $site_root,
 			}
 			$refusal = gate_reuse_refusal($r, $pending[$rel], $rel, $changed, $debug_matches, $code_unchanged, $fn_changes, coverage_fixture_readers($root));
 			unset($r['functions']);
+			if ($refusal === '' && !$same_agent && coverage_reads_agent('public_html/' . $rel, $r, $root)) $refusal = "the agent's source is another";
 			if ($refusal !== '') { if (!isset($why[$rel])) $why[$rel] = $refusal; continue; }
 			unset($why[$rel]);
 			$r['reused_from'] = array(

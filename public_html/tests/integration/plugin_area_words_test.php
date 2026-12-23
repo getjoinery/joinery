@@ -37,6 +37,7 @@
 if (php_sapi_name() !== 'cli') { echo "This test must be run from the command line.\n"; exit(1); }
 
 require_once(__DIR__ . '/../lib/harness.php');
+require_once(__DIR__ . '/../lib/tree_walk.php');
 require_once(__DIR__ . '/../lib/route.php');
 harness_boot();
 harness_test_mode();
@@ -49,8 +50,7 @@ $B = 'zzareatwo';
 
 $rm_tree = function (string $dir) {
 	if (!is_dir($dir)) { return; }
-	foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator($dir, FilesystemIterator::SKIP_DOTS),
-			RecursiveIteratorIterator::CHILD_FIRST) as $p) {
+	foreach (tree_walk($dir, RecursiveIteratorIterator::CHILD_FIRST) as $p) {
 		$p->isDir() ? @rmdir($p->getPathname()) : @unlink($p->getPathname());
 	}
 	@rmdir($dir);

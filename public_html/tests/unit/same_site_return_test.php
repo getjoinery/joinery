@@ -15,6 +15,7 @@
 if (php_sapi_name() !== 'cli') { echo "This test must be run from the command line.\n"; exit(1); }
 
 require_once(__DIR__ . '/../lib/harness.php');
+require_once(__DIR__ . '/../lib/tree_walk.php');
 harness_boot();
 
 section('Same-site paths pass through');
@@ -79,7 +80,7 @@ foreach (array('logic/test_mode_logic.php', 'logic/oauth_callback_logic.php', 'a
 }
 $hand_rolled = array();
 foreach (array('logic', 'adm', 'views', 'includes', 'data', 'ajax', 'api', 'plugins') as $dir) {
-	$walk = new RecursiveIteratorIterator(new RecursiveDirectoryIterator(PathHelper::getIncludePath($dir), FilesystemIterator::SKIP_DOTS));
+	$walk = tree_walk(PathHelper::getIncludePath($dir));
 	foreach ($walk as $file) {
 		$path = $file->getPathname();
 		if ($file->getExtension() !== 'php' || strpos($path, '/tests/') !== false || strpos($path, '/vendor/') !== false) { continue; }
@@ -93,7 +94,7 @@ foreach (array('logic', 'adm', 'views', 'includes', 'data', 'ajax', 'api', 'plug
 // the three lines before it.
 $raw_redirects = array();
 foreach (array('logic', 'adm', 'views', 'includes', 'data', 'ajax', 'api', 'plugins') as $dir) {
-	$walk = new RecursiveIteratorIterator(new RecursiveDirectoryIterator(PathHelper::getIncludePath($dir), FilesystemIterator::SKIP_DOTS));
+	$walk = tree_walk(PathHelper::getIncludePath($dir));
 	foreach ($walk as $file) {
 		$path = $file->getPathname();
 		if ($file->getExtension() !== 'php' || strpos($path, '/tests/') !== false || strpos($path, '/vendor/') !== false) { continue; }

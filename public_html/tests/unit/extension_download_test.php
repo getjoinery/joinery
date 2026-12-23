@@ -17,6 +17,7 @@
  */
 
 require_once(__DIR__ . '/../lib/harness.php');
+require_once(__DIR__ . '/../lib/tree_walk.php');
 harness_boot();
 
 $root = PathHelper::getAbsolutePath('');
@@ -62,7 +63,7 @@ foreach ($cases as $case) {
 	$on_disk = 0;
 	$prefix = 'public_html/' . $dir . '/' . $name . '/';
 	$base = PathHelper::getAbsolutePath($dir . '/' . $name);
-	foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator($base, FilesystemIterator::SKIP_DOTS)) as $f) {
+	foreach (tree_walk($base) as $f) {
 		if ($f->isLink() || !$f->isFile()) { continue; }
 		$rel = substr($f->getPathname(), strlen($base) + 1);
 		$pair = in_array($rel, array(PackageSignature::MANIFEST_NAME, PackageSignature::SIGNATURE_NAME), true);

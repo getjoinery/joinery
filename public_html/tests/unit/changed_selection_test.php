@@ -322,6 +322,41 @@ check($e['site_checks'][0] === 5, 'the fullest pass of a test file is the one to
 file_put_contents($r1 . '/tests/a_test.php', '<?php // edited');
 check(coverage_checked_less(array($on_worker), $map1, $r1) === array(), 'nor a test file edited since: its counts are of another test');
 
+section('The agent, a repository of its own');
+$r2 = $home . '/agent/public_html';
+mkdir($r2 . '/tests', 0755, true);
+mkdir($home . '/agent/cache');
+file_put_contents($r2 . '/tests/says_gate.sh', 'cat "$JOINERY_AGENT_' . 'SOURCE/x.go"');
+file_put_contents($r2 . '/tests/helper.php', "<?php getenv('JOINERY_AGENT_" . "SOURCE');");
+foreach (array('loads', 'finds', 'plain') as $n) file_put_contents($r2 . "/tests/{$n}_test.php", '<?php');
+$of = array('says_gate.sh' => array('files' => array()), 'loads_test.php' => array('files' => array('public_html/tests/helper.php')),
+	'finds_test.php' => array('files' => array('public_html/a.php'), 'functions_set' => coverage_fnset_put($r2, array('AgentDistPublisher::' . 'sourcePath'))),
+	'plain_test.php' => array('files' => array('public_html/a.php'), 'functions_set' => coverage_fnset_put($r2, array('AgentDistPublisher::findGo'))));
+$run2 = function ($agent, array $more = array()) use ($r2, $of) {
+	$results = array();
+	foreach ($of as $n => $r) $results[] = $more + $r + array('path' => 'tests/' . $n, 'status' => 'pass');
+	coverage_map_update($results, $r2, $agent);
+	return coverage_map_load($r2);
+};
+$ask = function (array $map, $agent) use ($r2, $of) {
+	$tests = array();
+	foreach ($of as $n => $_) $tests[] = array('path' => 'public_html/tests/' . $n, 'meta' => array());
+	return array_map('basename', array_keys(coverage_select_agent($tests, $map, $agent, $r2)));
+};
+$readers3 = array('says_gate.sh', 'loads_test.php', 'finds_test.php');
+check($ask($run2(null), 'one') === $readers3, 'a suite reads it when its text says so, a test file it loads does, or it ran the code that finds it', json_encode($ask($run2(null), 'one')));
+$m2 = $run2('one');
+check($ask($m2, 'one') === array() && !isset($m2['public_html/tests/plain_test.php']['agent']), 'once they passed on this agent, nothing selects them', json_encode($m2));
+check($ask($m2, 'two') === $readers3, 'another agent selects them all, and no other suite');
+check($ask($m2, null) === $readers3, 'so does one that git cannot name');
+check($ask($run2('two', array('status' => 'fail')), 'two') === $readers3, 'a fail on it does not count as having passed');
+check($ask($run2('two', array('in_place' => true)), 'two') === $readers3, 'nor does a pass from the real tree, which may read another agent');
+check($ask($run2('two'), 'two') === array(), 'and a pass on it settles them');
+check($ask(array(), 'two') === array(), 'a suite never recorded is not its business: that one runs anyway');
+$agent_readers = coverage_agent_readers(dirname(__DIR__, 2));
+check(isset($agent_readers['public_html/tests/integration/agent_job_marker_gate.sh'], $agent_readers['public_html/plugins/server_manager/tests/agent_vocabulary_words_test.php'])
+	&& !isset($agent_readers['public_html/tests/lib/private_copy.php']) && !isset($agent_readers[$hp]), 'read from the test code itself; the runner names it and reads none', count($agent_readers) . ' files');
+
 section('Function sets');
 $fs_root = sys_get_temp_dir() . '/fnset_test_' . getmypid() . '/public_html';
 @mkdir(dirname($fs_root) . '/cache', 0777, true);

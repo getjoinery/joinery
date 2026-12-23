@@ -77,7 +77,15 @@ cp "$(type -P true)" "$SUID/rootfs/usr/bin/su"; chmod 4755 "$SUID/rootfs/usr/bin
 SLEEPER_PID=$!
 sleep 0.2
 before="$(ls -A "$ROOT" | md5sum)"
-TMPDIR="$T" bash "$SCRIPT" > "$T/real.json" 2> "$T/real.err"; rc=$?
+# The walk for setuid programs goes over every disk, at the lowest priority and for
+# FIND_TIMEOUT at most: minutes here, and beside other suites it ran out before it
+# reached the fixtures. So the script is told of one disk, the fixtures' folder.
+# Which disks it finds by itself is asked further down.
+RUN_AS="$SCRATCH/never_do_check.sh"
+printf '1 0 8:1 / %s rw,relatime shared:1 - ext4 /dev/fixtures rw\n' "$SUID" > "$SCRATCH/mountinfo"
+sed "s#^done < /proc/self/mountinfo\$#done < $SCRATCH/mountinfo#" "$SCRIPT" > "$RUN_AS"
+chk "the script run here differs only in the disks it is told of" "$(diff "$SCRIPT" "$RUN_AS" | grep -c '^>')" "1"
+TMPDIR="$T" bash "$RUN_AS" > "$T/real.json" 2> "$T/real.err"; rc=$?
 chk "exit 0" "$rc" "0"
 chk "one line" "$(wc -l < "$T/real.json")" "1"
 chk "nothing on stderr" "$(wc -c < "$T/real.err")" "0"
@@ -123,7 +131,7 @@ chk "its temp files are gone" "$(ls -A "$T" | grep -cv '^real\.')" "0"
 chk "nothing in the tree was written" "$(ls -A "$ROOT" | md5sum)" "$before"
 
 echo "=== An argument changes nothing ==="
-TMPDIR="$T" bash "$SCRIPT" --skip=/tmp /etc > "$T/args.json" 2>/dev/null
+TMPDIR="$T" bash "$RUN_AS" --skip=/tmp /etc > "$T/args.json" 2>/dev/null
 # The lists, not the log sizes: auth.log grows between two runs on a live box.
 for list in ssh_keys accounts sudoers startup; do
     chk "the same $list" "$(jv "$T/args.json" inventory.$list)" "$(jv "$T/real.json" inventory.$list)"
@@ -132,8 +140,16 @@ chk "the same program from /tmp" \
     "$(jv "$T/args.json" findings.scratch_programs lines | grep -c "$SCRATCH/sleep")" "1"
 
 kill "$SLEEPER_PID" 2>/dev/null; wait "$SLEEPER_PID" 2>/dev/null; SLEEPER_PID=""
-TMPDIR="$T" bash "$SCRIPT" > "$T/after.json" 2>/dev/null
+TMPDIR="$T" bash "$RUN_AS" > "$T/after.json" 2>/dev/null
 chk "once it stops it is not reported" "$(jv "$T/after.json" findings.scratch_programs lines | grep -c "$SCRATCH/sleep")" "0"
+
+echo "=== The disks it walks ==="
+FOUND="$(eval "$(sed -n '/^mounts=()/,/^done < \/proc\/self\/mountinfo/p' "$SCRIPT")"; printf '%s\n' "${mounts[@]}")"
+case "$(findmnt -no FSTYPE / | tail -1)" in
+    ext2|ext3|ext4|xfs|btrfs|f2fs|jfs|zfs) chk "the root disk is one, once" "$(printf '%s\n' "$FOUND" | grep -cxF /)" "1" ;;
+    *) echo "  SKIP: / is on no disk of its own here (a container)" ;;
+esac
+chk "and nothing kept in memory is" "$(findmnt -rno TARGET -t tmpfs,proc,sysfs,devtmpfs | grep -cxF -f <(printf '%s\n' "${FOUND:-none}"))" "0"
 
 echo "=== A merged-/usr path matches its package under either name ==="
 # fuse3 on Ubuntu 24.04 lists /bin/fusermount3; the walk finds /usr/bin/fusermount3.

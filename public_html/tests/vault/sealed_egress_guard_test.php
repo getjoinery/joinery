@@ -46,6 +46,7 @@
  */
 
 require_once(__DIR__ . '/../lib/harness.php');
+require_once(__DIR__ . '/../lib/tree_walk.php');
 harness_boot();
 require_once(__DIR__ . '/../lib/vault_fixtures.php');
 require_once(PathHelper::getIncludePath('includes/SealedEgressGuard.php'));
@@ -434,7 +435,7 @@ try {
 	foreach (array('includes', 'data', 'logic', 'adm', 'ajax', 'api', 'views', 'plugins', 'utils', 'tasks') as $dir) {
 		$root = PathHelper::getBasePath() . $dir;
 		if (!is_dir($root)) continue;
-		$scan = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($root, FilesystemIterator::SKIP_DOTS));
+		$scan = tree_walk($root);
 		foreach ($scan as $file) {
 			if ($file->getExtension() !== 'php') continue;
 			$rel = ltrim(str_replace(PathHelper::getBasePath(), '', $file->getPathname()), '/');

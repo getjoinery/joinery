@@ -26,6 +26,7 @@
  */
 
 require_once(__DIR__ . '/../lib/harness.php');
+require_once(__DIR__ . '/../lib/tree_walk.php');
 harness_boot();
 // This suite proves the address rule itself: the strict one, as a web request has it.
 IpAddress::$test_documentation_is_public = false;
@@ -956,7 +957,7 @@ check($adopted[0]['action'] === 'failed', 'one already published is not adopted 
 
 // Every place that hands a record to a DNS host asks first.
 $unasked = array();
-$tree = new RecursiveIteratorIterator(new RecursiveDirectoryIterator(PathHelper::getIncludePath(''), FilesystemIterator::SKIP_DOTS));
+$tree = tree_walk(PathHelper::getIncludePath(''));
 foreach ($tree as $file) {
 	$path = str_replace('\\', '/', $file->getPathname());
 	if (substr($path, -4) !== '.php' || preg_match('#/(tests|vendor|node_modules|specs|uploads)/|/includes/dns/drivers/|/includes/dns/Dns[A-Za-z]*DriverBase\.php$#', $path)) {

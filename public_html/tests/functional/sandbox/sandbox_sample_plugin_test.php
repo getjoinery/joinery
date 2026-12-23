@@ -30,6 +30,7 @@
  */
 
 require_once(__DIR__ . '/../../lib/harness.php');
+require_once(__DIR__ . '/../../lib/tree_walk.php');
 require_once(__DIR__ . '/../../lib/logic.php');
 require_once(__DIR__ . '/../../lib/sandbox.php');
 require_once(PathHelper::getIncludePath('tasks/SandboxScheduledRun.php'));
@@ -52,7 +53,7 @@ harness_set_setting_mem('csp_strict_scripts', 'enforce');
 /** The sample's src/ files, path => contents. */
 function sbx_sample_files(string $src): array {
 	$files = array();
-	$it = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($src, FilesystemIterator::SKIP_DOTS));
+	$it = tree_walk($src);
 	foreach ($it as $f) {
 		$files[substr((string)$f, strlen($src) + 1)] = (string)file_get_contents((string)$f);
 	}

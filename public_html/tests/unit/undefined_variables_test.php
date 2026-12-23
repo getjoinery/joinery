@@ -4,7 +4,7 @@
  * tier: safe
  * env: dev-only
  * needs: [psalm]
- * timeout: 300
+ * timeout: 1200
  * parallel: true
  * covers: [public_html/**.php, maintenance_scripts/**.php]
  */
@@ -22,6 +22,7 @@
  *
  * Run: php tests/run.php --changed (or --filter=undefined_variables)
  *
+ * @version 1.2 - a long list is checked in groups (UNDEFVAR_FILES_AT_ONCE), each with the planted reads in it
  * @version 1.1 - a class-folder file is checked as itself (the row for undefvar_held_twice, and the planted class below)
  * @version 1.0
  */
@@ -77,8 +78,7 @@ file_put_contents($work . '/probe.php', "<?php\nfunction undefvar_probe(\$x) {\n
 
 $changed = coverage_changed_files($repo_root);
 $files = $changed === null ? array() : undefvar_files_to_check($changed, $repo_root);
-$sources = array($probe_label => $work . '/probe.php');
-foreach ($files as $rel) { $sources[$rel] = $repo_root . '/' . $rel; }
+$planted = array($probe_label => $work . '/probe.php');
 
 // The class probe: the same planted read inside a copy of a class that lives
 // in a class folder, checked as an edited file of that folder is. Psalm then
@@ -99,31 +99,41 @@ foreach (array('includes/SqlCondition.php', 'includes/LogicResult.php', 'include
 	}
 	if ($class_line > 0) {
 		file_put_contents($work . '/class_probe.php', implode("\n", $lines));
-		$sources[$class_label] = $work . '/class_probe.php';
+		$planted[$class_label] = $work . '/class_probe.php';
 		$stands_for[$class_label] = $web_root . '/' . $candidate;
 		break;
 	}
 }
 check($class_line > 0, 'a class of includes/ that no edit is in was found to plant the class probe in');
 
-$findings = null;
-try {
-	$findings = undefvar_check($sources, $repo_root, $work, $cache, $stands_for);
-} catch (Throwable $e) {
-	check(false, 'Psalm runs', $e->getMessage());
+$by_file = array();
+$groups = array_chunk($files, UNDEFVAR_FILES_AT_ONCE) ?: array(array());
+foreach ($groups as $i => $group) {
+	$sources = $planted;
+	foreach ($group as $rel) { $sources[$rel] = $repo_root . '/' . $rel; }
+	try {
+		$findings = undefvar_check($sources, $repo_root, $work, $cache, $stands_for);
+	} catch (Throwable $e) {
+		check(false, 'Psalm runs', $e->getMessage());
+		$by_file = null;
+		break;
+	}
+	$found = array();
+	foreach ($findings as $f) { $found[$f['file']][] = $f; }
+	// The planted reads are asked of every group: one that misses them checked nothing.
+	$of = count($groups) > 1 ? ' (group ' . ($i + 1) . ' of ' . count($groups) . ')' : '';
+	$probe = $found[$probe_label] ?? array();
+	check(count($probe) === 1 && $probe[0]['line'] === 5 && $probe[0]['type'] === 'PossiblyUndefinedVariable',
+		'a variable set in one branch only is found, past an include Psalm cannot resolve' . $of, json_encode($probe));
+
+	$class_probe = $found[$class_label] ?? array();
+	check(count($class_probe) === 1 && $class_probe[0]['line'] === $class_line && $class_probe[0]['type'] === 'PossiblyUndefinedVariable',
+		'the same read planted in a class that lives in a class folder is found' . $of, json_encode($class_probe));
+	unset($found[$probe_label], $found[$class_label]);
+	$by_file += $found;
 }
 
-if ($findings !== null) {
-	$by_file = array();
-	foreach ($findings as $f) { $by_file[$f['file']][] = $f; }
-	$probe = $by_file[$probe_label] ?? array();
-	check(count($probe) === 1 && $probe[0]['line'] === 5 && $probe[0]['type'] === 'PossiblyUndefinedVariable',
-		'a variable set in one branch only is found, past an include Psalm cannot resolve', json_encode($probe));
-
-	$class_probe = $by_file[$class_label] ?? array();
-	check(count($class_probe) === 1 && $class_probe[0]['line'] === $class_line && $class_probe[0]['type'] === 'PossiblyUndefinedVariable',
-		'the same read planted in a class that lives in a class folder is found', json_encode($class_probe));
-
+if ($by_file !== null) {
 	section('The edited PHP files');
 	if ($changed === null) {
 		check(false, 'git status answers here');

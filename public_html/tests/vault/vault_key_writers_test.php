@@ -28,6 +28,7 @@
  */
 
 require_once(__DIR__ . '/../lib/harness.php');
+require_once(__DIR__ . '/../lib/tree_walk.php');
 harness_boot();
 
 $repo = dirname(PathHelper::getIncludePath(''));
@@ -44,8 +45,7 @@ $allowed = array(
 $found = array();
 $files = new AppendIterator();
 foreach (array('public_html', 'maintenance_scripts') as $top) {
-	$files->append(new RecursiveIteratorIterator(new RecursiveDirectoryIterator($repo . '/' . $top, FilesystemIterator::SKIP_DOTS),
-		RecursiveIteratorIterator::LEAVES_ONLY, RecursiveIteratorIterator::CATCH_GET_CHILD));
+	$files->append(tree_walk($repo . '/' . $top));
 }
 foreach ($files as $file) {
 	$path = (string)$file;

@@ -223,17 +223,19 @@ class Migration extends SystemBase {	public static $prefix = 'mig';
 		$migration_record->set('mig_name', 'Migration ' . $migration['database_version']);
 		$migration_record->set('mig_create_time', date('Y-m-d H:i:s'));
 		
+		// Set before anything can fail: the catch below reads them.
+		$dblink = null;
+		$migration_hash = null;
+		$output = '';
+		$sql_executed = '';
+		$rows_affected = null;
+		
 		try {
 			$dbconnector = DbConnector::get_instance();
 			$dblink = $dbconnector->get_db_link();
 			
 			// Start transaction
 			$dblink->beginTransaction();
-			
-			$migration_hash = null;
-			$output = '';
-			$sql_executed = '';
-			$rows_affected = null;
 			
 			if (isset($migration['migration_sql']) && $migration['migration_sql']) {
 				// SQL-based migration
@@ -316,8 +318,12 @@ class Migration extends SystemBase {	public static $prefix = 'mig';
 		} catch (Throwable $e) {
 			// Rollback transaction. A PHP Error in a migration file (a TypeError,
 			// an undefined function) is a failed migration like any other.
-			if ($dblink->inTransaction()) {
-				$dblink->rollback();
+			if ($dblink !== null) {
+				try {
+					if ($dblink->inTransaction()) $dblink->rollback();
+				} catch (Throwable $rollback_error) {
+					// The link itself is gone. What is reported is why the migration failed.
+				}
 			}
 			
 			// Record failed migration
@@ -330,14 +336,14 @@ class Migration extends SystemBase {	public static $prefix = 'mig';
 					$migration_record->set('mig_hash', $migration_hash);
 				}
 				$migration_record->save();
-			} catch (Exception $save_error) {
+			} catch (Throwable $save_error) {
 				$error_message .= " (Could not save migration record: " . $save_error->getMessage() . ")";
 			}
 			
 			return [
 				'success' => false,
 				'error' => $error_message,
-				'sql' => $sql_executed ?? '',
+				'sql' => $sql_executed,
 				'version' => $migration['database_version']
 			];
 		}

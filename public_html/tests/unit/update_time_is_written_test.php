@@ -19,6 +19,7 @@
  */
 
 require_once(__DIR__ . '/../lib/harness.php');
+require_once(__DIR__ . '/../lib/tree_walk.php');
 harness_boot();
 
 $root = PathHelper::getIncludePath('');
@@ -26,7 +27,7 @@ $class_files = array_merge(glob($root . 'data/*_class.php'), glob($root . 'plugi
 
 // Every PHP and SQL source outside tests, read once, for the "code writes it" side.
 $sources = array();
-$it = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($root, FilesystemIterator::SKIP_DOTS));
+$it = tree_walk($root);
 foreach ($it as $file) {
 	$path = $file->getPathname();
 	if (!preg_match('/\.(php|sql)$/', $path)) continue;

@@ -27,7 +27,8 @@ function harness_php_cli() {
 function harness_discover_dir($dir) {
 	$out = array();
 	if (!is_dir($dir)) return $out;
-	$it = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($dir, FilesystemIterator::SKIP_DOTS));
+	// A suite's throwaway plugin can go while this lists it.
+	$it = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($dir, FilesystemIterator::SKIP_DOTS), RecursiveIteratorIterator::LEAVES_ONLY, RecursiveIteratorIterator::CATCH_GET_CHILD);
 	foreach ($it as $file) {
 		$path = $file->getPathname();
 		$ext = strtolower(pathinfo($path, PATHINFO_EXTENSION));
@@ -64,7 +65,7 @@ function harness_rel($path, $root) {
  * declaring that folder's glob.
  */
 function harness_covers_with_walk(string $source, array $covers): array {
-	if (!preg_match('/new\s+\\\\?RecursiveDirectoryIterator\b/', $source)) return $covers;
+	if (!preg_match('/new\s+\\\\?RecursiveDirectoryIterator\b|\btree_walk\s*\(/', $source)) return $covers;
 	foreach ($covers as $glob) {
 		if (strpos($glob, '**') !== false) return $covers;
 	}

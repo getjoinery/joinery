@@ -46,6 +46,7 @@ section('A suite that walks folders depends on what it walks');
 $walk = '$it = new RecursiveDirectoryIterator($root);';
 check(harness_covers_with_walk('echo 1;', array()) === array(), 'one that walks nothing gains nothing');
 check(harness_covers_with_walk($walk, array()) === array('public_html/**'), 'one that walks and says nothing depends on the whole tree');
+check(harness_covers_with_walk('foreach (tree_walk($root) as $f) {}', array()) === array('public_html/**'), 'so does one that walks with tree_walk()');
 check(harness_covers_with_walk($walk, array('public_html/includes/X.php')) === array('public_html/includes/X.php', 'public_html/**'),
 	'naming single files does not say what is walked');
 check(harness_covers_with_walk($walk, array('public_html/adm/**')) === array('public_html/adm/**'), 'naming the folder does');

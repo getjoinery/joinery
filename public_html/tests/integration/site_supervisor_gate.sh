@@ -85,7 +85,10 @@ case "$action" in
         # Apache refuses to start over a pid file it cannot read (AH00058).
         [ "$name" = apache2 ] && [ -e "$T/refuse_stale" ] && [ -e "$pf" ] && exit 1
         "$T/fake/$comm" 3600 < /dev/null > /dev/null 2>&1 &
-        echo $! > "$pf"; echo $! >> "$T/allpids" ;;
+        echo $! > "$pf"; echo $! >> "$T/allpids"
+        # A real start returns once the program runs. Until then this child is still
+        # bash, and a check in between finds the service not running.
+        for _ in $(seq 1 500); do [ "$(cat "/proc/$!/comm" 2>/dev/null)" = "$comm" ] && break; sleep 0.01; done ;;
     stop) kill "$(cat "$pf" 2>/dev/null)" 2>/dev/null; rm -f "$pf" ;;
 esac
 exit 0

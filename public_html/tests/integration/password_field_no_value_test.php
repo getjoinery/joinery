@@ -34,6 +34,7 @@
  */
 
 require_once(__DIR__ . '/../lib/harness.php');
+require_once(__DIR__ . '/../lib/tree_walk.php');
 require_once(__DIR__ . '/../lib/logic.php');
 harness_boot();
 
@@ -513,7 +514,7 @@ section('G. Nothing outside FormWriter draws the lock');
 // =========================================================================
 
 $root = rtrim(PathHelper::getIncludePath(''), '/');
-$iter = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($root, FilesystemIterator::SKIP_DOTS));
+$iter = tree_walk($root);
 $lock_outside = array();
 $leave_blank = array();
 foreach ($iter as $file) {

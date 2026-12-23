@@ -26,6 +26,7 @@
 if (php_sapi_name() !== 'cli') { echo "This test must be run from the command line.\n"; exit(1); }
 
 require_once(__DIR__ . '/../lib/harness.php');
+require_once(__DIR__ . '/../lib/tree_walk.php');
 harness_boot();
 require_once(PathHelper::getIncludePath('migrations/email_templates_neutral_defaults.php'));
 
@@ -70,7 +71,7 @@ section('every template the code sends by name is listed, or shipped by a plugin
 $sent = array();
 $roots = array('includes', 'data', 'logic', 'adm', 'ajax', 'views', 'plugins', 'tasks', 'utils');
 foreach ($roots as $root) {
-	$iter = new RecursiveIteratorIterator(new RecursiveDirectoryIterator(PathHelper::getIncludePath($root), FilesystemIterator::SKIP_DOTS));
+	$iter = tree_walk(PathHelper::getIncludePath($root));
 	foreach ($iter as $file) {
 		$path = $file->getPathname();
 		if (substr($path, -4) !== '.php' || strpos($path, '/tests/') !== false || strpos($path, '/vendor/') !== false) {

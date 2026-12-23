@@ -21,6 +21,7 @@
  * @version 1.0
  */
 require_once(__DIR__ . '/../lib/harness.php');
+require_once(__DIR__ . '/../lib/tree_walk.php');
 harness_boot();
 
 $root = rtrim(PathHelper::getIncludePath(''), '/');
@@ -57,7 +58,7 @@ $unrecorded = array(
 
 section('Every sender is a reviewed choice (§8)');
 $found = array();
-$it = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($root, FilesystemIterator::SKIP_DOTS));
+$it = tree_walk($root);
 foreach ($it as $file) {
 	$path = $file->getPathname();
 	$rel = ltrim(substr($path, strlen($root)), '/');

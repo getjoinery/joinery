@@ -34,6 +34,7 @@
  * are judged by the two-hour floor there (harness_named_fixture_families()).
  */
 require_once(__DIR__ . '/../lib/harness.php');
+require_once(__DIR__ . '/../lib/tree_walk.php');
 harness_boot();
 
 $dblink = DbConnector::get_instance()->get_db_link();
@@ -230,8 +231,7 @@ foreach ($families as $f) {
 $listed = array();
 foreach ($families as $f) { $listed[$f[2]] = true; }
 $unlisted = array();
-$test_files = new RegexIterator(new RecursiveIteratorIterator(new RecursiveDirectoryIterator(PathHelper::getIncludePath('tests'),
-	FilesystemIterator::SKIP_DOTS)), '/\.php$/');
+$test_files = new RegexIterator(tree_walk(PathHelper::getIncludePath('tests')), '/\.php$/');
 $sources = array_merge(iterator_to_array($test_files, false), glob(PathHelper::getIncludePath('plugins') . '/*/tests/{,*/,*/*/}*.php', GLOB_BRACE) ?: array());
 foreach ($sources as $file) {
 	$src = file_get_contents((string)$file);

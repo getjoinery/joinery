@@ -40,6 +40,7 @@
  */
 
 require_once(__DIR__ . '/../lib/harness.php');
+require_once(__DIR__ . '/../lib/tree_walk.php');
 harness_boot();
 
 require_once(PathHelper::getIncludePath('includes/SettingsDeclarations.php'));
@@ -136,9 +137,7 @@ function scannable_php_files(): array {
 	// manifest's, read only inside its fence, never by the site.
 	$skip = array('/vendor/', '/node_modules/', '/specs/', '/.git/', '/uploads/', '/static_files/', '/docs/examples/');
 	$files = array();
-	$it = new RecursiveIteratorIterator(
-		new RecursiveDirectoryIterator($root, FilesystemIterator::SKIP_DOTS),
-		RecursiveIteratorIterator::SELF_FIRST);
+	$it = tree_walk($root, RecursiveIteratorIterator::SELF_FIRST);
 	foreach ($it as $f) {
 		if (!$f->isFile() || strtolower($f->getExtension()) !== 'php') continue;
 		$path = str_replace('\\', '/', $f->getPathname());

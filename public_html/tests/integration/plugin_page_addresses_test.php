@@ -33,6 +33,7 @@
  * @version 1.0
  */
 require_once(__DIR__ . '/../lib/harness.php');
+require_once(__DIR__ . '/../lib/tree_walk.php');
 require_once(__DIR__ . '/../lib/route.php');
 harness_boot();
 
@@ -420,7 +421,7 @@ check($flat === array(), 'no theme has a flat views/ copy of a plugin view', imp
 // A plugin file core or a theme loads by path must exist: a page moved or
 // deleted in a plugin otherwise fatals every page that still loads it.
 $dangling = array();
-$it = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($root, FilesystemIterator::SKIP_DOTS));
+$it = tree_walk($root);
 foreach ($it as $file) {
 	$rel = substr($file->getPathname(), strlen($root) + 1);
 	if (substr($rel, -4) !== '.php' || preg_match('#^(plugins|tests|vendor|specs|docs|node_modules)/#', $rel)) {

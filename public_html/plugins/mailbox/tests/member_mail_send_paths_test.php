@@ -26,6 +26,7 @@
  */
 
 require_once(__DIR__ . '/../../../tests/lib/harness.php');
+require_once(__DIR__ . '/../../../tests/lib/tree_walk.php');
 harness_boot();
 
 /** The system sends: site mail by construction, never a member's words. */
@@ -131,7 +132,7 @@ foreach (array('plugins/mailbox', 'plugins/mail_apps') as $dir) {
 	if (!is_dir($base . '/' . $dir)) {
 		continue;
 	}
-	$it = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($base . '/' . $dir, FilesystemIterator::SKIP_DOTS));
+	$it = tree_walk($base . '/' . $dir);
 	foreach ($it as $f) {
 		if ($f->getExtension() !== 'php') continue;
 		$rel = ltrim(str_replace($base, '', $f->getPathname()), '/');

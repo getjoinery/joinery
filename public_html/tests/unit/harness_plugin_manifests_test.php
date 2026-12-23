@@ -13,6 +13,7 @@
  */
 
 require_once(__DIR__ . '/../lib/harness.php');
+require_once(__DIR__ . '/../lib/tree_walk.php');
 harness_boot();
 
 section('What it lists');
@@ -38,7 +39,7 @@ $root = rtrim(PathHelper::getIncludePath(''), '/');
 $globbing = array();
 $suites = new AppendIterator();
 foreach (array_merge(array("$root/tests"), glob("$root/plugins/*/tests", GLOB_ONLYDIR) ?: array()) as $tests_dir) {
-	$suites->append(new RecursiveIteratorIterator(new RecursiveDirectoryIterator($tests_dir, FilesystemIterator::SKIP_DOTS)));
+	$suites->append(tree_walk($tests_dir));
 }
 foreach ($suites as $file) {
 	if ($file->getExtension() === 'php' && strpos($file->getPathname(), "$root/tests/lib/") !== 0

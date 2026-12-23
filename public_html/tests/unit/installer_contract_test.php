@@ -29,6 +29,7 @@
  */
 
 require_once(__DIR__ . '/../lib/harness.php');
+require_once(__DIR__ . '/../lib/tree_walk.php');
 harness_boot();
 
 $site_root   = dirname(PathHelper::getRootDir());
@@ -327,7 +328,7 @@ section('No view renders a credential literal');
 // gone — but the next one.
 $views_dir = PathHelper::getIncludePath('views');
 $offenders = array();
-$iterator = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($views_dir, FilesystemIterator::SKIP_DOTS));
+$iterator = tree_walk($views_dir);
 foreach ($iterator as $file) {
 	if (!$file->isFile() || strtolower($file->getExtension()) !== 'php') {
 		continue;
@@ -2023,7 +2024,7 @@ $php_writers = array();
 foreach (array('includes', 'adm', 'utils', 'api', 'ajax', 'data', 'logic') as $dir) {
     $base = PathHelper::getIncludePath($dir);
     if (!is_dir($base)) continue;
-    $it = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($base));
+    $it = tree_walk($base);
     foreach ($it as $f) {
         if (!$f->isFile() || substr($f->getFilename(), -4) !== '.php') continue;
         $src = (string)file_get_contents($f->getPathname());
@@ -2856,7 +2857,7 @@ $pg_known = array(
     'maintenance_scripts/sysadmin_tools/tune_php_fpm.sh' => 'reads', 'public_html/plugins/mailbox/provisioning/install_email.sh' => 'reads',
 );
 $pg_site_root = dirname(dirname($tools_dir)); $pg_new = array();
-$pg_scan = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($pg_site_root . '/maintenance_scripts', FilesystemIterator::SKIP_DOTS));
+$pg_scan = tree_walk($pg_site_root . '/maintenance_scripts');
 $pg_files = array();
 foreach ($pg_scan as $pg_f) { if ($pg_f->isFile() && substr($pg_f->getFilename(), -3) === '.sh') { $pg_files[] = $pg_f->getPathname(); } }
 foreach (glob($pg_site_root . '/public_html/plugins/*/provisioning/*.sh') as $pg_f) { $pg_files[] = $pg_f; }
@@ -3950,7 +3951,7 @@ check(strpos($docker_fn, '&& systemctl is-active --quiet joinery-host-converger.
 // over SSH on a test server it made, as install.sh's Docker step does.
 $siteless_allowed = ['AgentLiveProofRun.php'];
 $php_callers = [];
-foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator(PathHelper::getRootDir() . '/plugins/server_manager/includes')) as $f) {
+foreach (tree_walk(PathHelper::getRootDir() . '/plugins/server_manager/includes') as $f) {
     if (substr((string)$f, -4) === '.php' && strpos((string)file_get_contents((string)$f), '--siteless') !== false
             && !in_array(basename((string)$f), $siteless_allowed, true)) {
         $php_callers[] = basename((string)$f);

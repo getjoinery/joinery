@@ -35,6 +35,7 @@
  */
 
 require_once(__DIR__ . '/../lib/harness.php');
+require_once(__DIR__ . '/../lib/tree_walk.php');
 harness_boot();
 require_once(__DIR__ . '/../fixtures/pdf/pdf_fixtures.php');
 
@@ -101,7 +102,7 @@ $seam('PdfSeal', 'identity', $identity);
 $png = pdffix_signature_png();
 $fonts_before = array();
 $font_dir = PathHelper::getRootDir() . '/' . PdfComposer::FONT_FOLDER;
-foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator($font_dir, FilesystemIterator::SKIP_DOTS)) as $f) {
+foreach (tree_walk($font_dir) as $f) {
 	$fonts_before[$f->getPathname()] = hash_file('sha256', $f->getPathname());
 }
 check(count($fonts_before) >= 20 && isset($fonts_before[$font_dir . '/core/LICENSE'], $fonts_before[$font_dir . '/dejavu/LICENSE']),
@@ -574,7 +575,7 @@ if ($qpdf === null) {
 section('Nothing writes to the font folder');
 
 $fonts_after = array();
-foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator($font_dir, FilesystemIterator::SKIP_DOTS)) as $f) {
+foreach (tree_walk($font_dir) as $f) {
 	$fonts_after[$f->getPathname()] = hash_file('sha256', $f->getPathname());
 }
 check($fonts_after === $fonts_before, 'after every compose above the font folder is byte for byte as it was');

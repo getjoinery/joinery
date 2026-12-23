@@ -23,6 +23,7 @@
 if (php_sapi_name() !== 'cli') { echo "This test must be run from the command line.\n"; exit(1); }
 
 require_once(__DIR__ . '/../../../tests/lib/harness.php');
+require_once(__DIR__ . '/../../../tests/lib/tree_walk.php');
 harness_boot();
 
 require_once(PathHelper::getIncludePath('plugins/store/data/orders_class.php'));
@@ -216,7 +217,7 @@ section('Nothing links to the cancel route');
 $root = PathHelper::getIncludePath('');
 $links = array();
 foreach (array('plugins', 'theme', 'views', 'adm') as $dir) {
-	$it = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($root . $dir, FilesystemIterator::SKIP_DOTS));
+	$it = tree_walk($root . $dir);
 	foreach ($it as $file) {
 		if ($file->getExtension() !== 'php' || strpos($file->getPathname(), '/tests/') !== false) { continue; }
 		// The cancel page is named by its address or by its page key.

@@ -28,10 +28,12 @@
  *    header, or it is invisible to the runner while looking covered.
  *
  * 4. A suite the runner puts beside others (tier test-db, or `parallel: true`)
- *    may not write a fixture into the real plugins/ or theme/ folder, and a
- *    test-db suite may not walk the tree, unless it says `alone: true`. A walk
- *    that listed a folder just before it went crashes, and a suite that finds
- *    plugins by itself judges the fixture as if it were ours.
+ *    may not write a fixture into the real plugins/ or theme/ folder, unless it
+ *    says `alone: true`. One of the serial batch may, so a suite that can run
+ *    beside that batch walks folders with tree_walk() (tests/lib/tree_walk.php):
+ *    a plain walk that listed a folder just before it went crashes, and judges
+ *    a fixture as if it were ours. The pool's PHP suites end before the batch
+ *    starts, so they walk as they like.
  *
  * 5. harness_split_batches() keeps what must not meet apart.
  *
@@ -43,6 +45,7 @@
  *    by name; and one that builds with cargo needs `rust`, which is what keeps
  *    two of them apart.
  *
+ * @version 1.3 - every suite that can meet a fixture plugin walks with tree_walk(), not only those of the test-db lane
  * @version 1.2 - what a pooled shell gate may not do, and the runner's order for them
  * @version 1.1 - `alone: true`: the split, and which suites must say it
  * @version 1.0
@@ -111,7 +114,7 @@ function hc_calls_inside_finally(string $source, string $function): array {
 
 /**
  * Why a suite must run alone, or '' when it need not: it is put beside others
- * and its source writes into the real tree, or walks it.
+ * and its source writes into the real tree.
  */
 function hc_must_run_alone(string $source, array $meta): string {
 	$lane = $meta['tier'] === 'test-db';
@@ -119,8 +122,24 @@ function hc_must_run_alone(string $source, array $meta): string {
 	$writes = preg_match('/\b(?:mkdir|file_put_contents|copy|rename|symlink)\s*\(/', $source)
 		&& preg_match('/getIncludePath\(\s*[\'"](?:plugins|theme)\/[\'"]\s*\./', $source);
 	if ($writes || preg_match('/\bsandbox_fixture_plugin\s*\(/', $source)) return 'writes into the real tree';
-	if ($lane && preg_match('/\bnew\s+RecursiveDirectoryIterator\b/', $source)) return 'walks folders in the test-db lane';
 	return '';
+}
+
+/**
+ * Does this suite walk folders its own way where another may be making a plugin? Read
+ * over its code, so the name in a string or a comment is not one.
+ */
+function hc_walks_plainly(string $source, array $meta): bool {
+	if (!in_array($meta['tier'], array('safe', 'db', 'test-db'), true) || !empty($meta['parallel']) || !empty($meta['alone'])) return false;
+	if (strpos($source, 'RecursiveDirectoryIterator') === false) return false;
+	$after_new = false;
+	foreach (token_get_all($source) as $token) {
+		$id = is_array($token) ? $token[0] : null;
+		if ($id === T_WHITESPACE) continue;
+		if ($after_new && in_array($id, array(T_STRING, T_NAME_FULLY_QUALIFIED), true) && ltrim($token[1], '\\') === 'RecursiveDirectoryIterator') return true;
+		$after_new = $id === T_NEW;
+	}
+	return false;
 }
 
 /**
@@ -150,6 +169,7 @@ $offenders = array();
 $missing_finish = array();
 $undeclared = array();
 $must_be_alone = array();
+$walks_plainly = array();
 
 foreach ($files as $rel) {
 	$source = @file_get_contents($public_root . '/' . $rel);
@@ -172,6 +192,7 @@ foreach ($files as $rel) {
 	if ($meta !== null && !$meta['alone'] && ($why = hc_must_run_alone($source, $meta)) !== '') {
 		$must_be_alone[] = $rel . ' (' . $why . ')';
 	}
+	if ($meta !== null && hc_walks_plainly($source, $meta)) $walks_plainly[] = $rel;
 }
 
 check(empty($offenders),
@@ -188,7 +209,7 @@ check(empty($undeclared),
 	'every *_test.php carries an @joinery-test header',
 	implode('; ', $undeclared));
 
-section('A suite that writes into the real tree, or walks it from the lane, runs alone');
+section('A suite that writes into the real tree from the lane or the pool runs alone');
 check(empty($must_be_alone), 'every such suite says alone: true', implode('; ', $must_be_alone));
 $lane_meta = array('tier' => 'test-db', 'parallel' => false);
 $pool_meta = array('tier' => 'safe', 'parallel' => true);
@@ -196,9 +217,41 @@ $db_meta = array('tier' => 'db', 'parallel' => false);
 $writer = "mkdir(PathHelper::getInclude" . "Path('plugins/' . \$name));";
 check(hc_must_run_alone($writer, $lane_meta) !== '' && hc_must_run_alone($writer, $pool_meta) !== ''
 	&& hc_must_run_alone($writer, $db_meta) === '', 'a fixture plugin is caught in the lane and the pool, and is fine in the serial batch');
-check(hc_must_run_alone('$x = new Recursive' . 'DirectoryIterator($root);', $lane_meta) !== ''
-	&& hc_must_run_alone('$x = new Recursive' . 'DirectoryIterator($root);', $pool_meta) === '',
-	'a walk is caught in the lane only: the pool ends before the serial batch writes anything');
+
+section('A suite that can meet a fixture plugin walks with tree_walk()');
+check(empty($walks_plainly), 'none of them walks folders its own way (tests/lib/tree_walk.php)', implode('; ', $walks_plainly));
+$plain = '<?php $x = new \RecursiveDirectoryIterator($root);';
+check(hc_walks_plainly($plain, $lane_meta) && hc_walks_plainly($plain, $db_meta) && !hc_walks_plainly($plain, $pool_meta) && !hc_walks_plainly($plain, array('alone' => true) + $db_meta),
+	'a plain walk is caught in the lane and the batch, not in the pool, which ends before the batch writes anything, nor in a suite that runs alone');
+check(!hc_walks_plainly('<?php // new RecursiveDirectoryIterator' . "\n" . '$s = "new RecursiveDirectoryIterator(1)"; foreach (tree_walk($root) as $f) {}', $db_meta),
+	'the name in a comment or a string is not a walk');
+
+require_once(__DIR__ . '/../lib/tree_walk.php');
+$tw = harness_scratch_dir('harness_contract') . '/walk-' . getmypid();
+harness_defer(function () use ($tw) { harness_remove_tree($tw); });
+foreach (array('plugins/ours', 'plugins/goes/deep', 'plugins/fixture', 'plugins/sandboxed/src', 'theme/fixture', 'theme/ours') as $d) mkdir("$tw/$d", 0755, true);
+foreach (array('plugins/ours/plugin.json' => '{"description":"One of ours"}', 'plugins/goes/deep/a.php' => '', 'plugins/fixture/plugin.json' => '{"description":"Harness fixture; safe to delete"}',
+	'plugins/sandboxed/manifest.json' => '{"title":"HarnessTest x"}', 'plugins/sandboxed/src/bad.php' => '', 'theme/fixture/theme.json' => '{"description":"Harness fixture; safe to delete"}',
+	'theme/ours/theme.json' => '{}', 'a.php' => '') as $f => $text) file_put_contents("$tw/$f", $text);
+$walked = function (iterable $walk) use ($tw): array {
+	$seen = array();
+	foreach ($walk as $f) $seen[] = substr($f->getPathname(), strlen($tw) + 1);
+	sort($seen);
+	return $seen;
+};
+$ours = array('a.php', 'plugins/goes/deep/a.php', 'plugins/ours/plugin.json', 'theme/ours/theme.json');
+check($walked(tree_walk($tw)) === $ours, 'tree_walk() finds every file but those of a throwaway plugin or theme', json_encode($walked(tree_walk($tw))));
+check($walked(tree_walk($tw . '/plugins/fixture')) === array('plugins/fixture/plugin.json'), 'asked for such a folder itself, it walks it');
+check($walked(tree_walk($tw, RecursiveIteratorIterator::LEAVES_ONLY, function ($f) { return $f->getFilename() !== 'plugins'; })) === array('a.php', 'theme/ours/theme.json'),
+	'a folder the caller does not want is not entered');
+// Each folder goes the moment the walk is told of it, before it can be opened.
+$vanishing = function ($f) use ($tw) {
+	if ($f->getFilename() === 'goes') harness_remove_tree($tw . '/plugins/goes');
+	return true;
+};
+$crash = '';
+try { $left = $walked(tree_walk($tw, RecursiveIteratorIterator::LEAVES_ONLY, $vanishing)); } catch (Throwable $e) { $left = null; $crash = $e->getMessage(); }
+check($left === array('a.php', 'plugins/ours/plugin.json', 'theme/ours/theme.json'), 'a folder that goes between being listed and being opened is passed over', $crash !== '' ? $crash : json_encode($left));
 
 section('A shell gate that runs beside the serial batch shares nothing with it');
 $gates = array_filter(harness_discover($public_root)['declared'], 'harness_is_shell_gate');

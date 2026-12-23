@@ -22,6 +22,7 @@
 if (php_sapi_name() !== 'cli') { echo "This test must be run from the command line.\n"; exit(1); }
 
 require_once(__DIR__ . '/../lib/harness.php');
+require_once(__DIR__ . '/../lib/tree_walk.php');
 harness_boot();
 
 $root = rtrim(PathHelper::getAbsolutePath(''), '/');
@@ -32,7 +33,7 @@ $count = 0;
 foreach (array('theme', 'plugins', 'assets') as $top) {
 	$dir = $root . '/' . $top;
 	if (!is_dir($dir)) continue;
-	$it = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($dir, FilesystemIterator::SKIP_DOTS));
+	$it = tree_walk($dir);
 	foreach ($it as $file) {
 		if (strtolower($file->getExtension()) !== 'css') continue;
 		$count++;

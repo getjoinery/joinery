@@ -24,6 +24,7 @@
  */
 
 require_once(__DIR__ . '/../lib/harness.php');
+require_once(__DIR__ . '/../lib/tree_walk.php');
 harness_boot();
 
 $dir = PathHelper::getIncludePath('assets/vendor/pdfjs');
@@ -47,7 +48,7 @@ check($pinned === 8, 'eight files are pinned one by one', (string)$pinned);
 
 $listing = function (string $folder): string {
 	$lines = array();
-	foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator($folder, FilesystemIterator::SKIP_DOTS)) as $f) {
+	foreach (tree_walk($folder) as $f) {
 		$lines['./' . ltrim(substr($f->getPathname(), strlen($folder)), '/')] = hash_file('sha256', $f->getPathname());
 	}
 	ksort($lines, SORT_STRING);
@@ -63,7 +64,7 @@ foreach (array('cmaps', 'standard_fonts') as $folder) {
 section('What is not shipped');
 
 $names = array();
-foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator($dir, FilesystemIterator::SKIP_DOTS)) as $f) {
+foreach (tree_walk($dir) as $f) {
 	$names[] = substr($f->getPathname(), strlen($dir) + 1);
 }
 $unwanted = array_values(array_filter($names, function ($n) {
@@ -91,7 +92,7 @@ check(strpos($script, 'pdf.sandbox') === false && strpos($script, 'rendererSrc')
 check(strpos($script, 'enableXfa: false') !== false, 'forms are not built into live fields');
 
 $named = array();
-foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator(PathHelper::getIncludePath('assets/js'), FilesystemIterator::SKIP_DOTS)) as $f) {
+foreach (tree_walk(PathHelper::getIncludePath('assets/js')) as $f) {
 	if (substr($f->getFilename(), -3) === '.js' && strpos((string)file_get_contents($f->getPathname()), 'vendor/pdfjs') !== false) $named[] = $f->getFilename();
 }
 check($named === array('joinery-pdf-pages.js'), 'one core script names the vendored folder', implode(' ', $named));

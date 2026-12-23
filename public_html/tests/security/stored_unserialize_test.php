@@ -24,6 +24,7 @@
  */
 
 require_once(__DIR__ . '/../lib/harness.php');
+require_once(__DIR__ . '/../lib/tree_walk.php');
 harness_boot();
 
 /** A class with every magic method an attacker would reach for; any of them running sets the flag. */
@@ -43,16 +44,13 @@ section('Every unserialize() in the tree names its classes');
 // to it (the gadget surface vendor/ brings is unseal_daemon.md's C3).
 $root = PathHelper::getIncludePath('');
 $unflagged = array();
-$iterator = new RecursiveIteratorIterator(new RecursiveCallbackFilterIterator(
-	new RecursiveDirectoryIterator($root, FilesystemIterator::SKIP_DOTS),
-	function ($file) {
+$iterator = tree_walk($root, RecursiveIteratorIterator::LEAVES_ONLY, function ($file) {
 		$name = $file->getFilename();
 		if ($file->isDir()) {
 			return !in_array($name, array('vendor', 'node_modules', 'tests', '.git'), true);
 		}
 		return strtolower($file->getExtension()) === 'php';
-	}
-));
+	});
 foreach ($iterator as $file) {
 	if (!$file->isFile()) {
 		continue;

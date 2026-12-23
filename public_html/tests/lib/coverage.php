@@ -23,6 +23,7 @@
  * tests/unit/changed_selection_test.php exercises the selection logic with
  * fabricated maps and change lists.
  *
+ * @version 1.9 - a suite that reads the agent's source records which one it passed on, and another selects it
  * @version 1.8 - an edit to the harness selects by the functions it changed, and one to the runner by
  *                what loads it; only launch.php, function_trace.php and batches.php run everything;
  *                a shared fixture selects the suites whose test code names one
@@ -41,6 +42,11 @@
  */
 
 require_once(__DIR__ . '/private_copy.php'); // a run in a private copy shares the real tree's map
+
+/** How test code names the agent's source, a repository of its own that no list of files here can hold. */
+const COVERAGE_AGENT_NAMED = '#JOINERY_AGENT_SOURCE|agent_source_path|AgentDistPublisher::(?:sourcePath|DEFAULT_SOURCE_PATH)|user1/joinery-agent#';
+/** The function product code finds it with, as a function set spells it. */
+const COVERAGE_AGENT_FOUND = 'agentdistpublisher::sourcepath';
 
 /** Where the map lives: beside class_map.php, per box, never committed. */
 function coverage_map_path($root) {
@@ -119,9 +125,10 @@ function coverage_header_id(array $meta) {
  * Fold finished results into the map, atomically (temp + rename, the
  * class_map.php pattern). A result with no recorded files (a shell gate, a
  * crash, a timeout) never wipes a previous run's file list — files are the
- * suite's reach, and a crash says nothing about reach.
+ * suite's reach, and a crash says nothing about reach. $agent is gate_agent_id(),
+ * kept with each suite that reads the agent's source and passed.
  */
-function coverage_map_update(array $results, $root) {
+function coverage_map_update(array $results, $root, $agent = null) {
 	if (!$results) return;
 	$dir = dirname(coverage_map_path($root));
 	if (!is_dir($dir)) return; // no cache dir on this install — the map is an optimization
@@ -159,6 +166,11 @@ function coverage_map_update(array $results, $root) {
 			$was = $entry['site_checks'] ?? null;
 			if (is_array($was) && $was[2] === $checks[2]) { $checks[0] = max($checks[0], $was[0]); $checks[1] = min($checks[1], $was[1]); }
 			$entry['site_checks'] = $checks;
+		}
+		// Which agent it passed on. One run from the real tree may have read that tree's.
+		if (($r['status'] ?? '') === 'pass' && $agent !== null && empty($r['in_place'])) {
+			if (coverage_reads_agent($key, $entry, $root)) $entry['agent'] = $agent;
+			else unset($entry['agent']);
 		}
 		$entry['covers'] = array_values($r['covers'] ?? array());
 		if (isset($r['header'])) $entry['header'] = $r['header'];
@@ -600,6 +612,30 @@ function coverage_glob_match($glob, $path) {
 }
 
 /**
+ * Does this suite read the agent's source? $reach is its map entry or its result. Its
+ * text says so, or a test file's it loads; or its process ran the code that finds it.
+ */
+function coverage_reads_agent($path, array $reach, $root) {
+	$readers = coverage_agent_readers($root);
+	if (isset($readers[$path]) || array_intersect_key(array_flip($reach['files'] ?? array()), $readers)) return true;
+	return !empty($reach['functions_set']) && isset(coverage_fnset_get($root, $reach['functions_set'])[COVERAGE_AGENT_FOUND]);
+}
+
+/**
+ * The suites whose last pass was on another agent than $agent (gate_agent_id()), as
+ * [path => why]. The agent is a repository of its own, so no changed file here shows it.
+ */
+function coverage_select_agent(array $tests, array $map, $agent, $root) {
+	$selected = array();
+	foreach ($tests as $t) {
+		$entry = $map[$t['path']] ?? null;
+		if ($entry === null || ($agent !== null && ($entry['agent'] ?? null) === $agent)) continue;
+		if (coverage_reads_agent($t['path'], $entry, $root)) $selected[$t['path']] = "reads the agent's source, and has not passed on this one";
+	}
+	return $selected;
+}
+
+/**
  * The test code that could read a shared fixture (tests/fixtures/): every PHP
  * file and shell gate of the estate whose text says `fixtures`, as [repo path
  * => true]. A suite reads one only through its own code or a test file it
@@ -608,17 +644,29 @@ function coverage_glob_match($glob, $path) {
  * libraries and the harness say the word and read none.
  */
 function coverage_fixture_readers($root) {
+	return coverage_test_code($root)['fixtures'];
+}
+
+/** The test code that names the agent's source, found the same way. */
+function coverage_agent_readers($root) {
+	return coverage_test_code($root)['agent'];
+}
+
+/** Both sets, from one walk of the test code. */
+function coverage_test_code($root) {
 	static $found = array();
 	if (isset($found[$root])) return $found[$root];
-	$out = array();
-	$skip = array('harness.php', 'coverage.php', 'discovery.php', 'gate.php', 'batches.php', 'launch.php');
+	$out = array('fixtures' => array(), 'agent' => array());
+	$skip = array('harness.php', 'coverage.php', 'discovery.php', 'gate.php', 'batches.php', 'launch.php', 'private_copy.php');
 	foreach (array_merge(array($root . '/tests'), glob($root . '/plugins/*/tests', GLOB_ONLYDIR) ?: array()) as $dir) {
 		$it = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($dir, FilesystemIterator::SKIP_DOTS), RecursiveIteratorIterator::LEAVES_ONLY, RecursiveIteratorIterator::CATCH_GET_CHILD);
 		foreach ($it as $f) {
 			if (!in_array(strtolower($f->getExtension()), array('php', 'sh'), true)) continue;
 			$rel = 'public_html/' . ltrim(substr($f->getPathname(), strlen($root)), '/');
 			if (strpos($rel, 'public_html/tests/lib/') === 0 && in_array($f->getFilename(), $skip, true)) continue;
-			if (stripos((string)@file_get_contents($f->getPathname()), 'fixtures') !== false) $out[$rel] = true;
+			$text = (string)@file_get_contents($f->getPathname());
+			if (stripos($text, 'fixtures') !== false) $out['fixtures'][$rel] = true;
+			if (preg_match(COVERAGE_AGENT_NAMED, $text)) $out['agent'][$rel] = true;
 		}
 	}
 	return $found[$root] = $out;

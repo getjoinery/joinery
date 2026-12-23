@@ -29,6 +29,7 @@
 if (php_sapi_name() !== 'cli') { echo "This test must be run from the command line.\n"; exit(1); }
 
 require_once(__DIR__ . '/../lib/harness.php');
+require_once(__DIR__ . '/../lib/discovery.php');
 harness_boot();
 
 /** Tests that read only files they make themselves, never a repo script, with why. */
@@ -115,7 +116,7 @@ foreach ($files as $path) {
 	$src = (string)file_get_contents($path);
 	$rel = substr($path, strlen($root));
 	if (!preg_match('/^[ \t\/*#]*@joinery-test\b(.*?)\*\//ms', $src, $hm) || isset($not_source[$rel])
-			|| strpos($src, 'RecursiveDirectoryIterator') !== false
+			|| harness_covers_with_walk($src, array()) !== array() // it walks: discovery gives it the whole tree
 			|| !preg_match('~\bglob\([^;\n]*?[\'"/](' . $folders . ')(?=[\'"/])~', $src)) {
 		continue;
 	}

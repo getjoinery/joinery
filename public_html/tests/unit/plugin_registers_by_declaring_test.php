@@ -26,6 +26,7 @@
  */
 
 require_once(__DIR__ . '/../lib/harness.php');
+require_once(__DIR__ . '/../lib/tree_walk.php');
 harness_boot();
 
 $plugin_dir = PathHelper::getIncludePath('plugins');
@@ -127,7 +128,7 @@ $registration_calls = array(
 $defined_in = array();
 $code_files = array();
 foreach ($plugins as $plugin) {
-	$walk = new RecursiveIteratorIterator(new RecursiveDirectoryIterator("{$plugin_dir}/{$plugin}", FilesystemIterator::SKIP_DOTS));
+	$walk = tree_walk("{$plugin_dir}/{$plugin}");
 	foreach ($walk as $entry) {
 		$path = $entry->getPathname();
 		if (substr($path, -4) !== '.php' || preg_match('#/(tests|vendor|node_modules)/#', $path)) {

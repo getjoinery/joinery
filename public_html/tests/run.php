@@ -452,7 +452,8 @@ $collect();
 // against the WHOLE estate, so a file whose suite lives in another tier is
 // not misreported as unreached.
 $selection = null;
-$select_changed = function () use (&$to_run, &$selection, &$declared, $changed_ref, $ROOT, $tier_arg, $want_json) {
+$my_agent = $tier_arg === 'deploy' ? null : gate_agent_id(private_copy_agent_source());
+$select_changed = function () use (&$my_agent, &$to_run, &$selection, &$declared, $changed_ref, $ROOT, $tier_arg, $want_json) {
 	$changed = coverage_changed_files(dirname($ROOT), $changed_ref);
 	if ($changed === null) {
 		fwrite(STDERR, "--changed needs git and a repository"
@@ -470,6 +471,7 @@ $select_changed = function () use (&$to_run, &$selection, &$declared, $changed_r
 	$sel = coverage_select(array_map($as_sel, $to_run), $map, $changed, $code_unchanged, $fn_changes, coverage_fixture_readers($ROOT));
 	$sel_estate = coverage_select(array_map($as_sel, $declared), $map, $changed, $code_unchanged, $fn_changes, coverage_fixture_readers($ROOT));
 	if ($sel['run_all'] === '') {
+		$sel['selected'] += coverage_select_agent(array_map($as_sel, $to_run), $map, $my_agent, $ROOT);
 		$kept = array();
 		foreach ($to_run as $d) {
 			$key = 'public_html/' . harness_rel($d['path'], $ROOT);
@@ -562,9 +564,9 @@ $my_tree = $tier_arg === 'deploy' ? null : gate_tree_id($SITE_ROOT);
 $reused = array();      // rel path => a result borrowed from an earlier run
 $reuse_runs = array();  // run_id => how many results came from it
 $reuse_why = array();   // rel path => why the newest record that had it was refused
-$take_reuse = function () use (&$to_run, &$reused, &$reuse_runs, &$reuse_why, $gate_dir, &$my_tree, $SITE_ROOT, $ROOT, $debug_on, $want_fresh) {
+$take_reuse = function () use (&$to_run, &$reused, &$reuse_runs, &$reuse_why, $gate_dir, &$my_tree, &$my_agent, $SITE_ROOT, $ROOT, $debug_on, $want_fresh) {
 	if ($want_fresh || $my_tree === null || !$to_run) return;
-	$plan = gate_reuse_plan($to_run, gate_records_load($gate_dir), $my_tree, $SITE_ROOT, $ROOT, $debug_on, $reuse_why);
+	$plan = gate_reuse_plan($to_run, gate_records_load($gate_dir), $my_tree, $SITE_ROOT, $ROOT, $debug_on, $reuse_why, $my_agent);
 	if (!$plan) return;
 	$kept = array();
 	foreach ($to_run as $d) {
@@ -623,9 +625,11 @@ if ($tier_arg !== 'deploy' && count($to_run) > $gate_cutoff) {
 		// holds now: which suites, and which tree the results are of, are asked
 		// again. A private copy is nobody else's, so it cannot have changed.
 		$tree_now = gate_tree_id($SITE_ROOT);
-		if ($tree_now !== $my_tree) {
-			if (!$want_json) echo "The tree changed during the wait; choosing the suites again.\n";
+		$agent_now = gate_agent_id(private_copy_agent_source());
+		if ($tree_now !== $my_tree || $agent_now !== $my_agent) {
+			if (!$want_json) echo 'The ' . ($tree_now !== $my_tree ? 'tree' : "agent's source") . " changed during the wait; choosing the suites again.\n";
 			$my_tree = $tree_now;
+			$my_agent = $agent_now;
 			$reused = $reuse_runs = $reuse_why = array();
 			$declared = harness_discover($ROOT)['declared'];
 			$collect();
@@ -684,7 +688,7 @@ $run_info = array(
 	'pid' => getmypid(), 'started' => gmdate('Y-m-d\TH:i:s\Z'), 'started_ts' => time(),
 	'tier' => $tier_arg, 'args' => array_values(array_filter($args, function ($a) { return strpos($a, '--') === 0; })),
 	'filter' => $filter, 'only' => $only, 'changed_mode' => $changed_mode,
-	'selected' => count($to_run) + count($reused), 'tree' => $my_tree, 'debug_env' => $debug_on,
+	'selected' => count($to_run) + count($reused), 'tree' => $my_tree, 'agent' => $my_agent, 'debug_env' => $debug_on,
 	'locked' => $gate_held, 'private_copy' => $shared_root !== null,
 ) + gate_session_identity();
 $run_id = gate_record_start($gate_dir, $run_info);
@@ -957,7 +961,7 @@ function print_human_line($r, $root, $tag = '') {
 // was in — every run refreshes the entries for the suites it ran. A borrowed
 // result stays out: the map already holds exactly that reach from the run
 // that produced it.
-coverage_map_update(array_values(array_filter($results, function ($r) { return empty($r['reused_from']); })), $ROOT);
+coverage_map_update(array_values(array_filter($results, function ($r) { return empty($r['reused_from']); })), $ROOT, $my_agent);
 // Function sets live as long as a record could still name them.
 coverage_fnsets_prune($ROOT, GATE_RECORD_TTL_S);
 

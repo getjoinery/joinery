@@ -22,6 +22,7 @@
 if (php_sapi_name() !== 'cli') { echo "This test must be run from the command line.\n"; exit(1); }
 
 require_once(__DIR__ . '/../lib/harness.php');
+require_once(__DIR__ . '/../lib/tree_walk.php');
 harness_boot();
 
 if (session_id() === '') { @session_start(); }
@@ -321,8 +322,7 @@ $permitted = array(
 );
 
 $found = array();
-$scan = new RecursiveIteratorIterator(new RecursiveDirectoryIterator(
-	PathHelper::getBasePath(), FilesystemIterator::SKIP_DOTS));
+$scan = tree_walk(PathHelper::getBasePath());
 foreach ($scan as $file) {
 	if ($file->getExtension() !== 'php') continue;
 	$rel = ltrim(str_replace(PathHelper::getBasePath(), '', $file->getPathname()), '/');
@@ -630,8 +630,7 @@ check(count($session->get_messages('/profile/account_edit')) === 1,
 // No view still hand-rolls the loop the helper replaced.
 $handrolled = array();
 foreach (array('views', 'theme', 'plugins') as $dir) {
-	$walk = new RecursiveIteratorIterator(new RecursiveDirectoryIterator(
-		PathHelper::getIncludePath($dir), FilesystemIterator::SKIP_DOTS));
+	$walk = tree_walk(PathHelper::getIncludePath($dir));
 	foreach ($walk as $file) {
 		if ($file->getExtension() !== 'php') continue;
 		if (strpos($file->getPathname(), '/views/') === false) continue;
@@ -701,8 +700,7 @@ check(true, 'put() accepts a declared name');
 section('One metadata companion');
 
 $stray = array();
-$it = new RecursiveIteratorIterator(new RecursiveDirectoryIterator(
-	PathHelper::getIncludePath('logic'), FilesystemIterator::SKIP_DOTS));
+$it = tree_walk(PathHelper::getIncludePath('logic'));
 foreach ($it as $file) {
 	if ($file->getExtension() !== 'php') continue;
 	if (strpos(file_get_contents($file->getPathname()), '_logic_api(') !== false) {

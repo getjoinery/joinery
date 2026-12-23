@@ -63,6 +63,11 @@ function private_copy_shared_root($root) {
 	return $shared;
 }
 
+/** Where this process and the suites it starts find the agent's source. */
+function private_copy_agent_source() {
+	return rtrim((string)getenv(PRIVATE_COPY_AGENT_ENV) ?: (string)Globalvars::get_instance()->get_setting('server_manager_agent_source_path') ?: '/home/user1/joinery-agent', '/');
+}
+
 /** The tree whose cache/ holds what runs share: the real one, for a copy. */
 function private_copy_state_root($root) {
 	return private_copy_shared_root($root) ?? $root;
@@ -431,7 +436,7 @@ function private_copy_run($root, $mode, array $named, array $args, $debug_on, $q
 	// both repositories is in both copies or in neither.
 	$agent = $agent_tree = null;
 	if ((string)getenv(PRIVATE_COPY_AGENT_ENV) === '') {
-		$agent = rtrim((string)Globalvars::get_instance()->get_setting('server_manager_agent_source_path') ?: '/home/user1/joinery-agent', '/');
+		$agent = private_copy_agent_source();
 		if ($files === null && is_dir($agent)) $agent_tree = gate_tree_id($agent);
 	}
 	$home = private_copy_home();

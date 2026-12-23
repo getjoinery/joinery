@@ -134,6 +134,19 @@ $lent = function ($run, $to) use ($rel, $meta, $SITE_ROOT, $ROOT, $elsewhere) {
 };
 check($lent(array('private_copy' => false) + $copy_run, 'real') && !$lent($copy_run, 'real') && $lent($copy_run, 'copy'),
 	'a private copy lends its results to another copy, never to the real tree');
+$reads = 'tests/integration/agent_job_marker_gate.sh';
+$lends = function ($run_agent, $my_agent, $suite) use ($res, $meta, $SITE_ROOT, $ROOT, &$why) {
+	$why = array();
+	$as = array('covers' => array('x')) + $meta;
+	$run = array('tree' => 'T', 'run_id' => 'r', 'debug_env' => true, 'agent' => $run_agent, 'results' => array($suite => $res));
+	return isset(gate_reuse_plan(array(array('path' => $ROOT . '/' . $suite, 'meta' => $as)), array($run), 'T', $SITE_ROOT, $ROOT, true, $why, $my_agent)[$suite]);
+};
+check($lends('one', 'one', $reads) && !$lends('one', 'two', $reads) && strpos($why[$reads] ?? '', 'agent') !== false,
+	'a pass of a suite that reads the agent\'s source is lent on the same agent only, and the refusal says so', json_encode($why));
+check(!$lends(null, 'one', $reads) && !$lends(null, null, $reads), 'an agent not on record, or that git cannot name, matches none');
+check($lends('one', 'two', $rel), 'a suite that does not read it is lent all the same');
+check(gate_agent_id($gate_dir . '/no_agent') === 'none' && gate_agent_id($gate_dir) === null && gate_agent_id($SITE_ROOT) === gate_tree_id($SITE_ROOT),
+	'the agent is named by its files as they stand; a box without one says so');
 check(gate_reuse_refusal(array_merge($res, array('status' => 'fail')), $meta, $rel, array(), true) !== '',
 	'a recorded fail is never borrowed: a red suite is re-proven on this tree (and a rerun alone diagnoses flakiness)');
 

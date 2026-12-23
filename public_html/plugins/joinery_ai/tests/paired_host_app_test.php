@@ -27,6 +27,7 @@
  * Skipped unless the app is built (`cargo build -p jla` in sync/).
  */
 require_once(__DIR__ . '/../../../tests/functional/api/api_test_harness.php');
+require_once(__DIR__ . '/../../../tests/lib/tree_walk.php');
 api_test_boot($argv);
 
 $bin = dirname(PathHelper::getBasePath()) . '/sync/target/debug/joinery-local-ai';
@@ -36,7 +37,7 @@ if (!is_executable($bin)) { harness_skip('the app is not built', 'cargo build -p
 $newest = 0;
 foreach (array('jla', 'jd-platform') as $crate) {
 	$dir = dirname(PathHelper::getBasePath()) . '/sync/' . $crate;
-	foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator($dir, FilesystemIterator::SKIP_DOTS)) as $f) {
+	foreach (tree_walk($dir) as $f) {
 		$newest = max($newest, $f->getMTime());
 	}
 }
