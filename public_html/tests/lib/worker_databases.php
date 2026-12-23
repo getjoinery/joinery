@@ -24,6 +24,7 @@
  * empty table. One that only checks less there passes, so the runner compares each
  * pass with the suite's last one on the site's database (coverage_checked_less()).
  *
+ * @version 1.1 - the lock is one for the box, whichever tree the run is from
  * @version 1.0
  */
 
@@ -79,6 +80,15 @@ function worker_database_heard($root, $env, $setting, $name) {
 }
 
 /**
+ * The lock on the worker databases named after $base. The databases are the server's, so
+ * it is not in the tree: a second clone of the site has a gate of its own, and the same
+ * names. An account that cannot open another's file goes without worker databases.
+ */
+function worker_databases_lock($base) {
+	return '/tmp/' . preg_replace('/[^A-Za-z0-9_]/', '_', $base) . '_workers.lock';
+}
+
+/**
  * Make $n worker databases. Returns [names, error]; on an error there are none and
  * the suites run in the serial batch. The names are one set for the box, so a lock
  * of their own is held until this process ends.
@@ -93,7 +103,7 @@ function worker_databases_make($n, $root) {
 	// test database, which another suite may be using.
 	if (!worker_database_heard($root, WORKER_DATABASE_COPY_ENV, 'dbname_test', $names[0])) return array(array(), "this copy's settings do not read " . WORKER_DATABASE_COPY_ENV);
 	static $lock = null; // 'e': a suite must not inherit it
-	$lock = $lock ?? @fopen(dirname(private_copy_state_root($root)) . '/cache/tests/worker-databases.lock', 'ce');
+	$lock = $lock ?? @fopen(worker_databases_lock($base), 'ce');
 	if (!$lock || !flock($lock, LOCK_EX | LOCK_NB)) return array(array(), 'another run is using them');
 	$code = 'require ' . var_export($root . '/includes/PathHelper.php', true) . '; $r = TestDatabaseHelper::copy(); if (!$r["success"]) { echo $r["message"]; exit(1); }';
 	exec(WORKER_DATABASE_COPY_ENV . '=' . escapeshellarg($names[0]) . ' ' . escapeshellarg(PHP_BINARY) . ' -r ' . escapeshellarg($code) . ' 2>&1', $out, $rc);

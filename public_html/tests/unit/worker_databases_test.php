@@ -65,14 +65,16 @@ check(!worker_database_heard($tmp . '/deaf', WORKER_DATABASE_COPY_ENV, 'dbname_t
 list($names, $why) = worker_databases_make(2, $tmp . '/deaf');
 check($names === array() && strpos($why, 'do not read') !== false, 'and nothing is rebuilt for it', $why);
 
-$shared = $tmp . '/shared/public_html'; // a tree of its own, so its lock is not the box's
+$shared = $tmp . '/shared/public_html';
+$named = 'zz_test_' . getmypid(); // databases of its own name, so its lock is not a real run's
+harness_set_setting_mem('dbname_test', $named);
 mkdir($shared . '/includes', 0755, true);
-mkdir($tmp . '/shared/cache/tests', 0755, true);
 file_put_contents($shared . '/includes/PathHelper.php', '<?php class Globalvars { static function get_instance() { return new self; } function get_setting($n) { return getenv("' . WORKER_DATABASE_COPY_ENV . '") ?: "site_test"; } } class TestDatabaseHelper { static function copy() { return array("success" => false, "message" => "asked to rebuild"); } }');
-$taken = fopen($tmp . '/shared/cache/tests/worker-databases.lock', 'c');
+harness_defer(function () use ($named) { @unlink(worker_databases_lock($named)); });
+$taken = fopen(worker_databases_lock($named), 'c');
 flock($taken, LOCK_EX);
 list($names, $why) = worker_databases_make(2, $shared);
-check($names === array() && strpos($why, 'another run') !== false, 'the names are one set for the box: a second run goes without', $why);
+check($names === array() && strpos($why, 'another run') !== false, 'the names are one set for the box: a second run goes without, from whichever tree', $why);
 flock($taken, LOCK_UN);
 list($names, $why) = worker_databases_make(2, $shared);
 check($names === array() && $why === 'asked to rebuild', 'and once they are free it makes its own', $why);
