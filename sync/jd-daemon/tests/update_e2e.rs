@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use jd_daemon::update::manifest::{Artifact, Manifest, TrustedKeys, Version, FORMAT};
 use jd_daemon::update::pending::{self, Phase};
@@ -24,6 +24,38 @@ use ring::signature::{Ed25519KeyPair, KeyPair};
 
 /// The version the stand-in install claims to be: older than this build.
 const OLD: &str = "0.0.1";
+
+// ---------------------------------------------------------------------------
+// Programs written and children started, by tests side by side
+// ---------------------------------------------------------------------------
+
+/// These tests are threads of one process, and Linux will not start a program
+/// while any process holds it open for writing ("Text file busy"). A child is
+/// a copy of this process, open files and all, until it starts its own
+/// program. So a child one test starts while another test's updater is
+/// writing the program it unpacked holds that file open, and the updater's
+/// run of it moments later is refused.
+///
+/// The updater writes and runs its programs inside `check`, which takes this
+/// lock alone. Every other child these tests start is made holding it shared,
+/// for as long as `spawn` runs: a child holds copies of only the files open
+/// when it was made, and while one is made no program is open for writing.
+/// Only these tests run several updaters in one process.
+static PROGRAMS: RwLock<()> = RwLock::new(());
+
+/// Held while programs are written and run, by one test at a time.
+fn writing_programs() -> RwLockWriteGuard<'static, ()> {
+    PROGRAMS
+        .write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Held while a child starts; any number of tests at once.
+fn starting_a_child() -> RwLockReadGuard<'static, ()> {
+    PROGRAMS
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
 
 // ---------------------------------------------------------------------------
 // A feed on 127.0.0.1
@@ -274,21 +306,30 @@ fn updater(feed: &Feed, keys: TrustedKeys, home: &Path, daemon: &Path) -> Update
 }
 
 fn check(u: &Updater) -> Result<Checked, UpdateError> {
+    let _alone = writing_programs();
     u.check(&update::agent(u.os, &u.arch), false, None, &|_| {})
 }
 
 /// The version `--version` prints (`joinery-drive 0.3.0`), or why there is none.
 fn run_version(program: &Path) -> Result<String, String> {
-    let out = std::process::Command::new(program)
-        .arg("--version")
-        .output()
-        .map_err(|e| e.to_string())?;
+    let child = {
+        let _starting = starting_a_child();
+        std::process::Command::new(program)
+            .arg("--version")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .map_err(|e| e.to_string())?
+    };
+    let out = child.wait_with_output().map_err(|e| e.to_string())?;
     let said = String::from_utf8_lossy(&out.stdout).trim().to_string();
     Ok(said.split_whitespace().last().unwrap_or("").to_string())
 }
 
 /// The installed daemon, started the way autostart does, in `home`.
 fn daemon_in(daemon: &Path, home: &Path, args: &[&str]) -> std::process::Child {
+    let _starting = starting_a_child();
     std::process::Command::new(daemon)
         .args(args)
         .env("JOINERY_DRIVE_HOME", home)
