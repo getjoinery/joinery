@@ -1685,6 +1685,39 @@ printf 'beta\n' > "$RF/var/lib/joinery/php-ffi-preload.silent"
 out="$(ffi 'sudo=rules jail=answers proof=ok later=failed')"; rc=$?
 chk "and one that answers without sealing takes binding back" "$rc/$([ -e "$FI" ] && echo written || echo none)/$(grep -c 'it failed its proof on release 0.8.800' "$RF/var/lib/joinery/php-ffi-preload.why")" "1/none/1"
 
+# Under systemd a writer whose reader has gone is told, not ended, and says
+# "Broken pipe" on every run. So no loop here ends early while its list is
+# still being written: the list is taken whole (mapfile) and searched after.
+early_loops() {
+    awk '/^[ \t]*#/ { next }
+        { open = /(^|[;&|{(][ \t]*|then[ \t]+|do[ \t]+|else[ \t]+)[ \t]*((while|until)[ \t]|for[ \t]+([A-Za-z_][A-Za-z0-9_]*[ \t]+in|\(\())/
+          out = /(^|[^A-Za-z_-])(return|exit)([^A-Za-z_-]|$)/; brk = /(^|[^A-Za-z_-])break([^A-Za-z_-]|$)/ }
+        open && /;[ \t]*done/ { if ((out || brk) && /done[ \t]+< <\(/) print NR; next }
+        open { d++; at[d] = NR; early[d] = 0 }
+        out { for (i = 1; i <= d; i++) early[i] = 1 }
+        brk && d > 0 { early[d] = 1 }
+        /^[ \t]*done([ \t]|$)/ { if (d > 0) { if (early[d] && /< <\(/) print at[d]; d-- } }' "$@" | paste -sd' '
+}
+chk "no loop stops half way through a list still being written (B187)" "$(early_loops "$SCRIPT")" ""
+chk "  and the check sees one that does, on several lines or on one" "$(printf 'while read -r x; do\n    [ "$x" ] && break\ndone < <(list)\nwhile read -r x; do [ "$x" ] && break; done < <(list)\n' | early_loops)" "1 4"
+chk "  and not one that only leaves a loop inside it" "$(printf 'while read -r x; do\n    for y in a b; do\n        [ "$x" = "$y" ] && break\n    done\ndone < <(list)\n' | early_loops)" ""
+
+# The list of sites to ask is a list: a site with no folder of root's is said
+# on the error output, never handed on as a site.
+served() {  # stdout|stderr
+    local d="$T/served"
+    mkdir -p "$d/apache/sites-enabled" "$d/www/gate-no-such-site/config"
+    : > "$d/www/gate-no-such-site/config/Globalvars_site.php"
+    echo '    ServerName gate.example.com' > "$d/apache/sites-enabled/gate-no-such-site.conf"
+    APACHE_DIR="$d/apache" LIST="$d/www/gate-no-such-site" bash -c '
+        say() { echo "housekeeping: $*"; }
+        sbx_sites() { printf "%s\n" "$LIST"; }
+        eval "$(sed -n "/^sbx_served_sites() {/,/^}/p" "$1")"
+        if [ "$2" = stdout ]; then sbx_served_sites 2>/dev/null; else sbx_served_sites 2>&1 >/dev/null; fi' _ "$SCRIPT" "$1"
+}
+chk "a site with no folder of root's is not in the list of sites to ask (B188)" "$(served stdout)" ""
+chk "  and it is said, by name" "$(served stderr | grep -c 'the site gate-no-such-site has no folder of root')" "1"
+
 
 echo
 echo "host_housekeeping gate: $passed passed, $failed failed"

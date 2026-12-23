@@ -4,6 +4,9 @@
 # configured and RUNNING, and Apache logging the real client, so that a ban
 # lands on an attacker and never on a proxy.
 #
+# Version: 1.79 - a list is read whole before it is searched: a loop or search that stopped at its answer left the
+#               list's writer with a broken pipe, said on every run under systemd (B187). The answers were right.
+#               A site with no folder of root's is said, not taken for a site called 'housekeeping:' and asked (B188)
 # Version: 1.78 - the interface the machine is reached by refuses redirects itself (_kernel_settings.sh INTERFACE_SETTINGS);
 #                a multi-tenant host's walls and update settings are this release's (multi_tenant_host.sh refresh)
 # Version: 1.77 - what no site uses is off: Apache modules and settings (section 1c), PHP extensions for web
@@ -1090,11 +1093,12 @@ served_folders() {
 # The folder of a site here that is not Joinery's: one with pages of its own
 # (an .htaccess or an index.php) and no serve.php. Nothing where there is none.
 other_program_site() {
-    local folder
-    while IFS= read -r folder; do
+    local folder folders
+    mapfile -t folders < <(served_folders)
+    for folder in "${folders[@]}"; do
         [[ -e "${FS_ROOT}${folder}/serve.php" ]] && continue
         [[ -e "${FS_ROOT}${folder}/.htaccess" || -e "${FS_ROOT}${folder}/index.php" ]] && { printf '%s\n' "${folder}"; return 0; }
-    done < <(served_folders)
+    done
     return 1
 }
 OTHER_SITE="$(other_program_site)" || OTHER_SITE=""
@@ -1110,10 +1114,11 @@ apache_enabled_files() {
     esac
 }
 apache_is_on() {
-    local f
-    while IFS= read -r f; do
+    local f files
+    mapfile -t files < <(apache_enabled_files "$1")
+    for f in "${files[@]}"; do
         [[ -e "${f}" || -L "${f}" ]] && return 0
-    done < <(apache_enabled_files "$1")
+    done
     return 1
 }
 apache_switch_off() {
@@ -1565,8 +1570,8 @@ EOF
             # anything else (nginx-http-auth, say) would be lost with the file.
             ours=0
             if [[ -n "${appended}" ]] \
-                && ! printf '%s\n' "${appended}" | grep -qvE '^[[:space:]]*(\[[A-Za-z0-9_-]+\][[:space:]]*|(enabled|bantime|findtime|maxretry)[[:space:]]*=.*)$' \
-                && ! printf '%s\n' "${appended}" | grep -oE '^\[[A-Za-z0-9_-]+\]' | grep -qvE '^\[(sshd|apache-auth|apache-badbots|apache-noscript|apache-overflows)\]$'; then
+                && ! grep -qvE '^[[:space:]]*(\[[A-Za-z0-9_-]+\][[:space:]]*|(enabled|bantime|findtime|maxretry)[[:space:]]*=.*)$' <<< "${appended}" \
+                && ! grep -oE '^\[[A-Za-z0-9_-]+\]' <<< "${appended}" | grep -qvE '^\[(sshd|apache-auth|apache-badbots|apache-noscript|apache-overflows)\]$'; then
                 ours=1
             fi
             if [[ "${ours}" == 1 ]]; then
@@ -3414,10 +3419,11 @@ EOF
 
 # Is any PHP-FPM service here fenced now?
 sbx_fenced() {
-    local v
-    while read -r v; do
+    local v versions
+    mapfile -t versions < <(sbx_versions)
+    for v in "${versions[@]}"; do
         [[ -f "${FS_ROOT}/etc/systemd/system/php${v}-fpm.service.d/${SBX_DROPIN}" ]] && return 0
-    done < <(sbx_versions)
+    done
     return 1
 }
 
@@ -3514,7 +3520,7 @@ sbx_site_proves() {  # SITE_ROOT DOMAIN LINE...  (the lines the answer must hold
 }
 
 # The sites Apache serves here that can be asked for a proof, as "ROOT DOMAIN"
-# lines.
+# lines. Its output is the list, so what it says goes to the error output.
 sbx_served_sites() {
     local site name conf domain
     while read -r site; do
@@ -3525,7 +3531,7 @@ sbx_served_sites() {
         domain="$(grep -m1 -oE '^[[:space:]]*ServerName[[:space:]]+\S+' "${conf}" | awk '{print $2}')"
         [[ "${domain}" =~ ^[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$ ]] || continue
         if [[ ! -d "/var/lib/joinery/sites/${name}" ]]; then
-            say "the site ${name} has no folder of root's (/var/lib/joinery/sites/${name}) and is not asked for its proof"
+            say "the site ${name} has no folder of root's (/var/lib/joinery/sites/${name}) and is not asked for its proof" >&2
             continue
         fi
         printf '%s %s\n' "${site}" "${domain}"
@@ -3622,7 +3628,7 @@ sbx_recheck_silent() {  # FILE WHAT LINE...
 # all: its answer holds each LINE given. Sets SBX_PROOF_WHY when one does not.
 # A site that did not answer before the change is not asked.
 sbx_prove() {  # WHAT LINE...
-    local site name domain deadline what="$1"
+    local site name domain deadline line served what="$1"
     shift
     SBX_PROOF_WHY=""
     if [[ "${RUN_SYSTEM}" != 1 ]]; then
@@ -3634,7 +3640,9 @@ sbx_prove() {  # WHAT LINE...
         return 0
     fi
     deadline=$(( $(date +%s) + SBX_PROOF_SECONDS ))
-    while read -r site domain; do
+    mapfile -t served < <(sbx_served_sites)
+    for line in "${served[@]}"; do
+        site="${line%% *}"; domain="${line#* }"
         [[ -n "${site}" ]] || continue
         name="$(basename "${site}")"
         [[ "${SBX_SILENT}" != *" ${name} "* ]] || continue
@@ -3646,7 +3654,7 @@ sbx_prove() {  # WHAT LINE...
             fi
             sleep 1
         done
-    done < <(sbx_served_sites)
+    done
     return 0
 }
 
@@ -3678,17 +3686,18 @@ sbx_failure_holds() {  # MARK_FILE WHAT
 
 # Which condition keeps the fence from being written, or nothing.
 sbx_condition_failing() {
-    local out uid site
+    local out uid site sites
     # Read from the trees, not asked: a site on a release from before the
     # fence has no proof page, still reaches root through sudo and starts the
     # jail in a way the fence refuses. One PHP service serves every site, so
     # one such site holds the fence off them all.
-    while read -r site; do
+    mapfile -t sites < <(sbx_config_sites)
+    for site in "${sites[@]}"; do
         if [[ ! -f "${FS_ROOT}${site}/public_html/includes/php_sandbox_proof_route.php" ]]; then
             printf 'the site %s has no proof page (a release from before the fence, or a tree missing a file)' "$(basename "${site}")"
             return 0
         fi
-    done < <(sbx_config_sites)
+    done
     if [[ "${RUN_SYSTEM}" != 1 ]]; then
         [[ "$(sbx_fixture sudo)" == "rules" ]] && { printf 'sudo still lets the web user run something'; return 0; }
         [[ "$(sbx_fixture jail)" == "silent" ]] && { printf "the jail launcher daemon does not answer"; return 0; }
@@ -3718,7 +3727,7 @@ sbx_condition_failing() {
 }
 
 php_sandbox() {
-    local want=1 why v changed any_changed=0 failing tmp roots site path was_fenced=0 dropin_dir unproven=0
+    local want=1 why v changed any_changed=0 failing tmp roots site path was_fenced=0 dropin_dir unproven=0 versions
     [[ "${IN_CONTAINER}" == 0 && "${MACHINE}" == 0 ]] || return 0
     # A fixture says so when it wants this section (JOINERY_HOUSEKEEPING_SANDBOX).
     if [[ "${RUN_SYSTEM}" == 1 ]]; then
@@ -3797,7 +3806,8 @@ php_sandbox() {
 
     # A run killed between the restart and the end of its proof left this.
     [[ -e "${SBX_PROVING}" ]] && unproven=1
-    while read -r v; do
+    mapfile -t versions < <(sbx_versions)
+    for v in "${versions[@]}"; do
         changed=0
         printf '; Written by host_housekeeping.sh (Joinery) - edits here do not survive.\n; The regex compiler cannot run under the PHP fence.\npcre.jit = 0\n' > "${tmp}"
         install_file "${FS_ROOT}/etc/php/${v}/fpm/conf.d/${SBX_INI_FILE}" "${tmp}" && changed=1
@@ -3826,7 +3836,7 @@ EOF
                 break
             fi
         fi
-    done < <(sbx_versions)
+    done
     rm -f "${tmp}"
 
     if [[ "${any_changed}" == 0 ]]; then
@@ -3930,7 +3940,7 @@ ffi_remove() {
 }
 
 php_ffi_preload() {
-    local src tmp v changed=0 copy_changed=0 why="" site unproven=0 was_on=0 old_copy_bad=0
+    local src tmp v changed=0 copy_changed=0 why="" site sites versions unproven=0 was_on=0 old_copy_bad=0
     [[ "${IN_CONTAINER}" == 0 && "${MACHINE}" == 0 ]] || return 0
     if [[ "${RUN_SYSTEM}" == 1 ]]; then
         [[ "${HAVE_SYSTEMD}" == 1 ]] || return 0
@@ -3958,14 +3968,15 @@ php_ffi_preload() {
     # Every site here must hand its sealing to the start-up class, not only
     # the newest: a site whose class does not would lose sealing outright,
     # since its own class may not bind once only start-up code may.
-    while read -r site; do
+    mapfile -t sites < <(sbx_config_sites)
+    for site in "${sites[@]}"; do
         if ! grep -qs "BOUND_CLASS = 'JoineryMlKemBound'" "${FS_ROOT}${site}/public_html/includes/MlKem768.php"; then
             why="the site $(basename "${site}") has a sealing class that does not hand off to the start-up class (an older release, or a tree missing a file)"
             ffi_remove && say "PHP's start-up binding was removed: ${why}"
             ffi_why "${why}"
             return 0
         fi
-    done < <(sbx_config_sites)
+    done
 
     if [[ "${RUN_SYSTEM}" == 1 && -f "${SCRIPT_DIR}/_tree_trust.sh" ]]; then
         # shellcheck source=_tree_trust.sh
@@ -4029,7 +4040,8 @@ EOF
     printf '; Written by host_housekeeping.sh (Joinery) - edits here do not survive.\n; Only code loaded when PHP starts may bind a system library (section 13).\nffi.enable=preload\nopcache.preload=%s/%s\nopcache.preload_user=%s\n' \
         "${FFI_DIR}" "${FFI_PRELOAD_NAME}" "${SBX_WEB_USER}" > "${tmp}"
     [[ -e "${FFI_PROVING}" ]] && unproven=1
-    while read -r v; do
+    mapfile -t versions < <(sbx_versions)
+    for v in "${versions[@]}"; do
         if install_file "${FS_ROOT}/etc/php/${v}/fpm/conf.d/${FFI_INI_FILE}" "${tmp}" || [[ "${copy_changed}" == 1 || "${unproven}" == 1 ]]; then
             changed=1
             sbx_note_silent_sites
@@ -4040,7 +4052,7 @@ EOF
                 break
             fi
         fi
-    done < <(sbx_versions)
+    done
     rm -f "${tmp}"
 
     if [[ "${changed}" == 0 ]]; then
