@@ -2420,14 +2420,6 @@ dialog.jy-ui.cal-form-dialog[open] { display: block; overflow-y: auto; }
 .jy-ui .jy-book-errors { background: #fdecea; border: 1px solid #c0392b; padding: .6rem .9rem; border-radius: 4px; margin: 1rem 0; }
 .jy-ui .jy-book-sectionhead { margin-top: 1.5rem; }
 
-/* ─── Booking (disabled notice) (views/booking.php) ─────────────── */
-.jy-ui .jy-booking-panel { background: #fff; border-radius: 8px; box-shadow: 0 1px 4px rgba(0,0,0,.1); padding: 2.5rem; text-align: center; }
-.jy-ui .jy-booking-icon { font-size: 3rem; color: #f6c23e; margin-bottom: 1rem; }
-.jy-ui .jy-booking-title { margin-bottom: 1rem; }
-.jy-ui .jy-booking-alert { margin-bottom: 1.5rem; text-align: left; }
-.jy-ui .jy-booking-text { color: var(--jy-color-text-muted); margin-bottom: 2rem; }
-.jy-ui .jy-booking-actions { display: flex; justify-content: center; gap: 1rem; flex-wrap: wrap; }
-
 /* ─── Booking manage (views/booking_manage.php) ─────────────────── */
 .jy-ui.jy-bookmgr-wrap { max-width: 760px; margin: 1.5rem auto; }
 .jy-ui .jy-bookmgr-meta { color: #555; }

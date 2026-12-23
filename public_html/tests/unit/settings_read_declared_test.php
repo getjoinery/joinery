@@ -95,9 +95,8 @@ const KNOWN_UNREACHABLE = array();
  * Find literal get_setting() reads in one file.
  *
  * Tokenised rather than grepped, because a regex cannot tell live code from a
- * commented-out block — logic/items_logic.php carries a get_setting('_active')
- * inside a /* *\/ comment, and a grep-based version of this test reported it as
- * a phantom setting.
+ * commented-out block: a grep-based version of this test reported a
+ * get_setting() inside a /* *\/ comment as a phantom setting.
  *
  * A read whose name is built at runtime (a variable, a concatenation) is not
  * collected: there is no name to check. That is a real blind spot, and the
@@ -172,9 +171,13 @@ check(count($reads) > 250, 'and finds a real number of literal reads', count($re
 
 // The tokeniser's whole purpose. If this regresses, every commented-out read in
 // the tree becomes a false finding and the list below stops being trustworthy.
-check(!isset($reads['_active']),
-	'a read inside a comment block is not counted',
-	'logic/items_logic.php carries get_setting(\'_active\') inside /* */');
+$sample = harness_scratch_dir('settings_read_declared') . '/commented_read.php';
+file_put_contents($sample, "<?php\n/*\nif (!\$settings->get_setting('zz_commented_out')) { exit(); }\n*/\n"
+	. "// \$settings->get_setting('zz_line_comment');\n\$live = \$settings->get_setting('zz_live_read');\n");
+$sample_reads = literal_setting_reads($sample);
+check(isset($sample_reads['zz_live_read']), 'a live read in the sample is counted');
+check(!isset($sample_reads['zz_commented_out']) && !isset($sample_reads['zz_line_comment']),
+	'a read inside a comment is not counted', implode(', ', array_keys($sample_reads)));
 
 
 // =========================================================================
