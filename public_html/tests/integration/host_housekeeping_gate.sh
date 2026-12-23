@@ -2,9 +2,10 @@
 # @joinery-test
 # name: host_housekeeping
 # tier: safe
+# parallel: true
 # env: any
 # needs: []
-# timeout: 300
+# timeout: 600
 # covers: [maintenance_scripts/install_tools/host_housekeeping.sh, maintenance_scripts/sysadmin_tools/tune_php_fpm.sh, maintenance_scripts/sysadmin_tools/tune_postgres_memory.sh, maintenance_scripts/sysadmin_tools/_memory_plan.sh, maintenance_scripts/install_tools/_host_files.sh, maintenance_scripts/install_tools/_kernel_settings.sh, public_html/includes/cloudflare_ip_ranges.txt]
 #
 # host_housekeeping.sh (specs/post_release_fleet_defects.md B2) run in its
@@ -96,6 +97,8 @@ mkdir -p "$R/etc/fail2ban/jail.d" "$R/etc/apache2/conf-available" "$R/etc/apache
 touch "$R/etc/apache2/mods-enabled/mpm_event.load"
 # mod_http2 as a2enmod leaves it: the module, and Ubuntu's own settings for it.
 touch "$R/etc/apache2/mods-enabled/http2.load"
+# Apache hands PHP to PHP-FPM, as every install leaves it.
+touch "$R/etc/apache2/mods-enabled/proxy_fcgi.load"
 ln -s ../mods-available/http2.conf "$R/etc/apache2/mods-enabled/http2.conf"
 # A jail.conf that already declares [sshd] and the apache sections, as the real one does.
 printf '[DEFAULT]\nbantime = 10m\n\n[sshd]\nport = ssh\n\n[apache-auth]\nport = http,https\n' > "$R/etc/fail2ban/jail.conf"
@@ -147,6 +150,32 @@ chk "HTTP/2 without TLS is not offered" "$(grep -v '^#' "$H2" | grep -c 'h2c')" 
 chk "Ubuntu's http2.conf, which offers it, is out of mods-enabled and the module stays" \
     "$( [ ! -L "$R/etc/apache2/mods-enabled/http2.conf" ] && [ -e "$R/etc/apache2/mods-enabled/http2.load" ] && echo ok )" "ok"
 chk "says what a real run would enable" "$(echo "$out" | grep -c 'would run: a2enmod http2; a2enconf joinery-http2')" "1"
+
+echo "== an upload is received whole before PHP is asked (what it does: slow_upload_gate.sh) =="
+UPL="$R/etc/apache2/conf-available/joinery-uploads.conf"
+chk "writes conf-available/joinery-uploads.conf" "$( [ -f "$UPL" ] && echo yes )" "yes"
+chk "enables it" "$(readlink "$R/etc/apache2/conf-enabled/joinery-uploads.conf")" "../conf-available/joinery-uploads.conf"
+chk "all of it inside the module's guard and for PHP only" \
+    "$(grep -vE '^[[:space:]]*(#|$)' "$UPL" | sed -n '1p;2p;$p' | paste -sd '|')" '<IfModule charset_lite_module>|<FilesMatch "\.ph(?:ar|p|tml)$">|</IfModule>'
+chk "says what a real run would enable" "$(echo "$out" | grep -c 'would run: a2enmod charset_lite; a2enconf joinery-uploads')" "1"
+UPD="$R/etc/systemd/system/apache2.service.d/joinery-uploads.conf"
+# One percent sign: systemd hands the size to the mount as written, and a
+# doubled one is a mount that fails and an Apache that does not start.
+chk "Apache's service is given a /tmp of its own, of a fixed size, and no other place for a waiting upload" \
+    "$(grep -vE '^(#|$)' "$UPD" | paste -sd '|')" \
+    "[Service]|PrivateTmp=no|TemporaryFileSystem=/tmp:rw,size=15%,mode=1777,nosuid,nodev,noexec|TemporaryFileSystem=/var/tmp:ro|TimeoutStopSec=10"
+chk "and says that takes a restart" "$(echo "$out" | grep -c 'would run: systemctl daemon-reload; systemctl restart apache2')" "1"
+eval "$(sed -n '/^upl_own_tmp()/,/^}/p' "$SCRIPT")"
+MI="$T/mountinfo"; mkdir -p "$MI"
+printf '66 47 0:42 / /tmp rw,nosuid,nodev shared:98 - tmpfs tmpfs rw,size=7855656k\n' > "$MI/machine"
+printf '592 366 0:42 / /tmp rw shared:533 master:98 - tmpfs tmpfs rw\n88 592 0:42 /systemd-private-x-apache2.service-y/tmp /tmp rw shared:534 master:98 - tmpfs tmpfs rw\n' > "$MI/private"
+printf '375 268 0:67 / /tmp rw,nosuid,nodev,noexec shared:562 - tmpfs tmpfs rw,size=2356700k\n' > "$MI/own"
+printf '66 47 8:1 / / rw - ext4 /dev/sda1 rw\n' > "$MI/disk"
+own() { upl_own_tmp "$MI/$1" "$MI/$2" && echo own || echo shared; }
+chk "a private /tmp, a folder of the machine's, is not one of its own" "$(own machine private)" "shared"
+chk "a mount of Apache's own is" "$(own machine own)" "own"
+chk "also where the machine's /tmp is on its disk" "$(own disk own)" "own"
+chk "and an Apache with none is not taken for one that has" "$(own disk disk)" "shared"
 
 echo "== a second run changes no file =="
 before="$(tree_sum "$R")"
@@ -245,6 +274,20 @@ chk "a container's own Apache gets the banner file too" \
 chk "a container gets no joinery-http2.conf, written or enabled" \
     "$( [ ! -e "$R5h/etc/apache2/conf-available/joinery-http2.conf" ] && [ ! -e "$R5h/etc/apache2/conf-enabled/joinery-http2.conf" ] && echo none )" "none"
 chk "and is not told a real run would enable the module" "$(echo "$out5h" | grep -c 'a2enmod http2')" "0"
+chk "an Apache that runs no PHP gets no joinery-uploads.conf" "$( [ ! -e "$R5h/etc/apache2/conf-available/joinery-uploads.conf" ] && echo none )" "none"
+R5u="$T/container_php"
+mkdir -p "$R5u/etc/apache2/conf-available" "$R5u/etc/apache2/mods-enabled"
+touch "$R5u/.dockerenv" "$R5u/etc/apache2/mods-enabled/mpm_event.load" "$R5u/etc/apache2/mods-enabled/proxy_fcgi.load"
+JOINERY_HOUSEKEEPING_ROOT="$R5u" bash "$SCRIPT" >/dev/null 2>&1
+chk "nor does a site container's: the Apache of its machine holds the upload" \
+    "$( [ ! -e "$R5u/etc/apache2/conf-available/joinery-uploads.conf" ] && [ ! -e "$R5u/etc/systemd/system/apache2.service.d" ] && echo none )" "none"
+R5p="$T/container_host"
+mkdir -p "$R5p/etc/apache2/conf-available" "$R5p/etc/apache2/mods-enabled"
+touch "$R5p/etc/apache2/mods-enabled/mpm_event.load" "$R5p/etc/apache2/mods-enabled/proxy_http.load"
+JOINERY_HOUSEKEEPING_ROOT="$R5p" bash "$SCRIPT" >/dev/null 2>&1
+chk "which does it for every request it passes on" \
+    "$(grep -vE '^[[:space:]]*(#|$)' "$R5p/etc/apache2/conf-enabled/joinery-uploads.conf" | sed -n '1p;2p;$p' | paste -sd '|')" '<IfModule charset_lite_module>|<Proxy "*">|</IfModule>'
+chk "with a /tmp of its own too" "$( [ -s "$R5p/etc/systemd/system/apache2.service.d/joinery-uploads.conf" ] && echo yes )" "yes"
 RPF="$T/prefork"
 mkdir -p "$RPF/etc/apache2/conf-available" "$RPF/etc/apache2/mods-enabled"
 touch "$RPF/etc/apache2/mods-enabled/mpm_prefork.load"

@@ -180,6 +180,7 @@ The first 400 lines of:
   `jail.d/joinery-apache.local`
 - Apache: `/etc/apache2/apache2.conf`, `mods-available/mpm_event.conf`,
   `conf-available/joinery-remoteip.conf`, `conf-available/joinery-http2.conf`,
+  `conf-available/joinery-uploads.conf`,
   the site's `sites-available` files
 - PHP-FPM: `/etc/php/*/fpm/php.ini`
 - Logging: `/etc/systemd/journald.conf.d/size-limit.conf`, the site's

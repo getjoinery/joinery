@@ -98,6 +98,8 @@
  * that keeps advancing the copy until it waits on an agent job or stops, so a
  * machine's reboot is followed in seconds rather than at the next task tick.
  *
+ * @version 1.49 - the release a copy installs is the one the source's agent reports at every check-in; the site is no longer asked
+ * @version 1.48 - discarding a copy waits for the step in progress with no database time limit
  * @version 1.47 - the room for a copy is the data root's where the server has one (copy_room), and a new server's plan allows for what its root disk keeps
  * @version 1.46 - a sold Starter site may be copied onto another starter host (O2); a sold Managed site is never
  *                 copied onto a host, where its purchase would follow the old server (hosting_paid_launch B5)
@@ -1317,7 +1319,6 @@ class SiteCopyRunner {
 		if (!in_array($from, array(SiteCopy::FROM_SOURCE, SiteCopy::FROM_BACKUPS), true)) {
 			throw new SiteCopyException('Choose whether the copy comes from the running site or from its backups.');
 		}
-		self::confirm_source_release($source);
 		$why = self::source_refusals($source, true, $from, $on_host);
 		if ($why) {
 			throw new SiteCopyException('This site cannot be copied: ' . implode(' ', $why));
@@ -1483,7 +1484,6 @@ class SiteCopyRunner {
 			// Asked before anything moves: a site that took a release since the
 			// copy was made is refused here, with the copy left as it was.
 			$source = self::source_row($copy);
-			self::confirm_source_release($source);
 			$stale = self::stale_release($copy, $source);
 			if ($stale !== null) {
 				throw new SiteCopyException($stale);
@@ -1502,7 +1502,9 @@ class SiteCopyRunner {
 	 * called this names it for its owner to delete at the provider.
 	 */
 	public static function discard(SiteCopy $copy): void {
-		DbConnector::get_instance()->get_db_link()->query('SELECT pg_advisory_lock(' . self::LOCK_KEY . ')');
+		DbConnector::without_time_limits(function () { // a step in progress may take minutes
+			DbConnector::get_instance()->get_db_link()->query('SELECT pg_advisory_lock(' . self::LOCK_KEY . ')');
+		});
 		try {
 			$copy->load();
 			if (!$copy->is_live()) {
@@ -1871,8 +1873,7 @@ class SiteCopyRunner {
 	 * Why this copy can no longer be refreshed or switched to, or null: it runs
 	 * the release it was installed at, and its site has since taken a newer one
 	 * (a copy must run its source's exact release). The site's release on record
-	 * is what is compared; the Refresh and the switch-over ask the site itself
-	 * first.
+	 * is what is compared; its agent brings that with every check-in.
 	 */
 	public static function stale_release(SiteCopy $copy, ?ManagedNode $source = null): ?string {
 		$release = (string)$copy->get('scp_release');
@@ -1892,25 +1893,10 @@ class SiteCopyRunner {
 			. 'site\'s exact release, so it can no longer be refreshed or switched to: discard it and copy again.';
 	}
 
-	/**
-	 * The copy installs its source's exact release, so the release on record
-	 * is asked of the site itself first: one upgraded outside this node is on
-	 * record at its old release until a status check (B48). A site that does
-	 * not answer (a copy from backups of a site that is down) keeps the record.
-	 */
-	private static function confirm_source_release(ManagedNode $source): void {
-		$said = $source->probe_joinery_version();
-		if ($said !== null && preg_match('/^\d+\.\d+\.\d+$/', $said) && $said !== (string)$source->get('mgn_joinery_version')) {
-			$source->set('mgn_joinery_version', $said);
-			$source->save();
-		}
-	}
-
 	/** Lay out a run's steps, after checking both ends still hold. */
 	private static function begin_run(SiteCopy $copy): void {
 		try {
 			$source = self::source_row($copy);
-			self::confirm_source_release($source);
 			$why = self::source_refusals($source, false, (string)$copy->get('scp_from'), $copy->on_host());
 			if ($why) {
 				throw new SiteCopyException('The source cannot be copied now: ' . implode(' ', $why));
@@ -2733,13 +2719,6 @@ class SiteCopyRunner {
 		$template = array();
 		try {
 			$copy->load();
-			// The site's release as it answers now: one upgraded outside this
-			// node is on record at its old release until a status check.
-			try {
-				self::confirm_source_release(self::source_row($copy));
-			} catch (Exception $e) {
-				// switch_refusals() names a source that is gone.
-			}
 			$why = self::switch_refusals($copy);
 			if ($why) {
 				throw new SiteCopyException('This copy cannot switch over yet: ' . implode(' ', $why));

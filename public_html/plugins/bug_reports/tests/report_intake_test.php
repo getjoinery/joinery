@@ -11,7 +11,8 @@
  *
  * Pins the intake order from plugins/bug_reports/docs/overview.md: a
  * well-formed report is stored with the callback's verdict (verified, version
- * mismatch, unverified), the fourth unverified report from one address in an
+ * mismatch, unverified; the claimed site is asked about the report's one-time
+ * code, or, for a report with none, for the release its pages name), the fourth unverified report from one address in an
  * hour is refused instead of stored, a bad image is noted without refusing
  * the report, a bundle that is not a JSON object naming a site is refused,
  * and nothing in a hostile bundle reaches the admin page unescaped.
@@ -38,11 +39,25 @@ if (!class_exists('BugReportIntake')) {
 
 if (session_id() === '') { @session_start(); }
 
-/** A stand-in for the claimed site: answers HEAD with a version header, or fails. */
+/**
+ * A stand-in for the claimed site: confirms the codes it issued, answers HEAD
+ * with a version header as an older site does, or fails.
+ */
 class BriStubClient extends SafeHttpClient {
 	public $version = '0.8.435';
 	public $fail = false;
 	public $asked = array();
+	public $issued = array();
+	public $destination = '';
+	public function post(string $url, string $body, array $headers = array()): SafeHttpResponse {
+		$this->asked[] = $url;
+		if ($this->fail) {
+			throw new SafeHttpException('HTTP transport error (28): timed out');
+		}
+		$known = in_array(json_decode($body, true)['nonce'] ?? '', $this->issued, true);
+		return new SafeHttpResponse(200, array(), json_encode(array('api_version' => '1.0', 'data' => array('confirmed' => $known,
+			'destination' => $known ? $this->destination : '', 'version' => $known ? $this->version : ''))), $url);
+	}
 	public function head(string $url, array $headers = array()): SafeHttpResponse {
 		$this->asked[] = $url;
 		if ($this->fail) {
@@ -53,6 +68,9 @@ class BriStubClient extends SafeHttpClient {
 }
 
 $client = new BriStubClient();
+$bri_code = str_repeat('c0de', 12);
+$client->issued = array($bri_code);
+$client->destination = ServicesClient::host();
 BugReportIntake::useClient($client);
 harness_set_setting_mem('bug_reports_notify_email', '');
 
@@ -66,8 +84,9 @@ function bri_bundle(array $overrides = array()) {
 	return json_encode(array_replace_recursive($bundle, $overrides));
 }
 
-function bri_receive($bundle, $ip, $image = null) {
-	$report = BugReportIntake::receive($bundle, 'It broke when I saved.', $image, $ip);
+function bri_receive($bundle, $ip, $image = null, $nonce = null) {
+	global $bri_code;
+	$report = BugReportIntake::receive($bundle, 'It broke when I saved.', $image, $ip, null, $nonce ?? $bri_code);
 	harness_register_row('rbr_received_bug_reports', 'rbr_received_bug_report_id', $report->key);
 	return $report;
 }
@@ -99,8 +118,8 @@ $ip = '198.51.100.' . random_int(1, 250);
 section('The callback decides the verdict');
 
 $r = bri_receive(bri_bundle(), $ip);
-check($r->get('rbr_verdict') === ReceivedBugReport::VERDICT_VERIFIED, 'the claimed version answered: verified');
-check(end($client->asked) === 'https://site.example.org/', 'the callback asked the claimed host, over HTTPS, at its front page');
+check($r->get('rbr_verdict') === ReceivedBugReport::VERDICT_VERIFIED, 'the claimed site confirmed the code and the version: verified');
+check(end($client->asked) === 'https://site.example.org' . BugReportIntake::CONFIRM_PATH, 'the callback asked the claimed host, over HTTPS, about the code');
 check($r->get('rbr_status') === ReceivedBugReport::STATUS_NEW && $r->get('rbr_error_hash') === str_repeat('a', 32),
 	'stored as new, with the error hash that groups it');
 check($r->get('rbr_error_location') === 'logic/x_logic.php:40', 'the place is kept for the list');
@@ -111,9 +130,31 @@ check($r->get('rbr_verdict') === ReceivedBugReport::VERDICT_MISMATCH
 		&& strpos((string)$r->get('rbr_verdict_reason'), '0.8.400') !== false,
 	'another version answered: version_mismatch, naming it');
 
+// A report naming a site that did not send it: the site is real and runs the
+// claimed version, and does not know the code.
+$other_ip = '198.51.100.251';
+$client->version = '0.8.435';
+$r = bri_receive(bri_bundle(), $other_ip, null, str_repeat('f00d', 12));
+check($r->get('rbr_verdict') === ReceivedBugReport::VERDICT_UNVERIFIED, 'a code the claimed site did not issue: unverified, whatever it runs');
+$client->destination = 'elsewhere.example.org';
+$r = bri_receive(bri_bundle(), $other_ip);
+check($r->get('rbr_verdict') === ReceivedBugReport::VERDICT_UNVERIFIED
+		&& strpos((string)$r->get('rbr_verdict_reason'), 'elsewhere.example.org') !== false,
+	'a code the site issued for a report to another host: unverified, naming it');
+$client->destination = ServicesClient::host();
+
+// A site on a release before it sent a code says its release on its pages.
+$r = bri_receive(bri_bundle(), $ip, null, '');
+check($r->get('rbr_verdict') === ReceivedBugReport::VERDICT_VERIFIED && end($client->asked) === 'https://site.example.org/',
+	'a report with no code: the site\'s front page is asked for its version');
 $client->version = '';
-$r = bri_receive(bri_bundle(), $ip);
-check($r->get('rbr_verdict') === ReceivedBugReport::VERDICT_UNVERIFIED, 'no Joinery header: unverified');
+$r = bri_receive(bri_bundle(), $ip, null, '');
+check($r->get('rbr_verdict') === ReceivedBugReport::VERDICT_UNVERIFIED, 'no code and no Joinery header: unverified');
+$client->version = '0.8.796';
+$asked = count($client->asked);
+$r = bri_receive(bri_bundle(array('site' => array('version' => '0.8.796'))), '198.51.100.252', null, '');
+check($r->get('rbr_verdict') === ReceivedBugReport::VERDICT_UNVERIFIED && count($client->asked) === $asked,
+	'no code from a release that sends one: unverified, and the site is not asked');
 
 $client->version = '0.8.435';
 $client->fail = true;

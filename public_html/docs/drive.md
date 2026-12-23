@@ -645,7 +645,8 @@ contract for sync clients:
    payloads, and an encrypted **version** upload must reuse the file's key —
    see [Drive Encryption](drive_encryption.md) for that contract.
 
-Chunk size is `drive_upload_chunk_bytes` (8 MiB). Abandoned uploads (rows + part
+Chunk size is `drive_upload_chunk_bytes` (8 MiB; at most 64 MiB, the largest
+request Apache takes from outside the machine). Abandoned uploads (rows + part
 files idle past `drive_stale_upload_retention_hours`, default 24) are swept by the
 daily retention sweep.
 

@@ -5,6 +5,7 @@
  * Called when a job transitions to 'completed'. Extracts meaningful data
  * from raw command output and updates related records.
  *
+ * @version 1.205 - an update's version is the one the upgrade reported; the site's public pages are not asked
  * @version 1.204 - process_php_sandbox is gone with the switch it read; a fence's details carry no switch's run
  * @version 1.203 - process_apply_update: a site that could not be asked its version (no site URL on record, or no
  *                  answer) is judged by the version its own apply reported, so one that takes releases from
@@ -1682,10 +1683,9 @@ class JobResultProcessor {
 	/**
 	 * Post-process apply_update: stamp the node's current version so the
 	 * Updates tab reflects reality the moment the job completes, instead of
-	 * waiting for someone to refresh the dashboard. The running site is the
-	 * authority — X-Joinery-Version from a HEAD probe of the node's site URL.
-	 * A site with no URL on record, or one that did not answer, is read from
-	 * the version its own apply reported (APPLY_RESULT's version_after).
+	 * waiting for the node's next check-in, which carries the same number. It
+	 * is the version the upgrade itself reported when it finished, read from
+	 * the installed files (APPLY_RESULT's version_after).
 	 *
 	 * That version is also the verdict. upgrade.php exits 0 in states where nothing
 	 * was installed — most notably after refreshing its own deployment tooling,
@@ -1696,38 +1696,15 @@ class JobResultProcessor {
 	 */
 	private static function process_apply_update($job) {
 		$node_id = $job->get('mjb_mgn_managed_node_id');
-		if (!$node_id) { return self::record_apply_update_result($job, ['probed' => false, 'reason' => 'no node on job']); }
+		if (!$node_id) { return self::record_apply_update_result($job, ['reason' => 'no node on job']); }
 		try {
 			$node = new ManagedNode($node_id, TRUE);
 		} catch (Exception $e) {
-			return self::record_apply_update_result($job, ['probed' => false, 'reason' => 'node could not be loaded']);
+			return self::record_apply_update_result($job, ['reason' => 'node could not be loaded']);
 		}
-		if (!$node->key) { return self::record_apply_update_result($job, ['probed' => false, 'reason' => 'node not found']); }
-		$site_url = rtrim((string)$node->get('mgn_site_url'), '/');
-		$version = null;
-		$curl_error = '';
-		if ($site_url !== '') {
-			$ch = curl_init($site_url . '/');
-			curl_setopt_array($ch, [
-				CURLOPT_RETURNTRANSFER => true,
-				CURLOPT_NOBODY         => true,
-				CURLOPT_CONNECTTIMEOUT => 5,
-				CURLOPT_TIMEOUT        => 8,
-				CURLOPT_SSL_VERIFYPEER => $node->get('mgn_tls_insecure') ? false : true,
-				CURLOPT_SSL_VERIFYHOST => $node->get('mgn_tls_insecure') ? 0 : 2,
-				CURLOPT_HEADERFUNCTION => function ($curl, $header) use (&$version) {
-					if (stripos($header, 'X-Joinery-Version:') === 0) {
-						$v = trim(substr($header, strlen('X-Joinery-Version:')));
-						if ($v !== '') { $version = $v; }
-					}
-					return strlen($header);
-				},
-			]);
-			SameSiteFetch::exec($ch, 5);
-			$curl_error = curl_error($ch);
-		}
+		if (!$node->key) { return self::record_apply_update_result($job, ['reason' => 'node not found']); }
 		$reported = self::apply_result((string)($job->get('mjb_output') ?: ''));
-		$version = $version ?? ($reported['version_after'] ?? null);
+		$version = $reported['version_after'] ?? null;
 
 		if ($version) {
 			$node->set('mgn_joinery_version', $version);
@@ -1751,23 +1728,24 @@ class JobResultProcessor {
 		$target = self::apply_target($job);
 
 		$result = [
-			'probed'         => $site_url !== '',
-			'site_url'       => $site_url !== '' ? $site_url : null,
 			'version'        => $version,
 			'target_version' => $target !== '' ? $target : null,
-			'error'          => $curl_error !== '' ? $curl_error : null,
 		];
 
-		// Only a positive reading counts against the target. A node that neither
-		// answered nor reported a version tells us nothing, and guessing failure
-		// there would turn every probe hiccup into a red job.
+		// Only a version it reported counts against the target. A run that
+		// reported none tells us nothing, and guessing failure there would turn
+		// every cut-off report into a red job.
 		$is_behind = $version !== null
 			&& $target !== ''
 			&& preg_match('/^\d+\.\d+\.\d+$/', $version)
 			&& version_compare($version, $target) < 0;
 
-		$result['upgraded'] = !$is_behind && (string)$job->get('mjb_agent_outcome') !== 'failed'
-			&& (string)$job->get('mjb_status') !== 'failed';
+		$failed = (string)$job->get('mjb_agent_outcome') === 'failed' || (string)$job->get('mjb_status') === 'failed';
+		if ($version === null && !$failed) {
+			$result['reason'] = 'The update reported no release, so this job cannot say which one the site runs. '
+				. 'The node\'s own check-in does: see the version on its page.';
+		}
+		$result['upgraded'] = $version !== null && !$is_behind && !$failed;
 
 		if ($is_behind) {
 			$node_said = (string)$job->get('mjb_agent_outcome');
@@ -1820,7 +1798,7 @@ class JobResultProcessor {
 	/**
 	 * Why is the node still behind, in one sentence for the job record?
 	 *
-	 * What the node itself said outranks the probe. A node that refused the
+	 * What the node itself said outranks the version. A node that refused the
 	 * primitive, or ran it and failed, has already given the reason the upgrade
 	 * did not happen; replacing that with 'still on X, not Y' swaps a cause for
 	 * a symptom and sends whoever reads the job hunting a broken upgrader

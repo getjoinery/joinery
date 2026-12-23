@@ -536,6 +536,16 @@ foreach (array('true', '1', 'Active', 'active,inactive') as $v) {
 		"server_manager '$v' is outside the closed set and refused");
 }
 
+// The release the node's site runs rides it too: a release number and nothing else.
+$with = $claim; $with['site_release'] = '0.8.796';
+check(AgentChannelEndpoint::validation_error($with, $claim_spec) === null,
+	'A claim reporting its site\'s release is accepted', (string)AgentChannelEndpoint::validation_error($with, $claim_spec));
+foreach (array('0.8', '0.8.796-beta', "0.8.796\n", '0.8.796<b>', str_repeat('1', 9) . '.' . str_repeat('1', 9) . '.1') as $v) {
+	$with = $claim; $with['site_release'] = $v;
+	check(AgentChannelEndpoint::validation_error($with, $claim_spec) !== null,
+		'site_release ' . json_encode($v) . ' is no release number and refused');
+}
+
 // An agent from before this release (1.94.0 to 1.150.9) still reports the
 // owner's emergency root access answer. Its poll is accepted, and the word is
 // stored nowhere.

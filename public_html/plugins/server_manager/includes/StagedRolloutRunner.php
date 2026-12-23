@@ -30,6 +30,7 @@
  * The words a rollout needs from each node are declared here
  * (AgentVocabulary: one place, the standard state when a node lacks them).
  *
+ * @version 1.20 - stopping a rollout waits for the step in progress with no database time limit
  * @version 1.19 - a node whose agent went silent before the rollout started is skipped, not waited for: a machine
  *                already gone says nothing about the release (silent_skip)
  * @version 1.18 - a rollout takes its nodes one at a time in each node's Deploy order (mgn_rollout_order); a publish
@@ -770,7 +771,9 @@ class StagedRolloutRunner {
 	public static function stop(StagedRollout $rollout, $user_id) {
 		// Waits for a step in progress rather than racing it: a step saves the
 		// whole row, and would write "running" back over a stop.
-		DbConnector::get_instance()->get_db_link()->query('SELECT pg_advisory_lock(' . self::LOCK_KEY . ')');
+		DbConnector::without_time_limits(function () { // a step in progress may take minutes
+			DbConnector::get_instance()->get_db_link()->query('SELECT pg_advisory_lock(' . self::LOCK_KEY . ')');
+		});
 		try {
 			$rollout->load();
 			self::stop_locked($rollout, $user_id);

@@ -35,6 +35,7 @@
  *
  * See specs/implemented/bug_reports.md.
  *
+ * @version 1.6.0 - a report carries a one-time code the receiver asks this site about, so it knows the report came from here
  * @version 1.5.0 - the upgrade source's answer: prr_remote_token/state/fixed_in, askStatus(), tellFixed()
  * @version 1.4.0 - inputs() carries the kind; a suggestion keeps neither the error nor the message
  * @version 1.3.4 - a filter that carries a value binds it (SqlCondition); no value is joined into a condition
@@ -114,6 +115,9 @@ class ProblemReport extends SystemBase {
 
 	const SEND_RESPONSE_CAP = 65536;
 
+	/** How long a report's one-time code can be asked about, in seconds. */
+	const NONCE_SECONDS = 300;
+
 	/** @var SafeHttpClient|null A stand-in client, for tests. */
 	private static $client = null;
 
@@ -144,6 +148,9 @@ class ProblemReport extends SystemBase {
 		'prr_remote_token'         => array('type' => 'varchar(64)', 'is_nullable' => true),
 		'prr_remote_state'         => array('type' => 'varchar(16)', 'is_nullable' => true),
 		'prr_fixed_in'             => array('type' => 'varchar(64)', 'is_nullable' => true),
+		// The one-time code the last try carried, hashed, and when it was issued.
+		'prr_nonce_hash'           => array('type' => 'varchar(64)', 'is_nullable' => true, 'index' => true),
+		'prr_nonce_time'           => array('type' => 'timestamp(6)', 'is_nullable' => true),
 		'prr_reporter_told_time'   => array('type' => 'timestamp(6)', 'is_nullable' => true),
 		'prr_create_time'          => array('type' => 'timestamp(6)', 'is_nullable' => false, 'default' => 'now()'),
 		// Automatic reports: one row per fault and version, and how often the
@@ -573,7 +580,7 @@ class ProblemReport extends SystemBase {
 		// heard yet; on success they are marked heard.
 		$occurrences = (bool)$this->get('prr_automatic') ? $this->unsentOccurrences() : 0;
 		try {
-			list($body, $content_type) = $this->multipart_body($occurrences);
+			list($body, $content_type) = $this->multipart_body($this->issueNonce(), $occurrences);
 			$client = self::$client ?: new SafeHttpClient(array(
 				'timeout'            => self::SEND_TIMEOUT,
 				'max_response_bytes' => self::SEND_RESPONSE_CAP,
@@ -604,6 +611,38 @@ class ProblemReport extends SystemBase {
 		$env = json_decode($response->body, true);
 		$said = is_array($env) && isset($env['error']) && is_string($env['error']) ? ': ' . mb_substr($env['error'], 0, 300) : '';
 		return $this->mark_failed($this->get('prr_destination') . ' answered HTTP ' . $response->status . $said);
+	}
+
+	/**
+	 * Issue the one-time code this try carries; only its hash is kept. Written
+	 * on its own, before the report goes out: the receiver asks about it while
+	 * the report is still being sent.
+	 */
+	public function issueNonce(): string {
+		$nonce = bin2hex(random_bytes(24));
+		$this->set('prr_nonce_hash', hash('sha256', $nonce));
+		$this->set('prr_nonce_time', gmdate('Y-m-d H:i:s'));
+		$this->save();
+		return $nonce;
+	}
+
+	/**
+	 * The receiver's question whether a report came from here: the host the
+	 * report was sent to, once, for a code issued in the last NONCE_SECONDS;
+	 * null otherwise. One statement, so a code cannot confirm twice.
+	 */
+	public static function consumeNonce(string $nonce): ?string {
+		$nonce = trim($nonce);
+		if (!preg_match('/^[A-Za-z0-9_\-]{16,128}\z/', $nonce)) {
+			return null;
+		}
+		$stmt = DbConnector::get_instance()->get_db_link()->prepare(
+			"UPDATE prr_problem_reports SET prr_nonce_time = NULL
+			  WHERE prr_nonce_hash = ? AND prr_nonce_time > now() - (? || ' seconds')::interval
+			  RETURNING prr_destination");
+		$stmt->execute(array(hash('sha256', $nonce), (string)self::NONCE_SECONDS));
+		$destination = $stmt->fetchColumn();
+		return $destination === false ? null : (string)$destination;
 	}
 
 	/** Send every report still due a try. Returns [sent, failed]. */
@@ -721,11 +760,12 @@ class ProblemReport extends SystemBase {
 	}
 
 	/**
-	 * The multipart body: bundle, comment, and the image when there is one.
+	 * The multipart body: bundle, comment, the one-time code, and the image
+	 * when there is one.
 	 *
 	 * @return array{0: string, 1: string} body and Content-Type header
 	 */
-	private function multipart_body(int $occurrences = 0): array {
+	private function multipart_body(string $nonce, int $occurrences = 0): array {
 		$boundary = '----joinery-report-' . bin2hex(random_bytes(12));
 		$bundle_json = (string)$this->get('prr_bundle');
 		if ($occurrences > 0) {
@@ -744,6 +784,7 @@ class ProblemReport extends SystemBase {
 		};
 		$parts[] = $field('bundle', $bundle_json);
 		$parts[] = $field('comment', (string)$this->get('prr_comment'));
+		$parts[] = $field('nonce', $nonce);
 
 		$file_id = (int)$this->get('prr_fil_file_id');
 		if ($file_id > 0 && File::check_if_exists($file_id)) {

@@ -67,6 +67,7 @@
  * stays readable where it is until retention prunes it. A ledger row whose
  * object is gone is kept, with its time and cause.
  *
+ * @version 1.13 - the wait for a run's finish lock has no database time limit
  * @version 1.12 - a tenant past its paid-through date keeps writing until its grace ends, as the notices promise
  * @version 1.11 - writeMissingLedgerFiles() stops trying a space for the rest of the pass once one run's
  *                 ledger file fails there, marking that space's other due runs tried
@@ -533,7 +534,7 @@ class ShelfBroker {
 		// One finish at a time per run: a finish asked again while the first is
 		// still working waits for it, then finds the run finished.
 		$db = DbConnector::get_instance()->get_db_link();
-		$db->prepare('SELECT pg_advisory_lock(:k1, :k2)')->execute(array(':k1' => self::FINISH_LOCK_SPACE, ':k2' => (int)$run->key));
+		self::finishLock($db, $run);
 		try {
 			$run = new ShelfRun((int)$run->key, TRUE);
 			// A finish asked again after its reply was lost: answered with
@@ -763,6 +764,13 @@ class ShelfBroker {
 
 	// ── The plane's own side: abort and prune ─────────────────────────────────
 
+	/** Take $run's finish lock, however long the finish holding it needs (it asks the provider about every object). */
+	private static function finishLock(PDO $db, ShelfRun $run): void {
+		DbConnector::without_time_limits(function () use ($db, $run) {
+			$db->prepare('SELECT pg_advisory_lock(:k1, :k2)')->execute(array(':k1' => self::FINISH_LOCK_SPACE, ':k2' => (int)$run->key));
+		});
+	}
+
 	/**
 	 * Abort a run the site never finished: every object signed for it that
 	 * was never completed is dropped from the ledger, and an open multipart
@@ -772,7 +780,7 @@ class ShelfBroker {
 		// Under the finish lock: an abort never lands in the middle of a
 		// finish, and a run the finish closed is left as it was.
 		$db = DbConnector::get_instance()->get_db_link();
-		$db->prepare('SELECT pg_advisory_lock(:k1, :k2)')->execute(array(':k1' => self::FINISH_LOCK_SPACE, ':k2' => (int)$run->key));
+		self::finishLock($db, $run);
 		try {
 			$run = new ShelfRun((int)$run->key, TRUE);
 			if ((string)$run->get('svr_state') !== ShelfRun::STATE_OPEN) {

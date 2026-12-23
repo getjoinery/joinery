@@ -70,7 +70,7 @@ file_put_contents($dir . '/router.php', '<?php
 $path = parse_url($_SERVER["REQUEST_URI"], PHP_URL_PATH);
 file_put_contents(__DIR__ . "/hits.log", $_SERVER["HTTP_HOST"] . " " . $_SERVER["REQUEST_URI"] . "\n", FILE_APPEND);
 if ($path === "/hop") { header("Location: " . $_GET["to"], true, 302); echo "moved"; return; }
-if ($path === "/end") { header("X-Joinery-Version: 9.9.9"); echo "arrived"; return; }
+if ($path === "/end") { echo "arrived"; return; }
 http_response_code(404); echo "none";
 ');
 $port = 0;
@@ -112,8 +112,7 @@ check($status === 302 && count($hits()) === 3, 'no more redirects are followed t
 section('The node probes use it');
 
 $probes = array(
-	'plugins/server_manager/data/managed_nodes_class.php', 'plugins/server_manager/includes/NodeHealthProbe.php',
-	'plugins/server_manager/includes/JobResultProcessor.php', 'plugins/server_manager/logic/refresh_node_status_logic.php',
+	'plugins/server_manager/includes/NodeHealthProbe.php', 'plugins/server_manager/logic/refresh_node_status_logic.php',
 	'plugins/server_manager/includes/JobCommandBuilder.php', 'plugins/server_manager/includes/provisioning/ProvisionPendingSsl.php',
 	'includes/ReleaseProvenance.php',
 );
@@ -123,7 +122,7 @@ foreach ($probes as $file) {
 	if (strpos($src, 'SameSiteFetch::exec(') === false) { $missing[] = $file; }
 	if (preg_match('/CURLOPT_FOLLOWLOCATION\s*=>\s*true|follow_location\W+=>\s*1/', $src)) { $free[] = $file; }
 }
-check($missing === array(), 'each of the seven node probes that follows a redirect follows it through SameSiteFetch', implode(', ', $missing));
+check($missing === array(), 'each of the five node probes that follows a redirect follows it through SameSiteFetch', implode(', ', $missing));
 check($free === array(), 'and none of them lets curl follow redirects by itself', implode(', ', $free));
 
 harness_finish();

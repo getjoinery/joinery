@@ -14,9 +14,12 @@
  * The caller builds its curl handle as before and reads curl_getinfo() and
  * curl_error() from it afterwards; they describe the last request made.
  *
- * This closes the redirect. It does not check which address the first name
- * resolves to: over https the certificate does that, and a node probe guard
- * for the rest is recorded as later work (specs/php_service_sandbox.md B7).
+ * Which address the first name resolves to is not checked here. Over https the
+ * certificate answers for it: a machine that holds none for the name is never
+ * sent a request. An admin who switches the certificate check off for a node
+ * (mgn_tls_insecure, off for every node unless ticked) gives that up for it. The one plain http probe asks a new site for a fixed test
+ * file (ProvisionPendingSsl), and the fence around PHP refuses the cloud's
+ * metadata address (docs/installation.md).
  *
  * @version 1.0
  */

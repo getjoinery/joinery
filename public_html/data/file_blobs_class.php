@@ -28,6 +28,7 @@ class FileBlobException extends SystemBaseException {}
  * pointing at a blob is in the same visibility class. Dedup scoping and the
  * flip / copy-on-write split in File::move_to_correct_directory() maintain it.
  *
+ * @version 1.6.1 - a reclaim waits for a push of the same blob with no database time limit
  * @version 1.6.0 - last_resize_refusal(): why this request's resize() made no sizes, a transient refusal too, so an
  *                upload can tell the person who sent it (docker-prod, 2026-12-02: the jail could not start and the
  *                photo card said nothing)
@@ -565,9 +566,12 @@ class FileBlob extends SystemBase {
 		// bytes without holding it, or a concurrent push could read a half-unlinked
 		// original. The engine holds the lock only for one row's push cycle, so the
 		// wait is bounded; and while we hold it the engine's pg_try_advisory_lock
-		// skips this row.
-		$lock = $dblink->prepare("SELECT pg_advisory_lock(:k1, :k2)");
-		$lock->execute([':k1' => -42, ':k2' => $blob_id]);
+		// skips this row. One push of a large file can outlast a page's time
+		// limits, and giving up here would leave the bytes with no row to find them.
+		DbConnector::without_time_limits(function () use ($dblink, $blob_id) {
+			$lock = $dblink->prepare("SELECT pg_advisory_lock(:k1, :k2)");
+			$lock->execute([':k1' => -42, ':k2' => $blob_id]);
+		});
 		try {
 			$blob = new self($blob_id, true);
 			if (!$blob->key) {

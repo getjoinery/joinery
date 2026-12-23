@@ -29,6 +29,8 @@
  *   curl -LO https://getjoinery.com/utils/latest_release
  *   curl -LO 'https://getjoinery.com/utils/latest_release?version=0.8.198'
  *
+ * @version 1.5 - the answer names the release it hands out in X-Joinery-Version, for the daily refresh of a machine
+ *   whose agent never joined (unjoined_refresh.sh); this address is where a site says a release number in public
  * @version 1.4 - the header names the first boot's release pin, not an install job
  * @version 1.3 - the header names the dormant copy as the install that pins a version
  * @version 1.2
@@ -60,6 +62,7 @@ if ($wanted_version !== '') {
     foreach ($matches as $upgrade) {
         $filename = $upgrade->get('upg_name');
         if ($filename && file_exists($static_dir . $filename)) {
+            header('X-Joinery-Version: ' . $wanted_version);
             header('Location: /static_files/' . $filename);
             exit;
         }
@@ -80,6 +83,8 @@ $recent->load();
 foreach ($recent as $upgrade) {
     $filename = $upgrade->get('upg_name');
     if ($filename && file_exists($static_dir . $filename)) {
+        header('X-Joinery-Version: ' . (int)$upgrade->get('upg_major_version') . '.' . (int)$upgrade->get('upg_minor_version')
+            . '.' . (int)$upgrade->get('upg_patch_version'));
         header('Location: /static_files/' . $filename);
         exit;
     }

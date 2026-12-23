@@ -1422,6 +1422,26 @@ class DriveHelper {
 		return $map;
 	}
 
+	/** The most one request from outside may carry: Apache refuses more (host_housekeeping.sh, section 1b). */
+	const UPLOAD_CHUNK_MAX_BYTES = 67108864;
+
+	/** The size of the pieces an upload is asked to come in, in bytes. */
+	public static function upload_chunk_bytes(): int {
+		$chunk = (int)Globalvars::get_instance()->get_setting('drive_upload_chunk_bytes');
+		return $chunk > 0 ? min($chunk, self::UPLOAD_CHUNK_MAX_BYTES) : 8388608;
+	}
+
+	/**
+	 * Take one of Drive's locks, however long its holder needs: a large file
+	 * being stored or a large folder being trashed can hold one for minutes.
+	 */
+	private static function wait_for_lock($sql, $lock_class, $id) {
+		DbConnector::without_time_limits(function () use ($sql, $lock_class, $id) {
+			$q = DbConnector::get_instance()->get_db_link()->prepare($sql);
+			$q->execute(array($lock_class, (int)$id));
+		});
+	}
+
 	// ------------------------------------------------------------------
 	// Quota serialization — one storage admission at a time per owner
 	// ------------------------------------------------------------------
@@ -1435,8 +1455,7 @@ class DriveHelper {
 	 * Always pair with quota_unlock() in a finally.
 	 */
 	public static function quota_lock($user_id) {
-		$q = DbConnector::get_instance()->get_db_link()->prepare("SELECT pg_advisory_lock(?, ?)");
-		$q->execute(array(self::QUOTA_LOCK_CLASS, (int)$user_id));
+		self::wait_for_lock("SELECT pg_advisory_lock(?, ?)", self::QUOTA_LOCK_CLASS, $user_id);
 	}
 
 	public static function quota_unlock($user_id) {
@@ -1471,8 +1490,7 @@ class DriveHelper {
 	 * Always pair with placement_unlock() in a finally; prefer place_into().
 	 */
 	public static function placement_lock($folder_id) {
-		$q = DbConnector::get_instance()->get_db_link()->prepare("SELECT pg_advisory_lock(?, ?)");
-		$q->execute(array(self::PLACEMENT_LOCK_CLASS, (int)$folder_id));
+		self::wait_for_lock("SELECT pg_advisory_lock(?, ?)", self::PLACEMENT_LOCK_CLASS, $folder_id);
 	}
 
 	public static function placement_unlock($folder_id) {
@@ -1542,8 +1560,7 @@ class DriveHelper {
 	 * owner_write_unlock() in a finally.
 	 */
 	public static function owner_write_lock($owner_id) {
-		$q = DbConnector::get_instance()->get_db_link()->prepare("SELECT pg_advisory_lock_shared(?, ?)");
-		$q->execute(array(self::TRASH_LOCK_CLASS, (int)$owner_id));
+		self::wait_for_lock("SELECT pg_advisory_lock_shared(?, ?)", self::TRASH_LOCK_CLASS, $owner_id);
 	}
 
 	public static function owner_write_unlock($owner_id) {
@@ -1557,8 +1574,7 @@ class DriveHelper {
 	 * Always pair with owner_trash_unlock() in a finally.
 	 */
 	public static function owner_trash_lock($owner_id) {
-		$q = DbConnector::get_instance()->get_db_link()->prepare("SELECT pg_advisory_lock(?, ?)");
-		$q->execute(array(self::TRASH_LOCK_CLASS, (int)$owner_id));
+		self::wait_for_lock("SELECT pg_advisory_lock(?, ?)", self::TRASH_LOCK_CLASS, $owner_id);
 	}
 
 	public static function owner_trash_unlock($owner_id) {

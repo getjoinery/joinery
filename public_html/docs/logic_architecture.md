@@ -354,6 +354,17 @@ Do not call `beginTransaction()` by hand where the helper fits. A function that 
 
 A transaction still open when the process ends, or when an uncaught error is about to be recorded, is rolled back by `DbConnector::end_abandoned_transaction()` and logged as `TRANSACTION_LEFT_OPEN at ...` with the request or command. That line in the error log means the code that opened it has a way out that neither commits nor rolls back.
 
+### Database Time Limits
+
+A page's database link has time limits (`DbConnector::WEB_LIMITS`): 60 seconds for a query, 30 seconds for one wait for a lock, and 5 minutes for a transaction left open with nothing running in it. PHP's own `max_execution_time` does not count time spent waiting on the database, and a site has as few as five PHP workers, so without them a few stuck queries hold the whole site. A query past its limit throws a `PDOException` with code `57014`, and a wait for a lock one with `55P03`. The command line (scheduled tasks, upgrades, backups, workers) has no limits.
+
+Work that is long on purpose says so:
+
+- `DbConnector::without_time_limits(function () { ... })` runs one piece with no limits and puts them back. Use it to wait for a lock whose holder may rightly keep it for minutes, as Drive does while a large file is stored.
+- `DbConnector::lift_time_limits()` lifts them for the rest of the request, for a page whose whole job may be long: running a scheduled task now, updating the database. `DatabaseUpdater` calls it, so every page that changes the schema (a plugin's sync, install or activation) has none.
+
+A page that needs either often is better as a scheduled task.
+
 ### Missing/Invalid Parameter Pattern
 
 ```php

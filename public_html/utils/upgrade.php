@@ -37,6 +37,7 @@
 	 * @version 1.57 - the install history row is written over a fresh database connection when the run lost its own
 	 * @version 1.56 - a database update killed partway (exit 137) runs once more before the upgrade rolls back
 	 * @version 1.55 - ?serve-upgrade and ?serve-release-notes on a site that serves no releases answer 404, not a redirect
+	 * @version 1.55 - a run that stops because baseDir or site_template is empty exits 1: it ends before APPLY_RESULT can be printed
 	 * @version 1.54 - the compatibility check: before the swap each kept plugin is read against the replaced plugins it is
 	 *                 built on (and each replaced one against the kept), and the running release's
 	 *                 utils/plugin_compatibility.php switches off what no longer fits; a swap that fails puts it back
@@ -279,12 +280,12 @@
 
 	if($baseDir == '' || !$baseDir){
 		echo '$baseDir is empty.  Aborting upgrade.<br>';
-		exit;
+		exit(1);
 	}
 
 	if($site_template == '' || !$site_template){
 		echo '$site_template is empty.  Aborting upgrade.<br>';
-		exit;
+		exit(1);
 	}
 	$verbose = false;
 	$force_upgrade = false;

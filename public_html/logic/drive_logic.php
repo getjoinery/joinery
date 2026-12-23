@@ -39,7 +39,7 @@ function drive_logic(array $input): LogicResult {
 	$page_vars['share_links_enabled'] = (bool)SubscriptionTier::getUserFeature($user_id, 'drive_share_links', false);
 	$page_vars['max_file_bytes']     = (int)SubscriptionTier::getUserFeature($user_id, 'drive_max_file_bytes', 0);
 	$page_vars['quota_bytes']        = (int)SubscriptionTier::getUserFeature($user_id, 'drive_storage_bytes', 0);
-	$page_vars['chunk_bytes']        = (int)$settings->get_setting('drive_upload_chunk_bytes');
+	$page_vars['chunk_bytes']        = DriveHelper::upload_chunk_bytes();
 	$page_vars['session']            = $session;
 
 	return LogicResult::render($page_vars);

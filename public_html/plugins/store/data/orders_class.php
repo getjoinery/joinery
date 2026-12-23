@@ -114,8 +114,12 @@ function is_stripe_order(){
 	 */
 	public static function with_payment_lock(string $ref, callable $fn) {
 		$dblink = DbConnector::get_instance()->get_db_link();
-		$lock = $dblink->prepare('SELECT pg_advisory_lock(hashtext(?))');
-		$lock->execute(array('payment:' . $ref));
+		// The one ahead may be waiting for the card company, which can take
+		// longer than a page's time limit on a lock.
+		DbConnector::without_time_limits(function () use ($dblink, $ref) {
+			$lock = $dblink->prepare('SELECT pg_advisory_lock(hashtext(?))');
+			$lock->execute(array('payment:' . $ref));
+		});
 		try {
 			return $fn();
 		} finally {

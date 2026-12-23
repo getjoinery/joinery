@@ -3,7 +3,7 @@
  * name: job_result_processor
  * tier: db
  * env: dev-only
- * needs: []
+ * needs: [site-data]
  * covers: [../maintenance_scripts/sysadmin_tools/mail_log_summary.php]
  */
 /**
@@ -3908,8 +3908,9 @@ foreach (array('no site URL' => array(), 'a site that does not answer' => $au_ur
 	check($job->get('mjb_status') === 'failed' && $job->get('mjb_error_message') === 'php: out of memory' && empty($r['upgraded']),
 		$label . ': a run that failed without a report keeps its own reason', json_encode($r));
 	list($job, $r) = $au_run($fields, "no result line\n");
-	check($job->get('mjb_status') === 'completed' && array_key_exists('version', $r) && $r['version'] === null,
-		$label . ': no answer and no report is not guessed to be behind', json_encode($r));
+	check($job->get('mjb_status') === 'completed' && array_key_exists('version', $r) && $r['version'] === null
+			&& $r['upgraded'] === false && strpos((string)($r['reason'] ?? ''), 'reported no release') !== false,
+		$label . ': no report is not guessed to be behind, nor counted as upgraded, and says so', json_encode($r));
 }
 
 // ---------------------------------------------------------------------------

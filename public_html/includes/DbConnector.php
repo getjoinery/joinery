@@ -1,5 +1,7 @@
 <?php
 /**
+ * @version 1.12 - a link a web request opens carries PostgreSQL time limits (WEB_LIMITS); lift_time_limits() and
+ *                without_time_limits() are for a page whose work, or whose wait, is long on purpose
  * @version 1.11 - open_transaction_on(): a link the server has closed holds no transaction, so transaction() and
  *                savepoint() rethrow the error that ended the work, and none is reported left open
  * @version 1.10 - the misspelt _destruct() that never ran is gone
@@ -49,6 +51,99 @@ class DbConnector {
 	const SOCKET_RETRY_SECONDS = 600;
 
 	/**
+	 * How long PostgreSQL lets a web request's link wait, in milliseconds.
+	 *
+	 * PHP's max_execution_time does not count time spent waiting on the
+	 * database, and a site has as few as five PHP workers, so a handful of
+	 * stuck queries would otherwise hold every one of them.
+	 *
+	 *   statement_timeout  one query, time spent waiting for a lock included
+	 *                      (SQLSTATE 57014)
+	 *   lock_timeout       one wait for a lock, an advisory lock included
+	 *                      (SQLSTATE 55P03)
+	 *   idle_in_transaction_session_timeout
+	 *                      a transaction left open with nothing running in it.
+	 *                      PostgreSQL closes the link, so it is longer than any
+	 *                      outside call a page makes (a card charge waits 80
+	 *                      seconds). A link idle outside a transaction has no
+	 *                      limit: checkout holds advisory locks on one while a
+	 *                      card is charged.
+	 *
+	 * The command line (upgrades, backups, scheduled tasks, workers) has none.
+	 */
+	const WEB_LIMITS = array(
+		'statement_timeout' => 60000,
+		'lock_timeout' => 30000,
+		'idle_in_transaction_session_timeout' => 300000,
+	);
+
+	private static $limits_lifted = false;
+
+	/** The time limits a link opened now carries, by PostgreSQL setting name; none on the command line. */
+	public static function time_limits(): array {
+		return (GuardedPdo::$sapi === 'cli' || self::$limits_lifted) ? array() : self::WEB_LIMITS;
+	}
+
+	/**
+	 * No time limits for the rest of this process, on any link. For a page
+	 * whose whole job may be long: a schema update, a scheduled task run now.
+	 */
+	public static function lift_time_limits(): void {
+		if (self::time_limits() === array()) {
+			return;
+		}
+		if (self::$instance instanceof self) {
+			foreach (array(self::$instance->dblink, self::$instance->dblink_test) as $link) {
+				if ($link) {
+					self::set_limits_off($link);
+				}
+			}
+		}
+		self::$limits_lifted = true;
+	}
+
+	/**
+	 * Run $work with no time limits on the current link, then put them back.
+	 * Returns what $work returns; rethrows what it throws. For a wait that may
+	 * rightly be long: a lock whose holder is moving a large file. On the
+	 * command line, which has no limits, $work just runs.
+	 */
+	public static function without_time_limits(callable $work) {
+		if (self::time_limits() === array()) {
+			return $work();
+		}
+		$link = self::get_instance()->get_db_link();
+		self::set_limits_off($link);
+		try {
+			return $work();
+		} finally {
+			try {
+				foreach (array_keys(self::WEB_LIMITS) as $name) {
+					$link->exec('RESET ' . $name);
+				}
+			} catch (PDOException $e) {
+				// A transaction $work's error ended takes no command: rolling it
+				// back undoes the change with it. $work's own error stands.
+			}
+		}
+	}
+
+	private static function set_limits_off(PDO $link): void {
+		foreach (array_keys(self::WEB_LIMITS) as $name) {
+			$link->exec('SET ' . $name . ' = 0');
+		}
+	}
+
+	/** $limits as a DSN's options, so a link has them from its first statement and RESET returns to them. */
+	private static function dsn_options(array $limits): string {
+		$options = array();
+		foreach ($limits as $name => $milliseconds) {
+			$options[] = '-c ' . $name . '=' . (int)$milliseconds;
+		}
+		return $options ? " options='" . implode(' ', $options) . "'" : '';
+	}
+
+	/**
 	 * Open a link to the live database ($suffix '') or the test one ('_test').
 	 *
 	 * GuardedPdo is a PDO — everything downstream is unchanged — that runs the
@@ -64,7 +159,8 @@ class DbConnector {
 	private static function connect($suffix) {
 		$settings = Globalvars::get_instance();
 		$class = self::$link_class;
-		$database = ' port=5432 dbname=' . $settings->get_setting('dbname' . $suffix);
+		$database = ' port=5432 dbname=' . $settings->get_setting('dbname' . $suffix)
+			. self::dsn_options(self::time_limits());
 		$username = $settings->get_setting('dbusername' . $suffix);
 		$password = $settings->get_setting('dbpassword' . $suffix);
 		$link = null;

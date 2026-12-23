@@ -8,6 +8,7 @@
  * the two bootstrap jobs, which the plane runs itself before the machine has an
  * agent to dispatch to.
  *
+ * @version 1.207 - FILE_HEAD_FILES reads Apache's joinery-uploads.conf (agent 1.156.0)
  * @version 1.206 - build_php_sandbox, the switch for a machine's PHP fence, is gone
  * @version 1.205 - no_backup_word(): why a server's own backups cannot be listed or deleted, in plain words;
  *                  a database update is refused for a server its site moved away from
@@ -3351,6 +3352,7 @@ class JobCommandBuilder {
 		'apache_mpm_event'        => 'Apache mpm_event.conf',
 		'apache_remoteip'         => 'Apache joinery-remoteip.conf',
 		'apache_http2'            => 'Apache joinery-http2.conf (HTTP/2 settings)',
+		'apache_uploads'          => 'Apache joinery-uploads.conf (how an upload is received)',
 		'php_fpm_ini'             => 'PHP-FPM php.ini (settings only)',
 		'journald_size_limit'     => 'journald size-limit.conf',
 		'logrotate_site'          => 'logrotate for the site',

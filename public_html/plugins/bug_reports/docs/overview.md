@@ -45,15 +45,22 @@ In order, `BugReportIntake::receive()`:
    stored.
 2. **Shape.** The bundle must parse as a JSON object naming a host and a version, or
    the request is refused with 422.
-3. **Callback.** A HEAD request to `https://{claimed host}/` through `SafeHttpClient`
-   (5 s, no redirects, private addresses refused) reads `X-Joinery-Version`, which every
-   Joinery site sends on every page. The verdict is stored on the row:
+3. **Callback.** Each report carries a one-time code (`nonce`) its site issued for it.
+   `https://{claimed host}/api/v1/action/support_origin_confirm` is asked about the code
+   through `SafeHttpClient` (5 s, no redirects, private addresses refused). The site
+   confirms a code it issued in the last five minutes, once, naming the host it issued it
+   for and the release it runs, and says nothing about itself to any other question. A
+   report with no code is checked only when it claims a release that sent none (up to
+   `BugReportIntake::LAST_WITHOUT_CODE`): its site's front page is asked for the
+   `X-Joinery-Version` header such a site sends. From a later release, no code means
+   unverified. The verdict is stored on
+   the row:
 
    | Verdict | Meaning |
    |---|---|
-   | `verified` | The site answered with the version the report claims. |
+   | `verified` | The site confirmed that it sent the report, and runs the release it claims. |
    | `version_mismatch` | The site answered with a different version. |
-   | `unverified` | No Joinery answer: refused, timed out, a private address, or no header. A site behind an IP allowlist lands here too. |
+   | `unverified` | Not confirmed: refused, timed out, a private address, a code the site does not know or issued for another host. A site behind an IP allowlist lands here too. |
 
    A report is stored whatever the verdict, except that an `unverified` report from an
    address that already sent three unverified reports in the hour is refused with 429.

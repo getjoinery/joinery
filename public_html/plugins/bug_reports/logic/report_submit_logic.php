@@ -4,8 +4,8 @@
  * site that upgrades from this one.
  *
  * POST /api/v1/action/bug_reports/report_submit as multipart form data:
- * `bundle` (the report's JSON), `comment` (the reporter's words) and an
- * optional `image` file. Sessionless: the sending site has no account here.
+ * `bundle` (the report's JSON), `comment` (the reporter's words), `nonce` (the
+ * sending site's one-time code) and an optional `image` file. Sessionless: the sending site has no account here.
  * Its own rate bucket applies first (bug_reports_rate_limit_requests per hour
  * per address, on top of the general API bucket); BugReportIntake does the
  * rest and says why when it refuses. Answers {report_id}, which the sender
@@ -14,6 +14,7 @@
  *
  * See specs/implemented/bug_reports.md and plugins/bug_reports/docs/overview.md.
  *
+ * @version 1.4.0 - takes the sending site's one-time code
  * @version 1.3.0 - answers a status_token with a person's report
  * @version 1.2.0 - reports are counted by network (an IPv6 /64), and the refusal says so
  * @version 1.1.0 - comment optional here: an automatic report has none
@@ -45,7 +46,8 @@ function report_submit_logic(array $input): LogicResult {
 	}
 
 	try {
-		$report = BugReportIntake::receive((string)($input['bundle'] ?? ''), (string)($input['comment'] ?? ''), $image, $ip, $image_problem);
+		$report = BugReportIntake::receive((string)($input['bundle'] ?? ''), (string)($input['comment'] ?? ''), $image, $ip, $image_problem,
+			(string)($input['nonce'] ?? ''));
 	} catch (BugReportRefusal $e) {
 		RequestLogger::log('bug_reports', 'report_submit', false, array('status_code' => $e->status, 'note' => $e->getMessage()));
 		if ($e->status === 429 && function_exists('api_error')) {
@@ -65,13 +67,15 @@ function report_submit_logic(array $input): LogicResult {
 function report_submit_logic_descriptor(): array {
 	return array(
 		'auth' => array('min_user_permission' => 0),
-		'description'      => 'Receive a problem report from a site that upgrades from this one. Multipart form data: bundle (JSON), comment, optional image. Sessionless and rate-limited per address.',
+		'description'      => 'Receive a problem report from a site that upgrades from this one. Multipart form data: bundle (JSON), comment, nonce, optional image. Sessionless and rate-limited per address.',
 		'requires_session' => false,
 		'mutates'          => true,
 		'input'            => array(
 			'bundle'  => array('type' => 'text', 'required' => true, 'label' => 'Bundle', 'max_length' => 262144),
 			// Required of a member's report, not an automatic one; the intake decides.
 			'comment' => array('type' => 'text', 'required' => false, 'label' => 'Comment', 'max_length' => 5000),
+			// Absent from a site on a release before it sent one.
+			'nonce'   => array('type' => 'text', 'required' => false, 'label' => 'The one-time code', 'max_length' => 128),
 		),
 	);
 }

@@ -46,6 +46,14 @@ $quota = (int)SubscriptionTier::getUserFeature($user->key, 'drive_storage_bytes'
 check($quota > 0, 'test user has a nonzero drive quota (' . $quota . ' bytes)');
 
 // ---------------------------------------------------------------------------
+section('the size of a piece');
+
+foreach (array('67108865' => 67108864, '4194304' => 4194304, '-1' => 8388608) as $stored => $asked) {
+	harness_set_setting_mem('drive_upload_chunk_bytes', (string)$stored);
+	check(DriveHelper::upload_chunk_bytes() === $asked, 'with ' . $stored . ' stored, pieces of ' . $asked . ' are asked for: never more than Apache takes', (string)DriveHelper::upload_chunk_bytes());
+}
+
+// ---------------------------------------------------------------------------
 section('init → sequential chunks (wrong-offset 409 + resume) → complete');
 
 $content = random_bytes(20000);

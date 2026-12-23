@@ -49,6 +49,10 @@
 	// Clear the stat cache to ensure we see file changes
 	clearstatcache();
 
+	// From the Utilities page this is a web request, whose queries have time
+	// limits; building an index on a large table outlasts them.
+	DbConnector::lift_time_limits();
+
 	$globalvars = Globalvars::get_instance();
 	$session = SessionControl::get_instance();
 	

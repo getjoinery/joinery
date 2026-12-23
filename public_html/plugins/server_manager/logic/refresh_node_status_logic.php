@@ -8,10 +8,11 @@
  * reload. No job record is created. Superadmin only (floor 10).
  *
  * Both branches report "last check" as the time the figures were last MEASURED,
- * read from the status blob's per-key provenance. The fallback branch reads a
- * version header off a HEAD request and learns nothing else about the node, so
- * that is all it stamps.
+ * read from the status blob's per-key provenance. The fallback branch learns
+ * only whether the site answers, so it stamps nothing; the version it shows is
+ * the one the node's agent last reported.
  *
+ * @version 1.2.0 - the fallback reads no version from the site's answer
  * @version 1.1.1 - the badge is derived from the folded node record, not the raw API response:
  *                  the staleness test reads provenance, which a raw response does not carry
  * @version 1.1.0 - the HTTP fallback folds the version it measured instead of stamping
@@ -93,7 +94,6 @@ function refresh_node_status_logic(array $input): LogicResult {
 	}
 
 	$start = microtime(true);
-	$node_version_from_header = null;
 	$ch = curl_init($health_url);
 	curl_setopt_array($ch, [
 		CURLOPT_RETURNTRANSFER => true,
@@ -103,13 +103,6 @@ function refresh_node_status_logic(array $input): LogicResult {
 		CURLOPT_SSL_VERIFYPEER => $node->get('mgn_tls_insecure') ? false : true,
 		CURLOPT_SSL_VERIFYHOST => $node->get('mgn_tls_insecure') ? 0 : 2,
 	]);
-	curl_setopt($ch, CURLOPT_HEADERFUNCTION, function ($curl, $header) use (&$node_version_from_header) {
-		if (stripos($header, 'X-Joinery-Version:') === 0) {
-			$v = trim(substr($header, strlen('X-Joinery-Version:')));
-			if ($v !== '') $node_version_from_header = $v;
-		}
-		return strlen($header);
-	});
 	SameSiteFetch::exec($ch, 5);
 	$errno      = curl_errno($ch);
 	$errmsg     = curl_error($ch);
@@ -118,21 +111,9 @@ function refresh_node_status_logic(array $input): LogicResult {
 
 	$is_up = !$errno && $status >= 200 && $status < 400;
 	if ($is_up) {
-		// This branch reads a header off a HEAD request. It learns the node's
-		// version and that the node answers — it reads no disk, no load, no
-		// postgres — so it stamps the version and nothing else. Stamping
-		// mgn_last_status_check here would date every figure in the node's status
-		// blob to this click, which is the same false freshness the uptime probe
-		// used to write on every tick.
-		if ($node_version_from_header) {
-			$node->set('mgn_joinery_version', $node_version_from_header);
-			$node->set('mgn_last_status_data', json_encode(
-				JobResultProcessor::fold_status_data(
-					$node->get('mgn_last_status_data'),
-					['joinery_version' => $node_version_from_header],
-					'probe')));
-		}
-		$node->save();
+		// This asks only whether the site answers. It reads no disk, no load
+		// and no database, so nothing is stamped: a time written here would
+		// date every figure in the node's status to this click.
 		$response = [
 			'ok'           => true,
 			'elapsed_ms'   => $elapsed_ms,
@@ -144,12 +125,14 @@ function refresh_node_status_logic(array $input): LogicResult {
 				'UTC', $session->get_timezone(), 'M j, g:i A'
 			),
 		];
-		if ($node_version_from_header) {
+		// The release its agent last reported (AgentChannelEndpoint).
+		$node_version = (string)$node->get('mgn_joinery_version');
+		if ($node_version !== '') {
 			$cp_version = LibraryFunctions::get_joinery_version();
-			$response['version']     = $node_version_from_header;
+			$response['version']     = $node_version;
 			$response['cp_version']  = $cp_version;
-			$response['version_cmp'] = ($cp_version !== '' && preg_match('/^\d+\.\d+\.\d+$/', $node_version_from_header))
-				? version_compare($node_version_from_header, $cp_version)
+			$response['version_cmp'] = ($cp_version !== '' && preg_match('/^\d+\.\d+\.\d+$/', $node_version))
+				? version_compare($node_version, $cp_version)
 				: null;
 		}
 		return LogicResult::render($response);

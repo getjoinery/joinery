@@ -8,6 +8,8 @@
 # the release upgrade Ubuntu last said it offers, and on a Docker host each
 # site container's state and figures.
 #
+# Version: 1.71 - a site answers through PHP when its page carries X-Joinery (or X-Joinery-Version, from a site on a
+#                release before that header)
 # Version: 1.70 - postgresql_sandbox is decided by the clusters that run: a stopped one (what an OS upgrade leaves
 #                beside the new version) read as a machine with no fence
 # Version: 1.69 - php_sandbox reads fenced only from a PHP version that is here (the settings of one an OS upgrade
@@ -1358,9 +1360,9 @@ emit_os() {
 # answer.
 #
 #   apache2    - any HTTP response on the loopback, for this site's own name
-#   php-fpm    - that response came through PHP: serve.php sets
-#                X-Joinery-Version on every request it handles, and Apache
-#                answers a request it could not hand to FPM without it
+#   php-fpm    - that response came through PHP: serve.php sets X-Joinery on
+#                every request it handles, and Apache answers a request it
+#                could not hand to FPM without it (says_joinery)
 #   postgresql - pg_isready: the server accepts connections. No credential is
 #                read (the site's config is a secret), so this is the
 #                credential-free form of SELECT 1.
@@ -1405,6 +1407,10 @@ site_is_quiet() {
     [[ -e "/etc/joinery/sites/$(basename "$SITE_ROOT")/state" ]]
 }
 
+# True when the response headers on stdin came through serve.php. A site
+# container on a release before X-Joinery says X-Joinery-Version.
+says_joinery() { grep -i -E '^x-joinery(-version)?:' > /dev/null; }
+
 emit_answers() {
     local name headers code apache=unknown fpm=unknown pg=unknown
     name="$(site_server_name)"
@@ -1417,7 +1423,7 @@ emit_answers() {
             # the request to FPM) say FPM does not answer; a redirect, a 403
             # or anything else without the header says nothing about FPM.
             code="$(printf '%s\n' "$headers" | awk 'NR==1 {print $2}')"
-            if printf '%s\n' "$headers" | grep -q -i '^x-joinery-version:'; then fpm=yes
+            if printf '%s\n' "$headers" | says_joinery; then fpm=yes
             elif site_is_quiet; then fpm=quiet
             elif [[ "$code" == 502 || "$code" == 503 || "$code" == 504 ]]; then fpm=no
             else fpm=unknown
@@ -1721,7 +1727,7 @@ probe_sites() {
     while read -r c port; do
         [[ -n "$c" ]] || continue
         {
-            if run curl -s --max-time 8 -o /dev/null -D - "http://127.0.0.1:${port}/" | grep -q -i '^x-joinery-version:'; then
+            if run curl -s --max-time 8 -o /dev/null -D - "http://127.0.0.1:${port}/" | says_joinery; then
                 printf '%s yes\n' "$c"
             else
                 printf '%s no\n' "$c"

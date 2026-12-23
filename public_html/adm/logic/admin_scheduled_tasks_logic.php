@@ -5,6 +5,7 @@
  * Handles task discovery, activation, deactivation, configuration,
  * and run-now functionality.
  *
+ * @version 1.9 - a task run now, or tried with Dry Run, has no database time limits, as when cron runs it
  * @version 1.8 - text is cut between characters, never inside one: the database refuses half a character, and the save recording a failure failed itself.
  * @version 1.7 - pause and resume clear a status left by an earlier retirement
  * @version 1.6 - Run Now and Dry Run refuse a task whose requires_plugins names an inactive plugin; the list says so live
@@ -353,6 +354,8 @@ function _handle_run_now($task_id) {
 		}
 
 		$config = $task->get_task_config();
+		// A task is written for the command line, where no time limit applies.
+		DbConnector::lift_time_limits();
 		$result = $task_instance->run($config);
 
 		// Parse result (supports string or array with status+message)
@@ -420,6 +423,8 @@ function _handle_dry_run($task_id) {
 		}
 
 		$config = $task->get_task_config();
+		// As in a run: the task's own queries are written for the command line.
+		DbConnector::lift_time_limits();
 		$result = $task_instance->dryRun($config);
 
 		$display = 'Dry run of "' . $task->get('sct_name') . '": ' . ($result['message'] ?? $result['status'] ?? 'complete');

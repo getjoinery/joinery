@@ -296,7 +296,8 @@ and `SupportChatClient` sends them on from the server.
   changeable on the Management Node page.
 - A new thread is confirmed by the desk calling back
   `support_origin_confirm` with a one-time code this site issued and stored
-  (`SiteSupportThread`); later calls carry the token the desk gave. The
+  (`SiteSupportThread`); later calls carry the token the desk gave. The same
+  action answers for the code a problem report carries (`ProblemReport`). The
   site's threads live in `spt_support_threads`.
 - The button's mark counts threads with a reply from a person nobody here has
   opened: learned when the panel lists threads, by `SupportReplyCheck`

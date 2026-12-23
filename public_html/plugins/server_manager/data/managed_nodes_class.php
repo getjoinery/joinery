@@ -2,6 +2,7 @@
 /**
  * ManagedNode - A remote Joinery server or container managed by the management node.
  *
+ * @version 1.95 - probe_joinery_version() is gone: the node's agent reports the release at every check-in
  * @version 1.94 - quiet_in_site_copy(): the dormant copy, a source switching over, the server left behind
  * @version 1.93 - agent_connection(): the agent's state in words, which is Not connected without a pairing however
  *                recent its last check-in; agent_being_deleted()
@@ -1232,39 +1233,6 @@ class ManagedNode extends SystemBase {
 		return self::is_management_node_from($this->get('mgn_last_status_data'));
 	}
 
-	/**
-	 * The release this node's site says it runs (its X-Joinery-Version
-	 * header), read now, or null when the site does not answer with one. A
-	 * site upgraded outside this management node runs a release its record
-	 * does not know until a status check; what must be exact (the release a
-	 * copy installs) asks here.
-	 */
-	public function probe_joinery_version(): ?string {
-		$site_url = rtrim((string)$this->get('mgn_site_url'), '/');
-		if ($site_url === '') {
-			return null;
-		}
-		$version = null;
-		$ch = curl_init($site_url . '/');
-		curl_setopt_array($ch, [
-			CURLOPT_RETURNTRANSFER => true,
-			CURLOPT_NOBODY         => true,
-			CURLOPT_CONNECTTIMEOUT => 5,
-			CURLOPT_TIMEOUT        => 8,
-			CURLOPT_SSL_VERIFYPEER => $this->get('mgn_tls_insecure') ? false : true,
-			CURLOPT_SSL_VERIFYHOST => $this->get('mgn_tls_insecure') ? 0 : 2,
-			CURLOPT_HEADERFUNCTION => function ($curl, $header) use (&$version) {
-				if (stripos($header, 'X-Joinery-Version:') === 0) {
-					$v = trim(substr($header, strlen('X-Joinery-Version:')));
-					if ($v !== '') { $version = $v; }
-				}
-				return strlen($header);
-			},
-		]);
-		SameSiteFetch::exec($ch, 5);
-		return $version;
-	}
-
 	/** Whether this record is this management node's own — the rule self_node() finds it by. */
 	public function is_self(): bool {
 		// Either scheme, as self_node() matches.
@@ -1476,7 +1444,10 @@ class ManagedNode extends SystemBase {
 		}
 		try {
 			if (!$debug) {
-				$db->query('SELECT pg_advisory_xact_lock(' . IncidentReconciler::LOCK_KEY . ')');
+				// A pass over many nodes can hold it past a page's time limit.
+				DbConnector::without_time_limits(function () use ($db) {
+					$db->query('SELECT pg_advisory_xact_lock(' . IncidentReconciler::LOCK_KEY . ')');
+				});
 				$this->withdraw_open_jobs();
 				// Before the row goes and its escrow rows lose their node (B69).
 				DataRootEscrowSync::let_go($this);

@@ -7,9 +7,9 @@
  *
  *   1. parse the bundle and refuse anything that is not a report: a JSON
  *      object whose `site` section names a host and a version;
- *   2. call the claimed site back (a HEAD request to its front page, which
- *      every Joinery site answers with X-Joinery-Version) and record the
- *      verdict — verified, version_mismatch or unverified;
+ *   2. ask the claimed site whether the report came from it, naming the
+ *      one-time code the report carried (support_origin_confirm), and record
+ *      the verdict — verified, version_mismatch or unverified;
  *   3. refuse, instead of storing, an unverified report from an address that
  *      already sent UNVERIFIED_PER_HOUR unverified reports in the hour;
  *   4. an automatic report (bundle scope "automatic") of a fault already
@@ -28,6 +28,7 @@
  * claimed host is used for exactly one thing, the callback, and that goes
  * through SafeHttpClient, which refuses private and internal addresses.
  *
+ * @version 1.8.0 - the claimed site is asked about the report's one-time code: it must have sent this report, not only run the claimed version
  * @version 1.7.1 - the new-problem email is plain text whatever a site claims (sendText())
  * @version 1.7.0 - a suggestion (bundle kind) is stored as one, with no error and no fault to group under
  * @version 1.6.0 - a report of a followed fault is filed tracked and tells where it is followed; one from a version older than the fix stays resolved (rbr_fixed_in)
@@ -57,6 +58,16 @@ class BugReportIntake {
 	const BUNDLE_MAX = 262144;
 	const COMMENT_MAX = 5000;
 	const UNVERIFIED_PER_HOUR = 3;
+
+	/**
+	 * The last release whose sites send no code with a report. One that claims
+	 * a later release and brings none is not checked by the version its site
+	 * shows everyone: a forger would only have to leave the code out.
+	 */
+	const LAST_WITHOUT_CODE = '0.8.795';
+
+	/** Where a site confirms that what arrived here came from it. */
+	const CONFIRM_PATH = '/api/v1/action/support_origin_confirm';
 	const IMAGE_MAX_BYTES = 5242880;
 	const IMAGE_TYPES = array('image/png', 'image/jpeg', 'image/webp', 'image/gif');
 
@@ -81,9 +92,10 @@ class BugReportIntake {
 	 * @param string|null $image_bytes the attached image, or NULL
 	 * @param string      $sender_ip   the address the report came from
 	 * @param string|null $image_problem why an attached image could not be read, when it could not
+	 * @param string      $nonce       the one-time code the sending site issued for this report ('' from an older site)
 	 * @throws BugReportRefusal
 	 */
-	public static function receive(string $bundle_json, string $comment, ?string $image_bytes, string $sender_ip, ?string $image_problem = null): ReceivedBugReport {
+	public static function receive(string $bundle_json, string $comment, ?string $image_bytes, string $sender_ip, ?string $image_problem = null, string $nonce = ''): ReceivedBugReport {
 		if (strlen($bundle_json) > self::BUNDLE_MAX) {
 			throw new BugReportRefusal('The report is larger than ' . self::BUNDLE_MAX . ' bytes.', 413);
 		}
@@ -106,7 +118,7 @@ class BugReportIntake {
 		}
 		$comment = mb_substr($comment, 0, self::COMMENT_MAX);
 
-		list($verdict, $reason) = self::callback($host, $version);
+		list($verdict, $reason) = self::callback($host, $version, $nonce);
 
 		if ($verdict === ReceivedBugReport::VERDICT_UNVERIFIED
 				&& self::unverifiedFrom($sender_ip) >= self::UNVERIFIED_PER_HOUR) {
@@ -256,32 +268,77 @@ class BugReportIntake {
 	}
 
 	/**
-	 * Ask the claimed site whether it is the Joinery site the bundle says.
+	 * Ask the claimed site whether it sent this report: it knows the one-time
+	 * code only when it issued it, and says which host it issued it for and
+	 * the release it runs. A code issued for another host proves nothing here.
 	 *
 	 * @return array{0: string, 1: string} verdict and the reason for it
 	 */
-	public static function callback(string $host, string $version): array {
-		$client = self::$client ?: new SafeHttpClient(array(
-			'timeout'            => 5,
-			'connect_timeout'    => 5,
-			'max_response_bytes' => 4096,
-			'user_agent'         => 'Joinery/bug-reports callback',
-		));
+	public static function callback(string $host, string $version, string $nonce): array {
+		if (!preg_match('/^[A-Za-z0-9_\-]{16,128}\z/', $nonce)) {
+			if (version_compare($version, self::LAST_WITHOUT_CODE, '>')) {
+				return array(ReceivedBugReport::VERDICT_UNVERIFIED,
+					'The report carried no code, which every site on ' . $version . ' sends.');
+			}
+			return self::callback_by_version($host, $version);
+		}
 		try {
-			$response = $client->head('https://' . $host . '/');
+			$response = self::client()->post('https://' . $host . self::CONFIRM_PATH, (string)json_encode(array('nonce' => $nonce)),
+				array('Content-Type' => 'application/json', 'Accept' => 'application/json'));
+		} catch (\Throwable $e) {
+			return array(ReceivedBugReport::VERDICT_UNVERIFIED, 'The site could not be reached: ' . $e->getMessage());
+		}
+		$env = json_decode((string)$response->body, true);
+		$data = is_array($env) && is_array($env['data'] ?? null) ? $env['data'] : array();
+		if ($response->status !== 200 || empty($data['confirmed'])) {
+			return array(ReceivedBugReport::VERDICT_UNVERIFIED,
+				'The site answered HTTP ' . $response->status . ' and did not confirm that it sent this report. A site behind an IP allowlist answers this way too.');
+		}
+		$meant_for = strtolower(trim((string)($data['destination'] ?? '')));
+		if ($meant_for !== ServicesClient::host()) {
+			return array(ReceivedBugReport::VERDICT_UNVERIFIED,
+				'The site sent this report to ' . ($meant_for !== '' ? mb_substr($meant_for, 0, 255) : 'another site') . ', not here.');
+		}
+		$answered = trim((string)($data['version'] ?? ''));
+		if ($answered !== $version) {
+			return array(ReceivedBugReport::VERDICT_MISMATCH,
+				'The site sent this report and runs ' . mb_substr($answered, 0, 64) . ', not the ' . $version . ' it claims.');
+		}
+		return array(ReceivedBugReport::VERDICT_VERIFIED, 'The site confirmed that it sent this report.');
+	}
+
+	/**
+	 * The same for a report with no code, from a site on a release before it
+	 * sent one: such a site says its release in a header on every page, so
+	 * this proves only that the host is a Joinery site on that release.
+	 *
+	 * @return array{0: string, 1: string} verdict and the reason for it
+	 */
+	private static function callback_by_version(string $host, string $version): array {
+		try {
+			$response = self::client()->head('https://' . $host . '/');
 		} catch (\Throwable $e) {
 			return array(ReceivedBugReport::VERDICT_UNVERIFIED, 'The site could not be reached: ' . $e->getMessage());
 		}
 		$answered = trim((string)$response->header('x-joinery-version'));
 		if ($answered === '') {
 			return array(ReceivedBugReport::VERDICT_UNVERIFIED,
-				'The site answered HTTP ' . $response->status . ' without a Joinery version. A site behind an IP allowlist answers this way too.');
+				'The report carried no code, and the site answered HTTP ' . $response->status . ' without a Joinery version. A site behind an IP allowlist answers this way too.');
 		}
 		if ($answered !== $version) {
 			return array(ReceivedBugReport::VERDICT_MISMATCH,
 				'The site runs ' . mb_substr($answered, 0, 64) . ', not the ' . $version . ' the report claims.');
 		}
 		return array(ReceivedBugReport::VERDICT_VERIFIED, 'The site answered with the claimed version.');
+	}
+
+	private static function client(): SafeHttpClient {
+		return self::$client ?: new SafeHttpClient(array(
+			'timeout'            => 5,
+			'connect_timeout'    => 5,
+			'max_response_bytes' => 4096,
+			'user_agent'         => 'Joinery/bug-reports callback',
+		));
 	}
 
 	/** Unverified reports from this address in the last hour. */

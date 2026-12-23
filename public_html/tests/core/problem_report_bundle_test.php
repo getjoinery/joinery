@@ -39,8 +39,11 @@ class PrbStubClient extends SafeHttpClient {
 	public $status = 200;
 	public $body = '{"api_version":"1.0","data":{"report_id":777}}';
 	public $calls = array();
+	/** @var callable|null Run with the body while the report is on its way, as the receiver's callback is. */
+	public $meanwhile = null;
 	public function post(string $url, string $body, array $headers = array()): SafeHttpResponse {
 		$this->calls[] = array('url' => $url, 'body' => $body, 'headers' => $headers);
+		if ($this->meanwhile !== null) { ($this->meanwhile)($body); }
 		return new SafeHttpResponse($this->status, array(), $this->body, $url);
 	}
 }
@@ -183,6 +186,34 @@ check(strpos($client->calls[0]['body'], 'I pressed save and it broke.') !== fals
 	'the body carries the bundle and the comment');
 check($report->get('prr_bundle') === json_encode($report->bundle(), JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE),
 	'the stored bundle is the one that was sent');
+
+section('The receiver can ask whether a report came from here');
+
+require_once(PathHelper::getIncludePath('logic/support_origin_confirm_logic.php'));
+$code_in = function (string $body): string {
+	return preg_match('/name="nonce"\r\n[^\r]*\r\n\r\n([0-9a-f]{48})\r\n/', $body, $m) ? $m[1] : '';
+};
+$during = array();
+$client->meanwhile = function (string $body) use (&$during, $code_in) {
+	// Asked while the report is still being sent, twice.
+	$during = array($code_in($body), support_origin_confirm_logic(array('nonce' => $code_in($body)))->data,
+		support_origin_confirm_logic(array('nonce' => $code_in($body)))->data);
+};
+$asked = ProblemReport::submit($reporter, $inputs, 'Is it really me?', null);
+harness_register_row('prr_problem_reports', 'prr_problem_report_id', $asked->key);
+$client->meanwhile = null;
+check(strlen($during[0]) === 48 && $during[1]['confirmed'] === true && $during[1]['destination'] === ProblemReport::destinationHost()
+		&& $during[1]['version'] === (string)LibraryFunctions::get_joinery_version(),
+	'the code it carries is confirmed while it is on its way, naming the host it went to and this site\'s version', json_encode($during));
+check($during[2]['confirmed'] === false && $during[2]['version'] === '', 'and only once; a used code says nothing about the site');
+$stored = new ProblemReport($asked->key, TRUE);
+check($stored->get('prr_nonce_hash') === hash('sha256', $during[0]) && $stored->get('prr_nonce_time') === null
+		&& $stored->get('prr_status') === ProblemReport::STATUS_SENT,
+	'only its hash is kept, and saving the answer does not make a used code good again');
+$sent_code = $code_in($client->calls[0]['body']);
+$db->prepare("UPDATE prr_problem_reports SET prr_nonce_time = now() - INTERVAL '1 hour' WHERE prr_problem_report_id = ?")->execute(array((int)$report->key));
+check($sent_code !== '' && ProblemReport::consumeNonce($sent_code) === null, 'an hour-old code is not confirmed');
+check(ProblemReport::consumeNonce(str_repeat('x', 48)) === null, 'nor is one this site never issued');
 
 section('The admin page shows a report, escaped');
 

@@ -29,9 +29,10 @@
  *    row only an admin writes, a command-line argument).
  *  - guard: someone else can choose the host, and the named check stands
  *    before the connection.
- *  - open: someone else can choose the host and no check stands there yet.
- *    A known bug, listed so it is not lost; the set may only shrink. See the
- *    spec's "Bugs found", B7.
+ *  - site: Server Manager asks a node's own site, whose domain can be a
+ *    buyer's. A redirect is not followed off that site, and over https a
+ *    machine with no certificate for the name is never sent a request, unless
+ *    an admin switched that check off for the node (see SameSiteFetch). The set may only shrink.
  *
  * Prefer SafeHttpClient for any new fetch of an address a person supplies:
  * it needs no entry beyond its own.
@@ -69,7 +70,7 @@ $callers = array(
 	'includes/PluginProvisioning.php' => array('fixed', 'Host and port a plugin declares in its own manifest check'),
 	'includes/ProviderHttp.php' => array('admin', 'Mail provider API hosts; region or data center from the admin\'s mail settings; no redirects'),
 	'includes/ReleaseLogClient.php' => array('fixed', 'tuf-repo-cdn.sigstore.dev; log shard address is read from Sigstore\'s own config there; no redirects'),
-	'includes/ReleaseProvenance.php' => array('open', 'Node site address can be a buyer\'s domain; a redirect is followed only on the same site (SameSiteFetch); no check of the address the name resolves to'),
+	'includes/ReleaseProvenance.php' => array('site', 'Node site address, can be a buyer\'s domain; a redirect is followed only on the same site (SameSiteFetch)'),
 	'includes/ReleaseVerifier.php' => array('admin', 'Release source given to the verify tool (upgrade source); redirects followed'),
 	'includes/S3Signer.php' => array('admin', 'Endpoint of a storage target an admin set up; no redirects'),
 	'includes/SafeHttpClient.php' => array('guard', 'UrlSafetyValidator::checkAndResolve, address pinned, redirects off'),
@@ -103,23 +104,21 @@ $callers = array(
 	'plugins/mailbox/includes/RelayClient.php' => array('admin', 'Public address on the mail relay\'s record (mrl_public_ip), set at provisioning; no redirects'),
 	'plugins/office_editor/includes/OfficeEditor.php' => array('fixed', '127.0.0.1:9980 (the local editor service)'),
 	'plugins/persona_browser/includes/PersonaBrowserClient.php' => array('admin', 'persona_browser_endpoint setting'),
-	'plugins/server_manager/data/managed_nodes_class.php' => array('open', 'Node site address can be a buyer\'s domain; a redirect is followed only on the same site (SameSiteFetch); no check of the address the name resolves to'),
 	'plugins/server_manager/includes/domain_registrar/NamecheapRegistrar.php' => array('fixed', 'api.namecheap.com and its sandbox'),
-	'plugins/server_manager/includes/EdgeOriginProbe.php' => array('open', 'Node site address can be a buyer\'s domain; no address check (redirects off)'),
+	'plugins/server_manager/includes/EdgeOriginProbe.php' => array('site', 'Node site address, can be a buyer\'s domain; redirects off'),
 	'plugins/server_manager/includes/GetJoineryApiClient.php' => array('admin', 'server_manager_getjoinery_api_url setting'),
-	'plugins/server_manager/includes/JobCommandBuilder.php' => array('open', 'Node site address can be a buyer\'s domain; a redirect is followed only on the same site (SameSiteFetch); no check of the address the name resolves to'),
-	'plugins/server_manager/includes/JobResultProcessor.php' => array('open', 'Node site address can be a buyer\'s domain; a redirect is followed only on the same site (SameSiteFetch); no check of the address the name resolves to'),
-	'plugins/server_manager/includes/MovedSiteCheck.php' => array('open', 'Node site domain can be a buyer\'s domain; no address check (https only, redirects off)'),
-	'plugins/server_manager/includes/NodeHealthProbe.php' => array('open', 'Node site address can be a buyer\'s domain; a redirect is followed only on the same site (SameSiteFetch); no check of the address the name resolves to'),
+	'plugins/server_manager/includes/JobCommandBuilder.php' => array('site', 'Node site address, can be a buyer\'s domain; a redirect is followed only on the same site (SameSiteFetch)'),
+	'plugins/server_manager/includes/MovedSiteCheck.php' => array('site', 'Node site domain, can be a buyer\'s domain; https only, redirects off'),
+	'plugins/server_manager/includes/NodeHealthProbe.php' => array('site', 'Node site address, can be a buyer\'s domain; a redirect is followed only on the same site (SameSiteFetch)'),
 	'plugins/server_manager/includes/PackageFixChannel.php' => array('admin', 'upgrade_source setting; redirects followed, https only after a redirect'),
-	'plugins/server_manager/includes/provisioning/ProvisionPendingSsl.php' => array('open', 'Node site address can be a buyer\'s domain; a redirect is followed only on the same site (SameSiteFetch); no check of the address the name resolves to'),
-	'plugins/server_manager/includes/ProxiedOriginMove.php' => array('open', 'Node site domain can be a buyer\'s domain; no address check (https, redirects off)'),
+	'plugins/server_manager/includes/provisioning/ProvisionPendingSsl.php' => array('site', 'Node site address, can be a buyer\'s domain; a redirect is followed only on the same site (SameSiteFetch)'),
+	'plugins/server_manager/includes/ProxiedOriginMove.php' => array('site', 'Node site domain, can be a buyer\'s domain; https, redirects off'),
 	'plugins/server_manager/includes/ReleaseNotesDrafter.php' => array('admin', 'This site\'s own address or the upgrade_source setting; redirects followed'),
 	'plugins/server_manager/includes/SiteCopyLiveRun.php' => array('admin', 'api.cloudflare.com, and the test zone name of the live copy test (run by the operator); redirects off'),
 	'plugins/server_manager/includes/SiteRolloutPayload.php' => array('admin', 'Release source: this site or the upgrade_source setting; https only, redirects followed to https'),
 	'plugins/server_manager/includes/Smtp2GoClient.php' => array('fixed', 'SMTP2GO API (API_BASE constant)'),
 	'plugins/server_manager/includes/TrustedRouterClient.php' => array('fixed', 'trustedrouter.com'),
-	'plugins/server_manager/logic/refresh_node_status_logic.php' => array('open', 'Node site address can be a buyer\'s domain; a redirect is followed only on the same site (SameSiteFetch); no check of the address the name resolves to'),
+	'plugins/server_manager/logic/refresh_node_status_logic.php' => array('site', 'Node site address, can be a buyer\'s domain; a redirect is followed only on the same site (SameSiteFetch)'),
 	'plugins/server_manager/tasks/RunNodeUptimeChecks.php' => array('admin', 'Machine address on the node record (mgn_host, must be an IP), port 443'),
 	'plugins/store/includes/AppStoreHelper.php' => array('fixed', 'Apple App Store Server API (production or sandbox host constants)'),
 	'plugins/store/includes/GooglePlayHelper.php' => array('admin', 'Google APIs; the token address comes from the service account file an admin saved'),
@@ -208,7 +207,7 @@ $stale = array_diff(array_keys($callers), array_keys($actual));
 check(count($stale) === 0, 'no listed file has stopped opening connections', implode(' ', $stale));
 
 section('each entry says why');
-$by = array('fixed' => 0, 'admin' => 0, 'guard' => 0, 'open' => 0);
+$by = array('fixed' => 0, 'admin' => 0, 'guard' => 0, 'site' => 0);
 $bad = array();
 foreach ($callers as $path => $entry) {
 	if (!is_array($entry) || count($entry) !== 2 || !isset($by[$entry[0]]) || strlen(trim((string)$entry[1])) < 10) {
@@ -226,27 +225,25 @@ foreach ($callers as $path => $entry) {
 }
 check($guards_named, 'every guard is named as a class and a method');
 
-section('the files with no check yet are the known ones, and no more');
-$open = array();
+section('the files that ask a node\'s own site are the known ones, and no more');
+$site = array();
 foreach ($callers as $path => $entry) {
-	if ($entry[0] === 'open') {
-		$open[] = $path;
+	if ($entry[0] === 'site') {
+		$site[] = $path;
 	}
 }
-sort($open);
-$known_open = array(
+sort($site);
+$known_site = array(
 	'includes/ReleaseProvenance.php',
-	'plugins/server_manager/data/managed_nodes_class.php',
 	'plugins/server_manager/includes/EdgeOriginProbe.php',
 	'plugins/server_manager/includes/JobCommandBuilder.php',
-	'plugins/server_manager/includes/JobResultProcessor.php',
 	'plugins/server_manager/includes/MovedSiteCheck.php',
 	'plugins/server_manager/includes/NodeHealthProbe.php',
 	'plugins/server_manager/includes/ProxiedOriginMove.php',
 	'plugins/server_manager/includes/provisioning/ProvisionPendingSsl.php',
 	'plugins/server_manager/logic/refresh_node_status_logic.php',
 );
-check($open === $known_open, 'the open set is exactly the known bug\'s files (it may only shrink)', implode(' ', array_diff($open, $known_open)));
-check(true, count($callers) . ' callers: ' . $by['fixed'] . ' fixed, ' . $by['admin'] . ' admin, ' . $by['guard'] . ' guard, ' . $by['open'] . ' open');
+check($site === $known_site, 'the set is exactly the node probes (it may only shrink)', implode(' ', array_diff($site, $known_site)));
+check(true, count($callers) . ' callers: ' . $by['fixed'] . ' fixed, ' . $by['admin'] . ' admin, ' . $by['guard'] . ' guard, ' . $by['site'] . ' site');
 
 harness_finish();

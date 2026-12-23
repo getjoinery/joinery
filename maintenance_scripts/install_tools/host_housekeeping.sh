@@ -4,6 +4,8 @@
 # configured and RUNNING, and Apache logging the real client, so that a ban
 # lands on an attacker and never on a proxy.
 #
+# Version: 1.76 - section 1b: Apache receives a whole upload before PHP is asked, so a slow one holds no PHP worker,
+#               and refuses one over 64 MB or of no stated length; what waits has a ceiling, in a /tmp of Apache's own
 # Version: 1.75 - every standalone machine is fenced: whose code tree it holds no longer keeps the PHP fence,
 #               start-up binding or the PostgreSQL fence off it. A machine opts out with its .off files alone;
 #               the .on files are not read
@@ -762,6 +764,237 @@ EOF
         fi
     fi
     [[ -n "${H2_PREVIOUS}" ]] && rm -f "${H2_PREVIOUS}"
+fi
+
+section_mark "1b. Apache: an upload is received whole before PHP is asked"
+# --- 1b. Apache: an upload is received whole before PHP is asked --------------
+#
+# Apache hands PHP-FPM an upload as it arrives, and the PHP worker that takes it
+# waits for the rest. A small site has five or six workers, so that many slow
+# uploads, from anyone and with no sign-in, stop the site for everybody. Here
+# Apache receives the body first (in memory to 16 KB, then a file in /tmp) and
+# asks PHP once it has all of it.
+#
+#   - Those files have a ceiling, in a place of their own. Ubuntu keeps /tmp in
+#     memory, so uploads that never finish could fill it for the whole machine.
+#     Apache's service gets its own /tmp, 15% of memory, and a /var/tmp it
+#     cannot write, since Apache tries that next. Full, it refuses every body
+#     over 16 KB (500), a long page saved from an editor as much as a file, and
+#     somebody who wants to can keep it full. Pages, sign-in and short forms go
+#     on, and nothing outside Apache notices. The settings below go on only
+#     once the running Apache has that folder.
+#   - A site in a container is covered by the Apache of the machine it runs on,
+#     which passes requests to it: the site gets each upload whole, at the speed
+#     of the machine. Its own Apache does none of this: it can make no such
+#     mount, and what waited there would be on a disk every site shares.
+#   - proxy-sendcl is Apache's own switch for this, but it is honoured
+#     only when a filter that could change the body's length is in the way.
+#     XLATEIN is that filter: mod_charset_lite with no character set named
+#     passes every byte through and stays in place. mod_buffer's filter does
+#     not: it takes itself out of any request rewritten to another address,
+#     and every page is rewritten to serve.php.
+#   - 64 MB at most, since a waiting upload takes that room: a form's limit is
+#     32 MB (post_max_size) and Drive sends pieces of 8 MB
+#     (drive_upload_chunk_bytes, 64 MB at most). Apache's own LimitRequestBody
+#     does not apply to a request handed to PHP-FPM.
+#   - A body with no stated length is refused (411): it cannot be held to the
+#     64 MB, and PHP-FPM is given nothing of one otherwise.
+#   - Neither rule is for a connection this machine makes to itself: the
+#     document editor saves a whole file over loopback.
+#   - Inside <FilesMatch> where this Apache hands PHP to PHP-FPM, so only a
+#     request PHP answers is touched, never a static file or the document
+#     editor's own addresses; inside <Proxy> on a machine with no PHP-FPM behind
+#     Apache, where every address passed on is a site's.
+#   - Inside <IfModule>, so the file is inert, never a parse error, wherever
+#     the module is not loaded.
+UPL_CONF="${APACHE_DIR}/conf-available/joinery-uploads.conf"
+UPL_LINK="${APACHE_DIR}/conf-enabled/joinery-uploads.conf"
+UPL_MOD="${APACHE_DIR}/mods-enabled/charset_lite.load"
+UPL_DROPIN="${FS_ROOT}/etc/systemd/system/apache2.service.d/joinery-uploads.conf"
+UPL_TMP="/tmp:rw,size=15%,mode=1777,nosuid,nodev,noexec"
+# Written when Apache would not run with its own /tmp: tried again a day later,
+# not at every converge, since each try is a restart.
+UPL_REFUSED="${FS_ROOT}/var/lib/joinery/apache-uploads-refused"
+
+# Has a process a /tmp of its own? Reads two mountinfo files: a private /tmp
+# made the usual way is a folder of the machine's, so on the same device.
+upl_own_tmp() {  # MOUNTINFO_OF_PID_1 MOUNTINFO_OF_APACHE
+    local machine own
+    machine="$(awk '$5 == "/tmp" { d = $3 } END { print d }' "$1" 2>/dev/null)"
+    own="$(awk '$5 == "/tmp" { d = $3; t = ""; for (i = 7; i < NF; i++) if ($i == "-") t = $(i + 1) } END { if (t == "tmpfs") print d }' "$2" 2>/dev/null)"
+    [[ -n "${own}" && "${own}" != "${machine}" ]]
+}
+upl_apache_capped() {
+    local pid
+    pid="$(systemctl show apache2 -p MainPID --value 2>/dev/null)"
+    [[ "${pid}" =~ ^[1-9][0-9]*$ ]] && upl_own_tmp /proc/1/mountinfo "/proc/${pid}/mountinfo"
+}
+# Give Apache's service its own /tmp. Fails when Apache does not run with it;
+# it is then put back as it was.
+upl_cap_spool() {
+    local candidate changed=0
+    candidate="$(mktemp)"
+    # systemd reads the size as written: a doubled percent sign, as elsewhere
+    # in a unit, is a mount that fails.
+    cat > "${candidate}" <<EOF
+# Written by host_housekeeping.sh (Joinery) on every run - edits here do not survive.
+#
+# Apache's own /tmp, where an upload waits until it is whole (joinery-uploads.conf
+# in /etc/apache2): a fixed share of memory, so uploads can fill nothing else.
+# /var/tmp cannot be written, because Apache tries it when /tmp is full.
+# A restart waits 10 seconds for requests in progress, not 90: an open websocket
+# never finishes on its own, and the site is down while Apache waits for it.
+[Service]
+PrivateTmp=no
+TemporaryFileSystem=${UPL_TMP}
+TemporaryFileSystem=/var/tmp:ro
+TimeoutStopSec=10
+EOF
+    if [[ -n "$(find "${UPL_REFUSED}" -mmin -1440 2>/dev/null)" ]] && cmp -s "${candidate}" "${UPL_REFUSED}"; then
+        rm -f "${candidate}"
+        warn "Apache did not run with a /tmp of its own within the last day - not tried again yet"
+        return 1
+    fi
+    # Proved on a program of its own first: an Apache that is stopped now would
+    # otherwise find out at its next start, and not start.
+    if [[ "${HAVE_SYSTEMD}" == 1 ]] && ! cmp -s "${candidate}" "${UPL_DROPIN}" \
+            && ! systemd-run --quiet --wait --collect -p PrivateTmp=no -p "TemporaryFileSystem=${UPL_TMP}" \
+                -p "TemporaryFileSystem=/var/tmp:ro" true >/dev/null 2>&1; then
+        mkdir -p "$(dirname "${UPL_REFUSED}")"
+        cat "${candidate}" > "${UPL_REFUSED}"
+        rm -f "${candidate}"
+        warn "this machine cannot give a service a /tmp of its own - Apache is left as it is"
+        return 1
+    fi
+    if install_file "${UPL_DROPIN}" "${candidate}"; then
+        changed=1
+        say "wrote ${UPL_DROPIN}"
+    fi
+    if [[ "${HAVE_SYSTEMD}" == 0 ]]; then
+        [[ "${changed}" == 1 ]] && say "would run: systemctl daemon-reload; systemctl restart apache2"
+        rm -f "${candidate}"
+        return 0
+    fi
+    [[ "${changed}" == 1 ]] && systemctl daemon-reload >/dev/null 2>&1
+    # Stopped, it has the folder when it starts.
+    if ! systemctl is-active --quiet apache2 || upl_apache_capped; then
+        rm -f "${candidate}" "${UPL_REFUSED:?}"
+        return 0
+    fi
+    # Apache reads its whole configuration again: one it refuses would leave
+    # the site down, for a reason that is not this section's.
+    if ! apache2ctl -t >/dev/null 2>&1; then
+        rm -f "${candidate}"
+        warn "Apache refuses its configuration as it stands - not restarted, so its uploads have no folder of their own yet"
+        return 1
+    fi
+    systemctl restart apache2 >/dev/null 2>&1
+    if systemctl is-active --quiet apache2 && upl_apache_capped; then
+        say "Apache restarted: a waiting upload is kept in a /tmp of Apache's own, 15% of memory"
+        rm -f "${candidate}" "${UPL_REFUSED:?}"
+        return 0
+    fi
+    mkdir -p "$(dirname "${UPL_REFUSED}")"
+    cat "${candidate}" > "${UPL_REFUSED}"
+    rm -f "${candidate}" "${UPL_DROPIN:?}"
+    systemctl daemon-reload >/dev/null 2>&1
+    systemctl restart apache2 >/dev/null 2>&1
+    warn "Apache did not run with a /tmp of its own; put back as it was"
+    return 1
+}
+
+# Which requests: the ones PHP-FPM answers here, or every one passed on to a
+# site in a container. Neither, nothing is written. A machine that does both
+# gets the first only, and its containers' sites are not covered.
+UPL_SECTION=""
+if [[ "${IN_CONTAINER}" == 0 ]]; then
+    if [[ -e "${APACHE_DIR}/mods-enabled/proxy_fcgi.load" ]]; then
+        UPL_SECTION='FilesMatch "\.ph(?:ar|p|tml)$"'
+    elif [[ -e "${APACHE_DIR}/mods-enabled/proxy_http.load" ]]; then
+        UPL_SECTION='Proxy "*"'
+    fi
+fi
+if [[ -n "${UPL_SECTION}" ]] && ! upl_cap_spool; then
+    UPL_SECTION=""
+    FAILED=1
+    warn "a slow upload holds a PHP worker"
+    if [[ -e "${UPL_LINK}" ]]; then
+        rm -f "${UPL_LINK:?}"
+        [[ "${RUN_SYSTEM}" == 1 ]] && apache_reload
+    fi
+fi
+if [[ -n "${UPL_SECTION}" ]]; then
+    CANDIDATE="$(mktemp)"
+    UPL_TEXT="$(cat <<'EOF'
+# Written by host_housekeeping.sh (Joinery) on every run - edits here do not survive.
+#
+# Apache receives an upload whole before it asks PHP, so a slow one holds no PHP
+# worker. XLATEIN changes nothing: it is what makes Apache honour proxy-sendcl.
+# From outside this machine, an upload states its length and is 64 MB at most.
+<IfModule charset_lite_module>
+<@SECTION@>
+    SetInputFilter XLATEIN
+    SetEnv proxy-sendcl 1
+    <If "%{CONN_REMOTE_ADDR} != '127.0.0.1' && %{CONN_REMOTE_ADDR} != '::1' && -n %{HTTP:Transfer-Encoding}">
+        Redirect 411 "/"
+    </If>
+    <If "%{CONN_REMOTE_ADDR} != '127.0.0.1' && %{CONN_REMOTE_ADDR} != '::1' && %{HTTP:Content-Length} -gt 67108864">
+        Redirect 413 "/"
+    </If>
+</@END@>
+</IfModule>
+EOF
+)"
+    UPL_TEXT="${UPL_TEXT//@SECTION@/"${UPL_SECTION}"}"
+    printf '%s\n' "${UPL_TEXT//@END@/"${UPL_SECTION%% *}"}" > "${CANDIDATE}"
+    UPL_PREVIOUS=""
+    if [[ -f "${UPL_CONF}" ]]; then
+        UPL_PREVIOUS="$(mktemp)"
+        cp "${UPL_CONF}" "${UPL_PREVIOUS}"
+    fi
+    UPL_CHANGED=0
+    UPL_MOD_HERE=0
+    UPL_FAILED=0
+    if install_file "${UPL_CONF}" "${CANDIDATE}"; then
+        UPL_CHANGED=1
+        say "wrote ${UPL_CONF}"
+    fi
+    rm -f "${CANDIDATE}"
+
+    if [[ "${RUN_SYSTEM}" == 1 ]]; then
+        if command -v a2enmod >/dev/null 2>&1; then
+            if [[ ! -e "${UPL_MOD}" ]]; then
+                a2enmod -q charset_lite >/dev/null 2>&1 && UPL_CHANGED=1 && UPL_MOD_HERE=1 && say "enabled mod_charset_lite"
+            fi
+            if [[ ! -e "${UPL_LINK}" ]]; then
+                a2enconf -q joinery-uploads >/dev/null 2>&1 && UPL_CHANGED=1 && say "enabled joinery-uploads.conf"
+            fi
+        fi
+        if [[ "${UPL_CHANGED}" == 1 ]] && command -v apache2ctl >/dev/null 2>&1; then
+            if apache_accepts; then
+                apache_reload
+            else
+                if [[ -n "${UPL_PREVIOUS}" ]]; then
+                    cat "${UPL_PREVIOUS}" > "${UPL_CONF}"
+                else
+                    rm -f "${UPL_CONF}" "${UPL_LINK}"
+                fi
+                [[ "${UPL_MOD_HERE}" == 1 ]] && a2dismod -q charset_lite >/dev/null 2>&1
+                UPL_FAILED=1
+                FAILED=1
+            fi
+        fi
+        if [[ "${UPL_FAILED}" == 0 && ! ( -e "${UPL_MOD}" && -e "${UPL_LINK}" ) ]]; then
+            warn "mod_charset_lite or joinery-uploads.conf could not be enabled - a slow upload holds a PHP worker"
+            FAILED=1
+        fi
+    elif [[ ! -e "${UPL_LINK}" ]]; then
+        # Override mode stands in for a2enconf so a second run has nothing to do.
+        mkdir -p "${APACHE_DIR}/conf-enabled"
+        ln -s ../conf-available/joinery-uploads.conf "${UPL_LINK}"
+        say "would run: a2enmod charset_lite; a2enconf joinery-uploads"
+    fi
+    [[ -n "${UPL_PREVIOUS}" ]] && rm -f "${UPL_PREVIOUS}"
 fi
 
 section_mark "2. fail2ban"

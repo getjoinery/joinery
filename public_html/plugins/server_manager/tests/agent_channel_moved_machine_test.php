@@ -20,10 +20,12 @@
  *     copy's machine, which took the node's id, is the copy's row;
  *   - a key that is not the retired row's of the node's live switch-over is
  *     refused, and so is the old machine once the switch-over has ended;
- *   - a body naming the retired row's id, signed as the node, is refused.
+ *   - a body naming the retired row's id, signed as the node, is refused;
+ *   - the release a machine's site runs is kept on the row the claim is for,
+ *     and a claim without one leaves it as it was.
  * The rows this test makes are removed in cleanup.
  *
- * @version 1.1
+ * @version 1.2
  */
 
 require_once(__DIR__ . '/../../../tests/lib/harness.php');
@@ -67,8 +69,8 @@ $job = ManagementJob::createPrimitiveJob((int)$retired->key, 'site_quiet', 'site
 harness_register_row('mjb_management_jobs', 'mjb_management_job_id', $job->key);
 
 /** A claim signed as node $as with $secret, its body naming $body_id. */
-$claim = function (int $as, string $secret, ?int $body_id = null) {
-	$raw = json_encode(array('node_id' => $body_id ?? $as, 'agent_version' => '1.84.2'));
+$claim = function (int $as, string $secret, ?int $body_id = null, array $more = array()) {
+	$raw = json_encode(array('node_id' => $body_id ?? $as, 'agent_version' => '1.84.2') + $more);
 	$ts = (string)time();
 	$nonce = bin2hex(random_bytes(8));
 	$msg = "joinery-agent-v1\nPOST\n/api/v1/agent/claim\n{$as}\n{$ts}\n{$nonce}\n" . hash('sha256', $raw);
@@ -103,6 +105,19 @@ section('Everything else is as it was');
 
 $r = $claim((int)$node->key, sodium_crypto_sign_secretkey($copy_machine));
 check($r['status'] === 200 && $poll($node) !== '', 'the node\'s own machine is the node', $r['status'] . ' ' . substr((string)$r['body'], 0, 200));
+// A site upgraded outside this management node: its next check-in says so
+// (B48, a copy started then installed the old release).
+$node->set('mgn_joinery_version', '0.8.400');
+$node->save();
+$r = $claim((int)$node->key, sodium_crypto_sign_secretkey($copy_machine), null, array('site_release' => '0.8.401'));
+$node->load();
+$retired->load();
+check($r['status'] === 200 && (string)$node->get('mgn_joinery_version') === '0.8.401' && (string)$retired->get('mgn_joinery_version') === '',
+	'the release its site runs is kept on the node, and on no other row', $r['status'] . ' ' . $node->get('mgn_joinery_version'));
+$r = $claim((int)$node->key, sodium_crypto_sign_secretkey($copy_machine));
+$node->load();
+check($r['status'] === 200 && (string)$node->get('mgn_joinery_version') === '0.8.401',
+	'a check-in that does not say (an older agent, a site whose files could not be read) leaves it standing', (string)$node->get('mgn_joinery_version'));
 $r = $claim((int)$node->key, sodium_crypto_sign_secretkey($stranger));
 check($r['status'] === 401, 'a retired row\'s key that is not this switch-over\'s is refused', (string)$r['status']);
 $r = $claim((int)$node->key, sodium_crypto_sign_secretkey($old_machine), (int)$retired->key);

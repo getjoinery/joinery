@@ -41,6 +41,8 @@
  * data object itself, so a node cannot hand the plane a payload the plane will
  * store verbatim and later parse as its own.
  *
+ * @version 1.73 - the claim takes the release the node's site runs (site_release, agent 1.156.0) and keeps it as the
+ *   node's version: a site does not say it in public
  * @version 1.72 - isThisMachine() reads IpAddress::ofThisMachine(), which answers inside PHP's fence
  * @version 1.71 - a joining node's address is judged by IpAddress::isPublic(); refuse_unsigned() declares that it
  *   never returns
@@ -1341,6 +1343,11 @@ class AgentChannelEndpoint {
 			// Plugin::is_active()'s rule. A closed set; absent for an agent
 			// before 1.37.0, or one whose database did not answer.
 			'server_manager' => ['type' => 'string', 'max' => 8, 'pattern' => '/^(active|inactive)?$/'],
+			// The release the node's site runs, read by the agent from the
+			// site's own VERSION file (agent 1.156.0), so the node's row knows
+			// it from one poll to the next, however the site was upgraded.
+			// Absent for an older agent and on a machine with no site.
+			'site_release'   => ['type' => 'string', 'max' => 20, 'pattern' => '/^[0-9]+\.[0-9]+\.[0-9]+\z/'],
 			// Sent by agents 1.94.0 to 1.150.9; accepted so their poll is not
 			// refused, and not used.
 			'root_access'    => ['type' => 'string', 'max' => 3, 'pattern' => '/^(on|off)?$/'],
@@ -1473,6 +1480,12 @@ class AgentChannelEndpoint {
 		if (array_key_exists('server_manager', $in) && in_array((string)$in['server_manager'], ['active', 'inactive'], true)
 			&& (string)$in['server_manager'] !== (string)$node->get('mgn_agent_server_manager')) {
 			$node->set('mgn_agent_server_manager', (string)$in['server_manager']);
+		}
+		// The release its site runs, the same way: absent leaves the last
+		// answer standing. The pattern above admits a release number only.
+		if (array_key_exists('site_release', $in) && (string)$in['site_release'] !== ''
+			&& (string)$in['site_release'] !== (string)$node->get('mgn_joinery_version')) {
+			$node->set('mgn_joinery_version', (string)$in['site_release']);
 		}
 		// The site's setup progress, the same way: absent leaves the last
 		// answer standing. Rebuilt from its closed sets as if from an attacker.

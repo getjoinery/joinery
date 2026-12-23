@@ -6,6 +6,7 @@
  * This class extracts the core functionality from update_database.php to make it
  * reusable for plugin installations and system repairs.
  *
+ * @version 1.10 - schema work a page starts (plugin sync, install, activate) has no database time limits
  * @version 1.9 - isPrimaryKeyColumn() asks pg_catalog instead of information_schema, and a column whose nullability
  *                already matches its spec is not asked at all (a no-op plugin sync: ~22 s to ~4 s)
  * @version 1.8 - a character column the spec makes longer is widened on every pass, --schema-ahead included
@@ -53,6 +54,11 @@ class DatabaseUpdater {
      * @param bool $cleanup Remove superfluous columns
      */
     public function __construct($verbose = false, $upgrade = false, $cleanup = false) {
+        // A page that changes the schema waits as long as that takes: building
+        // an index on a large table, or a table held by a backup's dump,
+        // outlasts a page's time limits. The migrations that follow in the same
+        // request have none either.
+        DbConnector::lift_time_limits();
         $this->dbconnector = DbConnector::get_instance();
         $this->verbose = $verbose;
         $this->upgrade = $upgrade;

@@ -339,8 +339,7 @@ function drive_upload_init_logic(array $input): LogicResult {
 	$up->set('fup_update_time', gmdate('Y-m-d H:i:s'));
 	$up->save();
 
-	$chunk = (int)$settings->get_setting('drive_upload_chunk_bytes');
-	if ($chunk <= 0) { $chunk = 8388608; }
+	$chunk = DriveHelper::upload_chunk_bytes();
 
 	return LogicResult::render(array(
 		'ok'           => true,
@@ -408,9 +407,7 @@ function drive_upload_init_for_purpose(string $purpose, int $user_id, array $inp
 	$up->set('fup_update_time', gmdate('Y-m-d H:i:s'));
 	$up->save();
 
-	$settings = Globalvars::get_instance();
-	$chunk = (int)$settings->get_setting('drive_upload_chunk_bytes');
-	if ($chunk <= 0) { $chunk = 8388608; }
+	$chunk = DriveHelper::upload_chunk_bytes();
 
 	return LogicResult::render(array(
 		'ok'           => true,

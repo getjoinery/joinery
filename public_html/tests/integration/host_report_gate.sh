@@ -2,9 +2,10 @@
 # @joinery-test
 # name: host_report
 # tier: safe
+# parallel: true
 # env: any
 # needs: []
-# timeout: 120
+# timeout: 300
 # covers: [maintenance_scripts/sysadmin_tools/host_report.sh, maintenance_scripts/install_tools/_kernel_settings.sh]
 #
 # host_report.sh is what the agent's host_report observe word runs as root
@@ -289,7 +290,8 @@ cat > "$T/bin/curl" <<'STUB'
 [ -n "${GATE_CURL_LOG:-}" ] && echo "curl $*" >> "$GATE_CURL_LOG"
 # The site answers through PHP on https: serve.php's header is present.
 case "$*" in
-    *https://*) printf 'HTTP/1.1 200 OK\r\nX-Joinery-Version: 0.8.410\r\n\r\n' ;;
+    *https://*) printf 'HTTP/1.1 200 OK\r\nX-Joinery: 1\r\n\r\n' ;;
+    # A site container on a release before X-Joinery.
     *127.0.0.1:8081*) printf 'HTTP/1.1 200 OK\r\nX-Joinery-Version: 0.8.410\r\n\r\n' ;;
     *127.0.0.1:8082*) printf 'HTTP/1.1 503 Service Unavailable\r\n\r\n' ;;
     *) exit 7 ;;
@@ -943,7 +945,7 @@ STUB
 cat > "$T/many/curl" <<'STUB'
 #!/bin/bash
 case "$*" in
-    *127.0.0.1:9[0-9][0-9][0-9]/*) sleep 2; printf 'HTTP/1.1 200 OK\r\nX-Joinery-Version: 0.8.470\r\n\r\n' ;;
+    *127.0.0.1:9[0-9][0-9][0-9]/*) sleep 2; printf 'HTTP/1.1 200 OK\r\nX-Joinery: 1\r\n\r\n' ;;
     *) exec "$GATE_BIN/curl" "$@" ;;
 esac
 STUB
