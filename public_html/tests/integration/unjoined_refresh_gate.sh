@@ -62,6 +62,7 @@ EOF
 cat > "$T/bin/systemctl" <<'EOF'
 #!/bin/bash
 echo "$*" >> "$S/systemctl_calls"
+[ "$1" = restart ] && { flock -n "$UNJOINED_REFRESH_ROOT/etc/joinery-agent/job.lock" true 8>&- && echo unlocked || echo locked; } >> "$S/restarts"
 case "$1" in is-enabled|is-active) [ -f "$S/enabled" ]; exit $? ;; enable) touch "$S/enabled" ;; disable) rm -f "$S/enabled" ;; esac
 exit 0
 EOF
@@ -134,13 +135,24 @@ chk "the folder is untouched" "$(cat "$DIST/RELEASE")" "0.8.675"
 chk "install refuses on the relay" "$(run install)" "1"
 rmdir "$R/opt/joinery-relay"
 
-echo "joined since"
+echo "joined since, and running its first job"
 mkdir -p "$R/etc/joinery-agent"; echo '{}' > "$R/etc/joinery-agent/node_identity.json"
+: > "$S/systemctl_calls"
+LOCK="$R/etc/joinery-agent/job.lock"
+exec 7>>"$LOCK"; flock 7   # the agent, from before it asks for a job until the outcome is posted
+chk "remove succeeds" "$(UNJOINED_REFRESH_LOCK_WAIT=1 run remove)" "0"
+chk "the agent is not restarted under its job" "$(grep -c '^restart joinery-agent' "$S/systemctl_calls")" "0"
+chk "its env file stays, so the next run does both" "$(grep -c '^AGENT_DIST_DIR=/var/lib/joinery-agent/dist$' "$ENVF")|$(grep -c 'the agent is at work' "$T/out")" "1|1"
+flock -u 7; exec 7>&-
+
+echo "joined since"
 : > "$S/systemctl_calls"
 chk "run succeeds" "$(run run)" "0"
 chk "the timer is removed" "$(ls "$R/etc/systemd/system" | grep -c unjoined)" "0"
 chk "the agent is no longer pointed at the folder" "$(grep -c '^AGENT_DIST_DIR=' "$ENVF")|$(grep -c '^JOINERY_CONFIG=' "$ENVF")" "0|1"
 chk "and restarted" "$(grep -c '^restart joinery-agent' "$S/systemctl_calls")" "1"
+chk "every restart so far was made with the agent's job lock held" "$(sort -u "$S/restarts")" "locked"
+chk "and the lock is free now, and root's alone" "$(flock -n "$LOCK" true && echo free)|$(stat -c %a "$LOCK")" "free|600"
 chk "nothing is downloaded" "$(grep -c 'joinery-core-0.8.680' "$S/curl_calls" 2>/dev/null || true)" "0"
 chk "remove a second time changes nothing" "$(run remove | tr -d "\n"; grep -c '^restart joinery-agent' "$S/systemctl_calls")" "01"
 

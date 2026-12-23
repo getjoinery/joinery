@@ -4,6 +4,8 @@
 # keeps its agent and its support bundle at the current release
 # (specs/security_fixes_on_relay_and_dns.md WP5).
 #
+# Version: 1.1 - the agent is restarted with its job lock held, so never under a job; while it is at work
+#           its env file stays as it is, and the next run does both
 # Version: 1.0
 #
 # A joined machine gets each new agent and bundle from its management node.
@@ -62,6 +64,9 @@ DIST="${AGENT_LIB}/dist"
 ENV_FILE="${TROOT}/etc/joinery-agent/joinery-agent.env"
 DIST_LINE="AGENT_DIST_DIR=/var/lib/joinery-agent/dist"
 IDENTITY="${TROOT}/etc/joinery-agent/node_identity.json"
+# The agent's job lock (its joblock.go; install_agent.sh takes the same file).
+# root's alone: whoever can read a file can lock it.
+JOB_LOCK="${TROOT}/etc/joinery-agent/job.lock"
 RELAY_HOME="${TROOT}/opt/joinery-relay"
 UNIT_DIR="${TROOT}/etc/systemd/system"
 UNIT=joinery-unjoined-refresh
@@ -74,9 +79,21 @@ case "$CMD" in run|install|remove) ;; *)
 esac
 [ "$(id -u)" -eq 0 ] || [ -n "$TROOT" ] || die "run as root"
 
+# Keep the agent from starting a job until restart_agent. 1 while it is at work:
+# a machine that has just joined may be running its first job.
+hold_agent() {
+    command -v flock > /dev/null 2>&1 || return 0
+    { (umask 077; : >> "$JOB_LOCK") && chmod 600 "$JOB_LOCK" && exec 8>>"$JOB_LOCK"; } 2> /dev/null || return 0
+    flock -w "${UNJOINED_REFRESH_LOCK_WAIT:-10}" 8 && return 0
+    exec 8>&-
+    say "the agent is at work; its env file is changed at the next run"
+    return 1
+}
+
 # The agent reads its env file once, at start.
 restart_agent() {
     systemctl restart joinery-agent > /dev/null 2>&1 || say "WARNING - the agent could not be restarted; it reads the change at its next start"
+    exec 8>&-
 }
 
 remove_all() {
@@ -87,7 +104,7 @@ remove_all() {
         systemctl daemon-reload > /dev/null 2>&1 || true
         say "removed the daily refresh"
     fi
-    if [ -f "$ENV_FILE" ] && grep -qx "$DIST_LINE" "$ENV_FILE"; then
+    if [ -f "$ENV_FILE" ] && grep -qx "$DIST_LINE" "$ENV_FILE" && hold_agent; then
         grep -vx "$DIST_LINE" "$ENV_FILE" > "${ENV_FILE}.new" && chmod 640 "${ENV_FILE}.new" && mv -f "${ENV_FILE}.new" "$ENV_FILE" \
             || die "${ENV_FILE} could not be rewritten"
         changed=1
@@ -164,6 +181,7 @@ EOF
     fi
     mkdir -p "$(dirname "$ENV_FILE")"
     if ! { [ -f "$ENV_FILE" ] && grep -qx "$DIST_LINE" "$ENV_FILE"; }; then
+        hold_agent || exit 0
         { [ -f "$ENV_FILE" ] && grep -v '^AGENT_DIST_DIR=' "$ENV_FILE"; echo "$DIST_LINE"; } > "${ENV_FILE}.new" \
             && chmod 640 "${ENV_FILE}.new" && mv -f "${ENV_FILE}.new" "$ENV_FILE" || die "${ENV_FILE} could not be written"
         restart_agent

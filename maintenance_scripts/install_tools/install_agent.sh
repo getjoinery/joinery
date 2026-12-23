@@ -3,6 +3,10 @@
 # install_agent.sh - install or converge the joinery-agent on this machine from
 # the shipped agent_dist artifact, and keep it running and supervised.
 #
+# Version: 2.15 - Takes the agent's job lock (/etc/joinery-agent/job.lock) from the check for a running
+#           job until the restart: a job the agent was handed in between died with it. And on a
+#           Docker host asks systemd which process is this machine's own agent; the containers'
+#           agents are in its process list too
 # Version: 2.14 - The agent runs on every machine this installs it on: no setting is read, the
 #           off branch is gone, any /etc/joinery-agent/enabled marker is removed, and the
 #           keepalive no longer reads one. --enable is accepted and changes nothing
@@ -199,6 +203,15 @@ OLD_SWITCH_MARKER="${ENV_DIR}/enabled"
 # here to decide whether restarting it right now would destroy work. Pinned
 # identically in the agent's jobmarker.go.
 JOB_MARKER_FILE="${ENV_DIR}/job-running"
+# The machine's half of the agent's job lock: the agent holds it from before it
+# asks for a job until the outcome is posted, during a recipe's repair, and
+# while it updates itself. Pinned identically in the agent's joblock.go. Never
+# removed: the lock is on the file, not on its name. root's alone (600): whoever
+# can read a file can lock it, and holding this one stops the agent's work.
+JOB_LOCK_FILE="${ENV_DIR}/job.lock"
+# Asking the management node for a job takes a second or two; a lock held for
+# longer than this is work under way.
+JOB_LOCK_WAIT=10
 
 say() { echo "agent installer: $*"; }
 
@@ -220,7 +233,9 @@ fi
 
 installed_version() {
     [ -x "$BINARY_PATH" ] || { echo ""; return; }
-    "$BINARY_PATH" --version 2>/dev/null | awk '{print $2}'
+    # Bounded: a binary that hangs here would leave this script holding the
+    # agent's job lock, and the agent that is running would take no more jobs.
+    timeout 10 "$BINARY_PATH" --version 2>/dev/null | awk '{print $2}'
 }
 
 # True when $1 sorts strictly before $2. sort -V, never string comparison:
@@ -403,6 +418,37 @@ agent_job_in_progress() {
     return 1
 }
 
+# Keep the agent from starting anything until this script has restarted it.
+#
+# The marker cannot do that. It is written once a job is in hand, so a job on
+# its way to the agent has none, and it is read here a second or more before the
+# restart. 1 when the agent is at work and stays so for JOB_LOCK_WAIT seconds.
+#
+# An agent from before the lock never holds it, and there the marker is all
+# there is. The same where the lock cannot be taken at all: an agent that is
+# never converged is worse than one restarted under a job.
+JOB_LOCK_HELD=0
+take_job_lock() {
+    command -v flock >/dev/null 2>&1 || return 0
+    if ! { (umask 077; : >> "$JOB_LOCK_FILE") && chmod 600 "$JOB_LOCK_FILE" && exec 8>>"$JOB_LOCK_FILE"; } 2>/dev/null; then
+        say "WARNING - ${JOB_LOCK_FILE} cannot be opened; a job that starts now may be lost to the restart"
+        return 0
+    fi
+    if flock -w "$JOB_LOCK_WAIT" 8; then
+        JOB_LOCK_HELD=1
+        return 0
+    fi
+    exec 8>&-
+    return 1
+}
+
+release_job_lock() {
+    [ "$JOB_LOCK_HELD" = "1" ] || return 0
+    flock -u 8
+    exec 8>&-
+    JOB_LOCK_HELD=0
+}
+
 agent_running() {
     if [ "$INIT_MODE" = "systemd" ]; then
         systemctl is-active --quiet "$SERVICE_NAME"
@@ -417,7 +463,18 @@ start_agent() {
     else
         pkill -x joinery-agent 2>/dev/null || true
         sleep 1
-        "$SUPERVISE_PATH"
+        "$SUPERVISE_PATH" 8>&-
+    fi
+}
+
+# The process id of this machine's own agent, empty when none runs. Asked of
+# systemd where there is one: on a Docker host the process list holds every
+# container's agent too, and the lowest id among them is anybody's.
+own_agent_pid() {
+    if [ "$INIT_MODE" = "systemd" ]; then
+        systemctl show -p MainPID --value "$SERVICE_NAME" 2>/dev/null | grep -vx 0
+    else
+        pgrep -xo joinery-agent 2>/dev/null
     fi
 }
 
@@ -434,7 +491,7 @@ start_agent() {
 # the state and curing it. The dev plane was in it, and a second installer run
 # could not tell, because from the file's point of view everything agreed.
 running_is_stale() {
-    STALE_PID="$(pgrep -x joinery-agent 2>/dev/null | head -1)"
+    STALE_PID="$(own_agent_pid)"
     [ -n "$STALE_PID" ] || return 1
     STALE_EXE="$(readlink "/proc/${STALE_PID}/exe" 2>/dev/null)" || return 1
     case "$STALE_EXE" in
@@ -571,10 +628,15 @@ EOF
 }
 
 # Decided once, before anything acts on it, so the binary pass and the restart
-# pass cannot disagree about whether a job was running.
+# pass cannot disagree about whether a job was running. The marker first: when
+# the agent's own job runs this script, its caller holds the lock, and waiting
+# for it would be waiting for ourselves.
 DEFER_TO_AGENT=0
 if agent_job_in_progress; then
     DEFER_TO_AGENT=1
+elif ! take_job_lock; then
+    DEFER_TO_AGENT=1
+    agent_job_in_progress || AGENT_JOB_LABEL="its job lock is held"
 fi
 
 if [ "$DEFER_TO_AGENT" = "1" ]; then
@@ -648,6 +710,7 @@ if agent_running; then
 fi
 
 start_agent
+release_job_lock
 sleep 2
 
 if agent_running; then
