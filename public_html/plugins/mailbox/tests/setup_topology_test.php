@@ -35,6 +35,7 @@
  *
  * Run: php tests/run.php db --filter=setup_topology
  *
+ * @version 1.6 - a record naming only the relay is a warning only where mail leaves with that name (B616)
  * @version 1.5 - the SPF term of a mail server given as an address in numbers
  * @version 1.4 - the forwarding subdomain's SPF, by who sends the forwards
  * @version 1.3 - records left behind when send protection is switched off, and the service's own signing key
@@ -400,6 +401,8 @@ try {
 	$fwd_model->set('ied_security_level', 'private');
 	$providers = array(
 		'mailgun' => array('mode' => 'provider', 'label' => 'Mailgun', 'provider_class' => 'MailgunProvider'),
+		'mailgun, then smtp' => array('mode' => 'provider', 'label' => 'Mailgun', 'provider_class' => 'MailgunProvider',
+			'smtp_fallback' => true),
 		'smtp'    => array('mode' => 'provider', 'label' => 'SMTP', 'provider_class' => 'SmtpProvider'),
 		'own'     => array('mode' => 'smtp', 'label' => 'SMTP relay', 'provider_class' => ''),
 	);
@@ -429,8 +432,14 @@ try {
 	check($r['status'] === InboundEmailSetupCheck::PASS && $r['planned'] === '' && !$blocks_key_removal($r),
 		'Mailgun behind a relay sends with its own return address: nothing is asked for or planned', $r['summary']);
 	$r = $fwd('mailgun', $old);
+	check($r['status'] === InboundEmailSetupCheck::PASS && $r['planned'] === '',
+		'a record naming only the relay touches no mail there: no warning', $r['summary']);
+	$r = $fwd('mailgun, then smtp', $old);
 	check($r['status'] === InboundEmailSetupCheck::WARN && !$blocks_key_removal($r) && strpos($r['fix']['text'], 'Remove') === 0,
-		'a record naming only the relay is one to remove', $r['summary']);
+		'with a retry over SMTP set up, that retry is refused: the record is one to remove', $r['summary']);
+	$r = $fwd('own', $old);
+	check($r['status'] === InboundEmailSetupCheck::WARN && strpos($r['fix']['text'], 'Remove') === 0,
+		'a service whose addresses are not known sends with our name: the record is one to remove', $r['summary']);
 
 	$smtp_before = harness_settings_snapshot();
 	harness_set_setting_mem('smtp_host', 'smtp.custom.example');

@@ -83,6 +83,7 @@
  * dedup return adopts from the raw in hand, storeDirectMessage's from the
  * delivered parts. See AttachmentByteCustody.
  *
+ * @version 1.69 - describeRelay() says whether a failed forward is retried over SMTP (B616)
  * @version 1.68 - a raw copy that may be cut short is not used up: neither read for the attachments nor deleted
  *   (rawFallsShort()); a listed attachment that is not in a whole one stays listed when the list is written again (B499)
  * @version 1.67 - a listed attachment that is certainly not in its raw copy no longer keeps a sealed message waiting:
@@ -3525,18 +3526,19 @@ class InboundEmailRouter {
 	/**
 	 * Describe the resolved forwarding relay for status display (Setup tab).
 	 * Returns ['mode' => 'provider'|'smtp', 'label' => string,
-	 * 'provider_class' => string] — provider_class is the EmailServiceProvider
-	 * class name behind the relay ('' on the SMTP path), which callers use for
-	 * per-domain lookups like relaySpfMechanism().
+	 * 'provider_class' => string, 'smtp_fallback' => bool] — provider_class is
+	 * the EmailServiceProvider class name behind the relay ('' on the SMTP path),
+	 * which callers use for per-domain lookups like relaySpfMechanism();
+	 * smtp_fallback is whether what the provider fails is retried over SMTP.
 	 */
 	public function describeRelay() {
 		$provider = $this->resolveRelayProvider();
 		if ($provider instanceof RawMessageRelay) {
 			$class = get_class($provider);
 			return array('mode' => 'provider', 'label' => $class::getLabel(),
-				'provider_class' => $class);
+				'provider_class' => $class, 'smtp_fallback' => $this->smtpFallbackAvailable($provider));
 		}
-		return array('mode' => 'smtp', 'label' => 'SMTP relay', 'provider_class' => '');
+		return array('mode' => 'smtp', 'label' => 'SMTP relay', 'provider_class' => '', 'smtp_fallback' => false);
 	}
 
 	/**

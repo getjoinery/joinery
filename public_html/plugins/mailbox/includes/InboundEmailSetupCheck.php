@@ -33,6 +33,8 @@
  * not in front, and the checklist walks the mail back here. Topology is
  * deployment-level; security level is per-domain.
  *
+ * @version 1.96 - a forwarding SPF record naming only the relay is no warning where the service sends with its own return
+ *                address and no SMTP retry is set up: no mail leaves with that name (B616)
  * @version 1.95 - and those with an attachment a pass could not seal (B585)
  * @version 1.94 - a gone relay's old name that points at this server's IPv6 address is mail that comes here too (B528)
  * @version 1.93 - and the messages a raise to Fortress could not move, which wait for no sealing pass (B519)
@@ -4878,18 +4880,27 @@ class InboundEmailSetupCheck {
 
 	/**
 	 * The forwarding subdomain's SPF row where no record is prescribed. A record
-	 * that names the relay alone is worth removing: the relay sends nothing, and
-	 * the record's -all refuses whatever does.
+	 * that names the relay alone refuses whatever leaves with this name, since
+	 * the relay sends nothing. Where the provider uses its own return address,
+	 * that is only a retry over SMTP; with none set up the record touches no mail.
 	 */
 	private function forwardingSpfUnneeded(string $domain, string $sub, array $plan, string $spf) {
-		if ($this->spfNamesOnlyTheRelay($spf)) {
-			return $this->r('domain.fwd_spf', $domain, 'domain', 'Forwarding subdomain SPF', self::RECOMMENDED, self::WARN,
-				$sub . ' SPF authorizes only the relay, which sends nothing: mail forwarded with this name is refused.',
-				'Record: ' . $spf, array('text' => 'Remove the TXT record at ' . $sub . '.'));
-		}
+		$only_relay = $this->spfNamesOnlyTheRelay($spf);
+		$remove = array('text' => 'Remove the TXT record at ' . $sub . '.');
 		if ($plan['prescribe'] === 'none') {
+			if ($only_relay && !empty($this->relayInfo()['smtp_fallback'])) {
+				return $this->r('domain.fwd_spf', $domain, 'domain', 'Forwarding subdomain SPF', self::RECOMMENDED, self::WARN,
+					'When ' . $plan['label'] . ' fails, forwarded mail is sent again over SMTP with this name, and ' . $sub
+						. ' SPF authorizes only the relay, which sends nothing: that mail is refused.',
+					'Record: ' . $spf, $remove);
+			}
 			return $this->r('domain.fwd_spf', $domain, 'domain', 'Forwarding subdomain SPF', self::REQUIRED, self::PASS,
 				$plan['label'] . ' sends with its own return address, so ' . $sub . ' needs no SPF record.');
+		}
+		if ($only_relay) {
+			return $this->r('domain.fwd_spf', $domain, 'domain', 'Forwarding subdomain SPF', self::RECOMMENDED, self::WARN,
+				$sub . ' SPF authorizes only the relay, which sends nothing: mail forwarded with this name is refused.',
+				'Record: ' . $spf, $remove);
 		}
 		return $this->r('domain.fwd_spf', $domain, 'domain', 'Forwarding subdomain SPF', self::RECOMMENDED, self::INFO,
 			'Forwarded mail leaves through a mail service whose addresses are not known here, so no SPF record is prescribed for '
@@ -5213,12 +5224,12 @@ class InboundEmailSetupCheck {
 
 	/**
 	 * Describe the resolved outbound relay once per run:
-	 * ['mode', 'label', 'provider_class'] from InboundEmailRouter::describeRelay(),
+	 * ['mode', 'label', 'provider_class', 'smtp_fallback'] from InboundEmailRouter::describeRelay(),
 	 * or all-empty values when the router cannot be built.
 	 */
 	private function relayInfo() {
 		if ($this->relay_info === null) {
-			$this->relay_info = array('mode' => '', 'label' => '', 'provider_class' => '');
+			$this->relay_info = array('mode' => '', 'label' => '', 'provider_class' => '', 'smtp_fallback' => false);
 			try {
 				require_once(PathHelper::getIncludePath('plugins/mailbox/includes/InboundEmailRouter.php'));
 				$this->router = new InboundEmailRouter();

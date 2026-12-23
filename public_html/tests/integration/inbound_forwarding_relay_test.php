@@ -28,6 +28,7 @@
  *
  * Run: php tests/integration/inbound_forwarding_relay_test.php
  *
+ * @version 1.1 - whether what the provider fails is retried over SMTP
  * @version 1.0
  */
 
@@ -107,6 +108,12 @@ class InboundForwardingRelayTest {
 
 		$desc = $router->describeRelay();
 		$this->ok($desc['mode'] === 'provider', 'describeRelay() reports provider mode');
+
+		// A blank held in memory is looked up in the table; '0' is not, and is no host either.
+		$this->setSetting('smtp_host', '0');
+		$this->ok($router->describeRelay()['smtp_fallback'] === false, 'no SMTP host: nothing is retried over SMTP');
+		$this->setSetting('smtp_host', 'smtp.example.com');
+		$this->ok($router->describeRelay()['smtp_fallback'] === true, 'an SMTP host: what Mailgun fails is retried there');
 	}
 
 	/** Non-supporting provider → SMTP fallback (resolver returns null). */
