@@ -286,6 +286,19 @@ check($names($b['lane']) === 't1,t2' && $names($b['pool']) === 'p1' && $names($b
 $b = harness_split_batches($mixed, false);
 check(!$b['lane'] && !$b['pool'] && $names($b['serial']) === 's1,t1,p1,d1,t2' && $names($b['alone']) === 'a1,a2',
 	'with --serial or --only nothing is beside anything, and the order is kept', json_encode(array_map($names, array_diff_key($b, array('refused' => 1)))));
+// Two suites on the test database at once meet in its rows, whatever their tiers are.
+$switches = sys_get_temp_dir() . '/hc_switches_' . getmypid() . '_test.php';
+file_put_contents($switches, "<?php\nharness_test_mode();\n");
+harness_defer(function () use ($switches) { @unlink($switches); });
+$b = harness_split_batches(array($rec('s1', 'safe'), $rec($switches, 'db'), $rec('t1', 'test-db'), $rec('d1', 'db')), true);
+check($names($b['after_lane']) === $switches && $names($b['serial']) === 's1,d1' && $names($b['lane']) === 't1',
+	'a db suite that switches to the test database waits for the lane', json_encode(array_map($names, $b)));
+$b = harness_split_batches(array($rec('s1', 'safe'), $rec($switches, 'db'), $rec('d1', 'db')), true);
+check(!$b['after_lane'] && $names($b['serial']) === 's1,' . $switches . ',d1', 'and keeps its place when there is no lane');
+$b = harness_split_batches(harness_discover($public_root)['declared'], true);
+$beside = array_filter($b['serial'], function (array $d): bool { return !harness_is_shell_gate($d) && harness_on_test_database($d); });
+check(count($b['after_lane']) > 10 && !$beside, 'no suite of the estate is beside the lane on its database',
+	count($b['after_lane']) . ' wait; beside it: ' . $names($beside));
 $b = harness_split_batches(array($rec('a1', 'test-db', false, true), $rec('s1', 'safe')), true);
 check(!$b['lane'] && $names($b['serial']) === 's1' && $names($b['alone']) === 'a1', 'a run whose only test-db suite runs alone starts no lane');
 $b = harness_split_batches(array($rec('t1', 'test-db'), $rec('t2', 'test-db')), true);

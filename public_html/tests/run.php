@@ -42,7 +42,8 @@
  * DbConnector::set_test_mode() to the copied test database, so the two lanes
  * share nothing that is written (harness_finish() enforces the switch — a
  * test-db suite that never enters test mode fails its own run). The suites stay
- * serial INSIDE the lane; two of them concurrently would race on the copy.
+ * serial INSIDE the lane; two of them concurrently would race on the copy. A
+ * suite of another tier that switches to the copy runs once the lane has ended.
  * `parallel: true` suites run three at a time in a pool: the PHP ones before
  * the serial batch, the shell gates beside it (tests/lib/batches.php).
  * --serial forces the fully serial order, for debugging and as the fallback.
@@ -657,7 +658,7 @@ if ($tier_arg !== 'deploy' && count($to_run) > $gate_cutoff) {
 $test_db_refresh = '';
 $uses_test_db = false;
 foreach ($to_run as $d) {
-	if ($d['meta']['tier'] === 'test-db' || preg_match('/\b(?:harness_test_mode|set_test_mode)\s*\(/', (string)file_get_contents($d['path']))) {
+	if (harness_on_test_database($d)) {
 		$uses_test_db = true;
 		break;
 	}
@@ -887,6 +888,8 @@ if (!$lane_tests) {
 		if (!$want_json) print_human_line($r, $ROOT, 'test-db');
 	}
 }
+// The lane has ended, so its database is free for the suites of other tiers that use it.
+run_batches(array(), array(), $batches['after_lane'], $ROOT, $timeout_override, $suite_done, function () {});
 // A pass on a worker's empty tables that checked less than the suite can says too
 // little. It runs again on the site's database, and that result is the one kept.
 $checked_less = coverage_checked_less($results, coverage_map_load($ROOT), $ROOT);

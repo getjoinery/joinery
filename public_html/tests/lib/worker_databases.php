@@ -66,7 +66,7 @@ function worker_database_fits(array $d, $source) {
 	return in_array($meta['tier'], array('safe', 'db'), true) && !harness_is_shell_gate($d)
 		&& empty($d['_in_place']) && empty($d['_web']) && empty($meta['alone']) && empty($meta['parallel'])
 		&& !array_intersect(array('site-data', 'root'), $meta['needs'] ?? array())
-		&& !preg_match('/\b(?:harness_test_mode|set_test_mode)\s*\(/', $source);
+		&& !harness_switches_database($source);
 }
 
 /**

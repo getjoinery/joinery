@@ -5,8 +5,8 @@
  * The runner's order: the test-db lane starts in its own process. Beside it the
  * pool runs, first its PHP suites, then its shell gates; the serial batch
  * starts when the last PHP suite of the pool has ended, and the shell gates go
- * on beside it. The lane is joined; the `alone: true` suites run last, one at a
- * time.
+ * on beside it. The lane is joined; then come the suites of another tier that
+ * use the lane's database; the `alone: true` suites run last, one at a time.
  *
  * In a private copy most database suites leave the serial batch: each runs on a
  * worker's own database (tests/lib/worker_databases.php), beside everything else
@@ -16,6 +16,8 @@
  * to, so those two never meet. A pooled shell gate works in a scratch folder
  * with stand-ins for the services it calls, and shares neither.
  *
+ * @version 1.2 - a suite of another tier that switches to the test database waits for the lane,
+ *                which is on that database: two of them met in a plugin sync
  * @version 1.1 - pooled shell gates are a batch of their own, beside the serial batch;
  *                harness_next_gate(): one gate that builds with cargo at a time;
  *                run_batches() runs them
@@ -32,20 +34,33 @@ const HARNESS_ONE_AT_A_TIME_NEEDS = array('rust');
 /** How many `parallel: true` suites run at once, beside the test-db lane and the serial batch. */
 const PARALLEL_WIDTH = 3;
 
+/** Does a suite with this source switch to the site's test database? */
+function harness_switches_database(string $source): bool {
+	return (bool)preg_match('/\b(?:harness_test_mode|set_test_mode)\s*\(/', $source);
+}
+
+/** Is this suite on the site's test database, by its tier or by what its file says? */
+function harness_on_test_database(array $d): bool {
+	return $d['meta']['tier'] === 'test-db'
+		|| (is_file($d['path']) && harness_switches_database((string)file_get_contents($d['path'])));
+}
+
 /**
  * Split the selected suites into the runner's batches. Each keeps the order it
  * was given. The lane is empty when nothing would run beside it: its suites
- * are then in the serial batch, in their place.
+ * are then in the serial batch, in their place, and so are the ones that would
+ * have waited for it.
  *
  * @param array $records discovery records, each with its parsed header in 'meta'
  * @param bool $beside may suites run beside each other in this run (false for --serial and --only)
- * @return array{lane: array, pool: array, gates: array, serial: array, alone: array, refused: array}
+ * @return array{lane: array, pool: array, gates: array, serial: array, after_lane: array, alone: array, refused: array}
+ *         after_lane holds the suites of another tier that use the lane's database;
  *         pool holds the pooled PHP suites and gates the pooled shell gates, in the order
  *         harness_order_gates() gives; refused holds [record, reason] pairs: a header that
  *         asks for what it may not have
  */
 function harness_split_batches(array $records, bool $beside): array {
-	$out = array('lane' => array(), 'pool' => array(), 'gates' => array(), 'serial' => array(), 'alone' => array(), 'refused' => array());
+	$out = array('lane' => array(), 'pool' => array(), 'gates' => array(), 'serial' => array(), 'after_lane' => array(), 'alone' => array(), 'refused' => array());
 	$rest = array();
 	foreach ($records as $d) {
 		$meta = $d['meta'];
@@ -68,6 +83,8 @@ function harness_split_batches(array $records, bool $beside): array {
 			$out['lane'][] = $d;
 		} elseif ($beside && !empty($d['meta']['parallel'])) {
 			$out[harness_is_shell_gate($d) ? 'gates' : 'pool'][] = $d;
+		} elseif ($has_lane && !harness_is_shell_gate($d) && harness_on_test_database($d)) {
+			$out['after_lane'][] = $d;
 		} else {
 			$out['serial'][] = $d;
 		}

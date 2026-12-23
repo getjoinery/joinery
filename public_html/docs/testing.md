@@ -138,8 +138,9 @@ inside it. The overlap is safe because those suites write only to the copied
 test database — every write goes through `DbConnector::set_test_mode()`, and
 `harness_finish()` fails any `test-db`-tier suite whose process never entered
 test mode, so the isolation is enforced rather than assumed. The suites stay
-serial *within* the lane (they share the copy), lane results carry a
-`[test-db]` tag in the output, and a lane failure — including a crash of the
+serial *within* the lane (they share the copy). A suite of another tier that
+switches to the copy (`harness_test_mode()`) runs once the lane has ended. Lane
+results carry a `[test-db]` tag in the output, and a lane failure — including a crash of the
 lane worker — fails the gate. `--serial` forces the fully serial order, for
 debugging or as a fallback.
 
