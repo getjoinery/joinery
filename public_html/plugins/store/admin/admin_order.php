@@ -178,6 +178,18 @@
 								<?php endif; ?>
 								<?php endif; ?>
 
+								<?php if($order_item->refund_unsettled()): ?>
+								<div class="fs-11 text-600 mt-1">
+									The whole price went back at the payment provider.
+									<?php if(Access::decide(OrderItem::access_level('write'), $session)):
+										echo AdminPage::action_button('Take back what it gave', '/plugins/store/admin/admin_order', array(
+											'hidden' => array('action' => 'settle_refund', 'ord_order_id' => $order->key, 'odi_order_item_id' => $order_item->key),
+											'confirm' => 'End the plan and the licences this line gave its buyer?',
+										));
+									endif; ?>
+								</div>
+								<?php endif; ?>
+
 								<div class="fs-11 mt-2">
 									<?php if($order->can_write($session) && ($order->get('ord_stripe_payment_intent_id') || $order->get('ord_stripe_charge_id') || $order_item->get('odi_stripe_subscription_id'))): ?>
 									<a href="/plugins/store/admin/admin_order_refund?oi=<?php echo $order_item->key; ?>" class="me-3">[refund]</a>

@@ -30,6 +30,7 @@
  * Nothing here can stop the removal: the container is already gone. Each step
  * that fails says so in the job's notes and in the error log.
  *
+ * @version 1.4 - cancels the line that pays for the site now, which a plan change moves
  * @version 1.3 - a line the store's own refresh did not mark cancelled is ended through OrderItem::end_here_now(), which
  *                announces it
  * @version 1.2 - deletes the site's AI credit key; unspent bought credit ends with the site (specs/hosted_ai_credit.md)
@@ -70,7 +71,7 @@ class HostedHeldRemoval {
 	private static function cancel_subscription(CustomerCloudProvision $provision, ?callable $cancel): array {
 		// Only a line this site's store sold: another store's line id names
 		// somebody else's purchase here.
-		$item = $provision->local_order_item();
+		$item = $provision->paying_line();
 		if ($item === null || !$item->get('odi_is_subscription') || $item->get('odi_subscription_cancelled_time')) {
 			return array();
 		}

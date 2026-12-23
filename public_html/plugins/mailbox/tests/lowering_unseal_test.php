@@ -25,12 +25,21 @@
  *  - A lowering that was stopped: with the opened copy, raw or attachment,
  *    where the sealed one was and the row still sealed, the message reads and
  *    the next pass finishes it; a copy that is neither stays as it is (B525).
+ *  - A raise that comes after a stopped lowering, with no vault open: whatever
+ *    the lowering opened is sealed again or goes, wherever the raw copy was kept
+ *    (B573, B539), and a raw copy that may be cut short is sealed as it is, in the
+ *    owner's window (B545).
+ *  - An attachment whose recorded length is the encoded one, or whose own bytes
+ *    begin as sealed ones do, is known for the opened one (B568, B574).
+ *  - Rows from before those were said on the row are put right without a read
+ *    (B551).
  *  - Search key: aliasSealedContentActive() follows actual sealed content.
  *  - Lowering receipt render: progress/locked/completed/others variants.
  *  - mailbox/unseal_batch action refusals.
  *
  * Run: php tests/run.php db --filter=lowering_unseal
  *
+ * @version 1.7 - a raise settles what a stopped lowering left; rows put right without a read
  * @version 1.6 - an attachment sealed in the browser's format that is as long as its recorded size; a raise after a stop
  * @version 1.5 - a lowering that was stopped
  * @version 1.4 - sealed raw copies in the row, on disk and in the file store
@@ -424,6 +433,11 @@ try {
 		$dek = $crypto->openItemDek((string)lu_row($id)['iem_sealed_key'], vault_fixture_key($owner_kp['secret']));
 		$keep_raw($id, $where, $crypto->sealField($original, $dek, InboundEmailMessage::rawAd($id)), true);
 		RawMessageStore::write($id, $original);   // stopped here: the row was not told
+		$source = InboundEmailMessage::rawAd($id);
+		check(SealedEgressGuard::isolate(function () use ($id, $reads, $source, $original) {
+			return $reads($id) === $original && in_array($source, SealedEgressGuard::sources(), true);
+		}), 'its copy in ' . $where . ', opened or not, is guarded as sealed mail (B584)');
+		InboundEmailMessage::updateColumns($id, array('iem_raw_sealed' => true));
 		check(!empty(lu_row($id)['iem_raw_sealed']) && $reads($id) === $original,
 			'its sealed copy in ' . $where . ', stopped once the opened one was written: the message reads', $reads($id));
 	}
@@ -500,6 +514,200 @@ try {
 	file_put_contents($path . '.0a1b2c3d.part', 'Subject: ano');
 	RawMessageStore::remove(array('driver' => 'local', 'key' => RawMessageStore::keyFor($stopped['a file'])));
 	check(!glob($path . '*'), 'and what a stopped write leaves goes with the message\'s copy', json_encode(glob($path . '*')));
+	file_put_contents($path . '.0a1b2c3d.part', 'Subject: ano');
+	touch($path . '.0a1b2c3d.part', time() - 90000);
+	file_put_contents($path . '.1a1b2c3d.part', 'Subject: ano');
+	$done = InboundEmailMessage::purgeStoppedWrites();
+	check(!is_file($path . '.0a1b2c3d.part') && is_file($path . '.1a1b2c3d.part') && $done['removed'] > 0,
+		'or a day later, by the daily task; one that may still be written stays', json_encode($done));
+	unlink($path . '.1a1b2c3d.part');
+
+	// -----------------------------------------------------------------------
+	section('a raise after a lowering that was stopped, no vault open (B573)');
+
+	$dom5 = new InboundEmailDomain(NULL);
+	$dom5->set('ied_domain', 'lu5-' . bin2hex(random_bytes(3)) . '.example');
+	$dom5->set('ied_is_enabled', true);
+	$dom5->set('ied_security_level', InboundEmailDomain::LEVEL_PRIVATE);
+	$dom5->save();
+	$dom5->load();
+	harness_register_row('ied_inbound_email_domains', 'ied_inbound_email_domain_id', intval($dom5->key));
+	$box5 = lu_alias(intval($dom5->key), 'mine5', $owner_id);
+	$mine5 = 'mine5@' . $dom5->get('ied_domain');
+	$level5 = function (string $level) use (&$dom5) {
+		$dom5->set('ied_security_level', $level);
+		$dom5->save();
+		$dom5 = new InboundEmailDomain(intval($dom5->key), TRUE);
+	};
+	$dek_of = function (int $id) use ($crypto, $owner_kp): string {
+		return $crypto->openItemDek((string)lu_row($id)['iem_sealed_key'], vault_fixture_key($owner_kp['secret']));
+	};
+	/** A sealed message on the fifth domain. */
+	$sealed_message = function () use (&$dom5, $box5, $mine5, $original): int {
+		$id = lu_message(intval($dom5->key), intval($box5->key), 'inbound', 'with a list', 'the words', $mine5);
+		InboundEmailMessage::updateColumns($id, array('iem_size_bytes' => strlen($original)));
+		mailbox_protection_seal_batch($dom5, 200);
+		$path = RawMessageStore::localPathForKey(RawMessageStore::keyFor($id));
+		harness_defer(function () use ($path) { if (is_file($path)) { unlink($path); } });
+		return $id;
+	};
+	/** Its attachment, kept as $bytes; $set = columns of the row. */
+	$attach = function (int $id, string $bytes, array $set) use ($owner_id): InboundMessageAttachment {
+		$f = File::createFromBytes($bytes, 'note.txt', 'text/plain', $owner_id, array('fil_private' => true));
+		harness_register_model('File', intval($f->key));
+		$att = new InboundMessageAttachment(NULL);
+		foreach ($set + array('ima_iem_inbound_email_message_id' => $id, 'ima_filename' => 'note.txt', 'ima_content_type' => 'text/plain',
+				'ima_mime_part' => '2', 'ima_size_bytes' => strlen($bytes), 'ima_fil_file_id' => intval($f->key), 'ima_is_sealed' => true) as $column => $value) {
+			$att->set($column, $value);
+		}
+		$att->save();
+		harness_register_row('ima_inbound_message_attachments', 'ima_inbound_message_attachment_id', intval($att->key));
+		return $att;
+	};
+	$path_of = function (int $id): string { return RawMessageStore::localPathForKey(RawMessageStore::keyFor($id)); };
+	/** How a lowering says that it has begun, on a row it did not finish. */
+	$begun = function (int $id) {
+		InboundEmailMessage::updateColumns($id, array('iem_unseal_attempt_time' => gmdate('Y-m-d H:i:s', time() - MailboxUnsealConvergence::RETRY_SECONDS - 1)));
+	};
+	// Sealed first, all of them: the pass that seals one settles any that a lowering began.
+	$half = array();
+	foreach (array('the row', 'a file', 'the file store', 'not said yet', 'said') as $what) { $half[$what] = $sealed_message(); }
+	$untouched = $sealed_message();
+	foreach (array('the row', 'a file', 'the file store') as $where) {
+		$id = $half[$where];
+		$keep_raw($id, $where, $crypto->sealField($original, $dek_of($id), InboundEmailMessage::rawAd($id)), false);
+		RawMessageStore::write($id, $original);
+		$begun($id);
+	}
+	// One attachment opened, the row still saying it is sealed; one opened, and said.
+	$half_atts = array();
+	foreach (array('not said yet' => true, 'said' => false) as $what => $flag) {
+		$half_atts[$what] = $attach($half[$what], $att_plain, array('ima_is_sealed' => $flag));
+		$begun($half[$what]);
+	}
+	$sealed_still = $crypto->sealField($att_plain, $dek_of($untouched), InboundEmailMessage::attachmentAd($untouched, '2'));
+	$untouched_att = $attach($untouched, $sealed_still, array('ima_size_bytes' => strlen($att_plain)));
+	$begun($untouched);
+
+	VaultUnlock::lockAll($owner_id);
+	check(mailbox_protection_backlog_count(intval($dom5->key)) === 6, 'all six are counted: the row says that a lowering began', (string)mailbox_protection_backlog_count(intval($dom5->key)));
+	$res = mailbox_protection_seal_batch($dom5, 200);
+	check($res['remaining'] === 0, 'one pass settles them, no vault open', json_encode($res));
+	foreach (array('the row', 'the file store') as $where) {
+		$r = lu_row($half[$where]);
+		$sealed_copy = $where === 'the row' ? (string)$r['iem_raw_message'] : (string)($store->objects['lu/' . RawMessageStore::keyFor($half[$where])] ?? '');
+		check(!is_file($path_of($half[$where])) && !empty($r['iem_raw_sealed']) && strpos($sealed_copy, 'v1.aead.') === 0,
+			'the raw copy in ' . $where . ': the opened file is gone, and the row names the sealed one', json_encode(array(is_file($path_of($half[$where])), $r['iem_raw_sealed'])));
+	}
+	$r = lu_row($half['a file']);
+	$from_raw = (new MultiInboundMessageAttachment(array('message_id' => $half['a file'], 'file_backed' => true)))->first();
+	check(!is_file($path_of($half['a file'])) && (string)$r['iem_raw_storage_key'] === '' && $from_raw && $from_raw->get('ima_filename') === 'list.csv',
+		'the raw copy in a file, opened in its place: its attachment is taken out, sealed, and it goes');
+	foreach ($half_atts as $what => $att) {
+		$old_file = intval($att->get('ima_fil_file_id'));
+		$att = new InboundMessageAttachment(intval($att->key), TRUE);
+		$f = new File(intval($att->get('ima_fil_file_id')), TRUE);
+		harness_register_model('File', intval($f->key));
+		$stored = (string)$f->read_bytes('original');
+		check(intval($f->key) !== $old_file && $f->get('fil_content_sealed') && !$att->get('ima_is_sealed') && strpos($stored, $att_plain) === false,
+			'an attachment opened, ' . $what . ': stored again, sealed');
+		check(!(new MultiFile(array('fil_file_id' => $old_file)))->count(), 'and the opened file is gone');
+	}
+	$untouched_att = new InboundMessageAttachment(intval($untouched_att->key), TRUE);
+	check($untouched_att->get('ima_is_sealed') && (new File(intval($untouched_att->get('ima_fil_file_id')), TRUE))->read_bytes('original') === $sealed_still,
+		'one the lowering had not reached stays as it was');
+	check(!array_filter($half, function ($id) { return (string)lu_row($id)['iem_unseal_attempt_time'] !== ''; }), 'and no row is in doubt any more');
+
+	vault_fixture_open_window($owner_id, $owner_kp['secret']);
+	foreach (array('the row', 'the file store') as $where) {
+		check($reads($half[$where]) === $original, 'the raw copy in ' . $where . ' opens in its owner\'s window', $reads($half[$where]));
+	}
+	$files = new MailboxService(MailboxViewer::forUser($owner_id, 0));
+	foreach ($half_atts as $what => $att) {
+		$att = new InboundMessageAttachment(intval($att->key), TRUE);
+		$f = new File(intval($att->get('ima_fil_file_id')), TRUE);
+		check(SealedFileContainer::openBytes((string)$f->read_bytes('original'), $crypto->openItemDek((string)$f->get('fil_sealed_key'), vault_fixture_key($owner_kp['secret']))) === $att_plain,
+			'so does the attachment, ' . $what);
+	}
+
+	// Sealed by an earlier pass that kept a copy it might not use up (B499): the
+	// window is open now, so its key seals it.
+	$short = $sealed_message();
+	$keep_raw($short, 'a file', substr($original, 0, -20), false);
+	$res = mailbox_protection_seal_batch($dom5, 200);
+	$r = lu_row($short);
+	check($res['remaining'] === 0 && !empty($r['iem_raw_sealed']) && strpos((string)file_get_contents($path_of($short)), 'v1.aead.') === 0 && $reads($short) === substr($original, 0, -20),
+		'a raw copy that may be cut short is sealed as it is, and opens (B545)', json_encode($res) . $reads($short));
+
+	// -----------------------------------------------------------------------
+	section('an opened attachment is known for one, whatever its row and bytes look like (B568, B574)');
+
+	$odd = array(
+		'its recorded length the encoded one' => array($att_plain, array('ima_encoding' => 'base64', 'ima_size_bytes' => strlen(chunk_split(base64_encode($att_plain), 76, "\r\n")))),
+		'text that begins as sealed bytes do' => array("v1.aead. is how a sealed value begins.\n", array()),
+		'bytes that look sealed throughout' => array('v1.aead.' . base64_encode('someone else sealed this'), array()),
+	);
+	$odd_atts = array();
+	foreach ($odd as $what => $made) { $odd_atts[$what] = $attach($sealed_message(), $made[0], $made[1]); }
+	$level5(InboundEmailDomain::LEVEL_STANDARD);
+	$res = mailbox_protection_unseal_batch($dom5, $owner_id, 50);
+	check($res['own_remaining'] === 0, 'a lowering finishes every message', json_encode($res));
+	foreach ($odd_atts as $what => $att) {
+		$att = new InboundMessageAttachment(intval($att->key), TRUE);
+		check(!$att->get('ima_is_sealed') && (new File(intval($att->get('ima_fil_file_id')), TRUE))->read_bytes('original') === $odd[$what][0]
+			&& intval($att->get('ima_size_bytes')) === strlen($odd[$what][0]), $what . ': the file is as it was, its length its own', json_encode($att->get('ima_size_bytes')));
+	}
+
+	// -----------------------------------------------------------------------
+	section('rows from before a lowering said so are put right without a read (B551)');
+
+	$level5(InboundEmailDomain::LEVEL_PRIVATE);
+	$old = array();
+	foreach (array('raw' => true, 'attachment' => false) as $what => $is_raw) {
+		$old[$what] = $sealed_message();
+		if ($is_raw) {
+			$keep_raw($old[$what], 'the file store', $crypto->sealField($original, $dek_of($old[$what]), InboundEmailMessage::rawAd($old[$what])), true);
+			RawMessageStore::write($old[$what], $original);
+		} else {
+			$attach($old[$what], $att_plain, array());
+		}
+	}
+	$old['nothing wrong'] = $sealed_message();
+	check(mailbox_protection_backlog_count(intval($dom5->key)) === 0, 'raised again, neither is counted (precondition)');
+	$seen = $sealed_message();
+	$seen_att = $attach($seen, $att_plain, array());
+	check(InboundEmailMessage::openSealedAttachment(new InboundEmailMessage($seen, TRUE), $seen_att, $att_plain) === $att_plain
+		&& (string)lu_row($seen)['iem_unseal_attempt_time'] !== '', 'an opened attachment that somebody reads opens, and its message says so from then on',
+		json_encode(lu_row($seen)['iem_unseal_attempt_time']));
+	$level5(InboundEmailDomain::LEVEL_STANDARD);
+	$opened_only = array();
+	foreach (array('the row', 'the file store') as $where) {
+		$opened_only[$where] = $id = lu_message(intval($dom5->key), intval($box5->key), 'inbound', 'with a list', 'the words', $mine5);
+		$keep_raw($id, $where, $ciphers[$where], false);
+		RawMessageStore::write($id, $original);
+		InboundEmailMessage::updateColumns($id, array('iem_size_bytes' => strlen($original), 'iem_raw_sync_last_attempt' => gmdate('Y-m-d H:i:s', time() - 3600)));
+	}
+	$waits = lu_message(intval($dom5->key), intval($box5->key), 'inbound', 'with a list', 'the words', $mine5);
+	$keep_raw($waits, 'the file store', $original, false);
+	RawMessageStore::write($waits, $original);
+	touch($path_of($waits), time() - 7200);
+	InboundEmailMessage::updateColumns($waits, array('iem_size_bytes' => strlen($original), 'iem_raw_sync_last_attempt' => gmdate('Y-m-d H:i:s', time() - 3600)));
+	$ids = array_merge(array_values($old), array_values($opened_only), array($waits));
+	$righted = InboundEmailMessage::rightStoppedLowerings($ids);
+	check($righted === 4, 'four of the six are put right', (string)$righted);
+	foreach ($opened_only as $where => $id) {
+		check($names_file($id) && file_get_contents($path_of($id)) === $original, 'opened, the row naming the sealed copy in ' . $where . ': it names the opened one, the only one there is');
+	}
+	check(lu_row($waits)['iem_raw_storage_driver'] === 'cloud' && isset($store->objects['lu/' . RawMessageStore::keyFor($waits)]),
+		'a file that only waits for the backups is not taken for one');
+	check(empty(lu_row($old['raw'])['iem_raw_sealed']) && (string)lu_row($old['attachment'])['iem_unseal_attempt_time'] !== ''
+		&& !empty(lu_row($old['nothing wrong'])['iem_content_sealed']) && (string)lu_row($old['nothing wrong'])['iem_unseal_attempt_time'] === '',
+		'a sealed message says what is in doubt, and one with nothing wrong says nothing');
+	check(InboundEmailMessage::rightStoppedLowerings($ids) === 0, 'a second look finds nothing');
+	$level5(InboundEmailDomain::LEVEL_PRIVATE);
+	check(mailbox_protection_seal_batch($dom5, 200)['remaining'] === 0 && !is_file($path_of($old['raw'])) && !is_file($path_of($opened_only['the row'])),
+		'and the raise takes them all');
+	$level5(InboundEmailDomain::LEVEL_STANDARD);   // a protected mailbox would not let go of its owner
 
 	// -----------------------------------------------------------------------
 	section('lowering receipt render');

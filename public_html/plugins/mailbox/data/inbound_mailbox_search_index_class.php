@@ -24,6 +24,7 @@
  * column goes once every node reports zero
  * (specs/implemented/mailbox_search_index_blob_leak.md WP7).
  *
+ * @version 1.9 - the sweep looks in the site's own folder of working copies, and removes those of the shared name (B43)
  * @version 1.8 - the update time is stamped on every save (stamp_on_save)
  * @version 1.6 - the sweep takes SQLite's side files and a restore's orphaned `.opening.` temp too
  * @version 1.5 - sweepLegacyBlobs(): the File era's index bytes that no File
@@ -350,17 +351,10 @@ class InboundMailboxSearchIndex extends SystemBase {
 		// The working copy, SQLite's -journal/-wal/-shm beside it, and a restore's
 		// `.opening.` temp (VaultCrypto::openFieldFile) that a fatal error left
 		// behind: all plaintext, all this sweep's.
-		$files = glob('/dev/shm/mailfts_*.sqlite*');
-		if ($files === false || !count($files)) {
-			return array(
-				'removed' => $persisted['removed'] + $legacy['removed'],
-				'message' => self::sweepMessage(0, $persisted['removed'], $legacy),
-			);
-		}
-
-		$swept = 0;
-		foreach ($files as $path) {
-			if (!preg_match('/^mailfts_(\d+)\.sqlite(-journal|-wal|-shm|\.opening\.[0-9a-f]+)?$/', basename($path), $m)) {
+		$dir = MailboxIndex::workingDir();
+		$swept = self::sweepSharedNames();
+		foreach ($dir === null ? array() : (glob($dir . '/*.sqlite*') ?: array()) as $path) {
+			if (!preg_match('/^(\d+)\.sqlite(-journal|-wal|-shm|\.opening\.[0-9a-f]+)?$/', basename($path), $m)) {
 				continue; // not one of ours — leave it alone
 			}
 			// A restore finishes in seconds; a temp this old is one a fatal error
@@ -379,6 +373,25 @@ class InboundMailboxSearchIndex extends SystemBase {
 			'removed' => $swept + $persisted['removed'] + $legacy['removed'],
 			'message' => self::sweepMessage($swept, $persisted['removed'], $legacy),
 		);
+	}
+
+	/**
+	 * Copies named /dev/shm/mailfts_{uid}.sqlite, a name every site of the
+	 * machine shared, and the empty lock files beside them. Nothing opens one, whoever's window is open; each process
+	 * user removes its own (the sticky /dev/shm lets no one else), and a reboot
+	 * removes the rest.
+	 */
+	private static function sweepSharedNames(): int {
+		$euid = function_exists('posix_geteuid') ? posix_geteuid() : getmyuid();
+		$n = 0;
+		foreach (glob('/dev/shm/mailfts_*') ?: array() as $path) {
+			$st = @lstat($path);
+			if ($st !== false && $st['uid'] === $euid && ($st['mode'] & 0170000) === 0100000
+					&& preg_match('/^mailfts_\d+\.(lock|sqlite(-journal|-wal|-shm|\.opening\.[0-9a-f]+)?)$/', basename($path)) && @unlink($path)) {
+				$n++;
+			}
+		}
+		return $n;
 	}
 
 	/** What one sweep did, in the three places it can do anything. */

@@ -125,6 +125,9 @@ check($plan_value->invoke($checker, 'mail.example.test', false) === 'v=DMARC1; p
 	'under a parent that does not, the strict shape goes back to p=none as it does on a main domain');
 DnsResolver::setBackend($parent_only(array('_dmarc.mail.example.test' => $sub_strict, '_dmarc.example.test' => false)));
 check($plan_value->invoke($checker, 'mail.example.test', false) === '', 'and with the parent unreadable the record is left out of the plan');
+DnsResolver::setBackend($parent_only(array('_dmarc.shop.me.uk' => 'v=DMARC1; p=reject; psd=n; rua=mailto:owner@shop.me.uk')));
+check($plan_value->invoke($checker, 'mail.shop.me.uk', false) === 'v=DMARC1; p=reject; rua=mailto:postmaster@mail.shop.me.uk,mailto:owner@shop.me.uk',
+	'under a suffix of two names the parent\'s record is found too, and what it says of itself is not copied (B605)', $plan_value->invoke($checker, 'mail.shop.me.uk', false));
 DnsResolver::setBackend($parent_only(array()));
 check($plan_value->invoke($checker, 'mail.example.test', false) === 'v=DMARC1; p=none; rua=mailto:postmaster@mail.example.test',
 	'with no record on either name the plan writes its own');

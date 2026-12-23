@@ -306,6 +306,35 @@ check(count($new) === 1 && abs((int)$new[0]['expires'] - (time() + 30 * 86400)) 
 	count($new) ? (string)((int)$new[0]['expires'] - time()) : 'none');
 
 // ---------------------------------------------------------------------------
+section('A password sign-in in progress is not replaced by the remembered account');
+
+// Somebody signs in to a second account in a browser that remembers the first,
+// and both owe a code: the code they are asked for is the second account's.
+$second = make_user('2fadivert_b');
+$second_secret = 'KRSXG5CTMVRXEZLU';
+$second->enable_totp($second_secret);
+$both_raw = bin2hex(random_bytes(32));
+User::updateColumns((int)$user->key, array('usr_totp_last_used_step' => null, 'usr_remember_tokens' => json_encode(array(array(
+	'hash' => hash('sha256', $both_raw), 'expires' => time() + 3600, 'created' => time())))));
+$user->load();
+$jar = harness_jar_new();
+$form = harness_request('GET', '/login', array('jar' => $jar, 'accept' => null));
+$token = preg_match('/name="_csrf_token"[^>]*value="([^"]+)"/', (string)$form['body'], $m) ? html_entity_decode($m[1]) : '';
+$r = harness_request('POST', '/login', array('jar' => $jar, 'encode' => 'form', 'accept' => null,
+	'body' => array('email' => $second->get('usr_email'), 'password' => 'TestPassword_2fadivert_b', '_csrf_token' => $token)));
+check(strpos((string)$r['redirect_url'], '/verify-totp') !== false, 'the password is accepted and a code is asked for',
+	'status ' . $r['status'] . ' -> ' . $r['redirect_url']);
+// The remembered cookie comes along on every request from here on.
+harness_request('GET', '/no-such-page-divert-test', array('cookies' => 'tt=' . $both_raw, 'jar' => $jar, 'accept' => null));
+$r = harness_request('POST', '/verify-totp', array('cookies' => 'tt=' . $both_raw, 'jar' => $jar, 'encode' => 'form',
+	'body' => array('totp_code' => \OTPHP\TOTP::createFromSecret($second_secret)->at(time()))));
+check(in_array($r['status'], array(301, 302, 303), true) && strpos((string)$r['redirect_url'], '/verify-totp') === false && strpos((string)$r['redirect_url'], '/login') === false,
+	'its code is the one that counts', 'status ' . $r['status'] . ' -> ' . $r['redirect_url']);
+$r = harness_request('GET', '/profile/account_edit', array('cookies' => 'tt=' . $both_raw, 'jar' => $jar, 'accept' => null));
+check($r['status'] === 200 && strpos($r['body'], (string)$second->get('usr_email')) !== false && strpos($r['body'], (string)$user->get('usr_email')) === false,
+	'and the browser is signed in as the account whose password was typed', 'status ' . $r['status'] . ' -> ' . $r['redirect_url']);
+
+// ---------------------------------------------------------------------------
 section('Disabling an account signs out its remembered browsers for good');
 
 $gone = make_user('2fadisable');

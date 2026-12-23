@@ -43,6 +43,8 @@
  * unsigned events and would duplicate a decision the provider already makes
  * with better information.
  *
+ * @version 1.19 - each pass first moves a row to the line a plan change put in its line's place
+ *                 (HostedTrialSignals::follow_plan_change)
  * @version 1.18 - a trial length that is no whole number is none
  * @version 1.17 - each pass starts the wind-down of a running site whose subscription is recorded as over and whose
  *                 announcement was lost (HostedTrialSignals::start_if_ended)
@@ -165,6 +167,7 @@ class HostedTrialWatch {
 			$this->open_row($provision, self::trial_days());
 			return 1;
 		}
+		$changed = (int)HostedTrialSignals::follow_plan_change($trial);
 		if ((string)$trial->get('htr_state') === HostedTrial::STATE_SHUTDOWN) {
 			// A held site a person brought back is subscribed again once its
 			// host has started it (HostedLateReturn).
@@ -173,12 +176,11 @@ class HostedTrialWatch {
 			}
 			// Nor is it pruned while its host is starting it.
 			if (HostedLateReturn::open_start_job($provision) !== null) {
-				return 0;
+				return $changed;
 			}
-			return $this->prune_shelf_if_due($provision, $trial);
+			return $changed + $this->prune_shelf_if_due($provision, $trial);
 		}
 
-		$changed = 0;
 		// Before anything reads it: a month rolls whether or not a webhook
 		// arrives to notice it, and a banner showing last month's sends against
 		// this month's allowance is wrong for the whole of a quiet first week.
@@ -216,7 +218,7 @@ class HostedTrialWatch {
 		$trial->set('htr_cvp_customer_cloud_provision_id', (int)$provision->key);
 		// The paying line only when this site's store sold it: the store's
 		// signals find the row by it, and another store's id is not one of ours.
-		$paying = $provision->local_order_item();
+		$paying = $provision->paying_line();
 		$trial->set('htr_external_order_item_id', $paying !== null ? (int)$paying->key : null);
 		if ($trial_days > 0) {
 			$trial->set('htr_state', HostedTrial::STATE_TRIAL);
@@ -244,7 +246,7 @@ class HostedTrialWatch {
 	private function trial_end_for($provision, int $days): string {
 		// The store lives on another site in some deployments. The configured
 		// length is the answer then, and it is a good one.
-		$item = $provision->local_order_item();
+		$item = $provision->paying_line();
 		if ($item !== null) {
 			$end = trim((string)$item->get('odi_subscription_period_end'));
 			if ($end !== '') {

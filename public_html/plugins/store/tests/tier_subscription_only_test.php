@@ -245,6 +245,11 @@ $change2->set('ord_total_cost', 5);
 $change2->save();
 $newer_tier = $line_on($change2, $tier_product);
 check($ids_now() === array($newer_tier, $cart_host), 'and after a second change, still the hosting line');
+$second_host = $line_on($change2, $hosting_product);
+$in_place_of = function (int $line_id): int { $l = StripeHelper::replacing_line(new OrderItem($line_id, TRUE)); return $l ? (int)$l->key : 0; };
+check($in_place_of($cart_tier) === $newer_tier && $in_place_of($new_tier) === $newer_tier,
+	'what stands in a replaced tier line\'s place is the tier line, not a newer line for something else', json_encode(array($in_place_of($cart_tier), $newer_tier, $second_host)));
+check($in_place_of($newer_tier) === 0 && $in_place_of($cart_host) === 0, 'and nothing stands in a current line\'s');
 
 section('The order a plan change makes says which side of Stripe it was paid on');
 /** Stripe, answering what a plan change asks: the price, the subscription, its new price. */

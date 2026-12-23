@@ -833,7 +833,7 @@ if ($cool_rule !== '') {
     }
 }
 
-foreach (array('default_virtualhost.conf' => '2.15', 'default_proxy_vhost.conf' => '1.06') as $tpl => $ver) {
+foreach (array('default_virtualhost.conf' => '2.15', 'default_proxy_vhost.conf' => '1.07') as $tpl => $ver) {
     $t = (string)file_get_contents($tools_dir . '/' . $tpl);
     check(strpos($t, '#Version ' . $ver) === 0, "$tpl is $ver");
     preg_match_all('/<VirtualHost [^>]*:443>(.*?)<\/VirtualHost>/s', $t, $hosts);
@@ -845,11 +845,11 @@ foreach (array('default_virtualhost.conf' => '2.15', 'default_proxy_vhost.conf' 
     check(strpos($w, 'SSLCertificateFile ${JOINERY_CERT_DIR_{{SITE_NAME}}}/fullchain.pem') !== false
         && strpos($w, 'SSLCertificateKeyFile ${JOINERY_CERT_DIR_{{SITE_NAME}}}/privkey.pem') !== false,
         "$tpl www :443 carries the same certificate paths as the apex");
-    // The same TLS policy as its own template's apex block: the bare-metal
-    // template states one, the proxy template inherits Apache's; www matches
-    // whichever its apex does.
+    // Both templates state one TLS policy, on the apex and on www (B608).
     foreach (array('SSLProtocol', 'SSLCipherSuite', 'SSLHonorCipherOrder', 'SSLSessionTickets') as $directive) {
         preg_match('/^\s*' . $directive . ' .*$/m', $a, $am); preg_match('/^\s*' . $directive . ' .*$/m', $w, $wm);
+        preg_match('/^\s*' . $directive . ' .*$/m', (string)file_get_contents($tools_dir . '/default_virtualhost.conf'), $stated);
+        check(trim($am[0] ?? '') !== '' && trim($am[0]) === trim($stated[0] ?? ''), "$tpl states the one $directive", trim($am[0] ?? '(none)'));
         check(trim($am[0] ?? '') === trim($wm[0] ?? ''), "$tpl www :443 states the same $directive as the apex", trim($am[0] ?? '(none)') . ' vs ' . trim($wm[0] ?? '(none)'));
     }
     check(preg_match('/^\s*Redirect 308 \/ https:\/\/\{\{DOMAIN_NAME\}\}\/\s*$/m', $w) === 1, "$tpl www :443 answers only with a 308 to the apex, path preserved");
@@ -3920,7 +3920,7 @@ check(is_file($history_dir . '/default_proxy_vhost-1.03.conf'),
 	'vhost_history carries proxy 1.03 so a Docker host\'s vhosts adopt before 1.04 is applied');
 check(is_file($history_dir . '/default_proxy_vhost-1.04.conf'),
 	'vhost_history carries proxy 1.04 so a Docker host\'s vhosts adopt before 1.05 is applied');
-check(is_file($history_dir . '/default_proxy_vhost-1.05.conf'), 'and proxy 1.05');
+check(is_file($history_dir . '/default_proxy_vhost-1.05.conf') && is_file($history_dir . '/default_proxy_vhost-1.06.conf'), 'and proxy 1.05 and 1.06');
 
 // The gate exists and is declared, so the runner runs it.
 $hk_gate = PathHelper::getIncludePath('tests/integration/host_housekeeping_gate.sh');

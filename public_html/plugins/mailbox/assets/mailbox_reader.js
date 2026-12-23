@@ -1,5 +1,8 @@
 /*
  * Mailbox Reader — vanilla-JS Gmail-style inbox over the scoped AJAX endpoints.
+ * @version 3.28 - a draft's file is sent as one whose words are saved already, so an upload that ends late puts no older
+ *   words back (B549); a page left while its message is on its way asks first, and saves that message as a draft only when
+ *   it does go (B547); the sender card is the open conversation's, in whatever order the answers come (B537)
  * @version 3.27 - a conversation that loads late takes nothing over: another conversation, a draft or a list opened
  *   meanwhile stays, and so does a message begun while it loaded (B527)
  * @version 3.26 - a draft being opened is shown only while it is still what the writer went to: a compose, a conversation
@@ -4550,6 +4553,7 @@
 
 	// ---- contact panel (§ Phase 5) ----
 	var contextCache = {}; // message_id -> payload, per session
+	var contextAsk = 0;    // counts what the panel was last given to show: an answer asked for before that is not painted
 
 	// ---- the right column ----
 	//
@@ -4609,6 +4613,7 @@
 		var panel = peopleSlot();
 		if (!panel) return;
 		if (!CFG.canSeeContext) { hidePeoplePanel(); return; }
+		contextAsk++;
 		var target = lastInboundOrLast(messages);
 		// Nothing to say about a counterparty here (no message, mail belonging to no
 		// mailbox, or a discarded conversation the endpoint declines to describe):
@@ -4621,18 +4626,23 @@
 	}
 
 	function fetchSenderContext(mid) {
+		var ask = contextAsk;
+		// Emptied meanwhile (a lock, a contact added): this answer is from before.
+		var cache = contextCache;
 		joineryApi.post(CFG.senderContextUrl, { message_id: String(mid) }).then(function (data) {
 			data = data || {};
+			var shown = ask === contextAsk;
 			// An end-to-end message's addresses open only here, so the server has
 			// no one to describe.
-			if (data.locked || data.fortress) { hidePeoplePanel(); return; }
-			contextCache[mid] = data;
-			renderSenderContext(data);
-		}).catch(function () { hidePeoplePanel(); });
+			if (data.locked || data.fortress) { if (shown) hidePeoplePanel(); return; }
+			cache[mid] = data;
+			if (shown) renderSenderContext(data);
+		}).catch(function () { if (ask === contextAsk) hidePeoplePanel(); });
 	}
 
 	/** Nothing to say about a person here — this panel steps out of the column. */
 	function hidePeoplePanel() {
+		contextAsk++;
 		var panel = peopleSlot();
 		if (!panel) return;
 		panel.hidden = true;
@@ -5116,6 +5126,7 @@
 			hidePeoplePanel();
 			return;
 		}
+		contextAsk++;
 		panel.hidden = false;
 		renderContactsPanel();
 	}
@@ -5629,10 +5640,11 @@
 
 	// Persist the current compose as a draft: the words first, then each new file
 	// in a save of its own, so a file the server refuses costs neither the words
-	// nor the other files. sync=true is the beforeunload save: the words alone, by
-	// a keepalive fetch (its body is capped at about 64 KB). cb runs when it is
-	// done, with whether the words were saved.
-	// Only one save of a compose runs at a time, and none beside its send.
+	// nor the other files. sync=true is the save made as the page goes: the words
+	// alone, by a keepalive fetch (its body is capped at about 64 KB). cb runs when
+	// it is done, with whether the words were saved.
+	// Only one save of a compose runs at a time, and none beside its send, but for
+	// that one: what runs then may be cut off with the page.
 	// leaving=true is the last one it gets (saveOnLeaving): it follows a save still
 	// running, for what was written since that began, on the same draft and without
 	// the files that one stored; and it follows a send, saving nothing if that went.
@@ -5668,6 +5680,8 @@
 			words.forEach(function (w) { body.append(w[0], w[1]); });
 			appendParts(body, some);
 			if (d.id) body.append('draft_id', String(d.id));
+			// Its words were saved before it, and newer ones may be by the time it is up.
+			if (some.length) body.append('words_saved', '1');
 			return window.joineryApi.postForm(CFG.draftSaveUrl, body, { keepalive: !!sync }).then(function (data) {
 				if (!data || !data.draft_id) throw new Error((data && data.message) || 'the server did not confirm it');
 				d.id = data.draft_id;
@@ -6771,14 +6785,19 @@
 		});
 
 		// Last-ditch save when the page is being torn down mid-compose.
+		var saveOnGoing = function () {
+			if (state.draftDirty && hasComposeContent()) autosaveDraft(true);
+		};
 		window.addEventListener('beforeunload', function (e) {
-			if (state.draftDirty && hasComposeContent()) {
-				autosaveDraft(true);
-			}
-			// A message whose compose was left is still on its way and would be cut
-			// off: the browser asks before it goes.
-			if (saveChains.some(function (c) { return c.send; })) e.preventDefault();
+			// A message still on its way, its compose open or left, would be cut
+			// off: the browser asks before the page goes. Nothing is saved for the
+			// open one yet: a writer who stays would find a draft beside the letter.
+			if (composeSend || saveChains.some(function (c) { return c.send; })) e.preventDefault();
+			if (!composeSend) saveOnGoing();
 		});
+		// Gone all the same: that message may not have reached the server, so its
+		// words are kept, even if it did and the draft is one too many.
+		window.addEventListener('pagehide', function () { if (composeSend) saveOnGoing(); });
 
 		// Rich-text toolbar: mousedown-preventDefault keeps the caret/selection in the
 		// editor while a button is pressed, so execCommand acts on the right range.

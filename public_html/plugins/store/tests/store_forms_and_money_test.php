@@ -313,9 +313,27 @@ check($dollars === array(), 'no page of the store, the events or the DNS plugin 
 // ---------------------------------------------------------------------------
 section('The Stripe orders page: each charge in its own currency');
 
-/** Stripe, answering the list of charges. */
+/** Stripe, answering the list of charges, and a member's invoices with the disputes on them. */
 class SfmStripe implements \Stripe\HttpClient\ClientInterface {
+	public static $disputes_down = false;
 	public function request($method, $absUrl, $headers, $params, $hasFile, $apiMode = 'v1') {
+		$path = (string)parse_url($absUrl, PHP_URL_PATH);
+		if ($path === '/v1/invoices') {
+			$invoices = array();
+			foreach (array('plain' => array(0, false), 'part refunded' => array(400, false), 'part lost' => array(400, true), 'all lost' => array(0, true)) as $what => $c) {
+				$invoices[] = array('id' => 'in_sfm' . count($invoices), 'object' => 'invoice', 'created' => time() - count($invoices), 'currency' => 'eur', 'status' => 'paid',
+					'amount_paid' => 1000, 'invoice_pdf' => null, 'lines' => array('object' => 'list', 'data' => array(array('id' => 'il', 'object' => 'line_item', 'description' => $what))),
+					'charge' => array('id' => 'ch_' . str_replace(' ', '_', $what), 'object' => 'charge', 'amount' => 1000, 'amount_refunded' => $c[0], 'disputed' => $c[1]));
+			}
+			return array(json_encode(array('object' => 'list', 'url' => $path, 'has_more' => false, 'data' => $invoices)), 200, array());
+		}
+		if ($path === '/v1/disputes') {
+			if (self::$disputes_down) { return array(json_encode(array('error' => array('type' => 'api_error', 'message' => 'down'))), 500, array()); }
+			$lost = array('ch_part_lost' => 600, 'ch_all_lost' => 1000)[$params['charge'] ?? ''] ?? 0;
+			return array(json_encode(array('object' => 'list', 'url' => $path, 'has_more' => false, 'data' => array(
+				array('id' => 'dp_sfm', 'object' => 'dispute', 'amount' => $lost, 'status' => 'lost')))), 200, array());
+		}
+		if (strpos($path, '/v1/charges') !== 0) { return array(json_encode(array('object' => 'list', 'url' => $path, 'has_more' => false, 'data' => array())), 200, array()); }
 		$none = array('line1' => '', 'line2' => '', 'city' => '', 'state' => '', 'postal_code' => '', 'country' => '');
 		$charges = array();
 		foreach (array(array(2550, 'usd', 0), array(1999, 'eur', 500), array(2500, 'jpy', 1000), array(1000, 'usd', 1000)) as $i => $c) {
@@ -337,6 +355,24 @@ $html = $page('plugins/store/admin/admin_stripe_orders.php');
 preg_match_all('~<td[^>]*>\s*((?:\$|&euro;|[A-Z]{3} )[^<]*)<~', $html, $m);
 $amounts = array_map('trim', $m[1]);
 check($amounts === array('$25.50', '&euro;19.99 (&euro;5.00 REFUNDED)', 'JPY 2,500 (JPY 1,000 REFUNDED)', '$10.00 ($10.00 REFUNDED)'), 'cents, a refund and yen', json_encode($amounts));
+
+// ---------------------------------------------------------------------------
+section('The billing page: what went back on an invoice');
+
+$row('StripeCustomer', array('stc_usr_user_id' => $buyer->key, 'stc_customer_id' => 'cus_sfm' . $run, 'stc_customer_id_test' => 'cus_sfm' . $run));
+$as($buyer, 0);
+$states = function (): array {
+	return array_column(harness_call_logic('plugins/store/logic/billing_logic.php', 'billing_logic', array(), 'GET')->data['invoices'], 'status', 'description');
+};
+$got = $states();
+check(array_intersect_key($got, array('plain' => 1, 'part refunded' => 1, 'part lost' => 1, 'all lost' => 1))
+	=== array('plain' => 'paid', 'part refunded' => 'partly refunded', 'part lost' => 'refunded', 'all lost' => 'refunded'),
+	'refunded and lost to a chargeback both count (B598)', json_encode($got));
+SfmStripe::$disputes_down = true;
+$got = $states();
+SfmStripe::$disputes_down = false;
+check(!isset($got['plain']) && count($got) > 0, 'when Stripe stops answering half way, the page shows this site\'s own orders, not half a list', json_encode($got));
+$as($admin, 10);
 
 // ---------------------------------------------------------------------------
 section('Payment Settings: a refused save');

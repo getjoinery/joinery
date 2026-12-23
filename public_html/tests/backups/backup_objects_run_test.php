@@ -823,6 +823,19 @@ check($retired['epochs'] === array($epoch) && $retired['count'] > 0 && $retired[
 check(json_decode((string)s3fx_object($fx, 'bkt', '/' . $env_key), true) === $lost_env, 'the envelope in backup storage is left as it was');
 unset(BackupObjects::$test_hooks['fetch']);
 
+section('What the file store answers is checked before it is kept (B595)');
+$bring = new ReflectionMethod('BackupObjects', 'fetch_from_store');
+$sink = $work . '/brought.plain';
+foreach (array('an empty answer' => '', 'as many other bytes' => strrev($store->objects['c.pdf'])) as $what => $wrong) {
+	$store->wrong = array('c.pdf' => $wrong);
+	$said = null;
+	try { $bring->invoke(null, $blobs['c.pdf'], $sink); } catch (Throwable $e) { $said = $e->getMessage(); }
+	check($said !== null && !$store->wrong, $what . ' is refused, so the file stays to be copied', (string)$said);
+}
+$bring->invoke(null, $blobs['c.pdf'], $sink);
+check(file_get_contents($sink) === $store->objects['c.pdf'] && (fileperms($sink) & 0777) === 0600, 'the right one is taken, readable by this account alone');
+check(!is_file($sink . '.check'), 'and no second copy is left');
+
 // Debris check on the machine.
 check(!glob('/tmp/jy_backup_*'), 'no engine temp files');
 putenv('PGPASSWORD');

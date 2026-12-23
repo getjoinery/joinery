@@ -4,7 +4,7 @@
  * tier: db
  * env: dev-only
  * needs: []
- * alone: true   # its sweep removes the search files in /dev/shm that no open window holds, another suite's too
+ * alone: true   # its sweep removes the index files no row of its database names, so another suite's too
  */
 /**
  * MailboxIndex persistence (specs/mailbox_search_index_streaming_seal.md § 3.3–3.4):
@@ -42,9 +42,9 @@ require_once(PathHelper::getIncludePath('plugins/mailbox/data/inbound_email_mess
 require_once(PathHelper::getIncludePath('plugins/mailbox/data/inbound_mailbox_search_index_class.php'));
 require_once(PathHelper::getIncludePath('plugins/mailbox/includes/MailboxIndex.php'));
 
-if (!is_dir(MailboxIndex::SHM_DIR)) {
+if (MailboxIndex::workingDir() === null) {
 	section('index persistence');
-	harness_skip('index persistence', MailboxIndex::SHM_DIR . ' unavailable (no shm)');
+	harness_skip('index persistence', 'no in-memory store here');
 	harness_finish();
 	return;
 }
@@ -251,15 +251,46 @@ SealedEgressGuard::reset();
 
 section('The sweep takes a restore temp a fatal error left in /dev/shm');
 
-$dead = MailboxIndex::SHM_DIR . '/mailfts_' . $uid . '.sqlite.opening.' . bin2hex(random_bytes(6));
+$dead = $idx->shmPath($uid) . '.opening.' . bin2hex(random_bytes(6));
 file_put_contents($dead, 'plaintext a dead restore left behind');
 touch($dead, time() - InboundMailboxSearchIndex::DEAD_RESTORE_SECONDS - 60);
-$side = MailboxIndex::SHM_DIR . '/mailfts_' . $uid . '.sqlite-journal';
+$side = $idx->shmPath($uid) . '-journal';
 file_put_contents($side, 'journal');
 harness_defer(function () use ($dead, $side) { @unlink($dead); @unlink($side); });
 InboundMailboxSearchIndex::sweepWorkingCopies();
 check(!file_exists($dead), 'an old .opening. temp is removed');
 check(!file_exists($side), 'and so is SQLite\'s journal beside a copy whose window is closed');
+
+// ----------------------------------------------- one machine, two sites
+
+section('Another site of this machine has its own working copy (B43)');
+
+$mine = $idx->shmPath($uid);
+check(strpos($mine, RamStore::directory() . '/') === 0 && (fileperms(dirname($mine)) & 0777) === 0700,
+	'the copy lies in the site\'s own directory, closed to other accounts', $mine);
+file_put_contents($mine, 'this site\'s copy');
+$own_store = RamStore::directory();
+$other_store = $own_store . '-b';   // what a second site's directory is to this one
+mkdir($other_store, 0700);
+harness_defer(function () use ($other_store) { harness_remove_ram_store($other_store); });
+RamStore::useDirectory($other_store);
+$theirs = $idx->shmPath($uid);
+$theirs_there = is_file($theirs);
+$found = $idx->search($uid, 'anything');
+InboundMailboxSearchIndex::sweepWorkingCopies();
+$idx->wipe($uid);
+RamStore::useDirectory($own_store);
+check($theirs !== $mine && !$theirs_there && $found === array(), 'a site whose person has the same number finds no copy of ours', $theirs);
+check(is_file($mine) && file_get_contents($mine) === 'this site\'s copy', 'and neither its sweep nor its wipe removes ours');
+
+// The name every site shared: nothing opens it, so the sweep removes it.
+$shared = '/dev/shm/mailfts_' . $uid . '.sqlite';
+file_put_contents($shared, 'a copy of the shared name');
+$lock = '/dev/shm/mailfts_' . $uid . '.lock';
+file_put_contents($lock, '');
+harness_defer(function () use ($shared, $lock) { @unlink($shared); @unlink($lock); });
+InboundMailboxSearchIndex::sweepWorkingCopies();
+check(!file_exists($shared) && !file_exists($lock), 'a copy under the name all sites shared is removed, and its lock file');
 
 $idx->wipe($uid);
 harness_finish();

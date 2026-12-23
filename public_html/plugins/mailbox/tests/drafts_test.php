@@ -29,6 +29,7 @@
  * (Fix 2), and the refold queue (Fix 6, see drafts_fts_test.php) need a real transport
  * or an open window and are verified there / on dev with Playwright (§ Tests).
  *
+ * @version 1.4 - a file whose upload ends after newer words were saved (words_saved)
  * @version 1.3 - the quote state round-trips (original by default, in_body when the writer edited it);
  *   buildBody adds no quote to a body that holds one
  * @version 1.2 - the sealing fixture carries a Private level; a vault-holding owner
@@ -420,6 +421,63 @@ $std_drafts->saveDraft(array('alias_id' => $std_alias, 'draft_id' => $att_did,
 check(intval($db->query("SELECT COUNT(*) FROM ima_inbound_message_attachments WHERE ima_inbound_message_attachment_id = $inl_att")->fetchColumn()) === 0,
 	'the orphaned inline part is pruned when its cid leaves the body');
 $std_drafts->deleteDraft($att_did);
+
+// ── A file that is up late leaves the words as they are ─────────────────────
+section('A file that is up after newer words were saved (B549)');
+
+$part_given = function (string $name, string $bytes): array {
+	return array(array('name' => $name, 'type' => 'text/plain', 'bytes' => $bytes));
+};
+$late = array('alias_id' => $std_alias, 'to' => 'a@x.com', 'subject' => 'Older', 'body_html' => '<p>older words cid:pic2</p>');
+$late_did = intval($std_drafts->saveDraft($late)['draft_id']);
+harness_register_model('InboundEmailMessage', $late_did);
+$std_drafts->saveDraft(array('alias_id' => $std_alias, 'draft_id' => $late_did, 'to' => 'a@x.com, b@x.com',
+	'subject' => 'Newer', 'body_html' => '<p>newer words</p>'));
+$late_res = $std_drafts->saveDraft($late + array('draft_id' => $late_did, 'words_saved' => true), $part_given('one.txt', 'one'));
+$late_got = $std_drafts->getDraft($late_did);
+check($late_got['subject'] === 'Newer' && strpos($late_got['body_html'], 'newer words') !== false && $late_got['to'] === 'a@x.com, b@x.com',
+	'the newer words stay', json_encode($late_got));
+check(array_column($late_res['attachments'], 'filename') === array('one.txt') && count($late_got['attachments']) === 1, 'and the file is on the draft', json_encode($late_res));
+$mk_att($late_did, true, 'pic2');
+$std_drafts->saveDraft($late + array('draft_id' => $late_did, 'words_saved' => true), $part_given('two.txt', 'two'));
+check(count($std_drafts->getDraft($late_did)['inline']) === 0 && count($std_drafts->getDraft($late_did)['attachments']) === 2,
+	'a pasted image the newer words no longer show does not stay on it');
+$std_drafts->saveDraft($late + array('draft_id' => $late_did), $part_given('three.txt', 'three'));
+check($std_drafts->getDraft($late_did)['subject'] === 'Older', 'a save that does not say so writes its words, files or not');
+$std_drafts->deleteDraft($late_did);
+
+// Sealed, with the vault closed: nothing can open the draft's key to seal the
+// file beside its words, so words and file are sealed together under a new one.
+$late_sealed = array('alias_id' => $sealed_alias, 'mode' => 'new', 'to' => 'bob@x.com', 'subject' => 'Sealed', 'body_html' => '<p>sealed words</p>');
+$late_sid = intval($sdrafts->saveDraft($late_sealed)['draft_id']);
+harness_register_model('InboundEmailMessage', $late_sid);
+$late_res = $sdrafts->saveDraft($late_sealed + array('draft_id' => $late_sid, 'words_saved' => true), $part_given('one.txt', 'one'));
+$late_row = $db->query("SELECT * FROM iem_inbound_email_messages WHERE iem_inbound_email_message_id = $late_sid")->fetch(PDO::FETCH_ASSOC);
+$late_dek = $vc->openItemDek($late_row['iem_sealed_key'], vault_fixture_key($kp['secret']));
+$late_part = (new MultiInboundMessageAttachment(array('ima_iem_inbound_email_message_id' => $late_sid)))->first();
+check($late_part && $vc->openField((new File(intval($late_part->get('ima_fil_file_id')), TRUE))->read_bytes('original'), $late_dek,
+		InboundEmailMessage::attachmentAd($late_sid, (string)$late_part->get('ima_mime_part'))) === 'one'
+	&& strpos($vc->openField($late_row['iem_body_html'], $late_dek, InboundEmailMessage::sealAd($late_sid, 'iem_body_html')), 'sealed words') !== false,
+	'on a sealed draft both open under its one key', json_encode($late_res));
+
+// With the vault open the file goes under the draft's own key, and the words stay.
+if (vault_ensure_session()) {
+	vault_fixture_open_window($suid, $kp['secret']);
+	$sdrafts->saveDraft(array('draft_id' => $late_sid, 'subject' => 'Sealed, newer', 'body_html' => '<p>newer sealed words</p>') + $late_sealed);
+	$sdrafts->saveDraft($late_sealed + array('draft_id' => $late_sid, 'words_saved' => true), $part_given('two.txt', 'two'));
+	$late_got = $sdrafts->getDraft($late_sid);
+	check(($late_got['subject'] ?? '') === 'Sealed, newer' && strpos($late_got['body_html'] ?? '', 'newer sealed words') !== false
+		&& count($late_got['attachments'] ?? array()) === 2, 'open: the newer sealed words stay, and both files are there', json_encode($late_got));
+	$opened = array();
+	foreach (new MultiInboundMessageAttachment(array('ima_iem_inbound_email_message_id' => $late_sid)) as $late_part) {
+		$opened[] = InboundEmailMessage::openSealedAttachment(new InboundEmailMessage($late_sid, TRUE), $late_part,
+			(new File(intval($late_part->get('ima_fil_file_id')), TRUE))->read_bytes('original'));
+	}
+	sort($opened);
+	check($opened === array('one', 'two'), 'and both open', json_encode($opened));
+	VaultUnlock::lockAll($suid);
+}
+$sdrafts->deleteDraft($late_sid);
 
 // ── A saved part that cannot be read refuses the send ────────────────────────
 section('Send: a saved attachment that cannot be read');

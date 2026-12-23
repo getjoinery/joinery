@@ -80,7 +80,6 @@ require_once(PathHelper::getIncludePath('plugins/mailbox/includes/MailboxSender.
  *
  * @param object $page AdminPage or PublicPage — anything with getFormWriter().
  * @param array  $opts
- *   - csrf_token          (string, required) reader session token
  *   - initial_mailboxes   (array, required)  switcher seed data
  *   - attachment_url_base (string, required) per-attachment download endpoint
  *   - setup_url_base      (string|null)      admin Setup page prefix, ready for an
@@ -200,8 +199,6 @@ function mailbox_reader_emit_relay_pending_banner(bool $vault_client): void {
 }
 
 function mailbox_render_mailbox_reader($page, array $opts): void {
-	$csrf_token = (string)$opts['csrf_token'];
-
 	// Reader script — cache-busted by file mtime so CDN/browser caches never
 	// serve a stale script after an edit. The stylesheet (mailbox_reader.css)
 	// loads via the plugin "styles" declaration in plugin.json, not here.
@@ -212,7 +209,6 @@ function mailbox_render_mailbox_reader($page, array $opts): void {
 
 	// Config + seed data for the vanilla-JS reader.
 	$config = array(
-		'csrf'              => $csrf_token,
 		'mailboxesUrl'      => '/api/v1/action/mailbox/mailboxes',
 		'listUrl'           => '/api/v1/action/mailbox/thread_list',
 		'threadUrl'         => '/api/v1/action/mailbox/thread',
@@ -308,8 +304,8 @@ function mailbox_render_mailbox_reader($page, array $opts): void {
 	// JS shows it and populates To/Cc/Subject + the hidden context fields per the
 	// clicked conversation, then submits it via fetch (no reload). FormWriter's
 	// single-use/expiring token would only get in the way of a long-lived
-	// reader — disabled (csrf => false); the endpoint validates the reader's
-	// persistent token instead. @see specs/outbound_reply_forward.md §4
+	// reader — disabled (csrf => false); the send is an API action and carries
+	// the browser session's own header. @see specs/outbound_reply_forward.md §4
 	$compose = $page->getFormWriter('mbx_compose_form', array(
 		'action'  => '/api/v1/action/mailbox/send',
 		'method'  => 'POST',

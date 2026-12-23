@@ -19,6 +19,8 @@
  * the same answers. Choosing any other provider on the Email step is the
  * switch-over; proving the new one releases this (setup_logic).
  *
+ * @version 1.3 - it answers only for domains the enrolled one can sign for (B45): another mail domain of the site read as
+ *                registered and verified, with the first domain's records
  * @version 1.2 - named Joinery email service: it is included with hosting and a paid add-on elsewhere
  * @version 1.1 - getSetupUrl(): connecting and enrolling happen on the setup wizard's Email step,
  *                so the email settings page links there instead of offering fields that cannot do it
@@ -93,18 +95,34 @@ class JoineryServicesProvider extends SmtpProvider implements DkimRecordSource, 
 		} catch (\Throwable $e) {
 			return array('status' => 'error', 'error' => 'The send settings could not be written: ' . $e->getMessage());
 		}
+		$sender = (string)(ServicesClient::mailState()['domain'] ?? '');
+		if (!self::sendsFor($domain, $sender)) {
+			return array('status' => 'error', 'error' => self::getLabel() . ' sends for ' . $sender . ' on this site, not for '
+				. $domain . '. Use a From address at ' . DnsAuthChecker::organisationalDomain($sender)
+				. ', or another email service for ' . $domain . '.');
+		}
 		return array('status' => 'ok');
+	}
+
+	/**
+	 * Whether the enrolled domain answers for mail From $domain: its signature
+	 * counts there, which DMARC grants to every name under one main domain
+	 * (mail.shop.example.com signs for example.com). A site enrols one domain.
+	 */
+	private static function sendsFor(string $domain, string $sender): bool {
+		return $sender === '' || DnsAuthChecker::signaturesMatch($sender, trim($domain), '');
 	}
 
 	/**
 	 * The provider's state word for the site's sending domain: 'active' once
 	 * the operator reports it verified, 'unverified' while the records pend,
-	 * 'not_registered' before enrol. Never '' — the answer is on this site.
+	 * 'not_registered' before enrol and for a domain the enrolled one does not
+	 * send for. Never '' — the answer is on this site.
 	 */
 	public static function getSendingDomainState(string $domain): string {
 		$state = ServicesClient::mailState();
 		$sender = (string)($state['domain'] ?? '');
-		if ($sender === '' || !ServicesClient::mailEnrolled()) {
+		if ($sender === '' || !ServicesClient::mailEnrolled() || !self::sendsFor($domain, $sender)) {
 			return 'not_registered';
 		}
 		return ($state['domain_state'] ?? '') === 'domain_verified' ? 'active' : 'unverified';

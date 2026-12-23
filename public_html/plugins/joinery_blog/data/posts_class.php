@@ -231,7 +231,8 @@ function prepare() {
 				$photo->permanent_delete();
 			}
 
-			parent::permanent_delete($debug);
+			// Its saved versions go with it.
+			ContentVersion::delete_with(ContentVersion::TYPE_POST, $this->key, function () use ($debug) { return parent::permanent_delete($debug); }, $debug);
 		});
 
 		return true;

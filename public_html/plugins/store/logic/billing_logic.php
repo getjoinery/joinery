@@ -9,6 +9,8 @@
  * one of the buyer's own active ones. The card is one per Stripe customer,
  * shown once.
  *
+ * @version 1.9 - an invoice lost to a chargeback reads as refunded (B598)
+ * @version 1.8 - PayPal is asked for the year up to now whatever the site's time zone
  * @version 1.7 - only a button on the page (a POST) acts; a link shows the page and changes nothing
  * @version 1.6 - each payment in the history carries its amount as a number, and its currency
  * @version 1.5 - a payment given back says 'refunded', or 'partly refunded', wherever its row comes from
@@ -177,21 +179,23 @@ function billing_logic(array $input): LogicResult {
     if ($stripe_customer_id) {
         try {
             $stripe_invoices = $stripe_helper->get_customer_invoices($stripe_customer_id, 10);
+            $listed = array();
             foreach ($stripe_invoices as $inv) {
                 // Stripe's own currency for the invoice, whatever the site charges in.
                 $currency = (string)($inv->currency ?? $site_currency);
                 $paid = CurrencyHelper::from_minor($inv->amount_paid, $currency);
-                $page_vars['invoices'][] = array(
+                $listed[] = array(
                     'time' => (int)$inv->created,
                     'date' => date('M j, Y', $inv->created),
                     'description' => $inv->lines->data[0]->description ?? 'Subscription payment',
                     'amount' => $paid,
                     'currency' => $currency,
                     'status' => billing_payment_status((string)$inv->status, $paid,
-                        is_object($inv->charge ?? null) ? CurrencyHelper::from_minor($inv->charge->amount_refunded, $currency) : 0),
+                        is_object($inv->charge ?? null) ? CurrencyHelper::from_minor($stripe_helper->amount_gone_back($inv->charge), $currency) : 0),
                     'pdf_url' => $inv->invoice_pdf,
                 );
             }
+            $page_vars['invoices'] = $listed;
         } catch (Exception $e) {
             // Invoice lookup failed — fall back to local orders
         }
@@ -237,8 +241,8 @@ function billing_logic(array $input): LogicResult {
             $paypal = new PaypalHelper();
             $transactions = $paypal->get_subscription_transactions(
                 $paypal_item->get('odi_paypal_subscription_id'),
-                date('Y-m-d\TH:i:s\Z', strtotime('-1 year')),
-                date('Y-m-d\TH:i:s\Z')
+                gmdate('Y-m-d\TH:i:s\Z', strtotime('-1 year')),
+                gmdate('Y-m-d\TH:i:s\Z')
             );
             if (!empty($transactions['transactions'])) {
                 foreach ($transactions['transactions'] as $txn) {

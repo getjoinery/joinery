@@ -18,6 +18,7 @@
  * A store sends an event again when the webhook could not handle it, so each
  * can run twice: what it writes is written before anything is announced.
  *
+ * @version 1.0.8 — an App Store refund of an earlier period leaves the plan that has been paid for since
  * @version 1.0.7 — a receipt from before the purchase was refunded no longer brings the plan back
  * @version 1.0.6 — a plan the store changed leaves the member the higher tier something else they bought grants; a line
  *   recorded as over that Google says runs, or whose member restores it, runs again with its tier; a restore is saved
@@ -210,6 +211,16 @@ class MobileBilling {
 				return array('processed' => true, 'message' => 'Subscription expired');
 
 			case 'REFUND':
+				// Apple names the purchase whose money went back. An earlier
+				// period's says nothing of the one paid for since: the line's
+				// refund is that of the plan it stands for now, and a restore
+				// would be refused by it.
+				$paid_to = trim((string)$order_item->get('odi_subscription_period_end'));
+				if (!empty($transaction['expiresDate']) && $paid_to !== '' && !$order_item->recorded_as_ended()
+						&& (int)($transaction['expiresDate'] / 1000) < strtotime($paid_to . ' UTC')) {
+					return array('processed' => true, 'message' => 'An earlier period was refunded; the plan goes on');
+				}
+				// The refund of the running period ends the plan, as a revoke does.
 			case 'REVOKE':
 				if (!empty($transaction['revocationDate'])) {
 					$order_item->set('odi_refund_time', gmdate('Y-m-d H:i:s', (int)($transaction['revocationDate'] / 1000)));

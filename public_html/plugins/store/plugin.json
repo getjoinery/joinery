@@ -1,6 +1,6 @@
 {
     "name": "Store",
-    "version": "1.0.24",
+    "version": "1.0.25",
     "ownContracts": {
         "fulfillment": {
             "summary": "delivers what a customer bought",
@@ -629,7 +629,7 @@
             "default": "",
             "group": "paypal",
             "label": "PayPal webhook id",
-            "helptext": "From the PayPal developer dashboard, next to the webhook you created for this site. Without it PayPal webhooks are rejected, so subscription renewals and cancellations are never recorded.",
+            "helptext": "From the PayPal developer dashboard, next to the webhook you created for this site. Without it PayPal webhooks are rejected, so subscription renewals and cancellations are never recorded. Tick these events for that webhook: every Billing subscription event, and Payment capture refunded, Payment capture reversed, Payment sale refunded and Payment sale reversed. Without the last four, a refund made in PayPal is not recorded.",
             "type": "text"
         },
         {
@@ -637,7 +637,7 @@
             "default": "",
             "group": "paypal",
             "label": "Test PayPal webhook id",
-            "helptext": "The sandbox webhook id. Used whenever the store is in test mode.",
+            "helptext": "The sandbox webhook id, for a webhook with the same events. Used whenever the store is in test mode.",
             "type": "text"
         },
         {

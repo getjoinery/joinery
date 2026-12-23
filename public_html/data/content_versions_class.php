@@ -15,6 +15,7 @@ class ContentVersionException extends SystemBaseException {}
  * location, item, agent file), keyed by cvn_type + cvn_foreign_key_id and
  * chained through cvn_previous_version_id / cvn_next_version_id.
  *
+ * @version 1.4 - delete_with(): a record deleted for good takes its versions along; they kept its text (B606)
  * @version 1.3 - show_in_record(): an edit form shows a loaded version (the pages read it and then showed the live record)
  * @version 1.2 - foreign_key_id NULL (an unsaved record) matches no versions instead of every record's
  * @version 1.1 - prefix cvn, table cvn_content_versions: cnv is Conversation's alone
@@ -167,6 +168,26 @@ function get_previous_version(){
 
 		// Prune old versions if over limit
 		self::pruneOldVersions($type, $foreign_key_id);
+	}
+
+	/**
+	 * Delete a record for good ($delete, which asks the record's own rule) and
+	 * every version of it, as one write. Each model that saves versions deletes
+	 * through this: a version holds the record's text.
+	 *
+	 * @return mixed what $delete returned
+	 */
+	static function delete_with($type, $foreign_key_id, callable $delete, $debug = false) {
+		if (!$foreign_key_id || $debug) {
+			return $delete();
+		}
+		return DbConnector::transaction(function () use ($type, $foreign_key_id, $delete) {
+			$done = $delete();
+			DbConnector::get_instance()->get_db_link()
+				->prepare('DELETE FROM cvn_content_versions WHERE cvn_type = ? AND cvn_foreign_key_id = ?')
+				->execute(array((string)$type, (int)$foreign_key_id));
+			return $done;
+		});
 	}
 
 	/**

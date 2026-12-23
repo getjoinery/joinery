@@ -7,6 +7,8 @@ require_once(__DIR__ . '/PathHelper.php');
  * This file consolidates interfaces and response classes to reduce file count
  * while maintaining clear separation of concerns.
  *
+ * @version 1.2.1 - a library's own use of what PHP deprecates is not recorded (B596): Stripe's closes its curl handle on
+ *                  every call, and a site can do nothing about it
  * @version 1.2.0 - a process that dies of a fatal error gets room to record it (roomToRecord())
  */
 
@@ -341,14 +343,21 @@ class ErrorManager {
     public function handleWarning(int $errno, string $errstr, string $errfile = '', int $errline = 0): bool {
         // PHP's production php.ini leaves E_DEPRECATED out of error_reporting,
         // so a deprecation would never be seen anywhere; it is recorded unless
-        // silenced with @, which leaves only the fatal levels on.
+        // silenced with @, which leaves only the fatal levels on. One PHP
+        // raises inside a library is the library's to fix; one a library
+        // raises itself (E_USER_DEPRECATED) is about our call, and is kept.
         $recorded = in_array($errno, [E_DEPRECATED, E_USER_DEPRECATED], true)
-            ? (bool)(error_reporting() & E_WARNING)
+            ? (error_reporting() & E_WARNING) && !($errno === E_DEPRECATED && self::inLibrary($errfile))
             : (bool)(error_reporting() & $errno);
         if ($recorded) {
             ErrorReference::logWarning(new \ErrorException($errstr, 0, $errno, $errfile, $errline));
         }
         return false;
+    }
+
+    /** Whether a file belongs to an installed library: one under a vendor folder. */
+    private static function inLibrary(string $file): bool {
+        return strpos($file, '/vendor/') !== false;
     }
 
     public function handleFatalError(): void {

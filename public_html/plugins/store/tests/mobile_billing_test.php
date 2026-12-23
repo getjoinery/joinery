@@ -15,6 +15,7 @@
  * traffic. Billing sections drive MobileBilling with verified-payload arrays,
  * the exact shape the webhooks/claim actions hand it.
  *
+ * @version 1.6.1 - the refund of an earlier month leaves the plan paid for since
  * @version 1.6.0 - a receipt kept from before a refund brings nothing back, one signed after it does; an answer from
  *                Google or Apple that names no state known here changes nothing
  * @version 1.5.0 - a purchase Google no longer knows is over once the day it was paid to is past, and only then; a
@@ -449,6 +450,17 @@ check($user2_tier !== null && (int)$user2_tier->key === (int)$tier->key, 'token-
 $user2_items = new MultiOrderItem(array('odi_app_store_original_transaction_id' => 'mbt-original-2-' . $mbt_run));
 $user2_items->load();
 foreach ($user2_items as $item) { $mbt_register_order_rows($item->key); }
+
+// The refund of a month paid for before: the plan paid for since goes on.
+$running = new OrderItem((int)$item->key, TRUE);
+$result = MobileBilling::applyAppStoreEvent('REFUND', null, array_merge($token_txn, array('transactionId' => 'mbt-txn-old-' . $mbt_run,
+	'expiresDate' => (time() - 86400) * 1000, 'revocationDate' => time() * 1000)), null);
+$running->load();
+check($result['processed'] && !$running->subscription_has_ended() && $running->get('odi_refund_time') === null && SubscriptionTier::GetUserTier($user2->key) !== null,
+	'a refund of an earlier month leaves the plan paid for since', json_encode(array($result, $running->get('odi_subscription_status'), $running->get('odi_refund_time'))));
+$restored = '';
+try { MobileBilling::claimAppStoreTransaction($user2->key, $token_txn); } catch (MobileBillingException $e) { $restored = $e->getMessage(); }
+check($restored === '', 'and the member can restore it', $restored);
 
 // Refund revokes
 $result = MobileBilling::applyAppStoreEvent('REFUND', null, array_merge($token_txn, array('revocationDate' => time() * 1000)), null);

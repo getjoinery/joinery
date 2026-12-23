@@ -581,10 +581,8 @@ row back, each from the store its record names. Per-row, three phases:
    become the only copy. One that differs fails the row, which stays in the store.
 2. Place files into the correct local dir (per the blob's `fbb_is_private`),
    commit `fbb_storage_driver = 'local'` and forget the store and key.
-3. Best-effort bucket delete. Failures here are logged with
-   `CLOUD_STORAGE_ORPHAN: table=<table> keys=<...>`; the row is
-   correctly served locally regardless. Manual cleanup with `aws s3 rm`
-   or equivalent.
+3. Delete the bucket's copies. The row is served locally whatever the bucket
+   answers; a copy it would not delete is asked for again (below).
 
 Self-deactivates when no more `'cloud'` rows remain.
 
@@ -594,6 +592,30 @@ chat photo) has only its original. Pull-back, move, a permission change and a
 copy-on-write split each go on without a size the store answers 404 for
 (`CloudStorageObjectMissing`). The original is always required, and any other
 error on any object fails the row.
+
+### An object the store would not delete
+
+A file that is deleted, sealed, opened, made public, moved or pulled back leaves
+an object in its store that no record names any more. It may hold what the file
+held before it was sealed, so it is not left to chance.
+`CloudOffloadEngine::dropObjects()` is the one way such objects go: it writes
+each down (`CloudStorageOrphan`, `cso_cloud_storage_orphans`), asks the store to
+delete it, and strikes it off. What the store refused, or a stop left, the
+offload tick asks for again every hour (`CloudStorageOrphan::retry_due()`, 50 a
+tick); the tick stays active while any is left, a store that was removed here
+included.
+
+A deleted file's record goes in one step with its copy here and these notes, so a
+delete that is stopped, or cannot remove the copy, leaves the record at zero
+references. The daily pass finishes those (`FileBlob::purge_left_over()`). While
+a note names an object, no new file takes its stored name.
+
+Each retry holds the lock of the row the object belonged to and asks first
+whether that row names it again (`CloudOffloadEngine::rowNames()`): a file that
+was offloaded once more has its copy under the same key, also when the same
+bucket and folder were removed and added again as another store. That copy
+stays, and only the note goes. A store that is permanently deleted here takes
+its notes along; each object is logged as `CLOUD_STORAGE_ORPHAN` first.
 
 ### Moving to another bucket
 
@@ -613,10 +635,8 @@ Per row, under the row lock:
    where it was.
 3. Re-point the row to the new store and key — only if it still names the old
    one.
-4. Delete the old copies. A refused delete is logged as `CLOUD_STORAGE_ORPHAN`;
-   a process killed between steps 3 and 4 leaves the old copy in the old bucket
-   with no record naming it (deleting the old store later touches nothing in its
-   bucket, so the copy stays until removed at the provider).
+4. Delete the old copies. One the old store would not delete is asked for again
+   (below).
 
 Two stores in one place — the same bucket on the same host with folders that
 are the same or one inside the other — are refused at Save
@@ -774,7 +794,7 @@ versions, so a delete there is one plain DELETE.
 | Credentials become invalid | Driver health-check goes red; the offload tick fails every row. New uploads keep landing locally. | Replace key on the page. |
 | A move cannot read or check a file | The row stays on its old store, which still serves it; the batch says why and the move tries it again on a later tick. | Fix the cause at the provider; the move carries on. Stop ends it. |
 | Bucket runs out of quota / billing failure | Sync task fails; uploads continue locally. | Resolve at the provider; sync resumes. |
-| `permanent_delete` bucket-delete fails | Logged as `CLOUD_STORAGE_ORPHAN`; row is still deleted. | Manual cleanup via `aws s3 rm` or equivalent. |
+| The store refuses to delete an object (its key may not delete, or it does not answer) | The change goes through; the object is written down in `cso_cloud_storage_orphans` and asked for again every hour. The Status block says how many are left and what the store answered. | Automatic once the store lets it go. Use a key that may delete. |
 | A file made public, sealed or opened cannot be brought home | The change is refused and the file stays in the bucket as it was. | Fix the cause at the provider and make the change again. |
 | File becomes public during async push | Detected by re-check after PUTs; just-pushed objects deleted; row stays local. | Automatic. |
 | Backup stops running while files offload | Local copies of offloaded files stay on this server (the release rule above); the Status block and the Backups page count them, and the admin notice stands past 2 GB or a week without a successful backup. | Fix the backup; the next successful run releases them. |
@@ -791,6 +811,7 @@ versions, so a delete there is one plain DELETE.
 | `includes/cloud_storage/StorageProfile.php` | The per-consumer seam interface. |
 | `includes/cloud_storage/StorageProfileRegistry.php` | Reads `storage_profiles.json` + every plugin's `plugin.json` `storage_profiles` (on disk, active or not); instantiates each, refusing any that is not private. |
 | `storage_profiles.json` | Core profile manifest (declares `BlobStorageProfile`). |
+| `data/cloud_storage_orphans_class.php` | Objects a store was asked to delete and still has; asked for again by the tick. |
 | `includes/cloud_storage/CloudOffloadEngine.php` | Table-agnostic forward/reverse/move batch + per-row logic; reverse/count honour the optional `reverseEligibilityWhere()` ownership gate. |
 | `includes/cloud_storage/CloudStorageLifecycle.php` | Shared admin save (`saveStore()`, `removeStore()`, `stores()`)/test/health + the Save check with the privacy gate verdict; owns the offload modes (`mode`, `startDrain`/`stopDrain`, `ensureTickActive`), Move files (`startMove`, `moveState`, `stopMove`) and the `runOffloadTick()` orchestration; cloud-row counts per store, scoped via the ownership gate. |
 | `data/backup_targets_class.php` | The store's row: `bkt_purpose`, the sealed credential, `location_refusal()`/`delete_refusal()` counting the files recorded in it. |

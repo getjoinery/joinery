@@ -163,8 +163,10 @@ class PaypalHelper{
 	
 	/**
 	 * The PayPal plan a cart's subscription line is billed on, found or made
-	 * at PayPal (product, then plan named for the product and amount), or null
-	 * for a cart with no subscription.
+	 * at PayPal (product, then plan by its name, plan_name()), or null for a
+	 * cart with no subscription.
+	 *
+	 * @throws PaypalHelperException when PayPal cannot be asked, or makes no plan
 	 */
 	public function plan_for_cart($cart) {
 		$plan_id = null;
@@ -174,15 +176,33 @@ class PaypalHelper{
 				continue;
 			}
 			if (!$paypal_product = $this->searchProduct($product->get('pro_name'))) {
-				$paypal_product = $this->createProduct($product);
+				$paypal_product = self::made($this->createProduct($product), 'product');
 			}
-			$amount = $price - $discount;
-			if (!$paypal_plan = $this->searchPlans($product->get('pro_name') . '-' . $amount)) {
-				$paypal_plan = $this->createPlan($paypal_product['id'], $product_version, $amount);
+			$amount = round($price - $discount, 2);
+			if (!$paypal_plan = $this->searchPlans($this->plan_name($product, $product_version, $amount), $paypal_product['id'])) {
+				$paypal_plan = self::made($this->createPlan($paypal_product['id'], $product_version, $amount), 'plan');
 			}
 			$plan_id = $paypal_plan['id'];
 		}
 		return $plan_id;
+	}
+
+	/** What PayPal answered to "make this", when it made it: a refusal carries no id. */
+	private static function made($answer, string $what): array {
+		if (!is_array($answer) || empty($answer['id'])) {
+			throw new PaypalHelperException('PayPal made no ' . $what . ': ' . (is_array($answer) ? trim(($answer['name'] ?? '') . ' ' . ($answer['details'][0]['issue'] ?? '') . ' ' . ($answer['message'] ?? '')) : 'no answer'));
+		}
+		return $answer;
+	}
+
+	/**
+	 * The name a plan is found by, so it says all that makes one plan another:
+	 * the product, the amount with its currency, how often, and the free trial.
+	 */
+	protected function plan_name($product, $product_version, $amount): string {
+		$trial_days = (int)$product_version->get('prv_trial_period_days');
+		$terms = '-' . $amount . ' ' . $this->currency . '/' . $product_version->is_subscription() . ($trial_days ? '-trial' . $trial_days : '');
+		return mb_substr((string)$product->get('pro_name'), 0, 127 - mb_strlen($terms)) . $terms;
 	}
 
 	//UNUSED IN CURRENT IMPLEMENTATION
@@ -264,41 +284,43 @@ class PaypalHelper{
 	}
 	
 
+	/** The oldest product of this name at PayPal, or false. */
 	public function searchProduct($product_title){
-		$response=$this->listProduct();
-		
-		$products=$response['products'];
-		foreach ($products as $product){
-			
-			if($product['name'] == $product_title){
+		foreach ($this->listProduct() as $product) {
+			if ($product['name'] === (string)$product_title) {
 				return $product;
 			}
 		}
-		
 		return false;
-	}	
-	
-	
-	// get product list:-
-	public function listProduct(){
-		$access_token = $this->getAccessToken();	
-		$curl=curl_init();
-		curl_setopt_array($curl, array(
-		  CURLOPT_URL => $this->endpoint.'/v1/catalogs/products?page_size=100',
-		  CURLOPT_RETURNTRANSFER => true,
-		  CURLOPT_ENCODING => '',
-		  CURLOPT_MAXREDIRS => 10,
-		  CURLOPT_TIMEOUT => self::TIMEOUT_SECONDS,
-		  CURLOPT_FOLLOWLOCATION => true,
-		  CURLOPT_HTTP_VERSION => CURL_HTTP_VERSION_1_1,
-		  CURLOPT_CUSTOMREQUEST => 'GET',
-		  CURLOPT_HTTPHEADER => array(
-			"Authorization: Basic $access_token"
-		  ),
-		));
+	}
 
-		$response = curl_exec($curl);
-		return json_decode($response, true);
+	/** @return array[] every product at PayPal, the oldest first */
+	public function listProduct(): array {
+		return $this->list_all('/v1/catalogs/products?', 'products');
+	}
+
+	/**
+	 * Every row of one of PayPal's lists. PayPal lists the oldest first, ten to
+	 * a page unless asked and twenty at most, so what this site made last is on
+	 * the last page: a list read in part finds nothing new, and what it was
+	 * searched for is made again at every sale.
+	 *
+	 * @throws PaypalHelperException when a page cannot be read
+	 */
+	private function list_all(string $path, string $rows): array {
+		$all = array();
+		for ($page = 1; ; $page++) {
+			list($code, $body) = $this->get($path . 'page_size=20&page=' . $page);
+			$said = json_decode((string)$body, true);
+			if ($code < 200 || $code >= 300 || !is_array($said)) {
+				throw new PaypalHelperException('PayPal could not list its ' . $rows . ': ' . ($code === 0 ? 'no answer' : 'HTTP ' . $code));
+			}
+			$found = (array)($said[$rows] ?? array());
+			$all = array_merge($all, $found);
+			if (!$found || !in_array('next', array_column((array)($said['links'] ?? array()), 'rel'), true)) {
+				return $all;
+			}
+		}
 	}
 	
 	
@@ -355,117 +377,58 @@ class PaypalHelper{
 	}
 
 
-	public function searchPlans($title){
-		$response=$this->listPlans();
-		$plans=$response['plans'];
-		foreach ($plans as $plan){
-			
-			if($plan['name'] == $title){
+	/**
+	 * The plan of this name on this product, or false. One switched off at
+	 * PayPal is passed over: PayPal takes no subscription on it.
+	 */
+	public function searchPlans($title, $paypal_product_id){
+		foreach ($this->listPlans($paypal_product_id) as $plan) {
+			if ($plan['name'] === (string)$title && ($plan['status'] ?? '') === 'ACTIVE') {
 				return $plan;
 			}
 		}
-		
 		return false;
-	}	
-	
-	
-	// get product list:-
-	public function listPlans(){
-		$access_token = $this->getAccessToken();	
-		$curl=curl_init();
-		curl_setopt_array($curl, array(
-		  CURLOPT_URL => $this->endpoint.'/v1/billing/plans',
-		  CURLOPT_RETURNTRANSFER => true,
-		  CURLOPT_ENCODING => '',
-		  CURLOPT_MAXREDIRS => 10,
-		  CURLOPT_TIMEOUT => self::TIMEOUT_SECONDS,
-		  CURLOPT_FOLLOWLOCATION => true,
-		  CURLOPT_HTTP_VERSION => CURL_HTTP_VERSION_1_1,
-		  CURLOPT_CUSTOMREQUEST => 'GET',
-		  CURLOPT_HTTPHEADER => array(
-			"Authorization: Basic $access_token"
-		  ),
-		));
+	}
 
-		$response = curl_exec($curl);
-		return json_decode($response, true);
+	/** @return array[] every plan of this product at PayPal, the oldest first */
+	public function listPlans($paypal_product_id): array {
+		return $this->list_all('/v1/billing/plans?product_id=' . rawurlencode((string)$paypal_product_id) . '&', 'plans');
+	}
+
+	/** What a plan is made of. A trial is a first cycle that costs nothing, then the regular ones, without an end. */
+	protected function plan_body($paypal_product_id, $product_version, $amount): array {
+		$product = new Product($product_version->get('prv_pro_product_id'), TRUE);
+		$cycles = array();
+		$trial_days = (int)$product_version->get('prv_trial_period_days');
+		if ($trial_days > 0) {
+			// PayPal takes a cycle of at most 365 days; a longer trial is one of single days.
+			$in_one = $trial_days <= 365;
+			$cycles[] = array(
+				'frequency' => array('interval_unit' => 'DAY', 'interval_count' => $in_one ? $trial_days : 1),
+				'tenure_type' => 'TRIAL',
+				'sequence' => 1,
+				'total_cycles' => $in_one ? 1 : $trial_days,
+			);
+		}
+		$cycles[] = array(
+			'frequency' => array('interval_unit' => strtoupper($product_version->is_subscription()), 'interval_count' => 1),
+			'tenure_type' => 'REGULAR',
+			'sequence' => count($cycles) + 1,
+			'total_cycles' => 0,
+			'pricing_scheme' => array('fixed_price' => array('value' => $amount, 'currency_code' => $this->currency)),
+		);
+		return array(
+			'product_id' => $paypal_product_id,
+			'name' => $this->plan_name($product, $product_version, $amount),
+			'status' => 'ACTIVE',
+			'billing_cycles' => $cycles,
+			'payment_preferences' => array('auto_bill_outstanding' => true, 'payment_failure_threshold' => 3),
+		);
 	}
 
 	//PAYPAL PLAN CREATION
-    public function createPlan($stripe_product_id, $product_version, $amount){
-		$product = new Product($product_version->get('prv_pro_product_id'), TRUE);
+	public function createPlan($paypal_product_id, $product_version, $amount){
 		$access_token = $this->getAccessToken();
-		
-		
-		$interval_unit = strtoupper($product_version->is_subscription());
-		
-		$jsonData = array(
-			"product_id" => $stripe_product_id,
-			"name" => $product->get('pro_name') . '-' . $amount, // you can  change the plan name
-			//"description" => "Premium Plan",
-			"status" => "ACTIVE",
-			"billing_cycles" => array(
-				/*array(
-					"frequency" => array(
-						"interval_unit" => "MONTH",
-						"interval_count" => 1
-					),
-					"tenure_type" => "TRIAL",
-					"sequence" => 1,
-					"total_cycles" => 2,
-					"pricing_scheme" => array(
-						"fixed_price" => array(
-							"value" => "3", 
-							"currency_code" => "USD"
-						)
-					)
-				),
-				array(
-					"frequency" => array(
-						"interval_unit" => "MONTH",
-						"interval_count" => 1
-					),
-					"tenure_type" => "TRIAL",
-					"sequence" => 2,
-					"total_cycles" => 3,
-					"pricing_scheme" => array(
-						"fixed_price" => array(
-							"value" => "6", 
-							"currency_code" => "USD"
-						)
-					)
-				),*/
-				array(
-					"frequency" => array(
-						"interval_unit" => $interval_unit,
-						"interval_count" => 1
-					),
-					"tenure_type" => "REGULAR",
-					"sequence" => 1,
-					"total_cycles" => 0,
-					"pricing_scheme" => array(
-						"fixed_price" => array(
-							"value" => $amount, 
-							"currency_code" => $this->currency
-						)
-					)
-				)
-			),
-			"payment_preferences" => array(
-				"auto_bill_outstanding" => true,
-				/*"setup_fee" => array(
-					"value" => "10",
-					"currency_code" => "USD"
-				),
-				"setup_fee_failure_action" => "CONTINUE",*/
-				"payment_failure_threshold" => 3
-			),
-			/*"taxes" => array(
-				"percentage" => "10",
-				"inclusive" => false
-			)*/
-		);
-
 		$curl = curl_init();
 		curl_setopt_array($curl, array(
 			CURLOPT_URL => $this->endpoint.'/v1/billing/plans',
@@ -476,7 +439,7 @@ class PaypalHelper{
 			CURLOPT_FOLLOWLOCATION => true,
 			CURLOPT_HTTP_VERSION => CURL_HTTP_VERSION_1_1,
 			CURLOPT_CUSTOMREQUEST => 'POST',
-			CURLOPT_POSTFIELDS => json_encode($jsonData),
+			CURLOPT_POSTFIELDS => json_encode($this->plan_body($paypal_product_id, $product_version, $amount)),
 			CURLOPT_HTTPHEADER => array(
 				'Content-Type: application/json',
 				"Authorization: Basic $access_token"
@@ -494,7 +457,7 @@ class PaypalHelper{
 
 		$subscription_data = array(
 			'plan_id' => $plan_id,
-			'start_time' => date('Y-m-d\TH:i:s\Z', strtotime('+1 day')),
+			'start_time' => gmdate('Y-m-d\TH:i:s\Z', strtotime('+1 day')),
 			'quantity' => 1,
 			/*'shipping_amount' => array(
 				'currency_code' => 'USD',
@@ -551,19 +514,68 @@ class PaypalHelper{
 	 *         status), which says nothing of the subscription
 	 */
 	public function subDetails($sub_id){
-		list($code, $body, $transport) = $this->get('/v1/billing/subscriptions/'.rawurlencode((string)$sub_id));
+		$said = $this->ask('/v1/billing/subscriptions/', (string)$sub_id, 'subscription');
+		if (($said['name'] ?? '') === 'RESOURCE_NOT_FOUND') {
+			return $said;
+		}
+		if (!is_string($said['status'] ?? null) || $said['status'] === '') {
+			throw new PaypalHelperException('PayPal answered about subscription ' . $sub_id . ' with no status');
+		}
+		return $said;
+	}
+
+	/**
+	 * The PayPal order (ord_paypal_order_id) that $capture_id, the payment
+	 * taken for it, belongs to; '' for one PayPal does not know or that no
+	 * order was made for.
+	 *
+	 * @throws PaypalHelperException it could not be read
+	 */
+	public function order_of_capture(string $capture_id): string {
+		$said = $this->ask('/v2/payments/captures/', $capture_id, 'payment');
+		return (string)($said['supplementary_data']['related_ids']['order_id'] ?? '');
+	}
+
+	/**
+	 * The subscription that $sale_id, one of its payments, was taken for; ''
+	 * for one PayPal does not know or that is no subscription's.
+	 *
+	 * @throws PaypalHelperException it could not be read
+	 */
+	public function subscription_of_sale(string $sale_id): string {
+		return (string)($this->ask('/v1/payments/sale/', $sale_id, 'payment')['billing_agreement_id'] ?? '');
+	}
+
+	/**
+	 * The payment (sale) that $refund_id gave money back on; '' for a refund
+	 * PayPal does not know or that is no sale's.
+	 *
+	 * @throws PaypalHelperException it could not be read
+	 */
+	public function sale_of_refund(string $refund_id): string {
+		return (string)($this->ask('/v1/payments/refund/', $refund_id, 'refund')['sale_id'] ?? '');
+	}
+
+	/**
+	 * What PayPal says of $id, at $path: the answer's body, or
+	 * array('name' => 'RESOURCE_NOT_FOUND', ...) for one it does not know.
+	 *
+	 * @param string $what what $id is, for the message
+	 * @throws PaypalHelperException it could not be read
+	 */
+	private function ask(string $path, string $id, string $what): array {
+		list($code, $body, $transport) = $this->get($path . rawurlencode($id));
 		$said = json_decode((string)$body, true);
-		$said = is_array($said) ? $said : array();
-		if ($code === 404 && ($said['name'] ?? '') === 'RESOURCE_NOT_FOUND') {
+		if ($code === 404 && is_array($said) && ($said['name'] ?? '') === 'RESOURCE_NOT_FOUND') {
 			return $said;
 		}
 		if ($code < 200 || $code >= 300) {
 			$why = $code === 0 ? 'no answer' . ($transport !== '' ? ' (' . $transport . ')' : '')
 				: 'HTTP ' . $code . (is_string($said['name'] ?? null) ? ' ' . $said['name'] : '');
-			throw new PaypalHelperException('PayPal could not be asked about subscription ' . $sub_id . ': ' . $why);
+			throw new PaypalHelperException('PayPal could not be asked about ' . $what . ' ' . $id . ': ' . $why);
 		}
-		if (!is_string($said['status'] ?? null) || $said['status'] === '') {
-			throw new PaypalHelperException('PayPal answered about subscription ' . $sub_id . ' with no status');
+		if (!is_array($said)) {
+			throw new PaypalHelperException('PayPal answered about ' . $what . ' ' . $id . ' with nothing that can be read');
 		}
 		return $said;
 	}

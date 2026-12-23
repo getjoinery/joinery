@@ -12,6 +12,7 @@
  * reasoning about the deployment, which is the page's job. What it may not do
  * is invent a field the manifest does not declare.
  *
+ * @version 1.16 - a number setting whose stored value is no number says what is stored (B544)
  * @version 1.15 - after a refused save a field is drawn with what was typed (SettingsWriter::typed), never a credential
  * @version 1.14 - a vault-gated field says it is protected, and is drawn locked while the acting user's
  *   vault is locked, saying where to unlock it (SettingsWriter::heldForUnlock); a locked checkbox posts no hidden 0
@@ -443,6 +444,11 @@ class SettingsFieldRenderer {
 				return;
 
 			case 'number':
+				// A browser draws a value that is no number as an empty box, and
+				// saving the page then puts the setting back to its default.
+				if (SettingsWriter::typed($name) === null && ($wrong = SettingsWriter::numberError($declaration, $value)) !== null) {
+					$field['helptext'] = trim(($field['helptext'] ?? '') . ' Stored as "' . $value . '". ' . $wrong);
+				}
 				$field['value'] = $value;
 				// The declared floor and ceiling also drive the browser's own
 				// spinner, so the two agree without being written twice.

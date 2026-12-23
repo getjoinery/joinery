@@ -14,6 +14,8 @@
  * Stripe/PayPal/App Store/Play webhooks, and the mobile claim actions) are all
  * store-side.
  *
+ * @version 1.9.2 - settleRefund() (was handleRefund()) settles and leaves the telling to its caller, so it can run in
+ *                the write that marks the line
  * @version 1.9.1 - whether a line's whole price went back is asked of the line (OrderItem::refunded_in_full())
  * @version 1.9.0 - handleRefund(): a tier bought once goes when its whole price goes back
  * @version 1.8.0 - settlePlanChange(): a plan moved to another leaves the member at the highest tier they pay for or
@@ -300,22 +302,23 @@ class TierBilling {
     /**
      * A refund was recorded that may cover $line: when it is a one-time
      * purchase whose whole price has gone back, the tier it gave goes too
-     * (settleTier()), and the member is told. A member whose tier is another
-     * one than the line's product gives keeps it: this purchase did not give
-     * it. A subscription's tier follows the subscription, not its refunds.
+     * (settleTier()). A member whose tier is another one than the line's
+     * product gives keeps it: this purchase did not give it. A subscription's
+     * tier follows the subscription, not its refunds. The caller tells the
+     * member (tellTierEnded()) once what it wrote is committed.
      *
      * @param int|null $by the person who made the refund, for the change log
+     * @return array{from:?SubscriptionTier, to:?SubscriptionTier}|null null when the tier stays
      */
-    public static function handleRefund($line, ?int $by = null): void {
+    public static function settleRefund($line, ?int $by = null): ?array {
         if (!self::lineGrantsTier($line) || !self::boughtOnceAndRefunded($line)) {
-            return;
+            return null;
         }
         $user_id = (int)$line->get('odi_usr_user_id');
         $holds = $user_id ? SubscriptionTier::GetUserTier($user_id) : null;
         $product = new Product((int)$line->get('odi_pro_product_id'), TRUE);
-        if ($holds && (int)$holds->key === (int)$product->get('pro_sbt_subscription_tier_id')) {
-            self::tellTierEnded($user_id, self::settleTier($user_id, $line, 'refunded', $by));
-        }
+        return $holds && (int)$holds->key === (int)$product->get('pro_sbt_subscription_tier_id')
+            ? self::settleTier($user_id, $line, 'refunded', $by) : null;
     }
 
     /**

@@ -35,6 +35,7 @@
  *
  * Run: php tests/run.php db --filter=setup_topology
  *
+ * @version 1.7 - a server and a relay known by an IPv6 address: compared as addresses, prescribed as AAAA and ip6
  * @version 1.6 - a record naming only the relay is a warning only where mail leaves with that name (B616)
  * @version 1.5 - the SPF term of a mail server given as an address in numbers
  * @version 1.4 - the forwarding subdomain's SPF, by who sends the forwards
@@ -50,6 +51,9 @@ require_once(PathHelper::getIncludePath('plugins/mailbox/includes/InboundEmailSe
 
 const BOX_IP   = '203.0.113.10';
 const RELAY_IP = '198.51.100.7';
+// The same addresses as the DNS fixtures give them, in another spelling.
+const BOX_IP6   = '2001:DB8:0:0::25';
+const RELAY_IP6 = '2001:db8:0:9::7';
 const RELAY_MX = 't9.mx.operator.example';
 const SELF_MX  = 'relay.tenant.example';
 
@@ -104,6 +108,9 @@ DnsResolver::setBackend(new FakeDnsBackend(array(
 	RELAY_MX . '|' . DNS_A            => array(array('ip' => RELAY_IP)),
 	RELAY_MX . '|' . DNS_CNAME        => array(),
 	SELF_MX . '|' . DNS_A             => array(),
+	// Hosts known by an IPv6 address.
+	'mail6.box.example|' . DNS_AAAA   => array(array('ipv6' => '2001:db8::25')),
+	'relay6.tenant.example|' . DNS_AAAA => array(array('ipv6' => '2001:db8:0:9:0:0:0:7')),
 	'7.100.51.198.in-addr.arpa|' . DNS_PTR => array(array('target' => RELAY_MX . '.')),
 	// A stale MX target still resolving to the box.
 	'mail.oldhost.example|' . DNS_A   => array(array('ip' => '192.0.2.44')),
@@ -264,6 +271,43 @@ try {
 	foreach ($rows as $row) { $by_id[$row['id']] = $row; }
 	check(($by_id['mailhost.a_record']['status'] ?? '') === InboundEmailSetupCheck::FAIL,
 		'self-hosted: missing A record is a REQUIRED FAIL', $by_id['mailhost.a_record']['summary'] ?? '');
+
+	// -----------------------------------------------------------------------
+	section('IPv6 addresses are compared as addresses');
+
+	$v6 = topo_checker(topo('colocated'));
+	set_private($v6, 'publicIp', BOX_IP6);
+	set_private($v6, 'mailHostname', 'mail6.box.example');
+	$r = call_private($v6, 'mxResult', 'example.test', 'mail6.box.example', 10, 'mail6.box.example');
+	check($r['status'] === InboundEmailSetupCheck::PASS, 'an MX at an IPv6-only server PASSES, however the address is written', $r['summary']);
+	$r = call_private($v6, 'mxResult', 'box.example', 'gone.box.example', 10, 'mail6.box.example');
+	check($r['status'] === InboundEmailSetupCheck::FAIL && ($r['fix']['dns_record']['type'] ?? '') === 'AAAA'
+		&& ($r['fix']['dns_record']['value'] ?? '') === BOX_IP6, 'one with no address is told to publish an AAAA record', json_encode($r));
+	$plan6 = call_private($v6, 'spfPlan', 'example.test');
+	check(strpos($plan6['value'], 'ip6:' . BOX_IP6) !== false, 'its SPF record names it with ip6', $plan6['value']);
+	foreach (array('ip6:2001:db8::25' => InboundEmailSetupCheck::PASS, 'ip6:2001:db8::/64' => InboundEmailSetupCheck::PASS,
+		'a:mail6.box.example' => InboundEmailSetupCheck::PASS, 'ip6:2001:db8:1::/64' => InboundEmailSetupCheck::FAIL,
+		'ip4:' . BOX_IP => InboundEmailSetupCheck::FAIL) as $term => $expected) {
+		$r = call_private($v6, 'spfResult', 'example.test', 'v=spf1 ' . $term . ' -all',
+			array('prescribe' => 'record', 'value' => '', 'mechanism' => '', 'label' => ''));
+		check($r['status'] === $expected, 'SPF ' . $term . ' reads ' . $expected, $r['summary']);
+	}
+
+	$self6 = topo_checker(topo('self_hosted', 'relay6.tenant.example', RELAY_IP6));
+	$r = call_private($self6, 'frontedMxResult', 'example.test', 'relay6.tenant.example', 10);
+	check($r['status'] === InboundEmailSetupCheck::PASS, 'an MX at a relay known by IPv6 PASSES', $r['summary']);
+	$rows = call_private($self6, 'frontedMailHostResults');
+	check($rows[0]['status'] === InboundEmailSetupCheck::PASS, 'so does its own address record', $rows[0]['summary']);
+	check(call_private($self6, 'spfNamesOnlyTheRelay', 'v=spf1 ip6:2001:db8:0:9::7 -all') === true
+		&& call_private($self6, 'spfNamesOnlyTheRelay', 'v=spf1 ip6:2001:db8:0:9::/64 -all') === false,
+		'an SPF record for that relay alone is known by its address, and a whole network is not that relay');
+
+	// Behind a relay the server's IPv6 address is as hidden as its IPv4 one.
+	$self46 = topo_checker(topo('self_hosted', RELAY_MX, RELAY_IP));
+	set_private($self46, 'publicIpv6', BOX_IP6);
+	$r = call_private($self46, 'spfResult', 'example.test', 'v=spf1 ip6:2001:db8::25 include:mailgun.org -all', $mg_plan);
+	check($r['status'] === InboundEmailSetupCheck::FAIL && strpos($r['summary'], BOX_IP6) !== false,
+		'SPF naming this server\'s IPv6 address FAILS under a relay, and the row names that address', $r['summary']);
 
 	// -----------------------------------------------------------------------
 	section('cutover completion row');

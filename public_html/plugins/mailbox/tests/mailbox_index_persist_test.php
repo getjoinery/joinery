@@ -44,9 +44,9 @@ require_once(PathHelper::getIncludePath('plugins/mailbox/data/inbound_mailbox_se
 require_once(PathHelper::getIncludePath('plugins/mailbox/includes/MailboxIndex.php'));
 require_once(PathHelper::getIncludePath('plugins/mailbox/includes/InboundEmailHealth.php'));
 
-if (!is_dir(MailboxIndex::SHM_DIR)) {
+if (MailboxIndex::workingDir() === null) {
 	section('one path per owner');
-	harness_skip('one path per owner', MailboxIndex::SHM_DIR . ' unavailable (no shm)');
+	harness_skip('one path per owner', 'no in-memory store here');
 	harness_finish();
 	return;
 }

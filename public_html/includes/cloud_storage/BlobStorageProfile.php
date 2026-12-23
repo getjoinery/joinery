@@ -15,6 +15,7 @@
  * served from the bucket. A cloud blob that is made public is pulled back
  * before its record flips (FileBlob::flipVisibility()).
  *
+ * @version 1.7 - backupObject() answers null for a blob that is not in the file store, as its own words say (B565)
  * @version 1.6 - a backup object says since when its bytes are what they are, how long they are (B526), and when it was
  *                offloaded (B550)
  * @version 1.5 - targetColumn()/remoteKeyColumn(): the row records its store and the key of its original;
@@ -128,10 +129,10 @@ class BlobStorageProfile implements StorageProfile {
 		return $out;
 	}
 
-	/** One row in the shape backupObjects() lists, or null when the row is gone or not this store's. */
+	/** One row in the shape backupObjects() lists, or null when the row is gone, not this store's or not offloaded. */
 	public function backupObject(int $id): ?array {
 		$blob = new FileBlob($id, true);
-		if (!$blob->key || !$blob->is_private_bool()) {
+		if (!$blob->key || !$blob->is_private_bool() || $blob->get('fbb_storage_driver') !== 'cloud') {
 			return null;
 		}
 		return $this->describe_for_backup($blob);
@@ -196,7 +197,6 @@ class BlobStorageProfile implements StorageProfile {
 			'visibility'   => $this->visibility(),
 			'since'        => self::bytesSince($blob->get('fbb_sha256'), $blob->get('fbb_sync_last_attempt')),
 			'size'         => (int)$blob->get('fbb_size_bytes'),
-			'offloaded'    => (string)$blob->get('fbb_sync_last_attempt'),
 		];
 	}
 

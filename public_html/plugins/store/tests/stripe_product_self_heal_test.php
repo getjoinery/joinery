@@ -18,6 +18,7 @@
  *     and its test-mode id is minted and stored, by a buyer's request;
  *   - the second request mints nothing;
  *   - live mode mints its own id and leaves the test one alone;
+ *   - a price at Stripe is used again only in the site's currency;
  *   - a Stripe refusal stores nothing and says why.
  *
  * StripeHelper runs as written; only its Stripe client is a double. Nothing
@@ -143,6 +144,29 @@ $stored = new Product($product_id, TRUE);
 check((string)$stored->get('pro_stripe_product_id') === 'prod_sph_live', 'the live-mode id is stored',
 	(string)$stored->get('pro_stripe_product_id'));
 check((string)$stored->get('pro_stripe_product_id_test') === 'prod_sph_test', 'and the test-mode id is untouched');
+
+// ---------------------------------------------------------------------------
+section('A price is used again only in its own currency');
+// ---------------------------------------------------------------------------
+
+$prices = array();
+$live->client->prices->answers['all'] = function ($params) use (&$prices) {
+	return new class($prices) {
+		private $prices;
+		public function __construct($prices) { $this->prices = $prices; }
+		public function autoPagingIterator() { return $this->prices; }
+	};
+};
+$at_stripe = function (string $id, string $currency) {
+	return (object)array('id' => $id, 'unit_amount' => 1299, 'currency' => $currency, 'recurring' => (object)array('interval' => 'month', 'trial_period_days' => null));
+};
+$made = $live->client->prices->count('create');
+$prices = array($at_stripe('price_sph_eur', 'eur'));
+$price = $live->get_or_create_price(new ProductVersion($version->key, TRUE));
+check($price && $price->id !== 'price_sph_eur' && $live->client->prices->count('create') === $made + 1, 'one of the same amount in another currency is not (B604)', $price ? $price->id : 'none');
+$prices[] = $at_stripe('price_sph_usd', 'usd');
+$price = $live->get_or_create_price(new ProductVersion($version->key, TRUE));
+check($price && $price->id === 'price_sph_usd' && $live->client->prices->count('create') === $made + 1, 'the one in the site\'s currency is', $price ? $price->id : 'none');
 
 // ---------------------------------------------------------------------------
 section('A Stripe refusal stores nothing');

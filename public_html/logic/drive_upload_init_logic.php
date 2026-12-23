@@ -15,6 +15,7 @@
  * refused here, before a byte is sent (head_moved / moved_since), and again,
  * authoritatively, where the version is written (FileVersion::save_new_content).
  *
+ * @version 1.4 - an upload shares stored bytes only while they are still the ones it matched (B577)
  * @version 1.3 - text cut to a length is cut between characters, never inside one
  * @version 1.1 - base_sha256 / base_metadata_sha256 guard a new version (B10)
  * @version 1.2 - a collaborator's deduped upload into the owner's tree is written under rule_checked_write() behind can_write()
@@ -217,7 +218,7 @@ function drive_upload_init_logic(array $input): LogicResult {
 			DriveHelper::owner_write_lock($owner_id);
 			try {
 				if ($target_file) {
-					if (FileBlob::retain($cand->key)) {
+					if (FileBlob::retain($cand->key, $cand)) {
 						// Taken before the version row that will hold it exists. If
 						// making that row fails, the count has to come back down --
 						// otherwise the bytes are pinned for good, still counted

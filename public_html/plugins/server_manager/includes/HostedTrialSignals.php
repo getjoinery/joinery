@@ -37,6 +37,8 @@
  * host into a grace period minutes after it left
  * (specs/managed_to_self_hosted_transfer.md §5 step 3).
  *
+ * @version 1.10 - follow_plan_change(): a row follows its buyer to the line a plan change put in place of the one it
+ *                names, so that line's failed payments and its end reach the site
  * @version 1.9 - start_if_ended(): the watch reads each running site's paying line, so an ending whose announcement was
  *                lost still starts the wind-down; a new row whose line is set to end on a later day is paid until then
  * @version 1.8 - only digits are a number of days: "3.9" is the shipped number, not 3
@@ -103,7 +105,7 @@ class HostedTrialSignals {
 		if ($item === null) {
 			return;
 		}
-		if (self::has_ended($item)) {
+		if ($item->recorded_as_ended()) {
 			self::start_grace($trial, 'the subscription was cancelled before the site was ready');
 		}
 		else if (in_array((string)$item->get('odi_subscription_status'),
@@ -116,16 +118,18 @@ class HostedTrialSignals {
 	 * Start the wind-down of a running site whose subscription the store has
 	 * recorded as over, when nothing started it: the store announces an ending
 	 * once, and a process that dies there, or a listener that fails, loses it.
-	 * For the watch, on each pass. Only an ending counts: a failed charge is
-	 * tried again by the payment provider, which then says it was paid or that
-	 * the subscription is over. True when it started.
+	 * For the watch, on each pass. Only an ending counts, one the line's state
+	 * says: a failed charge is tried again by the payment provider, which then
+	 * says it was paid or that the subscription is over; an end date still to
+	 * come is a cancel the buyer may take back, and one just passed waits for
+	 * the provider's word. True when it started.
 	 */
 	public static function start_if_ended($trial): bool {
 		if (!in_array((string)$trial->get('htr_state'), array(HostedTrial::STATE_TRIAL, HostedTrial::STATE_SUBSCRIBED), true)) {
 			return false;
 		}
 		$line = self::row_line($trial);
-		if ($line === null || !self::has_ended($line)) {
+		if ($line === null || !$line->recorded_as_ended()) {
 			return false;
 		}
 		self::start_grace($trial, 'the subscription was found to have ended');
@@ -133,14 +137,26 @@ class HostedTrialSignals {
 	}
 
 	/**
-	 * Whether the store has recorded $line's subscription as over: its state
-	 * says so. An end date alone does not: one still to come is a cancel the
-	 * buyer may take back, and one just passed waits for the payment provider's
-	 * word. Nor does a line a plan change put a newer one in place of, whose
-	 * subscription carries on.
+	 * Name the newer line on a row whose buyer changed plan. The change puts a
+	 * new line on the same subscription and marks the old one ended; from then
+	 * on every signal, and the end, is the new line's. For the watch, before
+	 * anything else reads the row. True when it moved.
 	 */
-	private static function has_ended(OrderItem $line): bool {
-		return $line->recorded_as_ended() && !StripeHelper::line_was_replaced($line);
+	public static function follow_plan_change($trial): bool {
+		$named = CustomerCloudProvision::order_item((int)$trial->get('htr_external_order_item_id'));
+		$line = self::paying_line($trial);
+		if ($named === null || $line === null || (int)$line->key === (int)$named->key) {
+			return false;
+		}
+		$newer = StripeHelper::replacing_line($named);
+		if ($newer === null || (int)$newer->key !== (int)$line->key) {
+			return false;
+		}
+		$trial->set('htr_external_order_item_id', (int)$line->key);
+		$trial->save();
+		error_log('HostedTrialSignals: hosting for provision #' . $trial->get('htr_cvp_customer_cloud_provision_id')
+			. ' is paid by order line #' . (int)$line->key . ' since a plan change, not #' . (int)$named->key . '.');
+		return true;
 	}
 
 	/**
@@ -246,11 +262,11 @@ class HostedTrialSignals {
 
 	/**
 	 * The line this row's site is paid by, when this site's store sold it
-	 * (CustomerCloudProvision::local_order_item); null otherwise.
+	 * (CustomerCloudProvision::paying_line); null otherwise.
 	 */
 	private static function paying_line($trial): ?OrderItem {
 		$provision = new CustomerCloudProvision((int)$trial->get('htr_cvp_customer_cloud_provision_id'), TRUE);
-		return $provision->key ? $provision->local_order_item() : null;
+		return $provision->key ? $provision->paying_line() : null;
 	}
 
 	private static function plus_days(string $from, int $days): string {

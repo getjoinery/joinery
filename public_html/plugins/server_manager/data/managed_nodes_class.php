@@ -2,6 +2,7 @@
 /**
  * ManagedNode - A remote Joinery server or container managed by the management node.
  *
+ * @version 1.97 - whether a site's hosting still bills is asked of the line that pays for it now, which a plan change moves
  * @version 1.96 - mgn_backups_resumed_time: when backups of this node last became possible again
  * @version 1.95 - probe_joinery_version() is gone: the node's agent reports the release at every check-in
  * @version 1.94 - quiet_in_site_copy(): the dormant copy, a source switching over, the server left behind
@@ -1615,7 +1616,7 @@ class ManagedNode extends SystemBase {
 		// its provision removed with the subscription still billing, and
 		// Remove Permanently must not let that go unnoticed.
 		foreach (new MultiCustomerCloudProvision(['cvp_mgn_managed_node_id' => (int)$this->key]) as $provision) {
-			$item = $provision->local_order_item();
+			$item = $provision->paying_line();
 			if ($item === null || !$item->get('odi_is_subscription') || $item->get('odi_subscription_cancelled_time')
 					|| !in_array((string)$item->get('odi_subscription_status'), ['active', 'trialing', 'grace_period', 'past_due'], true)) {
 				continue;
@@ -1675,7 +1676,7 @@ class ManagedNode extends SystemBase {
 				$notes[] = $kept;
 			}
 
-			$item = $provision->local_order_item();
+			$item = $provision->paying_line();
 			if ($item !== null) {
 				if ($item->get('odi_is_subscription') && !$item->get('odi_subscription_cancelled_time')
 						&& in_array((string)$item->get('odi_subscription_status'), ['active', 'trialing', 'grace_period'], true)) {

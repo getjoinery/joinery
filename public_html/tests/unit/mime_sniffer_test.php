@@ -22,6 +22,7 @@
  *   - no file outside the fenced side names libmagic (parser_surfaces_test
  *     holds the rule; this checks the two functions)
  *
+ * @version 1.2 - an upload shares a stored file only while its record is the one read (B577)
  * @version 1.1 - nobody-could-be-asked is told from unknown (two tries); a blob kept as unknown is asked again
  * @version 1.0
  */
@@ -158,7 +159,7 @@ check(File::leading_signature($late) === null && File::detect_mime_bytes($late) 
 section('a blob kept as unknown is asked again when its bytes next arrive');
 
 $blob_src = (string)file_get_contents(PathHelper::getIncludePath('data/file_blobs_class.php'));
-check(preg_match('/self::retain\(\$existing->key\)\) \{\s*self::_ask_type_again\(\$existing, \$src_path\);\s*@unlink\(\$src_path\);/', $blob_src) === 1,
+check(preg_match('/self::retain\(\$existing->key, \$existing\)\) \{\s*self::_ask_type_again\(\$existing, \$src_path\);\s*@unlink\(\$src_path\);/', $blob_src) === 1,
 	'the dedup path asks again before the arriving bytes are dropped');
 check(strpos($blob_src, "!== 'application/octet-stream') {\n\t\t\treturn;") !== false && strpos($blob_src, 'File::$mime_was_unasked') !== false,
 	'only for a blob stored as unknown, and only an answer somebody gave is kept');

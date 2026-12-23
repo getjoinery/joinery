@@ -89,6 +89,11 @@ class Location extends SystemBase {	public static $prefix = 'loc';
 		parent::save($debug);
 	}
 
+	/** Its saved versions go with it. */
+	function permanent_delete($debug = false) {
+		return ContentVersion::delete_with(ContentVersion::TYPE_LOCATION, $this->key, function () use ($debug) { return parent::permanent_delete($debug); }, $debug);
+	}
+
 	// ===== Entity Photo Methods =====
 
 	/**

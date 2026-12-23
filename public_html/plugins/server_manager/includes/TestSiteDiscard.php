@@ -59,6 +59,7 @@
  * remove is on the Main side of the dashboard: the provision's account and the
  * dashboard's record must agree that the site is a test one.
  *
+ * @version 1.10 - cancels the line that pays for the site now, which a plan change moves
  * @version 1.9 - a line the store's own refresh did not mark cancelled is ended through OrderItem::end_here_now(), which
  *                announces it
  * @version 1.8 - a server already deleted from the test account is said, not passed over in silence
@@ -572,7 +573,7 @@ class TestSiteDiscard {
 	 * $cancel: callable(OrderItem) doing the provider's part, for tests.
 	 */
 	private static function subscription(CustomerCloudProvision $provision, ?callable $cancel, array &$out): void {
-		$item = $provision->is_test_purchase() ? $provision->local_order_item() : null;
+		$item = $provision->is_test_purchase() ? $provision->paying_line() : null;
 		if ($item === null || !$item->get('odi_is_subscription') || $item->get('odi_subscription_cancelled_time')) {
 			return;
 		}

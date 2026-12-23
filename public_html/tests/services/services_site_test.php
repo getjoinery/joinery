@@ -264,6 +264,18 @@ $dk = JoineryServicesProvider::getDkimStatus($site_host);
 check($dk['status'] === 'ok' && count($dk['records']) === 2 && $dk['records'][1]['purpose'] === 'Return-Path', 'the records come back for the publish box');
 check(EmailSender::activeServiceKey() === 'joinery_services', 'EmailSender sees the active service');
 
+section('provider: it answers for the enrolled domain only (B45)');
+$other = 'second-domain.example';
+check(JoineryServicesProvider::getSendingDomainState($other) === 'not_registered', 'another mail domain of the site is not registered');
+check(JoineryServicesProvider::getDkimStatus($other) === array('status' => 'not_registered', 'records' => array()), 'and gets none of the first domain\'s records');
+$reg = JoineryServicesProvider::createSendingDomain($other);
+check($reg['status'] === 'error' && strpos($reg['error'], $site_host) !== false && strpos($reg['error'], $other) !== false,
+	'registering it says which domain the service sends for', json_encode($reg));
+check(JoineryServicesProvider::getSendingDomainState(strtoupper('Mail.' . $site_host)) === 'unverified'
+	&& JoineryServicesProvider::getSendingDomainState(DnsAuthChecker::organisationalDomain($site_host)) === 'unverified',
+	'a name under the same main domain is answered for: the signature counts there');
+svc_operator_requests($op);
+
 svc_operator_answer($op, 'services_status', array('status' => 'success', 'data' => array(
 	'connected' => true, 'account' => 'owner@example.com', 'manage_url' => 'https://op.example/profile/server_manager/services',
 	'services' => array('mail' => array('service' => 'mail', 'state' => 'active', 'paid_until' => '2030-01-01 23:59:59', 'entitled' => true,

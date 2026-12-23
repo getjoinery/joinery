@@ -368,6 +368,15 @@ class User extends SystemBase {
 
 **Important**: Custom methods should call `parent::permanent_delete()` to use the deletion system.
 
+A model that saves versions of itself (`ContentVersion::NewVersion()` in its `save()`) deletes through `ContentVersion::delete_with()`, so the versions, which hold the record's text, go with it. A version names its record by kind and id, so no deletion rule reaches it:
+
+```php
+function permanent_delete($debug = false) {
+    return ContentVersion::delete_with(ContentVersion::TYPE_POST, $this->key,
+        function () use ($debug) { return parent::permanent_delete($debug); }, $debug);
+}
+```
+
 ## Database Structure
 
 Deletion rules are stored in the `del_deletion_rules` table:

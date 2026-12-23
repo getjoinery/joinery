@@ -84,9 +84,9 @@ else{
 	}
 	else {
 		$charge = $found['charge'];
-		$amount_left = $order_item->refundable_amount($charge);
+		$amount_left = $order_item->refundable_amount($found);
 		echo '<p>Refunding from ' . htmlspecialchars($found['what']) . ': ' . $currency_symbol . number_format($charge->amount / 100, 2)
-			. ', ' . $currency_symbol . number_format($charge->amount_refunded / 100, 2) . ' refunded so far.</p>';
+			. ', ' . $currency_symbol . number_format($found['gone_back'] / 100, 2) . ' of it went back so far.</p>';
 
 		if ($amount_left > 0) {
 			$formwriter = $page->getFormWriter('form1', [

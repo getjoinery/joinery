@@ -26,6 +26,7 @@
  *
  * Run: php tests/run.php test-db --filter=relay_disabled_direct
  *
+ * @version 1.4 - a server with an IPv6 address alone, and one whose address is not known
  * @version 1.3 - the relay's old name pointed at this server's IPv6 address
  * @version 1.2 - local mail that came back after an uninstall: the checks name the buttons the Relay section shows
  * @version 1.1 - a deleted relay, a lookup that does not answer, and port 25 closed with no relay
@@ -239,6 +240,20 @@ harness_set_setting_mem('mailbox_public_ip', '2001:db8:0:0::25');
 $mx_at(RDD_RELAY_MX, '2001:db8::25');
 check($gone_relay() === '' && $verdict() === '0', 'so is one pointed at its IPv6 address, however that is written', $gone_relay());
 harness_set_setting_mem('mailbox_public_ip', RDD_BOX_IP);
+/** A checker on a server that knows these addresses of itself and no others. */
+$knows = function (string $ip, string $ipv6): InboundEmailSetupCheck {
+	$c = new InboundEmailSetupCheck();
+	foreach (array('publicIp' => $ip, 'publicIpv6' => $ipv6) as $name => $value) {
+		(new ReflectionProperty('InboundEmailSetupCheck', $name))->setValue($c, $value);
+	}
+	return $c;
+};
+$state = $knows('', '2001:db8:0:0::25')->relayCutoverState();
+check(!$state['complete'] && strpos($state['reason'], 'points at this server') !== false,
+	'a server with an IPv6 address alone is asked the same', json_encode($state));
+Setting::put('mailbox_relay_cutover_complete', '0');
+$state = $knows('', '')->relayCutoverState();
+check(!$state['complete'] && $verdict() === '0', 'and one whose address is not known records nothing', json_encode($state));
 
 section('port 25 closed after the local listener was uninstalled');
 

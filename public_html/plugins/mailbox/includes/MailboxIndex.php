@@ -6,8 +6,9 @@
  * Postgres full-text search (to_tsvector/GIN) can never search a sealed
  * mailbox — the columns hold ciphertext at rest. MailboxIndex is the
  * replacement for that one owner: a SQLite FTS5 database built from decrypted
- * content, held ONLY in /dev/shm (RAM-backed tmpfs, never touches disk in the
- * clear) for the lifetime of the unlock window.
+ * content, held ONLY in RAM (a folder of the site's RamStore directory in
+ * /dev/shm, tmpfs: it never touches disk in the clear) for the lifetime of the
+ * unlock window.
  *
  * Lifecycle, all keyed to the owner's user id:
  *   - ensureOpen()  restores the /dev/shm working copy from its sealed blob
@@ -97,6 +98,8 @@
  * a working copy or restored blob of another format fails to open and is
  * rebuilt — the disposable-cache contract, so a shape change never needs a
  * migration, just one rebuild per owner on their next unlocked visit.
+ * @version 1.20 - the working copy lies in the site's own RamStore folder: named by user number alone, two sites of one
+ *   machine opened, and saved as their own, each other's index (B43)
  * @version 1.19 - hasBacklog(): a person with no mailbox left owes nothing
  * @version 1.18 - enqueueMailbox(): the mail already in a mailbox enters the index of a person newly given access to it
  * @version 1.17 - search splits the query where the index tokenizer does: a word with an
@@ -145,7 +148,8 @@ class MailboxIndex {
 	 *  contracts "file_source" in plugin.json, so no browse surface lists it. */
 	const FILE_SOURCE = 'mailbox_search_index';
 
-	const SHM_DIR = '/dev/shm';
+	/** The working copies' folder in the site's RamStore directory. */
+	const SHM_FOLDER = 'mailfts';
 
 	/** The persisted sealed index lives here, one file per user, under the site
 	 *  root. `cache` is in the backup engine's always-skipped set
@@ -183,9 +187,18 @@ class MailboxIndex {
 	 *  silently lost write. */
 	const BUSY_TIMEOUT_MS = 5000;
 
-	/** The /dev/shm working-copy path for a user's index. */
+	/** Where this site's working copies are, in RAM and closed to every other account. Null when there is no such store. */
+	public static function workingDir(): ?string {
+		return RamStore::folder(self::SHM_FOLDER);
+	}
+
+	/** The working-copy path for a user's index. */
 	public function shmPath(int $user_id): string {
-		return self::SHM_DIR . '/mailfts_' . $user_id . '.sqlite';
+		$dir = self::workingDir();
+		if ($dir === null) {
+			throw new MailboxIndexException('MailboxIndex: no in-memory store for the working copy.');
+		}
+		return $dir . '/' . $user_id . '.sqlite';
 	}
 
 	/** Where every user's persisted sealed index lives. */
@@ -205,7 +218,7 @@ class MailboxIndex {
 	}
 
 	/**
-	 * Ensure the /dev/shm working copy exists and is openable — restore from
+	 * Ensure the working copy exists and is openable — restore from
 	 * the persisted sealed blob, or rebuild() from the sealed message rows
 	 * when there is none (first search) or it fails to open (corrupt/missing
 	 * — the disposable-cache contract).
@@ -315,9 +328,6 @@ class MailboxIndex {
 	public function rebuild(int $user_id, ?float $deadline = null): void {
 		$path = $this->shmPath($user_id);
 		@unlink($path);
-		if (!is_dir(self::SHM_DIR)) {
-			throw new MailboxIndexException('MailboxIndex: ' . self::SHM_DIR . ' is not available.');
-		}
 		self::createPrivateFile($path);
 		$db = new SQLite3($path);
 		$db->busyTimeout(self::BUSY_TIMEOUT_MS);
@@ -334,12 +344,15 @@ class MailboxIndex {
 		$this->persist($user_id);
 	}
 
-	/** Delete only the /dev/shm working copy — window-close, the sweep task. */
+	/** Delete only the working copy — window-close, the sweep task. */
 	public function wipe(int $user_id): void {
 		// Closing a window that never built an index is the common case, not an
 		// error. Check before unlinking rather than leaning on @: a strict error
 		// handler (the test harness installs one) still sees a suppressed warning
 		// and turns it into a failure.
+		if (self::workingDir() === null) {
+			return; // no store, so no copy either
+		}
 		$path = $this->shmPath($user_id);
 		if (is_file($path)) {
 			@unlink($path);
@@ -435,10 +448,9 @@ class MailboxIndex {
 
 	/**
 	 * Pre-create the working copy as a 0600 file so SQLite never creates it
-	 * under the worker's umask (0644 in a world-writable tmpfs). `x` refuses
-	 * an existing file: rebuild() unlinks first, and fs.protected_regular
-	 * already stops a squatter's file from being adopted — a path that exists
-	 * here is someone else's, so it is an error, not a chmod. It is created
+	 * under the worker's umask. `x` refuses an existing file: rebuild()
+	 * unlinks first, so one that is there is another process's, and it is an
+	 * error, not a chmod. It is created
 	 * 0600 (umask 0077), never wider for a moment: an fd opened on a readable
 	 * file keeps reading the inode after a later chmod, and SQLite writes
 	 * plaintext into this one.

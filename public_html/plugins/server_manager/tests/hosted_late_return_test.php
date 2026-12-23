@@ -24,6 +24,9 @@
  *  - **An ending whose announcement was lost starts the wind-down on the next
  *    pass** (B512), once. A line that is past due, set to end later, or
  *    replaced by a plan change does not start it there.
+ *  - **A site whose buyer changed plan follows the newer line** (B553): the row
+ *    moves to it on the next pass, its payments and its end wind the site down,
+ *    and whatever cancels or refuses for the site's billing asks that line.
  *  - **A second grace period stops the site again**: only a stop asked for
  *    since it began counts.
  *
@@ -199,7 +202,7 @@ $seq = 0;
 $site = function ($line_row, array $trial_fields, $container = true) use (&$seq, $t, $buyer, $host) {
 	$name = 'hlr' . $t . 'g' . (++$seq);
 	$n = new ManagedNode(NULL);
-	foreach (array('mgn_name' => 'HarnessTest ' . $name, 'mgn_slug' => 'harnesstest-' . $name, 'mgn_host' => '192.0.2.80',
+	foreach (array('mgn_name' => harness_fixture_name($name), 'mgn_slug' => 'harnesstest-' . $name, 'mgn_host' => '192.0.2.80',
 		'mgn_ssh_user' => 'root', 'mgn_uptime_enabled' => true)
 		+ ($container ? array('mgn_container_name' => $name, 'mgn_mgh_managed_host_id' => $host->key) : array()) as $k => $v) { $n->set($k, $v); }
 	$n->save();
@@ -330,12 +333,72 @@ foreach (array($old_plan, $new_plan) as $l) {
 	$l->set('odi_stripe_subscription_id', 'sub_hlr_' . $t);
 	$l->save();
 }
-list($h) = $passed($old_plan);
+list($h, $changed_site) = $passed($old_plan);
 check((string)$h->get('htr_state') === HostedTrial::STATE_SUBSCRIBED, 'a line a plan change replaced, whose subscription pays on: the site runs on', (string)$h->get('htr_state'));
+// The site itself follows its buyer to the newer line.
+check((int)$h->get('htr_external_order_item_id') === (int)$new_plan->key && (int)$changed_site->get('cvp_external_order_item_id') === (int)$old_plan->key,
+	'its plan row names the newer line from that pass on, and its order stays the one that bought it', (string)$h->get('htr_external_order_item_id'));
+check((int)$changed_site->paying_line()->key === (int)$new_plan->key && !$changed_site->order_closed(), 'the newer line is the one that pays for it, so its billing is not over');
+$provider = new CustomerCloudFulfillment();
+check($provider->tellsBuyerOfEnding($new_plan) && $provider->tellsBuyerOfEnding($old_plan), 'hosting tells its buyer of the ending of either line, not the store as well');
+check(strpos($provider->cancelNotice($new_plan), (string)$changed_site->get('cvp_domain')) !== false, 'the cancel question on the newer line says what happens to the site',
+	$provider->cancelNotice($new_plan));
+check($provider->tellsBuyerOfEnding($line('active')) === false, 'a line no site is on is the store\'s to tell of');
+$beside = $line('active');
+$beside->set('odi_stripe_subscription_id', 'sub_hlr_' . $t . '_kept');
+$beside->save();
+$kept_line = $line('active');
+$kept_line->set('odi_stripe_subscription_id', 'sub_hlr_' . $t . '_kept');
+$kept_line->save();
+list(, $kept_site) = $passed($kept_line);
+$ids = function (OrderItem $l): array { return array_map(function ($site) { return (int)$site->key; }, CustomerCloudProvision::paid_by($l)); };
+check($ids($kept_line) === array((int)$kept_site->key) && $ids($beside) === array() && $provider->tellsBuyerOfEnding($beside) === false,
+	'nor is a line beside the site\'s own, on the same subscription', json_encode(array($ids($kept_line), $ids($beside))));
+$tells = function (string $signal) use ($new_plan, $h): string {
+	HostedTrialSignals::handle_signal($signal, array('order_item_id' => (int)$new_plan->key));
+	$h->load();
+	return (string)$h->get('htr_state');
+};
+check($tells('subscription.payment_failed') === HostedTrial::STATE_GRACE && $tells('subscription.payment_recovered') === HostedTrial::STATE_SUBSCRIBED,
+	'a payment of the newer line that fails winds the site down, and one that comes through stops that', (string)$h->get('htr_state'));
+HostedTrialSignals::handle_signal('subscription.cancelled', array('order_item_id' => (int)$old_plan->key));
+$h->load();
+check((string)$h->get('htr_state') === HostedTrial::STATE_SUBSCRIBED, 'news of the replaced line does nothing', (string)$h->get('htr_state'));
 $new_plan->set('odi_subscription_status', 'canceled');
+$new_plan->set('odi_subscription_cancelled_time', $ago(0));
 $new_plan->save();
+$pass->invoke($watch, $changed_site);
+$h->load();
+check((string)$h->get('htr_state') === HostedTrial::STATE_GRACE && $changed_site->order_closed(), 'the newer line ending starts the wind-down of the site bought on the old one',
+	(string)$h->get('htr_state'));
 list($h) = $passed($new_plan);
-check((string)$h->get('htr_state') === HostedTrial::STATE_GRACE, 'and the newer line ending starts it', (string)$h->get('htr_state'));
+check((string)$h->get('htr_state') === HostedTrial::STATE_GRACE, 'and that of a site bought on it', (string)$h->get('htr_state'));
+// Changed again, and shut down since: a payment on the newest line brings it back, on the order it has.
+$newest = $line('active');
+$newest->set('odi_stripe_subscription_id', 'sub_hlr_' . $t);
+$newest->save();
+check((int)$changed_site->paying_line()->key === (int)$newest->key && (int)(HostedLateReturn::paying_line($changed_site)->key ?? 0) === (int)$newest->key,
+	'changed twice, the newest line is what a return is asked of');
+// Two sites of one buyer on a plan of its own: the line a change moved the first to is not free for the second.
+$plan_b = new Product(NULL);
+foreach (array('pro_name' => 'HLR B ' . $t, 'pro_link' => 'hlr-b-' . $t, 'pro_sbt_subscription_tier_id' => $tier->key) as $k => $v) { $plan_b->set($k, $v); }
+$plan_b->save();
+$on_b = function ($status, $cancelled, string $sub) use ($line, $plan_b, $t) {
+	$l = $line($status, $cancelled);
+	$l->set('odi_pro_product_id', $plan_b->key);
+	$l->set('odi_stripe_subscription_id', 'sub_hlr_b_' . $sub . $t);
+	$l->save();
+	return $l;
+};
+$ended = $on_b('canceled', true, 'two');
+$first = $on_b('canceled', true, 'one');
+$first_now = $on_b('active', false, 'one');
+list($p_one, $h_one) = $site($first, array('htr_state' => HostedTrial::STATE_SUBSCRIBED), false);
+list($p_two) = $site($ended, array('htr_state' => HostedTrial::STATE_SHUTDOWN), false);
+check(HostedTrialSignals::follow_plan_change($h_one) && (int)$h_one->get('htr_external_order_item_id') === (int)$first_now->key && !HostedTrialSignals::follow_plan_change($h_one),
+	'a row moves once for one change');
+check(HostedLateReturn::paying_line($p_two) === null, 'and the line it moved to brings back no other site of the buyer\'s',
+	(string)(HostedLateReturn::paying_line($p_two)->key ?? 'none'));
 $product->set('pro_sbt_subscription_tier_id', null);
 $product->save();
 

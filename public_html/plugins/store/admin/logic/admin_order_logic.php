@@ -21,6 +21,18 @@ function admin_order_logic(array $input): LogicResult {
 	$order = new Order($order_id, TRUE);
 	$order->assert_found();
 
+	// The button beside a line whose price went back at the payment provider:
+	// this page's own look at Stripe records the refund and takes nothing back.
+	if (LibraryFunctions::isFormSubmission() && ($input['action'] ?? '') === 'settle_refund') {
+		Access::demand(OrderItem::access_level('write'), $session);
+		foreach ($order->get_order_items() as $order_item) {
+			if ((int)$order_item->key === (int)($input['odi_order_item_id'] ?? 0) && $order_item->refund_unsettled()) {
+				$order_item->settle_refund((int)$session->get_user_id() ?: null, 'Refunded at the payment provider');
+			}
+		}
+		return LogicResult::redirect('/plugins/store/admin/admin_order?ord_order_id=' . $order->key);
+	}
+
 	$stripe_helper = new StripeHelper();
 	$charge = $stripe_helper->update_order_refund_amount_from_stripe($order);
 

@@ -25,6 +25,12 @@
  *  - **PayPal that cannot be asked says nothing** (B427): no answer, a refusal or
  *    a body with no status stores nothing, and the next run asks again. A line
  *    left with an empty state is asked about until PayPal says what it is.
+ *  - **Money that goes back at PayPal takes back what it bought** (B524), once
+ *    all of it has: a refund or a reversal of an order's payment, by the total
+ *    PayPal gives, and one of a subscription's, by its own amount. The events
+ *    have the shape of PayPal's own samples (its sandbox's simulate-event), where
+ *    a subscription's payment reversed names only the refund. What a person
+ *    gave back since stays, and a payment of nothing here is left alone.
  *
  * PayPal and Stripe are fixed details; nothing is asked of either. Every row is
  * made inside one transaction and rolled back. The Stripe endpoint's own order
@@ -60,6 +66,21 @@ class PeHttpPaypal extends PaypalHelper {
 	public $asked = array();
 	public function __construct() {}
 	protected function get(string $path): array { $this->asked[] = $path; return $this->answer; }
+}
+/** The real client, asked about payments: path => what PayPal says of it. Any other it does not know; null is no answer. */
+class PePayments extends PaypalHelper {
+	public $says = array();
+	public $asked = array();
+	public function __construct() {}
+	protected function get(string $path): array {
+		$this->asked[] = $path;
+		if (!array_key_exists($path, $this->says)) { return array(404, '{"name":"RESOURCE_NOT_FOUND"}', ''); }
+		return $this->says[$path] === null ? array(0, '', 'Operation timed out') : array(200, json_encode($this->says[$path]), '');
+	}
+}
+class PeWebhook extends PaypalWebhook {
+	public static $paypal;
+	protected static function paypal_helper() { return self::$paypal; }
 }
 class PeReconciler extends PaypalSubscriptionReconciler {
 	public static $paypal;
@@ -357,6 +378,133 @@ $event('RENEWED', $sub, 'stale', $bad);
 $event('CANCELLED', $sub, 'newer');
 check($event('RENEWED', $sub, 'stale', $says('ACTIVE', 0)) === 200 && $state($line) === 'cancelled' && !$has_tier($user),
 	'one sent again after a cancel was handled does not bring the subscription back', $state($line));
+
+// ---------------------------------------------------------------------------
+section('Money gone back on an order paid at PayPal');
+
+$pay = new PePayments();
+PeWebhook::$paypal = $pay;
+$once_tier = $make_tier(9360, 'Once');
+$once_product = new Product(NULL);
+foreach (array('pro_name' => 'PE once ' . $run, 'pro_link' => 'pe-once-' . $run, 'pro_sbt_subscription_tier_id' => (int)$once_tier->key) as $k => $v) { $once_product->set($k, $v); }
+$once_product->save();
+$owns = function (OrderItem $line): bool {
+	foreach (new MultiOwnership(array('order_item_id' => (int)$line->key)) as $own) { if (!$own->get('own_revoked_time')) { return true; } }
+	return false;
+};
+$grant = function (OrderItem $line) {
+	$own = new Ownership(NULL);
+	foreach (array('own_usr_user_id' => $line->get('odi_usr_user_id'), 'own_tag' => 'pe-own', 'own_odi_order_item_id' => $line->key,
+		'own_ord_order_id' => $line->get('odi_ord_order_id')) as $k => $v) { $own->set($k, $v); }
+	$own->save();
+};
+/** A plan bought once for 30.00, with a licence, on a PayPal order of its own: [user, order, line, its payment's id]. */
+$bought = function (string $name) use ($run, $member, $once_tier, $once_product, $grant, $pay): array {
+	list($user, $line) = $member($name, array('odi_pro_product_id' => $once_product->key, 'odi_price' => 30, 'odi_is_subscription' => false,
+		'odi_subscription_status' => null, 'odi_paypal_subscription_id' => null, 'odi_subscription_period_end' => null));
+	$once_tier->addUser((int)$user->key, 'purchase', 'order', (int)$line->get('odi_ord_order_id'));
+	$grant($line);
+	$order = new Order((int)$line->get('odi_ord_order_id'), TRUE);
+	$order->set('ord_total_cost', 30);
+	$order->set('ord_paypal_order_id', 'PEORDER' . $name . $run);
+	$order->save();
+	$capture = 'PECAP' . $name . $run;
+	$pay->says['/v2/payments/captures/' . $capture] = array('id' => $capture, 'status' => 'REFUNDED',
+		'supplementary_data' => array('related_ids' => array('order_id' => 'PEORDER' . $name . $run)));
+	return array($user, $order, $line, $capture);
+};
+$holds = function ($user): string { $t = SubscriptionTier::GetUserTier((int)$user->key); return $t ? (string)$t->get('sbt_display_name') : 'none'; };
+/** PayPal's event about $amount gone back on payment $capture, $total in all. */
+$back = function (string $type, string $capture, string $id, string $amount, string $total, string $status = 'COMPLETED') use ($run): int {
+	return PeWebhook::handle(array('id' => 'WH-PE-' . $run . '-' . $id, 'event_type' => 'PAYMENT.CAPTURE.' . $type, 'resource_type' => 'refund',
+		'resource' => array('id' => 'PEREF' . $id, 'status' => $status, 'amount' => array('value' => $amount, 'currency_code' => 'USD'),
+			'seller_payable_breakdown' => array('total_refunded_amount' => array('value' => $total, 'currency_code' => 'USD')),
+			'links' => array(array('rel' => 'self', 'href' => 'https://api.paypal.com/v2/payments/refunds/PEREF' . $id),
+				array('rel' => 'up', 'href' => 'https://api.paypal.com/v2/payments/captures/' . $capture)))));
+};
+$total_back = function (Order $order): float { return (float)(new Order((int)$order->key, TRUE))->get('ord_refund_amount'); };
+
+list($user, $order, $line, $capture) = $bought('ONCE');
+$sent = array();
+check($back('REFUNDED', $capture, 'part', '10.00', '10.00') === 200 && $total_back($order) === 10.0 && $holds($user) === 'PE Once' && $owns($line),
+	'a part is recorded on the order, and leaves what was bought', $total_back($order) . ' ' . $holds($user));
+check($back('REFUNDED', $capture, 'rest', '20.00', '30.00') === 200 && $total_back($order) === 30.0 && $holds($user) === 'none' && !$owns($line)
+	&& $sent === array('subscription_expired'), 'the rest takes the tier and the licence, and the member is told', json_encode(array($total_back($order), $holds($user), $owns($line), $sent)));
+$line->load();
+check((float)$line->get('odi_refund_amount') === 30.0 && $line->get('odi_refund_note') === 'Refunded at PayPal', 'and the line says so',
+	$line->get('odi_refund_amount') . ' ' . $line->get('odi_refund_note'));
+$grant($line);
+check($back('REFUNDED', $capture, 'late', '10.00', '10.00') === 200 && $total_back($order) === 30.0 && $owns($line) && count($sent) === 1,
+	'an event that comes late lowers nothing, and what a person gave back stays', json_encode(array($total_back($order), $owns($line))));
+
+list($user, $order, $line, $capture) = $bought('REV');
+$asked = count($pay->asked);
+check($back('REFUNDED', $capture, 'failed', '30.00', '30.00', 'FAILED') === 200 && count($pay->asked) === $asked && $owns($line) && $total_back($order) === 0.0,
+	'a refund that did not go through is none');
+$pay->says['/v2/payments/captures/' . $capture] = null;
+check($back('REVERSED', $capture, 'rev', '30.00', '30.00') === 500 && $owns($line) && $total_back($order) === 0.0, 'PayPal cannot be asked whose payment it was: nothing is done, and it comes again');
+$pay->says['/v2/payments/captures/' . $capture] = array('id' => $capture, 'supplementary_data' => array('related_ids' => array('order_id' => 'PEORDERREV' . $run)));
+check($back('REVERSED', $capture, 'rev', '30.00', '30.00') === 200 && !$owns($line) && $holds($user) === 'none' && (new OrderItem((int)$line->key, TRUE))->get('odi_refund_note') === 'Reversed at PayPal',
+	'a payment PayPal reversed takes back what it bought', json_encode(array($owns($line), $holds($user))));
+
+list($user, $order, $line) = $bought('OTHERS');
+// PayPal's event that names no total: its own amount is added, once, however often it is sent.
+list($sum_user, $sum_order, $sum_line, $sum_capture) = $bought('SUM');
+$own_amount = function (string $id, string $amount) use ($run, $sum_capture): int {
+	return PeWebhook::handle(array('id' => 'WH-PE-' . $run . '-' . $id, 'event_type' => 'PAYMENT.CAPTURE.REVERSED', 'resource' => array('id' => 'R' . $id,
+		'amount' => array('value' => $amount, 'currency_code' => 'USD'), 'links' => array(array('rel' => 'up', 'href' => 'https://api.paypal.com/v2/payments/captures/' . $sum_capture)))));
+};
+check($own_amount('sum-part', '10.00') === 200 && $total_back($sum_order) === 10.0 && $owns($sum_line), 'an amount and no total is added to what is recorded', (string)$total_back($sum_order));
+check($back('REFUNDED', $sum_capture, 'sum-late', '5.00', '5.00') === 200 && $total_back($sum_order) === 10.0, 'an event that comes late, naming less in all, lowers nothing', (string)$total_back($sum_order));
+check($own_amount('sum-rest', '20.00') === 200 && $total_back($sum_order) === 30.0 && !$owns($sum_line), 'and one that makes it the whole price takes back what was bought', (string)$total_back($sum_order));
+
+$pay->says['/v2/payments/captures/PENOTOURS'] = array('id' => 'PENOTOURS', 'supplementary_data' => array('related_ids' => array('order_id' => 'NOTOURS' . $run)));
+check($back('REFUNDED', 'PENOTOURS', 'notours', '30.00', '30.00') === 200 && $back('REFUNDED', 'PEUNKNOWN', 'unknown', '30.00', '30.00') === 200 && $owns($line),
+	'a payment of no order here, or that PayPal does not know, is left alone');
+check(PeWebhook::handle(array('id' => 'WH-PE-' . $run . '-mute', 'event_type' => 'PAYMENT.CAPTURE.REFUNDED', 'resource' => array('id' => 'X', 'amount' => array('value' => '30.00')))) === 500,
+	'an event that names no payment is logged as failed, not passed over');
+
+// ---------------------------------------------------------------------------
+section('Money gone back on a subscription\'s payment at PayPal');
+
+/** PayPal's event about $amount gone back on a payment of a subscription; $fields name the payment. */
+$sale_back = function (string $id, string $amount, array $fields, string $type = 'REFUNDED') use ($run): int {
+	return PeWebhook::handle(array('id' => 'WH-PE-' . $run . '-' . $id, 'event_type' => 'PAYMENT.SALE.' . $type, 'resource_type' => $type === 'REFUNDED' ? 'refund' : 'sale',
+		'resource' => $fields + array('id' => 'PESREF' . $id, 'state' => 'completed', 'amount' => array('total' => $amount, 'currency' => 'USD'))));
+};
+list($user, $line, $sub) = $member('SALE');
+$grant($line);
+$pay->says['/v1/payments/sale/PESALE' . $run] = array('id' => 'PESALE' . $run, 'state' => 'refunded', 'billing_agreement_id' => $sub);
+$order = new Order((int)$line->get('odi_ord_order_id'), TRUE);
+$got = $sale_back('sale1', '-4.00', array('sale_id' => 'PESALE' . $run));
+check($got === 200 && $owns($line) && $total_back($order) === 4.0, 'a part is recorded, and leaves what was bought', $got . ' ' . $total_back($order));
+$got = $sale_back('sale2', '-5.00', array('sale_id' => 'PESALE' . $run));
+$line->load();
+check($got === 200 && !$owns($line) && (float)$line->get('odi_refund_amount') === 9.0 && $total_back($order) === 9.0, 'the rest takes the licence',
+	json_encode(array($got, $owns($line), $line->get('odi_refund_amount'), $total_back($order))));
+check($state($line) === 'active' && $has_tier($user), 'and the tier stays while the subscription runs', $state($line));
+check($sale_back('sale2', '-5.00', array('sale_id' => 'PESALE' . $run)) === 200 && $total_back($order) === 9.0, 'the same event again adds nothing', (string)$total_back($order));
+
+list($user, $line, $sub) = $member('AGREED');
+$grant($line);
+$asked = count($pay->asked);
+check($sale_back('agreed', '-9.00', array('billing_agreement_id' => $sub), 'REVERSED') === 200 && !$owns($line) && count($pay->asked) === $asked,
+	'a reversal that names its subscription needs no asking', json_encode($owns($line)));
+// PayPal's own sample of a reversed subscription payment names nothing but the refund.
+list($user, $line, $sub) = $member('REFONLY');
+$grant($line);
+$only_refund = array('id' => 'PEREV' . $run, 'links' => array(array('rel' => 'self', 'href' => 'https://api.sandbox.paypal.com/v1/payments/refund/PEREV' . $run)));
+$pay->says['/v1/payments/refund/PEREV' . $run] = null;
+$pay->says['/v1/payments/sale/PESREV' . $run] = array('id' => 'PESREV' . $run, 'billing_agreement_id' => $sub);
+check($sale_back('refonly', '-9.00', $only_refund, 'REVERSED') === 500 && $owns($line), 'a reversal that names only its refund, while PayPal does not answer, comes again');
+$pay->says['/v1/payments/refund/PEREV' . $run] = array('id' => 'PEREV' . $run, 'sale_id' => 'PESREV' . $run);
+$got = $sale_back('refonly', '-9.00', $only_refund, 'REVERSED');
+$line->load();
+check($got === 200 && !$owns($line) && (float)$line->get('odi_refund_amount') === 9.0, 'and then takes back what that payment bought',
+	json_encode(array($got, $owns($line), $line->get('odi_refund_amount'))));
+$strange = array('id' => 'PESTRANGE', 'links' => array(array('rel' => 'self', 'href' => 'https://api.sandbox.paypal.com/v1/payments/refund/PESTRANGE')));
+check($sale_back('strange', '-9.00', $strange, 'REVERSED') === 200, 'a reversal of a refund PayPal does not know is left alone');
+check($sale_back('nobody', '-9.00', array('billing_agreement_id' => 'I-NOBODY')) === 200, 'one of a subscription that is not here is left alone');
 
 $_SESSION = array();
 $db->rollBack();

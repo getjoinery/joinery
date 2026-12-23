@@ -2004,14 +2004,24 @@ FAIL, naming the mailbox, because that is protection silently degrading.
 Relay-sealed rows awaiting parse (`iem_pending_parse`) count as neither: the
 relay already sealed them to the owner's vault public key, and they open at
 the owner's next unlock. PASS says so when any are in flight. A sealed message
-whose original copy the pass had to leave unencrypted (out of reach, or perhaps
-cut short), one with an attachment that could not be read, and a message a raise to Fortress could not move, have a WARN of
-their own, with the message numbers. With every message
+whose original copy the pass had to leave unencrypted, one with an attachment
+that could not be read, a message a raise to Fortress could not move, and one it
+moved whose original copy could not be deleted have a WARN of their own, with the
+message numbers. With every message
 sealed and send attempts from before the raise left, the row is a RECOMMENDED
 WARN counting those. The editor
 resumes the sealing pass on its next visit whenever a backlog exists. A
 message the pass could not finish is left alone for an hour, so it does not hold up
 the rest.
+
+The pass takes a message's attachments out of its original copy, then deletes
+that copy. One that may be cut short, or that no parser can take apart
+(`InboundEmailRouter::rawFallsShort()`), holds what is nowhere else: it is
+sealed whole, as it is, under the message's key, and stays
+(`InboundEmailMessage::sealStoredRaw()`). For a message that was sealed earlier
+that key opens only in its owner's unlock window, so such a copy waits for a
+pass that runs in one. Fortress keeps no original copy, so there the message
+does not move.
 
 The routing log is not sealed, so a mailbox that seals writes lines with the
 envelope sender's address alone and no subject. The raise takes both out of the
@@ -2037,7 +2047,12 @@ ciphertext. A pass stopped between putting an opened copy (the raw, an
 attachment) in the sealed one's place and saying so leaves an opened copy the
 row calls sealed: it is recognised for what it is, reads with the vault
 open, and the next pass finishes the row; a copy that is neither sealed nor
-the whole message fails and is left as it is. Search follows the scope's actual sealed content
+the whole message fails and is left as it is. The row says that a lowering has
+begun before its first file is opened (`iem_unseal_attempt_time`), so a mailbox
+that is raised again after a stopped lowering counts such a message in its
+backlog, and the raise settles it first, with no window: an opened attachment
+is stored again, sealed, and an opened original copy is sealed or goes
+(`InboundEmailMessage::settleStoppedLowering()`). Search follows the scope's actual sealed content
 (`scopeSealedContentActive()`): the sealed FTS index serves a scope only
 while a mailbox in it seals or sealed rows remain — a fully-converged lowered
 mailbox searches plain Postgres FTS with no unlock. The Setup tab carries an
@@ -2545,7 +2560,9 @@ the manifest alone. No code runs to register any of it ([Sealed Vault](../../../
 **Search.** A sealed mailbox's content columns are ciphertext, unsearchable in SQL.
 `plugins/mailbox/includes/MailboxIndex.php` is a disposable, per-owner SQLite FTS5
 index — sender, subject, both bodies, and attachment *filenames* (never attachment
-contents) — held **only** in `/dev/shm` (RAM-backed, never touches disk in the clear)
+contents) — held **only** in RAM, in the `mailfts` folder of the site's own `RamStore`
+directory (`/dev/shm`, mode 0700, never touches disk in the clear, never shared with
+another site of the same machine)
 for the lifetime of the unlock window. The table is contentless (`content=''`) and
 positionless (`detail=none`), keyed by the message id as its rowid: a search returns
 ids and nothing else, so the text is never read back, and every query is single
@@ -4636,9 +4653,8 @@ see "New message" below for what differs.
   stored offers only its routing address. The open message shows a `to` line
   and, when the message carried one, a `Cc:` line, each entry in its own span. The form is
   rendered with `csrf => false` (FormWriter's single-use, 2-hour token would
-  break a second compose in a long-lived reader); the endpoint validates the
-  reader's persistent `mailbox_reader_csrf` token instead, as the other reader
-  actions do.
+  break a second compose in a long-lived reader); the send is an API action, and
+  carries the browser session's `X-Joinery-Csrf` header as every one does.
 - **Identity & transport.** `mailbox_send.php` resolves the mailbox to a
   transport with `resolveOutboundTransport()` and sends through the one
   `EmailSender` pipeline. An **IMAP-source** mailbox (a connected account) sends

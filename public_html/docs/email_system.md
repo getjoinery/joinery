@@ -482,7 +482,10 @@ node's `utils/hosted_mail_settings.php` writes — and the DNS records for
 `mail.<host>`, which the wizard's dns stage publishes like any provider's
 (`getDkimStatus()`); `getSendingDomainState()` reads `services_mail_state`,
 refreshed by every status call, and reports `active` once the operator says
-the domain verified. A site that is not entitled is told the operator's
+the domain verified. A site enrols one domain, and the provider answers for the
+names its signature counts for: those under the same main domain. Any other
+domain is `not_registered`, and registering it says which domain the service
+sends for. A site that is not entitled is told the operator's
 sentence and its page on getjoinery, and nothing is written. The daily
 `ServicesStatusPoll` task writes the site's standing into the five
 `hosted_plan_*` banner settings under the `services` state.

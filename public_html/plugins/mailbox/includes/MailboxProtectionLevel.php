@@ -31,6 +31,8 @@
  * have their own gates, and a mailbox lowers before its grants sync and raises
  * after.
  *
+ * @version 1.12 - what a stopped lowering left open is settled before a message is sealed (B573), and a raw copy that may be
+ *   cut short is sealed whole, as it is, not left in the clear (B545)
  * @version 1.11 - the attachments a message keeps in files of their own are sealed too (B585)
  * @version 1.10 - a raw copy that may be cut short is kept: the message's text is sealed, its attachment list is left
  *   as it is, and it goes on being counted (B499)
@@ -152,9 +154,15 @@ class MailboxSealConvergence implements ProtectionLevelConvergence {
 	 * row stays pending, whatever stopped the pass. A raw copy that cannot be
 	 * read is one of two things: certainly gone (RawMessageStore::isGone()), and
 	 * the row is finished without it, or out of reach, and the row waits for it.
-	 * One that may be cut short waits too, copy and attachment list untouched
-	 * (InboundEmailRouter::rawFallsShort()); its text is sealed all the same. The
-	 * Setup tab says which messages those are.
+	 * One that may be cut short (InboundEmailRouter::rawFallsShort()) is not taken
+	 * apart: it is sealed whole, as it is, and the attachment list goes on pointing
+	 * into it. That takes the message's own key, which is in hand as the message is
+	 * sealed; for one sealed before, only its owner's open window gives it, and
+	 * until a pass runs in one the row waits. The Setup tab says which messages
+	 * those are.
+	 *
+	 * A sealed message may hold files that a stopped lowering opened. They are
+	 * settled first (InboundEmailMessage::settleStoppedLowering()).
 	 * A send attempt is one row, sealed in one write
 	 * (MailboxSendAttempt::sealExisting()).
 	 */
@@ -175,6 +183,7 @@ class MailboxSealConvergence implements ProtectionLevelConvergence {
 		}
 		$db = DbConnector::get_instance()->get_db_link();
 		try {
+			$settled = InboundEmailMessage::settleStoppedLowering(new InboundEmailMessage($id, TRUE));
 			$db->beginTransaction();
 			// Held until the commit, and asked again: another pass may have done it.
 			$lock = $db->prepare('SELECT 1 FROM iem_inbound_email_messages m WHERE m.iem_inbound_email_message_id = ? AND '
@@ -182,7 +191,10 @@ class MailboxSealConvergence implements ProtectionLevelConvergence {
 			$lock->execute(array($id));
 			if (!$lock->fetchColumn()) {
 				$db->rollBack();
-				return null;
+				if ($settled) {
+					InboundEmailMessage::updateColumns($id, array('iem_seal_attempt_time' => null));
+				}
+				return $settled ? 0 : null;
 			}
 			$msg = new InboundEmailMessage($id, TRUE);
 			// A raw copy sealed with its message is not this pass's to open or delete.
@@ -192,16 +204,22 @@ class MailboxSealConvergence implements ProtectionLevelConvergence {
 			$done_with_raw = $has_raw && ($raw !== null || RawMessageStore::isGone(RawMessageStore::descriptorOf($msg)));
 			$raw = (string)$raw;
 			$note = null;
-			$short = null;
+			$dek = null;
+			$short = $raw !== '' ? $this->router->rawFallsShort($msg, $raw) : null;
 			if ($msg->get('iem_content_sealed')) {
 				if ($has_raw && !$done_with_raw) {
 					throw new RuntimeException('message ' . $id . ' is sealed and its raw copy, which is not, cannot be read');
 				}
-				if ($raw !== '') {
+				if ($short !== null) {
+					$dek = InboundEmailMessage::unwrapDekInWindow(intval(InboundEmailMessage::sealedOwnerFor($msg)), (string)$msg->get('iem_sealed_key'));
+					if ($dek === null) {
+						throw new RuntimeException('message ' . $id . ' is sealed; its raw copy, which is not, may be cut short (' . $short
+							. '), and is sealed as it is by a pass that runs while its owner has the vault unlocked');
+					}
+				} elseif ($raw !== '') {
 					$note = $this->router->sealAttachmentsFromRaw($msg, $raw);
 				}
 			} else {
-				$short = $raw !== '' ? $this->router->rawFallsShort($msg, $raw) : null;
 				$dek = InboundEmailMessage::sealExistingRow($msg, $vault);
 				if ($raw !== '' && $short === null) {
 					$note = $this->router->resealBackfillAttachments($id, $raw, $dek);
@@ -210,9 +228,9 @@ class MailboxSealConvergence implements ProtectionLevelConvergence {
 			$db->commit();
 			$bytes = strlen($raw) + InboundEmailMessage::sealPlainAttachments($id);
 			if ($short !== null) {
-				throw new RuntimeException('message ' . $id . ' is sealed; its raw copy, which is not, may be cut short and is kept: ' . $short);
-			}
-			if ($done_with_raw) {
+				InboundEmailMessage::sealStoredRaw($id, $dek);
+				error_log('MailboxSealConvergence: message ' . $id . ' keeps its raw copy, sealed, as it may be cut short: ' . $short);
+			} elseif ($done_with_raw) {
 				$this->router->destroyRawAfterBackfill($id, $note);
 			}
 		} catch (\Throwable $e) {

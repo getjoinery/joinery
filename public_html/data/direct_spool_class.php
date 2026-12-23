@@ -19,6 +19,7 @@
  * sender in either case — the sender was answered `accept` at receive, and the
  * no-bounce rule holds for every kind.
  *
+ * @version 1.3 - a held-mail window that is no whole number fails the rule, once the rest is swept (B543)
  * @version 1.2 - an account removed for good removes its spool rows through their own
  *               permanent_delete(), which takes their parts first: a flat delete was refused by the
  *               parts' foreign key, so a user with a spooled message could not be removed
@@ -170,15 +171,19 @@ class DirectSpool extends SystemBase {
 			  WHERE jdp_state = ? AND jdp_drained_time < now() - interval '2 days'"
 		), array(self::STATE_DONE));
 
-		// Held deliveries nobody ever unlocked for. 0 means never purge, which is
-		// the one case where a delivery waits indefinitely.
+		// Held deliveries nobody ever unlocked for. 0 means never purge. So does a
+		// window that is no number, and the sweep says so below.
 		$held = 0;
-		if ($window_days > 0) {
+		if ((int)$window_days > 0) {
 			$held = self::purgeRows($db->prepare(
 				"SELECT jdp_direct_spool_id FROM jdp_direct_spool
 				  WHERE jdp_state = ? AND jdp_received_time < now() - (interval '1 day' * "
 				  . intval($window_days) . ')'
 			), array(self::STATE_HELD));
+		}
+
+		if ($window_days === null) {
+			throw new Exception('setting "joinery_direct_spool_retention_days" is not a whole number, so no held delivery was removed');
 		}
 
 		$removed = $abandoned + $held + $drained;

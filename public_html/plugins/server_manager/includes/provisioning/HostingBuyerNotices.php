@@ -34,6 +34,7 @@
  * date, so a second grace period is a new key. A notice that fails for good
  * is tried again on the next pass.
  *
+ * @version 1.8 - a buyer who changed plan is told of the line that pays for the site now, not that their plan is cancelled
  * @version 1.7 - store links built with PluginHelper::url(), shown only while the store answers them
  * @version 1.6 - each notice is a send-once email on the outbox; cvp_buyer_notices and told() are gone (specs/email_outbox.md)
  * @version 1.5 - dns_reminder: a built site still waiting for its DNS records a day, then a week, after they were listed (walkthrough Q41)
@@ -120,7 +121,7 @@ class HostingBuyerNotices {
 	 * of emails sent.
 	 */
 	public static function tell(CustomerCloudProvision $provision): int {
-		$item = $provision->local_order_item();
+		$item = $provision->paying_line();
 		$to = trim((string)$provision->get('cvp_buyer_email'));
 		if ($item === null || $to === '') {
 			return 0;

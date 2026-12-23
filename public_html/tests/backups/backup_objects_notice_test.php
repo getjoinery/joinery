@@ -219,6 +219,21 @@ if (RamStore::set(BackupObjectsStatus::RECENT_KEY, $computed, BackupObjectsStatu
 	harness_skip('no shared memory here to keep a picture in');
 }
 
+section('Offloaded mail is in the figures (B564)');
+$listed = function (string $name, string $file, int $size, array $more = array()) use ($tmp): array {
+	return array('table' => 't', 'id' => 1, 'name' => $name, 'original' => $tmp . '/' . $file, 'paths' => array($tmp . '/' . $file, $tmp . '/c.jpg'), 'since' => '', 'size' => $size) + $more;
+};
+BackupObjects::$test_hooks = array('enumerator' => function () use ($listed, $MB) {
+	return array($listed('b.jpg', 'b.jpg', 2 * $MB), $listed('d.jpg', 'd.jpg', 7 * $MB),
+		$listed('mailbox/7.eml', 'a.jpg', 0, array('length' => 2 * $MB)), $listed('mailbox/8.eml', 'gone.eml', 0, array('length' => 4 * $MB)));
+});
+BackupObjectsStatus::$test_hooks = array('enabled' => array(BackupProfile::SITE), 'held' => array(BackupProfile::SITE => array()), 'runs' => array(), 'keys' => array());
+$all = BackupObjectsStatus::compute();
+BackupObjects::$test_hooks = BackupObjectsStatus::$test_hooks = array();
+check($all['total'] === array('count' => 4, 'bytes' => 15 * $MB), 'a file and a message each count, a sealed message by about its length', json_encode($all['total']));
+check($all['waiting']['count'] === 2 && $all['waiting']['bytes'] === 5 * $MB, 'what waits here is what is on disk of either; a picture\'s smaller sizes are not the file', json_encode($all['waiting']));
+check($all['catchup'] === array('count' => 2, 'bytes' => 11 * $MB), 'and what is still to copy is what is not', json_encode($all['catchup']));
+
 section('Recovery Readiness: epochs only a retired key opens');
 
 $base = $tmp . '/backups';

@@ -62,6 +62,7 @@ interface FileRemote {
  * File — uploaded file records: storage (local/cloud), visibility, resizing,
  * serving gates, and signed URLs (docs/file_signed_urls.md).
  *
+ * @version 1.29.4 - an upload shares stored bytes only while they are still the ones it matched (B577)
  * @version 1.29.3 - text cut to a length is cut between characters, never inside one
  * @version 1.29.2 - a file stored as .bin under its own extension's name (vault_kdbx_ab12cd34.bin) downloads as
  *                  its uploader named it (vault.kdbx), not vault.kdbx.bin
@@ -673,7 +674,7 @@ public static function get_by_name($name, $search_deleted = false) {
 	 */
 	public static function createFromExistingBlob(FileBlob $blob, $display_name, $mime, $owner_id, array $restrictions = array()) {
 		require_once(PathHelper::getIncludePath('data/file_blobs_class.php'));
-		if (!$blob->key || !FileBlob::retain($blob->key)) {
+		if (!$blob->key || !FileBlob::retain($blob->key, $blob)) {
 			return false;
 		}
 		// The reference is taken before the row that will hold it exists, so every
@@ -1772,7 +1773,9 @@ public static function get_by_name($name, $search_deleted = false) {
 
 		$refcount = (int)$blob->get('fbb_reference_count');
 		if ($refcount <= 1) {
-			$blob->flipVisibility($desired_private);
+			if (!$blob->flipVisibility($desired_private)) {
+				$this->move_to_correct_directory(); // another file took a reference meanwhile
+			}
 			return;
 		}
 
@@ -1784,8 +1787,9 @@ public static function get_by_name($name, $search_deleted = false) {
 		// Apache-served fast-serve dir instead of staying fetchable by stored name.
 		if ($this->get('fil_delete_time')) {
 			if ($desired_private && !$current_private
-					&& !self::blob_has_public_referrer((int)$blob->key, (int)$this->key)) {
-				$blob->flipVisibility(true);
+					&& !self::blob_has_public_referrer((int)$blob->key, (int)$this->key)
+					&& !$blob->flipVisibility(true)) {
+				$this->move_to_correct_directory(); // a reference came or went meanwhile
 			}
 			return;
 		}

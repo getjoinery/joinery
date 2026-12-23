@@ -36,6 +36,8 @@
  * No root password is stored: the provider's driver makes the one a new
  * server requires and forgets it.
  *
+ * @version 1.55 - paying_line(): the line that pays for the site now, which a plan change moves; order_closed() asks
+ *                 it; paid_by(): the sites a line pays for
  * @version 1.54 - cvp_mail_verified_time and cvp_mail_probed_time: when the provider verified the sending domain, and
  *                 when a finished site still unverified was last asked about; the mail_unverified collection option
  * @version 1.53 - cvp_mail_records_time: when the sending domain's records were published, or found to be the
@@ -748,6 +750,45 @@ class CustomerCloudProvision extends SystemBase {
 	}
 
 	/**
+	 * The order line that pays for this site now: the one that bought it
+	 * (local_order_item()) or, once its buyer has changed plan, the line that
+	 * took its place on the subscription. For whatever asks whether the site
+	 * is paid for, and until when, or ends its billing. What else was bought
+	 * for the site is in the first line's order.
+	 */
+	public function paying_line(): ?OrderItem {
+		$item = $this->local_order_item();
+		return $item !== null && $item->recorded_as_ended() ? (StripeHelper::replacing_line($item) ?? $item) : $item;
+	}
+
+	/**
+	 * The sites of this store that $line pays for: the one it bought, and one
+	 * its buyer's plan change moved to it (paying_line()).
+	 *
+	 * @param array $options more of MultiCustomerCloudProvision's options
+	 * @return CustomerCloudProvision[]
+	 */
+	public static function paid_by(OrderItem $line, array $options = array()): array {
+		$bought_on = array((int)$line->key);
+		$subscription_id = (string)$line->get('odi_stripe_subscription_id');
+		if ($subscription_id !== '') {
+			foreach (new MultiOrderItem(array('odi_stripe_subscription_id' => $subscription_id)) as $other) {
+				$bought_on[] = (int)$other->key;
+			}
+		}
+		$sites = array();
+		foreach (array_unique($bought_on) as $id) {
+			foreach (new MultiCustomerCloudProvision(array('external_order_item_id' => $id) + $options) as $site) {
+				$own = $site->local_order_item();
+				if ($own !== null && ($id === (int)$line->key || (int)$site->paying_line()->key === (int)$line->key)) {
+					$sites[] = $site;
+				}
+			}
+		}
+		return $sites;
+	}
+
+	/**
 	 * One of this site's own store's order lines by id, or null (no such
 	 * line, or no store here). The one place this plugin loads a line by id.
 	 *
@@ -1102,7 +1143,7 @@ class CustomerCloudProvision extends SystemBase {
 	 * Only a line this site's store sold can be read; another store's never is.
 	 */
 	public function order_closed(): bool {
-		$item = $this->local_order_item();
+		$item = $this->paying_line();
 		if ($item === null) {
 			return false;
 		}

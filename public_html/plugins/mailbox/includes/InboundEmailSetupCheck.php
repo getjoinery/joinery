@@ -33,6 +33,11 @@
  * not in front, and the checklist walks the mail back here. Topology is
  * deployment-level; security level is per-domain.
  *
+ * @version 1.98 - the parent's DMARC record is DnsAuthChecker::parentDmarc()'s, found under .me.uk and its like too (B605)
+ * @version 1.97 - every address check compares addresses, IPv4 and IPv6 alike, and an IPv6 address is prescribed as one
+ *                (addressesOf(), addressFix(), spfTerm()); an IPv6-only server is asked whether a relay's name points at it (B552);
+ *                the sealed-at-rest row says what a pass does with an original copy that may be cut short (B545), and what a
+ *                message on its way to Fortress waits for (B560)
  * @version 1.96 - a forwarding SPF record naming only the relay is no warning where the service sends with its own return
  *                address and no SMTP retry is set up: no mail leaves with that name (B616)
  * @version 1.95 - and those with an attachment a pass could not seal (B585)
@@ -202,6 +207,8 @@ class InboundEmailSetupCheck {
 	private $settings;
 	private $publicIp = '';
 	private $publicIpIsPrivate = false;
+	/** @var string|null This server's public IPv6 address, '' when it has none; null until asked (publicIpv6()). */
+	private $publicIpv6 = null;
 	private $mailHostname = '';
 	private $relay_info = null;
 	private $router = null;
@@ -664,7 +671,7 @@ class InboundEmailSetupCheck {
 		// the relay, and a plan that reached across zones would ask a credential
 		// to write somewhere it has no business.
 		if ($this->boxIsMailServer() && $this->mailHostname !== '' && $this->inZone($this->mailHostname, $domain)) {
-			$this->planAdd($plan, 'A', $this->mailHostname, $this->publicIp, null,
+			$this->planAdd($plan, $this->addressType($this->publicIp), $this->mailHostname, $this->publicIp, null,
 				'Points the mail hostname at this server.');
 		}
 
@@ -1141,28 +1148,22 @@ class InboundEmailSetupCheck {
 	/**
 	 * The record a DMARC fold for $domain starts from: its own ($own), or, for a
 	 * subdomain with none, its parent domain's as it applies to the subdomain
-	 * (DnsAuthChecker::dmarcForSubdomain()), so the record published here keeps
-	 * the policy and report addresses the subdomain is already under.
+	 * (DnsAuthChecker::parentDmarc(), dmarcForSubdomain()), so the record
+	 * published here keeps the policy and report addresses the subdomain is
+	 * already under.
 	 *
-	 * @return array [string $seed, bool $ok]; $ok is false when the parent's
-	 *               record could not be read
+	 * @return array [string $seed, bool $ok, string $at]; $ok is false when the
+	 *               parent's record could not be read; $at is the domain it is on
 	 */
 	private function dmarcSeed(string $domain, string $own): array {
 		if ($own !== '') {
-			return array($own, true);
+			return array($own, true, strtolower(trim($domain)));
 		}
-		$domain = strtolower(trim($domain));
-		$parent = DnsAuthChecker::organisationalDomain($domain);
-		if ($parent === $domain) {
-			return array('', true);
-		}
-		list($txt, $ok) = $this->dns(function () use ($parent) {
-			return DnsResolver::getTxt('_dmarc.' . $parent);
-		});
+		list($parent, $ok) = $this->dns(function () use ($domain) { return DnsAuthChecker::parentDmarc($domain); });
 		if (!$ok) {
-			return array('', false);
+			return array('', false, '');
 		}
-		return array(DnsAuthChecker::dmarcForSubdomain(self::firstDmarc((array)$txt)), true);
+		return array(DnsAuthChecker::dmarcForSubdomain($parent['record']), true, $parent['at']);
 	}
 
 	/**
@@ -1190,10 +1191,7 @@ class InboundEmailSetupCheck {
 
 	/** The first v=DMARC1 record in a TXT record set, or ''. */
 	public static function firstDmarc(array $txt): string {
-		foreach ($txt as $t) {
-			if (stripos(ltrim((string)$t), 'v=DMARC1') === 0) { return trim((string)$t); }
-		}
-		return '';
+		return DnsAuthChecker::firstDmarc($txt);
 	}
 
 	/**
@@ -2147,7 +2145,7 @@ class InboundEmailSetupCheck {
 			$out[] = $this->r('mailhost.a_matches_ip', '', 'mailhost', 'Mail host A record points here', self::REQUIRED, self::UNKNOWN,
 				'Cannot check — no mail hostname is configured yet.');
 		} else {
-			list($aRecords, $aOk) = $this->dns(function () use ($canonical) { return DnsResolver::getA($canonical); });
+			list($aRecords, $aOk) = $this->dns(function () use ($canonical) { return $this->addressesOf($canonical, $this->publicIp); });
 			if (!$aOk) {
 				$out[] = $this->r('mailhost.a_record', $canonical, 'mailhost', 'Mail host A record', self::REQUIRED, self::UNKNOWN,
 					'DNS lookup for ' . $canonical . ' failed — try again.');
@@ -2155,11 +2153,11 @@ class InboundEmailSetupCheck {
 					'DNS lookup for ' . $canonical . ' failed — try again.');
 			} elseif (empty($aRecords)) {
 				$out[] = $this->r('mailhost.a_record', $canonical, 'mailhost', 'Mail host A record', self::REQUIRED, self::FAIL,
-					$canonical . ' has no A record.', '',
-					$this->dnsFix('A', $canonical, $this->publicIp !== '' ? $this->publicIp : 'YOUR_SERVER_IP'));
+					$canonical . ' has no ' . $this->addressType($this->publicIp) . ' record.', '',
+					$this->addressFix($canonical, $this->publicIp));
 				$out[] = $this->r('mailhost.a_matches_ip', $canonical, 'mailhost', 'Mail host A record points here', self::REQUIRED, self::FAIL,
-					'No A record to compare against this server.', '',
-					$this->dnsFix('A', $canonical, $this->publicIp !== '' ? $this->publicIp : 'YOUR_SERVER_IP'));
+					'No ' . $this->addressType($this->publicIp) . ' record to compare against this server.', '',
+					$this->addressFix($canonical, $this->publicIp));
 			} else {
 				$out[] = $this->r('mailhost.a_record', $canonical, 'mailhost', 'Mail host A record', self::REQUIRED, self::PASS,
 					$canonical . ' resolves to ' . implode(', ', $aRecords) . '.');
@@ -2184,19 +2182,19 @@ class InboundEmailSetupCheck {
 					array('text' => 'In the Linode Cloud Manager, open the Linode for this server, go to the Network tab, '
 						. 'and set Reverse DNS (RDNS) for ' . $this->publicIp . ' to '
 						. ($canonical !== '' ? $canonical : 'your mail hostname') . '. '
-						. 'Linode only accepts a name that already has an A record pointing back to ' . $this->publicIp . '.'));
+						. 'Linode only accepts a name that already has an ' . $this->addressType($this->publicIp) . ' record pointing back to ' . $this->publicIp . '.'));
 			} else {
 				$ptrName = strtolower($ptr[0]);
 				// FCrDNS: the PTR name should forward-resolve back to the same IP.
-				list($fwd, $fwdOk) = $this->dns(function () use ($ptrName) { return DnsResolver::getA($ptrName); });
-				if ($fwdOk && in_array($this->publicIp, $fwd, true)) {
+				list($fwd, $fwdOk) = $this->dns(function () use ($ptrName) { return $this->addressesOf($ptrName, $this->publicIp); });
+				if ($fwdOk && IpAddress::in($this->publicIp, $fwd)) {
 					$out[] = $this->r('mailhost.ptr', '', 'mailhost', 'Reverse DNS (PTR)', self::REQUIRED, self::PASS,
 						$this->publicIp . ' → ' . $ptrName . ', forward-confirmed.');
 				} elseif ($fwdOk) {
 					$out[] = $this->r('mailhost.ptr', '', 'mailhost', 'Reverse DNS (PTR)', self::REQUIRED, self::FAIL,
 						'PTR ' . $ptrName . ' does not forward-resolve back to ' . $this->publicIp . ' (broken FCrDNS).',
-						'Forward A record of ' . $ptrName . ': ' . (empty($fwd) ? '(none)' : implode(', ', $fwd)),
-						array('text' => 'Make ' . $ptrName . ' resolve (A record) to ' . $this->publicIp . ', or change the PTR.'));
+						'Forward ' . $this->addressType($this->publicIp) . ' record of ' . $ptrName . ': ' . (empty($fwd) ? '(none)' : implode(', ', $fwd)),
+						array('text' => 'Make ' . $ptrName . ' resolve (' . $this->addressType($this->publicIp) . ' record) to ' . $this->publicIp . ', or change the PTR.'));
 				} else {
 					$out[] = $this->r('mailhost.ptr', '', 'mailhost', 'Reverse DNS (PTR)', self::REQUIRED, self::UNKNOWN,
 						'PTR is ' . $ptrName . ' but the forward lookup failed — try again.');
@@ -2238,11 +2236,11 @@ class InboundEmailSetupCheck {
 			return $out;
 		}
 
-		list($aRecords, $aOk) = $this->dns(function () use ($host) { return DnsResolver::getA($host); });
+		list($aRecords, $aOk) = $this->dns(function () use ($host, $relay_ip) { return $this->addressesOf($host, $relay_ip); });
 		if (!$aOk) {
 			$out[] = $this->r('mailhost.a_record', $host, 'mailhost', 'Relay MX hostname A record', self::REQUIRED, self::UNKNOWN,
 				'DNS lookup for ' . $host . ' failed — try again.');
-		} elseif (empty($aRecords) || ($relay_ip !== '' && !in_array($relay_ip, $aRecords, true))) {
+		} elseif (empty($aRecords) || ($relay_ip !== '' && !IpAddress::in($relay_ip, $aRecords))) {
 			$resolved = empty($aRecords) ? 'does not resolve' : 'resolves to ' . implode(', ', $aRecords);
 			if ($is_fleet) {
 				$out[] = $this->r('mailhost.a_record', $host, 'mailhost', 'Relay MX hostname A record', self::RECOMMENDED, self::INFO,
@@ -2252,7 +2250,7 @@ class InboundEmailSetupCheck {
 			} else {
 				$out[] = $this->r('mailhost.a_record', $host, 'mailhost', 'Relay MX hostname A record', self::REQUIRED, self::FAIL,
 					$host . ' ' . $resolved . ', not the relay (' . ($relay_ip !== '' ? $relay_ip : 'IP unknown') . ').', '',
-					$this->dnsFix('A', $host, $relay_ip !== '' ? $relay_ip : 'YOUR_RELAY_IP'));
+					$this->addressFix($host, $relay_ip, 'YOUR_RELAY_IP'));
 			}
 		} else {
 			$out[] = $this->r('mailhost.a_record', $host, 'mailhost', 'Relay MX hostname A record', self::REQUIRED, self::PASS,
@@ -2285,7 +2283,7 @@ class InboundEmailSetupCheck {
 				'Reverse DNS is set by whoever owns the relay\'s IP — the relay host\'s provider panel, not your DNS zone.',
 				array('text' => 'Set Reverse DNS (RDNS) for ' . $relay_ip . ' to ' . $host
 					. ' at the relay\'s hosting provider. The provider only accepts it once ' . $host
-					. ' has an A record pointing to ' . $relay_ip . '.'));
+					. ' has an ' . $this->addressType($relay_ip) . ' record pointing to ' . $relay_ip . '.'));
 		}
 		return $out;
 	}
@@ -2466,11 +2464,11 @@ class InboundEmailSetupCheck {
 					$out[] = $this->r('domain.dmarc', $domain, 'domain', 'DMARC record', self::RECOMMENDED, self::PASS,
 						'A DMARC record is published.');
 				} else {
-					list($dmarcSeed, ) = $this->dmarcSeed($domain, '');
+					list($dmarcSeed, , $dmarcAt) = $this->dmarcSeed($domain, '');
 					list($dmarcFix, ) = $this->dmarcFolded($domain, false, '');
 					$out[] = $dmarcSeed !== ''
 						? $this->r('domain.dmarc', $domain, 'domain', 'DMARC record', self::RECOMMENDED, self::WARN,
-							$domain . ' has no DMARC record of its own; it follows the one on ' . DnsAuthChecker::organisationalDomain($domain) . '.',
+							$domain . ' has no DMARC record of its own; it follows the one on ' . $dmarcAt . '.',
 							'A record of its own, carrying the same policy, brings this domain\'s delivery reports here.',
 							$this->dnsFix('TXT', '_dmarc.' . $domain, $dmarcFix))
 						: $this->r('domain.dmarc', $domain, 'domain', 'DMARC record', self::RECOMMENDED, self::WARN,
@@ -2564,6 +2562,9 @@ class InboundEmailSetupCheck {
 			$file_ids   = array();
 			$moves      = 0;                // Standard still: the move to Fortress failed
 			$move_ids   = array();
+			$moved      = 0;                // at Fortress, but the raw copy would not go
+			$moved_ids  = array();
+			$moving     = 0;                // at Fortress, waiting for its owner's window
 			$attempts   = 0;                // send attempts recorded before the raise
 			$counted    = false;
 			try {
@@ -2580,6 +2581,7 @@ class InboundEmailSetupCheck {
 				$copy_left = mailbox_protection_plain_raw_sql('m') . ' AND m.iem_pending_parse = false AND m.iem_seal_attempt_time IS NOT NULL';
 				$file_left = mailbox_protection_plain_files_sql('m') . ' AND NOT ' . mailbox_protection_plain_raw_sql('m')
 					. ' AND m.iem_pending_parse = false AND m.iem_seal_attempt_time IS NOT NULL';
+				$copy_stays = mailbox_protection_plain_raw_sql('m') . ' AND ' . InboundEmailMessage::mailKeySql('m.iem_sealed_key');
 				$not_moved = 'm.iem_content_sealed = false AND m.iem_pending_parse = false AND m.iem_fortress_move_attempt_time IS NOT NULL'
 					. ' AND ' . InboundEmailAlias::effectiveLevelSql('a', 'd') . " = '" . InboundEmailDomain::LEVEL_FORTRESS . "'";
 				$few_ids = function (string $where): string {
@@ -2591,10 +2593,12 @@ class InboundEmailSetupCheck {
 					        COUNT(*) FILTER (WHERE " . mailbox_protection_unsealed_sql('m') . ") AS unsealed,
 					        COUNT(*) FILTER (WHERE m.iem_pending_parse = true AND m.iem_delete_time IS NULL) AS pending,
 					        MIN(m.iem_received_time) FILTER (WHERE " . mailbox_protection_unsealed_sql('m') . ") AS oldest_unsealed,
-					        COUNT(*) FILTER (WHERE " . $copy_left . ") AS copies,
-					        " . $few_ids($copy_left) . " AS copy_ids,
+					        COUNT(*) FILTER (WHERE " . $copy_left . ' AND NOT ' . InboundEmailMessage::mailKeySql('m.iem_sealed_key') . ") AS copies,
+					        " . $few_ids($copy_left . ' AND NOT ' . InboundEmailMessage::mailKeySql('m.iem_sealed_key')) . " AS copy_ids,
 					        COUNT(*) FILTER (WHERE " . $file_left . ") AS files,
 					        " . $few_ids($file_left) . " AS file_ids,
+					        COUNT(*) FILTER (WHERE " . $copy_stays . ") AS moved,
+					        " . $few_ids($copy_stays) . " AS moved_ids,
 					        COUNT(*) FILTER (WHERE " . $not_moved . ") AS moves,
 					        " . $few_ids($not_moved) . " AS move_ids
 					   FROM iem_inbound_email_messages m
@@ -2633,6 +2637,11 @@ class InboundEmailSetupCheck {
 						$file_ids = array_merge($file_ids, array_filter(explode(',', (string)$group['file_ids'])));
 						$moves += intval($group['moves']);
 						$move_ids = array_merge($move_ids, array_filter(explode(',', (string)$group['move_ids'])));
+						$moved += intval($group['moved']);
+						$moved_ids = array_merge($moved_ids, array_filter(explode(',', (string)$group['moved_ids'])));
+						if ($seal_scope === InboundEmailMessage::SEAL_SCOPE_FORTRESS) {
+							$moving += $n - intval($group['copies']) - intval($group['files']) - intval($group['moves']) - intval($group['moved']);
+						}
 						$oldest = (string)($group['oldest_unsealed'] ?? '');
 						if ($oldest !== '' && ($converging_oldest === null || $oldest < $converging_oldest)) {
 							$converging_oldest = $oldest;
@@ -2742,7 +2751,7 @@ class InboundEmailSetupCheck {
 					. 'Those messages stay readable on the server, which is the one thing this '
 					. 'security level exists to prevent.',
 					array('text' => $action));
-			} elseif ($copies + $files + $moves > 0) {
+			} elseif ($copies + $files + $moves + $moved > 0) {
 				// Tried, and left: another pass alone may not change that, so it is
 				// not reported as mail that waits for one.
 				$which = function (int $n, array $ids): string {
@@ -2750,16 +2759,17 @@ class InboundEmailSetupCheck {
 					return ($n === 1 ? 'The message is number ' : 'The messages are numbers ') . implode(', ', $ids)
 						. ($n > count($ids) ? ' and ' . ($n - count($ids)) . ' more' : '') . '. The error log has the reason for each.';
 				};
-				$rest = $converging - $copies - $files - $moves;
+				$rest = $converging - $copies - $files - $moves - $moved - $moving;
 				$summary = $detail = $action = array();
 				if ($copies > 0) {
 					$summary[] = $copies . ($copies === 1 ? ' sealed message still has its' : ' sealed messages still have their')
 						. ' original copy stored unencrypted, because the sealing pass had to leave it.';
-					$detail[] = 'The pass takes the attachments out of that copy, then deletes it. It leaves a copy that it cannot '
-						. 'read or delete, and one that may be cut short, because the rest of it is stored nowhere else. '
-						. $which($copies, $copy_ids);
-					$action[] = 'Open the domain editor to run the pass again: a copy that was out of reach is finished '
-						. 'then. One that may be cut short stays until its message is deleted for good, which deletes the copy too.';
+					$detail[] = 'The pass takes the attachments out of that copy, then deletes it; one that may be cut short, or '
+						. 'cannot be taken apart, it seals as it is. It leaves a copy that it cannot read or delete. It also leaves '
+						. 'one it would seal as it is when the message was sealed earlier, because that takes the vault of the '
+						. 'mailbox\'s owner, unlocked. ' . $which($copies, $copy_ids);
+					$action[] = 'Unlock your vault if this is your mailbox, then open the domain editor to run the pass again. A copy '
+						. 'that is still left goes when its message is deleted for good.';
 				}
 				if ($files > 0) {
 					$summary[] = $files . ($files === 1 ? ' sealed message still has' : ' sealed messages still have')
@@ -2776,8 +2786,17 @@ class InboundEmailSetupCheck {
 					$action[] = 'The move is tried again, an hour or more later, while the owner has the mailbox open and the vault '
 						. 'unlocked. A message whose original copy is cut short stays unencrypted until it is deleted for good.';
 				}
+				if ($moved > 0) {
+					$summary[] = $moved . ($moved === 1 ? ' message that moved to Fortress still has its' : ' messages that moved to Fortress still have their')
+						. ' original copy stored unencrypted, because it could not be deleted.';
+					$detail[] = 'The move deletes that copy last, once everything in it is sealed. ' . $which($moved, $moved_ids);
+					$action[] = 'Deleting the copy is tried again while the owner has the mailbox open and the vault unlocked.';
+				}
 				if ($rest > 0) {
 					$summary[] = $rest . ' more ' . ($rest === 1 ? 'message is' : 'messages are') . ' waiting for the sealing pass.';
+				}
+				if ($moving > 0) {
+					$summary[] = $moving . ' more ' . ($moving === 1 ? 'message is' : 'messages are') . ' waiting to move to Fortress.';
 				}
 				$out[] = $this->r('domain.sealed_backlog', $domain, 'domain', 'Mail sealed at rest',
 					self::RECOMMENDED, self::WARN, implode(' ', $summary), implode(' ', $detail), array('text' => implode(' ', $action)));
@@ -2796,18 +2815,30 @@ class InboundEmailSetupCheck {
 				$stale = ($converging_oldest !== null
 					&& strtotime($converging_oldest . ' UTC') < time() - self::SEALING_BACKLOG_STALE_SECONDS);
 				$noun = $converging === 1 ? 'message is' : 'messages are';
+				// Fortress mail waits for no pass: it moves in its owner's window.
+				$for = $moving === 0 ? 'for the sealing pass'
+					: ($moving === $converging ? 'to move to Fortress' : 'for the sealing pass, or to move to Fortress');
+				$detail = $action = array();
+				if ($moving < $converging) {
+					$detail[] = 'Every message is briefly unsealed between arriving and being sealed. The owner '
+						. 'has a vault, so these will seal — they are stored as plaintext until they do. '
+						. 'Nothing seals them on a timer, so the pass runs when the editor is opened.';
+					$action[] = 'Open the domain editor, or the mailbox\'s own when only that mailbox is '
+						. 'Private, to run the pass.';
+				}
+				if ($moving > 0) {
+					$detail[] = 'Mail stored before its mailbox was raised to Fortress is stored as plaintext until it moves '
+						. 'to its owner\'s key.';
+					$action[] = 'It moves while the owner has the mailbox open and the vault unlocked.';
+				}
 				$out[] = $this->r('domain.sealed_backlog', $domain, 'domain', 'Mail sealed at rest',
 					$stale ? self::RECOMMENDED : self::OPTIONAL,
 					$stale ? self::WARN : self::INFO,
 					$stale
-						? $converging . ' ' . $noun . ' still stored unencrypted, waiting for the '
-							. 'sealing pass since ' . substr((string)$converging_oldest, 0, 16) . ' UTC.'
-						: $converging . ' ' . $noun . ' waiting for the sealing pass.',
-					'Every message is briefly unsealed between arriving and being sealed. The owner '
-					. 'has a vault, so these will seal — they are stored as plaintext until they do. '
-					. 'Nothing seals them on a timer, so the pass runs when the editor is opened.',
-					array('text' => 'Open the domain editor, or the mailbox\'s own when only that mailbox is '
-						. 'Private, to run the pass.'));
+						? $converging . ' ' . $noun . ' still stored unencrypted, waiting ' . $for
+							. ' since ' . substr((string)$converging_oldest, 0, 16) . ' UTC.'
+						: $converging . ' ' . $noun . ' waiting ' . $for . '.',
+					implode(' ', $detail), array('text' => implode(' ', $action)));
 			} elseif ($attempts > 0) {
 				// None is ever briefly unsealed, as a message is: a mailbox that
 				// seals records its attempts sealed. These are from before.
@@ -3468,16 +3499,19 @@ class InboundEmailSetupCheck {
 				}
 			}
 		}
-		if ($this->boxIsMailServer() && $this->publicIp !== '') {
-			list($a, $ok) = $this->dns(function () use ($expected) { return DnsResolver::getA($expected); });
-			list($aaaa, $ok6) = $this->dns(function () use ($expected) { return DnsResolver::getAaaa($expected); });
-			if (!$ok || !$ok6) {
+		if ($this->boxIsMailServer()) {
+			$own = $this->ownAddresses();
+			if (empty($own)) {
+				return $not_answered('This server\'s own address could not be determined.');
+			}
+			list($points_at, $ok) = $this->dns(function () use ($expected) { return DnsResolver::resolveHostIps($expected); });
+			if (!$ok) {
 				return $not_answered('The lookup for ' . $expected . ' failed.');
 			}
-			$points_at = array_merge($a, $aaaa);
-			$ipv6 = InboundEmailHealth::originAddresses()['ipv6'];
-			if (IpAddress::in($this->publicIp, $points_at) || ($ipv6 !== '' && IpAddress::in($ipv6, $points_at))) {
-				return $this->recordCutover(array('complete' => false, 'reason' => $expected . ' points at this server.'));
+			foreach ($own as $address) {
+				if (IpAddress::in($address, $points_at)) {
+					return $this->recordCutover(array('complete' => false, 'reason' => $expected . ' points at this server.'));
+				}
 			}
 		}
 		return $this->recordCutover(array('complete' => true, 'reason' => ''));
@@ -3830,13 +3864,77 @@ class InboundEmailSetupCheck {
 		}
 	}
 
+	/**
+	 * The addresses of $host that $expected can be compared with: its IPv4
+	 * addresses, and its IPv6 ones too when the address looked for is IPv6.
+	 * Compare with IpAddress::in(): one IPv6 address has many spellings.
+	 *
+	 * @throws DnsLookupException on resolver failure
+	 */
+	private function addressesOf(string $host, string $expected): array {
+		return IpAddress::family($expected) === 6 ? DnsResolver::resolveHostIps($host) : DnsResolver::getA($host);
+	}
+
+	/** The type of record that holds $ip: AAAA for an IPv6 address, A for an IPv4 one and for one not known. */
+	private function addressType(string $ip): string {
+		return IpAddress::family($ip) === 6 ? 'AAAA' : 'A';
+	}
+
+	/** The record that points $host at $ip, or at $placeholder while the address is not known. */
+	private function addressFix(string $host, string $ip, string $placeholder = 'YOUR_SERVER_IP') {
+		return $this->dnsFix($this->addressType($ip), $host, $ip !== '' ? $ip : $placeholder);
+	}
+
+	/** The SPF term that names this server. */
+	private function spfTerm(): string {
+		return (IpAddress::family($this->publicIp) === 6 ? 'ip6:' : 'ip4:')
+			. ($this->publicIp !== '' ? $this->publicIp : 'YOUR_SERVER_IP');
+	}
+
+	private function publicIpv6(): string {
+		if ($this->publicIpv6 === null) {
+			$this->publicIpv6 = InboundEmailHealth::originAddresses()['ipv6'];
+		}
+		return $this->publicIpv6;
+	}
+
+	/** Every address this server is known to have on the internet: the one the checks compare with, and its IPv6 one. */
+	private function ownAddresses(): array {
+		$addresses = array_filter(array($this->publicIp), 'strlen');
+		$ipv6 = $this->publicIpv6();
+		if ($ipv6 !== '' && !IpAddress::in($ipv6, $addresses)) {
+			$addresses[] = $ipv6;
+		}
+		return $addresses;
+	}
+
+	/**
+	 * Which of this server's addresses an SPF record authorizes, for the rows
+	 * that want none of them named: mail leaves over either family.
+	 *
+	 * @return array{0:string,1:string} the verdict of spfAuthorizes(), and the address it is about
+	 */
+	private function spfNamesThisServer($spf, $domain): array {
+		$found = array('fail', $this->publicIp);
+		foreach ($this->ownAddresses() as $address) {
+			$verdict = $this->spfAuthorizes($spf, $domain, $address);
+			if ($verdict === 'pass') {
+				return array($verdict, $address);
+			}
+			if ($verdict === 'unverified') {
+				$found = array($verdict, $address);
+			}
+		}
+		return $found;
+	}
+
 	/** Build a pass/fail/unknown result comparing a set of resolved IPs to the server's public IP. */
 	private function ipMatchResult($id, $scope, $layer, $label, array $ips, $what) {
 		if ($this->publicIp === '') {
 			return $this->r($id, $scope, $layer, $label, self::REQUIRED, self::UNKNOWN,
 				'Cannot check — the server public IP could not be determined.');
 		}
-		if (in_array($this->publicIp, $ips, true)) {
+		if (IpAddress::in($this->publicIp, $ips)) {
 			$note = $this->publicIpIsPrivate
 				? 'Note: ' . $this->publicIp . ' is a private address — set mailbox_public_ip to the real public IP if this server is behind NAT.'
 				: '';
@@ -3883,27 +3981,27 @@ class InboundEmailSetupCheck {
 		}
 
 		// MX target must resolve, and resolve to this server.
-		list($mxA, $mxAOk) = $this->dns(function () use ($mxTarget) { return DnsResolver::getA($mxTarget); });
+		list($mxA, $mxAOk) = $this->dns(function () use ($mxTarget) { return $this->addressesOf($mxTarget, $this->publicIp); });
 		if (!$mxAOk) {
 			return $this->r('domain.mx', $domain, 'domain', 'MX record', self::REQUIRED, self::UNKNOWN,
 				$lead . '. DNS lookup for ' . $mxTarget . ' failed — try again.');
 		}
 		if (empty($mxA)) {
 			return $this->r('domain.mx', $domain, 'domain', 'MX record', self::REQUIRED, self::FAIL,
-				$lead . ', but ' . $mxTarget . ' has no A record.', '',
+				$lead . ', but ' . $mxTarget . ' has no ' . $this->addressType($this->publicIp) . ' record.', '',
 				$owned_target
-					? $this->dnsFix('A', $mxTarget, $this->publicIp !== '' ? $this->publicIp : 'YOUR_SERVER_IP')
+					? $this->addressFix($mxTarget, $this->publicIp)
 					: $mx_swap_fix);
 		}
 		if ($this->publicIp === '') {
 			return $this->r('domain.mx', $domain, 'domain', 'MX record', self::REQUIRED, self::UNKNOWN,
 				$lead . ' → ' . implode(', ', $mxA) . '. Cannot confirm it points here — the server public IP could not be determined.');
 		}
-		if (!in_array($this->publicIp, $mxA, true)) {
+		if (!IpAddress::in($this->publicIp, $mxA)) {
 			return $this->r('domain.mx', $domain, 'domain', 'MX record', self::REQUIRED, self::FAIL,
 				$lead . ' → ' . implode(', ', $mxA) . ', not this server (' . $this->publicIp . ')'
 				. ($owned_target ? '.' : ' — mail is still being delivered to the old provider.'), '',
-				$owned_target ? $this->dnsFix('A', $mxTarget, $this->publicIp) : $mx_swap_fix);
+				$owned_target ? $this->addressFix($mxTarget, $this->publicIp) : $mx_swap_fix);
 		}
 		if ($this->publicIpIsPrivate) {
 			return $this->r('domain.mx', $domain, 'domain', 'MX record', self::REQUIRED, self::WARN,
@@ -3933,12 +4031,12 @@ class InboundEmailSetupCheck {
 				$lead . ', not the relay (' . $expected . ') — mail is still being delivered to the old target.',
 				'', $fix);
 		}
-		list($mxA, $mxAOk) = $this->dns(function () use ($mxTarget) { return DnsResolver::getA($mxTarget); });
+		list($mxA, $mxAOk) = $this->dns(function () use ($mxTarget, $relay_ip) { return $this->addressesOf($mxTarget, $relay_ip); });
 		if (!$mxAOk) {
 			return $this->r('domain.mx', $domain, 'domain', 'MX record', self::REQUIRED, self::UNKNOWN,
 				$lead . '. DNS lookup for ' . $mxTarget . ' failed — try again.');
 		}
-		$resolves = !empty($mxA) && ($relay_ip === '' || in_array($relay_ip, $mxA, true));
+		$resolves = !empty($mxA) && ($relay_ip === '' || IpAddress::in($relay_ip, $mxA));
 		if (!$resolves) {
 			$resolved = empty($mxA) ? 'does not resolve' : 'resolves to ' . implode(', ', $mxA);
 			if ($t['mode'] === 'fleet') {
@@ -3951,7 +4049,7 @@ class InboundEmailSetupCheck {
 			return $this->r('domain.mx', $domain, 'domain', 'MX record', self::REQUIRED, self::FAIL,
 				$lead . ' — correct target, but it ' . $resolved
 				. ', not the relay (' . ($relay_ip !== '' ? $relay_ip : 'IP unknown') . ').', '',
-				$this->dnsFix('A', $mxTarget, $relay_ip !== '' ? $relay_ip : 'YOUR_RELAY_IP'));
+				$this->addressFix($mxTarget, $relay_ip, 'YOUR_RELAY_IP'));
 		}
 		return $this->r('domain.mx', $domain, 'domain', 'MX record', self::REQUIRED, self::PASS,
 			$lead . ' → ' . ($relay_ip !== '' ? $relay_ip : implode(', ', $mxA)) . ' — the relay.');
@@ -4010,9 +4108,10 @@ class InboundEmailSetupCheck {
 			if ($plan['value'] === '') {
 				$fix = array('text' => 'Remove this server\'s address from ' . $domain . '\'s SPF record.');
 			}
-			if ($this->publicIp !== '' && $this->spfAuthorizes($spf, $domain) === 'pass') {
+			list($named, $address) = $this->spfNamesThisServer($spf, $domain);
+			if ($named === 'pass') {
 				return $this->r('domain.spf', $domain, 'domain', 'SPF record', self::REQUIRED, self::WARN,
-					'SPF authorizes this server (' . $this->publicIp . '), which sends no mail itself.',
+					'SPF authorizes this server (' . $address . '), which sends no mail itself.',
 					'Its mail goes out through a provider, so naming this address only lets whatever else is at it pass as this domain. Record: ' . $spf, $fix);
 			}
 			if ($plan['mechanism'] !== '' && !$this->spfCoversMechanism($spf, $plan['mechanism'])) {
@@ -4027,13 +4126,11 @@ class InboundEmailSetupCheck {
 		}
 
 		if ($this->fronted()) {
-			if ($this->publicIp !== '') {
-				$boxEval = $this->spfAuthorizes($spf, $domain);
-				if ($boxEval === 'pass') {
-					return $this->r('domain.spf', $domain, 'domain', 'SPF record', self::REQUIRED, self::FAIL,
-						'SPF authorizes this server (' . $this->publicIp . ') — it publishes the address the relay hides.',
-						'Record: ' . $spf, $fix);
-				}
+			list($named, $address) = $this->spfNamesThisServer($spf, $domain);
+			if ($named === 'pass') {
+				return $this->r('domain.spf', $domain, 'domain', 'SPF record', self::REQUIRED, self::FAIL,
+					'SPF authorizes this server (' . $address . ') — it publishes the address the relay hides.',
+					'Record: ' . $spf, $fix);
 			}
 			if ($plan['mechanism'] !== '' && !$this->spfCoversMechanism($spf, $plan['mechanism'])) {
 				return $this->r('domain.spf', $domain, 'domain', 'SPF record', self::REQUIRED, self::WARN,
@@ -4067,7 +4164,7 @@ class InboundEmailSetupCheck {
 			return $this->r('domain.spf', $domain, 'domain', 'SPF record', self::REQUIRED, self::WARN,
 				'SPF record present, but its policy could not be fully verified (a DNS lookup failed or the 10-lookup limit was hit).',
 				'Record: ' . $spf,
-				array('text' => 'Confirm the policy covers ' . $this->publicIp . ', or add ip4:' . $this->publicIp . ' directly.'));
+				array('text' => 'Confirm the policy covers ' . $this->publicIp . ', or add ' . $this->spfTerm() . ' directly.'));
 		}
 		return $this->r('domain.spf', $domain, 'domain', 'SPF record', self::REQUIRED, self::FAIL,
 			'SPF record present, but it does not authorize ' . $this->publicIp . ' (include: policies expanded).',
@@ -4523,18 +4620,18 @@ class InboundEmailSetupCheck {
 				'Publishing an explicit ' . $suggested . ' makes the exclusion unambiguous.',
 				$this->dnsFix('TXT', $domain, $suggested));
 		}
-		$eval = $this->spfAuthorizes($spf, $domain);
+		list($eval, $address) = $this->spfNamesThisServer($spf, $domain);
 		if ($eval === 'pass') {
 			return $this->r('domain.spf', $domain, 'domain', 'SPF excludes this server', self::REQUIRED, self::FAIL,
-				'SPF authorizes this server (' . $this->publicIp . ') — a protected identity must exclude it, so a locked box cannot send SPF-aligned mail.',
+				'SPF authorizes this server (' . $address . ') — a protected identity must exclude it, so a locked box cannot send SPF-aligned mail.',
 				'Record: ' . $spf,
 				$this->dnsFix('TXT', $domain, $suggested));
 		}
 		if ($eval === 'unverified') {
 			return $this->r('domain.spf', $domain, 'domain', 'SPF excludes this server', self::REQUIRED, self::WARN,
-				'SPF policy could not be fully verified — could not confirm the box (' . $this->publicIp . ') is excluded.',
+				'SPF policy could not be fully verified — could not confirm the box (' . $address . ') is excluded.',
 				'Record: ' . $spf,
-				array('text' => 'Confirm no included policy authorizes ' . $this->publicIp . '; the tightest shape is ' . $suggested . '.'));
+				array('text' => 'Confirm no included policy authorizes ' . $address . '; the tightest shape is ' . $suggested . '.'));
 		}
 		return $this->r('domain.spf', $domain, 'domain', 'SPF excludes this server', self::REQUIRED, self::PASS,
 			'SPF does not authorize this server — correct for a protected identity.');
@@ -4745,7 +4842,7 @@ class InboundEmailSetupCheck {
 		$mech = $this->providerMechanism($class, $domain);
 		if ($this->boxIsMailServer()) {
 			return array('prescribe' => 'record', 'mechanism' => $mech, 'label' => 'this server',
-				'value' => 'v=spf1 ip4:' . ($this->publicIp !== '' ? $this->publicIp : 'YOUR_SERVER_IP')
+				'value' => 'v=spf1 ' . $this->spfTerm()
 					. ($mech !== '' ? ' ' . $mech : '') . ' -all');
 		}
 		$label = $relay['label'] !== '' ? $relay['label'] : 'the mail service';
@@ -4845,7 +4942,7 @@ class InboundEmailSetupCheck {
 			return $this->r('domain.fwd_spf', $domain, 'domain', 'Forwarding subdomain SPF', self::REQUIRED, self::WARN,
 				$sub . ' SPF policy could not be fully verified — could not confirm it authorizes ' . $sender_label
 				. ' (' . $sender_ip . ').', 'Record: ' . $spf,
-				array('text' => 'Confirm the policy covers ' . $sender_ip . ', or add ip4:' . $sender_ip . ' directly.'));
+				array('text' => 'Confirm the policy covers ' . $sender_ip . ', or add ' . $this->spfTerm() . ' directly.'));
 		}
 		return $this->r('domain.fwd_spf', $domain, 'domain', 'Forwarding subdomain SPF', self::REQUIRED, self::FAIL,
 			$sub . ' SPF does not authorize ' . $sender_label . ' (' . $sender_ip . ').', 'Record: ' . $spf,
@@ -4855,8 +4952,8 @@ class InboundEmailSetupCheck {
 	/** Whether an SPF record authorizes the relay in front of this site and nothing else. */
 	private function spfNamesOnlyTheRelay(string $spf): bool {
 		$relay_ip = $this->fronted() ? (string)$this->topology()['public_ip'] : '';
-		return $relay_ip !== ''
-			&& strtolower(trim(preg_replace('/\s+/', ' ', $spf))) === 'v=spf1 ip4:' . strtolower($relay_ip) . ' -all';
+		return preg_match('/^\s*v=spf1\s+ip[46]:([^\s\/]+)\s+-all\s*$/i', $spf, $named) === 1
+			&& IpAddress::same($named[1], $relay_ip);
 	}
 
 	/**
@@ -4941,7 +5038,7 @@ class InboundEmailSetupCheck {
 				$this->dnsFix('MX', $sub, $mxTarget, 10));
 		}
 		$host = strtolower(rtrim($mx[0]['host'], '.'));
-		list($mxA, $mxAOk) = $this->dns(function () use ($host) { return DnsResolver::getA($host); });
+		list($mxA, $mxAOk) = $this->dns(function () use ($host, $expect_ip) { return $this->addressesOf($host, $expect_ip); });
 		if (!$mxAOk) {
 			return $this->r('domain.fwd_mx', $domain, 'domain', 'Forwarding subdomain MX', self::REQUIRED, self::UNKNOWN,
 				$sub . ' MX → ' . $host . '. DNS lookup for ' . $host . ' failed — try again.');
@@ -4950,7 +5047,7 @@ class InboundEmailSetupCheck {
 			return $this->r('domain.fwd_mx', $domain, 'domain', 'Forwarding subdomain MX', self::REQUIRED, self::UNKNOWN,
 				$sub . ' MX → ' . $host . '. Cannot confirm it points at ' . $expect_label . ' — its IP could not be determined.');
 		}
-		if (!in_array($expect_ip, $mxA, true)) {
+		if (!IpAddress::in($expect_ip, $mxA)) {
 			return $this->r('domain.fwd_mx', $domain, 'domain', 'Forwarding subdomain MX', self::REQUIRED, self::FAIL,
 				$sub . ' MX → ' . $host . ' → ' . implode(', ', $mxA) . ', not ' . $expect_label . ' (' . $expect_ip . ').', '',
 				$this->dnsFix('MX', $sub, $mxTarget, 10));
@@ -5301,7 +5398,7 @@ class InboundEmailSetupCheck {
 		if (!$this->originHidden()) {
 			$terms = array('v=spf1');
 			if ($this->boxIsMailServer()) {
-				$terms[] = 'ip4:' . ($this->publicIp !== '' ? $this->publicIp : 'YOUR_SERVER_IP');
+				$terms[] = $this->spfTerm();
 			}
 			$mechanisms = array();
 			$relay = $this->relayInfo();
@@ -5706,50 +5803,32 @@ class InboundEmailSetupCheck {
 				if ($sub === 'unverified') { $unverified = true; }
 				continue;
 			}
-			if (stripos($term, 'ip4:') === 0) {
-				if ($this->ip4InCidr($ip, substr($term, 4))) { return 'pass'; }
-			} elseif (stripos($term, 'ip6:') === 0) {
-				if (strcasecmp($ip, substr($term, 4)) === 0) { return 'pass'; }
+			if (stripos($term, 'ip4:') === 0 || stripos($term, 'ip6:') === 0) {
+				if (IpAddress::inPrefix($ip, substr($term, 4))) { return 'pass'; }
 			} elseif ($term === 'a' || stripos($term, 'a:') === 0) {
 				if (++$lookups > 10) { $unverified = true; continue; }
 				$host = ($term === 'a') ? $domain : substr($term, 2);
-				list($ips, $ok) = $this->dns(function () use ($host) { return DnsResolver::getA($host); });
+				list($ips, $ok) = $this->dns(function () use ($host, $ip) { return $this->addressesOf($host, $ip); });
 				if (!$ok) { $unverified = true; continue; }
-				if (in_array($ip, $ips, true)) { return 'pass'; }
+				if (IpAddress::in($ip, $ips)) { return 'pass'; }
 			} elseif ($term === 'mx' || stripos($term, 'mx:') === 0) {
 				if (++$lookups > 10) { $unverified = true; continue; }
 				$host = ($term === 'mx') ? $domain : substr($term, 3);
 				list($mx, $ok) = $this->dns(function () use ($host) { return DnsResolver::getMx($host); });
 				if (!$ok) { $unverified = true; continue; }
 				foreach ($mx as $rec) {
-					list($mxips, $ok2) = $this->dns(function () use ($rec) {
-						return DnsResolver::getA(rtrim($rec['host'], '.'));
+					list($mxips, $ok2) = $this->dns(function () use ($rec, $ip) {
+						return $this->addressesOf(rtrim($rec['host'], '.'), $ip);
 					});
 					if (!$ok2) { $unverified = true; continue; }
-					if (in_array($ip, $mxips, true)) { return 'pass'; }
+					if (IpAddress::in($ip, $mxips)) { return 'pass'; }
 				}
 			}
 		}
 		return $unverified ? 'unverified' : 'fail';
 	}
 
-	/** IPv4 membership test for a literal address or a CIDR block. */
-	private function ip4InCidr($ip, $cidr) {
-		$cidr = trim($cidr);
-		if (strpos($cidr, '/') === false) {
-			return $ip === $cidr;
-		}
-		list($subnet, $bits) = explode('/', $cidr, 2);
-		$bits = (int)$bits;
-		$ipL = ip2long($ip);
-		$subL = ip2long(trim($subnet));
-		if ($ipL === false || $subL === false || $bits < 0 || $bits > 32) { return false; }
-		if ($bits === 0) { return true; }
-		$mask = -1 << (32 - $bits);
-		return ($ipL & $mask) === ($subL & $mask);
-	}
-
-	/** Detect the server's public IP. Returns [ip, isPrivate]. */
+	/** Detect the server's public IP, its IPv6 one where it has no IPv4. Returns [ip, isPrivate]. */
 	private function detectPublicIp() {
 		$configured = trim((string)$this->settings->get_setting('mailbox_public_ip'));
 		if ($configured !== '') {
@@ -5763,6 +5842,9 @@ class InboundEmailSetupCheck {
 			if ($name && strrpos($name, ':') !== false) {
 				$ip = substr($name, 0, strrpos($name, ':'));
 			}
+		}
+		if ($ip === '') {
+			$ip = $this->publicIpv6();
 		}
 		return array($ip, $ip !== '' && $this->isPrivateIp($ip));
 	}

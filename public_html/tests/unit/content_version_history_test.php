@@ -4,6 +4,7 @@
  * tier: test-db
  * env: any
  * needs: []
+ * covers: [public_html/data/*_class.php, public_html/plugins/**data/*_class.php]
  */
 /**
  * A saved version is the content as it was before the save.
@@ -59,5 +60,39 @@ section('A record not saved yet has no versions');
 
 $none = new MultiContentVersion(array('type' => ContentVersion::TYPE_EMAIL_TEMPLATE, 'foreign_key_id' => NULL));
 check(count($none) === 0, 'no record id lists none, never every record\'s', 'count: ' . count($none));
+
+section('A record deleted for good takes its versions along (B606)');
+
+$versions_of = function ($type, $id): int { return (new MultiContentVersion(array('type' => $type, 'foreign_key_id' => $id)))->count_all(); };
+$id = (int)$template->key;
+SystemBase::server_initiated_write(function () use ($id) { ContentVersion::NewVersion(ContentVersion::TYPE_AGENT_FILE, $id, 'of another kind, with the same number'); });
+$refused = '';
+try {
+	ContentVersion::delete_with(ContentVersion::TYPE_EMAIL_TEMPLATE, $id, function () { throw new SystemDisplayableError('not this one'); });
+} catch (SystemDisplayableError $e) {
+	$refused = $e->getMessage();
+}
+check($refused === 'not this one' && $versions_of(ContentVersion::TYPE_EMAIL_TEMPLATE, $id) === 1, 'a delete that is refused leaves them', $refused);
+ob_start();
+$template->permanent_delete(true);
+ob_end_clean();
+check(EmailTemplate::check_if_exists($id) && $versions_of(ContentVersion::TYPE_EMAIL_TEMPLATE, $id) === 1, 'and a delete that only shows what it would do');
+$template->soft_delete();
+check($versions_of(ContentVersion::TYPE_EMAIL_TEMPLATE, $id) >= 1, 'so does the trash');
+$template->permanent_delete();
+check(!EmailTemplate::check_if_exists($id) && $versions_of(ContentVersion::TYPE_EMAIL_TEMPLATE, $id) === 0, 'deleted for good, none is left',
+	(string)$versions_of(ContentVersion::TYPE_EMAIL_TEMPLATE, $id));
+check($versions_of(ContentVersion::TYPE_AGENT_FILE, $id) === 1, 'and another kind of record with the same number keeps its own');
+
+$saving = $deleting = array();
+foreach (array_merge(glob(PathHelper::getIncludePath('data') . '/*_class.php'), glob(PathHelper::getIncludePath('plugins') . '/*/data/*_class.php')) as $file) {
+	$code = (string)file_get_contents($file);
+	if (basename($file) === 'content_versions_class.php' || !preg_match_all('/ContentVersion::NewVersion\(\s*ContentVersion::(TYPE_\w+)/', $code, $m)) { continue; }
+	foreach ($m[1] as $type) {
+		$saving[] = $type;
+		if (strpos($code, 'ContentVersion::delete_with(ContentVersion::' . $type . ',') !== false) { $deleting[] = $type; }
+	}
+}
+check(count($saving) >= 8 && $saving === $deleting, 'every model that saves versions deletes them with the record', implode(', ', array_diff($saving, $deleting)));
 
 harness_finish();

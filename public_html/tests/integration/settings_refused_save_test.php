@@ -16,6 +16,7 @@
  *
  * Run: php tests/integration/settings_refused_save_test.php
  *
+ * @version 1.1 - a stored value that is no number is said under its box (B544)
  * @version 1.0
  */
 
@@ -109,6 +110,19 @@ check(isset($write['errors']['smtp_port']) && SettingsWriter::typed('smtp_port')
 check(SettingsWriter::typed('smtp_password') === null && SettingsWriter::typed('no_such_setting_' . $typed) === null, 'a password and a name that is no setting are not');
 SettingsWriter::write(array(), array('page' => 'settings_refused_save_test'));
 check(SettingsWriter::typed('smtp_port') === null, 'the next save starts with nothing kept');
+
+section('A stored value that is no number (B544)');
+$draw = function (string $value): string {
+	ob_start();
+	SettingsFieldRenderer::renderGroup(new FormWriterV2HTML5('b544'), 'api', array('only' => array('api_session_key_lifetime_days'), 'values' => array('api_session_key_lifetime_days' => $value)));
+	return html_entity_decode((string)ob_get_clean(), ENT_QUOTES);
+};
+check(strpos($draw('3 months'), 'Stored as "3 months". Enter a whole number, in digits only.') !== false, 'is said under its box, which the browser draws empty', $draw('3 months'));
+check(strpos($draw('90'), 'Stored as') === false && strpos($draw(''), 'Stored as') === false, 'a number, or a blank, has nothing under it');
+SettingsWriter::write(array('api_session_key_lifetime_days' => 'x days'), array('page' => 'settings_refused_save_test', 'source' => 'core'));
+check(SettingsWriter::typed('api_session_key_lifetime_days') === 'x days' && strpos($draw('3 months'), 'Stored as') === false,
+	'nor has a box that shows what was typed and refused: that is not what is stored');
+SettingsWriter::write(array(), array('page' => 'settings_refused_save_test'));
 
 section('An accepted save on the Mailbox page');
 list($drawn) = $send('plugins/mailbox/admin/admin_mailbox_settings.php', '/plugins/mailbox/admin/admin_mailbox_settings', array('save_settings' => '1', 'mailbox_log_retention_days' => '-1'));

@@ -66,6 +66,16 @@ DnsResolver::setBackend(new FakeDnsBackend([
     '_dmarc.parent.test|' . DNS_TXT                   => [['txt' => 'v=DMARC1; p=reject; sp=none']],
     '_dmarc.own.parent.test|' . DNS_TXT               => [['txt' => 'v=DMARC1; p=quarantine']],
     '_dmarc.strict.test|' . DNS_TXT                   => [['txt' => 'v=DMARC1; p=reject']],
+    // Suffixes of two names, known (gov.uk) and not (me.uk, city.example), one a registry says is its own.
+    '_dmarc.shop.me.uk|' . DNS_TXT                    => [['txt' => 'v=DMARC1; p=reject']],
+    '_dmarc.dept.gov.uk|' . DNS_TXT                   => [['txt' => 'v=DMARC1; p=quarantine']],
+    '_dmarc.gov.uk|' . DNS_TXT                        => [['txt' => 'v=DMARC1; p=reject; sp=none']],
+    '_dmarc.firm.city.example|' . DNS_TXT             => [['txt' => 'v=DMARC1; p=quarantine']],
+    '_dmarc.city.example|' . DNS_TXT                  => [['txt' => 'v=DMARC1; p=reject; psd=y']],
+    '_dmarc.team.big.test|' . DNS_TXT                 => [['txt' => 'v=DMARC1; p=quarantine']],
+    '_dmarc.big.test|' . DNS_TXT                      => [['txt' => 'v=DMARC1; p=reject']],
+    '_dmarc.apart.group.test|' . DNS_TXT              => [['txt' => 'v=DMARC1; p=quarantine; psd=n']],
+    '_dmarc.group.test|' . DNS_TXT                    => [['txt' => 'v=DMARC1; p=reject']],
 ]));
 
 // ── checkSPF ─────────────────────────────────────────────────────────────
@@ -109,6 +119,20 @@ ok('checkDMARC: the parent sp is the subdomain policy', $inh_sp['policy'] === 'n
 $own = DnsAuthChecker::checkDMARC('own.parent.test');
 ok('checkDMARC: a record of its own wins over the parent', $own['policy'] === 'quarantine' && $own['inherited'] === false);
 ok('checkDMARC: the parent itself ignores its sp', DnsAuthChecker::checkDMARC('parent.test')['policy'] === 'reject');
+
+$above = function (string $domain): string {
+    $r = DnsAuthChecker::governingDmarc($domain);
+    return $r['at'] . ' ' . (preg_match('/p=(\w+)/', $r['record'], $m) ? $m[1] : 'none');
+};
+ok('a subdomain under .me.uk follows its parent (B605)', $above('mail.shop.me.uk') === 'shop.me.uk reject', $above('mail.shop.me.uk'));
+ok('  however deep it is', $above('a.b.shop.me.uk') === 'shop.me.uk reject', $above('a.b.shop.me.uk'));
+ok('  and a domain right under it follows nothing', $above('other.me.uk') === ' none', $above('other.me.uk'));
+ok('a registry\'s own record is nobody\'s parent: one that says so', $above('mail.firm.city.example') === 'firm.city.example quarantine' && $above('new.city.example') === ' none',
+    $above('mail.firm.city.example') . ' | ' . $above('new.city.example'));
+ok('  and one under a suffix that is known', $above('mail.dept.gov.uk') === 'dept.gov.uk quarantine' && $above('new.gov.uk') === ' none',
+    $above('mail.dept.gov.uk') . ' | ' . $above('new.gov.uk'));
+ok('of two parents, the organisation\'s', $above('a.team.big.test') === 'big.test reject', $above('a.team.big.test'));
+ok('  unless the nearer one says it is an organisation of its own', $above('a.apart.group.test') === 'apart.group.test quarantine', $above('a.apart.group.test'));
 
 // ── quickCheck rolls all three up ────────────────────────────────────────
 $quick = DnsAuthChecker::quickCheck('pass.example.com', ['mail']);

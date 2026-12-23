@@ -22,6 +22,9 @@
  * cloud rows via the optional reverseEligibilityWhere() ownership gate, probed
  * with method_exists().
  *
+ * @version 1.13 - dropObjects(): the one way an object nothing names goes, written down first (CloudStorageOrphan, B575)
+ * @version 1.12 - one lock for everything that moves, rewrites or removes a row's stored bytes (holdingRow()); a push
+ *                no longer guesses by file times whether somebody else did (B565)
  * @version 1.11 - pullHome(): a request brings one file home in the order a tick does, and is on the disk before
  *                the store's copy goes (B572); what is read for that is checked first (fetch())
  * @version 1.10 - a file written again while it was pushed is not offloaded, nor its new bytes removed (B550)
@@ -72,6 +75,38 @@ class CloudOffloadEngine {
 		return -1000 - (int)(crc32($table) % 1000000);
 	}
 
+	/**
+	 * Do $do while nobody else moves, rewrites or removes the stored bytes of one
+	 * row. Whoever does any of these takes this lock: the ticks here, a backup's
+	 * copy and release, a restore, and each consumer's own rewrite and delete. A
+	 * caller reads the row again inside: what it loaded before the wait may be
+	 * old. Waits for the lock, and may be called again inside $do. Returns what
+	 * $do returns.
+	 */
+	public static function holdingRow(string $table, int $id, callable $do) {
+		$q = DbConnector::get_instance()->get_db_link()->prepare("SELECT pg_advisory_lock(:k1, :k2)");
+		$q->execute([':k1' => self::lockSpace($table), ':k2' => $id]);
+		$q->closeCursor();
+		try {
+			return $do();
+		} finally {
+			self::_unlock($table, $id);
+		}
+	}
+
+	/** holdingRow() for work that can be left for another time: a row in use is left alone. Returns whether $do was done. */
+	public static function holdingFreeRow(string $table, int $id, callable $do): bool {
+		if (!self::_lock($table, $id)) {
+			return false;
+		}
+		try {
+			$do();
+		} finally {
+			self::_unlock($table, $id);
+		}
+		return true;
+	}
+
 	// ====================================================================
 	// FORWARD — local -> cloud
 	// ====================================================================
@@ -112,7 +147,7 @@ class CloudOffloadEngine {
 			}
 			$id = (int)$id;
 
-			if (!self::_lock($dblink, $profile, $id)) { $skipped++; continue; }
+			if (!self::_lock($profile->table(), $id)) { $skipped++; continue; }
 			try {
 				$result = self::_sync_row($profile, $id, $store);
 				if ($result === 'pushed')      $pushed++;
@@ -123,7 +158,7 @@ class CloudOffloadEngine {
 				error_log('CloudOffload forward ' . get_class($profile) . ' row ' . $id . ' fatal: ' . $e->getMessage());
 				$failed++;
 			} finally {
-				self::_unlock($dblink, $profile, $id);
+				self::_unlock($profile->table(), $id);
 			}
 		}
 
@@ -158,11 +193,6 @@ class CloudOffloadEngine {
 			$items[$i]['remote_key'] = $store->key((string)$item['name']);
 		}
 
-		// File times are whole seconds, and the release tells by them whether a file
-		// was written after its offload: one from this very second waits it out.
-		clearstatcache(true, $items[0]['local_path']);
-		if (@filemtime($items[0]['local_path']) === time()) { time_sleep_until(time() + 1); }
-		$as_read = self::_file_marks($items);
 		$pushed_keys = [];
 		$put_failed = false;
 		$put_err = null;
@@ -178,21 +208,16 @@ class CloudOffloadEngine {
 		}
 
 		if ($put_failed) {
-			// Best-effort cleanup of partial pushes.
-			foreach ($pushed_keys as $k) {
-				try { $driver->delete($k); } catch (Exception $e) { /* swallow */ }
-			}
+			self::dropObjects($driver, $store->target_id, $pushed_keys, $profile->table(), $id);
 			self::_record_failure($profile, $id, 'push failed: ' . $put_err);
 			return 'failed';
 		}
 
 		// Reload + re-check eligibility. If the row went ineligible during our
-		// push, or its file was written again, undo the push and leave it 'local'
-		// so the consumer's placement flow can correct it.
-		if (!$profile->isEligibleRow($id) || self::_file_marks($items) !== $as_read) {
-			foreach ($pushed_keys as $k) {
-				try { $driver->delete($k); } catch (Exception $e) { /* swallow */ }
-			}
+		// push, undo the push and leave it 'local' so the consumer's placement
+		// flow can correct it.
+		if (!$profile->isEligibleRow($id)) {
+			self::dropObjects($driver, $store->target_id, $pushed_keys, $profile->table(), $id);
 			return 'skipped';
 		}
 
@@ -218,24 +243,10 @@ class CloudOffloadEngine {
 		// next site run stores it. A row left `cloud` with local bytes is the
 		// normal state of a file waiting for a management node's backup.
 		if (BackupObjects::after_offload($profile, $id)) {
-			$now = self::_file_marks($items);
-			foreach ($items as $i => $item) {
-				if ($now[$i] === $as_read[$i]) { @unlink($item['local_path']); }
-			}
+			foreach ($items as $item) { @unlink($item['local_path']); }
 		}
 
 		return 'pushed';
-	}
-
-	/** What tells each local file from one put in its place, another process's included: inode, time and length. */
-	private static function _file_marks(array $items): array {
-		$marks = [];
-		foreach ($items as $i => $item) {
-			clearstatcache(true, $item['local_path']);
-			$s = @stat($item['local_path']);
-			$marks[$i] = $s ? [$s['ino'], $s['mtime'], $s['size']] : null;
-		}
-		return $marks;
 	}
 
 	// ====================================================================
@@ -282,7 +293,7 @@ class CloudOffloadEngine {
 			}
 			$id = (int)$id;
 
-			if (!self::_lock($dblink, $profile, $id)) { $skipped++; continue; }
+			if (!self::_lock($profile->table(), $id)) { $skipped++; continue; }
 			try {
 				$row_driver = $driver ?? CloudStorageDriverFactory::forTarget(self::_target_of($profile, $id));
 				if (!$row_driver) {
@@ -298,7 +309,7 @@ class CloudOffloadEngine {
 				error_log('CloudOffload reverse ' . get_class($profile) . ' row ' . $id . ' fatal: ' . $e->getMessage());
 				$failed++;
 			} finally {
-				self::_unlock($dblink, $profile, $id);
+				self::_unlock($profile->table(), $id);
 			}
 		}
 
@@ -313,14 +324,9 @@ class CloudOffloadEngine {
 	 * committed before the store's copies go.
 	 */
 	public static function pullHome(StorageProfile $profile, int $id, CloudStorageDriver $driver): void {
-		$dblink = DbConnector::get_instance()->get_db_link();
-		$dblink->prepare("SELECT pg_advisory_lock(:k1, :k2)")
-			->execute([':k1' => self::lockSpace($profile->table()), ':k2' => $id]);
-		try {
+		self::holdingRow($profile->table(), $id, function () use ($profile, $id, $driver) {
 			self::_bring_home($profile, $id, $driver);
-		} finally {
-			self::_unlock($dblink, $profile, $id);
-		}
+		});
 	}
 
 	/** Pull one row back in a tick: a failure is recorded on the row. */
@@ -335,8 +341,8 @@ class CloudOffloadEngine {
 
 	/**
 	 * One row home, under its lock. Three phases: (1) pull all bytes to temp,
-	 * (2) place into the final local dir + commit DB, (3) best-effort bucket
-	 * delete. The DB commit precedes the bucket delete (inverse of forward), so a
+	 * (2) place into the final local dir + commit DB, (3) delete the store's
+	 * copies (dropObjects()). The DB commit precedes the bucket delete (inverse of forward), so a
 	 * stop at any point leaves the bytes where the row says. Returns 'pulled' or
 	 * 'skipped' (not in the store); throws when it cannot.
 	 */
@@ -345,6 +351,7 @@ class CloudOffloadEngine {
 			return 'skipped';
 		}
 
+		$target_id = self::_target_of($profile, $id);
 		$items = $profile->reverseItemsForRow($id);
 		if (empty($items)) {
 			throw new RuntimeException('no reverse items enumerated');
@@ -418,26 +425,8 @@ class CloudOffloadEngine {
 			throw new RuntimeException('Phase 2 placement/commit failed: ' . $e->getMessage(), 0, $e);
 		}
 
-		// PHASE 3 — best-effort bucket delete. Failures here are orphan logs,
-		// not stuck-file entries: the row is correctly served locally now.
-		$failed_keys = [];
-		foreach ($items as $item) {
-			$delete_ok = false;
-			foreach ([0, 1, 2] as $delay) {
-				if ($delay) sleep($delay);
-				try {
-					$driver->delete($item['remote_key']);
-					$delete_ok = true;
-					break;
-				} catch (Exception $e) { /* retry */ }
-			}
-			if (!$delete_ok) {
-				$failed_keys[] = $item['remote_key'];
-			}
-		}
-		if (!empty($failed_keys)) {
-			error_log('CLOUD_STORAGE_ORPHAN: table=' . $profile->table() . ' keys=' . implode(',', $failed_keys));
-		}
+		// PHASE 3 — the store's copies go. The row is served locally now, whatever the store says.
+		self::dropObjects($driver, $target_id, array_column($items, 'remote_key'), $profile->table(), $id);
 
 		$drop_temps();
 		return 'pulled';
@@ -496,7 +485,7 @@ class CloudOffloadEngine {
 				break;
 			}
 			$id = (int)$id;
-			if (!self::_lock($dblink, $profile, $id)) { continue; }
+			if (!self::_lock($profile->table(), $id)) { continue; }
 			try {
 				self::_move_row($profile, $id, $from_id, $from_driver, $to);
 				$moved++;
@@ -505,7 +494,7 @@ class CloudOffloadEngine {
 				$errors[] = $e->getMessage();
 				error_log('CloudOffload move ' . $profile->table() . ' id=' . $id . ': ' . $e->getMessage());
 			} finally {
-				self::_unlock($dblink, $profile, $id);
+				self::_unlock($profile->table(), $id);
 			}
 		}
 		$remaining = self::rowsOn($profile, $from_id);
@@ -563,23 +552,14 @@ class CloudOffloadEngine {
 				throw new RuntimeException('the row changed while it was being moved');
 			}
 		} catch (Exception $e) {
-			foreach ($written as $k) {
-				try { $to->driver->delete($k); } catch (Exception $ignored) { /* the old copy is still the row's */ }
-			}
+			self::dropObjects($to->driver, $to->target_id, $written, $profile->table(), $id);   // the old copy is still the row's
 			self::_drop_dir($tmp_dir);
 			throw $e;
 		}
 		self::_drop_dir($tmp_dir);
 
 		// The row names the new copies; the old ones go.
-		$orphans = [];
-		foreach ($items as $item) {
-			try { $from->delete((string)$item['remote_key']); }
-			catch (Exception $e) { $orphans[] = $item['remote_key']; }
-		}
-		if ($orphans) {
-			error_log('CLOUD_STORAGE_ORPHAN: target=' . $from_id . ' keys=' . implode(',', $orphans));
-		}
+		self::dropObjects($from, $from_id, array_column($items, 'remote_key'), $profile->table(), $id);
 	}
 
 	/**
@@ -634,6 +614,59 @@ class CloudOffloadEngine {
 	// ====================================================================
 	// shared helpers
 	// ====================================================================
+
+	/**
+	 * Delete from a store the objects that row $id of $table names no more, or
+	 * is about to be deleted with. Under the row's lock. Never throws: they are
+	 * written down before the store is asked, and the tick finishes what it
+	 * refused or what a stop left (CloudStorageOrphan). $driver null: the store's
+	 * key cannot be read now.
+	 */
+	public static function dropObjects(?CloudStorageDriver $driver, int $target_id, array $keys, string $table, int $id): void {
+		CloudStorageOrphan::note($target_id, $keys, $table, $id);
+		$gone = [];
+		$again = true;   // one hiccup is tried again at once; a store that is down does not hold the caller up for every object
+		foreach ($keys as $key) {
+			try {
+				if (!$driver) {
+					throw new RuntimeException('no driver for its file store');
+				}
+				try {
+					$driver->delete((string)$key);
+				} catch (Exception $e) {
+					if (!$again) {
+						throw $e;
+					}
+					$again = false;
+					usleep(500000);
+					$driver->delete((string)$key);
+				}
+				$gone[] = $key;
+			} catch (Exception $e) {
+				CloudStorageOrphan::refused($target_id, (string)$key, $table, $id, $e->getMessage());
+			}
+		}
+		CloudStorageOrphan::forget($target_id, $gone);
+	}
+
+	/**
+	 * Does row $id of $table name the object at $key in the store $target_id? A
+	 * store removed here and added again is another target over the same bucket
+	 * and folder: a row of either names the same object. Under the row's lock.
+	 */
+	public static function rowNames(string $table, int $id, int $target_id, string $key): bool {
+		foreach (StorageProfileRegistry::present() as $profile) {
+			if ($profile->table() !== $table || self::_driver_flag($profile, $id) !== 'cloud'
+					|| !in_array($key, array_column($profile->reverseItemsForRow($id), 'remote_key'), true)) {
+				continue;
+			}
+			$its = self::_target_of($profile, $id);
+			if ($its === $target_id || (new BackupTarget($its, TRUE))->overlaps(new BackupTarget($target_id, TRUE))) {
+				return true;
+			}
+		}
+		return false;
+	}
 
 	/** The store a row names, or 0. */
 	private static function _target_of(StorageProfile $profile, int $id): int {
@@ -692,15 +725,17 @@ class CloudOffloadEngine {
 	}
 
 	/** Per-row advisory lock, in the table's own space (lockSpace()). */
-	private static function _lock($dblink, StorageProfile $profile, int $id): bool {
-		$q = $dblink->prepare("SELECT pg_try_advisory_lock(:k1, :k2) AS got");
-		$q->execute([':k1' => self::lockSpace($profile->table()), ':k2' => $id]);
+	private static function _lock(string $table, int $id): bool {
+		$q = DbConnector::get_instance()->get_db_link()->prepare("SELECT pg_try_advisory_lock(:k1, :k2) AS got");
+		$q->execute([':k1' => self::lockSpace($table), ':k2' => $id]);
 		$got = $q->fetch(PDO::FETCH_ASSOC);
+		$q->closeCursor();
 		return !empty($got['got']);
 	}
 
-	private static function _unlock($dblink, StorageProfile $profile, int $id): void {
-		$q = $dblink->prepare("SELECT pg_advisory_unlock(:k1, :k2)");
-		$q->execute([':k1' => self::lockSpace($profile->table()), ':k2' => $id]);
+	private static function _unlock(string $table, int $id): void {
+		$q = DbConnector::get_instance()->get_db_link()->prepare("SELECT pg_advisory_unlock(:k1, :k2)");
+		$q->execute([':k1' => self::lockSpace($table), ':k2' => $id]);
+		$q->closeCursor();
 	}
 }

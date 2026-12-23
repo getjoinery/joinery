@@ -144,7 +144,7 @@ try {
                 foreach ($current_lines as $line) {
                     $line->set('odi_subscription_status', $status);
                     if ($subscription->current_period_end) {
-                        $line->set('odi_subscription_period_end', date('Y-m-d H:i:s', $subscription->current_period_end));
+                        $line->set('odi_subscription_period_end', gmdate('Y-m-d H:i:s', $subscription->current_period_end));
                     }
                     $line->set('odi_subscription_cancel_at_period_end', (bool)$subscription->cancel_at_period_end);
                 }
@@ -344,29 +344,23 @@ try {
 
         case 'charge.refunded':
             // A refund made anywhere (the admin refund page, Stripe's dashboard)
-            // lands on the order at once; amount_refunded is the charge's total
-            // refunded so far, so a repeat changes nothing, and one that comes
-            // after a newer one never gets here (_stripe_webhook_what()).
+            // lands on the order at once, as all that went back on the charge so
+            // far, a chargeback lost included, so a repeat changes nothing; one
+            // that comes after a newer one never gets here (_stripe_webhook_what()).
+            // The event's own copy of the charge is as old as the event, and a
+            // chargeback may have come since: Stripe is asked for it as it is now.
             $charge = $event->data->object;
             $order = Order::GetByStripeCharge($charge->id);
             if (!$order && !empty($charge->payment_intent)) {
                 $order = Order::GetByStripePaymentIntent($charge->payment_intent);
             }
             if ($order) {
-                $order->refresh_refund_amount($charge->amount_refunded / 100);
-                if (!$order->get('ord_refund_time')) {
-                    $order->set('ord_refund_time', 'now()');
-                }
-                $order->save();
                 // What a line bought goes with its whole price, wherever the
                 // refund was made. A line refunded here lost it then
-                // (refund_payment()), and what a person gave back since stays.
-                foreach ($order->get_order_items() as $line) {
-                    if ((float)$line->get('odi_refund_amount') < (float)$line->get('odi_price')) {
-                        $line->settle_refund();
-                    }
-                }
-                error_log("Stripe webhook: charge {$charge->id} refunded " . ($charge->amount_refunded / 100) . " on order {$order->key}");
+                // (OrderItem::refund_payment()).
+                $back = $stripe_helper->amount_gone_back($stripe_helper->get_charge($charge->id)) / 100;
+                $order->money_went_back($back, 'Refunded at Stripe');
+                error_log("Stripe webhook: charge {$charge->id} refunded, $back back in all on order {$order->key}");
             }
             break;
 
@@ -379,7 +373,8 @@ try {
 
         case 'charge.dispute.closed':
             // Decided: won, lost, or warning_closed. order.dispute_closed carries
-            // the status; a won dispute lets go of what the opening one held.
+            // the status; a won dispute lets go of what the opening one held,
+            // and a lost one is money gone back, as a refund is.
             _stripe_webhook_dispute($stripe_helper, $event->data->object, 'order.dispute_closed', $event_id);
             break;
 
@@ -530,7 +525,8 @@ function _stripe_webhook_what($event): string {
  * an unmatched test-mode one is another site's on the same account and is only
  * logged. One whose lookup failed is dispatched once and recorded as not
  * processed, so Stripe sends it again; a later try that finds the order
- * dispatches it with its order.
+ * dispatches it with its order. A dispute lost on an order's own charge is
+ * recorded there first, with what was refunded (StripeHelper::amount_gone_back()).
  */
 function _stripe_webhook_dispute($stripe_helper, $dispute, $signal, $event_id = null) {
     $charge_id = (string)($dispute->charge ?? '');
@@ -542,6 +538,9 @@ function _stripe_webhook_dispute($stripe_helper, $dispute, $signal, $event_id = 
     if ($order) {
         foreach (new MultiOrderItem(['odi_ord_order_id' => (int)$order->key]) as $item) {
             $item_ids[] = (int)$item->key;
+        }
+        if ($signal === 'order.dispute_closed' && (string)($dispute->status ?? '') === 'lost' && $charge_id !== '') {
+            $order->money_went_back($stripe_helper->amount_gone_back($stripe_helper->get_charge($charge_id)) / 100, 'Lost to a chargeback');
         }
     } elseif ($charge_id !== '') {
         try {

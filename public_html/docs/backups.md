@@ -431,11 +431,10 @@ the way out (`docs/cloud_storage.md` § An offloaded file is in backup
 storage before its local copy goes), the manager profile by its `held.json`,
 which the management node's runs write. Only then are the original and its
 variants released. With no profile enabled nothing is held, and the file
-store alone serves the file. A file written after its offload is never
-released (`BackupObjects::written_since()`): it is being brought home or
-changed, its row does not say so yet, and those bytes are the only ones. A file
-from the very second of its offload counts as written after it; the offload tick
-waits that second out, so no file is kept for it.
+store alone serves the file. A release holds each row's lock
+(`CloudOffloadEngine::holdingFreeRow()`) and reads the row again before the bytes
+go: a file that is being brought home or changed is left alone, and one that came
+home keeps its bytes, which are the only ones.
 
 **The run.** Before the archive: the epoch; what backup storage holds (the site
 profile lists its `objects/` prefix; the manager profile reads the newest
@@ -523,8 +522,8 @@ the cloud-storage page both say "Backup storage and the file store share one
 account; losing it loses both. A management node's copy would survive it." The
 same-key test is the whole rule.
 
-**On the pages.** The Backups page's **Offloaded files** box: how many files
-live in the file store; per enabled backup, "Offloaded files in backup storage
+**On the pages.** The Backups page's **Offloaded files** box: how many files,
+offloaded messages among them, live in the file store; per enabled backup, "Offloaded files in backup storage
 (this site's backup): N objects, X GB; last indexed at the run of …"; what is
 still to copy from the file store; "M files (X GB) waiting for the management
 node's backup before their local copy is released" (every `cloud` row whose

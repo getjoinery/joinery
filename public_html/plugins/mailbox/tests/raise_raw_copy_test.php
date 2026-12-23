@@ -36,9 +36,12 @@
  *    finished without it, and says so, when the copy is certainly whole, and
  *    waits when it may be cut short (B486);
  *  - a raw copy that may be cut short is neither read for the attachments nor
- *    deleted: the text is sealed, the list stays as it was, the message is
- *    counted, and the Setup tab says which one it is and why. One that has all
- *    the message is known to have had is finished (B499);
+ *    deleted: it is sealed whole, as it is, with the text, and the list stays as
+ *    it was. Nothing is left unencrypted and nothing waits (B545). On a message
+ *    sealed earlier that takes the owner's window; until then it is counted, and
+ *    the Setup tab says which one it is and why. One that has all the message is
+ *    known to have had is finished (B499), and what is known of its length does
+ *    not hide a cut (B546);
  *  - an attachment that has a file of its own, as those of mail that came in at
  *    Standard do, is stored again sealed and the file in the clear is gone, on
  *    mail raised now and on mail that was sealed without it before (B585). One
@@ -48,6 +51,7 @@
  *
  * Run: php tests/run.php db --only=raise_raw_copy
  *
+ * @version 1.6 - copies that may be cut short are sealed whole
  * @version 1.5 - attachments that have files of their own
  * @version 1.4 - copies that may be cut short, on messages not sealed yet
  * @version 1.3 - listed attachments that are not in the copy
@@ -62,6 +66,11 @@ require_once(__DIR__ . '/lib/mailbox_test_fixture.php');
 require_once(__DIR__ . '/../../../tests/lib/vault_fixtures.php');
 require_once(__DIR__ . '/../../../tests/lib/cloud_fixtures.php'); // InMemoryBlobDriver
 require_once(PathHelper::getIncludePath('plugins/mailbox/includes/protection_ceremony.php'));
+
+if (!vault_ensure_session()) {
+	harness_skip('could not start a CLI session');
+	harness_finish();
+}
 
 /** Splits the attachments, then fails, as a full disk would half way through. */
 class RrcFailingRouter extends InboundEmailRouter {
@@ -491,8 +500,20 @@ try {
 	// -----------------------------------------------------------------------
 	section('raising a message whose raw copy may be cut short (B499)');
 
-	foreach (array($cut_short, $cut_as_long, $inner_cut, $single_short) as $id) { (new InboundEmailMessage($id, TRUE))->permanent_delete(); }
-	check($waiting() === 0, 'nothing waits (precondition)');
+	$sealed_row = function () use ($domain): array {
+		foreach ((new InboundEmailSetupCheck())->runDomainChecks((string)$domain->get('ied_domain')) as $r) {
+			if (($r['id'] ?? '') === 'domain.sealed_backlog') { return $r; }
+		}
+		return array('status' => '', 'summary' => '(no row)', 'detail' => '');
+	};
+	$earlier = array($cut_short, $cut_as_long, $inner_cut, $single_short);
+	$said = $sealed_row();
+	check($said['status'] === InboundEmailSetupCheck::WARN && strpos($said['summary'], '4 sealed messages still have their original copy stored unencrypted') === 0,
+		'sealed earlier, with no vault open here: the Setup tab says so', $said['status'] . ' — ' . $said['summary']);
+	check(strpos($said['detail'], implode(', ', $earlier)) !== false && strpos($said['detail'], 'cut short') !== false && strpos($said['detail'], 'unlocked') !== false,
+		'which ones, and what they wait for', $said['detail']);
+	foreach ($earlier as $id) { (new InboundEmailMessage($id, TRUE))->permanent_delete(); }
+	check($waiting() === 0 && $sealed_row()['status'] === InboundEmailSetupCheck::PASS, 'and one deleted for good waits no more');
 	/** Not sealed yet, both attachments listed, its raw copy replaced by what $change makes of it. */
 	$plain = function (string $what, callable $change, ?callable $size = null, string $driver = 'inline') use ($with_raw, $raw_for, $suffix) {
 		$token = 'rrc-' . $what . '-' . $suffix;
@@ -510,45 +531,57 @@ try {
 	$held = array(
 		'cut before the last attachment' => $plain('p-cut', $cut),
 		'cut inside it, on disk' => $plain('p-inside', function (string $raw) { return substr($raw, 0, strrpos($raw, '--rrc-b--') - 12); }, 'strlen', 'local'),
+		// Shorter than it was, though its closing line is in it, further up (B546).
+		'cut, with the closing line in its text' => $plain('p-quoted', function (string $raw) use ($cut) {
+			return str_replace('<p>The text.</p>', "<p>The text.</p>\r\n--rrc-b--\r\n", $cut($raw));
+		}, 'strlen'),
+		'whole, but not to be taken apart' => $plain('p-hazard', function (string $raw) {
+			return str_replace('<p>The text.</p>', "<p>The text.</p>\r\n> --rrc-b--\r\n", $raw);
+		}, 'strlen'),
 	);
 	$scan_cut = $with_raw('rrc-p-scan-' . $suffix, 'inline', $scan($raw_for('rrc-p-scan-' . $suffix)));
-	$scan_raw = (string)$row($scan_cut)['iem_raw_message'];
-	InboundEmailMessage::updateColumns($scan_cut, array('iem_raw_message' => substr($scan_raw, 0, -400), 'iem_size_bytes' => null));
-	$listed = array('the picture and the file' => array('pic.png', 'data.bin'), 'the scan' => array('scan.pdf'));
+	InboundEmailMessage::updateColumns($scan_cut, array('iem_raw_message' => substr((string)$row($scan_cut)['iem_raw_message'], 0, -400), 'iem_size_bytes' => null));
+	$held['one attachment and nothing else, cut'] = $scan_cut;
+	$in_store = $with_raw('rrc-p-store-' . $suffix, 'cloud');
+	$store_key = (string)$row($in_store)['iem_raw_remote_key'];
+	$store->objects[$store_key] = $cut($store->objects[$store_key]);
+	$held['in the file store, cut'] = $in_store;
 	$copy_was = array();
-	foreach ($held + array('one attachment and nothing else, cut' => $scan_cut) as $where => $id) {
+	foreach ($held as $where => $id) {
 		$copy_was[$where] = (new InboundEmailMessage($id, TRUE))->getRawMessage();
+		$path = RawMessageStore::localPathForKey(RawMessageStore::keyFor($id));
+		harness_defer(function () use ($path) { if (is_file($path)) { unlink($path); } });
 	}
+	$store->refuse_delete_keys = array($store_key);
 	$result = $again();
-	check($result['remaining'] === 3 && $waiting() === 3, 'three wait', json_encode($result));
-	foreach ($held + array('one attachment and nothing else, cut' => $scan_cut) as $where => $id) {
+	check($result['remaining'] === 1 && $waiting() === 1 && isset($store->objects[$store_key]) && $row($in_store)['iem_raw_remote_key'] === $store_key,
+		'one whose copy the file store will not delete waits, still naming it', json_encode($result));
+	$store->refuse_delete_keys = array();
+	check($again()['remaining'] === 1 && $sealed_row()['status'] === InboundEmailSetupCheck::WARN,
+		'its message is sealed by then, so it waits for the vault to be unlocked, which the Setup tab says');
+	vault_fixture_open_window($owner_id, $keys['secret']);
+	$result = $again();
+	VaultUnlock::lockAll($owner_id);
+	check($result['remaining'] === 0 && $waiting() === 0 && !$store->objects, 'and is sealed in that window', json_encode($result));
+	/** The sealed copy of a message, opened with the owner's key. */
+	$open_raw = function (int $id) use ($row, $keys) {
+		$crypto = new VaultCrypto();
+		return $crypto->openField((string)file_get_contents(RawMessageStore::localPathForKey(RawMessageStore::keyFor($id))),
+			$crypto->openItemDek((string)$row($id)['iem_sealed_key'], vault_fixture_key($keys['secret'])), InboundEmailMessage::rawAd($id));
+	};
+	foreach ($held as $where => $id) {
 		$r = $row($id);
 		$atts = $list($id);
+		$on_disk = (string)@file_get_contents(RawMessageStore::localPathForKey(RawMessageStore::keyFor($id)));
 		check(!empty($r['iem_content_sealed']) && strpos((string)$r['iem_subject'], 'v1.aead.') === 0, $where . ': the text is sealed');
-		check((new InboundEmailMessage($id, TRUE))->getRawMessage() === $copy_was[$where] && (string)$r['iem_seal_attempt_time'] !== '',
-			$where . ': the copy is kept, and the message is tried again later');
-		check(array_keys($atts) === ($id === $scan_cut ? $listed['the scan'] : $listed['the picture and the file'])
+		check(!empty($r['iem_raw_sealed']) && $r['iem_raw_storage_driver'] === 'local' && (string)$r['iem_raw_message'] === ''
+			&& (string)$r['iem_raw_remote_key'] === '' && strpos($on_disk, 'v1.aead.') === 0 && (string)$r['iem_seal_attempt_time'] === '',
+			$where . ': its copy is a sealed file, and there is no other', json_encode(array_intersect_key($r, array('iem_raw_sealed' => 1, 'iem_raw_storage_driver' => 1))));
+		check(array_keys($atts) === ($id === $scan_cut ? array('scan.pdf') : array('pic.png', 'data.bin'))
 			&& !array_filter($atts, function ($att) { return intval($att->get('ima_fil_file_id')) > 0; }),
 			$where . ': and its list is as it was', json_encode(array_keys($atts)));
 	}
-	$sealed_row = function () use ($domain): array {
-		foreach ((new InboundEmailSetupCheck())->runDomainChecks((string)$domain->get('ied_domain')) as $r) {
-			if (($r['id'] ?? '') === 'domain.sealed_backlog') { return $r; }
-		}
-		return array('status' => '', 'summary' => '(no row)', 'detail' => '');
-	};
-	$said = $sealed_row();
-	check($said['status'] === InboundEmailSetupCheck::WARN && strpos($said['summary'], '3 sealed messages still have their original copy stored unencrypted') === 0,
-		'the Setup tab says so', $said['status'] . ' — ' . $said['summary']);
-	check(strpos($said['detail'], implode(', ', array_merge(array_values($held), array($scan_cut)))) !== false && strpos($said['detail'], 'cut short') !== false,
-		'which ones, and why', $said['detail']);
-
-	InboundEmailMessage::updateColumns($scan_cut, array('iem_raw_message' => $scan_raw));
-	$result = $again();
-	check($result['remaining'] === 2 && $finished($scan_cut) && intval($list($scan_cut)['scan.pdf']->get('ima_size_bytes')) === 780,
-		'a copy that is whole after all finishes its message', json_encode($result));
-	foreach ($held as $id) { (new InboundEmailMessage($id, TRUE))->permanent_delete(); }
-	check($waiting() === 0 && $sealed_row()['status'] === InboundEmailSetupCheck::PASS, 'and one deleted for good waits no more');
+	check($sealed_row()['status'] === InboundEmailSetupCheck::PASS, 'and the Setup tab has nothing to say', $sealed_row()['summary']);
 
 	$bare = function (string $raw) { return substr($raw, 0, strpos($raw, 'Content-Type:')) . "Content-Type: text/plain\r\n\r\nOnly text.\r\n"; };
 	$text = $with_raw('rrc-p-text-' . $suffix, 'inline', $bare($raw_for('rrc-p-text-' . $suffix)));
@@ -689,9 +722,15 @@ try {
 	check($result['remaining'] === 0 && $gone($places) && $in_trash->key && $in_trash->get('fil_content_sealed')
 		&& strpos((string)$in_trash->get('fil_delete_time'), $binned_time) === 0 && !(new File($kept_at($binned)['pic.png'][0], TRUE))->get('fil_delete_time'),
 		'read again, it is sealed and in the trash still, since the same day', json_encode(array($result, $in_trash->get('fil_delete_time'))));
+	require_once(PathHelper::getIncludePath('plugins/mailbox/includes/attachment_retrieval.php'));
+	$got = mailbox_retrieve_attachment_bytes($list($binned)['data.bin'], new InboundEmailMessage($binned, TRUE));
+	check(!$got['ok'] && !$got['locked'], 'and a reader is told it is not there, not to unlock the vault for it', json_encode($got['error']));
 	File::updateColumns(intval($in_trash->key), array('fil_delete_time' => null));
 
 	// Last: opening sealed content marks this process as having held it.
+	foreach ($held as $where => $id) {
+		check($open_raw($id) === $copy_was[$where], $where . ': the sealed copy opens to what was kept, whole');
+	}
 	foreach ($all as $what => $id) {
 		$token = array_search($id, array('rrc-inline-' . $suffix => $inline, 'rrc-local-' . $suffix => $local,
 			'rrc-half-inline-' . $suffix => $half['inline'], 'rrc-half-local-' . $suffix => $half['local'],

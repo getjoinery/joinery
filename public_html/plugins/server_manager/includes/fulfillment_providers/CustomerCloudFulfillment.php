@@ -49,6 +49,8 @@
  * Registered from server_manager's serve.php when the store plugin is
  * present.
  *
+ * @version 1.27 - the cancel question, and who tells the buyer of an ending, follow a site to the line a plan change
+ *                moved it to (CustomerCloudProvision::paid_by())
  * @version 1.26 - the alert emails are plain text whatever a name or a provider answer holds (EmailSender::sendText())
  * @version 1.25 - tellsBuyerOfEnding(): a site's buyer is told of its cancel and ending by hosting's own notices, not the store
  * @version 1.24 - Refuse refunds every line bought for the site, cancels its subscriptions, revokes a licence bought
@@ -263,13 +265,7 @@ class CustomerCloudFulfillment implements FulfillmentProvider, FulfillmentCancel
 		// cancel, the grace and the shutdown, and a site refused, discarded or
 		// moved to its buyer's own account is told in that flow's own words.
 		// A removed site's row counts: its subscription ends after it.
-		$rows = new MultiCustomerCloudProvision(array('external_order_item_id' => (int)$order_item->key));
-		foreach ($rows as $provision) {
-			if ($provision->local_order_item() !== null) {
-				return true;
-			}
-		}
-		return false;
+		return CustomerCloudProvision::paid_by($order_item) !== array();
 	}
 
 	/**
@@ -284,9 +280,8 @@ class CustomerCloudFulfillment implements FulfillmentProvider, FulfillmentCancel
 		if ($order_item->get_payment_source() === 'paypal') {
 			return '';
 		}
-		$rows = new MultiCustomerCloudProvision(array('external_order_item_id' => (int)$order_item->key, 'deleted' => false));
-		foreach ($rows as $provision) {
-			if ($provision->local_order_item() === null || !$provision->is_operator_hosted()) {
+		foreach (CustomerCloudProvision::paid_by($order_item, array('deleted' => false)) as $provision) {
+			if (!$provision->is_operator_hosted()) {
 				return '';
 			}
 			// Only the end of the paid period is published: the days a site

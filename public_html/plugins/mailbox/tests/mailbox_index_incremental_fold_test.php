@@ -44,9 +44,9 @@ require_once(PathHelper::getIncludePath('plugins/mailbox/data/inbound_email_mess
 require_once(PathHelper::getIncludePath('plugins/mailbox/data/inbound_mailbox_search_index_class.php'));
 require_once(PathHelper::getIncludePath('plugins/mailbox/includes/MailboxIndex.php'));
 
-if (!is_dir(MailboxIndex::SHM_DIR)) {
+if (MailboxIndex::workingDir() === null) {
 	section('incremental fold');
-	harness_skip('incremental fold', MailboxIndex::SHM_DIR . ' unavailable (no shm)');
+	harness_skip('incremental fold', 'no in-memory store here');
 	harness_finish();
 	return;
 }

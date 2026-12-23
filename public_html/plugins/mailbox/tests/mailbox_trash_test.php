@@ -4,7 +4,7 @@
  * tier: db
  * env: dev-only
  * needs: []
- * alone: true   # the retention sweep it runs removes the search files in /dev/shm that no open window holds, another suite's too
+ * alone: true   # the retention sweep it runs removes the index files no row of its database names, so another suite's too
  */
 /**
  * The Trash folder (specs/mailbox_trash_folder.md): discarded mail is visible in
@@ -335,8 +335,8 @@ check($purged_sealed === 1 && !$row_exists($m_sealed),
 // ---- the search index holds everything ----------------------------------
 section('the index holds trashed mail; the scope decides');
 
-if (!is_dir(MailboxIndex::SHM_DIR)) {
-	harness_skip('index coverage', MailboxIndex::SHM_DIR . ' unavailable');
+if (MailboxIndex::workingDir() === null) {
+	harness_skip('index coverage', 'no in-memory store here');
 } else {
 	$idx = new MailboxIndex();
 	$idx->wipe($owner_id);

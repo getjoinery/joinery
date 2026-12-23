@@ -17,7 +17,10 @@
  *     (notify.proton.me) is the company writing, so the org is the label
  *   - the open message keeps the address beside the name: a display name is
  *     attacker-chosen, and the address is what survived DKIM
+ *   - the sender card beside an open message is that message's, in whatever order
+ *     the answers about two conversations come (B537)
  *
+ * @version 1.2 - the sender card
  * @version 1.1
  */
 
@@ -129,6 +132,58 @@ eq('bare host', helpers.orgLabel('fireworks.ai'), 'fireworks');
 eq('subdomain', helpers.orgLabel('accounts.google.com'), 'google');
 eq('ccTLD second level', helpers.orgLabel('example.co.uk'), 'example');
 eq('single label', helpers.orgLabel('localhost'), 'localhost');
+
+console.log('== the sender card is the open conversation\'s ==');
+const cut = (start, end) => {
+	const a = source.indexOf(start), b = source.indexOf(end, a);
+	if (a < 0 || b < 0) { ok('the sender card is where it was in mailbox_reader.js: ' + start, false); return ''; }
+	return source.slice(a, b);
+};
+const card = new Function('page', `
+	var CFG = { canSeeContext: true, senderContextUrl: 'about' }, state = { trashView: false, threadKey: null, aliasId: 7 };
+	var panel = { classList: { remove() {} }, hidden: false, set innerHTML(html) { if (html === '') page.shows = ''; } };
+	var joineryApi = { post: function (url, body) {
+		return new Promise(function (done, fail) { page.asked.push({ id: body.message_id, done: done, fail: fail }); });
+	} };
+	function peopleSlot() { return panel; }
+	function syncContextColumn() {}
+	function lastInboundOrLast(messages) { return messages[messages.length - 1]; }
+	function isRealMailbox() { return true; }
+	function renderContactsPanel() { page.shows = 'contacts'; }
+	function renderSenderContext(data) { page.shows = data.address; }
+	${cut('var contextCache = {};', '// ---- the right column ----')}
+	${cut('function loadSenderContext(', 'function contextSection(')}
+	${cut('function refreshContactsPanel(', '// ---- Joinery Direct contacts ----')}
+	return {
+		open: function (id) { state.threadKey = 't' + id; loadSenderContext([{ id: id, alias_id: 7 }]); },
+		close: function () { state.threadKey = null; refreshContactsPanel(); },
+		forget: function () { contextCache = {}; }
+	};`);
+const reader = () => { const page = { shows: '', asked: [] }; return Object.assign({ page }, card(page)); };
+const settle = () => new Promise(done => setTimeout(done, 1));
+let r = reader();
+r.open(1); r.open(2);
+r.page.asked[1].done({ address: 'bob@x.example' }); await settle();
+r.page.asked[0].done({ address: 'ann@x.example' }); await settle();
+eq('an answer about the conversation before comes last: the card stays', r.page.shows, 'bob@x.example');
+r.open(1);
+ok('and that answer is kept for when it is opened again', r.page.shows === 'ann@x.example' && r.page.asked.length === 2);
+r = reader();
+r.open(1); r.open(2);
+r.page.asked[1].done({ address: 'bob@x.example' }); await settle();
+r.page.asked[0].fail(new Error('no answer')); await settle();
+eq('one that fails takes no card away', r.page.shows, 'bob@x.example');
+r = reader();
+r.open(1); r.close();
+r.page.asked[0].done({ address: 'ann@x.example' }); await settle();
+eq('back at the list, the contacts stay', r.page.shows, 'contacts');
+r = reader();
+r.open(1); r.forget(); r.open(1);
+r.page.asked[1].done({ locked: true }); await settle();
+r.page.asked[0].done({ address: 'ann@x.example' }); await settle();
+eq('locked meanwhile: an answer from before the lock shows no one', r.page.shows, '');
+r.open(1);
+eq('and is not kept', r.page.asked.length, 3);
 
 console.log('');
 if (failed === 0) {

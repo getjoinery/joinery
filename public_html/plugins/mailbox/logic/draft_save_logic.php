@@ -17,6 +17,7 @@
  * [{mime_part, size, inline}] for the sealed uploads, each file named by its part) and
  * `keep` (JSON: every part the draft still has). No plaintext reaches the server.
  *
+ * @version 1.5 - words_saved: the files of a draft whose words were saved before them
  * @version 1.4 - quote: in_body or original, kept on the draft so reopening places the quote again
  * @version 1.3 - public_key holds an X-Wing key (2048 characters)
  * @version 1.2 - the Fortress two-call save
@@ -53,6 +54,7 @@ function draft_save_logic(array $input): LogicResult {
 		// Local-id => filename map for pasted inline images (Fix 7): a matched upload
 		// persists as an inline part carrying its local id as Content-ID.
 		'inline_manifest' => $input['inline_manifest'] ?? '',
+		'words_saved' => !empty($input['words_saved']),
 	);
 
 	$drafts = new MailboxDrafts($viewer);
@@ -127,6 +129,7 @@ function draft_save_logic_descriptor() {
 			'body_html' => ['type' => 'text', 'required' => false, 'label' => 'HTML body'],
 			'quote' => ['type' => 'string', 'required' => false, 'max_length' => 16, 'label' => 'in_body when body_html holds the quote as the writer left it; otherwise the quote is the original, added again when the draft reopens'],
 			'inline_manifest' => ['type' => 'string', 'required' => false, 'label' => 'Inline image manifest (local-id => filename)'],
+			'words_saved' => ['type' => 'bool', 'required' => false, 'label' => 'The words were saved before these attachments: leave them as they are on the draft'],
 			'fortress' => ['type' => 'bool', 'required' => false, 'label' => 'An end-to-end mailbox\'s draft, sealed in the browser'],
 			'sealed_dek' => ['type' => 'string', 'required' => false, 'max_length' => 4096, 'label' => 'The draft DEK sealed to the owner\'s mail key (v2.edgeseal.mail.)'],
 			'public_key' => ['type' => 'string', 'required' => false, 'max_length' => 2048, 'label' => 'The mail key the DEK is sealed to'],

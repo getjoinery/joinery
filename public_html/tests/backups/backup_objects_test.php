@@ -351,11 +351,13 @@ $objs2 = array(
 	array('id' => 3, 'name' => 'gone.jpg', 'original' => $work . '/tree/static_files/uploads/gone.jpg',
 		'paths' => array($work . '/tree/static_files/uploads/gone.jpg')),
 );
+BackupObjects::$test_hooks['enumerator'] = function () use ($objs2) { return $objs2; };
 $released = BackupObjects::release_waiting($objs2, array('manager'), $work);
 check($released === 1, 'release_waiting() releases the one blob the manager holds', (string)$released);
 check(!is_file($work . '/tree/static_files/uploads/tick.jpg') && !is_file($work . '/tree/static_files/uploads/thumb/tick.jpg'), 'original and variant are both gone');
 check(is_file($work . '/tree/static_files/uploads/wait.jpg'), 'the blob no backup storage holds keeps its bytes');
 check(BackupObjects::release_waiting($objs2, array(), $work) === 1, 'with no profile enabled everything with bytes is released');
+unset(BackupObjects::$test_hooks['enumerator']);
 
 // ── The objects kind through the chain, staging and the verifier ────────────
 section('The objects kind through chain, staging and verifier');

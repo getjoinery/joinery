@@ -11,6 +11,8 @@
  * the Mailbox Reader's thread-key index is created here (same pattern as the
  * server_manager plugin's index migration).
  *
+ * @version 1.37.0 - iem_020_right_stopped_lowerings: a message a stopped lowering left half open says so, and one
+ *                   whose row still names the sealed copy names the opened one
  * @version 1.36.0 - rcl_001, rcl_002 and rcl_003 run on a site whose run table is missing or older: a fresh install
  *                  (no table) and an upgrade from before rcl_001 or rcl_002 (renamed table, columns added empty)
  * @version 1.35.0 - rcl_003_runs_move_to_server_rollouts: the relay's run records move to the server rollout core
@@ -1991,6 +1993,28 @@ return [
 		'version' => '1.0.35',
 		'up' => function ($dbconnector) {
 			echo 'iel_001: ' . InboundEmailLog::clearSealedContent() . " line(s) of the routing log no longer hold a protected mailbox's subject or sender's name.\n";
+			return true;
+		},
+	],
+	[
+		// A lowering that stopped, or one from before a lowered row named its
+		// opened raw copy, left files the rows do not speak of. A read puts such a
+		// row right; these are put right without waiting for one. Until then the
+		// only opened copy could go when the file store gives the message back or
+		// moves, and an opened file on a mailbox raised again was counted nowhere.
+		'id' => 'iem_020_right_stopped_lowerings',
+		'version' => '1.0.37',
+		'up' => function ($dbconnector) {
+			$q = $dbconnector->get_db_link()->prepare(
+				"SELECT COUNT(*) FROM information_schema.columns
+				 WHERE table_schema = 'public' AND table_name = 'iem_inbound_email_messages'
+				   AND column_name IN ('iem_unseal_attempt_time', 'iem_raw_sealed', 'iem_raw_remote_key')");
+			$q->execute();
+			if ((int)$q->fetchColumn() < 3) {
+				echo "iem_020: the columns it reads are not on iem_inbound_email_messages yet - deferred to the next update_database pass.\n";
+				return 'defer';
+			}
+			echo 'iem_020: ' . InboundEmailMessage::rightStoppedLowerings() . " message(s) say what a stopped lowering left of them.\n";
 			return true;
 		},
 	],

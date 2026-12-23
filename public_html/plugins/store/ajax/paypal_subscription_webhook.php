@@ -2,11 +2,13 @@
 /**
  * PayPal Subscription Webhook Handler
  *
- * Receives BILLING.SUBSCRIPTION.* events from PayPal: checks the signature,
+ * Receives PayPal's events about subscriptions (BILLING.SUBSCRIPTION.*) and
+ * about money gone back (PaypalWebhook::MONEY_BACK): checks the signature,
  * acts on the event (PaypalWebhook), and answers. Anything but a 200 makes
  * PayPal send the event again, so the answer comes after the handling: 500
  * when it failed or the signature could not be checked.
  *
+ * @version 1.2 - says that it receives refunds and reversals too
  * @version 1.1 - the answer follows the handling: a failed event was lost, PayPal having been told it was done
  */
 require_once(PathHelper::getIncludePath('plugins/store/includes/PaypalHelper.php'));

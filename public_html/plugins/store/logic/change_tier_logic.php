@@ -3,6 +3,7 @@
  * The change-tier page and API action: a member moves their plan up or down,
  * cancels it, or takes a cancel back.
  *
+ * @version 1.7 - the day a changed plan is paid to is stored in UTC whatever the site's time zone
  * @version 1.6 - a downgrade leaves the member the higher tier something else they bought grants, and says so
  * @version 1.5 - only a button on the page (a POST) acts; a link shows the page and changes nothing
  * @version 1.4 - a cancel at once is recorded by OrderItem::end_here_now(), which announces it
@@ -279,7 +280,7 @@ function change_tier_logic(array $input): LogicResult {
                     $new_order_item->set('odi_stripe_subscription_id', $subscription_id);
                     $new_order_item->set('odi_payment_source', 'stripe');
                     $new_order_item->set('odi_subscription_status', 'active');
-                    $new_order_item->set('odi_subscription_period_end', date('Y-m-d H:i:s', $updated_subscription->current_period_end));
+                    $new_order_item->set('odi_subscription_period_end', gmdate('Y-m-d H:i:s', $updated_subscription->current_period_end));
                     $new_order_item->save();
 
                     // Update user's tier. The tier group membership and its change
@@ -446,7 +447,7 @@ function change_tier_logic(array $input): LogicResult {
                     $new_order_item->set('odi_stripe_subscription_id', $subscription_id);
                     $new_order_item->set('odi_payment_source', 'stripe');
                     $new_order_item->set('odi_subscription_status', 'active');
-                    $new_order_item->set('odi_subscription_period_end', date('Y-m-d H:i:s', $updated_subscription->current_period_end));
+                    $new_order_item->set('odi_subscription_period_end', gmdate('Y-m-d H:i:s', $updated_subscription->current_period_end));
                     $new_order_item->save();
 
                     // The member's own subscription, changed at the processor above.

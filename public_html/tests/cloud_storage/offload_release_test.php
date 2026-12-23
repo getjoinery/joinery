@@ -31,6 +31,8 @@
  *
  * Run: php tests/cloud_storage/offload_release_test.php
  *
+ * @version 1.5 - changes made with an old picture of the row, and one lock for all of them
+ * @version 1.4 - bytes written after the offload
  * @version 1.3 - a file that changed and was offloaded again
  * @version 1.2 - pushed to a file store (cloud_test_store), as the engine now takes one
  * @version 1.1 - one private store: the blobs are private, in the restricted directory
@@ -87,10 +89,15 @@ $make_blob = function ($tag, $bytes) use (&$temp_paths, $restricted_dir) {
 	harness_register_row('fbb_file_blobs', 'fbb_file_blob_id', $b->key);
 	$path = $restricted_dir . '/' . $name;
 	file_put_contents($path, $bytes);
-	touch($path, time() - 60);   // the tick waits out the second a file was written in
 	$temp_paths[] = $path;
 	return array($b, $path, $name);
 };
+
+// The file store, holding what is pushed to it.
+$bucket = new InMemoryBlobDriver();
+$store = cloud_test_store($bucket);
+CloudStorageDriverFactory::$test_drivers[$store->target_id] = $bucket;
+harness_defer(function () { CloudStorageDriverFactory::$test_drivers = array(); });
 
 $slug = 'offload-release-' . getmypid();
 $site_plan = function ($creds, $slug) use ($out) {
@@ -175,7 +182,7 @@ section('Manager profile enabled too: bytes wait until its held set names the ob
 BackupProfile::$enabled_for_tests = array(BackupProfile::SITE, BackupProfile::MANAGER);
 $bytes2 = random_bytes(700);
 list($b2, $p2, $n2) = $make_blob('wait', $bytes2);
-$r = $sync_row->invoke(null, $profile, (int)$b2->key, cloud_test_store(new RecordingMockDriver()));
+$r = $sync_row->invoke(null, $profile, (int)$b2->key, $store);
 check($r === 'pushed', 'the row is pushed', (string)$r);
 check((new FileBlob($b2->key, true))->get('fbb_storage_driver') === 'cloud', 'and flipped to cloud');
 check(in_array($epoch . '/' . $n2 . '.enc', $shelf_objects(), true), 'the site\'s backup storage holds it');
@@ -195,7 +202,7 @@ check($released === 1 && !is_file($p2), 'once both held sets name it, the releas
 
 // A row whose manager held set lacks it stays through a release pass.
 list($b3, $p3, $n3) = $make_blob('still', random_bytes(64));
-$sync_row->invoke(null, $profile, (int)$b3->key, cloud_test_store(new RecordingMockDriver()));
+$sync_row->invoke(null, $profile, (int)$b3->key, $store);
 $released = BackupObjects::release_waiting(array($profile->backupObject((int)$b3->key)), BackupProfile::enabled(), $out);
 check($released === 0 && is_file($p3), 'a row the manager set lacks keeps its bytes through a release pass');
 
@@ -215,8 +222,8 @@ $goes_home = function ($blob, $path, $bytes) use ($dblink) {
 	file_put_contents($path, $bytes);
 	return new FileBlob($blob->key, true);
 };
-$goes_out = function ($blob) use ($sync_row, $profile) {
-	return $sync_row->invoke(null, $profile, (int)$blob->key, cloud_test_store(new RecordingMockDriver()));
+$goes_out = function ($blob) use ($sync_row, $profile, $store) {
+	return $sync_row->invoke(null, $profile, (int)$blob->key, $store);
 };
 $manager_holds = function ($name, $length, $as_of) use ($mgr_held) {
 	file_put_contents($mgr_held, json_encode(array('version' => 1, 'objects' => array($name => array('epoch' => 'epoch-20260101_000000',
@@ -246,6 +253,8 @@ $goes_home($b7, $p7, $second)->overwriteBytes($third);
 $goes_out($b7);
 $last7 = BackupObjects::read_held($plan)[$n7];
 check($last7['object_bytes'] === $now7['object_bytes'] && $opens($last7['epoch'] . '/' . $n7 . '.enc') === $third, 'changed to bytes of the same length: taken again too', json_encode($last7));
+check(($last7['as_of'] ?? '') !== '' && BackupObjects::is_current($last7, $profile->backupObject((int)$b7->key)) && !BackupObjects::is_current($now7, $profile->backupObject((int)$b7->key)),
+	'and the entry says as of when, which is all that tells the two apart (B583)', json_encode($last7));
 
 // A file that still has the hash it was made with never changed.
 list($b8, $p8, $n8) = $make_blob('unchanged', $first);
@@ -260,38 +269,79 @@ check(BackupObjects::read_held($plan)[$n8] === $held8 && !is_file($p8), 'one tha
 $epoch = BackupObjects::read_epoch($plan)['id'];
 
 // ─────────────────────────────────────────────────────────────────────────────
-section('Bytes written after the offload are never removed (B550)');
+section('A release holds the row, and asks it again (B550, B565)');
 
 BackupProfile::$enabled_for_tests = array(BackupProfile::SITE, BackupProfile::MANAGER);
+$release = function (array $obj) use ($out) { return BackupObjects::release_waiting(array($obj), BackupProfile::enabled(), $out); };
+$lock_of = function ($blob) { return '(' . CloudOffloadEngine::ADVISORY_LOCK_NAMESPACE . ', ' . (int)$blob->key . ')'; };
 list($b9, $p9, $n9) = $make_blob('rewritten', $first);
 $goes_out($b9);
 $manager_holds($n9, strlen($first), BackupObjects::as_of());
-// What a pull-back and a lowering do first: the new bytes are there, the row says cloud still.
-LibraryFunctions::write_whole($p9, $second, 0666);
-check(BackupObjects::release_waiting(array($profile->backupObject((int)$b9->key)), BackupProfile::enabled(), $out) === 0
-	&& is_file($p9) && file_get_contents($p9) === $second, 'every backup holds the file as it was offloaded: the newer bytes stay, from the same second too');
-touch($p9, time() - 60);
-check(BackupObjects::release_waiting(array($profile->backupObject((int)$b9->key)), BackupProfile::enabled(), $out) === 1 && !is_file($p9),
-	'a file from before its offload goes');
+$listed = $profile->backupObject((int)$b9->key);
+// What a pull-back and a rewrite do first: other bytes are there, the row says cloud still, and it is held.
+$rival = (new ReflectionMethod('DbConnector', 'connect'))->invoke(null, '');
+$rival->query('SELECT pg_advisory_lock' . $lock_of($b9));
+$changed = strrev($first);   // as long as the old ones: their length gives nothing away
+file_put_contents($p9, $changed);
+check($release($listed) === 0 && is_file($p9) && file_get_contents($p9) === $changed, 'every backup holds the file as it was offloaded, and somebody is changing it: the bytes stay');
+$dblink->prepare("UPDATE fbb_file_blobs SET fbb_storage_driver = 'local' WHERE fbb_file_blob_id = ?")->execute(array($b9->key));
+$rival->query('SELECT pg_advisory_unlock' . $lock_of($b9));
+check($release($listed) === 0 && is_file($p9), 'its row says local by then, whatever the listing said: they stay');
+$dblink->prepare("UPDATE fbb_file_blobs SET fbb_storage_driver = 'cloud' WHERE fbb_file_blob_id = ?")->execute(array($b9->key));
+file_put_contents($p9, $second);
+check($release($listed) === 0 && is_file($p9), 'nor do they go where the file store holds something of another length');
+file_put_contents($p9, $first);
+$answering = CloudStorageDriverFactory::$test_drivers[$listed['target_id']];
+CloudStorageDriverFactory::$test_drivers[$listed['target_id']] = new class extends InMemoryBlobDriver {
+	public function head(string $remote_key): ?array { throw new RuntimeException('mock: down'); }
+};
+check($release($listed) === 0 && is_file($p9), 'nor while the file store cannot be asked');
+CloudStorageDriverFactory::$test_drivers[$listed['target_id']] = $answering;
+check($release($listed) === 1 && !is_file($p9), 'a copy of what the file store holds goes');
 @unlink($mgr_held);
 
 BackupProfile::$enabled_for_tests = array();
-list($b10, $p10, $n10) = $make_blob('pushed', $first);
-$same_length = strrev($first);
-$driver = new class($same_length) extends RecordingMockDriver {
-	private $new_bytes;
-	public function __construct($new_bytes) { $this->new_bytes = $new_bytes; }
-	public function put(string $local_path, string $remote_key, string $content_type): void {
-		parent::put($local_path, $remote_key, $content_type);
-		// By another process, which this one hears nothing of; as old, and as long.
-		file_put_contents($local_path . '.new', $this->new_bytes);
-		exec('touch -r ' . escapeshellarg($local_path) . ' ' . escapeshellarg($local_path . '.new')
-			. ' && mv ' . escapeshellarg($local_path . '.new') . ' ' . escapeshellarg($local_path));
-	}
+section('A change made with an old picture of the row (B565)');
+list($b11) = $make_blob('worked-on', $first);
+$others_may = function () use ($rival, $lock_of, $b11) {
+	$got = (bool)$rival->query('SELECT pg_try_advisory_lock' . $lock_of($b11))->fetchColumn();
+	if ($got) { $rival->query('SELECT pg_advisory_unlock' . $lock_of($b11)); }
+	return $got;
 };
-$r = $sync_row->invoke(null, $profile, (int)$b10->key, cloud_test_store($driver));
-check($r === 'skipped' && (new FileBlob($b10->key, true))->get('fbb_storage_driver') === 'local' && count($driver->ops('delete')) === 1
-	&& file_get_contents($p10) === $same_length, 'a file written again while it was pushed: the push is undone, and the file stays local', (string)$r);
+check((new ReflectionMethod('FileBlob', 'held'))->invoke($b11, $others_may) === false && $others_may(), 'while a file\'s bytes are being changed nobody else has its row, and afterwards they may');
+$same_length = strrev($first);
+list($b10, $p10, $n10) = $make_blob('pushed', $first);
+$loaded_before = new FileBlob($b10->key, true);
+check($goes_out($b10) === 'pushed' && !is_file($p10), 'offloaded after it was loaded (precondition)');
+check($loaded_before->overwriteBytes($same_length) === true, 'it is rewritten');
+$now10 = new FileBlob($b10->key, true);
+check($now10->get('fbb_storage_driver') === 'local' && $now10->read_bytes() === $same_length && !isset($bucket->objects[$n10]),
+	'it came home first: the row names the new bytes, not the old ones in the file store', json_encode($now10->get('fbb_storage_driver')));
+
+section('An upload shares the bytes it matched, and no others (B577)');
+$its_own = 'shared ' . random_bytes(900);   // no other file here has these bytes
+list($b11, $p11, $n11) = $make_blob('shared', $its_own);
+$b11->set('fbb_sha256', hash('sha256', $its_own));
+$b11->save();
+$found = FileBlob::find_dedup(hash('sha256', $its_own), strlen($its_own), true);
+check($found !== null && (int)$found->key === (int)$b11->key, 'the same bytes are found (precondition)');
+check((new FileBlob($b11->key, true))->overwriteBytes($second) === true && FileBlob::retain($found->key, $found) === false, 'rewritten since: no reference is taken');
+check(FileBlob::retain($b11->key, new FileBlob($b11->key, true)) === true, 'as it is, one is');
+check((new FileBlob($b11->key, true))->overwriteBytes($first) === false && file_get_contents($p11) === $second, 'a blob two files share is not rewritten');
+$two = new FileBlob($b11->key, true);
+FileBlob::release($b11->key);
+check($two->flipVisibility(false) === false && is_file($p11) && (new FileBlob($b11->key, true))->is_private_bool(), 'nor moved for a caller that counted other references');
+
+section('A size cut from a picture that is not that one any more is not kept (B576)');
+$as_it_was = new ReflectionMethod('FileBlob', 'held_as_it_was');
+$placement = new ReflectionMethod('FileBlob', 'read_placement');
+$cutter = new FileBlob($b11->key, true);
+$was = $placement->invoke($cutter);
+$kept = 0;
+$keep = function () use (&$kept) { $kept++; };
+check($as_it_was->invoke($cutter, $was, $keep) === true && $kept === 1, 'the picture is as it was: kept');
+(new FileBlob($b11->key, true))->overwriteBytes($first);
+check($as_it_was->invoke($cutter, $was, $keep) === false && $kept === 1, 'it was sealed meanwhile: not kept');
 
 section('A rewrite never writes over the only copy (B538)');
 $old = fopen($p10, 'rb');
@@ -299,6 +349,12 @@ check((new FileBlob($b10->key, true))->overwriteBytes($third) === true && file_g
 check(stream_get_contents($old) === $same_length, 'and were not written over the old ones, which a stop would have cut off');
 fclose($old);
 check(!glob($p10 . '.*'), 'nothing is left beside it');
+$old = fopen($p10, 'rb');
+$new_file = $work . '/new.bin';
+file_put_contents($new_file, $second);
+check((new FileBlob($b10->key, true))->overwriteBytesFromPath($new_file) === true && file_get_contents($p10) === $second && !is_file($new_file), 'nor by a file moved into its place');
+check(stream_get_contents($old) === $third, 'the old bytes were not written over');
+fclose($old);
 
 // ─────────────────────────────────────────────────────────────────────────────
 section('A failed tick store leaves the bytes, the row cloud, and no ciphertext');
@@ -335,6 +391,7 @@ $other = new PDO('pgsql:host=localhost dbname=' . $settings->get_setting('dbname
 	(string)$settings->get_setting('dbusername', true, true),
 	(string)$settings->get_setting('dbpassword', true, true));
 $other->query('SELECT pg_advisory_lock(' . CloudOffloadEngine::ADVISORY_LOCK_NAMESPACE . ', ' . (int)$b5->key . ')');
+$dblink->prepare("UPDATE fbb_file_blobs SET fbb_storage_driver = 'cloud' WHERE fbb_file_blob_id = ?")->execute(array($b5->key));
 $obj5 = $profile->backupObject((int)$b5->key);
 $r = BackupObjects::store_object($plan, BackupObjects::epoch($plan), $obj5, $p5);
 check($r === null, 'store_object() steps back while another session holds the row (the tick pushing it)');

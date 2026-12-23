@@ -58,8 +58,8 @@ if (!vault_ensure_session()) {
 	harness_skip('could not start a CLI session');
 	harness_finish();
 }
-if (!is_dir(MailboxIndex::SHM_DIR)) {
-	harness_skip('index working copies', MailboxIndex::SHM_DIR . ' unavailable');
+if (MailboxIndex::workingDir() === null) {
+	harness_skip('index working copies', 'no in-memory store here');
 	harness_finish();
 }
 

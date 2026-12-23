@@ -1086,19 +1086,17 @@ class EmailAuthChecker {
         $txtRecords = @dns_get_record($dmarcDomain, DNS_TXT);
 
         // A subdomain with no record of its own is under its parent domain's.
-        $parent = DnsAuthChecker::organisationalDomain((string)$this->domain);
         $ownHasDmarc = false;
         foreach ((array)$txtRecords as $record) {
             if (isset($record['txt']) && strpos($record['txt'], 'v=DMARC1') === 0) { $ownHasDmarc = true; }
         }
-        if (!$ownHasDmarc && $parent !== strtolower(rtrim((string)$this->domain, '.'))) {
-            $parentRecords = @dns_get_record('_dmarc.' . $parent, DNS_TXT);
-            foreach ((array)$parentRecords as $record) {
-                if (isset($record['txt']) && strpos($record['txt'], 'v=DMARC1') === 0) {
-                    $txtRecords = $parentRecords;
-                    $dmarc['inherited_from'] = $parent;
-                    break;
-                }
+        if (!$ownHasDmarc) {
+            $parent = DnsAuthChecker::parentDmarc((string)$this->domain, function (string $name): array {
+                return array_column((array)@dns_get_record($name, DNS_TXT), 'txt');
+            });
+            if ($parent['record'] !== '') {
+                $txtRecords = array(array('txt' => $parent['record']));
+                $dmarc['inherited_from'] = $parent['at'];
             }
         }
         

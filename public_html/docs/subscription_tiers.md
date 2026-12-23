@@ -21,8 +21,8 @@ provider, asks the same question (`TierBilling::settlePlanChange()`): the member
 gets the new plan's tier, or keeps a higher one that something else they bought
 grants. A tier an admin gave by hand is not told apart from
 a bought one: it goes when the member's plan ends. A tier bought once goes when
-its whole price is refunded, here or in Stripe's dashboard
-(`TierBilling::handleRefund()`), unless the member's tier is one that purchase
+its whole price is refunded, here or at the payment provider, or lost to a
+chargeback (`TierBilling::settleRefund()`), unless the member's tier is one that purchase
 did not give.
 
 ## How It Works

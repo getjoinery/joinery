@@ -64,7 +64,9 @@ silenced with `@`, or raised inside an open database transaction, is not saved.
 
 A deprecation (code a later PHP version will refuse) is saved the same way, with
 `err_level` `Deprecated`, and never goes to a problem report: it is the code's to fix
-before that PHP arrives, not a fault on the site.
+before that PHP arrives, not a fault on the site. One that PHP raises inside an
+installed library (a file under a `vendor` folder) is not saved, since only a newer
+library changes it; one a library raises itself is about our call, and is.
 
 ### Scheduled tasks
 

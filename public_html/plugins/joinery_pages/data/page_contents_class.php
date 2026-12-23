@@ -269,6 +269,11 @@ class PageContent extends SystemBase {
 		$this->invalidate_placing_pages();
 	}
 
+	/** Its saved versions go with it. */
+	function permanent_delete($debug = false) {
+		return ContentVersion::delete_with(ContentVersion::TYPE_PAGE_CONTENT, $this->key, function () use ($debug) { return parent::permanent_delete($debug); }, $debug);
+	}
+
 	/**
 	 * The block form's rules for the slug and the type, here so every writer
 	 * (the API, a content pack) meets them. Each checks a value only when this

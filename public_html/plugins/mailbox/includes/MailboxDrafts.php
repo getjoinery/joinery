@@ -28,6 +28,8 @@
  * for the browser to open. saveDraft refuses such a mailbox, so a plaintext draft
  * cannot land there.
  *
+ * @version 1.13 - a file sent with words_saved leaves the draft's words as they are: they were saved before it, and an
+ *   upload that ends late held older ones (B549)
  * @version 1.12 - a draft over a limit is refused before anything is saved (checkUploads()); a draft kept as plain
  *   text opens with its text
  * @version 1.11 - text cut to a length is cut between characters, never inside one
@@ -79,8 +81,9 @@ class MailboxDrafts {
 	 * ($files, same shape as send) persist immediately onto the draft; an entry
 	 * may instead carry its content as `bytes` (with `name`, `type`, and
 	 * `content_id` for an inline part) — a mail program's draft arrives as MIME,
-	 * not as an upload. Returns
-	 * ['draft_id'=>int], or ['locked'=>true] when a sealed draft with attachments
+	 * not as an upload. `words_saved` says the words were saved before these
+	 * files: they are written only where the files cannot be stored without them.
+	 * Returns ['draft_id'=>int], or ['locked'=>true] when a sealed draft with attachments
 	 * needs the unlock window it doesn't have.
 	 */
 	public function saveDraft(array $params, array $files = array()): array {
@@ -103,6 +106,12 @@ class MailboxDrafts {
 			if ($existing === null) {
 				throw new MailboxDraftsException('That draft no longer exists.');
 			}
+		}
+		// Its words, the mailbox it is written from among them, are on the draft.
+		$files_only = $existing !== null && $files && !empty($params['words_saved']);
+		if ($files_only && intval($existing->get('iem_iea_inbound_email_alias_id')) !== $alias_id) {
+			$alias_id = intval($existing->get('iem_iea_inbound_email_alias_id'));
+			$alias = new InboundEmailAlias($alias_id, TRUE);
 		}
 		// A Fortress draft is sealed in the browser (saveFortressDraft); this path
 		// would carry its words to the server in the clear.
@@ -186,6 +195,20 @@ class MailboxDrafts {
 		// local id as Content-ID (specs fix pack Fix 7).
 		$inline_manifest = MailboxSender::parseInlineManifest($params['inline_manifest'] ?? '');
 
+		// The words stay as they are where the files can be stored beside them:
+		// in the clear, or under the draft's own DEK. With no window to open that,
+		// words and files are sealed together under a new one.
+		if ($files_only && (bool)$sealing === (bool)$existing->get('iem_content_sealed') && (!$sealing || $reuse_dek !== null)) {
+			$message_id = intval($existing->key);
+			$this->persistDraftUploads($message_id, $files, $reuse_dek, $inline_manifest);
+			// A pasted image the writer took out while it was being uploaded.
+			$kept_html = (string)(new InboundEmailMessage($message_id, TRUE))->get('iem_body_html');
+			if (trim($kept_html) !== '') {
+				$this->pruneStaleInline($message_id, $kept_html);
+			}
+			return $this->savedDraft($message_id);
+		}
+
 		// Content columns: plaintext at Standard; empty placeholders when sealing
 		// (sealAndPersistContent writes the ciphertext right after).
 		$content = array(
@@ -253,6 +276,11 @@ class MailboxDrafts {
 			$this->pruneStaleInline($message_id, $body_html);
 		}
 
+		return $this->savedDraft($message_id);
+	}
+
+	/** What a save answers: the draft, and the parts it holds. */
+	private function savedDraft(int $message_id): array {
 		return array(
 			'draft_id'    => $message_id,
 			'attachments' => $this->draftAttachments($message_id),

@@ -28,6 +28,16 @@ class FileBlobException extends SystemBaseException {}
  * pointing at a blob is in the same visibility class. Dedup scoping and the
  * flip / copy-on-write split in File::move_to_correct_directory() maintain it.
  *
+ * @version 1.6.9 - whether a made file was taken back is asked of the database: its name may be another file's by then (B599)
+ * @version 1.6.8 - a file made in a transaction that is taken back takes its bytes with it (B588)
+ * @version 1.6.7 - refused deletes are asked for again (B575); what a stopped delete or write left is found by the
+ *                  daily pass (purge_left_over(), B587, B562): the record of a deleted blob goes in one step with its
+ *                  bytes here and the notes of its objects, so until all of that is done it is there, at zero;
+ *                  a reclaim keeps a page's time limits, since the pass finishes one that could not wait
+ * @version 1.6.6 - whatever moves, rewrites or removes a blob's bytes holds its row's lock and reads the row again first
+ *                  (held()): a push in between left the record naming the old bytes (B565). A size cut from a picture
+ *                  that was sealed or moved meanwhile is not kept (B576). An upload of the same bytes shares a blob only
+ *                  while its record still says what they are (B577)
  * @version 1.6.5 - a cloud blob comes home through the offload engine: its own way deleted the store's copy before the
  *                  row, or the file, was in place (B572)
  * @version 1.6.4 - a rewrite puts the new bytes in place whole, so a stop part way costs no file (B538)
@@ -67,6 +77,12 @@ class FileBlobException extends SystemBaseException {}
 class FileBlob extends SystemBase {
 	public static $prefix = 'fbb';
 	public static $tablename = 'fbb_file_blobs';
+
+	public static $retention_policy = array(
+		'label'          => 'Deleted files that were not finished',
+		'purge_method'   => 'purge_left_over',
+		'window_setting' => null,
+	);
 	public static $access_class = 'personal';
 	public static $pkey_column = 'fbb_file_blob_id';
 
@@ -283,6 +299,57 @@ class FileBlob extends SystemBase {
 		return $this->cloud_driver();
 	}
 
+	// ------------------------------------------------------------------
+	// One at a time: the offload tick, a backup's release and every change here.
+	// ------------------------------------------------------------------
+
+	/** What the record says of where the bytes are and which they are; read again wherever that may have changed. */
+	const PLACEMENT = array('fbb_storage_driver', 'fbb_bkt_backup_target_id', 'fbb_remote_key', 'fbb_is_private',
+		'fbb_reference_count', 'fbb_sha256', 'fbb_size_bytes');
+
+	/** Read the placement again into this object, and return it. */
+	private function read_placement(): array {
+		$q = DbConnector::get_instance()->get_db_link()->prepare(
+			'SELECT ' . implode(', ', self::PLACEMENT) . ' FROM fbb_file_blobs WHERE fbb_file_blob_id = ?');
+		$q->execute(array((int)$this->key));
+		$row = $q->fetch(PDO::FETCH_ASSOC);
+		if (!$row) {
+			throw new FileBlobException('Blob ' . $this->key . ' is gone.');
+		}
+		foreach ($row as $column => $value) {
+			$this->set_as_stored($column, $value);
+		}
+		return $row;
+	}
+
+	/**
+	 * Do $do while nobody else moves, rewrites or removes this blob's bytes
+	 * (CloudOffloadEngine::holdingRow()), with the placement read again, and
+	 * handed to it: a tick may have offloaded the blob since it was loaded.
+	 */
+	private function held(callable $do) {
+		return CloudOffloadEngine::holdingRow(self::$tablename, (int)$this->key, function () use ($do) {
+			return $do($this->read_placement());
+		});
+	}
+
+	/**
+	 * held() for sizes cut from the bytes that were here at $was
+	 * (read_placement()): $keep is done only while they still are, in the same
+	 * place. Cutting takes seconds and holds no lock, and a picture sealed in
+	 * between must not get a readable size beside it. Returns whether it was done.
+	 */
+	private function held_as_it_was(array $was, callable $keep): bool {
+		return $this->held(function ($is) use ($was, $keep) {
+			unset($is['fbb_reference_count'], $was['fbb_reference_count']);
+			if ($is !== $was) {
+				return false;
+			}
+			$keep();
+			return true;
+		});
+	}
+
 	// ==================================================================
 	// Ingestion — the one byte-write path.
 	// ==================================================================
@@ -316,12 +383,12 @@ class FileBlob extends SystemBase {
 		$sha  = @hash_file('sha256', $src_path);
 
 		// Dedup: identical bytes already stored in the same visibility class. The
-		// retain is conditional — if the candidate blob was reclaimed to zero
-		// between the lookup and here, retain() returns false and we fall through
+		// retain is conditional — if the candidate blob was reclaimed to zero, or
+		// sealed or moved, between the lookup and here, retain() returns false and we fall through
 		// to mint a fresh blob from the still-staged source (never link an empty
 		// blob and discard the bytes).
 		$existing = self::_find_dedup($sha, $size, $is_private);
-		if ($existing && self::retain($existing->key)) {
+		if ($existing && self::retain($existing->key, $existing)) {
 			self::_ask_type_again($existing, $src_path);
 			@unlink($src_path);
 			return new self($existing->key, true); // reload for the fresh refcount
@@ -363,11 +430,34 @@ class FileBlob extends SystemBase {
 		$blob->set('fbb_is_private', $is_private);
 		$blob->set('fbb_reference_count', 1);
 		$blob->set('fbb_storage_driver', 'local');
-		// A blob is the store's own bookkeeping, shared by whoever's files hold
-		// these bytes; the caller's Drive access decided the upload.
-		SystemBase::rule_checked_write(function () use ($blob) { $blob->save(); });
+		$blob->_save_new();
 		$blob->load();
 		return $blob;
+	}
+
+	/**
+	 * Record a blob whose bytes are in place. Bytes do not go with a transaction
+	 * that is taken back, and nothing would look for them again: they go here
+	 * when the record cannot be written, and with the queue when the caller's
+	 * transaction took it back.
+	 */
+	private function _save_new() {
+		try {
+			// A blob is the store's own bookkeeping, shared by whoever's files hold
+			// these bytes; the caller's Drive access decided the upload.
+			SystemBase::rule_checked_write(function () { $this->save(); });
+		} catch (Throwable $e) {
+			$this->_unlink_local_paths();
+			throw $e;
+		}
+		$dblink = DbConnector::get_instance()->get_db_link();
+		if ($dblink->inTransaction()) {
+			// The id its record was written under: a savepoint has one of its own,
+			// and can be taken back while the transaction around it is not.
+			$q = $dblink->prepare('SELECT ((txid_current() >> 32) << 32) + xmin::text::bigint FROM fbb_file_blobs WHERE fbb_file_blob_id = ?');
+			$q->execute(array($this->key));
+			self::_defer_reclaim($this->key, array('blob' => $this, 'xid' => (string)$q->fetchColumn()));
+		}
 	}
 
 	/**
@@ -432,27 +522,40 @@ class FileBlob extends SystemBase {
 	 * blob that dropped to zero is being reclaimed and must never be revived, so
 	 * a caller that lost that race gets FALSE and treats it as a dedup miss.
 	 *
+	 * A caller that chose the blob for the bytes it holds hands it over as
+	 * $found: the reference is taken only while the record still says the same
+	 * hash and visibility. A rewrite clears the one, and a flip changes the
+	 * other, before it touches the bytes.
+	 *
 	 * @return bool TRUE if the reference was taken; FALSE if the blob is gone or
-	 *              already at refcount 0 (dying).
+	 *              already at refcount 0 (dying), or no longer what $found says.
 	 */
-	public static function retain($blob_id) {
+	public static function retain($blob_id, ?FileBlob $found = null) {
 		$blob_id = (int)$blob_id;
 		if ($blob_id <= 0) {
 			return false;
 		}
-		return DbConnector::transaction(function ($dblink) use ($blob_id) {
+		return DbConnector::transaction(function ($dblink) use ($blob_id, $found) {
 			$q = $dblink->prepare(
 				"UPDATE fbb_file_blobs SET fbb_reference_count = fbb_reference_count + 1
-				 WHERE fbb_file_blob_id = ? AND fbb_reference_count > 0");
-			$q->execute([$blob_id]);
+				 WHERE fbb_file_blob_id = ? AND fbb_reference_count > 0"
+				 . ($found ? " AND fbb_sha256 IS NOT DISTINCT FROM ? AND fbb_is_private = ?" : ''));
+			$q->bindValue(1, $blob_id, PDO::PARAM_INT);
+			if ($found) {
+				$q->bindValue(2, $found->get('fbb_sha256'), PDO::PARAM_STR);
+				$q->bindValue(3, $found->is_private_bool(), PDO::PARAM_BOOL);
+			}
+			$q->execute();
 			return ($q->rowCount() === 1);
 		});
 	}
 
 	/**
 	 * Blobs whose at-zero physical reclaim waits for a foreign transaction to
-	 * commit, each with the database that queued it: [blob id, test mode?].
-	 * @var array<int,array{0:int,1:bool}>
+	 * commit, each with the database that queued it: [blob id, test mode?]; and
+	 * the blobs that transaction made: [..., the blob and the transaction id its
+	 * record was written under].
+	 * @var array<int,array{0:int,1:bool,2:?array{blob:FileBlob,xid:string}}>
 	 */
 	private static $deferred_reclaims = array();
 	private static $deferred_hook_registered = false;
@@ -494,9 +597,9 @@ class FileBlob extends SystemBase {
 		}
 	}
 
-	/** Queue an at-zero reclaim to run once the caller's transaction has committed. */
-	private static function _defer_reclaim($blob_id) {
-		self::$deferred_reclaims[] = array((int)$blob_id, DbConnector::get_instance()->in_test_mode());
+	/** Queue an at-zero reclaim to run once the caller's transaction has ended; $made, when that transaction made the blob ($deferred_reclaims). */
+	private static function _defer_reclaim($blob_id, ?array $made = null) {
+		self::$deferred_reclaims[] = array((int)$blob_id, DbConnector::get_instance()->in_test_mode(), $made);
 		if (!self::$deferred_hook_registered) {
 			self::$deferred_hook_registered = true;
 			register_shutdown_function(array(__CLASS__, 'flushDeferredReclaimsAtShutdown'));
@@ -507,7 +610,8 @@ class FileBlob extends SystemBase {
 	 * Reclaim every blob queued while a foreign transaction was open. Safe to call
 	 * at any time (and it runs at request shutdown): _reclaim re-reads the
 	 * committed refcount under the advisory lock, so a blob whose decrement was
-	 * rolled back (refcount back above zero) is left untouched.
+	 * rolled back (refcount back above zero) is left untouched. Inside an open
+	 * transaction nothing is settled yet, and all of it waits.
 	 *
 	 * A blob is reclaimed only on the database that queued it. One queued in test
 	 * mode and still queued when test mode has closed would otherwise run at
@@ -522,20 +626,23 @@ class FileBlob extends SystemBase {
 		if (empty(self::$deferred_reclaims)) {
 			return array('reclaimed' => 0, 'held' => 0);
 		}
+		if (DbConnector::get_instance()->get_db_link()->inTransaction()) {
+			return array('reclaimed' => 0, 'held' => count(self::$deferred_reclaims));
+		}
 		$test_mode = DbConnector::get_instance()->in_test_mode();
 		$now = array();
 		$held = array();
 		foreach (self::$deferred_reclaims as $entry) {
 			if ($entry[1] === $test_mode) {
-				$now[$entry[0]] = $entry;
+				$now[$entry[0]] = $entry[2] ?? $now[$entry[0]] ?? null;
 			} else {
-				$held[$entry[0]] = $entry;
+				$held[] = $entry;
 			}
 		}
-		self::$deferred_reclaims = array_values($held);
-		foreach (array_keys($now) as $id) {
+		self::$deferred_reclaims = $held;
+		foreach ($now as $id => $made) {
 			try {
-				self::_reclaim($id);
+				self::_reclaim($id, $made);
 			} catch (Throwable $e) {
 				error_log('FileBlob deferred reclaim failed for fbb=' . $id . ': ' . $e->getMessage());
 			}
@@ -548,6 +655,7 @@ class FileBlob extends SystemBase {
 	 * waited for another one rather than run it on the wrong database.
 	 */
 	public static function flushDeferredReclaimsAtShutdown() {
+		DbConnector::end_abandoned_transaction('shutdown');
 		$done = self::flushDeferredReclaims();
 		foreach (self::$deferred_reclaims as $entry) {
 			error_log('FileBlob deferred reclaim not run for fbb=' . $entry[0] . ': it was queued on the '
@@ -558,114 +666,116 @@ class FileBlob extends SystemBase {
 	}
 
 	/**
-	 * Delete the physical bytes + variants + row for a blob that just hit
-	 * refcount 0. Guards against a concurrent CloudOffloadEngine push of the same
-	 * blob by taking the engine's per-row advisory lock (namespace -42), and
-	 * re-reads the committed refcount under it so a blob revived by a concurrent
-	 * dedup retain() is left intact.
+	 * Delete the bytes, the sizes and the record of a blob at zero references,
+	 * under its row's lock, or a push at this moment could read a half-removed
+	 * original; one that a new upload took a reference to meanwhile is left as it
+	 * is. What will not go keeps the record, at zero, and is logged:
+	 * purge_left_over() tries again, as it does after a stop. Of a blob whose
+	 * record was taken back with the transaction that made it ($made), the
+	 * bytes are all there is. A record that was written and is gone was deleted,
+	 * and took its bytes along: what has the name now is another file.
 	 */
-	private static function _reclaim($blob_id) {
-		$dblink = DbConnector::get_instance()->get_db_link();
-		// Block on the offload engine's per-row lock (namespace -42) — never delete
-		// bytes without holding it, or a concurrent push could read a half-unlinked
-		// original. The engine holds the lock only for one row's push cycle, so the
-		// wait is bounded; and while we hold it the engine's pg_try_advisory_lock
-		// skips this row. One push of a large file can outlast a page's time
-		// limits, and giving up here would leave the bytes with no row to find them.
-		DbConnector::without_time_limits(function () use ($dblink, $blob_id) {
-			$lock = $dblink->prepare("SELECT pg_advisory_lock(:k1, :k2)");
-			$lock->execute([':k1' => -42, ':k2' => $blob_id]);
-		});
-		try {
+	private static function _reclaim($blob_id, ?array $made = null) {
+		CloudOffloadEngine::holdingRow(self::$tablename, (int)$blob_id, function () use ($blob_id, $made) {
 			$blob = new self($blob_id, true);
 			if (!$blob->key) {
-				return; // already reclaimed
+				if ($made !== null && FortressAnchor::xidStatus($made['xid']) === 'aborted') {
+					$made['blob']->_unlink_local_paths();
+				}
+				return;
 			}
 			if ((int)$blob->get('fbb_reference_count') > 0) {
-				return; // revived by a concurrent retain(); keep the bytes
+				return;
 			}
-			if ($blob->get('fbb_storage_driver') === 'cloud') {
-				$blob->_delete_cloud_bytes();
-				// A cloud row may still hold local bytes: offload keeps them
-				// until every enabled backup profile's backup storage has the object.
-				$blob->_unlink_local_paths();
-			} else {
-				$blob->_delete_local_bytes();
-			}
-			$del = $dblink->prepare(
-				"DELETE FROM fbb_file_blobs WHERE fbb_file_blob_id = ? AND fbb_reference_count = 0");
-			$del->execute([$blob_id]);
-		} finally {
-			$unlock = $dblink->prepare("SELECT pg_advisory_unlock(:k1, :k2)");
-			$unlock->execute([':k1' => -42, ':k2' => $blob_id]);
-		}
-	}
-
-	private function _delete_local_bytes() {
-		$path = $this->filesystem_path('original');
-		if (is_file($path)) {
-			@unlink($path);
-		}
-		$this->delete_resized('all');
-	}
-
-	/**
-	 * Unlink whatever local files this blob's name occupies — original and
-	 * every variant, in either placement directory — without touching the
-	 * bucket. delete_resized() on a cloud row deletes bucket variants, which
-	 * is not this.
-	 */
-	private function _unlink_local_paths() {
-		$name = $this->get('fbb_stored_name');
-		foreach (array(self::fast_serve_dir(), self::restricted_dir()) as $dir) {
-			$candidates = array($dir . '/' . $name);
-			foreach ($this->variant_size_keys() as $size_key) {
-				$candidates[] = $dir . '/' . $size_key . '/' . $name;
-			}
-			foreach ($candidates as $p) {
-				if (is_file($p)) { @unlink($p); }
-			}
-		}
-	}
-
-	/**
-	 * Delete original + every variant from the bucket. Best-effort, with the same
-	 * CLOUD_STORAGE_ORPHAN retry/log behavior File used: a stubborn key is logged
-	 * for manual cleanup and the row is removed regardless.
-	 */
-	private function _delete_cloud_bytes() {
-		$target_id = (int)$this->get('fbb_bkt_backup_target_id');
-		try {
-			$keys = array($this->remote_key_for('original'));
-			foreach ($this->variant_size_keys() as $size_key) {
-				$keys[] = $this->remote_key_for($size_key);
-			}
-		} catch (FileBlobException $e) {
-			error_log('CLOUD_STORAGE_ORPHAN: target=' . $target_id . ' name=' . $this->get('fbb_stored_name') . ' (' . $e->getMessage() . ')');
-			return;
-		}
-		$driver = $this->_cloud_driver();
-		if (!$driver) {
-			error_log('CLOUD_STORAGE_ORPHAN: target=' . $target_id . ' keys=' . implode(',', $keys) . ' (no driver for its file store)');
-			return;
-		}
-
-		$failed_keys = array();
-		foreach ($keys as $k) {
+			$target_id = (int)$blob->get('fbb_bkt_backup_target_id');
+			$keys = array();
 			try {
-				$driver->delete($k);
-			} catch (Exception $e) {
-				try {
-					usleep(500000);
-					$driver->delete($k);
-				} catch (Exception $e2) {
-					$failed_keys[] = $k;
+				$keys = $blob->get('fbb_storage_driver') === 'cloud' ? $blob->_cloud_keys() : array();
+			} catch (FileBlobException $e) {
+				error_log('CLOUD_STORAGE_ORPHAN: target=' . $target_id . ' name=' . $blob->get('fbb_stored_name') . ' (' . $e->getMessage() . ')');
+			}
+			try {
+				// An upload that takes a reference at this moment either keeps it, and
+				// the bytes, or waits for the end of this and finds no record to share.
+				$gone = DbConnector::transaction(function ($dblink) use ($blob, $blob_id, $target_id, $keys) {
+					$del = $dblink->prepare("DELETE FROM fbb_file_blobs WHERE fbb_file_blob_id = ? AND fbb_reference_count = 0");
+					$del->execute([$blob_id]);
+					if ($del->rowCount() !== 1) {
+						return false;
+					}
+					if ($keys) {
+						CloudStorageOrphan::note($target_id, $keys, self::$tablename, (int)$blob_id);
+					}
+					$left = $blob->_unlink_local_paths();
+					if ($left) {
+						throw new FileBlobException('could not delete ' . implode(', ', $left));
+					}
+					return true;
+				});
+			} catch (\Throwable $e) {
+				error_log('FileBlob: deleted blob ' . $blob_id . ' is still here, and is tried again daily: ' . $e->getMessage());
+				return;
+			}
+			if ($gone && $keys) {
+				CloudOffloadEngine::dropObjects($blob->_cloud_driver(), $target_id, $keys, self::$tablename, (int)$blob_id);
+			}
+		});
+	}
+
+	/**
+	 * The daily pass (RetentionSweep): finish the deletes that were stopped, and
+	 * remove what a stopped write left beside the stored files. No window: what
+	 * is at zero references belongs to nobody.
+	 */
+	public static function purge_left_over(): array {
+		$dblink = DbConnector::get_instance()->get_db_link();
+		$finished = 0;
+		foreach ($dblink->query('SELECT fbb_file_blob_id FROM fbb_file_blobs WHERE fbb_reference_count = 0 ORDER BY 1')->fetchAll(PDO::FETCH_COLUMN) as $id) {
+			try {
+				self::_reclaim((int)$id);
+				$finished += (new self((int)$id, true))->key ? 0 : 1;
+			} catch (Throwable $e) {
+				error_log('FileBlob: deleted blob ' . $id . ' is not finished: ' . $e->getMessage());
+			}
+		}
+		$parts = 0;
+		foreach (array_unique(array(self::fast_serve_dir(), self::restricted_dir())) as $dir) {
+			$parts += LibraryFunctions::purge_stopped_writes($dir, function ($name) {
+				return self::GetByColumn('fbb_stored_name', $name, true) !== null;
+			});
+		}
+		$left = (int)$dblink->query('SELECT COUNT(*) FROM fbb_file_blobs WHERE fbb_reference_count = 0')->fetchColumn();
+		return array('removed' => $finished + $parts, 'message' => $finished + $parts + $left === 0 ? '' : $finished . ' deleted file(s) finished, '
+			. $parts . ' part-file(s) removed' . ($left ? ', ' . $left . ' deleted file(s) still here (the error log says why)' : ''));
+	}
+
+	/**
+	 * Unlink whatever local files this blob's name occupies, the original and
+	 * every size, in either folder, without touching the file store: an offloaded
+	 * blob keeps its bytes here until every enabled backup has them. Returns the
+	 * paths of those that would not go.
+	 */
+	private function _unlink_local_paths(): array {
+		$name = $this->get('fbb_stored_name');
+		$left = array();
+		foreach (array(self::fast_serve_dir(), self::restricted_dir()) as $dir) {
+			foreach (array_merge(array(''), $this->variant_size_keys()) as $size_key) {
+				$path = $dir . '/' . ($size_key === '' ? '' : $size_key . '/') . $name;
+				if (is_file($path) && !@unlink($path)) {
+					$left[] = $path;
 				}
 			}
 		}
-		if (!empty($failed_keys)) {
-			error_log('CLOUD_STORAGE_ORPHAN: target=' . $target_id . ' keys=' . implode(',', $failed_keys));
+		return $left;
+	}
+
+	/** The keys of the original and every size in the file store the record names. */
+	private function _cloud_keys(): array {
+		$keys = array($this->remote_key_for('original'));
+		foreach ($this->variant_size_keys() as $size_key) {
+			$keys[] = $this->remote_key_for($size_key);
 		}
+		return $keys;
 	}
 
 	// ==================================================================
@@ -680,14 +790,22 @@ class FileBlob extends SystemBase {
 	 * so a blob made public is local by the time it reads public — nothing on a
 	 * page is ever served from the bucket. A blob made private stays local until
 	 * the next offload tick moves it. fbb_is_private is updated to match.
+	 *
+	 * @return bool false, with nothing moved, when another file took a reference
+	 *              since this blob was loaded: the caller decides anew
 	 */
 	public function flipVisibility($to_private) {
 		$to_private = $to_private ? true : false;
-		if ($this->get('fbb_storage_driver') === 'cloud') {
-			$this->_pull_back_from_cloud($to_private);
-		} else {
-			$this->_relocate_local($to_private);
-		}
+		$references = (int)$this->get('fbb_reference_count');
+		return $this->held(function () use ($to_private, $references) {
+			if ((int)$this->get('fbb_reference_count') !== $references) {
+				return false;
+			}
+			if ($this->get('fbb_storage_driver') === 'cloud') {
+				$this->_bring_home();
+			}
+			return $this->_relocate_local($to_private);
+		});
 	}
 
 	/**
@@ -697,7 +815,12 @@ class FileBlob extends SystemBase {
 	 * (identical bytes), so the copy remains a dedup candidate in its class.
 	 */
 	public function splitCopy($to_private) {
-		$to_private  = $to_private ? true : false;
+		return $this->held(function () use ($to_private) {
+			return $this->_split_copy($to_private ? true : false);
+		});
+	}
+
+	private function _split_copy(bool $to_private) {
 		$new_name    = self::_unique_stored_name($this->get('fbb_stored_name'));
 		$target_dir  = $to_private ? self::restricted_dir() : self::fast_serve_dir();
 		if (!is_dir($target_dir)) {
@@ -762,7 +885,7 @@ class FileBlob extends SystemBase {
 		$new->set('fbb_is_private', $to_private);
 		$new->set('fbb_reference_count', 1);
 		$new->set('fbb_storage_driver', 'local');
-		$new->save();
+		$new->_save_new();
 		$new->load();
 		return $new;
 	}
@@ -781,8 +904,9 @@ class FileBlob extends SystemBase {
 	 * @return bool whether the bytes were written
 	 */
 	public function overwriteBytes($new_bytes) {
-		$path = $this->path_to_rewrite();
-		return $path !== null && LibraryFunctions::write_whole($path, (string)$new_bytes, 0666) && $this->rewritten(strlen($new_bytes));
+		return $this->rewrite(strlen($new_bytes), function ($path) use ($new_bytes) {
+			return LibraryFunctions::write_whole($path, (string)$new_bytes, 0666);
+		});
 	}
 
 	/**
@@ -798,44 +922,47 @@ class FileBlob extends SystemBase {
 	 * @return bool
 	 */
 	public function overwriteBytesFromPath($src_path) {
+		clearstatcache(true, $src_path);
 		if (!is_file($src_path)) {
 			return false;
 		}
-		$path = $this->path_to_rewrite();
-		if ($path === null) {
-			return false;
-		}
-		$size = filesize($src_path);
-		// Its time says when it came to be this blob's (BackupObjects::written_since()).
-		@touch($src_path);
-		return LibraryFunctions::move_whole($src_path, $path, 0666) && $this->rewritten((int)$size);
+		return $this->rewrite((int)filesize($src_path), function ($path) use ($src_path) {
+			return LibraryFunctions::move_whole($src_path, $path, 0666);
+		});
 	}
 
-	/** Where this blob's original is rewritten, or null: a cloud blob comes home first, in the same visibility class. */
-	private function path_to_rewrite(): ?string {
-		if ($this->get('fbb_storage_driver') === 'cloud') {
-			$this->flipVisibility($this->is_private_bool());
-		}
-		$path = (string)$this->filesystem_path('original');
-		if ($path === '') {
-			return null;
-		}
-		if (!is_dir(dirname($path))) {
-			@mkdir(dirname($path), 0777, true);
-		}
-		return $path;
-	}
-
-	/** The original has other bytes, this many: every variant made of the old ones goes, and the dedup hash. */
-	private function rewritten(int $size): bool {
-		$this->delete_resized('all');
-		$dblink = DbConnector::get_instance()->get_db_link();
-		$q = $dblink->prepare(
-			"UPDATE fbb_file_blobs SET fbb_sha256 = NULL, fbb_size_bytes = ? WHERE fbb_file_blob_id = ?");
-		$q->execute([$size, $this->key]);
-		$this->set_as_stored('fbb_sha256', null);
-		$this->set_as_stored('fbb_size_bytes', $size);
-		return true;
+	/**
+	 * Have $write put other bytes, $size of them, at the path it is given. A cloud
+	 * blob comes home first, in the class it has. The dedup hash goes before the
+	 * bytes do, so that no upload of the old ones is given these; and every
+	 * variant made of the old ones goes after. False when another file shares the
+	 * blob meanwhile, or the write failed.
+	 */
+	private function rewrite(int $size, callable $write): bool {
+		return $this->held(function () use ($size, $write) {
+			$dblink = DbConnector::get_instance()->get_db_link();
+			$own = $dblink->prepare(
+				"UPDATE fbb_file_blobs SET fbb_sha256 = NULL WHERE fbb_file_blob_id = ? AND fbb_reference_count <= 1");
+			$own->execute([$this->key]);
+			if ($own->rowCount() === 0) {
+				return false;
+			}
+			$this->set_as_stored('fbb_sha256', null);
+			if ($this->get('fbb_storage_driver') === 'cloud') {
+				$this->_bring_home();
+			}
+			$path = (string)$this->filesystem_path('original');
+			if (!is_dir(dirname($path))) {
+				@mkdir(dirname($path), 0777, true);
+			}
+			if (!$write($path)) {
+				return false;
+			}
+			$this->_delete_sizes('all');
+			$dblink->prepare("UPDATE fbb_file_blobs SET fbb_size_bytes = ? WHERE fbb_file_blob_id = ?")->execute([$size, $this->key]);
+			$this->set_as_stored('fbb_size_bytes', $size);
+			return true;
+		});
 	}
 
 	/**
@@ -843,8 +970,32 @@ class FileBlob extends SystemBase {
 	 * then persist fbb_is_private. Detects where the bytes actually sit (fast or
 	 * restricted) and refuses to move when the same name exists in both (the
 	 * duplicate-filename guard File carried).
+	 *
+	 * The record changes first, and is settled with the move: an upload of the
+	 * same bytes waits for it, and is not given a blob of the other class
+	 * (retain()).
+	 *
+	 * @return bool false, with nothing moved, when the references changed
 	 */
-	private function _relocate_local($to_private) {
+	private function _relocate_local(bool $to_private): bool {
+		return DbConnector::transaction(function ($dblink) use ($to_private) {
+			$q = $dblink->prepare("UPDATE fbb_file_blobs SET fbb_is_private = :priv
+				WHERE fbb_file_blob_id = :id AND fbb_reference_count = :refs");
+			$q->bindValue(':priv', $to_private, PDO::PARAM_BOOL);
+			$q->bindValue(':id', $this->key, PDO::PARAM_INT);
+			$q->bindValue(':refs', (int)$this->get('fbb_reference_count'), PDO::PARAM_INT);
+			$q->execute();
+			if ($q->rowCount() === 0) {
+				return false;
+			}
+			$this->_move_files($to_private);
+			$this->set_as_stored('fbb_is_private', $to_private);
+			return true;
+		});
+	}
+
+	/** The original and every variant into the directory of the class $to_private names. */
+	private function _move_files(bool $to_private): void {
 		$name        = $this->get('fbb_stored_name');
 		$fast_dir    = self::fast_serve_dir();
 		$restricted  = self::restricted_dir();
@@ -868,13 +1019,6 @@ class FileBlob extends SystemBase {
 				}
 			}
 		}
-
-		$dblink = DbConnector::get_instance()->get_db_link();
-		$q = $dblink->prepare("UPDATE fbb_file_blobs SET fbb_is_private = :priv WHERE fbb_file_blob_id = :id");
-		$q->bindValue(':priv', $to_private, PDO::PARAM_BOOL);
-		$q->bindValue(':id', $this->key, PDO::PARAM_INT);
-		$q->execute();
-		$this->set_as_stored('fbb_is_private', $to_private);
 	}
 
 	private function _move_single($source_dir, $target_dir, $name) {
@@ -896,12 +1040,11 @@ class FileBlob extends SystemBase {
 	}
 
 	/**
-	 * Bring a cloud blob's bytes back to this server and place them for
-	 * $to_private. The offload engine brings them home in the class they have
-	 * (CloudOffloadEngine::pullHome(): placed and committed before the store's
-	 * copies go, under the row's lock); from there it is a local blob like any other.
+	 * Bring a cloud blob's bytes back to this server, in the class it has. The
+	 * offload engine does it (CloudOffloadEngine::pullHome(): placed and committed
+	 * before the store's copies go); from there it is a local blob like any other.
 	 */
-	private function _pull_back_from_cloud($to_private) {
+	private function _bring_home(): void {
 		$driver = $this->_cloud_driver();
 		if (!$driver) {
 			throw new FileBlobException('Cannot pull blob back from cloud: the store is not configured.');
@@ -914,9 +1057,6 @@ class FileBlob extends SystemBase {
 		$this->set_as_stored('fbb_storage_driver', 'local');
 		$this->set_as_stored('fbb_bkt_backup_target_id', null);
 		$this->set_as_stored('fbb_remote_key', null);
-		if ((bool)$to_private !== $this->is_private_bool()) {
-			$this->_relocate_local($to_private);
-		}
 	}
 
 	// ==================================================================
@@ -940,6 +1080,15 @@ class FileBlob extends SystemBase {
 		if ($size_key === '' || $size_key === 'original' || $bytes === null || $bytes === '') {
 			return false;
 		}
+		return $this->held(function () use ($size_key, $bytes) {
+			if ($this->get('fbb_storage_driver') === 'cloud') {
+				$this->_bring_home();
+			}
+			return $this->_store_encrypted_variant($size_key, $bytes);
+		});
+	}
+
+	private function _store_encrypted_variant($size_key, $bytes): bool {
 		$dir = $this->local_dir() . '/' . $size_key;
 		if (!is_dir($dir)) {
 			@mkdir($dir, 0777, true);
@@ -972,10 +1121,15 @@ class FileBlob extends SystemBase {
 	 * @return bool whether a slot was recorded to remove
 	 */
 	public function delete_encrypted_variant() {
-		$size_key = (string)$this->get('fbb_encrypted_variant_key');
-		if ($size_key === '') {
+		if ((string)$this->get('fbb_encrypted_variant_key') === '') {
 			return false;
 		}
+		return $this->held(function () {
+			return $this->_delete_encrypted_variant((string)$this->get('fbb_encrypted_variant_key'));
+		});
+	}
+
+	private function _delete_encrypted_variant(string $size_key): bool {
 		if ($this->get('fbb_storage_driver') === 'cloud') {
 			$driver = $this->_cloud_driver();
 			if ($driver) {
@@ -1027,8 +1181,9 @@ class FileBlob extends SystemBase {
 			return false;
 		}
 
+		$was = $this->read_placement();
 		if ($this->get('fbb_storage_driver') === 'cloud') {
-			return $this->_resize_cloud($wanted);
+			return $this->_resize_cloud($wanted, $was);
 		}
 
 		$old_path = $this->filesystem_path('original');
@@ -1049,7 +1204,11 @@ class FileBlob extends SystemBase {
 			}
 			$dests[$key] = $dir_path . '/' . $name;
 		}
-		return $this->_render_sizes($old_path, $wanted, $dests, true);
+		return $this->_render_sizes($old_path, $wanted, true, function ($cut) use ($was, $dests) {
+			return $this->held_as_it_was($was, function () use ($cut, $dests) {
+				foreach ($cut as $key => $encoded) { $this->_place_variant($encoded, $dests[$key]); }
+			});
+		});
 	}
 
 	/**
@@ -1174,7 +1333,7 @@ class FileBlob extends SystemBase {
 		return file_exists($path) ? $path : false;
 	}
 
-	private function _resize_cloud($wanted) {
+	private function _resize_cloud($wanted, array $was) {
 		$driver = $this->_cloud_driver();
 		if (!$driver) {
 			throw new FileBlobException('Cannot re-resize cloud blob: cloud storage driver not configured.');
@@ -1207,19 +1366,28 @@ class FileBlob extends SystemBase {
 				}
 				$dests[$key] = $variant_dir . '/' . $name;
 			}
-			$ok = $this->_render_sizes($tmp_original, $wanted, $dests, true);
-			foreach ($dests as $key => $variant_path) {
-				if (file_exists($variant_path)) {
-					$driver->put($variant_path, $this->remote_key_for($key), $content_type);
-				}
-			}
-			return $ok;
+			return $this->_render_sizes($tmp_original, $wanted, true, function ($cut) use ($was, $dests, $driver, $content_type) {
+				return $this->held_as_it_was($was, function () use ($cut, $dests, $driver, $content_type) {
+					foreach ($cut as $key => $encoded) {
+						$this->_place_variant($encoded, $dests[$key]);
+						if (file_exists($dests[$key])) {
+							$driver->put($dests[$key], $this->remote_key_for($key), $content_type);
+						}
+					}
+				});
+			});
 		} finally {
 			$cleanup();
 		}
 	}
 
 	public function delete_resized($size_key = 'all') {
+		return $this->held(function () use ($size_key) {
+			return $this->_delete_sizes($size_key);
+		});
+	}
+
+	private function _delete_sizes($size_key) {
 		if (!$this->is_image()) {
 			return false;
 		}
@@ -1276,21 +1444,25 @@ class FileBlob extends SystemBase {
 		if (!isset($sizes[$size_key])) {
 			return false;
 		}
-		$this->_render_sizes($src_path, array($size_key => $sizes[$size_key]), array($size_key => $dest_path), false);
+		$this->_render_sizes($src_path, array($size_key => $sizes[$size_key]), false, function ($cut) use ($size_key, $dest_path) {
+			if (isset($cut[$size_key])) { $this->_place_variant($cut[$size_key], $dest_path); }
+			return true;
+		});
 		return is_file($dest_path);
 	}
 
 	/**
-	 * Cut every size in $wanted from $src_path and write each to its path in
-	 * $dests, under one ImageWorkLock hold. The image is decoded once, in the
-	 * parser jail (ImageCutter): this process never opens its bytes, it writes
-	 * the finished sizes it is handed.
+	 * Cut every size in $wanted from $src_path and hand them to $keep, under
+	 * one ImageWorkLock hold. The image is decoded once, in the parser jail
+	 * (ImageCutter): this process never opens its bytes, it writes the finished
+	 * sizes it is handed.
 	 *
-	 * @param bool $record  note a refused decode on this blob (fbb_variant_refused)
+	 * @param bool     $record  note a refused decode on this blob (fbb_variant_refused)
+	 * @param callable $keep    given size key => encoded bytes, writes them; false when the picture is not that one any more
 	 * @return bool true when the sizes were written
 	 */
-	private function _render_sizes($src_path, $wanted, $dests, $record) {
-		return ImageWorkLock::run(function () use ($src_path, $wanted, $dests, $record) {
+	private function _render_sizes($src_path, $wanted, $record, callable $keep) {
+		return ImageWorkLock::run(function () use ($src_path, $wanted, $record, $keep) {
 			$max = ImageSizeRegistry::max_dimensions();
 			try {
 				$cut = ImageCutter::cut($src_path, $wanted, $max['width'], $max['height']);
@@ -1304,10 +1476,9 @@ class FileBlob extends SystemBase {
 				}
 				return false;
 			}
-			foreach ($wanted as $key => $config) {
-				if (isset($cut['variants'][$key])) {
-					$this->_place_variant($cut['variants'][$key], $dests[$key]);
-				}
+			if (!$keep(array_filter(array_intersect_key($cut['variants'], $wanted), 'is_string'))) {
+				$this->last_resize_refusal = array('why' => 'The picture changed while its sizes were being made.', 'transient' => true);
+				return false;
 			}
 			unset($cut);
 			if ($record) {
@@ -1395,12 +1566,13 @@ class FileBlob extends SystemBase {
 		return preg_replace('/[^A-Za-z0-9\.\-\_]/', '', LibraryFunctions::random_string(24)) . '.bin';
 	}
 
+	/** Is this name taken: by a blob, or by an object of a deleted one that its file store still has? */
 	public static function stored_name_exists($name) {
 		$dblink = DbConnector::get_instance()->get_db_link();
 		try {
 			$q = $dblink->prepare("SELECT 1 FROM fbb_file_blobs WHERE fbb_stored_name = ? LIMIT 1");
 			$q->execute([$name]);
-			return (bool)$q->fetchColumn();
+			return (bool)$q->fetchColumn() || CloudStorageOrphan::holds_name((string)$name);
 		} catch (PDOException $e) {
 			return false; // table may not exist yet during initial setup
 		}

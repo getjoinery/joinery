@@ -319,7 +319,8 @@ field on a settings page therefore puts it back to its default.
 
 A `number` setting saves digits only, whatever `validation` it declares: `3 months` and
 `2.5` are refused where they are typed. One whose declared default has decimals (`"1.00"`)
-takes them.
+takes them. A stored value that is no number is named under its box, which a browser
+draws empty; a retention window that is one deletes nothing.
 
 ### Missing settings
 

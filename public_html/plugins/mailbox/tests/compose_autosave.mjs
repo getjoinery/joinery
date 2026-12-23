@@ -9,12 +9,15 @@
  * after, and nothing else does (B497); its end touches no other compose (B498).
  * A draft being opened takes no compose, conversation or other draft over that
  * was opened while it loaded (B517); nor does a conversation that loads late, and
- * a message begun meanwhile stays open beside it (B527).
+ * a message begun meanwhile stays open beside it (B527). A file that is up late
+ * puts no older words back (B549), and a page left while its message is on its
+ * way keeps that message as a draft only when it does go (B547).
  *
  * The draft functions are sliced out of mailbox_reader.js by their markers and
  * run over a small stand-in for the page and the server; a slice that no longer
  * resolves is a failure (see sender_name.mjs).
  *
+ * @version 1.6 - the page going away: during a file's upload, and during a send
  * @version 1.5 - where a reply opens, and the reply buttons beside an open compose (B578)
  * @version 1.4 - opening a conversation: what else was opened while it loaded
  * @version 1.3 - opening a draft: what else was opened while it loaded
@@ -51,7 +54,7 @@ const code = slice('var pendingFiles = [];', 'function renderAttachStrip(')
 	+ slice('function composeIsFortress(', 'function aliasIsFortress(')
 	+ slice('function submitCompose(e)', '// Showing a conversation marks it read')
 	+ slice('function parkCompose()', '// The compose error on screen')
-	+ slice("window.addEventListener('beforeunload'", '// Rich-text toolbar')
+	+ slice('var saveOnGoing = function', '// Rich-text toolbar')
 	+ slice('// Open a saved draft from the Drafts list', '// Close the compose panel.')
 	+ slice('// Close the compose panel.', '// True when there is no open compose panel')
 	+ slice('function showComposeError(', '// The "Replying to Ann')
@@ -61,7 +64,9 @@ const code = slice('var pendingFiles = [];', 'function renderAttachStrip(')
 function compose(level = 'standard') {
 	const fields = { mbx_mode: 'new', mbx_source_id: '', mbx_to: 'ann@x.example', mbx_cc: '', mbx_bcc: '', mbx_subject: 'Letter' };
 	const page = { html: 'words', error: null, alerts: [], timers: [], closed: false, api: [], level, repaints: 0, threadsClosed: 0,
-		send: { tagName: 'BUTTON', disabled: false, textContent: 'Send' }, unlocks: true, unload: null };
+		send: { tagName: 'BUTTON', disabled: false, textContent: 'Send' }, unlocks: true, on: {} };
+	// The page goes: is the writer asked first, and what does it do once it goes?
+	page.leave = () => { let asked = false; page.on.beforeunload({ preventDefault() { asked = true; } }); return asked; };
 	// hold: a save waits for it before the server does anything; stored: every file the server was given;
 	// sent: every message that went; sendHold and sendAnswer: the same as hold and answer, for a send
 	// reads: per draft id, what its reading waits for, or fails with
@@ -101,14 +106,14 @@ function compose(level = 'standard') {
 				return { sent: true, outbound_id: server.sent.length };
 			}
 			server.saves++;
-			if (server.hold) await server.hold;
+			await server.hold;
 			const answer = server.answer && server.answer(body, files);
 			if (answer) return answer;
 			if (body.get('draft_id') && !server.drafts[body.get('draft_id')]) throw new Error('That draft no longer exists.');
 			const id = body.get('draft_id') || newId();
 			const held = server.drafts[id] || { files: [] };
 			for (const f of files) if (f.name.includes('big')) throw new Error('An attachment exceeds the per-file size limit.');
-			held.body = body.get('body_html');
+			if (!body.get('words_saved')) held.body = body.get('body_html');
 			const inline = JSON.parse(body.get('inline_manifest') || '{}');
 			for (const f of files) { held.files.push(f.name); server.stored.push(f.name); }
 			held.inline = Object.assign(held.inline || {}, inline);
@@ -122,7 +127,7 @@ function compose(level = 'standard') {
 		newDraftState: () => ({ id: null, parts: [] }),
 		saveDraft: async (d, c) => {
 			server.saves++;
-			if (server.hold) await server.hold;
+			await server.hold;
 			if (!d.id) { d.id = newId(); server.drafts[d.id] = { files: [], parts: [] }; }
 			await null;
 			const held = server.drafts[d.id];
@@ -181,7 +186,7 @@ function compose(level = 'standard') {
 		return { openDraft, closeThread, state, markDraftDirty, autosaveDraft, addFiles, insertInlineImage, closeCompose, showComposeError, openCompose, openComposeNew,
 			parkCompose, closeByWriter, submit: () => submitCompose({ preventDefault() {} }),
 			pending: () => pendingFiles.map(f => f.name), refused: () => refusedFiles };
-	`)(document, { joineryApi, addEventListener: (name, fn) => { page.unload = fn; } },
+	`)(document, { joineryApi, addEventListener: (name, fn) => { page.on[name] = fn; } },
 		{ draftGetUrl: 'get', draftSaveUrl: 'save', draftDeleteUrl: 'delete', sendUrl: 'send', threadUrl: 'thread', maxFiles: 4, maxFileBytes: 1000, maxTotalBytes: 2000 },
 		text => page.alerts.push(text), fn => { page.timers.push(fn); return page.timers.length; }, () => { page.timers.length = 0; },
 		joineryApi, page, sel => sel === '#mbx-compose-error' ? errorBox : (sel === '#mbx-compose' ? panel
@@ -483,7 +488,7 @@ for (const level of ['standard', 'fortress']) {
 	c = await waiting();
 	reply(c);
 	c.type('a reply begun');
-	const asks = () => { let asked = false; c.state.draftDirty = false; c.page.unload({ preventDefault() { asked = true; } }); return asked; };
+	const asks = () => { c.state.draftDirty = false; return c.page.leave(); };
 	ok('the browser asks before the page goes with a message on its way', asks() === true, false);
 	c.server.sendAnswer = () => { throw Object.assign(new Error('The server refused it.'), { status: 400 }); };
 	c.go(); await settle();
@@ -491,6 +496,32 @@ for (const level of ['standard', 'fortress']) {
 	ok('its writer is told once, and the reply is left alone', c.page.alerts.length === 1 && /Not sent: The server refused it\. The message is in Drafts/.test(c.page.alerts[0])
 		&& c.page.error === null && !c.page.closed && c.page.html === 'a reply begun', [c.page.alerts, c.page.error, c.page.closed, c.page.html]);
 	ok('and the page may go', asks() === false, true);
+
+	c = compose(level);
+	c.type('the letter');
+	c.addFiles([file('one.txt')]);
+	c.server.sendHold = new Promise(r => { c.go = () => { c.server.sendHold = null; r(); }; });
+	c.submit();                            // before any save of it
+	await settle();
+	ok('its compose still open: the browser asks just the same', c.page.leave() === true, false);
+	await settle();
+	ok('and nothing is saved while the writer may stay', same(c.drafts(), []), c.drafts());
+	c.go(); await settle();
+	ok('one who stays has the letter sent and no draft beside it', c.server.sent.length === 1 && same(c.drafts(), []), [c.server.sent, c.drafts()]);
+	c = compose(level);
+	c.type('the letter');
+	c.server.sendHold = new Promise(() => {});
+	c.submit();
+	await settle();
+	c.page.leave(); c.page.on.pagehide();
+	await settle();
+	ok('one who goes keeps the words: the send may be cut off', same(c.drafts(), [['the letter', '']]), c.drafts());
+	c = compose(level);
+	c.type('no send at all');
+	ok('with none on its way the page goes unasked, and its words are saved', c.page.leave() === false, true);
+	c.page.on.pagehide();
+	await settle();
+	ok('once', same(c.drafts(), [['no send at all', '']]) && c.server.made === 1, [c.drafts(), c.server.made]);
 
 	console.log('== a compose opened while a send runs: ' + level + ' ==');
 	const posted = async (x = compose(level)) => {
@@ -754,6 +785,18 @@ await c.save(true);
 ok('the last words go to the same draft at once, without the file', JSON.stringify(c.drafts()) === '[["the last words",""]]', c.drafts());
 ok('and the compose, should the page stay, still counts as saving', c.state.draftSaving === true, c.state.draftSaving);
 release(); await saving;
+
+c = compose();
+c.type('the first words');
+c.addFiles([file('one.txt')]);
+let calls = 0, up;
+Object.defineProperty(c.server, 'hold', { get: () => ++calls === 2 ? new Promise(r => { up = r; }) : null });
+saving = c.save();
+await settle();                        // the words are saved, the file is on its way up
+c.type('the last words');
+await c.save(true);
+up(); await saving;
+ok('a file that is up after the last words leaves them, and is on the draft', JSON.stringify(c.drafts()) === '[["the last words","one.txt"]]', c.drafts());
 
 console.log('RESULT: ' + (failed ? 'FAIL ' : 'PASS ') + passed + ' ' + failed);
 process.exit(failed ? 1 : 0);

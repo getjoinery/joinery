@@ -77,6 +77,11 @@ private function _check_for_duplicate_email_template() {
 		parent::save($debug);
 	}
 
+	/** Its saved versions go with it. */
+	function permanent_delete($debug = false) {
+		return ContentVersion::delete_with(ContentVersion::TYPE_EMAIL_TEMPLATE, $this->key, function () use ($debug) { return parent::permanent_delete($debug); }, $debug);
+	}
+
 }
 
 class MultiEmailTemplate extends SystemMultiBase {

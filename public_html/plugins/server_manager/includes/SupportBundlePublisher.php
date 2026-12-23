@@ -405,6 +405,7 @@ class SupportBundlePublisher {
 		'maintenance_scripts/install_tools/vhost_history/default_proxy_vhost-1.03a.conf',
 		'maintenance_scripts/install_tools/vhost_history/default_proxy_vhost-1.04.conf',
 		'maintenance_scripts/install_tools/vhost_history/default_proxy_vhost-1.05.conf',
+		'maintenance_scripts/install_tools/vhost_history/default_proxy_vhost-1.06.conf',
 		'maintenance_scripts/install_tools/install_host_converger.sh',
 		'public_html/includes/cloudflare_ip_ranges.txt',
 		// host_housekeeping.sh runs proxy_default_site.sh install on a

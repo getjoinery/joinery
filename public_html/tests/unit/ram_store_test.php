@@ -30,6 +30,7 @@
  *
  * @version 1.4 - a read overtaken by the zeroing (the value's start, then zeros) is a quiet miss
  * @version 1.3 - the mount table is the process's own; a process with no boot id judges generations by pid alone
+ * @version 1.3 - folder(): a caller's own folder, which the sweep passes by (B43)
  * @version 1.2 - the sweep removes this user's old /dev/shm/vault_window_* markers
  * @version 1.1 - reviewer2 B1-B8: a set() zeroes the value it replaces, a half-zeroed read is a quiet
  *                miss, a value too deep is refused, a generation whose start reads 0 is judged by its
@@ -358,6 +359,33 @@ check(file_exists($shm . '/vault_window_notes.txt') && file_exists($shm . '/othe
 rmdir($shm . '/vault_window_7_user');
 array_map('unlink', glob($shm . '/*'));
 rmdir($shm);
+
+section('A folder of a caller\'s own');
+$own = RamStore::folder('own_files');
+check($own === $dir . '/own_files' && is_dir($own) && (fileperms($own) & 0777) === 0700, 'it lies in the store\'s directory, 0700', (string)$own);
+file_put_contents($own . '/old.sqlite', 'kept');
+touch($own . '/old.sqlite', time() - 3600);
+RamStore::sweep();
+check(is_file($own . '/old.sqlite'), 'the sweep leaves what is in it alone, whatever its age');
+check(RamStore::folder('own_files') === $own && !in_array('own_files', RamStore::keys(''), true), 'asked for again it is the same folder, and it is no key');
+$refused = 0;
+foreach (array('../x', 'a/b', '', 'gen-1', '.x') as $bad) {
+	try { RamStore::folder($bad); } catch (InvalidArgumentException $e) { $refused++; }
+}
+check($refused === 5, 'a name with a path in it, or one a generation could have, is refused', (string)$refused);
+unlink($own . '/old.sqlite');
+rmdir($own);
+symlink('/tmp', $own);
+check(RamStore::folder('own_files') === null, 'a link in its place is not followed');
+unlink($own);
+$wide = $dir . '-wide';
+mkdir($wide, 0755);
+RamStore::useDirectory($wide);
+$got = RamStore::folder('own_files');
+$made = @rmdir($wide . '/own_files');
+RamStore::useDirectory($dir);
+rmdir($wide);
+check($got === null && !$made, 'and in a directory the store refuses there is none', var_export($got, true));
 
 section('The CLI health row checks the site\'s directories');
 $h = new ReflectionClass('RamStore');

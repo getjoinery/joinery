@@ -102,7 +102,6 @@ if (!$has_mailboxes) {
 	// the link that turns the check on is passed for them and for nobody else.
 	$is_operator = Access::permits(Access::staffLevel());
 	mailbox_render_mailbox_reader($page, array(
-		'csrf_token'          => $csrf_token,
 		'initial_mailboxes'   => $initial_mailboxes,
 		'attachment_url_base' => '/profile/mailbox/attachment',
 		'setup_url_base'      => $is_operator ? '/plugins/mailbox/admin/admin_mailbox_setup?alias_id=' : null,

@@ -20,6 +20,10 @@ class OrderItemException extends SystemBaseException {}
 /**
  * OrderItem - one line of an order; a subscription line carries its billing state.
  *
+ * @version 1.27 - a refund counts what the charge lost to chargebacks as gone back (B598)
+ * @version 1.26 - a line settled for a refund its order alone records carries its whole price as its own refund, so a
+ *                later refund event does not take back what a person restored (refund_unsettled()); a line that was
+ *                never paid does not share in an order's refund
  * @version 1.25 - settle_refund(): what a line bought goes with its whole price, for a refund made here and one made in
  *                Stripe's dashboard alike
  * @version 1.24 - a tier bought once goes with the refund of its whole price (TierBilling::handleRefund())
@@ -632,13 +636,14 @@ function get_order() {
 	 * dashboard is on the order and on no line (Order::refresh_refund_amount()),
 	 * so for a one-time line the order's figure, less what its subscription
 	 * lines record, counts where it can only mean this line: it is the order's
-	 * one paid one-time line, or every one of them went back whole.
+	 * one paid one-time line, or every one of them went back whole. A line that
+	 * was never paid has no part in it.
 	 */
 	public function amount_given_back(): float {
 		$own = (float)$this->get('odi_refund_amount');
 		$price = (float)$this->get('odi_price');
 		$order = $this->get_order();
-		if ($this->get('odi_is_subscription') || !$order->key) {
+		if ($this->get('odi_is_subscription') || !$order->key || $this->never_paid()) {
 			return $own;
 		}
 		$back = (float)$order->get('ord_refund_amount');
@@ -647,12 +652,17 @@ function get_order() {
 		foreach (new MultiOrderItem(array('odi_ord_order_id' => $order->key)) as $line) {
 			if ($line->get('odi_is_subscription')) {
 				$back -= (float)$line->get('odi_refund_amount');
-			} elseif ((float)$line->get('odi_price') > 0) {
+			} elseif ((float)$line->get('odi_price') > 0 && !$line->never_paid()) {
 				$lines++;
 				$paid += (float)$line->get('odi_price');
 			}
 		}
 		return ($lines === 1 || round($back, 2) >= round($paid, 2)) ? max($own, min($back, $price)) : $own;
+	}
+
+	/** Whether this line's payment was never taken: still waiting for one, or refused. A line with no status is an old, paid one. */
+	private function never_paid(): bool {
+		return in_array((int)$this->get('odi_status'), array(self::STATUS_UNPAID, self::STATUS_ERROR), true);
 	}
 
 	/**
@@ -699,14 +709,14 @@ function get_order() {
 	}
 
 	/**
-	 * How much of $charge can still be refunded against this line: what is
-	 * left on the charge, and no more than the line's price. A one-time line
-	 * shares the order's charge with the other one-time lines, so its own
-	 * earlier refunds count against it; a subscription line's charge is one
-	 * invoice of its own.
+	 * How much can still be refunded against this line, $found being what
+	 * StripeHelper::refundable_charge_for_item() says of it: what is left on the
+	 * charge, and no more than the line's price. A one-time line shares the
+	 * order's charge with the other one-time lines, so its own earlier refunds
+	 * count against it; a subscription line's charge is one invoice of its own.
 	 */
-	public function refundable_amount($charge): float {
-		$left_on_charge = ((int)$charge->amount - (int)$charge->amount_refunded) / 100;
+	public function refundable_amount(array $found): float {
+		$left_on_charge = ((int)$found['charge']->amount - (int)$found['gone_back']) / 100;
 		$line_left = (float)$this->get('odi_price');
 		if (!$this->get('odi_is_subscription')) {
 			$line_left -= (float)$this->get('odi_refund_amount');
@@ -737,7 +747,7 @@ function get_order() {
 			throw new SystemDisplayableError($found['reason']);
 		}
 		$amount = round((float)$amount, 2);
-		$max = $this->refundable_amount($found['charge']);
+		$max = $this->refundable_amount($found);
 		if ($amount <= 0 || $amount > $max) {
 			throw new SystemDisplayableError('The refund must be more than 0 and at most ' . number_format($max, 2) . '.');
 		}
@@ -748,19 +758,10 @@ function get_order() {
 			throw new SystemDisplayableError('The refund was not made: ' . $e->getMessage());
 		}
 
-		$this->set('odi_refund_amount', round((float)$this->get('odi_refund_amount') + $amount, 2));
-		$this->set('odi_refund_note', $note);
-		$this->set('odi_refund_time', 'now()');
-		$this->save();
-
-		$order = $this->get_order();
-		// Stripe's own figure for the order's charge, this refund included, so
-		// an earlier dashboard refund stays counted.
-		$order->refresh_refund_amount(!empty($found['is_order_charge'])
-			? ((int)$found['charge']->amount_refunded / 100) + $amount : null);
-		$order->set('ord_refund_time', 'now()');
-		$order->save();
-		$this->settle_refund((int)SessionControl::get_instance()->get_user_id() ?: null);
+		// Stripe's own figure for the order's charge, this refund included, so an
+		// earlier dashboard refund and a chargeback stay counted.
+		$this->record_refund($amount, $note, !empty($found['is_order_charge']) ? ($found['gone_back'] / 100) + $amount : null,
+			(int)SessionControl::get_instance()->get_user_id() ?: null);
 
 		// The refund stands whatever the cancel does; a refused cancel is
 		// reported beside it rather than in place of it.
@@ -778,19 +779,75 @@ function get_order() {
 	}
 
 	/**
+	 * $amount more of what this line was paid went back: record it on the line
+	 * and in its order's total, and act on it (settle_refund()).
+	 *
+	 * @param float|null $order_charge_back all that has gone back on the
+	 *        order's own charge, when it was that one (Order::refresh_refund_amount())
+	 * @param int|null $by the person who made the refund, for the change log
+	 */
+	public function record_refund(float $amount, string $note, ?float $order_charge_back = null, ?int $by = null): void {
+		$this->set('odi_refund_amount', round((float)$this->get('odi_refund_amount') + $amount, 2));
+		$this->set('odi_refund_note', $note);
+		$this->set('odi_refund_time', 'now()');
+		$this->save();
+
+		$order = $this->get_order();
+		$order->refresh_refund_amount($order_charge_back);
+		$order->set('ord_refund_time', 'now()');
+		$order->save();
+		$this->settle_refund($by);
+	}
+
+	/**
 	 * A refund that may cover this line was recorded, on it or on its order.
 	 * The whole price back takes back what it bought: the ownerships (a
 	 * licence, a one-time product) and, bought once, the tier
-	 * (TierBilling::handleRefund()). A part refund leaves both, and a person
+	 * (TierBilling::settleRefund()). A part refund leaves both, and a person
 	 * can restore an ownership on the Ownership page.
 	 *
-	 * @param int|null $by the person who made the refund, for the change log
+	 * A refund only the order records (refund_unsettled()) is written on the
+	 * line too, in the same write: that says it is settled, so what a person
+	 * gives back afterwards stays (Order::settle_refunds()).
+	 *
+	 * @param int|null $by   the person who made the refund, for the change log
+	 * @param string   $note where a refund only the order records came from
 	 */
-	public function settle_refund(?int $by = null): void {
-		if ($this->refunded_in_full()) {
-			$this->revoke_ownerships();
+	public function settle_refund(?int $by = null, string $note = ''): void {
+		TierBilling::tellTierEnded((int)$this->get('odi_usr_user_id'), $this->take_back($by, $note));
+	}
+
+	/**
+	 * settle_refund() without a word to the member, for a caller whose own
+	 * transaction this is part of: it hands what is returned to
+	 * TierBilling::tellTierEnded() once that is committed.
+	 */
+	public function take_back(?int $by = null, string $note = ''): ?array {
+		if (!$this->refunded_in_full()) {
+			return null;
 		}
-		TierBilling::handleRefund($this, $by);
+		return DbConnector::transaction(function () use ($by, $note) {
+			if ($this->refund_unsettled()) {
+				$this->set('odi_refund_amount', $this->get('odi_price'));
+				$this->set('odi_refund_time', gmdate('Y-m-d H:i:s'));
+				if ($note !== '' && trim((string)$this->get('odi_refund_note')) === '') {
+					$this->set('odi_refund_note', $note);
+				}
+				$this->save();
+			}
+			$this->revoke_ownerships();
+			return TierBilling::settleRefund($this, $by);
+		});
+	}
+
+	/**
+	 * Whether all of this line's price went back and only the order says so: a
+	 * refund made at the payment provider, not acted on yet. Settling it
+	 * (settle_refund()) writes it on the line.
+	 */
+	public function refund_unsettled(): bool {
+		return $this->refunded_in_full()
+			&& round((float)$this->get('odi_refund_amount'), 2) < round((float)$this->get('odi_price'), 2);
 	}
 
 	/** Whether this line cost something and all of it has gone back. */
@@ -831,7 +888,7 @@ function get_order() {
 			if (empty($found['charge'])) {
 				throw new SystemDisplayableError((string)$found['reason']);
 			}
-			$left = $this->refundable_amount($found['charge']);
+			$left = $this->refundable_amount($found);
 			if ($left > 0) {
 				$result = $this->refund_payment($left, $note, true);
 				if ($result['cancel_error'] !== null) {

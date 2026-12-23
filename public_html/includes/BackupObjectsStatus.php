@@ -22,12 +22,13 @@
  *   same account   the file store and this site's backup target share an
  *                  access key, so losing that account loses both
  *
- * Everything is read from this machine: the file-blob table, the two upload
- * directories, held.json per profile, this site's history and two settings.
+ * Everything is read from this machine: the tables of the files and the mail that
+ * are offloaded, their places on disk, held.json per profile, this site's history and two settings.
  * Nothing here opens a network connection, so a page and the notice on every
  * admin page can afford it. Pure over what it reads: the same facts give the
  * same figures, and the test hooks hand the facts in.
  *
+ * @version 1.4 - offloaded mail is in the figures: the rows are the ones the backup lists (B564)
  * @version 1.3 - a held copy from before a file changed counts as lacking (BackupObjects::is_current(), B526)
  * @version 1.2 - recent(): the picture kept for RECENT_SECONDS, for the notice on every admin page
  * @version 1.1 - the file store's key is read from its target row (specs/storage_targets.md WP6)
@@ -44,7 +45,8 @@ class BackupObjectsStatus {
 
 	/**
 	 * Tests only. Any of:
-	 *   rows     callable() → [['name', 'size', 'paths' => [local paths the original may sit at]]]
+	 *   rows     callable() → [['name', 'size', 'paths' => [local paths the original may sit at]]]; 'length' where a
+	 *            size is not recorded: about how long it is, to be told
 	 *   enabled  the enabled profiles, as BackupProfile::enabled() would answer
 	 *   held     profile => (name => entry) | null, as BackupObjects::held_sets() would answer
 	 *   runs     profile => ['indexed' => ['time' => utc, 'label' => string] | null, 'last_success' => utc | null]
@@ -130,7 +132,7 @@ class BackupObjectsStatus {
 		foreach ($rows as $row) {
 			$name = (string)($row['name'] ?? '');
 			if ($name === '') { continue; }
-			$size = (int)($row['size'] ?? 0);
+			$size = (int)($row['length'] ?? $row['size'] ?? 0);
 			$out['total']['count']++;
 			$out['total']['bytes'] += $size;
 
@@ -331,27 +333,14 @@ class BackupObjectsStatus {
 	private static function rows() {
 		$out = array();
 		try {
-			$settings       = Globalvars::get_instance();
-			$restricted_dir = rtrim((string)$settings->get_setting('upload_dir'), '/');
-			$fast_dir       = dirname($restricted_dir) . '/static_files/uploads';
-			$db = DbConnector::get_instance()->get_db_link();
-			$st = $db->prepare('SELECT fbb_stored_name, fbb_size_bytes, fbb_is_private, fbb_sha256, fbb_sync_last_attempt FROM fbb_file_blobs WHERE fbb_storage_driver = ?');
-			$st->execute(array('cloud'));
-			while ($row = $st->fetch(PDO::FETCH_ASSOC)) {
-				$name = (string)$row['fbb_stored_name'];
-				$private = in_array($row['fbb_is_private'], array(true, 't', 'true', 1, '1'), true);
-				$own = $private ? $restricted_dir : $fast_dir;
-				$other = $private ? $fast_dir : $restricted_dir;
-				$out[] = array(
-					'name'  => $name,
-					'size'  => (int)$row['fbb_size_bytes'],
-					'since' => BlobStorageProfile::bytesSince($row['fbb_sha256'], $row['fbb_sync_last_attempt']),
-					'paths' => array($own . '/' . $name, $other . '/' . $name),
-				);
+			foreach (BackupObjects::cloud_objects() as $obj) {
+				$out[] = array('name' => $obj['name'], 'size' => $obj['size'], 'length' => $obj['length'] ?? $obj['size'],
+					'since' => $obj['since'], 'paths' => array($obj['original']));
 			}
 		} catch (\Throwable $e) {
 			error_log('BackupObjectsStatus: could not list offloaded files: ' . $e->getMessage());
 		}
 		return $out;
 	}
+
 }

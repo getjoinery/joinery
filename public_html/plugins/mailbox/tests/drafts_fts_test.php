@@ -31,10 +31,10 @@ require_once(PathHelper::getIncludePath('plugins/mailbox/includes/MailboxViewer.
 require_once(PathHelper::getIncludePath('plugins/mailbox/includes/MailboxDrafts.php'));
 require_once(PathHelper::getIncludePath('plugins/mailbox/includes/MailboxIndex.php'));
 
-if (!is_dir(MailboxIndex::SHM_DIR)) {
+if (MailboxIndex::workingDir() === null) {
 	// No tmpfs (unusual CI shape) — the index is /dev/shm-only, so skip cleanly.
 	section('refold queue');
-	harness_skip('refold queue', MailboxIndex::SHM_DIR . ' unavailable (no shm)');
+	harness_skip('refold queue', 'no in-memory store here');
 	harness_finish();
 	return;
 }

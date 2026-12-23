@@ -36,6 +36,7 @@
  *
  * Specified in strategy/object_free_window_store.md.
  *
+ * @version 1.7 - folder(): a folder of a caller's own beside the entries, for what has to be a file with a path (B43)
  * @version 1.6 - a read that a zeroing overtook (the old value's start, then zeros) is a replaced value, not a
  *                corrupt entry: get() reads the new file instead of logging a refusal and missing
  * @version 1.5 - the mount table is read from /proc/self/mounts: under ProcSubset=pid (the Postfix pipe) /proc/mounts
@@ -92,6 +93,8 @@ final class RamStore {
 		if ($path === null) {
 			return null;
 		}
+		$raw = '';
+		$st = array('ino' => 0);
 		for ($attempt = 0; ; $attempt++) {
 			$fh = @fopen($path, 'rb');
 			if ($fh === false) {
@@ -454,6 +457,27 @@ final class RamStore {
 	public static function defaultDirectory(): string {
 		$euid = function_exists('posix_geteuid') ? posix_geteuid() : getmyuid();
 		return '/dev/shm/joinery-' . $euid . '-' . self::siteHash();
+	}
+
+	/**
+	 * A folder of the caller's own in this store's directory (0700, this site's
+	 * and this process user's alone), for what has to be a file with a path: an
+	 * SQLite database. Null when there is no store. What it holds is no entry:
+	 * the sweep passes it by and nothing expires, so its maker removes it.
+	 */
+	public static function folder(string $name): ?string {
+		if (!preg_match('/^[a-z][a-z0-9_]{0,31}$/', $name)) {
+			throw new InvalidArgumentException('RamStore::folder: a name is lower-case letters, digits and _');
+		}
+		$dir = self::directory();
+		if (self::check($dir, true) !== null) {
+			return null;
+		}
+		$path = $dir . '/' . $name;
+		if (!file_exists($path) && !is_link($path)) {
+			@mkdir($path, 0700);
+		}
+		return is_dir($path) && !is_link($path) ? $path : null;
 	}
 
 	/**

@@ -35,6 +35,9 @@
  * names each cloud row as the object 'mailbox/{id}.eml' (BackupObjects), and
  * backupRow() is what a restore puts it back by.
  *
+ * @version 1.11 - an offloaded message says about how long it is, sealed or not (B564); writtenSince(): a copy
+ *                written after a time is not the one a clean-up is about (B587)
+ * @version 1.10 - holding(): a message's raw and its row change together, out of the offload's and the backup's way (B565)
  * @version 1.9.1 - read() checks what a file store answered against what it holds (B594): a raise that got an empty answer
  *                deleted the object, attachments and all
  * @version 1.9 - write() moves the whole copy into place, so a stop part way leaves the one that was there (B525); a backup
@@ -189,7 +192,7 @@ class RawMessageStore implements StorageProfile {
 			// offload brings it. Only an opened one is as long as the message.
 			'since'        => (string)$row['iem_raw_sync_last_attempt'],
 			'size'         => $row['iem_raw_sealed'] ? 0 : (int)$row['iem_size_bytes'],
-			'offloaded'    => (string)$row['iem_raw_sync_last_attempt'],
+			'length'       => (int)$row['iem_size_bytes'],
 		];
 	}
 
@@ -222,6 +225,16 @@ class RawMessageStore implements StorageProfile {
 	// =====================================================================
 	// Request-time byte I/O (per-consumer; not the engine's concern)
 	// =====================================================================
+
+	/**
+	 * Do $do while nothing offloads, backs up, brings home or releases this
+	 * message's raw copy: whoever writes or removes one that a row names, and
+	 * then says so on the row, does both in here. A stop in between leaves a row
+	 * that names the copy it had. Returns what $do returns.
+	 */
+	public static function holding(int $message_id, callable $do) {
+		return CloudOffloadEngine::holdingRow(self::TABLE, $message_id, $do);
+	}
 
 	/**
 	 * Write the raw to the LOCAL store and return the descriptor the caller
@@ -373,15 +386,31 @@ class RawMessageStore implements StorageProfile {
 	}
 
 	/**
-	 * Best-effort remove() (the message hard-delete hook): a copy that would
-	 * not go is logged as an orphan — the row is removed regardless.
+	 * remove() for a copy that message $message_id names no more, or is about to
+	 * be deleted with: never throws. An object its file store would not delete is
+	 * asked for again later (CloudStorageOrphan); a file that would not go is logged.
 	 */
-	public static function delete(array $raw): void {
+	public static function delete(array $raw, int $message_id): void {
+		$driver = (string)($raw['driver'] ?? '');
+		if ($driver !== 'local' && $driver !== 'cloud') {
+			return;
+		}
+		$remote_key = $driver === 'cloud' ? (string)($raw['remote_key'] ?? '') : '';
+		if ($remote_key !== '') {
+			$target_id = (int)($raw['target_id'] ?? 0);
+			CloudOffloadEngine::dropObjects(CloudStorageDriverFactory::forTarget($target_id), $target_id, [$remote_key], self::TABLE, $message_id);
+		}
+		if ((string)($raw['key'] ?? '') === '') {
+			return;   // no copy here
+		}
+		$path = self::localPathForKey((string)$raw['key']);
+		if ($driver === 'cloud' && !is_file($path)) {
+			return;   // in the file store alone
+		}
 		try {
-			self::remove($raw);
+			self::remove(['driver' => 'local'] + $raw);
 		} catch (RawMessageStoreException $e) {
-			error_log('CLOUD_STORAGE_ORPHAN: table=' . self::TABLE . ' target=' . (int)($raw['target_id'] ?? 0)
-				. ' keys=' . ((string)($raw['remote_key'] ?? '') ?: (string)($raw['key'] ?? '')) . ' (' . $e->getMessage() . ')');
+			error_log('[RawMessageStore] message ' . $message_id . ': ' . $e->getMessage());
 		}
 	}
 
@@ -395,24 +424,13 @@ class RawMessageStore implements StorageProfile {
 		if ((string)($raw['driver'] ?? '') !== 'cloud') {
 			return;
 		}
-		$lock = [CloudOffloadEngine::lockSpace(self::TABLE), $message_id];
-		$dblink = DbConnector::get_instance()->get_db_link();
-		$q = $dblink->prepare('SELECT CASE WHEN pg_try_advisory_lock(?, ?) THEN 1 ELSE 0 END');
-		$q->execute($lock);
-		if (!(int)$q->fetchColumn()) {
-			// An offload or a backup holds the row: an offload writes over it, or it stays, and is logged.
-			error_log('CLOUD_STORAGE_ORPHAN: table=' . self::TABLE . ' target=' . (int)$raw['target_id'] . ' keys=' . $raw['remote_key'] . ' (the row is locked)');
-			return;
-		}
-		try {
+		self::holding($message_id, function () use ($message_id, $raw) {
 			$row = (new self())->_row($message_id);
 			if (!$row || (string)$row['iem_raw_remote_key'] !== (string)$raw['remote_key']
 					|| (int)$row['iem_raw_bkt_backup_target_id'] !== (int)$raw['target_id']) {
-				self::delete(['key' => ''] + $raw);
+				self::delete(['key' => ''] + $raw, $message_id);
 			}
-		} finally {
-			$dblink->prepare('SELECT pg_advisory_unlock(?, ?)')->execute($lock);
-		}
+		});
 	}
 
 	/**
@@ -435,6 +453,22 @@ class RawMessageStore implements StorageProfile {
 		}
 		$cloud = CloudStorageDriverFactory::forTarget((int)($raw['target_id'] ?? 0));
 		return $cloud !== null && self::cloudCopyGone($cloud, $remote_key);
+	}
+
+	/**
+	 * Was the file at $path written after $time, as a row holds it? A file's time
+	 * is a whole second here: one written in the second of $time may have been
+	 * written after it, and counts as such.
+	 */
+	public static function writtenSince(string $path, string $time): bool {
+		clearstatcache(true, $path);
+		$written = $time !== '' ? @filemtime($path) : false;
+		if ($written === false) {
+			return false;
+		}
+		$q = DbConnector::get_instance()->get_db_link()->prepare("SELECT to_timestamp(?)::timestamp(6) >= date_trunc('second', ?::timestamp(6))");
+		$q->execute(array($written, $time));
+		return (bool)$q->fetchColumn();
 	}
 
 	/**

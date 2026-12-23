@@ -4,7 +4,7 @@
  * tier: test-db
  * env: dev-only
  * needs: []
- * alone: true   # the retention sweep it runs removes the search files in /dev/shm that no open window holds, another suite's too
+ * alone: true   # the retention sweep it runs removes the index files no row of its database names, so another suite's too
  */
 /**
  * Retention registry — the declarations that replaced twelve purge tasks
@@ -40,6 +40,7 @@
  * A sweep runs every rule the platform has, so the sweeps here run on the test
  * database and never on the site's own rows.
  *
+ * @version 1.3 - the mailbox's rule for writes that were stopped (B587)
  * @version 1.2 - on the test database; a window that is no whole number is refused by name
  * @version 1.1 - F: a class may declare several rules; rule ids are ids, not table names
  */
@@ -220,8 +221,8 @@ foreach ($rules as $rule_id => $rule) {
 	if ($rule['table'] === 'iem_inbound_email_messages') { $mailbox_rules[$rule_id] = $rule; }
 }
 if (PluginHelper::isPluginActive('mailbox')) {
-	check(count($mailbox_rules) === 2,
-		'stored mail declares two windows', implode(', ', array_keys($mailbox_rules)));
+	check(count($mailbox_rules) === 3,
+		'stored mail declares two windows, and a rule without one', implode(', ', array_keys($mailbox_rules)));
 
 	$windows = array();
 	foreach ($mailbox_rules as $rule) { $windows[] = $rule['policy']['window_setting']; }

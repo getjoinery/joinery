@@ -55,6 +55,9 @@
  * Nothing here prints a key or a credential; the index and every result carry
  * names, sizes and hashes of ciphertext only.
  *
+ * @version 1.9.3 - what the file store answers is checked against what it holds before it is stored (B595)
+ * @version 1.9.2 - a release holds each row and asks its record again before the local bytes go (B565); nothing is judged
+ *                  by file times any more
  * @version 1.9.1 - local bytes written after the offload are never released (B550); one process at a time decides on an
  *                  epoch, and its name always sorts after the one before (B561)
  * @version 1.9.0 - an object whose bytes changed is stored again: a held copy older than the object is not it
@@ -775,22 +778,6 @@ class BackupObjects {
 	}
 
 	/**
-	 * Was this file written after $time (as as_of() or a row says it)? A file's
-	 * time is a whole second here: one written in the second of $time may have
-	 * been written after it, and counts as such.
-	 */
-	public static function written_since(string $path, string $time): bool {
-		clearstatcache(true, $path);
-		$written = $time !== '' ? @filemtime($path) : false;
-		if ($written === false) {
-			return false;
-		}
-		$st = DbConnector::get_instance()->get_db_link()->prepare("SELECT to_timestamp(?)::timestamp(6) >= date_trunc('second', ?::timestamp(6))");
-		$st->execute(array($written, $time));
-		return (bool)$st->fetchColumn();
-	}
-
-	/**
 	 * Is what an entry holds still this object? An object whose bytes can change
 	 * under its name says since when they may be what they are ('since': its last
 	 * offload; '' for one that never changes), and an entry says as of when it
@@ -1314,8 +1301,7 @@ class BackupObjects {
 	 * Every offloaded blob, from every storage profile that can describe its
 	 * rows for backup. Each: id, name, original (the local path the original
 	 * occupies or would), paths (every local path original and variants use),
-	 * remote_key, content_type, visibility; since and size, for is_current();
-	 * offloaded, when the offload last touched it, for release_waiting().
+	 * remote_key, content_type, visibility; since and size, for is_current().
 	 */
 	public static function cloud_objects() {
 		if (isset(self::$test_hooks['enumerator'])) {
@@ -1382,14 +1368,19 @@ class BackupObjects {
 	 * here without waiting.
 	 */
 	public static function store_object(array $plan, array $epoch, array $obj, $source) {
-		$db = DbConnector::get_instance()->get_db_link();
-		$q = $db->prepare('SELECT pg_try_advisory_lock(:k1, :k2) AS got');
-		$space = CloudOffloadEngine::lockSpace((string)($obj['table'] ?? 'fbb_file_blobs'));
-		$q->execute(array(':k1' => $space, ':k2' => (int)$obj['id']));
-		$got = $q->fetch(PDO::FETCH_ASSOC);
-		if (empty($got['got'])) {
-			return null;
-		}
+		$stored = null;
+		CloudOffloadEngine::holdingFreeRow(self::table_of($obj), (int)$obj['id'], function () use (&$stored, $plan, $epoch, $obj, $source) {
+			$stored = self::store_held_object($plan, $epoch, $obj, $source);
+		});
+		return $stored;
+	}
+
+	/** The table a cloud object's row is in. */
+	private static function table_of(array $obj): string {
+		return (string)($obj['table'] ?? 'fbb_file_blobs');
+	}
+
+	private static function store_held_object(array $plan, array $epoch, array $obj, $source): array {
 		$tmp = self::tmp_dir($plan) . '/' . self::tmp_name((string)$obj['name']) . self::OBJECT_SUFFIX;
 		try {
 			$enc = self::encrypt_file($source, $tmp, $epoch['data_key']);
@@ -1410,8 +1401,6 @@ class BackupObjects {
 			return array('epoch' => $epoch['id'], 'bytes' => (int)$enc['bytes'], 'sha256' => $enc['sha256']);
 		} finally {
 			@unlink($tmp);
-			$u = $db->prepare('SELECT pg_advisory_unlock(:k1, :k2)');
-			$u->execute(array(':k1' => $space, ':k2' => (int)$obj['id']));
 		}
 	}
 
@@ -1528,7 +1517,11 @@ class BackupObjects {
 		return hash('sha256', (string)$name);
 	}
 
-	/** Bring one original down from the file store its row records. */
+	/**
+	 * Bring one original down from the file store its row records, checked
+	 * against what the store says it holds: once kept, the backup's copy is
+	 * taken for current by its time and not looked at again.
+	 */
 	private static function fetch_from_store(array $obj, $sink) {
 		if (isset(self::$test_hooks['catchup'])) {
 			$driver = self::$test_hooks['catchup'];
@@ -1538,10 +1531,7 @@ class BackupObjects {
 		if (!$driver) {
 			throw new BackupObjectsException('no local copy, and no driver for the file store its record names');
 		}
-		$driver->get((string)$obj['remote_key'], $sink);
-		if (!is_file($sink)) {
-			throw new BackupObjectsException('the file store returned nothing for ' . $obj['remote_key']);
-		}
+		CloudOffloadEngine::fetch($driver, (string)$obj['remote_key'], $sink);
 		@chmod($sink, 0600);
 	}
 
@@ -1578,11 +1568,11 @@ class BackupObjects {
 	 * End of a run: release the local bytes of every cloud blob that every
 	 * enabled profile now holds. Returns how many blobs were released.
 	 *
-	 * Not of one whose file was written after its offload: it is being brought
-	 * home or changed, its row does not say so yet, and those bytes are the only
-	 * ones there are.
+	 * Each row is held and read again first: one that is being brought home or
+	 * changed is left alone, and one that came home keeps its bytes, which are
+	 * the only ones there are.
 	 *
-	 * @param array $objects cloud_objects() as they are now, not as a run found them hours ago
+	 * @param array $objects cloud_objects()
 	 */
 	public static function release_waiting(array $objects, array $enabled, $base_dir) {
 		if (!$objects) {
@@ -1595,16 +1585,56 @@ class BackupObjects {
 			foreach (($obj['paths'] ?? array()) as $p) {
 				if (is_file($p)) { $present = true; break; }
 			}
-			if (!$present || !self::may_release($sets, $enabled, (string)$obj['name'], $obj)
-					|| self::written_since((string)($obj['original'] ?? ''), (string)($obj['offloaded'] ?? ''))) {
+			if (!$present) {
 				continue;
 			}
-			foreach ($obj['paths'] as $p) {
-				if (is_file($p)) { @unlink($p); }
-			}
-			$released++;
+			CloudOffloadEngine::holdingFreeRow(self::table_of($obj), (int)$obj['id'], function () use ($obj, $sets, $enabled, &$released) {
+				$obj = self::as_it_is($obj);
+				if ($obj === null || !self::may_release($sets, $enabled, (string)$obj['name'], $obj) || !self::store_has_this($obj)) {
+					return;
+				}
+				foreach ($obj['paths'] as $p) {
+					if (is_file($p)) { @unlink($p); }
+				}
+				$released++;
+			});
 		}
 		return $released;
+	}
+
+	/**
+	 * Does the file store hold an object as long as the local copy that is about
+	 * to go? Asked of one whose bytes can change under its name only: a mail
+	 * lowered by an earlier release has the opened copy here, and the store the
+	 * sealed one that nobody can open any more.
+	 */
+	private static function store_has_this(array $obj): bool {
+		if ((string)($obj['since'] ?? '') === '' || !is_file((string)$obj['original'])) {
+			return true;
+		}
+		try {
+			$driver = self::$test_hooks['catchup'] ?? CloudStorageDriverFactory::forTarget((int)$obj['target_id']);
+			$head = $driver ? $driver->head((string)$obj['remote_key']) : null;
+		} catch (\Throwable $e) {
+			return false;
+		}
+		return $head !== null && (int)$head['size'] === filesize((string)$obj['original']);
+	}
+
+	/** A cloud object as its row describes it at this moment, or null when it is not in the file store any more. */
+	private static function as_it_is(array $obj): ?array {
+		if (isset(self::$test_hooks['enumerator'])) {
+			foreach (self::cloud_objects() as $now) {
+				if ($now['name'] === $obj['name']) { return $now; }
+			}
+			return null;
+		}
+		foreach (StorageProfileRegistry::present() as $profile) {
+			if ($profile->table() === self::table_of($obj) && method_exists($profile, 'backupObject')) {
+				return $profile->backupObject((int)$obj['id']);
+			}
+		}
+		return null;
 	}
 
 	/**

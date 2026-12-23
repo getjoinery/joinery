@@ -13,6 +13,7 @@
  * new offloads go to; Older file stores lists the stores still serving files,
  * with Move files and, once empty, Delete.
  *
+ * @version 3.3 - says how many old copies a store would not delete, and what it answered
  * @version 3.2 - the long button wraps on a phone
  * @version 3.1 - an older store that does not answer says so, and its key is replaced on its own row
  * @version 3.0 - the file store is a target row (specs/storage_targets.md WP6): the shared target form,
@@ -119,6 +120,13 @@ if (!empty($health['sync_task']) && $health['sync_task']['is_active'] && $health
 }
 if ((int)$c['stuck'] > 0) {
 	$problem('<strong>' . $files($c['stuck']) . ' failed to move 5 or more times.</strong> Retry below.');
+}
+if ($orphans['refused'] > 0) {
+	$n = $orphans['refused'];
+	$problem('<strong>' . number_format($n) . ' old ' . ($n === 1 ? 'copy' : 'copies') . ' could not be deleted from a file store.</strong> '
+		. 'No file here uses ' . ($n === 1 ? 'it' : 'them') . ', but ' . ($n === 1 ? 'it still holds' : 'they still hold') . ' what a file held before it was deleted, sealed, made public or moved. '
+		. 'The store is asked again every hour. Its last answer: ' . htmlspecialchars($orphans['error'] !== '' ? $orphans['error'] : 'none')
+		. ' If its key may not delete, use one that may.');
 }
 if ((int)$c['missing'] > 0) {
 	// Nothing to retry: the bytes were gone before the bucket was set up.

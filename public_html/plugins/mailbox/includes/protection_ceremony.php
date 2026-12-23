@@ -30,6 +30,7 @@
  * caller-scoped, since unsealing needs each holder's own unlock window —
  * and mailbox_lowering_receipt_render() is the downgrade's receipt card.
  *
+ * @version 2.21 - the backlog also counts a sealed message some of whose files a stopped lowering may have opened (B573)
  * @version 2.20 - the backlog also counts a sealed message with an attachment that is not (B585)
  * @version 2.19 - a raise's counts include the messages in Trash, which it seals too
  * @version 2.18 - mailbox_protection_plain_count(): what a mailbox holds in the clear, whatever its level
@@ -408,13 +409,15 @@ function mailbox_protection_first_failure(array $rows): string {
 
 /**
  * SQL: a message the seal pass owes work, written once so the pass, the
- * backlog count and the Setup tab cannot disagree. It is not sealed yet, or it
+ * backlog count and the Setup tab cannot disagree. It is not sealed yet; or it
  * is while the raw copy it was stored with, or the file of an attachment, is
- * not. A pending-parse row is neither: the relay sealed it.
+ * not; or a lowering that stopped may have left files of it open. A
+ * pending-parse row is none of these: the relay sealed it.
  */
 function mailbox_protection_unsealed_sql(string $tbl): string {
 	return "({$tbl}.iem_pending_parse = false AND ({$tbl}.iem_content_sealed = false OR "
-		. mailbox_protection_plain_raw_sql($tbl) . ' OR ' . mailbox_protection_plain_files_sql($tbl) . "))";
+		. mailbox_protection_plain_raw_sql($tbl) . ' OR ' . mailbox_protection_plain_files_sql($tbl)
+		. ' OR ' . mailbox_protection_half_lowered_sql($tbl) . "))";
 }
 
 /** SQL: a sealed message with an attachment whose file is not sealed (InboundEmailMessage::sealPlainAttachments()). */
@@ -423,6 +426,12 @@ function mailbox_protection_plain_files_sql(string $tbl): string {
 		SELECT 1 FROM ima_inbound_message_attachments pfa JOIN fil_files pff ON pff.fil_file_id = pfa.ima_fil_file_id
 		 WHERE pfa.ima_iem_inbound_email_message_id = {$tbl}.iem_inbound_email_message_id
 		   AND pfa.ima_is_sealed = false AND pff.fil_content_sealed = false))";
+}
+
+/** SQL: a sealed message some of whose files a lowering may have opened (InboundEmailMessage::settleStoppedLowering()). */
+function mailbox_protection_half_lowered_sql(string $tbl): string {
+	return "({$tbl}.iem_content_sealed = true AND {$tbl}.iem_unseal_attempt_time IS NOT NULL
+		AND NOT " . InboundEmailMessage::mailKeySql("{$tbl}.iem_sealed_key") . ")";
 }
 
 /** SQL: a sealed message whose stored raw copy is not sealed. */

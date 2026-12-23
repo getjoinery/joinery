@@ -46,6 +46,7 @@
  * it is handed; the two test hooks stand in for the file bucket and the
  * placement so a suite can run against scratch.
  *
+ * @version 1.6 - a file is brought home under the row lock everything else takes (CloudOffloadEngine::holdingFreeRow(), B565)
  * @version 1.5 - survey() takes which epochs a key was just had for, so files that can be opened are named before all
  *                that cannot, on the first survey too and across every page signed from it
  * @version 1.4 - a file with no key counts towards giving up, and is tried after every file that has one: a run of such
@@ -781,30 +782,22 @@ class BackupObjectRestore {
 		$db = DbConnector::get_instance()->get_db_link();
 		$id = (int)$row['id'];
 		$profile = $row['profile'];
-		$got = false;
-		for ($i = 0; $i < self::ROW_LOCK_TRIES; $i++) {
-			$q = $db->prepare('SELECT pg_try_advisory_lock(:k1, :k2) AS got');
-			$q->execute(array(':k1' => CloudOffloadEngine::lockSpace($profile->table()), ':k2' => $id));
-			$lock = $q->fetch(PDO::FETCH_ASSOC);
-			$q->closeCursor();
-			if (!empty($lock['got'])) { $got = true; break; }
-			sleep(1);
-		}
-		if (!$got) {
-			throw new BackupObjectRestoreException('offloaded file ' . $row['label']
-				. ' is being handled by the offload tick; run this again in a moment');
-		}
-		try {
+		$to_local = function () use ($db, $id, $profile) {
 			$u = $db->prepare("UPDATE {$profile->table()} SET {$profile->driverColumn()} = 'local',"
 				. " {$profile->targetColumn()} = NULL, {$profile->remoteKeyColumn()} = NULL,"
 				. " {$profile->failedCountColumn()} = 0, {$profile->lastAttemptColumn()} = now()"
 				. " WHERE {$profile->pkeyColumn()} = ? AND {$profile->driverColumn()} = 'cloud'");
 			$u->execute(array($id));
 			$u->closeCursor();
-		} finally {
-			$un = $db->prepare('SELECT pg_advisory_unlock(:k1, :k2)');
-			$un->execute(array(':k1' => CloudOffloadEngine::lockSpace($profile->table()), ':k2' => $id));
-			$un->closeCursor();
+		};
+		$done = false;
+		for ($i = 0; $i < self::ROW_LOCK_TRIES && !$done; $i++) {
+			if ($i > 0) { sleep(1); }
+			$done = CloudOffloadEngine::holdingFreeRow($profile->table(), $id, $to_local);
+		}
+		if (!$done) {
+			throw new BackupObjectRestoreException('offloaded file ' . $row['label']
+				. ' is being handled by the offload tick; run this again in a moment');
 		}
 	}
 

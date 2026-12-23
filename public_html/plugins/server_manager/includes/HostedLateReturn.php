@@ -28,6 +28,8 @@
  * on the next watch. A site still suspended is refused: Unsuspend first; so
  * is one whose removal is under way on its host, and one already starting.
  *
+ * @version 1.2 - a site whose buyer changed plan is paid by the newer line (CustomerCloudProvision::paying_line()), and is
+ *                brought back on it without moving its order; that line is not free for another of the buyer's sites
  * @version 1.1 - reads the paying line through CustomerCloudProvision::local_order_item(), never another store's id (hosting_after_purchase B11)
  * @version 1.0
  */
@@ -75,7 +77,7 @@ class HostedLateReturn {
 
 	/** The line that pays for the site now, or null. */
 	public static function paying_line(CustomerCloudProvision $provision): ?OrderItem {
-		$own = $provision->local_order_item();
+		$own = $provision->paying_line();
 		$own_id = $own !== null ? (int)$own->key : 0;
 		if ($own && $own->key && self::pays($own)) {
 			return $own;
@@ -89,8 +91,9 @@ class HostedLateReturn {
 			if ((int)$line->key === $own_id || !self::pays($line)) {
 				continue;
 			}
+			// Taken by the site it bought, or by one its buyer's plan change moved to it.
 			$taken = new MultiCustomerCloudProvision(array('cvp_external_order_item_id' => (int)$line->key, 'deleted' => false));
-			if (count($taken) === 0) {
+			if (count($taken) === 0 && HostedTrial::for_order_item((int)$line->key) === null) {
 				$found[] = $line;
 			}
 		}
@@ -198,7 +201,8 @@ class HostedLateReturn {
 		$host_node = JobCommandBuilder::decommission_host_node_for($node);
 		$steps = array();
 
-		if ((int)$paying->key !== (int)$provision->get('cvp_external_order_item_id')) {
+		$own = $provision->paying_line();
+		if ($own === null || (int)$paying->key !== (int)$own->key) {
 			$steps[] = 'Moved it from order line #' . (int)$provision->get('cvp_external_order_item_id')
 				. ' to the subscription that pays for it now (order ' . (int)$paying->get('odi_ord_order_id') . ').';
 			$provision->set('cvp_external_order_item_id', (int)$paying->key);

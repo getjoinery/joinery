@@ -867,9 +867,10 @@ Two facts about the window store these checks guard:
   site's socket, and cannot take the key; a pool-held window gives it the
   key.
 
-The mailbox search index's working copy in `/dev/shm` (a 1777 tmpfs every
-local account can list) is created 0600 before its first write, at both of
-its creation points, and `VaultCrypto::openFieldFile()` makes its plaintext
+The mailbox search index's working copy lies in a folder of the site's own
+`RamStore` directory (`RamStore::folder()`: 0700, one per site and process
+user), so two sites of one machine never open each other's. It is created
+0600 before its first write, at both of its creation points, and `VaultCrypto::openFieldFile()` makes its plaintext
 temp file private before the first decrypted byte lands.
 
 ## The lock chip

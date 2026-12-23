@@ -980,6 +980,27 @@ class StripeHelper {
 		return $charge;
 	}
 	
+	/**
+	 * All that has gone back on $charge, in the currency's smallest unit:
+	 * refunded, and lost to chargebacks. Stripe counts the two apart: a charge's
+	 * amount_refunded says nothing of a dispute, only its disputed flag that
+	 * there was one. Asks Stripe for the disputes of a charge that had any.
+	 */
+	public function amount_gone_back($charge): int {
+		$back = (int)$charge->amount_refunded;
+		if (!empty($charge->disputed)) {
+			foreach ($this->get_disputes((string)$charge->id) as $dispute) {
+				if ((string)$dispute->status === 'lost') { $back += (int)$dispute->amount; }
+			}
+		}
+		return min((int)$charge->amount, $back);
+	}
+
+	/** The disputes there have been on a charge. */
+	protected function get_disputes(string $charge_id): iterable {
+		return $this->client()->disputes->all(array('charge' => $charge_id, 'limit' => 100))->data;
+	}
+
 	public function get_charges($params){
 		$charges = $this->client()->charges->all($params);
 		return $charges;
@@ -1049,6 +1070,12 @@ class StripeHelper {
 		return false;
 	}
 	
+	/**
+	 * Read the order's charge and keep what went back on it (amount_gone_back())
+	 * on the order. Called on a page view, so it records and takes nothing back: that
+	 * is the webhook's (Order::money_went_back()), or a person's, on the order
+	 * page, where a line this leaves unsettled says so (OrderItem::refund_unsettled()).
+	 */
 	public function update_order_refund_amount_from_stripe($order){
 		if($order->get('ord_test_mode')){
 			if(!$this->test_mode){
@@ -1066,19 +1093,18 @@ class StripeHelper {
 		// a refused call) leaves the stored total as it is.
 		try {
 			$charge = $this->get_charge_from_order($order);
-		} catch (StripeHelperException $e) {
+			$back = $charge ? $this->amount_gone_back($charge) : 0;
+		} catch (StripeHelperException | \Stripe\Exception\ExceptionInterface $e) {
 			return false;
 		}
 		if (!$charge) {
 			return false;
 		}
 
-		if($charge->amount_refunded){
-			//print_r($charge->refunds);
-			//$order->set('ord_refund_time', 'now()');
-			$order->refresh_refund_amount($charge->amount_refunded/100);
+		if ($back > 0) {
+			$order->refresh_refund_amount($back / 100);
 
-			// The refund total Stripe just reported, folded in on the order page's view.
+			// The total Stripe just reported, folded in on the order page's view.
 			SystemBase::server_initiated_write(function () use ($order) { $order->save(); });
 	
 		}	
@@ -1093,8 +1119,9 @@ class StripeHelper {
 	 * order's own charge (ord_stripe_charge_id, or the charge of
 	 * ord_stripe_payment_intent_id).
 	 *
-	 * @return array ['charge' => \Stripe\Charge, 'is_order_charge' => bool,
-	 *         'what' => what is being refunded, for the page] or
+	 * @return array ['charge' => \Stripe\Charge, 'gone_back' => what went back
+	 *         on it so far, in cents (amount_gone_back()), 'is_order_charge' =>
+	 *         bool, 'what' => what is being refunded, for the page] or
 	 *         ['charge' => null, 'reason' => why there is nothing to refund here]
 	 * @throws StripeHelperException when Stripe cannot be asked.
 	 */
@@ -1117,8 +1144,10 @@ class StripeHelper {
 				if (!$charge_id) {
 					return array('charge' => null, 'reason' => 'The subscription\'s latest invoice has no payment to refund (a trial, or not paid yet).');
 				}
+				$charge = $this->get_charge($charge_id);
 				return array(
-					'charge' => $this->get_charge($charge_id),
+					'charge' => $charge,
+					'gone_back' => $this->amount_gone_back($charge),
 					'is_order_charge' => false,
 					'what' => 'the subscription\'s latest payment (invoice ' . ($invoice->number ?: $invoice->id)
 						. ', ' . gmdate('Y-m-d', (int)$invoice->created) . ')',
@@ -1132,6 +1161,7 @@ class StripeHelper {
 			else if ($order->get('ord_stripe_payment_intent_id')) {
 				$charge = $this->get_charge_from_payment_intent($order->get('ord_stripe_payment_intent_id'));
 			}
+			$back = $charge ? $this->amount_gone_back($charge) : 0;
 		}
 		catch (\Stripe\Exception\ExceptionInterface $e) {
 			throw new StripeHelperException($e->getMessage(), 0, $e);
@@ -1139,7 +1169,7 @@ class StripeHelper {
 		if (!$charge) {
 			return array('charge' => null, 'reason' => 'This order has no Stripe card payment to refund.');
 		}
-		return array('charge' => $charge, 'is_order_charge' => true, 'what' => 'the order\'s card payment');
+		return array('charge' => $charge, 'gone_back' => $back, 'is_order_charge' => true, 'what' => 'the order\'s card payment');
 	}
 
 	/**
@@ -1373,6 +1403,19 @@ class StripeHelper {
 			}
 		}
 		return true;
+	}
+
+	/** The line a tier change put in this one's place, which its subscription pays for now; null when none did. */
+	public static function replacing_line($line): ?OrderItem {
+		if (!self::line_was_replaced($line)) {
+			return null;
+		}
+		foreach (self::subscription_current_lines((string)$line->get('odi_stripe_subscription_id')) as $current) {
+			if (TierBilling::lineGrantsTier($current)) {
+				return $current;
+			}
+		}
+		return null;
 	}
 
 	/**
@@ -1999,7 +2042,7 @@ class StripeHelper {
 		}
 
 
-		//FIND AN ACTIVE PRICE OF THIS PRODUCT AT THIS AMOUNT, INTERVAL AND TRIAL
+		//FIND AN ACTIVE PRICE OF THIS PRODUCT AT THIS AMOUNT, CURRENCY, INTERVAL AND TRIAL
 		$stripe_prices = $this->client()->prices->all([
 			'product' => $stripe_product_id,
 			'active' => 'true',
@@ -2009,7 +2052,8 @@ class StripeHelper {
 	
 		$found_price = NULL;
 		foreach ($stripe_prices->autoPagingIterator() as $stripe_price) {
-			if((int)$stripe_price->unit_amount !== $amount_cents){
+			if((int)$stripe_price->unit_amount !== $amount_cents
+					|| strcasecmp((string)$stripe_price->currency, (string)$currency_code) !== 0){
 				continue;
 			}
 			if($interval){

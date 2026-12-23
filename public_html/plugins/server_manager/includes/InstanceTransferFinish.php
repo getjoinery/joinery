@@ -24,6 +24,8 @@
  * Nothing on the box changes and our agent stays (D2): the node carries on as
  * a bring-your-own-cloud node until its customer says otherwise.
  *
+ * @version 1.11 - the line cancelled, and the day paid to, are those of the line that pays for the site now, which a
+ *                 plan change moves
  * @version 1.10 - a moved site's sending domain says verified only when it is: one still waiting for its buyer's
  *                records was called verified, and nobody asked the provider again
  * @version 1.9 - let_go_node() answers for an unasked goodbye the machine said before it (plane:agent_left_unasked)
@@ -143,7 +145,7 @@ class InstanceTransferFinish {
 		if ($item_id <= 0) {
 			return true;
 		}
-		$item = $provision->local_order_item();
+		$item = $provision->paying_line();
 		if ($item === null) {
 			self::add_todo($row, 'Cancel the hosting subscription for order item #' . $item_id
 				. ' in the store that sold it (it is not on this site). Immediately, no refund.');
@@ -156,7 +158,7 @@ class InstanceTransferFinish {
 		try {
 			$item->cancel_subscription_by_system('immediate');
 		} catch (Throwable $e) {
-			self::add_todo($row, 'The hosting subscription (order item #' . $item_id . ') could not be cancelled: '
+			self::add_todo($row, 'The hosting subscription (order item #' . (int)$item->key . ') could not be cancelled: '
 				. $e->getMessage() . ' Cancel it by hand: immediately, no refund.');
 		}
 		return true;
@@ -175,7 +177,7 @@ class InstanceTransferFinish {
 			$failed = trim((string)$trial->get('htr_payment_failed_time'));
 			return array($failed !== '' ? $failed : gmdate('Y-m-d H:i:s'), '');
 		}
-		$item = $provision->local_order_item();
+		$item = $provision->paying_line();
 		if ($item !== null) {
 			$end = trim((string)$item->get('odi_subscription_period_end'));
 			if ($end !== '') {

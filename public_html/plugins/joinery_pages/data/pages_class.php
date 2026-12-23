@@ -252,6 +252,11 @@ class Page extends SystemBase {	public static $prefix = 'pag';
 		parent::save($debug);
 	}
 
+	/** Its saved versions go with it. */
+	function permanent_delete($debug = false) {
+		return ContentVersion::delete_with(ContentVersion::TYPE_PAGE, $this->key, function () use ($debug) { return parent::permanent_delete($debug); }, $debug);
+	}
+
 }
 
 class MultiPage extends SystemMultiBase {

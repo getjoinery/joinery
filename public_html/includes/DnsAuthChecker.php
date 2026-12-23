@@ -8,6 +8,7 @@
  * Lookups go through DnsResolver — the single raw-DNS chokepoint — so this
  * class is fully unit-testable via DnsResolver::setBackend().
  *
+ * @version 1.7 - parentDmarc(): a parent's record is found under a suffix of two names too (example.me.uk)
  * @version 1.6 - hasPublicKey(): a revoked or keyless DKIM record is not a signing key
  * @version 1.5 - governingDmarc() and dmarcForSubdomain(): a subdomain with no DMARC record is under its parent domain's
  * @version 1.4 - on hosted mail (a key name the management node told the site) a missing SPF record is
@@ -254,30 +255,70 @@ class DnsAuthChecker {
 
 	/**
 	 * The DMARC record that governs mail From $domain: its own, or, when it
-	 * publishes none, its organisational domain's, which every name under it
-	 * follows.
+	 * publishes none, the one it follows from above (parentDmarc()).
 	 *
 	 * @return array{record:string, at:string, inherited:bool} record '' when neither publishes one
-	 * @throws DnsLookupException when a lookup fails before a record is found
+	 * @throws DnsLookupException when a lookup fails before that is known
 	 */
 	public static function governingDmarc(string $domain): array {
 		$domain = strtolower(rtrim(trim($domain), '.'));
-		foreach (array_unique(array($domain, self::organisationalDomain($domain))) as $name) {
-			foreach (DnsResolver::getTxt('_dmarc.' . $name) as $txt) {
-				$txt = trim((string)$txt);
-				if (stripos($txt, 'v=DMARC1') === 0) {
-					return array('record' => $txt, 'at' => $name, 'inherited' => $name !== $domain);
-				}
+		$own = self::firstDmarc(DnsResolver::getTxt('_dmarc.' . $domain));
+		if ($own !== '') {
+			return array('record' => $own, 'at' => $domain, 'inherited' => false);
+		}
+		$parent = self::parentDmarc($domain);
+		return $parent + array('inherited' => $parent['record'] !== '');
+	}
+
+	/**
+	 * The DMARC record a name with none of its own follows: its organisation's,
+	 * published at the shortest name above it that has one (RFC 9989 4.10). A
+	 * registry's own record is not an organisation's: not one that says so
+	 * (psd=y), nor one on a suffix organisationalDomain() knows (gov.uk has
+	 * one). psd=n says the organisation ends there.
+	 *
+	 * @param callable|null $txt_at fn(string $name): string[] the TXT records at
+	 *        a name; DnsResolver::getTxt() when not given
+	 * @return array{record:string, at:string} both '' when none is published above
+	 * @throws DnsLookupException when a lookup fails
+	 */
+	public static function parentDmarc(string $domain, ?callable $txt_at = null): array {
+		$labels = explode('.', strtolower(rtrim(trim($domain), '.')));
+		$fewest = count(explode('.', self::organisationalDomain($domain)));
+		$found = array('record' => '', 'at' => '');
+		while (count($labels) > $fewest) {
+			array_shift($labels);
+			$name = implode('.', $labels);
+			$record = self::firstDmarc($txt_at ? $txt_at('_dmarc.' . $name) : DnsResolver::getTxt('_dmarc.' . $name));
+			$is_suffix = preg_match('/;\s*psd\s*=\s*([yn])/i', $record, $m) ? strtolower($m[1]) : '';
+			if ($is_suffix === 'y') {
+				break;
+			}
+			if ($record !== '') {
+				$found = array('record' => $record, 'at' => $name);
+			}
+			if ($is_suffix === 'n') {
+				break;
 			}
 		}
-		return array('record' => '', 'at' => '', 'inherited' => false);
+		return $found;
+	}
+
+	/** The first v=DMARC1 record in a TXT record set, or ''. */
+	public static function firstDmarc(array $txt): string {
+		foreach ($txt as $t) {
+			if (stripos(ltrim((string)$t), 'v=DMARC1') === 0) {
+				return trim((string)$t);
+			}
+		}
+		return '';
 	}
 
 	/**
 	 * A parent domain's DMARC record written as a subdomain's own, carrying the
 	 * policy the subdomain is under: sp, where the parent set one, becomes p, and
-	 * sp and np (which only a parent's record uses) are left out. Every other
-	 * tag is kept as written. '' gives ''.
+	 * sp and np (which only a parent's record uses) and psd (which says what the
+	 * parent is) are left out. Every other tag is kept as written. '' gives ''.
 	 */
 	public static function dmarcForSubdomain(string $record): string {
 		$tags = array();
@@ -296,7 +337,7 @@ class DnsAuthChecker {
 		if (isset($tags['sp'])) {
 			$tags['p'] = $tags['sp'];
 		}
-		unset($tags['sp'], $tags['np']);
+		unset($tags['sp'], $tags['np'], $tags['psd']);
 		$out = array();
 		foreach ($tags as $k => $v) { $out[] = $k . '=' . $v; }
 		return implode('; ', $out);

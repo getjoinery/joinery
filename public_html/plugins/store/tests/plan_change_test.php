@@ -31,6 +31,8 @@
  *    promises no refund, because it makes none.
  *  - **A link changes no plan** (B426): only the page's own buttons, which are
  *    POSTs, cancel or change one, or ask Stripe to.
+ *  - **The day a changed plan is paid to is stored in UTC** (B558), whatever
+ *    PHP's zone is.
  *
  * Stripe is a stand-in HTTP client. Every row is made inside one transaction
  * and rolled back.
@@ -177,7 +179,7 @@ function pc_version(Product $p, string $period, string $price, PcStripe $stripe,
 	$v->load();
 	$id = 'price_pc_' . $v->key;
 	$stripe->prices[$id] = array('id' => $id, 'object' => 'price', 'product' => $p->get('pro_stripe_product_id'),
-		'unit_amount' => (int)round((float)$price * 100), 'active' => true, 'recurring' => array('interval' => $period, 'interval_count' => 1, 'trial_period_days' => null));
+		'unit_amount' => (int)round((float)$price * 100), 'currency' => strtolower((string)Globalvars::get_instance()->get_setting('site_currency')), 'active' => true, 'recurring' => array('interval' => $period, 'interval_count' => 1, 'trial_period_days' => null));
 	return $v;
 }
 
@@ -255,7 +257,18 @@ foreach (array('a retired version' => $high_retired, 'another product\'s version
 	$said = change_tier_logic(array('action' => 'upgrade', 'product_id' => (int)$high_product->key, 'product_version_id' => (int)$wrong->key))->data['error_message'] ?? '';
 	check(strpos($said, 'not for sale') !== false && count(pc_lines($buyer)) === 1, $what . ' is refused', $said);
 }
-$done = change_tier_logic(array('action' => 'upgrade', 'product_id' => (int)$high_product->key, 'product_version_id' => (int)$high_month->key));
+/** $change made on a server whose PHP is in another zone; Stripe's plan runs 30 days. How far the stored end is from it, in seconds. */
+$end_off = function ($user, callable $change): int {
+	$zone = date_default_timezone_get();
+	date_default_timezone_set('America/New_York');
+	try { $change(); } finally { date_default_timezone_set($zone); }
+	$newest = (new MultiOrderItem(array('user_id' => (int)$user->key), array('order_item_id' => 'DESC')))->first();
+	return abs(strtotime($newest->get('odi_subscription_period_end') . ' UTC') - (time() + 30 * 86400));
+};
+$off = $end_off($buyer, function () use (&$done, $high_product, $high_month) {
+	$done = change_tier_logic(array('action' => 'upgrade', 'product_id' => (int)$high_product->key, 'product_version_id' => (int)$high_month->key));
+});
+check($off < 300, 'an upgrade stores the day it is paid to in UTC', $off . ' s off');
 $now = pc_lines($buyer);
 check(empty($done->data['error_message']) && $now[0] === array((int)$high_product->key, (int)$high_month->key, 9.0, 'active'),
 	'the new line is the monthly version at its own price', json_encode(array($done->data['error_message'] ?? null, $now)));
@@ -479,7 +492,7 @@ $low_month->save();
 $moves = 0;
 /** The plan $plan moved to Low, on the page or by Stripe's own event, by a member with $also; returns array(the tier left, the line's product, what the page said). */
 $moved_to_low = function (string $how, Product $plan, SubscriptionTier $held, ?Product $also, array $also_fields)
-	use ($run, $once, $stripe, $low_product, $low_month, &$moves) {
+	use ($run, $once, $stripe, $low_product, $low_month, $end_off, &$moves) {
 	$user = make_user_row('pc-move-' . ++$moves . '-' . $run);
 	pc_as($user);
 	if ($also) { pc_line($user, $also, $also_fields); }
@@ -490,9 +503,12 @@ $moved_to_low = function (string $how, Product $plan, SubscriptionTier $held, ?P
 	$stripe->items = array('si_plan' => end($of_plan));
 	$stripe->schedule = null;
 	$said = '';
+	$off = 0;
 	if ($how === 'page') {
 		harness_set_setting_mem('subscription_downgrade_timing', 'immediate');
-		$done = change_tier_logic(array('action' => 'downgrade', 'product_id' => (int)$low_product->key));
+		$off = $end_off($user, function () use (&$done, $low_product) {
+			$done = change_tier_logic(array('action' => 'downgrade', 'product_id' => (int)$low_product->key));
+		});
 		harness_set_setting_mem('subscription_downgrade_timing', 'end_of_period');
 		$said = (string)($done->data['error_message'] ?? '') . (string)($done->data['success_message'] ?? '');
 	} else {
@@ -506,13 +522,14 @@ $moved_to_low = function (string $how, Product $plan, SubscriptionTier $held, ?P
 						'price' => $stripe->prices['price_pc_' . $low_month->key]))))))), new StripeHelper());
 		} finally { SystemBase::$allow_get_mutation = false; }
 	}
-	return array(pc_tier_of($user), pc_lines($user)[0][0], $said);
+	return array(pc_tier_of($user), pc_lines($user)[0][0], $said, $off);
 };
 foreach (array('page' => 'on the page', 'event' => 'by Stripe') as $how => $where) {
 	$sent = array();
 	$got = $moved_to_low($how, $mid_product, $high, $high_product, $once);
 	check($got[0] === (int)$high->key && $got[1] === (int)$low_product->key, "a plan lowered $where leaves the higher tier bought once", json_encode($got));
 	if ($how === 'page') {
+		check($got[3] < 300, 'and stores the day the new plan is paid to in UTC', $got[3] . ' s off');
 		check(strpos($got[2], 'You keep ' . $high->get('sbt_display_name')) !== false && count($sent) === 1 && $sent[0][2]['tier_name'] === $low->get('sbt_display_name')
 			&& $sent[0][2]['previous_tier_name'] === $mid->get('sbt_display_name'), 'the page says so, and the email names the two plans',
 			$got[2] . ' ' . json_encode(array($sent[0][2]['tier_name'] ?? null, $sent[0][2]['previous_tier_name'] ?? null)));

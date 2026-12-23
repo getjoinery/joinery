@@ -35,6 +35,7 @@
  *
  * Run: php tests/run.php test-db --filter=fortress_level_change
  *
+ * @version 1.9 - B560: what the Setup tab says of a copy that would not go; B573: a raise after a stopped lowering
  * @version 1.8 - B519: what the Setup tab says of messages that could not move
  * @version 1.7 - B499: raw copies that may be cut short
  * @version 1.6 - B485: attachments kept in a source mailbox
@@ -169,6 +170,14 @@ try {
 	$db->prepare('UPDATE iem_inbound_email_messages SET iem_sealed_owner_user_id = ? WHERE iem_inbound_email_message_id = ?')
 		->execute(array($owner_id, $priv));
 
+	// An IMAP source gives an attachment's length as it was sent, in base64.
+	foreach (flc_parts($std) as $r) {
+		if ($r['ima_filename'] === 'figures.csv') {
+			$db->prepare("UPDATE ima_inbound_message_attachments SET ima_size_bytes = 4 * ((ima_size_bytes + 2) / 3), ima_encoding = 'base64'
+				WHERE ima_inbound_message_attachment_id = ?")->execute(array(intval($r['ima_inbound_message_attachment_id'])));
+		}
+	}
+
 	$moved = MailboxFortressLevel::drainRaise($owner_id, $key, microtime(true) + 60);
 	check($moved === 2 && MailboxFortressLevel::backlogCount($owner_id) === 1, 'the raise moves both good rows past the bad one', (string)$moved);
 	check((string)fortress_row($bad)['iem_fortress_move_attempt_time'] !== '' && !MailboxFortressLevel::hasRaiseWork($owner_id)
@@ -212,7 +221,7 @@ try {
 			$plain = fortress_open_field($fx, (string)$file->read_bytes('original'), $dek, 'mail:' . $mid . ':att:' . $part);
 			if (intval($r['ima_size_bytes']) !== strlen($plain)) { $ok = false; }
 		}
-		check($ok, $label . ': every part is re-stored nameless and opens under the message DEK');
+		check($ok, $label . ': every part is re-stored nameless and opens under the message DEK, its length its own');
 	}
 	$pdf_new = null;
 	foreach (flc_parts($priv) as $part => $r) { if (intval($r['ima_inbound_message_attachment_id']) === intval($pdf['ima_inbound_message_attachment_id'])) { $pdf_new = $r; } }
@@ -362,11 +371,13 @@ try {
 	harness_defer(function () use ($db, $file_kept_id) {
 		$db->prepare('DELETE FROM esf_event_session_files WHERE esf_fil_file_id = ?')->execute(array($file_kept_id));
 	});
+	list($bin_away, $bin_away_id, $bin_away_key) = $arrives($in_file, 'Binned away');
+	File::updateColumns($bin_away_id, array('fil_delete_time' => gmdate('Y-m-d H:i:s')));
 	$key_of = function (int $id) { return (string)fortress_row($id)['iem_raw_remote_key']; };
 	$raw_away_key = $key_of($raw_away);
 	$raw_stays_key = $key_of($raw_stays);
 	unset($store->objects[$key_of($raw_gone)], $store->objects[$file_gone_key]);
-	$store->refuse_keys = array($raw_away_key, $file_away_key);
+	$store->refuse_keys = array($raw_away_key, $file_away_key, $bin_away_key);
 	$store->refuse_delete_keys = array($raw_stays_key);
 
 	$domain = flc_level($domain, InboundEmailDomain::LEVEL_FORTRESS);
@@ -380,6 +391,8 @@ try {
 		'a raw copy out of reach: the message stays as it was, and the copy with it');
 	check(!$on_mail_key($file_away) && (new File($file_away_id, TRUE))->key && isset($store->objects[$file_away_key]) && $with_files($file_away) === 3,
 		'a file out of reach: the message stays as it was, and the file with it');
+	check(!$on_mail_key($bin_away) && (new File($bin_away_id, TRUE))->key && isset($store->objects[$bin_away_key]) && $with_files($bin_away) === 3,
+		'so it does when that file is in the trash');
 	check(!$on_mail_key($file_kept) && fortress_row($file_kept)['iem_subject'] === 'File kept' && $with_files($file_kept) === 3
 		&& in_array($file_kept_id, array_map(function ($r) { return intval($r['ima_fil_file_id']); }, flc_parts($file_kept)), true),
 		'a file that will not go: the message stays as it was, still naming it');
@@ -406,20 +419,34 @@ try {
 	check($on_mail_key($raw_stays) && $with_files($raw_stays) === 3 && $row['iem_raw_remote_key'] === $raw_stays_key
 		&& $row['iem_raw_storage_driver'] === 'cloud' && isset($store->objects[$raw_stays_key]),
 		'a raw copy that will not be deleted: the message moves, and still names it');
-	check(MailboxFortressLevel::backlogCount($owner_id) === 4 && MailboxFortressLevel::backlogCount($owner_id, 0, true) === 0
-		&& (string)$row['iem_fortress_move_attempt_time'] !== '', 'all four are still counted, and left alone for a while',
+	check(MailboxFortressLevel::backlogCount($owner_id) === 5 && MailboxFortressLevel::backlogCount($owner_id, 0, true) === 0
+		&& (string)$row['iem_fortress_move_attempt_time'] !== '', 'all five are still counted, and left alone for a while',
 		MailboxFortressLevel::backlogCount($owner_id) . ' waiting');
+	/** The Setup tab's "Mail sealed at rest" row. */
+	$setup_says = function () use (&$domain): array {
+		foreach ((new InboundEmailSetupCheck())->runDomainChecks((string)$domain->get('ied_domain')) as $r) {
+			if (($r['id'] ?? '') === 'domain.sealed_backlog') { return $r; }
+		}
+		return array('status' => '', 'summary' => '(no row)', 'detail' => '');
+	};
+	$said = $setup_says();
+	check($said['status'] === InboundEmailSetupCheck::WARN
+		&& strpos($said['summary'], '4 messages are still stored unencrypted, because the move to Fortress did not work for them') !== false
+		&& strpos($said['summary'], '1 message that moved to Fortress still has its original copy stored unencrypted, because it could not be deleted') !== false
+		&& strpos($said['summary'] . $said['detail'], 'sealing pass') === false,
+		'the Setup tab tells the two apart, and names no sealing pass, which takes neither (B560)', $said['status'] . ' — ' . $said['summary']);
+	check(strpos($said['detail'], 'The message is number ' . $raw_stays . '.') !== false, 'and which one it is', $said['detail']);
 
 	$store->refuse_keys = array();
 	$store->refuse_delete_keys = array();
 	$db->prepare('DELETE FROM esf_event_session_files WHERE esf_fil_file_id = ?')->execute(array($file_kept_id));
 	$db->prepare('UPDATE iem_inbound_email_messages SET iem_fortress_move_attempt_time = NULL WHERE iem_ied_inbound_email_domain_id = ?')
 		->execute(array(intval($domain->key)));
-	check(MailboxFortressLevel::backlogCount($owner_id, 0, true) === 4
+	check(MailboxFortressLevel::backlogCount($owner_id, 0, true) === 5
 		&& array_slice(MailboxFortressLevel::raiseCandidates($owner_id, 10), 0, 3) == array($raw_away, $file_away, $file_kept),
 		'when their turn comes, the messages to move are first');
 	$moved = MailboxFortressLevel::drainRaise($owner_id, $key, microtime(true) + 60);
-	check($moved === 4 && !(new File($file_kept_id, TRUE))->key && MailboxFortressLevel::backlogCount($owner_id) === 0 && !MailboxFortressLevel::hasRaiseWork($owner_id),
+	check($moved === 5 && !(new File($file_kept_id, TRUE))->key && MailboxFortressLevel::backlogCount($owner_id) === 0 && !MailboxFortressLevel::hasRaiseWork($owner_id),
 		'with the store answering, one pass finishes them', (string)$moved);
 	check(!$store->objects && $key_of($raw_stays) === '' && $key_of($raw_away) === '' && fortress_row($raw_stays)['iem_raw_storage_driver'] === 'inline',
 		'and no plain copy is left in the store', json_encode(array_keys($store->objects)));
@@ -508,10 +535,7 @@ try {
 	check($store->objects === $cut_to, 'and both copies are kept');
 	check(MailboxFortressLevel::backlogCount($owner_id) === 2 && MailboxFortressLevel::backlogCount($owner_id, 0, true) === 0,
 		'both are counted as not moved, which the mailbox says', MailboxFortressLevel::backlogCount($owner_id) . ' waiting');
-	$said = array('status' => '', 'summary' => '(no row)', 'detail' => '');
-	foreach ((new InboundEmailSetupCheck())->runDomainChecks((string)$domain->get('ied_domain')) as $r) {
-		if (($r['id'] ?? '') === 'domain.sealed_backlog') { $said = $r; }
-	}
+	$said = $setup_says();
 	check($said['status'] === InboundEmailSetupCheck::WARN && strpos($said['summary'], '2 messages are still stored unencrypted, because the move to Fortress did not work for them') === 0
 		&& strpos($said['summary'], 'waiting for the sealing pass') === false, 'and so does the Setup tab: not as mail that waits for a sealing pass (B519)', $said['status'] . ' — ' . $said['summary']);
 	check(strpos($said['detail'], $cut_known . ', ' . $cut_unlisted) !== false && strpos($said['detail'], 'cut short') !== false, 'which ones, and why', $said['detail']);
@@ -522,6 +546,27 @@ try {
 	MailboxFortressLevel::drainRaise($owner_id, $key, microtime(true) + 60);
 	check($on_mail_key($cut_known) && $on_mail_key($cut_unlisted) && $with_files($cut_known) === 3 && $with_files($cut_unlisted) === 3 && !$store->objects,
 		'whole again, both move with every attachment, and the copies go');
+
+	// ------------------------------------------------- after a stopped lowering
+	section('Private → Fortress after a lowering that was stopped (B573)');
+
+	$domain = flc_level($domain, InboundEmailDomain::LEVEL_PRIVATE);
+	$stopped = $arrives(function (string $subject) use ($fx) { return fortress_ingest($fx, $subject, 'quokkafig'); }, 'Stopped');
+	$raw = fortress_raw($fx, (string)fortress_row($stopped)['iem_message_id_header'], 'Stopped', 'quokkafig');
+	$opened_path = RawMessageStore::localPathForKey(RawMessageStore::keyFor($stopped));
+	harness_defer(function () use ($opened_path) { if (is_file($opened_path)) { unlink($opened_path); } });
+	SealedEgressGuard::isolate(function () use ($stopped, $owner_id, $raw) {
+		$dek = InboundEmailMessage::unwrapDekInWindow($owner_id, (string)fortress_row($stopped)['iem_sealed_key']);
+		InboundEmailMessage::updateColumns($stopped, array('iem_raw_sealed' => false,
+			'iem_raw_message' => (new VaultCrypto())->sealField($raw, $dek, InboundEmailMessage::rawAd($stopped)),
+			'iem_unseal_attempt_time' => gmdate('Y-m-d H:i:s', time() - 2 * MailboxUnsealConvergence::RETRY_SECONDS)));
+	});
+	RawMessageStore::write($stopped, $raw);
+	$domain = flc_level($domain, InboundEmailDomain::LEVEL_FORTRESS);
+	MailboxFortressLevel::drainRaise($owner_id, $key, microtime(true) + 60);
+	check($on_mail_key($stopped) && !is_file($opened_path) && (string)fortress_row($stopped)['iem_raw_message'] === '' && $with_files($stopped) === 3,
+		'the message moves, and the raw copy the lowering opened beside the sealed one goes');
+	check($setup_says()['status'] === InboundEmailSetupCheck::PASS, 'so the Setup tab may say that every message is sealed', $setup_says()['summary']);
 
 } catch (\Throwable $e) {
 	check(false, 'EXCEPTION', get_class($e) . ': ' . $e->getMessage() . ' @ ' . $e->getFile() . ':' . $e->getLine());

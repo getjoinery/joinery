@@ -182,14 +182,15 @@ function is_stripe_order(){
 	 * An order is paid by up to two kinds of Stripe payment: the charge for its
 	 * one-time lines (ord_stripe_charge_id or ord_stripe_payment_intent_id) and
 	 * each subscription line's own invoices. A refund of the order's charge can
-	 * also be made in Stripe's dashboard, where no line records it, so that
-	 * part is the larger of the one-time lines' recorded refunds and Stripe's
-	 * figure. Subscription lines' refunds are added on top.
+	 * also be made in Stripe's dashboard, and a chargeback lost, where no line
+	 * records it, so that part is the larger of the one-time lines' recorded
+	 * refunds and Stripe's figure. Subscription lines' refunds are added on top.
 	 *
-	 * @param float|null $order_charge_refunded Stripe's amount_refunded on the
-	 *        order's own charge, in currency units; null when not at hand.
+	 * @param float|null $order_charge_back all that went back on the order's own
+	 *        charge (StripeHelper::amount_gone_back()), in currency units; null
+	 *        when not at hand.
 	 */
-	public function refresh_refund_amount(?float $order_charge_refunded = null) {
+	public function refresh_refund_amount(?float $order_charge_back = null) {
 		$one_time = 0.0;
 		$subscriptions = 0.0;
 		foreach (new MultiOrderItem(array('odi_ord_order_id' => $this->key)) as $line) {
@@ -199,8 +200,48 @@ function is_stripe_order(){
 				$one_time += (float)$line->get('odi_refund_amount');
 			}
 		}
-		$charge_part = ($order_charge_refunded === null) ? $one_time : max($one_time, $order_charge_refunded);
+		$charge_part = ($order_charge_back === null) ? $one_time : max($one_time, $order_charge_back);
 		$this->set('ord_refund_amount', round($charge_part + $subscriptions, 2));
+	}
+
+	/**
+	 * Money went back on this order's own payment away from this site (a refund
+	 * in the provider's dashboard, a chargeback lost): record it and act on it,
+	 * as one write, and tell the member what ended once that is kept. Run again
+	 * with the same figure, it changes nothing.
+	 *
+	 * @param float  $total all that has gone back on that payment so far, in currency units
+	 * @param string $note  where it went back, kept on each line it covers
+	 */
+	public function money_went_back(float $total, string $note): void {
+		$ended = DbConnector::transaction(function () use ($total, $note) {
+			$this->refresh_refund_amount($total);
+			if (!$this->get('ord_refund_time')) {
+				$this->set('ord_refund_time', gmdate('Y-m-d H:i:s'));
+			}
+			$this->save();
+			return $this->settle_refunds($note);
+		});
+		foreach ($ended as list($user_id, $change)) {
+			TierBilling::tellTierEnded($user_id, $change);
+		}
+	}
+
+	/**
+	 * Take back what this order's lines bought with money that has all gone
+	 * back (OrderItem::take_back()): each line the order's refund total
+	 * covers and that does not say so itself. One that does was settled then,
+	 * and what a person gave back since stays. Returns whom to tell of what,
+	 * [user id, what take_back() returned] for each line.
+	 */
+	private function settle_refunds(string $note): array {
+		$ended = array();
+		foreach ($this->get_order_items() as $line) {
+			if ($line->refund_unsettled()) {
+				$ended[] = array((int)$line->get('odi_usr_user_id'), $line->take_back(null, $note));
+			}
+		}
+		return $ended;
 	}
 
 	function permanent_delete($debug = false){

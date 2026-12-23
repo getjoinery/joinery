@@ -26,6 +26,7 @@
  * framework rather than about mail — which is exactly the claim: the discipline
  * is framework-enforced for every kind, not a convention mail happens to follow.
  *
+ * @version 1.2 - a held-mail window that is no number deletes nothing (B543)
  * @version 1.1 - the deferred gate is its own hot-turn unit: reading sealed contacts leaves the drain cold
  * @version 1.0
  */
@@ -753,7 +754,20 @@ foreach (array('3 months', '', '-1', '.5', '45') as $typed) {
 	direct_test_set_raw('joinery_direct_spool_retention_days', $typed);
 	$b7_read[] = DirectSettings::spoolRetentionDays();
 }
-check($b7_read === array(0, 30, 30, 30, 30, 45), 'a typed 0 keeps held mail; anything but digits is the shipped 30 days, never 3 and never 0', json_encode($b7_read));
+check($b7_read === array(0, null, 30, null, null, 45), 'a typed 0 keeps held mail, a blank is the shipped 30 days, and anything but digits is no window at all', json_encode($b7_read));
+direct_test_set_raw('joinery_direct_spool_retention_days', '3 months');
+$b7_db->prepare("INSERT INTO jdn_direct_nonces (jdn_nonce, jdn_expires_time) VALUES (?, now() - interval '1 hour')")->execute(array($b7_nonce));
+$b7_row = $b7_db->prepare("INSERT INTO jdp_direct_spool (jdp_kind, jdp_nonce, jdp_sender_address, jdp_sender_domain, jdp_recipient, jdp_domain, jdp_manifest, jdp_state, jdp_received_time)
+	VALUES ('mail', ?, 'a@b7.example', 'b7.example', 'c@b7.example', 'b7.example', '{}', ?, now() - interval '45 days') RETURNING jdp_direct_spool_id");
+$b7_row->execute(array('held-' . $b7_nonce, DirectSpool::STATE_HELD));
+$b7_id = (int)$b7_row->fetchColumn();
+harness_register_model('DirectSpool', $b7_id);
+$b7_said = '';
+try { DirectSpool::purgeSpool(); } catch (\Throwable $e) { $b7_said = $e->getMessage(); }
+$b7_check->execute(array($b7_nonce));
+$b7_there = $b7_db->query("SELECT count(*) FROM jdp_direct_spool WHERE jdp_direct_spool_id = $b7_id")->fetchColumn();
+check((int)$b7_there === 1 && strpos($b7_said, 'is not a whole number') !== false && (int)$b7_check->fetchColumn() === 0,
+	'"3 months" removes no held delivery and says so, and the rest is swept', json_encode(array($b7_there, $b7_said)));
 $b7_refused = SettingsWriter::validate(array('joinery_direct_spool_retention_days' => '3 months'));
 check(count($b7_refused) === 1 && !SettingsWriter::validate(array('joinery_direct_spool_retention_days' => '0')), 'and a save of words is refused', json_encode($b7_refused));
 

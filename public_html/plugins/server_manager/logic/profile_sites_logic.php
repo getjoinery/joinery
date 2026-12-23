@@ -32,6 +32,7 @@
  * lines go and the move's card tells the whole story, with "Stop managing this
  * site" once the customer wants us gone.
  *
+ * @version 1.35 - a site's plan line reads the line that pays for it now, which a plan change moves
  * @version 1.34 - the password reveal asks for its POST by name, where the action is read
  * @version 1.33 - letting a server or a site go says when its bundle's subscription also pays for something else and goes on
  * @version 1.32 - what missing DNS records stop is said by the records that are missing (profile_sites_records_matter());
@@ -460,7 +461,7 @@ function profile_sites_logic(array $input): LogicResult {
 			// An open suspension's reason, shown to the customer (HostedSuspensions).
 			'suspended'       => $suspension ? (string)$suspension->get('hsu_reason') : null,
 			'plan_state'      => $trial ? (string)$trial->get('htr_state') : '',
-			'plan_line'       => $trial ? profile_sites_plan_line($trial, $provision->local_order_item(), $session) : '',
+			'plan_line'       => $trial ? profile_sites_plan_line($trial, $provision->paying_line(), $session) : '',
 			'licence_line'    => BusinessLicense::site_line($provision),
 		);
 	}

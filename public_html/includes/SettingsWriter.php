@@ -38,6 +38,7 @@
  * settings writes is a circularity nobody wants to debug at 2am. Rollback is
  * reverting the constant.
  *
+ * @version 1.12 - numberError() is public: the field says so under a stored value that is no number (B544)
  * @version 1.11 - a number setting takes a number only, whatever rules it declares: '3 months' was saved, and read as 3
  * @version 1.10 - a refused save is kept for the page that answers it (keepTyped(), typed()): it drew the stored values
  *   again, and everything typed was gone
@@ -433,7 +434,7 @@ class SettingsWriter {
 	 * deletes what three months should have kept. A setting takes decimals when
 	 * its declared default has them.
 	 */
-	private static function numberError(array $declaration, $value): ?string {
+	public static function numberError(array $declaration, $value): ?string {
 		$value = is_scalar($value) || $value === null ? trim((string)$value) : 'x';
 		$decimals = strpos((string)($declaration['default'] ?? ''), '.') !== false;
 		if ($value === '' || preg_match($decimals ? '/^\d+(\.\d+)?$/D' : '/^\d+$/D', $value)) {

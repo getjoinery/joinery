@@ -9,7 +9,8 @@
  * Event deletion cascade — what goes with an event when it is permanently
  * deleted.
  *
- * Event carries no permanent_delete() override. Registrants, sessions, and
+ * Event's permanent_delete() takes the event's saved versions, which no rule
+ * can (they name a record of any kind). Registrants, sessions, and
  * waiting-list entries are removed by the deletion rules registered for
  * evt_events, and nothing in the Event class says so — which makes the
  * behaviour invisible at the call site and easy to "restore" by hand. A
@@ -18,8 +19,8 @@
  * pointed at the wrong table.
  *
  * So this suite asserts the cascade from the outside: the rules exist, and a
- * real delete really takes the children with it. If someone reintroduces an
- * override, or a rule is dropped, the failure lands here rather than as orphan
+ * real delete really takes the children with it. If someone deletes children in
+ * the override, or a rule is dropped, the failure lands here rather than as orphan
  * rows nobody notices until a report joins against a missing event.
  *
  * Sections: the declared rules; the executed cascade; and blast radius — an
@@ -113,11 +114,12 @@ foreach (array(
 	}
 }
 
-// The cascade is the whole mechanism, so an override on Event would silently
-// take over from it. There should not be one.
-check(!method_exists('Event', 'permanent_delete')
-	|| (new ReflectionMethod('Event', 'permanent_delete'))->getDeclaringClass()->getName() !== 'Event',
-	'Event does not override permanent_delete — the deletion rules own the cascade');
+// The cascade is the whole mechanism, so children deleted in Event's own method
+// would silently take over from it. That method names the saved versions only.
+$own = new ReflectionMethod('Event', 'permanent_delete');
+$body = implode('', array_slice(file($own->getFileName()), $own->getStartLine(), $own->getEndLine() - $own->getStartLine() - 1));
+check(preg_match('/^\s*return ContentVersion::delete_with\(ContentVersion::TYPE_EVENT, [^;]*parent::permanent_delete\(\$debug\); \}, \$debug\);\s*$/', $body) === 1,
+	'Event\'s own permanent_delete() takes its saved versions and no child — the deletion rules own the cascade', trim($body));
 
 // ---------------------------------------------------------------------------
 section('The executed cascade');
@@ -135,6 +137,13 @@ check(ed_count('evr_event_registrants', 'evr_evt_event_id', $doomed_id) === 2,
 	'the event starts with two registrants');
 check(ed_count('ewl_waiting_lists', 'ewl_evt_event_id', $doomed_id) === 1,
 	'the event starts with one waiting-list entry');
+
+// An edit, which keeps the text before it.
+$doomed = new Event($doomed_id, TRUE);
+$doomed->set('evt_description', 'the text after an edit');
+$doomed->save();
+$versions = function (int $id): int { return (new MultiContentVersion(array('type' => ContentVersion::TYPE_EVENT, 'foreign_key_id' => $id)))->count_all(); };
+check($versions($doomed_id) > 0, 'and with a saved version', (string)$versions($doomed_id));
 
 // A bystander that must be untouched.
 $survivor = ed_make_event('Survivor');
@@ -163,6 +172,7 @@ check(ed_count('evr_event_registrants', 'evr_evt_event_id', $doomed_id) === 0,
 check(ed_count('ewl_waiting_lists', 'ewl_evt_event_id', $doomed_id) === 0,
 	'its waiting-list entries went with it',
 	'orphans: ' . ed_count('ewl_waiting_lists', 'ewl_evt_event_id', $doomed_id));
+check($versions($doomed_id) === 0, 'and so did its saved versions, which hold its text (B606)', (string)$versions($doomed_id));
 
 // ---------------------------------------------------------------------------
 section('Blast radius');

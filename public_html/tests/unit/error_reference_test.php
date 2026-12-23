@@ -280,6 +280,18 @@ check(count($php_dep) === 1 && $php_dep[0]['err_level'] === GeneralError::LEVEL_
 	'a PHP deprecation is saved even though error_reporting leaves E_DEPRECATED out', json_encode($php_dep));
 $q->execute(array(__FILE__, (string)$quiet_dep_line));
 check(count($q->fetchAll()) === 0, 'and not when silenced with @');
+// The same two raised in a library's file: PHP's is the library's to fix, the library's own is about our call.
+$lib = harness_scratch_dir() . '/vendor/some/lib.php';
+mkdir(dirname($lib), 0700, true);
+file_put_contents($lib, "<?php\nstrlen(null);\ntrigger_error('error_reference_test library notice', E_USER_DEPRECATED);\n");
+require $lib;
+$q->execute(array($lib, '2'));
+$lib_php = count($q->fetchAll());
+$q->execute(array($lib, '3'));
+$lib_own = $q->fetchAll(PDO::FETCH_ASSOC);
+foreach ($lib_own as $r) { harness_register_row('err_general_errors', 'err_general_error_id', (int)$r['err_general_error_id']); }
+check($lib_php === 0 && count($lib_own) === 1, 'a library\'s own deprecated call is not saved, and what it tells its caller is',
+	$lib_php . '/' . count($lib_own));
 check(GeneralError::levelOf(new ErrorException('x', 0, E_DEPRECATED)) === GeneralError::LEVEL_DEPRECATED
 		&& GeneralError::levelOf(new ErrorException('x', 0, E_WARNING)) === GeneralError::LEVEL_WARNING
 		&& GeneralError::levelOf(new RuntimeException('x')) === null,

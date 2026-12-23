@@ -13,6 +13,7 @@
  * carries them across. Offload itself runs through one platform task
  * (CloudOffloadRun).
  *
+ * @version 4.4 - hands the page what stores would not delete
  * @version 4.3 - every action is a POST only: a link to this page changes nothing
  * @version 4.2 - Retry is a POST only, and the blob's write level is asked before the SQL update
  * @version 4.1 - an older store's key is replaced from its own row (edit_store): it still serves its files
@@ -186,6 +187,7 @@ function admin_cloud_storage_logic(array $input): LogicResult {
 		'current'       => $current,
 		'current_count' => $current ? CloudStorageLifecycle::cloudRowCount((int)$current->key) : 0,
 		'stores'        => CloudStorageLifecycle::stores(),
+		'orphans'       => CloudStorageOrphan::left(),
 		'move'          => CloudStorageLifecycle::moveState(),
 		'enabled'       => (bool)$settings->get_setting('cloud_storage_enabled'),
 		'configured'    => $current !== null,

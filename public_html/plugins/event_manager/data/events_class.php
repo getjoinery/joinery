@@ -580,6 +580,11 @@ function get_leader() {
 		return $output_array;
 	}
 
+	/** Its saved versions go with it. */
+	function permanent_delete($debug = false) {
+		return ContentVersion::delete_with(ContentVersion::TYPE_EVENT, $this->key, function () use ($debug) { return parent::permanent_delete($debug); }, $debug);
+	}
+
 	function save($debug=false) {
 
 		if ($this->key) {

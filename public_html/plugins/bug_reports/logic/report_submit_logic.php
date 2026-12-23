@@ -23,7 +23,7 @@
 
 function report_submit_logic(array $input): LogicResult {
 	$ip = (string)($_SERVER['REMOTE_ADDR'] ?? '');
-	$limit = max(1, (int)Globalvars::get_instance()->get_setting('bug_reports_rate_limit_requests', true, true) ?: 20);
+	$limit = max(1, (int)Globalvars::get_instance()->get_setting('bug_reports_rate_limit_requests', true, true) ?: 60);
 	$state = RequestLogger::attempt_limit_state('bug_reports', $limit, 3600);
 	if (!$state['allowed']) {
 		if (function_exists('api_rate_limited')) {

@@ -308,7 +308,7 @@
 				} 
 				
 				if(!$order->get('ord_refund_amount')){
-					$order->set('ord_refund_amount', $charge->amount_refunded/100);
+					$order->set('ord_refund_amount', $stripe_helper->amount_gone_back($charge)/100);
 				}
 				if($verbose){
 					echo 'Refund: '.$order->get('ord_refund_amount').'<br>';		

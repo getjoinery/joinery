@@ -28,8 +28,12 @@
  *    and no buyer is told.
  *  - **A tier bought once goes when its price is refunded in Stripe's
  *    dashboard** (B515), and stays while part of the price is kept. So do the
- *    ownerships the line granted (B523); one a person restored after a refund
- *    made here is not taken again by that refund's event.
+ *    ownerships the line granted (B523); one a person restored after a refund,
+ *    made here or in the dashboard (B554), is not taken again by an event about it.
+ *  - **A chargeback lost on an order's own charge is money gone back** (B555),
+ *    on top of what Stripe counts as refunded there, whichever comes first and
+ *    whoever looks next (B598); one won takes nothing.
+ *  - **A day Stripe names is stored in UTC** whatever PHP's zone is (B558).
  *
  * Nothing is asked of Stripe or PayPal. The Stripe endpoint's handler is loaded
  * from its file without the lines that read a request, and the send-once emails
@@ -56,7 +60,18 @@ class CsSignals {
 class CsStripe extends StripeHelper {
 	public $test_mode = false;
 	public $says;
+	public $charges = array();   // id => [amount, amount_refunded] in cents; none: Stripe is out of reach
+	public $disputes = array();  // charge id => [dispute id => [amount, status]]; null: Stripe is out of reach
 	public function __construct() {}
+	public function get_charge($id) {
+		if (!isset($this->charges[$id])) { throw new Exception('Stripe is out of reach'); }
+		return (object)array('id' => $id, 'amount' => $this->charges[$id][0], 'amount_refunded' => $this->charges[$id][1], 'invoice' => null,
+			'disputed' => $this->disputes === null || !empty($this->disputes[$id]));
+	}
+	protected function get_disputes(string $charge_id): iterable {
+		if ($this->disputes === null) { throw \Stripe\Exception\ApiConnectionException::factory('no answer'); }
+		foreach ($this->disputes[$charge_id] ?? array() as $id => $d) { yield (object)array('id' => $id, 'amount' => $d[0], 'status' => $d[1]); }
+	}
 	public function cancel_subscription($id, $type = 'period_end') { return (object)array('id' => $id); }
 	public function get_subscription($id) { return $this->says; }
 }
@@ -429,6 +444,14 @@ check($state($line) === 'past_due', 'the older of two changes, heard of last, is
 $stripe_says('customer.subscription.updated', $updated($line, 'active'));
 check($state($line) === 'active', 'a newer one is not', $state($line));
 
+$zone = date_default_timezone_get();
+date_default_timezone_set('America/New_York');
+$change = $updated($line, 'active');
+$stripe_says('customer.subscription.updated', $change);
+date_default_timezone_set($zone);
+$stored = substr((string)$fresh($line)->get('odi_subscription_period_end'), 0, 19);
+check($stored === gmdate('Y-m-d H:i:s', $change['current_period_end']), 'the day it is paid to is stored in UTC on a server in another zone', $stored);
+
 $sent = array();
 $line = $line_of('stays', $services);
 $stripe_says('customer.subscription.deleted', array('id' => $line->get('odi_stripe_subscription_id'), 'object' => 'subscription', 'status' => 'canceled'), 60);
@@ -483,7 +506,8 @@ $held = function () use ($owned): array {
 };
 $tier->addUser($buyer->key, 'purchase', 'order', $once_order->key);
 $has_tier = function () use ($buyer): bool { return SubscriptionTier::GetUserTier($buyer->key) !== null; };
-$refunded = function (int $cents) use ($run) {
+$refunded = function (int $cents) use ($run, $stripe) {
+	$stripe->charges['ch_cs_once_' . $run] = array(9000, $cents);
 	return array('id' => 'ch_cs_once_' . $run, 'object' => 'charge', 'amount' => 9000, 'amount_refunded' => $cents, 'payment_intent' => null);
 };
 $sent = array();
@@ -496,6 +520,18 @@ check(!$has_tier() && $templates() === array('subscription_expired') && $sent[0]
 $stripe_says('charge.refunded', $refunded(9000));
 check(count($sent) === 1, 'once', json_encode($templates()));
 check($held() === array('gift'), 'the ownership the line granted is revoked with it; the free line\'s stays', json_encode($held()));
+$marked = $fresh($once);
+check((float)$marked->get('odi_refund_amount') === 90.0 && $marked->get('odi_refund_time') && $marked->get('odi_refund_note') === 'Refunded at Stripe'
+	&& !$marked->refund_unsettled(), 'the line says its price went back, and where', $marked->get('odi_refund_amount') . ' ' . $marked->get('odi_refund_note'));
+// Given back by hand, and Stripe tells of a refund on that charge once more.
+$own = new Ownership($owned['once'], TRUE);
+$own->set('own_revoked_time', NULL);
+$own->save();
+$tier->addUser($buyer->key, 'manual');
+$stripe_says('charge.refunded', $refunded(9000));
+check($held() === array('once', 'gift') && $has_tier() && count($sent) === 1, 'what a person gives back after a refund made in the dashboard stays, whatever refund event comes next',
+	json_encode(array($held(), $has_tier(), $templates())));
+SubscriptionTier::removeUserFromAllTiers($buyer->key);
 // Refunded on the order page, and the ownership given back by hand before Stripe's event for that refund came.
 $once = $fresh($once);
 $once->set('odi_refund_amount', 90);
@@ -505,6 +541,106 @@ $own->set('own_revoked_time', NULL);
 $own->save();
 $stripe_says('charge.refunded', $refunded(9000));
 check($held() === array('once', 'gift'), 'one restored after a refund made here stays, whenever that refund\'s event comes', json_encode($held()));
+
+// ---------------------------------------------------------------------------
+section('A chargeback on an order\'s own charge');
+
+/** A purchase of $of_product for 90.00 on a charge of its own, with an ownership: [order, line, ownership id, charge id]. */
+$bought = function (string $name, Product $of_product) use ($buyer, $line_of, $run): array {
+	$charge = 'ch_cs_' . $name . '_' . $run;
+	$bought_order = new Order(NULL);
+	foreach (array('ord_usr_user_id' => $buyer->key, 'ord_status' => Order::STATUS_PAID, 'ord_total_cost' => 90, 'ord_stripe_charge_id' => $charge) as $k => $v) { $bought_order->set($k, $v); }
+	$bought_order->save();
+	$bought_order->load();
+	harness_register_row('ord_orders', 'ord_order_id', $bought_order->key);
+	$bought_line = $line_of($name, $of_product, array('odi_ord_order_id' => $bought_order->key, 'odi_price' => 90, 'odi_is_subscription' => false,
+		'odi_subscription_status' => null, 'odi_stripe_subscription_id' => null, 'odi_subscription_period_end' => null));
+	$own = new Ownership(NULL);
+	foreach (array('own_usr_user_id' => $buyer->key, 'own_tag' => 'cs-' . $name . '-' . $run, 'own_odi_order_item_id' => $bought_line->key,
+		'own_ord_order_id' => $bought_order->key) as $k => $v) { $own->set($k, $v); }
+	$own->save();
+	$own->load();
+	harness_register_row('own_ownerships', 'own_ownership_id', $own->key);
+	return array($bought_order, $bought_line, (int)$own->key, $charge);
+};
+$owns = function (int $id): bool { return !(new Ownership($id, TRUE))->get('own_revoked_time'); };
+$closed = function (string $charge, string $status, int $cents, string $which = '') use ($stripe_says, $stripe, $run) {
+	$stripe->disputes[$charge]['dp_' . $charge . $which] = array($cents, $status);
+	$stripe_says('charge.dispute.closed', array('id' => 'dp_' . $charge . $which, 'object' => 'dispute', 'charge' => $charge, 'amount' => $cents, 'currency' => 'usd',
+		'reason' => 'general', 'livemode' => true, 'status' => $status));
+};
+$told_closed = function (): int { return count(array_keys(array_column(CsSignals::$heard, 0), 'order.dispute_closed', true)); };
+
+list($d_order, $d_line, $d_own, $d_charge) = $bought('disputed', $lifetime);
+$tier->addUser($buyer->key, 'purchase', 'order', $d_order->key);
+$sent = array();
+$stripe->charges[$d_charge] = array(9000, 0);
+$closed($d_charge, 'won', 9000);
+check($owns($d_own) && $has_tier() && !$sent, 'won: nothing went back, and the buyer keeps what was bought');
+unset($stripe->charges[$d_charge]);
+$before = $told_closed();
+$closed($d_charge, 'lost', 9000);
+$logged = (new MultiWebhookLog(array('wbh_event_id' => 'cs-' . $run . '-' . $n)))->first();
+check($owns($d_own) && $told_closed() === $before && $logged && !$logged->get('wbh_processed'), 'lost, with Stripe out of reach: nothing is done or announced, and the event counts as failed, so it comes again',
+	json_encode(array($owns($d_own), $told_closed() - $before, $logged ? (bool)$logged->get('wbh_processed') : null)));
+$stripe->charges[$d_charge] = array(9000, 0);
+$closed($d_charge, 'lost', 9000);
+$d_order->load();
+check(!$owns($d_own) && !$has_tier() && $templates() === array('subscription_expired'), 'lost: the licence and the tier go, and the member is told',
+	json_encode(array($owns($d_own), $has_tier(), $templates())));
+check((float)$d_order->get('ord_refund_amount') === 90.0 && $d_order->get('ord_refund_time') && $fresh($d_line)->get('odi_refund_note') === 'Lost to a chargeback',
+	'and the order says how much went back, and why', $d_order->get('ord_refund_amount') . ' ' . $fresh($d_line)->get('odi_refund_note'));
+check($told_closed() === $before + 1, 'and its close is announced once');
+$closed($d_charge, 'lost', 9000);
+$d_order->load();
+check((float)$d_order->get('ord_refund_amount') === 90.0 && count($sent) === 1, 'the same news again changes nothing', (string)$d_order->get('ord_refund_amount'));
+
+list($p_order, $p_line, $p_own, $p_charge) = $bought('part', $services);
+$stripe->charges[$p_charge] = array(9000, 0);
+$closed($p_charge, 'lost', 3000);
+$p_order->load();
+check($owns($p_own) && (float)$p_order->get('ord_refund_amount') === 30.0, 'a part lost is recorded, and leaves what was bought', (string)$p_order->get('ord_refund_amount'));
+list($r_order, $r_line, $r_own, $r_charge) = $bought('rest', $services);
+$stripe->charges[$r_charge] = array(9000, 6000);
+$closed($r_charge, 'lost', 3000);
+$r_order->load();
+check(!$owns($r_own) && (float)$r_order->get('ord_refund_amount') === 90.0, 'the rest lost after a part was refunded is the whole price', (string)$r_order->get('ord_refund_amount'));
+
+/** Stripe says $cents of $charge were refunded there in all; it says nothing of a dispute but that there was one. */
+$refunded_there = function (string $charge, int $cents) use (&$stripe_says, $stripe) {
+	$stripe->charges[$charge][1] = $cents;
+	$stripe_says('charge.refunded', array('id' => $charge, 'object' => 'charge', 'amount' => 9000, 'amount_refunded' => $cents, 'payment_intent' => null,
+		'disputed' => !empty($stripe->disputes[$charge])));
+};
+$back = function (Order $of): float { return (float)(new Order($of->key, TRUE))->get('ord_refund_amount'); };
+$refunded_there($p_charge, 6000);
+check(!$owns($p_own) && $back($p_order) === 90.0, 'a part lost, then the rest refunded at Stripe: the whole price is back (B598)', (string)$back($p_order));
+list($v_order, $v_line, $v_own, $v_charge) = $bought('viewed', $services);
+$stripe->charges[$v_charge] = array(9000, 0);
+$refunded_there($v_charge, 2000);
+$closed($v_charge, 'lost', 3000);
+$closed($v_charge, 'lost', 3000);
+check($back($v_order) === 50.0 && $owns($v_own), 'a part refunded, then a part lost, heard of twice: each counts once', (string)$back($v_order));
+$stripe->update_order_refund_amount_from_stripe(new Order($v_order->key, TRUE));
+check($back($v_order) === 50.0, 'and a view of the order page leaves it so', (string)$back($v_order));
+$closed($v_charge, 'won', 1000, '-b');
+check($back($v_order) === 50.0, 'a second dispute won takes nothing', (string)$back($v_order));
+$closed($v_charge, 'lost', 1000, '-c');
+check($back($v_order) === 60.0 && $owns($v_own), 'and one lost adds to the first', (string)$back($v_order));
+$closed($v_charge, 'lost', 9000, '-d');
+check($back($v_order) === 90.0 && !$owns($v_own), 'never more than was paid', (string)$back($v_order));
+list($d_order, $d_line, $d_own, $d_charge) = $bought('delayed', $services);
+$stripe->charges[$d_charge] = array(9000, 2000);
+$closed($d_charge, 'lost', 3000);
+$stripe_says('charge.refunded', array('id' => $d_charge, 'object' => 'charge', 'amount' => 9000, 'amount_refunded' => 2000, 'payment_intent' => null, 'disputed' => false), 3600);
+check($back($d_order) === 50.0, 'a refund\'s event that comes late, made before the chargeback, leaves both counted', (string)$back($d_order));
+$all_disputes = $stripe->disputes;
+$stripe->disputes = null;
+$refunded_there($d_charge, 9000);
+$logged = (new MultiWebhookLog(array('wbh_event_id' => 'cs-' . $run . '-' . $n)))->first();
+check($back($d_order) === 50.0 && $owns($d_own) && $logged && !$logged->get('wbh_processed'), 'an event during which Stripe cannot say what was disputed counts for nothing, and comes again');
+check($stripe->update_order_refund_amount_from_stripe(new Order($d_order->key, TRUE)) === false && $back($d_order) === 50.0, 'and the order page keeps the total it has', (string)$back($d_order));
+$stripe->disputes = $all_disputes;
 
 $dispute = array('id' => 'dp_cs_' . $run, 'object' => 'dispute', 'charge' => 'ch_cs_none_' . $run, 'amount' => 500, 'currency' => 'usd', 'reason' => 'general', 'livemode' => true);
 $order->set('ord_stripe_charge_id', 'ch_cs_none_' . $run);

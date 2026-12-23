@@ -45,6 +45,25 @@ class LibraryFunctions {
 		});
 	}
 
+	/**
+	 * Remove what a stopped write_whole() and its like left anywhere under $dir
+	 * ('<name>.<8 hex>.part', beside the file they were writing): a day old, so
+	 * that nobody is writing it any more. $is_stored says of a name that a stored
+	 * file itself is called so. Returns how many went.
+	 */
+	public static function purge_stopped_writes(string $dir, ?callable $is_stored = null): int {
+		$gone = 0;
+		$files = is_dir($dir) ? new RecursiveIteratorIterator(new RecursiveDirectoryIterator($dir, FilesystemIterator::SKIP_DOTS),
+			RecursiveIteratorIterator::LEAVES_ONLY, RecursiveIteratorIterator::CATCH_GET_CHILD) : array();
+		foreach ($files as $f) {
+			if (preg_match('/\.[0-9a-f]{8}\.part$/D', $f->getFilename()) && $f->isFile() && !$f->isLink()
+					&& $f->getMTime() < time() - 86400 && !($is_stored && $is_stored($f->getFilename()))) {
+				$gone += @unlink($f->getPathname()) ? 1 : 0;
+			}
+		}
+		return $gone;
+	}
+
 	/** write_whole() with the bytes of the file at $src, which stays where it is. */
 	public static function copy_whole(string $src, string $path, int $mode): bool {
 		return self::place_whole($path, $mode, function ($out) use ($src) {

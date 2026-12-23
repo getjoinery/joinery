@@ -20,6 +20,7 @@
  *
  * Run: php plugins/mailbox/tests/raw_message_store_test.php  (schema synced).
  *
+ * @version 1.5 - a copy written again is not written over the old one; delete() takes the message
  * @version 1.4 - a backup object says since when it is what it is
  * @version 1.3 - remove() and isGone()
  * @version 1.2 - the file store is a target row: read()/delete() take the row's descriptor, a cloud raw is
@@ -123,6 +124,12 @@ class RawMessageStoreTest {
 		$this->ok(is_file($path), 'write() created the local .eml file');
 		$this->ok(RawMessageStore::read(array('driver' => 'local', 'key' => $descriptor['key'])) === $raw, 'read(local) returns identical bytes');
 
+		$reading = fopen($path, 'rb');
+		RawMessageStore::write($this->message_id, 'another copy');
+		$this->ok(file_get_contents($path) === 'another copy' && stream_get_contents($reading) === $raw, 'a copy written again takes the place of the old one, and is not written over it');
+		fclose($reading);
+		RawMessageStore::write($this->message_id, $raw);
+
 		// Persist the descriptor so the profile enumeration reads the real key.
 		$this->db->prepare("UPDATE iem_inbound_email_messages
 			SET iem_raw_storage_driver='local', iem_raw_storage_key=?
@@ -219,13 +226,23 @@ class RawMessageStoreTest {
 		catch (RawMessageStoreException $e) { $threw = true; }
 		$this->ok($threw, 'a store this site has no driver for is a clean refusal');
 
-		RawMessageStore::delete($descriptor);
+		RawMessageStore::delete($descriptor, 0);
 		$this->ok(!array_key_exists('mail-site/' . $key, $mock->objects), 'delete(cloud) removes the private object');
 
 		$this->resetFactory();
 	}
 
 	private function testRemoveAndGone() {
+		section('One at a time on a message\'s raw copy');
+		$rival = (new ReflectionMethod('DbConnector', 'connect'))->invoke(null, '');
+		$raw_lock = '(' . CloudOffloadEngine::lockSpace(RawMessageStore::TABLE) . ', 990077)';
+		$others_may = function () use ($rival, $raw_lock) {
+			$got = (bool)$rival->query('SELECT pg_try_advisory_lock' . $raw_lock)->fetchColumn();
+			if ($got) { $rival->query('SELECT pg_advisory_unlock' . $raw_lock); }
+			return $got;
+		};
+		check(RawMessageStore::holding(990077, $others_may) === false && $others_may(), 'while one is written or removed nobody else has its row, and afterwards they may');
+
 		section('Removed whole, or not at all; gone, or only out of reach');
 		$removes = function (array $raw) {
 			try { RawMessageStore::remove($raw); return ''; } catch (RawMessageStoreException $e) { return $e->getMessage(); }
@@ -273,8 +290,8 @@ class RawMessageStoreTest {
 		// inline / remote own no platform object — delete must not throw or touch fs.
 		$threw = false;
 		try {
-			RawMessageStore::delete(array('driver' => 'inline', 'key' => ''));
-			RawMessageStore::delete(array('driver' => 'remote', 'key' => 'inbound_email/whatever.eml'));
+			RawMessageStore::delete(array('driver' => 'inline', 'key' => ''), 0);
+			RawMessageStore::delete(array('driver' => 'remote', 'key' => 'inbound_email/whatever.eml'), 0);
 		} catch (\Throwable $e) { $threw = true; }
 		$this->ok(!$threw, 'delete() is a silent no-op for inline and remote');
 	}

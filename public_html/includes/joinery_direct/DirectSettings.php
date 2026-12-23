@@ -10,6 +10,7 @@
  * mechanism — the values live here, the enforcement reuses the platform's
  * existing limiters and byte counters.
  *
+ * @version 1.2.4 - a held-mail window that is no whole number deletes nothing, as in every retention rule (B543)
  * @version 1.2.3 - only digits are a held-mail window: "-1" or ".5" is the shipped 30 days, not the 0 that keeps mail for ever
  * @version 1.2.2 - a held-mail window that is not a number is the shipped 30 days: "3 months" read as 3
  * @version 1.2.1 - comment wording: the sealed tier is Private; relay-fronted is a topology
@@ -64,9 +65,10 @@ class DirectSettings {
 		return max(0, (int)self::raw('joinery_direct_spool_sender_cap_bytes', (string)(512 * 1024 * 1024)));
 	}
 
-	/** Days a held delivery waits. 0 keeps it, and is a choice someone typed; one that is not a number is the shipped 30. */
-	public static function spoolRetentionDays(): int {
-		return LibraryFunctions::whole_number(self::raw('joinery_direct_spool_retention_days', '30'), 30);
+	/** Days a held delivery waits; 0 keeps it for ever. Null for a stored value that is no whole number: nobody knows what it meant, so it deletes nothing. */
+	public static function spoolRetentionDays(): ?int {
+		$days = LibraryFunctions::whole_number(self::raw('joinery_direct_spool_retention_days', '30'), -1);
+		return $days < 0 ? null : $days;
 	}
 
 	// ── Rate limiting. The per-instance check counts recent preflights per

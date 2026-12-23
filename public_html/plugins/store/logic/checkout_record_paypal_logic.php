@@ -9,6 +9,7 @@
  * carries as its custom_id, and for a subscription cart the plan to subscribe
  * to. Guest-reachable: the cart is session state (docs/api.md § Authentication).
  *
+ * @version 1.1.0 - PayPal not answering about its plans, or making none, is said to the buyer
  * @version 1.0.0
  */
 
@@ -36,7 +37,12 @@ function checkout_record_paypal_logic(array $input): LogicResult {
 	}
 
 	$paypal = new PaypalHelper();
-	$plan_id = $paypal->plan_for_cart($cart);
+	try {
+		$plan_id = $paypal->plan_for_cart($cart);
+	} catch (PaypalHelperException $e) {
+		error_log('PayPal checkout: ' . $e->getMessage());
+		return LogicResult::error('PayPal could not start this payment. Nothing was charged; please try again in a minute, or pay another way if one is offered.');
+	}
 	$ref = 'pp_' . bin2hex(random_bytes(16));
 
 	// The buyer's own cart, recorded for the payment they are starting: the

@@ -14,6 +14,11 @@
  * subscription with it; the order's refund total is the lines' refunds, in
  * cents, not rounded to whole units.
  *
+ * A refund the order page finds at Stripe is recorded and takes nothing back:
+ * the page is a view. A button beside the line does, once, for whoever may
+ * write an order line. A line that was never paid has no part in its order's
+ * refund.
+ *
  * Stripe is doubled through OrderItem's stripe_helper() seam; nothing
  * reaches Stripe.
  *
@@ -39,6 +44,7 @@ class RfFakeSubscriptions {
 
 class RfStripe extends StripeHelper {
 	public $charges = array();
+	public $disputes = array();   // charge id => what is returned for its disputes
 	public $intents = array();
 	public $refunds = array();
 	public $cancels = array();
@@ -59,6 +65,7 @@ class RfStripe extends StripeHelper {
 	// A fresh copy each time, as Stripe answers: a refund made after the read
 	// does not change the copy already in hand.
 	public function get_charge($id) { return clone $this->charges[$id]; }
+	protected function get_disputes(string $charge_id): iterable { return $this->disputes[$charge_id] ?? array(); }
 	public function get_charge_from_payment_intent($id) { return isset($this->intents[$id]) ? clone $this->charges[$this->intents[$id]] : false; }
 	public function refund_charge($id, $amount) {
 		$this->refunds[] = array($id, $amount);
@@ -147,7 +154,7 @@ $result = $domain->refund_payment(5, 'partial');
 check($stripe->refunds === array(array('ch_domain', 5.0)), 'a partial domain refund goes to the domain charge', json_encode($stripe->refunds));
 $domain->load();
 check(abs((float)$domain->get('odi_refund_amount') - 5.0) < 0.001, 'and is recorded on its line');
-check(abs($domain->refundable_amount($stripe->charges['ch_domain']) - 15.0) < 0.001, 'which can refund 15.00 more');
+check(abs($domain->refundable_amount($stripe->refundable_charge_for_item($domain)) - 15.0) < 0.001, 'which can refund 15.00 more');
 $over = rf_throws(function () use ($domain) { $domain->refund_payment(16); });
 check(strpos($over, 'at most 15.00') !== false && count($stripe->refunds) === 1,
 	'more than is left is refused before Stripe is asked', $over);
@@ -191,6 +198,28 @@ $dash_line->refund_payment(5);
 $dash_order->load();
 check(abs((float)$dash_order->get('ord_refund_amount') - 13.0) < 0.001,
 	'a refund here keeps an earlier dashboard refund in the order total (R6)', (string)$dash_order->get('ord_refund_amount'));
+
+// A chargeback lost for a part: Stripe's refunded figure leaves it out (B598).
+$stripe->add_charge('ch_sub_lost', 3000);
+$stripe->charges['ch_sub_lost']->disputed = true;
+$stripe->disputes['ch_sub_lost'] = array((object)array('id' => 'dp_sub', 'amount' => 1000, 'status' => 'lost'));
+$stripe->subscriptions->invoices['sub_lost'] = array('id' => 'in_lost', 'object' => 'invoice', 'charge' => 'ch_sub_lost', 'number' => 'INV-L', 'created' => time());
+$lost_sub = rf_line(rf_order(array('ord_total_cost' => '30.00')), '30.00', array('odi_is_subscription' => true, 'odi_stripe_subscription_id' => 'sub_lost',
+	'odi_payment_source' => 'stripe', 'odi_subscription_status' => 'active'));
+check($lost_sub->refundable_amount($stripe->refundable_charge_for_item($lost_sub)) === 20.0, 'of a subscription\'s payment, what a chargeback took cannot be refunded again',
+	(string)$lost_sub->refundable_amount($stripe->refundable_charge_for_item($lost_sub)));
+$stripe->add_charge('ch_lost', 2000);
+$stripe->charges['ch_lost']->disputed = true;
+$stripe->disputes['ch_lost'] = array((object)array('id' => 'dp_lost', 'amount' => 600, 'status' => 'lost'),
+	(object)array('id' => 'dp_open', 'amount' => 300, 'status' => 'under_review'));
+$lost_order = rf_order(array('ord_stripe_charge_id' => 'ch_lost', 'ord_total_cost' => '20.00'));
+$lost_line = rf_line($lost_order, '20.00');
+$over = rf_throws(function () use ($lost_line) { $lost_line->refund_payment(15); });
+check(strpos($over, 'at most 14.00') !== false, 'what a chargeback took cannot be refunded again; one not decided took nothing', $over);
+$lost_line->refund_payment(14);
+$lost_order->load();
+check((float)$lost_order->get('ord_refund_amount') === 20.0 && (new RfOrderItem((int)$lost_line->key, TRUE))->refunded_in_full(),
+	'the rest refunded here: the whole price is back', (string)$lost_order->get('ord_refund_amount'));
 
 $stripe->add_charge('ch_nocancel', 1299);
 $stripe->subscriptions->invoices['sub_nocancel'] = array('id' => 'in_nc', 'object' => 'invoice', 'charge' => 'ch_nocancel', 'number' => 'INV-3', 'created' => time());
@@ -414,5 +443,158 @@ $two_b = rf_line($two, '20.00');
 check($given_back($two, $two_a, 20.0) === 0.0 && $given_back($two, $two_b, 20.0) === 0.0,
 	'of two, a dashboard refund of part names neither');
 check($given_back($two, $two_a, 50.0) === 30.0 && $given_back($two, $two_b, 50.0) === 20.0, 'and the whole charge back names both, each its price');
+$unpaid = rf_order(array('ord_stripe_charge_id' => 'ch_unpaid', 'ord_total_cost' => '30.00'));
+$unpaid_a = rf_line($unpaid, '30.00');
+$unpaid_b = rf_line($unpaid, '20.00', array('odi_status' => OrderItem::STATUS_UNPAID));
+$unpaid_c = rf_line($unpaid, '10.00', array('odi_status' => OrderItem::STATUS_ERROR));
+check($given_back($unpaid, $unpaid_a, 30.0) === 30.0, 'a line beside others that were never paid is the only one a refund can mean',
+	(string)$given_back($unpaid, $unpaid_a, 30.0));
+check($given_back($unpaid, $unpaid_b, 30.0) === 0.0 && $given_back($unpaid, $unpaid_c, 30.0) === 0.0, 'and nothing went back on those');
+
+// ===========================================================================
+section('The order page finds a refund made at Stripe: a person takes back what the line gave');
+// ===========================================================================
+$rf_sent = array();
+// Their running gold plan is what they are left with.
+list($platinum, $platinum_product) = $rf_plan('platinum', 9030);
+$found_line = $rf_buys('ch_found', $platinum_product, $platinum);
+$found_own = new Ownership(NULL);
+foreach (array('own_usr_user_id' => $buyer->key, 'own_tag' => 'rf-test-found', 'own_odi_order_item_id' => $found_line->key,
+	'own_ord_order_id' => $found_line->get('odi_ord_order_id')) as $k => $v) { $found_own->set($k, $v); }
+$found_own->save();
+$found_own->load();
+harness_register_row('own_ownerships', 'own_ownership_id', $found_own->key);
+$found_order = new Order((int)$found_line->get('odi_ord_order_id'), TRUE);
+$found_now = function () use ($found_line, $found_own, $rf_holds): array {
+	return array((new RfOrderItem((int)$found_line->key, TRUE))->refund_unsettled(), $rf_holds(), !(new Ownership($found_own->key, TRUE))->get('own_revoked_time'));
+};
+$stripe->charges['ch_found']->amount_refunded = 1500;
+$stripe->update_order_refund_amount_from_stripe($found_order);
+check($found_now() === array(false, 'RF platinum', true), 'a part refunded there calls for nothing', json_encode($found_now()));
+$stripe->charges['ch_found']->amount_refunded = 4000;
+$stripe->update_order_refund_amount_from_stripe($found_order);
+$found_order->load();
+check((float)$found_order->get('ord_refund_amount') === 40.0 && $found_now() === array(true, 'RF platinum', true),
+	'the whole of it is recorded, takes nothing back, and says it is unsettled', json_encode($found_now()));
+
+require_once(PathHelper::getIncludePath('plugins/store/admin/logic/admin_order_logic.php'));
+$press = function (array $input) use ($found_order): string {
+	$_REQUEST['ord_order_id'] = (int)$found_order->key;
+	$_SERVER['REQUEST_METHOD'] = 'POST';
+	try {
+		return (string)admin_order_logic($input + array('ord_order_id' => (int)$found_order->key, 'action' => 'settle_refund'))->redirect;
+	} catch (SystemAuthenticationError $e) {
+		return 'refused';
+	} finally {
+		unset($_REQUEST['ord_order_id'], $_SERVER['REQUEST_METHOD']);
+	}
+};
+$_SESSION['permission'] = 5;
+$_SESSION['usr_user_id'] = (int)$buyer->key;
+$said = $press(array('odi_order_item_id' => (int)$found_line->key));
+$_SESSION['permission'] = 10;
+$_SESSION['usr_user_id'] = (int)$admin->key;
+check($said === 'refused' && $found_now() === array(true, 'RF platinum', true), 'the button is refused to someone who may not write an order line', $said . ' ' . json_encode($found_now()));
+$press(array('odi_order_item_id' => (int)$gold_line->key));
+check($found_now() === array(true, 'RF platinum', true), 'and acts on no line of another order');
+$to = $press(array('odi_order_item_id' => (int)$found_line->key));
+check($found_now() === array(false, 'RF gold', false) && $rf_sent === array('subscription_downgraded') && strpos($to, 'ord_order_id=' . $found_order->key) !== false,
+	'pressed, it takes the tier and the licence, tells the member, and returns to the order', json_encode(array($found_now(), $rf_sent, $to)));
+/** The order page, for an order paid at PayPal: nothing of it is asked of Stripe. */
+$page_of = function (Order $order): string {
+	$_REQUEST['ord_order_id'] = (int)$order->key;
+	$_SERVER['REQUEST_URI'] = '/plugins/store/admin/admin_order';
+	ob_start();
+	try {
+		include PathHelper::getIncludePath('plugins/store/admin/admin_order.php');
+	} catch (Throwable $e) {
+		echo 'RENDER FAILED: ' . $e->getMessage();
+	}
+	unset($_REQUEST['ord_order_id'], $_SERVER['REQUEST_URI']);
+	return (string)ob_get_clean();
+};
+$shown_order = rf_order(array('ord_paypal_order_id' => 'PP-RF-SHOWN', 'ord_total_cost' => '10.00'));
+$shown_line = rf_line($shown_order, '10.00', array('odi_pro_product_id' => $silver_product->key));
+$page_before = $page_of($shown_order);
+$shown_order->refresh_refund_amount(10.0);
+$shown_order->save();
+$page_after = $page_of($shown_order);
+check(strpos($page_before, 'Order #' . $shown_order->key) !== false && strpos($page_before, 'Take back what it gave') === false,
+	'the page of an order with nothing back has no such button', substr(trim(strip_tags($page_before)), -200));
+check(strpos($page_after, 'Take back what it gave') !== false && preg_match('/name="odi_order_item_id" value="' . (int)$shown_line->key . '"/', $page_after) === 1,
+	'one whose whole price went back has it, for that line');
+$found_own->load();
+$found_own->set('own_revoked_time', NULL);
+$found_own->save();
+$press(array('odi_order_item_id' => (int)$found_line->key));
+check($found_now()[2] === true && count($rf_sent) === 1, 'pressed again from an old page, it takes back nothing a person restored since', json_encode($found_now()));
+
+// ===========================================================================
+section('PayPal names no total, and a try that fails part way (B600)');
+// ===========================================================================
+class RfPaypal extends PaypalHelper {
+	public $orders = array();   // capture id => PayPal order id
+	public function __construct() {}
+	public function order_of_capture($capture_id): string { return $this->orders[$capture_id] ?? ''; }
+}
+class RfWebhook extends PaypalWebhook {
+	public static $paypal;
+	protected static function paypal_helper() { return self::$paypal; }
+}
+RfWebhook::$paypal = new RfPaypal();
+$sum_run = bin2hex(random_bytes(4));
+RfWebhook::$paypal->orders['CAP-' . $sum_run] = 'PP-SUM-' . $sum_run;
+$sum_order = rf_order(array('ord_paypal_order_id' => 'PP-SUM-' . $sum_run, 'ord_total_cost' => '30.00'));
+$sum_line = rf_line($sum_order, '30.00');
+$sum_own = new Ownership(NULL);
+foreach (array('own_usr_user_id' => $buyer->key, 'own_tag' => 'rf-sum-' . $sum_run, 'own_odi_order_item_id' => $sum_line->key, 'own_ord_order_id' => $sum_order->key) as $k => $v) { $sum_own->set($k, $v); }
+$sum_own->save();
+$sum_own->load();
+harness_register_row('own_ownerships', 'own_ownership_id', $sum_own->key);
+$own_amount = function (string $id, string $amount) use ($sum_run): int {
+	$code = RfWebhook::handle(array('id' => 'WH-RF-' . $sum_run . '-' . $id, 'event_type' => 'PAYMENT.CAPTURE.REVERSED', 'resource' => array('id' => 'RF' . $id,
+		'amount' => array('value' => $amount, 'currency_code' => 'USD'), 'links' => array(array('rel' => 'up', 'href' => 'https://api.paypal.com/v2/payments/captures/CAP-' . $sum_run)))));
+	foreach (new MultiWebhookLog(array('wbh_event_id' => 'WH-RF-' . $sum_run . '-' . $id)) as $row) { harness_register_row('wbh_webhook_logs', 'wbh_webhook_log_id', $row->key); }
+	return $code;
+};
+$sum_now = function () use ($sum_order, $sum_own): array {
+	return array((float)(new Order((int)$sum_order->key, TRUE))->get('ord_refund_amount'), !(new Ownership((int)$sum_own->key, TRUE))->get('own_revoked_time'));
+};
+check($own_amount('part', '10.00') === 200 && $sum_now() === array(10.0, true), 'its own amount is added to what is recorded', json_encode($sum_now()));
+$db = DbConnector::get_instance()->get_db_link();
+$db->exec("CREATE FUNCTION pg_temp.rf_refuse() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RAISE EXCEPTION ''no room''; END'");
+$db->exec("CREATE TRIGGER rf_refuse BEFORE UPDATE ON own_ownerships FOR EACH ROW WHEN (OLD.own_tag = 'rf-sum-$sum_run') EXECUTE FUNCTION pg_temp.rf_refuse()");
+$said = $own_amount('rest', '20.00');
+$db->exec('DROP TRIGGER rf_refuse ON own_ownerships');
+check($said === 500 && $sum_now() === array(10.0, true), 'a try that fails counts for nothing, and is answered so that it comes again', $said . ' ' . json_encode($sum_now()));
+check($own_amount('rest', '20.00') === 200 && $sum_now() === array(30.0, false), 'and counts once when it does', json_encode($sum_now()));
+
+// Two lines, and what the second one bought cannot be taken back the first time.
+SubscriptionTier::removeUserFromAllTiers($buyer->key);
+list($diamond, $diamond_product) = $rf_plan('diamond', 9040);
+RfWebhook::$paypal->orders['CAP2-' . $sum_run] = 'PP-TWO-' . $sum_run;
+$both_order = rf_order(array('ord_paypal_order_id' => 'PP-TWO-' . $sum_run, 'ord_total_cost' => '40.00', 'ord_status' => Order::STATUS_PAID));
+rf_line($both_order, '30.00', array('odi_pro_product_id' => $diamond_product->key));
+$licence = rf_line($both_order, '10.00');
+$diamond->addUser($buyer->key, 'purchase', 'order', $both_order->key);
+$both_own = new Ownership(NULL);
+foreach (array('own_usr_user_id' => $buyer->key, 'own_tag' => 'rf-both-' . $sum_run, 'own_odi_order_item_id' => $licence->key, 'own_ord_order_id' => $both_order->key) as $k => $v) { $both_own->set($k, $v); }
+$both_own->save();
+$both_own->load();
+harness_register_row('own_ownerships', 'own_ownership_id', $both_own->key);
+$all_back = function () use ($sum_run): int {
+	$code = RfWebhook::handle(array('id' => 'WH-RF-' . $sum_run . '-both', 'event_type' => 'PAYMENT.CAPTURE.REFUNDED', 'resource' => array('id' => 'RFBOTH', 'status' => 'COMPLETED',
+		'amount' => array('value' => '40.00', 'currency_code' => 'USD'), 'seller_payable_breakdown' => array('total_refunded_amount' => array('value' => '40.00', 'currency_code' => 'USD')),
+		'links' => array(array('rel' => 'up', 'href' => 'https://api.paypal.com/v2/payments/captures/CAP2-' . $sum_run)))));
+	foreach (new MultiWebhookLog(array('wbh_event_id' => 'WH-RF-' . $sum_run . '-both')) as $row) { harness_register_row('wbh_webhook_logs', 'wbh_webhook_log_id', $row->key); }
+	return $code;
+};
+$rf_sent = array();
+$db->exec("CREATE TRIGGER rf_refuse BEFORE UPDATE ON own_ownerships FOR EACH ROW WHEN (OLD.own_tag = 'rf-both-$sum_run') EXECUTE FUNCTION pg_temp.rf_refuse()");
+$said = $all_back();
+$db->exec('DROP TRIGGER rf_refuse ON own_ownerships');
+check($said === 500 && $rf_holds() === 'RF diamond' && !$rf_sent, 'of two lines, one that fails keeps the other as it was, and nobody is told', json_encode(array($said, $rf_holds(), $rf_sent)));
+$said = $all_back();
+check($said === 200 && $rf_holds() !== 'RF diamond' && count($rf_sent) === 1, 'the next try takes back both, and the member is told once', json_encode(array($said, $rf_holds(), $rf_sent)));
 
 harness_finish();

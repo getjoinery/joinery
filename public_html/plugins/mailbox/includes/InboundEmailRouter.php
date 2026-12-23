@@ -83,6 +83,9 @@
  * dedup return adopts from the raw in hand, storeDirectMessage's from the
  * delivered parts. See AttachmentByteCustody.
  *
+ * @version 1.70 - a raw copy is written, or destroyed, together with what its row says of it (RawMessageStore::holding(), B565);
+ *                one is whole only when its closing line is one, with no part after it, and one shorter than the message was
+ *                ends there (B546); one that cannot be parsed is not used up either (B545)
  * @version 1.69 - describeRelay() says whether a failed forward is retried over SMTP (B616)
  * @version 1.68 - a raw copy that may be cut short is not used up: neither read for the attachments nor deleted
  *   (rawFallsShort()); a listed attachment that is not in a whole one stays listed when the list is written again (B499)
@@ -2308,17 +2311,29 @@ class InboundEmailRouter {
 	 * Why a message's raw copy may not be used up (read for its attachments, then
 	 * deleted), or null when it may. A copy that falls short is kept, and so is
 	 * the attachment list as it is: what is missing from the copy is nowhere else,
-	 * and neither is what is still in it.
+	 * and neither is what is still in it. Private keeps it sealed
+	 * (MailboxSealConvergence); Fortress keeps no raw copy, so such a message does
+	 * not move there.
 	 *
 	 * It may be used up when it is certainly whole (rawIsWhole()), and when it is
 	 * as long as the message was on arrival and has every attachment listed as
 	 * being in it. A message from before lengths were recorded is judged by its
 	 * list, written from the whole message: every one of those attachments is in
 	 * the copy, at its length. One in a single piece that is its text has nothing
-	 * the row does not hold.
+	 * the row does not hold. One that never had an end, and has neither length nor
+	 * list, cannot be told from a cut one, and counts as such; so does one that no
+	 * parser can take apart (MimeParse).
+	 *
+	 * The recorded length does not decide first, because a whole copy may be
+	 * shorter: for a message brought over from an IMAP mailbox it is what that
+	 * server said, and some only estimate it.
 	 */
 	public function rawFallsShort(InboundEmailMessage $msg, string $raw_email): ?string {
-		$parsed = MimeParse::parseMessage($raw_email);
+		try {
+			$parsed = MimeParse::parseMessage($raw_email);
+		} catch (MimeParseHazardException | Horde_Mime_Exception $e) {
+			return 'it cannot be taken apart: ' . $e->getMessage();
+		}
 		if (self::rawIsWhole($msg, $raw_email, $parsed)) {
 			return null;
 		}
@@ -2345,20 +2360,43 @@ class InboundEmailRouter {
 
 	/**
 	 * Whether a raw copy is certainly all of its message, and was read as such.
-	 * Every multipart in it must reach its closing boundary: the parser leaves out
-	 * the last part of one that does not, even where its bytes are there. A
-	 * message in one piece must be as long as it was when it arrived.
+	 * Every multipart in it must reach its closing boundary, a line of its own
+	 * that no part of it begins after (the same words may stand earlier, in a
+	 * text): the parser leaves out the last part of one that does not, even where
+	 * its bytes are there. A copy shorter than the message was must end with it,
+	 * too. A message in one piece must be as long as it was when it arrived.
 	 */
 	private static function rawIsWhole(InboundEmailMessage $msg, string $raw_email, Horde_Mime_Part $parsed): bool {
+		$size = intval($msg->get('iem_size_bytes'));
+		$as_long = $size > 0 && strlen($raw_email) >= $size;
+		if ($parsed->getPrimaryType() !== 'multipart') {
+			return $as_long;
+		}
+		$end = 0;   // of the last closing line: the one around all the others
 		foreach ($parsed->partIterator() as $part) {
 			if ($part->getPrimaryType() !== 'multipart') { continue; }
-			$boundary = trim((string)$part->getContentTypeParameter('boundary'), '"');
-			if ($boundary === '' || strpos($raw_email, "\n--" . $boundary . '--') === false) {
+			$line = '--' . trim((string)$part->getContentTypeParameter('boundary'), '"');
+			$closed = $line !== '--' ? self::lastLine($raw_email, $line . '--') : null;
+			if ($closed === null || $closed < (int)self::lastLine($raw_email, $line)) {
 				return false;
 			}
+			$end = max($end, $closed + strlen($line) + 2);
 		}
-		$size = intval($msg->get('iem_size_bytes'));
-		return $parsed->getPrimaryType() === 'multipart' || ($size > 0 && strlen($raw_email) >= $size);
+		return $as_long || $size === 0 || trim(substr($raw_email, $end)) === '';
+	}
+
+	/** Where $line last stands as a line of its own in $text (blanks may follow it), or null. */
+	private static function lastLine(string $text, string $line): ?int {
+		$length = $from = strlen($text);
+		while ($from > 0 && ($at = strrpos($text, "\n" . $line, $from - 1 - $length)) !== false) {
+			$after = $at + 1 + strlen($line);
+			$rest = substr($text, $after, strcspn($text, "\n", $after));
+			if (trim($rest) === '') {
+				return $at + 1;
+			}
+			$from = $at;
+		}
+		return null;
 	}
 
 	/**
@@ -2366,14 +2404,19 @@ class InboundEmailRouter {
 	 * marked done until the raw is actually gone
 	 * (specs/implemented/inbound_email_encryption_at_rest.md § 9): a copy that
 	 * will not go, on disk or in the file store, throws, and the row goes on
-	 * naming it. So does a copy that moved meanwhile (the offload flipped the
-	 * row): the next pass takes it from where it is.
+	 * naming it. Nothing moves the copy meanwhile (RawMessageStore::holding()).
 	 *
 	 * A copy that was already gone leaves a note of where it had been on the
 	 * row (iem_raw_sync_last_error), and in the log. $note is one to leave there
 	 * otherwise (sealAttachmentsFromRaw()).
 	 */
 	public function destroyRawAfterBackfill(int $message_id, ?string $note = null): void {
+		RawMessageStore::holding($message_id, function () use ($message_id, $note) {
+			$this->_destroy_raw($message_id, $note);
+		});
+	}
+
+	private function _destroy_raw(int $message_id, ?string $note): void {
 		$msg = new InboundEmailMessage($message_id, TRUE);
 		$raw = RawMessageStore::descriptorOf($msg);
 		if ($raw['driver'] === 'local' || $raw['driver'] === 'cloud') {
@@ -2414,12 +2457,14 @@ class InboundEmailRouter {
 		$db = DbConnector::get_instance()->get_db_link();
 
 		try {
-			$descriptor = RawMessageStore::write($message_id, $raw_email);
-			$upd = $db->prepare(
-				"UPDATE iem_inbound_email_messages
-				 SET iem_raw_storage_driver = ?, iem_raw_storage_key = ?
-				 WHERE iem_inbound_email_message_id = ?");
-			$upd->execute([$descriptor['driver'], $descriptor['key'], $message_id]);
+			RawMessageStore::holding($message_id, function () use ($db, $message_id, $raw_email) {
+				$descriptor = RawMessageStore::write($message_id, $raw_email);
+				$upd = $db->prepare(
+					"UPDATE iem_inbound_email_messages
+					 SET iem_raw_storage_driver = ?, iem_raw_storage_key = ?
+					 WHERE iem_inbound_email_message_id = ?");
+				$upd->execute([$descriptor['driver'], $descriptor['key'], $message_id]);
+			});
 		} catch (\Throwable $e) {
 			// Disk full / perms: keep the raw inline so nothing is lost.
 			error_log('INBOUND_RAW_LOCAL_WRITE_FAILED message_id=' . $message_id . ': ' . $e->getMessage());

@@ -27,6 +27,7 @@
  * health cloud-side counts to its own rows via its optional
  * reverseEligibilityWhere() ownership gate.
  *
+ * @version 3.6 - the tick asks again for what a store would not delete, and stays active while any is left (B575)
  * @version 3.5 - the daily file store sweep looks in the store's own folder (prefix()) and also removes older copies an
  *                upload replaced, unless a backup target shares that folder (sweepFolder())
  * @version 3.4 - privacyVerdict() takes the probe's URL: an R2 refusal is a warning naming the r2.dev and
@@ -535,8 +536,8 @@ class CloudStorageLifecycle {
 	 * The single offload tick: drive every declared profile by the store's
 	 * mode. Offload pushes local→cloud; drain pulls cloud→local and, once the
 	 * cloud rows reach zero, clears the draining flag. Self-deactivates when
-	 * the store is neither offloading nor draining and no offloaded file
-	 * remains, so an idle platform runs nothing.
+	 * the store is neither offloading nor draining, no offloaded file remains
+	 * and no store has kept an object it was asked to delete, so an idle platform runs nothing.
 	 */
 	public static function runOffloadTick(): array {
 		$msgs = [];
@@ -573,6 +574,20 @@ class CloudStorageLifecycle {
 			$mode = 'idle';
 		}
 		$in_motion = ($mode !== 'idle') || self::moveState() !== null;
+
+		// What a store would not delete is asked for again, after the count
+		// above: a file that came home since has its note already.
+		$orphans = 0;
+		try {
+			$asked = CloudStorageOrphan::retry_due();
+			$orphans = CloudStorageOrphan::left()['count'];
+			if ($asked['deleted'] || $orphans) {
+				$msgs[] = 'old copies in a file store: ' . $asked['deleted'] . ' deleted, ' . $orphans . ' left';
+			}
+		} catch (\Throwable $e) {
+			$orphans = 1;   // not known: look again next time
+			$msgs[] = 'old copies in a file store: ' . $e->getMessage();
+		}
 
 		// While any offloaded file exists, the daily file-store check takes its
 		// slice: every offloaded file HEADed once a day, the ones the bucket
@@ -627,7 +642,7 @@ class CloudStorageLifecycle {
 			'status'  => $had_error ? 'error' : 'success',
 			'message' => implode('; ', $msgs),
 		];
-		if (!$in_motion && $cloud_rows === 0 && !$hidden_left) {
+		if (!$in_motion && $cloud_rows === 0 && !$hidden_left && $orphans === 0) {
 			$out['deactivate'] = true; // nothing to move and nothing to check → scheduler deactivates this task
 		}
 		return $out;

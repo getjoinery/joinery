@@ -35,6 +35,8 @@
  * vault client drives on every page while the window is open; the receipt and
  * the mailbox banner only count (mailbox/fortress_backlog).
  *
+ * @version 1.14 - what a stopped lowering left open is settled before a message moves (B573); a part is recorded with its
+ *                decoded length (B568)
  * @version 1.13 - fileIsGone()
  * @version 1.12 - a raw copy that may be cut short keeps its message waiting: it is neither read for the
  *                attachments nor deleted (B499)
@@ -273,6 +275,10 @@ class MailboxFortressLevel {
 		if ((string)$mail_vault->get('uev_scope') !== InboundEmailMessage::SEAL_SCOPE_FORTRESS) {
 			throw new RuntimeException('A message moves to the mail vault only.');
 		}
+		// What a stopped lowering left open is settled first, a copy no row names included.
+		if ($msg->rowIsSealed() && InboundEmailMessage::settleStoppedLowering($msg)) {
+			$raw_stored = in_array((string)$msg->get('iem_raw_storage_driver'), array('local', 'cloud'), true);
+		}
 		$sealed = $msg->rowIsSealed();
 		$crypto = new VaultCrypto();
 
@@ -375,7 +381,7 @@ class MailboxFortressLevel {
 
 			// 4. The parts, as shape (a) under that DEK, named by message and part.
 			$update = $db->prepare("UPDATE ima_inbound_message_attachments
-				SET ima_filename = '', ima_content_type = '', ima_content_id = '', ima_fil_file_id = ?, ima_is_sealed = ?
+				SET ima_filename = '', ima_content_type = '', ima_content_id = '', ima_fil_file_id = ?, ima_is_sealed = ?, ima_size_bytes = ?
 				WHERE ima_inbound_message_attachment_id = ?");
 			foreach ($parts as $p) {
 				$att = $p['att'];
@@ -400,10 +406,12 @@ class MailboxFortressLevel {
 						File::updateColumns($file_id, array('fil_delete_time' => $binned));
 					}
 				}
-				$update->execute(array($file_id, $file_id !== null ? 'true' : 'false', intval($att->key)));
+				// The decoded length, now that the bytes are here: an IMAP source gave the encoded one.
+				$size = $p['bytes'] !== null ? strlen($p['bytes']) : intval($att->get('ima_size_bytes'));
+				$update->execute(array($file_id, $file_id !== null ? 'true' : 'false', $size, intval($att->key)));
 				$manifest[] = InboundEmailMessage::manifestEntry(intval($att->key), $p['filename'],
 					$p['content_type'] ?: 'application/octet-stream', $p['content_id'],
-					$mime_part, (bool)$att->get('ima_is_inline'), intval($att->get('ima_size_bytes')));
+					$mime_part, (bool)$att->get('ima_is_inline'), $size);
 			}
 			foreach ($raw_parts as $p) {
 				$file = File::createFromBytes(
