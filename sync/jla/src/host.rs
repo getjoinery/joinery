@@ -40,8 +40,12 @@ fn run(cmd: &str, args: &[&str]) -> Option<String> {
     Some(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
-/// "Apple M1 Max", or what the system calls its processor.
+/// "Apple M1 Max", or what the system calls its processor. `JLA_CHIP` stands
+/// in for it in tests.
 pub fn chip() -> Option<String> {
+    if let Ok(c) = std::env::var("JLA_CHIP") {
+        return Some(c);
+    }
     if cfg!(target_os = "macos") {
         return run("sysctl", &["-n", "machdep.cpu.brand_string"]);
     }
@@ -52,6 +56,26 @@ pub fn chip() -> Option<String> {
     #[allow(unreachable_code)]
     let info = std::fs::read_to_string("/proc/cpuinfo").ok()?;
     info.lines().find(|l| l.starts_with("model name")).and_then(|l| l.split(':').nth(1)).map(|s| s.trim().to_string())
+}
+
+/// The generation of an Apple chip by its name: 1 for "Apple M1 Max". None
+/// for any other processor.
+pub fn apple_generation(chip: &str) -> Option<u32> {
+    let rest = chip.trim().strip_prefix("Apple M")?;
+    let end = rest.find(|c: char| !c.is_ascii_digit()).unwrap_or(rest.len());
+    rest[..end].parse().ok()
+}
+
+/// The version of macOS, major and minor. None on any other system.
+/// `JLA_MACOS` stands in for it in tests.
+pub fn macos_version() -> Option<(u32, u32)> {
+    let said = match std::env::var("JLA_MACOS") {
+        Ok(v) => v,
+        Err(_) if cfg!(target_os = "macos") => run("sw_vers", &["-productVersion"])?,
+        Err(_) => return None,
+    };
+    let mut parts = said.trim().split('.');
+    Some((parts.next()?.parse().ok()?, parts.next().and_then(|m| m.parse().ok()).unwrap_or(0)))
 }
 
 /// Is this a Mac with Apple silicon?

@@ -159,7 +159,7 @@
             "match": "qwen4*35b-a3b*",
             "tier": "capable",
             "basis": "measured",
-            "evidence": "2026-12-04 Unsloth UD-Q3_K_XL on a 32 GB M1 Max, against qwen3.6:35b-a3b on the same prompts: email_security_corpus 41 msgs 21/21 phish at score >=7 (qwen3.6 19/21), 0/20 ham at >=3; MarkAdvertisements 85 posts 49/56 ads, 0/29 false flags (qwen3.6 53/56, 2/29); 6/6 tool-call checks (qwen3.6 4/6); about 3x faster per email. Larger quants (IQ4_XS to Q5_K_M) scored no better.",
+            "evidence": "2026-12-04 Unsloth UD-Q3_K_XL on a 32 GB M1 Max, against qwen3.6:35b-a3b on the same prompts: email_security_corpus 41 msgs 21/21 phish at score >=7 (qwen3.6 19/21), 0/20 ham at >=3; MarkAdvertisements 85 posts 49/56 ads, 0/29 false flags (qwen3.6 53/56, 2/29); 6/6 tool-call checks (qwen3.6 4/6); about 3x faster per email. Larger quants (IQ4_XS to Q5_K_M) scored no better. 2026-12-23, the same Mac with Splash 1.9.1-m1 in place of Ollama: 20/21 phish, 0/20 ham, 49/56 ads, 0/29 false flags, 5/5 tool-call checks; 9.4 s an email and 1.1 s a post.",
             "defaults": {
                 "temperature": 1.0,
                 "top_p": 0.95
@@ -169,7 +169,7 @@
             "match": "muse-glimmer-1.5*",
             "tier": "capable",
             "basis": "measured",
-            "evidence": "2026-12-19 Unsloth UD-Q4_K_XL with its helper model on a 32 GB M1 Max, Ollama 0.40.21: email_security_corpus 41 msgs 21/21 phish at score >=7, 0/20 ham; MarkAdvertisements 85 posts 52/56 ads, 0/29 false flags; 5/5 tool-call checks; about 35 s an email and 15 s a post, against 15 s and 2.4 s for qwen4 35b-a3b.",
+            "evidence": "2026-12-19 Unsloth UD-Q4_K_XL with its helper model on a 32 GB M1 Max, Ollama 0.40.21: email_security_corpus 41 msgs 21/21 phish at score >=7, 0/20 ham; MarkAdvertisements 85 posts 52/56 ads, 0/29 false flags; 5/5 tool-call checks; about 35 s an email and 15 s a post, against 15 s and 2.4 s for qwen4 35b-a3b. 2026-12-23, the same Mac with Splash 1.9.1-m1 in place of Ollama: the same scores, 16 s an email and 4 s a post.",
             "defaults": {
                 "temperature": 1.0,
                 "top_p": 0.95

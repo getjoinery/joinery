@@ -24,6 +24,8 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 pub const PORT: u16 = 11439;
+/// How long Ollama gets to let go of its models before Splash starts.
+const UNLOAD_LIMIT: Duration = Duration::from_secs(30);
 
 #[derive(Debug)]
 pub struct OllamaError(pub String);
@@ -47,6 +49,41 @@ pub struct ModelFacts {
     pub thinking: bool,
     pub vision: bool,
     pub context: Option<u64>,
+}
+
+/// What one model is made of, as Ollama tells it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ModelParts {
+    /// The SHA-256 of each file it is built from, the model itself first.
+    pub files: Vec<String>,
+    /// The sampling settings kept with it, by the name a chat request gives them.
+    pub sampling: Vec<(String, f64)>,
+}
+
+/// The settings kept with a model that a chat request can carry, too.
+const SAMPLING: [&str; 4] = ["temperature", "top_p", "top_k", "min_p"];
+
+/// Read a model's parts from the answer to `/api/show`: the files from the
+/// `FROM` lines of its modelfile, the settings from `parameters`.
+fn parts_of(shown: &Value) -> ModelParts {
+    let files = shown["modelfile"]
+        .as_str()
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| l.strip_prefix("FROM ")?.rsplit_once("sha256-").map(|(_, sha)| sha.trim().to_string()))
+        .filter(|sha| sha.len() == 64 && sha.chars().all(|c| c.is_ascii_hexdigit()))
+        .collect();
+    let sampling = shown["parameters"]
+        .as_str()
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| {
+            let (name, value) = l.trim().split_once(char::is_whitespace)?;
+            Some((name.to_string(), value.trim().parse::<f64>().ok()?))
+        })
+        .filter(|(name, _)| SAMPLING.contains(&name.as_str()))
+        .collect();
+    ModelParts { files, sampling }
 }
 
 pub struct Ollama {
@@ -140,6 +177,9 @@ impl Ollama {
     /// Start it, or restart it when it stopped or its settings changed, and
     /// wait until it answers.
     pub fn ensure_running(&self, env: &[(String, String)]) -> OllamaResult<()> {
+        if let Some(log) = &self.log {
+            crate::keep_log_short(log);
+        }
         let Some(exe) = &self.exe else {
             return self.wait_up(Duration::from_secs(5));
         };
@@ -270,7 +310,7 @@ impl Ollama {
 
     /// What a job needs to send a chat from another thread.
     pub fn chat_client(&self) -> ChatClient {
-        ChatClient { base: self.base.clone(), agent: self.agent.clone() }
+        ChatClient { name: "Ollama", base: self.base.clone(), agent: self.agent.clone() }
     }
 
     fn wait_up(&self, limit: Duration) -> OllamaResult<()> {
@@ -292,15 +332,24 @@ impl Ollama {
         v["version"].as_str().map(str::to_string)
     }
 
-    /// The model's facts, or None when Ollama does not have it.
-    pub fn show(&self, model: &str) -> Option<ModelFacts> {
-        let r = self
-            .agent
+    fn shown(&self, model: &str) -> Option<Value> {
+        self.agent
             .post(&format!("{}/api/show", self.base))
             .timeout(Duration::from_secs(10))
             .send_json(json!({"model": model}))
-            .ok()?;
-        let v: Value = r.into_json().ok()?;
+            .ok()?
+            .into_json()
+            .ok()
+    }
+
+    /// What the model is made of, or None when Ollama does not have it.
+    pub fn parts(&self, model: &str) -> Option<ModelParts> {
+        self.shown(model).map(|v| parts_of(&v))
+    }
+
+    /// The model's facts, or None when Ollama does not have it.
+    pub fn show(&self, model: &str) -> Option<ModelFacts> {
+        let v = self.shown(model)?;
         let caps: Vec<&str> = v["capabilities"].as_array().map(|a| a.iter().filter_map(|c| c.as_str()).collect()).unwrap_or_default();
         let mut context = None;
         if let Some(info) = v["model_info"].as_object() {
@@ -338,6 +387,42 @@ impl Ollama {
         let r = self.agent.get(&format!("{}/api/ps", self.base)).timeout(Duration::from_secs(3)).call().ok()?;
         let v: Value = r.into_json().ok()?;
         v["models"].as_array()?.iter().find(|m| m["name"].as_str() == Some(model) || m["model"].as_str() == Some(model))?["context_length"].as_u64()
+    }
+
+    /// The names of the models it holds in memory now; None when it does not say.
+    fn loaded(&self) -> Option<Vec<String>> {
+        let v: Value = self.agent.get(&format!("{}/api/ps", self.base)).timeout(Duration::from_secs(3)).call().ok()?.into_json().ok()?;
+        let models = v["models"].as_array()?;
+        Some(models.iter().filter_map(|m| m["name"].as_str().or_else(|| m["model"].as_str()).map(str::to_string)).collect())
+    }
+
+    /// Have it let go of every model it holds in memory, and wait until it says
+    /// it did. No answer is not taken for "nothing": a Mac short of memory, where
+    /// it matters, is where Ollama answers late.
+    pub fn unload_all(&self) -> OllamaResult<()> {
+        self.unload_within(UNLOAD_LIMIT)
+    }
+
+    fn unload_within(&self, limit: Duration) -> OllamaResult<()> {
+        let start = Instant::now();
+        let mut asked = Vec::new();
+        loop {
+            let loaded = self.loaded();
+            if loaded.as_ref().is_some_and(Vec::is_empty) {
+                return Ok(());
+            }
+            for m in loaded.into_iter().flatten() {
+                if !asked.contains(&m) {
+                    // A request with no prompt and no time to keep it is how Ollama is told to unload.
+                    let _ = self.agent.post(&format!("{}/api/generate", self.base)).timeout(Duration::from_secs(20)).send_json(json!({"model": m, "keep_alive": 0}));
+                    asked.push(m);
+                }
+            }
+            if start.elapsed() > limit {
+                return Err(OllamaError("Ollama did not let go of its model".into()));
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
     }
 
     /// Pull an Ollama-library tag, reporting (done, total) bytes.
@@ -428,12 +513,14 @@ impl Ollama {
     }
 }
 
-/// Sends chats to the app's Ollama; cheap to clone and owned by a job's
-/// reading thread, so the job's loop goes on while Ollama reads the prompt.
+/// Sends chats to a program on this computer that answers them (the app's
+/// Ollama, or its Splash); cheap to clone and owned by a job's reading thread,
+/// so the job's loop goes on while the prompt is read.
 #[derive(Clone)]
 pub struct ChatClient {
-    base: String,
-    agent: ureq::Agent,
+    pub(crate) name: &'static str,
+    pub(crate) base: String,
+    pub(crate) agent: ureq::Agent,
 }
 
 impl ChatClient {
@@ -451,14 +538,14 @@ impl ChatClient {
                 let msg = v["error"]["message"].as_str().or(v["error"].as_str()).map(str::to_string).unwrap_or(body);
                 Err(OllamaError(format!("the model refused the request ({code}): {}", truncate(&msg, 300))))
             }
-            Err(e) => Err(OllamaError(format!("Ollama could not be reached: {e}"))),
+            Err(e) => Err(OllamaError(format!("{} could not be reached: {e}", self.name))),
         }
     }
 }
 
 /// A command's output by line; empty when it could not run or said nothing.
 #[cfg(unix)]
-fn lines_of(program: &str, args: &[&str]) -> Vec<String> {
+pub(crate) fn lines_of(program: &str, args: &[&str]) -> Vec<String> {
     crate::host::command(program)
         .args(args)
         .stdin(Stdio::null())
@@ -546,6 +633,72 @@ pub fn truncate(s: &str, max: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_models_files_and_sampling_are_read_from_what_ollama_shows() {
+        // As Ollama 0.40.21 answers for the 35B, its folder with spaces in it.
+        let (a, b) = ("3e".repeat(32), "38".repeat(32));
+        let shown = json!({
+            "modelfile": format!("# Modelfile generated by \"ollama show\"\n# FROM qwen4:latest\n\nFROM /Users/a/Library/Application Support/Joinery Local AI/models/blobs/sha256-{a}\nFROM /x/blobs/sha256-{b}\nDRAFT /x/blobs/sha256-{a}\nTEMPLATE {{{{ .Prompt }}}}\nPARAMETER top_k 20\n"),
+            "parameters": "draft_num_predict              1\nmin_p                          0\ntemperature                    1\ntop_k                          20\ntop_p                          0.95",
+        });
+        let p = parts_of(&shown);
+        assert_eq!(p.files, [a, b], "the files it is built from, in order, and not its helper");
+        let named = |n: &str, v: f64| (n.to_string(), v);
+        assert_eq!(p.sampling, [named("min_p", 0.0), named("temperature", 1.0), named("top_k", 20.0), named("top_p", 0.95)]);
+        // A model from Ollama's library names a tag or nothing at all.
+        assert_eq!(parts_of(&json!({"modelfile": "FROM qwen3.5:9b"})), ModelParts { files: vec![], sampling: vec![] });
+    }
+
+    /// Ollama's memory is free only when it says so: an answer that fails, or
+    /// comes late, is asked for again.
+    #[test]
+    fn a_model_counts_as_unloaded_only_when_ollama_says_so() {
+        use std::io::{BufRead, BufReader, Write};
+        for (answers, freed) in [
+            (vec![(500, "{}"), (200, r#"{"models":[{"name":"big"}]}"#), (200, r#"{"models":[]}"#)], true),
+            (vec![(500, "{}")], false),
+            (vec![(200, r#"{"error":"busy"}"#)], false),
+            (vec![(200, r#"{"models":[{"name":"big"}]}"#)], false),
+        ] {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let base = format!("http://{}", listener.local_addr().unwrap());
+            let told = std::sync::Arc::new(Mutex::new(Vec::new()));
+            let seen = told.clone();
+            let want = answers.clone();
+            std::thread::spawn(move || {
+                let mut asked = 0;
+                for mut stream in listener.incoming().flatten() {
+                    let mut reader = BufReader::new(stream.try_clone().unwrap());
+                    let (mut first, mut length) = (String::new(), 0u64);
+                    let _ = reader.read_line(&mut first);
+                    let mut h = String::new();
+                    while reader.read_line(&mut h).unwrap_or(0) > 2 {
+                        if let Some(v) = h.to_ascii_lowercase().strip_prefix("content-length:") {
+                            length = v.trim().parse().unwrap_or(0);
+                        }
+                        h.clear();
+                    }
+                    let mut body = String::new();
+                    let _ = reader.take(length).read_to_string(&mut body);
+                    let (code, text) = if first.contains("/api/ps") {
+                        asked += 1;
+                        want[(asked - 1).min(want.len() - 1)]
+                    } else {
+                        seen.lock().unwrap().push(body);
+                        (200, "{}")
+                    };
+                    let _ = write!(stream, "HTTP/1.1 {code} X\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{text}", text.len());
+                }
+            });
+            let ollama = Ollama::external(&base, std::env::temp_dir());
+            assert_eq!(ollama.unload_within(Duration::from_secs(1)).is_ok(), freed, "{answers:?}");
+            let told = told.lock().unwrap();
+            let named = answers.iter().any(|(_, t)| t.contains("big"));
+            assert_eq!(told.len(), usize::from(named), "told once for each model: {told:?}");
+            assert!(told.iter().all(|t| t.contains("\"keep_alive\":0") && t.contains("big")), "{told:?}");
+        }
+    }
 
     fn pairs(v: &[(&str, &str)]) -> Vec<(OsString, OsString)> {
         v.iter().map(|(k, v)| (OsString::from(k), OsString::from(v))).collect()

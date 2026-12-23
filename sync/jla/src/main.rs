@@ -16,7 +16,9 @@
 //!
 //! `JLA_OLLAMA_URL` points it at an Ollama something else runs (development);
 //! otherwise it runs its own: the one inside the app bundle on a Mac, the
-//! pinned copy it downloads on Windows (`JLA_OLLAMA` overrides either).
+//! pinned copy it downloads on Windows (`JLA_OLLAMA` overrides either). On an M1
+//! or M2 Mac the Splash inside the bundle answers where it can (`JLA_SPLASH`
+//! names another folder for it).
 
 // A tray program: no console window of its own on Windows. `--headless` output
 // is read through a pipe.
@@ -26,6 +28,7 @@ use jla::agent::{Agent, Command, State, Status};
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 use jla::agent::{Extra, ExtraState};
 use jla::ollama::Ollama;
+use jla::splash::Splash;
 use jla::store::Store;
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
@@ -102,7 +105,12 @@ fn main() {
         },
     };
 
-    let agent = Agent::new(store, ollama);
+    let splash = Splash::for_this_computer(&dir, &store.models_dir());
+    if let Some(s) = &splash {
+        s.end_leftover();
+    }
+
+    let agent = Agent::new(store, ollama).with_splash(splash);
     let status = agent.status_handle();
     let (tx, rx) = mpsc::channel();
     if let Some(i) = args.iter().position(|a| a == "--pair") {
@@ -177,9 +185,10 @@ pub fn describe(s: &Status) -> String {
         State::Pairing { code, url } => format!("Approve code {code} at {url}"),
         State::Preparing { percent, detail } => format!("Getting ready: {detail} ({percent}%)"),
         State::Ready => format!(
-            "Ready{}{}",
+            "Ready{}{}{}",
             s.model.as_deref().map(|m| format!(", running {m}")).unwrap_or_default(),
-            if s.sites.len() > 1 { format!(" for {} sites", s.sites.len()) } else { String::new() }
+            if s.sites.len() > 1 { format!(" for {} sites", s.sites.len()) } else { String::new() },
+            s.runner.as_deref().map(|r| format!(". {r}")).unwrap_or_default()
         ),
         State::Working => "Working on a request".into(),
         State::Problem(why) => format!("Needs attention: {why}"),
@@ -194,7 +203,7 @@ mod menu {
     use super::{describe, Command, Extra, ExtraState, State, Status};
     use std::sync::mpsc::Sender;
     use std::sync::{Arc, Mutex};
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
     use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
     use tray_icon::TrayIcon;
 
@@ -291,8 +300,12 @@ mod menu {
                         }
                     }
                     "quit" => {
-                        let _ = commands.send(Command::Quit);
-                        std::thread::sleep(Duration::from_millis(500));
+                        // The app's programs are ended before it goes. The sending
+                        // fails once they are; a request under way may take longer.
+                        let asked = Instant::now();
+                        while commands.send(Command::Quit).is_ok() && asked.elapsed() < Duration::from_secs(15) {
+                            std::thread::sleep(Duration::from_millis(100));
+                        }
                         std::process::exit(0);
                     }
                     _ => {}

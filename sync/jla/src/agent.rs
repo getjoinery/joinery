@@ -26,6 +26,11 @@
 //! downloaded in the background while jobs go on, and is then one of the other
 //! models above: a site offers it when its admin ticks it.
 //!
+//! **Splash.** On an M1 or M2 Mac a second program answers faster than Ollama
+//! (`splash`). The agent only has it fetch what it needs (`tend_splash`) and
+//! says which of the two answers; each request is given to one of them as it is
+//! sent (`Runners`).
+//!
 //! **Whose work.** Sites are asked for work in turn, starting after the one
 //! last served, one at a time, and the first job handed over is done on this
 //! thread. Only a check-in sent while the app holds no job asks for one, and
@@ -44,6 +49,7 @@ use crate::ollama::Ollama;
 use crate::ollama_dist;
 use crate::relay::{self, Outcome};
 use crate::site::{LinkPoll, LinkStart, Site, SiteError};
+use crate::splash::{Runners, Splash};
 use crate::store::{self, Followed, Password, SavedSite, Store};
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -102,6 +108,8 @@ pub struct Status {
     pub state: State,
     pub sites: Vec<SiteStatus>,
     pub model: Option<String>,
+    /// Which program answers for that model, where there are two.
+    pub runner: Option<String>,
     pub extras: Vec<Extra>,
 }
 
@@ -162,6 +170,8 @@ struct Pairing {
 pub struct Agent {
     store: Store,
     ollama: Arc<Ollama>,
+    splash: Option<Arc<Splash>>,
+    splash_tended: Option<Instant>,
     status: Arc<Mutex<Status>>,
     prep: Arc<Mutex<Prep>>,
     sites: Vec<Paired>,
@@ -205,9 +215,11 @@ impl Agent {
     pub fn new(store: Store, ollama: Ollama) -> Agent {
         let followed = store.followed();
         let mut agent = Agent {
-            status: Arc::new(Mutex::new(Status { state: State::NotPaired, sites: Vec::new(), model: None, extras: Vec::new() })),
+            status: Arc::new(Mutex::new(Status { state: State::NotPaired, sites: Vec::new(), model: None, runner: None, extras: Vec::new() })),
             store,
             ollama: Arc::new(ollama),
+            splash: None,
+            splash_tended: None,
             prep: Arc::new(Mutex::new(Prep::Idle)),
             sites: Vec::new(),
             pairing: None,
@@ -231,6 +243,12 @@ impl Agent {
         let state = if agent.sites.is_empty() { State::NotPaired } else { State::Preparing { percent: 0, detail: "Starting".into() } };
         agent.set_state(state);
         agent
+    }
+
+    /// Answer with this Splash where it can.
+    pub fn with_splash(mut self, splash: Option<Splash>) -> Agent {
+        self.splash = splash.map(Arc::new);
+        self
     }
 
     /// Read the list and the passwords. A site whose password is not there is
@@ -318,6 +336,12 @@ impl Agent {
         s.state = shown;
         s.sites = sites;
         s.model = self.profile_model.clone();
+        s.runner = self.runner_note();
+    }
+
+    /// Which program answers for the computer's own model, in a line.
+    fn runner_note(&self) -> Option<String> {
+        self.splash.as_ref().and_then(|s| s.note())
     }
 
     /// Run until told to quit.
@@ -336,6 +360,9 @@ impl Agent {
                 Ok(c) => self.command(c),
                 Err(RecvTimeoutError::Timeout) => {}
             }
+        }
+        if let Some(s) = &self.splash {
+            s.stop_for_good();
         }
         self.ollama.stop();
     }
@@ -370,6 +397,7 @@ impl Agent {
         let prep = self.prep.lock().unwrap().clone();
         let (state, ready_model) = self.prepare(&prep);
         let report = self.report(&prep, ready_model.as_deref(), false);
+        self.tend_splash(ready_model.as_deref());
         let extras = self.step_extras(ready_model.as_deref());
         self.status.lock().unwrap().extras = extras;
         self.set_state(state.clone());
@@ -507,6 +535,9 @@ impl Agent {
             return (shown, None);
         }
         self.env = followed.env.clone();
+        if let Some(s) = &self.splash {
+            s.configure(&self.env);
+        }
         if let Err(e) = self.ollama.ensure_running(&self.env) {
             return (State::Problem(format!("Ollama would not start: {e}")), None);
         }
@@ -547,7 +578,7 @@ impl Agent {
             .filter(|(k, p)| *k != i && p.client.has_secret())
             .map(|(k, p)| (k, &p.client, p.due))
             .collect();
-        let ollama = self.ollama.clone();
+        let runners = Runners { ollama: self.ollama.clone(), splash: self.splash.clone() };
         let site = &self.sites[i].client;
         let outcome = std::thread::scope(|scope| {
             scope.spawn(|| {
@@ -569,7 +600,7 @@ impl Agent {
                     std::thread::sleep(Duration::from_millis(200));
                 }
             });
-            let outcome = relay::run_job(site, &ollama, job);
+            let outcome = relay::run_job(site, &runners, job);
             stop.store(true, Ordering::Relaxed);
             outcome
         });
@@ -769,6 +800,19 @@ impl Agent {
         });
     }
 
+    /// Have Splash fetch what it needs for the models here, once the
+    /// computer's own is ready: it is served by Ollama meanwhile.
+    fn tend_splash(&mut self, own: Option<&str>) {
+        let (Some(splash), Some(own)) = (&self.splash, own) else { return };
+        if self.splash_tended.map(|t| t.elapsed() < EXTRAS_EVERY).unwrap_or(false) {
+            return;
+        }
+        self.splash_tended = Some(Instant::now());
+        let others = self.extras.iter().filter_map(|m| m["id"].as_str().map(str::to_string));
+        let models: Vec<String> = std::iter::once(own.to_string()).chain(others).collect();
+        splash.tend(&self.ollama, &models);
+    }
+
     /// The extra models the followed site names for this computer.
     fn optional(&self) -> Vec<Value> {
         let Some(f) = &self.followed else { return Vec::new() };
@@ -782,7 +826,7 @@ impl Agent {
         let mut out = Vec::new();
         for o in self.optional() {
             let Some(model) = o["model"].as_str().filter(|m| !m.is_empty() && *m != own).map(str::to_string) else { continue };
-            let bytes = o["download_bytes"].as_u64().unwrap_or(0);
+            let bytes = o["download_bytes"].as_u64().unwrap_or(0) + self.splash.as_ref().map(|s| s.helper_bytes(&o)).unwrap_or(0);
             let (current, prep) = self.extra_prep.lock().unwrap().clone();
             let mine = current == model;
             let state = match &prep {
@@ -888,6 +932,9 @@ impl Agent {
         }
         self.store.set_extra_choice(model, false);
         if self.ollama.show(model).is_some() {
+            if let Some(s) = &self.splash {
+                s.forget(&self.ollama, model);
+            }
             if let Err(e) = self.ollama.delete(model) {
                 self.notice = Some(e.0);
             }
@@ -924,7 +971,7 @@ impl Agent {
 
     fn report(&mut self, prep: &Prep, ready_model: Option<&str>, busy: bool) -> Value {
         let (state, detail) = match prep {
-            _ if ready_model.is_some() => ("ready", String::new()),
+            _ if ready_model.is_some() => ("ready", self.runner_note().unwrap_or_default()),
             Prep::Running(p) => ("preparing", format!("{} ({}%)", p.detail, p.percent())),
             Prep::Failed(why, _) => ("problem", why.clone()),
             _ => ("preparing", "Starting".to_string()),
@@ -1222,7 +1269,7 @@ mod tests {
             if path.ends_with("/ai_host_poll") {
                 let job = if body["want_job"].as_bool() == Some(true) { jobs.lock().unwrap().pop() } else { None };
                 let job = match job {
-                    Some(id) => json!({"id": id, "request": {"model": OWN, "messages": []}}),
+                    Some(id) => json!({"id": id, "request": {"model": profile.unwrap_or(OWN), "messages": []}}),
                     None => Value::Null,
                 };
                 let profile = match profile {
@@ -1383,6 +1430,36 @@ mod tests {
         let last = polls(&c).pop().unwrap();
         assert_eq!(last["report"]["own_model"], OWN);
         assert_eq!(last["report"]["state"], "ready");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_mac_with_splash_works_at_once_and_turns_to_it_when_its_helper_is_there() {
+        let rig = crate::splash::tests::Rig::new("agent");
+        let site = pretend_site(Some("known"), vec![2, 1]);
+        let ollama = Stand { base: rig.ollama.clone(), seen: Arc::default() };
+        let (agent, _) = agent_for("splash", &[&site], &ollama);
+        let mut agent = agent.with_splash(Some(rig.another(true)));
+        *agent.prep.lock().unwrap() = Prep::Done("known".into());
+
+        let note = "Answering with Splash 9.9.9-m1.";
+        let until = Instant::now() + Duration::from_secs(20);
+        agent.follow();
+        steps(&mut agent, 1); // the site says which model; nothing is ready before that
+        steps(&mut agent, 1);
+        assert_eq!(calls(&site, "/ai_host_finish"), 1, "a request is answered while the helper downloads");
+        while agent.runner_note().as_deref() != Some(note) {
+            assert!(Instant::now() < until, "{:?}", agent.runner_note());
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        steps(&mut agent, 2);
+        assert_eq!(calls(&site, "/ai_host_finish"), 2);
+        let sent: Vec<String> = site.seen.lock().unwrap().iter().filter(|(p, _)| p.ends_with("/ai_host_stream")).map(|(_, b)| b["lines"].as_str().unwrap_or_default().to_string()).collect();
+        assert!(sent.concat().contains("from splash"), "{sent:?}");
+        let last = polls(&site).pop().unwrap();
+        assert_eq!((&last["report"]["state"], &last["report"]["state_detail"]), (&json!("ready"), &json!(note)), "and the site is told");
+        assert_eq!(agent.status.lock().unwrap().runner.as_deref(), Some(note));
+        assert_eq!(agent.splash.as_ref().unwrap().helper_bytes(&json!({})), 0);
     }
 
     /// A site that also names an extra model, and an Ollama that lists it

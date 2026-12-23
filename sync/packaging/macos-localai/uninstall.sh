@@ -8,7 +8,7 @@
 # it is paired with (each site is told, and the passwords go from the
 # keychain). Then this removes the login
 # item, the graphics memory service (and puts back the limit there before), the
-# app, and the person's app folder with its downloaded model unless
+# app, and the person's app folder with its downloaded models unless
 # --keep-models.
 set -u
 LABEL="com.getjoinery.localai"
@@ -31,7 +31,8 @@ for uid in $(ps -axo uid=,comm= | awk '/joinery-local-ai$/ {print $1}' | sort -u
 	launchctl bootout "gui/$uid/$LABEL" 2>/dev/null || true
 done
 pkill -x joinery-local-ai 2>/dev/null || true
-pkill -f "Joinery Local AI.app/Contents/Resources/ollama/" 2>/dev/null || true
+RUNNERS="Joinery Local AI.app/Contents/Resources/(ollama|splash)/"
+pkill -f "$RUNNERS" 2>/dev/null || true
 
 # Leave every site. The app is stopped, so this run is the only copy and is
 # not turned away as a second one. It runs as the person, in their own login
@@ -53,6 +54,13 @@ if [ -n "$WHO" ] && [ "$WHO" != "root" ] && [ -x "$APP_BIN" ]; then
 		pkill -x joinery-local-ai 2>/dev/null || true
 	fi
 fi
+
+# Splash gives a request it is on a moment to end; its files go next.
+for _ in $(seq 1 20); do
+	pgrep -f "$RUNNERS" >/dev/null 2>&1 || break
+	sleep 0.5
+done
+pkill -9 -f "$RUNNERS" 2>/dev/null || true
 
 rm -f "/Library/LaunchAgents/$LABEL.plist"
 launchctl bootout "system/$GPU_LABEL" 2>/dev/null || true

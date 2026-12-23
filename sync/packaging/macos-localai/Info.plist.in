@@ -24,6 +24,8 @@
 	<string>@VERSION@</string>
 	<key>JoineryOllamaVersion</key>
 	<string>@OLLAMA_VERSION@</string>
+	<key>JoinerySplashVersion</key>
+	<string>@SPLASH_VERSION@</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>@MIN_MACOS@</string>
 	<key>LSArchitecturePriority</key>

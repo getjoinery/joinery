@@ -1090,7 +1090,8 @@ with 32 GB or more. The check-in answers with those the computer meets
 (`optional_models`, `AiHostProfiles::optionalFor()`). Once its own model is
 ready, and the disk has room for the download and 5 GB more, the app asks the
 person once. The answer is kept in `config.json`, and the menu offers Install or
-Remove afterwards. The download runs while requests are served and resumes after
+Remove afterwards. Its size includes the helper Splash needs, on a Mac that uses
+Splash. The download runs while requests are served and resumes after
 a restart. The computer's own model stays the default; a site offers the extra
 one when its admin ticks it. A file with `"role": "draft"` is the helper model
 Ollama guesses ahead with, and `"thinking": "always"` marks a model that cannot
@@ -1100,8 +1101,38 @@ be told not to think.
 the installer's SHA-256 from its pin file and the command that gives the
 downloaded file's own, to compare.
 
+**Splash, on M1 and M2 Macs.** The Mac app carries a second program that runs a
+model, Splash, beside Ollama. On a Mac with an M1 or M2 chip of any kind and macOS
+26.4 or later it answers for the models it was measured with, Qwen4 35B and Muse
+Glimmer 1.5, about twice as fast as Ollama from the same model files. The app
+chooses by itself; no site sends it anything about Splash. Which files, helper
+models and settings go together is compiled in (`PLANS` in `sync/jla/src/splash.rs`)
+and belongs to the one version of Splash the installer carries
+(`sync/packaging/macos-localai/build.sh`); a model is recognised by the SHA-256 of
+its first file, so its name does not matter.
+
+- *Ollama stays.* It keeps the models and answers everything Splash does not: other
+  models, other computers, and any request Splash fails on before the first word of
+  its answer. After three failures in a row Splash rests for an hour. An answer that
+  breaks off halfway fails, because its first part is with the site already, and so
+  does one without a first word after five minutes.
+- *The helper.* Splash needs a small model of its own beside each large one (0.8 GB
+  for Qwen4, 1.8 GB for Muse), from Hugging Face, pinned by revision and SHA-256. It
+  downloads in the background once the Mac is ready, while Ollama answers.
+- *Memory.* One of the two holds a model at a time: Ollama is told to unload before
+  Splash starts, and Splash is stopped before Ollama answers. Splash runs one model,
+  so a request for the other one restarts it (13 to 40 seconds).
+- *Each start is checked* with one question whose answer is known.
+- *Privacy.* It listens on 127.0.0.1:11440 only, and its cache of earlier prompts on
+  disk is switched off. Its files are in `splash/` in the app's folder; its log,
+  `splash.log`, holds counts and times and no prompt.
+- *What the admin sees.* The computer's row on Your Computers, and the app's menu, say
+  which program answers and, when it is Ollama on such a Mac, why (`state_detail` in
+  the check-in). `loaded_context` is the window from the site's Ollama settings, which
+  Splash is started with too, as is the time an idle model stays in memory.
+
 **A new version of the app.** Running a newer installer over the app is the whole
-update. It stops the running copy and its Ollama, replaces the program and starts
+update. It stops the running copy and its Ollama and Splash, replaces the program and starts
 it again. The paired sites, the answers about extra models, the downloaded models
 and the sign-ins are kept outside the program (`config.json` and `models/` in the
 app's folder, and the system credential store) and the installer does not touch

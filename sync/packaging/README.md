@@ -175,8 +175,10 @@ metadata, which is where Linux package managers check.
 (`sync/jla`, plugins/joinery_ai/docs/overview.md) and its installer,
 `JoineryLocalAI-<v>-macos-arm64.pkg`, Apple silicon only. The app has its own
 version, `version` in `sync/jla/Cargo.toml`, apart from the workspace version
-above. The app carries Ollama's standalone build, pinned by version and SHA-256
-in the script. The installer refuses an Intel Mac and one below the smallest
+above. The app carries Ollama's standalone build and Splash, the program that
+answers instead of it on an M1 or M2 Mac, each pinned by version and SHA-256
+in the script. Splash's helper models and settings are in `sync/jla/src/splash.rs`
+and belong to that one version of it: measure again before changing it. The installer refuses an Intel Mac and one below the smallest
 profile's memory, sets the graphics memory limit at boot and starts the app at
 login; `uninstall.sh` (also inside the app) undoes all of it.
 
