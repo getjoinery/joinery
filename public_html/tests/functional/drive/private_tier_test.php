@@ -246,6 +246,296 @@ if (!$window_ok) {
 }
 
 // ---------------------------------------------------------------------------
+section('a file whose bytes are only in the file store is raised and lowered');
+
+// Once every backup holds an offloaded private file, its bytes leave this
+// server and only the file store has them: on dev that is every private file.
+// The double below stands in for the store the blob records. It can be told to
+// answer its next read wrong with no error, as a store, or anything between,
+// could.
+require_once(__DIR__ . '/../../lib/cloud_fixtures.php');
+class DrvprivStore extends InMemoryBlobDriver {
+	/** @var string|null 'empty', 'half' or 'same' (as many other bytes): how the NEXT get() answers; then right again */
+	public $wrong = null;
+	public $gets = 0;
+	public function get(string $remote_key, string $local_path): void {
+		$this->gets++;
+		$wrong = $this->wrong;
+		$this->wrong = null;
+		parent::get($remote_key, $local_path);
+		if ($wrong === 'empty') { file_put_contents($local_path, ''); }
+		if ($wrong === 'half') {
+			$b = (string)file_get_contents($local_path);
+			file_put_contents($local_path, substr($b, 0, intdiv(strlen($b), 2)));
+		}
+		if ($wrong === 'same') {
+			file_put_contents($local_path, str_repeat('#', (int)filesize($local_path)));
+		}
+	}
+}
+$store = new DrvprivStore();
+$store_target = 589589;
+
+/** Offload $f's blob by hand: its bytes into the store, none left here. Returns the key. */
+function drvpriv_offload(File $f, InMemoryBlobDriver $store, int $target) {
+	$db = DbConnector::get_instance()->get_db_link();
+	$blob = new FileBlob((int)$f->get('fil_fbb_file_blob_id'), true);
+	$here = $blob->filesystem_path('original');
+	$key = 'b589-site/' . $blob->get('fbb_stored_name');
+	$store->objects[$key] = (string)file_get_contents($here);
+	$db->prepare("UPDATE fbb_file_blobs SET fbb_storage_driver = 'cloud', fbb_bkt_backup_target_id = ?, fbb_remote_key = ?
+		WHERE fbb_file_blob_id = ?")->execute(array($target, $key, (int)$blob->key));
+	@unlink($here);
+	return $key;
+}
+
+/** Put $f's blob back on this server by hand, so the cleanup can reclaim it. */
+function drvpriv_bring_back(File $f) {
+	DbConnector::get_instance()->get_db_link()->prepare(
+		"UPDATE fbb_file_blobs SET fbb_storage_driver = 'local', fbb_bkt_backup_target_id = NULL, fbb_remote_key = NULL
+		 WHERE fbb_file_blob_id = ? AND fbb_storage_driver = 'cloud'")->execute(array((int)$f->get('fil_fbb_file_blob_id')));
+}
+
+/** [what a step returned, ''] or [null, the class and words of what refused it]. */
+function drvpriv_try(callable $step) {
+	try {
+		return array($step(), '');
+	} catch (Throwable $e) {
+		return array(null, get_class($e) . ': ' . $e->getMessage());
+	}
+}
+
+/** Whether $err is the class's own refusal, as a caller (the batch, the move) expects it. */
+function drvpriv_refused($err) {
+	return strpos((string)$err, 'DriveSealedException: ') === 0;
+}
+
+/**
+ * The copies fetched from the store that this process still holds, named. Read
+ * from DriveSealed's own list rather than the temporary folder, which every
+ * run on the box under this account shares.
+ */
+function drvpriv_tmp_left() {
+	$held = new ReflectionProperty('DriveSealed', 'temp_copies');
+	$left = array();
+	foreach (array_keys((array)$held->getValue()) as $path) {
+		$left[] = basename($path) . (is_file($path) ? '' : ' (listed, gone)');
+	}
+	return implode(' ', $left);
+}
+
+$cfolder = drvpriv_folder($owner->key, ProtectionLevel::STANDARD, $made_folders);
+$cbody = str_repeat('only the store has me. ', 400);
+$cfile = File::createFromBytes($cbody, 'offloaded.txt', 'text/plain', (int)$owner->key,
+	array('fil_private' => true, 'fil_source' => File::SOURCE_DRIVE));
+$cfile->set('fil_fol_folder_id', $cfolder->key); $cfile->save(); $cfile->load();
+$made_files[] = $cfile->key;
+CloudStorageDriverFactory::$test_drivers[$store_target] = $store;
+try {
+	$ckey = drvpriv_offload($cfile, $store, $store_target);
+	$cfile = new File($cfile->key, true);
+	check(!is_file($cfile->get_filesystem_path('original')), 'the setup holds: no bytes on this server, only in the store');
+
+	drvpriv_lock($owner->key);
+	foreach (array('empty' => 'an empty file', 'half' => 'half the file', 'same' => 'as many other bytes') as $wrong => $what) {
+		$store->wrong = $wrong;
+		list($ret, $err) = drvpriv_try(function () use ($cfile) { return DriveSealed::sealExistingFile($cfile); });
+		$cfile = new File($cfile->key, true);
+		check($ret === null && drvpriv_refused($err), 'a raise refuses a store that answers with ' . $what . ' and no error',
+			$err !== '' ? $err : 'returned ' . var_export($ret, true));
+		check(!$cfile->is_sealed(), 'after ' . $what . ' the file is still Standard');
+		check(($store->objects[$ckey] ?? null) === $cbody, 'after ' . $what . ' the store still holds the whole file');
+	}
+
+	check(drvpriv_tmp_left() === '', 'a refused answer leaves nothing in the temporary folder',
+		drvpriv_tmp_left());
+
+	// A raise that fails after the fetch: the store holds a container no key on
+	// the row opens (an interrupted raise that lost its key), which the raise
+	// refuses to seal again. The fetched copy goes with the refusal.
+	$kfile = File::createFromBytes('a container stands in for me. ', 'keyless.txt', 'text/plain', (int)$owner->key,
+		array('fil_private' => true, 'fil_source' => File::SOURCE_DRIVE));
+	$kfile->set('fil_fol_folder_id', $cfolder->key); $kfile->save(); $kfile->load();
+	$made_files[] = $kfile->key;
+	$kkey = drvpriv_offload($kfile, $store, $store_target);
+	$store->objects[$kkey] = SealedFileContainer::sealBytes('sealed under a key nobody kept', random_bytes(32));
+	$dblink->prepare('UPDATE fbb_file_blobs SET fbb_size_bytes = ?, fbb_sha256 = NULL WHERE fbb_file_blob_id = ?')
+		->execute(array(strlen($store->objects[$kkey]), (int)$kfile->get('fil_fbb_file_blob_id')));
+	$kfile = new File($kfile->key, true);
+	list($ret, $err) = drvpriv_try(function () use ($kfile) { return DriveSealed::sealExistingFile($kfile); });
+	check(drvpriv_refused($err) && strpos($err, 'no key wrapping') !== false,
+		'a raise over a keyless container in the store refuses after fetching it', $err);
+	check(drvpriv_tmp_left() === '', 'and the fetched copy goes with the refusal',
+		drvpriv_tmp_left());
+	drvpriv_bring_back($kfile);
+
+	list($craised, $cerr) = drvpriv_try(function () use ($cfile) { return DriveSealed::sealExistingFile($cfile); });
+	check($craised === strlen($cbody), 'a raise seals a file whose bytes are only in the store', $cerr);
+	$cfile = new File($cfile->key, true);
+	check($cfile->is_sealed(), 'the offloaded file is Private after the raise');
+	$cpath = $cfile->get_filesystem_path('original');
+	check(is_file($cpath) && SealedFileContainer::looksSealed($cpath), 'its bytes are a sealed container');
+	$plain_left = array_filter($store->objects, function ($b) { return strpos($b, 'only the store has me') !== false; });
+	check(count($plain_left) === 0, 'the store keeps no copy in the clear, under the old object or any other');
+
+	if (!$window_ok) {
+		harness_skip('lowering a file only the store holds', 'no CLI session could be started for an unlock window');
+	} else {
+		$ckey = drvpriv_offload($cfile, $store, $store_target);
+		$cfile = new File($cfile->key, true);
+		$sealed_in_store = $store->objects[$ckey];
+
+		$gets = $store->gets;
+		list($ret, $err) = drvpriv_try(function () use ($cfile) { return DriveSealed::unsealExistingFile($cfile); });
+		check(strpos($err, 'VaultLockedException') === 0, 'a lower with the vault locked says so', $err);
+		check($store->gets === $gets, 'and asks the store for nothing first');
+
+		drvpriv_unlock($owner->key, $secret);
+		$store->wrong = 'empty';
+		list($ret, $err) = drvpriv_try(function () use ($cfile) { return DriveSealed::unsealExistingFile($cfile); });
+		$cfile = new File($cfile->key, true);
+		check($ret === null && drvpriv_refused($err), 'a lower refuses a store that answers with an empty file and no error',
+			$err !== '' ? $err : 'returned ' . var_export($ret, true));
+		check($cfile->is_sealed() && (string)$cfile->get('fil_sealed_key') !== '', 'after it the file is still Private, its key kept');
+		check(($store->objects[$ckey] ?? null) === $sealed_in_store, 'after it the store still holds the container');
+
+		list($clowered, $cerr) = drvpriv_try(function () use ($cfile) { return DriveSealed::unsealExistingFile($cfile); });
+		check($clowered === strlen($cbody), 'a lower opens a file whose bytes are only in the store', $cerr);
+		$cfile = new File($cfile->key, true);
+		check(!$cfile->is_sealed(), 'the offloaded file is Standard after the lower');
+		check(file_get_contents($cfile->get_filesystem_path('original')) === $cbody, 'its original bytes came back exactly');
+		drvpriv_lock($owner->key);
+
+		// A rewrite clears the blob's content hash, so for the next raise only the
+		// recorded size can tell a short answer from the file.
+		$ckey = drvpriv_offload($cfile, $store, $store_target);
+		$cfile = new File($cfile->key, true);
+		$cblob = new FileBlob((int)$cfile->get('fil_fbb_file_blob_id'), true);
+		check((string)$cblob->get('fbb_sha256') === '', 'the setup holds: the lowered blob keeps no content hash');
+		$store->wrong = 'half';
+		list($ret, $err) = drvpriv_try(function () use ($cfile) { return DriveSealed::sealExistingFile($cfile); });
+		$cfile = new File($cfile->key, true);
+		check($ret === null && drvpriv_refused($err), 'a raise of a file with no content hash refuses a store that answers with half of it',
+			$err !== '' ? $err : 'returned ' . var_export($ret, true));
+		check(!$cfile->is_sealed() && ($store->objects[$ckey] ?? null) === $cbody, 'after it the file is still Standard and whole in the store');
+
+		// Nor a hash for as many other bytes: what the store says it holds is the
+		// witness then (CloudOffloadEngine::fetch()).
+		$store->wrong = 'same';
+		list($ret, $err) = drvpriv_try(function () use ($cfile) { return DriveSealed::sealExistingFile($cfile); });
+		$cfile = new File($cfile->key, true);
+		check($ret === null && drvpriv_refused($err), 'a raise of a file with no content hash refuses a store that answers with as many other bytes',
+			$err !== '' ? $err : 'returned ' . var_export($ret, true));
+		check(!$cfile->is_sealed() && ($store->objects[$ckey] ?? null) === $cbody, 'after it the file is still Standard and whole in the store');
+
+		// Nor a hash for an object that is itself short, so every answer agrees
+		// with it: the recorded size is the only witness then.
+		$store->objects[$ckey] = substr($cbody, 0, -100);
+		list($ret, $err) = drvpriv_try(function () use ($cfile) { return DriveSealed::sealExistingFile($cfile); });
+		$cfile = new File($cfile->key, true);
+		check($ret === null && drvpriv_refused($err), 'a raise of a file with no content hash refuses a store object that is itself short',
+			$err !== '' ? $err : 'returned ' . var_export($ret, true));
+		check(!$cfile->is_sealed(), 'after it the file is still Standard');
+		$store->objects[$ckey] = $cbody;
+	}
+
+	// The store's object itself wrong, so every answer agrees with it: the
+	// blob's own record is the witness then.
+	$wfile = File::createFromBytes(str_repeat('the record knows me. ', 300), 'recorded.txt', 'text/plain', (int)$owner->key,
+		array('fil_private' => true, 'fil_source' => File::SOURCE_DRIVE));
+	$wfile->set('fil_fol_folder_id', $cfolder->key); $wfile->save(); $wfile->load();
+	$made_files[] = $wfile->key;
+	$wkey = drvpriv_offload($wfile, $store, $store_target);
+	$wbody = $store->objects[$wkey];
+	foreach (array('short' => substr($wbody, 0, -100), 'other' => str_repeat('#', strlen($wbody))) as $how => $object) {
+		$store->objects[$wkey] = $object;
+		$wfile = new File($wfile->key, true);
+		list($ret, $err) = drvpriv_try(function () use ($wfile) { return DriveSealed::sealExistingFile($wfile); });
+		$wfile = new File($wfile->key, true);
+		check($ret === null && drvpriv_refused($err), 'a raise refuses a store object that is itself ' . ($how === 'short' ? 'short' : 'other bytes of the same length'),
+			$err !== '' ? $err : 'returned ' . var_export($ret, true));
+		check(!$wfile->is_sealed(), 'after it the file is still Standard');
+	}
+	$store->objects[$wkey] = $wbody;
+	drvpriv_bring_back($wfile);
+	check(drvpriv_tmp_left() === '', 'the checked copies leave nothing in the temporary folder',
+		drvpriv_tmp_left());
+} finally {
+	drvpriv_bring_back($cfile);
+	CloudStorageDriverFactory::$test_drivers = array();
+}
+
+// ---------------------------------------------------------------------------
+section('a lower refuses a container shorter than the row says it was sealed at');
+
+// Every chunk of a container cut on a block boundary still authenticates, and
+// its length claims a smaller, plausible plaintext. Past the lower the key is
+// gone, so the row's sealed size is the only witness left (B593).
+$tbody = str_repeat('0123456789abcdef', 327680); // 5 MiB: one full block and a short one
+$tfile = File::createFromBytes($tbody, 'two_blocks.bin', 'application/octet-stream', (int)$owner->key,
+	array('fil_private' => true, 'fil_source' => File::SOURCE_DRIVE));
+$tfile->set('fil_fol_folder_id', $cfolder->key); $tfile->save(); $tfile->load();
+$made_files[] = $tfile->key;
+CloudStorageDriverFactory::$test_drivers[$store_target] = $store;
+try {
+	drvpriv_lock($owner->key);
+	DriveSealed::sealExistingFile($tfile);
+	$tfile = new File($tfile->key, true);
+	$tpath = $tfile->get_filesystem_path('original');
+	$cut = substr((string)file_get_contents($tpath), 0,
+		filesize($tpath) - (strlen($tbody) - SealedFileContainer::CHUNK_BYTES + SealedFileContainer::CHUNK_OVERHEAD));
+	file_put_contents($tpath, $cut);
+	clearstatcache(true, $tpath);
+	check(SealedFileContainer::plainSize($tpath) === SealedFileContainer::CHUNK_BYTES,
+		'the setup holds: the container is cut on a block boundary and claims one block');
+
+	if (!$window_ok) {
+		harness_skip('the lower of a cut container', 'no CLI session could be started for an unlock window');
+	} else {
+		drvpriv_unlock($owner->key, $secret);
+		list($ret, $err) = drvpriv_try(function () use ($tfile) { return DriveSealed::unsealExistingFile($tfile); });
+		$tfile = new File($tfile->key, true);
+		check($ret === null && drvpriv_refused($err), 'a lower refuses a container that lost its last block',
+			$err !== '' ? $err : 'returned ' . var_export($ret, true));
+		check($tfile->is_sealed() && (string)$tfile->get('fil_sealed_key') !== '', 'after it the file is still Private, its key kept');
+		check(is_file($tpath) && filesize($tpath) === strlen($cut), 'and its bytes are as they were');
+
+		// The same short container fetched from the store, where the blob agrees
+		// with its length: reading it refuses, and the fetched copy goes.
+		$tkey = drvpriv_offload($tfile, $store, $store_target);
+		$dblink->prepare('UPDATE fbb_file_blobs SET fbb_size_bytes = ? WHERE fbb_file_blob_id = ?')
+			->execute(array(strlen($cut), (int)$tfile->get('fil_fbb_file_blob_id')));
+		$tfile = new File($tfile->key, true);
+		list($ret, $err) = drvpriv_try(function () use ($tfile) {
+			return DriveSealed::openTo($tfile, function ($b) { });
+		});
+		check(drvpriv_refused($err), 'reading the short container from the store refuses too', $err);
+		list($ret, $err) = drvpriv_try(function () use ($tfile) { return DriveSealed::unsealExistingFile($tfile); });
+		$tfile = new File($tfile->key, true);
+		check(drvpriv_refused($err) && $tfile->is_sealed(), 'lowering it from the store refuses after fetching it', $err);
+		check(drvpriv_tmp_left() === '', 'and the fetched copy goes with the refusal',
+			drvpriv_tmp_left());
+		drvpriv_bring_back($tfile);
+		file_put_contents($tpath, $cut);
+
+		// Bytes that are not a container, and not the size sealed, are no
+		// interrupted lower: the key stays.
+		file_put_contents($tpath, '');
+		clearstatcache(true, $tpath);
+		list($ret, $err) = drvpriv_try(function () use ($tfile) { return DriveSealed::unsealExistingFile($tfile); });
+		$tfile = new File($tfile->key, true);
+		check($ret === null && drvpriv_refused($err), 'a lower refuses bytes that are not a container and not the size sealed',
+			$err !== '' ? $err : 'returned ' . var_export($ret, true));
+		check($tfile->is_sealed() && (string)$tfile->get('fil_sealed_key') !== '', 'after it the file is still Private, its key kept');
+		drvpriv_lock($owner->key);
+	}
+	check(drvpriv_tmp_left() === '', 'no fetched copy is left in the temporary folder', drvpriv_tmp_left());
+} finally {
+	drvpriv_bring_back($tfile);
+	CloudStorageDriverFactory::$test_drivers = array();
+}
+
+// ---------------------------------------------------------------------------
 section('copy-on-write: a raise never rewrites bytes another file shares');
 
 $shared_body = 'shared-' . bin2hex(random_bytes(16));

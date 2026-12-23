@@ -18,6 +18,9 @@
  * mail and chat use. The 'drive' scope is CLIENT custody and belongs to Fortress
  * folders, whose keys the server must never hold.
  *
+ * @version 1.5.2 - a raise or lower reads a file whose bytes only the file store holds, fetched to disk, not memory,
+ *   and only at the size and hash the blob records (B589, B597); a lower refuses a container shorter than the row
+ *   says (B593)
  * @version 1.5.1 - the temporary folder is one per account, mode 0700, and refused when it is anyone else's
  * @version 1.5.0
  * @changelog 1.5.0 - finishLower()'s raw write goes through FortressAnchorRows::write()
@@ -247,11 +250,19 @@ class DriveSealed {
 		$owner_id = (int)$file->get('fil_usr_user_id');
 		$vault = self::requireVault($owner_id);
 
-		$src = $file->get_filesystem_path('original');
-		if ($src === '' || $src === null || !is_file($src)) {
-			throw new DriveSealedException('File ' . (int)$file->key . ' has no readable bytes to seal.');
+		$src = self::localPathFor($file, 'original');
+		try {
+			return self::sealFrom($file, $vault, $src);
+		} finally {
+			self::releaseTempCopy($file, $src, 'original');
 		}
+	}
 
+	/**
+	 * sealExistingFile() once the plaintext is readable at $src: where the blob
+	 * keeps it, or a copy fetched from the file store (localPathFor()).
+	 */
+	private static function sealFrom(File $file, $vault, $src) {
 		// Resume before anything else: what is ON DISK decides, not the row. A
 		// row that says Standard over bytes that are already a container is an
 		// interrupted pass, and sealing those bytes again would bury them under a
@@ -278,6 +289,9 @@ class DriveSealed {
 			File::recordSealedKey($file->key, $vault, $fk);
 			$file->load();
 
+			// A copy fetched from the file store has served its turn; drop it before
+			// the rewrite brings the blob home, so a big file is not held three times.
+			self::releaseTempCopy($file, $src, 'original');
 			if (!$file->replace_bytes_from_path($tmp)) {
 				throw new DriveSealedException('Could not write the sealed bytes for file ' . (int)$file->key . '.');
 			}
@@ -371,24 +385,44 @@ class DriveSealed {
 		if (!$file->is_sealed()) {
 			return 0; // already plaintext; a re-run of an interrupted batch
 		}
-		$src = $file->get_filesystem_path('original');
-		if ($src === '' || $src === null || !is_file($src)) {
-			throw new DriveSealedException('File ' . (int)$file->key . ' has no readable bytes to open.');
+		// The window before the bytes: a locked vault is said at once, not after a
+		// whole file has come down from the file store.
+		$fk = self::fileKey($file); // throws VaultLockedException when locked
+		$src = self::localPathFor($file, 'original');
+		try {
+			return self::unsealFrom($file, $src, $fk);
+		} finally {
+			self::releaseTempCopy($file, $src, 'original');
 		}
+	}
 
+	/**
+	 * unsealExistingFile() once the container is readable at $src: where the
+	 * blob keeps it, or a copy fetched from the file store (localPathFor()).
+	 *
+	 * Both branches check the bytes against the plaintext size the raise put on
+	 * the row before the key is dropped: past finishLower() nothing can open a
+	 * container, so a short one would be lost for good.
+	 */
+	private static function unsealFrom(File $file, $src, $fk) {
+		$recorded = $file->get('fil_plain_size_bytes');
 		// Resume, the mirror of the raise's: a row that still says Private over
 		// bytes that are no longer a container is a pass that swapped and then
 		// died. Finish the row rather than trying to decrypt plaintext, which
 		// would fail on every pass and strand the file in the backlog forever.
 		if (!SealedFileContainer::looksSealed($src)) {
 			$restored = (int)filesize($src);
+			if ($recorded !== null && $recorded !== '' && (int)$recorded !== $restored) {
+				throw new DriveSealedException('File ' . (int)$file->key . ' holds ' . $restored
+					. ' bytes that are not a container, where ' . (int)$recorded
+					. ' were sealed; the key is kept rather than taken as an interrupted lower.');
+			}
 			self::finishLower($file);
 			error_log('Drive level change: file ' . (int)$file->key
 				. ' resumed from an interrupted lower (bytes were already plaintext).');
 			return $restored;
 		}
-
-		$fk = self::fileKey($file); // throws VaultLockedException when locked
+		self::assertContainerIsWhole($file, $src, 'original');
 
 		$tmp = self::tempPath('lower');
 		$out = @fopen($tmp, 'wb');
@@ -400,6 +434,7 @@ class DriveSealed {
 			fclose($out);
 			$out = null;
 			$plain_size = (int)filesize($tmp);
+			self::releaseTempCopy($file, $src, 'original'); // a fetched copy has served its turn
 			if (!$file->replace_bytes_from_path($tmp)) {
 				throw new DriveSealedException('Could not write the opened bytes for file ' . (int)$file->key . '.');
 			}
@@ -507,8 +542,8 @@ class DriveSealed {
 	public static function openTo(File $file, callable $sink, $offset = 0, $length = null, $size_key = 'original') {
 		$fk = self::fileKey($file);
 		$path = self::localPathFor($file, $size_key);
-		self::assertContainerIsWhole($file, $path, $size_key);
 		try {
+			self::assertContainerIsWhole($file, $path, $size_key);
 			return SealedFileContainer::openRange($path, $fk, $sink, $offset, $length);
 		} finally {
 			self::releaseTempCopy($file, $path, $size_key);
@@ -622,25 +657,63 @@ class DriveSealed {
 	// ------------------------------------------------------------------
 
 	/**
-	 * A local path holding the container for $size_key. An offloaded blob is
-	 * pulled to a temp file first — releaseTempCopy() drops it afterwards.
+	 * A local path holding $file's bytes for $size_key: where the blob keeps
+	 * them, or, when only the file store has them (an offloaded private blob,
+	 * whose bytes leave this server once every backup holds them), a copy
+	 * fetched into this account's temporary folder. releaseTempCopy() drops the
+	 * copy afterwards.
 	 *
-	 * Ranges still cost only what they read for LOCAL blobs, which is every
-	 * blob until a site turns on cloud offload; a cloud range read is a separate
-	 * optimization the storage driver has to answer for.
+	 * The copy is written straight to disk, so a 2 GB video costs disk, not
+	 * memory. It is checked twice over, since a store that answers other bytes
+	 * and no error would otherwise have them sealed or opened as the file:
+	 * CloudOffloadEngine::fetch() holds it to what the store says it holds, and
+	 * an original must also come back at the size the blob records and with its
+	 * content hash where it records one, which catches an object that is itself
+	 * wrong. Only a read: a raise or
+	 * lower that then rewrites the bytes goes through
+	 * File::replace_bytes_from_path(), which brings the blob home and drops the
+	 * store's objects.
+	 *
+	 * Ranges still cost only what they read for LOCAL blobs; a cloud range read
+	 * is a separate optimization the storage driver has to answer for.
 	 */
 	private static function localPathFor(File $file, $size_key) {
 		$path = $file->get_filesystem_path($size_key);
 		if ($path !== '' && $path !== null && is_file($path)) {
 			return $path;
 		}
-		$bytes = $file->read_bytes($size_key); // pulls a cloud object
-		if ($bytes === null) {
-			throw new DriveSealedException('Sealed bytes for file ' . (int)$file->key . ' are missing.');
+		// Where the bytes are now, not where they were when the file was loaded:
+		// an offload tick may have moved them since.
+		$blob_id = (int)$file->get('fil_fbb_file_blob_id');
+		$blob = $blob_id ? new FileBlob($blob_id, true) : null;
+		$driver = ($blob && $blob->key && $blob->get('fbb_storage_driver') === 'cloud') ? $blob->cloud_driver() : null;
+		if ($driver === null) {
+			throw new DriveSealedException('The bytes of file ' . (int)$file->key . ' are missing.');
 		}
 		$tmp = self::tempPath('fetch');
-		file_put_contents($tmp, $bytes);
 		self::$temp_copies[$tmp] = true;
+		try {
+			CloudOffloadEngine::fetch($driver, $blob->remote_key_for($size_key), $tmp);
+			clearstatcache(true, $tmp);
+			if (!is_file($tmp)) {
+				throw new RuntimeException('the store returned nothing');
+			}
+			$got = (int)filesize($tmp);
+			if ($size_key === 'original' && $got !== (int)$blob->get('fbb_size_bytes')) {
+				throw new RuntimeException('the store answered ' . $got . ' bytes where the blob holds '
+					. (int)$blob->get('fbb_size_bytes'));
+			}
+			// Other bytes of the same length: the blob's content hash, where it
+			// keeps one (a rewrite clears it), is the witness the length cannot be.
+			$sha = strtolower((string)$blob->get('fbb_sha256'));
+			if ($size_key === 'original' && $sha !== '' && hash_file('sha256', $tmp) !== $sha) {
+				throw new RuntimeException('the store answered bytes that are not the ones the blob records');
+			}
+		} catch (Exception $e) {
+			self::releaseTempCopy($file, $tmp, $size_key);
+			throw new DriveSealedException('The bytes of file ' . (int)$file->key
+				. ' could not be fetched from the file store: ' . $e->getMessage(), 0, $e);
+		}
 		return $tmp;
 	}
 

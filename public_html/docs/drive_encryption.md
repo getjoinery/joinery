@@ -448,13 +448,26 @@ should have, and a container truncated on a block boundary still authenticates
 every chunk it has left. `fil_plain_size_bytes` is the second witness:
 `DriveSealed::assertContainerIsWhole()` compares it against the length the
 container derives from its own size before the first header goes out, and a
-disagreement is a 404. It applies to the original only — a variant's plaintext
-size is known to nothing but its own container.
+disagreement is a 404. A lower makes the same check before it opens anything,
+because past the lower the key is gone and a short container could never be read
+whole again. It applies to the original only — a variant's plaintext size is
+known to nothing but its own container.
 
 **Level changes** stream through a temp file and are copy-on-write aware
 (`File::replace_bytes_from_path()`), so a deduped blob is split before it is
 rewritten and a plaintext twin elsewhere is never turned into ciphertext behind
 its owner's back.
+
+**A level change reads the bytes wherever they are.** An offloaded private blob
+keeps no bytes on the server once every backup holds it, so
+`DriveSealed::localPathFor()` reads the original where the blob keeps it or
+fetches it from the file store into the account's private temporary folder,
+straight to disk. The fetched copy is held to what the store says it holds
+(`CloudOffloadEngine::fetch()`), and an original also to the size and content
+hash the blob records, so a wrong answer or a wrong object is refused rather
+than sealed or opened as the file. The copy is dropped before the rewrite and on
+any refusal; the rewrite brings the blob home and drops the store's objects. A
+lower asks for the owner's window before it fetches anything.
 
 **A conversion resumes from the bytes, never from the row alone.** A raise writes
 the key wrapping *before* it swaps the bytes, so the worst a killed pass can
@@ -463,7 +476,8 @@ mints over. On entry both directions check what is actually on disk
 (`SealedFileContainer::looksSealed()`): a Standard row over a container is a
 raise that got as far as the swap and is finished in place (the plaintext size
 comes from the container's length, so this stays locked-safe); a Private row over
-plaintext is a lower in the same position. A container with no wrapping on its
+plaintext is a lower in the same position, when that plaintext is the size the
+raise recorded; any other bytes are refused and the key stays. A container with no wrapping on its
 row is refused rather than sealed again — a second layer over an inner key that
 no longer exists would end the file — and the batch leaves it in the backlog with
 a log line. A resumed raise has no plaintext left to render a thumbnail from, so
