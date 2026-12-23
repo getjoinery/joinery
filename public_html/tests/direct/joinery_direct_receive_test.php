@@ -26,6 +26,7 @@
  * framework rather than about mail — which is exactly the claim: the discipline
  * is framework-enforced for every kind, not a convention mail happens to follow.
  *
+ * @version 1.3 - every delivery it makes goes at its end: seven stayed at each run (B627)
  * @version 1.2 - a held-mail window that is no number deletes nothing (B543)
  * @version 1.1 - the deferred gate is its own hot-turn unit: reading sealed contacts leaves the drain cold
  * @version 1.0
@@ -152,13 +153,18 @@ function direct_test_setup(bool $seals_content, array $extra_kinds = array(), bo
 /** One preflight, fully formed. */
 function direct_test_envelope(string $recipient, string $kind = 'testkind', ?int $version = null): array {
 	global $SENDER;
+	$nonce = DirectProtocol::newNonce();
+	// Whatever this one leaves in the spool goes at the end, refused or taken.
+	harness_defer(function () use ($nonce) {
+		foreach (new MultiDirectSpool(array('nonce' => $nonce)) as $row) { $row->permanent_delete(); }
+	});
 	return array(
 		'protocol_version' => $version ?? DirectProtocol::PROTOCOL_VERSION,
 		'kind'      => $kind,
 		'sender'    => $SENDER,
 		'recipient' => $recipient,
 		'key_id'    => 'testkey',
-		'nonce'     => DirectProtocol::newNonce(),
+		'nonce'     => $nonce,
 		'timestamp' => gmdate('Y-m-d H:i:s'),
 	);
 }

@@ -3,7 +3,7 @@
  * name: sandbox_background_calls
  * tier: db
  * env: dev-only
- * needs: [dev-web]
+ * needs: [dev-web, installed-site]
  * timeout: 240
  */
 /**

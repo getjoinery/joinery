@@ -4,6 +4,7 @@
  * tier: db
  * env: dev-only
  * needs: []
+ * covers: [public_html/adm/**, public_html/plugins/**admin/**]
  * timeout: 900
  */
 /**

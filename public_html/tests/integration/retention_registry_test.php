@@ -4,6 +4,7 @@
  * tier: test-db
  * env: dev-only
  * needs: []
+ * covers: [public_html/settings.json, public_html/plugins/**plugin.json]
  * alone: true   # the retention sweep it runs removes the index files no row of its database names, so another suite's too
  */
 /**

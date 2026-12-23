@@ -39,6 +39,8 @@ require_once(PathHelper::getIncludePath('includes/PluginManager.php'));
 require_once(PathHelper::getIncludePath('plugins/joinery_ai/data/recipes_class.php'));
 require_once(PathHelper::getIncludePath('plugins/joinery_ai/includes/RecipeSeeder.php'));
 require_once(PathHelper::getIncludePath('plugins/joinery_ai/includes/TaintGate.php'));
+require_once(__DIR__ . '/fixtures/local_model.php');
+joinery_ai_test_local_model();
 
 $db = DbConnector::get_instance()->get_db_link();
 

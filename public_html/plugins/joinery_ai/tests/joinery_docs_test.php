@@ -4,6 +4,7 @@
  * tier: safe
  * env: any
  * needs: []
+ * covers: [public_html/docs/**, public_html/plugins/**.md, public_html/plugins/**plugin.json]
  */
 /**
  * The assistant's search of the Joinery documentation (JoineryDocs,

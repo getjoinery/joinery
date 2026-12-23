@@ -721,7 +721,7 @@ class PublicPageJoinerySystem extends PublicPageBase {
 
       <footer class="page-footer">
         <?php // A site may use this theme for its public pages too: only an administrator is told the release. ?>
-        <?php if (SessionControl::get_instance()->get_permission() >= 5): ?>
+        <?php if (Access::permits(5)): ?>
         <span>v<?php echo htmlspecialchars(LibraryFunctions::get_joinery_version(), ENT_QUOTES, 'UTF-8'); ?> &middot; </span>
         <?php endif; ?>
         <span><a href="/license">License</a></span>

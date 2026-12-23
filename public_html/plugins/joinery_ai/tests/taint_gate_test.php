@@ -49,6 +49,8 @@ require_once(PathHelper::getIncludePath('plugins/joinery_ai/includes/RecipeRunne
 require_once(PathHelper::getIncludePath('plugins/joinery_ai/recipe_tools/GetWorkspaceTool.php'));
 require_once(PathHelper::getIncludePath('plugins/joinery_ai/data/recipes_class.php'));
 require_once(PathHelper::getIncludePath('plugins/joinery_ai/data/recipe_runs_class.php'));
+require_once(__DIR__ . '/fixtures/local_model.php');
+joinery_ai_test_local_model();
 
 // A model that reads user text (Message: msg_body) and one that
 // does not (Group). Verified against the live registry so a rename fails loudly.

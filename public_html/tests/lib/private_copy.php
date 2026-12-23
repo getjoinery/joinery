@@ -20,19 +20,22 @@
  * the coverage map, through PRIVATE_COPY_ENV. The site's database is the box's too;
  * suites that can do without its rows get one of their own (worker_databases.php).
  *
- * A suite that asks the site's own web server, or that says with
- * `needs: [installed-site]` (or another of PRIVATE_COPY_SITE_NEEDS) that it tests
- * the installed site, has nothing to test in a copy. It runs from the real tree, and its result is never lent to a later
- * run, since that tree is not the one the record names.
+ * A suite that asks the site for a page is answered by a web server the run starts for
+ * its copy (private_web.php). One that says with `needs: [installed-site]` (or another of
+ * PRIVATE_COPY_SITE_NEEDS) that it tests the installed site has nothing to test in a
+ * copy. It runs from the real tree, and its result is never lent to a later run, since that
+ * tree is not the one the record names.
  *
  * A copy is kept between runs (compiled code and all) and brought up to date by
  * git, so only the first run of a session pays for making one. One unused for
  * PRIVATE_COPY_TTL_S is removed.
  *
+ * @version 1.1 - a suite that asks for a page is answered by the copy's own server (private_web.php)
  * @version 1.0
  */
 
 require_once(__DIR__ . '/worker_databases.php'); // worker_database_settings()
+require_once(__DIR__ . '/private_web.php');      // the copy's own web server
 
 /** Set for a run in a copy: the public_html of the real tree. */
 const PRIVATE_COPY_ENV = 'JOINERY_TEST_SHARED_ROOT';
@@ -43,8 +46,8 @@ const PRIVATE_COPY_LOCK = 'private-copy.lock';
 /** Where suites read the agent's source, when set. Set it yourself to test uncommitted agent work. */
 const PRIVATE_COPY_AGENT_ENV = 'JOINERY_AGENT_SOURCE';
 
-/** Needs only the real tree's folder can meet: its web server, its root-owned helpers, its installed state. */
-const PRIVATE_COPY_SITE_NEEDS = array('installed-site', 'dev-web', 'parser-jail', 'unseal-daemon', 'host-converger');
+/** Needs only the real tree's folder can meet: its root-owned helpers, its installed state. */
+const PRIVATE_COPY_SITE_NEEDS = array('installed-site', 'parser-jail', 'unseal-daemon', 'host-converger');
 
 /** What a site has beside its committed code that suites only read: built or installed, and ignored by git. */
 const PRIVATE_COPY_LINKED = array('vendor', 'static_files', 'content_packs', 'RELEASE_MANIFEST', 'RELEASE_MANIFEST.sig',
@@ -73,22 +76,29 @@ function private_copy_state_root($root) {
 	return private_copy_shared_root($root) ?? $root;
 }
 
-/** Must this suite run from the real tree? $entry is its coverage map entry. */
-function private_copy_in_place(array $meta, array $entry) {
-	return !empty($entry['web']) || (bool)array_intersect(PRIVATE_COPY_SITE_NEEDS, $meta['needs'] ?? array());
+/** Must this suite run from the real tree? */
+function private_copy_in_place(array $meta) {
+	return (bool)array_intersect(PRIVATE_COPY_SITE_NEEDS, $meta['needs'] ?? array());
+}
+
+/** Does this suite ask the site for pages? $entry is its coverage map entry. */
+function private_copy_asks_web(array $meta, array $entry) {
+	return !empty($entry['web']) || in_array('dev-web', $meta['needs'] ?? array(), true);
 }
 
 /**
- * Did this suite turn out to ask the web server, from a copy? Its request was refused
- * (http.php), so $r says nothing about it, pass or fail: it runs again from the real tree.
+ * Did this suite turn out to ask for a page where none could be given: from a copy with no
+ * server, or from a worker's database, which the server is not on? Its request was refused
+ * (http.php), so $r says nothing about it, pass or fail, and it runs again.
  */
 function private_copy_asked_web(array $r, $shared_root) {
-	return $shared_root !== null && !empty($r['web']) && empty($r['in_place']) && empty($r['reused_from']) && is_file($shared_root . '/' . $r['path']);
+	return $shared_root !== null && !empty($r['web']) && empty($r['in_place']) && empty($r['reused_from'])
+		&& (private_web_about() !== null ? !empty($r['worker_database']) : is_file($shared_root . '/' . $r['path']));
 }
 
 /**
- * What to do about them ($asked: path => the refused result): [the suites to run again
- * from the real tree, the results of any that is not declared]. Those count as failures:
+ * What to do about them ($asked: path => the refused result): [the suites to run again, on the
+ * site's database where the copy's server is, else from the real tree; the results of any that is not declared]. Those count as failures:
  * a suite that ran never ends without a result.
  */
 function private_copy_run_again(array $asked, array $declared, $root, $shared_root) {
@@ -96,13 +106,13 @@ function private_copy_run_again(array $asked, array $declared, $root, $shared_ro
 	foreach ($declared as $d) {
 		$rel = harness_rel($d['path'], $root);
 		if (!isset($asked[$rel])) continue;
-		$again[] = array('_in_place' => $shared_root) + $d;
+		$again[] = private_web_about() !== null ? array('_web' => true) + $d : array('_in_place' => $shared_root) + $d;
 		unset($asked[$rel]);
 	}
 	$lost = array();
 	foreach ($asked as $r) {
 		$r['stats']['failed'] = max(1, (int)($r['stats']['failed'] ?? 0));
-		$lost[] = array('status' => 'fail', 'note' => 'it asked the web server from the copy, and could not be run again from the shared tree') + $r;
+		$lost[] = array('status' => 'fail', 'note' => 'it asked for a page where the copy has no server for it, and could not be run again') + $r;
 	}
 	return array($again, $lost);
 }

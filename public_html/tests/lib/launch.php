@@ -10,6 +10,7 @@
  * Loaded by tests/run.php, which loads the harness, the coverage map and the
  * gate first and sets $tier_arg.
  *
+ * @version 1.1 - what a suite's pages ran joins its result (private_web.php)
  * @version 1.0
  */
 
@@ -123,7 +124,8 @@ function run_one_start($d, $root, $timeout_s) {
 	// The suite's name rides along, so a change the git guard refuses names it.
 	$cmd = 'bash -c ' . escapeshellarg(
 		'exec' . $closes . '; ' . runner_suite_command($d, $root,
-			'env ' . (!empty($d['_in_place']) ? '-u ' . PRIVATE_COPY_ENV . ' -u ' . WORKER_DATABASE_ENV . ' ' : '')
+			'env ' . (!empty($d['_in_place']) ? '-u ' . PRIVATE_COPY_ENV . ' -u ' . WORKER_DATABASE_ENV . ' -u ' . PRIVATE_WEB_ENV . ' ' : '')
+			. PRIVATE_WEB_SUITE_ENV . '=' . escapeshellarg(private_web_note_name(harness_rel($path, $root))) . ' '
 			. (!empty($d['_database']) ? WORKER_DATABASE_ENV . '=' . escapeshellarg($d['_database']) . ' ' : '') . $read_only . REPO_GUARD_SUITE_ENV . '=' . escapeshellarg(preg_replace('/[^A-Za-z0-9_.:-]/', '_', (string)$d['meta']['name']))
 			. ' timeout -k 5s ' . (int)$timeout_s . 's ' . $inner));
 
@@ -184,14 +186,33 @@ function run_one_finish_raw(array $h, $exit = null) {
 
 	if ($contract && isset($contract['stats'])) {
 		$failed = ($contract['stats']['failed'] > 0) || ($exit !== 0 && $exit !== 1);
-		return array(
+		// Asked of a private copy's own server, what the pages ran is known, and is reach like the suite's own.
+		$web_traced = false;
+		if (!empty($contract['web']) && empty($d['_in_place'])) {
+			$pages = private_web_reach(harness_rel($path, $root), $h['start']);
+			$web_traced = $pages['complete'] && !private_web_left($pages['files'], $pages['functions'])
+				&& !private_web_left($contract['files'] ?? array(), $contract['functions'] ?? null);
+			if ($web_traced) {
+				$contract['files'] = array_values(array_unique(array_merge($contract['files'] ?? array(), $pages['files'])));
+				if ($pages['functions'] === null) unset($contract['functions']);
+				elseif (!empty($contract['functions'])) $contract['functions'] = array_values(array_unique(array_merge($contract['functions'], $pages['functions'])));
+			}
+		}
+		// Every page of the site it saw came some other way, and that way leads to the real site.
+		$elsewhere = !$failed && empty($contract['web']) && empty($d['_in_place']) && empty($contract['stats']['skipped'])
+			&& in_array('dev-web', $d['meta']['needs'] ?? array(), true) && private_web_about() !== null;
+		if ($elsewhere) {
+			$failed = true;
+			$contract['stats']['failed']++;
+		}
+		return ($elsewhere ? array('note' => 'it says needs: [dev-web] and asked this copy\'s server for nothing. Ask through harness_request(), or say needs: [dev-web, installed-site] if its own client must ask the real site') : array()) + array(
 			'name' => $contract['name'], 'path' => harness_rel($path, $root),
 			'tier' => $d['meta']['tier'], 'env' => $d['meta']['env'],
 			'status' => $failed ? 'fail' : 'pass',
 			'stats' => $contract['stats'], 'sections' => $contract['sections'] ?? array(),
 			'duration_ms' => $contract['duration_ms'] ?? $ms, 'exit' => $exit,
 			'files' => $contract['files'] ?? array(), 'covers' => $d['meta']['covers'] ?? array(),
-		) + (!empty($contract['web']) ? array('web' => true) : array()) + (!empty($contract['functions']) && is_array($contract['functions'])
+		) + (!empty($contract['web']) ? array('web' => true) : array()) + ($web_traced ? array('web_traced' => true) : array()) + (!empty($contract['functions']) && is_array($contract['functions'])
 			// Stored once per distinct set; the result carries its id.
 			&& ($set = coverage_fnset_put($root, $contract['functions'])) !== ''
 			? array('functions_set' => $set) : array());

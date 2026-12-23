@@ -62,10 +62,12 @@ function harness_rel($path, $root) {
  * finds its files at run time, so nothing records them: a suite that walks and
  * names no folder in its covers (a glob with **) depends on the whole of
  * public_html, and any change there runs it. One that walks less says so by
- * declaring that folder's glob.
+ * declaring that folder's glob. HARNESS_WALKING_CALLS are the platform's own
+ * functions that walk it for their caller: a suite that asks one walks too.
  */
+const HARNESS_WALKING_CALLS = 'AccessDeclarations::(?:pages|actions|models|problems)|JoineryDocs::(?:documents|read|search)|PageOutline::codeTexts';
 function harness_covers_with_walk(string $source, array $covers): array {
-	if (!preg_match('/new\s+\\\\?RecursiveDirectoryIterator\b|\btree_walk\s*\(/', $source)) return $covers;
+	if (!preg_match('/new\s+\\\\?RecursiveDirectoryIterator\b|\btree_walk\s*\(|\b(?:' . HARNESS_WALKING_CALLS . ')\s*\(/', $source)) return $covers;
 	foreach ($covers as $glob) {
 		if (strpos($glob, '**') !== false) return $covers;
 	}

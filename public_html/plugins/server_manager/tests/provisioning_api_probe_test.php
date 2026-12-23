@@ -3,7 +3,7 @@
  * name: provisioning_api_probe
  * tier: db
  * env: dev-only
- * needs: [dev-web]
+ * needs: [dev-web, installed-site]
  * covers: [plugins/server_manager/includes/ProvisioningSetup.php, plugins/server_manager/includes/GetJoineryApiClient.php, api/apiv1.php]
  */
 /**

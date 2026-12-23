@@ -233,7 +233,7 @@ foreach (array(
 ) as $c) {
 	check($edit($c[0], $c[1]) === null, $c[2] . ' changing is a whole-file change');
 }
-check(coverage_function_change($base, null) === null && coverage_function_change(null, $base) === null, 'a file added or removed is a whole-file change');
+check(coverage_function_change($base, null) === COVERAGE_SEEN_UNLOADED && coverage_function_change(null, $base) === COVERAGE_SEEN_UNLOADED, 'a file added or removed is a whole-file change, and one a page may see without loading it');
 check(coverage_function_change($base, $base . "\nfunction (") === null, 'a file that does not parse is a whole-file change');
 check(coverage_function_change($base, str_replace('return 1; }' . "\n}", "return 1; /* why */ }\n}", $base)) === array(),
 	'a comment inside a body changes nothing');

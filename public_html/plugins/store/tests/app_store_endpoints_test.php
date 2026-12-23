@@ -141,10 +141,16 @@ $line->save();
 harness_register_row('odi_order_items', 'odi_order_item_id', $line->key);
 $state = function () use ($line) { return (string)(new OrderItem((int)$line->key, TRUE))->get('odi_subscription_status'); };
 
-/** Apple's notification, signed $ago seconds before now and delivered now. */
-$apple = function (string $id, string $type, array $transaction, int $ago = 0) use ($jws, $post, $run): int {
+/**
+ * Apple's notification, signed $ago seconds before now and delivered now. Sent
+ * again, it carries the time it was first signed: signed anew, a second later
+ * it would be newer than what came in between.
+ */
+$signed = array();
+$apple = function (string $id, string $type, array $transaction, int $ago = 0) use ($jws, $post, $run, &$signed): int {
+	$signed[$id] = $signed[$id] ?? time() - $ago;
 	return $post('/ajax/app_store_webhook', array('signedPayload' => $jws(array('notificationType' => $type, 'notificationUUID' => 'ase-' . $id . '-' . $run,
-		'signedDate' => (time() - $ago) * 1000,
+		'signedDate' => $signed[$id] * 1000,
 		'data' => array('bundleId' => 'test.ase', 'environment' => 'Production',
 			'signedTransactionInfo' => $jws($transaction + array('originalTransactionId' => 'ase-' . $run, 'transactionId' => 'ase')))))));
 };

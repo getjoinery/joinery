@@ -3,7 +3,7 @@
  * name: sandbox_pipe
  * tier: db
  * env: dev-only
- * needs: []
+ * needs: [installed-site]
  * timeout: 240
  */
 /**

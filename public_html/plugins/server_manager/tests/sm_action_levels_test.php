@@ -4,6 +4,7 @@
  * tier: safe
  * env: any
  * needs: []
+ * covers: [public_html/plugins/server_manager/**, public_html/permissions.json]
  */
 /**
  * Server Manager's levels (spec declared_permissions WP6): the dashboard,

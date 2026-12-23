@@ -169,9 +169,12 @@ check(is_dir($tmp . '/home/kept'), 'nor removed, however old');
 check($gone === array('some_session-2') && is_dir($a[0]) && is_dir($tmp . '/home/not-a-copy'), 'an unused copy goes; one in use and a folder that is not a copy stay', json_encode($gone));
 
 section('What runs from the real tree');
-check(private_copy_in_place(array('needs' => array('dev-web')), array()) && private_copy_in_place(array('needs' => array('installed-site')), array())
-	&& private_copy_in_place(array('needs' => array()), array('web' => true)) && !private_copy_in_place(array('needs' => array('node')), array('files' => array())),
-	'a suite that asks the web server or needs the installed site, and no other');
+putenv(PRIVATE_WEB_ENV); // this suite's own copy's server is not the one asked here
+check(private_copy_in_place(array('needs' => array('installed-site'))) && private_copy_in_place(array('needs' => array('dev-web', 'installed-site')))
+	&& !private_copy_in_place(array('needs' => array('dev-web'))) && !private_copy_in_place(array('needs' => array('node'))),
+	'a suite that needs the installed site, and no other');
+check(private_copy_asks_web(array('needs' => array('dev-web')), array()) && private_copy_asks_web(array('needs' => array()), array('web' => true))
+	&& !private_copy_asks_web(array('needs' => array('node')), array('files' => array())), 'one that asks for pages is known by its header or its last run');
 $asked = array('path' => 'tests/run.php', 'web' => true, 'status' => 'fail');
 check(private_copy_asked_web($asked, $ROOT) && private_copy_asked_web(array('status' => 'pass') + $asked, $ROOT), 'a suite of the copy that asked the web server gave no result, passed or failed');
 check(!private_copy_asked_web($asked, null) && !private_copy_asked_web($asked + array('in_place' => true), $ROOT) && !private_copy_asked_web(array('web' => false) + $asked, $ROOT)
@@ -237,7 +240,7 @@ $records = glob($tmp . '/gate/runs/*.json');
 $rec = $records ? json_decode((string)file_get_contents($records[0]), true) : array();
 check(count($records) === 1 && ($rec['tree'] ?? '') !== '' && $rec['tree'] === gate_tree_id(dirname($copies[0], 3)), 'its record is in the gate everybody shares and names the tree it tested', json_encode($rec['tree'] ?? null));
 
-section('A suite nobody knew asks the web server');
+section('A suite nobody knew asks for a page');
 $copy_root = dirname($copies[0], 2);
 // The real tree is a stand-in, whose version of the suite only reports a pass.
 mkdir($tmp . '/real/tests/unit', 0755, true);
@@ -253,17 +256,33 @@ $ask = function () use ($tmp, $copy_root) {
 		. escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg($copy_root . '/tests/run.php') . ' --fresh --only=tests/unit/zz_asks_web_test.php 2>&1', $said, $rc);
 	return array($rc, implode("\n", $said));
 };
+// A file where the server's folder goes: this run gets no server.
+exec('rm -rf -- ' . escapeshellarg(dirname($copy_root, 2) . '/web')); // an earlier run's
+touch(dirname($copy_root, 2) . '/web');
 list($rc, $out) = $ask();
-check($rc === 0 && strpos($out, "zz_asks_web asks the site's web server") !== false && preg_match('/PASS zz_asks_web +7\/7 .*\[shared tree\]/', $out) === 1 && strpos($out, 'Tests: 1 passed, 0 failed of 1 ') !== false,
-	'it runs again from the real tree, and only that result counts, even when it swallowed the refusal', $out);
+check($rc === 0 && strpos($out, 'has no web server of its own') !== false && strpos($out, 'zz_asks_web asks for a page: it runs again from the shared tree') !== false && preg_match('/PASS zz_asks_web +7\/7 .*\[shared tree\]/', $out) === 1 && strpos($out, 'Tests: 1 passed, 0 failed of 1 ') !== false,
+	'with no server it runs again from the real tree, and only that result counts, even when it swallowed the refusal', $out);
 // Its request makes the site log a warning, in a run where no other suite asks the site.
 mkdir($tmp . '/logs');
 $warning = 'PHP Warning:  Undefined variable $x in ' . $tmp . '/real/index.php on line 3';
 file_put_contents($tmp . '/logs/error.log', str_replace('line 3', 'line 1', $warning) . "\n");
 file_put_contents($tmp . '/real' . $probe_file, 'file_put_contents(' . var_export($tmp . '/logs/error.log', true) . ', ' . var_export($warning . "\n", true) . ", FILE_APPEND);\n", FILE_APPEND);
 list($rc, $out) = $ask();
-unlink($copy_root . $probe_file);
+unlink(dirname($copy_root, 2) . '/web');
 check($rc !== 0 && strpos($out, 'index.php:3') !== false && strpos($out, 'index.php:1') === false, 'a warning the site logs meanwhile fails the run, and an older one does not', $out);
+if (private_web_fpm() !== '' && is_executable('/usr/sbin/apache2')) {
+	list($rc, $out) = $ask();
+	$got = array_filter(array_map(function ($run) { return $run['results']['tests/unit/zz_asks_web_test.php'] ?? null; }, iterator_to_array(gate_records_load($tmp . '/gate'), false)));
+	$got = reset($got) ?: array();
+	check($rc === 0 && preg_match('/PASS zz_asks_web +2\/2 /', $out) === 1 && strpos($out, 'shared tree') === false && strpos($out, 'runs again') === false, 'the copy\'s own server answers it', $out);
+	check(!empty($got['web_traced']) && !empty($got['reach_complete']) && in_array('public_html/serve.php', $got['files'] ?? array()) && in_array('public_html/includes/RouteHelper.php', $got['files'] ?? array()),
+		'what the page ran is on its record, so the pass can be lent', json_encode(array_diff_key($got, array('sections' => 1, 'files' => 1))));
+	exec('pgrep -f ' . escapeshellarg(preg_quote(dirname($copy_root, 2) . '/web') . '/(fpm|apache)\\.conf') . ' | xargs -r ps -o comm= -p', $left);
+	check(!preg_grep('/fpm|apache/', $left), 'and the server went with the run', implode(' ', $left));
+} else {
+	harness_skip('the copy\'s own server answers it', 'Apache or PHP-FPM is not here');
+}
+unlink($copy_root . $probe_file);
 
 section('A run that waited looks at the tree again');
 $waited = function ($touch) use ($tmp, $copy_root) {

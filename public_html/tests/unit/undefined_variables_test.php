@@ -5,7 +5,7 @@
  * env: dev-only
  * needs: [psalm]
  * timeout: 1200
- * parallel: true
+ * alone: true
  * covers: [public_html/**.php, maintenance_scripts/**.php]
  */
 /**
@@ -20,8 +20,12 @@
  * The covers glob is every PHP file, so any PHP edit runs this suite and no
  * earlier pass of it is reused for a tree whose PHP differs.
  *
+ * It runs alone: over a hundred edited files Psalm holds about 3 GB, which beside
+ * other suites can use up the machine's memory.
+ *
  * Run: php tests/run.php --changed (or --filter=undefined_variables)
  *
+ * @version 1.3 - it runs alone, for the memory Psalm takes
  * @version 1.2 - a long list is checked in groups (UNDEFVAR_FILES_AT_ONCE), each with the planted reads in it
  * @version 1.1 - a class-folder file is checked as itself (the row for undefvar_held_twice, and the planted class below)
  * @version 1.0

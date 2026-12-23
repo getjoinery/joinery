@@ -435,10 +435,14 @@ $collect = function () use (&$declared, &$to_run, &$skipped_env, &$skipped_needs
 			$skipped_needs[] = $d + array('reason' => 'unmet needs: ' . implode(', ', $unmet));
 			continue;
 		}
-		// In a private copy, a suite about the installed site runs from the real tree.
-		if ($shared_root !== null && private_copy_in_place($d['meta'], $map['public_html/' . harness_rel($d['path'], $ROOT)] ?? array())
-			&& is_file($shared_root . '/' . harness_rel($d['path'], $ROOT))) {
-			$d['_in_place'] = $shared_root;
+		// In a private copy, a suite about the installed site runs from the real tree,
+		// and one that asks for pages needs the copy's own web server.
+		if ($shared_root !== null) {
+			if (private_copy_in_place($d['meta'])) {
+				if (is_file($shared_root . '/' . harness_rel($d['path'], $ROOT))) $d['_in_place'] = $shared_root;
+			} elseif (private_copy_asks_web($d['meta'], $map['public_html/' . harness_rel($d['path'], $ROOT)] ?? array())) {
+				$d['_web'] = true;
+			}
 		}
 		$to_run[] = $d;
 	}
@@ -706,10 +710,29 @@ $rg_root = $tier_arg === 'deploy' ? null : repo_guard_root();
 $rg_setup = $rg_root !== null ? repo_guard_install_hooks($rg_root) : null;
 $rg_before = $rg_root !== null ? repo_guard_snapshot($rg_root) : null;
 
+// A private copy's own web server, for the suites that ask for a page
+// (tests/lib/private_web.php). Without it they run from the real tree.
+$web_mark = null;
+putenv(PRIVATE_WEB_ENV); // a run started by a suite of a copy is not that copy's
+if ($shared_root !== null && $to_run) {
+	$web_dir = private_web_dir(dirname($ROOT));
+	$why = private_web_start(dirname($ROOT), $web_dir, (string)getenv(WORKER_DATABASE_ENV), private_web_host());
+	if ($why === '') {
+		register_shutdown_function('private_web_stop', $web_dir);
+		$web_mark = php_warnings_mark(dirname($ROOT));
+	} else {
+		if (!$want_json) echo "This copy has no web server of its own, so suites that ask for a page run from the shared tree: $why\n";
+		foreach ($to_run as &$d) {
+			if (!empty($d['_web']) && is_file($shared_root . '/' . harness_rel($d['path'], $ROOT))) $d['_in_place'] = $shared_root;
+		}
+		unset($d);
+	}
+}
+
 // Where the site's error log ends: a warning a request raised during the run
 // fails it (tests/lib/php_warnings.php). A deploy run is upgrade.php's.
-// In a private copy only the suites run from the real tree ask the site, and
-// what is logged is about that tree.
+// In a private copy the suites run from the real tree ask the site, and
+// what is logged there is about that tree; the copy's own server has its own log.
 $in_place = count(array_filter($to_run, function ($d) { return !empty($d['_in_place']); }));
 $pw_mark = $tier_arg === 'deploy' || ($shared_root !== null && !$in_place) ? null
 	: php_warnings_mark($shared_root !== null ? dirname($shared_root) : null);
@@ -736,8 +759,8 @@ foreach ($reused as $rel => $r) {
 // The needs probe already ran during selection, so an unrunnable lane
 // (no test-db copy) was skipped above and never spawns a worker.
 //
-// An `alone: true` suite writes into the real tree, or walks all of it: it
-// waits for the lane to be joined and runs last, with nothing of this run
+// An `alone: true` suite writes into the real tree, walks all of it, or takes
+// gigabytes of memory: it waits for the lane to be joined and runs last, with nothing of this run
 // beside it (tests/lib/batches.php).
 if ($in_place && !$want_json) {
 	echo $in_place . ' suite' . ($in_place === 1 ? ' asks' : 's ask') . " the site itself, so what they test is the shared tree with everybody's edits.\n";
@@ -780,7 +803,7 @@ $asked_web = array(); // path => the result: run from the copy, and turned out t
 $suite_done = function ($r) use ($land, $ROOT, $want_json, $shared_root, &$asked_web) {
 	if (private_copy_asked_web($r, $shared_root)) {
 		$asked_web[$r['path']] = $r;
-		if (!$want_json) echo "  ...  {$r['name']} asks the site's web server: it runs again from the shared tree.\n";
+		if (!$want_json) echo "  ...  {$r['name']} asks for a page: it runs again " . (private_web_about() !== null ? "on the site's database.\n" : "from the shared tree.\n");
 		return;
 	}
 	$land($r);
@@ -878,7 +901,7 @@ if ($checked_less) {
 run_batches(array(), array(), $batches['alone'], $ROOT, $timeout_override, $suite_done, function () {});
 if ($asked_web) {
 	// With no suite known to ask the site, nobody marked where its log ends.
-	if ($pw_mark === null) $pw_mark = php_warnings_mark(dirname($shared_root));
+	if ($pw_mark === null && private_web_about() === null) $pw_mark = php_warnings_mark(dirname($shared_root));
 	list($again, $lost) = private_copy_run_again($asked_web, $declared, $ROOT, $shared_root);
 	foreach ($lost as $r) {
 		$land($r);
@@ -992,7 +1015,7 @@ if ($rg_before !== null) {
 }
 
 // What PHP wrote to the site's error log while the suites ran.
-$pw = php_warnings_since($pw_mark, $shared_root);
+$pw = array_merge(php_warnings_since($pw_mark, $shared_root), php_warnings_since($web_mark, $ROOT));
 if ($pw) {
 	$r = $land(array(
 		'name' => 'php_warnings', 'path' => 'tests/lib/php_warnings.php', 'tier' => $tier_arg, 'env' => 'dev-only',

@@ -75,7 +75,8 @@ database, stops programs by name, or builds with cargo without needing `rust`. `
 test-db lane have all ended, then runs it alone in its own run. Declare it on a
 suite that would otherwise be in the lane or the pool and that writes a fixture
 into the real `plugins/` or `theme/` folder: a suite that discovers plugins would
-judge the fixture as if it were ours.
+judge the fixture as if it were ours. Declare it too on one that takes gigabytes of memory, as
+`undefined_variables` does.
 `harness_contract` fails a suite that needs the line and lacks it. It says
 nothing about another session's run: a run of ten suites or fewer takes no gate
 lock and can be beside this one.
@@ -208,14 +209,20 @@ holds, and the summary names which:
   `web`) and a core directory
   (`includes/`, `data/`, `logic/`, `views/`, `adm/`, `api/`, `ajax/`,
   `theme/`, `serve.php`) or its own plugin changed — Apache-side reach is not
-  in the process's include list.
+  in the process's include list. Where a private copy's own server answered it (see
+  below), what its pages ran is in its recorded `files` and `functions`, and a changed PHP
+  file selects it only through those;
+- it drives the web server, and a file changed that a page may read without loading it: one
+  that is not PHP, one that came or went, or an admin page whose `@joinery-admin` line changed.
+  Anywhere under `public_html/` but in `docs/`, `specs/` and `tests/`.
 
 **A comment-only edit runs the same code.** A changed PHP file whose tokens,
 minus comments and whitespace, are the same as before (against `HEAD`, and
 against the ref too under `--changed=<ref>`) selects nothing through the code
 that loads or runs it: a suite's recorded `files`, the web-server rule, and
 the harness rule below all pass over it, and it is not listed as uncovered.
-It still selects where its text is the subject — the suite's own file (the
+An admin page's `@joinery-admin` line is not prose: the site reads it to decide who may open the page.
+A comment still selects where its text is the subject — the suite's own file (the
 `@joinery-test` header is a comment), a fixture, a `covers:` glob. Only PHP
 counts; a comment in any other file may be what something reads. The summary
 names such files on a line under `Changed:`, and the JSON `selection` lists
@@ -315,10 +322,25 @@ tests its uncommitted files. To work in a copy by hand, put a file named `KEEP` 
 *What stays shared.* The gate, its records and the coverage map are the real tree's,
 so runs still take turns. A copy borrows any run's results, but only another copy borrows
 its own: it lacks some files git ignores, and a suite that skips a check there has not
-checked it in the real tree. A suite that asks the web
-server, or one that tests the installed site, runs from the shared tree and its line
-says `[shared tree]`: those test everybody's edits, and their results are never
-borrowed. A suite says it is one with `needs: [installed-site]`.
+checked it in the real tree. A suite that tests the installed site says so with
+`needs: [installed-site]`. It runs from the shared tree and its line
+says `[shared tree]`: such suites test everybody's edits, and their results are never
+borrowed.
+
+*A web server of its own.* A suite that asks the site for a page is answered by a server the
+run starts for its copy (`tests/lib/private_web.php`): this machine's Apache and PHP-FPM, as
+the account running the tests, on a loopback port, with the routing of the installer's own virtual
+host. `harness_request()` changes only the address it connects to, so the URL, the host name
+and https are the site's. Ask for pages through it: a client of a suite's own reaches the
+real site, so a suite that says `needs: [dev-web]` and asks the copy's server for nothing fails. Every request notes the files it loaded, the functions it ran and the file its address names, and
+they join the suite's reach, and with them what the server itself is made of, so its pass is borrowed like any
+other. A request that died, or that Apache answered without PHP, makes that reach incomplete. The server uses the site's database, logs to the copy's
+`logs/error.log` (a PHP warning there fails the run) and ends with the run, however that ends.
+On a machine without Apache or PHP-FPM the run says so and these suites run from the shared tree.
+
+Two things need the real site and say `needs: [installed-site]`: a program with a client of its
+own, and a sandboxed plugin's requests, which core sends to this machine's port 443
+(`SandboxRelay::loopback()`).
 
 *A database for each worker.* In a copy, the serial suites that can do without the
 site's rows run three at a time, each worker on a database of its own
@@ -332,7 +354,7 @@ own upload folders: code that removes files no row names would otherwise remove 
 site's.
 These stay in the serial batch, on the site's database:
 
-- a suite that asks the web server or needs the installed site;
+- a suite that asks for a page (the copy's server is on that database) or needs the installed site;
 - one that switches to the test database itself (`harness_test_mode()`);
 - a shell gate that is not `parallel: true`;
 - one that is about rows this site has, which says so with `needs: [site-data]`. Most
@@ -447,7 +469,7 @@ suite's process loaded (the same list the coverage map records) plus its
 is true of a PHP suite that reported its files and of a shell gate, whose
 `covers` is its whole declaration. It is false for a crash or timeout, for a
 suite with `needs: [dev-web]` or a result marked `web` (Apache-side reach is
-not in its include list),
+not in its include list) unless a private copy's own server answered it (`web_traced`),
 and for `live`, `prod-verify` and `deploy` suites, which are never reused.
 
 A run then **borrows** a suite's result from a record instead of running it

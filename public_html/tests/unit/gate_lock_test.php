@@ -66,6 +66,8 @@ check(!gate_reach_complete(array_merge($php_pass, array('status' => 'fail', 'not
 check(!gate_reach_complete($php_pass, array('tier' => 'safe', 'env' => 'any', 'needs' => array('dev-web'))), 'a dev-web suite is not (Apache-side reach is unseen)');
 check(!gate_reach_complete($php_pass + array('web' => true), array('tier' => 'safe', 'env' => 'any', 'needs' => array())),
 	'nor is one that drove the web server without declaring dev-web');
+check(gate_reach_complete($php_pass + array('web' => true, 'web_traced' => true), array('tier' => 'safe', 'env' => 'any', 'needs' => array('dev-web'))),
+	'one answered by a private copy\'s own server is: what its pages ran was written down');
 check(!gate_reach_complete($php_pass + array('in_place' => true), array('tier' => 'safe', 'env' => 'any', 'needs' => array())),
 	'nor is one a private copy ran from the shared tree: its record names another');
 check(!gate_reach_complete($php_pass, array('tier' => 'live', 'env' => 'dev-only', 'needs' => array())), 'a live suite is never reused');

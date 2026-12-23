@@ -28,6 +28,7 @@ if (!defined('JOINERY_HARNESS_HTTP_LOADED')) {
 	define('JOINERY_HARNESS_HTTP_LOADED', 1);
 
 	require_once(__DIR__ . '/harness.php');
+	require_once(__DIR__ . '/private_copy.php'); // private_web_refusal(), private_web_aim()
 
 	// ---- shared mutable state (global script scope) ------------------------
 	$GLOBALS['__harness_http'] = array(
@@ -240,11 +241,11 @@ function harness_request_handle($method, $url, array $opts = array()) {
 	// treats the suite as a dev-web one for reuse and --changed.
 	if ($host === parse_url(harness_http_base_url(), PHP_URL_HOST)) {
 		$GLOBALS['HARNESS_DROVE_WEB'] = true;
-		// What answers is the real tree on the site's database, and this process may be
-		// neither. The runner sees `web` and runs the suite again from the real tree.
-		if ((string)getenv('JOINERY_TEST_SHARED_ROOT') !== '') { // private_copy.php
-			throw new RuntimeException("This is a private copy, and the site's web server answers from the real tree: run this suite there.");
-		}
+		// In a private copy the copy's own server answers. Without one, or for a suite on
+		// another database, the answer would be about something else: the runner sees
+		// `web` and runs the suite again where the two agree (private_copy.php).
+		$refused = private_web_refusal();
+		if ($refused !== '') throw new RuntimeException($refused);
 	}
 
 	$headers = isset($opts['headers']) ? $opts['headers'] : array();
@@ -346,7 +347,10 @@ function harness_request_handle($method, $url, array $opts = array()) {
 		$pin = ($host === parse_url(harness_http_base_url(), PHP_URL_HOST));
 	}
 	$from = !empty($opts['from']) ? $opts['from'] : $GLOBALS['__harness_http']['from'];
-	if ($pin && $from) {
+	if ($pin && private_web_about() !== null) {
+		if ($from) curl_setopt($ch, CURLOPT_INTERFACE, $from);
+		curl_setopt($ch, CURLOPT_HTTPHEADER, array_merge($headers, private_web_aim($ch, $host)));
+	} elseif ($pin && $from) {
 		curl_setopt($ch, CURLOPT_INTERFACE, $from);
 		curl_setopt($ch, CURLOPT_RESOLVE, array($host . ':443:127.0.0.1', $host . ':80:127.0.0.1'));
 	} elseif ($pin) {

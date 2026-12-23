@@ -4,6 +4,7 @@
  * tier: db
  * env: dev-only
  * needs: [site-data]
+ * covers: [public_html/settings.json, public_html/plugins/**plugin.json]
  */
 /**
  * A setting is declared once, rendered by shared code, and validated on write

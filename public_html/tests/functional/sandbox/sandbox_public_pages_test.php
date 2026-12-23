@@ -38,6 +38,7 @@
  *
  * Run: php tests/run.php db --filter=sandbox_public_pages
  *
+ * @version 1.4 - asks through harness_request(), so a private copy's own server answers
  * @version 1.3 - slots are filled in this run's own lock folder (sandbox_lock_dir())
  * @version 1.2 - its model is a model file; an install is PluginManager's (spec sandboxed_plugin_model_files)
  * @version 1.1 - reviewer2 R1-R6: forms found by the cleaner, actions in the write cap, the request's own query
@@ -48,6 +49,7 @@
 require_once(__DIR__ . '/../../lib/harness.php');
 require_once(__DIR__ . '/../../lib/logic.php');
 require_once(__DIR__ . '/../../lib/sandbox.php');
+require_once(__DIR__ . '/../../lib/http.php');
 harness_boot();
 
 $sign_in = function (User $user) {
@@ -198,14 +200,10 @@ try {
 	check(SandboxPublicPages::forPath('/' . $name . '/about') === null, 'A public page not approved is not there');
 	sandbox_approve($name);
 
-	$web = rtrim((string)Globalvars::get_instance()->get_setting('webDir'), '/');
-	$web = preg_match('~^https?://~', $web) ? $web : 'https://' . $web;
-	$fetch = function (string $path) use ($web) {
-		$ch = curl_init($web . $path);
-		curl_setopt_array($ch, array(CURLOPT_RETURNTRANSFER => true, CURLOPT_TIMEOUT => 20, CURLOPT_USERAGENT => 'Mozilla/5.0 (harness)'));
-		$body = (string)curl_exec($ch);
-		$code = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
-		return array($code, $body);
+	$web = harness_http_base_url();
+	$fetch = function (string $path) {
+		$r = harness_request('GET', $path, array('accept' => null, 'timeout' => 20, 'user_agent' => 'Mozilla/5.0 (harness)'));
+		return array($r['status'], $r['body']);
 	};
 	list($code, $body) = $fetch('/' . $name . '/about');
 	if ($code === 0) {

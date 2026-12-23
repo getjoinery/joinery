@@ -43,7 +43,7 @@
  * name: sandbox_data
  * tier: db
  * env: dev-only
- * needs: []
+ * needs: [installed-site]
  * timeout: 240
  */
 require_once(__DIR__ . '/../api/api_test_harness.php');

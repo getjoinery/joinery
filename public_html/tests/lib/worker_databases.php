@@ -18,12 +18,13 @@
  * such databases exist.
  *
  * What cannot run there stays in the serial batch, on the site's database:
- * a suite that asks the web server, one that switches to the test database
+ * a suite that asks for a page (the copy's web server is on that one), one that switches to the test database
  * itself, and one that says `needs: [site-data]` because it is about rows this
  * site has. A suite that should say so and does not mostly fails every time, on an
  * empty table. One that only checks less there passes, so the runner compares each
  * pass with the suite's last one on the site's database (coverage_checked_less()).
  *
+ * @version 1.2 - a suite that asks for a page stays on the site's database, where the copy's server is
  * @version 1.1 - the lock is one for the box, whichever tree the run is from
  * @version 1.0
  */
@@ -58,12 +59,12 @@ function worker_database_settings() {
 
 /**
  * May this suite run on a worker database? $source is the text of its file, and
- * $d['_in_place'] says it runs from the real tree.
+ * $d['_in_place'] says it runs from the real tree, $d['_web'] that it asks for pages.
  */
 function worker_database_fits(array $d, $source) {
 	$meta = $d['meta'];
 	return in_array($meta['tier'], array('safe', 'db'), true) && !harness_is_shell_gate($d)
-		&& empty($d['_in_place']) && empty($meta['alone']) && empty($meta['parallel'])
+		&& empty($d['_in_place']) && empty($d['_web']) && empty($meta['alone']) && empty($meta['parallel'])
 		&& !array_intersect(array('site-data', 'root'), $meta['needs'] ?? array())
 		&& !preg_match('/\b(?:harness_test_mode|set_test_mode)\s*\(/', $source);
 }

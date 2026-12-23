@@ -4,6 +4,7 @@
  * tier: test-db
  * env: dev-only
  * needs: [test-db]
+ * covers: [public_html/settings.json, public_html/plugins/**plugin.json]
  */
 
 /**

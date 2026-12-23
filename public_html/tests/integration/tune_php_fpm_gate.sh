@@ -178,8 +178,12 @@ while (!feof($s)) {
 }
 echo (strpos($out, 'DONE') !== false && $ended) ? "FINISHED" : "CUT";
 PHP
-    echo '<?php touch(__DIR__ . "/started"); usleep(1500000); echo "DONE";' > "$T/slow.php"
-    reload_mid_request() {   # $1 = process_control_timeout
+    # The request works until its time has passed. One long usleep() would not
+    # do: the reload's first signal wakes it, so the script was at its end at
+    # once and raced the signal that cuts it (it won in 3 of 23 full runs), and
+    # the request that is to finish had nothing left to finish.
+    reload_mid_request() {   # $1 = process_control_timeout, $2 = the request's length in seconds
+        echo '<?php touch(__DIR__ . "/started"); $end = microtime(true) + '"$2"'; while (microtime(true) < $end) usleep(20000); echo "DONE";' > "$T/slow.php"
         local d; d="$(mktemp -d)"   # a short path: a socket's is at most 108 bytes
         printf '[global]\npid = %s/fpm.pid\nerror_log = %s/err.log\nprocess_control_timeout = %s\ndaemonize = yes\n[t]\nlisten = %s/s.sock\npm = static\npm.max_children = 2\n' "$d" "$d" "$1" "$d" > "$d/fpm.conf"
         "$BIN" -y "$d/fpm.conf" -n >/dev/null 2>&1 || { echo "NOSTART"; rm -rf "${d:?}"; return; }
@@ -199,8 +203,8 @@ PHP
         for _ in $(seq 1 30); do [ -n "$fp" ] && kill -0 "$fp" 2>/dev/null || break; sleep 0.1; done
         rm -rf "${d:?}"
     }
-    chk "process_control_timeout 0 (the packaged default): a reload cuts it" "$(reload_mid_request 0)" "CUT"
-    chk "process_control_timeout 10s (zz-joinery-status.conf): it finishes" "$(reload_mid_request 10s)" "FINISHED"
+    chk "process_control_timeout 0 (the packaged default): a reload cuts it" "$(reload_mid_request 0 8)" "CUT"
+    chk "process_control_timeout 10s (zz-joinery-status.conf): it finishes" "$(reload_mid_request 10s 1.5)" "FINISHED"
 else
     echo "  SKIP: no php-fpm on this machine"
 fi

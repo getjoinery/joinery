@@ -50,6 +50,7 @@
  * while the real gate is held; JOINERY_GATE_CUTOFF (same gating) lowers the
  * queue cutoff so such a test can exercise the wait.
  *
+ * @version 2.1 - a web suite's reach is complete when a private copy's own server answered it
  * @version 2.0 - a pass of a suite that reads the agent's source is lent only on the same agent (gate_agent_id())
  * @version 1.9 - a shared fixture refuses only the suites whose test code names one (coverage_fixture_readers())
  * @version 1.8 - gate_test_db_hold(): one run at a time rebuilds the test database, and never under another run using it
@@ -351,8 +352,8 @@ function gate_tree_id_unlink($tmp) {
  * $code_unchanged receives [path => true] for the PHP files among them whose
  * difference is only comments and layout (coverage_code_unchanged()), and
  * $fn_changes [path => [key => true] | null] for the other changed PHP files:
- * the function bodies that changed, or null for the whole file
- * (coverage_function_change()).
+ * the function bodies that changed, null for the whole file, or
+ * COVERAGE_SEEN_UNLOADED (coverage_function_change()).
  */
 function gate_changed_between($site_root, $tree_a, $tree_b, &$code_unchanged = null, &$fn_changes = null) {
 	$code_unchanged = array();
@@ -405,7 +406,7 @@ function gate_blob_changes($site_root, array $blobs, &$code_unchanged, &$fn_chan
 		$a = $seen[$ids[0]] ?? array(null, null);
 		$b = $seen[$ids[1]] ?? array(null, null);
 		if ($a[0] !== null && $a[0] === $b[0]) { $code_unchanged[$path] = true; continue; }
-		$fn_changes[$path] = coverage_regions_change($a[1], $b[1]);
+		$fn_changes[$path] = preg_grep('/^0+$/', $ids) ? COVERAGE_SEEN_UNLOADED : coverage_regions_change($a[1], $b[1]);
 	}
 }
 
@@ -493,8 +494,8 @@ function gate_prune($dir) {
  * suite whose process reported its files and for a shell gate that declares
  * covers: (its covers is its whole declaration by rule, so one with none is
  * not). False for a crash or timeout (no files
- * reported), for a suite driving the web server (Apache-side reach is not in
- * its include list), and for the live, prod-verify and deploy suites, which
+ * reported), for a suite driving the site's web server (what that ran is not in
+ * its include list; what a private copy's own server ran is), and for the live, prod-verify and deploy suites, which
  * are never reused.
  */
 function gate_reach_complete(array $r, array $meta) {
@@ -503,8 +504,8 @@ function gate_reach_complete(array $r, array $meta) {
 	if (isset($r['note']) && strpos($r['note'], 'lane worker exited') === 0) return false;
 	if (in_array($meta['tier'] ?? '', array('live', 'deploy'), true)) return false;
 	if (($meta['env'] ?? '') === 'prod-verify') return false;
-	if (in_array('dev-web', $meta['needs'] ?? array(), true)) return false;
-	if (!empty($r['web'])) return false; // it drove the web server without declaring dev-web
+	// What the site's web server ran is not known; what a private copy's own ran is (private_web.php).
+	if (empty($r['web_traced']) && (in_array('dev-web', $meta['needs'] ?? array(), true) || !empty($r['web']))) return false;
 	if (!empty($r['in_place'])) return false; // it tested the shared tree, not the copy its record names
 	$is_sh = strtolower(pathinfo($r['path'] ?? '', PATHINFO_EXTENSION)) === 'sh';
 	// A shell gate's covers is its whole declaration, so one that declares none
@@ -529,6 +530,7 @@ function gate_reuse_refusal(array $result, array $meta, $rel, array $changed, $d
 	$entry = array('files' => array_values($result['files'] ?? array()), 'covers' => array_values($result['covers'] ?? array()));
 	if (isset($result['functions']) && is_array($result['functions'])) $entry['functions'] = $result['functions'];
 	if (isset($result['header'])) $entry['header'] = $result['header'];
+	if (!empty($result['web_traced'])) $entry['web'] = $entry['web_traced'] = true;
 	$sel = coverage_select(array(array('path' => $key, 'meta' => $meta)), array($key => $entry), $changed, $code_unchanged, $fn_changes, $fixture_readers);
 	if ($sel['run_all'] !== '') return $sel['run_all'];
 	if (isset($sel['selected'][$key])) return $sel['selected'][$key];

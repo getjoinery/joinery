@@ -23,6 +23,9 @@
  * tests/unit/changed_selection_test.php exercises the selection logic with
  * fabricated maps and change lists.
  *
+ * @version 1.10 - a web suite whose pages were traced (web_traced) is selected by what they ran, and by what
+ *                 shows without being loaded (COVERAGE_SEEN_UNLOADED, files that are not PHP); an admin
+ *                 page's @joinery-admin line is code, not a comment
  * @version 1.9 - a suite that reads the agent's source records which one it passed on, and another selects it
  * @version 1.8 - an edit to the harness selects by the functions it changed, and one to the runner by
  *                what loads it; only launch.php, function_trace.php and batches.php run everything;
@@ -47,6 +50,13 @@ require_once(__DIR__ . '/private_copy.php'); // a run in a private copy shares t
 const COVERAGE_AGENT_NAMED = '#JOINERY_AGENT_SOURCE|agent_source_path|AgentDistPublisher::(?:sourcePath|DEFAULT_SOURCE_PATH)|user1/joinery-agent#';
 /** The function product code finds it with, as a function set spells it. */
 const COVERAGE_AGENT_FOUND = 'agentdistpublisher::sourcepath';
+
+/**
+ * In place of a change by function: the change may show in a page that never loaded the file.
+ * The file came or went, which a page that lists a folder sees, or its @joinery-admin line
+ * changed, which is read before the page is loaded, and often is all that is.
+ */
+const COVERAGE_SEEN_UNLOADED = 'seen unloaded';
 
 /** Where the map lives: beside class_map.php, per box, never committed. */
 function coverage_map_path($root) {
@@ -142,11 +152,13 @@ function coverage_map_update(array $results, $root, $agent = null) {
 		$entry['recorded_at'] = $now;
 		if (!empty($r['files'])) {
 			$files = array_values($r['files']);
+			$added = false;
 			$set = (string)($r['functions_set'] ?? '');
 			$web = !empty($r['web']); // drove the web server, declared or not
 			// A run that skipped a check, or found empty tables, may have reached less
 			// than the suite can: it adds to what is known and takes nothing away.
 			if ((!empty($r['stats']['skipped']) || !empty($r['worker_database'])) && !empty($entry['files'])) {
+				$added = true;
 				$files = array_values(array_unique(array_merge($entry['files'], $files)));
 				$both = array(coverage_fnset_get($root, $entry['functions_set'] ?? ''), coverage_fnset_get($root, $set));
 				$set = $both[0] === null || $both[1] === null ? '' : coverage_fnset_put($root, array_keys($both[0] + $both[1]));
@@ -157,8 +169,12 @@ function coverage_map_update(array $results, $root, $agent = null) {
 			// no set (no trace) leaves the suite file level until one does.
 			if ($set !== '') $entry['functions_set'] = $set;
 			else unset($entry['functions_set']);
+			// Known in full only when each run whose files are in the list knew it.
+			$traced = $web && (empty($r['web']) || !empty($r['web_traced'])) && (!$added || empty($entry['web']) || !empty($entry['web_traced']));
 			if ($web) $entry['web'] = true;
 			else unset($entry['web']);
+			if ($traced) $entry['web_traced'] = true;
+			else unset($entry['web_traced']);
 		}
 		if (($r['status'] ?? '') === 'pass' && empty($r['worker_database'])) {
 			$checks = array((int)($r['stats']['total'] ?? 0), (int)($r['stats']['skipped'] ?? 0), (string)@md5_file($root . '/' . $r['path']));
@@ -218,6 +234,14 @@ function coverage_changed_files($repo_root, $ref = '') {
 }
 
 /**
+ * Is this token a comment the site reads? An admin page's `@joinery-admin` line says who may
+ * open it (AccessDeclarations::pageHeader()).
+ */
+function coverage_comment_is_read($token) {
+	return is_array($token) && ($token[0] === T_COMMENT || $token[0] === T_DOC_COMMENT) && strpos($token[1], '@joinery-admin') !== false;
+}
+
+/**
  * The code of a PHP source with its comments and layout taken out: a hash of
  * its token stream minus comments, doc comments and whitespace. Two sources
  * with the same hash run the same way, so a change between them is prose.
@@ -228,7 +252,7 @@ function coverage_php_code_hash($src) {
 	$out = array();
 	foreach (token_get_all($src) as $t) {
 		if (!is_array($t)) { $out[] = $t; continue; }
-		if ($t[0] === T_COMMENT || $t[0] === T_DOC_COMMENT || $t[0] === T_WHITESPACE) continue;
+		if ($t[0] === T_WHITESPACE || (($t[0] === T_COMMENT || $t[0] === T_DOC_COMMENT) && !coverage_comment_is_read($t))) continue;
 		// An open or close tag's own trailing whitespace is layout too.
 		$out[] = ($t[0] === T_OPEN_TAG || $t[0] === T_CLOSE_TAG) ? token_name($t[0]) : $t[0] . ':' . $t[1];
 	}
@@ -430,7 +454,8 @@ function coverage_php_regions($src) {
 		$outside[] = $tx($t);
 		$prev = $t;
 	}
-	return array('outside' => sha1(serialize($outside)), 'methods' => $methods, 'functions' => $functions);
+	return array('outside' => sha1(serialize($outside)), 'methods' => $methods, 'functions' => $functions,
+		'read' => array_column(array_filter($toks, 'coverage_comment_is_read'), 1));
 }
 
 /**
@@ -445,12 +470,13 @@ function coverage_php_regions($src) {
  * coverage_php_regions() makes them.
  */
 function coverage_function_change($old, $new) {
-	if ($old === null || $new === null) return null;
+	if ($old === null || $new === null) return COVERAGE_SEEN_UNLOADED;
 	return coverage_regions_change(coverage_php_regions($old), coverage_php_regions($new));
 }
 
 /** coverage_function_change() over two coverage_php_regions() results. */
 function coverage_regions_change($a, $b) {
+	if ($a !== null && $b !== null && $a['read'] !== $b['read']) return COVERAGE_SEEN_UNLOADED;
 	if ($a === null || $b === null || $a['outside'] !== $b['outside']) return null;
 	if (array_keys($a['methods']) != array_keys($b['methods'])) return null;
 	$changed = array();
@@ -593,10 +619,11 @@ function coverage_changed_function_changes($repo_root, array $changed, array $co
 		foreach ($php as $p) $specs[$p] = $base . ':' . $p;
 		$objs = coverage_git_objects($repo_root, array_values($specs));
 		foreach ($specs as $p => $spec) {
-			if (array_key_exists($p, $out) && $out[$p] === null) continue;
+			$had = array_key_exists($p, $out) ? $out[$p] : array();
+			if ($had === COVERAGE_SEEN_UNLOADED) continue;
 			$now = @file_get_contents($repo_root . '/' . $p);
 			$ch = coverage_function_change($objs[$spec], $now === false ? null : $now);
-			$out[$p] = ($ch === null) ? null : (($out[$p] ?? array()) + $ch);
+			$out[$p] = $ch === COVERAGE_SEEN_UNLOADED ? $ch : ($ch === null || $had === null ? null : $had + $ch);
 		}
 	}
 	return $out;
@@ -685,6 +712,7 @@ function coverage_test_code($root) {
  * the suite only when its entry's 'functions' (a resolved set, see
  * coverage_map_with_functions()) holds one of the changed keys; a file with no
  * answer, a whole-file answer, or a suite with no set selects as a file.
+ * COVERAGE_SEEN_UNLOADED as the answer selects every suite that asks for pages.
  * $fixture_readers: coverage_fixture_readers(), the test code that names a
  * shared fixture; null means unknown, and a shared fixture then selects
  * every suite.
@@ -763,7 +791,12 @@ function coverage_select($tests, $map, $changed, $code_unchanged = array(), $fn_
 					if (coverage_glob_match($g, $c)) { $hit = 'covers ' . $c . ' (' . $g . ')'; break; }
 				}
 			}
-			if ($hit === '' && $is_web && !isset($code_unchanged[$c])) {
+			// A page may read a file that is not PHP, find one that came or went, and turn a
+			// visitor away by a line of one it never loads. Where the pages' own reach is known,
+			// any other file in none of it is one no page ran.
+			$unloaded = substr($c, -4) !== '.php' || ($fn_changes[$c] ?? null) === COVERAGE_SEEN_UNLOADED;
+			$maybe = '';
+			if ($hit === '' && $is_web && ($unloaded || empty($entry['web_traced'])) && !isset($code_unchanged[$c])) {
 				// A dev-web suite exercises Apache-side code its own process
 				// never loads; a core or own-plugin change must run it.
 				foreach ($core_dirs as $d) {
@@ -773,10 +806,16 @@ function coverage_select($tests, $map, $changed, $code_unchanged = array(), $fn_
 				if ($hit === '' && $plugin_prefix !== '' && strpos($c, $plugin_prefix) === 0) {
 					$hit = 'drives the web server and its plugin changed (' . $c . ')';
 				}
+				// Outside those it may matter: the suite runs, and the file still counts as reached by none.
+				if ($hit === '' && $unloaded && preg_match('#^public_html/(?!(plugins/[^/]+/)?(docs|specs|tests)/)(?!.*\.md$)#', $c)) {
+					$maybe = 'drives the web server, and a page may read ' . $c . ' without loading it';
+				}
 			}
 			if ($hit !== '') {
 				$matched_files[$c] = true;
 				if ($reason === '') $reason = $hit;
+			} elseif ($reason === '') {
+				$reason = $maybe;
 			}
 		}
 		if ($reason !== '') $selected[$path] = $reason;

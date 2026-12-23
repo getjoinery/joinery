@@ -31,6 +31,7 @@ check(worker_database_fits($d(array('tier' => 'safe')), '<?php'), 'so does a saf
 foreach (array(
 	'a shell gate' => array($d(array(), 'x_gate.sh'), ''),
 	'one that runs from the real tree' => array($d(array(), 'x_test.php', array('_in_place' => '/real')), ''),
+	'one that asks for pages' => array($d(array(), 'x_test.php', array('_web' => true)), ''),
 	'one that runs alone' => array($d(array('alone' => true)), ''),
 	'one already in the read-only pool' => array($d(array('tier' => 'safe', 'parallel' => true)), ''),
 	'one about the rows this site has' => array($d(array('needs' => array('site-data'))), ''),

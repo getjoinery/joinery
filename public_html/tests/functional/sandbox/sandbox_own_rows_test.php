@@ -3,7 +3,7 @@
  * name: sandbox_own_rows
  * tier: db
  * env: dev-only
- * needs: [dev-web]
+ * needs: [dev-web, installed-site]
  * timeout: 240
  */
 /**
@@ -28,6 +28,7 @@
  *
  * Run: php tests/run.php db --filter=sandbox_own_rows
  *
+ * @version 1.3 - asks through harness_request(), so a private copy's own server answers
  * @version 1.2 - the own-rows line reads in plain words (found in a real browser)
  * @version 1.1 - reviewer2 J1-J3: credential models and models the API does not show are refused
  * @version 1.0
@@ -36,6 +37,7 @@
 require_once(__DIR__ . '/../../lib/harness.php');
 require_once(__DIR__ . '/../../lib/logic.php');
 require_once(__DIR__ . '/../../lib/sandbox.php');
+require_once(__DIR__ . '/../../lib/http.php');
 harness_boot();
 
 $files = array(
@@ -152,13 +154,10 @@ try {
 	section('The viewer header, from anyone but core');
 	$key_admin = make_user('SbxOwnKeyAdmin', 10);
 	$key = make_machine_key((int)$key_admin->key, 'sbx own test', 4);
-	$host = preg_replace('~^https?://~', '', explode('/', (string)Globalvars::get_instance()->get_setting('webDir'))[0]);
-	$ch = curl_init('https://' . $host . '/api/v1/Notifications');
-	curl_setopt_array($ch, array(CURLOPT_RESOLVE => array($host . ':443:127.0.0.1'), CURLOPT_SSL_VERIFYPEER => false, CURLOPT_SSL_VERIFYHOST => 0,
-		CURLOPT_RETURNTRANSFER => true, CURLOPT_HTTPHEADER => array('public-key: ' . $key['api_key']->get('apk_public_key'), 'secret-key: ' . $key['secret_key'],
-		SandboxRelay::VIEWER_HEADER . ': ' . (int)$a->key)));
-	$body = (string)curl_exec($ch);
-	$status = (int)curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
+	$r = harness_request('GET', '/api/v1/Notifications', array('from' => '127.0.0.1', 'headers' => array('public-key: ' . $key['api_key']->get('apk_public_key'),
+		'secret-key: ' . $key['secret_key'], SandboxRelay::VIEWER_HEADER . ': ' . (int)$a->key)));
+	$body = $r['body'];
+	$status = $r['status'];
 	check($status === 403 && strpos($body, 'named only by core') !== false, 'Another key naming a viewer is refused', $status . ' ' . mb_substr($body, 0, 200));
 
 	section('Unfenced, the same PHP command line');

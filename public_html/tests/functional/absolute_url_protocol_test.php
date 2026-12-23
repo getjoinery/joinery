@@ -22,6 +22,7 @@
  *
  * Run: php tests/run.php db --filter=absolute_url_protocol
  *
+ * @version 1.3 - asks through harness_request(), so a private copy's own server answers
  * @version 1.2 - forwarding headers (X-Forwarded-Proto and kin) are believed only from a proxy we know:
  *                ignored from an untrusted peer, honoured from a trusted proxy or loopback
  * @version 1.1 - asks the pure resolver (LibraryFunctions::resolve_scheme) instead of flipping the live
@@ -30,6 +31,7 @@
  */
 
 require_once(__DIR__ . '/../lib/harness.php');
+require_once(__DIR__ . '/../lib/http.php');
 harness_boot();
 require_once(PathHelper::getIncludePath('includes/LibraryFunctions.php'));
 
@@ -172,17 +174,9 @@ if ($base === '') {
 	set_setting_raw('protocol_observed_scheme', '');
 
 	$url = 'https://' . preg_replace('#^https?://#', '', rtrim($base, '/')) . '/login';
-	$ch = curl_init($url);
-	curl_setopt_array($ch, array(
-		CURLOPT_RETURNTRANSFER => true,
-		CURLOPT_TIMEOUT        => 15,
-		CURLOPT_FOLLOWLOCATION => true,
-		CURLOPT_NOBODY         => false,
-	));
-	$body = curl_exec($ch);
-	$status = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
+	$status = harness_request('GET', $url, array('accept' => null, 'timeout' => 15, 'follow' => true))['status'];
 
-	if ($body === false || $status === 0) {
+	if ($status === 0) {
 		harness_skip('observation: ' . $url . ' was not reachable from this host');
 	} else {
 		check(get_setting_raw('protocol_observed_scheme') === 'https',

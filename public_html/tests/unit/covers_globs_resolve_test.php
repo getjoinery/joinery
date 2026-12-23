@@ -47,6 +47,12 @@ $walk = '$it = new RecursiveDirectoryIterator($root);';
 check(harness_covers_with_walk('echo 1;', array()) === array(), 'one that walks nothing gains nothing');
 check(harness_covers_with_walk($walk, array()) === array('public_html/**'), 'one that walks and says nothing depends on the whole tree');
 check(harness_covers_with_walk('foreach (tree_walk($root) as $f) {}', array()) === array('public_html/**'), 'so does one that walks with tree_walk()');
+check(harness_covers_with_walk('foreach (AccessDeclarations::pages() as $url => $page) {}', array()) === array('public_html/**'),
+	'and one that asks a platform function that walks');
+foreach (explode('|', str_replace(array('(?:', ')'), '', preg_replace_callback('/(\w+)::\(\?:([^)]*)\)/',
+	function ($m) { return $m[1] . '::' . str_replace('|', '|' . $m[1] . '::', $m[2]); }, HARNESS_WALKING_CALLS))) as $call) {
+	check(is_callable(explode('::', $call)), "$call() exists");
+}
 check(harness_covers_with_walk($walk, array('public_html/includes/X.php')) === array('public_html/includes/X.php', 'public_html/**'),
 	'naming single files does not say what is walked');
 check(harness_covers_with_walk($walk, array('public_html/adm/**')) === array('public_html/adm/**'), 'naming the folder does');

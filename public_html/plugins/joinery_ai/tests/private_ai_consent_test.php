@@ -29,6 +29,8 @@ if (!PluginHelper::isPluginActive('joinery_ai')) { harness_skip('joinery_ai plug
 require_once(PathHelper::getIncludePath('includes/PrivateContentConsent.php'));
 require_once(PathHelper::getIncludePath('plugins/joinery_ai/includes/ChatLevel.php'));
 require_once(PathHelper::getIncludePath('plugins/joinery_ai/includes/catalog/AiModelRequirementBuilder.php'));
+require_once(__DIR__ . '/fixtures/local_model.php');
+joinery_ai_test_local_model();
 
 $db = DbConnector::get_instance()->get_db_link();
 $saved_session = array('usr_user_id' => $_SESSION['usr_user_id'] ?? null, 'loggedin' => $_SESSION['loggedin'] ?? null,
