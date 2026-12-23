@@ -28,6 +28,8 @@ class FileBlobException extends SystemBaseException {}
  * pointing at a blob is in the same visibility class. Dedup scoping and the
  * flip / copy-on-write split in File::move_to_correct_directory() maintain it.
  *
+ * @version 1.6.2 - no .htaccess is written into the uploads folder: Apache reads none there, the site's vhost
+ *   holds its rule, and render_vhost.sh removed the file on every run
  * @version 1.6.1 - a reclaim waits for a push of the same blob with no database time limit
  * @version 1.6.0 - last_resize_refusal(): why this request's resize() made no sizes, a transient refusal too, so an
  *                upload can tell the person who sent it (docker-prod, 2026-12-02: the jail could not start and the
@@ -337,9 +339,6 @@ class FileBlob extends SystemBase {
 		$dir = $is_private ? self::restricted_dir() : self::fast_serve_dir();
 		if (!is_dir($dir)) {
 			@mkdir($dir, 0777, true);
-		}
-		if (!$is_private) {
-			self::_ensure_fast_htaccess($dir);
 		}
 		$target = $dir . '/' . $stored_name;
 		if (!@rename($src_path, $target)) {
@@ -699,9 +698,6 @@ class FileBlob extends SystemBase {
 		if (!is_dir($target_dir)) {
 			@mkdir($target_dir, 0777, true);
 		}
-		if (!$to_private) {
-			self::_ensure_fast_htaccess($target_dir);
-		}
 
 		$size_keys = array_merge(array('original'), $this->variant_size_keys());
 
@@ -875,8 +871,8 @@ class FileBlob extends SystemBase {
 		}
 		$source_dir = $in_fast ? $fast_dir : ($in_normal ? $restricted : null);
 
-		if ($target_dir === $fast_dir) {
-			self::_ensure_fast_htaccess($fast_dir);
+		if (!is_dir($target_dir)) {
+			mkdir($target_dir, 0777, true);
 		}
 
 		if ($source_dir && $source_dir !== $target_dir) {
@@ -989,9 +985,6 @@ class FileBlob extends SystemBase {
 		try {
 			if (!is_dir($target_dir)) {
 				mkdir($target_dir, 0777, true);
-			}
-			if (!$to_private) {
-				self::_ensure_fast_htaccess($target_dir);
 			}
 			foreach ($keys as $size_key) {
 				$dest = ($size_key === 'original') ? $target_dir . '/' . $name : $target_dir . '/' . $size_key . '/' . $name;
@@ -1536,16 +1529,6 @@ class FileBlob extends SystemBase {
 	private static function _on_disk($name) {
 		return file_exists(self::fast_serve_dir() . '/' . $name)
 			|| file_exists(self::restricted_dir() . '/' . $name);
-	}
-
-	private static function _ensure_fast_htaccess($fast_dir) {
-		$htaccess_path = $fast_dir . '/.htaccess';
-		if (!file_exists($htaccess_path)) {
-			if (!is_dir($fast_dir)) {
-				mkdir($fast_dir, 0777, true);
-			}
-			file_put_contents($htaccess_path, "RewriteEngine On\nRewriteCond %{REQUEST_FILENAME} !-f\nRewriteRule ^(.*)$ /uploads/\$1 [R=302,L]\n");
-		}
 	}
 }
 

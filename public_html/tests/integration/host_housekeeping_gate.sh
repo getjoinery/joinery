@@ -177,6 +177,234 @@ chk "a mount of Apache's own is" "$(own machine own)" "own"
 chk "also where the machine's /tmp is on its disk" "$(own disk own)" "own"
 chk "and an Apache with none is not taken for one that has" "$(own disk disk)" "shared"
 
+echo "== what no site uses is off =="
+RT="$T/trim"
+mkdir -p "$RT/etc/apache2/mods-enabled" "$RT/etc/apache2/conf-available" "$RT/etc/apache2/conf-enabled" "$RT/etc/php/8.5/fpm/conf.d" "$RT/etc/php/8.5/mods-available" "$RT/usr/sbin"
+touch "$RT/usr/sbin/php-fpm8.5"
+for m in mpm_event proxy_fcgi autoindex negotiation auth_basic authn_core authn_file authz_user authz_core authz_host access_compat status dir; do touch "$RT/etc/apache2/mods-enabled/$m.load"; done
+touch "$RT/etc/apache2/mods-enabled/autoindex.conf" "$RT/etc/apache2/conf-enabled/serve-cgi-bin.conf" "$RT/etc/apache2/conf-enabled/javascript-common.conf" "$RT/etc/apache2/conf-enabled/security.conf"
+for e in 20-calendar 20-ftp 20-gettext 20-soap 20-xsl 20-readline 20-curl; do touch "$RT/etc/php/8.5/fpm/conf.d/$e.ini" "$RT/etc/php/8.5/mods-available/${e#20-}.ini"; done
+cat > "$RT/etc/apache2/apache2.conf" <<'EOF'
+<Directory /var/www/>
+	Options -Indexes +FollowSymLinks
+	AllowOverride All
+</Directory>
+<Directory /var/www/html>
+    AllowOverride All
+</Directory>
+<Directory /srv/owner>
+    AllowOverride All
+</Directory>
+EOF
+outt="$(JOINERY_HOUSEKEEPING_ROOT="$RT" bash "$SCRIPT" 2>&1)"
+chk "the modules a page needs stay, the others go" "$(ls "$RT/etc/apache2/mods-enabled" | grep -v 'http2\|charset' | paste -sd ' ')" \
+    "authz_core.load authz_host.load dir.load mpm_event.load proxy_fcgi.load status.load"
+chk "so do the CGI folder and Ubuntu's shared JavaScript" "$(ls "$RT/etc/apache2/conf-enabled" | grep -c 'cgi-bin\|javascript')" "0"
+chk "another configuration stays" "$( [ -e "$RT/etc/apache2/conf-enabled/security.conf" ] && echo yes )" "yes"
+chk ".htaccess is off in the folders install.sh named, and the owner's own folder is left alone" \
+    "$(grep -o 'AllowOverride [A-Za-z]*' "$RT/etc/apache2/apache2.conf" | paste -sd '|')" "AllowOverride None|AllowOverride None|AllowOverride All"
+chk "a stalled visitor has 2 minutes, PHP 5" "$(grep -vE '^(#|$)' "$RT/etc/apache2/conf-enabled/joinery-timeouts.conf" | sed 's/^ *//' | paste -sd '|')" \
+    "Timeout 120|<IfModule proxy_module>|ProxyTimeout 300|</IfModule>"
+chk "PHP answers web requests without what no page uses; gettext stays" "$(ls "$RT/etc/php/8.5/fpm/conf.d" | paste -sd ' ')" "20-curl.ini 20-gettext.ini 99-joinery-web.ini"
+chk "and runs the file it is asked for or none" "$(grep -v '^;' "$RT/etc/php/8.5/fpm/conf.d/99-joinery-web.ini")" "cgi.fix_pathinfo = 0"
+outt2="$(JOINERY_HOUSEKEEPING_ROOT="$RT" bash "$SCRIPT" 2>&1)"
+chk "a second run finds nothing to do" "$(echo "$outt2" | grep -c 'switch\|wrote')" "0"
+# One the deployed code declares: the site root's own list says so.
+DECL="$T/declares"; mkdir -p "$DECL/public_html/utils"
+echo '<?php echo "soap\nsodium\n";' > "$DECL/public_html/utils/list_dependencies.php"
+JOINERY_HOUSEKEEPING_ROOT="$RT" bash "$SCRIPT" --machine "$DECL" > "$T/decl.out" 2>&1
+chk "an extension the deployed code declares comes back on" "$(grep -c 'switched on for web requests, as the deployed code declares: soap' "$T/decl.out")" "1"
+echo '<?php exit(1);' > "$DECL/public_html/utils/list_dependencies.php"
+touch "$RT/etc/php/8.5/fpm/conf.d/20-ftp.ini"
+JOINERY_HOUSEKEEPING_ROOT="$RT" bash "$SCRIPT" --machine "$DECL" > "$T/decl.out" 2>&1
+chk "where the declarations cannot be read, nothing is switched" "$( [ -e "$RT/etc/php/8.5/fpm/conf.d/20-ftp.ini" ] && grep -c 'for web requests:' "$T/decl.out")" "0"
+
+ceiling() (  # VALUE: the two lines after a converge
+    local r="$T/ceil.$1"; mkdir -p "$r/etc/php/8.5/fpm" "$r/usr/sbin"; touch "$r/usr/sbin/php-fpm8.5"
+    printf 'memory_limit = 128M\nmax_memory_limit = %s\n' "$1" > "$r/etc/php/8.5/fpm/php.ini"
+    JOINERY_HOUSEKEEPING_ROOT="$r" bash "$SCRIPT" > /dev/null 2>&1
+    grep memory_limit "$r/etc/php/8.5/fpm/php.ini" | paste -sd '|'
+)
+# With Apache's own commands standing in: a2dismod takes every module that needs
+# the one named with it, and leaves a file that is no link.
+SWITCHES="$(for f in apache_enabled_files apache_is_on apache_switch_off apache_off; do sed -n "/^$f()/,/^}/p" "$SCRIPT"; done)"
+switching() (  # NEEDED [PATHS] - NEEDED: the module this machine's configuration uses. PATHS=1: it names its files by full path
+    APACHE_DIR="$T/sw.${1:-none}${2:-}"; RUN_SYSTEM=1; FAILED=0; APACHE_DUE=0; NEEDED="$1"; FULL="${2:-}"; CALLS="$T/sw.calls"
+    unset APACHE_CONFDIR; : > "$CALLS"
+    mkdir -p "$APACHE_DIR/mods-enabled" "$APACHE_DIR/conf-enabled"
+    touch "$APACHE_DIR"/mods-enabled/{access_compat,auth_basic,authn_core,authz_core}.load
+    say() { echo "$*"; }; warn() { echo "WARN $*"; }
+    here() { echo "${APACHE_CONFDIR:-$APACHE_DIR}/mods-enabled"; }
+    live() { [ -n "${APACHE_CONFDIR:-}" ] || echo "$*" >> "$CALLS"; }
+    a2dismod() { local m="${*: -1}"; live off; [ "$m" = "${REAL_FILE:-}" ] && return 1; rm -f "$(here)/$m.load"; [ "$m" = authn_core ] && rm -f "$(here)/access_compat.load"; return 0; }
+    a2enmod() { live on; touch "$(here)/${*: -1}.load"; }
+    apache2ctl() { local d; d="$(here)"; [ -n "$FULL" ] && d="$APACHE_DIR/mods-enabled"; [ -z "$NEEDED" ] || [ -e "$d/$NEEDED.load" ]; }
+    eval "$SWITCHES"
+    apache_off "password files" auth_basic authn_core
+    echo "$(ls "$APACHE_DIR/mods-enabled" | paste -sd ' ') due=$APACHE_DUE failed=$FAILED live=$(paste -sd ' ' "$CALLS")"
+)
+STAYS="password files stays on: this machine's Apache configuration uses it|access_compat.load auth_basic.load authn_core.load authz_core.load due=0 failed=0"
+chk "a group the configuration uses stays on, and the machine's own files are not touched to find out" "$(switching access_compat | paste -sd '|')" "$STAYS live="
+chk "found out only on the live files, it is put back with what went with it" "$(switching access_compat 1 | paste -sd '|')" "$STAYS live=off off on on on"
+chk "one nothing uses goes" "$(switching '' | paste -sd '|')" "switched off password files: auth_basic authn_core|authz_core.load due=1 failed=0 live=off off"
+chk "a module that is a file of its own is named, and not counted as switched off" "$(REAL_FILE=auth_basic switching '' | paste -sd '|' | sed 's/ (a file.*by hand)//')" \
+    "WARN could not switch off password files: auth_basic|switched off password files: authn_core|auth_basic.load authz_core.load due=1 failed=0 live=off off"
+
+echo "== where another program's site is served too, what is on stays on =="
+RO="$T/other"
+mkdir -p "$RO/etc/apache2/mods-enabled" "$RO/etc/apache2/conf-available" "$RO/etc/apache2/conf-enabled" "$RO/etc/apache2/sites-enabled" \
+    "$RO/etc/php/8.5/fpm/conf.d" "$RO/usr/sbin" "$RO/var/www/html/st/public_html" "$RO/var/www/html/st/static_files" "$RO/var/www/html/blog"
+touch "$RO/usr/sbin/php-fpm8.5" "$RO/etc/apache2/mods-enabled/mpm_event.load" "$RO/etc/apache2/mods-enabled/autoindex.load" "$RO/etc/php/8.5/fpm/conf.d/20-soap.ini" \
+    "$RO/var/www/html/st/public_html/serve.php" "$RO/var/www/html/blog/.htaccess"
+printf '<Directory /var/www/>\n    AllowOverride All\n</Directory>\n' > "$RO/etc/apache2/apache2.conf"
+sed -e 's|{{DOMAIN_NAME}}|s.test|g' -e 's|{{SITE_NAME}}|st|g' "$SITE_ROOT/maintenance_scripts/install_tools/default_virtualhost.conf" > "$RO/etc/apache2/sites-enabled/st.conf"
+printf '<VirtualHost *:80>\n    DocumentRoot "/var/www/html/blog"\n</VirtualHost>\n' > "$RO/etc/apache2/sites-enabled/blog.conf"
+state() { echo "$( [ -e "$RO/etc/apache2/mods-enabled/autoindex.load" ] && echo mod) $(grep -om1 'AllowOverride [A-Za-z]*' "$RO/etc/apache2/apache2.conf") $( [ -e "$RO/etc/php/8.5/fpm/conf.d/20-soap.ini" ] && echo ext) $( [ -e "$RO/etc/php/8.5/fpm/conf.d/99-joinery-web.ini" ] && echo ini)"; }
+oute="$(JOINERY_HOUSEKEEPING_ROOT="$RO" bash "$SCRIPT" 2>&1)"
+chk "Apache's modules, .htaccess and PHP's extensions" "$(state)" "mod AllowOverride All ext "
+chk "and the run names the site" "$(echo "$oute" | grep -c 'another site is served here (/var/www/html/blog)')" "1"
+chk "the Joinery site's folder is closed all the same" "$(grep -c '^<Directory "/var/www/html/st">$' "$RO/etc/apache2/conf-enabled/joinery-site-folders.conf")" "1"
+rm -f "$RO/etc/apache2/sites-enabled/blog.conf"
+JOINERY_HOUSEKEEPING_ROOT="$RO" bash "$SCRIPT" > /dev/null 2>&1
+chk "with that site gone, they go" "$(state)" " AllowOverride None  ini"
+
+echo "== a site's folder is closed only while everything served inside it has a rule of its own =="
+CLOSED="$RO/etc/apache2/conf-enabled/joinery-site-folders.conf"
+run_o() { JOINERY_HOUSEKEEPING_ROOT="$RO" bash "$SCRIPT" 2>&1; }
+closed() { [ -L "$CLOSED" ] || [ -e "$CLOSED" ] || { echo none; return; }; sed -n 's/^<Directory "\(.*\)">$/\1/p' "$CLOSED" | paste -sd ' '; }
+left_out() { oute="$(run_o)"; echo "$(closed) / $(echo "$oute" | sed -n 's/.*WARNING - \(.*\) is served by no rule of its own, so \(.*\) is not closed.*/\1 leaves \2/p' | paste -sd '|')"; }
+ST='/var/www/html/st'
+RULE() { printf '<Directory %s>\n    Require all granted\n</Directory>\n' "$1"; }
+site_conf() { { printf '<VirtualHost *:80>\n    DocumentRoot %s/public_html\n' "$ST"; cat; printf '</VirtualHost>\n'; } > "$RO/etc/apache2/sites-enabled/st.conf"; }
+run_o > /dev/null
+chk "the shipped vhost: closed" "$(closed)" "$ST"
+site_conf < /dev/null
+chk "its rule gone from the vhost: the refusal goes too, link and file" "$(left_out) $(ls "$RO/etc/apache2/conf-available" | grep -c site-folders)" "none / $ST/public_html leaves $ST 0"
+chk "and nothing is left to change" "$(run_o | grep -c 'site-folders')" "0"
+RULE "$ST/public_html" | site_conf
+chk "the rule back: closed again" "$(left_out)" "$ST / "
+{ RULE "$ST/public_html"; printf 'Alias /static_files/ "%s/static_files/"\n' "$ST"; } | site_conf
+chk "an alias with no rule of its own" "$(left_out)" "none / $ST/static_files leaves $ST"
+{ RULE "$ST/public_html"; RULE "\"$ST/static_files/\""; printf '    alias \\\n /static_files/ "%s/static_files/"\n' "$ST"; } | site_conf
+chk "with one, written another way" "$(left_out)" "$ST / "
+printf '<VirtualHost *:80>\n    ServerName two.test\n    DocumentRoot %s/public_html\n</VirtualHost>\n' "$ST" > "$RO/etc/apache2/sites-enabled/two.conf"
+chk "a second website on the same pages, opened by the first one's rule only" "$(left_out)" "none / $ST/public_html leaves $ST"
+printf '<VirtualHost *:80>\n    ServerName two.test\n    DocumentRoot %s/landing\n</VirtualHost>\n' "$ST" > "$RO/etc/apache2/sites-enabled/two.conf"
+chk "a second website in a folder beside them" "$(left_out)" "none / $ST/landing leaves $ST"
+RULE "$ST/landing" > "$RO/etc/apache2/conf-enabled/zz-owner.conf"
+chk "the same with a rule for the whole machine" "$(left_out)" "$ST / "
+printf 'AliasMatch ^/pics/(.*)$ %s/pictures/$1\n' "$ST" > "$RO/etc/apache2/conf-enabled/zz-owner.conf"; rm -f "$RO/etc/apache2/sites-enabled/two.conf"
+chk "an alias for every website" "$(left_out)" "none / $ST/pictures/\$1 leaves $ST"
+printf 'Alias /x ${PICTURES}/x\n' > "$RO/etc/apache2/conf-enabled/zz-owner.conf"
+chk "an alias whose folder is not known here" "$(left_out)" "none / \${PICTURES}/x leaves $ST"
+printf 'WSGIScriptAlias /api %s/wsgi/app.py\n' "$ST" > "$RO/etc/apache2/conf-enabled/zz-owner.conf"
+chk "a program beside the pages" "$(left_out)" "none / $ST/wsgi/app.py leaves $ST"
+printf 'PassengerAppRoot %s/ruby\n' "$ST" > "$RO/etc/apache2/conf-enabled/zz-owner.conf"
+oute="$(run_o)"
+chk "a directive this script does not know: named, with no advice to open it" "$(closed) $(echo "$oute" | grep -c "a PassengerAppRoot line names $ST/ruby, and whether that serves it is not known here, so $ST is not closed")" "none 1"
+printf 'RewriteEngine on\nRewriteRule "^/p/(.*)$" "%s/cache/$1" [L]\n' "$ST" > "$RO/etc/apache2/conf-enabled/zz-owner.conf"
+chk "a rewrite to a file" "$(left_out)" "none / $ST/cache/\$1 leaves $ST"
+{ printf '# Alias /old %s/old\nCustomLog "%s/logs/x.log" combined\nSetEnv DATA %s/data\nphp_admin_value error_log %s/logs/php.log\nSSLCACertificateFile %s/config/ca.pem\n' "$ST" "$ST" "$ST" "$ST" "$ST"; } > "$RO/etc/apache2/conf-enabled/zz-owner.conf"
+chk "a comment, a log and a variable serve nothing" "$(left_out)" "$ST / "
+rm -f "$RO/etc/apache2/conf-enabled/zz-owner.conf"
+in_block() { { printf '<Directory %s/public_html>\n' "$ST"; printf '%s\n' "$@"; printf '</Directory>\n'; } | site_conf; left_out; }
+NOT="none / $ST/public_html leaves $ST"
+chk "a rule for some of its files opens those, not the folder" "$(in_block '<Files "robots.txt">' 'Require all granted' '</Files>')" "$NOT"
+chk "one for some requests" "$(in_block '<Limit GET>' 'Require all granted' '</Limit>')" "$NOT"
+chk "one under a condition" "$(in_block '<IfModule mod_nosuch.c>' 'Require all granted' '</IfModule>')" "$NOT"
+chk "one turned round" "$(in_block '<RequireNone>' 'Require all granted' '</RequireNone>')" "$NOT"
+chk "beside such a block, it opens the folder" "$(in_block '<Files "x">' 'Require all denied' '</Files>' 'Require all granted')" "$ST / "
+chk "and so it does wrapped as Apache's own examples are" "$(in_block '<IfModule mod_authz_core.c>' '<RequireAll>' 'Require all granted' 'Require not ip 192.0.2.1' '</RequireAll>' '</IfModule>')" "$ST / "
+{ echo '<IfModule mod_ssl.c>'; cat "$RO/etc/apache2/sites-enabled/st.conf"; echo '</IfModule>'; } > "$T/st.wrapped"; cp "$T/st.wrapped" "$RO/etc/apache2/sites-enabled/st.conf"
+chk "a website that is itself under a condition, as certbot writes one" "$(left_out)" "$ST / "
+unsure() { echo "$(closed) $(echo "$oute" | grep -c "could not tell what the websites here serve from it, so $ST is not closed")"; }
+in_block 'AuthMerging And' 'Require all granted' > /dev/null; oute="$(run_o)"
+chk "rules that add to the folder's above: left out, said" "$(unsure)" "none 1"
+RULE "$ST/public_html" | site_conf; run_o > /dev/null
+mkdir -p "$T/awkbin"; printf '#!/bin/bash\ncase "$*" in *authmerging*) exit 2;; esac\nexec %s "$@"\n' "$(command -v awk)" > "$T/awkbin/awk"; chmod 755 "$T/awkbin/awk"
+oute="$(PATH="$T/awkbin:$PATH" run_o)"
+chk "the reading itself fails: left out, said" "$(unsure)" "none 1"
+printf '#!/bin/bash\ncase "$*" in *authmerging*) exit 1;; esac\nexec %s "$@"\n' "$(command -v awk)" > "$T/awkbin/awk"
+oute="$(PATH="$T/awkbin:$PATH" run_o)"
+chk "whatever status it leaves" "$(unsure)" "none 1"
+run_o > /dev/null; mkdir -p "$T/nobin"; printf '#!/bin/bash\necho "mktemp: No space left on device" >&2; exit 1\n' > "$T/nobin/mktemp"; chmod 755 "$T/nobin/mktemp"
+whole() { (cd "$RO" && find etc -type f -exec md5sum {} + | sort; find etc -type l | sort) | md5sum; }
+before="$(whole)"; oute="$(PATH="$T/nobin:$PATH" run_o)"; rc=$?
+chk "a run with no room for temporary files changes nothing, and says so" "$rc $([ "$before" = "$(whole)" ] && echo same) $(closed) $(echo "$oute" | grep -c 'no room for temporary files')" "1 same $ST 1"
+printf '#!/bin/bash\nn=$(cat %s/count 2>/dev/null || echo 0); echo $((n + 1)) > %s/count; [ $n -lt %s ] || exit 1\nexec %s "$@"\n' "$T" "$T" 1 "$(command -v mktemp)" > "$T/nobin/mktemp"
+rm -f "$T/count"; PATH="$T/nobin:$PATH" run_o > /dev/null
+chk "nor does one that runs out on the way take the refusal away" "$(closed)" "$ST"
+mkdir -p "$RO/var/www/html/app/public_html"; printf '<VirtualHost *:80>\n    DocumentRoot /var/www/html/app/public_html\n%s\n</VirtualHost>\n' "$(RULE /var/www/html/app/public_html)" > "$RO/etc/apache2/sites-enabled/app.conf"
+mkdir -p "$RO/var/www/html/st_test/public_html"; printf '<VirtualHost *:80>\n    DocumentRoot %s_test/public_html\n%s\n</VirtualHost>\n' "$ST" "$(RULE "${ST}_test/public_html")" > "$RO/etc/apache2/sites-enabled/st_test.conf"
+chk "another program's folder is its own business; a site's test folder is ours" "$(left_out)" "$ST ${ST}_test / "
+mv "$RO/var/www/html/app/public_html" "$RO/var/www/html/app/p"; mkdir -p "$RO/var/www/html/app/public_html" "$RO/var/www/html/app/config"; touch "$RO/var/www/html/app/config/Globalvars_site.php"
+chk "a folder with a Joinery site's settings in it is ours without its pages" "$(left_out)" "/var/www/html/app $ST ${ST}_test / "
+rm -r "$RO/var/www/html/app" "$RO/var/www/html/st_test" "$RO/etc/apache2/sites-enabled/app.conf" "$RO/etc/apache2/sites-enabled/st_test.conf"
+cp -r "$RO/var/www/html/st" "$RO/var/www/html/st2"; sed "s|$ST/|${ST}2/|g" "$RO/etc/apache2/sites-enabled/st.conf" | sed '/^<Directory/,/^<\/Directory/d' > "$RO/etc/apache2/sites-enabled/st2.conf"
+chk "one of two sites left out: the other stays closed" "$(left_out)" "$ST / ${ST}2/public_html leaves ${ST}2"
+rm -rf "$RO/var/www/html/st2" "$RO/etc/apache2/sites-enabled/st2.conf"
+bad=""
+for tpl in "$SITE_ROOT"/maintenance_scripts/install_tools/default_virtualhost.conf "$SITE_ROOT"/maintenance_scripts/install_tools/vhost_history/default_virtualhost-*.conf; do
+    sed -e 's|{{DOMAIN_NAME}}|s.test|g' -e 's|{{SITE_NAME}}|st|g' "$tpl" > "$RO/etc/apache2/sites-enabled/st.conf"
+    [ "$(left_out)" = "$ST / " ] || bad="$bad $(basename "$tpl")"
+done
+chk "every site vhost ever shipped: closed" "$bad" ""
+
+echo "== Ubuntu's default site is off, and an unclaimed request gets an empty folder =="
+MAIN="$RO/etc/apache2/apache2.conf"; DEF="$RO/etc/apache2/sites-available/000-default.conf"
+mkdir -p "$RO/etc/apache2/sites-available" "$RO/var/lib/dpkg"
+default_on() { printf '<VirtualHost *:80>\n    DocumentRoot %s\n</VirtualHost>\n' "${1:-/var/www/html}" > "$DEF"; ln -sfn ../sites-available/000-default.conf "$RO/etc/apache2/sites-enabled/000-default.conf"; }
+default_on
+printf 'Package: apache2\nStatus: install ok installed\nConffiles:\n %s %s\n\n' /etc/apache2/sites-available/000-default.conf "$(md5sum < "$DEF" | cut -d' ' -f1)" > "$RO/var/lib/dpkg/status"
+default_is() { oute="$(run_o)"; echo "$([ -L "$RO/etc/apache2/sites-enabled/000-default.conf" ] && echo on || echo off) $(echo "$oute" | grep -o '000-default stays on.*' | paste -sd '|')"; }
+rm -rf "$RO/var/www/html/blog"; echo '<title>Apache2 Ubuntu Default Page: It works</title>' > "$RO/var/www/html/index.html"
+chk "as Ubuntu ships it, over Ubuntu's page and the sites" "$(default_is)" "off "
+chk "its file stays, to be switched on again" "$([ -f "$DEF" ] && echo there)" "there"
+default_on; echo mine > "$RO/var/www/html/index.html"
+chk "over somebody's page" "$(default_is)" "on 000-default stays on: it serves /var/www/html/index.html"
+rm "$RO/var/www/html/index.html"; mkdir -p "$RO/var/www/html/wiki"; touch "$RO/var/www/html/wiki/index.php"
+chk "over somebody's program" "$(default_is)" "on 000-default stays on: it serves /var/www/html/wiki/index.php"
+rm -r "$RO/var/www/html/wiki"; echo '# mine' >> "$DEF"
+chk "changed" "$(default_is)" "on 000-default stays on, though it serves the folder above this machine's sites: it is not Ubuntu's own any more"
+chk "the sites' folders are closed to it all the same" "$(closed)" "$ST"
+default_on /srv/mine
+chk "an owner's own site under that name is nobody's business" "$(default_is)" "on "
+rm "$RO/etc/apache2/sites-enabled/000-default.conf"
+chk "the empty folder is there, and named once at the end of apache2.conf" "$([ -d "$RO/var/www/unmatched" ] && echo there) $(grep -c '^DocumentRoot /var/www/unmatched$' "$MAIN") $(tail -1 "$MAIN")" "there 1 # END joinery unmatched-request root"
+sed -i '/^# BEGIN joinery unmatched/,/^# END joinery unmatched/d' "$MAIN"; echo 'DocumentRoot /srv/main' > "$RO/etc/apache2/conf-enabled/zz-owner.conf"
+run_o > /dev/null
+chk "an owner's own folder for it is kept" "$(grep -c unmatched "$MAIN")" "0"
+rm "$RO/etc/apache2/conf-enabled/zz-owner.conf"; mv "$RO/var/www/html/st" "$RO/var/www/st.away"; default_on
+printf 'Package: apache2\nStatus: install ok installed\nConffiles:\n %s %s\n\n' /etc/apache2/sites-available/000-default.conf "$(md5sum < "$DEF" | cut -d' ' -f1)" > "$RO/var/lib/dpkg/status"
+chk "a machine with no Joinery site keeps both as they are" "$(default_is)$(grep -c unmatched "$MAIN")" "on 0"
+mkdir -p "$RO/var/www/html/box/logs"
+chk "a container host, whose folder holds the site's proxy logs: both changed" "$(default_is)$(grep -c '^DocumentRoot' "$MAIN")" "off 1"
+rm -r "$RO/var/www/html/box"; mv "$RO/var/www/st.away" "$RO/var/www/html/st"; run_o > /dev/null
+
+echo "== a change Apache refuses is put back whole =="
+owning() (  # VERDICT CANDIDATE: a file of ours that is there and enabled, then this
+    APACHE_DIR="$T/own"; RUN_SYSTEM=1; FAILED=0; APACHE_DUE=0; mkdir -p "$APACHE_DIR/conf-available" "$APACHE_DIR/conf-enabled"
+    echo old > "$APACHE_DIR/conf-available/x.conf"; chmod 644 "$APACHE_DIR/conf-available/x.conf"; ln -sfn ../conf-available/x.conf "$APACHE_DIR/conf-enabled/x.conf"
+    say() { :; }; warn() { :; }; apache2ctl() { return "$V"; }; V="$1"
+    for f in install_file replace_file apache_accepts apache_own_conf; do eval "$(sed -n "/^$f()/,/^}/p" "$SCRIPT")"; done
+    apache_own_conf x "$2"
+    echo "$(cat "$APACHE_DIR/conf-enabled/x.conf" 2>/dev/null) $([ -L "$APACHE_DIR/conf-enabled/x.conf" ] && echo link) $(stat -c %a "$APACHE_DIR/conf-available/x.conf" 2>/dev/null) due=$APACHE_DUE failed=$FAILED"
+)
+echo new > "$T/own.new"
+chk "a new text" "$(owning 0 "$T/own.new") / $(owning 1 "$T/own.new")" "new link 644 due=1 failed=0 / old link 644 due=0 failed=1"
+chk "a removal" "$(owning 0 --remove) / $(owning 1 --remove)" "   due=1 failed=0 / old link 644 due=0 failed=1"
+: > "$T/own.empty"
+chk "no name, or an empty text, is no removal" "$(owning 0 "") / $(owning 0 "$T/own.empty")" "old link 644 due=0 failed=0 / old link 644 due=0 failed=0"
+
+echo "== a file is replaced by a rename =="
+replacing() (
+    warn() { echo "WARN $*"; }; eval "$(sed -n '/^replace_file()/,/^}/p' "$SCRIPT")"
+    cd "$T" && echo old > rp.real && chmod 640 rp.real && ln -sf rp.real rp.link && echo new > rp.new && exec 3< rp.real
+    replace_file "$T/rp.link" "$T/rp.new"
+    echo "$(cat rp.real) $(cat <&3) $(stat -c %a rp.real) $([ -L rp.link ] && echo link) $(ls -A "$T" | grep -c '^\.rp')"
+)
+chk "whole for whoever has it open, link and mode kept, nothing left beside it" "$(replacing)" "new old 640 link 0"
+
 echo "== a second run changes no file =="
 before="$(tree_sum "$R")"
 out2="$(JOINERY_HOUSEKEEPING_ROOT="$R" bash "$SCRIPT" 2>&1)"; rc=$?
@@ -388,9 +616,12 @@ chk "a template with nothing else to tune is tuned once and then left alone (no 
 # PHP's packaged 1440 s is raised in place; an owner's longer lifetime is kept.
 printf 'upload_max_filesize = 64M\nffi.enable = On\nsession.upload_progress.enabled = Off\n[Session]\nsession.gc_maxlifetime = 1440\n' > "$RH/etc/php/8.3/fpm/php.ini"
 JOINERY_HOUSEKEEPING_ROOT="$RH" bash "$SCRIPT" >/dev/null 2>&1
+chk "a memory ceiling the tuning never wrote is not there to lift" "$(grep -c 'max_memory_limit' "$RH/etc/php/8.3/fpm/php.ini")" "0"
 chk "session.gc_maxlifetime = 1440 is raised to 7200 in place" "$(grep -c '^session.gc_maxlifetime = 7200$' "$RH/etc/php/8.3/fpm/php.ini"):$(grep -c '1440' "$RH/etc/php/8.3/fpm/php.ini")" "1:0"
 printf 'upload_max_filesize = 64M\nffi.enable = On\nsession.upload_progress.enabled = Off\nsession.gc_maxlifetime = 86400\n' > "$RH/etc/php/8.3/fpm/php.ini"
 JOINERY_HOUSEKEEPING_ROOT="$RH" bash "$SCRIPT" >/dev/null 2>&1
+chk "the ceiling the tuning wrote by accident is PHP's own again, and the limit stays" "$(ceiling 128M)" "memory_limit = 128M|max_memory_limit = -1"
+chk "a ceiling an owner chose is kept" "$(ceiling 1G)" "memory_limit = 128M|max_memory_limit = 1G"
 chk "an owner's longer session lifetime is kept" "$(grep -c '^session.gc_maxlifetime = 86400$' "$RH/etc/php/8.3/fpm/php.ini"):$(grep -c '7200' "$RH/etc/php/8.3/fpm/php.ini")" "1:0"
 # A file function of web PHP opens no web address: On is rewritten in place,
 # a commented default gains the line under it, and the command line's php.ini
@@ -735,6 +966,8 @@ PG="$T/pg-open"; mkpg "$PG" '*' 'local   all             postgres               
 out="$(JOINERY_HOUSEKEEPING_ROOT="$PG" bash "$SCRIPT" x "$T/pg-open-site" 2>&1)"
 chk "an open standalone server loses every network rule and include" "$(grep -cE '0\.0\.0\.0/0|::/0|include_dir' "$PG/etc/postgresql/16/main/pg_hba.conf")" "0"
 
+mkdir -p "$T/tmp.left"; JOINERY_HOUSEKEEPING_ROOT="$PG" TMPDIR="$T/tmp.left" bash "$SCRIPT" > /dev/null 2>&1; TMPDIR="$T/tmp.left" run_o > /dev/null
+chk "a run leaves nothing in the temporary folder" "$(ls -A "$T/tmp.left" | wc -l)" "0"
 chk "and keeps its local and loopback rules" "$(grep -cE '^(local|host +all +all +127\.0\.0\.1/32)' "$PG/etc/postgresql/16/main/pg_hba.conf")" "2"
 chk "the original is kept beside it" "$(grep -c '0\.0\.0\.0/0' "$PG/etc/postgresql/16/main/pg_hba.conf.pre-local-only")" "1"
 chk "and PostgreSQL is restarted onto localhost" "$(printf '%s\n' "$out" | grep -c "was listening on '\*': restarting it on localhost only")" "1"

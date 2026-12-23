@@ -5,6 +5,8 @@
  * Provides validation, rollback, and theme/plugin preservation functionality
  * used by both web-based (upgrade.php) and command-line (build_dev_from_source.sh) deployment systems.
  *
+ * @version 1.29 - a preserved failed deployment gets no .htaccess: Apache reads none, and serves nothing beside a
+ *                 site's public_html (host_housekeeping.sh section 1d)
  * @version 1.28 - every php it starts is the CLI php (cliPhp()): under the web server PHP_BINARY is php-fpm, so the
  *                fast syntax pass never ran there and every file took the slow one
  * @version 1.27 - preserveReason() reads an Updates from Joinery mark root has not written yet (queuedUpdateMarks()):
@@ -1314,10 +1316,6 @@ class DeploymentHelper {
                 $cp_exit = 0;
                 exec($cp_cmd, $cp_out, $cp_exit);
                 if ($cp_exit === 0) {
-                    @file_put_contents(
-                        "$failed_dir/.htaccess",
-                        "Order Deny,Allow\nDeny from all\n<RequireAll>\nRequire all denied\n</RequireAll>\n"
-                    );
                     $result['failed_dir'] = $failed_dir;
                     if ($verbose) {
                         echo "  Failed deployment preserved\n";

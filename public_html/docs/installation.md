@@ -518,6 +518,36 @@ Uploads that wait have a ceiling. Up to 16 KB of one is held in Apache's memory 
 
 A request from outside the machine may carry 64 MB at most (413 past it) and must state its length (411 without one). A form's limit is 32 MB (`post_max_size`, which does not bound the `PUT` that carries a Drive piece), and Drive sends 8 MB pieces (`drive_upload_chunk_bytes`, 64 MB at most). A connection the machine makes to itself, as the document editor does, has neither rule. `tests/integration/slow_upload_gate.sh` runs the file in a real Apache and PHP-FPM, and fills a small `/tmp` to see that only uploads are refused.
 
+#### What is switched off
+
+Ubuntu enables more of Apache and PHP than a Joinery site uses, and the same script switches the rest off on every run:
+
+- **Apache modules:** folder listings (`autoindex`), choosing a file by the visitor's language (`negotiation`), password files (`auth_basic`, `authn_file`, `authz_user`, `authn_core`) and Apache 2.2's access rules (`access_compat`). A group that a configuration on the machine uses stays on; the run says which.
+- **Apache settings:** the CGI folder (`serve-cgi-bin`), Ubuntu's shared JavaScript (`javascript-common`), its translated error pages, and `.htaccess` in every folder under `/var/www`.
+- **PHP extensions, for web requests only:** `calendar`, `ftp`, `readline`, `shmop`, `soap`, `sysvmsg`, `sysvsem`, `sysvshm` and `xsl`. The command line keeps them. One that `composer.json` or an approved plugin declares (`requires.extensions`) stays on.
+
+`conf-available/joinery-timeouts.conf` drops a visitor who stops reading or sending after 2 minutes (`Timeout 120`) and gives PHP 5 minutes to start answering (`ProxyTimeout 300`), which a long admin page needs. `conf.d/99-joinery-web.ini` sets `cgi.fix_pathinfo = 0`, so PHP runs the file it is asked for or none. Apache's status page stays on, for the machine itself only: the agent reads it.
+
+**A machine that serves another program's site too** (a website whose folder has an `.htaccess` or an `index.php` and no `serve.php`) keeps the modules, `.htaccess` and the PHP extensions as they are, and the run names that folder. Its rules may be in `.htaccess` files, which Apache's test of its configuration does not read. One added after the rest was switched off needs them back once: `a2enmod`, `phpenmod`, and `AllowOverride All` in a `<Directory>` block for its own folder.
+
+#### What Apache serves from a site's folder
+
+`public_html` and `static_files`, and nothing else. A site's folder also holds its settings, keys, logs, backups and private uploads, and any website of the machine whose own folder lies above it would serve them. Three things keep them in, on every run:
+
+- **Ubuntu's default sites are off** (`000-default`, `default-ssl`). They serve `/var/www/html` to whoever asks for the machine by its address. One that somebody changed stays on, as does one with pages of somebody's in that folder or one below it, and the run says why.
+- **A request no website claims gets an empty folder**, `/var/www/unmatched`, from a block at the end of `apache2.conf`. Without it Apache serves `/var/www/html`. An owner's own `DocumentRoot` outside any website is kept.
+- **Each site's folder is refused to every website** (`conf-available/joinery-site-folders.conf`), and the site's vhost opens its two.
+
+A website or alias of an owner's own that serves something else inside a site's folder needs a rule of its own that opens it, in that website or for the whole machine, directly in the `<Directory>` block:
+
+```apache
+<Directory /var/www/html/SITE/pictures>
+    Require all granted
+</Directory>
+```
+
+Where one has none, the refusal would close it, so that site's folder is left out and the run names what is missing the rule. Any directive that names something inside the folder counts, logs and certificates aside; for one the script does not know, the run names the directive, and a rule is right only if it does serve what it names. Another program's folder is never closed.
+
 #### A Hetzner server's network settings
 
 On a server whose cloud-init names Hetzner as its source, the same script writes `/etc/cloud/cloud.cfg.d/91-joinery-network-once.cfg`, which has cloud-init take the network settings once, when the server is new, and not at every boot. Hetzner's default asks again at each boot over the network card's first name, while the saved settings rename that card to `eth0`; when the two meet, cloud-init crashes and the server comes up with cloud-init units failed. An IPv4 address moved to the server still arrives, by DHCP. A server made from this one's disk asks once for itself. On a server whose source is any other provider the file is removed, so a disk carried elsewhere takes its network settings at every boot. An IPv6 address changed by hand at Hetzner is set on the server by hand too.

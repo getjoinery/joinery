@@ -4,6 +4,12 @@
 # configured and RUNNING, and Apache logging the real client, so that a ban
 # lands on an attacker and never on a proxy.
 #
+# Version: 1.77 - what no site uses is off: Apache modules and settings (section 1c), PHP extensions for web
+#               requests (4a1); a stalled visitor is dropped after 2 minutes. Nothing in a site's folder beside
+#               public_html and static_files is served, whichever website of the machine is asked, and Ubuntu's
+#               default site is off (1d): it served dev's keys and logs to whoever asked by address (B182). A
+#               file is replaced by a rename (replace_file), and a run with no room for its temporary files
+#               changes nothing. PostgreSQL's access list is no longer left behind in /tmp (B184). PHP's max_memory_limit is back at -1 (_host_files.sh 1.12, B183)
 # Version: 1.76 - section 1b: Apache receives a whole upload before PHP is asked, so a slow one holds no PHP worker,
 #               and refuses one over 64 MB or of no stated length; what waits has a ceiling, in a /tmp of Apache's own
 # Version: 1.75 - every standalone machine is fenced: whose code tree it holds no longer keeps the PHP fence,
@@ -371,6 +377,22 @@ restart_php_fpm() {
     fi
 }
 
+# The graceful one: requests in progress finish first, and the new settings and
+# extensions are read all the same. $1 and $2 as above.
+reload_php_fpm() {
+    local ver="$1" what="$2"
+    [[ "${RUN_SYSTEM}" == 1 ]] || return 0
+    if [[ "${HAVE_SYSTEMD}" == 1 ]]; then
+        systemctl is-active --quiet "php${ver}-fpm" || return 0
+        systemctl reload "php${ver}-fpm" >/dev/null 2>&1 \
+            || warn "php${ver}-fpm could not be reloaded - ${what} at its next start"
+    elif [[ -s "/run/php/php${ver}-fpm.pid" ]]; then
+        # A site container: no systemd, the supervisor runs PHP-FPM.
+        kill -USR2 "$(cat "/run/php/php${ver}-fpm.pid")" 2>/dev/null \
+            || warn "php${ver}-fpm could not be reloaded - ${what} at its next start"
+    fi
+}
+
 MACHINE=0
 if [[ "${1:-}" == "--machine" ]]; then
     MACHINE=1
@@ -425,6 +447,14 @@ if [[ "${RUN_SYSTEM}" == 1 ]] && [[ -d /run/systemd/system ]] && command -v syst
     HAVE_SYSTEMD=1
 fi
 
+# Every section writes what it means to put in place to a temporary file first.
+# A run that has no room for those would work from cut-off text.
+ROOM="$(mktemp)" && head -c 1048576 /dev/zero > "${ROOM}" 2>/dev/null && rm -f -- "${ROOM:?}" || {
+    [[ -z "${ROOM}" ]] || rm -f -- "${ROOM}"
+    warn "no room for temporary files in ${TMPDIR:-/tmp} - nothing changed"
+    exit 1
+}
+
 FAILED=0
 APACHE_CHANGED=0
 F2B_CHANGED=0
@@ -439,9 +469,26 @@ install_file() {
         return 1
     fi
     mkdir -p "$(dirname "${dest}")"
-    cat "${src}" > "${dest}"
+    replace_file "${dest}" "${src}" || return 1
     chmod 644 "${dest}"
     return 0
+}
+
+# DEST becomes SRC's text in one step: written beside it, under a name no
+# program reads, then renamed over it. A run stopped half way leaves the old
+# file whole; written in place, it would leave Apache's main file empty and
+# Apache unable to start. A link is followed, and owner and mode are kept.
+replace_file() {
+    local dest src="$2" tmp
+    dest="$(readlink -f -- "$1")" && tmp="$(mktemp "$(dirname "${dest}")/.$(basename "${dest}").XXXXXX")" \
+        || { warn "could not write $1"; return 1; }
+    if cat "${src}" > "${tmp}" && chmod --reference="$([[ -e "${dest}" ]] && echo "${dest}" || echo "${src}")" "${tmp}" \
+        && { [[ ! -e "${dest}" ]] || chown --reference="${dest}" "${tmp}"; } && mv -f -- "${tmp}" "${dest}"; then
+        return 0
+    fi
+    rm -f -- "${tmp}"
+    warn "could not write $1"
+    return 1
 }
 
 # Apache's verdict on the configuration as it now stands: 0 when it parses.
@@ -997,6 +1044,395 @@ EOF
     [[ -n "${UPL_PREVIOUS}" ]] && rm -f "${UPL_PREVIOUS}"
 fi
 
+section_mark "1c. Apache: what no site here uses is off"
+# --- 1c. Apache: what no site here uses is off -------------------------------
+#
+# Ubuntu enables these for any website there might be. Every page here goes
+# through serve.php, and the site vhost names what it serves:
+#   - listings of a folder (autoindex) and picking a file by the visitor's
+#     language (negotiation);
+#   - Apache's own password files (auth_basic and what only it needs) and the
+#     access rules of Apache 2.2 (access_compat): signing in is the site's;
+#   - the folder for CGI programs (serve-cgi-bin) and the JavaScript other
+#     Ubuntu packages share (javascript-common);
+#   - .htaccess: a file somebody manages to write into a site's folder must not
+#     be able to change what Apache does there. The site vhost says so already;
+#     this is the default for every other folder.
+# A group Apache turns out to need, because a configuration of the owner's names
+# it, stays on. Where another program's site is served too (a WordPress, say),
+# all of it stays as it is: what that site leans on may be in its .htaccess
+# files, which Apache's test of its configuration does not read.
+#
+# A visitor who stops reading or sending is dropped after 2 minutes, not 5. PHP
+# keeps the 5 it had (ProxyTimeout): a long admin page sends nothing until it is
+# done, and Timeout alone would cut it.
+
+# The configuration as Apache reads it: every file it includes, a continued
+# line joined. A file that another one includes is marked, as which website's
+# rules it holds is not known here.
+apache_conf() {
+    local line f files=()
+    [[ "${RUN_SYSTEM}" == 1 ]] && mapfile -t files < <(apache2ctl -t -D DUMP_INCLUDES 2>/dev/null | sed -nE 's/^(  )(  )?(  )*\([0-9*]+\) (\/.*)$/\3\4/p')
+    (( ${#files[@]} > 0 )) || files=("${APACHE_DIR}/apache2.conf" "${APACHE_DIR}"/{mods,conf,sites}-enabled/*.conf)
+    for line in "${files[@]}"; do
+        f="${line#"${line%%[![:space:]]*}"}"
+        [[ -f "${f}" ]] || continue
+        if [[ "${f}" == "${line}" ]]; then echo "#included 0"; else echo "#included 1"; fi
+        cat -- "${f}"; echo
+    done 2>/dev/null | sed -e ':a' -e '/\\$/{N;s/\\\n/ /;ba' -e '}'
+}
+# Every folder a website of this machine is served from, one a line.
+served_folders() {
+    apache_conf | sed -nE 's/^[[:space:]]*[Dd][Oo][Cc][Uu][Mm][Ee][Nn][Tt][Rr][Oo][Oo][Tt][[:space:]]+"?([^"]*[^"/[:space:]])\/?"?[[:space:]]*$/\1/p' | sort -u
+}
+# The folder of a site here that is not Joinery's: one with pages of its own
+# (an .htaccess or an index.php) and no serve.php. Nothing where there is none.
+other_program_site() {
+    local folder
+    while IFS= read -r folder; do
+        [[ -e "${FS_ROOT}${folder}/serve.php" ]] && continue
+        [[ -e "${FS_ROOT}${folder}/.htaccess" || -e "${FS_ROOT}${folder}/index.php" ]] && { printf '%s\n' "${folder}"; return 0; }
+    done < <(served_folders)
+    return 1
+}
+OTHER_SITE="$(other_program_site)" || OTHER_SITE=""
+
+# A name is a module, conf:NAME or site:NAME. All read APACHE_CONFDIR, as
+# Apache's own commands do, so a switch can be tried on a copy.
+apache_enabled_files() {
+    local dir="${APACHE_CONFDIR:-${APACHE_DIR}}"
+    case "$1" in
+        conf:*) echo "${dir}/conf-enabled/${1#conf:}.conf" ;;
+        site:*) echo "${dir}/sites-enabled/${1#site:}.conf" ;;
+        *)      printf '%s\n' "${dir}/mods-enabled/$1.load" "${dir}/mods-enabled/$1.conf" ;;
+    esac
+}
+apache_is_on() {
+    local f
+    while IFS= read -r f; do
+        [[ -e "${f}" || -L "${f}" ]] && return 0
+    done < <(apache_enabled_files "$1")
+    return 1
+}
+apache_switch_off() {
+    local n
+    for n in "$@"; do
+        case "${n}" in
+            conf:*) a2disconf -q "${n#conf:}" ;;
+            site:*) a2dissite -q "${n#site:}" ;;
+            *)      a2dismod -f -q "${n}" ;;
+        esac
+    done >/dev/null 2>&1
+}
+apache_off() {  # WHAT NAME...
+    local what="$1" n name on=() off=() still=() before=() f try
+    shift
+    for n in "$@"; do apache_is_on "${n}" && on+=("${n}"); done
+    (( ${#on[@]} > 0 )) || return 0
+    if [[ "${RUN_SYSTEM}" != 1 ]]; then
+        for n in "${on[@]}"; do
+            while IFS= read -r f; do rm -f -- "${f:?}"; done < <(apache_enabled_files "${n}")
+        done
+        say "would switch off ${what}: ${on[*]}"
+        return 0
+    fi
+    # A configuration that is broken already says nothing about this group.
+    apache2ctl -t >/dev/null 2>&1 || return 0
+    # Tried on a copy first: a group that is needed is found out there on every
+    # run, and the machine's own files parse at every moment.
+    try="$(mktemp -d)" || { warn "no room to try switching off ${what}: left on"; return 0; }
+    cp -a "${APACHE_DIR}/." "${try}/" || { rm -rf -- "${try:?}"; warn "no room to try switching off ${what}: left on"; return 0; }
+    if ! ( export APACHE_CONFDIR="${try}" APACHE_STATE_DIRECTORY="${try}/state"
+           apache_switch_off "${on[@]}"; apache2ctl -t ) >/dev/null 2>&1; then
+        rm -rf -- "${try:?}"
+        say "${what} stays on: this machine's Apache configuration uses it"
+        return 0
+    fi
+    rm -rf -- "${try:?}"
+    # Switching a module off takes with it every module that needs it, so what
+    # is put back is whatever has gone, not only what was named here.
+    before=("${APACHE_DIR}"/mods-enabled/*.load "${APACHE_DIR}"/{conf,sites}-enabled/*.conf)
+    apache_switch_off "${on[@]}"
+    if ! apache2ctl -t >/dev/null 2>&1; then
+        # A configuration that names its files by their full path is read past the copy.
+        for f in "${before[@]}"; do
+            [[ -e "${f}" ]] && continue
+            name="$(basename "${f}")"
+            case "${f}" in
+                */mods-enabled/*) a2enmod -q "${name%.load}" ;;
+                */conf-enabled/*) a2enconf -q "${name%.conf}" ;;
+                *)                a2ensite -q "${name%.conf}" ;;
+            esac >/dev/null 2>&1
+        done
+        if apache2ctl -t >/dev/null 2>&1; then
+            say "${what} stays on: this machine's Apache configuration uses it"
+        else
+            warn "Apache refuses its configuration after ${what} was put back: ${on[*]}"
+            FAILED=1
+        fi
+        return 0
+    fi
+    # Looked at again: Apache's command leaves a file that is no link of its own.
+    for n in "${on[@]}"; do if apache_is_on "${n}"; then still+=("${n}"); else off+=("${n}"); fi; done
+    (( ${#still[@]} == 0 )) || warn "could not switch off ${what}: ${still[*]} (a file of its own in ${APACHE_DIR}, not a link; remove it by hand)"
+    (( ${#off[@]} == 0 )) || { say "switched off ${what}: ${off[*]}"; APACHE_DUE=1; }
+}
+
+# A configuration file of ours, enabled; with --remove it goes, and its link
+# with it. Where Apache refuses the change, what was there is put back.
+apache_own_conf() {  # NAME CANDIDATE|--remove
+    local conf="${APACHE_DIR}/conf-available/$1.conf" link="${APACHE_DIR}/conf-enabled/$1.conf" previous="" changed=0 linked=0
+    [[ -e "${link}" || -L "${link}" ]] && linked=1
+    [[ "${2:-}" == --remove || -s "${2:-}" ]] || { warn "no room to write ${conf}: left as it is"; return 0; }
+    if [[ -f "${conf}" ]]; then
+        previous="$(mktemp)" && cp "${conf}" "${previous}" \
+            || { [[ -z "${previous}" ]] || rm -f -- "${previous}"; warn "no room to keep a copy of ${conf}: left as it is"; return 0; }
+    fi
+    if [[ "$2" == --remove ]]; then
+        [[ "${linked}" == 1 || -n "${previous}" ]] || return 0
+        rm -f -- "${link:?}" "${conf:?}"
+        say "removed ${conf}"
+        changed=1
+    else
+        if install_file "${conf}" "$2"; then say "wrote ${conf}"; changed=1; fi
+        if [[ -e "${conf}" && ! -e "${link}" ]]; then
+            mkdir -p "${APACHE_DIR}/conf-enabled"
+            ln -sfn "../conf-available/$1.conf" "${link}"
+            say "enabled $1.conf"
+            changed=1
+        fi
+    fi
+    if [[ "${changed}" == 1 && "${RUN_SYSTEM}" == 1 ]] && command -v apache2ctl >/dev/null 2>&1; then
+        if apache_accepts; then
+            APACHE_DUE=1
+        else
+            if [[ -n "${previous}" ]]; then install_file "${conf}" "${previous}" || true; else rm -f -- "${conf:?}"; fi
+            if [[ "${linked}" == 1 ]]; then ln -sfn "../conf-available/$1.conf" "${link}"; else rm -f -- "${link:?}"; fi
+            FAILED=1
+        fi
+    fi
+    [[ -z "${previous}" ]] || rm -f -- "${previous}"
+}
+# Apache's main file becomes CANDIDATE's text, unless Apache refuses it.
+APACHE_MAIN="${APACHE_DIR}/apache2.conf"
+apache_main_becomes() {  # CANDIDATE
+    local previous took=1
+    previous="$(mktemp)" && cp "${APACHE_MAIN}" "${previous}" || { [[ -z "${previous}" ]] || rm -f -- "${previous}"; warn "could not keep a copy of ${APACHE_MAIN}: not changed"; return 1; }
+    if replace_file "${APACHE_MAIN}" "$1"; then
+        if [[ "${RUN_SYSTEM}" == 1 ]] && ! apache_accepts; then
+            replace_file "${APACHE_MAIN}" "${previous}"
+            FAILED=1
+        else
+            APACHE_DUE=1 took=0
+        fi
+    fi
+    rm -f -- "${previous}"
+    return "${took}"
+}
+
+APACHE_DUE=0
+if [[ -d "${APACHE_DIR}/mods-enabled" ]]; then
+    if [[ -n "${OTHER_SITE}" ]]; then
+        say "another site is served here (${OTHER_SITE}): what Apache and PHP have on stays on"
+    else
+        apache_off "folder listings" autoindex
+        apache_off "choosing a file by language" negotiation conf:localized-error-pages
+        apache_off "Apache 2.2's access rules" access_compat
+        apache_off "password files" auth_basic authn_file authz_user authn_core
+        apache_off "the CGI folder" conf:serve-cgi-bin
+        apache_off "Ubuntu's shared JavaScript" conf:javascript-common
+
+        # install.sh's two blocks in apache2.conf, by their own words; another
+        # folder's rule is the owner's.
+        HTA_BLOCKS='/^<Directory \/var\/www(\/|\/html)>/,/^<\/Directory>/'
+        if [[ -f "${APACHE_MAIN}" ]] && sed -nE "${HTA_BLOCKS}p" "${APACHE_MAIN}" | grep -qE '^[[:space:]]*AllowOverride All[[:space:]]*$'; then
+            if CANDIDATE="$(mktemp)" && sed -E "${HTA_BLOCKS}s/^([[:space:]]*)AllowOverride All[[:space:]]*\$/\1AllowOverride None/" "${APACHE_MAIN}" > "${CANDIDATE}"; then
+                apache_main_becomes "${CANDIDATE}" && say "switched off .htaccess in ${APACHE_MAIN}"
+            else
+                warn "no room to rewrite ${APACHE_MAIN}: left as it is"
+            fi
+            rm -f "${CANDIDATE}"
+        fi
+    fi
+
+    CANDIDATE="$(mktemp)"
+    cat > "${CANDIDATE}" <<'EOF'
+# Written by host_housekeeping.sh (Joinery) on every run - edits here do not survive.
+#
+# A visitor who stops reading or sending is dropped after 2 minutes. What is
+# behind Apache (PHP, or a site this machine passes requests on to) has 5: a
+# long admin page sends nothing until it is done.
+Timeout 120
+<IfModule proxy_module>
+    ProxyTimeout 300
+</IfModule>
+EOF
+    apache_own_conf joinery-timeouts "${CANDIDATE}"
+    rm -f "${CANDIDATE}"
+fi
+
+section_mark "1d. Apache: beside its pages, nothing in a site's folder is served"
+# --- 1d. Apache: beside its pages, nothing in a site's folder is served -------
+#
+# A site's folder holds its settings, keys, logs, backups and private uploads
+# beside public_html. Its own vhost serves public_html and static_files only,
+# but any other website of the machine whose folder lies above it serves the
+# rest. Ubuntu's default site is one: /var/www/html, for whoever asks for the
+# machine by its address. So, as install.sh leaves a new machine:
+#   - Ubuntu's default sites are off, unless somebody changed one or has pages
+#     in that folder;
+#   - a request no vhost claims gets an empty folder, not /var/www/html.
+# And for any other such website, now or later: Apache refuses each Joinery
+# site's folder to every website, and the site's vhost opens its two (the longer
+# path wins). Where something inside the folder is served by no rule of its own,
+# or that cannot be told, the refusal could close it: said, and that site is
+# left out.
+
+# The first of somebody's pages in FOLDER or one folder down. Ubuntu's own page
+# is nobody's, and a Joinery site's folder has its pages in public_html.
+pages_in() {  # FOLDER
+    local f
+    for f in "${FS_ROOT}$1"/{,*/}{index.html,index.htm,index.php,.htaccess}; do
+        [[ -e "${f}" && ! -e "${f%/*}/public_html/serve.php" ]] || continue
+        [[ "${f}" == */index.html ]] && grep -qE '<title>Apache2 (Ubuntu|Debian) Default Page' "${f}" && continue
+        printf '%s\n' "${f#"${FS_ROOT}"}"
+        return 0
+    done
+    return 1
+}
+# Is sites-available/NAME.conf as Ubuntu's apache2 package ships it (dpkg's own record)?
+ubuntus_own_site() {  # NAME
+    local shipped
+    shipped="$(awk -v f="/etc/apache2/sites-available/$1.conf" '$1 == f && length($2) == 32 { print $2; exit }' "${FS_ROOT}/var/lib/dpkg/status" 2>/dev/null)"
+    [[ -n "${shipped}" && "$(md5sum < "${APACHE_DIR}/sites-enabled/$1.conf" 2>/dev/null)" == "${shipped} "* ]]
+}
+# A Joinery site's folder, or the one made beside it for its test site.
+joinery_folder() {  # FOLDER
+    [[ -e "${FS_ROOT}$1/public_html/serve.php" || -e "${FS_ROOT}$1/config/Globalvars_site.php" ]] || [[ "$1" == *_test && -e "${FS_ROOT}${1%_test}/public_html/serve.php" ]]
+}
+# Is everything inside FOLDER that a website may serve opened by a rule of its
+# own? The configuration on stdin. Prints one line:
+#   opened                    yes, all of it
+#   unopened PATH             PATH is served, and no rule opens it
+#   unknown DIRECTIVE PATH    nor PATH, and what DIRECTIVE does with it is not known here
+# and anything else, or nothing, where it cannot tell. The answer is a word, as
+# an exit status is also what a reading that never ran leaves behind.
+#
+# Whatever a directive names inside the folder may be served, but for the few
+# that only write there or read it for Apache itself. A rule opens it when it is
+# that website's or the machine's, and stands in the <Directory> block itself:
+# inside <Files>, <Limit> or a condition it opens less, or only sometimes.
+apache_unopened() {  # FOLDER
+    awk -v site="$1/" '
+        function opened(p, w,  i) {
+            for (i = 1; i <= n[w]; i++) if (p == rule[w, i] || index(p, rule[w, i] "/") == 1) return 1
+            return 0
+        }
+        function serves(p) { served[++all] = p; by[all] = web; how[all] = known ? "" : $1 }
+        $1 == "#included" { nested = $2; web = depth = hidden = 0; dir = ""; next }
+        $1 ~ /^#/ { next }
+        { d = tolower($1) }
+        d == "<virtualhost" { web = ++webs; outer = hidden; hidden = 0; next }
+        d == "</virtualhost>" { web = 0; hidden = outer; next }
+        d == "<directory" {
+            dir = $0; sub(/^[^<]*<[^[:space:]]+[[:space:]]+/, "", dir); sub(/[[:space:]]*>[[:space:]]*$/, "", dir)
+            gsub(/^["\047]|["\047]$/, "", dir); sub(/\/+$/, "", dir); next
+        }
+        d == "</directory>" { dir = ""; next }
+        d ~ /^<\// { if (depth > 0) hidden -= hid[depth--]; next }
+        d ~ /^</ {
+            hid[++depth] = !(d ~ /^<require(any|all)>?$/ || tolower($0) ~ /<ifmodule[[:space:]]+"?(mod_authz_core\.c|authz_core_module)/)
+            hidden += hid[depth]; next
+        }
+        d == "authmerging" && tolower($2) != "off" { unsure = 1 }
+        d == "require" { if (tolower($2) == "all" && tolower($3) == "granted" && !nested && !hidden && index(dir, site) == 1) rule[web, ++n[web]] = dir; next }
+        d ~ /^(errorlog|customlog|transferlog|ssl.*|authuserfile|define|setenv|include.*|php_(admin_)?(value|flag))$/ { next }
+        { known = (d ~ /^(documentroot|alias|aliasmatch|scriptalias|scriptaliasmatch|wsgiscriptalias|wsgiscriptaliasmatch|rewriterule)$/) }
+        {
+            for (rest = $0; i = index(rest, site); rest = substr(rest, i + length(site))) {
+                p = substr(rest, i); sub(/["\047[:space:]].*$/, "", p); sub(/\/+$/, "", p)
+                if (p "/" == site) continue
+                serves(p); seen = 1
+            }
+        }
+        known && d != "rewriterule" && index($0, "${") { serves(substr($0, index($0, "${"))) }
+        END {
+            if (unsure || !seen) exit
+            for (i = 1; i <= all; i++) if (!opened(served[i], by[i]) && !(by[i] && opened(served[i], 0))) {
+                print (how[i] == "" ? "unopened" : "unknown " how[i]) " " served[i]; exit
+            }
+            print "opened"
+        }'
+}
+if [[ -d "${APACHE_DIR}/sites-enabled" ]]; then
+    # A container site's folder on its host holds the logs of the host's proxy.
+    if compgen -G "${FS_ROOT}/var/www/html/*/public_html/serve.php" >/dev/null || compgen -G "${FS_ROOT}/var/www/html/*/logs" >/dev/null; then
+        for name in 000-default default-ssl; do
+            apache_is_on "site:${name}" || continue
+            # An owner's own site under Ubuntu's name, serving some other folder.
+            grep -qiE '^[[:space:]]*DocumentRoot[[:space:]]+"?/var/www(/html)?/?"?[[:space:]]*$' "${APACHE_DIR}/sites-enabled/${name}.conf" || continue
+            if ! ubuntus_own_site "${name}"; then
+                say "the site ${name} stays on, though it serves the folder above this machine's sites: it is not Ubuntu's own any more"
+            elif SOMEBODYS="$(pages_in /var/www/html)"; then
+                say "Ubuntu's site ${name} stays on: it serves ${SOMEBODYS}"
+            else
+                apache_off "Ubuntu's default site, which serves /var/www/html to whoever asks for the machine by its address" "site:${name}"
+            fi
+        done
+        if [[ -f "${APACHE_MAIN}" && -f "${SCRIPT_DIR}/_host_files.sh" ]] && ! apache_conf | awk '
+                { d = tolower($1) }
+                d == "<virtualhost" { web = 1 }
+                d == "</virtualhost>" { web = 0 }
+                d == "documentroot" && !web { found = 1 }
+                END { exit !found }'; then
+            # shellcheck source=/dev/null
+            . "${SCRIPT_DIR}/_host_files.sh"
+            if CANDIDATE="$(mktemp)" && { cat "${APACHE_MAIN}" && host_files_unmatched_root; } > "${CANDIDATE}"; then
+                mkdir -p "${FS_ROOT}/var/www/unmatched" && chmod 755 "${FS_ROOT}/var/www/unmatched"
+                apache_main_becomes "${CANDIDATE}" && say "a request no site claims gets the empty /var/www/unmatched (${APACHE_MAIN})"
+            else
+                warn "no room to rewrite ${APACHE_MAIN}: left as it is"
+            fi
+            rm -f "${CANDIDATE}"
+        fi
+    fi
+
+    SITE_FOLDERS=""
+    APACHE_TEXT="$(apache_conf)"
+    while IFS= read -r folder; do
+        # One inside another site's pages is that site's to show.
+        [[ "${folder}" == */public_html && "${folder}" != */public_html/* && -d "${FS_ROOT}${folder}" ]] || continue
+        site_folder="${folder%/public_html}"
+        joinery_folder "${site_folder}" || continue
+        left="so ${site_folder} is not closed to this machine's other sites"
+        answer="$(apache_unopened "${site_folder}" <<< "${APACHE_TEXT}")"
+        case "${answer}" in
+            opened)       SITE_FOLDERS+="<Directory \"${site_folder}\">"$'\n    Require all denied\n</Directory>\n' ;;
+            "unopened "*) warn "${answer#unopened } is served by no rule of its own, ${left}" ;;
+            "unknown "*)  read -r _ directive named <<< "${answer}"
+                          warn "a ${directive} line names ${named}, and whether that serves it is not known here, ${left}" ;;
+            *)            warn "could not tell what the websites here serve from it, ${left}" ;;
+        esac
+    done < <(served_folders)
+    if [[ -z "${SITE_FOLDERS}" ]]; then
+        apache_own_conf joinery-site-folders --remove
+    elif CANDIDATE="$(mktemp)" && printf '%s\n' \
+            "# Written by host_housekeeping.sh (Joinery) on every run - edits here do not survive." \
+            "#" \
+            "# A site's settings, keys, logs and backups lie beside its public_html. No" \
+            "# website of this machine serves them; the site's own vhost opens public_html" \
+            "# and static_files." "${SITE_FOLDERS%$'\n'}" > "${CANDIDATE}"; then
+        apache_own_conf joinery-site-folders "${CANDIDATE}"
+        rm -f "${CANDIDATE}"
+    else
+        warn "no room to write joinery-site-folders.conf: left as it is"
+        [[ -z "${CANDIDATE}" ]] || rm -f "${CANDIDATE}"
+    fi
+fi
+if [[ "${APACHE_DUE}" == 1 && "${RUN_SYSTEM}" == 1 ]] && command -v apache2ctl >/dev/null 2>&1; then
+    apache_reload
+fi
+
 section_mark "2. fail2ban"
 # --- 2. fail2ban -------------------------------------------------------------
 #
@@ -1209,7 +1645,8 @@ php_sweep_gone() {
         php_fpm_here "${v}" && continue
         n=0
         for f in pool.d/zz-joinery-status.conf pool.d/zz-joinery-memory.conf pool.d/zz-joinery-sandbox.conf \
-                 conf.d/99-joinery-sandbox.ini conf.d/99-joinery-ffi.ini conf.d/99-joinery-data-root.ini; do
+                 conf.d/99-joinery-sandbox.ini conf.d/99-joinery-ffi.ini conf.d/99-joinery-data-root.ini \
+                 conf.d/99-joinery-web.ini; do
             [[ -e "${d}/${f}" || -L "${d}/${f}" ]] || continue
             rm -f -- "${d:?}/${f}" 2>/dev/null && n=$((n + 1))
         done
@@ -1391,6 +1828,18 @@ if [[ -f "${SCRIPT_DIR}/_host_files.sh" ]]; then
                 [[ -n "${url_open_file}" ]] || continue
                 warn "${url_open_file} turns allow_url_fopen back on for web PHP; remove the line"
             done < <(host_files_url_open_overrides "${fpm_dir}")
+            # PHP 8.5's ceiling on a script's own memory limit, back where PHP
+            # ships it: the platform's tuning wrote 128M over it by accident,
+            # and mail's 384M for a large message was then refused silently.
+            if [[ -f "${php_ini}" ]] && host_files_memory_ceiling_ours "${php_ini}"; then
+                host_files_lift_memory_ceiling "${php_ini}"
+                if host_files_memory_ceiling_ours "${php_ini}"; then
+                    warn "${php_ini}: could not set max_memory_limit = -1"
+                else
+                    say "${php_ini}: max_memory_limit = -1 (a script may raise its own memory limit)"
+                    reload_php_fpm "${php_ver}" "max_memory_limit applies"
+                fi
+            fi
             # Sessions kept two hours idle, as SessionControl sets: Ubuntu's
             # phpsessionclean deletes session files by php.ini's value, and
             # at PHP's 1440 s it signed people out after half an hour.
@@ -1488,19 +1937,80 @@ for pool_dir in "${FS_ROOT}"/etc/php/*/fpm/pool.d; do
         say "removed ${dropin}: PHP ${php_ver} is not the version Apache uses"
         changed=1
     fi
-    if [[ "${changed}" == 1 && "${RUN_SYSTEM}" == 1 ]]; then
-        if [[ "${HAVE_SYSTEMD}" == 1 ]]; then
-            systemctl reload "php${php_ver}-fpm" >/dev/null 2>&1 \
-                || warn "php${php_ver}-fpm could not be reloaded - the status page answers at its next start"
-        elif [[ -s "/run/php/php${php_ver}-fpm.pid" ]]; then
-            # A site container: no systemd, the supervisor runs PHP-FPM.
-            # USR2 is PHP-FPM's own graceful reload.
-            kill -USR2 "$(cat "/run/php/php${php_ver}-fpm.pid")" 2>/dev/null \
-                || warn "php${php_ver}-fpm could not be reloaded - the status page answers at its next start"
-        fi
-    fi
+    [[ "${changed}" == 1 ]] && reload_php_fpm "${php_ver}" "the status page answers"
 done
 rm -f "${fpm_status_tmp}"
+
+section_mark "4a1. PHP: what no page uses is off for web requests"
+# --- 4a1. PHP: what no page uses is off for web requests ---------------------
+#
+# Extensions Ubuntu switches on with PHP that nothing here calls: FTP and SOAP
+# clients, memory and message queues shared between programs (shmop, sysv*),
+# XSL, calendar arithmetic, and the command line's line editor. Off for
+# PHP-FPM alone; the command line keeps them. gettext stays: a mail library
+# uses it. One that the deployed code declares (composer.json, or an approved
+# plugin's requires.extensions) stays on, and comes back on when a release
+# starts to declare it; where the declarations cannot be read, or another
+# program's site is served here too (section 1c), nothing changes.
+#
+# cgi.fix_pathinfo=0: PHP runs the file it is asked for or none. At its default
+# it goes up an address until it finds a file, so /uploads/photo.jpg/x.php
+# would run photo.jpg were it ever asked to.
+PHP_UNUSED="calendar ftp readline shmop soap sysvmsg sysvsem sysvshm xsl"
+PHP_WEB_INI="99-joinery-web.ini"
+php_declared=""
+if [[ -f "${SITE_ROOT}/public_html/utils/list_dependencies.php" ]] && command -v php >/dev/null 2>&1; then
+    php_declared="$(php "${SITE_ROOT}/public_html/utils/list_dependencies.php" 2>/dev/null)" || php_declared=""
+fi
+php_web_ini="$(mktemp)"
+cat > "${php_web_ini}" <<'EOF'
+; Written by host_housekeeping.sh (Joinery) on every run - edits here do not survive.
+; PHP runs the file it is asked for, or none; it does not go up the address.
+cgi.fix_pathinfo = 0
+EOF
+php_ext_link() { compgen -G "${php_dir}/[0-9][0-9]-$1.ini" | head -1; }
+for php_dir in "${FS_ROOT}"/etc/php/*/fpm/conf.d; do
+    [[ -d "${php_dir}" && -z "${OTHER_SITE:-}" ]] || continue
+    php_ver="$(basename "$(dirname "$(dirname "${php_dir}")")")"
+    [[ "${php_ver}" =~ ^[0-9]+\.[0-9]+$ ]] && php_fpm_here "${php_ver}" || continue
+    changed=0
+    if install_file "${php_dir}/${PHP_WEB_INI}" "${php_web_ini}"; then
+        say "wrote ${php_dir}/${PHP_WEB_INI}"
+        changed=1
+    fi
+    php_off=() php_on=()
+    for ext in ${PHP_UNUSED}; do
+        [[ -n "${php_declared}" ]] || break
+        link="$(php_ext_link "${ext}")"
+        if grep -qxF -- "${ext}" <<< "${php_declared}"; then
+            [[ -z "${link}" && -e "${FS_ROOT}/etc/php/${php_ver}/mods-available/${ext}.ini" ]] && php_on+=("${ext}")
+        elif [[ -n "${link}" ]]; then
+            php_off+=("${ext}")
+            [[ "${RUN_SYSTEM}" == 1 ]] || rm -f -- "${link:?}"
+        fi
+    done
+    # Looked at again after each switch: Ubuntu's commands leave alone a file
+    # that is no link of theirs, and one an administrator switched by hand.
+    if (( ${#php_off[@]} > 0 )); then
+        [[ "${RUN_SYSTEM}" == 1 ]] && phpdismod -v "${php_ver}" -s fpm "${php_off[@]}" >/dev/null 2>&1
+        php_done=() php_not=()
+        for ext in "${php_off[@]}"; do if [[ -n "$(php_ext_link "${ext}")" ]]; then php_not+=("${ext}"); else php_done+=("${ext}"); fi; done
+        (( ${#php_not[@]} == 0 )) || warn "PHP ${php_ver}: could not switch off for web requests: ${php_not[*]} (a file of its own in ${php_dir}, not a link; remove it by hand)"
+        (( ${#php_done[@]} == 0 )) || { say "PHP ${php_ver}: switched off for web requests: ${php_done[*]}"; changed=1; }
+    fi
+    if (( ${#php_on[@]} > 0 )); then
+        for ext in "${php_on[@]}"; do
+            if [[ "${RUN_SYSTEM}" == 1 ]]; then phpenmod -v "${php_ver}" -s fpm "${ext}" >/dev/null 2>&1
+            else ln -s "${FS_ROOT}/etc/php/${php_ver}/mods-available/${ext}.ini" "${php_dir}/20-${ext}.ini"; fi
+        done
+        php_done=() php_not=()
+        for ext in "${php_on[@]}"; do if [[ -n "$(php_ext_link "${ext}")" ]]; then php_done+=("${ext}"); else php_not+=("${ext}"); fi; done
+        (( ${#php_not[@]} == 0 )) || warn "PHP ${php_ver}: the deployed code declares ${php_not[*]}, which could not be switched on for web requests"
+        (( ${#php_done[@]} == 0 )) || { say "PHP ${php_ver}: switched on for web requests, as the deployed code declares: ${php_done[*]}"; changed=1; }
+    fi
+    [[ "${changed}" == 1 ]] && reload_php_fpm "${php_ver}" "its web settings apply"
+done
+rm -f "${php_web_ini}"
 
 section_mark "4b. PHP's workers and PostgreSQL's memory follow the machine"
 # --- 4b. PHP's workers and PostgreSQL's memory follow the machine -------------
@@ -1760,7 +2270,7 @@ for pg_dir in "${FS_ROOT}"/etc/postgresql/*/main; do
             fi
         fi
     fi
-    rm -f "${kept}"
+    rm -f -- "${kept:?}" "${hba_now:?}"
 
     # listen_addresses: a container listens on its own interface, the way its
     # host reaches it. A pin this script wrote before it knew a Podman

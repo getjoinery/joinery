@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+#VERSION 3.79 - .htaccess is off in every folder, and the SOAP extension is not installed: nothing here uses either
 #VERSION 3.78 - PostgreSQL's settings files (pg_hba.conf, pg_ident.conf, postgresql.conf, conf.d) are read and written as the
 #              database user, who owns their folder, never by root: root wrote and chowned through a folder where that
 #              user could plant a link naming any file on the machine (_host_files.sh host_files_owner_write)
@@ -4451,7 +4452,7 @@ do_server_setup() {
     # are loaded. The module check is the guarantee; the package list is only
     # how the modules usually arrive.
     local PHP_EXTENSIONS=(fpm cli common pgsql xml curl gd dev mbstring opcache
-                          soap zip bcmath intl readline sqlite3)
+                          zip bcmath intl readline sqlite3)
     local PHP_PACKAGES=()
     local PHP_UNPACKAGED=()
     local ext pkg
@@ -4480,7 +4481,7 @@ do_server_setup() {
     # The modules the platform actually needs at runtime, named as `php -m`
     # reports them. fpm/cli/common/dev/readline carry no runtime module of their
     # own and are covered by the install succeeding.
-    local REQUIRED_MODULES=(pgsql pdo_pgsql xml curl gd mbstring soap zip bcmath intl sqlite3 "Zend OPcache")
+    local REQUIRED_MODULES=(pgsql pdo_pgsql xml curl gd mbstring zip bcmath intl sqlite3 "Zend OPcache")
     local LOADED_MODULES MISSING_MODULES=()
     LOADED_MODULES="$(php -m 2>/dev/null)"
     local mod
@@ -4549,7 +4550,6 @@ do_server_setup() {
     # Update Apache configuration for /var/www/ directory
     sed -i '/<Directory \/var\/www\/>/,/<\/Directory>/ {
         s/Options Indexes FollowSymLinks/Options -Indexes +FollowSymLinks/
-        s/AllowOverride None/AllowOverride All/
     }' /etc/apache2/apache2.conf
 
     # Set global ServerName to suppress warning messages
@@ -4561,7 +4561,7 @@ do_server_setup() {
 # Global settings for membership applications
 <Directory /var/www/html>
     Options -Indexes +FollowSymLinks
-    AllowOverride All
+    AllowOverride None
     Require all granted
 </Directory>
 EOF
@@ -4593,24 +4593,14 @@ EOF
     mkdir -p /var/www/unmatched
     chmod 755 /var/www/unmatched
 
+    # One definition, shared with host_housekeeping.sh (_host_files.sh).
+    . "$SCRIPT_DIR/_host_files.sh"
     if ! grep -q 'BEGIN joinery unmatched-request root' /etc/apache2/apache2.conf; then
-        cat >> /etc/apache2/apache2.conf << 'EOF'
-
-# BEGIN joinery unmatched-request root
-DocumentRoot /var/www/unmatched
-<Directory /var/www/unmatched>
-    Options -Indexes -FollowSymLinks
-    AllowOverride None
-    Require all denied
-</Directory>
-# END joinery unmatched-request root
-EOF
+        host_files_unmatched_root >> /etc/apache2/apache2.conf
     fi
 
     # Right-size the event MPM for low-traffic sites. PHP work happens in the
     # fpm pool, so Apache threads only shuttle requests and static files.
-    # One definition, shared with host_housekeeping.sh (_host_files.sh).
-    . "$SCRIPT_DIR/_host_files.sh"
     host_files_write_mpm_event /etc/apache2/mods-available/mpm_event.conf
 
     # The Server header names Apache and nothing more (no version, no OS).

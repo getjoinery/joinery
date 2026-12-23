@@ -3,6 +3,10 @@
 # converge, and the repair of reclaim_managed_file). Functions only; sourcing
 # it runs nothing.
 #
+# Version: 1.12 - host_files_tune_php_ini() writes the lines it names and no other: memory_limit also matched PHP
+#                8.5's max_memory_limit, so no script could raise its limit above 128M (B183).
+#                host_files_memory_ceiling_ours() and host_files_lift_memory_ceiling() put it right on a server
+#                already tuned. host_files_unmatched_root(): what a request no site claims is given
 # Version: 1.11 - host_files_write_pg_logging(): a cluster's connection logging, for housekeeping to write where a
 #                cluster made after the install has none; host_files_owner_write(), _read(), _remove() and _rmdir(): a file
 #                under a folder that is not root's is read, written and removed as that folder's owner (taken
@@ -74,6 +78,24 @@ BANNER
     chmod 644 "$1"
 }
 
+# The main server's own folder, for the end of apache2.conf. A request that
+# matches no vhost is served by the main server, and Apache's built-in
+# DocumentRoot is /var/www/html: the directory that contains every site,
+# including each one's logs, config and maintenance scripts.
+host_files_unmatched_root() {
+    cat <<'EOF'
+
+# BEGIN joinery unmatched-request root
+DocumentRoot /var/www/unmatched
+<Directory /var/www/unmatched>
+    Options -Indexes -FollowSymLinks
+    AllowOverride None
+    Require all denied
+</Directory>
+# END joinery unmatched-request root
+EOF
+}
+
 # The systemd journal, capped so logs cannot fill a small disk.
 host_files_write_journald_limit() {
     mkdir -p "$(dirname "$1")"
@@ -91,15 +113,24 @@ JOURNAL
 # as well loads pgsql twice and pdo_pgsql before PDO.
 host_files_tune_php_ini() {
     local ini="$1"
-    sed -i 's/upload_max_filesize = .*/upload_max_filesize = 32M/' "$ini"
-    sed -i 's/post_max_size = .*/post_max_size = 32M/' "$ini"
-    sed -i 's/max_execution_time = .*/max_execution_time = 300/' "$ini"
-    sed -i 's/memory_limit = .*/memory_limit = 128M/' "$ini"
+    sed -i 's/^upload_max_filesize = .*/upload_max_filesize = 32M/' "$ini"
+    sed -i 's/^post_max_size = .*/post_max_size = 32M/' "$ini"
+    sed -i 's/^max_execution_time = .*/max_execution_time = 300/' "$ini"
+    sed -i 's/^memory_limit = .*/memory_limit = 128M/' "$ini"
     sed -i 's/;date.timezone =/date.timezone = UTC/' "$ini"
     host_files_ensure_ffi_enable "$ini"
     host_files_ensure_upload_progress_off "$ini"
     host_files_ensure_url_open_off "$ini"
     host_files_ensure_session_lifetime "$ini"
+}
+
+# PHP 8.5's ceiling on the limit a script may give itself, as the tuning above
+# wrote it by accident (PHP ships -1, none); any other value is the owner's.
+host_files_memory_ceiling_ours() {
+    grep -qxE 'max_memory_limit = 128M' "$1" 2>/dev/null
+}
+host_files_lift_memory_ceiling() {
+    sed -i --follow-symlinks 's/^max_memory_limit = 128M$/max_memory_limit = -1/' "$1" 2>/dev/null || true
 }
 
 # How long a session file outlives its last use, in seconds: SessionControl's

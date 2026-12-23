@@ -3164,11 +3164,14 @@ section('A request that matches no vhost reaches nothing');
 // config and maintenance scripts. That is reachable in practice, not in theory:
 // mod_ssl is enabled from the start so the box listens on 443 immediately,
 // while the site's :443 vhost exists only once a certificate does.
-// specs/apache_no_cert_443_exposure.md.
-check(strpos($install_src, 'DocumentRoot /var/www/unmatched') !== false,
+// specs/apache_no_cert_443_exposure.md. The block is _host_files.sh's, for
+// server setup and for housekeeping on a machine already set up.
+$unmatched_src = (string)file_get_contents($tools_dir . '/_host_files.sh');
+check(strpos($install_src, 'host_files_unmatched_root >> /etc/apache2/apache2.conf') !== false
+    && strpos($unmatched_src, 'DocumentRoot /var/www/unmatched') !== false,
     'the main server serves from a directory of its own',
     'not /var/www/html, which contains every site on the box');
-check(preg_match('/<Directory \/var\/www\/unmatched>.*?Require all denied.*?<\/Directory>/s', $install_src) === 1,
+check(preg_match('/<Directory \/var\/www\/unmatched>.*?Require all denied.*?<\/Directory>/s', $unmatched_src) === 1,
     'and that directory denies everything',
     'an empty directory today is not a guarantee about tomorrow');
 check(strpos($install_src, 'mkdir -p /var/www/unmatched') !== false,
