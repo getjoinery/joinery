@@ -12,9 +12,9 @@
  * Pins the intake order from plugins/bug_reports/docs/overview.md: a
  * well-formed report is stored with the callback's verdict (verified, version
  * mismatch, unverified; the claimed site is asked about the report's one-time
- * code, or, for a report with none, for the release its pages name), the fourth unverified report from one address in an
- * hour is refused instead of stored, a bad image is noted without refusing
- * the report, a bundle that is not a JSON object naming a site is refused,
+ * code, and a report with none is unverified), the fourth unverified report
+ * from one address in an hour is refused instead of stored, a bad image is
+ * noted without refusing the report, a bundle that is not a JSON object naming a site is refused,
  * and nothing in a hostile bundle reaches the admin page unescaped.
  *
  * The callback talks to a stand-in client; nothing leaves this box. Skips,
@@ -40,8 +40,8 @@ if (!class_exists('BugReportIntake')) {
 if (session_id() === '') { @session_start(); }
 
 /**
- * A stand-in for the claimed site: confirms the codes it issued, answers HEAD
- * with a version header as an older site does, or fails.
+ * A stand-in for the claimed site: confirms the codes it issued, or fails. It
+ * counts every question, so a page asked for is seen too.
  */
 class BriStubClient extends SafeHttpClient {
 	public $version = '0.8.435';
@@ -60,10 +60,7 @@ class BriStubClient extends SafeHttpClient {
 	}
 	public function head(string $url, array $headers = array()): SafeHttpResponse {
 		$this->asked[] = $url;
-		if ($this->fail) {
-			throw new SafeHttpException('HTTP transport error (28): timed out');
-		}
-		return new SafeHttpResponse(200, $this->version === '' ? array() : array('x-joinery-version' => $this->version), '', $url);
+		return new SafeHttpResponse(200, array(), '', $url);
 	}
 }
 
@@ -143,20 +140,12 @@ check($r->get('rbr_verdict') === ReceivedBugReport::VERDICT_UNVERIFIED
 	'a code the site issued for a report to another host: unverified, naming it');
 $client->destination = ServicesClient::host();
 
-// A site on a release before it sent a code says its release on its pages.
-$r = bri_receive(bri_bundle(), $ip, null, '');
-check($r->get('rbr_verdict') === ReceivedBugReport::VERDICT_VERIFIED && end($client->asked) === 'https://site.example.org/',
-	'a report with no code: the site\'s front page is asked for its version');
-$client->version = '';
-$r = bri_receive(bri_bundle(), $ip, null, '');
-check($r->get('rbr_verdict') === ReceivedBugReport::VERDICT_UNVERIFIED, 'no code and no Joinery header: unverified');
-$client->version = '0.8.796';
+// Whatever release a report claims, a code is the only proof of who sent it.
 $asked = count($client->asked);
-$r = bri_receive(bri_bundle(array('site' => array('version' => '0.8.796'))), '198.51.100.252', null, '');
+$r = bri_receive(bri_bundle(), $ip, null, '');
 check($r->get('rbr_verdict') === ReceivedBugReport::VERDICT_UNVERIFIED && count($client->asked) === $asked,
-	'no code from a release that sends one: unverified, and the site is not asked');
+	'a report with no code: unverified, and the site is not asked');
 
-$client->version = '0.8.435';
 $client->fail = true;
 $r = bri_receive(bri_bundle(), $ip);
 check($r->get('rbr_verdict') === ReceivedBugReport::VERDICT_UNVERIFIED
@@ -186,10 +175,10 @@ check(bri_refused(function () use ($ip) { bri_receive(bri_bundle(array('site' =>
 	'a host carrying a path: 422');
 check(bri_refused(function () use ($ip) { bri_receive(bri_bundle(array('site' => array('version' => '<b>1</b>'))), $ip); }, 422),
 	'a version that is not a version: 422');
-check(bri_refused(function () use ($ip) { BugReportIntake::receive(bri_bundle(), '   ', null, $ip); }, 422),
+check(bri_refused(function () use ($ip, $bri_code) { BugReportIntake::receive(bri_bundle(), '   ', null, $ip, null, $bri_code); }, 422),
 	'no description: 422');
 
-$r = BugReportIntake::receive(bri_bundle(), "It broke\0 on save.", null, $ip);
+$r = BugReportIntake::receive(bri_bundle(), "It broke\0 on save.", null, $ip, null, $bri_code);
 harness_register_row('rbr_received_bug_reports', 'rbr_received_bug_report_id', $r->key);
 $r->load();
 check($r->get('rbr_comment') === 'It broke on save.', 'a NUL in the description loses nothing after it', json_encode($r->get('rbr_comment')));
@@ -212,7 +201,7 @@ $hostile = bri_bundle(array('error' => array(
 	'file'    => '../../../../etc/passwd',
 	'kind'    => '<img src=x onerror=alert(2)>',
 )));
-$r = BugReportIntake::receive($hostile, '<script>alert(3)</script>', null, $ip);
+$r = BugReportIntake::receive($hostile, '<script>alert(3)</script>', null, $ip, null, $bri_code);
 harness_register_row('rbr_received_bug_reports', 'rbr_received_bug_report_id', $r->key);
 
 $admin = make_user('bri_admin', 10);
@@ -258,8 +247,8 @@ $auto_bundle = function ($occurrences, $version = '0.8.435', $line = '9') use ($
 	return json_encode(array('format' => 1, 'scope' => 'automatic', 'occurrences' => $occurrences,
 		'site' => array('host' => $auto_host, 'version' => $version), 'error' => $error));
 };
-$auto_receive = function ($bundle_json) {
-	$r = BugReportIntake::receive($bundle_json, '', null, '198.51.100.40');
+$auto_receive = function ($bundle_json) use ($bri_code) {
+	$r = BugReportIntake::receive($bundle_json, '', null, '198.51.100.40', null, $bri_code);
 	harness_register_row('rbr_received_bug_reports', 'rbr_received_bug_report_id', $r->key);
 	return $r;
 };
@@ -296,7 +285,7 @@ check((int)$newer->key !== (int)$first->key && (int)$newer->get('rbr_occurrences
 $client->version = '0.8.435';
 
 $by_member = BugReportIntake::receive(json_encode(array('format' => 1, 'site' => array('host' => $auto_host, 'version' => '0.8.435'),
-	'error' => $auto_error)), 'It broke for me too.', null, '198.51.100.40');
+	'error' => $auto_error)), 'It broke for me too.', null, '198.51.100.40', null, $bri_code);
 harness_register_row('rbr_received_bug_reports', 'rbr_received_bug_report_id', $by_member->key);
 check((int)$by_member->key !== (int)$first->key && !(bool)$by_member->get('rbr_automatic')
 		&& $by_member->get('rbr_fingerprint') === $first->get('rbr_fingerprint'),
@@ -304,7 +293,7 @@ check((int)$by_member->key !== (int)$first->key && !(bool)$by_member->get('rbr_a
 
 try {
 	BugReportIntake::receive(json_encode(array('format' => 1, 'site' => array('host' => $auto_host, 'version' => '0.8.435'), 'error' => $auto_error)),
-		'', null, '198.51.100.40');
+		'', null, '198.51.100.40', null, $bri_code);
 	check(false, 'a member\'s report still needs a description');
 } catch (BugReportRefusal $e) {
 	check(true, 'a member\'s report still needs a description');
@@ -338,12 +327,12 @@ $auto_receive($auto_bundle(4));
 $first = new ReceivedBugReport($first->key, TRUE);
 check($first->status() === ReceivedBugReport::STATUS_IGNORED && (int)$first->get('rbr_occurrences') === 14,
 	'a recurrence adds to the count and the report stays ignored', $first->get('rbr_status'));
-$other_host = BugReportIntake::receive(str_replace($auto_host, 'other-' . $auto_host, $auto_bundle(1)), '', null, '198.51.100.40');
+$other_host = BugReportIntake::receive(str_replace($auto_host, 'other-' . $auto_host, $auto_bundle(1)), '', null, '198.51.100.40', null, $bri_code);
 harness_register_row('rbr_received_bug_reports', 'rbr_received_bug_report_id', $other_host->key);
 check($other_host->status() === ReceivedBugReport::STATUS_IGNORED && $other_host->get('rbr_ignored_through') === '0.8.436',
 	'another site on a version already reported arrives ignored', $other_host->get('rbr_status'));
 $member_again = BugReportIntake::receive(json_encode(array('format' => 1, 'site' => array('host' => $auto_host, 'version' => '0.8.435'),
-	'error' => $auto_error)), 'Still broken for me.', null, '198.51.100.40');
+	'error' => $auto_error)), 'Still broken for me.', null, '198.51.100.40', null, $bri_code);
 harness_register_row('rbr_received_bug_reports', 'rbr_received_bug_report_id', $member_again->key);
 check($member_again->status() === ReceivedBugReport::STATUS_NEW, 'a member\'s report of an ignored fault still arrives needing you');
 $g = $state_of($fp);
@@ -365,7 +354,7 @@ check(ReceivedBugReport::triage_group($fp, 'snooze_24', 1) > 0, 'Snooze reaches 
 $g = $state_of($fp);
 check($g !== null && $g['state'] === 'snoozed' && (int)$g['needs_you'] === 0, 'it stands snoozed and needs no one', json_encode($g));
 $while_snoozed = $auto_receive($auto_bundle(1, '0.8.435', '9'));
-$snoozed_new = BugReportIntake::receive(str_replace($auto_host, 'third-' . $auto_host, $auto_bundle(1)), '', null, '198.51.100.40');
+$snoozed_new = BugReportIntake::receive(str_replace($auto_host, 'third-' . $auto_host, $auto_bundle(1)), '', null, '198.51.100.40', null, $bri_code);
 harness_register_row('rbr_received_bug_reports', 'rbr_received_bug_report_id', $snoozed_new->key);
 check($snoozed_new->status() === ReceivedBugReport::STATUS_SNOOZED, 'a new site\'s report during the snooze arrives snoozed', $snoozed_new->get('rbr_status'));
 DbConnector::get_instance()->get_db_link()->prepare("UPDATE rbr_received_bug_reports SET rbr_snooze_until = now() AT TIME ZONE 'UTC' - INTERVAL '1 minute'
@@ -434,8 +423,8 @@ $trk_bundle = function ($version, $automatic = true, $host = null) use ($trk_hos
 	if ($automatic) { $b['scope'] = 'automatic'; }
 	return json_encode($b);
 };
-$trk_receive = function ($bundle_json, $comment = '') {
-	$r = BugReportIntake::receive($bundle_json, $comment, null, '198.51.100.41');
+$trk_receive = function ($bundle_json, $comment = '') use ($bri_code) {
+	$r = BugReportIntake::receive($bundle_json, $comment, null, '198.51.100.41', null, $bri_code);
 	harness_register_row('rbr_received_bug_reports', 'rbr_received_bug_report_id', $r->key);
 	return $r;
 };
@@ -526,7 +515,7 @@ check($state_of($f1->key) === 'new', 'unlinking puts it back in Needs you');
 
 section('A message with no recorded error is its own ticket');
 
-$lone = BugReportIntake::receive(json_encode(array('format' => 1, 'site' => array('host' => $trk_host, 'version' => '0.8.700'))), 'The events page confuses me.', null, '198.51.100.41');
+$lone = BugReportIntake::receive(json_encode(array('format' => 1, 'site' => array('host' => $trk_host, 'version' => '0.8.700'))), 'The events page confuses me.', null, '198.51.100.41', null, $bri_code);
 harness_register_row('rbr_received_bug_reports', 'rbr_received_bug_report_id', $lone->key);
 check(BugReportTracking::ticket_of($lone) === array(BugReportTracking::REPORT, (string)(int)$lone->key), 'it is followed by its own id');
 $session->set_api_user($admin->key);
@@ -542,7 +531,7 @@ section('A suggestion');
 
 $sug_error = array('id' => 5, 'kind' => 'Exception', 'file' => 'logic/y_logic.php', 'line' => '7', 'message' => 'Should not group', 'hash' => str_repeat('c', 32));
 $sug = BugReportIntake::receive(json_encode(array('format' => 1, 'kind' => 'suggestion', 'scope' => 'member',
-	'site' => array('host' => $trk_host, 'version' => '0.8.700'), 'error' => $sug_error)), 'Let me sort events by place.', null, '198.51.100.42');
+	'site' => array('host' => $trk_host, 'version' => '0.8.700'), 'error' => $sug_error)), 'Let me sort events by place.', null, '198.51.100.42', null, $bri_code);
 harness_register_row('rbr_received_bug_reports', 'rbr_received_bug_report_id', $sug->key);
 $sug = new ReceivedBugReport($sug->key, TRUE);
 check($sug->is_suggestion() && $sug->get('rbr_kind') === 'suggestion', 'it is stored as a suggestion');
@@ -555,14 +544,14 @@ $d = Tracking::describe(BugReportTracking::REPORT, (string)(int)$sug->key, $sess
 $session->clear_api_user();
 check($d !== null && $d['title'] === 'Suggestion: Let me sort events by place.', 'its title says it is a suggestion', (string)($d['title'] ?? ''));
 
-$odd = BugReportIntake::receive(json_encode(array('format' => 1, 'kind' => 'praise', 'site' => array('host' => $trk_host, 'version' => '0.8.700'))), 'Nice.', null, '198.51.100.42');
+$odd = BugReportIntake::receive(json_encode(array('format' => 1, 'kind' => 'praise', 'site' => array('host' => $trk_host, 'version' => '0.8.700'))), 'Nice.', null, '198.51.100.42', null, $bri_code);
 harness_register_row('rbr_received_bug_reports', 'rbr_received_bug_report_id', $odd->key);
 check((new ReceivedBugReport($odd->key, TRUE))->get('rbr_kind') === 'problem', 'any other kind is filed as a problem');
 check($lone->get('rbr_kind') === 'problem' || (new ReceivedBugReport($lone->key, TRUE))->get('rbr_kind') === 'problem', 'a bundle with no kind (an older sender) is a problem');
 
 $auto_sug = json_decode($trk_bundle('0.8.701'), true);
 $auto_sug['kind'] = 'suggestion';
-$auto_row = BugReportIntake::receive(json_encode($auto_sug), '', null, '198.51.100.42');
+$auto_row = BugReportIntake::receive(json_encode($auto_sug), '', null, '198.51.100.42', null, $bri_code);
 harness_register_row('rbr_received_bug_reports', 'rbr_received_bug_report_id', $auto_row->key);
 check((new ReceivedBugReport($auto_row->key, TRUE))->get('rbr_kind') === 'problem', 'an automatic report is never a suggestion');
 

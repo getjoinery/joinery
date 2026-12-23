@@ -28,6 +28,7 @@
  * claimed host is used for exactly one thing, the callback, and that goes
  * through SafeHttpClient, which refuses private and internal addresses.
  *
+ * @version 1.9.0 - a report with no code is unverified, whatever release it claims
  * @version 1.8.0 - the claimed site is asked about the report's one-time code: it must have sent this report, not only run the claimed version
  * @version 1.7.1 - the new-problem email is plain text whatever a site claims (sendText())
  * @version 1.7.0 - a suggestion (bundle kind) is stored as one, with no error and no fault to group under
@@ -58,13 +59,6 @@ class BugReportIntake {
 	const BUNDLE_MAX = 262144;
 	const COMMENT_MAX = 5000;
 	const UNVERIFIED_PER_HOUR = 3;
-
-	/**
-	 * The last release whose sites send no code with a report. One that claims
-	 * a later release and brings none is not checked by the version its site
-	 * shows everyone: a forger would only have to leave the code out.
-	 */
-	const LAST_WITHOUT_CODE = '0.8.795';
 
 	/** Where a site confirms that what arrived here came from it. */
 	const CONFIRM_PATH = '/api/v1/action/support_origin_confirm';
@@ -276,11 +270,7 @@ class BugReportIntake {
 	 */
 	public static function callback(string $host, string $version, string $nonce): array {
 		if (!preg_match('/^[A-Za-z0-9_\-]{16,128}\z/', $nonce)) {
-			if (version_compare($version, self::LAST_WITHOUT_CODE, '>')) {
-				return array(ReceivedBugReport::VERDICT_UNVERIFIED,
-					'The report carried no code, which every site on ' . $version . ' sends.');
-			}
-			return self::callback_by_version($host, $version);
+			return array(ReceivedBugReport::VERDICT_UNVERIFIED, 'The report carried no code its site could confirm.');
 		}
 		try {
 			$response = self::client()->post('https://' . $host . self::CONFIRM_PATH, (string)json_encode(array('nonce' => $nonce)),
@@ -305,31 +295,6 @@ class BugReportIntake {
 				'The site sent this report and runs ' . mb_substr($answered, 0, 64) . ', not the ' . $version . ' it claims.');
 		}
 		return array(ReceivedBugReport::VERDICT_VERIFIED, 'The site confirmed that it sent this report.');
-	}
-
-	/**
-	 * The same for a report with no code, from a site on a release before it
-	 * sent one: such a site says its release in a header on every page, so
-	 * this proves only that the host is a Joinery site on that release.
-	 *
-	 * @return array{0: string, 1: string} verdict and the reason for it
-	 */
-	private static function callback_by_version(string $host, string $version): array {
-		try {
-			$response = self::client()->head('https://' . $host . '/');
-		} catch (\Throwable $e) {
-			return array(ReceivedBugReport::VERDICT_UNVERIFIED, 'The site could not be reached: ' . $e->getMessage());
-		}
-		$answered = trim((string)$response->header('x-joinery-version'));
-		if ($answered === '') {
-			return array(ReceivedBugReport::VERDICT_UNVERIFIED,
-				'The report carried no code, and the site answered HTTP ' . $response->status . ' without a Joinery version. A site behind an IP allowlist answers this way too.');
-		}
-		if ($answered !== $version) {
-			return array(ReceivedBugReport::VERDICT_MISMATCH,
-				'The site runs ' . mb_substr($answered, 0, 64) . ', not the ' . $version . ' the report claims.');
-		}
-		return array(ReceivedBugReport::VERDICT_VERIFIED, 'The site answered with the claimed version.');
 	}
 
 	private static function client(): SafeHttpClient {

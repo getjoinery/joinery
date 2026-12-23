@@ -50,17 +50,14 @@ In order, `BugReportIntake::receive()`:
    through `SafeHttpClient` (5 s, no redirects, private addresses refused). The site
    confirms a code it issued in the last five minutes, once, naming the host it issued it
    for and the release it runs, and says nothing about itself to any other question. A
-   report with no code is checked only when it claims a release that sent none (up to
-   `BugReportIntake::LAST_WITHOUT_CODE`): its site's front page is asked for the
-   `X-Joinery-Version` header such a site sends. From a later release, no code means
-   unverified. The verdict is stored on
-   the row:
+   report with no code is unverified, and no site is asked. The verdict is stored on the
+   row:
 
    | Verdict | Meaning |
    |---|---|
    | `verified` | The site confirmed that it sent the report, and runs the release it claims. |
    | `version_mismatch` | The site answered with a different version. |
-   | `unverified` | Not confirmed: refused, timed out, a private address, a code the site does not know or issued for another host. A site behind an IP allowlist lands here too. |
+   | `unverified` | Not confirmed: no code, refused, timed out, a private address, a code the site does not know or issued for another host. A site behind an IP allowlist lands here too. |
 
    A report is stored whatever the verdict, except that an `unverified` report from an
    address that already sent three unverified reports in the hour is refused with 429.

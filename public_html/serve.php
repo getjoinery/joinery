@@ -1,6 +1,7 @@
 <?php
 // serve.php - Hybrid routing system with RouteHelper
 // Core dependencies (PathHelper, Globalvars, SessionControl) are loaded by RouteHelper after static route check
+// @version 1.22.0 — no page names the release: X-Joinery-Version is sent by /utils/latest_release alone.
 // @version 1.21.0 — every answer carries X-Joinery: 1, which names no release.
 // @version 1.20.0 — the route is the path of the address asked for (REQUEST_URI, read by RouteHelper), never a
 // __route a request can carry itself.
@@ -114,14 +115,6 @@ $routes = require(__DIR__ . '/includes/core_routes.php');
 // check tells it from Apache's own error page, and a server switch-over tells
 // another Joinery server from a CDN's page.
 header('X-Joinery: 1');
-
-// The release, for agents and management nodes on a release before the agent
-// reported it (agent 1.156.0). It goes once every server runs that agent.
-$_vjv_file = __DIR__ . '/VERSION';
-if (is_file($_vjv_file) && ($v = trim(@file_get_contents($_vjv_file))) !== '') {
-    header('X-Joinery-Version: ' . $v);
-}
-unset($_vjv_file, $v);
 
 // ROUTE PROCESSING - All logic moved to RouteHelper::processRoutes()
 RouteHelper::processRoutes($routes);
