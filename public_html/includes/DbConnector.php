@@ -1,5 +1,6 @@
 <?php
 /**
+ * @version 1.13 - set_test_mode() holds the test database (TestDatabaseHelper::hold()), so no rebuild replaces it underneath
  * @version 1.12 - a link a web request opens carries PostgreSQL time limits (WEB_LIMITS); lift_time_limits() and
  *                without_time_limits() are for a page whose work, or whose wait, is long on purpose
  * @version 1.11 - open_transaction_on(): a link the server has closed holds no transaction, so transaction() and
@@ -488,6 +489,8 @@ class DbConnector {
 	}
 
 	public function set_test_mode() {
+		// Before the connection: a rebuild replaces the database and ends every link to it.
+		TestDatabaseHelper::hold();
 		$this->dblink_test = self::connect('_test');
 		$this->test_mode = true;
 		// The next setting read is the test database's, not a copy of the live table.

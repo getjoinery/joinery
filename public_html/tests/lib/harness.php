@@ -1402,14 +1402,14 @@ function harness_other_run_live() {
  * shell gates make theirs as postgres, which the site's role may not drop.
  */
 const HARNESS_SCRATCH_DATABASES = array('jy_stream', 'jy_objects', 'jy_sst', 'jy_dest_switch', 'jy_vobj', 'jy_bring_back',
-	'jy_restore_objects', 'jy_broker');
+	'jy_restore_objects', 'jy_broker', 'jy_test_hold');
 
 /**
  * The process a scratch database is named for (jy_stream_4711, and the
- * __restoring twin of one), or 0 for any other name.
+ * __restoring or _staging twin of one), or 0 for any other name.
  */
 function harness_scratch_database_pid(string $name): int {
-	return preg_match('~^(?:' . implode('|', HARNESS_SCRATCH_DATABASES) . ')_([1-9]\d{0,6})(?:__restoring)?$~D', $name, $m) ? (int)$m[1] : 0;
+	return preg_match('~^(?:' . implode('|', HARNESS_SCRATCH_DATABASES) . ')_([1-9]\d{0,6})(?:__restoring|_staging)?$~D', $name, $m) ? (int)$m[1] : 0;
 }
 
 /**

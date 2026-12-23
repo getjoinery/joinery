@@ -20,6 +20,8 @@
  *
  * Run: php tests/run.php test-db --filter=no_email_account
  *
+ * @version 1.1 - the stand-in for Stripe says whose keys they are; the section passed only
+ *   while the test database held a record of the same key (StripeAccountIds)
  * @version 1.0
  */
 require_once(__DIR__ . '/../lib/harness.php');
@@ -52,9 +54,23 @@ section('Stripe never searches for a blank email');
 
 if (class_exists('StripeHelper')) {
 	$calls = new ArrayObject();
-	$fake = new class($calls) {
+	$helper = new StripeHelper();
+	$db = DbConnector::get_instance()->get_db_link();
+	// Whose keys they are is settled before an id is read, and Stripe is asked when
+	// the record is of another key: the account on record answers. What that writes
+	// is taken back below.
+	$q = $db->prepare('SELECT stg_value FROM stg_settings WHERE stg_name = ?');
+	$q->execute(array('store_stripe_account_' . ($helper->test_mode ? 'test' : 'live')));
+	$account = strtok((string)$q->fetchColumn(), ' ') ?: 'acct_no_email_test';
+	$fake = new class($calls, $account) {
 		public $customers;
-		public function __construct($calls) {
+		public $accounts;
+		public function __construct($calls, $account) {
+			$this->accounts = new class($account) {
+				private $account;
+				public function __construct($account) { $this->account = $account; }
+				public function retrieve() { return (object)array('id' => $this->account); }
+			};
 			$this->customers = new class($calls) {
 				private $calls;
 				public function __construct($calls) { $this->calls = $calls; }
@@ -65,14 +81,15 @@ if (class_exists('StripeHelper')) {
 			};
 		}
 	};
-	$helper = new StripeHelper();
 	$prop = new ReflectionProperty('StripeHelper', 'stripe');
 	$prop->setValue($helper, $fake);
 
+	$db->beginTransaction();
 	$found = $helper->get_customer($user, 'id');
 	check($found === false, 'get_customer finds nobody for an account with no email', var_export($found, true));
-	check(count($calls) === 0, 'and never asks Stripe', json_encode($calls->getArrayCopy()));
+	check(count($calls) === 0, 'and never asks Stripe for a customer', json_encode($calls->getArrayCopy()));
 	check(!$helper->read_customer_id($user), 'so no customer id is saved to the account');
+	$db->rollBack();
 } else {
 	harness_skip('Stripe never searches for a blank email', 'the store plugin is not active');
 }

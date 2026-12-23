@@ -8,7 +8,11 @@
  * Usage:
  *   TestDatabaseHelper::checkAndWarn();          // Warn if the copy has drifted
  *   TestDatabaseHelper::copy('structure');       // Rebuild (schema + reference data)
+ *   TestDatabaseHelper::hold();                  // Keep a rebuild off for the rest of this process
  *
+ * Version: 2.04 - a rebuild waits for every process on the test database (hold(), which
+ *   DbConnector::set_test_mode() takes) and names it, instead of ending its connection; a
+ *   process that arrives during a rebuild waits for it
  * Version: 2.03 - del_deletion_rules is reference data the copy carries: permanent_delete() reads it
  *   through the test connection, and without it every test-db deletion ran no rule at all, so a
  *   test proved nothing about what a removal takes with it and left its dependents behind
@@ -36,7 +40,13 @@ class TestDatabaseHelper {
      */
     const REFERENCE_TABLE_MAX_BYTES = 52428800; // 50 MB
 
+    /** How long copy() waits for the processes on the test database before it gives up. */
+    const REBUILD_WAIT_SECONDS = 900;
+
     private static $schema_diff = null;
+
+    /** The connection this process holds the test database through; null when it does not. */
+    private static $hold_link = null;
 
     /**
      * Check if test database is in sync with live and display warning if not.
@@ -291,13 +301,128 @@ class TestDatabaseHelper {
      * connections during the restore can make constraint DDL fail silently,
      * leaving a copy with missing primary keys that every test-db suite then
      * trips over. Once staging restores cleanly, the swap (terminate, drop,
-     * rename) takes under a second, so concurrent test runs get a torn moment
-     * instead of a torn copy.
+     * rename) takes under a second.
+     *
+     * The swap ends every connection to the old copy, so the rebuild first
+     * waits for the processes that hold it (hold()) and keeps new ones out
+     * until it is done. What it still ends is a connection that holds nothing,
+     * such as a psql left open.
      *
      * @param string $mode MODE_STRUCTURE (default) or MODE_FULL
-     * @return array ['success' => bool, 'message' => string]
+     * @param int $wait_s how long to wait for the processes on the copy; 0 gives up at once
+     * @param callable|null $say told once, with one line, when it has to wait
+     * @return array ['success' => bool, 'message' => string, 'busy' => string (who is on it, when that is why it failed)]
      */
-    public static function copy($mode = self::MODE_STRUCTURE) {
+    public static function copy($mode = self::MODE_STRUCTURE, int $wait_s = self::REBUILD_WAIT_SECONDS, ?callable $say = null) {
+        $test_db = (string)Globalvars::get_instance()->get_setting('dbname_test');
+        $held_before = self::$hold_link !== null;
+        try {
+            // On this process's own hold, when it has one: a lock never waits for its own connection.
+            $link = self::$hold_link ?? self::lockConnection();
+            $lock = $link->prepare('SELECT pg_try_advisory_lock(' . self::LOCK_KEY . ')');
+            $until = microtime(true) + $wait_s;
+            $said = false;
+            while (true) {
+                $lock->execute(array($test_db));
+                if ($lock->fetchColumn()) {
+                    break;
+                }
+                $who = self::holders($link, $test_db);
+                if (microtime(true) >= $until) {
+                    return array('success' => false, 'busy' => $who,
+                        'message' => "The test database is in use by {$who}. Nothing was replaced; try again when that ends.");
+                }
+                if (!$said && $say !== null) {
+                    $say("Waiting to rebuild the test database: it is in use by {$who}.");
+                }
+                $said = true;
+                // Asked again and again, never queued (pg_advisory_lock): a queued
+                // rebuild also holds up the processes that arrive after it, and one of
+                // those may be a child the holder waits for. Then nobody goes on.
+                usleep(250000);
+            }
+        } catch (PDOException $e) {
+            return array('success' => false, 'message' => 'The test database could not be locked for a rebuild: ' . $e->getMessage());
+        }
+        try {
+            return self::rebuild($mode);
+        } finally {
+            if ($held_before) {
+                $link->prepare('SELECT pg_advisory_unlock(' . self::LOCK_KEY . ')')->execute(array($test_db));
+            }
+            $lock = $link = null;   // without a hold of its own the lock ends with this connection
+        }
+    }
+
+    /** The lock on one test database: one for the server, whichever copy of the tree a process runs from. */
+    const LOCK_KEY = "hashtext('test_database'), hashtext(?)";
+
+    /**
+     * Hold the test database for the rest of this process, so no rebuild
+     * replaces it underneath. DbConnector::set_test_mode() calls this, which
+     * makes everything on the test database a holder. The hold is kept when
+     * test mode closes: a suite that comes back finds what it left there.
+     *
+     * Waits while a rebuild is under way. The lock is shared, on a connection
+     * of its own, and ends with the process, however it ends. When it cannot be
+     * taken the process goes on without it, having said so.
+     */
+    public static function hold(): void {
+        if (self::$hold_link !== null) {
+            return;
+        }
+        $test_db = (string)Globalvars::get_instance()->get_setting('dbname_test');
+        try {
+            $link = self::lockConnection();
+            $lock = $link->prepare('SELECT pg_try_advisory_lock_shared(' . self::LOCK_KEY . ')');
+            $lock->execute(array($test_db));
+            if (!$lock->fetchColumn()) {
+                self::note('Waiting: the test database is being rebuilt by ' . self::holders($link, $test_db) . '.');
+                $link->prepare('SELECT pg_advisory_lock_shared(' . self::LOCK_KEY . ')')->execute(array($test_db));
+            }
+            self::$hold_link = $link;
+            // A test runner started by this process uses the copy as it stands:
+            // it would wait for this process, which waits for it (GATE_TEST_DB_HELD_ENV, tests/lib/gate.php).
+            putenv('JOINERY_TEST_DB_HELD=1');
+        } catch (PDOException $e) {
+            self::note('WARNING: the test database is not held; a rebuild would end this process\'s connection: ' . $e->getMessage());
+        }
+    }
+
+    /** A connection for the lock, named after this process so a waiter can say whom it waits for. */
+    private static function lockConnection(): PDO {
+        $settings = Globalvars::get_instance();
+        $link = self::adminConnection($settings->get_setting('dbusername'), $settings->get_setting('dbpassword'));
+        $script = basename((string)($_SERVER['argv'][0] ?? $_SERVER['SCRIPT_NAME'] ?? ''));
+        // PostgreSQL keeps 63 bytes of it; the process id must be among them.
+        $link->prepare("SELECT set_config('application_name', ?, false)")
+            ->execute(array(substr($script !== '' ? $script : 'php', 0, 45) . ' (pid ' . getmypid() . ')'));
+        return $link;
+    }
+
+    /** Who holds the test database, for a message: "models_test.php (pid 4711)". */
+    private static function holders(PDO $link, string $test_db): string {
+        $q = $link->prepare("SELECT DISTINCT a.application_name FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid
+            WHERE l.locktype = 'advisory' AND l.objsubid = 2 AND l.granted AND l.pid <> pg_backend_pid()
+            AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database())
+            AND l.classid::bigint = (hashtext('test_database')::bigint & 4294967295)
+            AND l.objid::bigint = (hashtext(?)::bigint & 4294967295) ORDER BY 1");
+        $q->execute(array($test_db));
+        // None: whoever it was has just ended.
+        return implode(', ', $q->fetchAll(PDO::FETCH_COLUMN)) ?: 'another process';
+    }
+
+    private static function note(string $line): void {
+        // Never on stdout: a suite may still have its session to open.
+        if (PHP_SAPI === 'cli') {
+            fwrite(STDERR, '  ' . $line . "\n");
+        } else {
+            error_log('TestDatabaseHelper: ' . $line);
+        }
+    }
+
+    /** What copy() does once nobody is on the test database. */
+    private static function rebuild($mode) {
         $settings = Globalvars::get_instance();
         $live_db  = $settings->get_setting('dbname');
         $test_db  = $settings->get_setting('dbname_test');
@@ -423,8 +548,8 @@ class TestDatabaseHelper {
             }
         }
 
-        // Step 4: Swap staging into place (short window; retry if a test run
-        // reconnects between terminate and drop).
+        // Step 4: Swap staging into place (short window; retry if something that
+        // holds nothing reconnects between terminate and drop).
         for ($attempt = 1; $attempt <= 3; $attempt++) {
             self::terminateConnections($test_db, $db_user, $password);
             $output = array();

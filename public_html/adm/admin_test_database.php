@@ -54,7 +54,8 @@ if ($action === 'copy_live_to_test' && $_SERVER['REQUEST_METHOD'] === 'POST') {
             if ($test_db_lock && !flock($test_db_lock, LOCK_EX | LOCK_NB)) {
                 $result = array('success' => false, 'message' => 'A test run is using the test database. Try again when it ends.');
             } else {
-                $result = TestDatabaseHelper::copy($mode);
+                // A suite started by hand holds the copy itself; a page does not wait for it.
+                $result = TestDatabaseHelper::copy($mode, 0);
             }
             $message = $result['message'];
             $message_type = $result['success'] ? 'success' : 'danger';

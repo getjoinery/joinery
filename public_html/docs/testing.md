@@ -1169,6 +1169,15 @@ suites then fail with the real drift errors. Runs of any size share the copy:
 a run holds it until it ends, and a rebuild waits for the runs using it, then
 checks again before it starts.
 
+**A rebuild never cuts a process off.** It ends every connection to the old
+copy, so whatever switches to the test database holds it until its process ends
+(`DbConnector::set_test_mode()` calls `TestDatabaseHelper::hold()`): a suite
+started by hand and one from another clone of the site as much as the runner's.
+A rebuild waits up to 15 minutes for them and names each, script and process id;
+the page's buttons and a run with `--no-wait` give up at once and say who is on
+it. A suite that starts during a rebuild waits for it and says so. Only a
+connection that holds nothing, such as a `psql` left open, is ended.
+
 A full copy, content included, is a second button on the same page. It exists
 to reproduce a problem against real data; no test needs it, and it duplicates
 mail, sealed content and member records onto the same disk.

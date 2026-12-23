@@ -660,17 +660,22 @@ foreach ($to_run as $d) {
 }
 if ($uses_test_db && $debug_on) {
 	try {
+		$test_db_say = function ($line) use ($want_json) {
+			if (!$want_json) echo $line . "\n";
+		};
+		$test_db_busy = '';   // a suite started by hand, or from another clone: no run's lock covers it
 		$test_db_hold = gate_test_db_hold($gate_dir, function () {
 			TestDatabaseHelper::clearCache();
 			return TestDatabaseHelper::isInSync();
-		}, function () {
-			$r = TestDatabaseHelper::copy(TestDatabaseHelper::MODE_STRUCTURE);
+		}, function () use ($no_wait, $test_db_say, &$test_db_busy) {
+			$r = TestDatabaseHelper::copy(TestDatabaseHelper::MODE_STRUCTURE,
+				$no_wait ? 0 : TestDatabaseHelper::REBUILD_WAIT_SECONDS, $test_db_say);
+			if ($no_wait) $test_db_busy = $r['busy'] ?? '';
 			return $r['success']
 				? 'test database was behind live - refreshed (structure copy) before the suites that use it ran'
 				: 'test database is behind live and the refresh FAILED: ' . $r['message'];
-		}, function ($line) use ($want_json) {
-			if (!$want_json) echo $line . "\n";
-		}, $no_wait);
+		}, $test_db_say, $no_wait);
+		if ($test_db_busy !== '') $test_db_hold['held'] = 'it is behind live, and ' . $test_db_busy . ' is using it.';
 		$test_db_refresh = $test_db_hold['note'];
 		if ($test_db_hold['held'] !== null) {
 			$msg = 'Test database held: ' . $test_db_hold['held'] . ' --no-wait, so not waiting.';

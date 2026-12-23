@@ -29,6 +29,8 @@
  *
  * Run: php tests/unit/class_autoloader_test.php
  *
+ * @version 1.10 - the map is a file of this run's own (B618): in the site's cache a plugin suite beside it
+ *               flushed the map between two checks, and this suite's poisoned maps and flush reached the others
  * @version 1.9 - the APCu read is ApcuStore::fetch()
  * @version 1.8 - the poisoned lookup follows an ordinary miss, which used to spend the rebuild (reviewer2 B1);
  *               a planted entry whose file is not written yet is healed too (B5); scratch removed on exit
@@ -48,9 +50,17 @@
 require_once(__DIR__ . '/../lib/harness.php');
 harness_boot();
 
-$cache_dir  = PathHelper::getSiteRoot() . '/cache';
+$site_cache = PathHelper::getSiteRoot() . '/cache';
+$legacy_map = $site_cache . '/class_map.php';
+// This run's own map. The site's is every process's: a suite that switches a
+// plugin on or off beside this one removes it, and the maps poisoned below
+// would be read by whoever looks a class up next. The folder has the site
+// cache's group where this account may give it, so the group check below has
+// two groups to tell apart.
+$cache_dir  = harness_owned_scratch_dir('class_autoloader');
 $json_map   = $cache_dir . '/class_map.json';
-$legacy_map = $cache_dir . '/class_map.php';
+@chgrp($cache_dir, (int)filegroup($site_cache));
+clearstatcache();
 $src        = file_get_contents(PathHelper::getIncludePath('includes/ClassAutoloader.php'));
 
 section('The cache is JSON, not PHP');
@@ -73,19 +83,31 @@ check(preg_match('/\b(include|require)(_once)?\s*\(\s*\$file/', $src) !== 1,
 
 check(class_exists('Product'), 'a model class resolves by name');
 
-// Everything below works on the cache FILE, and that file is shared with every
-// other suite the runner has in flight — several of which resolve their model
-// classes through it. Removing it in-process made them rebuild mid-run, so the
-// file work happens in subprocesses and this process never flushes.
+// Everything below works on the cache FILE, each step in a process of its own,
+// as a request or a cron run meets it.
 //
 // APCu off, because the file cache is the CLI backend: under APCu (which the
 // runner enables, and the web server has) nothing is written to disk at all.
 // The no-APCu case is what a cron run and a hand-run script have, and the one
 // where a writable, executable cache file used to exist.
-$php_no_apcu = escapeshellarg(PHP_BINARY) . ' -d apc.enable_cli=0 -r '
-	. escapeshellarg('require_once("' . PathHelper::getIncludePath('includes/PathHelper.php') . '");'
-		. ' class_exists("Product");');
-shell_exec($php_no_apcu . ' 2>/dev/null');
+$boot = 'require_once("' . PathHelper::getIncludePath('includes/PathHelper.php') . '");'
+	. ' ClassAutoloader::useCacheFileForTest(' . var_export($json_map, true) . ');';
+$php_no_apcu = escapeshellarg(PHP_BINARY) . ' -d apc.enable_cli=0 -r ' . escapeshellarg($boot . ' class_exists("Product");');
+// A map built while a class file is being written is used and not kept
+// (stampIsSettled()), so a step that needs the map written is done again when
+// somebody's edit landed in it. On a tree nobody wrote to it runs once.
+$fingerprint = new ReflectionMethod('ClassAutoloader', 'fingerprint');
+$on_a_settled_tree = function (callable $step) use ($fingerprint) {
+	for ($try = 1; ; $try++) {
+		$began = time();
+		$answer = $step();
+		if ($try === 20 || ClassAutoloader::stampIsSettled((string)$fingerprint->invoke(null), $began)) {
+			return $answer;
+		}
+		sleep(1);
+	}
+};
+$on_a_settled_tree(function () use ($php_no_apcu) { shell_exec($php_no_apcu . ' 2>/dev/null'); });
 check(is_file($json_map), 'a lookup with no APCu writes the cache to disk');
 
 $raw = (string)file_get_contents($json_map);
@@ -130,7 +152,7 @@ check(($prefixes['iem'] ?? null) === array('InboundEmailMessage') || !PluginHelp
 // where other sessions edit the tree, the cached map is often older than the
 // last edit, and that miss rightly rebuilds. The second is the one timed.
 $probe = escapeshellarg(PHP_BINARY) . ' -r '
-	. escapeshellarg('require_once("' . PathHelper::getIncludePath('includes/PathHelper.php') . '");'
+	. escapeshellarg($boot
 		. ' class_exists("Product"); $t = microtime(true);'
 		. ' class_exists("NoSuchClassAnywhere_" . getmypid());'
 		. ' echo round((microtime(true) - $t) * 1000);');
@@ -177,12 +199,15 @@ $poisoned = $decoded;
 $poisoned['map'] = array_filter($decoded['map'], function ($path) { return strpos($path, '/plugins/') === false; });
 $poisoned['plugins'] = array();
 $poisoned['built'] = time();
-file_put_contents($json_map . '.poison', json_encode($poisoned));
-rename($json_map . '.poison', $json_map);
 $lookup = escapeshellarg(PHP_BINARY) . ' -d apc.enable_cli=0 -r '
-	. escapeshellarg('require_once("' . PathHelper::getIncludePath('includes/PathHelper.php') . '");'
+	. escapeshellarg($boot
 		. ' echo class_exists("' . $probe_class . '") ? "yes" : "no";');
-check(trim((string)shell_exec($lookup . ' 2>/dev/null')) === 'yes',
+$answer = $on_a_settled_tree(function () use ($json_map, $poisoned, $lookup) {
+	file_put_contents($json_map . '.poison', json_encode($poisoned));
+	rename($json_map . '.poison', $json_map);
+	return trim((string)shell_exec($lookup . ' 2>/dev/null'));
+});
+check($answer === 'yes',
 	'a map cached for another plugin set (none) does not stand: the plugin class resolves at once');
 $after = json_decode((string)file_get_contents($json_map), true);
 check(($after['plugins'] ?? null) === $real_plugins,
@@ -219,7 +244,6 @@ $report = 'echo json_encode(array('
 	. '"multi" => class_exists("MultiProduct") ? (new ReflectionClass("MultiProduct"))->getFileName() : null,'
 	. '"coupon" => class_exists("CouponCode") ? (new ReflectionClass("CouponCode"))->getFileName() : null,'
 	. '"map" => ClassAutoloader::map()));';
-$boot = 'require_once("' . PathHelper::getIncludePath('includes/PathHelper.php') . '");';
 
 // From cache/class_map.json, the cache a cron run and a CLI script read.
 shell_exec($php_no_apcu . ' 2>/dev/null');
@@ -230,14 +254,16 @@ $poisoned['map']['MultiProduct'] = $json_data;
 $poisoned['map']['CouponCode'] = $dotdot;
 $poisoned['map']['Address'] = $scratch . '/not_written_yet.php';
 $poisoned['built'] = time();
-file_put_contents($json_map . '.poison', json_encode($poisoned));
-rename($json_map . '.poison', $json_map);
 @unlink($marker);
 // An absent class is probed first, as a request that checks for an inactive
 // plugin's class does: that ordinary miss spends the process's one rebuild, and
 // the refusal must still rebuild (reviewer2 B1).
 $probe_first = ' class_exists("NoSuchClass_c1probe_" . getmypid());';
-$out = (string)shell_exec(escapeshellarg(PHP_BINARY) . ' -d apc.enable_cli=0 -r ' . escapeshellarg($boot . $probe_first . ' ' . $report) . ' 2>/dev/null');
+$out = $on_a_settled_tree(function () use ($json_map, $poisoned, $boot, $probe_first, $report) {
+	file_put_contents($json_map . '.poison', json_encode($poisoned));
+	rename($json_map . '.poison', $json_map);
+	return (string)shell_exec(escapeshellarg(PHP_BINARY) . ' -d apc.enable_cli=0 -r ' . escapeshellarg($boot . $probe_first . ' ' . $report) . ' 2>/dev/null');
+});
 check(!is_file($marker), 'JSON map: a planted file in /tmp named for Product never runs');
 check(strpos($out, $json_head) === false, 'JSON map: a .json file under includes/ is not required (its contents never reach the output)');
 $got = json_decode(substr($out, (int)strpos($out, '{"product"')), true);
@@ -321,47 +347,46 @@ section('The cache is not writable by the whole machine');
 // 0666 was the old mode. Any local account could then rewrite the map — and a
 // map is a list of files the autoloader will require by name, so a writable map
 // chooses what code every later request loads.
-$mode = fileperms($json_map) & 0777;
-check(($mode & 0002) === 0,
-	'the cache file is not world-writable', sprintf('%o', $mode));
+clearstatcache();
+$st = @stat($json_map);
+check($st !== false, 'the cache file is there to look at');
+check($st !== false && ($st['mode'] & 0002) === 0,
+	'the cache file is not world-writable', $st === false ? 'no file' : sprintf('%o', $st['mode'] & 0777));
 check(preg_match('/chmod\s*\([^)]*0666/', $src) !== 1,
 	'and the autoloader chmods nothing to 0666');
 // A developer's run and the web user's cron both write this file; with the
 // writer's own primary group on it, each locks the other out and both rebuild
 // on every run.
-check(filegroup($json_map) === filegroup($cache_dir),
-	'the cache file carries the cache directory\'s group, so every writer can read it');
+check($st !== false && $st['gid'] === filegroup($cache_dir),
+	'the cache file carries the cache directory\'s group, so every writer can read it',
+	'file ' . ($st === false ? 'missing' : $st['gid']) . ', directory ' . filegroup($cache_dir) . ', this account ' . posix_getegid());
 
 section('A class_map.php left by an older release is removed');
 
 // An upgraded site carries one until something clears it. It is inert the
 // moment cache_file() stops naming it, but an executable file the web user owns
 // does not get to sit in the tree's cache because nothing happens to read it.
-file_put_contents($legacy_map, "<?php\n// left by an older release\nreturn ['Marker' => 'x'];\n");
-check(is_file($legacy_map), 'a legacy class_map.php can be planted');
+// It is planted in the site's own cache, the only place it was ever written;
+// any process that looks a class up removes it, so only the write is checked.
+check(file_put_contents($legacy_map, "<?php\n// left by an older release\nreturn ['Marker' => 'x'];\n") !== false,
+	'a legacy class_map.php can be planted');
 
 // The read path removes it, whichever backend is in use, so a site that never
 // flushes still loses it on the first request after the upgrade. In a
 // subprocess, so the removal is attributable to the read.
 $read = escapeshellarg(PHP_BINARY) . ' -r '
-	. escapeshellarg('require_once("' . PathHelper::getIncludePath('includes/PathHelper.php') . '");'
-		. ' class_exists("MultiProduct");');
+	. escapeshellarg($boot . ' class_exists("MultiProduct");');
 shell_exec($read . ' 2>/dev/null');
 check(!is_file($legacy_map), 'the first cache read after an upgrade removes it');
 
 // And flush() removes it too, for the paths that call that instead.
 file_put_contents($legacy_map, "<?php\nreturn ['Marker' => 'x'];\n");
 $flush = escapeshellarg(PHP_BINARY) . ' -r '
-	. escapeshellarg('require_once("' . PathHelper::getIncludePath('includes/PathHelper.php') . '");'
-		. ' ClassAutoloader::flush();');
+	. escapeshellarg($boot . ' ClassAutoloader::flush();');
 shell_exec($flush . ' 2>/dev/null');
 check(!is_file($legacy_map), 'and so does flush()');
 
 // Nothing from it ever reached the resolver.
 check(!class_exists('Marker', false), 'nothing declared in it was ever loaded');
-
-// Leave the shared cache as it was found: warm, so no other suite pays for a
-// rebuild this one caused.
-shell_exec($php_no_apcu . ' 2>/dev/null');
 
 harness_finish();

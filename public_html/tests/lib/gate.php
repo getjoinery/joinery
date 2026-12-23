@@ -40,7 +40,10 @@
  *
  *   The test database. {gate dir}/test-db.lock, held shared by every run whose
  *   suites use the copy and exclusively while a run rebuilds it, so runs too
- *   small for the gate lock never rebuild it at once or under each other.
+ *   small for the gate lock never rebuild it at once or under each other. It
+ *   covers runs only. A suite started by hand holds the copy itself, as every
+ *   process on it does (TestDatabaseHelper::hold()), and the rebuild waits for
+ *   those too.
  *
  * The gate dir is {site root}/cache/tests. JOINERY_GATE_DIR relocates it when
  * the `debug` setting is on, which is how a test of the runner spawns runners
