@@ -388,12 +388,12 @@ function private_copy_mine($site_root, array $named, ?array $log) {
 		foreach ($log['shared'] as $p => $who) $say[] = '  ' . $p . '  (' . implode(', ', $who) . ')';
 	}
 	if (!empty($log['unclear'])) {
-		$say[] = 'Yours or another session\'s, the log cannot tell, so taken as yours:';
+		$say[] = 'Yours or another session\'s, the log cannot tell, so taken as yours (' . count($log['unclear']) . '):';
 		foreach ($log['unclear'] as $p => $who) $say[] = '  ' . $p . '  (or ' . implode(', ', $who) . ')';
 	}
 	$outranked = array_diff_key($log['outranked'] ?? array(), $files);
 	if ($outranked) {
-		$say[] = 'Left out: something of yours ran as these changed, but another session is the likelier author (add one with --mine=PATH):';
+		$say[] = 'LEFT OUT, ' . count($outranked) . ' changed while a command of yours ran, but another session is the likelier author (add one with --mine=PATH, or test the whole tree with --copy):';
 		foreach ($outranked as $p => $who) $say[] = '  ' . $p . '  (' . implode(', ', $who) . ')';
 	}
 	$left = array_diff($log['unowned'] ?? array(), array_keys($files));

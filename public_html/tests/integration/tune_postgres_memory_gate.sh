@@ -13,7 +13,8 @@
 # max_parallel_workers_per_gather is half the CPUs, capped at 4, and is written
 # only where it differs from PostgreSQL's default of 2 — so a 4-5 CPU machine's
 # drop-in is unchanged and a re-run there restarts nothing. The CPU count comes
-# from a stand-in nproc; a cgroup CPU quota can only lower it.
+# from a stand-in nproc; a cgroup CPU quota can only lower it. It also pins that
+# max_locks_per_transaction goes wherever max_connections does, and nowhere else.
 
 set -u
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
@@ -69,6 +70,19 @@ echo "=== the memory lines are untouched by the CPU count ==="
 printf '#!/bin/sh\necho 1\n' > "$T/bin/nproc"
 chk "shared_buffers from --ram-mb" "$(PATH="$T/bin:$PATH" bash "$SCRIPT" --dry-run --ram-mb=2048 2>/dev/null | grep -c '^shared_buffers = 409MB$')" "1"
 chk "dry run writes nothing" "$(PATH="$T/bin:$PATH" bash "$SCRIPT" --dry-run --ram-mb=2048 2>/dev/null | grep -c 'Written\|restarted')" "0"
+
+echo "=== the room for locks is raised where the connections are lowered ==="
+both() { grep -E '^max_(connections|locks_per_transaction) = ' | tr '\n' ' '; }
+chk "a stated budget of 256 MB: 23 connections, 256 locks each" "$(MEMORY_PLAN_CPUS=16 bash "$SCRIPT" --dry-run --ram-mb=256 2>/dev/null | both)" \
+    "max_connections = 23 max_locks_per_transaction = 256 "
+mkdir -p "$T/metal/proc"
+printf 'MemTotal:        2057216 kB\n' > "$T/metal/proc/meminfo"
+if [ "$(id -u)" -eq 0 ] || ( . "$ROOT/maintenance_scripts/sysadmin_tools/_memory_plan.sh"; memory_plan_in_container ); then
+    echo "  SKIP: a machine of its own keeps both as packaged (this is a container, or root)"
+else
+    metal="$(MEMORY_PLAN_ROOT="$T/metal" bash "$SCRIPT" --dry-run 2>/dev/null)"
+    chk "a machine of its own keeps both as packaged" "$(printf '%s\n' "$metal" | grep -c '^shared_buffers = ')/$(printf '%s\n' "$metal" | both)" "1/"
+fi
 
 echo "=== --reload writes, never restarts (the host converger's mode) ==="
 mkdir -p "$T/pg/16/main"

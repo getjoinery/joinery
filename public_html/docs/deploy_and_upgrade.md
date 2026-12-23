@@ -1605,11 +1605,21 @@ sourced file, `sysadmin_tools/_memory_plan.sh`, which both tuners read:
 | PHP workers (`pm.max_children`) | (budget − `shared_buffers` − 128 MB) ÷ 40 MB, at most 8 per CPU, at least 3, at most 80 |
 | Spare workers | start 2, keep 1 to 3 idle, never more than the pool |
 | `max_connections` | the workers plus 20 (scheduled tasks, the agent, a backup, maintenance), written for a container's budget |
+| `max_locks_per_transaction` | 256, written wherever `max_connections` is |
 
 The 128 MB is everything in a site that is not a PHP worker: PostgreSQL's own processes,
 Apache, PHP's master and opcache, cron, and the kernel memory a container is charged for. The
 40 MB is one worker with the database connection it holds. At 256 MB that is 3 workers and 23
 connections; at 512 MB, 7 and 27; at 1 GB, 17 and 37.
+
+**The room for locks.** PostgreSQL holds the locks of all its connections in one room, sized by
+`max_connections` and `max_locks_per_transaction` together, so fewer connections means less
+room. A database restore needs a lot of it at once: dropping the old schema locks every table,
+index, constraint and default in it, about 5,200 for a full site. At 23 connections 256 gives
+room for some 23,000, where the packaged 64 gives about 6,300; a machine that keeps the packaged
+100 connections has about 14,900. `tests/backups/restore_lock_room_gate.sh` drops the site's
+schema on a PostgreSQL set like the smallest container, and fails when the schema has outgrown
+the room.
 
 **The CPU ceiling.** Most of a worker's time is a wait on the database, an IMAP server or an
 outside API, so more workers than CPUs is right; past 8 a CPU a burst of heavy pages queues in

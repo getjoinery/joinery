@@ -77,8 +77,8 @@ check(strpos(implode("\n", $say), 'only the files you named') !== false, 'and th
 $weak = array('outranked' => array('public_html/b.php' => array('other'), 'public_html/a.php' => array('other'))) + $log;
 list($files, $say) = private_copy_mine($site, array(), $weak);
 $text = implode("\n", $say);
-check(!in_array('public_html/b.php', $files, true) && preg_match('/^Left out: something of yours ran.*\n  public_html\/b\.php  \(other\)$/m', $text) === 1,
-	'a file another session is the likelier author of is left out, and named', $text);
+check(!in_array('public_html/b.php', $files, true) && preg_match('/^LEFT OUT, 1 changed while a command of yours ran.*\n  public_html\/b\.php  \(other\)$/m', $text) === 1,
+	'a file another session is the likelier author of is left out, counted and named', $text);
 
 section('The copy');
 list($copy, $err) = private_copy_build($site, $tree, $tmp . '/one');

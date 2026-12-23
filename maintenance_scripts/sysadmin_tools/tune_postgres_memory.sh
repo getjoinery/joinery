@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 # tune_postgres_memory.sh - size PostgreSQL's memory settings from the machine
+# Version: 1.6.0 - where max_connections is written, max_locks_per_transaction = 256 goes with it:
+#                  PostgreSQL's room for locks shrinks with the connections
 # Version: 1.5.1 - the settings file and postgresql.conf are read and written as their folder's owner, the
 #                  database user (_host_files.sh), never by root through that user's folder
 # Version: 1.5.0 - a machine sized from MemTotal keeps the host reserve back first (_memory_plan.sh
@@ -71,6 +73,23 @@
 #   budget, one connection per worker, plus 20 for scheduled tasks, the agent
 #   and maintenance. The split lives in _memory_plan.sh, which both read.
 #
+#   With it goes max_locks_per_transaction. PostgreSQL makes one room for the
+#   locks of all its connections, and sizes it by this figure and by their
+#   number, so fewer connections means less room. A restore needs a lot of it
+#   at once: dropping the old schema locks every table, index, constraint and
+#   default in it. Measured on PostgreSQL 18 with a schema of 297 tables, whose
+#   drop holds 5,245 locks:
+#
+#     connections   locks each      room     memory
+#     100           64 (packaged)   14,882
+#     23            64 (packaged)    6,327
+#     23            256             23,671   4 MB more than with 64
+#
+#   A restore that runs out fails with 'out of shared memory', and so does
+#   anything else that needs a lock while it holds them.
+#   tests/backups/restore_lock_room_gate.sh drops the site's schema on a server
+#   set like the smallest container.
+#
 #   Nothing else is touched: work_mem stays at the default and max_wal_size at
 #   the installer's small cap, a deliberate disk-space choice on tiny VPSes.
 #
@@ -121,7 +140,7 @@ for arg in "$@"; do
                 exit 1
             fi
             ;;
-        -h|--help)    sed -n '2,105p' "$0"; exit 0 ;;
+        -h|--help)    sed -n '2,/^set -euo/{/^set -euo/d;p}' "$0"; exit 0 ;;
         *) echo "Unknown option: $arg" >&2; exit 1 ;;
     esac
 done
@@ -163,6 +182,9 @@ if [ "$per_gather" -ne 2 ]; then
     parallel_line="max_parallel_workers_per_gather = ${per_gather}"
 fi
 
+# Written beside max_connections (see the head of this file).
+LOCKS_PER_TRANSACTION=256
+
 # ---- where the cluster keeps its configuration -----------------------------
 PG_ETC="${PG_ETC:-/etc/postgresql}"
 [ "$(id -u)" -eq 0 ] && PG_ETC=/etc/postgresql
@@ -189,7 +211,9 @@ if [ "$ram_source" != "MemTotal" ]; then
     connections="$(memory_plan_max_connections "$ram_mb")"
     content="${content}
 # $(memory_plan_php_children "$ram_mb") PHP workers plus ${MEMORY_PLAN_OTHER_CONNECTIONS} for scheduled tasks, the agent and maintenance.
-max_connections = ${connections}"
+max_connections = ${connections}
+# The room for locks shrinks with the connections; a restore needs a lot of it at once.
+max_locks_per_transaction = ${LOCKS_PER_TRANSACTION}"
 fi
 if [ -n "$parallel_line" ]; then
     content="${content}
@@ -197,7 +221,7 @@ if [ -n "$parallel_line" ]; then
 ${parallel_line}"
 fi
 
-echo "RAM available: ${ram_mb} MB (${ram_source}) -> shared_buffers ${shared_mb}MB, effective_cache_size ${cache_mb}MB${connections:+, max_connections ${connections}}; CPUs: ${cpus} -> ${per_gather} parallel worker(s) per query (${DROPIN})"
+echo "RAM available: ${ram_mb} MB (${ram_source}) -> shared_buffers ${shared_mb}MB, effective_cache_size ${cache_mb}MB${connections:+, max_connections ${connections}, max_locks_per_transaction ${LOCKS_PER_TRANSACTION}}; CPUs: ${cpus} -> ${per_gather} parallel worker(s) per query (${DROPIN})"
 
 if [ "$DRY_RUN" -eq 1 ]; then
     echo "$content"
@@ -232,7 +256,7 @@ fi
 
 if [ "$RELOAD" -eq 1 ]; then
     # A reload, never a restart: a restart drops every connection the site
-    # holds. shared_buffers waits for the next restart someone chooses, and
+    # holds. What takes a restart waits for the next one someone chooses, and
     # the host report shows it pending (the drop-in newer than the cluster's start).
     if [ "$(id -u)" -eq 0 ]; then
         if [ -d /run/systemd/system ]; then
