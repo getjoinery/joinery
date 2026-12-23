@@ -298,7 +298,7 @@ try {
 	};
 
 	section('Unfenced, the same PHP command line');
-	$name = 'hts_' . bin2hex(random_bytes(3));
+	$name = sandbox_fixture_name();
 	sandbox_fixture_plugin($manifest, array('name' => $name, 'files' => sbx_em_files()));
 	$run($name, 'Unfenced', false, $values);
 
@@ -311,7 +311,7 @@ try {
 	check(strpos(implode(' ', $warned['Warning'] ?? array()), 'send email to any address') !== false, 'Beside personal records, it warns that mail is a way out', json_encode($warned['Warning'] ?? null));
 
 	section('Not approved');
-	$plain = 'hts_' . bin2hex(random_bytes(3));
+	$plain = sandbox_fixture_name();
 	$fixture = sandbox_fixture_plugin(array(), array('name' => $plain, 'files' => sbx_em_files()));
 	$pm = PluginManager::getInstance();
 	$pm->install($plain, false);
@@ -347,7 +347,7 @@ try {
 		$ready = function_exists('posix_getpwnam') && posix_getpwnam(SandboxRunner::userFor($fence)) !== false;
 		sandbox_fixture_plugin($manifest, array('name' => $fence, 'files' => sbx_em_files(), 'keep_folder' => !$ready));
 		if (!$ready) {
-			harness_skip('The fenced mail layer', 'jpx-' . $fence . ' is not made yet; the root step makes it within a minute of this folder, which is left in place. Run again then.');
+			harness_skip('The fenced mail layer', 'jpx-' . $fence . ' is not made yet; the root step makes it within a minute of this folder, and this run waits for it as it ends. Run again then.');
 		} else {
 			$run($fence, 'Fenced', true, $values + array('config' => PathHelper::getRootDir() . '/../config/Globalvars_site.php'));
 		}

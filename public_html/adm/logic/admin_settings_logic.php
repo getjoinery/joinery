@@ -26,6 +26,7 @@ function admin_settings_logic(array $input): LogicResult {
 
 		// Validate: plugin theme requires a plugin to be selected
 		if (isset($input['theme_template']) && $input['theme_template'] === 'plugin' && empty($input['active_theme_plugin'])) {
+			SettingsWriter::keepTyped($input);
 			return LogicResult::render(array(
 				'run_validation' => $run_validation,
 				'error_message' => 'You must select an Active Theme Plugin when using "Plugin Provided Theme".'
@@ -52,6 +53,7 @@ function admin_settings_logic(array $input): LogicResult {
 						}
 					}
 					if (!empty($inactive_plugins)) {
+						SettingsWriter::keepTyped($input);
 						return LogicResult::render(array(
 							'run_validation' => $run_validation,
 							'error_message' => "Cannot activate theme '{$new_theme_name}': required plugin(s) not active: " . implode(', ', $inactive_plugins) . ". Activate the plugin(s) first."

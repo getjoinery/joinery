@@ -21,6 +21,7 @@
  *
  * Run: php plugins/mail_apps/tests/mail_apps_private_test.php
  *
+ * @version 1.2 - waiting messages that cannot be parsed do not keep the readable ones from a folder (B500)
  * @version 1.1 - window store is RamStore: no APCu probe, a CLI process holds windows as the web does
  * @version 1.0
  */
@@ -39,6 +40,7 @@ if (!vault_ensure_session()) {
 }
 
 $db = DbConnector::get_instance()->get_db_link();
+$former = (int)make_user('MailAppsFormer', 0)->key;   // had the mailbox before: what waits under their key is not this member's to parse
 $user = make_user('MailAppsPrivate', 0);
 $uid = (int)$user->key;
 $kp = vault_fixture_server_vault($uid);
@@ -125,5 +127,39 @@ check(!in_array($sealed2, $live, true), 'The new sealed message waits');
 check(in_array(null, $live, true), 'A fresh notice is numbered (the old dismissal ended with the lock)');
 $nums = array_keys($live);
 check(max($nums) > $notice_uid, 'The fresh notice has a new, higher number');
+
+section('Waiting messages that cannot be parsed do not stand before the others (B500)');
+$router = new InboundEmailRouter();
+$box = new SealedBox();
+$stranger = $box->generateKeypair();
+$relayed = function (string $subject, int $minutes_ago, string $public, int $owner) use ($router, $box, $domain, $alias, $address): int {
+	$raw = mafx_raw($address, $subject, "body of $subject");
+	$stored = $router->storeRelayPending(array(
+		'recipient' => $address, 'message_id' => '<' . bin2hex(random_bytes(8)) . '@elsewhere.example>', 'size' => strlen($raw),
+		'received_utc' => gmdate('Y-m-d H:i:s', time() - 60 * $minutes_ago), 'spool_id' => 'mafx-' . bin2hex(random_bytes(6)),
+	), $box->sealDek($raw, $public), $domain, $alias, $owner);
+	harness_register_model('InboundEmailMessage', (int)$stored['message']->key);
+	return (int)$stored['message']->key;
+};
+$pass = 50;   // MailAppFolders::PARSE_MAX
+for ($i = 0; $i < 2 * $pass; $i++) {
+	$relayed("Of the former holder $i", 5, $stranger['public'], $former);
+}
+for ($i = 0; $i < $pass; $i++) {
+	$relayed("Unreadable $i", 10, $stranger['public'], $uid);
+}
+$readable = $relayed('Readable', 20, $kp['public'], $uid);
+$tried = function () use ($db, $alias): array {
+	return $db->query('SELECT iem_sealed_owner_user_id, COUNT(*) FROM iem_inbound_email_messages WHERE iem_seal_attempt_time IS NOT NULL
+		AND iem_iea_inbound_email_alias_id = ' . (int)$alias->key . ' GROUP BY 1')->fetchAll(PDO::FETCH_KEY_PAIR);
+};
+VaultUnlock::leaveCredentialWindowForTests();
+vault_fixture_open_window($uid, $kp['secret'], 'user', array('idle' => null, 'absolute' => 3600), VaultAudit::VIA_PASSKEY);
+$ctx = $as_app();
+MailAppFolders::reconcile($ctx, $inbox);
+check(!in_array($readable, mafx_live($ctx, 'inbox'), true) && $tried() === array($uid => $pass),
+	"$pass newer messages this key cannot open fill the first look at the folder, the former holder's take no place in it", json_encode($tried()));
+MailAppFolders::reconcile($ctx, $inbox);
+check(in_array($readable, mafx_live($ctx, 'inbox'), true), 'The next look reaches the readable one behind them, and numbers it');
 
 harness_finish();

@@ -22,7 +22,8 @@
  * answers to the same registration.
  *
  * Sections: the registration requirement; the survey-belongs-to-event binding;
- * the replay guard; and the answers actually written.
+ * the replay guard; the answers actually written; the same survey asked by a
+ * second event; ticked boxes; and a survey asked before the purchase.
  *
  * Run: php plugins/event_manager/tests/checkout_survey_test.php
  */
@@ -47,7 +48,7 @@ $db = DbConnector::get_instance()->get_db_link();
 /** A survey with one free-text question. Returns [survey, question]. */
 function cs_make_survey($name) {
 	$survey = new Survey(NULL);
-	$survey->set('svy_name', 'HarnessTest ' . $name . ' ' . bin2hex(random_bytes(3)));
+	$survey->set('svy_name', harness_fixture_name($name . ' ' . bin2hex(random_bytes(3))));
 	$survey->save();
 	$survey->load();
 	harness_register_row('svy_surveys', 'svy_survey_id', $survey->key);
@@ -73,7 +74,7 @@ function cs_make_survey($name) {
 /** An event that asks $survey_id of its registrants. */
 function cs_make_event($name, $survey_id) {
 	$event = new Event(NULL);
-	$event->set('evt_name', 'HarnessTest ' . $name . ' ' . bin2hex(random_bytes(3)));
+	$event->set('evt_name', harness_fixture_name($name . ' ' . bin2hex(random_bytes(3))));
 	$event->set('evt_start_time', gmdate('Y-m-d H:i:s', time() + 86400));
 	$event->set('evt_end_time', gmdate('Y-m-d H:i:s', time() + 90000));
 	$event->set('evt_status', Event::STATUS_ACTIVE);
@@ -234,6 +235,42 @@ if ($rows) {
 		'the first answer is the one stored, not a later replay',
 		'stored: ' . var_export($rows[0]['sva_answer'], true));
 }
+
+// The same survey asked by a second event: one person has one answer to it, so
+// the later answer is the one kept.
+$event_again = cs_make_event('Same survey again', $survey->key);
+cs_seat($event_again, $buyer);
+$res = cs_submit($buyer, $survey->key, $event_again->key, $question->key, 'The second was better');
+check($res->error === null, 'a buyer may answer the same survey for another event', (string)$res->error);
+$q->execute(array($survey->key, $buyer->key));
+$rows = $q->fetchAll(PDO::FETCH_ASSOC);
+check(count($rows) === 1 && $rows[0]['sva_answer'] === 'The second was better', 'and the later answer is kept', json_encode($rows));
+
+// Boxes ticked arrive as a list.
+list($tick_survey, $tick_question) = cs_make_survey('Ticks');
+$tick_question->set('qst_type', Question::TYPE_CHECKBOX_LIST);
+$tick_question->save();
+foreach (array('fri' => 'Friday', 'sat' => 'Saturday') as $value => $label) {
+	$option = new QuestionOption(NULL);
+	$option->set('qop_qst_question_id', $tick_question->key);
+	$option->set('qop_question_option_label', $label);
+	$option->set('qop_question_option_value', $value);
+	$option->save();
+	harness_register_row('qop_question_options', 'qop_question_option_id', $option->key);
+}
+$tick_event = cs_make_event('Ticks', $tick_survey->key);
+cs_seat($tick_event, $buyer);
+$res = cs_submit($buyer, $tick_survey->key, $tick_event->key, $tick_question->key, array('fri', 'sat'));
+$q->execute(array($tick_survey->key, $buyer->key));
+$rows = $q->fetchAll(PDO::FETCH_ASSOC);
+check($res->error === null && count($rows) === 1 && $rows[0]['sva_answer'] === 'Friday(fri), Saturday(sat)', 'ticked boxes are kept by their labels', $res->error . json_encode($rows));
+
+// A survey the event asks before the purchase is on its product's form.
+$event->set('evt_survey_display', 'required_before_purchase');
+$event->save();
+require_once(PathHelper::getIncludePath('plugins/store/includes/FulfillmentRegistry.php'));
+$asked = FulfillmentRegistry::get('event_registration')->extraRequirements(new Product(NULL), (int)$event->key);
+check(count($asked) === 1 && $asked[0] instanceof SurveyRequirement, 'an event whose survey is required before purchase asks it on the product form');
 
 // A second registrant answers independently of the first.
 $buyer2 = make_user('CsBuyer2');

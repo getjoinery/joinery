@@ -78,7 +78,7 @@ EmailSender::$capture = function ($template, $to, $vars, $message) use (&$mails)
 // ── Fixtures ──
 $mk_node = function (string $tag, array $fields = array()) use ($suffix): ManagedNode {
 	$n = new ManagedNode(NULL);
-	$n->set('mgn_name', 'HarnessTest hsu ' . $tag . ' ' . $suffix);
+	$n->set('mgn_name', harness_fixture_name('hsu ' . $tag . ' ' . $suffix));
 	$n->set('mgn_slug', 'harnesshsu-' . $tag . '-' . $suffix);
 	$n->set('mgn_host', '192.0.2.71');
 	$n->set('mgn_ssh_user', 'root');
@@ -212,7 +212,7 @@ $host_node = $mk_node('host', array(
 	'mgn_agent_primitives' => implode(',', $words),
 ));
 $mgh = new ManagedHost(NULL);
-$mgh->set('mgh_name', 'HarnessTest hsu host ' . $suffix);
+$mgh->set('mgh_name', harness_fixture_name('hsu host ' . $suffix));
 $mgh->set('mgh_slug', 'harnesshsu-' . $suffix);
 $mgh->set('mgh_host', '192.0.2.71');
 $mgh->set('mgh_mgn_managed_node_id', (int)$host_node->key);

@@ -20,6 +20,7 @@
  * that way while its agent had not been asked for days (the plugin checks
  * never reached the dashboard).
  *
+ * @version 1.8 - its rows are named by harness_fixture_name(), so another run leaves them alone while this one lives
  * @version 1.7 - a node in an install state (a held or retired container, a dormant copy) is asked for neither (B31)
  * @version 1.6 - a machine that told the escrow holder it opened after its last host report is asked within minutes (B74)
  * @version 1.5 - the scheduled pass leaves a test's fixture nodes alone (RunNodeUptimeChecks::watched_nodes())
@@ -42,7 +43,7 @@ require_once(PathHelper::getIncludePath('plugins/server_manager/tasks/RunNodeUpt
 $tag = substr(md5(uniqid('', true)), 0, 6);
 function srt_node($tag, $suffix, array $fields) {
 	$node = new ManagedNode(NULL);
-	$node->set('mgn_name', "HarnessTest status refresh $suffix $tag");
+	$node->set('mgn_name', harness_fixture_name("status refresh $suffix $tag"));
 	$node->set('mgn_slug', "harnesstest-srt-$suffix-$tag");
 	$node->set('mgn_host', '127.0.0.1');
 	$node->set('mgn_enabled', true);

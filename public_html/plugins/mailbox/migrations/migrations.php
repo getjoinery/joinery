@@ -1941,4 +1941,57 @@ return [
 			return true;
 		},
 	],
+	[
+		// Whom Joinery Direct reached and what the carrier said about each
+		// recipient were stored in the clear beside a sealed recipient list.
+		// Both columns are sealed ones; sealing what is there takes each owner's
+		// open window, so the names go: the Direct list is emptied, and the
+		// delivery events keep when and what happened. The timeline asks the
+		// carrier for the rest when the owner next opens it. The same for a
+		// sealing mailbox that had nobody to seal to, whose rows hold no
+		// recipients at all.
+		'id' => 'mst_001_sealed_attempts_name_nobody',
+		'version' => '1.0.35',
+		'up' => function ($dbconnector) {
+			$db = $dbconnector->get_db_link();
+			$pick = $db->prepare("SELECT mst_mailbox_send_attempt_id AS id, mst_direct_delivered AS direct, mst_delivery_detail AS detail
+				FROM mst_mailbox_send_attempts
+				WHERE mst_mailbox_send_attempt_id > ? AND (mst_content_sealed = true OR mst_recipients IS NULL)
+				  AND ((mst_direct_delivered IS NOT NULL AND mst_direct_delivered NOT LIKE 'v1.aead.%')
+				    OR (mst_delivery_detail IS NOT NULL AND mst_delivery_detail NOT LIKE 'v1.aead.%'))
+				ORDER BY 1 LIMIT 500");
+			$set = $db->prepare('UPDATE mst_mailbox_send_attempts SET mst_direct_delivered = ?, mst_delivery_detail = ?
+				WHERE mst_mailbox_send_attempt_id = ?');
+			$is_sealed = function ($value) { return strpos((string)$value, 'v1.aead.') === 0; };
+			$after = 0;
+			$cleared = 0;
+			do {
+				$pick->execute(array($after));
+				$rows = $pick->fetchAll(PDO::FETCH_ASSOC);
+				foreach ($rows as $row) {
+					$after = intval($row['id']);
+					$detail = $row['detail'];
+					if ($detail !== null && !$is_sealed($detail)) {
+						$events = json_decode($detail, true);
+						$detail = MailboxSendAttempt::bareEvents(is_array($events) ? ($events[MailboxSendAttempt::BARE_EVENTS] ?? $events) : array());
+					}
+					$set->execute(array($is_sealed($row['direct']) ? $row['direct'] : null, $detail, $after));
+					$cleared++;
+				}
+			} while (count($rows) === 500);
+			echo 'mst_001: ' . $cleared . " send attempt(s) on Private mailboxes no longer name anyone in the clear.\n";
+			return true;
+		},
+	],
+	[
+		// A line of the routing log written while a mailbox was Standard holds
+		// the message's subject and its sender's name. The log is not sealed, so
+		// on a mailbox that seals now they are taken out, as a raise does.
+		'id' => 'iel_001_sealed_mailboxes_leave_no_subject',
+		'version' => '1.0.35',
+		'up' => function ($dbconnector) {
+			echo 'iel_001: ' . InboundEmailLog::clearSealedContent() . " line(s) of the routing log no longer hold a protected mailbox's subject or sender's name.\n";
+			return true;
+		},
+	],
 ];

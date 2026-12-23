@@ -24,6 +24,7 @@
  *
  * Run: php tests/run.php db --filter=campaign_included_mail
  *
+ * @version 1.1 - its rows are named by harness_fixture_name(), so another run leaves them alone while this one lives
  * @version 1.0
  */
 
@@ -42,7 +43,7 @@ $db = DbConnector::get_instance()->get_db_link();
 $run = bin2hex(random_bytes(3));
 
 $list = new MailingList(NULL);
-$list->set('mlt_name', 'HarnessTest included ' . $run);
+$list->set('mlt_name', harness_fixture_name('included ' . $run));
 $list->set('mlt_link', 'harnesstest-included-' . $run);
 $list->set('mlt_is_active', true);
 $list->set('mlt_visibility', MailingList::VISIBILITY_PUBLIC);
@@ -67,7 +68,7 @@ $count_subject = function (string $subject) use ($db): int {
 section('Refused at queueing on included email');
 $included();
 check(CampaignRules::refusal() !== null && CampaignRules::banner() !== '', 'the rule refuses and the compose banner says so');
-$subject = 'HarnessTest included refused ' . $run;
+$subject = harness_fixture_name('included refused ' . $run);
 $threw = false;
 try {
 	CampaignSender::queue_to_list((int)$list->key, $subject, '<p>x</p>', 'blank_template');
@@ -77,7 +78,7 @@ try {
 check($threw && $count_subject($subject) === 0, 'queue_to_list() refuses and writes nothing');
 
 $email = new Email(NULL);
-$email->set('eml_subject', 'HarnessTest included composed ' . $run);
+$email->set('eml_subject', harness_fixture_name('included composed ' . $run));
 $email->set('eml_message_html', '<p>Hello</p>');
 $email->set('eml_message_template_html', 'blank_template');
 $email->set('eml_status', Email::EMAIL_CREATED);

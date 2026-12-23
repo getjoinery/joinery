@@ -47,6 +47,7 @@
  * share BACKGROUND_SLOTS of their own: each ask of a call holds a second web
  * worker, and a plugin that loops asks must not hold the worker pool.
  *
+ * @version 1.19 - the site's and the user's time zone go in by their current names, the only ones the plugin's PHP knows
  * @version 1.18 - $lock_dir: a test run's own folder for the call locks
  * @version 1.17 - a webhook's changed-file refusal comes after the counts; its refusals speak of an address, not a page
  *                (reviewer2 R2, R3)
@@ -155,7 +156,7 @@ class SandboxHost {
 				'page'    => isset($from['page']) ? (string)$from['page'] : null,
 				'values'  => $values,
 				'user'    => $user ? array('id' => (int)$user->key, 'permission' => (int)$user->get('usr_permission'),
-					'timezone' => (string)($user->get('usr_timezone') ?: '')) : null,
+					'timezone' => LibraryFunctions::time_zone_name($user->get('usr_timezone'))) : null,
 			), array('max_timeout_ms' => self::UI_TIMEOUT_MS, 'user_id' => $user ? (int)$user->key : null, 'anonymous' => $anonymous));
 		} finally {
 			foreach ($slot as $fh) {
@@ -196,7 +197,7 @@ class SandboxHost {
 				// The request's uploads, in $_FILES' shape, only for a plugin approved for them (SandboxPages).
 				'files'  => $files ?: new stdClass(),
 				'user'   => $user ? array('id' => (int)$user->key, 'permission' => (int)$user->get('usr_permission'),
-					'timezone' => (string)($user->get('usr_timezone') ?: '')) : null,
+					'timezone' => LibraryFunctions::time_zone_name($user->get('usr_timezone'))) : null,
 			), array('max_timeout_ms' => self::UI_TIMEOUT_MS, 'user_id' => $user_id, 'anonymous' => $anonymous));
 		} finally {
 			foreach ($slot as $fh) {
@@ -236,7 +237,7 @@ class SandboxHost {
 				'action' => $action,
 				'values' => $values ?: new stdClass(),
 				'user'   => array('id' => $user_id, 'permission' => $permission,
-					'timezone' => (string)($user->get('usr_timezone') ?: '')),
+					'timezone' => LibraryFunctions::time_zone_name($user->get('usr_timezone'))),
 			), array('max_timeout_ms' => self::UI_TIMEOUT_MS, 'user_id' => $user_id));
 		} finally {
 			foreach ($slot as $fh) {
@@ -442,7 +443,8 @@ class SandboxHost {
 		return array(
 			'site_name'        => (string)$settings->get_setting('site_name'),
 			'webDir'           => (string)$settings->get_setting('webDir'),
-			'default_timezone' => (string)($settings->get_setting('default_timezone') ?: 'UTC'),
+			// By its current name: the plugin's own PHP knows no other.
+			'default_timezone' => LibraryFunctions::time_zone_name($settings->get_setting('default_timezone')) ?: 'UTC',
 			// The outer template's name, which EmailSender::quickSend() asks for.
 			'default_email_template' => (string)$settings->get_setting('default_email_template'),
 			// Where File::get_url() puts a file's address (/uploads/...).

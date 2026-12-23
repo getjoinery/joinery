@@ -56,7 +56,8 @@ require_once(PathHelper::getIncludePath('includes/LogicResult.php'));
 			// any script); only control characters and tags are taken out.
 			$user->set('usr_first_name', trim(strip_tags(preg_replace('/[\x00-\x1F\x7F]/u', '', (string)$input['usr_first_name']))));
 			$user->set('usr_last_name', trim(strip_tags(preg_replace('/[\x00-\x1F\x7F]/u', '', (string)$input['usr_last_name']))));
-			$user->set('usr_timezone', preg_replace("/[^a-zA-Z\/_-]/", "", $input['usr_timezone']));
+			// One nobody knows leaves the zone as it was: every page converts times with it.
+			$user->set('usr_timezone', LibraryFunctions::time_zone_name($input['usr_timezone'] ?? '') ?: $user->get('usr_timezone'));
 			// The form shows the nickname only when the site displays one.
 			if ($page_vars['settings']->get_setting('nickname_display_as') && array_key_exists('usr_nickname', $input)) {
 				$user->set('usr_nickname', mb_substr(trim(strip_tags(preg_replace('/[\x00-\x1F\x7F]/u', '', (string)$input['usr_nickname']))), 0, 32));
@@ -169,10 +170,13 @@ require_once(PathHelper::getIncludePath('includes/LogicResult.php'));
 
 			}
 			else {
-				Activation::email_change_send($user->key, $new_email);
-
-				$msgtxt = 'To complete your email change, please click the link we sent to '. htmlspecialchars($new_email) .'.';
-				$message = new DisplayMessage($msgtxt, 'Activate your email', '/\/profile\/account_edit.*/', DisplayMessage::MESSAGE_WARNING, DisplayMessage::MESSAGE_DISPLAY_IN_PAGE, 'userbox', TRUE);
+				try {
+					Activation::email_change_send($user->key, $new_email);
+					$msgtxt = 'To complete your email change, please click the link we sent to '. htmlspecialchars($new_email) .'.';
+					$message = new DisplayMessage($msgtxt, 'Activate your email', '/\/profile\/account_edit.*/', DisplayMessage::MESSAGE_WARNING, DisplayMessage::MESSAGE_DISPLAY_IN_PAGE, 'userbox', TRUE);
+				} catch (DisplayableUserException $e) {
+					$message = new DisplayMessage(htmlspecialchars($e->getMessage()), 'Not saved', '/\/profile\/account_edit.*/', DisplayMessage::MESSAGE_ERROR, DisplayMessage::MESSAGE_DISPLAY_IN_PAGE, 'userbox', TRUE);
+				}
 				$session->save_message($message);	
 			}
 		} 
@@ -231,7 +235,7 @@ function account_edit_logic_form($formwriter, $user = null, $input = []) {
 	]);
 
 	$formwriter->dropinput('usr_timezone', 'Your Time Zone', [
-		'options' => Address::get_timezone_drop_array()
+		'options' => Address::get_timezone_drop_array($user ? $user->get('usr_timezone') : '')
 	]);
 
 	$formwriter->submitbutton('btn_submit', 'Submit');

@@ -22,16 +22,19 @@ function admin_analytics_attribution_logic(array $input): LogicResult {
 		return LogicResult::render(array('store_missing' => true));
 	}
 
-	$today = date('Y-m-d');
-	$startdate    = LibraryFunctions::fetch_variable('startdate', date('Y-m-d', strtotime('-30 days')), 0, '');
-	$enddate      = LibraryFunctions::fetch_variable('enddate', $today, 0, '');
+	$range = AnalyticsRollup::date_range(
+		LibraryFunctions::fetch_variable('startdate', '', 0, ''),
+		LibraryFunctions::fetch_variable('enddate', '', 0, ''),
+		'-30 days'
+	);
+	$startdate    = $range['start'];
+	$enddate      = $range['end'];
 	$source       = LibraryFunctions::fetch_variable('source', '', 0, '');
 	$campaign     = LibraryFunctions::fetch_variable('campaign', '', 0, '');
 	$include_test = LibraryFunctions::fetch_variable('include_test', '', 0, '') ? true : false;
 
-	// Normalize to datetime bounds the DB query will accept directly.
-	$start_ts = $startdate . ' 00:00:00';
-	$end_ts   = $enddate . ' 23:59:59';
+	$start_ts = $range['from'];
+	$end_ts   = $range['to'];
 
 	$dbhelper = DbConnector::get_instance();
 	$dblink   = $dbhelper->get_db_link();

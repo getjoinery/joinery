@@ -4,6 +4,10 @@ require_once(__DIR__ . '/../../includes/PathHelper.php');
 /**
  * admin_plugins_logic — the Plugins page.
  *
+ * @version 1.13 - opening the page notes each finished removal on the plugin's row
+ * @version 1.12 - ?installer_request= also shows a remove_plugin request's panel, which an uninstalled plugin's
+ *                transcript link names
+ * @version 1.11 - a sync with a failed migration says so in yellow, not 'Everything is up to date'
  * @version 1.10 - the compatibility check's three actions: Switch on anyway, Keep it off, and dismissing its note
  * @version 1.9 - no composer-packages branch on activate: a plugin ships its libraries in its own vendor/ (specs/plugin_own_vendor.md)
  * @version 1.8 - `remover_declared`: which plugins on disk declare a host_remover, and ?installer_request= also
@@ -189,44 +193,7 @@ function admin_plugins_logic(array $input): LogicResult {
 				$plugin_manager = new PluginManager();
 				$result = $plugin_manager->sync(array('judge_found' => true));
 
-				$parts = [];
-				if (!empty($result['added'])) {
-					$parts[] = count($result['added']) . ' new plugin(s) discovered';
-				}
-				if (!empty($result['updated'])) {
-					$parts[] = count($result['updated']) . ' plugin(s) updated';
-				}
-				if (!empty($result['table_messages'])) {
-					$parts[] = count($result['table_messages']) . ' table change(s)';
-				}
-				$applied = count(array_filter($result['migrations_run'] ?? [], function ($m) { return $m['outcome'] === 'applied'; }));
-				if ($applied) {
-					$parts[] = $applied . ' migration(s) applied';
-				}
-				if (!empty($result['deletion_rule_messages'])) {
-					$parts[] = count($result['deletion_rule_messages']) . ' deletion-rule notice(s)';
-				}
-
-				if (empty($parts)) {
-					$message = 'Sync complete. Everything is up to date.';
-				} else {
-					$message = 'Sync complete: ' . implode(', ', $parts) . '.';
-				}
-				if (!empty($result['table_messages'])) {
-					$message .= '<br><small>' . htmlspecialchars(implode('; ', $result['table_messages'])) . '</small>';
-				}
-				if (!empty($result['migration_messages'])) {
-					$message .= '<br><small>Migrations: ' . htmlspecialchars(implode('; ', $result['migration_messages'])) . '</small>';
-				}
-				if (!empty($result['warnings'])) {
-					$message .= '<br><strong>Needs attention:</strong> ' . htmlspecialchars(implode('; ', $result['warnings']));
-					$message_type = 'warning';
-				}
-				if (!empty($result['deletion_rule_messages'])) {
-					$message .= '<br><small>Deletion rules: ' . htmlspecialchars(implode('; ', $result['deletion_rule_messages'])) . '</small>';
-				}
-				// A clash to fix outranks "Sync complete".
-				$message_type = empty($result['warnings']) ? 'success' : 'warning';
+				list($message, $message_type) = admin_plugins_sync_message($result);
 			} catch (Exception $e) {
 				$message = 'Sync failed: ' . htmlspecialchars($e->getMessage());
 				$message_type = 'danger';
@@ -385,6 +352,16 @@ function admin_plugins_logic(array $input): LogicResult {
 		}
 	}
 
+	// A removal root has finished since: the row remembers it, so files put
+	// back later are never offered for removal again.
+	try {
+		SystemBase::server_initiated_write(function () {
+			PluginManager::getInstance()->recordFinishedRemovals();
+		});
+	} catch (Throwable $e) {
+		error_log('admin_plugins_logic: a finished removal could not be noted on its plugin\'s row: ' . $e->getMessage());
+	}
+
 	// Get all plugins with their status
 	$plugins = MultiPlugin::get_all_plugins_with_status();
 
@@ -469,9 +446,8 @@ function admin_plugins_logic(array $input): LogicResult {
 	}
 
 	// Which plugins on disk declare a host_remover (plugin_host_removal.md D7):
-	// the host setup line says so, and an uninstalled plugin whose removal
-	// failed offers Run removal again only when there is a remover to run. A
-	// manifest read per plugin directory; nothing is run.
+	// the host setup line says so. A manifest read per plugin directory;
+	// nothing is run.
 	$remover_declared = array();
 	$plugins_dir = PathHelper::getAbsolutePath('plugins');
 	foreach (glob($plugins_dir . '/*/plugin.json') ?: array() as $manifest_path) {
@@ -480,11 +456,12 @@ function admin_plugins_logic(array $input): LogicResult {
 	}
 
 	// Run setup again posts to plugin_installer_run, Run removal again to
-	// plugin_remover_run, and each comes back here with the request's id. Only
-	// those two kinds are shown from the URL.
+	// plugin_remover_run, and each comes back here with the request's id, as an
+	// uninstalled plugin's transcript link does. Only the kinds those name are
+	// shown from the URL.
 	if ($root_request_id === '' && !empty($input['installer_request'])) {
 		$status = RootRequest::status((string)$input['installer_request']);
-		if ($status['kind'] === 'run_plugin_installer' || $status['kind'] === 'run_plugin_remover') {
+		if (in_array($status['kind'], array('run_plugin_installer', 'run_plugin_remover', 'remove_plugin'), true)) {
 			$root_request_id = $status['id'];
 		}
 	}
@@ -506,4 +483,60 @@ function admin_plugins_logic(array $input): LogicResult {
 		'root_actor_notice' => AdminPage::root_actor_notice()
 	));
 }
+
+/**
+ * What Sync with Filesystem did, for the page: array(html, alert type). Only a
+ * sync with nothing to fix is green.
+ *
+ * @param array $result PluginManager::sync()'s answer
+ */
+function admin_plugins_sync_message(array $result): array {
+	$parts = [];
+	if (!empty($result['added'])) {
+		$parts[] = count($result['added']) . ' new plugin(s) discovered';
+	}
+	if (!empty($result['updated'])) {
+		$parts[] = count($result['updated']) . ' plugin(s) updated';
+	}
+	if (!empty($result['table_messages'])) {
+		$parts[] = count($result['table_messages']) . ' table change(s)';
+	}
+	$applied = count(array_filter($result['migrations_run'] ?? [], function ($m) { return $m['outcome'] === 'applied'; }));
+	if ($applied) {
+		$parts[] = $applied . ' migration(s) applied';
+	}
+	if (!empty($result['deletion_rule_messages'])) {
+		$parts[] = count($result['deletion_rule_messages']) . ' deletion-rule notice(s)';
+	}
+
+	// A migration that failed is not 'up to date': it runs again at
+	// the next sync, and until then the plugin works on old data.
+	$failed = count(array_filter($result['migrations_run'] ?? [], function ($m) { return $m['outcome'] === 'failed'; }));
+	if ($failed) {
+		$result['warnings'][] = $failed . ' migration(s) failed; each is tried again at the next sync';
+	}
+
+	if (empty($parts) && $failed) {
+		$message = 'Sync finished.';
+	} elseif (empty($parts)) {
+		$message = 'Sync complete. Everything is up to date.';
+	} else {
+		$message = 'Sync complete: ' . implode(', ', $parts) . '.';
+	}
+	if (!empty($result['table_messages'])) {
+		$message .= '<br><small>' . htmlspecialchars(implode('; ', $result['table_messages'])) . '</small>';
+	}
+	if (!empty($result['migration_messages'])) {
+		$message .= '<br><small>Migrations: ' . htmlspecialchars(implode('; ', $result['migration_messages'])) . '</small>';
+	}
+	if (!empty($result['warnings'])) {
+		$message .= '<br><strong>Needs attention:</strong> ' . htmlspecialchars(implode('; ', $result['warnings']));
+	}
+	if (!empty($result['deletion_rule_messages'])) {
+		$message .= '<br><small>Deletion rules: ' . htmlspecialchars(implode('; ', $result['deletion_rule_messages'])) . '</small>';
+	}
+	// A clash to fix outranks "Sync complete".
+	return array($message, empty($result['warnings']) ? 'success' : 'warning');
+}
+
 ?>

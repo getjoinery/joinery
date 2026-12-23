@@ -94,7 +94,8 @@ function event_waiting_list_logic(array $input): LogicResult {
 				if(!empty($_POST['usr_nickname'])){
 					$user->set('usr_nickname', $_POST['usr_nickname']);
 				}
-				$user->set('usr_timezone', $_POST['usr_timezone'] ?? '');
+				// A name nobody knows leaves the site's own zone, which CreateNew() gave.
+				$user->set('usr_timezone', LibraryFunctions::time_zone_name($_POST['usr_timezone'] ?? '') ?: $user->get('usr_timezone'));
 				$user->prepare();
 				$user->save();
 

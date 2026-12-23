@@ -55,11 +55,22 @@ function device_edit_logic(array $input): LogicResult{
 				$device_name = 'user'.$user->key . '-' . $device_name;
 			}
 
-			$device->set('sdd_timezone', strip_tags($_POST['sdd_timezone']));
+			// What was not sent stays as it is: the form leaves out what the member
+			// may not change today, and the app may send the name alone.
 			$device->set('sdd_device_name', $device_name);
-			$device->set('sdd_allow_device_edits', $_POST['sdd_allow_device_edits']);
-			$can_log = SubscriptionTier::getUserFeature($user->key, 'dns_filtering_scrolldaddy_query_logging', false);
-			$device->set('sdd_log_queries', $can_log && isset($_POST['sdd_log_queries']) && $_POST['sdd_log_queries'] === '1');
+			$timezone = strip_tags((string)($_POST['sdd_timezone'] ?? ''));
+			if($timezone !== ''){
+				$device->set('sdd_timezone', $timezone);
+			}
+			if(isset($_POST['sdd_allow_device_edits'])){
+				$device->set('sdd_allow_device_edits', $_POST['sdd_allow_device_edits']);
+			}
+			if(!SubscriptionTier::getUserFeature($user->key, 'dns_filtering_scrolldaddy_query_logging', false)){
+				$device->set('sdd_log_queries', false);
+			}
+			elseif(isset($_POST['sdd_log_queries'])){
+				$device->set('sdd_log_queries', (string)$_POST['sdd_log_queries'] === '1');
+			}
 			$device->prepare();
 			$device->save();
 

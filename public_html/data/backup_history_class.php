@@ -14,6 +14,7 @@
  * backups have been failing for a month looks identical to a healthy one if only
  * successes are written down.
  *
+ * @version 1.14 - kept_offsite(): every run of one profile still in backup storage, as plain columns, for retention
  * @version 1.13 - the update time is stamped on every save (stamp_on_save)
  * @version 1.11 - held_until(): when object lock lets this run's objects be deleted (F8)
  * @version 1.10 - bkh_remote_space_id: the management node's storage space a brokered run went to
@@ -286,6 +287,40 @@ class BackupHistory extends SystemBase {
 			return $row;
 		}
 		return null;
+	}
+
+	/**
+	 * Every run of one profile that is still in backup storage, newest first,
+	 * as plain columns: id, chain_id, target_id, start_time, verify_outcome,
+	 * surplus_time, and index_keys (the bucket keys of its offloaded-files
+	 * indexes). All of them, and in one read: retention that sees only the
+	 * newest rows deletes nothing older, and an index it does not see names
+	 * files it would let go. Columns, not models: a site that backs up hourly
+	 * keeps tens of thousands. The runs are the ones the collection's outcome
+	 * 'success', offsite and deleted FALSE options select.
+	 *
+	 * @param bool|null $chained only chain runs, only standalone ones, or both
+	 */
+	public static function kept_offsite(string $slug, string $profile, ?bool $chained = null): array {
+		$sql = "SELECT bkh_backup_history_id AS id, bkh_chain_id AS chain_id, bkh_bkt_backup_target_id AS target_id,
+				bkh_start_time AS start_time, bkh_verify_outcome AS verify_outcome, bkh_surplus_time AS surplus_time,
+				jsonb_path_query_array(bkh_artifacts, 'strict $.** ? (@.kind == \"objects\").key', '{}', true) AS index_keys
+			FROM bkh_backup_history
+			WHERE bkh_outcome = 'success' AND bkh_upload_time IS NOT NULL AND bkh_delete_time IS NULL AND bkh_slug = ?";
+		$sql .= BackupProfile::normalize($profile) === BackupProfile::SITE
+			? " AND (bkh_profile = ? OR bkh_profile IS NULL)" : " AND bkh_profile = ?";
+		if ($chained !== null) {
+			$sql .= $chained ? " AND bkh_chain_id IS NOT NULL" : " AND bkh_chain_id IS NULL";
+		}
+		$q = DbConnector::get_instance()->get_db_link()->prepare($sql . " ORDER BY bkh_start_time DESC, bkh_backup_history_id DESC");
+		$q->execute(array($slug, BackupProfile::normalize($profile)));
+		$rows = array();
+		while ($r = $q->fetch(PDO::FETCH_ASSOC)) {
+			$keys = json_decode((string)$r['index_keys'], true);
+			$r['index_keys'] = is_array($keys) ? array_values(array_filter($keys, function ($k) { return is_string($k) && $k !== ''; })) : array();
+			$rows[] = $r;
+		}
+		return $rows;
 	}
 
 	/**

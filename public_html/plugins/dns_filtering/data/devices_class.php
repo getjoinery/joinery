@@ -62,7 +62,7 @@ class SdDevice extends SystemBase {
 		$device->set('sdd_device_type', $device_type);
 		$device->set('sdd_device_name', $device_name);
 		$device->set('sdd_resolver_uid', $resolver_uid);
-		$device->set('sdd_activate_time', 'now()');
+		$device->set('sdd_activate_time', gmdate('Y-m-d H:i:s'));
 
 		$device->prepare();
 		$device->save();
@@ -71,6 +71,32 @@ class SdDevice extends SystemBase {
 		SdScheduledBlock::getOrCreateAlwaysOnBlock($device->key);
 
 		return $device;
+	}
+
+	/**
+	 * A schedule runs by the time zone on its own row, which is its device's. So
+	 * saving a device gives its zone to its schedules, in the same transaction.
+	 */
+	function save($debug=false){
+		$db = DbConnector::get_instance()->get_db_link();
+		$own = !$db->inTransaction();
+		if($own){ $db->beginTransaction(); }
+		try{
+			$result = parent::save($debug);
+			$zone = (string)$this->get('sdd_timezone');
+			foreach(($zone !== '' ? new MultiSdScheduledBlock(['device_id' => $this->key]) : array()) as $block){
+				if($block->get('sdb_schedule_start') && $block->get('sdb_schedule_timezone') !== $zone){
+					$block->set('sdb_schedule_timezone', $zone);
+					$block->save();
+				}
+			}
+			if($own){ $db->commit(); }
+			return $result;
+		}
+		catch(Throwable $e){
+			if($own && $db->inTransaction()){ $db->rollBack(); }
+			throw $e;
+		}
 	}
 
 	// No external activation needed - devices are always active once created
@@ -84,36 +110,23 @@ class SdDevice extends SystemBase {
 
 	// Sunday-only impulse-lock for the recovery audience: prevents a user from
 	// removing their own filters at 2am. Opt out via sdd_allow_device_edits.
-	// Edits are permitted today if the device was just created or just activated.
+	// Edits are also permitted for 24 hours after the device is created or activated.
 	function are_filters_editable(){
 		if($this->get('sdd_allow_device_edits')){
 			return true;
 		}
 
-		if($this->get('sdd_activate_time')){
-			$current_timestamp = time();
-			$future_24_hours = $current_timestamp + (24 * 60 * 60);
-			if($this->get('sdd_activate_time') > $current_timestamp && $this->get('sdd_activate_time') <= $future_24_hours){
+		foreach(array('sdd_create_time', 'sdd_activate_time') as $column){
+			if($this->get($column) && time() - strtotime($this->get($column) . ' UTC') < 24 * 60 * 60){
 				return true;
 			}
 		}
 
-		if(date('Y-m-d', strtotime($this->get('sdd_create_time'))) === date("Y-m-d")){
-			return true;
-		}
-
 		$weekday = 'Sunday';
-		if($this->get('sdd_timezone')){
-			$timezone = $this->get('sdd_timezone');
-		}
-		else{
-			$timezone = 'America/New_York';
-		}
-
-		date_default_timezone_set($timezone);
+		$timezone = LibraryFunctions::time_zone_name($this->get('sdd_timezone')) ?: 'America/New_York';
 
 		$weekday = strtolower($weekday);
-		$currentDay = strtolower(date('l'));
+		$currentDay = strtolower((new DateTime('now', LibraryFunctions::time_zone($timezone)))->format('l'));
 		return $weekday === $currentDay;
 	}
 

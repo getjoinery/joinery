@@ -220,7 +220,7 @@ Mechanics worth knowing: the API *reads* the session and releases the session lo
 
 **Forward rule:** new features expose their logic as API actions (`_logic_descriptor()` opt-in) and page JavaScript calls `/api/v1` with this credential. `/ajax/` is legacy — no new endpoints there; existing ones migrate opportunistically when touched.
 
-**Provider webhooks are the one standing exception to the forward rule.** The rule exists because `/api/v1` authenticates with a session or API-key credential — and payment-provider webhooks can't carry one: they are machine-to-machine calls authenticated by payload signature (Stripe signature header, PayPal verification API, Apple signed JWS, Google OIDC bearer), with no session or CSRF. Provider webhooks therefore live in `plugins/store/ajax/` — `stripe_webhook.php`, `paypal_subscription_webhook.php`, `app_store_webhook.php`, `play_rtdn_webhook.php` — each verifying its signature before touching any state and using `WebhookLog` for idempotency.
+**Provider webhooks are the one standing exception to the forward rule.** The rule exists because `/api/v1` authenticates with a session or API-key credential — and payment-provider webhooks can't carry one: they are machine-to-machine calls authenticated by payload signature (Stripe signature header, PayPal verification API, Apple signed JWS, Google OIDC bearer), with no session or CSRF. Provider webhooks therefore live in `plugins/store/ajax/` — `stripe_webhook.php`, `paypal_subscription_webhook.php`, `app_store_webhook.php`, `play_rtdn_webhook.php` — each verifying its signature before touching any state and using `WebhookLog` for idempotency. An event whose handling failed is answered 500 and is not counted as seen, so the provider sends it again.
 
 ### Key Properties
 
@@ -1154,6 +1154,9 @@ Request logs and error messages use the full namespaced name (e.g. `action dns_f
 
 ### Available Actions
 
+The actions most used from outside. `GET /api/v1/actions` lists every action the site offers, with its
+inputs. A plugin's action is named `{plugin}/{action}` and answers while that plugin is active.
+
 | Action | Description | Session |
 |--------|------------|---------|
 | `register` | Register a new user account | No |
@@ -1164,44 +1167,44 @@ Request logs and error messages use the full namespaced name (e.g. `action dns_f
 | `password_reset_dns_cancel` | Stop a waiting DNS account recovery, by the mailed code or, signed in, by `wait_id` | No |
 | `dns_recovery_status` | Whether a DNS account recovery of the caller's account is waiting; `action=cancel` stops it | Yes |
 | `recovery_review` | What a DNS account recovery changed on the caller's account; `action=mine` or `not_mine` is the earlier holder's answer, from a browser session in which a passkey older than the recovery was confirmed | Yes |
-| `password_set` | Set password on first login | No |
+| `password_set` | Set a first password, for a signed-in account that has none | Yes |
 | `password_edit` | Change password (logged in) | Yes |
 | `change_password_required` | Forced password change | Yes |
 | `contact_preferences` | Update contact preferences | Yes |
 | `account_edit` | Update profile fields | Yes |
 | `address_edit` | Update address | Yes |
 | `phone_numbers_edit` | Update phone numbers | Yes |
-| `change_tier` | Change subscription tier | Yes |
+| `store/change_tier` | Change subscription tier; `product_version_id` names the price, and is required when the product is sold at more than one | Yes |
 | `survey` | Submit survey response | Yes |
-| `booking` | Book an appointment | Yes |
-| `cart` | Add item to cart | Yes |
-| `cart_clear` | Clear cart | Yes |
-| `event_register` | Register for an event | Yes |
-| `event_withdraw` | Withdraw from event | Yes |
-| `event_waiting_list` | Join event waiting list | Yes |
-| `event_sessions` | Select event sessions | Yes |
-| `event_sessions_course` | Select course sessions | Yes |
-| `orders_recurring_action` | Recurring order action | Yes |
+| `bookings/booking_slots` | The open times of a booking type (`slug`) between `start` and `end`, in UTC. It books nothing: a booking is made on its page | No |
+| `store/cart` | The caller's cart; `r` takes out the line at that position, `rc` a coupon. It adds nothing | Yes |
+| `store/cart_clear` | Clear cart | Yes |
+| `event_manager/event_register` | Where to register for an event: `is_registered`, `tier_locked`, `registration_message` and `register_urls` (`label`, `link`). It registers no one; a recurring event needs `instance_date`, and without it `redirect` is the next date's page | Yes |
+| `event_manager/event_withdraw` | Withdraw from event | Yes |
+| `event_manager/event_waiting_list` | Join event waiting list, signed in or as a guest | No |
+| `event_manager/event_sessions` | The sessions of an event the caller is registered for; anyone else gets `error_message` | Yes |
+| `event_manager/event_sessions_course` | One session of such an event, by `session_number` | Yes |
+| `store/orders_recurring_action` | Recurring order action | Yes |
 | `passkey_login_options` | Begin passwordless passkey sign-in (WebAuthn request options) | No |
 | `passkey_login_verify` | Complete passkey sign-in and establish the browser session | No |
-| `passkey_register_options` | Begin passkey enrollment (WebAuthn creation options); requires a recent step-up once ≥1 passkey exists | Yes |
+| `passkey_register_options` | Begin passkey enrollment (WebAuthn creation options); requires a recent step-up when the account has a passkey or another second factor, and the current password for a first passkey on an account that has one | Yes |
 | `passkey_register_verify` | Complete passkey enrollment and persist the new credential | Yes |
 | `passkey_stepup_options` | Begin passkey step-up confirmation (WebAuthn request options scoped to the current user) | Yes |
 | `passkey_stepup_verify` | Complete passkey step-up confirmation, marking the session recently re-verified | Yes |
 | `passkey_rename` | Rename an enrolled passkey | Yes |
 | `passkey_revoke` | Revoke an enrolled passkey (a consumer's unlocker floor may veto) | Yes |
 | `vault_setup_options` | Begin Sealed Vault setup (WebAuthn PRF request options); requires an existing account password | Yes |
-| `vault_setup_verify` | Complete vault setup: keypair, recovery codes, optional passphrase, open the unlock window | Yes |
+| `vault_setup_verify` | Complete vault setup: keypair, recovery codes, open the unlock window | Yes |
 | `vault_status` | Report the current user's vault setup/unlock status and enrolled unlockers | Yes |
 | `vault_unlock_options` | Begin unlocking the vault with a passkey (userVerification required) | Yes |
 | `vault_unlock_passkey` | Complete unlocking the vault with a passkey | Yes |
 | `vault_unlock_recovery` | Unlock the vault with a one-time recovery code | Yes |
 | `vault_unlock_passphrase` | Unlock the vault with the enrolled passphrase | Yes |
 | `vault_lock` | Explicitly lock the vault for the current session | Yes |
-| `vault_add_passkey_options` | Begin adding a vault wrapping for another PRF-capable passkey; vault must be unlocked | Yes |
+| `vault_add_passkey_options` | Begin adding a vault wrapping for another PRF-capable passkey; the verify step takes a fresh unlocker | Yes |
 | `vault_add_passkey_verify` | Complete adding a vault wrapping for another PRF-capable passkey | Yes |
-| `vault_regenerate_codes` | Invalidate all recovery codes and issue a fresh set; requires step-up and an unlocked vault | Yes |
-| `vault_passphrase_enroll` | Enroll (or replace) the optional vault passphrase; requires step-up and an unlocked vault | Yes |
+| `vault_regenerate_codes` | Invalidate all recovery codes and issue a fresh set; requires a recent step-up and a fresh unlocker in the same request | Yes |
+| `vault_passphrase_enroll` | Enroll or replace the vault passphrase, for an account whose passkeys cannot hold a key; requires a recent step-up and a fresh unlocker in the same request | Yes |
 | `vault_passphrase_remove` | Remove the vault passphrase; requires a recent step-up | Yes |
 | `vault_rotate_options` | Begin vault key rotation (WebAuthn PRF request options) | Yes |
 | `vault_rotate_verify` | Complete vault key rotation: fresh keypair, consumer re-seal, recovery codes replaced | Yes |
@@ -1289,7 +1292,7 @@ Returns a list of all available actions with descriptions. Useful for API consum
             "input": null,
             "has_form": true
         },
-        "event_withdraw": {
+        "event_manager/event_withdraw": {
             "description": "Withdraw the current user from an event registration.",
             "requires_session": true,
             "input": {
@@ -1407,7 +1410,7 @@ Nested paths mirror subdirectories: `includes/management_api/backups/list_handle
 
 ### Writes? Not here.
 
-The management API is permanently read-only. Mutating operations (backups, restores, upgrades, installs, deletions) stay on SSH — SSH is the more deliberate transport for state changes, and a compromised read-only key cannot do damage. If you find yourself wanting to add a write endpoint, extend SSH instead.
+The management API is permanently read-only, so a stolen key cannot change a site. An operation that changes a node (a backup, a restore, an upgrade, a deletion) is a primitive its own agent runs: see [Adding a New Job Type](../plugins/server_manager/docs/overview.md#adding-a-new-job-type).
 
 ## Error Types
 

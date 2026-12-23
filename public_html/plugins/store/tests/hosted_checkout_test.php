@@ -19,7 +19,9 @@
  *   - the webhook completes it for a buyer who never comes back (B146), and
  *     the buyer's later return shows the receipt and empties the cart;
  *   - a refusal after payment keeps the order in error (B145);
- *   - the PayPal button records through store/checkout_record_paypal.
+ *   - the PayPal button records through store/checkout_record_paypal;
+ *   - an event that filled up, or a limited product that sold out, while the
+ *     buyer was paying: they keep it, and the operator is told once.
  *
  * Stripe is a stand-in through _cart_charge_gateway(); nothing reaches Stripe
  * or PayPal.
@@ -45,6 +47,9 @@ $run_id = substr(md5(uniqid('hco', true)), 0, 8);
 class HcoStripe extends StripeHelper {
 	public $made = array();
 	public $paid_by = array();
+	/** Accounts a customer was made for, and the customer Stripe's page made. */
+	public $customers_made = array();
+	public $page_customer = null;
 	public function __construct() { $this->test_mode = true; }
 	public function build_checkout_item_array($cart, $existing_billing_user) {
 		return array('client_reference_id' => $existing_billing_user ? $existing_billing_user->key : null);
@@ -60,10 +65,16 @@ class HcoStripe extends StripeHelper {
 			'id' => $id, 'object' => 'checkout.session', 'payment_status' => 'paid',
 			'client_reference_id' => $this->made[$id]['client_reference_id'] ?? null,
 			'payment_intent' => 'pi_' . $id, 'subscription' => null, 'amount_total' => 2000,
+			'customer' => $this->page_customer,
 		));
 	}
 	public function validate_session_id($session_id) { return $this->session($session_id); }
-	public function get_or_create_stripe_customer($user) { return 'cus_hco'; }
+	public function settle_account(): void {}
+	public function get_or_create_stripe_customer($user) {
+		$recorded = $this->read_customer_id($user);
+		if (!$recorded) $this->customers_made[] = (int)$user->key;
+		return $recorded ?: 'cus_hco';
+	}
 }
 
 $admin = make_user('HcoAdmin' . $run_id, 10);
@@ -269,6 +280,35 @@ check((int)($_SESSION['usr_user_id'] ?? 0) === (int)hco_order($sid)->get('ord_us
 	'and signs the guest into the account the checkout made for them (R1)');
 
 // ===========================================================================
+section('The customer Stripe\'s page made is the account\'s');
+// ===========================================================================
+foreach (array('return', 'webhook') as $way) {
+	hco_cart('cu' . $way, 'hcosessF' . $way . $run_id);
+	list($result, $messages, $sid) = hco_start($stripe);
+	$stripe->page_customer = 'cus_page_' . $way . '_' . $run_id;
+	$stripe->customers_made = array();
+	if ($way === 'return') {
+		hco_request('GET', array('session_id' => $sid), array());
+	} else {
+		SystemBase::$allow_get_mutation = true;
+		hco_session('hcoWebhook' . $run_id);
+		Order::with_payment_lock($sid, function () use ($stripe, $sid) { return cart_charge_complete_from_webhook($stripe->session($sid)); });
+		SystemBase::$allow_get_mutation = false;
+	}
+	$order = hco_order($sid);
+	$buyer = $order ? new User((int)$order->get('ord_usr_user_id'), TRUE) : null;
+	check($buyer && $stripe->read_customer_id($buyer) === $stripe->page_customer && $stripe->customers_made === array(),
+		'by the ' . $way . ': recorded for the account, and no second one made', $buyer ? (string)$stripe->read_customer_id($buyer) : 'no order');
+}
+$stripe->page_customer = null;
+hco_cart('cunone', 'hcosessG' . $run_id);
+list($result, $messages, $sid) = hco_start($stripe);
+$stripe->customers_made = array();
+hco_request('GET', array('session_id' => $sid), array());
+$order = hco_order($sid);
+check($order && $stripe->customers_made === array((int)$order->get('ord_usr_user_id')), 'a payment Stripe made no customer for has one made');
+
+// ===========================================================================
 section('B145: a refusal after payment');
 // ===========================================================================
 $email = hco_cart('rf', 'hcosessD' . $run_id);
@@ -315,6 +355,9 @@ $GLOBALS['hco_paypal_refs'][] = $custom_id;
 class HcoPaypal extends PaypalHelper {
 	public $payment;
 	public function validatePayment($id) { return $this->payment; }
+	/** The HTTP status and body a subscription is read back with. */
+	public $answer = array(503, '', '');
+	protected function get(string $path): array { return $this->answer; }
 }
 $paypal = new HcoPaypal();
 $paypal_id = 'PPHCO' . strtoupper($run_id);
@@ -327,6 +370,115 @@ foreach (new MultiOrder(array('ord_paypal_order_id' => $paypal_id)) as $o) { $pp
 check($result->redirect === StoreAddress::get('cart', 'confirm') && $pp_order && (int)$pp_order->get('ord_status') === Order::STATUS_ERROR
 	&& strpos((string)$pp_order->get('ord_error'), 'amount paid') !== false,
 	'a PayPal payment of the wrong amount is kept as an order in error, not lost (R3)', $pp_order ? (string)$pp_order->get('ord_error') : $messages);
+foreach (array('PayPal down' => array(503, '', ''), 'an answer with no status' => array(200, '{}', ''), 'one PayPal does not know' => array(404, '{"name":"RESOURCE_NOT_FOUND"}', '')) as $what => $answer) {
+	$paypal->answer = $answer;
+	list($result, $messages) = hco_request('GET', array('subscription' => '1', 'paypal_subscription_id' => 'I-HCO' . strtoupper($run_id)), array());
+	check($result->redirect === StoreAddress::get('cart', 'checkout') && strpos($messages, 'could not be verified') !== false,
+		"a subscription's return with $what: the buyer is told it could not be verified", $messages . ' ' . (string)$result->redirect);
+}
+
+// ===========================================================================
+section('Two hosted payments for the last one of a product');
+// ===========================================================================
+harness_set_setting_mem('defaultemail', 'operator_' . $run_id . '@example.com');
+$mailed = array();
+EmailSender::$capture = function ($template, $to, $vars) use (&$mailed, $run_id) {
+	if ($to === 'operator_' . $run_id . '@example.com') { $mailed[] = ($vars['subject'] ?? '') . ' / ' . ($vars['body'] ?? ''); }
+	return true;
+};
+$ticket = new Product($product_id, TRUE);
+$limit = (int)$ticket->get_number_purchased() + 1;
+$ticket->set('pro_max_purchase_count', $limit);
+$ticket->save();
+$paying = array();
+foreach (array('last', 'over') as $which) {
+	hco_cart($which, 'hcosessLimit' . $which . $run_id);
+	list($result, $messages, $paying[$which]) = hco_start($stripe);
+}
+hco_session('hcosessLimitOther' . $run_id);
+hco_request('GET', array('session_id' => $paying['last']), array());
+$order = hco_order($paying['last']);
+check($order && hco_lines($order) === 1 && $mailed === array() && !$order->get('ord_error'), 'the one who takes exactly the last one is not reported',
+	json_encode($mailed) . ' ' . ($order ? $order->get('ord_error') : 'no order'));
+hco_request('GET', array('session_id' => $paying['over']), array());
+hco_request('GET', array('session_id' => $paying['over']), array());
+$order = hco_order($paying['over']);
+$said = $ticket->get('pro_name') . ' is over its limit: ' . ($limit + 1) . ' sold, limit ' . $limit . '.';
+check($order && (int)$order->get('ord_status') === Order::STATUS_PAID && hco_lines($order) === 1, 'the next has paid too, and keeps it', $order ? (string)$order->get('ord_status') : 'no order');
+check(count($mailed) === 1 && strpos($mailed[0], $said) !== false && strpos($mailed[0], 'Order #' . $order->key) !== false, 'the operator is told, once', json_encode($mailed));
+check((string)$order->get('ord_error') === $said, 'and the order says so', (string)$order->get('ord_error'));
+$ticket->set('pro_max_purchase_count', 0);
+$ticket->save();
+
+// ===========================================================================
+section('An event that filled up while the buyer was paying');
+// ===========================================================================
+if (!PluginHelper::isPluginActive('event_manager')) {
+	harness_skip('event_manager active', 'the plugin is inactive on this deployment');
+} else {
+	$registrants = function ($event) {
+		$ids = array();
+		foreach (new MultiEventRegistrant(array('event_id' => $event->key)) as $r) { $ids[(int)$r->get('evr_usr_user_id')] = (int)$r->key; }
+		return $ids;
+	};
+	foreach (array('the return', 'the webhook, then the return', 'PayPal', 'the return, with room') as $n => $way) {
+		$event = new Event(NULL);
+		foreach (array('evt_name' => harness_fixture_name('HCO Event ' . $n), 'evt_start_time' => gmdate('Y-m-d H:i:s', time() + 86400),
+			'evt_end_time' => gmdate('Y-m-d H:i:s', time() + 90000), 'evt_status' => Event::STATUS_ACTIVE,
+			'evt_visibility' => Event::VISIBILITY_PUBLIC, 'evt_max_signups' => $way === 'the return, with room' ? 2 : 1) as $field => $value) { $event->set($field, $value); }
+		$event->save();
+		$event->load();
+		harness_register_row('evt_events', 'evt_event_id', $event->key);
+		$ticket->set('pro_fulfillment_provider', 'event_registration');
+		$ticket->set('pro_fulfillment_ref', $event->key);
+		$ticket->save();
+
+		hco_cart('full' . $n, 'hcosessFull' . $n . $run_id);
+		if ($way === 'PayPal') {
+			$recorded = harness_call_logic('plugins/store/logic/checkout_record_paypal_logic.php', 'checkout_record_paypal_logic', array('cart_cs' => ShoppingCart::current()->get_hash()), 'POST');
+			$GLOBALS['hco_paypal_refs'][] = $custom_id = (string)($recorded->data['custom_id'] ?? '');
+			$get = array('id' => 'PPHCOFULL' . strtoupper($run_id));
+			$paypal->payment = array('status' => 'COMPLETED', 'purchase_units' => array(array('custom_id' => $custom_id, 'amount' => array('value' => '20.00', 'currency_code' => 'USD'))));
+		} else {
+			list($result, $messages, $sid) = hco_start($stripe);
+			$get = array('session_id' => $sid);
+		}
+		$event->add_registrant(make_user('HcoFirst' . $n . $run_id)->key);
+
+		$mailed = array();
+		if ($way === 'the webhook, then the return') {
+			SystemBase::$allow_get_mutation = true;
+			Order::with_payment_lock($sid, function () use ($stripe, $sid) { return cart_charge_complete_from_webhook($stripe->session($sid)); });
+			SystemBase::$allow_get_mutation = false;
+		}
+		hco_request('GET', $get, array());
+		hco_request('GET', $get, array());
+		$seated = $registrants($event);
+		foreach ($seated as $registrant_id) { harness_register_row('evr_event_registrants', 'evr_event_registrant_id', $registrant_id); }
+		$order = null;
+		if ($way === 'PayPal') {
+			foreach (new MultiOrder(array('ord_paypal_order_id' => $get['id'])) as $o) { $order = $o; }
+			if ($order) {
+				harness_register_row('ord_orders', 'ord_order_id', $order->key);
+				foreach (new MultiOrderItem(array('odi_ord_order_id' => $order->key)) as $item) { harness_register_row('odi_order_items', 'odi_order_item_id', $item->key); }
+				harness_register_user(new User((int)$order->get('ord_usr_user_id'), TRUE));
+			}
+		} else {
+			$order = hco_order($sid);
+		}
+		check($order && (int)$order->get('ord_status') === Order::STATUS_PAID && isset($seated[(int)$order->get('ord_usr_user_id')]) && count($seated) === 2,
+			$way . ': the buyer has paid and has the place', json_encode($seated) . ' ' . ($order ? $order->get('ord_status') : 'no order'));
+		if ($way === 'the return, with room') {
+			check($mailed === array() && !$order->get('ord_error'), $way . ': nobody is told anything', json_encode($mailed));
+			continue;
+		}
+		$said = $event->get('evt_name') . ' is over its limit: 2 registered, 1 place.';
+		check(count($mailed) === 1 && strpos($mailed[0], $said) !== false && strpos($mailed[0], 'Order #' . $order->key) !== false,
+			$way . ': the operator is told, once', json_encode($mailed));
+		check((string)$order->get('ord_error') === $said, $way . ': and the order says so', (string)$order->get('ord_error'));
+	}
+}
+EmailSender::$capture = null;
 harness_set_setting_mem('use_paypal_checkout', '0');
 
 ShoppingCart::current()->clear_cart();

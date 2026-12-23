@@ -55,6 +55,7 @@ class RecipeRunner {
         // everything one user has pending — so the previous run's decision must
         // not leak into this one's cost record.
         self::$active_resolution = null;
+        $recipe = null;
         try {
             $recipe = self::loadRecipe($run);
 
@@ -167,16 +168,17 @@ class RecipeRunner {
                 $run->saveContent();
             }
 
-        } catch (LlmProviderException $e) {
-            $run->set('rcr_status', RecipeRun::STATUS_FAILED);
-            $run->set('rcr_error', LlmProviderException::recordedError($e));
-            $run->set('rcr_completed_time', gmdate('Y-m-d H:i:s'));
-            $run->saveContent();
         } catch (Exception $e) {
+            // A failure outside the loops, which hand theirs back with their
+            // totals (finishFromResult()): no model to run on, or our own fault.
             $run->set('rcr_status', RecipeRun::STATUS_FAILED);
-            $run->set('rcr_error', $e->getMessage());
+            $run->set('rcr_error', $e instanceof LlmProviderException
+                ? LlmProviderException::recordedError($e) : $e->getMessage());
             $run->set('rcr_completed_time', gmdate('Y-m-d H:i:s'));
             $run->saveContent();
+            if ($recipe !== null) {
+                self::sendFailureEmailIfNotThrottled($recipe, $run, 'failed');
+            }
         }
     }
 

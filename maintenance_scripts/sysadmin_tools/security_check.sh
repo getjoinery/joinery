@@ -3,6 +3,11 @@
 # security_check.sh - which security fixes this machine is waiting for, looked
 # for every hour (specs/fleet_security_patching.md WP1, Q3).
 #
+# Version: 1.12 - a package list that could not be fetched is a refresh that failed (APT::Update::Error-Mode=any:
+#                by itself apt-get update answers 0 and goes on with the lists it has), so a machine that
+#                cannot reach a mirror no longer reads as freshly checked; lists_error names what did not
+#                answer, lists_at stays at the last time every list was refreshed, and lists_failing_since
+#                says since when none was
 # Version: 1.11 - the package fix runner's service keeps running when the kernel ends one of its processes
 #                for want of memory (OOMPolicy=continue): systemd's default ended the whole run with it, so a
 #                build whose test was ended left no record and began again (PHP 8.5, publishing box, 2026-12-18);
@@ -64,6 +69,11 @@
 # Docker's engine is pinned to the release series installed, so a newer series
 # is never a fix waiting: it is recorded apart (docker_series), for a person to
 # move to.
+#
+# The answer is only as new as the package lists. Lists that cannot be
+# refreshed are read as they are, and the state says so: lists_at is when every
+# list was last refreshed, lists_error what the last try met, and
+# lists_failing_since when the tries began to fail.
 #
 # Each package waiting is recorded with its installed and candidate versions,
 # when it was first seen waiting, and marked critical when it is something a
@@ -341,7 +351,7 @@ state_save() {
     local tmp k
     mkdir -p "$STATE_DIR" && chmod 755 "$STATE_DIR"
     tmp="$(mktemp "${STATE_DIR}/.state.XXXXXX")" || return 1
-    for k in installed_at checked_at checked_ok_at check check_error lists_at lists_error pending critical packages \
+    for k in installed_at checked_at checked_ok_at check check_error lists_at lists_error lists_failing_since pending critical packages \
              at_once_at at_once_outcome at_once_refresh_at docker_series; do
         printf '%s=%s\n' "$k" "${S[$k]:-}" >> "$tmp"
     done
@@ -352,6 +362,7 @@ lists_mtime() {
     find "$LISTS_DIR" -maxdepth 1 -type f -name '*_Packages*' -printf '%T@\n' 2> /dev/null | sort -n | tail -1 | cut -d. -f1
 }
 
+lists_failed_before="${S[lists_error]:-}"
 S[checked_at]="$(now)"; S[check_error]=""; S[lists_error]=""
 # Package fixes ahead of Ubuntu, before anything is simulated: the ones this
 # release names are placed and pinned (a fetch that failed last hour is tried
@@ -373,18 +384,25 @@ if [ -z "$TROOT" ] && [ -f "$PACKAGE_FIXES" ]; then
 fi
 # When the lists were last fetched: this check's own last refresh, or the
 # newest list file. A list unchanged on the mirror keeps its old date, so the
-# files alone would make fresh lists look old.
+# files alone would make fresh lists look old. After a refresh that failed
+# only the record counts: a mirror that did answer has new files, and they say
+# nothing of the one that did not.
 m="$(lists_mtime)"
 own="$(date -u -d "${S[lists_at]:-1970-01-01T00:00:00Z}" +%s 2> /dev/null || echo 0)"
-[ "${own:-0}" -gt "${m:-0}" ] && m="$own"
+if [ "${own:-0}" -gt "${m:-0}" ] || { [ -n "$lists_failed_before" ] && [ "${own:-0}" -gt 0 ]; }; then m="$own"; fi
 age=$(( $(date -u +%s) - ${m:-0} ))
-if [ "$age" -gt "$LISTS_MAX_AGE" ]; then
+if [ "$age" -gt "$LISTS_MAX_AGE" ] || [ -n "$lists_failed_before" ]; then
     # Never waits for another package run: a list refresh the nightly run or
     # an install holds is theirs, and the lists it leaves are as fresh.
-    if out="$(timeout --kill-after=10 "$UPDATE_TIMEOUT" apt-get update -qq -o DPkg::Lock::Timeout=0 2>&1 < /dev/null)"; then
-        m="$(date -u +%s)"
+    # Error-Mode=any: a list that could not be fetched is a failure, where apt
+    # by itself warns, keeps the old one and answers 0.
+    if out="$(timeout --kill-after=10 "$UPDATE_TIMEOUT" apt-get update -qq -o DPkg::Lock::Timeout=0 -o APT::Update::Error-Mode=any 2>&1 < /dev/null)"; then
+        m="$(date -u +%s)"; S[lists_failing_since]=""
     else
-        S[lists_error]="$(clean "the package lists were not refreshed: $(tail -1 <<< "$out")")"
+        # What did not answer, by its address, before apt's closing sentence.
+        why="$(grep -m1 'Failed to fetch' <<< "$out" || tail -1 <<< "$out")"
+        S[lists_error]="$(clean "not every package list was refreshed: $(sed 's/^[EW]: //' <<< "${why:-it did not finish in ${UPDATE_TIMEOUT} seconds}")")"
+        [ -n "${S[lists_failing_since]:-}" ] || S[lists_failing_since]="${S[checked_at]}"
     fi
 fi
 S[lists_at]="$( [ -n "$m" ] && [ "$m" -gt 0 ] && date -u -d "@${m}" +%Y-%m-%dT%H:%M:%SZ)"

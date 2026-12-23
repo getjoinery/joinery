@@ -55,3 +55,4 @@ A theme with its own blog pages keeps them at `theme/{theme}/plugins/joinery_blo
 
 - `tests/blog_wiring_test.php`: core has none of the blog; with the plugin on, the four addresses route to its views, posts and tags link under the word, the registries and menu rows are there, and the listing is offered as a homepage; with it off, nothing answers and the homepage is the welcome page.
 - `tests/blog_forwarding_test.php`: the forwarding rows for old post and feed addresses, written once, leaving an admin's row alone.
+- `tests/blog_text_test.php`: comments and names are kept as typed and escaped on every post page, and the feed is well-formed XML whatever is typed.

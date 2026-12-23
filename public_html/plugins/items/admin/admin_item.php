@@ -61,7 +61,7 @@
 	if($item->get('itm_delete_time')){
 		echo 'Status: Deleted at '.$item->get_local('itm_delete_time').'<br />';
 	}
-	else if($item->get('itm_is_published')){
+	else if($item->get('itm_published_time')){
 		echo '<strong>Published:</strong> ' . $item->get_local('itm_published_time'). '<br />';
 	}
 	else{
@@ -70,8 +70,8 @@
 	
 	echo '<strong>Link:</strong> <a href="'.$item->get_url().'">'.$item->get_url('full').'</a><br />';	
 
-	if($item->get('itm_short_description')){
-		echo '<strong>Short description:</strong> <p>'.$item->get('itm_short_description').'</p><br />';
+	if($item->get('itm_description')){
+		echo '<strong>Short description:</strong> <p>'.htmlspecialchars($item->get('itm_description')).'</p><br />';
 	}
 
 	echo '<div class="jy-ui"><iframe src="'.$item->get_url().'" class="jy-items-preview"></iframe></div>';

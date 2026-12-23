@@ -49,26 +49,6 @@ require_once(PathHelper::getIncludePath('includes/LogicResult.php'));
 		}
 	}
 
-	if(isset($input['session_number'])){
-		$session_number = (int)$input['session_number'];
-	}
-	else{
-		$session_number = $event->get_lowest_session_number();
-	}
-
-	$page_vars['session_number'] = $session_number;
-
-	$event_session = EventSession::GetBySessionNumber($event->key, $session_number);
-	$page_vars['event_session'] = $event_session;
-
-	if($event_session->get('evs_vid_video_id')){
-		$page_vars['video'] = new Video($event_session->get('evs_vid_video_id'), TRUE);
-	}
-	else{
-		$page_vars['video'] = new Video(NULL);
-	}
-
-	$session = SessionControl::get_instance();
 	$page_vars['session'] = $session;
 	$session->check_permission(0);
 	$session->set_return();
@@ -100,7 +80,33 @@ require_once(PathHelper::getIncludePath('includes/LogicResult.php'));
 		<p><strong>Your registration has expired, so you cannot access the event materials.</strong></p>
 		<p><strong><a href="'.$event->get_url().'">Register for the event here</a>.</strong></p>']);
 	}
+
+	// The session asked for by its number, or the first one.
+	$event_session = null;
+	foreach($event_sessions as $candidate){
+		if(!isset($input['session_number']) || (int)$candidate->get('evs_session_number') === (int)$input['session_number']){
+			$event_session = $candidate;
+			break;
+		}
+	}
+	if(!$event_session){
+		if($numsessions){
+			return LogicResult::not_found();
+		}
+		return LogicResult::render(['error_title' => 'No Sessions Yet',
+			'error_message' => '<p><strong>This course has no sessions yet.</strong> They appear here once they are added.</p>
+		<p><a href="'.$event->get_url().'">Back to the event</a></p>']);
+	}
+	$page_vars['session_number'] = $event_session->get('evs_session_number');
+	$page_vars['event_session'] = $event_session;
 	$event_session->record_analytic($session->get_user_id());
+
+	if($event_session->get('evs_vid_video_id')){
+		$page_vars['video'] = new Video($event_session->get('evs_vid_video_id'), TRUE);
+	}
+	else{
+		$page_vars['video'] = new Video(NULL);
+	}
 
 	// The page reads all three; a location record, or the event's own text, fills them.
 	$page_vars['location_object'] = null;

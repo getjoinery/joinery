@@ -212,7 +212,8 @@ class SiteRolloutPayload implements RolloutPayload {
 					// not greet them as "Admin" in UTC.
 					$first = self::plainWords((string)$buyer->get('usr_first_name'));
 					$last = self::plainWords((string)$buyer->get('usr_last_name'));
-					$timezone = self::plainWords((string)$buyer->get('usr_timezone'));
+					// The new server knows only the current names (_site_init.sh drops any other).
+					$timezone = LibraryFunctions::time_zone_name($buyer->get('usr_timezone'));
 				}
 			}
 		}

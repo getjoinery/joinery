@@ -19,6 +19,10 @@ class EmailTemplateError extends Exception {}
  * fill_template() has the site fill them with this same class, so every
  * getter answers as it would on the site.
  *
+ * @version 1.6 - what a loop wrote is not read as template again: a {word} or *word* in a buyer's answer or an entry's
+ *                title is text
+ * @version 1.5 - the text version reads as text (no &amp;) and keeps the address of every link
+ * @version 1.4 - a time zone by an old name is read by its current one
  * @version 1.3 - fill_template() merges the variables a plugin supplies to the template (EmailTemplateVars)
  * @version 1.2 - the unused aliases (getEmailHtml, getEmailText, getEmailSubject, is_sendable) and reset() are gone
  * @version 1.1 - filled on the site when EmailSender::$remote is set (specs/sandboxed_plugin_email.md)
@@ -206,14 +210,16 @@ class EmailTemplateRenderer {
         $values = array_merge($values, $this->template_values);
         $set_values = array();
 
-        // Inner template: expand loops, then process conditionals
-        $inner_after_loops = $this->_expand_loops($this->inner_template, $values);
+        // Inner template: expand loops, then process conditionals. What a loop
+        // wrote is finished text, and is set aside until the passes are done.
+        $written = array();
+        $inner_after_loops = $this->_expand_loops($this->inner_template, $values, $written);
         list($email_body, $set_values) = $this->_process_conditionals($values, $inner_after_loops);
         $values = array_merge($values, $set_values);
 
         // Footer: expand loops, then process conditionals (with inner's set_values in scope)
         if ($this->footer) {
-            $footer_after_loops = $this->_expand_loops($this->footer, $values);
+            $footer_after_loops = $this->_expand_loops($this->footer, $values, $written);
             list($footer_string, $footer_set_values) = $this->_process_conditionals($values, $footer_after_loops);
             $email_body .= $footer_string;
             $set_values = array_merge($set_values, $footer_set_values);
@@ -229,7 +235,7 @@ class EmailTemplateRenderer {
         }
 
         // Substitute variables on combined inner+footer body
-        $html = trim($this->_substitute_variables($email_body, $all_values));
+        $html = trim(strtr($this->_substitute_variables($email_body, $all_values), $written));
 
         // Merge with outer template, whose own placeholders (such as *site_name*
         // in its title) are substituted on either side of the body marker
@@ -385,10 +391,11 @@ class EmailTemplateRenderer {
      * to the inner variable substitution but do not leak back to the caller.
      */
     protected function _render_string($template_string, $values) {
-        $template_string = $this->_expand_loops($template_string, $values);
+        $written = array();
+        $template_string = $this->_expand_loops($template_string, $values, $written);
         list($template_string, $set_values) = $this->_process_conditionals($values, $template_string);
         $values = array_merge($values, $set_values);
-        return $this->_substitute_variables($template_string, $values);
+        return strtr($this->_substitute_variables($template_string, $values), $written);
     }
 
     /**
@@ -421,7 +428,7 @@ class EmailTemplateRenderer {
                         if (count($pipe_values) == 1) {
                             $split_template[$i] = $value->format($pipe_values[0]);
                         } else if (count($pipe_values) == 2) {
-                            $value->setTimeZone(new DateTimeZone($this->_process_value($pipe_values[1], $values)));
+                            $value->setTimeZone(LibraryFunctions::time_zone($this->_process_value($pipe_values[1], $values)));
                             $split_template[$i] = $value->format($pipe_values[0]);
                         }
                     } else {
@@ -457,10 +464,14 @@ class EmailTemplateRenderer {
      * rendered via recursive _render_string calls per iteration. No-op for
      * templates without any "{loop " marker.
      *
+     * What a block wrote holds people's own words, so the later passes never
+     * see it: a mark stands for it in the answer, and $written says what to put
+     * back for each mark once they are done.
+     *
      * Lenient on bad input: missing array key, non-array value, and empty
      * array all render to empty string (matching engine-wide leniency).
      */
-    protected function _expand_loops($template_string, $values) {
+    protected function _expand_loops($template_string, $values, array &$written = array()) {
         if (strpos($template_string, '{loop ') === false) {
             return $template_string;
         }
@@ -530,7 +541,13 @@ class EmailTemplateRenderer {
                     }
                 }
 
-                $output .= $rendered;
+                if (trim($rendered) === '') {
+                    $output .= $rendered;
+                } else {
+                    $mark = 'written-by-loop-' . bin2hex(random_bytes(8)) . ';';
+                    $written[$mark] = $rendered;
+                    $output .= $mark;
+                }
                 $i = $end_idx + 1; // skip past the {end}
             } else {
                 // Not a loop -- preserve the directive verbatim for later passes.

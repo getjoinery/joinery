@@ -4,6 +4,7 @@
  * Server Manager - Job History
  * URL: /admin/server_manager/jobs
  *
+ * @version 1.5 - the filter lists have the look of the form fields
  * @version 1.4 - text cells go to the row helper unescaped, HTML cells as Markup
  * @version 1.3 - completed routine jobs (ManagementJob::ROUTINE_TYPES) are left out unless their type is picked
  * @version 1.2 - a hidden site's jobs are left out unless ?show_all=1 (or the site is picked)
@@ -81,7 +82,7 @@ $page->admin_header([
 		<form method="get" class="row g-2 align-items-end">
 			<div class="col-auto">
 				<label class="form-label">Site</label>
-				<select name="node_id" class="form-select form-select-sm">
+				<select name="node_id" class="form-control form-control-sm">
 					<option value="">All Sites</option>
 					<?php foreach ($all_nodes as $n): ?>
 						<option value="<?php echo $n->key; ?>" <?php echo (isset($_GET['node_id']) && $_GET['node_id'] == $n->key) ? 'selected' : ''; ?>><?php echo htmlspecialchars($n->get('mgn_name') . ($n->get('mgn_delete_time') ? ' (hidden)' : '')); ?></option>
@@ -90,7 +91,7 @@ $page->admin_header([
 			</div>
 			<div class="col-auto">
 				<label class="form-label">Status</label>
-				<select name="status" class="form-select form-select-sm">
+				<select name="status" class="form-control form-control-sm">
 					<option value="">All</option>
 					<?php foreach (['queued', 'pending', 'running', 'completed', 'failed', 'cancelled'] as $s): ?>
 						<option value="<?php echo $s; ?>" <?php echo (isset($_GET['status']) && $_GET['status'] === $s) ? 'selected' : ''; ?>><?php echo ucfirst($s); ?></option>
@@ -99,7 +100,7 @@ $page->admin_header([
 			</div>
 			<div class="col-auto">
 				<label class="form-label">Type</label>
-				<select name="job_type" class="form-select form-select-sm">
+				<select name="job_type" class="form-control form-control-sm">
 					<option value="">All</option>
 					<?php foreach (ManagementJob::filterTypes(true) as $t): ?>
 						<option value="<?php echo $t; ?>" <?php echo (isset($_GET['job_type']) && $_GET['job_type'] === $t) ? 'selected' : ''; ?>><?php echo str_replace('_', ' ', $t); ?></option>

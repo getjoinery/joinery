@@ -23,6 +23,8 @@
  * listed on that account's Your Sites, where the owner can stop our
  * management of it again (let_go()).
  *
+ * @version 1.4 - let_go() hands back what happens to the bundle's subscription in words (SiteRemoval::bundle_words)
+ * @version 1.3 - backups_started(): a server whose backups service became active waits for its first run from then
  * @version 1.2 - management is free: claim() approves any account's request at once; pays_us() is gone; backups are the
  *                bundle: backups_included() and is_owner_added() (specs/wizard_help_from_getjoinery.md Q1, Q6)
  * @version 1.1 - let_go() cancels a bundle bought for the server's site (bundle_order_item_id; walkthrough Q37)
@@ -193,6 +195,17 @@ class JoinedServers {
 		return '';
 	}
 
+	/** A backups service just became active: the servers its owner added for that site wait for their next run from now. */
+	public static function backups_started(ServiceTenant $row): void {
+		$host = strtolower(trim((string)$row->get('svt_host')));
+		foreach ($host === '' ? array() : self::for_user((int)$row->get('svt_usr_user_id')) as $node) {
+			if (strtolower((string)parse_url(trim((string)$node->get('mgn_site_url')), PHP_URL_HOST)) === $host) {
+				$node->set('mgn_backups_resumed_time', gmdate('Y-m-d H:i:s'));
+				$node->save();
+			}
+		}
+	}
+
 	/** A server its owner added to their account (mgn_owner_usr_user_id), as opposed to one this plane built or an operator added. */
 	public static function is_owner_added($node): bool {
 		return (int)$node->get('mgn_owner_usr_user_id') > 0;
@@ -204,7 +217,7 @@ class JoinedServers {
 	 * cancelled to the end of its paid period, and it leaves their page.
 	 * The server is theirs and is not touched.
 	 *
-	 * @return array{bundle_cancelled: bool}
+	 * @return array{bundle_cancelled: bool, bundle_words: string}
 	 */
 	public static function let_go(ManagedNode $node, int $user_id): array {
 		if (!$node->key || $node->get('mgn_delete_time') || (int)$node->get('mgn_owner_usr_user_id') !== $user_id || $user_id <= 0) {
@@ -212,11 +225,12 @@ class JoinedServers {
 		}
 		// The bundle first: a cancel its payment provider refuses throws, and
 		// nothing has been stopped yet.
+		$bundle_words = SiteRemoval::bundle_words(self::bundle_order_item_id($node));
 		$bundle_cancelled = SiteRemoval::cancel_bundle(self::bundle_order_item_id($node));
 		InstanceTransferFinish::let_go_node($node);
 		$node->load();
 		$node->set('mgn_owner_usr_user_id', null);
 		$node->save();
-		return array('bundle_cancelled' => $bundle_cancelled);
+		return array('bundle_cancelled' => $bundle_cancelled, 'bundle_words' => $bundle_words);
 	}
 }

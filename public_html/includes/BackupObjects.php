@@ -45,9 +45,21 @@
  * destination and says which: a profile whose destination changed does not
  * read the old one's picture as the new one's.
  *
+ * A name outlives its bytes: a change of protection level rewrites a file, or
+ * a message's raw copy, under the name it has, and the next offload brings the
+ * new bytes. So what is held under a name counts only while it was taken since
+ * the object came to be as it is (is_current(): the object's 'since', against
+ * the entry's 'as_of'). An object that changed is stored again, under another
+ * epoch, and its local bytes wait for that.
+ *
  * Nothing here prints a key or a credential; the index and every result carry
  * names, sizes and hashes of ciphertext only.
  *
+ * @version 1.9.1 - local bytes written after the offload are never released (B550); one process at a time decides on an
+ *                  epoch, and its name always sorts after the one before (B561)
+ * @version 1.9.0 - an object whose bytes changed is stored again: a held copy older than the object is not it
+ *                  (is_current()); index and held.json say as of when (B526)
+ * @version 1.8.3 - prune_site() says what it could not delete, beside logging it
  * @version 1.8.2 - envelope_names_from_links(): the envelope names a manager run knows, from the links
  *                  its request carried, so its index names the re-sealed envelope on every run
  * @version 1.8.1 - an upload that failed says how many tries it took (S3Signer::failure_text)
@@ -433,12 +445,13 @@ class BackupObjects {
 	 *   envelope_unopenable  the site key cannot open it (lost or re-minted) —
 	 *                        degrade to a new epoch, never fail every run
 	 *   objects_missing      backup storage was proven not to hold an object
-	 *                        stored under it; what is stored again goes under a
-	 *                        new epoch, since a fresh encryption written to the
-	 *                        lost key would not be the ciphertext the backup sets
+	 *                        stored under it, or the object has other bytes by
+	 *                        now; what is stored again goes under a new epoch,
+	 *                        since a fresh encryption written to the same key
+	 *                        would not be the ciphertext the backup sets
 	 *                        naming it recorded, and they would read as whole
 	 *
-	 * @param array $lost_epochs epoch ids backup storage was proven to have lost an object from
+	 * @param array $lost_epochs epoch ids an object stored under has to be stored again
 	 */
 	public static function epoch_decision(?array $stored, $current_fpr, $opens, array $lost_epochs = array()) {
 		if (!$stored || empty($stored['id']) || empty($stored['envelope']['recipients'])) {
@@ -482,9 +495,18 @@ class BackupObjects {
 	 * Returns ['id', 'data_key', 'envelope', 'reason'] — reason is '' when the
 	 * epoch was kept.
 	 *
-	 * @param array $lost_epochs epoch ids backup storage lost an object from (held()'s 'lost_epochs')
+	 * @param array $lost_epochs epoch ids an object stored under has to be stored again (held()'s 'lost_epochs')
 	 */
 	public static function epoch(array $plan, array $lost_epochs = array()) {
+		// One at a time, reading what the one before decided: the offload tick and
+		// a run can come to it together.
+		return self::with_lock(self::dir($plan) . '/' . self::EPOCH_FILE, function () use ($plan, $lost_epochs) {
+			return self::decide_epoch($plan, $lost_epochs);
+		});
+	}
+
+	/** epoch(), for the one that holds the lock. */
+	private static function decide_epoch(array $plan, array $lost_epochs): array {
 		$stored = self::read_epoch($plan);
 		$data_key = null;
 		$opens = false;
@@ -504,13 +526,15 @@ class BackupObjects {
 			error_log('BackupObjects: the recovery key changed since epoch ' . $stored['id'] . ' started; starting a new epoch sealed to the current key.');
 		}
 		if ($reason === 'objects_missing') {
-			error_log('BackupObjects: backup storage lost objects stored under epoch ' . $stored['id'] . '; storing them again under a new epoch.');
+			error_log('BackupObjects: objects stored under epoch ' . $stored['id'] . ' are missing from backup storage or have changed since; storing them again under a new epoch.');
 		}
 
 		$id   = self::epoch_id();
-		if ($stored && $stored['id'] === $id) {
-			// Two epochs in one second cannot share a name.
-			$id = self::epoch_id(gmdate('Y-m-d H:i:s', time() + 1));
+		if ($stored && strcmp($id, (string)$stored['id']) <= 0
+				&& preg_match('/(\d{4})(\d\d)(\d\d)_(\d\d)(\d\d)(\d\d)$/', (string)$stored['id'], $t)) {
+			// Two epochs never share a name, and the later one sorts after: one
+			// second on from the one before, when the clock is not past it.
+			$id = self::epoch_id(gmdate('Y-m-d H:i:s', strtotime("$t[1]-$t[2]-$t[3] $t[4]:$t[5]:$t[6] UTC") + 1));
 		}
 		$mint = BackupEnvelope::mint($id, $plan['recipients']);
 		self::upload_envelope($plan, $id, $mint['envelope']);
@@ -743,20 +767,71 @@ class BackupObjects {
 	}
 
 	/**
+	 * Now, by the clock that times an offload (the database's), as a row holds
+	 * it: what an object's 'since' is compared with.
+	 */
+	public static function as_of(): string {
+		return (string)DbConnector::get_instance()->get_db_link()->query('SELECT clock_timestamp()::timestamp(6)')->fetchColumn();
+	}
+
+	/**
+	 * Was this file written after $time (as as_of() or a row says it)? A file's
+	 * time is a whole second here: one written in the second of $time may have
+	 * been written after it, and counts as such.
+	 */
+	public static function written_since(string $path, string $time): bool {
+		clearstatcache(true, $path);
+		$written = $time !== '' ? @filemtime($path) : false;
+		if ($written === false) {
+			return false;
+		}
+		$st = DbConnector::get_instance()->get_db_link()->prepare("SELECT to_timestamp(?)::timestamp(6) >= date_trunc('second', ?::timestamp(6))");
+		$st->execute(array($written, $time));
+		return (bool)$st->fetchColumn();
+	}
+
+	/**
+	 * Is what an entry holds still this object? An object whose bytes can change
+	 * under its name says since when they may be what they are ('since': its last
+	 * offload; '' for one that never changes), and an entry says as of when it
+	 * was right. One with no such time (written before entries had one) is
+	 * judged by the object's length, where its record has it: sealing and
+	 * opening both change that. Pure.
+	 */
+	public static function is_current(array $entry, array $obj): bool {
+		$as_of = (string)($entry['as_of'] ?? '');
+		if ($as_of !== '') {
+			return (string)($obj['since'] ?? '') <= $as_of;
+		}
+		$size = (int)($obj['size'] ?? 0);
+		return $size <= 0 || (int)$entry['object_bytes'] === self::stored_bytes($size);
+	}
+
+	/** The size of the object encrypt_file() makes of this many bytes: header, salt, and 1 to 16 bytes of padding. */
+	public static function stored_bytes(int $plain): int {
+		return strlen(self::SALT_MAGIC) + self::SALT_BYTES + (intdiv($plain, 16) + 1) * 16;
+	}
+
+	/**
 	 * The held set an index describes: every entry it marks stored, keyed by
-	 * name, with epoch, bytes and hash. Pure.
+	 * name, with epoch, bytes, hash, and as of when. Pure.
 	 */
 	public static function held_from_index(?array $index) {
 		$out = array();
 		foreach (($index['objects'] ?? array()) as $e) {
 			if (empty($e['stored']) || empty($e['name'])) { continue; }
-			$out[(string)$e['name']] = array(
-				'epoch'         => (string)($e['epoch'] ?? ''),
-				'object_bytes'  => (int)($e['object_bytes'] ?? 0),
-				'object_sha256' => (string)($e['object_sha256'] ?? ''),
-			);
+			$out[(string)$e['name']] = self::entry($e, (string)($e['as_of'] ?? $index['as_of'] ?? ''));
 		}
 		return $out;
+	}
+
+	/** A held entry from its record. 'as_of' is there only when the record has one. */
+	private static function entry(array $e, string $as_of): array {
+		return array(
+			'epoch'         => (string)($e['epoch'] ?? ''),
+			'object_bytes'  => (int)($e['object_bytes'] ?? 0),
+			'object_sha256' => (string)($e['object_sha256'] ?? ''),
+		) + ($as_of !== '' ? array('as_of' => $as_of) : array());
 	}
 
 	/**
@@ -779,16 +854,40 @@ class BackupObjects {
 	 * complete listing of this same destination (missing_locations()). Those
 	 * epochs come back as 'lost_epochs', for epoch().
 	 *
+	 * Nor is one that holds other bytes than the object has by now
+	 * (is_current()), whichever profile: 'outdated', its epoch with the lost ones.
+	 *
 	 * @param string $previous_index_key full bucket key of the newest index this
 	 *                                   profile committed, or '' when none is known
+	 * @param array  $objects            the enumerated cloud objects
+	 * @param string $as_of              when they were enumerated: what is held was right then
 	 * @return array ['held' => name => entry, 'shelf' => listing picture|null,
 	 *                'unhashed' => [names], 'index_read' => bool,
 	 *                'file' => name => entry, held.json as it was read,
 	 *                'lost' => [epoch/name], 'lost_epochs' => [epoch ids],
 	 *                'lost_entries' => name => the held entry a proven-missing
-	 *                location took out of 'held' (manager profile)]
+	 *                location took out of 'held' (manager profile),
+	 *                'outdated' => name => the held entry of an object that changed since]
 	 */
-	public static function held(array $plan, $previous_index_key = '') {
+	public static function held(array $plan, $previous_index_key = '', array $objects = array(), string $as_of = '') {
+		$picture = self::held_there($plan, $previous_index_key) + array('outdated' => array());
+		foreach ($objects as $obj) {
+			$name = (string)$obj['name'];
+			if (!isset($picture['held'][$name])) { continue; }
+			if (!self::is_current($picture['held'][$name], $obj)) {
+				$picture['outdated'][$name] = $picture['held'][$name];
+				$picture['lost_epochs'][] = $picture['held'][$name]['epoch'];
+				unset($picture['held'][$name]);
+			} elseif ($as_of !== '') {
+				$picture['held'][$name]['as_of'] = $as_of;
+			}
+		}
+		$picture['lost_epochs'] = array_values(array_unique($picture['lost_epochs']));
+		return $picture;
+	}
+
+	/** held() by name alone: what is there, whatever has become of the objects since. */
+	private static function held_there(array $plan, $previous_index_key) {
 		$held_file = self::read_held($plan) ?: array();
 		$from_index = array();
 		$index_read = false;
@@ -942,11 +1041,7 @@ class BackupObjects {
 		}
 		$out = array();
 		foreach ($data['objects'] as $name => $e) {
-			$out[(string)$name] = array(
-				'epoch'         => (string)($e['epoch'] ?? ''),
-				'object_bytes'  => (int)($e['object_bytes'] ?? 0),
-				'object_sha256' => (string)($e['object_sha256'] ?? ''),
-			);
+			$out[(string)$name] = self::entry($e, (string)($e['as_of'] ?? ''));
 		}
 		$destination = (isset($data['destination']) && is_string($data['destination'])) ? $data['destination'] : null;
 		return array('destination' => $destination, 'objects' => $out);
@@ -967,14 +1062,19 @@ class BackupObjects {
 	 * and goes in; anything the run's set lacks that WAS there then is
 	 * dropped, which is what a rewrite is for. Entries of a file that describes
 	 * another destination are nobody's here, and are dropped.
+	 *
+	 * $as_of is when the run enumerated the objects: an entry in the file from
+	 * after it is the tick's, of an object that changed while the run was going,
+	 * and stays, unless the run wrote that same place in backup storage.
 	 */
-	public static function write_held(array $plan, array $held, array $seen_names = array()) {
+	public static function write_held(array $plan, array $held, array $seen_names = array(), string $as_of = '') {
 		$path = self::dir($plan) . '/' . self::HELD_FILE;
 		$destination = self::held_destination($plan);
 		$seen = array_fill_keys(array_map('strval', $seen_names), true);
-		self::with_held_lock($path, function () use ($path, $held, $seen, $destination) {
+		self::with_lock($path, function () use ($path, $held, $seen, $destination, $as_of) {
 			foreach (self::held_on_disk($path, $destination) as $name => $entry) {
-				if (!isset($held[$name]) && !isset($seen[$name])) {
+				$newer = isset($held[$name]) && $as_of !== '' && ($entry['as_of'] ?? '') > $as_of && $entry['epoch'] !== $held[$name]['epoch'];
+				if ($newer || (!isset($held[$name]) && !isset($seen[$name]))) {
 					$held[$name] = $entry;
 				}
 			}
@@ -986,13 +1086,10 @@ class BackupObjects {
 	public static function held_add(array $plan, $name, array $entry) {
 		$path = self::dir($plan) . '/' . self::HELD_FILE;
 		$destination = self::held_destination($plan);
-		self::with_held_lock($path, function () use ($path, $name, $entry, $destination) {
+		self::with_lock($path, function () use ($path, $name, $entry, $destination) {
 			$held = self::held_on_disk($path, $destination);
-			$held[(string)$name] = array(
-				'epoch'         => (string)$entry['epoch'],
-				'object_bytes'  => (int)$entry['bytes'],
-				'object_sha256' => (string)$entry['sha256'],
-			);
+			$held[(string)$name] = self::entry(array('epoch' => $entry['epoch'], 'object_bytes' => $entry['bytes'],
+				'object_sha256' => $entry['sha256']), (string)($entry['as_of'] ?? ''));
 			self::write_held_file($path, $held, $destination);
 		});
 	}
@@ -1009,11 +1106,11 @@ class BackupObjects {
 		@chmod($path, 0664);
 	}
 
-	private static function with_held_lock($path, callable $fn) {
+	private static function with_lock($path, callable $fn) {
 		$lock = @fopen($path . '.lock', 'c');
 		if ($lock) { @chmod($path . '.lock', 0664); flock($lock, LOCK_EX); }
 		try {
-			$fn();
+			return $fn();
 		} finally {
 			if ($lock) { flock($lock, LOCK_UN); fclose($lock); }
 		}
@@ -1151,8 +1248,10 @@ class BackupObjects {
 	 * @param array $held    name => entry, what backup storage held before this run
 	 * @param array $stored  name => entry, what this run stored
 	 * @param array $envelopes epoch => envelope file to read it from (current_envelope_names())
+	 * @param string $as_of   when the objects were enumerated; an entry of another time says its own, '' when unknown
 	 */
-	public static function build_index(array $plan, $run_label, array $objects, array $held, array $stored, array $envelopes = array()) {
+	public static function build_index(array $plan, $run_label, array $objects, array $held, array $stored, array $envelopes = array(),
+	                                   string $as_of = '') {
 		$entries = array();
 		$epochs = array();
 		foreach ($objects as $obj) {
@@ -1164,7 +1263,7 @@ class BackupObjects {
 				'object_bytes'  => $e ? (int)$e['object_bytes'] : 0,
 				'object_sha256' => $e ? (string)$e['object_sha256'] : '',
 				'stored'        => (bool)$e,
-			);
+			) + ($e && ($e['as_of'] ?? '') !== $as_of ? array('as_of' => (string)($e['as_of'] ?? '')) : array());
 			if ($e && $e['epoch'] !== '') { $epochs[(string)$e['epoch']] = true; }
 		}
 		ksort($epochs);
@@ -1175,7 +1274,8 @@ class BackupObjects {
 			'created' => gmdate('Y-m-d\TH:i:s\Z'),
 			'epochs'  => array_keys($epochs),
 			'objects' => $entries,
-		) + ($envelopes ? array('envelopes' => array_intersect_key($envelopes, $epochs)) : array());
+		) + ($as_of !== '' ? array('as_of' => $as_of) : array())
+			+ ($envelopes ? array('envelopes' => array_intersect_key($envelopes, $epochs)) : array());
 	}
 
 	/** Write an index as a gzipped artifact and describe it for the manifest. */
@@ -1214,7 +1314,8 @@ class BackupObjects {
 	 * Every offloaded blob, from every storage profile that can describe its
 	 * rows for backup. Each: id, name, original (the local path the original
 	 * occupies or would), paths (every local path original and variants use),
-	 * remote_key, content_type, visibility.
+	 * remote_key, content_type, visibility; since and size, for is_current();
+	 * offloaded, when the offload last touched it, for release_waiting().
 	 */
 	public static function cloud_objects() {
 		if (isset(self::$test_hooks['enumerator'])) {
@@ -1298,7 +1399,13 @@ class BackupObjects {
 				// Already in backup storage under this epoch — a run that failed
 				// after storing it, or a held picture that lost it. Nothing there
 				// is written twice; what is there is recorded as stored.
-				return array('epoch' => $epoch['id'], 'bytes' => (int)$e->bytes, 'sha256' => (string)$e->sha256);
+				if ((int)$e->bytes <= 0 || (int)$e->bytes === (int)$enc['bytes']) {
+					return array('epoch' => $epoch['id'], 'bytes' => (int)$e->bytes, 'sha256' => (string)$e->sha256);
+				}
+				// Of another length: the object as it was before it changed.
+				$epoch = self::epoch($plan, array($epoch['id']));
+				$enc = self::encrypt_file($source, $tmp, $epoch['data_key']);
+				self::put($plan, self::object_relname($epoch['id'], $obj['name']), $tmp);
 			}
 			return array('epoch' => $epoch['id'], 'bytes' => (int)$enc['bytes'], 'sha256' => $enc['sha256']);
 		} finally {
@@ -1442,16 +1549,16 @@ class BackupObjects {
 
 	/**
 	 * May the local bytes of this object go? Only once every enabled profile's
-	 * held set names it. A profile with no held set at all holds everything —
+	 * held set names it, as it is now (is_current()). A profile with no held set at all holds everything —
 	 * a missing held.json means "no run has told us", not "nothing to wait
 	 * for". With no profile enabled the answer is yes, as it always was. Pure.
 	 *
 	 * @param array $held_by_profile profile => (name => entry) | null when the profile has no held.json
 	 */
-	public static function may_release(array $held_by_profile, array $enabled, $name) {
+	public static function may_release(array $held_by_profile, array $enabled, $name, array $obj = array()) {
 		foreach ($enabled as $profile) {
 			$set = $held_by_profile[$profile] ?? null;
-			if (!is_array($set) || !isset($set[$name])) {
+			if (!is_array($set) || !isset($set[$name]) || !self::is_current($set[$name], $obj)) {
 				return false;
 			}
 		}
@@ -1470,6 +1577,12 @@ class BackupObjects {
 	/**
 	 * End of a run: release the local bytes of every cloud blob that every
 	 * enabled profile now holds. Returns how many blobs were released.
+	 *
+	 * Not of one whose file was written after its offload: it is being brought
+	 * home or changed, its row does not say so yet, and those bytes are the only
+	 * ones there are.
+	 *
+	 * @param array $objects cloud_objects() as they are now, not as a run found them hours ago
 	 */
 	public static function release_waiting(array $objects, array $enabled, $base_dir) {
 		if (!$objects) {
@@ -1482,7 +1595,8 @@ class BackupObjects {
 			foreach (($obj['paths'] ?? array()) as $p) {
 				if (is_file($p)) { $present = true; break; }
 			}
-			if (!$present || !self::may_release($sets, $enabled, (string)$obj['name'])) {
+			if (!$present || !self::may_release($sets, $enabled, (string)$obj['name'], $obj)
+					|| self::written_since((string)($obj['original'] ?? ''), (string)($obj['offloaded'] ?? ''))) {
 				continue;
 			}
 			foreach ($obj['paths'] as $p) {
@@ -1499,6 +1613,10 @@ class BackupObjects {
 	 * local bytes. Never throws — a failed store leaves the row `cloud` with
 	 * its bytes, and the next site run's listing shows the object missing and
 	 * stores it. Nothing is retried here.
+	 *
+	 * An object that was offloaded before, and came home, may be held already.
+	 * If its bytes never change it is left at that; else these are taken to be
+	 * others, and are stored beside the ones held, under another epoch.
 	 */
 	public static function after_offload(StorageProfile $profile, $id) {
 		$enabled = BackupProfile::enabled();
@@ -1519,9 +1637,13 @@ class BackupObjects {
 		if (in_array(BackupProfile::SITE, $enabled, true)) {
 			try {
 				$plan = self::$test_hooks['site_plan'] ?? BackupRunner::plan(array('profile' => BackupProfile::SITE));
-				$r = self::store_object($plan, self::epoch($plan), $obj, $obj['original']);
-				if ($r !== null) {
-					self::held_add($plan, $name, $r);
+				$entry = self::read_held($plan)[$name] ?? null;
+				if ($entry === null || (string)($obj['since'] ?? '') !== '') {
+					$as_of = self::as_of();
+					$r = self::store_object($plan, self::epoch($plan, $entry ? array($entry['epoch']) : array()), $obj, $obj['original']);
+					if ($r !== null) {
+						self::held_add($plan, $name, $r + array('as_of' => $as_of));
+					}
 				}
 			} catch (\Throwable $e) {
 				error_log('BackupObjects: the offload tick could not copy ' . $name . ' to backup storage ('
@@ -1534,7 +1656,7 @@ class BackupObjects {
 		} catch (\Throwable $e) {
 			return false;
 		}
-		return self::may_release($sets, $enabled, $name);
+		return self::may_release($sets, $enabled, $name, $obj);
 	}
 
 	// ------------------------------------------------------------ retention
@@ -1568,9 +1690,10 @@ class BackupObjects {
 	 *
 	 * @param array $candidates epoch/name => entry (name, epoch, object_bytes, object_sha256), from the pruned indexes
 	 * @param array $retained_keys bucket keys of the retained runs' indexes, newest first
+	 * @param array|null $refused gains the reason for each thing that could not be deleted, object lock aside
 	 * @return int objects deleted
 	 */
-	public static function prune_site(array $plan, array $candidates, array $retained_keys, $now = null) {
+	public static function prune_site(array $plan, array $candidates, array $retained_keys, $now = null, ?array &$refused = null) {
 		$now = ($now === null) ? time() : (int)$now;
 		$record = self::read_unpruned($plan);
 		$tid = self::unpruned_target($plan);
@@ -1596,6 +1719,7 @@ class BackupObjects {
 				// A retained run's index that cannot be read may be the only
 				// one naming what remains: nothing goes this pass.
 				error_log('BackupObjects: the objects index ' . $key . ' could not be read; no offloaded file is pruned this run.');
+				$refused[] = 'the offloaded-files index ' . $key . ' could not be read';
 				// The pruned runs that named these are gone from the records:
 				// they are remembered, and the next pass offers them again.
 				foreach ($candidates as $loc => $e) {
@@ -1634,6 +1758,7 @@ class BackupObjects {
 			} catch (\Throwable $ex) {
 				$mine['objects'][$loc] = array('name' => $name, 'epoch' => (string)$e['epoch'], 'until' => $until);
 				error_log('BackupObjects: could not delete object ' . $name . ' yet (' . $ex->getMessage() . '); a later pass tries again.');
+				if ($until <= $now) { $refused[] = 'could not delete ' . $key . ': ' . $ex->getMessage(); }
 			}
 		}
 		foreach (array_keys($epochs) as $epoch) {
@@ -1655,12 +1780,14 @@ class BackupObjects {
 							// its lock can outlast theirs. The epoch is tidied again.
 							$mine['epochs'][$epoch] = max((int)($mine['epochs'][$epoch] ?? 0),
 								$status === S3Signer::LOCKED ? (int)$resp['locked_until'] : $now);
+							if ($status !== S3Signer::LOCKED) { $refused[] = 'could not delete ' . $key . ': HTTP ' . $status; }
 						}
 					}
 				}
 			} catch (\Throwable $ex) {
 				$mine['epochs'][$epoch] = $now;
 				error_log('BackupObjects: could not tidy epoch ' . $epoch . ': ' . $ex->getMessage());
+				$refused[] = 'could not tidy ' . $epoch . ': ' . $ex->getMessage();
 			}
 		}
 		if ($mine['objects'] || $mine['epochs']) {

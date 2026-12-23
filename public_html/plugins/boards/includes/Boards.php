@@ -18,7 +18,8 @@
  * below MIN_POSITION_GAP the whole list is renumbered 1024, 2048, … in the same
  * transaction.
  *
- * @version 1.0.2
+ * @version 1.0.3
+ * @changelog 1.0.3 - log() leaves out a NUL: the database refuses one in JSON, and the change it told of with it
  * @changelog 1.0.2 - activity by nobody (a release moved the card) reads as the site
  * @changelog 1.0.1 - deleteFile() runs under rule_checked_write() behind its callers' board role
  */
@@ -592,6 +593,10 @@ class Boards {
 	 * @param array $data what the verb needs to read back later, as it was now
 	 */
 	public static function log(int $board_id, ?int $card_id, ?int $user_id, string $verb, array $data = array()): int {
+		// The words were typed or mailed in, and jsonb refuses a NUL.
+		array_walk_recursive($data, function (&$value) {
+			if (is_string($value)) { $value = str_replace("\0", '', $value); }
+		});
 		return self::transaction(function () use ($board_id, $card_id, $user_id, $verb, $data) {
 			$db = DbConnector::get_instance()->get_db_link();
 			$lock = $db->prepare('SELECT pg_advisory_xact_lock(?)');

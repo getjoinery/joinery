@@ -37,7 +37,8 @@ class CalendarItem {
     public $blocks_availability = true;
     // Firmness axis, distinct from blocks_availability (busy/free): 'tentative'
     // (AI/pipeline-extracted, unconfirmed) | 'confirmed' (default; every
-    // human-authored and non-native source) | 'cancelled' (reserved).
+    // human-authored and non-native source) | 'cancelled' (an .ics import's; it
+    // takes no time in the busy projection).
     public $status = 'confirmed';
     public $visibility = self::VIS_DETAILS;
     public $source = null;              // CalendarItemSource key that produced it

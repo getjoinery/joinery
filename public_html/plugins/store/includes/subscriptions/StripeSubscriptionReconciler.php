@@ -12,6 +12,8 @@
  * working set, and applies each via StripeHelper::apply_subscription_to_order_item()
  * — no per-item round-trip. One EventLog summary row is written per run.
  *
+ * @version 1.3 - every line a subscription pays for is reconciled, not one of them; a cancel date that passed with no
+ *               'deleted' event heard is looked at too, so the member's tier ends (OrderItem::save_checked_state())
  * @version 1.2 - text is cut between characters, never inside one: the database refuses half a character, and the save recording a failure failed itself.
  * @version 1.1 - the working set is every current subscription (is_current_subscription): one cancelled to end at a
  *               period end still to come keeps reconciling, so a cancel taken back in Stripe reaches the row
@@ -53,26 +55,29 @@ class StripeSubscriptionReconciler {
         $missing = 0;
         $errors = 0;
 
-        foreach ($wanted as $sub_id => $order_item) {
+        foreach ($wanted as $sub_id => $order_items) {
             if (!isset($subs[$sub_id])) {
                 // In our local set but not returned by Stripe (different account/mode,
                 // or the subscription was deleted). Not a task failure — the old
                 // per-user code failed silently here; we surface it as a logged count.
-                error_log('ReconcileStripeSubscriptions: subscription ' . $sub_id . ' not found at Stripe (order item ' . $order_item->key . ')');
+                error_log('ReconcileStripeSubscriptions: subscription ' . $sub_id . ' not found at Stripe (order item '
+                    . implode(', ', array_map(function ($order_item) { return $order_item->key; }, $order_items)) . ')');
                 $missing++;
                 continue;
             }
 
-            $before = $this->snapshot($order_item);
-            try {
-                $stripe->apply_subscription_to_order_item($order_item, $subs[$sub_id]);
-                $processed++;
-                if ($this->snapshot($order_item) !== $before) {
-                    $changed++;
+            foreach ($order_items as $order_item) {
+                $before = $this->snapshot($order_item);
+                try {
+                    $stripe->apply_subscription_to_order_item($order_item, $subs[$sub_id]);
+                    $processed++;
+                    if ($this->snapshot($order_item) !== $before) {
+                        $changed++;
+                    }
+                } catch (Throwable $e) {
+                    error_log('ReconcileStripeSubscriptions: error applying ' . $sub_id . ': ' . $e->getMessage());
+                    $errors++;
                 }
-            } catch (Exception $e) {
-                error_log('ReconcileStripeSubscriptions: error applying ' . $sub_id . ': ' . $e->getMessage());
-                $errors++;
             }
         }
 
@@ -111,22 +116,24 @@ class StripeSubscriptionReconciler {
 
         $diffs = array();
         $missing = 0;
-        foreach ($wanted as $sub_id => $order_item) {
+        foreach ($wanted as $sub_id => $order_items) {
             if (!isset($subs[$sub_id])) {
                 $missing++;
                 continue;
             }
             $sub = $subs[$sub_id];
             $new_status = $sub['status'];
-            $cur_status = $order_item->get('odi_subscription_status');
-            $newly_cancelled = $sub['canceled_at'] && !$order_item->get('odi_subscription_cancelled_time');
-            if ($new_status !== $cur_status || $newly_cancelled) {
-                $diffs[] = array(
-                    'order_item_id' => $order_item->key,
-                    'subscription'  => $sub_id,
-                    'from'          => $cur_status,
-                    'to'            => $new_status . ($newly_cancelled ? ' (cancellation recorded)' : ''),
-                );
+            foreach ($order_items as $order_item) {
+                $cur_status = $order_item->get('odi_subscription_status');
+                $newly_cancelled = $sub['canceled_at'] && !$order_item->get('odi_subscription_cancelled_time');
+                if ($new_status !== $cur_status || $newly_cancelled) {
+                    $diffs[] = array(
+                        'order_item_id' => $order_item->key,
+                        'subscription'  => $sub_id,
+                        'from'          => $cur_status,
+                        'to'            => $new_status . ($newly_cancelled ? ' (cancellation recorded)' : ''),
+                    );
+                }
             }
         }
 
@@ -142,23 +149,23 @@ class StripeSubscriptionReconciler {
     }
 
     /**
-     * Build the local working set: a map of Stripe subscription id => OrderItem
-     * for every paid subscription order item that is still current: not
-     * cancelled, or cancelled to end at a time still to come, so a cancel taken
-     * back in Stripe reaches the row. Items without a Stripe subscription id
-     * are skipped (PayPal subscriptions, etc.).
+     * Build the local working set: a map of Stripe subscription id to the
+     * paid subscription order items on it (one checkout can put several on one
+     * subscription) that are still current: not cancelled, or cancelled to end
+     * at a time still to come, so a cancel taken back in Stripe reaches the
+     * row; and those whose end came with nothing recording it. Items without a
+     * Stripe subscription id are skipped (PayPal subscriptions, etc.).
      *
-     * @return array<string,OrderItem>
+     * @return array<string,OrderItem[]>
      */
     private function load_wanted_items() {
-        $items = new MultiOrderItem(array('is_current_subscription' => true));
-        $items->load();
-
         $wanted = array();
-        foreach ($items as $order_item) {
-            $sub_id = $order_item->get('odi_stripe_subscription_id');
-            if ($sub_id) {
-                $wanted[$sub_id] = $order_item;
+        foreach (array('is_current_subscription', 'is_lapsed_subscription') as $which) {
+            foreach (new MultiOrderItem(array($which => true)) as $order_item) {
+                $sub_id = $order_item->get('odi_stripe_subscription_id');
+                if ($sub_id) {
+                    $wanted[$sub_id][] = $order_item;
+                }
             }
         }
         return $wanted;

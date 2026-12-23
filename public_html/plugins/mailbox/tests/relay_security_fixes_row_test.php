@@ -42,6 +42,12 @@ $stale = $row(array('checked_at' => '2026-11-28T07:00:00Z'));
 check($stale['status'] === InboundEmailSetupCheck::WARN && strpos($stale['summary'], 'last three hours') !== false, 'warns after three hours');
 check($row(array())['status'] === InboundEmailSetupCheck::WARN, '  and when it never looked');
 
+section('A relay too new to have looked');
+$new = function (array $fixes, string $built) use ($now) { return InboundEmailSetupCheck::relaySecurityFixesResult($fixes, 'mx.example.test', '', $now, $built); };
+check($new(array(), '2026-11-28T11:45:00Z')['status'] === InboundEmailSetupCheck::INFO, 'built 15 minutes ago: said as information, no warning');
+check($new(array(), '2026-11-28T08:00:00Z')['status'] === InboundEmailSetupCheck::WARN, '  built four hours ago and never looked: warns');
+check($new(array('checked_at' => '2026-11-28T07:00:00Z'), '2026-11-28T11:45:00Z')['status'] === InboundEmailSetupCheck::WARN, '  an old look still warns');
+
 section('A critical fix still waiting');
 $crit = $row(array('checked_at' => '2026-11-28T11:20:00Z', 'critical' => 2));
 check($crit['status'] === InboundEmailSetupCheck::WARN && strpos($crit['summary'], '2 critical') !== false, 'warns, naming how many');

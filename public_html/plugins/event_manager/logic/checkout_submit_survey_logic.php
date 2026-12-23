@@ -4,6 +4,7 @@
  * mark the buyer's event registration survey-complete. Logged-in only: the
  * confirmation surveys belong to the purchaser's event registrations.
  *
+ * @version 1.1.1 - a buyer who answered this survey before (for another event) changes that answer; a second row was refused
  * @version 1.1.0
  */
 
@@ -71,12 +72,7 @@ function checkout_submit_survey_logic(array $input): LogicResult {
 
 		if ($answer !== '' && $answer !== array()) {
 			$readable = $question->get_answer_readable($answer, false);
-			$survey_answer = new SurveyAnswer(NULL);
-			$survey_answer->set('sva_svy_survey_id', $survey_id);
-			$survey_answer->set('sva_qst_question_id', $question_id);
-			$survey_answer->set('sva_usr_user_id', $user_id);
-			$survey_answer->set('sva_answer', $readable);
-			$survey_answer->save();
+			SurveyAnswer::record($survey_id, $question_id, $user_id, $readable);
 		}
 	}
 

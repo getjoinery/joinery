@@ -39,7 +39,7 @@
                         <div class="form-group">
                             <label for="usr_password" class="form-label fw-semibold">New Password</label>
                             <input type="password" name="usr_password" id="usr_password" class="form-control" placeholder="Enter new password" autocomplete="new-password">
-                            <span class="form-text">Must be at least 5 characters.</span>
+                            <span class="form-text">Must be at least <?php echo User::PASSWORD_MIN_LENGTH; ?> characters.</span>
                         </div>
 
                         <div class="form-group">

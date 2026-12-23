@@ -8,6 +8,10 @@
  * the two bootstrap jobs, which the plane runs itself before the machine has an
  * agent to dispatch to.
  *
+ * @version 1.209 - a survey of a run's offloaded files carries its epochs' envelope links, so the node names the files it
+ *                  can open first
+ * @version 1.208 - no_backup_word() tells an agent that has not said yet what it can do, and one that does not offer
+ *                  the word on this machine, from one that is too old
  * @version 1.207 - FILE_HEAD_FILES reads Apache's joinery-uploads.conf (agent 1.156.0)
  * @version 1.206 - build_php_sandbox, the switch for a machine's PHP fence, is gone
  * @version 1.205 - no_backup_word(): why a server's own backups cannot be listed or deleted, in plain words;
@@ -5611,8 +5615,9 @@ class JobCommandBuilder {
 	 * gets the run's index by signed link and, on a page job, a signed link
 	 * per object with the envelope of each epoch those objects are sealed
 	 * under, and opens the envelopes with its own key. A job with no object
-	 * links is a SURVEY — the node answers with the names it would bring home
-	 * — and FleetObjectRestore drives the pages from that answer, one job per
+	 * links is a SURVEY — it carries every epoch's envelope, and the node
+	 * answers with the names it would bring home, the ones it has no key for
+	 * last — and FleetObjectRestore drives the pages from that answer, one job per
 	 * page, each issued when the one before it reports.
 	 *
 	 * ClassOperate on the node: nothing is overwritten and nothing in any
@@ -5670,17 +5675,18 @@ class JobCommandBuilder {
 		$count = 0;
 
 		$names = array_values(array_map('strval', (array)($params['names'] ?? [])));
+		$index = self::shelf_run_index($signed, $seq);
+		$sign  = self::shelf_object_signer($node, $signed['target'], dirname($signed['chain_key']) . '/', self::signed_link_seconds('restore_objects'));
 		if ($names) {
-			$index = self::shelf_run_index($signed, $seq);
 			if ($index === null) {
 				throw new Exception("The offloaded-files index of run {$seq} of {$signed['params']['chain_id']} could not be read "
 					. 'from backup storage, so no page of links can be signed from it.');
 			}
-			$base    = dirname($signed['chain_key']) . '/';
-			$expires = self::signed_link_seconds('restore_objects');
-			$page = FleetObjectRestore::page($index, $names, $primitive_params, self::shelf_object_signer($node, $signed['target'], $base, $expires));
+			$page = FleetObjectRestore::page($index, $names, $primitive_params, $sign);
 			$primitive_params = $page['params'];
 			$count = (int)$page['count'];
+		} elseif ($index !== null) {
+			$primitive_params = FleetObjectRestore::survey_envelopes($index, $primitive_params, $sign);
 		}
 		return ['primitive' => 'restore_objects', 'params' => $primitive_params, 'count' => $count];
 	}
@@ -5992,14 +5998,24 @@ class JobCommandBuilder {
 	/**
 	 * Why this server's own backup files cannot be listed ('list_backups') or
 	 * deleted ('delete_backup'), in words an admin reads on the Backups tab;
-	 * '' where they can.
+	 * '' where they can. Every agent at the floor carries both words, so one at
+	 * or above it that has reported its words and lacks these runs on a machine
+	 * where they do not apply (one with no site of its own).
 	 */
 	public static function no_backup_word($node, string $operation): string {
 		if (self::has_primitive($node, $operation)) {
 			return '';
 		}
-		return (self::has_agent_channel($node) ? 'The agent on this server is too old for it' : 'This server has no agent connected')
-			. ', so its own backups cannot be ' . ($operation === 'delete_backup' ? 'deleted' : 'listed') . '.';
+		if (!self::has_agent_channel($node)) {
+			$why = 'This server has no agent connected';
+		} elseif (AgentVocabulary::has_not_said($node)) {
+			$why = 'The agent on this server has not said yet what it can do (it does at its next check-in)';
+		} elseif (AgentVocabulary::below_floor($node)) {
+			$why = 'The agent on this server is too old for it';
+		} else {
+			$why = 'The agent on this server does not offer it';
+		}
+		return $why . ', so its own backups cannot be ' . ($operation === 'delete_backup' ? 'deleted' : 'listed') . '.';
 	}
 
 	/**

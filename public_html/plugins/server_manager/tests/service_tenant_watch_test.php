@@ -28,6 +28,7 @@
  *
  * Run: php tests/run.php --only=plugins/server_manager/tests/service_tenant_watch_test.php
  *
+ * @version 1.8 - a service that comes back is no longer marked pruned, and is pruned again after a later stop
  * @version 1.7 - the objects pass waits while a run of the tenant is open in the space (WP4 re-review R2)
  * @version 1.6 - a site's standalone archives are points of their own and its offloaded-file store takes no keep slot (WP4 review H2)
  * @version 1.5 - the provider's fake domain answers name the host itself (B165)
@@ -117,6 +118,15 @@ $cleanup[] = array('bkt_backup_targets', 'bkt_backup_target_id', (int)$target->k
 harness_set_setting_mem('server_manager_backup_target_id', (string)$target->key);
 harness_set_setting_mem('server_manager_hosted_shelf_allowance_gb', '1');
 harness_set_setting_mem('server_manager_hosted_send_allowance', '1000');
+section('a term that is no whole number reads as the shipped one, never as its first digit');
+foreach (array('server_manager_services_grace_days', 'server_manager_services_notice_days',
+		'server_manager_services_shelf_keep_chains', 'server_manager_hosted_trial_days') as $name) {
+	harness_set_setting_mem($name, '2 weeks');
+}
+$read = array(JoineryServices::graceDays(), JoineryServices::noticeDays(), ServiceTenantWatch::keep_chains(), HostedTrialWatch::trial_days());
+check($read === array(14, 21, 4, 0), 'grace, notice, kept chains and trial', json_encode($read));
+harness_set_setting_mem('server_manager_services_notice_days', '21');
+harness_set_setting_mem('server_manager_hosted_trial_days', '0');
 harness_set_setting_mem('server_manager_services_grace_days', '14');
 harness_set_setting_mem('server_manager_services_shelf_keep_chains', '2');
 
@@ -443,6 +453,44 @@ $watch->watch($shelf, '2037-06-03 00:00:00');
 $shelf = ServiceTenant::forKey($key_id, 'shelf');
 check($shelf->get('svt_pruned_time') !== null && s3fx_object($fx, 'shelf', '/' . $locked_keys[0]) === null
 	&& s3fx_object($fx, 'shelf', '/' . $locked_keys[1]) === null, 'once the lock has passed, the next pass deletes them and finishes the prune');
+
+section('shelf: a service that comes back stores copies that can be read, and that go again after a later stop');
+$object = 'shelf/' . $base . 'site/chain-20370701_010000/db';
+JoineryServices::grant($shelf, '2037-08-01', $client);
+$shelf = ServiceTenant::forKey($key_id, 'shelf');
+check((string)$shelf->get('svt_state') === 'active' && $shelf->get('svt_pruned_time') === null, 'back in service, the row is not pruned',
+	$shelf->get('svt_state') . ' / ' . $shelf->get('svt_pruned_time'));
+// A row that came back while the mark was left on, put right by the watch.
+$shelf->set('svt_pruned_time', '2036-06-01 00:00:00');
+$shelf->save();
+$watch->watch($shelf, '2037-07-01 00:00:00');
+check(ServiceTenant::forKey($key_id, 'shelf')->get('svt_pruned_time') === null, 'an active row still marked pruned loses the mark on the next pass');
+$shelf = ServiceTenant::forKey($key_id, 'shelf');
+$r_new = ShelfBroker::beginRun($shelf, 'site', 'chain-20370701_010000', array(array('name' => 'chain-20370701_010000/db', 'bytes' => 10)));
+$cleanup[] = array('svr_shelf_runs', 'svr_shelf_run_id', (int)$r_new['run_id']);
+ShelfBroker::sign($shelf, (int)$r_new['run_id'], 'chain-20370701_010000/db', 'put', array('bytes' => 10));
+$put_raw($base . 'site/chain-20370701_010000/db', 'new copies');
+ShelfBroker::finishRun($shelf, (int)$r_new['run_id'], array(array('name' => 'chain-20370701_010000/db', 'bytes' => 10,
+	'sha256' => hash('sha256', 'new copies'))), 'chain-20370701_010000');
+// And one that stopped again with the mark still on: its copies are due too.
+$shelf->set('svt_paid_until', '2037-08-01 00:00:00');
+$shelf->set('svt_state', 'suspended');
+$shelf->set('svt_revoked_time', '2037-08-20 00:00:00');
+$shelf->set('svt_prune_after_time', '2037-11-18 00:00:00');
+$shelf->set('svt_pruned_time', '2036-06-01 00:00:00');
+$shelf->save();
+$watch->watch($shelf, '2037-11-17 00:00:00');
+$shelf = ServiceTenant::forKey($key_id, 'shelf');
+$readable = null;
+try { $readable = in_array('site/chain-20370701_010000/db', array_column(ShelfBroker::listPrefix($shelf)['objects'], 'key'), true); } catch (\Throwable $e) { $readable = $e->getMessage(); }
+check($shelf->get('svt_pruned_time') === null && $readable === true && in_array($object, s3fx_keys($fx), true),
+	'a stopped row holding copies newer than its prune can be read until their day', json_encode($readable));
+$watch->watch($shelf, '2037-11-19 00:00:00');
+$shelf = ServiceTenant::forKey($key_id, 'shelf');
+check(substr((string)$shelf->get('svt_pruned_time'), 0, 10) === '2037-11-19' && !in_array($object, s3fx_keys($fx), true),
+	'on their day they are pruned as the first ones were', (string)$shelf->get('svt_pruned_time'));
+$watch->watch($shelf, '2037-12-01 00:00:00');
+check(substr((string)ServiceTenant::forKey($key_id, 'shelf')->get('svt_pruned_time'), 0, 10) === '2037-11-19', 'and only once');
 
 section('the phase runs inside the provisioning task');
 $reply(array($listing(1), $listing(1), $listing(1)));

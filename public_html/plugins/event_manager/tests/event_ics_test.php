@@ -42,7 +42,7 @@ $RUNNER = __DIR__ . '/support/ics_route_runner.php';
 /** A public event, optionally recurring. */
 function ics_make_event($name, $start_local, array $extra = array(), $tz = 'America/New_York') {
 	$event = new Event(NULL);
-	$event->set('evt_name', 'HarnessTest ' . $name . ' ' . bin2hex(random_bytes(3)));
+	$event->set('evt_name', harness_fixture_name($name . ' ' . bin2hex(random_bytes(3))));
 	$event->set('evt_timezone', $tz);
 
 	$start_utc = new DateTime($start_local, new DateTimeZone($tz));
@@ -246,6 +246,34 @@ check(strpos($feed, $finished->get('evt_name')) === false,
 $name_hits = substr_count($feed, $series->get('evt_name'));
 check($name_hits > 0, 'the recurring series contributes instances to the feed',
 	'hits: ' . $name_hits);
+
+// An occurrence with its own record is in the feed once, by its own name,
+// visibility and address, never a second time with its series.
+$own_date = date('Y-m-d', strtotime($monday . ' +14 days'));
+$hidden_date = date('Y-m-d', strtotime($monday . ' +21 days'));
+$changed = array();
+foreach (array($own_date => Event::VISIBILITY_PUBLIC, $hidden_date => Event::VISIBILITY_PRIVATE) as $date => $visibility) {
+	$occurrence = $series->materialize_instance($date);
+	harness_register_row('evt_events', 'evt_event_id', $occurrence->key);
+	$occurrence->set('evt_name', harness_fixture_name('IcsOccurrence ' . $occurrence->key) . ' ');
+	$occurrence->set('evt_visibility', $visibility);
+	$occurrence->save();
+	$occurrence->load();
+	$changed[$date] = $occurrence;
+}
+$yesterday = gmdate('Y-m-d H:i:s', time() - 86400);
+$running = ics_make_event('IcsRunning', $yesterday, array(
+	'evt_end_time' => gmdate('Y-m-d H:i:s', time() + 3600),
+	'evt_recurrence_type' => 'weekly',
+	'evt_recurrence_interval' => 1,
+), 'UTC');
+$unfolded = str_replace("\r\n ", '', ics_fetch('calendar'));
+check(substr_count($unfolded, 'SUMMARY:' . trim($changed[$own_date]->get('evt_name'))) === 1, 'an occurrence with its own record is in the feed once',
+	(string)substr_count($unfolded, 'SUMMARY:' . trim($changed[$own_date]->get('evt_name'))) . ' entries');
+check(strpos($unfolded, Event::page_url($changed[$own_date], null, true) . "\r\n") !== false, 'with the address its page answers at');
+check(strpos($unfolded, trim($changed[$hidden_date]->get('evt_name'))) === false, 'a private occurrence of a public series is not in it');
+check(strpos($unfolded, Event::page_url($running, substr($yesterday, 0, 10), true)) !== false, 'an occurrence that began yesterday and still runs is in it');
+check(strpos($unfolded, Event::page_url($series, date('Y-m-d', strtotime($monday . ' +28 days')), true)) !== false, 'the other dates of the series still are');
 
 // Every UID in the feed must be distinct, or calendar clients collapse separate
 // occurrences into one entry and silently drop the rest.

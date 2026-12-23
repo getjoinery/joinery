@@ -24,8 +24,17 @@
  * normal classification for a .direct (its container is self-describing) —
  * instead of throwing "missing .meta" on every pull forever.
  *
+ * And the pull around it, against a relay played by a stub: held entries stay at
+ * the head of the relay's listing, so they must not use up the run's limit (mail
+ * behind them would never be collected), and a run must still end: at its limit
+ * of taken entries, at its deadline, and on a listing that does not move on.
+ * Entries that fail (they throw, or the relay does not hand them over) step
+ * aside the same way, and are not tried again until their wait is over (B435).
+ *
  * Run: php plugins/mailbox/tests/relay_spool_hold_test.php  (schema synced).
  *
+ * @version 1.4 - failing entries do not hide the mail behind them
+ * @version 1.3 - the pull reads past held entries, and ends
  * @version 1.2 - the stage is harness_scratch_dir(), removed however the run ends
  * @version 1.1
  */
@@ -35,6 +44,43 @@ harness_boot();
 require_once(PathHelper::getIncludePath('plugins/mailbox/data/inbound_email_domains_class.php'));
 require_once(PathHelper::getIncludePath('plugins/mailbox/data/mailbox_relays_class.php'));
 require_once(PathHelper::getIncludePath('plugins/mailbox/includes/RelaySpoolConsumer.php'));
+
+/** A relay that is not one: its spool is an array, and nothing is saved. */
+class HoldStubRelay extends MailboxRelay {
+	public $client;
+	public function usesRelayApi(): bool { return true; }
+	public function withApi(callable $fn) { return $fn($this->client); }
+	public function save($debug = false) { return true; }
+}
+class HoldStubClient extends RelayClient {
+	public $spool = array();      // id => meta
+	public $stuck = false;        // the listing ignores `after`
+	public $fail_on = null;       // the id whose fetch fails
+	public $fail_class = self::FAIL_REFUSED;
+	public $fetched = array();    // every id whose artifact was asked for
+	public $staged_most = 0;      // the most files ever staged at once
+	public function spoolList(string $after = '', int $limit = 200): array {
+		ksort($this->spool, SORT_STRING);
+		$ids = array();
+		foreach (array_map('strval', array_keys($this->spool)) as $id) {
+			if ($this->stuck || $after === '' || strcmp($id, $after) > 0) { $ids[] = $id; }
+		}
+		return array('entries' => array_map(function ($id) { return array('id' => $id, 'kind' => 'seal', 'size' => 4); }, array_slice($ids, 0, $limit)),
+			'more' => $this->stuck || count($ids) > $limit);
+	}
+	public function spoolFetch(string $id, string $kind, string $dest_path): int {
+		if ($kind !== 'meta') { $this->fetched[] = $id; }
+		if ($id === $this->fail_on) { throw new RelayClientException($this->fail_class, 'harnesstest: gone'); }
+		$bytes = $kind === 'meta' ? json_encode($this->spool[$id]) : 'BLOB';
+		file_put_contents($dest_path, $bytes);
+		$this->staged_most = max($this->staged_most, count(glob(dirname($dest_path) . '/*')));
+		return strlen($bytes);
+	}
+	public function spoolAck(array $ids): int {
+		foreach ($ids as $id) { unset($this->spool[$id]); }
+		return count($ids);
+	}
+}
 
 class RelaySpoolHoldTest {
 	private $db;
@@ -56,6 +102,9 @@ class RelaySpoolHoldTest {
 			$this->testRelaySealedOwnerlessHolds();
 			$this->testStoredSealDedupsWithoutMeta();
 			$this->testDirectNeedsNoMeta();
+			$this->testPullReadsPastHeld();
+			$this->testPullEnds();
+			$this->testFailingStepAside();
 		} catch (\Throwable $e) {
 			check(false, 'EXCEPTION', $e->getMessage() . ' @ ' . $e->getFile() . ':' . $e->getLine());
 		} finally {
@@ -98,6 +147,117 @@ class RelaySpoolHoldTest {
 	private function outcome(array $meta): string {
 		list($seal, $metap, $spool_id) = $this->stagePair($meta);
 		return (string)$this->ingest->invoke($this->consumer, $seal, $metap, $spool_id);
+	}
+
+	/** A relay holding $held entries that must stay there, then $taken that go (no recipient: dropped). */
+	private function stubRelay(int $held, int $taken): HoldStubRelay {
+		$client = (new ReflectionClass('HoldStubClient'))->newInstanceWithoutConstructor();
+		for ($i = 0; $i < $held + $taken; $i++) {
+			$client->spool[sprintf('17000000%04d-ab', $i)] = array('key_kind' => 'transport', 'received_utc' => gmdate('Y-m-d\TH:i:s\Z'),
+				'recipient' => $i < $held ? 'anyone@rsh-off-' . $this->suffix . '.example' : '');
+		}
+		$relay = new HoldStubRelay(NULL);
+		$relay->client = $client;
+		$relay->set('mrl_public_ip', '192.0.2.1');
+		return $relay;
+	}
+
+	private function testPullReadsPastHeld() {
+		section('Held entries do not use up the run');
+		$relay = $this->stubRelay(5, 3);
+		$r = (new RelaySpoolConsumer($relay))->pull(2);
+		check($r['status'] === 'success' && $r['held'] === 5 && $r['acked'] === 2, 'a run of two reads past five held entries and takes two',
+			json_encode($r));
+		check(count($relay->client->spool) === 6, 'the held ones and the one past the limit stay on the relay', count($relay->client->spool) . ' left');
+		check((string)$relay->get('mrl_last_pull_drained_time') === '', 'a run that stopped at its limit does not say it saw everything');
+		check($relay->client->staged_most <= 2, 'one entry is staged at a time', $relay->client->staged_most . ' files');
+		$r = (new RelaySpoolConsumer($relay))->pull(2);
+		check($r['held'] === 5 && $r['acked'] === 1 && count($relay->client->spool) === 5, 'the next run takes the rest', json_encode($r));
+		check((string)$relay->get('mrl_last_pull_drained_time') !== '' && intval($relay->get('mrl_last_pull_held')) === 5,
+			'and saw everything: five held, nothing unread');
+
+		// More than one page of them.
+		$relay = $this->stubRelay(RelaySpoolConsumer::LIST_PAGE + 5, 1);
+		$r = (new RelaySpoolConsumer($relay))->pull(1);
+		check($r['held'] === RelaySpoolConsumer::LIST_PAGE + 5 && $r['acked'] === 1, 'an entry behind a whole page of held ones is taken', json_encode($r));
+	}
+
+	private function testPullEnds() {
+		section('A run ends');
+		$relay = $this->stubRelay(5, 1);
+		$r = (new RelaySpoolConsumer($relay))->pull(500, microtime(true) - 1);
+		check($r['seals'] === 1 && $r['status'] === 'success', 'past its deadline it stops after the entry in hand', json_encode($r));
+		check((string)$relay->get('mrl_last_pull_drained_time') === '', 'and does not say it saw everything');
+
+		$relay = $this->stubRelay(3, 0);
+		$relay->client->stuck = true;
+		$r = (new RelaySpoolConsumer($relay))->pull(500, microtime(true) + 5);
+		check($r['seals'] === 6 && (string)$relay->get('mrl_last_pull_drained_time') === '',
+			'a listing that starts over is not followed round again', json_encode($r));
+
+		$relay = $this->stubRelay(0, 4);
+		$relay->client->fail_on = '170000000002-ab';
+		$r = (new RelaySpoolConsumer($relay))->pull();
+		check($r['status'] === 'error' && $r['acked'] === 2 && count($relay->client->spool) === 2 && strpos($r['message'], 'relay API pull failed') === 0,
+			'when the relay goes away half way, what came before is kept and acked', json_encode($r));
+		check((string)$relay->get('mrl_last_pull_time') === '', 'and the pull does not count as one that worked');
+	}
+
+	/** Every wait over: the clock moved past it. */
+	private function endWaits(): void {
+		$map = json_decode((string)get_setting_raw('mailbox_relay_pull_failures'), true) ?: array();
+		foreach ($map as $id => $f) { $map[$id]['until'] = time() - 1; }
+		Setting::put('mailbox_relay_pull_failures', json_encode($map));
+	}
+
+	private function testFailingStepAside() {
+		section('Failing entries step aside (B435)');
+		// The remembered failures are one stored setting: put back as it was.
+		$kept = get_setting_raw('mailbox_relay_pull_failures');
+		harness_defer(function () use ($kept) {
+			if ($kept !== null) { Setting::put('mailbox_relay_pull_failures', $kept); return; }
+			DbConnector::get_instance()->get_db_link()->exec("DELETE FROM stg_settings WHERE stg_name = 'mailbox_relay_pull_failures'");
+			Globalvars::get_instance()->forget_setting('mailbox_relay_pull_failures');
+		});
+		Setting::put('mailbox_relay_pull_failures', '');
+
+		// Three that throw every time (a sidecar nothing can read), then two that go.
+		$relay = $this->stubRelay(0, 5);
+		$ids = array_map('strval', array_keys($relay->client->spool));
+		foreach (array_slice($ids, 0, 3) as $id) { $relay->client->spool[$id] = 'not a sidecar'; }
+		$r = (new RelaySpoolConsumer($relay))->pull(2);
+		check($r['errors'] === 3 && $r['acked'] === 2 && count($relay->client->spool) === 3,
+			'a run of two reads past three failing entries and takes the two behind them', json_encode($r));
+		check((string)$relay->get('mrl_last_pull_drained_time') === '', 'and does not say it saw everything');
+
+		$relay->client->fetched = array();
+		$relay->client->spool['170000000009-ab'] = array('key_kind' => 'transport', 'recipient' => '', 'received_utc' => gmdate('Y-m-d\TH:i:s\Z'));
+		$r = (new RelaySpoolConsumer($relay))->pull(2);
+		check($relay->client->fetched === array('170000000009-ab') && $r['acked'] === 1,
+			'the next run leaves them alone and takes the new one', json_encode($relay->client->fetched));
+		check($r['seals'] === 4 && $r['errors'] === 3 && (string)$relay->get('mrl_last_pull_drained_time') === ''
+			&& strpos($r['message'], '3 of them left for a later try') !== false,
+			'and still counts them: they are on the relay', json_encode($r));
+
+		// Their wait over, they are tried again; one is readable by then.
+		$this->endWaits();
+		$relay->client->spool[$ids[0]] = array('key_kind' => 'transport', 'recipient' => '', 'received_utc' => gmdate('Y-m-d\TH:i:s\Z'));
+		$relay->client->fetched = array();
+		$r = (new RelaySpoolConsumer($relay))->pull();
+		$map = json_decode((string)get_setting_raw('mailbox_relay_pull_failures'), true);
+		check(count($relay->client->fetched) === 3 && $r['acked'] === 1 && $r['errors'] === 2, 'after their wait they are tried again', json_encode($r));
+		check(array_keys($map) === array($ids[1], $ids[2]) && $map[$ids[1]]['failures'] === 2 && $map[$ids[1]]['until'] >= time() + 200,
+			'one that was read is forgotten, the others wait longer', json_encode($map));
+
+		// An entry the relay does not hand over ends that pull, and not the next one.
+		Setting::put('mailbox_relay_pull_failures', '');
+		$relay = $this->stubRelay(0, 3);
+		$relay->client->fail_on = '170000000001-ab';
+		$relay->client->fail_class = RelayClient::FAIL_HTTP;
+		$r = (new RelaySpoolConsumer($relay))->pull();
+		check($r['status'] === 'error' && $r['acked'] === 1, 'an entry the relay does not hand over ends the pull', json_encode($r));
+		$r = (new RelaySpoolConsumer($relay))->pull();
+		check($r['acked'] === 1 && $r['errors'] === 1 && count($relay->client->spool) === 1, 'the next pull reads past it', json_encode($r));
 	}
 
 	private function testUnroutable() {

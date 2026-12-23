@@ -30,6 +30,7 @@
  *
  * Run: php tests/run.php db --filter=in_window_email
  *
+ * @version 1.8 - its rows are named by harness_fixture_name(), so another run leaves them alone while this one lives
  * @version 1.7 - the local server the classifier check reads is this run's own, not what the site has stored
  * @version 1.6 - window store is RamStore: no APCu probe, a CLI process holds windows as the web does
  * @version 1.5 - the consent check gets an unsaved recipe (saving one runs that rule); no clean-up empties a protected mailbox
@@ -128,7 +129,7 @@ function iw_message(int $domain_id, int $alias_id, string $subject, string $body
 /** A pipeline recipe on the address; $save false leaves it unsaved, for a check made before saving. */
 function iw_recipe(int $owner_id, string $job_id, string $address, bool $save = true): Recipe {
 	$recipe = new Recipe(NULL);
-	$recipe->set('rcp_name', 'HarnessTest iw ' . bin2hex(random_bytes(3)));
+	$recipe->set('rcp_name', harness_fixture_name('iw ' . bin2hex(random_bytes(3))));
 	$recipe->set('rcp_mode', Recipe::MODE_PIPELINE);
 	$recipe->set('rcp_pipeline_job', $job_id);
 	$recipe->set('rcp_source_config', json_encode(array('mailbox_aliases' => array($address))));

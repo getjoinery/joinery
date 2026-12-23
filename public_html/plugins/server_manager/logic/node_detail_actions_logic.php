@@ -19,6 +19,8 @@
  * is no known action (the shell then renders the page). The shell owns the
  * actual header()/redirect — logic files never exit().
  *
+ * @version 1.123 - saving the API credential and disconnecting the agent say what follows: no job goes over SSH or the API
+ * @version 1.122 - a token typed to move the address through the proxy is held as the records move, for moving them back
  * @version 1.121 - php_sandbox, the switch for a machine's PHP fence, is gone
  * @version 1.120 - agent_left_accept on a server its owner added records that its owner disconnected it
  * @version 1.119 - agent_left_accept: a person says the agent's unasked goodbye was theirs (level 10), recorded
@@ -1423,7 +1425,7 @@ class NodeDetailActions {
 				// A stored secret is a locked field: not posted, it is kept; after
 				// Reset, blank removes it and text replaces it. A secret without
 				// its public half is useless, so clearing the public key removes
-				// the secret with it — the pair is gone and jobs route via SSH.
+				// the secret with it.
 				list($sec_what, $sec) = FormWriterV2Base::process_secretinput(
 					$_POST, 'mgn_api_secret_key', $node->api_secret_key() !== null);
 				if ($sec_what === FormWriterV2Base::SECRET_SET) {
@@ -1436,7 +1438,7 @@ class NodeDetailActions {
 				$node->load();
 				$session->save_message(new DisplayMessage(
 					($node->get('mgn_api_public_key') && $node->api_secret_key() !== null)
-						? 'API credential saved.' : 'API credential saved. Without both keys, jobs route via SSH.',
+						? 'API credential saved.' : 'API credential saved. Without both keys, this node\'s API is not read.',
 					'Success', $page_regex,
 					DisplayMessage::MESSAGE_ANNOUNCEMENT, DisplayMessage::MESSAGE_DISPLAY_IN_PAGE
 				));
@@ -1532,7 +1534,7 @@ class NodeDetailActions {
 					$site_copy->load();
 					if ($driver !== null && $method === SiteCopyRunner::METHOD_PROXIED && $site_copy->status() === SiteCopy::STATUS_READY) {
 						SiteCopyRunner::move_address($site_copy, $driver, $uid);
-						self::ok($session, $page_regex, 'The address points at the copy, and the proxy reaches it. The copy is taking over as the site.');
+						self::ok($session, $page_regex, 'The records name the copy. It takes over as the site once the proxy reaches it; this page follows it.');
 						return $copy_url;
 					}
 					self::ok($session, $page_regex, $site_copy->from_backups()
@@ -1543,10 +1545,11 @@ class NodeDetailActions {
 				if ($action === 'copy_move') {
 					$method = (string)($site_copy->switch_record()['method'] ?? SiteCopyRunner::METHOD_PROXIED);
 					SiteCopyRunner::move_address($site_copy,
-						self::takes_dns_token($method) ? self::copy_dns_driver($node, true, $method, $site_copy) : null, $uid);
+						self::takes_dns_token($method) ? self::copy_dns_driver($node, true, $method, $site_copy) : null, $uid,
+						function () use ($site_copy) { self::hold_typed_dns($site_copy); });
 					self::hold_typed_dns($site_copy);
 					self::ok($session, $page_regex, $method === SiteCopyRunner::METHOD_PROXIED
-						? 'The address points at the copy, and the proxy reaches it. The copy is taking over as the site.'
+						? 'The records name the copy. It takes over as the site once the proxy reaches it; this page follows it.'
 						: ($method === SiteCopyRunner::METHOD_DNS || $method === SiteCopyRunner::METHOD_MANUAL
 							? 'The records name the copy, which is taking over as the site. Visitors whose resolvers still name the old server '
 								. 'are forwarded to it until the move settles; this page follows it.'
@@ -1681,7 +1684,7 @@ class NodeDetailActions {
 				// Management Node page.
 				AgentChannelEndpoint::forgetAgent($node);
 				$session->save_message(new DisplayMessage(
-					'Agent disconnected. This node\'s work routes over the API and SSH again.',
+					'Agent disconnected. No job can run on this node until its agent pairs again.',
 					'Success', $page_regex,
 					DisplayMessage::MESSAGE_ANNOUNCEMENT, DisplayMessage::MESSAGE_DISPLAY_IN_PAGE
 				));

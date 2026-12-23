@@ -54,7 +54,7 @@ function jrp_node(array $fields = array()) {
 	unset($fields['backup_target_id']);
 	$node = new ManagedNode(NULL);
 	$suffix = bin2hex(random_bytes(3));
-	$node->set('mgn_name', 'HarnessTest RP ' . $suffix);
+	$node->set('mgn_name', harness_fixture_name('RP ' . $suffix));
 	$node->set('mgn_slug', 'harnessrp-' . $suffix);
 	$node->set('mgn_host', '192.0.2.20');
 	$node->set('mgn_ssh_user', 'root');
@@ -556,7 +556,7 @@ check(!empty($hr_node->get('mgn_last_host_report_time')),
 // own report (fleet_security_patching B26: getjoinery's docker-prod never was).
 $hr_place = new ManagedHost(NULL);
 $hr_place->set('mgh_slug', 'harnessrp-b26-' . bin2hex(random_bytes(3)));
-$hr_place->set('mgh_name', 'HarnessTest RP b26 host');
+$hr_place->set('mgh_name', harness_fixture_name('RP b26 host'));
 $hr_place->set('mgh_host', '198.51.100.' . random_int(10, 250));
 $hr_place->set('mgh_provisioning_enabled', false);
 $hr_place->prepare();
@@ -938,6 +938,10 @@ check(count($hd(array('state' => 'drift', 'pinned' => 38, 'unread' => 0, 'drift'
 check($hd(array('state' => 'drift', 'pinned' => 38, 'unread' => 0, 'drift' => array(array('key' => 'Kernel.X', 'live' => '1', 'want' => '0'),
 		array('key' => 'fs.protected_fifos', 'live' => '$(id)', 'want' => '2'))))['drift'] === array(array('key' => 'fs.protected_fifos', 'live' => 'unknown', 'want' => '2')),
 	'a key that is not a lowercase dotted name is dropped; a value that is not a word is unknown');
+$iface = array(array('key' => 'net.ipv6.conf.eth0/100.accept_redirects', 'live' => '1', 'want' => '0'),
+	array('key' => 'net.ipv4.conf.enP2p1s0.send_redirects', 'live' => '1', 'want' => '0'));
+check($hd(array('state' => 'drift', 'pinned' => 41, 'unread' => 0, 'drift' => $iface))['drift'] === $iface,
+	"an interface's own setting is kept, its name as sysctl spells it");
 check(JobResultProcessor::sanitise_host_report(array())['hardening'] === null
 		&& JobResultProcessor::sanitise_host_report(JobResultProcessor::sanitise_host_report(array()))['hardening'] === null,
 	'a report from before hardening keeps it null, read back too (reviewer2 R5)');
@@ -970,6 +974,10 @@ check(is_array($sp) && $sp['pending'] === 2 && $sp['critical'] === 1 && $sp['pac
 $spb = $spf(array_merge($sp_in, array('check' => 'maybe', 'checked_at' => 'now', 'packages' => array(array('package' => 'a b'), array('package' => 'x', 'critical' => 'yes')))));
 check($spb['check'] === '' && $spb['checked_at'] === '' && count($spb['packages']) === 1 && $spb['packages'][0]['critical'] === false,
 	'security_pending: a word off its list or a time not its shape is empty; a name not a package\'s is dropped; critical only when literally true', json_encode($spb));
+$spl = $spf(array_merge($sp_in, array('lists_failing_since' => '2026-10-22T10:30:00Z')));
+check($sp['lists_failing_since'] === '' && $spl['lists_failing_since'] === '2026-10-22T10:30:00Z' && $spf($spl) === $spl
+		&& $spf(array('lists_failing_since' => 'a while') + $sp_in)['lists_failing_since'] === '',
+	'security_pending keeps since when the package lists could not all be refreshed (host_report 1.71); empty from an older node');
 check($spf('none') === 'none' && $spf(7) === 'unknown' && JobResultProcessor::sanitise_host_report(array())['security_pending'] === null,
 	'security_pending: none where it never ran, unknown for anything not its shape, null from an older node');
 // The package fixes ahead of Ubuntu (host_report 1.42, specs/package_fixes_ahead_of_ubuntu.md WP3).
@@ -1492,7 +1500,7 @@ check($mvictim->get('mgn_moved_check_state') === 'absent' && !MovedSiteCheck::is
 
 section('moved_site_reach: the domain must reach the NEW server, not just any other');
 
-$rnew = jrp_node(array('mgn_name' => 'HarnessTest Reach New Server', 'mgn_agent_public_key' => base64_encode(str_repeat("\x0d", 32)),
+$rnew = jrp_node(array('mgn_name' => harness_fixture_name('Reach New Server'), 'mgn_agent_public_key' => base64_encode(str_repeat("\x0d", 32)),
 	'mgn_joinery_version' => ProvisionPendingSsl::PROBE_MIN_CORE_VERSION));
 $rvictim = jrp_node(array('mgn_container_name' => 'reachrp', 'mgn_install_state' => 'retired',
 	'mgn_site_url' => 'https://reach.example.com', 'mgn_copy_of_node_id' => $rnew->key,
@@ -1891,7 +1899,7 @@ check($v['result'] === 'fail', 'and a completed job with no result line is never
 // The fold onto the node: pass and fail stamp the four columns; a skip stamps
 // only the message and leaves the last real result standing.
 $jrp_vnode = new ManagedNode(NULL);
-$jrp_vnode->set('mgn_name', 'HarnessTest verify node');
+$jrp_vnode->set('mgn_name', harness_fixture_name('verify node'));
 $jrp_vnode->set('mgn_slug', 'harnesstest-verify-' . bin2hex(random_bytes(3)));
 $jrp_vnode->set('mgn_host', '192.0.2.44');
 $jrp_vnode->save();
@@ -1953,6 +1961,140 @@ check((string)$adopt_node->get('mgn_backup_verify_outcome') === 'fail' && (int)$
 check(!JobResultProcessor::adopt_reported_verify($adopt_node, array(
 	'last_verify_time' => '2026-09-13 10:00:00', 'last_verify_outcome' => 'skipped')),
 	'a skip is never adopted — nothing was proven either way');
+
+section('The last backup a node reports is taken only when newer than the one held');
+
+$adopt_bak = new ManagedNode(NULL);
+check(JobResultProcessor::adopt_reported_backup($adopt_bak, array('last_run' => '2026-09-10 03:00:00.512', 'last_outcome' => 'success'))
+	&& (string)$adopt_bak->get('mgn_last_backup_time') === '2026-09-10 03:00:00' && $adopt_bak->get('mgn_last_backup_outcome') === 'success',
+	'with none held, the reported run is taken');
+check(!JobResultProcessor::adopt_reported_backup($adopt_bak, array('last_run' => '2026-09-10 03:00:00', 'last_outcome' => 'error')),
+	'the run already held is no news, whatever it is reported as');
+check(!JobResultProcessor::adopt_reported_backup($adopt_bak, array('last_run' => '2026-09-10 03:00:01.004', 'last_outcome' => 'error'))
+	&& !JobResultProcessor::adopt_reported_backup($adopt_bak, array('last_run' => '2026-09-10 03:00:20', 'last_outcome' => 'error'))
+	&& (string)$adopt_bak->get('mgn_last_backup_time') === '2026-09-10 03:00:00',
+	'nor is it when the node wrote it down a second, or a slow twenty, after it said it started');
+check(JobResultProcessor::adopt_reported_backup($adopt_bak, array('last_run' => '2026-09-10 03:30:00', 'last_outcome' => 'error'))
+	&& (string)$adopt_bak->get('mgn_last_backup_time') === '2026-09-10 03:30:00',
+	'the next run, half an hour later at the soonest, is');
+check(!JobResultProcessor::adopt_reported_backup($adopt_bak, array('last_run' => '2026-09-11 03:00:00', 'last_outcome' => 'running')),
+	'a run in flight is not an outcome');
+check(!JobResultProcessor::adopt_reported_backup($adopt_bak, array('last_outcome' => 'success'))
+	&& !JobResultProcessor::adopt_reported_backup($adopt_bak, array('last_run' => 'yesterdayish?', 'last_outcome' => 'success')),
+	'no time, or one that is no time, changes nothing');
+check(JobResultProcessor::adopt_reported_backup($adopt_bak, array('last_run' => '2026-09-11 03:00:00', 'last_outcome' => 'error'))
+	&& $adopt_bak->get('mgn_last_backup_outcome') === 'failed', 'a newer failure is taken as failed');
+
+// The whole path: yesterday's page view asked the site over its API; tonight's
+// run failed; the agent's hourly check, which measures no backups, folds
+// yesterday's answer back in.
+$carried_node = jrp_node();
+$api_status = array('joinery_version' => '2.14.3', 'disk_usage_percent' => 30, 'backups' => array('manager' => array(
+	'profile' => 'manager', 'last_run' => '2026-09-10 03:00:00', 'last_outcome' => 'success')));
+$carried_node->set('mgn_last_status_data', json_encode(JobResultProcessor::fold_status_data(null, $api_status, 'api', gmdate('Y-m-d H:i:s', time() - 86400))));
+$carried_node->save();
+$hourly = "=== [Step 1/1] check_status ===\n" . json_encode(array('api_version' => '1.0', 'data' => array(
+	'joinery_version' => '2.14.3', 'disk_usage_percent' => 31)));
+$after_check = function (array $verdict_lines) use ($carried_node, $hourly) {
+	JobResultProcessor::process(jrp_job($carried_node, 'backup_run', implode("\n", $verdict_lines) . "\n"));
+	JobResultProcessor::process(jrp_job($carried_node, 'check_status', $hourly));
+	$carried_node->load();
+	$held = json_decode(json_encode($carried_node->get('mgn_last_status_data')), true);
+	if (is_string($held)) { $held = json_decode($held, true); }
+	return array($carried_node->get('mgn_last_backup_outcome'), substr((string)$carried_node->get('mgn_last_backup_time'), 0, 19),
+		$held['backups']['manager']['last_run'] ?? null);
+};
+$got = $after_check(array('BACKUP_RESULT=error', 'BACKUP_TIME=2026-09-11 03:00:00'));
+check($got === array('failed', '2026-09-11 03:00:00', '2026-09-10 03:00:00'),
+	'tonight\'s failure stands after an hourly check that still carries yesterday\'s success', json_encode($got));
+$got = $after_check(array('BACKUP_RESULT=success', 'BACKUP_TIME=2026-09-12 03:00:00'));
+check(array_slice($got, 0, 2) === array('success', '2026-09-12 03:00:00'),
+	'a newer good run keeps its own time', json_encode($got));
+$got = $after_check(array('BACKUP_RESULT=success', 'BACKUP_TIME=2026-09-13 03:00:00', 'BACKUP_WARNING=this full backup is 32 B of files'));
+check(array_slice($got, 0, 2) === array('warning', '2026-09-13 03:00:00'), 'and a run with a warning keeps its warning', json_encode($got));
+JobResultProcessor::process(jrp_job($carried_node, 'check_status', "=== [Step 1/1] check_status ===\n" . json_encode(array('api_version' => '1.0',
+	'data' => array('joinery_version' => '2.14.3', 'disk_usage_percent' => 31, 'backups' => array('manager' => array(
+		'profile' => 'manager', 'last_run' => '2026-09-13 03:00:00.731204', 'last_outcome' => 'success')))))));
+$carried_node->load();
+check($carried_node->get('mgn_last_backup_outcome') === 'warning', 'even when the site reports that same run as a plain success',
+	(string)$carried_node->get('mgn_last_backup_outcome'));
+// A node on an earlier release takes the line's time first and writes the run
+// down once its plan and its locks are done, in the next second here.
+JobResultProcessor::process(jrp_job($carried_node, 'check_status', "=== [Step 1/1] check_status ===\n" . json_encode(array('api_version' => '1.0',
+	'data' => array('joinery_version' => '2.14.3', 'disk_usage_percent' => 31, 'backups' => array('manager' => array(
+		'profile' => 'manager', 'last_run' => '2026-09-13 03:00:01.004211', 'last_outcome' => 'success')))))));
+$carried_node->load();
+check($carried_node->get('mgn_last_backup_outcome') === 'warning' && substr((string)$carried_node->get('mgn_last_backup_time'), 0, 19) === '2026-09-13 03:00:00',
+	'and when it reports it as begun the second after', (string)$carried_node->get('mgn_last_backup_outcome') . ' ' . (string)$carried_node->get('mgn_last_backup_time'));
+
+section('A clean-up on the node that has not finished for days is on the node\'s Backups line, and the run is a good one');
+
+$undone_node = jrp_node(array('mgn_web_root' => '/var/www/html/undonesite/public_html',
+	'mgn_backup_recovery_fpr' => str_repeat('d4', 32), 'mgn_last_status_data' => json_encode(array('backup_recovery_state' => 'proven'))));
+$undone_line = 'BACKUP_CLEANUP_PROBLEM=files on this server, since 2026-09-10 03:20 UTC (could not delete /x/run.tar.gz.enc)';
+$undone_run = function (array $lines) use ($undone_node) {
+	$job = jrp_job($undone_node, 'backup_run', json_encode(array('api_version' => '1.0', 'data' => array('output' => implode("\n",
+		array_merge(array('BACKUP_RESULT=success', 'BACKUP_TIME=' . gmdate('Y-m-d H:i:s', time() - 3600)), $lines)) . "\n"))));
+	JobResultProcessor::process($job);
+	$job->load();
+	$undone_node->load();
+	return json_decode((string)$job->get('mjb_result'), true);
+};
+FleetBackupPolicy::assume_task_state('on');
+$undone_policy = array_merge(FleetBackupPolicy::for_node($undone_node), array('enabled' => true, 'frequency' => 'daily'));
+$got = $undone_run(array($undone_line));
+$h = NodeMonitorHealth::fleet_backup_health($undone_node, $undone_policy);
+check(($got['backup_status'] ?? '') === 'success' && empty($got['warning']) && $undone_node->get('mgn_last_backup_outcome') === 'success',
+	'the run is a success, not a suspiciously small one', json_encode($got));
+check($h['is_problem'] && $h['kind'] === 'uncleaned' && strpos($h['label'], 'Backed up, but ') === 0
+	&& strpos($h['detail'], substr($undone_line, 23)) !== false, 'the node\'s Backups line says what does not finish, since when and why', json_encode($h));
+IncidentBackupVerdict::forget();
+$opened = array();
+foreach (array('failed', 'stopped', 'unverified') as $k) { $opened[] = IncidentBackupVerdict::incident($undone_node, $k, 'warning'); }
+check((IncidentBackupVerdict::for_node($undone_node)['kind'] ?? '') === 'uncleaned' && $opened === array(null, null, null),
+	'the incidents read the same verdict, and it is none of theirs', json_encode($opened));
+$offer = array_column(DataRootEncryptionOffer::preconditions($undone_node), 'ok', 'label');
+check(($offer['A verified backup, newer than a day'] ?? null) === true, 'nor does it stop what asks for a verified backup', json_encode($offer));
+$undone_run(array());
+$h = NodeMonitorHealth::fleet_backup_health($undone_node, $undone_policy);
+check(!$h['is_problem'] && $h['kind'] === 'ok', 'a run that says nothing of it, from a node where it finished or an older one, leaves the node healthy', json_encode($h));
+FleetBackupPolicy::assume_task_state(null);
+
+section('A backup that found its machine busy is told from one that was skipped');
+
+$busy_node = jrp_node();
+$busy_run = function (array $lines) use ($busy_node) {
+	$job = jrp_job($busy_node, 'backup_run', json_encode(array('api_version' => '1.0', 'data' => array('output' => implode("\n", $lines) . "\n"))));
+	JobResultProcessor::process($job);
+	$job->load();
+	return $job;
+};
+$b1 = $busy_run(array('[2026-09-14 03:10:00 UTC] manager skipped: busy', 'BACKUP_RESULT=skipped', 'BACKUP_TIME=2026-09-14 03:10:00', 'BACKUP_BUSY=1'));
+$b2 = $busy_run(array('[2026-09-14 03:10:00 UTC] manager skipped: no key', 'BACKUP_RESULT=skipped', 'BACKUP_TIME=2026-09-14 03:10:00'));
+$b3 = $busy_run(array('BACKUP_RESULT=success', 'BACKUP_TIME=2026-09-14 03:10:00', 'BACKUP_BUSY=1'));
+check(FleetBackupPolicy::was_busy($b1) && !FleetBackupPolicy::was_busy($b2) && !FleetBackupPolicy::was_busy($b3) && !FleetBackupPolicy::was_busy(null),
+	'only a skip that says the machine was busy is one', (string)$b1->get('mjb_result') . ' ' . (string)$b2->get('mjb_result'));
+$b4 = $busy_run(array('BACKUP_RESULT=skipped', 'BACKUP_BUSY=1'));
+$b5 = $busy_run(array('BACKUP_RESULT=skipped', 'BACKUP_BUSY=1'));
+check((int)FleetBackupPolicy::attempt_before($b5)->key === (int)$b3->key && FleetBackupPolicy::attempt_before($b1) === null,
+	'the attempt before a run steps over the ones that never started');
+
+// A failure, then a day and more of tries that never started.
+$tried_node = jrp_node();
+$fail_job = jrp_job($tried_node, 'backup_run', "BACKUP_RESULT=error\nBACKUP_TIME=2026-09-13 03:10:00\n");
+$fail_job->set('mjb_result', json_encode(array('backup_status' => 'error', 'message' => 'the bucket refused the upload')));
+$fail_job->save();
+for ($i = 0; $i <= NodeMonitorHealth::RUNS_READ; $i++) {
+	$skip_job = jrp_job($tried_node, 'backup_run', '');
+	$skip_job->set('mjb_result', json_encode(array('backup_status' => 'skipped', 'busy' => true)));
+	$skip_job->save();
+}
+$sum = NodeMonitorHealth::backup_run_summary(NodeMonitorHealth::backup_runs_from_here((int)$tried_node->key));
+check($sum['failures'] === 1 && $sum['job_id'] === (int)$fail_job->key && $sum['reason'] === 'the bucket refused the upload',
+	'a failure is still found, with its reason, behind more busy tries than the runs read', json_encode($sum));
+$listed = NodeMonitorHealth::backup_runs_from_here((int)$tried_node->key, 7, true);
+check(count($listed) === 7 && array_unique(array_column($listed, 'outcome')) === array('skipped'),
+	'while the list of recent runs shows the tries themselves', json_encode(array_column($listed, 'outcome')));
 
 // ---------------------------------------------------------------------------
 section('page_probe: a probe that could not run fails the job with the node\'s reason');
@@ -2153,7 +2295,7 @@ check(JobResultProcessor::parse_restore_objects_result('', 'completed')['result'
 // The loop, over a stood-in shelf: a node whose agent has the word and a
 // chain whose newest run carries an index naming two stored objects.
 $ro_bkt = new BackupTarget(NULL);
-$ro_bkt->set('bkt_name', 'HarnessTest RO Target ' . bin2hex(random_bytes(3)));
+$ro_bkt->set('bkt_name', harness_fixture_name('RO Target ' . bin2hex(random_bytes(3))));
 $ro_bkt->set('bkt_provider', 'b2');
 $ro_bkt->set('bkt_bucket', 'harness-ro-bucket');
 $ro_bkt->set('bkt_enabled', true);
@@ -2178,13 +2320,14 @@ if (!$ro_target) {
 		array('name' => 'beach.jpg', 'epoch' => 'epoch-20260801_000000', 'object_bytes' => 4000, 'object_sha256' => str_repeat('a', 64), 'stored' => true),
 		array('name' => 'dune.png',  'epoch' => 'epoch-20260901_000000', 'object_bytes' => 1200, 'object_sha256' => str_repeat('b', 64), 'stored' => true),
 	));
-	JobCommandBuilder::set_shelf_listing_for_tests(array(
+	$ro_shelf = array(
 		array('key' => $ro_prefix . 'manifest.json',         'size' => 900),
 		array('key' => $ro_prefix . 'files-0000.tar.gz.enc', 'size' => 1000),
 		array('key' => $ro_prefix . 'files-0001.tar.gz.enc', 'size' => 200),
 		array('key' => $ro_prefix . 'db-0001.sql.gz.enc',    'size' => 110),
 		array('key' => $ro_prefix . 'objects-0001.json.gz',  'size' => 300),
-	), array($ro_prefix . 'objects-0001.json.gz' => $ro_index));
+	);
+	JobCommandBuilder::set_shelf_listing_for_tests($ro_shelf, array($ro_prefix . 'objects-0001.json.gz' => $ro_index));
 	harness_defer(function () { JobCommandBuilder::set_shelf_listing_for_tests(null); });
 
 	$ro_jobs = function ($type, $after_id) use ($ro_node) {
@@ -2280,6 +2423,101 @@ if (!$ro_target) {
 	check($p4res['restore_status'] === 'fail' && strpos($p4res['message'], 'offloaded file dune.png') !== false && $p4res['next_job'] === null
 		&& count($ro_jobs('restore_objects', $p4[0]->key)) === 0,
 		'a failed page records why and issues nothing after it', json_encode($p4res));
+
+	// 5b. A page that lost some files is followed by the next, each file is
+	// sent once, and the loop ends as failed.
+	$partial = function ($restored, $failed, $extra = '') {
+		return "RESTORE_OBJECTS_RESULT=fail\nRESTORE_OBJECTS_MODE=missing\nRESTORE_OBJECTS_RESTORED={$restored}\nRESTORE_OBJECTS_BYTES=10\n"
+			. "RESTORE_OBJECTS_KEPT=0\nRESTORE_OBJECTS_FAILED={$failed}\n{$extra}RESTORE_OBJECTS_REASON={$failed} offloaded file did not come home: offloaded file beach.jpg: gone\n";
+	};
+	$one_more = str_replace("RESTORE_OBJECTS_WANT=beach.jpg,dune.png\n", "RESTORE_OBJECTS_WANT=beach.jpg\nRESTORE_OBJECTS_MORE=1\n", $survey_out);
+	$survey5 = FleetObjectRestore::start($ro_node, array('chain_id' => 'chain-20260901_040000', 'profile' => 'manager'), null);
+	harness_register_row('mjb_management_jobs', 'mjb_management_job_id', $survey5->key);
+	$finish($survey5, $one_more);
+	$p5 = $ro_jobs('restore_objects', $survey5->key);
+	$p5res = $finish($p5[0], $partial(0, 1), 'failed');
+	$s5 = $ro_jobs('restore_objects', $p5[0]->key);
+	$s5rec = count($s5) ? json_decode((string)$s5[0]->get('mjb_parameters'), true) : array();
+	check(count($s5) === 1 && ($s5rec['step'] ?? '') === 'survey' && ($s5rec['failed'] ?? null) === 1 && ($s5rec['todo'] ?? null) === 1 && $p5res['restore_status'] === 'fail',
+		'a page that lost a file is followed by the next survey, which carries the number lost and how many are left to send', json_encode($s5rec) . json_encode($p5res));
+	// The file that failed is wanted still, and named after the one not yet sent.
+	$finish($s5[0], str_replace('WANT=beach.jpg,dune.png', 'WANT=dune.png,beach.jpg', $survey_out));
+	$p6 = $ro_jobs('restore_objects', $s5[0]->key);
+	check(count($p6) === 1 && array_keys(json_decode((string)$p6[0]->get('mjb_commands'), true)['params']['object_urls']) === array('dune.png'),
+		'the next page carries the one not yet sent, not the one that failed again', json_encode($p6 ? $p6[0]->get('mjb_commands') : null));
+	$p6res = $finish($p6[0], str_replace('RESTORED=2', 'RESTORED=1', $page_out));
+	check($p6res['next_job'] === null && count($ro_jobs('restore_objects', $p6[0]->key)) === 0, 'every file sent once, the loop is over', json_encode($p6res));
+	check($p6res['restore_status'] === 'fail' && $p6res['failed_in_all'] === 1 && strpos($p6res['message'], 'In all, 1 offloaded file did not come home') !== false,
+		'and it ends as failed with the number, though its last page was whole', json_encode($p6res));
+	$p6[0]->load();
+	check($p6[0]->get('mjb_status') === 'failed' && strpos((string)$p6[0]->get('mjb_error_message'), 'In all, 1 offloaded file did not come home') === 0,
+		'the job itself is failed, and its error says how many', $p6[0]->get('mjb_status') . ': ' . $p6[0]->get('mjb_error_message'));
+	// A failed file named ahead of one not sent yet, as a file with a key is
+	// ahead of one without: it is passed over by name, not by place.
+	$loop_to_second = function () use ($ro_node, $finish, $ro_jobs, $one_more, $partial) {
+		$survey = FleetObjectRestore::start($ro_node, array('chain_id' => 'chain-20260901_040000', 'profile' => 'manager'), null);
+		harness_register_row('mjb_management_jobs', 'mjb_management_job_id', $survey->key);
+		$finish($survey, $one_more);
+		$page = $ro_jobs('restore_objects', $survey->key);
+		$finish($page[0], $partial(0, 1), 'failed');
+		return $ro_jobs('restore_objects', $page[0]->key)[0];
+	};
+	$second = $loop_to_second();
+	$finish($second, $survey_out);
+	$p6b = $ro_jobs('restore_objects', $second->key);
+	check(count($p6b) === 1 && array_keys(json_decode((string)$p6b[0]->get('mjb_commands'), true)['params']['object_urls']) === array('dune.png'),
+		'so does a survey that names the failed one first', json_encode($p6b ? $p6b[0]->get('mjb_commands') : null));
+	$p6bres = $finish($p6b[0], $partial(0, 1), 'failed');
+	check($p6bres['next_job'] === null && $p6bres['failed_in_all'] === 2, 'and both that did not come home are counted', json_encode($p6bres));
+	$second = $loop_to_second();
+	$s6res = $finish($second, $one_more);
+	check($s6res['next_job'] === null && $s6res['failed_in_all'] === 2 && count($ro_jobs('restore_objects', $second->key)) === 0,
+		'a survey with room only for what was asked already ends the loop, and what it could not name is counted', json_encode($s6res));
+	// The node gave up on a page: nothing more is sent.
+	$survey7 = FleetObjectRestore::start($ro_node, array('chain_id' => 'chain-20260901_040000', 'profile' => 'manager'), null);
+	harness_register_row('mjb_management_jobs', 'mjb_management_job_id', $survey7->key);
+	$finish($survey7, $one_more);
+	$p7 = $ro_jobs('restore_objects', $survey7->key);
+	$p7res = $finish($p7[0], $partial(0, 20, "RESTORE_OBJECTS_UNTRIED=25\n"), 'failed');
+	check($p7res['next_job'] === null && $p7res['failed_in_all'] === 20 && count($ro_jobs('restore_objects', $p7[0]->key)) === 0,
+		'a page the node gave up on ends the loop', json_encode($p7res));
+
+	// 5c. The next job cannot be issued: what was lost so far is still said,
+	// and a loop cut short is never a completed job.
+	$survey8 = FleetObjectRestore::start($ro_node, array('chain_id' => 'chain-20260901_040000', 'profile' => 'manager'), null);
+	harness_register_row('mjb_management_jobs', 'mjb_management_job_id', $survey8->key);
+	$finish($survey8, $one_more);
+	$p8 = $ro_jobs('restore_objects', $survey8->key);
+	$survey9 = FleetObjectRestore::start($ro_node, array('chain_id' => 'chain-20260901_040000', 'profile' => 'manager'), null);
+	harness_register_row('mjb_management_jobs', 'mjb_management_job_id', $survey9->key);
+	JobCommandBuilder::set_shelf_listing_for_tests(array());
+	$p8res = $finish($p8[0], $partial(0, 1), 'failed');
+	$p8[0]->load();
+	check($p8res['next_job'] === null && ($p8res['failed_in_all'] ?? null) === 1 && strpos((string)$p8[0]->get('mjb_error_message'), 'In all, 1 offloaded file did not come home') !== false,
+		'the number lost is written even when the next page cannot be issued', json_encode($p8res));
+	$survey9->set('mjb_status', 'completed');
+	$survey9->set('mjb_output', $survey_out);
+	$survey9->set('mjb_completed_time', gmdate('Y-m-d H:i:s'));
+	$survey9->save();
+	require_once(PathHelper::getIncludePath('plugins/server_manager/logic/job_status_logic.php'));
+	$polled = job_status_logic(array('job_id' => (int)$survey9->key))->data;
+	$survey9->load();
+	$s9res = json_decode((string)$survey9->get('mjb_result'), true);
+	check($survey9->get('mjb_status') === 'failed' && $s9res['restore_status'] === 'fail' && !isset($s9res['failed_in_all'])
+		&& strpos((string)$survey9->get('mjb_error_message'), 'The next files could not be asked for (') === 0,
+		'a survey that named files none of which could be sent for is a failed job that says why', $survey9->get('mjb_status') . ': ' . $survey9->get('mjb_error_message'));
+	check($polled['status'] === 'failed' && $polled['error_message'] === $survey9->get('mjb_error_message'),
+		'and who was watching the job is told so by the answer that read it', json_encode($polled));
+	// The Backups tab's own poller reads the same change: here, a survey that
+	// ended without a result, of a node with no backup storage to list.
+	require_once(PathHelper::getIncludePath('plugins/server_manager/logic/backup_actions_logic.php'));
+	$mute_node = jrp_node();
+	$mute_job = jrp_job($mute_node, 'restore_objects', "noise\n");
+	$listed = backup_actions_logic(array('action' => 'list_status', 'node_id' => $mute_node->key, 'job_id' => $mute_job->key))->data;
+	$mute_job->load();
+	check(($listed['job_status'] ?? '') === 'failed' && strpos((string)$mute_job->get('mjb_error_message'), 'the node reported no result') !== false,
+		'and so is the Backups tab', json_encode($listed) . ' ' . $mute_job->get('mjb_error_message'));
+	JobCommandBuilder::set_shelf_listing_for_tests($ro_shelf, array($ro_prefix . 'objects-0001.json.gz' => $ro_index));
 
 	// 6. A stale chain-restore result does not start anything; a node without the word is told so.
 	$rc_old = new ManagementJob(NULL);

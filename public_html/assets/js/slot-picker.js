@@ -2,6 +2,10 @@
  * The slot picker component (views/components/slot_picker.php): every
  * .joinery-slotpicker on the page.
  *
+ * @version 1.2 - the last evening of a month shows its times: days are the visitor's, so the slots
+ *                are asked for a day past the month at both ends; the next month is the next
+ *                month on the 31st too
+ * @version 1.1 - the visitor's zone goes by its current name
  * @version 1.0
  */
 (function(){
@@ -24,9 +28,10 @@
         this.root = root;
         this.slotsUrl = root.dataset.slots;
         this.field = root.querySelector('.slotpick-value');
-        var init = root.dataset.initial;
-        this.cursor = init ? new Date(init + 'T12:00:00Z') : new Date();
-        this.tz = (Intl.DateTimeFormat().resolvedOptions().timeZone) || 'UTC';
+        this.tz = joineryBrowserZone() || 'UTC';   // base.js
+        // The month shown, as its first day: every month has one.
+        var day = root.dataset.initial || ymdInTz(new Date(), this.tz);
+        this.cursor = new Date(day.slice(0, 8) + '01T12:00:00Z');
         this.slots = [];          // {start,end} UTC strings for the loaded month
         this.byDay = {};          // 'Y-m-d' (in tz) -> [slot,...]
         this.selectedDay = null;
@@ -49,12 +54,14 @@
     SlotPicker.prototype.bind = function(){
         var self = this;
         this.root.querySelectorAll('.slotpick-nav').forEach(function(b){
-            b.addEventListener('click', function(){ self.cursor.setMonth(self.cursor.getMonth() + parseInt(b.dataset.dir,10)); self.loadMonth(); });
+            b.addEventListener('click', function(){ self.cursor.setUTCMonth(self.cursor.getUTCMonth() + parseInt(b.dataset.dir,10)); self.loadMonth(); });
         });
     };
+    // The month in UTC and a day either side: its first and last day begin and
+    // end at other times where the visitor is.
     SlotPicker.prototype.monthRange = function(){
-        var first = new Date(Date.UTC(this.cursor.getUTCFullYear(), this.cursor.getUTCMonth(), 1));
-        var next = new Date(Date.UTC(this.cursor.getUTCFullYear(), this.cursor.getUTCMonth() + 1, 1));
+        var first = new Date(Date.UTC(this.cursor.getUTCFullYear(), this.cursor.getUTCMonth(), 0));
+        var next = new Date(Date.UTC(this.cursor.getUTCFullYear(), this.cursor.getUTCMonth() + 1, 2));
         function f(d){ return d.getUTCFullYear() + '-' + String(d.getUTCMonth()+1).padStart(2,'0') + '-' + String(d.getUTCDate()).padStart(2,'0') + ' 00:00:00'; }
         return [f(first), f(next)];
     };
@@ -88,8 +95,9 @@
         });
     };
     SlotPicker.prototype.autoSelect = function(){
-        if (this.selectedDay && this.byDay[this.selectedDay]) { this.renderTimes(); return; }
-        var keys = Object.keys(this.byDay).sort();
+        var month = this.cursor.toISOString().slice(0, 8);
+        var keys = Object.keys(this.byDay).filter(function(k){ return k.slice(0, 8) === month; }).sort();
+        if (keys.indexOf(this.selectedDay) >= 0) { this.renderTimes(); return; }
         this.selectedDay = keys.length ? keys[0] : null;
         this.renderMonth();
         this.renderTimes();

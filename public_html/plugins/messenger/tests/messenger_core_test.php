@@ -21,6 +21,7 @@
  *
  * Run: php tests/run.php db --filter=messenger_core
  *
+ * @version 1.1 - a preview shortens a message and cuts nothing out of it
  * @version 1.0
  */
 
@@ -139,6 +140,22 @@ $late_ids = array_map(fn($m) => (int)$m->key, $page['messages']);
 check($late_ids === array($late), 'and a message sent afterwards lands on the next poll');
 
 // =====================================================================
+section('a send brings what arrived before it');
+
+require_once(PathHelper::getIncludePath('plugins/messenger/logic/messenger_send_logic.php'));
+$session_before = $_SESSION ?? array();
+$_SESSION = array('usr_user_id' => (int)$bob->key, 'loggedin' => true, 'permission' => 1);
+$cursor = $late;
+$between = (int)$thread->add_message($alice->key, 'just before yours')->key;
+$answer = messenger_send_logic(array('conversation_id' => (int)$thread->key, 'body' => 'my own line', 'after_message_id' => $cursor));
+$ids = array_column($answer->data['messages'] ?? array(), 'id');
+check($ids === array($between, (int)($answer->data['message']['id'] ?? 0)),
+	'the message stored since the cursor comes first, then the sender\'s own', json_encode(array($ids, $answer->error)));
+$plain = messenger_send_logic(array('conversation_id' => (int)$thread->key, 'body' => 'another caller'));
+check(isset($plain->data['message']['id']) && !isset($plain->data['messages']), 'a caller that names no cursor gets its message alone');
+$_SESSION = $session_before;
+
+// =====================================================================
 section('paging back reaches the start and stops');
 
 $page = Messenger::threadPage($thread, array('limit' => 5));
@@ -218,6 +235,16 @@ $reply = $thread->add_message($alice->key, 'quoted',
 	array('reply_to_message_id' => $local_parent->key));
 check((int)$reply->get('msg_reply_to_message_id') === (int)$local_parent->key,
 	'a quote inside the conversation is kept');
+
+// =====================================================================
+section('a preview is the message, shortened');
+
+check(Messenger::excerpt("if 2 < 3\n  <b>then</b> 1 < 2") === 'if 2 < 3 <b>then</b> 1 < 2', 'one line, with every sign it was typed with',
+	Messenger::excerpt("if 2 < 3\n  <b>then</b> 1 < 2"));
+check(mb_strlen(Messenger::excerpt(str_repeat('é', 200))) === 120, 'cut at its length');
+$tagged = $group->add_message($alice->key, '<html>');
+$row = Messenger::conversationPayload(new Conversation($group->key, TRUE), (int)$alice->key);
+check($row['last_message']['excerpt'] === '<html>', 'and so in the conversation list', json_encode($row['last_message'] ?? null));
 
 // =====================================================================
 section('every message carries an identity of its own');

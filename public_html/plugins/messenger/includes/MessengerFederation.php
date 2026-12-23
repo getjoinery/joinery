@@ -319,9 +319,10 @@ class MessengerFederation {
 	 * Put one message on the wire to the conversation's remote peers.
 	 *
 	 * Chat maps NO result to email. A message typed into a chat bubble stays a
-	 * chat bubble: a failure is retried, and a refusal is shown to the sender as
-	 * "not reachable this way" with an explicit offer to send an email — never
-	 * a silent transmutation of one into the other.
+	 * chat bubble: a failure is retried, and a final one is shown to the sender in
+	 * words on the message itself, which say an email can be sent instead
+	 * (left out where nothing may leave unsealed) — never a silent
+	 * transmutation of one into the other.
 	 *
 	 * @return string the resulting msg_delivery_state
 	 */

@@ -21,6 +21,7 @@
  *
  * Run: php plugins/server_manager/tests/node_detail_actions_csrf_test.php
  *
+ * @version 1.2 - its rows are named by harness_fixture_name(), so another run leaves them alone while this one lives
  * @version 1.1 - every handled action is on the dispatch list
  * @version 1.0
  */
@@ -56,7 +57,7 @@ $node_id = null;
 try {
 	// A node with full SSH config so the accept path's builder can succeed.
 	$n = new ManagedNode(NULL);
-	$n->set('mgn_name', 'HarnessTest zz-csrf-test-node');
+	$n->set('mgn_name', harness_fixture_name('zz-csrf-test-node'));
 	$n->set('mgn_slug', 'zz-csrf-test-' . getmypid());
 	$n->set('mgn_host', '203.0.113.20');
 	$n->set('mgn_ssh_user', 'root');

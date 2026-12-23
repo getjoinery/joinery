@@ -58,6 +58,16 @@ $hidden = $p->url_vars_as_hidden_input(array('filter'));
 check(strpos($hidden, 'rfilter') === false && strpos($hidden, 'name="keep"') !== false,
 	'a prefixed pager excludes its own prefixed name', $hidden);
 
+section('A new search, filter or sort starts at the first page');
+$p = new Pager(array('getvars' => '/admin/admin_users?offset=60&sort=name&keep=1', 'numrecords' => 100));
+$hidden = $p->url_vars_as_hidden_input(array('searchterm'));
+check(strpos($hidden, 'offset') === false, 'the search form does not carry the page the list was on', $hidden);
+check(strpos($hidden, 'name="sort"') !== false && strpos($hidden, 'name="keep"') !== false, 'the other variables are kept', $hidden);
+$p = new Pager(array('getvars' => '/x?eoffset=20&offset=60', 'numrecords' => 100), 'e');
+$hidden = $p->url_vars_as_hidden_input(array('sort'));
+check(strpos($hidden, 'eoffset') === false && strpos($hidden, 'name="offset" value="60"') !== false,
+	'a second table drops its own offset and keeps the first table where it was', $hidden);
+
 section('Links re-encode the values they carry');
 $p = new Pager(array('getvars' => '/admin/admin_users?searchterm=a%26b%22c&x=%22%3E', 'numrecords' => 100, 'numperpage' => 10));
 $link = $p->get_url(2);

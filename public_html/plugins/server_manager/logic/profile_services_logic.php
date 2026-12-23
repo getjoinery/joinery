@@ -11,11 +11,13 @@
  * whose date is inside the notice window shows them as Keep going; one paying
  * by a subscription that renews shows nothing to buy.
  *
- * Disconnect is a POST: every service the site holds is released (mail's
- * subaccount closed; backup storage kept 90 days and then pruned) and the site's
- * key is deactivated. It is how the account holder cuts off a site they no
+ * Disconnect is a POST: the subscription paying for the site's services is
+ * cancelled to the end of its paid period, the site's key is deactivated and
+ * every service it holds is released (mail's subaccount closed; backup storage
+ * kept 90 days and then pruned). It is how the account holder cuts off a site they no
  * longer run, or one they were tricked into approving.
  *
+ * @version 1.2 - Disconnect cancels the site's subscription and says so; its writes are allowed to the member whose site it is
  * @version 1.1 - each site's card state and the products on sale (JoineryServicesFulfillment)
  * @version 1.0
  */
@@ -37,10 +39,14 @@ function profile_services_logic(array $input): LogicResult {
 	if ($action === 'disconnect') {
 		$host = JoineryServices::cleanHost((string)($input['host'] ?? ''));
 		try {
-			$released = ServicesConnect::disconnect($user_id, $host);
+			// disconnect() acts on this member's own rows only; a backup
+			// storage space has no owner column for the model check to read.
+			$done = SystemBase::rule_checked_write(function () use ($user_id, $host) {
+				return ServicesConnect::disconnect($user_id, $host);
+			});
 			$session->save_message(new DisplayMessage(htmlspecialchars($host) . ' is disconnected: its key no longer works and '
-				. $released . ' service(s) were released. Stored backups are kept ' . ServiceTenant::RETENTION_DAYS
-				. ' days and then pruned.', 'Disconnected', $self_regex,
+				. $done['released'] . ' service(s) were released. Stored backups are kept ' . ServiceTenant::RETENTION_DAYS
+				. ' days and then pruned.' . htmlspecialchars(rtrim(' ' . $done['bundle_words'])), 'Disconnected', $self_regex,
 				DisplayMessage::MESSAGE_ANNOUNCEMENT, DisplayMessage::MESSAGE_DISPLAY_IN_PAGE));
 		} catch (\Throwable $e) {
 			$session->save_message(new DisplayMessage('Could not disconnect ' . htmlspecialchars($host) . ': '
@@ -56,6 +62,8 @@ function profile_services_logic(array $input): LogicResult {
 	foreach ($sites as $i => $site) {
 		$sites[$i]['card'] = $offers
 			? JoineryServicesFulfillment::card_state($site, $now, JoineryServices::noticeDays()) : '';
+		// What Disconnect does to the subscription, for its question.
+		$sites[$i]['bundle_words'] = $site['active'] ? ServicesConnect::bundleWords($user_id, (string)$site['host']) : '';
 	}
 
 	return LogicResult::render(array(

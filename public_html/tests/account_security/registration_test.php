@@ -437,4 +437,19 @@ if ($created instanceof User) {
 		'verified: ' . var_export($created->get('usr_email_verified_time'), true));
 }
 
+// ---------------------------------------------------------------------------
+section('The nickname a site asks for');
+
+harness_set_setting_mem('nickname_display_as', 'Nickname');
+$nick_email = reg_email('nick');
+reg_cleanup_email($nick_email);
+$res = reg_call(reg_input(array('usr_email' => $nick_email, 'usr_nickname' => ' Reggie <b>T</b> ')));
+$created = User::GetByEmail($nick_email);
+check($res->error === null && $created && $created->get('usr_nickname') === 'Reggie T', 'is on the account made',
+	$res->error . ' ' . ($created ? var_export($created->get('usr_nickname'), true) : 'no account'));
+$drawn = new FormWriterV2HTML5('form1');
+ob_start();
+register_logic_form($drawn, null, array('usr_nickname' => 'Reggie'));
+check(strpos((string)ob_get_clean(), 'value="Reggie"') !== false, 'and is still on a form shown again after a refusal');
+
 harness_finish();

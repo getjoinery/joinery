@@ -5,13 +5,15 @@
  * The SendCampaigns task calls send_due() every run; the "Send queued emails"
  * and "Send test" buttons on the campaign admin pages call send_due() and
  * send_test(). Each recipient is checked again at send time (spec
- * email_lists_plugin B6): someone who left the campaign's list, or
- * unsubscribed from its contact type, since it was queued is not sent to.
+ * email_lists_plugin B6): someone who left the campaign's list,
+ * unsubscribed from its contact type, or closed their account since it was
+ * queued is not sent to.
  * A recipient is marked sent only after the provider took the message, and a
  * second pass skips anyone already sent, so a pass that stops part way
  * resumes where it stopped. On the included email nothing is queued or sent
  * (CampaignRules); a test send to yourself still is.
  *
+ * @version 1.3 - an account closed since the campaign was queued is not sent to
  * @version 1.2 - campaign mail is unrecorded: each send has its own erc_email_recipients row
  * @version 1.1 - campaigns go out with the mailing_list_footer footer
  * @version 1.0 - from the adm/admin_emails_send.php page
@@ -81,7 +83,8 @@ class CampaignSender {
 			// queueing has not confirmed, and the send would go to it.
 			$left_list = $list && $user && !$list->is_consented($user->key);
 			$left_type = $contact_type_id && $user && $user->is_unsubscribed_to_contact_type($contact_type_id);
-			if ($left_list || $left_type) {
+			$left_site = $user && !Email::may_receive($user);
+			if ($left_list || $left_type || $left_site) {
 				$recipient->set('erc_status', EmailRecipient::UNSUBSCRIBED);
 				$recipient->save();
 				$out['skipped']++;

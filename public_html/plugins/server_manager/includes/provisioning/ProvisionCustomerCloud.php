@@ -40,6 +40,8 @@
  * server without one, so the driver makes one for that call and forgets it;
  * nobody holds it. The first boot turns SSH password login off.
  *
+ * @version 2.39 - the alert emails are plain text whatever a name or a provider answer holds (EmailSender::sendText())
+ * @version 2.38 - the reconnect email ends with this site's own name and support address
  * @version 2.37 - text is cut between characters, never inside one: the database refuses half a character, and the save recording a failure failed itself.
  * @version 2.36 - stores no root password and keeps no password state: the driver makes the one its provider requires
  *                 and forgets it; the retire sweep, its job and the kept state are gone
@@ -1119,7 +1121,7 @@ class ProvisionCustomerCloud {
 		$to = $this->resolve_alert_recipient();
 		if ($to) {
 			try {
-				EmailSender::quickSend($to, '[customer-cloud] Fleet seeding failed: ' . $provision->get('cvp_domain'),
+				EmailSender::sendText($to, '[customer-cloud] Fleet seeding failed: ' . $provision->get('cvp_domain'),
 					"The site installed fine, but seeding its hosted-relay credentials failed.\n\n"
 					. "Domain: " . $provision->get('cvp_domain') . "\n"
 					. "Reason: " . $message . "\n\n"
@@ -1360,7 +1362,7 @@ class ProvisionCustomerCloud {
 			return;
 		}
 		try {
-			EmailSender::quickSend($to, $subject, $body);
+			EmailSender::sendText($to, $subject, $body);
 		} catch (\Throwable $e) {
 			error_log('ProvisionCustomerCloud: alert send failed: ' . $e->getMessage());
 		}
@@ -1461,9 +1463,9 @@ class ProvisionCustomerCloud {
 		      . "Setting up " . $provision->get('cvp_domain') . " needs a fresh connection to your Linode account.\n"
 		      . "Please reconnect here and setup will resume automatically:\n\n"
 		      . $connect_url . "\n\n"
-		      . "— The Get Joinery Team\n";
+		      . SmHosting::buyer_mail_closing(false);
 		try {
-			EmailSender::quickSend($to, 'Action needed: reconnect your account to finish ' . $provision->get('cvp_domain'), $body);
+			EmailSender::sendText($to, 'Action needed: reconnect your account to finish ' . $provision->get('cvp_domain'), $body);
 		} catch (\Throwable $e) {
 			error_log('ProvisionCustomerCloud: reconnect email send failed: ' . $e->getMessage());
 		}
@@ -1497,7 +1499,7 @@ class ProvisionCustomerCloud {
 		      . "Instance: " . ($provision->get('cvp_instance_id') ?: 'not created') . "\n"
 		      . "Reason: {$reason}\n";
 		try {
-			EmailSender::quickSend($to, '[customer-cloud] Provision failed: ' . $provision->get('cvp_domain'), $body);
+			EmailSender::sendText($to, '[customer-cloud] Provision failed: ' . $provision->get('cvp_domain'), $body);
 		} catch (\Throwable $e) {
 			error_log('ProvisionCustomerCloud: alert send failed: ' . $e->getMessage());
 		}

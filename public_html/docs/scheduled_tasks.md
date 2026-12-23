@@ -243,7 +243,9 @@ It is now **declared, not coded**: the rule lives as `$retention_policy` on the
 data class that owns the table, next to the `$foreign_key_actions` that declare
 the rest of that table's deletion behaviour. Retention is deletion on a timer.
 
-One task, `RetentionSweep` (daily, 03:00), runs every declared rule.
+One task, `RetentionSweep` (daily, 03:00), runs every declared rule. A window of `0`
+means never: the rule is off. A window that is not a whole number removes nothing, and
+the run names it as a failed rule.
 
 ### Age form
 
@@ -686,7 +688,7 @@ policy model and the `backup_run` job type.
 The same pass proves the backups it takes. Every retention listing is checked
 against each backup's own manifest (the backup storage check, stamped on
 `mgn_backup_shelf_problem`), and when a node's policy says a verification is
-due (`verify_every_days`, fleet default 30) the pass dispatches a
+due (`verify_every_days`, fleet default 7) the pass dispatches a
 `verify_backup` job that opens and reads the node's newest backup to the end
 on the node — under the same concurrency cap, never beside a running backup,
 Prepare or verify of that node. See
@@ -696,7 +698,7 @@ Prepare or verify of that node. See
 
 The core **Backup verification** task (`tasks/BackupVerify.php`, daily) is
 switched on together with **Backup** by `BackupNightly`. Every
-`backup_verify_every_days` (30 by default; 0 never) it opens and reads the
+`backup_verify_every_days` (7 by default; 0 never) it opens and reads the
 site's newest own backup: every archive the backup depends on is downloaded
 from the site's target with links the site signs itself, decrypted with the
 site's own key and read to the end, then removed. Nothing on the site is
@@ -758,11 +760,14 @@ missed (cancellations, period rollovers, status changes). It loops the enabled
 providers, so a third provider costs a reconciler class rather than another task,
 and one provider's API outage cannot leave another's subscriptions unchecked.
 
-`StripeSubscriptionReconciler` loads the global working set
-(`MultiOrderItem(['is_active_subscription' => true])`), then **pages Stripe's
-subscription list endpoint** (`get_subscriptions(['status' => 'all', 'limit' =>
-100])`, up to 100 per call, stopping once every wanted id is found) and applies
-each via `StripeHelper::apply_subscription_to_order_item()` — one bulk fetch
-rather than a per-item round-trip. It writes a single `EventLog` summary row per
-run and supplies the dry-run preview, which `ReconcileSubscriptions` shows for
-every provider in one view.
+`StripeSubscriptionReconciler` loads the global working set (every current
+subscription line, and every line whose cancel date passed in the last 30 days
+while its stored state still says it runs), then **pages Stripe's subscription
+list endpoint** (`get_subscriptions(['status' => 'all', 'limit' => 100])`, up to
+100 per call, stopping once every wanted id is found) and applies each via
+`StripeHelper::apply_subscription_to_order_item()` — one bulk fetch rather than
+a per-item round-trip. A plan either reconciler finds over ends the member's
+tier (`OrderItem::save_checked_state()`), and a charge found paid after failing
+sends `subscription.payment_recovered`. The Stripe one writes one `EventLog` summary
+row per run and supplies the dry-run preview, which `ReconcileSubscriptions`
+shows for every provider in one view.

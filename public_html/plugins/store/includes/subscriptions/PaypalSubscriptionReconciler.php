@@ -2,14 +2,25 @@
 /**
  * PaypalSubscriptionReconciler
  *
- * Safety net: checks PayPal subscription status for all active PayPal subscriptions.
+ * Safety net: checks PayPal subscription status for every PayPal subscription not recorded as over.
  * Catches cancellations or status changes that webhooks may have missed.
  *
+ * @version 1.5 - a subscription PayPal could not be asked about keeps its state and is asked about again the next time; a
+ *               line whose stored state is empty is looked at
+ * @version 1.4 - looks at a suspended subscription too: one resumed at PayPal whose event was lost stayed suspended here
+ * @version 1.3 - PayPal's 'active' with payments failing stays past_due (PaypalHelper::line_state()); it was written active
+ * @version 1.2 - a plan it finds over ends the member's tier, and a charge it finds paid after failing says so
+ *               (OrderItem::save_checked_state())
  * @version 1.1 - keeps each line's next payment date as PayPal has it, status changed or not
  * @version 1.0
  */
 
 class PaypalSubscriptionReconciler {
+
+    /** The PayPal client. A test hands a stand-in back from here. */
+    protected function paypal_helper() {
+        return new PaypalHelper();
+    }
 
     public function run(array $config) {
         require_once(PathHelper::getIncludePath('plugins/store/includes/PaypalHelper.php'));
@@ -19,7 +30,8 @@ class PaypalSubscriptionReconciler {
         $changed = 0;
         $errors = 0;
 
-        // Find all order items with a PayPal subscription ID that are still considered active
+        // Every line with a PayPal subscription that runs, or can run again: a suspended one is resumed at PayPal.
+        // One with no state on record is asked about too: only PayPal can say what it is.
         $dbconnector = DbConnector::get_instance();
         $dblink = $dbconnector->get_db_link();
 
@@ -28,7 +40,7 @@ class PaypalSubscriptionReconciler {
                 WHERE odi_paypal_subscription_id IS NOT NULL
                 AND odi_paypal_subscription_id != ''
                 AND odi_is_subscription = true
-                AND (odi_subscription_status IS NULL OR odi_subscription_status IN ('active', 'past_due'))";
+                AND (odi_subscription_status IS NULL OR odi_subscription_status IN ('', 'active', 'past_due', 'suspended'))";
 
         $q = $dblink->prepare($sql);
         $q->execute();
@@ -39,7 +51,7 @@ class PaypalSubscriptionReconciler {
         }
 
         try {
-            $paypal = new PaypalHelper();
+            $paypal = $this->paypal_helper();
         } catch (Exception $e) {
             return array('status' => 'error', 'message' => 'PayPal not configured: ' . $e->getMessage());
         }
@@ -48,33 +60,23 @@ class PaypalSubscriptionReconciler {
             $synced++;
 
             try {
+                // Throws when PayPal could not be asked: nothing is stored, and the next run asks again.
                 $details = $paypal->subDetails($item['odi_paypal_subscription_id']);
 
-                if (!$details || isset($details['name']) && $details['name'] === 'RESOURCE_NOT_FOUND') {
+                if (isset($details['name']) && $details['name'] === 'RESOURCE_NOT_FOUND') {
                     error_log("SyncPaypalSubscriptions: subscription {$item['odi_paypal_subscription_id']} not found at PayPal");
                     $errors++;
                     continue;
                 }
 
-                $paypal_status = strtolower($details['status'] ?? '');
                 $current_status = $item['odi_subscription_status'];
-
-                // Map PayPal status to our status
-                $status_map = array(
-                    'active' => 'active',
-                    'approved' => 'active',
-                    'cancelled' => 'canceled',
-                    'suspended' => 'suspended',
-                    'expired' => 'expired',
-                );
-
-                $new_status = $status_map[$paypal_status] ?? $paypal_status;
+                $new_status = PaypalHelper::line_state($details);
 
                 if ($new_status !== $current_status) {
                     $order_item = new OrderItem($item['odi_order_item_id'], TRUE);
                     $order_item->set('odi_subscription_status', $new_status);
 
-                    if (in_array($paypal_status, ['cancelled', 'expired'])) {
+                    if (in_array($new_status, ['canceled', 'expired'])) {
                         if (!$order_item->get('odi_subscription_cancelled_time')) {
                             $order_item->set('odi_subscription_cancelled_time', gmdate('Y-m-d H:i:s'));
                         }
@@ -86,7 +88,7 @@ class PaypalSubscriptionReconciler {
                             gmdate('Y-m-d H:i:s', strtotime($details['billing_info']['next_billing_time'])));
                     }
 
-                    $order_item->save();
+                    $order_item->save_checked_state();
                     $changed++;
 
                     error_log("SyncPaypalSubscriptions: subscription {$item['odi_paypal_subscription_id']} status changed from $current_status to $new_status");
@@ -103,7 +105,7 @@ class PaypalSubscriptionReconciler {
                         $changed++;
                     }
                 }
-            } catch (Exception $e) {
+            } catch (Throwable $e) {
                 error_log("SyncPaypalSubscriptions: error syncing {$item['odi_paypal_subscription_id']}: " . $e->getMessage());
                 $errors++;
             }

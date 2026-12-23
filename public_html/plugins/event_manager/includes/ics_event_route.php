@@ -8,6 +8,7 @@
  * events_active gating already ran in RouteHelper::handleDynamicRoute, so this
  * file just resolves the event and emits the calendar.
  *
+ * @version 1.1.1 - a series' next date is counted from today where the event takes place
  * @version 1.1.0 - routed by the plugin; the entry's address from Event::page_url()
  */
 require_once(PathHelper::getIncludePath('plugins/event_manager/data/events_class.php'));
@@ -58,7 +59,7 @@ if ($event->is_recurring_parent()) {
 		$instance_date = $date;
 	} else {
 		// No date: next upcoming instance.
-		$next_dates = $event->compute_occurrence_dates(date('Y-m-d'), 1);
+		$next_dates = $event->compute_occurrence_dates($event->local_today(), 1);
 		if (empty($next_dates)) {
 			// A finished series has nothing to hand out. Emitting the parent
 			// here would publish the series template as if it were an event,

@@ -116,7 +116,7 @@ Team Area
 					?>
 					<li>
 
-							Order <?php echo $order->key. ' ($'.$order->get('ord_total_cost').')'; ?>
+							Order <?php echo $order->key. ' (' . CurrencyHelper::money($order->get('ord_total_cost'), Globalvars::get_instance()->get_setting('site_currency')) . ')'; ?>
 
 							<?php echo  LibraryFunctions::convert_time($order->get('ord_timestamp'), 'UTC', $page_vars['session']->get_timezone(), 'M d, Y'); ?>
 

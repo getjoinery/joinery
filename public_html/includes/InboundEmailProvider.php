@@ -11,6 +11,7 @@
  * Inbound providers live in includes/email_providers/ alongside outbound
  * providers, so the same physical class can satisfy both roles.
  *
+ * @version 1.2 - a provider that hands over one message for several addresses names them all (recipients, delivery_id)
  * @version 1.1
  */
 interface InboundEmailProvider {
@@ -93,9 +94,16 @@ interface InboundEmailProvider {
      * result into the verdict (see InboundEmailRouter::resolveContentSpam). A provider
      * that does no content scanning omits 'spam' entirely.
      *
+     * A provider that hands a message over once for several of the site's
+     * addresses names them all in 'recipients' ('recipient' is the first), and in
+     * 'delivery_id' what stays the same when it hands the same delivery over
+     * again (see InboundEmailRouter::processDelivery).
+     *
      * @return array{
      *   raw_mime: string,
      *   recipient: string,
+     *   recipients?: string[],
+     *   delivery_id?: string,
      *   auth?: array{
      *     spf: ?string,
      *     dkim: ?string,

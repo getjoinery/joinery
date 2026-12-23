@@ -12,6 +12,7 @@ class BookingException extends SystemBaseException {}
  * reschedule) is authorized by the random `bkn_action_token`, not a login.
  * External-provider bookings carry their provider id in `bkn_external_uri`.
  *
+ * @version 1.4 - can_cancel(): only a booking that is still booked can be cancelled
  * @version 1.3 - manage_url(): the invitee's manage page, /book/manage, at the book area's word
  * @version 1.2 - a filter that carries a value binds it (SqlCondition); no value is joined into a condition
  * @version 1.1 - the type key is bkn_bty_booking_type_id (BookingType is bty), which
@@ -114,6 +115,11 @@ class Booking extends SystemBase {
 	function is_active_booking() {
 		$s = (int)$this->get('bkn_status');
 		return $s === self::BOOKING_STATUS_BOOKED || $s === self::BOOKING_STATUS_CREATED;
+	}
+
+	/** Whether the host or an admin may cancel this: one still booked, not one cancelled, held or completed. */
+	function can_cancel(): bool {
+		return (int)$this->get('bkn_status') === self::BOOKING_STATUS_BOOKED;
 	}
 
 	/**

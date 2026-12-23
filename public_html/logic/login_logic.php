@@ -247,8 +247,9 @@ require_once(PathHelper::getIncludePath('includes/LogicResult.php'));
 		'email_verified'=>'Your email is confirmed. Sign in to continue.',
 		'email_not_verified'=>'Your email address was unable to be verified because of an incorrect or expired verification code.  Please log in to resend your verification code',
 		'login_to_email_verify'=>'Please log in to verify your email address.',
-		'activation_sent'=>'This site requires email activation before you can log in. An activation email has been sent to ' . ($email !== '' ? $email : 'your address') . ' — click the link inside to activate, then log in again.',
+		'activation_sent'=>ApiAuth::refusalWords('activation_required', $email),
 		'too_many_attempts'=>'Too many failed login attempts. Please try again in 15 minutes.',
+		'session_expired'=>'Your sign-in took too long to finish, so it was stopped. Please sign in again.',
 		'form_expired'=>'That sign-in form had gone out of date, so nothing was checked. Please sign in again.',
 		'activate_other_user'=>'You cannot activate a user while being logged in as another user.',
 	);
@@ -263,8 +264,7 @@ require_once(PathHelper::getIncludePath('includes/LogicResult.php'));
 	}
 	if(isset($input['retry'])){
 		if(isset($input['ip_blocked'])){
-			$blocked_ip = isset($input['ip']) ? htmlspecialchars($input['ip']) : 'unknown';
-			$message = new DisplayMessage('Login from your IP address (' . $blocked_ip . ') is not permitted for this account. Please contact an administrator if you believe this is an error.', 'Login blocked', '/\/login.*/', DisplayMessage::MESSAGE_WARNING, DisplayMessage::MESSAGE_DISPLAY_IN_PAGE, "loginbox", TRUE);
+			$message = new DisplayMessage(htmlspecialchars(ApiAuth::refusalWords('ip_blocked', '', (string)($input['ip'] ?? ''))), 'Login blocked', '/\/login.*/', DisplayMessage::MESSAGE_WARNING, DisplayMessage::MESSAGE_DISPLAY_IN_PAGE, "loginbox", TRUE);
 		} else {
 			// Password reset is a mail; a site that cannot send one yet (a fresh
 			// install before its email step) does not offer it.

@@ -38,6 +38,7 @@
  *
  * Run: php tests/run.php db --filter=sandbox_actions
  *
+ * @version 1.4 - its rows are named by harness_fixture_name(), so another run leaves them alone while this one lives
  * @version 1.3 - slots are filled in this run's own lock folder (sandbox_lock_dir())
  * @version 1.2 - a sessionless action is a webhook (phase 2, its own suite sandbox_webhooks); one with auth is refused
  * @version 1.1 - reviewer2 R1-R4: the caller held to the descriptor's level and setting by call() itself, key-only
@@ -336,11 +337,7 @@ try {
 
 	section('D5: an update to auto waits for approval, asking first until then');
 	file_put_contents($p['dir'] . '/src/logic/tidy_logic.php', str_replace("'ai_agent'         => 'confirm'", "'ai_agent'         => 'auto'", $tidy));
-	// What Sync with Filesystem does for a sandboxed plugin (PluginManager::sync()).
-	SandboxModels::refresh($name);
-	SandboxModels::storePending($name);
-	SandboxPlugins::reset();
-	SandboxModels::reset();
+	sandbox_sync_fixture($name);
 	check((SandboxActions::descriptors($name)['tidy']['ai_agent'] ?? null) === 'auto', 'A sync reads the new descriptor');
 	check(SandboxConsent::needsApproval($name) && (SandboxConsent::pending($name)['assistant_auto'] ?? null) === array('tidy'), 'It waits on an approval, as assistant_auto');
 	check(SandboxActions::assistantTier($name, 'tidy', SandboxActions::descriptors($name)['tidy']) === 'confirm', 'Until then the assistant asks first');
@@ -352,7 +349,7 @@ try {
 
 	section('Over HTTP');
 	$web_member = make_user('SbxActWeb', 0);
-	$key = make_machine_key((int)$web_member->key, 'HarnessTest sbx action key', 3);
+	$key = make_machine_key((int)$web_member->key, harness_fixture_name('sbx act'), 3);
 	$headers = array('public-key: ' . $key['api_key']->get('apk_public_key'), 'secret-key: ' . $key['secret_key']);
 	$res = harness_request('POST', '/api/v1/action/' . $name . '/nope', array('headers' => $headers, 'body' => array()));
 	if ($res['status'] === 0) {
@@ -393,7 +390,7 @@ try {
 		$ready = function_exists('posix_getpwnam') && posix_getpwnam(SandboxRunner::userFor($fence)) !== false;
 		sandbox_fixture_plugin($manifest, array('name' => $fence, 'files' => array('logic/tidy_logic.php' => $tidy), 'keep_folder' => !$ready));
 		if (!$ready) {
-			harness_skip('The fenced action', 'jpx-' . $fence . ' is not made yet; the root step makes it within a minute of this folder, which is left in place. Run again then.');
+			harness_skip('The fenced action', 'jpx-' . $fence . ' is not made yet; the root step makes it within a minute of this folder, and this run waits for it as it ends. Run again then.');
 		} else {
 			$pm->install($fence, false);
 			sandbox_approve($fence);

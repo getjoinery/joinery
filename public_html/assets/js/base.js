@@ -137,6 +137,7 @@ const JoineryModal = (() => {
             '<div class="dialog-actions"></div>';
         document.body.appendChild(dialog);
         msgEl     = dialog.querySelector('.dialog-message');
+        msgEl.style.whiteSpace = 'pre-line'; // a message's own line breaks are kept
         contentEl = dialog.querySelector('.dialog-content');
         inputEl   = dialog.querySelector('.dialog-input');
         actionsEl = dialog.querySelector('.dialog-actions');
@@ -421,6 +422,27 @@ document.addEventListener('click', function (e) {
     }
 });
 
+// This browser's time zone by its current name, '' when it does not say. Some
+// browsers keep the name a zone had long ago (Chrome says Asia/Calcutta for all
+// of India), which the lists on our pages do not hold.
+// tests/unit/time_zone_name_test.php holds this table to the server's zone library.
+const JOINERY_OLD_ZONE_NAMES = {
+    'Africa/Asmera': 'Africa/Asmara', 'America/Buenos_Aires': 'America/Argentina/Buenos_Aires',
+    'America/Catamarca': 'America/Argentina/Catamarca', 'America/Coral_Harbour': 'America/Atikokan',
+    'America/Cordoba': 'America/Argentina/Cordoba', 'America/Godthab': 'America/Nuuk',
+    'America/Indianapolis': 'America/Indiana/Indianapolis', 'America/Jujuy': 'America/Argentina/Jujuy',
+    'America/Louisville': 'America/Kentucky/Louisville', 'America/Mendoza': 'America/Argentina/Mendoza',
+    'Asia/Calcutta': 'Asia/Kolkata', 'Asia/Katmandu': 'Asia/Kathmandu', 'Asia/Rangoon': 'Asia/Yangon',
+    'Asia/Saigon': 'Asia/Ho_Chi_Minh', 'Atlantic/Faeroe': 'Atlantic/Faroe', 'Etc/UTC': 'UTC',
+    'Europe/Kiev': 'Europe/Kyiv', 'Pacific/Enderbury': 'Pacific/Kanton', 'Pacific/Ponape': 'Pacific/Pohnpei',
+    'Pacific/Truk': 'Pacific/Chuuk'
+};
+function joineryBrowserZone() {
+    let name = '';
+    try { name = Intl.DateTimeFormat().resolvedOptions().timeZone || ''; } catch (e) { name = ''; }
+    return JOINERY_OLD_ZONE_NAMES[name] || name;
+}
+
 // Page-level kit hooks the server writes as data, so no page needs an inline
 // script for them (the strict script policy refuses one):
 //   <meta name="joinery-body-class" content="jy-app-mode"> adds that class to
@@ -486,10 +508,8 @@ function joineryApplyPageHooks() {
     document.querySelectorAll('input[data-jy-current-path]').forEach(function (i) {
         i.value = window.location.pathname + window.location.search;
     });
-    let tz = '';
-    try { tz = Intl.DateTimeFormat().resolvedOptions().timeZone || ''; } catch (e) { tz = ''; }
     document.querySelectorAll('input[data-jy-browser-timezone]').forEach(function (i) {
-        i.value = tz || 'UTC';
+        i.value = joineryBrowserZone() || 'UTC';
     });
 }
 if (document.readyState === 'loading') {

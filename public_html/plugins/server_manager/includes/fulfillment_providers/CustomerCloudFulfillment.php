@@ -49,6 +49,7 @@
  * Registered from server_manager's serve.php when the store plugin is
  * present.
  *
+ * @version 1.26 - the alert emails are plain text whatever a name or a provider answer holds (EmailSender::sendText())
  * @version 1.25 - tellsBuyerOfEnding(): a site's buyer is told of its cancel and ending by hosting's own notices, not the store
  * @version 1.24 - Refuse refunds every line bought for the site, cancels its subscriptions, revokes a licence bought
  *                with it and emails the buyer (walkthrough Q33); site_lines()
@@ -274,8 +275,8 @@ class CustomerCloudFulfillment implements FulfillmentProvider, FulfillmentCancel
 	/**
 	 * On the subscriptions page's cancel question: what happens to the site
 	 * this line pays for. It runs to the end of the paid period, then the
-	 * grace, then it is shut down; its backups are kept from the end of the
-	 * period (HostedTrialSignals). (hosting_after_purchase S2)
+	 * grace, then it is shut down; its backups, where it has any, are kept
+	 * from the end of the period (HostedTrialSignals). (hosting_after_purchase S2)
 	 */
 	public function cancelNotice(OrderItem $order_item): string {
 		// A PayPal cancel ends the subscription at once: there is no period
@@ -291,8 +292,10 @@ class CustomerCloudFulfillment implements FulfillmentProvider, FulfillmentCancel
 			// Only the end of the paid period is published: the days a site
 			// runs past it are ours to give, not a term (walkthrough 91).
 			return 'Your site ' . $provision->get('cvp_domain') . ' keeps running to the end of that period, then it is '
-				. 'shut down. Its backups are kept for '
-				. HostedTrialSignals::shelf_days() . ' days from the end of the period and can be restored with your recovery key.';
+				. 'shut down. ' . (NodeBackupShelf::of_site($provision)
+					? 'Its backups are kept for ' . HostedTrialSignals::shelf_days()
+						. ' days from the end of the period and can be restored with your recovery key.'
+					: 'No backup of it is stored yet, and without one it cannot be restored. Download what you want to keep before then.');
 		}
 		return '';
 	}
@@ -494,7 +497,7 @@ class CustomerCloudFulfillment implements FulfillmentProvider, FulfillmentCancel
 		}
 		if ($over_limit !== null) {
 			$draft->set('cvp_status', 'held');
-			$draft->set('cvp_error', 'Held: ' . $over_limit . '. Approve it on the board, or refund and cancel the order and Refuse it.');
+			$draft->set('cvp_error', 'Held: ' . $over_limit . '. Approve it on the board, or Refuse it, which refunds and cancels what was bought for it.');
 			$draft->save();
 			$draft->load();
 			$this->alert_activation_problem($user, $order_item, 'held for a person: ' . $over_limit);
@@ -807,7 +810,7 @@ class CustomerCloudFulfillment implements FulfillmentProvider, FulfillmentCancel
 				. 'Buyer: ' . $user->get('usr_email') . "\n"
 				. 'Reason: ' . $reason . "\n\n"
 				. "The buyer has paid. Look at the provision on /admin/server_manager and resolve it with them.\n";
-			EmailSender::quickSend($to, '[hosting] Paid but not activated: order item #' . $order_item->key, $body);
+			EmailSender::sendText($to, '[hosting] Paid but not activated: order item #' . $order_item->key, $body);
 		} catch (\Throwable $e) {
 			error_log('CustomerCloudFulfillment: activation alert also failed: ' . $e->getMessage());
 		}

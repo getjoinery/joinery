@@ -19,6 +19,7 @@
  *
  * Run: php plugins/server_manager/tests/test_cloud_cleanup_test.php
  *
+ * @version 1.3 - its rows are named by harness_fixture_name(), so another run leaves them alone while this one lives
  * @version 1.2 - a run covers each test account on its own; two accounts in one run, one refused and one cleaned
  *                (cloud_accounts_list); the state is one entry per account
  * @version 1.1 - the company name Linode accepts: Joinery Test disposable (it refuses parentheses)
@@ -81,7 +82,7 @@ Setting::put(TestCloudCleanup::MAX_AGE_SETTING, '24');
 
 $suffix = bin2hex(random_bytes(3));
 $node = new ManagedNode(NULL);
-$node->set('mgn_name', 'HarnessTest cleanup ' . $suffix);
+$node->set('mgn_name', harness_fixture_name('cleanup ' . $suffix));
 $node->set('mgn_slug', 'harnesstest-cleanup-' . $suffix);
 $node->set('mgn_host', '192.0.2.41');
 $node->set('mgn_ssh_user', 'root');
@@ -90,7 +91,7 @@ $node->save();
 $node->load();
 harness_register_row('mgn_managed_nodes', 'mgn_managed_node_id', $node->key);
 $node6 = new ManagedNode(NULL);
-$node6->set('mgn_name', 'HarnessTest cleanup6 ' . $suffix);
+$node6->set('mgn_name', harness_fixture_name('cleanup6 ' . $suffix));
 $node6->set('mgn_slug', 'harnesstest-cleanup6-' . $suffix);
 $node6->set('mgn_host', '2001:db8::42');
 $node6->set('mgn_ssh_user', 'root');
@@ -257,7 +258,7 @@ Setting::put(TestCloudCleanup::MAX_AGE_SETTING, '24');
 // A live-proof test build's node holds no server, and goes with it (fleet_security_patching WP7):
 // a run killed part way would otherwise leave both for good.
 $proof = new ManagedNode(NULL);
-$proof->set('mgn_name', 'HarnessTest cleanup proof ' . $suffix);
+$proof->set('mgn_name', harness_fixture_name('cleanup proof ' . $suffix));
 $proof->set('mgn_slug', 'harnesstest-cleanup-proof-' . $suffix);
 $proof->set('mgn_host', '192.0.2.56');
 $proof->set('mgn_ssh_user', 'root');

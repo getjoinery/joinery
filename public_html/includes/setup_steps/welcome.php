@@ -50,7 +50,7 @@ echo $formwriter->textinput('usr_last_name', 'Last name', array(
 	'value' => (string)$viewer->get('usr_last_name'),
 ));
 echo $formwriter->dropinput('usr_timezone', 'Your timezone', array(
-	'options' => Address::get_timezone_drop_array(),
+	'options' => Address::get_timezone_drop_array($setup_tz_current),
 	'value' => $setup_tz_current,
 ));
 if (Access::permits(10)) {

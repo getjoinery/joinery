@@ -53,7 +53,14 @@
  * interactive fetch (the reader's Refresh, the admin's Fetch now) stays inside
  * the time a browser, and the proxy in front of it, will wait.
  *
- * @version 1.24
+ * @version 1.28 - a message that left its place while a folder could not be searched forgets that place, so the next sight
+ *                 of it gives the new one; one without a Message-ID is never called gone, as nothing was searched; a home
+ *                 folder that is not there any more holds nothing (B540)
+ * @version 1.27 - a message is marked gone from its source only when every folder could be searched (B502)
+ * @version 1.26 - fetchPart() says 'gone' when the source answered and certainly holds the part no longer (B485)
+ * @version 1.25
+ * @changelog 1.25 - a message is stored read and starred as it is at the source, from the flags the window fetch
+ *   already brings
  * @changelog 1.24 - a part is inline only when the HTML body shows it by cid: (InlineParts); the ingest-time
  *   picture fetch takes only the images the body shows, decided from the same HTML (B5)
  * @changelog 1.23 - an INBOX arrival of a spam row clears the verdict (the member said Not spam at the
@@ -213,6 +220,9 @@ class ImapIngestor {
 	private $account;
 	/** @var ImapClient|null */
 	private $client = null;
+
+	/** Whether the last locate() could look everywhere: when it could not, finding nothing proves nothing. */
+	private $searchedAll = false;
 
 	/** @var array The timing ledger: phase => seconds, and 'folders' => name => phase => seconds. */
 	private $timing = array('folders' => array());
@@ -1474,17 +1484,17 @@ class ImapIngestor {
 	 * ordinary mail, because losing real mail is worse than storing a draft.
 	 */
 	private function isSourceDraft($data): bool {
+		return in_array('draft', $this->sourceFlags($data), true);
+	}
+
+	/** A fetched message's flags, lower case and without the backslash; none when the server returned none. */
+	private function sourceFlags($data): array {
 		try {
-			$flags = $data->getFlags();
+			$flags = (array)$data->getFlags();
 		} catch (Throwable $e) {
-			return false;
+			return array();
 		}
-		foreach ((array)$flags as $flag) {
-			if (strtolower(ltrim((string)$flag, '\\')) === 'draft') {
-				return true;
-			}
-		}
-		return false;
+		return array_map(function ($flag) { return strtolower(ltrim((string)$flag, '\\')); }, array_values($flags));
 	}
 
 	/**
@@ -1597,7 +1607,7 @@ class ImapIngestor {
 		$query->envelope();
 		$query->size();
 		$query->imapDate(); // INTERNALDATE, for the day-window scope guard and the Date fallback
-		$query->flags();    // \Draft, so a half-written source draft is never ingested
+		$query->flags();    // \Draft, so a half-written source draft is never ingested; \Seen and \Flagged
 		$query->headerText(array('peek' => true));
 		return $client->fetch($folder, $query, array(
 			'ids' => new Horde_Imap_Client_Ids($startUid . ':' . $endUid),
@@ -1745,6 +1755,7 @@ class ImapIngestor {
 			}
 		}
 
+		$flags = $this->sourceFlags($data);
 		$msg = array(
 			'sender'  => $this->addrString($envelope->from),
 			'subject' => (string)$envelope->subject,
@@ -1759,6 +1770,8 @@ class ImapIngestor {
 			'imap_uid' => intval($uid),
 			'imap_uidvalidity' => intval($serverUidValidity),
 			'imap_folder' => $folderName,
+			'is_read' => in_array('seen', $flags, true),
+			'is_starred' => in_array('flagged', $flags, true),
 		);
 
 		// Composed-copy dedup (specs/bugfix_promoted_sent_row_sealing.md): a
@@ -2316,8 +2329,11 @@ class ImapIngestor {
 	/**
 	 * Fetch one MIME part's decoded bytes on demand, by the message's locator.
 	 * Returns ['ok'=>true, 'content'=>string] or ['ok'=>false, 'message'=>string]
-	 * (e.g. the message is gone from the source mailbox). Pass-through — the bytes
-	 * are returned to the caller to stream and never persisted.
+	 * (e.g. the message is gone from the source mailbox). A failure carries
+	 * 'gone' => true when the source answered and none of the folders the feed
+	 * follows holds the part any longer; without it, a later try may work.
+	 * Pass-through — the bytes are returned to the caller to stream and never
+	 * persisted.
 	 *
 	 * $uid/$uidvalidity/$folder come from the iem_ locator; $messageId is the
 	 * Message-ID header used as a fallback when UIDVALIDITY has changed.
@@ -2329,7 +2345,7 @@ class ImapIngestor {
 
 			$loc = $this->locate($client, $folder, $uid, $uidvalidity, $messageId);
 			if ($loc === null) {
-				return array('ok' => false, 'message' => 'This message is no longer on the source server.');
+				return array('ok' => false, 'gone' => $this->searchedAll, 'message' => 'This message is no longer on the source server.');
 			}
 			list($folder, $resolvedUid) = $loc;
 
@@ -2347,7 +2363,7 @@ class ImapIngestor {
 			$structure = $sdata->getStructure();
 			$part = $structure->getPart($mimePart);
 			if ($part === null) {
-				return array('ok' => false, 'message' => 'That attachment part no longer exists in the message.');
+				return array('ok' => false, 'gone' => true, 'message' => 'That attachment part no longer exists in the message.');
 			}
 
 			$fq = new Horde_Imap_Client_Fetch_Query();
@@ -2387,20 +2403,36 @@ class ImapIngestor {
 	 * the row. When the source holds it nowhere, the row is marked source-gone
 	 * and KEPT: Joinery is the archive, and the reader then says the parts can no
 	 * longer be fetched instead of failing on every click
-	 * (specs/implemented/imap_client_hardening.md F15, Q2).
+	 * (specs/implemented/imap_client_hardening.md F15, Q2). When a folder could
+	 * not be searched ($searchedAll), the message may be in that one: the row is
+	 * not marked, but forgets the UID that no longer answers, so the next sight of
+	 * the message anywhere gives it its place (refreshLocator()), and the next one
+	 * to ask looks again. Without a Message-ID there is nothing to search by: the
+	 * row stays as it is, and nothing is certain.
 	 */
 	private function locate($client, string $folder, int $uid, ?int $uidvalidity, ?string $messageId): ?array {
-		$status = $client->status($folder, Horde_Imap_Client::STATUS_UIDVALIDITY);
-		$serverUidValidity = intval($status['uidvalidity'] ?? 0);
-		if ($uid > 0 && $uidvalidity !== null && intval($uidvalidity) === $serverUidValidity
-				&& $this->uidExists($client, $folder, $uid)) {
-			return array($folder, $uid);
-		}
+		$this->searchedAll = true;
 		$messageId = (string)$messageId;
-		if ($messageId === '') {
-			return null; // nothing to search by; leave the row as it is
+		$found = null;
+		$serverUidValidity = 0;
+		try {
+			$status = $client->status($folder, Horde_Imap_Client::STATUS_UIDVALIDITY);
+			$serverUidValidity = intval($status['uidvalidity'] ?? 0);
+			if ($uid > 0 && $uidvalidity !== null && intval($uidvalidity) === $serverUidValidity
+					&& $this->uidExists($client, $folder, $uid)) {
+				return array($folder, $uid);
+			}
+			$found = $this->searchByMessageId($client, $folder, $messageId);
+		} catch (Horde_Imap_Client_Exception $e) {
+			// A folder that is not there any more holds nothing.
+			if ($e->getCode() !== Horde_Imap_Client_Exception::NONEXISTENT) {
+				throw $e;
+			}
 		}
-		$found = $this->searchByMessageId($client, $folder, $messageId);
+		if ($messageId === '') {
+			$this->searchedAll = false;
+			return null;
+		}
 		if ($found !== null) {
 			$this->moveLocator($folder, $uid, $messageId, $folder, $found, $serverUidValidity);
 			return array($folder, $found);
@@ -2417,6 +2449,10 @@ class ImapIngestor {
 			try {
 				$found = $this->searchByMessageId($client, $name, $messageId);
 			} catch (Throwable $e) {
+				// A folder that is not there holds nothing; any other one may hold it.
+				if ($e->getCode() !== Horde_Imap_Client_Exception::NONEXISTENT) {
+					$this->searchedAll = false;
+				}
 				continue;
 			}
 			if ($found !== null) {
@@ -2425,14 +2461,18 @@ class ImapIngestor {
 				return array($name, $found);
 			}
 		}
-		$this->markSourceGone($folder, $uid, $messageId);
+		if ($this->searchedAll) {
+			$this->markSourceGone($folder, $uid, $messageId);
+		} else {
+			$this->moveLocator($folder, $uid, $messageId, $folder, 0, null);
+		}
 		return null;
 	}
 
 	/**
 	 * For the sync engine: a message the source reported gone from $folder at
 	 * $uid — find it in another tracked folder and move the locator there, or mark
-	 * it source-gone. Returns TRUE when it was found elsewhere.
+	 * it source-gone when it is in none of them. Returns TRUE when it was found elsewhere.
 	 */
 	public function relocateOrMarkGone(string $folder, int $uid, ?string $messageId): bool {
 		$messageId = (string)$messageId;
@@ -2455,7 +2495,7 @@ class ImapIngestor {
 		return false;
 	}
 
-	/** Rewrite the locator of this feed's row at ($oldFolder, $oldUid) with that Message-ID. */
+	/** Rewrite the locator of this feed's row at ($oldFolder, $oldUid) with that Message-ID. $uid 0: no UID is known. */
 	private function moveLocator(string $oldFolder, int $oldUid, string $messageId,
 			string $folder, int $uid, ?int $uidvalidity): void {
 		$db = DbConnector::get_instance()->get_db_link();
@@ -2464,7 +2504,7 @@ class ImapIngestor {
 			 SET iem_imap_folder = ?, iem_imap_uid = ?, iem_imap_uidvalidity = ?, iem_source_gone_time = NULL
 			 WHERE iem_iia_inbound_imap_account_id = ? AND iem_imap_folder = ?
 			   AND iem_imap_uid IS NOT DISTINCT FROM ? AND iem_message_id_header = ?');
-		$stmt->execute(array($folder, $uid, $uidvalidity, intval($this->account->key), $oldFolder,
+		$stmt->execute(array($folder, $uid ?: null, $uidvalidity, intval($this->account->key), $oldFolder,
 			$oldUid > 0 ? $oldUid : null, DocumentText::clip($messageId, 255)));
 	}
 

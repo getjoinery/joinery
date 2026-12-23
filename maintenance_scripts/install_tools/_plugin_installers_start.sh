@@ -3,6 +3,14 @@
 # _plugin_installers_start.sh - run the platform's host installers: core's
 # first, then every active plugin's.
 #
+# Version: 2.79 - remove_theme joins the root request kinds: a deleted theme's files, removed once root has
+#                 checked the row, the manifest and the site's settings (utils/root_request.php, ThemeRemoval).
+# Version: 2.78 - a full run turns off the host part of a plugin that is off (switch_off_left_parts): an
+#                 installer run already under way as the plugin was switched off put its part back, and
+#                 nothing took it off again.
+# Version: 2.77 - a permissions sweep that keeps failing is kept as a fact (permissions_failed) the site's admin
+#                 notice reads; a quiet tick told only the log;
+#                 the settings held on the interface the machine is reached by are held each tick too (_kernel_settings.sh)
 # Version: 2.76 - a PHP-FPM version arriving or leaving converges on the next tick, not the daily run: a PHP that
 #                 came back had no fence, no status listener and the packaged pool until then. A change waits
 #                 for a package run under way to end: dpkg puts the program there before it sets the package up.
@@ -1089,6 +1097,7 @@ else
 fi
 STAMP_FILE="${STATE_DIR}/host_converger.stamp"
 LAST_FILE="${STATE_DIR}/host_converger.last"
+PERMISSIONS_FAILED_FILE="${STATE_DIR}/permissions_failed"
 
 # Make root's site directory, with its modes, and carry over what an earlier
 # release left under cache/ and logs/: a request still waiting moves into the
@@ -1314,7 +1323,7 @@ write_certificate_summary() {
 # (A fixture's /proc/sys, JOINERY_KERNEL_SETTINGS_PROC, counts only when this
 # is not root.)
 kernel_settings_hold() {
-    local state key got want KERNEL_SETTINGS_PROC=""
+    local key got want KERNEL_SETTINGS_PROC=""
     if [[ "$(id -u)" != "0" ]]; then
         [[ -n "${JOINERY_KERNEL_SETTINGS_PROC:-}" ]] || return 0
         KERNEL_SETTINGS_PROC="${JOINERY_KERNEL_SETTINGS_PROC%/}"
@@ -1323,15 +1332,9 @@ kernel_settings_hold() {
     [[ -f "${TOOLS_DIR}/_kernel_settings.sh" ]] || return 0
     # shellcheck source=_kernel_settings.sh
     . "${TOOLS_DIR}/_kernel_settings.sh"
-    while read -r state key got want; do
-        [[ "${state}" == drift ]] || continue
-        if [[ -n "${KERNEL_SETTINGS_PROC}" ]]; then
-            printf '%s\n' "${want}" > "${KERNEL_SETTINGS_PROC}/${key//.//}" 2>/dev/null || continue
-        else
-            sysctl -q -w "${key}=${want}" >/dev/null 2>&1 || continue
-        fi
+    while read -r key got want; do
         echo "host converger: $(date -u '+%Y-%m-%d %H:%M:%S') ${key} was ${got}; put back to ${want}"
-    done < <(kernel_settings_state)
+    done < <(kernel_settings_put_back)
 }
 
 # The connection table, held every tick like the settings above: a table that
@@ -2022,6 +2025,17 @@ refresh_converger_entry() {
 # account, and --dev keeps it there. Guessing --production on a developer box
 # would hand the whole checkout to root, which is exactly what happened the
 # first time this was tried.
+#
+# While it cannot be done, PERMISSIONS_FAILED_FILE holds when that began (unix
+# seconds): a quiet tick records no outcome of its own, so without it only the
+# log would know that the web user may be able to write the site's code. The
+# admin notice and the site's health check read it (HostConvergerNotice).
+permissions_failed() {
+    CONVERGE_OUTCOME="permissions-failed"
+    [[ -f "${PERMISSIONS_FAILED_FILE}" ]] && return 0
+    ( umask 022; date -u +%s > "${PERMISSIONS_FAILED_FILE}.tmp" ) 2>/dev/null \
+        && mv -f -T "${PERMISSIONS_FAILED_FILE}.tmp" "${PERMISSIONS_FAILED_FILE}" 2>/dev/null || true
+}
 apply_tree_permissions() {
     [[ "${WHEN_CHANGED}" == "1" ]] || return 0
     [[ "${MACHINE}" == "0" ]] || return 0            # a bundle has no tree to permission
@@ -2029,7 +2043,11 @@ apply_tree_permissions() {
 
     local script="${TOOLS_DIR}/fix_permissions.sh"
     [[ -f "${script}" ]] || return 0
-    installer_is_trusted "${script}" || return 0
+    if ! installer_is_trusted "${script}"; then
+        echo "permissions: WARNING - fix_permissions.sh was refused (see 'installer refused' above), so nothing holds the tree; it may be writable by the web user" >&2
+        permissions_failed
+        return 0
+    fi
 
     local owner mode
     owner="$(stat -c '%U' "${PUBLIC_HTML}" 2>/dev/null || echo root)"
@@ -2042,11 +2060,12 @@ apply_tree_permissions() {
     local why
     if why="$(bash "${script}" "${SITENAME}" "${mode}" 2>&1 >/dev/null)"; then
         echo "permissions: applied ${mode} (tree owner ${owner})"
+        rm -f -- "${PERMISSIONS_FAILED_FILE}" 2>/dev/null || true
     else
         # The reason, not only the fact: the last lines of the script's stderr.
         why="$(printf '%s' "${why}" | tail -3 | tr '\n' ' ')"
         echo "permissions: WARNING - fix_permissions.sh ${mode} failed; the tree may still be writable by the web user${why:+ - ${why}}" >&2
-        CONVERGE_OUTCOME="permissions-failed"
+        permissions_failed
     fi
 }
 
@@ -2395,13 +2414,84 @@ host_helper_verbs() {
 # be wrong either way. It ends without a stamp (stamp_after_off): the next tick
 # converges in full, with the plugins as they are by then. This run starts no
 # converge for it.
-HELPERS_OFF_WITH_PLUGIN="office-editor-ctl"
+# Each is written plugin:helper.
+HELPERS_OFF_WITH_PLUGIN="office_editor:office-editor-ctl"
 HELPER_SWITCHED_OFF=0
 stamp_after_off() {
     [[ "${HELPER_SWITCHED_OFF}" == "0" ]] || rm -f -- "${STAMP_FILE:?}" 2>/dev/null || true
 }
+
+# Whether HELPER may run: root's own file, in root's own folder. One somebody
+# else could write is not run. No fixture has root's files, so the owner is
+# asked only of a run that is root. Says why when it may not.
+host_helper_is_roots() {
+    local path="${HOST_HELPER_DIR}/$1"
+    if [[ -L "${path}" || ! -f "${path}" || ! -x "${path}" ]]; then
+        echo "host_helper: $1 is not installed on this server - nothing ran"
+        return 1
+    fi
+    if [[ "$(id -u)" == "0" && "$(stat -c '%u' "${path}" 2>/dev/null)" != "0" ]] \
+       || [[ -n "$(find "${path}" -maxdepth 0 -perm /022 2>/dev/null)" ]]; then
+        echo "host_helper: ${path} is not root's own file - nothing ran"
+        return 1
+    fi
+}
+
+# HELPER WORDS... on this call's standard input. -k: a helper that ignores the
+# first signal is killed ten seconds later, so none can hold the runner's lock
+# past its time.
+run_host_helper() {
+    local helper="$1" rc=0
+    shift
+    timeout -k 10 "${HOST_HELPER_TIMEOUT}" "${HOST_HELPER_DIR}/${helper}" "$@" 2>&1 || rc=$?
+    if (( rc == 124 )); then
+        echo "host_helper: ${helper} was stopped after ${HOST_HELPER_TIMEOUT} seconds"
+    fi
+    return "${rc}"
+}
+
+# Whether HELPER's host part is on, on this server, for this site. A server can
+# carry several sites, and the part belongs to the one its installer wrote in.
+host_part_is_on_here() {
+    local etc="${JOINERY_HOST_PART_ETC:-/etc}"
+    case "$1" in
+        office-editor-ctl)
+            grep -qxF -- "PathChanged=${SITE_ROOT}/cache/office_editor_start" \
+                "${etc}/systemd/system/joinery-office-editor-start.path" 2>/dev/null || return 1
+            # Its off takes all three away; an installer that stopped half way
+            # leaves some of them.
+            [[ -e "${etc}/joinery/office_editor/installed" \
+                || -e "${etc}/apache2/conf-enabled/joinery-office-editor.conf" \
+                || -e "${etc}/systemd/system/multi-user.target.wants/joinery-office-editor-start.path" ]]
+            ;;
+        *) return 1 ;;
+    esac
+}
+
+# A full run, once it has read which plugins are on: the host part of a plugin
+# that is off goes off. The off a switch-off asks for can be followed by an
+# installer that was already running, or by a run that had read the plugin as
+# on. One that fails is said here and tried again at the next full run; it does
+# not fail this one.
+switch_off_left_parts() {
+    local pair plugin helper rc
+    for pair in ${HELPERS_OFF_WITH_PLUGIN}; do
+        plugin="${pair%%:*}"; helper="${pair#*:}"
+        printf '%s\n' ${ACTIVE_PLUGINS} | grep -qxF -- "${plugin}" && continue
+        host_part_is_on_here "${helper}" || continue
+        # Asked again: one switched on since, or a database that does not
+        # answer now, leaves the part alone.
+        plugin_still_active "${plugin}" && continue
+        echo "plugin installers: ${plugin} is off and its host part is on - turning it off"
+        host_helper_is_roots "${helper}" || continue
+        rc=0
+        run_host_helper "${helper}" off < /dev/null || rc=$?
+        (( rc == 0 )) || echo "plugin installers: ${plugin}: ${helper} off ended with ${rc}" >&2
+    done
+}
+
 run_host_helper_request() {
-    local file="$1" helper verbs path word input rc=0 found=0
+    local file="$1" helper verbs word input rc=0 found=0
     local -a words=()
     input="$(mktemp "${OUTCOME_DIR}/running/.helper-input.XXXXXX" 2>/dev/null)" || {
         echo "host_helper: could not make a file for the helper's input - nothing ran"
@@ -2471,31 +2561,15 @@ run_host_helper_request() {
             return 2
         fi
     fi
-    path="${HOST_HELPER_DIR}/${helper}"
-    # Root's own file, in root's own folder: a helper somebody else could
-    # write is not run. No fixture has root's files, so the owner is asked
-    # only of a run that is root.
-    if [[ -L "${path}" || ! -f "${path}" || ! -x "${path}" ]]; then
+    if ! host_helper_is_roots "${helper}"; then
         rm -f -- "${input}"
-        echo "host_helper: ${helper} is not installed on this server - nothing ran"
         return 2
     fi
-    if [[ "$(id -u)" == "0" && "$(stat -c '%u' "${path}" 2>/dev/null)" != "0" ]] \
-       || [[ -n "$(find "${path}" -maxdepth 0 -perm /022 2>/dev/null)" ]]; then
-        rm -f -- "${input}"
-        echo "host_helper: ${path} is not root's own file - nothing ran"
-        return 2
-    fi
-    if [[ "${words[0]}" == "off" && " ${HELPERS_OFF_WITH_PLUGIN} " == *" ${helper} "* ]]; then
+    if [[ "${words[0]}" == "off" && " ${HELPERS_OFF_WITH_PLUGIN} " == *":${helper} "* ]]; then
         HELPER_SWITCHED_OFF=1
     fi
-    # -k: a helper that ignores the first signal is killed ten seconds later,
-    # so none can hold the runner's lock past its time.
-    timeout -k 10 "${HOST_HELPER_TIMEOUT}" "${path}" "${words[@]}" < "${input}" 2>&1 || rc=$?
+    run_host_helper "${helper}" "${words[@]}" < "${input}" || rc=$?
     rm -f -- "${input}"
-    if (( rc == 124 )); then
-        echo "host_helper: ${helper} was stopped after ${HOST_HELPER_TIMEOUT} seconds"
-    fi
     return "${rc}"
 }
 
@@ -2610,16 +2684,18 @@ run_root_requests() {
         fi
 
         case "${kind}" in
-            # The same sixteen as RootRequest::KINDS, and no more. install_package
+            # The same seventeen as RootRequest::KINDS, and no more. install_package
             # installs a staged upload only after root has verified it against
             # the release key, or on the owner's acknowledgement checked
             # against the second-factor marker (RootRequest::PACKAGE_KIND).
             # remove_plugin deletes plugins/<name> only after root has read the
             # row as uninstalled and the manifest as not is_system (PluginRemoval);
             # run_plugin_remover runs the plugin's host_remover first, then the same.
+            # remove_theme deletes theme/<name> on the same checks, and only a theme
+            # that is neither active nor the applied look (ThemeRemoval).
             upgrade|install_plugin|install_theme|install_package|\
             write_agent_files|save_doc|set_receives_upgrades|remove_plugin|\
-            data_root_encrypt|data_root_reseal|data_root_rekey|data_root_tpm2_off|\
+            remove_theme|data_root_encrypt|data_root_reseal|data_root_rekey|data_root_tpm2_off|\
             run_plugin_installer|run_plugin_remover|publish_upgrade|host_helper) : ;;
             *)
                 echo "root request: ${id} names no known kind - refused" >&2
@@ -2888,6 +2964,7 @@ elif ! ACTIVE_PLUGINS="$(read_active_plugins)"; then
     [[ "${WHEN_CHANGED}" == "1" ]] && rm -f "${STAMP_FILE}"
     return 0
 fi
+switch_off_left_parts
 if [[ -z "${ACTIVE_PLUGINS}" ]]; then
     echo "plugin installers: no active plugins - nothing to run"
     return 0

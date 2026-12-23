@@ -26,6 +26,7 @@
  *
  * Run: php tests/run.php db --filter=recipe_queued_writes
  *
+ * @version 1.2 - its rows are named by harness_fixture_name(), so another run leaves them alone while this one lives
  * @version 1.1 - outside a test process no recipe takes a fixture name
  * @version 1.0
  */
@@ -49,7 +50,7 @@ $title_marker = 'zzqw-' . $suffix;
 
 $mk_recipe = function (array $tools, array $models, string $name) use ($owner_uid) {
 	$r = new Recipe(NULL);
-	$r->set('rcp_name', 'HarnessTest ' . $name);
+	$r->set('rcp_name', harness_fixture_name($name));
 	$r->set('rcp_mode', 'agent');
 	$r->set('rcp_prompt', 'test prompt');
 	$r->set('rcp_owner_user_id', $owner_uid);
@@ -183,7 +184,7 @@ check(count($memories_titled($title_marker)) === 1, 'still only the approved mem
 
 section('Outside a test process no recipe takes a fixture name');
 // It would never be scheduled. A plain PHP process stands for an operator.
-$probe_name = 'HarnessTest operator ' . bin2hex(random_bytes(3));
+$probe_name = harness_fixture_name('operator ' . bin2hex(random_bytes(3)));
 $probe = PHP_BINARY . ' -r ' . escapeshellarg('require ' . var_export(PathHelper::getIncludePath('includes/PathHelper.php'), true) . ';'
 	. ' $r = new Recipe(NULL); $r->set("rcp_name", ' . var_export($probe_name, true) . '); $r->set("rcp_mode", "agent");'
 	. ' $r->set("rcp_prompt", "x"); $r->set("rcp_owner_user_id", ' . (int)$owner_uid . ');'

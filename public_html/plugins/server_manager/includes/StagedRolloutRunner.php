@@ -30,6 +30,8 @@
  * The words a rollout needs from each node are declared here
  * (AgentVocabulary: one place, the standard state when a node lacks them).
  *
+ * @version 1.21 - a halt or a stop ends a step whose apply was never queued, its readiness or page checks still out or
+ *                not, as skipped: a newer release published during those checks left the rollout running for good
  * @version 1.20 - stopping a rollout waits for the step in progress with no database time limit
  * @version 1.19 - a node whose agent went silent before the rollout started is skipped, not waited for: a machine
  *                already gone says nothing about the release (silent_skip)
@@ -850,6 +852,9 @@ class StagedRolloutRunner {
 				self::advance_step($rollout, $steps, $i);
 				continue;
 			}
+			if (self::halting($rollout) && empty($steps[$i]['job_id'])) {
+				continue; // its checks must not go on to an apply; ended below
+			}
 			if (self::under_way($steps[$i])) {
 				self::advance_step($rollout, $steps, $i);
 				if (self::under_way($steps[$i])) {
@@ -873,18 +878,25 @@ class StagedRolloutRunner {
 			}
 		}
 
-		$open = false;
-		$all_passed = true;
-		foreach ($in_stage as $i) {
-			$open = $open || self::under_way($steps[$i]);
-			$all_passed = $all_passed && in_array($steps[$i]['verdict'], array('passed', 'skipped'), true);
-		}
 		if (self::halting($rollout)) {
-			if (!$open) {
-				$rollout->set_steps(self::skip_pending($steps));
+			// Only an apply on its node is waited for. A step without one is
+			// over: nothing would ever queue it.
+			$steps = self::skip_pending($steps);
+			$rollout->set_steps($steps);
+			$open = false;
+			foreach ($in_stage as $i) {
+				$open = $open || self::under_way($steps[$i]);
+			}
+			if ($open) {
+				$rollout->save();
+			} else {
 				self::finish($rollout, StagedRollout::STATUS_HALTED, (string)$rollout->get('srl_halt_reason'));
 			}
 			return;
+		}
+		$all_passed = true;
+		foreach ($in_stage as $i) {
+			$all_passed = $all_passed && in_array($steps[$i]['verdict'], array('passed', 'skipped'), true);
 		}
 		if ($all_passed) {
 			$rollout->set('srl_position', $stage + 1);
@@ -1535,18 +1547,25 @@ class StagedRolloutRunner {
 	}
 
 	/**
-	 * Every step not yet started, marked skipped: the rollout will not reach
-	 * it. A step a copy held, with nothing queued on its node, is one of them.
+	 * Every step whose apply was not queued, marked skipped: the rollout will
+	 * not reach it. That is a step not begun, one a copy held, and one whose
+	 * readiness or page checks are still out. Those checks only read; the
+	 * jobs are left to finish or lapse on the node, and nothing takes their
+	 * answer up, so none leads to an apply.
 	 */
 	private static function skip_pending(array $steps): array {
 		foreach ($steps as $i => $s) {
 			$v = $s['verdict'] ?? '';
-			if ($v === 'pending' || ($v === 'running' && !self::under_way($s))) {
-				if (self::passing_on($s)) {
-					$steps[$i]['reason'] = 'applied; its own rollout carries on there and was not waited for (stop it on that node)';
+			if (self::passing_on($s)) {
+				$steps[$i]['reason'] = 'applied; its own rollout carries on there and was not waited for (stop it on that node)';
+			} elseif ($v === 'running' && empty($s['job_id'])) {
+				if (self::under_way($s)) {
+					$steps[$i]['reason'] = 'the rollout ended during its checks; nothing was changed on it';
 				}
-				$steps[$i]['verdict'] = 'skipped';
+			} elseif ($v !== 'pending') {
+				continue;
 			}
+			$steps[$i]['verdict'] = 'skipped';
 		}
 		return $steps;
 	}

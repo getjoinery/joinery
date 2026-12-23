@@ -21,12 +21,17 @@
  *   - a page of links does the same one object at a time, with the
  *     ciphertext gone after each; a flipped byte is refused before decryption
  *     and a row that disagrees with the plaintext is refused by name
+ *   - a file that fails is counted and named while the rest come home, a run
+ *     of failures ends it, and the next survey names the untried files first
  *   - an epoch with no envelope needs a recovered key file; with one it opens
  *   - the contract round-trips and reads in words; the script refuses what it
  *     cannot understand and reports a dry run
  *
  * Run: php tests/backups/backup_restore_objects_test.php
  *
+ * @version 1.7 - across pages: files that can be opened come home whatever stands before them in the index
+ * @version 1.6 - files with no key end the run after twenty, and come after every file that can be opened
+ * @version 1.5 - one bad file, or one epoch with no key, does not stop the rest; the next run starts with what was not tried
  * @version 1.4 - a foreign recovery key is an X-Wing key (post-quantum sealing WP1)
  * @version 1.3 - the placement seam takes the row a profile names for an object (specs/storage_targets.md WP6)
  * @version 1.2 - the run dumps a scratch database, not the site's
@@ -128,7 +133,10 @@ $store->objects['store/' . $tag . 'big.jpg'] = $plain[$tag . 'big.jpg'];
 BackupObjectRestore::$test_hooks = array(
 	'store'     => function () use ($store) { return $store; },
 	'placement' => function (array $row) use ($home) { return $home . '/' . $row['label']; },
+	'failed_file' => $work . '/failed.json',
 );
+// Why a restore() left files behind, in the words its result carries; '' when it left none.
+$why = function (array $r) { return (string)(BackupObjectRestore::outcome($r)['reason'] ?? ''); };
 BackupObjects::$test_hooks = array('enumerator' => function () use (&$blobs) { return array_values($blobs); });
 BackupProfile::$enabled_for_tests = array();
 harness_defer(function () { BackupObjects::$test_hooks = array(); BackupObjectRestore::$test_hooks = array();
@@ -240,10 +248,8 @@ check($r['kept'] === 1 && $r['restored'] === 0 && $row($tag . 'tiny.pdf') === 'l
 
 $set_cloud($tag . 'mid.bin');
 file_put_contents($home . '/' . $tag . 'mid.bin', 'not the file');
-$threw = '';
-try { BackupObjectRestore::restore($index, array($tag . 'mid.bin'), 'missing', $keys, BackupObjectRestore::tree_source($tree_dir)); }
-catch (BackupObjectRestoreException $e) { $threw = $e->getMessage(); }
-check(strpos($threw, 'offloaded file ' . $tag . 'mid.bin') === 0 && strpos($threw, 'nothing is overwritten') !== false
+$threw = $why(BackupObjectRestore::restore($index, array($tag . 'mid.bin'), 'missing', $keys, BackupObjectRestore::tree_source($tree_dir)));
+check(strpos($threw, '1 offloaded file did not come home: offloaded file ' . $tag . 'mid.bin') === 0 && strpos($threw, 'nothing is overwritten') !== false
 	&& file_get_contents($home . '/' . $tag . 'mid.bin') === 'not the file' && $row($tag . 'mid.bin') === 'cloud',
 	'a file on disk that is not this file is refused by name and left alone', $threw);
 unlink($home . '/' . $tag . 'mid.bin');
@@ -297,9 +303,7 @@ check($r['restored'] === 2 && $row($tag . 'mid.bin') === 'local' && file_get_con
 check(count(glob($page_work . '/objects/' . $epoch . '/*.enc')) === 0, 'no ciphertext is left in the working directory');
 check($log === array('fetching objects/' . $epoch . '/' . $tag . 'mid.bin.enc', 'restored ' . $tag . 'mid.bin',
 	'fetching objects/' . $epoch . '/' . $tag . 'tiny.pdf.enc', 'restored ' . $tag . 'tiny.pdf'), 'fetch and place alternate: one object on disk at a time', json_encode($log));
-$threw = '';
-try { BackupObjectRestore::restore($index, array($tag . 'big.jpg'), 'all', $keys_l, BackupObjectRestore::link_source($page_work, $links)); }
-catch (BackupObjectRestoreException $e) { $threw = $e->getMessage(); }
+$threw = $why(BackupObjectRestore::restore($index, array($tag . 'big.jpg'), 'all', $keys_l, BackupObjectRestore::link_source($page_work, $links)));
 check(strpos($threw, 'no download link') !== false && strpos($threw, $tag . 'big.jpg') !== false, 'a wanted name with no link fails by name', $threw);
 
 // A flipped byte in backup storage is refused before decryption.
@@ -307,10 +311,8 @@ $set_cloud($tag . 'mid.bin'); unlink($home . '/' . $tag . 'mid.bin');
 $obj_file = $shelf_file($base . 'objects/' . $epoch . '/' . $tag . 'mid.bin.enc');
 $good = file_get_contents($obj_file);
 $bad = $good; $bad[100] = chr(ord($bad[100]) ^ 1); file_put_contents($obj_file, $bad);
-$threw = '';
-try { BackupObjectRestore::restore($index, array($tag . 'mid.bin'), 'missing', $keys_l, BackupObjectRestore::link_source($page_work, $links)); }
-catch (BackupObjectRestoreException $e) { $threw = $e->getMessage(); }
-check(strpos($threw, 'offloaded file ' . $tag . 'mid.bin') === 0 && strpos($threw, 'recorded hash') !== false,
+$threw = $why(BackupObjectRestore::restore($index, array($tag . 'mid.bin'), 'missing', $keys_l, BackupObjectRestore::link_source($page_work, $links)));
+check(strpos($threw, '1 offloaded file did not come home: offloaded file ' . $tag . 'mid.bin') === 0 && strpos($threw, 'recorded hash') !== false,
 	'a flipped byte fails on the index\'s hash, naming the file', $threw);
 check(!is_file($home . '/' . $tag . 'mid.bin') && $row($tag . 'mid.bin') === 'cloud' && count(glob($page_work . '/objects/' . $epoch . '/*.enc')) === 0,
 	'nothing was placed, the row is untouched, the ciphertext is gone');
@@ -318,17 +320,160 @@ file_put_contents($obj_file, $good);
 
 // A row that disagrees with the plaintext.
 $pdo->prepare('UPDATE fbb_file_blobs SET fbb_size_bytes = 1 WHERE fbb_file_blob_id = ?')->execute(array($ids[$tag . 'mid.bin']));
-$threw = '';
-try { BackupObjectRestore::restore($index, array($tag . 'mid.bin'), 'missing', $keys_l, BackupObjectRestore::link_source($page_work, $links)); }
-catch (BackupObjectRestoreException $e) { $threw = $e->getMessage(); }
+$threw = $why(BackupObjectRestore::restore($index, array($tag . 'mid.bin'), 'missing', $keys_l, BackupObjectRestore::link_source($page_work, $links)));
 check(strpos($threw, 'decrypts to 9000 bytes where its record says 1') !== false && !is_file($home . '/' . $tag . 'mid.bin') && count(glob($home . '/.restore-*')) === 0,
 	'a plaintext that disagrees with its row is refused by name and nothing is placed', $threw);
 $pdo->prepare('UPDATE fbb_file_blobs SET fbb_size_bytes = 9000, fbb_sha256 = ? WHERE fbb_file_blob_id = ?')->execute(array(str_repeat('0', 64), $ids[$tag . 'mid.bin']));
-$threw = '';
-try { BackupObjectRestore::restore($index, array($tag . 'mid.bin'), 'missing', $keys_l, BackupObjectRestore::link_source($page_work, $links)); }
-catch (BackupObjectRestoreException $e) { $threw = $e->getMessage(); }
+$threw = $why(BackupObjectRestore::restore($index, array($tag . 'mid.bin'), 'missing', $keys_l, BackupObjectRestore::link_source($page_work, $links)));
 check(strpos($threw, 'hash is not the one its record holds') !== false && $row($tag . 'mid.bin') === 'cloud', 'and so is one whose hash disagrees', $threw);
 $pdo->prepare('UPDATE fbb_file_blobs SET fbb_sha256 = NULL WHERE fbb_file_blob_id = ?')->execute(array($ids[$tag . 'mid.bin']));
+
+// ─────────────────────────────────────────────────────────────────────────────
+section('A bad file does not stop the rest');
+
+// The first of three is damaged in backup storage. The other two come home.
+foreach (array_keys($plain) as $name) { $set_cloud($name); @unlink($home . '/' . $name); }
+$order = array($tag . 'mid.bin', $tag . 'big.jpg', $tag . 'tiny.pdf');
+$all_links = array();
+foreach ($order as $name) { $all_links[$name] = $sign('objects/' . $epoch . '/' . $name . '.enc'); }
+file_put_contents($obj_file, $bad);
+$log = array();
+$r = BackupObjectRestore::restore($index, $order, 'all', $keys_l, BackupObjectRestore::link_source($page_work, $all_links), $progress);
+check($r['restored'] === 2 && $r['failed'] === 1 && $r['untried'] === 0 && $r['bytes'] === strlen($plain[$tag . 'big.jpg']) + strlen($plain[$tag . 'tiny.pdf']),
+	'the two after it come home and it is counted', json_encode($r));
+check($row($tag . 'big.jpg') === 'local' && $row($tag . 'tiny.pdf') === 'local' && $row($tag . 'mid.bin') === 'cloud' && !is_file($home . '/' . $tag . 'mid.bin'),
+	'their rows say local; its own is untouched');
+check($log === array('failed ' . $tag . 'mid.bin', 'restored ' . $tag . 'big.jpg', 'restored ' . $tag . 'tiny.pdf'), 'progress names each', json_encode($log));
+$end = BackupObjectRestore::outcome($r);
+check($end['result'] === 'fail' && strpos($end['reason'], '1 offloaded file did not come home: offloaded file ' . $tag . 'mid.bin') === 0,
+	'the run ends as failed and names it with its reason', json_encode($end));
+$said = BackupObjectRestore::format_contract($end + array('mode' => 'all', 'run' => 'c/0') + $r);
+$p = BackupObjectRestore::parse_contract($said);
+check($p['result'] === 'fail' && $p['failed'] === 1 && $p['restored'] === 2 && strpos($said, 'UNTRIED') === false, 'the contract carries the number and reads back', $said);
+$words = BackupObjectRestore::describe($p);
+check(strpos($words, 'Brought 2 offloaded files home (') === 0 && strpos($words, '). 1 offloaded file did not come home: ') !== false,
+	'in words: what came home, then what did not', $words);
+
+// The next run starts with the files not yet tried.
+foreach (array_keys($plain) as $name) { $set_cloud($name); @unlink($home . '/' . $name); }
+$s = BackupObjectRestore::survey($index, 'all');
+check(count($s['want']) === 3 && $s['want'][2] === $tag . 'mid.bin', 'the next survey names the one that failed last', json_encode($s['want']));
+$s = BackupObjectRestore::survey($index, 'all', 2);
+check(!in_array($tag . 'mid.bin', $s['want'], true) && $s['more'] === true && $s['wanted'] === 3, 'so a capped one names the untried, and says there is more', json_encode($s));
+file_put_contents($obj_file, $good);
+$r = BackupObjectRestore::restore($index, $order, 'all', $keys_l, BackupObjectRestore::link_source($page_work, $all_links));
+check($r['restored'] === 3 && $r['failed'] === 0 && BackupObjectRestore::outcome($r) === array('result' => 'ok'), 'once it is whole again it comes home', json_encode($r));
+$set_cloud($tag . 'mid.bin'); $set_cloud($tag . 'tiny.pdf');
+$s = BackupObjectRestore::survey($index, 'all');
+$plain_order = array_values(array_intersect(array_column($index['objects'], 'name'), $s['want']));
+check($s['want'] === $plain_order, 'and is no longer remembered as one that failed', json_encode($s['want']));
+
+// Files that fail one after the other: storage that does not answer.
+$many = $index; $many['objects'] = array(); $many_names = array(); $calls = 0;
+foreach (range(1, 45) as $i) {
+	$n45 = $tag . sprintf('many%02d.bin', $i);
+	$many_names[] = $n45;
+	$many['objects'][] = array('name' => $n45, 'epoch' => $epoch, 'object_bytes' => 10, 'object_sha256' => str_repeat('a', 64), 'stored' => true);
+	$b = new FileBlob(NULL);
+	$b->set('fbb_stored_name', $n45); $b->set('fbb_size_bytes', 5); $b->set('fbb_mime_type', 'application/octet-stream');
+	$b->set('fbb_is_private', true); $b->set('fbb_storage_driver', 'cloud'); $b->set('fbb_bkt_backup_target_id', 1); $b->set('fbb_remote_key', 'store/' . $n45);
+	$b->save();
+	harness_register_row('fbb_file_blobs', 'fbb_file_blob_id', $b->key);
+}
+$dead = function ($name) use (&$calls) { $calls++; throw new BackupObjectRestoreException('offloaded file ' . $name . ': storage did not answer'); };
+$r = BackupObjectRestore::restore($many, $many_names, 'missing', $keys_l, $dead);
+check($calls === BackupObjectRestore::GIVE_UP_AFTER && $r['failed'] === 20 && $r['untried'] === 25, 'after twenty in a row it stops waiting on the rest', $calls . ' ' . json_encode($r));
+$end = BackupObjectRestore::outcome($r);
+check(strpos($end['reason'], '20 offloaded files did not come home: ') === 0 && substr_count($end['reason'], 'did not answer') === BackupObjectRestore::FAILED_NAMED
+	&& strpos($end['reason'], '; and 15 more. 20 failed one after the other, so 25 more were not tried; the next run starts with those') !== false,
+	'it names the first few, the number, and how many were not tried', $end['reason']);
+$s = BackupObjectRestore::survey($many, 'missing');
+check(array_slice($s['want'], 0, 25) === array_slice($many_names, 20) && count($s['want']) === 45, 'and the next run does start with those', json_encode(array_slice($s['want'], 0, 3)));
+$calls = 0;
+$r = BackupObjectRestore::restore($many, $many_names, 'missing', array(), $dead, null, array($epoch => 'gone: the envelope of ' . $epoch . ' is not there'));
+check($calls === 0 && $r['failed'] === 20 && $r['untried'] === 25, 'files with no key end the run after twenty as any others do, none of them fetched', json_encode($r));
+check(substr_count($why($r), 'gone: the envelope') === 1 && strpos($why($r), $many_names[0] . ', ' . $many_names[1]) !== false,
+	'and the one reason is said once, after their names', $why($r));
+
+// A store of two epochs, one with no key: its files stand first in the index,
+// more of them than end a run, and the three that can be opened come home.
+$closed = 'epoch-20000101_000000';
+$mixed = $index;
+$mixed['objects'] = array_merge(array_map(function ($e) use ($closed) { return array('epoch' => $closed) + $e; }, array_slice($many['objects'], 0, 25)), $index['objects']);
+$mixed_names = array_column($mixed['objects'], 'name');
+$no_closed = array($closed => 'gone: the envelope of ' . $closed . ' is not there');
+$real_names = array_column($index['objects'], 'name');
+foreach ($real_names as $name) { $set_cloud($name); @unlink($home . '/' . $name); }
+$r = BackupObjectRestore::restore($mixed, $mixed_names, 'all', $keys, BackupObjectRestore::tree_source($tree_dir), null, $no_closed);
+check($r['restored'] === 3 && $r['failed'] === 20 && $r['untried'] === 5, 'files that have a key come home before those that have none end the run', json_encode($r));
+foreach ($real_names as $name) { $set_cloud($name); }
+$s = BackupObjectRestore::survey($mixed, 'all');
+check(array_slice($s['want'], 0, 3) === $real_names && count($s['want']) === 28, 'the next survey names the files of that epoch after all the others', json_encode(array_slice($s['want'], 0, 4)));
+check(array_slice($s['want'], 3, 5) === array_slice($mixed_names, 20, 5), 'and among them the ones not yet tried first', json_encode(array_slice($s['want'], 3, 5)));
+BackupObjectRestore::restore($mixed, array($mixed_names[0]), 'all', $keys + array($closed => str_repeat('k', 32)), $dead);
+check(!isset(BackupObjectRestore::failed_before()[$closed]) && isset(BackupObjectRestore::failed_before()[$mixed_names[0]]),
+	'once its key is had, the epoch is no longer put last', json_encode(array_keys(BackupObjectRestore::failed_before())));
+foreach ($real_names as $name) { @unlink($home . '/' . $name); }
+
+// Two epochs, one whose envelope does not open: the other's files have a key.
+$two = array('objects' => array($index['objects'][0], array('name' => 'other.bin', 'epoch' => 'epoch-20000101_000000', 'object_bytes' => 1,
+	'object_sha256' => str_repeat('a', 64), 'stored' => true)));
+$no_key = array();
+$k = BackupObjectRestore::keys_by_epoch($two, function ($ep) use ($epoch, $env_path) { return $ep === $epoch ? $env_path($ep) : '/nonexistent'; }, array(), $no_key);
+check($k === $keys && array_keys($no_key) === array('epoch-20000101_000000') && strpos($no_key['epoch-20000101_000000'], 'gone: the envelope of') === 0,
+	'an epoch that yields no key costs its own files only', json_encode($no_key));
+
+// ─────────────────────────────────────────────────────────────────────────────
+section('No page of files without a key keeps back one of files with a key');
+
+// A management node's loop, page after page until one gives up
+// (FleetObjectRestore::continue_after()). A site with a new backup key: two
+// earlier epochs it cannot open, each with more files than a page, stand
+// before the three it can. Nothing has been tried yet.
+$closed_b = 'epoch-20000201_000000';
+$paged = $index;
+$paged['objects'] = $index['objects'];
+foreach ($many['objects'] as $i => $e) { $paged['objects'][] = array('epoch' => $i < 22 ? $closed : $closed_b) + $e; }
+usort($paged['objects'], function ($a, $b) { return $a['epoch'] <=> $b['epoch']; });
+$loop = function (array $request) use ($paged, $page_work, $sign, $home, $set_cloud, $real_names, $work) {
+	@unlink($work . '/failed.json');
+	foreach ($real_names as $name) { $set_cloud($name); @unlink($home . '/' . $name); }
+	$envelope = function ($ep, array $own) use ($page_work, $request) {
+		return BackupStaging::fetch_envelopes($page_work, $own, $request['epoch_envelope_urls'])['envelopes'][$ep] ?? '';
+	};
+	$page_of = 22; $restored = 0; $failed = 0; $pages = 0;
+	$survey = BackupObjectRestore::survey_by_links($paged, $request, $envelope);
+	$entries = BackupObjects::index_entries($paged);
+	foreach (array_chunk($survey['want'], $page_of) as $names) {
+		$links = array(); $page_request = array('epoch_envelope_urls' => array());
+		foreach ($names as $n) {
+			$ep = $entries[$n]['epoch'];
+			$links[$n] = $sign('objects/' . $ep . '/' . $n . '.enc');
+			$page_request['epoch_envelope_urls'][$ep] = $sign('objects/' . $ep . '/envelope.json');
+		}
+		$no_key = array();
+		$k = BackupObjectRestore::keys_by_epoch(BackupObjectRestore::subset($paged, $names), function ($ep, array $own) use ($page_work, $page_request) {
+			return BackupStaging::fetch_envelopes($page_work, $own, $page_request['epoch_envelope_urls'])['envelopes'][$ep] ?? '';
+		}, array(), $no_key);
+		$r = BackupObjectRestore::restore($paged, $names, $request['mode'], $k, BackupObjectRestore::link_source($page_work, $links), null, $no_key);
+		$pages++; $restored += $r['restored']; $failed += $r['failed'];
+		if ($r['untried']) { break; }
+	}
+	return array('restored' => $restored, 'failed' => $failed, 'pages' => $pages, 'wanted' => $survey['wanted']);
+};
+$env_links = array();
+foreach (array($closed, $closed_b, $epoch) as $ep) { $env_links[$ep] = $sign('objects/' . $ep . '/envelope.json'); }
+$got = $loop(array('mode' => 'all', 'epoch_envelope_urls' => $env_links));
+check($got['restored'] === 3 && $got['wanted'] === 48, 'the survey tries every key, so the first page brings the three home', json_encode($got));
+check($got['pages'] === 2 && $got['failed'] === 19 + 20, 'and a page of files with no key still ends the loop, before the third page', json_encode($got));
+$got = $loop(array('mode' => 'all', 'epoch_envelope_urls' => array()));
+check($got['wanted'] === 48 && $got['restored'] === 0, 'a survey that carries no envelopes knows only what earlier runs found: there the first page of those ends it', json_encode($got));
+$s = BackupObjectRestore::survey_by_links($paged, array('mode' => 'all', 'epoch_envelope_urls' => array($epoch => $env_links[$epoch])), function ($ep, array $own) use ($page_work, $env_links, $epoch) {
+	return BackupStaging::fetch_envelopes($page_work, $own, array($epoch => $env_links[$epoch]))['envelopes'][$ep] ?? '';
+});
+check(array_slice($s['want'], 0, 3) === $real_names && count($s['want']) === 48, 'an epoch whose envelope was not linked is named last too, and still named', json_encode(array_slice($s['want'], 0, 4)));
+foreach ($real_names as $name) { $set_cloud($name); @unlink($home . '/' . $name); }
+@unlink($work . '/failed.json');
 
 // ─────────────────────────────────────────────────────────────────────────────
 section('Epoch keys: an envelope that is not there needs a recovered key file');
@@ -395,6 +540,23 @@ $p = BackupObjectRestore::parse_contract($out_t);
 check($code === 0 && $p['result'] === 'ok' && $p['wanted'] === 3 && $p['mode'] === 'all' && ($p['epochs'][$epoch] ?? 0) === 3 && $p['run'] === $chain_id . '/0',
 	'a dry run reports how many would come home and from which epoch, and changes nothing', $out_t . $err_t);
 check($row($tag . 'mid.bin') === 'cloud' && !is_file($home . '/' . $tag . 'mid.bin') && !is_file(FileBlob::$tablename), 'nothing moved');
+// A downloaded tree that lacks every object: the script's own ending. The
+// names it remembers go in the site's own backups folder, so they are taken
+// out again.
+$bare = $work . '/bare';
+mkdir($bare . '/' . $epoch, 0777, true);
+copy($env_path($epoch), $bare . '/' . $epoch . '/envelope.json');
+harness_defer(function () use ($tag) {
+	$path = BackupRunner::output_dir() . '/' . BackupObjectRestore::FAILED_FILE;
+	$kept = is_file($path) ? json_decode((string)file_get_contents($path), true) : null;
+	if (!is_array($kept)) { return; }
+	$kept = array_filter($kept, function ($name) use ($tag) { return strpos((string)$name, $tag) !== 0; }, ARRAY_FILTER_USE_KEY);
+	if ($kept) { file_put_contents($path, json_encode($kept, JSON_FORCE_OBJECT)); } else { unlink($path); }
+});
+list($code, $out_t, $err_t) = $run_script(array('--index', $index_path, '--objects', $bare, '--mode', 'all'));
+$p = BackupObjectRestore::parse_contract($out_t);
+check($code === 1 && $p['result'] === 'fail' && $p['failed'] === 3 && $p['restored'] === 0 && strpos($p['reason'], '3 offloaded files did not come home: ') === 0
+	&& substr_count($p['reason'], 'is not in the downloaded tree') === 3, 'the script tries every file, names the ones it could not bring and exits 1', $out_t . $err_t);
 list($code, $out_t, $err_t) = $run_script(array('--index', $index_path, '--objects', '/nonexistent'));
 check($code === 2 && strpos($err_t, 'objects_dir') !== false, 'a tree that is not there is a malformed request (exit 2)', $err_t);
 list($code, $out_t, $err_t) = $run_script(array('--index', $index_path, '--objects', $tree_dir, '--mode', 'some'));
@@ -438,9 +600,7 @@ check(strpos(BackupObjectRestore::describe(array('result' => 'ok', 'restored' =>
 // A row whose hash is not the file's: refused, whatever the index says.
 $set_cloud($tag . 'tiny.pdf'); @unlink($home . '/' . $tag . 'tiny.pdf');
 $pdo->prepare('UPDATE fbb_file_blobs SET fbb_sha256 = ? WHERE fbb_file_blob_id = ?')->execute(array(str_repeat('0', 64), $ids[$tag . 'tiny.pdf']));
-$threw = '';
-try { BackupObjectRestore::restore($no_hash, array($tag . 'tiny.pdf'), 'missing', $keys, BackupObjectRestore::tree_source($tree_dir)); }
-catch (BackupObjectRestoreException $e) { $threw = $e->getMessage(); }
+$threw = $why(BackupObjectRestore::restore($no_hash, array($tag . 'tiny.pdf'), 'missing', $keys, BackupObjectRestore::tree_source($tree_dir)));
 check(strpos($threw, 'hash is not the one its record holds') !== false && !is_file($home . '/' . $tag . 'tiny.pdf') && $row($tag . 'tiny.pdf') === 'cloud',
 	'a file whose row holds a different hash is refused and not placed', $threw);
 

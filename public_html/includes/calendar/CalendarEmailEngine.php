@@ -29,6 +29,7 @@ require_once(PathHelper::getIncludePath('data/users_class.php'));
  * session-gated compose transport is structurally unavailable — never route
  * these through resolveOutboundTransport().
  *
+ * @version 1.4 - an entry's title, and the summary's locations, are escaped in the mail's body; the subject keeps the plain title
  * @version 1.3 - a sealed entry (Private calendar) reminds with its time only and lists in a
  *                summary as "Private entry": cron holds no window, so nothing is decrypted
  * @version 1.2 - reminderVars() carries location/link/notes (escaped); summary lines name the location
@@ -236,12 +237,14 @@ class CalendarEmailEngine {
 		$sealed = $entry->rowIsSealed();
 		return [
 			'recipient'     => $user->export_as_array(),
-			'title'         => $sealed ? '' : (string)$entry->get('cal_title'),
+			// Title and details are escaped HERE: the template renderer
+			// substitutes raw, and an AI-extracted entry's words came from a
+			// stranger's email. The link is http(s) by construction
+			// (normalize_link()). notes keeps its newlines for the template's
+			// |nl2br modifier. plain_title is the subject's, which is no HTML.
+			'title'         => $sealed ? '' : htmlspecialchars((string)$entry->get('cal_title'), ENT_QUOTES, 'UTF-8'),
+			'plain_title'   => $sealed ? '' : (string)$entry->get('cal_title'),
 			'tentative'     => (($entry->get('cal_status') ?: 'confirmed') === 'tentative') ? '1' : '',
-			// Details are escaped HERE: the template renderer substitutes
-			// raw, and an AI-extracted entry's notes came from a stranger's
-			// email. The link is http(s) by construction (normalize_link()).
-			// notes keeps its newlines for the template's |nl2br modifier.
 			'location'      => $sealed ? '' : htmlspecialchars((string)$entry->get('cal_location'), ENT_QUOTES, 'UTF-8'),
 			'link'          => $sealed ? '' : htmlspecialchars((string)$entry->get('cal_link'), ENT_QUOTES, 'UTF-8'),
 			'notes'         => $sealed ? '' : htmlspecialchars((string)$entry->get('cal_notes'), ENT_QUOTES, 'UTF-8'),
@@ -254,7 +257,7 @@ class CalendarEmailEngine {
 	}
 
 	private function reminderSubject(array $vars): string {
-		$what = ($vars['title'] !== '') ? $vars['title'] : 'your calendar entry';
+		$what = ($vars['plain_title'] !== '') ? $vars['plain_title'] : 'your calendar entry';
 		return 'Reminder: ' . $what . ' at ' . $vars['start_short'];
 	}
 
@@ -356,7 +359,8 @@ class CalendarEmailEngine {
 			} elseif ($item->type === CalendarItem::TYPE_BOOKING) {
 				$line .= ' · booking';
 			}
-			$by_day[$day][] = ['text' => $line];
+			// Escaped here, as in reminderVars(): the template puts the line in as it is.
+			$by_day[$day][] = ['text' => htmlspecialchars($line, ENT_QUOTES, 'UTF-8')];
 		}
 
 		$days = [];

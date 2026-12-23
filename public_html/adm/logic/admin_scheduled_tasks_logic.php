@@ -5,6 +5,7 @@
  * Handles task discovery, activation, deactivation, configuration,
  * and run-now functionality.
  *
+ * @version 1.10 - every action is a POST only: a link to this page runs, pauses and removes nothing
  * @version 1.9 - a task run now, or tried with Dry Run, has no database time limits, as when cron runs it
  * @version 1.8 - text is cut between characters, never inside one: the database refuses half a character, and the save recording a failure failed itself.
  * @version 1.7 - pause and resume clear a status left by an earlier retirement
@@ -24,8 +25,8 @@ function admin_scheduled_tasks_logic(array $input): LogicResult {
 
 	$page_regex = '/\/admin\/admin_scheduled_tasks/';
 
-	// Handle POST actions
-	if ($input && isset($input['action'])) {
+	// Actions are buttons (POST): a link is a GET any other site can make the browser follow.
+	if (LibraryFunctions::isFormSubmission() && isset($input['action'])) {
 		$action = $input['action'];
 		$message = null;
 		$error = null;

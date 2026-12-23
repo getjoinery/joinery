@@ -71,33 +71,15 @@ require_once(PathHelper::getIncludePath('includes/LogicResult.php'));
 
 			// An optional question left blank passes validation but has nothing
 			// to record, and must not overwrite an existing answer with an
-			// empty one.
-			if($raw_answer === NULL || $raw_answer === '' || (is_array($raw_answer) && count($raw_answer) == 0)){
-				continue;
+			// empty one. The text is kept as typed: what prints it escapes it.
+			$answer = trim(is_array($raw_answer) ? implode(',', $raw_answer) : (string)$raw_answer);
+			if($answer !== ''){
+				$to_save[$question->key] = $answer;
 			}
-
-			$answer = is_array($raw_answer) ? implode(',', $raw_answer) : $raw_answer;
-			$to_save[$question->key] = strip_tags(trim($answer));
 		}
 		if(empty($invalid_messages)){
 			foreach($to_save as $question_id => $answer){
-				$survey_answer = new SurveyAnswer(NULL);
-				$survey_answer->set('sva_svy_survey_id', $survey->key);
-				$survey_answer->set('sva_create_time', 'now()');
-				$survey_answer->set('sva_qst_question_id', $question_id);
-				$survey_answer->set('sva_usr_user_id', $session->get_user_id());
-				$survey_answer->set('sva_answer', $answer);
-
-				// Re-answering updates the row already there rather than adding a
-				// second one, which the (survey, question, user) uniqueness would
-				// refuse anyway. check_for_duplicates() hands back the existing
-				// row, so there is no need to look it up a second time.
-				$existing = $survey_answer->check_for_duplicates();
-				if($existing){
-					$survey_answer = $existing;
-					$survey_answer->set('sva_answer', $answer);
-				}
-				$survey_answer->save();
+				SurveyAnswer::record($survey->key, $question_id, $session->get_user_id(), $answer);
 			}
 			return LogicResult::redirect('/survey_finish?survey_id='.LibraryFunctions::encode($survey->key));
 		}

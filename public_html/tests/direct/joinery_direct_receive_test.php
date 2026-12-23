@@ -748,6 +748,15 @@ $b7_check->execute(array($b7_nonce));
 check((int)$b7_check->fetchColumn() === 0,
 	'an expired replay nonce is reclaimed even with the held-delivery window at 0');
 
+$b7_read = array(DirectSettings::spoolRetentionDays());
+foreach (array('3 months', '', '-1', '.5', '45') as $typed) {
+	direct_test_set_raw('joinery_direct_spool_retention_days', $typed);
+	$b7_read[] = DirectSettings::spoolRetentionDays();
+}
+check($b7_read === array(0, 30, 30, 30, 30, 45), 'a typed 0 keeps held mail; anything but digits is the shipped 30 days, never 3 and never 0', json_encode($b7_read));
+$b7_refused = SettingsWriter::validate(array('joinery_direct_spool_retention_days' => '3 months'));
+check(count($b7_refused) === 1 && !SettingsWriter::validate(array('joinery_direct_spool_retention_days' => '0')), 'and a save of words is refused', json_encode($b7_refused));
+
 // ---------------------------------------------------------------------------
 section('An unreadable decoy secret fails closed instead of silently rotating every decoy');
 // ---------------------------------------------------------------------------

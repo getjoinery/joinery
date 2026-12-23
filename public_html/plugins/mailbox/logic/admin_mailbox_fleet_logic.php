@@ -9,6 +9,7 @@
  * never show it. The console's own functions live here; what it shares with
  * the tenant surfaces (flash, settings writes) stays in includes/relay_admin.php.
  *
+ * @version 1.5 - every action is a POST only: a link to the console provisions, moves and retires nothing
  * @version 1.4 - move_shard_tenants: move a shard's tenants to another; the moves in progress
  * @version 1.3 - shard_capacity: change how many tenants a shard takes
  * @version 1.2 - retire_shard: a shard and its managed node leave together
@@ -44,7 +45,8 @@ function admin_mailbox_fleet_logic(array $input): LogicResult {
  */
 function admin_mailbox_relay_operator_actions(array $input, $session, string $self_url): ?LogicResult {
 	require_once(PathHelper::getIncludePath('includes/LogicResult.php'));
-	$action = $input['action'] ?? null;
+	// Actions are buttons (POST): a link is a GET any other site can make the browser follow.
+	$action = LibraryFunctions::isFormSubmission() ? ($input['action'] ?? null) : null;
 	if ($action === null) {
 		return null;
 	}

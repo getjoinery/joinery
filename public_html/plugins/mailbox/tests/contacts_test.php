@@ -26,6 +26,8 @@
  *    and neither mailbox's list or lookup can see the other's.
  *  - Import (vCard + Google CSV): counts, junk-row skip, and a later hand-add re-stamps
  *    an imported row rather than duplicating it.
+ *  - An import gives a contact already held the name it lacks, never changes one it has,
+ *    and a sealed row's name stays sealed.
  *  - lookup(): reports how the row got there; an unknown address returns null.
  *  - Edit (updateContact): a new name keeps the row; a new address replaces the row,
  *    joining a contact that already holds it; owner-scoped; a bad address is refused.
@@ -42,6 +44,7 @@
  *    one; an import into it then says locked rather than counting what never landed.
  *  - A row whose write fails is skipped and counted so; the rows after it still land.
  *
+ * @version 2.5 - an import fills a blank name on a contact already held
  * @version 2.4 - window store is RamStore: no APCu probe, a CLI process holds windows as the web does
  * @version 2.3 - export round trip and sealed export; CSV and vCard import fixes
  * @version 2.2 - updateContact(); manualAdd() with a separate name
@@ -373,6 +376,23 @@ $left = $svc->listForMailbox($euid, $work_alias)['contacts'];
 check(count($left) === 1 && $left[0]['address'] === 'gina@edit.example' && $left[0]['name'] === 'Gina Joined',
 	'the two are one contact, named as edited', json_encode($left));
 
+// ── Import over contacts already held ────────────────────────────────────────
+section('Import: a contact already held takes the name it lacks');
+$nu = (int)make_user('ContactImportNames', 5)->key;
+$svc->manualAdd($nu, 'blank@held.example', $work_alias);
+$svc->manualAdd($nu, 'named@held.example', $work_alias, 'My own name');
+$res = $svc->import($nu, "Name,E-mail 1 - Value\r\nFile Name,blank@held.example\r\nOther Name,named@held.example\r\n"
+	. ",twice@held.example\r\nSecond Row,twice@held.example\r\n", 'names.csv', $work_alias);
+$names = array_column($svc->listForMailbox($nu, $work_alias, null)['contacts'], 'name', 'address');
+check($res['imported'] === 4 && $res['skipped'] === 0 && count($names) === 3, 'all four rows land, on three contacts', json_encode($res));
+check($names['blank@held.example'] === 'File Name', 'a contact with no name takes the file\'s', $names['blank@held.example']);
+check($names['named@held.example'] === 'My own name', 'one with a name keeps it', $names['named@held.example']);
+check($names['twice@held.example'] === 'Second Row', 'an address the file names only the second time has that name', $names['twice@held.example']);
+$svc->import($nu, "Name,E-mail 1 - Value\r\n,blank@held.example\r\n,named@held.example\r\n", 'names.csv', $work_alias);
+$names = array_column($svc->listForMailbox($nu, $work_alias, null)['contacts'], 'name', 'address');
+check($names['blank@held.example'] === 'File Name' && $names['named@held.example'] === 'My own name',
+	'an entry with no name in the file changes nothing', json_encode($names));
+
 // ── Delete (owner-scoped) ────────────────────────────────────────────────────
 section('Delete');
 $del_deletion_rule_id = intval($db->query("SELECT imc_mailbox_contact_id FROM imc_mailbox_contacts WHERE imc_usr_user_id = $iuid LIMIT 1")->fetchColumn());
@@ -560,6 +580,21 @@ if (!($has_session)) {
 	check(empty($open['locked'])
 		&& MailboxContacts::toVcard($open['contacts']) === MailboxContacts::toVcard(array(array('address' => 'hana@sealed.example', 'name' => 'Hana "Sealed" Ito'))),
 		'with the window open the export holds the opened contact', json_encode($open, JSON_UNESCAPED_UNICODE));
+
+	// An import over sealed contacts, in one request: a nameless one, a named one and a new one.
+	$svc->manualAdd($sx, 'ivo@sealed.example', $sealed_alias);
+	SealedEgressGuard::reset();
+	$res = $svc->import($sx, "Name,E-mail 1 - Value\r\nIvo File,ivo@sealed.example\r\nHana File,hana@sealed.example\r\n"
+		. "New One,new@sealed.example\r\n", 'sealed.csv', $sealed_alias);
+	$names = array_column($svc->listForMailbox($sx, $sealed_alias, null)['contacts'], 'name', 'address');
+	ksort($names);
+	check($res['imported'] === 3 && $names === array('hana@sealed.example' => 'Hana "Sealed" Ito',
+		'ivo@sealed.example' => 'Ivo File', 'new@sealed.example' => 'New One'),
+		'an import into a sealed store fills the blank name and leaves the other', json_encode(array($res, $names)));
+	$stored = $db->query("SELECT imc_display_name, imc_content_sealed FROM imc_mailbox_contacts WHERE imc_usr_user_id = $sx")->fetchAll(PDO::FETCH_ASSOC);
+	check(count($stored) === 3 && array_filter($stored, function ($r) {
+		return strpos((string)$r['imc_display_name'], 'v1.aead.') !== 0 || !in_array($r['imc_content_sealed'], array(true, 't', 1, '1'), true);
+	}) === array(), 'and every name is stored sealed');
 
 	VaultUnlock::close($sx);
 	check(!empty($svc->listForMailbox($sx, $sealed_alias, null)['locked']), 'and once the window shuts, it is locked again');

@@ -20,6 +20,7 @@
  * Creates its own user and keys and removes them afterwards. Requires the
  * apk_scope column (run update_database after deploying the feature).
  *
+ * @version 1.4 - its rows are named by harness_fixture_name(), so another run leaves them alone while this one lives
  * @version 1.3 - the key's user is at its model's write level (content, 6)
  * @version 1.2 - a refusal names the entry the key lacked
  * @version 1.1 - record entries over HTTP
@@ -86,7 +87,7 @@ try {
 		$r = api_request('GET', '/api/v1/Locations', $hr);
 		check($r['status'] === 200, 'It reads the list of its model', $r['status'] . ' ' . substr($r['raw'], 0, 200));
 		$r = api_request('POST', '/api/v1/Location', $hr,
-			array('loc_name' => 'HarnessTest Location ' . $suffix, 'loc_link' => 'harnesstest-location-' . strtolower($suffix)), true);
+			array('loc_name' => harness_fixture_name('Location ' . $suffix), 'loc_link' => 'harnesstest-location-' . strtolower($suffix)), true);
 		check($r['status'] === 200, 'It creates a record of its model', $r['status'] . ' ' . substr($r['raw'], 0, 300));
 		$location_id = (int)($r['json']['data']['loc_location_id'] ?? 0);
 		check($location_id > 0, 'The create answers with the new record\'s id', substr($r['raw'], 0, 300));
@@ -102,7 +103,7 @@ try {
 			$r = api_request('DELETE', '/api/v1/Location/' . $location_id, $hr);
 			check($r['status'] === 403, 'Deleting is refused', $r['status'] . ' ' . substr($r['raw'], 0, 200));
 			$still = new Location($location_id, TRUE);
-			check($still->get('loc_name') === 'HarnessTest Location ' . $suffix && !$still->get('loc_delete_time'),
+			check($still->get('loc_name') === harness_fixture_name('Location ' . $suffix) && !$still->get('loc_delete_time'),
 				'The refused update and delete changed nothing');
 		}
 

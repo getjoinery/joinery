@@ -204,9 +204,7 @@ try {
 		$envelope_refused = $e->getMessage();
 	}
 	check(strpos($envelope_refused, 'model files changed') !== false, 'A call is refused while the file differs from what the site read', $envelope_refused);
-	$pm->sync();
-	SandboxPlugins::reset();
-	SandboxModels::reset();
+	sandbox_sync_fixture($name);
 	check(SandboxConsent::needsApproval($name) && in_array("Its gizmo records can be read through the site's API by staff at level 5 and above",
 		SandboxConsent::pending($name)['model_reach'] ?? array(), true), 'After a sync, opening it to the API waits on an approval', json_encode(SandboxConsent::pending($name)));
 	check($class::$api_readable === false && $class::$owner_column === false, 'and until then the model is as narrow as before');
@@ -223,9 +221,7 @@ try {
 	check($r['status'] === 200 && (int)($r['json']['num_results'] ?? -1) === 1, 'and a member their own', $r['status'] . ' ' . substr($r['raw'], 0, 200));
 	section('A change of class is a change of reach');
 	file_put_contents($p['dir'] . '/src/data/gizmos_class.php', sandbox_model_file('Gizmo', 'qdi', $items, $fk + array('api_readable' => true, 'access_class' => 'personal')));
-	$pm->sync();
-	SandboxPlugins::reset();
-	SandboxModels::reset();
+	sandbox_sync_fixture($name);
 	$pending = SandboxConsent::pending($name)['model_reach'] ?? array();
 	check(in_array("Its gizmo records can be read through the site's API by staff at level 6 and above", $pending, true)
 		&& in_array('Its gizmo records can be deleted by staff at level 8 and above', $pending, true),
@@ -237,7 +233,7 @@ try {
 	SandboxModels::reset();
 	check($class::$api_readable === true && $class::access_level('soft_delete') === 8, 'Approved, it reads and deletes at personal\'s levels');
 	file_put_contents($p['dir'] . '/src/data/gizmos_class.php', $open_file);
-	$pm->sync();
+	sandbox_sync_fixture($name);
 	sandbox_approve($name);
 	(new PluginManager())->activate($name);
 	SandboxPlugins::reset();
@@ -320,7 +316,7 @@ try {
 	check($rule->fetchColumn() === false, 'and its delete rules go');
 
 	section('Names the database would cut');
-	$long = 'hts' . bin2hex(random_bytes(3)) . 'abcdefghijk';
+	$long = 'hts' . substr(sandbox_fixture_name(), 4) . 'abcdefghijk';
 	$lp = sandbox_fixture_plugin(array(), array('name' => $long, 'files' => array('data/longs_class.php' => sandbox_model_file('Long', 'qdl',
 		array(), array('tablename' => 'qdl_' . str_repeat('x', 40))))));
 	$why = '';

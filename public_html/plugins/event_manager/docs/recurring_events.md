@@ -19,7 +19,7 @@ Materialization is admin-initiated only (via admin event detail page). Virtual i
 
 ## URL routing
 
-`/events/{slug}/{date}` for recurring event instances (e.g., `/events/weekly-class/2025-03-05`, at the events area's word; `Event::page_url()` builds it). The slug identifies the parent, the date selects the occurrence.
+`/events/{slug}/{date}` for recurring event instances (e.g., `/events/weekly-class/2025-03-05`, at the events area's word; `Event::page_url()` builds it). The slug identifies the parent, the date selects the occurrence. An occurrence with a record of its own also has an address of its own, with no date in it, which is what `Event::page_url()` gives for one.
 
 ## Public listings
 

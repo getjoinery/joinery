@@ -9,6 +9,7 @@
  * the encrypted entries, and wipes them in its onLock handler: every
  * plaintext lives only in this tab's memory and the lock discards it.
  *
+ * @version 2.3 - an otpauth address is read whole: its digits, period and algorithm make the code and the countdown
  * @version 2.2 - with an account vault the auto-lock select gives way to 'Locks with your vault'
  * @version 2.1 - a failed call's toast carries the "Report a problem" link (joineryApi.reportLink).
  * @version 2.0 - the ceremony, the session and the idle lock are core's
@@ -459,25 +460,55 @@
 		var code = document.createElement('span'); code.className = 'jy-vault-totp-code'; code.textContent = '……';
 		var ring = document.createElement('span'); ring.className = 'jy-vault-totp-ring';
 		wrap.appendChild(code); wrap.appendChild(ring);
-		wrap.appendChild(iconBtn('Copy', function () { copyValue(code.textContent.replace(/\s/g, ''), 'Code'); }));
 		row.appendChild(lab); row.appendChild(wrap); container.appendChild(row);
+		var key;
+		try { key = parseTotpSeed(seed); }
+		catch (e) { code.textContent = 'bad key'; return; }
+		wrap.appendChild(iconBtn('Copy', function () { copyValue(code.textContent.replace(/\s/g, ''), 'Code'); }));
 
 		var timer = null;
 		async function tick() {
 			if (!document.body.contains(code)) { if (timer) clearInterval(timer); return; }  // detail changed
 			try {
 				var now = Math.floor(Date.now() / 1000);
-				var c = await totp(seed, now);
-				code.textContent = c.slice(0, 3) + ' ' + c.slice(3);
-				var remain = 30 - (now % 30);
+				var c = await totp(key, now);
+				var half = Math.floor(c.length / 2);
+				code.textContent = c.slice(0, half) + ' ' + c.slice(half);
+				var remain = key.period - (now % key.period);
 				ring.textContent = remain + 's';
 			} catch (e) { code.textContent = 'bad key'; if (timer) clearInterval(timer); }
 		}
 		tick(); timer = setInterval(tick, 1000);
 	}
+	/**
+	 * An entry's authenticator key as { secret, digits, period, hash }. The entry
+	 * holds what was typed or imported: a bare base32 key, or the whole otpauth
+	 * address behind a QR code, whose parameters say how its codes are made.
+	 * Throws for anything no code can be made from.
+	 */
+	function parseTotpSeed(seed) {
+		var text = String(seed).trim();
+		var params = { secret: text };
+		if (/^otpauth:/i.test(text)) {
+			if (!/^otpauth:\/\/totp\b/i.test(text)) throw new Error('Not a time-based key');
+			params = {};
+			new URLSearchParams(text.replace(/^[^?]*\??/, '').replace(/#.*$/, '')).forEach(function (value, name) {
+				params[name.toLowerCase()] = value.trim();
+			});
+		}
+		var digits = params.digits ? Number(params.digits) : 6;
+		var period = params.period ? Number(params.period) : 30;
+		var algorithm = /^(?:HMAC-?)?SHA-?(1|256|512)$/i.exec(params.algorithm || 'SHA1');
+		if ([6, 7, 8].indexOf(digits) === -1 || !(Number.isInteger(period) && period > 0) || !algorithm) {
+			throw new Error('Unknown kind of code');
+		}
+		return { secret: base32decode(params.secret), digits: digits, period: period, hash: 'SHA-' + algorithm[1] };
+	}
+	/** Spaces, dashes and lower case are how people write a key; any other character is not one. */
 	function base32decode(s) {
 		var alpha = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
-		s = String(s).toUpperCase().replace(/=+$/, '').replace(/[^A-Z2-7]/g, '');
+		s = String(s || '').replace(/[\s\-\u2010-\u2015]/g, '').toUpperCase().replace(/=+$/, '');
+		if (!/^[A-Z2-7]+$/.test(s)) throw new Error('Not a base32 key');
 		var bits = 0, value = 0, out = [];
 		for (var i = 0; i < s.length; i++) {
 			value = (value << 5) | alpha.indexOf(s[i]); bits += 5;
@@ -485,16 +516,16 @@
 		}
 		return new Uint8Array(out);
 	}
-	async function totp(seed, epoch) {
-		var counter = Math.floor(epoch / 30);
+	/** The code for a parsed key (parseTotpSeed) at a moment in seconds. */
+	async function totp(otp, epoch) {
+		var counter = Math.floor(epoch / otp.period);
 		var msg = new Uint8Array(8);
 		for (var i = 7; i >= 0; i--) { msg[i] = counter & 0xff; counter = Math.floor(counter / 256); }
-		var keyBytes = base32decode(seed);
-		var key = await crypto.subtle.importKey('raw', keyBytes, { name: 'HMAC', hash: 'SHA-1' }, false, ['sign']);
+		var key = await crypto.subtle.importKey('raw', otp.secret, { name: 'HMAC', hash: otp.hash }, false, ['sign']);
 		var hmac = new Uint8Array(await crypto.subtle.sign('HMAC', key, msg));
 		var off = hmac[hmac.length - 1] & 0x0f;
 		var bin = ((hmac[off] & 0x7f) << 24) | (hmac[off + 1] << 16) | (hmac[off + 2] << 8) | hmac[off + 3];
-		return ('000000' + (bin % 1000000)).slice(-6);
+		return String(bin % Math.pow(10, otp.digits)).padStart(otp.digits, '0');
 	}
 
 	// ==========================================================================

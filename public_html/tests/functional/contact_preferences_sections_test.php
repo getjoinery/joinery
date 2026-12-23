@@ -21,6 +21,7 @@
  *
  * Run: php tests/run.php db --filter=contact_preferences_sections
  *
+ * @version 1.1 - its rows are named by harness_fixture_name(), so another run leaves them alone while this one lives
  * @version 1.0
  */
 
@@ -86,7 +87,7 @@ if (class_exists('MailingList')) {
 	$run = bin2hex(random_bytes(3));
 	$make_list = function (string $name) use ($run) {
 		$list = new MailingList(NULL);
-		$list->set('mlt_name', 'HarnessTest prefs ' . $name . ' ' . $run);
+		$list->set('mlt_name', harness_fixture_name('prefs ' . $name . ' ' . $run));
 		$list->set('mlt_link', 'harnesstest-prefs-' . strtolower($name) . '-' . $run);
 		$list->set('mlt_is_active', true);
 		$list->set('mlt_visibility', MailingList::VISIBILITY_PUBLIC);

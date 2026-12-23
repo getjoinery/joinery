@@ -18,6 +18,8 @@
  * open. The mechanics live here, in core, alongside the rest of the messaging
  * data layer.
  *
+ * @version 1.1.0 - sealAttachment(): what is already sealed is read from the bytes, and the file is
+ *                  marked Private only after its bytes are rewritten
  * @version 1.0.0
  */
 
@@ -31,33 +33,47 @@ class ConversationSealing {
 	 * key, and mark the file Private so every read goes through the decrypt
 	 * path.
 	 *
-	 * Idempotent: a file already sealed is left alone, which is what lets the
-	 * raise ceremony be re-run after an interruption.
+	 * Idempotent, which is what lets the raise ceremony be re-run after an
+	 * interruption: the bytes say what is still to do, not the file's mark. The
+	 * mark goes on last, so a file marked Private always holds a container.
 	 *
 	 * @param File   $file the stored attachment
 	 * @param string $dek  raw conversation key bytes
 	 */
 	public static function sealAttachment(File $file, string $dek): void {
-		if ($file->is_sealed()) {
-			return;
-		}
-
-		$plain = $file->read_bytes();
-		if ($plain === false || $plain === null) {
+		$bytes = $file->read_bytes();
+		if ($bytes === false || $bytes === null) {
 			throw new ConversationSealingException(
 				'Attachment ' . $file->key . ' has no readable bytes to seal.');
 		}
 
-		$plain_size = strlen($plain);
-		$container = SealedFileContainer::sealBytes($plain, $dek);
+		$plain_size = strlen($bytes);
+		$to_seal = true;
+		if (strncmp($bytes, SealedFileContainer::MAGIC, strlen(SealedFileContainer::MAGIC)) === 0) {
+			try {
+				// Sealed under this key by a run that stopped before the mark.
+				$plain_size = strlen(SealedFileContainer::openBytes($bytes, $dek));
+				$to_seal = false;
+			} catch (SealedFileContainerException $e) {
+				if ($file->is_sealed()) {
+					return; // sealed under a key of its own; its reader knows it
+				}
+				// Not marked: a file that is itself a container is content like any other.
+			}
+		}
+
+		if ($to_seal && !$file->replace_bytes(SealedFileContainer::sealBytes($bytes, $dek))) {
+			throw new ConversationSealingException(
+				'Attachment ' . $file->key . ' could not be sealed.');
+		}
 
 		// The size the member is shown is the plaintext one; the blob now
 		// measures the container, which is larger and means nothing to a reader.
-		$file->set('fil_protection_level', ProtectionLevel::PRIVATE_);
-		$file->set('fil_plain_size_bytes', $plain_size);
-		$file->save();
-
-		$file->replace_bytes($container);
+		if (!$file->is_sealed() || (int)$file->get('fil_plain_size_bytes') !== $plain_size) {
+			$file->set('fil_protection_level', ProtectionLevel::PRIVATE_);
+			$file->set('fil_plain_size_bytes', $plain_size);
+			$file->save();
+		}
 	}
 
 	/**

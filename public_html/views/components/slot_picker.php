@@ -11,15 +11,16 @@
  * Config (via ComponentRenderer::render):
  *   'slots_url'    - /api/v1 action endpoint (POST {slug?, start, end}) -> data.slots [{start,end}] (UTC)
  *   'field_name'   - hidden input name receiving the chosen UTC slot start (default 'slot_start')
- *   'initial_date' - Y-m-d to open on (default today)
+ *   'initial_date' - Y-m-d whose month to open on (default: today, where the visitor is)
  *
+ * @version 1.3.1 - opens on the visitor's own month, not the UTC one the page was built in
  * @version 1.3.0 - its script is assets/js/slot-picker.js (no inline script)
  * @version 1.2.0
  */
 
 $slots_url    = $component_config['slots_url'] ?? '';
 $field_name   = $component_config['field_name'] ?? 'slot_start';
-$initial_date = $component_config['initial_date'] ?? gmdate('Y-m-d');
+$initial_date = $component_config['initial_date'] ?? '';   // none: the script takes the visitor's own today
 
 $pid = 'slotpick_' . substr(md5(uniqid('', true)), 0, 8);
 ?>

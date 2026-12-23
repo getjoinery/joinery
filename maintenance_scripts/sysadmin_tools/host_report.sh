@@ -8,6 +8,8 @@
 # the release upgrade Ubuntu last said it offers, and on a Docker host each
 # site container's state and figures.
 #
+# Version: 1.72 - security_pending: lists_failing_since, since when the hourly check could not refresh every package
+#                list (security_check.sh 1.12)
 # Version: 1.71 - a site answers through PHP when its page carries X-Joinery (or X-Joinery-Version, from a site on a
 #                release before that header)
 # Version: 1.70 - postgresql_sandbox is decided by the clusters that run: a stopped one (what an OS upgrade leaves
@@ -2029,7 +2031,7 @@ emit_security_pending() {
         [[ "$k" =~ ^[a-z_]{1,30}$ ]] && st[$k]="$v"
     done < <(head -n 40 "$f" 2>/dev/null)
     printf '{'
-    for k in installed_at checked_at checked_ok_at check check_error lists_at lists_error at_once_at at_once_outcome at_once_refresh_at; do
+    for k in installed_at checked_at checked_ok_at check check_error lists_at lists_error lists_failing_since at_once_at at_once_outcome at_once_refresh_at; do
         printf '"%s":%s,' "$k" "$(json_text "${st[$k]:-}")"
     done
     for k in pending critical; do

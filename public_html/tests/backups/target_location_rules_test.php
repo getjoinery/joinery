@@ -25,6 +25,7 @@
  *
  * Run: php tests/backups/target_location_rules_test.php
  *
+ * @version 1.4 - its rows are named by harness_fixture_name(), so another run leaves them alone while this one lives
  * @version 1.3 - the rule reads the Joinery checks: off, no folder even with an agent; on, one
  * @version 1.2 - a node only watched from outside is given no folder until an agent joins it
  * @version 1.1 - nodes back up through storage spaces; target names are unique
@@ -44,7 +45,7 @@ harness_set_setting_mem('server_manager_backup_target_id', '0');
 
 $make_target = function (string $label, bool $enabled = true) use ($suffix) {
 	$t = new BackupTarget(NULL);
-	$t->set('bkt_name', 'HarnessTest ' . $label . ' ' . $suffix);
+	$t->set('bkt_name', harness_fixture_name($label . ' ' . $suffix));
 	$t->set('bkt_provider', 's3');
 	$t->set('bkt_bucket', 'harness-' . strtolower($label) . '-' . $suffix);
 	$t->set('bkt_path_prefix', 'joinery-backups');
@@ -99,7 +100,7 @@ foreach (array(
 	check(!$r['ok'] && strpos($r['message'], 'cannot change') !== false, "its $what is refused", $r['message']);
 }
 $fresh = new BackupTarget($t->key, TRUE);
-$r = BackupTargetForm::apply($fresh, $post($fresh, array('bkt_name' => 'HarnessTest Renamed ' . $suffix, 'access_key' => 'AKIAROTATED', 'secret_key' => 'rotated')));
+$r = BackupTargetForm::apply($fresh, $post($fresh, array('bkt_name' => harness_fixture_name('Renamed ' . $suffix), 'access_key' => 'AKIAROTATED', 'secret_key' => 'rotated')));
 check($r['ok'] && $fresh->get_credentials()['access_key'] === 'AKIAROTATED', 'its name and key stay editable', $r['message']);
 $fresh = new BackupTarget($t->key, TRUE);
 $r = BackupTargetForm::apply($fresh, $post($fresh, array('bkt_path_prefix' => '/joinery-backups/')));
@@ -152,7 +153,7 @@ if (class_exists('ManagedNode')) {
 
 	$nt = $make_target('NodeTarget');
 	$node = new ManagedNode(NULL);
-	$node->set('mgn_name', 'HarnessTest Node ' . $suffix);
+	$node->set('mgn_name', harness_fixture_name('Node ' . $suffix));
 	$node->set('mgn_slug', 'harnesstest-' . $suffix);
 	$node->set('mgn_host', '192.0.2.10');
 	$node->save();
@@ -161,9 +162,9 @@ if (class_exists('ManagedNode')) {
 	harness_register_row('sps_storage_spaces', 'sps_storage_space_id', $space->key);
 
 	$why = $nt->disable_refusal();
-	check(strpos($why, 'HarnessTest Node ' . $suffix) !== false && strpos($why, 'move it') !== false,
+	check(strpos($why, harness_fixture_name('Node ' . $suffix)) !== false && strpos($why, 'move it') !== false,
 		'it is not switched off while a node backs up to it, and the refusal names the node', $why);
-	check(strpos($nt->delete_refusal(), 'HarnessTest Node ' . $suffix) !== false, 'nor deleted');
+	check(strpos($nt->delete_refusal(), harness_fixture_name('Node ' . $suffix)) !== false, 'nor deleted');
 	check(strpos($nt->location_refusal(), 'backs up to it') !== false, 'and its location is fixed');
 
 	// Reads go on when it is switched off; writes stop.
@@ -175,7 +176,7 @@ if (class_exists('ManagedNode')) {
 
 	section('Nothing is inferred');
 	$bare = new ManagedNode(NULL);
-	$bare->set('mgn_name', 'HarnessTest Bare ' . $suffix);
+	$bare->set('mgn_name', harness_fixture_name('Bare ' . $suffix));
 	$bare->set('mgn_slug', 'harnesstest-bare-' . $suffix);
 	$bare->set('mgn_host', '192.0.2.11');
 	$bare->save();
@@ -196,7 +197,7 @@ if (class_exists('ManagedNode')) {
 	$again = $node->open_default_backup_space();
 	check($again && (int)$again->key === (int)$space->key, 'a node that already has a space keeps it');
 	$watched = new ManagedNode(NULL);
-	$watched->set('mgn_name', 'HarnessTest Watched ' . $suffix);
+	$watched->set('mgn_name', harness_fixture_name('Watched ' . $suffix));
 	$watched->set('mgn_slug', 'harnesstest-watched-' . $suffix);
 	$watched->set('mgn_host', '192.0.2.13');
 	$watched->set('mgn_skip_joinery_checks', true);
@@ -216,7 +217,7 @@ if (class_exists('ManagedNode')) {
 		'  and with the checks on it is given one');
 	$db->prepare("UPDATE bkt_backup_targets SET bkt_enabled = false WHERE bkt_backup_target_id = ?")->execute(array((int)$def->key));
 	$late = new ManagedNode(NULL);
-	$late->set('mgn_name', 'HarnessTest Late ' . $suffix);
+	$late->set('mgn_name', harness_fixture_name('Late ' . $suffix));
 	$late->set('mgn_slug', 'harnesstest-late-' . $suffix);
 	$late->set('mgn_host', '192.0.2.12');
 	$late->save();
@@ -229,7 +230,7 @@ if (class_exists('ManagedNode')) {
 
 section('One name per target');
 $dup = new BackupTarget(NULL);
-$dup->set('bkt_name', 'HarnessTest Fresh ' . $suffix);
+$dup->set('bkt_name', harness_fixture_name('Fresh ' . $suffix));
 $dup->set('bkt_provider', 's3');
 $dup->set('bkt_bucket', 'harness-dup-' . $suffix);
 $threw = '';

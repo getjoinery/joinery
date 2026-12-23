@@ -17,6 +17,8 @@
  * scheduled task's scan (advanceAll) never picks them up while the test
  * drives advance() directly.
  *
+ * @version 1.6 - the release it makes is rolled back: another suite read it as the newest one
+ * @version 1.5 - its rows are named by harness_fixture_name(), so another run leaves them alone while this one lives
  * @version 1.4 - the node is this management node itself: another node is refused (a management node upgrades
  *                another node but does not publish for it)
  * @version 1.3 - one publish at a time: a second is refused while the first is queued (createPublishJob)
@@ -29,7 +31,7 @@ require_once(__DIR__ . '/../../../tests/lib/harness.php');
 harness_boot();
 
 $node = new ManagedNode(NULL);
-$node->set('mgn_name', 'HarnessTest AAP');
+$node->set('mgn_name', harness_fixture_name('AAP'));
 $node->set('mgn_slug', 'harnessaap-' . bin2hex(random_bytes(2)));
 $node->set('mgn_host', '192.0.2.51');
 $node->set('mgn_web_root', '/var/www/html/aap/public_html');
@@ -80,7 +82,7 @@ foreach (array(array('', '0.8.900', 'carries release notes'), array('notes', 'la
 }
 
 $other = new ManagedNode(NULL);
-foreach (array('mgn_name' => 'HarnessTest AAP other', 'mgn_slug' => 'harnessaap-o-' . bin2hex(random_bytes(2)),
+foreach (array('mgn_name' => harness_fixture_name('AAP other'), 'mgn_slug' => 'harnessaap-o-' . bin2hex(random_bytes(2)),
 		'mgn_host' => '192.0.2.52', 'mgn_web_root' => '/var/www/html/aapo/public_html',
 		'mgn_agent_public_key' => base64_encode(random_bytes(32)), 'mgn_agent_version' => AgentVocabulary::FLOOR,
 		'mgn_agent_primitives' => 'apply_update,publish_upgrade,check_status', 'mgn_agent_server_manager' => 'active',
@@ -176,17 +178,21 @@ section('A version already published here is not offered again');
 // publishedHere() asks the same thing first, so a site that republishes is
 // offered Apply and publish rather than a Republish that can only fail.
 $patch = random_int(900, 999);
+// Never committed: anything else on this database (staged_rollout, a rollout under way) would
+// take the row for the newest release while it stood.
+$db = DbConnector::get_instance()->get_db_link();
+$db->beginTransaction();
 $release = new Upgrade(NULL);
 $release->set('upg_major_version', 0);
 $release->set('upg_minor_version', 0);
 $release->set('upg_patch_version', $patch);
 $release->set('upg_name', 'harness-aap-' . $patch);
 $release->save();
-$release->load();
-harness_register_row('upg_upgrades', 'upg_upgrade_id', $release->key);
 
 check(ApplyAndPublish::publishedHere('0.0.' . $patch), 'a version with a release here reads as published');
 check(!ApplyAndPublish::publishedHere('0.0.' . ($patch + 1000)), 'one with no release here does not');
+$db->rollBack();
+check(!ApplyAndPublish::publishedHere('0.0.' . $patch), 'and the row this made is gone again');
 check(!ApplyAndPublish::publishedHere('not-a-version'), 'nor does a version that is not a number');
 
 harness_finish();

@@ -8,7 +8,10 @@
  * the realtime NOTIFY live here because messaging is core and several consumers
  * (the messenger UI, the iOS member app, the AI participant) share these rows.
  *
- * @version 1.8
+ * @version 1.9
+ * @changelog 1.9 - a raise that broke off is finished under the key it began with, attachments
+ *   included; a second key is never made while a grant exists. A message is kept as it
+ *   was typed, "<" and all: every page that shows one escapes it
  * @changelog 1.7 - permanent_delete() takes the conversation's files with it; a protected
  *   conversation goes with its last member, when they are deleted
  *   (delete_protected_left_by()) and when they leave (leave())
@@ -367,7 +370,10 @@ class Conversation extends SystemBase {
 			? (string)$options['remote_sender_address'] : null;
 
 		// Validate
-		$body = trim((string)$body);
+		// Plain text, kept as it was typed: "2 < 3" and "<html>" are words here,
+		// and whatever shows a message escapes it. A NUL is no character, and
+		// the column cannot hold one.
+		$body = trim(str_replace("\0", '', (string)$body));
 		if ($body === '' && !$attachments) {
 			throw new ConversationException('Message body cannot be empty');
 		}
@@ -398,9 +404,6 @@ class Conversation extends SystemBase {
 				}
 			}
 		}
-
-		// Strip HTML tags from user messages (plain text only)
-		$clean_body = strip_tags($body);
 
 		// A sealed conversation needs its key before anything is written. The
 		// sender just typed this, so their window is open by construction — but
@@ -440,7 +443,7 @@ class Conversation extends SystemBase {
 		// On a sealed conversation the body is written by the sealing path
 		// below, never as a plaintext column that a moment later gets
 		// overwritten — the row is simply never stored holding the words.
-		$message->set('msg_body', $sealed ? null : $clean_body);
+		$message->set('msg_body', $sealed ? null : $body);
 		$message->set('msg_sent_time', gmdate('Y-m-d H:i:s'));
 		// The messenger is the one writer a protected conversation accepts
 		// (Message::authenticate_write()), and the sender's place in the room
@@ -449,9 +452,9 @@ class Conversation extends SystemBase {
 
 		// The body's sealing and the attachments hang off the message the
 		// sender's membership admitted above.
-		SystemBase::rule_checked_write(function () use ($message, $sealed, $dek, $clean_body, $attachments) {
+		SystemBase::rule_checked_write(function () use ($message, $sealed, $dek, $body, $attachments) {
 			if ($sealed) {
-				Message::sealBody($message->key, $dek, $clean_body);
+				Message::sealBody($message->key, $dek, $body);
 				$message->load();
 			}
 
@@ -482,9 +485,9 @@ class Conversation extends SystemBase {
 		// notification — the member is told there is something to read, never
 		// what it says.
 		$content_ok = !$this->sealed_exits_only();
-		$preview = $content_ok ? mb_substr($clean_body, 0, 100) : 'Open Messages to read it.';
+		$preview = $content_ok ? mb_substr($body, 0, 100) : 'Open Messages to read it.';
 		if ($message_type === self::TYPE_SYSTEM) {
-			$preview = $content_ok ? mb_substr($clean_body, 0, 100) : '';
+			$preview = $content_ok ? mb_substr($body, 0, 100) : '';
 		}
 		$title = ($message_type === self::TYPE_SYSTEM)
 			? 'Update in ' . $this->display_title()
@@ -911,6 +914,8 @@ class Conversation extends SystemBase {
 	 * @param string $level  the rung to move to
 	 * @param int    $actor_user_id  a participant; any of them may raise
 	 * @throws ConversationException with something the member can act on
+	 * @throws VaultLockedException when an earlier raise broke off and nobody
+	 *         present can open the key it began with
 	 */
 	public function raise(string $level, $actor_user_id): void {
 		$level = ProtectionLevel::fromInput($level, '');
@@ -942,11 +947,12 @@ class Conversation extends SystemBase {
 					'Everyone in this conversation needs protection set up first. Waiting on: '
 					. implode(', ', $missing) . '.');
 			}
-			// The freshly minted key seals this change's own record of itself,
+			// The conversation's key seals this change's own record of itself,
 			// so a member can protect a conversation without unlocking first —
-			// sealing needs public keys only. Any participant may raise
-			// (checked above), and sealing writes every member's grant and
-			// message, not only the actor's.
+			// sealing needs public keys only. (Finishing a raise that broke off
+			// does need it: the key exists already and has to be opened.) Any
+			// participant may raise (checked above), and sealing writes every
+			// member's grant and message, not only the actor's.
 			$dek = SystemBase::rule_checked_write(function () { return $this->seal_history(); });
 		} else {
 			$dek = $this->change_key();
@@ -964,35 +970,55 @@ class Conversation extends SystemBase {
 	}
 
 	/**
-	 * Mint this conversation's key, hand it to every participant, and seal
-	 * everything already said under it.
+	 * The one key this conversation is sealed under, held by every participant:
+	 * minted when it has none, and otherwise the one its grants already wrap.
+	 *
+	 * Grants without the Private level are a raise that broke off part way.
+	 * Whatever it sealed opens with the key it handed out and no other, and a
+	 * second key would be granted to nobody — so that key is opened, or the
+	 * raise waits for someone who can open it. The row is held while the grants
+	 * are read and written, so two raises at once agree on one key.
+	 *
+	 * @throws VaultLockedException when the key exists and nobody present opens it
+	 */
+	private function sealing_key(): string {
+		return DbConnector::transaction(function () {
+			$this->hold_membership();
+			if (count(new MultiConversationKeyGrant(array('conversation_id' => (int)$this->key))) > 0) {
+				$dek = $this->conversation_key();
+				if ($dek === null) {
+					throw new VaultLockedException();
+				}
+			} else {
+				$dek = (new VaultCrypto())->newItemDek();
+			}
+			foreach ($this->participant_user_ids() as $user_id) {
+				if (ConversationKeyGrant::grant($this->key, $user_id, $dek) === null) {
+					throw new ConversationException(
+						'A member of this conversation has no protection set up.');
+				}
+			}
+			return $dek;
+		});
+	}
+
+	/**
+	 * Seal everything already said under this conversation's key.
 	 *
 	 * Ordering is deliberate: grants first, so a crash mid-sweep leaves a key
-	 * every member can still open, and the sweep is re-runnable. Each message is
-	 * sealed on its own — a body already sealed is skipped — so re-running
-	 * finishes the job rather than double-sealing.
+	 * every member can still open, and the sweep is re-runnable. Each body and
+	 * each file is sealed on its own and one already sealed is skipped, so
+	 * re-running finishes the job rather than double-sealing.
 	 */
 	protected function seal_history(): string {
-		require_once(PathHelper::getIncludePath('includes/VaultCrypto.php'));
-		require_once(PathHelper::getIncludePath('data/conversation_key_grants_class.php'));
+		$dek = $this->sealing_key();
 
-		$crypto = new VaultCrypto();
-		$dek = $crypto->newItemDek();
-
-		foreach ($this->participant_user_ids() as $user_id) {
-			if (ConversationKeyGrant::grant($this->key, $user_id, $dek) === null) {
-				throw new ConversationException(
-					'A member of this conversation has no protection set up.');
-			}
-		}
-
-		$messages = new MultiMessage(array('conversation_id' => $this->key));
+		// Oldest first, so a sweep that stops has sealed everything up to one message.
+		$messages = new MultiMessage(array('conversation_id' => $this->key), array('msg_message_id' => 'ASC'));
 		foreach ($messages as $message) {
-			if ($message->rowIsSealed()) {
-				continue;
+			if (!$message->rowIsSealed()) {
+				Message::sealBody($message->key, $dek, $message->get('msg_body'));
 			}
-			$body = $message->get('msg_body');
-			Message::sealBody($message->key, $dek, $body);
 
 			$attachments = new MultiMessageAttachment(
 				array('message_id' => (int)$message->key, 'deleted' => false));

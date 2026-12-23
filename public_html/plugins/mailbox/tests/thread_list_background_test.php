@@ -4,7 +4,7 @@
  * tier: db
  * env: any
  * needs: []
- * covers: [public_html/plugins/mailbox/assets/mailbox_reader.js]
+ * covers: [public_html/plugins/mailbox/assets/mailbox_reader.js, public_html/plugins/mailbox/assets/mailbox_fortress.js]
  */
 /**
  * The list refresh the mail page makes when background work finishes is not
@@ -14,6 +14,7 @@
  *
  * Run: php plugins/mailbox/tests/thread_list_background_test.php
  *
+ * @version 1.1 - mail this device filed or moved refreshes the unread numbers with the list
  * @version 1.0
  */
 
@@ -54,5 +55,13 @@ check(preg_match("/addEventListener\('joinery:vault-work-done'.*?listLoad\(true,
 	'the vault-work-done handler is what loads the list as background');
 check(preg_match('/function refreshThreads\(\) \{ listLoad\(true, true\); \}/', $js) === 1,
 	'a refresh the person causes is still activity');
+
+section('Mail this device filed or moved brings the unread numbers with it');
+
+check(strpos($js, 'function refreshMail() { refreshMailboxes(); refreshList(); }') !== false
+	&& strpos($js, 'refreshMail: refreshMail') !== false, 'the reader offers one refresh of the list and the numbers');
+$fortress_js = (string)file_get_contents(PathHelper::getIncludePath('plugins/mailbox/assets/mailbox_fortress.js'));
+check(preg_match('/if \(stored && .{0,80}MailboxReader\.refreshMail\(\)/', $fortress_js) === 1, 'opening relay-sealed mail uses it');
+check(preg_match('/if \(applied && .{0,80}MailboxReader\.refreshMail\(\)/', $fortress_js) === 1, 'a rule run over existing mail uses it');
 
 harness_finish();

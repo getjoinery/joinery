@@ -13,11 +13,13 @@
  *   event are not in a member's results; staff at the read level get them.
  * - What a page holds back (a product's download link, a session's links) is
  *   held back, and is not a filter.
+ * - A product's description is read, unless the product asks for a subscription
+ *   tier: here no session is the member's own, so the tier cannot be asked.
  * - A model with no owner and no public-row rule is not open to a member.
  *
  * Run: php tests/run.php db --filter=chat_public_rows
  *
- * @version 1.0
+ * @version 1.1
  */
 
 require_once(__DIR__ . '/../../../tests/lib/harness.php');
@@ -48,17 +50,20 @@ $context_for = function (User $owner): ChatTurnContext {
 $member_ctx = $context_for($member);
 $admin_ctx = $context_for($admin);
 
-$product = function (string $name, bool $active) use ($tag): Product {
+$product = function (string $name, bool $active, ?int $tier = null) use ($tag): Product {
 	$p = new Product(NULL);
 	$p->set('pro_name', 'Chatrows ' . $name . ' ' . $tag);
 	$p->set('pro_link', strtolower('chatrows-' . $name . '-' . $tag));
 	$p->set('pro_is_active', $active);
 	$p->set('pro_digital_link', 'https://example.com/DOWNLOAD-' . $tag);
+	$p->set('pro_description', 'ABOUT-' . $name . '-' . $tag);
+	$p->set('pro_tier_min_level', $tier);
 	$p->save();
 	$p->load();
 	harness_register_row(Product::$tablename, Product::$pkey_column, $p->key);
 	return $p;
 };
+$tiered = $product('tiered', true, 20);
 $shown = $product('shown', true);
 $draft = $product('draft', false);
 
@@ -108,6 +113,9 @@ $row = $rows[$shown->get('pro_name')] ?? array();
 check(array_key_exists('pro_digital_link', $row) && $row['pro_digital_link'] === null,
 	'a product comes without its download link');
 check(strpos(json_encode($rows), 'DOWNLOAD-' . $tag) === false, 'the link is nowhere in the result');
+check(strpos((string)($row['pro_description'] ?? ''), 'ABOUT-shown-' . $tag) !== false, 'a product that asks for no tier comes with its description');
+check(isset($rows[$tiered->get('pro_name')]) && strpos(json_encode($rows), 'ABOUT-tiered-' . $tag) === false,
+	'one that asks for a tier comes without it');
 $rows = $names('EventSession', 'evs_title', $member_ctx);
 check(strpos(json_encode($rows), 'LINK-' . $tag) === false, 'a session comes without its links');
 check($refused(function () use ($member_ctx, $tag) {

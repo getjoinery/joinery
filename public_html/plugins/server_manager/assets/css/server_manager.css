@@ -68,7 +68,8 @@ details.svm-status-row > summary:hover { background: #f8f9fa; }
 /* --- Node detail (additional) --- */
 .svm-relative { position: relative; }
 .svm-dropdown-menu { display: none; position: absolute; right: 0; top: 100%; }
-.svm-fs-075 { font-size: .75rem; }
+/* On a button too: the admin theme's .btn-sm sets its own size and loads after this file. */
+.svm-fs-075, .btn.svm-fs-075 { font-size: .75rem; }
 .svm-break-all { word-break: break-all; }
 .svm-w200 { width: 200px; }
 .svm-m0 { margin: 0; }
@@ -222,3 +223,25 @@ summary::-webkit-details-marker { display: none; }
 .svm-tab.is-active { background: #fff; border-color: var(--border, #c4d3e6); font-weight: 600; }
 .svm-tab-count { font-size: 0.75rem; padding: 0 0.4rem; border-radius: 999px; background: var(--light, #edf2f9); }
 .svm-tab-dot { width: 0.5rem; height: 0.5rem; border-radius: 50%; background: #e63757; }
+
+/* Rows, cells and boxes set apart, in the theme's own colours. The theme's
+   sheet loads after this one, so a rule that has to win over one of its own
+   (a striped or hovered row, .alert, .form-control) is written stronger. */
+.table tbody tr.svm-row-warn.svm-row-warn td { background: var(--warning-light, #fde7d3); }
+.table tbody tr td.svm-cell-info.svm-cell-info { background: var(--info-light, #d0f0fd); }
+.alert.svm-alert-plain { display: block; background: var(--light, #edf2f9); border-color: var(--border, #c4d3e6); color: var(--body-color, #222e3c); }
+.svm-quote { border-left: 3px solid var(--border, #c4d3e6); }
+/* A list inside a card: a line under each entry but the last */
+.svm-list > li { padding: 0.5rem 1.25rem; border-bottom: 1px solid var(--border-light, rgba(108,114,147,.25)); overflow-wrap: anywhere; }
+.svm-list > li:last-child { border-bottom: 0; }
+
+/* Text and flow */
+.svm-fs-100 { font-size: 1rem; }
+.svm-fs-125 { font-size: 1.25rem; }
+.svm-fs-150 { font-size: 1.5rem; }
+.svm-upper { text-transform: uppercase; letter-spacing: 0.04em; }
+.svm-nowrap { white-space: nowrap; }
+.svm-break { overflow-wrap: anywhere; }
+.svm-inline { display: inline; }
+.svm-inline-block { display: inline-block; }
+.form-control.svm-select-inline { display: inline-block; width: auto; max-width: 100%; }

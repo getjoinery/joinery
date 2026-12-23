@@ -83,6 +83,19 @@
  * dedup return adopts from the raw in hand, storeDirectMessage's from the
  * delivered parts. See AttachmentByteCustody.
  *
+ * @version 1.68 - a raw copy that may be cut short is not used up: neither read for the attachments nor deleted
+ *   (rawFallsShort()); a listed attachment that is not in a whole one stays listed when the list is written again (B499)
+ * @version 1.67 - a listed attachment that is certainly not in its raw copy no longer keeps a sealed message waiting:
+ *   it stays listed without a file, and the row says so (sealAttachmentsFromRaw(), B486)
+ * @version 1.66 - a raw copy that will not go, in the file store as on disk, keeps its message waiting
+ *   (destroyRawAfterBackfill()); one that was already gone is noted on the row; an empty attachment taken from a
+ *   raw copy gets its own file
+ * @version 1.65 - processDelivery(): one message a provider took for several addresses is routed to each, and a
+ *   retry goes only to the ones still without a final answer
+ * @version 1.64 - a forward rewrites From and Reply-To as whole header fields, its From name quoted or
+ *   encoded; a rule's forward carries the message as it arrived, and the loop guard reads it; the
+ *   level-change seal re-splits attachments; Reply-To crosses on Direct; a spam-held copy that
+ *   cannot be stored is asked for again; an IMAP message is stored with its read and starred state
  * @version 1.63 - mail no mailbox answers is routed by InboundEmailDomain::unmatched_policy()
  * @version 1.62 - mail for a Fortress address no live mailbox answers is reported (held once the
  *   anchor refuses; specs/fortress_new_material_anchors.md section 4)
@@ -298,6 +311,50 @@ class InboundEmailRouter {
 	}
 
 	/**
+	 * Route a message a webhook provider handed over to every address it is for.
+	 *
+	 * A provider has one answer for the whole delivery, so one address that must
+	 * be tried again (75) has the provider hand all of it over again. Each address
+	 * that took the message is recorded under the delivery's id and left out of
+	 * that retry: the stored row's own check does not know a message without a
+	 * Message-ID, and a forward has none.
+	 *
+	 * @param string   $raw_email     Raw email content
+	 * @param string[] $recipients    Envelope recipients, each once
+	 * @param array|null $provider_auth see processEmail()
+	 * @param array|null $provider_spam see processEmail()
+	 * @param string   $delivery_id   What is the same on every retry of this delivery,
+	 *                                or '' when the provider names nothing
+	 * @return int 75 when any address asks for a retry; else 0 when any address
+	 *             took the message; else 67
+	 */
+	public function processDelivery(string $raw_email, array $recipients, $provider_auth = null, $provider_spam = null, string $delivery_id = ''): int {
+		$codes = array();
+		foreach ($recipients as $recipient) {
+			$mark = $delivery_id === '' ? '' : hash('sha256', $delivery_id . "\n" . $recipient);
+			if ($mark !== '' && !RequestLogger::rate_limit_state('mailbox_inbound_once', 1, 2 * 86400, true, null, $mark)['allowed']) {
+				$codes[] = 0;
+				continue;
+			}
+			try {
+				$code = $this->processEmail($raw_email, $recipient, $provider_auth, $provider_spam);
+			} catch (\Throwable $e) {
+				// One address's failure is not the others': they are still tried.
+				error_log('InboundEmailRouter: routing one of ' . count($recipients) . ' recipients failed: ' . $e->getMessage());
+				$code = 75;
+			}
+			if ($mark !== '' && $code === 0) {
+				RequestLogger::log('mailbox_inbound_once', 'recipient', true, array('key' => $mark));
+			}
+			$codes[] = $code;
+		}
+		if (in_array(75, $codes, true)) {
+			return 75;
+		}
+		return in_array(0, $codes, true) ? 0 : 67;
+	}
+
+	/**
 	 * Process a raw email from stdin.
 	 *
 	 * @param string $raw_email          Raw email content from Postfix
@@ -486,8 +543,11 @@ class InboundEmailRouter {
 					$this->logTransaction($parsed, $alias, InboundEmailLog::STATUS_ERROR, $envelope_recipient, null, $e->getMessage(), $domain->key);
 					return 75;
 				} catch (\Throwable $e) {
-					error_log('InboundEmailRouter: store of spam-held message failed: ' . $e->getMessage());
-					$this->logTransaction($parsed, $alias, InboundEmailLog::STATUS_ERROR, $envelope_recipient, null, 'Store of spam-held message failed: ' . $e->getMessage(), $domain->key);
+					// The copy is all that is kept of this message, so a store that
+					// fails defers it, as every other store path does. No log row:
+					// each retry would add one.
+					error_log('InboundEmailRouter: store of spam-held message failed, deferring for retry: ' . $e->getMessage());
+					return 75;
 				}
 			}
 			$this->logTransaction($parsed, $alias, InboundEmailLog::STATUS_SPAM_HELD, $envelope_recipient, null, null, $domain->key, $held_id);
@@ -1095,7 +1155,7 @@ class InboundEmailRouter {
 				InboundEmailFilter::runForMessage($msg, $parsed, $alias, [
 					'sender' => $sender, 'subject' => $subject,
 					'body_plain' => $bodies['plain'], 'body_html' => $bodies['html'],
-				]);
+				], $raw_email, $this);
 			} catch (\Throwable $e) {
 				error_log('InboundEmailRouter: inbound filter run failed for message ' . $msg->key . ': ' . $e->getMessage());
 			}
@@ -1224,6 +1284,7 @@ class InboundEmailRouter {
 		InboundEmailMessage::updateColumns(intval($msg->key), array(
 			'iem_pending_parse'      => false,
 			'iem_relay_sealed_raw'   => null,
+			'iem_seal_attempt_time'  => null,   // DeferredIngest's note of the try
 			'iem_spam_verdict'       => $decision['verdict'],
 			'iem_spam_reason'        => $decision['reason'],
 			'iem_spam_meta'          => $decision['meta'],
@@ -1253,7 +1314,7 @@ class InboundEmailRouter {
 			InboundEmailFilter::runForMessage($fresh, $parsed, $alias, [
 				'sender' => $sender, 'subject' => $subject,
 				'body_plain' => $bodies['plain'], 'body_html' => $bodies['html'],
-			]);
+			], $raw, $this);
 		} catch (\Throwable $e) {
 			error_log('InboundEmailRouter: deferred-ingest filter run failed for message ' . $msg->key . ': ' . $e->getMessage());
 		}
@@ -1378,7 +1439,7 @@ class InboundEmailRouter {
 	 * parts arrived plaintext under TLS and it is null.
 	 *
 	 * @param array $meta  sender, subject, recipient, message_id, references,
-	 *                     in_reply_to, received_time
+	 *                     in_reply_to, to, cc, reply_to, received_time
 	 * @param array $parts ['body_plain'=>string, 'body_html'=>string,
 	 *                      'attachments'=>[['filename','content_type','content_id',
 	 *                                       'is_inline','bytes']]]
@@ -1449,10 +1510,12 @@ class InboundEmailRouter {
 			$size_bytes += strlen((string)($attachment['bytes'] ?? ''));
 		}
 
-		// The sender's header part carries To / Cc (MailDirectHandler::buildParts),
-		// already in canonical form by way of parseHeaderPart.
+		// The sender's header part carries To / Cc / Reply-To
+		// (MailDirectHandler::buildParts), already in canonical form by way of
+		// parseHeaderPart.
 		$lists = $this->addressListsFromHeaders(array(
-			'to' => (string)($meta['to'] ?? ''), 'cc' => (string)($meta['cc'] ?? '')));
+			'to' => (string)($meta['to'] ?? ''), 'cc' => (string)($meta['cc'] ?? ''),
+			'reply-to' => (string)($meta['reply_to'] ?? '')));
 
 		$row = array(
 			'iem_ied_inbound_email_domain_id' => $domain->key,
@@ -1553,7 +1616,10 @@ class InboundEmailRouter {
 			InboundEmailFilter::runForMessage($msg, array('headers' => array(), 'from' => $sender), $alias, array(
 				'sender' => $sender, 'subject' => $subject,
 				'body_plain' => $body_plain, 'body_html' => $body_html,
-			));
+			), function () use ($sender, $envelope_recipient, $subject, $body_plain, $body_html, $message_id_header, $attachments) {
+				return $this->composeRawForForward($sender, strtolower($envelope_recipient), $subject,
+					$body_plain, $body_html, (string)$message_id_header, $attachments);
+			}, $this);
 		} catch (\Throwable $e) {
 			error_log('InboundEmailRouter: Direct filter run failed for message ' . $msg->key . ': ' . $e->getMessage());
 		}
@@ -2144,42 +2210,196 @@ class InboundEmailRouter {
 	/**
 	 * The raise's backlog seal (MailboxSealConvergence, after
 	 * InboundEmailMessage::sealExistingRow()): re-split a still-raw message's
-	 * attachments into SEALED Files under $dek. Deletes any
+	 * attachments into SEALED Files under $dek. Deletes the
 	 * section-pointer manifest rows the original ingest wrote (the raw-fallback
-	 * shape) first, so re-extraction never duplicates the attachment list.
+	 * shape) first, so re-extraction never duplicates the attachment list. One
+	 * the split does not find again keeps its row, and is finished as on a
+	 * half-sealed message (sealAttachmentsFromRaw(), whose note this returns).
+	 * The caller holds the transaction the seal is in: a split that fails takes
+	 * the seal, and the deleted list, back with it. The caller also asked
+	 * rawFallsShort(): the copy goes when this is done.
 	 */
-	public function resealBackfillAttachments(int $message_id, string $raw_email, string $dek): void {
+	public function resealBackfillAttachments(int $message_id, string $raw_email, string $dek): ?string {
 		$msg = new InboundEmailMessage($message_id, TRUE);
 		InboundEmailMessage::refuseBrowserSealed($msg, 'the attachment backfill');
-		$this->deleteManifestRows($message_id);
+		$found = array();
+		foreach ($this->enumerateNonTextParts($raw_email) as $part) {
+			$found[] = substr((string)$part->getMimeId(), 0, 40);
+		}
+		$left = false;
+		foreach (new MultiInboundMessageAttachment(array('message_id' => $message_id)) as $att) {
+			if (in_array((string)$att->get('ima_mime_part'), $found, true)) {
+				$att->permanent_delete();
+			} else {
+				$left = true;
+			}
+		}
 		$alias_id = $msg->get('iem_iea_inbound_email_alias_id');
 		$alias = $alias_id ? new InboundEmailAlias(intval($alias_id), TRUE) : null;
-		$this->extractAttachmentsToFiles($message_id, $raw_email, $alias, $dek);
+		$bodies = $this->extractBodies($raw_email, $this->parseEmail($raw_email));
+		$this->extractAttachmentsToFiles($message_id, $raw_email, (string)$bodies['html'], $alias, $dek);
+		return $left ? $this->sealAttachmentsFromRaw($msg, $raw_email) : null;
 	}
 
 	/**
-	 * Pre-launch backfill: destroy a message's raw once its content and
-	 * attachments are sealed — not marked done until the raw is actually gone
-	 * (specs/implemented/inbound_email_encryption_at_rest.md § 9).
+	 * The attachments of a message that is sealed while its raw copy is not: one
+	 * whose seal stopped between the two. They are taken from that copy and
+	 * stored sealed, and its attachment list is written again where it is gone.
+	 *
+	 * The message's own key opens only in its owner's window, and this runs
+	 * without one, so each file is sealed under a key of its own, the shape
+	 * bytes that turn up later always take (AttachmentByteCustody). A part that
+	 * already has its File is left as it is, so a stopped run carries on.
+	 *
+	 * A copy that may be cut short fails the run (rawFallsShort()). In any other,
+	 * a listed part that is not there never was: it stays listed without a file.
+	 * Returns a note of such parts for the row (destroyRawAfterBackfill()), or
+	 * null when there are none.
 	 */
-	public function destroyRawAfterBackfill(int $message_id): void {
+	public function sealAttachmentsFromRaw(InboundEmailMessage $msg, string $raw_email): ?string {
+		InboundEmailMessage::refuseBrowserSealed($msg, 'the attachment backfill');
+		$message_id = intval($msg->key);
+		$short = $this->rawFallsShort($msg, $raw_email);
+		if ($short !== null) {
+			throw new \RuntimeException('the raw copy of message ' . $message_id . ' may be cut short: ' . $short);
+		}
+		$owner_id = intval(InboundEmailMessage::sealedOwnerFor($msg));
+		$parts = array();
+		foreach ($this->enumerateNonTextParts($raw_email) as $part) {
+			$parts[substr((string)$part->getMimeId(), 0, 40)] = $part;
+		}
+		if ($parts && AttachmentByteCustody::manifestRowCount($message_id) === 0) {
+			$bodies = $this->extractBodies($raw_email, $this->parseEmail($raw_email));
+			$this->writeManifestFromRaw($message_id, $raw_email, (string)$bodies['html']);
+		}
+		$parsed = null;
+		$absent = array();
+		foreach (new MultiInboundMessageAttachment(array('message_id' => $message_id, 'file_backed' => false)) as $att) {
+			$section = (string)$att->get('ima_mime_part');
+			$part = $parts[$section] ?? null;
+			if ($part === null) {
+				// Listed, but not one of the attachments this copy is read as having:
+				// what the copy has under that number is what the reader hands over.
+				$parsed = $parsed ?? MimeParse::parseMessage($raw_email);
+				$part = $parsed->getPart($section);
+			}
+			if ($part === null) {
+				$absent[] = $section;
+				continue;
+			}
+			// An empty part is stored like any other: its row may not go on
+			// pointing into a raw copy that is about to go.
+			if (!AttachmentByteCustody::adoptBytes($att, (string)$part->getContents(), true, $owner_id, true)) {
+				throw new \RuntimeException('attachment ' . intval($att->key) . ' of message ' . $message_id
+					. ' could not be stored');
+			}
+		}
+		if (!$absent) {
+			return null;
+		}
+		error_log('InboundEmailRouter: message ' . $message_id . ' was sealed without attachments its raw copy does not have (parts '
+			. implode(', ', $absent) . ')');
+		// Short: a pass that has opened sealed content may store no more.
+		return DocumentText::clip('not in the raw copy: part ' . implode(', ', $absent), 64);
+	}
+
+	/**
+	 * Why a message's raw copy may not be used up (read for its attachments, then
+	 * deleted), or null when it may. A copy that falls short is kept, and so is
+	 * the attachment list as it is: what is missing from the copy is nowhere else,
+	 * and neither is what is still in it.
+	 *
+	 * It may be used up when it is certainly whole (rawIsWhole()), and when it is
+	 * as long as the message was on arrival and has every attachment listed as
+	 * being in it. A message from before lengths were recorded is judged by its
+	 * list, written from the whole message: every one of those attachments is in
+	 * the copy, at its length. One in a single piece that is its text has nothing
+	 * the row does not hold.
+	 */
+	public function rawFallsShort(InboundEmailMessage $msg, string $raw_email): ?string {
+		$parsed = MimeParse::parseMessage($raw_email);
+		if (self::rawIsWhole($msg, $raw_email, $parsed)) {
+			return null;
+		}
+		$size = intval($msg->get('iem_size_bytes'));
+		if (strlen($raw_email) < $size) {
+			return 'it is ' . strlen($raw_email) . ' of ' . $size . ' bytes long';
+		}
+		$message_id = intval($msg->key);
+		foreach (new MultiInboundMessageAttachment(array('message_id' => $message_id, 'file_backed' => false)) as $att) {
+			$part = $parsed->getPart((string)$att->get('ima_mime_part'));
+			if ($part === null) {
+				return 'attachment ' . intval($att->key) . ' is not in it';
+			}
+			if ($size === 0 && strlen((string)$part->getContents()) < intval($att->get('ima_size_bytes'))) {
+				return 'attachment ' . intval($att->key) . ' is shorter in it than it was';
+			}
+		}
+		if ($size === 0 && AttachmentByteCustody::manifestRowCount($message_id) === 0
+				&& ($parsed->getPrimaryType() === 'multipart' || $this->enumerateNonTextParts($raw_email))) {
+			return 'it does not reach its end, and there is no list of what was in it';
+		}
+		return null;
+	}
+
+	/**
+	 * Whether a raw copy is certainly all of its message, and was read as such.
+	 * Every multipart in it must reach its closing boundary: the parser leaves out
+	 * the last part of one that does not, even where its bytes are there. A
+	 * message in one piece must be as long as it was when it arrived.
+	 */
+	private static function rawIsWhole(InboundEmailMessage $msg, string $raw_email, Horde_Mime_Part $parsed): bool {
+		foreach ($parsed->partIterator() as $part) {
+			if ($part->getPrimaryType() !== 'multipart') { continue; }
+			$boundary = trim((string)$part->getContentTypeParameter('boundary'), '"');
+			if ($boundary === '' || strpos($raw_email, "\n--" . $boundary . '--') === false) {
+				return false;
+			}
+		}
+		$size = intval($msg->get('iem_size_bytes'));
+		return $parsed->getPrimaryType() === 'multipart' || ($size > 0 && strlen($raw_email) >= $size);
+	}
+
+	/**
+	 * Destroy a message's raw once its content and attachments are sealed — not
+	 * marked done until the raw is actually gone
+	 * (specs/implemented/inbound_email_encryption_at_rest.md § 9): a copy that
+	 * will not go, on disk or in the file store, throws, and the row goes on
+	 * naming it. So does a copy that moved meanwhile (the offload flipped the
+	 * row): the next pass takes it from where it is.
+	 *
+	 * A copy that was already gone leaves a note of where it had been on the
+	 * row (iem_raw_sync_last_error), and in the log. $note is one to leave there
+	 * otherwise (sealAttachmentsFromRaw()).
+	 */
+	public function destroyRawAfterBackfill(int $message_id, ?string $note = null): void {
 		$msg = new InboundEmailMessage($message_id, TRUE);
-		$driver = (string)$msg->get('iem_raw_storage_driver');
-		if ($driver === 'local' || $driver === 'cloud') {
+		$raw = RawMessageStore::descriptorOf($msg);
+		if ($raw['driver'] === 'local' || $raw['driver'] === 'cloud') {
+			if (RawMessageStore::isGone($raw)) {
+				// Short: a pass that has opened sealed content may store no more.
+				$note = DocumentText::clip('raw copy missing: ' . ($raw['driver'] === 'cloud' ? 'store ' . $raw['target_id'] . ' ' : '')
+					. $raw['key'], 64);
+				error_log('InboundEmailRouter: message ' . $message_id . ' was sealed without its raw copy, which is gone ('
+					. ($raw['driver'] === 'cloud' ? 'file store ' . $raw['target_id'] . ', ' . $raw['remote_key'] : $raw['key']) . ')');
+			}
 			try {
-				require_once(PathHelper::getIncludePath('plugins/mailbox/includes/RawMessageStore.php'));
-				RawMessageStore::delete(RawMessageStore::descriptorOf($msg));
-			} catch (\Throwable $e) {
-				error_log('InboundEmailRouter: backfill raw reclaim failed for message ' . $message_id . ': ' . $e->getMessage());
+				RawMessageStore::remove($raw);
+			} catch (RawMessageStoreException $e) {
+				throw new \RuntimeException('the raw copy of message ' . $message_id . ' could not be removed: ' . $e->getMessage(), 0, $e);
 			}
 		}
 		$db = DbConnector::get_instance()->get_db_link();
-		$db->prepare(
+		$clear = $db->prepare(
 			"UPDATE iem_inbound_email_messages
-			 SET iem_raw_message = '', iem_raw_storage_driver = 'inline', iem_raw_storage_key = NULL,
-			     iem_raw_bkt_backup_target_id = NULL, iem_raw_remote_key = NULL
-			 WHERE iem_inbound_email_message_id = ?")
-			->execute([$message_id]);
+			 SET iem_raw_message = '', iem_raw_sealed = false, iem_raw_storage_driver = 'inline', iem_raw_storage_key = NULL,
+			     iem_raw_bkt_backup_target_id = NULL, iem_raw_remote_key = NULL, iem_raw_sync_last_error = ?
+			 WHERE iem_inbound_email_message_id = ? AND COALESCE(iem_raw_storage_driver, '') = ?
+			   AND COALESCE(iem_raw_remote_key, '') = ?");
+		$clear->execute([$note, $message_id, $raw['driver'], $raw['remote_key']]);
+		if ($clear->rowCount() === 0) {
+			throw new \RuntimeException('the raw copy of message ' . $message_id . ' moved while it was being removed');
+		}
 	}
 
 	/**
@@ -2333,6 +2553,11 @@ class InboundEmailRouter {
 			'iem_imap_folder'      => $msg['imap_folder'] ?? null,
 			'iem_source_message_key' => $msg['source_message_key'] ?? null,
 			'iem_received_time' => $msg['received_time'] ?? gmdate('Y-m-d H:i:s'),
+			// The source's own read and starred marks. Never iem_local_state_modified:
+			// that says a member changed them here, and would push them back.
+			'iem_is_read'     => !empty($msg['is_read']),
+			'iem_read_time'   => !empty($msg['is_read']) ? gmdate('Y-m-d H:i:s') : null,
+			'iem_is_starred'  => !empty($msg['is_starred']),
 		) + $this->addressListColumns($lists, $sealing);
 
 		try {
@@ -2810,13 +3035,15 @@ class InboundEmailRouter {
 	 * stored recipient/domain, not an alias row. Best-effort: returns the
 	 * per-destination relay result and never throws.
 	 *
-	 * An end-to-end message has no raw the server can read; the owner's device
-	 * that opened it hands the raw in as $raw (a device-run rule's forward).
+	 * $raw is the message as it arrived, from a caller that holds it: a rule run
+	 * at ingest (the row keeps no raw, and a sealed row cannot be read back
+	 * there), or the owner's device that opened an end-to-end message.
 	 *
 	 * @param InboundEmailMessage $msg          a persisted message (raw resolvable)
 	 * @param array               $destinations target addresses
-	 * @param string|null         $raw          the message as its owner's device opened it
-	 * @return array ['destination' => bool]
+	 * @param string|null         $raw          the message as it arrived, when the caller holds it
+	 * @return array ['destination' => bool], lowercase, for each one the relay was asked to
+	 *               deliver to; a destination that is not in it was not tried
 	 */
 	public function forwardStoredMessage(InboundEmailMessage $msg, array $destinations, ?string $raw = null): array {
 		$destinations = array_values(array_filter(array_map('trim', $destinations), 'strlen'));
@@ -2924,23 +3151,7 @@ class InboundEmailRouter {
 			return null; // sealed, no window — the same no-op a sealed SMTP forward hits
 		}
 
-		require_once(PathHelper::getComposerAutoloadPath());
-
-		// Build the MIME tree directly and serialize it. Horde_Mime_Mail::getRaw()
-		// only works after a send() has populated its base part, so the raw is
-		// assembled the way getRaw() does internally — a base Horde_Mime_Part plus a
-		// Horde_Mime_Headers, rendered with toString().
-		$body = new Horde_Mime_Part();
-		if ($html !== '') {
-			$body->setType('text/html');
-			$body->setContents($html);
-		} else {
-			$body->setType('text/plain');
-			$body->setContents($plain);
-		}
-		$body->setCharset('UTF-8');
-
-		$att_parts = array();
+		$parts = array();
 		$attachments = new MultiInboundMessageAttachment(array('message_id' => intval($msg->key)));
 		$attachments->load();
 		foreach ($attachments as $att) {
@@ -2963,13 +3174,51 @@ class InboundEmailRouter {
 			} catch (VaultLockedException $e) {
 				return null;
 			}
+			$parts[] = array(
+				'content_type' => (string)$att->get('ima_content_type'),
+				'filename'     => (string)$att->get('ima_filename'),
+				'content_id'   => (string)$att->get('ima_content_id'),
+				'is_inline'    => (bool)$att->get('ima_is_inline'),
+				'bytes'        => $bytes,
+			);
+		}
+		return $this->composeRawForForward($sender, $recipient, $subject, $plain, $html, $messageId, $parts);
+	}
+
+	/**
+	 * A forward-quality raw MIME from content in hand: the row's own
+	 * (synthesizeRawForForward()), or a Joinery Direct delivery's as it is stored.
+	 *
+	 * @param array $attachments each ['content_type', 'filename', 'content_id', 'is_inline', 'bytes']
+	 */
+	private function composeRawForForward(string $sender, string $recipient, string $subject, string $plain,
+			string $html, string $messageId, array $attachments): ?string {
+		require_once(PathHelper::getComposerAutoloadPath());
+
+		// Build the MIME tree directly and serialize it. Horde_Mime_Mail::getRaw()
+		// only works after a send() has populated its base part, so the raw is
+		// assembled the way getRaw() does internally — a base Horde_Mime_Part plus a
+		// Horde_Mime_Headers, rendered with toString().
+		$body = new Horde_Mime_Part();
+		if ($html !== '') {
+			$body->setType('text/html');
+			$body->setContents($html);
+		} else {
+			$body->setType('text/plain');
+			$body->setContents($plain);
+		}
+		$body->setCharset('UTF-8');
+
+		$att_parts = array();
+		foreach ($attachments as $attachment) {
 			$part = new Horde_Mime_Part();
-			$part->setType((string)$att->get('ima_content_type') ?: 'application/octet-stream');
-			$part->setContents($bytes);
-			$part->setName((string)$att->get('ima_filename') ?: 'attachment');
-			$part->setDisposition($att->get('ima_is_inline') ? 'inline' : 'attachment');
-			if ((string)$att->get('ima_content_id') !== '') {
-				$part->setContentId((string)$att->get('ima_content_id'));
+			$part->setType(trim((string)($attachment['content_type'] ?? '')) ?: 'application/octet-stream');
+			$part->setContents((string)($attachment['bytes'] ?? ''));
+			$part->setName(trim((string)($attachment['filename'] ?? '')) ?: 'attachment');
+			$part->setDisposition(!empty($attachment['is_inline']) ? 'inline' : 'attachment');
+			$content_id = trim((string)($attachment['content_id'] ?? ''), " \t<>");
+			if ($content_id !== '') {
+				$part->setContentId($content_id);
 			}
 			$att_parts[] = $part;
 		}
@@ -2995,6 +3244,9 @@ class InboundEmailRouter {
 		if ($messageId !== '') {
 			$headers->addHeader('Message-ID', $messageId);
 		}
+		// Without it a reader takes the message for plain text, and its parts for
+		// part of that text.
+		$headers->addHeader('MIME-Version', '1.0');
 
 		$raw = $base->toString(array(
 			'headers' => $headers,
@@ -3090,8 +3342,11 @@ class InboundEmailRouter {
 		}
 
 		$default_from = $this->settings->get_setting('defaultemail');
-		$original_sender_name = $this->extractName($parsed['from']);
-		$from_display = $this->forwardedFromDisplay($original_sender_name);
+		// The sender chose this name, so it goes out as one quoted or encoded
+		// phrase: a comma, a quote or an accent in it must not change the field.
+		$original_sender_name = DocumentText::clip($this->decodeMimeHeader($this->extractName($parsed['from'])), 200);
+		$from_field = 'From: ' . MessageRebuild::encodePhrase($this->forwardedFromDisplay($original_sender_name))
+			. ' <' . $default_from . '>';
 
 		$normalized = str_replace("\r\n", "\n", $raw_email);
 
@@ -3105,11 +3360,9 @@ class InboundEmailRouter {
 			$body_block = substr($normalized, $split_pos + 2);
 		}
 
-		// Replace From header with verified sender (for deliverability)
-		$header_block = preg_replace('/^From:.*$/mi', 'From: ' . $from_display . ' <' . $default_from . '>', $header_block);
-
-		// Remove existing Reply-To if present, then add ours
-		$header_block = preg_replace('/^Reply-To:.*$/mi', '', $header_block);
+		// From becomes the verified sender (for deliverability), and Reply-To goes:
+		// ours is added below. Every other field keeps its bytes.
+		$header_block = self::replaceFromAndReplyTo($header_block, str_replace("\r\n", "\n", $from_field));
 
 		// Add forwarding headers and Reply-To. X-Forwarded-By is the marker
 		// forwardLoopRefusal() recognises as our own; Auto-Submitted is the
@@ -3125,13 +3378,36 @@ class InboundEmailRouter {
 			$extra_headers .= "\nAuto-Submitted: auto-forwarded";
 		}
 
-		$header_block = trim($header_block) . "\n" . $extra_headers;
+		$header_block .= "\n" . $extra_headers;
 
 		// Reassemble with \r\n for SMTP / raw-MIME relay
 		$modified_header = str_replace("\n", "\r\n", $header_block);
 		$modified_body = str_replace("\n", "\r\n", $body_block);
 
 		return array($modified_header . "\r\n\r\n" . $modified_body, $envelope_sender);
+	}
+
+	/**
+	 * A header block (LF line ends) with its From field replaced by $from_field
+	 * and its Reply-To taken out. A field is its first line and every folded line
+	 * under it, so both are handled whole: a fold left behind would read as part
+	 * of the field above it. The other fields are kept as they are.
+	 */
+	private static function replaceFromAndReplyTo(string $header_block, string $from_field): string {
+		$fields = array();
+		$from_written = false;
+		foreach (preg_split('/\n(?![ \t])/', trim($header_block, "\n")) as $field) {
+			$name = preg_match('/^([^:\s]+)[ \t]*:/', $field, $m) ? strtolower($m[1]) : '';
+			if ($field === '' || $name === 'reply-to' || ($name === 'from' && $from_written)) {
+				continue;
+			}
+			if ($name === 'from') {
+				$field = $from_field;
+				$from_written = true;
+			}
+			$fields[] = $field;
+		}
+		return implode("\n", $fields);
 	}
 
 	/**

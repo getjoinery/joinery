@@ -236,9 +236,12 @@ an unconditional unlink:
    the site epoch key and uploaded to the site's own backup storage, one object's
    ciphertext on disk for the length of the upload. A failed store leaves the
    row `cloud` with its bytes; the next site run's backup storage listing shows the
-   object missing and stores it. Nothing is retried in the tick.
+   object missing and stores it. Nothing is retried in the tick. A file that was
+   offloaded before, came home and changed (a change of protection level) is
+   stored again, beside the copy from before (`docs/backups.md` § Offloaded
+   files in backup storage, *An object that changed*).
 2. **Release.** The local bytes — original and variants — are unlinked only
-   when **every enabled profile holds the object**: the site profile by the
+   when **every enabled profile holds the object** as it is: the site profile by the
    store that just succeeded (or its `held.json`), the manager profile by its
    `held.json`, written by the management node's runs. With no profile
    enabled the release is unconditional, and the file is served from the
@@ -339,7 +342,9 @@ points admins at).
    `'private'` from `visibility()` — the registry refuses anything else. Its
    rows must be things people must be signed in to see. To be in backups,
    also implement `backupObjects()`, `backupObject()` and `backupRow()`
-   (`BlobStorageProfile` is the pattern).
+   (`BlobStorageProfile` is the pattern). If a row's bytes can change under
+   its name, its object says so with `since`, the time of the row's last
+   offload; without it a backup takes the object once.
 2. Declare the class name in `storage_profiles.json` (core) or a plugin's
    `plugin.json` `storage_profiles` array.
 
@@ -570,7 +575,10 @@ a blob is excluded from the batch query and surfaces in the admin UI as
 button (which sets the draining flag). `CloudOffloadRun` then pulls every cloud
 row back, each from the store its record names. Per-row, three phases:
 
-1. Pull bytes to a temp dir.
+1. Pull bytes to a temp dir, each object checked against the size and the ETag
+   the store gives for it (`CloudOffloadEngine::fetch()`, the check a move does
+   on its copies): the store's copy goes in step 3, so one wrong answer must not
+   become the only copy. One that differs fails the row, which stays in the store.
 2. Place files into the correct local dir (per the blob's `fbb_is_private`),
    commit `fbb_storage_driver = 'local'` and forget the store and key.
 3. Best-effort bucket delete. Failures here are logged with
@@ -579,6 +587,13 @@ row back, each from the store its record names. Per-row, three phases:
    or equivalent.
 
 Self-deactivates when no more `'cloud'` rows remain.
+
+**A size that was never made is not a failure.** A blob's record names every
+size its type can have, but a picture stored without them (a mail attachment, a
+chat photo) has only its original. Pull-back, move, a permission change and a
+copy-on-write split each go on without a size the store answers 404 for
+(`CloudStorageObjectMissing`). The original is always required, and any other
+error on any object fails the row.
 
 ### Moving to another bucket
 
@@ -630,24 +645,24 @@ file is never reachable by a world-readable URL.
 which compares the file's desired visibility class to its blob's current one
 (`fbb_is_private`). When the blob is referenced by exactly one file (refcount 1)
 and cloud-resident, its bytes are pulled back to local **before its record
-flips** (`FileBlob::flipVisibility()` → the cloud pull-back), three explicit
-phases (when the blob is shared, a copy-on-write split gives the changed file
-its own blob instead):
+flips** (`FileBlob::flipVisibility()`; when the blob is shared, a copy-on-write
+split gives the changed file its own blob instead):
 
-1. **Pull all bytes to a temp dir.** Failure: drop temps, leave bucket and DB
-   unchanged, throw.
-2. **Delete from bucket** with brief retries. Any failure: re-PUT
-   successfully-deleted keys from temps (best-effort), drop temps, throw.
-3. **Copy temps to the fast-serve dir, commit the row to `'local'` and
-   `fbb_is_private = false` in one transaction.** Failure: re-PUT all temps to
-   the bucket so the row's `'cloud'` flag stays truthful, log
-   `CLOUD_STORAGE_PARTIAL_FLIP`. If re-PUT also fails, the row is genuinely
-   broken; the log marker is the breadcrumb.
+1. `CloudOffloadEngine::pullHome()` brings it home in the class it has, with the
+   phases of a reverse row above: pulled to temp, placed and committed, and only
+   then deleted from the bucket, all under the row's lock. It waits for a tick
+   that holds the row. Failure: bucket and row unchanged, throw; nothing is
+   counted against the row.
+2. The local blob moves to the other directory, as any local file whose
+   visibility flips does.
+
+A rewrite of an offloaded file's bytes (sealing and opening) brings it home the
+same way first. Neither works inside a caller's transaction: the row has to be
+committed before the bucket's copies go.
 
 The blob is local and public by the time its record says public, and it is
-never eligible again while public. Invariants: bucket is authoritative until DB
-commit; temps live until DB commit so they remain rollback material. Peak
-local disk during a flip ≈ 2× total file size.
+never eligible again while public. The bucket is authoritative until the row is
+committed. Peak local disk during a flip ≈ 2× total file size.
 
 ### A local file whose visibility flips
 
@@ -760,7 +775,7 @@ versions, so a delete there is one plain DELETE.
 | A move cannot read or check a file | The row stays on its old store, which still serves it; the batch says why and the move tries it again on a later tick. | Fix the cause at the provider; the move carries on. Stop ends it. |
 | Bucket runs out of quota / billing failure | Sync task fails; uploads continue locally. | Resolve at the provider; sync resumes. |
 | `permanent_delete` bucket-delete fails | Logged as `CLOUD_STORAGE_ORPHAN`; row is still deleted. | Manual cleanup via `aws s3 rm` or equivalent. |
-| Flip-to-public phase 3 fails | Logged as `CLOUD_STORAGE_PARTIAL_FLIP`. | Manual recovery: flip the row to `'local'` and re-upload. |
+| A file made public, sealed or opened cannot be brought home | The change is refused and the file stays in the bucket as it was. | Fix the cause at the provider and make the change again. |
 | File becomes public during async push | Detected by re-check after PUTs; just-pushed objects deleted; row stays local. | Automatic. |
 | Backup stops running while files offload | Local copies of offloaded files stay on this server (the release rule above); the Status block and the Backups page count them, and the admin notice stands past 2 GB or a week without a successful backup. | Fix the backup; the next successful run releases them. |
 | Bucket loses an offloaded file | The daily file-store check names it on the cloud-storage and Backups pages: "N offloaded files are missing from the file store; the backup holds M of them". | **Bring them back** restores it from backup storage (this site's own, or the management node's job). |
@@ -769,7 +784,7 @@ versions, so a delete there is one plain DELETE.
 
 | File | Role |
 |------|------|
-| `includes/cloud_storage/CloudStorageDriver.php` | Interface (put/get/get_range/head/delete/url/ping). `head()` is the presence check — size and ETag, or `null` — the backup's object restore asks before bringing a file home. `url()` is the bucket's own address for an object, fetched only by the privacy gate. |
+| `includes/cloud_storage/CloudStorageDriver.php` | Interface (put/get/get_range/head/delete/url/ping). `get()` and `get_range()` throw `CloudStorageObjectMissing` when the store has no such object and `RuntimeException` for anything else. `head()` is the presence check — size and ETag, or `null` — the backup's object restore asks before bringing a file home. `url()` is the bucket's own address for an object, fetched only by the privacy gate. |
 | `includes/cloud_storage/CloudStorageS3Driver.php` | Sole implementation, over `S3Signer` (put, get, ranged get, head, delete, list for the ping). Takes full keys. Handles AWS, B2, R2, Wasabi, etc. |
 | `includes/cloud_storage/CloudStorageDriverFactory.php` | `current()` is where a new offload goes (the named store, latch honoured); `currentUnlatched()` the named store whatever the latch; `currentTarget()` its row; `forTarget()` the store a row names; `fromTarget()`/`options()` from a target row; `fromOptions()` from explicit options (the Save check). |
 | `includes/cloud_storage/CloudFileStore.php` | A store ready to write to: its target id, its folder, its driver; `key()` composes a name under the folder; `default_prefix()` is a new store's folder. |

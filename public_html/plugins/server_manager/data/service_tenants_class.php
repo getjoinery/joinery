@@ -45,6 +45,7 @@
  * the ledger's completed objects, which the broker keeps exact; the broker
  * refuses a run that would cross the allowance.
  *
+ * @version 1.7 - a backups row that becomes active tells the servers it pays for (JoinedServers::backups_started)
  * @version 1.6 - a filter that carries a value binds it (SqlCondition); no value is joined into a condition
  * @version 1.5 - svt_mail_probed_time: the hourly provider check of an unverified node-linked mail row
  * @version 1.4 - svt_odi_order_item_id: the store line that pays for the row (a subscription's period end is
@@ -186,7 +187,19 @@ class ServiceTenant extends SystemBase {
 		if (!in_array($state, self::STATES, true)) {
 			throw new ServiceTenantException("Unknown tenant state '{$state}'.");
 		}
-		return parent::save($debug);
+		$starts = self::pays_for_backups($this->get('svt_service'), $state, $this->get('svt_revoked_time'))
+			&& !($this->key && self::pays_for_backups($this->access_stored('svt_service'), $this->access_stored('svt_state'),
+				$this->access_stored('svt_revoked_time')));
+		$saved = parent::save($debug);
+		if ($starts) {
+			JoinedServers::backups_started($this);
+		}
+		return $saved;
+	}
+
+	/** Whether a row with these values has its site backed up (JoinedServers::backups_state). */
+	private static function pays_for_backups($service, $state, $revoked): bool {
+		return (string)$service === self::SERVICE_SHELF && (string)$state === self::STATE_ACTIVE && !$revoked;
 	}
 
 	/**

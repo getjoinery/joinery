@@ -13,6 +13,7 @@
  *
  * Run: php tests/run.php --only=plugins/server_manager/tests/reboot_when_quiet_withdraw_test.php
  *
+ * @version 1.1 - its rows are named by harness_fixture_name(), so another run leaves them alone while this one lives
  * @version 1.0
  */
 
@@ -26,7 +27,7 @@ $now = time();
 $suffix = getmypid() . '-' . random_int(1000, 9999);
 $node = function (string $tag, int $heard) use ($suffix) {
 	$n = new ManagedNode(NULL);
-	$n->set('mgn_name', "HarnessTest withdraw $suffix $tag");
+	$n->set('mgn_name', harness_fixture_name("withdraw $suffix $tag"));
 	$n->set('mgn_slug', "harnesstest-rwq-$suffix-$tag");
 	$n->set('mgn_host', '127.0.0.1');
 	$n->set('mgn_enabled', true);

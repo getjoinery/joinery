@@ -38,6 +38,9 @@
  * settings writes is a circularity nobody wants to debug at 2am. Rollback is
  * reverting the constant.
  *
+ * @version 1.11 - a number setting takes a number only, whatever rules it declares: '3 months' was saved, and read as 3
+ * @version 1.10 - a refused save is kept for the page that answers it (keepTyped(), typed()): it drew the stored values
+ *   again, and everything typed was gone
  * @version 1.9 - a name carried only in the page's address is not part of a save (fromAddressOnly()): Save on a page
  *                opened at ?name=value wrote that value, or reported the name as a refused field. posted() is for a
  *                page that changes a value before it saves (reviewer2 B5)
@@ -82,6 +85,30 @@ class SettingsWriter {
 		return Access::permits(self::SECRET_WRITE_PERMISSION);
 	}
 
+	/** @var array<string,string> setting name => what a save refused in this request was given */
+	private static $typed = array();
+
+	/**
+	 * Keep what a refused save was given, so the page that answers the request
+	 * draws that in place of the stored values (SettingsFieldRenderer).
+	 * write() does this when it refuses; a page that refuses before it calls
+	 * write() does it itself. A credential is never kept.
+	 */
+	public static function keepTyped(array $input): void {
+		foreach ($input as $name => $value) {
+			if (!is_string($name) || !is_scalar($value) || self::fromAddressOnly($name, $value, $_GET, $_POST)) continue;
+			$declaration = SettingsDeclarations::get($name);
+			if ($declaration === null || !empty($declaration['managed']) || SettingsDeclarations::isSecret($name)
+				|| ($declaration['type'] ?? '') === 'password') continue;
+			self::$typed[$name] = (string)$value;
+		}
+	}
+
+	/** What the save refused in this request was given for a setting, or null. */
+	public static function typed(string $name): ?string {
+		return self::$typed[$name] ?? null;
+	}
+
 	/**
 	 * Write the declared settings found in a submitted request.
 	 *
@@ -106,6 +133,7 @@ class SettingsWriter {
 		require_once(PathHelper::getIncludePath('includes/VaultUnlock.php'));
 		require_once(PathHelper::getIncludePath('data/user_encryption_vaults_class.php'));
 
+		self::$typed = array();
 		$page   = (string)($options['page'] ?? 'unknown');
 		$source = $options['source'] ?? null;
 		$names  = isset($options['names']) && is_array($options['names'])
@@ -267,6 +295,7 @@ class SettingsWriter {
 		// would report the rest as saved and hide the field that was posted.
 		if (!empty($key_refusals)) {
 			$result['errors'] = $key_refusals;
+			self::keepTyped($input);
 			return $result;
 		}
 
@@ -279,6 +308,7 @@ class SettingsWriter {
 		// a page that never registered a field still cannot write past its rule.
 		$result['errors'] = self::validate($changes);
 		if (!empty($result['errors'])) {
+			self::keepTyped($input);
 			return $result;
 		}
 
@@ -359,10 +389,15 @@ class SettingsWriter {
 	 * @return array name => list of messages (empty when everything passes)
 	 */
 	public static function validate(array $values): array {
-		// A user setting holds an existing user's id, or nothing.
+		// A user setting holds an existing user's id, or nothing; a number
+		// setting a number, or nothing (its default).
 		$type_errors = array();
 		foreach ($values as $name => $value) {
 			$declaration = SettingsDeclarations::get($name);
+			if (($declaration['type'] ?? '') === 'number' && ($wrong = self::numberError($declaration, $value)) !== null) {
+				$type_errors[$name][] = $wrong;
+				continue;
+			}
 			if (($declaration['type'] ?? '') !== 'user' || (string)$value === '' || (string)$value === '0') continue;
 			$user = ctype_digit((string)$value) ? new User((int)$value, TRUE) : null;
 			if (!$user || !$user->key || $user->get('usr_delete_time')) {
@@ -372,6 +407,7 @@ class SettingsWriter {
 
 		$rules = array();
 		foreach ($values as $name => $unused) {
+			if (isset($type_errors[$name])) continue; // said already
 			$declaration = SettingsDeclarations::get($name);
 			if ($declaration === null || empty($declaration['validation'])) continue;
 			if (!is_array($declaration['validation'])) continue;
@@ -389,6 +425,22 @@ class SettingsWriter {
 		}
 		$validator->validate($values);
 		return array_merge_recursive($type_errors, $validator->getErrors());
+	}
+
+	/**
+	 * What is wrong with $value for a number setting, or null. Code reads these
+	 * with a cast, which makes 3 of "3 months", and a retention window of 3 days
+	 * deletes what three months should have kept. A setting takes decimals when
+	 * its declared default has them.
+	 */
+	private static function numberError(array $declaration, $value): ?string {
+		$value = is_scalar($value) || $value === null ? trim((string)$value) : 'x';
+		$decimals = strpos((string)($declaration['default'] ?? ''), '.') !== false;
+		if ($value === '' || preg_match($decimals ? '/^\d+(\.\d+)?$/D' : '/^\d+$/D', $value)) {
+			return null;
+		}
+		return $declaration['validation']['messages']['number'] ?? $declaration['validation']['messages']['pattern']
+			?? ($decimals ? 'Enter a number, in digits only.' : 'Enter a whole number, in digits only.');
 	}
 
 	/**

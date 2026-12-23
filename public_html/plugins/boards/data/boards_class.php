@@ -9,10 +9,12 @@
  * Deleting a board is two different things. soft_delete() hides it — and every
  * card in it, with the same timestamp, so undelete() brings back exactly the
  * cards the delete took and leaves alone any that were deleted earlier on
- * their own. permanent_delete() removes every row under the board and the
+ * their own. A card made from an email that has since got another card stays
+ * deleted: an email has one live card. permanent_delete() removes every row under the board and the
  * Files its attachments hold.
  *
- * @version 1.0.3
+ * @version 1.0.4
+ * @changelog 1.0.4 - undelete() leaves out a card whose email has a newer card
  * @changelog 1.0.3 - deleting a board lets go of what its unfinished cards follow (BoardsTracking)
  * @changelog 1.0.1 - the owner column is bbd_usr_user_id_owner; board admins write the board
  */
@@ -102,7 +104,7 @@ class Board extends SystemBase {
 		return $done;
 	}
 
-	/** Bring the board back, with exactly the cards its delete took. */
+	/** Bring the board back, with the cards its delete took, less any whose email has another live card. */
 	function undelete() {
 		$this->guard_raw_write('soft_delete');
 		$db = DbConnector::get_instance()->get_db_link();
@@ -113,7 +115,9 @@ class Board extends SystemBase {
 		try {
 			$q = $db->prepare('UPDATE bcd_cards SET bcd_delete_time = NULL
 				WHERE bcd_bbd_board_id = ?
-				AND bcd_delete_time = (SELECT bbd_delete_time FROM bbd_boards WHERE bbd_board_id = ?)');
+				AND bcd_delete_time = (SELECT bbd_delete_time FROM bbd_boards WHERE bbd_board_id = ?)
+				AND NOT EXISTS (SELECT 1 FROM bcd_cards other WHERE other.bcd_iem_message_id = bcd_cards.bcd_iem_message_id
+					AND other.bcd_delete_time IS NULL)');
 			$q->execute(array($this->key, $this->key));
 			$q = $db->prepare('UPDATE bbd_boards SET bbd_delete_time = NULL, bbd_update_time = now()
 				WHERE bbd_board_id = ?');

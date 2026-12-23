@@ -8,6 +8,9 @@
  * Delegates rendering and validation to the Question model.
  * Supports all question types including the new confirmation type.
  *
+ * @version 1.2 - the cart line keeps what was answered ('raw') beside the readable answer, so editing the line shows the
+ *                buyer's own choice; given_answer()
+ * @version 1.1 - boxes ticked on a refused form are still ticked when it is shown again
  * @version 1.0
  */
 require_once(PathHelper::getIncludePath('plugins/store/includes/requirements/AbstractProductRequirement.php'));
@@ -51,13 +54,26 @@ class QuestionRequirement extends AbstractProductRequirement {
         $question = $this->getQuestion();
         $field_name = 'question_' . $question->key;
         $raw = isset($existing_data[$field_name]) ? $existing_data[$field_name] : null;
-        // Cart stores question data as ['question'=>..., 'answer'=>...]; unwrap to scalar for prefill.
-        $value = is_array($raw) ? ($raw['answer'] ?? null) : $raw;
+        $value = self::given_answer($raw);
 
         // Get append text from config if provided
         $append_text = isset($this->config['append_text']) ? $this->config['append_text'] : null;
 
         $question->output_question($formwriter, $value, $append_text);
+    }
+
+    /**
+     * What the buyer gave for a question, as its form takes it: text, an
+     * option's value or a list of ticked boxes. $stored is that itself (a form
+     * just sent or refused) or a cart line's record of it, ['question' =>,
+     * 'answer' => readable, 'raw' => given]. A record without 'raw' has only the
+     * readable answer to give.
+     */
+    public static function given_answer($stored) {
+        if (!is_array($stored) || !array_key_exists('answer', $stored)) {
+            return $stored;
+        }
+        return array_key_exists('raw', $stored) ? $stored['raw'] : $stored['answer'];
     }
 
     /**
@@ -106,6 +122,7 @@ class QuestionRequirement extends AbstractProductRequirement {
                 'question_id' => $question->key,
                 'question' => $question->get('qst_question'),
                 'answer' => $readable,
+                'raw' => $answer,
             ],
         ];
 

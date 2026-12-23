@@ -19,6 +19,7 @@ class DisplayablePermanentMailingListException extends MailingListException impl
 /**
  * MailingList — a list people subscribe to, at /lists/{link}.
  *
+ * @version 1.2 - a closed account is no subscriber (the registrants' consented filter)
  * @version 1.1 - $url_area (the lists area) in place of /list/; RESERVED_SLUGS refused in prepare() when the link is set
  */
 class MailingList extends SystemBase {	public static $prefix = 'mlt';
@@ -181,7 +182,7 @@ class MailingList extends SystemBase {	public static $prefix = 'mlt';
 
 	}
 
-	/** True while the user is a subscriber whose confirmed address is still their account's. */
+	/** True while the user is a subscriber whose confirmed address is still their account's, and the account is not closed. */
 	function is_consented($user_id): bool {
 		return count(new MultiMailingListRegistrant(array(
 			'user_id' => (int)$user_id, 'mailing_list_id' => $this->key, 'deleted' => false, 'consented' => true,

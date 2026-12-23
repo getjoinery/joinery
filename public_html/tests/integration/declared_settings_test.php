@@ -158,6 +158,31 @@ check(isset($errors['mailbox_forwarding_rate_limit_window']),
 $errors = SettingsWriter::validate(array('mailbox_forwarding_rate_limit_window' => '3600'));
 check(empty($errors), 'a valid window passes', json_encode($errors));
 
+// A number setting is a number wherever it is submitted from, also when its
+// own rules say only a floor: code reads it with a cast.
+foreach (array('3 months', '30days', '2.5', '1e3', '-1', 'x') as $no) {
+	$errors = SettingsWriter::validate(array('drive_trash_retention_days' => $no));
+	check(isset($errors['drive_trash_retention_days']) && count($errors['drive_trash_retention_days']) === 1,
+		"a number setting refuses '" . $no . "', and says so once", json_encode($errors));
+}
+foreach (array('0', '30', ' 30 ', '') as $yes) {
+	$errors = SettingsWriter::validate(array('drive_trash_retention_days' => $yes));
+	check(empty($errors), "it takes '" . $yes . "'", json_encode($errors));
+}
+foreach (array('server_manager_hosted_ai_allowance_usd', 'server_manager_hosted_ai_markup_percent',
+		'server_manager_hosted_ai_low_balance_usd') as $name) {
+	check(SettingsWriter::validate(array($name => '0.5')) === array() && SettingsWriter::validate(array($name => 'half')) !== array()
+			&& SettingsWriter::validate(array($name => '-0.5')) !== array(),
+		$name . ' takes decimals, being read as a decimal, and none below nought');
+}
+$bad = array();
+foreach (SettingsDeclarations::all() as $name => $declaration) {
+	if (($declaration['type'] ?? '') === 'number' && SettingsWriter::validate(array($name => (string)($declaration['default'] ?? '')))) {
+		$bad[] = $name;
+	}
+}
+check($bad === array(), 'every declared default of a number setting may be saved', implode(', ', $bad));
+
 $errors = SettingsWriter::validate(array('stripe_api_pkey' => 'pk_live_0123456789012345678901234'));
 check(isset($errors['stripe_api_pkey']),
 	'the Stripe secret key field refuses a publishable key', json_encode($errors));

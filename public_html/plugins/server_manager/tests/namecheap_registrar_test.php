@@ -259,32 +259,42 @@ list($driver) = ncp_driver(array(
 ));
 check($driver->inAccount('ours.com') === true, 'a domain we hold reports in-account');
 
-list($driver) = ncp_driver(array(
-	ncp_xml('<Errors><Error Number="2019166">Domain not found</Error></Errors>', 'ERROR'),
-));
-$graduated = null;
-try { $graduated = $driver->inAccount('gone.com'); }
-catch (DomainRegistrarException $e) { $graduated = 'threw: ' . $e->getMessage(); }
-check($graduated === false,
-	'"domain not found" is the graduation signal — a value, never an exception',
-	'got: ' . var_export($graduated, true));
+section('Whether we hold a name is read from our own list, not from a refusal\'s words');
 
-list($driver) = ncp_driver(array(
-	ncp_xml('<Errors><Error Number="2019166">Domain not found</Error></Errors>', 'ERROR'),
-));
-check($driver->getExpiry('gone.com') === null, 'a domain we no longer hold has no expiry to read');
-
-section('Some other refusal is still a refusal');
-
-list($driver) = ncp_driver(array(
-	ncp_xml('<Errors><Error Number="1011102">API Key is invalid</Error></Errors>', 'ERROR'),
-));
-$threw = null;
-try { $driver->inAccount('ours.com'); }
-catch (DomainRegistrarException $e) { $threw = $e; }
-check($threw !== null, 'a bad credential is not mistaken for a completed hand-over');
-check($threw && strpos($threw->getMessage(), 'API Key is invalid') !== false,
-	'the registrar\'s own words survive to the operator');
+$refused = function (string $text) { return ncp_xml('<Errors><Error Number="1">' . $text . '</Error></Errors>', 'ERROR'); };
+$listed = function (string ...$names) {
+	$rows = '';
+	foreach ($names as $name) { $rows .= '<Domain Name="' . $name . '" Expires="03/04/2028"/>'; }
+	return ncp_xml('<CommandResponse Type="namecheap.domains.getList"><DomainGetListResult>' . $rows . '</DomainGetListResult></CommandResponse>');
+};
+/** What $ask answers: its value, or the exception's words; and the commands sent. */
+$answer = function (string $ask, string $domain, array $responses): array {
+	list($driver, $log) = ncp_driver($responses);
+	try { $said = $driver->$ask($domain); }
+	catch (DomainRegistrarException $e) { $said = 'threw: ' . $e->getMessage(); }
+	$sent = array();
+	foreach ($log as $one) { $sent[] = str_replace('namecheap.domains.', '', (string)(ncp_params($one)['Command'] ?? '')); }
+	return array($said, $sent);
+};
+foreach (array('Domain is invalid', 'Domain not found', 'Access denied') as $words) {
+	$got = $answer('inAccount', 'gone.com', array($refused($words), $listed()));
+	check($got === array(false, array('getInfo', 'getList')), 'refused with "' . $words . '" and not on our list: it has left us, a value and never an exception',
+		json_encode($got));
+}
+$got = $answer('getExpiry', 'gone.com', array($refused('Domain is invalid'), $listed()));
+check($got[0] === null, 'and has no expiry to read', json_encode($got));
+$got = $answer('inAccount', 'gone.com', array($refused('Domain is invalid'), $listed('not-gone.com')));
+check($got[0] === false, 'a longer name we hold is not mistaken for it', json_encode($got));
+$got = $answer('inAccount', 'ours.com', array($refused('Access denied'), $listed('Ours.com')));
+check(is_string($got[0]) && strpos($got[0], 'Access denied') !== false, 'on our list, getInfo\'s own refusal is what the operator reads', json_encode($got));
+$got = $answer('inAccount', 'ours.com', array($refused('API Key is invalid'), $refused('API Key is invalid')));
+check(is_string($got[0]) && strpos($got[0], 'API Key is invalid') !== false, 'a bad credential is not mistaken for a completed hand-over', json_encode($got));
+$got = $answer('inAccount', 'ours.com', array($refused('Domain is invalid'), ncp_xml('<CommandResponse/>')));
+check(is_string($got[0]), 'nor is an answer with no list in it', json_encode($got));
+$got = $answer('inAccount', 'ours.com', array(ncp_xml('<CommandResponse/>'), $listed('ours.com')));
+check(is_string($got[0]) && $got[1] === array('getInfo', 'getList'), 'nor is an answer with no domain in it, while the name is on our list', json_encode($got));
+$got = $answer('inAccount', 'ours.com', array($refused('Too many requests')));
+check(is_string($got[0]) && $got[1] === array('getInfo'), 'a passing refusal asks nothing more, and is tried again next tick', json_encode($got));
 
 // ---------------------------------------------------------------------------
 section('Transient and terminal are told apart');
@@ -313,6 +323,7 @@ check($threw && $threw->transient === true, 'a network failure is transient');
 
 list($driver) = ncp_driver(array(
 	new RequestException('bad request', $request, new Response(400)),
+	new RequestException('bad request', $request, new Response(400)),
 ));
 $threw = null;
 try { $driver->getExpiry('a.com'); } catch (DomainRegistrarException $e) { $threw = $e; }
@@ -327,12 +338,14 @@ check($threw && $threw->transient === true, 'a rate-limit-shaped API error is tr
 
 list($driver) = ncp_driver(array(
 	ncp_xml('<Errors><Error Number="1011150">Parameter ClientIp is not a valid IP</Error></Errors>', 'ERROR'),
+	ncp_xml('<Errors><Error Number="1011150">Parameter ClientIp is not a valid IP</Error></Errors>', 'ERROR'),
 ));
 $threw = null;
 try { $driver->getExpiry('a.com'); } catch (DomainRegistrarException $e) { $threw = $e; }
 check($threw && $threw->transient === false, 'an ordinary API refusal is terminal');
 
 list($driver) = ncp_driver(array(
+	ncp_xml('<Errors><Error Number="1011147">IP not in whitelist</Error></Errors>', 'ERROR'),
 	ncp_xml('<Errors><Error Number="1011147">IP not in whitelist</Error></Errors>', 'ERROR'),
 ));
 $threw = null;

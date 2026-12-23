@@ -18,11 +18,17 @@
  *   - leaves a row it cannot read, or whose copy does not check, on its old
  *     store with its old copy, and takes it on a later pass (resumable);
  *   - leaves the older store holding nothing, so it may be deleted.
+ * A picture stored without its smaller sizes (a mail attachment, a chat photo)
+ * moves, comes home and is copied with the sizes it has.
  * A read follows the row: before the move from the old store, after it from
  * the new one.
  *
  * Run: php tests/integration/file_store_move_test.php
  *
+ * @version 1.4 - a store that answers with other bytes is not believed: nothing is placed, moved or deleted (X15)
+ * @version 1.3 - its rows are named by harness_fixture_name(), so another run leaves them alone while this one lives
+ * @version 1.2 - a size the store does not hold (404) is left out of a move, a pull-back and a split; any
+ *                other error fails the file; Retry takes a parked file up again
  * @version 1.1 - two stores in one place are refused at save and by the move; a 32-hex ETag that is not the
  *                MD5 is checked by reading back; each table's row locks are its own (reviewer2, 10-08)
  * @version 1.0
@@ -57,8 +63,8 @@ function move_store($fx, $name, $bucket, $prefix) {
 	return new BackupTarget($t->key, TRUE);
 }
 
-$old = move_store($fx, 'HarnessTest Old files ' . $run, 'old-files', 'site-old');
-$new = move_store($fx, 'HarnessTest New files ' . $run, 'new-files', 'site-new');
+$old = move_store($fx, harness_fixture_name('Old files ' . $run), 'old-files', 'site-old');
+$new = move_store($fx, harness_fixture_name('New files ' . $run), 'new-files', 'site-new');
 CloudStorageDriverFactory::reset();
 $old_driver = CloudStorageDriverFactory::forTarget((int)$old->key);
 $to = new CloudFileStore((int)$new->key, $new->prefix(), CloudStorageDriverFactory::forTarget((int)$new->key));
@@ -115,7 +121,7 @@ section('Two stores in one place are refused');
 // A store in the old store's bucket and folder, or a folder inside it, holds
 // the same objects; moving between them would delete each file it copied.
 $twin = new BackupTarget(NULL);
-$twin->set('bkt_name', 'HarnessTest Twin files ' . $run);
+$twin->set('bkt_name', harness_fixture_name('Twin files ' . $run));
 $twin->set('bkt_purpose', BackupTarget::PURPOSE_FILES);
 $twin->set('bkt_provider', 'generic');
 $twin->set('bkt_bucket', 'old-files');
@@ -129,7 +135,7 @@ ok('a folder beside it is not', !$twin->overlaps($old));
 $twin->set('bkt_bucket', 'new-files');
 $twin->set('bkt_path_prefix', 'site-old');
 ok('nor the same folder in another bucket', !$twin->overlaps($old));
-$saved = CloudStorageLifecycle::saveStore(new BackupTarget(NULL), array('bkt_name' => 'HarnessTest Twin ' . $run, 'bkt_provider' => 'generic',
+$saved = CloudStorageLifecycle::saveStore(new BackupTarget(NULL), array('bkt_name' => harness_fixture_name('Twin ' . $run), 'bkt_provider' => 'generic',
 	'bkt_bucket' => 'old-files', 'bkt_path_prefix' => 'site-old', 'access_key' => 'TESTKEY', 'secret_key' => 'TESTSECRET',
 	'region' => 'us-east-005', 'endpoint' => s3fx_creds($fx)['endpoint']), false);
 ok('the page\'s save refuses a store in another store\'s place, before any check', $saved['ok'] === false && $saved['test_results'] === null
@@ -231,6 +237,167 @@ section('Starting a move is refused when there is nowhere to move to');
 harness_set_setting_mem(BackupTarget::FILE_STORE_SETTING, (string)(int)$new->key);
 ok('the current store cannot be moved onto itself', CloudStorageLifecycle::startMove((int)$new->key) !== '');
 ok('a store holding nothing has nothing to move', strpos(CloudStorageLifecycle::startMove((int)$old->key), 'holds no files') !== false);
+
+section('A picture whose sizes were never made comes home all the same');
+$upload_dir = rtrim((string)Globalvars::get_instance()->get_setting('upload_dir'), '/');
+$fast_dir = dirname($upload_dir) . '/static_files/uploads';
+$png = harness_unique_png();
+/** An offloaded picture on $target_id: the original and one size in $driver, the other sizes never made. */
+$picture = function (string $tag, CloudStorageDriver $driver, int $target_id) use ($run, $png, $upload_dir, $fast_dir): FileBlob {
+	$name = 'pic' . $run . '_' . $tag . '.png';
+	$b = new FileBlob(NULL);
+	$b->set('fbb_stored_name', $name);
+	$b->set('fbb_size_bytes', strlen($png));
+	$b->set('fbb_sha256', hash('sha256', $png . $tag));
+	$b->set('fbb_mime_type', 'image/png');
+	$b->set('fbb_is_private', true);
+	$b->set('fbb_reference_count', 1);
+	$b->set('fbb_storage_driver', 'cloud');
+	$b->set('fbb_bkt_backup_target_id', $target_id);
+	$b->set('fbb_remote_key', 'site-old/' . $name);
+	$b->save();
+	harness_register_row('fbb_file_blobs', 'fbb_file_blob_id', $b->key);
+	$tmp = tempnam(sys_get_temp_dir(), 'mv');
+	file_put_contents($tmp, $png);
+	$driver->put($tmp, 'site-old/' . $name, 'image/png');
+	file_put_contents($tmp, 'avatar of ' . $tag);
+	$driver->put($tmp, 'site-old/avatar/' . $name, 'image/png');
+	@unlink($tmp);
+	harness_defer(function () use ($name, $upload_dir, $fast_dir) {
+		foreach (array($upload_dir, $fast_dir) as $dir) {
+			foreach (array_merge(array($dir . '/' . $name), glob($dir . '/*/' . $name) ?: array()) as $p) { @unlink($p); }
+		}
+	});
+	return new FileBlob($b->key, TRUE);
+};
+/** The blob profile, over one blob: the site's own offloaded files are not this test's to pull. */
+$only = function (FileBlob $b): BlobStorageProfile {
+	return new class((int)$b->key) extends BlobStorageProfile {
+		private $only;
+		public function __construct(int $id) { $this->only = $id; }
+		public function reverseEligibilityWhere(): string { return 'fbb_file_blob_id = ' . $this->only; }
+	};
+};
+$row = function (FileBlob $b) use ($db): array {
+	$q = $db->prepare('SELECT fbb_storage_driver AS driver, fbb_is_private AS private, fbb_sync_failed_count AS failed, fbb_sync_last_error AS error
+		FROM fbb_file_blobs WHERE fbb_file_blob_id = ?');
+	$q->execute(array((int)$b->key));
+	return $q->fetch(PDO::FETCH_ASSOC);
+};
+
+$answers = array();
+foreach (array('site-old/never-put.png', 'site-old/' . $picture('probe', $old_driver, (int)$old->key)->get('fbb_stored_name')) as $key) {
+	$tmp = tempnam(sys_get_temp_dir(), 'mv');
+	try { $old_driver->get($key, $tmp); $answers[] = 'got it'; } catch (RuntimeException $e) { $answers[] = get_class($e); }
+	@unlink($tmp);
+}
+ok('the driver says an absent object is absent, in a word of its own', $answers === array('CloudStorageObjectMissing', 'got it'), json_encode($answers));
+$home = $picture('home', $old_driver, (int)$old->key);
+ok('its row names more sizes than the store holds', count($home->variant_size_keys()) > 1);
+$r = CloudOffloadEngine::reverseBatch($only($home));
+ok('Disable and Pull brings it back', strpos($r['message'], 'pulled=1') !== false && $row($home)['driver'] === 'local', json_encode(array($r, $row($home))));
+ok('with its original and the one size it had', @file_get_contents($upload_dir . '/' . $home->get('fbb_stored_name')) === $png
+	&& @file_get_contents($upload_dir . '/avatar/' . $home->get('fbb_stored_name')) === 'avatar of home');
+ok('no other size is made up', !file_exists($upload_dir . '/hero/' . $home->get('fbb_stored_name')));
+ok('and both are gone from the store', s3fx_object($fx, 'old-files', 'site-old/' . $home->get('fbb_stored_name')) === null
+	&& s3fx_object($fx, 'old-files', 'site-old/avatar/' . $home->get('fbb_stored_name')) === null);
+
+$shown = $picture('shown', $old_driver, (int)$old->key);
+$threw = '';
+try { $shown->flipVisibility(false); } catch (Throwable $e) { $threw = $e->getMessage(); }
+ok('made public, it comes home too', $threw === '' && $row($shown)['driver'] === 'local' && $row($shown)['private'] === false
+	&& @file_get_contents($fast_dir . '/' . $shown->get('fbb_stored_name')) === $png, $threw);
+$sealed = $picture('sealed', $old_driver, (int)$old->key);
+$threw = '';
+try { $sealed->overwriteBytes('new bytes'); } catch (Throwable $e) { $threw = $e->getMessage(); }
+ok('so its bytes can be rewritten, as sealing does', $threw === ''
+	&& (new FileBlob($sealed->key, TRUE))->read_bytes() === 'new bytes', $threw);
+$moved = $picture('moved', $old_driver, (int)$old->key);
+$r = CloudOffloadEngine::moveBatch($profile, (int)$old->key, $to);
+$moved = new FileBlob($moved->key, TRUE);
+ok('and a move carries what there is', $r['failed'] === 0 && (int)$moved->get('fbb_bkt_backup_target_id') === (int)$new->key
+	&& s3fx_object($fx, 'new-files', 'site-new/avatar/' . $moved->get('fbb_stored_name')) === 'avatar of moved', json_encode($r));
+
+section('An error is not an absence');
+$memory = new InMemoryBlobDriver();
+CloudStorageDriverFactory::$test_drivers[424243] = $memory;
+$err = $picture('err', $memory, 424243);
+$avatar = 'site-old/avatar/' . $err->get('fbb_stored_name');
+$held = $memory->objects;
+$memory->refuse_keys = array($avatar);
+$r = CloudOffloadEngine::reverseBatch($only($err));
+ok('a size the store refuses to give fails the pull-back', strpos($r['message'], 'failed=1') !== false
+	&& $row($err)['driver'] === 'cloud' && $memory->objects === $held, json_encode($r));
+foreach (array('made public' => function () use ($err) { (new FileBlob($err->key, TRUE))->flipVisibility(false); },
+	'copied' => function () use ($err) { (new FileBlob($err->key, TRUE))->splitCopy(true); }) as $what => $act) {
+	$threw = false;
+	try { $act(); } catch (FileBlobException $e) { $threw = true; }
+	ok('and when it is ' . $what, $threw && $row($err)['driver'] === 'cloud' && $memory->objects === $held);
+}
+$r = CloudOffloadEngine::moveBatch($profile, 424243, $to);
+ok('and when it is moved', $r['failed'] === 1 && $memory->objects === $held && $row($err)['driver'] === 'cloud', json_encode($r));
+$memory->refuse_keys = array();
+$memory->objects = array($avatar => 'avatar of err');
+$r = CloudOffloadEngine::reverseBatch($only($err));
+ok('an original that is not there fails the file, whatever else is', strpos($r['message'], 'failed=1') !== false
+	&& $row($err)['driver'] === 'cloud', json_encode($r));
+
+section('A wrong answer never becomes the only copy');
+$liar = new InMemoryBlobDriver();
+CloudStorageDriverFactory::$test_drivers[424244] = $liar;
+$lied = $picture('lied', $liar, 424244);
+$lied_name = $lied->get('fbb_stored_name');
+$had = $liar->objects;
+$nothing_here = function () use ($lied_name, $upload_dir, $fast_dir, $run): bool {
+	foreach (array($upload_dir, $fast_dir) as $dir) {
+		if (glob($dir . '/pic' . $run . '_lied*') || glob($dir . '/*/pic' . $run . '_lied*')) { return false; }
+	}
+	return !glob(sys_get_temp_dir() . '/cloud_reverse_' . '*/*' . $lied_name . '*');
+};
+foreach (array(
+	'an empty answer' => array('site-old/' . $lied_name => ''),
+	'as many other bytes' => array('site-old/' . $lied_name => strrev($png)),
+	'a size answered with something else' => array('site-old/avatar/' . $lied_name => '<html>busy</html>'),
+) as $what => $wrong) {
+	$liar->wrong = $wrong;
+	$r = CloudOffloadEngine::reverseBatch($only($lied));
+	ok($what . ' fails the pull-back', strpos($r['message'], 'failed=1') !== false && $row($lied)['driver'] === 'cloud'
+		&& $liar->objects === $had && $nothing_here(), json_encode($r));
+	foreach (array('made public' => function () use ($lied) { (new FileBlob($lied->key, TRUE))->flipVisibility(false); },
+		'rewritten' => function () use ($lied) { (new FileBlob($lied->key, TRUE))->overwriteBytes('new'); },
+		'copied' => function () use ($lied) { (new FileBlob($lied->key, TRUE))->splitCopy(true); }) as $how => $act) {
+		$liar->wrong = $wrong;
+		$threw = false;
+		try { $act(); } catch (FileBlobException $e) { $threw = true; }
+		ok($what . ': the same when it is ' . $how, $threw && $row($lied)['driver'] === 'cloud' && $liar->objects === $had && $nothing_here());
+	}
+	$liar->wrong = $wrong;
+	$r = CloudOffloadEngine::moveBatch($profile, 424244, $to);
+	ok($what . ': and when it is moved', $r['failed'] === 1 && $liar->objects === $had && $row($lied)['driver'] === 'cloud', json_encode($r));
+}
+$r = CloudOffloadEngine::reverseBatch($only($lied));
+ok('once the answers are right it comes home', strpos($r['message'], 'pulled=1') !== false && $liar->objects === array()
+	&& @file_get_contents($upload_dir . '/' . $lied_name) === $png, json_encode($r));
+
+section('Retry takes a parked file up again');
+$memory->objects = $held;
+$db->prepare('UPDATE fbb_file_blobs SET fbb_sync_failed_count = ?, fbb_sync_last_error = ? WHERE fbb_file_blob_id = ?')
+	->execute(array(CloudOffloadEngine::FAILED_COUNT_CAP, 'Phase 1 pull failed: no such object', (int)$err->key));
+$r = CloudOffloadEngine::reverseBatch($only($err));
+ok('a file parked at five failures is passed over', strpos($r['message'], 'pulled=0 failed=0') !== false, json_encode($r));
+require_once(PathHelper::getIncludePath('adm/logic/admin_cloud_storage_logic.php'));
+$admin = make_user('Mv' . $run, 10);
+$_SESSION['usr_user_id'] = (int)$admin->key;
+$_SESSION['permission'] = 10;
+$_SESSION['loggedin'] = 1;
+$method = $_SERVER['REQUEST_METHOD'] ?? null;
+$_SERVER['REQUEST_METHOD'] = 'POST';
+admin_cloud_storage_logic(array('action' => 'retry_stuck', 'fbb_file_blob_id' => (int)$err->key));
+if ($method === null) { unset($_SERVER['REQUEST_METHOD']); } else { $_SERVER['REQUEST_METHOD'] = $method; }
+ok('the page\'s Retry clears its count and reason', (int)$row($err)['failed'] === 0 && $row($err)['error'] === null, json_encode($row($err)));
+$r = CloudOffloadEngine::reverseBatch($only($err));
+ok('and the next run brings it home', strpos($r['message'], 'pulled=1') !== false && $row($err)['driver'] === 'local', json_encode($r));
+CloudStorageDriverFactory::$test_drivers = array();
 
 CloudStorageDriverFactory::reset();
 harness_finish();

@@ -6,6 +6,7 @@
  * step mounts an existing ceremony or panel; this logic owns only the shell:
  * step resolution, dismissal, "not now" decisions, and the welcome save.
  *
+ * @version 2.26 - _setup_mail_sending_state(): what the provider says of the sending domain, for utils/install_mail_provider.php
  * @version 2.25 - beta_permissions_save no longer saves an emergency root access answer: there is none
  * @version 2.24 - the beta_permissions step's Connect saves no box: the step shows its boxes only once the site has asked
  * @version 2.23 - an action is taken only on a step the person is shown: a member could save the sending settings, a
@@ -224,18 +225,11 @@ function setup_logic(array $input): LogicResult {
 	if ($action === 'welcome_save') {
 		$first = strip_tags(trim((string)($input['usr_first_name'] ?? '')));
 		$last = strip_tags(trim((string)($input['usr_last_name'] ?? '')));
-		$tz = preg_replace('/[^a-zA-Z0-9\/_+-]/', '', (string)($input['usr_timezone'] ?? ''));
+		$tz = LibraryFunctions::time_zone_name($input['usr_timezone'] ?? '');
 		if ($first === '') {
 			$error = 'Enter your name.';
-		} else {
-			try {
-				new DateTimeZone($tz);
-			} catch (Exception $e) {
-				$tz = '';
-			}
-			if ($tz === '') {
-				$error = 'Choose a valid timezone.';
-			}
+		} elseif ($tz === '') {
+			$error = 'Choose a valid timezone.';
 		}
 		if ($error === '') {
 			$viewer->set('usr_first_name', $first);
@@ -932,6 +926,15 @@ function _setup_mail_register(User $viewer, string $service): array {
 		$out['register_error'] = (string)($reg['error'] ?? '');
 	}
 	return $out;
+}
+
+/**
+ * What the provider says of the sending domain, or '' when it holds none
+ * (SMTP has no domains to ask about).
+ */
+function _setup_mail_sending_state(string $provider_class, string $sending_domain): string {
+	return in_array('SendingDomainRegistrar', class_implements($provider_class) ?: array(), true)
+		? (string)$provider_class::getSendingDomainState($sending_domain) : '';
 }
 
 /**

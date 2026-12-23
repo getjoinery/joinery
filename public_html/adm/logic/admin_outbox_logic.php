@@ -6,6 +6,7 @@ require_once(__DIR__ . '/../../includes/PathHelper.php');
  * first, filtered by address, status, template, record and date
  * (specs/email_outbox.md §6). Read-only, and never the content.
  *
+ * @version 1.1 - the dates picked are days in the timezone the list shows its times in
  * @version 1.0
  */
 function admin_outbox_logic(array $input): LogicResult {
@@ -41,15 +42,18 @@ function admin_outbox_logic(array $input): LogicResult {
 	if ($filters['entity_id'] !== '' && ctype_digit($filters['entity_id'])) {
 		$options['equ_entity_id'] = (int)$filters['entity_id'];
 	}
-	$day = function ($value) {
-		return preg_match('/^\d{4}-\d{2}-\d{2}$/', $value) ? $value : '';
+	// A day picked is one of the reader's, as the list prints its times; the
+	// column is UTC. "To" ends where the next day starts.
+	$timezone = SessionControl::get_instance()->get_timezone();
+	$day_start = function (string $typed, int $days_on) use ($timezone): string {
+		if (!preg_match('/^(\d{4})-(\d{2})-(\d{2})$/', $typed, $part) || !checkdate((int)$part[2], (int)$part[3], (int)$part[1])) {
+			return '';
+		}
+		$date = gmdate('Y-m-d', strtotime($typed . ' UTC') + 86400 * $days_on);
+		return LibraryFunctions::convert_time($date . ' 00:00:00', $timezone, 'UTC', 'Y-m-d H:i:s');
 	};
-	if ($day($filters['since']) !== '') {
-		$options['since'] = $filters['since'] . ' 00:00:00';
-	}
-	if ($day($filters['until']) !== '') {
-		$options['until'] = gmdate('Y-m-d 00:00:00', strtotime($filters['until'] . ' UTC') + 86400);
-	}
+	$options['since'] = $day_start($filters['since'], 0);
+	$options['until'] = $day_start($filters['until'], 1);
 
 	$emails = new MultiQueuedEmail($options, array('equ_queued_email_id' => 'DESC'), $numperpage, $offset);
 	$numrecords = $emails->count_all();

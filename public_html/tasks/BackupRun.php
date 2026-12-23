@@ -12,6 +12,7 @@
  * management node, on its own schedule, and must not be startable by editing a row
  * in this site's task table.
  *
+ * @version 1.3 - a run that finds the machine busy is tried again at the next tick
  * @version 1.2 - the dry run says how many days of backups are kept
  * @version 1.1 - pinned to the site profile
  * @version 1.0
@@ -24,7 +25,19 @@ require_once(PathHelper::getIncludePath('includes/BackupRunner.php'));
 class BackupRun implements ScheduledTaskInterface, ScheduledTaskDryRunnable {
 
 	public function run(array $config) {
-		return BackupRunner::run(self::site_config($config));
+		return self::task_result(BackupRunner::run(self::site_config($config)));
+	}
+
+	/**
+	 * A run that found the machine busy with another backup or a verification
+	 * is not a run: 'retry' keeps it due, so it starts at the first tick after
+	 * that work ends. Counted as a run, it would lose the day, or the week.
+	 */
+	public static function task_result(array $result): array {
+		if (!empty($result['busy'])) {
+			$result['status'] = 'retry';
+		}
+		return $result;
 	}
 
 	private static function site_config(array $config) {

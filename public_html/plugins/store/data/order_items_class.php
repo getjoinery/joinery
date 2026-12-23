@@ -20,6 +20,20 @@ class OrderItemException extends SystemBaseException {}
 /**
  * OrderItem - one line of an order; a subscription line carries its billing state.
  *
+ * @version 1.25 - settle_refund(): what a line bought goes with its whole price, for a refund made here and one made in
+ *                Stripe's dashboard alike
+ * @version 1.24 - a tier bought once goes with the refund of its whole price (TierBilling::handleRefund())
+ * @version 1.23 - subscription.cancelled is sent once for an ending, by whichever save ends the line (save_ended(),
+ *                tell_ended()), a cancel made here included; the state a save replaces is read under a row lock
+ * @version 1.22 - subscription_price_label() is plain text in the site's currency; a page escapes it once
+ * @version 1.21 - save_checked_state(): a check that is first to find a charge failed sends subscription.payment_failed
+ *                and the buyer's email; one that is first to find a subscription over sends subscription.cancelled and
+ *                the ended email of a line that grants no tier; a plan line a tier change replaced is not cancelled from
+ *                here (its subscription pays for the newer plan); a PayPal line is never asked about at Stripe
+ * @version 1.20 - save_provider_state(): a line whose failed charge was paid sends subscription.payment_recovered once,
+ *                whichever of the provider's events or checks writes it first; save_checked_state(): a check that finds
+ *                a plan over settles the member's tier, as a cancel at PayPal does; option is_lapsed_subscription; a
+ *                subscription bought for nothing (is_free_subscription()) can be cancelled and is never looked up at Stripe
  * @version 1.19 - a sale drops the kept copies of the product pages (kept_page_roots)
  * @version 1.18 - a test-mode order's subscription is cancelled and resumed at the provider's test account, whatever
  *                side the request is on; what the provider throws at a cancel is said, not a raw error
@@ -79,6 +93,18 @@ class OrderItem extends SystemBase {	public static $prefix = 'odi';
 	public const STATUS_UNPAID = 1;
 	public const STATUS_PAID = 2;
 	public const STATUS_ERROR = 3;
+
+	/** Set when this object's subscription is cancelled here: whoever cancels tells the buyer, so no ended email goes. It decides nothing else. */
+	private bool $cancelled_here = false;
+
+	/** Subscription states that mean it is over. */
+	public const ENDED_STATES = array('canceled', 'cancelled', 'expired', 'incomplete_expired');
+
+	/** Subscription states that are paid up. */
+	public const PAID_STATES = array('active', 'trialing');
+
+	/** States a failed charge leaves a subscription in: Stripe's, an app store's grace period, PayPal's suspended. */
+	public const UNPAID_STATES = array('past_due', 'unpaid', 'incomplete', 'grace_period', 'suspended');
 
 		/**
 	 * Field specifications define database column properties and validation rules
@@ -285,13 +311,6 @@ function get_order() {
 	}
 	
 	/**
-	 * Why this subscription cannot be cancelled from this site, or null when it can.
-	 *
-	 * A subscription bought in an app store is the buyer's to cancel there: the
-	 * merchant has no cancel for Apple's, and none is built for Google Play's.
-	 * One with no payment provider behind it has nothing to cancel.
-	 */
-	/**
 	 * A subscription's state in a buyer's words, never the payment
 	 * provider's code for it ('past_due').
 	 */
@@ -315,7 +334,18 @@ function get_order() {
 		return in_array(strtolower(trim((string)$this->get('odi_subscription_status'))), array('past_due', 'unpaid'), true);
 	}
 
+	/**
+	 * Why this subscription cannot be cancelled from this site, or null when it can.
+	 *
+	 * A subscription bought in an app store is the buyer's to cancel there: the
+	 * merchant has no cancel for Apple's, and none is built for Google Play's.
+	 * One bought for nothing just ends here; one that costs something with no
+	 * payment provider on record may be billed somewhere we cannot reach.
+	 */
 	public function subscription_cancel_blocker() {
+		if ($this->is_free_subscription()) {
+			return null;
+		}
 		switch ($this->get_payment_source()) {
 			case 'stripe':
 			case 'paypal':
@@ -330,6 +360,16 @@ function get_order() {
 	}
 
 	/**
+	 * Is this a subscription bought for nothing (a coupon took the whole
+	 * price)? No payment provider knows it, so it has no renewal and no end
+	 * date: it runs until it is cancelled.
+	 */
+	public function is_free_subscription(): bool {
+		return (bool)$this->get('odi_is_subscription') && $this->get_payment_source() === 'none'
+			&& $this->get('odi_price') !== null && round((float)$this->get('odi_price'), 2) <= 0;
+	}
+
+	/**
 	 * Tell each address on subscription_notification_emails that this
 	 * subscription was cancelled. An address need not belong to a user here:
 	 * the notice goes to the address either way. A notice that fails to send
@@ -337,7 +377,7 @@ function get_order() {
 	 */
 	protected function notify_cancelled($provider_id, $order, $order_user) {
 		$list = (string)Globalvars::get_instance()->get_setting('subscription_notification_emails');
-		$body = 'Subscription '.$provider_id.' (Order '. $order->key .') was cancelled for user '.$order_user->display_name().' ('.$order_user->login_label().')';
+		$body = 'Subscription '.($provider_id !== '' ? $provider_id.' ' : '').'(Order '. $order->key .') was cancelled for user '.$order_user->display_name().' ('.$order_user->login_label().')';
 		foreach (explode(',', $list) as $notify_email) {
 			$notify_email = trim($notify_email);
 			if ($notify_email === '') {
@@ -377,8 +417,9 @@ function get_order() {
 	 *
 	 * Stripe cancels at the end of the paid period or at once, as asked.
 	 * PayPal's cancel takes no timing and stops billing at once, so the row
-	 * records it as cancelled now. An app-store subscription is refused with
-	 * where the buyer cancels it (subscription_cancel_blocker()).
+	 * records it as cancelled now, as does one bought for nothing, which no
+	 * provider bills. An app-store subscription is refused with where the buyer
+	 * cancels it (subscription_cancel_blocker()).
 	 */
 	function cancel_subscription_order_item($send_email, $cancel_type){
 		$session = SessionControl::get_instance();
@@ -428,6 +469,190 @@ function get_order() {
 		$ends = trim((string)$this->get('odi_subscription_cancelled_time'));
 		return $this->get('odi_subscription_cancel_at_period_end') && $ends !== '' && strtotime($ends . ' UTC') > time()
 			&& (string)$this->get('odi_subscription_status') !== 'canceled';
+	}
+
+	/**
+	 * The subscription has ended: its end is now, unless an end already passed
+	 * is on record. An end still to come (a cancel at the period end) does not
+	 * stand, or the line would read as running until that day. Not saved here.
+	 */
+	public function subscription_ends_by_now(): void {
+		$ends = trim((string)$this->get('odi_subscription_cancelled_time'));
+		if ($ends === '' || strtotime($ends . ' UTC') > time()) {
+			$this->set('odi_subscription_cancelled_time', gmdate('Y-m-d H:i:s'));
+		}
+	}
+
+	/**
+	 * Whether this subscription is over. One set to end on a day still to
+	 * come is not: it runs, and can still be cancelled now.
+	 */
+	public function subscription_has_ended(): bool {
+		$ends = trim((string)$this->get('odi_subscription_cancelled_time'));
+		return ($ends !== '' && strtotime($ends . ' UTC') <= time()) || $this->recorded_as_ended();
+	}
+
+	/**
+	 * Whether the stored state is one a subscription only has once it is over
+	 * (Stripe's words, PayPal's and the app stores').
+	 */
+	public function recorded_as_ended(): bool {
+		return in_array((string)$this->get('odi_subscription_status'), self::ENDED_STATES, true);
+	}
+
+	/**
+	 * Save this line with the state its payment provider gave for it, and say
+	 * so when that takes it from a failed charge to a paid one: whatever began
+	 * to wind down on subscription.payment_failed (a hosted site) hears
+	 * subscription.payment_recovered. A provider's events come in no fixed
+	 * order and the daily check can be first, so every writer of a provider's
+	 * state saves through here, and the first to write the good state sends it.
+	 * The state it leaves is the stored one, read under a lock: two events
+	 * handled at once send one signal.
+	 *
+	 * @return bool whether this save was the recovery
+	 */
+	public function save_provider_state(): bool {
+		return $this->tell_if_recovered($this->save_replacing_state());
+	}
+
+	/**
+	 * Save this line with the state a check of its provider gave (the daily
+	 * check, a page that looks, a cancel made here reading back what it did).
+	 * The webhook that says the same may never arrive, so when the check is the
+	 * first to record it, it is told here: a failed charge as
+	 * subscription.payment_failed and the buyer's email, an ending as
+	 * subscription.cancelled, the member's tier settled and the buyer's email.
+	 * An ending is announced once (save_ended()); the webhook of a failed charge
+	 * that arrives later signals again, and sends no second email.
+	 */
+	public function save_checked_state(): void {
+		$was = $this->save_replacing_state();
+		$this->tell_if_recovered($was);
+		$is = (string)$this->get('odi_subscription_status');
+		// An app store writes to its own buyers.
+		$store_writes = in_array($this->get_payment_source(), array('stripe', 'paypal'), true);
+
+		if ($this->recorded_as_ended() && !in_array($was, self::ENDED_STATES, true)) {
+			// Not for a first payment that was never made.
+			if ($is !== 'incomplete_expired') {
+				$this->tell_ended();
+			}
+			if ($this->get('odi_usr_user_id')) {
+				TierBilling::handleSubscriptionExpired($this->get('odi_usr_user_id'), $this);
+			}
+			if ($store_writes && !$this->cancelled_here) {
+				SubscriptionEmails::ended($this);
+			}
+		} elseif (in_array($was, self::PAID_STATES, true) && in_array($is, self::UNPAID_STATES, true)) {
+			$this->signal('subscription.payment_failed');
+			if ($store_writes) {
+				SubscriptionEmails::payment_failed(SubscriptionEmails::with_siblings($this));
+			}
+		}
+	}
+
+	/**
+	 * Save this line, whose subscription is over (the state set on it is an
+	 * ended one), and say whether this save is the one that ended it. An ending
+	 * is heard of several times: the cancel made here, the provider's event
+	 * about it, the daily check, and any of them can be the only one. Each saves
+	 * through here (or save_checked_state()), and the one told true calls
+	 * tell_ended(), once what it wrote is committed: one announcement,
+	 * whichever comes first.
+	 */
+	public function save_ended(): bool {
+		$was = $this->save_replacing_state();
+		return $this->recorded_as_ended() && !in_array($was, self::ENDED_STATES, true);
+	}
+
+	/**
+	 * Announce that this line's subscription is over (subscription.cancelled),
+	 * for the save that ended it. Whatever winds down on it (a hosted site)
+	 * hears it only here.
+	 */
+	public function tell_ended(): void {
+		$this->signal('subscription.cancelled');
+	}
+
+	/**
+	 * Save this line and return the subscription state it was stored with until
+	 * now ('' for a new line). The row is locked while it is read and until the
+	 * save is committed, in the caller's transaction when there is one: of two
+	 * that save the same news at once, one sees the old state and tells it.
+	 */
+	private function save_replacing_state(): string {
+		if (!$this->key) {
+			$this->save();
+			return '';
+		}
+		return DbConnector::transaction(function ($dblink) {
+			$q = $dblink->prepare('SELECT odi_subscription_status FROM odi_order_items WHERE odi_order_item_id = ? FOR UPDATE');
+			$q->execute(array((int)$this->key));
+			$was = (string)$q->fetchColumn();
+			$this->save();
+			return $was;
+		});
+	}
+
+	/** Send subscription.payment_recovered when this line went from $was, unpaid, to paid. Returns whether it did. */
+	private function tell_if_recovered(string $was): bool {
+		$recovered = in_array($was, self::UNPAID_STATES, true)
+			&& in_array((string)$this->get('odi_subscription_status'), self::PAID_STATES, true);
+		if ($recovered) {
+			$this->signal('subscription.payment_recovered');
+		}
+		return $recovered;
+	}
+
+	/** Announce $name about this subscription line to whatever listens. */
+	private function signal(string $name): void {
+		SignalBus::dispatch($name, array(
+			'order_item_id'            => $this->key,
+			'user_id'                  => $this->get('odi_usr_user_id'),
+			'provider'                 => $this->get_payment_source(),
+			'provider_subscription_id' => $this->provider_subscription_id(),
+		));
+	}
+
+	/** The subscription's id at the provider that bills it, or '' when none does. */
+	public function provider_subscription_id(): string {
+		$columns = array(
+			'stripe'     => 'odi_stripe_subscription_id',
+			'paypal'     => 'odi_paypal_subscription_id',
+			'app_store'  => 'odi_app_store_original_transaction_id',
+			'play_store' => 'odi_play_purchase_token',
+		);
+		$column = $columns[$this->get_payment_source()] ?? null;
+		return $column ? (string)$this->get($column) : '';
+	}
+
+	/**
+	 * How much of this line's price has gone back. A refund made in Stripe's
+	 * dashboard is on the order and on no line (Order::refresh_refund_amount()),
+	 * so for a one-time line the order's figure, less what its subscription
+	 * lines record, counts where it can only mean this line: it is the order's
+	 * one paid one-time line, or every one of them went back whole.
+	 */
+	public function amount_given_back(): float {
+		$own = (float)$this->get('odi_refund_amount');
+		$price = (float)$this->get('odi_price');
+		$order = $this->get_order();
+		if ($this->get('odi_is_subscription') || !$order->key) {
+			return $own;
+		}
+		$back = (float)$order->get('ord_refund_amount');
+		$lines = 0;
+		$paid = 0.0;
+		foreach (new MultiOrderItem(array('odi_ord_order_id' => $order->key)) as $line) {
+			if ($line->get('odi_is_subscription')) {
+				$back -= (float)$line->get('odi_refund_amount');
+			} elseif ((float)$line->get('odi_price') > 0) {
+				$lines++;
+				$paid += (float)$line->get('odi_price');
+			}
+		}
+		return ($lines === 1 || round($back, 2) >= round($paid, 2)) ? max($own, min($back, $price)) : $own;
 	}
 
 	/**
@@ -528,13 +753,6 @@ function get_order() {
 		$this->set('odi_refund_time', 'now()');
 		$this->save();
 
-		// The whole price back takes back what it bought (a licence, a
-		// one-time product): money and ownership go together. A part refund
-		// leaves it, and a person can restore one on the Ownership page.
-		if (round((float)$this->get('odi_refund_amount'), 2) >= round((float)$this->get('odi_price'), 2)) {
-			$this->revoke_ownerships();
-		}
-
 		$order = $this->get_order();
 		// Stripe's own figure for the order's charge, this refund included, so
 		// an earlier dashboard refund stays counted.
@@ -542,12 +760,13 @@ function get_order() {
 			? ((int)$found['charge']->amount_refunded / 100) + $amount : null);
 		$order->set('ord_refund_time', 'now()');
 		$order->save();
+		$this->settle_refund((int)SessionControl::get_instance()->get_user_id() ?: null);
 
 		// The refund stands whatever the cancel does; a refused cancel is
 		// reported beside it rather than in place of it.
 		$cancelled = false;
 		$cancel_error = null;
-		if ($and_cancel && $this->get('odi_is_subscription') && !$this->get('odi_subscription_cancelled_time')) {
+		if ($and_cancel && $this->get('odi_is_subscription') && !$this->subscription_has_ended()) {
 			try {
 				$this->cancel_subscription_order_item(true, 'immediate');
 				$cancelled = true;
@@ -556,6 +775,28 @@ function get_order() {
 			}
 		}
 		return array('refunded' => $amount, 'what' => $found['what'], 'cancelled' => $cancelled, 'cancel_error' => $cancel_error);
+	}
+
+	/**
+	 * A refund that may cover this line was recorded, on it or on its order.
+	 * The whole price back takes back what it bought: the ownerships (a
+	 * licence, a one-time product) and, bought once, the tier
+	 * (TierBilling::handleRefund()). A part refund leaves both, and a person
+	 * can restore an ownership on the Ownership page.
+	 *
+	 * @param int|null $by the person who made the refund, for the change log
+	 */
+	public function settle_refund(?int $by = null): void {
+		if ($this->refunded_in_full()) {
+			$this->revoke_ownerships();
+		}
+		TierBilling::handleRefund($this, $by);
+	}
+
+	/** Whether this line cost something and all of it has gone back. */
+	public function refunded_in_full(): bool {
+		$price = round((float)$this->get('odi_price'), 2);
+		return $price > 0 && round($this->amount_given_back(), 2) >= $price;
 	}
 
 	/** Revoke every ownership this line granted that is still held. Returns how many. */
@@ -599,7 +840,7 @@ function get_order() {
 				return (float)$result['refunded'];
 			}
 		}
-		if ($this->get('odi_is_subscription') && !$this->get('odi_subscription_cancelled_time')) {
+		if ($this->get('odi_is_subscription') && !$this->subscription_has_ended()) {
 			$this->cancel_subscription_order_item(true, 'immediate');
 		}
 		return $refunded;
@@ -611,6 +852,9 @@ function get_order() {
 	 * provider's subscription id.
 	 */
 	private function cancel_with_provider($cancel_type) {
+		if (StripeHelper::line_was_replaced($this)) {
+			throw new SystemDisplayablePermanentError('This plan was changed: its subscription pays for the newer plan. Cancel that one.');
+		}
 		$blocker = $this->subscription_cancel_blocker();
 		if ($blocker !== null) {
 			throw new SystemDisplayablePermanentError($blocker);
@@ -630,13 +874,32 @@ function get_order() {
 		return $this->get_order()->get('ord_test_mode') ? TestMode::on_test_side($fn) : $fn();
 	}
 
+	/**
+	 * A cancel made here ended this subscription at once: record it, announce
+	 * it when nothing recorded it before (its provider's event can be first, or
+	 * never come), and settle the member's tier. Whoever cancelled tells the
+	 * buyer, so no ended email goes.
+	 */
+	public function end_here_now(): void {
+		$this->set('odi_subscription_cancelled_time', gmdate('Y-m-d H:i:s'));
+		$this->set('odi_subscription_status', 'canceled');
+		if ($this->save_ended()) {
+			$this->tell_ended();
+		}
+		TierBilling::settleTier($this->get('odi_usr_user_id'), $this, 'subscription_cancelled',
+			(int)SessionControl::get_instance()->get_user_id() ?: null);
+	}
+
 	/** cancel_with_provider(), once the cancel is allowed and the provider's side is chosen. */
 	private function cancel_at_provider($cancel_type): string {
 		$paypal = $this->get_payment_source() === 'paypal';
-		$provider_id = (string)$this->get($paypal ? 'odi_paypal_subscription_id' : 'odi_stripe_subscription_id');
+		$provider_id = $this->provider_subscription_id();
+		$free = $this->is_free_subscription();
 		$stripe_helper = null;
 		try {
-			if ($paypal) {
+			if ($free) {
+				$done = true;
+			} elseif ($paypal) {
 				$done = $this->paypal_helper()->cancel_subscription($provider_id);
 			} else {
 				$stripe_helper = $this->stripe_helper();
@@ -648,12 +911,11 @@ function get_order() {
 		if (!$done) {
 			throw new SystemDisplayablePermanentError("We were unable to cancel that subscription (" . $provider_id . ") Please contact the webmaster.");
 		}
-		if ($paypal) {
-			$this->set('odi_subscription_cancelled_time', gmdate('Y-m-d H:i:s'));
-			$this->set('odi_subscription_status', 'canceled');
-			$this->save();
+		if ($free || $paypal) {
+			$this->end_here_now();
 			return $provider_id;
 		}
+		$this->cancelled_here = true;
 		$now = $stripe_helper->update_subscription_in_order_item($this);
 		// The cancel is the whole subscription's: every other line it pays
 		// for (a site's services, bought with it) takes the same state now,
@@ -662,6 +924,7 @@ function get_order() {
 		if ($provider_id !== '' && (is_object($now) || is_array($now))) {
 			foreach (StripeHelper::subscription_current_lines($provider_id) as $other) {
 				if ((int)$other->key !== (int)$this->key) {
+					$other->cancelled_here = true;
 					$stripe_helper->apply_subscription_to_order_item($other, $now);
 				}
 			}
@@ -670,13 +933,12 @@ function get_order() {
 	}
 
 	/**
-	 * What a subscription costs, as a person reads it: the site's currency and
+	 * What a subscription costs, as a person reads it (plain text): the site's currency and
 	 * the plan's own period ('$29.99/year'). No period when the version is gone
 	 * or is not a subscription, rather than a guessed '/month'.
 	 */
 	function subscription_price_label(): string {
-		$symbol = CurrencyHelper::symbol(Globalvars::get_instance()->get_setting('site_currency')) ?? '$';
-		$label = $symbol . number_format((float)$this->get('odi_price'), 2);
+		$label = CurrencyHelper::money_text($this->get('odi_price'), Globalvars::get_instance()->get_setting('site_currency'));
 		$version_id = (int)$this->get('odi_prv_product_version_id');
 		if ($version_id) {
 			$version = new ProductVersion($version_id, TRUE);
@@ -731,8 +993,13 @@ function get_order() {
 			return true; // Non-subscription items are always "active"
 		}
 
+		// One bought for nothing has no period and no provider to ask
+		if ($this->is_free_subscription()) {
+			return !$this->subscription_has_ended();
+		}
+
 		// Check if period has ended
-		$period_end = strtotime($this->get('odi_subscription_period_end'));
+		$period_end = strtotime((string)$this->get('odi_subscription_period_end'));
 
 		if ($period_end < time()) {
 			// Period has passed - sync with the billing provider
@@ -744,7 +1011,7 @@ function get_order() {
 				} elseif ($source === 'play_store') {
 					require_once(PathHelper::getIncludePath('plugins/store/includes/GooglePlayHelper.php'));
 					GooglePlayHelper::update_subscription_in_order_item($this);
-				} else {
+				} elseif ($source === 'stripe') {
 					require_once(PathHelper::getIncludePath('plugins/store/includes/StripeHelper.php'));
 					$stripe_helper = new StripeHelper();
 
@@ -752,7 +1019,8 @@ function get_order() {
 					$stripe_helper->update_subscription_in_order_item($this);
 				}
 
-				// Check status after update
+				// The state after it. A PayPal line's is kept by PayPal's
+				// events and the nightly check, and is read as stored.
 				$status = $this->get('odi_subscription_status');
 				return in_array($status, ['active', 'trialing', 'grace_period']);
 
@@ -890,6 +1158,15 @@ class MultiOrderItem extends SystemMultiBase {
 			$filters['odi_is_subscription'] = SqlCondition::bind(
 				'= TRUE AND odi_status = ? AND (odi_subscription_cancelled_time IS NULL OR odi_subscription_cancelled_time > now())',
 				OrderItem::STATUS_PAID);
+		}
+
+		// A cancel date that passed in the last 30 days while the stored state
+		// still says the subscription runs: nothing recorded that it ended.
+		if (!empty($this->options['is_lapsed_subscription'])) {
+			$filters['odi_is_subscription'] = SqlCondition::bind(
+				"= TRUE AND odi_status = ? AND odi_subscription_cancelled_time BETWEEN now() - interval '30 days' AND now()",
+				OrderItem::STATUS_PAID);
+			$filters['odi_subscription_status'] = SqlCondition::bind('NOT IN (?)', OrderItem::ENDED_STATES);
 		}
 
 		// Lines whose product grants a subscription tier: a tier's own

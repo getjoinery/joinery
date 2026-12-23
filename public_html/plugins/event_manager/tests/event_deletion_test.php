@@ -42,7 +42,7 @@ $db = DbConnector::get_instance()->get_db_link();
 /** An event, registered for teardown in case the delete under test never runs. */
 function ed_make_event($name) {
 	$event = new Event(NULL);
-	$event->set('evt_name', 'HarnessTest ' . $name . ' ' . bin2hex(random_bytes(3)));
+	$event->set('evt_name', harness_fixture_name($name . ' ' . bin2hex(random_bytes(3))));
 	$event->set('evt_start_time', gmdate('Y-m-d H:i:s', time() + 86400));
 	$event->set('evt_end_time', gmdate('Y-m-d H:i:s', time() + 90000));
 	$event->set('evt_status', Event::STATUS_ACTIVE);

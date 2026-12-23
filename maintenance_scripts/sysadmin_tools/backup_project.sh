@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 
 # backup_project.sh - Complete project backup script
+# Version: 2.16.0 - a site's archive always holds its database: the one its config names, asked for by its exact
+#   name; a PostgreSQL that does not answer, or has no such database, fails the run. A project with no config
+#   no longer ends the run without a word
 # Version: 2.15.0 - an --output-dir inside the site is refused unless backups leave that folder out; a failed run
 #   removes its half-written archive
 # Version: 2.14.1 - backup_info.txt: the steps run as written (open is given --archive, the dump's own name, its key)
@@ -547,17 +550,18 @@ if [ ! -f "$BACKUP_DB_SCRIPT" ]; then
     exit 1
 fi
 
+CONFIG_FILE="${PROJECT_DIR}/config/Globalvars_site.php"
+CONFIG_READER="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../install_tools/_config_value.php"
+
 # Load database password from config if not already set
 if [ -z "${PGPASSWORD:-}" ]; then
-    CONFIG_FILE="${PROJECT_DIR}/config/Globalvars_site.php"
-    CONFIG_READER="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../install_tools/_config_value.php"
     # A site on its own database role (site_db_role.sh) is dumped as that role
     # with the pair its config holds, and the pair is handed down to
     # backup_database.sh as PGUSER/PGPASSWORD; the scheduled backup runs as
     # www-data, which can read the site's config. Otherwise postgres: root
     # signs in by peer, or on a machine not switched over yet with the password
     # it had (_pg_admin.sh). The literals are read as PHP reads them.
-    CONFIG_DB_USER="$( [ -f "$CONFIG_FILE" ] && php "$CONFIG_READER" "$CONFIG_FILE" dbusername 2>/dev/null )"
+    CONFIG_DB_USER="$( [ -f "$CONFIG_FILE" ] && php "$CONFIG_READER" "$CONFIG_FILE" dbusername 2>/dev/null || true )"
     if [[ "$CONFIG_DB_USER" =~ ^joinery_[a-z0-9_]+$ ]]; then
         PGUSER="$CONFIG_DB_USER"
         PGPASSWORD="$(php "$CONFIG_READER" "$CONFIG_FILE" dbpassword 2>/dev/null)"
@@ -569,10 +573,31 @@ if [ -z "${PGPASSWORD:-}" ]; then
     fi
 fi
 
-# Check if database exists
-# As the pair this run holds (the site's own role, or postgres), against the
-# postgres database: a role has no database of its own name to open by default.
-DB_EXISTS=$(psql -U "${PGUSER:-postgres}" -d postgres -lqt 2>/dev/null | cut -d \| -f 1 | grep -qw "$PROJECT_NAME" && echo "yes" || echo "no")
+# The site's database is the one its config names. A project with no config is
+# not a site: its database, if it has one, carries its name.
+DB_NAME="$( [ -f "$CONFIG_FILE" ] && php "$CONFIG_READER" "$CONFIG_FILE" dbname 2>/dev/null || true )"
+DB_NAME="${DB_NAME:-$PROJECT_NAME}"
+
+# Asked as the pair this run holds (the site's own role, or postgres), against
+# the postgres database: a role has no database of its own name to open by
+# default. No answer is not "no database": an archive without the site's
+# database is no backup of the site, so only a project that is not a site may
+# have none. What psql says beside the answer (a collation warning, on every
+# connection after a system upgrade) is no part of it.
+DB_ERRORS="${TEMP_DIR}/.db_errors"
+if [ ! -f "$CONFIG_FILE" ] && ! command -v psql >/dev/null 2>&1; then
+    DB_EXISTS=no
+elif DB_ANSWER=$(printf "SELECT 'found ' || count(*) FROM pg_database WHERE datname = :'db'" \
+        | psql -X -q -tA -v ON_ERROR_STOP=1 -v db="$DB_NAME" -U "${PGUSER:-postgres}" -d postgres 2>"$DB_ERRORS"); then
+    [ "$DB_ANSWER" = "found 1" ] && DB_EXISTS=yes || DB_EXISTS=no
+else
+    print_error "PostgreSQL did not say whether database '$DB_NAME' exists, so nothing is backed up: $(tail -1 "$DB_ERRORS" 2>/dev/null)"
+    exit 1
+fi
+if [ "$DB_EXISTS" = no ] && [ -f "$CONFIG_FILE" ]; then
+    print_error "Database '$DB_NAME', which $CONFIG_FILE names, does not exist. A backup of the site needs it."
+    exit 1
+fi
 
 if [ "$DB_EXISTS" = "yes" ]; then
     # Run backup_database.sh in the temp directory
@@ -596,7 +621,7 @@ if [ "$DB_EXISTS" = "yes" ]; then
         fi
     fi
 
-    if bash "$BACKUP_DB_SCRIPT" "${BACKUP_ARGS[@]}" "$PROJECT_NAME"; then
+    if bash "$BACKUP_DB_SCRIPT" "${BACKUP_ARGS[@]}" "$DB_NAME"; then
         print_success "Database backup completed"
     else
         print_error "Database backup failed"
@@ -606,7 +631,7 @@ if [ "$DB_EXISTS" = "yes" ]; then
     # Return to original directory
     cd "$BACKUP_DIR"
 else
-    print_warning "Database '$PROJECT_NAME' not found, skipping database backup"
+    print_warning "Database '$DB_NAME' not found, skipping database backup"
     echo "NO_DATABASE_FOUND" > "${TEMP_DIR}/${BACKUP_NAME}/NO_DATABASE.txt"
 fi
 
@@ -786,9 +811,9 @@ Restoration Instructions:
    openssl enc -aes-256-cbc -d -pbkdf2 -pass file:/tmp/k -in $FINAL_ARCHIVE | tar -xz
    cd $BACKUP_NAME"; else echo "Extract archive: tar -xzf $FINAL_ARCHIVE && cd $BACKUP_NAME"; fi)
 2. $(if [ -z "$DUMP_FILE" ]; then echo "No database is included."; elif [ "$ENCRYPT_DB" = true ]; then echo "Restore the database into an empty one. The dump is encrypted again inside the archive, with the same key:
-   openssl enc -aes-256-cbc -d -pbkdf2 -pass file:/tmp/k -in $DUMP_FILE | gunzip | psql -U postgres -d $PROJECT_NAME
+   openssl enc -aes-256-cbc -d -pbkdf2 -pass file:/tmp/k -in $DUMP_FILE | gunzip | psql -U postgres -d $DB_NAME
    Then shred /tmp/k."; else echo "Restore the database into an empty one:
-   gunzip -c $DUMP_FILE | psql -U postgres -d $PROJECT_NAME"; fi)
+   gunzip -c $DUMP_FILE | psql -U postgres -d $DB_NAME"; fi)
 3. Restore project files: rsync -a project_files/ /var/www/html/$PROJECT_NAME/
 $(if [ -n "$VHOST_FILE" ]; then echo "4. Restore Apache config: cp apache_config/$(basename "$VHOST_FILE") /etc/apache2/sites-available/
 5. Enable site: a2ensite $PROJECT_NAME

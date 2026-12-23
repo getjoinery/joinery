@@ -20,6 +20,7 @@
  * the target row (bkt_hidden_sweep), so every pruner can call this on every
  * pass and it costs a lookup until the folder is due.
  *
+ * @version 1.3 - last_problem(): what the last sweep of a folder could not do, for a pass that did not repeat it
  * @version 1.2 - $replaced_too: a file store's folder also loses the older copies of live keys a put replaced
  * @version 1.1 - $test_hooks['run']: a test's offload tick sweeps no real file store
  * @version 1.0
@@ -127,6 +128,11 @@ class HiddenVersionSweep {
 		}
 		self::record($target, $prefix, $now, $out);
 		return $out;
+	}
+
+	/** What the last sweep of a folder could not do, '' when it finished or there was none. */
+	public static function last_problem(BackupTarget $target, string $prefix): string {
+		return (string)(self::state($target)[ltrim($prefix, '/')]['problem'] ?? '');
 	}
 
 	/** One line for a pass's message, or '' when a sweep did nothing worth saying. */

@@ -1,9 +1,10 @@
 /*
  * /admin/admin_plugins: Run setup again and Run removal again queue the
- * plugin's host installer or remover as a root request, and the setup badges
+ * plugin's host installer or its removal as a root request, and the setup badges
  * are filled from plugin_provisioning_check. #admin-plugins-config says
  * whether this admin may run the installer.
  *
+ * @version 1.1 - Run removal again is for a plugin with no host remover too
  * @version 1.0
  */
 // Run setup again: queue the plugin's host installer as a root request, then
@@ -25,8 +26,8 @@ document.addEventListener('click', function(e) {
             JoineryModal.alert('Could not queue the setup run' + (err && err.message ? ': ' + err.message : '.'));
         });
 });
-// Run removal again: queue the uninstalled plugin's host remover (and then its
-// file removal) as a root request, then show that request's panel.
+// Run removal again: queue the uninstalled plugin's removal (its host remover,
+// if it declares one, then its files) as a root request, then show its panel.
 document.addEventListener('click', function(e) {
     var button = e.target.closest('[data-run-remover]');
     if (!button) { return; }

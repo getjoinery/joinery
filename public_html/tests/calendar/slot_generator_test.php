@@ -114,4 +114,23 @@ $p['range_end_utc'] = '2026-11-02 12:00:00';
 $slots = SlotGenerator::generate($p);
 ok('fall-back window yields slots without error', count($slots) >= 3);
 
+section('A window that ends at midnight (24:00:00)');
+foreach ([
+    'an ordinary day'                         => ['America/New_York', '2026-12-10', ['2026-12-11 03:00:00', '2026-12-11 04:00:00']],
+    'the day clocks go forward'               => ['America/New_York', '2026-03-08', ['2026-03-09 02:00:00', '2026-03-09 03:00:00']],
+    'the day clocks go back'                  => ['America/New_York', '2026-11-01', ['2026-11-02 03:00:00', '2026-11-02 04:00:00']],
+    'a day whose midnight clocks jump over'   => ['America/Santiago', '2026-09-05', ['2026-09-06 02:00:00', '2026-09-06 03:00:00']],
+] as $what => $case) {
+    $day = ['timezone' => $case[0], 'windows' => [['day_of_week' => (int)date('w', strtotime($case[1])), 'start' => '22:00:00', 'end' => '24:00:00']],
+        'overrides' => [], 'busy' => [], 'range_start_utc' => $case[1] . ' 00:00:00', 'range_end_utc' => date('Y-m-d', strtotime($case[1] . ' +1 day')) . ' 12:00:00',
+        'duration_minutes' => 60, 'increment_minutes' => 60, 'now_utc' => '2026-01-01 00:00:00'];
+    ok("$what offers its last hour", starts(SlotGenerator::generate($day)) === $case[2]);
+}
+$day['timezone'] = 'America/New_York';
+$day['windows'] = [['day_of_week' => 5, 'start' => '23:00:00', 'end' => '24:00:00'], ['day_of_week' => 6, 'start' => '00:00:00', 'end' => '01:00:00']];
+$day['range_start_utc'] = '2026-12-11 12:00:00';
+$day['range_end_utc'] = '2026-12-12 12:00:00';
+$day['duration_minutes'] = 120;
+ok('two windows that meet at midnight are one span', starts(SlotGenerator::generate($day)) === ['2026-12-12 04:00:00']);
+
 harness_finish();

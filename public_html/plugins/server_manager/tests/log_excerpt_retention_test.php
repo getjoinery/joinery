@@ -14,6 +14,7 @@
  *
  * Run: php plugins/server_manager/tests/log_excerpt_retention_test.php
  *
+ * @version 1.1 - its rows are named by harness_fixture_name(), so another run leaves them alone while this one lives
  * @version 1.0
  */
 
@@ -23,7 +24,7 @@ harness_boot();
 function ler_node() {
 	$node = new ManagedNode(NULL);
 	$suffix = bin2hex(random_bytes(3));
-	$node->set('mgn_name', 'HarnessTest LER ' . $suffix);
+	$node->set('mgn_name', harness_fixture_name('LER ' . $suffix));
 	$node->set('mgn_slug', 'harnessler-' . $suffix);
 	$node->set('mgn_host', '192.0.2.30');
 	$node->set('mgn_ssh_user', 'root');

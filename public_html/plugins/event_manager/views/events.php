@@ -131,7 +131,7 @@ $page->public_header([
 
                                     if ($evt_start_time && $evt_start_time > $now_utc) {
                                         if ($is_virtual) {
-                                            $date_str = date('M j, Y', strtotime($evt_start_time));
+                                            $date_str = LibraryFunctions::convert_time($evt_start_time, 'UTC', $event->evt_timezone ?: 'America/New_York', 'M j, Y');
                                         } else {
                                             $date_str = $event->get_event_start_time($tz, 'M j, Y');
                                         }

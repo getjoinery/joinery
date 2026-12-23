@@ -21,6 +21,7 @@ require_once(PathHelper::getIncludePath('includes/LibraryFunctions.php'));
  * The subject is always the acting user. Nothing in the input can aim the
  * entry at anyone else's calendar.
  *
+ * @version 1.5 - a time zone by an old name is taken, not swapped for the owner's
  * @version 1.4 - proposalFields(): the card as labelled fields; the whole
  *   note behind a 'more', the link on one line the owner can expand
  * @version 1.3 - a Fortress source email is named, never read
@@ -101,17 +102,15 @@ class CreateCalendarEntryTool implements RecipeToolInterface, QueueableToolInter
     private static function whenLine(array $input, ?int $owner_id): string {
         $start = trim((string)($input['start_local'] ?? ''));
         $end   = trim((string)($input['end_local'] ?? ''));
-        $event_tz = trim((string)($input['timezone'] ?? ''));
-        $valid = function (string $tz): bool {
-            return $tz !== '' && in_array($tz, DateTimeZone::listIdentifiers(), true);
-        };
+        $known_tz = LibraryFunctions::time_zone_name($input['timezone'] ?? '');
+        $event_tz = $known_tz ?: trim((string)($input['timezone'] ?? ''));
         if (!preg_match('/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/', $start)) {
             // Malformed input still renders literally — the card never hides
             // what would be attempted.
             return 'When: ' . ProposedActionFacts::scalar($start)
                 . ($event_tz !== '' ? ' ' . ProposedActionFacts::scalar($event_tz) : '');
         }
-        if (!$valid($event_tz)) $event_tz = self::ownerTimezone($owner_id);
+        if ($known_tz === '') $event_tz = self::ownerTimezone($owner_id);
         if (!empty($input['all_day'])) {
             return self::dayLabel($start, $event_tz, $event_tz) . ' · all day';
         }
@@ -163,11 +162,10 @@ class CreateCalendarEntryTool implements RecipeToolInterface, QueueableToolInter
     private static function ownerTimezone(?int $owner_id): string {
         if ($owner_id !== null && $owner_id > 0) {
             $user = new User($owner_id, TRUE);
-            $tz = (string)$user->get('usr_timezone');
-            if (in_array($tz, DateTimeZone::listIdentifiers(), true)) return $tz;
+            $tz = LibraryFunctions::time_zone_name($user->get('usr_timezone'));
+            if ($tz !== '') return $tz;
         }
-        $tz = (string)(Globalvars::get_instance()->get_setting('default_timezone') ?: '');
-        return in_array($tz, DateTimeZone::listIdentifiers(), true) ? $tz : 'UTC';
+        return LibraryFunctions::time_zone_name(Globalvars::get_instance()->get_setting('default_timezone')) ?: 'UTC';
     }
 
     /**
@@ -262,8 +260,8 @@ class CreateCalendarEntryTool implements RecipeToolInterface, QueueableToolInter
         $end_local   = isset($input['end_local']) && trim((string)$input['end_local']) !== ''
             ? trim((string)$input['end_local']) : null;
         $all_day     = !empty($input['all_day']);
-        $tz          = trim((string)($input['timezone'] ?? ''));
-        if (!in_array($tz, DateTimeZone::listIdentifiers(), true)) {
+        $tz          = LibraryFunctions::time_zone_name($input['timezone'] ?? '');
+        if ($tz === '') {
             $tz = $ctx->ownerTimezone();
         }
         if ($end_local === null && !$all_day && $start_local !== '') {

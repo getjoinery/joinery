@@ -7,6 +7,7 @@
  * through the record endpoints (docs/api.md § Scoped machine keys). A key's
  * scope is fixed when it is made; changing it means a new key.
  *
+ * @version 1.5 - emptying the start or expires date clears it; a date with no hour is refused with a message
  * @version 1.4 - a key name longer than the column holds is refused with a message
  * @version 1.3 - the plain secret is declared before the new-key branch sets it
  * @version 1.2 - an action's level is read through Access::allows(), so class:verb levels count
@@ -79,6 +80,11 @@ function admin_api_key_edit_logic(array $input): LogicResult {
 			return LogicResult::error('Key name: ' . ApiKey::NAME_MAX . ' characters at most. Nothing was saved.', $page_vars);
 		}
 
+		$times = array(
+			'apk_start_time'   => FormWriterV2Base::read_datetimeinput($input, 'apk_start_time', 'Key start time'),
+			'apk_expires_time' => FormWriterV2Base::read_datetimeinput($input, 'apk_expires_time', 'Key expires time'),
+		);
+
 		$editable_fields = array('apk_name', 'apk_is_active', 'apk_ip_restriction');
 		if (!$scoped) {
 			$editable_fields[] = 'apk_permission';
@@ -91,15 +97,13 @@ function admin_api_key_edit_logic(array $input): LogicResult {
 			}
 		}
 
-		// Process datetime fields using FormWriter V2 helper
-		$start_time = FormWriterV2Base::process_datetimeinput($input, 'apk_start_time', true);
-		if($start_time !== NULL){
-			$api_key->set('apk_start_time', $start_time);
-		}
-
-		$expires_time = FormWriterV2Base::process_datetimeinput($input, 'apk_expires_time', true);
-		if($expires_time !== NULL){
-			$api_key->set('apk_expires_time', $expires_time);
+		foreach ($times as $field => $time) {
+			if ($time['error'] !== '') {
+				return LogicResult::error($time['error'] . ' Nothing was saved.', $page_vars);
+			}
+			if ($time['sent']) {
+				$api_key->set($field, $time['value']);
+			}
 		}
 
 		if ($scoped) {

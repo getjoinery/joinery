@@ -1,5 +1,19 @@
 /*
  * Mailbox Reader — vanilla-JS Gmail-style inbox over the scoped AJAX endpoints.
+ * @version 3.27 - a conversation that loads late takes nothing over: another conversation, a draft or a list opened
+ *   meanwhile stays, and so does a message begun while it loaded (B527)
+ * @version 3.26 - a draft being opened is shown only while it is still what the writer went to: a compose, a conversation
+ *   or another draft opened meanwhile stays as it is (B517)
+ * @version 3.25 - a send belongs to the compose it was pressed in: whatever is opened after, that message goes, whole,
+ *   and nothing else (B497); its end closes, clears and reports in its own compose alone, and one that fails with no
+ *   compose left is a draft and says so (B498); a sealed draft's save goes on past a file that is refused (B501)
+ * @version 3.24 - leaving a compose (closing it, opening another) saves what was written while an earlier save was
+ *   still running, each file once, and one hidden by opening a conversation goes on being saved (B482); a draft
+ *   discarded during its first save is deleted when that ends (B483)
+ * @version 3.23 - a draft's words are saved before its files, each file in a save of its own, and a save that is
+ *   refused says so in the compose; a pasted image over a limit is refused at once, as an attached file is (B434)
+ * @version 3.22 - an open conversation's heading follows its messages when the vault locks or opens, and a sealed one offers no reply
+ * @version 3.21 - MailboxReader.refreshMail(): the list and the unread numbers, for mail this device filed or moved
  * @version 3.20 - the list refresh made when background work finishes asks as background, so it does not keep the unlock window open
  * @version 3.19 - a list row whose shown message you sent names who it went to ("To: Ana, Bob") in place of your own name
  * @version 3.18 - the correspondent panel draws what other plugins record about a member from the answer's sections
@@ -910,8 +924,11 @@
 	// A soft refresh of the list — selection kept — for a page component that
 	// changed what a row shows (a summary the owner's own model just wrote).
 	function refreshList() { listLoad(true, true); }
+	// The same, with the unread numbers beside the mailboxes: for a component
+	// that filed new mail or moved some (mailbox_fortress.js).
+	function refreshMail() { refreshMailboxes(); refreshList(); }
 	window.MailboxReader = { currentAddress: currentMailboxAddress, currentIsFortress: currentMailboxIsFortress,
-		refreshList: refreshList };
+		refreshList: refreshList, refreshMail: refreshMail };
 
 	// ---- setup banner ----
 	// The Setup tab's own verdict for the open mailbox, fetched once per mailbox
@@ -1792,7 +1809,7 @@
 		// Subject + snippet share one clipped line: "Subject — preview text…".
 		var mid = el('div', 'mbx-thread-mid');
 		var subj = el('span', 'mbx-thread-subject',
-			t.subject || (t.fortress_placeholder ? 'Encrypted message' : '(no subject)'));
+			threadSubject(t));
 		mid.appendChild(subj);
 		if (t.msg_count > 1) {
 			mid.appendChild(el('span', 'mbx-thread-count', String(t.msg_count)));
@@ -1841,6 +1858,10 @@
 	}
 
 	// ---- reading pane (right) ----
+	// Raised whenever the reading pane is given something else to show: a load
+	// still on its way then has nowhere to go.
+	var threadLoad = 0;
+
 	function openThread(t, rowEl) {
 		enterHistory('mbxReading');   // give Back something to return to
 		state.threadKey = t.thread_key;
@@ -1863,7 +1884,12 @@
 			// A discarded conversation is invisible to the read scope, so the Trash
 			// view has to say which scope it is asking under.
 			+ (state.trashView ? '&trash=1' : '');
+		// The load is for this click: a conversation, a draft or a list opened after
+		// it has the pane, and keeps it.
+		var load = ++threadLoad;
+		var wanted = function () { return load === threadLoad && state.threadKey === t.thread_key; };
 		apiGet(url).then(fortressThread).then(function (data) {
+			if (!wanted()) return;
 			// Track the thread's locked state so content actions within it (e.g. an
 			// attachment download) can prompt one-tap unlock first (§ 4.1).
 			state.threadLocked = !!data.locked;
@@ -1882,7 +1908,7 @@
 				btn.type = 'button';
 				btn.addEventListener('click', async function () {
 					btn.disabled = true;
-					if (await unlockVault()) { openThread(t, rowEl); }
+					if (await unlockVault()) { refreshMail(); if (wanted()) openThread(t, rowEl); }
 					else { btn.disabled = false; }
 				});
 				banner.appendChild(btn);
@@ -1890,7 +1916,7 @@
 			}
 			markShownRead(t, data.messages || []);
 		}).catch(function (err) {
-			if (readBudgetPaused(err)) { return; }
+			if (!wanted() || readBudgetPaused(err)) { return; }
 			// A conversation that would not open says so in the reading pane; the
 			// list beside it keeps its rows.
 			var pane = $('#mbx-thread');
@@ -1944,11 +1970,29 @@
 		return { folders: hit.folders || [], exclusive: !!hit.folders_exclusive };
 	}
 
+	// The heading and a reply's subject are the newest message's, as the list
+	// shows it, taken from what was just loaded: the row it was opened from may
+	// have been drawn before the vault opened, or before it locked.
+	function takeSubject(t, messages) {
+		var newest = messages.filter(function (m) { return String(m.id) === String(t.latest_id); })[0]
+			|| messages[messages.length - 1];
+		if (!newest) return;
+		t.fortress_placeholder = !!newest.fortress_placeholder;
+		t.subject = newest.fortress_placeholder ? '' : (newest.subject || '');
+	}
+
+	function threadSubject(t) {
+		return t.subject || (t.fortress_placeholder ? 'Encrypted message' : '(no subject)');
+	}
+
 	function renderThread(t, messages, threadFolders) {
 		state.messages = messages || [];
+		takeSubject(t, state.messages);
 		state.threadFolders = threadFolders || [];
 		var pane = $('#mbx-thread');
-		parkCompose();        // move the compose box out before clearing the pane
+		// Move the compose box out before clearing the pane. One opened while the
+		// conversation loaded is out of it already, and stays open where it is.
+		if (composeHidden()) parkCompose();
 		pane.innerHTML = '';
 
 		var header = el('div', 'mbx-thread-header');
@@ -1964,7 +2008,7 @@
 		// A star is the one thing here you set ON a conversation rather than do to
 		// it, so it sits apart from the row of actions below.
 		var titleRow = el('div', 'mbx-thread-title');
-		titleRow.appendChild(el('h1', null, t.subject || '(no subject)'));
+		titleRow.appendChild(el('h1', null, threadSubject(t)));
 		if (!state.trashView) { titleRow.appendChild(threadStarBtn(t)); }
 		header.appendChild(titleRow);
 
@@ -2070,6 +2114,7 @@
 		var latest = lastInboundOrLast(messages);
 		if (latest && canReplyTo(latest)) {
 			var chips = el('div', 'mbx-reply-actions');
+			chips.hidden = !composeHidden();
 			chips.appendChild(replyChip('↩ Reply', function () { openCompose('reply', t, latest); }));
 			chips.appendChild(replyChip('↩ Reply All', function () { openCompose('reply_all', t, latest); }));
 			chips.appendChild(replyChip('↪ Forward', function () { openCompose('forward', t, latest); }));
@@ -2079,16 +2124,17 @@
 		// Move the single (hidden) compose box to the bottom of this conversation,
 		// so it opens inline beneath the chips like Gmail.
 		var compose = document.getElementById('mbx-compose');
-		if (compose) { compose.hidden = true; pane.appendChild(compose); }
+		if (compose && composeHidden()) { pane.appendChild(compose); }
 	}
 
 	// Whether a message can be answered from here: only in a real mailbox (not
 	// the superadmin "Unmatched" view). An end-to-end message is quoted from what
 	// this browser opened (specs/client_custody_mail.md § R6), so one not opened
 	// here — the vault shut, or still waiting to be opened — offers no reply
-	// until it is.
+	// until it is. Nor does a sealed conversation: its sender and words are
+	// placeholders, and a reply would be addressed to one.
 	function canReplyTo(m) {
-		return !!m && m.alias_id != null && !m.fortress_placeholder;
+		return !!m && m.alias_id != null && !m.fortress_placeholder && !state.threadLocked;
 	}
 
 	// The message blocks alone — what the Trash view renders. No reply/forward
@@ -3835,25 +3881,28 @@
 	// goes missing from the message.
 	var refusedFiles = [];
 
-	function addFiles(list) {
+	// Why one more file of `size` bytes cannot go on this message, or ''. What it
+	// holds is counted as the server counts it: a pasted image is a file too.
+	function whyRefused(size) {
 		var maxFiles = CFG.maxFiles || 10;
 		var maxFileBytes = CFG.maxFileBytes || 10485760;
 		var maxTotalBytes = CFG.maxTotalBytes || 26214400;
-		var saved = state.draftAttachments || [];
-		var count = pendingFiles.length + saved.length;
-		var total = pendingFiles.reduce(function (sum, f) { return sum + f.size; }, 0)
-			+ saved.reduce(function (sum, a) { return sum + (Number(a.size_bytes) || 0); }, 0);
+		var sizes = pendingFiles.map(function (f) { return f.size; })
+			.concat((state.draftAttachments || []).map(function (a) { return Number(a.size_bytes) || 0; }))
+			.concat(shownImages().map(function (im) { return im.file ? im.file.size : 0; }));
+		if (sizes.length >= maxFiles) return 'a message takes up to ' + maxFiles + ' files';
+		if (size > maxFileBytes) return 'over the ' + fmtBytes(maxFileBytes) + ' per-file limit';
+		if (sizes.reduce(function (sum, n) { return sum + n; }, size) > maxTotalBytes) {
+			return 'it takes the attachments over the ' + fmtBytes(maxTotalBytes) + ' total limit';
+		}
+		return '';
+	}
 
+	function addFiles(list) {
 		for (var i = 0; i < list.length; i++) {
-			var f = list[i];
-			var why = '';
-			if (count >= maxFiles) why = 'a message takes up to ' + maxFiles + ' files';
-			else if (f.size > maxFileBytes) why = 'over the ' + fmtBytes(maxFileBytes) + ' per-file limit';
-			else if (total + f.size > maxTotalBytes) why = 'it takes the attachments over the ' + fmtBytes(maxTotalBytes) + ' total limit';
-			if (why) { refusedFiles.push({ name: f.name, why: why }); continue; }
-			total += f.size;
-			count++;
-			pendingFiles.push(f);
+			var why = whyRefused(list[i].size);
+			if (why) refusedFiles.push({ name: list[i].name, why: why });
+			else pendingFiles.push(list[i]);
 		}
 		renderAttachStrip();
 		markDraftDirty();
@@ -3879,6 +3928,14 @@
 	var inlineSeq = 0;
 
 	function richEl() { return document.getElementById('mbx_body_rich'); }
+
+	// The inline images the body still shows; one the writer deleted is not part
+	// of the message (and is again if an undo brings it back).
+	function shownImages() {
+		if (!inlineImages.length) return [];
+		var html = composerHtml();
+		return inlineImages.filter(function (im) { return html.indexOf('cid:' + im.localId) !== -1; });
+	}
 
 	function updateRichPlaceholder() {
 		var r = richEl();
@@ -4179,6 +4236,12 @@
 
 	function insertInlineImage(file) {
 		if (!file || file.type.indexOf('image/') !== 0) return;
+		var why = whyRefused(file.size);
+		if (why) {
+			refusedFiles.push({ name: file.name || 'Pasted image', why: why });
+			renderAttachStrip();
+			return;
+		}
 		var localId = 'inl' + (++inlineSeq) + Math.random().toString(36).slice(2, 6);
 		// Unique filename so the server matches this upload to its manifest entry.
 		var uniqueName = localId + '-' + (file.name || 'image.png').replace(/[^A-Za-z0-9._-]/g, '_');
@@ -5275,6 +5338,7 @@
 	}
 
 	function openCompose(mode, t, source) {
+		saveOnLeaving();   // a compose already open gives its place
 		var titles = { reply: 'Reply', reply_all: 'Reply All', forward: 'Forward' };
 		$('#mbx-compose-title').textContent = titles[mode] || 'Reply';
 		hideComposeError();
@@ -5361,6 +5425,7 @@
 		var chips = document.querySelector('.mbx-reply-actions');
 		if (chips) chips.hidden = true;
 		var compose = $('#mbx-compose');
+		$('#mbx-thread').appendChild(compose);   // under the conversation it answers
 		compose.hidden = false;
 		compose.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 		document.getElementById('mbx_to').focus();
@@ -5391,6 +5456,7 @@
 	// selector — always shown in this mode (even with a single grant, as a plain
 	// statement of the sending address, per the new-message compose spec).
 	function openComposeNew() {
+		saveOnLeaving();   // a compose already open gives its place
 		$('#mbx-compose-title').textContent = 'New message';
 		setComposeContext('');
 		hideComposeError();
@@ -5439,12 +5505,26 @@
 		return state.draftAlias != null ? String(state.draftAlias) : '';
 	}
 
+	// The files of this compose that no save has stored yet: the attached ones, and
+	// each pasted image the body shows. A stored one is never sent again: the server
+	// holds its bytes and embeds it from there on send.
+	function unsavedParts() {
+		return pendingFiles.map(function (f) { return { file: f, image: null }; })
+			.concat(shownImages().filter(function (im) { return !im.saved; })
+				.map(function (im) { return { file: im.file, image: im }; }));
+	}
+
+	function appendParts(body, parts) {
+		var manifest = {};
+		parts.forEach(function (p) {
+			body.append('attachments[]', p.file, p.file.name);
+			if (p.image) manifest[p.image.localId] = p.file.name;
+		});
+		if (Object.keys(manifest).length) body.append('inline_manifest', JSON.stringify(manifest));
+	}
+
 	// The shared compose payload (used by both autosave → draft_save and submit → send).
-	// includeFiles=false omits attachment bytes + the inline manifest — the fields-only
-	// shape the keepalive beforeunload save uses to stay under the ~64 KB budget (Fix 8);
-	// the bytes were already persisted by the debounced autosaves. Returns the FormData
-	// plus snapshots of exactly which pendingFiles / unsaved inlineImages were appended,
-	// so a resolving autosave can drop precisely those from the resend queue (Fix 3).
+	// includeFiles=false omits attachment bytes + the inline manifest: the words alone.
 	function buildComposeBody(includeFiles) {
 		var body = new FormData();
 		body.append('mode', document.getElementById('mbx_mode').value);
@@ -5460,24 +5540,8 @@
 		body.append('body', composerText(quote === 'original'));
 		body.append('quote', quote);
 		body.append('quote_tz', quoteTimeZone());
-		var sentFiles = [];
-		var sentInline = [];
-		if (includeFiles) {
-			pendingFiles.forEach(function (f) { body.append('attachments[]', f, f.name); sentFiles.push(f); });
-			var manifest = {};
-			inlineImages.forEach(function (im) {
-				// A saved inline image is never re-appended and never re-listed — the
-				// server already holds its bytes and re-embeds it from storage on send.
-				if (im.saved) { return; }
-				manifest[im.localId] = im.file.name;
-				body.append('attachments[]', im.file, im.file.name);
-				sentInline.push(im);
-			});
-			if (Object.keys(manifest).length) {
-				body.append('inline_manifest', JSON.stringify(manifest));
-			}
-		}
-		return { body: body, sentFiles: sentFiles, sentInline: sentInline };
+		if (includeFiles) appendParts(body, unsavedParts());
+		return body;
 	}
 
 	// True when the compose has anything worth saving (never create an empty draft).
@@ -5488,49 +5552,188 @@
 			|| composerText(true) || hasImg || pendingFiles.length);
 	}
 
+	// Counts the writer's changes, so a save knows whether any came while it ran.
+	var draftEdits = 0;
+
 	function markDraftDirty() {
 		if (composeHidden()) return;
+		draftEdits++;
+		saveSoon();
+	}
+
+	function saveSoon() {
 		state.draftDirty = true;
 		clearTimeout(draftTimer);
 		draftTimer = setTimeout(function () { autosaveDraft(false); }, 3000);
 	}
 
-	// Persist the current compose as a draft. sync=true uses a keepalive fetch for
-	// the beforeunload path (fields only, no file bytes — Fix 8). cb runs after the
-	// save resolves.
-	function autosaveDraft(sync, cb) {
-		if (!hasComposeContent() || state.draftSaving) { if (cb) cb(); return; }
+	// Saves still running, each with the draft state it writes, the compose it
+	// came from and the changes that compose had seen when it began (draftEdits).
+	// A save outlives its compose, so reopening that draft waits for it: two
+	// composes saving one draft would each undo the other. `send` = the send this
+	// save waits for, or null (saveOnLeaving).
+	var saveChains = [];
+
+	function trackSave(d, chain, edits, send) {
+		var entry = { d: d, gen: composeGen, edits: edits, followed: false, send: send || null, done: chain.catch(function () {}) };
+		saveChains.push(entry);
+		entry.done.then(function () { saveChains.splice(saveChains.indexOf(entry), 1); });
+		return entry;
+	}
+
+	// The save of the open compose that is still running, or null.
+	function runningSave() {
+		if (!state.draftSaving) return null;
+		return saveChains.filter(function (c) { return c.gen === composeGen; }).pop() || null;
+	}
+
+	// The compose is about to be closed or to give its place to another one: what
+	// it holds goes to its own draft. Call it while the fields still hold it. One
+	// that is hidden but not closed (parkCompose) still has its words to save.
+	// One whose Send was pressed is the send's: it goes on without the compose,
+	// with the message as it stands here. Only if it fails is that saved, as a
+	// draft, and the writer is told, whatever is on screen by then.
+	function saveOnLeaving(cb) {
+		var send = composeSend;
+		if (!send) {
+			if (state.draftDirty && hasComposeContent()) autosaveDraft(false, cb, true);
+			return;
+		}
+		send.message = takeMessage();
+		autosaveDraft(false, function (saved) {
+			if (cb) cb();
+			if (send.error) alert('Not sent: ' + send.error + (saved ? ' The message is in Drafts.' : ''));
+		}, true);
+	}
+
+	// A save of the open compose has ended; `whole` = it kept everything the
+	// compose held when it began. What was written while it ran is saved next:
+	// its own timer may have found this one running.
+	function saveEnded(edits, whole) {
+		state.draftSaving = false;
+		state.draftDirty = !whole;
+		if (edits !== draftEdits) saveSoon();
+		if (whole && draftErrorShown) hideComposeError();
+	}
+
+	// A save that kept less than the compose holds says so: nothing else would
+	// tell the writer. `open` = the compose it came from is still the one on screen.
+	function draftNotSaved(message, err, open) {
+		if (open && !composeHidden()) {
+			showComposeError(message, err);
+			draftErrorShown = true;
+		} else {
+			alert(message + ' Open it from Drafts to check what was kept.');
+		}
+	}
+
+	// Persist the current compose as a draft: the words first, then each new file
+	// in a save of its own, so a file the server refuses costs neither the words
+	// nor the other files. sync=true is the beforeunload save: the words alone, by
+	// a keepalive fetch (its body is capped at about 64 KB). cb runs when it is
+	// done, with whether the words were saved.
+	// Only one save of a compose runs at a time, and none beside its send.
+	// leaving=true is the last one it gets (saveOnLeaving): it follows a save still
+	// running, for what was written since that began, on the same draft and without
+	// the files that one stored; and it follows a send, saving nothing if that went.
+	// It works from its own snapshot and draft id whatever happens to the compose
+	// meanwhile (closed, another draft opened), and touches the screen only while
+	// that compose is still the one open.
+	function autosaveDraft(sync, cb, leaving) {
+		var running = runningSave();
+		var send = composeSend;
+		if (!hasComposeContent() || ((running || send) && !sync && !leaving)) { if (cb) cb(); return; }
+		// The save that runs already holds everything written so far.
+		if (running && !(send && leaving) && running.edits === draftEdits) { if (cb) running.done.then(cb); return; }
 		// An end-to-end mailbox's draft is sealed here first; on the way out of the
 		// page that is a best effort, as the sealing is asynchronous.
-		if (composeIsFortress()) { autosaveFortress(cb); return; }
-		// The compose the resolve handler is allowed to mutate (Fix 4): if the panel
-		// was reset/reopened while the save was in flight, the resolved id belongs to
-		// a compose that no longer exists — clear draftSaving but touch nothing else.
+		if (composeIsFortress()) {
+			if (running && !leaving) { if (cb) cb(); return; }
+			autosaveFortress(cb, running, leaving ? send : null);
+			return;
+		}
+		// The page is going and cannot wait for the save that runs, which may be cut
+		// off: the words go beside it, to its draft if that has an id by now.
+		var beside = !!(running && !leaving);
 		var gen = composeGen;
-		var built = buildComposeBody(!sync);
-		var body = built.body;
-		if (state.draftId) body.append('draft_id', String(state.draftId));
+		var mine = function () { return gen === composeGen && !beside; };
+		var edits = draftEdits;
+		var d = running && leaving ? running.d : { id: running ? running.d.id : state.draftId, stored: [], dropped: false };
+		var words = Array.from(buildComposeBody(false).entries());
+		var parts = sync ? [] : unsavedParts();
+		var refused = null;
 		state.draftSaving = true;
-		window.joineryApi.postForm(CFG.draftSaveUrl, body, { keepalive: !!sync }).then(function (data) {
-			if (gen !== composeGen) { if (cb) cb(); return; }   // stale — see above
-			state.draftSaving = false;
-			data = data || {};
-			if (data.draft_id) {
-				state.draftId = data.draft_id;
-				state.draftDirty = false;
-				// Drop exactly the files/inline this save persisted from the resend
-				// queue (files added mid-flight survive); the server's authoritative
-				// list replaces the saved-chip strip (Fix 3).
-				built.sentFiles.forEach(function (f) {
-					var i = pendingFiles.indexOf(f);
+		var save = function (some) {
+			var body = new FormData();
+			words.forEach(function (w) { body.append(w[0], w[1]); });
+			appendParts(body, some);
+			if (d.id) body.append('draft_id', String(d.id));
+			return window.joineryApi.postForm(CFG.draftSaveUrl, body, { keepalive: !!sync }).then(function (data) {
+				if (!data || !data.draft_id) throw new Error((data && data.message) || 'the server did not confirm it');
+				d.id = data.draft_id;
+				some.forEach(function (p) { d.stored.push(p.file); if (p.image) p.image.saved = true; });
+				if (!mine()) return;
+				state.draftId = d.id;
+				// Only what this save stored leaves the queue; the server's list
+				// replaces the saved chips.
+				some.forEach(function (p) {
+					var i = pendingFiles.indexOf(p.file);
 					if (i !== -1) pendingFiles.splice(i, 1);
 				});
-				built.sentInline.forEach(function (im) { im.saved = true; });
 				state.draftAttachments = data.attachments || [];
 				renderAttachStrip();
+			});
+		};
+		var follows = leaving && waitsFor(d, running, send);
+		var first = follows ? follows.then(function () { return d.dropped ? null : save([]); }) : save([]);
+		var chain = parts.reduce(function (before, p) {
+			return before.then(function () {
+				// Stored by the save before this one; or discarded, or taken off the
+				// message, while the others were saved.
+				if (d.stored.indexOf(p.file) !== -1 || d.dropped || (mine() && !p.image && pendingFiles.indexOf(p.file) === -1)) return;
+				return save([p]).catch(function (err) { refused = refused || { part: p, err: err }; });
+			});
+		}, first);
+		if (running && leaving) running.followed = true;
+		var entry = beside ? null : trackSave(d, chain, edits, leaving ? send : null);
+		onSaveEnd(chain, { d: d, edits: edits, entry: entry, mine: mine, sync: sync, refused: function () { return refused; } }, cb);
+	}
+
+	// What the last save of a compose waits for: its send, which itself waits for
+	// the save that runs, or that save alone. Null when nothing runs. A message
+	// that went leaves nothing to save.
+	function waitsFor(d, running, send) {
+		if (send) return send.done.then(function () { if (send.sent) d.dropped = true; });
+		return running ? running.done : null;
+	}
+
+	// The end of a save, plain or sealed. `s`: its draft state `d`, the changes it
+	// had seen (`edits`), its entry in saveChains, mine() = its compose is still the
+	// one open, refused() = the first part the server refused, {part, err}, or null.
+	function onSaveEnd(chain, s, cb) {
+		// Quiet when discarded, and when a later save takes over what this one leaves.
+		var quiet = function () { return s.d.dropped || (s.entry && s.entry.followed); };
+		chain.then(function () {
+			var refused = s.refused();
+			if (s.mine()) saveEnded(s.edits, !refused);
+			if (refused && !quiet()) {
+				draftNotSaved((refused.part.image ? 'A pasted image' : refused.part.file.name) + ' is not saved with this draft: '
+					+ ((refused.err && refused.err.message) || 'unknown error'), refused.err, s.mine());
 			}
-			if (cb) cb();
-		}).catch(function () { if (gen === composeGen) state.draftSaving = false; if (cb) cb(); });
+			if (cb) cb(true);
+		}, function (err) {
+			if (s.mine()) {
+				saveEnded(s.edits, false);
+				// The row may exist though a sealed save failed: keep its id so the
+				// next save fills it instead of starting another.
+				if (s.d.id) state.draftId = s.d.id;
+			}
+			// On the way out of the page there is nobody left to tell.
+			if (!s.sync && !quiet()) {
+				draftNotSaved('This draft could not be saved: ' + ((err && err.message) || 'unknown error'), err, s.mine());
+			}
+			if (cb) cb(false);
+		});
 	}
 
 	function resetDraftState() {
@@ -5547,8 +5750,10 @@
 		// Dropped, not wiped: a save still in flight holds it until it finishes.
 		state.fortressDraft = null;
 		// A save still in flight belongs to the compose just reset; it no longer
-		// holds this one's saves back.
+		// holds this one's saves back. Nor does a send.
 		state.draftSaving = false;
+		composeSend = null;
+		showSendButton();
 	}
 
 	// ---- end-to-end (Fortress) compose (specs/client_custody_mail.md § R6) ----
@@ -5598,43 +5803,49 @@
 		};
 	}
 
-	// Save chains still running, each with the draft state it writes. A chain
-	// outlives its compose (below), so reopening that draft waits for it: two
-	// composes saving one draft would each drop the parts the other added.
-	var fortressChains = [];
-
 	// One sealed save for the text, then one per new part, so a part that
 	// cannot be saved (a limit, a request too large) never costs the words.
 	// The chain finishes whatever happens to the compose meanwhile (closing it,
 	// opening another draft): it works from its own snapshot and its own draft
 	// state `d`, and touches the screen only while its compose is still the one
-	// open. A failure is shown: nothing else would tell the writer.
-	function autosaveFortress(cb) {
+	// open. A failure is shown: nothing else would tell the writer. `running` and
+	// `send` are what this one follows (autosaveDraft's leaving), or null.
+	function autosaveFortress(cb, running, send) {
 		if (!fortressReady()) { if (cb) cb(); return; }
 		var gen = composeGen;
 		var mine = function () { return gen === composeGen; };
 		if (!state.fortressDraft) state.fortressDraft = MailboxFortress.newDraftState();
 		var d = state.fortressDraft;
+		var edits = draftEdits;
 		var base = fortressCompose();
 		var files = pendingFiles.slice();
 		var inline = inlineImages.filter(function (im) {
 			return !im.saved && base.body_html.indexOf('cid:' + im.localId) !== -1;
 		});
+		var refused = null;
 		var steps = [{ files: [], inline: [] }];
 		files.forEach(function (f) { steps.push({ files: [f], inline: [] }); });
 		inline.forEach(function (im) { steps.push({ files: [], inline: [im] }); });
 		// The first save keeps what this compose still wants; each later one
 		// keeps everything the draft holds by then, its own additions included.
 		var firstKeep = fortressKeep();
+		var partNames = function () { return d.parts.map(function (p) { return p.mime_part; }); };
+		var known = partNames();
+		if (!running) d.stored = [];
 		state.draftSaving = true;
 		var run = function (i) {
-			if (i >= steps.length) return Promise.resolve();
+			if (i >= steps.length || d.dropped) return Promise.resolve();
+			// Stored by the save before this one.
+			var step = steps[i].files.concat(steps[i].inline.map(function (im) { return im.file; }));
+			if (step.some(function (f) { return d.stored.indexOf(f) !== -1; })) return run(i + 1);
 			var c = Object.assign({}, base, {
 				files: steps[i].files,
 				inline: steps[i].inline.map(function (im) { return { localId: im.localId, file: im.file }; }),
-				keep: i === 0 ? firstKeep : d.parts.map(function (p) { return p.mime_part; })
+				// What the save before this one added came after firstKeep was read.
+				keep: i > 0 ? partNames() : firstKeep.concat(partNames().filter(function (p) { return known.indexOf(p) === -1; }))
 			});
 			return MailboxFortress.saveDraft(d, c).then(function () {
+				step.forEach(function (f) { d.stored.push(f); });
 				steps[i].inline.forEach(function (im) {
 					var part = d.parts.filter(function (p) { return p.inline && p.content_id === im.localId; })[0];
 					if (part) { im.saved = true; im.part = part.mime_part; }
@@ -5648,31 +5859,18 @@
 					state.draftAttachments = fortressChips(d);
 					renderAttachStrip();
 				}
-				return run(i + 1);
-			});
+			}, function (err) {
+				// Without the words there is no draft to add a file to.
+				if (i === 0) throw err;
+				var image = steps[i].inline[0] || null;
+				refused = refused || { part: { file: step[0], image: image }, err: err };
+			}).then(function () { return run(i + 1); });
 		};
-		var chain = run(0);
-		var entry = { d: d, done: chain.catch(function () {}) };
-		fortressChains.push(entry);
-		entry.done.then(function () { fortressChains.splice(fortressChains.indexOf(entry), 1); });
-		chain.then(function () {
-			if (mine()) { state.draftSaving = false; state.draftDirty = false; }
-			if (cb) cb();
-		}, function (err) {
-			var message = 'This draft could not be saved: ' + ((err && err.message) || 'unknown error');
-			if (mine()) {
-				state.draftSaving = false;
-				// The row may exist though a sealed save failed: keep its id so the
-				// next save fills it instead of starting another.
-				if (d.id) state.draftId = d.id;
-				if (!composeHidden()) showComposeError(message, err);
-				else alert(message);
-			} else {
-				// Its compose is gone; the draft in Drafts is what was kept.
-				alert(message + ' Open it from Drafts to check what was kept.');
-			}
-			if (cb) cb();
-		});
+		var follows = waitsFor(d, running, send);
+		var chain = follows ? follows.then(function () { return run(0); }) : run(0);
+		if (running) running.followed = true;
+		var entry = trackSave(d, chain, edits, send);
+		onSaveEnd(chain, { d: d, edits: edits, entry: entry, mine: mine, refused: function () { return refused; } }, cb);
 	}
 
 	function fortressChips(d) {
@@ -5702,51 +5900,46 @@
 
 	/**
 	 * What a send adds for end-to-end mail: the quote of an end-to-end source
-	 * (source_open), a forward's parts, and on a Fortress draft every part it
-	 * holds opened — the server holds none of them readable. Appends to `body`.
+	 * (source_open), a forward's parts, and for a Fortress mailbox every part of
+	 * the message opened — the server holds none of them readable. `m` = the
+	 * message (takeMessage). Appends to `body`.
 	 */
-	async function addFortressSendParts(body) {
-		var fortress = composeIsFortress();
-		var mode = document.getElementById('mbx_mode').value;
+	async function addFortressSendParts(body, m) {
 		var manifest = {};
 		var src = null;
-		if (mode !== 'new') {
-			try {
-				src = await composeSource(document.getElementById('mbx_source_id').value);
-			} catch (e) {
-				// Only end-to-end mail needs the source here; a standard compose sends
-				// without it, and the server quotes what it reads itself.
-				if (fortress) throw e;
-			}
+		try {
+			src = await m.source;
+		} catch (e) {
+			// Only end-to-end mail needs the source here; a standard compose sends
+			// without it, and the server quotes what it reads itself.
+			if (m.fortress) throw e;
 		}
 		if (src && src.sealed) {
 			if (!fortressReady()) throw new Error('This page cannot open end-to-end encrypted mail.');
 			var open = MailboxFortress.sourceOpen(src);
 			if (!open) throw new Error('Unlock your vault, open the message again, then send.');
 			body.append('source_open', JSON.stringify(open));
-			if (mode === 'forward') {
+			if (body.get('mode') === 'forward') {
 				var fwd = await MailboxFortress.sourceFiles(src);
 				fwd.files.forEach(function (f) { body.append('attachments[]', f, f.name); });
 				// An edited forward's body shows none of the original's images, so its
 				// inline parts go as ordinary attachments (no Content-ID nothing names).
-				if (quoteMode() !== 'in_body') {
+				if (body.get('quote') !== 'in_body') {
 					Object.keys(fwd.inline).forEach(function (k) { manifest[k] = fwd.inline[k]; });
 				}
 			}
 		}
-		if (!fortress) return manifest;
-		// Not yet saved: as a Private send posts them.
-		pendingFiles.forEach(function (f) { body.append('attachments[]', f, f.name); });
+		if (!m.fortress) return manifest;
+		// Not on the draft when the message was taken: as a Private send posts them.
+		m.parts.forEach(function (p) { if (!p.image) body.append('attachments[]', p.file, p.file.name); });
 		// Saved on the draft: opened here and posted with the rest.
-		if (state.fortressDraft && state.fortressDraft.dek) {
-			var saved = await MailboxFortress.draftFiles(state.fortressDraft,
-				(state.draftAttachments || []).map(function (a) { return a.mime_part; }));
+		if (m.draft.dek) {
+			var saved = await MailboxFortress.draftFiles(m.draft, m.chips);
 			saved.forEach(function (f) { body.append('attachments[]', f, f.name); });
 		}
 		// Every inline image still in the body, saved or not.
-		var html = composerHtml();
-		inlineImages.forEach(function (im) {
-			if (html.indexOf('cid:' + im.localId) === -1 || !im.file) return;
+		m.images.forEach(function (im) {
+			if (!im.file) return;
 			manifest[im.localId] = im.file.name;
 			body.append('attachments[]', im.file, im.file.name);
 		});
@@ -5778,33 +5971,42 @@
 	// Open a saved draft from the Drafts list into the composer.
 	function openDraft(draftId) {
 		// A clean compose first: the one on screen must not lend this draft its
-		// id, its key, its images or a save still in flight. Its own unsaved
-		// words are saved to its own draft, as closing it would.
-		clearTimeout(draftTimer);
-		if (!composeHidden() && state.draftDirty && hasComposeContent()) autosaveDraft(false);
-		resetDraftState();
+		// id, its key, its images or a save still in flight. It is closed, its own
+		// unsaved words saved to its own draft, so nothing is written in it while
+		// this one loads.
+		closeCompose();
 		clearComposer();
 		clearPendingFiles();
-		var saving = fortressChains.filter(function (c) { return String(c.d.id) === String(draftId); })
+		// The load is for this click: whatever is opened or closed after it (each
+		// starts a compose anew, or is a conversation) has the screen, and keeps it.
+		var gen = composeGen, thread = state.threadKey;
+		var wanted = function () { return gen === composeGen && thread === state.threadKey; };
+		var saving = saveChains.filter(function (c) { return String(c.d.id) === String(draftId); })
 			.map(function (c) { return c.done; });
 		Promise.all(saving).then(function () {
-			return joineryApi.post(CFG.draftGetUrl, { draft_id: String(draftId) });
+			return wanted() ? joineryApi.post(CFG.draftGetUrl, { draft_id: String(draftId) }) : null;
 		}).then(async function (data) {
+			if (!wanted()) return;
 			data = data || {};
 			if (data.locked) {
-				if (await unlockVault()) { openDraft(draftId); }
+				if (await unlockVault() && wanted()) { openDraft(draftId); }
 				return;
 			}
 			if (!data.draft_id) { alert('This draft could not be opened.'); return; }
-			if (data.fortress) { openFortressDraft(data); return; }
+			if (data.fortress) { openFortressDraft(data, wanted); return; }
 			showDraftComposer(data);
-		}).catch(function () { alert('This draft could not be opened.'); });
+		}).catch(function () { if (wanted()) alert('This draft could not be opened.'); });
 	}
 
 	// An end-to-end draft opens here: its fields, its saved parts, its key.
-	function openFortressDraft(data) {
+	// wanted() = it is still the draft the writer went to (openDraft).
+	function openFortressDraft(data, wanted) {
 		if (!fortressReady()) { alert('This page cannot open end-to-end encrypted drafts.'); return; }
 		MailboxFortress.openDraft(data).then(function (r) {
+			if (!wanted()) {
+				r.fields.inline.forEach(function (im) { try { URL.revokeObjectURL(im.url); } catch (e) {} });
+				return;
+			}
 			showDraftComposer(r.fields);
 			state.fortressDraft = r.d;
 			state.draftAttachments = r.fields.attachments;
@@ -5814,7 +6016,7 @@
 				return { localId: im.content_id, file: im.file, url: im.url, saved: true, part: im.mime_part };
 			});
 		}).catch(function (err) {
-			alert((err && err.message) || 'This draft could not be opened.');
+			if (wanted()) alert((err && err.message) || 'This draft could not be opened.');
 		});
 	}
 
@@ -5824,6 +6026,7 @@
 		$('#mbx-reader').classList.add('reading');
 		$('#mbx-read-pane').scrollTop = 0;
 		var pane = $('#mbx-thread');
+		threadLoad++;
 		parkCompose();
 		pane.innerHTML = '';
 
@@ -5902,23 +6105,21 @@
 	// panel saves-and-closes (the panel is always safe to close, §Phase 2).
 	function closeCompose(discard) {
 		clearTimeout(draftTimer);
+		var refreshLists = function () { refreshMailboxes(); if (state.draftsView) refreshThreads(); };
 		if (discard === true) {
-			if (state.draftId) {
-				var did = state.draftId;
-				joineryApi.post(CFG.draftDeleteUrl, { draft_id: String(did) })
-					.then(function () { refreshMailboxes(); if (state.draftsView) refreshThreads(); })
-					.catch(function () {});
-			}
-			resetDraftState();
-		} else if (state.draftDirty && hasComposeContent()) {
-			autosaveDraft(false, function () {
-				refreshMailboxes();
-				if (state.draftsView) refreshThreads();
-			});
-			resetDraftState();
+			var dropDraft = function (id) {
+				joineryApi.post(CFG.draftDeleteUrl, { draft_id: String(id) }).then(refreshLists).catch(function () {});
+			};
+			// A save still running stops there, and has nothing to say. If it is the
+			// first, the draft it makes is known, and goes, when it is done.
+			var running = runningSave();
+			if (running) running.d.dropped = true;
+			if (state.draftId) dropDraft(state.draftId);
+			else if (running) running.done.then(function () { if (running.d.id) dropDraft(running.d.id); });
 		} else {
-			resetDraftState();
+			saveOnLeaving(refreshLists);
 		}
+		resetDraftState();
 		var panel = $('#mbx-compose');
 		if (panel) panel.hidden = true;
 		var chips = document.querySelector('.mbx-reply-actions');
@@ -5936,15 +6137,22 @@
 
 	// The compose box is a single element moved into the open thread. Park it back
 	// on the main pane (hidden) before a thread's innerHTML is cleared, so clearing
-	// the thread never destroys it.
+	// the thread never destroys it. One whose message is on its way is left for
+	// good: the send goes on without it (saveOnLeaving).
 	function parkCompose() {
+		if (composeSend) closeCompose();
 		var c = document.getElementById('mbx-compose');
 		if (c) { c.hidden = true; $('.mbx-main').appendChild(c); }
 	}
 
+	// The compose error on screen is about saving the draft: the next save that
+	// keeps everything takes it away. Any other one is not a save's to clear.
+	var draftErrorShown = false;
+
 	// err: the failed call ({errorRef}); a recorded server error adds a
 	// "Report a problem" link.
 	function showComposeError(msg, err) {
+		draftErrorShown = false;
 		var e = $('#mbx-compose-error');
 		e.textContent = msg;
 		var report = window.joineryApi.reportLink(err);
@@ -5960,6 +6168,7 @@
 	}
 
 	function hideComposeError() {
+		draftErrorShown = false;
 		var e = $('#mbx-compose-error');
 		e.hidden = true;
 		e.textContent = '';
@@ -5994,38 +6203,148 @@
 		var to = document.getElementById('mbx_to').value.trim();
 		if (!to) { showComposeError('Add at least one recipient.'); return; }
 
-		// Already waiting on a save (Enter in a field submits the form again).
-		if (sendWaiting) return;
+		// Already on its way (Enter in a field submits the form again).
+		if (composeSend) return;
 		// A file the strip says was not attached: the writer says to go without it.
 		if (refusedFiles.length) {
 			if (!confirm('Not attached: ' + refusedSummary() + '.\n\nSend without ' + (refusedFiles.length === 1 ? 'it' : 'them') + '?')) return;
 			refusedFiles = [];
 			renderAttachStrip();
 		}
-		var btn = document.getElementById('mbx_send');
-		if (btn) btn.disabled = true;
 		clearTimeout(draftTimer);
-
-		// A save still running holds the send until it has finished, however long
-		// its uploads take: the send then carries what the save stored plus what
-		// is still unsaved, each file once, and never runs beside a save of the
-		// same draft. The button says so meanwhile. A compose closed while it
-		// waits sends nothing.
-		var label = sendLabel(btn);
-		sendWaiting = true;
-		(function whenSaved() {
-			if (!composeHidden() && state.draftSaving) {
-				sendLabel(btn, 'Saving attachments…');
-				setTimeout(whenSaved, 250);
-				return;
-			}
-			sendWaiting = false;
-			sendLabel(btn, label);
-			if (composeHidden()) { if (btn) btn.disabled = false; return; }
-			sendComposeNow(e, btn);
-		})();
+		var send = { threadKey: state.threadKey, message: null, waiting: false, posted: false, stopped: false, sent: false, error: '', done: null };
+		composeSend = send;
+		send.done = runSend(send).catch(function (err) {
+			sendFailed(send, (err && err.message) || 'The message could not be sent.', err);
+		});
 	}
-	var sendWaiting = false;
+
+	// The send of the message in the compose, from the press of the button until
+	// the server has answered, or null. It belongs to the compose it was pressed
+	// in: left meanwhile (another one opened, a conversation opened), the send goes
+	// on by itself and is no longer this one (saveOnLeaving, resetDraftState).
+	//   message  the message as it stood when the compose was left, or null
+	//   waiting  a save of the draft has to finish first
+	//   posted   the server has it: it can no longer be called off
+	//   stopped  the writer closed the compose before that
+	//   sent, error, done   how it ended: sent, or why not; settled at its end
+	var composeSend = null;
+
+	// A save still running holds the send until it has finished, however long
+	// its uploads take: the send then carries what the save stored plus what
+	// is still unsaved, each file once, and never runs beside a save of the
+	// same draft. The button says so meanwhile.
+	async function runSend(send) {
+		var open = function () { return composeSend === send; };
+		for (;;) {
+			var save = runningSave();
+			while (open() && save) {
+				send.waiting = true;
+				showSendButton();
+				await save.done;
+				save = runningSave();
+			}
+			send.waiting = false;
+			if (open()) showSendButton();
+			if (send.stopped) return;
+
+			var body;
+			try {
+				body = await sendBody(open() ? takeMessage() : send.message);
+			} catch (err) {
+				throw new Error((err && err.message) || 'The message could not be prepared for sending.');
+			}
+			if (send.stopped) return;
+
+			// Multipart (attachments), through the shared transport and its
+			// rotated-token retry.
+			var data;
+			send.posted = true;
+			try {
+				data = (await window.joineryApi.postForm(CFG.sendUrl, body)) || {};
+			} catch (err) {
+				if (!(err && err.data && err.data.locked)) {
+					sendFailed(send, err && err.status ? (err.message || 'The message could not be sent.') : 'A network error prevented sending.', err);
+					return;
+				}
+				data = err.data;
+			}
+			// sent: the carrier took it. A warning rides along when its Sent copy
+			// could not be stored — still a success, so the compose closes and
+			// nothing invites a second send.
+			if (data.sent || data.outbound_id) { sendDone(send, data); return; }
+			send.posted = false;
+			if (!data.locked) throw new Error('The message could not be sent.');
+
+			// A sending-lock compose while locked: one-tap unlock, then the same
+			// message again without re-navigation (specs/mailbox_security_levels.md § 4.1).
+			if (open()) showComposeError('Your vault is locked. Unlocking…');
+			if (!(await unlockVault())) throw new Error('Unlock is needed to send from this address.');
+			if (open()) hideComposeError();
+		}
+	}
+
+	// The message went. Its own compose is closed, if it is still open; one opened
+	// since is not this send's to close, to clear or to take off the screen.
+	function sendDone(send, data) {
+		send.sent = true;
+		var open = composeSend === send;
+		var wasDrafts = state.draftsView;
+		if (open) {
+			// The draft (if any) was morphed into the Sent row server-side — drop
+			// our handle without a save-and-close.
+			resetDraftState();
+			closeCompose();
+		}
+		if (open && wasDrafts) {
+			// Sent from the Drafts view — return to the (now shorter) list.
+			closeThread();
+			refreshThreads();
+		} else if (composeHidden() && state.threadKey != null && state.threadKey === send.threadKey) {
+			// Re-open the thread so the new outbound row renders in the dialog.
+			reopenCurrentThread();
+		} else {
+			// New message: no thread was open — refresh the list so the new
+			// conversation appears without a manual reload.
+			refreshThreads();
+		}
+		refreshMailboxes();
+		if (data.warning) alert(data.warning);
+	}
+
+	// The message did not go. Its compose says why, if it is still open; else the
+	// save that waits for this send does, once the message is a draft again.
+	function sendFailed(send, text, err) {
+		send.posted = false;
+		send.error = text;
+		if (composeSend !== send) return;
+		composeSend = null;
+		showSendButton();
+		showComposeError(text, err);
+		if (state.draftDirty) saveSoon();
+	}
+
+	// The writer closes the compose (×, Esc, discard) while its send still waits:
+	// nothing is sent, and closing without discarding says so. One the server has
+	// already goes on.
+	function closeByWriter(discard) {
+		var send = composeSend;
+		var stops = !!send && !send.posted;
+		var kept = !!(state.draftDirty || state.draftId);
+		if (stops) { send.stopped = true; composeSend = null; }
+		closeCompose(discard && !composeSend);
+		if (stops && !discard) alert('This message was not sent.' + (kept ? ' It is kept in Drafts.' : ''));
+	}
+
+	// The Send button follows the message on screen: off while that one is on its way.
+	var sendButtonText = null;
+	function showSendButton() {
+		var btn = document.getElementById('mbx_send');
+		if (!btn) return;
+		if (sendButtonText === null) sendButtonText = sendLabel(btn);
+		btn.disabled = !!composeSend;
+		sendLabel(btn, composeSend && composeSend.waiting ? 'Saving attachments…' : sendButtonText);
+	}
 
 	// The Send button's words: read with one argument, written with two.
 	function sendLabel(btn, text) {
@@ -6036,16 +6355,38 @@
 		return text;
 	}
 
-	// The send payload: the shared compose payload (rich HTML + plaintext +
-	// attachments + inline manifest) plus draft_id (a saved draft morphs into the
-	// Sent row, reusing its already-uploaded attachments). End-to-end mail adds
-	// what only this browser holds (addFortressSendParts); a Fortress draft's
-	// parts all ride along, so its fields-only shape is built instead.
-	async function sendBody() {
+	// The message in the compose, whole, to be sent without looking at the screen
+	// again: its words, its files and images, and its draft. `draft` is the state
+	// a save still running writes, so what that one stores is known by the time
+	// the send is built. `source` = the message it answers.
+	function takeMessage() {
 		var fortress = composeIsFortress();
-		var body = buildComposeBody(!fortress).body;
-		if (state.draftId) body.append('draft_id', String(state.draftId));
-		var manifest = await addFortressSendParts(body);
+		var running = runningSave();
+		var body = buildComposeBody(false);
+		var source = body.get('mode') === 'new' ? Promise.resolve(null) : composeSource(body.get('source_id'));
+		source.catch(function () {});   // read, and answered for, where it is awaited
+		return {
+			fortress: fortress,
+			words: Array.from(body.entries()),
+			parts: unsavedParts(),
+			images: shownImages(),
+			chips: (state.draftAttachments || []).map(function (a) { return a.mime_part; }),
+			draft: (fortress && state.fortressDraft) || (running && running.d) || { id: state.draftId, stored: [] },
+			source: source
+		};
+	}
+
+	// The send payload of a message (takeMessage): the shared compose payload (rich
+	// HTML + plaintext + attachments + inline manifest) plus draft_id (a saved draft
+	// morphs into the Sent row, reusing its already-uploaded attachments). End-to-end
+	// mail adds what only this browser holds (addFortressSendParts); a Fortress
+	// draft's parts all ride along, so its fields-only shape is built instead.
+	async function sendBody(m) {
+		var body = new FormData();
+		m.words.forEach(function (w) { body.append(w[0], w[1]); });
+		if (!m.fortress) appendParts(body, m.parts.filter(function (p) { return m.draft.stored.indexOf(p.file) === -1; }));
+		if (m.draft.id) body.append('draft_id', String(m.draft.id));
+		var manifest = await addFortressSendParts(body, m);
 		body.append('upload_count', String(body.getAll('attachments[]').length));
 		if (Object.keys(manifest).length) {
 			var existing = body.get('inline_manifest');
@@ -6058,77 +6399,23 @@
 		return body;
 	}
 
-	function sendComposeNow(e, btn) {
-		sendBody().then(function (body) { postSend(e, btn, body); }, function (err) {
-			if (btn) btn.disabled = false;
-			showComposeError((err && err.message) || 'The message could not be prepared for sending.');
-		});
-	}
-
-	function postSend(e, btn, body) {
-		// A sending-lock compose while locked: one-tap unlock, then resubmit the
-		// same draft without re-navigation (specs/mailbox_security_levels.md § 4.1).
-		async function unlockAndResend() {
-			showComposeError('Your vault is locked. Unlocking…');
-			if (await unlockVault()) { hideComposeError(); submitCompose(e); }
-			else { showComposeError('Unlock is needed to send from this address.'); }
-		}
-		// Multipart (attachments), through the shared transport and its
-		// rotated-token retry.
-		window.joineryApi.postForm(CFG.sendUrl, body).then(async function (data) {
-			if (btn) btn.disabled = false;
-			data = data || {};
-			// sent: the carrier took it. A warning rides along when its Sent copy
-			// could not be stored — still a success, so the compose closes and
-			// nothing invites a second send.
-			if (data.sent || data.outbound_id) {
-				// The draft (if any) was morphed into the Sent row server-side — drop
-				// our handle without a save-and-close.
-				var wasDrafts = state.draftsView;
-				resetDraftState();
-				closeCompose();
-				if (wasDrafts) {
-					// Sent from the Drafts view — return to the (now shorter) list.
-					closeThread();
-					refreshThreads();
-				} else if (state.threadKey != null) {
-					// Re-open the thread so the new outbound row renders in the dialog.
-					reopenCurrentThread();
-				} else {
-					// New message: no thread was open — refresh the list so the new
-					// conversation appears without a manual reload.
-					refreshThreads();
-				}
-				refreshMailboxes();
-				if (data.warning) alert(data.warning);
-			} else if (data.locked) {
-				await unlockAndResend();
-			} else {
-				showComposeError('The message could not be sent.');
-			}
-		}, async function (err) {
-			if (btn) btn.disabled = false;
-			if (err && err.data && err.data.locked) {
-				await unlockAndResend();
-			} else if (err && err.status) {
-				showComposeError(err.message || 'The message could not be sent.', { errorRef: err.errorRef || null });
-			} else {
-				showComposeError('A network error prevented sending.');
-			}
-		});
-	}
-
 	// Reload the open thread's messages in place (after a send). The thread's
 	// labels come back with the messages and are handed on, as openThread does —
 	// the Labels panel is rebuilt from them, and without them every box shows
 	// unticked until the thread is opened again from the list.
 	function reopenCurrentThread() {
-		var url = CFG.threadUrl + '?thread_key=' + encodeURIComponent(state.threadKey)
+		var key = state.threadKey;
+		var url = CFG.threadUrl + '?thread_key=' + encodeURIComponent(key)
 			+ (state.aliasId != null ? '&alias_id=' + encodeURIComponent(state.aliasId) : '');
 		// Through the same Fortress open step a thread load takes, or end-to-end
 		// messages repaint sealed.
 		apiGet(url).then(fortressThread).then(function (data) {
+			// Another conversation is on screen by now, or a compose was opened in
+			// this one: a repaint would take it away.
+			if (state.threadKey !== key || !composeHidden()) return;
 			var t = state.openThread || { thread_key: state.threadKey, subject: '' };
+			threadLoad++;
+			state.threadLocked = !!data.locked;
 			renderThread(t, data.messages || [], data.folders || []);
 			// A reply that arrived while this one was being written is on screen
 			// now: it is read, or the list shows the conversation as new mail.
@@ -6346,6 +6633,7 @@
 		// (docs/sealed_vault.md § The lock chip), not in the reader.
 		document.addEventListener('joinery:vault-locked', function () {
 			stopHeartbeat();
+			contextCache = {};   // who a sealed message is from is sealed with it
 			refreshMailboxes();
 			refreshThreads();
 			// Collapse any open sealed thread back to placeholders.
@@ -6434,13 +6722,13 @@
 		// Compose: × is save-and-close (the panel is always safe to close, § Phase 2);
 		// the 🗑 discards after a confirm; a fetch-intercepted submit sends.
 		var closeBtn = $('#mbx-compose-close');
-		if (closeBtn) closeBtn.addEventListener('click', function () { closeCompose(); });
+		if (closeBtn) closeBtn.addEventListener('click', function () { closeByWriter(false); });
 		var discardBtn = $('#mbx-compose-discard');
 		if (discardBtn) discardBtn.addEventListener('click', function () {
 			if (state.draftId || hasComposeContent()) {
 				if (!confirm('Discard this draft?')) { return; }
 			}
-			closeCompose(true);
+			closeByWriter(true);
 		});
 		var composeForm = document.getElementById('mbx_compose_form');
 		if (composeForm) composeForm.addEventListener('submit', submitCompose);
@@ -6483,10 +6771,13 @@
 		});
 
 		// Last-ditch save when the page is being torn down mid-compose.
-		window.addEventListener('beforeunload', function () {
-			if (!composeHidden() && state.draftDirty && hasComposeContent()) {
+		window.addEventListener('beforeunload', function (e) {
+			if (state.draftDirty && hasComposeContent()) {
 				autosaveDraft(true);
 			}
+			// A message whose compose was left is still on its way and would be cut
+			// off: the browser asks before it goes.
+			if (saveChains.some(function (c) { return c.send; })) e.preventDefault();
 		});
 
 		// Rich-text toolbar: mousedown-preventDefault keeps the caret/selection in the
@@ -6588,7 +6879,7 @@
 				var sp = $('#mbx-select-panel');
 				if (sp) { sp.hidden = true; }
 			}
-			else if (!composeHidden()) { closeCompose(); }
+			else if (!composeHidden()) { closeByWriter(false); }
 			else if (state.threadKey != null) { closeThread(); }
 			else if (selectedKeys().length) { clearSelection(); }
 		});

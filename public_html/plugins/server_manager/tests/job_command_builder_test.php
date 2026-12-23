@@ -73,7 +73,7 @@ function jcb_node(array $fields = array()) {
 	// target_location_rules) name nodes in one space, 'harnesstest-' + suffix,
 	// and run side by side. Three bytes collided on the unique slug.
 	$suffix = bin2hex(random_bytes(8));
-	$node->set('mgn_name', 'HarnessTest Node ' . $suffix);
+	$node->set('mgn_name', harness_fixture_name('Node ' . $suffix));
 	$node->set('mgn_slug', 'harnesstest-' . $suffix);
 	$node->set('mgn_host', '192.0.2.10');
 	$node->set('mgn_ssh_user', 'root');
@@ -769,7 +769,7 @@ check(ManagedNode::is_management_node_from('{"server_manager_active":true}') ===
 
 require_once(PathHelper::getIncludePath('data/backup_targets_class.php'));
 $bkt = new BackupTarget(NULL);
-$bkt->set('bkt_name', 'HarnessTest Target ' . bin2hex(random_bytes(3)));
+$bkt->set('bkt_name', harness_fixture_name('Target ' . bin2hex(random_bytes(3))));
 $bkt->set('bkt_provider', 'b2');
 $bkt->set('bkt_bucket', 'harness-test-bucket');
 $bkt->set('bkt_credentials', json_encode(array('key_id' => 'k', 'application_key' => 'a')));
@@ -874,7 +874,7 @@ $named = JobCommandBuilder::get_target(jcb_node(array(
 check($named !== null && $named->key == $bkt->key, 'a named target is used as named');
 
 $off = new BackupTarget(NULL);
-$off->set('bkt_name', 'HarnessTest Disabled ' . bin2hex(random_bytes(3)));
+$off->set('bkt_name', harness_fixture_name('Disabled ' . bin2hex(random_bytes(3))));
 $off->set('bkt_provider', 'b2');
 $off->set('bkt_bucket', 'harness-disabled-bucket');
 $off->set('bkt_credentials', json_encode(array('key_id' => 'k', 'application_key' => 'a')));
@@ -895,7 +895,7 @@ check(strpos($refusal, 'switched off') !== false, 'backup_run says the target is
 
 // A deleted target vanishes from every list, so nothing may still write to it.
 $gone = new BackupTarget(NULL);
-$gone->set('bkt_name', 'HarnessTest Deleted ' . bin2hex(random_bytes(3)));
+$gone->set('bkt_name', harness_fixture_name('Deleted ' . bin2hex(random_bytes(3))));
 $gone->set('bkt_provider', 'b2');
 $gone->set('bkt_bucket', 'harness-deleted-bucket');
 $gone->set('bkt_credentials', json_encode(array('key_id' => 'k', 'application_key' => 'a')));
@@ -1100,7 +1100,7 @@ foreach ($rk_cases as $label => $pair) {
 // A target holds one key, and it never travels to a node: a backup run and a
 // re-upload carry a broker slot, a local delete carries nothing.
 $bkt_split = new BackupTarget(NULL);
-$bkt_split->set('bkt_name', 'HarnessTest Split Target ' . bin2hex(random_bytes(3)));
+$bkt_split->set('bkt_name', harness_fixture_name('Split Target ' . bin2hex(random_bytes(3))));
 $bkt_split->set('bkt_provider', 'b2');
 $bkt_split->set('bkt_bucket', 'harness-split-bucket');
 // region and endpoint are part of a usable credential, not decoration: a
@@ -1181,7 +1181,7 @@ function jcb_host_with_agent(array $host_agent_fields = array()) {
 	), $host_agent_fields));
 	$host = new ManagedHost(NULL);
 	$host->set('mgh_slug', 'harnesstest-host-' . $suffix);
-	$host->set('mgh_name', 'HarnessTest Host ' . $suffix);
+	$host->set('mgh_name', harness_fixture_name('Host ' . $suffix));
 	$host->set('mgh_host', '192.0.2.10');
 	$host->set('mgh_mgn_managed_node_id', $host_node->key);
 	$host->prepare();
@@ -1263,7 +1263,7 @@ check(strpos($unplaced_msg, 'placement record') !== false,
 $suffix_np = bin2hex(random_bytes(3));
 $host_unpaired = new ManagedHost(NULL);
 $host_unpaired->set('mgh_slug', 'harnesstest-host-' . $suffix_np);
-$host_unpaired->set('mgh_name', 'HarnessTest Unpaired Host ' . $suffix_np);
+$host_unpaired->set('mgh_name', harness_fixture_name('Unpaired Host ' . $suffix_np));
 $host_unpaired->set('mgh_host', '192.0.2.11');
 $host_unpaired->prepare();
 $host_unpaired->save();
@@ -1341,12 +1341,12 @@ check(strpos($inflight_msg, 'already has a site removal') !== false,
 // of a live site on the same host refuses; a removed row beside another
 // removed row of the same name does not.
 list($host_c, $host_c_node) = jcb_host_with_agent();
-$shared_live = jcb_decom_victim($host_c, array('mgn_container_name' => 'decomshared', 'mgn_name' => 'HarnessTest Shared live'));
+$shared_live = jcb_decom_victim($host_c, array('mgn_container_name' => 'decomshared', 'mgn_name' => harness_fixture_name('Shared live')));
 $shared_old = jcb_decom_victim($host_c, array('mgn_container_name' => 'decomshared',
 	'mgn_delete_time' => gmdate('Y-m-d H:i:s')));
 $shared_msg = '';
 try { JobCommandBuilder::build_decommission_node($shared_old); } catch (Exception $e) { $shared_msg = $e->getMessage(); }
-check(strpos($shared_msg, "belongs to the live site 'HarnessTest Shared live'") !== false,
+check(strpos($shared_msg, "belongs to the live site '" . harness_fixture_name('Shared live') . "'") !== false,
 	'a row naming a live site\'s container on the same host refuses, naming that site', $shared_msg);
 $gone_a = jcb_decom_victim($host_c, array('mgn_container_name' => 'decomgone',
 	'mgn_delete_time' => gmdate('Y-m-d H:i:s')));
@@ -1363,19 +1363,19 @@ try { $other_env = JobCommandBuilder::build_decommission_node($other_host); } ca
 check(is_array($other_env), 'the same container name on another host does not block',
 	is_array($other_env) ? '' : (string)$other_env);
 // The claimant is found whatever its case or spacing, and with no host recorded.
-$case_live = jcb_decom_victim($host_c, array('mgn_container_name' => ' DecomCase ', 'mgn_name' => 'HarnessTest Case live'));
+$case_live = jcb_decom_victim($host_c, array('mgn_container_name' => ' DecomCase ', 'mgn_name' => harness_fixture_name('Case live')));
 $case_old = jcb_decom_victim($host_c, array('mgn_container_name' => 'decomcase',
 	'mgn_delete_time' => gmdate('Y-m-d H:i:s')));
 $case_msg = '';
 try { JobCommandBuilder::build_decommission_node($case_old); } catch (Exception $e) { $case_msg = $e->getMessage(); }
-check(strpos($case_msg, "belongs to the live site 'HarnessTest Case live'") !== false,
+check(strpos($case_msg, "belongs to the live site '" . harness_fixture_name('Case live') . "'") !== false,
 	'a live claimant spelled with other case or spaces still refuses', $case_msg);
-$loose_live = jcb_node(array('mgn_container_name' => 'decomloose', 'mgn_name' => 'HarnessTest Loose live'));
+$loose_live = jcb_node(array('mgn_container_name' => 'decomloose', 'mgn_name' => harness_fixture_name('Loose live')));
 $loose_old = jcb_decom_victim($host_c, array('mgn_container_name' => 'decomloose',
 	'mgn_delete_time' => gmdate('Y-m-d H:i:s')));
 $loose_msg = '';
 try { JobCommandBuilder::build_decommission_node($loose_old); } catch (Exception $e) { $loose_msg = $e->getMessage(); }
-check(strpos($loose_msg, "belongs to the live site 'HarnessTest Loose live'") !== false,
+check(strpos($loose_msg, "belongs to the live site '" . harness_fixture_name('Loose live') . "'") !== false,
 	'a live claimant with no host recorded refuses too', $loose_msg);
 // remove_account.sh refuses a name not starting with a letter or digit; so does dispatch.
 $lead = jcb_decom_victim($host_c, array('mgn_container_name' => '_decomlead'));
@@ -1739,7 +1739,7 @@ section('Placement records: the FK survives what the host-row lifecycle does');
 $suffix_pa = bin2hex(random_bytes(3));
 $host_old_row = new ManagedHost(NULL);
 $host_old_row->set('mgh_slug', 'harnesstest-portpool-' . $suffix_pa);
-$host_old_row->set('mgh_name', 'HarnessTest PortPool ' . $suffix_pa);
+$host_old_row->set('mgh_name', harness_fixture_name('PortPool ' . $suffix_pa));
 $host_old_row->set('mgh_host', '192.0.2.99');
 $host_old_row->prepare();
 $host_old_row->save();
@@ -1780,7 +1780,7 @@ check((string)$unfiled_host->get('mgh_cloud_account') === CloudAccounts::MAIN,
 // Duplicate host rows for one address: every caller converges on the oldest.
 $dup_row = new ManagedHost(NULL);
 $dup_row->set('mgh_slug', 'harnesstest-dup-' . $suffix_pa);
-$dup_row->set('mgh_name', 'HarnessTest Dup ' . $suffix_pa);
+$dup_row->set('mgh_name', harness_fixture_name('Dup ' . $suffix_pa));
 $dup_row->set('mgh_host', '192.0.2.99');
 $dup_row->prepare();
 $dup_row->save();
@@ -1916,7 +1916,7 @@ section('verify_backup: the same links as a Prepare, plus a level, and nothing d
 // A node whose agent ships verify_backup, naming a shelf of its own. Backup storage
 // listing is stood in for, so this signs no real link and needs no bucket.
 $verify_bkt = new BackupTarget(NULL);
-$verify_bkt->set('bkt_name', 'HarnessTest Verify Target ' . bin2hex(random_bytes(3)));
+$verify_bkt->set('bkt_name', harness_fixture_name('Verify Target ' . bin2hex(random_bytes(3))));
 $verify_bkt->set('bkt_provider', 'b2');
 $verify_bkt->set('bkt_bucket', 'harness-verify-bucket');
 $verify_bkt->set('bkt_enabled', true);
@@ -2130,7 +2130,7 @@ if (!$verify_target) {
 
 	// ── restore_objects: the index by link, then pages of links ─────────────
 	// (specs/implemented/backup_offloaded_files.md § Restore). A survey carries the run's
-	// index and nothing else; a page carries what fits of the names it is
+	// index and its epochs' envelopes; a page carries what fits of the names it is
 	// given, with the envelope of each epoch those objects are sealed under.
 	require_once(PathHelper::getIncludePath('plugins/server_manager/includes/FleetObjectRestore.php'));
 	JobCommandBuilder::set_shelf_listing_for_tests($vlisting_o, array(
@@ -2139,13 +2139,33 @@ if (!$verify_target) {
 	));
 	$survey = JobCommandBuilder::build_restore_objects($objects_node, array('chain_id' => 'chain-20260901_040000', 'profile' => 'manager'));
 	check($survey['primitive'] === 'restore_objects' && $survey['count'] === 0, 'a request with no names is the survey');
-	check(array_keys($survey['params']) === array('chain_id', 'profile', 'seq', 'mode', 'index_url'),
-		'it carries the run, the mode and the index link, and no object or envelope links', json_encode(array_keys($survey['params'])));
+	check(array_keys($survey['params']) === array('chain_id', 'profile', 'seq', 'mode', 'index_url', 'epoch_envelope_urls'),
+		'it carries the run, the mode, the index link and the envelopes, and no object links', json_encode(array_keys($survey['params'])));
+	check(array_keys($survey['params']['epoch_envelope_urls'] ?? array()) === array('epoch-20260801_000000', 'epoch-20260901_000000')
+		&& $strip($survey['params']['epoch_envelope_urls']['epoch-20260801_000000']) === 'https://shelf.invalid/' . $vbase . 'objects/epoch-20260801_000000/envelope.json',
+		'the envelope of every epoch the run has files under, so the node knows which it can open before any page', json_encode($survey['params']));
+	$years = $vindex; $years['objects'] = array();
+	for ($i = 0; $i < 70; $i++) {
+		$years['objects'][] = array('name' => 'f' . $i . '.jpg', 'epoch' => 'epoch-' . gmdate('Ymd_His', 1700000000 + $i * 86400),
+			'object_bytes' => 1, 'object_sha256' => str_repeat('a', 64), 'stored' => true);
+	}
+	$capped = FleetObjectRestore::survey_envelopes($years, array('chain_id' => 'c'), function ($r) { return 'https://shelf.invalid/' . $r . '?' . str_repeat('s', 400); });
+	$linked = array_keys($capped['epoch_envelope_urls']);
+	check(count($linked) > 40 && count($linked) <= BackupObjectRestore::MAX_EPOCHS && end($linked) === $years['objects'][69]['epoch']
+		&& strlen(json_encode($capped)) <= ManagementJob::MAX_PARAMS_BYTES,
+		'more epochs than a request takes: the newest are linked, within the job\'s size', count($linked) . ' ' . strlen(json_encode($capped)));
 	check($survey['params']['seq'] === 1 && $survey['params']['mode'] === 'missing'
 		&& $strip($survey['params']['index_url']) === 'https://shelf.invalid/' . $oprefix . 'objects-0001.json.gz',
 		'the newest run in backup storage, in missing mode, its index signed', json_encode($survey['params']));
 	check(strpos($survey['params']['index_url'], 'X-Amz-Expires=' . ManagementJob::PRIMITIVE_CLAIM_BUDGETS['restore_objects']) !== false,
 		'the link expires with the restore_objects claim budget');
+	JobCommandBuilder::set_shelf_listing_for_tests($vlisting_o, array());
+	$unread = JobCommandBuilder::build_restore_objects($objects_node, array('chain_id' => 'chain-20260901_040000', 'profile' => 'manager'));
+	check(!isset($unread['params']['epoch_envelope_urls']) && $unread['params']['index_url'] !== '', 'an index that cannot be read here still surveys, without the envelopes');
+	JobCommandBuilder::set_shelf_listing_for_tests($vlisting_o, array(
+		$oprefix . 'objects-0000.json.gz' => $vindex0,
+		$oprefix . 'objects-0001.json.gz' => $vindex,
+	));
 	$survey0 = JobCommandBuilder::build_restore_objects($objects_node, array('chain_id' => 'chain-20260901_040000', 'profile' => 'manager', 'seq' => 0, 'mode' => 'all'));
 	check($survey0['params']['seq'] === 0 && $survey0['params']['mode'] === 'all'
 		&& $strip($survey0['params']['index_url']) === 'https://shelf.invalid/' . $oprefix . 'objects-0000.json.gz',
@@ -2955,7 +2975,7 @@ section('site copy: the source exports to its copy, the copy stages the source\'
 // A source with its own backup target, and a dormant copy of it with none. The
 // copy's chain is the source's: signed under the source's slug, on its target.
 $cp_bkt = new BackupTarget(NULL);
-$cp_bkt->set('bkt_name', 'HarnessTest Copy Target ' . bin2hex(random_bytes(3)));
+$cp_bkt->set('bkt_name', harness_fixture_name('Copy Target ' . bin2hex(random_bytes(3))));
 $cp_bkt->set('bkt_provider', 'b2');
 $cp_bkt->set('bkt_bucket', 'harness-copy-bucket');
 $cp_bkt->set('bkt_enabled', true);

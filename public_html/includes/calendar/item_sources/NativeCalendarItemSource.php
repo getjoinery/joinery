@@ -72,7 +72,9 @@ class NativeCalendarItemSource implements CalendarItemSource {
         }
 
         // 2. Recurring parents whose series overlaps the window — expand via get_instances_for_range().
-        $window_start_date = substr($start_utc, 0, 10); // Y-m-d (UTC date, close enough for pre-filter)
+        // The series' end date is a local one, up to a day behind the UTC date: the
+        // pre-filter backs off a day, and the expansion trims by the time.
+        $window_start_date = date('Y-m-d', strtotime(substr($start_utc, 0, 10) . ' -1 day'));
         $recurring = new MultiCalendarEntry(array_merge($base_opts, [
             'recurring_only'        => true,
             'start_utc_before'      => $end_utc,

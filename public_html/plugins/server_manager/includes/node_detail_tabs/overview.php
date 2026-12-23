@@ -9,6 +9,10 @@
  * In scope: $node, $page, $session, $base_url, $node_name, $page_regex,
  * $skip_joinery, $tab.
  *
+ * @version 1.150 - the security fixes line says how long the package lists it is read from have not all been refreshed
+ * @version 1.149 - the Backups row says a backup waits while its machine is busy, and when it is tried again
+ * @version 1.148 - the last backup that worked is asked of the node's own record (last_good_backup());
+ *                  boxes and small headings use classes the page has rules for
  * @version 1.147 - the PHP fence has its details here and no switch: a machine's fence is its own to decide
  * @version 1.146 - a server its site moved away from counts as quiet: no database update, no late tasks
  * @version 1.145 - what Remove Permanently asks is NodeRemoval::removal_texts()
@@ -401,7 +405,7 @@
 	echo '<div class="d-flex justify-content-between align-items-start gap-3">';
 	echo '<div class="d-flex align-items-center flex-wrap gap-2">';
 	echo '<span class="badge bg-' . $status_color . '" title="Overall health from the last status check">&bull;</span>';
-	echo '<span class="fs-4 fw-semibold">' . $node_name . '</span>';
+	echo '<span class="svm-fs-150 fw-semibold">' . $node_name . '</span>';
 	echo '<span class="badge bg-secondary">Node #' . (int)$node->key . '</span>';
 	if (!$node->is_operational()) {
 		echo '<span class="badge bg-' . JobCommandBuilder::install_state_color((string)$node->get('mgn_install_state')) . '">'
@@ -569,7 +573,7 @@
 
 	// The facts a person looks for first, each where the eye lands.
 	$fact = function ($label, $value_html) {
-		echo '<div><div class="text-muted small text-uppercase">' . $label . '</div>'
+		echo '<div><div class="text-muted small svm-upper">' . $label . '</div>'
 			. '<div class="fw-semibold" style="overflow-wrap:anywhere">' . $value_html . '</div></div>';
 	};
 	echo '<div class="svm-facts mt-3">';
@@ -616,7 +620,7 @@
 				. ' data-ask="' . (!$moved_checking && MovedSiteCheck::is_stale($node) ? '1' : '0') . '"'
 				. ' data-checking="' . ($moved_checking ? '1' : '0') . '">'
 				. '<div id="movedCheckLabel">' . MovedSiteCheck::label_html($node, $moved_checking, $session->get_timezone()) . '</div>'
-				. '<button type="button" class="btn btn-sm btn-outline-secondary py-0 px-2 svm-fs-075 mt-1" id="movedCheckAgain">Check again</button></div>';
+				. '<button type="button" class="btn btn-sm btn-outline-secondary py-0 svm-fs-075 mt-1" id="movedCheckAgain">Check again</button></div>';
 			// The container is gone but its host still holds the site's
 			// certificate, which certbot keeps failing to renew.
 			$leftover_certs = MovedSiteCheck::leftover_certificates($node);
@@ -634,7 +638,7 @@
 						. '<form method="post" action="' . htmlspecialchars($base_url . '&tab=overview') . '" class="mt-1">'
 						. '<input type="hidden" name="action" value="remove_site_certificate">'
 						. '<input type="hidden" name="cert_name" value="' . htmlspecialchars($cert_name) . '">' . SmAdminCsrf::field()
-						. '<button type="submit" class="btn btn-sm btn-outline-danger py-0 px-2 svm-fs-075">Remove it from the host</button>'
+						. '<button type="submit" class="btn btn-sm btn-outline-danger py-0 svm-fs-075">Remove it from the host</button>'
 						. '</form></div>';
 				}
 			}
@@ -704,7 +708,7 @@
 	}
 	// One Refresh reads both halves: the site's figures (check_status) and the
 	// machine's account (host_report), each run on its own every hour anyway.
-	echo '<button type="submit" form="nodeActionCheckStatus" class="btn btn-sm btn-outline-secondary py-0 px-2 svm-fs-075"'
+	echo '<button type="submit" form="nodeActionCheckStatus" class="btn btn-sm btn-outline-secondary py-0 svm-fs-075"'
 		. ' title="Read the site and the machine now, instead of waiting for the hourly check">Refresh</button>';
 	echo '</div>';
 
@@ -753,7 +757,7 @@
 			$late_why = HostedLateReturn::refusal($node);
 			$late_open = HostedLateReturn::open_start_job($late_provision);
 			$late_last = HostedLateReturn::last_start_job($late_provision);
-			echo '<div class="alert alert-secondary"><div><strong>Hosting shut down.</strong> ';
+			echo '<div class="alert svm-alert-plain"><div><strong>Hosting shut down.</strong> ';
 			if ($late_open !== null) {
 				echo 'Starting: its host was asked to start it (<a href="/admin/server_manager/job_detail?job_id=' . (int)$late_open['mjb_management_job_id']
 					. '">job #' . (int)$late_open['mjb_management_job_id'] . '</a>). Its hosting is subscribed again once the host says it runs.</div></div>';
@@ -826,7 +830,7 @@
 		echo '<div class="alert alert-warning"><div><strong>' . htmlspecialchars($node->install_state_label()) . '.</strong> '
 			. 'This site is frozen while it moves to its copy. Visitors see a maintenance page until the switch-over finishes or is undone.</div></div>';
 	} elseif ($install_state === 'retired') {
-		echo '<div class="alert alert-secondary"><div><strong>' . htmlspecialchars($node->install_state_label()) . '.</strong> '
+		echo '<div class="alert svm-alert-plain"><div><strong>' . htmlspecialchars($node->install_state_label()) . '.</strong> '
 			. (trim((string)$node->get('mgn_container_name')) !== ''
 				? 'This is the old container of a site that has moved. Its host keeps it stopped, with its data, for the way back. '
 					. 'Permanently Delete Site removes the container and its data from its host; Remove Permanently then takes it off the dashboard.'
@@ -846,7 +850,7 @@
 			}
 		}
 		$held_words = $held_host ? ManagementJob::hold_words((int)$held_host->key, trim((string)$node->get('mgn_container_name'))) : '';
-		echo '<div class="alert alert-secondary"><div><strong>' . htmlspecialchars($node->install_state_label()) . '.</strong> '
+		echo '<div class="alert svm-alert-plain"><div><strong>' . htmlspecialchars($node->install_state_label()) . '.</strong> '
 			. 'This site\'s container is stopped on its server, on purpose, and stays stopped through reboots until it is started again. '
 			. 'Its data is kept. Nothing watches, backs up or upgrades it meanwhile, and no incident is raised for it.'
 			. ($held_words !== '' ? ' ' . htmlspecialchars($held_words) : '')
@@ -933,9 +937,9 @@
 	};
 	$gauge = function ($label, $pct, $class, $big, $line, $extra = '') {
 		echo '<div><div class="border rounded p-3 h-100">';
-		echo '<div class="d-flex justify-content-between align-items-baseline gap-2">'
-			. '<span class="text-muted small text-uppercase">' . $label . '</span>'
-			. '<span class="fs-5 fw-semibold">' . $big . '</span></div>';
+		echo '<div class="d-flex justify-content-between align-items-center gap-2">'
+			. '<span class="text-muted small svm-upper">' . $label . '</span>'
+			. '<span class="svm-fs-125 fw-semibold">' . $big . '</span></div>';
 		if ($pct !== null) {
 			echo '<div class="svm-gauge mt-2" title="Green under 75%, amber 75 to 90%, red over 90%">'
 				. '<div class="svm-gauge-fill ' . $class . '" style="--svm-pct:' . max(0, min(100, (int)$pct)) . '%"></div></div>';
@@ -1083,21 +1087,21 @@
 		} elseif ($dp === 'not_mounted' && is_array($hr['data_root_stopped'] ?? null)) {
 			// Stopped by hand (joinery_data_root.sh stop): deliberate, and says so.
 			$drstop = $hr['data_root_stopped'];
-			$gauge('Data root', null, '', '<span class="text-warning fs-6">stopped by hand</span>',
+			$gauge('Data root', null, '', '<span class="text-warning svm-fs-100">stopped by hand</span>',
 				'Stopped at ' . $hr_str($drstop['at']) . ' UTC' . ($drstop['services'] ? ', with ' . $hr_str(implode(', ', $drstop['services'])) : '')
 				. '. Everything kept on it is down until <code>joinery_data_root.sh start</code> on the host starts it again; a boot starts it too.', $drs_extra);
 		} elseif ($dp === 'not_mounted') {
 			// Declared and down: nothing that keeps data starts until it is back.
-			$gauge('Data root', null, '', '<span class="text-danger fs-6">not mounted</span>',
+			$gauge('Data root', null, '', '<span class="text-danger svm-fs-100">not mounted</span>',
 				'This host has a data root, and it is not mounted: the services that keep data wait for it. <code>joinery_data_root.sh status</code> on the host says why.', $drs_extra);
 		} elseif ($dp === 'none' && (string)$node->get('mgn_container_name') === ''
 			&& JobCommandBuilder::has_primitive($node, 'data_root_migrate')) {
 			// A host installed before the data root (one_data_root WP4): its data
 			// moves there with one job. A site container never: its data is its
 			// volumes, which move with its host.
-			$gauge('Data root', null, '', '<span class="text-muted fs-6">none</span>',
+			$gauge('Data root', null, '', '<span class="text-muted svm-fs-100">none</span>',
 				'This host keeps its data on the root disk.',
-				'<div class="mt-2"><button type="button" class="btn btn-sm btn-outline-secondary py-0 px-2 svm-fs-075"'
+				'<div class="mt-2"><button type="button" class="btn btn-sm btn-outline-secondary py-0 svm-fs-075"'
 				. ' data-jy-confirm="Move this host\'s data onto a data root, /srv/joinery? Its sites, database and mail stop for as long as one copy of the data takes, then start again. A move that does not finish puts everything back. The copies from before stay on the host until it has rebooted with the data root working, so reboot it afterwards." data-jy-submit="data_root_migrate_form">'
 				. 'Move its data onto the data root</button></div>');
 		}
@@ -1124,7 +1128,7 @@
 				$pct = (int)round($sw_used * 100 / $sw_total);
 				$gauge('Swap', $pct, $gauge_class($pct), $pct . '%', $size($sw_used) . ' of ' . $size($sw_total) . ' used');
 			} else {
-				$gauge('Swap', null, '', '<span class="text-muted fs-6">none</span>', 'This machine has no swap.');
+				$gauge('Swap', null, '', '<span class="text-muted svm-fs-100">none</span>', 'This machine has no swap.');
 			}
 		}
 
@@ -1348,7 +1352,7 @@
 					$form_id = 'nodeActionRestartUnit_' . $unit;
 					$confirm = 'Restart ' . JobCommandBuilder::RESTART_UNIT_UNITS[$unit] . ' on this machine now? '
 						. 'Connections it holds are dropped; nothing stored is lost.';
-					echo '<button type="button" class="btn btn-sm btn-outline-secondary py-0 px-2 svm-fs-075"'
+					echo '<button type="button" class="btn btn-sm btn-outline-secondary py-0 svm-fs-075"'
 						. ' data-jy-confirm="' . $hr_str($confirm) . '" data-jy-submit="' . $hr_str($form_id) . '">Restart</button>';
 					echo '<form id="' . $hr_str($form_id) . '" method="post" action="'
 						. htmlspecialchars($base_url, ENT_QUOTES, 'UTF-8') . '" hidden>'
@@ -1446,7 +1450,7 @@
 				if ($mg_sites && $can_restart && array_key_exists($mg_unit, JobCommandBuilder::RESTART_UNIT_UNITS)) {
 					$form_id = 'nodeActionRestartUnit_mail_gateway';
 					$confirm = 'Restart the mail apps gateway on this machine now? Mail programs connected to it reconnect; nothing stored is lost.';
-					echo '<button type="button" class="btn btn-sm btn-outline-secondary py-0 px-2 svm-fs-075"'
+					echo '<button type="button" class="btn btn-sm btn-outline-secondary py-0 svm-fs-075"'
 						. ' data-jy-confirm="' . $hr_str($confirm) . '" data-jy-submit="' . $hr_str($form_id) . '">Restart</button>';
 					echo '<form id="' . $hr_str($form_id) . '" method="post" action="'
 						. htmlspecialchars($base_url, ENT_QUOTES, 'UTF-8') . '" hidden>'
@@ -1457,7 +1461,7 @@
 				if (JobCommandBuilder::has_primitive($node, 'unit_journal') && JobCommandBuilder::log_access_refusal($node) === null
 						&& array_key_exists($mg_unit, JobCommandBuilder::unit_journal_readable_units_for($node))) {
 					echo ' <button type="submit" form="nodeActionUnitJournal_mail_gateway"'
-						. ' class="btn btn-sm btn-outline-secondary py-0 px-2 svm-fs-075"'
+						. ' class="btn btn-sm btn-outline-secondary py-0 svm-fs-075"'
 						. ' title="Read the gateway\'s state, its exit status and the last 100 lines of its journal, redacted on the node">Why?</button>';
 					echo '<form id="nodeActionUnitJournal_mail_gateway" method="post" action="'
 						. htmlspecialchars($base_url, ENT_QUOTES, 'UTF-8') . '" hidden>'
@@ -1475,7 +1479,7 @@
 				$can_restart_c = JobCommandBuilder::has_primitive($node, 'restart_container');
 				$can_hold_c = JobCommandBuilder::has_primitive($node, 'hold_container');
 				$can_recreate_c = JobCommandBuilder::has_primitive($node, 'recreate_site');
-				echo '<div class="text-muted small text-uppercase mt-3 mb-1">Site containers</div>';
+				echo '<div class="text-muted small svm-upper mt-3 mb-1">Site containers</div>';
 				echo '<table class="table table-sm mb-0 align-middle"><tbody>';
 				// A small posted form for one container, behind the system modal.
 				$container_form = function ($form_id, $fields) use ($hr_str, $base_url) {
@@ -1511,14 +1515,14 @@
 					} elseif ($can_hold_c && $c_held) {
 						$form_id = 'nodeActionStartContainer_' . $c['name'];
 						$confirm = 'Start ' . $c['name'] . ' again? It is a working site from then on: Docker restarts it, and it is watched, backed up and upgraded like any other.';
-						echo '<button type="button" class="btn btn-sm btn-outline-secondary py-0 px-2 svm-fs-075"'
+						echo '<button type="button" class="btn btn-sm btn-outline-secondary py-0 svm-fs-075"'
 							. ' data-jy-confirm="' . $hr_str($confirm) . '" data-jy-submit="' . $hr_str($form_id) . '">Start</button>';
 						echo $container_form($form_id, ['action' => 'hold_container', 'op' => 'start', 'name' => $c['name']]);
 					} elseif ($can_hold_c && $c['state'] === 'running') {
 						$form_id = 'nodeActionHoldContainer_' . $c['name'];
 						$ask = 'Hold ' . $c['name'] . ' stopped? The site goes down and stays down, through reboots, until it is started here; '
 							. 'its data and volumes are kept. Nothing watches, backs up or upgrades it meanwhile. Why is it held? (shown on its page)';
-						echo '<button type="button" class="btn btn-sm btn-outline-secondary py-0 px-2 svm-fs-075 me-1"'
+						echo '<button type="button" class="btn btn-sm btn-outline-secondary py-0 svm-fs-075 me-1"'
 							. ' data-jy-prompt="' . $hr_str($ask) . '" data-jy-prompt-form="' . $hr_str($form_id) . '" data-jy-prompt-field="reason"'
 							. ' data-jy-confirm-label="Hold stopped" data-jy-confirm-style="danger">Hold stopped</button>';
 						echo $container_form($form_id, ['action' => 'hold_container', 'op' => 'stop', 'name' => $c['name'], 'reason' => '']);
@@ -1528,7 +1532,7 @@
 						$confirm = 'Replace the container ' . $c['name'] . ' with a new one on this host\'s current base image? '
 							. 'The image is built first while the site serves; the site is then down for the swap, about ten seconds. '
 							. 'Its code, data and volumes are kept. If the new container does not come up, the old image is put back.';
-						echo '<button type="button" class="btn btn-sm btn-outline-secondary py-0 px-2 svm-fs-075 me-1"'
+						echo '<button type="button" class="btn btn-sm btn-outline-secondary py-0 svm-fs-075 me-1"'
 							. ' title="Build a new container for this site from the host\'s current base image (its OS, with Ubuntu\'s fixes) and swap it in"'
 							. ' data-jy-confirm="' . $hr_str($confirm) . '" data-jy-submit="' . $hr_str($form_id) . '">Replace</button>';
 						echo $container_form($form_id, ['action' => 'recreate_site', 'name' => $c['name']]);
@@ -1536,7 +1540,7 @@
 					if ($can_restart_c && !$c_held) {
 						$form_id = 'nodeActionRestartContainer_' . $c['name'];
 						$confirm = 'Restart the container ' . $c['name'] . '? The site is down while it restarts; its data and volumes are kept.';
-						echo '<button type="button" class="btn btn-sm btn-outline-secondary py-0 px-2 svm-fs-075"'
+						echo '<button type="button" class="btn btn-sm btn-outline-secondary py-0 svm-fs-075"'
 							. ' data-jy-confirm="' . $hr_str($confirm) . '" data-jy-submit="' . $hr_str($form_id) . '">Restart</button>';
 						echo '<form id="' . $hr_str($form_id) . '" method="post" action="'
 							. htmlspecialchars($base_url, ENT_QUOTES, 'UTF-8') . '" hidden>'
@@ -1774,7 +1778,7 @@
 					$reboot_ask = 'Reboot ' . (string)$node->get('mgn_name') . '? Its sites go down while it restarts, usually for a minute or two, and come back by themselves.'
 						. (is_array($enc) ? ' Its encrypted data root opens through its escrow holder.' : '')
 						. ' The reboot starts twenty seconds after the node takes the job.';
-					$mb_buttons[] = '<button type="button" class="btn btn-sm btn-outline-danger py-0 px-2 svm-fs-075"'
+					$mb_buttons[] = '<button type="button" class="btn btn-sm btn-outline-danger py-0 svm-fs-075"'
 						. ' data-jy-confirm="' . htmlspecialchars($reboot_ask, ENT_QUOTES, 'UTF-8') . '" data-jy-submit="nodeActionRebootMachine">Reboot</button>';
 				} else {
 					$mb_buttons[] = '<span class="small text-muted">Not rebooted from here: ' . htmlspecialchars($reboot_why) . '</span>';
@@ -1794,7 +1798,7 @@
 					if ($ar_m === $ar_mode) { continue; }
 					echo '<form method="post" action="' . $base_url . '" class="m-0 d-inline">' . SmAdminCsrf::field()
 						. '<input type="hidden" name="action" value="auto_reboot"><input type="hidden" name="mode" value="' . $ar_m . '">'
-						. '<button type="submit" class="btn btn-sm btn-outline-secondary py-0 px-2 svm-fs-075">' . $ar_label . '</button></form>';
+						. '<button type="submit" class="btn btn-sm btn-outline-secondary py-0 svm-fs-075">' . $ar_label . '</button></form>';
 				}
 				echo '</div>';
 			}
@@ -1813,13 +1817,13 @@
 				$can_clear = JobCommandBuilder::has_primitive($node, 'reset_failed_unit');
 				$mc_tone = 'bad';
 				$mc_bits[] = count($hr['failed_units']) . ' failed unit' . (count($hr['failed_units']) === 1 ? '' : 's');
-				echo '<div class="mt-2 small text-uppercase text-danger">Failed units</div><ul class="list-unstyled mb-0 text-danger">';
+				echo '<div class="mt-2 small svm-upper text-danger">Failed units</div><ul class="list-unstyled mb-0 text-danger">';
 				foreach ($hr['failed_units'] as $unit) {
 					echo '<li>' . $hr_str($unit);
 					$bare = preg_replace('/\.service$/', '', (string)$unit);
 					if ($can_ask && array_key_exists($bare, JobCommandBuilder::unit_journal_readable_units_for($node))) {
 						echo ' <button type="submit" form="nodeActionUnitJournal_' . $hr_str($bare)
-							. '" class="btn btn-sm btn-outline-secondary py-0 px-2 svm-fs-075"'
+							. '" class="btn btn-sm btn-outline-secondary py-0 svm-fs-075"'
 							. ' title="Read this unit\'s state, its exit status and the last 100 lines of its journal, redacted on the node">Why?</button>';
 						echo '<form id="nodeActionUnitJournal_' . $hr_str($bare) . '" method="post" action="'
 							. htmlspecialchars($base_url, ENT_QUOTES, 'UTF-8') . '" hidden>'
@@ -1840,7 +1844,7 @@
 								. 'Clearing it clears the record only: it does not run setup again, and it cannot tell a first setup that really failed '
 								. 'from that case, because this unit\'s journal is not read. If the server was never finished, clearing hides that.';
 						}
-						echo ' <button type="button" class="btn btn-sm btn-outline-secondary py-0 px-2 svm-fs-075"'
+						echo ' <button type="button" class="btn btn-sm btn-outline-secondary py-0 svm-fs-075"'
 							. ' title="Clear systemd\'s record that this unit failed"'
 							. ' data-jy-confirm="' . $hr_str($confirm) . '" data-jy-submit="' . $hr_str($form_id) . '">Clear</button>';
 						echo '<form id="' . $hr_str($form_id) . '" method="post" action="'
@@ -1950,7 +1954,7 @@
 				// The fence's details (agent 1.155.0). Reading them is all this
 				// page does: no button takes a machine's fence off.
 				if (JobCommandBuilder::has_primitive($node, 'php_sandbox_status')) {
-					echo '<div class="mt-1"><button type="button" class="btn btn-sm btn-outline-secondary py-0 px-2 svm-fs-075" data-jy-submit="nodeActionPhpSandboxStatus">Fence details</button>'
+					echo '<div class="mt-1"><button type="button" class="btn btn-sm btn-outline-secondary py-0 svm-fs-075" data-jy-submit="nodeActionPhpSandboxStatus">Fence details</button>'
 						. '<form id="nodeActionPhpSandboxStatus" method="post" action="' . htmlspecialchars($base_url, ENT_QUOTES, 'UTF-8') . '" hidden>'
 						. '<input type="hidden" name="action" value="php_sandbox_status">' . SmAdminCsrf::field() . '</form></div>';
 				}
@@ -2000,7 +2004,7 @@
 					$sr_ask = 'Replace ' . (string)$node->get('mgn_name') . '\'s site containers now where Ubuntu has shipped a fix?'
 						. ' The host checks its base, builds it fresh when a fix is pending, then replaces each site not on it,'
 						. ' one at a time; each is down for about ten to twenty seconds. A site that does not come up is put back on its previous image.';
-					$sr_button = ' <button type="button" class="btn btn-sm btn-outline-secondary py-0 px-2 svm-fs-075"'
+					$sr_button = ' <button type="button" class="btn btn-sm btn-outline-secondary py-0 svm-fs-075"'
 						. ' title="Run the nightly replacement of this host\'s site containers now"'
 						. ' data-jy-confirm="' . htmlspecialchars($sr_ask, ENT_QUOTES, 'UTF-8') . '" data-jy-submit="nodeActionRefreshSiteContainers">Refresh now</button>';
 				} else {
@@ -2124,7 +2128,7 @@
 						$ol_confirm = $ol_on
 							? 'Turn the outbound limits off on this machine? Its sites can then open connections freely, send UDP, and send as fast as the link allows: a hacked site can run up the provider\'s bill and draw abuse reports. They stay off until turned on here or on the machine.'
 							: 'Turn the outbound limits on for this machine? Each site gets the speed ceiling and the connection limits at the figures shown.';
-						echo '<div class="mt-1"><button type="button" class="btn btn-sm btn-outline-secondary py-0 px-2 svm-fs-075"'
+						echo '<div class="mt-1"><button type="button" class="btn btn-sm btn-outline-secondary py-0 svm-fs-075"'
 							. ' data-jy-confirm="' . $hr_str($ol_confirm) . '" data-jy-submit="' . $hr_str($ol_form_id) . '">' . ($ol_on ? 'Turn limits off' : 'Turn limits on') . '</button></div>';
 						echo '<form id="' . $hr_str($ol_form_id) . '" method="post" action="'
 							. htmlspecialchars($base_url, ENT_QUOTES, 'UTF-8') . '" hidden>'
@@ -2163,7 +2167,7 @@
 				$su_ask = 'Install the security updates ' . (string)$node->get('mgn_name') . ' would install at its next nightly run, now?'
 					. ' A service whose package is updated restarts, which takes a few seconds. The machine is not rebooted;'
 					. ' if an update asks for a reboot, this page says so.';
-				$su_button = ' <button type="button" class="btn btn-sm btn-outline-secondary py-0 px-2 svm-fs-075"'
+				$su_button = ' <button type="button" class="btn btn-sm btn-outline-secondary py-0 svm-fs-075"'
 					. ' title="Run the machine\'s automatic security updates now instead of waiting for the nightly run"'
 					. ' data-jy-confirm="' . htmlspecialchars($su_ask, ENT_QUOTES, 'UTF-8') . '" data-jy-submit="nodeActionInstallSecurityUpdates">Install security updates now</button>';
 			}
@@ -2183,16 +2187,22 @@
 						if ($p['critical']) { $sp_critical[] = $p['package'] . ' ' . $p['candidate']; }
 					}
 					$sp_n = is_int($sp['pending']) ? $sp['pending'] : 0;
-					$sp_class = $sp_critical ? 'text-danger' : ($sp_n > 0 ? 'text-warning' : 'text-muted');
+					$sp_stale = FleetSecurityView::stale_lists_words($sp);
+					$sp_class = $sp_critical ? 'text-danger' : (($sp_n > 0 || $sp_stale !== null) ? 'text-warning' : 'text-muted');
 					if ($sp_n > 0) {
 						$mc_tone = $worse($mc_tone, $sp_critical ? 'bad' : 'warn');
 						$mc_bits[] = $sp_n . ' security fix' . ($sp_n === 1 ? '' : 'es') . ' waiting' . ($sp_critical ? ' (' . count($sp_critical) . ' critical)' : '');
+					}
+					if ($sp_stale !== null) {
+						$mc_tone = $worse($mc_tone, 'warn');
+						$mc_bits[] = $sp_stale;
 					}
 					echo '<div class="small ' . $sp_class . '">Security fixes waiting: ' . (int)$sp_n
 						. ($sp_critical ? ' (' . count($sp_critical) . ' critical: ' . $hr_str(implode(', ', array_slice($sp_critical, 0, 6)) . (count($sp_critical) > 6 ? ', ...' : '')) . ')' : '')
 						. ', checked ' . $hr_str($sp_when)
 						. ($sp['at_once_at'] !== '' ? '; a critical fix last installed at once ' . $hr_str($hr_when(strtotime($sp['at_once_at'])))
 							. ($sp['at_once_outcome'] !== '' ? ' (' . $hr_str(str_replace('_', ' ', $sp['at_once_outcome'])) . ')' : '') : '')
+						. ($sp_stale !== null ? '; ' . $hr_str($sp_stale) . ', so a newer fix may not show' : '')
 						. ($sp['lists_error'] !== '' ? '; ' . $hr_str($sp['lists_error']) : '')
 						. (!$sp['scheduled'] ? '; the hourly check is off' : '') . '</div>';
 				}
@@ -2568,7 +2578,7 @@
 				$csu_ask = 'Install the security updates this site\'s container is waiting for, now?'
 					. ' PHP is reloaded afterwards without dropping a request. What is installed lasts until the host'
 					. ' replaces the container on a fresh base, which it does on its own the night a fix ships.';
-				echo '<div class="mt-2"><button type="button" class="btn btn-sm btn-outline-secondary py-0 px-2 svm-fs-075"'
+				echo '<div class="mt-2"><button type="button" class="btn btn-sm btn-outline-secondary py-0 svm-fs-075"'
 					. ' title="Run the container\'s automatic security updates now"'
 					. ' data-jy-confirm="' . htmlspecialchars($csu_ask, ENT_QUOTES, 'UTF-8') . '" data-jy-submit="nodeActionInstallSecurityUpdates">Install security updates now</button></div>';
 			}
@@ -2616,7 +2626,7 @@
 		$ag_bits[] = $conn[0] . ($last_poll && $conn[1] !== 'success'
 			? ' (last ' . LibraryFunctions::time_ago($last_poll, $session->get_timezone()) . ')' : '');
 		echo '<div><div class="border rounded p-3 h-100">';
-		echo '<div class="text-muted small text-uppercase mb-2">Connection</div>';
+		echo '<div class="text-muted small svm-upper mb-2">Connection</div>';
 		echo '<div><span class="badge bg-' . $conn[1] . '">' . htmlspecialchars($conn[0]) . '</span></div>';
 		echo '<div class="small text-muted mt-2">Last check-in: ' . ($last_poll
 			? htmlspecialchars(LibraryFunctions::time_ago($last_poll, $session->get_timezone())) : 'never') . '</div>';
@@ -2642,8 +2652,8 @@
 		$av = AgentVocabulary::version($node);
 		$newest = AgentVocabulary::newest();
 		echo '<div><div class="border rounded p-3 h-100">';
-		echo '<div class="text-muted small text-uppercase mb-2">Version</div>';
-		echo '<div class="fs-5 fw-semibold">' . ($av !== '' ? htmlspecialchars($av) : '<span class="text-muted fs-6">not reported</span>');
+		echo '<div class="text-muted small svm-upper mb-2">Version</div>';
+		echo '<div class="svm-fs-125 fw-semibold">' . ($av !== '' ? htmlspecialchars($av) : '<span class="text-muted svm-fs-100">not reported</span>');
 		if ($av !== '') {
 			$ag_bits[] = 'version ' . $av;
 		}
@@ -2675,8 +2685,11 @@
 			}
 			// The deployment files the node named, each with the repair: put the
 			// release's own bytes back, keeping what is there for inspection.
-			if ($trust === 'untrusted_file' && JobCommandBuilder::has_primitive($node, 'restore_release_file')) {
-				$trust_files = NodeMonitorHealth::script_trust_files($node);
+			$trust_files = $trust === 'untrusted_file' ? NodeMonitorHealth::script_trust_files($node) : array();
+			if ($trust_files && NodeMonitorHealth::runs_from_source($node)) {
+				echo '<div class="small text-muted mt-1">Differing: ' . htmlspecialchars(implode(', ', $trust_files))
+					. '. This site runs from source code, where these files may differ from the last release, so nothing puts them back.</div>';
+			} elseif ($trust === 'untrusted_file' && JobCommandBuilder::has_primitive($node, 'restore_release_file')) {
 				// One job for all of them, on a node whose agent has the word: each
 				// file back from the kept copy or this management node, asked for by
 				// the hash the node's own manifest lists. The node's release_files
@@ -2685,7 +2698,7 @@
 					$confirm_all = 'Put every differing deployment file back to the bytes this node\'s signed release lists? '
 						. 'Each file now on the node is kept for inspection. Nothing else is changed.';
 					echo '<div class="small mt-2">'
-						. '<button type="button" class="btn btn-sm btn-outline-danger py-0 px-2 svm-fs-075"'
+						. '<button type="button" class="btn btn-sm btn-outline-danger py-0 svm-fs-075"'
 						. ' data-jy-confirm="' . htmlspecialchars($confirm_all, ENT_QUOTES, 'UTF-8') . '" data-jy-submit="' . htmlspecialchars('nodeActionRepairFiles', ENT_QUOTES, 'UTF-8') . '">Put them all back</button>'
 						. ' <span class="text-muted">The node also does this itself within about twenty minutes (recipe release_files).</span>'
 						. '<form id="nodeActionRepairFiles" method="post" action="' . htmlspecialchars($base_url, ENT_QUOTES, 'UTF-8') . '" hidden>'
@@ -2699,7 +2712,7 @@
 						$confirm = 'Put ' . $tf . ' back to the bytes this node\'s installed release signed? '
 							. 'The file now on the node is kept for inspection. Nothing else is changed.';
 						echo '<li>' . htmlspecialchars($tf)
-							. ' <button type="button" class="btn btn-sm btn-outline-secondary py-0 px-2 svm-fs-075"'
+							. ' <button type="button" class="btn btn-sm btn-outline-secondary py-0 svm-fs-075"'
 							. ' data-jy-confirm="' . htmlspecialchars($confirm, ENT_QUOTES, 'UTF-8') . '" data-jy-submit="' . htmlspecialchars($form_id, ENT_QUOTES, 'UTF-8') . '">Restore signed copy</button>'
 							. '<form id="' . htmlspecialchars($form_id, ENT_QUOTES, 'UTF-8') . '" method="post" action="'
 							. htmlspecialchars($base_url, ENT_QUOTES, 'UTF-8') . '" hidden>'
@@ -2729,7 +2742,7 @@
 				if ($st === 'unknown') { $trust_unknown[] = strtolower($trust_label); }
 			}
 			echo '<div class="svm-span-2"><div class="border rounded p-3 h-100">';
-			echo '<div class="text-muted small text-uppercase mb-2">Release keys</div>';
+			echo '<div class="text-muted small svm-upper mb-2">Release keys</div>';
 			if ($trust_differs) {
 				$ag_tone = 'bad';
 				$ag_bits[] = 'release keys differ';
@@ -2774,7 +2787,7 @@
 		if ($rk !== null) {
 			$short = function ($f) { return $f ? htmlspecialchars(substr($f, 0, 16)) : 'none'; };
 			echo '<div class="svm-span-2"><div class="border rounded p-3 h-100">';
-			echo '<div class="text-muted small text-uppercase mb-2">Recovery key</div>';
+			echo '<div class="text-muted small svm-upper mb-2">Recovery key</div>';
 			if ($rk['unusable']) {
 				$ag_tone = 'bad';
 				$ag_bits[] = 'recovery key record unusable';
@@ -2834,7 +2847,7 @@
 		);
 		$mode_words = array('armed' => 'repairs', 'report-only' => 'reports only', 'not-applicable' => 'not here');
 		echo '<div class="svm-span-2"><div class="border rounded p-3 h-100">';
-		echo '<div class="text-muted small text-uppercase mb-2">What it watches</div>';
+		echo '<div class="text-muted small svm-upper mb-2">What it watches</div>';
 		$recipes_failing = array();
 		$recipes_ok = 0;
 		if (count($recipes) === 0) {
@@ -2897,7 +2910,7 @@
 		}
 		echo '<div class="svm-grid">';
 		echo '<div class="svm-span-2"><div class="border rounded p-3 h-100">';
-		echo '<div class="text-muted small text-uppercase mb-2">SSH</div>';
+		echo '<div class="text-muted small svm-upper mb-2">SSH</div>';
 		echo '<div>Failed sign-ins, last 24 hours: <strong>' . $hr_str($hr['ssh_auth_failures_24h']) . '</strong></div>';
 		echo '<div class="small text-muted">Bots try passwords against every public server all day; thousands a day is ordinary. fail2ban bans the persistent ones.</div>';
 		if ($ssh_off) {
@@ -2926,7 +2939,7 @@
 		echo '</div></div>';
 
 		echo '<div class="svm-span-2"><div class="border rounded p-3 h-100">';
-		echo '<div class="text-muted small text-uppercase mb-2">fail2ban</div>';
+		echo '<div class="text-muted small svm-upper mb-2">fail2ban</div>';
 		if ($hr['fail2ban_jails'] === 'unknown') {
 			echo '<div class="text-muted">unknown</div>';
 		} elseif (count($hr['fail2ban_jails']) === 0) {
@@ -2952,7 +2965,7 @@
 		if (JobCommandBuilder::has_primitive($node, 'never_do_check')) {
 			$nd = NeverDoCheck::state($node);
 			echo '<div class="svm-span-all"><div class="border rounded p-3 h-100">';
-			echo '<div class="text-muted small text-uppercase mb-2">Security sentinel</div>';
+			echo '<div class="text-muted small svm-upper mb-2">Security sentinel</div>';
 			if ($nd === null) {
 				echo '<div class="text-muted">Not checked yet: the machine is asked every five minutes.</div>';
 			} else {
@@ -2977,7 +2990,7 @@
 					$nd_ask = 'Mark these as safe? Only if you made every one of them yourself (a setuid program you built, say). '
 						. 'Each stays quiet until its content changes, and the incident clears. '
 						. 'If you did not make them, do not mark them safe: treat the machine as broken into.';
-					echo '<button type="button" class="btn btn-sm btn-outline-primary py-0 px-2 svm-fs-075"'
+					echo '<button type="button" class="btn btn-sm btn-outline-primary py-0 svm-fs-075"'
 						. ' data-jy-confirm="' . htmlspecialchars($nd_ask, ENT_QUOTES, 'UTF-8') . '" data-jy-submit="nodeActionNeverDoAccept">Mark safe</button>';
 					// A break-in means every secret the site stores has to be
 					// treated as read: the node keeps the list of what to replace.
@@ -2996,7 +3009,7 @@
 					echo ' <span class="text-muted small">(' . count($nd_review) . '; these can happen in ordinary operation, so they raise no incident)</span>';
 					$nd_list($nd_review);
 					$nd_clear = 'Clear the list? What the machine last reported becomes what is expected. Clear it once you know where each change came from.';
-					echo '<button type="button" class="btn btn-sm btn-outline-secondary py-0 px-2 svm-fs-075"'
+					echo '<button type="button" class="btn btn-sm btn-outline-secondary py-0 svm-fs-075"'
 						. ' data-jy-confirm="' . htmlspecialchars($nd_clear, ENT_QUOTES, 'UTF-8') . '" data-jy-submit="nodeActionNeverDoClear">Clear</button>';
 				} else {
 					echo '<span class="text-muted small">: nothing.</span>';
@@ -3136,13 +3149,17 @@
 			$bk_body = '<div class="small">' . htmlspecialchars((string)($bk['detail'] ?? '')) . '</div>'
 				. '<div class="small text-muted mt-1">Scheduled ' . htmlspecialchars($bk_when) . $bk_where
 				. ($bk_target->get('bkt_enabled') ? '' : ' <span class="text-danger">(this storage is switched off)</span>') . '.</div>';
+			$bk_waits = FleetBackupPolicy::busy_text_for($node, $bk_policy);
+			if ($bk_waits !== '') {
+				$bk_body .= '<div class="small mt-1">The latest backup did not start because ' . htmlspecialchars($bk_waits) . '.</div>';
+			}
 			if (!empty($bk['job_id'])) {
 				$bk_body .= '<div class="small mt-1"><a href="/admin/server_manager/job_detail?job_id=' . (int)$bk['job_id'] . '">The run that failed</a></div>';
 			}
 			if (!$bk_target->get('bkt_enabled')) {
 				$bk_tone = 'bad';
 			}
-			$bk_last = $bk_kind === 'ok' ? trim((string)$node->get('mgn_last_backup_time')) : (string)NodeMonitorHealth::last_good_backup($node, $bk);
+			$bk_last = $bk_kind === 'ok' ? trim((string)$node->get('mgn_last_backup_time')) : (string)NodeMonitorHealth::last_good_backup($node);
 			$bk_row = array('tone' => $bk_tone,
 				'summary' => htmlspecialchars((string)($bk['label'] ?? 'Unknown'))
 					. ($bk_last !== '' && $bk_kind !== 'ok' ? ' · last success ' . htmlspecialchars(LibraryFunctions::time_ago($bk_last, $session->get_timezone())) : '')
@@ -3255,7 +3272,7 @@
 
 			// DNS check table
 			echo '<div class="border rounded p-3 mb-3">';
-			echo '<div class="text-muted small text-uppercase mb-2">DNS Check</div>';
+			echo '<div class="text-muted small svm-upper mb-2">DNS Check</div>';
 			echo '<table class="table table-sm mb-0">';
 			echo '<tr><th class="svm-w100 fw-normal text-muted">Domain</th><td><code>' . htmlspecialchars($ssl_card_domain) . '</code></td></tr>';
 			if ($host_ip) {

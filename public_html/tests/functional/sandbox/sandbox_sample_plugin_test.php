@@ -155,7 +155,7 @@ try {
 		$checks('Fenced', $admin, $member);
 	} else {
 		section('Unfenced, the same PHP command line');
-		harness_skip('The fenced run', 'jpx-notes_sample is not made yet (or this box has no launcher 2.1); the root step makes it within a minute of the folder, which is left in place');
+		harness_skip('The fenced run', 'jpx-notes_sample is not made yet (or this box has no launcher 2.1); the root step makes it within a minute of the folder, and this run waits for it as it ends');
 		SandboxRunner::$command_override = function (array $envelope) {
 			$cmd = SandboxRunner::command($envelope);
 			return array_slice($cmd, array_search('--', $cmd, true) + 1);

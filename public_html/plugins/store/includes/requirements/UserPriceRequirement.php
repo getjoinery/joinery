@@ -5,6 +5,7 @@
  * Tier 2 custom requirement: allows user to choose a price (donation amount).
  * affects_pricing() returns true.
  *
+ * @version 1.2 - the amount is asked for in the site's currency
  * @version 1.1 - the donation is read with Product::buyer_amount(): a malformed amount is refused, not guessed at
  * @version 1.0
  */
@@ -15,7 +16,7 @@ class UserPriceRequirement extends AbstractProductRequirement {
     const LABEL = 'User Chooses Price';
 
     public function render_fields($formwriter, $product, $existing_data = []) {
-        $formwriter->textinput('user_price', 'Optional donation amount ($)', [
+        $formwriter->textinput('user_price', 'Optional donation amount (' . CurrencyHelper::symbol_text(Globalvars::get_instance()->get_setting('site_currency')) . ')', [
             'maxlength' => 255,
         ]);
     }
@@ -40,7 +41,7 @@ class UserPriceRequirement extends AbstractProductRequirement {
         ];
 
         $display_array = [
-            'Donation amount ($)' => $price,
+            'Donation amount' => $price,
         ];
 
         return [$data_array, $display_array];

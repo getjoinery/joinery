@@ -321,6 +321,13 @@ through `ConversationSealing::sealAttachment()`. It refuses while any local
 participant has no vault, naming who: `$conversation->members_without_vault()`.
 It needs no unlock window, because sealing needs only public keys.
 
+A raise that breaks off part way leaves the conversation at its old level with
+some of it sealed. Raising it again finishes the job under the key the first
+one made, attachments of already sealed messages included. That one does need a
+participant's vault open: a second key is never made while a grant exists, as
+what the first one sealed would open for nobody. With the vault locked it is
+refused and nothing changes.
+
 **Levels only tighten.** Lowering is refused **at the column itself** —
 `Conversation::set()` throws on any write that would move
 `cnv_protection_level` down a rung, so no surface (the generic REST PUT
@@ -363,6 +370,11 @@ another member is left the conversation stays, and a Standard one always does.
 group's pictures, except a file anything else also uses. Members are local
 accounts: a conversation with someone on another server goes with its last local
 member, and the other server keeps its own copy.
+
+**A message is plain text, kept as it was typed.** `add_message()` trims it and
+changes nothing else: "2 < 3" and "<html>" are words. Whatever shows a message
+escapes it (`htmlspecialchars()` on a page, `textContent` in a script), previews
+and notifications included; an API action answers it as it is.
 
 **Metadata stays plaintext**, stated plainly: who talks to whom, when, group
 names, group photos and message counts are operational metadata. Sealing covers
@@ -519,7 +531,7 @@ session and re-checking participation on every call:
 |--------|--------|---------|
 | `messenger/messenger_poll` | see Near-realtime delivery | New messages, reaction/tombstone updates, read positions, typists, inbox delta, unread total |
 | `messenger/messenger_thread` | `conversation_id`, `before_message_id`, `mark_read` | A page of messages; opening also returns the thread header |
-| `messenger/messenger_send` | `conversation_id` OR `to`; `body`, `reply_to_message_id`, `attachment_ids` | The stored message, in the same shape the poll uses |
+| `messenger/messenger_send` | `conversation_id` OR `to`; `body`, `reply_to_message_id`, `attachment_ids`, `after_message_id` | `message`: the stored message, in the same shape the poll uses. With `after_message_id` (the last message the caller has) also `messages`: everything after it in order, the new one included |
 | `messenger/messenger_action` | `action`: `open` / `open_remote` / `reachability` / `mute` / `unmute` / `delete` / `mark_read` / `react` / `delete_message` / `protection` (with `protection_level` to raise and/or `sealed_exits_only` to turn on Nothing leaves unsealed; neither reads the current state) | Per action |
 | `messenger/messenger_group` | `action`: `create` / `rename` / `add_member` / `remove_member` / `leave` / `set_admin` / `set_photo` / `remove_photo`; `create` takes `protection_level` and `sealed_exits_only` | The updated conversation |
 | `messenger/messenger_upload` | multipart, one `file` field; `conversation_id` | An attachment id for `messenger_send` to claim |

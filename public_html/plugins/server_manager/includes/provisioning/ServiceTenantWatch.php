@@ -51,6 +51,11 @@
  * and a prune empties the node's prefix — so the broker's ledger, its stale
  * runs and its chain retention do not apply.
  *
+ * @version 1.15 - keep_chains() takes a whole number only; anything else is the shipped one
+ * @version 1.14 - a row in service again, or holding copies newer than its last prune, is no longer marked pruned
+ *                (its backups could not be read, nor pruned after a second stop); a node-linked mail row called
+ *                verified with nobody having seen it verify is asked of the provider
+ * @version 1.13 - no banner is pushed to a server a site copy keeps quiet
  * @version 1.12 - a node-linked mail row at domain_added is asked of the provider hourly until it verifies
  *                (an own-Linode site's mail, specs/own_linode_we_install.md B5)
  * @version 1.11 - a row paid by a subscription takes the line's period end every pass (JoineryServicesFulfillment::
@@ -187,13 +192,24 @@ class ServiceTenantWatch {
 			$acted += JoineryServicesFulfillment::follow_line($row);
 		}
 		$acted += $this->refresh_allowance($row);
+		if ($service === ServiceTenant::SERVICE_SHELF) {
+			$acted += $this->forget_earlier_prune($row);
+		}
 
 		$client = $this->mail_client();
 
+		// Called verified with nobody having seen it verify: asked below.
+		if ($service === ServiceTenant::SERVICE_MAIL && $row->is_node_linked() && $client !== null
+				&& (string)$row->get('svt_state') === ServiceTenant::STATE_ACTIVE && self::verified_unseen($row)) {
+			$row->set('svt_mail_state', ServiceTenant::MAIL_DOMAIN_ADDED);
+			$row->save();
+		}
+
 		// A node-linked mail row whose sending domain has not verified yet (an
-		// own-Linode site built before its buyer added the email records) has
-		// no key, so the site's own status poll never asks for it: ask here,
-		// once an hour, until the provider says it verifies.
+		// own-Linode site built before its buyer added the email records, or a
+		// Managed site moved before then) has no key, so the site's own status
+		// poll never asks for it: ask here, once an hour, until the provider
+		// says it verifies.
 		if ($service === ServiceTenant::SERVICE_MAIL && $row->is_node_linked() && $client !== null
 				&& (string)$row->get('svt_mail_state') === ServiceTenant::MAIL_DOMAIN_ADDED
 				&& (string)$row->get('svt_state') === ServiceTenant::STATE_ACTIVE) {
@@ -265,6 +281,47 @@ class ServiceTenantWatch {
 			}
 		}
 		return $acted;
+	}
+
+	/**
+	 * Is this node-linked mail row called verified though nobody saw the
+	 * provider say so: not this watch, which stamps when it asks, nor the
+	 * hosted mail setup before the move (cvp_mail_verified_time)?
+	 */
+	private static function verified_unseen(ServiceTenant $row): bool {
+		if ((string)$row->get('svt_mail_state') !== ServiceTenant::MAIL_DOMAIN_VERIFIED
+				|| trim((string)$row->get('svt_mail_probed_time')) !== '') {
+			return false;
+		}
+		$provision = CustomerCloudProvision::latest_for_node((int)$row->get('svt_mgn_managed_node_id'));
+		return $provision === null || trim((string)$provision->get('cvp_mail_verified_time')) === '';
+	}
+
+	/**
+	 * "Pruned" describes the copies that were deleted, and refuses every read
+	 * and a second prune. It is wrong on a row in service again, and on a
+	 * stopped one that has stored copies since: both lose the mark.
+	 */
+	private function forget_earlier_prune(ServiceTenant $row): int {
+		$pruned = trim((string)$row->get('svt_pruned_time'));
+		if ($pruned === '') {
+			return 0;
+		}
+		if ((string)$row->get('svt_state') !== ServiceTenant::STATE_ACTIVE) {
+			if ($row->is_node_linked()) {
+				$node = $row->linked_node();
+				$newest = $node !== null ? trim((string)$node->get('mgn_backup_shelf_newest_time')) : '';
+				$holds = $newest !== '' && strtotime($newest . ' UTC') > strtotime($pruned . ' UTC');
+			} else {
+				$holds = (new MultiShelfObject(array('tenant_id' => (int)$row->key, 'pruned' => false, 'deleted' => false)))->first() !== null;
+			}
+			if (!$holds) {
+				return 0;
+			}
+		}
+		$row->set('svt_pruned_time', null);
+		$row->save();
+		return 1;
 	}
 
 	// ── 1. The allowance ─────────────────────────────────────────────────────
@@ -417,7 +474,8 @@ class ServiceTenantWatch {
 	/**
 	 * File the banner for a node-linked site when what it should show has
 	 * changed. Returns 'filed', 'same' (the node has it, or it is on its way),
-	 * 'busy' (another push is in flight) or 'unable: <why>' — an agent without
+	 * 'busy' (another push is in flight), 'quiet' (a site copy keeps the server
+	 * quiet; a later pass sends it) or 'unable: <why>' — an agent without
 	 * the primitive, or an older release that does not render the services
 	 * state, is a note on the rows, not a failure.
 	 *
@@ -425,6 +483,10 @@ class ServiceTenantWatch {
 	 * is the node showing it; a failed one is an attempt, so it is filed again.
 	 */
 	public static function push_node_banner(ManagedNode $node): string {
+		// A server a site copy keeps quiet refuses it: sent by a later pass.
+		if ($node->quiet_in_site_copy()) {
+			return 'quiet';
+		}
 		$settings = self::node_banner_settings((int)$node->key);
 		$digest = hash('sha256', json_encode($settings));
 		$latest = ManagementJob::latestForNode($node->key, self::BANNER_JOB_TYPE);
@@ -1000,8 +1062,7 @@ class ServiceTenantWatch {
 
 	/** The chains kept per profile on every active tenant's backup storage. */
 	public static function keep_chains(): int {
-		$raw = trim((string)Globalvars::get_instance()->get_setting('server_manager_services_shelf_keep_chains', false, true));
-		return $raw === '' ? 4 : max(1, intval($raw));
+		return LibraryFunctions::whole_number(Globalvars::get_instance()->get_setting('server_manager_services_shelf_keep_chains', false, true), 4, 1);
 	}
 
 	/** The chain segment of a key under the tenant prefix, or ''. */

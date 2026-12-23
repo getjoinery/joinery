@@ -96,23 +96,31 @@ function scheduled_block_edit_logic(array $input): LogicResult{
 
 		$block->save();
 
-		// Skip restricted filters for users without advanced_filters: their existing
-		// advanced rows are preserved as-is on save (the form doesn't render an editable
-		// widget for them, so a stripped POST would otherwise delete those rows).
-		// Explicit removal flows through the remove_advanced_keys[] path below.
+		// The page draws controls only for the categories this member may edit on
+		// this device, and what it does not draw is not sent. So a category that was
+		// not sent is removed only where the page could have edited it, and any
+		// other keeps its rule.
 		require_once(PathHelper::getIncludePath('plugins/dns_filtering/includes/ScrollDaddyHelper.php'));
+		$editable_keys = array();
+		$can_edit = ScrollDaddyHelper::editableSets($device, (int)$user->key);
+		foreach($can_edit as $set => $can){
+			if($can){
+				$editable_keys = array_merge($editable_keys, ScrollDaddyHelper::editorKeys($set));
+			}
+		}
+
+		// Without advanced_filters, a restricted filter that was sent is not saved.
 		$skip_keys = array();
-		if(!SubscriptionTier::getUserFeature($user->key, 'dns_filtering_scrolldaddy_advanced_filters', false)){
+		if(!$can_edit['advanced']){
 			$skip_keys = ScrollDaddyHelper::getRestrictedFilters();
 
 			// Allow the user to delete an existing advanced override even without the
 			// feature — the override row UI surfaces a working Remove button.
 			if(isset($input['remove_advanced_keys']) && is_array($input['remove_advanced_keys'])){
 				require_once(PathHelper::getIncludePath('plugins/dns_filtering/data/scheduled_block_filters_class.php'));
-				require_once(PathHelper::getIncludePath('plugins/dns_filtering/data/scheduled_block_services_class.php'));
 				foreach($input['remove_advanced_keys'] as $key){
-					if(!in_array($key, ScrollDaddyHelper::getRestrictedFilters(), true)){
-						continue; // only restricted keys may flow through this path
+					if(!in_array($key, ScrollDaddyHelper::editorKeys('advanced'), true)){
+						continue; // only advanced keys may flow through this path
 					}
 					$existing = new MultiSdScheduledBlockFilter(['block_id' => $block->key, 'filter_key' => $key]);
 					$existing->load();
@@ -127,9 +135,9 @@ function scheduled_block_edit_logic(array $input): LogicResult{
 		// Update filter and service rules
 		// The block's owner (assert_can_write() above); clearing a toggle removes
 		// its row outright.
-		SystemBase::rule_checked_write(function () use ($block, $input, $skip_keys) {
-			$block->update_filters($input, $skip_keys);
-			$block->update_services($input, $skip_keys);
+		SystemBase::rule_checked_write(function () use ($block, $input, $skip_keys, $editable_keys) {
+			$block->update_filters($input, $skip_keys, $editable_keys);
+			$block->update_services($input, $skip_keys, $editable_keys);
 		});
 
 		return LogicResult::redirect('/profile/dns_filtering/devices');

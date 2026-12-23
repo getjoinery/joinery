@@ -16,6 +16,8 @@
  *
  * Run: php tests/run.php db --filter=event_time_range
  *
+ * @version 1.2 - the line that says when a session is
+ * @version 1.1 - its rows are named by harness_fixture_name(), so another run leaves them alone while this one lives
  * @version 1.0
  */
 
@@ -30,7 +32,7 @@ require_once(PathHelper::getIncludePath('plugins/event_manager/data/event_sessio
 $db = DbConnector::get_instance()->get_db_link();
 
 $event = new Event(NULL);
-$event->set('evt_name', 'HarnessTest time range ' . bin2hex(random_bytes(3)));
+$event->set('evt_name', harness_fixture_name('time range ' . bin2hex(random_bytes(3))));
 $event->set('evt_timezone', 'America/New_York');
 $event->set('evt_start_time_local', '2030-03-04 18:00:00');
 $event->set('evt_end_time_local', '2030-03-04 20:00:00');
@@ -75,6 +77,16 @@ $s->load();
 harness_register_row('evs_event_sessions', 'evs_event_session_id', $s->key);
 check((bool)$s->key, 'a session that ends after it starts saves');
 check($refused(function () use ($s) { $s->prepare(); }) === false, 'and passes the rule');
+
+section('the line that says when a session is');
+$when = (new EventSession($s->key, TRUE))->get_time_string('America/Los_Angeles');
+check($when === 'Mar 4, 3:00 pm - 4:00 pm PST', 'its start, its end and the reader\'s timezone', $when);
+$open_ended = new EventSession(NULL);
+foreach (array('evs_evt_event_id' => $event->key, 'evs_session_number' => 3, 'evs_title' => 'Open ended', 'evs_start_time_local' => '2030-07-04 18:00:00') as $k => $v) { $open_ended->set($k, $v); }
+$open_ended->save();
+harness_register_row('evs_event_sessions', 'evs_event_session_id', $open_ended->key);
+$when = (new EventSession($open_ended->key, TRUE))->get_time_string('America/Los_Angeles');
+check($when === 'Jul 4, 3:00 pm PDT', 'one with no end has the timezone of its start', $when);
 
 section('a row saved before the rule offers no calendar links');
 $links = (new Event($event->key, TRUE))->get_add_to_calendar_links();

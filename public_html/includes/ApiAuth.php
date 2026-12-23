@@ -62,6 +62,8 @@
  * the purpose and the key's id, never to the kind
  * (specs/mail_apps_plugin.md § Core: app access).
  *
+ * @version 1.15.3 - a wrong second-factor code counts for the account too (SecondFactorCode); accountRefusal() is asked
+ *                   by the website's passkey sign-in as well, and refusalWords() holds what the website says
  * @version 1.15.2 - a password sign-in during a DNS account recovery's waiver is not asked the old factor; both app
  *                   sign-ins tell DnsRecovery (the account signed in, an administrator arrived)
  * @version 1.15.1 - a browser call whose session began with the request (the page's session ended) is refused 403
@@ -982,15 +984,17 @@ class ApiAuth {
 	}
 
 	/**
-	 * Why this account gets no session key however it proved itself, or null:
+	 * Why this account is not signed in however it proved itself, or null:
 	 * array('reason' => 'disabled' | 'machine' | 'activation_required' |
 	 * 'ip_blocked') ('ip_blocked' also carries 'ip', the address read). Every
-	 * door that mints a key for a proved credential asks here first, so the
-	 * doors cannot differ on it. Call it only once the credential is proved:
-	 * the answer says things about the account, and an unactivated account is
-	 * sent its activation email again.
+	 * door that mints a key for a proved credential asks here first, and so
+	 * does the website's passkey sign-in, so the doors cannot differ on it.
+	 * Call it only once the credential is proved: the answer says things about
+	 * the account, and an unactivated account is sent its activation email
+	 * again. $opens_session is false at a door that opens nothing (a passkey's
+	 * password reset): an unconfirmed email is no reason against that one.
 	 */
-	public static function accountRefusal(User $user): ?array {
+	public static function accountRefusal(User $user, bool $opens_session = true): ?array {
 		if (!$user->actions_allowed()) {
 			return array('reason' => 'disabled');
 		}
@@ -999,7 +1003,7 @@ class ApiAuth {
 			return array('reason' => 'machine');
 		}
 		$settings = Globalvars::get_instance();
-		if ($settings->get_setting('activation_required_login') && $user->get('usr_email') && !$user->get('usr_is_activated')) {
+		if ($opens_session && $settings->get_setting('activation_required_login') && $user->get('usr_email') && !$user->get('usr_is_activated')) {
 			require_once(PathHelper::getIncludePath('includes/Activation.php'));
 			Activation::email_activate_send($user);
 			return array('reason' => 'activation_required');
@@ -1011,6 +1015,26 @@ class ApiAuth {
 			return array('reason' => 'ip_blocked', 'ip' => $client_ip);
 		}
 		return null;
+	}
+
+	/**
+	 * What a sign-in page says for an accountRefusal() reason, as plain text:
+	 * the password form and the passkey say the same. $email is the account's
+	 * address, or '' where the page does not have it.
+	 */
+	public static function refusalWords(string $reason, string $email = '', string $ip = ''): string {
+		switch ($reason) {
+			case 'machine':
+				return 'This is a machine account. It has no website sign-in.';
+			case 'activation_required':
+				return 'This site requires email activation before you can log in. An activation email has been sent to '
+					. ($email !== '' ? $email : 'your address') . ' — click the link inside to activate, then log in again.';
+			case 'ip_blocked':
+				return 'Login from your IP address (' . ($ip !== '' ? $ip : 'unknown')
+					. ') is not permitted for this account. Please contact an administrator if you believe this is an error.';
+			default:
+				return 'This account is currently de-activated.  Please contact us to resolve the situation.';
+		}
 	}
 
 	/**
@@ -1063,14 +1087,15 @@ class ApiAuth {
 	 * Why a password sign-in may not finish for want of a second factor, or
 	 * null when it may. Asked after the password verified. The code is an
 	 * authenticator code or a backup code, checked and counted as the
-	 * website's /verify-totp checks and counts one (feature 'totp', five
-	 * misses in five minutes a network), so the two doors share one allowance.
+	 * website's /verify-totp checks and counts one (SecondFactorCode, the
+	 * 'sign_in' door), so the two share one allowance.
 	 *
 	 * @return string|null 'second_factor_required' (none sent),
 	 *         'second_factor_unavailable' (the account's factor is a passkey,
 	 *         which a password sign-in here cannot ask for),
-	 *         'second_factor_limited' (too many misses), 'second_factor_invalid'
-	 *         or 'second_factor_used' (a code already spent)
+	 *         'second_factor_limited' (too many misses from this network),
+	 *         'second_factor_limited_account' (too many for this account),
+	 *         'second_factor_invalid' or 'second_factor_used' (a code already spent)
 	 */
 	private static function loginFactorRefusal(User $user, $totp_code): ?string {
 		if (!SessionControl::get_instance()->user_has_second_factor($user) || $user->two_factor_cadence() !== 'every_login') {
@@ -1084,24 +1109,13 @@ class ApiAuth {
 		if (!$user->has_totp_enabled()) {
 			return 'second_factor_unavailable';
 		}
-		$canonical = strtoupper(preg_replace('/[\s-]+/', '', (string)$totp_code));
-		if ($canonical === '') {
+		if (trim((string)$totp_code, " -\t\n\r") === '') {
 			return 'second_factor_required';
 		}
-		if (!RequestLogger::check_attempt_limit('totp', 5, 300, false)) {
-			return 'second_factor_limited';
-		}
-		$valid = false;
-		if (preg_match('/^\d{6}$/', $canonical)) {
-			$valid = $user->verify_totp($canonical);
-		} elseif (preg_match('/^[A-Z0-9]{8}$/', $canonical)) {
-			$valid = $user->verify_backup_code($canonical);
-		}
-		RequestLogger::log('totp', 'totp_attempt', (bool)$valid, array('user_id' => $user->key, 'note' => 'auth/login'));
-		if ($valid) {
-			return null;
-		}
-		return $user->totp_code_already_used($canonical) ? 'second_factor_used' : 'second_factor_invalid';
+		$reasons = array('limited' => 'second_factor_limited', 'limited_account' => 'second_factor_limited_account',
+			'used' => 'second_factor_used');
+		$checked = SecondFactorCode::check('sign_in', $user, $totp_code, array('note' => 'auth/login'));
+		return $checked['ok'] ? null : ($reasons[$checked['reason']] ?? 'second_factor_invalid');
 	}
 
 	/**

@@ -13,6 +13,12 @@
  * It also reports backup recovery problems on this management node
  * (backup_recovery_problems), which the dashboard shows.
  *
+ * @version 1.39 - a node backed up from here whose clean-ups have not finished for days says so (kind uncleaned)
+ * @version 1.38 - a node's run history is read without the runs that never started: a night of busy tries pushed the
+ *                 failure before them out of the runs read, and the card lost its reason and its count
+ * @version 1.37 - while the Fleet Backups task is off, a reported backup that never reached storage is not called the
+ *                 last one that worked (nothing_landed())
+ * @version 1.36 - backups that became possible again are waited for as a new node's first is (mgn_backups_resumed_time)
  * @version 1.35 - a node that reports good backups while its storage holds nothing from them says so (NOT_LANDING)
  * @version 1.34 - matches_last_commit() runs git with no optional locks, so it never writes to the checkout
  * @version 1.33 - fleet_backup_health() asks first whether the Fleet Backups task is on here: while it is paused
@@ -818,6 +824,17 @@ class NodeMonitorHealth {
 		return array_values(array_intersect(array_map('strval', $list), ReleaseManifestSource::SELF_UPDATE_FILES));
 	}
 
+	/**
+	 * Does this node's site run from source code? Its agent then leaves the
+	 * deployment files alone, by itself and when asked, and says so by reporting
+	 * its release_files recipe as not applicable (joinery-agent release_files.go).
+	 * A machine with no site reports it so too: ask only about a node that named
+	 * differing files (script_trust_files()).
+	 */
+	public static function runs_from_source($node): bool {
+		return (AgentChannelEndpoint::recipes_of($node)['release_files'] ?? '') === 'not-applicable';
+	}
+
 	/** Has this job type ever refused on this node for a trust reason? */
 	private static function type_ever_trust_refused(int $node_id, string $type): bool {
 		if ($node_id <= 0 || $type === '') { return false; }
@@ -877,7 +894,9 @@ class NodeMonitorHealth {
 				'The signed manifest is good and a file on disk does not match it, so the agent will '
 				. 'not run it as root. This is not fixed by re-delivering a manifest — find out why the '
 				. 'file differs before anything else.'
-				. ($files ? ' Differing: ' . implode(', ', $files) . '. These are deployment files; an upgrade that stopped, '
+				. ($files && self::runs_from_source($node) ? ' Differing: ' . implode(', ', $files) . '. This site runs from source code, where these '
+					. 'files may differ from the last release, so nothing puts them back.' : '')
+				. ($files && !self::runs_from_source($node) ? ' Differing: ' . implode(', ', $files) . '. These are deployment files; an upgrade that stopped, '
 					. 'or a rollback under a newer release\'s manifest, leaves them so. Put them all back (or Restore signed copy, one at a time) '
 					. 'writes the release\'s own bytes and keeps what it replaced, and an agent from 1.79.0 does the same on its own '
 					. 'within about twenty minutes (recipe release_files).' : '')
@@ -916,7 +935,9 @@ class NodeMonitorHealth {
 	 * run failed), stopped (backups are not happening: the task is off, no recovery key, never,
 	 * not landing, or overdue), unverified (taken, but not proven whole: a
 	 * suspiciously small run, an incomplete stored backup, or verification
-	 * failed, stale or never done), or ok.
+	 * failed, stale or never done), uncleaned (backed up, but clean-ups after
+	 * the node's runs have not finished for days: said here, and no incident),
+	 * or ok.
 	 */
 	/** fleet_backup_health()'s 'reason' for a node that holds no proven recovery key of its own. */
 	const NO_RECOVERY_KEY = 'no_recovery_key';
@@ -927,7 +948,10 @@ class NodeMonitorHealth {
 	/** fleet_backup_health()'s 'reason' when the node reports successes and its storage holds nothing from them. */
 	const NOT_LANDING = 'not_landing';
 
-	/** How many of a node's latest runs backup_runs_from_here() reads unless asked for more. */
+	/** fleet_backup_health()'s 'reason' when backups are possible and the next run is waited for. */
+	const NEXT_RUN_DUE = 'next_run_due';
+
+	/** How many of a node's latest runs, skipped ones aside, backup_runs_from_here() reads unless asked for more. */
 	const RUNS_READ = 60;
 
 	/** How long the run that follows one missed night has to finish before a daily node's backups count as stopped. */
@@ -972,26 +996,32 @@ class NodeMonitorHealth {
 			return $r;
 		}
 
-		if (!$last) {
-			// Never yet, which is normal for the first few hours of a node's life
-			// and a real problem after that. The slot is at most a day away, so a
-			// grace of two intervals distinguishes the two without a flag.
-			$age = strtotime((string)$node->get('mgn_create_time') . ' UTC');
-			if ($age !== false && (time() - $age) < (2 * 86400)) {
-				return self::kind(self::result('backups', 'No backup yet',
-					'This node has not been backed up from here yet. Its first run is scheduled for '
-					. FleetBackupPolicy::slot_time($policy, (string)$node->get('mgn_slug')) . '.', false), 'ok');
-			}
-			return self::kind(self::result('backups', 'Never backed up',
-				'This node has been managed for more than two days and no backup taken from here has '
-				. 'ever completed.', true), 'stopped');
-		}
+		// When backups last became possible: a run already due is work under
+		// way, not a backup that stopped.
+		$resumed_raw = trim((string)$node->get('mgn_backups_resumed_time'));
+		$resumed = $resumed_raw !== '' ? (int)strtotime($resumed_raw . ' UTC') : 0;
 
-		$age = time() - strtotime($last . ' UTC');
 		// A daily node that missed one night starts its next run exactly two days
 		// after its last success, and that run needs time to finish before the
 		// node counts as stopped.
 		$window = ($policy['frequency'] === 'weekly') ? (9 * 86400) : (2 * 86400 + self::RUN_GRACE_SECONDS);
+		$next_run = FleetBackupPolicy::next_run_text($policy, (string)$node->get('mgn_slug'));
+
+		if (!$last) {
+			// Never yet, which is normal until its first run is over and a real
+			// problem after that: the same wait as after any run.
+			$age = max($resumed, (int)strtotime((string)$node->get('mgn_create_time') . ' UTC'));
+			if ((time() - $age) < $window) {
+				return self::kind(self::result('backups', 'No backup yet',
+					'This node has not been backed up from here yet. Its first run is scheduled for ' . $next_run . '.', false), 'ok')
+					+ array('reason' => self::NEXT_RUN_DUE);
+			}
+			return self::kind(self::result('backups', 'Never backed up',
+				'This node could have been backed up for ' . ($policy['frequency'] === 'weekly' ? 'more than a week' : 'more than two days')
+				. ' and no backup taken from here has ever completed.', true), 'stopped');
+		}
+
+		$age = time() - strtotime($last . ' UTC');
 
 		if ($outcome === 'warning') {
 			// The node kept the run but does not vouch for it: its files archive
@@ -1030,25 +1060,22 @@ class NodeMonitorHealth {
 			return $r;
 		}
 
-		// The node's report and the bucket disagree. The report says the last
-		// run succeeded; backup storage — listed from here with this management node's
-		// own credential, after that run — holds nothing written since. The
-		// shelf is the one witness a compromised or misconfigured node cannot
-		// talk into its story, so this is the only check that catches a node
-		// lying by omission. An hour of slack absorbs clock skew between the
-		// node and the storage provider.
-		// Empty columns stay false: strtotime(' UTC') on a bare timezone reads
-		// as "now", which would make an empty backup storage look freshly written to.
-		$checked_raw = trim((string)$node->get('mgn_backup_shelf_checked_time'));
-		$newest_raw  = trim((string)$node->get('mgn_backup_shelf_newest_time'));
-		$checked = ($checked_raw !== '') ? strtotime($checked_raw . ' UTC') : false;
-		$newest  = ($newest_raw !== '')  ? strtotime($newest_raw . ' UTC')  : false;
-		$claimed = strtotime($last . ' UTC');
-		if ($checked !== false && $claimed !== false && $checked > $claimed
-			&& ($newest === false || $newest < $claimed - 3600)) {
+		// Backups became possible again after that run: the next one is waited
+		// for as a new node's first is, and nothing is said of the time between.
+		if ($resumed > (int)strtotime($last . ' UTC') && time() - $resumed < $window) {
+			return self::kind(self::result('backups', 'Next backup is scheduled',
+				'Backups of this node were off or not possible until ' . self::humanize(time() - $resumed) . ' ago. The next run is scheduled for '
+				. $next_run . '. The last one before that was '
+				. self::humanize($age) . ' ago.', false), 'ok') + array('reason' => self::NEXT_RUN_DUE);
+		}
+
+		// The node's report and the bucket disagree. The storage is the one
+		// witness a compromised or misconfigured node cannot talk into its
+		// story, so this is the only check that catches a node lying by omission.
+		if (self::nothing_landed($node)) {
 			$r = self::kind(self::result('backups', 'Backups are not landing',
 				'This node reports its backups succeeding, but its backup storage was listed '
-				. self::humanize(time() - $checked) . ' ago and nothing has actually arrived since the '
+				. self::humanize(time() - strtotime($node->get('mgn_backup_shelf_checked_time') . ' UTC')) . ' ago and nothing has actually arrived since the '
 				. 'run it reported. The archive either never uploaded or went somewhere else.', true), 'stopped');
 			$r['reason'] = self::NOT_LANDING;
 			return $r;
@@ -1065,6 +1092,12 @@ class NodeMonitorHealth {
 		$verify = self::verify_state($node, $policy);
 		if ($verify['is_problem']) {
 			return self::kind(self::result('backups', $verify['label'], $verify['detail'], true), 'unverified');
+		}
+		$newest = isset($node->key) && $node->key ? self::backup_runs_from_here((int)$node->key, 1) : array();
+		if (($newest[0]['cleanup'] ?? '') !== '') {
+			return self::kind(self::result('backups', 'Backed up, but clearing away what is past its time does not finish',
+				'Last backup ' . self::humanize($age) . ' ago. Not finished on this node: ' . $newest[0]['cleanup'] . '. '
+				. BackupCleanup::MEANWHILE, true), 'uncleaned');
 		}
 		return self::kind(self::result('backups', 'Backed up',
 			'Last backup ' . self::humanize($age) . ' ago. ' . $verify['detail'], false), 'ok');
@@ -1220,20 +1253,26 @@ class NodeMonitorHealth {
 
 	/**
 	 * This management node's backup runs of one node, newest first, as the
-	 * rows backup_run_summary() reads: id, outcome, time, message.
+	 * rows backup_run_summary() reads: id, outcome, time, message; and what the
+	 * run printed of itself: level, bytes, cleanup.
 	 *
 	 * Read from the job table rather than the node's stamp because the stamp
 	 * holds one outcome and the question is a history. Each row's outcome is
 	 * what process_backup_run recorded — 'success', 'skipped', or a failure —
 	 * and a terminal job the sweep has not read yet has no outcome at all.
+	 *
+	 * Runs that were skipped are left out unless $with_skipped asks for them:
+	 * they say nothing about whether backups work, and one busy night makes
+	 * two dozen of them, which would fill $limit in place of the runs that do.
 	 */
-	public static function backup_runs_from_here(int $node_id, int $limit = self::RUNS_READ): array {
+	public static function backup_runs_from_here(int $node_id, int $limit = self::RUNS_READ, bool $with_skipped = false): array {
 		$db = DbConnector::get_instance()->get_db_link();
 		$q = $db->prepare(
 			'SELECT mjb_management_job_id, mjb_status, mjb_result, mjb_error_message, mjb_completed_time, mjb_create_time '
 			. 'FROM mjb_management_jobs '
 			. 'WHERE mjb_mgn_managed_node_id = ? AND mjb_job_type = ? AND mjb_delete_time IS NULL '
 			. "AND mjb_status IN ('completed', 'failed') "
+			. ($with_skipped ? '' : "AND mjb_result->>'backup_status' IS DISTINCT FROM 'skipped' ")
 			. 'ORDER BY mjb_management_job_id DESC LIMIT ' . (int)$limit
 		);
 		$q->execute(array($node_id, 'backup_run'));
@@ -1251,6 +1290,7 @@ class NodeMonitorHealth {
 				'message' => $message,
 				'level'   => (is_array($result) && isset($result['level'])) ? (int)$result['level'] : null,
 				'bytes'   => (is_array($result) && isset($result['bytes'])) ? (int)$result['bytes'] : null,
+				'cleanup' => is_array($result) ? (string)($result['cleanup'] ?? '') : '',
 			);
 		}
 		return $rows;
@@ -1308,17 +1348,34 @@ class NodeMonitorHealth {
 	}
 
 	/**
+	 * Whether this node's backup storage, listed from here with this management
+	 * node's own credential after the node's last run, holds nothing written
+	 * since that run. An hour of slack absorbs clock skew between the node and
+	 * the storage provider. No listing since the run: false, nothing is known.
+	 */
+	private static function nothing_landed($node): bool {
+		// Empty columns stay false: strtotime(' UTC') on a bare timezone reads
+		// as "now", which would make an empty backup storage look freshly written to.
+		$at = function (string $column) use ($node) {
+			$raw = trim((string)$node->get($column));
+			return $raw !== '' ? strtotime($raw . ' UTC') : false;
+		};
+		$ran     = $at('mgn_last_backup_time');
+		$checked = $at('mgn_backup_shelf_checked_time');
+		$newest  = $at('mgn_backup_shelf_newest_time');
+		return $ran !== false && $checked !== false && $checked > $ran
+			&& ($newest === false || $newest < $ran - 3600);
+	}
+
+	/**
 	 * When this node was last backed up from here for certain, or null. Its
 	 * stamp (mgn_last_backup_time) is the last RUN, good or bad, so it answers
-	 * only when that run succeeded; otherwise the run history does. Nothing is
-	 * claimed under a verdict that the reported successes never arrived.
+	 * only when that run succeeded; otherwise the run history does. A success
+	 * the node reported and its storage does not hold is no backup.
 	 */
-	public static function last_good_backup($node, array $verdict = array(), ?array $rows = null): ?string {
-		if (($verdict['reason'] ?? '') === self::NOT_LANDING) {
-			return null;
-		}
+	public static function last_good_backup($node, ?array $rows = null): ?string {
 		if ((string)$node->get('mgn_last_backup_outcome') === 'success') {
-			return trim((string)$node->get('mgn_last_backup_time')) ?: null;
+			return self::nothing_landed($node) ? null : (trim((string)$node->get('mgn_last_backup_time')) ?: null);
 		}
 		$rows = $rows ?? (isset($node->key) && $node->key ? self::backup_runs_from_here((int)$node->key) : array());
 		return self::backup_run_summary($rows)['last_success'];

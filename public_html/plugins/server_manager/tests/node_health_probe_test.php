@@ -27,8 +27,8 @@
  * A node reporting 0% disk used because statfs failed reads as the healthiest box
  * in the fleet, and that is the failure this whole path exists to catch.
  *
- * Nothing here reaches the network. The probe's parsing is pure and is fed
- * documents directly.
+ * Nothing here leaves the machine. The probe's parsing is pure and is fed
+ * documents directly; the dialling is tried over IPv4 and IPv6 loopback.
  *
  * Run: php plugins/server_manager/tests/node_health_probe_test.php
  */
@@ -199,5 +199,52 @@ check($ssh_only === $expected_ssh_only,
 	'the SSH-only inventory is exactly ' . count($expected_ssh_only) . ' operations',
 	"expected:\n  " . implode("\n  ", $expected_ssh_only)
 	. "\ngot:\n  " . implode("\n  ", $ssh_only));
+
+// ---------------------------------------------------------------------------
+section('A node on an IPv6 address is dialled like one on an IPv4 address');
+
+require_once(PathHelper::getIncludePath('plugins/server_manager/tasks/RunNodeUptimeChecks.php'));
+$peer_cert = new ReflectionMethod('RunNodeUptimeChecks', 'fetch_peer_cert');
+$cert_dir = sys_get_temp_dir() . '/jy_probe_cert_' . getmypid();
+@mkdir($cert_dir, 0700, true);
+harness_defer(function () use ($cert_dir) { @unlink($cert_dir . '/pem'); @rmdir($cert_dir); });
+$pk = openssl_pkey_new(array('private_key_bits' => 2048));
+$crt = openssl_csr_sign(openssl_csr_new(array('commonName' => 'node.example.test'), $pk), null, $pk, 5);
+openssl_x509_export($crt, $crt_pem);
+openssl_pkey_export($pk, $pk_pem);
+file_put_contents($cert_dir . '/pem', $crt_pem . $pk_pem);
+// One TLS service in a process of its own: it says its port, then answers one caller.
+$tls = '$c = stream_context_create(array("ssl" => array("local_cert" => $argv[2])));'
+	. '$s = stream_socket_server("ssl://" . $argv[1] . ":0", $e, $m, STREAM_SERVER_BIND | STREAM_SERVER_LISTEN, $c);'
+	. 'if (!$s) { echo "0\n"; exit; } $n = stream_socket_get_name($s, false); echo substr($n, strrpos($n, ":") + 1), "\n";'
+	. '@stream_socket_accept($s, 10); usleep(200000);';
+
+foreach (array('127.0.0.1' => '127.0.0.1', '::1' => '[::1]') as $ip => $bound) {
+	$listen = @stream_socket_server('tcp://' . $bound . ':0', $errno, $errstr);
+	if ($listen === false) {
+		harness_skip('dialling ' . $ip, 'this machine has no such loopback address');
+		continue;
+	}
+	$name = (string)stream_socket_get_name($listen, false);
+	$port = (int)substr($name, strrpos($name, ':') + 1);
+	$at = new ManagedNode(NULL);
+	$at->set('mgn_host', $ip);
+	$at->set('mgn_uptime_tcp_port', $port);
+	$r = NodeHealthProbe::tcp($at, 3);
+	check($r['ok'] === true && ($r['measured']['port_reachable'] ?? 0) === $port, 'its TCP check finds the port open on ' . $ip, json_encode($r));
+	fclose($listen);
+	$r = NodeHealthProbe::tcp($at, 3);
+	check($r['ok'] === false && $r['unresolvable'] === false && strpos((string)$r['message'], 'TCP ' . $bound . ':' . $port . ' ') === 0,
+		'and names it when it is closed', (string)$r['message']);
+
+	$child = proc_open(array(PHP_BINARY, '-r', $tls, '--', $bound, $cert_dir . '/pem'), array(1 => array('pipe', 'w')), $pipes);
+	$tls_port = (int)trim((string)fgets($pipes[1]));
+	$cert = $peer_cert->invoke(new RunNodeUptimeChecks(), $ip, 'node.example.test', $tls_port);
+	check(is_array($cert) && ($cert['subject']['CN'] ?? '') === 'node.example.test' && !empty($cert['validTo_time_t']),
+		'its certificate is read over ' . $ip . ', so its expiry is watched', json_encode($cert['subject'] ?? null));
+	fclose($pipes[1]);
+	proc_terminate($child);
+	proc_close($child);
+}
 
 harness_finish();

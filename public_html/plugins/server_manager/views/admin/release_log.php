@@ -11,6 +11,7 @@
  * then clears for that entry, and the public releases page lists it with the
  * explanation for good.
  *
+ * @version 1.1 - its messages have the look of the theme's alerts
  * @version 1.0
  */
 require_once(PathHelper::getIncludePath('includes/AdminPage.php'));
@@ -61,13 +62,13 @@ echo '<p><strong>Explain an entry only when you know how it was written.</strong
 	. 'If nobody here wrote it, the key is compromised: stop publishing and replace the key.</p>';
 
 if (!$publishes) {
-	echo '<div class="jy-alert jy-alert-info">This site does not publish releases, so it reads no log.</div>';
+	echo '<div class="alert alert-info">This site does not publish releases, so it reads no log.</div>';
 } elseif (!$unaccounted) {
-	echo '<div class="jy-alert jy-alert-success">Nothing is unaccounted for.</div>';
+	echo '<div class="alert alert-success">Nothing is unaccounted for.</div>';
 } else {
 	if (!$has_factor) {
-		echo '<div class="jy-alert jy-alert-warning">Your account has no second factor, and explaining an entry needs one confirmed. '
-			. 'Add one on <a href="/profile/security">your security page</a>.</div>';
+		echo '<div class="alert alert-warning"><div class="alert-body">Your account has no second factor, and explaining an entry needs one confirmed. '
+			. 'Add one on <a href="/profile/security">your security page</a>.</div></div>';
 	}
 	foreach ($unaccounted as $i => $u) {
 		$tile = 'https://' . $u['origin'] . '/api/v2/tile/entries/' . LogTileReader::tilePath(intdiv((int)$u['index'], LogTileReader::ENTRIES_PER_TILE));

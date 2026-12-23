@@ -25,6 +25,7 @@ require_once(PathHelper::getIncludePath('plugins/joinery_ai/includes/llm/LlmProv
  *   provider_error -> the provider stopped answering mid-drain; the items
  *     already judged and the tokens already spent travel with the result
  *
+ * @version 1.5 - a provider that fails on the second try of an item no longer loses the tokens of the first
  * @version 1.4 - an item the model declines is skipped at once; a retry after an empty answer sends no empty turn
  * @version 1.3 - a provider failure is recorded with LlmProviderException::recordedError()
  * @version 1.2
@@ -115,17 +116,16 @@ class PipelineRunner {
             // they return with the result instead of vanishing into an
             // exception. Letting this propagate would record a run that judged
             // fifty items as having spent nothing.
-            try {
-                [$verdict, $call_in, $call_out, $call_cw, $call_cr, $error] = self::judgeItem(
-                    $resolution, $system, $digest_content, $verdict_descriptor,
-                    $temperature, $top_p, $thinking, $job
-                );
-            } catch (LlmProviderException $e) {
+            [$verdict, $call_in, $call_out, $call_cw, $call_cr, $error, $provider_exception] = self::judgeItem(
+                $resolution, $system, $digest_content, $verdict_descriptor,
+                $temperature, $top_p, $thinking, $job
+            );
+            $in += $call_in; $out += $call_out; $cw += $call_cw; $cr += $call_cr;
+            if ($provider_exception !== null) {
                 $tally[] = "- **$label** — not judged: the provider did not answer.";
                 return self::result(self::renderTally($tally, false, $coverage_notes), $in, $out, $cw, $cr,
-                    'provider_error', LlmProviderException::recordedError($e));
+                    'provider_error', LlmProviderException::recordedError($provider_exception));
             }
-            $in += $call_in; $out += $call_out; $cw += $call_cw; $cr += $call_cr;
 
             $record = ['item_key' => $item_key, 'label' => $label];
 
@@ -216,7 +216,9 @@ class PipelineRunner {
      * failure gives up on this item.
      *
      * @return array [verdict|null, input_tokens, output_tokens,
-     *   cache_write_tokens, cache_read_tokens, error|null]
+     *   cache_write_tokens, cache_read_tokens, error|null,
+     *   LlmProviderException|null when the provider would not answer: the
+     *   attempt before it was paid for, so it comes back with the tokens]
      */
     private static function judgeItem(
         AiModelResolution $resolution, array $system, string $digest_content,
@@ -243,7 +245,11 @@ class PipelineRunner {
             // Through the resolution, so a first choice that will not load fails
             // over to an approved, no-more-expensive sibling rather than failing
             // the whole drain.
-            $response = $resolution->send($params, static function (string $d): void {});
+            try {
+                $response = $resolution->send($params, static function (string $d): void {});
+            } catch (LlmProviderException $e) {
+                return [null, $in, $out, $cw, $cr, null, $e];
+            }
 
             $usage = $response['usage'] ?? [];
             $in += (int)($usage['input_tokens'] ?? 0);
@@ -253,14 +259,14 @@ class PipelineRunner {
 
             // The model declined this item. Asked again it would decline again.
             if (($response['stop_reason'] ?? '') === 'refusal') {
-                return [null, $in, $out, $cw, $cr, 'the model declined to judge this item'];
+                return [null, $in, $out, $cw, $cr, 'the model declined to judge this item', null];
             }
 
             $text = self::responseText($response);
             [$verdict, $error] = self::parseVerdict($text, $verdict_descriptor, $job);
 
             if ($verdict !== null) {
-                return [$verdict, $in, $out, $cw, $cr, null];
+                return [$verdict, $in, $out, $cw, $cr, null, null];
             }
 
             $last_error = $error;
@@ -272,7 +278,7 @@ class PipelineRunner {
             }
         }
 
-        return [null, $in, $out, $cw, $cr, $last_error];
+        return [null, $in, $out, $cw, $cr, $last_error, null];
     }
 
     private static function responseText(array $response): string {

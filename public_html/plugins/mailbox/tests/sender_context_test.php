@@ -142,7 +142,7 @@ check(!empty($r->data['account_visible']), 'account_visible is true for an admin
 check(!empty($r->data['is_member']), 'the sender resolves to a member', json_encode($r->data['is_member'] ?? null));
 check(($r->data['member']['email'] ?? '') === $member_email, 'member email matches', json_encode($r->data['member']['email'] ?? null));
 check(($r->data['member']['user_id'] ?? 0) === $member_uid, 'member user_id matches');
-check(strpos((string)($r->data['member']['edit_url'] ?? ''), 'admin_user_edit?usr_user_id=' . $member_uid) !== false,
+check(strpos((string)($r->data['member']['edit_url'] ?? ''), '/admin/admin_users_edit?usr_user_id=' . $member_uid) !== false,
 	'member card links to the admin edit page', (string)($r->data['member']['edit_url'] ?? ''));
 
 // What plugins record about the member: the staff answers of the contract user_facts.

@@ -24,6 +24,7 @@
  * Runs on the test database (harness_test_mode); the plugin's state, the
  * settings and the rows it made there are put back when it ends.
  *
+ * @version 1.4 - its rows are named by harness_fixture_name(), so another run leaves them alone while this one lives
  * @version 1.3 - the registered row carries the install time the sync stamps
  * @version 1.2 - the run ends at the newest stamp, not 4 (pages moved at 5)
  * @version 1.1 - the never-installed row production has after an upgrade
@@ -127,8 +128,8 @@ if ($has_posts) {
 	check(PluginAddressMoves::adoptAll(3) === array() && !PluginHelper::isPluginActive($NAME), 'a site with no posts does not get the blog');
 }
 
-$db->prepare("INSERT INTO pst_posts (pst_title, pst_link, pst_body, pst_is_published, pst_published_time) VALUES ('HarnessTest adopt', ?, 'Body', TRUE, now())")
-	->execute(array($slug));
+$db->prepare("INSERT INTO pst_posts (pst_title, pst_link, pst_body, pst_is_published, pst_published_time) VALUES (?, ?, 'Body', TRUE, now())")
+	->execute(array(harness_fixture_name('adopt'), $slug));
 
 section('blog_active off: the plugin stays off');
 $set('blog_active', '0');

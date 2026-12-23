@@ -28,6 +28,8 @@
  * for the browser to open. saveDraft refuses such a mailbox, so a plaintext draft
  * cannot land there.
  *
+ * @version 1.12 - a draft over a limit is refused before anything is saved (checkUploads()); a draft kept as plain
+ *   text opens with its text
  * @version 1.11 - text cut to a length is cut between characters, never inside one
  * @version 1.10 - a draft's uploaded part is stored by MailboxSender::storeUploadedPart(), so a save made
  *   after sealed mail was opened keeps a long-named upload
@@ -150,6 +152,7 @@ class MailboxDrafts {
 		}
 
 		$sender = strtolower($alias->get_full_address());
+		$this->checkUploads($existing !== null ? intval($existing->key) : 0, $files);
 
 		// Sealing posture — the MAILBOX's, resolved through the one resolver every
 		// ingress path uses (MailboxSender::sealTargetFor). A draft is the same
@@ -285,6 +288,10 @@ class MailboxDrafts {
 		try {
 			$state = json_decode((string)$row->get('iem_draft_state'), true);
 			$body_html = (string)$row->get('iem_body_html');
+			if (trim($body_html) === '') {
+				// A mail program's plain draft: the compose edits HTML.
+				$body_html = MailboxSender::textToHtml((string)$row->get('iem_body_plain'));
+			}
 			$bcc = (string)($row->get('iem_bcc') ?? '');
 			$subject = (string)$row->get('iem_subject');
 		} catch (VaultLockedException $e) {
@@ -533,16 +540,7 @@ class MailboxDrafts {
 			if ($size < 0 || $stored !== 8 + 4 * intval(ceil(($size + 28) / 3))) {
 				throw new MailboxDraftsException('An attachment could not be read.');
 			}
-			if ($size > MailboxSender::MAX_UPLOAD_BYTES) {
-				throw new MailboxDraftsException('An attachment exceeds the per-file size limit.');
-			}
-			if (++$count > MailboxSender::MAX_UPLOAD_FILES) {
-				throw new MailboxDraftsException('Too many attachments on this draft.');
-			}
-			$running += $size;
-			if ($running > MailboxSender::MAX_TOTAL_BYTES) {
-				throw new MailboxDraftsException('The draft attachments exceed the total size limit.');
-			}
+			self::addWithinLimits($size, $count, $running);
 			$bytes = file_get_contents($tmp);
 			if ($bytes === false || strncmp($bytes, 'v1.edge.', 8) !== 0) {
 				throw new MailboxDraftsException(self::FORTRESS_REFUSAL);
@@ -849,28 +847,43 @@ class MailboxDrafts {
 		return ($v === true || $v === 't' || $v === 'true' || $v === '1' || $v === 1);
 	}
 
-	/**
-	 * Persist newly-uploaded files as private Files + ima_ manifest rows on the draft,
-	 * sealed under the draft DEK when sealing. Mirrors MailboxSender's outbound-upload
-	 * persistence; enforces the same per-file / count / total caps against the draft's
-	 * existing attachment bytes.
-	 */
-	private function persistDraftUploads(int $message_id, array $files, ?string $dek, array $inline_manifest = array()): void {
-		$crypto = null;
-		if ($dek !== null) {
-			require_once(PathHelper::getIncludePath('includes/VaultCrypto.php'));
-			$crypto = new VaultCrypto();
+	/** Count one more part of $size bytes on a draft, or refuse it: the compose limits. */
+	private static function addWithinLimits(int $size, int &$count, int &$running): void {
+		if ($size > MailboxSender::MAX_UPLOAD_BYTES) {
+			throw new MailboxDraftsException('An attachment exceeds the per-file size limit.');
 		}
-		$running = $this->draftAttachmentBytes($message_id);
-		$count = $this->draftAttachmentCount($message_id);
-		$pending_inline = $inline_manifest; // consumed as matching uploads arrive
+		if (++$count > MailboxSender::MAX_UPLOAD_FILES) {
+			throw new MailboxDraftsException('Too many attachments on this draft.');
+		}
+		$running += $size;
+		if ($running > MailboxSender::MAX_TOTAL_BYTES) {
+			throw new MailboxDraftsException('The draft attachments exceed the total size limit.');
+		}
+	}
 
-		$index = 0;
+	/**
+	 * A part handed over as bytes (a mail program's draft, parsed from its MIME)
+	 * rather than as an HTTP upload: no file to read, so none of the upload
+	 * checks apply, and it may name its own Content-ID.
+	 */
+	private static function isGiven(array $f): bool {
+		return array_key_exists('bytes', $f);
+	}
+
+	/**
+	 * Refuse a save whose new files cannot all go on the draft: one that did not
+	 * upload, or one past the per-file, count or total caps, counted with what
+	 * the draft already holds ($message_id 0 for a new one). Asked before
+	 * anything is written, so a refused save leaves nothing behind.
+	 */
+	private function checkUploads(int $message_id, array $files): void {
+		if (!$files) {
+			return;
+		}
+		$running = $message_id > 0 ? $this->draftAttachmentBytes($message_id) : 0;
+		$count = $message_id > 0 ? $this->draftAttachmentCount($message_id) : 0;
 		foreach ($files as $f) {
-			// A part handed over as bytes (a mail program's draft, parsed from
-			// its MIME) rather than as an HTTP upload: no file to read, so none
-			// of the upload checks apply, and it may name its own Content-ID.
-			$given = array_key_exists('bytes', $f);
+			$given = self::isGiven($f);
 			if (!$given && ($f['error'] ?? UPLOAD_ERR_NO_FILE) === UPLOAD_ERR_NO_FILE) {
 				continue;
 			}
@@ -881,18 +894,30 @@ class MailboxDrafts {
 			if (!$given && ($tmp === '' || !is_uploaded_file($tmp))) {
 				throw new MailboxDraftsException('An attachment could not be read.');
 			}
-			$size = $given ? strlen((string)$f['bytes']) : intval($f['size'] ?? 0);
-			if ($size > MailboxSender::MAX_UPLOAD_BYTES) {
-				throw new MailboxDraftsException('An attachment exceeds the per-file size limit.');
+			self::addWithinLimits($given ? strlen((string)$f['bytes']) : intval($f['size'] ?? 0), $count, $running);
+		}
+	}
+
+	/**
+	 * Persist newly-uploaded files (checkUploads() took them) as private Files +
+	 * ima_ manifest rows on the draft, sealed under the draft DEK when sealing.
+	 * Mirrors MailboxSender's outbound-upload persistence.
+	 */
+	private function persistDraftUploads(int $message_id, array $files, ?string $dek, array $inline_manifest = array()): void {
+		$crypto = null;
+		if ($dek !== null) {
+			require_once(PathHelper::getIncludePath('includes/VaultCrypto.php'));
+			$crypto = new VaultCrypto();
+		}
+		$pending_inline = $inline_manifest; // consumed as matching uploads arrive
+
+		$index = 0;
+		foreach ($files as $f) {
+			$given = self::isGiven($f);
+			if (!$given && ($f['error'] ?? UPLOAD_ERR_NO_FILE) === UPLOAD_ERR_NO_FILE) {
+				continue;
 			}
-			if (++$count > MailboxSender::MAX_UPLOAD_FILES) {
-				throw new MailboxDraftsException('Too many attachments on this draft.');
-			}
-			$running += $size;
-			if ($running > MailboxSender::MAX_TOTAL_BYTES) {
-				throw new MailboxDraftsException('The draft attachments exceed the total size limit.');
-			}
-			$bytes = $given ? (string)$f['bytes'] : file_get_contents($tmp);
+			$bytes = $given ? (string)$f['bytes'] : file_get_contents((string)$f['tmp_name']);
 			if ($bytes === false) {
 				throw new MailboxDraftsException('An attachment could not be read.');
 			}

@@ -17,8 +17,10 @@
  * The cancel flag and the live status are the chat's: the assistant row's
  * aim_cancel_requested (written by the cancel action in another process) and
  * aim_activity. The tool trace accumulates here and is saved on the assistant
- * row when the turn finishes.
+ * row after every call, so a turn that fails, or whose worker dies, leaves
+ * what it had done.
  *
+ * @version 0.2.1 - the tool trace is saved after every call, not only when the turn finishes
  * @version 0.2.0 - a turn searches three times at most and looks nothing up in its second half (lookupsSpent)
  * @version 0.1.1 - the wait on the model is shown as Writing an answer, never by the model's name
  * @version 0.1.0
@@ -163,18 +165,27 @@ class SupportTurnContext implements ToolContext {
 	}
 
 	public function finishToolCall(array $entry): void {
-		for ($i = count($this->tool_calls) - 1; $i >= 0; $i--) {
+		$at = count($this->tool_calls);
+		for ($i = $at - 1; $i >= 0; $i--) {
 			if (($this->tool_calls[$i]['name'] ?? '') === ($entry['name'] ?? '')
 					&& ($this->tool_calls[$i]['started_time'] ?? '') === ($entry['started_time'] ?? '')) {
-				$this->tool_calls[$i] = $entry;
-				return;
+				$at = $i;
+				break;
 			}
 		}
-		$this->tool_calls[] = $entry;
+		$this->tool_calls[$at] = $entry;
+		$this->saveTrace();
 	}
 
 	public function appendToolCall(array $entry): void {
 		$this->tool_calls[] = $entry;
+		$this->saveTrace();
+	}
+
+	private function saveTrace(): void {
+		if ($this->message_id > 0) {
+			AiConversationMessage::updateColumns($this->message_id, array('aim_tool_calls' => $this->toolCallsJson()));
+		}
 	}
 
 	public function setStreamSink(callable $sink): void {
@@ -204,6 +215,11 @@ class SupportTurnContext implements ToolContext {
 
 	public function toolCalls(): array {
 		return $this->tool_calls;
+	}
+
+	/** The tool trace as the assistant row keeps it. */
+	public function toolCallsJson(): string {
+		return (string)json_encode($this->tool_calls, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE);
 	}
 
 	/**

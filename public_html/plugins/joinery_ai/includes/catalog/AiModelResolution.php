@@ -42,6 +42,9 @@ class AiModelResolution {
     /** @var LlmProviderInterface|null built lazily; transport only */
     private $provider = null;
 
+    /** @var bool a sibling has taken over from the first choice */
+    private $failed_over = false;
+
     /** @var string|null the model actually dispatched to, once a run has started */
     private $served_by = null;
 
@@ -323,13 +326,18 @@ class AiModelResolution {
      * its catalog entry at the moment of the call, so a failover to a sibling
      * gets the sibling's rules: no temperature or top_p for a model that
      * refuses them, and the reasoning directive carrying the wire style
-     * ('adaptive' or 'budget') the provider translates.
+     * ('adaptive' or 'budget') the provider translates. A caller holds the
+     * directive it read before the first request, so once a sibling answers,
+     * the sibling's own takes its place in this request and every later one.
      */
     private function shapeFor(array $params): array {
         if (empty($this->model['sampling'] ?? true)) {
             unset($params['temperature'], $params['top_p']);
         }
         if (isset($params['thinking']) && is_array($params['thinking'])) {
+            if ($this->failed_over) {
+                $params['thinking'] = $this->thinking;
+            }
             $params['thinking']['style'] = (string)($this->model['thinking_style'] ?? 'budget');
         }
         return $params;
@@ -356,6 +364,7 @@ class AiModelResolution {
         $this->substitution_note = $this->substitution_note === ''
             ? $note : $this->substitution_note . ' ' . $note;
         $this->model = $next;
+        $this->failed_over = true;
         $this->provider = null;
         $this->thinking = AiModelResolver::thinkingDirectiveFor($next, $this->requirement);
         return $next;

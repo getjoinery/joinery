@@ -2,6 +2,8 @@
 /**
  * Member Dashboard — the /profile landing page.
  *
+ * @version 3.2 - a conversation is marked unread for messages from the other person, never for the member's own
+ * @version 3.1 - a message preview is the message shortened and escaped, with nothing cut out of it
  * @version 3.0
  */
 
@@ -237,9 +239,8 @@ function dashboard_render_section($section) {
                             $other_name = $page_vars['conversation_other_users'][$cnv->key] ?? 'Unknown';
                             $latest_body = isset($cnv->latest_message_body) ? $cnv->latest_message_body : '';
                             $latest_time = isset($cnv->latest_message_time) ? $cnv->latest_message_time : '';
-                            $last_read = isset($cnv->cnp_last_read_time) ? $cnv->cnp_last_read_time : null;
-                            $is_unread = $latest_time && (!$last_read || $latest_time > $last_read);
-                            $preview = htmlspecialchars(mb_substr(strip_tags($latest_body), 0, 80));
+                            $is_unread = $cnv->unread_count > 0;
+                            $preview = htmlspecialchars(mb_substr((string)$latest_body, 0, 80));
                             ?>
                             <div class="jy-profile-feedrow<?php echo $mi > 0 ? ' is-divided' : ''; ?><?php echo $is_unread ? ' is-unread' : ''; ?>">
                                 <div class="muted jy-profile-feedicon">

@@ -15,6 +15,7 @@
  * Connection details for a known provider come from the preset catalog; the
  * app/basic password is a non-model field stored encrypted via setPassword().
  *
+ * @version 2.13 - a save is a POST only: a link to the editor opens it and changes nothing
  * @version 2.12 - the mailbox's own AI switch (iea_ai_processing_enabled): saved while it seals, off otherwise;
  *   turning it on for an existing mailbox asks a fresh identity check, like the domain's switch
  * @version 2.11 - a level change runs through ProtectionLevelChange (MailboxAliasLevel)
@@ -265,7 +266,7 @@ function admin_mailbox_imap_edit_logic(array $input): LogicResult {
 	}
 
 	// Save.
-	if (isset($input['iia_provider_key']) && ($input['_submitted'] ?? '') === '1') {
+	if (LibraryFunctions::isFormSubmission() && isset($input['iia_provider_key']) && ($input['_submitted'] ?? '') === '1') {
 		$provider = $input['iia_provider_key'];
 		if (!isset(InboundImapAccount::PRESETS[$provider])) {
 			$provider = 'imap_generic';

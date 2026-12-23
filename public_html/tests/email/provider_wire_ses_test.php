@@ -17,6 +17,7 @@
  *
  * Run: php tests/run.php --filter=provider_wire_ses
  *
+ * @version 1.2 - recipients' display names are quoted as the sender's is
  * @version 1.1 - Simple Body is an object even with no parts (B20); a send needs a MessageId; a quoted From
  *   display name; a transport failure is a failed send (T1)
  * @version 1.0
@@ -217,6 +218,12 @@ ses_mock(array(ses_json(200, array('MessageId' => 'm'))));
 $raw = ses_req() ? (string)ses_req()->getBody() : '';
 check(strpos($raw, '"Body":{}') !== false, 'a message with neither HTML nor text sends Body as an object, never a list (B20)', $raw);
 check((ses_body()['FromEmailAddress'] ?? '') === '"Smith, Jo" <sender@example.com>', 'a From display name with a comma is quoted');
+ses_mock(array(ses_json(200, array('MessageId' => 'abc'))));
+(new SesProvider())->send((new EmailMessage())->from('sender@example.com')->to('a@example.com', 'Doe "JD", Jane')
+	->to('plain@example.com')->cc('b@example.com', 'Smith, Jo')->bcc('c@example.com', 'Dr. No')->subject('s')->text('t'));
+check((ses_body()['Destination'] ?? null) === array('ToAddresses' => array('"Doe \\"JD\\", Jane" <a@example.com>', 'plain@example.com'),
+	'CcAddresses' => array('"Smith, Jo" <b@example.com>'), 'BccAddresses' => array('"Dr. No" <c@example.com>')),
+	'and so are the recipients\', in To, Cc and Bcc', json_encode(ses_body()['Destination'] ?? null));
 
 ses_mock(array(ses_json(200, array())));
 check((new SesProvider())->send($simple) === false, 'a 200 without a MessageId is not a send');

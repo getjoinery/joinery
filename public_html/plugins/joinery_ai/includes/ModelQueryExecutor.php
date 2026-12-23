@@ -47,6 +47,7 @@ require_once(PathHelper::getIncludePath('plugins/joinery_ai/includes/ModelSchema
  *   field_min       -> field >= value     (numerics)
  *   field_max       -> field <= value
  *
+ * @version 1.9 - a filter equal to null finds the empty columns, one equal to false the rows that say no
  * @version 1.8 - a reader below a model's read level reads an ownerless model as the site shows it: its public
  *   rows only, with what its page holds back held back (PublicRows), and not at all where it says no such rule
  * @version 1.7 - a chat's read of mail across users asks the reader's oversight (a fresh step-up marker on this
@@ -163,8 +164,14 @@ class ModelQueryExecutor {
             }
             switch ($op) {
                 case 'eq':
+                    if ($value === null) {
+                        $where_parts[] = "$base_field IS NULL";
+                        break;
+                    }
+                    // Sent as text, PHP's false is empty: 0 and 1 fit a yes/no
+                    // column and a number column alike.
                     $where_parts[] = "$base_field = ?";
-                    $params[] = $value;
+                    $params[] = is_bool($value) ? ($value ? '1' : '0') : $value;
                     break;
                 case 'like':
                     $where_parts[] = "$base_field ILIKE ?";
@@ -323,8 +330,8 @@ class ModelQueryExecutor {
      * reader (PublicRows::heldBack()) is put in place of the stored value.
      *
      * The page decides what it holds by the browser session. Where this read
-     * runs in no session of the reader's own, every field the model may hold
-     * back is held.
+     * runs in no session of the reader's own, everything the row may hold
+     * back from anyone is held (PublicRows::heldFromVisitor()).
      */
     private static function publicRows(string $class, array $batch, ToolContext $ctx): array {
         if (empty($batch)) return [];
@@ -348,7 +355,7 @@ class ModelQueryExecutor {
             if ($object === null) continue;
             $held = $own_session
                 ? PublicRows::heldBack($object, $session)['fields']
-                : array_fill_keys(PublicRows::holdableFields($class), null);
+                : PublicRows::heldFromVisitor($object);
             foreach ($held as $field => $value) {
                 if (array_key_exists($field, $row)) $row[$field] = $value;
             }

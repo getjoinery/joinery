@@ -104,6 +104,11 @@ $vault->set('uev_key_generation', 1);
 $vault->save();
 harness_register_row('uev_user_encryption_vaults', 'uev_user_encryption_vault_id', (int)$vault->key);
 
+section('A NUL ends no message');
+$nul_chat = $make_standard($uidB, 'Pasted text', "before\0after");
+$said = (new MultiAiConversationMessage(['conversation_id' => (int)$nul_chat->key]))->first();
+check($said && $said->get('aim_content') === 'beforeafter', 'the words after one are kept', json_encode($said ? $said->get('aim_content') : null));
+
 // A: one standard chat (searchable plaintext) + one protected chat (sealed).
 $make_standard($uidA, 'Mac Studio memory planning', 'we capped the Ollama context window at 24k tokens');
 $make_sealed($uidA, 'Compensation review', 'the quarterly bonus figures are attached');

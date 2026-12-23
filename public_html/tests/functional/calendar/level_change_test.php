@@ -16,6 +16,9 @@
  *   - lowering needs the owner's window and opens everything back;
  *   - the level flips first and a long calendar converges in bounded batches,
  *     finished by the vault's deferred work when the page did not;
+ *   - raising seals the entries deleted before it too (nothing purges them);
+ *     lowering leaves a deleted one sealed, and one brought back afterwards is
+ *     read in its owner's window and opened by the next pass;
  *   - editing sealed content with the window closed is refused as locked;
  *     deleting is not; an entry still sealed on a lowered calendar is opened
  *     before an edit;
@@ -149,6 +152,10 @@ section('Raising seals everything, with the window closed');
 
 $recurring = cal_entry((int)$owner->key, 'Weekly standup', '2031-03-03 09:00:00', array(
 	'cal_recurrence_type' => 'weekly', 'cal_recurrence_interval' => 1, 'cal_recurrence_days_of_week' => '1'));
+$dropped = cal_entry((int)$owner->key, 'Deleted before the raise', '2031-03-11 09:00:00');
+$r = harness_call_logic('logic/calendar_entry_delete_logic.php', 'calendar_entry_delete_logic', array('entry_id' => (int)$dropped->key));
+check($r->error === null && cal_row((int)$dropped->key)['title'] === 'Deleted before the raise',
+	'fixture: a deleted entry stays in the table, readable', (string)$r->error);
 $second = cal_entry((int)$owner->key, 'Oncologist', '2031-03-12 14:00:00', array('cal_link' => 'https://example.com/visit'));
 $r = cal_change(ProtectionLevel::PRIVATE_);
 check($r->error === null && ($r->data['level'] ?? '') === ProtectionLevel::PRIVATE_, 'the change goes through', (string)$r->error);
@@ -156,6 +163,9 @@ $r = cal_converge($r);
 $c = cal_counts((int)$owner->key);
 check(cal_level((int)$owner->key) === ProtectionLevel::PRIVATE_ && $c['sealed'] === 3 && $c['total'] === 3,
 	'every entry is sealed, including the recurring parent', json_encode($c));
+$row = cal_row((int)$dropped->key);
+check($row['sealed'] && $row['blob'] && strpos($row['location'], 'v1.aead.') === 0,
+	'so is the one deleted before the raise', json_encode($row));
 $row = cal_row((int)$second->key);
 check($row['sealed'] && $row['blob'] && strpos($row['location'], 'v1.aead.') === 0, 'title and location hold ciphertext', json_encode($row));
 
@@ -241,6 +251,13 @@ if (!$window_ok) {
 	$reread = new CalendarEntry((int)$second->key, TRUE);
 	check((string)$reread->get('cal_title') === 'Oncologist' && (string)$reread->get('cal_notes') === 'Notes for Oncologist'
 		&& !cal_row((int)$second->key)['blob'], 'the content reads back as written, as plaintext');
+	check(cal_row((int)$dropped->key)['sealed'], 'a deleted entry is left sealed');
+	(new CalendarEntry((int)$dropped->key, TRUE))->undelete();
+	$it = cal_feed((int)$owner->key, $WIN[0], $WIN[1])[(int)$dropped->key] ?? null;
+	check($it !== null && !$it->locked && $it->title === 'Deleted before the raise',
+		'brought back on the lowered calendar, its owner reads it', $it ? json_encode($it->toArray()) : 'missing');
+	check(CalendarLevel::hasWork((int)$owner->key) && CalendarLevel::drain((int)$owner->key, microtime(true) + 30) === 1
+		&& cal_row((int)$dropped->key)['title'] === 'Deleted before the raise', 'and the next pass opens it to plaintext');
 
 	// -----------------------------------------------------------------------
 	section('The level flips first; a long calendar converges in bounded batches');

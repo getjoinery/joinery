@@ -4,6 +4,8 @@
 # configured and RUNNING, and Apache logging the real client, so that a ban
 # lands on an attacker and never on a proxy.
 #
+# Version: 1.78 - the interface the machine is reached by refuses redirects itself (_kernel_settings.sh INTERFACE_SETTINGS);
+#                a multi-tenant host's walls and update settings are this release's (multi_tenant_host.sh refresh)
 # Version: 1.77 - what no site uses is off: Apache modules and settings (section 1c), PHP extensions for web
 #               requests (4a1); a stalled visitor is dropped after 2 minutes. Nothing in a site's folder beside
 #               public_html and static_files is served, whichever website of the machine is asked, and Ubuntu's
@@ -2593,6 +2595,19 @@ if [[ "${IN_CONTAINER}" == 0 && "${RUN_SYSTEM}" == 1 && -f "${FS_ROOT}/etc/syste
     fi
 fi
 
+# A multi-tenant host's walls and its update and reboot settings are install.sh's
+# too (multi_tenant_host.sh install), and no other run would bring them up to a
+# newer release. refresh writes them only on a host that has them.
+if [[ "${IN_CONTAINER}" == 0 && "${RUN_SYSTEM}" == 1 && -f "${FS_ROOT}/etc/apt/apt.conf.d/52joinery-multi-tenant-reboot" \
+        && -f "${SCRIPT_DIR}/multi_tenant_host.sh" ]]; then
+    if MTH_OUT="$(bash "${SCRIPT_DIR}/multi_tenant_host.sh" refresh 2>&1)"; then
+        printf '%s\n' "${MTH_OUT}" | sed '/^$/d; s/^/housekeeping: /'
+    else
+        warn "the multi-tenant host settings: $(printf '%s' "${MTH_OUT}" | tail -3 | tr '\n' ' ')"
+        FAILED=1
+    fi
+fi
+
 section_mark "10a. The site container engine is this release's"
 # --- 10a. The site container engine is this release's ----------------------
 # install.sh installs the site container engine on a new host. Every run after
@@ -3166,10 +3181,14 @@ if [[ "${IN_CONTAINER}" == 0 && -d "${FS_ROOT}/etc/sysctl.d" ]]; then
             rm -f "${KERNEL_SYSCTL_CONF_EARLIER}"
             say "removed ${KERNEL_SYSCTL_CONF_EARLIER}: its settings are in ${KERNEL_SYSCTL_CONF}, which boot applies last"
         fi
-        write_sysctl_file "${NETWORK_SYSCTL_CONF}" "No spoofed source, redirect or source route accepted; SYN floods met with cookies." "${NETWORK_SETTINGS[@]}"
+        write_sysctl_file "${NETWORK_SYSCTL_CONF}" "No source nothing routes to, no redirect and no source route accepted; SYN floods met with cookies." "${NETWORK_SETTINGS[@]}"
         align_ufw_sysctl
-        # Each value read back from the running kernel.
+        # The interfaces' own settings, which no file names, then each value
+        # read back from the running kernel.
         if [[ "${RUN_SYSTEM}" == 1 ]]; then
+            while read -r key got want; do
+                say "set ${key} to ${want} (was ${got})"
+            done < <(kernel_settings_put_back interface)
             while read -r state key got want; do
                 [[ "${state}" == drift ]] || continue
                 warn "${key} is ${got}, not ${want} just after this run applied it: this kernel refuses it, or something else on the machine keeps setting it"

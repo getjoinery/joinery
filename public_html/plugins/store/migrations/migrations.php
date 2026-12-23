@@ -88,4 +88,17 @@ return [
 			});
 		},
 	],
+	[
+		// A cancel refunds nothing by itself, and Stripe always credits the
+		// unused part when a plan changes. The three settings that said
+		// otherwise are no longer declared, so nothing reads their rows.
+		'id' => 'store_003_drop_proration_settings',
+		'version' => '1.0.23',
+		'up' => function($dbconnector) {
+			$stmt = $dbconnector->get_db_link()->prepare("DELETE FROM stg_settings WHERE stg_name = ?");
+			foreach (array('subscription_cancellation_prorate', 'subscription_downgrade_prorate', 'subscription_upgrade_prorate') as $name) {
+				$stmt->execute(array($name));
+			}
+		},
+	],
 ];

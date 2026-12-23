@@ -25,10 +25,15 @@
  *   - a manager request without objects stores nothing and holds nothing
  *   - a database-only run carries no index
  *   - a standalone whole-site run carries an index named beside its archive
+ *   - an object that changed since it was stored is stored again under another
+ *     epoch, in both profiles, once; until then the index names the copy from
+ *     before and the local bytes stay
  *   - site retention deletes an object only when no retained index names it
  *
  * Run: php tests/backups/backup_objects_run_test.php
  *
+ * @version 1.5 - epochs started in one second, and by two processes at once; a file that comes home during a run
+ * @version 1.4 - an object that changed
  * @version 1.3 - a foreign site key is an X-Wing key (post-quantum sealing WP1)
  * @version 1.2 - aged rows are marked as found surplus a day before, so a run's retention deletes on the window alone
  * @version 1.1 - one file store: an object's visibility reads private
@@ -402,6 +407,28 @@ check(!glob($plan['output_dir'] . '/objects/tmp/*'), 'and no temporary is left')
 unset($blobs['z.bin']);
 
 // ─────────────────────────────────────────────────────────────────────────────
+section('A file that comes home while the run is going keeps its local bytes');
+
+// Listed when the run starts, and its row says local by the time the run ends:
+// the store's copy is gone by then, so the local one is the file.
+$blob(-9030, 'home.bin', random_bytes(900), array());
+$blob(-9031, 'still-away.bin', random_bytes(900), array());
+$home_plan = $make_plan($slug . '-home', array('output_dir' => $out . '/home/manager', 'base_dir' => $out . '/home'));
+$listed = 0;
+$enumerator = BackupObjects::$test_hooks['enumerator'];
+BackupObjects::$test_hooks['enumerator'] = function () use (&$blobs, &$listed) {
+	return array_values($listed++ === 0 ? $blobs : array_diff_key($blobs, array('home.bin' => 1)));
+};
+list($result, $error) = $run($home_plan);
+BackupObjects::$test_hooks['enumerator'] = $enumerator;
+$held = BackupObjects::read_held($home_plan);
+check($error === null && isset($held['home.bin']) && isset($held['still-away.bin']), 'the run stores both', (string)$error . ' ' . json_encode(array_keys((array)$held)));
+check(is_file($up . '/home.bin'), 'the one that came home meanwhile is not released');
+check(!is_file($up . '/still-away.bin'), 'the one still in the file store is');
+@unlink($up . '/home.bin');
+unset($blobs['home.bin'], $blobs['still-away.bin']);
+
+// ─────────────────────────────────────────────────────────────────────────────
 section('A manager request without objects stores nothing and holds nothing');
 
 $slug_off = $slug . '-off';
@@ -420,6 +447,143 @@ list($rc, $members) = $list_archive($files_off, BackupEnvelope::open_as_site($m_
 check(in_array('site/static_files/uploads/h.bin', $members, true), 'and its archive carries the waiting file, as it always did');
 @unlink($up . '/h.bin');
 unset($blobs['h.bin']);
+
+// ─────────────────────────────────────────────────────────────────────────────
+section('An object that changed since it was stored is stored again (B526)');
+
+$all_blobs = $blobs;
+$blobs = array();
+$put_blob = function ($id, $name, $bytes, $since = null) use (&$blobs, $blob) {
+	$blob($id, $name, $bytes, array());
+	$blobs[$name] += array('since' => $since ?? BackupObjects::as_of(), 'size' => strlen($bytes));
+};
+$newest = function ($p) use ($chain_dir_of, $shelf_index) {
+	$d = $chain_dir_of($p);
+	$key = 'joinery-backups/' . $p['slug'] . '/manager/' . basename($d) . '/'
+		. BackupChain::artifact_name('objects', count(BackupChain::read($d . '/manifest.json')['runs']) - 1);
+	$index = $shelf_index($key);
+	return array('key' => $key, 'index' => $index, 'by' => array_column($index['objects'], null, 'name'));
+};
+$stored_as = function ($p, $entry) use ($fx, $work) {
+	$at = '/joinery-backups/' . $p['slug'] . '/manager/objects/' . $entry['epoch'] . '/';
+	file_put_contents($work . '/v.enc', (string)s3fx_object($fx, 'bkt', $at . $entry['name'] . '.enc'));
+	BackupObjects::decrypt_file($work . '/v.enc', $work . '/v.plain', BackupEnvelope::open_as_site(json_decode((string)s3fx_object($fx, 'bkt', $at . 'envelope.json'), true)));
+	return file_get_contents($work . '/v.plain');
+};
+foreach (array('listing' => 'a run that lists backup storage', 'index' => 'a run that reads the index by link') as $source => $who) {
+	$cp = $make_plan($slug . '-' . $source, array('objects_source' => $source, 'output_dir' => $out . '/' . $source . '/manager', 'base_dir' => $out . '/' . $source));
+	@mkdir($cp['output_dir'], 0700, true);
+	$link = function () use (&$cp, $newest) {
+		if ($cp['objects_source'] === 'index') { $cp['objects_index_url'] = 'https://shelf.invalid/' . $newest($cp)['key']; }
+	};
+	BackupObjects::$test_hooks['fetch'] = function ($url, $sink) use ($fx) {
+		return (bool)file_put_contents($sink, s3fx_object($fx, 'bkt', substr($url, strlen('https://shelf.invalid'))));
+	};
+	$blobs = array();
+	$put_blob(-9101, 'm.bin', $sealed = 'sealed ' . random_bytes(900));
+	$put_blob(-9102, 'same.bin', random_bytes(50));
+	list(, $error) = $run($cp);
+	$was = $newest($cp);
+	check($error === null && $stored_as($cp, $was['by']['m.bin']) === $sealed && !is_file($up . '/m.bin'), $who . ': stored as it is (precondition)', (string)$error);
+
+	// Changed, and the store cannot be read: the copy from before stays named.
+	$put_blob(-9101, 'm.bin', $opened = 'opened ' . random_bytes(700));
+	$away = array($store->objects['m.bin']);
+	@unlink($up . '/m.bin');
+	unset($store->objects['m.bin']);
+	$link();
+	list(, $error) = $run($cp);
+	$now = $newest($cp);
+	check($error === null && $now['by']['m.bin']['epoch'] === $was['by']['m.bin']['epoch'] && $stored_as($cp, $now['by']['m.bin']) === $sealed
+		&& ($now['by']['m.bin']['as_of'] ?? '') === $was['index']['as_of'], 'changed, but not to be read: the index names the copy from before, as of then', (string)$error . json_encode($now['by']));
+
+	// Again, with its bytes here.
+	$store->objects['m.bin'] = $away[0];
+	file_put_contents($up . '/m.bin', $opened);
+	$link();
+	list(, $error) = $run($cp);
+	$now = $newest($cp);
+	check($error === null && $now['by']['m.bin']['epoch'] !== $was['by']['m.bin']['epoch'] && $stored_as($cp, $now['by']['m.bin']) === $opened,
+		'then stored as it is now, under another epoch', (string)$error . json_encode($now['by']));
+	check($stored_as($cp, $was['by']['m.bin']) === $sealed, 'the copy the earlier backups name is as it was');
+	check($now['by']['same.bin'] === $was['by']['same.bin'], 'one that did not change is left where it is');
+	check(!is_file($up . '/m.bin') && ($e = BackupObjects::read_held($cp)['m.bin']) && $e['epoch'] === $now['by']['m.bin']['epoch'], 'held as it is now, and its local bytes released');
+	$link();
+	list(, $error) = $run($cp);
+	check($error === null && $newest($cp)['by']['m.bin'] === $now['by']['m.bin'], 'and that once: the next run leaves it', (string)$error);
+
+	// Records from before they named a time: the length tells.
+	$put_blob(-9101, 'm.bin', $longer = 'sealed ' . random_bytes(1100));
+	$idx_old = $newest($cp);
+	$old = $idx_old['index'];
+	unset($old['as_of']);
+	file_put_contents(s3fx_object_file($fx['dir'], 'bkt', '/' . $idx_old['key']), gzencode(json_encode($old)));
+	$held_file = json_decode(file_get_contents($cp['output_dir'] . '/objects/held.json'), true);
+	foreach ($held_file['objects'] as &$h) { unset($h['as_of']); }
+	unset($h);
+	file_put_contents($cp['output_dir'] . '/objects/held.json', json_encode($held_file));
+	$link();
+	list(, $error) = $run($cp);
+	$last = $newest($cp);
+	check($error === null && $stored_as($cp, $last['by']['m.bin']) === $longer && $last['by']['same.bin'] === $was['by']['same.bin'],
+		'a wrong copy in records that name no time is found by its length, and only that one', (string)$error . json_encode($last['by']));
+}
+unset(BackupObjects::$test_hooks['fetch']);
+
+// Links that write nothing twice, and a run that failed after storing the
+// object as it was: neither index nor held.json knows of that copy.
+$links = new class($fx) implements S3LinkSource {
+	private $fx;
+	public $written = array();
+	public function __construct($fx) { $this->fx = $fx; }
+	public function link(string $method, string $path, array $query, int $bytes) {
+		if (isset($this->written[$path])) { throw new S3ObjectExistsException($path, $this->written[$path][0], $this->written[$path][1]); }
+		return S3Signer::presign(s3fx_creds($this->fx), 'bkt', $path, $method);
+	}
+	public function completed(string $path, int $bytes, string $sha256): void { $this->written[$path] = array($bytes, $sha256); }
+};
+$lp = $make_plan($slug . '-links', array('output_dir' => $out . '/links/manager', 'base_dir' => $out . '/links'));
+@mkdir($lp['output_dir'], 0700, true);
+$lp['target'] = new class($links) {
+	private $links;
+	public function __construct($links) { $this->links = $links; }
+	public function get_credentials() { return $this->links; }
+	public function get($k) { return $k === 'bkt_bucket' ? 'bkt' : 'joinery-backups'; }
+};
+$store_now = function () use ($lp, &$blobs, $up) {
+	return BackupObjects::store_object($lp, BackupObjects::epoch($lp), $blobs['n.bin'], $up . '/n.bin') + array('name' => 'n.bin');
+};
+$put_blob(-9103, 'n.bin', $sealed);
+$e1 = $store_now();
+$e1b = $store_now();
+check($e1b === $e1 && $stored_as($lp, $e1) === $sealed, 'refused, and as long as the object is: what is there counts as stored');
+$put_blob(-9103, 'n.bin', $opened);
+$e2 = $store_now();
+check($e2['epoch'] !== $e1['epoch'] && $stored_as($lp, $e2) === $opened && $stored_as($lp, $e1) === $sealed,
+	'refused for a copy of another length: that is the object from before, and this one goes under another epoch', json_encode(array($e1, $e2)));
+foreach (array('m.bin', 'same.bin', 'n.bin') as $n) { @unlink($up . '/' . $n); unset($store->objects[$n]); }
+$blobs = $all_blobs;
+
+// ─────────────────────────────────────────────────────────────────────────────
+section('Epochs started together (B561)');
+
+$ids = array(BackupObjects::epoch($lp)['id']);
+for ($i = 0; $i < 3; $i++) { $ids[] = BackupObjects::epoch($lp, array(end($ids)))['id']; }
+$sorted = $ids;
+sort($sorted);
+check(count(array_unique($ids)) === 4 && $sorted === $ids, 'one after the other in one second: no name is used twice, and each sorts after the one before', json_encode($ids));
+$epoch_file = $lp['output_dir'] . '/objects/epoch.json';
+$before = file_get_contents($epoch_file);
+$theirs = BackupObjects::epoch($lp, array(end($ids)));
+file_put_contents($work . '/theirs.json', file_get_contents($epoch_file));
+file_put_contents($epoch_file, $before);
+$child = proc_open(array(PHP_BINARY, '-r', '$l = fopen($argv[1] . ".lock", "c"); flock($l, LOCK_EX); echo "held\n"; usleep(700000); copy($argv[2], $argv[1]);',
+	$epoch_file, $work . '/theirs.json'), array(1 => array('pipe', 'w')), $pipes);
+$said = trim((string)fgets($pipes[1]));
+$ours = BackupObjects::epoch($lp, array(end($ids)));
+proc_close($child);
+check($said === 'held' && $ours['data_key'] === $theirs['data_key'] && $ours['reason'] === '',
+	'two processes at once: the second waits, and takes the epoch the first one started', json_encode(array($said, $ours['id'], $theirs['id'], $ours['reason'])));
 
 // ─────────────────────────────────────────────────────────────────────────────
 section('A database-only run carries no index');

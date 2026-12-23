@@ -25,10 +25,15 @@
  *    a choice equal to the default writes no row, so an admin promoted into an
  *    audience later still gets its alerts;
  *  - a superadmin with no row is reached through the declared audience;
- *  - push follows the alert: on wherever the alert is on, until unticked.
+ *  - push follows the alert: on wherever the alert is on, until unticked;
+ *  - a topic subscription belongs to someone who may follow the topic: a member
+ *    cannot save one by any door, one kept by an admin who stepped down or was
+ *    disabled delivers nothing, and a closed account gets nothing even when it
+ *    is named.
  *
  * Run: php tests/run.php test-db --filter=notification_preferences
  *
+ * @version 1.2 - who may hold a topic subscription; closed accounts
  * @version 1.1 - each state carries push
  */
 
@@ -187,6 +192,91 @@ try {
 		'the superadmin who unticked it once gets nothing');
 	check(!in_array((int)$admin->key, $ntf_users, true) && !$emailed($admin),
 		'an admin outside the audience gets nothing');
+
+	// ------------------------------------------------------------------
+	section('A topic subscription is for someone who may follow it');
+
+	$topics = array_keys(array_filter($signals, function ($m) { return !empty($m['notify']['supports_topic']); }));
+	$topic  = 'account.signup';
+	$follow = function (User $u, string $name, $subscribed) {
+		$p = new NotificationPreference(NULL);
+		$p->set('ntp_usr_user_id', (int)$u->key);
+		$p->set('ntp_signal_name', $name);
+		if ($subscribed !== null) $p->set('ntp_subscribed', $subscribed);
+		$p->set('ntp_email_enabled', true);
+		try { $p->save(); } catch (DisplayableUserException $e) { return $e->getMessage(); }
+		return 'saved';
+	};
+	$names_admin_page = array();
+	foreach ($topics as $name) {
+		$link = (string)($signals[$name]['notify']['link_template'] ?? '');
+		if (!preg_match('~^/(admin|plugins/[a-z_]+/admin)/|^\{(link|post_url)\}$~', $link)) $names_admin_page[] = $name . ' ' . $link;
+	}
+	check(!$names_admin_page, 'every topic is an admin\'s alert, linking to where admins act on it', json_encode($names_admin_page));
+
+	$member = $make_user('member', 0);
+	$refusal = 'Only an admin account can follow this alert.';
+	check($follow($member, $topic, true) === $refusal && $follow($member, $topic, null) === $refusal && $follow($member, $topic, '1') === $refusal,
+		'a member cannot subscribe to a topic');
+	check(NotificationPreference::get_for((int)$member->key, $topic) === null, 'and no row is left behind');
+	check($follow($member, $topic, false) === 'saved', 'muting one is still theirs to do');
+	if ($about !== null) {
+		check($follow($member, $about, true) === 'saved', 'and so is a signal sent to the people it is about');
+	}
+
+	$stays   = $make_user('stays', 5);
+	$steps   = $make_user('steps', 5);
+	$blocked = $make_user('blocked', 5);
+	$closed  = $make_user('closed', 5);
+	$saved = array();
+	foreach (array($stays, $steps, $blocked, $closed) as $u) { $saved[] = $follow($u, $topic, true); }
+	check(array_unique($saved) === array('saved'), 'admins subscribe', json_encode($saved));
+	$steps->set('usr_permission', 0);
+	$steps->save();
+	$blocked->set('usr_is_disabled', true);
+	$blocked->save();
+	$closed->soft_delete();
+
+	/** Who one dispatch reached, by the bell and by email. */
+	$reached = function (string $signal, array $extra) use ($db, $signals) {
+		$marker  = 'HarnessTest notify prefs ' . LibraryFunctions::random_string(8);
+		$payload = $extra;
+		foreach (array_keys($signals[$signal]['payload'] ?? array()) as $field) {
+			if (!isset($payload[$field]) && $field !== 'source_user_id' && $field !== 'recipients') $payload[$field] = $marker;
+		}
+		SignalBus::dispatch($signal, $payload);
+		$like = '%' . $marker . '%';
+		$q = $db->prepare('SELECT ntf_usr_user_id FROM ntf_notifications WHERE ntf_title LIKE ?');
+		$q->execute(array($like));
+		$bell = array_map('intval', $q->fetchAll(PDO::FETCH_COLUMN));
+		$db->prepare('DELETE FROM ntf_notifications WHERE ntf_title LIKE ?')->execute(array($like));
+		$q = $db->prepare('SELECT equ_queued_email_id, equ_subject FROM equ_queued_emails WHERE equ_subject LIKE ?');
+		$q->execute(array($like));
+		$mail = array();
+		foreach ($q->fetchAll(PDO::FETCH_ASSOC) as $r) {
+			harness_register_model('QueuedEmail', (int)$r['equ_queued_email_id']);
+			$mail[] = strtolower((string)$r['equ_subject']); // a test's mail is redirected; its subject names who it was for
+		}
+		return array($bell, $mail);
+	};
+	list($bell, $mail) = $reached($topic, array());
+	$got = function (User $u) use (&$bell, &$mail) {
+		return array(in_array((int)$u->key, $bell, true), strpos(implode(' ', $mail), strtolower((string)$u->get('usr_email'))) !== false);
+	};
+	check($got($stays) === array(true, true), 'an admin who follows it hears', json_encode(array($bell, $mail)));
+	check($got($steps) === array(false, false), 'one who has stepped down to member does not');
+	check($got($blocked) === array(false, false), 'nor one whose account is disabled');
+	check($got($closed) === array(false, false), 'nor one whose account is closed');
+
+	// ------------------------------------------------------------------
+	section('A closed account gets nothing, even when it is named');
+	if ($about !== null) {
+		list($bell, $mail) = $reached($about, array('recipients' => array((int)$member->key, (int)$steps->key, (int)$closed->key)));
+		check($got($member) === array(true, true) && $got($steps)[0], 'the members a signal names hear it', json_encode(array($about, $bell, $mail)));
+		check($got($closed) === array(false, false), 'the closed account does not');
+	} else {
+		harness_skip('a signal that names its people', 'none active here');
+	}
 } catch (\Throwable $e) {
 	check(false, 'suite ran without an exception', get_class($e) . ': ' . $e->getMessage()
 		. ' @ ' . $e->getFile() . ':' . $e->getLine());

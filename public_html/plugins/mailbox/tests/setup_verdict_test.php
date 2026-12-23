@@ -23,6 +23,7 @@
  * all green for this mailbox", so ANYTHING the tab paints amber or red counts,
  * severity included. What stays silent there is only the absence of information.
  *
+ * @version 1.5 - a sealed signing key is asked for only where send protection is on
  * @version 1.4 - the badge's address list (shared with the mailbox_status word) and its failed-lookup rule
  * @version 1.3 - mail-access grading, and the remembered verdict's
  *   remember/recall/forget contract
@@ -202,6 +203,33 @@ check(InboundImapAccount::requiredSendScopes('google') === array('https://mail.g
 check(InboundImapAccount::requiredSendScopes('microsoft')
 		=== array('https://outlook.office365.com/SMTP.Send'),
 	'Microsoft needs its own send scope alongside IMAP');
+
+// ---------------------------------------------------------------------------
+section('A sealed signing key is asked for only where send protection is on');
+// ---------------------------------------------------------------------------
+
+/** The Accounts badge's reason for an enabled domain at $level, with these columns. */
+function sv_reason(string $level, array $columns): string {
+	$d = new InboundEmailDomain(NULL);
+	$d->set('ied_domain', 'sv.example');
+	$d->set('ied_is_enabled', true);
+	$d->set('ied_security_level', $level);
+	$d->set('ied_level_set_time', '2026-01-01 00:00:00');
+	foreach ($columns as $name => $value) { $d->set($name, $value); }
+	return _mailbox_setup_domain_reason($d);
+}
+foreach (array(InboundEmailDomain::LEVEL_PRIVATE, InboundEmailDomain::LEVEL_FORTRESS) as $level) {
+	check(sv_reason($level, array()) === '', $level . ' that never asked for it is finished as it is',
+		sv_reason($level, array()));
+	check(strpos(sv_reason($level, array('ied_send_lock_requested' => true)), 'never finished') !== false,
+		$level . ' that asked and did not finish says so');
+	check(strpos(sv_reason($level, array('ied_send_lock_requested' => true, 'ied_is_protected_identity' => true)),
+		'no sealed signing key') !== false, $level . ' with it on and the key missing says so');
+	check(sv_reason($level, array('ied_send_lock_requested' => true, 'ied_is_protected_identity' => true,
+		'ied_dkim_selector' => 'mailk1')) === '', $level . ' with it on and its key there says nothing');
+	check(strpos(sv_reason($level, array('ied_is_enabled' => false)), 'switched off') !== false,
+		$level . ' that is switched off gives that reason, not a key');
+}
 
 // ---------------------------------------------------------------------------
 section('The badge and the mailbox_status word ask about the same addresses');

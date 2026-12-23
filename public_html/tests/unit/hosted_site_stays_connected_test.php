@@ -16,6 +16,7 @@
  * The leave path itself (which writes agent_leave_request) is never run here.
  */
 require_once(__DIR__ . '/../lib/harness.php');
+require_once(__DIR__ . '/../lib/logic.php');
 harness_boot();
 require_once(PathHelper::getIncludePath('adm/logic/admin_management_node_logic.php'));
 
@@ -32,7 +33,7 @@ foreach (array('services', '') as $state) {
 section('A hosted site\'s Disconnect is refused');
 harness_set_setting_mem('hosted_plan_state', 'subscribed');
 $before = (string)Globalvars::get_instance()->get_setting('agent_leave_request', false, true);
-$result = admin_management_node_logic(array('action' => 'disconnect'));
+$result = harness_call_logic('adm/logic/admin_management_node_logic.php', 'admin_management_node_logic', array('action' => 'disconnect'));
 check($result->redirect !== null && strpos($result->redirect, 'error=') !== false,
 	'the action answers with the reason, not a disconnect', (string)$result->redirect);
 check((string)Globalvars::get_instance()->get_setting('agent_leave_request', false, true) === $before,

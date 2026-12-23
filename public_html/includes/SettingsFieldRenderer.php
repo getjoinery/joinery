@@ -12,6 +12,7 @@
  * reasoning about the deployment, which is the page's job. What it may not do
  * is invent a field the manifest does not declare.
  *
+ * @version 1.15 - after a refused save a field is drawn with what was typed (SettingsWriter::typed), never a credential
  * @version 1.14 - a vault-gated field says it is protected, and is drawn locked while the acting user's
  *   vault is locked, saying where to unlock it (SettingsWriter::heldForUnlock); a locked checkbox posts no hidden 0
  * @version 1.13 - a group named in settingsCollapsedGroups renders inside a closed <details>
@@ -323,9 +324,11 @@ class SettingsFieldRenderer {
 		$name     = $declaration['name'];
 		$label    = $declaration['label'] ?? $name;
 
-		$value = array_key_exists($name, $options['values'] ?? array())
+		// What a refused save was given comes first: the page asks for it to
+		// be put right, not typed again.
+		$value = SettingsWriter::typed($name) ?? (array_key_exists($name, $options['values'] ?? array())
 			? $options['values'][$name]
-			: $settings->get_setting($name);
+			: $settings->get_setting($name));
 
 		$field = array();
 		if (!empty($declaration['helptext']))   $field['helptext']   = $declaration['helptext'];

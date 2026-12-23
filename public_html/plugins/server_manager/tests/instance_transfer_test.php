@@ -144,7 +144,7 @@ ini_set('error_log', $log_file);
 
 function xfer_node(string $slug): ManagedNode {
 	$node = new ManagedNode(NULL);
-	$node->set('mgn_name', 'HarnessTest transfer ' . $slug);
+	$node->set('mgn_name', harness_fixture_name('transfer ' . $slug));
 	$node->set('mgn_slug', $slug);
 	$node->set('mgn_host', '203.0.113.' . random_int(2, 250));
 	$node->set('mgn_ssh_user', 'root');
@@ -511,6 +511,9 @@ check(InstanceTransferFinish::run($row) === false && (string)$row->get('itx_fini
 	&& !$p->is_transferred(), 'while our token still sees the instance, nothing is done');
 
 $driver->instance_present = false;
+// Its buyer's records were found and its sending domain verified while hosted.
+$p->set('cvp_mail_verified_time', gmdate('Y-m-d H:i:s'));
+$p->save();
 InstanceTransferFinish::run($row);
 check($row->state() === InstanceTransfer::STATE_DONE, 'once it is gone, the finish runs to done');
 $p->load();
@@ -631,6 +634,59 @@ $shelf->save();
 $watch->watch($shelf);
 check($shelf->get('svt_pruned_time') === null,
 	'a prune that cannot reach backup storage is not recorded as done');
+
+$shelf->set('svt_prune_after_time', '2036-01-01 00:00:00');
+$shelf->set('svt_pruned_time', '2000-01-02 00:00:00');
+$shelf->save();
+$watch->watch($shelf);
+check($shelf->get('svt_pruned_time') !== null, 'pruned, with nothing stored since: it stays marked');
+$n->set('mgn_backup_shelf_newest_time', '2001-01-01 00:00:00');
+$n->save();
+$watch->watch($shelf);
+check($shelf->get('svt_pruned_time') === null, 'its node\'s backups newer than that prune: the mark goes, so they are pruned on their day');
+
+section('A sending domain nobody saw verify is not called verified');
+$tenant_of = function (array $extra) use ($suffix): ServiceTenant {
+	static $i = 0;
+	list($vp, $vn) = xfer_site('xfer-v' . (++$i) . '-' . $suffix, $extra);
+	$vrow = new InstanceTransfer(NULL);
+	$vrow->set('itx_paid_until', gmdate('Y-m-d H:i:s', time() + 20 * 86400));
+	(new ReflectionMethod('InstanceTransferFinish', 'step_services'))->invoke(null, $vrow, $vp);
+	return ServiceTenant::forNode((int)$vn->key, ServiceTenant::SERVICE_MAIL);
+};
+$unseen = $tenant_of(array());
+check((string)$unseen->get('svt_mail_state') === ServiceTenant::MAIL_DOMAIN_ADDED,
+	'a site moved while its domain waits for its buyer\'s records carries on waiting', (string)$unseen->get('svt_mail_state'));
+$seen_row = $tenant_of(array('cvp_mail_verified_time' => gmdate('Y-m-d H:i:s')));
+check((string)$seen_row->get('svt_mail_state') === ServiceTenant::MAIL_DOMAIN_VERIFIED, 'one verified while hosted is verified');
+
+// Rows moved before that was read: called verified, and nobody asked again.
+$asks = array();
+$answers = new \GuzzleHttp\Handler\MockHandler(array());
+$stack = \GuzzleHttp\HandlerStack::create($answers);
+$stack->push(\GuzzleHttp\Middleware::tap(function ($request) use (&$asks) { $asks[] = ltrim($request->getUri()->getPath(), '/'); }));
+$say = function (bool $verified, ServiceTenant $row) use ($answers) {
+	$answers->append(new \GuzzleHttp\Psr7\Response(200, array(), json_encode(array('data' => array('domains' => array(array('domain' => array(
+		'fulldomain' => (string)$row->get('svt_provider_domain'), 'dkim_verified' => $verified, 'rpath_verified' => $verified))))))));
+};
+$mail_watch = new ServiceTenantWatch();
+$mail_watch->client = new Smtp2GoClient('harness-master-key', new \GuzzleHttp\Client(array('handler' => $stack)));
+$asked = function (ServiceTenant $row, ?string $now = null) use ($mail_watch, &$asks): int {
+	$asks = array();
+	try { $mail_watch->watch($row, $now); } catch (Throwable $e) {}   // the meter has no answer waiting
+	return count(array_filter($asks, function ($p) { return strpos($p, 'domain/verify') !== false; }));
+};
+$unseen->set('svt_mail_state', ServiceTenant::MAIL_DOMAIN_VERIFIED);
+$unseen->save();
+$say(false, $unseen);
+check($asked($unseen) === 1 && (string)$unseen->get('svt_mail_state') === ServiceTenant::MAIL_DOMAIN_ADDED,
+	'a moved row called verified, never seen to be, is asked about and found waiting', (string)$unseen->get('svt_mail_state') . ' ' . json_encode($asks));
+$say(true, $unseen);
+check($asked($unseen, gmdate('Y-m-d H:i:s', time() + 7200)) === 1 && (string)$unseen->get('svt_mail_state') === ServiceTenant::MAIL_DOMAIN_VERIFIED,
+	'it is asked again until its records are there', (string)$unseen->get('svt_mail_state'));
+check($asked($unseen, gmdate('Y-m-d H:i:s', time() + 14400)) === 0, 'then no more');
+check($asked($seen_row) === 0 && (string)$seen_row->get('svt_mail_state') === ServiceTenant::MAIL_DOMAIN_VERIFIED,
+	'one verified while hosted is not asked about');
 
 section('The Connected sites page shows it, and Disconnect cannot close its mail');
 

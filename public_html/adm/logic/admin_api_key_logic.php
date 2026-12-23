@@ -13,34 +13,37 @@ function admin_api_key_logic(array $input): LogicResult {
 	$api_key = new ApiKey($input['apk_api_key_id'] ?? null, TRUE);
 	$api_key->assert_found();
 
+	// Actions are buttons (POST): a link is a GET any other site can make the browser follow.
+	$action = LibraryFunctions::isFormSubmission() ? (string)($input['action'] ?? '') : '';
+
 	// A sandboxed plugin's credential is made and removed with the plugin.
 	$sandbox_plugin = $api_key->sandbox_plugin();
-	if ($sandbox_plugin !== null && in_array($input['action'] ?? '', array('soft_delete', 'undelete', 'permanent_delete', 'regenerate_secret'), true)) {
+	if ($sandbox_plugin !== null && in_array($action, array('soft_delete', 'undelete', 'permanent_delete', 'regenerate_secret'), true)) {
 		return LogicResult::error('This key is the sandboxed plugin ' . $sandbox_plugin . "'s credential: it is made and removed with the plugin, on the Plugins page.");
 	}
 
-	if(($input['action'] ?? null) == 'soft_delete'){
+	if($action == 'soft_delete'){
 		$api_key->assert_can_write($session);
 		$api_key->soft_delete();
 
 		//$returnurl = $session->get_return();
 		return LogicResult::redirect("/admin/admin_api_keys");
 	}
-	if(($input['action'] ?? null) == 'undelete'){
+	if($action == 'undelete'){
 		$api_key->assert_can_write($session);
 		$api_key->undelete();
 
 		//$returnurl = $session->get_return();
 		return LogicResult::redirect("/admin/admin_api_keys");
 	}
-	if(($input['action'] ?? null) == 'permanent_delete'){
+	if($action == 'permanent_delete'){
 		$api_key->assert_can_write($session);
 		$api_key->permanent_delete();
 
 		//$returnurl = $session->get_return();
 		return LogicResult::redirect("/admin/admin_api_keys");
 	}
-	if(($input['action'] ?? null) == 'regenerate_secret'){
+	if($action == 'regenerate_secret'){
 		$api_key->assert_can_write($session);
 
 		// Generate new secret

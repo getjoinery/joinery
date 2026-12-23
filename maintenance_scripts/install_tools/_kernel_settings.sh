@@ -7,6 +7,9 @@
 # host_report.sh reports whether the running kernel holds them (hardening),
 # and multi_tenant_host.sh check says so. Sources nothing.
 #
+# Version: 1.3 - INTERFACE_SETTINGS, held on the interface the machine is reached by, where conf/all alone leaves
+#               the kernel accepting or sending redirects; rp_filter pinned at 2, which is what was in force;
+#               kernel_settings_put_back
 # Version: 1.2 - RARE_MODULES, the modules the kernel never loads, and rare_modules_plan: one list for host
 #               housekeeping, which writes it, and the host report, which says whether a machine holds it
 # Version: 1.1 - connection_table_hold: the connection table's size follows the machine's memory, grows when
@@ -35,9 +38,17 @@ KERNEL_SETTINGS=(
     "fs.protected_fifos = 2"
     "fs.inotify.max_user_instances = 2048"
 )
+# rp_filter is 2 (a packet from a source no route leads to is dropped), not the
+# strict 1. The kernel uses the higher of conf/all and the interface's own, and
+# Ubuntu sets every interface to 2, so a 1 here changed nothing and was reported
+# as held. Strict on the interface would add only packets forged from the
+# container or Tailscale ranges, which nothing here trusts by address, and would
+# drop every packet whose way back is another interface: a second uplink, a
+# Tailscale exit node or subnet route. A machine that goes silent that way is
+# hard to reach.
 NETWORK_SETTINGS=(
-    "net.ipv4.conf.default.rp_filter = 1"
-    "net.ipv4.conf.all.rp_filter = 1"
+    "net.ipv4.conf.default.rp_filter = 2"
+    "net.ipv4.conf.all.rp_filter = 2"
     "net.ipv4.conf.all.accept_redirects = 0"
     "net.ipv6.conf.all.accept_redirects = 0"
     "net.ipv4.conf.default.accept_redirects = 0"
@@ -58,6 +69,20 @@ NETWORK_SETTINGS=(
     "net.ipv4.tcp_max_syn_backlog = 2048"
     "net.ipv4.tcp_synack_retries = 2"
     "net.ipv4.tcp_syn_retries = 5"
+)
+
+# Held on each interface a default route leaves by (IFACE, uplink_interfaces),
+# because conf/all does not decide these alone: IPv6 reads accept_redirects from
+# the interface only, IPv4 sends redirects when either says so, and accepts them
+# when either says so on a machine that forwards nothing. conf/default reaches
+# only an interface made later. The other interfaces (containers' bridges,
+# Tailscale) are left alone: they come and go with what they serve. No file in
+# /etc/sysctl.d names an interface, whose name can change: host housekeeping and
+# the converger's tick write the value (kernel_settings_put_back).
+INTERFACE_SETTINGS=(
+    "net.ipv4.conf.IFACE.accept_redirects = 0"
+    "net.ipv4.conf.IFACE.send_redirects = 0"
+    "net.ipv6.conf.IFACE.accept_redirects = 0"
 )
 
 # The modules the kernel never loads: no site and no machine here uses them,
@@ -106,6 +131,36 @@ rare_modules_plan() {
     done
 }
 
+# A setting's file under /proc/sys. A key is spelled as sysctl spells it: a dot
+# separates, and a dot inside an interface's name is a slash
+# (net.ipv4.conf.eth0/100.send_redirects is eth0.100's).
+kernel_setting_path() {
+    local key="${1//\//:}"   # no key holds a colon
+    key="${key//.//}"
+    printf '%s/%s' "${KERNEL_SETTINGS_PROC:-/proc/sys}" "${key//:/.}"
+}
+
+# The interfaces a default route leaves by, IPv4 or IPv6, one name a line, from
+# the kernel's own tables. None while the machine has no default route.
+uplink_interfaces() {
+    local net
+    net="$(dirname "${KERNEL_SETTINGS_PROC:-/proc/sys}")/net"
+    {
+        [[ -r "${net}/route" ]] && awk '$2 == "00000000" && $8 == "00000000" && $1 != "*" { print $1 }' "${net}/route"
+        [[ -r "${net}/ipv6_route" ]] && awk '$1 ~ /^0+$/ && $2 == "00" && $10 != "lo" { print $10 }' "${net}/ipv6_route"
+    } 2>/dev/null | sort -u
+}
+
+# INTERFACE_SETTINGS for this machine's own interfaces, one setting a line.
+interface_settings() {
+    local iface setting
+    while read -r iface; do
+        for setting in "${INTERFACE_SETTINGS[@]}"; do
+            printf '%s\n' "${setting/IFACE/${iface//.//}}"
+        done
+    done < <(uplink_interfaces)
+}
+
 # The running kernel against the list, one line per pinned setting:
 #   held KEY            the kernel holds the pinned value
 #   drift KEY LIVE WANT it holds another: the kernel refuses the value, or
@@ -113,12 +168,15 @@ rare_modules_plan() {
 #                       its file (each run does)
 #   unread KEY          this kernel has no such setting, or it cannot be read
 #                       here (net.core.bpf_jit_harden is root's alone)
-# KERNEL_SETTINGS_PROC (tests only) stands in for /proc/sys.
+# With "interface", the interfaces' settings alone. KERNEL_SETTINGS_PROC (tests
+# only) stands in for /proc/sys, and what is beside it for the rest of /proc.
 kernel_settings_state() {
-    local setting key want proc got
-    for setting in "${KERNEL_SETTINGS[@]}" "${NETWORK_SETTINGS[@]}"; do
+    local setting key want proc got list=()
+    [[ "${1:-}" == interface ]] || list=("${KERNEL_SETTINGS[@]}" "${NETWORK_SETTINGS[@]}")
+    while IFS= read -r setting; do list+=("${setting}"); done < <(interface_settings)
+    for setting in "${list[@]}"; do
         key="${setting%% =*}"; want="${setting##*= }"
-        proc="${KERNEL_SETTINGS_PROC:-/proc/sys}/${key//.//}"
+        proc="$(kernel_setting_path "${key}")"
         if [[ ! -r "${proc}" ]] || ! got="$(cat "${proc}" 2>/dev/null)"; then
             printf 'unread %s\n' "${key}"
         elif [[ "${got}" == "${want}" ]]; then
@@ -127,6 +185,18 @@ kernel_settings_state() {
             printf 'drift %s %s %s\n' "${key}" "${got//[[:space:]]/_}" "${want}"
         fi
     done
+}
+
+# Write the pinned value over each setting that holds another, one line for
+# each put back: KEY LIVE WANT. One the kernel refuses stays drift. $1 as
+# kernel_settings_state takes it. Root's, on a machine's own kernel.
+kernel_settings_put_back() {
+    local state key got want
+    while read -r state key got want; do
+        [[ "${state}" == drift ]] || continue
+        printf '%s\n' "${want}" 2>/dev/null > "$(kernel_setting_path "${key}")" || continue
+        printf '%s %s %s\n' "${key}" "${got}" "${want}"
+    done < <(kernel_settings_state "$@")
 }
 
 # The connection table (nf_conntrack), which the outbound limits' rules switch

@@ -14,6 +14,7 @@
  * Vault recovery codes are deliberately NOT here: they answer "give me my data",
  * never "log me in", and are only ever consumed by vault_unlock_recovery_logic.
  *
+ * @version 1.3 - a reset code names the address its holder proved, or none: only a DNS account recovery's does here
  * @version 1.2 - the reset code is a PASSWORD_RESET code, which a signup link is not
  * @version 1.1 - issueResetCode() and resetUrlFor(): the code alone, for a caller that records which reset it issued
  * @version 1.0
@@ -38,22 +39,24 @@ class PasswordResetAuthorizers {
 	 * (PASSWORD_RESET) — the same capability the emailed reset link carries —
 	 * never anything vault-scoped.
 	 *
-	 * Note: the shared completion path (Activation::ActivateUser) marks a
-	 * previously-unverified login email verified. For a passkey/TOTP/recovery
-	 * authorizer that proved ownership without proving the login inbox, that is a
-	 * mild overreach, accepted deliberately: nothing in the codebase gates a
-	 * security decision on usr_email_is_verified (its only readers are Activation's
-	 * own verify-if-unverified guards), and possession of a registered
-	 * passkey/authenticator is a stronger ownership signal than an email link.
+	 * The code names no address: a passkey, an authenticator or a settled
+	 * review proves the account, not the inbox of its email, so an address
+	 * nobody has confirmed stays unconfirmed after the reset
+	 * (Activation::ActivateUser()).
 	 */
 	public static function issueResetUrl(User $user): string {
-		return self::resetUrlFor(self::issueResetCode($user));
+		return self::resetUrlFor(self::issueResetCode($user, null));
 	}
 
-	/** The single-use reset code alone, for a caller that keeps track of it (DnsRecovery). */
-	public static function issueResetCode(User $user): string {
+	/**
+	 * The single-use reset code alone, for a caller that keeps track of it
+	 * (DnsRecovery). $proved_address is the email address the person has just
+	 * proved is theirs, which completing the reset then confirms; null when
+	 * they proved the account some other way.
+	 */
+	public static function issueResetCode(User $user, ?string $proved_address): string {
 		return Activation::getTempCode(
-			$user->key, self::CODE_TTL, Activation::PASSWORD_RESET, NULL, $user->get('usr_email')
+			$user->key, self::CODE_TTL, Activation::PASSWORD_RESET, NULL, $proved_address
 		);
 	}
 

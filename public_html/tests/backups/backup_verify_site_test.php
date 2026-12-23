@@ -199,12 +199,14 @@ $history = new MultiBackupHistory(array('deleted' => false), array('bkh_start_ti
 $history->load();
 $milestones = _admin_backups_milestones();
 $ceremony = _admin_backups_ceremony_time();
-$verify_every = _admin_backups_verify_every_days();
+$verify_every = BackupRunner::verify_every_days();
 $recovery = BackupRecoveryKey::setup_state();
 $plan = null; $plan_problem = '';
 try { $plan = BackupRunner::plan(); } catch (Exception $e) { $plan_problem = $e->getMessage(); }
 $task = _admin_backups_task_state();
 $is_managed = false; $manager_url = '';
+$safety = _admin_backups_safety();
+$cleanup = array();
 $page = new BvsStubPage();
 $tz = 'UTC';
 $when = function ($utc) use ($tz) {
@@ -228,19 +230,35 @@ check(strpos($rendered, 'Sep 10, 2026 10:00 AM UTC') !== false && strpos($render
 	'dated and named by level');
 check(strpos($rendered, 'Verification failed Sep 12, 2026 10:00 AM UTC') !== false && strpos($rendered, 'db-0005.sql.gz.enc') !== false,
 	'a failure newer than the pass is shown in red with its reason');
+// A clean-up that does not finish, after either profile's backups.
+check(strpos($rendered, 'does not finish') === false, 'nothing is said of a clean-up that finishes');
+$standing = array('old backups' => array('since' => strtotime('2026-09-08 03:00:00 UTC'), 'why' => 'HTTP 403 <refused>'));
+$cleanup = array('site' => $standing, 'manager' => $standing);
+ob_start();
+eval('?>' . '<?php ' . substr($source, $status_start, $status_end - $status_start));
+$undone = ob_get_clean();
+$cleanup = array();
+check(strpos($undone, 'does not finish after this site\'s backups.') !== false && strpos($undone, 'does not finish after the management node\'s backups.') !== false
+	&& substr_count($undone, 'Not finished: old backups, since Sep 8, 2026 3:00 AM UTC (HTTP 403 &lt;refused&gt;).') === 2,
+	'one that does not finish is, with the part, since when and why', $undone);
 // The ceremony beside it: its date, or that there has been none.
 $ceremony_was = $ceremony;
+$recovery_was = $recovery;
 $by_ceremony = array();
-foreach (array('2026-09-11 10:00:00', null) as $ceremony) {
+foreach (array(array('2026-09-11 10:00:00', 'ready'), array(null, 'unproven'), array(null, 'unconfigured')) as [$ceremony, $key_state]) {
+	$recovery = array_merge($recovery_was, array('state' => $key_state));
 	ob_start();
 	eval('?>' . '<?php ' . substr($source, $status_start, $status_end - $status_start));
 	$by_ceremony[] = ob_get_clean();
 }
 $ceremony = $ceremony_was;
+$recovery = $recovery_was;
 check(strpos($by_ceremony[0], 'recovery key was last proven Sep 11, 2026 10:00 AM UTC') !== false,
 	'a proven key says when it was proven');
 check(strpos($by_ceremony[1], 'recovery key has never been proven') !== false && strpos($by_ceremony[1], 'proven never') === false,
 	'a key never proven says so');
+check(stripos($by_ceremony[2], 'Your recovery key') === false && strpos($by_ceremony[2], 'prove it') === false && strpos($by_ceremony[2], 'Last verified restorable') !== false,
+	'and with no key yet, the page does not ask to prove one');
 check(substr_count($rendered, 'verified restorable &middot;') === 1, 'Recent backups says verified restorable on the stamped run, and only there',
 	(string)substr_count($rendered, 'verified restorable &middot;'));
 check(strpos($rendered, 'verification failed &middot; Sep 12, 2026 10:00 AM UTC') !== false,

@@ -35,6 +35,8 @@
  *
  * Run: php tests/run.php db --filter=setup_topology
  *
+ * @version 1.5 - the SPF term of a mail server given as an address in numbers
+ * @version 1.4 - the forwarding subdomain's SPF, by who sends the forwards
  * @version 1.3 - records left behind when send protection is switched off, and the service's own signing key
  * @version 1.2 - behind a relay where the app signs, the on-disk key is prescribed beside the provider's
  * @version 1.1
@@ -201,6 +203,8 @@ try {
 	check($smtp_set('smtp.custom.example') === 'a:smtp.custom.example', 'an SMTP host is the authorized sender');
 	check($smtp_set('mail.smtp2go.com') === '' && $smtp_set('mail-eu.smtp2go.com') === '',
 		'a host at SMTP2GO asks nothing of the domain\'s SPF');
+	check($smtp_set('203.0.113.9') === 'ip4:203.0.113.9' && $smtp_set('2001:DB8::25') === 'ip6:2001:db8::25'
+		&& $smtp_set('[2001:db8::25]') === 'ip6:2001:db8::25', 'an address in numbers is authorized as an address, not as a name');
 	check($smtp_set('notsmtp2go.com') === 'a:notsmtp2go.com', 'a host that only ends like SMTP2GO is not SMTP2GO');
 	harness_settings_restore($smtp_snapshot);
 
@@ -385,6 +389,82 @@ try {
 	$rows = call_private($c, 'providerDkimRows', null, 'SomeMail', 'generic.example', 'domain.dkim');
 	check($rows[0]['status'] === 'warn' && strpos($rows[0]['summary'], 'SomeMail') !== false,
 		'capability-less provider gets a generic row naming it — never a local signing key prescription');
+
+	// -----------------------------------------------------------------------
+	section('Forwarding subdomain SPF: whatever sends the forwards, never the relay');
+
+	$fwd_model = new InboundEmailDomain(NULL);
+	$fwd_model->set('ied_domain', 'prot.example');
+	$fwd_model->set('ied_forwarding_subdomain', 'fwd.prot.example');
+	$fwd_model->set('ied_send_lock_requested', true);
+	$fwd_model->set('ied_security_level', 'private');
+	$providers = array(
+		'mailgun' => array('mode' => 'provider', 'label' => 'Mailgun', 'provider_class' => 'MailgunProvider'),
+		'smtp'    => array('mode' => 'provider', 'label' => 'SMTP', 'provider_class' => 'SmtpProvider'),
+		'own'     => array('mode' => 'smtp', 'label' => 'SMTP relay', 'provider_class' => ''),
+	);
+	/** The row and the planned record, with $spf published at the subdomain ('' none). */
+	$fwd = function (string $provider, string $spf, string $mode = 'self_hosted') use ($fwd_model, $providers) {
+		DnsResolver::setBackend(new FakeDnsBackend(array(
+			'fwd.prot.example|' . DNS_TXT => $spf === '' ? array() : array(array('txt' => $spf)),
+			'mailgun.org|' . DNS_TXT => array(array('txt' => 'v=spf1 ip4:198.51.100.99/32 -all')),
+		)));
+		$topology = $mode === 'colocated' ? topo('colocated') : topo($mode, SELF_MX, RELAY_IP, true);
+		$c = topo_checker($topology);
+		set_private($c, 'relay_info', $providers[$provider]);
+		$plan = new DnsRecordPlan('prot.example', 'mailbox');
+		call_private($c, 'signingStageRecords', $plan, 'prot.example', $fwd_model, $mode !== 'colocated', $topology, SELF_MX);
+		$planned = '';
+		foreach ($plan->getRecords() as $record) {
+			if ($record->type === 'TXT' && $record->name === 'fwd.prot.example') { $planned = $record->value; }
+		}
+		return call_private($c, 'forwardingSubdomainSpfResult', $fwd_model) + array('planned' => $planned);
+	};
+	$old = 'v=spf1 ip4:' . RELAY_IP . ' -all';
+	$blocks_key_removal = function (array $row): bool {   // setup_fix_actions.php, destroy_local_key
+		return $row['severity'] === InboundEmailSetupCheck::REQUIRED && $row['status'] !== InboundEmailSetupCheck::PASS;
+	};
+
+	$r = $fwd('mailgun', '');
+	check($r['status'] === InboundEmailSetupCheck::PASS && $r['planned'] === '' && !$blocks_key_removal($r),
+		'Mailgun behind a relay sends with its own return address: nothing is asked for or planned', $r['summary']);
+	$r = $fwd('mailgun', $old);
+	check($r['status'] === InboundEmailSetupCheck::WARN && !$blocks_key_removal($r) && strpos($r['fix']['text'], 'Remove') === 0,
+		'a record naming only the relay is one to remove', $r['summary']);
+
+	$smtp_before = harness_settings_snapshot();
+	harness_set_setting_mem('smtp_host', 'smtp.custom.example');
+	$want = 'v=spf1 a:smtp.custom.example -all';
+	$r = $fwd('smtp', $old);
+	check($r['status'] === InboundEmailSetupCheck::FAIL && $r['planned'] === $want
+			&& ($r['fix']['dns_record']['value'] ?? '') === $want,
+		'an SMTP service sends with our envelope: the relay\'s address fails, and the service is prescribed', $r['summary']);
+	$r = $fwd('smtp', $want);
+	check($r['status'] === InboundEmailSetupCheck::PASS && $r['planned'] === $want, 'a record naming the service passes', $r['summary']);
+	$r = $fwd('smtp', '');
+	check($r['status'] === InboundEmailSetupCheck::FAIL && $r['planned'] === $want, 'no record: the service is prescribed', $r['summary']);
+	$r = $fwd('smtp', 'v=spf1 include:mailgun.org -all');
+	check($r['status'] === InboundEmailSetupCheck::WARN && !$blocks_key_removal($r) && $r['fix'] === null && $r['planned'] === ''
+			&& strpos($r['summary'], 'smtp.custom.example') !== false,
+		'another record may be the one the service gave: said, blocking nothing, and never planned over', $r['summary']);
+	harness_settings_restore($smtp_before);
+
+	$r = $fwd('own', '');
+	check($r['status'] === InboundEmailSetupCheck::INFO && $r['planned'] === '' && !$blocks_key_removal($r),
+		'a mail service we cannot name: a note, and no guess', $r['summary']);
+	$r = $fwd('own', $old);
+	check($r['status'] === InboundEmailSetupCheck::WARN, 'there too the relay\'s record is one to remove', $r['summary']);
+
+	if (call_private(topo_checker(topo('colocated')), 'boxIsMailServer')) {
+		$box = 'v=spf1 ip4:' . BOX_IP . ' include:mailgun.org -all';
+		$r = $fwd('mailgun', $box, 'colocated');
+		check($r['status'] === InboundEmailSetupCheck::PASS && $r['planned'] === $box,
+			'where the box is the mail server: its address and the provider\'s terms', $r['summary'] . ' / ' . $r['planned']);
+		$r = $fwd('mailgun', $old, 'colocated');
+		check($r['status'] === InboundEmailSetupCheck::FAIL, 'and another address fails', $r['summary']);
+	} else {
+		harness_skip('this box has no mail server of its own');
+	}
 
 	// -----------------------------------------------------------------------
 	section('Send protection switched off: the row says when leftover records reject the domain\'s own mail');

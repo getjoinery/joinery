@@ -19,7 +19,7 @@ function admin_group_permanent_delete_logic(array $input): LogicResult {
 	$page_vars = array();
 
 	// Handle POST - Process deletion
-	if (!empty($input['confirm'])) {
+	if (LibraryFunctions::isFormSubmission() && !empty($input['confirm'])) {
 		$grp_group_id = LibraryFunctions::fetch_variable('grp_group_id', NULL, 1, 'You must provide a group to delete here.');
 		$confirm = LibraryFunctions::fetch_variable('confirm', NULL, 1, 'You must confirm the action.');
 

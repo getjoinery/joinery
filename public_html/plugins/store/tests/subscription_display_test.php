@@ -16,9 +16,12 @@
  * - B92: the price shows the plan's own period and the site's currency, never
  *   a hardcoded '$X/month'.
  *
+ * - The member dashboard says where a subscription stands in the buyer's words,
+ *   never the payment provider's code for it ('past_due').
+ *
  * Run: php tests/run.php test-db --filter=subscription_display
  *
- * @version 1.0
+ * @version 1.1
  */
 require_once(__DIR__ . '/../../../tests/lib/harness.php');
 harness_boot();
@@ -71,7 +74,7 @@ harness_register_row('odi_order_items', 'odi_order_item_id', $item->key);
 section('B92: the price reads in the plan\'s own period');
 
 $label = $item->subscription_price_label();
-$symbol = CurrencyHelper::symbol(Globalvars::get_instance()->get_setting('site_currency')) ?? '$';
+$symbol = CurrencyHelper::symbol_text(Globalvars::get_instance()->get_setting('site_currency'));
 check($label === $symbol . '29.99/year', 'a yearly plan reads ' . $symbol . '29.99/year', $label);
 
 section('B91: a cancel at period end ends at the period end');
@@ -139,5 +142,46 @@ $item = new OrderItem($item->key, TRUE);
 check((string)$item->get('odi_subscription_cancelled_time') === gmdate('Y-m-d H:i:s', $asked),
 	'one cancelled at once ends when it was cancelled', (string)$item->get('odi_subscription_cancelled_time'));
 check(!in_array((int)$item->key, $ids('is_current_subscription'), true), 'and is no longer current');
+
+section('One set to end later that ends early');
+
+$ended = time() - 5;
+$item->set('odi_subscription_cancelled_time', gmdate('Y-m-d H:i:s', $period_end));
+$item->save();
+$stripe->apply_subscription_to_order_item($item, array(
+	'status' => 'canceled', 'cancel_at_period_end' => true, 'cancel_at' => $period_end,
+	'canceled_at' => $asked, 'ended_at' => $ended, 'current_period_end' => $period_end,
+));
+$item = new OrderItem($item->key, TRUE);
+check((string)$item->get('odi_subscription_cancelled_time') === gmdate('Y-m-d H:i:s', $ended),
+	'ends when Stripe says it ended, not on the day it was set for', (string)$item->get('odi_subscription_cancelled_time'));
+
+$item->set('odi_subscription_cancelled_time', gmdate('Y-m-d H:i:s', $period_end));
+$item->subscription_ends_by_now();
+$item->save();
+check(strtotime($item->get('odi_subscription_cancelled_time') . ' UTC') <= time() && !in_array((int)$item->key, $ids('is_current_subscription'), true),
+	'the webhook that says it ended leaves no end still to come', (string)$item->get('odi_subscription_cancelled_time'));
+$item->set('odi_subscription_cancelled_time', gmdate('Y-m-d H:i:s', $asked));
+$item->subscription_ends_by_now();
+check((string)$item->get('odi_subscription_cancelled_time') === gmdate('Y-m-d H:i:s', $asked), 'an end already passed stands');
+$item->set('odi_subscription_cancelled_time', null);
+$item->subscription_ends_by_now();
+check(abs(strtotime($item->get('odi_subscription_cancelled_time') . ' UTC') - time()) < 5, 'with none on record it is now');
+$item->save();
+
+section('The dashboard says it in the buyer\'s words');
+harness_set_setting_mem('products_active', '1');
+harness_set_setting_mem('subscriptions_active', '1');
+$shown = function (string $status, ?string $ends) use ($item, $owner): string {
+	$item->set('odi_subscription_status', $status);
+	$item->set('odi_subscription_cancelled_time', $ends);
+	$item->save();
+	return (string)(StoreDashboard::subscriptions($owner)->items[0]->subtitle ?? '');
+};
+check($shown('active', null) === 'Active', 'a running one', $shown('active', null));
+check(strpos($shown('past_due', null), 'Payment failed') === 0, 'one whose renewal failed', $shown('past_due', null));
+$until = $shown('active', gmdate('Y-m-d H:i:s', time() + 86400));
+check(strpos($until, 'Active until ') === 0, 'one cancelled to end later', $until);
+check($shown('canceled', gmdate('Y-m-d H:i:s', time() - 86400)) === 'Cancelled', 'and one that has ended', $shown('canceled', gmdate('Y-m-d H:i:s', time() - 86400)));
 
 harness_finish();

@@ -18,6 +18,8 @@
  * a bonus on top of dedup, never a condition of it, and a total failure leaves
  * the dedup outcome exactly as it was.
  *
+ * @version 1.5
+ * @changelog 1.5 - adoptBytes() stores a part that is empty when its caller has read the part and says so
  * @version 1.4
  * @changelog 1.4 - FILE_SOURCE: the email_attachment origin tag lives here, declared
  *   in the plugin's manifest (plugin.json contracts "file_source", specs/community_shared_components.md C6a).
@@ -235,9 +237,13 @@ class AttachmentByteCustody {
 	 * ingest or by the inline-image backfill, specs/bugfix_sealed_inline_images.md).
 	 * Same contract as adoptOnePart(): File first, row second, and the row's
 	 * identity columns win over anything the caller says.
+	 *
+	 * No bytes is taken for a fetch that brought nothing, and refused, unless
+	 * $may_be_empty: the caller has the part itself, and it is empty.
 	 */
-	public static function adoptBytes(InboundMessageAttachment $att, string $bytes, bool $sealed, int $owner_id): bool {
-		if ($bytes === '') {
+	public static function adoptBytes(InboundMessageAttachment $att, string $bytes, bool $sealed, int $owner_id,
+			bool $may_be_empty = false): bool {
+		if ($bytes === '' && !$may_be_empty) {
 			return false;
 		}
 		$tmp = self::newAdoptTemp($sealed);

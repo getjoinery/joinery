@@ -58,7 +58,7 @@ Site-wide title format is hardcoded as `{title} | {site_name}` inside `SeoPageMe
 | `is_valid_page` | When `false`, auto-emits `<meta name="robots" content="noindex">` |
 | `noindex` | Explicit noindex flag |
 
-Entity views should pass `entity_type` and `entity_body_html` so the inference layer can produce sensible descriptions / preview images when `short_description` / `og_image` aren't set.
+Entity views should pass `entity_type` and `entity_body_html` so the inference layer can produce sensible descriptions / preview images when `short_description` / `og_image` aren't set. A view of something that can be kept for a [subscription tier](subscription_tiers.md#tier-gating-content-access-control) passes the body only when `authenticate_tier()` allows it: a description is as public as the page.
 
 ### Entity view pattern
 

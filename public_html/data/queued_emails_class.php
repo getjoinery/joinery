@@ -23,6 +23,7 @@ class QueuedEmailException extends SystemBaseException {}
  * give_up() and expire_stale(). EmailSender::send() writes the row and its
  * outcome; the SendQueuedEmails task sends Ready rows and retries Error rows.
  *
+ * @version 3.4 - the rows this process wrote are kept by the database they went to (note_written())
  * @version 3.3 - outbox_write() saves behind DbConnector::savepoint()
  * @version 3.2 - equ_is_member_mail: every row written says whether it is a member's own mail (true) or the
  *   site's (false); NULL only on rows from before the mark (specs/agent_words_outbox_email_window.md B1, B15)
@@ -66,10 +67,17 @@ class QueuedEmail extends SystemBase {	public static $prefix = 'equ';
 	);
 
 	/**
-	 * The rows this process wrote (id => true), so a test harness can remove
-	 * the outbox rows its sends left. Nothing in production reads it.
+	 * The rows this process wrote, 'live' and 'test' => (id => true), so a test
+	 * harness can remove the outbox rows its sends left from the database that
+	 * holds them: the two number their rows apart, and an id of one names some
+	 * other mail in the other. Nothing in production reads it.
 	 */
-	public static $written_ids = array();
+	public static $written_ids = array('live' => array(), 'test' => array());
+
+	/** Keep the id of a row just written, under the database the link is on. */
+	public static function note_written(int $id): void {
+		self::$written_ids[DbConnector::get_instance()->in_test_mode() ? 'test' : 'live'][$id] = true;
+	}
 
 	/** The largest stored message (equ_message_extras) a retry may need, as JSON. */
 	const EXTRAS_MAX_BYTES = 1048576;
@@ -246,7 +254,7 @@ class QueuedEmail extends SystemBase {	public static $prefix = 'equ';
 			$q->execute(self::bind($v));
 			return $q->fetchColumn();
 		}, $content_free);
-		self::$written_ids[$id] = true;
+		self::note_written($id);
 		return $id;
 	}
 
@@ -291,7 +299,7 @@ class QueuedEmail extends SystemBase {	public static $prefix = 'equ';
 		if ($id === false || $id === null) {
 			return null;
 		}
-		self::$written_ids[(int)$id] = true;
+		self::note_written((int)$id);
 		return (int)$id;
 	}
 

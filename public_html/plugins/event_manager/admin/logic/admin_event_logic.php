@@ -34,14 +34,15 @@ function admin_event_logic(array $input): LogicResult {
 		}
 	}
 
-	// Handle actions
-	if(($input['action'] ?? null) == 'delete'){
+	// Actions are buttons (POST): a link is a GET any other site can make the browser follow.
+	$action = LibraryFunctions::isFormSubmission() ? (string)($input['action'] ?? '') : '';
+	if($action == 'delete'){
 		$event->assert_can_write($session);
 		$event->soft_delete();
 
 		return LogicResult::redirect('/plugins/event_manager/admin/admin_events');
 	}
-	else if(($input['action'] ?? null) == 'undelete'){
+	else if($action == 'undelete'){
 		$event->assert_can_write($session);
 		$event->undelete();
 
@@ -49,7 +50,7 @@ function admin_event_logic(array $input): LogicResult {
 	}
 
 	// Recurring event actions
-	if(($input['action'] ?? null) == 'cancel_instance'){
+	if($action == 'cancel_instance'){
 		$event->assert_can_write($session);
 		$instance = $event->materialize_instance($input['instance_date']);
 		$instance->set('evt_status', Event::STATUS_CANCELED);
@@ -57,7 +58,7 @@ function admin_event_logic(array $input): LogicResult {
 		return LogicResult::redirect('/plugins/event_manager/admin/admin_event?evt_event_id='.$event->key);
 	}
 
-	if(($input['action'] ?? null) == 'revert_instance'){
+	if($action == 'revert_instance'){
 		$event->assert_can_write($session);
 		$instance_id = intval($input['instance_event_id']);
 		if($instance_id){
@@ -68,7 +69,7 @@ function admin_event_logic(array $input): LogicResult {
 		return LogicResult::redirect('/plugins/event_manager/admin/admin_event?evt_event_id='.$event->key);
 	}
 
-	if(($input['action'] ?? null) == 'delete_instance'){
+	if($action == 'delete_instance'){
 		$event->assert_can_write($session);
 		$instance_id = intval($input['instance_event_id']);
 		if($instance_id){
@@ -79,13 +80,13 @@ function admin_event_logic(array $input): LogicResult {
 		return LogicResult::redirect('/plugins/event_manager/admin/admin_event?evt_event_id='.$event->key);
 	}
 
-	if(($input['action'] ?? null) == 'end_series'){
+	if($action == 'end_series'){
 		$event->assert_can_write($session);
 		$event->end_series();
 		return LogicResult::redirect('/plugins/event_manager/admin/admin_event?evt_event_id='.$event->key);
 	}
 
-	if(($input['action'] ?? null) == 'remove_from_event'){
+	if($action == 'remove_from_event'){
 
 		$eventregistrant = new EventRegistrant($input['evr_event_registrant_id'], TRUE);
 		$eventregistrant->assert_found();
@@ -95,7 +96,7 @@ function admin_event_logic(array $input): LogicResult {
 		return LogicResult::redirect($returnurl);
 	}
 
-	if(($input['action'] ?? null) == 'remove_from_waiting_list'){
+	if($action == 'remove_from_waiting_list'){
 
 		$waiting_list = new WaitingList($input['ewl_waiting_list_id'], TRUE);
 		$waiting_list->assert_found();
@@ -105,14 +106,14 @@ function admin_event_logic(array $input): LogicResult {
 		return LogicResult::redirect($returnurl);
 	}
 
-	if(($input['action'] ?? null) == 'set_primary_photo'){
+	if($action == 'set_primary_photo'){
 		$event->assert_can_write($session);
 		$event->set_primary_photo((int)$input['photo_id']);
 
 		return LogicResult::redirect('/plugins/event_manager/admin/admin_event?evt_event_id='.$event->key);
 	}
 
-	if(($input['action'] ?? null) == 'clear_primary_photo'){
+	if($action == 'clear_primary_photo'){
 		$event->assert_can_write($session);
 		$event->clear_primary_photo();
 

@@ -26,7 +26,8 @@
  * whose notify block says `"push_text": "generic"`, or a dispatch whose
  * payload carries `push_protected` true, is pushed as the generic text only.
  *
- * @version 2.8
+ * @version 2.9
+ * @changelog 2.9 - A topic subscription holds while the account may follow the topic (may_follow()), read at delivery and on save; a closed account gets nothing at all.
  * @changelog 2.8 - The email goes on the outbox through EmailSender::queue(), about the recipient's account (specs/email_outbox.md).
  * @changelog 2.7 - The queued email saves as the server's own write: a member who causes a signal does not own the recipient's mail.
  * @changelog 2.6 - Push channel through PushSender; a preference carries ntp_push_enabled.
@@ -83,6 +84,27 @@ class Notify {
 			$ids[] = (int)$u->key;
 		}
 		return $ids;
+	}
+
+	/**
+	 * Whether a person may follow a signal as a topic. The topics are the
+	 * alerts for the people who run the site (a sale, a sign-up, a feed that
+	 * broke): they name customers and amounts, and are offered on
+	 * /admin/admin_notification_preferences, a content page. So a follower is
+	 * someone who could open that page: a live account that is not disabled, at
+	 * that level. Asked when a subscription is saved and again at every
+	 * delivery, so one that was fine when it was made ends with the level.
+	 *
+	 * A signal without `supports_topic` is not followed: it goes to the people
+	 * it is about, whatever their level.
+	 *
+	 * @param array $meta  the signal's declaration (with its notify block)
+	 */
+	public static function may_follow(array $meta, User $user): bool {
+		return !empty($meta['notify']['supports_topic'])
+			&& !$user->get('usr_delete_time')
+			&& !$user->get('usr_is_disabled')
+			&& Access::allows('content:read', (int)$user->get('usr_permission'));
 	}
 
 	/**
@@ -279,14 +301,19 @@ class Notify {
 			if (User::is_placeholder($uid)) {
 				continue;
 			}
-			// Nor is a user deleted since the recipients were read: their
-			// deletion already took their notifications, so a row written
-			// now would outlive them.
-			if (!User::check_if_exists($uid)) {
+			// Nor is a closed account, or a user deleted since the recipients
+			// were read: their deletion already took their notifications, so a
+			// row written now would outlive them.
+			$user = User::GetByColumn('usr_user_id', $uid);
+			if (!$user) {
 				continue;
 			}
 
 			$is_targeted = isset($targeted[$uid]);
+			// A subscription kept from when its owner was an admin.
+			if (!$is_targeted && !self::may_follow($declared, $user)) {
+				continue;
+			}
 			$pref = isset($topic_prefs[$uid]) ? $topic_prefs[$uid] : null;
 			if ($pref === null && $is_targeted) {
 				$pref = NotificationPreference::get_for($uid, $signal);

@@ -145,13 +145,6 @@ check(strpos($replied, 'On Tue, Dec 1, 2026 at 5:00 AM EST, ann@x.com wrote:') !
 check(strpos($replied, '<blockquote style="' . MailboxSender::QUOTE_STYLE . '">') !== false, 'the quote carries its bar');
 $fwd = $build->invoke($sender_probe, 'forward', '<p>mine</p>', $orig + array('to' => 'me@x.com', 'cc' => 'bo@x.com'));
 check(strpos($fwd, 'To: me@x.com<br>Cc: bo@x.com') !== false, 'a forward\'s header names Cc when the original had one', $fwd);
-$valid = new ReflectionMethod('MailboxSender', 'validTimeZone');
-check($valid->invoke(null, 'Europe/Berlin') === 'Europe/Berlin' && $valid->invoke(null, 'Mars/Base') === ''
-	&& $valid->invoke(null, '') === '' && $valid->invoke(null, 'UTC; DROP') === '', 'only a time zone PHP knows is taken from the browser');
-$aliases = array('Asia/Calcutta', 'Europe/Kiev', 'America/Buenos_Aires', 'Asia/Saigon', 'Etc/UTC');
-check(count(array_filter($aliases, function ($z) use ($valid) { return $valid->invoke(null, $z) !== ''; })) === count($aliases)
-	&& $valid->invoke(null, 'Asia/Calcutta') === 'Asia/Kolkata',
-	'the older zone names browsers report (Asia/Calcutta, Europe/Kiev, ...) are taken too');
 
 $count_before = intval($db->query("SELECT COUNT(*) FROM iem_inbound_email_messages WHERE iem_direction='draft' AND iem_iea_inbound_email_alias_id=" . $std_alias)->fetchColumn());
 check($count_before === 1, 'exactly one draft row after create+update', (string)$count_before);

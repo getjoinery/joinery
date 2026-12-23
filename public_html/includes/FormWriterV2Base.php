@@ -7,6 +7,9 @@
  *
  * Phase 1: Standalone implementation (no breaking changes to v1)
  *
+ * @version 2.38.2 - read_datetimeinput() refuses what is no date or time, in words, before it reaches a conversion or the model
+ * @version 2.38.1 - a form built on the command line never starts a session: it emptied the person a run had signed in
+ * @version 2.38.0 - read_datetimeinput() reads a posted date and time as left alone / cleared / set / refused; datetimeinput takes 'posted', what a refused save sent, and draws it as typed
  * @version 2.37.2 - a time field passes required on to its selects
  * @version 2.37.1 - the captcha check gives its verifier 10 seconds; one that does not answer fails the check and is named in the error log
  * @version 2.37.0 - form option label_position: 'left' puts each text field's and dropdown's label beside it
@@ -338,11 +341,11 @@ abstract class FormWriterV2Base {
     // Implementation would require passing a CSRF token in JS requests and a
     // server-side validation helper callable outside of FormWriter.
     protected function initializeCSRF() {
-        // Start session if not already started. A command-line run that has
-        // already printed (a scheduled task indexing a page's text) has no
-        // visitor to hold a session and can no longer start one; its token
-        // lives in this process only.
-        if (session_status() === PHP_SESSION_NONE && !(PHP_SAPI === 'cli' && headers_sent())) {
+        // Start session if not already started. A command-line run (a scheduled
+        // task indexing a page's text, a test) has no visitor to hold a session
+        // for, and starting one would empty the $_SESSION it set itself; its
+        // token lives in this process only.
+        if (session_status() === PHP_SESSION_NONE && PHP_SAPI !== 'cli') {
             SessionGuard::start();
         }
 
@@ -3386,6 +3389,15 @@ abstract class FormWriterV2Base {
             }
         }
         $parsed = $this->parseTimeValue($time_value);
+        // The post of a save that was refused: drawn as typed, an hour left out included.
+        $posted = is_array($options['posted'] ?? null) ? $options['posted'] : [];
+        if (isset($posted[$name . '_dateinput'])) {
+            $date_value = (string)$posted[$name . '_dateinput'];
+            $time_value = '';
+            foreach (['hour', 'minute', 'ampm'] as $part) {
+                $parsed[$part] = (string)($posted[$name . '_timeinput_' . $part] ?? '');
+            }
+        }
         return [
             'name' => $name, 'label' => $label,
             'date_name' => $name . '_dateinput',
@@ -3844,6 +3856,46 @@ abstract class FormWriterV2Base {
         }
 
         return $time_combined;
+    }
+
+    /**
+     * What a posted date-and-time field asks for. A field the post does not
+     * carry leaves the column alone; an empty date clears it, whatever is left
+     * in the time boxes; a date with no hour is refused, never dropped, and so
+     * is one that is no date or time at all.
+     *
+     * @param array  $post_vars  The POST data array
+     * @param string $field_name The base field name (e.g., 'apk_start_time')
+     * @param string $label      The field's name as the form shows it, for the refusal
+     * @param bool   $to_utc     Whether to convert to UTC, as process_datetimeinput()
+     * @return array{sent:bool, value:?string, error:string} set the column to value when sent
+     *         is true; error is what to tell the person, '' when there is nothing to refuse
+     */
+    public static function read_datetimeinput($post_vars, $field_name, $label, $to_utc = true) {
+        $read = ['sent' => array_key_exists($field_name . '_dateinput', $post_vars), 'value' => null, 'error' => ''];
+        $posted = function ($part) use ($post_vars, $field_name) {
+            $value = $post_vars[$field_name . $part] ?? '';
+            return is_scalar($value) ? trim((string)$value) : '?';
+        };
+        $date = $posted('_dateinput');
+        if (!$read['sent'] || $date === '') {
+            return $read;
+        }
+        if (!preg_match('/^(\d{4})-(\d{2})-(\d{2})$/D', $date, $d) || !checkdate((int)$d[2], (int)$d[3], (int)$d[1])) {
+            $read['error'] = $label . ': that is not a date. Pick it from the calendar, or clear it.';
+            return $read;
+        }
+        if (empty($post_vars[$field_name . '_timeinput_hour'])) {
+            $read['error'] = $label . ': the date has no hour. Type the hour, or clear the date.';
+            return $read;
+        }
+        if (!preg_match('/^(0?[1-9]|1[0-2])$/D', $posted('_timeinput_hour')) || !preg_match('/^[0-5]?\d?$/D', $posted('_timeinput_minute'))
+                || !in_array(strtolower($posted('_timeinput_ampm')), ['am', 'pm'], true)) {
+            $read['error'] = $label . ': that is not a time. Type an hour from 1 to 12 and the minutes, and choose AM or PM.';
+            return $read;
+        }
+        $read['value'] = self::process_datetimeinput($post_vars, $field_name, $to_utc);
+        return $read;
     }
 
     /**

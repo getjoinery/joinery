@@ -16,7 +16,8 @@ require_once(PathHelper::getIncludePath('plugins/joinery_ai/includes/RecipeWorke
 
 $session = SessionControl::get_instance();
 
-$recipe_id = (int)LibraryFunctions::fetch_variable_local($_REQUEST, 'rcp_recipe_id', 0);
+// Running is the Run button's POST; opening the URL runs nothing.
+$recipe_id = LibraryFunctions::isFormSubmission() ? (int)LibraryFunctions::fetch_variable_local($_POST, 'rcp_recipe_id', 0) : 0;
 if ($recipe_id <= 0) {
     header('Location: /admin/joinery_ai');
     exit;

@@ -20,7 +20,7 @@ function admin_file_delete_logic(array $input): LogicResult {
 	$page_vars = array();
 
 	// Handle POST - Process deletion
-	if (!empty($input['confirm'])) {
+	if (LibraryFunctions::isFormSubmission() && !empty($input['confirm'])) {
 		$fil_file_id = LibraryFunctions::fetch_variable('fil_file_id', NULL, 1, 'You must provide a file to delete.');
 		$confirm = LibraryFunctions::fetch_variable('confirm', NULL, 1, 'You must confirm the action.');
 

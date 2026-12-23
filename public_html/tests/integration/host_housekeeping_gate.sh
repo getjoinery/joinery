@@ -816,7 +816,7 @@ chk "the file removed: the unit goes and the boot file locks kexec again" \
     "$([ -e "$KU" ] && echo unit || echo none)|$(grep -cx 'kernel.kexec_load_disabled = 1' "$KD/etc/sysctl.d/99-zz-joinery-kernel.conf")" "none|1"
 SN="$RK/etc/sysctl.d/99-security.conf"
 chk "the network settings are written on every machine: spoofing, redirects, source routes, SYN cookies" \
-    "$(grep -cxE 'net.ipv4.conf.all.rp_filter = 1|net.ipv4.conf.all.accept_redirects = 0|net.ipv6.conf.all.accept_redirects = 0|net.ipv4.conf.all.send_redirects = 0|net.ipv4.conf.all.accept_source_route = 0|net.ipv4.tcp_syncookies = 1' "$SN")" "6"
+    "$(grep -cxE 'net.ipv4.conf.all.rp_filter = 2|net.ipv4.conf.all.accept_redirects = 0|net.ipv6.conf.all.accept_redirects = 0|net.ipv4.conf.all.send_redirects = 0|net.ipv4.conf.all.accept_source_route = 0|net.ipv4.tcp_syncookies = 1' "$SN")" "6"
 chk "each setting once, in one file or the other" \
     "$(cat "$SC" "$SN" | grep -v '^#' | awk -F' = ' '{print $1}' | sort | uniq -d | wc -l)" "0"
 chk "kmod's own file is not made where there is none" "$([ -e "$KM" ] && echo made || echo none)" "none"

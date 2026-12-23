@@ -388,10 +388,10 @@ class User extends SystemBase {	public static $prefix = 'usr';
 			}		
 
 			if(!empty($data['usr_timezone'])){
-				try {
-					new DateTimeZone($data['usr_timezone']);
-					$user->set('usr_timezone', $data['usr_timezone']);
-				} catch (Exception $e) {
+				$zone = LibraryFunctions::time_zone_name($data['usr_timezone']);
+				if ($zone !== '') {
+					$user->set('usr_timezone', $zone);
+				} else {
 					require_once(__DIR__ . '/../includes/Exceptions/ValidationException.php');
 					throw new ValidationException('The timezone you entered is invalid.');
 				}
@@ -591,6 +591,11 @@ class User extends SystemBase {	public static $prefix = 'usr';
 			throw new DisplayableUserException(
 				'Sorry, that email address "'.$this->get('usr_email').'" you entered is invalid.  Please try again.');
 		}
+		// An address is refused, never cut to fit: cut, it is another address.
+		if ($this->get('usr_email') !== NULL && $this->column_value_changed('usr_email')
+				&& ($refusal = self::email_too_long($this->get('usr_email'))) !== null) {
+			throw new DisplayableUserException($refusal);
+		}
 
 		// Capitalization tidies a name as it is typed: only a name this save
 		// changes, so an unrelated save never rewrites one stored as it is.
@@ -610,6 +615,18 @@ class User extends SystemBase {	public static $prefix = 'usr';
 				$this->set($column, rtrim(mb_substr((string)$this->get($column), 0, (int)$width[1])));
 			}
 		}
+	}
+
+	/**
+	 * Why $email is too long for an account to have, in words to show (as
+	 * text: it names the address), or null. The width is the column's own.
+	 */
+	public static function email_too_long($email): ?string {
+		if (!preg_match('/\((\d+)\)/', self::$field_specifications['usr_email']['type'], $width)
+				|| mb_strlen((string)$email) <= (int)$width[1]) {
+			return null;
+		}
+		return 'The email address ' . $email . ' is too long: use one of ' . (int)$width[1] . ' characters or fewer.';
 	}
 
 	/**
@@ -796,10 +813,13 @@ class User extends SystemBase {	public static $prefix = 'usr';
 		password_verify(trim((string)$password), self::password_hash_options() ? self::SPEND_CHECK_HASH_TEST : self::SPEND_CHECK_HASH);
 	}
 
+	/** The fewest characters a new password may have. */
+	const PASSWORD_MIN_LENGTH = 8;
+
 	public static function GeneratePassword($password) {
 		$password = trim($password);
-		if (strlen($password) < 8) {
-			throw new DisplayableUserException('Your password must be at least 8 characters');
+		if (strlen($password) < self::PASSWORD_MIN_LENGTH) {
+			throw new DisplayableUserException('Your password must be at least ' . self::PASSWORD_MIN_LENGTH . ' characters');
 		}
 
 		return password_hash($password, PASSWORD_ARGON2ID, self::password_hash_options());
@@ -1457,6 +1477,8 @@ class User extends SystemBase {	public static $prefix = 'usr';
 		if ($email_changed) {
 			$this->set('usr_email_changed_time', gmdate('Y-m-d H:i:s'));
 		}
+		$recovery_changed = $this->key !== NULL && in_array('usr_recovery_email', $set_by_caller, true)
+			&& $this->value_changes('usr_recovery_email');
 
 		$this->check_identifiers();
 		parent::save($debug);
@@ -1464,6 +1486,24 @@ class User extends SystemBase {	public static $prefix = 'usr';
 		SessionControl::forget_user((int)$this->key);
 		$dbhelper = DbConnector::get_instance();
 		$dblink = $dbhelper->get_db_link();
+
+		// A new password or address ends the links mailed before it: a change of
+		// address asked for, a password reset. A first password on an account
+		// that had none counts; a silent rehash at sign-in is the same password.
+		if ($email_changed || ($this->loaded_profile !== NULL && !$this->suppress_session_key_revocation
+				&& in_array('usr_password', $set_by_caller, true) && $this->get('usr_password') !== NULL
+				&& $this->get('usr_password') !== $this->loaded_password_hash)) {
+			Activation::endAccountLinks($this->key);
+		}
+		// Nor does a link outlive the address it went to: a signup link mailed
+		// to the old one would confirm the new one, and a reset mailed to a
+		// recovery address given up would still set the password.
+		if ($email_changed) {
+			Activation::deleteUserCodes($this->key, Activation::EMAIL_VERIFY);
+		}
+		if ($recovery_changed) {
+			Activation::deleteUserCodes($this->key, Activation::PASSWORD_RESET);
+		}
 
 		// A DNS recovery waiting on the old address stops with it.
 		if ($email_changed) {
@@ -1917,6 +1957,11 @@ class MultiUser extends SystemMultiBase {
         return $this->_get_resultsv2('usr_users', $filters, $this->order_by, $only_count, $debug, $any);
     }
 
+	/** The words of a typed name search: letters of any alphabet and digits, without the punctuation between them. */
+	private static function search_words($typed): array {
+        return preg_split('/[^\p{L}\p{M}\p{N}]+/u', (string)$typed, -1, PREG_SPLIT_NO_EMPTY) ?: [];
+	}
+
 	/** What $this->options asks for, as a list of [column, condition] pairs. */
 	private function option_filters() {
         $filters = [];
@@ -1925,9 +1970,7 @@ class MultiUser extends SystemMultiBase {
         // in place of either name's own term.
         $full_name = null;
         if (isset($this->options['name_like'])) {
-            $fsearch = preg_replace('/[^A-Za-z0-9\s]/', ' ', $this->options['name_like']);
-            $fsearch = trim(preg_replace('/\s+/', ' ', $fsearch));
-            $searchwords = explode(' ', $fsearch);
+            $searchwords = self::search_words($this->options['name_like']);
             if (count($searchwords) >= 2) {
                 $full_name = $searchwords;
             }
@@ -1991,9 +2034,7 @@ class MultiUser extends SystemMultiBase {
         }
 
         if (isset($this->options['user_name_fulltext'])) {
-            $fsearch = preg_replace('/[^A-Za-z0-9\s]/', ' ', $this->options['user_name_fulltext']);
-            $fsearch = trim(preg_replace('/\s+/', ' ', $fsearch));
-            $fsearch = str_replace(' ', ' | ', $fsearch);
+            $fsearch = implode(' | ', self::search_words($this->options['user_name_fulltext']));
             // COALESCE: a person with no last name is still found by their first.
             $filters[] = ['to_tsvector(\'english\', COALESCE(usr_first_name, \'\') || \' \' || COALESCE(usr_last_name, \'\'))', SqlCondition::bind("@@ to_tsquery('english', ?)", $fsearch)];
         }

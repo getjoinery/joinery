@@ -1,5 +1,6 @@
 <?php
 /** @joinery-admin class=personal */
+	// @version 1.1 - the start and end dates hold together, and each day is whole
 	
 	require_once(PathHelper::getIncludePath('includes/AdminPage.php'));
 	require_once(PathHelper::getIncludePath('includes/LibraryFunctions.php'));
@@ -30,14 +31,15 @@
 	
 	if($startdate){
 		$display_startdate = $startdate;	
-		$time_combined = $startdate . ' 00:01:00';
+		$time_combined = $startdate . ' 00:00:00';
 		$utc_time = LibraryFunctions::convert_time($time_combined, $session->get_timezone(),  'UTC', 'c');
 		$search_criteria['created_after'] = $utc_time;
 	}
 
 	if($enddate){
 		$display_enddate = $enddate;
-		$time_combined = $enddate . ' 12:59:59';
+		// Up to, not including, the start of the next day.
+		$time_combined = $enddate . ' tomorrow';
 		$utc_time = LibraryFunctions::convert_time($time_combined, $session->get_timezone(),  'UTC', 'c');
 		$search_criteria['created_before'] = $utc_time;		
 	}	

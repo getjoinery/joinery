@@ -14,6 +14,8 @@
  * Product rules stay with ChatLevel::changeLevel(): only the owner, and not
  * while a reply is being written.
  *
+ * @version 1.2 - a raise seals the turns deleted before it too, and one cut short is finished on a chat
+ *   deleted since: nothing purges either by itself
  * @version 1.1 - the backlog counts a sealed turn whose attachments did not follow and
  *   leaves a running turn to its finalize; hasWork()/drain() finish a change the page
  *   did not, as the vault's deferred work
@@ -88,12 +90,15 @@ class ChatConversationLevel implements ProtectionLevelScope {
 	 * yet sealed or a sealed row with an attachment that did not follow; when
 	 * opening, a row still sealed (its attachments open with it, first). A turn
 	 * still being written is left to its finalize, which seals it itself.
+	 * Sealing takes deleted turns too: they stay in the table until a superadmin
+	 * purges the chat. Opening leaves them sealed.
 	 */
 	public static function messageBacklogSql(bool $sealing, bool $ready = false): string {
 		$attachment = 'EXISTS (SELECT 1 FROM aia_message_attachments a
 			WHERE a.aia_aim_conversation_message_id = m.aim_conversation_message_id
 			  AND a.aia_delete_time IS NULL AND a.aia_sealed = false)';
-		return "m.aim_delete_time IS NULL AND m.aim_status <> '" . AiConversationMessage::STATUS_RUNNING . "' AND "
+		return ($sealing ? '' : 'm.aim_delete_time IS NULL AND ')
+			. "m.aim_status <> '" . AiConversationMessage::STATUS_RUNNING . "' AND "
 			. ($sealing ? '(m.aim_content_sealed = false OR ' . $attachment . ')' : 'm.aim_content_sealed = true')
 			. ($ready ? ' AND ' . self::readySql('m.aim_level_attempt_time') : '');
 	}
@@ -182,17 +187,18 @@ class ChatConversationLevel implements ProtectionLevelScope {
 	 * (a row that failed recently waits out RETRY_SECONDS). A chat whose
 	 * level change stopped part-way (the tab closed after the first pass) is
 	 * finished by the vault's deferred work in its owner's window, as a mail
-	 * raise is — the page's own batch loop is only the fast path.
+	 * raise is — the page's own batch loop is only the fast path. A raise is
+	 * finished on a chat deleted since; a lowering is not.
 	 */
 	private static function unconvergedSql(): string {
 		$protected = "c.aic_security_level IN ('" . AiConversation::LEVEL_PRIVATE . "','"
 			. AiConversation::LEGACY_LEVEL_LOCAL_ONLY . "')";
 		$row_ready = self::readySql('c.aic_level_attempt_time');
 		return "FROM aic_conversations c
-			WHERE c.aic_owner_user_id = ? AND c.aic_delete_time IS NULL AND (
+			WHERE c.aic_owner_user_id = ? AND (
 			  ($protected AND ((c.aic_content_sealed = false AND $row_ready) OR EXISTS (SELECT 1 FROM aim_conversation_messages m
 			     WHERE m.aim_aic_conversation_id = c.aic_conversation_id AND " . self::messageBacklogSql(true, true) . ")))
-			  OR (NOT $protected AND ((c.aic_content_sealed = true AND $row_ready) OR EXISTS (SELECT 1 FROM aim_conversation_messages m
+			  OR (NOT $protected AND c.aic_delete_time IS NULL AND ((c.aic_content_sealed = true AND $row_ready) OR EXISTS (SELECT 1 FROM aim_conversation_messages m
 			     WHERE m.aim_aic_conversation_id = c.aic_conversation_id AND " . self::messageBacklogSql(false, true) . "))))";
 	}
 

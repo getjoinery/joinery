@@ -1842,3 +1842,13 @@
 	$migration['migration_file'] = NULL;
 	$migration['migration_sql'] = "UPDATE fbb_file_blobs SET fbb_variant_retry_time = now() AT TIME ZONE 'UTC' WHERE fbb_variant_refused LIKE 'The image took longer than %' AND fbb_variant_retry_time IS NULL";
 	$migrations[] = $migration;
+
+	// The two address fields for comment and one-time purchase emails, which
+	// nothing read: admins are told of both by their own notification
+	// preferences. Idempotent.
+	$migration = array();
+	$migration['database_version'] = '261';
+	$migration['test'] = NULL;
+	$migration['migration_file'] = NULL;
+	$migration['migration_sql'] = "DELETE FROM stg_settings WHERE stg_name IN ('comment_notification_emails', 'single_purchase_notification_emails')";
+	$migrations[] = $migration;

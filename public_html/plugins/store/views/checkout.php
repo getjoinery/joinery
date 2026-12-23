@@ -233,7 +233,7 @@
                                        class="jy-checkout-input"
                                        required autocomplete="email" placeholder="your@email.com">
                                 <div id="contact_email_exists" class="jy-checkout-emailexists" hidden>
-                                    Welcome back! <a href="#" data-co-action="login">Log in</a> for faster checkout, or continue as guest.
+                                    Welcome back! This email already has an account. <a href="#" data-co-action="login">Log in</a> to check out with it.
                                 </div>
                             </div>
 
@@ -277,7 +277,7 @@
                         <div class="alert alert-warning">
                             <?php if ($session->is_logged_in()): ?>
                             The email <strong><?php echo htmlspecialchars($cart->billing_user['billing_email'], ENT_QUOTES, 'UTF-8'); ?></strong> belongs to another account.
-                            <a href="<?php echo htmlspecialchars(StoreAddress::get('cart', 'checkout', array('use_current_user' => 1)), ENT_QUOTES, 'UTF-8'); ?>">Bill your own account</a>, or log in to that account to check out with it.
+                            <button type="submit" form="jy-cart-act" name="use_current_user" value="1" class="jy-link-button">Bill your own account</button>, or log in to that account to check out with it.
                             <?php else: ?>
                             The email <strong><?php echo htmlspecialchars($cart->billing_user['billing_email'], ENT_QUOTES, 'UTF-8'); ?></strong> already exists in our system.
                             <a href="/login">Log in</a> to continue checkout.
@@ -419,7 +419,7 @@
                             <?php endforeach; ?>
                         </div>
                         <?php endif; ?>
-                        <?php if (StripeHelper::isTestMode() && !empty($page_vars['all_coupons'])): ?>
+                        <?php if (StripeHelper::isTestMode() && !empty($page_vars['all_coupons']) && count($page_vars['all_coupons'])): ?>
                         <div class="jy-checkout-coupon-test">
                             Test:
                             <?php foreach ($page_vars['all_coupons'] as $coupon): ?>
@@ -494,18 +494,26 @@
     <div class="jy-checkout-modal-box">
         <button type="button" data-co-action="close-login" class="jy-checkout-modal-close">&times;</button>
         <h3 class="jy-checkout-modal-title">Log In</h3>
-        <div id="login-modal-error" class="jy-checkout-modal-error" hidden></div>
-        <div class="jy-checkout-modal-field">
-            <label for="login_modal_email" class="jy-checkout-modal-label">Email or username</label>
-            <input type="text" id="login_modal_email" name="email" class="jy-checkout-input" autocomplete="username">
-        </div>
-        <div class="jy-checkout-modal-field is-last">
-            <label for="login_modal_password" class="jy-checkout-modal-label">Password</label>
-            <input type="password" id="login_modal_password" name="password" class="jy-checkout-input" autocomplete="current-password">
-        </div>
-        <button type="button" data-co-action="login-submit" class="btn btn-primary jy-w-full">Log In</button>
+        <?php
+        // The sign-in page's own handler takes it, and sends the buyer back
+        // here: checkout_logic keeps this page as the session's return.
+        $login_form = $page->getFormWriter('checkout_login', array('action' => '/login', 'method' => 'POST'));
+        $login_form->begin_form();
+        $login_form->textinput('email', 'Email or username', array(
+            'id'           => 'login_modal_email',
+            'required'     => true,
+            'autocomplete' => 'username',
+        ));
+        $login_form->passwordinput('password', 'Password', array(
+            'id'           => 'login_modal_password',
+            'required'     => true,
+            'autocomplete' => 'current-password',
+        ));
+        $login_form->submitbutton('login_modal_submit', 'Log In', array('class' => 'btn btn-primary jy-w-full'));
+        $login_form->end_form();
+        ?>
         <div class="jy-checkout-modal-foot">
-            <a href="/forgot_password" class="jy-checkout-modal-forgot">Forgot password?</a>
+            <a href="/password-reset-1" class="jy-checkout-modal-forgot">Forgot password?</a>
         </div>
     </div>
 </div>

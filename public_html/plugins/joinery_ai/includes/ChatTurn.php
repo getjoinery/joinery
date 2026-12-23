@@ -45,11 +45,7 @@ class ChatTurn {
                         (int)$conversation->get('aic_owner_user_id')), $stamper);
             });
         } catch (LlmProviderException $e) {
-            ChatAsync::log('[chat] provider error (' . LlmProviderException::classify($e)
-                . ') on message #' . (int)$assistant_msg->key . ': ' . $e->getMessage());
-            self::markFailed($assistant_msg, self::isOperator($conversation)
-                ? LlmProviderException::operatorMessage($e)
-                : LlmProviderException::memberMessage($e));
+            self::providerFailed($conversation, $assistant_msg, $e);
             return;
         } catch (Throwable $e) {
             ChatAsync::log('[chat] turn failed on message #' . (int)$assistant_msg->key . ': '
@@ -61,6 +57,12 @@ class ChatTurn {
         $result = $turn['result'];
         $ctx    = $turn['context'];
 
+        // What the turn spent, on the row and the conversation however it ended:
+        // a turn that failed part way still paid for the calls before that.
+        $usage = self::usageColumns($result);
+        self::rollupUsage($conversation, $usage['aim_input_tokens'] + $usage['aim_cache_read_tokens']
+            + $usage['aim_cache_write_tokens'], $usage['aim_output_tokens']);
+
         // Confinement backstop. Sealed content is only meant to be opened in a
         // protected chat (the read executor excludes sealed rows otherwise), but a
         // residual vector — an action that itself decrypts — could still turn a
@@ -70,18 +72,18 @@ class ChatTurn {
         // Message kept short (< the guard's 64-char plaintext threshold) so the
         // failure itself writes even while hot.
         if (!$sealed && SealedEgressGuard::isHot()) {
-            self::markFailed($assistant_msg, 'Protected content needs a private chat.');
+            self::markFailed($assistant_msg, 'Protected content needs a private chat.', $usage);
+            return;
+        }
+
+        if (($result['stop_reason'] ?? '') === 'provider_error') {
+            self::providerFailed($conversation, $assistant_msg, $result['provider_exception'], $usage);
             return;
         }
 
         // Operational columns, written with the content by ChatSeal::finalizeTurn()
         // (which seals the content on a protected chat, window open or not).
-        $cols = [];
-        $cols['aim_input_tokens']       = (int)$result['input_tokens'];
-        $cols['aim_output_tokens']      = (int)$result['output_tokens'];
-        $cols['aim_cache_read_tokens']  = (int)($result['cache_read_tokens'] ?? 0);
-        $cols['aim_cache_write_tokens'] = (int)($result['cache_write_tokens'] ?? 0);
-        $cols['aim_cost_estimate']      = self::costOf($result);
+        $cols = $usage;
         $cols['aim_context_used']  = (int)($result['context_tokens'] ?? 0);
         if (isset($result['context_window']) && $result['context_window'] !== null) {
             $cols['aim_context_window'] = (int)$result['context_window'];
@@ -105,13 +107,32 @@ class ChatTurn {
             // that slipped past the backstop above) must not surface as a 500.
             ChatAsync::log('[chat] finalize write refused on message #'
                 . (int)$assistant_msg->key . ': ' . $e->getMessage());
-            self::markFailed($assistant_msg, 'Could not save this turn.');
+            self::markFailed($assistant_msg, 'Could not save this turn.', $usage);
             return;
         }
         ChatAsync::clearScratch((int)$assistant_msg->key);   // the sealed content now lives in aim_content
+    }
 
-        self::rollupUsage($conversation, (int)$result['input_tokens'] + (int)($result['cache_read_tokens'] ?? 0)
-            + (int)($result['cache_write_tokens'] ?? 0), (int)$result['output_tokens']);
+    /** What a loop result spent, as the message row's columns. */
+    private static function usageColumns(array $result): array {
+        return [
+            'aim_input_tokens'       => (int)($result['input_tokens'] ?? 0),
+            'aim_output_tokens'      => (int)($result['output_tokens'] ?? 0),
+            'aim_cache_read_tokens'  => (int)($result['cache_read_tokens'] ?? 0),
+            'aim_cache_write_tokens' => (int)($result['cache_write_tokens'] ?? 0),
+            'aim_cost_estimate'      => self::costOf($result),
+        ];
+    }
+
+    /** The turn failed because the provider would not answer: logged in the
+     *  provider's words, and put on the row in the reader's. */
+    private static function providerFailed(AiConversation $conversation, AiConversationMessage $msg,
+            LlmProviderException $e, array $usage = []): void {
+        ChatAsync::log('[chat] provider error (' . LlmProviderException::classify($e)
+            . ') on message #' . (int)$msg->key . ': ' . $e->getMessage());
+        self::markFailed($msg, self::isOperator($conversation)
+            ? LlmProviderException::operatorMessage($e)
+            : LlmProviderException::memberMessage($e), $usage);
     }
 
     /** A loop result's price at the catalog rates of the model that answered:
@@ -183,14 +204,15 @@ class ChatTurn {
         }
     }
 
-    public static function markFailed(AiConversationMessage $msg, string $error): void {
+    /** Settle the row as failed with $error. $usage: what the turn spent before it did (usageColumns()). */
+    public static function markFailed(AiConversationMessage $msg, string $error, array $usage = []): void {
         // Seals the error on a protected conversation (it may echo provider detail);
         // writeFailure resolves the conversation itself and writes plain for Standard.
         ChatSeal::writeFailure($msg, $error, [
             'aim_status'           => AiConversationMessage::STATUS_FAILED,
             'aim_activity'         => null,
             'aim_cancel_requested' => false,   // no stale flag on a settled row (§5)
-        ]);
+        ] + $usage);
         ChatAsync::clearScratch((int)$msg->key);
     }
 

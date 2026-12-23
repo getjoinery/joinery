@@ -24,6 +24,7 @@
  *     new server born with one layer instead.
  * The 32 MiB past the end of the backing the script checks for itself.
  *
+ * @version 1.8 - a backup whose clean-up does not finish is still a verified backup
  * @version 1.7 - a Docker host's provider layer is read from the record of the server made for its site
  * @version 1.6 - a machine sealed to this node's key without being in one of our accounts (a plane that holds none,
  *                or one hosted Elsewhere that took this node's key) reads Its key copy kept here
@@ -139,7 +140,7 @@ class DataRootEncryptionOffer {
 		$verdict = IncidentBackupVerdict::for_node($node);
 		$last = $node->get('mgn_last_backup_time');
 		$fresh = $last && (time() - strtotime($last . ' UTC')) < self::BACKUP_MAX_AGE_SECONDS;
-		$backup_ok = is_array($verdict) && ($verdict['kind'] ?? '') === 'ok' && $fresh && (string)$node->get('mgn_last_backup_outcome') === 'success';
+		$backup_ok = is_array($verdict) && in_array($verdict['kind'] ?? '', array('ok', 'uncleaned'), true) && $fresh && (string)$node->get('mgn_last_backup_outcome') === 'success';
 		$out[] = array('label' => 'A verified backup, newer than a day', 'ok' => $backup_ok,
 			'note' => $backup_ok ? '' : 'run a backup from the Backups tab and let it verify first');
 		return $out;

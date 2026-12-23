@@ -15,7 +15,7 @@ function admin_post_permanent_delete_logic(array $input): LogicResult {
 	$page_vars = array();
 
 	// Handle POST - Process deletion
-	if (!empty($input['confirm'])) {
+	if (LibraryFunctions::isFormSubmission() && !empty($input['confirm'])) {
 		$pst_post_id = LibraryFunctions::fetch_variable('pst_post_id', NULL, 1, 'You must provide a post to delete here.', $input);
 		$confirm = LibraryFunctions::fetch_variable('confirm', NULL, 1, 'You must confirm the action.', $input);
 

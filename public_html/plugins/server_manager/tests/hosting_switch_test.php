@@ -102,4 +102,67 @@ section('Setting on: a seller');
 harness_set_setting_mem(SmHosting::SETTING, '1');
 check($fresh() === true, 'it sells hosting');
 
+// ---------------------------------------------------------------------------
+section('A number of days or hours that deletes something is a whole number, or the shipped one');
+
+require_once(PathHelper::getIncludePath('plugins/server_manager/includes/provisioning/SweepSiteDrafts.php'));
+foreach (array(
+	'server_manager_draft_days'               => array(array('SweepSiteDrafts', 'draft_days'), 14, 'a buyer\'s draft'),
+	'server_manager_hosted_grace_days'        => array(array('HostedTrialSignals', 'grace_days'), 30, 'a site whose payment failed'),
+	'server_manager_hosted_shelf_days'        => array(array('HostedTrialSignals', 'shelf_days'), 90, 'that site\'s backups'),
+	'server_manager_test_cloud_max_age_hours' => array(array('TestCloudCleanup', 'max_age_hours'), 24, 'a test server'),
+) as $name => list($read, $shipped, $what)) {
+	$was = (string)get_setting_raw($name);
+	harness_defer(function () use ($name, $was) { Setting::put($name, $was); });
+	$got = array();
+	foreach (array('45', '', '3 months', 'three', '0', '-1', '3.9') as $typed) {
+		Setting::put($name, $typed);
+		$got[] = call_user_func($read);
+	}
+	check($got === array(45, $shipped, $shipped, $shipped, $shipped, $shipped, $shipped), $what . ': a number counts, and anything else is the shipped ' . $shipped, json_encode($got));
+	$errors = array();
+	foreach (array('45', '', '3 months', '0', '-1', '1.5') as $typed) { $errors[] = count(SettingsWriter::validate(array($name => $typed))); }
+	check($errors === array(0, 0, 1, 1, 1, 1), '  and the box takes nothing else', json_encode($errors));
+}
+
+section('The Provisioning page refuses words for those days, by the box\'s name');
+
+require_once(__DIR__ . '/../../../tests/lib/logic.php');
+$rows = function () use ($db) {
+	return $db->query("SELECT stg_name, stg_value FROM stg_settings WHERE stg_name LIKE 'server_manager_%'")->fetchAll(PDO::FETCH_KEY_PAIR);
+};
+Setting::put('server_manager_hosted_grace_days', '30');
+Setting::put('server_manager_hosted_shelf_days', '90');
+$before = $rows();
+harness_defer(function () use ($before, $rows) {
+	foreach ($rows() as $name => $value) {
+		if (array_key_exists($name, $before) && $before[$name] !== $value) { Setting::put($name, (string)$before[$name]); }
+	}
+});
+$boss = make_user('HostedDays', 10);
+if (session_status() === PHP_SESSION_NONE) { @session_start(); }
+$_SESSION['usr_user_id'] = (int)$boss->key;
+$_SESSION['loggedin'] = true;
+$_SESSION['permission'] = 10;
+$session = SessionControl::get_instance();
+$page = '/admin/server_manager/provisioning_setup';
+$save = function (array $boxes) use ($session, $page): string {
+	$session->mark_shown($session->get_messages($page));
+	$session->clear_clearable_messages();
+	harness_call_logic('plugins/server_manager/logic/admin_provisioning_setup_logic.php', 'admin_provisioning_setup_logic',
+		array('action' => 'save_hosted') + $boxes, 'POST');
+	$words = array();
+	foreach ($session->get_messages($page) as $m) { $words[] = $m->message; }
+	return implode(' | ', $words);
+};
+$said = $save(array('grace_days' => '30', 'shelf_days' => '3 months', 'send_allowance' => '777'));
+check($rows() === $before, 'three months of backups is not saved as three days, nor is anything else on the form', $said);
+check(strpos($said, 'Backup storage kept after non-payment (days): Enter a whole number of days') !== false, 'and the page names the box', $said);
+$said = $save(array('grace_days' => '30', 'shelf_days' => '90', 'shelf_allowance_gb' => '1 TB', 'send_allowance' => '777'));
+check($rows() === $before && strpos($said, 'Backup storage per customer (GB): Enter a whole number of GB') !== false,
+	'nor is 1 TB of storage a customer saved as 1 GB', $said);
+$said = $save(array('grace_days' => '', 'shelf_days' => ''));
+check((string)get_setting_raw('server_manager_hosted_shelf_days') === '' && HostedTrialSignals::grace_days() === 30 && HostedTrialSignals::shelf_days() === 90,
+	'cleared boxes are the shipped days', $said . ' ' . get_setting_raw('server_manager_hosted_shelf_days'));
+
 harness_finish();

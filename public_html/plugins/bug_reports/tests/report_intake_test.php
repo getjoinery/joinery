@@ -189,6 +189,11 @@ check(bri_refused(function () use ($ip) { bri_receive(bri_bundle(array('site' =>
 check(bri_refused(function () use ($ip) { BugReportIntake::receive(bri_bundle(), '   ', null, $ip); }, 422),
 	'no description: 422');
 
+$r = BugReportIntake::receive(bri_bundle(), "It broke\0 on save.", null, $ip);
+harness_register_row('rbr_received_bug_reports', 'rbr_received_bug_report_id', $r->key);
+$r->load();
+check($r->get('rbr_comment') === 'It broke on save.', 'a NUL in the description loses nothing after it', json_encode($r->get('rbr_comment')));
+
 section('A bad image is noted, not fatal');
 
 $r = bri_receive(bri_bundle(), $ip, 'this is not an image');

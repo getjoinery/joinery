@@ -22,14 +22,25 @@
         </div>
 
         <div class="text-center">
-            <?php if (!empty($page_vars['ok'])): ?>
+            <?php if ($page_vars['state'] === 'done'): ?>
                 <svg width="64" height="64" viewBox="0 0 24 24" fill="none" stroke="#198754" stroke-width="1.5" class="jy-auth-success-icon" aria-hidden="true"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>
                 <h3>Recovery Address Confirmed</h3>
             <?php else: ?>
                 <h3>Recovery Address</h3>
             <?php endif; ?>
-            <p class="text-muted"><?php echo htmlspecialchars($page_vars['message'] ?? ''); ?></p>
-            <a href="/profile/security" class="btn btn-primary">Go to Security Settings</a>
+            <?php if ($page_vars['state'] === 'confirm'): ?>
+                <p class="text-muted">Press the button to use <?php echo htmlspecialchars($page_vars['recovery_email']); ?> for password reset links too.</p>
+                <?php
+                $formwriter = $page->getFormWriter('form1', ['action' => '/recovery-verify']);
+                $formwriter->begin_form();
+                $formwriter->hiddeninput('act_code', '', ['value' => $page_vars['act_code']]);
+                $formwriter->submitbutton('btn_submit', 'Confirm this address');
+                echo $formwriter->end_form();
+                ?>
+            <?php else: ?>
+                <p class="text-muted"><?php echo htmlspecialchars($page_vars['message']); ?></p>
+                <a href="/profile/security" class="btn btn-primary">Go to Security Settings</a>
+            <?php endif; ?>
         </div>
 
     </div>

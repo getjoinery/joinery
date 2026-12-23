@@ -160,8 +160,8 @@ class IcsExporter {
 	 * zone, or one PHP does not know, is written in UTC.
 	 */
 	private static function times(CalendarEntry $e): array {
-		$tz = (string)$e->get('cal_timezone');
-		$known = $tz !== '' && in_array($tz, DateTimeZone::listIdentifiers(), true);
+		$tz = LibraryFunctions::time_zone_name($e->get('cal_timezone'));
+		$known = $tz !== '';
 		$all_day = (bool)$e->get('cal_all_day');
 		$clock = function ($local_column, $utc_column) use ($e, $tz, $known, $all_day) {
 			$stored = (string)$e->get($local_column);

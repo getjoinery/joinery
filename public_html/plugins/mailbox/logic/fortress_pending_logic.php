@@ -13,6 +13,7 @@
  * the caller's mail key opens. The browser parses it and posts the result to
  * mailbox/fortress_parse_store.
  *
+ * @version 1.3 - skip takes as many ids as a device could not parse (B500)
  * @version 1.2 - max_bytes: a device hands out only messages it can hold (a phone)
  * @version 1.1 - reachable with an app session key too (requires_person_credential,
  * specs/fortress_mobile_apps.md § R8)
@@ -36,7 +37,7 @@ function fortress_pending_logic_descriptor() {
 		'mutates' => false,
 		'description' => 'The newest relay-sealed end-to-end message the caller still has to parse in the browser, as ciphertext, and how many remain: {remaining, item}',
 		'input' => [
-			'skip' => ['type' => 'string', 'required' => false, 'max_length' => 2000, 'label' => 'Comma-separated ids this device could not parse'],
+			'skip' => ['type' => 'string', 'required' => false, 'max_length' => 200000, 'label' => 'Comma-separated ids this device could not parse'],
 			'max_bytes' => ['type' => 'int', 'required' => false, 'label' => 'The largest message this device can open (0: no limit); larger ones are left for another device'],
 		],
 	);

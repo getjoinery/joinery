@@ -6,6 +6,7 @@
  * (20/page, matching the web inbox). Shares conversations_logic.php's
  * query path (the lateral-join latest-message inbox query).
  *
+ * @version 1.0.2 - unread counts the other person's messages, never the member's own
  * @version 1.0.1
  */
 
@@ -48,7 +49,7 @@ function conversation_list_logic(array $input): LogicResult {
 			'other_display_name' => $other_user ? $other_user->display_name() : 'Unknown',
 			'preview'            => $cnv->latest_message_body ?? '',
 			'last_message_time'  => $cnv->latest_message_time ?? null,
-			'unread'             => empty($cnv->cnp_last_read_time) || ($cnv->latest_message_time ?? '') > $cnv->cnp_last_read_time,
+			'unread'             => $cnv->unread_count > 0,
 			'muted'              => (bool)$cnv->cnp_is_muted,
 		);
 	}

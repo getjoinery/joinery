@@ -19,6 +19,7 @@
  *
  * Run: php tests/run.php db --filter=direct_message_history_copy
  *
+ * @version 1.1 - its rows are named by harness_fixture_name(), so another run leaves them alone while this one lives
  * @version 1.0
  */
 
@@ -38,7 +39,7 @@ $staff = make_user('DmhStaff', 10);
 $member = make_user('DmhMember');
 
 $group = new Group(NULL);
-$group->set('grp_name', 'HarnessTest history group ' . bin2hex(random_bytes(3)));
+$group->set('grp_name', harness_fixture_name('history group ' . bin2hex(random_bytes(3))));
 $group->set('grp_category', 'user');
 $group->save();
 $group->load();
@@ -48,7 +49,7 @@ harness_register_model('Group', $group->key);
 $make_email = function (int $status, ?int $list_id, array $groups, array $recipients) use ($staff) {
 	$email = new Email(NULL);
 	$email->set('eml_usr_user_id', $staff->key);
-	$email->set('eml_subject', 'HarnessTest history ' . bin2hex(random_bytes(3)));
+	$email->set('eml_subject', harness_fixture_name('history ' . bin2hex(random_bytes(3))));
 	$email->set('eml_message_html', '<p>Hello</p>');
 	$email->set('eml_message_template_html', 'group_email_inner');
 	$email->set('eml_status', $status);

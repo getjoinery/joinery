@@ -59,6 +59,8 @@
  * remove is on the Main side of the dashboard: the provision's account and the
  * dashboard's record must agree that the site is a test one.
  *
+ * @version 1.9 - a line the store's own refresh did not mark cancelled is ended through OrderItem::end_here_now(), which
+ *                announces it
  * @version 1.8 - a server already deleted from the test account is said, not passed over in silence
  * @version 1.7 - a container site whose host machine is already deleted from the test account: its container went
  *                with the machine, so the other steps run instead of asking the gone host to remove it
@@ -589,9 +591,7 @@ class TestSiteDiscard {
 			});
 			$item = new OrderItem((int)$item->key, TRUE);
 			if (!$item->get('odi_subscription_cancelled_time')) {
-				$item->set('odi_subscription_cancelled_time', gmdate('Y-m-d H:i:s'));
-				$item->set('odi_subscription_status', 'canceled');
-				$item->save();
+				$item->end_here_now();
 			}
 			$out['done'][] = 'Cancelled the test subscription of order ' . (int)$item->get('odi_ord_order_id') . '.';
 		} catch (Throwable $e) {

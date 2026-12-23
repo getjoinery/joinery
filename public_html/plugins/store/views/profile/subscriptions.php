@@ -1,4 +1,7 @@
 <?php
+	// @version 1.13 - a member with no subscription, and one with no order, is told so
+	// @version 1.12 - Start a New Subscription only for a member who has none; an order's total is in the site's currency
+	// @version 1.11 - a subscription bought for nothing has a Cancel button, and its question says it ends now
 	// @version 1.10 - shown while the store is on; the change-tier link only while it sells tiers
 	// @version 1.9 - the change-tier link is the account area's page
 	// @version 1.8 - store page addresses come from the store's area words (StoreAddress), never written here
@@ -18,6 +21,8 @@
 	require_once(PathHelper::getThemeFilePath('subscriptions_logic.php', 'logic', 'system', null, 'store', false));
 
 	$page_vars = process_logic(subscriptions_logic(array_merge($_GET, $_POST, $params ?? [])));
+
+	$currency = Globalvars::get_instance()->get_setting('site_currency');
 
 	$page = new PublicPage();
 	// One token for every Cancel button on the page (single-button action forms).
@@ -67,7 +72,7 @@
                     <h5 class="jy-tight">Your Subscriptions</h5>
                 </div>
                 <div class="card-body">
-                    <?php if(empty($page_vars['active_subscriptions'])): ?>
+                    <?php if(empty($page_vars['active_subscriptions']) || !count($page_vars['active_subscriptions'])): ?>
                         <p class="muted jy-tight">No active subscriptions.</p>
                     <?php else: ?>
                         <?php foreach($page_vars['active_subscriptions'] as $subscription): ?>
@@ -100,7 +105,9 @@
                                 // theme loads.
                                 $confirm = $subscription->get_payment_source() === 'paypal'
                                     ? 'Cancel this subscription? PayPal ends it now.'
-                                    : 'Cancel this subscription? It stays active until the end of the period you have paid for.';
+                                    : ($subscription->is_free_subscription()
+                                        ? 'Cancel this subscription? It ends now.'
+                                        : 'Cancel this subscription? It stays active until the end of the period you have paid for.');
                                 // What the subscription pays for may carry on, or end, on its
                                 // own terms (a hosted site's grace): its provider says.
                                 $notice = $subscription->cancel_notice();
@@ -140,7 +147,7 @@
                     <?php
                     // A member with no subscription is offered the recurring
                     // donation, on a site that sells one.
-                    $start_product = (!isset($active) || !$active) ? Product::get_by_link('recurring-donation') : null;
+                    $start_product = empty($page_vars['active_subscriptions']) || !count($page_vars['active_subscriptions']) ? Product::get_by_link('recurring-donation') : null;
                     if ($start_product && $start_product->get('pro_is_active') && ($start_url = $start_product->get_url())): ?>
                     <div class="jy-mt-5">
                         <a href="<?php echo htmlspecialchars($start_url, ENT_QUOTES, 'UTF-8'); ?>" class="btn btn-primary">Start a New Subscription</a>
@@ -164,12 +171,12 @@
                     <h5 class="jy-tight">Your Orders</h5>
                 </div>
                 <div class="card-body">
-                    <?php if(empty($page_vars['orders'])): ?>
+                    <?php if(empty($page_vars['orders']) || !count($page_vars['orders'])): ?>
                         <p class="muted jy-tight">No orders found.</p>
                     <?php else: ?>
                         <?php foreach($page_vars['orders'] as $order): ?>
                         <div class="jy-subs-orderrow">
-                            <p class="jy-subs-amt">Order #<?php echo htmlspecialchars($order->key); ?> &mdash; $<?php echo htmlspecialchars($order->get('ord_total_cost')); ?></p>
+                            <p class="jy-subs-amt">Order #<?php echo htmlspecialchars($order->key); ?> &mdash; <?php echo CurrencyHelper::money($order->get('ord_total_cost'), $currency); ?></p>
                             <p class="muted text-sm jy-tight"><?php echo LibraryFunctions::convert_time($order->get('ord_timestamp'), 'UTC', $page_vars['session']->get_timezone(), 'M d, Y'); ?></p>
                         </div>
                         <?php endforeach; ?>

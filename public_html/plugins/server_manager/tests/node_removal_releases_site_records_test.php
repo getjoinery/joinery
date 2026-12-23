@@ -49,7 +49,7 @@ $buyer = make_user('NodeRemoval');
 
 function nr_node(string $name, bool $register = true) {
 	$node = new ManagedNode(NULL);
-	$node->set('mgn_name', 'HarnessTest ' . $name);
+	$node->set('mgn_name', harness_fixture_name($name));
 	$node->set('mgn_slug', $name);
 	$node->set('mgn_host', '198.51.100.40');
 	$node->set('mgn_ssh_user', 'root');
@@ -210,7 +210,7 @@ $p = nr_fresh($pending);
 $w = nr_fresh($wiring);
 check($p->get('rdm_status') === RegisteredDomain::STATUS_FAILED && (string)$p->get('rdm_delete_time') === '',
 	'a name not yet bought is parked, and kept');
-check(strpos((string)$p->get('rdm_error'), 'Not bought: its site HarnessTest nr-site-' . $suffix . ' was removed from the dashboard on ' . gmdate('Y-m-d')) === 0,
+check(strpos((string)$p->get('rdm_error'), 'Not bought: its site ' . harness_fixture_name('nr-site-' . $suffix) . ' was removed from the dashboard on ' . gmdate('Y-m-d')) === 0,
 	'with the reason, and what a person decides', (string)$p->get('rdm_error'));
 check($w->get('rdm_status') === RegisteredDomain::STATUS_FAILED && (string)$w->get('rdm_delete_time') === '',
 	'a name bought but not wired up is parked, and kept');
@@ -254,7 +254,7 @@ $stage = new ProvisionManagedDomains();
 check($advance->invoke($stage, nr_fresh($stranded)) === 1, 'the stage takes one step: parking it');
 $s = nr_fresh($stranded);
 check($s->get('rdm_status') === RegisteredDomain::STATUS_FAILED
-	&& strpos((string)$s->get('rdm_error'), 'nr-old-' . $suffix . ' was removed from the dashboard') !== false,
+	&& strpos((string)$s->get('rdm_error'), harness_fixture_name('nr-old-' . $suffix) . ' was removed from the dashboard') !== false,
 	'parked with the reason', (string)$s->get('rdm_error'));
 
 $jobs = DbConnector::get_instance()->get_db_link()->prepare(
@@ -347,7 +347,7 @@ function nr_escrow($node_id) {
 	$row = new DataRootEscrow(NULL);
 	$row->set('dre_identity_key', base64_encode(random_bytes(32)));
 	$row->set('dre_status', 'enrolled');
-	$row->set('dre_hostname', 'HarnessTest node removal escrow');
+	$row->set('dre_hostname', harness_fixture_name('node removal escrow'));
 	$row->set('dre_mgn_managed_node_id', $node_id);
 	$row->save();
 	$row->load();

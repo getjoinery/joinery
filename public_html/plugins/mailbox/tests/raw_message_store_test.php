@@ -14,10 +14,14 @@
  *    .eml; a missing file makes itemsForRow() null and read() throw cleanly.
  *  - CLOUD round-trip via a mock driver (injected into the factory cache):
  *    read('cloud') pulls + returns bytes; delete('cloud') removes the object.
+ *  - remove() takes every copy or throws; isGone() says so only of a copy that
+ *    certainly is (B432, B433).
  *  - delete() is a no-op for inline / remote (nothing platform-owned).
  *
  * Run: php plugins/mailbox/tests/raw_message_store_test.php  (schema synced).
  *
+ * @version 1.4 - a backup object says since when it is what it is
+ * @version 1.3 - remove() and isGone()
  * @version 1.2 - the file store is a target row: read()/delete() take the row's descriptor, a cloud raw is
  *                read from the store and key it records, and offloaded mail is a backup object
  *                (specs/storage_targets.md WP6)
@@ -55,6 +59,7 @@ class RawMessageStoreTest {
 			$this->testProfileEnumeration();
 			$this->testMissingObject();
 			$this->testCloudRoundTrip();
+			$this->testRemoveAndGone();
 			$this->testDeleteNoOps();
 		} catch (\Throwable $e) {
 			check(false, 'uncaught exception', $e->getMessage() . ' @ ' . $e->getFile() . ':' . $e->getLine());
@@ -152,6 +157,22 @@ class RawMessageStoreTest {
 			&& $objects[0]['target_id'] === 515151 && $objects[0]['remote_key'] === 'mail-site/' . $fwd[0]['name'],
 			'offloaded mail is a backup object, named so no stored file name can be it', json_encode($objects));
 		$this->ok($profile->backupObject($this->message_id) == $objects[0], 'backupObject() describes the one row the same way');
+
+		// A lowering puts the opened copy under the same name (B526).
+		$as = function (string $offloaded, bool $sealed) use ($profile) {
+			$this->db->prepare("UPDATE iem_inbound_email_messages SET iem_raw_sync_last_attempt=?, iem_raw_sealed=?, iem_size_bytes=900
+				WHERE iem_inbound_email_message_id=?")->execute(array($offloaded, $sealed ? 'true' : 'false', $this->message_id));
+			return $profile->backupObject($this->message_id);
+		};
+		$sealed = $as('2026-12-01 10:00:00', true);
+		$held = array('epoch' => 'e', 'object_bytes' => BackupObjects::stored_bytes(1300), 'object_sha256' => 'x');
+		$this->ok(BackupObjects::is_current($held, $sealed) && BackupObjects::is_current($held + array('as_of' => '2026-12-01 10:00:01'), $sealed),
+			'a sealed raw is what the backup holds of it', json_encode($sealed));
+		$opened = $as('2026-12-02 10:00:00', false);
+		$this->ok(!BackupObjects::is_current($held, $opened) && !BackupObjects::is_current($held + array('as_of' => '2026-12-01 10:00:01'), $opened),
+			'opened and offloaded again it is not, whether the record names a time or not', json_encode($opened));
+		$this->db->prepare("UPDATE iem_inbound_email_messages SET iem_raw_sync_last_attempt=NULL, iem_raw_sealed=false WHERE iem_inbound_email_message_id=?")
+			->execute(array($this->message_id));
 		$row = $profile->backupRow('mailbox/' . $this->message_id . '.eml');
 		$this->ok($row !== null && $row['driver'] === 'cloud' && $row['placement'] === RawMessageStore::localPathForKey($fwd[0]['name']),
 			'a restore finds the message by its object name, and where its raw goes', json_encode($row));
@@ -201,6 +222,49 @@ class RawMessageStoreTest {
 		RawMessageStore::delete($descriptor);
 		$this->ok(!array_key_exists('mail-site/' . $key, $mock->objects), 'delete(cloud) removes the private object');
 
+		$this->resetFactory();
+	}
+
+	private function testRemoveAndGone() {
+		section('Removed whole, or not at all; gone, or only out of reach');
+		$removes = function (array $raw) {
+			try { RawMessageStore::remove($raw); return ''; } catch (RawMessageStoreException $e) { return $e->getMessage(); }
+		};
+		$store = new InMemoryBlobDriver();
+		CloudStorageDriverFactory::$test_drivers[515151] = $store;
+		$key = RawMessageStore::write($this->message_id, 'raw bytes')['key'];
+		$path = RawMessageStore::localPathForKey($key);
+		$this->written_paths[] = $path;
+		$local = array('driver' => 'local', 'key' => $key);
+		$cloud = array('driver' => 'cloud', 'key' => $key, 'target_id' => 515151, 'remote_key' => 'mail-site/' . $key);
+		$store->objects[$cloud['remote_key']] = 'raw bytes';
+
+		// Local.
+		$this->ok(!RawMessageStore::isGone($local), 'a file that is there is not gone');
+		$this->ok($removes($local) === '' && !is_file($path) && RawMessageStore::isGone($local), 'removed, it is');
+		$this->ok($removes($local) === '', 'removing it again is no failure');
+		$away = array('driver' => 'local', 'key' => 'mailbox/1998/01/' . $this->message_id . '.eml');
+		$this->ok(!RawMessageStore::isGone($away) && $removes($away) !== '', 'a file whose whole folder is missing is neither gone nor removed');
+
+		// In the file store.
+		$this->ok(!RawMessageStore::isGone($cloud), 'an object that is there is not gone');
+		$store->refuse_delete_keys = array($cloud['remote_key']);
+		$this->ok($removes($cloud) !== '' && isset($store->objects[$cloud['remote_key']]), 'a delete the store refuses is a removal that failed');
+		$store->refuse_delete_keys = array();
+		RawMessageStore::write($this->message_id, 'raw bytes');
+		$held = $store->objects;
+		$store->objects = array();
+		$this->ok(!RawMessageStore::isGone($cloud) && RawMessageStore::read($cloud) === 'raw bytes',
+			'an object gone while its local copy waits for the backups is not gone, and that copy is read');
+		$store->objects = $held;
+		$this->ok($removes($cloud) === '' && !$store->objects && !is_file($path), 'removed, the object and that local copy both go');
+		$this->ok(RawMessageStore::isGone($cloud), 'and it is gone');
+		$store->answers = false;
+		$this->ok(!RawMessageStore::isGone($cloud), 'not when the store no longer answers for its bucket');
+		$this->ok(!RawMessageStore::isGone(array('target_id' => 999999998) + $cloud) && $removes(array('target_id' => 999999998) + $cloud) !== '',
+			'nor in a store this site has no driver for, which removes nothing');
+		$this->ok(!RawMessageStore::isGone(array('driver' => 'remote', 'key' => '')) && $removes(array('driver' => 'inline', 'key' => '')) === '',
+			'a message with no stored copy has none to lose or remove');
 		$this->resetFactory();
 	}
 

@@ -23,6 +23,7 @@
  *    Historical mail is never forwarded, as the server's own walk
  *    (ApplyInboundEmailFilters) never forwards.
  *
+ * @version 1.3 - received mail only: a draft or a sent message is never changed by a rule
  * @version 1.2 - each owner's place in its own table, so a whole-row save of the rule cannot move it (review R2)
  * @version 1.1 - progress per owner (review F3); outcomes() refuses a through_id past the rows in reach (F12)
  * @version 1.0
@@ -202,7 +203,7 @@ class MailboxDeviceRules {
 	/** The caller's end-to-end, parsed, live, locally-received rows in a rule's scope past $cursor. */
 	private static function rowScope(InboundEmailFilter $f, int $user_id, int $cursor, array &$params): string {
 		$where = 'iem_sealed_owner_user_id = ? AND ' . InboundEmailMessage::mailKeySql() . '
-			AND iem_pending_parse IS NOT TRUE AND iem_delete_time IS NULL
+			AND iem_direction = \'inbound\' AND iem_pending_parse IS NOT TRUE AND iem_delete_time IS NULL
 			AND iem_iia_inbound_imap_account_id IS NULL AND iem_inbound_email_message_id > ?';
 		$params[] = $user_id;
 		$params[] = $cursor;

@@ -35,6 +35,7 @@
  *
  * Run: php plugins/store/tests/stripe_webhook_test.php [base_url] [origin_ip]
  *
+ * @version 1.3.1 - the customer it makes at Stripe's test side is removed
  * @version 1.3.0 - signs with the test-mode webhook secret where the site has no live one: a test-mode-only
  *   site (dev) skipped every HTTP case
  * @version 1.2.0 - the first checkout has its record and is completed from it (no operator alert, B156);
@@ -206,6 +207,14 @@ if ($endpoint_secret === '') {
 }
 
 $subscriber = make_user('SwSub');
+// The site makes the buyer a customer at Stripe's test side; it goes with them.
+harness_defer(function () use ($subscriber) {
+	TestMode::on_test_side(function () use ($subscriber) {
+		$helper = new StripeHelper();
+		$customer_id = $helper->is_initialized() ? $helper->get_customer(new User($subscriber->key, TRUE), 'id') : null;
+		if ($customer_id) { $helper->get_stripe_client()->customers->delete($customer_id); }
+	});
+});
 
 // --- a paid session the buyer never came back from is completed -----------
 // The checkout's record of what was paid for, as the buyer's Pay button
@@ -328,6 +337,8 @@ check($r1['status'] === 200, 'first delivery of the replay-test event accepted (
 foreach (sw_order_ids_for_session($sess_c) as $oid) {
 	harness_register_row('ord_orders', 'ord_order_id', $oid);
 }
+$kept = Order::GetByStripeSession($sess_c);
+check($kept && $kept->key && $kept->get('ord_test_mode'), 'a paid session kept as an order with no lines says it was paid on the test side');
 check(WebhookLog::isDuplicate('evt_sw_' . $run_id . '_dup'), 'processed event id is recorded for idempotency');
 
 $r2 = sw_post($payload_c, $header_c); // byte-identical replay
@@ -430,6 +441,8 @@ $oi->set('odi_pro_product_id', $product->key);
 $oi->set('odi_usr_user_id', $subscriber->key);
 $oi->set('odi_stripe_subscription_id', $sub_id);
 $oi->set('odi_subscription_status', 'active');
+$oi->set('odi_subscription_cancel_at_period_end', true);   // set to end in 20 days; it ends early
+$oi->set('odi_subscription_cancelled_time', gmdate('Y-m-d H:i:s', time() + 20 * 86400));
 $oi->save();
 $oi->load();
 
@@ -454,7 +467,8 @@ check($r['status'] === 200, 'customer.subscription.deleted accepted (200)', 'sta
 
 $oi->load();
 check($oi->get('odi_subscription_status') === 'canceled', 'the order item is marked canceled');
-check($oi->get('odi_subscription_cancelled_time') !== null, 'cancellation timestamp is recorded on the order item');
+check((string)$oi->get('odi_subscription_cancelled_time') !== '' && strtotime($oi->get('odi_subscription_cancelled_time') . ' UTC') <= time() + 5,
+	'its end is now, not the day it was set to end on', (string)$oi->get('odi_subscription_cancelled_time'));
 
 SubscriptionTier::clearUserCache($subscriber->key);
 check(SubscriptionTier::GetUserTier($subscriber->key) === null, 'subscription deletion strips the subscriber tier (entitlement revoked)');

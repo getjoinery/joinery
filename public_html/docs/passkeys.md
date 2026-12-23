@@ -34,7 +34,8 @@ and reused across every ceremony call in `PasskeyService`.
 | Ceremony | Service methods | Purpose |
 |---|---|---|
 | Registration | `getRegistrationOptions()` / `verifyRegistration()` | Enroll a new credential on a signed-in session |
-| Authentication | `getAuthenticationOptions()` / `verifyAuthentication()` | Passwordless sign-in on the website |
+| Authentication | `getAuthenticationOptions()` / `verifyAuthentication()` | Passwordless sign-in on the website, after the account checks every sign-in door shares (`ApiAuth::accountRefusal()`) |
+| Password reset | `getAuthenticationOptions()` / `verifyAccount($response, false)` | Names the account a passkey proves and opens no session |
 | App sign-in | `useCeremonyToken()` + `getAuthenticationOptions(null, 'required')` / `verifySignInAssertion()` | Passwordless sign-in from an Android app the site vouches for (see [App sign-in](#app-sign-in)) |
 | Step-up | `getStepUpOptions()` / `verifyStepUp()` / `hasRecentStepUp()` | Re-confirm with an existing passkey before a sensitive action (user verification required) |
 | Secret derivation | `getDerivationOptions()` / `verifyDerivation()` | WebAuthn PRF extension — a stable 32-byte secret per (credential, context) that the server never holds at rest |

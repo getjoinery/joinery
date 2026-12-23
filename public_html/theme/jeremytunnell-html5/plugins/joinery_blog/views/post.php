@@ -29,7 +29,15 @@
 				</div>
 			</header>
 			<div class="entry-content">
-				<?php echo LibraryFunctions::rewrite_youtube_embeds($post->get('pst_body')); ?>
+				<?php
+				$tier_access = $post->authenticate_tier($session);
+				if ($tier_access['allowed']) {
+					echo LibraryFunctions::rewrite_youtube_embeds($post->get('pst_body'));
+				} else {
+					require_once(PathHelper::getIncludePath('includes/tier_gate_prompt.php'));
+					render_tier_gate_prompt($tier_access, ['preview_html' => get_tier_gate_preview_html($post->get('pst_body'))]);
+				}
+				?>
 			</div>
 		</article>
 	</div>

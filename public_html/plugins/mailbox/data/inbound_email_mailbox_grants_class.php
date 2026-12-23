@@ -32,6 +32,7 @@
  * mailbox whose whole promise is that it does not. The protection ceremony
  * checks both at the raise; this is what holds them afterwards.
  *
+ * @version 1.11 - a new grant puts the mail its mailbox already holds in the person's search index
  * @version 1.10 - a protected mailbox in the trash says so when it keeps its last member
  * @version 1.9
  * @changelog 1.9 - $anchor_feeds: a grant decides its mailbox's sealed owner, so its writes re-seal the mailbox
@@ -54,6 +55,7 @@ require_once(PathHelper::getIncludePath('plugins/mailbox/includes/NotifiesRelayM
 class InboundEmailMailboxGrant extends SystemBase {
 	use NotifiesRelayMapOnChange {
 		permanent_delete as private permanentDeleteNotifyingRelay;
+		save as private saveNotifyingRelay;
 	}
 	// A mailbox's sealed owner is its single member (FortressAnchorRows), so a
 	// grant's save or delete checks and re-seals its mailbox.
@@ -324,6 +326,17 @@ class InboundEmailMailboxGrant extends SystemBase {
 				$grant->permanent_delete();
 			}
 		}
+	}
+
+	/** Saving a new grant also queues the mail the mailbox already holds for the person's search index. */
+	public function save($debug = false) {
+		$is_new = !$this->key;
+		$result = $this->saveNotifyingRelay($debug);
+		if ($is_new) {
+			require_once(PathHelper::getIncludePath('plugins/mailbox/includes/MailboxIndex.php'));
+			MailboxIndex::enqueueMailbox(intval($this->get('ieg_usr_user_id')), intval($this->get('ieg_iea_inbound_email_alias_id')));
+		}
+		return $result;
 	}
 
 	/**

@@ -9,6 +9,12 @@
  * The credentials themselves are refused from this moment anyway — the `mail`
  * purpose is no longer declared (AppAccess) — and the tables are kept.
  *
+ * The compatibility check switches a plugin off and puts it back by itself, so
+ * it takes nothing for good: with mail apps on, the name programs connected to
+ * is kept (mail_apps_put_back), and mail apps are turned on again once the
+ * plugin is back (activate.php). A person switching the plugin off keeps none.
+ *
+ * @version 1.4.0 - switched off by the compatibility check, mail apps are remembered as on
  * @version 1.3.1 - a turn-off the server has queued is not logged as a failure
  * @version 1.3.0 - a site in a container asks its host to stop serving it (the off request)
  * @version 1.2.0 - forgets the recorded route (mail_apps_route) with the name
@@ -16,7 +22,16 @@
  * @version 1.0.0
  */
 
-function mail_apps_deactivate() {
+function mail_apps_deactivate(bool $by_check = false) {
+	try {
+		if (!$by_check) {
+			Setting::put('mail_apps_put_back', '');
+		} elseif (Globalvars::get_instance()->get_setting('mail_apps_enabled')) {
+			Setting::put('mail_apps_put_back', MailAppGateway::servedName());
+		}
+	} catch (\Throwable $e) {
+		error_log('mail_apps deactivate: whether mail apps were on was not kept: ' . $e->getMessage());
+	}
 	try {
 		if (Globalvars::get_instance()->get_setting('mail_apps_enabled')
 				&& (MailAppGateway::inContainer() || MailAppGateway::helperInstalled())) {

@@ -30,6 +30,7 @@
  *
  * Run: php tests/run.php db --filter=mail_archive_import
  *
+ * @version 1.7 - what a scan left out is kept on the run, and a tar with names in an old encoding is imported
  * @version 1.6 - teardown removes each run's working area before its row
  * @version 1.5 - a batch that died part way leaves no message uncounted (B68)
  * @version 1.4
@@ -73,6 +74,7 @@ class MailArchiveImportTest {
 		try {
 			$this->setUp();
 			$this->testTaskDrivesTheRun();
+			$this->testScanSaysWhatItLeftOut();
 			$this->testScanFindsEverythingAndStoresNothing();
 			$this->testSelectionSkipsSpam();
 			$this->testImportStoresAndFiles();
@@ -120,7 +122,7 @@ class MailArchiveImportTest {
 
 	/** A run over a copy of the named fixture, owned by the system user. */
 	private function makeRun(string $fixture, string $displayName): MailImportRun {
-		$bytes = file_get_contents($this->fixtures . '/' . $fixture);
+		$bytes = file_get_contents($fixture[0] === '/' ? $fixture : $this->fixtures . '/' . $fixture);
 		// Tagged exactly as an uploaded archive is in production. Without the tag
 		// the retention path treats it as the user's own file and refuses to
 		// reclaim it — a difference that only shows up if the fixture is honest.
@@ -237,6 +239,52 @@ class MailArchiveImportTest {
 		$queued->moveTo(MailImportRun::STATE_DONE);
 
 		// Release it so it cannot compete with the runs the later tests create.
+		$run->moveTo(MailImportRun::STATE_DONE);
+	}
+
+	/**
+	 * A tar from an old server: its names are not UTF-8, which the database
+	 * refuses, and beside the message it holds a file that is none and an archive.
+	 */
+	private function testScanSaysWhatItLeftOut() {
+		$tar = sys_get_temp_dir() . '/' . $this->suffix . '-old.tar';
+		// Written out by hand: PHP's own writer takes no such name.
+		$bytes = '';
+		foreach (array(
+			"mail/Priv\xe9/caf\xe9.eml" => "From: friend@elsewhere.test\nSubject: old name\n"
+				. "Message-ID: <old-name@example.test>\nDate: Mon, 01 Jun 2026 10:00:00 +0000\n\nHello.\n",
+			"mail/note\xe9.txt" => 'no message',
+			'mail/older.zip'    => 'not opened',
+		) as $name => $body) {
+			$head = str_pad($name, 100, "\0") . sprintf("%07o\0%07o\0%07o\0%011o\0%011o\0", 0644, 0, 0, strlen($body), 1780000000)
+				. '        0' . str_repeat("\0", 100) . "ustar\00000" . str_repeat("\0", 247);
+			$head = substr_replace($head, sprintf("%06o\0 ", array_sum(unpack('C*', $head))), 148, 8);
+			$bytes .= $head . str_pad($body, (int)ceil(strlen($body) / 512) * 512, "\0");
+		}
+		file_put_contents($tar, $bytes . str_repeat("\0", 1024));
+		$run = $this->makeRun($tar, 'old.tar');
+		unlink($tar);
+
+		$task = new RunMailImports();
+		for ($i = 0; $i < 8 && (string)$run->get('mir_state') !== MailImportRun::STATE_SCANNED; $i++) {
+			$task->run(array());
+			$run->load();
+		}
+		check((string)$run->get('mir_state') === MailImportRun::STATE_SCANNED && intval($run->get('mir_total_entries')) === 1,
+			'left out: a tar whose names are not UTF-8 is scanned', $run->get('mir_state') . ' ' . $run->get('mir_error'));
+		check((string)$run->get('mir_error') === 'Nested archives were not opened: mail/older.zip. '
+			. "1 file in the archive is not a message and was left out: mail/note\u{e9}.txt.",
+			'left out: the run itself says what was not taken, for the page that asks what to import', (string)$run->get('mir_error'));
+		$folders = array_column(MailImportEntry::folderCounts(intval($run->key)), 'folder');
+		check($folders === array("Priv\u{e9}"), 'left out: the folder keeps its name', json_encode($folders));
+
+		$importer = new MailArchiveImporter($run);
+		$importer->applySelection($folders, false, false);
+		$totals = $this->importToEnd($importer);
+		check($totals['stored'] === 1 && $totals['failed'] === 0,
+			'left out: and its message is found again by its exact name and stored', json_encode($totals));
+		$importer->undo();
+		$run->load();
 		$run->moveTo(MailImportRun::STATE_DONE);
 	}
 

@@ -13,6 +13,7 @@
  * has not had the chance. The dashboard's backup panel says so from the first
  * pass; the incident waits.
  *
+ * @version 1.3 - a clear before the next run says it is waited for, not that backups are happening
  * @version 1.2 - the grace is two days: long enough for a new owner's first sign-in, short enough
  *                that an owner who skips the key is followed up within the week (easy_signup_completion WP3)
  * @version 1.1 - a node's first seven days without a recovery key open no incident
@@ -44,7 +45,11 @@ class IncidentSourceBackupsStopped implements IncidentSource {
 	}
 
 	public function cleared_text(ManagedNode $node): string {
-		if (IncidentBackupVerdict::for_node($node) === null) {
+		$v = IncidentBackupVerdict::for_node($node);
+		if ($v !== null && ($v['reason'] ?? '') === NodeMonitorHealth::NEXT_RUN_DUE) {
+			return 'Nothing stops the backups of this node any more. ' . $v['detail'];
+		}
+		if ($v === null) {
 			return 'This node is no longer backed up from here (its fleet backups were switched off, or it no longer hosts a site this management node backs up).';
 		}
 		return 'Backups from here are happening again.';

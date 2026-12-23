@@ -4,6 +4,9 @@
 # /srv/joinery, on a filesystem of its own (specs/one_data_root.md), and on an
 # encrypted volume where it was made so (specs/hosted_data_promise_disk_encryption.md).
 #
+# Version: 1.41 - fstab is moved into place only when every line of it was written: with no room on the root disk
+#                a cut one was, and the machine's own disks stood in it. Not written, it is as it was, said, and
+#                a data root being made is not made; the tick writes a plain data root's missing line
 # Version: 1.40 - PHP's temporary folder is set only for a PHP version whose PHP-FPM is on the machine
 # Version: 1.39 - units: the target's and every consumer's units written again (install.sh server runs it once
 #                PHP-FPM is installed). The install room of create --server is measured again: install.sh 3.77 makes the data root
@@ -1297,7 +1300,7 @@ do_create() {
             [[ "$uuid" =~ ^[0-9a-fA-F-]{8,}$ ]] || die "${device} has no UUID after formatting; see blkid ${device}"
             printf '# Written by joinery_data_root.sh (specs/one_data_root.md). What backs %s.\nbacking=device\nsource=%s\nuuid=%s\n' \
                 "$MNT_REAL" "$device" "$uuid" > "$CONF"
-            fstab_line present
+            fstab_line present || { rm -f "$CONF"; die "the data root was not made: /etc/fstab could not be written. Make room on the root disk, wipe the device (wipefs -a ${device}), then run this again."; }
         fi
     else
         [[ ! -e "$IMAGE" ]] || die "${IMAGE_REAL} exists but no data root is recorded. Mount it or remove it, then run this again."
@@ -1350,7 +1353,7 @@ do_create() {
         else
             printf '# Written by joinery_data_root.sh (specs/one_data_root.md). What backs %s.\nbacking=file\nsource=%s\n' \
                 "$MNT_REAL" "$IMAGE_REAL" > "$CONF"
-            fstab_line present
+            fstab_line present || { rm -f "$CONF" "$IMAGE"; die "the data root was not made: /etc/fstab could not be written. Make room on the root disk, then run this again."; }
         fi
     fi
     chmod 644 "$CONF"
@@ -2638,19 +2641,29 @@ refresh_installed_self() {
     fi
 }
 
-# The fstab line of an unencrypted data root: there, or gone.
+# The fstab line of an unencrypted data root: there, or gone. Written to a copy (cp first: owner
+# and mode are kept) and moved into place only when every line went in: a cut
+# fstab leaves this machine's own disks unmounted at the next start. Fails,
+# with fstab as it was, when it could not be written.
 fstab_line() {  # present|absent
-    local uuid line=""
+    local uuid line="" from=/dev/null tmp="${FSTAB}.tmp.$$"
     if [[ "$1" == "present" ]]; then
         case "$(conf_get backing)" in
             file)   line="${IMAGE_REAL} ${MNT_REAL} xfs loop,prjquota,nofail 0 0" ;;
             device) uuid="$(conf_get uuid)"; line="UUID=${uuid} ${MNT_REAL} xfs prjquota,nofail 0 0" ;;
         esac
     fi
-    { awk -v m="$FSTAB_MARK" 'BEGIN { skip = 0 } $0 == m { skip = 1; next } skip == 1 { skip = 0; next } { print }' "$FSTAB" 2>/dev/null
-      [[ -z "$line" ]] || printf '%s\n%s\n' "$FSTAB_MARK" "$line"; } > "${FSTAB}.tmp.$$" \
-        && sync -- "${FSTAB}.tmp.$$" 2>/dev/null && mv -f "${FSTAB}.tmp.$$" "$FSTAB" && durable "$FSTAB" || rm -f "${FSTAB}.tmp.$$"
-    return 0
+    [[ ! -e "$FSTAB" ]] || from="$FSTAB"
+    if { [[ "$from" == /dev/null ]] || cp -p "$FSTAB" "$tmp" 2>/dev/null; } \
+        && { awk -v m="$FSTAB_MARK" 'BEGIN { skip = 0 } $0 == m { skip = 1; next } skip == 1 { skip = 0; next } { print }' "$from" \
+             && { [[ -z "$line" ]] || printf '%s\n%s\n' "$FSTAB_MARK" "$line"; }; } 2>/dev/null > "$tmp" \
+        && sync -- "$tmp" 2>/dev/null && mv -f "$tmp" "$FSTAB"; then
+        durable "$FSTAB" || true
+        return 0
+    fi
+    rm -f "$tmp"
+    say "WARNING: could not write /etc/fstab, so it is as it was; is the root disk full?${line:+ It lacks the line: ${line}}"
+    return 1
 }
 
 # KEY VALUE [KEY VALUE...] ('' removes one): every pair in one rename, so a
@@ -2879,7 +2892,7 @@ do_encrypt() {
     # The volume open now was opened by this start, not by whatever opened
     # one at boot (B68).
     { printf 'its encryption, at %s\n' "$(date -u '+%Y-%m-%d %H:%M:%S UTC')" > "$OPENED_BY" && chmod 644 "$OPENED_BY"; } 2>/dev/null || true
-    fstab_line absent
+    fstab_line absent || true   # said; its line mounts nothing, and stops nothing (nofail)
     ensure_units || say "WARNING: the units could not all be written; see above"
     # The record, the units and the run's enable link on disk before anything runs on them.
     sync
@@ -3232,12 +3245,12 @@ decrypt_finish() {  # DEV
     rm -rf "${SYSTEMD_DIR}/$(systemd-escape -p --suffix=device "$MAPPER_REAL").d"
     local u
     for u in $CONSOLE_WAITERS; do rm -f "${SYSTEMD_DIR}/${u}.d/${DROPIN_NAME}"; done
-    fstab_line present
+    fstab_line present || true   # said; the tick writes it once it can, and mounts by it
     systemctl daemon-reload
     ensure_units >/dev/null || true
     rm -f "${ROOT}${DECRYPT_HEADER_REAL}" "${ROOT}${DRIVING_SIDECAR_REAL}" "${ROOT}${SIDECAR_FILE_REAL}" "${ROOT}${SIDECAR_DEVICE_REAL}" \
         "${ROOT}${HEADER_BACKUP_REAL}" "${ENCRYPT_RUN_DIR}/slot.key" "$ENCRYPT_PROGRESS" "${DATA_ROOT_DIR}/encrypted-since"
-    mount "$MNT" || { say "data root: the plain data root did not mount; see dmesg"; return 1; }
+    mount "$MNT" || { say "data root: the plain data root did not mount (see above, and dmesg); tried again every minute"; return 1; }
     systemctl start "$TARGET_UNIT" || true
     (( ${#running[@]} == 0 )) || systemctl start "${running[@]}" || true
     systemctl reset-failed "$UNLOCK_UNIT" "$ENCRYPT_UNIT" 2>/dev/null || true
@@ -3863,6 +3876,12 @@ do_tick() {
             # device the mount needs.
             if ! is_luks && mapping_open; then
                 cryptsetup close "$MAPPING" 2>/dev/null || true
+            fi
+            # Plain, and not in fstab: a decryption that ended with no room to
+            # write its line. The mount unit is made from that line. Quiet: a
+            # disk still full would say it every minute.
+            if ! is_luks && ! awk -v m="$MNT_REAL" '$1 !~ /^#/ && $2 == m { found = 1 } END { exit !found }' "$FSTAB" 2>/dev/null; then
+                if fstab_line present >/dev/null 2>&1; then systemctl daemon-reload || true; fi
             fi
             if systemctl start "$TARGET_UNIT" 2>/dev/null && mounted_ok; then
                 rm -f "$NOT_MOUNTED_FLAG"

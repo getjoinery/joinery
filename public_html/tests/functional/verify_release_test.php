@@ -195,6 +195,10 @@ $fails = vr_failures($results);
 check(!$ok && count(preg_grep('/not proven by a key that release trusts/', $fails)) === 1,
 	'a map signed by a key the release does not trust is refused', implode('; ', $fails));
 
+section('Where it works');
+check(getenv('TMPDIR') || !is_writable('/var/tmp') || (new ReflectionMethod('ReleaseVerifier', 'workBase'))->invoke(null) === '/var/tmp',
+	'a release is unpacked on disk, not in a temporary folder that may be memory');
+
 section('A version the statement does not name');
 list($ok, $results) = vr_run(array('version' => '0.0.1', 'core_archive' => $archive));
 $fails = vr_failures($results);

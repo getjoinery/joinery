@@ -33,6 +33,7 @@
  *
  * Run: php tests/integration/scheduled_task_crash_containment_test.php
  *
+ * @version 1.7 - I: a task whose dates cannot be read does not end the pass
  * @version 1.6 - H: a failure whose counts moved is recorded once; one naming another site is recorded
  * @version 1.5 - a failing task is recorded as an error once, not every run; G: a fatal (out of memory) still marks the row
  * @version 1.4 - real passes are held off while the fixtures exist: the box's cron pass ran them and broke E
@@ -422,6 +423,29 @@ PHP
 	require_once(PathHelper::getIncludePath('adm/logic/admin_scheduled_tasks_logic.php'));
 	$run_now = _handle_run_now($needs_id);
 	check(strpos((string)($run_now['error'] ?? ''), 'hts_no_such_plugin') !== false, 'Run Now refuses it too, naming the plugin', json_encode($run_now));
+
+	// -----------------------------------------------------------------------
+	section('I. A task whose dates cannot be read stops no other');
+
+	$db->exec("DELETE FROM sct_scheduled_tasks WHERE sct_task_class LIKE 'CrashTest%'");
+	foreach (array('CrashTestFatal' => 'ran', 'CrashTestCanary' => 'canary ran') as $class => $says) {
+		$write_task($class, "<?php\nrequire_once(PathHelper::getIncludePath('includes/ScheduledTaskInterface.php'));\n"
+			. "class $class implements ScheduledTaskInterface { public function run(array \$config) { return array('status' => 'success', 'message' => '$says'); } }\n");
+	}
+	$unread_id = $activate('CrashTestFatal');
+	$activate('CrashTestCanary');
+	$db->prepare("UPDATE sct_scheduled_tasks SET sct_frequency = 'daily', sct_last_run_time = 'infinity' WHERE sct_scheduled_task_id = ?")
+		->execute(array($unread_id));
+	$errors_before = count($errors_at('CrashTestFatal'));
+	$output = array();
+	exec('php ' . escapeshellarg($runner) . ' 2>&1', $output, $exit_code);
+	exec('php ' . escapeshellarg($runner) . ' 2>&1', $output, $exit_code);
+	$unread = $status_of('CrashTestFatal');
+	$canary = $status_of('CrashTestCanary');
+	check($canary['sct_last_run_message'] === 'canary ran', 'THE NEXT TASK STILL RAN', json_encode($canary) . ' ' . implode(' / ', array_slice($output, 0, 6)));
+	check($unread['sct_last_run_status'] === 'error' && strpos((string)$unread['sct_last_run_message'], 'Whether it is due could not be read') === 0,
+		'and its own row says why it does not run', json_encode($unread));
+	check(count($errors_at('CrashTestFatal')) === $errors_before + 1, 'recorded as an error once, not every minute', json_encode($errors_at('CrashTestFatal')));
 
 } finally {
 	$remove_fixtures();

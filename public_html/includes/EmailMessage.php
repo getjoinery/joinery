@@ -5,6 +5,9 @@ require_once(__DIR__ . '/EmailTemplateRenderer.php');
 /**
  * EmailMessage - one outgoing message, composed fluently and sent by EmailSender.
  *
+ * @version 1.5 - addressText(): "Name <address>" for every provider that takes addresses as text, the name quoted
+ *   when it must be
+ * @version 1.4 - the text version of an HTML body is LibraryFunctions::htmlToText()'s, as a template's is
  * @version 1.3 - the outbox (specs/email_outbox.md): about() names the record an email concerns, once() makes it
  *   send-once, unrecorded() keeps it off the outbox, fromRow() marks a message the queue rebuilt from its row;
  *   fromTemplate() keeps the template's name and values (in memory only)
@@ -70,6 +73,23 @@ class EmailMessage {
     /** Text for a header line (a subject, a display name): one line, no NUL. */
     private static function oneLine($value) {
         return $value === null ? null : str_replace(array("\r\n", "\r", "\n", "\0"), ' ', (string)$value);
+    }
+
+    /**
+     * An address with its display name as one text, "Name <address>", for a
+     * provider that takes addresses as text. The name is quoted per RFC 5322 when
+     * it holds anything but letters, digits, spaces and the atom specials: read
+     * without quotes, "Smith, Jo <jo@...>" is two recipients.
+     */
+    public static function addressText(string $email, ?string $name): string {
+        $name = trim((string)self::oneLine($name));
+        if ($name === '') {
+            return $email;
+        }
+        if (!preg_match("/^[A-Za-z0-9!#$%&'*+\/=?^_`{|}~ -]+\z/", $name)) {
+            $name = '"' . addcslashes($name, '"\\') . '"';
+        }
+        return $name . ' <' . $email . '>';
     }
     
     /**
@@ -302,7 +322,7 @@ class EmailMessage {
         
         // Auto-generate text version if not set
         if (empty($this->textBody)) {
-            $this->textBody = $this->htmlToText($html);
+            $this->textBody = LibraryFunctions::htmlToText($html);
         }
         
         return $this;
@@ -405,31 +425,6 @@ class EmailMessage {
             $this->metadata[$key] = $value;
         }
         return $this;
-    }
-    
-    /**
-     * Convert HTML to text
-     */
-    private function htmlToText($html) {
-        // Remove HTML comments
-        $text = preg_replace('/<!--.*?-->/s', '', $html);
-        
-        // Replace breaks and paragraphs with newlines
-        $text = preg_replace('/<br\s*\/?>/i', "\n", $text);
-        $text = preg_replace('/<\/p>/i', "\n\n", $text);
-        
-        // Remove remaining tags
-        $text = strip_tags($text);
-        
-        // Convert entities
-        $text = html_entity_decode($text, ENT_QUOTES, 'UTF-8');
-        
-        // Clean up whitespace
-        $text = preg_replace('/[ \t]+/', ' ', $text);
-        $text = preg_replace('/\n\s+/', "\n", $text);
-        $text = preg_replace('/\n{3,}/', "\n\n", $text);
-        
-        return trim($text);
     }
     
     /**

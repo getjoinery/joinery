@@ -21,6 +21,7 @@
  *
  * Run: php tests/run.php test-db --filter=fortress_anchor_mail
  *
+ * @version 1.5 - a drain lasts while a sealed message is in Trash, and a purge ends it
  * @version 1.4 - reviewer2 R11, R12
  * @version 1.3 - reviewer2 R5, R6; a switched-off mailbox counted apart
  * @version 1.2 - the Fortress address set
@@ -403,6 +404,71 @@ try {
 	check($dom_events((int)$r6->key) === $n + 1, 'the domain\'s level is checked as well as its mark: the SQL lowering is reported');
 	InboundEmailMessage::endFinishedDrains();
 	check(!FortressAnchor::store()->hasDrain('domain', (int)$r6->key), 'a domain with no sealed mail left ends its drain, whatever pass looks');
+
+	section('A sealed message in Trash keeps the drain open');
+
+	$d7 = new InboundEmailDomain(NULL);
+	$d7->set('ied_domain', 'harnesstest-fam7-' . bin2hex(random_bytes(4)) . '.example');
+	$d7->set('ied_is_enabled', true);
+	$d7->set_security_level(InboundEmailDomain::LEVEL_PRIVATE);
+	$d7->save();
+	harness_register_row('ied_inbound_email_domains', 'ied_inbound_email_domain_id', (int)$d7->key);
+	(new MailboxDomainLevel(new InboundEmailDomain((int)$d7->key, TRUE), $oid))->flip(InboundEmailDomain::LEVEL_STANDARD);
+	$b7 = new InboundEmailAlias(NULL);
+	$b7->set('iea_ied_inbound_email_domain_id', (int)$d7->key);
+	$b7->set('iea_alias', 'fam7');
+	$b7->set('iea_delivery_mode', 'store');
+	$b7->set('iea_is_enabled', true);
+	$b7->set('iea_security_level', InboundEmailDomain::LEVEL_STANDARD);
+	$b7->prepare();
+	$b7->save();
+	harness_register_row('iea_inbound_email_aliases', 'iea_inbound_email_alias_id', (int)$b7->key);
+	InboundEmailMailboxGrant::sync_for_alias((int)$b7->key, array($oid));
+	FortressAnchor::lowered('mailbox', (int)$b7->key);   // as the mailbox's own lowering does
+	/** A message still sealed from before the lowering, put in Trash two days ago. */
+	$trashed = function (?int $alias_id) use ($d7, $oid): int {
+		$m = new InboundEmailMessage(NULL);
+		$m->set('iem_ied_inbound_email_domain_id', (int)$d7->key);
+		$m->set('iem_iea_inbound_email_alias_id', $alias_id);
+		$m->set('iem_direction', 'inbound');
+		$m->set('iem_sender', 'sender@elsewhere.example');
+		$m->set('iem_recipient', 'fam7@harnesstest.example');
+		$m->set('iem_subject', 'in trash');
+		$m->save();
+		harness_register_model('InboundEmailMessage', (int)$m->key);
+		fam_sql("UPDATE iem_inbound_email_messages SET iem_content_sealed = true, iem_sealed_owner_user_id = ?,
+			iem_delete_time = now() - INTERVAL '2 days' WHERE iem_inbound_email_message_id = ?", array($oid, (int)$m->key));
+		return (int)$m->key;
+	};
+	$bare = $trashed(null);
+	$boxed = $trashed((int)$b7->key);
+	$service = new MailboxService(MailboxViewer::forUser($oid, 0));
+	$marked = function (string $fact, $row): bool {
+		return FortressAnchor::store()->hasDrain($fact, (int)$row->key);
+	};
+
+	InboundEmailMessage::endFinishedDrains();
+	check($marked('domain', $d7) && $marked('mailbox', $b7), 'a pass that finds no live mail leaves the mark while one is in Trash');
+	check(mailbox_protection_unseal_counts($d7, $oid) === array('own' => 0, 'others' => 0)
+		&& !mailbox_protection_owner_has_unseal_work($oid), 'the owner is shown nothing left to do');
+
+	$service->restoreFromTrash(array($boxed));
+	fam_sql('UPDATE iem_inbound_email_messages SET iem_delete_time = NULL WHERE iem_inbound_email_message_id = ?', array($bare));
+	fam_fresh();
+	$n = $dom_events((int)$d7->key) + $box_events((int)$b7->key);
+	$item = array('iem_ied_inbound_email_domain_id' => (int)$d7->key);
+	check(InboundEmailMessage::drainAllowed($item + array('iem_iea_inbound_email_alias_id' => null, 'iea_security_level' => null), $oid)
+		&& InboundEmailMessage::drainAllowed($item + array('iem_iea_inbound_email_alias_id' => (int)$b7->key, 'iea_security_level' => 'standard'), $oid)
+		&& $dom_events((int)$d7->key) + $box_events((int)$b7->key) === $n, 'restored, both may be unsealed and nothing is reported');
+	check(mailbox_protection_unseal_counts($d7, $oid)['own'] === 2 && mailbox_protection_owner_has_unseal_work($oid),
+		'and they are work again');
+
+	fam_sql("UPDATE iem_inbound_email_messages SET iem_delete_time = now() - INTERVAL '2 days' WHERE iem_inbound_email_message_id IN (?, ?)",
+		array($bare, $boxed));
+	check($service->purgeFromTrash(array($boxed)) === 1 && !$marked('mailbox', $b7) && $marked('domain', $d7),
+		'deleting the mailbox\'s last one forever ends the mailbox\'s drain, not the domain\'s');
+	$purged = InboundEmailMessage::purgeExpiredTrash(1);
+	check(in_array($bare, $purged['ids'], true) && !$marked('domain', $d7), 'and the timed purge ends the domain\'s');
 
 	section('A Fortress mailbox switched off by an admin is held apart, not counted');
 

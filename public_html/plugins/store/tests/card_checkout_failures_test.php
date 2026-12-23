@@ -201,6 +201,7 @@ function ccf_cart(array $product_ids, $label) {
 	$cart->clear_cart();
 	unset($_SESSION[StripeHelper::CARD_PENDING_KEY]);
 	$email = harness_fixture_email('ccf_' . $label . '_' . $GLOBALS['run_id']);
+	$GLOBALS['ccf_buyer'] = $email;
 	foreach ($product_ids as $product_id) {
 		ccf_add($product_id, $email);
 	}
@@ -224,9 +225,21 @@ function ccf_watermark() {
 }
 
 /**
+ * The newest order of the cart's own buyer (ccf_cart()) after $watermark, or 0.
+ * Another suite may make an order at the same moment: that one is not looked
+ * at, and not registered for deletion.
+ */
+function ccf_newest_order($watermark): int {
+	$q = DbConnector::get_instance()->get_db_link()->prepare('SELECT COALESCE(MAX(ord_order_id), 0) FROM ord_orders'
+		. ' JOIN usr_users ON usr_user_id = ord_usr_user_id WHERE ord_order_id > ? AND lower(usr_email) = lower(?)');
+	$q->execute(array($watermark, $GLOBALS['ccf_buyer'] ?? ''));
+	return (int)$q->fetchColumn();
+}
+
+/**
  * Post to /cart_charge against the double: the card form's post by default,
- * or the bank-confirmation post. Returns [redirect, the newest order after
- * $watermark, its messages].
+ * or the bank-confirmation post. Returns [redirect, the buyer's newest order
+ * after $watermark, its messages].
  */
 function ccf_charge(CcfStripe $stripe, $watermark, array $post = array('stripePaymentMethod' => 'pm_ccf', 'password' => '')) {
 	_cart_charge_gateway('StripeHelper', $stripe);
@@ -243,10 +256,7 @@ function ccf_charge(CcfStripe $stripe, $watermark, array $post = array('stripePa
 		harness_set_setting_mem('checkout_type', 'none');
 	}
 
-	$db = DbConnector::get_instance()->get_db_link();
-	$q = $db->prepare('SELECT ord_order_id FROM ord_orders WHERE ord_order_id > ? ORDER BY ord_order_id DESC LIMIT 1');
-	$q->execute(array($watermark));
-	$order_id = $q->fetchColumn();
+	$order_id = ccf_newest_order($watermark);
 	$order = null;
 	if ($order_id) {
 		$order = new Order((int)$order_id, TRUE);
@@ -440,7 +450,7 @@ GatewayPaymentRecord::$session_id_stand_in = null;
 $_SESSION[StripeHelper::CARD_PENDING_KEY] = $buyers_session[StripeHelper::CARD_PENDING_KEY];
 $orders_before = ccf_watermark();
 list($redirect, $late_order, $messages) = ccf_confirm($stripe, $w);
-check($redirect === StoreAddress::get('cart', 'confirm') && ccf_watermark() === $orders_before && count(ccf_items($order)) === 1
+check($redirect === StoreAddress::get('cart', 'confirm') && ccf_newest_order($orders_before) === 0 && count(ccf_items($order)) === 1
 	&& $stripe->client->subscriptions->calls('create') === 1,
 	'the buyer coming back afterwards is shown the confirmation, with nothing made twice', (string)$redirect . ' ' . $messages);
 

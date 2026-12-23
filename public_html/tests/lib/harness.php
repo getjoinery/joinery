@@ -776,9 +776,9 @@ function harness_remove_ram_store($dir) {
  * plugins/ (sandbox_fixture_plugin() in tests/lib/sandbox.php). Those folders
  * exist only while their suite runs and hold hostile markup on purpose, so a
  * test that walks the tree skips them: a suite running beside it would
- * otherwise fail it for a file that is gone a second later. Told by the
- * manifest the helper writes: a HarnessTest title, or the id it derives from
- * the folder's name; or by the id of the shipped example of that name, which
+ * otherwise fail it for a file that is gone a second later. Told by a folder
+ * name that starts with hts_, or by the manifest the helper writes: a
+ * HarnessTest title, or the id it derives from the folder's name; or by the id of the shipped example of that name, which
  * sandbox_sample_plugin installs from docs/examples/. A folder with a
  * plugin.json is never one.
  */
@@ -794,6 +794,11 @@ function harness_is_fixture_plugin_path($path) {
 	// must be asked about again.
 	if (is_file($m[1] . '/plugin.json')) {
 		return false;
+	}
+	// The name alone says it: its manifest is written after the folder is made
+	// and removed before the rest of it.
+	if (strpos($m[2], 'hts_') === 0) {
+		return true;
 	}
 	$manifest = json_decode((string)@file_get_contents($m[1] . '/manifest.json'), true);
 	if (!is_array($manifest)) {
@@ -899,16 +904,58 @@ function harness_fixture_email_token($email) {
 }
 
 /**
+ * The name of a standalone fixture row in one of the families
+ * harness_named_fixture_families() lists: 'HarnessTest <label> [<run token>]'.
+ * The prefix is what product code and the reclaim know a fixture by; the token
+ * says which run made it, so another run neither deletes it nor counts it as a
+ * leak while this one lives. The same label gives the same name within a run,
+ * so a check that looks for the name builds it again with this function.
+ *
+ * The name is 23 characters longer than the label. Most name columns hold 100
+ * or more; an API key's (apk_name) holds 32, so its label has 9 at most.
+ */
+function harness_fixture_name($label) {
+	$h = &$GLOBALS['__harness'];
+	return 'HarnessTest ' . $label . ' [' . $h['run_token'] . ']';
+}
+
+/**
+ * The run token a fixture's name carries, or '' when it carries none. Inverse
+ * of harness_fixture_name(): the last 8 hex characters in square brackets,
+ * wherever they stand, since the code under test may add words after a name.
+ */
+function harness_fixture_name_token($name) {
+	return preg_match('/^HarnessTest .*\[([0-9a-f]{8})\]/s', (string)$name, $m) ? $m[1] : '';
+}
+
+/**
  * Every run holds a lock on cache/tests/live/<run_token> for as long as its
  * process lives. The kernel releases it on any exit, SIGKILL included, so
  * "is the lock held?" is a true answer to "is that run still alive?" —
  * which is how another run tells a fixture still in use from one a dead run
  * left behind. Taken at boot, before the suite can make a fixture; the file
  * stays after the run so its fixtures read as dead, not unknown.
+ *
+ * That folder is this copy of the tree's own, and suites run from several
+ * copies against one database. So a run of a tier that makes fixtures also
+ * holds an advisory lock in the database, under its token
+ * (harness_live_runs()), on a connection of its own: a suite may end the one
+ * it shares with the site. The lock ends with the process, and leaves nothing
+ * that says the run is dead, so from another copy a finished run is unknown.
  */
 function harness_hold_run_lock() {
 	$h = &$GLOBALS['__harness'];
 	if (!empty($h['run_lock'])) return;
+	if (in_array($h['meta']['tier'] ?? '', array('db', 'test-db', 'live'), true)) {
+		try {
+			$h['run_lock_db'] = (new ReflectionMethod('DbConnector', 'connect'))->invoke(null, '');
+			$q = $h['run_lock_db']->prepare("SELECT pg_advisory_lock_shared(hashtext('harness_run'), ?::bit(32)::int4)");
+			$q->execute(array('x' . $h['run_token']));
+		} catch (\Throwable $e) {
+			harness_boot_note('  WARNING: no run lock in the database; runs in other copies of the tree will treat this run\'s fixtures by age: '
+				. $e->getMessage() . "\n");
+		}
+	}
 	try {
 		$file = harness_shared_dir('live') . '/' . $h['run_token'];
 		$fh = @fopen($file, 'c');
@@ -919,6 +966,18 @@ function harness_hold_run_lock() {
 		harness_boot_note("  WARNING: could not hold the run lock at {$file}; other runs will treat this run's fixtures by age\n");
 	} catch (\Throwable $e) {
 		harness_boot_note('  WARNING: no run lock: ' . $e->getMessage() . "\n");
+	}
+}
+
+/** The tokens of the runs holding their lock in the database now, from any copy of the tree, this one's included. */
+function harness_live_runs(): array {
+	try {
+		$db = $GLOBALS['__harness']['run_lock_db'] ?? DbConnector::get_instance()->get_db_link();
+		return $db->query("SELECT lpad(to_hex(objid::bigint), 8, '0') FROM pg_locks
+			WHERE locktype = 'advisory' AND objsubid = 2 AND granted
+			AND classid::bigint = (hashtext('harness_run')::bigint & 4294967295)")->fetchAll(PDO::FETCH_COLUMN);
+	} catch (\Throwable $e) {
+		return array();   // no database: the lock files are all there is
 	}
 }
 
@@ -970,23 +1029,30 @@ function harness_hold_task_passes(): bool {
 }
 
 /**
- * Whether the run that minted $token is alive: 'live' (its lock is held, or
- * it is this run), 'dead' (its lock file is there and nobody holds it), or
- * 'unknown' (no lock file — a run from before the lock existed, or one whose
- * file was swept). Callers treat 'unknown' by age.
+ * Whether the run that minted $token is alive: 'live' (its lock is held, here
+ * or in the database, or it is this run), 'dead' (its lock file is there and
+ * neither lock is held), or 'unknown' (no file and no lock: a run that has ended
+ * in another copy of the tree, or one whose file was swept). A file nobody holds
+ * proves nothing by itself: a copy of the tree brings the files of runs still
+ * alive where it was made. Callers treat 'unknown' by age.
  */
 function harness_run_token_state($token) {
 	$h = &$GLOBALS['__harness'];
 	if (!preg_match('/^[0-9a-f]{8}$/', (string)$token)) return 'unknown';
 	if ($token === $h['run_token']) return 'live';
-	$file = PathHelper::getSiteRoot() . '/cache/tests/live/' . $token;
+	$held = harness_run_file_held($token);
+	if ($held || in_array($token, harness_live_runs(), true)) return 'live';
+	return $held === null ? 'unknown' : 'dead';
+}
+
+/** Whether the lock file of $token's run is held; null when this tree has no such file. */
+function harness_run_file_held(string $token): ?bool {
 	// 'r' never creates the file; flock(2) needs no write access.
-	$fh = @fopen($file, 'r');
-	if (!$fh) return 'unknown';
+	$fh = @fopen(PathHelper::getSiteRoot() . '/cache/tests/live/' . $token, 'r');
+	if (!$fh) return null;
 	$held = !flock($fh, LOCK_EX | LOCK_NB);
-	if (!$held) flock($fh, LOCK_UN);
-	fclose($fh);
-	return $held ? 'live' : 'dead';
+	fclose($fh);   // which lets the lock go
+	return $held;
 }
 
 function harness_run_token_live($token) {
@@ -1271,9 +1337,11 @@ function make_machine_key($user_id, $name, $permission = 4) {
  * [class, table, name column, birth column or null, LIKE pattern]. The
  * pattern is 'HarnessTest ' for display names, 'harnesstest_' /
  * 'harnesstest-' where the value is an address part or a hostname and cannot
- * hold a space. The order is the reclaim's: a row goes before whatever it
- * points at, so a node goes before its host and its backup target, history
- * before its target, an event before its location.
+ * hold a space. A display name is made by harness_fixture_name() and carries
+ * its run's token; the address parts and hostnames carry none. The order is
+ * the reclaim's: a row goes before whatever it points at, so a node goes
+ * before its host and its backup target, history before its target, an event
+ * before its location, a page before its blocks.
  *
  * harness_cleanup_stale_fixtures() reclaims these and referential_integrity
  * names any that survive. That gate also fails a suite that names a fixture
@@ -1285,6 +1353,7 @@ function harness_named_fixture_families() {
 		array('InboundEmailDomain', 'ied_inbound_email_domains', 'ied_domain', 'ied_create_time', 'harnesstest-%'),
 		array('InboundEmailAlias', 'iea_inbound_email_aliases', 'iea_alias', 'iea_create_time', 'harnesstest\\_%'),
 		array('InboundImapAccount', 'iia_inbound_imap_accounts', 'iia_username', 'iia_create_time', 'harnesstest\\_%'),
+		array('MailboxRelay', 'mrl_mailbox_relays', 'mrl_name', 'mrl_create_time', 'HarnessTest %'),
 		array('InboundEmailMessage', 'iem_inbound_email_messages', 'iem_subject', 'iem_create_time', 'HarnessTest %'),
 		array('Event', 'evt_events', 'evt_name', 'evt_create_time', 'HarnessTest %'),
 		array('Location', 'loc_locations', 'loc_name', 'loc_create_time', 'HarnessTest %'),
@@ -1298,6 +1367,7 @@ function harness_named_fixture_families() {
 		array('DirectMessage', 'dmg_direct_messages', 'dmg_subject', 'dmg_create_time', 'HarnessTest %'),
 		array('SignalReceiver', 'sgr_signal_receivers', 'sgr_name', 'sgr_create_time', 'HarnessTest %'),
 		array('Post', 'pst_posts', 'pst_title', 'pst_create_time', 'HarnessTest %'),
+		array('Page', 'pag_pages', 'pag_title', 'pag_create_time', 'HarnessTest %'),
 		array('PageContent', 'pac_page_contents', 'pac_title', 'pac_create_time', 'HarnessTest %'),
 		array('ApiKey', 'apk_api_keys', 'apk_name', 'apk_create_time', 'HarnessTest %'),
 		array('Recipe', 'rcp_recipes', 'rcp_name', 'rcp_create_time', 'HarnessTest %'),
@@ -1315,9 +1385,11 @@ function harness_named_fixture_families() {
 
 /** Whether any run other than this one is alive now (holds its run lock). */
 function harness_other_run_live() {
+	if (array_diff(harness_live_runs(), array($GLOBALS['__harness']['run_token']))) {
+		return true;
+	}
 	foreach ((array)glob(PathHelper::getSiteRoot() . '/cache/tests/live/*') as $file) {
-		if (is_file($file) && harness_run_token_state(basename($file)) === 'live'
-			&& basename($file) !== $GLOBALS['__harness']['run_token']) {
+		if (is_file($file) && basename($file) !== $GLOBALS['__harness']['run_token'] && harness_run_file_held(basename($file))) {
 			return true;
 		}
 	}
@@ -1385,16 +1457,16 @@ function harness_reclaim_scratch_databases(PDO $db): void {
  * left.
  *
  * Several agents run suites on this box at once, so what makes it safe is
- * knowing which run is alive. A fixture user's address carries its run's
- * token, and every run holds a lock for its token while it lives
- * (harness_hold_run_lock()): a user whose run is dead is reclaimed at once,
- * one whose run is live is never touched, and one whose token has no lock
- * file is reclaimed only past the two-hour floor (no suite process outlives
- * its timeout cap: HARNESS_TIMEOUT_MAX, or HARNESS_TIMEOUT_MAX_LIVE for a live
- * suite). The named families (harness_named_fixture_families()) carry no
- * token and go by the floor, or, in a table with no birth column, only while
- * no other run is alive. Deletion goes through each
- * model's permanent_delete(), so declared cascades run and nothing is
+ * knowing which run is alive. A fixture user's address
+ * (harness_fixture_email()) and a named row's name (harness_fixture_name())
+ * carry their run's token, and every run holds a lock for its token while it
+ * lives (harness_hold_run_lock()): a row whose run is dead is reclaimed at
+ * once, one whose run is live is never touched, and one that carries no token,
+ * or a token with no lock file, is reclaimed only past the two-hour floor (no
+ * suite process outlives its timeout cap: HARNESS_TIMEOUT_MAX, or
+ * HARNESS_TIMEOUT_MAX_LIVE for a live suite), or, in a table with no birth
+ * column to age by, only while no other run is alive. Deletion goes through
+ * each model's permanent_delete(), so declared cascades run and nothing is
  * orphaned. Gated like the mail sweep: never without debug (production), and
  * never from a tier that promises no side effects — which keeps
  * referential_integrity (tier safe) a pure read; it applies the same
@@ -1411,6 +1483,10 @@ function harness_cleanup_stale_fixtures() {
 	$floor = gmdate('Y-m-d H:i:s', time() - HARNESS_STALE_FIXTURE_SECONDS);
 	$db = DbConnector::get_instance()->get_db_link();
 
+	// Before every other family: a dead plugin's delete rule names a table that
+	// may be gone, and then every delete of a user is refused.
+	harness_reclaim_sandbox_fixtures($db);
+
 	// The self-labelling families (harness_named_fixture_families()), BEFORE
 	// the users: a stale fixture user who is the sole member of a protected
 	// mailbox cannot be deleted while that mailbox stands (the grant refuses,
@@ -1418,28 +1494,30 @@ function harness_cleanup_stale_fixtures() {
 	// first cascades its grants and feeds; the user then goes cleanly. A
 	// class that does not resolve here (inactive plugin) is skipped: its rows
 	// cannot be deleted with their cascades honoured, and the gate still
-	// names them. A table with no birth column cannot be aged, so its rows go
-	// only while no other run is alive to own them.
+	// names them. A row is judged by the run its name names; one that names
+	// no run this box knows goes by the floor, and in a table with no birth
+	// column only while no other run is alive to own it.
 	$other_run_live = null;
 	foreach (harness_named_fixture_families() as $f) {
 		list($cls, $table, $name_col, $created_col, $pattern) = $f;
 		if (!class_exists($cls)) continue;
 		if (!property_exists($cls, 'tablename') || $cls::$tablename !== $table) continue;
-		if ($created_col === null) {
-			if ($other_run_live === null) $other_run_live = harness_other_run_live();
-			if ($other_run_live) continue;
-		}
 		try {
 			$pkey_col = $cls::$pkey_column;
-			$sql = "SELECT {$pkey_col}, {$name_col} FROM {$table} WHERE {$name_col} LIKE ?";
-			$params = array($pattern);
-			if ($created_col !== null) {
-				$sql .= " AND {$created_col} < ?";
-				$params[] = $floor;
-			}
-			$q = $db->prepare($sql);
-			$q->execute($params);
+			$past_floor = $created_col === null ? 'FALSE' : "({$created_col} IS NOT NULL AND {$created_col} < ?)";
+			$q = $db->prepare("SELECT {$pkey_col}, {$name_col}, {$past_floor} AS past_floor FROM {$table} WHERE {$name_col} LIKE ?");
+			$q->execute($created_col === null ? array($pattern) : array($floor, $pattern));
 			foreach ($q->fetchAll(PDO::FETCH_ASSOC) as $row) {
+				$state = harness_run_token_state(harness_fixture_name_token($row[$name_col]));
+				if ($state === 'live') continue;
+				if ($state === 'unknown') {
+					if ($created_col === null) {
+						if ($other_run_live === null) $other_run_live = harness_other_run_live();
+						if ($other_run_live) continue;
+					} elseif (!$row['past_floor']) {
+						continue;
+					}
+				}
 				try {
 					$id = (int)$row[$pkey_col];
 					$obj = new $cls($id, TRUE);
@@ -1497,40 +1575,6 @@ function harness_cleanup_stale_fixtures() {
 
 	harness_reclaim_scratch_databases($db);
 
-	// Sandboxed plugin fixtures (tests/lib/sandbox.php, the sandbox suites)
-	// are folders plugins/hts… with tables and sequences sbx_hts… and a
-	// registry row. A run holds its folder for its whole life, so anything
-	// named for a folder that is gone is a killed run's leftover.
-	try {
-		$live = array();
-		foreach ((array)glob(PathHelper::getIncludePath('plugins') . '/hts*', GLOB_ONLYDIR) as $fixture_dir) {
-			$live[] = basename($fixture_dir);
-		}
-		$is_live = function ($name) use ($live) {
-			foreach ($live as $plugin) {
-				if (strpos($name, 'sbx_' . $plugin . '_') === 0 || $name === $plugin) {
-					return true;
-				}
-			}
-			return false;
-		};
-		$rels = $db->query("SELECT relname, relkind FROM pg_class WHERE relname LIKE 'sbx\\_hts%' AND relkind IN ('r', 'S')")->fetchAll(PDO::FETCH_ASSOC);
-		foreach ($rels as $rel) {
-			if ($is_live($rel['relname']) || !preg_match('~^sbx_hts[a-z0-9_]+$~D', $rel['relname'])) continue;
-			$db->exec(($rel['relkind'] === 'S' ? 'DROP SEQUENCE IF EXISTS ' : 'DROP TABLE IF EXISTS ') . $rel['relname'] . ' CASCADE');
-			harness_boot_note("  reclaimed stale sandbox fixture " . $rel['relname'] . " (a killed run's leftover)\n");
-		}
-		$rows = $db->query("SELECT plg_name FROM plg_plugins WHERE plg_name LIKE 'hts%'")->fetchAll(PDO::FETCH_COLUMN);
-		foreach ($rows as $plugin) {
-			if ($is_live($plugin)) continue;
-			$db->prepare('DELETE FROM amu_admin_menus WHERE amu_slug LIKE ?')->execute(array('sbx-' . $plugin . '%'));
-			$db->prepare('DELETE FROM plg_plugins WHERE plg_name = ?')->execute(array($plugin));
-			harness_boot_note("  reclaimed stale sandbox fixture plugin row " . $plugin . "\n");
-		}
-	} catch (\Throwable $e) {
-		harness_boot_note("  WARNING: stale sandbox fixture sweep failed: " . $e->getMessage() . "\n");
-	}
-
 	// Lock files of runs dead a day or more. Removed only while this process
 	// holds the lock, so a live run's file can never go.
 	foreach ((array)glob(PathHelper::getSiteRoot() . '/cache/tests/live/*') as $file) {
@@ -1542,6 +1586,59 @@ function harness_cleanup_stale_fixtures() {
 			flock($fh, LOCK_UN);
 		}
 		fclose($fh);
+	}
+}
+
+/**
+ * Sandboxed plugin fixtures a killed run left (tests/lib/sandbox.php): tables,
+ * delete rules, a registry row and its folder in plugins/, all under a name
+ * that starts with hts. A name is alive while its folder here is younger than
+ * HARNESS_STALE_FIXTURE_SECONDS or a process holds its lock: suites also run
+ * from other copies of the tree, whose folders are not here, and a suite may
+ * leave a folder for the root step to make its user for (keep_folder), which
+ * takes a minute. The lock is held while a dead name is cleared, so a run
+ * starting on it waits.
+ */
+function harness_reclaim_sandbox_fixtures($db): void {
+	try {
+		$names = array();
+		foreach ($db->query("SELECT plg_name FROM plg_plugins WHERE plg_name LIKE 'hts%'")->fetchAll(PDO::FETCH_COLUMN) as $plugin) {
+			$names[(string)$plugin] = true;
+		}
+		$tables = $db->query("SELECT relname FROM pg_class WHERE relname LIKE 'sbx\\_hts%' AND relkind IN ('r', 'S')
+			UNION SELECT del_source_table FROM del_deletion_rules WHERE del_source_table LIKE 'sbx\\_hts%'
+			UNION SELECT del_target_table FROM del_deletion_rules WHERE del_target_table LIKE 'sbx\\_hts%'")->fetchAll(PDO::FETCH_COLUMN);
+		foreach ($tables as $table) {
+			if (preg_match('~^sbx_(hts[a-z0-9_]*?)__[a-z0-9_]+$~D', (string)$table, $m)) {
+				$names[$m[1]] = true;
+			}
+		}
+		$plugins = PathHelper::getIncludePath('plugins');
+		foreach (glob($plugins . '/hts*', GLOB_ONLYDIR) ?: array() as $folder) {
+			$names[basename($folder)] = true;
+		}
+		if (!$names) return;
+		require_once(__DIR__ . '/sandbox.php');
+		foreach (array_keys($names) as $name) {
+			$name = (string)$name;
+			if (!preg_match('~^hts[a-z0-9_]*$~D', $name)) continue;
+			$folder = $plugins . '/' . $name;
+			$written = is_dir($folder) ? max((int)@filemtime($folder), (int)@filemtime($folder . '/manifest.json')) : 0;
+			// Only a sandboxed plugin's folder is a fixture's: one with a plugin.json is somebody's plugin.
+			if ($written > time() - HARNESS_STALE_FIXTURE_SECONDS || is_file($folder . '/plugin.json')) continue;
+			$lock = sandbox_name_lock($name, false);
+			if ($lock === null) continue;
+			try {
+				sandbox_clear_fixture_rows($name);
+				if (is_dir($folder)) harness_remove_tree($folder);
+				harness_boot_note("  reclaimed stale sandbox fixture " . $name . " (a killed run's leftover)\n");
+			} finally {
+				flock($lock, LOCK_UN);
+				fclose($lock);
+			}
+		}
+	} catch (\Throwable $e) {
+		harness_boot_note("  WARNING: stale sandbox fixture sweep failed: " . $e->getMessage() . "\n");
 	}
 }
 
@@ -1641,7 +1738,8 @@ function harness_model_class_for_table($table) {
  * model that refuses the delete (a 'prevent' rule, a ceremony a test cannot
  * perform). That is the old behaviour, so nothing a suite could clean before
  * stops being cleaned now — it just says so on the way past. Before it runs,
- * the table's set_value and null rules are applied (harness_apply_reference_rules()).
+ * the rows tied to it go and the table's set_value and null rules are applied
+ * (harness_apply_reference_rules()).
  */
 function harness_register_row($table, $pkey_column, $id) {
 	harness_defer(function () use ($table, $pkey_column, $id) {
@@ -1674,8 +1772,8 @@ function harness_register_row($table, $pkey_column, $id) {
  * rows that point at this one: every set_value and null rule recorded for the
  * table re-points or clears those references first, so a fixture removed by
  * SQL leaves no row naming an id that no longer exists (an event log row
- * still naming a deleted user, say). Cascades are not followed; the
- * referential-integrity gate names what they leave.
+ * still naming a deleted user, say), and rows that go with it when the model
+ * deletes it go here too (a deleted group's members).
  */
 function harness_apply_reference_rules($table, int $id): void {
 	$db = DbConnector::get_instance()->get_db_link();
@@ -1689,18 +1787,19 @@ function harness_apply_reference_rules($table, int $id): void {
 	}
 	// A prevent rule is why the model refused: rows still point at this
 	// fixture. They were made by this run (nothing else knew the fixture), so
-	// they go first, through their own model so their cascades run. A flat
-	// DELETE of the fixture alone would leave them naming an id that no longer
-	// exists.
+	// they go first, and with them the rows permanent_delete() would have taken
+	// (its cascade and permanent_delete rules), all through their own model so their cascades run. A
+	// flat DELETE of the fixture alone would leave them naming an id that no
+	// longer exists.
 	try {
 		$q = $db->prepare("SELECT del_target_table, del_target_column FROM del_deletion_rules
-			WHERE del_source_table = ? AND del_action = 'prevent'");
+			WHERE del_source_table = ? AND del_action IN ('prevent', 'permanent_delete', 'cascade') ORDER BY del_action DESC");
 		$q->execute(array($table));
-		$prevent_rules = $q->fetchAll(PDO::FETCH_ASSOC);
+		$child_rules = $q->fetchAll(PDO::FETCH_ASSOC);
 	} catch (\Throwable $e) {
-		$prevent_rules = array();
+		$child_rules = array();
 	}
-	foreach ($prevent_rules as $rule) {
+	foreach ($child_rules as $rule) {
 		$target = $rule['del_target_table'];
 		$column = $rule['del_target_column'];
 		if (!preg_match('/^[a-z0-9_]+$/', $target . $column)) continue;
@@ -1830,6 +1929,77 @@ function harness_teardown_problem(string $message) {
 	$GLOBALS['__harness']['teardown_problems'][] = $message;
 }
 
+/**
+ * After the teardown, any row still named for this run (harness_fixture_name())
+ * is one the suite forgot to register: a teardown problem, so the suite that
+ * left it fails, with the table and the row named. The next suite's boot
+ * removes the row, so nothing later would say whose it was.
+ */
+function harness_name_own_leaks() {
+	$h = &$GLOBALS['__harness'];
+	if (!in_array($h['meta']['tier'] ?? '', array('db', 'test-db', 'live'), true) || !$h['booted']) return;
+	$look = function ($db) use ($h) {
+		$tables = array_flip($db->query("SELECT tablename FROM pg_tables WHERE schemaname = 'public'")->fetchAll(PDO::FETCH_COLUMN));
+		foreach (harness_named_fixture_families() as $f) {
+			list(, $table, $name_col) = $f;
+			if (!isset($tables[$table])) continue;
+			$q = $db->prepare("SELECT {$name_col} FROM {$table} WHERE {$name_col} LIKE ?");
+			$q->execute(array('HarnessTest %[' . $h['run_token'] . ']%'));
+			foreach ($q->fetchAll(PDO::FETCH_COLUMN) as $name) {
+				harness_teardown_problem("{$table} still holds '{$name}'");
+			}
+		}
+	};
+	// Each database the suite had open: a test-db suite's rows are on the copy.
+	foreach (DbConnector::get_instance()->test_mode_was_used() ? array(false, true) : array(false) as $test) {
+		try {
+			harness_on_database($test, $look);
+		} catch (\Throwable $e) {
+			harness_boot_note('  WARNING: could not look for rows this test left: ' . $e->getMessage() . "\n");
+		}
+	}
+}
+
+/**
+ * Run $fn with the link on the test database ($test) or on the box's own, and
+ * put it back as it was. The steps after a suite's own teardown need it: by
+ * then harness_test_mode() has closed test mode, while what the suite wrote is
+ * on the test database.
+ */
+function harness_on_database(bool $test, callable $fn) {
+	$db = DbConnector::get_instance();
+	$was = $db->in_test_mode();
+	if ($was !== $test) { $test ? $db->set_test_mode() : $db->close_test_mode(); }
+	try {
+		return $fn($db->get_db_link());
+	} finally {
+		if ($was !== $test) { $was ? $db->set_test_mode() : $db->close_test_mode(); }
+	}
+}
+
+/**
+ * Every email a test sends leaves an outbox row; the ones this process wrote
+ * go with the rest of its fixtures, each from the database it was written to.
+ */
+function harness_remove_written_mail() {
+	if (!class_exists('QueuedEmail', false)) return;
+	foreach (QueuedEmail::$written_ids as $where => $written) {
+		if (!$written) continue;
+		$ids = array_keys($written);
+		try {
+			harness_on_database($where === 'test', function ($db) use ($ids) {
+				if (!$db->inTransaction()) {
+					$db->prepare('DELETE FROM equ_queued_emails WHERE equ_queued_email_id IN ('
+						. implode(',', array_fill(0, count($ids), '?')) . ')')->execute($ids);
+				}
+			});
+			QueuedEmail::$written_ids[$where] = array();
+		} catch (\Throwable $e) {
+			harness_teardown_problem("the outbox rows this test wrote were not removed: " . $e->getMessage());
+		}
+	}
+}
+
 /** Run every deferred teardown callable in LIFO order. Safe after an exception.
  *  Catches \Throwable (not just Exception) so a TypeError/Error in one teardown
  *  closure cannot abort the remaining teardowns or escape to the caller — an
@@ -1849,21 +2019,7 @@ function harness_teardown_data() {
 		try { $fn(); } catch (\Throwable $e) { harness_teardown_problem("teardown step failed: " . $e->getMessage() . ""); }
 	}
 	$h['deferred'] = array();
-	// Every email a test sends leaves an outbox row; the ones this process
-	// wrote go with the rest of its fixtures.
-	if (class_exists('QueuedEmail', false) && QueuedEmail::$written_ids) {
-		try {
-			$ids = array_map('intval', array_keys(QueuedEmail::$written_ids));
-			$db = DbConnector::get_instance()->get_db_link();
-			if (!$db->inTransaction()) {
-				$db->prepare('DELETE FROM equ_queued_emails WHERE equ_queued_email_id IN ('
-					. implode(',', array_fill(0, count($ids), '?')) . ')')->execute($ids);
-			}
-			QueuedEmail::$written_ids = array();
-		} catch (\Throwable $e) {
-			harness_teardown_problem("the outbox rows this test wrote were not removed: " . $e->getMessage() . "");
-		}
-	}
+	harness_remove_written_mail();
 }
 
 // ==========================================================================
@@ -1971,7 +2127,8 @@ function harness_test_mode() {
 
 	if (!harness_wants_json() && php_sapi_name() === 'cli') {
 		$name = $db->get_db_link()->query('SELECT current_database()')->fetchColumn();
-		echo "  Test database: $name\n";
+		// On stderr: output here would keep a suite from opening its session.
+		harness_boot_note("  Test database: $name\n");
 	}
 }
 
@@ -2129,6 +2286,7 @@ function harness_finish() {
 	// in harness_shutdown_report() on a crash. Without this call a passing test
 	// leaks every harness_register_* fixture (rows, users, keys) into the dev DB.
 	harness_teardown_data();
+	harness_name_own_leaks();
 	$problems = $h['teardown_problems'] ?? array();
 	if ($problems) {
 		check(false, 'every fixture this test made was removed', count($problems) . ': ' . implode('; ', array_slice($problems, 0, 5)));

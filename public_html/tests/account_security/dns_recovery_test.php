@@ -393,11 +393,17 @@ check($verify->redirect === null && ($verify->data['state'] ?? '') === 'invalid'
 check(dr_wait($plain)->get('drw_state') === 'waiting' && Activation::checkTempCode($reset_code, Activation::PASSWORD_RESET),
 	'and that refusal spends nothing');
 
+// Whoever controls the domain controls where its mail goes: the address is
+// confirmed too, so the account is not left waiting for a mail it cannot get.
+$plain = dr_reload($plain);
+$plain->set('usr_email_is_verified', false);
+$plain->save();
 $old_hash = (string)dr_reload($plain)->get('usr_password');
 $result = dr_set_password($r['url'], 'NewPassword_Plain_1!');
 $plain = dr_reload($plain);
 check($result->error === null && $plain->check_password('NewPassword_Plain_1!') && $plain->get('usr_password') !== $old_hash,
 	'the new password is set', (string)$result->error);
+check((bool)$plain->get('usr_email_is_verified'), 'and the address is confirmed: the DNS record is the proof of it');
 check(dr_wait($plain)->get('drw_state') === 'completed', 'the wait is completed');
 check($plain->get('usr_factor_recovery_until') === null && $plain->get('usr_dns_recovered_until') === null,
 	'an account with no factor is left with no waiver and no brake');

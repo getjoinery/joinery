@@ -2,6 +2,7 @@
 /**
  * admin_marketplace_logic — the marketplace page: catalog, and installs by root request.
  *
+ * @version 1.2 - Install is a POST only: a link to this page installs nothing
  * @version 1.1 - Install queues a root request and the page shows its transcript (specs/package_signing.md WP4)
  */
 function admin_marketplace_logic(array $input): LogicResult {
@@ -13,8 +14,9 @@ function admin_marketplace_logic(array $input): LogicResult {
 
 	$session->set_return();
 
-	// Process the install action before loading display data.
-	if (($input['action'] ?? '') === 'install') {
+	// Process the install action before loading display data. It is a button
+	// (POST): a link is a GET any other site can make the browser follow.
+	if (LibraryFunctions::isFormSubmission() && ($input['action'] ?? '') === 'install') {
 		Access::demand(10, $session);   // installs code
 		return admin_marketplace_handle_install($input, $session);
 	}

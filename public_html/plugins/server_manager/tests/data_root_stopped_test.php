@@ -26,6 +26,7 @@
  *
  * Run: php plugins/server_manager/tests/data_root_stopped_test.php
  *
+ * @version 1.3 - its rows are named by harness_fixture_name(), so another run leaves them alone while this one lives
  * @version 1.2 - the alarms wait only for a machine whose agent is checking in
  * @version 1.1 - reports are stored sanitised, as JobResultProcessor stores them
  * @version 1.0
@@ -61,7 +62,7 @@ section('The incidents');
 $suffix = bin2hex(random_bytes(3));
 $mk_node = function (string $tag, array $fields = array()) use ($suffix): ManagedNode {
 	$n = new ManagedNode(NULL);
-	$n->set('mgn_name', 'HarnessTest stopped ' . $tag . ' ' . $suffix);
+	$n->set('mgn_name', harness_fixture_name('stopped ' . $tag . ' ' . $suffix));
 	$n->set('mgn_slug', 'harnessstopped-' . $tag . '-' . $suffix);
 	$n->set('mgn_host', '192.0.2.62');
 	$n->set('mgn_ssh_user', 'root');
@@ -86,7 +87,7 @@ $agent = array('mgn_agent_public_key' => base64_encode(random_bytes(32)), 'mgn_a
 $host_node = $mk_node('host', array('mgn_uptime_enabled' => true, 'mgn_uptime_last_status' => 'down',
 	'mgn_site_url' => 'https://stopped-host.example') + $agent);
 $mgh = new ManagedHost(NULL);
-$mgh->set('mgh_name', 'HarnessTest stopped host ' . $suffix);
+$mgh->set('mgh_name', harness_fixture_name('stopped host ' . $suffix));
 $mgh->set('mgh_slug', 'harnessstopped-' . $suffix);
 $mgh->set('mgh_host', '192.0.2.62');
 $mgh->set('mgh_mgn_managed_node_id', (int)$host_node->key);

@@ -4,7 +4,7 @@ The platform has a built-in system for collecting information from users. Before
 
 - **Questions** — individual form fields (text, dropdown, radio, checkbox, confirmation)
 - **Surveys** — ordered collections of questions presented on a standalone page
-- **Product Requirements** — questions/surveys collected at purchase time (see [Product Requirements](product_requirements.md))
+- **Product Requirements** — questions asked at purchase time (see [Product Requirements](../plugins/store/docs/product_requirements.md))
 
 ## When to use
 
@@ -13,7 +13,7 @@ The platform has a built-in system for collecting information from users. Before
 | Collect responses on a dedicated page | Survey |
 | Attach questions to a product checkout | Product Requirements |
 | Reuse the same question in multiple surveys or products | Question (shared) |
-| Collect data once per user (e.g. event pre-survey) | Survey via Product Requirement |
+| Ask an event's buyers a survey: before they pay, on the confirmation page, or once it is over | The event's own survey settings (for the first, see [Event surveys](../plugins/store/docs/product_requirements.md#event-surveys)) |
 
 ## Admin UI
 
@@ -97,7 +97,9 @@ A question's rules live in `qst_validate` as a PHP-serialized array. A rule is i
 
 `Question::validate_answers($answer)` returns the string `'valid'` on success, or a human-readable message describing the failure. `Question::output_js_validation($rules)` produces the client-side equivalent for the same question. The two accept the same set of values by design — a rule tightened on one side must be tightened on the other, or a submission the browser allows is refused by the server.
 
-`"0"` is a real answer and satisfies `required`. A checkbox-list answer arrives as an array and is measured as its stored comma-joined form, so `max_length` bounds what is actually persisted.
+A question left blank is valid unless it is required; the other rules judge an answer that was given. `"0"` is a real answer and satisfies `required`. A checkbox-list answer arrives as an array and is measured as its stored comma-joined form, so `max_length` bounds what is actually persisted.
+
+Answers are stored as typed, markup included, so whatever prints one escapes it. `PublicPageBase::disprow()` and `get_answer_readable()` do.
 
 Rules are enforced server-side for every question in the survey, whether or not its field was submitted — a required question cannot be satisfied by omitting it from the post.
 
@@ -106,6 +108,10 @@ Rules are enforced server-side for every question in the survey, whether or not 
 ```php
 // Get one answer
 $answer = SurveyAnswer::get_answer($survey_id, $question_id, $user_id);
+
+// Keep an answer. One person has one answer to a question of a survey, so
+// answering again changes the one already there.
+SurveyAnswer::record($survey_id, $question_id, $user_id, $text);
 
 // Get human-readable answer text (resolves option labels for dropdowns/radios/etc.)
 $readable = $question->get_answer_readable($answer->get('sva_answer'));

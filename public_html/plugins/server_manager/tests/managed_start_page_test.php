@@ -148,5 +148,10 @@ check(strpos($unconfirmed, 'not been confirmed') !== false && strpos($unconfirme
 check(stripos($unconfirmed, 'incorrect') === false, 'and never as a wrong password');
 check(stripos(start_logic_login_refusal('/login?msgtext=too_many_attempts'), 'Too many') === 0, 'too many attempts says so');
 check(stripos(start_logic_login_refusal('/login?retry=1'), 'incorrect') !== false, 'a wrong password still reads as incorrect');
+$_SESSION = array();
+$res = msp_start_call(array('form' => 'login', 'lbx_email' => $member_email, 'lbx_password' => $member_pass, '_csrf_token' => 'gone'));
+check($res->redirect === null && stripos((string)($res->data['error'] ?? ''), 'out of date') !== false && stripos((string)$res->data['error'], 'incorrect') === false,
+	'a form left open too long says it went out of date, not that the password is wrong', var_export($res->data['error'] ?? null, true));
+check(($res->data['values']['lbx_email'] ?? '') === $member_email, 'with the typed email kept');
 
 harness_finish();

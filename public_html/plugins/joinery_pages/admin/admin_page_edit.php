@@ -22,20 +22,21 @@
 	}
 
 	// A chosen version shows its title in the form (a page version holds the
-	// title; its content lives in the page's components). Nothing is saved.
-	if(!empty($_GET['cvn_content_version_id'])){
+	// title; its content lives in the page's components). Nothing is saved until
+	// the form is. The form's address still names the version when it is sent, so
+	// a version is loaded only for a request that is not a save.
+	if(!$_POST && !empty($_GET['cvn_content_version_id'])){
 		ContentVersion::show_in_record($_GET['cvn_content_version_id'], $page, ContentVersion::TYPE_PAGE, NULL, 'pag_title');
 	}
 
-	// Only process form submission if this is a POST request
-	// GET requests (from version loading) should skip form processing
-	if($_POST && !isset($_GET['cvn_content_version_id'])){
+	if($_POST){
 
 		$editable_fields = array('pag_title');
 
 		foreach($editable_fields as $field) {
 			$page->set($field, $_POST[$field]);
 		}
+		AccessFields::applyTier($page, 'pag', $_POST);
 
 		if(!$page->get('pag_link') || Access::permits(10, $session)){
 			if($_POST['pag_link']){
@@ -142,22 +143,7 @@
 	]);
 
 	// Tier Gating
-	require_once(PathHelper::getIncludePath('data/subscription_tiers_class.php'));
-	$tier_options = ['' => 'Public (no tier required)'];
-	$all_tiers = MultiSubscriptionTier::GetAllActive();
-	foreach ($all_tiers as $tier) {
-		$tier_options[$tier->get('sbt_tier_level')] = htmlspecialchars($tier->get('sbt_display_name')) . ' (Level ' . $tier->get('sbt_tier_level') . ')';
-	}
-	$formwriter->dropinput('pag_tier_min_level', 'Minimum Tier Required', [
-		'options' => $tier_options,
-		'helptext' => 'Restrict this page to users with this subscription tier or higher'
-	]);
-
-	$early_access_options = ['' => 'Never (permanent)', '1' => '1 hour', '3' => '3 hours', '12' => '12 hours', '24' => '1 day', '72' => '3 days', '168' => '7 days', '336' => '14 days', '720' => '30 days', '2160' => '90 days'];
-	$formwriter->dropinput('pag_tier_public_after_hours', 'Make public after', [
-		'options' => $early_access_options,
-		'helptext' => 'Automatically remove the tier gate after this delay from publish time'
-	]);
+	AccessFields::drawTier($formwriter, $page, 'pag', 'page');
 
 	$formwriter->submitbutton('btn_submit', 'Submit');
 	$formwriter->end_form();

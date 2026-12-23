@@ -11,6 +11,7 @@
  * the key its object was written under (CloudFileStore::key()), so a reader
  * hands that key back unchanged.
  *
+ * @version 2.5 - a get the bucket answers with 404 throws CloudStorageObjectMissing
  * @version 2.4 - a put removes the versions of its key it replaced, so a remade variant leaves no billed old copy
  * @version 2.3 - a refused call says how many tries it took (S3Signer::failure_text)
  * @version 2.2 - a delete object lock still holds throws with S3Signer::LOCKED as its code
@@ -100,7 +101,7 @@ class CloudStorageS3Driver implements CloudStorageDriver {
 			return S3Signer::get_to_file($this->creds, $this->bucket, $path, $local_path);
 		});
 		if ($r['status'] !== 200) {
-			throw new RuntimeException('S3 get failed for ' . $remote_key . ': ' . self::why($r));
+			throw self::get_failure('get', $remote_key, $r);
 		}
 	}
 
@@ -110,7 +111,7 @@ class CloudStorageS3Driver implements CloudStorageDriver {
 			return S3Signer::get_range_to_file($this->creds, $this->bucket, $path, $local_path, $start, $end);
 		});
 		if ($r['status'] !== 206 && $r['status'] !== 200) {
-			throw new RuntimeException('S3 ranged get failed for ' . $remote_key . ': ' . self::why($r));
+			throw self::get_failure('ranged get', $remote_key, $r);
 		}
 		// A provider that ignores the range answers 200 with the whole object;
 		// the caller asked for the span and is handed the span.
@@ -206,6 +207,12 @@ class CloudStorageS3Driver implements CloudStorageDriver {
 		} catch (S3SignerException $e) {
 			throw new RuntimeException('S3 ' . $what . ' failed for ' . $remote_key . ': ' . $e->getMessage(), 0, $e);
 		}
+	}
+
+	/** What a refused get throws: an absent object apart from everything else. */
+	private static function get_failure(string $what, string $remote_key, array $r): RuntimeException {
+		$message = 'S3 ' . $what . ' failed for ' . $remote_key . ': ' . self::why($r);
+		return (int)$r['status'] === 404 ? new CloudStorageObjectMissing($message) : new RuntimeException($message);
 	}
 
 	private static function why(array $r): string {

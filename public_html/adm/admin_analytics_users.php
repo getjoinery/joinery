@@ -38,7 +38,8 @@ $formwriter->textinput('mintotal', 'Minimum Total', [
 	'value' => $page_vars['mintotal']
 ]);
 $formwriter->checkboxinput('usr_is_disabled', 'Exclude Disabled Users', [
-	'checked' => $page_vars['disabled']
+	'checked' => $page_vars['usrdisabled'],
+	'value' => 1
 ]);
 
 $formwriter->submitbutton('btn_submit', 'Calculate');

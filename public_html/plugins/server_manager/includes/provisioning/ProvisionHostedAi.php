@@ -42,6 +42,8 @@
  * A failure here leaves a WORKING SITE: AI is an add-on, so a failed leg is a
  * note on the node page and an operator alert, never a failed provision.
  *
+ * @version 1.5 - the alert emails are plain text whatever a name or a provider answer holds (EmailSender::sendText())
+ * @version 1.4 - no key is minted for, or pushed to, a server a site copy keeps quiet
  * @version 1.3 - a low TrustedRouter balance is said and emailed, not a failed run
  * @version 1.2 - a suspended bundle site is not minted a key (B16)
  * @version 1.1 - reviewer2's review: a replaced key is retired in two steps (B1, B2); a removal that failed is
@@ -438,10 +440,19 @@ class ProvisionHostedAi {
 	private function advance(HostedAiAccount $account): int {
 		switch ((string)$account->get('hai_state')) {
 			case HostedAiAccount::STATE_PENDING:         return $this->mint_and_push($account);
-			case HostedAiAccount::STATE_KEY_CREATED:     return $this->replace_key($account, 'The key was created but never sent; a fresh one replaces it.');
+			case HostedAiAccount::STATE_KEY_CREATED:     return self::quiet($account) ? 0 : $this->replace_key($account, 'The key was created but never sent; a fresh one replaces it.');
 			case HostedAiAccount::STATE_SETTINGS_PUSHED: return $this->follow_push($account);
 		}
 		return 0;
+	}
+
+	/**
+	 * Whether a site copy keeps this site's server quiet. It refuses the key
+	 * then, so none is minted and no attempt counted until it runs again.
+	 */
+	private static function quiet(HostedAiAccount $account): bool {
+		$node = self::node_of($account);
+		return $node !== null && $node->quiet_in_site_copy();
 	}
 
 	/** pending: the node must be able to take the key before one is minted. */
@@ -453,6 +464,9 @@ class ProvisionHostedAi {
 			} else {
 				$this->note($account, 'This site has no node to send its AI credit key to yet.');
 			}
+			return 0;
+		}
+		if (self::quiet($account)) {
 			return 0;
 		}
 		if (!JobCommandBuilder::has_primitive($node, self::JOB_TYPE)) {
@@ -570,6 +584,9 @@ class ProvisionHostedAi {
 			$account->set('hai_attempts', 0);
 			$account->save();
 			return 1;
+		}
+		if (self::quiet($account)) {
+			return 0;
 		}
 		$attempts = $this->push_attempts($node, $account);
 		if ($attempts >= self::MAX_PUSH_ATTEMPTS) {
@@ -752,7 +769,7 @@ class ProvisionHostedAi {
 			return;
 		}
 		try {
-			EmailSender::quickSend($to, $subject, $body);
+			EmailSender::sendText($to, $subject, $body);
 		} catch (Throwable $e) {
 			error_log('ProvisionHostedAi: alert send failed: ' . $e->getMessage());
 		}

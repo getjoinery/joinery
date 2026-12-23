@@ -21,6 +21,8 @@
  *    whatever library (or none) does the checking;
  *  - who may answer: the four checks in our own code that stand in for an
  *    allow list;
+ *  - an account that may not sign in: the reason, and no session; and which of
+ *    those reasons also stop a passkey's password reset;
  *  - the option JSON each get*Options() method sends, against golden fixtures
  *    in tests/account_security/fixtures/passkey_options/ (rewrite them with
  *    PASSKEY_WRITE_FIXTURES=1 only for a deliberate change);
@@ -30,6 +32,7 @@
  *
  * Run: php tests/run.php db --filter=passkey_ceremony
  *
+ * @version 1.3 - an account that may not sign in is refused at the website's passkey sign-in, in the password form's words
  * @version 1.2
  */
 
@@ -455,6 +458,82 @@ $options = $svc->getStepUpOptions($owner);
 $r = password_reset_2fa_passkey_verify_logic(array('credential' => json_decode(pkt_assert_response($es, $options, $origin, $rp_id, $handle_of($owner)), true)));
 check($r->error !== null && empty($r->data['reset_authorized']), 'a reset ticket naming no first passkey is refused', json_encode(array($r->error, $r->data)));
 unset($_SESSION['pwreset_pk_user_id'], $_SESSION['pwreset_pk_used_cred'], $_SESSION['pwreset_pk_expires']);
+
+// ─────────────────────────────────────────────────────────────────────────────
+section('An account that may not sign in');
+
+harness_set_setting_mem('email_dry_run', '1');
+$held = make_user('PkCerHeld');
+$held_key = new SoftKey(-7);
+$register($held, $held_key);
+// A refused reset counts toward its network's limit: this section has a network of its own.
+$address_before = $_SERVER['REMOTE_ADDR'] ?? null;
+$held_address = '2001:db8:' . dechex(random_int(0x1000, 0xffff)) . '::1';
+$_SERVER['REMOTE_ADDR'] = $held_address;
+harness_defer(function () use ($db, $held, $held_address) {
+	$db->prepare('DELETE FROM act_activation_codes WHERE act_usr_user_id = ?')->execute(array((int)$held->key));
+	$db->prepare('DELETE FROM rql_request_logs WHERE rql_ip_address = ?')->execute(array($held_address));
+});
+/** Set $fields on the held account, everything else as it was. */
+$hold = function (array $fields) use ($held) {
+	$u = new User($held->key, TRUE);
+	foreach ($fields + array('usr_is_disabled' => false, 'usr_is_machine' => false, 'usr_allowed_ips' => null, 'usr_is_activated' => true) as $field => $value) {
+		$u->set($field, $value);
+	}
+	$u->save();
+};
+/** Sign in with the held account's passkey from a signed-out browser: what is thrown, and who is signed in after. */
+$held_sign_in = function () use ($sign_in, $held, $held_key, $session, &$session_ids): array {
+	$_SESSION = array();
+	$err = pkt_throws(function () use ($sign_in, $held, $held_key) { $sign_in($held_key, $held); });
+	$session_ids[] = session_id();
+	return array(preg_replace('/^\w+: /', '', (string)$err), (int)$session->get_user_id());
+};
+/** The first step of a password reset with it. */
+$held_reset = function () use ($held, $held_key, $origin, $rp_id, $handle_of, $session, &$session_ids): array {
+	require_once(PathHelper::getIncludePath('logic/password_reset_passkey_verify_logic.php'));
+	$_SESSION = array();
+	$options = (new PasskeyService())->getAuthenticationOptions();
+	$r = password_reset_passkey_verify_logic(array('credential' => json_decode(pkt_assert_response($held_key, $options, $origin, $rp_id, $handle_of($held)), true)));
+	$session_ids[] = session_id();
+	return array((string)$r->error, (string)($r->data['redirect'] ?? ''), (int)$session->get_user_id());
+};
+
+harness_set_setting_mem('activation_required_login', '1');
+list($err, $who) = $held_sign_in();
+check($err === '' && $who === (int)$held->key, 'fixture: with nothing against it, it signs in', $err);
+$ip_words = ApiAuth::refusalWords('ip_blocked', '', $held_address);
+$held_email = (string)$held->get('usr_email');
+$reasons_held = array(
+	'an email not confirmed, where the site asks for it' => array(array('usr_is_activated' => false), ApiAuth::refusalWords('activation_required', $held_email)),
+	'a disabled account' => array(array('usr_is_disabled' => true), ApiAuth::refusalWords('disabled')),
+	'a machine account' => array(array('usr_is_machine' => true), ApiAuth::refusalWords('machine')),
+	'an address outside the account\'s list' => array(array('usr_allowed_ips' => json_encode(array('198.51.100.7', '2001:db8:77::1'))), $ip_words),
+);
+foreach ($reasons_held as $label => $case) {
+	$hold($case[0]);
+	list($err, $who) = $held_sign_in();
+	check($err === $case[1] && $who === 0, $label . ': the passkey is refused with the reason, and nobody is signed in', $err . ' / user ' . $who);
+	list($err, $to, $who) = $held_reset();
+	if (isset($case[0]['usr_is_activated'])) {
+		check($err === '' && strpos($to, '/password-reset-2?act_code=') === 0 && $who === 0,
+			$label . ': it may still reset the password, and that signs nobody in', $err . ' / ' . ($to !== '' ? 'link' : 'no link') . ' / user ' . $who);
+	} else {
+		check($err === $case[1] && $to === '' && $who === 0, $label . ': nor may it reset the password', $err . ' / user ' . $who);
+	}
+}
+// The password form says the same, word for word.
+require_once(PathHelper::getIncludePath('logic/login_logic.php'));
+$_SESSION = array();
+login_logic(array('msgtext' => 'activation_sent', 'e' => $held_email));
+$said = array_map(function ($m) { return html_entity_decode($m->message, ENT_QUOTES); }, $session->get_messages('/login'));
+check($said === array(ApiAuth::refusalWords('activation_required', $held_email)), 'the password form says the same of an unconfirmed email', json_encode($said));
+$hold(array());
+harness_set_setting_mem('activation_required_login', null);
+list($err, $who) = $held_sign_in();
+check($err === '' && $who === (int)$held->key, 'with the reasons gone it signs in again', $err);
+if ($address_before === null) { unset($_SERVER['REMOTE_ADDR']); } else { $_SERVER['REMOTE_ADDR'] = $address_before; }
+$sign_in_as($owner);
 
 // ─────────────────────────────────────────────────────────────────────────────
 section('Origin forms');

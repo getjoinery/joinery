@@ -23,6 +23,7 @@
  *    change acts only on a subscription of the buyer's own, to a cycle it offers (B12).
  *  - **One Stripe subscription can pay for two lines**: a change finds the item
  *    that bills its own line (StripeHelper::subscription_item_for_line).
+ *  - **A plan change's order** says whether it was paid on Stripe's test side.
  *
  * Every row is made inside one transaction and rolled back.
  */
@@ -34,6 +35,7 @@ harness_boot();
 
 require_once(PathHelper::getIncludePath('plugins/store/logic/change_tier_logic.php'));
 require_once(PathHelper::getIncludePath('plugins/store/logic/billing_logic.php'));
+$_SERVER['REQUEST_METHOD'] = 'POST';   // what is asked of the page here is asked by its buttons
 
 $db = DbConnector::get_instance()->get_db_link();
 $db->beginTransaction();
@@ -158,6 +160,25 @@ check(strpos((string)($bad_version->data['error_message'] ?? ''), 'your own Stri
 	|| strpos((string)($bad_version->data['error_message'] ?? ''), 'Invalid billing option') !== false,
 	'a cycle the page does not offer that line is refused', json_encode($bad_version->data['error_message'] ?? null));
 
+section('The history says when a payment was given back');
+check(billing_payment_status('paid', 12.0, 0.0) === 'paid', 'nothing back: paid');
+check(billing_payment_status('paid', 12.0, 12.0) === 'refunded', 'all of it back: refunded');
+check(billing_payment_status('paid', 12.0, 5.5) === 'partly refunded', 'some of it back: partly refunded');
+check(billing_payment_status('open', 12.0, 0.0) === 'open' && billing_payment_status('void', 0.0, 0.0) === 'void', 'an invoice not paid keeps its own word');
+check(billing_paypal_status('COMPLETED') === 'paid' && billing_paypal_status('PARTIALLY_REFUNDED') === 'partly refunded'
+	&& billing_paypal_status('REFUNDED') === 'refunded' && billing_paypal_status('PENDING') === 'pending', 'PayPal\'s words become the same ones');
+$history = function () { return array_column(billing_logic(array())->data['invoices'], 'status', 'description'); };
+$old_order = new Order(NULL);
+$old_order->set('ord_usr_user_id', $uid);
+$old_order->set('ord_total_cost', 30);
+$old_order->set('ord_status', Order::STATUS_PAID);
+$old_order->set('ord_timestamp', 'now()');
+$old_order->save();
+check(($history()['Order #' . $old_order->key] ?? null) === 'paid', 'an order is listed as paid', json_encode($history()));
+$old_order->set('ord_refund_amount', 30);
+$old_order->save();
+check(($history()['Order #' . $old_order->key] ?? null) === 'refunded', 'and as refunded once its money went back', json_encode($history()));
+
 section('One Stripe subscription paying for two lines: each line finds its own item');
 $sh = (new ReflectionClass('StripeHelper'))->newInstanceWithoutConstructor();
 $sh->test_mode = false;
@@ -224,6 +245,77 @@ $change2->set('ord_total_cost', 5);
 $change2->save();
 $newer_tier = $line_on($change2, $tier_product);
 check($ids_now() === array($newer_tier, $cart_host), 'and after a second change, still the hosting line');
+
+section('The order a plan change makes says which side of Stripe it was paid on');
+/** Stripe, answering what a plan change asks: the price, the subscription, its new price. */
+class TsoStripe implements \Stripe\HttpClient\ClientInterface {
+	public $product = '';
+	public $seen = array();
+	public function request($method, $absUrl, $headers, $params, $hasFile, $apiMode = 'v1') {
+		$path = (string)parse_url($absUrl, PHP_URL_PATH);
+		$this->seen[] = $method . ' ' . $path;
+		$price = array('id' => 'price_' . $this->product, 'object' => 'price', 'product' => $this->product, 'unit_amount' => 700, 'active' => true,
+			'recurring' => array('interval' => 'month', 'trial_period_days' => null));
+		if ($path === '/v1/prices') {
+			$body = array('object' => 'list', 'url' => '/v1/prices', 'has_more' => false, 'data' => array($price));
+		} elseif (strpos($path, '/v1/subscriptions/') === 0) {
+			$body = array('id' => basename($path), 'object' => 'subscription', 'status' => 'active', 'current_period_end' => time() + 30 * 86400,
+				'items' => array('object' => 'list', 'data' => array(array('id' => 'si_tso', 'object' => 'subscription_item', 'price' => $price))));
+		} else {
+			return array(json_encode(array('error' => array('type' => 'invalid_request_error', 'message' => 'not in this test'))), 400, array());
+		}
+		return array(json_encode($body), 200, array());
+	}
+}
+$stripe = new TsoStripe();
+\Stripe\ApiRequestor::setHttpClient($stripe);
+harness_defer(function () { \Stripe\ApiRequestor::setHttpClient(null); });
+// Stand-in keys, not real ones; the prefix is what the helper reads.
+foreach (array('' => 'live', '_test' => 'test') as $end => $side) {
+	harness_set_setting_mem('stripe_api_key' . $end, 'pk_' . $side . '_tso');
+	harness_set_setting_mem('stripe_api_pkey' . $end, 'sk_' . $side . '_tso');
+}
+harness_set_setting_mem('subscription_downgrades_enabled', '1');
+harness_set_setting_mem('debug', '0'); // so the live side can be asked for
+harness_set_setting_mem('subscription_downgrade_timing', 'immediate');
+$above = new SubscriptionTier(NULL);
+$above->set('sbt_tier_level', 960);
+$above->set('sbt_name', 'tso_up_' . $suffix);
+$above->set('sbt_display_name', 'TSO up ' . $suffix);
+$above->set('sbt_is_active', true);
+$above->save();
+$above->load();
+$above_product = $make_product('TSO above', $above->key);
+foreach (array(array($tier_product, 'tier'), array($above_product, 'above')) as list($p, $name)) {
+	$db->exec("UPDATE pro_products SET pro_is_active = true, pro_stripe_product_id = 'prod_tso_{$name}_$suffix', pro_stripe_product_id_test = 'prod_tso_{$name}_$suffix' WHERE pro_product_id = " . (int)$p->key);
+	$v = new ProductVersion(NULL);
+	$v->set('prv_pro_product_id', (int)$p->key);
+	$v->set('prv_version_name', 'TSO ' . $name);
+	$v->set('prv_version_price', 7);
+	$v->set('prv_price_type', 'month');
+	$v->set('prv_status', 1);
+	$v->save();
+}
+foreach (array('test' => true, 'live' => false) as $side => $is_test) {
+	$changer = make_user_row('tsoc' . $side . $suffix);
+	$uid = (int)$changer->key;
+	$_SESSION['usr_user_id'] = $uid;
+	$first = $make_line($tier_product, 'sub_tso_' . $side . '_' . $suffix);
+	$first->set('odi_usr_user_id', $uid);
+	$first->save();
+	$tier->addUser($uid, 'purchase', 'order', (int)$first->get('odi_ord_order_id'));
+	foreach (array('upgrade' => array($above_product, 'above'), 'downgrade' => array($tier_product, 'tier')) as $action => list($to, $name)) {
+		$from = $action === 'upgrade' ? 'tier' : 'above';
+		$stripe->product = 'prod_tso_' . $name . '_' . $suffix;
+		$change = function () use ($action, $to) { return change_tier_logic(array('action' => $action, 'product_id' => (int)$to->key)); };
+		$done = $is_test ? TestMode::on_test_side($change) : TestMode::on_live_side($change);
+		$lines = $db->query('SELECT o.ord_test_mode FROM ord_orders o JOIN odi_order_items i ON i.odi_ord_order_id = o.ord_order_id'
+			. ' WHERE i.odi_usr_user_id = ' . $uid . ' ORDER BY i.odi_order_item_id')->fetchAll(PDO::FETCH_COLUMN);
+		check(empty($done->data['error_message']) && count($lines) === ($action === 'upgrade' ? 2 : 3) && (bool)end($lines) === $is_test,
+			"$action on the $side side: its order is " . ($is_test ? '' : 'not ') . 'a test order',
+			json_encode(array($done->data['error_message'] ?? null, $lines, $stripe->seen)));
+	}
+}
 
 $_SESSION = array();
 $db->rollBack();

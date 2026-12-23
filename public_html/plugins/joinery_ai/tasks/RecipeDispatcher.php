@@ -10,9 +10,10 @@ require_once(PathHelper::getIncludePath('plugins/joinery_ai/includes/RecipeSched
  * Recipe dispatcher — runs every cron tick.
  *
  * Per tick, in order:
- *   1. Reap running — sweep stuck rcr_status='running' rows whose started_time
- *      is older than the runner's wall-clock budget. Mark them 'timeout'.
- *      Without this, a crashed worker would leave its row pinned forever.
+ *   1. Reap running — sweep rcr_status='running' rows that have shown no sign
+ *      of life for longer than a healthy run can go between two of them
+ *      (silenceCeilingSeconds()). Mark them 'timeout'. Without this, a
+ *      crashed worker would leave its row pinned forever.
  *   2. Reap pending — cancel pending rows no worker will ever pick up: the
  *      recipe was deleted or disabled after queueing, or the row has sat
  *      pending far past any healthy dispatch. Without this a jammed queue
@@ -34,6 +35,7 @@ require_once(PathHelper::getIncludePath('plugins/joinery_ai/includes/RecipeSched
  * runs them itself, and a scheduled run would send its fixture mail to a real
  * model and outlive the recipe the suite deletes under it.
  *
+ * @version 1.2.1 - a run that is still judging items is not reaped for its age: its last logged item counts
  * @version 1.2.0 - a test's recipes are never scheduled
  */
 class RecipeDispatcher implements ScheduledTaskInterface {
@@ -41,9 +43,9 @@ class RecipeDispatcher implements ScheduledTaskInterface {
     /** A suite about scheduling itself puts its own recipes in scope. */
     public static $fixtures_in_scope = false;
 
-    /** Reap rows older than this many seconds in 'running'. Should be larger
-     *  than RecipeRunner::WALL_CLOCK_SECONDS (90s) plus a safety margin. */
-    const STUCK_RUN_SECONDS = 600;
+    /** The margin silenceCeilingSeconds() adds to the time a run can spend on
+     *  the model, for its tools, its item selection and a failover. */
+    const STUCK_RUN_MARGIN_SECONDS = 600;
 
     /** Cancel a cron-runnable row still pending after this many seconds. A
      *  healthy run is claimed within a tick or two; an hour means it was never
@@ -62,12 +64,30 @@ class RecipeDispatcher implements ScheduledTaskInterface {
     }
 
     /**
-     * Mark stuck running rows as timed out. A row is "stuck" if its started
-     * time is older than STUCK_RUN_SECONDS — anything past that is almost
-     * certainly a crashed worker.
+     * The longest a healthy run goes without a sign of life, in seconds.
+     *
+     * An agent run has none after its start, but stops itself: it begins no
+     * model call past its wall clock. A pipeline run logs every item it judges,
+     * and an item is at most MAX_VERDICT_ATTEMPTS calls. One ceiling covers
+     * both, with the local per-call timeout (the longest one there is) for each
+     * call, so it follows the settings as ChatAsync::staleCeilingSeconds() does.
+     */
+    public static function silenceCeilingSeconds(): int {
+        $per_call = (int)Globalvars::get_instance()->get_setting('joinery_ai_local_timeout_seconds') ?: 300;
+        return RecipeRunContext::WALL_CLOCK_SECONDS
+            + PipelineRunner::MAX_VERDICT_ATTEMPTS * $per_call
+            + self::STUCK_RUN_MARGIN_SECONDS;
+    }
+
+    /**
+     * Mark stuck running rows as timed out. A row is "stuck" when neither its
+     * start nor the last item it logged is within silenceCeilingSeconds():
+     * a batch of slow items runs for as long as it has items to judge, while
+     * one whose worker died goes quiet.
      */
     private function reapStuckRuns(): int {
         $db = DbConnector::get_instance()->get_db_link();
+        $quiet_since = gmdate('Y-m-d H:i:s', time() - self::silenceCeilingSeconds());
         // The verdict goes in rcr_status_note, not rcr_error: the reaper runs
         // from cron, holds nobody's vault key, and rcr_error is a sealed column
         // on a protected run. This is the platform's own message anyway, not
@@ -77,10 +97,13 @@ class RecipeDispatcher implements ScheduledTaskInterface {
                     rcr_status_note = COALESCE(NULLIF(rcr_status_note,''), 'reaper: worker process did not complete'),
                     rcr_completed_time = NOW() AT TIME ZONE 'UTC'
                 WHERE rcr_status = ?
-                  AND rcr_started_time < (NOW() AT TIME ZONE 'UTC' - INTERVAL '" . self::STUCK_RUN_SECONDS . " seconds')
+                  AND rcr_started_time < ?
+                  AND NOT EXISTS (SELECT 1 FROM aip_recipe_item_log
+                                  WHERE aip_rcr_recipe_run_id = rcr_recipe_run_id
+                                    AND aip_processed_time >= ?)
                   AND rcr_delete_time IS NULL";
         $q = $db->prepare($sql);
-        $q->execute([RecipeRun::STATUS_TIMEOUT, RecipeRun::STATUS_RUNNING]);
+        $q->execute([RecipeRun::STATUS_TIMEOUT, RecipeRun::STATUS_RUNNING, $quiet_since, $quiet_since]);
         return $q->rowCount();
     }
 

@@ -79,8 +79,8 @@
                                 <div class="col-12">
                                     <label for="usr_timezone" class="form-label fw-semibold">Your Timezone</label>
                                     <?php
-                                    $optionvals = Address::get_timezone_drop_array();
                                     $default_timezone = $page_vars['settings']->get_setting('default_timezone');
+                                    $optionvals = Address::get_timezone_drop_array($default_timezone);
                                     ?>
                                     <select name="usr_timezone" id="usr_timezone" class="form-select">
                                         <?php foreach ($optionvals as $val => $label): ?>

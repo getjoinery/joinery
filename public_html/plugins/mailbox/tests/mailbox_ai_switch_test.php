@@ -28,6 +28,7 @@
  *
  * Run: php tests/run.php db --filter=mailbox_ai_switch
  *
+ * @version 1.2 - its rows are named by harness_fixture_name(), so another run leaves them alone while this one lives
  * @version 1.1 - a lowering clears the switch
  * @version 1.0
  */
@@ -77,7 +78,7 @@ function mas_alias(InboundEmailDomain $dom, string $local, int $holder_id, ?stri
 function mas_refusal($job, string $address, int $owner_id): ?string {
 	$recipe = new Recipe(NULL);
 	$recipe->set('rcp_owner_user_id', $owner_id);
-	$recipe->set('rcp_name', 'HarnessTest mas recipe');
+	$recipe->set('rcp_name', harness_fixture_name('mas recipe'));
 	$recipe->set('rcp_pipeline_job', 'email_triage');
 	try {
 		$job->validateConfig(array('mailbox_aliases' => array($address)), $recipe);

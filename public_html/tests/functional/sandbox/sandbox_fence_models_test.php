@@ -239,7 +239,7 @@ try {
 
 	section('Unfenced, the same PHP command line');
 	harness_defer(function () { SandboxRunner::$command_override = null; });
-	$name = 'hts_' . bin2hex(random_bytes(3));
+	$name = sandbox_fixture_name();
 	sandbox_fixture_plugin($manifest, array('name' => $name, 'files' => sbx_fm_files($name)));
 	$run($name, 'Unfenced', false);
 
@@ -252,7 +252,7 @@ try {
 		$ready = function_exists('posix_getpwnam') && posix_getpwnam(SandboxRunner::userFor($fence)) !== false;
 		sandbox_fixture_plugin($manifest, array('name' => $fence, 'files' => sbx_fm_files($fence), 'keep_folder' => !$ready));
 		if (!$ready) {
-			harness_skip('The fenced model layer', 'jpx-' . $fence . ' is not made yet; the root step makes it within a minute of this folder, which is left in place. Run again then.');
+			harness_skip('The fenced model layer', 'jpx-' . $fence . ' is not made yet; the root step makes it within a minute of this folder, and this run waits for it as it ends. Run again then.');
 		} else {
 			$run($fence, 'Fenced', true);
 		}

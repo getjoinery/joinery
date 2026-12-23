@@ -26,27 +26,51 @@ function admin_store_product_mapping_edit_logic(array $input): LogicResult {
 	// versionless products. Values encode the pair: "P:{product}" or
 	// "V:{product}:{version}".
 	$plan_options = array();
+	$plan_label = function (Product $product): string {
+		$tier = $product->get('pro_sbt_subscription_tier_id') ? new SubscriptionTier($product->get('pro_sbt_subscription_tier_id'), TRUE) : null;
+		$tier_name = $tier && $tier->key ? ($tier->get('sbt_display_name') ?: $tier->get('sbt_name')) : '?';
+		return $product->get('pro_name') . ' — ' . $tier_name . ' tier';
+	};
+	$version_label = function (ProductVersion $version): string {
+		return ' (' . $version->get('prv_version_name') . ', ' . ($version->is_subscription() ?: 'one-time') . ')';
+	};
 	$products = new MultiProduct(array('is_active' => true, 'deleted' => false), array('product_id' => 'ASC'));
 	$products->load();
 	foreach ($products as $product) {
 		if (!$product->get('pro_sbt_subscription_tier_id')) {
 			continue;
 		}
-		$tier = new SubscriptionTier($product->get('pro_sbt_subscription_tier_id'), TRUE);
-		$tier_name = $tier->key ? ($tier->get('sbt_display_name') ?: $tier->get('sbt_name')) : '?';
-		$label_base = $product->get('pro_name') . ' — ' . $tier_name . ' tier';
+		$label_base = $plan_label($product);
 
 		$versions = new MultiProductVersion(array('product_id' => $product->key, 'is_active' => true));
 		$versions->load();
 		$has_versions = false;
 		foreach ($versions as $version) {
 			$has_versions = true;
-			$period = $version->is_subscription() ?: 'one-time';
-			$plan_options['V:' . $product->key . ':' . $version->key] =
-				$label_base . ' (' . $version->get('prv_version_name') . ', ' . $period . ')';
+			$plan_options['V:' . $product->key . ':' . $version->key] = $label_base . $version_label($version);
 		}
 		if (!$has_versions) {
 			$plan_options['P:' . $product->key] = $label_base;
+		}
+	}
+
+	// The plan this mapping sells. It is always in the list, whatever became of
+	// it in the shop: left out, the form would show and save the first plan in
+	// its place, and a renewal moves subscribers to what the mapping sells
+	// (MobileBilling::applyProductMapping()).
+	$plan_value = '';
+	if ($mapping->get('msp_pro_product_id')) {
+		$sold = new Product($mapping->get('msp_pro_product_id'), TRUE);
+		$sold_version = $mapping->get('msp_prv_product_version_id')
+			? new ProductVersion($mapping->get('msp_prv_product_version_id'), TRUE) : null;
+		$plan_value = $sold_version
+			? 'V:' . $mapping->get('msp_pro_product_id') . ':' . $mapping->get('msp_prv_product_version_id')
+			: 'P:' . $mapping->get('msp_pro_product_id');
+		if (!isset($plan_options[$plan_value])) {
+			$on_sale = $sold->get('pro_is_active') && !$sold->get('pro_delete_time')
+				&& $sold->get('pro_sbt_subscription_tier_id') && (!$sold_version || $sold_version->get('prv_status'));
+			$plan_options = array($plan_value => $plan_label($sold) . ($sold_version ? $version_label($sold_version) : '')
+				. ($on_sale ? ' (no billing period chosen)' : ' (not active)')) + $plan_options;
 		}
 	}
 
@@ -78,14 +102,6 @@ function admin_store_product_mapping_edit_logic(array $input): LogicResult {
 		$mapping->load();
 
 		return LogicResult::redirect('/plugins/store/admin/admin_store_product_mappings');
-	}
-
-	// Current plan value for the form
-	$plan_value = '';
-	if ($mapping->get('msp_pro_product_id')) {
-		$plan_value = $mapping->get('msp_prv_product_version_id')
-			? 'V:' . $mapping->get('msp_pro_product_id') . ':' . $mapping->get('msp_prv_product_version_id')
-			: 'P:' . $mapping->get('msp_pro_product_id');
 	}
 
 	$page_vars = array();

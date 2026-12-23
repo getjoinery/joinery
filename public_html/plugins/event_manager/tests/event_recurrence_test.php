@@ -78,7 +78,7 @@ class BlindEvent extends Event {
  */
 function rc_make_parent($name, $start_local, array $recurrence, $tz = 'America/New_York') {
 	$event = new Event(NULL);
-	$event->set('evt_name', 'HarnessTest ' . $name . ' ' . bin2hex(random_bytes(3)));
+	$event->set('evt_name', harness_fixture_name($name . ' ' . bin2hex(random_bytes(3))));
 	$event->set('evt_timezone', $tz);
 
 	$start_utc = new DateTime($start_local, new DateTimeZone($tz));
@@ -585,7 +585,7 @@ try {
 		"INSERT INTO evt_events (evt_name, evt_link, evt_parent_event_id, evt_materialized_instance_date)
 		 VALUES (?, ?, ?, ?)"
 	);
-	$ins->execute(array('HarnessTest dup', 'harnesstest-dup-' . bin2hex(random_bytes(4)), $race->key, '2026-03-09'));
+	$ins->execute(array(harness_fixture_name('dup'), 'harnesstest-dup-' . bin2hex(random_bytes(4)), $race->key, '2026-03-09'));
 } catch (PDOException $e) {
 	$dup_refused = (isset($e->errorInfo[0]) && $e->errorInfo[0] === '23505');
 }
@@ -608,8 +608,8 @@ check($again->key == $won->key, 'a repeat materialization returns the existing r
 // by classifying what it caught.
 $escaped = null;
 $dup_model = new Event(NULL);
-$dup_model->set('evt_name', 'HarnessTest dup model');
-$dup_model->set('evt_link', $dup_model->create_url('HarnessTest dup model ' . bin2hex(random_bytes(3))));
+$dup_model->set('evt_name', harness_fixture_name('dup model'));
+$dup_model->set('evt_link', $dup_model->create_url(harness_fixture_name('dup model ' . bin2hex(random_bytes(3)))));
 $dup_model->set('evt_parent_event_id', $race->key);
 $dup_model->set('evt_materialized_instance_date', '2026-03-09');
 try {
@@ -693,7 +693,7 @@ try {
 		"INSERT INTO evt_events (evt_name, evt_link, evt_parent_event_id, evt_materialized_instance_date)
 		 VALUES (?, ?, ?, ?)"
 	);
-	$ins->execute(array('HarnessTest orphan', 'harnesstest-orphan-' . bin2hex(random_bytes(4)), 2147483000, '2026-03-09'));
+	$ins->execute(array(harness_fixture_name('orphan'), 'harnesstest-orphan-' . bin2hex(random_bytes(4)), 2147483000, '2026-03-09'));
 } catch (PDOException $e) {
 	$bad_fk_refused = (isset($e->errorInfo[0]) && $e->errorInfo[0] === '23503');
 }

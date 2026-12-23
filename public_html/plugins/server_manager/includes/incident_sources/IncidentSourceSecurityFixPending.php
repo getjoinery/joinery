@@ -16,7 +16,10 @@
  *     reboot after a kernel fix is a person's choice, and its wait shows on
  *     the node page and the fleet page, not here (warning);
  *   - no check for fixes has passed in three hours on a machine whose hourly
- *     check is on (warning).
+ *     check is on (warning);
+ *   - the checks pass, but for three hours none could refresh every package
+ *     list (warning): a fix the lists do not name is not seen. One refresh that
+ *     failed is nothing: the next hour tries again.
  *
  * A wait runs from when the machine first saw the fix to when it last looked
  * (the report's checked_at), never to when the plane reads the report: a
@@ -34,6 +37,8 @@
  *
  * Clears when a report shows none of these.
  *
+ * @version 1.4 - package lists that could not all be refreshed for three hours are a warning (lists_failing_since): a
+ *                machine that cannot reach a mirror counted no fix waiting
  * @version 1.3 - no "no look has passed" from a report held until this site's next publish: a host_report.sh
  *                commit froze the publishing box's report and raised it falsely three hours later (12-17)
  * @version 1.2 - a wait is measured to the machine's last look, not to the plane's clock: a report sent between
@@ -135,6 +140,20 @@ class IncidentSourceSecurityFixPending implements IncidentSource {
 					'detail'   => array(
 						'What' => $r['check'] === 'failed' && $r['check_error'] !== '' ? 'The last check failed: ' . $r['check_error'] : 'The hourly check has not run one that passed.',
 						'Why'  => 'A fix that is not looked for is not installed at once.',
+						'Look' => self::LOOK,
+					),
+				);
+			}
+			// Measured to the machine's last look, as a wait is.
+			$failing = $r['lists_failing_since'] !== '' ? strtotime($r['lists_failing_since']) : false;
+			if ($failing !== false && $look - $failing > self::STALE_SECONDS) {
+				return array(
+					'title'    => $r['lists_at'] !== '' ? 'The package lists have not all been refreshed since ' . $r['lists_at'] : 'The package lists have never all been fetched',
+					'severity' => IncidentRecord::SEVERITY_WARNING,
+					'detail'   => array(
+						'What' => $r['lists_error'] !== '' ? $r['lists_error'] : 'The report did not say.',
+						'Why'  => 'A fix is found only in lists that are up to date, so the number of fixes waiting may be too low.',
+						'Then' => 'If its network or its DNS is at fault, mend that. If the address named above is gone for good, take that repository out of /etc/apt/sources.list.d.',
 						'Look' => self::LOOK,
 					),
 				);

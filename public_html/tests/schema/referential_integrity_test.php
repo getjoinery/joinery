@@ -25,13 +25,15 @@
  *
  * This file stays a pure read (tier safe promises that). What CLEANS stale
  * strays is harness_cleanup_stale_fixtures(), which every db-tier suite runs
- * at boot, through the models so cascades hold. Fixture users are judged by
- * whether the run that made them is alive: every run holds a lock on its
- * token while it lives, so another run's users in flight are passed over
- * here and reclaimed there the moment that run is dead. A red on users in
- * check 4 is therefore a leak from a run that has ended — a teardown bug
- * worth a human look now. The 'HarnessTest ...' families carry no token and
- * are judged by the two-hour floor there (harness_named_fixture_families()).
+ * at boot, through the models so cascades hold. A fixture user's address and
+ * a 'HarnessTest ...' row's name (harness_fixture_name()) carry the token of
+ * the run that made them, and every run holds a lock on its token while it
+ * lives, so another run's rows in flight are passed over here and reclaimed
+ * there the moment that run is dead. A red on them in check 4 is therefore a
+ * leak from a run that has ended — a teardown bug worth a human look now. A
+ * row that carries no token (a mailbox address part, a hostname, a name
+ * written by hand) is a red here at any age, and goes by the two-hour floor
+ * there.
  */
 require_once(__DIR__ . '/../lib/harness.php');
 require_once(__DIR__ . '/../lib/tree_walk.php');
@@ -204,27 +206,39 @@ if (isset($existing_tables['pkc_passkey_credentials'])) {
 // the list the boot-time reclaim works from). Naming the table and the
 // surviving row turns a leak into a one-line fix instead of an investigation —
 // the alternative is noticing phantom rows in an admin screen weeks later.
-// Tables absent on this install are simply skipped.
+// Tables absent on this install are simply skipped. A row whose name carries
+// the token of a run still alive is that run's, noted and passed over as a
+// user is; any other is read again by its name before it is called a leak.
 $families = harness_named_fixture_families();
+$in_flight = 0;
 foreach ($families as $f) {
 	list(, $table, $column, , $pattern) = $f;
 	if (!isset($existing_tables[$table])) {
 		harness_skip("no leftover fixture rows in $table", 'table not present on this install');
 		continue;
 	}
-	$q = $dblink->prepare("SELECT count(*) FROM {$table} WHERE {$column} LIKE ?");
+	$q = $dblink->prepare("SELECT {$column} FROM {$table} WHERE {$column} LIKE ? ORDER BY 1");
 	$q->execute(array($pattern));
-	$stray = (int)$q->fetchColumn();
-	$detail = '';
-	if ($stray > 0) {
-		$q = $dblink->prepare("SELECT {$column} FROM {$table} WHERE {$column} LIKE ? ORDER BY 1 LIMIT 5");
-		$q->execute(array($pattern));
-		$detail = "$stray row(s): " . implode(', ', $q->fetchAll(PDO::FETCH_COLUMN));
+	$still = $dblink->prepare("SELECT 1 FROM {$table} WHERE {$column} = ? LIMIT 1");
+	$strays = array();
+	foreach ($q->fetchAll(PDO::FETCH_COLUMN) as $name) {
+		if (harness_run_token_live(harness_fixture_name_token($name))) {
+			$in_flight++;
+			continue;
+		}
+		$still->execute(array($name));
+		if ($still->fetchColumn()) {
+			$strays[] = $name;
+		}
 	}
-	check($stray === 0, "no leftover fixture rows in $table", $detail);
+	check(count($strays) === 0, "no leftover fixture rows in $table",
+		count($strays) . ' row(s): ' . implode(', ', array_slice($strays, 0, 5)));
+}
+if ($in_flight > 0) {
+	echo "  NOTE: {$in_flight} named fixture row(s) belong to a run still in progress; not counted\n";
 }
 
-// Every column a suite stamps 'HarnessTest ...' into is on that list. One left
+// Every column a suite stamps a fixture's name into is on that list. One left
 // off is never reclaimed, so each killed run strands its rows for good (it is
 // how 17 backup targets piled up on dev). Users are judged by their address
 // token instead, above.
@@ -235,8 +249,8 @@ $test_files = new RegexIterator(tree_walk(PathHelper::getIncludePath('tests')), 
 $sources = array_merge(iterator_to_array($test_files, false), glob(PathHelper::getIncludePath('plugins') . '/*/tests/{,*/,*/*/}*.php', GLOB_BRACE) ?: array());
 foreach ($sources as $file) {
 	$src = file_get_contents((string)$file);
-	if (strpos($src, 'HarnessTest') === false) continue;
-	preg_match_all("~(?:set\\(\\s*'([a-z]{3}_[a-z_]+)'\\s*,|'([a-z]{3}_[a-z_]+)'\\s*=>)\\s*'HarnessTest~", $src, $m, PREG_SET_ORDER);
+	if (strpos($src, 'HarnessTest') === false && strpos($src, 'harness_fixture_name(') === false) continue;
+	preg_match_all("~(?:set\\(\\s*'([a-z]{3}_[a-z_]+)'\\s*,|'([a-z]{3}_[a-z_]+)'\\s*=>)\\s*(?:'HarnessTest|harness_fixture_name\\()~", $src, $m, PREG_SET_ORDER);
 	foreach ($m as $hit) {
 		$column = $hit[1] !== '' ? $hit[1] : $hit[2];
 		if (strpos($column, 'usr_') === 0 || isset($listed[$column])) continue;

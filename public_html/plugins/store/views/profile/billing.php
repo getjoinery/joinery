@@ -11,6 +11,7 @@ $subscriptions       = $page_vars['subscriptions'];
 $payment_method      = $page_vars['payment_method'];
 $invoices            = $page_vars['invoices'];
 $session             = SessionControl::get_instance();
+$currency            = $settings->get_setting('site_currency');
 
 $page = new PublicPage();
 if (!empty($page_vars['has_stripe']) && !empty($page_vars['stripe_customer_id'])) {
@@ -133,7 +134,7 @@ $page->public_header([
                         <?php // What this buyer pays (a coupon lowers it), not the version's list price.
                         $paid_label = $item->subscription_price_label(); ?>
                         &mdash; <?php echo $paid_label !== '' ? htmlspecialchars($paid_label, ENT_QUOTES, 'UTF-8')
-                            : '$' . number_format($version->get('prv_version_price'), 2) . '/' . htmlspecialchars($version->get('prv_price_type'), ENT_QUOTES, 'UTF-8'); ?>
+                            : CurrencyHelper::money($version->get('prv_version_price'), $currency) . '/' . htmlspecialchars($version->get('prv_price_type'), ENT_QUOTES, 'UTF-8'); ?>
                         <?php endif; ?>
                         <?php if (!$cancelled && $item->subscription_payment_failed()): // an unpaid renewal is not a date to look forward to ?>
                         <div class="alert alert-warning jy-tight">The last payment for this did not go through. Update your payment method above and the payment is tried again.</div>
@@ -164,7 +165,7 @@ $page->public_header([
                     <div class="jy-billing-cycle-opt">
                         <div>
                             <strong><?php echo htmlspecialchars($alt->get('prv_version_name'), ENT_QUOTES, 'UTF-8'); ?></strong>
-                            &mdash; $<?php echo number_format($alt_price, 2); ?>/<?php echo htmlspecialchars($alt_type, ENT_QUOTES, 'UTF-8'); ?>
+                            &mdash; <?php echo CurrencyHelper::money($alt_price, $currency); ?>/<?php echo htmlspecialchars($alt_type, ENT_QUOTES, 'UTF-8'); ?>
                             <?php if ($savings_text): ?>
                             <span class="jy-billing-savings"><?php echo $savings_text; ?></span>
                             <?php endif; ?>
@@ -208,13 +209,13 @@ $page->public_header([
                             <tr>
                                 <td class="jy-nowrap"><?php echo htmlspecialchars($invoice['date'], ENT_QUOTES, 'UTF-8'); ?></td>
                                 <td><?php echo htmlspecialchars($invoice['description'], ENT_QUOTES, 'UTF-8'); ?></td>
-                                <td class="jy-billing-amt">$<?php echo htmlspecialchars($invoice['amount'], ENT_QUOTES, 'UTF-8'); ?></td>
+                                <td class="jy-billing-amt"><?php echo CurrencyHelper::money($invoice['amount'], $invoice['currency']); ?></td>
                                 <td class="text-center">
                                     <?php
                                     $status_class = 'badge-muted';
                                     if ($invoice['status'] === 'paid') $status_class = 'badge-success';
-                                    elseif ($invoice['status'] === 'open') $status_class = 'badge-warning';
-                                    else $status_class = 'badge-error';
+                                    elseif (in_array($invoice['status'], array('open', 'pending'), true)) $status_class = 'badge-warning';
+                                    elseif (!in_array($invoice['status'], array('refunded', 'partly refunded'), true)) $status_class = 'badge-error';
                                     ?>
                                     <span class="badge <?php echo $status_class; ?>">
                                         <?php echo htmlspecialchars(ucfirst($invoice['status']), ENT_QUOTES, 'UTF-8'); ?>

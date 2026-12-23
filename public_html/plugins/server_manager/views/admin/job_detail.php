@@ -6,6 +6,8 @@
  *
  * Shows job output with live polling for running jobs.
  *
+ * @version 1.75 - Security updates: a refresh that missed some package lists says a newer update may be missing
+ * @version 1.74 - highlighted rows, lists and long lines use classes the page has rules for
  * @version 1.73 - php_sandbox is gone; a fence's details are php_sandbox_status alone
  * @version 1.72 - the page is drawn again whenever the job's status changes; Cancel pressed too late says so
  * @version 1.71 - php_sandbox_status and php_sandbox: the state of a machine's PHP fence and what switching it left
@@ -563,10 +565,10 @@ if ($result) {
 					. htmlspecialchars(implode(', ', (array)($result_data['files_read'] ?? []))))
 			. '</small></div><div class="card-body">';
 		if ($covers) {
-			echo '<div class="alert alert-success small py-1">The read reached back to '
+			echo '<div class="alert alert-success small py-2">The read reached back to '
 				. htmlspecialchars((string)$result_data['covered_from']) . ': these counts cover the whole window.</div>';
 		} else {
-			echo '<div class="alert alert-warning small py-1">The read did not reach back to the start of the window'
+			echo '<div class="alert alert-warning small py-2">The read did not reach back to the start of the window'
 				. ($result_data['covered_from'] !== '' ? ' (oldest line read: ' . htmlspecialchars((string)$result_data['covered_from']) . ')' : '')
 				. ': ' . htmlspecialchars((string)($result_data['not_covered'] ?? '')) . '. The counts are a floor.</div>';
 		}
@@ -576,9 +578,9 @@ if ($result) {
 			$count = (int)($m['count'] ?? 0);
 			$sample = '';
 			foreach ((array)($m['samples'] ?? []) as $line) {
-				$sample .= '<div class="text-break">' . htmlspecialchars(SmSecretRedactor::redact((string)$line)) . '</div>';
+				$sample .= '<div class="svm-break">' . htmlspecialchars(SmSecretRedactor::redact((string)$line)) . '</div>';
 			}
-			echo '<tr' . ($count ? ' class="table-warning"' : '') . '><td>' . htmlspecialchars($label) . '</td><td>' . $count
+			echo '<tr' . ($count ? ' class="svm-row-warn"' : '') . '><td>' . htmlspecialchars($label) . '</td><td>' . $count
 				. '</td><td>' . htmlspecialchars((string)($m['first'] ?? '')) . '</td><td>' . htmlspecialchars((string)($m['last'] ?? ''))
 				. '</td><td><small>' . $sample . '</small></td></tr>';
 		}
@@ -611,7 +613,7 @@ if ($result) {
 					$held = $w['holder'] . ($w['fallback'] ? ' (' . $w['fallback'] . ')' : '');
 					$for = is_int($w['open_seconds']) ? gmdate($w['open_seconds'] >= 3600 ? 'G\h i\m' : 'i\m s\s', $w['open_seconds'])
 						: (string)($w['open_seconds'] ?? '');
-					echo '<tr' . ($w['holder'] === VaultAudit::HOLDER_POOL ? ' class="table-warning"' : '') . '>'
+					echo '<tr' . ($w['holder'] === VaultAudit::HOLDER_POOL ? ' class="svm-row-warn"' : '') . '>'
 						. '<td>' . (int)$w['user_id'] . ($w['borrowed'] ? ' <small>(app)</small>' : '') . '</td>'
 						. '<td>' . htmlspecialchars((string)$w['scope']) . '</td>'
 						. '<td>' . htmlspecialchars($w['opened_at'] === null ? 'before these rows' : $vw_when($w['opened_at'])) . '</td>'
@@ -789,7 +791,7 @@ if ($result) {
 			echo '<div class="mb-2">' . htmlspecialchars((string)$result_data['reason']) . '</div>';
 		}
 		if (($result_data['apt_update'] ?? '') === 'failed') {
-			echo '<div class="mb-2 text-warning">The package lists could not be refreshed, so only updates the machine already knew about were considered.</div>';
+			echo '<div class="mb-2 text-warning">Not every package list could be refreshed, so a newer update may be missing.</div>';
 		}
 		if (!empty($result_data['reboot_required'])) {
 			echo '<div class="mb-2 text-warning">An update asks for a reboot. It was not rebooted; the Reboot button on the node page does that.</div>';
@@ -1273,7 +1275,7 @@ if ($result) {
 				} elseif ($bf === 'none') {
 					$packages .= '<br><span class="text-muted">base took no fixes</span>';
 				}
-				echo '<tr' . (empty($c['install_sh']) ? ' class="table-warning"' : '') . '><td><code>' . htmlspecialchars((string)$c['name']) . '</code></td><td>'
+				echo '<tr' . (empty($c['install_sh']) ? ' class="svm-row-warn"' : '') . '><td><code>' . htmlspecialchars((string)$c['name']) . '</code></td><td>'
 					. (!empty($c['install_sh']) ? 'yes' : '<strong>no</strong>') . '</td><td><code>' . htmlspecialchars((string)$c['image']) . '</code></td><td>'
 					. htmlspecialchars((string)$c['state']) . '</td><td class="small">' . $mounts . '</td><td>' . (!empty($c['run_spec']) ? 'yes' : 'no') . '</td><td class="small">' . $packages . '</td></tr>';
 			}
@@ -1593,7 +1595,7 @@ if ($result) {
 						. '<form method="post" action="/admin/server_manager/node_detail?mgn_managed_node_id=' . (int)$job->get('mjb_mgn_managed_node_id') . '" class="jy-inline-form">'
 						. '<input type="hidden" name="action" value="mailbox_status"><input type="hidden" name="domain" value="' . htmlspecialchars($md['domain']) . '">'
 						. SmAdminCsrf::field()
-						. '<button type="submit" class="btn btn-sm btn-outline-secondary py-0 px-2">Check this domain</button></form></td></tr>';
+						. '<button type="submit" class="btn btn-sm btn-outline-secondary py-0">Check this domain</button></form></td></tr>';
 				}
 				echo '</tbody></table>';
 			}
@@ -1755,14 +1757,14 @@ if ($result) {
 				: (string)($result_data['name'] ?? ''))
 			. '</strong> <small class="text-muted">— ' . (!empty($result_data['ran']) ? 'ran to its ok line' : 'did not complete') . '</small></div>';
 		if (!empty($result_data['reclaim'])) {
-			echo '<ul class="list-group list-group-flush">';
-			foreach ((array)$result_data['reclaim'] as $line) { echo '<li class="list-group-item small">' . htmlspecialchars((string)$line) . '</li>'; }
+			echo '<ul class="svm-list">';
+			foreach ((array)$result_data['reclaim'] as $line) { echo '<li class="small">' . htmlspecialchars((string)$line) . '</li>'; }
 			echo '</ul>';
 		}
 		$failures = is_array($result_data['failures'] ?? null) ? $result_data['failures'] : array();
 		if ($failures) {
-			echo '<ul class="list-group list-group-flush">';
-			foreach ($failures as $f) { echo '<li class="list-group-item text-danger small">' . htmlspecialchars((string)$f) . '</li>'; }
+			echo '<ul class="svm-list">';
+			foreach ($failures as $f) { echo '<li class="text-danger small">' . htmlspecialchars((string)$f) . '</li>'; }
 			echo '</ul>';
 		}
 		echo '</div>';
@@ -1879,9 +1881,9 @@ if ($result) {
 			echo '</tbody></table></div>';
 			$idx = (array)($result_data['indexes'] ?? array());
 			if ($idx) {
-				echo '<ul class="list-group list-group-flush small">';
+				echo '<ul class="svm-list small">';
 				foreach ($idx as $i) {
-					echo '<li class="list-group-item"><strong>' . htmlspecialchars((string)($i['name'] ?? '')) . '</strong> '
+					echo '<li><strong>' . htmlspecialchars((string)($i['name'] ?? '')) . '</strong> '
 						. htmlspecialchars((string)($i['definition'] ?? '')) . '</li>';
 				}
 				echo '</ul>';
@@ -1956,7 +1958,7 @@ if ($result) {
 		} else {
 			echo '<table class="table table-sm mb-2"><thead><tr><th>File</th><th>Where</th><th class="text-end">Size</th><th>Changed</th></tr></thead><tbody>';
 			foreach ($files as $f) {
-				echo '<tr><td class="text-break">' . htmlspecialchars((string)$f['path']) . '</td>'
+				echo '<tr><td class="svm-break">' . htmlspecialchars((string)$f['path']) . '</td>'
 					. '<td><small class="text-muted">' . htmlspecialchars($f['root'] === 'data' ? 'data root' : 'site tree') . '</small></td>'
 					. '<td class="text-end">' . htmlspecialchars($fmt($f['bytes'])) . '</td>'
 					. '<td><small>' . htmlspecialchars((string)$f['modified']) . '</small></td></tr>';
@@ -2045,7 +2047,7 @@ $commands = $job->get('mjb_commands');
 $commands_data = is_string($commands) ? json_decode($commands, true) : $commands;
 if ($commands_data && isset($commands_data['steps'])) {
 	echo '<div class="card mb-3"><div class="card-header"><strong>Steps</strong> <small class="text-muted">— progress indicator for job execution</small></div>';
-	echo '<ul class="list-group list-group-flush">';
+	echo '<ul class="svm-list">';
 	// mjb_current_step is the 0-based index of the running (or last-run) step.
 	$raw_current = intval($job->get('mjb_current_step'));
 	$status = $job->get('mjb_status');
@@ -2061,14 +2063,14 @@ if ($commands_data && isset($commands_data['steps'])) {
 			} elseif ($status === 'running') {
 				$icon = '<span class="text-primary me-2 svm-status-icon">&#9654;</span>';
 			} elseif ($status === 'cancelled') {
-				$icon = '<span class="text-secondary me-2 svm-status-icon">&#9633;</span>';
+				$icon = '<span class="text-muted me-2 svm-status-icon">&#9633;</span>';
 			} else {
 				$icon = '<span class="text-muted me-2 svm-status-icon">&#9675;</span>';
 			}
 		} else {
 			$icon = '<span class="text-muted me-2 svm-status-icon">&#9675;</span>';
 		}
-		echo '<li class="list-group-item">' . $icon . htmlspecialchars($step['label']) . ' <small class="text-muted">(' . htmlspecialchars($step['type']) . ')</small></li>';
+		echo '<li>' . $icon . htmlspecialchars($step['label']) . ' <small class="text-muted">(' . htmlspecialchars($step['type']) . ')</small></li>';
 	}
 	echo '</ul></div>';
 }

@@ -13,13 +13,13 @@
  * On success it hands off to the built completion path (/password-reset-2), which
  * sets the new password and fires the credential-event wiring.
  *
+ * @version 1.2 - wrong codes are limited for the account too, whatever networks they come from (SecondFactorCode)
  * @version 1.1
  */
 require_once(__DIR__ . '/../includes/PathHelper.php');
 
 function password_reset_2fa_logic(array $input): LogicResult {
 	require_once(PathHelper::getIncludePath('includes/LogicResult.php'));
-	require_once(PathHelper::getIncludePath('includes/RequestLogger.php'));
 	require_once(PathHelper::getIncludePath('includes/PasswordResetAuthorizers.php'));
 	require_once(PathHelper::getIncludePath('data/users_class.php'));
 
@@ -55,28 +55,21 @@ function password_reset_2fa_logic(array $input): LogicResult {
 
 	// TOTP / backup-code submission (the passkey path is the sessionless actions).
 	if (!empty($_POST) && $req['has_totp']) {
-		// Throttle against the 'password_reset' bucket — the one every failure in
-		// these flows is logged under. This is the brute-force guard on the
-		// independent second factor, so it must count real attempts.
-		if (!RequestLogger::check_attempt_limit('password_reset', 10, 900, false)) {
+		// Counted under 'password_reset', as every failure in these flows is: the
+		// brute-force guard on the independent second factor.
+		$checked = SecondFactorCode::check('reset_after_passkey', $user, $input['totp_code'] ?? '');
+		if ($checked['reason'] === 'limited') {
 			return LogicResult::error('Too many attempts. Please wait a few minutes and try again.');
 		}
-		$submitted = isset($input['totp_code']) ? trim($input['totp_code']) : '';
-		$canonical = strtoupper(preg_replace('/[\s-]+/', '', $submitted));
-		$valid = false;
-		if (preg_match('/^\d{6}$/', $canonical)) {
-			$valid = $user->verify_totp($canonical);
-		} elseif (preg_match('/^[A-Z0-9]{8}$/', $canonical)) {
-			$valid = $user->verify_backup_code($canonical);
+		if ($checked['reason'] === 'limited_account') {
+			return LogicResult::error(SecondFactorCode::ACCOUNT_LIMITED);
 		}
-		if (!$valid) {
-			RequestLogger::log('password_reset', 'passkey_reset_2fa', false, ['user_id' => (int)$uid]);
+		if (!$checked['ok']) {
 			$page_vars['error'] = 'That code did not match. Please try again.';
 			return LogicResult::render($page_vars);
 		}
 		// Passkey + independent second factor both proven — authorize the reset.
 		unset($_SESSION['pwreset_pk_user_id'], $_SESSION['pwreset_pk_used_cred'], $_SESSION['pwreset_pk_expires']);
-		RequestLogger::log('password_reset', 'passkey_reset_2fa', true, ['user_id' => (int)$uid]);
 		return LogicResult::redirect(PasswordResetAuthorizers::issueResetUrl($user));
 	}
 

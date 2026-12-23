@@ -36,7 +36,7 @@
 	$formwriter->textinput('cmt_author_name', 'Commenter Name');
 
 	$formwriter->dropinput('cmt_is_approved', 'Approved', [
-		'options' => ['No' => 0, 'Yes' => 1]
+		'options' => [1 => 'Yes', 0 => 'No']
 	]);
 
 	$formwriter->textbox('cmt_body', 'Comment', [

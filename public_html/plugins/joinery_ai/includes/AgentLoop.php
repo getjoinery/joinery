@@ -23,12 +23,17 @@ require_once(PathHelper::getIncludePath('plugins/joinery_ai/includes/llm/LlmProv
  *
  * Returns an array:
  *   assistant_text, input_tokens, output_tokens, cache_write_tokens,
- *   cache_read_tokens, messages (updated), stop_reason, detail.
+ *   cache_read_tokens, messages (updated), stop_reason, detail,
+ *   provider_exception.
  * stop_reason is one of: end_turn, max_iterations, token_budget, refusal,
- *   tool_errors, or any reason the context's shouldContinue()
+ *   tool_errors, provider_error, or any reason the context's shouldContinue()
  *   returns (cancelled, wall_clock). 'cancelled' also arises mid-stream when the
  *   context's shouldAbort() halts a generation (the provider reports 'aborted',
  *   mapped to cancelled here) — one user-cancel signal, two stopping points.
+ *   'provider_error' is a provider that would not answer: the tokens the turn's
+ *   earlier calls spent travel with the result, detail is what a run records
+ *   (LlmProviderException::recordedError()), and provider_exception is the
+ *   exception itself, for a surface that words the failure its own way.
  */
 class AgentLoop {
 
@@ -116,6 +121,7 @@ class AgentLoop {
         $baseline_in = null;
         $consecutive_tool_errors = 0;
         $assistant_text = '';
+        $provider_exception = null;
         $stop_reason = 'max_iterations';
         $detail = 'iteration budget exhausted at ' . $max_iterations . ' iterations';
 
@@ -168,7 +174,16 @@ class AgentLoop {
             // the request agree about what is running.
             $context->noteActivity('Waiting for ' . self::modelShortLabel($model) . '…'
                 . ($iter > 0 ? ' (step ' . ($iter + 1) . ')' : ''));
-            $response = $resolution->send($params, [$context, 'emitText'], [$context, 'shouldAbort']);
+            try {
+                $response = $resolution->send($params, [$context, 'emitText'], [$context, 'shouldAbort']);
+            } catch (LlmProviderException $e) {
+                // The calls before this one were paid for, so the turn ends with
+                // its totals and does not throw them away.
+                $provider_exception = $e;
+                $stop_reason = 'provider_error';
+                $detail = LlmProviderException::recordedError($e);
+                break;
+            }
             $model = $resolution->modelId();
 
             $usage = $response['usage'] ?? [];
@@ -311,6 +326,7 @@ class AgentLoop {
             'messages'           => $messages,
             'stop_reason'        => $stop_reason,
             'detail'             => $detail,
+            'provider_exception' => $provider_exception,
             // The operative context window: the smaller of the catalog's
             // nominal figure and what the host is actually serving right now.
             // Colors the per-reply context number by how close it is to the

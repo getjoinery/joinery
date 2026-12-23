@@ -21,6 +21,7 @@
  * registration while a slot exists. The Setup tab's ownership row re-verifies
  * them on every check pass — publishing the TXT record is all the user does.
  *
+ * @version 1.12 - enroll() stores receive mode 'relay', whichever way a site enrolls
  * @version 1.11 - autoEnroll() files the new domain's claim through itself, not a fresh client
  * @version 1.10 - refreshCoordinates(): the hourly question; applyCoordinates() keeps the shard a moved slot still
  *                 collects from, and when the coordinates were last asked for
@@ -69,6 +70,10 @@ class FleetClient extends ServiceClient {
 
 		$data = $this->call('fleet_enroll', $keys);
 		$this->applyCoordinates($data);
+		// The slot's row may start disabled. The stored mode says it is on its way
+		// in, not one the owner set aside, so the checks walk the MX to it
+		// (InboundEmailSetupCheck::topology).
+		Setting::put('mailbox_receive_mode', 'relay');
 		// Every already-registered hosted domain gets its ownership challenge
 		// filed now, so the Setup tab's ownership rows carry a publishable
 		// record from the first render.

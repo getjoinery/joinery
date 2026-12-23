@@ -1,5 +1,7 @@
 <?php
 /** @joinery-admin class=config */
+// @version 1.10 - a theme being deleted says so, with its request's state and transcript, and offers no action until it is done
+// @version 1.9 - Sync names the page blocks it could not register, in yellow
 // @version 1.8 - the theme's folder under its name where the two differ
 // @version 1.7 - an In development badge for a theme whose status is development; a theme whose status is deprecated shows the Deprecated badge
 // @version 1.6 - a full-width bar above the list leads to the Marketplace (AdminPage::marketplace_bar)
@@ -24,6 +26,7 @@ $page_vars = process_logic(admin_themes_logic(array_merge($_GET, $_POST)));
 $session = SessionControl::get_instance();
 
 $message = $page_vars['message'];
+$warning = $page_vars['warning'];
 $error = $page_vars['error'];
 // Installing a theme, and the preserve/upgradable flag, write the code tree —
 // only root does that here, so the page shows the queued request's progress
@@ -79,6 +82,10 @@ $page->begin_box(array('altlinks' => $altlinks));
                 <div class="alert alert-success"><?= htmlspecialchars($message) ?></div>
             <?php endif; ?>
             
+            <?php if ($warning): ?>
+                <div class="alert alert-warning"><?= htmlspecialchars($warning) ?></div>
+            <?php endif; ?>
+
             <?php if ($error): ?>
                 <div class="alert alert-danger"><?= htmlspecialchars($error) ?></div>
             <?php endif; ?>
@@ -181,6 +188,20 @@ $page->begin_box(array('altlinks' => $altlinks));
                                 } else {
                                     $status_badge = '<span class="badge bg-secondary">Inactive</span>';
                                 }
+
+                                // Deleted, with its files still here: root has yet to remove
+                                // them, or could not. The request that asks for it is named so
+                                // its transcript can be read, and one that failed can be asked again.
+                                $being_deleted = $theme && $theme->removal_pending();
+                                $removal = $theme && $theme->is_uninstalled() && $files_exist
+                                    ? RootRequest::status($theme->get_remove_request_id()) : null;
+                                if ($removal !== null && ($being_deleted || $removal['state'] === 'failed')) {
+                                    $status_badge .= '<br><small class="text-muted">'
+                                        . ($being_deleted ? 'Files being removed by the host' : 'Its files could not be removed')
+                                        . ' (request ' . $removal['state']
+                                        . ($being_deleted ? '' : ', exit ' . (int)$removal['exit_code'])
+                                        . '; <a href="/admin/admin_themes?removal_request=' . rawurlencode($removal['id']) . '">transcript</a>)</small>';
+                                }
                                 $kind_cell = $is_style
                                     ? '<span title="' . htmlspecialchars($look_help) . '">Styling</span>'
                                     : '<span title="Pages, logic and styling: the whole site. Activate it to use it.">Pages</span>';
@@ -217,7 +238,7 @@ $page->begin_box(array('altlinks' => $altlinks));
                                 // Only a theme the upgrade source publishes has a version a
                                 // deploy would put in place; anything else is nobody's fork
                                 // and has no updates to switch.
-                                $is_shipped = $theme && !$is_system && $files_exist && ThemeManager::getInstance()->isShipped($theme_name);
+                                $is_shipped = $theme && !$is_system && $files_exist && !$being_deleted && ThemeManager::getInstance()->isShipped($theme_name);
                                 if (!$receives_upgrades && ($is_shipped || !$files_exist)) {
                                     $badges[] = '<span class="badge bg-warning" title="' . htmlspecialchars($fork_help) . '">Local fork</span>';
                                     $shipped = is_array($fork_versions) ? (string)($fork_versions[$theme_name] ?? '') : '';
@@ -341,7 +362,8 @@ $page->begin_box(array('altlinks' => $altlinks));
 
                                     // Add delete option for non-system themes with missing files or inactive themes
                                     if (!$is_system && (!$files_exist || (!$is_active && !$is_look))) {
-                                        $actions['Permanently Delete'] = $act('Permanently Delete', 'delete', 'Delete theme "' . $display_name . '"?', 'Delete');
+                                        $actions['Permanently Delete'] = $act('Permanently Delete', 'delete', 'Delete theme "' . $display_name . '"?'
+                                            . ($files_exist ? ' The host removes its files within a few minutes.' : '') . ' This cannot be undone.', 'Delete');
                                     }
                                 }
 
@@ -354,7 +376,9 @@ $page->begin_box(array('altlinks' => $altlinks));
                                     }
                                 }
 
-                                if (!empty($actions)) {
+                                if ($being_deleted) {
+                                    echo '<span class="text-muted">Files being removed</span>';
+                                } elseif (!empty($actions)) {
                                     echo '<div class="dropdown">';
                                     echo '<button class="btn btn-soft-default dropdown-toggle" type="button" data-toggle="dropdown" aria-haspopup="true" aria-expanded="false">Actions</button>';
                                     echo '<div class="dropdown-menu dropdown-menu-end py-0">';
@@ -366,7 +390,7 @@ $page->begin_box(array('altlinks' => $altlinks));
                                 } else {
                                     echo '<span class="text-muted">No actions</span>';
                                 }
-                                if ($action_note !== '') {
+                                if ($action_note !== '' && !$being_deleted) {
                                     echo '<br><small class="text-muted">' . htmlspecialchars($action_note) . '</small>';
                                 }
 

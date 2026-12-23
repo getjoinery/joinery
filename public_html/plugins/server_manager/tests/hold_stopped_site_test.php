@@ -27,6 +27,7 @@
  *
  * Run: php plugins/server_manager/tests/hold_stopped_site_test.php
  *
+ * @version 1.2 - its rows are named by harness_fixture_name(), so another run leaves them alone while this one lives
  * @version 1.1 - a stop that timed out still holds; a hand hold after a start names no one (reviewer2 B1, B2)
  * @version 1.0
  */
@@ -41,7 +42,7 @@ if (session_status() !== PHP_SESSION_ACTIVE) { @session_start(); }
 $suffix = bin2hex(random_bytes(3));
 $mk_node = function (string $tag, array $fields = array()) use ($suffix): ManagedNode {
 	$n = new ManagedNode(NULL);
-	$n->set('mgn_name', 'HarnessTest hold ' . $tag . ' ' . $suffix);
+	$n->set('mgn_name', harness_fixture_name('hold ' . $tag . ' ' . $suffix));
 	$n->set('mgn_slug', 'harnesshold-' . $tag . '-' . $suffix);
 	$n->set('mgn_host', '192.0.2.61');
 	$n->set('mgn_ssh_user', 'root');
@@ -64,7 +65,7 @@ $host_node = $mk_node('host', array(
 	'mgn_agent_primitives' => implode(',', $words),
 ));
 $mgh = new ManagedHost(NULL);
-$mgh->set('mgh_name', 'HarnessTest hold host ' . $suffix);
+$mgh->set('mgh_name', harness_fixture_name('hold host ' . $suffix));
 $mgh->set('mgh_slug', 'harnesshold-' . $suffix);
 $mgh->set('mgh_host', '192.0.2.61');
 $mgh->set('mgh_mgn_managed_node_id', (int)$host_node->key);

@@ -24,9 +24,8 @@ if (isset($_POST['action']) && $_POST['action'] == 'delete') {
 	exit();
 }
 
-// Get filter parameters
-$filter = isset($_GET['filter']) ? $_GET['filter'] : 'all';
-$searchterm = isset($_GET['searchterm']) ? trim($_GET['searchterm']) : '';
+// Searches title and slug
+$searchterm = is_string($_GET['searchterm'] ?? null) ? trim($_GET['searchterm']) : '';
 
 // Pagination
 $numperpage = 25;
@@ -37,6 +36,9 @@ $search_options = array(
 	'deleted' => false,
 	'components_only' => true
 );
+if ($searchterm !== '') {
+	$search_options['any'] = array('title_like' => $searchterm, 'slug_like' => $searchterm);
+}
 
 // Load components
 $contents = new MultiPageContent(

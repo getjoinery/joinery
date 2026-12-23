@@ -28,6 +28,7 @@
  *
  * Run: php tests/run.php db --filter=sandbox_pages
  *
+ * @version 1.4 - its rows are named by harness_fixture_name(), so another run leaves them alone while this one lives
  * @version 1.3 - slots are filled in this run's own lock folder (sandbox_lock_dir())
  * @version 1.2 - its model is a model file; a table section names its own columns (spec sandboxed_plugin_model_files)
  * @version 1.1 - the platform's runner is the fence; a fixture with no plugin user is unavailable, saying why
@@ -314,7 +315,7 @@ try {
 		'permissions' => array('actions' => array('sandbox_page'))));
 	check(count(preg_grep('~sandbox_page~', SandboxCompatibility::problems($m))) === 1,
 		'so a sandboxed plugin cannot ask for it');
-	$machine = make_machine_key((int)$member->key, 'HarnessTest sbx machine', 4);
+	$machine = make_machine_key((int)$member->key, harness_fixture_name('sbx mach'), 4);
 	$res = harness_request('POST', '/api/v1/action/sandbox_page', array(
 		'headers' => array('public-key: ' . $machine['api_key']->get('apk_public_key'), 'secret-key: ' . $machine['secret_key']),
 		'body'    => array('plugin' => $name, 'page' => 'hello', 'section' => 1, 'values' => array('note' => 'by machine')),

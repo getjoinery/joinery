@@ -210,6 +210,7 @@ function admin_product_edit_logic(array $input): LogicResult {
 		foreach($editable_fields as $field) {
 			$product->set($field, $input[$field] ?? null);
 		}
+		AccessFields::applyTier($product, 'pro', $input);
 
 		if(!$product->get('pro_link') || Access::permits(10, $session)){
 			if(!empty($input['pro_link'])){
@@ -254,6 +255,15 @@ function admin_product_edit_logic(array $input): LogicResult {
 		}
 
 		$product->save_requirement_instances($requirement_specs);
+
+		// Saved, but asking for the tier it gives: often a slip, and right for a
+		// shop that gives that tier by hand. One that is not on sale may be set
+		// up in any order.
+		$no_new_buyer = $product->get('pro_is_active') ? TierBilling::noNewBuyerWarning($product) : null;
+		if($no_new_buyer){
+			$session->save_message(new DisplayMessage($no_new_buyer, 'Saved, but no one new can buy it', '~/plugins/store/admin/admin_product~',
+				DisplayMessage::MESSAGE_WARNING, DisplayMessage::MESSAGE_DISPLAY_IN_PAGE));
+		}
 
 		return LogicResult::redirect('/plugins/store/admin/admin_product?pro_product_id='. $product->key);
 	}

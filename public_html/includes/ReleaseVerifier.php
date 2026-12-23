@@ -47,6 +47,8 @@
  * name (ClassAutoloader::restrictToCore()); the four plugin classes it reuses
  * are loaded by path.
  *
+ * @version 1.10 - the release is unpacked and rebuilt in /var/tmp, on disk: /tmp may be memory, with a limit for each account
+ * @version 1.9 - a file or commit that does not unpack is reported with what tar said
  * @version 1.8 - root does not compile the rebuilds: they run as BUILD_ACCOUNT in a directory that account makes
  *                for the run, through GoBinaryPublisher::goBuild() (specs/root_loads_no_plugin_class.md WP8a part 3)
  * @version 1.7 - a core commit the public history rewrote is followed through the signed commit map on public main
@@ -115,10 +117,20 @@ class ReleaseVerifier {
 		$this->out = $out ?: function ($line) { echo $line, "\n"; };
 	}
 
+	/**
+	 * Where a release is unpacked and rebuilt: a few hundred megabytes for one
+	 * run. TMPDIR when the caller set it, otherwise the temporary folder that
+	 * is on disk; /tmp is often memory, where one account may hold only so much.
+	 */
+	private static function workBase(): string {
+		$temp = sys_get_temp_dir();
+		return !getenv('TMPDIR') && is_dir('/var/tmp') && is_writable('/var/tmp') ? '/var/tmp' : $temp;
+	}
+
 	/** Run every check. True when none failed. */
 	public function run() {
 		self::requirePluginClasses();
-		$this->work = sys_get_temp_dir() . '/joinery-verify-' . bin2hex(random_bytes(4));
+		$this->work = self::workBase() . '/joinery-verify-' . bin2hex(random_bytes(4));
 		mkdir($this->work, 0700);
 		// Root's rebuilds compile as another account, which reads the commits
 		// where this process unpacks them: under a tight umask of root's they
@@ -292,7 +304,7 @@ class ReleaseVerifier {
 			exec('tar -xf ' . escapeshellarg($tar) . ' -C ' . escapeshellarg($dir) . ' 2>&1', $o4, $code3);
 		}
 		if ($code3 !== 0) {
-			throw new ReleaseVerifyStop("could not read the {$label} commit {$commit} from {$where}");
+			throw new ReleaseVerifyStop("could not read the {$label} commit {$commit} from {$where}: " . self::said($o4 ?? $o3, $code3));
 		}
 		if ($label === 'core') {
 			$this->c_git = $git;
@@ -646,7 +658,7 @@ class ReleaseVerifier {
 		@mkdir($dir);
 		exec('tar -xzf ' . escapeshellarg($abs) . ' -C ' . escapeshellarg($dir) . ' 2>&1', $o, $code);
 		if ($code !== 0) {
-			return 'it does not unpack';
+			return 'it does not unpack: ' . self::said($o, $code);
 		}
 		$verdict = PackageSignature::verify($dir, $this->work . '/release_verify_keys', array('fresh' => true));
 		if (!$verdict->signed()) {
@@ -748,10 +760,10 @@ class ReleaseVerifier {
 			throw new Exception('this is root, which does not compile, and there is no ' . self::BUILD_ACCOUNT . ' account to compile as');
 		}
 		$made = array();
-		exec(GoBinaryPublisher::asAccount(self::BUILD_ACCOUNT, 'umask 077 && mktemp -d ' . escapeshellarg(sys_get_temp_dir() . '/joinery-verify-build-XXXXXXXX')) . ' 2>&1', $made, $code);
+		exec(GoBinaryPublisher::asAccount(self::BUILD_ACCOUNT, 'umask 077 && mktemp -d ' . escapeshellarg(self::workBase() . '/joinery-verify-build-XXXXXXXX')) . ' 2>&1', $made, $code);
 		$dir = trim((string)end($made));
 		clearstatcache(true, $dir);
-		$st = $code === 0 && preg_match('#^' . preg_quote(sys_get_temp_dir(), '#') . '/joinery-verify-build-[A-Za-z0-9]{8}$#', $dir) ? @lstat($dir) : false;
+		$st = $code === 0 && preg_match('#^' . preg_quote(self::workBase(), '#') . '/joinery-verify-build-[A-Za-z0-9]{8}$#', $dir) ? @lstat($dir) : false;
 		if ($st === false || ($st['mode'] & 0170000) !== 0040000 || $st['uid'] !== (int)$pw['uid'] || ($st['mode'] & 0077) !== 0) {
 			throw new Exception('this is root, which does not compile, and ' . self::BUILD_ACCOUNT . ' could not make a directory to compile in');
 		}
@@ -865,8 +877,18 @@ class ReleaseVerifier {
 	private static function run_cmd($cmd, $what) {
 		exec($cmd . ' 2>&1', $output, $code);
 		if ($code !== 0) {
-			throw new ReleaseVerifyStop("could not {$what}: " . implode(' | ', array_slice($output, -3)));
+			throw new ReleaseVerifyStop("could not {$what}: " . self::said($output, $code));
 		}
+	}
+
+	/** What a failed command said, its first line and its last two: a full disk is not a bad release, and only its words tell. */
+	private static function said(array $output, $code) {
+		$lines = array_values(array_filter(array_map('trim', $output), 'strlen'));
+		if (!$lines) {
+			return "exit {$code}, nothing said";
+		}
+		$shown = count($lines) > 3 ? array_merge(array($lines[0]), array_slice($lines, -2)) : $lines;
+		return mb_substr(implode(' | ', $shown), 0, 500);
 	}
 }
 

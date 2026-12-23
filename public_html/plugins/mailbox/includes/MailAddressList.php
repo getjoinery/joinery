@@ -20,20 +20,28 @@
  * strings (whose commas and angle brackets are text), comments in parentheses,
  * groups ("Team: a@x, b@x;"), encoded words in display names, and a display
  * name that itself contains angle brackets (the last angle-addr is the address,
- * exactly as InboundEmailRouter::parseEmail treats From).
+ * exactly as InboundEmailRouter::parseEmail treats From). Some programs encode
+ * the address along with the name, which RFC 2047 forbids; an entry that shows
+ * no address as written is read again decoded.
  *
+ * @version 1.4 - an entry whose address is itself inside an encoded word is read, not dropped (B445)
+ * @version 1.3 - parse() can hand back the entries that hold no address, for a caller that must not drop one
  * @version 1.2 - every name and address comes out UTF-8: a raw Latin-1 name reads as Windows-1252 (B66)
  * @version 1.1 - an encoded-word name decodes through MailHeaderText, which keeps raw UTF-8 beside it (B30)
  */
 class MailAddressList {
 
 	/**
-	 * Parse an address-list header VALUE (already unfolded) into entries.
+	 * Parse an address-list header VALUE (already unfolded, and as it came:
+	 * decoding first would let a comma inside an encoded name split it) into
+	 * entries.
 	 *
+	 * @param string[]|null $unread filled with the text of each entry that holds no address
 	 * @return array<int, array{name:string,email:string}> in header order,
 	 *         empty entries dropped, addresses de-duplicated case-insensitively.
 	 */
-	public static function parse(string $header): array {
+	public static function parse(string $header, ?array &$unread = null): array {
+		$unread = array();
 		$entries = array();
 		$seen = array();
 		foreach (self::splitTopLevel($header) as $piece) {
@@ -42,15 +50,18 @@ class MailAddressList {
 				continue;
 			}
 			$entry = self::parseEntry($piece);
-			if ($entry === null) {
-				continue;
+			$found = $entry !== null ? array($entry) : self::insideEncodedWord($piece);
+			if (!$found && trim(self::stripComments($piece)) !== '') {
+				$unread[] = MailHeaderText::decode($piece);
 			}
-			$key = strtolower($entry['email']);
-			if (isset($seen[$key])) {
-				continue;
+			foreach ($found as $entry) {
+				$key = strtolower($entry['email']);
+				if (isset($seen[$key])) {
+					continue;
+				}
+				$seen[$key] = true;
+				$entries[] = $entry;
 			}
-			$seen[$key] = true;
-			$entries[] = $entry;
 		}
 		return $entries;
 	}
@@ -245,6 +256,39 @@ class MailAddressList {
 		// Encoded words, raw UTF-8 and an old client's raw Latin-1 all come out UTF-8.
 		$name = MailHeaderText::decode($name);
 		return array('name' => self::cleanName($name), 'email' => MailHeaderText::block($email));
+	}
+
+	/**
+	 * The entries an encoded word hides in a piece that shows no address as
+	 * written: one, name and address encoded together, or a whole list encoded
+	 * as one. Empty unless all of the decoded text is accounted for, so a caller
+	 * that must not drop anything gets such a piece back as it is.
+	 */
+	private static function insideEncodedWord(string $piece): array {
+		$text = MailHeaderText::decode($piece);
+		if ($text === $piece || strpos($text, '@') === false || preg_match('/[\r\n]/', $text)) {
+			return array();
+		}
+		$plain = function (?array $entry): bool {
+			return $entry !== null && preg_match('/^[^\s\x00-\x1f\x7f<>"@,;:()]+@[^\s\x00-\x1f\x7f<>"@,;:()]+$/D', $entry['email']) === 1;
+		};
+		// One address: a comma before it belongs to the name ("Ford, Tom <t@x>").
+		$whole = self::parseEntry($text);
+		if ($plain($whole) && substr_count($text, '@') === 1) {
+			return array($whole);
+		}
+		$entries = array();
+		foreach (self::splitTopLevel($text) as $part) {
+			if (trim($part) === '') {
+				continue;
+			}
+			$entry = self::parseEntry(trim($part));
+			if (!$plain($entry)) {
+				return array();
+			}
+			$entries[] = $entry;
+		}
+		return $entries;
 	}
 
 	/** Remove RFC 5322 comments — parenthesised text outside quoted strings. */

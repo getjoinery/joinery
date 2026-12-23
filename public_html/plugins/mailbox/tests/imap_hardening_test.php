@@ -20,6 +20,10 @@
  * Runs in the test database (harness_test_mode): the fixtures are a domain,
  * mailbox and feed per scenario, all torn down through the domain.
  *
+ * @version 1.3 - a message that left its place while a folder could not be searched is found at its next sight; one without
+ *                a Message-ID is not called gone; a home folder that is not there any more holds nothing (B540)
+ * @version 1.2 - a message is marked gone only when every folder could be searched (B502)
+ * @version 1.1 - what fetchPart() calls gone, and what only out of reach (B485)
  * @version 1.0
  */
 
@@ -65,6 +69,8 @@ class HardeningImapServer implements ImapClient {
 	/** folder => true: the connection drops on any fetch there. */
 	public $disconnectOn = array();
 	public $createFails = array();
+	/** folder => Horde exception code: every search there fails with it. */
+	public $searchFails = array();
 
 	function addFolder($name, $uidvalidity = 1) {
 		$this->folders[$name] = array('uidvalidity' => $uidvalidity, 'messages' => array(), 'omit' => array());
@@ -172,6 +178,9 @@ class HardeningImapServer implements ImapClient {
 
 	/** Header searches (Message-ID) answered from the raw headers; anything else matches nothing. */
 	public function search(string $mailbox, $query = null, array $options = array()): array {
+		if (isset($this->searchFails[$mailbox])) {
+			throw new Horde_Imap_Client_Exception('The search failed.', $this->searchFails[$mailbox]);
+		}
 		$want = null;
 		if ($query instanceof Horde_Imap_Client_Search_Query) {
 			$prop = new ReflectionProperty('Horde_Imap_Client_Search_Query', '_search');
@@ -355,6 +364,9 @@ class ImapHardeningTest {
 		$this->testBodyFetchIsBounded();
 		$this->testFailingFeedBacksOff();
 		$this->testMovedMessagesAreFollowedOrMarkedGone();
+		$this->testMarkedGoneOnlyWhenCertain();
+		$this->testAMoveMissedByTheSearchHealsAtTheNextSight();
+		$this->testGoneIsSaidOnlyWhenCertain();
 		$this->testNamespacedRoleNames();
 		$this->testInternalHostsRefused();
 		$this->testWildcardFolderNameIsNotMistakenForAnother();
@@ -722,6 +734,90 @@ class ImapHardeningTest {
 		$G = $this->row($al, '<gone@x.test>');
 		check($G !== null && $G['iem_delete_time'] === null, 'moved out of reach: the message is kept');
 		check($G !== null && $G['iem_source_gone_time'] !== null, 'and marked gone from the source');
+	}
+
+	private function testMarkedGoneOnlyWhenCertain() {
+		section('B502: a message is marked gone from its source only when every folder could be searched');
+		$fx = $this->syncFixture(array('iia_folders_exclusive' => true)); $al = $fx['alias'];
+		$srv = new HardeningImapServer();
+		$srv->addFolder('INBOX', 100); $srv->addFolder('Kept', 600);
+		$srv->addMessage('INBOX', 1, $this->raw('Moved', '<moved@x.test>', 'the body'));
+		$srv->addMessage('INBOX', 2, $this->raw('Deleted', '<deleted@x.test>'));
+		$this->track($fx['account'], 'INBOX', 'inbox'); $this->track($fx['account'], 'Kept');
+		$this->cycle($fx, $srv, 2);
+		$srv->folders['Kept']['messages'][5] = $srv->folders['INBOX']['messages'][1];
+		unset($srv->folders['INBOX']['messages'][1], $srv->folders['INBOX']['messages'][2]);
+		$ingestor = new ImapIngestor($fx['account'], $srv);
+
+		$srv->searchFails = array('Kept' => Horde_Imap_Client_Exception::DISCONNECT);
+		check(!$ingestor->relocateOrMarkGone('INBOX', 1, '<moved@x.test>') && !$ingestor->relocateOrMarkGone('INBOX', 2, '<deleted@x.test>'),
+			'neither message is found while one folder cannot be searched');
+		$M = $this->row($al, '<moved@x.test>'); $D = $this->row($al, '<deleted@x.test>');
+		check($M['iem_source_gone_time'] === null && $D['iem_source_gone_time'] === null
+			&& $M['iem_imap_folder'] === 'INBOX' && $M['iem_imap_uid'] === null, 'and neither is marked gone, but the place they left is forgotten',
+			json_encode(array($M['iem_imap_folder'], $M['iem_imap_uid'])));
+
+		$srv->searchFails = array();
+		$got = (new ImapIngestor($fx['account'], $srv))->fetchPart('1', 0, null, 'INBOX', '<moved@x.test>');
+		$M = $this->row($al, '<moved@x.test>');
+		check($got['ok'] && $got['content'] === 'the body' && $M['iem_imap_folder'] === 'Kept' && intval($M['iem_imap_uid']) === 5,
+			'the next look at the moved one finds it where it is', json_encode($got));
+		(new ImapIngestor($fx['account'], $srv))->fetchPart('1', 0, null, 'INBOX', '<deleted@x.test>');
+		check($this->row($al, '<deleted@x.test>')['iem_source_gone_time'] !== null, 'and the deleted one is marked, once every folder answered');
+	}
+
+	private function testAMoveMissedByTheSearchHealsAtTheNextSight() {
+		section('B540: a message moved while a folder could not be searched gets its place at the next sight');
+		$fx = $this->syncFixture(array('iia_folders_exclusive' => true, 'iia_supports_qresync' => true)); $al = $fx['alias'];
+		$srv = new HardeningImapServer(); $srv->caps['QRESYNC'] = true;
+		$srv->addFolder('INBOX', 100); $srv->addFolder('Kept', 600);
+		$srv->addMessage('INBOX', 1, $this->raw('Moved', '<late@x.test>', 'the body'));
+		$this->track($fx['account'], 'INBOX', 'inbox'); $this->track($fx['account'], 'Kept');
+		$this->cycle($fx, $srv, 2);
+		$moved = $srv->folders['INBOX']['messages'][1];
+		unset($srv->folders['INBOX']['messages'][1]);
+		$srv->searchFails = array('Kept' => Horde_Imap_Client_Exception::DISCONNECT);
+		(new ImapIngestor($fx['account'], $srv))->relocateOrMarkGone('INBOX', 1, '<late@x.test>');
+		$srv->searchFails = array();
+		$srv->folders['Kept']['messages'][5] = $moved;
+		$this->cycle($fx, $srv, 1);
+		$M = $this->row($al, '<late@x.test>');
+		check($M['iem_imap_folder'] === 'Kept' && intval($M['iem_imap_uid']) === 5 && $M['iem_source_gone_time'] === null,
+			'the poll that sees it in its new folder follows it there', json_encode(array($M['iem_imap_folder'], $M['iem_imap_uid'])));
+	}
+
+	private function testGoneIsSaidOnlyWhenCertain() {
+		section('B485: a part is called gone only when the source answered for every folder');
+		$fx = $this->syncFixture();
+		$srv = new HardeningImapServer();
+		$srv->addFolder('INBOX', 100); $srv->addFolder('Kept', 600);
+		$srv->addMessage('INBOX', 1, $this->raw('Here', '<here@x.test>', 'the body'));
+		$this->track($fx['account'], 'INBOX', 'inbox'); $this->track($fx['account'], 'Kept');
+		$fetch = function (string $part, int $uid, string $mid) use ($fx, $srv): array {
+			return (new ImapIngestor($fx['account'], $srv))->fetchPart($part, $uid, 100, 'INBOX', $mid);
+		};
+		$got = $fetch('1', 1, '<here@x.test>');
+		check($got['ok'] && $got['content'] === 'the body', 'a part that is there is fetched', json_encode($got));
+		$got = $fetch('7', 1, '<here@x.test>');
+		check(!$got['ok'] && !empty($got['gone']), 'a part its message does not have is gone', json_encode($got));
+		$got = $fetch('1', 2, '<nowhere@x.test>');
+		check(!$got['ok'] && !empty($got['gone']), 'so is one whose message is in no folder', json_encode($got));
+		$srv->searchFails = array('Kept' => Horde_Imap_Client_Exception::DISCONNECT);
+		$got = $fetch('1', 2, '<nowhere@x.test>');
+		check(!$got['ok'] && empty($got['gone']), 'not when a folder could not be searched', json_encode($got));
+		$srv->searchFails = array('Kept' => Horde_Imap_Client_Exception::NONEXISTENT);
+		$got = $fetch('1', 2, '<nowhere@x.test>');
+		check(!$got['ok'] && !empty($got['gone']), 'a folder that is not there any more holds nothing', json_encode($got));
+		$srv->searchFails = array('INBOX' => Horde_Imap_Client_Exception::NONEXISTENT);
+		$got = $fetch('1', 2, '<nowhere@x.test>');
+		check(!$got['ok'] && !empty($got['gone']), 'nor does the folder the message was in, once that is not there', json_encode($got));
+		$srv->searchFails = array();
+		$got = $fetch('1', 2, '');
+		check(!$got['ok'] && empty($got['gone']), 'a message without a Message-ID cannot be searched for, so it is not called gone', json_encode($got));
+		$srv->searchFails = array();
+		$srv->disconnectOn = array('INBOX' => true);
+		$got = $fetch('1', 1, '<here@x.test>');
+		check(!$got['ok'] && empty($got['gone']), 'nor when the connection drops', json_encode($got));
 	}
 
 	// ── F16 / F17 / F18 ─────────────────────────────────────────────────────

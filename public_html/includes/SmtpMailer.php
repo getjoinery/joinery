@@ -22,6 +22,10 @@ use PHPMailer\PHPMailer\SMTP;
  * SMTP send (global, connected-account, per-mailbox) is "new SmtpMailer($config),
  * applyMessage($m), send()".
  *
+ * @version 2.8 - the server's refusal of a sign-in is kept (signInRefusal()): PHPMailer reports it as
+ *   "SMTP connect() failed", the same as a server that is not there
+ * @version 2.7 - a mail server named by a bare IPv6 address is connected to (IpAddress::inUrl())
+ * @version 2.6 - this server's own address in numbers is spoken to in the clear, as the name localhost is
  * @version 2.5 - a server that does not answer is given up on after TIMEOUT seconds, not
  *   PHPMailer's 300: a send inside a page request held the page until the proxy gave up (B164)
  * @version 2.4 - the SMTP session keeps the server's reply to DATA, so a send can
@@ -30,15 +34,34 @@ use PHPMailer\PHPMailer\SMTP;
  */
 
 /**
- * PHPMailer's SMTP session, remembering the one reply that matters afterwards.
- * PHPMailer keeps only the LAST reply, and after a send that is QUIT's "221 Bye";
- * the server's answer to DATA — "250 2.0.0 Ok: queued as 4cXYZ" — is the
- * receipt, and PHPMailer reads it exactly once, in recordLastTransactionID().
- * This hooks that moment and keeps the line.
+ * PHPMailer's SMTP session, remembering the two replies that matter afterwards.
+ * PHPMailer keeps only the LAST reply, and after a send that is QUIT's "221 Bye".
+ * The server's answer to DATA — "250 2.0.0 Ok: queued as 4cXYZ" — is the
+ * receipt, and PHPMailer reads it exactly once, in recordLastTransactionID();
+ * its answer to a sign-in it refuses — "535 5.7.8 Username and Password not
+ * accepted" — is gone once authenticate() returns. This hooks both moments and
+ * keeps the lines.
  */
 class SmtpReceiptSession extends SMTP {
     /** @var string|null the server's reply to DATA on the last message, verbatim */
     private $data_reply = null;
+
+    /** @var string|null the server's reply that refused the last sign-in, verbatim */
+    private $sign_in_refusal = null;
+
+    public function authenticate($username, $password, $authtype = null, $OAuth = null) {
+        $this->sign_in_refusal = null;
+        $ok = parent::authenticate($username, $password, $authtype, $OAuth);
+        // A code means the server answered; without one the sign-in was never asked for.
+        if (!$ok && !empty($this->getError()['smtp_code'])) {
+            $this->sign_in_refusal = trim((string)$this->getLastReply()) ?: null;
+        }
+        return $ok;
+    }
+
+    public function getSignInRefusal(): ?string {
+        return $this->sign_in_refusal;
+    }
 
     protected function recordLastTransactionID() {
         $this->data_reply = trim((string)$this->getLastReply()) ?: null;
@@ -89,7 +112,8 @@ class SmtpMailer extends PHPMailer {
         // omit the header entirely (it trims, then emits only a non-empty result).
         $this->XMailer = ' ';
 
-        $this->Host = $config->host ?: '';
+        // PHPMailer takes an IPv6 address only in brackets.
+        $this->Host = IpAddress::inUrl((string)$config->host);
         $this->Port = intval($config->port ?: 25);
 
         // Domain-specific settings (global path supplies these; the per-account
@@ -111,7 +135,12 @@ class SmtpMailer extends PHPMailer {
         // certificate this box will not trust (a private Postfix with a self-signed
         // cert), PHPMailer would upgrade and fail the handshake. The null
         // (auto-detect) path keeps opportunistic TLS.
-        if ($config->encryption === 'none') {
+        //
+        // PHPMailer leaves a server named localhost out of that upgrade. The same
+        // server by its loopback address is the same connection, and no
+        // certificate is ever issued for that address.
+        if ($config->encryption === 'none'
+            || ($config->encryption === null && in_array(trim($this->Host), array('127.0.0.1', '::1', '[::1]'), true))) {
             $this->SMTPAutoTLS = false;
         }
 
@@ -171,6 +200,15 @@ class SmtpMailer extends PHPMailer {
             'id'       => (is_string($id) && $id !== '') ? $id : null,
             'response' => $response,
         );
+    }
+
+    /**
+     * What the server said when it refused the last sign-in ("535 5.7.8 Username
+     * and Password not accepted"), or null when it refused none. ErrorInfo does
+     * not say: it reads "SMTP connect() failed" for a refusal too.
+     */
+    public function signInRefusal(): ?string {
+        return ($this->smtp instanceof SmtpReceiptSession) ? $this->smtp->getSignInRefusal() : null;
     }
 
     /** Map an SmtpConfig encryption keyword to the PHPMailer SMTPSecure constant. */

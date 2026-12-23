@@ -181,6 +181,7 @@ class HostingBuyerNotices {
 			'period_end' => self::day((string)$item->get('odi_subscription_period_end')),
 			'grace_days' => (string)HostedTrialSignals::grace_days(),
 			'shelf_days' => (string)HostedTrialSignals::shelf_days(),
+			'has_backups' => NodeBackupShelf::of_site($provision),
 		);
 
 		if (in_array($state, array(HostedTrial::STATE_TRIAL, HostedTrial::STATE_SUBSCRIBED), true)) {

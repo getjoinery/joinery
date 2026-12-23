@@ -28,6 +28,7 @@
  *
  * Run: php tests/run.php db --filter=promoted_row_repair
  *
+ * @version 1.2 - rows that cannot be repaired do not keep a pass from the ones behind them (B500)
  * @version 1.1 - fixture domain and mailbox carry the harnesstest names the reclaim knows
  * @version 1.0
  */
@@ -312,5 +313,29 @@ check(intval($kept['iem_iia_inbound_imap_account_id']) === (int)$account->key
 	'composer copy adopted the locator — its parts stay fetchable');
 
 check(!PromotedRowRepair::hasWork($uid), 'nothing left owing');
+
+// ---- Rows that cannot be repaired ------------------------------------------
+section('Rows that cannot be repaired do not stand before the others (B500)');
+
+$stranger = $box->generateKeypair();
+$broken = array();
+foreach (array('one', 'two') as $n) {
+	$broken[] = $id = $make_inbound('<broken-' . $n . '-' . $suffix . '@x.example>', 'tk-broken-' . $n . '-' . $suffix, true);
+	$promote($id);
+	$db->prepare('UPDATE iem_inbound_email_messages SET iem_sealed_key = ? WHERE iem_inbound_email_message_id = ?')
+		->execute(array($crypto->sealItemDek(random_bytes(32), $stranger['public']), $id));
+}
+$behind = $make_inbound('<behind-' . $suffix . '@x.example>', 'tk-behind-' . $suffix, true);
+$promote($behind);
+
+$window = vault_fixture_key($kp['secret']);
+check(PromotedRowRepair::drainForUser($uid, $window, 2) === 0, 'a pass of two meets the two that cannot be repaired, and repairs none');
+check(PromotedRowRepair::drainForUser($uid, $window, 2) === 1, 'the next pass reaches the row behind them');
+$row = $read_row($behind);
+check(strpos((string)$row['iem_recipient'], 'v1.aead.') === 0 && !pg_truth($row['iem_reseal_pending'])
+	&& $row['iem_seal_attempt_time'] === null, 'its recipient is sealed, and no try stays noted on it');
+check(count(array_filter($broken, function ($id) use ($read_row, $alias_addr) {
+	return $read_row($id)['iem_recipient'] === $alias_addr;
+})) === 2 && PromotedRowRepair::hasWork($uid), 'the other two keep what they hold, and stay owed');
 
 harness_finish();

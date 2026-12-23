@@ -505,7 +505,6 @@ Career Area
                             <h3 class="widget_title">Product</h3>
                             <div class="menu-all-pages-container">
                                 <ul class="menu">
-                                    <li><a href="https://scrolldaddy.app/page/overview"> Product Overview</a></li>
                                     <li><a href="https://scrolldaddy.app/pricing">Pricing</a></li>     
                                 </ul>
                             </div>

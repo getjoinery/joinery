@@ -30,6 +30,13 @@
  * caller-scoped, since unsealing needs each holder's own unlock window —
  * and mailbox_lowering_receipt_render() is the downgrade's receipt card.
  *
+ * @version 2.20 - the backlog also counts a sealed message with an attachment that is not (B585)
+ * @version 2.19 - a raise's counts include the messages in Trash, which it seals too
+ * @version 2.18 - mailbox_protection_plain_count(): what a mailbox holds in the clear, whatever its level
+ * @version 2.17 - the backlog counts the send attempts recorded before the raise, which seal with the messages
+ *   (mailbox_protection_unsealed_attempts_sql()); the receipt says "mail" of what is left, and the count of sealed
+ *   messages is the server's own (sealed_total)
+ * @version 2.16 - mailbox_protection_unsealed_sql(): the backlog also counts a sealed message whose raw copy is not
  * @version 2.15 - a failed relay read throws instead of reading as not relay-fronted
  * @version 2.14 - "Open mailbox" opens the member reader
  * @version 2.13 - the lowering receipt carries what was changed (data-changes), for the question asked before the move
@@ -400,7 +407,60 @@ function mailbox_protection_first_failure(array $rows): string {
 }
 
 /**
- * Unsealed, live rows on a domain — the backlog a raise must converge.
+ * SQL: a message the seal pass owes work, written once so the pass, the
+ * backlog count and the Setup tab cannot disagree. It is not sealed yet, or it
+ * is while the raw copy it was stored with, or the file of an attachment, is
+ * not. A pending-parse row is neither: the relay sealed it.
+ */
+function mailbox_protection_unsealed_sql(string $tbl): string {
+	return "({$tbl}.iem_pending_parse = false AND ({$tbl}.iem_content_sealed = false OR "
+		. mailbox_protection_plain_raw_sql($tbl) . ' OR ' . mailbox_protection_plain_files_sql($tbl) . "))";
+}
+
+/** SQL: a sealed message with an attachment whose file is not sealed (InboundEmailMessage::sealPlainAttachments()). */
+function mailbox_protection_plain_files_sql(string $tbl): string {
+	return "({$tbl}.iem_content_sealed = true AND EXISTS (
+		SELECT 1 FROM ima_inbound_message_attachments pfa JOIN fil_files pff ON pff.fil_file_id = pfa.ima_fil_file_id
+		 WHERE pfa.ima_iem_inbound_email_message_id = {$tbl}.iem_inbound_email_message_id
+		   AND pfa.ima_is_sealed = false AND pff.fil_content_sealed = false))";
+}
+
+/** SQL: a sealed message whose stored raw copy is not sealed. */
+function mailbox_protection_plain_raw_sql(string $tbl): string {
+	return "({$tbl}.iem_content_sealed = true AND {$tbl}.iem_raw_sealed = false
+		AND ({$tbl}.iem_raw_storage_driver IN ('local', 'cloud') OR COALESCE({$tbl}.iem_raw_message, '') <> ''))";
+}
+
+/**
+ * SQL: FROM and WHERE of the send attempts the seal pass owes work, `t`, on
+ * one domain (the one parameter): recorded while their mailbox was Standard, on
+ * one that is Private, with whom the message went to in the clear
+ * (MailboxSendAttempt::unsealedSql()). An attempt takes the level of its own
+ * mailbox. A Fortress mailbox's go with its messages (MailboxFortressLevel).
+ */
+function mailbox_protection_unsealed_attempts_sql(int $alias_scope_id = 0): string {
+	return "FROM mst_mailbox_send_attempts t
+		 JOIN iea_inbound_email_aliases a ON a.iea_inbound_email_alias_id = t.mst_iea_inbound_email_alias_id
+		 JOIN ied_inbound_email_domains d ON d.ied_inbound_email_domain_id = a.iea_ied_inbound_email_domain_id
+		 WHERE d.ied_inbound_email_domain_id = ?
+		   AND " . MailboxSendAttempt::unsealedSql('t') . "
+		   AND " . InboundEmailAlias::effectiveLevelSql('a', 'd') . " = '" . InboundEmailDomain::LEVEL_PRIVATE . "'"
+		. ($alias_scope_id > 0 ? ' AND a.iea_inbound_email_alias_id = ' . $alias_scope_id : '');
+}
+
+/** The send attempts in the backlog (mailbox_protection_unsealed_attempts_sql()). */
+function mailbox_protection_attempt_backlog_count(int $domain_id, int $alias_scope_id = 0): int {
+	$stmt = DbConnector::get_instance()->get_db_link()->prepare(
+		'SELECT COUNT(*) ' . mailbox_protection_unsealed_attempts_sql($alias_scope_id));
+	$stmt->execute(array($domain_id));
+	return intval($stmt->fetchColumn());
+}
+
+/**
+ * Unsealed rows on a domain — the backlog a raise must converge: messages
+ * (mailbox_protection_unsealed_sql()) and the send attempts recorded before it.
+ * Messages in Trash count: one can be restored, and where Trash is kept for
+ * good its plain copy would be too.
  *
  * Only rows whose MAILBOX seals are counted (specs/mailbox_connect_flow.md
  * § D): a Standard mailbox's plaintext is correct, not backlog, and counting it
@@ -417,12 +477,26 @@ function mailbox_protection_backlog_count(int $domain_id, int $alias_scope_id = 
 		"SELECT COUNT(*) FROM iem_inbound_email_messages m
 		 " . mailbox_protection_posture_join() . "
 		 WHERE m.iem_ied_inbound_email_domain_id = ?
-		   AND m.iem_content_sealed = false AND m.iem_pending_parse = false
-		   AND m.iem_delete_time IS NULL
+		   AND " . mailbox_protection_unsealed_sql('m') . "
 		   -- Private only: Fortress mail moves in its owner's window (MailboxFortressLevel).
 		   AND " . InboundEmailAlias::effectiveLevelSql('a', 'd') . " = '" . InboundEmailDomain::LEVEL_PRIVATE . "'"
 		. mailbox_protection_alias_scope_sql($alias_scope_id, 'm'));
 	$stmt->execute(array($domain_id));
+	return intval($stmt->fetchColumn()) + mailbox_protection_attempt_backlog_count($domain_id, $alias_scope_id);
+}
+
+/**
+ * What one mailbox holds in the clear, whatever its level: the messages and
+ * send attempts a raise would have to seal, Trash included. The backlog above
+ * counts only a mailbox that seals already, so it answers 0 before a raise.
+ */
+function mailbox_protection_plain_count(int $alias_id): int {
+	$stmt = DbConnector::get_instance()->get_db_link()->prepare(
+		'SELECT (SELECT COUNT(*) FROM iem_inbound_email_messages m
+		   WHERE m.iem_iea_inbound_email_alias_id = :alias AND ' . mailbox_protection_unsealed_sql('m') . ')
+		 + (SELECT COUNT(*) FROM mst_mailbox_send_attempts t
+		   WHERE t.mst_iea_inbound_email_alias_id = :alias2 AND ' . MailboxSendAttempt::unsealedSql('t') . ')');
+	$stmt->execute(array(':alias' => $alias_id, ':alias2' => $alias_id));
 	return intval($stmt->fetchColumn());
 }
 
@@ -503,16 +577,17 @@ function mailbox_protection_owner_has_unseal_work(int $user_id): bool {
 	return (bool)$stmt->fetchColumn();
 }
 
-/** Sealed, live rows on a domain — the receipt's "N earlier messages sealed"
- *  fact. Counted from real state so the number stays truthful across resumed
- *  or no-JS sealing runs. */
+/** Sealed rows on a domain, Trash included as in the backlog — the receipt's
+ *  "N earlier messages sealed" fact. Counted from real state so the number stays
+ *  truthful across resumed or no-JS sealing runs. A row the pass still owes work
+ *  is in the backlog, not here. */
 function mailbox_protection_sealed_count(int $domain_id, int $alias_scope_id = 0): int {
 	$db = DbConnector::get_instance()->get_db_link();
 	$stmt = $db->prepare(
-		"SELECT COUNT(*) FROM iem_inbound_email_messages
-		 WHERE iem_ied_inbound_email_domain_id = ?
-		   AND iem_content_sealed = true AND iem_delete_time IS NULL"
-		. mailbox_protection_alias_scope_sql($alias_scope_id));
+		"SELECT COUNT(*) FROM iem_inbound_email_messages m
+		 WHERE m.iem_ied_inbound_email_domain_id = ?
+		   AND m.iem_content_sealed = true AND NOT " . mailbox_protection_unsealed_sql('m')
+		. mailbox_protection_alias_scope_sql($alias_scope_id, 'm'));
 	$stmt->execute(array($domain_id));
 	return intval($stmt->fetchColumn());
 }
@@ -529,7 +604,8 @@ function mailbox_protection_alias_scope_sql(int $alias_scope_id, string $tbl = '
 }
 
 /**
- * Seal one bounded batch of a domain's unsealed rows to each mailbox's
+ * Seal one bounded batch of a domain's unsealed rows, messages and send
+ * attempts, to each mailbox's
  * holder vault — the same per-row work as delivery — driveable from any
  * admin session: sealing uses only the
  * holder's vault PUBLIC key. A row belonging to no mailbox seals to the domain
@@ -540,12 +616,14 @@ function mailbox_protection_alias_scope_sql(int $alias_scope_id, string $tbl = '
  * one would store empty content under a fresh key and mark it done.
  * One ProtectionLevelChange::convergeBatch() pass over MailboxSealConvergence:
  * at most $limit rows and the platform's byte budget.
- * Returns ['sealed' => n, 'remaining' => n].
+ * Returns ['sealed' => rows this pass sealed, 'remaining' => rows left,
+ * 'sealed_total' => the messages sealed by now, which is what the receipt states].
  */
 function mailbox_protection_seal_batch(InboundEmailDomain $domain, int $limit = 200,
 		int $alias_scope_id = 0): array {
 	$pass = ProtectionLevelChange::convergeBatch(new MailboxSealConvergence($domain, $alias_scope_id, $limit));
-	return array('sealed' => $pass['converted'], 'remaining' => $pass['remaining']);
+	return array('sealed' => $pass['converted'], 'remaining' => $pass['remaining'],
+		'sealed_total' => mailbox_protection_sealed_count(intval($domain->key), $alias_scope_id));
 }
 
 /**
@@ -817,8 +895,9 @@ function mailbox_protection_render(array $rows, InboundEmailDomain $domain, arra
  * (the sealed_now marker) or still has a backlog to converge (a resumed run).
  *
  * $state:
- *   backlog        — unsealed live rows right now (0 = receipt immediately)
- *   sealed_total   — sealed live rows right now (the completed-fact count)
+ *   backlog        — unsealed rows right now, messages and send attempts
+ *                    (0 = receipt immediately)
+ *   sealed_total   — sealed rows right now (the completed-fact count)
  *   acting_user_id — for "your unlock" vs naming another holder
  *   editor_url     — this editor page (the no-JS continue form)
  *   alias_scope_id — the ONE mailbox this raise covers, or 0 for the domain
@@ -884,7 +963,7 @@ function mailbox_protection_receipt_render(InboundEmailDomain $domain, array $fa
 
 	if ($backlog > 0) {
 		$seal_dot = 'warn';
-		$seal_fact = 'Sealing earlier messages — ' . $backlog . ' remaining&hellip;';
+		$seal_fact = 'Sealing earlier mail — ' . $backlog . ' remaining&hellip;';
 	} elseif ($sealed_total > 0) {
 		$seal_dot = 'pass';
 		$seal_fact = $sealed_total . ' earlier message' . ($sealed_total === 1 ? '' : 's') . ' sealed';
@@ -913,11 +992,12 @@ function mailbox_protection_receipt_render(InboundEmailDomain $domain, array $fa
 		'remaining' => $backlog,
 		'doneTotal' => $sealed_total,
 		'doneKey'   => 'sealed',
+		'totalKey'  => 'sealed_total',
 		'labels'    => array(
-			'working' => 'Sealing earlier messages — {remaining} remaining…',
+			'working' => 'Sealing earlier mail — {remaining} remaining…',
 			'done'    => '{total} earlier message{s:total} sealed',
 			'none'    => 'No earlier messages needed sealing',
-			'stuck'   => '{remaining} message{s:remaining} could not be sealed yet — tried again within the hour; see the Setup tab.',
+			'stuck'   => '{remaining} item{s:remaining} could not be sealed yet — tried again within the hour; see the Setup tab.',
 			'paused'  => 'Sealing paused — reload this page to resume.',
 		),
 	));

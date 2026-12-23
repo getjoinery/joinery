@@ -22,6 +22,7 @@
  *
  * Run: php tests/run.php test-db --filter=fortress_device_ai
  *
+ * @version 1.7 - its rows are named by harness_fixture_name(), so another run leaves them alone while this one lives
  * @version 1.6 - post-quantum sealing: keys from generateKeypair() (X-Wing), v2 seal prefixes
  * @version 1.5 - an https tailnet name is the person's own network
  * @version 1.4 - the panel's numbers: pendingCount, deviceQueues, lastJudgedOnDevice
@@ -48,7 +49,7 @@ require_once(__DIR__ . '/lib/fortress_fixture.php');
 
 function fdai_recipe(int $owner_id, string $job_id, string $address): Recipe {
 	$recipe = new Recipe(NULL);
-	$recipe->set('rcp_name', 'HarnessTest fdai ' . bin2hex(random_bytes(3)));
+	$recipe->set('rcp_name', harness_fixture_name('fdai ' . bin2hex(random_bytes(3))));
 	$recipe->set('rcp_mode', Recipe::MODE_PIPELINE);
 	$recipe->set('rcp_pipeline_job', $job_id);
 	$recipe->set('rcp_source_config', json_encode(array('mailbox_aliases' => array($address))));

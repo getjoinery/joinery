@@ -14,6 +14,15 @@
  * Stripe/PayPal/App Store/Play webhooks, and the mobile claim actions) are all
  * store-side.
  *
+ * @version 1.9.1 - whether a line's whole price went back is asked of the line (OrderItem::refunded_in_full())
+ * @version 1.9.0 - handleRefund(): a tier bought once goes when its whole price goes back
+ * @version 1.8.0 - settlePlanChange(): a plan moved to another leaves the member at the highest tier they pay for or
+ *                bought once, not always at the new plan's
+ * @version 1.7.0 - a tier bought once, by a one-time product, is still paid for when a plan ends
+ * @version 1.6.0 - noNewBuyerWarning(): why a product that asks for the tier it gives finds no new buyer
+ * @version 1.5.0 - settleTier(): when a plan ends the member keeps the highest tier their other plans pay for, and is
+ *                emailed only when the tier ended or dropped; chosenPlan(): the plan and price a change is to
+ * @version 1.4.1 - an offer whose product is kept for a tier the viewer lacks carries no description
  * @version 1.4.0 - sellsTiers() and tierNotice(), named with tierOffers() in plugin.json (contract tier_offers)
  * @version 1.3.0 - tierOffers(): the offers core's plans page lists (TierOfferRegistry); getUpgradeOptions() is gone; a subscriber is one change-tier acts on (cancelled at period end included)
  * @version 1.2.0 - every reading of 'the user's subscription' here is a tier subscription (grants_tier);
@@ -139,68 +148,237 @@ class TierBilling {
     }
 
     /**
-     * Revoke a user's tier when their tier subscription expires or cancels,
-     * and notify. Called from the Stripe, PayPal and app store paths with the
-     * line that ended: a line whose product grants no tier (hosting, our
-     * services) leaves the user's tier alone.
+     * The product and subscription version a plan change is to: the version named,
+     * which must be an active subscription version of the product. A caller that
+     * names a product alone gets its only one.
+     *
+     * @return array{0:Product, 1:ProductVersion}
      */
-    public static function handleSubscriptionExpired($user_id, $order_item) {
-        if (!self::lineGrantsTier($order_item)) {
+    public static function chosenPlan(array $input): array {
+        $version_id = (int)($input['product_version_id'] ?? 0);
+        $product_id = (int)($input['product_id'] ?? 0);
+        if (!$product_id && $version_id) {
+            // The page's list of plans names the version alone.
+            $named = ProductVersion::GetByColumn('prv_product_version_id', $version_id);
+            $product_id = $named ? (int)$named->get('prv_pro_product_id') : 0;
+        }
+        if (!$product_id) {
+            throw new Exception('Please choose a plan.');
+        }
+        $product = Product::GetByColumn('pro_product_id', $product_id);
+        if (!$product || !$product->get('pro_is_active')) {
+            throw new Exception('The selected plan could not be found. Please try again or contact support.');
+        }
+
+        $versions = array();
+        foreach ($product->get_product_versions() as $version) {
+            if ($version->is_subscription()) {
+                $versions[(int)$version->key] = $version;
+            }
+        }
+        if (!$versions) {
+            throw new Exception('The selected plan does not have any active pricing versions. Please contact support.');
+        }
+        if ($version_id) {
+            if (!isset($versions[$version_id])) {
+                throw new Exception('That price of ' . $product->get('pro_name') . ' is not for sale. Please choose a plan again.');
+            }
+            return array($product, $versions[$version_id]);
+        }
+        if (count($versions) > 1) {
+            throw new Exception($product->get('pro_name') . ' is sold at more than one price. Say which one with product_version_id.');
+        }
+        return array($product, reset($versions));
+    }
+
+    /**
+     * A plan line has ended, or a tier bought once was refunded, and that was
+     * saved: set the member's tier to the highest one they still pay for or
+     * have bought (highestTierStillPaidFor()), or to none when there is none. A
+     * line whose product grants no tier (hosting, our services) changes nothing. A tier an admin gave by hand is not told
+     * apart from a bought one: it goes when the member's plan line ends.
+     *
+     * Every place that marks a plan line ended calls this, itself or through
+     * handleSubscriptionExpired(); a second call finds the tier settled and
+     * changes nothing. The right to it is the caller's: whoever may end the
+     * line, or the provider that did.
+     *
+     * @param string   $reason the change log's reason ('subscription_expired', 'subscription_cancelled', 'refunded')
+     * @param int|null $by     the person who ended it, for the change log
+     * @return array{from:?SubscriptionTier, to:?SubscriptionTier}|null null when the tier stays
+     */
+    public static function settleTier($user_id, $ended_line, string $reason, ?int $by = null): ?array {
+        if (!$user_id || !self::lineGrantsTier($ended_line)) {
+            return null;
+        }
+        $from = SubscriptionTier::GetUserTier($user_id);
+        $to = self::highestTierStillPaidFor((int)$user_id, (int)$ended_line->key, (string)$ended_line->get('odi_stripe_subscription_id'));
+        if (($from ? (int)$from->key : 0) === ($to ? (int)$to->key : 0)) {
+            return null;
+        }
+        SystemBase::rule_checked_write(function () use ($user_id, $ended_line, $reason, $by, $from, $to) {
+            if ($to) {
+                $to->addUser($user_id, $reason, 'order_item', $ended_line->key, $by);
+                return;
+            }
+            SubscriptionTier::removeUserFromAllTiers($user_id);
+            ChangeTracking::logChange(
+                'subscription_tier', null, $user_id, 'tier_removed',
+                $from->get('sbt_tier_level'), null, $reason,
+                'order_item', $ended_line->key, $by
+            );
+        });
+        return array('from' => $from, 'to' => $to);
+    }
+
+    /**
+     * A member's plan line was moved to the plan that grants $plan_tier, up or
+     * down, by them or by its provider: set their tier to that one, or to a
+     * higher one that something else of theirs pays for
+     * (highestTierStillPaidFor()). The right to it is the caller's: the
+     * member's own request, or the provider that moved the plan.
+     *
+     * @param OrderItem $line the line that holds the new plan
+     * @param string    $reference_type what the change log points at ('order', 'order_item'), with $reference_id
+     * @return SubscriptionTier the tier the member holds after it
+     */
+    public static function settlePlanChange($user_id, $line, SubscriptionTier $plan_tier, string $reference_type, $reference_id): SubscriptionTier {
+        $to = self::highestTierStillPaidFor((int)$user_id, (int)$line->key);
+        if (!$to || $plan_tier->get('sbt_tier_level') >= $to->get('sbt_tier_level')) {
+            $to = $plan_tier;
+        }
+        $from = SubscriptionTier::GetUserTier($user_id);
+        if (!$from || (int)$from->key !== (int)$to->key) {
+            // 'subscription_change' is the reason that permits a move in
+            // either direction; 'purchase' would refuse a lower tier.
+            SystemBase::rule_checked_write(function () use ($user_id, $to, $reference_type, $reference_id) {
+                $to->addUser($user_id, 'subscription_change', $reference_type, $reference_id);
+            });
+        }
+        return $to;
+    }
+
+    /**
+     * The highest tier the member's paid lines grant, apart from line
+     * $except_line and every line of Stripe subscription $except_subscription
+     * (one that ended ends all it pays for): their current plans, leaving out
+     * any line a tier change replaced; and what they bought once, which has no
+     * end, unless its price went back whole.
+     */
+    private static function highestTierStillPaidFor(int $user_id, int $except_line, string $except_subscription = ''): ?SubscriptionTier {
+        $highest = null;
+        $lines = new MultiOrderItem(array('user_id' => $user_id, 'odi_status' => OrderItem::STATUS_PAID, 'grants_tier' => true));
+        foreach ($lines as $line) {
+            if (self::boughtOnceAndRefunded($line)) {
+                continue;
+            }
+            $subscription = (string)$line->get('odi_stripe_subscription_id');
+            if ((int)$line->key === $except_line || $line->subscription_has_ended()
+                || ($subscription !== '' && $subscription === $except_subscription)) {
+                continue;
+            }
+            if ($subscription !== '') {
+                $paid_for = array_map(function ($l) { return (int)$l->key; }, StripeHelper::subscription_current_lines($subscription));
+                if (!in_array((int)$line->key, $paid_for, true)) {
+                    continue;
+                }
+            }
+            $product = new Product((int)$line->get('odi_pro_product_id'), TRUE);
+            $tier = SubscriptionTier::GetByColumn('sbt_subscription_tier_id', (int)$product->get('pro_sbt_subscription_tier_id'));
+            if ($tier && (!$highest || $tier->get('sbt_tier_level') > $highest->get('sbt_tier_level'))) {
+                $highest = $tier;
+            }
+        }
+        return $highest;
+    }
+
+    /** Whether $line is a one-time purchase whose whole price has gone back. */
+    private static function boughtOnceAndRefunded($line): bool {
+        return !$line->get('odi_is_subscription') && $line->refunded_in_full();
+    }
+
+    /**
+     * A refund was recorded that may cover $line: when it is a one-time
+     * purchase whose whole price has gone back, the tier it gave goes too
+     * (settleTier()), and the member is told. A member whose tier is another
+     * one than the line's product gives keeps it: this purchase did not give
+     * it. A subscription's tier follows the subscription, not its refunds.
+     *
+     * @param int|null $by the person who made the refund, for the change log
+     */
+    public static function handleRefund($line, ?int $by = null): void {
+        if (!self::lineGrantsTier($line) || !self::boughtOnceAndRefunded($line)) {
             return;
         }
-        $current_tier = SubscriptionTier::GetUserTier($user_id);
-        if ($current_tier) {
-            $old_tier_level = $current_tier->get('sbt_tier_level');
-            SubscriptionTier::removeUserFromAllTiers($user_id);
-
-            ChangeTracking::logChange(
-                'subscription_tier',
-                null,
-                $user_id,
-                'tier_removed',
-                $old_tier_level,
-                null,
-                'subscription_expired'
-            );
-
-            // Send expiration email
-            try {
-                require_once(PathHelper::getIncludePath('includes/EmailSender.php'));
-                require_once(PathHelper::getIncludePath('data/users_class.php'));
-                $user = new User($user_id, TRUE);
-                if ($user->key) {
-                    EmailSender::sendTemplate('subscription_expired', $user->get('usr_email'), [
-                        'recipient' => $user->export_as_array(),
-                        'tier_name' => $current_tier->get('sbt_display_name'),
-                    ]);
-                }
-            } catch (Exception $e) {
-                error_log('Subscription expiration email failed: ' . $e->getMessage());
-            }
-
-            // In-app notification: subscription expired
-            try {
-                require_once(PathHelper::getIncludePath('data/notifications_class.php'));
-                Notification::create_notification(
-                    $user_id,
-                    'subscription',
-                    'Your ' . $current_tier->get('sbt_name') . ' subscription has expired',
-                    'Your subscription tier access has been removed.',
-                    '/pricing',
-                    null
-                );
-            } catch (Exception $e) { /* notification system not available */ }
-
-            // Admin alert: a subscription lapsed.
-            require_once(PathHelper::getIncludePath('includes/SignalBus.php'));
-            SignalBus::dispatch('subscription.expired', array(
-                'user_id'   => $user_id,
-                'tier_id'   => $current_tier->key,
-                'tier_name' => $current_tier->get('sbt_name'),
-            ));
-
-            SubscriptionTier::clearUserCache($user_id);
+        $user_id = (int)$line->get('odi_usr_user_id');
+        $holds = $user_id ? SubscriptionTier::GetUserTier($user_id) : null;
+        $product = new Product((int)$line->get('odi_pro_product_id'), TRUE);
+        if ($holds && (int)$holds->key === (int)$product->get('pro_sbt_subscription_tier_id')) {
+            self::tellTierEnded($user_id, self::settleTier($user_id, $line, 'refunded', $by));
         }
+    }
+
+    /**
+     * A member's tier subscription expired or was cancelled by its provider:
+     * settle their tier (settleTier()) and tell them when it ended or dropped.
+     * Called from the Stripe, PayPal and app store paths with the line that
+     * ended, already saved. A cancel made on this site tells its member
+     * itself, so it calls settleTier().
+     */
+    public static function handleSubscriptionExpired($user_id, $order_item) {
+        self::tellTierEnded($user_id, self::settleTier($user_id, $order_item, 'subscription_expired'));
+    }
+
+    /**
+     * Tell the member and the operator what settleTier() did, when the tier
+     * ended or dropped. Never throws. Apart from settleTier() so a webhook can
+     * settle in the transaction that saves the ended lines, and tell after it.
+     */
+    public static function tellTierEnded($user_id, ?array $change): void {
+        if ($change === null || !$change['from']
+            || ($change['to'] && $change['to']->get('sbt_tier_level') >= $change['from']->get('sbt_tier_level'))) {
+            return;
+        }
+        $was = $change['from'];
+        $now = $change['to'];
+
+        try {
+            $user = new User($user_id, TRUE);
+            if ($user->key && $now) {
+                EmailSender::sendTemplate('subscription_downgraded', $user->get('usr_email'), [
+                    'recipient' => $user->export_as_array(),
+                    'tier_name' => $now->get('sbt_display_name'),
+                    'previous_tier_name' => $was->get('sbt_display_name'),
+                    'effective_date' => 'Immediately',
+                ]);
+            } elseif ($user->key) {
+                EmailSender::sendTemplate('subscription_expired', $user->get('usr_email'), [
+                    'recipient' => $user->export_as_array(),
+                    'tier_name' => $was->get('sbt_display_name'),
+                ]);
+            }
+        } catch (Throwable $e) {
+            error_log('Subscription expiration email failed: ' . $e->getMessage());
+        }
+
+        // In-app notification: subscription expired
+        try {
+            Notification::create_notification(
+                $user_id,
+                'subscription',
+                'Your ' . $was->get('sbt_name') . ' subscription has expired',
+                $now ? 'Your plan is ' . $now->get('sbt_name') . '.' : 'Your subscription tier access has been removed.',
+                '/pricing',
+                null
+            );
+        } catch (Throwable $e) { /* notification system not available */ }
+
+        // Admin alert: a subscription lapsed.
+        SignalBus::dispatch('subscription.expired', array(
+            'user_id'   => $user_id,
+            'tier_id'   => $was->key,
+            'tier_name' => $was->get('sbt_name'),
+        ));
     }
 
     /**
@@ -273,7 +451,7 @@ class TierBilling {
             $offers[] = array(
                 'name'          => (string)$product->get('pro_name'),
                 'summary'       => (string)$product->get('pro_short_description'),
-                'description'   => (string)$product->get('pro_description'),
+                'description'   => PublicRows::heldBack($product, SessionControl::get_instance())['tier_locked'] ? '' : (string)$product->get('pro_description'),
                 'price'         => (string)$product->get_readable_price($version->key),
                 'period_suffix' => (string)$version->price_period_suffix(),
                 'url'           => $url,
@@ -281,6 +459,58 @@ class TierBilling {
             );
         }
         return $offers;
+    }
+
+    /**
+     * Why a product that asks its buyers for a tier finds no new buyer, or null
+     * when it does. A warning, not a refusal: a shop may give that tier by hand.
+     *
+     * The page of a product with a Minimum Tier Required sells only to people
+     * who have that tier. When the product itself gives that tier, or a higher
+     * one, someone new can get there only through another product on sale. So
+     * this works out how high a person with no tier can buy their way without
+     * this product. An upgrade sold to the holders of a lower tier passes, as
+     * long as the lower tier is on sale.
+     */
+    public static function noNewBuyerWarning(Product $product): ?string {
+        $needs = (int)$product->get('pro_tier_min_level');
+        $tier_id = (int)$product->get('pro_sbt_subscription_tier_id');
+        $gives = $tier_id ? (int)(new SubscriptionTier($tier_id, TRUE))->get('sbt_tier_level') : 0;
+        if ($needs <= 0 || $gives < $needs) {
+            return null;
+        }
+
+        $name = 'level ' . $needs;
+        $others = array();
+        foreach (MultiSubscriptionTier::GetAllActive() as $tier) {
+            $level = (int)$tier->get('sbt_tier_level');
+            if ($level === $needs) {
+                $name = '"' . $tier->get('sbt_display_name') . '"';
+            }
+            foreach (new MultiProduct(array('pro_sbt_subscription_tier_id' => $tier->key, 'is_active' => true, 'deleted' => false)) as $other) {
+                if ((int)$other->key !== (int)$product->key) {
+                    $others[] = array('needs' => (int)$other->get('pro_tier_min_level'), 'gives' => $level);
+                }
+            }
+        }
+
+        // Each tier bought may open the next product.
+        $reached = 0;
+        do {
+            $before = $reached;
+            foreach ($others as $other) {
+                if ($other['needs'] <= $reached) {
+                    $reached = max($reached, $other['gives']);
+                }
+            }
+        } while ($reached > $before);
+        if ($reached >= $needs) {
+            return null;
+        }
+
+        return 'Minimum Tier Required asks buyers to have the ' . $name . ' tier already, and no other product on sale gives it '
+            . 'to someone without it. Only people you gave the tier by hand can buy this. To sell it to everyone, set Minimum Tier '
+            . 'Required to "No tier required".';
     }
 
     /**

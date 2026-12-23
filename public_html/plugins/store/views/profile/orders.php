@@ -2,6 +2,7 @@
 /**
  * Full order history sub-page, with the user's plugin license keys.
  *
+ * @version 2.4 - an order's total is in the site's currency
  * @version 2.3
  */
 
@@ -17,6 +18,7 @@ $page->public_header([
 ]);
 
 $session = $page_vars['session'];
+$currency = Globalvars::get_instance()->get_setting('site_currency');
 ?>
 <div class="jy-ui">
 <section class="jy-content-section">
@@ -47,7 +49,7 @@ $session = $page_vars['session'];
                     <div class="jy-orders-row<?php echo $i > 0 ? ' is-divided' : ''; ?>">
                         <div>
                             <p class="jy-orders-num">Order #<?php echo htmlspecialchars($order->key); ?></p>
-                            <p class="muted text-sm jy-tight">$<?php echo htmlspecialchars($order->get('ord_total_cost')); ?></p>
+                            <p class="muted text-sm jy-tight"><?php echo CurrencyHelper::money($order->get('ord_total_cost'), $currency); ?></p>
                         </div>
                         <div class="text-end">
                             <p class="muted text-sm jy-tight">

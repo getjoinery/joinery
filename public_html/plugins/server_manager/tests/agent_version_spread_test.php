@@ -22,6 +22,7 @@
  * The agent half of the second direction (a newer agent against a plane that
  * refuses a field) is joinery-agent's vocabulary_test.go.
  *
+ * @version 1.2 - a node that has not checked in yet is not told to update
  * @version 1.1 - a node on the newest agent is not told to update
  * @version 1.0
  */
@@ -111,7 +112,11 @@ check(strpos((string)$newer->get('mgn_agent_primitives'), 'word_from_the_future'
 	'but it is kept in the report, so the node page can show what the node offers');
 check(AgentVocabulary::missing_words($newer, array('restart_unit', 'file_head')) === array(),
 	'a feature built from words the newer node reports is offered in full');
-check(AgentVocabulary::spread($newer)['behind'] === 0, 'and a node newer than this plane is never shown behind');
+if (AgentVocabulary::newest() === null) {
+	harness_skip('this tree carries no agent_dist manifest', 'nothing to be behind');
+} else {
+	check(AgentVocabulary::spread($newer)['behind'] === 0, 'and a node newer than this plane is never shown behind');
+}
 
 // ---------------------------------------------------------------------------
 section('A node at the floor that reports no vocabulary is not guessed at');
@@ -119,6 +124,16 @@ section('A node at the floor that reports no vocabulary is not guessed at');
 $quiet = new SpreadNode(array('mgn_agent_version' => AgentVocabulary::FLOOR, 'mgn_agent_primitives' => ''));
 check(!JobCommandBuilder::has_primitive($quiet, 'host_report') && JobCommandBuilder::has_primitive($quiet, 'apply_update'),
 	'every agent at the floor reports its words; an empty list is no evidence of one');
+$text = AgentVocabulary::needs_newer_agent_text($quiet, array('host_report'));
+check(strpos($text, 'Its agent has not said yet what it offers') === 0 && strpos($text, 'newer') === false && strpos($text, 'host_report') === false,
+	'a node paired and not checked in yet is said to wait for that, not for an update', $text);
+if (AgentVocabulary::newest() !== null) {
+	$text = AgentVocabulary::needs_newer_agent_text(new SpreadNode(array('mgn_agent_version' => AgentVocabulary::newest(), 'mgn_agent_primitives' => '')),
+		array('host_report'));
+	check(strpos($text, 'Its agent has not said yet what it offers') === 0, 'on the newest agent too', $text);
+}
+check(strpos(AgentVocabulary::needs_newer_agent_text($silent, array('host_report')), 'Needs a newer agent; update this node.') === 0,
+	'an agent too old to report anything still needs the update');
 
 section('A node on the newest agent is not told to update for a word it leaves out');
 

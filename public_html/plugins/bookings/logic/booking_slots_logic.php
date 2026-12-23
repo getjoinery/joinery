@@ -9,6 +9,10 @@
  * an inactive booking system, an unknown/inactive slug, or a bad range all
  * return an empty slot list rather than an error.
  *
+ * A slot belongs to the range it starts in, so ranges asked one after another
+ * hold every slot once.
+ *
+ * @version 1.0.2 - a slot that starts inside the range and ends past it is in the list
  * @version 1.0.1
  */
 
@@ -39,7 +43,10 @@ function booking_slots_logic(array $input): LogicResult {
 
 	try {
 		$provider = SchedulingProviderRegistry::get($type->get('bty_provider'));
-		$slots = $provider->getAvailableSlots($type, $start, $end);
+		$slot_past_end = gmdate('Y-m-d H:i:s', strtotime($end . ' UTC') + $type->duration_minutes() * 60);
+		$slots = array_values(array_filter($provider->getAvailableSlots($type, $start, $slot_past_end), function ($slot) use ($end) {
+			return $slot['start'] < $end;
+		}));
 	} catch (Exception $e) {
 		$slots = [];
 	}

@@ -4,6 +4,13 @@
  *
  * Read-only, staff-only (floor 5). Returns data.{images, total, hasMore}; each
  * image row carries id/url/thumbnail/title/filename.
+ *
+ * It offers the images the Files page opens on (File::default_view_sources()):
+ * uploads and photos for the site itself, not a member's Drive, a mail
+ * attachment or a problem report. A private file is never offered, whatever it
+ * came from: the page it is picked for could not show it.
+ *
+ * @version 1.1 - the Files page's default origins only, and no private file
  */
 
 function image_list_logic(array $input): LogicResult {
@@ -14,8 +21,10 @@ function image_list_logic(array $input): LogicResult {
 	$limit  = isset($input['limit']) ? min(100, max(1, (int) $input['limit'])) : 20;
 
 	$options = [
-		'picture' => true,
-		'deleted' => false,
+		'picture'     => true,
+		'deleted'     => false,
+		'sources'     => File::default_view_sources(),
+		'fil_private' => false,
 	];
 	if ($search !== '') {
 		$options['filename_like'] = $search;

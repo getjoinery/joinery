@@ -7,6 +7,7 @@
  * lists those ownerships, lets you revoke one (which re-opens purchase, the
  * companion to a refund) and lets you grant one by hand for comps and support.
  *
+ * @version 1.1.2 - the owner the list is filtered to is chosen in the filter
  * @version 1.1.1
  */
 
@@ -62,7 +63,7 @@ $user_options = array();
 if ($filter_user_id) {
 	$filter_user = new User($filter_user_id, TRUE);
 	if ($filter_user->key) {
-		$user_options[$filter_user->display_name() . ' - ' . $filter_user->login_label()] = $filter_user->key;
+		$user_options[(int)$filter_user->key] = $filter_user->display_name() . ' - ' . $filter_user->login_label();
 	}
 }
 $filter_form->dropinput('u', 'Owner', array(

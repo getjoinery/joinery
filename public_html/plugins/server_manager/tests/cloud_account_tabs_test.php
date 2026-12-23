@@ -24,6 +24,7 @@
  *
  * Run: php plugins/server_manager/tests/cloud_account_tabs_test.php
  *
+ * @version 1.2 - its rows are named by harness_fixture_name(), so another run leaves them alone while this one lives
  * @version 1.1 - main or test follows the account's own flag, and the default account's for a box made by hand
  * @version 1.0
  */
@@ -39,7 +40,7 @@ class CloudAccountTabsTest {
 	private function account(bool $test): OperatorCloudAccount {
 		$oca = new OperatorCloudAccount(NULL);
 		$oca->set('oca_method', OperatorCloudAccount::METHOD_KEY);
-		$oca->set('oca_account_name', 'HarnessTest cat ' . ($test ? 'test' : 'main') . ' ' . bin2hex(random_bytes(3)));
+		$oca->set('oca_account_name', harness_fixture_name('cat ' . ($test ? 'test' : 'main') . ' ' . bin2hex(random_bytes(3))));
 		$oca->set('oca_is_test', $test);
 		$oca->store_credential('harness-cat-token');
 		$oca->save();
@@ -74,7 +75,7 @@ class CloudAccountTabsTest {
 	private function node(string $name_part, array $set = []): ManagedNode {
 		$sfx = substr(bin2hex(random_bytes(4)), 0, 8);
 		$n = new ManagedNode(NULL);
-		$n->set('mgn_name', 'HarnessTest cat ' . $name_part . ' ' . $sfx);
+		$n->set('mgn_name', harness_fixture_name('cat ' . $name_part . ' ' . $sfx));
 		$n->set('mgn_slug', 'cat-' . $sfx);
 		$n->set('mgn_host', '198.51.100.' . random_int(2, 250));
 		$n->set('mgn_uptime_enabled', false);

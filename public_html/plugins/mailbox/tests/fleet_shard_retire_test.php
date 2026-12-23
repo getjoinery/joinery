@@ -21,6 +21,7 @@
  *
  * Run: php plugins/mailbox/tests/fleet_shard_retire_test.php
  *
+ * @version 1.1 - its rows are named by harness_fixture_name(), so another run leaves them alone while this one lives
  * @version 1.0
  */
 
@@ -37,7 +38,7 @@ $suffix = getmypid() . '-' . random_int(1000, 9999);
 function fsr_node(string $label) {
 	global $suffix;
 	$node = new ManagedNode(NULL);
-	$node->set('mgn_name', 'HarnessTest FSR ' . $label);
+	$node->set('mgn_name', harness_fixture_name('FSR ' . $label));
 	$node->set('mgn_slug', 'fsr-' . strtolower($label) . '-' . $suffix);
 	$node->set('mgn_host', '198.51.100.72');
 	$node->set('mgn_enabled', true);

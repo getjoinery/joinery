@@ -3,6 +3,8 @@
 /**
  * Pager — offset/sort/filter links over the current request.
  *
+ * @version 1.3 - url_vars_as_hidden_input() never carries this pager's own offset:
+ *                a new search, filter or sort starts at the first page
  * @version 1.2 - what is copied from the URL is escaped on the way back out:
  *                url_vars_as_hidden_input() HTML-escapes names and values (it
  *                wrote them into the page raw) and skips the excluded names
@@ -251,11 +253,13 @@ class Pager{
 	 * The request's other query variables as hidden inputs, so a toolbar form
 	 * (sort, filter, search) keeps them when it submits. The names and values
 	 * come straight from the URL, so both are escaped; an array variable
-	 * (x[]=1&x[]=2) becomes one input per value.
+	 * (x[]=1&x[]=2) becomes one input per value. This pager's own offset is
+	 * never among them: a new list starts at its first page. Another table's
+	 * offset on the same page carries its own prefix and is kept.
 	 */
 	function url_vars_as_hidden_input($exclude=array()){
 		// The URL's keys already carry this pager's prefix ('rfilter').
-		$skip = array();
+		$skip = array($this->prefix . 'offset' => true);
 		foreach ($exclude as $name) {
 			$skip[$name] = true;
 			$skip[$this->prefix . $name] = true;

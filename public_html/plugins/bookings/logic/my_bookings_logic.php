@@ -24,8 +24,9 @@ function my_bookings_logic(array $input): LogicResult {
 		$reason = trim(LibraryFunctions::fetch_variable_local($input, 'cancel_reason', '', '', '', 'safemode', NULL));
 		$booking = new Booking($bid, TRUE);
 		// The success banner is earned only by an actual cancellation: a missing
-		// id or someone else's booking gets an error, not a lie. PRG both ways.
-		if (!$booking->key || (int)$booking->get('bkn_usr_user_id_booked') !== (int)$user_id) {
+		// id, someone else's booking or one no longer booked gets an error, not
+		// a lie, and nobody is mailed. PRG both ways.
+		if (!$booking->key || (int)$booking->get('bkn_usr_user_id_booked') !== (int)$user_id || !$booking->can_cancel()) {
 			return LogicResult::redirect('/profile/bookings/my_bookings?cancel_error=1');
 		}
 		$booking->set('bkn_status', Booking::BOOKING_STATUS_CANCELED);

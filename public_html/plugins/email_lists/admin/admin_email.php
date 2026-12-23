@@ -95,6 +95,9 @@
 				$num_total = 0;
 				foreach($add_user_list as $user_id){
 					$user= new User($user_id, TRUE);
+					if(!Email::may_receive($user)){
+						continue;
+					}
 					if(!$user->is_unsubscribed_to_contact_type($email->get('eml_ctt_contact_type_id'))){
 						$group_total++;
 						$recipient_list[] = $user->key;
@@ -173,7 +176,7 @@
 			$recipient_user = new User($recipient->get('erc_usr_user_id'), TRUE);
 
 			$rowvalues=array();
-			array_push($rowvalues, Markup::format('<a href="/admin/user?usr_user_id=%s">%s</a>', (string)$recipient_user->key, (string)$recipient->get('erc_name')));
+			array_push($rowvalues, Markup::format('<a href="/admin/admin_user?usr_user_id=%s">%s</a>', (string)$recipient_user->key, (string)$recipient->get('erc_name')));
 			array_push($rowvalues, $recipient->get('erc_email'));
 			$status = 'Queued';
 			if($recipient->get('erc_status') == EmailRecipient::EMAIL_SENT){

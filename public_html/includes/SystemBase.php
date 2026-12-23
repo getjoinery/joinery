@@ -538,7 +538,7 @@ abstract class SystemBase {
 				continue; // never build SQL from an unknown column name
 			}
 			$sets[] = $col . ' = ?';
-			$params[] = $value;
+			$params[] = self::without_nuls($col, $value);
 		}
 		if (empty($sets)) {
 			return;
@@ -3453,7 +3453,8 @@ abstract class SystemBase {
 	/**
 	 * GET-is-read-only invariant. A GET request must never persist data — that is
 	 * always either a misfired submission guard (see LibraryFunctions::isFormSubmission)
-	 * or an intentional GET-action link that must opt in via self::$allow_get_mutation.
+	 * or a link that acts, which must be a button (a POST). A write the server makes
+	 * for itself goes through server_initiated_write().
 	 *
 	 * Enforced at the single chokepoint every mutation passes through (save /
 	 * soft_delete / permanent_delete), so it catches the whole bug class — including
@@ -3470,8 +3471,8 @@ abstract class SystemBase {
 
 		$msg = "GET-request mutation ({$op} on " . static::class . ') at '
 		     . ($_SERVER['REQUEST_URI'] ?? '?') . ' — a GET must not persist data. '
-		     . 'Guard the save with LibraryFunctions::isFormSubmission(), or, for an '
-		     . 'intentional GET action, set SystemBase::$allow_get_mutation = true.';
+		     . 'Guard the save with LibraryFunctions::isFormSubmission(): what a person asks for is a POST. '
+		     . 'Only a write the server makes for itself goes through SystemBase::server_initiated_write().';
 		error_log('[GET_MUTATION] ' . $msg . "\n" . (new Exception())->getTraceAsString());
 
 		// LOG-ONLY ROLLOUT: throw is intentionally disabled until the log-only
@@ -3649,6 +3650,37 @@ abstract class SystemBase {
 		return $out;
 	}
 
+	/**
+	 * A column's value as the database can hold it: any NUL taken out of its
+	 * text, and of the texts in an array. A NUL is no character. The database
+	 * ends a text at one, so what follows it would be lost, and refuses one in
+	 * JSON. A bytea column keeps every byte. The text on both sides of one is
+	 * joined here, so a check for forbidden words takes them out before it looks.
+	 */
+	private static function without_nuls(string $field, $value) {
+		if (strtolower(static::$field_specifications[$field]['type'] ?? '') === 'bytea') {
+			return $value;
+		}
+		if (is_string($value)) {
+			return str_replace("\0", '', $value);
+		}
+		if (is_array($value)) {
+			array_walk_recursive($value, function (&$text) {
+				if (is_string($text)) { $text = str_replace("\0", '', $text); }
+			});
+		}
+		return $value;
+	}
+
+	/** without_nuls() for all this save writes. Read as stored: a sealed value is not opened to see, and ciphertext holds none. */
+	private function drop_nuls(): void {
+		foreach ($this->key === NULL ? array_keys((array)$this->data) : array_keys($this->changed) as $field) {
+			if (isset($this->data->$field)) {
+				$this->data->$field = self::without_nuls($field, $this->data->$field);
+			}
+		}
+	}
+
 	private function save_row($debug) {
 		self::assert_not_get_mutation('save');
 		if ($this->data === NULL) {
@@ -3661,6 +3693,7 @@ abstract class SystemBase {
 		if (!$this->access_checked) {
 			$this->enforce_access('write');
 		}
+		$this->drop_nuls();
 
 		// The model's own rules run on every save, whoever saves it (spec
 		// model_rules_on_every_save). Until the log they write is clean, a rule
@@ -4549,7 +4582,7 @@ abstract class SystemBase {
 			if ($delay_hours > 0) {
 				$publish_time = $this->_get_publish_time();
 				if ($publish_time) {
-					$public_at = LibraryFunctions::time_shift($publish_time, $delay_hours . ' hours');
+					$public_at = LibraryFunctions::time_shift($publish_time, $delay_hours . ' hours', 'Y-m-d H:i:s');
 					if ($public_at <= gmdate('Y-m-d H:i:s')) {
 						return ['allowed' => true];
 					}

@@ -119,7 +119,7 @@ $manifest($T, array());
 $target(true);
 $manifest($P, array('uses' => array($T)));
 $write($dir($P) . '/includes/ZzCompatUser.php', "<?php\nclass ZzCompatUser {\n\tpublic static function go() {\n\t\treturn ZzCompatBox::open_box(ZzCompatBox::KEPT);\n\t}\n}\n");
-$write($dir($P) . '/deactivate.php', "<?php\nfunction {$P}_deactivate() {\n\tif (!empty(\$GLOBALS['zzcompat_hook_throws'])) { throw new Exception('the hook failed'); }\n}\n");
+$write($dir($P) . '/deactivate.php', "<?php\nfunction {$P}_deactivate(\$by_check = null) {\n\t\$GLOBALS['zzcompat_by_check'] = \$by_check;\n\tif (!empty(\$GLOBALS['zzcompat_hook_throws'])) { throw new Exception('the hook failed'); }\n}\n");
 $manifest($D, array('depends' => array($P => '*')));
 $manifest($E, array('depends' => array($D => '*')));
 foreach (array($T, $P, $D, $E) as $name) {
@@ -133,6 +133,7 @@ section('A target re-installed without the method switches the plugin off');
 $target(false);
 $pm->install($T, false);
 check(!$is_on($P), 'the plugin built on it is off');
+check(($GLOBALS['zzcompat_by_check'] ?? null) === true, 'its deactivate.php was told the check does it', var_export($GLOBALS['zzcompat_by_check'] ?? null, true));
 check(!$is_on($D) && !$is_on($E), 'and so are the plugin that requires that one, and the one that requires that');
 check($is_on($T), 'the target itself stays on');
 $sp = $state($P);
@@ -183,6 +184,7 @@ $pm->install($T, false);
 $target(true);
 $pm->activate($P);
 $pm->deactivate($P);
+check($GLOBALS['zzcompat_by_check'] === false, 'its deactivate.php was told a person does it', var_export($GLOBALS['zzcompat_by_check'], true));
 $lines = $pm->compatibilityComeBack();
 check(!$is_on($P), 'a plugin an admin switched off afterwards stays off', implode(' | ', $lines));
 

@@ -633,4 +633,154 @@ $w = BackupRunner::full_size_warning($plan, (int)floor($full_bytes / 20), 0);
 check($w !== '' && strpos($w, BackupRunner::human($full_bytes)) !== false, 'a full a twentieth the streamed size is flagged against it', $w);
 check(BackupRunner::full_size_warning($plan, $full_bytes, 0) === '', 'a full the same size is not');
 
+// A week of hourly incrementals later the full is far back, and is still the
+// one a new full is measured against.
+$hslug = 'full-size-' . getmypid();
+$hour_rows = array();
+$pdo_h = DbConnector::get_instance()->get_db_link();
+harness_defer(function () use (&$hour_rows, $pdo_h) {
+	if ($pdo_h->inTransaction()) { $pdo_h->rollBack(); }
+	$pdo_h->beginTransaction();
+	foreach ($hour_rows as $id) {
+		$h = new BackupHistory($id, TRUE);
+		if ($h->key) { $h->permanent_delete(); }
+	}
+	$pdo_h->commit();
+});
+$hour = function ($hours_ago, $level, $bytes) use (&$hour_rows, $hslug) {
+	$h = new BackupHistory(NULL);
+	$h->set('bkh_type', 'project');
+	$h->set('bkh_outcome', 'success');
+	$h->set('bkh_slug', $hslug);
+	$h->set('bkh_profile', 'site');
+	$h->set('bkh_chain_id', 'chain-hourly');
+	$h->set('bkh_start_time', gmdate('Y-m-d H:i:s', time() - $hours_ago * 3600));
+	$h->set_artifacts(array(array('name' => 'files', 'kind' => 'files', 'level' => $level, 'bytes' => $bytes)));
+	$h->save();
+	$hour_rows[] = (int)$h->key;
+};
+$pdo_h->beginTransaction();
+$hour(500, 0, 9000000000);
+$hour(180, 0, 5000000000);
+for ($i = 179; $i > 0; $i--) { $hour($i, 1, 1000); }
+$pdo_h->commit();
+$hplan = array_merge($plan, array('slug' => $hslug, 'profile' => 'site'));
+$w = BackupRunner::full_size_warning($hplan, 4000000, 0);
+check(strpos($w, BackupRunner::human(5000000000)) !== false, 'a tiny full after 179 incrementals is flagged against the full before them', $w);
+check(BackupRunner::full_size_warning($hplan, 4900000000, 0) === '', 'and one of its size is not');
+check(BackupRunner::full_size_warning(array_merge($hplan, array('slug' => $hslug . '-none')), 1000, 0) === '', 'a site with no full yet has nothing to measure against');
+
+// ─────────────────────────────────────────────────────────────────────────────
+section('A clean-up that fails after a run is stored leaves the run a good one');
+
+// The run is uploaded and recorded; then the list of kept runs cannot be read.
+$plan_was = $plan;
+/** The site's name in backup storage, which one step of a run cannot read its history by. */
+class SlugUnreadIn {
+	public $refused = 0;
+	private $slug; private $step;
+	public function __construct($slug, $step) { $this->slug = $slug; $this->step = $step; }
+	public function __toString(): string {
+		foreach (debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS) as $f) {
+			if ($f['function'] === $this->step) { $this->refused++; throw new RuntimeException("the database\nwent away"); }
+		}
+		return $this->slug;
+	}
+}
+/** A run's row that cannot be saved once the run is stored. */
+class RowNotSavedAsStored extends BackupHistory {
+	public $refused = 0;
+	function save($debug = false) {
+		if ($this->get('bkh_outcome') === 'success') { $this->refused++; throw new RuntimeException("the database\nwent away"); }
+		return parent::save($debug);
+	}
+}
+// Two parts have been failing for three days before it.
+$failing_since = time() - 3 * 86400;
+BackupCleanup::note($plan['output_dir'], array('old backups' => 'an older reason', 'files on this server' => 'an older reason'), $failing_since);
+$bad_slug = new SlugUnreadIn($slug, 'retention_points');
+$plan['slug'] = $bad_slug;
+$run_unread = function ($row_class = 'BackupHistory', $how = null) use ($execute, &$plan, $slug) {
+	$history = new $row_class(NULL);
+	foreach (array('bkh_type' => 'project', 'bkh_outcome' => 'running', 'bkh_slug' => $slug, 'bkh_profile' => $plan['profile'],
+		'bkh_recovery_fpr' => $plan['recovery_fpr'], 'bkh_encrypted' => true, 'bkh_target_name' => 'local fixture') as $k => $v) { $history->set($k, $v); }
+	$history->save();
+	harness_register_row('bkh_backup_history', 'bkh_backup_history_id', $history->key);
+	try { return array(($how ?? $execute)->invoke(null, $plan, $history), null, $history); }
+	catch (\Throwable $e) { return array(null, $e->getMessage(), $history); }
+};
+list($result, $error, $h_unread) = $run_unread();
+$plan = $plan_was;
+check($bad_slug->refused >= 2, 'both lists of kept runs were asked for and refused', (string)$bad_slug->refused);
+check($error === null && ($result['status'] ?? '') === 'success' && (new BackupHistory($h_unread->key, TRUE))->get('bkh_outcome') === 'success',
+	'the run stands as a success', (string)$error);
+check(strpos((string)($result['message'] ?? ''), 'cleaning up did not finish and is tried again by the next run (old backups: the database went away; old standalone backups: ') !== false,
+	'and its message says what was left undone', (string)($result['message'] ?? ''));
+check(BackupCleanup::standing($plan['output_dir']) === array('old backups' => array('since' => $failing_since, 'why' => 'the database went away')),
+	'a part still failing after three days is on record, with since when and the last reason; one that finished and one that failed once are not',
+	json_encode(BackupCleanup::standing($plan['output_dir'])));
+check(empty($result['warning']), 'and it is no warning about the backup', json_encode($result));
+
+// ─────────────────────────────────────────────────────────────────────────────
+section('A run in backup storage is never recorded as failed because this site could not write about it');
+
+// The newest chain, and a full of it whose size cannot be looked up.
+$drop_snapshots = function () use ($plan) {
+	foreach (BackupRunner::CHAIN_PARTS as $part) {
+		foreach (array('', '.tree') as $end) { @unlink($plan['output_dir'] . '/.' . $plan['slug'] . '.' . $part . '.snar' . $end); }
+	}
+};
+$snapshots = function () use ($plan) { return count(glob($plan['output_dir'] . '/.' . $plan['slug'] . '.*.snar') ?: array()); };
+$drop_snapshots();
+$plan['slug'] = new SlugUnreadIn($slug, 'previous_full_bytes');
+list($result, $error, $h_full) = $run_unread();
+$looked = $plan['slug']->refused;
+$plan = $plan_was;
+$h_full = new BackupHistory($h_full->key, TRUE);
+$chain_a = (string)$h_full->get('bkh_chain_id');
+check($looked >= 1 && $error === null && ($result['status'] ?? '') === 'success' && $h_full->get('bkh_outcome') === 'success',
+	'a full whose size cannot be compared is a stored, good run', (string)$error);
+check(strpos((string)($result['message'] ?? ''), '; its size could not be compared with the last full backup (the database went away)') !== false,
+	'and its message says it was not compared', (string)($result['message'] ?? ''));
+check(!is_file($plan['output_dir'] . '/' . BackupCleanup::FILE), 'its clean-up finished, so nothing is on record any more');
+
+// A run that extends chain A and cannot be written down.
+list($result, $error, $h_lost) = $run_unread('RowNotSavedAsStored');
+$message = (string)($result['message'] ?? '');
+check($error === null && ($result['status'] ?? '') === 'success' && empty($result['warning']) && (int)($result['bytes'] ?? 0) > 0,
+	'a run whose row cannot be saved is a success, with its size', (string)$error . ' ' . json_encode($result));
+check($h_lost->refused === 2, 'the row was tried again on a fresh connection', (string)$h_lost->refused);
+check(strpos($message, '; this backup is in backup storage, but this site could not record it, so its own list does not show it as stored (the database went away)') !== false,
+	'and its message, on one line, says what was not recorded', $message);
+$row = new BackupHistory($h_lost->key, TRUE);
+check($row->get('bkh_outcome') === 'running' && !$row->is_offsite(), 'its row stays as it was: not failed, and not claimed as stored', (string)$row->get('bkh_outcome'));
+check($snapshots() === count(BackupRunner::CHAIN_PARTS) && strpos($message, 'starts over') === false, 'the chain can still be extended');
+list($result, $error, $h_next) = $run_unread();
+$m = BackupChain::read($plan['output_dir'] . '/' . $chain_a . '/manifest.json');
+check($error === null && $h_next->get('bkh_chain_id') === $chain_a && (int)$h_next->get('bkh_chain_seq') === 2 && count($m['runs']) === 3,
+	'the next run extends the chain after it, so the chain is whole', (string)$error . ' ' . $h_next->get('bkh_chain_id') . '/' . $h_next->get('bkh_chain_seq'));
+
+// The same where the run starts a chain: chain A is still the newest on record.
+$drop_snapshots();
+list($result, $error, $h_lost) = $run_unread('RowNotSavedAsStored');
+$message = (string)($result['message'] ?? '');
+check($error === null && ($result['status'] ?? '') === 'success' && (int)($result['level'] ?? -1) === 0
+	&& strpos($message, 'the next backup starts over with a full') !== false, 'a new chain that cannot be written down says what comes next', (string)$error . ' ' . $message);
+check($snapshots() === 0, 'its snapshots go, for they are not chain A\'s', (string)$snapshots());
+list($result, $error, $h_next) = $run_unread();
+check($error === null && $h_next->get('bkh_chain_id') !== $chain_a && (int)($result['level'] ?? -1) === 0,
+	'so the next run starts a chain of its own and never adds to chain A what chain A cannot restore', (string)$error . ' ' . $h_next->get('bkh_chain_id') . ' ' . json_encode($result));
+
+// A standalone run.
+$plan = array_merge($full_plan, array('output_dir' => $out . '/full-unrecorded'));
+putenv('PGPASSWORD=' . $pw);
+putenv('PGUSER=' . (string)Globalvars::get_instance()->get_setting('dbusername', true, true));
+list($result, $error, $h_lost) = $run_unread('RowNotSavedAsStored', $execute_full);
+putenv('PGPASSWORD');
+putenv('PGUSER');
+$plan = $plan_was;
+$row = new BackupHistory($h_lost->key, TRUE);
+check($error === null && ($result['status'] ?? '') === 'success' && $row->get('bkh_outcome') === 'running'
+	&& strpos((string)$result['message'], 'this site could not record it') !== false, 'a standalone run is judged the same', (string)$error . ' ' . json_encode($result));
+
 harness_finish();

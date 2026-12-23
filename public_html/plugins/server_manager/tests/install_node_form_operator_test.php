@@ -18,6 +18,7 @@
  *
  * Run: php plugins/server_manager/tests/install_node_form_operator_test.php [base_url] [origin_ip]
  *
+ * @version 1.2 - its rows are named by harness_fixture_name(), so another run leaves them alone while this one lives
  * @version 1.1 - every account of ours is offered as oca:<id>, the default chosen; an unknown choice is refused
  * @version 1.0
  */
@@ -30,7 +31,7 @@ harness_boot();
 
 $db = DbConnector::get_instance()->get_db_link();
 $run_id = substr(md5(uniqid('inf', true)), 0, 6);
-$display = 'HarnessTest install ' . $run_id;
+$display = harness_fixture_name('install ' . $run_id);
 
 $super = make_user('Inf' . $run_id, 10);
 $super->set('usr_is_activated', true);
@@ -46,7 +47,7 @@ $post = function (string $account) use ($jar, $display, $run_id) {
 	return harness_request('POST', '/admin/server_manager/install_node_form', array(
 		'jar' => $jar, 'accept' => null, 'encode' => 'form',
 		'body' => array(
-			'mgn_name' => 'HarnessTest install ' . $run_id, 'cloud_account' => $account,
+			'mgn_name' => harness_fixture_name('install ' . $run_id), 'cloud_account' => $account,
 			'cloud_region' => 'us-east', 'cloud_instance_type' => 'g6-nanode-1',
 			'sitename' => 'harness' . $run_id, 'docker_mode' => 'docker', 'install_mode' => 'fresh',
 			'domain' => '',

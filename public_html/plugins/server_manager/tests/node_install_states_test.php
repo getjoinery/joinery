@@ -30,7 +30,7 @@ function nis_node(?string $state, bool $save = false) {
 	// target_location_rules) name nodes in one space, 'harnesstest-' + suffix,
 	// and run side by side. Three bytes collided on the unique slug.
 	$suffix = bin2hex(random_bytes(8));
-	$node->set('mgn_name', 'HarnessTest Node ' . $suffix);
+	$node->set('mgn_name', harness_fixture_name('Node ' . $suffix));
 	$node->set('mgn_slug', 'harnesstest-' . $suffix);
 	$node->set('mgn_host', '192.0.2.10');
 	$node->set('mgn_web_root', '/var/www/html/harnesstest/public_html');

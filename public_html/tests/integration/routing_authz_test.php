@@ -137,7 +137,10 @@ try {
 	check(strpos($r['body'], 'combination was not recognized') !== false && strpos($r['body'], 'reset with your passkey') !== false,
 		'an unknown name gets the one answer, passkey hint included', 'status ' . $r['status'] . ' ' . substr(trim(strip_tags($r['body'])), 0, 300));
 	$reset_src = (string)file_get_contents(PathHelper::getIncludePath('logic/password_reset_totp_logic.php'));
-	check(substr_count($reset_src, "\$page_vars['error'] = ") === 3 && substr_count($reset_src, "\$page_vars['error'] = \$generic;") === 2,
+	// Two are set: none yet, and the one that follows the code check. That one says
+	// something else only for the typed name's own count, which a name nobody has fills too.
+	check(substr_count($reset_src, "\$page_vars['error'] = ") === 2
+			&& preg_match('/\\$page_vars\[\'error\'\] = \\$checked\[\'reason\'\] === \'limited_name\'\s*\?[^;]*?: \\$generic;/', $reset_src) === 1,
 		'the reset logic has no answer of its own for a kind of account');
 
 	section('Permission gate for authenticated-but-underprivileged users');

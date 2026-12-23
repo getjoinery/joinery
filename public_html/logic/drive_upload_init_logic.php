@@ -15,7 +15,7 @@
  * refused here, before a byte is sent (head_moved / moved_since), and again,
  * authoritatively, where the version is written (FileVersion::save_new_content).
  *
- * @version 1.2 - text cut to a length is cut between characters, never inside one
+ * @version 1.3 - text cut to a length is cut between characters, never inside one
  * @version 1.1 - base_sha256 / base_metadata_sha256 guard a new version (B10)
  * @version 1.2 - a collaborator's deduped upload into the owner's tree is written under rule_checked_write() behind can_write()
  */

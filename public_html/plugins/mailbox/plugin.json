@@ -603,6 +603,11 @@
             "managed": true
         },
         {
+            "name": "mailbox_relay_pull_failures",
+            "default": "",
+            "managed": true
+        },
+        {
             "name": "mailbox_fleet_service_url",
             "default": "",
             "group": "fleet",

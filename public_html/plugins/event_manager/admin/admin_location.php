@@ -14,14 +14,16 @@
 	$location = new Location($_REQUEST['loc_location_id'] ?? null, TRUE);
 	$location->assert_found();
 
-	if(($_REQUEST['action'] ?? null) == 'delete'){
+	// Actions are buttons (POST): a link is a GET any other site can make the browser follow.
+	$action = LibraryFunctions::isFormSubmission() ? (string)($_REQUEST['action'] ?? '') : '';
+	if($action == 'delete'){
 		$location->assert_can_write($session);
 		$location->soft_delete();
 
 		header("Location: /plugins/event_manager/admin/admin_locations");
 		exit();
 	}
-	else if(($_REQUEST['action'] ?? null) == 'undelete'){
+	else if($action == 'undelete'){
 		$location->assert_can_write($session);
 		$location->undelete();
 

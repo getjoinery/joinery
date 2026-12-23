@@ -14,6 +14,9 @@
  *
  * Both clean themselves up at harness_finish().
  *
+ * @version 1.6 - sandbox_fixture_name(): a fixture's name is the same at every run, so the root step does not make a
+ *                new jail user for each run until the box has no more to give; a killed run's rows are cleared first;
+ *                every fixture's name is held, which is how the harness's sweep knows a live one (sandbox_name_lock())
  * @version 1.5 - each run takes the sandbox call locks in a folder of its own (sandbox_own_locks()), and holds a
  *                fixture's fixed name while it runs (sandbox_hold_name()), so suites side by side never collide
  * @version 1.4 - sandbox_model_file(): a model file's text; teardown drops the fixture's tables by their pattern and
@@ -46,16 +49,13 @@ function sandbox_lock_dir(): string {
 }
 
 /**
- * Hold a fixture's fixed name for this run (one named with keep_folder). A fenced fixture keeps its name
- * from run to run (the root step makes its jail user for that name), so two
- * runs of one suite at once (two sessions' gates) would write and delete the
- * same folder under each other. The second waits for the first to finish.
+ * The lock on a fixture's name, or null when another process has it and $wait
+ * is off. A name is held for as long as its fixture lives, so a held name is a
+ * live fixture (harness_reclaim_sandbox_fixtures()).
+ *
+ * @return resource|null
  */
-function sandbox_hold_name(string $name): void {
-	static $held = array();
-	if (isset($held[$name])) {
-		return;
-	}
+function sandbox_name_lock(string $name, bool $wait) {
 	// Read-only when it is there: in a sticky folder another user's file
 	// cannot be opened for writing (fs.protected_regular), and flock needs no
 	// write access. Made (readable to all) only when missing.
@@ -69,10 +69,31 @@ function sandbox_hold_name(string $name): void {
 			$fh = @fopen($path, 'r');   // another run made it first
 		}
 	}
-	if ($fh === false || !flock($fh, LOCK_EX)) {
-		throw new RuntimeException('cannot hold the sandbox fixture name ' . $name);
+	if ($fh === false) {
+		throw new RuntimeException('cannot open the lock of the sandbox fixture name ' . $name);
 	}
-	$held[$name] = $fh;
+	if (!flock($fh, $wait ? LOCK_EX : LOCK_EX | LOCK_NB)) {
+		fclose($fh);
+		if ($wait) {
+			throw new RuntimeException('cannot hold the sandbox fixture name ' . $name);
+		}
+		return null;
+	}
+	return $fh;
+}
+
+/**
+ * Hold a fixture's name for this run. A fixture keeps its name from run to run
+ * (the root step makes its jail user for that name), so two runs of one suite
+ * at once (two sessions' gates) would write and delete the same folder under
+ * each other. The second waits for the first to finish.
+ */
+function sandbox_hold_name(string $name): void {
+	static $held = array();
+	if (isset($held[$name])) {
+		return;
+	}
+	$held[$name] = sandbox_name_lock($name, true);
 	harness_defer(function () use ($name, &$held) {
 		if (isset($held[$name])) {
 			flock($held[$name], LOCK_UN);
@@ -83,12 +104,93 @@ function sandbox_hold_name(string $name): void {
 }
 
 /**
- * Write a sandboxed plugin folder (manifest.json + src/) named hts_<hex>, or
+ * A fixture's name when the test gives none: hts_<hex>, from the suite's own
+ * file and how many it has asked for, so every run uses the same few names. The
+ * root step makes a jail user for each folder name it meets and keeps it a
+ * week, 200 in all (install_parser_jail.sh): a name that changed from run to
+ * run used those up, and no sandboxed plugin on the box got its user any more.
+ */
+function sandbox_fixture_name(): string {
+	static $made = 0;
+	$name = 'hts_' . substr(md5(basename((string)($_SERVER['SCRIPT_FILENAME'] ?? '')) . ':' . (++$made)), 0, 6);
+	sandbox_hold_name($name);
+	return $name;
+}
+
+/** Everything a fixture of this name has in the database: tables, rules, rows, settings, key and logs. */
+function sandbox_clear_fixture_rows(string $name): void {
+	$db = DbConnector::get_instance()->get_db_link();
+	// Its tables, by the pattern only its own can have, and every delete
+	// rule naming one: a rule about a table that is gone fails every
+	// delete of the record it guards, a user's among them.
+	$like = 'sbx\\_' . str_replace('_', '\\_', $name) . '\\_\\_%';
+	// The rules go first, as in SandboxModels::dropTables().
+	$db->prepare('DELETE FROM del_deletion_rules WHERE del_target_table LIKE ? OR del_source_table LIKE ?')->execute(array($like, $like));
+	try {
+		$q = $db->prepare("SELECT tablename FROM pg_tables WHERE schemaname = 'public' AND tablename LIKE ?");
+		$q->execute(array($like));
+		foreach ($q->fetchAll(PDO::FETCH_COLUMN) as $table) {
+			if (preg_match('~^sbx_' . preg_quote($name, '~') . '__[a-z0-9_]+$~D', (string)$table)) {
+				$db->exec('DROP TABLE IF EXISTS ' . $table . ' CASCADE');
+			}
+		}
+		$q = $db->prepare("SELECT sequencename FROM pg_sequences WHERE schemaname = 'public' AND sequencename LIKE ?");
+		$q->execute(array($like));
+		foreach ($q->fetchAll(PDO::FETCH_COLUMN) as $sequence) {
+			if (preg_match('~^sbx_' . preg_quote($name, '~') . '__[a-z0-9_]+$~D', (string)$sequence)) {
+				$db->exec('DROP SEQUENCE IF EXISTS ' . $sequence);
+			}
+		}
+	} catch (Throwable $e) {
+	}
+	$db->prepare('DELETE FROM amu_admin_menus WHERE amu_slug LIKE ?')->execute(array('sbx-' . $name . '%'));
+	$db->prepare('DELETE FROM stg_settings WHERE stg_name LIKE ?')->execute(array('sbx\\_' . $name . '\\_%'));
+	$db->prepare('DELETE FROM sbl_sandbox_logs WHERE sbl_plugin = ?')->execute(array($name));
+	foreach (new MultiSandboxInstall(array('plugin' => $name)) as $install) {
+		if ($install->get('sbi_apk_api_key_id')) {
+			$key = new ApiKey((int)$install->get('sbi_apk_api_key_id'), TRUE);
+			if ($key->key) {
+				$key->permanent_delete();
+			}
+		}
+		$install->permanent_delete();
+	}
+	foreach (new MultiScheduledTask(array('plugin_name' => $name)) as $task) {
+		$task->permanent_delete();
+	}
+	foreach (new MultiSignalReceiver(array()) as $receiver) {
+		if ($receiver->get('sgr_plugin') === $name) {
+			$receiver->permanent_delete();
+		}
+	}
+	$db->prepare('DELETE FROM pil_plugin_install_ledger WHERE pil_plugin = ?')->execute(array($name));
+	$db->prepare('DELETE FROM plg_plugins WHERE plg_name = ?')->execute(array($name));
+}
+
+/**
+ * What Sync with Filesystem (PluginManager::sync()) does for one sandboxed
+ * plugin: its model files read again, and what they say stored. The whole
+ * sync reads every folder in plugins/, another running suite's half-made
+ * fixture among them, and registers it before that suite installs it.
+ */
+function sandbox_sync_fixture(string $name): void {
+	SandboxModels::refresh($name);
+	SandboxModels::storePending($name);
+	SandboxPlugins::reset();
+	SandboxModels::reset();
+	// The model classes take what was read, as the sync's table step has them do.
+	SandboxModels::classesFor($name);
+}
+
+/**
+ * Write a sandboxed plugin folder (manifest.json + src/) named by
+ * sandbox_fixture_name(), or
  * $opts['name'], with $manifest merged over a minimal valid one, and
  * $opts['files'] (path under src/ => contents) in src/. Removed, with its
  * tables, row, menus, settings, install row and logs, at teardown; with
- * $opts['keep_folder'] the folder stays on disk (so the root step can make
- * the plugin's user for a later run) and only its rows go.
+ * $opts['keep_folder'], for a plugin whose user is not made yet, the teardown
+ * first gives the root step its minute to make it, so a later run finds it; the
+ * folder stays on disk only when the root step did not come.
  *
  * @return array{name:string, dir:string}
  */
@@ -96,11 +198,14 @@ function sandbox_fixture_plugin(array $manifest = array(), array $opts = array()
 	// Off by default on every site (SandboxPlugins::enabled()); on for this test only.
 	harness_set_setting_mem(SandboxPlugins::ENABLED_SETTING, '1');
 	sandbox_own_locks();
-	$name = $opts['name'] ?? ('hts_' . bin2hex(random_bytes(3)));
-	// A fixture that may keep its folder from run to run (keep_folder, the
-	// fenced fixtures) keeps its name too: hold it. A random name cannot collide.
-	if (array_key_exists('keep_folder', $opts)) {
-		sandbox_hold_name($name);
+	$name = $opts['name'] ?? sandbox_fixture_name();
+	sandbox_hold_name($name);
+	// A run that was killed leaves its rows under the name this run has too. The
+	// first time only: a second call for one name is a new version of the fixture.
+	static $met = array();
+	if (!isset($met[$name])) {
+		$met[$name] = true;
+		sandbox_clear_fixture_rows($name);
 	}
 	$keep = !empty($opts['keep_folder']);
 	$dir = SandboxPlugins::dirFor($name);
@@ -126,51 +231,14 @@ function sandbox_fixture_plugin(array $manifest = array(), array $opts = array()
 	SettingsDeclarations::reset();
 
 	harness_defer(function () use ($name, $dir, $keep) {
-		$db = DbConnector::get_instance()->get_db_link();
-		// Its tables, by the pattern only its own can have, and every delete
-		// rule naming one: a rule about a table that is gone fails every
-		// delete of the record it guards, a user's among them.
-		$like = 'sbx\\_' . str_replace('_', '\\_', $name) . '\\_\\_%';
-		try {
-			$q = $db->prepare("SELECT tablename FROM pg_tables WHERE schemaname = 'public' AND tablename LIKE ?");
-			$q->execute(array($like));
-			foreach ($q->fetchAll(PDO::FETCH_COLUMN) as $table) {
-				if (preg_match('~^sbx_' . preg_quote($name, '~') . '__[a-z0-9_]+$~D', (string)$table)) {
-					$db->exec('DROP TABLE IF EXISTS ' . $table . ' CASCADE');
-				}
-			}
-			$q = $db->prepare("SELECT sequencename FROM pg_sequences WHERE schemaname = 'public' AND sequencename LIKE ?");
-			$q->execute(array($like));
-			foreach ($q->fetchAll(PDO::FETCH_COLUMN) as $sequence) {
-				if (preg_match('~^sbx_' . preg_quote($name, '~') . '__[a-z0-9_]+$~D', (string)$sequence)) {
-					$db->exec('DROP SEQUENCE IF EXISTS ' . $sequence);
-				}
-			}
-		} catch (Throwable $e) {
+		sandbox_clear_fixture_rows($name);
+		// A folder in the tree is what the root step makes the user from, and
+		// what git and every plugin walk see: it goes once the user is there.
+		$user = SandboxRunner::userFor($name);
+		for ($i = 0; $keep && $i < 75; $i++) {
+			if (posix_getpwnam($user) !== false) { $keep = false; break; }
+			sleep(1);
 		}
-		$db->prepare('DELETE FROM del_deletion_rules WHERE del_target_table LIKE ? OR del_source_table LIKE ?')->execute(array($like, $like));
-		$db->prepare('DELETE FROM amu_admin_menus WHERE amu_slug LIKE ?')->execute(array('sbx-' . $name . '%'));
-		$db->prepare('DELETE FROM stg_settings WHERE stg_name LIKE ?')->execute(array('sbx\\_' . $name . '\\_%'));
-		$db->prepare('DELETE FROM sbl_sandbox_logs WHERE sbl_plugin = ?')->execute(array($name));
-		foreach (new MultiSandboxInstall(array('plugin' => $name)) as $install) {
-			if ($install->get('sbi_apk_api_key_id')) {
-				$key = new ApiKey((int)$install->get('sbi_apk_api_key_id'), TRUE);
-				if ($key->key) {
-					$key->permanent_delete();
-				}
-			}
-			$install->permanent_delete();
-		}
-		foreach (new MultiScheduledTask(array('plugin_name' => $name)) as $task) {
-			$task->permanent_delete();
-		}
-		foreach (new MultiSignalReceiver(array()) as $receiver) {
-			if ($receiver->get('sgr_plugin') === $name) {
-				$receiver->permanent_delete();
-			}
-		}
-		$db->prepare('DELETE FROM pil_plugin_install_ledger WHERE pil_plugin = ?')->execute(array($name));
-		$db->prepare('DELETE FROM plg_plugins WHERE plg_name = ?')->execute(array($name));
 		if (!$keep) {
 			@unlink($dir . '/manifest.json');
 			harness_remove_tree($dir . '/' . SandboxPlugins::SOURCE_DIR);

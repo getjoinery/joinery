@@ -31,6 +31,7 @@
  *
  * Run: php plugins/server_manager/tests/management_handover_test.php
  *
+ * @version 1.6 - its rows are named by harness_fixture_name(), so another run leaves them alone while this one lives
  * @version 1.5 - a host record leaves with the last node on it
  * @version 1.4 - a join filed for an arrival that already ended is refused
  * @version 1.3 - the own machine goes last; a watched row at its address is not it
@@ -49,7 +50,7 @@ $admin = make_user('handover' . $sfx, 10);
 $creds = array('access_key' => 'TESTKEY', 'secret_key' => 'TESTSECRET', 'region' => 'us-east-005',
 	'endpoint' => 'https://s3.us-east-005.example.invalid');
 $target = new BackupTarget(NULL);
-$target->set('bkt_name', 'HarnessTest Handover ' . $sfx);
+$target->set('bkt_name', harness_fixture_name('Handover ' . $sfx));
 $target->set('bkt_provider', 's3');
 $target->set('bkt_bucket', 'harness-handover-' . $sfx);
 $target->set('bkt_path_prefix', 'harness-handover');
@@ -61,7 +62,7 @@ $target = new BackupTarget($target->key, TRUE);
 
 $make_node = function (string $slug, array $extra = array()) {
 	$n = new ManagedNode(NULL);
-	$n->set('mgn_name', 'HarnessTest ' . $slug);
+	$n->set('mgn_name', harness_fixture_name($slug));
 	$n->set('mgn_slug', $slug);
 	$n->set('mgn_host', '192.0.2.' . random_int(10, 250));
 	$n->set('mgn_ssh_user', 'root');
@@ -136,7 +137,7 @@ $bundle = array(
 	'slug' => $slug_new, 'name' => 'Arriving', 'kind' => 'agent',
 	'spaces' => array($space_spec('giver-folder-' . $sfx)),
 	'cloud' => null, 'owner' => (string)$admin->get('usr_email'),
-	'settings' => array('mgn_name' => 'HarnessTest Arriving', 'mgn_host' => '192.0.2.77',
+	'settings' => array('mgn_name' => harness_fixture_name('Arriving'), 'mgn_host' => '192.0.2.77',
 		'mgn_site_url' => 'https://arriving-' . $sfx . '.example.invalid', 'mgn_web_root' => '/var/www/html/arriving/public_html',
 		'mgn_alerts' => 'on', 'mgn_never_do' => '{"baseline":"kept"}'),
 	'api_public_key' => 'pub-' . $sfx, 'api_secret_key' => $api_secret,
@@ -213,7 +214,7 @@ $old = $make_node($slug_old, array('mgn_notes' => 'from before', 'mgn_owner_usr_
 $old->hide();
 $watched = array('slug' => $slug_old, 'name' => 'Watched', 'kind' => 'watched', 'spaces' => array(), 'cloud' => null,
 	'owner' => 'nobody-' . $sfx . '@example.invalid',
-	'settings' => array('mgn_name' => 'HarnessTest Watched', 'mgn_host' => '192.0.2.88', 'mgn_skip_joinery_checks' => true,
+	'settings' => array('mgn_name' => harness_fixture_name('Watched'), 'mgn_host' => '192.0.2.88', 'mgn_skip_joinery_checks' => true,
 		'mgn_uptime_enabled' => true, 'mgn_uptime_check_type' => 'tcp_port', 'mgn_uptime_tcp_port' => 53));
 check(strpos(ManagementHandover::receiver_check_one($watched, $key_id)['plan'], 'Takes back node #' . (int)$old->key) === 0,
 	'the check says it takes back the hidden row');
@@ -593,7 +594,7 @@ $eh_addr = '192.0.2.' . random_int(10, 250);
 $eh_box = $make_node('harnesstest-ehbox-' . bin2hex(random_bytes(3)), array('mgn_host' => $eh_addr));
 $eh_host = new ManagedHost(NULL);
 $eh_host->set('mgh_slug', 'harnesstest-eh-' . bin2hex(random_bytes(3)));
-$eh_host->set('mgh_name', 'HarnessTest emptied host');
+$eh_host->set('mgh_name', harness_fixture_name('emptied host'));
 $eh_host->set('mgh_host', $eh_addr);
 $eh_host->set('mgh_mgn_managed_node_id', $eh_box->key);
 $eh_host->prepare();
@@ -619,7 +620,7 @@ $lh_addr = '192.0.2.' . random_int(10, 250);
 $lh_site = $make_node('harnesstest-lhsite-' . bin2hex(random_bytes(3)), array('mgn_host' => $lh_addr, 'mgn_container_name' => 'lhsite'));
 $lh_host = new ManagedHost(NULL);
 $lh_host->set('mgh_slug', 'harnesstest-lh-' . bin2hex(random_bytes(3)));
-$lh_host->set('mgh_name', 'HarnessTest leftover host');
+$lh_host->set('mgh_name', harness_fixture_name('leftover host'));
 $lh_host->set('mgh_host', $lh_addr);
 $lh_host->prepare();
 $lh_host->save();
@@ -648,7 +649,7 @@ $rh_addr = '192.0.2.' . random_int(10, 250);
 $rh_box = $make_node('harnesstest-rhbox-' . bin2hex(random_bytes(3)), array('mgn_host' => $rh_addr));
 $rh_host = new ManagedHost(NULL);
 $rh_host->set('mgh_slug', 'harnesstest-rh-' . bin2hex(random_bytes(3)));
-$rh_host->set('mgh_name', 'HarnessTest removed host');
+$rh_host->set('mgh_name', harness_fixture_name('removed host'));
 $rh_host->set('mgh_host', $rh_addr);
 $rh_host->set('mgh_mgn_managed_node_id', $rh_box->key);
 $rh_host->prepare();

@@ -837,7 +837,7 @@ swept by age.
 it is handed `($template, $to, $vars, $message)` (`$to` as the caller addressed
 it, before the test trap) and its return is the result. The row is still
 written. The harness removes the outbox rows its process wrote
-(`QueuedEmail::$written_ids`).
+(`QueuedEmail::note_written()`), each from the database it was written to.
 
 ### How each domain's mail left (send outcome counters)
 
@@ -1114,7 +1114,7 @@ broken token is one notification covering both directions.
 - **Google** — the `https://mail.google.com/` IMAP scope already authorizes SMTP send; no re-consent.
 - **Microsoft** — needs `https://outlook.office365.com/SMTP.Send` alongside the IMAP scope; the
   connect flow requests both, so connecting (or reconnecting) an account grants both directions.
-  M365 tenants may disable SMTP AUTH org-wide — a send rejected for auth surfaces an actionable
+  M365 tenants may disable SMTP AUTH org-wide — a refused sign-in surfaces an actionable
   warning to use Mailgun/SES or have the tenant admin enable SMTP AUTH.
 - **Password providers** (Yahoo/iCloud/Fastmail) — the same app password sends; only host/port differ.
 
@@ -1126,7 +1126,9 @@ pure UX over the SMTP path: it forces `From` to the account address (consumer/pr
 rewrites it anyway — the accepted single-identity trade-off) and delegates to a `SmtpProvider`
 configured with `SmtpConfig::fromConnectedAccount()`. It proactively refuses to send for an
 account that lacks send authorization (e.g. a Microsoft account connected before SMTP.Send was
-granted), reporting "Reconnect to allow sending."
+granted), reporting "Reconnect to allow sending." A sign-in the server refuses flags the account
+for Reconnect; a refusal of one message (spam, policy, "may not send as") does not. A message that
+could not be sent keeps the `From` it came with, so a fallback service sends it as the site.
 
 ### Injected transport (one pipeline, no bypass)
 
@@ -1306,8 +1308,8 @@ space-separated):
 - **Fixed shared range** — a static include (`include:mailgun.org`,
   `include:sendgrid.net`, …). Most providers.
 - **Settings-derived** — custom SMTP returns `a:<smtp_host>` from the
-  configured `smtp_host` (nothing for localhost — the server's own IP covers
-  local submission).
+  configured `smtp_host`, or `ip4:` / `ip6:` where that is an address in numbers
+  (nothing for localhost — the server's own IP covers local submission).
 - **Per-account records** — providers that publish DNS from their own
   dashboard (Resend-class) fetch the record from their API for the given
   domain, cached per request; `''` when the API is unreachable.

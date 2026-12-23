@@ -1,7 +1,7 @@
 <?php
 /** @joinery-test
  * name: retention_registry
- * tier: db
+ * tier: test-db
  * env: dev-only
  * needs: []
  * alone: true   # the retention sweep it runs removes the search files in /dev/shm that no open window holds, another suite's too
@@ -37,11 +37,16 @@
  *
  * Run: php tests/integration/retention_registry_test.php
  *
+ * A sweep runs every rule the platform has, so the sweeps here run on the test
+ * database and never on the site's own rows.
+ *
+ * @version 1.2 - on the test database; a window that is no whole number is refused by name
  * @version 1.1 - F: a class may declare several rules; rule ids are ids, not table names
  */
 
 require_once(__DIR__ . '/../lib/harness.php');
 harness_boot();
+harness_test_mode();
 
 require_once(PathHelper::getIncludePath('includes/ScheduledTaskRegistry.php'));
 require_once(PathHelper::getIncludePath('includes/SettingsDeclarations.php'));
@@ -124,6 +129,24 @@ harness_set_setting_mem('error_log_retention_days', '0');
 $sweep = new RetentionSweep();
 $sweep->run(array());
 check($marker_count() >= 1, 'a window of 0 skips the rule — the old row survives');
+
+// Asked of the window alone: a sweep that read "3 months" as 3 days removes
+// what it should have kept, whatever database it runs on.
+$window_of = function (string $value) use ($sweep): string {
+	harness_set_setting_mem('error_log_retention_days', $value);
+	try {
+		return json_encode((new ReflectionMethod('RetentionSweep', 'resolveWindow'))->invoke($sweep,
+			GeneralError::$retention_policy, Globalvars::get_instance()));
+	} catch (Exception $e) {
+		return $e->getMessage();
+	}
+};
+foreach (array('3 months', '-1', '2.5') as $no_window) {
+	$said = $window_of($no_window);
+	check(strpos($said, 'error_log_retention_days') !== false && strpos($said, 'nothing was removed') !== false,
+		"a window of '" . $no_window . "' is refused by name", $said);
+}
+check($window_of('30') === '30' && $window_of('0') === 'null', '30 is a window, and 0 is off', $window_of('30') . ' ' . $window_of('0'));
 
 harness_set_setting_mem('error_log_retention_days', '30');
 $sweep->run(array());

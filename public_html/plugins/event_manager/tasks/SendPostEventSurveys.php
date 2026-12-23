@@ -6,6 +6,8 @@
  * with evt_survey_display = 'after_event' once the event has ended.
  * Only sends to registrants where evr_survey_completed is false.
  *
+ * @version 1.3 - a cancelled event asks nobody, nor does a closed account; the email goes once per
+ *                registration (sendTemplateOnce), so one that waits for its retry is not sent again
  * @version 1.2 - each registrant is sent the survey once (evr_survey_sent_time), only for
  *                an event that ended in the last SURVEY_WINDOW_DAYS days, and the
  *                greeting has the member's first name (usr_fname is no column)
@@ -44,6 +46,7 @@ class SendPostEventSurveys implements ScheduledTaskInterface {
                 WHERE evt_survey_display = 'after_event'
                 AND evt_svy_survey_id IS NOT NULL
                 AND evt_delete_time IS NULL
+                AND evt_status IS DISTINCT FROM 3 -- Event::STATUS_CANCELED: nobody was there
                 AND COALESCE(evt_end_time, evt_start_time) < :now
                 AND COALESCE(evt_end_time, evt_start_time) >= :window_start";
 
@@ -71,7 +74,7 @@ class SendPostEventSurveys implements ScheduledTaskInterface {
                 if ($registrant->get('evr_survey_sent_time')) continue;
 
                 $user = new User($registrant->get('evr_usr_user_id'), TRUE);
-                if (!$user || !$user->get('usr_email')) continue;
+                if (!$user || !$user->get('usr_email') || $user->get('usr_delete_time')) continue;
 
                 // Send survey email
                 $survey_url = LibraryFunctions::get_absolute_url(
@@ -84,12 +87,14 @@ class SendPostEventSurveys implements ScheduledTaskInterface {
                     'recipient' => $user->export_as_array(),
                 );
 
-                $success = EmailSender::sendTemplate('post_event_survey', $user->get('usr_email'), $email_fill);
-                if ($success) {
-                    $registrant->set('evr_survey_sent_time', gmdate('Y-m-d H:i:s'));
-                    $registrant->save();
+                // True: it went, or the outbox holds it for its retry. False:
+                // an earlier run sent it and did not get to mark it below.
+                if (EmailSender::sendTemplateOnce($registrant, 'post_event_survey', 'post_event_survey',
+                        $user->get('usr_email'), $email_fill)) {
                     $emails_sent++;
                 }
+                $registrant->set('evr_survey_sent_time', gmdate('Y-m-d H:i:s'));
+                $registrant->save();
             }
         }
 

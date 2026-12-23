@@ -2,6 +2,7 @@
 /**
  * Single conversation view + compose mode
  *
+ * @version 1.2 - a page further on is an older one: the conversation opens on its newest messages
  * @version 1.1 - the page's script is assets/js/conversation-page.js (no inline script)
  * @version 1.0
  */
@@ -55,10 +56,10 @@ $other_name = $other_user ? htmlspecialchars($other_user->display_name(), ENT_QU
 		<?php if (!$is_compose && $page_vars['messages']): ?>
 			<?php
 			$pager = $page_vars['pager'];
-			if ($pager && $pager->total_pages() > 1 && $pager->is_valid_page('-1')):
+			if ($pager && $pager->total_pages() > 1 && $pager->is_valid_page('+1')):
 			?>
 			<div class="jy-convo-loadmore">
-				<a href="<?php echo htmlspecialchars($pager->get_url('-1'), ENT_QUOTES, 'UTF-8'); ?>" class="btn btn-sm btn-outline">Load older messages</a>
+				<a href="<?php echo htmlspecialchars($pager->get_url('+1'), ENT_QUOTES, 'UTF-8'); ?>" class="btn btn-sm btn-outline">Load older messages</a>
 			</div>
 			<?php endif; ?>
 
@@ -86,9 +87,9 @@ $other_name = $other_user ? htmlspecialchars($other_user->display_name(), ENT_QU
 				</div>
 			<?php endforeach; ?>
 
-			<?php if ($pager && $pager->total_pages() > 1 && $pager->is_valid_page('+1')): ?>
+			<?php if ($pager && $pager->total_pages() > 1 && $pager->is_valid_page('-1')): ?>
 			<div class="jy-convo-loadmore">
-				<a href="<?php echo htmlspecialchars($pager->get_url('+1'), ENT_QUOTES, 'UTF-8'); ?>" class="btn btn-sm btn-outline">Load newer messages</a>
+				<a href="<?php echo htmlspecialchars($pager->get_url('-1'), ENT_QUOTES, 'UTF-8'); ?>" class="btn btn-sm btn-outline">Load newer messages</a>
 			</div>
 			<?php endif; ?>
 		<?php elseif ($is_compose): ?>

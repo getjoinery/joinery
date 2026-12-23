@@ -5,13 +5,16 @@
  * POST /api/v1/action/mailbox/seal_batch (browser session). Body: {domain_id},
  * or {alias_id} for one mailbox raised on its own.
  * Runs mailbox_protection_seal_batch() (200 rows per pass, sealing uses only
- * the holder's vault PUBLIC key) and returns {sealed, remaining} — the domain
+ * the holder's vault PUBLIC key) and returns {sealed, remaining, sealed_total}:
+ * the messages and send attempts this pass sealed, those left, and the
+ * messages sealed by now. The domain
  * editor's receipt card loops this until remaining is 0, resolving its
  * progress row in place (specs/mailbox_raise_receipt.md). A pass that seals
  * nothing while rows remain signals an unsealable backlog (a holder lost
  * their vault after the raise); the caller stops on that shape.
  *
- * @version 1.2
+ * @version 1.3
+ * @changelog 1.3 - also answers sealed_total: the send attempts a pass seals count as progress, not as messages
  * @changelog 1.1 - accepts an alias_id scope, so one protected mailbox converges
  *   its own backlog without touching the rest of its domain
  */
@@ -62,6 +65,7 @@ function seal_batch_logic(array $input): LogicResult {
 	return LogicResult::render(array(
 		'sealed' => intval($result['sealed']),
 		'remaining' => intval($result['remaining']),
+		'sealed_total' => intval($result['sealed_total']),
 	));
 }
 
@@ -69,7 +73,7 @@ function seal_batch_logic_descriptor() {
 	return array(
 		'requires_session' => true,
 		'auth' => array('min_user_permission' => 0, 'requires_browser_session' => true),
-		'description' => 'Seal one bounded batch of a protected domain or mailbox\'s unsealed messages; returns sealed and remaining counts',
+		'description' => 'Seal one bounded batch of a protected domain or mailbox\'s unsealed messages and send attempts; returns the counts sealed and remaining, and sealed_total, the messages sealed by now',
 		'input' => [
 			'alias_id' => ['type' => 'int', 'required' => false, 'label' => 'Mailbox alias ID'],
 			'domain_id' => ['type' => 'int', 'required' => false, 'label' => 'Domain ID (when no alias)'],

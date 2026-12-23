@@ -9,6 +9,9 @@
  * In scope: $node, $page, $session, $base_url, $node_name, $page_regex,
  * $skip_joinery, $tab.
  *
+ * @version 1.31 - the recent runs list asks for the skipped runs too
+ * @version 1.30 - says a backup waits while its machine is busy, and when it is tried again
+ * @version 1.29 - the boxes about the target stand out: their classes had no rule
  * @version 1.27 - a server that cannot list its own backups says why, and is not asked at every page load
  * @version 1.26 - a location word the node's scan reports outside the known three is escaped where it prints
  * @version 1.25 - no inline script or handlers: buttons name a tab function in data-sm-do, the code is
@@ -96,7 +99,7 @@ $sm_do = function (string $fn, array $args = array(), bool $btn_last = false): s
 		}
 	}
 
-	echo '<div class="alert alert-light border mb-3">';
+	echo '<div class="alert svm-alert-plain mb-3">';
 	echo '<strong>Backup target:</strong> ' . $target_name;
 	foreach ($node_spaces as $sp) {
 		if (!$sp->is_draining()) { continue; }
@@ -185,7 +188,7 @@ $sm_do = function (string $fn, array $args = array(), bool $btn_last = false): s
 	if (!$cloud_target) {
 		// No shelf, so there is nothing for this management node to take a copy
 		// onto. Not a fault of the node's — say what would change it.
-		echo '<div class="alert alert-light border mb-0">';
+		echo '<div class="alert svm-alert-plain mb-0">';
 		echo '<strong>No backups are taken of this node from here.</strong> ';
 		echo 'Backups this management node takes go to its own cloud storage, and this node has no '
 		   . 'backup target set. ';
@@ -194,7 +197,7 @@ $sm_do = function (string $fn, array $args = array(), bool $btn_last = false): s
 	} elseif (!$cloud_target->get('bkt_enabled')) {
 		// A switched-off target keeps what it holds and takes nothing new, so
 		// a run would be refused; say so instead of offering one.
-		echo '<div class="alert alert-light border mb-0">';
+		echo '<div class="alert svm-alert-plain mb-0">';
 		echo '<strong>No new backups are taken of this node.</strong> ';
 		echo 'Its backup target, ' . htmlspecialchars($cloud_target->get('bkt_name')) . ', is switched off. '
 		   . 'The backups already there stay readable and restorable. ';
@@ -254,6 +257,10 @@ $sm_do = function (string $fn, array $args = array(), bool $btn_last = false): s
 			       : ($site_days >= (int)$policy['keep_days']
 			           ? 'the site\'s own setting'
 			           : 'the site asks for ' . $site_days . ', raised to the minimum here'));
+			$bk_waits = FleetBackupPolicy::busy_text_for($node, $policy);
+			if ($bk_waits !== '') {
+				echo '. <strong>Waiting:</strong> the latest backup did not start because ' . htmlspecialchars($bk_waits);
+			}
 		} else {
 			echo '<strong>Not scheduled.</strong> This management node takes no backups of this node '
 			   . 'except when someone runs one.';
@@ -277,8 +284,8 @@ $sm_do = function (string $fn, array $args = array(), bool $btn_last = false): s
 
 		// The runs this plane dispatched, with the level and size each one
 		// printed. The storage listing below says what is kept; this says what
-		// each run did, including the ones that failed.
-		$recent_runs = NodeMonitorHealth::backup_runs_from_here((int)$node->key, 7);
+		// each run did, including the ones that failed or never started.
+		$recent_runs = NodeMonitorHealth::backup_runs_from_here((int)$node->key, 7, true);
 		if ($recent_runs) {
 			echo '<details class="mb-3"><summary>Recent runs from here</summary>'
 			   . '<table class="table table-sm mb-0"><thead><tr><th>When</th><th>Outcome</th><th>Level and size</th><th></th></tr></thead><tbody>';
@@ -628,7 +635,7 @@ $sm_do = function (string $fn, array $args = array(), bool $btn_last = false): s
 				   . (($c['space_state'] ?? '') === StorageSpace::STATE_DRAINING
 						? ' <span class="text-muted small">on ' . htmlspecialchars($c['target_name']) . ', moved away from</span>' : '')
 				   . (($r['manifest_sha256'] ?? '') !== ''
-						? '<div class="text-muted small text-break">' . htmlspecialchars($r['manifest']) . ' sha256 <code class="user-select-all">'
+						? '<div class="text-muted small svm-break">' . htmlspecialchars($r['manifest']) . ' sha256 <code class="user-select-all">'
 							. htmlspecialchars($r['manifest_sha256']) . '</code></div>' : '')
 				   . (!empty($c['manifest_mismatch'])
 						? '<div class="text-danger small">The newest manifest of this backup set in backup storage is not the one its run wrote.</div>' : '')

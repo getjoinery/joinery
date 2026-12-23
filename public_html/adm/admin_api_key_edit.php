@@ -3,6 +3,7 @@
 /**
  * Admin: add or edit a machine API key. See adm/logic/admin_api_key_edit_logic.php.
  *
+ * @version 1.3 - a refused save draws the dates and times as typed
  * @version 1.2 - the key name box stops at the length the column holds
  * @version 1.1 - a new key can be limited to chosen actions and records
  */
@@ -96,9 +97,9 @@
 		'helptext' => 'Addresses (203.0.113.7, 2001:db8::7), prefixes (198.51.100.0/24, 2001:db8:abcd:1::/64) or IPv4 wildcards (104.23.*). A caller on IPv6 changes address inside its /64, so give an IPv6 caller its /64. A machine with both IPv4 and IPv6 needs both listed. Leave blank to allow any address.',
 	));
 
-	$formwriter->datetimeinput('apk_start_time', 'Key start time (optional)');
+	$formwriter->datetimeinput('apk_start_time', 'Key start time (optional)', array('posted' => $input));
 
-	$formwriter->datetimeinput('apk_expires_time', 'Key expires time (optional)');
+	$formwriter->datetimeinput('apk_expires_time', 'Key expires time (optional)', array('posted' => $input));
 
 	$formwriter->submitbutton('btn_submit', $is_new ? 'Add key' : 'Save');
 

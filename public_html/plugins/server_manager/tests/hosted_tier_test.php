@@ -41,6 +41,7 @@
 if (php_sapi_name() !== 'cli') { echo "This test must be run from the command line.\n"; exit(1); }
 
 require_once(__DIR__ . '/../../../tests/lib/harness.php');
+require_once(__DIR__ . '/../../../tests/lib/logic.php');
 harness_boot();
 
 require_once(PathHelper::getIncludePath('includes/SecretBox.php'));
@@ -61,7 +62,7 @@ $suffix = substr(bin2hex(random_bytes(4)), 0, 8);
 /** A node with an agent new enough to carry the settings writer. */
 function ht_node($slug) {
 	$node = new ManagedNode(NULL);
-	$node->set('mgn_name', 'HarnessTest hosted ' . $slug);
+	$node->set('mgn_name', harness_fixture_name('hosted ' . $slug));
 	$node->set('mgn_slug', $slug);
 	$node->set('mgn_host', '203.0.113.' . random_int(2, 250));
 	$node->set('mgn_ssh_user', 'root');
@@ -252,6 +253,44 @@ HostedTrialSignals::handle_signal('subscription.payment_failed',
 $trial->load();
 check((string)$trial->get('htr_state') === HostedTrial::STATE_SUBSCRIBED,
 	'a subscription that is not hosting passes straight through');
+
+// The buyer cancels their own line: the store announces it from the buyer's
+// request, and the plan row is not one a buyer may write (B425).
+$own_item = new OrderItem(NULL);
+foreach (array('odi_ord_order_id' => $grace_order->key, 'odi_pro_product_id' => 999999002, 'odi_usr_user_id' => $grace_buyer->key, 'odi_price' => 0,
+	'odi_status' => OrderItem::STATUS_PAID, 'odi_is_subscription' => true, 'odi_subscription_status' => 'active') as $field => $value) {
+	$own_item->set($field, $value);
+}
+$own_item->save();
+harness_register_row('odi_order_items', 'odi_order_item_id', $own_item->key);
+$own_site = ht_provision('httest-own-' . $suffix, 'operator', array('cvp_origin' => 'buyer', 'cvp_external_order_item_id' => $own_item->key));
+$own_trial = new HostedTrial(NULL);
+$own_trial->set('htr_cvp_customer_cloud_provision_id', (int)$own_site->key);
+$own_trial->set('htr_external_order_item_id', $own_item->key);
+$own_trial->set('htr_state', HostedTrial::STATE_SUBSCRIBED);
+$own_trial->save();
+
+$bus = new ReflectionProperty('SignalBus', 'subscribers_cache');
+$bus->setValue(null, array('hosted_trial' => array('class' => 'HostedTrialSignals', 'method' => 'handle_signal', 'signals' => array('subscription.cancelled'))));
+EmailSender::$capture = function () { return true; };
+$was_signed_in = $_SESSION ?? array();
+$_SESSION['usr_user_id'] = (int)$grace_buyer->key;
+$_SESSION['loggedin'] = true;
+$_SESSION['permission'] = 0;
+harness_set_setting_mem('products_active', '1');
+try {
+	$cancelled = harness_call_logic('plugins/store/logic/orders_recurring_action_logic.php', 'orders_recurring_action_logic',
+		array('order_item_id' => (int)$own_item->key), 'POST');
+} finally {
+	$_SESSION = $was_signed_in;
+	EmailSender::$capture = null;
+	$bus->setValue(null, null);
+}
+$own_trial->load();
+$own_item->load();
+check($own_item->subscription_has_ended() && (string)$own_trial->get('htr_state') === HostedTrial::STATE_GRACE,
+	'a buyer cancelling their own line starts the wind-down of their site',
+	(string)$cancelled->error . ' ' . $own_item->get('odi_subscription_status') . ' ' . $own_trial->get('htr_state'));
 
 // ---------------------------------------------------------------------------
 section('No primitive can NAME a setting — the mail credentials least of all');
@@ -981,6 +1020,7 @@ section('A site waiting for its buyer\'s address record is not a monitoring prob
 $wait_node = ht_node('httest-wait-' . $suffix);
 $wait_node->set('mgn_container_name', '');
 $wait_node->set('mgn_uptime_enabled', true);
+$wait_node->set('mgn_site_url', 'https://httest-wait-' . $suffix . '.example.com');
 $wait_node->set('mgn_uptime_last_error', 'Could not resolve host: httest-wait-' . $suffix . '.example.com');
 $wait_node->save();
 $wait_prov = ht_provision('httest-wait-' . $suffix, 'operator', array(
@@ -989,6 +1029,31 @@ check(NodeMonitorHealth::awaiting_buyer_address($wait_node), 'built, listed, no 
 $ev = NodeMonitorHealth::evaluate($wait_node);
 check($ev['is_problem'] === false && $ev['state'] === NodeMonitorHealth::STATE_PENDING,
 	'and the monitor reads it as pending, not misconfigured', json_encode($ev));
+require_once(PathHelper::getIncludePath('plugins/server_manager/tasks/RunNodeUptimeChecks.php'));
+// What probes stored about the machine the name led to before: down, and a day old.
+$day_old = gmdate('Y-m-d H:i:s', time() - 86400);
+$wait_node->set('mgn_uptime_last_check', gmdate('Y-m-d H:i:s'));
+$wait_node->set('mgn_uptime_last_conclusive', $day_old);
+$wait_node->set('mgn_uptime_last_status', 'down');
+$wait_node->set('mgn_uptime_down_since', $day_old);
+$wait_node->set('mgn_uptime_down_reason', 'HTTP 500');
+$wait_node->set('mgn_uptime_down_answered', true);
+$wait_node->set('mgn_uptime_consecutive_failures', 7);
+$wait_node->save();
+$site_down = new IncidentSourceSiteDown();
+check($site_down->evaluate($wait_node) !== null, '(a probe of the name\'s former machine called it down)');
+check(RunNodeUptimeChecks::leave_waiting_site($wait_node), 'the uptime pass leaves it alone');
+$wait_node = new ManagedNode((int)$wait_node->key, TRUE);
+check($site_down->evaluate($wait_node) === null && strpos($site_down->cleared_text($wait_node), 'does not lead to this server') !== false,
+	'and it is not down while it waits: the incident closes saying whose machine was checked', $site_down->cleared_text($wait_node));
+check((int)$wait_node->get('mgn_uptime_consecutive_failures') === 0
+	&& array_filter(RunNodeUptimeChecks::PROBE_FACTS, function ($fact) use ($wait_node) { return $wait_node->get($fact) !== null; }) === array(),
+	'nothing a probe stored is left');
+$wait_node->set('mgn_ssl_state', 'active');
+$ev = NodeMonitorHealth::evaluate($wait_node);
+check($ev['is_problem'] === false && $ev['state'] === NodeMonitorHealth::STATE_PENDING && !RunNodeUptimeChecks::leave_waiting_site($wait_node),
+	'and clears what a probe stored meanwhile: when the wait ends it is due its first check, not a fault (dev, 2026-12-22)', json_encode($ev));
+$wait_node->set('mgn_uptime_last_error', 'Could not resolve host: httest-wait-' . $suffix . '.example.com');
 $wait_node->set('mgn_ssl_state', 'active');
 $wait_node->save();
 check(!NodeMonitorHealth::awaiting_buyer_address($wait_node), 'a certificate issued proves the name reaches it: checked again');

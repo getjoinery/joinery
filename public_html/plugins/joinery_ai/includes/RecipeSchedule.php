@@ -34,6 +34,10 @@
  * schedule drifts by an hour across a DST boundary — the same trade-off the
  * schedule column has always carried.
  *
+ * The stored day of week is UTC's too, so the day and the time are only ever
+ * converted together: localDayTime() for a page, utcDayTime() for a save.
+ *
+ * @version 1.2.0 - localDayTime() and utcDayTime(): a weekly schedule's day moves with its time
  * @version 1.1.0
  */
 
@@ -199,16 +203,58 @@ class RecipeSchedule {
 	}
 
 	/**
+	 * When this recipe's clock schedule runs, as someone in $timezone reads it:
+	 * [day of week (0 = Sunday) or null, 'HH:MM' or null]. With no stored time
+	 * there is nothing to convert and the day is given as stored.
+	 */
+	public static function localDayTime(Recipe $recipe, string $timezone): array {
+		$day = $recipe->get('rcp_schedule_day_of_week');
+		$day = ($day === null || $day === '') ? null : (int)$day;
+		if (self::storedTime($recipe) === '') {
+			return array($day, null);
+		}
+		list($day, $time) = self::convertDayTime($day, self::scheduleTime($recipe), 'UTC', $timezone);
+		return array($day, substr($time, 0, 5));
+	}
+
+	/**
+	 * A day of week and time of day someone in $timezone picked, as the columns
+	 * store them: [day or null, 'HH:MM:SS'], both UTC.
+	 */
+	public static function utcDayTime(?int $day, string $time, string $timezone): array {
+		return self::convertDayTime($day, $time, $timezone, 'UTC');
+	}
+
+	/**
+	 * A weekly moment told in one zone, retold in another. The two halves move
+	 * together: 21:00 on Sunday in New York is 01:00 or 02:00 on Monday in UTC.
+	 * Today is the DST reference, for a save and for every page that shows it.
+	 */
+	private static function convertDayTime(?int $day, string $time, string $from, string $to): array {
+		$today = gmdate('Y-m-d');
+		list($date, $converted) = explode(' ', LibraryFunctions::convert_time($today . ' ' . $time, $from, $to, 'Y-m-d H:i:s'));
+		if ($day !== null) {
+			$day = ($day + ($date <=> $today) + 7) % 7;
+		}
+		return array($day, $converted);
+	}
+
+	/** The rcp_schedule_time column as text, whatever the row holds it as. */
+	private static function storedTime(Recipe $recipe): string {
+		$time = $recipe->get('rcp_schedule_time');
+		if (is_object($time) && method_exists($time, 'format')) {
+			$time = $time->format('H:i:s');
+		}
+		return trim((string)$time);
+	}
+
+	/**
 	 * The recipe's scheduled time of day as 'HH:MM:SS' UTC. A NULL column means
 	 * midnight — the column is optional on hourly recipes, and a daily recipe
 	 * saved without one should still fire rather than never.
 	 */
 	private static function scheduleTime(Recipe $recipe): string {
-		$time = $recipe->get('rcp_schedule_time');
-		if (is_object($time) && method_exists($time, 'format')) {
-			$time = $time->format('H:i:s');
-		}
-		$time = trim((string)$time);
+		$time = self::storedTime($recipe);
 		if (!preg_match('/^\d{1,2}:\d{2}(:\d{2})?$/', $time)) {
 			return '00:00:00';
 		}

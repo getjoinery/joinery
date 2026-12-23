@@ -33,6 +33,7 @@ harness_set_setting_mem('passkeys_enabled', '1');
 harness_set_setting_mem('email_dry_run', '1');
 
 $session = SessionControl::get_instance();
+$_SERVER['REQUEST_METHOD'] = 'POST';   // what is asked of the page here is asked by its buttons
 
 /** Where a result redirects to, or '' when it renders. */
 function tes_redirect(LogicResult $r): string {

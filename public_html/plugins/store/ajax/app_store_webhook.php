@@ -8,6 +8,12 @@
  * webhook. Provider webhooks are the documented /ajax/ exception — they
  * authenticate by payload signature, not session (docs/api.md).
  *
+ * A notification whose handling failed is answered 500, so Apple sends it
+ * again; one refused for good (another app's, a sandbox one, a purchase no
+ * member claimed) is answered 200.
+ *
+ * @version 1.3.0 - a notification is out of date by Apple's own times (signedDate), also the first time it comes
+ * @version 1.2.0 - a failed notification is sent again; it was counted as seen
  * @version 1.1.0 - writes after verification are the server's own (declared_permissions 3.2)
  * @version 1.0.0
  */
@@ -51,6 +57,7 @@ if ($notification_uuid && WebhookLog::isDuplicate($notification_uuid)) {
 
 $event_label = $notification_type . ($subtype ? '.' . $subtype : '');
 $processed = false;
+$failed = false;
 $error_message = null;
 $result_message = null;
 
@@ -76,11 +83,21 @@ try {
             $renewal = AppStoreHelper::verifySignedPayload($data['signedRenewalInfo']);
         }
 
-        $result = MobileBilling::applyAppStoreEvent($notification_type, $subtype, $transaction, $renewal);
+        // Kept in the log beside Apple's signed copy, which cannot be searched,
+        // with Apple's time for the notification in seconds.
+        $payload['originalTransactionId'] = (string)($transaction['originalTransactionId'] ?? '');
+        $payload['event_time'] = empty($payload['signedDate']) ? null : intdiv((int)$payload['signedDate'], 1000);
+        if (WebhookLog::overtaken($notification_uuid, $payload['originalTransactionId'],
+                MobileBilling::APP_STORE_OVERTAKEN_BY[$notification_type] ?? array(), $payload['event_time'])) {
+            $result = array('processed' => true, 'message' => 'Came after a newer notification was handled');
+        } else {
+            $result = MobileBilling::applyAppStoreEvent($notification_type, $subtype, $transaction, $renewal);
+        }
         $processed = $result['processed'];
         $result_message = $result['message'];
     }
-} catch (Exception $e) {
+} catch (Throwable $e) {
+    $failed = true;
     $error_message = $e->getMessage();
     error_log('App Store webhook processing error for ' . $event_label . ': ' . $error_message);
 }
@@ -98,5 +115,5 @@ WebhookLog::logEvent(
     $processed ? null : $error_message
 );
 
-http_response_code(200);
+http_response_code($failed ? 500 : 200);
 ?>

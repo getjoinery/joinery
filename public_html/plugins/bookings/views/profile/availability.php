@@ -19,8 +19,9 @@ for ($m = 0; $m < 24 * 60; $m += 30) {
     $h12 = $h % 12; if ($h12 === 0) { $h12 = 12; }
     $time_options[$val] = sprintf('%d:%02d %s', $h12, $min, $ampm);
 }
-$tz_options = [];
-foreach (DateTimeZone::listIdentifiers() as $tz) { $tz_options[$tz] = $tz; }
+// Hours end at midnight at the latest, and never where a day starts.
+$end_options = array_slice($time_options, 1, NULL, true) + ['24:00:00' => '12:00 AM (midnight)'];
+$tz_options = Address::get_timezone_drop_array($schedule->get('sch_timezone'));
 
 /** Render a <select> of times; $selected is an HH:MM:SS value. */
 function av_time_select($name, $selected, $time_options) {
@@ -70,7 +71,7 @@ $formwriter->dropinput('sch_timezone', 'Timezone', [
 ?>
 
     <h2>Weekly hours</h2>
-    <p class="av-muted">Add the times you're available each week. Overnight spans are entered as two windows on adjacent days.</p>
+    <p class="av-muted">Add the times you're available each week. Overnight spans are entered as two windows on adjacent days, one ending at midnight and one starting at 12:00 AM.</p>
     <div id="av-windows">
 <?php
 $i = 0;
@@ -79,7 +80,7 @@ foreach ($windows as $w) {
     echo av_day_select("win_day[$i]", $w->get('scw_day_of_week'), $day_options);
     echo av_time_select("win_start[$i]", $w->get('scw_start_time'), $time_options);
     echo '<span>to</span>';
-    echo av_time_select("win_end[$i]", $w->get('scw_end_time'), $time_options);
+    echo av_time_select("win_end[$i]", $w->get('scw_end_time'), $end_options);
     echo '<button type="button" class="av-remove">Remove</button>';
     echo '</div>';
     $i++;
@@ -94,14 +95,14 @@ foreach ($windows as $w) {
 <?php
 $j = 0;
 foreach ($overrides as $o) {
-    $is_unavail = (!$o->get('sco_start_time') && !$o->get('sco_end_time'));
+    $is_unavail = ($o->get('sco_start_time') === NULL && $o->get('sco_end_time') === NULL);
     echo '<div class="av-row">';
     echo '<input type="date" name="ovr_date[' . $j . ']" value="' . htmlspecialchars(substr($o->get('sco_date'), 0, 10)) . '">';
     echo '<label><input type="checkbox" name="ovr_unavailable[' . $j . ']" value="1" data-av-unavailable' . ($is_unavail ? ' checked' : '') . '> Unavailable</label>';
     echo '<span class="av-ovr-times' . ($is_unavail ? ' is-unavailable' : '') . '">';
     echo av_time_select("ovr_start[$j]", $o->get('sco_start_time'), $time_options);
     echo ' <span>to</span> ';
-    echo av_time_select("ovr_end[$j]", $o->get('sco_end_time'), $time_options);
+    echo av_time_select("ovr_end[$j]", $o->get('sco_end_time'), $end_options);
     echo '</span>';
     echo '<button type="button" class="av-remove">Remove</button>';
     echo '</div>';
@@ -129,6 +130,7 @@ echo ComponentRenderer::render(null, 'calendar_grid', [
 
 <?php echo PageScript::json('availability-config', array(
     'time_options' => array_map(function ($k, $v) { return array((string)$k, (string)$v); }, array_keys($time_options), array_values($time_options)),
+    'end_options'  => array_map(function ($k, $v) { return array((string)$k, (string)$v); }, array_keys($end_options), array_values($end_options)),
     'day_options'  => array_map(function ($k, $v) { return array((string)$k, (string)$v); }, array_keys($day_options), array_values($day_options)),
 )), PageScript::src('plugins/bookings/assets/js/availability.js'); ?>
 </div>

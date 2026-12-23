@@ -23,6 +23,8 @@
  * this one table rather than model saves. Nothing here is shown to a person.
  * The sweep removes what a dead worker left behind (purgeStale).
  *
+ * @version 1.1.1 - a tool that takes no parameters reaches the computer with its {} intact (requestBody()): every
+ *                  support question from a managed site was refused by the model (dev, 2026-12-22)
  * @version 1.1.0 - a job handed over and never received is handed over again (aij_handovers, the request kept until the first lines), and failed past MAX_HANDOVERS; readFrom gives the seconds since the claim; hostBusy()
  * @version 1.0.0
  */
@@ -127,8 +129,7 @@ class AiHostJob extends SystemBase {
 					WHERE aij_ai_host_job_id = ? AND aij_aih_ai_host_id = ? AND aij_status = 'running' AND aij_request IS NOT NULL");
 				$again->execute(array((int)$row[0], $host_id));
 				if ($again->rowCount() > 0) {
-					$request = json_decode((string)$row[2], true);
-					return array('id' => (int)$row[0], 'model' => (string)$row[1], 'request' => is_array($request) ? $request : array());
+					return array('id' => (int)$row[0], 'model' => (string)$row[1], 'request' => self::requestBody((string)$row[2]));
 				}
 				continue;
 			}
@@ -166,8 +167,17 @@ class AiHostJob extends SystemBase {
 			if ($own) $db->rollBack();
 			throw $e;
 		}
-		$request = json_decode((string)$row[2], true);
-		return array('id' => (int)$row[0], 'model' => (string)$row[1], 'request' => is_array($request) ? $request : array());
+		return array('id' => (int)$row[0], 'model' => (string)$row[1], 'request' => self::requestBody((string)$row[2]));
+	}
+
+	/**
+	 * A stored request as the computer is to receive it. What was an object
+	 * stays one: read into arrays, the {} of a tool that takes no parameters
+	 * goes out as [], and the model refuses the whole request.
+	 */
+	private static function requestBody(string $json): array {
+		$request = json_decode($json);
+		return is_object($request) ? get_object_vars($request) : array();
 	}
 
 	/**

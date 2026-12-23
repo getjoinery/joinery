@@ -10,6 +10,13 @@
  * WebhookLog provides idempotency, mirroring the Stripe webhook. Provider
  * webhooks are the documented /ajax/ exception (docs/api.md).
  *
+ * A notification whose handling failed (the state could not be fetched, a
+ * write failed) is answered 500, so Pub/Sub delivers it again; one refused for
+ * good, or about a purchase Google no longer knows, is logged and answered 200.
+ * A late one does no harm: it applies the state as it is.
+ *
+ * @version 1.3.0 - a notification about a purchase Google no longer knows is not asked for again
+ * @version 1.2.0 - a failed notification is delivered again; it was counted as seen
  * @version 1.1.0 - writes after verification are the server's own (declared_permissions 3.2)
  * @version 1.0.0
  */
@@ -67,6 +74,7 @@ if (!is_array($notification)) {
 $package_name = $notification['packageName'] ?? '';
 $event_label = 'unknown';
 $processed = false;
+$failed = false;
 $error_message = null;
 $result_message = null;
 
@@ -100,7 +108,12 @@ try {
         $processed = true;
         $result_message = 'Non-subscription notification';
     }
-} catch (Exception $e) {
+} catch (GooglePlayPurchaseGoneException $e) {
+    // No later delivery will find it either.
+    $result_message = $e->getMessage();
+    error_log('Play RTDN ' . $event_label . ' dropped: ' . $result_message);
+} catch (Throwable $e) {
+    $failed = true;
     $error_message = $e->getMessage();
     error_log('Play RTDN processing error for ' . $event_label . ': ' . $error_message);
 }
@@ -118,5 +131,5 @@ WebhookLog::logEvent(
     $processed ? null : $error_message
 );
 
-http_response_code(200);
+http_response_code($failed ? 500 : 200);
 ?>

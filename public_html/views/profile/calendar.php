@@ -91,6 +91,22 @@ for ($m = 0; $m < 24 * 60; $m += 30) {
     $ampm = $h < 12 ? 'AM' : 'PM'; $h12 = $h % 12; if ($h12 === 0) { $h12 = 12; }
     $time_options[$val] = sprintf('%d:%02d %s', $h12, $min, $ampm);
 }
+// A time off the half hour (a 9:15 made in the quick form, or imported) is in
+// the lists too, so the form shows it and saves it back.
+foreach ([$e_start, $e_end] as $t) {
+    $t = _calendar_normalize_time($t);
+    if ($t !== '' && !isset($time_options[$t])) {
+        $time_options[$t] = date('g:i A', strtotime('2000-01-01 ' . $t . ' UTC'));
+    }
+}
+ksort($time_options);
+
+// The form has one date; an entry that ends on a later day says so.
+$days_later = $is_edit ? _calendar_days_kept($display_entry, false) : 0;
+$date_help  = ($days_later > 0 && strtotime($e_date) !== false)
+    ? 'Ends ' . $days_later . ($days_later === 1 ? ' day' : ' days') . ' later, on '
+        . date('D, M j', strtotime($e_date . ' +' . $days_later . ' days')) . '. A new date keeps that length.'
+    : '';
 
 // The month the grid opens on: the entry being edited, else ?m (where a save,
 // delete or cancel sends the reader back to), else today.
@@ -221,7 +237,7 @@ if ($is_occurrence) {
     $formwriter->hiddeninput('scope', '', ['value' => 'all']);
 }
 $formwriter->textinput('entry_title', 'Title', ['value' => $posted ? (string)($_POST['entry_title'] ?? '') : ($is_edit ? $display_entry->get('cal_title') : ''), 'placeholder' => 'e.g. Dentist, Focus time']);
-$formwriter->dateinput('entry_date', 'Date', ['value' => $e_date]);
+$formwriter->dateinput('entry_date', 'Date', ['value' => $e_date, 'helptext' => $date_help]);
 $formwriter->checkboxinput('entry_all_day', 'All day', [
     'value' => $posted ? !empty($_POST['entry_all_day']) : ($is_edit ? (bool)$display_entry->get('cal_all_day') : false),
     'visibility_rules' => [
@@ -234,8 +250,7 @@ $formwriter->dropinput('entry_end',   'End',   ['options' => $time_options, 'val
 // The zone the times above are in. Defaults to the viewer's own; an entry
 // made for a call in another city is entered in that city's zone and the
 // calendar shows it at the viewer's local time.
-$tz_options = Address::get_timezone_drop_array();
-if (!isset($tz_options[$edit_tz])) { $tz_options = [$edit_tz => $edit_tz] + $tz_options; }
+$tz_options = Address::get_timezone_drop_array($edit_tz);
 $formwriter->dropinput('entry_timezone', 'Time zone', [
     'options'  => $tz_options,
     'value'    => $edit_tz,

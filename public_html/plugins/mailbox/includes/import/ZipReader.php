@@ -15,6 +15,8 @@
  * run's working area once and read from there. In practice that is the Takeout
  * case — a zip holding one large mbox — and there is no way to avoid the copy.
  *
+ * @version 1.1 - a member's first bytes are all that were asked for: one read of a zip stream gives 8 KB, and a
+ *                message with longer headers lost its From and its labels
  * @version 1.0
  */
 
@@ -74,10 +76,8 @@ class ZipReader extends MailArchiveTreeReader {
 			throw new RuntimeException('The archive member could not be opened.');
 		}
 		try {
-			if ($maxBytes !== null) {
-				return (string)fread($handle, $maxBytes);
-			}
-			$bytes = stream_get_contents($handle);
+			// Never fread(): on a zip stream one call returns a buffer of 8 KB.
+			$bytes = stream_get_contents($handle, $maxBytes);
 			return $bytes === false ? '' : $bytes;
 		} finally {
 			fclose($handle);

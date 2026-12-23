@@ -22,6 +22,12 @@
  * cloud rows via the optional reverseEligibilityWhere() ownership gate, probed
  * with method_exists().
  *
+ * @version 1.11 - pullHome(): a request brings one file home in the order a tick does, and is on the disk before
+ *                the store's copy goes (B572); what is read for that is checked first (fetch())
+ * @version 1.10 - a file written again while it was pushed is not offloaded, nor its new bytes removed (B550)
+ * @version 1.9 - a file brought back is put in place whole: the backup would take a cut-off one for the newest (B526)
+ * @version 1.8 - a size the store does not hold (404) is left out of a pull-back, as of a move; any other
+ *                error fails the file in both
  * @version 1.7 - the bytes brought back wait in a folder only the site can read (0700), and the folders they go into are 0755
  * @version 1.6 - a move refuses two stores in one place, and an ETag that is not the bytes' MD5 is checked by
  *                reading the copy back; each table's row locks are a space of their own (lockSpace())
@@ -152,6 +158,11 @@ class CloudOffloadEngine {
 			$items[$i]['remote_key'] = $store->key((string)$item['name']);
 		}
 
+		// File times are whole seconds, and the release tells by them whether a file
+		// was written after its offload: one from this very second waits it out.
+		clearstatcache(true, $items[0]['local_path']);
+		if (@filemtime($items[0]['local_path']) === time()) { time_sleep_until(time() + 1); }
+		$as_read = self::_file_marks($items);
 		$pushed_keys = [];
 		$put_failed = false;
 		$put_err = null;
@@ -176,9 +187,9 @@ class CloudOffloadEngine {
 		}
 
 		// Reload + re-check eligibility. If the row went ineligible during our
-		// push, undo the push and leave it 'local' so the consumer's
-		// placement flow can correct it.
-		if (!$profile->isEligibleRow($id)) {
+		// push, or its file was written again, undo the push and leave it 'local'
+		// so the consumer's placement flow can correct it.
+		if (!$profile->isEligibleRow($id) || self::_file_marks($items) !== $as_read) {
 			foreach ($pushed_keys as $k) {
 				try { $driver->delete($k); } catch (Exception $e) { /* swallow */ }
 			}
@@ -207,12 +218,24 @@ class CloudOffloadEngine {
 		// next site run stores it. A row left `cloud` with local bytes is the
 		// normal state of a file waiting for a management node's backup.
 		if (BackupObjects::after_offload($profile, $id)) {
-			foreach ($items as $item) {
-				@unlink($item['local_path']);
+			$now = self::_file_marks($items);
+			foreach ($items as $i => $item) {
+				if ($now[$i] === $as_read[$i]) { @unlink($item['local_path']); }
 			}
 		}
 
 		return 'pushed';
+	}
+
+	/** What tells each local file from one put in its place, another process's included: inode, time and length. */
+	private static function _file_marks(array $items): array {
+		$marks = [];
+		foreach ($items as $i => $item) {
+			clearstatcache(true, $item['local_path']);
+			$s = @stat($item['local_path']);
+			$marks[$i] = $s ? [$s['ino'], $s['mtime'], $s['size']] : null;
+		}
+		return $marks;
 	}
 
 	// ====================================================================
@@ -283,25 +306,53 @@ class CloudOffloadEngine {
 	}
 
 	/**
-	 * Pull one row back. Three phases: (1) pull all bytes to temp,
-	 * (2) place into the final local dir + commit DB, (3) best-effort bucket
-	 * delete. The DB commit precedes the bucket delete (inverse of forward).
+	 * Bring one row home now, for a request that is about to change its bytes or
+	 * their place. Waits for the row's lock, which a tick holds for one row's
+	 * transfer. Throws with the reason; nothing is lost then, and nothing is
+	 * counted against the row. Not inside a transaction: the row must be
+	 * committed before the store's copies go.
 	 */
+	public static function pullHome(StorageProfile $profile, int $id, CloudStorageDriver $driver): void {
+		$dblink = DbConnector::get_instance()->get_db_link();
+		$dblink->prepare("SELECT pg_advisory_lock(:k1, :k2)")
+			->execute([':k1' => self::lockSpace($profile->table()), ':k2' => $id]);
+		try {
+			self::_bring_home($profile, $id, $driver);
+		} finally {
+			self::_unlock($dblink, $profile, $id);
+		}
+	}
+
+	/** Pull one row back in a tick: a failure is recorded on the row. */
 	private static function _pull_row(StorageProfile $profile, int $id, CloudStorageDriver $driver): string {
+		try {
+			return self::_bring_home($profile, $id, $driver);
+		} catch (Exception $e) {
+			self::_record_failure($profile, $id, $e->getMessage());
+			return 'failed';
+		}
+	}
+
+	/**
+	 * One row home, under its lock. Three phases: (1) pull all bytes to temp,
+	 * (2) place into the final local dir + commit DB, (3) best-effort bucket
+	 * delete. The DB commit precedes the bucket delete (inverse of forward), so a
+	 * stop at any point leaves the bytes where the row says. Returns 'pulled' or
+	 * 'skipped' (not in the store); throws when it cannot.
+	 */
+	private static function _bring_home(StorageProfile $profile, int $id, CloudStorageDriver $driver): string {
 		if (!$profile->rowExists($id) || self::_driver_flag($profile, $id) !== 'cloud') {
 			return 'skipped';
 		}
 
 		$items = $profile->reverseItemsForRow($id);
 		if (empty($items)) {
-			self::_record_failure($profile, $id, 'no reverse items enumerated');
-			return 'failed';
+			throw new RuntimeException('no reverse items enumerated');
 		}
 
 		$tmp_dir = sys_get_temp_dir() . '/cloud_reverse_' . $id . '_' . uniqid();
 		if (!mkdir($tmp_dir, 0700, true)) {
-			self::_record_failure($profile, $id, 'Failed to create temp dir');
-			return 'failed';
+			throw new RuntimeException('Failed to create temp dir');
 		}
 		$temp_paths = [];
 		$drop_temps = function() use (&$temp_paths, $tmp_dir) {
@@ -310,17 +361,23 @@ class CloudOffloadEngine {
 			@rmdir($tmp_dir);
 		};
 
-		// PHASE 1 — pull all keys to temp.
+		// PHASE 1 — pull all keys to temp. The first item is the original.
 		try {
 			foreach ($items as $i => $item) {
-				$tmp_path = $tmp_dir . '/' . $i . '_' . basename($item['local_path']);
-				$driver->get($item['remote_key'], $tmp_path);
-				$temp_paths[$i] = $tmp_path;
+				$temp_paths[$i] = $tmp_dir . '/' . $i . '_' . basename($item['local_path']);
+				try {
+					self::fetch($driver, (string)$item['remote_key'], $temp_paths[$i]);
+				} catch (CloudStorageObjectMissing $e) {
+					if ($i === 0) {
+						throw $e;
+					}
+					// A size that was never made was never pushed either.
+					unset($items[$i]);
+				}
 			}
 		} catch (Exception $e) {
 			$drop_temps();
-			self::_record_failure($profile, $id, 'Phase 1 pull failed: ' . $e->getMessage());
-			return 'failed';
+			throw new RuntimeException('Phase 1 pull failed: ' . $e->getMessage(), 0, $e);
 		}
 
 		// PHASE 2 — place into the final local dir + commit DB.
@@ -329,7 +386,7 @@ class CloudOffloadEngine {
 				$dest = $item['local_path'];
 				$dest_parent = dirname($dest);
 				if (!is_dir($dest_parent)) { mkdir($dest_parent, 0755, true); }
-				if (!copy($temp_paths[$i], $dest)) {
+				if (!LibraryFunctions::copy_whole($temp_paths[$i], $dest, 0666)) {
 					throw new RuntimeException('local copy failed for ' . $item['remote_key']);
 				}
 			}
@@ -356,10 +413,9 @@ class CloudOffloadEngine {
 				throw new RuntimeException('DB commit failed: ' . $e->getMessage(), 0, $e);
 			}
 		} catch (Exception $e) {
-			// Bucket + DB unchanged (commit rolled back). Retry next tick.
+			// Bucket + DB unchanged (commit rolled back).
 			$drop_temps();
-			self::_record_failure($profile, $id, 'Phase 2 placement/commit failed: ' . $e->getMessage());
-			return 'failed';
+			throw new RuntimeException('Phase 2 placement/commit failed: ' . $e->getMessage(), 0, $e);
 		}
 
 		// PHASE 3 — best-effort bucket delete. Failures here are orphan logs,
@@ -479,13 +535,13 @@ class CloudOffloadEngine {
 			foreach ($items as $i => $item) {
 				$tmp = $tmp_dir . '/' . $i;
 				try {
-					$from->get((string)$item['remote_key'], $tmp);
-				} catch (Exception $e) {
+					self::fetch($from, (string)$item['remote_key'], $tmp);
+				} catch (CloudStorageObjectMissing $e) {
 					if ($i === 0) {
 						throw $e;
 					}
-					// A variant the old store does not have is regenerated on
-					// demand; the original is what the row is.
+					// A size the old store does not have was never made; the
+					// original is what the row is.
 					unset($items[$i]);
 					continue;
 				}
@@ -523,6 +579,21 @@ class CloudOffloadEngine {
 		}
 		if ($orphans) {
 			error_log('CLOUD_STORAGE_ORPHAN: target=' . $from_id . ' keys=' . implode(',', $orphans));
+		}
+	}
+
+	/**
+	 * One object into $local, checked against what the store says it holds. For
+	 * whoever keeps it in place of the store's copy: one wrong answer must not
+	 * become the only copy. Throws when they differ, CloudStorageObjectMissing
+	 * when there is no such object.
+	 */
+	public static function fetch(CloudStorageDriver $driver, string $key, string $local): void {
+		$driver->get($key, $local);
+		try {
+			self::_check_copy($driver, $key, $local, $local . '.check');
+		} finally {
+			@unlink($local . '.check');
 		}
 	}
 

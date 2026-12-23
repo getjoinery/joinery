@@ -7,9 +7,11 @@ function admin_analytics_stats_logic(array $input): LogicResult {
 
 	$session = SessionControl::get_instance();
 
-	$today = date("m-d-Y");
-	$startdate = LibraryFunctions::fetch_variable('startdate', date("m-d-Y", strtotime("-1 months")), 0, '');
-	$enddate = LibraryFunctions::fetch_variable('enddate', $today, 0, '');
+	$range = AnalyticsRollup::date_range(
+		LibraryFunctions::fetch_variable('startdate', '', 0, ''),
+		LibraryFunctions::fetch_variable('enddate', '', 0, ''),
+		'-1 months'
+	);
 	$interval = LibraryFunctions::fetch_variable('interval', 0, 0, ''); // 0 = daily, 1 = weekly, 2 = monthly (default), 3 = quarterly, 4 = yearly
 	$usrdisabled = LibraryFunctions::fetch_variable("usr_is_disabled", 0, 0, '');
 
@@ -55,8 +57,8 @@ function admin_analytics_stats_logic(array $input): LogicResult {
 	try
 	{
 		$q = $dblink->prepare($sql);
-		$q->bindParam(':av_start', $startdate, PDO::PARAM_STR);
-		$q->bindParam(':av_end', $enddate, PDO::PARAM_STR);
+		$q->bindValue(':av_start', $range['from'], PDO::PARAM_STR);
+		$q->bindValue(':av_end', $range['to'], PDO::PARAM_STR);
 		$success = $q->execute();
 		$q->setFetchMode(PDO::FETCH_OBJ);
 	}
@@ -87,8 +89,8 @@ function admin_analytics_stats_logic(array $input): LogicResult {
 	try
 	{
 		$q = $dblink->prepare($sql);
-		$q->bindParam(':av_start', $startdate, PDO::PARAM_STR);
-		$q->bindParam(':av_end', $enddate, PDO::PARAM_STR);
+		$q->bindValue(':av_start', $range['from'], PDO::PARAM_STR);
+		$q->bindValue(':av_end', $range['to'], PDO::PARAM_STR);
 		$success = $q->execute();
 		$q->setFetchMode(PDO::FETCH_OBJ);
 	}
@@ -110,8 +112,8 @@ function admin_analytics_stats_logic(array $input): LogicResult {
 	try
 	{
 		$q = $dblink->prepare($sql);
-		$q->bindParam(':av_start', $startdate, PDO::PARAM_STR);
-		$q->bindParam(':av_end', $enddate, PDO::PARAM_STR);
+		$q->bindValue(':av_start', $range['from'], PDO::PARAM_STR);
+		$q->bindValue(':av_end', $range['to'], PDO::PARAM_STR);
 		$success = $q->execute();
 		$q->setFetchMode(PDO::FETCH_OBJ);
 	}
@@ -125,8 +127,8 @@ function admin_analytics_stats_logic(array $input): LogicResult {
 	// Return data for view
 	$result = new LogicResult();
 	$result->data = array(
-		'startdate' => $startdate,
-		'enddate' => $enddate,
+		'startdate' => $range['start'],
+		'enddate' => $range['end'],
 		'interval' => $interval,
 		'sqlinterval' => $sqlinterval,
 		'xvals' => $xvals,
@@ -134,7 +136,7 @@ function admin_analytics_stats_logic(array $input): LogicResult {
 		'unique_visitors' => $unique_visitors,
 		'page_visitors' => $page_visitors,
 		't404_pages' => $t404_pages,
-		'rollup_notice' => AnalyticsRollup::proxy_notice($startdate),
+		'rollup_notice' => AnalyticsRollup::proxy_notice($range['start']),
 		'statistics_off' => !SessionControl::visitor_statistics_on(),
 	);
 

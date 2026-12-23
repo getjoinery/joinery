@@ -56,8 +56,8 @@ function cart_logic(array $input): LogicResult {
 			$page_vars['all_coupons'] = $coupon_codes;
 		}
 
-		if (isset($_GET['clear_coupon_code'])) {
-			$cart->remove_coupon($_GET['clear_coupon_code']);
+		if ($cart_is_post && isset($input['clear_coupon_code'])) {
+			$cart->remove_coupon((string)$input['clear_coupon_code']);
 			return LogicResult::redirect(StoreAddress::get('cart', 'cart'));
 		} else if (isset($_GET['coupon_code']) && $_GET['coupon_code']) {
 			$result = $cart->add_coupon($_GET['coupon_code']);

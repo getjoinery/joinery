@@ -147,7 +147,7 @@ $caught = sign_capture_mail();
 $draft = sign_draft($aid, 'Layout words');
 $rid = (int)$draft->key;
 $state = sign_ok(sign_call('request_save', $aid, array(
-	'request_id' => $rid, 'title' => " Lease\n2027 ", 'message' => "Please sign.\nThanks", 'in_order' => true, 'expire_days' => 9999, 'remind_days' => -4,
+	'request_id' => $rid, 'title' => " Lease\n2027 ", 'message' => "Please\0 sign.\nThanks", 'in_order' => true, 'expire_days' => 9999, 'remind_days' => -4,
 	'signers' => array(
 		array('key' => 'a', 'role' => 'signer', 'name' => ' Ada  Lovelace ', 'email' => ' ADA@Example.Test ', 'order' => 2),
 		array('key' => 'b', 'role' => 'signer', 'name' => 'Bob', 'email' => 'bob@example.test', 'order' => 1),
@@ -162,7 +162,7 @@ $state = sign_ok(sign_call('request_save', $aid, array(
 		array('key' => 'f6', 'signer' => 'b', 'kind' => 'signature', 'page' => 1, 'x' => 300, 'y' => 600, 'w' => 150, 'h' => 50, 'required' => false),
 	),
 )), 'a layout is saved');
-check($state['title'] === 'Lease 2027' && $state['message'] === "Please sign.\nThanks" && $state['in_order'] === true, 'the title is one line; the note keeps its lines', json_encode($state['title']));
+check($state['title'] === 'Lease 2027' && $state['message'] === "Please sign.\nThanks" && $state['in_order'] === true, 'the title is one line; the note keeps its lines, and all of it but a NUL', json_encode(array($state['title'], $state['message'])));
 check($state['expire_days'] === 365 && $state['remind_days'] === 0, 'expiry is held to 365 days and reminders to zero or more', $state['expire_days'] . ' ' . $state['remind_days']);
 check(count($state['signers']) === 3 && count($state['keys']) === 3 && ctype_digit($state['keys']['a']), 'three people, and the answer says which row each of the browser\'s keys became', json_encode($state['keys']));
 $by_name = array();

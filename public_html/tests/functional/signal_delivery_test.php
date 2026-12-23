@@ -30,6 +30,7 @@
  *
  * Run: php tests/run.php test-db --filter=signal_delivery
  *
+ * @version 1.1 - its rows are named by harness_fixture_name(), so another run leaves them alone while this one lives
  * @version 1.0
  */
 
@@ -62,7 +63,7 @@ $token = LibraryFunctions::random_string(6);
 $make_receiver = function (string $label, array $signals, bool $active = true) use ($token): SignalReceiver {
 	$r = new SignalReceiver(NULL);
 	$r->set('sgr_kind', SignalReceiver::KIND_WEBHOOK);
-	$r->set('sgr_name', 'HarnessTest ' . $label . ' ' . $token);
+	$r->set('sgr_name', harness_fixture_name($label . ' ' . $token));
 	$r->set('sgr_url', 'https://hooks.example.com/' . $label . '-' . $token);
 	$r->set('sgr_signals', $signals);
 	$r->set('sgr_is_active', $active);
@@ -106,7 +107,7 @@ try {
 	section('Saving a receiver');
 	foreach (array('http://hooks.example.com/x' => 'https://', 'https://user:pw@hooks.example.com/x' => 'credentials', '' => 'needs a URL') as $url => $expect) {
 		$r = new SignalReceiver(NULL);
-		$r->set('sgr_name', 'HarnessTest refused ' . $token);
+		$r->set('sgr_name', harness_fixture_name('refused ' . $token));
 		$r->set('sgr_url', $url);
 		$r->set('sgr_signals', array('*'));
 		$refused = '';
@@ -118,7 +119,7 @@ try {
 		check(stripos($refused, $expect) !== false, "'" . $url . "' is refused", $refused);
 	}
 	$r = new SignalReceiver(NULL);
-	$r->set('sgr_name', 'HarnessTest no signals ' . $token);
+	$r->set('sgr_name', harness_fixture_name('no signals ' . $token));
 	$r->set('sgr_url', 'https://hooks.example.com/none');
 	$r->set('sgr_signals', array());
 	$refused = '';

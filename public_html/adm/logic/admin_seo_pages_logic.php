@@ -10,8 +10,8 @@ function admin_seo_pages_logic(array $input): LogicResult {
 	$session = SessionControl::get_instance();
 	$session->set_return();
 
-	// Actions
-	if (isset($input['action'])) {
+	// Actions are buttons (POST): a link is a GET any other site can make the browser follow.
+	if (LibraryFunctions::isFormSubmission() && isset($input['action'])) {
 		if ($input['action'] === 'scan_now') {
 			// The scan adds, updates and soft-deletes rows in one raw pass.
 			Access::demand(SeoPageMetadata::access_level('soft_delete'), $session);

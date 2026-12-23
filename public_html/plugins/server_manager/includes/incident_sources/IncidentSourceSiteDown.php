@@ -12,6 +12,7 @@
  * Not while the data root the site lives on was stopped by hand: that is
  * IncidentSourceDataRootStopped, a warning on the machine.
  *
+ * @version 1.4 - a site whose name does not lead to its server yet is closed saying so, not that it answers again
  * @version 1.3 - waits for the host report only while the machine's agent is checking in
  *                (IncidentSourceDataRootStopped::agent_answering)
  * @version 1.2 - an IncidentSourceWithoutAgent: still asked about a node whose agent moved away
@@ -65,6 +66,9 @@ class IncidentSourceSiteDown implements IncidentSourceWithoutAgent {
 		}
 		if (IncidentSourceDataRootStopped::stopped_for($node) !== null) {
 			return 'Its data root was stopped by hand, which its machine\'s incident says; the site is down until it is started again.';
+		}
+		if (NodeMonitorHealth::awaiting_buyer_address($node)) {
+			return 'Its name does not lead to this server, so what was checked was another machine. The site is checked once its owner\'s address record points here.';
 		}
 		return 'The site answers again.';
 	}

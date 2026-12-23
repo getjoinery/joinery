@@ -259,15 +259,17 @@ class ChatLevel {
 
     /** Whether the conversation has a RUNNING assistant turn (a live worker that
      *  will finalize under the level it started with). Sweeps a stale runner
-     *  (dead worker) first so it can't hold the level hostage. */
+     *  (dead worker) first so it can't hold the level hostage. A deleted turn
+     *  counts: its worker writes all the same, and a pass leaves a running one out. */
     private static function hasRunningTurn(AiConversation $c): bool {
         require_once(PathHelper::getIncludePath('plugins/joinery_ai/includes/ChatAsync.php'));
-        $rows = new MultiAiConversationMessage(
-            ['conversation_id' => (int)$c->key,
-             'status' => AiConversationMessage::STATUS_RUNNING, 'deleted' => false], []);
-        $rows->load();
-        foreach ($rows as $m) {
-            if (!ChatAsync::sweepMessage($m)) return true;
+        foreach ([false, true] as $deleted) {
+            $rows = new MultiAiConversationMessage(
+                ['conversation_id' => (int)$c->key,
+                 'status' => AiConversationMessage::STATUS_RUNNING, 'deleted' => $deleted], []);
+            foreach ($rows as $m) {
+                if (!ChatAsync::sweepMessage($m)) return true;
+            }
         }
         return false;
     }

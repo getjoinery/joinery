@@ -17,6 +17,15 @@
  *    that did not take changes nothing, and Bring back is offered again.
  *  - **Its own line cancelled, a new one bought**: the site moves to the one
  *    active subscription to the same product that no other site is on.
+ *  - **Before the end of grace stops anything, and before the backups are
+ *    pruned, the paying line is read again**: a site whose subscription pays is
+ *    neither stopped nor pruned, whatever signal never came. Unpaid, ended,
+ *    refunded, unknown and missing are not paying.
+ *  - **An ending whose announcement was lost starts the wind-down on the next
+ *    pass** (B512), once. A line that is past due, set to end later, or
+ *    replaced by a plan change does not start it there.
+ *  - **A second grace period stops the site again**: only a stop asked for
+ *    since it began counts.
  *
  * Every row is made inside one transaction and rolled back.
  */
@@ -35,18 +44,18 @@ $t = substr(bin2hex(random_bytes(4)), 0, 8);
 $buyer = 990000 + random_int(0, 9999);
 
 $host_node = new ManagedNode(NULL);
-foreach (array('mgn_name' => 'HarnessTest hlr host ' . $t, 'mgn_slug' => 'harnesstest-hlr-host-' . $t, 'mgn_host' => '192.0.2.80',
+foreach (array('mgn_name' => harness_fixture_name('hlr host ' . $t), 'mgn_slug' => 'harnesstest-hlr-host-' . $t, 'mgn_host' => '192.0.2.80',
 	'mgn_ssh_user' => 'root', 'mgn_agent_public_key' => base64_encode(str_repeat("\x31", 32))) as $k => $v) { $host_node->set($k, $v); }
 $host_node->save();
 $host = new ManagedHost(NULL);
 $host->set('mgh_slug', 'harnesstest-hlr-' . $t);
-$host->set('mgh_name', 'HarnessTest hlr ' . $t);
+$host->set('mgh_name', harness_fixture_name('hlr ' . $t));
 $host->set('mgh_host', '192.0.2.80');
 $host->set('mgh_mgn_managed_node_id', $host_node->key);
 $host->prepare();
 $host->save();
 $node = new ManagedNode(NULL);
-foreach (array('mgn_name' => 'HarnessTest hlr ' . $t, 'mgn_slug' => 'harnesstest-hlr-' . $t, 'mgn_host' => '192.0.2.80',
+foreach (array('mgn_name' => harness_fixture_name('hlr ' . $t), 'mgn_slug' => 'harnesstest-hlr-' . $t, 'mgn_host' => '192.0.2.80',
 	'mgn_ssh_user' => 'root', 'mgn_container_name' => 'hlr' . $t, 'mgn_mgh_managed_host_id' => $host->key,
 	'mgn_uptime_enabled' => false, 'mgn_backup_policy' => json_encode(array('enabled' => false))) as $k => $v) { $node->set($k, $v); }
 $node->save();
@@ -181,6 +190,190 @@ $steps = HostedLateReturn::bring_back($node, 1, function () {});
 $provision->load(); $trial->load();
 check((int)$provision->get('cvp_external_order_item_id') === (int)$fresh->key && (int)$trial->get('htr_external_order_item_id') === (int)$fresh->key,
 	'the site and its hosting row now name the new line', json_encode($steps));
+
+section('The end of grace asks the paying line again before it stops anything');
+$host_node->set('mgn_agent_primitives', 'hold_container');
+$host_node->set('mgn_agent_version', AgentVocabulary::FLOOR);
+$host_node->save();
+$seq = 0;
+$site = function ($line_row, array $trial_fields, $container = true) use (&$seq, $t, $buyer, $host) {
+	$name = 'hlr' . $t . 'g' . (++$seq);
+	$n = new ManagedNode(NULL);
+	foreach (array('mgn_name' => 'HarnessTest ' . $name, 'mgn_slug' => 'harnesstest-' . $name, 'mgn_host' => '192.0.2.80',
+		'mgn_ssh_user' => 'root', 'mgn_uptime_enabled' => true)
+		+ ($container ? array('mgn_container_name' => $name, 'mgn_mgh_managed_host_id' => $host->key) : array()) as $k => $v) { $n->set($k, $v); }
+	$n->save();
+	$p = new CustomerCloudProvision(NULL);
+	foreach (array('cvp_origin' => 'order', 'cvp_external_order_item_id' => (int)$line_row->key, 'cvp_usr_user_id' => $buyer,
+		'cvp_domain' => $name . '.example.com', 'cvp_slug' => $name, 'cvp_hosting_mode' => 'operator', 'cvp_status' => 'done',
+		'cvp_mgn_managed_node_id' => $n->key)
+		+ ($container ? array('cvp_landing' => 'container', 'cvp_mgh_managed_host_id' => $host->key) : array()) as $k => $v) { $p->set($k, $v); }
+	$p->save();
+	$p->load();
+	$h = new HostedTrial(NULL);
+	foreach ($trial_fields + array('htr_cvp_customer_cloud_provision_id' => (int)$p->key, 'htr_state' => HostedTrial::STATE_GRACE,
+		'htr_external_order_item_id' => (int)$line_row->key,
+		'htr_payment_failed_time' => gmdate('Y-m-d H:i:s', time() - 31 * 86400),
+		'htr_grace_ends_time' => gmdate('Y-m-d H:i:s', time() - 3600),
+		'htr_shelf_ends_time' => gmdate('Y-m-d H:i:s', time() + 59 * 86400)) as $k => $v) { $h->set($k, $v); }
+	$h->prepare();
+	$h->save();
+	$h->load();
+	return array($p, $h);
+};
+$holds = function ($p) use ($db) {
+	$q = $db->prepare("SELECT mjb_management_job_id FROM mjb_management_jobs WHERE mjb_job_type = 'hold_container'
+		AND mjb_parameters->>'provision_id' = ? AND mjb_parameters->>'grace_end' = '1' ORDER BY 1");
+	$q->execute(array((string)(int)$p->key));
+	return array_map('intval', $q->fetchAll(PDO::FETCH_COLUMN));
+};
+$watch = new HostedTrialWatch();
+$shut = new ReflectionMethod('HostedTrialWatch', 'shut_down_if_due');
+$prune = new ReflectionMethod('HostedTrialWatch', 'prune_shelf_if_due');
+$problems = new ReflectionProperty('HostedTrialWatch', 'errors');
+
+foreach (array('Starter' => true, 'Managed' => false) as $plan => $container) {
+	list($p, $h) = $site($line('active'), array(), $container);
+	$did = $shut->invoke($watch, $p, $h);
+	$h->load();
+	check($did === 1 && (string)$h->get('htr_state') === HostedTrial::STATE_SUBSCRIBED && $h->get('htr_grace_ends_time') === null
+		&& $h->get('htr_shelf_ends_time') === null && $h->get('htr_payment_failed_time') === null && !$holds($p),
+		$plan . ': its subscription pays, so its grace is cleared and nothing is stopped', (string)$h->get('htr_state'));
+}
+list($p, $h) = $site($line('past_due'), array());
+check($shut->invoke($watch, $p, $h) === 0 && count($holds($p)) === 1, 'one that is past due is stopped',
+	implode(' ', $problems->getValue($watch)));
+
+section('Only a subscription that runs and is not behind is paying');
+$pays = function (array $fields, $gone = false) use ($line, $site) {
+	$l = $gone ? (object)array('key' => 2000000000 + random_int(0, 99999)) : $line('active');
+	if (!$gone) {
+		foreach ($fields as $k => $v) { $l->set($k, $v); }
+		$l->save();
+	}
+	list(, $h) = $site($l, array());
+	return HostedTrialSignals::clear_if_paid($h);
+};
+$ago = function ($days) { return gmdate('Y-m-d H:i:s', time() - $days * 86400); };
+foreach (array('unpaid', 'past_due', 'incomplete', 'canceled', 'paused', '') as $status) {
+	check($pays(array('odi_subscription_status' => $status)) === false, ($status ?: 'no status') . ' is not paying');
+}
+check($pays(array('odi_subscription_cancelled_time' => $ago(1))) === false, 'ended is not paying, whatever the status says');
+check($pays(array('odi_is_subscription' => false)) === false, 'nor is a line that is no subscription');
+check($pays(array(), true) === false, 'nor is a line that is gone');
+check($pays(array('odi_refund_amount' => 4.99, 'odi_refund_time' => $ago(2))) === false, 'nor is one refunded whole since the payment failed');
+check($pays(array('odi_refund_amount' => 4.99)) === false, 'nor one refunded whole on a day nobody recorded');
+check($pays(array('odi_refund_amount' => 4.99, 'odi_refund_time' => $ago(200))) === true, 'an earlier month refunded says nothing of this one');
+check($pays(array('odi_refund_amount' => 1.00, 'odi_refund_time' => $ago(2))) === true, 'nor does a part given back');
+check($pays(array('odi_subscription_cancel_at_period_end' => true, 'odi_subscription_cancelled_time' => gmdate('Y-m-d H:i:s', time() + 9 * 86400))) === true,
+	'one set to end on a day to come is paid until then');
+
+section('An ending nobody announced starts the wind-down on the next pass');
+$pass = new ReflectionMethod('HostedTrialWatch', 'watch');
+$dates = array('htr_state', 'htr_payment_failed_time', 'htr_grace_ends_time', 'htr_shelf_ends_time');
+/** A running site on $line_row (its plan row's state $state), after one pass: [its plan row, the provision]. */
+$passed = function ($line_row, string $state = HostedTrial::STATE_SUBSCRIBED) use ($site, $watch, $pass) {
+	list($p, $h) = $site($line_row, array('htr_state' => $state, 'htr_payment_failed_time' => null, 'htr_grace_ends_time' => null,
+		'htr_shelf_ends_time' => null, 'htr_trial_ends_time' => $state === HostedTrial::STATE_TRIAL ? gmdate('Y-m-d H:i:s', time() + 86400) : null), false);
+	$pass->invoke($watch, $p);
+	$h->load();
+	return array($h, $p);
+};
+foreach (array('canceled' => HostedTrial::STATE_SUBSCRIBED, 'expired' => HostedTrial::STATE_SUBSCRIBED, 'cancelled' => HostedTrial::STATE_TRIAL) as $status => $state) {
+	list($h, $p) = $passed($line($status, true), $state);
+	$left = strtotime($h->get('htr_grace_ends_time') . ' UTC') - time();
+	check((string)$h->get('htr_state') === HostedTrial::STATE_GRACE && abs($left - HostedTrialSignals::grace_days() * 86400) < 300,
+		"$status, on a row that is $state: its grace starts, the whole of it from this pass", $h->get('htr_state') . ' ' . $h->get('htr_grace_ends_time'));
+}
+$was = array_map(function ($c) use ($h) { return (string)$h->get($c); }, $dates);
+$db->prepare("UPDATE htr_hosted_trials SET htr_payment_failed_time = htr_payment_failed_time - interval '3 days',
+	htr_grace_ends_time = htr_grace_ends_time - interval '3 days' WHERE htr_hosted_trial_id = ?")->execute(array((int)$h->key));
+$h->load();
+$was = array_map(function ($c) use ($h) { return (string)$h->get($c); }, $dates);
+$pass->invoke($watch, $p);
+HostedTrialSignals::handle_signal('subscription.cancelled', array('order_item_id' => (int)$h->get('htr_external_order_item_id')));
+$h->load();
+$is = array_map(function ($c) use ($h) { return (string)$h->get($c); }, $dates);
+check($is === $was, 'neither the next pass nor the announcement coming after all starts it again: the same dates stand', json_encode(array($was, $is)));
+
+foreach (array('past_due', 'unpaid', 'active', 'paused', '') as $status) {
+	list($h) = $passed($line($status));
+	check((string)$h->get('htr_state') === HostedTrial::STATE_SUBSCRIBED && !$h->get('htr_grace_ends_time'),
+		($status ?: 'no status') . ': the site runs on', (string)$h->get('htr_state'));
+}
+foreach (array('set to end on a later day' => 9, 'an end day passed, with nothing yet from the payment provider' => -1) as $what => $days) {
+	$l = $line('active');
+	$l->set('odi_subscription_cancel_at_period_end', true);
+	$l->set('odi_subscription_cancelled_time', $ago(-$days));
+	$l->save();
+	list($h, $p) = $passed($l);
+	check((string)$h->get('htr_state') === HostedTrial::STATE_SUBSCRIBED, $what . ': the site runs on', (string)$h->get('htr_state'));
+	$h->permanent_delete();
+	$pass->invoke($watch, $p);
+	$opened = HostedTrial::for_provision($p->key);
+	check($opened && (string)$opened->get('htr_state') !== HostedTrial::STATE_GRACE, 'and a row that opens on it opens running',
+		$opened ? (string)$opened->get('htr_state') : 'no row');
+}
+foreach (array(HostedTrial::STATE_TRANSFERRED, HostedTrial::STATE_SHUTDOWN) as $state) {
+	list($h) = $passed($line('canceled', true), $state);
+	check((string)$h->get('htr_state') === $state && !$h->get('htr_grace_ends_time'), "a row that is $state is left", (string)$h->get('htr_state'));
+}
+// Hosting sold with a tier, moved to another plan: the change ends the old line and its subscription pays on.
+$tier = new SubscriptionTier(NULL);
+foreach (array('sbt_name' => 'hlr_' . $t, 'sbt_display_name' => 'HLR', 'sbt_tier_level' => 9300, 'sbt_is_active' => true) as $k => $v) { $tier->set($k, $v); }
+$tier->save();
+$product->set('pro_sbt_subscription_tier_id', $tier->key);
+$product->save();
+$old_plan = $line('canceled', true);
+$new_plan = $line('active');
+foreach (array($old_plan, $new_plan) as $l) {
+	$l->set('odi_stripe_subscription_id', 'sub_hlr_' . $t);
+	$l->save();
+}
+list($h) = $passed($old_plan);
+check((string)$h->get('htr_state') === HostedTrial::STATE_SUBSCRIBED, 'a line a plan change replaced, whose subscription pays on: the site runs on', (string)$h->get('htr_state'));
+$new_plan->set('odi_subscription_status', 'canceled');
+$new_plan->save();
+list($h) = $passed($new_plan);
+check((string)$h->get('htr_state') === HostedTrial::STATE_GRACE, 'and the newer line ending starts it', (string)$h->get('htr_state'));
+$product->set('pro_sbt_subscription_tier_id', null);
+$product->save();
+
+section('The backups of a shut-down site whose subscription pays are kept');
+$l = $line('active');
+list($p, $h) = $site($l, array('htr_state' => HostedTrial::STATE_SHUTDOWN, 'htr_shelf_ends_time' => $ago(1)), false);
+$did = $prune->invoke($watch, $p, $h);
+$h->load();
+check($did === 0 && trim((string)$h->get('htr_shelf_ends_time')) !== '' && (string)$h->get('htr_state') === HostedTrial::STATE_SHUTDOWN,
+	'not pruned on their day', (string)$h->get('htr_note'));
+check(strpos(implode(' ', $problems->getValue($watch)), $p->get('cvp_domain') . ': shut down, but its subscription pays') !== false,
+	'and a person is told on every run');
+$l->set('odi_subscription_status', 'canceled');
+$l->save();
+$did = $prune->invoke($watch, $p, $h);
+$h->load();
+check($did === 1 && $h->get('htr_shelf_ends_time') === null, 'once it no longer pays, they go');
+
+section('A second grace period stops the site again');
+list($p, $h) = $site($line('past_due'), array());
+$old = new ManagementJob(NULL);
+foreach (array('mjb_mgn_managed_node_id' => (int)$host_node->key, 'mjb_job_type' => 'hold_container', 'mjb_commands' => '[]',
+	'mjb_status' => 'completed', 'mjb_result' => json_encode(array('action' => 'stop', 'done' => true)),
+	'mjb_parameters' => json_encode(array('provision_id' => (int)$p->key, 'grace_end' => '1'))) as $k => $v) { $old->set($k, $v); }
+$old->save();
+$db->prepare("UPDATE mjb_management_jobs SET mjb_create_time = ?, mjb_completed_time = ? WHERE mjb_management_job_id = ?")
+	->execute(array($ago(200), $ago(200), (int)$old->key));
+$did = $shut->invoke($watch, $p, $h);
+$h->load();
+$asked = $holds($p);
+check($did === 0 && (string)$h->get('htr_state') === HostedTrial::STATE_GRACE && count($asked) === 2,
+	'the stop of an earlier grace period does not count: its host is asked again', (string)$h->get('htr_state') . ', ' . count($asked) . ' stop(s)');
+$new = new ManagementJob((int)end($asked), TRUE);
+$new->set('mjb_status', 'completed');
+$new->set('mjb_result', json_encode(array('action' => 'stop', 'done' => true)));
+$new->save();
+check($shut->invoke($watch, $p, $h) === 1 && (string)$h->get('htr_state') === HostedTrial::STATE_SHUTDOWN,
+	'once that stop is done the site is recorded as shut down');
 
 $db->rollBack();
 harness_finish();

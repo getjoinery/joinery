@@ -28,6 +28,7 @@
  *
  * Run: php tests/run.php db --filter=signals_more
  *
+ * @version 1.1 - its rows are named by harness_fixture_name(), so another run leaves them alone while this one lives
  * @version 1.0
  */
 
@@ -44,7 +45,7 @@ $signals = $blog_on
 $receiver = new SignalReceiver(NULL);
 $receiver->set('sgr_kind', SignalReceiver::KIND_SANDBOX);
 $receiver->set('sgr_plugin', 'hts_' . bin2hex(random_bytes(3)));
-$receiver->set('sgr_name', 'HarnessTest signals');
+$receiver->set('sgr_name', harness_fixture_name('signals'));
 $receiver->set('sgr_signals', $signals);
 $receiver->set('sgr_is_active', true);
 $receiver->save();
@@ -77,7 +78,7 @@ try {
 	$author = make_user('SigAuthor', 5);
 	$m = $mark();
 	$post = new Post(NULL);
-	$post->set('pst_title', 'HarnessTest signal post');
+	$post->set('pst_title', harness_fixture_name('signal post'));
 	$post->set('pst_link', 'harnesstest-signal-' . bin2hex(random_bytes(3)));
 	$post->set('pst_usr_user_id', (int)$author->key);
 	$post->set('pst_body', 'Body');

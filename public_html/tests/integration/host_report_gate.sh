@@ -724,6 +724,15 @@ hard
 chk "a loosened setting is drift, naming it, its live value and the pinned one" \
     "$(jv "$T/hard.json" hardening.state)|$(jv "$T/hard.json" hardening.drift.0.key)|$(jv "$T/hard.json" hardening.drift.0.live)|$(jv "$T/hard.json" hardening.drift.0.want)" "drift|kernel.yama.ptrace_scope|0|1"
 chk "  and one this run cannot read is unread, not drift" "$(jv "$T/hard.json" hardening.unread)|$(jv "$T/hard.json" hardening.drift count)" "1|1"
+# The uplink's own value counts beside conf/all.
+mkdir -p "$T/net" "$KP/net/ipv4/conf/eth0" "$KP/net/ipv6/conf/eth0"
+printf 'Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\neth0\t00000000\t01D1A445\t0003\t0\t0\t0\t00000000\n' > "$T/net/route"
+echo 1 > "$KP/kernel/yama/ptrace_scope"
+echo 0 > "$KP/net/ipv4/conf/eth0/accept_redirects"; echo 0 > "$KP/net/ipv4/conf/eth0/send_redirects"; echo 1 > "$KP/net/ipv6/conf/eth0/accept_redirects"
+hard
+chk "redirects accepted on the uplink while conf/all refuses them: drift, naming the interface" \
+    "$(jv "$T/hard.json" hardening.pinned)|$(jv "$T/hard.json" hardening.drift count)|$(jv "$T/hard.json" hardening.drift.0.key)" "41|1|net.ipv6.conf.eth0.accept_redirects"
+rm -rf "$T/net"
 hard "$T/no/_kernel_settings.sh"
 chk "without _kernel_settings.sh beside it: unknown" "$(jv "$T/hard.json" hardening)" "unknown"
 chk "  where it is looked for beside the script, by default, by hardening and never_load each" "$(grep -c 'pwd)/../install_tools/_kernel_settings.sh}"' "$SCRIPT")" "2"
@@ -1114,6 +1123,7 @@ check=ok
 check_error=
 lists_at=2026-10-22T13:49:00Z
 lists_error=
+lists_failing_since=2026-10-22T12:50:00Z
 pending=3
 critical=2
 packages=php8.3-fpm|8.3.6-0ubuntu0.24.04.12|8.3.6-0ubuntu0.24.04.13|1|2026-10-22T12:50:00Z php8.4-cli|8.4.11-1+ubuntu24.04.1+deb.sury.org+1|1:8.4.12~rc1|1|2026-10-22T13:50:00Z curl"<b>|none|8.5.0|0
@@ -1121,7 +1131,8 @@ at_once_at=2026-10-22T13:50:30Z
 at_once_outcome=installed
 STATE
 chk "a state: one JSON object, every key in order" "$(spv "$T/sc/state" "" keys)" \
-    "installed_at,checked_at,checked_ok_at,check,check_error,lists_at,lists_error,at_once_at,at_once_outcome,at_once_refresh_at,pending,critical,packages,docker_series,scheduled"
+    "installed_at,checked_at,checked_ok_at,check,check_error,lists_at,lists_error,lists_failing_since,at_once_at,at_once_outcome,at_once_refresh_at,pending,critical,packages,docker_series,scheduled"
+chk "since when the package lists could not all be refreshed (security_check 1.12)" "$(spv "$T/sc/state" lists_failing_since)" "2026-10-22T12:50:00Z"
 chk "counts are numbers; each package with its versions (an epoch, a tilde and a plus kept) and whether it is critical" \
     "$(spv "$T/sc/state" pending)/$(spv "$T/sc/state" critical)/$(spv "$T/sc/state" packages.1)" \
     '3/2/{"package":"php8.4-cli","installed":"8.4.11-1+ubuntu24.04.1+deb.sury.org+1","candidate":"1:8.4.12~rc1","critical":true,"first_seen":"2026-10-22T13:50:00Z"}'

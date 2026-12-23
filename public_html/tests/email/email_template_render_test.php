@@ -68,6 +68,23 @@ check(strpos($html, '*act_code*') === false, 'no raw *var* placeholder survives 
 check($text !== '', 'plain-text alternate is derived from the HTML');
 check(strpos($text, 'CODE-XYZ') !== false, 'text alternate carries the substituted value');
 
+section('the text version says what the HTML says');
+$both = tpl_fixture('Text version', '<style type="text/css">/* p, red */</style><!-- a note --><p>Fish &amp; chips&nbsp;for *name*,<br>today.</p>
+<p><a class="b" href="*web_dir*/profile/billing?a=1&amp;b=2">Update Payment Method</a></p><p><a href="https://shop.example/x?utm=1">https://shop.example/x</a></p>
+<a href="https://shop.example/logo"><img src="l.png"></a><ul><li>One</li><li>Two</li></ul>');
+$web = LibraryFunctions::get_absolute_url('');
+$want = "Fish & chips for O'Neil <o@x.example>,\ntoday.\n\nUpdate Payment Method (" . rtrim($web, '/') . "/profile/billing?a=1&b=2)\n\nhttps://shop.example/x\n\nhttps://shop.example/logo\nOne\nTwo";
+$got = (string)EmailMessage::fromTemplate($both, ['name' => "O'Neil &lt;o@x.example&gt;"])->getTextBody();
+check(strpos($got, $want) === 0, 'entities are characters, a link keeps its address, styles and comments are gone', json_encode($got));
+$direct = (new EmailMessage())->html('<p>Q &amp; A: <a href="https://shop.example/q">read it</a></p>')->getTextBody();
+check($direct === 'Q & A: read it (https://shop.example/q)', 'and so for a message given its HTML', json_encode($direct));
+check(LibraryFunctions::htmlToText('<p><a href="https://example.com/buy"><img src="b.png" alt="Buy &amp; go"></a></p>') === 'Buy & go (https://example.com/buy)'
+	&& LibraryFunctions::htmlToText('<a href="https://example.com/buy"><img src="b.png" alt=""></a>') === 'https://example.com/buy'
+	&& LibraryFunctions::htmlToText('<a href="https://example.com/buy"><div><img src="b.png" alt="Shop now"></div></a>') === 'Shop now (https://example.com/buy)'
+	&& LibraryFunctions::htmlToText('Hi<a href="https://example.com/x"></a>') === 'Hi', 'a link around a picture goes by its description, or its address alone');
+$blocks = LibraryFunctions::htmlToText('Your order:<table><tr><td>Tea</td><td>$3</td></tr><tr><td><div><b>Cup</b></div></td><td>$9</td></tr></table>Thanks<ul><li>One</li></ul><div><div>Bye</div></div>');
+check($blocks === "Your order:\nTea $3\nCup\n$9\n\nThanks\nOne\n\nBye", 'words beside a list, a box or a cell are not run together', json_encode($blocks));
+
 section('fluent compose: recipients, from, getters');
 $msg->from('from@dev.example', 'From Name')->to('rcpt@dev.example', 'Recipient');
 check($msg->getFrom() === 'from@dev.example', 'getFrom returns the sender address');

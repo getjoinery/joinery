@@ -21,10 +21,14 @@
  *   - a sealing domain with no owner, and one whose owner has no vault, each
  *     produce their required ceremony row and block the raise;
  *   - the setup check calls alias-less mail converging once an owner exists, and
- *     blocked with the domain-owner cause when one does not.
+ *     blocked with the domain-owner cause when one does not; with every message
+ *     sealed it still names the send attempts recorded before the raise. A
+ *     message in Trash is owed the seal like any other, and is counted.
  *
  * Run: php tests/run.php db --filter=unmatched_sealing
  *
+ * @version 1.3 - the setup check and a message in Trash
+ * @version 1.2 - the setup check and send attempts recorded before a raise
  * @version 1.1 - post-quantum sealing: keys from generateKeypair() (X-Wing), v2 seal prefixes
  * @version 1.0
  */
@@ -267,6 +271,42 @@ try {
 		'and the summary names the real cause', $found2 ? $found2['summary'] : '');
 	check($found2 !== null && strpos($found2['summary'], 'postmaster@') !== false,
 		'and names the address', $found2 ? $found2['summary'] : '');
+
+	// A record of a sent message made while the mailbox was Standard says in the
+	// clear whom it went to, and no message is left to say the pass is owed.
+	$raised = um_domain(InboundEmailDomain::LEVEL_STANDARD, $owner_id);
+	$raised_alias = um_alias(intval($raised->key), 'sender', array($owner_id));
+	$attempt_id = intval(MailboxSendAttempt::record(array(
+		'mst_iea_inbound_email_alias_id' => intval($raised_alias->key),
+		'mst_recipients' => array(array('email' => 'bob@elsewhere.example', 'name' => '', 'kind' => 'to')),
+		'mst_outcome' => MailboxSendAttempt::OUTCOME_SENT,
+	)));
+	harness_register_row('mst_mailbox_send_attempts', 'mst_mailbox_send_attempt_id', $attempt_id);
+	$raised->set_security_level(InboundEmailDomain::LEVEL_PRIVATE);
+	$raised->save();
+	$sealed_row = function () use ($raised): array {
+		foreach ((new InboundEmailSetupCheck())->runDomainChecks((string)$raised->get('ied_domain')) as $r) {
+			if (($r['id'] ?? '') === 'domain.sealed_backlog') { return $r; }
+		}
+		return array('status' => '', 'summary' => '(no row)');
+	};
+	$found3 = $sealed_row();
+	check($found3['status'] === InboundEmailSetupCheck::WARN
+		&& strpos($found3['summary'], '1 record of a sent message is still stored unencrypted') === 0,
+		'a send recorded before the raise is said to wait for the pass', $found3['status'] . ' — ' . $found3['summary']);
+	mailbox_protection_seal_batch(new InboundEmailDomain(intval($raised->key), TRUE));
+	$found3 = $sealed_row();
+	check($found3['status'] === InboundEmailSetupCheck::PASS, 'and the pass settles it', $found3['status'] . ' — ' . $found3['summary']);
+
+	$binned = um_message(intval($raised->key), intval($raised_alias->key), 'sender@' . $raised->get('ied_domain'), 'thrown away');
+	(new InboundEmailMessage($binned, TRUE))->soft_delete();
+	$found3 = $sealed_row();
+	check($found3['status'] === InboundEmailSetupCheck::INFO && strpos($found3['summary'], '1 ') === 0,
+		'a message in Trash waits for the pass too', $found3['status'] . ' — ' . $found3['summary']);
+	mailbox_protection_seal_batch(new InboundEmailDomain(intval($raised->key), TRUE));
+	$found3 = $sealed_row();
+	check($found3['status'] === InboundEmailSetupCheck::PASS && !empty(um_row($binned)['iem_content_sealed']),
+		'and the pass settles that', $found3['status'] . ' — ' . $found3['summary']);
 
 } catch (Throwable $harness_e) {
 	// Names the throw and where it happened, which beats the fatal-handler

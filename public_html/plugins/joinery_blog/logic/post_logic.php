@@ -50,7 +50,7 @@ function post_logic(array $input): LogicResult {
 			'post_id'         => $post->key,
 			'post_title'      => $post->get('pst_title'),
 			'post_url'        => $post->get_url(),
-			'comment_excerpt' => mb_substr(strip_tags((string)$new_comment->get('cmt_body')), 0, 180),
+			'comment_excerpt' => mb_substr((string)$new_comment->get('cmt_body'), 0, 180),
 			'author_name'     => $new_comment->get('cmt_author_name'),
 			'source_user_id'  => $new_comment->get('cmt_usr_user_id'),
 		));

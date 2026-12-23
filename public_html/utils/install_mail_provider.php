@@ -51,6 +51,8 @@
  * the sending domain), reason= on error. Exits 0 on success, 2 on unusable
  * input, 1 when the provider rejected the key or a write failed.
  *
+ * @version 1.3 - the state line is asked of a provider that holds sending domains; it always read unknown
+ *                unless DNS was published here
  * @version 1.2 - the owner lookup no longer overwrites the provider list
  *                (every real key failed on Setting::put with an empty
  *                name); an uncaught throw still answers with reason=
@@ -300,8 +302,8 @@ if ($reg['registered'] === false) {
 }
 _setup_refresh_receiving_verdict($sending_domain);
 
-if ($checked_state === '' && $registrar) {
-	$checked_state = (string)$provider_class::getSendingDomainState($sending_domain);
+if ($checked_state === '') {
+	$checked_state = _setup_mail_sending_state($provider_class, $sending_domain);
 }
 
 echo "INSTALL_MAIL_PROVIDER=ok\n";

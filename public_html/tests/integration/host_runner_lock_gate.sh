@@ -445,6 +445,58 @@ chk "two loosened: the next tick puts both back, naming each" \
 chk "  without a converge" "$(wc -l < "$T/agent.starts"):$(printf '%s\n' "$out" | grep -c 'converging')" "$agent_before:0"
 chk "  and the fixture is whole again" "$( [ "$(held_sum)" = "$before_sum" ] && echo same)" "same"
 
+echo "== a permissions sweep that keeps failing is kept as a fact until one succeeds =="
+# The function as shipped, with root, the owner and the script standing in.
+PF="$T/perm"; mkdir -p "$PF/tools" "$PF/state" "$PF/public_html"
+sweep() {  # TRUSTED(0|1) SCRIPT_RC
+    printf '#!/bin/bash\necho "chown: %s" >&2\nexit %s\n' "not permitted" "$2" > "$PF/tools/fix_permissions.sh"
+    TRUST="$1" PF="$PF" bash -c '
+        id() { echo 0; }; stat() { echo root; }; installer_is_trusted() { return "$TRUST"; }
+        WHEN_CHANGED=1; MACHINE=0; TOOLS_DIR="$PF/tools"; PUBLIC_HTML="$PF/public_html"; SITENAME=x; CONVERGE_OUTCOME=""
+        PERMISSIONS_FAILED_FILE="$PF/state/permissions_failed"
+        eval "$(sed -n "/^permissions_failed() {/,/^}\$/p; /^apply_tree_permissions() {/,/^}\$/p" "$1")"
+        apply_tree_permissions 2>&1; echo "outcome=${CONVERGE_OUTCOME}"' _ "$RUNNER"
+}
+out="$(sweep 0 1)"
+chk "a failed sweep: the time is kept, and the run's outcome says so" \
+    "$(grep -cE '^[0-9]{10}$' "$PF/state/permissions_failed" 2>/dev/null)|$(grep -c 'outcome=permissions-failed' <<< "$out")" "1|1"
+echo 1700000000 > "$PF/state/permissions_failed"; sweep 0 1 > /dev/null
+chk "  failing again keeps when it began" "$(cat "$PF/state/permissions_failed")" "1700000000"
+sweep 0 0 > /dev/null
+chk "  one that succeeds takes it away" "$([ -e "$PF/state/permissions_failed" ] && echo there || echo gone)" "gone"
+said="$(sweep 1 0 2>&1)"
+chk "the script itself refused as somebody else's: nothing holds the tree, so that is kept too" \
+    "$([ -e "$PF/state/permissions_failed" ] && echo there || echo gone)" "there"
+chk "  and the log says it on a line the notice's words find" "$(grep -c '^permissions: WARNING - fix_permissions.sh was refused' <<< "$said")" "1"
+
+echo "== the tick holds redirects off on the interface the machine is reached by (dev, dk1, 2026-12-22) =="
+# conf/all is 0 throughout, which the kernel does not count for these alone.
+# Two default routes (one IPv4, one IPv6 on a name with a dot in it) and a
+# container bridge, which is no uplink.
+NETP="$T/net"; mkdir -p "$NETP"
+iface_file() { echo "$PROC/net/$1/conf/$2/$3"; }
+for i in eth0 eth0.100 docker0; do
+    for k in ipv4/accept_redirects ipv4/send_redirects ipv6/accept_redirects; do
+        mkdir -p "$PROC/net/${k%/*}/conf/$i"; echo 1 > "$(iface_file "${k%/*}" "$i" "${k#*/}")"
+    done
+done
+iface_sum() { for k in "ipv4 $1 accept_redirects" "ipv4 $1 send_redirects" "ipv6 $1 accept_redirects"; do cat "$(iface_file $k)"; done | tr -d '\n'; }
+out="$(bash "$RUNNER" --when-changed --site-root="$T" 2>&1)"
+chk "no default route: nothing is said of any interface, and none is written" \
+    "$(printf '%s\n' "$out" | grep -c 'put back to'):$(iface_sum eth0)" "0:111"
+printf 'Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\tMTU\tWindow\tIRTT\n' > "$NETP/route"
+printf 'eth0\t00000000\t01D1A445\t0003\t0\t0\t0\t00000000\t0\t0\t0\ndocker0\t000011AC\t00000000\t0001\t0\t0\t0\t0000FFFF\t0\t0\t0\n' >> "$NETP/route"
+Z=00000000000000000000000000000000
+printf '%s 00 %s 00 fe800000000000000000000000000001 00000400 00000001 00000000 00450003 eth0.100\n%s 00 %s 00 %s ffffffff 00000001 00000000 00200200       lo\n' $Z $Z $Z $Z $Z > "$NETP/ipv6_route"
+out="$(bash "$RUNNER" --when-changed --site-root="$T" 2>&1)"
+chk "both uplinks are set, the one with a dot in its name included" "$(iface_sum eth0):$(iface_sum eth0.100)" "000:000"
+chk "  each said once, a dot in a name spelled as sysctl spells it" \
+    "$(printf '%s\n' "$out" | grep -c 'put back to 0'):$(printf '%s\n' "$out" | grep -c 'net.ipv4.conf.eth0/100.send_redirects was 1; put back to 0')" "6:1"
+chk "  a container's bridge is left alone" "$(iface_sum docker0)" "111"
+out="$(bash "$RUNNER" --when-changed --site-root="$T" 2>&1)"
+chk "  held: the next tick writes nothing" "$(printf '%s\n' "$out" | grep -c 'put back to')" "0"
+rm -rf "$NETP"
+
 echo "== a quiet tick holds the connection table (demona, 2026-11-29) =="
 # The fixture /proc beside the fixture /proc/sys: a 1 GB machine whose table is full.
 NF="$T/sys/net/netfilter"; mkdir -p "$NF"

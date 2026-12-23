@@ -9,13 +9,15 @@
  * The /test_mode page runs the same function for its form and the banner's
  * Turn off button.
  *
+ * @version 1.2 - on and off are a POST only: a link to /test_mode only shows where it stands
  * @version 1.1 - the return address is checked by SessionControl::is_local_path(): a tab or backslash is refused
  * @version 1.0
  */
 
 function test_mode_logic(array $input): LogicResult {
 	$session = SessionControl::get_instance();
-	$action = (string)($input['action'] ?? '');
+	// Actions are buttons (POST): a link is a GET any other site can make the browser follow.
+	$action = LibraryFunctions::isFormSubmission() ? (string)($input['action'] ?? '') : '';
 	$message = '';
 
 	if ($action === 'on') {

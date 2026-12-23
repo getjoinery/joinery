@@ -1313,4 +1313,34 @@ return [
 			error_log('sm_046: ' . $reworded . ' cancel email template(s) reworded.');
 		},
 	],
+	[
+		// A hosted site has backups only once its owner has a recovery key.
+		// Three buyer emails promised them to every buyer; each now says what
+		// is stored ({has_backups}, HostingBuyerNotices::due). A template its
+		// operator has reworded no longer holds the sentence and is left alone.
+		// Idempotent.
+		'id' => 'sm_047_buyer_emails_promise_only_stored_backups',
+		'version' => '1.0.95',
+		'up' => function($dbconnector) {
+			$q = $dbconnector->get_db_link()->prepare("UPDATE emt_email_templates
+				SET emt_body = replace(emt_body, ?, ?), emt_update_time = now()
+				WHERE emt_name = ? AND position(? IN emt_body) > 0 AND position('{has_backups}' IN emt_body) = 0");
+			$reworded = 0;
+			foreach (array(
+				array('hosting_cancel_scheduled',
+					'Its backups are kept for *shelf_days* days after the end, and can be restored with your recovery key.',
+					'No backup of it is stored yet, and without one it cannot be restored. Download what you want to keep before then.'),
+				array('hosting_grace_ended',
+					'Its backups are kept until *shelf_ends*.',
+					'No backup of it is stored. Download what you want to keep before *grace_ends*.'),
+				array('hosting_shut_down',
+					'Its backups are kept until *shelf_ends* and can be restored with your recovery key. To bring the site back, write to us before then.',
+					'No backup of it is stored. If you want anything from it, write to us now.'),
+			) as list($name, $stored, $none)) {
+				$q->execute(array($stored, '{has_backups}' . $stored . '{end}{~has_backups}' . $none . '{end}', $name, $stored));
+				$reworded += $q->rowCount();
+			}
+			error_log('sm_047: ' . $reworded . ' buyer email template(s) say what is stored of a site.');
+		},
+	],
 ];

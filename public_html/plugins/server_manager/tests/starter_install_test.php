@@ -57,7 +57,7 @@ $db->exec("UPDATE mgh_managed_hosts SET mgh_provisioning_enabled = false");
 
 function si_node($slug, array $extra = array()) {
 	$node = new ManagedNode(NULL);
-	$node->set('mgn_name', 'HarnessTest starter install ' . $slug);
+	$node->set('mgn_name', harness_fixture_name('starter install ' . $slug));
 	$node->set('mgn_slug', $slug);
 	$node->set('mgn_host', '203.0.113.' . random_int(2, 250));
 	$node->set('mgn_ssh_user', 'root');
@@ -136,7 +136,7 @@ section('A host agent too old for the word: the paid row waits, nothing is taken
 
 $old_host = new ManagedHost(NULL);
 $old_host->set('mgh_slug', 'si-oldhost-' . $suffix);
-$old_host->set('mgh_name', 'HarnessTest old starter host ' . $suffix);
+$old_host->set('mgh_name', harness_fixture_name('old starter host ' . $suffix));
 $old_host->set('mgh_host', '198.51.100.' . random_int(2, 250));
 $old_host->set('mgh_tier', 'starter');
 $old_host->set('mgh_max_sites', 8);
@@ -163,7 +163,7 @@ section('Places: the host\'s own agent is not a site, and a paid site reserved o
 $host_agent = si_node('si-hostagent-' . $suffix, array('mgn_agent_primitives' => 'hold_container,site_create'));
 $host = new ManagedHost(NULL);
 $host->set('mgh_slug', 'si-host-' . $suffix);
-$host->set('mgh_name', 'HarnessTest starter host ' . $suffix);
+$host->set('mgh_name', harness_fixture_name('starter host ' . $suffix));
 $host->set('mgh_host', '198.51.100.' . random_int(2, 250));
 $host->set('mgh_tier', 'starter');
 $host->set('mgh_max_sites', 1);

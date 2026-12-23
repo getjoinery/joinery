@@ -30,6 +30,9 @@
  *
  * Run: php tests/run.php safe --filter=mail_archive_readers
  *
+ * @version 1.4 - the folder of a member, for a maildir packed with and without a directory around it
+ * @version 1.3 - a whole maildir (new/, index files, folders, what is left out), as a folder, a zip and a tar; a zipped
+ *                message with long headers
  * @version 1.2 - a quoted X-Gmail-Labels name
  * @version 1.1
  */
@@ -60,7 +63,9 @@ class MailArchiveReadersTest {
 			$this->testProtonMetadata();
 			$this->testMaildirFlags();
 			$this->testDirectoryWalk();
+			$this->testWholeMaildir();
 			$this->testZipReadInPlace();
+			$this->testZipLongHeaders();
 			$this->testSynthesizedMessageId();
 			$this->testIdentity();
 			$this->testOutlookRefusal();
@@ -349,6 +354,132 @@ class MailArchiveReadersTest {
 			'maildir: the filename flags become the message state');
 	}
 
+	/**
+	 * A mail server's maildir as it lies on its disk: mail a program has shown in
+	 * cur, mail nobody has opened in new, the server's index files beside them.
+	 */
+	private function testWholeMaildir() {
+		$message = function (string $subject): string {
+			return "Return-Path: <friend@elsewhere.test>\nFrom: friend@elsewhere.test\nTo: me@example.test\nSubject: "
+				. $subject . "\n\nHello.\n";
+		};
+		$tree = array(
+			'Maildir/cur/1700000001.M1P2.server1:2,S'                  => $message('shown'),
+			'Maildir/new/1700000002.M1P2.server1'                      => $message('unopened'),
+			'Maildir/new/1700000003.M3P4V01I02.mail.example.com,S=1234' => $message('unopened too'),
+			'Maildir/.Sent/cur/1700000004.M1P2.server1:2,S'            => $message('sent'),
+			'Maildir/.Receipts/new/1700000005.M1P2.server1'            => $message('receipt'),
+			'Maildir/dovecot-uidlist'                                  => "3 V1700000000 N5 G123\n1 :1700000001.M1P2.server1\n",
+			'Maildir/.Sent/dovecot-keywords'                           => "0 \$Forwarded\n",
+			'Maildir/.Sent/maildirfolder'                              => '',
+			'Maildir/dovecot.index.log'                                => "\x01\x02",
+			'Maildir/new/holiday.jpg'                                  => "\xFF\xD8\xFF\xE0 not mail",
+			'Maildir/README'                                           => "read me first\n",
+			'Maildir/Saved'                                            => $message('saved without an extension'),
+			'Maildir/.Sent/.DS_Store'                                  => 'x',
+		);
+		$dir = $this->work . '/whole-maildir';
+		foreach ($tree as $name => $bytes) {
+			@mkdir(dirname($dir . '/' . $name), 0777, true);
+			file_put_contents($dir . '/' . $name, $bytes);
+		}
+		$sources = array('a folder' => array(new EmlDirectoryReader(), $dir));
+		if (class_exists('ZipArchive')) {
+			$zip = new ZipArchive();
+			$zip->open($this->work . '/whole.zip', ZipArchive::CREATE | ZipArchive::OVERWRITE);
+			foreach ($tree as $name => $bytes) { $zip->addFromString($name, $bytes); }
+			$zip->close();
+			$sources['a zip'] = array(new ZipReader(), $this->work . '/whole.zip');
+		}
+		$tar = new PharData($this->work . '/whole.tar');
+		foreach ($tree as $name => $bytes) { $tar->addFromString($name, $bytes); }
+		unset($tar);
+		$sources['a tar'] = array(new TarReader(), $this->work . '/whole.tar');
+
+		foreach ($sources as $what => $source) {
+			list($reader, $path) = $source;
+			$at = $reader->prepare($path, $this->work . '/' . md5($what));
+			$found = array();
+			$state = $reader->scan($at, function (array $d) use (&$found) {
+				$found[MailArchiveReader::header($d['headers'], 'subject')] = $d;
+			}, array(), microtime(true) + 20);
+			$subjects = array_keys($found);
+			sort($subjects);
+			check($subjects === array('receipt', 'saved without an extension', 'sent', 'shown', 'unopened', 'unopened too'),
+				'maildir as ' . $what . ': every message is found, the ones in new/ included, and no index file is one',
+				json_encode($subjects));
+			check(($found['shown']['is_read'] ?? null) === true && ($found['unopened']['is_read'] ?? null) === false,
+				'  mail nobody has opened arrives unread');
+			check(($found['sent']['source_folder'] ?? '') === 'Sent' && ($found['receipt']['source_folder'] ?? '') === 'Receipts'
+				&& ($found['unopened']['source_folder'] ?? 'x') === '' && ($found['shown']['source_folder'] ?? 'x') === '',
+				'  the folder is the one that holds cur and new, never "cur" or "new"',
+				json_encode(array_map(function ($d) { return $d['source_folder']; }, $found)));
+			check($state['left_out'] === 6 && count($state['left_out_names']) === 5,
+				'  what is no message is counted, hidden files apart, and five are named', json_encode($state));
+			$raw = isset($found['unopened']) ? $reader->read($at, $found['unopened']['locator']) : '';
+			check($raw === $message('unopened'), '  and one from new/ reads back as it was');
+		}
+
+		foreach (array(
+			'.Sent/cur/1700000004.M1P2.server1:2,S'         => 'Sent',      // packed from inside the maildir
+			'cur/1700000001.M1P2.server1:2,S'               => '',
+			'Maildir/.Sent/cur/note.eml'                    => 'Sent',      // a saved message in a maildir's folder
+			'./.Sent/new/1700000005.M1P2.server1'           => 'Sent',
+			'export/new/note.eml'                           => 'new',       // a folder somebody named "new"
+			'export/Receipts/note.eml'                      => 'Receipts',
+			'export/note.eml'                               => '',
+			'home/ann/Maildir/.Archive.2020/cur/17.M1.host' => 'Archive.2020',
+		) as $member => $folder) {
+			check(MailArchiveTreeReader::folderOf($member) === $folder, 'folder of ' . $member,
+				var_export(MailArchiveTreeReader::folderOf($member), true));
+		}
+
+		require_once(PathHelper::getIncludePath('plugins/mailbox/tasks/RunMailImports.php'));
+		check(RunMailImports::scanNote(array('nested' => array(), 'left_out' => 0)) === '',
+			'note: nothing left out, nothing said');
+		check(RunMailImports::scanNote(array('left_out' => 7, 'left_out_names' => array('a', 'b', 'c', 'd', 'e')))
+			=== '7 files in the archive are not messages and were left out: a, b, c, d, e, and 2 more.',
+			'note: how many files are not messages, and which', RunMailImports::scanNote(array('left_out' => 7, 'left_out_names' => array('a', 'b', 'c', 'd', 'e'))));
+		check(RunMailImports::scanNote(array('nested' => array('old.zip'), 'left_out' => 1, 'left_out_names' => array('a')))
+			=== 'Nested archives were not opened: old.zip. 1 file in the archive is not a message and was left out: a.',
+			'note: beside an archive inside the archive');
+	}
+
+	/** A zip stream gives 8 KB a read: headers past that were not seen. */
+	private function testZipLongHeaders() {
+		if (!class_exists('ZipArchive')) {
+			check(true, 'zip: skipped, the zip extension is not present');
+			return;
+		}
+		$raw = '';
+		for ($i = 0; $i < 60; $i++) {
+			$raw .= 'Received: from hop' . $i . '.example.test by hop' . ($i + 1) . '.example.test with ESMTPS id '
+				. str_repeat('a', 140) . "\n";
+		}
+		$raw .= "From: friend@elsewhere.test\nSubject: long\nX-Gmail-Labels: Receipts,Opened\n\nHello.\n";
+		$path = $this->work . '/long.zip';
+		$zip = new ZipArchive();
+		$zip->open($path, ZipArchive::CREATE | ZipArchive::OVERWRITE);
+		$zip->addFromString('mail/long.eml', $raw);
+		$zip->close();
+		$reader = new ZipReader();
+		$reader->prepare($path, $this->work);
+		$found = $this->scanAll($reader, $path);
+		check(count($found) === 1 && MailArchiveReader::header($found[0]['headers'], 'from') === 'friend@elsewhere.test'
+			&& $found[0]['labels'] === array('Receipts'),
+			'zip: a message whose headers pass 8 KB keeps its From and its labels (' . strlen($raw) . ' bytes)',
+			json_encode(array_keys($found[0]['headers'] ?? array())));
+
+		$tar = new PharData($this->work . '/long.tar');
+		$tar->addFromString('mail/long.eml', $raw);
+		unset($tar);
+		$reader = new TarReader();
+		$at = $reader->prepare($this->work . '/long.tar', $this->work . '/long-tar');
+		$found = $this->scanAll($reader, $at);
+		check(count($found) === 1 && $found[0]['labels'] === array('Receipts'), 'tar: the same',
+			json_encode(array_keys($found[0]['headers'] ?? array())));
+	}
+
 	private function testZipReadInPlace() {
 		if (!class_exists('ZipArchive')) {
 			check(true, 'zip: skipped, the zip extension is not present');
@@ -487,13 +618,7 @@ class MailArchiveReadersTest {
 	}
 
 	private function tearDown() {
-		if (!is_dir($this->work)) {
-			return;
-		}
-		foreach (glob($this->work . '/*') ?: array() as $f) {
-			is_dir($f) ? @rmdir($f) : @unlink($f);
-		}
-		@rmdir($this->work);
+		harness_remove_tree($this->work);
 	}
 }
 

@@ -37,6 +37,7 @@
  *
  * Run: php plugins/server_manager/tests/incident_triage_test.php
  *
+ * @version 1.4 - its rows are named by harness_fixture_name(), so another run leaves them alone while this one lives
  * @version 1.3 - the API action's gate is its declared level (8), asked before the logic
  * @version 1.2 - cleared cases are settled by the reconciler (Resolve all cleared is gone)
  * @version 1.1 - Looking is gone; a fix awaiting its proof; the carry-over maps read and active to new
@@ -53,7 +54,7 @@ if (session_status() === PHP_SESSION_NONE) {
 }
 
 $node = new ManagedNode(NULL);
-$node->set('mgn_name', 'HarnessTest incident triage');
+$node->set('mgn_name', harness_fixture_name('incident triage'));
 $node->set('mgn_slug', 'harnesstest-inc-' . bin2hex(random_bytes(3)));
 $node->set('mgn_host', '192.0.2.42');
 $node->set('mgn_ssh_user', 'root');

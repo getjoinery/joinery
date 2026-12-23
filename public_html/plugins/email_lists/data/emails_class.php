@@ -155,6 +155,11 @@ class Email extends SystemBase {	public static $prefix = 'eml';
 		return array_values(array_diff(array_unique($added), array_unique($removed)));
 	}
 
+	/** Whether a campaign may go to this account: it exists, is not closed, and has an address. */
+	public static function may_receive(User $user): bool {
+		return $user->key && !$user->get('usr_delete_time') && trim((string)$user->get('usr_email')) !== '';
+	}
+
 	/** The audience a recipient group names, or a refusal when it cannot be found. */
 	private static function audience_or_refuse(string $key): RecipientGroupProvider {
 		$provider = RecipientGroupProviderRegistry::get($key);
@@ -170,8 +175,8 @@ class Email extends SystemBase {	public static $prefix = 'eml';
 	 * the scheduled sender.
 	 *
 	 * One row per resolved user who is not already on the email (matched on
-	 * address, as EmailRecipient::CheckIfExists does). A user with no address
-	 * — a deleted account, say — has nowhere to be sent to and is skipped.
+	 * address, as EmailRecipient::CheckIfExists does). Someone a campaign may
+	 * not go to (may_receive()) is skipped.
 	 *
 	 * With at least one recipient on the email the row is stamped
 	 * eml_scheduled_time = now() and eml_status = EMAIL_QUEUED, and the
@@ -194,7 +199,7 @@ class Email extends SystemBase {	public static $prefix = 'eml';
 		$count = 0;
 		foreach ($this->resolve_recipient_user_ids() as $user_id) {
 			$user = new User($user_id, TRUE);
-			if (!$user->key || trim((string)$user->get('usr_email')) === '') {
+			if (!self::may_receive($user)) {
 				continue;
 			}
 			if (!EmailRecipient::CheckIfExists($this->key, $user->get('usr_email'))) {

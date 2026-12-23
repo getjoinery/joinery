@@ -6,6 +6,7 @@
  * (begin an OAuth2 consent flow through the OAuth2 Core for Gmail/Microsoft
  * accounts). Loads the accounts plus their bound-alias labels for display.
  *
+ * @version 1.8 - every row action is a POST only: a link deletes, tests, fetches and connects nothing
  * @version 1.7 - retry_skipped and resume_folder actions (specs/implemented/imap_client_hardening.md F3, F9)
  * @version 1.6 - Fetch now runs inside ImapFetch's interactive budget; what it
  *   could not finish is left due for the scheduled poller and said so
@@ -35,7 +36,8 @@ function admin_mailbox_imap_logic(array $input): LogicResult {
 	// IMAP feeds are managed from the Accounts tree now; actions return there.
 	$list_url = '/plugins/mailbox/admin/admin_mailbox_accounts';
 
-	$action = $input['action'] ?? '';
+	// Actions are buttons (POST): a link is a GET any other site can make the browser follow.
+	$action = LibraryFunctions::isFormSubmission() ? (string)($input['action'] ?? '') : '';
 	$account_id = intval($input['iia_inbound_imap_account_id'] ?? 0);
 
 	if ($action && $account_id > 0) {
@@ -107,7 +109,7 @@ function admin_mailbox_imap_logic(array $input): LogicResult {
 
 		// Messages the walk gave up on after repeated failures
 		// (specs/implemented/imap_client_hardening.md F3): import them again, now.
-		if ($action === 'retry_skipped' && LibraryFunctions::isFormSubmission()) {
+		if ($action === 'retry_skipped') {
 			$ingestor = new ImapIngestor($account);
 			try {
 				$res = $ingestor->retrySkipped();
@@ -129,7 +131,7 @@ function admin_mailbox_imap_logic(array $input): LogicResult {
 
 		// A folder paused for UIDVALIDITY churn (F9): the operator says the
 		// server is fixed; the next poll reseeds it.
-		if ($action === 'resume_folder' && LibraryFunctions::isFormSubmission()) {
+		if ($action === 'resume_folder') {
 			$folder = new InboundImapFolder(intval($input['iif_inbound_imap_folder_id'] ?? 0), TRUE);
 			if ($folder->key && intval($folder->get('iif_iia_inbound_imap_account_id')) === intval($account->key)) {
 				$folder->resume();

@@ -82,15 +82,18 @@ class SdScheduledBlock extends SystemBase {
 
 	/**
 	 * Update filter rules for this scheduled block.
-	 * Each filter can be: not present (no change), action=0 (block), action=1 (allow).
+	 * Each filter can be: action=0 (block), action=1 (allow), or '' (its rule is removed).
+	 * One that is not present has its rule removed if it is in $editable_keys, and is
+	 * left alone otherwise.
 	 *
 	 * @param array $newvalues POST data with keys like 'rule_filter_key' => '0'|'1'|''
 	 * @param array $skip_keys Filter keys to leave untouched (preserves rows for tier-gated keys
 	 *                        when the current user lacks the feature; matches them by exclusion
 	 *                        from the iteration so neither updates nor deletes happen)
+	 * @param array $editable_keys Keys the form could edit: not present means removed there
 	 * @return int Number of changes made
 	 */
-	function update_filters($newvalues, $skip_keys = array()) {
+	function update_filters($newvalues, $skip_keys, $editable_keys) {
 		$numchanges = 0;
 		$all_filters = ScrollDaddyHelper::$filters;
 
@@ -129,7 +132,7 @@ class SdScheduledBlock extends SystemBase {
 					$new_rule->save();
 					$numchanges++;
 				}
-			} else {
+			} elseif (isset($newvalues[$post_key]) || in_array($filter_key, $editable_keys, true)) {
 				// No value = remove rule if it exists
 				if (isset($cached[$filter_key])) {
 					$cached[$filter_key]->permanent_delete();
@@ -145,9 +148,10 @@ class SdScheduledBlock extends SystemBase {
 	 *
 	 * @param array $newvalues POST data with keys like 'rule_servicename' => '0'|'1'|''
 	 * @param array $skip_keys Service keys to leave untouched (see update_filters() docs)
+	 * @param array $editable_keys Keys the form could edit (see update_filters() docs)
 	 * @return int Number of changes made
 	 */
-	function update_services($newvalues, $skip_keys = array()) {
+	function update_services($newvalues, $skip_keys, $editable_keys) {
 		$numchanges = 0;
 
 		$all_services = [];
@@ -188,7 +192,7 @@ class SdScheduledBlock extends SystemBase {
 					$new_rule->save();
 					$numchanges++;
 				}
-			} else {
+			} elseif (isset($newvalues[$post_key]) || in_array($service_key, $editable_keys, true)) {
 				if (isset($cached[$service_key])) {
 					$cached[$service_key]->permanent_delete();
 					$numchanges++;
@@ -226,7 +230,7 @@ class SdScheduledBlock extends SystemBase {
 		}
 
 		try {
-			$tz = new DateTimeZone($tz_string);
+			$tz = LibraryFunctions::time_zone($tz_string);
 		} catch (Exception $e) {
 			return false;
 		}
@@ -348,18 +352,8 @@ class SdScheduledBlock extends SystemBase {
 	 * the flag is allowed (block-action rules on the always-on block).
 	 */
 	function add_rule($hostname, $action, $hard_block = false) {
-		$hostname = preg_replace('/^https?:\/\//', '', $hostname);
-
-		$testUrl = "http://$hostname";
-		if (!filter_var($testUrl, FILTER_VALIDATE_URL)) {
-			return false;
-		}
-		$parsedUrl = parse_url($testUrl);
-		if (!isset($parsedUrl['host'])) {
-			return false;
-		}
-		$domainPattern = '/^([a-zA-Z0-9-]+\.)+[a-zA-Z]{2,}$/';
-		if (preg_match($domainPattern, $parsedUrl['host']) !== 1) {
+		$hostname = SdScheduledBlockRule::clean_hostname($hostname);
+		if ($hostname === '') {
 			return false;
 		}
 

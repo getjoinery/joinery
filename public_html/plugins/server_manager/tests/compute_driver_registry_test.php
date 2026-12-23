@@ -19,6 +19,7 @@
  *  - nothing outside the registry, the Linode driver and the relay (born on
  *    Linode by design) builds the Linode driver by name.
  *
+ * @version 1.2 - its rows are named by harness_fixture_name(), so another run leaves them alone while this one lives
  * @version 1.1 - the fake's plans take a region (B31); its own plan is kept only where the plan list has it
  * @version 1.0
  */
@@ -134,7 +135,7 @@ check($reverse instanceof RegistryFakeCloud, 'reverse DNS is set with the provid
 section('The copy\'s plan is the provider\'s');
 
 $src = new ManagedNode(NULL);
-$src->set('mgn_name', 'HarnessTest registry src ' . $tag);
+$src->set('mgn_name', harness_fixture_name('registry src ' . $tag));
 $src->set('mgn_slug', 'reg-src-' . $tag);
 $src->set('mgn_host', '192.0.2.9');
 $src->set('mgn_uptime_enabled', false);

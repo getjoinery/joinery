@@ -248,7 +248,7 @@ check($hist_after === $hist_before, 'and no history row was written');
 
 // A chosen target that is disabled is named, not reported as "none configured".
 $disabled_target = new BackupTarget(NULL);
-$disabled_target->set('bkt_name', 'HarnessTest disabled target');
+$disabled_target->set('bkt_name', harness_fixture_name('disabled target'));
 $disabled_target->set('bkt_provider', 's3');
 $disabled_target->set('bkt_bucket', 'harnesstest-disabled');
 $disabled_target->set('bkt_credentials', array('access_key' => 'k', 'secret_key' => 's', 'region' => 'us-east-1', 'endpoint' => 'https://s3.us-east-1.amazonaws.com'));
@@ -264,8 +264,125 @@ if ($original_target === false) {
 	$settings_row('backup_target_id', $original_target);
 }
 check($result['status'] === 'skipped', 'a disabled chosen target is SKIPPED', $result['status']);
-check(strpos($result['message'], 'HarnessTest disabled target') !== false && strpos($result['message'], 'disabled') !== false,
+check(strpos($result['message'], harness_fixture_name('disabled target')) !== false && strpos($result['message'], 'disabled') !== false,
 	'and the refusal names the target and says it is disabled', $result['message']);
+
+// ── One start time ──────────────────────────────────────────────────────────
+section('A run reports the start time its history row holds');
+
+// A management node's run the broker turns away: the row is made, nothing is
+// built, and the result still says when the run began, by the row.
+$started_slug = 'runner-started-' . getmypid();
+BackupBroker::$transport_for_tests = function () { return array('status' => 409, 'error' => 'this run is over'); };
+harness_defer(function () { BackupBroker::$transport_for_tests = null; });
+$refused = BackupRunner::run(array('profile' => 'manager', 'manager' => array('bucket' => 'bkt', 'slug' => $started_slug,
+	'credentials' => array('broker' => 'https://broker.invalid/api/v1/broker', 'run_id' => 1, 'token' => str_repeat('a', 64)))));
+BackupBroker::$transport_for_tests = null;
+if ($refused['status'] === 'skipped') {
+	harness_skip('the reported start time', $refused['message']);
+} else {
+	$q = $db->prepare('SELECT bkh_backup_history_id, bkh_start_time, bkh_outcome FROM bkh_backup_history WHERE bkh_slug = ?');
+	$q->execute(array($started_slug));
+	$made = $q->fetchAll(PDO::FETCH_ASSOC);
+	foreach ($made as $m) { harness_register_row('bkh_backup_history', 'bkh_backup_history_id', $m['bkh_backup_history_id']); }
+	check($refused['status'] === 'error' && count($made) === 1 && $made[0]['bkh_outcome'] === 'failed', 'the refused run is recorded', json_encode($refused));
+	check(($refused['started'] ?? '') === substr((string)$made[0]['bkh_start_time'], 0, 19), 'and its result carries that row\'s start time',
+		json_encode($refused) . ' ' . $made[0]['bkh_start_time']);
+}
+check(preg_match('/BACKUP_TIME=\' \. \(\$result\[\'started\'\] \?\? /', (string)file_get_contents(PathHelper::getIncludePath('utils/run_backup.php'))) === 1,
+	'which is the time run_backup.php prints for a management node');
+
+// ── What clean-ups have not finished, for a management node ─────────────────
+$script = (string)file_get_contents(PathHelper::getIncludePath('utils/run_backup.php'));
+$from = strpos($script, '// What the clean-up after these runs');
+$to = strpos($script, '// How many days of backups', (int)$from);
+check($from !== false && $to !== false, 'run_backup.php says it after a run\'s own figures');
+$prints = function (string $profile, string $status) use ($script, $from, $to): string {
+	$result = array('status' => $status);
+	ob_start();
+	eval(substr($script, $from, $to - $from));
+	return (string)ob_get_clean();
+};
+BackupCleanup::$base_for_tests = harness_scratch_dir('run_backup_cleanup');
+$its_dir = BackupProfile::output_dir('manager', BackupCleanup::$base_for_tests);
+@mkdir($its_dir, 0700, true);
+$first = time() - 4 * 86400;
+BackupCleanup::note($its_dir, array('files on this server' => "could not\ndelete /x"), $first);
+$once = $prints('manager', 'success');
+BackupCleanup::note($its_dir, array('files on this server' => 'could not delete /x'));
+$line = $prints('manager', 'success');
+$verdict = class_exists('JobResultProcessor') ? JobResultProcessor::parse_backup_run_verdict("BACKUP_RESULT=success\n" . $line, 'completed') : null;
+check($once === '' && $line === 'BACKUP_CLEANUP_PROBLEM=files on this server, since ' . gmdate('Y-m-d H:i', $first) . " UTC (could not delete /x)\n",
+	'a clean-up failing for days is one line of a good run, and one night is none', json_encode(array($once, $line)));
+check($prints('manager', 'error') === '' && $prints('site', 'success') === '', 'a failed run and the other profile\'s say nothing of it');
+if ($verdict !== null) {
+	check($verdict['status'] === 'success' && $verdict['warning'] === '' && strpos((string)$verdict['cleanup'], 'files on this server, since ') === 0,
+		'and a management node reads it as a good run with something to say', json_encode($verdict));
+}
+BackupCleanup::$base_for_tests = null;
+
+// ── A run that cannot be written down ───────────────────────────────────────
+section('A run whose first record cannot be made ends as a failed run, not as an error thrown');
+
+// A name no history row can hold: neither the row nor its failure is saved.
+$long_slug = str_repeat('l', 300);
+$told = array();
+BackupBroker::$transport_for_tests = function ($action, $body) use (&$told) { $told[] = $action . ':' . ($body['cause'] ?? ''); return array('data' => array()); };
+$threw = '';
+try {
+	$lost = BackupRunner::run(array('profile' => 'manager', 'manager' => array('bucket' => 'bkt', 'slug' => $long_slug,
+		'credentials' => array('broker' => 'https://broker.invalid/api/v1/broker', 'run_id' => 1, 'token' => str_repeat('b', 64)))));
+} catch (\Throwable $e) {
+	$threw = get_class($e) . ': ' . $e->getMessage();
+	$lost = array('status' => 'threw', 'message' => '');
+}
+BackupBroker::$transport_for_tests = null;
+if ($lost['status'] === 'skipped') {
+	harness_skip('the first record', $lost['message']);
+} else {
+	check($lost['status'] === 'error' && strpos($lost['message'], 'Backup failed: ') === 0, 'it is reported as a failed backup', $threw . json_encode($lost));
+	check(count($told) === 1 && strpos($told[0], 'abort:') === 0 && strlen($told[0]) > 6, 'and the management node\'s broker is told why', json_encode($told));
+	$base = BackupRunner::output_dir();
+	$again = BackupRunner::take_locks(array('base_dir' => $base, 'output_dir' => BackupProfile::output_dir(BackupProfile::MANAGER, $base)));
+	check(is_array($again), 'the machine is free for the next backup');
+	BackupRunner::release_locks($again);
+}
+$threw = '';
+try { $lost = BackupRunner::run(array('profile' => 'nobody')); } catch (\Throwable $e) { $threw = $e->getMessage(); $lost = array('status' => 'threw', 'message' => ''); }
+check($lost['status'] === 'error' && strpos($lost['message'], 'Backup failed: ') === 0, 'nor does a run that cannot be planned throw', $threw . json_encode($lost));
+
+// ── A machine already at work ───────────────────────────────────────────────
+section('A backup that finds another at work waits for it');
+
+// The locks are a scratch directory's, held by this process on another handle:
+// flock refuses a second handle whoever holds the first.
+$busy_plan = array('profile' => 'site', 'base_dir' => $work . '/busy', 'output_dir' => $work . '/busy/site');
+@mkdir($busy_plan['output_dir'], 0700, true);
+foreach (array('another profile or a verification' => BackupProfile::machine_lock_path($busy_plan['base_dir']),
+		'a run of the same profile' => $busy_plan['output_dir'] . '/.jy_backup.lock') as $whose => $path) {
+	$other = fopen($path, 'c');
+	check(flock($other, LOCK_EX | LOCK_NB), 'the lock of ' . $whose . ' is held');
+	check(BackupRunner::take_locks($busy_plan) === false, 'a backup does not start beside ' . $whose);
+	flock($other, LOCK_UN);
+	fclose($other);
+}
+$free = BackupRunner::take_locks($busy_plan);
+check(is_array($free), 'and starts once both are free');
+BackupRunner::release_locks($free);
+
+$busy = BackupRunner::busy_result();
+check($busy['status'] === 'skipped' && $busy['busy'] === true && strpos($busy['message'], 'has not started') !== false,
+	'it says it has not started, and that this was a busy machine', json_encode($busy));
+require_once(PathHelper::getIncludePath('tasks/BackupRun.php'));
+check(BackupRun::task_result($busy)['status'] === 'retry' && BackupRun::task_result($busy)['message'] === $busy['message'],
+	'the scheduled task answers retry, so the day is not counted as backed up');
+check(BackupRun::task_result(array('status' => 'skipped', 'message' => 'No backup target is configured'))['status'] === 'skipped'
+	&& BackupRun::task_result(array('status' => 'error', 'message' => 'x'))['status'] === 'error',
+	'not set up stays skipped, and a failure stays a failure');
+$run_source = substr($runner_source = file_get_contents(PathHelper::getIncludePath('includes/BackupRunner.php')),
+	strpos($runner_source, 'public static function run('), 3000);
+check(preg_match('/take_locks\(\$plan\);\s*if \(\$locks === false\) \{\s*return self::busy_result\(\);/', $run_source) === 1,
+	'a run takes its locks there and answers busy when it cannot');
 
 // ── Staged chain restores nobody came back for ──────────────────────────────
 section('A staged chain restore is swept as a unit');

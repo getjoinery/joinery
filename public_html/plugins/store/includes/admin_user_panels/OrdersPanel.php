@@ -29,6 +29,7 @@ class OrdersPanel implements AdminUserPanel {
 		require_once(PathHelper::getIncludePath('includes/Pager.php'));
 
 		$session = SessionControl::get_instance();
+		$currency = Globalvars::get_instance()->get_setting('site_currency');
 
 		// Page-level list state, derived once by admin_user_logic and passed in.
 		$show_all = !empty($context['show_all']);
@@ -62,7 +63,7 @@ class OrdersPanel implements AdminUserPanel {
 					$PRODUCT_ID_TO_NAME_CACHE[$product->key] = $title;
 				}
 
-				$this_out = Markup::format('%s ($%s)', $title, number_format($order_item->get('odi_price'), 2));
+				$this_out = Markup::format('%s (%s)', $title, Markup::of(CurrencyHelper::money($order_item->get('odi_price'), $currency)));
 
 				if ($order_item->get('odi_subscription_cancelled_time')) {
 					$status_words = $order_item->get('odi_subscription_status') ? $order_item->get('odi_subscription_status') : 'canceled';
@@ -87,7 +88,7 @@ class OrdersPanel implements AdminUserPanel {
 				$status_cell = Markup::of('<span class="badge badge-subtle-danger">Error</span>');
 			}
 
-			$total_cell = '$' . number_format($order->get('ord_total_cost'), 2);
+			$total_cell = Markup::of(CurrencyHelper::money($order->get('ord_total_cost'), $currency));
 
 			$page->disprow(array($order_id_cell, $order_time_cell, $products_cell, $status_cell, $total_cell));
 		endforeach;

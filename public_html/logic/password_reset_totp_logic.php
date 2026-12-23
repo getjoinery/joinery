@@ -8,9 +8,11 @@
  * current TOTP/backup code. A VAULT HOLDER is refused here and steered to the
  * passkey reset: a bare TOTP would re-issue the session while the passkey (the
  * vault's own gate) sits unused, exactly the transitive both-doors shape the
- * passkey path closes. Rate-limited; the completion path notifies like every
+ * passkey path closes. Wrong codes are limited by network, by the name typed
+ * and by account (SecondFactorCode); the completion path notifies like every
  * reset.
  *
+ * @version 1.4 - wrong codes are limited for each account and each typed name too, ten a day, whatever networks they come from
  * @version 1.3 - every refusal gives one answer; a vault holder's account is no longer told apart
  * @version 1.2 - open whether or not the site takes sign-ups (register_active gates registering only)
  * @version 1.1
@@ -19,7 +21,6 @@ require_once(__DIR__ . '/../includes/PathHelper.php');
 
 function password_reset_totp_logic(array $input): LogicResult {
 	require_once(PathHelper::getIncludePath('includes/LogicResult.php'));
-	require_once(PathHelper::getIncludePath('includes/RequestLogger.php'));
 	require_once(PathHelper::getIncludePath('includes/PasswordResetAuthorizers.php'));
 	require_once(PathHelper::getIncludePath('data/users_class.php'));
 
@@ -33,13 +34,7 @@ function password_reset_totp_logic(array $input): LogicResult {
 		return LogicResult::render($page_vars);
 	}
 
-	if (!RequestLogger::check_attempt_limit('password_reset', 5, 900, false)) {
-		return LogicResult::error('Too many attempts. Please wait a few minutes and try again.');
-	}
-
 	$email = strtolower(trim((string)($input['email'] ?? '')));
-	$submitted = isset($input['totp_code']) ? trim((string)$input['totp_code']) : '';
-	$canonical = strtoupper(preg_replace('/[\s-]+/', '', $submitted));
 
 	// One answer for every refusal, so the page says nothing about an account:
 	// not that it exists, not that it has a code, not that it protects sealed
@@ -51,32 +46,34 @@ function password_reset_totp_logic(array $input): LogicResult {
 	$user = $email !== '' ? User::GetByLogin($email) : null;
 
 	// A vault holder is not eligible for TOTP-alone reset — steer to the passkey
-	// path. Checked BEFORE verifying the code so a denied reset never consumes a
-	// finite backup code (verify_backup_code burns the code on match). The
-	// answer is the same one every refusal gets.
-	if ($user && $user->key && $user->has_active_vault()) {
-		RequestLogger::log('password_reset', 'totp_reset_refused_vault', false, ['user_id' => (int)$user->key]);
-		$page_vars['error'] = $generic;
-		return LogicResult::render($page_vars);
+	// path. The code of an account refused here is never tried, so a denied
+	// reset never consumes a finite backup code (verify_backup_code burns the
+	// code on match). The answer is the same one every refusal gets.
+	$refuse_as = null;
+	if ($user && $user->has_active_vault()) {
+		$refuse_as = 'totp_reset_refused_vault';
+	} elseif ($user && $user->get('usr_password_recovery_disabled')) {
+		$refuse_as = 'totp_reset';
 	}
 
 	// Validate possession of the enrolled authenticator.
-	$valid = false;
-	if ($user && $user->key && $user->has_totp_enabled() && !$user->get('usr_password_recovery_disabled')) {
-		if (preg_match('/^\d{6}$/', $canonical)) {
-			$valid = $user->verify_totp($canonical);
-		} elseif (preg_match('/^[A-Z0-9]{8}$/', $canonical)) {
-			$valid = $user->verify_backup_code($canonical);
-		}
+	$checked = SecondFactorCode::check('reset_by_code', $user ?: null, $input['totp_code'] ?? '', array(
+		'typed'     => $email,
+		'note'      => 'TOTP-alone reset for: ' . $email,
+		'refuse_as' => $refuse_as,
+	));
+	if ($checked['reason'] === 'limited') {
+		return LogicResult::error('Too many attempts. Please wait a few minutes and try again.');
 	}
-
-	if (!$valid) {
-		RequestLogger::log('password_reset', 'totp_reset', false, ['note' => 'TOTP-alone reset for: ' . $email]);
-		$page_vars['error'] = $generic;
+	if (!$checked['ok']) {
+		// The name's own count reads alike for a name nobody has. An account
+		// whose count another of its names filled gets the one answer.
+		$page_vars['error'] = $checked['reason'] === 'limited_name'
+			? 'Too many wrong codes for that email or username. Wait a day and try again, or <a href="/password-reset-1">reset another way</a>.'
+			: $generic;
 		return LogicResult::render($page_vars);
 	}
 
-	RequestLogger::log('password_reset', 'totp_reset', true, ['user_id' => (int)$user->key]);
 	return LogicResult::redirect(PasswordResetAuthorizers::issueResetUrl($user));
 }
 

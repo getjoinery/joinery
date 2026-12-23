@@ -12,7 +12,7 @@
  *   php tests/calendar/calendar_core_test.php
  *
  * Covers: CalendarItem construction + visibility stripping, the busy-projection
- * overlap merge, CalendarItemSource registry discovery, and CalendarSubject
+ * overlap merge, that a cancelled item takes no time, CalendarItemSource registry discovery, and CalendarSubject
  * resolution of a user to name/timezone.
  */
 
@@ -104,6 +104,28 @@ ok('at busy visibility the duplicate is still dropped and no title leaks', count
 CalendarItemSourceRegistry::useSources(['dedup_a' => new DedupSourceA(), 'dedup_b' => new DedupSourceB()]);
 $again = array_map(function ($i) { return $i->title; }, CalendarItemSourceRegistry::getItems($dedup_subject, '2026-06-01 00:00:00', '2026-08-01 00:00:00', CalendarItem::VIS_DETAILS));
 ok('the winner does not depend on registration order', in_array('Native copy', $again, true) && !in_array('External echo', $again, true), json_encode($again));
+
+section('A cancelled item takes no time');
+class StatusSource implements CalendarItemSource {
+    public static function getKey(): string { return 'statuses'; }
+    public function getItems(CalendarSubject $subject, string $start_utc, string $end_utc, string $visibility): array {
+        $items = [];
+        foreach (['confirmed' => '10', 'tentative' => '12', 'cancelled' => '14'] as $status => $hour) {
+            $items[] = new CalendarItem(['start_utc' => "2026-07-01 $hour:00:00", 'end_utc' => "2026-07-01 $hour:30:00", 'status' => $status,
+                'source' => 'statuses', 'source_key' => 'statuses:' . $status]);
+        }
+        return $items;
+    }
+}
+CalendarItemSourceRegistry::useSources(['statuses' => new StatusSource()]);
+$hours = function (?callable $include = null) use ($dedup_subject): string {
+    return implode(' ', array_map(function ($b) { return substr($b['start'], 11, 2); },
+        CalendarItemSourceRegistry::getBusyBlocks($dedup_subject, '2026-07-01 00:00:00', '2026-07-02 00:00:00', $include)));
+};
+ok('a confirmed and a tentative one do, a cancelled one does not', $hours() === '10 12', $hours());
+$asked = [];
+$left = $hours(function ($i) use (&$asked) { $asked[] = $i->status; return $i->status !== 'tentative'; });
+ok('a caller\'s own rule is asked about the rest only', $left === '10' && $asked === ['confirmed', 'tentative'], $left . ' / ' . implode(' ', $asked));
 CalendarItemSourceRegistry::resetCache();
 
 section('1.1 CalendarSubject resolution');

@@ -14,8 +14,9 @@
  * prefix match, and matchesEntry() reads an allowlist entry, so every check
  * that asks those questions gets the same answer.
  *
- * @version 1.3
- * @changelog 1.3 - ofThisMachine(): this machine's own addresses, inside the PHP service's fence too.
+ * @version 1.4
+ * @changelog 1.4 - inUrl(): a host as it stands before a port, an IPv6 address in brackets.
+ * 1.3 - ofThisMachine(): this machine's own addresses, inside the PHP service's fence too.
  * 1.2 - isPublic() is the one rule for "an address on the open
  *   internet", judged by bytes: the outbound guards and the DNS lookups ask
  *   it, where each had a list of its own and they disagreed.
@@ -51,6 +52,16 @@ class IpAddress {
 		$x = self::binary($a);
 		$y = self::binary($b);
 		return $x !== null && $y !== null && hash_equals($x, $y);
+	}
+
+	/**
+	 * A host as it is written where a port can follow it, in a URL or a socket
+	 * address: an IPv6 address in brackets, a name or an IPv4 address as it is.
+	 * Without them the last group of the address reads as the port.
+	 */
+	public static function inUrl(string $host): string {
+		$host = trim($host);
+		return filter_var($host, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6) !== false ? '[' . $host . ']' : $host;
 	}
 
 	/** Is $ip among $candidates (as addresses)? */

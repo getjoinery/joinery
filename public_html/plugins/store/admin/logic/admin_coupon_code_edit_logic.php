@@ -1,4 +1,9 @@
 <?php
+/**
+ * The coupon edit form: what it saves.
+ *
+ * @version 1.1 - an emptied percent, start or end is cleared; a date with no hour is refused. Each was left as it was
+ */
 
 function admin_coupon_code_edit_logic(array $input): LogicResult {
 	require_once(PathHelper::getIncludePath('includes/LogicResult.php'));
@@ -27,16 +32,16 @@ function admin_coupon_code_edit_logic(array $input): LogicResult {
 	}
 
 	if(LibraryFunctions::isFormSubmission()){
-		// Handle start time using FormWriterV2Base helper
-		$start_time = FormWriterV2Base::process_datetimeinput($input, 'ccd_start_time', true);
-		if($start_time !== NULL){
-			$coupon_code->set('ccd_start_time', $start_time);
-		}
-
-		// Handle end time using FormWriterV2Base helper
-		$end_time = FormWriterV2Base::process_datetimeinput($input, 'ccd_end_time', true);
-		if($end_time !== NULL){
-			$coupon_code->set('ccd_end_time', $end_time);
+		// An emptied date clears the time; a form that does not carry the field
+		// leaves it; a date with no hour is no time at all, so it is refused.
+		foreach(array('ccd_start_time' => 'Start time', 'ccd_end_time' => 'End time') as $field => $label){
+			$read = FormWriterV2Base::read_datetimeinput($input, $field, $label);
+			if($read['error'] !== ''){
+				return LogicResult::error($read['error']);
+			}
+			if($read['sent']){
+				$coupon_code->set($field, $read['value']);
+			}
 		}
 
 		if(empty($input['ccd_amount_discount'])){
@@ -47,7 +52,7 @@ function admin_coupon_code_edit_logic(array $input): LogicResult {
 		}
 
 		if(empty($input['ccd_percent_discount'])){
-			$input['ccd_percent_discount'] = NULL;
+			$coupon_code->set('ccd_percent_discount', NULL);
 		}
 		else{
 			$coupon_code->set('ccd_percent_discount', $input['ccd_percent_discount']);

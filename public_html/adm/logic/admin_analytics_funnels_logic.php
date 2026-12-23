@@ -24,9 +24,11 @@ function admin_analytics_funnels_logic(array $input): LogicResult {
 
 	$session = SessionControl::get_instance();
 
-	$today = date("m-d-Y");
-	$startdate = LibraryFunctions::fetch_variable('startdate', date("m-d-Y", strtotime("-1 months")), 0, '');
-	$enddate   = LibraryFunctions::fetch_variable('enddate', $today, 0, '');
+	$range = AnalyticsRollup::date_range(
+		LibraryFunctions::fetch_variable('startdate', '', 0, ''),
+		LibraryFunctions::fetch_variable('enddate', '', 0, ''),
+		'-1 months'
+	);
 
 	$steps = array();
 	for ($i = 1; $i <= 5; $i++) {
@@ -74,7 +76,7 @@ function admin_analytics_funnels_logic(array $input): LogicResult {
 		$step_values[$i] = $s;
 	}
 
-	if (count($step_values) >= 2 && $startdate && $enddate && isset($step_values[1]) && isset($step_values[2])) {
+	if (count($step_values) >= 2 && isset($step_values[1]) && isset($step_values[2])) {
 
 		// Helper — the WHERE clause that identifies step N
 		$step_where = function($i) use ($step_values) {
@@ -123,8 +125,8 @@ function admin_analytics_funnels_logic(array $input): LogicResult {
 
 		try {
 			$q = $dblink->prepare($sql);
-			$q->bindValue(':startdate', $startdate, PDO::PARAM_STR);
-			$q->bindValue(':enddate', $enddate, PDO::PARAM_STR);
+			$q->bindValue(':startdate', $range['from'], PDO::PARAM_STR);
+			$q->bindValue(':enddate', $range['to'], PDO::PARAM_STR);
 			$page_view_bound = false;
 			foreach ($step_values as $i => $s) {
 				if ($s['type'] === 'event') {
@@ -152,14 +154,14 @@ function admin_analytics_funnels_logic(array $input): LogicResult {
 	// page views are rolled up past the retention window, so page-URL steps only
 	// reach as far back as the window. Say so when the range crosses the boundary.
 	$boundary = AnalyticsRollup::proxy_boundary();
-	$funnel_notice = ($boundary && $startdate && strtotime($startdate) < strtotime($boundary))
+	$funnel_notice = ($boundary && $range['start'] < $boundary)
 		? 'Funnel steps that are page URLs only reach back to ' . $boundary . ' — individual page views are not kept past the analytics retention window. Steps that are conversion events (cart, checkout, purchase, signup) cover the full range.'
 		: '';
 
 	$result = new LogicResult();
 	$result->data = array(
-		'startdate'        => $startdate,
-		'enddate'          => $enddate,
+		'startdate'        => $range['start'],
+		'enddate'          => $range['end'],
 		'steps'            => $steps,
 		'page_optionvals'  => $page_optionvals,
 		'event_optionvals' => $event_optionvals,

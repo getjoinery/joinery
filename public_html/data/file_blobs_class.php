@@ -28,6 +28,11 @@ class FileBlobException extends SystemBaseException {}
  * pointing at a blob is in the same visibility class. Dedup scoping and the
  * flip / copy-on-write split in File::move_to_correct_directory() maintain it.
  *
+ * @version 1.6.5 - a cloud blob comes home through the offload engine: its own way deleted the store's copy before the
+ *                  row, or the file, was in place (B572)
+ * @version 1.6.4 - a rewrite puts the new bytes in place whole, so a stop part way costs no file (B538)
+ * @version 1.6.3 - a size the file store does not hold (404) is left out of a pull-back and a split; any other
+ *                error fails the file
  * @version 1.6.2 - no .htaccess is written into the uploads folder: Apache reads none there, the site's vhost
  *   holds its rule, and render_vhost.sh removed the file on every run
  * @version 1.6.1 - a reclaim waits for a push of the same blob with no database time limit
@@ -717,13 +722,13 @@ class FileBlob extends SystemBase {
 				}
 				if ($is_cloud) {
 					try {
-						$driver->get($this->remote_key_for($sk), $dest);
 						$written[] = $dest;
+						CloudOffloadEngine::fetch($driver, $this->remote_key_for($sk), $dest);
 					} catch (Exception $e) {
-						if ($sk === 'original') {
-							throw new FileBlobException('splitCopy: cannot pull original: ' . $e->getMessage(), 0, $e);
+						if ($sk === 'original' || !($e instanceof CloudStorageObjectMissing)) {
+							throw new FileBlobException('splitCopy: cannot pull ' . $sk . ': ' . $e->getMessage(), 0, $e);
 						}
-						// A missing variant is non-fatal; resize can regenerate it.
+						// A size the store does not hold was never made.
 					}
 				} else {
 					$src = $this->filesystem_path($sk);
@@ -763,7 +768,8 @@ class FileBlob extends SystemBase {
 	}
 
 	/**
-	 * Overwrite this blob's original bytes in place with $new_bytes — for a
+	 * Put $new_bytes in the place of this blob's original bytes, whole or not at
+	 * all: a stop part way must not cost the only copy. For a
 	 * consumer that stores a transformed version of one file's content (sealing
 	 * an attachment as ciphertext, or unsealing it back). MUST be called only on a
 	 * blob this file exclusively owns (refcount 1); File::replace_bytes() splits a
@@ -774,6 +780,11 @@ class FileBlob extends SystemBase {
 	 *
 	 * @return bool whether the bytes were written
 	 */
+	public function overwriteBytes($new_bytes) {
+		$path = $this->path_to_rewrite();
+		return $path !== null && LibraryFunctions::write_whole($path, (string)$new_bytes, 0666) && $this->rewritten(strlen($new_bytes));
+	}
+
 	/**
 	 * Replace this blob's bytes with the contents of a file on disk, by moving
 	 * that file into place — the streaming twin of overwriteBytes().
@@ -790,59 +801,34 @@ class FileBlob extends SystemBase {
 		if (!is_file($src_path)) {
 			return false;
 		}
-		if ($this->get('fbb_storage_driver') === 'cloud') {
-			// Bring the bytes local (same visibility class) so an in-place rewrite works.
-			$this->flipVisibility($this->is_private_bool());
-		}
-		$path = $this->filesystem_path('original');
-		if ($path === '' || $path === null) {
+		$path = $this->path_to_rewrite();
+		if ($path === null) {
 			return false;
-		}
-		$dir = dirname($path);
-		if (!is_dir($dir)) {
-			@mkdir($dir, 0777, true);
 		}
 		$size = filesize($src_path);
-		if (!@rename($src_path, $path)) {
-			// A cross-filesystem temp dir cannot be renamed into place; copy, then
-			// drop the source so the caller's contract still holds.
-			if (!@copy($src_path, $path)) {
-				return false;
-			}
-			@unlink($src_path);
-		}
-		@chmod($path, 0666);
-		// The rewritten bytes invalidate every derived variant and the dedup hash.
-		$this->delete_resized('all');
-		$dblink = DbConnector::get_instance()->get_db_link();
-		$q = $dblink->prepare(
-			"UPDATE fbb_file_blobs SET fbb_sha256 = NULL, fbb_size_bytes = ? WHERE fbb_file_blob_id = ?");
-		$q->execute([(int)$size, $this->key]);
-		$this->set_as_stored('fbb_sha256', null);
-		$this->set_as_stored('fbb_size_bytes', (int)$size);
-		return true;
+		// Its time says when it came to be this blob's (BackupObjects::written_since()).
+		@touch($src_path);
+		return LibraryFunctions::move_whole($src_path, $path, 0666) && $this->rewritten((int)$size);
 	}
 
-	public function overwriteBytes($new_bytes) {
+	/** Where this blob's original is rewritten, or null: a cloud blob comes home first, in the same visibility class. */
+	private function path_to_rewrite(): ?string {
 		if ($this->get('fbb_storage_driver') === 'cloud') {
-			// Bring the bytes local (same visibility class) so an in-place rewrite works.
 			$this->flipVisibility($this->is_private_bool());
 		}
-		$path = $this->filesystem_path('original');
-		if ($path === '' || $path === null) {
-			return false;
+		$path = (string)$this->filesystem_path('original');
+		if ($path === '') {
+			return null;
 		}
-		$dir = dirname($path);
-		if (!is_dir($dir)) {
-			@mkdir($dir, 0777, true);
+		if (!is_dir(dirname($path))) {
+			@mkdir(dirname($path), 0777, true);
 		}
-		if (@file_put_contents($path, $new_bytes) === false) {
-			return false;
-		}
-		@chmod($path, 0666);
-		// The rewritten bytes invalidate every derived variant and the dedup hash.
+		return $path;
+	}
+
+	/** The original has other bytes, this many: every variant made of the old ones goes, and the dedup hash. */
+	private function rewritten(int $size): bool {
 		$this->delete_resized('all');
-		$size = strlen($new_bytes);
 		$dblink = DbConnector::get_instance()->get_db_link();
 		$q = $dblink->prepare(
 			"UPDATE fbb_file_blobs SET fbb_sha256 = NULL, fbb_size_bytes = ? WHERE fbb_file_blob_id = ?");
@@ -910,133 +896,27 @@ class FileBlob extends SystemBase {
 	}
 
 	/**
-	 * Pull a cloud-resident blob's bytes back to local, landing them in the
-	 * target-visibility dir and flipping fbb_storage_driver to 'local' +
-	 * fbb_is_private to $to_private. Three strictly-ordered phases with the same
-	 * invariants File's original pull-back used: bucket authoritative until the
-	 * DB commit; temps live until commit so they stay rollback material.
+	 * Bring a cloud blob's bytes back to this server and place them for
+	 * $to_private. The offload engine brings them home in the class they have
+	 * (CloudOffloadEngine::pullHome(): placed and committed before the store's
+	 * copies go, under the row's lock); from there it is a local blob like any other.
 	 */
 	private function _pull_back_from_cloud($to_private) {
 		$driver = $this->_cloud_driver();
 		if (!$driver) {
 			throw new FileBlobException('Cannot pull blob back from cloud: the store is not configured.');
 		}
-
-		$name = $this->get('fbb_stored_name');
-		$target_dir = $to_private ? self::restricted_dir() : self::fast_serve_dir();
-
-		$keys = array_merge(array('original'), $this->variant_size_keys());
-
-		$tmp_dir = sys_get_temp_dir() . '/fbb_pullback_' . $this->key . '_' . uniqid();
-		if (!mkdir($tmp_dir, 0777, true)) {
-			throw new FileBlobException('Failed to create temp dir for pull-back: ' . $tmp_dir);
-		}
-		$temp_paths = array();
-		$drop_temps = function() use (&$temp_paths, $tmp_dir) {
-			foreach ($temp_paths as $p) {
-				if (is_file($p)) @unlink($p);
-			}
-			foreach (glob($tmp_dir . '/*', GLOB_ONLYDIR) as $d) @rmdir($d);
-			@rmdir($tmp_dir);
-		};
-		$ct = $this->get('fbb_mime_type') ?: 'application/octet-stream';
-
-		// PHASE 1 — pull every key to temp.
 		try {
-			foreach ($keys as $size_key) {
-				$tmp_path = ($size_key === 'original') ? $tmp_dir . '/' . $name : $tmp_dir . '/' . $size_key . '/' . $name;
-				$driver->get($this->remote_key_for($size_key), $tmp_path);
-				$temp_paths[$size_key] = $tmp_path;
-			}
-		} catch (Throwable $e) {
-			$drop_temps();
-			throw new FileBlobException('Phase 1 (pull from bucket) failed: ' . $e->getMessage(), 0, $e);
+			CloudOffloadEngine::pullHome(new BlobStorageProfile(), (int)$this->key, $driver);
+		} catch (RuntimeException $e) {
+			throw new FileBlobException('Cannot bring blob ' . $this->key . ' home from its file store: ' . $e->getMessage(), 0, $e);
 		}
-
-		// PHASE 2 — delete from bucket with brief retries.
-		$deleted_keys = array();
-		foreach ($keys as $size_key) {
-			$delete_ok = false;
-			$last_err = null;
-			foreach (array(0, 1, 2) as $delay) {
-				if ($delay) sleep($delay);
-				try {
-					$driver->delete($this->remote_key_for($size_key));
-					$delete_ok = true;
-					break;
-				} catch (Throwable $e) {
-					$last_err = $e;
-				}
-			}
-			if (!$delete_ok) {
-				foreach ($deleted_keys as $rb) {
-					try {
-						$driver->put($temp_paths[$rb], $this->remote_key_for($rb), $ct);
-					} catch (Throwable $rb_err) { /* swallow — broader trouble already */ }
-				}
-				$drop_temps();
-				throw new FileBlobException('Phase 2 (bucket delete) failed for ' . $size_key . ': ' . ($last_err ? $last_err->getMessage() : 'unknown'), 0, $last_err);
-			}
-			$deleted_keys[] = $size_key;
+		$this->set_as_stored('fbb_storage_driver', 'local');
+		$this->set_as_stored('fbb_bkt_backup_target_id', null);
+		$this->set_as_stored('fbb_remote_key', null);
+		if ((bool)$to_private !== $this->is_private_bool()) {
+			$this->_relocate_local($to_private);
 		}
-
-		// PHASE 3 — copy temps to the target dir, then commit the DB flip.
-		$copied_paths = array();
-		try {
-			if (!is_dir($target_dir)) {
-				mkdir($target_dir, 0777, true);
-			}
-			foreach ($keys as $size_key) {
-				$dest = ($size_key === 'original') ? $target_dir . '/' . $name : $target_dir . '/' . $size_key . '/' . $name;
-				$dest_parent = dirname($dest);
-				if (!is_dir($dest_parent)) {
-					mkdir($dest_parent, 0777, true);
-				}
-				if (!copy($temp_paths[$size_key], $dest)) {
-					throw new FileBlobException('Phase 3 (local copy) failed for ' . $size_key);
-				}
-				@chmod($dest, 0666);
-				$copied_paths[] = $dest;
-			}
-
-			// Its own transaction, never a caller's: the bucket copies are gone,
-			// so the flip must be durable before this returns. Inside a caller's
-			// transaction, beginTransaction() refuses and the catch below puts
-			// the bytes back.
-			$dblink = DbConnector::get_instance()->get_db_link();
-			$dblink->beginTransaction();
-			try {
-				$q = $dblink->prepare(
-					"UPDATE fbb_file_blobs SET fbb_storage_driver = 'local', fbb_is_private = :priv,
-					 fbb_bkt_backup_target_id = NULL, fbb_remote_key = NULL WHERE fbb_file_blob_id = :id");
-				$q->bindValue(':priv', $to_private, PDO::PARAM_BOOL);
-				$q->bindValue(':id', $this->key, PDO::PARAM_INT);
-				$q->execute();
-				$dblink->commit();
-			} catch (Throwable $e) {
-				if ($dblink->inTransaction()) {
-					$dblink->rollBack();
-				}
-				throw new FileBlobException('Phase 3 (DB commit) failed: ' . $e->getMessage(), 0, $e);
-			}
-
-			$this->set_as_stored('fbb_storage_driver', 'local');
-			$this->set_as_stored('fbb_is_private', $to_private);
-			$this->set_as_stored('fbb_bkt_backup_target_id', null);
-			$this->set_as_stored('fbb_remote_key', null);
-		} catch (Throwable $e) {
-			foreach ($copied_paths as $p) @unlink($p);
-			foreach ($keys as $size_key) {
-				try {
-					$driver->put($temp_paths[$size_key], $this->remote_key_for($size_key), $ct);
-				} catch (Throwable $reput) { /* row genuinely broken; logged below */ }
-			}
-			$drop_temps();
-			error_log('CLOUD_STORAGE_PARTIAL_FLIP: fbb=' . $this->key . ' name=' . $name . ' err=' . $e->getMessage());
-			throw $e;
-		}
-
-		$drop_temps();
 	}
 
 	// ==================================================================

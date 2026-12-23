@@ -73,7 +73,7 @@ function admin_settings_email_logic(array $input): LogicResult {
 			));
 		}
 
-		return LogicResult::redirect('/admin/admin_settings');
+		return LogicResult::redirect('/admin/admin_settings_email');
 	}
 
 	return LogicResult::render(array(

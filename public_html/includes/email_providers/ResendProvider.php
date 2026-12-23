@@ -24,6 +24,7 @@
  *  - No Content-ID field: an inline part is sent as a regular attachment and
  *    a marker is logged.
  *
+ * @version 2.4 - "Name <address>" is EmailMessage::addressText()'s
  * @version 2.3 - the pinned Message-ID is no longer sent: Resend replaces it with Amazon SES's own (live check 11-22)
  * @version 2.2 - a key Resend does not know reads as API Key Rejected: the live API answers 400 validation_error
  *   'API key is invalid', not the documented invalid_api_key (B29, seen live 11-22)
@@ -305,7 +306,7 @@ class ResendProvider implements EmailServiceProvider, SingleKeyProvider {
      * @throws RuntimeException when an attachment yields no bytes
      */
     private function buildPayload(EmailMessage $message): array {
-        $from = self::formatAddress((string)$message->getFrom(), (string)$message->getFromName());
+        $from = EmailMessage::addressText((string)$message->getFrom(), (string)$message->getFromName());
 
         $payload = [
             'from' => $from,
@@ -379,25 +380,9 @@ class ResendProvider implements EmailServiceProvider, SingleKeyProvider {
         $out = [];
         foreach ($list as $r) {
             if (!empty($r['email'])) {
-                $out[] = self::formatAddress((string)$r['email'], (string)($r['name'] ?? ''));
+                $out[] = EmailMessage::addressText((string)$r['email'], (string)($r['name'] ?? ''));
             }
         }
         return $out;
-    }
-
-    /**
-     * "Name <email>", the name quoted per RFC 5322 when it holds anything
-     * but letters, digits, spaces and the atom specials (a comma would
-     * otherwise split one address into two).
-     */
-    private static function formatAddress(string $email, string $name): string {
-        $name = trim($name);
-        if ($name === '') {
-            return $email;
-        }
-        if (!preg_match("/^[A-Za-z0-9!#$%&'*+\/=?^_`{|}~ -]+\z/", $name)) {
-            $name = '"' . addcslashes($name, '"\\') . '"';
-        }
-        return $name . ' <' . $email . '>';
     }
 }

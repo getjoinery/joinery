@@ -21,6 +21,7 @@
  *
  * Run: php plugins/server_manager/tests/management_job_rerun_test.php
  *
+ * @version 1.2 - its rows are named by harness_fixture_name(), so another run leaves them alone while this one lives
  * @version 1.1 - a step job is refused: the SSH install executor that ran them is gone
  * @version 1.0
  */
@@ -40,7 +41,7 @@ $created_by = 1;
 
 try {
 	$n = new ManagedNode(NULL);
-	$n->set('mgn_name', 'HarnessTest zz-rerun-test-node');
+	$n->set('mgn_name', harness_fixture_name('zz-rerun-test-node'));
 	$n->set('mgn_slug', 'zz-rerun-test-' . getmypid());
 	$n->set('mgn_host', '203.0.113.20');
 	$n->save();

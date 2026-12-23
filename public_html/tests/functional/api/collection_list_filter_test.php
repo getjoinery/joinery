@@ -18,6 +18,7 @@
  * USAGE (CLI only):
  *   php tests/functional/api/collection_list_filter_test.php [base_url] [origin_ip]
  *
+ * @version 1.2 - its rows are named by harness_fixture_name(), so another run leaves them alone while this one lives
  * @version 1.1 - 'any' (a collection's group of search terms) is not a filter a request sends
  * @version 1.0
  */
@@ -56,7 +57,7 @@ try {
 	$names = array();
 	foreach (array('a', 'b', 'c') as $letter) {
 		$location = new Location(NULL);
-		$location->set('loc_name', 'HarnessTest list ' . $suffix . ' ' . $letter);
+		$location->set('loc_name', harness_fixture_name('list ' . $suffix . ' ' . $letter));
 		$location->set('loc_link', 'harnesstest-list-' . strtolower($suffix) . '-' . $letter);
 		$location->save();
 		$location->load();

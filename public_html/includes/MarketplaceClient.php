@@ -13,6 +13,7 @@
  * /admin/admin_marketplace page and the marketplace_catalog /
  * marketplace_install API actions.
  *
+ * @version 1.3.4 - local_names('theme') means present on disk too: a deleted theme reads as not installed
  * @version 1.3.3 - published_versions(): the remembered catalog's version for each
  *                  name, from the same day-old copy, so a page can say how far a
  *                  local fork is behind what is shipped (specs/package_replace_on_upload.md WP3)
@@ -280,15 +281,13 @@ class MarketplaceClient {
 	 * @return array Directory names
 	 */
 	public static function local_names($type) {
-		if ($type === 'plugin') {
-			// Presence on disk: a row whose directory is gone (an uninstalled
-			// plugin's record) is not installed here.
-			$present = array_filter(MultiPlugin::get_all_plugins_with_status(), function ($entry) {
-				return !empty($entry['directory_exists']);
-			});
-			return array_values(array_column($present, 'name'));
-		}
-		return array_column(Theme::get_all_themes_with_status(), 'name');
+		// Presence on disk: a row whose directory is gone (an uninstalled
+		// plugin's record, a deleted theme's) is not installed here.
+		$all = $type === 'plugin' ? MultiPlugin::get_all_plugins_with_status() : Theme::get_all_themes_with_status();
+		$present = array_filter($all, function ($entry) {
+			return !empty($entry['directory_exists']);
+		});
+		return array_values(array_column($present, 'name'));
 	}
 
 	/**

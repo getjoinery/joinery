@@ -167,7 +167,7 @@ Contact Area
 					else{							
 						if($cart->is_billing_user_complete()){
 							echo '<p>'.htmlspecialchars($cart->billing_user['billing_first_name'] . ' ' . $cart->billing_user['billing_last_name'] . ' (' . $cart->billing_user['billing_email'] . ')', ENT_QUOTES, 'UTF-8').'</p>';
-							echo '<a href="' . htmlspecialchars($page_vars['store_urls']['checkout'] . '?newbilling=1', ENT_QUOTES, 'UTF-8') . '" class="btn btn-secondary">Change billing user</a>';
+							echo '<button type="submit" form="jy-cart-act" name="newbilling" value="1" class="btn btn-secondary">Change billing user</button>';
 							echo '<br><br>';
 						}
 						else{

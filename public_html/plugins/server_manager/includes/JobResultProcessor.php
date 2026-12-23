@@ -5,6 +5,19 @@
  * Called when a job transitions to 'completed'. Extracts meaningful data
  * from raw command output and updates related records.
  *
+ * @version 1.211 - a run's BACKUP_CLEANUP_PROBLEM line is kept on its result ('cleanup'): what clean-ups on the node
+ *                  have not finished for days, for the node's Backups line
+ * @version 1.210 - a run a node reports is the run held when it started within SAME_RUN_SECONDS of it, so a node on an
+ *                  earlier release does not put 'success' over its own warning; a Bring them back loop that lost
+ *                  files, or stopped before every file was asked for, ends as a failed job that says how many
+ * @version 1.209 - security_pending keeps lists_failing_since (host_report 1.72)
+ * @version 1.208 - the backup a node's status names is stamped only when newer than the one held (adopt_reported_backup):
+ *                  an hourly check carrying yesterday's status put its success back over tonight's failure;
+ *                  a skipped backup keeps whether the machine was busy (BACKUP_BUSY), which is tried again;
+ *                  the last job of a Bring them back loop is failed when any file did not come home on the way
+ * @version 1.207 - the alert email is plain text whatever a name or a provider answer holds (EmailSender::sendText())
+ * @version 1.206 - the welcome emails end with this site's own name and support address (SmHosting::buyer_mail_closing());
+ *                  a kernel setting's key may name an interface (host_report_hardening)
  * @version 1.205 - an update's version is the one the upgrade reported; the site's public pages are not asked
  * @version 1.204 - process_php_sandbox is gone with the switch it read; a fence's details carry no switch's run
  * @version 1.203 - process_apply_update: a site that could not be asked its version (no site URL on record, or no
@@ -874,21 +887,10 @@ class JobResultProcessor {
 			// promoted into a fleet problem.
 			if (isset($folded['backups']['manager'])) {
 				$mgr = $folded['backups']['manager'];
-				// A run still in flight reports 'running' — neither success nor
-				// failure yet. It keeps the previous stamp: writing it as failed
-				// would raise a dashboard alarm for every backup a status check
-				// happens to land in the middle of, and manager runs take long
-				// enough that one usually does.
-				if (!empty($mgr['last_run']) && ($mgr['last_outcome'] ?? '') !== 'running') {
-					$node->set('mgn_last_backup_time', $mgr['last_run']);
-					$node->set('mgn_last_backup_outcome',
-						(($mgr['last_outcome'] ?? '') === 'success') ? 'success' : 'failed');
-				}
+				self::adopt_reported_backup($node, $mgr);
 				// A verify the node ran itself (its own scheduled task, or its
 				// own Backups page) is as much a proof as one dispatched from
 				// here, and the node's history row is the authority either way.
-				// Taken only when newer than what this plane already holds, so a
-				// report cannot roll a fresher job result back.
 				self::adopt_reported_verify($node, $mgr);
 			}
 			$node->save();
@@ -981,6 +983,42 @@ class JobResultProcessor {
 		// the inherited keys read as a job that had measured them.
 		$job->set('mjb_result', json_encode($result));
 		$job->save();
+	}
+
+	/** Two start times this close are one backup run. A second run sent this soon still says its own outcome, by its own job. */
+	const SAME_RUN_SECONDS = 60;
+
+	/**
+	 * Stamp the last backup the node reported in its status summary onto the
+	 * node, when it started later than the one held. The summary is measured
+	 * by one transport and carried by the others for days (fold_status_data),
+	 * so it may be older than a job result already stamped; and a run held as
+	 * 'warning' is reported as a plain success, which is no news about it.
+	 * A run still in flight reports 'running', neither success nor failure
+	 * yet, and keeps the stamp held. Pure over the node object.
+	 *
+	 * The time names the run. A node's BACKUP_TIME line and its status give the
+	 * same time for one run, but a node that reads the line's time off its own
+	 * clock before it writes the run down reports it up to seconds later in its
+	 * status, so one that started within SAME_RUN_SECONDS of the run held is
+	 * that run.
+	 *
+	 * @return bool whether anything was stamped
+	 */
+	public static function adopt_reported_backup($node, array $summary): bool {
+		$outcome = (string)($summary['last_outcome'] ?? '');
+		$reported = strtotime(trim((string)($summary['last_run'] ?? '')) . ' UTC');
+		if (trim((string)($summary['last_run'] ?? '')) === '' || $reported === false || $outcome === 'running') {
+			return false;
+		}
+		$held_raw = trim((string)$node->get('mgn_last_backup_time'));
+		$held = ($held_raw !== '') ? strtotime($held_raw . ' UTC') : false;
+		if ($held !== false && $reported <= $held + self::SAME_RUN_SECONDS) {
+			return false;
+		}
+		$node->set('mgn_last_backup_time', gmdate('Y-m-d H:i:s', $reported));
+		$node->set('mgn_last_backup_outcome', ($outcome === 'success') ? 'success' : 'failed');
+		return true;
 	}
 
 	/**
@@ -1329,9 +1367,9 @@ class JobResultProcessor {
 	 * raise an alarm.
 	 *
 	 * The time comes from the node's BACKUP_TIME line for the same reason: it is
-	 * when the run STARTED, as the node's own history records it — the identical
-	 * value a status check would later copy — so the stamp means one thing
-	 * whichever path wrote it. A run that never said when it started (the node
+	 * when the run STARTED, as the node's own history records it — the value a
+	 * status check would later copy (adopt_reported_backup()) — so the stamp
+	 * means one thing whichever path wrote it. A run that never said when it started (the node
 	 * refused it, or the runner predates the line) is stamped at the job's own
 	 * completion time — see backup_run_stamp_time().
 	 *
@@ -1352,7 +1390,7 @@ class JobResultProcessor {
 		}
 
 		$result = ['backup_status' => $status];
-		foreach (['level', 'bytes', 'keep_days'] as $k) {
+		foreach (['level', 'bytes', 'keep_days', 'busy', 'cleanup'] as $k) {
 			if (isset($verdict[$k])) { $result[$k] = $verdict[$k]; }
 		}
 		if ($verdict['warning'] !== '') {
@@ -1506,6 +1544,11 @@ class JobResultProcessor {
 	 * result; then the next job of the loop, issued by FleetObjectRestore
 	 * from this one's record and answer. A job that failed ends the loop with
 	 * its reason in its own result.
+	 *
+	 * The job that ends the loop answers for all of it: when any file did not
+	 * come home, or the loop stopped before every file was asked for, that job
+	 * is failed and its error says how many and why, so the loop reads as
+	 * failed wherever a job's status is shown.
 	 */
 	private static function process_restore_objects($job) {
 		$verdict = self::parse_restore_objects_result(
@@ -1520,16 +1563,42 @@ class JobResultProcessor {
 		$job->set('mjb_result', json_encode($result));
 		$job->save();
 
+		$next = null;
+		$why = '';
+		$failed = 0;
+		$stopped = '';
 		try {
 			require_once(PathHelper::getIncludePath('plugins/server_manager/includes/FleetObjectRestore.php'));
-			$why = '';
-			$next = FleetObjectRestore::continue_after($job, $verdict, $why);
-			$result['next_job'] = $next ? (int)$next->key : null;
-			$result['next']     = $next ? 'job #' . (int)$next->key : $why;
+			$next = FleetObjectRestore::continue_after($job, $verdict, $why, $failed);
 		} catch (Throwable $e) {
-			$result['next_job'] = null;
-			$result['next']     = 'no further job could be issued: ' . $e->getMessage();
-			error_log('JobResultProcessor: restore_objects loop stopped after job ' . $job->key . ': ' . $e->getMessage());
+			$stopped = $e->getMessage();
+			$why = 'no further job could be issued: ' . $stopped;
+			error_log('JobResultProcessor: restore_objects loop stopped after job ' . $job->key . ': ' . $stopped);
+		}
+		$result['next_job'] = $next ? (int)$next->key : null;
+		$result['next']     = $next ? 'job #' . (int)$next->key : $why;
+		if (!$next) {
+			$whole_loop = [];
+			if ($failed > 0) {
+				$result['failed_in_all'] = $failed;
+				$whole_loop[] = 'In all, ' . number_format($failed) . ' offloaded file' . ($failed === 1 ? '' : 's')
+					. ' did not come home; each page\'s own result names some of them. Bring them back tries them again';
+			}
+			if ($stopped !== '') {
+				$whole_loop[] = 'The next files could not be asked for (' . rtrim($stopped, '. ') . '), so some may still be missing. '
+					. 'Bring them back goes on with them';
+			}
+			if ($whole_loop) {
+				$result['restore_status'] = BackupObjectRestore::RESULT_FAIL;
+				$result['message'] = implode('. ', array_merge([rtrim($result['message'], '. ')], $whole_loop));
+			}
+			if ($result['restore_status'] !== BackupObjectRestore::RESULT_OK) {
+				// The job's own error stays first: a refusal is read back out of it.
+				$own = rtrim(trim((string)$job->get('mjb_error_message')), '. ');
+				$words = array_merge($own !== '' ? [$own] : [], $whole_loop);
+				$job->set('mjb_status', 'failed');
+				$job->set('mjb_error_message', implode('. ', $words ?: [$result['message']]));
+			}
 		}
 		$job->set('mjb_result', json_encode($result));
 		$job->save();
@@ -1675,6 +1744,16 @@ class JobResultProcessor {
 		// that predates the line.
 		if (preg_match('/^BACKUP_KEEP_DAYS=(\d{1,5})$/m', $output, $m) && (int)$m[1] > 0) {
 			$figures['keep_days'] = (int)$m[1];
+		}
+		// What clean-ups after the node's runs have not finished for days. The
+		// run is a good one. Absent from a runner that predates the line.
+		if (preg_match('/^BACKUP_CLEANUP_PROBLEM=(.+)$/m', $output, $m)) {
+			$figures['cleanup'] = mb_substr(trim($m[1]), 0, 2000);
+		}
+		// Skipped only because another backup or a verification was at work on
+		// the machine: FleetBackupPolicy::is_due() tries this one again.
+		if ($status === 'skipped' && preg_match('/^BACKUP_BUSY=1$/m', $output)) {
+			$figures['busy'] = true;
 		}
 
 		return ['status' => $status, 'time' => $time, 'message' => $message, 'warning' => $warning] + $figures;
@@ -2142,7 +2221,7 @@ class JobResultProcessor {
 			require_once(PathHelper::getIncludePath('plugins/server_manager/includes/provisioning/ProvisionManagedDomains.php'));
 			$to = ProvisionManagedDomains::resolve_alert_recipient();
 			if ($to !== '') {
-				EmailSender::quickSend($to, '[provisioning] ' . $subject, $body . "\n");
+				EmailSender::sendText($to, '[provisioning] ' . $subject, $body . "\n");
 			}
 		} catch (Throwable $e) {
 			error_log('JobResultProcessor alert_operator failed: ' . $e->getMessage());
@@ -2344,6 +2423,7 @@ class JobResultProcessor {
 		$ip        = htmlspecialchars($host_ip);
 		$dns_block = self::dns_instruction_html($dom, $ip, self::dns_record_type((string)$host_ip), false);
 		$login_url = htmlspecialchars('https://' . $domain . '/admin');
+		$closing   = SmHosting::buyer_mail_closing();
 		if ($dns_list_url !== '') {
 			$list = htmlspecialchars($dns_list_url);
 			return <<<HTML
@@ -2359,8 +2439,7 @@ class JobResultProcessor {
 <p>After DNS resolves, your admin panel is at:<br>
 <a href="{$login_url}">{$login_url}</a></p>
 
-<p style="color:#666;font-size:.9em">Questions? Reply to this email or contact support@getjoinery.com.</p>
-<p>— The Get Joinery Team</p>
+{$closing}
 </body></html>
 HTML;
 		}
@@ -2379,8 +2458,7 @@ HTML;
 <p>After DNS resolves, your admin panel is at:<br>
 <a href="{$login_url}">{$login_url}</a></p>
 
-<p style="color:#666;font-size:.9em">Questions? Reply to this email or contact support@getjoinery.com.</p>
-<p>— The Get Joinery Team</p>
+{$closing}
 </body></html>
 HTML;
 	}
@@ -2398,6 +2476,7 @@ HTML;
 		$dom       = htmlspecialchars($domain);
 		$login_url = htmlspecialchars('https://' . $domain . '/admin');
 		$sites     = htmlspecialchars($sites_url);
+		$closing   = SmHosting::buyer_mail_closing();
 
 		$password_block = $has_password && $sites_url !== ''
 			? "<h3>Your password</h3>\n<p>For safety it is not in this email. Sign in to your account "
@@ -2410,16 +2489,15 @@ HTML;
 		// records the sites page lists once mail setup has them. A domain
 		// this plane registered needs nothing.
 		$intro = $dns_ip !== ''
-			? "<p>Your site for <strong>{$dom}</strong> is built, and its server and offsite backups are "
-				. "running. One thing is left, and it is yours to do, where your domain is registered: add its "
-				. "DNS records.</p>\n"
+			? "<p>Your site for <strong>{$dom}</strong> is built, and its server is running. Next, where your "
+				. "domain is registered, add its DNS records.</p>\n"
 				. "<h3>Add your DNS records</h3>\n"
 				. "<p>" . ($sites !== '' ? "<a href=\"{$sites}\">Your sites page</a>" : "Your sites page")
 				. " lists every record, all together, within a few minutes of this email: the one that points your "
 				. "domain at your site, and the ones for its email. Until they are in place your site has no address "
 				. "and no security certificate. DNS changes typically take a few minutes to a few hours.</p>"
-			: "<p>Your site is live at <strong><a href=\"https://{$dom}\">https://{$dom}</a></strong>. The server, its\n"
-				. "email and its offsite backups are all set up and running — there is no DNS record to add and nothing\n"
+			: "<p>Your site is live at <strong><a href=\"https://{$dom}\">https://{$dom}</a></strong>. The server and\n"
+				. "its email are set up and running — there is no DNS record to add and nothing\n"
 				. "to install.</p>\n<p><strong>About your domain:</strong> " . SmHosting::registrar_verify_line() . "</p>";
 
 		return <<<HTML
@@ -2433,8 +2511,10 @@ HTML;
 
 {$password_block}
 
-<p style="color:#666;font-size:.9em">Questions? Reply to this email or contact support@getjoinery.com.</p>
-<p>— The Get Joinery Team</p>
+<h3>Your backups</h3>
+<p>Offsite backups are included, and they start once you make your recovery key. Your site's setup asks for it soon after you sign in. The key locks your backups so that only you can open them, so nobody here can make it for you.</p>
+
+{$closing}
 </body></html>
 HTML;
 	}
@@ -7399,7 +7479,7 @@ HTML;
 		}
 		$drift = array();
 		foreach (array_slice(is_array($in['drift'] ?? null) ? $in['drift'] : array(), 0, self::HOST_REPORT_MAX_LIST) as $d) {
-			if (is_array($d) && is_string($d['key'] ?? null) && preg_match('/^[a-z0-9_]+(\.[a-z0-9_]+){1,8}$/', $d['key'])
+			if (is_array($d) && is_string($d['key'] ?? null) && preg_match('#^[a-z0-9_]+(\.[A-Za-z0-9_/-]+){1,8}$#', $d['key'])   // an interface's name is part of a key (net.ipv4.conf.eth0/100.send_redirects)
 					&& strlen($d['key']) <= 80) {
 				$word = function ($v) {
 					return (is_string($v) && preg_match('/^[A-Za-z0-9_.:-]{1,40}$/', $v)) ? $v : 'unknown';
@@ -7655,6 +7735,8 @@ HTML;
 			'check_error'   => $text($in['check_error'] ?? null),
 			'lists_at'      => $time($in['lists_at'] ?? null),
 			'lists_error'   => $text($in['lists_error'] ?? null),
+			// Since when no refresh reached every list (host_report 1.71); lists_at is when one last did.
+			'lists_failing_since' => $time($in['lists_failing_since'] ?? null),
 			// The at-once install of a critical fix (Q2), and a container host's
 			// replacement started for one: when, and the install's outcome.
 			'at_once_at'         => $time($in['at_once_at'] ?? null),
@@ -7893,7 +7975,8 @@ HTML;
 					if ($v === 'default' || $v === 'custom') { $out[$name] = $v; }
 					break;
 				case 'zone':
-					if (is_string($v) && strlen($v) <= 64 && in_array($v, DateTimeZone::listIdentifiers(DateTimeZone::ALL_WITH_BC), true)) { $out[$name] = $v; }
+					$zone = LibraryFunctions::time_zone_name($v);
+					if ($zone !== '') { $out[$name] = $zone; }
 					break;
 				case 'theme':
 					if (is_string($v) && isset($theme_names[$v])) { $out[$name] = $v; }

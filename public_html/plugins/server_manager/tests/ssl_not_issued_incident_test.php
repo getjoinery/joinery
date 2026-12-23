@@ -15,6 +15,7 @@
  *
  * Run: php plugins/server_manager/tests/ssl_not_issued_incident_test.php
  *
+ * @version 1.1 - its rows are named by harness_fixture_name(), so another run leaves them alone while this one lives
  * @version 1.0
  */
 
@@ -25,7 +26,7 @@ section('The source is registered');
 check(isset(IncidentSources::all()[IncidentSourceSslNotIssued::NAME]), IncidentSourceSslNotIssued::NAME . ' is registered');
 
 $node = new ManagedNode(NULL);
-$node->set('mgn_name', 'HarnessTest ssl not issued');
+$node->set('mgn_name', harness_fixture_name('ssl not issued'));
 $node->set('mgn_slug', 'harnesstest-ssl-' . bin2hex(random_bytes(3)));
 $node->set('mgn_host', '192.0.2.45');
 $node->set('mgn_ssh_user', 'root');

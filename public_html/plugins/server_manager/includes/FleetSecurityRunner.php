@@ -26,6 +26,7 @@
  * the page on load; it is idempotent, and each state is saved before the next
  * is entered, so a crash between two calls resumes where it stood.
  *
+ * @version 1.5 - an install that could not refresh every package list says so in its step's reason
  * @version 1.4 - its own advisory lock key: it shared ApplyAndPublish's, so each silently skipped while the other ran
  * @version 1.3 - a container host replaces its site containers once, as its Refresh now, in place of an install in each
  *                (Q7); its containers are patched in place only where the host does not replace them
@@ -572,8 +573,11 @@ class FleetSecurityRunner {
 		switch ($r['outcome']) {
 			case 'installed':
 			case 'nothing_to_install':
-				$reason = $fields['still_on_old_code'] ? 'still serving old code: ' . implode(', ', $fields['still_on_old_code']) : '';
-				return array('verdict' => 'done', 'reason' => $reason, 'fields' => $fields);
+				$notes = $fields['still_on_old_code'] ? array('still serving old code: ' . implode(', ', $fields['still_on_old_code'])) : array();
+				if (($r['apt_update'] ?? '') === 'failed') {
+					$notes[] = 'not every package list could be refreshed, so a newer update may be missing';
+				}
+				return array('verdict' => 'done', 'reason' => implode('; ', $notes), 'fields' => $fields);
 			case 'busy':
 			case 'unavailable':
 				return array('verdict' => 'skipped', 'reason' => (string)($r['reason'] ?? $r['outcome']), 'fields' => $fields);

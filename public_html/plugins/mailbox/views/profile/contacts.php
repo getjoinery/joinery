@@ -16,6 +16,7 @@
  * The list is server-rendered (mailbox_contacts_page_logic); every change is a
  * call to the mailbox API actions from mailbox_contacts.js, then a reload.
  *
+ * @version 1.3 - the heading counts every contact, and a long list is shown a page at a time
  * @version 1.2 - the page's settings are a JSON block (no inline script)
  * @version 1.1 - Download vCard / Download CSV beside the list's heading
  * @version 1.0
@@ -97,7 +98,7 @@ $pencil = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-wid
 
 	<div class="jy-panel">
 		<div class="mbx-cp-list-head">
-			<h2><?php echo count($contacts) === 1 ? '1 contact' : count($contacts) . ' contacts'; ?></h2>
+			<h2><?php echo $total === 1 ? '1 contact' : number_format($total) . ' contacts'; ?></h2>
 			<?php if ($contacts): ?>
 			<div class="mbx-cp-export">
 				<button type="button" class="btn btn-secondary btn-sm" data-contacts-export="vcard">Download vCard</button>
@@ -123,6 +124,23 @@ $pencil = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-wid
 			</li>
 			<?php endforeach; ?>
 		</ul>
+		<?php if ($pager->total_pages() > 1): ?>
+		<nav class="pagination" aria-label="Pages of contacts">
+			<?php if ($pager->is_valid_page('-1')): ?>
+				<a href="<?php echo htmlspecialchars($pager->get_url('-1')); ?>" aria-label="Previous page">&laquo;</a>
+			<?php endif; ?>
+			<?php for ($p = 1; $p <= $pager->total_pages(); $p++): ?>
+				<?php if ($p == $pager->current_page()): ?>
+				<span class="current" aria-current="page"><?php echo $p; ?></span>
+				<?php else: ?>
+				<a href="<?php echo htmlspecialchars($pager->get_url($p)); ?>"><?php echo $p; ?></a>
+				<?php endif; ?>
+			<?php endfor; ?>
+			<?php if ($pager->is_valid_page('+1')): ?>
+				<a href="<?php echo htmlspecialchars($pager->get_url('+1')); ?>" aria-label="Next page">&raquo;</a>
+			<?php endif; ?>
+		</nav>
+		<?php endif; ?>
 		<?php endif; ?>
 	</div>
 
@@ -152,6 +170,7 @@ if ($current) {
 	echo PageScript::json('mailbox-contacts-config', array(
 		'alias_id' => intval($current['alias_id']),
 		'edit_id'  => intval($edit_id),
+		'offset'   => intval($offset),
 	));
 	$css = PathHelper::getIncludePath('plugins/mailbox/assets/mailbox_contacts.css');
 	$js = PathHelper::getIncludePath('plugins/mailbox/assets/mailbox_contacts.js');

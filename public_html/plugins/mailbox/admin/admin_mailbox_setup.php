@@ -27,6 +27,7 @@
  * mailbox or domain: a form that posts to the bare path loses the focus and the
  * redirect lands the operator back on the picker.
  *
+ * @version 3.25 - after the press, destroying the ordinary signing key is asked for only where one is on this server
  * @version 3.24 - when system mail sends as the domain, the ceremony leads with moving it, and returns there (one press WP6)
  * @version 3.23 - without a press, the records are one ordered table in two groups that rechecks itself every
  *   30 seconds, and the turn-on button is enabled when the records pass
@@ -232,14 +233,16 @@ if (!empty($protect) && $focus_domain !== '') {
 		// THE ONE STEP THE PRESS LEAVES TO YOU: nothing undoes it, and deleting
 		// key material is a decision a person makes. Its own gate still applies.
 		if (!empty($res['ok']) && $protect['is_protected']) {
-			echo '<p class="mb-2">One step is yours: the ordinary signing key is still on this server, and with '
-				. 'send protection on nothing needs it. Destroying it means even someone who breaks into this '
-				. 'server cannot sign as ' . htmlspecialchars($focus_domain) . '. It cannot be undone.</p>';
-			echo '<div class="mb-3">' . PublicPageBase::action_button('Destroy the old signing key', $self_url,
-				array('hidden' => array('action' => 'destroy_local_key', 'domain' => $focus_domain),
-					'class' => 'btn btn-danger',
-					'confirm' => 'Destroy the ordinary signing key for ' . $focus_domain . '? This cannot be undone.'))
-				. '</div>';
+			if (is_file(InboundEmailSetupCheck::localSigningKeyPath($focus_domain))) {
+				echo '<p class="mb-2">One step is yours: the ordinary signing key is still on this server, and with '
+					. 'send protection on nothing needs it. Destroying it means even someone who breaks into this '
+					. 'server cannot sign as ' . htmlspecialchars($focus_domain) . '. It cannot be undone.</p>';
+				echo '<div class="mb-3">' . PublicPageBase::action_button('Destroy the old signing key', $self_url,
+					array('hidden' => array('action' => 'destroy_local_key', 'domain' => $focus_domain),
+						'class' => 'btn btn-danger',
+						'confirm' => 'Destroy the ordinary signing key for ' . $focus_domain . '? This cannot be undone.'))
+					. '</div>';
+			}
 			echo '<p class="text-muted small mb-3">Leave your old provider\'s DKIM record up for a day, so mail '
 				. 'already on its way still passes, then remove it at your DNS host.</p>';
 		}

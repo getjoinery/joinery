@@ -12,6 +12,7 @@
  * Carries no page content of its own — every word on the rendered page comes
  * from the component blocks attached to the page record.
  *
+ * @version 1.2 - a page kept for a subscription tier gives search engines no description from its text
  * @version 1.1 - a request for the template's own path (GET /page_marketing) answers
  *                404, as page_logic does for a page that does not exist; it used to
  *                die with a 500 on a null $page (specs/post_release_fleet_defects.md B4.9)
@@ -29,13 +30,14 @@ if (!isset($page) || !($page instanceof Page) || !$page->key) {
 
 $marketing_page = $page;
 $marketing_body = $marketing_page->get_filled_content();
+$marketing_access = $marketing_page->authenticate_tier(SessionControl::get_instance());
 
 $marketing_options = array(
 	'is_valid_page'    => $is_valid_page ?? TRUE,
 	'showheader'       => TRUE,
 	'title'            => $marketing_page->get('pag_title'),
 	'entity_type'      => 'page',
-	'entity_body_html' => $marketing_body,
+	'entity_body_html' => $marketing_access['allowed'] ? $marketing_body : null,
 );
 
 // Same canonical rule as the default template: a published page answers at both
@@ -52,8 +54,6 @@ if ($marketing_og) {
 $marketing_shell = new PublicPage();
 $marketing_shell->public_header($marketing_options);
 
-$marketing_session = SessionControl::get_instance();
-$marketing_access = $marketing_page->authenticate_tier($marketing_session);
 if ($marketing_access['allowed']) {
 	echo $marketing_body;
 } else {

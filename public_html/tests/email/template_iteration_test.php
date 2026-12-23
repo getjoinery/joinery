@@ -61,6 +61,7 @@ class EmailTemplateIterationTest {
         $this->testLoopLocalVariableReference();
         $this->testMultiLevelObjectResolution();
         $this->testMultipleLoopsSequential();
+        $this->testPeoplesWordsAreText();
     }
 
     // --- Test cases -----------------------------------------------------
@@ -206,6 +207,29 @@ class EmailTemplateIterationTest {
         $values = ['a' => [1, 2], 'b' => ['x', 'y', 'z']];
         $out = $this->render($template, $values);
         $this->assertEquals('both loops expand', "A:12 B:xyz", $out);
+    }
+
+    // A row holds what a person typed: a buyer's answer, an entry's title.
+    private function testPeoplesWordsAreText() {
+        echo "test: words in a row that look like template are text\n";
+
+        $template = "{shown}{loop rows as row}{row->on}- *row->text*\n{end}{end}{end}*sign*";
+        $values = [
+            'shown' => true,
+            'sign' => 'Bye',
+            'rows' => [
+                ['on' => 1, 'text' => '{blue} please'],
+                ['on' => 1, 'text' => 'end} {end}'],
+                ['on' => 1, 'text' => '2*4*6 and *sign*'],
+            ],
+        ];
+        try { $out = $this->render($template, $values); } catch (\Throwable $e) { $out = get_class($e) . ': ' . $e->getMessage(); }
+        $this->assertEquals('braces and stars in a row stay as typed',
+            "- {blue} please\n- end} {end}\n- 2*4*6 and *sign*\nBye", $out);
+
+        $nested = "{loop days as day}*day->label*:{loop day->lines as line}(*line*){end}{end}";
+        try { $out = $this->render($nested, ['days' => [['label' => '{a}', 'lines' => ['*b*', '{c}']]]]); } catch (\Throwable $e) { $out = get_class($e) . ': ' . $e->getMessage(); }
+        $this->assertEquals('and in a loop inside a loop', "{a}:(*b*)({c})", $out);
     }
 }
 

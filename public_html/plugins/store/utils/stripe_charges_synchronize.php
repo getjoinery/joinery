@@ -96,7 +96,7 @@
 			'page_title' => 'Stripe charges synchronize',
 			'readable_title' => 'Stripe charges synchronize',
 		'breadcrumbs' => array(
-			'Orders'=>'/admin/admin_orders', 
+			'Orders'=>'/plugins/store/admin/admin_orders',
 			'Stripe charges synchronize' => '',
 		),
 			'session' => $session,
@@ -448,7 +448,7 @@
 			$page->endtable();	
 		}
 		else{
-			echo '<p>Charges updated.  <a href="/admin/admin_orders">Return to orders</a></p>';
+			echo '<p>Charges updated.  <a href="/plugins/store/admin/admin_orders">Return to orders</a></p>';
 			$page->end_box();
 		}
 

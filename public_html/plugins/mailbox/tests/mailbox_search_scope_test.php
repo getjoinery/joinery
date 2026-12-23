@@ -25,10 +25,13 @@
  *    only its own; a mailbox the viewer holds unsealed is found either way;
  *  - the index is the viewer's, not the mailbox owner's: an all-access viewer
  *    with no grant and no vault searches Postgres only and is never told to
- *    unlock.
+ *    unlock;
+ *  - a grant taken away: the index still holds that mailbox's mail, and a
+ *    search shows none of it.
  *
  * Run: php plugins/mailbox/tests/mailbox_search_scope_test.php
  *
+ * @version 1.5 - a grant taken away
  * @version 1.4 - a sent list row carries recipients: its To list, or its recipient list without one
  * @version 1.3 - window store is RamStore: no APCu probe, a CLI process holds windows as the web does
  * @version 1.2 - post-quantum sealing: keys from generateKeypair() (X-Wing), v2 seal prefixes
@@ -205,6 +208,23 @@ try {
 	$subject_hit = $svc->listThreads(null, array('q' => 'new orleans'));
 	check($keys($subject_hit) === array('<sealed@x>'),
 		'a two-word query matches the sealed subject', json_encode($keys($subject_hit)));
+
+	// =====================================================================
+	section('a grant taken away: nothing of that mailbox is found');
+
+	SealedEgressGuard::reset();
+	$taken = (new MultiInboundEmailMailboxGrant(array('alias_id' => $plain_alias, 'user_id' => $owner_id)))->first();
+	$taken->permanent_delete();
+	$svc = new MailboxService(MailboxViewer::forUser($owner_id, 5));
+	check(in_array($m_plain, $idx->search($owner_id, 'orleanskw'), true), 'fixture: the index still holds the message');
+	$all = $svc->listThreads(null, array('q' => 'orleanskw'));
+	check($keys($all) === array('<sealed@x>'), 'the search does not show it', json_encode($keys($all)));
+
+	SealedEgressGuard::reset();
+	InboundEmailMailboxGrant::sync_for_alias($plain_alias, array($owner_id));
+	$given = (new MultiInboundEmailMailboxGrant(array('alias_id' => $plain_alias, 'user_id' => $owner_id)))->first();
+	harness_register_row('ieg_inbound_email_mailbox_grants', 'ieg_inbound_email_mailbox_grant_id', (int)$given->key);
+	$svc = new MailboxService(MailboxViewer::forUser($owner_id, 5));
 
 	// =====================================================================
 	section('a list row opens only what it shows');

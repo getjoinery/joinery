@@ -5,6 +5,8 @@ require_once(PathHelper::getIncludePath('includes/SystemBase.php'));
 /**
  * Theme — a theme's database row.
  *
+ * @version 1.5 - STATUS_UNINSTALLED: a deleted theme whose files root has yet to remove; is_uninstalled(),
+ *                get_remove_request_id(), removal_pending()
  * @version 1.4 - the update time is stamped on every save (stamp_on_save)
  * @version 1.2 - thm_kind: 'page' or 'style', decided by the theme's contents at
  *                registration (specs/style_themes.md WP1); is_style()
@@ -15,6 +17,11 @@ class Theme extends SystemBase {    public static $prefix = 'thm';
     public static $access_class = 'config';
     public static $write_permission = 10;
     public static $pkey_column = 'thm_theme_id';
+
+    // Deleted from the Themes page: the files are root's to remove
+    // (RootRequest 'remove_theme'), and the row goes once they are gone
+    // (ThemeManager::dropRemoved()).
+    const STATUS_UNINSTALLED = 'uninstalled';
 
     /**
     
@@ -245,74 +252,31 @@ class Theme extends SystemBase {    public static $prefix = 'thm';
     }
 
     /**
-     * Permanently delete theme - removes database record and files
-     * Note: Themes don't have uninstall scripts (no database components to clean up)
-     * @return array Results with success, errors, messages
+     * Deleted by an admin, with files root has yet to remove (or could not).
+     * @return bool
      */
-    public function permanent_delete_with_files() {
-        $results = array(
-            'success' => false,
-            'errors' => array(),
-            'messages' => array(),
-            'warnings' => array()
-        );
+    public function is_uninstalled() {
+        return $this->get('thm_status') === self::STATUS_UNINSTALLED;
+    }
 
-        try {
-            $theme_name = $this->get('thm_name');
-            $theme_dir = PathHelper::getAbsolutePath('theme/' . $theme_name);
+    /**
+     * The root request that removes this theme's files, recorded by
+     * ThemeManager::deleteTheme() under a runtime key in thm_metadata. '' when
+     * none was queued.
+     * @return string
+     */
+    public function get_remove_request_id() {
+        $meta = json_decode((string)$this->get('thm_metadata'), true);
+        return is_array($meta) && isset($meta['_remove_request_id']) ? (string)$meta['_remove_request_id'] : '';
+    }
 
-            // Check if system theme
-            if ($this->get('thm_is_system')) {
-                $results['errors'][] = "Cannot delete system theme '$theme_name'. System themes are required for the platform to function.";
-                return $results;
-            }
-
-            // Check if active theme
-            $settings = Globalvars::get_instance();
-            if ($settings->get_setting('theme_template') === $theme_name) {
-                $results['errors'][] = "Cannot delete active theme '$theme_name'. Switch to another theme first.";
-                return $results;
-            }
-            if (trim((string)$settings->get_setting('theme_look', true, true)) === $theme_name) {
-                $results['errors'][] = "Cannot delete '$theme_name' while it is the applied look. Remove the look first.";
-                return $results;
-            }
-
-            // Pre-flight check: verify we can delete files before making any changes
-            if (is_dir($theme_dir)) {
-                require_once(PathHelper::getIncludePath('includes/LibraryFunctions.php'));
-                $perm_check = LibraryFunctions::check_directory_deletable($theme_dir);
-                if (!$perm_check['can_delete']) {
-                    $results['errors'][] = "Permission denied. Cannot delete: " . implode(', ', array_slice($perm_check['errors'], 0, 3));
-                    if (count($perm_check['errors']) > 3) {
-                        $results['errors'][0] .= ' (and ' . (count($perm_check['errors']) - 3) . ' more)';
-                    }
-                    return $results;
-                }
-            }
-
-            // Delete files first
-            if (is_dir($theme_dir)) {
-                if (PathHelper::deleteTree($theme_dir)) {
-                    $results['messages'][] = "Deleted theme directory";
-                } else {
-                    $results['errors'][] = "Failed to delete theme directory";
-                    return $results;
-                }
-            } else {
-                $results['messages'][] = "Theme directory already removed";
-            }
-
-            // Delete theme database record only after files are confirmed deleted
-            $this->permanent_delete();
-            $results['messages'][] = "Removed theme from database";
-            $results['success'] = true;
-
-        } catch (Exception $e) {
-            $results['errors'][] = $e->getMessage();
-        }
-
-        return $results;
+    /**
+     * Whether root has yet to carry out this theme's deletion.
+     * @return bool
+     */
+    public function removal_pending() {
+        return $this->is_uninstalled()
+            && in_array(RootRequest::status($this->get_remove_request_id())['state'], array('queued', 'running'), true);
     }
 }
 

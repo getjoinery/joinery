@@ -6,6 +6,12 @@
 # reboot that follows a kernel update
 # (multi_tenant_docker_hosts WP5 items 1, 4, 5, 6 and 7).
 #
+# Version: 1.6 - the reboot an update asks for is at 06:30 on the server's clock, not at once: the hourly check installs a
+#                critical fix whenever one arrives, with these same settings, and rebooted a host and all
+#                its sites at 15:16 UTC (dk1, 2026-12-22); refresh brings a host installed earlier up to
+#                this release, its update settings and its walls (host housekeeping runs it): the copy at
+#                /usr/local/sbin/joinery-site-walls was written at install only, so a bridge a release
+#                added to the walls was never walled on a host already installed
 # Version: 1.5 - check says whether the running kernel holds every kernel and network setting host
 #                housekeeping pins (_kernel_settings.sh), naming each one it does not, and exits 1 on any
 #                (specs/multi_tenant_host_hardening.md WP1).
@@ -34,6 +40,14 @@
 #                                  what differs, and reloads the walls only when
 #                                  they changed or are missing, so their drop
 #                                  counts are kept.
+#   multi_tenant_host.sh refresh   Root. On a host install ran on, writes the
+#                                  update and reboot settings, the copy and what
+#                                  keeps the walls again where they differ from
+#                                  this release's, and loads the walls when the
+#                                  ruleset differs or is not loaded. A ruleset nft
+#                                  refuses changes nothing: the walls in place, and
+#                                  the copy that loads them at boot, stay. Nothing
+#                                  on any other machine.
 #   multi_tenant_host.sh walls     Root. Loads the walls (the unit's start
 #                                  command). Each table is replaced whole, in one
 #                                  transaction, so a run never leaves half a wall.
@@ -88,14 +102,19 @@
 # THE REBOOT. A kernel update does nothing until the machine reboots, and the
 # shared kernel is the last wall between sites. Automatic updates run at 05:30
 # UTC (up to 30 minutes later, at random), after the fleet backup window
-# (03:00 UTC plus two hours), and reboot at once when an update needs it. A
-# night missed (the host was off) is not made up at boot: a catch-up run would
+# (03:00 UTC plus two hours), and an update that needs a reboot gets it at
+# 06:30 on the server's clock, once that run is over (the clock is UTC unless its owner set it). A time and not "now", because every run of
+# unattended-upgrade on the machine reads the setting, not only the nightly one:
+# the hourly check installs a critical fix at any hour
+# (sysadmin_tools/install_security_updates.sh), and its reboot waits for the
+# night like any other. A night missed (the host was off) is not made up at boot: a catch-up run would
 # reboot the host in the day, or in the middle of its own install on a cloud
 # image whose timer stamp is old. Containers come back on their own (--restart
 # unless-stopped), a container stopped by hand stays stopped, and the walls are
 # back before Docker starts.
 
 set -euo pipefail
+shopt -s inherit_errexit   # a write that fails inside $( ) ends the run, never reads as done
 
 SELF_INSTALLED="/usr/local/sbin/joinery-site-walls"
 UNIT_NAME="joinery-site-walls.service"
@@ -225,14 +244,16 @@ EOF
 reboot_conf_text() {
     cat <<'EOF'
 // Written by multi_tenant_host.sh: a multi-tenant host updates every night and
-// reboots as soon as an update needs it, so a kernel fix takes effect the night
-// it arrives. The run itself is timed by apt-daily-upgrade.timer (05:30 UTC,
-// after the backup window). Sorts after 20auto-upgrades, so these win.
+// reboots at 06:30 when an update needs it, so a kernel fix takes effect the
+// night it arrives. The nightly run is timed by apt-daily-upgrade.timer (05:30
+// UTC, after the backup window). The time holds for an update installed by day
+// too, which "now" would follow with a reboot under every site. Sorts after
+// 20auto-upgrades, so these win.
 APT::Periodic::Update-Package-Lists "1";
 APT::Periodic::Unattended-Upgrade "1";
 Unattended-Upgrade::Automatic-Reboot "true";
 Unattended-Upgrade::Automatic-Reboot-WithUsers "true";
-Unattended-Upgrade::Automatic-Reboot-Time "now";
+Unattended-Upgrade::Automatic-Reboot-Time "06:30";
 EOF
 }
 
@@ -249,7 +270,9 @@ Persistent=false
 EOF
 }
 
-# write_if_differs PATH MODE < text. Prints "changed" when it wrote.
+# write_if_differs PATH MODE < text. Prints "changed" when it wrote. The file is
+# written beside its name and renamed over it: a container starting that moment
+# runs the walls' copy, and finds the old one or the new one, never half.
 write_if_differs() {
     local path="$1" mode="$2" tmp
     tmp="$(mktemp)"
@@ -259,9 +282,25 @@ write_if_differs() {
         return 0
     fi
     mkdir -p "$(dirname "$path")"
-    install -m "$mode" "$tmp" "$path"
+    install -m "$mode" "$tmp" "${path}.joinery-new"
+    mv -f -T "${path}.joinery-new" "$path"
     rm -f "$tmp"
     echo changed
+}
+
+# This script's copy and the unit that runs it at boot. Prints when it wrote.
+write_walls_copy() {
+    write_if_differs "$INSTALLED" 0755 < "${BASH_SOURCE[0]}"
+    unit_text | write_if_differs "$UNIT_PATH" 0644
+}
+
+# What makes the engines and nftables.service wait for the walls. Prints when
+# systemd has something to read again.
+write_walls_dropins() {
+    docker_dropin_text | write_if_differs "$DOCKER_DROPIN" 0644
+    docker_dropin_text | write_if_differs "$PODMAN_DROPIN" 0644
+    oci_hook_text | write_if_differs "$OCI_HOOK" 0644 >/dev/null
+    nftables_dropin_text | write_if_differs "$NFTABLES_DROPIN" 0644
 }
 
 walls_loaded() {
@@ -309,13 +348,9 @@ do_install() {
     walls_ruleset | nft -c -f - || die "nft refused the walls; nothing was changed"
 
     # The copy carries the ruleset, so a changed ruleset is a changed copy.
-    local walls_changed="" other_changed="" timer_changed
-    walls_changed+="$(write_if_differs "$INSTALLED" 0755 < "${BASH_SOURCE[0]}")"
-    walls_changed+="$(unit_text | write_if_differs "$UNIT_PATH" 0644)"
-    other_changed+="$(docker_dropin_text | write_if_differs "$DOCKER_DROPIN" 0644)"
-    other_changed+="$(docker_dropin_text | write_if_differs "$PODMAN_DROPIN" 0644)"
-    oci_hook_text | write_if_differs "$OCI_HOOK" 0644 >/dev/null
-    other_changed+="$(nftables_dropin_text | write_if_differs "$NFTABLES_DROPIN" 0644)"
+    local walls_changed other_changed timer_changed
+    walls_changed="$(write_walls_copy)"
+    other_changed="$(write_walls_dropins)"
     timer_changed="$(timer_dropin_text | write_if_differs "$TIMER_DROPIN" 0644)"
     reboot_conf_text | write_if_differs "$REBOOT_CONF" 0644 >/dev/null
 
@@ -338,8 +373,45 @@ do_install() {
     if encrypted_reboot; then
         say "kernel updates: reboot between 06:00 and 08:00 UTC when an update needs it, once the escrow holder answers (encrypted data root)"
     else
-        say "kernel updates: reboot at 05:30-06:00 UTC when an update needs it"
+        say "kernel updates: reboot at 06:30 on the server's clock when an update needs it"
     fi
+}
+
+# The walls of a host installed by an earlier release. Loaded before the copy is
+# written: a load nft refuses leaves the kernel's walls and the copy as they were.
+refresh_walls() {
+    local have wrote
+    have="$(bash "$INSTALLED" ruleset 2>/dev/null || true)"
+    if [[ "$have" != "$(walls_ruleset)" ]] || ! walls_loaded; then
+        command -v nft >/dev/null 2>&1 || die "nft is not installed; the walls are not loaded"
+        walls_ruleset | nft -c -f - || die "nft refused this release's walls; the ones in place stay"
+        walls_ruleset | nft -f - || die "nft did not load this release's walls; the ones in place stay"
+        say "site walls: this release's walls loaded"
+    fi
+    # Not inside the condition: bash carries on past a failure there.
+    wrote="$(write_walls_copy; write_walls_dropins)"
+    if [[ -n "$wrote" ]]; then
+        systemctl daemon-reload
+        say "site walls: the copy that loads them at boot, and what waits for it, written again"
+    fi
+}
+
+# What install wrote on a host, as this release has it.
+do_refresh() {
+    [[ -n "$ROOT" || "$EUID" -eq 0 ]] || die "refresh needs root"
+    [[ -f "$REBOOT_CONF" ]] || { say "not a multi-tenant host, nothing written"; return 0; }
+    local wrote
+    wrote="$(timer_dropin_text | write_if_differs "$TIMER_DROPIN" 0644)"
+    if [[ -n "$wrote" ]]; then
+        systemctl daemon-reload
+        systemctl restart apt-daily-upgrade.timer || die "apt-daily-upgrade.timer did not restart"
+        say "update settings: the nightly run's time written again"
+    fi
+    wrote="$(reboot_conf_text | write_if_differs "$REBOOT_CONF" 0644)"
+    if [[ -n "$wrote" ]]; then
+        say "update settings: the reboot after an update written again"
+    fi
+    refresh_walls
 }
 
 do_check() {
@@ -388,9 +460,10 @@ do_check() {
 
 case "${1:-}" in
     install) do_install ;;
+    refresh) do_refresh ;;
     walls)   do_walls ;;
     assert)  do_assert ;;
     ruleset) walls_ruleset ;;
     check)   do_check ;;
-    *) die "usage: multi_tenant_host.sh install|walls|assert|ruleset|check" ;;
+    *) die "usage: multi_tenant_host.sh install|refresh|walls|assert|ruleset|check" ;;
 esac

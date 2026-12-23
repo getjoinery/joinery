@@ -23,6 +23,7 @@
  *
  * Run: php tests/run.php db --filter=raise_receipt
  *
+ * @version 1.4 - the row says mail, for it counts send attempts too, and ends on the server's count of messages
  * @version 1.3 - the removal confirm is data-jy-confirm
  * @version 1.2 - checklist fixes are buttons for one form outside the editor form; Fortress heading
  * @version 1.1 - the handoff follows a requested sending lock, not a level
@@ -109,7 +110,7 @@ try {
 		'editor_url' => $urls['editor_url']);
 	$html = mailbox_protection_receipt_render($dom, rr_facts_one_holder(RR_ACTING, 'Robin'), $state);
 	check(strpos($html, 'This domain is now Private') !== false, 'working state already states the event');
-	check(strpos($html, 'Sealing earlier messages — 340 remaining') !== false,
+	check(strpos($html, 'Sealing earlier mail — 340 remaining') !== false,
 		'the sealing row is live with the backlog count');
 	// The batch loop is the shared one (assets/js/ceremony-batch.js), configured
 	// from a data attribute: the action to call, the payload it needs, where the
@@ -117,6 +118,8 @@ try {
 	check(strpos($html, 'data-ceremony-batch=') !== false, 'the card carries the shared batch driver config');
 	check(strpos($html, '&quot;remaining&quot;:340') !== false && strpos($html, '&quot;doneTotal&quot;:12') !== false,
 		'the config states the backlog and the running total');
+	check(strpos($html, '&quot;totalKey&quot;:&quot;sealed_total&quot;') !== false,
+		'and takes the messages sealed from the server, as a pass seals send attempts too');
 	check(strpos($html, '&quot;action&quot;:&quot;mailbox\/seal_batch&quot;') !== false
 		&& strpos($html, '&quot;domain_id&quot;:' . intval($dom->key)) !== false,
 		'the config names the batch action and its domain');
@@ -228,7 +231,7 @@ try {
 	// JS loop stops on (instead of spinning forever, which is what the old
 	// page-reload loop would have done here).
 	$result = mailbox_protection_seal_batch($dom, 200);
-	check($result['sealed'] === 0 && $result['remaining'] === 2,
+	check($result['sealed'] === 0 && $result['remaining'] === 2 && ($result['sealed_total'] ?? null) === 1,
 		'a holderless backlog returns sealed=0 with rows remaining', json_encode($result));
 
 	// -----------------------------------------------------------------------

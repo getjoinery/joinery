@@ -20,6 +20,7 @@
  *    no persist) must not leave the gap permanently unindexed;
  *  - a pending-parse row folds as a no-op and enters the index via the refold
  *    queue once the pending state clears;
+ *  - a mailbox a person is given access to later has its older mail indexed;
  *  - hasBacklog(): false with no bookkeeping row (nobody searched), true with
  *    rows above the mark, false once caught up.
  *
@@ -27,6 +28,8 @@
  * message rows are unsealed — the index reads content through the same get()
  * hook either way; under test here is the fold lifecycle, not sealing.
  *
+ * @version 1.3 - a person whose last mailbox was taken away
+ * @version 1.2 - a mailbox that joins later
  * @version 1.1 - stale postings under a rowid are observed through search, since a contentless table stores no rows to count
  * @version 1.0
  */
@@ -239,6 +242,49 @@ check(MailboxIndex::hasBacklog($uid) === true, 'the queued refold counts as owed
 $r = $idx->fold($uid, vault_fixture_key($kp['secret']));
 check($idx->search($uid, 'incfoldkwseven') === array($m7), 'the parsed content entered the index');
 check(MailboxIndex::hasBacklog($uid) === false, 'and the queue drained');
+
+// ------------------------------------------------- a mailbox given later
+
+section('a mailbox given later: its older mail is searchable');
+
+$second = new InboundEmailAlias(NULL);
+$second->set('iea_ied_inbound_email_domain_id', (int)$domain->key);
+$second->set('iea_alias', 'incfoldsecond');
+$second->set('iea_delivery_mode', 'store');
+$second->set('iea_is_enabled', true);
+$second->prepare();
+$second->save();
+$second_id = (int)$second->key;
+harness_register_row('iea_inbound_email_aliases', 'iea_inbound_email_alias_id', $second_id);
+$older = $make_msg('Older', 'theta incfoldkwolder');
+InboundEmailMessage::updateColumns($older, array('iem_iea_inbound_email_alias_id' => $second_id));
+$m8 = $make_msg('Eighth', 'iota incfoldkweight');
+$r = $idx->fold($uid, vault_fixture_key($kp['secret']));
+check($mark() === $m8 && $idx->search($uid, 'incfoldkwolder') === array(), 'fixture: the mark is past mail in a mailbox not theirs');
+
+InboundEmailMailboxGrant::sync_for_alias($second_id, array($uid));
+foreach (new MultiInboundEmailMailboxGrant(array('alias_id' => $second_id)) as $g) {
+	harness_register_row('ieg_inbound_email_mailbox_grants', 'ieg_inbound_email_mailbox_grant_id', (int)$g->key);
+}
+check(MailboxIndex::hasBacklog($uid) === true, 'the new mailbox leaves fold work owed');
+$idx->wipe($uid); // the next look restores the saved copy, whose mark is past that mail too
+$r = $idx->fold($uid, vault_fixture_key($kp['secret']));
+check($r['complete'] === true && $idx->search($uid, 'incfoldkwolder') === array($older), 'its older mail is found', json_encode($r));
+SealedEgressGuard::reset();
+check($idx->search($uid, 'incfoldkweight') === array($m8) && MailboxIndex::hasBacklog($uid) === false, 'the rest still is, and nothing is owed');
+
+// ------------------------------------------------- no mailbox left
+
+section('a person left with no mailbox owes no fold work, whatever waits in the queue');
+
+MailboxIndex::enqueueRefold($alias_id, $m7);
+check(MailboxIndex::hasBacklog($uid) === true, 'fixture: a refold waits');
+foreach (new MultiInboundEmailMailboxGrant(array('user_id' => $uid)) as $g) {
+	$g->permanent_delete();
+}
+check(MailboxIndex::hasBacklog($uid) === false, 'with no mailbox nothing is owed, so no pass is started for it');
+$r = $idx->fold($uid, vault_fixture_key($kp['secret']));
+check($r['complete'] === true, 'and a pass that runs anyway has nothing to do', json_encode($r));
 
 $idx->wipe($uid);
 harness_finish();

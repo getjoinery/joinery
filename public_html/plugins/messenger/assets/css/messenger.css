@@ -6,7 +6,8 @@
  * arrangement: a conversation rail beside an open thread on a wide screen, one
  * pane at a time on a narrow one.
  *
- * @version 1.1.0
+ * @version 1.2.0
+ * @changelog 1.2.0 - an undelivered message's mark carries words, wrapped to the bubble's column
  * @changelog 1.1.0 - level chip marks an active add-on (.msgr-level-chip--sealed-exits)
  */
 
@@ -452,4 +453,5 @@
 /* Delivery ticks — only ever on a message that has to cross to another site. */
 .msgr-tick { display: inline-flex; align-items: center; }
 .msgr-tick--delivered { color: var(--jy-color-success); }
-.msgr-tick--failed { color: var(--jy-color-danger); }
+.msgr-tick--failed { color: var(--jy-color-danger); gap: var(--jy-space-1); }
+.msgr-tick--failed svg, .msgr .jy-chat-meta > span:first-child { flex: none; }

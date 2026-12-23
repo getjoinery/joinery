@@ -15,6 +15,7 @@
  * stop the tasks ordered after it, and it cannot leave its row showing a stale
  * last-run-success.
  *
+ * @version 2.13 - a task whose dates cannot be read (a time zone PHP does not know) is an error on its own row; it ended the pass
  * @version 2.12 - a failure whose words are the same and only its counts moved is the same failure, recorded once
  * @version 2.11 - the held line also names dev's follow_main.sh, which takes the same hold across a pull
  * @version 2.10 - a task that starts failing, or fails differently, is recorded as an error (and reported where automatic reports are on)
@@ -232,8 +233,26 @@ foreach ($tasks as $task) {
 	$task_name = $task->get('sct_name');
 	$task_class = $task->get('sct_task_class');
 
-	// Check if task is due
-	if (!$task->is_due()) {
+	// Check if task is due. Dates that cannot be read are that task's failure:
+	// every task after it still runs. It has not run, so its last run stays.
+	try {
+		if (!$task->is_due()) {
+			continue;
+		}
+	} catch (Throwable $e) {
+		$failure = 'Whether it is due could not be read: ' . $e->getMessage();
+		echo "[" . cron_stamp() . "] $task_name ($task_class): $failure\n";
+		$unread_task = array(
+			'name' => (string)$task_name,
+			'file' => (string)$task->resolve_task_file(),
+			'previous_status' => (string)$task->get('sct_last_run_status'),
+			'previous_message' => (string)$task->get('sct_last_run_message'),
+		);
+		$task->set('sct_last_run_status', 'error');
+		$task->set('sct_last_run_message', mb_substr($failure, 0, 500));
+		$task->save();
+		$tasks_errored++;
+		scheduled_task_record_failure($unread_task, $failure);   // at the task's own file: where it threw names no task
 		continue;
 	}
 

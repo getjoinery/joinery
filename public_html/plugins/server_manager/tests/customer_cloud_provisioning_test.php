@@ -24,6 +24,7 @@
  *
  * Run: php plugins/server_manager/tests/customer_cloud_provisioning_test.php
  *
+ * @version 1.14 - its rows are named by harness_fixture_name(), so another run leaves them alone while this one lives
  * @version 1.13 - no root password is handed to the provider or stored; the retire cases are gone and a done provision
  *                 leaves the dashboard at once (specs/remove_emergency_root_access.md)
  * @version 1.12 - a server installs itself from its first boot: the create carries the site's script and the run names
@@ -503,7 +504,7 @@ class CustomerCloudProvisioningTest {
 		$ok = $probe->join_approval_check($ip, $host_node);
 		check($ok['ok'], 'and against the host node at that address', $ok['reason']);
 		$stranger = new ManagedNode(NULL);
-		$stranger->set('mgn_name', 'HarnessTest stranger ' . $suffix);
+		$stranger->set('mgn_name', harness_fixture_name('stranger ' . $suffix));
 		$stranger->set('mgn_slug', 'retire-' . $suffix . '-stranger');
 		$stranger->set('mgn_host', '203.0.113.' . random_int(2, 250));
 		$stranger->set('mgn_uptime_enabled', false);
@@ -514,7 +515,7 @@ class CustomerCloudProvisioningTest {
 		// A site installed in a container on the machine reaches the plane from
 		// its address, and is approved as itself (B102).
 		$tenant = new ManagedNode(NULL);
-		$tenant->set('mgn_name', 'HarnessTest tenant ' . $suffix);
+		$tenant->set('mgn_name', harness_fixture_name('tenant ' . $suffix));
 		$tenant->set('mgn_slug', 'retire-' . $suffix . '-tenant');
 		$tenant->set('mgn_host', $ip);
 		$tenant->set('mgn_container_name', 'tenant' . $suffix);
@@ -979,7 +980,7 @@ class CustomerCloudProvisioningTest {
 
 		// A node that was not cloud-born has no provision — actionable error.
 		$manual_node = new ManagedNode(NULL);
-		$manual_node->set('mgn_name', 'HarnessTest RDNS Manual');
+		$manual_node->set('mgn_name', harness_fixture_name('RDNS Manual'));
 		$manual_node->set('mgn_slug', 'rdns-test-manual-' . random_int(1000, 9999));
 		$manual_node->set('mgn_host', '203.0.113.99');
 		$manual_node->save();
@@ -995,7 +996,7 @@ class CustomerCloudProvisioningTest {
 		// Cloud-born node: provision row links node → instance; injected fake
 		// driver receives the provision's instance id + ip and the hostname.
 		$node = new ManagedNode(NULL);
-		$node->set('mgn_name', 'HarnessTest RDNS Cloud');
+		$node->set('mgn_name', harness_fixture_name('RDNS Cloud'));
 		$node->set('mgn_slug', 'rdns-test-cloud-' . random_int(1000, 9999));
 		$node->set('mgn_host', '203.0.113.80');
 		$node->save();
@@ -1100,7 +1101,7 @@ class CustomerCloudProvisioningTest {
 		if ($node_id <= 0) { return; }
 		$node = new ManagedNode($node_id, TRUE);
 		if ($node->key && !ManagedNode::is_fixture_name((string)$node->get('mgn_name'))) {
-			$node->set('mgn_name', 'HarnessTest ' . $node->get('mgn_name'));
+			$node->set('mgn_name', harness_fixture_name($node->get('mgn_name')));
 			$node->save();
 		}
 	}

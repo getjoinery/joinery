@@ -192,11 +192,13 @@
 			}
 
 			//array_push($rowvalues, $charge->payment_intent);
-			$refund = '';
+			// Stripe names each charge's currency; it need not be the site's.
+			$currency = (string)$charge->currency;
+			$amount = Markup::of(CurrencyHelper::money(CurrencyHelper::from_minor($charge->amount, $currency), $currency));
 			if($charge->amount_refunded){
-				$refund = ' ($'.$charge->amount_refunded/100 . ' REFUNDED)';
+				$amount = Markup::format('%s (%s REFUNDED)', $amount, Markup::of(CurrencyHelper::money(CurrencyHelper::from_minor($charge->amount_refunded, $currency), $currency)));
 			}
-			array_push($rowvalues, '$'.$charge->amount/100 .'.00'. $refund);
+			array_push($rowvalues, $amount);
 
 			if(strpos((string)$charge->description, 'Integral Zen - Order') !== FALSE){
 				array_push($rowvalues, $charge['metadata']['customer_name']);

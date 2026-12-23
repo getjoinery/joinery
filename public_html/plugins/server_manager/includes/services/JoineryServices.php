@@ -32,6 +32,9 @@
  * node's fleet backups, so its suspend and reactivate switch those, and its
  * figure is what the node's backups occupy.
  *
+ * @version 1.19 - the grace and notice days take a whole number only; anything else is the shipped one
+ * @version 1.18 - a service that comes back is no longer marked pruned: its new backups can be read, and go again
+ *                 90 days after a later stop
  * @version 1.17 - a sending domain SMTP2GO says it "doesn't" hold counts as removed, not as a removal to retry
  * @version 1.16 - the mail subaccount name carries the tenant number (a closed name is never free again)
  * @version 1.15 - the forwarding address also knows linode (its referral link), backblaze and amazon_s3
@@ -64,10 +67,9 @@ class JoineryServices {
 
 	// ── Plane settings ────────────────────────────────────────────────────────
 
-	/** Blank reads as the declared default; 0 is a real answer. */
+	/** Blank, or no whole number, reads as the declared default; 0 is a real answer. */
 	public static function graceDays(): int {
-		$raw = trim((string)Globalvars::get_instance()->get_setting('server_manager_services_grace_days', false, true));
-		return $raw === '' ? 14 : max(0, intval($raw));
+		return LibraryFunctions::whole_number(Globalvars::get_instance()->get_setting('server_manager_services_grace_days', false, true), 14);
 	}
 
 	/**
@@ -86,10 +88,9 @@ class JoineryServices {
 		return $ends !== null && ($now ?? gmdate('Y-m-d H:i:s')) <= $ends;
 	}
 
-	/** Days before a paid-through date that the reminders begin. Blank reads as the default. */
+	/** Days before a paid-through date that the reminders begin; read as graceDays() is. */
 	public static function noticeDays(): int {
-		$raw = trim((string)Globalvars::get_instance()->get_setting('server_manager_services_notice_days', false, true));
-		return $raw === '' ? 21 : max(0, intval($raw));
+		return LibraryFunctions::whole_number(Globalvars::get_instance()->get_setting('server_manager_services_notice_days', false, true), 21);
 	}
 
 	/**
@@ -833,6 +834,8 @@ class JoineryServices {
 		$row->set('svt_lapse_time', null);
 		$row->set('svt_revoked_time', null);
 		$row->set('svt_prune_after_time', null);
+		// The copies pruned then are gone; what is stored from now on is not.
+		$row->set('svt_pruned_time', null);
 		$row->set('svt_notice', null);
 		$row->save();
 	}

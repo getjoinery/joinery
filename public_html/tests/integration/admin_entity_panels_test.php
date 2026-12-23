@@ -22,6 +22,7 @@
  *
  * Run: php tests/run.php db --filter=admin_entity_panels
  *
+ * @version 1.1 - its rows are named by harness_fixture_name(), so another run leaves them alone while this one lives
  * @version 1.0
  */
 
@@ -56,7 +57,7 @@ $_SESSION = array();
 SessionControl::get_instance()->store_session_variables($admin);
 
 $group = new Group(NULL);
-$group->set('grp_name', 'HarnessTest panel group ' . bin2hex(random_bytes(3)));
+$group->set('grp_name', harness_fixture_name('panel group ' . bin2hex(random_bytes(3))));
 $group->set('grp_category', 'user');
 $group->save();
 $group->load();
@@ -82,7 +83,7 @@ check($res->redirect === null, 'the group page takes no remove action of its own
 section('Event page');
 if (class_exists('Event')) {
 	$event = new Event(NULL);
-	$event->set('evt_name', 'HarnessTest panel event ' . bin2hex(random_bytes(3)));
+	$event->set('evt_name', harness_fixture_name('panel event ' . bin2hex(random_bytes(3))));
 	$event->save();
 	$event->load();
 	harness_register_row('evt_events', 'evt_event_id', $event->key);

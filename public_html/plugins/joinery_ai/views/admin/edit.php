@@ -257,7 +257,11 @@ $formwriter->dropinput('rcp_runs', 'Runs', [
     ],
 ]);
 
+// Stored in UTC; the form shows and takes both in the admin's timezone.
+list($schedule_day, $schedule_time) = RecipeSchedule::localDayTime($recipe, $session->get_timezone());
+
 $formwriter->dropinput('rcp_schedule_day_of_week', 'Day of Week', [
+    'value' => (string)$schedule_day,
     'options' => [
         '' => '—',
         '0' => 'Sunday',
@@ -271,7 +275,7 @@ $formwriter->dropinput('rcp_schedule_day_of_week', 'Day of Week', [
 ]);
 
 echo '<div id="rcp_schedule_time_wrap">';
-$formwriter->timeinput('rcp_schedule_time', 'Time of Day');
+$formwriter->timeinput('rcp_schedule_time', 'Time of Day', ['value' => (string)$schedule_time]);
 echo '</div>';
 
 // The fact line. Computed from the SAVED recipe's binding — never generic help

@@ -36,6 +36,8 @@
  *
  * See specs/safe_attachment_preview.md and docs/document_text.md.
  *
+ * @version 1.9.3 - a read whose class map was removed between the look and the launch (a plugin switched, an upgrade)
+ *                runs once more instead of failing (classMapWentAway())
  * @version 1.9.2 - jailRuns() keeps one answer per entrance to the launcher (jailEntrance(): run directly, or through
  *   its daemon's socket from a PHP service that may not gain privileges), so neither answers for the other
  * @version 1.9.1 - scrub() copies a text only when it has something to mend
@@ -390,8 +392,9 @@ class DocumentText {
 
 	/**
 	 * parseWith() for a large input: $bytes is emptied as soon as the
-	 * subprocess has all of it, so the input and the answer are never both
-	 * held in the caller's memory. Treat $bytes as gone after the call: it
+	 * subprocess has all of it, so a large input and the answer are never both
+	 * held in the caller's memory (one of 64 KB or less goes when the run
+	 * ends). Treat $bytes as gone after the call: it
 	 * is emptied on every ordinary path, and left as it was only when the
 	 * run was cut short (a stalled pipe, an answer over the ceiling).
 	 */
@@ -772,9 +775,24 @@ class DocumentText {
 		}
 		$vendor = realpath(PathHelper::getComposerVendorPath());
 		if ($vendor !== false) $grants[] = '--read=' . $vendor;
-		$map = realpath(PathHelper::getSiteRoot() . '/cache/class_map.json');
+		$map = realpath(self::classMapFile());
 		if ($map !== false && is_file($map)) $grants[] = '--read=' . $map;
 		return $grants;
+	}
+
+	private static function classMapFile(): string {
+		return PathHelper::getSiteRoot() . '/cache/class_map.json';
+	}
+
+	/**
+	 * Did the launcher refuse because the class map it was told to grant is
+	 * gone? ClassAutoloader::flush() removes the map whenever a plugin is
+	 * switched or the site is upgraded, and that can fall between the look for
+	 * it and the launch. Nothing has been parsed then, so the call can simply
+	 * be made again. Public so the launcher's own words can be tested.
+	 */
+	public static function classMapWentAway(int $exit, string $stderr): bool {
+		return $exit === 125 && preg_match('~grant \S*/class_map\.json: no such file~', $stderr) === 1;
 	}
 
 	/** `-d extension=` for each shared extension the parser needs that this PHP has. */
@@ -857,7 +875,7 @@ class DocumentText {
 	 * opposite a child blocked the same way — a deadlock `timeout` converts into
 	 * a guaranteed 20-second stall on every bad file.
 	 */
-	private static function run(string &$stdin, array $args, string $label, int $max_answer = self::MAX_ANSWER_BYTES): array {
+	private static function run(string &$stdin, array $args, string $label, int $max_answer = self::MAX_ANSWER_BYTES, bool $again = true): array {
 		$max_answer = max(4096, min(self::MAX_ANSWER_BYTES, $max_answer));
 		$script = PathHelper::getIncludePath('utils/extract_document_text.php');
 		if (!is_file($script)) {
@@ -888,6 +906,12 @@ class DocumentText {
 			return self::result(self::FAILED, null, '', 'answer too large');
 		}
 		$exit = proc_close($proc);
+		if ($again && self::classMapWentAway($exit, $out['stderr'])) {
+			// PHP remembers real paths between requests; look at the disk again.
+			clearstatcache(true, self::classMapFile());
+			return self::run($stdin, $args, $label, $max_answer, false);
+		}
+		$stdin = '';
 
 		return self::interpret($exit, $out['stdout'], $out['stderr'], $label);
 	}
@@ -1108,9 +1132,12 @@ class DocumentText {
 
 	/**
 	 * Write $stdin (if any) while draining stdout/stderr, so neither side can
-	 * fill a pipe and block the other. $stdin is emptied once it is written:
-	 * where the caller handed over its only copy (parseWithConsuming()), the
-	 * input is out of memory before the answer has finished arriving.
+	 * fill a pipe and block the other. A $stdin over 64 KB is emptied once it is
+	 * written: where the caller handed over its only copy
+	 * (parseWithConsuming()), the input is out of memory before the answer has
+	 * finished arriving. It is left whole when the child closed its end first,
+	 * and when it is small enough to sit in the pipe unread, so a child that
+	 * ended without reading can be run again with it (run()).
 	 */
 	private static function pump(array $pipes, ?string &$stdin, int $max_out = 0): array {
 		stream_set_blocking($pipes[0], false);
@@ -1127,6 +1154,7 @@ class DocumentText {
 			$pipes[0] = null;
 		}
 		$held = $stdin !== null;
+		$refused = false;
 
 		$stdout = '';
 		$stderr = '';
@@ -1150,7 +1178,7 @@ class DocumentText {
 					// the input). Not an error — stop writing and keep reading.
 					fclose($pipes[0]);
 					$pipes[0] = null;
-					$w_off = $w_len;
+					$refused = true;
 					break;
 				}
 				$w_off += $n;
@@ -1163,7 +1191,8 @@ class DocumentText {
 				// All written, or the child wants no more of it.
 				$held = false;
 				$to_write = '';
-				$stdin = '';
+				// A pipe holds 64 KB: more than that all written was read from.
+				if (!$refused && $w_len > 65536) $stdin = '';
 			}
 			foreach ($read as $r) {
 				$chunk = fread($r, 65536);

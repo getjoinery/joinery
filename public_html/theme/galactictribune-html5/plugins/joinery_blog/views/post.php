@@ -77,7 +77,15 @@
 		<?php endif; ?>
 
 		<div class="gt-post-body">
-			<?php echo $post->get('pst_body'); ?>
+			<?php
+			$tier_access = $post->authenticate_tier($page_vars['session']);
+			if ($tier_access['allowed']) {
+				echo $post->get('pst_body');
+			} else {
+				require_once(PathHelper::getIncludePath('includes/tier_gate_prompt.php'));
+				render_tier_gate_prompt($tier_access, ['preview_html' => get_tier_gate_preview_html($post->get('pst_body'))]);
+			}
+			?>
 		</div>
 
 		<?php if ($settings->get_setting('blog_footer_text')): ?>

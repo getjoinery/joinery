@@ -88,7 +88,7 @@
 				$event_name,
 				$active,
 				$product_order_count ?: Markup::of('<strong>0</strong>'),
-				'$' . $product_rev ?: '0'
+				Markup::of(CurrencyHelper::money($product_rev, Globalvars::get_instance()->get_setting('site_currency')))
 			));
 			//$total_orders += $product_order_count;
 			//$total_revenue += $product_rev;

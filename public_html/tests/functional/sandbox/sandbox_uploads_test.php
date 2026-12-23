@@ -394,7 +394,7 @@ try {
 	};
 
 	section('Unfenced, the same PHP command line');
-	$name = 'hts_' . bin2hex(random_bytes(3));
+	$name = sandbox_fixture_name();
 	sandbox_fixture_plugin($manifest, array('name' => $name, 'files' => sbx_up_files()));
 	$run($name, 'Unfenced', false);
 
@@ -431,7 +431,7 @@ try {
 		'nor renamed or trashed, and is left as it was', json_encode(array($upd, $del)));
 
 	section('A records grant on File reaches every file');
-	$granted = 'hts_' . bin2hex(random_bytes(3));
+	$granted = sandbox_fixture_name();
 	sandbox_fixture_plugin(array('permissions' => array('records' => array('File' => array('read', 'update'))),
 		'admin_pages' => array(array('slug' => 'grant', 'title' => 'Grant'))), array('name' => $granted, 'files' => sbx_up_files()));
 	check(SandboxCompatibility::problems(SandboxPlugins::manifest($granted)) === array(), 'A records grant may name File, which the API does not serve',
@@ -490,7 +490,7 @@ try {
 		'The file catalog names the plugin\'s tag by its title', json_encode($catalog['sbx_' . $name] ?? null));
 
 	section('Not approved');
-	$plain = 'hts_' . bin2hex(random_bytes(3));
+	$plain = sandbox_fixture_name();
 	$fixture = sandbox_fixture_plugin(array('admin_pages' => array(array('slug' => 'go', 'title' => 'Go'))), array('name' => $plain, 'files' => sbx_up_files()));
 	$pm = PluginManager::getInstance();
 	$pm->install($plain, false);
@@ -531,7 +531,7 @@ try {
 		$ready = function_exists('posix_getpwnam') && posix_getpwnam(SandboxRunner::userFor($fence)) !== false;
 		sandbox_fixture_plugin($manifest, array('name' => $fence, 'files' => sbx_up_files(), 'keep_folder' => !$ready));
 		if (!$ready) {
-			harness_skip('The fenced file layer', 'jpx-' . $fence . ' is not made yet; the root step makes it within a minute of this folder, which is left in place. Run again then.');
+			harness_skip('The fenced file layer', 'jpx-' . $fence . ' is not made yet; the root step makes it within a minute of this folder, and this run waits for it as it ends. Run again then.');
 		} else {
 			$run($fence, 'Fenced', true);
 		}

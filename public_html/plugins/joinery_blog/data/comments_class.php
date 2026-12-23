@@ -62,10 +62,23 @@ class Comment extends SystemBase {	public static $prefix = 'cmt';
 
 	function display_title(){
 		if($this->get('cmt_body')){
-			return mb_substr(strip_tags($this->get('cmt_body')), 0, 100);
+			return mb_substr($this->get('cmt_body'), 0, 100);
 		}
 		else{
 			return '';
+		}
+	}
+
+	/**
+	 * The comment and the name are kept as typed but for a NUL: it is no
+	 * character, and the database would end the text at it.
+	 */
+	function prepare(){
+		foreach(array('cmt_body', 'cmt_author_name') as $field){
+			$text = (string)$this->get($field);
+			if(strpos($text, "\0") !== false){
+				$this->set($field, str_replace("\0", '', $text));
+			}
 		}
 	}
 
@@ -118,15 +131,17 @@ class Comment extends SystemBase {	public static $prefix = 'cmt';
 			$comment->set('cmt_usr_user_id', $session->get_user_id()); 
 		}
 		
-		$safe_comment = strip_tags(iconv(mb_detect_encoding($data['cmt'], mb_detect_order(), true), "UTF-8", $data['cmt']));
-		$safe_name = strip_tags(iconv(mb_detect_encoding($data['name'], mb_detect_order(), true), "UTF-8", $data['name']));
+		// Both are text, stored as typed ("I <3 this", "x < y"); whatever shows
+		// them escapes them.
+		$comment_text = iconv(mb_detect_encoding($data['cmt'], mb_detect_order(), true), "UTF-8", $data['cmt']);
+		$author_name = iconv(mb_detect_encoding($data['name'], mb_detect_order(), true), "UTF-8", $data['name']);
 		
 		if(isset($data['cmt_comment_id_parent'])){
 			$comment->set('cmt_comment_id_parent', $data['cmt_comment_id_parent']);
 		}
 		$comment->set('cmt_pst_post_id', $post_id);
-		$comment->set('cmt_author_name', $safe_name);
-		$comment->set('cmt_body', $safe_comment);
+		$comment->set('cmt_author_name', $author_name);
+		$comment->set('cmt_body', $comment_text);
 		if($settings->get_setting('default_comment_status') == 'approved'){
 			$comment->set('cmt_is_approved', TRUE);
 		}

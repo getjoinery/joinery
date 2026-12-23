@@ -9,11 +9,13 @@
  * else — deciding what a member is, splitting an mbox found inside the tree,
  * picking up provider sidecars, resuming mid-archive — happens here once.
  *
- * A member is one of four things:
- *   a saved message   (.eml, .emlx, or an extensionless maildir file)
+ * A member is one of five things:
+ *   a saved message   (.eml, .emlx, or a file without an extension or in a
+ *                      maildir's cur or new that opens as a message does)
  *   an mbox           (an archive within the archive, split in place)
  *   a sidecar         (Proton's .metadata.json — read WITH its message, not as one)
  *   a nested container (a zip inside a zip: reported, never followed)
+ *   anything else     (counted, and named in the run's note: never left out unsaid)
  *
  * Nested containers are deliberately not recursed. Following them is how an
  * archive of a few hundred kilobytes becomes a full disk, and no real export tool
@@ -22,6 +24,11 @@
  * Locators are "f|member" for a whole file and "m|member|offset:length" for a
  * message inside an mbox member.
  *
+ * @version 1.3 - a maildir packed without a directory around it keeps its folders, and a saved .eml in one is in its
+ *                folder, not in "cur"; a name that is not UTF-8 no longer stops the import of a tar or a folder
+ * @version 1.2 - a maildir's new/ is read: a message no mail program has opened carries no flag suffix, and its name
+ *                read as a file extension; a maildir's index files are not taken for messages; a maildir message is
+ *                filed under the folder that holds cur and new; what is left out is counted and named
  * @version 1.1
  */
 
@@ -33,8 +40,16 @@ abstract class MailArchiveTreeReader extends MailArchiveReader {
 	/** Nested container names remembered for the run report. */
 	const MAX_REPORTED_NESTED = 20;
 
+	/** Names kept of the files that are not messages; all of them are counted. */
+	const MAX_REPORTED_LEFT_OUT = 5;
+
 	/** Set by prepare(); where a member that cannot be read in place is expanded. */
 	protected $work_dir = '';
+
+	/** The last member peeked at, and its bytes: the walk asks up to three times for each. */
+	private $peeked_member = null;
+	private $peeked_bytes = '';
+	private $peek_failed = false;
 
 	/** Cached id => name from the export's label manifest; null until looked for. */
 	private $label_map = null;
@@ -78,6 +93,8 @@ abstract class MailArchiveTreeReader extends MailArchiveReader {
 		$offset  = intval($state['offset'] ?? 0);   // position inside an mbox member
 		$ordinal = intval($state['ordinal'] ?? 0);
 		$nested  = (array)($state['nested'] ?? array());
+		$left    = intval($state['left_out'] ?? 0);
+		$names   = (array)($state['left_out_names'] ?? array());
 		$limit   = intval($state['limit'] ?? 20000);
 		$emitted = 0;
 
@@ -85,16 +102,24 @@ abstract class MailArchiveTreeReader extends MailArchiveReader {
 		while ($index < $total) {
 			if ($emitted >= $limit || microtime(true) >= $deadline) {
 				return array('index' => $index, 'offset' => $offset, 'ordinal' => $ordinal,
-					'nested' => $nested, 'limit' => $limit, 'done' => false);
+					'nested' => $nested, 'left_out' => $left, 'left_out_names' => $names,
+					'limit' => $limit, 'done' => false);
 			}
 
 			$member = $members[$index];
 			$base   = basename($member);
 			$folder = self::folderOf($member);
 
-			if (self::isSidecar($base) || !self::isCandidate($base)) {
-				if (self::isNestedContainer($base) && count($nested) < self::MAX_REPORTED_NESTED) {
-					$nested[] = $member;
+			if (self::isSidecar($base) || !$this->isCandidate($path, $member)) {
+				if (self::isNestedContainer($base)) {
+					if (count($nested) < self::MAX_REPORTED_NESTED) {
+						$nested[] = self::shownName($member);
+					}
+				} elseif (!self::isSidecar($base) && $base[0] !== '.') {
+					$left++;
+					if (count($names) < self::MAX_REPORTED_LEFT_OUT) {
+						$names[] = self::shownName($member);
+					}
 				}
 				$index++;
 				continue;
@@ -113,9 +138,9 @@ abstract class MailArchiveTreeReader extends MailArchiveReader {
 					$result = MboxSplitter::split($handle, $offset,
 						function (array $msg) use ($emit, &$ordinal, &$emitted, $member, $folder) {
 							$emit(self::describe(
-								'm|' . $member . '|' . $msg['offset'] . ':' . $msg['length'],
+								self::locator('m', $member, $msg['offset'] . ':' . $msg['length']),
 								$ordinal++,
-								$folder !== '' ? $folder : MboxReader::folderFromFilename($member),
+								$folder !== '' ? $folder : MboxReader::folderFromFilename(self::shownName($member)),
 								$msg['headers']
 							));
 							$emitted++;
@@ -153,7 +178,7 @@ abstract class MailArchiveTreeReader extends MailArchiveReader {
 						'is_starred' => $flags['starred'],
 						'class' => $flags['trashed'] ? 'trash' : 'normal', 'folder' => null);
 				}
-				$emit(self::describe('f|' . $member, $ordinal++, $folder, $headers, $meta));
+				$emit(self::describe(self::locator('f', $member), $ordinal++, $folder, $headers, $meta));
 				$emitted++;
 			} catch (Throwable $e) {
 				// A member that will not open is not a reason to abandon the archive.
@@ -164,10 +189,32 @@ abstract class MailArchiveTreeReader extends MailArchiveReader {
 		}
 
 		return array('index' => $index, 'offset' => 0, 'ordinal' => $ordinal,
-			'nested' => $nested, 'limit' => $limit, 'done' => true);
+			'nested' => $nested, 'left_out' => $left, 'left_out_names' => $names,
+			'limit' => $limit, 'done' => true);
+	}
+
+	/**
+	 * Where a message is, as stored on its entry: 'f|{member}', or
+	 * 'm|{member}|{offset}:{length}' inside an mbox. The database takes UTF-8
+	 * only and the member must be found again by its exact name, so a name in
+	 * another encoding (a tar or a folder from an old server) is written
+	 * percent-encoded, under F or M.
+	 */
+	private static function locator(string $kind, string $member, ?string $where = null): string {
+		$plain = mb_check_encoding($member, 'UTF-8');
+		return ($plain ? $kind : strtoupper($kind)) . '|' . ($plain ? $member : rawurlencode($member))
+			. ($where !== null ? '|' . $where : '');
+	}
+
+	/** A member's name as people read it; one that is not UTF-8 reads as Windows-1252, as mail does. */
+	private static function shownName(string $member): string {
+		return mb_check_encoding($member, 'UTF-8') ? $member : mb_convert_encoding($member, 'UTF-8', 'Windows-1252');
 	}
 
 	public function read(string $path, string $locator): string {
+		if (preg_match('/^([FM])\|([^|]*)(.*)$/sD', $locator, $m)) {
+			$locator = strtolower($m[1]) . '|' . rawurldecode($m[2]) . $m[3];
+		}
 		if (strncmp($locator, 'm|', 2) === 0) {
 			$rest = substr($locator, 2);
 			$split = strrpos($rest, '|');
@@ -198,12 +245,17 @@ abstract class MailArchiveTreeReader extends MailArchiveReader {
 
 	/** The first bytes of a member, for sniffing and header parsing. */
 	protected function peek(string $path, string $member): string {
-		try {
-			$bytes = $this->readMember($path, $member, self::HEADER_PEEK_BYTES);
-		} catch (Throwable $e) {
-			return '';
+		if ($this->peeked_member !== $member) {
+			$this->peek_failed = false;
+			try {
+				$this->peeked_bytes = $this->readMember($path, $member, self::HEADER_PEEK_BYTES);
+			} catch (Throwable $e) {
+				$this->peeked_bytes = '';
+				$this->peek_failed = true;
+			}
+			$this->peeked_member = $member;
 		}
-		return $bytes;
+		return $this->peeked_bytes;
 	}
 
 	/**
@@ -271,15 +323,24 @@ abstract class MailArchiveTreeReader extends MailArchiveReader {
 
 	/** The member's containing directory, which is the folder it was filed under. */
 	public static function folderOf(string $member): string {
-		$dir = trim(str_replace('\\', '/', dirname($member)), './');
-		if ($dir === '' || $dir === '.') {
-			return '';
+		$parts = array_values(array_filter(explode('/', dirname(str_replace('\\', '/', self::shownName($member)))),
+			function ($part) { return trim($part, '.') !== ''; }));
+		// A maildir's cur and new say whether a mail program has seen the message;
+		// the folder is the directory that holds them. One with a dot before its
+		// name is always a maildir's folder, wherever the archive starts.
+		$maildir_folder = self::inMaildir($member) && ($parts[count($parts) - 2][0] ?? '') === '.';
+		if ($maildir_folder || (self::inMaildir($member) && !self::hasMessageExtension($member))) {
+			array_pop($parts);
 		}
 		// Export tools wrap everything in one top-level directory named for the
 		// account. That is not a folder anybody filed mail into, so the deepest
 		// segment is the folder and a single-segment path means the root.
-		$parts = array_values(array_filter(explode('/', $dir), 'strlen'));
-		return count($parts) > 1 ? end($parts) : '';
+		return $maildir_folder || count($parts) > 1 ? ltrim(end($parts), '.') : '';
+	}
+
+	/** Whether a member sits where a maildir keeps its messages. */
+	private static function inMaildir(string $member): bool {
+		return in_array(basename(dirname(str_replace('\\', '/', $member))), array('cur', 'new'), true);
 	}
 
 	/** Proton's sidecars are read with their message, never imported as one. */
@@ -292,12 +353,26 @@ abstract class MailArchiveTreeReader extends MailArchiveReader {
 		return (bool)preg_match('/\.(zip|tar|tgz|gz|bz2|7z|rar|pst|olm)$/i', $base);
 	}
 
-	/** Anything that might hold a message. */
-	public static function isCandidate(string $base): bool {
+	/**
+	 * Anything that might hold a message. A name that says so is enough. A file
+	 * without an extension may be a message or a mail server's own index, and in
+	 * a maildir a message is whatever sits in cur or new, under a name whose last
+	 * dot is no extension ("1700000000.M1P2.host"): for those, how the file opens
+	 * decides. One that cannot be read is kept, so the run reports it as failed.
+	 */
+	private function isCandidate(string $path, string $member): bool {
+		$base = basename($member);
 		if ($base === '' || $base[0] === '.') {
 			return false;
 		}
-		return self::looksLikeMessageFile($base) || self::looksLikeMbox($base);
+		if (self::looksLikeMessageFile($base) || self::looksLikeMbox($base)) {
+			return true;
+		}
+		if (pathinfo($base, PATHINFO_EXTENSION) !== '' && !self::inMaildir($member)) {
+			return false;
+		}
+		$head = $this->peek($path, $member);
+		return $this->peek_failed || self::opensAsMessage($head);
 	}
 }
 ?>

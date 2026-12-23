@@ -10,6 +10,7 @@
  * list_status). Everything but list_status creates a job; list_status returns
  * the cached backup list. Superadmin only (floor 10).
  *
+ * @version 1.9.3 - list_status answers with the job's status after its result is read, which can fail a completed job
  * @version 1.9.2 - a delete the server cannot do is refused before the cloud copy is gone; a scan it cannot do says why
  * @version 1.9.1 - a local backup is named by the path the node's listing gives (its site's own backups folder)
  * @version 1.9.0 - every cloud action names the storage space its backup is in (space_id); delete is
@@ -395,6 +396,7 @@ function backup_actions_logic(array $input): LogicResult {
 			$status = $job->get('mjb_status');
 			if ($status === 'completed' && !$job->get('mjb_result')) {
 				JobResultProcessor::process($job);
+				$status = $job->get('mjb_status'); // the answer it read may have failed it
 				$node->load(); // refresh cached data
 			}
 			if ($status !== 'pending' && $status !== 'running') {

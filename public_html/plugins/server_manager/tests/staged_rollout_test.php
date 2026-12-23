@@ -18,6 +18,8 @@
  * machine, management nodes last), and writes what became of it onto the
  * publish job.
  *
+ * @version 1.11 - a halt or a stop during a node's readiness or page checks ends the rollout, with no apply after it
+ * @version 1.10 - its rows are named by harness_fixture_name(), so another run leaves them alone while this one lives
  * @version 1.9 - a node silent since before the rollout is skipped, once the release has passed on another
  * @version 1.8 - stages of a publish, a rollout asked for with a root publish, and a management node passing a release on
  * @version 1.7 - the box's own scheduled-task passes are held off while the fixtures exist
@@ -144,7 +146,7 @@ $release = (string)StagedRolloutRunner::published_release();
 check(preg_match('/^\d+\.\d+\.\d+$/', $release) === 1, 'the rollout targets the newest published release', $release);
 $mk = function ($suffix, $primitives = null) {
 	$n = new ManagedNode(NULL);
-	$n->set('mgn_name', 'HarnessTest SRL ' . $suffix);
+	$n->set('mgn_name', harness_fixture_name('SRL ' . $suffix));
 	$n->set('mgn_slug', 'harnesssrl-' . $suffix . '-' . bin2hex(random_bytes(2)));
 	$n->set('mgn_host', '192.0.2.50');
 	$n->set('mgn_web_root', '/var/www/html/srl/public_html');
@@ -201,7 +203,7 @@ $finish($job2, 'completed', srl_apply(array('version_after' => $release,
 	'rolled_back' => array('rolled_back' => true, 'step' => 'deploy_tier', 'schema_ahead_of_code' => true))));
 StagedRolloutRunner::advance($r); $r->load();
 check((string)$r->get('srl_status') === StagedRollout::STATUS_HALTED
-	&& strpos((string)$r->get('srl_halt_reason'), 'HarnessTest SRL one') !== false
+	&& strpos((string)$r->get('srl_halt_reason'), harness_fixture_name('SRL one')) !== false
 	&& strpos((string)$r->get('srl_halt_reason'), 'rolled back at deploy_tier') !== false,
 	'the first miss halts the rollout, naming the node and why', (string)$r->get('srl_halt_reason'));
 check(empty($r->steps()[2]['job_id']) && $r->steps()[2]['verdict'] === 'skipped', 'and the third node is never started, and says skipped');
@@ -630,7 +632,7 @@ section('Stages: the test sites first, then the rest at once, one per machine');
 
 $host = new ManagedHost(NULL);
 $host->set('mgh_slug', 'srl-host-' . bin2hex(random_bytes(3)));
-$host->set('mgh_name', 'HarnessTest SRL host');
+$host->set('mgh_name', harness_fixture_name('SRL host'));
 $host->set('mgh_host', '192.0.2.51');
 $host->set('mgh_provisioning_enabled', false);
 $host->prepare();
@@ -734,6 +736,81 @@ check(strpos((string)$nr->get('srl_halt_reason'), $release . ' was published her
 	'a rollout of an older release halts, saying so, and the next node is not given the newer one', (string)$nr->get('srl_halt_reason') . ' ' . json_encode($nr->steps()));
 check((string)$nr->get('srl_status') === StagedRollout::STATUS_HALTED && $step_of($nr, $n2)['verdict'] === 'skipped',
 	'it ends halted with the node left skipped', json_encode($nr->steps()));
+
+// The same, met while a node's readiness check is still out: no apply was
+// queued on it, so nothing is left to wait for and the rollout ends at once.
+$applies_of = function ($node) {
+	$q = DbConnector::get_instance()->get_db_link()->prepare("SELECT count(*) FROM mjb_management_jobs
+		WHERE mjb_mgn_managed_node_id = ? AND mjb_job_type = 'apply_update'");
+	$q->execute(array($node->key));
+	return (int)$q->fetchColumn();
+};
+$answer_ready = function ($id) {
+	$job = new ManagementJob((int)$id, TRUE);
+	$job->set('mjb_status', 'completed');
+	$job->set('mjb_completed_time', gmdate('Y-m-d H:i:s'));
+	$job->set('mjb_result', json_encode(array('read' => true, 'ok' => true, 'checks' => array(array('check' => 'files', 'ok' => true, 'reason' => 'ok')))));
+	$job->save();
+};
+$with_check = 'apply_update,check_status,upgrade_preflight';
+$n3 = $mk('newer3', $with_check);
+$n4 = $mk('newer4');
+$nc = StagedRolloutRunner::start(array($n3->key, $n4->key), null);
+harness_register_row('srl_staged_rollouts', 'srl_staged_rollout_id', $nc->key);
+$check_id = $step_of($nc, $n3)['preflight_job_id'] ?? 0;
+harness_register_row('mjb_management_jobs', 'mjb_management_job_id', $check_id);
+$nc->set('srl_release', $older);
+$nc->save();
+StagedRolloutRunner::advance($nc); $nc->load();
+check($check_id && (string)$nc->get('srl_status') === StagedRollout::STATUS_HALTED && StagedRollout::running() === null,
+	'a newer release while a node\'s readiness check is out ends the rollout on that tick, so the next can start', json_encode($nc->steps()));
+check($step_of($nc, $n3)['verdict'] === 'skipped' && strpos($step_of($nc, $n3)['reason'], 'nothing was changed on it') !== false
+	&& $step_of($nc, $n4)['verdict'] === 'skipped' && strpos((string)$nc->get('srl_halt_reason'), $release . ' was published here') !== false,
+	'the node says nothing was changed on it, and the rollout says why it ended', json_encode($nc->steps()));
+$answer_ready($check_id);
+StagedRolloutRunner::advance($nc); StagedRolloutRunner::advance_all(); $nc->load();
+check($applies_of($n3) === 0 && empty($step_of($nc, $n3)['job_id']), 'the check answering well afterwards leads to no apply');
+
+$n5 = $mk('newer5', 'apply_update,check_status,page_probe');
+$np = StagedRolloutRunner::start(array($n5->key), null, array(array('page' => '/', 'viewer' => 'anonymous')));
+harness_register_row('srl_staged_rollouts', 'srl_staged_rollout_id', $np->key);
+$probe_ids = $step_of($np, $n5)['probes_before'] ?? array();
+foreach ($probe_ids as $id) { harness_register_row('mjb_management_jobs', 'mjb_management_job_id', $id); }
+$np->set('srl_release', $older);
+$np->save();
+StagedRolloutRunner::advance($np); $np->load();
+check(count($probe_ids) === 1 && (string)$np->get('srl_status') === StagedRollout::STATUS_HALTED
+	&& $step_of($np, $n5)['verdict'] === 'skipped' && $applies_of($n5) === 0,
+	'and so with its page checks out before the apply', json_encode($np->steps()));
+
+// A miss elsewhere in the stage while a readiness check is out: a good answer
+// after the miss must not start an apply.
+$n6 = $mk('newer6', $with_check);
+$n7 = $mk('newer7');
+$n7->set('mgn_host', '192.0.2.52');
+$n7->save();
+$nm = StagedRolloutRunner::start_stages(array(array((int)$n6->key, (int)$n7->key)), null);
+harness_register_row('srl_staged_rollouts', 'srl_staged_rollout_id', $nm->key);
+$check_id = $step_of($nm, $n6)['preflight_job_id'] ?? 0;
+harness_register_row('mjb_management_jobs', 'mjb_management_job_id', $check_id);
+$finish($job_of($nm, $n7), 'completed', srl_apply(array('version_after' => $release, 'outcome' => 'failed')));
+$set = $nm->steps();
+usort($set, function ($a, $b) use ($n7) { return (int)((int)$b['node_id'] === (int)$n7->key) <=> (int)((int)$a['node_id'] === (int)$n7->key); });
+$nm->set_steps($set);
+$nm->save();
+$answer_ready($check_id);
+StagedRolloutRunner::advance($nm); $nm->load();
+check($check_id && (string)$nm->get('srl_status') === StagedRollout::STATUS_HALTED && $applies_of($n6) === 0
+	&& $step_of($nm, $n6)['verdict'] === 'skipped' && $step_of($nm, $n7)['verdict'] === 'failed',
+	'a failed node ends the rollout without starting the one beside it whose check just passed', json_encode($nm->steps()));
+
+$n8 = $mk('newer8', $with_check);
+$nx = StagedRolloutRunner::start(array($n8->key), null);
+harness_register_row('srl_staged_rollouts', 'srl_staged_rollout_id', $nx->key);
+harness_register_row('mjb_management_jobs', 'mjb_management_job_id', $step_of($nx, $n8)['preflight_job_id'] ?? 0);
+StagedRolloutRunner::stop($nx, null); $nx->load();
+check((string)$nx->get('srl_status') === StagedRollout::STATUS_STOPPED && $step_of($nx, $n8)['verdict'] === 'skipped',
+	'Stop during a readiness check leaves no step reading as running', json_encode($nx->steps()));
 
 
 section('A node that hands out releases is upgraded, not republished');

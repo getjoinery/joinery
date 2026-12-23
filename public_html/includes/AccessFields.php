@@ -8,6 +8,12 @@
  * {prefix}_grp_group_id, {prefix}_access_provider, {prefix}_access_ref and
  * {prefix}_tier_min_level.
  *
+ * The subscription tier alone, which a post, a page, an event and a product
+ * have as well, is drawTier() and applyTier(): the level, and for a model
+ * with a {prefix}_tier_public_after_hours column the delay after which the
+ * record opens to everyone.
+ *
+ * @version 1.1.0 - drawTier() and applyTier(): the tier fields of a post, page, event or product
  * @version 1.0.0
  */
 class AccessFields {
@@ -46,10 +52,33 @@ class AccessFields {
 			}
 		}
 
-		if (array_key_exists($prefix . '_tier_min_level', $post)) {
-			$tier_min_level = $post[$prefix . '_tier_min_level'];
-			$record->set($prefix . '_tier_min_level', ($tier_min_level === '' || $tier_min_level === NULL) ? NULL : (int)$tier_min_level);
+		self::applyTier($record, $prefix, $post);
+	}
+
+	/**
+	 * Set the subscription tier fields on a record from a submitted form. An
+	 * empty choice is stored as NULL: no tier required, or a gate that never
+	 * lifts by itself. A field the form did not send is left as stored.
+	 *
+	 * @param SystemBase $record the record being saved
+	 * @param string $prefix its column prefix
+	 * @param array $post the submitted form
+	 */
+	public static function applyTier($record, $prefix, array $post) {
+		$columns = array($prefix . '_tier_min_level');
+		if (self::hasColumn($record, $prefix . '_tier_public_after_hours')) {
+			$columns[] = $prefix . '_tier_public_after_hours';
 		}
+		foreach ($columns as $column) {
+			if (array_key_exists($column, $post)) {
+				$record->set($column, ($post[$column] === NULL || $post[$column] === '') ? NULL : (int)$post[$column]);
+			}
+		}
+	}
+
+	/** Whether the record's model has this column. */
+	protected static function hasColumn($record, $column) {
+		return isset($record::$field_specifications[$column]);
 	}
 
 	/** The record's gate as "{provider}:{ref}", or '' when it has none. */
@@ -133,14 +162,48 @@ class AccessFields {
 			'value'   => $current,
 		]);
 
+		self::drawTier($formwriter, $record, $prefix, $noun);
+	}
+
+	/**
+	 * Draw the subscription tier fields on a form bound to the record: the
+	 * lowest tier, and the delay where the record's model has one.
+	 *
+	 * @param FormWriterV2Base $formwriter the form, already begun
+	 * @param SystemBase $record the record being edited
+	 * @param string $prefix its column prefix
+	 * @param string $noun what the record is called in the help line, 'post' or 'event'
+	 */
+	public static function drawTier($formwriter, $record, $prefix, $noun) {
 		$tier_options = ['' => 'No tier required'];
 		foreach (MultiSubscriptionTier::GetAllActive() as $tier) {
-			$tier_options[$tier->get('sbt_tier_level')] = htmlspecialchars($tier->get('sbt_display_name')) . ' (Level ' . $tier->get('sbt_tier_level') . ')';
+			$tier_options[$tier->get('sbt_tier_level')] = $tier->get('sbt_display_name') . ' (Level ' . $tier->get('sbt_tier_level') . ')';
 		}
 		$tier_level = $record->get($prefix . '_tier_min_level');
-		$formwriter->dropinput($prefix . '_tier_min_level', 'Minimum Tier Required', [
+		$tier_field = [
 			'options'  => self::keepStored($tier_options, $tier_level, 'Level ' . $tier_level . ' (no active tier)'),
 			'helptext' => 'Restrict this ' . $noun . ' to users with this subscription tier or higher',
+		];
+		$delay = $prefix . '_tier_public_after_hours';
+		if (!self::hasColumn($record, $delay)) {
+			$formwriter->dropinput($prefix . '_tier_min_level', 'Minimum Tier Required', $tier_field);
+			return;
+		}
+
+		$tier_field['visibility_rules'] = [
+			''        => ['show' => [], 'hide' => [$delay]],
+			'default' => ['show' => [$delay], 'hide' => []],
+		];
+		$formwriter->dropinput($prefix . '_tier_min_level', 'Minimum Tier Required', $tier_field);
+
+		$hours = $record->get($delay);
+		$formwriter->dropinput($delay, 'Make public after', [
+			'options' => self::keepStored(
+				array('' => 'Never (permanent)', 1 => '1 hour', 3 => '3 hours', 12 => '12 hours', 24 => '1 day', 72 => '3 days',
+					168 => '7 days', 336 => '14 days', 720 => '30 days', 2160 => '90 days'),
+				$hours, $hours . ' hours'),
+			'helptext' => 'Automatically remove the tier gate after this delay from '
+				. (self::hasColumn($record, $prefix . '_published_time') ? 'publish' : 'creation') . ' time',
 		]);
 	}
 }

@@ -120,18 +120,18 @@ class Question extends SystemBase {	public static $prefix = 'qst';
 	function validate_answers($answers){
 		$validation_options = unserialize((string)$this->get('qst_validate'), ['allowed_classes' => false]) ?: [];
 
-		if($this->get('qst_is_required')){
-			if($answers === '' || $answers === NULL || (is_array($answers) && count($answers) == 0)){
-				return 'You did not answer this question: '. $this->get('qst_question');
-			}
-		}
-
 		// A checkbox-list answer arrives as an array and is persisted as its
 		// comma-joined form. Every rule below measures a single value, so they
 		// are applied to that same joined string: a length limit then bounds
 		// what is actually stored, and passing the array straight to strlen()
 		// would be a fatal TypeError rather than a validation failure.
 		$scalar = is_array($answers) ? implode(',', $answers) : (string)$answers;
+
+		// No answer: refused where one is required, and otherwise fine. The
+		// rules below judge an answer, as the browser's do.
+		if(trim($scalar) === ''){
+			return $this->get('qst_is_required') ? 'You did not answer this question: '. $this->get('qst_question') : 'valid';
+		}
 
 		if(array_key_exists('integer', $validation_options)){
 			// Answers arrive from a form post, so they are strings — is_integer()
@@ -330,6 +330,8 @@ class Question extends SystemBase {	public static $prefix = 'qst';
 
 	//TAKES AN ANSWER AS INPUT AND RETURNS A HUMAN READABLE ANSWER, RETURN_SAFE OPTIONALLY ADDS ESCAPING
 	function get_answer_readable($answer, $return_safe=true){
+		// Several ticked boxes arrive as a list; they are stored joined.
+		$answer = is_array($answer) ? implode(',', $answer) : (string)$answer;
 		$return_string = '';
 		if ($this->get('qst_type') == Question::TYPE_SHORT_TEXT){
 			$return_string = $answer;

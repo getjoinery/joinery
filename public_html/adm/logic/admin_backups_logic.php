@@ -6,6 +6,11 @@
  * opens them, how many are kept, and what has actually happened. No fleet, no
  * agent — server_manager is a layer on top of this, not a prerequisite for it.
  *
+ * @version 1.33 - 'cleanup': what clean-ups after either profile's backups have not finished for days (BackupCleanup)
+ * @version 1.32 - the verify interval is BackupRunner::verify_every_days(), the one the verification task reads
+ * @version 1.31 - a refused settings save draws the form again with what was typed
+ * @version 1.30 - a retention box left blank stays blank (the shipped window), and one that is not a whole number is
+ *                refused by its declared rule: neither is floored to a one-day window
  * @version 1.29 - an action is taken only from a posted form, and the settings save takes what the form posted, never
  *                a name the page address carried
  * @version 1.28 - an unentitled services_shelf_use says the operator's sentence as its own sentence
@@ -147,8 +152,12 @@ function admin_backups_logic($input = array()) {
 		'history'       => $history,
 		'milestones'    => _admin_backups_milestones(),
 		'ceremony'      => _admin_backups_ceremony_time(),
-		'verify_every'  => _admin_backups_verify_every_days(),
+		'verify_every'  => BackupRunner::verify_every_days(),
 		'safety'        => _admin_backups_safety(),
+		'cleanup'       => array_filter(array(
+			BackupProfile::SITE    => BackupCleanup::for_profile(BackupProfile::SITE),
+			BackupProfile::MANAGER => BackupCleanup::for_profile(BackupProfile::MANAGER),
+		)),
 		'recovery'      => BackupRecoveryKey::setup_state(),
 		'plan'          => $plan,
 		'plan_problem'  => $plan_problem,
@@ -416,35 +425,26 @@ function _admin_backups_handle($action, array $input, $session) {
 				$slug = trim((string)($input['backup_path_slug'] ?? ''));
 				if ($slug !== '' && !preg_match('/^[A-Za-z0-9_-]+$/', $slug)) {
 					$say('The backup folder name may only contain letters, numbers, hyphens and underscores.', false);
-					return $url;
+					SettingsWriter::keepTyped($input);
+					return null;
 				}
 
 				$names = SettingsFieldRenderer::namesFor('backups', 'core');
 				$names = array_values(array_diff($names,
 					array('backup_recovery_public_key', 'backup_recovery_public_key_proven_fpr')));
 
-				// What the form posted, before any value is changed: write() tells a
-				// name the page's address carried by its value.
-				$input = SettingsWriter::posted($input);
-
-				// A retention window of zero days would mean "keep nothing", which
-				// is not a thing anyone means. Floor it before it is stored.
-				if (isset($input['backup_retention_days'])) {
-					$input['backup_retention_days'] = (string)max(1, (int)$input['backup_retention_days']);
-				}
-				if (isset($input['backup_local_retention_days'])) {
-					$input['backup_local_retention_days'] = (string)max(0, (int)$input['backup_local_retention_days']);
-				}
-
+				// Every value goes to the writer as posted. A blank window is the
+				// shipped one (BackupRunner::keep_days()), and settings.json's rule
+				// refuses one that is not a whole number: a value corrected here
+				// would delete backups by a window nobody typed.
 				$write = SettingsWriter::write($input, array(
 					'page'   => 'admin_backups',
 					'source' => 'core',
 					'names'  => $names,
 				));
 				if (!empty($write['errors'])) {
-					$first = reset($write['errors']);
-					$say(is_array($first) ? implode(' ', $first) : (string)$first, false);
-					return $url;
+					$say(_admin_backups_refused_words($write['errors']), false);
+					return null;   // drawn again with what was typed
 				}
 				$say('Backup settings saved.', true);
 				return $url;
@@ -454,18 +454,14 @@ function _admin_backups_handle($action, array $input, $session) {
 				// The one backup setting a managed site keeps for itself: how
 				// long its backups are kept, which the management node prunes by.
 				require_once(PathHelper::getIncludePath('includes/SettingsWriter.php'));
-				if (isset($input['backup_retention_days'])) {
-					$input['backup_retention_days'] = (string)max(1, (int)$input['backup_retention_days']);
-				}
 				$write = SettingsWriter::write($input, array(
 					'page'   => 'admin_backups',
 					'source' => 'core',
 					'names'  => array('backup_retention_days'),
 				));
 				if (!empty($write['errors'])) {
-					$first = reset($write['errors']);
-					$say(is_array($first) ? implode(' ', $first) : (string)$first, false);
-					return $url;
+					$say(_admin_backups_refused_words($write['errors']), false);
+					return null;   // drawn again with what was typed
 				}
 				$say('Saved. The management node applies it at the next backup.', true);
 				return $url;
@@ -630,16 +626,20 @@ function _admin_backups_safety() {
 		$time(array(), array('bkh_start_time' => 'ASC'), 'bkh_start_time'),
 		$time(array('outcome' => 'success', 'offsite' => true, 'deleted' => false), array('bkh_upload_time' => 'DESC'), 'bkh_upload_time'),
 		$time(array('bkh_verify_outcome' => 'pass', 'deleted' => false), array('bkh_verify_time' => 'DESC'), 'bkh_verify_time'),
-		_admin_backups_verify_every_days(), time());
+		BackupRunner::verify_every_days(), time());
 }
 
 /**
- * Days between scheduled verifications of the newest backup: the setting, or
- * its declared default where the row has not been seeded yet.
+ * What a settings save that was refused says: which box, and what it takes. One
+ * refused value saves nothing (SettingsWriter::write()), and the page says so.
  */
-function _admin_backups_verify_every_days() {
-	$v = Globalvars::get_instance()->get_setting('backup_verify_every_days', true, true);
-	return ($v === null || $v === '') ? BackupSafety::DEFAULT_VERIFY_EVERY_DAYS : (int)$v;
+function _admin_backups_refused_words(array $errors) {
+	$words = array();
+	foreach ($errors as $name => $messages) {
+		$declared = SettingsDeclarations::get((string)$name);
+		$words[] = (string)($declared['label'] ?? $name) . ': ' . implode(' ', (array)$messages);
+	}
+	return 'Nothing was saved. ' . implode(' ', $words);
 }
 
 /**

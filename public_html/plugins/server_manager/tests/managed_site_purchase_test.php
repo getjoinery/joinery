@@ -875,8 +875,20 @@ check(strpos(CustomerCloudFulfillment::after_purchase_message($pending_row, $fre
 	'a held order still tells an unconfirmed buyer to confirm their email');
 $pending_row->set('cvp_status', 'ready');
 
-section('The hosting emails are sent from an address this site can send from');
+section('The hosting emails end with this site\'s name and support address');
 $gv = Globalvars::get_instance();
+$closing = SmHosting::buyer_mail_closing();
+$support = SmHosting::support_email();
+check($support === '' ? strpos($closing, 'Questions?') === false : strpos($closing, 'write to ' . htmlspecialchars($support) . '.') !== false,
+	'the address is the one the buyer\'s own sites page gives, left out where none is set', $closing);
+check(strpos(html_entity_decode($closing, ENT_QUOTES), trim((string)$gv->get_setting('site_name'))) !== false
+	&& strpos(SmHosting::buyer_mail_closing(false), '<') === false, 'and it is from this site, by name', $closing);
+foreach (array('includes/JobResultProcessor.php', 'includes/provisioning/PollHostingOrders.php', 'includes/provisioning/ProvisionCustomerCloud.php') as $file) {
+	check(!preg_match('/support@getjoinery|Get Joinery Team/', (string)file_get_contents(PathHelper::getIncludePath('plugins/server_manager/' . $file))),
+		'no email written in ' . basename($file) . ' sends its reader to another company');
+}
+
+section('The hosting emails are sent from an address this site can send from');
 list($sender_email, $sender_name) = SmHosting::buyer_mail_sender();
 $welcome_set = trim((string)$gv->get_setting('server_manager_provisioning_welcome_from_email'));
 $site_default = trim((string)$gv->get_setting('defaultemail'));

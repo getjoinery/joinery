@@ -2,6 +2,7 @@
 /**
  * BookingType — a bookable appointment kind: duration, windows, notice, buffers.
  *
+ * @version 1.3 - offers(): whether a time is one this type offers, for the booking form and the reschedule
  * @version 1.2 - RESERVED_SLUGS ('manage' is the book area's fixed page), refused when the slug is set; page_url() builds /book/{slug}
  * @version 1.1 - prefix bty, table bty_booking_types: bkt is BackupTarget's alone
  *   (specs/implemented/shared_prefixes_first_three.md)
@@ -109,6 +110,21 @@ class BookingType extends SystemBase {
 		}
 		$path = PluginAreas::areaPath('bookings', 'book', rawurlencode($slug));
 		return $absolute ? LibraryFunctions::get_absolute_url($path) : $path;
+	}
+
+	/** How long a booking of this type is, in minutes. */
+	function duration_minutes(): int {
+		return (int)($this->get('bty_duration_minutes') ?: 30);
+	}
+
+	/**
+	 * Whether the time starting at $slot_start (UTC) is one $provider offers.
+	 * Asked for the whole slot and nothing else: a slot near midnight UTC ends
+	 * on another UTC day than it starts on. Call it under the host's lock.
+	 */
+	function offers(SchedulingServiceProvider $provider, string $slot_start): bool {
+		$slot_end = gmdate('Y-m-d H:i:s', strtotime($slot_start . ' UTC') + $this->duration_minutes() * 60);
+		return in_array($slot_start, array_column($provider->getAvailableSlots($this, $slot_start, $slot_end), 'start'), true);
 	}
 
 	function is_active() {

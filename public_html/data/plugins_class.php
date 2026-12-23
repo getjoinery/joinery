@@ -11,6 +11,7 @@ class PluginNotSentException extends PluginException {};
 /**
  * Plugin — a plugin's database row.
  *
+ * @version 1.14 - removal_finished(): root has removed an uninstalled plugin's files, so files here since were put back
  * @version 1.13 - the update time is stamped on every save (stamp_on_save)
  * @version 1.11 - get_all_plugins_with_status() carries each plugin's uses list and the plugin it extends
  * @version 1.10 - the collection lists by the built-in query; it writes none of its own
@@ -126,6 +127,22 @@ class Plugin extends SystemBase {
 	public function get_remove_request_id() {
 		$meta = json_decode((string)$this->get('plg_metadata'), true);
 		return is_array($meta) && isset($meta['_remove_request_id']) ? (string)$meta['_remove_request_id'] : '';
+	}
+
+	/**
+	 * Whether this uninstalled plugin's files have been removed. Files here all
+	 * the same were put back since, by someone who wants them. The row keeps the
+	 * answer (PluginManager::recordFinishedRemovals()), because root keeps a
+	 * request's outcome for 30 days.
+	 * @return bool
+	 */
+	public function removal_finished() {
+		if (!$this->is_uninstalled()) {
+			return false;
+		}
+		$meta = json_decode((string)$this->get('plg_metadata'), true);
+		return (is_array($meta) && !empty($meta['_removal_finished']))
+			|| RootRequest::status($this->get_remove_request_id())['state'] === 'done';
 	}
 
 	/**

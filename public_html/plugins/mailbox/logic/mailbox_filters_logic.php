@@ -21,6 +21,7 @@
  *
  * @see specs/implemented/inbound_email_filters.md
  * @see specs/inbound_email_filter_import.md
+ * @version 2.3 - turning a filter on or off, deleting, saving and importing are a POST only
  * @version 2.2 - text cut to a length is cut between characters, never inside one
  * @version 2.1 - labels are the filter's mailbox's; a domain-wide filter cannot apply one
  *   (mailbox_per_mailbox_labels.md)
@@ -79,8 +80,12 @@ function mailbox_filters_logic(array $input, array $mount = array()): LogicResul
 	};
 	$return_scope = isset($input['scope']) ? (string)$input['scope'] : '';
 
+	// What changes a filter is a button or a form (POST): a link is a GET any
+	// other site can make the browser follow. op also names the form a link opens.
+	$posted = LibraryFunctions::isFormSubmission();
+
 	// --- single-button actions: enable toggle + delete ---
-	if ($op === 'toggle' && !empty($input['id'])) {
+	if ($posted && $op === 'toggle' && !empty($input['id'])) {
 		$f = new InboundEmailFilter(intval($input['id']), TRUE);
 		if ($filter_in_reach($f)) {
 			$locked_msg = _filter_require_unlock($f->get('ief_iea_inbound_email_alias_id'));
@@ -95,7 +100,7 @@ function mailbox_filters_logic(array $input, array $mount = array()): LogicResul
 		}
 		return LogicResult::redirect($scoped_list($return_scope));
 	}
-	if ($op === 'delete' && !empty($input['id'])) {
+	if ($posted && $op === 'delete' && !empty($input['id'])) {
 		$f = new InboundEmailFilter(intval($input['id']), TRUE);
 		if ($filter_in_reach($f)) {
 			$locked_msg = _filter_require_unlock($f->get('ief_iea_inbound_email_alias_id'));
@@ -145,7 +150,7 @@ function mailbox_filters_logic(array $input, array $mount = array()): LogicResul
 	}
 
 	// --- import step 3: confirm -> create the checked, importable rows ---
-	if (isset($input['save_import'])) {
+	if ($posted && isset($input['save_import'])) {
 		$active_scope = _filter_active_scope($input, $scope['options']);
 		$xml = (string)($input['import_xml'] ?? '');
 		// Only checked boxes post back; their indices are the keys of import_row[].
@@ -182,7 +187,7 @@ function mailbox_filters_logic(array $input, array $mount = array()): LogicResul
 	}
 
 	// --- save (step 2 submitted) ---
-	if (isset($input['save_filter'])) {
+	if ($posted && isset($input['save_filter'])) {
 		$values = _filter_collect_input($input);
 		try {
 			if (!$in_reach($values['scope'])) {

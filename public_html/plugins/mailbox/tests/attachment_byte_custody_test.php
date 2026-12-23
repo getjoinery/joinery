@@ -29,6 +29,7 @@
  *
  * Run: php tests/run.php db --filter=mailbox_attachment_byte_custody
  *
+ * @version 1.5 - teardown removes every file its messages hold: the ordinary duplicate's adopted attachment stayed
  * @version 1.4 - window store is RamStore: no APCu probe, a CLI process holds windows as the web does
  * @version 1.3
  * @changelog 1.3 - D3: a stored copy that lists no attachments under an archive
@@ -82,6 +83,13 @@ $message_ids = array();
 // runs BEFORE make_user's own teardown (LIFO) — the user row cannot go until
 // everything pointing at it has.
 harness_defer(function () use (&$file_ids, &$message_ids, &$alias_id, &$domain_id, &$vault, &$grant, $db) {
+	// An import hands its bytes to the message it matches, so a file can be made
+	// that no line of this suite names: ask the messages themselves.
+	$held = $db->prepare('SELECT DISTINCT ima_fil_file_id FROM ima_inbound_message_attachments
+		JOIN iem_inbound_email_messages ON iem_inbound_email_message_id = ima_iem_inbound_email_message_id
+		WHERE iem_iea_inbound_email_alias_id = ? AND ima_fil_file_id IS NOT NULL');
+	$held->execute(array($alias_id));
+	$file_ids = array_merge($file_ids, $held->fetchAll(PDO::FETCH_COLUMN));
 	foreach ($message_ids as $mid) {
 		try {
 			$db->prepare('DELETE FROM ima_inbound_message_attachments

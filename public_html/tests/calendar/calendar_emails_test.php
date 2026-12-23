@@ -116,6 +116,15 @@ $vars = (new CalendarEmailEngine(NOW_UTC))->reminderVars($detailed, '2026-08-11 
 check($vars['location'] === 'Room &lt;4B&gt; &amp; annex', 'location is HTML-escaped', $vars['location']);
 check($vars['link'] === 'https://meet.example.com/x?a=1&amp;b=2', 'link is attribute-safe', $vars['link']);
 check($vars['notes'] === "Line one\n&lt;b&gt;not bold&lt;/b&gt;", 'notes are escaped and keep their newline for |nl2br', $vars['notes']);
+$engine_t = new CalendarEmailEngine(NOW_UTC);
+$marked = make_entry($userA->key, ['cal_title' => 'Lunch with Ann <ann@example.com>', 'cal_start_utc' => '2026-08-20 13:20:00', 'cal_location' => 'Bar <b>9</b>']);
+$vars = $engine_t->reminderVars($marked, '2026-08-20 13:20:00', '2026-08-20 14:20:00', $userA);
+check($vars['title'] === 'Lunch with Ann &lt;ann@example.com&gt;', 'the title is HTML-escaped too', $vars['title']);
+$subject_of = new ReflectionMethod('CalendarEmailEngine', 'reminderSubject');
+check(strpos($subject_of->invoke($engine_t, $vars), 'Reminder: Lunch with Ann <ann@example.com> at ') === 0, 'and the subject line has it as typed', $subject_of->invoke($engine_t, $vars));
+$summary = $engine_t->summaryVars($userA, CalendarEmail::KIND_SUMMARY_DAILY, '2026-08-20', 'America/Chicago');
+$line = $summary['days'][0]['lines'][0]['text'] ?? '';
+check(strpos($line, 'Lunch with Ann &lt;ann@example.com&gt; @ Bar &lt;b&gt;9&lt;/b&gt;') !== false && strpos($line, '<') === false, 'so is a summary line, with its place', $line);
 $plain = (new CalendarEmailEngine(NOW_UTC))->reminderVars(make_entry($userA->key, ['cal_title' => 'Plain', 'cal_start_utc' => '2026-08-11 15:00:00']), '2026-08-11 15:00:00', '2026-08-11 16:00:00', $userA);
 check($plain['location'] === '' && $plain['link'] === '' && $plain['notes'] === '', 'an entry without details yields empty vars (template conditionals stay closed)');
 

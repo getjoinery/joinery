@@ -713,6 +713,10 @@ Fixtures and teardown (all LIFO, run automatically at finish or on crash):
   needs a real, deliverable one. Use it instead of writing an address by hand:
   the shared shape is what stops a leftover from colliding with the next run,
   and what lets teardown recognise the mail that address received.
+- `harness_fixture_name($label)` — the name of a standalone fixture row,
+  `HarnessTest <label> [<run token>]`, 23 characters longer than its label (an
+  API key's name holds 32, so its label has 9 at most). The token is what tells
+  another run that the row is in use while this one lives.
 - `harness_unique_png()` — a valid 1x1 PNG whose bytes no other file on the
   box shares. Stored files are deduplicated by content, so a fixed picture
   lands on whatever blob already holds it, which on a database restored from
@@ -746,13 +750,24 @@ very next run with the table named, not later as flakiness in another suite.
 A run killed outright (SIGKILL — a timed-out suite past its grace period, an
 interrupted gate) never reaches teardown, so its fixtures strand. The harness
 collects those itself: `harness_cleanup_stale_fixtures()` runs at every
-db-tier suite's boot and reclaims fixture rows older than two hours — no live
-run can own them, since no suite outlives its timeout cap (30 minutes, 90 for a
-`live` suite) — deleting
+db-tier suite's boot and judges each fixture row by the run whose token its
+address or name carries. A dead run's row goes at once and a live run's is never
+touched; a row that carries no token, or one this box has no lock file for, goes
+once it is older than two hours — no live run can own it, since no suite
+outlives its timeout cap (30 minutes, 90 for a `live` suite). It deletes
 through the models so cascades hold. Debug-gated, so it never runs on
-production. The `referential_integrity` gate itself stays read-only; a red
-there points at the run that just happened, and a failed fixture teardown
-also fails the suite that leaked, right where the leaker is named.
+production. It also removes what a killed sandbox suite left: the
+tables, delete rules and registry row of a plugin named `hts...`, and a
+`plugins/hts*` folder with no `plugin.json` that is older than two hours, unless
+another run holds that name. A plugin name that starts with `hts` or `sbx` belongs
+to the tests; never give one to a real plugin. The `referential_integrity` gate
+itself stays read-only.
+
+A run says it is alive in two places: a lock file under this tree's
+`cache/tests/live/`, and an advisory lock in the database
+(`harness_live_runs()`), which runs from every copy of the tree see. A run that
+has ended in another copy is one this copy cannot call dead, so its rows go by
+age.
 
 Its sibling `tables_without_model` (tier `safe`) fails the gate when a live
 table is declared by no model and is not on its short list of tables that
@@ -761,25 +776,28 @@ its reason. A table no model declares lives outside `update_database`, the
 deletion engine and the validator — a new one is a decision: give it a model
 (`docs/example_class.php`), or list it there with why.
 
-It also names surviving rows in the fixture families that label themselves.
-Name any standalone fixture `HarnessTest <something>` in the table's name column
-and a leak reports the table and the offending row instead of waiting to be
-noticed as a phantom entry in an admin screen. Where the value cannot hold a
+The `referential_integrity` gate also names surviving rows in the fixture
+families that label themselves, passing over those of a run still alive.
+Name any standalone fixture with `harness_fixture_name()` in the table's name
+column, and a suite that forgets to register it fails itself: `harness_finish()`
+looks for rows still named for its own run after the teardown, and adds them to
+the failed check with their table and name. The next suite's boot removes them. Where the value cannot hold a
 space, the label is a prefix instead: mailbox domains start `harnesstest-`
 (`ied_domain`), mailbox aliases and IMAP account usernames start `harnesstest_`
 (`iea_alias`, `iia_username`). The families are one list,
 `harness_named_fixture_families()` in `tests/lib/harness.php`, which both the
 gate and the boot-time reclaim read. A table goes on it the first time a suite
-names a fixture there: the gate scans the suites for `'HarnessTest` values and
-fails on a name column the list does not cover, since a killed run's rows in
+names a fixture there: the gate scans the suites for columns given a
+`harness_fixture_name()` or `'HarnessTest` value and fails on one the list does
+not cover, since a killed run's rows in
 such a table would never be reclaimed. The list is in reclaim order, a row
 before whatever it points at (a node before its host and backup target, backup
 history before its target), and the mailbox families come before the users,
 because a fixture user who is the sole member of a protected mailbox cannot be
 deleted while that mailbox stands — the alias goes first and cascades its
 grants and feeds. A table with no creation column (`pro_products`,
-`eml_emails`) cannot be aged, so the reclaim takes its rows only while no other
-run is alive. A
+`eml_emails`) cannot be aged, so the reclaim takes a row there that names no
+known run only while no other run is alive. A
 fixture reachable from a registered parent needs no name.
 
 A `HarnessTest` node is also invisible to the scheduled passes that run on the
@@ -938,6 +956,11 @@ Settings and databases:
   the live value and satisfy the check rather than trying to disable it.
 - `harness_test_mode()` — switch to the copied test database and close it at
   teardown; use with tier `test-db`.
+- `harness_on_database($test, $fn)` — run `$fn($link)` on the test database
+  (`true`) or on the box's own (`false`) and put the link back. After the
+  teardown the harness uses it to remove the mail a suite queued and to look
+  for rows it forgot in each database the suite had open: a row named by
+  `harness_fixture_name()` that is still there fails the suite, by name.
 
 **`harness_finish()` is mandatory.** If the script ends without it — a fatal
 error, an uncaught exception, an early `exit()` — the harness records a failing
@@ -1063,6 +1086,29 @@ checked, whoever is signed in. So a suite proves a flow passes the check only
 when it drives the flow through its logic (`harness_call_logic()`) or through a
 service that is not a model; and a visitor's flow is checked only through
 `harness_call_logic()`, since with no one signed in a CLI write is exempt.
+
+## Opening a page in its own process
+
+A page that saves ends its request on the redirect, and with it the test.
+`harness_page_in_child($path, $request)` in `tests/lib/page.php` opens one page
+file in a process of its own, signed in as whom you name, and hands back what
+it sent, its status code and what it wrote to stderr:
+
+```php
+list($html, $status, $err) = harness_page_in_child('adm/admin_foo_edit.php', array(
+    'post' => array('foo_name' => 'X'), 'user' => (int)$admin->key, 'level' => 10));
+```
+
+A `post` makes the request a POST; otherwise it is a GET with `get` as its
+query. It also shows what a request does when nothing earlier has loaded a
+class. A test that only draws a page can include the page itself.
+
+The page runs under the suite's own conditions: a save by the person signed in
+is checked against the model's class and refused as on the web, the database is
+the one the suite is on (the test database after `harness_test_mode()`), and
+mail and requests for root go where the suite's go. The router is not part of
+it: a page's `@joinery-admin` header is not read, so whether a level may open a
+page is asked of the router (`tests/functional/admin_page_access_test.php`).
 
 ## The result contract
 

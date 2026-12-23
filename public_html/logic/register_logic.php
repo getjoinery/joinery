@@ -116,6 +116,12 @@ require_once(PathHelper::getIncludePath('includes/LogicResult.php'));
 			$fixed_fields['usr_timezone'] = $chosen_timezone;
 		}
 
+		// Asked for only on a site that shows one, and kept as the account page keeps it.
+		if ($settings->get_setting('nickname_display_as')) {
+			$typed = (string)($input['usr_nickname'] ?? $input['lbx_reg_usr_nickname'] ?? '');
+			$fixed_fields['usr_nickname'] = mb_substr(trim(strip_tags(preg_replace('/[\x00-\x1F\x7F]/u', '', $typed))), 0, 32);
+		}
+
 		if (isset($input['setcookie']) || isset($input['lbx_reg_setcookie'])) {
 			$fixed_fields['setcookie'] = TRUE;
 		} else {
@@ -269,6 +275,7 @@ function register_logic_form($formwriter, $user = null, $input = [], string $sub
 	if ($nickname_display) {
 		$formwriter->textinput('usr_nickname', htmlspecialchars($nickname_display) . ':', [
 			'maxlength' => 32,
+			'value' => $kept('usr_nickname'),
 		]);
 	}
 
@@ -290,7 +297,7 @@ function register_logic_form($formwriter, $user = null, $input = [], string $sub
 	]);
 
 	// A form shown again keeps the zone the visitor chose.
-	$timezone_options = Address::get_timezone_drop_array();
+	$timezone_options = Address::get_timezone_drop_array($settings->get_setting('default_timezone'));
 	$posted_timezone = (string)($input['usr_timezone'] ?? '');
 	$formwriter->dropinput('usr_timezone', 'Timezone:', [
 		'options' => $timezone_options,

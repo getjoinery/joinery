@@ -76,7 +76,7 @@ function resolver_snapshot_devices(): array {
 		if ($uid === '') {
 			continue;
 		}
-		$timezone = (string)$device->get('sdd_timezone');
+		$timezone = LibraryFunctions::time_zone_name($device->get('sdd_timezone'));   // the resolver reads only current names
 		$devices[] = array(
 			'id'          => (int)$device->key,
 			'uid'         => $uid,
@@ -108,7 +108,7 @@ function resolver_snapshot_blocks(): array {
 			'start'     => (string)$block->get('sdb_schedule_start'),
 			'end'       => (string)$block->get('sdb_schedule_end'),
 			'days'      => is_array($days) ? array_values(array_map('strval', $days)) : array(),
-			'timezone'  => (string)$block->get('sdb_schedule_timezone'),
+			'timezone'  => LibraryFunctions::time_zone_name($block->get('sdb_schedule_timezone')),
 			'filters'   => array(),
 			'services'  => array(),
 			'domains'   => array(),

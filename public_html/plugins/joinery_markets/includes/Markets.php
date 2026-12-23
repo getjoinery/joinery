@@ -4,6 +4,7 @@
  * like, which price source answers for a member, and the checks on what a
  * member saves.
  *
+ * @version 1.3.4 - reachFor() allows for exchange holidays, short days and an early start
  * @version 1.3.3 - drawings of any number of points, a point's place within its bar, the closed switch
  * @version 1.3.2 - Elliott wave degree
  * @version 1.3.1 - number settings for the forecasting tools
@@ -106,24 +107,35 @@ class Markets {
 	}
 
 	/**
-	 * How far back to ask a source for, to be sure of $count bars ending at $to.
-	 * Generous on purpose: nights, weekends and holidays hold no bars, and the
-	 * answer is trimmed to the newest $count.
+	 * How far back to ask a source for, to be sure of $count bars ending at $to
+	 * from a symbol that trades in every one of them. Generous on purpose:
+	 * nights, weekends and holidays hold no bars, and the answer is trimmed to
+	 * the newest $count.
 	 */
 	public static function reachFor(string $interval, int $count, int $to, bool $extended): int {
 		if ($interval === 'W') {
 			return $to - ($count + 2) * 7 * 86400;
 		}
 		if ($interval === 'D') {
-			return $to - (int)ceil(($count + 5) * 7 / 5 + 10) * 86400;
+			return $to - self::calendarDays($count) * 86400;
 		}
 		$seconds = MarketSessions::INTERVAL_SECONDS[$interval];
 		$session = $extended
 			? MarketSessions::POST_CLOSE - MarketSessions::PRE_OPEN
 			: MarketSessions::CLOSE - MarketSessions::OPEN;
 		$per_day = max(1, intdiv($session, $seconds));
-		$days = (int)ceil($count / $per_day) + 1;
-		return $to - (int)ceil($days * 7 / 5 + 4) * 86400;
+		return $to - self::calendarDays((int)ceil($count / $per_day)) * 86400;
+	}
+
+	/**
+	 * Calendar days sure to hold $trading_days whole ones before the day they
+	 * end on, which may itself be too young to have a bar. An exchange year has
+	 * about 252 trading days; counting on 250 pays for its half days, and the
+	 * ten on top for the weeks where holidays, a weekend and a day of mourning
+	 * fall together (markets_reach_test tries every day of 28 years).
+	 */
+	private static function calendarDays(int $trading_days): int {
+		return (int)ceil($trading_days * 365 / 250) + 10;
 	}
 
 	// ------------------------------------------------------------------

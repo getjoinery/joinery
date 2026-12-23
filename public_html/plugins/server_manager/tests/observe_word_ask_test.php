@@ -26,6 +26,7 @@
  *     gets the last job; the support desk never offers it; its answer keeps
  *     only words of the right shape.
  *
+ * @version 1.6 - its rows are named by harness_fixture_name(), so another run leaves them alone while this one lives
  * @version 1.5 - a node with no paired agent is refused, and offers nothing
  * @version 1.4 - site_validations: Re-run keeps the ten minutes too
  * @version 1.3 - site_validations: dropped rows counted; every declared word fits the kept shape (R20)
@@ -41,7 +42,7 @@ require_once(PathHelper::getIncludePath('plugins/server_manager/logic/ask_node_l
 function owa_node(array $fields = array()) {
 	$node = new ManagedNode(NULL);
 	$suffix = bin2hex(random_bytes(3));
-	$node->set('mgn_name', 'HarnessTest OWA ' . $suffix);
+	$node->set('mgn_name', harness_fixture_name('OWA ' . $suffix));
 	$node->set('mgn_slug', 'harnessowa-' . $suffix);
 	$node->set('mgn_host', '192.0.2.41');
 	$node->set('mgn_web_root', '/var/www/html/owa/public_html');

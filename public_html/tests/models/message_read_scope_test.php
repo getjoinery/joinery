@@ -36,7 +36,7 @@ try {
 	$dave = make_user('MrsDave');
 
 	section('Group conversation');
-	$conversation = Conversation::create_conversation(array($alice->key, $bob->key, $carol->key), 'HarnessTest read scope',
+	$conversation = Conversation::create_conversation(array($alice->key, $bob->key, $carol->key), harness_fixture_name('read scope'),
 		array('admin_user_id' => $alice->key));
 	harness_register_model('Conversation', $conversation->key);
 	$message = $conversation->add_message($alice->key, 'hello, room');

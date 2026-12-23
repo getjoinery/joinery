@@ -6,7 +6,7 @@
 # env: any
 # needs: []
 # timeout: 120
-# covers: [maintenance_scripts/install_tools/*.sh, public_html/utils/verify_package.php, public_html/includes/PackageSignature.php, public_html/plugins/server_manager/includes/TreeManifestPublisher.php, public_html/utils/root_request.php, public_html/includes/PluginRemoval.php]
+# covers: [maintenance_scripts/install_tools/*.sh, public_html/utils/verify_package.php, public_html/includes/PackageSignature.php, public_html/plugins/server_manager/includes/TreeManifestPublisher.php, public_html/utils/root_request.php, public_html/includes/PluginRemoval.php, public_html/includes/ThemeRemoval.php]
 #
 # The host converger's change detection (specs/host_converger.md), run against
 # a temporary site tree as an unprivileged user: the installers themselves
@@ -613,6 +613,13 @@ chk "a refusal exits non-zero with the reason" "$(grep -A2 'refused: \$why' "$DI
 chk "the row is read from the database, not the request" "$(grep -c 'Plugin::get_by_plugin_name(\$name)' "$DISPATCHER")" "1"
 chk "the checks refuse an is_system manifest" "$(grep -c "manifest\['is_system'\]" "$(dirname "$RUNNER")/../../public_html/includes/PluginRemoval.php")" "1"
 chk "and a row that is not uninstalled" "$(grep -c 'is_uninstalled()' "$(dirname "$RUNNER")/../../public_html/includes/PluginRemoval.php")" "1"
+
+echo "== remove_theme: a deleted theme's files, on the same checks =="
+chk "the runner admits remove_theme" "$(grep -cE '^[[:space:]]*([a-z0-9_]+\|)*remove_theme[|)]' "$RUNNER")" "1"
+chk "the dispatcher handles it" "$(grep -c "^	case 'remove_theme':" "$DISPATCHER")" "1"
+chk "and asks the checks before it removes" \
+    "$( [ "$(grep -n 'ThemeRemoval::refusal(\$name, \$themes_dir, \$row, ThemeRemoval::in_use())' "$DISPATCHER" | cut -d: -f1)" -lt "$(grep -n 'PluginRemoval::remove(\$name, \$themes_dir)' "$DISPATCHER" | cut -d: -f1)" ] && echo yes )" "yes"
+chk "a refusal exits non-zero with the reason" "$(grep -A2 'remove_theme refused: \$refusal' "$DISPATCHER" | grep -c 'exit(1)')" "1"
 
 echo "== --machine: the timer for a host with no site =="
 chk "the installer takes --machine ROOT" "$(grep -c '^if \[\[ "\${1:-}" == "--machine" \]\]; then$' "$INSTALLER")" "1"

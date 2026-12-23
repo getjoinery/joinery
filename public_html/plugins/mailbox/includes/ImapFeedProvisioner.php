@@ -18,6 +18,8 @@
  * The whole call is idempotent. Re-running it after a partial failure — or
  * after a reconnect — reuses what exists and finishes the rest.
  *
+ * @version 1.3 - a mailbox already holding unprotected mail or records of sent mail stays Standard, as the note says
+ *   (mailbox_protection_plain_count()); the raise is MailboxAliasLevel's
  * @version 1.2 - refuses a feed on a Fortress mailbox (fortressRefusal()), before anything is created
  * @version 1.1.1 - comment wording: Private plus the relay-sealing and sending-lock add-ons
  * @version 1.1
@@ -127,20 +129,17 @@ class ImapFeedProvisioner {
 		if ($domain->get('ied_is_imap_source')
 				&& self::wantedLevel($intent) === InboundEmailDomain::LEVEL_PRIVATE
 				&& $alias->security_level() !== InboundEmailDomain::LEVEL_PRIVATE) {
-			require_once(PathHelper::getIncludePath('plugins/mailbox/includes/protection_ceremony.php'));
+			require_once(PathHelper::getIncludePath('plugins/mailbox/includes/MailboxProtectionLevel.php'));
 			$holders = InboundEmailMailboxGrant::user_ids_for_alias(intval($alias->key));
 			$refusal = InboundEmailMailboxGrant::grant_set_error(true, $holders);
 			if ($refusal !== null) {
 				$notes[] = 'The mailbox was created, but at Standard rather than Private: ' . $refusal;
-			} elseif (mailbox_protection_backlog_count(intval($domain->key), intval($alias->key)) > 0) {
+			} elseif (mailbox_protection_plain_count(intval($alias->key)) > 0) {
 				$notes[] = 'The mailbox was created, but it stays Standard for now because it already '
 					. 'holds unprotected mail. Raise it to Private from its editor — that runs the '
 					. 'protection ceremony, which seals the existing mail as part of the change.';
 			} else {
-				$alias->set('iea_security_level', InboundEmailDomain::LEVEL_PRIVATE);
-				$alias->prepare();
-				$alias->save();
-				$alias->load();
+				(new MailboxAliasLevel($domain, $alias, $reader_user_id))->flip(InboundEmailDomain::LEVEL_PRIVATE);
 			}
 		}
 

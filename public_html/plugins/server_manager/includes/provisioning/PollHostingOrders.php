@@ -12,6 +12,7 @@
  *   server_manager_getjoinery_api_secret_key
  *   server_manager_provisioning_domain_question_id
  *
+ * @version 1.9 - the connect email ends with this site's own name and support address
  * @version 1.8 - a paid order whose product is not a hosting product is named in the run's message, not an error
  *               on every run; a product that cannot be read stays an error (reviewer2 F2-7)
  * @version 1.7 - the shared-host fallthrough is retired: it created install_node jobs nothing could run (a keyless
@@ -232,6 +233,7 @@ class PollHostingOrders {
 		$name = htmlspecialchars($to_name);
 		$dom  = htmlspecialchars($domain);
 		$url  = htmlspecialchars($connect_url);
+		$closing = SmHosting::buyer_mail_closing();
 
 		$body = <<<HTML
 <html><body style="font-family:sans-serif;max-width:600px;margin:0 auto;padding:20px;color:#333">
@@ -241,8 +243,7 @@ class PollHostingOrders {
 <p>To set it up, connect your Linode account (or create one — new accounts get a \$100 credit):</p>
 <p style="text-align:center"><a href="{$url}" style="display:inline-block;background:#02b159;color:#fff;padding:12px 28px;border-radius:4px;text-decoration:none;font-weight:bold">Connect your account</a></p>
 <p>As soon as you connect, your server is created and your site installs automatically — you'll get another email when it's ready.</p>
-<p style="color:#666;font-size:.9em">Questions? Reply to this email or contact support@getjoinery.com.</p>
-<p>— The Get Joinery Team</p>
+{$closing}
 </body></html>
 HTML;
 

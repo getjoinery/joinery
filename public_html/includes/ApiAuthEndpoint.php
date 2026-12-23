@@ -22,6 +22,7 @@
  * class owns only the transport concerns — method checks, request parsing,
  * request logging, and response shaping (user_summary).
  *
+ * @version 1.16.2 - too many wrong second-factor codes for the account answer second_factor_limited too, with the longer wait
  * @version 1.16.1 - text cut to a length is cut between characters, never inside one
  * @version 1.16.0 - auth/login holds the website's sign-in limits on the same counts: per network, per name typed, per account
  * @version 1.15.0 - auth/passkey_options + auth/passkey_login: an app signs in with a passkey; the account refusals of both doors share refuseAccount()
@@ -176,20 +177,23 @@ class ApiAuthEndpoint {
 				'second_factor_required'    => 'Enter the 6-digit code from your authenticator app, or a backup code.',
 				'second_factor_unavailable' => 'This account confirms each sign-in with a passkey. Sign in on the website and link this device from there.',
 				'second_factor_limited'     => 'Too many verification attempts. Please wait 5 minutes and try again.',
+				'second_factor_limited_account' => SecondFactorCode::ACCOUNT_LIMITED,
 				'second_factor_used'        => 'That code was already used to sign in. Wait for the next code in your app and enter that one.',
 				'second_factor_invalid'     => 'That code did not match. Please try again.',
 			);
 			if (isset($factor_messages[$result['reason'] ?? ''])) {
 				$reason = $result['reason'];
 				$asks = ($reason === 'second_factor_required' || $reason === 'second_factor_unavailable');
+				$limited = ($reason === 'second_factor_limited' || $reason === 'second_factor_limited_account');
 				RequestLogger::log('api_auth', 'auth/login', $asks, [
 					'user_id' => $result['user']->key,
-					'status_code' => $reason === 'second_factor_limited' ? 429 : 401,
+					'status_code' => $limited ? 429 : 401,
 					'error_type' => 'SecondFactorRequired',
 					'note' => $reason
 				]);
+				// Either limit is one reason to the caller; the message says how long to wait.
 				api_error($factor_messages[$reason], 'SecondFactorRequired',
-					$reason === 'second_factor_limited' ? 429 : 401, array('reason' => $reason));
+					$limited ? 429 : 401, array('reason' => $limited ? 'second_factor_limited' : $reason));
 			}
 			RequestLogger::log('api_auth', 'auth/login', false, [
 				'user_id' => $result['user'] ? $result['user']->key : NULL,

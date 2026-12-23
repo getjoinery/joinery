@@ -14,21 +14,25 @@
  * red the referential_integrity gate until someone deletes them by hand.
  * harness_cleanup_stale_fixtures() (run at every db-tier suite's boot)
  * reclaims them. Several agents run suites on this box at once, so a fixture
- * user is judged by whether the run that made it is alive: every run holds a
- * lock on cache/tests/live/<run_token>, and the token is in the address.
- * What this suite pins:
+ * is judged by whether the run that made it is alive: every run holds a lock
+ * on cache/tests/live/<run_token>, and the token is in a user's address and
+ * in a named row's name (harness_fixture_name()). What this suite pins:
  *
- *  - a dead run's user (lock file there, nobody holding it) goes at once,
- *    whatever its age;
- *  - a live run's user (lock held) is NEVER touched, however old;
- *  - a user whose token has no lock file goes only past the two-hour floor,
- *    and so does a HarnessTest-named family row, which carries no token;
- *  - a named row in a table with no birth column goes only while no other
- *    run is alive;
+ *  - a dead run's user or named row (lock file there, nobody holding it) goes
+ *    at once, whatever its age;
+ *  - a live run's (lock held) is NEVER touched, however old;
+ *  - one whose token has no lock file, or a named row that carries no token,
+ *    goes only past the two-hour floor;
+ *  - in a table with no birth column such a row goes only while no other run
+ *    is alive, and a dead run's row goes even while one is;
+ *  - a run alive in another copy of the tree, whose lock file is not here, is
+ *    live by its lock in the database;
+ *  - a row a finished run left under its own token fails that run;
  *  - a tier that promises no side effects (safe) never sweeps.
  *
  * The other runs are faked: a lock file this suite holds stands in for a live
- * run, one it leaves unheld for a dead run, and no file for an unknown one.
+ * run, one it leaves unheld for a dead run, and no file for an unknown one; a
+ * second connection holding a token's lock is a run in another copy.
  * Stale is made by backdating the very columns the sweep ages by.
  *
  * Run: php tests/integration/fixture_reclaim_test.php
@@ -44,6 +48,18 @@ $live_dir = harness_shared_dir('live');   // the folder every run's lock is in, 
 
 /** A token no real run holds. */
 $other_token = function () { return bin2hex(random_bytes(4)); };
+
+/** The database lock of a run with $token, on a connection of its own: that run is alive to every copy of the
+ *  tree, so none sweeps its rows. $let_go ends it and waits until the database says so. */
+$hold_in_database = function (string $token): PDO {
+	$db = (new ReflectionMethod('DbConnector', 'connect'))->invoke(null, '');
+	$db->prepare("SELECT pg_advisory_lock_shared(hashtext('harness_run'), ?::bit(32)::int4)")->execute(array('x' . $token));
+	return $db;
+};
+$let_go = function (?PDO &$held_in_database, string $token): void {
+	$held_in_database = null;   // the lock ends with the connection
+	for ($i = 0; $i < 50 && in_array($token, harness_live_runs(), true); $i++) { usleep(20000); }
+};
 
 /** A fixture user shaped like make_user_row()'s but minted under another
  *  run's token, deliberately UNREGISTERED — the sweep under test is its
@@ -69,11 +85,58 @@ $user_exists = function ($id) use ($db) {
 	return (int)$q->fetchColumn() === 1;
 };
 
+/** A row's name as another run would make it. */
+$name_of_run = function ($label, $token) { return 'HarnessTest ' . $label . ' [' . $token . ']'; };
+
+/** An event or a campaign email of that name, unregistered like the users
+ *  above. The event is backdated to $birth when one is given. */
+$stranded_rows = array();
+$make_stranded_event = function ($name, $birth = null) use ($db, &$stranded_rows) {
+	$e = new Event(NULL);
+	$e->set('evt_name', $name);
+	$e->save();
+	$e->load();
+	$stranded_rows[] = $e;
+	if ($birth !== null) {
+		$q = $db->prepare('UPDATE evt_events SET evt_create_time = ? WHERE evt_event_id = ?');
+		$q->execute(array($birth, $e->key));
+	}
+	return $e;
+};
+$make_stranded_email = function ($name) use (&$stranded_rows) {
+	$m = new Email(NULL);
+	$m->set('eml_subject', $name);
+	$m->set('eml_message_plain', 'body');
+	$m->set('eml_status', Email::EMAIL_CREATED);
+	$m->save();
+	$m->load();
+	$stranded_rows[] = $m;
+	return $m;
+};
+$row_exists = function ($row) use ($db) {
+	$q = $db->prepare('SELECT count(*) FROM ' . $row::$tablename . ' WHERE ' . $row::$pkey_column . ' = ?');
+	$q->execute(array($row->key));
+	return (int)$q->fetchColumn() === 1;
+};
+$has_events = class_exists('Event');
+$has_emails = class_exists('Email');
+
 $lock_files = array();
 $held = array();
-$event = null;
-$stranded_email = null;
 try {
+	// ------------------------------------------------------------------
+	section('A fixture\'s name carries its run\'s token');
+
+	$own = $GLOBALS['__harness']['run_token'];
+	check(harness_fixture_name('x y') === $name_of_run('x y', $own) && harness_fixture_name('x y') === harness_fixture_name('x y'),
+		'the name is the prefix, the label and the token, the same each time', harness_fixture_name('x y'));
+	check(harness_fixture_name_token(harness_fixture_name('x')) === $own, 'and the token reads back from it');
+	check(harness_fixture_name_token($name_of_run('[0badf00d]', 'deadbeef') . ' (copy)') === 'deadbeef',
+		'the last one counts, with words after it or a like one before');
+	check(harness_fixture_name_token('HarnessTest x') === '' && harness_fixture_name_token('HarnessTest x deadbeef') === ''
+		&& harness_fixture_name_token('A site [deadbeef]') === '' && harness_fixture_name_token(null) === '',
+		'a name written by hand carries none, nor does one that is no fixture\'s');
+
 	// ------------------------------------------------------------------
 	section('A dead run\'s fixtures go at once');
 
@@ -85,6 +148,13 @@ try {
 	harness_cleanup_stale_fixtures();
 	check(!$user_exists($u->key),
 		'a dead run\'s user is reclaimed, young as it is', 'user ' . $u->key . ' survived');
+	if ($has_events) {
+		$e = $make_stranded_event($name_of_run('ReclaimDead', $dead));
+		harness_cleanup_stale_fixtures();
+		check(!$row_exists($e), 'so is its named row', 'event ' . $e->key . ' survived');
+	} else {
+		harness_skip('a dead run\'s named row is reclaimed', 'event_manager not active here');
+	}
 
 	// ------------------------------------------------------------------
 	section('A live run\'s fixtures are never touched');
@@ -95,13 +165,21 @@ try {
 	check($fh && flock($fh, LOCK_EX | LOCK_NB), 'this suite holds a lock standing in for another live run');
 	$held[] = $fh;
 	check(harness_run_token_state($live) === 'live', 'a held lock reads as a live run');
+	// The lock file says so in this copy of the tree only; a suite starting in another would take the rows (X12).
+	$alive = $hold_in_database($live);
 	$u = $make_stranded_user($live, $past_floor);
+	$e = $has_events ? $make_stranded_event($name_of_run('ReclaimLive', $live), $past_floor) : null;
+	$m = $has_emails ? $make_stranded_email($name_of_run('ReclaimLive', $live)) : null;
 	harness_cleanup_stale_fixtures();
 	check($user_exists($u->key), 'a live run\'s user is left alone, old as it is');
+	check(!$e || $row_exists($e), 'so is its named row');
+	check(!$m || $row_exists($m), 'and its row in a table with no birth column');
 	flock($fh, LOCK_UN);
+	$let_go($alive, $live);
 	check(harness_run_token_state($live) === 'dead', 'and reads as dead once the lock is let go');
 	harness_cleanup_stale_fixtures();
 	check(!$user_exists($u->key), 'then the next sweep takes it', 'user ' . $u->key . ' survived');
+	check((!$e || !$row_exists($e)) && (!$m || !$row_exists($m)), 'and its named rows with it');
 
 	// ------------------------------------------------------------------
 	section('A killed suite\'s scratch database goes, a running one\'s stays');
@@ -136,19 +214,16 @@ try {
 	check($user_exists($young->key),
 		'an unknown run\'s user younger than the floor is left alone — it may belong to a live run');
 
-	if (class_exists('Event')) {
-		$event = new Event(NULL);
-		$event->set('evt_name', 'HarnessTest ReclaimProbe');
-		$event->save();
-		$event->load();
-		// Backdate the birth column the sweep ages by.
-		$q = $db->prepare('UPDATE evt_events SET evt_create_time = ? WHERE evt_event_id = ?');
-		$q->execute(array($past_floor, $event->key));
-		harness_cleanup_stale_fixtures();
-		$q = $db->prepare('SELECT count(*) FROM evt_events WHERE evt_event_id = ?');
-		$q->execute(array($event->key));
-		check((int)$q->fetchColumn() === 0,
-			'a stale HarnessTest-named family row is reclaimed too', 'event ' . $event->key . ' survived');
+	if ($has_events) {
+		// One names a run with no lock file; the other names no run at all.
+		foreach (array($name_of_run('ReclaimProbe', $unknown), 'HarnessTest ReclaimProbe') as $name) {
+			$old = $make_stranded_event($name, $past_floor);
+			$young = $make_stranded_event($name);
+			harness_cleanup_stale_fixtures();
+			check(!$row_exists($old), $name . ': a row older than the floor is reclaimed', 'event ' . $old->key . ' survived');
+			check($row_exists($young), 'and a younger one is left alone');
+			$young->permanent_delete();
+		}
 	} else {
 		harness_skip('a stale HarnessTest-named family row is reclaimed too', 'event_manager not active here');
 	}
@@ -157,36 +232,78 @@ try {
 	section('A table with no birth column goes only while no other run is alive');
 
 	// The example is the email_lists plugin's campaign table.
-	if (class_exists('Email')) {
-		// An email has no creation time to age by, so its row cannot be judged
-		// stale by the floor; a live run might still be using it.
-		$stranded_email = new Email(NULL);
-		$stranded_email->set('eml_subject', 'HarnessTest ReclaimTimeless');
-		$stranded_email->set('eml_message_plain', 'body');
-		$stranded_email->set('eml_status', Email::EMAIL_CREATED);
-		$stranded_email->save();
-		$stranded_email->load();
-		$email_exists = function () use ($db, $stranded_email) {
-			$q = $db->prepare('SELECT count(*) FROM eml_emails WHERE eml_email_id = ?');
-			$q->execute(array($stranded_email->key));
-			return (int)$q->fetchColumn() === 1;
-		};
+	if ($has_emails) {
+		// An email has no creation time to age by, so a row that names no run
+		// cannot be judged stale by the floor; a live run might still be using it.
+		$timeless = $make_stranded_email('HarnessTest ReclaimTimeless');
+		$dead_email = $make_stranded_email($name_of_run('ReclaimTimeless', $dead));
 		$other = $other_token();
 		$lock_files[] = $live_dir . '/' . $other;
 		$fh = fopen($live_dir . '/' . $other, 'c');
 		check($fh && flock($fh, LOCK_EX | LOCK_NB), 'this suite holds a lock standing in for another live run');
 		$held[] = $fh;
 		harness_cleanup_stale_fixtures();
-		check($email_exists(), 'while another run is alive, the email is left alone');
+		check($row_exists($timeless), 'while another run is alive, the email that names no run is left alone');
+		check(!$row_exists($dead_email), 'a dead run\'s email is reclaimed all the same', 'email ' . $dead_email->key . ' survived');
 		flock($fh, LOCK_UN);
 		if (harness_other_run_live()) {
 			harness_skip('with no other run alive, the email is reclaimed', 'a real run is alive on this box right now');
 		} else {
 			harness_cleanup_stale_fixtures();
-			check(!$email_exists(), 'with no other run alive, the email is reclaimed', 'email ' . $stranded_email->key . ' survived');
+			check(!$row_exists($timeless), 'with no other run alive, the email is reclaimed', 'email ' . $timeless->key . ' survived');
 		}
 	} else {
 		harness_skip('a table with no birth column goes only while no other run is alive', 'the email_lists plugin is not active here');
+	}
+
+	// ------------------------------------------------------------------
+	section('A run alive in another copy of the tree');
+
+	check(in_array($own, harness_live_runs(), true), 'this run holds its lock in the database');
+	check((int)$db->query("SELECT count(*) FROM pg_locks WHERE pid = pg_backend_pid() AND locktype = 'advisory'
+		AND classid::bigint = (hashtext('harness_run')::bigint & 4294967295)")->fetchColumn() === 0,
+		'on a connection of its own, so a suite that ends the site\'s keeps it');
+	// Another connection holding a token with no lock file here is what such a run looks like.
+	$away = $other_token();
+	$elsewhere = $hold_in_database($away);
+	check(harness_run_token_state($away) === 'live' && harness_other_run_live(), 'its token reads as a live run');
+	$u = $make_stranded_user($away, $past_floor);
+	$named = $has_emails ? $make_stranded_email($name_of_run('ReclaimAway', $away)) : null;
+	$timeless = $has_emails ? $make_stranded_email('HarnessTest ReclaimTimeless') : null;
+	harness_cleanup_stale_fixtures();
+	check($user_exists($u->key), 'its user is left alone, past the floor as it is');
+	if ($has_emails) {
+		check($row_exists($named) && $row_exists($timeless), 'so are its email and one that names no run');
+	}
+	// A tree copied while that run was on brings its lock file along, which nobody holds here.
+	$lock_files[] = $live_dir . '/' . $away;
+	touch($live_dir . '/' . $away);
+	check(harness_run_token_state($away) === 'live', 'a copied lock file nobody holds does not make it dead');
+	harness_cleanup_stale_fixtures();
+	check($user_exists($u->key), 'nor does it cost the run its user');
+	unlink($live_dir . '/' . $away);
+	$let_go($elsewhere, $away);
+	check(harness_run_token_state($away) === 'unknown', 'once it has ended it is unknown here');
+	harness_cleanup_stale_fixtures();
+	check(!$user_exists($u->key), 'and its old user is reclaimed');
+
+	// ------------------------------------------------------------------
+	section('A row this run forgot is named when it finishes');
+
+	if ($has_events) {
+		$e = $make_stranded_event(harness_fixture_name('ReclaimForgotten'));
+		$h = &$GLOBALS['__harness'];
+		$before = $h['teardown_problems'] ?? array();
+		ob_start();
+		harness_name_own_leaks();
+		ob_end_clean();
+		$said = array_slice($h['teardown_problems'] ?? array(), count($before));
+		$h['teardown_problems'] = $before;
+		check($said === array("evt_events still holds '" . harness_fixture_name('ReclaimForgotten') . "'"),
+			'as a teardown problem, with its table and name', implode('; ', $said));
+		$e->permanent_delete();
+	} else {
+		harness_skip('a forgotten row is named', 'event_manager not active here');
 	}
 
 	// ------------------------------------------------------------------
@@ -206,7 +323,7 @@ try {
 	// Backstop only: if a check above failed, don't strand the props.
 	foreach ($held as $fh) { if ($fh) { fclose($fh); } }
 	foreach ($lock_files as $file) { @unlink($file); }
-	foreach (array_merge($stranded_users, array($event, $stranded_email)) as $leftover) {
+	foreach (array_merge($stranded_users, $stranded_rows) as $leftover) {
 		if ($leftover && $leftover->key) {
 			try { $leftover->permanent_delete(); } catch (\Throwable $e) { /* already gone */ }
 		}

@@ -47,6 +47,8 @@
  * amber state on the wizard is the right answer to a provider outage — not a
  * failed provision.
  *
+ * @version 1.20 - the alert emails are plain text whatever a name or a provider answer holds (EmailSender::sendText())
+ * @version 1.19 - no mail settings are pushed to a server a site copy keeps quiet
  * @version 1.18 - a finished hosted site whose sending domain is unverified is asked about every hour until it verifies
  *                 (cvp_mail_verified_time, cvp_mail_probed_time), and keeps its note meanwhile: the provider refuses
  *                 every message from an unverified domain, so the buyer's records are what lets the site send
@@ -539,6 +541,11 @@ class ProvisionHostedMail {
 			$this->note_transient($provision, 'This provision has no node to push mail settings to.');
 			return false;
 		}
+		// A server a site copy keeps quiet refuses them: nothing is minted, and
+		// no attempt counted, until it runs again.
+		if ($node->quiet_in_site_copy()) {
+			return false;
+		}
 		if (!JobCommandBuilder::has_primitive($node, self::JOB_TYPE)) {
 			$this->note_transient($provision,
 				'This site\'s agent does not offer the hosted_mail_settings primitive yet, so its mail '
@@ -809,7 +816,7 @@ class ProvisionHostedMail {
 			return;
 		}
 		try {
-			EmailSender::quickSend($to, $subject, $body);
+			EmailSender::sendText($to, $subject, $body);
 		} catch (\Throwable $e) {
 			error_log('ProvisionHostedMail: alert send failed: ' . $e->getMessage());
 		}

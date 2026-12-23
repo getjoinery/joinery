@@ -245,6 +245,16 @@ out="$(run units 2>&1)"; rc=$?
 chk "units with no data root: exit 0, says so, writes nothing" \
     "$rc|$(grep -c 'No data root here' <<< "$out")|$(ls "$T/root/etc/systemd/system" 2>/dev/null | wc -l)" "0|1|0"
 
+echo "=== create: an fstab that cannot be written stays whole, and nothing is made ==="
+# The copy stands on /dev/full, where every write finds no room.
+stub cp 'if [ -f "$GATE_T/disk_full" ]; then ln -s /dev/full "${@: -1}"; else exec /usr/bin/cp "$@"; fi'
+printf 'UUID=abc / ext4 defaults 0 1\n' > "$T/root/etc/fstab"; chmod 640 "$T/root/etc/fstab"; touch "$T/disk_full"
+out="$(run create 2>&1)"; rc=$?
+chk "refused and said; fstab as it was, no copy, record or image left, nothing mounted" \
+    "$rc|$(grep -c 'could not write /etc/fstab' <<< "$out")|$(grep -c 'the data root was not made' <<< "$out")|$(cat "$T/root/etc/fstab")|$(ls "$T/root/etc" | grep -c 'fstab.tmp')|$( [ -e "$T/root/etc/joinery/data_root" ] || [ -e "$T/root/srv/joinery.img" ] && echo left || echo none)|$(grep -c '^mount ' "$LOG")" \
+    "1|1|1|UUID=abc / ext4 defaults 0 1|0|none|0"
+rm -f "$T/disk_full"; : > "$LOG"
+
 echo "=== create: a file of the first size D7 gives ==="
 : > "$T/root/lib/systemd/system/php8.5-fpm.service"
 # The root view's stand-in: the folder the mount will hide at /srv/joinery.
@@ -263,6 +273,8 @@ chk "recorded: a file, at /srv/joinery.img" \
 chk "fstab: one line, loop, prjquota, nofail" \
     "$(grep -c '^/srv/joinery.img /srv/joinery xfs loop,prjquota,nofail 0 0$' "$T/root/etc/fstab")" "1"
 SD="$T/root/etc/systemd/system"
+chk "  the lines that were there stay, and the file's mode" \
+    "$(head -1 "$T/root/etc/fstab")|$(stat -c %a "$T/root/etc/fstab")" "UUID=abc / ext4 defaults 0 1|640"
 chk "the target requires the mount and wants direct I/O" \
     "$(grep -c '^Requires=srv-joinery.mount$' "$SD/joinery-data.target")|$(grep -c '^Wants=joinery-data-dio.service$' "$SD/joinery-data.target")" "1|1"
 chk "direct I/O on the loop device, before the target" \
@@ -1597,6 +1609,31 @@ mkdir -p "$R/run/joinery"; echo 'the escrow holder, https://holder.example, at 2
 cp "$T/bin/blkid" "$T/blkid.ok"
 stub blkid 'case "$*" in "-p -s TYPE -o value "*) echo xfs ;; *) exec "$GATE_T/blkid.ok" "$@" ;; esac'
 rm -f "$R/dev/mapper/joinery-data"; touch "$T/mounted"; : > "$LOG"
+# First with no room to write /etc/fstab: the mount is made from its line, so
+# it waits for the tick. The mounts here answer by that line, as real ones do.
+cp "$C" "$T/conf.decrypt"; cp "$T/bin/mount" "$T/mount.ok"; cp "$T/bin/systemctl" "$T/systemctl.ok"
+stub cp 'if [ -f "$GATE_T/disk_full" ]; then ln -s /dev/full "${@: -1}"; else exec /usr/bin/cp "$@"; fi'
+stub mount 'echo "mount $*" >> "$GATE_LOG"; grep -q "^[^#].* /srv/joinery " "$GATE_T/root/etc/fstab" || exit 1; touch "$GATE_T/mounted"'
+stub systemctl 'echo "systemctl $*" >> "$GATE_LOG"; if [ "$*" = "stop srv-joinery.mount" ]; then rm -f "$GATE_T/mounted"; fi
+if [ "$*" = "start joinery-data.target" ]; then grep -q "^[^#].* /srv/joinery " "$GATE_T/root/etc/fstab" || exit 1; touch "$GATE_T/mounted"; fi; exit 0'
+printf 'UUID=abc / ext4 defaults 0 1\n#/srv/joinery.img /srv/joinery xfs loop 0 0\n' > "$R/etc/fstab"; fstab_was="$(cat "$R/etc/fstab")"
+touch "$T/disk_full"
+out="$(run encrypt-resume 2>&1)"
+chk "no room for its fstab line: plain on record, fstab as it was, said, not mounted, and tried again every minute" \
+    "$(grep -c '^backing=file$' "$C")|$( [ "$(cat "$R/etc/fstab")" = "$fstab_was" ] && echo same)|$(grep -c 'could not write /etc/fstab' <<< "$out")|$( [ -e "$T/mounted" ] && echo mounted || echo not)|$(grep -c 'tried again every minute' <<< "$out")|$(grep -c 'decrypted, and mounted' <<< "$out")" "1|same|1|not|1|0"
+out="$(run tick 2>&1)"; out2="$(run tick 2>&1)"
+chk "the tick while there is still no room: fstab as it was, not mounted said once, and nothing of fstab" \
+    "$( [ "$(cat "$R/etc/fstab")" = "$fstab_was" ] && echo same)|$(grep -c 'did not mount when started' <<< "$out")|$(grep -c 'did not mount when started' <<< "$out2")|$(grep -c 'fstab' <<< "$out$out2")|$(ls "$R/etc" | grep -c 'fstab.tmp')" "same|1|0|0|0"
+rm -f "$T/disk_full"; : > "$LOG"
+out="$(run tick 2>&1)"
+chk "the tick once there is room: the line written beside the others, read by systemd, then mounted and the services started" \
+    "$(grep -c '^/srv/joinery.img /srv/joinery xfs loop,prjquota,nofail 0 0$' "$R/etc/fstab")|$(grep -c '^UUID=abc / ext4' "$R/etc/fstab")|$(grep -e daemon-reload -e '^systemctl start joinery-data.target' "$LOG" | head -2 | paste -sd,)|$( [ -e "$T/mounted" ] && echo mounted)|$(grep -c 'start --no-block default.target' "$LOG")" \
+    "1|1|systemctl daemon-reload,systemctl start joinery-data.target|mounted|1"
+: > "$LOG"; unmount; run tick >/dev/null 2>&1
+chk "a line that is there is left alone" "$(grep -c '/srv/joinery.img /srv/joinery xfs loop,prjquota' "$R/etc/fstab")|$(grep -c '^# joinery-data-root' "$R/etc/fstab")" "1|1"
+rm -f "$T/bin/cp"; cp "$T/mount.ok" "$T/bin/mount"; cp "$T/systemctl.ok" "$T/bin/systemctl"; cp "$T/conf.decrypt" "$C"
+mkdir -p "$R/run/joinery"; echo 'the escrow holder, https://holder.example, at 2026-10-14 17:31:22 UTC' > "$R/run/joinery/data-root.opened-by"
+rm -f "$R/dev/mapper/joinery-data" "$R/run/joinery/data-root.not-mounted"; touch "$T/mounted"; : > "$LOG"
 out="$(run encrypt-resume 2>&1)"; rc=$?
 chk "plain again, and the record of what opened the volume gone with the volume" \
     "$rc|$(grep -c '^backing=file$' "$C")|$(grep -c 'decrypted, and mounted as it was' <<< "$out")|$( [ -e "$R/run/joinery/data-root.opened-by" ] && echo kept || echo gone)" "0|1|1|gone"

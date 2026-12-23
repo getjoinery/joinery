@@ -24,6 +24,7 @@
  *
  * Run: php plugins/server_manager/tests/incident_analysis_test.php
  *
+ * @version 1.1 - its rows are named by harness_fixture_name(), so another run leaves them alone while this one lives
  * @version 1.0
  */
 
@@ -43,7 +44,7 @@ if (!IncidentAnalyst::available()) {
 }
 
 $node = new ManagedNode(NULL);
-$node->set('mgn_name', 'HarnessTest incident analysis');
+$node->set('mgn_name', harness_fixture_name('incident analysis'));
 $node->set('mgn_slug', 'harnesstest-ana-' . bin2hex(random_bytes(3)));
 $node->set('mgn_host', '192.0.2.45');
 $node->set('mgn_ssh_user', 'root');

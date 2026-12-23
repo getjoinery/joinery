@@ -23,6 +23,9 @@
  * still answers with its placeholder, as the certificate incident's evidence
  * (mgn_cert_problem). See check_cert_expiry().
  *
+ * @version 2.24 - the certificate of a node reached by an IPv6 address is read, so its expiry is watched
+ * @version 2.23 - a site waiting for its buyer's address record is not probed: the error a probe stored while the name
+ *                led nowhere opened a monitoring incident for the minutes between the record and the next probe
  * @version 2.22 - text is cut between characters, never inside one: the database refuses half a character, and the save recording a failure failed itself.
  * @version 2.21 - a first failing probe is confirmed CONFIRM_SECONDS later instead of a whole interval later, and a
  *                 site just gone down is probed every pass for DOWN_RECHECK_SECONDS, so going down and coming
@@ -148,6 +151,10 @@ class RunNodeUptimeChecks implements ScheduledTaskInterface {
 			if (!$node->is_operational()) {
 				continue;
 			}
+			if (self::leave_waiting_site($node)) {
+				$skipped++;
+				continue;
+			}
 			// Whether this node can be probed at all depends on its check type,
 			// so ask the shared evaluator rather than assuming a site URL.
 			$target = NodeMonitorHealth::describe_target($node);
@@ -230,6 +237,35 @@ class RunNodeUptimeChecks implements ScheduledTaskInterface {
 			$message .= ' Notes: ' . implode(' | ', array_slice($errors, 0, 5));
 		}
 		return ['status' => 'success', 'message' => $message];
+	}
+
+	/** What a probe stores about the site it asked, beside the count of failures in a row. */
+	const PROBE_FACTS = array('mgn_uptime_last_check', 'mgn_uptime_last_conclusive', 'mgn_uptime_last_error',
+		'mgn_uptime_last_status', 'mgn_uptime_locked_since', 'mgn_uptime_down_since', 'mgn_uptime_down_reason',
+		'mgn_uptime_down_answered');
+
+	/**
+	 * Whether a site waits for its buyer's address record
+	 * (NodeMonitorHealth::awaiting_buyer_address()), so it is not probed: its
+	 * name leads nowhere, or to whatever the buyer had before. Everything an
+	 * earlier probe stored is about that other machine, so all of it is
+	 * cleared: a site called down would stay so for the whole wait, and the
+	 * moment the wait ends an old error or check would read as a fault.
+	 */
+	public static function leave_waiting_site(ManagedNode $node): bool {
+		if (!NodeMonitorHealth::awaiting_buyer_address($node)) {
+			return false;
+		}
+		$stored = (int)$node->get('mgn_uptime_consecutive_failures') !== 0;
+		foreach (self::PROBE_FACTS as $fact) {
+			$stored = $stored || $node->get($fact) !== null;
+			$node->set($fact, null);
+		}
+		if ($stored) {
+			$node->set('mgn_uptime_consecutive_failures', 0);
+			$node->save();
+		}
+		return true;
 	}
 
 	/**
@@ -861,13 +897,13 @@ class RunNodeUptimeChecks implements ScheduledTaskInterface {
 	}
 
 	/**
-	 * Read the peer certificate served at $ip:443 for SNI $sni, or null on a
+	 * Read the peer certificate served at $ip:$port for SNI $sni, or null on a
 	 * connection/handshake failure. Validity is deliberately NOT verified — we
 	 * must be able to read the notAfter of an expired or near-expiry cert.
 	 *
 	 * @return array|null Parsed cert (openssl_x509_parse shape) or null.
 	 */
-	private function fetch_peer_cert(string $ip, string $sni) {
+	private function fetch_peer_cert(string $ip, string $sni, int $port = 443) {
 		$ctx = stream_context_create(['ssl' => [
 			'capture_peer_cert' => true,
 			'verify_peer'       => false,
@@ -877,7 +913,7 @@ class RunNodeUptimeChecks implements ScheduledTaskInterface {
 		]]);
 		$errno = 0; $errstr = '';
 		$client = @stream_socket_client(
-			'ssl://' . $ip . ':443',
+			'ssl://' . IpAddress::inUrl($ip) . ':' . $port,
 			$errno, $errstr, self::TIMEOUT_SECONDS,
 			STREAM_CLIENT_CONNECT, $ctx
 		);

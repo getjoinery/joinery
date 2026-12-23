@@ -7,6 +7,7 @@ $page_vars = process_logic(event_logic(array_merge($_GET, $_POST, $params ?? [])
 $event           = $page_vars['event'];
 $is_virtual_event = !empty($page_vars['is_virtual']);
 $settings        = Globalvars::get_instance();
+$event_tier_access = $page_vars['tier_access'];
 
 $evt_get = function($field) use ($event, $is_virtual_event) {
     if ($is_virtual_event) {
@@ -21,7 +22,7 @@ $page_options = [
     'title'            => $evt_get('evt_name'),
     'og_type'          => 'article',
     'entity_type'      => 'event',
-    'entity_body_html' => $evt_get('evt_description'),
+    'entity_body_html' => $event_tier_access['allowed'] ? $evt_get('evt_description') : null,
 ];
 if ($evt_get('evt_short_description')) {
     $page_options['meta_description'] = $evt_get('evt_short_description');
@@ -129,9 +130,6 @@ $page->public_header($page_options);
                         ?>
 
                         <!-- Event Description -->
-                        <?php
-                        $event_tier_access = !$is_virtual_event ? $event->authenticate_tier($page_vars['session']) : ['allowed' => true];
-                        ?>
                         <div class="bg-white rounded-4 shadow-sm p-4 mb-4">
                             <h3 class="mb-3">Description</h3>
                             <div class="entry-content">
@@ -166,7 +164,7 @@ $page->public_header($page_options);
 
                         <?php foreach ($page_vars['register_urls'] as $register_url): ?>
                         <div class="d-grid mb-2">
-                            <a href="<?php echo $register_url['link']; ?>" class="btn btn-primary"><?php echo $register_url['label']; ?></a>
+                            <a href="<?php echo htmlspecialchars((string)$register_url['link'], ENT_QUOTES, 'UTF-8'); ?>" class="btn btn-primary"><?php echo htmlspecialchars((string)$register_url['label'], ENT_QUOTES, 'UTF-8'); ?></a>
                         </div>
                         <?php endforeach; ?>
 

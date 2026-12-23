@@ -1040,6 +1040,9 @@
 			} else {
 				echo "✓ Themes synced: " . implode(", ", $theme_parts) . "<br>\n";
 			}
+			foreach (($theme_sync_result['components']['failed'] ?? []) as $refused_type => $why) {
+				echo "WARNING: component type " . htmlspecialchars($refused_type . ' not registered: ' . $why) . "<br>\n";
+			}
 
 			$plugin_manager = PluginManager::getInstance();
 			$plugin_sync_result = $plugin_manager->sync(array('judge_found' => true));

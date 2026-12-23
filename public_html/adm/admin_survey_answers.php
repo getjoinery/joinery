@@ -50,7 +50,7 @@
 		array_push($rowvalues, $user->display_name());
 		array_push($rowvalues, $answer->get('sva_answer'));
 
-		array_push($rowvalues, LibraryFunctions::convert_time($answer->get('svy_create_time'), "UTC", $session->get_timezone(), 'M j, Y'));
+		array_push($rowvalues, LibraryFunctions::convert_time($answer->get('sva_create_time'), "UTC", $session->get_timezone(), 'M j, Y'));
 
 		$page->disprow($rowvalues);
 	}

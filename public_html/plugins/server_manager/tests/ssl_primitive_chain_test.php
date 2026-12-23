@@ -340,4 +340,14 @@ check(ProvisionPendingSsl::certificate_give_up_due([$place('failed'), $place('fa
 	'time spent waiting on routing does not burn the certificate window',
 	'a domain parked at Cloudflare for days must get a full window once it repoints');
 
+$ended = function (array $job) { return array('mjb_parameters' => json_encode([ProvisionPendingSsl::ATTEMPTS_END => true])) + $job; };
+check(ProvisionPendingSsl::certificate_give_up_due([$cert(400000), $ended($cert(300000)), $cert(3600)], $now) === false,
+	'tried again after a give-up, or by a person: 16 hours of its own, not one try');
+check(ProvisionPendingSsl::certificate_give_up_due([$ended($cert(300000)), $cert(57601), $cert(60)], $now) === true,
+	'and those run out too');
+check(ProvisionPendingSsl::certificate_give_up_due([$cert(400000), $ended($cert(60))], $now) === false,
+	'the attempt that ended the run is not the first of the next');
+check(ProvisionPendingSsl::certificate_give_up_due([$cert(999999, 'completed', $issued_http), $ended($cert(300000)), $cert(57601)], $now) === true,
+	'a certificate from before does not keep a later run going for ever');
+
 harness_finish();

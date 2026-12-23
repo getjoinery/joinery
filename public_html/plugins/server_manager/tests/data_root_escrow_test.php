@@ -41,11 +41,14 @@ $made_escrows = array();
 $made_nodes = array();
 $host = 'dev.getjoinery.com';
 
-// Debris from a run killed before its teardown: the test node, and the rows
-// its machines left under their own names.
-$debris_nodes = $db->query("SELECT mgn_managed_node_id FROM mgn_managed_nodes WHERE mgn_slug LIKE 'escrowtest-%'")->fetchAll(PDO::FETCH_COLUMN);
+// Debris from a run killed before its teardown: its test nodes, never those of
+// a run still alive, and the rows its machines left under their own names.
+$debris_nodes = array();
+foreach ($db->query("SELECT mgn_managed_node_id, mgn_name FROM mgn_managed_nodes WHERE mgn_slug LIKE 'escrowtest-%'")->fetchAll(PDO::FETCH_KEY_PAIR) as $id => $name) {
+	if (!harness_run_token_live(harness_fixture_name_token($name))) $debris_nodes[] = $id;
+}
 $db->exec("DELETE FROM dre_data_root_escrows WHERE dre_mgn_managed_node_id IS NULL
-	AND dre_hostname IN ('escrow-test', 'gated', 'HarnessTest escrow node')");
+	AND dre_hostname IN ('escrow-test', 'gated')");
 
 // Teardown runs at finish and after a fatal error alike.
 harness_defer(function () use ($db, &$made_escrows, &$made_nodes, $debris_nodes) {
@@ -306,7 +309,7 @@ check(EscrowHolderBackup::decide($at(900), $at(700), array('start' => $at(5000),
 
 section('This plane\'s own node vouching (enrolment after the join)');
 $node = new ManagedNode(NULL);
-$node->set('mgn_name', 'HarnessTest escrow node');
+$node->set('mgn_name', harness_fixture_name('escrow node'));
 $node->set('mgn_slug', 'escrowtest-' . bin2hex(random_bytes(3)));
 $node->set('mgn_host', '127.0.0.1');
 $node->set('mgn_uptime_enabled', false);
@@ -329,7 +332,7 @@ $brow = escrow_row($b);
 check(($vouched['data']['status'] ?? '') === 'enrolled' && strlen((string)base64_decode((string)($vouched['data']['secret'] ?? ''), true)) === 32
 	&& (int)$brow->get('dre_mgn_managed_node_id') === (int)$node->key,
 	'Signed by its node\'s key for this holder: the secret at once, and the row is that node\'s');
-check((string)$brow->get('dre_hostname') === 'HarnessTest escrow node',
+check((string)$brow->get('dre_hostname') === harness_fixture_name('escrow node'),
 	'and it is named by its node, not by the hostname its image was born with (B21)', (string)$brow->get('dre_hostname'));
 
 section('An IP swap this holder made moves the node\'s addresses (IpSwapMove)');
@@ -370,7 +373,7 @@ check(DataRootEscrowSync::should_enrol($node, $crow, $enc) && $mid_run === array
 // An older agent's dormant copy refuses an enrolment until it takes over its
 // source's node: it is known, and asked nothing.
 $dnode = new ManagedNode(NULL);
-$dnode->set('mgn_name', 'HarnessTest escrow copy');
+$dnode->set('mgn_name', harness_fixture_name('escrow copy'));
 $dnode->set('mgn_slug', 'escrowtest-' . bin2hex(random_bytes(3)));
 $dnode->set('mgn_host', '127.0.0.1');
 $dnode->set('mgn_uptime_enabled', false);
@@ -408,7 +411,7 @@ check($enrols($dnode) === 2, 'one that succeeded, with this machine still not en
 // B58: a dormant copy whose agent takes the escrow words on a quiet site is
 // enrolled before its switch-over, whose address swap restarts it.
 $enode = new ManagedNode(NULL);
-$enode->set('mgn_name', 'HarnessTest escrow copy 2');
+$enode->set('mgn_name', harness_fixture_name('escrow copy 2'));
 $enode->set('mgn_slug', 'escrowtest-' . bin2hex(random_bytes(3)));
 $enode->set('mgn_host', '127.0.0.1');
 $enode->set('mgn_uptime_enabled', false);
@@ -450,7 +453,7 @@ check($recent->invoke(null, $node, $key_a) && !$recent->invoke(null, $node, $key
 // key (found in the site copy final test's C3); one that says so, or an older
 // report that does not say, is not.
 $onode = new ManagedNode(NULL);
-$onode->set('mgn_name', 'HarnessTest escrow ours');
+$onode->set('mgn_name', harness_fixture_name('escrow ours'));
 $onode->set('mgn_slug', 'escrowtest-' . bin2hex(random_bytes(3)));
 $onode->set('mgn_host', '127.0.0.1');
 $onode->set('mgn_uptime_enabled', false);

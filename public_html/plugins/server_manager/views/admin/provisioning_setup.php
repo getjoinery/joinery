@@ -16,6 +16,7 @@
  *   Domains      domain registration
  *   Cleanup      the test-account cleanup
  *
+ * @version 2.13 - the days of grace and of kept backups named here are the ones in force, a blank box included
  * @version 2.12 - the Hosted tier asks where test sites' mail goes
  * @version 2.11 - the webhook secret's help says every customer subaccount gets its own webhook carrying it
  * @version 2.10 - the webhook secret help names the webhook's URL; the
@@ -501,10 +502,10 @@ product simply cannot be fulfilled — the bring-your-own-cloud product is unaff
 	<tr>
 		<th>If a payment fails</th>
 		<td>
-			<?= (int)$hosted['grace_days'] ?> days of grace, then the instance is
+			<?= HostedTrialSignals::grace_days() ?> days of grace, then the instance is
 			<em>shut down</em> and a deletion task is raised for a person — this platform never
 			deletes a cloud instance itself. The backups are kept
-			<?= (int)$hosted['shelf_days'] ?> days from the failed payment.
+			<?= HostedTrialSignals::shelf_days() ?> days from the failed payment.
 		</td>
 	</tr>
 </table>
@@ -547,9 +548,9 @@ $fw_hosted->textinput('trial_days', 'Free trial length (days, 0 for none)',
 	['value' => $hosted['trial_days'],
 	 'helptext' => 'Zero means hosting is billed from checkout and a new site opens as subscribed. Otherwise it must match the trial period on the product, and it is what a new site counts down to before its subscription has told us a date.']);
 $fw_hosted->textinput('grace_days', 'Grace after a failed payment (days)',
-	['value' => $hosted['grace_days']]);
+	['value' => $hosted['grace_days'], 'helptext' => 'Blank means 30.']);
 $fw_hosted->textinput('shelf_days', 'Backup storage kept after non-payment (days)',
-	['value' => $hosted['shelf_days']]);
+	['value' => $hosted['shelf_days'], 'helptext' => 'Blank means 90.']);
 $fw_hosted->textinput('manage_url', 'Where customers manage their hosting',
 	['value' => $hosted['manage_url'],
 	 'helptext' => 'The https address of the buyer\'s sites page on the store, pushed to each hosted '
@@ -604,7 +605,7 @@ site — domain included — on the configure page before paying.</p>
 		<td>
 			<?php if ($question['attached_products']): ?>
 				<?php foreach ($question['attached_products'] as $pid => $pname): ?>
-					<a href="/admin/admin_product_edit?pro_product_id=<?= (int)$pid ?>"><?= htmlspecialchars($pname) ?></a>&nbsp;
+					<a href="/plugins/store/admin/admin_product_edit?pro_product_id=<?= (int)$pid ?>"><?= htmlspecialchars($pname) ?></a>&nbsp;
 				<?php endforeach; ?>
 			<?php else: ?>
 				<span class="badge bg-warning">None attached</span>

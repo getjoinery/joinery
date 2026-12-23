@@ -40,6 +40,7 @@
  * hash of the manifest body answers "has the content changed" directly, with
  * nothing to keep in step.
  *
+ * @version 1.53 - carries multi_tenant_host.sh, whose refresh host_housekeeping.sh runs on a multi-tenant host
  * @version 1.52 - carries render_vhost.sh and the proxy templates: a container host keeps its sites' proxy vhosts current
  * @version 1.51 - carries php_sandbox.sh, the script of the two PHP fence words of agent 1.155.0
  * @version 1.50 - carries top_processes.sh, the machine word of agent 1.153.0
@@ -259,6 +260,10 @@ class SupportBundlePublisher {
 		// top_processes (agent 1.153.0): what is using the machine's processor
 		// and memory, and what its kernel killed for memory. Sources nothing.
 		'maintenance_scripts/sysadmin_tools/top_processes.sh',
+		// host_housekeeping.sh runs its refresh, which keeps a multi-tenant
+		// host's walls and update settings at this release's. Reads
+		// _kernel_settings.sh beside it, for its check only.
+		'maintenance_scripts/install_tools/multi_tenant_host.sh',
 		// php_sandbox_status (agent 1.155.0): the state of the PHP fence.
 		// Reads only, and sources nothing.
 		'maintenance_scripts/sysadmin_tools/php_sandbox.sh',

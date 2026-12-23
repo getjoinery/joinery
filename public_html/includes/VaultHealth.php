@@ -24,6 +24,8 @@
  * so tests/vault/vault_health_test.php can hand it a fixture and cover every
  * branch on any box.
  *
+ * @version 1.27 - the unsigned row names only packages whose files are on disk, not an uninstalled plugin's record
+ * @version 1.26 - the converger row is unmet while the site's permissions sweep keeps failing (HostConvergerNotice)
  * @version 1.25 - a plain swap's reason names host_swap.sh switching it off and how to keep disk swap (encrypt it)
  * @version 1.24 - the swap rule judges a row as zram or dm-crypt only as a block device (Type partition)
  *                sysfs has, and zram only with no backing device; a container finds the host's zram in
@@ -274,6 +276,9 @@ class VaultHealth {
 	 * that is what the operator chose when they applied it
 	 * (specs/style_themes.md).
 	 *
+	 * Nor is one whose files are gone, such as the record an uninstall leaves:
+	 * there is no code of it here.
+	 *
 	 * @param array|null $unsigned Injected for tests: ['plugins' => [...names], 'themes' => [...names]]
 	 */
 	public static function checkUnsignedExtensions(?array $unsigned = null): array {
@@ -289,11 +294,12 @@ class VaultHealth {
 				// theme carries it.
 				foreach (array('unsigned', 'unlogged', 'sandboxed', AbstractExtensionManager::TRUST_FOUND) as $trust) {
 					foreach (new MultiPlugin(['plg_trust' => $trust]) as $p) {
+						if (!is_dir(PathHelper::getAbsolutePath('plugins/' . $p->get('plg_name')))) { continue; }
 						$unsigned['plugins'][] = (string)$p->get('plg_name');
 					}
 					if ($trust === 'sandboxed') { continue; }
 					foreach (new MultiTheme(['thm_trust' => $trust]) as $t) {
-						if ($t->is_style()) { continue; }
+						if ($t->is_style() || !is_dir(PathHelper::getAbsolutePath('theme/' . $t->get('thm_name')))) { continue; }
 						$unsigned['themes'][] = (string)$t->get('thm_name');
 					}
 				}
@@ -401,6 +407,10 @@ class VaultHealth {
 		if ($run === 'stale') {
 			return ['key' => $key, 'label' => $label, 'state' => 'unmet',
 				'reason' => 'The host converger last ran ' . gmdate('Y-m-d H:i', $facts['last_run']) . ' UTC, over a day ago. On the host: ' . HostConvergerNotice::installCommand()];
+		}
+		if (HostConvergerNotice::permissionsFailing($facts['permissions_failed_since'] ?? null, $now)) {
+			return ['key' => $key, 'label' => $label, 'state' => 'unmet',
+				'reason' => HostConvergerNotice::permissionsFailedAdvice((int)$facts['permissions_failed_since'])];
 		}
 		if ($facts['outcome'] === 'installer-failed' || $facts['outcome'] === 'installer-refused') {
 			return ['key' => $key, 'label' => $label, 'state' => 'unmet',

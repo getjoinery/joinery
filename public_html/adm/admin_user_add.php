@@ -81,8 +81,8 @@ $session = SessionControl::get_instance();
 		'validation' => ['required' => true]
 	]);
 
-	$optionvals = Address::get_timezone_drop_array();
 	$default_timezone = $settings->get_setting('default_timezone');
+	$optionvals = Address::get_timezone_drop_array($default_timezone);
 	$formwriter->dropinput('usr_timezone', 'Time Zone', [
 		'options' => $optionvals,
 		'value' => $default_timezone

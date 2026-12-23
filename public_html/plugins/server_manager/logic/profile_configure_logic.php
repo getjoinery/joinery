@@ -21,6 +21,7 @@
  * before the buyer confirms. Delete removes a draft; a paid site is never
  * deletable here.
  *
+ * @version 1.9 - the bundle's box stays unticked when a refused save is drawn again
  * @version 1.8 - a setup only partly in the cart is dropped and offered for payment again (ManagedSiteDraft::in_cart_whole)
  * @version 1.7 - who the site is for: the licences on sale and the unused ones the buyer holds, and the summary's licence
  * @version 1.6 - an own-Linode summary offers payment straight away; the Linode connection comes after payment
@@ -114,6 +115,8 @@ function profile_configure_logic(array $input): LogicResult {
 				$values[$field] = (string)$input[$field];
 			}
 		}
+		// An unticked box is not posted, so its absence is the answer.
+		$values['with_services'] = empty($input['with_services']) ? '' : '1';
 		foreach (array_keys(ManagedDomainIntake::CONTACT_FIELDS) as $field) {
 			if (array_key_exists($field, $input)) {
 				$values[$field] = (string)$input[$field];

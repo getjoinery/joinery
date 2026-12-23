@@ -3,6 +3,7 @@
  * InboundEmailLog - Records all inbound email transactions.
  * Also used for rate limiting by counting recent entries.
  *
+ * @version 2.2 - clearSealedContent(): a mailbox that seals keeps no subject or sender's name on lines from before
  * @version 2.1 - every text column is cut between characters and made UTF-8 (DocumentText::clip, B66)
  * @version 2.0 - STATUS_HANDLER: the outcome of handing a stored message to a plugin handler
  * @version 1.9 - STATUS_UNCONFIRMED; iel_relay_spool_id marks the relay spool entry a line
@@ -136,6 +137,43 @@ class InboundEmailLog extends SystemBase {
 		}
 		$log->save();
 		return $log;
+	}
+
+	/**
+	 * Take out of the log what it may not hold for a mailbox that seals: the
+	 * subject, and the sender's name beside their address. A line written from
+	 * then on never has them (InboundEmailRouter::logSubjectFor(), logFromFor());
+	 * this is for the lines from before, and a raise calls it. One domain, one
+	 * mailbox of it, or ($domain_id null) every one. Only of mailboxes that seal
+	 * now, and, for lines of no mailbox, of domains that do. Returns the lines changed.
+	 */
+	static function clearSealedContent(?int $domain_id = null, int $alias_id = 0): int {
+		$db = DbConnector::get_instance()->get_db_link();
+		$sealing = "('" . InboundEmailDomain::LEVEL_PRIVATE . "', '" . InboundEmailDomain::LEVEL_FORTRESS . "')";
+		// The address alone: what the last <...> holds, else the first word that is one.
+		$address = "COALESCE(substring(l.iel_from_address from '.*<([^<>[:space:]]+@[^<>[:space:]]+)>'), "
+			. "substring(l.iel_from_address from '[^][:space:]<>()\",;:[]+@[^][:space:]<>()\",;:[]+'), '')";
+		$cleared = 0;
+		foreach (array(
+			'l.iel_iea_inbound_email_alias_id IN (SELECT a.iea_inbound_email_alias_id FROM iea_inbound_email_aliases a
+				JOIN ied_inbound_email_domains d ON d.ied_inbound_email_domain_id = a.iea_ied_inbound_email_domain_id
+				WHERE ' . InboundEmailAlias::effectiveLevelSql('a', 'd') . ' IN ' . $sealing
+				. ($domain_id !== null ? ' AND d.ied_inbound_email_domain_id = ' . $domain_id : '')
+				. ($alias_id > 0 ? ' AND a.iea_inbound_email_alias_id = ' . $alias_id : '') . ')',
+			// Lines of no mailbox (a rejection, the catch-all) go by the domain, which one mailbox's level says
+			// nothing of. A filed report is a machine's, and names no one.
+			$alias_id > 0 ? null : "l.iel_status <> '" . self::STATUS_REPORT_FILED . "' AND " . 'l.iel_iea_inbound_email_alias_id IS NULL AND l.iel_ied_inbound_email_domain_id IN (
+				SELECT d.ied_inbound_email_domain_id FROM ied_inbound_email_domains d
+				LEFT JOIN iea_inbound_email_aliases a ON false
+				WHERE ' . InboundEmailAlias::effectiveLevelSql('a', 'd') . ' IN ' . $sealing
+				. ($domain_id !== null ? ' AND d.ied_inbound_email_domain_id = ' . $domain_id : '') . ')',
+		) as $lines) {
+			if ($lines !== null) {
+				$cleared += (int)$db->exec("UPDATE iel_inbound_email_logs l SET iel_subject = NULL, iel_from_address = $address
+					WHERE $lines AND (COALESCE(l.iel_subject, '') <> '' OR COALESCE(l.iel_from_address, '') <> $address)");
+			}
+		}
+		return $cleared;
 	}
 }
 

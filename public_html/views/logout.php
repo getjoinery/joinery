@@ -6,6 +6,7 @@
 	$settings = Globalvars::get_instance();
 	$session = SessionControl::get_instance();
 	$session->logout();
+	$site_name = trim((string)$settings->get_setting('site_name'));
 
 	$page = new PublicPage();
 	$page->public_header(array(
@@ -29,9 +30,9 @@
 						<div class="text-center">
 							<a href="/">
 								<?php if($settings->get_setting('logo_link')){ ?>
-									<img src="<?php echo $settings->get_setting('logo_link'); ?>" alt="<?php echo $settings->get_setting('site_name'); ?>" class="jy-logout-logo">
-								<?php } else { ?>
-									<h2><?php echo $settings->get_setting('site_name'); ?></h2>
+									<img src="<?php echo $settings->get_setting('logo_link'); ?>" alt="<?php echo htmlspecialchars($site_name, ENT_QUOTES, 'UTF-8'); ?>" class="jy-logout-logo">
+								<?php } elseif ($site_name !== '') { ?>
+									<h2><?php echo htmlspecialchars($site_name, ENT_QUOTES, 'UTF-8'); ?></h2>
 								<?php } ?>
 							</a>
 						</div>
@@ -48,7 +49,7 @@
 						</div>
 
 						<div class="text-center text-muted mt-3">
-							<small>Copyrights &copy; All Rights Reserved by <?php echo $settings->get_setting('site_name'); ?>.</small>
+							<small>&copy; <?php echo date('Y') . htmlspecialchars(rtrim(' ' . $site_name), ENT_QUOTES, 'UTF-8'); ?>. All rights reserved.</small>
 						</div>
 
 					</div>

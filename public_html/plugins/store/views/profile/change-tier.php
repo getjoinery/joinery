@@ -11,6 +11,7 @@ $page->public_header([
 ]);
 
 $formwriter = $page->getFormWriter('tier_form');
+$currency = Globalvars::get_instance()->get_setting('site_currency');
 ?>
 <div class="jy-ui">
 <section class="jy-content-section">
@@ -109,7 +110,7 @@ $formwriter = $page->getFormWriter('tier_form');
                             <p class="jy-tier-product-name"><?php echo htmlspecialchars($product['name']); ?></p>
                             <?php if ($product['price'] > 0): ?>
                             <p class="jy-tier-price">
-                                $<?php echo number_format($product['price'], 2); ?>
+                                <?php echo CurrencyHelper::money($product['price'], $currency); ?>
                                 <?php if ($product['period']): ?>
                                 <span class="muted text-sm jy-tier-period">/<?php echo htmlspecialchars($product['period']); ?></span>
                                 <?php endif; ?>
@@ -134,7 +135,8 @@ $formwriter = $page->getFormWriter('tier_form');
                         <?php if (count($tier_data['products']) == 1): ?>
                             <?php $formwriter->begin_form(); ?>
                             <input type="hidden" name="action" value="<?php echo htmlspecialchars($tier_data['action_type']); ?>">
-                            <input type="hidden" name="product_id" value="<?php echo $tier_data['products'][0]['id']; ?>">
+                            <input type="hidden" name="product_id" value="<?php echo (int)$tier_data['products'][0]['id']; ?>">
+                            <input type="hidden" name="product_version_id" value="<?php echo (int)$tier_data['products'][0]['version_id']; ?>">
                             <button type="submit" class="btn btn-primary btn-block">
                                 <?php echo htmlspecialchars($tier_data['button_text']); ?>
                             </button>
@@ -143,12 +145,12 @@ $formwriter = $page->getFormWriter('tier_form');
                             <?php $formwriter->begin_form(); ?>
                             <input type="hidden" name="action" value="<?php echo htmlspecialchars($tier_data['action_type']); ?>">
                             <div class="form-group">
-                                <select name="product_id" class="form-control">
+                                <select name="product_version_id" class="form-control">
                                     <option value="">Select a product</option>
                                     <?php foreach ($tier_data['products'] as $product): ?>
-                                    <option value="<?php echo $product['id']; ?>">
+                                    <option value="<?php echo (int)$product['version_id']; ?>">
                                         <?php echo htmlspecialchars($product['name']); ?> —
-                                        $<?php echo number_format($product['price'], 2); ?>
+                                        <?php echo CurrencyHelper::money($product['price'], $currency); ?>
                                         <?php if ($product['period']): ?>/<?php echo htmlspecialchars($product['period']); ?><?php endif; ?>
                                     </option>
                                     <?php endforeach; ?>
@@ -172,7 +174,7 @@ $formwriter = $page->getFormWriter('tier_form');
         <div class="text-center">
             <?php $formwriter->begin_form(); ?>
             <input type="hidden" name="action" value="cancel">
-            <button type="button" class="btn btn-danger" data-jy-confirm="Are you sure you want to cancel your subscription?" data-jy-submit="" data-jy-submit-self>
+            <button type="button" class="btn btn-danger" data-jy-confirm="<?php echo htmlspecialchars($page_vars['cancel_confirm_text'], ENT_QUOTES); ?>" data-jy-submit="" data-jy-submit-self>
                 <?php echo htmlspecialchars($page_vars['cancel_button_text']); ?>
             </button>
             <?php $formwriter->end_form(); ?>

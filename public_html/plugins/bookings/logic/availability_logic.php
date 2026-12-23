@@ -6,7 +6,8 @@
  *
  * One schedule per subject. Saving rewrites the whole window/override set from
  * the posted rows (soft-deleting the old set), which keeps the editor stateless
- * and avoids per-row id bookkeeping in the form.
+ * and avoids per-row id bookkeeping in the form. A form with anything wrong in
+ * it stores nothing.
  */
 function availability_logic(array $input): LogicResult {
 
@@ -45,84 +46,50 @@ function availability_logic(array $input): LogicResult {
     $page_vars['errors'] = array();
 
     if (isset($_POST['save_availability'])) {
-        if (!$schedule->key) {
-            $schedule = Schedule::get_or_create_for_subject($subject);
-            $page_vars['schedule'] = $schedule;
-        }
-        // --- timezone ---
+        // Everything posted is read and checked before anything is stored: a
+        // refused form leaves the hours a host already has as they are.
         $timezone = LibraryFunctions::fetch_variable_local($input, 'sch_timezone', $schedule->get('sch_timezone'), '', '', 'safemode', NULL);
-        if (in_array($timezone, DateTimeZone::listIdentifiers(), true)) {
+        $timezone = LibraryFunctions::time_zone_name($timezone);
+        if ($timezone !== '') {
             $schedule->set('sch_timezone', $timezone);
-            $schedule->save();
+        }
+        $windows = availability_posted_windows($input, $page_vars['errors']);
+        $overrides = availability_posted_overrides($input, $page_vars['errors']);
+
+        if ($page_vars['errors']) {
+            // The form comes back as it was filled in.
+            $page_vars['windows'] = $windows;
+            $page_vars['overrides'] = $overrides;
+            $page_vars['saved'] = false;
+            return LogicResult::render($page_vars);
         }
 
-        // --- weekly windows: rewrite the whole set ---
-        $days   = isset($input['win_day'])   && is_array($input['win_day'])   ? $input['win_day']   : array();
-        $starts = isset($input['win_start']) && is_array($input['win_start']) ? $input['win_start'] : array();
-        $ends   = isset($input['win_end'])   && is_array($input['win_end'])   ? $input['win_end']   : array();
-
-        $existing = new MultiScheduleWindow(['schedule_id' => $schedule->key, 'deleted' => false]);
-        $existing->load();
-        foreach ($existing as $row) {
-            $row->soft_delete();
-        }
-        foreach ($days as $i => $dow) {
-            $start = isset($starts[$i]) ? trim($starts[$i]) : '';
-            $end   = isset($ends[$i]) ? trim($ends[$i]) : '';
-            if ($dow === '' || $start === '' || $end === '') {
-                continue;
-            }
-            if ($end <= $start) {
-                $page_vars['errors'][] = "A window's end time must be after its start time.";
-                continue;
-            }
-            $win = new ScheduleWindow(NULL);
-            $win->set('scw_sch_schedule_id', $schedule->key);
-            $win->set('scw_day_of_week', (int)$dow);
-            $win->set('scw_start_time', $start);
-            $win->set('scw_end_time', $end);
-            $win->save();
-        }
-
-        // --- date overrides: rewrite the whole set ---
-        $o_dates  = isset($input['ovr_date'])        && is_array($input['ovr_date'])        ? $input['ovr_date']        : array();
-        $o_unavail= isset($input['ovr_unavailable']) && is_array($input['ovr_unavailable']) ? $input['ovr_unavailable'] : array();
-        $o_starts = isset($input['ovr_start'])       && is_array($input['ovr_start'])       ? $input['ovr_start']       : array();
-        $o_ends   = isset($input['ovr_end'])         && is_array($input['ovr_end'])         ? $input['ovr_end']         : array();
-
-        $existing_o = new MultiScheduleOverride(['schedule_id' => $schedule->key, 'deleted' => false]);
-        $existing_o->load();
-        foreach ($existing_o as $row) {
-            $row->soft_delete();
-        }
-        foreach ($o_dates as $i => $date) {
-            $date = trim($date);
-            if ($date === '' || !preg_match('/^\d{4}-\d{2}-\d{2}$/', $date)) {
-                continue;
-            }
-            $unavailable = !empty($o_unavail[$i]);
-            $ov = new ScheduleOverride(NULL);
-            $ov->set('sco_sch_schedule_id', $schedule->key);
-            $ov->set('sco_date', $date);
-            if ($unavailable) {
-                $ov->set('sco_start_time', NULL);
-                $ov->set('sco_end_time', NULL);
-            } else {
-                $s = isset($o_starts[$i]) ? trim($o_starts[$i]) : '';
-                $e = isset($o_ends[$i]) ? trim($o_ends[$i]) : '';
-                if ($s === '' || $e === '' || $e <= $s) {
-                    $page_vars['errors'][] = "Override $date needs a valid start/end time, or mark it unavailable.";
-                    continue;
+        DbConnector::transaction(function () use ($schedule, $subject, $timezone, $windows, $overrides) {
+            if (!$schedule->key) {
+                $schedule = Schedule::get_or_create_for_subject($subject);
+                if ($timezone !== '') {
+                    $schedule->set('sch_timezone', $timezone);
                 }
-                $ov->set('sco_start_time', $s);
-                $ov->set('sco_end_time', $e);
             }
-            $ov->save();
-        }
-
-        if (empty($page_vars['errors'])) {
-            return LogicResult::redirect('/profile/bookings/availability?saved=1');
-        }
+            if ($timezone !== '') {
+                $schedule->save();
+            }
+            foreach (new MultiScheduleWindow(['schedule_id' => $schedule->key, 'deleted' => false]) as $row) {
+                $row->soft_delete();
+            }
+            foreach (new MultiScheduleOverride(['schedule_id' => $schedule->key, 'deleted' => false]) as $row) {
+                $row->soft_delete();
+            }
+            foreach ($windows as $win) {
+                $win->set('scw_sch_schedule_id', $schedule->key);
+                $win->save();
+            }
+            foreach ($overrides as $ov) {
+                $ov->set('sco_sch_schedule_id', $schedule->key);
+                $ov->save();
+            }
+        });
+        return LogicResult::redirect('/profile/bookings/availability?saved=1');
     }
 
     // --- load current state for display ---
@@ -141,4 +108,90 @@ function availability_logic(array $input): LogicResult {
     $page_vars['saved'] = !empty($input['saved']);
 
     return LogicResult::render($page_vars);
+}
+
+/**
+ * One posted time as HH:MM:SS, '' for none chosen, or null for something that
+ * is not a time. An end of midnight is the end of that day, 24:00:00: the
+ * column keeps it, and the slot generator reads it as the next day's start.
+ */
+function availability_posted_time($posted, bool $is_end): ?string {
+    $time = is_string($posted) ? trim($posted) : '';
+    if ($time === '') {
+        return '';
+    }
+    if ($is_end && in_array($time, ['00:00:00', '24:00:00'], true)) {
+        return '24:00:00';
+    }
+    return preg_match('/^([01]\d|2[0-3]):[0-5]\d:[0-5]\d$/', $time) ? $time : null;
+}
+
+/**
+ * The weekly windows of a posted form, unsaved. A row nothing was chosen in is
+ * left out; what is wrong with any other is added to $errors.
+ *
+ * @return ScheduleWindow[]
+ */
+function availability_posted_windows(array $input, array &$errors): array {
+    $column = function (string $name) use ($input): array {
+        return isset($input[$name]) && is_array($input[$name]) ? $input[$name] : [];
+    };
+    $starts = $column('win_start');
+    $ends = $column('win_end');
+    $windows = [];
+    foreach ($column('win_day') as $i => $day) {
+        $start = availability_posted_time($starts[$i] ?? '', false);
+        $end = availability_posted_time($ends[$i] ?? '', true);
+        if ($start === '' && $end === '') {
+            continue;
+        }
+        if (!is_string($day) || !preg_match('/^[0-6]$/', $day) || !$start || !$end) {
+            $errors[] = 'Weekly hours need a day, a start time and an end time.';
+        } elseif ($end <= $start) {
+            $errors[] = "A window's end time must be after its start time.";
+        }
+        $window = new ScheduleWindow(NULL);
+        $window->set('scw_day_of_week', is_string($day) ? (int)$day : 0);
+        $window->set('scw_start_time', $start ?: NULL);
+        $window->set('scw_end_time', $end ?: NULL);
+        $windows[] = $window;
+    }
+    $errors = array_values(array_unique($errors));
+    return $windows;
+}
+
+/**
+ * The date overrides of a posted form, unsaved. A row with no date is left
+ * out; what is wrong with any other is added to $errors.
+ *
+ * @return ScheduleOverride[]
+ */
+function availability_posted_overrides(array $input, array &$errors): array {
+    $column = function (string $name) use ($input): array {
+        return isset($input[$name]) && is_array($input[$name]) ? $input[$name] : [];
+    };
+    $unavailable = $column('ovr_unavailable');
+    $starts = $column('ovr_start');
+    $ends = $column('ovr_end');
+    $overrides = [];
+    foreach ($column('ovr_date') as $i => $date) {
+        $date = is_string($date) ? trim($date) : '';
+        if (!preg_match('/^(\d{4})-(\d{2})-(\d{2})$/', $date, $m) || !checkdate((int)$m[2], (int)$m[3], (int)$m[1])) {
+            continue;
+        }
+        $start = $end = NULL;   // both NULL: unavailable that day
+        if (empty($unavailable[$i])) {
+            $start = (string)availability_posted_time($starts[$i] ?? '', false);
+            $end = (string)availability_posted_time($ends[$i] ?? '', true);
+            if ($start === '' || $end === '' || $end <= $start) {
+                $errors[] = "Override $date needs a valid start/end time, or mark it unavailable.";
+            }
+        }
+        $override = new ScheduleOverride(NULL);
+        $override->set('sco_date', $date);
+        $override->set('sco_start_time', $start);
+        $override->set('sco_end_time', $end);
+        $overrides[] = $override;
+    }
+    return $overrides;
 }

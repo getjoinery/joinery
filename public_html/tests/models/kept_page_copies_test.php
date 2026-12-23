@@ -12,6 +12,7 @@
  * query the copy was asked for with, its list, and the homepage
  * (SystemBase::kept_page_roots(), drop_kept_pages()).
  *
+ * @version 1.1 - its rows are named by harness_fixture_name(), so another run leaves them alone while this one lives
  * @version 1.0
  */
 
@@ -57,7 +58,7 @@ foreach ($makes as $class => list($plugin, $prefix, $fill)) {
 	$make = function (string $link) use ($class, $prefix, $fill) {
 		$record = new $class(NULL);
 		$title = in_array($prefix, array('pro', 'evt'), true) ? $prefix . '_name' : $prefix . '_title';
-		$record->set($title, 'HarnessTest kept copies');
+		$record->set($title, harness_fixture_name('kept copies'));
 		$record->set($prefix . '_link', $link);
 		$fill($record);
 		$record->save();
@@ -149,11 +150,11 @@ $pages = array($video->get_url(), '/');
 $keep($pages);
 $db->beginTransaction();
 $video = new Video($video->key, TRUE);
-$video->set('vid_title', 'HarnessTest never');
+$video->set('vid_title', harness_fixture_name('never'));
 $video->save();
 $db->rollBack();
 check($left($pages) === array(), 'only costs the pages a rebuild', json_encode($left($pages)));
-check((new Video($video->key, TRUE))->get('vid_title') === 'HarnessTest kept copies', 'and the record is as it was');
+check((new Video($video->key, TRUE))->get('vid_title') === harness_fixture_name('kept copies'), 'and the record is as it was');
 
 if ($kept_uri === null) { unset($_SERVER['REQUEST_URI']); } else { $_SERVER['REQUEST_URI'] = $kept_uri; }
 StaticPageCache::setCacheDirForTests(null);

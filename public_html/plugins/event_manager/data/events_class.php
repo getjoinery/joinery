@@ -263,8 +263,8 @@ function get_leader() {
 		//CALENDAR LINKS
 		//FROM https://github.com/spatie/calendar-links
 		if($this->get('evt_start_time') && $this->get('evt_show_add_to_calendar_link')){
-			$start_time_obj = new DateTime($this->get_event_start_time($session->get_timezone()), new DateTimeZone($session->get_timezone()));
-			$end_time_obj = new DateTime($this->get_event_end_time($session->get_timezone()), new DateTimeZone($session->get_timezone()));
+			$start_time_obj = new DateTime($this->get_event_start_time($session->get_timezone()), LibraryFunctions::time_zone($session->get_timezone()));
+			$end_time_obj = new DateTime($this->get_event_end_time($session->get_timezone()), LibraryFunctions::time_zone($session->get_timezone()));
 			// A row saved before the save rule refused an end before the start
 			// has no time range a calendar can hold: it offers no links.
 			if ($end_time_obj < $start_time_obj) {
@@ -303,55 +303,40 @@ function get_leader() {
 		return $calendar_links;
 	}
 	
-	function get_register_url() {
-		// Purchasable registration lives in the store plugin. With the store
-		// inactive (or absent), fall back to any external registration link the
-		// event carries, else no registration URL — never require store classes.
-		if (!class_exists('PluginHelper') || !PluginHelper::isPluginActive('store')) {
-			return $this->get('evt_external_register_link') ?: null;
-		}
-		$products = new MultiProduct(
-		array('fulfillment_provider' => 'event_registration', 'fulfillment_ref' => $this->get('evt_event_id'), 'is_active' => true));
-		$numproducts = $products->count_all();
-
+	/**
+	 * The buttons that lead to a registration for this event, each with a label
+	 * and a link: one named $label for the event's external registration link,
+	 * or for the one product that sells it; with several products (a member and
+	 * a guest price), one per product, named after it. A sold-out product gets
+	 * no button. An empty list: there is nowhere to register.
+	 *
+	 * @return array{label: string, link: string}[]
+	 */
+	public function registration_buttons(string $label): array {
 		if($this->get('evt_external_register_link')){
-			return $this->get('evt_external_register_link');	
+			return array(array('label' => $label, 'link' => $this->get('evt_external_register_link')));
 		}
-		else if($numproducts == 1){
-			$products->load();
-			$product = $products->get(0);
-			if($product->is_sold_out()){
-				return NULL;
+		// Purchasable registration lives in the store plugin; without it there is
+		// only the external link, and no store class to ask.
+		if (!class_exists('PluginHelper') || !PluginHelper::isPluginActive('store')) {
+			return array();
+		}
+		$products = new MultiProduct(array('fulfillment_provider' => 'event_registration',
+			'fulfillment_ref' => $this->key, 'is_active' => true, 'deleted' => false), array('pro_name' => 'ASC'));
+		$buttons = array();
+		foreach ($products as $product){
+			if(!$product->is_sold_out()){
+				$buttons[] = array('label' => count($products) > 1 ? (string)$product->get('pro_name') : $label,
+					'link' => $product->get_url());
 			}
-			else{
-				return $product->get_url();	
-			}
 		}
-		else if($numproducts > 1){
-			$products->load();			
-			$product_list = array();
-			foreach ($products as $product){
-				$product_temp = array();
-				if($product->is_sold_out()){
-					$product_temp['label'] = $product->get('pro_name');
-					$product_temp['link'] = NULL;					
-				}
-				else{
-					$product_temp['label'] = $product->get('pro_name');
-					$product_temp['link'] = $product->get_url();
-				}
-				$product_list[] = $product_temp;
-			}
-			return $product_list;	
-		}
-		else{
-			return false;
-		}
-	}		
-	
+		return $buttons;
+	}
+
 	function get_next_session(){
 		$searches = array();
 		$searches['event_id'] = $this->key;
+		$searches['deleted'] = false;
 		$searches['future'] = 'now()';
 		$event_sessions_future = new MultiEventSession($searches,
 			array('start_time'=>'ASC'), 1,
@@ -374,22 +359,6 @@ function get_leader() {
 		return $event_sessions->count_all();
 	}
 
-	function get_lowest_session_number(){
-		$searches = array();
-		$searches['event_id'] = $this->key;
-		$searches['deleted'] = false;
-		$event_sessions = new MultiEventSession($searches,
-			array('evs_session_number'=>'ASC', 'evs_title'=>'ASC'));
-		$num_sessions = $event_sessions->count_all();
-		$event_sessions->load();	
-		if($num_sessions){
-			return $event_sessions->get(0)->get('evs_session_number');
-		}
-		else{
-			return false;
-		}				
-	}
-	
 	public function get_all_valid_session_numbers(){
 		$results = new MultiEventSession(array('event_id' => $this->key, 'deleted' => false));
 		$results->load();
@@ -445,7 +414,7 @@ function get_leader() {
 				if($days_until_expire){
 					$date = new DateTime();
 					$date->add(new DateInterval('P'.$days_until_expire.'D'));
-					$event_registrant->set('evr_expires_time', $date->format('Y-m-d g:i:s'));	
+					$event_registrant->set('evr_expires_time', $date->format('Y-m-d H:i:s'));	
 				}
 				else{
 					$event_registrant->set('evr_expires_time', NULL);
@@ -477,7 +446,7 @@ function get_leader() {
 			if($days_until_expire){
 				$date = new DateTime();
 				$date->add(new DateInterval('P'.$days_until_expire.'D'));
-				$event_registrant->set('evr_expires_time', $date->format('Y-m-d g:i:s'));	
+				$event_registrant->set('evr_expires_time', $date->format('Y-m-d H:i:s'));	
 			}
 			$event_registrant->save();	
 			$event_registrant->load();	
@@ -531,15 +500,12 @@ function get_leader() {
 		$start_time = LibraryFunctions::convert_time($this->get('evt_start_time'), 'UTC', $target_tz, $timeformat);
 		$timezone = LibraryFunctions::convert_time($this->get('evt_start_time'), 'UTC', $target_tz, 'T');
 
-		if($this->get('evt_end_time')){
-			$end_day = LibraryFunctions::convert_time($this->get('evt_end_time'), 'UTC', $target_tz, $dayformat);
-			$end_time = LibraryFunctions::convert_time($this->get('evt_end_time'), 'UTC', $target_tz, $timeformat);
-		}
-
 		if(!$this->get('evt_end_time')){
 			return $start_day . ' ' . $start_time . ' ' . $timezone;
 		}
-		else if($start_day == $end_day){
+		$end_day = LibraryFunctions::convert_time($this->get('evt_end_time'), 'UTC', $target_tz, $dayformat);
+		$end_time = LibraryFunctions::convert_time($this->get('evt_end_time'), 'UTC', $target_tz, $timeformat);
+		if($start_day == $end_day){
 			return $start_day . ' ' . $start_time . ' - ' . $end_time . ' ' . $timezone;
 		}
 		else{
@@ -631,6 +597,13 @@ function get_leader() {
 		$changed = $this->changed_columns();
 		$derive_start = !$this->key || array_intersect(array('evt_start_time_local', 'evt_timezone'), $changed);
 		$derive_end = !$this->key || array_intersect(array('evt_end_time_local', 'evt_timezone'), $changed);
+		// A local time this save clears takes its UTC copy with it. One that was
+		// empty already is not cleared: the UTC time is then all the row has.
+		foreach (array('evt_start_time', 'evt_end_time') as $time) {
+			if ($this->key && !$this->get($time . '_local') && $this->value_changes($time . '_local')) {
+				$this->set($time, NULL);
+			}
+		}
 		if ($derive_start && $this->get('evt_start_time_local') && $this->get('evt_timezone')) {
 			$this->set('evt_start_time', LibraryFunctions::convert_time(
 				$this->get('evt_start_time_local'),
@@ -811,10 +784,33 @@ function get_leader() {
 	}
 
 	/**
+	 * Today's date where this event takes place (Y-m-d). A series' dates are
+	 * dates in the event's own timezone, so "from today" is asked from this one.
+	 */
+	public function local_today(): string {
+		return LibraryFunctions::convert_time(gmdate('Y-m-d H:i:s'), 'UTC', $this->get('evt_timezone') ?: 'America/New_York', 'Y-m-d');
+	}
+
+	/**
+	 * Whether an event, or a virtual instance, is over: past its end, or past
+	 * its start when it has no end. One with no time is not over.
+	 *
+	 * @param Event|stdClass $event
+	 */
+	public static function is_over($event): bool {
+		$read = function ($field) use ($event) {
+			return $event instanceof SystemBase ? $event->get($field) : ($event->$field ?? null);
+		};
+		$ends = $read('evt_end_time') ?: $read('evt_start_time');
+		return $ends && $ends <= gmdate('Y-m-d H:i:s');
+	}
+
+	/**
 	 * The page of an event, or of one occurrence of a recurring one:
 	 * /{events word}/{link}, plus /{date} when a date is given. Takes an Event
 	 * or a virtual instance (create_virtual_instance(), which carries its
-	 * parent's link and its own instance_date).
+	 * parent's link and its own instance_date). An occurrence with its own
+	 * record has a link of its own, so its address carries no date.
 	 *
 	 * @param Event|stdClass $event
 	 * @param string|null    $date     The occurrence (Y-m-d); a virtual instance's own when null
@@ -824,6 +820,9 @@ function get_leader() {
 	public static function page_url($event, ?string $date = null, bool $absolute = false): ?string {
 		if ($event instanceof SystemBase) {
 			$link = (string)$event->get('evt_link');
+			if ($event->is_instance()) {
+				$date = null;
+			}
 		} else {
 			$link = (string)($event->evt_link ?? '');
 			$date = $date ?: ($event->instance_date ?? null);
@@ -876,7 +875,7 @@ function get_leader() {
 		// Adjust start/end times to the instance date (timezone-aware)
 		if ($this->get('evt_start_time')) {
 			$tz = $this->get('evt_timezone') ?: 'America/New_York';
-			$event_tz = new DateTimeZone($tz);
+			$event_tz = LibraryFunctions::time_zone($tz);
 			$utc_tz = new DateTimeZone('UTC');
 
 			// Convert parent start to event timezone to extract local time-of-day
@@ -1060,7 +1059,7 @@ function get_leader() {
 		// Adjust start/end times to the instance date (timezone-aware)
 		if ($this->get('evt_start_time')) {
 			$tz = $this->get('evt_timezone') ?: 'America/New_York';
-			$event_tz = new DateTimeZone($tz);
+			$event_tz = LibraryFunctions::time_zone($tz);
 			$utc_tz = new DateTimeZone('UTC');
 
 			// Convert parent start to event timezone to extract local time-of-day
@@ -1204,7 +1203,7 @@ function get_leader() {
 			return;
 		}
 		if ($end_date === null) {
-			$end_date = date('Y-m-d');
+			$end_date = $this->local_today();
 		}
 		$this->set('evt_recurrence_end_date', $end_date);
 		$this->save();
@@ -1327,9 +1326,11 @@ class MultiEvent extends SystemMultiBase {
 	 *
 	 * Returns a merged, sorted array of standalone Event objects, materialized
 	 * instances, and virtual stdClass instances. Handles all deduplication so
-	 * callers don't need to know about recurring internals.
+	 * callers don't need to know about recurring internals. Occurrences that are
+	 * over are left out.
 	 *
 	 * @param array  $options    MultiEvent filter options (deleted, visibility, status, upcoming, past, etc.)
+	 *                           visibility, type and status_not_cancelled are also asked of each occurrence.
 	 *                           Do NOT pass exclude_recurring_parents/exclude_materialized_instances/only_recurring_parents — they are managed internally.
 	 * @param string $range_end  End date for recurring expansion (Y-m-d). Default: +6 months from today.
 	 * @param int    $limit      Max events to return. Default: null (no limit).
@@ -1339,7 +1340,9 @@ class MultiEvent extends SystemMultiBase {
 		if (!$range_end) {
 			$range_end = date('Y-m-d', strtotime('+6 months'));
 		}
-		$range_start = date('Y-m-d');
+		// An occurrence's date is its date where it takes place, which can be the
+		// day before the UTC one. Those that are over are dropped below.
+		$range_start = date('Y-m-d', strtotime('-1 day'));
 
 		// 1. Get standalone events (exclude parents and materialized instances)
 		$standalone_options = $options;
@@ -1363,18 +1366,32 @@ class MultiEvent extends SystemMultiBase {
 		$parents->load();
 
 		$required_visibility = isset($options['visibility']) ? $options['visibility'] : null;
+		$required_type = isset($options['type']) ? (int)$options['type'] : null;
+		$no_cancelled = isset($options['status_not_cancelled']);
 
 		foreach ($parents as $parent) {
 			$parent_pic = $parent->get_picture_link();
 			$instances = $parent->get_instances_for_range($range_start, $range_end);
 			foreach ($instances as $instance) {
+				if (Event::is_over($instance)) {
+					continue;
+				}
 				$is_virtual = is_object($instance) && isset($instance->is_virtual) && $instance->is_virtual;
 				// Materialized instances can have a different visibility than the parent (e.g., edited individually).
 				// Filter them to match the requested visibility so private instances don't appear in public listings.
+				// The same goes for a cancelled one, and for the event type.
 				if (!$is_virtual && $required_visibility !== null) {
 					if ($instance->get('evt_visibility') != $required_visibility) {
 						continue;
 					}
+				}
+				if (!$is_virtual && $no_cancelled && $instance->get('evt_status') == Event::STATUS_CANCELED) {
+					continue;
+				}
+				$type = $is_virtual ? $instance->evt_ety_event_type_id : $instance->get('evt_ety_event_type_id');
+				// One with no type is of no type asked for, as in the query above.
+				if ($required_type !== null && (!$type || (int)$type !== $required_type)) {
+					continue;
 				}
 				if ($is_virtual) {
 					$instance->_picture_link = $parent_pic;

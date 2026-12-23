@@ -4,7 +4,7 @@
  * tier: db
  * env: any
  * needs: []
- * covers: [plugins/server_manager/includes/provisioning/HostingBuyerNotices.php, includes/EmailSender.php, plugins/server_manager/data/customer_cloud_provisions_class.php, plugins/server_manager/logic/profile_sites_logic.php]
+ * covers: [plugins/server_manager/includes/provisioning/HostingBuyerNotices.php, plugins/server_manager/includes/provisioning/ManagedDomainWatch.php, includes/EmailSender.php, plugins/server_manager/data/customer_cloud_provisions_class.php, plugins/server_manager/logic/profile_sites_logic.php]
  */
 /**
  * A paid site's buyer is told, once, each state they need to know
@@ -327,10 +327,29 @@ check(HostingBuyerNotices::tell_domain_expiry($dom) === 1, 'and again at the wee
 $dom->set('rdm_graduation_state', RegisteredDomain::GRAD_SELF);
 check(HostingBuyerNotices::tell_domain_expiry($dom) === 0, 'never for a domain already in the buyer\'s own account');
 
+section('Every bought name is watched, wired up or not');
+// The watch's own pass is not run here: it would act on every name on this
+// box. What it takes is asked, and one name goes through each status.
+$watched = function (string $status, string $graduation, bool $bought = true) use ($dom): bool {
+	$dom->set('rdm_status', $status);
+	$dom->set('rdm_graduation_state', $graduation);
+	$dom->set('rdm_registered_time', $bought ? gmdate('Y-m-d H:i:s', time() - 300 * 86400) : null);
+	$dom->save();
+	foreach (ManagedDomainWatch::bought_unfinished() as $row) {
+		if ((int)$row->key === (int)$dom->key) { return true; }
+	}
+	return false;
+};
+check($watched(RegisteredDomain::STATUS_REGISTERED, RegisteredDomain::GRAD_OPERATOR),
+	'one whose DNS or mail step never finished is watched');
+check($watched(RegisteredDomain::STATUS_FAILED, RegisteredDomain::GRAD_OPERATOR), 'and one parked');
+check(!$watched(RegisteredDomain::STATUS_FAILED, RegisteredDomain::GRAD_OPERATOR, false), 'not one that was never registered');
+check(!$watched(RegisteredDomain::STATUS_REGISTERED, RegisteredDomain::GRAD_SELF), 'nor one in the buyer\'s own account');
+
 // ---------------------------------------------------------------------------
 section('A built site still waiting for its DNS records is reminded after a day and a week (Q41)');
 $n_node = new ManagedNode(NULL);
-$n_node->set('mgn_name', 'HarnessTest dns reminder ' . $run);
+$n_node->set('mgn_name', harness_fixture_name('dns reminder ' . $run));
 $n_node->set('mgn_slug', 'hbn-dnsr-' . $run);
 $n_node->set('mgn_host', '203.0.113.' . random_int(2, 250));
 $n_node->set('mgn_ssh_user', 'root');
@@ -385,7 +404,7 @@ HostingBuyerNotices::$now = gmdate('Y-m-d H:i:s');
 section('No reminder once the name reaches the site, while hosting ends, or before the list is shown');
 $fresh = function (string $tag, array $site_cols, ?string $trial_state, int $listed_ago) use ($buyer, $run) {
 	$node = new ManagedNode(NULL);
-	$node->set('mgn_name', 'HarnessTest dns reminder ' . $tag . ' ' . $run);
+	$node->set('mgn_name', harness_fixture_name('dns reminder ' . $tag . ' ' . $run));
 	$node->set('mgn_slug', 'hbn-dn' . $tag . '-' . $run);
 	$node->set('mgn_host', '203.0.113.' . random_int(2, 250));
 	$node->set('mgn_ssh_user', 'root');

@@ -4,6 +4,7 @@
  * /{blog area word}/post/{pst_link} (Post::$url_area); its tag listing is
  * Post::tagUrl().
  *
+ * @version 2.2.0 - bodyExcerpt() shows no more of a post kept for a subscription tier than the site's preview length
  * @version 2.1.0 - bodyExcerpt(): the plain start of a post, for a listing
  * @version 2.0.0 - in the Joinery Blog plugin; the post page is under the blog area
  */
@@ -51,9 +52,17 @@ class Post extends SystemBase {	public static $prefix = 'pst';
 	/**
 	 * The start of the post's text as one plain line, at most $length
 	 * characters, with an ellipsis where it was cut. It is text, not HTML: a
-	 * page escapes it.
+	 * page escapes it. Someone without the post's subscription tier gets as
+	 * much of it as the site shows before the tier prompt
+	 * (tier_gate_preview_length), which may be nothing.
 	 */
 	public function bodyExcerpt(int $length): string {
+		if (!$this->authenticate_tier(SessionControl::get_instance())['allowed']) {
+			$length = min($length, (int)Globalvars::get_instance()->get_setting('tier_gate_preview_length'));
+			if ($length <= 0) {
+				return '';
+			}
+		}
 		$html = (string)$this->get('pst_body');
 		$html = preg_replace('#<(script|style)\b.*?</\1\s*>#is', ' ', $html) ?? $html;
 		// Two blocks, or two lines, are two words.

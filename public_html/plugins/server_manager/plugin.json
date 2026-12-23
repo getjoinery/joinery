@@ -1,6 +1,6 @@
 {
   "name": "Server Manager",
-  "version": "1.0.97",
+  "version": "1.0.98",
   "description": "Remote server management for Joinery instances",
   "author": "Joinery",
   "license": "PolyForm-Noncommercial-1.0.0",
@@ -364,7 +364,12 @@
       "group": "hosted",
       "label": "Days a site draft is kept",
       "type": "number",
-      "helptext": "A Managed site draft the buyer never continued is deleted after this many days; one frozen for the cart but never paid returns to draft, because its domain quote is stale."
+      "validation": {
+        "pattern": "/^[0-9]+$/",
+        "min": 1,
+        "messages": { "pattern": "Enter a whole number of days, or leave it blank for 14.", "min": "Must be 1 or more." }
+      },
+      "helptext": "Blank means 14. A Managed site draft the buyer never continued is deleted after this many days; one frozen for the cart but never paid returns to draft, because its domain quote is stale."
     },
     {
       "name": "server_manager_starter_free_places_alert",
@@ -492,7 +497,12 @@
       "group": "backups",
       "label": "Fewest days of backups kept per node",
       "type": "number",
-      "helptext": "Each site chooses how many days of backups it keeps, on its own Backups page, and this node deletes its copies of that site by that choice. This is the floor under it: however short a site sets its window, backups younger than this are never deleted from here — so an intruder on a site cannot shorten the window to erase its history."
+      "validation": {
+        "pattern": "/^[0-9]+$/",
+        "min": 1,
+        "messages": { "pattern": "Enter a whole number of days, or leave it blank for 7.", "min": "Must be 1 or more." }
+      },
+      "helptext": "Blank means 7 days. Each site chooses how many days of backups it keeps, on its own Backups page, and this node deletes its copies of that site by that choice. This is the floor under it: however short a site sets its window, backups younger than this are never deleted from here — so an intruder on a site cannot shorten the window to erase its history."
     },
     {
       "name": "server_manager_fleet_backup_full_interval_days",
@@ -500,7 +510,11 @@
       "group": "backups",
       "label": "Days before a chain starts a fresh full",
       "type": "number",
-      "helptext": "How long one chain runs before the next backup starts over with a full. Shorter means more storage and shorter restore chains."
+      "validation": {
+        "pattern": "/^[0-9]+$/",
+        "messages": { "pattern": "Enter a whole number of days, 0 for no fresh full by age, or leave it blank for 7." }
+      },
+      "helptext": "How long one chain runs before the next backup starts over with a full. Blank means 7 days; 0 means age alone never starts one. Shorter means more storage and shorter restore chains."
     },
     {
       "name": "server_manager_fleet_backup_verify_every_days",
@@ -508,7 +522,11 @@
       "group": "backups",
       "label": "Days between backup verifications (0 = never)",
       "type": "number",
-      "helptext": "How often each node's newest backup is verified restorable by opening and reading it on the node: every archive it depends on is downloaded from backup storage, decrypted with the node's own key and read to the end, then removed. Nothing on the site is touched. Each verification downloads the whole set once, so on metered storage it is that much egress per node per interval."
+      "validation": {
+        "pattern": "/^[0-9]+$/",
+        "messages": { "pattern": "Enter a whole number of days, 0 to never verify, or leave it blank for 7." }
+      },
+      "helptext": "How often each node's newest backup is verified restorable by opening and reading it on the node. Blank means every 7 days. Every archive it depends on is downloaded from backup storage, decrypted with the node's own key and read to the end, then removed. Nothing on the site is touched. Each verification downloads the whole set once, so on metered storage it is that much egress per node per interval."
     },
     {
       "name": "server_manager_namecheap_api_user",
@@ -607,6 +625,11 @@
       "group": "hosted",
       "label": "Sends per month, per customer",
       "type": "number",
+      "validation": {
+        "pattern": "/^[0-9]+$/",
+        "min": 0,
+        "messages": { "pattern": "Enter a whole number, or leave it blank for 2000." }
+      },
       "helptext": "What a hosted customer can send each month. Their SMTP2GO subaccount is capped at the smallest size SMTP2GO accepts that covers it (2,000, 5,000, 10,000 and up, so the default is the smallest), set at creation and whenever this changes. The provider counts and enforces the cap; the platform is not in the send path."
     },
     {
@@ -627,7 +650,7 @@
     },
     {
       "name": "server_manager_hosted_ai_markup_percent",
-      "default": "10",
+      "default": "10.0",
       "group": "hosted",
       "label": "Markup on bought AI credit (%)",
       "type": "number",
@@ -635,7 +658,7 @@
     },
     {
       "name": "server_manager_hosted_ai_low_balance_usd",
-      "default": "50",
+      "default": "50.00",
       "group": "hosted",
       "label": "Alert when our TrustedRouter balance is below (USD)",
       "type": "number",
@@ -668,6 +691,11 @@
       "group": "hosted",
       "label": "Backup storage per customer (GB)",
       "type": "number",
+      "validation": {
+        "pattern": "/^[0-9]+$/",
+        "min": 0,
+        "messages": { "pattern": "Enter a whole number of GB, or leave it blank for 500." }
+      },
       "helptext": "How much backup storage a customer's kept backups may occupy, all together, before their runs stop. Covers Managed sites and self-hosted sites on the services bundle. Measured from the listing the retention pass already takes."
     },
     {
@@ -676,6 +704,11 @@
       "group": "hosted",
       "label": "Free trial length (days, 0 for none)",
       "type": "number",
+      "validation": {
+        "pattern": "/^[0-9]+$/",
+        "min": 0,
+        "messages": { "pattern": "Enter a whole number of days, or leave it blank for none." }
+      },
       "helptext": "How long hosting is free before the subscription starts charging. Zero means there is no trial: hosting is billed from checkout and a new site opens as subscribed. With a trial, the trial itself is the Stripe subscription's own trial period, set on the product; this is what the site's banner counts down when no subscription date is known yet, and it must match."
     },
     {
@@ -684,7 +717,12 @@
       "group": "hosted",
       "label": "Grace after a failed payment (days)",
       "type": "number",
-      "helptext": "How long a hosted site keeps running after a charge fails. At the end the instance is shut down by API and a deletion task is raised for a person — the platform never deletes a cloud instance itself. A Starter site's host removes it only once it has held it stopped for 55 days, so keep the backup storage days at least 55 more than this or Remove waits."
+      "validation": {
+        "pattern": "/^[0-9]+$/",
+        "min": 1,
+        "messages": { "pattern": "Enter a whole number of days, or leave it blank for 30.", "min": "Must be 1 or more." }
+      },
+      "helptext": "How long a hosted site keeps running after a charge fails. Blank means 30. At the end the instance is shut down by API and a deletion task is raised for a person — the platform never deletes a cloud instance itself. A Starter site's host removes it only once it has held it stopped for 55 days, so keep the backup storage days at least 55 more than this or Remove waits."
     },
     {
       "name": "server_manager_hosted_shelf_days",
@@ -692,7 +730,12 @@
       "group": "hosted",
       "label": "Backup storage kept after non-payment (days)",
       "type": "number",
-      "helptext": "How long a shut-down customer's backups stay in backup storage before the retention pass prunes them. Counted from the failed payment, not the shutdown. A Starter site is offered for removal at the prune, and its host removes it only once held 55 days, so keep this at least 55 more than the grace."
+      "validation": {
+        "pattern": "/^[0-9]+$/",
+        "min": 1,
+        "messages": { "pattern": "Enter a whole number of days, or leave it blank for 90.", "min": "Must be 1 or more." }
+      },
+      "helptext": "How long a shut-down customer's backups stay in backup storage before the retention pass prunes them. Blank means 90. Counted from the failed payment, not the shutdown. A Starter site is offered for removal at the prune, and its host removes it only once held 55 days, so keep this at least 55 more than the grace."
     },
     {
       "name": "server_manager_hosted_manage_url",
@@ -732,7 +775,12 @@
       "group": "provisioning",
       "label": "Test-account cleanup: age limit (hours)",
       "type": "number",
-      "helptext": "The Delete Old Test Servers task deletes test servers and unattached volumes older than this. It runs only on a cloud account whose company name is \"Joinery Test disposable\"."
+      "validation": {
+        "pattern": "/^[0-9]+$/",
+        "min": 1,
+        "messages": { "pattern": "Enter a whole number of hours, or leave it blank for 24.", "min": "Must be 1 or more." }
+      },
+      "helptext": "The Delete Old Test Servers task deletes test servers and unattached volumes older than this. Blank means 24. It runs only on a cloud account whose company name is \"Joinery Test disposable\"."
     },
     {
       "name": "server_manager_test_cloud_cleanup",
@@ -1005,7 +1053,8 @@
         "host": "The starter host it is on",
         "container": "The site's container name",
         "buyer_email": "The customer's address",
-        "shelf_ends_time": "When this customer's backups are pruned (UTC)"
+        "shelf_ends_time": "When this customer's backups are pruned (UTC)",
+        "backups": "Until when the site's backups are kept, or that none is stored"
       },
       "notify": {
         "audience": "superadmins",
@@ -1013,7 +1062,7 @@
         "supports_topic": true,
         "default_email": true,
         "title_template": "Starter site {domain} is held on {host}",
-        "body_template": "Hosting for {domain} ended unpaid. Its container {container} on {host} is stopped and held, and still takes a place there until somebody removes it. Their backups are kept until {shelf_ends_time}.",
+        "body_template": "Hosting for {domain} ended unpaid. Its container {container} on {host} is stopped and held, and still takes a place there until somebody removes it. {backups}",
         "link_template": "/admin/server_manager"
       }
     },
@@ -1048,7 +1097,8 @@
         "domain": "The site's domain",
         "instance_id": "Provider instance id",
         "buyer_email": "The customer's address",
-        "shelf_ends_time": "When this customer's backups are pruned (UTC)"
+        "shelf_ends_time": "When this customer's backups are pruned (UTC)",
+        "backups": "Until when the site's backups are kept, or that none is stored"
       },
       "notify": {
         "audience": "superadmins",
@@ -1056,7 +1106,7 @@
         "supports_topic": true,
         "default_email": true,
         "title_template": "Delete the hosted instance for {domain}",
-        "body_template": "Hosting for {domain} ended unpaid. Instance {instance_id} is powered off and still billing until somebody deletes it at the provider. Their backups are kept until {shelf_ends_time}.",
+        "body_template": "Hosting for {domain} ended unpaid. Instance {instance_id} is powered off and still billing until somebody deletes it at the provider. {backups}",
         "link_template": "/admin/server_manager"
       }
     },

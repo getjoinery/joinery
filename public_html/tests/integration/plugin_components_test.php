@@ -20,7 +20,7 @@
  *
  * Run: php tests/run.php db --filter=plugin_components
  *
- * @version 1.0
+ * @version 1.1 - a sync of unchanged files writes nothing
  */
 
 require_once(__DIR__ . '/../lib/harness.php');
@@ -59,6 +59,20 @@ check($row !== null, 'the plugin component has a row');
 check($row && $row->get('com_template_file') === "plugins/$plugin/views/components/$type_key.php", 'its template is the plugin\'s file',
 	$row ? $row->get('com_template_file') : '');
 check($row && $row->get('com_requires_plugin') === $plugin, 'and it requires its plugin', $row ? (string)$row->get('com_requires_plugin') : '');
+
+section('A component is written again only when its file changed');
+$again = ThemeManager::getInstance()->syncComponentTypes();
+check($again['updated'] === 0 && $again['created'] === 0, 'a second sync updates nothing', json_encode($again));
+$json_file = "$root/views/components/$type_key.json";
+$json_was = (string)file_get_contents($json_file);
+$def = json_decode($json_was, true);
+$def['config_schema']['fields'][] = array('name' => 'added_later', 'label' => 'Added later', 'type' => 'textinput');
+file_put_contents($json_file, json_encode($def));
+$changed = ThemeManager::getInstance()->syncComponentTypes();
+$fields = Component::get_by_type_key($type_key)->get_json_decoded('com_config_schema')['fields'] ?? array();
+check($changed['updated'] === 1 && in_array('added_later', array_column($fields, 'name'), true), 'a new field in its file is taken in', json_encode($changed));
+file_put_contents($json_file, $json_was);
+ThemeManager::getInstance()->syncComponentTypes();
 
 section('A plugin cannot take over a core component');
 $core_key = basename((string)(glob(PathHelper::getIncludePath('views/components') . '/*.json')[0] ?? ''), '.json');

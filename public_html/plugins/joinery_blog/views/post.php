@@ -4,6 +4,7 @@
 
     $page_vars = process_logic(post_logic(array_merge($_GET, $_POST, $params ?? [])));
     $post = $page_vars['post'];
+    $tier_access = $post->authenticate_tier($page_vars['session']);
 
     $page = new PublicPage();
     $post_header_options = [
@@ -11,7 +12,7 @@
         'title'            => $post->get('pst_title'),
         'og_type'          => 'article',
         'entity_type'      => 'post',
-        'entity_body_html' => $post->get('pst_body'),
+        'entity_body_html' => $tier_access['allowed'] ? $post->get('pst_body') : null,
     ];
     if ($post->get('pst_short_description')) {
         $post_header_options['meta_description'] = $post->get('pst_short_description');
@@ -48,7 +49,6 @@
 
                 <div class="entry-content">
                     <?php
-                    $tier_access = $post->authenticate_tier($page_vars['session']);
                     if ($tier_access['allowed']):
                     ?>
                     <?php echo $post->get('pst_body'); ?>

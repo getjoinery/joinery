@@ -1,0 +1,310 @@
+<?php
+/** @joinery-test
+ * name: joinery_ai_run_outcomes
+ * tier: test-db
+ * env: dev-only
+ * needs: [test-db]
+ * timeout: 120
+ */
+/**
+ * How a run or a chat turn ends, and what it is charged for:
+ *
+ *  - the monthly cap counts every run that cost something, however it ended;
+ *  - a provider that stops answering part way through ends the turn with the
+ *    tokens its earlier calls spent: on the recipe run, which sends its failure
+ *    email, and on the chat message, in the words each has for it;
+ *  - a refusal is a refusal whether or not a tool call came with it;
+ *  - a run still judging items is not reaped for its age, one gone quiet is;
+ *  - query_model's "equals null" finds empty columns and "equals false" the
+ *    rows that say no.
+ *
+ * The model is a stand-in served on this machine's loopback address
+ * (fixtures/stand_in_model.php) through a catalog of its own; mail goes to a
+ * capture. Runs on the test database.
+ *
+ * Run: php tests/run.php test-db --filter=joinery_ai_run_outcomes
+ */
+
+if (php_sapi_name() !== 'cli') { echo "This test must be run from the command line.\n"; exit(1); }
+
+require_once(__DIR__ . '/../../../tests/lib/harness.php');
+require_once(__DIR__ . '/../../../tests/lib/llm_fixtures.php');
+harness_boot();
+require_once(PathHelper::getIncludePath('plugins/joinery_ai/tasks/RecipeDispatcher.php'));
+harness_test_mode();
+$db = DbConnector::get_instance()->get_db_link();
+
+// ---------------------------------------------------------------------------
+// The stand-in model server and a catalog that knows only it.
+
+$sock = stream_socket_server('tcp://127.0.0.1:0');
+$port = (int)substr(strrchr(stream_socket_get_name($sock, false), ':'), 1);
+fclose($sock);
+$server = proc_open(array(PHP_BINARY, '-S', '127.0.0.1:' . $port, __DIR__ . '/fixtures/stand_in_model.php'),
+	array(0 => array('file', '/dev/null', 'r'), 1 => array('file', '/dev/null', 'w'), 2 => array('file', '/dev/null', 'w')), $pipes);
+harness_defer(function () use ($server) { proc_terminate($server); proc_close($server); });
+for ($i = 0; $i < 50 && !($up = @fsockopen('127.0.0.1', $port, $en, $es, 0.2)); $i++) usleep(100000);
+if ($up) fclose($up);
+
+/** Serve these stand-in models and no others, so there is no sibling to fall over to. */
+function ro_catalog(array $ids): void {
+	global $port;
+	static $previous = null;
+	$dir = harness_scratch_dir('run_outcomes_catalog');
+	file_put_contents($dir . '/ai_endpoints.json', json_encode(array('endpoints' => array(array(
+		'key' => 'standin', 'label' => 'Stand-in', 'dialect' => 'openai', 'base_url' => "http://127.0.0.1:$port/v1",
+		'api_key_setting' => null, 'trust' => 'cloud', 'trust_note' => 'A stand-in.',
+		'models' => array_map(function (string $id): array {
+			return array('id' => $id, 'label' => 'Stand-in ' . $id, 'tier' => 'capable', 'thinking' => 'none', 'tools' => true,
+				'context' => 32768, 'max_output' => 4096, 'cost' => array('input' => 10, 'output' => 50));
+		}, $ids))))));
+	file_put_contents($dir . '/ai_model_reference.json', '[]');
+	$was = AiEndpointRegistry::useCatalogFiles($dir . '/ai_endpoints.json', $dir . '/ai_model_reference.json');
+	AiEndpointRegistry::clearCache();
+	if ($previous === null) {
+		$previous = $was;
+		harness_defer(function () use ($previous) {
+			AiEndpointRegistry::useCatalogFiles($previous[0] ?? null, $previous[1] ?? null);
+		});
+	}
+}
+harness_set_setting_mem('joinery_ai_global_monthly_token_cap', '0');
+
+$mail = array();
+EmailSender::$capture = function ($template, $to, $vars, $message) use (&$mail) {
+	$mail[] = array('to' => $to, 'subject' => (string)$message->getSubject());
+	return true;
+};
+harness_defer(function () { EmailSender::$capture = null; });
+
+$owner = make_user('RunOutcomes', 10);
+
+function ro_recipe(int $owner_id, string $label, string $model = 'works'): Recipe {
+	$r = new Recipe(NULL);
+	$r->set('rcp_name', harness_fixture_name('outcomes ' . $label));
+	$r->set('rcp_owner_user_id', $owner_id);
+	$r->set('rcp_enabled', false);
+	$r->set('rcp_mode', Recipe::MODE_AGENT);
+	$r->set('rcp_prompt', 'Do the thing.');
+	$r->set('rcp_model', $model);
+	$r->set('rcp_max_iterations', 5);
+	$r->set('rcp_max_tokens', 8000);
+	$r->prepare();
+	$r->save();
+	harness_register_row('rcp_recipes', 'rcp_recipe_id', (int)$r->key);
+	return new Recipe((int)$r->key, TRUE);
+}
+
+function ro_run(Recipe $recipe, string $status, array $columns = array()): RecipeRun {
+	$run = new RecipeRun(NULL);
+	$run->set('rcr_rcp_recipe_id', (int)$recipe->key);
+	$run->set('rcr_status', $status);
+	$run->set('rcr_trigger', RecipeRun::TRIGGER_MANUAL);
+	foreach ($columns as $column => $value) $run->set($column, $value);
+	$run->save();
+	harness_register_row('rcr_recipe_runs', 'rcr_recipe_run_id', (int)$run->key);
+	return $run;
+}
+
+try {
+
+	// -----------------------------------------------------------------------
+	section('The cap counts every run that cost something');
+
+	$costed = ro_recipe((int)$owner->key, 'costed');
+	$tokens = 1;
+	foreach (array(RecipeRun::STATUS_SUCCESS, RecipeRun::STATUS_FAILED, RecipeRun::STATUS_TIMEOUT,
+			RecipeRun::STATUS_RUNNING, RecipeRun::STATUS_INCOMPLETE, RecipeRun::STATUS_CANCELLED) as $status) {
+		ro_run($costed, $status, array('rcr_started_time' => gmdate('Y-m-d H:i:s'),
+			'rcr_input_tokens' => $tokens, 'rcr_output_tokens' => 0, 'rcr_cost_estimate' => '0.0100'));
+		$tokens *= 10;
+	}
+	ro_run($costed, RecipeRun::STATUS_SUCCESS, array('rcr_started_time' => gmdate('Y-m-d H:i:s'),
+		'rcr_input_tokens' => 5000000, 'rcr_output_tokens' => 0, 'rcr_cost_estimate' => '0'));
+	$used = (new ReflectionMethod('CostGuard', 'tokensUsedSince'))->invoke(null, gmdate('Y-m-01 00:00:00'), (int)$costed->key);
+	check($used === 111111, 'success, failed, timeout, running, incomplete and cancelled all count; a free run does not', (string)$used);
+
+	// -----------------------------------------------------------------------
+	section('A recipe whose provider stops answering part way through');
+
+	ro_catalog(array('breaks'));
+	$broken = ro_recipe((int)$owner->key, 'broken', 'breaks');
+	$run = ro_run($broken, RecipeRun::STATUS_PENDING);
+	RecipeRunner::run($run);
+	$run = new RecipeRun((int)$run->key, TRUE);
+	check($run->get('rcr_status') === RecipeRun::STATUS_FAILED, 'the run fails', $run->get('rcr_status') . ' ' . $run->get('rcr_error'));
+	check(strpos((string)$run->get('rcr_error'), 'stand-in failure') !== false, 'with the provider\'s error', (string)$run->get('rcr_error'));
+	check((int)$run->get('rcr_input_tokens') === 100 && (int)$run->get('rcr_output_tokens') === 20 && (float)$run->get('rcr_cost_estimate') > 0,
+		'and the tokens and cost of the call before it',
+		$run->get('rcr_input_tokens') . '/' . $run->get('rcr_output_tokens') . '/' . $run->get('rcr_cost_estimate'));
+	check(count($mail) === 1 && strpos($mail[0]['subject'] ?? '', 'outcomes broken') !== false && strpos($mail[0]['subject'], 'failed') !== false,
+		'and its owner is sent the failure email', json_encode($mail));
+
+	$mail = array();
+	ro_catalog(array());
+	$lost = ro_recipe((int)$owner->key, 'nomodel', '');
+	$run = ro_run($lost, RecipeRun::STATUS_PENDING);
+	RecipeRunner::run($run);
+	$run = new RecipeRun((int)$run->key, TRUE);
+	check($run->get('rcr_status') === RecipeRun::STATUS_FAILED && count($mail) === 1,
+		'a recipe with no model to run on sends it too', $run->get('rcr_error') . ' ' . json_encode($mail));
+
+	ro_catalog(array('works'));
+	$fine = ro_recipe((int)$owner->key, 'fine', 'works');
+	$run = ro_run($fine, RecipeRun::STATUS_PENDING);
+	RecipeRunner::run($run);
+	$run = new RecipeRun((int)$run->key, TRUE);
+	check($run->get('rcr_status') === RecipeRun::STATUS_SUCCESS && (int)$run->get('rcr_input_tokens') === 150,
+		'the same recipe on a provider that answers succeeds', $run->get('rcr_status') . ' ' . $run->get('rcr_error'));
+
+	// -----------------------------------------------------------------------
+	section('An item whose provider stops answering on the second try');
+
+	ro_catalog(array('garbles'));
+	$judge = new class implements PipelineJobInterface {
+		public function id(): string { return 'harness_judge'; }
+		public function label(): string { return 'Harness judge'; }
+		public function arrivalLabel(): ?string { return null; }
+		public function configDescriptor(): array { return array(); }
+		public function validateConfig(array $config, Recipe $recipe): void {}
+		public function untrustedDigest(): bool { return false; }
+		public function requiresVaultScope(array $config): ?string { return null; }
+		public function hasUnsealedBinding(array $config): bool { return false; }
+		public function processingConsent(array $config): string { return ''; }
+		public function minTier(): string { return 'basic'; }
+		public function defaultTrustFloor(): string { return 'cloud'; }
+		public function nextItem(array $config, Recipe $recipe, AiModelResolution $model): ?array { return null; }
+		public function hasWork(array $config, Recipe $recipe, ?string $posture = null): bool { return false; }
+		public function countWork(array $config, Recipe $recipe, ?string $posture = null): int { return 0; }
+		public function verdictDescriptor(): array { return array('verdict' => array('type' => 'string', 'required' => true)); }
+		public function validateVerdict(array $verdict): void {}
+		public function recordVerdict(string $item_key, array $verdict, Recipe $recipe, string $model): void {}
+		public function deviceCapable(): bool { return false; }
+		public function coverageNotes(array $config, Recipe $recipe): array { return array(); }
+		public function defaultPrompt(): string { return ''; }
+	};
+	$spent = (new ReflectionMethod('PipelineRunner', 'judgeItem'))->invoke(null,
+		RecipeVaultScope::resolveForRecipe(ro_recipe((int)$owner->key, 'garbled', 'garbles')),
+		array(array('type' => 'text', 'text' => 'Judge.')), 'One item.', $judge->verdictDescriptor(), null, null, array(), $judge);
+	check($spent[0] === null && ($spent[6] ?? null) instanceof LlmProviderException && $spent[1] === 30 && $spent[2] === 7,
+		'the tokens of the first try come back with the failure', json_encode(array_slice($spent, 1, 5)));
+
+	// -----------------------------------------------------------------------
+	section('A chat message whose provider stops answering part way through');
+
+	ro_catalog(array('breaks'));
+	$conversation = new AiConversation(NULL);
+	$conversation->set('aic_owner_user_id', (int)$owner->key);
+	$conversation->set('aic_security_level', AiConversation::LEVEL_STANDARD);
+	$conversation->set('aic_model', 'breaks');
+	$conversation->save();
+	harness_register_row('aic_conversations', 'aic_conversation_id', (int)$conversation->key);
+	$conversation->load();
+	$rows = array();
+	foreach (array('user' => 'What is new?', 'assistant' => '') as $role => $text) {
+		$m = new AiConversationMessage(NULL);
+		$m->set('aim_aic_conversation_id', (int)$conversation->key);
+		$m->set('aim_role', $role);
+		$m->set('aim_content', $text);
+		$m->set('aim_status', $role === 'user' ? AiConversationMessage::STATUS_COMPLETE : AiConversationMessage::STATUS_RUNNING);
+		$m->save();
+		harness_register_row('aim_conversation_messages', 'aim_conversation_message_id', (int)$m->key);
+		$rows[$role] = $m;
+	}
+	ChatTurn::runAndFinalize($conversation, (int)$owner->key, $rows['assistant']);
+	$m = new AiConversationMessage((int)$rows['assistant']->key, TRUE);
+	check($m->get('aim_status') === AiConversationMessage::STATUS_FAILED, 'the message fails', $m->get('aim_status') . ' ' . $m->get('aim_content'));
+	$as_ever = LlmProviderException::operatorMessage(new LlmProviderException('Local model 5xx: HTTP 500 — stand-in failure'));
+	check(substr((string)$m->get('aim_error'), 0, 40) === substr($as_ever, 0, 40), 'in the words used for it everywhere', (string)$m->get('aim_error'));
+	check((int)$m->get('aim_input_tokens') === 100 && (int)$m->get('aim_output_tokens') === 20 && (float)$m->get('aim_cost_estimate') > 0,
+		'with the tokens and cost of the call before it', $m->get('aim_input_tokens') . '/' . $m->get('aim_output_tokens') . '/' . $m->get('aim_cost_estimate'));
+	$conversation->load();
+	check((int)$conversation->get('aic_total_input_tokens') === 100 && (int)$conversation->get('aic_total_output_tokens') === 20,
+		'and the conversation\'s totals have them');
+
+	// -----------------------------------------------------------------------
+	section('A refusal is a refusal without a tool call');
+
+	$refuser = new ScriptedLlmProvider(array(array('stop_reason' => 'refusal',
+		'content' => array(array('type' => 'text', 'text' => 'I will not.')), 'usage' => array('input_tokens' => 7, 'output_tokens' => 3))));
+	$ctx = new RecipeRunContext($fine, $run);
+	$result = AgentLoop::run($refuser->resolution('fake/refuses'), array(), array(array('role' => 'user', 'content' => 'Hello')),
+		array(), $ctx, 3, 8000);
+	check($result['stop_reason'] === 'refusal' && $result['detail'] === 'Model refused: I will not.', 'the loop says so',
+		$result['stop_reason'] . ' ' . $result['detail']);
+	$refused = ro_run($fine, RecipeRun::STATUS_RUNNING, array('rcr_started_time' => gmdate('Y-m-d H:i:s')));
+	(new ReflectionMethod('RecipeRunner', 'finishFromResult'))->invoke(null, $refused, $fine, $result, 3);
+	$refused = new RecipeRun((int)$refused->key, TRUE);
+	check($refused->get('rcr_status') === RecipeRun::STATUS_FAILED && (int)$refused->get('rcr_input_tokens') === 7,
+		'and a recipe run records it as a failure, not a success', $refused->get('rcr_status'));
+
+	// -----------------------------------------------------------------------
+	section('Only a run gone quiet is declared dead');
+
+	$ago = function (int $seconds): string { return gmdate('Y-m-d H:i:s', time() - $seconds); };
+	$ceiling = RecipeDispatcher::silenceCeilingSeconds();
+	$item = function (RecipeRun $r, string $key, string $when) use ($costed) {
+		$log = new AipRecipeItemLog(NULL);
+		$log->set('aip_rcp_recipe_id', (int)$costed->key);
+		$log->set('aip_item_key', $key);
+		$log->set('aip_rcr_recipe_run_id', (int)$r->key);
+		$log->set('aip_status', AipRecipeItemLog::STATUS_DONE);
+		$log->set('aip_processed_time', $when);
+		$log->save();
+		harness_register_row('aip_recipe_item_log', 'aip_recipe_item_log_id', (int)$log->key);
+	};
+	$busy  = ro_run($costed, RecipeRun::STATUS_RUNNING, array('rcr_started_time' => $ago($ceiling * 3)));
+	$item($busy, 'ro-1', $ago($ceiling * 2));
+	$item($busy, 'ro-2', $ago(30));
+	$dead  = ro_run($costed, RecipeRun::STATUS_RUNNING, array('rcr_started_time' => $ago($ceiling * 3)));
+	$item($dead, 'ro-3', $ago($ceiling * 2));
+	$never = ro_run($costed, RecipeRun::STATUS_RUNNING, array('rcr_started_time' => $ago($ceiling + 60)));
+	$slow  = ro_run($costed, RecipeRun::STATUS_RUNNING, array('rcr_started_time' => $ago($ceiling - 60)));
+	(new ReflectionMethod('RecipeDispatcher', 'reapStuckRuns'))->invoke(new RecipeDispatcher());
+	$status = function (RecipeRun $r): string { return (string)(new RecipeRun((int)$r->key, TRUE))->get('rcr_status'); };
+	check($status($busy) === RecipeRun::STATUS_RUNNING, 'a long batch that logged an item just now goes on', $status($busy));
+	check($status($slow) === RecipeRun::STATUS_RUNNING, 'so does a run whose first answer may still be coming', $status($slow));
+	check($status($dead) === RecipeRun::STATUS_TIMEOUT, 'one whose last item is long past is dead', $status($dead));
+	check($status($never) === RecipeRun::STATUS_TIMEOUT, 'and so is one that never logged any', $status($never));
+
+	// -----------------------------------------------------------------------
+	section('query_model: equals null and equals false');
+
+	$entry = function (bool $all_day, ?string $notes) use ($owner): int {
+		$e = new CalendarEntry(NULL);
+		$e->set('cal_subject_type', CalendarSubject::TYPE_USER);
+		$e->set('cal_subject_id', (int)$owner->key);
+		$e->set('cal_start_utc', '2026-05-04 09:00:00');
+		$e->set('cal_end_utc', '2026-05-04 10:00:00');
+		$e->set('cal_all_day', $all_day);
+		$e->set('cal_notes', $notes);
+		$e->save();
+		harness_register_row('cal_entries', 'cal_entry_id', (int)$e->key);
+		return (int)$e->key;
+	};
+	$timed_blank = $entry(false, null);
+	$timed_noted = $entry(false, 'Bring the plan');
+	$day_noted   = $entry(true, 'Closed');
+	$reader = new class($fine, $run) extends RecipeRunContext {
+		public function allowedModels(): array { return array('CalendarEntry'); }
+	};
+	$find = function (array $filters) use ($reader, $owner) {
+		try {
+			$rows = ModelQueryExecutor::query('CalendarEntry', $filters + array('cal_subject_id' => (int)$owner->key),
+				array('cal_entry_id' => 'ASC'), 50, array('cal_entry_id'), $reader);
+			return array_map('intval', array_column($rows, 'cal_entry_id'));
+		} catch (Throwable $e) {
+			return $e->getMessage();
+		}
+	};
+	check($find(array('cal_notes' => null)) === array($timed_blank), 'equals null finds the empty column', json_encode($find(array('cal_notes' => null))));
+	check($find(array('cal_all_day' => false)) === array($timed_blank, $timed_noted), 'equals false finds the rows that say no',
+		json_encode($find(array('cal_all_day' => false))));
+	check($find(array('cal_all_day' => true)) === array($day_noted), 'equals true the one that says yes', json_encode($find(array('cal_all_day' => true))));
+	check($find(array('cal_notes' => 'Closed')) === array($day_noted), 'and a word still matches itself');
+
+} catch (Throwable $e) {
+	check(false, 'unexpected exception', get_class($e) . ': ' . $e->getMessage() . ' @ ' . $e->getFile() . ':' . $e->getLine());
+}
+
+harness_finish();

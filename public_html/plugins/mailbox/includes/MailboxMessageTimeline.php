@@ -18,9 +18,12 @@
  * settled and are asked again only on an explicit refresh.
  *
  * Nothing here reveals body content: hops name servers, attempts name
- * recipients (sealed with the mailbox), and a closed window drops exactly
- * those lines and sets locked:true beside the rest.
+ * recipients (sealed with the mailbox), and a closed window drops the hops,
+ * leaves who a message went to and what was said about them out of the attempt
+ * lines, and sets locked:true beside the rest.
  *
+ * @version 1.8 - says some recipients could not be sent only of an attempt that lost one, not of a send Joinery Direct shared
+ * @version 1.7 - a closed window hides who Joinery Direct and the carrier delivered to, as it hides the recipients
  * @version 1.6 - a Joinery Direct message's sender check reads as verified
  * @version 1.5 - an unconfirmed forwarding destination shows as not forwarded
  * @version 1.4 - a correction on fetched mail says whether it reached the source's Junk folder
@@ -377,16 +380,18 @@ class MailboxMessageTimeline {
 		$label = (string)$a->get('mst_transport_label') ?: ($transport !== '' ? $transport : 'the mail service');
 		$message_id = (string)$a->get('mst_message_id_header');
 
-		// Recipients and the error are the sealed pair; a closed window hides
-		// exactly those and says so.
+		// Recipients, the error and the Direct list are sealed; a closed window
+		// hides exactly those and says so.
 		$hidden = false;
 		$recipients = array();
+		$direct = array();
 		$error = '';
 		try {
 			foreach ($a->json('mst_recipients') as $r) {
 				$recipients[] = (string)($r['email'] ?? '');
 			}
 			$error = trim((string)$a->get('mst_error'));
+			$direct = $a->json('mst_direct_delivered');
 		} catch (VaultLockedException $e) {
 			$hidden = true;
 			$this->locked = true;
@@ -401,7 +406,6 @@ class MailboxMessageTimeline {
 			return;
 		}
 
-		$direct = $a->json('mst_direct_delivered');
 		if ($transport === 'joinery_direct' || ($direct && count($direct) >= max(1, count($recipients)))) {
 			$this->add($time, 'delivery', 'Delivered over Joinery Direct',
 				($hidden ? '' : 'to ' . implode(', ', $direct ?: $recipients) . ' — ') . 'the receiving instance confirmed receipt',
@@ -411,14 +415,17 @@ class MailboxMessageTimeline {
 
 		$title = $kind === MailboxSendAttempt::KIND_FORWARD ? 'Forwarded' : 'Sent as ' . (string)$a->get('mst_from_address');
 		$detail = trim(implode(' · ', array_filter(array($to, 'via ' . $label, $message_id !== '' ? 'Message-ID ' . $message_id : ''))));
-		if ($outcome === MailboxSendAttempt::OUTCOME_PARTIAL) {
+		// A compose recorded partial with no error reached everyone: Joinery
+		// Direct took some recipients and the carrier the rest.
+		if ($outcome === MailboxSendAttempt::OUTCOME_PARTIAL
+				&& ($kind === MailboxSendAttempt::KIND_FORWARD || $a->holds('mst_error'))) {
 			$detail .= ' · some recipients could not be sent' . ($error !== '' && !$hidden ? ' — ' . $error : '');
 		}
 		$this->add($time, 'sent', $title, $detail, array('attempt_id' => intval($a->key)));
 
-		if ($direct) {
+		if ($direct || ($hidden && $a->holds('mst_direct_delivered'))) {
 			$this->add($time, 'delivery', 'Delivered over Joinery Direct',
-				'to ' . implode(', ', $direct) . ' — the receiving instance confirmed receipt',
+				($hidden ? '' : 'to ' . implode(', ', $direct) . ' — ') . 'the receiving instance confirmed receipt',
 				array('attempt_id' => intval($a->key), 'status' => 'delivered'));
 		}
 
@@ -441,11 +448,15 @@ class MailboxMessageTimeline {
 				$this->add($time, 'sent_copy', 'Copy could not be filed in Sent', 'the message was sent; only the Sent-folder copy failed'); break;
 		}
 
-		$this->deliveryEvents($a, $label, $transport, $recipients);
+		$this->deliveryEvents($a, $label, $transport, $hidden);
 	}
 
-	/** What the carrier can say about arrival — cached on the attempt, refreshed while it moves. */
-	private function deliveryEvents(MailboxSendAttempt $a, string $label, string $transport, array $recipients): void {
+	/**
+	 * What the carrier can say about arrival — cached on the attempt, refreshed
+	 * while it moves. $hidden: the window is closed, so no line says who, or
+	 * what the receiving server answered about them.
+	 */
+	private function deliveryEvents(MailboxSendAttempt $a, string $label, string $transport, bool $hidden): void {
 		if ($transport === 'connected_account') {
 			$this->notes[] = $label . ' handled delivery — no delivery status is available here.';
 			return;
@@ -464,7 +475,18 @@ class MailboxMessageTimeline {
 		$settled = in_array($status, array(DeliveryEventSource::DELIVERY_DELIVERED, DeliveryEventSource::DELIVERY_FAILED), true);
 		$stale = $checked === '' || (time() - strtotime($checked . ' UTC')) > self::DELIVERY_RECHECK_SECONDS;
 		$reachable = true;
-		if ($this->refresh || (!$settled && $stale)) {
+		// Null: recorded, and sealed behind the closed window.
+		$events = null;
+		try {
+			$events = $a->deliveryEvents();
+		} catch (VaultLockedException $e) {
+			$hidden = true;
+			$this->locked = true;
+		}
+		// Recorded while the window was closed, so without who and why: asked for
+		// again as soon as they can be sealed.
+		$bare = !$hidden && $a->rowIsSealed() && $a->hasBareEvents();
+		if ($this->refresh || $bare || (!$settled && $stale)) {
 			$from = (string)$a->get('mst_from_address');
 			$at = strrpos($from, '@');
 			$domain = $at !== false ? substr($from, $at + 1) : '';
@@ -477,14 +499,24 @@ class MailboxMessageTimeline {
 			if ($answer === null) {
 				$reachable = false;
 			} else {
-				MailboxSendAttempt::cacheDelivery(intval($a->key), (string)$answer['status'], $answer['events']);
-				$status = (string)$answer['status'];
 				$checked = gmdate('Y-m-d H:i:s');
-				$a->set('mst_delivery_detail', json_encode($answer['events']));
+				// A carrier keeps events for a limited time. One that has none left
+				// takes back nothing it said before.
+				if ($answer['events'] || !$a->holds('mst_delivery_detail')) {
+					$status = (string)$answer['status'];
+					$events = (array)$answer['events'];
+				}
+				try {
+					MailboxSendAttempt::cacheDelivery(intval($a->key), $status, $events);
+				} catch (Throwable $e) {
+					error_log('MailboxMessageTimeline: the delivery status of attempt ' . intval($a->key) . ' was not kept: ' . $e->getMessage());
+				}
 			}
 		}
 
-		$events = $a->json('mst_delivery_detail');
+		if ($events === null) {
+			$events = array(array('event' => $status)); // the status is all that can be read
+		}
 		$meta = array('attempt_id' => intval($a->key), 'status' => $status, 'checked_time' => $checked !== '' ? $checked : null,
 			'refreshable' => true, 'carrier' => $label);
 		if (!$reachable) {
@@ -503,18 +535,20 @@ class MailboxMessageTimeline {
 		}
 		$last = count($events) - 1;
 		foreach ($events as $i => $e) {
-			$who = (string)($e['recipient'] ?? '');
+			$who = $hidden ? '' : (string)($e['recipient'] ?? '');
 			$where = $who !== '' ? (strpos($who, '@') !== false ? substr($who, strpos($who, '@') + 1) : $who) : '';
-			$detail = trim((string)($e['detail'] ?? ''));
+			$detail = $hidden ? '' : trim((string)($e['detail'] ?? ''));
 			switch ((string)($e['event'] ?? '')) {
 				case 'delivered': $title = 'Delivered' . ($where !== '' ? ' to ' . $where : ''); break;
 				case 'failed':    $title = 'Delivery failed' . ($who !== '' ? ' for ' . $who : ''); break;
 				case 'deferred':  $title = 'Delivery delayed' . ($where !== '' ? ' at ' . $where : '') . ' — ' . $label . ' is retrying'; break;
 				case 'accepted':  $title = $label . ' queued it' . ($who !== '' ? ' for ' . $who : ''); break;
+				case 'unknown':   $title = $label . ' has given no delivery status'; break;
 				default:          $title = ucfirst((string)($e['event'] ?? 'event')) . ($who !== '' ? ' — ' . $who : '');
 			}
 			$this->add((string)($e['time'] ?? '') ?: null, 'delivery', $title,
-				$detail !== '' ? $detail . ' (from ' . $label . ')' : 'from ' . $label,
+				$detail !== '' ? $detail . ' (from ' . $label . ')'
+					: 'from ' . $label . ($hidden ? ' — details hidden until you unlock' : ''),
 				array_merge($meta, array('event' => (string)($e['event'] ?? ''), 'checked_time' => $i === $last ? $meta['checked_time'] : null)));
 		}
 	}

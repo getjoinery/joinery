@@ -6,10 +6,12 @@
  * conversation_id (existing thread) OR to (compose-mode dedup — returns
  * the existing 1:1 conversation with that user if one exists, otherwise
  * an empty compose-mode payload); before / after (ISO UTC cursors, 50
- * messages per page). Marks the conversation read (cnp_last_read_time)
- * exactly as the web view does. Shares conversation_logic.php's query
- * path and participant checks.
+ * messages per page). Marks the conversation read up to now
+ * (cnp_last_read_time). The participant checks are conversation_logic.php's.
+ * A protected conversation's messages are the words while the reader's vault is
+ * open, and "Protected message" while it is locked, as in the inbox.
  *
+ * @version 1.0.2 - a sealed body is opened through the model, and never answered as stored
  * @version 1.0.1
  */
 
@@ -112,7 +114,8 @@ function conversation_thread_logic(array $input): LogicResult {
 
 	$dbconnector = DbConnector::get_instance();
 	$dblink = $dbconnector->get_db_link();
-	$sql = 'SELECT msg_message_id, msg_usr_user_id_sender, msg_body, msg_sent_time
+	$sql = 'SELECT msg_message_id, msg_usr_user_id_sender, msg_body, msg_sent_time,
+				msg_content_sealed, msg_cnv_conversation_id
 			FROM msg_messages
 			WHERE ' . implode(' AND ', $where) . '
 			ORDER BY msg_sent_time ' . $order . ', msg_message_id ' . $order . '
@@ -129,16 +132,21 @@ function conversation_thread_logic(array $input): LogicResult {
 
 	$messages_out = array();
 	foreach ($rows as $row) {
+		try {
+			$body = Message::decryptSealedFieldStatic('msg_body', $row['msg_body'], $row);
+		} catch (VaultLockedException $e) {
+			$body = 'Protected message';
+		}
 		$messages_out[] = array(
 			'message_id' => (int)$row['msg_message_id'],
 			'sender_id'  => (int)$row['msg_usr_user_id_sender'],
-			'body'       => $row['msg_body'],
+			'body'       => $body,
 			'time'       => $row['msg_sent_time'],
 			'is_mine'    => (int)$row['msg_usr_user_id_sender'] === $current_user_id,
 		);
 	}
 
-	// Mark conversation read, exactly as the web view does.
+	// Mark the conversation read.
 	$participants = new MultiConversationParticipant(
 		array('conversation_id' => $conversation_id, 'user_id' => $current_user_id)
 	);

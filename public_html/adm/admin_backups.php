@@ -3,6 +3,12 @@
 /**
  * admin_backups — the Backups page.
  *
+ * @version 1.39 - Status says what clean-ups after the backups have not finished for days, since when and why
+ * @version 1.38 - the How row says the full interval BackupRunner reads, 7 days for a blank one, and says what 0 means
+ * @version 1.37 - a refused save of what to keep leaves its form open, with what was typed
+ * @version 1.36 - the Keeping row says the windows BackupRunner reads, a blank one included
+ * @version 1.35 - says nothing of proving the recovery key while there is none
+ * @version 1.34 - storing backups with us is named as the setup step names it
  * @version 1.33 - a verified key root has not recorded yet says on its line that backups still seal to the previous key
  * @version 1.32 - the data root's advice and the encrypted servers' sealing count read the key backups seal to
  *                (root's record where there is one), not the settings key
@@ -88,6 +94,7 @@ $approvals    = $page_vars['approvals'];
 $inventory      = $page_vars['inventory'];
 $objects_source = $page_vars['objects_source'];
 $objects_status = $page_vars['objects_status'];
+$cleanup        = $page_vars['cleanup'];
 $download       = $page_vars['download'];
 $download_offer = $page_vars['download_offer'];
 
@@ -179,6 +186,14 @@ if (!$is_managed) {
 	}
 }
 
+// What the clean-up after the backups has not finished for days, whoever took
+// them: the backups are good, and what is past its time stays.
+foreach ($cleanup as $profile => $standing) {
+	echo '<div class="alert alert-warning mb-2"><strong>Clearing away what is past its time does not finish after '
+	   . ($profile === BackupProfile::MANAGER ? 'the management node\'s backups' : 'this site\'s backups') . '.</strong> '
+	   . 'Not finished: ' . htmlspecialchars(BackupCleanup::words($standing, $when)) . '. ' . BackupCleanup::MEANWHILE . '</div>';
+}
+
 // The three facts this box exists to answer, each read from the runs still
 // held offsite: when the last backup was, when the last FULL backup was, and
 // how far back the oldest one held reaches. Whoever took the run, it opens with
@@ -259,11 +274,14 @@ if (!empty($milestones['verify_attempt'])) {
 	echo '<div class="text-muted small">Last attempt: '
 	   . htmlspecialchars((string)$milestones['verify_attempt']->get('bkh_verify_message')) . '</div>';
 }
-echo '<div class="text-muted small">Your recovery key '
-   . ($ceremony ? 'was last proven ' . htmlspecialchars($when($ceremony)) : 'has never been proven')
-   . ' &mdash; <a href="/admin/admin_recovery_readiness">prove it</a>. The two together are the proof: the '
-   . 'verification shows the archives open and read with the key this machine holds; the ceremony shows '
-   . 'your own private key opens them.</div>';
+// With no key there is nothing to prove: the Recovery key row below makes one.
+if ($recovery['state'] !== 'unconfigured') {
+	echo '<div class="text-muted small">Your recovery key '
+	   . ($ceremony ? 'was last proven ' . htmlspecialchars($when($ceremony)) : 'has never been proven')
+	   . ' &mdash; <a href="/admin/admin_recovery_readiness">prove it</a>. The two together are the proof: the '
+	   . 'verification shows the archives open and read with the key this machine holds; the ceremony shows '
+	   . 'your own private key opens them.</div>';
+}
 echo '</td></tr>';
 
 // When did a backup last run, and who ran it. A plane-backed node's local task
@@ -656,12 +674,12 @@ $service_target = ServicesClient::serviceTarget();
 $service_in_use = $service_target !== null && $service_target->get('bkt_enabled')
 	&& (int)Globalvars::get_instance()->get_setting('backup_target_id') === (int)$service_target->key;
 if (ServicesClient::offered() && !$service_in_use && !$editing && !$adding) {
-	echo '<div class="mt-3"><strong>Or store backups with getjoinery.</strong> No storage account or keys: backups are '
+	echo '<div class="mt-3"><strong>Or store backups with Joinery.</strong> No storage account or keys: backups are '
 	   . 'encrypted here with your recovery key before they leave, and getjoinery keeps them.</div>';
 	$fs = $page->getFormWriter('services_shelf_use');
 	$fs->begin_form();
 	$fs->hiddeninput('action', '', array('value' => 'services_shelf_use'));
-	$fs->submitbutton('btn_services_shelf_use', 'Store backups with getjoinery', array('class' => 'btn btn-sm btn-outline-primary'));
+	$fs->submitbutton('btn_services_shelf_use', 'Store backups with Joinery', array('class' => 'btn btn-sm btn-outline-primary'));
 	$fs->end_form();
 }
 
@@ -686,7 +704,8 @@ $page->end_box();
 // configured marker is a chosen target: it is the one setting with no default,
 // and the thing that makes every other value here mean something.
 $schedule_configured = (int)$settings->get_setting('backup_target_id') > 0;
-$editing_schedule = !empty($_GET['edit_schedule']) || !$schedule_configured;
+// A refused save is answered here, with the form still open; an accepted one redirects.
+$editing_schedule = !empty($_GET['edit_schedule']) || ($_POST['action'] ?? '') === 'save_schedule' || !$schedule_configured;
 
 echo '<a id="keep"></a>';
 $keep_box = array('title' => 'What to keep');
@@ -728,9 +747,9 @@ if ($editing_schedule) {
 
 	$is_db_only = $settings->get_setting('backup_type') === 'database';
 	$is_full    = $is_db_only || $settings->get_setting('backup_mode') === 'full';
-	$keep_days  = trim((string)$settings->get_setting('backup_retention_days')) === ''
-		? BackupRunner::DEFAULT_KEEP_DAYS : max(1, (int)$settings->get_setting('backup_retention_days'));
-	$local_days = (int)$settings->get_setting('backup_local_retention_days');
+	$keep_days  = BackupRunner::keep_days();
+	$local_days = BackupRunner::keep_local_days();
+	$full_days  = BackupRunner::full_interval_days();
 	$slug       = trim((string)$settings->get_setting('backup_path_slug')) ?: $default_slug;
 	$excludes   = trim((string)$settings->get_setting('backup_exclude'));
 
@@ -739,7 +758,8 @@ if ($editing_schedule) {
 	   . ($is_db_only ? 'Database only' : 'Whole site (files, database, web server config)') . '</td></tr>';
 	echo '<tr><th>How</th><td>'
 	   . ($is_full ? 'Full every time'
-	               : 'Incremental — a fresh full every ' . (int)$settings->get_setting('backup_full_interval_days') . ' days')
+	               : 'Incremental — ' . ($full_days > 0 ? 'a fresh full every ' . $full_days . ' day' . ($full_days === 1 ? '' : 's')
+	                                                 : 'no fresh full by age alone'))
 	   . '</td></tr>';
 	echo '<tr><th>Uploads to</th><td>'
 	   . ($target_name !== '' ? htmlspecialchars($target_name) : '<span class="text-muted">missing target</span>')

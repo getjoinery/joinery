@@ -11,6 +11,10 @@
  * and actions post back to the Server tab
  * (admin_mailbox_relay_tenant_actions()).
  *
+ * @version 3.9 - the update of a relay on the owner's own server says when the relay cannot tell whether others share it,
+ *                as a cloud relay's does
+ * @version 3.8 - the update of a relay on the owner's own server also says how many messages it would lose
+ * @version 3.7 - an update that keeps its server says it is being re-imaged, not that a server is being created
  * @version 3.6 - a relay whose own name does not point at it yet offers the record in a publish box
  * @version 3.5 - a new relay's Provider list ends with 'Another provider or existing Ubuntu server', which shows the
  *                server-you-already-have form (hidden otherwise) in place of the hostname, region and Create button
@@ -206,6 +210,18 @@ function mailbox_relay_grant_script(): string {
 }
 
 /**
+ * What an update would lose, or '' when the relay reports no such mail. Mail
+ * Postfix accepted but has not handed to the sealer yet: the drain cannot reach
+ * it, because the tenant credential cannot read the Postfix queue, so
+ * re-imaging the server destroys it whoever does the re-imaging. Stated, not
+ * blocked: it is the customer's call.
+ */
+function mailbox_relay_queue_warning(array $up): string {
+	$queue = intval($up['queue'] ?? 0);
+	return $queue > 0 ? $queue . ' message(s) are still queued on the relay and would be lost.' : '';
+}
+
+/**
  * The upgrade affordance for one relay, which differs by what the platform can
  * reach — a button where it can act, a sentence where only the customer can.
  *
@@ -232,15 +248,32 @@ function mailbox_relay_upgrade_control($page, int $relay_id, array $up, bool $oa
 			. 'the relay service operator.</p>';
 	}
 
+	$queued = mailbox_relay_queue_warning($up);
+	$warn = $queued !== '' ? ' <span class="text-danger">' . htmlspecialchars($queued) . '</span>' : '';
+
+	// Too old to say whether others share it. The platform will not decide this
+	// on the customer's behalf, and will not proceed silently either: going on
+	// past the question is what sends shared_ack.
+	$shared = '';
+	$ack = array();
+	if ($sole === null) {
+		$shared = 'This relay is too old to report whether other deployments share it. If it does, '
+			. 'rebuilding destroys their mail and their configuration. Continue only if this relay '
+			. 'serves this site alone. ';
+		$warn .= ' <span class="text-danger">This relay cannot report whether others share it — '
+			. 'confirm it serves only this site.</span>';
+		$ack = array('shared_ack' => '1');
+	}
+
 	if ($route === 'brought') {
 		// A server the owner brought: emptied first, then they re-image it at
 		// their provider and run a new command there.
 		return '<div style="margin-top:.5rem;">' . mailbox_relay_action_button($relay_id, 'relay_upgrade', 'Update relay',
-			'btn-warning', 'Update this relay? It is emptied of stored mail first; then this section shows a command. '
+			'btn-warning', $shared . 'Update this relay? It is emptied of stored mail first; then this section shows a command. '
 			. 'Re-image the server at your provider and run it there. The relay stops accepting mail until it is '
-			. 'running again; senders retry.', 'Start the update', $sole === null ? array('shared_ack' => '1') : array())
+			. 'running again; senders retry.' . ($queued !== '' ? ' ' . $queued : ''), 'Start the update', $ack)
 			. '<span class="text-muted small">Emptied first, then you re-image the server at your provider and run one '
-			. 'command on it.</span></div>';
+			. 'command on it.' . $warn . '</span></div>';
 	}
 
 	if ($route === 'manual') {
@@ -262,35 +295,11 @@ function mailbox_relay_upgrade_control($page, int $relay_id, array $up, bool $oa
 	}
 
 	// Cloud: the platform can do this, with the customer's one-time approval.
-	$queue = $up['queue'] ?? null;
-	$warn = '';
-	if ($queue !== null && intval($queue) > 0) {
-		// Mail Postfix accepted but has not handed to the sealer yet. The drain
-		// cannot reach it — the tenant credential cannot read the Postfix queue —
-		// so a rebuild destroys it. Stated, not blocked: it is the customer's call.
-		$warn = ' <span class="text-danger">' . intval($queue) . ' message(s) are still queued on the '
-			. 'relay and would be lost.</span>';
-	}
-
-	$confirm = 'Update this relay now? It is drained of stored mail first, then the same server is re-imaged '
+	$confirm = $shared . 'Update this relay now? It is drained of stored mail first, then the same server is re-imaged '
 		. 'from this site\'s current release and is born again. It stops accepting mail for several minutes — '
 		. 'senders retry, so nothing bounces. Its address does not change.';
-	$ack = false;
-	if ($sole === null) {
-		// Too old to answer. The platform will not decide this on the customer's
-		// behalf, and will not proceed silently either.
-		$confirm = 'This relay is too old to report whether other deployments share it. If it does, '
-			. 'rebuilding destroys their mail and their configuration. Continue only if this relay '
-			. 'serves this site alone. ' . $confirm;
-		$ack = true;
-		$warn .= ' <span class="text-danger">This relay cannot report whether others share it — '
-			. 'confirm it serves only this site.</span>';
-	}
 
-	$hidden = array('mrl_mailbox_relay_id' => $relay_id, 'action' => 'relay_upgrade');
-	if ($ack) {
-		$hidden['shared_ack'] = '1';
-	}
+	$hidden = array('mrl_mailbox_relay_id' => $relay_id, 'action' => 'relay_upgrade') + $ack;
 	$modal_id = 'relay-upgrade-' . $relay_id;
 	return '<div style="margin-top:.5rem;">'
 		. '<button type="button" class="btn btn-sm btn-warning" data-relay-grant="' . $modal_id . '">Update relay</button> '
@@ -570,6 +579,36 @@ function mailbox_relay_trust_box_html(): string {
 		. PageScript::src('plugins/mailbox/assets/relay_trust_box.js');
 }
 
+/**
+ * Where a live relay run is, in one sentence. An update that keeps its server
+ * (a re-image) is never described as making one: that would read as a second
+ * server on the owner's bill.
+ */
+function mailbox_relay_run_words(ServerRollout $run): string {
+	$words = array(
+		'ready'          => 'Creating the server in your account…',
+		'creating'       => 'Creating the server in your account…',
+		'draining'       => 'Emptying the relay\'s spool before it is re-imaged…',
+		'rebuilding'     => 'Re-imaging the relay from the current release…',
+		'reimaging'      => 'Re-imaging the relay from the current release…',
+		'waiting'        => 'Waiting for the command to be run on your server…',
+		'confirming'     => 'A server has called with the code…',
+		'switching'      => 'The new relay server has reported in. Emptying the old one and moving its address to the new one…',
+		'handing_over'   => 'The new relay server is receiving mail. Waiting for its name to move to it before the old one is deleted:',
+		'booting'        => 'Server created in your account — waiting for it to boot…',
+		'provisioning'   => 'The new server is building itself and will report in when it is done (several minutes)…',
+	);
+	if ($run->isUpgrade()) {
+		$words['ready'] = 'Starting the update…';
+		if (!$run->replacesServer()) {
+			$words['booting'] = 'The server is re-imaged — waiting for it to boot…';
+			$words['provisioning'] = 'The relay is building itself again and will report in when it is done (several minutes)…';
+		}
+	}
+	$status = (string)$run->get('sro_status');
+	return $words[$status] ?? $status;
+}
+
 function mailbox_relay_section_render($page, array $v): void {
 	require_once(PathHelper::getIncludePath('plugins/mailbox/includes/receive_mode.php'));
 	echo '<div id="relay-section">';
@@ -749,20 +788,6 @@ function mailbox_relay_section_render($page, array $v): void {
 		// client identity is minted when the run starts.
 		$run = $v['cloud_run'] ?? null;
 		$run_status = $run ? (string)$run->get('sro_status') : '';
-		$status_lines = array(
-			'ready'          => 'Creating the server in your account…',
-			'creating'       => 'Creating the server in your account…',
-			'draining'       => 'Emptying the relay\'s spool before it is re-imaged…',
-			'rebuilding'     => 'Re-imaging the relay from the current release…',
-			'reimaging'      => 'Re-imaging the relay from the current release…',
-			'waiting'        => 'Waiting for the command to be run on your server…',
-			'confirming'     => 'A server has called with the code…',
-			'switching'      => 'The new relay server has reported in. Emptying the old one and moving its address to the new one…',
-			'handing_over'   => 'The new relay server is receiving mail. Waiting for its name to move to it before the old one is deleted:',
-			'booting'        => 'Server created in your account — waiting for it to boot…',
-			'provisioning'   => 'The new server is building itself and will report in when it is done (several minutes)…',
-		);
-
 		if ($run !== null && $run->isLive()) {
 			if ((string)$run->get('sro_target') === 'brought' && in_array($run_status, array('waiting', 'confirming'), true)) {
 				echo mailbox_relay_brought_box($run);
@@ -799,7 +824,7 @@ function mailbox_relay_section_render($page, array $v): void {
 					echo '<span hidden data-relay-update-started="' . intval($run->field('relay_id'))
 						. '" data-relay-run="' . intval($run->key) . '"></span>' . mailbox_relay_grant_script();
 				}
-				echo '<p>⏳ ' . htmlspecialchars($status_lines[$run_status] ?? $run_status)
+				echo '<p>⏳ ' . htmlspecialchars(mailbox_relay_run_words($run))
 					. ' <a href="">Refresh</a></p>';
 				if ((string)$run->get('sro_error') !== '') {
 					// While the name moves, what it waits for is the owner's next step.

@@ -4,6 +4,9 @@
 # security fix for something in their image (specs/multi_tenant_host_hardening.md
 # D9, B7), on a site container engine host and on a Docker host alike.
 #
+# Version: 1.10 - a package list the check container could not fetch fails the check, naming it
+#                (APT::Update::Error-Mode=any: by itself apt-get update answers 0, and a base read
+#                against its own old lists waits for nothing)
 # Version: 1.9 - A hold names the start command and filter its replacement failed against, beside the base, and
 #                a change in any of them lifts it: the release that fixes a start command reaches the site
 #                the broken one held (reviewer2 B7 F1)
@@ -213,7 +216,7 @@ EOF
 )"
     tmr="$(cat <<'EOF'
 # Written by site_refresh.sh install: nightly, ending before the fleet's backup
-# window (03:00 UTC) and the update reboot (05:30 UTC); a missed night is not
+# window (03:00 UTC) and the update run (05:30 UTC); a missed night is not
 # run at the next boot.
 [Unit]
 Description=Joinery: nightly check for fixes to the site containers' OS
@@ -343,12 +346,12 @@ do_check() {
     fi
     out="$(timeout --kill-after=10 "$CHECK_TIMEOUT" "$ENGINE" run --rm --memory 512m --pids-limit 512 \
         --cap-drop=ALL --cap-add=CHOWN --cap-add=DAC_OVERRIDE --cap-add=FOWNER --security-opt=no-new-privileges --entrypoint bash "$BASE_REF" -c \
-        'dpkg-query -W -f "\${db:Status-Status} \${Package}=\${Version}\n" 2> /dev/null | sed -n "s/^installed /VER /p"; A="-o APT::Sandbox::User=root"; apt-get $A update -qq > /dev/null 2>&1 || { echo "UPDATE_FAILED"; exit 0; }; apt-get $A -s -q full-upgrade 2> /dev/null | grep "^Inst " || true' 2>&1 < /dev/null)"
+        'dpkg-query -W -f "\${db:Status-Status} \${Package}=\${Version}\n" 2> /dev/null | sed -n "s/^installed /VER /p"; A="-o APT::Sandbox::User=root"; U="$(apt-get $A -o APT::Update::Error-Mode=any update -qq 2>&1)" || { echo "UPDATE_FAILED $(echo "$U" | sed -n "s/^[EW]: //p" | head -1)"; exit 0; }; apt-get $A -s -q full-upgrade 2> /dev/null | grep "^Inst " || true' 2>&1 < /dev/null)"
     rc=$?
     BASE_CRITICAL="$(sed -n 's/^VER //p' <<< "$out" | grep -E "${CRITICAL_RE}" | sort -u)"
     if [ "$rc" -ne 0 ] || grep -q '^UPDATE_FAILED' <<< "$out"; then
         S[check]="failed"
-        S[check_error]="$( [ "$rc" -ne 0 ] && echo "the check container exited ${rc}: $(tail -1 <<< "$out")" || echo "apt-get update failed in the check container")"
+        S[check_error]="$( [ "$rc" -ne 0 ] && echo "the check container exited ${rc}: $(tail -1 <<< "$out")" || echo "not every package list could be fetched in the check container: $(sed -n 's/^UPDATE_FAILED *//p' <<< "$out" | head -1)")"
         return 1
     fi
     lines="$(grep '^Inst ' <<< "$out")"

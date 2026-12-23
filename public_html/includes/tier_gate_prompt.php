@@ -6,10 +6,14 @@
  * Call render_tier_gate_prompt($access) where $access is the array returned
  * by SystemBase::authenticate_tier().
  *
+ * @version 1.2.0 - a page with the prompt on it is never kept as a copy: the gate may lift by itself after its delay
  * @version 1.1.0 - the upgrade link is tier_upgrade_url, else the plans page (TierOfferRegistry), else the contact line (tier_gate_upgrade_url()); it names no plugin
  */
 
 function render_tier_gate_prompt($access, $options = []) {
+	// The gate may lift by itself (tier_public_after_hours); a kept copy of the
+	// page would go on showing it.
+	StaticPageCache::skipThisRequest();
 	$settings = Globalvars::get_instance();
 	$tier_name = '';
 	if ($access['required_tier']) {

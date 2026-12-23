@@ -25,6 +25,7 @@
  *     no-bounce, held-plugin and decline-is-local rules live. Two deferred paths
  *     would mean two places to keep them.
  *
+ * @version 1.0.2 - the pull hands out both kinds from one walk of the listing (RelaySpoolConsumer::entries())
  * @version 1.0.1 - comment wording: relay-fronted, not a level
  */
 
@@ -459,7 +460,7 @@ check(strpos($consumer_source, "array('seal', 'direct')") !== false,
 	'the pull fetches .direct entries as well as .seal');
 check(strpos($consumer_source, 'ingestDirect') !== false,
 	'and routes them to the Direct ingest rather than the mail router');
-check(strpos($consumer_source, "glob(\$stage . '/*.direct')") !== false,
+check(strpos($consumer_source, 'yield $id => $kind;') !== false,
 	'both artifact kinds come out of one listing, so neither can be starved by the other');
 
 harness_finish();

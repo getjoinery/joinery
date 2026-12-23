@@ -12,6 +12,11 @@
  * the mailbox_local_listener setting ('active' | 'decommissioned') so the
  * setup and health checks can compare expectation with reality.
  *
+ * @version 1.7 - local mail that came back outside this page can be kept (Reinstall local mail); with no relay enabled that
+ *                is the only offer, since the uninstall would be refused. Postfix running with port 25 silent counts too,
+ *                as it does in the setup check
+ * @version 1.6 - where the root helper is missing, each offer says the server has to be set up first and has the button
+ *                for it; mailbox_listener_run() names that button, not a command to type
  * @version 1.5 - the helper is asked for through root's request queue (RootRequest::helper); a request's id
  *                is kept from the moment it is queued, and mailbox_listener_settle() records its outcome if the page never heard it
  * @version 1.4 - a site container has no listener: both actions are refused there; the outbound
@@ -50,10 +55,12 @@ function mailbox_listener_helper_path(): string {
  */
 function mailbox_listener_state(): array {
 	require_once(PathHelper::getIncludePath('plugins/mailbox/data/mailbox_relays_class.php'));
+	require_once(PathHelper::getIncludePath('plugins/mailbox/includes/InboundEmailSetupCheck.php'));
 	$setting = mailbox_listener_setting();
 	$state = array(
 		'setting'          => $setting,
 		'listening'        => mailbox_listener_port25_listening(),
+		'postfix_running'  => InboundEmailSetupCheck::serviceRunning('postfix', 'master'),
 		'helper_installed' => is_file(mailbox_listener_helper_path()),
 		'relay_enabled'    => (MailboxRelay::active() !== null),
 		'guardrail_failures' => array(),
@@ -165,7 +172,7 @@ function mailbox_listener_guardrail_failures(array $facts): array {
 	}
 	if (!empty($facts['outbound_local'])) {
 		$failures[] = 'Sent mail currently leaves through ' . $facts['outbound_label']
-			. ' — switch sent mail to an API provider, or to the relay, first.';
+			. ' — choose an email service for sent mail first.';
 	}
 	return $failures;
 }
@@ -218,8 +225,8 @@ function mailbox_listener_run(string $verb): array {
 	$helper = mailbox_listener_helper_path();
 	if (!is_file($helper)) {
 		return array('ok' => false, 'message' =>
-			'The listener helper is not installed on this box. Run once as root: '
-			. 'sudo bash plugins/mailbox/provisioning/provision_relay_main.sh — then retry.');
+			'This server is not set up for this yet. Press Run mail setup again on the Server tab, '
+			. 'and try again in a minute or two.');
 	}
 	$marker = ($verb === 'off') ? 'LISTENER_OFF' : 'LISTENER_ON';
 	if (!method_exists('RootRequest', 'helper')) {
@@ -310,10 +317,14 @@ function mailbox_listener_actions(array $input, $session, string $self_url): ?Lo
  * The local-mail block (Server tab's Relay section). Shown only when there is
  * something actionable: the amber uninstall offer once every guardrail passes
  * (a refusal renders NOTHING — the Setup rows already walk the missing
- * pieces), and, after an uninstall, the reinstall offer only once no relay is
+ * pieces); and, after an uninstall, the reinstall offer only once no relay is
  * receiving mail — while one is, reinstalling would reopen attack surface
- * nothing would use. The server-side guardrail re-check on POST stays the
- * enforcement.
+ * nothing would use. Local mail that came back on its own is red whatever the
+ * relay: uninstall it again (only where a relay takes the mail in, or it would
+ * be refused), or reinstall it, which records that it is here. The server-side
+ * guardrail re-check on POST stays the enforcement. Where the root helper is
+ * not on this server yet, each offer keeps its sentence and has the button
+ * that installs it in place of its own.
  */
 function mailbox_listener_box_render($page, array $state): void {
 	// A change the server has been asked for and has not carried out: say so,
@@ -326,16 +337,41 @@ function mailbox_listener_box_render($page, array $state): void {
 			. ' Reload this page to see the result.</p></div>';
 		return;
 	}
+	/** $offers: label => options, one button each. */
+	$buttons = function (array $offers) use ($state): string {
+		if (!empty($state['helper_installed'])) {
+			$html = '';
+			foreach ($offers as $label => $options) {
+				$html .= PublicPageBase::action_button($label, '', $options) . ' ';
+			}
+			return $html;
+		}
+		return '<p>The server has to be set up for this first. It takes a minute or two; then reload this page.</p>'
+			. PublicPageBase::action_button('Run mail setup again', '', array(
+				'hidden' => array('action' => 'run_mail_setup'),
+				'class'  => 'btn btn-primary btn-sm',
+			));
+	};
 	if ($state['setting'] === 'decommissioned') {
-		if ($state['listening']) {
+		$reinstall = array('Reinstall local mail' => array(
+			'hidden'  => array('action' => 'listener_restore'),
+			'confirm' => 'Reinstall local mail? Postfix will run on this server, with port 25 open.',
+			'class'   => 'btn btn-warning btn-sm',
+		));
+		if ($state['listening'] || !empty($state['postfix_running'])) {
+			$uninstall = array('Uninstall local mail' => array(
+				'hidden'  => array('action' => 'listener_decommission'),
+				'confirm' => 'Uninstall local mail (Postfix)? Mail keeps arriving through your relay.',
+				'class'   => 'btn btn-danger btn-sm',
+			));
 			echo '<div class="alert alert-danger" style="margin-top:1rem;">'
-				. '<p>Local mail is recorded as uninstalled, but something answers on this server\'s port 25 — '
-				. 'it came back outside this page.</p>'
-				. PublicPageBase::action_button('Uninstall local mail', '', array(
-					'hidden'  => array('action' => 'listener_decommission'),
-					'confirm' => 'Uninstall local mail (Postfix)? Mail keeps arriving through your relay.',
-					'class'   => 'btn btn-danger btn-sm',
-				))
+				. '<p>Local mail is recorded as uninstalled, but '
+				. ($state['listening'] ? 'something answers on this server\'s port 25' : 'Postfix is running on this server')
+				. ' — it came back outside this page. '
+				. (!empty($state['relay_enabled'])
+					? 'Uninstall it again, or reinstall it to keep it.</p>' . $buttons($uninstall + $reinstall)
+					: 'No relay is enabled to take your mail in. Reinstall it to keep it: otherwise an update of '
+						. 'this site stops it again.</p>' . $buttons($reinstall))
 				. '</div>';
 			return;
 		}
@@ -349,30 +385,26 @@ function mailbox_listener_box_render($page, array $state): void {
 		echo '<div class="alert alert-warning" style="margin-top:1rem;">'
 			. '<p>No relay is receiving mail for this server and local mail is uninstalled, so nothing can '
 			. 'deliver mail here. Set up a relay above, or put mail back on this server directly.</p>'
-			. PublicPageBase::action_button('Reinstall local mail', '', array(
-				'hidden'  => array('action' => 'listener_restore'),
-				'confirm' => 'Reinstall local mail? Postfix starts again and port 25 reopens.',
-				'class'   => 'btn btn-warning btn-sm',
-			))
+			. $buttons($reinstall)
 			. '</div>';
 		return;
 	}
 
 	// Active listener: offer the uninstall only when it is actually possible —
-	// guardrail failures or a missing helper render nothing at all.
-	if (!empty($state['guardrail_failures']) || !$state['helper_installed']) {
+	// guardrail failures render nothing at all.
+	if (!empty($state['guardrail_failures'])) {
 		return;
 	}
 
 	echo '<div class="alert alert-warning" style="margin-top:1rem;">'
 		. '<p>Since your mail now comes through a relay, this server\'s own mail software '
 		. '(Postfix) is unnecessary and a potential security risk.</p>'
-		. PublicPageBase::action_button('Uninstall local mail', '', array(
+		. $buttons(array('Uninstall local mail' => array(
 			'hidden'  => array('action' => 'listener_decommission'),
 			'confirm' => 'Uninstall local mail (Postfix)? Mail keeps arriving through your relay. '
 				. 'You can reinstall it later.',
 			'class'   => 'btn btn-warning btn-sm',
-		))
+		)))
 		. '</div>';
 }
 ?>

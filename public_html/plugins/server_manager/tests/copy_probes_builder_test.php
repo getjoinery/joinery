@@ -19,6 +19,7 @@
  *  - a container site's own node is refused, pointing at its host: inside
  *    the container the probes see no engine.
  *
+ * @version 1.2 - its rows are named by harness_fixture_name(), so another run leaves them alone while this one lives
  * @version 1.1 - a container site's own node is refused, pointing at its host
  * @version 1.0
  */
@@ -73,7 +74,7 @@ section('A container site is probed from its host');
 // Inside the container the probes see no engine, and read its database as
 // listening nowhere (C10, 2026-10-23).
 $in = $node(JobCommandBuilder::COPY_PROBES_MIN_AGENT_VERSION);
-$in->set('mgn_name', 'HarnessTest probes');
+$in->set('mgn_name', harness_fixture_name('probes'));
 $in->set('mgn_container_name', 'src1');
 $msg = $refused(function () use ($in) { JobCommandBuilder::build_copy_probes($in, 'src1'); });
 check(strpos($msg, 'runs in a container') !== false && strpos($msg, 'from its host') !== false,

@@ -27,6 +27,9 @@
  * parse one message twice (twice would seal it twice, split its attachments
  * twice and run its rules twice).
  *
+ * @version 1.9 - pendingSql() and PENDING_ORDER: what waits, and in which order it is taken, said once (B500)
+ * @version 1.8 - each try is noted on the row (iem_seal_attempt_time) and a pass takes the rows never tried first,
+ *                then the longest untried: rows that cannot be parsed no longer hide older mail (B484)
  * @version 1.7 - no seal-version check: every blob is v2, and one sealed to a retired key moves after its parse fails
  * @version 1.6 - a waiting blob sealed to a retired key is moved to the current key through the vault's retired keys
  *                (VaultPreviousKeys) and parsed; one nothing opens is left quietly, not retried and logged on every page
@@ -55,6 +58,26 @@ class DeferredIngest {
 	/** First key of the per-message parse lock (the message id is the second). */
 	const LOCK_CLASS = 0x44494E47;   // 'DING'
 
+	/**
+	 * The order waiting messages are taken in: NEWEST first; a row whose parse
+	 * has failed comes after those not tried yet, the longest untried first, so
+	 * rows that cannot be parsed never fill a pass while others wait.
+	 *
+	 * Two reasons for newest first. Your most recent mail should be the first to
+	 * become readable after an unlock, not the last. And the AI email jobs skip
+	 * unparsed messages while themselves taking the newest candidate first
+	 * (specs/in_window_deferred_work.md § New mail goes first) — parsing
+	 * oldest-first would leave them stalled on exactly the mail they want while
+	 * this worked forward through the backlog. The two orders have to agree.
+	 */
+	const PENDING_ORDER = 'iem_seal_attempt_time ASC NULLS FIRST, iem_received_time DESC';
+
+	/** SQL: a message $user_id's window would parse. */
+	public static function pendingSql(int $user_id): string {
+		return '(iem_pending_parse = true AND iem_sealed_owner_user_id = ' . intval($user_id) . ' AND iem_delete_time IS NULL'
+			. ' AND (iem_sealed_key IS NULL OR NOT ' . InboundEmailMessage::mailKeySql() . '))';
+	}
+
 	/** Is there anything to parse for this owner? Cheap, indexed, no decrypt —
 	 *  it runs on every vault heartbeat via VaultDeferredWork. */
 	public static function hasWork(int $user_id): bool {
@@ -62,23 +85,15 @@ class DeferredIngest {
 			return false;
 		}
 		$db = DbConnector::get_instance()->get_db_link();
-		$stmt = $db->prepare(
-			"SELECT 1 FROM iem_inbound_email_messages
-			  WHERE iem_pending_parse = true
-			    AND iem_sealed_owner_user_id = ?
-			    AND iem_delete_time IS NULL
-			    AND (iem_sealed_key IS NULL OR NOT " . InboundEmailMessage::mailKeySql() . ")
-			  LIMIT 1"
-		);
-		$stmt->execute(array($user_id));
+		$stmt = $db->query('SELECT 1 FROM iem_inbound_email_messages WHERE ' . self::pendingSql($user_id) . ' LIMIT 1');
 		return (bool)$stmt->fetchColumn();
 	}
 
 	/**
 	 * Parse pending-parse messages owned by $user_id, using their in-window
 	 * vault key. Returns the number of messages parsed. Per-message failures are
-	 * logged and the row is left pending (retried at the next drain) — one bad blob
-	 * never stalls the rest of the backlog.
+	 * logged and the row is left pending (retried at a later drain, after the rows
+	 * not tried yet: pendingIds()) — bad blobs never stall the rest of the backlog.
 	 *
 	 * $deadline is a microtime(true) value: parsing stops before starting a new
 	 * message once it passes. It bounds how many messages START, so a slow one
@@ -157,6 +172,9 @@ class DeferredIngest {
 			if (InboundEmailMessage::isBrowserSealed($msg)) {
 				return false;   // a Fortress arrival: the owner's browser parses it
 			}
+			// Noted before the try, so that one which ends the request counts too.
+			// A parse that works clears it.
+			InboundEmailMessage::updateColumns($id, array('iem_seal_attempt_time' => gmdate('Y-m-d H:i:s')));
 			// One message is one unit of work for the hot-turn rule, by the
 			// same argument RecipeRunner::run() makes: a forward action can
 			// open this message's stored raw, and without the boundary that
@@ -215,7 +233,7 @@ class DeferredIngest {
 				$raw = null;
 				return (bool)SystemBase::server_initiated_write(function () use ($msg, $blob, $sealed) {
 					$stmt = DbConnector::get_instance()->get_db_link()->prepare('UPDATE iem_inbound_email_messages
-						SET iem_relay_sealed_raw = ? WHERE iem_inbound_email_message_id = ? AND iem_relay_sealed_raw = ?
+						SET iem_relay_sealed_raw = ?, iem_seal_attempt_time = NULL WHERE iem_inbound_email_message_id = ? AND iem_relay_sealed_raw = ?
 						AND iem_pending_parse = true');
 					$stmt->execute(array($sealed, (int)$msg->key, $blob));
 					return $stmt->rowCount() === 1;
@@ -281,40 +299,24 @@ class DeferredIngest {
 			"SELECT iem_inbound_email_message_id
 			   FROM iem_inbound_email_messages
 			  WHERE iem_inbound_email_message_id = ANY(?::bigint[])
-			    AND iem_pending_parse = true
-			    AND iem_sealed_owner_user_id = ?
-			    AND iem_delete_time IS NULL
-			    AND (iem_sealed_key IS NULL OR NOT " . InboundEmailMessage::mailKeySql() . ")
+			    AND " . self::pendingSql($user_id) . "
 			  ORDER BY iem_received_time DESC"
 		);
-		$stmt->execute(array('{' . implode(',', $ids) . '}', $user_id));
+		$stmt->execute(array('{' . implode(',', $ids) . '}'));
 		return array_map('intval', $stmt->fetchAll(PDO::FETCH_COLUMN, 0) ?: array());
 	}
 
-	/**
-	 * The pending-parse message ids for an owner, NEWEST first.
-	 *
-	 * Two reasons for that order. Your most recent mail should be the first to
-	 * become readable after an unlock, not the last. And the AI email jobs skip
-	 * unparsed messages while themselves taking the newest candidate first
-	 * (specs/in_window_deferred_work.md § New mail goes first) — parsing
-	 * oldest-first would leave them stalled on exactly the mail they want while
-	 * this worked forward through the backlog. The two orders have to agree.
-	 */
+	/** The pending-parse message ids for an owner, as PENDING_ORDER takes them. */
 	private static function pendingIds(int $user_id, int $max): array {
 		$db = DbConnector::get_instance()->get_db_link();
 		$stmt = $db->prepare(
 			"SELECT iem_inbound_email_message_id
 			   FROM iem_inbound_email_messages
-			  WHERE iem_pending_parse = true
-			    AND iem_sealed_owner_user_id = ?
-			    AND iem_delete_time IS NULL
-			    AND (iem_sealed_key IS NULL OR NOT " . InboundEmailMessage::mailKeySql() . ")
-			  ORDER BY iem_received_time DESC
+			  WHERE " . self::pendingSql($user_id) . "
+			  ORDER BY " . self::PENDING_ORDER . "
 			  LIMIT ?"
 		);
-		$stmt->bindValue(1, $user_id, PDO::PARAM_INT);
-		$stmt->bindValue(2, max(1, $max), PDO::PARAM_INT);
+		$stmt->bindValue(1, max(1, $max), PDO::PARAM_INT);
 		$stmt->execute();
 		return $stmt->fetchAll(PDO::FETCH_COLUMN, 0) ?: array();
 	}

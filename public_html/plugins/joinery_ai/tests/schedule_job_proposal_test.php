@@ -28,6 +28,7 @@
  *
  * Run: php tests/run.php db --filter=schedule_job_proposal
  *
+ * @version 1.4 - its rows are named by harness_fixture_name(), so another run leaves them alone while this one lives
  * @version 1.3
  * @changelog 1.3 - location/link/notes on the proposal and card; the link gate
  *   (verbatim in the digest, http(s) only) — specs/calendar_entry_details.md
@@ -83,7 +84,7 @@ $grant->save();
 harness_register_row('ieg_inbound_email_mailbox_grants', 'ieg_inbound_email_mailbox_grant_id', (int)$grant->key);
 
 $recipe = new Recipe(NULL);
-$recipe->set('rcp_name', "HarnessTest schedule proposal {$suffix}");
+$recipe->set('rcp_name', harness_fixture_name("schedule proposal {$suffix}"));
 $recipe->set('rcp_mode', Recipe::MODE_PIPELINE);
 $recipe->set('rcp_pipeline_job', 'email_schedule');
 $recipe->set('rcp_owner_user_id', $owner_uid);

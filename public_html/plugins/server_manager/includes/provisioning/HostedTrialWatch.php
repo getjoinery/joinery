@@ -27,9 +27,13 @@
  * fact should not be able to destroy somebody's data unattended, and this is
  * where that rule is either kept or quietly lost.
  *
- * THE GRACE CLOCK ITSELF IS NOT SET HERE. It is set by the store's own signals
- * (HostedTrialSignals), because whether a subscription is paying is the store's
- * fact. This only acts on the dates that clock wrote.
+ * THE GRACE CLOCK ITSELF IS NOT SET HERE. HostedTrialSignals sets it, from the
+ * store's own signals, because whether a subscription is paying is the store's
+ * fact. An ending is announced once and can be lost, so each pass also has it
+ * read the store's record of every running site's subscription. This only acts
+ * on the dates that clock wrote, and asks the store's own record once more
+ * before a date costs a site anything: a paying site is neither stopped nor its
+ * backups pruned.
  *
  * WHAT IS NOT DONE HERE, ON PURPOSE: nothing about sending health. The mail
  * provider counts a customer's sends against their subaccount's monthly limit
@@ -39,6 +43,13 @@
  * unsigned events and would duplicate a decision the provider already makes
  * with better information.
  *
+ * @version 1.18 - a trial length that is no whole number is none
+ * @version 1.17 - each pass starts the wind-down of a running site whose subscription is recorded as over and whose
+ *                 announcement was lost (HostedTrialSignals::start_if_ended)
+ * @version 1.16 - before a grace period's end stops a site, and before its backups are pruned, the paying line is asked
+ *                 again (HostedTrialSignals::clear_if_paid); a container's stop counts only when it was asked for in
+ *                 this grace period, so a second one stops the site again
+ * @version 1.15 - no banner is pushed to a server a site copy keeps quiet
  * @version 1.14 - the disk row reads the data pool where the site has one: the root filesystem's figure counted the
  *                 pool's reserved image and read 82% on a new site (getjoinery T6, 2026-12-15)
  * @version 1.13 - the banner carries an AI credit row, with Buy more AI credit (specs/hosted_ai_credit.md)
@@ -172,6 +183,7 @@ class HostedTrialWatch {
 		// arrives to notice it, and a banner showing last month's sends against
 		// this month's allowance is wrong for the whole of a quiet first week.
 		$changed += $this->roll_count($trial);
+		$changed += (int)HostedTrialSignals::start_if_ended($trial);
 		$changed += $this->convert_if_trial_ended($trial);
 		// A suspended site is stopped on purpose: nothing is sent to it, and its
 		// node's backup policy is the suspension's to put back (HostedSuspensions).
@@ -225,7 +237,7 @@ class HostedTrialWatch {
 
 	/** The configured trial length in days. Zero means hosting is billed from checkout. */
 	public static function trial_days(): int {
-		return max(0, (int)Globalvars::get_instance()->get_setting('server_manager_hosted_trial_days', true, true));
+		return LibraryFunctions::whole_number(Globalvars::get_instance()->get_setting('server_manager_hosted_trial_days', true, true), 0);
 	}
 
 	/** When the free period ends, from the store's own dates where there are any. */
@@ -327,6 +339,11 @@ class HostedTrialWatch {
 		// arrive in an order nobody chose, and the older one would land last.
 		if ($mine && in_array((string)$mine->get('mjb_status'),
 				array('queued', 'pending', 'running'), true)) {
+			return 0;
+		}
+		// A server a site copy keeps quiet refuses the push. It is sent once
+		// the row names a working site again.
+		if ($node->quiet_in_site_copy()) {
 			return 0;
 		}
 		// Anything else — a failed push, or none at all — means the site is not
@@ -561,6 +578,11 @@ class HostedTrialWatch {
 		if ($ends === '' || strtotime($ends . ' UTC') > time()) {
 			return 0;
 		}
+		if (HostedTrialSignals::clear_if_paid($trial)) {
+			error_log('HostedTrialWatch: the grace of ' . $provision->get('cvp_domain')
+				. ' ended, but its subscription pays; it is subscribed again and nothing was stopped.');
+			return 1;
+		}
 
 		if ($provision->is_container()) {
 			return $this->hold_container_if_due($provision, $trial);
@@ -615,6 +637,7 @@ class HostedTrialWatch {
 			'instance_id'     => $instance_id,
 			'buyer_email'     => (string)$provision->get('cvp_buyer_email'),
 			'shelf_ends_time' => (string)$trial->get('htr_shelf_ends_time'),
+			'backups'         => NodeBackupShelf::kept_note($provision, trim((string)$trial->get('htr_shelf_ends_time'))),
 		));
 		error_log('HostedTrialWatch: ' . $provision->get('cvp_domain')
 			. ' shut down after its grace period; deletion is owed to a person at the provider.');
@@ -635,6 +658,9 @@ class HostedTrialWatch {
 	 * (HOLD_RETRY_SECONDS): a host that keeps refusing (the container removed
 	 * by hand, or being replaced) is said on every tick but not sent a job on
 	 * every tick. Once held, a person is told it still takes a place on the host.
+	 *
+	 * Only a hold asked for since this grace began counts: a site brought back
+	 * after an earlier one runs again, whatever that finished job says.
 	 */
 	private function hold_container_if_due($provision, $trial): int {
 		$node = $this->node_of($provision);
@@ -657,8 +683,10 @@ class HostedTrialWatch {
 			FROM mjb_management_jobs
 			WHERE mjb_mgn_managed_node_id = ? AND mjb_job_type = 'hold_container' AND mjb_delete_time IS NULL
 			  AND mjb_parameters->>'provision_id' = ? AND mjb_parameters->>'grace_end' = '1'
+			  AND mjb_create_time >= COALESCE(?::timestamp, '-infinity')
 			ORDER BY mjb_management_job_id DESC LIMIT 1");
-		$q->execute(array((int)$host_node->key, (string)(int)$provision->key));
+		$q->execute(array((int)$host_node->key, (string)(int)$provision->key,
+			trim((string)$trial->get('htr_payment_failed_time')) ?: null));
 		$last = $q->fetch(PDO::FETCH_ASSOC);
 		$status = $last ? (string)$last['mjb_status'] : '';
 
@@ -723,6 +751,7 @@ class HostedTrialWatch {
 			'container'       => $name,
 			'buyer_email'     => (string)$provision->get('cvp_buyer_email'),
 			'shelf_ends_time' => (string)$trial->get('htr_shelf_ends_time'),
+			'backups'         => NodeBackupShelf::kept_note($provision, trim((string)$trial->get('htr_shelf_ends_time'))),
 		));
 		error_log('HostedTrialWatch: ' . $provision->get('cvp_domain')
 			. ' container held after its grace period.');
@@ -746,6 +775,13 @@ class HostedTrialWatch {
 		}
 		$node = $this->node_of($provision);
 		if ($node === null) {
+			return 0;
+		}
+		if (HostedTrialSignals::clear_if_paid($trial)) {
+			// Shut down, yet paid for: a person brings it back or ends the
+			// subscription, and its backups are what it comes back from.
+			$this->errors[] = $provision->get('cvp_domain') . ': shut down, but its subscription pays. Its backups were due '
+				. 'to be pruned and are kept until a person brings the site back, or refunds the payment and cancels the subscription.';
 			return 0;
 		}
 		// Everything this operator took of the site, in each of its storage

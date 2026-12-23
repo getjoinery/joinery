@@ -31,6 +31,7 @@
  *
  * Run: php plugins/server_manager/tests/broker_managed_run_test.php
  *
+ * @version 1.5 - its rows are named by harness_fixture_name(), so another run leaves them alone while this one lives
  * @version 1.4 - an owner has one active space: the node is moved back to B before the last broker section
  * @version 1.3 - fixture files live in the run's scratch directory, removed however the run ends
  * @version 1.2 - a locking space (F8): links sign the lock, the node's writes and the ledger file land locked
@@ -65,7 +66,7 @@ harness_defer(function () { BackupBroker::$transport_for_tests = null; });
 
 $make_target = function (string $label, string $bucket) use ($creds, $suffix) {
 	$t = new BackupTarget(NULL);
-	$t->set('bkt_name', 'HarnessTest Broker ' . $label . ' ' . $suffix);
+	$t->set('bkt_name', harness_fixture_name('Broker ' . $label . ' ' . $suffix));
 	$t->set('bkt_provider', 's3');
 	$t->set('bkt_bucket', $bucket);
 	$t->set('bkt_path_prefix', 'harness/broker');
@@ -109,7 +110,7 @@ $open_slot = function (ManagedNode $node, StorageSpace $space, string $kind) use
 $a = $make_target('A', 'bka');
 $b = $make_target('B', 'bkb');
 $node = new ManagedNode(NULL);
-$node->set('mgn_name', 'HarnessTest Broker ' . $suffix);
+$node->set('mgn_name', harness_fixture_name('Broker ' . $suffix));
 $node->set('mgn_slug', 'harnessbrk-' . $suffix);
 $node->set('mgn_host', '192.0.2.41');
 $node->set('mgn_web_root', '/var/www/html/harnessbrk/public_html');

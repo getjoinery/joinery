@@ -1,0 +1,225 @@
+<?php
+/** @joinery-test
+ * name: entry_edit_keeps
+ * tier: db
+ * env: dev-only
+ * needs: []
+ */
+/**
+ * What an edit of a calendar entry keeps. An edit of every occurrence keeps
+ * the day the series started, and a moved date moves the series, its days, its
+ * end and its skipped dates by the same number of days. An entry over several
+ * days, or past midnight, keeps its length whichever occurrences are edited,
+ * and the form's time lists hold the times the entry has. Deleting a series, or
+ * the rest of one, takes the occurrences edited on their own with it.
+ *
+ *   php tests/calendar/entry_edit_keeps_test.php
+ */
+require_once(__DIR__ . '/../lib/harness.php');
+harness_boot();
+
+require_once(PathHelper::getIncludePath('data/entries_class.php'));
+require_once(PathHelper::getIncludePath('data/entry_exceptions_class.php'));
+require_once(PathHelper::getIncludePath('logic/calendar_logic.php'));
+require_once(PathHelper::getIncludePath('logic/calendar_entry_save_logic.php'));
+
+$user = make_user('calkeeps');
+$user->set('usr_timezone', 'America/New_York');
+$user->save();
+SessionControl::get_instance()->set_api_user($user->key);
+
+function mine(): array {
+	global $user;
+	static $registered = array();
+	$rows = array();
+	foreach (new MultiCalendarEntry(array('subject_type' => 'user', 'subject_id' => $user->key), array('cal_entry_id' => 'ASC')) as $e) {
+		if (!isset($registered[(int)$e->key])) { harness_register_row('cal_entries', 'cal_entry_id', (int)$e->key); }
+		$registered[(int)$e->key] = true;
+		$rows[(int)$e->key] = $e;
+	}
+	return $rows;
+}
+/** Make an entry through the save action, then widen it to end on a later day as an import does. */
+function entry(array $fields, string $end_local = ''): CalendarEntry {
+	$r = calendar_entry_save_logic($fields + array('title' => 'Keeps', 'start_time' => '09:00', 'end_time' => '10:00'));
+	check(!$r->error, 'fixture saved', (string)$r->error);
+	$rows = mine();
+	$e = end($rows);
+	if ($end_local !== '') {
+		$e->set('cal_end_local', $end_local);
+		$e->set('cal_end_utc', LibraryFunctions::convert_time($end_local, 'America/New_York', 'UTC', 'Y-m-d H:i:s'));
+		$e->save();
+	}
+	return $e;
+}
+function edit(CalendarEntry $e, array $fields): LogicResult {
+	return calendar_entry_save_logic(array('entry_id' => $e->key) + $fields + array('title' => 'Edited', 'start_time' => '09:00', 'end_time' => '10:00'));
+}
+function span(CalendarEntry $e): string {
+	$e = new CalendarEntry($e->key, true);
+	return substr($e->get('cal_start_local'), 0, 16) . ' to ' . substr($e->get('cal_end_local'), 0, 16);
+}
+function skipped(CalendarEntry $e): array {
+	$dates = array();
+	foreach (new MultiCalEntryException(array('cal_entry_id' => $e->key), array('cex_exception_date' => 'ASC')) as $x) {
+		$dates[] = substr($x->get('cex_exception_date'), 0, 10);
+	}
+	return $dates;
+}
+function newest(): CalendarEntry {
+	$rows = mine();
+	return end($rows);
+}
+
+$mondays = array('type' => 'weekly', 'interval' => 1, 'days_of_week' => array(1), 'ends' => 'count', 'count' => 6);
+$until = array('type' => 'weekly', 'interval' => 1, 'days_of_week' => array(1), 'ends' => 'date', 'end_date' => '2031-02-10');
+
+section('All occurrences, the date left alone');
+$weekly = entry(array('date' => '2031-01-06', 'recurrence' => $mondays));   // six Mondays, to February 10
+check(substr($weekly->get('cal_recurrence_end_date'), 0, 10) === '2031-02-10', 'fixture: six Mondays end on February 10');
+$r = edit($weekly, array('date' => '2031-01-27', 'occurrence_date' => '2031-01-27', 'scope' => 'all', 'start_time' => '11:00', 'end_time' => '12:00', 'recurrence' => $until));
+check(!$r->error && span($weekly) === '2031-01-06 11:00 to 2031-01-06 12:00', 'a new time leaves the series starting where it did', $r->error . ' ' . span($weekly));
+$again = new CalendarEntry($weekly->key, true);
+check($again->compute_dates_in_range('2031-01-01', '2031-03-01') === array('2031-01-06', '2031-01-13', '2031-01-20', '2031-01-27', '2031-02-03', '2031-02-10'),
+	'every earlier occurrence is still there', json_encode($again->compute_dates_in_range('2031-01-01', '2031-03-01')));
+$r = edit($weekly, array('date' => '2031-01-27', 'occurrence_date' => '2031-01-27', 'scope' => 'all', 'recurrence' => array('ends' => 'count', 'count' => 3) + $until));
+$again = new CalendarEntry($weekly->key, true);
+check(substr($again->get('cal_recurrence_end_date'), 0, 10) === '2031-01-20', '"after 3 times" counts from the first occurrence', (string)$again->get('cal_recurrence_end_date'));
+
+section('All occurrences, the date moved');
+$weekly = entry(array('date' => '2031-01-06', 'recurrence' => $mondays));
+calendar_entry_save_logic(array('entry_id' => $weekly->key, 'title' => 'Alone', 'date' => '2031-01-15', 'start_time' => '09:00', 'end_time' => '10:00',
+	'occurrence_date' => '2031-01-13', 'scope' => 'this'));
+$alone = newest();
+_calendar_delete_recurring(new CalendarEntry($weekly->key, true), 'this', '2031-01-20');
+check(skipped($weekly) === array('2031-01-13', '2031-01-20'), 'fixture: one occurrence on its own, one deleted', json_encode(skipped($weekly)));
+$r = edit($weekly, array('date' => '2031-01-28', 'occurrence_date' => '2031-01-27', 'scope' => 'all', 'recurrence' => $until));
+$again = new CalendarEntry($weekly->key, true);
+check(!$r->error && span($weekly) === '2031-01-07 09:00 to 2031-01-07 10:00', 'moved a day later, the series starts a day later', $r->error . ' ' . span($weekly));
+check($again->compute_dates_in_range('2031-01-01', '2031-03-01') === array('2031-01-07', '2031-01-14', '2031-01-21', '2031-01-28', '2031-02-04', '2031-02-11'),
+	'it repeats on the new day, as many times as before', json_encode($again->compute_dates_in_range('2031-01-01', '2031-03-01')));
+check(skipped($weekly) === array('2031-01-14', '2031-01-21'), 'the skipped dates moved with it', json_encode(skipped($weekly)));
+$alone = new CalendarEntry($alone->key, true);
+check(substr($alone->get('cal_parent_entry_date'), 0, 10) === '2031-01-14' && substr($alone->get('cal_start_local'), 0, 10) === '2031-01-15',
+	'the occurrence edited on its own stays where it was put, in place of the moved date', (string)$alone->get('cal_parent_entry_date'));
+$r = edit($weekly, array('date' => '2031-01-29', 'occurrence_date' => '2031-01-28', 'scope' => 'all', 'recurrence' => array('days_of_week' => array(3, 5), 'end_date' => '2031-02-28') + $until));
+$again = new CalendarEntry($weekly->key, true);
+check($again->get('cal_recurrence_days_of_week') === '3,5' && substr($again->get('cal_recurrence_end_date'), 0, 10) === '2031-02-28',
+	'days and an end picked in the same save stand as picked', $again->get('cal_recurrence_days_of_week') . ' ' . $again->get('cal_recurrence_end_date'));
+
+$monthly = entry(array('date' => '2031-01-10', 'recurrence' => array('type' => 'monthly', 'interval' => 1, 'ends' => 'never')));
+$r = edit($monthly, array('date' => '2031-03-07', 'occurrence_date' => '2031-03-10', 'scope' => 'all', 'recurrence' => array('type' => 'monthly', 'interval' => 1, 'ends' => 'never')));
+check(!$r->error && span($monthly) === '2031-01-07 09:00 to 2031-01-07 10:00', 'moved earlier, a monthly entry starts earlier', $r->error . ' ' . span($monthly));
+
+$second_tuesday = array('type' => 'monthly', 'interval' => 1, 'week_of_month' => 2, 'days_of_week' => 2, 'ends' => 'never');
+$tuesdays = entry(array('date' => '2031-01-14', 'recurrence' => $second_tuesday));
+$r = edit($tuesdays, array('date' => '2031-03-12', 'occurrence_date' => '2031-03-11', 'scope' => 'all', 'recurrence' => $second_tuesday));
+check($r->error === 'This repeat does not fall on March 12, 2031. Change the repeat to match.' && span($tuesdays) === '2031-01-14 09:00 to 2031-01-14 10:00',
+	'"the second Tuesday" moved to a Wednesday is refused, and nothing changes', (string)$r->error);
+$r = edit($tuesdays, array('date' => '2031-03-12', 'occurrence_date' => '2031-03-11', 'scope' => 'all', 'recurrence' => array('days_of_week' => 3) + $second_tuesday));
+check(!$r->error, 'with the repeat changed to Wednesday it is saved', (string)$r->error);
+
+section('This and future occurrences, the date moved');
+$weekly = entry(array('date' => '2031-01-06', 'recurrence' => $mondays));
+$r = edit($weekly, array('date' => '2031-01-28', 'occurrence_date' => '2031-01-27', 'scope' => 'future', 'recurrence' => $until));
+$split = newest();
+check(!$r->error && $split->compute_dates_in_range('2031-01-01', '2031-03-01') === array('2031-01-28', '2031-02-04', '2031-02-11'),
+	'the days from there on move', $r->error . ' ' . json_encode($split->compute_dates_in_range('2031-01-01', '2031-03-01')));
+$again = new CalendarEntry($weekly->key, true);
+check($again->compute_dates_in_range('2031-01-01', '2031-03-01') === array('2031-01-06', '2031-01-13', '2031-01-20'), 'the ones before stay');
+
+section('A series that stops repeating');
+$weekly = entry(array('date' => '2031-01-06', 'recurrence' => $mondays));
+edit($weekly, array('date' => '2031-01-27', 'occurrence_date' => '2031-01-27', 'scope' => 'all'));
+check(span($weekly) === '2031-01-27 09:00 to 2031-01-27 10:00' && !(new CalendarEntry($weekly->key, true))->is_recurring_parent(),
+	'is one entry on the date in the form', span($weekly));
+
+section('An entry over several days keeps its length');
+$trip = entry(array('date' => '2031-05-05', 'all_day' => true), '2031-05-08 00:00:00');   // May 5, 6 and 7
+edit($trip, array('date' => '2031-05-05', 'all_day' => true));
+check(span($trip) === '2031-05-05 00:00 to 2031-05-08 00:00', 'an all-day entry of three days, renamed', span($trip));
+edit($trip, array('date' => '2031-05-12', 'all_day' => true));
+check(span($trip) === '2031-05-12 00:00 to 2031-05-15 00:00', 'moved a week', span($trip));
+edit($trip, array('date' => '2031-05-12', 'start_time' => '08:00', 'end_time' => '17:00'));
+check(span($trip) === '2031-05-12 08:00 to 2031-05-14 17:00', 'given times, it still ends on its third day', span($trip));
+edit($trip, array('date' => '2031-05-12', 'all_day' => true));
+check(span($trip) === '2031-05-12 00:00 to 2031-05-15 00:00', 'and all day again, three days', span($trip));
+
+$shift = entry(array('date' => '2031-06-02', 'start_time' => '22:00', 'end_time' => '23:00'), '2031-06-03 06:00:00');
+$r = edit($shift, array('date' => '2031-06-02', 'start_time' => '22:00', 'end_time' => '06:00'));
+check(!$r->error && span($shift) === '2031-06-02 22:00 to 2031-06-03 06:00', 'a night shift is saved, and ends the next morning', $r->error . ' ' . span($shift));
+$stored = new CalendarEntry($shift->key, true);
+check($stored->get('cal_end_utc') === '2031-06-03 10:00:00', 'at the right instant', (string)$stored->get('cal_end_utc'));
+edit($shift, array('date' => '2031-06-02', 'start_time' => '09:00', 'end_time' => '10:00'));
+check(span($shift) === '2031-06-02 09:00 to 2031-06-02 10:00', 'moved into the day, it is an hour long', span($shift));
+$r = edit($shift, array('date' => '2031-06-02', 'start_time' => '22:00', 'end_time' => '06:00'));
+check((bool)$r->error, 'an entry within one day still needs its end after its start');
+
+section('For each choice of occurrences');
+foreach (array('this', 'future', 'all') as $scope) {
+	$shifts = entry(array('date' => '2031-07-07', 'start_time' => '22:00', 'end_time' => '23:00', 'recurrence' => $mondays), '2031-07-08 06:00:00');
+	$r = edit($shifts, array('date' => '2031-07-14', 'occurrence_date' => '2031-07-14', 'scope' => $scope, 'start_time' => '21:30', 'end_time' => '05:30', 'recurrence' => $until));
+	$saved = $scope === 'all' ? $shifts : newest();
+	$want = $scope === 'all' ? '2031-07-07 21:30 to 2031-07-08 05:30' : '2031-07-14 21:30 to 2031-07-15 05:30';
+	check(!$r->error && span($saved) === $want, "$scope: the night shift ends the next morning", $r->error . ' ' . span($saved));
+}
+
+section('Deleting takes the occurrences edited on their own with it');
+/** A series of six Mondays from January 6, with the 13th and the 27th edited on their own. */
+function edited_series(array $repeat): array {
+	$series = entry(array('date' => '2031-01-06', 'recurrence' => $repeat));
+	$alone = array();
+	// The 13th moved past the 20th, the 27th moved before it: the date replaced decides, not the date moved to.
+	foreach (array('2031-01-13' => '2031-01-22', '2031-01-27' => '2031-01-16') as $date => $moved_to) {
+		edit($series, array('title' => 'Alone', 'date' => $moved_to, 'occurrence_date' => $date, 'scope' => 'this'));
+		$alone[$date] = newest();
+	}
+	return array(new CalendarEntry($series->key, true), $alone);
+}
+function kept(array $alone): string {
+	$dates = array();
+	foreach ($alone as $date => $e) {
+		if (!(new CalendarEntry($e->key, true))->get('cal_delete_time')) { $dates[] = $date; }
+	}
+	return implode(' ', $dates);
+}
+require_once(PathHelper::getIncludePath('logic/calendar_entry_delete_logic.php'));
+list($series, $alone) = edited_series($mondays);
+check(kept($alone) === '2031-01-13 2031-01-27', 'fixture: two occurrences on their own', kept($alone));
+$r = calendar_entry_delete_logic(array('entry_id' => $series->key, 'scope' => 'this', 'occurrence_date' => '2031-02-03'));
+check(!$r->error && kept($alone) === '2031-01-13 2031-01-27', 'one occurrence deleted leaves both', $r->error . ' ' . kept($alone));
+$r = calendar_entry_delete_logic(array('entry_id' => $series->key, 'scope' => 'future', 'occurrence_date' => '2031-01-20'));
+$again = new CalendarEntry($series->key, true);
+check(!$r->error && kept($alone) === '2031-01-13' && !$again->get('cal_delete_time') && substr($again->get('cal_recurrence_end_date'), 0, 10) === '2031-01-19',
+	'January 20 and after: the one for the 27th goes, wherever it was moved to, and the one for the 13th stays', $r->error . ' ' . kept($alone));
+$r = calendar_entry_delete_logic(array('entry_id' => $series->key, 'scope' => 'all'));
+check(!$r->error && kept($alone) === '' && (new CalendarEntry($series->key, true))->get('cal_delete_time'), 'all occurrences: none is left', $r->error . ' ' . kept($alone));
+
+list($series, $alone) = edited_series($mondays);
+$r = edit($series, array('date' => '2031-01-21', 'occurrence_date' => '2031-01-20', 'scope' => 'future', 'recurrence' => $until));
+$split = newest();
+$moved = new CalendarEntry($alone['2031-01-27']->key, true);
+check(!$r->error && (int)$moved->get('cal_parent_entry_id') === (int)$split->key && substr($moved->get('cal_parent_entry_date'), 0, 10) === '2031-01-28'
+	&& substr($moved->get('cal_start_local'), 0, 10) === '2031-01-16',
+	'a series split in two: the later one belongs to the new half, for its own moved date, and stays where it was put',
+	$r->error . ' ' . $moved->get('cal_parent_entry_id') . ' ' . $moved->get('cal_parent_entry_date'));
+calendar_entry_delete_logic(array('entry_id' => $split->key, 'scope' => 'all'));
+check(kept($alone) === '2031-01-13', 'and goes with that half', kept($alone));
+
+section('The form');
+function form_page(array $get): string {
+	$_SERVER['REQUEST_URI'] = '/profile/calendar';
+	$_GET = $get;
+	$params = array();
+	ob_start();
+	include(PathHelper::getIncludePath('views/profile/calendar.php'));
+	$_GET = array();
+	return (string)ob_get_clean();
+}
+$quarter = entry(array('date' => '2031-08-04', 'start_time' => '09:15', 'end_time' => '10:45'), '2031-08-05 10:50:00');
+$html = form_page(array('edit_entry' => $quarter->key));
+check(preg_match('~<option value="09:15:00"[^>]*selected~', $html) === 1, 'a start off the half hour is in the list, and chosen');
+check(preg_match('~<option value="10:50:00"[^>]*selected~', $html) === 1, 'so is the end');
+check(strpos($html, 'Ends 1 day later, on Tue, Aug 5. A new date keeps that length.') !== false, 'an entry that ends on a later day says so');
+
+harness_finish();

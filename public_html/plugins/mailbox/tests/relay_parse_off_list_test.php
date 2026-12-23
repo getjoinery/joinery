@@ -19,10 +19,13 @@
  *  - opening a thread parses that thread's pending rows, so the mail shows;
  *  - a message whose parse lock another request holds is skipped by the drain
  *    and waited for (then found done) by a thread open — one message is never
- *    parsed twice.
+ *    parsed twice;
+ *  - messages that cannot be parsed, however many and however new, do not keep
+ *    a pass from the older ones behind them (B484).
  *
  * Run: php tests/run.php db --filter=relay_parse_off_list
  *
+ * @version 1.3 - rows that cannot be parsed (B484)
  * @version 1.2 - window store is RamStore: no APCu probe, a CLI process holds windows as the web does
  * @version 1.1 - post-quantum sealing: keys from generateKeypair() (X-Wing), v2 seal prefixes
  * @version 1.0
@@ -94,7 +97,7 @@ try {
 
 	$router = new InboundEmailRouter();
 	$box = new SealedBox();
-	$pending = function (string $subject, string $offset) use ($router, $box, $public, $domain, $alias, $owner_id, $address): int {
+	$pending = function (string $subject, string $offset, ?string $sealed_to = null) use ($router, $box, $public, $domain, $alias, $owner_id, $address): int {
 		$mid = 'rp-' . bin2hex(random_bytes(8)) . '@elsewhere.example';
 		$raw = "From: Sender <sender@elsewhere.example>\r\nTo: $address\r\nSubject: $subject\r\n"
 			. "Message-ID: <$mid>\r\nDate: " . gmdate('D, d M Y H:i:s') . " +0000\r\n"
@@ -103,7 +106,7 @@ try {
 			'recipient' => $address, 'message_id' => "<$mid>", 'size' => strlen($raw),
 			'received_utc' => gmdate('Y-m-d H:i:s', strtotime("$offset minutes")),
 			'spool_id' => 'rp-' . bin2hex(random_bytes(6)),
-		), $box->sealDek($raw, $public), $domain, $alias, $owner_id);
+		), $box->sealDek($raw, $sealed_to ?? $public), $domain, $alias, $owner_id);
 		$msg = $stored['message'];
 		harness_register_model('InboundEmailMessage', intval($msg->key));
 		return intval($msg->key);
@@ -183,6 +186,32 @@ try {
 
 	$list = $svc->listThreads(intval($alias->key), array('inbox' => true));
 	check(empty($list['parsing']), 'with nothing waiting, the list no longer says `parsing`');
+
+	// -----------------------------------------------------------------------
+	section('messages that cannot be parsed do not hide the older ones (B484)');
+
+	$tried = function (int $id): ?string {
+		$q = DbConnector::get_instance()->get_db_link()->prepare(
+			'SELECT iem_seal_attempt_time FROM iem_inbound_email_messages WHERE iem_inbound_email_message_id = ?');
+		$q->execute(array($id));
+		return $q->fetchColumn() ?: null;
+	};
+	// Sealed to a key nobody holds: no pass ever opens them.
+	$nobody = (new SealedBox())->generateKeypair()['public'];
+	$broken = array($pending('Broken one', '-1', $nobody), $pending('Broken two', '-2', $nobody));
+	$old = $pending('Older mail', '-60');
+	check(DeferredIngest::drainForUser($owner_id, $key, 2) === 0 && rp_pending($old), 'a pass of two takes the two newest, which fail');
+	check($tried($broken[0]) !== null && $tried($broken[1]) !== null && $tried($old) === null, 'and says so on their rows');
+	check(DeferredIngest::drainForUser($owner_id, $key, 2) === 1 && !rp_pending($old), 'the next pass reaches the older one');
+	check($tried($old) === null, 'whose row keeps no such note once it is parsed', (string)$tried($old));
+	$new = $pending('New mail', '0');
+	check(DeferredIngest::drainForUser($owner_id, $key, 1) === 1 && !rp_pending($new), 'mail that arrives later is still first');
+	InboundEmailMessage::updateColumns($broken[0], array('iem_seal_attempt_time' => '2026-01-02 00:00:00'));
+	InboundEmailMessage::updateColumns($broken[1], array('iem_seal_attempt_time' => '2026-01-01 00:00:00'));
+	DeferredIngest::drainForUser($owner_id, $key, 1);
+	check(strpos((string)$tried($broken[0]), '2026-01-02') === 0 && strpos((string)$tried($broken[1]), '2026-01-01') === false,
+		'the failed ones are still tried, the longest untried first');
+	check(DeferredIngest::hasWork($owner_id) && rp_pending($broken[0]) && rp_pending($broken[1]), 'and still count as waiting');
 
 } catch (Throwable $e) {
 	check(false, 'unexpected exception: ' . get_class($e) . ': ' . $e->getMessage(), $e->getTraceAsString());

@@ -19,6 +19,7 @@
  * node. They used to be separate code and could disagree about whether a
  * machine was reachable.
  *
+ * @version 1.8 - a node named by an IPv6 address is dialled on its port, and pinned to itself behind a shared name
  * @version 1.7 - every result says whether the machine answered at all ('answered'): an HTTP status, locked
  *                or up did; a refused, timed-out or unreachable connection did not
  * @version 1.6 - a probe's job keeps its times and its failure in the columns the job has (mjb_started_time,
@@ -133,13 +134,13 @@ class NodeHealthProbe {
 		$errno  = 0;
 		$errstr = '';
 		$started = microtime(true);
-		$sock = @fsockopen($host, $port, $errno, $errstr, $timeout);
+		$sock = @fsockopen(IpAddress::inUrl($host), $port, $errno, $errstr, $timeout);
 		$elapsed = (int)round((microtime(true) - $started) * 1000);
 
 		if ($sock === false) {
 			$detail = trim($errstr) !== '' ? $errstr : ('error ' . $errno);
 			return self::result(false, $host, $detail,
-				sprintf('TCP %s:%d unreachable (%s)', $host, $port, $detail),
+				sprintf('TCP %s:%d unreachable (%s)', IpAddress::inUrl($host), $port, $detail),
 				[], $elapsed,
 				// fsockopen reports a DNS failure only in the message text, and
 				// with errno 0 — so classify on the message alone.
@@ -190,9 +191,9 @@ class NodeHealthProbe {
 		if ($url_host !== '' && $node_ip !== '' && $url_host !== $node_ip
 				&& filter_var($node_ip, FILTER_VALIDATE_IP) && !filter_var($url_host, FILTER_VALIDATE_IP)) {
 			try {
-				$public_ips = DnsResolver::getA($url_host);
-				if (in_array($node_ip, $public_ips, true)) {
-					$opts[CURLOPT_RESOLVE] = ["{$url_host}:{$url_port}:{$node_ip}"];
+				$public_ips = IpAddress::family($node_ip) === 6 ? DnsResolver::getAaaa($url_host) : DnsResolver::getA($url_host);
+				if (IpAddress::in($node_ip, $public_ips)) {
+					$opts[CURLOPT_RESOLVE] = ["{$url_host}:{$url_port}:" . IpAddress::inUrl($node_ip)];
 				}
 			} catch (DnsLookupException $e) {
 				// transient resolver failure: fall back to unpinned

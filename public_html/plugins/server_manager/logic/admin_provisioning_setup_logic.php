@@ -9,6 +9,9 @@
  *
  * The page is tabs (TABS): Setup, Hosting, Hosted tier, Shop, Domains, Cleanup.
  *
+ * @version 2.9 - so are the sends, the storage and the trial length per customer: "1 TB" was saved as 1 GB
+ * @version 2.8 - the days of grace and of kept backups are saved by their own rules: a word is refused by the box's name
+ *                 before anything is written, and a blank is stored blank
  * @version 2.7 - the AI credit figures are checked before any hosted setting is written: a refused save changes nothing
  * @version 2.6 - the Hosted tier saves the AI credit settings: TrustedRouter key, free usage (at most $1.00), markup, low balance, product link
  * @version 2.5 - the Hosted tier saves where test sites' mail goes (server_manager_test_site_mail_trap), an address or empty
@@ -240,6 +243,18 @@ function admin_provisioning_setup_logic(array $input): LogicResult {
 				if ($ai_low !== '' && (!is_numeric($ai_low) || (float)$ai_low < 0)) {
 					throw new Exception('The low TrustedRouter balance alert is a dollar amount.');
 				}
+				// Text boxes that code reads as numbers: "3 months" is not 3 days of
+				// backups, nor "1 TB" 1 GB of them.
+				$numbers = array(
+					'server_manager_hosted_grace_days' => trim((string)($input['grace_days'] ?? '')),
+					'server_manager_hosted_shelf_days' => trim((string)($input['shelf_days'] ?? '')),
+					'server_manager_hosted_send_allowance' => trim((string)($input['send_allowance'] ?? '')),
+					'server_manager_hosted_shelf_allowance_gb' => trim((string)($input['shelf_allowance_gb'] ?? '')),
+					'server_manager_hosted_trial_days' => trim((string)($input['trial_days'] ?? '')),
+				);
+				foreach (SettingsWriter::validate($numbers) as $name => $messages) {
+					throw new Exception((SettingsDeclarations::get($name)['label'] ?? $name) . ': ' . implode(' ', $messages) . ' Nothing was saved.');
+				}
 				ProvisioningSetup::writeSetting('server_manager_smtp2go_sandbox_users',
 					!empty($input['smtp2go_sandbox_users']) ? '1' : '');
 				$trap = trim($input['test_site_mail_trap'] ?? '');
@@ -247,16 +262,9 @@ function admin_provisioning_setup_logic(array $input): LogicResult {
 					throw new Exception('Test sites\' mail goes to: \'' . $trap . '\' is not an email address.');
 				}
 				ProvisioningSetup::writeSetting('server_manager_test_site_mail_trap', $trap);
-				ProvisioningSetup::writeSetting('server_manager_hosted_send_allowance',
-					(string)max(0, (int)($input['send_allowance'] ?? 0)));
-				ProvisioningSetup::writeSetting('server_manager_hosted_shelf_allowance_gb',
-					(string)max(0, (int)($input['shelf_allowance_gb'] ?? 0)));
-				ProvisioningSetup::writeSetting('server_manager_hosted_trial_days',
-					(string)max(0, (int)($input['trial_days'] ?? 0)));
-				ProvisioningSetup::writeSetting('server_manager_hosted_grace_days',
-					(string)max(0, (int)($input['grace_days'] ?? 0)));
-				ProvisioningSetup::writeSetting('server_manager_hosted_shelf_days',
-					(string)max(0, (int)($input['shelf_days'] ?? 0)));
+				foreach ($numbers as $name => $typed) {
+					ProvisioningSetup::writeSetting($name, $typed);
+				}
 				ProvisioningSetup::writeSetting('server_manager_hosted_manage_url',
 					trim($input['manage_url'] ?? ''));
 				ProvisioningSetup::writeSetting('server_manager_smtp2go_referral_url',

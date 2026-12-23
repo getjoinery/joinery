@@ -21,7 +21,9 @@
  * (joineryApi.post('name'), api.post('name'), and get) and a progress-loop
  * config (assets/js/ceremony-batch.js), an action followed by its payload. A
  * name a script builds at run time ('boards/' + name) is not a literal and is
- * not read.
+ * not read. The table of actions in docs/api.md is held to the same rule: each
+ * name in it is an exposed action, and its Session column is what the action's
+ * descriptor says.
  *
  * Runs offline, no DB: it reads files and never includes them.
  * Run: php tests/unit/js_api_action_names_test.php
@@ -75,25 +77,34 @@ function action_names_in(string $text): array {
 	return $found;
 }
 
-/** Why a name does not resolve, or null when it does. */
-function action_name_problem(string $root, string $name): ?string {
+/** The files an action's name may stand for, in the order they are looked for. */
+function action_files(string $root, string $name): array {
 	if (strpos($name, '/') !== false) {
 		list($plugin, $action) = explode('/', $name, 2);
-		$file = 'plugins/' . $plugin . '/logic/' . $action . '_logic.php';
-		$candidates = array($file);
-	} else {
-		$action = $name;
-		$candidates = array('logic/' . $action . '_logic.php');
-		foreach (glob($root . 'theme/*/logic/' . $action . '_logic.php') ?: array() as $t) {
-			$candidates[] = substr($t, strlen($root));
-		}
+		return array('plugins/' . $plugin . '/logic/' . $action . '_logic.php');
 	}
+	$candidates = array('logic/' . $name . '_logic.php');
+	foreach (glob($root . 'theme/*/logic/' . $name . '_logic.php') ?: array() as $t) {
+		$candidates[] = substr($t, strlen($root));
+	}
+	return $candidates;
+}
+
+/** The source of the descriptor function that exposes an action, or '' when its file has none. */
+function action_descriptor(string $source, string $name): string {
+	$action = substr($name, (int)strrpos('/' . $name, '/'));
+	return preg_match('/function\s+' . preg_quote($action, '/') . '_logic_descriptor\s*\(.*?^}/ms', $source, $m) ? $m[0] : '';
+}
+
+/** Why a name does not resolve, or null when it does. */
+function action_name_problem(string $root, string $name): ?string {
+	$candidates = action_files($root, $name);
 	foreach ($candidates as $c) {
 		if (is_file($root . $c)) {
-			if (preg_match('/function\s+' . preg_quote($action, '/') . '_logic_descriptor\s*\(/', file_get_contents($root . $c))) {
+			if (action_descriptor(file_get_contents($root . $c), $name) !== '') {
 				return null;
 			}
-			return $c . ' has no ' . $action . '_logic_descriptor(), so the API does not expose it';
+			return $c . ' has no ' . basename($c, '.php') . '_descriptor(), so the API does not expose it';
 		}
 	}
 	return 'no ' . implode(' or ', $candidates) . ' (the API answers Unknown action)';
@@ -120,5 +131,25 @@ foreach (action_name_sources($root) as $rel) {
 }
 check($named > 50, 'the scan found the pages\' action names (' . $named . ')');
 check(empty($bad), 'every name resolves', implode("\n", $bad));
+
+section('The table of actions in docs/api.md says what the code offers');
+preg_match_all('~^\| `([a-z0-9_]+(?:/[a-z0-9_]+)?)` \|.*\| (Yes|No) \|$~m', (string)file_get_contents($root . 'docs/api.md'), $rows, PREG_SET_ORDER);
+$bad = array();
+foreach ($rows as list(, $name, $session)) {
+	if (strpos($name, '/') !== false && !is_dir($root . 'plugins/' . strstr($name, '/', true))) {
+		continue; // a plugin this site does not carry
+	}
+	$why = action_name_problem($root, $name);
+	if ($why === null) {
+		$file = current(array_filter(action_files($root, $name), function ($c) use ($root) { return is_file($root . $c); }));
+		$needs = preg_match('/[\'"]requires_session[\'"]\s*=>\s*false/i', action_descriptor(file_get_contents($root . $file), $name)) ? 'No' : 'Yes';
+		$why = $needs === $session ? null : 'its Session is ' . $needs . ', not ' . $session;
+	}
+	if ($why !== null) {
+		$bad[] = $name . ': ' . $why;
+	}
+}
+check(count($rows) > 20, 'the table was read (' . count($rows) . ' rows)');
+check(empty($bad), 'every row names an action the code offers, with its Session', implode("\n", $bad));
 
 harness_finish();

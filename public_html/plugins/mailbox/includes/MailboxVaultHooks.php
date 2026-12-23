@@ -68,8 +68,8 @@ class MailboxVaultHooks {
 		if (InboundEmailMessage::isBrowserSealed($msg)) {
 			return $ciphertext;
 		}
-		// openSealedAttachment() dispatches on the sealed shape — a plaintext File (a
-		// pre-vault attachment on a since-backfilled message) streams as-is.
+		// openSealedAttachment() dispatches on the sealed shape — a plaintext File (one
+		// a raise has not come to yet) streams as-is.
 		return InboundEmailMessage::openSealedAttachment($msg, $att, $ciphertext, $file);
 	}
 

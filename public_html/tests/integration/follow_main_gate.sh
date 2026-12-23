@@ -14,8 +14,9 @@
 # untracked one does, and says so. A changed composer.lock installs its
 # libraries, and an update_database that failed runs again once they are in.
 # A checkout something else moved (a publish catching up) gets the update_database
-# its commits owe. A plugin main dropped leaves no folder of release files behind.
+# its commits owe. What a pull declares is added to the database before it. A plugin main dropped leaves no folder of release files behind.
 #
+# @version 1.5 - new tables and columns are added from the new tree before the pull
 # @version 1.4 - a publish under way holds the pull through the stand-in; a process on the box named like one does not
 # @version 1.3 - a dropped plugin's release files and empty folder are cleared; a kept one is untouched
 # @version 1.2 - a checkout something else moved, plugin migrations and task declarations
@@ -64,9 +65,17 @@ cat > "$T/bin/update_db" <<EOS
 echo "update_db \$*" >> "$T/calls"
 [ ! -e "$T/db_fails" ]
 EOS
-chmod 755 "$T/bin/composer" "$T/bin/update_db"
+# The step before the pull: says what the laid-out tree holds and where the checkout still is.
+cat > "$T/bin/schema_ahead" <<EOS
+#!/bin/bash
+echo "schema_ahead \$(cat "\$1/public_html/data/things_class.php" 2>/dev/null) while at \$(git -C "$T/dev" log -1 --format=%s)" >> "$T/calls"
+echo "\$1" > "$T/stage_was"
+echo "one column"
+EOS
+chmod 755 "$T/bin/composer" "$T/bin/update_db" "$T/bin/schema_ahead"
 run() { HOME="$T/home" FOLLOW_MAIN_REPO="$T/dev" FOLLOW_MAIN_AGENT_REPO="${AGENT_DEV:-}" FOLLOW_MAIN_PUBLISH_BUILDING="$T/publishing" \
-    FOLLOW_MAIN_COMPOSER="$T/bin/composer" FOLLOW_MAIN_UPDATE_DB="$T/bin/update_db" bash "$SCRIPT" 2>&1; }
+    FOLLOW_MAIN_COMPOSER="$T/bin/composer" FOLLOW_MAIN_UPDATE_DB="$T/bin/update_db" \
+    FOLLOW_MAIN_SCHEMA_AHEAD="${AHEAD:-}" bash "$SCRIPT" 2>&1; }
 calls() { grep -c "^$1" "$T/calls" 2>/dev/null || true; }
 mkdir -p "$T/home"
 
@@ -184,6 +193,23 @@ echo '{}' > "$T/work/public_html/plugins/p/tasks/T.json"
 g -C "$T/work" add -A && g -C "$T/work" commit -q -m plugintask && g -C "$T/work" push -q origin main
 out="$(run)"
 chk "a scheduled task's declaration runs it" "$(calls update_db)" "7"
+
+echo "== New tables and columns are added before the pull =="
+mkdir -p "$T/work/public_html/data"
+echo 'v1' > "$T/work/public_html/data/things_class.php"
+g -C "$T/work" add -A && g -C "$T/work" commit -q -m model1 && g -C "$T/work" push -q origin main
+rm -f "$T/calls"
+was="$(g -C "$T/dev" log -1 --format=%s)"
+AHEAD="$T/bin/schema_ahead"
+out="$(run)"
+chk "the new model is read from the new tree while the old one is checked out" "$(head -1 "$T/calls")" "schema_ahead v1 while at $was"
+chk "then the pull, and update_database after it" "$(g -C "$T/dev" log -1 --format=%s)/$(sed -n 2p "$T/calls")" "model1/update_db --upgrade"
+chk "the run says what was added, and leaves no copy behind" "$(grep -c 'before the pull: one column' <<<"$out")/$([ -e "$(cat "$T/stage_was")" ] && echo there || echo gone)" "1/gone"
+ahead nomodel
+rm -f "$T/calls"
+out="$(run)"
+chk "a pull that declares nothing adds nothing" "$(cat "$T/calls" 2>/dev/null)/$(g -C "$T/dev" log -1 --format=%s)" "/nomodel"
+AHEAD=""
 
 echo "== A plugin main dropped leaves no folder of release files =="
 # A publish writes these into every plugin folder, and git ignores them, so a

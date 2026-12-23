@@ -27,6 +27,7 @@
  *
  * Run: php tests/run.php db --filter=admin_users_message
  *
+ * @version 2.1 - its rows are named by harness_fixture_name(), so another run leaves them alone while this one lives
  * @version 2.0 - a DirectMessage and its background send, not a campaign row
  */
 
@@ -55,7 +56,7 @@ function aum_send($staff, array $fields) {
 	$_SESSION['loggedin'] = true;
 	$_SESSION['permission'] = 10;
 	$result = harness_call_logic('adm/logic/admin_users_message_logic.php', 'admin_users_message_logic',
-		$fields + array('eml_subject' => 'HarnessTest direct message', 'eml_message' => "Hello\neveryone"), 'POST');
+		$fields + array('eml_subject' => harness_fixture_name('direct message'), 'eml_message' => "Hello\neveryone"), 'POST');
 	$message = $result->data['message'] ?? null;
 	if ($message) {
 		harness_register_row('dmg_direct_messages', 'dmg_direct_message_id', (int)$message->key);
@@ -81,7 +82,7 @@ try {
 	$eml_before = aum_count('SELECT COUNT(*) FROM eml_emails WHERE eml_usr_user_id = ?', array($staff->key));
 
 	$group = new Group(NULL);
-	$group->set('grp_name', 'HarnessTest send group ' . bin2hex(random_bytes(3)));
+	$group->set('grp_name', harness_fixture_name('send group ' . bin2hex(random_bytes(3))));
 	$group->set('grp_category', 'user');
 	$group->save();
 	$group->load();
@@ -166,7 +167,7 @@ try {
 
 	section('A provider refusing every send stops the pass');
 	$many = new Group(NULL);
-	$many->set('grp_name', 'HarnessTest refused group ' . bin2hex(random_bytes(3)));
+	$many->set('grp_name', harness_fixture_name('refused group ' . bin2hex(random_bytes(3))));
 	$many->set('grp_category', 'user');
 	$many->save();
 	$many->load();
@@ -193,7 +194,7 @@ try {
 
 	section('Empty audience');
 	$empty_group = new Group(NULL);
-	$empty_group->set('grp_name', 'HarnessTest empty group ' . bin2hex(random_bytes(3)));
+	$empty_group->set('grp_name', harness_fixture_name('empty group ' . bin2hex(random_bytes(3))));
 	$empty_group->set('grp_category', 'user');
 	$empty_group->save();
 	$empty_group->load();

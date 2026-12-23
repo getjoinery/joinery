@@ -24,6 +24,9 @@
  * reported list sufficient: a name means one thing on every agent that
  * reports it.
  *
+ * @version 1.3 - has_not_said(): the one test for an agent whose words have not arrived yet
+ * @version 1.2 - an agent that has not reported its words yet, between its pairing and its first check-in, is not
+ *   said to need an update
  * @version 1.1 - a node already on the newest agent is not told to update: what it lacks, it
  *   lacks on that machine (a siteless host offers no site words)
  * @version 1.0 - WP6 of specs/agent_recipes_and_vocabulary.md.
@@ -94,6 +97,15 @@ class AgentVocabulary {
 	}
 
 	/**
+	 * Has this node's agent not said yet what it offers? Pairing records its
+	 * version; its words come with its first check-in. An agent below the floor
+	 * is too old, whatever it has said.
+	 */
+	public static function has_not_said($node): bool {
+		return !empty($node->get('mgn_agent_public_key')) && !self::below_floor($node) && !self::reported_words($node);
+	}
+
+	/**
 	 * The words among $words this node does not offer. Empty means the
 	 * feature can be offered on this node. A node below the floor offers
 	 * nothing but apply_update, whatever it reports.
@@ -114,6 +126,9 @@ class AgentVocabulary {
 			return 'This node has no paired agent, so nothing can be asked of it; pair it first.';
 		}
 		$v = self::version($node);
+		if ($missing && self::has_not_said($node)) {
+			return 'Its agent has not said yet what it offers; it does at its next check-in, within a minute.';
+		}
 		$newest = self::newest();
 		if ($missing && $v !== '' && $v === $newest) {
 			// Updating would change nothing: the newest agent leaves these out
@@ -132,7 +147,7 @@ class AgentVocabulary {
 
 	/** The standard state as a small block of HTML for a card. */
 	public static function needs_newer_agent_html($node, array $missing) {
-		return '<div class="alert alert-secondary small mb-0 js-needs-newer-agent">'
+		return '<div class="alert svm-alert-plain small mb-0 js-needs-newer-agent">'
 			. htmlspecialchars(self::needs_newer_agent_text($node, $missing))
 			. '</div>';
 	}

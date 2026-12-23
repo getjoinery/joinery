@@ -42,6 +42,7 @@
  *
  * Run: php plugins/server_manager/tests/agent_artifact_channel_test.php
  *
+ * @version 1.2 - its rows are named by harness_fixture_name(), so another run leaves them alone while this one lives
  * @version 1.1 - the throwaway site is harness_scratch_dir(), removed however the run ends
  * @version 1.0
  */
@@ -54,7 +55,7 @@ harness_boot();
 /** An unsaved node carrying just the columns routing consults. */
 function artifact_test_node($version, $vocabulary) {
 	$node = new ManagedNode(NULL);
-	$node->set('mgn_name', 'HarnessTest artifact channel');
+	$node->set('mgn_name', harness_fixture_name('artifact channel'));
 	$node->set('mgn_slug', 'artifact-channel-test');
 	// A paired agent: the public key is what has_agent_channel() reads.
 	$node->set('mgn_agent_public_key', base64_encode(str_repeat("\x01", 32)));

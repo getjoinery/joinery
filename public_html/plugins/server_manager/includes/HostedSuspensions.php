@@ -46,6 +46,7 @@
  *                runs under the suspend lock (reviewer2 N1, N2)
  * @version 1.3 - the customer email has no stand-in of its own: tests read EmailSender::$capture (specs/email_outbox.md)
  * @version 1.4 - suspension switches the site's AI credit key off at TrustedRouter, and Unsuspend back on (specs/hosted_ai_credit.md)
+ * @version 1.5 - the customer email is plain text whatever the reason holds (EmailSender::sendText())
  * @version 1.0
  */
 
@@ -118,7 +119,7 @@ class HostedSuspensions {
 			$steps[] = self::tell_customer($provision, 'Your site ' . $provision->get('cvp_domain') . ' is suspended',
 				"Your site " . $provision->get('cvp_domain') . " has been suspended and is being taken offline.\n\n"
 				. "The reason: " . $reason . "\n\n"
-				. "Nothing has been deleted. Your site, its data and its backups are kept as they are.\n"
+				. "Nothing has been deleted. Your site and its data are kept as they are.\n"
 				. "If you think this is a mistake, or once the problem is fixed, reply to this email.\n");
 
 			$row->add_steps($steps);
@@ -458,7 +459,7 @@ class HostedSuspensions {
 			return 'The customer was not emailed: no address on record.';
 		}
 		try {
-			EmailSender::quickSend($to, $subject, $body);
+			EmailSender::sendText($to, $subject, $body);
 			return 'Emailed the customer at ' . $to . '.';
 		} catch (Throwable $e) {
 			return 'The customer email to ' . $to . ' failed: ' . $e->getMessage();

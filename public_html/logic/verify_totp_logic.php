@@ -1,12 +1,12 @@
 <?php
 /**
+ * @version 1.2 - wrong codes are limited for the account too, whatever networks they come from (SecondFactorCode)
  * @version 1.1 - a refused code re-shows the form with the reason, and a code already used to sign in says so
  */
 require_once(__DIR__ . '/../includes/PathHelper.php');
 
 function verify_totp_logic(array $input): LogicResult{
 	require_once(PathHelper::getIncludePath('includes/LogicResult.php'));
-	require_once(PathHelper::getIncludePath('includes/RequestLogger.php'));
 	require_once(PathHelper::getIncludePath('data/users_class.php'));
 	require_once(PathHelper::getIncludePath('data/logins_class.php'));
 
@@ -48,51 +48,23 @@ function verify_totp_logic(array $input): LogicResult{
 	$page_vars['trust_days'] = (int)$page_vars['settings']->get_setting('totp_remember_device_days');
 
 	if (!empty($_POST) && $page_vars['has_totp']) {
-		if (!RequestLogger::check_attempt_limit('totp', 5, 300, false)) {
-			return LogicResult::error('Too many verification attempts. Please wait 5 minutes and try again.', $page_vars);
-		}
-
 		$user = $pending_user;
-
-		$submitted = isset($input['totp_code']) ? trim($input['totp_code']) : '';
-		$canonical = strtoupper(preg_replace('/[\s-]+/', '', $submitted));
-
-		$valid = false;
-		$used_backup_code = false;
-
-		if (preg_match('/^\d{6}$/', $canonical)) {
-			$valid = $user->verify_totp($canonical);
-		}
-		else if (preg_match('/^[A-Z0-9]{8}$/', $canonical)) {
-			$valid = $user->verify_backup_code($canonical);
-			$used_backup_code = $valid;
-		}
-		else {
-			RequestLogger::log('totp', 'totp_attempt', false, [
-				'user_id' => $user->key,
-				'note' => 'Invalid format',
-			]);
-			return LogicResult::error('Please enter a 6-digit code from your authenticator app, or an 8-character backup code.', $page_vars);
-		}
-
-		if (!$valid) {
-			RequestLogger::log('totp', 'totp_attempt', false, [
-				'user_id' => $user->key,
-			]);
+		$checked = SecondFactorCode::check('sign_in', $user, $input['totp_code'] ?? '');
+		if (!$checked['ok']) {
 			// A refusal re-shows the form with the reason (the page data rides
 			// along); over the API it is the same error.
-			if ($user->totp_code_already_used($canonical)) {
-				return LogicResult::error('That code was already used to sign in. Wait for the next code in your app and enter that one.', $page_vars);
-			}
-			return LogicResult::error('That code did not match. Please try again.', $page_vars);
+			$words = array(
+				'limited'         => 'Too many verification attempts. Please wait 5 minutes and try again.',
+				'limited_account' => SecondFactorCode::ACCOUNT_LIMITED,
+				'format'          => 'Please enter a 6-digit code from your authenticator app, or an 8-character backup code.',
+				'used'            => 'That code was already used to sign in. Wait for the next code in your app and enter that one.',
+				'no_match'        => 'That code did not match. Please try again.',
+			);
+			return LogicResult::error($words[$checked['reason']], $page_vars);
 		}
 
 		// Verified — complete the login
-		RequestLogger::log('totp', 'totp_attempt', true, [
-			'user_id' => $user->key,
-		]);
-
-		if ($used_backup_code) {
+		if ($checked['backup']) {
 			$msgtxt = 'A backup code was used to log in. Consider regenerating your backup codes from the security settings page.';
 			$message = new DisplayMessage($msgtxt, 'Backup code used', '/.*/',
 				DisplayMessage::MESSAGE_WARNING, DisplayMessage::MESSAGE_DISPLAY_IN_PAGE, 'topbox', TRUE);

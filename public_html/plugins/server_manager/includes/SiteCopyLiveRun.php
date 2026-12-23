@@ -35,6 +35,7 @@
  * a live proof's is: the test cloud's cleanup removes it with its server if
  * the run is killed before its teardown.
  *
+ * @version 1.2 - an IPv6 address is put in brackets by IpAddress::inUrl(), the one rule for it
  * @version 1.1 - the run's recovery key is an X-Wing seed; the challenges open as v2 seals
  * @version 1.0
  */
@@ -467,7 +468,7 @@ class SiteCopyLiveRun {
 		$ch = curl_init('https://' . $domain . $seed['path']);
 		$opts = array(CURLOPT_RETURNTRANSFER => true, CURLOPT_TIMEOUT => 30, CURLOPT_FOLLOWLOCATION => false);
 		if ($ip !== null) {
-			$opts[CURLOPT_RESOLVE] = array($domain . ':443:' . (strpos($ip, ':') !== false ? '[' . $ip . ']' : $ip));
+			$opts[CURLOPT_RESOLVE] = array($domain . ':443:' . IpAddress::inUrl($ip));
 			// The origin's certificate is checked at the proxy, not here.
 			$opts[CURLOPT_SSL_VERIFYPEER] = false;
 			$opts[CURLOPT_SSL_VERIFYHOST] = 0;

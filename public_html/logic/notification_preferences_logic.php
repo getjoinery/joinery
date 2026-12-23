@@ -14,6 +14,7 @@ require_once(__DIR__ . '/../includes/PathHelper.php');
  * default_email); Notify::preference_states() and Notify::save_preferences()
  * hold that rule for this page and the admin page alike.
  *
+ * @version 1.3 - a save is a POST only: a link to the page changes no preference
  * @version 1.2 - a push choice per signal
  */
 function notification_preferences_logic(array $input): LogicResult {
@@ -27,7 +28,8 @@ function notification_preferences_logic(array $input): LogicResult {
 	$user_id = $session->get_user_id();
 	$signals = member_notifiable_signals();
 
-	if (($input['action'] ?? '') === 'save') {
+	// Saving is the form's POST: a link is a GET any other site can make the browser follow.
+	if (LibraryFunctions::isFormSubmission() && ($input['action'] ?? '') === 'save') {
 		$subscribed = (isset($input['subscribe']) && is_array($input['subscribe'])) ? $input['subscribe'] : array();
 		$emails     = (isset($input['notify_email']) && is_array($input['notify_email'])) ? $input['notify_email'] : array();
 		$pushes     = (isset($input['notify_push']) && is_array($input['notify_push'])) ? $input['notify_push'] : array();

@@ -16,6 +16,7 @@
  *
  * Run: php tests/run.php db --filter=mailing_list_signup
  *
+ * @version 2.1 - its rows are named by harness_fixture_name(), so another run leaves them alone while this one lives
  * @version 2.0 - double opt-in (spec email_lists_plugin §10)
  */
 require_once(__DIR__ . '/../../../tests/lib/harness.php');
@@ -39,7 +40,7 @@ harness_set_setting_mem('email_dry_run', '1');
 $ANSWER = (string)Globalvars::get_instance()->get_setting('anti_spam_answer');
 
 $list = new MailingList(NULL);
-$list->set('mlt_name', 'HarnessTest List ' . $RUN);
+$list->set('mlt_name', harness_fixture_name('List ' . $RUN));
 $list->set('mlt_link', 'harnesstest-list-' . $RUN);
 $list->set('mlt_is_active', true);
 $list->set('mlt_visibility', MailingList::VISIBILITY_PUBLIC);

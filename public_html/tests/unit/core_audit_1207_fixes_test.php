@@ -42,7 +42,7 @@ $mg = (new ReflectionClass('MailgunProvider'))->newInstanceWithoutConstructor();
 check($fmt->invoke($mg, array('email' => 'a@b.c', 'name' => 'Jo Smith')) === 'Jo Smith <a@b.c>', 'a plain name is left as it is');
 check($fmt->invoke($mg, array('email' => 'a@b.c', 'name' => 'Smith, Jo')) === '"Smith, Jo" <a@b.c>', 'a name with a comma is quoted');
 check($fmt->invoke($mg, array('email' => 'a@b.c', 'name' => 'A "B" \\ C')) === '"A \\"B\\" \\\\ C" <a@b.c>', 'quotes and backslashes inside are escaped');
-check($fmt->invoke($mg, array('email' => 'a@b.c', 'name' => "Jo\r\nBcc: x@y.z")) === '"Jo  Bcc: x@y.z" <a@b.c>', 'a line break in a name cannot start a header');
+check($fmt->invoke($mg, array('email' => 'a@b.c', 'name' => "Jo\r\nBcc: x@y.z")) === '"Jo Bcc: x@y.z" <a@b.c>', 'a line break in a name cannot start a header');
 check($fmt->invoke($mg, array('email' => 'a@b.c', 'name' => '')) === 'a@b.c', 'no name is the bare address');
 
 section('Child processes start the CLI php');

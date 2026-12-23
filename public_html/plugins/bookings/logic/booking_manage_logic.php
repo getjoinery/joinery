@@ -81,16 +81,10 @@ function booking_manage_logic(array $input): LogicResult {
 		try {
 			$conflict = !DbConnector::transaction(function ($dblink) use ($host, $provider, $type, $slot_start, $booking) {
 				$dblink->prepare('SELECT pg_advisory_xact_lock(?)')->execute([(int)$host->key]);
-				$day = substr($slot_start, 0, 10);
-				$open = false;
-				foreach ($provider->getAvailableSlots($type, $day . ' 00:00:00', $day . ' 23:59:59') as $s) {
-					if ($s['start'] === $slot_start) { $open = true; break; }
-				}
-				if (!$open) {
+				if (!$type->offers($provider, $slot_start)) {
 					return false;
 				}
-				$dur = (int)($type->get('bty_duration_minutes') ?: 30);
-				$new_end = gmdate('Y-m-d H:i:s', strtotime($slot_start) + $dur * 60);
+				$new_end = gmdate('Y-m-d H:i:s', strtotime($slot_start) + $type->duration_minutes() * 60);
 				$booking->set('bkn_start_time', $slot_start);
 				$booking->set('bkn_end_time', $new_end);
 				$rebook_tz = $booking->get('bkn_invitee_timezone');

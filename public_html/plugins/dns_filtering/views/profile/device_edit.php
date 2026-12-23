@@ -84,7 +84,7 @@ $page_vars = process_logic(device_edit_logic(array_merge($_GET, $_POST, $params 
 		]);
 	}
 
-	$optionvals = Address::get_timezone_drop_array();
+	$optionvals = Address::get_timezone_drop_array($device->get('sdd_timezone'));
 	$formwriter->dropinput('sdd_timezone', 'Time zone for scheduling', [
 		'options' => $optionvals,
 		'value' => $device->get('sdd_timezone')

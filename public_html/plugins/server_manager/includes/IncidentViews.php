@@ -13,6 +13,7 @@
  * nothing a node or a note said becomes a link. The only links here are the
  * plane's own pages by id.
  *
+ * @version 1.8 - a note is set off by a line at its left, and dates and labels do not wrap
  * @version 1.7 - a tracked incident has no tick in the table and says where it is followed
  * @version 1.6 - the resolve note's script is assets/js/resolve-note.js (no inline script)
  * @version 1.5 - every time shows in the viewer's zone, named: when() adds the zone to a clock time, and
@@ -211,7 +212,7 @@ class IncidentViews {
 				$html .= '<div class="small text-muted">' . implode(' &middot; ', $under) . '</div>';
 			}
 			$html .= '</td>';
-			$html .= '<td class="text-nowrap">' . self::e(self::when($inc->get('inc_opened_time') ?: $inc->get('inc_create_time'))) . '</td>';
+			$html .= '<td class="svm-nowrap">' . self::e(self::when($inc->get('inc_opened_time') ?: $inc->get('inc_create_time'))) . '</td>';
 			$by = self::person((int)$inc->get('inc_triage_usr_user_id'));
 			$html .= '<td><div class="d-flex flex-wrap gap-1">' . self::condition_badge($inc) . self::triage_badge($inc) . '</div>'
 				. ($by !== '' && $inc->triage() !== IncidentRecord::TRIAGE_NEW ? '<div class="small text-muted">by ' . self::e($by) . '</div>' : '');
@@ -227,7 +228,7 @@ class IncidentViews {
 	public static function facts(array $rows): string {
 		$html = '<table class="table table-sm mb-0"><tbody>';
 		foreach ($rows as $label => $value_html) {
-			$html .= '<tr><th scope="row" class="text-muted text-nowrap">' . self::e($label) . '</th><td>' . $value_html . '</td></tr>';
+			$html .= '<tr><th scope="row" class="text-muted svm-nowrap">' . self::e($label) . '</th><td>' . $value_html . '</td></tr>';
 		}
 		return $html . '</tbody></table>';
 	}
@@ -277,7 +278,7 @@ class IncidentViews {
 					$line .= '.';
 					break;
 				case IncidentEvent::KIND_NOTE:
-					$line = self::e($who !== '' ? $who : 'Someone') . ' wrote:<div class="border-start ps-2 mt-1 svm-incident-text">' . self::e($text) . '</div>';
+					$line = self::e($who !== '' ? $who : 'Someone') . ' wrote:<div class="svm-quote ps-2 mt-1 svm-incident-text">' . self::e($text) . '</div>';
 					break;
 				case IncidentEvent::KIND_ANALYSIS:
 					$status = (string)($data['status'] ?? '');
@@ -296,7 +297,7 @@ class IncidentViews {
 				default:
 					$line = self::e($kind) . ($text !== '' ? ': ' . self::e($text) : '');
 			}
-			$html .= '<li class="mb-2"><span class="small text-muted text-nowrap">' . self::e(self::when($ev->get('ine_time'))) . '</span> &middot; ' . $line . '</li>';
+			$html .= '<li class="mb-2"><span class="small text-muted svm-nowrap">' . self::e(self::when($ev->get('ine_time'))) . '</span> &middot; ' . $line . '</li>';
 		}
 		return $html . '</ol>';
 	}

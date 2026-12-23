@@ -55,7 +55,8 @@ function security_logic(array $input): LogicResult{
 		$session->save_message($message);
 	}
 
-	$action = $input['action'] ?? '';
+	// Actions are buttons (POST): a link is a GET any other site can make the browser follow.
+	$action = LibraryFunctions::isFormSubmission() ? (string)($input['action'] ?? '') : '';
 
 	if ($action === 'vault_code_check' || $action === 'vault_code_check_client') {
 		// Recovery-code dry run (specs/recovery_readiness.md): checked, never
@@ -190,7 +191,7 @@ function security_logic(array $input): LogicResult{
 		$user->set('usr_recovery_email_verified_time', null);
 		$user->save();
 		Activation::email_recovery_verify_send($user->key, $candidate);
-		$msgtxt = 'A confirmation link was sent to ' . htmlspecialchars($candidate) . '. Open it from that inbox to activate recovery. Until then it is not yet a reset path.';
+		$msgtxt = 'A confirmation link was sent to ' . htmlspecialchars($candidate) . '. Open it from that inbox and press the button there to confirm. Until then it is not yet a reset path.';
 		$message = new DisplayMessage($msgtxt, 'Confirm your recovery address', '/\/profile\/security.*/',
 			DisplayMessage::MESSAGE_WARNING, DisplayMessage::MESSAGE_DISPLAY_IN_PAGE, 'securitybox', TRUE);
 		$session->save_message($message);
@@ -367,21 +368,22 @@ function security_logic(array $input): LogicResult{
 			}
 		}
 
-		$confirmation = isset($input['confirm_code']) ? trim($input['confirm_code']) : '';
-		$confirmed = false;
-		if ($confirmation !== '') {
-			$canonical = strtoupper(preg_replace('/[\s-]+/', '', $confirmation));
-			if (preg_match('/^\d{6}$/', $canonical)) {
-				$confirmed = $user->verify_totp($canonical);
-			}
-			else if (preg_match('/^[A-Z0-9]{8}$/', $canonical)) {
-				$confirmed = $user->verify_backup_code($canonical);
-			}
-		}
+		// An empty box is not a guess, so it is not counted as one.
+		$confirmation = trim((string)($input['confirm_code'] ?? ''));
+		$checked = $confirmation === '' ? array('ok' => false, 'reason' => 'format')
+			: SecondFactorCode::check('turn_off', $user, $confirmation);
 
-		if (!$confirmed) {
-			$msgtxt = 'Please confirm with a current 6-digit code or an 8-character backup code.';
-			$message = new DisplayMessage($msgtxt, 'Confirmation required', '/\/profile\/security.*/',
+		if (!$checked['ok']) {
+			$title = 'Too many attempts';
+			if ($checked['reason'] === 'limited') {
+				$msgtxt = 'Too many attempts. Please wait 5 minutes and try again.';
+			} elseif ($checked['reason'] === 'limited_account') {
+				$msgtxt = SecondFactorCode::ACCOUNT_LIMITED;
+			} else {
+				$title = 'Confirmation required';
+				$msgtxt = 'Please confirm with a current 6-digit code or an 8-character backup code.';
+			}
+			$message = new DisplayMessage($msgtxt, $title, '/\/profile\/security.*/',
 				DisplayMessage::MESSAGE_ERROR, DisplayMessage::MESSAGE_DISPLAY_IN_PAGE, 'securitybox', TRUE);
 			$session->save_message($message);
 			return LogicResult::redirect('/profile/security');

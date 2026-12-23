@@ -20,6 +20,7 @@
  *
  * Run: php plugins/server_manager/tests/node_dns_plan_test.php
  *
+ * @version 1.1 - its rows are named by harness_fixture_name(), so another run leaves them alone while this one lives
  * @version 1.0
  */
 
@@ -32,7 +33,7 @@ $suffix = bin2hex(random_bytes(3));
 $owner = make_user('NodeDnsPlan');
 $mk_node = function (string $tag, array $fields = array()) use ($suffix): ManagedNode {
 	$n = new ManagedNode(NULL);
-	$n->set('mgn_name', 'HarnessTest dnsplan ' . $tag . ' ' . $suffix);
+	$n->set('mgn_name', harness_fixture_name('dnsplan ' . $tag . ' ' . $suffix));
 	$n->set('mgn_slug', 'harnessdns-' . $tag . '-' . $suffix);
 	$n->set('mgn_ssh_user', 'root');
 	$n->set('mgn_enabled', true);
@@ -81,7 +82,7 @@ section('A site on a shared host: its host\'s addresses');
 $host_node = $mk_node('host', array('mgn_host' => '203.0.113.20'));
 $mk_provision($host_node, '203.0.113.20', '2001:DB8:20:0::0001');
 $mgh = new ManagedHost(NULL);
-$mgh->set('mgh_name', 'HarnessTest dnsplan host ' . $suffix);
+$mgh->set('mgh_name', harness_fixture_name('dnsplan host ' . $suffix));
 $mgh->set('mgh_slug', 'harnessdns-' . $suffix);
 $mgh->set('mgh_host', '203.0.113.20');
 $mgh->set('mgh_mgn_managed_node_id', (int)$host_node->key);

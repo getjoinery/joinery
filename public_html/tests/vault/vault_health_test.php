@@ -341,6 +341,27 @@ check($hcq('installer-refused', null)['state'] === 'unmet',
 check(strpos($hcq('installer-refused', null)['reason'], 'attribute') !== false,
 	'and says what refusing meant');
 
+// The sweep that keeps the web user out of the code: a quiet tick records no
+// outcome, so the time it began to fail is a file of its own.
+$perm = function (?int $since, string $outcome = 'converged') use ($now) {
+	return HostConvergerNotice::forState(true, $now - 60, $outcome, $now, 'cmd', 0, null, null, array(), $since);
+};
+check($perm(null) === '' && $perm($now - 120) === '', 'a permissions sweep that failed two minutes ago is tried again first');
+$open = $perm($now - 3600);
+check(strpos($open, 'not held at their permissions') !== false && strpos($open, gmdate('Y-m-d H:i', $now - 3600)) !== false
+	&& strpos($open, strtok(RootState::convergerLogHint(), ' ')) !== false && strpos($open, '>cmd<') === false,
+	'one failing for an hour is named, with since when and where the reason is', $open);
+check(strpos($perm($now - 3600, 'installer-failed'), 'not held at their permissions') !== false, 'before a failed installer, which is the lesser fact');
+$open = VaultHealth::checkHostConverger(['installed' => true, 'last_run' => $now - 60, 'outcome' => 'converged',
+	'oldest_request_age' => null, 'permissions_failed_since' => $now - 3600], $now);
+check($open['state'] === 'unmet' && strpos($open['reason'], 'change the site') !== false, 'and the health check is unmet for it', $open['reason']);
+$perm_root = sys_get_temp_dir() . '/hcn_' . bin2hex(random_bytes(4));
+mkdir($perm_root . '/cache', 0755, true);
+register_shutdown_function(function () use ($perm_root) { PathHelper::deleteTree($perm_root); });
+check(HostConvergerNotice::facts($perm_root)['permissions_failed_since'] === null, 'no file: the sweep is not failing');
+file_put_contents(RootState::permissionsFailedFile($perm_root), ($now - 3600) . "\n");
+check(HostConvergerNotice::facts($perm_root)['permissions_failed_since'] === $now - 3600, 'the live fact reader reads the file root keeps');
+
 check(array_key_exists('pending_requests', $facts) && array_key_exists('oldest_request_age', $facts),
 	'the live fact reader also reports the request queue');
 check(HostConvergerNotice::forState(true, $now - 300, 'converged', $now, 'cmd', 0, null) === '',

@@ -157,18 +157,6 @@ class EventSession extends SystemBase {
 	    'evs_tzdata_version' => array('type'=>'varchar(10)', 'is_nullable'=>true),
 	);
 
-public static function GetBySessionNumber($event_id, $session_number){
-		$results = new MultiEventSession(array('event_id' => $event_id, 'session_number' => $session_number));
-		$results->load();
-
-		if(count($results)){	
-			return $results->get(0);	
-		}
-		else{
-			return false;
-		}		
-	}
-
 	function get_start_time($tz='event', $format='M j, Y g:i a T') {
 		$event = new Event($this->get('evs_evt_event_id'), TRUE);
 		if($tz == 'event' || !$tz){
@@ -194,29 +182,18 @@ public static function GetBySessionNumber($event_id, $session_number){
 
 	function get_time_string($tz='event', $dayformat = 'M j,', $timeformat = 'g:i a'){
 		$event = new Event($this->get('evs_evt_event_id'), TRUE);
-		if($tz == 'event' || !$tz){
-			$start_day =  LibraryFunctions::convert_time($this->get('evs_start_time_local'), $event->get('evt_timezone'), $event->get('evt_timezone'), $dayformat);
-			$start_time =  LibraryFunctions::convert_time($this->get('evs_start_time_local'), $event->get('evt_timezone'), $event->get('evt_timezone'), $timeformat);
-			if($this->get('evs_end_time')){
-				$end_day =  LibraryFunctions::convert_time($this->get('evs_end_time_local'), $event->get('evt_timezone'), $event->get('evt_timezone'), $dayformat);
-				$end_time =  LibraryFunctions::convert_time($this->get('evs_end_time_local'), $event->get('evt_timezone'), $event->get('evt_timezone'), $timeformat);
-			}
-			$timezone = LibraryFunctions::convert_time($this->get('evs_start_time_local'), $event->get('evt_timezone'), $event->get('evt_timezone'), 'T');
-		}
-		else{
-			$start_day =  LibraryFunctions::convert_time($this->get('evs_start_time_local'), $event->get('evt_timezone'), $tz, $dayformat);
-			$start_time =  LibraryFunctions::convert_time($this->get('evs_start_time_local'), $event->get('evt_timezone'), $tz, $timeformat);
-			if($this->get('evs_end_time')){
-				$end_day =  LibraryFunctions::convert_time($this->get('evs_end_time_local'), $event->get('evt_timezone'), $tz, $dayformat);
-				$end_time =  LibraryFunctions::convert_time($this->get('evs_end_time_local'), $event->get('evt_timezone'), $tz, $timeformat);
-			}
-			$timezone = LibraryFunctions::convert_time($this->get('evs_end_time_local'), $event->get('evt_timezone'), $tz, 'T');
-		}
-		
+		$event_tz = $event->get('evt_timezone');
+		$tz = ($tz == 'event' || !$tz) ? $event_tz : $tz;
+		$start_day = LibraryFunctions::convert_time($this->get('evs_start_time_local'), $event_tz, $tz, $dayformat);
+		$start_time = LibraryFunctions::convert_time($this->get('evs_start_time_local'), $event_tz, $tz, $timeformat);
+		$timezone = LibraryFunctions::convert_time($this->get('evs_start_time_local'), $event_tz, $tz, 'T');
+
 		if(!$this->get('evs_end_time')){
 			return $start_day . ' ' . $start_time . ' ' . $timezone;
 		}
-		else if($start_day == $end_day){
+		$end_day = LibraryFunctions::convert_time($this->get('evs_end_time_local'), $event_tz, $tz, $dayformat);
+		$end_time = LibraryFunctions::convert_time($this->get('evs_end_time_local'), $event_tz, $tz, $timeformat);
+		if($start_day == $end_day){
 			return $start_day . ' ' . $start_time . ' - ' . $end_time . ' ' . $timezone;
 		}
 		else{
@@ -232,8 +209,8 @@ public static function GetBySessionNumber($event_id, $session_number){
 		//CALENDAR LINKS
 		//FROM https://github.com/spatie/calendar-links	
 		if($this->get('evs_start_time')){
-			$start_time_obj = new DateTime($this->get_start_time($session->get_timezone()), new DateTimeZone($session->get_timezone()));
-			$end_time_obj = new DateTime($this->get_end_time($session->get_timezone()), new DateTimeZone($session->get_timezone()));
+			$start_time_obj = new DateTime($this->get_start_time($session->get_timezone()), LibraryFunctions::time_zone($session->get_timezone()));
+			$end_time_obj = new DateTime($this->get_end_time($session->get_timezone()), LibraryFunctions::time_zone($session->get_timezone()));
 			// A session that ends before it starts has no time range a
 			// calendar can hold: it offers no links.
 			if ($end_time_obj < $start_time_obj) {
@@ -279,6 +256,13 @@ public static function GetBySessionNumber($event_id, $session_number){
 		$changed = $this->changed_columns();
 		$derive_start = !$this->key || array_intersect(array('evs_start_time_local', 'evs_evt_event_id'), $changed);
 		$derive_end = !$this->key || array_intersect(array('evs_end_time_local', 'evs_evt_event_id'), $changed);
+		// A local time this save clears takes its UTC copy with it. One that was
+		// empty already is not cleared: the UTC time is then all the row has.
+		foreach (array('evs_start_time', 'evs_end_time') as $time) {
+			if ($this->key && !$this->get($time . '_local') && $this->value_changes($time . '_local')) {
+				$this->set($time, NULL);
+			}
+		}
 		if (($derive_start || $derive_end) && $this->get('evs_evt_event_id')) {
 			require_once(PathHelper::getIncludePath('plugins/event_manager/data/events_class.php'));
 			$event = new Event($this->get('evs_evt_event_id'), TRUE);
@@ -502,20 +486,21 @@ class MultiEventSession extends SystemMultiBase {
         }
         
         
+        // A session with no end is over once it has started.
         if (isset($this->options['future'])) {
-            $filters['evs_end_time'] = SqlCondition::bind('> ?', (string)$this->options['future']);
+            $filters['COALESCE(evs_end_time, evs_start_time)'] = SqlCondition::bind('> ?', (string)$this->options['future']);
         }
         
         if (isset($this->options['future_or_none'])) {
-            $filters['(evs_end_time'] = '> now() OR evs_start_time IS NULL)';
+            $filters['(COALESCE(evs_end_time, evs_start_time)'] = '> now() OR evs_start_time IS NULL)';
         }
         
         if (isset($this->options['past'])) {
-            $filters['evs_end_time'] = SqlCondition::bind('< ?', (string)$this->options['past']);
+            $filters['COALESCE(evs_end_time, evs_start_time)'] = SqlCondition::bind('< ?', (string)$this->options['past']);
         }
         
         if (isset($this->options['past_or_none'])) {
-            $filters['(evs_end_time'] = '< now() OR evs_start_time IS NULL)';
+            $filters['(COALESCE(evs_end_time, evs_start_time)'] = '< now() OR evs_start_time IS NULL)';
         }
         
         // Sessions of events a visitor may open (Event::is_public_row()).

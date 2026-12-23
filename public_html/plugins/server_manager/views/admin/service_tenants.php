@@ -7,6 +7,7 @@
  * Every self-hosted site renting this plane's outbound mail or backup storage,
  * one row per service, with the grant (a date) and release acts.
  *
+ * @version 1.5 - a paid service the site has not switched on yet says so, not that it has no date
  * @version 1.4 - shown only where this site sells hosting (SmHosting)
  * @version 1.3 - a site's own getjoinery backup storage target is never offered as where a customer's backups move
  * @version 1.2 - a backup storage row says which target holds it (and any it was moved away from) and moves
@@ -126,7 +127,9 @@ its node's fleet backups.</p>
 						$fwm->end_form();
 					}
 				} ?></td>
-			<td><?php echo htmlspecialchars($state_labels[$s['state']] ?? $s['state']); ?>
+			<td><?php // Paid, and the site has not asked since: its date is in its own column.
+				echo htmlspecialchars(($s['state'] === 'unpaid' && !empty($s['entitled']))
+					? 'Paid, not switched on by the site yet' : ($state_labels[$s['state']] ?? $s['state'])); ?>
 				<?php if ($s['notice'] !== ''): ?><br><small class="text-muted"><?php echo htmlspecialchars($s['notice']); ?></small><?php endif; ?></td>
 			<td><?php echo htmlspecialchars($s['used_label'] . ' of ' . $s['allowance_label']); ?>
 				<?php if ($s['percent'] >= JoineryServices::WARN_PERCENT): ?><br><small class="text-warning"><?php echo (int)$s['percent']; ?>%</small><?php endif; ?></td>

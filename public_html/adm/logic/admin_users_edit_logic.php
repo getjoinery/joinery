@@ -61,18 +61,14 @@ function admin_users_edit_logic(array $input): LogicResult {
 		}
 
 		// Only what the form posted changes; a field left out keeps its value.
-		foreach (array('usr_first_name', 'usr_last_name', 'usr_nickname') as $field) {
+		foreach (array('usr_first_name', 'usr_last_name', 'usr_nickname', 'usr_organization_name') as $field) {
 			if (array_key_exists($field, $input)) {
 				$user->set($field, trim((string)$input[$field]));
 			}
 		}
 		$user->set('usr_password_recovery_disabled', !empty($input['usr_password_recovery_disabled']));
 		if (isset($input['usr_timezone']) && $input['usr_timezone'] !== '') {
-			$user->set('usr_timezone', $input['usr_timezone']);
-		}
-
-		if(!empty($input['usr_organization_name'])){
-			$user->set('usr_organization_name', trim($input['usr_organization_name']));
+			$user->set('usr_timezone', LibraryFunctions::time_zone_name($input['usr_timezone']) ?: $user->get('usr_timezone'));
 		}
 
 		// The username: blank removes it (the save refuses an account left with
@@ -110,7 +106,11 @@ function admin_users_edit_logic(array $input): LogicResult {
 				return LogicResult::error('An account has already been registered with the email address '. htmlspecialchars($new_email) .'.');
 			} else {
 				if(!Access::permits(Access::staffLevel(), $session)){
-					Activation::email_change_send($user->key, $new_email);
+					try {
+						Activation::email_change_send($user->key, $new_email);
+					} catch (DisplayableUserException $e) {
+						return LogicResult::error($e->getMessage() . ' Nothing was saved.');
+					}
 				}
 				else{
 					// Nobody proved this address: it is not a confirmed one until

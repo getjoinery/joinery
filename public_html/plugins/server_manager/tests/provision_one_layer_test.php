@@ -33,6 +33,7 @@
  *
  * Run: php plugins/server_manager/tests/provision_one_layer_test.php
  *
+ * @version 1.6 - its rows are named by harness_fixture_name(), so another run leaves them alone while this one lives
  * @version 1.5 - the install is the site's first boot: its fields and its script carry the flags, not an install job
  * @version 1.4 - an unencrypted provision asks the provider's own disk encryption on by name where the region offers it
  * @version 1.3 - each adoption case's address is one no provision holds and the other case did not draw
@@ -510,7 +511,7 @@ $no_dns = function ($name) { return array(); };
 $pol_oca = new OperatorCloudAccount(NULL);
 $pol_oca->set('oca_provider', 'linode');
 $pol_oca->set('oca_method', OperatorCloudAccount::METHOD_KEY);
-$pol_oca->set('oca_account_name', 'HarnessTest pol ' . $suffix);
+$pol_oca->set('oca_account_name', harness_fixture_name('pol ' . $suffix));
 $pol_oca->set('oca_is_test', true);
 $pol_oca->store_credential('harness-pol-token');
 $pol_oca->save();
@@ -526,7 +527,7 @@ foreach (array('enabled' => 'enabled', 'absent' => 'unknown') as $case => $expec
 	} while (in_array($v4, $pol_used, true) || CustomerCloudProvision::for_machine_address($v4));
 	$pol_used[] = $v4;
 	$an = new ManagedNode(NULL);
-	$an->set('mgn_name', 'HarnessTest adopt ' . $case . ' ' . $suffix);
+	$an->set('mgn_name', harness_fixture_name('adopt ' . $case . ' ' . $suffix));
 	$an->set('mgn_slug', 'harnesstest-ol-adopt-' . $case . '-' . $suffix);
 	$an->set('mgn_host', $v4);
 	$an->set('mgn_site_url', 'https://ol-adopt-' . $case . '-' . $suffix . '.example.invalid');

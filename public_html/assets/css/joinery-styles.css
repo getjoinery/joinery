@@ -2838,10 +2838,6 @@ dialog.jy-ui.cal-form-dialog[open] { display: block; overflow-y: auto; }
 .jy-ui .jy-checkout-modal-box { background: #fff; border-radius: 12px; padding: 2rem; max-width: 400px; width: 90%; position: relative; box-shadow: 0 8px 32px rgba(0,0,0,0.2); }
 .jy-ui .jy-checkout-modal-close { position: absolute; top: 0.75rem; right: 1rem; background: none; border: none; font-size: 1.5rem; cursor: pointer; color: var(--jy-color-text-muted); }
 .jy-ui .jy-checkout-modal-title { margin: 0 0 1.5rem; }
-.jy-ui .jy-checkout-modal-error { color: var(--jy-color-danger); font-size: 0.875rem; margin-bottom: 1rem; }
-.jy-ui .jy-checkout-modal-field { margin-bottom: 1rem; }
-.jy-ui .jy-checkout-modal-field.is-last { margin-bottom: 1.5rem; }
-.jy-ui .jy-checkout-modal-label { display: block; font-weight: 600; margin-bottom: 0.25rem; }
 .jy-ui .jy-checkout-modal-foot { margin-top: 1rem; text-align: center; }
 .jy-ui .jy-checkout-modal-forgot { font-size: 0.875rem; color: var(--jy-color-text-muted); }
 

@@ -23,6 +23,7 @@
  *
  * A run's own values (sro_fields): mail_hostname, and relay_id on an update.
  *
+ * @version 1.6 - a birth on an enabled relay row stores the receive mode 'relay', as Enable relay does
  * @version 1.5 - afterDone(): a done run tests the relay's health (the Test Relay Health check); a shard does not
  * @version 1.4 -a name move also waits until the name answers no IPv6 address but the new server's
  * @version 1.3 - a brought server's relay row is found by its confirmed address, then its mail hostname
@@ -168,6 +169,11 @@ class RelayRolloutPayload implements RolloutPayload {
 			}
 			throw new RolloutRefused('The relay answered, but the address list did not land on it: '
 				. (string)($push['message'] ?? 'unknown reason'));
+		}
+		if ((bool)$relay->get('mrl_is_enabled')) {
+			// As Enable relay does. An earlier Disable stored 'direct', and mail
+			// would then not be collected on request (receive_mode.php).
+			Setting::put('mailbox_receive_mode', 'relay');
 		}
 		try {
 			$relay->pollHealth();

@@ -17,6 +17,7 @@
  * before the node is taken unfreezes the site; discarding removes the copy
  * from its host.
  *
+ * @version 1.5 - its rows are named by harness_fixture_name(), so another run leaves them alone while this one lives
  * @version 1.4 - its sources sit at JobCommandBuilder::COPY_SOURCE_MIN_VERSION, the copy floor (B115)
  * @version 1.3 - a host whose agent has gone silent takes no copy (B100); a dead container whose host is gone is
  *               switched over and kept, its stop owed until that host runs it, cancelled once the container is gone,
@@ -65,7 +66,7 @@ SiteCopyRunner::$release_carrier = function ($version, $file) use (&$carries) {
 
 $mk_node = function (string $suffix, array $set) use ($tag) {
 	$n = new ManagedNode(NULL);
-	$n->set('mgn_name', 'HarnessTest SCH ' . $suffix);
+	$n->set('mgn_name', harness_fixture_name('SCH ' . $suffix));
 	$n->set('mgn_slug', 'harnesssch-' . $suffix . '-' . $tag);
 	$n->set('mgn_uptime_enabled', false);
 	foreach ($set as $k => $v) {
@@ -78,7 +79,7 @@ $mk_node = function (string $suffix, array $set) use ($tag) {
 };
 $mk_host = function (string $suffix, string $ip, ManagedNode $agent) use ($tag) {
 	$h = new ManagedHost(NULL);
-	foreach (array('mgh_slug' => 'harnesssch-h' . $suffix . '-' . $tag, 'mgh_name' => 'HarnessTest SCH host ' . $suffix,
+	foreach (array('mgh_slug' => 'harnesssch-h' . $suffix . '-' . $tag, 'mgh_name' => harness_fixture_name('SCH host ' . $suffix),
 		'mgh_host' => $ip, 'mgh_mgn_managed_node_id' => (int)$agent->key) as $k => $v) {
 		$h->set($k, $v);
 	}

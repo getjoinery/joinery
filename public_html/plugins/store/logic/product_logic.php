@@ -1,5 +1,11 @@
 <?php
 /**
+ * @version 1.8 - a refused product, companion line or donation leaves the cart as it was
+ * @version 1.7 - a donation typed while editing a line is added like one typed on a new line, unless the cart holds that
+ *                amount already
+ * @version 1.6 - buying the donation product itself with an amount typed adds one line, not two; an amount of 0 adds none
+ * @version 1.5 - a donation line is added at the donation product's own version
+ * @version 1.4 - a product kept for a subscription tier (tier_access) is not added to the cart by someone without it
  * @version 1.3 - a cart refusal shows its own link (form_error_is_html)
  * @version 1.2 - store page addresses come from the store's area words (StoreAddress), never written here
  * @version 1.1 - a refused form (a requirement, the amount, the cart) shows the product page again with the
@@ -60,6 +66,10 @@ function product_logic(array $input): LogicResult {
 	}
 	$page_vars['product'] = $product;
 
+	// Kept for a subscription tier: the page shows the tier prompt in place of
+	// the description and the form, and a form sent anyway adds nothing.
+	$page_vars['tier_access'] = $product->authenticate_tier($session);
+
 	$page_vars['currency_symbol'] = CurrencyHelper::symbol(strtolower($settings->get_setting('site_currency'))) ?? '$';
 
 	$page_vars['display_empty_form'] = TRUE;
@@ -104,7 +114,7 @@ function product_logic(array $input): LogicResult {
 		return LogicResult::render($page_vars);
 	};
 
-	if (!empty($_POST)) {
+	if (!empty($_POST) && $page_vars['tier_access']['allowed']) {
 
 		try {
 			list($form_data, $display_data) = $product->validate_form($_POST, $session);
@@ -152,64 +162,89 @@ function product_logic(array $input): LogicResult {
 			return $lines;
 		};
 
+		// The donation typed beside a purchase is a line of its own product: at
+		// that product's version, never the one picked for the product being
+		// bought. An amount typed on the donation product's own page prices that
+		// line; it is no second donation.
+		$add_donation = function (ShoppingCart $cart, bool $unless_held) use ($product, $settings, $form_data) {
+			$amount = (float)Product::buyer_amount($form_data['user_price'] ?? '');
+			if ($amount <= 0 || $product->is_optional_donation()) {
+				return;
+			}
+			$donation_id = (int)$settings->get_setting('store_optional_donation_product_id');
+			$donation = $donation_id > 0 ? Product::GetByColumn('pro_product_id', $donation_id) : null;
+			$donation_version = $donation ? $donation->get_product_versions(TRUE)->first() : null;
+			if (!$donation_version) {
+				error_log('product_logic: buyer entered a donation amount but '
+					. ($donation ? 'donation product #' . $donation_id . ' has no active version'
+						: 'store_optional_donation_product_id names no product') . ' — donation skipped.');
+				return;
+			}
+			if ($unless_held) {
+				foreach ($cart->items as $cart_item) {
+					if ((int)$cart_item[1]->key === (int)$donation->key && abs((float)$cart_item[3] - $amount) < 0.005) {
+						return;
+					}
+				}
+			}
+			$cart->add_item($donation, array_merge($form_data, array('product_version' => $donation_version->key)));
+		};
+
 		try {
 			$cart = ShoppingCart::current();
 
-			// Check if we're updating an existing cart item
-			$edit_index = isset($input['edit_item_index']) ? intval($input['edit_item_index']) : null;
-			if ($edit_index !== null && $cart->get_item($edit_index) !== null) {
-				// The companion lines this item contributed were priced from the
-				// answers being replaced. Editing the parent without them would
-				// leave the cart charging for the buyer's previous answer — a
-				// different domain, at a different price — so the old ones come
-				// out before the new ones go in. They are found by matching the
-				// exact form data the requirement produced from the OLD answers,
-				// so another item's identical companion line is never touched.
-				// That matching is load-bearing on extra_cart_lines() being
-				// deterministic for identical form data — a requirement that
-				// varied its output for the same answers would strand its own
-				// old line here.
-				$stale = $companion_lines($cart->get_item($edit_index)[2]);
-				$cart->update_item($edit_index, $form_data);
-				foreach ($stale as $line) {
-					foreach ($cart->items as $key => $cart_item) {
-						if ((int)$cart_item[1]->key !== (int)$line['product']->key) {
-							continue;
-						}
-						$matches = true;
-						foreach ($line['form_data'] as $name => $value) {
-							if (!array_key_exists($name, $cart_item[2]) || $cart_item[2][$name] != $value) {
-								$matches = false;
+			// The product, its companion lines and the donation go in together:
+			// a refusal of any one leaves the cart as the buyer had it.
+			$cart->all_or_nothing(function () use ($cart, $product, $form_data, $input, $companion_lines, $add_donation) {
+				// Check if we're updating an existing cart item
+				$edit_index = isset($input['edit_item_index']) ? intval($input['edit_item_index']) : null;
+				if ($edit_index !== null && $cart->get_item($edit_index) !== null) {
+					// The companion lines this item contributed were priced from the
+					// answers being replaced. Editing the parent without them would
+					// leave the cart charging for the buyer's previous answer — a
+					// different domain, at a different price — so the old ones come
+					// out before the new ones go in. They are found by matching the
+					// exact form data the requirement produced from the OLD answers,
+					// so another item's identical companion line is never touched.
+					// That matching is load-bearing on extra_cart_lines() being
+					// deterministic for identical form data — a requirement that
+					// varied its output for the same answers would strand its own
+					// old line here.
+					$stale = $companion_lines($cart->get_item($edit_index)[2]);
+					$cart->update_item($edit_index, $form_data);
+					foreach ($stale as $line) {
+						foreach ($cart->items as $key => $cart_item) {
+							if ((int)$cart_item[1]->key !== (int)$line['product']->key) {
+								continue;
+							}
+							$matches = true;
+							foreach ($line['form_data'] as $name => $value) {
+								if (!array_key_exists($name, $cart_item[2]) || $cart_item[2][$name] != $value) {
+									$matches = false;
+									break;
+								}
+							}
+							if ($matches) {
+								$cart->remove_item($key);
 								break;
 							}
 						}
-						if ($matches) {
-							$cart->remove_item($key);
-							break;
-						}
+					}
+					foreach ($companion_lines($form_data) as $line) {
+						$cart->add_item($line['product'], $line['form_data']);
+					}
+					// The box is empty on an edit, so an amount in it was typed just
+					// now; one the cart already holds is that donation typed again.
+					$add_donation($cart, true);
+				} else {
+					// New item — add to cart.
+					$add_donation($cart, false);
+					$cart->add_item($product, $form_data);
+					foreach ($companion_lines($form_data) as $line) {
+						$cart->add_item($line['product'], $line['form_data']);
 					}
 				}
-				foreach ($companion_lines($form_data) as $line) {
-					$cart->add_item($line['product'], $line['form_data']);
-				}
-			} else {
-				// New item — add to cart
-				if(!empty($input['user_price'])){
-					$donation_id = (int)$settings->get_setting('store_optional_donation_product_id');
-					if($donation_id > 0){
-						$extra_donation = new Product($donation_id, TRUE);
-						$cart->add_item($extra_donation, $form_data);
-					}
-					else{
-						error_log('product_logic: buyer entered a donation amount but '
-							. 'store_optional_donation_product_id is not configured — donation skipped.');
-					}
-				}
-				$cart->add_item($product, $form_data);
-				foreach ($companion_lines($form_data) as $line) {
-					$cart->add_item($line['product'], $line['form_data']);
-				}
-			}
+			});
 		}
 		catch (ShoppingCartException $e) {
 			return $refused($e->getMessage(), true); // the cart's own sentences carry their own escaped markup

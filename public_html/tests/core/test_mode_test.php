@@ -16,6 +16,7 @@
  *
  * Run: php tests/run.php --only=tests/core/test_mode_test.php
  *
+ * @version 1.4 - a link to ?action=on or ?action=off switches nothing
  * @version 1.3 - on_live_side(): off for the one call, even with the session switch on; the inner call wins; refused under debug
  * @version 1.2 - the banner is a template base.js inserts, with no inline script
  * @version 1.1 - on_test_side(): on for the one call, the session untouched, off again after a throw
@@ -31,6 +32,7 @@ if (session_status() !== PHP_SESSION_ACTIVE) { @session_start(); }
 harness_defer(function () { unset($_SESSION[TestMode::SESSION_KEY]); });
 harness_set_setting_mem('debug', '0');
 $session = SessionControl::get_instance();
+$_SERVER['REQUEST_METHOD'] = 'POST';   // what is asked of the page here is asked by its buttons
 
 section('Off by default, and a member cannot turn it on');
 unset($_SESSION[TestMode::SESSION_KEY]);
@@ -64,6 +66,17 @@ check($r->redirect === '/cart', 'returns to the page it was pressed on', var_exp
 $_SESSION[TestMode::SESSION_KEY] = true;
 $r = test_mode_logic(array('action' => 'off', 'return' => '//evil.example/x'));
 check($r->redirect === null || $r->redirect === '', 'refuses to return to another site');
+
+section('A link changes nothing: on and off are the buttons\' POSTs');
+$_SERVER['REQUEST_METHOD'] = 'GET';
+$session->store_session_variables($admin);
+unset($_SESSION[TestMode::SESSION_KEY]);
+$r = test_mode_logic(array('action' => 'on'));
+check($r->error === null && !TestMode::session_on(), 'a superadmin who follows /test_mode?action=on sees the page, with test mode still off');
+$_SESSION[TestMode::SESSION_KEY] = true;
+$r = test_mode_logic(array('action' => 'off', 'return' => '/cart'));
+check(TestMode::session_on() && !$r->redirect, 'and ?action=off leaves it on');
+$_SERVER['REQUEST_METHOD'] = 'POST';
 
 section('One call on the test side');
 unset($_SESSION[TestMode::SESSION_KEY]);

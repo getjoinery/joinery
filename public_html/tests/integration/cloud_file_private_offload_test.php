@@ -22,10 +22,12 @@
  *
  *   C. A private cloud blob made public is local before its record says
  *      public: flipVisibility() pulls the bytes home (through the store's
- *      driver) and commits driver = local and is_private = false together.
+ *      driver) and commits driver = local before the store deletes its copy,
+ *      under the row's lock; then it is made public as a local blob is.
  *
  * Run: php tests/integration/cloud_file_private_offload_test.php
  *
+ * @version 2.3 - the order of a file coming home, as it stands when the store is told to delete (B572)
  * @version 2.2 - the file store is a target row: the scratch table records store and key, a flipped blob is
  *                read from the store it records and forgets it (specs/storage_targets.md WP6)
  * @version 2.1 - the scratch table carries last_error
@@ -137,7 +139,14 @@ try {
 	// The store the blob records is the in-memory double, put in the factory
 	// for that target: the bytes live there under the blob's keys, as in a
 	// real bucket.
-	$mock = new InMemoryBlobDriver();
+	// What stands when the store is told to delete is what a stop right after it leaves.
+	$mock = new class extends InMemoryBlobDriver {
+		public $on_delete = null;
+		public function delete(string $remote_key): void {
+			if ($this->on_delete) { ($this->on_delete)(); }
+			parent::delete($remote_key);
+		}
+	};
 	$flip_name = '_fliptest_' . bin2hex(random_bytes(4)) . '.bin';
 	$flip_blob = new FileBlob(NULL);
 	$flip_blob->set('fbb_stored_name', $flip_name);
@@ -154,8 +163,21 @@ try {
 	CloudStorageDriverFactory::$test_drivers[424242] = $mock;
 	$fast_dir = dirname(Globalvars::get_instance()->get_setting('upload_dir')) . '/static_files/uploads';
 	$home = $fast_dir . '/' . $flip_name;
+	$then = null;
+	$rival = (new ReflectionMethod('DbConnector', 'connect'))->invoke(null, '');
+	$mock->on_delete = function () use (&$then, $flip_blob, $flip_name, $rival) {
+		if ($then !== null) { return; }   // the first is the one that must not come too soon
+		$row = new FileBlob($flip_blob->key, true);
+		$got = $rival->prepare('SELECT CASE WHEN pg_try_advisory_lock(?, ?) THEN 1 ELSE 0 END');
+		$got->execute(array(CloudOffloadEngine::lockSpace('fbb_file_blobs'), (int)$flip_blob->key));
+		$then = array($row->get('fbb_storage_driver'), @file_get_contents(Globalvars::get_instance()->get_setting('upload_dir') . '/' . $flip_name),
+			(int)$got->fetchColumn());
+	};
 	try {
 		$flip_blob->flipVisibility(false);
+		ok('flip to public: the file is in place and the record says so before the bucket deletes its copy',
+			$then !== null && $then[0] === 'local' && $then[1] === "secret bytes\n", json_encode($then));
+		ok('flip to public: no tick can take the row meanwhile', $then !== null && $then[2] === 0, json_encode($then));
 		$after = new FileBlob($flip_blob->key, true);
 		ok('flip to public: the record reads local', $after->get('fbb_storage_driver') === 'local');
 		ok('flip to public: the record reads public', $after->is_private_bool() === false);

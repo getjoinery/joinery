@@ -108,7 +108,7 @@ function bk_type($host, array $overrides = array()) {
 	$n++;
 	$t = new BookingType(NULL);
 	$t->set('bty_usr_user_id', $host->key);
-	$t->set('bty_name', 'HarnessTest Booking ' . $n);
+	$t->set('bty_name', harness_fixture_name('Booking ' . $n));
 	$t->set('bty_slug', 'harnesstest-' . $RUN . '-' . $n);
 	$t->set('bty_status', BookingType::BOOKING_STATUS_ACTIVE);
 	$t->set('bty_duration_minutes', 60);
@@ -498,6 +498,13 @@ if ($edt_date && $est_date) {
 		(string)($btz ? $btz->get('bkn_end_time_local') : ''));
 	check($btz && $btz->get('bkn_start_time') === $edt_date . ' 13:00:00',
 		'The stored UTC instant is untouched by the invitee zone');
+	// Chrome reports India's zone by the name it had long ago, which PHP does not know.
+	$btz->set('bkn_status', Booking::BOOKING_STATUS_CANCELED);
+	$btz->save();
+	$res = bk_submit($type_tz->get('bty_slug'), $edt_date . ' 13:00:00', array('invitee_timezone' => 'Asia/Calcutta'));
+	$old = bk_errors($res) ? null : bk_from_redirect($res);
+	check($old && $old->get('bkn_invitee_timezone') === 'Asia/Kolkata' && substr((string)$old->get('bkn_start_time_local'), 11, 5) === '18:30',
+		'A guest whose browser says Asia/Calcutta can book, in their own zone', json_encode(bk_errors($res)));
 } else {
 	harness_skip('New York DST comparisons', 'could not locate both offsets in the search window');
 }
@@ -581,7 +588,7 @@ list($day_q, $dow_q) = bk_future_day(13);
 bk_window($sched_q, $dow_q, '09:00:00', '11:00:00');
 
 $survey = new Survey(NULL);
-$survey->set('svy_name', 'HarnessTest Intake ' . $RUN);
+$survey->set('svy_name', harness_fixture_name('Intake ' . $RUN));
 $survey->save();
 $survey->load();
 harness_register_row('svy_surveys', 'svy_survey_id', $survey->key);
@@ -624,6 +631,23 @@ foreach ($ans_rows as $r) {
 $res = bk_submit($type_q->get('bty_slug'), $day_q . ' 10:00:00', array('question_' . $question->key => ''));
 $ans->execute(array($survey->key, $question->key));
 check(count($ans->fetchAll(PDO::FETCH_ASSOC)) === 0, 'A blank intake answer stores nothing');
+
+// A person has one answer to a question of a survey: booking again changes it.
+$again = make_user('BkAgain');
+harness_defer(function () use ($db, $again) { $db->prepare('DELETE FROM sva_survey_answers WHERE sva_usr_user_id = ?')->execute(array($again->key)); });
+list($day_r, $dow_r) = bk_future_day(15);
+bk_window($sched_q, $dow_r, '09:00:00', '11:00:00');
+bk_signin($again);
+$given = array();
+foreach (array('09:00:00' => 'A new roof', '10:00:00' => 'The roof, and a window') as $time => $answer) {
+	$res = bk_submit($type_q->get('bty_slug'), $day_r . ' ' . $time, array('invitee_email' => $again->get('usr_email'), 'question_' . $question->key => $answer));
+	$given[] = bk_errors($res) ?: 'booked';
+}
+bk_signin(null);
+$ans->execute(array($survey->key, $question->key));
+$ans_rows = $ans->fetchAll(PDO::FETCH_ASSOC);
+check($given === array('booked', 'booked') && count($ans_rows) === 1 && (int)$ans_rows[0]['sva_usr_user_id'] === (int)$again->key
+	&& $ans_rows[0]['sva_answer'] === 'The roof, and a window', 'The same person booking again changes their intake answer', json_encode(array($given, $ans_rows)));
 
 
 // ============================================================================
@@ -721,6 +745,47 @@ check(in_array('Please pick a new time.', bk_errors($res)), 'A malformed resched
 
 
 // ============================================================================
+section('A slot that ends on another UTC day than it starts on');
+
+// 3 pm to 6 pm where the host is (UTC-8, no summer time) is 23:00 to 02:00 UTC.
+$host_n = bk_host('Midnight', 'Etc/GMT+8');
+$sched_n = bk_schedule($host_n, 'Etc/GMT+8');
+for ($d = 0; $d < 7; $d++) { bk_window($sched_n, $d, '15:00:00', '18:00:00'); }
+$type_n = bk_type($host_n, array('bty_cancel_notice_minutes' => 0, 'bty_slot_increment_minutes' => 30));
+$last = gmdate('Y-m-t', strtotime(gmdate('Y-m-01') . ' +1 month'));   // the last day of next month
+$after = gmdate('Y-m-d', strtotime($last . ' +1 day'));
+
+$res = bk_submit($type_n->get('bty_slug'), $last . ' 23:00:00');
+check(!bk_errors($res) && $res->redirect, 'A slot that ends at midnight UTC can be booked', json_encode(bk_errors($res)));
+$bn = bk_from_redirect($res);
+if ($bn) {
+	$res = harness_call_logic('plugins/bookings/logic/booking_manage_logic.php', 'booking_manage_logic',
+		array('token' => $bn->get('bkn_action_token'), 'reschedule_booking' => '1', 'slot_start' => $after . ' 23:30:00'), 'POST');
+	$bn->load();
+	check(!bk_errors($res) && $bn->get('bkn_start_time') === $after . ' 23:30:00', 'A booking can be moved to a slot that crosses midnight UTC',
+		json_encode(bk_errors($res)));
+}
+$range = function ($from, $to) use ($type_n) {
+	$res = harness_call_logic('plugins/bookings/logic/booking_slots_logic.php', 'booking_slots_logic',
+		array('slug' => $type_n->get('bty_slug'), 'start' => $from . ' 00:00:00', 'end' => $to . ' 00:00:00'), 'GET');
+	return array_column($res->data['slots'], 'start');
+};
+$month = $range(substr($last, 0, 8) . '01', $after);
+$next = $range($after, gmdate('Y-m-d', strtotime($after . ' +3 days')));
+check(in_array($last . ' 23:30:00', $month, true), 'The month\'s list holds a slot that crosses its end', json_encode(array_slice($month, -3)));
+check(!in_array($after . ' 00:00:00', $month, true) && $next[0] === $after . ' 00:00:00', 'and the next one starts with the next slot, none twice', json_encode(array_slice($next, 0, 3)));
+
+// The free time kept after a booking reaches past midnight as well.
+$type_b = bk_type($host_n, array('bty_slot_increment_minutes' => 15, 'bty_buffer_after_minutes' => 30));
+$res = bk_submit($type_b->get('bty_slug'), $last . ' 23:00:00');
+check(!bk_errors($res), 'A booking from 23:00 to 00:00 is made', json_encode(bk_errors($res)));
+$res = bk_submit($type_b->get('bty_slug'), $after . ' 00:15:00');
+check((bool)bk_errors($res), 'A time inside the half hour kept free after it is refused', (string)$res->redirect);
+$res = bk_submit($type_b->get('bty_slug'), $after . ' 00:30:00');
+check(!bk_errors($res), 'The first time after it is not', json_encode(bk_errors($res)));
+
+
+// ============================================================================
 section('The cancellation notice window');
 
 // The policy exists so a host is not stood up with an hour's warning. It has to
@@ -783,7 +848,141 @@ $res = harness_call_logic('plugins/bookings/logic/my_bookings_logic.php', 'my_bo
 check($res->redirect && strpos($res->redirect, 'cancel_error=1') !== false,
 	'Cancelling a nonexistent booking reports an error, not success',
 	'redirect: ' . var_export($res->redirect, true));
+
+// A page opened earlier still shows its Cancel button. Only a booking that is
+// still booked is cancelled by it, so its invitee is not mailed a second time.
+$type_n->set('bty_send_native_emails', true);
+$type_n->save();
+$bk_mails = array();
+EmailSender::$capture = function ($m) use (&$bk_mails) { $bk_mails[] = 1; return true; };
+$bk_admin = make_user('BkAdmin', 10);
+$bk_cancel = array(
+	'the host' => function ($b) use ($host_n) {
+		bk_signin($host_n);
+		return (string)harness_call_logic('plugins/bookings/logic/my_bookings_logic.php', 'my_bookings_logic',
+			array('cancel_booking' => '1', 'bkn_booking_id' => $b->key, 'cancel_reason' => 'from a stale page'), 'POST')->redirect;
+	},
+	'an admin' => function ($b) use ($bk_admin) {
+		bk_signin($bk_admin);
+		$_SESSION['permission'] = 10;
+		return (string)harness_call_logic('plugins/bookings/logic/admin_booking_logic.php', 'admin_booking_logic',
+			array('cancel_booking' => '1', 'bkn_booking_id' => $b->key, 'cancel_reason' => 'from a stale page'), 'POST')->redirect;
+	},
+);
+foreach ($bk_cancel as $who => $cancel) {
+	foreach (array(
+		'already cancelled' => Booking::BOOKING_STATUS_CANCELED,
+		'completed'         => Booking::BOOKING_STATUS_COMPLETED,
+		'only held'         => Booking::BOOKING_STATUS_CREATED,
+	) as $what => $status) {
+		$bn2->set('bkn_status', $status);
+		$bn2->set('bkn_canceled_by', NULL);
+		$bn2->set('bkn_cancel_reason', NULL);
+		SystemBase::rule_checked_write(function () use ($bn2) { $bn2->save(); });
+		$bk_mails = array();
+		$to = $cancel($bn2);
+		$bn2->load();
+		check(preg_match('/(cancel|change)_error=1/', $to) === 1 && (int)$bn2->get('bkn_status') === $status && !$bn2->get('bkn_cancel_reason') && $bk_mails === array(),
+			"A booking $what is not cancelled by $who, and nobody is mailed", $to . ' status ' . $bn2->get('bkn_status') . ', ' . count($bk_mails) . ' mails');
+	}
+	$bn2->set('bkn_status', Booking::BOOKING_STATUS_BOOKED);
+	SystemBase::rule_checked_write(function () use ($bn2) { $bn2->save(); });
+	$bk_mails = array();
+	$to = $cancel($bn2);
+	$bn2->load();
+	check(strpos($to, '_error') === false && (int)$bn2->get('bkn_status') === Booking::BOOKING_STATUS_CANCELED && count($bk_mails) === 1,
+		"One still booked is cancelled by $who, and its invitee is mailed once", $to . ' ' . count($bk_mails) . ' mails');
+}
+EmailSender::$capture = null;
+// The last one is cancelled: neither of the other two buttons of a stale admin page undoes that.
+bk_signin($bk_admin);
+$_SESSION['permission'] = 10;
+foreach (array('mark_completed', 'mark_no_show') as $button) {
+	$to = (string)harness_call_logic('plugins/bookings/logic/admin_booking_logic.php', 'admin_booking_logic',
+		array($button => '1', 'bkn_booking_id' => $bn2->key), 'POST')->redirect;
+	$bn2->load();
+	check(strpos($to, 'change_error=1') !== false && (int)$bn2->get('bkn_status') === Booking::BOOKING_STATUS_CANCELED && !$bn2->get('bkn_is_no_show'),
+		"A cancelled booking stays cancelled when $button is pressed", $to . ' status ' . $bn2->get('bkn_status'));
+}
 bk_signin(null);
+
+
+// ============================================================================
+section('The hours a host saves');
+
+$host_h = bk_host('Hours', 'America/New_York');
+$sched_h = bk_schedule($host_h, 'America/New_York');
+harness_defer(function () use ($sched_h) {
+	foreach (array('MultiScheduleWindow', 'MultiScheduleOverride') as $rows) {
+		foreach (new $rows(array('schedule_id' => $sched_h->key)) as $r) { $r->permanent_delete(); }
+	}
+});
+$type_h = bk_type($host_h, array('bty_rolling_days' => 300));
+/** Post the availability form as the host: what it answers, and the hours stored afterwards. */
+$save_hours = function (array $post) use ($host_h, $sched_h) {
+	bk_signin($host_h);
+	$res = harness_call_logic('plugins/bookings/logic/availability_logic.php', 'availability_logic',
+		$post + array('save_availability' => '1', 'sch_timezone' => 'America/New_York'), 'POST');
+	bk_signin(null);
+	$stored = array();
+	foreach (new MultiScheduleWindow(array('schedule_id' => $sched_h->key, 'deleted' => false), array('scw_schedule_window_id' => 'ASC')) as $w) {
+		$stored[] = $w->get('scw_day_of_week') . ' ' . $w->get('scw_start_time') . '-' . $w->get('scw_end_time');
+	}
+	foreach (new MultiScheduleOverride(array('schedule_id' => $sched_h->key, 'deleted' => false), array('sco_schedule_override_id' => 'ASC')) as $o) {
+		$stored[] = substr($o->get('sco_date'), 0, 10) . ' ' . ($o->get('sco_start_time') === NULL ? 'closed' : $o->get('sco_start_time') . '-' . $o->get('sco_end_time'));
+	}
+	return array($res, $stored);
+};
+list($evening, $evening_dow) = bk_future_day(20);
+$closed_day = gmdate('Y-m-d', strtotime($evening . ' +1 day'));
+$late_day = gmdate('Y-m-d', strtotime($evening . ' +2 days'));
+$good = array(
+	'win_day' => array((string)$evening_dow, '3'), 'win_start' => array('20:00:00', ''), 'win_end' => array('24:00:00', ''),
+	'ovr_date' => array($closed_day, $late_day, ''), 'ovr_unavailable' => array(0 => '1'), 'ovr_start' => array('', '22:00:00', ''), 'ovr_end' => array('', '00:00:00', ''),
+);
+$hours = array("$evening_dow 20:00:00-24:00:00", "$closed_day closed", "$late_day 22:00:00-24:00:00");
+list($res, $stored) = $save_hours($good);
+check($res->redirect === '/profile/bookings/availability?saved=1' && $stored === $hours, 'hours that end at midnight are kept', json_encode(array(bk_errors($res), $stored)));
+
+$offered = array();
+foreach (array($evening, $closed_day) as $utc_day) {
+	foreach (bk_slots($type_h, $utc_day) as $slot) { $offered[] = LibraryFunctions::convert_time($slot, 'UTC', 'America/New_York', 'Y-m-d H:i'); }
+}
+check($offered === array("$evening 20:00", "$evening 21:00", "$evening 22:00", "$evening 23:00"), 'and the hour before midnight is offered', json_encode($offered));
+
+foreach (array(
+	'a window that ends before it starts'       => array('win_day' => array('1', '2'), 'win_start' => array('09:00:00', '17:00:00'), 'win_end' => array('12:00:00', '09:00:00')),
+	'a window with no end'                      => array('win_day' => array('1'), 'win_start' => array('09:00:00'), 'win_end' => array('')),
+	'an override that ends before it starts'    => array('win_day' => array('1'), 'win_start' => array('09:00:00'), 'win_end' => array('12:00:00'),
+		'ovr_date' => array($closed_day), 'ovr_start' => array('15:00:00'), 'ovr_end' => array('10:00:00')),
+	'an override with neither hours nor a tick' => array('win_day' => array('1'), 'win_start' => array('09:00:00'), 'win_end' => array('12:00:00'),
+		'ovr_date' => array($closed_day), 'ovr_start' => array(''), 'ovr_end' => array('')),
+	'a time that is not one'                    => array('win_day' => array('1'), 'win_start' => array('nine'), 'win_end' => array('12:00:00')),
+) as $what => $bad) {
+	try { list($res, $stored) = $save_hours($bad + array('sch_timezone' => 'Europe/London')); }
+	catch (\Throwable $e) { $res = LogicResult::render(array('errors' => array())); $stored = array($e->getMessage()); }
+	$sched_h->load();
+	check(bk_errors($res) && $stored === $hours && $sched_h->get('sch_timezone') === 'America/New_York',
+		"$what is refused, and the hours stored stay as they were", json_encode(array(bk_errors($res), $stored, $sched_h->get('sch_timezone'))));
+}
+require_once(__DIR__ . '/../../../tests/lib/page.php');
+$form = function (array $post = array()) use ($host_h) {
+	list($html) = harness_page_in_child('plugins/bookings/views/profile/availability.php', array('uri' => '/profile/bookings/availability',
+		'post' => $post, 'user' => (int)$host_h->key, 'level' => 0));
+	$picked = array();
+	preg_match_all('~<select name="((?:win|ovr)_(?:day|start|end))\[\d+\]">.*?</select>~s', $html, $m, PREG_SET_ORDER);
+	foreach ($m as $select) { $picked[] = preg_match('~value="([^"]*)" selected~', $select[0], $v) ? $v[1] : ''; }
+	return array($html, $picked, preg_match_all('~data-av-unavailable checked~', $html));
+};
+list($html, $picked, $ticks) = $form();
+check($picked === array((string)$evening_dow, '20:00:00', '24:00:00', '', '', '22:00:00', '24:00:00') && $ticks === 1, 'the page opens with them, midnight chosen', json_encode($picked) . " $ticks");
+check(preg_match('~<select name="win_end\[0\]">(.*?)</select>~s', $html, $m) === 1 && strpos($m[1], 'value="00:00:00"') === false
+	&& preg_match('~"end_options":(\[\[.*?\]\])~', $html, $c) === 1 && strpos($c[1], '24:00:00') !== false && strpos($c[1], '["00:00:00"') === false,
+	'an end time is never the start of its day, in a row added later either');
+list($html, $picked, $ticks) = $form(array('save_availability' => '1', 'sch_timezone' => 'Europe/London', 'win_day' => array('1', '2'), 'win_start' => array('09:00:00', '17:00:00'),
+	'win_end' => array('12:00:00', '09:00:00'), 'ovr_date' => array($closed_day), 'ovr_start' => array(''), 'ovr_end' => array('')));
+check(strpos($html, 'class="av-error"') !== false && $picked === array('1', '09:00:00', '12:00:00', '2', '17:00:00', '09:00:00', '', '') && $ticks === 0
+	&& strpos($html, 'value="' . $closed_day . '"') !== false, 'a refused form comes back as it was filled in', json_encode($picked) . " $ticks");
 
 
 // ============================================================================

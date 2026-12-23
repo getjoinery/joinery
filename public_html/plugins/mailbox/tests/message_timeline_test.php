@@ -24,6 +24,8 @@
  *
  * Run: php tests/run.php test-db --filter=message_timeline
  *
+ * @version 1.3 - a send Joinery Direct had partly delivered when the carrier refused it
+ * @version 1.2 - a send Joinery Direct shared with the carrier is sent, and is not said to have missed anyone
  * @version 1.1 - the destinations are confirmed, as forwarding requires
  * @version 1.0
  */
@@ -193,7 +195,7 @@ foreach ($fails as $f) {
 	check(count($rec) === 2 && $rec[0]['kind'] === 'to' && $rec[1]['kind'] === 'cc', 'To and Cc kept apart', json_encode($rec));
 }
 
-// A success with a receipt, Direct having delivered one of two recipients → partial.
+// A success with a receipt, Direct having delivered one of two recipients: everyone was reached.
 $outbound_row = intval($db->query("INSERT INTO iem_inbound_email_messages
 	(iem_ied_inbound_email_domain_id, iem_iea_inbound_email_alias_id, iem_direction, iem_sender, iem_recipient,
 	 iem_subject, iem_body_plain, iem_message_id_header, iem_received_time)
@@ -207,7 +209,7 @@ $record->invoke($sender,
 $sent = new MultiMailboxSendAttempt(array('message_id' => $outbound_row));
 check(count($sent) === 1, 'the sent message has its attempt');
 foreach ($sent as $s) {
-	check($s->get('mst_outcome') === MailboxSendAttempt::OUTCOME_PARTIAL, 'Direct took one, the carrier the other → partial', $s->get('mst_outcome'));
+	check($s->get('mst_outcome') === MailboxSendAttempt::OUTCOME_SENT, 'Direct took one, the carrier the other → sent', $s->get('mst_outcome'));
 	check($s->json('mst_receipt')['id'] === '20260916.abc@mg.example', 'the carrier\'s receipt id is kept');
 	check($s->json('mst_direct_delivered') === array('carol@example.net'), 'Direct-delivered recipients are kept');
 	check($s->get('mst_delivery_status') === 'unknown', 'delivery starts unknown — a send knows acceptance, not arrival');
@@ -241,6 +243,47 @@ check(in_array('sent', $k, true) && in_array('receipt', $k, true) && in_array('d
 	'the sent message shows sent, the receipt, and the Direct delivery', implode(',', $k));
 $direct = array_values(array_filter($tl_out['events'], function ($e) { return $e['kind'] === 'delivery' && strpos($e['title'], 'Joinery Direct') !== false; }));
 check(count($direct) === 1 && strpos($direct[0]['detail'], 'carol@example.net') !== false, 'Direct delivery names who it reached');
+$sent_line = function (array $tl): string {
+	$lines = array_values(array_filter($tl['events'], function ($e) { return $e['kind'] === 'sent'; }));
+	return count($lines) === 1 ? $lines[0]['title'] . ' / ' . $lines[0]['detail'] : count($lines) . ' sent lines';
+};
+check(strpos($sent_line($tl_out), 'Sent as ') === 0 && strpos($sent_line($tl_out), 'could not be sent') === false,
+	'nobody is said to have been missed, for everyone was reached', $sent_line($tl_out));
+// The same send as a row recorded partial, with no error.
+MailboxSendAttempt::updateColumns(intval($s->key), array('mst_outcome' => MailboxSendAttempt::OUTCOME_PARTIAL));
+$tl_old = (new MailboxMessageTimeline(new InboundEmailMessage($outbound_row, TRUE)))->build();
+check(strpos($sent_line($tl_old), 'Sent as ') === 0 && strpos($sent_line($tl_old), 'could not be sent') === false,
+	'nor on a row of the kind that called such a send partial', $sent_line($tl_old));
+// One that names who was refused says so.
+MailboxSendAttempt::updateColumns(intval($s->key), array('mst_error' => 'bob@gmail.example: no such user'));
+$tl_lost = (new MailboxMessageTimeline(new InboundEmailMessage($outbound_row, TRUE)))->build();
+check(strpos($sent_line($tl_lost), 'some recipients could not be sent — bob@gmail.example: no such user') !== false,
+	'an attempt that did lose a recipient says it, and why', $sent_line($tl_lost));
+MailboxSendAttempt::updateColumns(intval($s->key), array('mst_outcome' => MailboxSendAttempt::OUTCOME_SENT, 'mst_error' => null));
+
+// Direct took one, and then the carrier refused the other: what MailboxSender does with it.
+$half = new class extends EmailSender {
+	public function lastSendReport(): array {
+		return array('direct_delivered' => array('carol@example.net'), 'transport' => 'mailgun', 'receipt' => null, 'error' => 'no such user');
+	}
+};
+$left = EmailMessage::create('bob@gmail.example', 'Half way', 'Body');
+$left->cc('dave@gmail.example');
+$noted = array();
+$note = function (string $outcome, ?string $error, ?int $row_id) use (&$noted) { $noted = array($outcome, $error, $row_id); };
+$failed_send = new ReflectionMethod('MailboxSender', 'failedSend');
+$said = $failed_send->invoke(null, $half, $left, $note, 7)->getMessage();
+check($noted === array(MailboxSendAttempt::OUTCOME_PARTIAL, 'no such user', 7), 'a send that reached one and lost one is recorded partial', json_encode($noted));
+check(strpos($said, 'delivered the message to carol@example.net') !== false && strpos($said, 'could not be sent to bob@gmail.example, dave@gmail.example: no such user') !== false,
+	'and the sender is told who has it and who does not, a Cc included', $said);
+$failed_send->invoke(null, $half, $left, $note, null, 'connection lost');
+check($noted === array(MailboxSendAttempt::OUTCOME_PARTIAL, 'connection lost', null), 'the same where the carrier\'s code threw', json_encode($noted));
+$none = new class extends EmailSender {
+	public function lastSendReport(): array { return array('direct_delivered' => array(), 'transport' => 'mailgun', 'receipt' => null, 'error' => null); }
+};
+$said = $failed_send->invoke(null, $none, $left, $note, null)->getMessage();
+check($noted[0] === MailboxSendAttempt::OUTCOME_FAILED && strpos($said, 'The message could not be sent') === 0, 'one that reached nobody is failed', $said);
+
 // Mailgun implements DeliveryEventSource; with no API key on the test box the
 // lookup answers null and the panel says it could not reach the carrier — never
 // "delivered", never "failed".

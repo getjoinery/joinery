@@ -192,10 +192,13 @@ check(AiEndpointRegistry::liveContextWindow('paired', $MODEL) === 24576, 'and th
 section('The prompt leaves the row when the answer begins');
 // ===========================================================================
 
-$probe_job = AiHostJob::enqueue($MODEL, '{"model":"x","messages":[{"role":"user","content":"secret words"}]}');
+// One tool takes no parameters: its {} is what a PHP array would send as [].
+$probe_request = '{"model":"x","messages":[{"role":"user","content":"secret words"}],"tools":[{"type":"function",'
+	. '"function":{"name":"node_overview","parameters":{"type":"object","properties":{}}}}],"options":{},"stop":[]}';
+$probe_job = AiHostJob::enqueue($MODEL, $probe_request);
 $claimed = AiHostJob::claimFor($host_id, array($MODEL));
-check($claimed && $claimed['id'] === $probe_job && ($claimed['request']['messages'][0]['content'] ?? '') === 'secret words',
-	'the computer gets the request');
+check($claimed && $claimed['id'] === $probe_job && json_encode($claimed['request']) === $probe_request,
+	'the computer gets the request exactly as it was written, a tool with no parameters included (dev, 2026-12-22)', json_encode($claimed));
 $row = function ($id) use ($db) {
 	return $db->query("SELECT aij_status AS status, aij_request IS NULL AS gone, aij_handovers, aij_error, EXTRACT(EPOCH FROM aij_claim_time) AS claimed
 		FROM aij_ai_host_jobs WHERE aij_ai_host_job_id = " . (int)$id)->fetch(PDO::FETCH_ASSOC);
@@ -209,7 +212,7 @@ check(AiHostJob::statusFor($probe_job, $host_id) === 'running' && !$row($probe_j
 usleep(20000);
 $again = AiHostJob::claimFor($host_id, array($MODEL));
 $k = $row($probe_job);
-check($again && $again['id'] === $probe_job && ($again['request']['messages'][0]['content'] ?? '') === 'secret words'
+check($again && $again['id'] === $probe_job && json_encode($again['request']) === $probe_request
 	&& (int)$k['aij_handovers'] === 2 && (float)$k['claimed'] > (float)$j['claimed'],
 	'a hand-over never received is made again, with a new claim time', json_encode($k));
 check(AiHostJob::claimFor($host_id, array($MODEL)) === null, 'the third time it is not handed over');

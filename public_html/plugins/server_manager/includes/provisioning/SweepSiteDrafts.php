@@ -21,6 +21,8 @@
  * every status but the two above, and the origin rule refuses any other
  * origin in those states.
  *
+ * @version 1.3 - only digits are a window: "3.9" is the shipped 14 days, not 3
+ * @version 1.2 - a window that is not a number is the shipped 14 days: "2 weeks" read as 2 days
  * @version 1.1 - a draft swept back to draft loses its freeze token, so a cart line made from it is stale
  * @version 1.0 - specs/managed_hosting_phase1_purchase.md §5.2, §10 item 5
  */
@@ -84,7 +86,6 @@ class SweepSiteDrafts {
 	/** server_manager_draft_days, or the default when it is not a positive number. */
 	public static function draft_days(): int {
 		$settings = Globalvars::get_instance();
-		$days = (int)$settings->get_setting('server_manager_draft_days', false, true);
-		return $days > 0 ? $days : self::DEFAULT_DAYS;
+		return LibraryFunctions::whole_number($settings->get_setting('server_manager_draft_days', false, true), self::DEFAULT_DAYS, 1);
 	}
 }

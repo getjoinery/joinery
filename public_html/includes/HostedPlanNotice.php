@@ -415,7 +415,8 @@ class HostedPlanNotice {
 
 	/**
 	 * The headline and body for one state. $key_missing: the backups the plan
-	 * includes are not running yet, so nothing may say there is nothing to do.
+	 * includes are not running yet, so nothing may say there is nothing to do,
+	 * or promise that a backup is there.
 	 */
 	private static function wording(string $state, string $when, bool $key_missing = false): array {
 		switch ($state) {
@@ -433,8 +434,8 @@ class HostedPlanNotice {
 				return array(
 					'A hosting payment did not go through.',
 					'Everything keeps running' . ($when !== '' ? ' until ' . $when : ' for now')
-						. '. After that this site is shut down, and its backups are kept for a while '
-						. 'longer so it can be brought back. Updating the card on file is all it takes.');
+						. '. After that this site is shut down' . ($key_missing ? '' : ', and its backups are kept for a while '
+						. 'longer so it can be brought back') . '. Updating the card on file is all it takes.');
 			case self::STATE_SERVICES:
 				return array(
 					'This site uses getjoinery\'s email service and backup storage.',
@@ -443,8 +444,8 @@ class HostedPlanNotice {
 			case 'shutdown':
 				return array(
 					'This site has been shut down.',
-					'Hosting ended after an unpaid subscription. The backups are still in backup storage and '
-						. 'the site can be brought back — with your own recovery key — until they are pruned.');
+					'Hosting ended after an unpaid subscription.' . ($key_missing ? '' : ' The backups are still in backup storage and '
+						. 'the site can be brought back — with your own recovery key — until they are pruned.'));
 			default:
 				return array(
 					'Hosting for this site is looked after for you.',

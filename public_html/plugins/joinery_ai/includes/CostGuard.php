@@ -212,16 +212,15 @@ class CostGuard {
         // (specs/in_window_deferred_work.md § Token caps have to stop counting
         // free work). Cost is the right signal rather than the trust class,
         // which is about where content may travel: Fireworks is trusted AND
-        // paid, and must keep counting.
+        // paid, and must keep counting. How the run ended is no part of it: an
+        // incomplete or cancelled run spent its tokens too.
         $sql = "SELECT COALESCE(SUM(rcr_input_tokens + rcr_output_tokens
                                     + rcr_cache_read_tokens + rcr_cache_write_tokens), 0)
                 FROM rcr_recipe_runs
                 WHERE rcr_started_time >= ?
-                  AND rcr_status IN (?, ?, ?, ?)
                   AND COALESCE(rcr_cost_estimate, 0) > 0
                   AND rcr_delete_time IS NULL";
-        $params = [$since_utc, RecipeRun::STATUS_SUCCESS, RecipeRun::STATUS_FAILED,
-                   RecipeRun::STATUS_TIMEOUT, RecipeRun::STATUS_RUNNING];
+        $params = [$since_utc];
         if ($recipe_id !== null) {
             $sql .= ' AND rcr_rcp_recipe_id = ?';
             $params[] = $recipe_id;

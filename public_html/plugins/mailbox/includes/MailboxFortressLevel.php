@@ -18,6 +18,10 @@
  *   - no raw message kept.
  * Rows not yet moved read through the server window as before.
  *
+ * The record of each send from a mailbox raised straight from Standard goes
+ * with it: who the message went to is sealed to the owner's server key, as on
+ * every attempt a sealing mailbox records (MailboxSendAttempt).
+ *
  * The lowering. The owner's browser moves each message's DEK to the server's
  * key (JoinerySealed.changeCustody, VaultCustodyChange); the row keeps its
  * browser-format fields, which the window opens. What the browser cannot do
@@ -31,6 +35,14 @@
  * vault client drives on every page while the window is open; the receipt and
  * the mailbox banner only count (mailbox/fortress_backlog).
  *
+ * @version 1.13 - fileIsGone()
+ * @version 1.12 - a raw copy that may be cut short keeps its message waiting: it is neither read for the
+ *                attachments nor deleted (B499)
+ * @version 1.11 - a part kept in a source mailbox that does not answer keeps its message waiting too (B485)
+ * @version 1.10 - a part or a raw copy that is only out of reach keeps its message waiting (it was dropped); the old
+ *                files go in the move's own transaction; a raw copy that will not go keeps its message in the
+ *                backlog until it does (backlogWhere()'s $raw_left)
+ * @version 1.9 - a raise straight from Standard also seals the send attempts recorded before it (attemptCandidates())
  * @version 1.8 - text cut to a length is cut between characters, never inside one
  * @version 1.7 - loweringChanges(): which mailboxes the lowering backlog belongs to and the level each is at now
  * @version 1.6 - the backlog reads only the user's Fortress mailboxes, found first in the alias and domain
@@ -69,10 +81,13 @@ class MailboxFortressLevel {
 	 * within RAISE_RETRY_SECONDS. What is left over is what the receipt reports
 	 * as not moved.
 	 *
+	 * $raw_left asks instead for the rows already on the mail key whose raw copy
+	 * would not go: what is left of the move is to remove it.
+	 *
 	 * Null when $user_id has no Fortress mailbox (fortressScopeSql()): there is
 	 * no backlog, and the message table is not read to learn it.
 	 */
-	private static function backlogWhere(int $user_id, int $domain_id, bool $ready = false): ?string {
+	private static function backlogWhere(int $user_id, int $domain_id, bool $ready = false, bool $raw_left = false): ?string {
 		$scope = self::fortressScopeSql($user_id, $domain_id);
 		if ($scope === null) {
 			return null;
@@ -83,7 +98,9 @@ class MailboxFortressLevel {
 			WHERE " . $scope . "
 			  AND " . InboundEmailAlias::effectiveLevelSql('a', 'd') . " = '" . InboundEmailDomain::LEVEL_FORTRESS . "'
 			  AND m.iem_pending_parse = false
-			  AND (m.iem_sealed_key IS NULL OR NOT " . InboundEmailMessage::mailKeySql('m.iem_sealed_key') . ")
+			  AND " . ($raw_left
+				? InboundEmailMessage::mailKeySql('m.iem_sealed_key') . " AND m.iem_raw_storage_driver IN ('local', 'cloud')"
+				: '(m.iem_sealed_key IS NULL OR NOT ' . InboundEmailMessage::mailKeySql('m.iem_sealed_key') . ')') . "
 			  AND (m.iem_iea_inbound_email_alias_id IN
 			         (SELECT ieg_iea_inbound_email_alias_id FROM ieg_inbound_email_mailbox_grants WHERE ieg_usr_user_id = :uid)
 			       OR (m.iem_iea_inbound_email_alias_id IS NULL AND d.ied_owner_usr_user_id = :uid))"
@@ -113,14 +130,7 @@ class MailboxFortressLevel {
 		$fortress = InboundEmailAlias::effectiveLevelSql('a', 'd') . " = '" . InboundEmailDomain::LEVEL_FORTRESS . "'";
 		$one_domain = $domain_id > 0 ? ' AND d.ied_inbound_email_domain_id = ' . intval($domain_id) : '';
 
-		$stmt = $db->prepare('SELECT a.iea_inbound_email_alias_id FROM iea_inbound_email_aliases a
-			JOIN ied_inbound_email_domains d ON d.ied_inbound_email_domain_id = a.iea_ied_inbound_email_domain_id
-			WHERE ' . $fortress . '
-			  AND a.iea_inbound_email_alias_id IN
-			      (SELECT ieg_iea_inbound_email_alias_id FROM ieg_inbound_email_mailbox_grants WHERE ieg_usr_user_id = :uid)'
-			. $one_domain);
-		$stmt->execute(array(':uid' => $user_id));
-		$alias_ids = array_map('intval', $stmt->fetchAll(PDO::FETCH_COLUMN));
+		$alias_ids = self::fortressAliasIds($user_id, $domain_id);
 
 		// No mailbox: the level is the domain's alone, which is what the level
 		// expression gives for an alias that is not there.
@@ -141,29 +151,60 @@ class MailboxFortressLevel {
 		return $where ? '(' . implode(' OR ', $where) . ')' : null;
 	}
 
+	/** The Fortress mailboxes granted to $user_id, on one domain or ($domain_id 0) all. */
+	private static function fortressAliasIds(int $user_id, int $domain_id = 0): array {
+		$stmt = DbConnector::get_instance()->get_db_link()->prepare('SELECT a.iea_inbound_email_alias_id FROM iea_inbound_email_aliases a
+			JOIN ied_inbound_email_domains d ON d.ied_inbound_email_domain_id = a.iea_ied_inbound_email_domain_id
+			WHERE ' . InboundEmailAlias::effectiveLevelSql('a', 'd') . " = '" . InboundEmailDomain::LEVEL_FORTRESS . "'
+			  AND a.iea_inbound_email_alias_id IN
+			      (SELECT ieg_iea_inbound_email_alias_id FROM ieg_inbound_email_mailbox_grants WHERE ieg_usr_user_id = :uid)"
+			. ($domain_id > 0 ? ' AND d.ied_inbound_email_domain_id = ' . intval($domain_id) : ''));
+		$stmt->execute(array(':uid' => $user_id));
+		return array_map('intval', $stmt->fetchAll(PDO::FETCH_COLUMN));
+	}
+
+	/**
+	 * The send attempts on $user_id's Fortress mailboxes that name people in the
+	 * clear: recorded while the mailbox was Standard. Only of a mailbox granted
+	 * to nobody else, which is one with an owner to seal to.
+	 */
+	public static function attemptCandidates(int $user_id, int $limit): array {
+		$alias_ids = self::fortressAliasIds($user_id);
+		if (!$alias_ids) {
+			return array();
+		}
+		$stmt = DbConnector::get_instance()->get_db_link()->prepare('SELECT t.mst_mailbox_send_attempt_id, t.mst_iea_inbound_email_alias_id
+			FROM mst_mailbox_send_attempts t
+			WHERE t.mst_iea_inbound_email_alias_id IN (' . implode(',', $alias_ids) . ')
+			  AND NOT EXISTS (SELECT 1 FROM ieg_inbound_email_mailbox_grants g
+			      WHERE g.ieg_iea_inbound_email_alias_id = t.mst_iea_inbound_email_alias_id AND g.ieg_usr_user_id <> :uid)
+			  AND ' . MailboxSendAttempt::unsealedSql('t') . '
+			ORDER BY t.mst_mailbox_send_attempt_id LIMIT ' . intval($limit));
+		$stmt->execute(array(':uid' => $user_id));
+		return $stmt->fetchAll(PDO::FETCH_ASSOC);
+	}
+
 	/**
 	 * How many of $user_id's messages are still waiting to move to their device
 	 * key; with $ready, only those a pass can take now (backlogWhere()).
 	 */
 	public static function backlogCount(int $user_id, int $domain_id = 0, bool $ready = false): int {
-		$where = self::backlogWhere($user_id, $domain_id, $ready);
-		if ($where === null) {
-			return 0;
+		$count = 0;
+		foreach (array(false, true) as $raw_left) {
+			$where = self::backlogWhere($user_id, $domain_id, $ready, $raw_left);
+			if ($where === null) {
+				return 0;
+			}
+			$stmt = DbConnector::get_instance()->get_db_link()->prepare('SELECT COUNT(*) ' . $where);
+			$stmt->execute(array(':uid' => $user_id));
+			$count += intval($stmt->fetchColumn());
 		}
-		$stmt = DbConnector::get_instance()->get_db_link()->prepare('SELECT COUNT(*) ' . $where);
-		$stmt->execute(array(':uid' => $user_id));
-		return intval($stmt->fetchColumn());
+		return $count;
 	}
 
-	/** The deferred-work predicate: one indexed probe. */
+	/** The deferred-work predicate: an indexed probe of the messages, then of the send attempts. */
 	public static function hasRaiseWork(int $user_id): bool {
-		$where = self::backlogWhere($user_id, 0, true);
-		if ($where === null) {
-			return false;
-		}
-		$stmt = DbConnector::get_instance()->get_db_link()->prepare('SELECT 1 ' . $where . ' LIMIT 1');
-		$stmt->execute(array(':uid' => $user_id));
-		return (bool)$stmt->fetchColumn();
+		return self::raiseCandidates($user_id, 1) || self::attemptCandidates($user_id, 1);
 	}
 
 	/**
@@ -184,16 +225,20 @@ class MailboxFortressLevel {
 		return ProtectionLevelChange::convergeBatch(new MailboxFortressRaise($user_id, $key, $vault), null, $deadline)['converted'];
 	}
 
-	/** The raise's pending rows: those a pass can take now (backlogWhere(ready)). */
+	/** The raise's pending rows: those a pass can take now (backlogWhere(ready)), the messages to move first. */
 	public static function raiseCandidates(int $user_id, int $limit): array {
-		$where = self::backlogWhere($user_id, 0, true);
-		if ($where === null) {
-			return array();
+		$ids = array();
+		foreach (array(false, true) as $raw_left) {
+			$where = count($ids) < $limit ? self::backlogWhere($user_id, 0, true, $raw_left) : null;
+			if ($where === null) {
+				break;
+			}
+			$stmt = DbConnector::get_instance()->get_db_link()->prepare('SELECT m.iem_inbound_email_message_id '
+				. $where . ' ORDER BY m.iem_inbound_email_message_id LIMIT ' . intval($limit - count($ids)));
+			$stmt->execute(array(':uid' => $user_id));
+			$ids = array_merge($ids, $stmt->fetchAll(PDO::FETCH_COLUMN));
 		}
-		$stmt = DbConnector::get_instance()->get_db_link()->prepare('SELECT m.iem_inbound_email_message_id '
-			. $where . ' ORDER BY m.iem_inbound_email_message_id LIMIT ' . intval($limit));
-		$stmt->execute(array(':uid' => $user_id));
-		return $stmt->fetchAll(PDO::FETCH_COLUMN);
+		return $ids;
 	}
 
 	/**
@@ -201,14 +246,29 @@ class MailboxFortressLevel {
 	 * the attachment bytes it read, or null when there was nothing to do (the
 	 * row is gone, already on the mail key, or waiting to be parsed). A part
 	 * whose bytes are no longer anywhere to be had stays listed, without a
-	 * file, as the reader already shows such a part. Throws
+	 * file, as the reader already shows such a part; one that is only out of
+	 * reach is a failure, since moving the row lets go of it, and so is a raw
+	 * copy that may be cut short (InboundEmailRouter::rawFallsShort()). Throws
 	 * VaultLockedException when the window closed, anything else on failure,
 	 * leaving the row as it was.
+	 *
+	 * The stored raw copy goes last, after the move is committed. One that will
+	 * not go is a failure too: the row goes on naming it, on the mail key, and
+	 * stays in the backlog until a pass removes it.
 	 */
 	public static function convertRow(int $message_id, VaultKey $key, UserEncryptionVault $mail_vault): ?int {
 		$msg = new InboundEmailMessage($message_id, TRUE);
-		if (!$msg->key || InboundEmailMessage::isBrowserSealed($msg) || $msg->get('iem_pending_parse')) {
+		if (!$msg->key || $msg->get('iem_pending_parse')) {
 			return null;
+		}
+		$raw_stored = in_array((string)$msg->get('iem_raw_storage_driver'), array('local', 'cloud'), true);
+		if (InboundEmailMessage::isBrowserSealed($msg)) {
+			if (!$raw_stored) {
+				return null;
+			}
+			(new InboundEmailRouter())->destroyRawAfterBackfill($message_id);
+			InboundEmailMessage::updateColumns($message_id, array('iem_fortress_move_attempt_time' => null));
+			return 0;
 		}
 		if ((string)$mail_vault->get('uev_scope') !== InboundEmailMessage::SEAL_SCOPE_FORTRESS) {
 			throw new RuntimeException('A message moves to the mail vault only.');
@@ -245,12 +305,31 @@ class MailboxFortressLevel {
 		$parts = array();
 		$read = 0;
 		$atts = new MultiInboundMessageAttachment(array('message_id' => $message_id));
+		$in_raw = false;
 		foreach ($atts as $att) {
-			$got = mailbox_retrieve_attachment_bytes($att, $msg);
-			if (!$got['ok'] && $got['locked']) {
-				throw new VaultLockedException();
+			$in_raw = $in_raw || intval($att->get('ima_fil_file_id')) <= 0;
+		}
+		// Read once, for the parts that are only in it. A stored raw with no
+		// manifest rows (their write failed at arrival) still holds its parts.
+		$raw = null;
+		if ((string)$msg->get('iem_raw_storage_driver') !== 'remote' && ($in_raw || !count($atts))) {
+			$raw = $msg->getRawMessage();
+			if ($raw === null && $raw_stored && !RawMessageStore::isGone(RawMessageStore::descriptorOf($msg))) {
+				throw new RuntimeException('the raw copy of message ' . $message_id . ' cannot be read, and its attachments may be in it');
 			}
-			$bytes = $got['ok'] ? (string)$got['content'] : null;
+			$short = (string)$raw !== '' ? (new InboundEmailRouter())->rawFallsShort($msg, $raw) : null;
+			if ($short !== null) {
+				throw new RuntimeException('the raw copy of message ' . $message_id . ' may be cut short: ' . $short);
+			}
+		}
+		$raw_parsed = ($raw !== null && $raw !== '' && $in_raw) ? MimeParse::parseMessage($raw) : null;
+		foreach ($atts as $att) {
+			if ($raw_parsed !== null && intval($att->get('ima_fil_file_id')) <= 0) {
+				$part = $raw_parsed->getPart((string)$att->get('ima_mime_part'));
+				$bytes = $part !== null ? (string)$part->getContents() : null;
+			} else {
+				$bytes = self::partBytes($att, $msg);
+			}
 			$read += $bytes === null ? 0 : strlen($bytes);
 			$was = $named[intval($att->key)] ?? array();
 			$parts[] = array('att' => $att, 'bytes' => $bytes,
@@ -258,23 +337,19 @@ class MailboxFortressLevel {
 				'content_type' => (string)$att->get('ima_content_type') !== '' ? (string)$att->get('ima_content_type') : (string)($was['content_type'] ?? ''),
 				'content_id' => (string)$att->get('ima_content_id') !== '' ? (string)$att->get('ima_content_id') : (string)($was['content_id'] ?? ''));
 		}
-		// A stored raw with no manifest rows (their write failed at arrival)
-		// still holds its parts; they get rows here, since the raw goes.
+		// The parts of a raw with no manifest rows get rows here, since the raw goes.
 		$raw_parts = array();
-		if (!$parts && (string)$msg->get('iem_raw_storage_driver') !== 'remote') {
-			$raw = $msg->getRawMessage();
-			if ($raw !== null && $raw !== '') {
-				foreach ((new InboundEmailRouter())->enumerateNonTextParts($raw) as $part) {
-					$cid = (string)$part->getContentId();
-					$disp = $part->getDisposition();
-					$bytes = (string)$part->getContents();
-					$read += strlen($bytes);
-					$raw_parts[] = array('bytes' => $bytes, 'mime_part' => substr((string)$part->getMimeId(), 0, 40),
-						'filename' => $part->getName() ? mb_substr((string)$part->getName(), 0, 500) : '',
-						'content_type' => substr((string)$part->getType() ?: 'application/octet-stream', 0, 255),
-						'content_id' => $cid !== '' ? substr(trim($cid, '<>'), 0, 255) : '',
-						'inline' => ($disp === 'inline') || ($cid !== '' && $disp !== 'attachment'));
-				}
+		if (!$parts && $raw !== null && $raw !== '') {
+			foreach ((new InboundEmailRouter())->enumerateNonTextParts($raw) as $part) {
+				$cid = (string)$part->getContentId();
+				$disp = $part->getDisposition();
+				$bytes = (string)$part->getContents();
+				$read += strlen($bytes);
+				$raw_parts[] = array('bytes' => $bytes, 'mime_part' => substr((string)$part->getMimeId(), 0, 40),
+					'filename' => $part->getName() ? mb_substr((string)$part->getName(), 0, 500) : '',
+					'content_type' => substr((string)$part->getType() ?: 'application/octet-stream', 0, 255),
+					'content_id' => $cid !== '' ? substr(trim($cid, '<>'), 0, 255) : '',
+					'inline' => ($disp === 'inline') || ($cid !== '' && $disp !== 'attachment'));
 			}
 		}
 
@@ -319,6 +394,11 @@ class MailboxFortressLevel {
 				}
 				if (intval($att->get('ima_fil_file_id')) > 0) {
 					$old_files[] = intval($att->get('ima_fil_file_id'));
+					// One in the trash stays there, and can still be taken out.
+					$binned = (new File(intval($att->get('ima_fil_file_id')), TRUE))->get('fil_delete_time');
+					if ($binned && $file_id !== null) {
+						File::updateColumns($file_id, array('fil_delete_time' => $binned));
+					}
 				}
 				$update->execute(array($file_id, $file_id !== null ? 'true' : 'false', intval($att->key)));
 				$manifest[] = InboundEmailMessage::manifestEntry(intval($att->key), $p['filename'],
@@ -345,14 +425,23 @@ class MailboxFortressLevel {
 					$p['content_id'], $p['mime_part'], $p['inline'], strlen($p['bytes']));
 			}
 
-			// 5. What the server derives from plaintext, sealed beside it; no raw kept.
+			// 5. What the server derives from plaintext, sealed beside it; no raw
+			// kept. A stored one is still named, until it is gone (below).
 			InboundEmailMessage::sealFortressDerived($message_id, $mail_vault, $dek, $content, $manifest);
-			$raw = RawMessageStore::descriptorOf($msg);
 			$db->prepare("UPDATE iem_inbound_email_messages
-				SET iem_raw_message = '', iem_raw_sealed = false, iem_raw_storage_driver = 'inline', iem_raw_storage_key = NULL,
-				    iem_raw_bkt_backup_target_id = NULL, iem_raw_remote_key = NULL,
-				    iem_fortress_move_attempt_time = NULL
+				SET iem_raw_message = '', iem_fortress_move_attempt_time = NULL"
+				. ($raw_stored ? '' : ", iem_raw_sealed = false, iem_raw_storage_driver = 'inline', iem_raw_storage_key = NULL,
+				    iem_raw_bkt_backup_target_id = NULL, iem_raw_remote_key = NULL") . "
 				WHERE iem_inbound_email_message_id = ?")->execute(array($message_id));
+
+			// 6. The files the parts had: their rows go with this transaction, their
+			// bytes once it is committed. One that will not go takes the move back.
+			foreach ($old_files as $fid) {
+				$old = new File($fid, TRUE);
+				if ($old->key) {
+					$old->permanent_delete();
+				}
+			}
 			$db->commit();
 		} catch (\Throwable $e) {
 			if ($db->inTransaction()) {
@@ -364,27 +453,59 @@ class MailboxFortressLevel {
 			throw $e;
 		}
 
-		// After the commit, what the row no longer points at.
-		foreach ($old_files as $fid) {
-			try {
-				$old = new File($fid, TRUE);
-				if ($old->key) {
-					$old->permanent_delete();
-				}
-			} catch (\Throwable $e) {
-				error_log('MailboxFortressLevel: the old file ' . $fid . ' of message ' . $message_id . ' was not removed: ' . $e->getMessage());
-			}
-		}
-		if ($raw['driver'] === 'local' || $raw['driver'] === 'cloud') {
-			try {
-				RawMessageStore::delete($raw);
-			} catch (\Throwable $e) {
-				error_log('MailboxFortressLevel: the stored raw of message ' . $message_id . ' was not removed: ' . $e->getMessage());
-			}
-		}
+		// The files saw a transaction open and left their bytes to the end of
+		// the request; committed here, they can go now.
+		FileBlob::flushDeferredReclaims();
 		// The server index drops it at its next fold (a Fortress row is never indexed there).
 		MailboxIndex::enqueueRefold(intval($msg->get('iem_iea_inbound_email_alias_id')), $message_id);
+		if ($raw_stored) {
+			(new InboundEmailRouter())->destroyRawAfterBackfill($message_id);
+		}
 		return $read;
+	}
+
+	/**
+	 * The bytes of a part kept in a File or at its source mailbox, or null when
+	 * they are no longer anywhere to be had. A part that may only be out of reach
+	 * (the file store or the source mailbox does not answer, the file's folder is
+	 * not there) throws.
+	 */
+	private static function partBytes(InboundMessageAttachment $att, InboundEmailMessage $msg): ?string {
+		$got = mailbox_retrieve_attachment_bytes($att, $msg, true);
+		if ($got['ok']) {
+			return (string)$got['content'];
+		}
+		if ($got['locked']) {
+			throw new VaultLockedException();
+		}
+		if (intval($att->get('ima_fil_file_id')) <= 0) {
+			if ((string)$msg->get('iem_raw_storage_driver') === 'remote' && !$got['gone']) {
+				throw new RuntimeException('attachment ' . intval($att->key) . ' of message ' . intval($msg->key)
+					. ' cannot be fetched from its source mailbox');
+			}
+			return null;
+		}
+		if (!self::fileIsGone(new File(intval($att->get('ima_fil_file_id')), TRUE))) {
+			throw new RuntimeException('attachment ' . intval($att->key) . ' of message ' . intval($msg->key) . ' cannot be read');
+		}
+		return null;
+	}
+
+	/**
+	 * Are the bytes of an attachment's file that could not be read certainly
+	 * gone, and not only out of reach?
+	 */
+	public static function fileIsGone(File $file): bool {
+		$blob = ($file->key && $file->get('fil_fbb_file_blob_id'))
+			? new FileBlob(intval($file->get('fil_fbb_file_blob_id')), TRUE) : null;
+		if ($blob === null || !$blob->key) {
+			return true;
+		}
+		if ($blob->get('fbb_storage_driver') === 'cloud') {
+			$driver = $blob->cloud_driver();
+			return $driver !== null && RawMessageStore::cloudCopyGone($driver, $blob->remote_key_for('original'));
+		}
+		return RawMessageStore::localCopyGone($blob->filesystem_path('original'));
 	}
 
 	// ------------------------------------------------------------ the lowering
@@ -557,8 +678,11 @@ class MailboxFortressRaise implements ProtectionLevelConvergence {
 		$this->vault = $mail_vault;
 	}
 
+	/** Message ids, after the send attempts' rows. */
 	public function pending(int $limit): array {
-		return MailboxFortressLevel::raiseCandidates($this->user_id, $limit);
+		$attempts = MailboxFortressLevel::attemptCandidates($this->user_id, $limit);
+		return count($attempts) >= $limit ? $attempts
+			: array_merge($attempts, MailboxFortressLevel::raiseCandidates($this->user_id, $limit - count($attempts)));
 	}
 
 	/** Rows already on the mail key are not pending; convertRow() re-checks under the row. */
@@ -568,6 +692,12 @@ class MailboxFortressRaise implements ProtectionLevelConvergence {
 
 	/** A failure is stamped so passes take the rows behind it for a while. */
 	public function convertOne($item): ?int {
+		if (is_array($item)) {
+			$owner_id = InboundEmailMessage::sealOwnerUserId(intval($item['mst_iea_inbound_email_alias_id']), null);
+			$server_vault = $owner_id === $this->user_id ? UserEncryptionVault::loadForUser($owner_id) : null;
+			return $server_vault !== null
+				&& MailboxSendAttempt::sealExisting(intval($item['mst_mailbox_send_attempt_id']), $server_vault) ? 0 : null;
+		}
 		try {
 			return MailboxFortressLevel::convertRow(intval($item), $this->key, $this->vault);
 		} catch (VaultLockedException $e) {

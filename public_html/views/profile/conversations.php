@@ -2,6 +2,8 @@
 /**
  * Conversations inbox — list of conversations
  *
+ * @version 2.3 - a row is marked unread for messages from the other person, never for the member's own
+ * @version 2.2 - the preview is the message shortened and escaped, with nothing cut out of it
  * @version 2.1
  */
 require_once(PathHelper::getIncludePath('includes/LibraryFunctions.php'));
@@ -63,11 +65,10 @@ $other_users = $page_vars['other_users'];
 
 				$latest_body = isset($cnv->latest_message_body) ? $cnv->latest_message_body : '';
 				$latest_time = isset($cnv->latest_message_time) ? $cnv->latest_message_time : $cnv->get('cnv_create_time');
-				$last_read = isset($cnv->cnp_last_read_time) ? $cnv->cnp_last_read_time : null;
 
-				$preview = htmlspecialchars(mb_substr(strip_tags($latest_body), 0, 100), ENT_QUOTES, 'UTF-8');
+				$preview = htmlspecialchars(mb_substr((string)$latest_body, 0, 100), ENT_QUOTES, 'UTF-8');
 
-				$is_unread = ($last_read === null && $latest_time) || ($last_read && $latest_time && $latest_time > $last_read);
+				$is_unread = $cnv->unread_count > 0;
 				$unread_class = $is_unread ? ' msg-row-unread' : '';
 
 				// Relative time

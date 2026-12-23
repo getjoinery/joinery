@@ -13,6 +13,7 @@
  * battery, DNS rows, reconciles). The local-listener decommission machinery
  * lives in listener_admin.php; its actions and view vars are folded in here.
  *
+ * @version 3.5 - mx_points_at_gone_relay follows the DNS (InboundEmailSetupCheck::mailStillGoesToGoneRelay())
  * @version 3.4 - Test Relay Health runs MailboxRelay::testHealth(), the same check a relay rollout runs when it finishes
  * @version 3.3 -admin_mailbox_relay_hide_node(): the notice names the hidden node, what hiding it left behind,
  *                and a hide that failed
@@ -825,10 +826,9 @@ function admin_mailbox_relay_tenant_vars(): array {
 		'cloud_accounts'        => admin_mailbox_relay_held_accounts(),
 		'cloud_accounts_by_provider' => array_map('admin_mailbox_relay_held_accounts',
 			array_combine(array_keys(ComputeDriverRegistry::providers()), array_keys(ComputeDriverRegistry::providers()))),
-		// No enabled relay, but the cutover was recorded complete: the world
-		// still sends this deployment's mail to a relay it no longer has.
-		'mx_points_at_gone_relay' => ($active === null
-			&& (string)$settings->get_setting('mailbox_relay_cutover_complete') === '1'),
+		// No enabled relay, and the world still sends this deployment's mail to
+		// the one it had.
+		'mx_points_at_gone_relay' => ($active === null && InboundEmailSetupCheck::mailStillGoesToGoneRelay()),
 	);
 }
 

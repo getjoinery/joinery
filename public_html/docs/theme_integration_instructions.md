@@ -1434,7 +1434,7 @@ $page->public_header(array(
                                     <span><?php echo date('F j, Y', strtotime($post->get('pst_published_time'))); ?></span>
                                     <span>By <?php echo htmlspecialchars($author->display_name()); ?></span>
                                 </div>
-                                <p><?php echo htmlspecialchars(substr(strip_tags($post->get('pst_body')), 0, 150)) . '...'; ?></p>
+                                <p><?php echo htmlspecialchars($post->bodyExcerpt(150)); ?></p>
                                 <a href="<?php echo $post->get_url(); ?>" class="read-more">Read More</a>
                             </div>
                         </div>
@@ -1508,7 +1508,16 @@ $page->public_header(array(
         </div>
 
         <div class="post-content">
-            <?php echo $post->get('pst_body'); ?>
+            <?php
+            // A post kept for a subscription tier shows the offer in its place.
+            $tier_access = $post->authenticate_tier($page_vars['session']);
+            if ($tier_access['allowed']) {
+                echo $post->get('pst_body');
+            } else {
+                require_once(PathHelper::getIncludePath('includes/tier_gate_prompt.php'));
+                render_tier_gate_prompt($tier_access, ['preview_html' => get_tier_gate_preview_html($post->get('pst_body'))]);
+            }
+            ?>
         </div>
 
         <?php if ($page_vars['settings']->get_setting('blog_footer_text')): ?>
@@ -1543,7 +1552,8 @@ $page->public_footer();
 ```php
 // Post data
 $post->get('pst_title')          // Post title
-$post->get('pst_body')           // Post content (HTML)
+$post->get('pst_body')           // Post content (HTML); shown only when authenticate_tier() allows it
+$post->bodyExcerpt(150)          // Its start as plain text, for a listing; escape it
 $post->get('pst_published_time') // Published timestamp
 $post->get('pst_usr_user_id')    // Author user ID
 $post->get_url()                 // Post URL (/blog/post/slug, under the blog's word)
@@ -1584,7 +1594,7 @@ When adding blog pages to a theme:
 
 **Excerpt generation:**
 ```php
-<?php echo htmlspecialchars(substr(strip_tags($post->get('pst_body')), 0, 150)) . '...'; ?>
+<?php echo htmlspecialchars($post->bodyExcerpt(150)); ?>
 ```
 
 **Date formatting:**

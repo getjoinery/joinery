@@ -131,7 +131,7 @@ if (empty($active_tasks)) {
 		$formatted_time = $time;
 		if ($time) {
 			try {
-				$tz_obj = new DateTimeZone($site_timezone);
+				$tz_obj = LibraryFunctions::time_zone($site_timezone);
 				$time_dt = new DateTime('today ' . $time, $tz_obj);
 				$formatted_time = $time_dt->format('g:i A T');
 			} catch (Exception $e) {
@@ -167,11 +167,8 @@ if (empty($active_tasks)) {
 		} else {
 			$next_run_display = htmlspecialchars($next_run_dt->format('M j, Y g:i A T'));
 			// Check if overdue (next run is in the past by more than 30 minutes grace period)
-			$settings_inst = Globalvars::get_instance();
-			$tz_string = $settings_inst->get_setting('default_timezone') ?: 'America/New_York';
-			$now_dt = new DateTime('now', new DateTimeZone($tz_string));
 			$grace_seconds = 1800; // 30 minutes
-			if ($now_dt->getTimestamp() - $next_run_dt->getTimestamp() > $grace_seconds) {
+			if (time() - $next_run_dt->getTimestamp() > $grace_seconds) {
 				$is_overdue = true;
 				$next_run_display .= ' <span class="badge bg-danger" style="background-color: #dc3545; color: #fff; padding: 3px 8px; border-radius: 3px;">Overdue</span>';
 			}

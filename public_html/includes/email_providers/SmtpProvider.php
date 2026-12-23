@@ -12,6 +12,8 @@
  * forwarding relay. The EmailMessage→PHPMailer mapping lives once in
  * SmtpMailer::applyMessage().
  *
+ * @version 1.10 - getSpfMechanism(): a server given as an address in numbers is authorized by it (ip4: or ip6:)
+ * @version 1.9 - unansweredPortNote() asks a server given as an IPv6 address too
  * @version 1.8 - unansweredPortNote(): a failed connection to a server that never answered says the host may block
  *                outgoing mail ports, the one case a credential is not the cause
  * @version 1.7 - getSpfMechanism(): a host at SMTP2GO answers as the SMTP2GO provider does (walkthrough finding 175)
@@ -63,7 +65,7 @@ class SmtpProvider implements EmailServiceProvider, RawMessageRelay, SendReceipt
         }
         $errno = 0;
         $errstr = '';
-        $sock = @stream_socket_client('tcp://' . $host . ':' . $port, $errno, $errstr, 8);
+        $sock = @stream_socket_client('tcp://' . IpAddress::inUrl($host) . ':' . $port, $errno, $errstr, 8);
         if ($sock !== false) {
             fclose($sock);
             return null;
@@ -93,7 +95,9 @@ class SmtpProvider implements EmailServiceProvider, RawMessageRelay, SendReceipt
         if ($host === 'smtp2go.com' || substr($host, -12) === '.smtp2go.com' || substr($host, -12) === '.smtp2go.net') {
             return Smtp2GoProvider::getSpfMechanism($domain);
         }
-        return 'a:' . $host;
+        // a: takes a name; an address in numbers has a term of its own.
+        $address = IpAddress::binary(trim($host, '[]'));
+        return $address === null ? 'a:' . $host : (strlen($address) === 4 ? 'ip4:' : 'ip6:') . inet_ntop($address);
     }
 
     public static function validateConfiguration(): array {

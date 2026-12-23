@@ -8,14 +8,14 @@
  *
  * IT IS A SETTING, NOT A GATE (specs/mailbox_relay_surface_simplification.md).
  * An undecided deployment receives directly and works; the choice is made by
- * the relay itself — enabling it sets relay, disabling it sets direct — on the
- * Server tab's Relay section, and can be changed at any time. A relay is only
+ * the relay itself — enabling it sets relay, disabling it sets direct, and a
+ * new relay starts enabled — on the Server tab's Relay section, and can be
+ * changed at any time. A relay is only
  * load-bearing under the Seal at the relay add-on, so demanding the answer
  * before any domain has asked for it asked the operator to decide about infrastructure they
  * may never need, in front of every mailbox page.
  *
- * The choice belongs to the admin: a relay provisioned as part of setup does
- * NOT silently decide it. Resolution order:
+ * Resolution order:
  *   1. The stored choice (mailbox_receive_mode setting) => its value.
  *   2. Live domains already registered => report what the deployment is
  *      actually doing (relay row => 'relay', else 'direct').
@@ -27,6 +27,7 @@
  * webhook provider (Mailgun, SES, SendGrid) and an IMAP feed need no mail
  * server, and work in a container as anywhere else.
  *
+ * @version 1.10 - comments: a new relay starts enabled, which sets relay
  * @version 1.9 - a site container whose mail arrives by SMTP receives through a relay only
  *                (mailbox_site_has_mail_server, mailbox_needs_relay)
  * @version 1.8 - no choice card: the receive mode follows the relay's Enable / Disable

@@ -458,8 +458,7 @@ class SignRequests {
 	public static function send(SignRequest $request, int $user_id): SignRequest {
 		$id = (int)$request->key;
 		$session = SessionControl::get_instance();
-		$zone = (string)$session->get_timezone('UTC');
-		if ($zone === '' || !in_array($zone, timezone_identifiers_list(), true)) $zone = 'UTC';
+		$zone = LibraryFunctions::time_zone_name($session->get_timezone('UTC')) ?: 'UTC';
 		$sender = new User($user_id, true);
 
 		$due = DbConnector::transaction(function ($db) use ($id, $user_id, $zone, $sender) {

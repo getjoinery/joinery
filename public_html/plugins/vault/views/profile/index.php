@@ -45,7 +45,7 @@ $entry_html = $capture(function ($fw) {
 	$fw->textinput('entry_username', 'Username', ['placeholder' => 'name@example.com']);
 	$fw->passwordinput('entry_password', 'Password', ['autocomplete' => 'new-password']);
 	$fw->textinput('entry_url', 'Website', ['placeholder' => 'https://']);
-	$fw->textinput('entry_totp_seed', 'Authenticator key (TOTP)', ['placeholder' => 'Base32 secret']);
+	$fw->textinput('entry_totp_seed', 'Authenticator key (TOTP)', ['placeholder' => 'Key or otpauth:// address']);
 	$fw->textarea('entry_notes', 'Notes', ['rows' => 4]);
 });
 

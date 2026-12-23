@@ -10,6 +10,7 @@ require_once(__DIR__ . '/../../includes/PathHelper.php');
  * rate-limited: a verify tool must never be a better guessing oracle than the
  * real recovery flow it mirrors.
  *
+ * @version 1.5.0 - too many checks in a row says so on the page; it answered with a server error
  * @version 1.4.0 - pq_old_vaults removed: every vault key is X-Wing
  * @version 1.3.0 - a typed code not shaped like a recovery code is refused before the step-up
  * @version 1.2.0 - pq_old_vaults: the vaults still on old X25519 keys, by scope (post_quantum_sealing R7)
@@ -47,7 +48,9 @@ function admin_recovery_readiness_logic(array $input): LogicResult {
 			return $stepup;
 		}
 		if (!RequestLogger::check_attempt_limit('recovery_readiness_verify', 10, 900, false)) {
-			return LogicResult::error('Too many verification attempts. Wait a few minutes and try again.', $page_vars);
+			$session->save_message(new DisplayMessage('Too many checks in a row. Wait 15 minutes and try again.', 'Recovery code check',
+				$page_regex, DisplayMessage::MESSAGE_WARNING, DisplayMessage::MESSAGE_DISPLAY_IN_PAGE));
+			return LogicResult::redirect('/admin/admin_recovery_readiness');
 		}
 
 		switch ($input['action']) {

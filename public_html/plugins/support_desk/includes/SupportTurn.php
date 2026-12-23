@@ -10,6 +10,8 @@
  * FAILED with a sentence the asking person can read, never a provider's error
  * text (that goes to the worker log).
  *
+ * @version 0.1.6 - an answer that failed carries the record of what it had done into the next one
+ * @version 0.1.5 - an answer the model's provider cut short keeps the tokens it had spent
  * @version 0.1.4 - a question the model declined says so, and offers a person
  * @version 0.1.3 - an earlier answer carries a record of the reports it filed and the handovers it made
  * @version 0.1.2 - answers reason at medium, not the chat default
@@ -64,12 +66,35 @@ class SupportTurn {
 			$result = AgentLoop::run($resolution, $system, $messages, $tools, $ctx,
 				self::MAX_ITERATIONS, self::OUTPUT_BUDGET);
 		} catch (LlmProviderException $e) {
-			ChatAsync::log('[support] provider error on message #' . (int)$assistant->key . ': ' . $e->getMessage());
-			self::markFailed($assistant, 'The support desk could not reach its model just now. Try again in a few minutes.');
+			self::providerFailed($assistant, $e);
 			return null;
 		} catch (\Throwable $e) {
 			ChatAsync::log('[support] turn failed on message #' . (int)$assistant->key . ': ' . get_class($e) . ': ' . $e->getMessage());
 			self::markFailed($assistant, 'The support desk could not answer this one. Try again, or ask for a person.');
+			return null;
+		}
+
+		// What the turn spent, on the row, the thread and the conversation however
+		// it ended: one that failed part way still paid for the calls before that.
+		$cache_read = (int)($result['cache_read_tokens'] ?? 0);
+		$cache_write = (int)($result['cache_write_tokens'] ?? 0);
+		$in = (int)$result['input_tokens'] + $cache_write + $cache_read;
+		$out = (int)$result['output_tokens'];
+		$usage = array(
+			'aim_input_tokens'       => min(2147483647, (int)$result['input_tokens']),
+			'aim_cache_read_tokens'  => min(2147483647, $cache_read),
+			'aim_cache_write_tokens' => min(2147483647, $cache_write),
+			'aim_cost_estimate'      => ChatTurn::costOf($result),
+			'aim_output_tokens'      => $out,
+		);
+		SupportThread::addTokens((int)$thread->key, $in, $out);
+		AiConversation::updateColumns((int)$conversation->key, array(
+			'aic_total_input_tokens'  => (int)$conversation->get('aic_total_input_tokens') + $in,
+			'aic_total_output_tokens' => (int)$conversation->get('aic_total_output_tokens') + $out,
+			'aic_update_time'         => gmdate('Y-m-d H:i:s'),
+		));
+		if (($result['stop_reason'] ?? '') === 'provider_error') {
+			self::providerFailed($assistant, $result['provider_exception'], $usage);
 			return null;
 		}
 
@@ -81,31 +106,16 @@ class SupportTurn {
 			$text = rtrim($text) . "\n\n" . self::ESCALATED_SENTENCE;
 		}
 
-		$cache_read = (int)($result['cache_read_tokens'] ?? 0);
-		$cache_write = (int)($result['cache_write_tokens'] ?? 0);
-		$in = (int)$result['input_tokens'] + $cache_write + $cache_read;
-		$out = (int)$result['output_tokens'];
-		AiConversationMessage::updateColumns((int)$assistant->key, array(
+		AiConversationMessage::updateColumns((int)$assistant->key, $usage + array(
 			'aim_content'            => $text,
-			'aim_tool_calls'         => json_encode($ctx->toolCalls(), JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE),
-			'aim_input_tokens'       => min(2147483647, (int)$result['input_tokens']),
-			'aim_cache_read_tokens'  => min(2147483647, $cache_read),
-			'aim_cache_write_tokens' => min(2147483647, $cache_write),
-			'aim_cost_estimate'      => ChatTurn::costOf($result),
-			'aim_output_tokens'      => $out,
+			'aim_tool_calls'         => $ctx->toolCallsJson(),
 			'aim_context_used'     => (int)($result['context_tokens'] ?? 0),
 			'aim_status'           => (($result['stop_reason'] ?? '') === 'cancelled')
 				? AiConversationMessage::STATUS_CANCELLED : AiConversationMessage::STATUS_COMPLETE,
 			'aim_activity'         => null,
 			'aim_cancel_requested' => false,
 		));
-		SupportThread::addTokens((int)$thread->key, $in, $out);
 		SupportThread::touch((int)$thread->key);
-		AiConversation::updateColumns((int)$conversation->key, array(
-			'aic_total_input_tokens'  => (int)$conversation->get('aic_total_input_tokens') + $in,
-			'aic_total_output_tokens' => (int)$conversation->get('aic_total_output_tokens') + $out,
-			'aic_update_time'         => gmdate('Y-m-d H:i:s'),
-		));
 		SupportGaps::noteRefusedWords($thread, $ctx->toolCalls());
 		// What the provider reported about its cache, for the standing check
 		// and the admin page: written to the worker log, one line a turn.
@@ -174,12 +184,19 @@ class SupportTurn {
 			}
 			$role = (string)$row->get('aim_role');
 			$text = trim((string)$row->get('aim_content'));
+			if ($role === AiConversationMessage::ROLE_ASSISTANT && (string)$row->get('aim_status') === AiConversationMessage::STATUS_FAILED) {
+				// The person read an error, but what the answer did stays done.
+				$done = self::actionsRecord((string)$row->get('aim_tool_calls'));
+				if ($done !== '') {
+					$out[] = array('role' => 'assistant', 'content' => "[This answer failed before it was finished: the person read only an error message.]\n\n" . $done);
+				}
+				continue;
+			}
 			if ($text === '') {
 				continue;
 			}
 			if ($role === AiConversationMessage::ROLE_ASSISTANT) {
-				$status = (string)$row->get('aim_status');
-				if ($status === AiConversationMessage::STATUS_FAILED || $status === AiConversationMessage::STATUS_RUNNING) {
+				if ((string)$row->get('aim_status') === AiConversationMessage::STATUS_RUNNING) {
 					continue;
 				}
 				if ((int)$row->get('aim_author') > 0) {
@@ -286,8 +303,15 @@ class SupportTurn {
 		}
 	}
 
-	public static function markFailed(AiConversationMessage $msg, string $error): void {
-		AiConversationMessage::updateColumns((int)$msg->key, array(
+	/** The model's provider would not answer: logged in its words, and put on the row in ours. */
+	private static function providerFailed(AiConversationMessage $msg, LlmProviderException $e, array $usage = array()): void {
+		ChatAsync::log('[support] provider error on message #' . (int)$msg->key . ': ' . $e->getMessage());
+		self::markFailed($msg, 'The support desk could not reach its model just now. Try again in a few minutes.', $usage);
+	}
+
+	/** Settle the row as failed with $error. $usage: the token and cost columns of what the turn spent before it did. */
+	public static function markFailed(AiConversationMessage $msg, string $error, array $usage = array()): void {
+		AiConversationMessage::updateColumns((int)$msg->key, $usage + array(
 			'aim_status'           => AiConversationMessage::STATUS_FAILED,
 			'aim_error'            => $error,
 			'aim_activity'         => null,

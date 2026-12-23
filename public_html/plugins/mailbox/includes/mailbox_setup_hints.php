@@ -23,6 +23,8 @@
  * older than the staleness window is not shown at all — pointing at a domain
  * that was fixed last week wastes the attention this exists to buy.
  *
+ * @version 1.4 - a missing sealed signing key is a hint only where send protection is on; a Private domain that never
+ *                asked for it needs none
  * @version 1.3 - mailbox_setup_hint_addresses(), mailbox_arrivals_ever() and mailbox_arrivals_recent() shared with the mailbox_status agent word
  * @version 1.2 - a mailbox nothing has reached yet is badged 'no mail yet', not 'needs attention'
  * @version 1.1 - the half-finished signal is a requested, unfinished sending lock
@@ -104,14 +106,11 @@ function mailbox_setup_hints(array $tree): array {
  * useful thing to surface than yesterday's DNS verdict.
  */
 function _mailbox_setup_domain_reason($domain): string {
-	$level = $domain->security_level();
-
 	// Free: half-finished protection ceremonies, straight off the loaded row.
 	if ($domain->send_lock_outstanding()) {
 		return 'Only send while I\'m signed in was chosen for this domain but never finished.';
 	}
-	if ($level !== InboundEmailDomain::LEVEL_STANDARD
-			&& trim((string)$domain->get('ied_dkim_selector')) === '') {
+	if ($domain->is_protected_identity() && trim((string)$domain->get('ied_dkim_selector')) === '') {
 		return 'This domain has no sealed signing key yet.';
 	}
 	if (!$domain->get('ied_is_enabled')) {

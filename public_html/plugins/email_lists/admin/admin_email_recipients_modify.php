@@ -23,14 +23,16 @@
 
 	$recipient_groups = $email->get_recipient_groups();
 
-	if(($_REQUEST['action'] ?? null) == 'add_recipient'){
+	// Actions are buttons (POST): a link is a GET any other site can make the browser follow.
+	$action = LibraryFunctions::isFormSubmission() ? (string)($_REQUEST['action'] ?? '') : '';
+	if($action == 'add_recipient'){
 		//ADD A PROVIDER-RESOLVED RECIPIENT GROUP TO THE EMAIL
 		$email->add_recipient_group($_POST['provider'], $_POST['reference_id'], $op);
 		$returnurl = $session->get_return();
 		header("Location: /plugins/email_lists/admin/admin_email_recipients_modify?eml_email_id=".$email->key);
 		exit();
 	}
-	else if(($_REQUEST['action'] ?? null) == 'remove'){
+	else if($action == 'remove'){
 		$email_recipient_group = new EmailRecipientGroup($_POST['erg_email_recipient_group_id'], TRUE);
 		// A recipient group is part of its email: the email's write rule decides.
 		if ((int)$email_recipient_group->get('erg_eml_email_id') !== (int)$email->key) {
@@ -90,6 +92,9 @@
 			$num_total = 0;
 			foreach($add_user_list as $user_id){
 				$user= new User($user_id, TRUE);
+				if(!Email::may_receive($user)){
+					continue;
+				}
 				if(!$user->is_unsubscribed_to_contact_type($email->get('eml_ctt_contact_type_id'))){
 					$group_total++;
 					$recipient_list[] = $user->key;

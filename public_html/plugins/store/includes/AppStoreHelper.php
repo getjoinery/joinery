@@ -19,6 +19,8 @@
  * store_app_store_private_key (contents of the .p8 key), store_app_store_bundle_ids
  * (comma-separated allowed bundle IDs).
  *
+ * @version 1.2.0 - an answer with no status, or one not known here, says nothing of the subscription; it was read as expired
+ * @version 1.1.0 - a refresh that finds the subscription over ends the member's tier (OrderItem::save_checked_state())
  * @version 1.0.0
  */
 
@@ -206,6 +208,9 @@ class AppStoreHelper {
 	 * Refresh a store-billed order item's subscription fields from the App
 	 * Store Server API. Same role as
 	 * StripeHelper::update_subscription_in_order_item.
+	 *
+	 * @throws AppStoreHelperException Apple could not be asked, or gave no status
+	 *         known here; nothing is stored
 	 */
 	public static function update_subscription_in_order_item($order_item) {
 		$original_transaction_id = $order_item->get('odi_app_store_original_transaction_id');
@@ -233,7 +238,11 @@ class AppStoreHelper {
 
 		// 1 active, 2 expired, 3 billing retry, 4 grace period, 5 revoked
 		$status_map = array(1 => 'active', 2 => 'expired', 3 => 'past_due', 4 => 'grace_period', 5 => 'canceled');
-		$status = $status_map[(int)($entry['status'] ?? 0)] ?? 'expired';
+		$status = $status_map[(int)($entry['status'] ?? 0)] ?? null;
+		if ($status === null) {
+			throw new AppStoreHelperException('Apple gave no status known here for transaction ' . $original_transaction_id
+				. ': ' . json_encode($entry['status'] ?? null));
+		}
 		$order_item->set('odi_subscription_status', $status);
 
 		if (!empty($entry['signedTransactionInfo'])) {
@@ -249,7 +258,7 @@ class AppStoreHelper {
 
 		// Reconciliation: the row brought into line with what Apple just said,
 		// often on a page view that checked the subscription lazily.
-		SystemBase::server_initiated_write(function () use ($order_item) { $order_item->save(); });
+		SystemBase::server_initiated_write(function () use ($order_item) { $order_item->save_checked_state(); });
 		return $order_item;
 	}
 

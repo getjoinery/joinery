@@ -25,6 +25,8 @@
  * asks its Docker host in its own storage, and the host's converge timer
  * serves it (specs/mail_apps_plugin.md § A4).
  *
+ * @version 1.12.0 - mail apps on when the compatibility check switched the plugin off are turned on again by
+ *                keepReachable() once it is back (mail_apps_put_back); they stayed off until an admin pressed Allow
  * @version 1.11.0 - the helper is asked for through root's request queue, not sudo: startChain()/runChain() run a
  *                button's change in a background worker under a kernel lock keepReachable() takes too, with a
  *                record of each step; hostState() reads what the host serves from the helper's own files, settle()
@@ -217,6 +219,7 @@ class MailAppGateway {
 		Setting::put('mail_apps_enabled', true);
 		Setting::put('mail_apps_served_name', (string)self::mailHostname());
 		Setting::put('mail_apps_route', (string)$route);
+		Setting::put('mail_apps_put_back', '');
 		if (self::inContainer()) {
 			return array('ok' => true, 'message' => 'Asked this site\'s server to let mail programs connect to '
 				. self::servedName() . ' on ports 993 and 465. It does so within a minute; this page shows its answer.');
@@ -242,6 +245,7 @@ class MailAppGateway {
 		Setting::put('mail_apps_enabled', false);
 		Setting::put('mail_apps_served_name', '');
 		Setting::put('mail_apps_route', '');
+		Setting::put('mail_apps_put_back', '');
 		// Credentials of a switched-off purpose are refused from now on
 		// (AppAccess::isAvailable()); their borrowed windows end now.
 		ApiKey::LockBorrowedWindowsForPurpose('mail');
@@ -297,13 +301,22 @@ class MailAppGateway {
 	 * Keep mail programs able to connect (the task KeepMailAppsReachable,
 	 * hourly): follow a relay that moved address, re-point a route that can no
 	 * longer work, and renew a certificate obtained through the relay. Never
-	 * changes a working route: a better one is the admin's Switch.
+	 * changes a working route: a better one is the admin's Switch. And turn
+	 * mail apps on again after the compatibility check switched the plugin off
+	 * with them on and it came back (toPutBack()).
 	 *
 	 * @return array{ok:bool, message:string}
 	 */
 	public static function keepReachable(): array {
-		if (self::inContainer() || !self::helperInstalled()) {
-			return array('ok' => true, 'message' => 'Mail apps are off here; nothing to keep.');
+		if (self::inContainer()) {
+			// The host does the rest: Allow in a container only writes the request.
+			return self::toPutBack() !== null ? self::putBack()
+				: array('ok' => true, 'message' => 'This site\'s server keeps the mail gateway; nothing to keep here.');
+		}
+		if (!self::helperInstalled()) {
+			return array('ok' => true, 'message' => self::toPutBack() !== null
+				? 'Mail apps are turned on again once the server has the mail gateway installed.'
+				: 'Mail apps are off here; nothing to keep.');
 		}
 		// One change at a time: the lock a button's worker holds.
 		if (!self::takeChainLock()) {
@@ -313,11 +326,41 @@ class MailAppGateway {
 		self::$helper_wait = self::UPKEEP_WAIT;
 		try {
 			self::settle();
-			return self::keep();
+			return self::toPutBack() !== null ? self::putBack() : self::keep();
 		} finally {
 			self::$helper_wait = $wait;
 			self::releaseChainLock();
 		}
+	}
+
+	/**
+	 * The name mail programs connected to when the compatibility check switched
+	 * this plugin off with mail apps on, while they are still to be turned on
+	 * again; null otherwise.
+	 */
+	public static function toPutBack(): ?string {
+		$name = trim((string)Globalvars::get_instance()->get_setting('mail_apps_put_back'));
+		return $name !== '' ? $name : null;
+	}
+
+	/**
+	 * Allow again, by the route the rule picks now. A refusal leaves the record,
+	 * so the next hour tries again; another name than before is a notice, since
+	 * members must change it in their mail program.
+	 */
+	private static function putBack(): array {
+		$old = (string)self::toPutBack();
+		$run = self::allow();
+		if (!$run['ok']) {
+			return array('ok' => false, 'message' => 'Mail apps were on when this site switched the plugin off for a while, and they '
+				. 'could not be turned on again yet: ' . $run['message']);
+		}
+		$now = self::servedName();
+		if ($now !== $old) {
+			self::noteRouteChange('This site switched the Mail Apps plugin off for a while and back on. Mail programs connected to '
+				. $old . '. They now connect to ' . $now . '. Each member must change the server name in their mail program to ' . $now . '.');
+		}
+		return array('ok' => true, 'message' => 'Turned mail apps on again, as they were before the plugin was switched off: ' . $now . '.');
 	}
 
 	/** keepReachable()'s work, under the lock. */
@@ -838,7 +881,9 @@ class MailAppGateway {
 	 * upkeep, a record that differs from the host is rewritten from the host:
 	 * on, with the name and route the helper's files give, or off, ending
 	 * every borrowed window as disallow() does. Nothing is done while a
-	 * change is under way in another process.
+	 * change is under way in another process. What is to be put back
+	 * (toPutBack()) stays: a switch-off still waiting for root finds the host
+	 * on, and turns it off after this has read it.
 	 */
 	public static function settle(): void {
 		$host = self::hostState();

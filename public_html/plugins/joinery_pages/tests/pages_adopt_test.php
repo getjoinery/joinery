@@ -23,6 +23,7 @@
  * Runs on the test database (harness_test_mode); the plugin's state, the
  * settings and the rows it made there are put back when it ends.
  *
+ * @version 1.3 - its rows are named by harness_fixture_name(), so another run leaves them alone while this one lives
  * @version 1.2 - the site ends holding the newest stamp, whatever it is
  * @version 1.1 - the registered row carries the install time the sync stamps
  * @version 1.0
@@ -116,8 +117,8 @@ if ($has_pages) {
 	check(!in_array($NAME, PluginAddressMoves::adoptAll(4), true) && !PluginHelper::isPluginActive($NAME), 'a site with no pages does not get the plugin');
 }
 
-$db->prepare("INSERT INTO pag_pages (pag_title, pag_link, pag_published_time) VALUES ('HarnessTest pages adopt', ?, now())")
-	->execute(array($slug));
+$db->prepare("INSERT INTO pag_pages (pag_title, pag_link, pag_published_time) VALUES (?, ?, now())")
+	->execute(array(harness_fixture_name('pages adopt'), $slug));
 
 section('page_contents_active off: the plugin stays off');
 $set('page_contents_active', '0');

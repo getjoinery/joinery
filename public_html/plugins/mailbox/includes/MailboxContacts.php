@@ -35,6 +35,7 @@
  * sealed to their vault (MailboxContactIndexKey) and opened in-window like any row DEK, so
  * a vault rotation moves its wrapping and every hash survives.
  *
+ * @version 2.9 - an import gives a contact the user already has the name it lacks, and never changes one it has
  * @version 2.8 - export: toVcard() and toGoogleCsv(), which import() reads back as written. The CSV is read
  *   as whole records (a quoted line break no longer splits a row) and takes First/Last Name; the vCard is
  *   unfolded and unescaped first; the parsers hand names over apart from addresses, so a name holding
@@ -190,10 +191,11 @@ class MailboxContacts {
 
 	/**
 	 * Upsert a batch of addresses for a user ON ONE MAILBOX (best-effort; never throws
-	 * into the caller). Each existing contact has its use_count and last_used bumped; a
-	 * new one is inserted (sealed when the user holds a vault). Each entry is
-	 * [address, name]: the address raw ("Name <email>" or bare), and a name that, when
-	 * not empty, is kept as given instead of the one parsed out of the address.
+	 * into the caller). Each existing contact has its use_count and last_used bumped, and
+	 * takes the entry's name when it has none; a new one is inserted (sealed when the user
+	 * holds a vault). Each entry is [address, name]: the address raw ("Name <email>" or
+	 * bare), and a name that, when not empty, is kept as given instead of the one parsed
+	 * out of the address. An address in several entries takes the first name among them.
 	 *
 	 * Returns how many entries landed (an entry whose address repeats an earlier one
 	 * lands with it), or null when the mailbox seals and the vault window is closed, so
@@ -227,8 +229,8 @@ class MailboxContacts {
 			return null;
 		}
 
-		$landed = 0;
-		$seen = array(); // address => did it land
+		$names = array(); // address => the first name given for it, '' when none is
+		$times = array(); // address => how many entries carry it
 		foreach ($entries as $entry) {
 			$parsed = self::parseAddress((string)$entry[0]);
 			if ($parsed === null) {
@@ -236,35 +238,39 @@ class MailboxContacts {
 			}
 			$addr = $parsed[0];
 			$name = trim((string)$entry[1]) !== '' ? trim((string)$entry[1]) : $parsed[1];
-			if (!isset($seen[$addr])) { // one bump per address per batch
-				try {
-					$this->upsertOne($user_id, $addr, $name, $source, $vault, $keys['index_key'], $alias_id);
-					$seen[$addr] = true;
-				} catch (\Throwable $e) {
-					error_log('MailboxContacts::upsertBatch: one contact failed for user ' . $user_id . ': ' . $e->getMessage());
-					$seen[$addr] = false;
-				}
+			$names[$addr] = ($names[$addr] ?? '') !== '' ? $names[$addr] : $name;
+			$times[$addr] = ($times[$addr] ?? 0) + 1;
+		}
+
+		$landed = 0;
+		foreach ($names as $addr => $name) { // one bump per address per batch
+			try {
+				$this->upsertOne($user_id, (string)$addr, $name, $source, $vault, $keys, $alias_id);
+				$landed += $times[$addr];
+			} catch (\Throwable $e) {
+				error_log('MailboxContacts::upsertBatch: one contact failed for user ' . $user_id . ': ' . $e->getMessage());
 			}
-			$landed += $seen[$addr] ? 1 : 0;
 		}
 		return $landed;
 	}
 
-	private function upsertOne(int $user_id, string $addr, string $name, string $source, ?UserEncryptionVault $vault, ?string $index_key, int $alias_id): void {
-		$hash = $this->addressHash($addr, $index_key, $alias_id);
+	/** @param array{index_key: ?string, key: ?VaultKey} $keys indexKey()'s answer */
+	private function upsertOne(int $user_id, string $addr, string $name, string $source, ?UserEncryptionVault $vault, array $keys, int $alias_id): void {
+		$hash = $this->addressHash($addr, $keys['index_key'], $alias_id);
 		$db = $this->db();
 
 		// The spam filter's `contact` signal reads this at ingest, sealed rows
 		// included, so it is written with every add (SpamSenderRecords).
 		$fingerprint = SpamSenderRecords::fingerprint($addr);
 
-		$existing = $this->findRow($user_id, $addr, $index_key, $alias_id);
+		$existing = $this->findRow($user_id, $addr, $keys['index_key'], $alias_id);
 		if ($existing !== null) {
 			$bump = $db->prepare('UPDATE imc_mailbox_contacts
 				SET imc_use_count = imc_use_count + 1, imc_last_used_time = now(),
 					imc_sender_fingerprint = ?
 				WHERE imc_mailbox_contact_id = ?');
 			$bump->execute(array($fingerprint, intval($existing['imc_mailbox_contact_id'])));
+			$this->fillBlankName($existing, $name, $keys['key']);
 			return;
 		}
 
@@ -617,16 +623,22 @@ class MailboxContacts {
 			$stmt = $this->db()->prepare('UPDATE imc_mailbox_contacts SET imc_source = ?
 				WHERE imc_mailbox_contact_id = ? AND imc_usr_user_id = ?');
 			$stmt->execute(array(MailboxContact::SOURCE_MANUAL, $id, $user_id));
-			if ($name !== '') {
-				$stored = (string)MailboxContact::decryptSealedFieldStatic('imc_display_name', $row['imc_display_name'], $row);
-				if (trim($stored) === '') {
-					$this->setDisplayName($row, $name, $keys['key']);
-				}
-			}
+			$this->fillBlankName($row, $name, $keys['key']);
 			return true;
 		} catch (\Throwable $e) {
 			error_log('MailboxContacts::markSaved failed for user ' . $user_id . ': ' . $e->getMessage());
 			return false;
+		}
+	}
+
+	/** Give a stored row the display name it lacks. A name it has is the user's own and stays. */
+	private function fillBlankName(array $row, string $name, ?VaultKey $key): void {
+		if ($name === '') {
+			return;
+		}
+		$stored = (string)MailboxContact::decryptSealedFieldStatic('imc_display_name', $row['imc_display_name'], $row);
+		if (trim($stored) === '') {
+			$this->setDisplayName($row, $name, $key);
 		}
 	}
 

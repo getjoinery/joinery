@@ -35,6 +35,7 @@
  *
  * Run: php tests/run.php db --filter=double_opt_in
  *
+ * @version 1.1 - its rows are named by harness_fixture_name(), so another run leaves them alone while this one lives
  * @version 1.0
  */
 
@@ -61,7 +62,7 @@ $run = bin2hex(random_bytes(3));
 
 $make_list = function (string $name) use ($run) {
 	$list = new MailingList(NULL);
-	$list->set('mlt_name', 'HarnessTest DOI ' . $name . ' ' . $run);
+	$list->set('mlt_name', harness_fixture_name('DOI ' . $name . ' ' . $run));
 	$list->set('mlt_link', 'harnesstest-doi-' . strtolower($name) . '-' . $run);
 	$list->set('mlt_is_active', true);
 	$list->set('mlt_visibility', MailingList::VISIBILITY_PUBLIC);

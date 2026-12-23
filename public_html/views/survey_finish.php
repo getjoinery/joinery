@@ -35,7 +35,6 @@
                     </p>
                     <div class="d-flex justify-content-center gap-3">
                         <a href="/" class="btn btn-primary">Back to Home</a>
-                        <a href="/surveys" class="btn btn-outline">More Surveys</a>
                     </div>
                 </div>
             </div>

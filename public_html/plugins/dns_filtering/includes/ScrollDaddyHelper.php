@@ -37,6 +37,78 @@ class ScrollDaddyHelper {
 		return array('malware', 'ip_malware', 'ai_malware', 'typo', 'fakenews');
 	}
 
+	/**
+	 * What the block editor shows, in its order: set => group => key => its label
+	 * there, and 'type', the rules table the key belongs to (filter or service).
+	 * The lifestyle set follows the device's edit lock, the advanced set the plan
+	 * (editableSets()).
+	 */
+	public static $editor_groups = array(
+		'lifestyle' => array(
+			'General' => array(
+				'porn' => array('label' => 'Adult content', 'type' => 'filter'),
+				'drugs' => array('label' => 'Illegal drugs', 'type' => 'filter'),
+				'gambling' => array('label' => 'Gambling sites', 'type' => 'filter'),
+				'cryptominers' => array('label' => 'Cryptocurrency', 'type' => 'filter'),
+				'dating' => array('label' => 'Dating sites', 'type' => 'filter'),
+				'games' => array('label' => 'Games', 'type' => 'filter'),
+			),
+			'Search Safety' => array(
+				'safesearch' => array('label' => 'SafeSearch (Google / Bing / DuckDuckGo)', 'type' => 'filter'),
+				'safeyoutube' => array('label' => 'YouTube Restricted Mode', 'type' => 'filter'),
+			),
+			'Social Media' => array(
+				'facebook' => array('label' => 'Facebook', 'type' => 'service'),
+				'instagram' => array('label' => 'Instagram', 'type' => 'service'),
+				'linkedin' => array('label' => 'LinkedIn', 'type' => 'service'),
+				'pinterest' => array('label' => 'Pinterest', 'type' => 'service'),
+				'reddit' => array('label' => 'Reddit', 'type' => 'service'),
+				'snapchat' => array('label' => 'Snapchat', 'type' => 'service'),
+				'tiktok' => array('label' => 'TikTok', 'type' => 'service'),
+				'twitter' => array('label' => 'Twitter / X', 'type' => 'service'),
+				'wechat' => array('label' => 'WeChat', 'type' => 'service'),
+				'youtube' => array('label' => 'YouTube', 'type' => 'service'),
+			),
+			'Messaging' => array(
+				'discord' => array('label' => 'Discord', 'type' => 'service'),
+				'messenger' => array('label' => 'Messenger', 'type' => 'service'),
+				'telegram' => array('label' => 'Telegram', 'type' => 'service'),
+				'whatsapp' => array('label' => 'WhatsApp', 'type' => 'service'),
+			),
+		),
+		'advanced' => array(
+			'Ads & Trackers' => array(
+				'ads_small' => array('label' => 'Ads & Trackers (Light)', 'type' => 'filter'),
+				'ads_medium' => array('label' => 'Ads & Trackers (Balanced)', 'type' => 'filter'),
+				'ads' => array('label' => 'Ads & Trackers (Strict)', 'type' => 'filter'),
+			),
+			'Malware & Phishing' => array(
+				'malware' => array('label' => 'Malware (Light)', 'type' => 'filter'),
+				'ip_malware' => array('label' => 'Malware (Balanced)', 'type' => 'filter'),
+				'ai_malware' => array('label' => 'Malware (Strict)', 'type' => 'filter'),
+				'typo' => array('label' => 'Phishing domains', 'type' => 'filter'),
+				'fakenews' => array('label' => 'Hoaxes and disinformation', 'type' => 'filter'),
+			),
+		),
+	);
+
+	/** The keys of one set of the block editor. */
+	public static function editorKeys(string $set): array {
+		return array_keys(array_merge(...array_values(self::$editor_groups[$set])));
+	}
+
+	/**
+	 * Which sets of the block editor this member may edit on this device:
+	 * set => bool. The page draws its controls by it, and the save removes a rule
+	 * the form did not send only where it says the form could.
+	 */
+	public static function editableSets($device, int $user_id): array {
+		return array(
+			'lifestyle' => (bool)$device->are_filters_editable(),
+			'advanced' => (bool)SubscriptionTier::getUserFeature($user_id, 'dns_filtering_scrolldaddy_advanced_filters', false),
+		);
+	}
+
 	public static $service_categories = array(
 		'audio' => 'Audio streaming',
 		'career' => 'Career and education',

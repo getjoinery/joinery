@@ -2,15 +2,16 @@
  * The Contacts page (/profile/mailbox/contacts): add, import, download, edit,
  * delete, and the unlock for a sealed store. Every change is one mailbox API
  * action — contacts_import, contact_save, contact_delete — and then the page
- * reloads on the same mailbox, so the server-rendered list is always what is
- * stored. Download is contacts_export, saved as a file in place.
+ * reloads on the same mailbox and the same page of its list, so the
+ * server-rendered list is always what is stored. Download is contacts_export, saved as a file in place.
  *
- * Page contract: the page's #mailbox-contacts-config JSON block = {alias_id, edit_id}; the forms
+ * Page contract: the page's #mailbox-contacts-config JSON block = {alias_id, edit_id, offset}; the forms
  * #contact-add-form, #contact-import-form and #contact-edit-form (in the
  * [data-contacts-dialog] dialog); one .mbx-cp-row per contact carrying
  * data-contact-id / data-name / data-address; edit_id opens that contact's
  * dialog on arrival (the mail page's pencil).
  *
+ * @version 1.4 - a change comes back to the page of the list it was made on
  * @version 1.3 - a contact whose mail would go by Joinery Direct gets the mail page's blue fade
  * @version 1.2 - its page settings come from a JSON block the page writes (no inline script); a read before the block exists is not kept
  * Vanilla JS. @version 1.1 - Download vCard / Download CSV ([data-contacts-export])
@@ -19,7 +20,8 @@
 	'use strict';
 
 	var cfg = window.MAILBOX_CONTACTS || (window.MAILBOX_CONTACTS = (window.joineryPageData && joineryPageData('mailbox-contacts-config')) || null) || {};
-	var here = '/profile/mailbox/contacts?mailbox=' + encodeURIComponent(cfg.alias_id || '');
+	var here = '/profile/mailbox/contacts?mailbox=' + encodeURIComponent(cfg.alias_id || '')
+		+ (cfg.offset > 0 ? '&offset=' + encodeURIComponent(cfg.offset) : '');
 
 	function note(sel, text) {
 		var n = document.querySelector(sel);
@@ -37,7 +39,7 @@
 
 	// A contact whose mail from this mailbox would go by Joinery Direct carries
 	// the mail page's short blue fade. Same question as the compose hint
-	// (mailbox/direct_status), asked once for the whole list; a failed ask
+	// (mailbox/direct_status), asked once for the page of the list; a failed ask
 	// marks no one.
 	function markDirectContacts() {
 		var rows = Array.prototype.slice.call(document.querySelectorAll('.mbx-cp-row[data-address]'));

@@ -20,6 +20,8 @@
  * checkRelayReachable is a pinned ping; the two provider
  * checks are no-ops. The check list always matches the chosen path.
  *
+ * @version 1.35 - local mail that came back after an uninstall: the check names the two buttons for it
+ * @version 1.34 - with no relay enabled, whether the mail still goes to one follows the DNS (mailStillGoesToGoneRelay())
  * @version 1.33 - a failed relay read fails the check instead of reading as no relay
  * @version 1.32 - checkRelayMapFresh() compares RelayMapSync::pushedHash(), the map as pushed to this relay
  * @version 1.31 - comments: the window lives in RamStore, not APCu (strategy/object_free_window_store.md WP4)
@@ -104,11 +106,10 @@ class InboundEmailHealth {
             }
             return;
         }
-        if (self::activeRelay() === null
-                && (string)$settings->get_setting('mailbox_relay_cutover_complete') === '1') {
+        if (self::activeRelay() === null && InboundEmailSetupCheck::mailStillGoesToGoneRelay()) {
             // The world still sends this deployment's mail to a relay it no longer
-            // has: the cutover was recorded complete, so the MX points at a relay,
-            // and no enabled relay row remains (Deleted, or the machine is gone).
+            // has: every domain's MX points at it, and no enabled relay row
+            // remains (Deleted, Disabled, or the machine is gone).
             // Nothing is changed automatically - both ways out change where the
             // world sends mail - but the check says so in one sentence.
             throw new ProvisioningCheckFailed(
@@ -123,8 +124,8 @@ class InboundEmailHealth {
                 if ($sock) {
                     @fclose($sock);
                     throw new ProvisioningCheckFailed(
-                        'The local mail listener is recorded as decommissioned, but port 25 answers on this box — '
-                        . 'decommission again (or Restore) from the Relay section on the Server tab.'
+                        'Local mail is recorded as uninstalled, but port 25 answers on this server. In the Relay '
+                        . 'section on the Server tab, press Uninstall local mail, or Reinstall local mail to keep it.'
                     );
                 }
             }

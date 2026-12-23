@@ -24,6 +24,11 @@
  * Store-owned registry. Fail soft: a product with no fulfillment provider simply
  * has nothing to fulfill.
  *
+ * @version 1.10.0 - the last of a limited supply is not sold twice: FulfillmentSharedSupply names what its lines take
+ *                  (limitedSupplies()), which the checkout holds while it is paid for; fulfill() may return 'problem',
+ *                  which reaches the operator
+ * @version 1.9.0 - FulfillmentSharedSupply: a provider whose lines draw on one supply (an event's places) is asked
+ *                  about all of its lines together; one at a time, two lines each took the last place
  * @version 1.8.0 - providers are declared in plugin.json (contract store.fulfillment); no bootstrap is loaded
  * @version 1.7.0 - FulfillmentTellsBuyer: a provider that tells a subscription's buyer of its cancel and ending itself
  * @version 1.6.0 - fulfill() may return 'after_purchase_message', the provider's own word for the line on the
@@ -68,10 +73,11 @@ interface FulfillmentProvider {
      * them — for a provider whose availability depends on what was answered
      * (a Managed site's draft, say) rather than on the product alone.
      *
-     * Advisory, not a lock: two checkouts can pass this concurrently and both
-     * proceed. It closes the ordinary case — a full event still selling seats —
-     * not a determined race. A provider needing a hard guarantee enforces it
-     * with a database constraint of its own.
+     * An answer, not a claim: two checkouts can ask this at once and both
+     * proceed. A provider whose supply must not be sold twice names it
+     * (FulfillmentSharedSupply::limitedSupplies()) and counts what others hold
+     * of it (LimitedSupply::held_by_others()). A hosted payment is paid after
+     * the question, so one can still go over: fulfill() reports it ('problem').
      */
     public function checkAvailability(Product $product, int $ref, int $quantity, array $data = []): ?string;
     /**
@@ -83,6 +89,9 @@ interface FulfillmentProvider {
      * 'after_purchase_message' (HTML): what the buyer is told about this line
      * on the confirmation page and in its receipt, in place of the product's
      * fixed message, for a provider that knows what this purchase needs next.
+     * Optionally 'problem' (one sentence, for the operator): delivered, but
+     * somebody has to look at it, as an event sold past its limit. The store
+     * writes it on the order and emails it to the operator.
      * The provider owns any of its own notifications/signals.
      */
     public function fulfill(User $user, Product $product, OrderItem $order_item, Order $order, int $ref): array;
@@ -110,6 +119,32 @@ interface FulfillmentCancelNotice {
 interface FulfillmentTellsBuyer {
     /** Does this provider tell this line's buyer of its cancel, a failed payment and its ending? */
     public function tellsBuyerOfEnding(OrderItem $order_item): bool;
+}
+
+/**
+ * Optional, for a provider whose cart lines can draw on the same finite supply
+ * (two tickets to one event, or a ticket and a bundle that holds the event).
+ * checkAvailability() sees one line, so each of them finds the last place
+ * free; this one is asked once, about all of the provider's lines together,
+ * when every line has passed alone.
+ */
+interface FulfillmentSharedSupply {
+    /**
+     * Why these lines cannot all be delivered, as the buyer-facing sentence, or null.
+     *
+     * @param array<int, array{product: Product, ref: int, quantity: int, data: array}> $lines
+     */
+    public function checkLinesTogether(array $lines): ?string;
+    /**
+     * What these lines take that can run out, by a name of the provider's own
+     * ('event:34'), and how many of each. The checkout holds them while the
+     * buyer pays, and checkLinesTogether() counts what others hold
+     * (LimitedSupply::held_by_others()). A supply with no limit is left out.
+     *
+     * @param array<int, array{product: Product, ref: int, quantity: int, data: array}> $lines
+     * @return array<string, int>
+     */
+    public function limitedSupplies(array $lines): array;
 }
 
 class FulfillmentRegistry {
@@ -181,8 +216,8 @@ class FulfillmentRegistry {
      * Asked wherever a payment step is about to start: on the checkout page
      * before a hosted payment session is created, and by the charge handler
      * before it charges a card. Never asked after money has moved — a line
-     * that goes bad between the session and the return is fulfil()'s to
-     * report, because the order is paid by then.
+     * that goes bad between the session and the return is fulfill()'s to
+     * report ('problem'), because the order is paid by then.
      *
      * A provider that throws is treated as available: the checkout must not
      * go down because one provider cannot answer, and fulfil() reports the
@@ -212,7 +247,50 @@ class FulfillmentRegistry {
                 return $unavailable;
             }
         }
+        foreach (self::linesSharingSupply($cart) as $key => $lines) {
+            try {
+                $unavailable = self::get($key)->checkLinesTogether($lines);
+            } catch (\Throwable $e) {
+                error_log('FulfillmentRegistry::cartRefusal: checkLinesTogether failed for provider ' . $key . ': ' . $e->getMessage());
+                $unavailable = null;
+            }
+            if ($unavailable !== null) {
+                return $unavailable;
+            }
+        }
         return null;
+    }
+
+    /**
+     * What the cart's lines take that can run out, as their providers name it:
+     * supply name => how many.
+     *
+     * @return array<string, int>
+     */
+    public static function cartLimitedSupplies($cart): array {
+        $takes = array();
+        foreach (self::linesSharingSupply($cart) as $key => $lines) {
+            try {
+                $takes += self::get($key)->limitedSupplies($lines);
+            } catch (\Throwable $e) {
+                error_log('FulfillmentRegistry::cartLimitedSupplies: limitedSupplies failed for provider ' . $key . ': ' . $e->getMessage());
+            }
+        }
+        return $takes;
+    }
+
+    /** The cart's lines whose provider says they share a supply: provider key => its lines. */
+    private static function linesSharingSupply($cart): array {
+        $together = array();
+        foreach ($cart->items as $cart_item) {
+            list($quantity, $product, $data) = $cart_item;
+            $key = (string)$product->get('pro_fulfillment_provider');
+            if ($key !== '' && self::get($key) instanceof FulfillmentSharedSupply) {
+                $together[$key][] = array('product' => $product,
+                    'ref' => (int)$product->get('pro_fulfillment_ref'), 'quantity' => (int)$quantity, 'data' => (array)$data);
+            }
+        }
+        return $together;
     }
 
     /** Clear what was registered in code (tests only). */

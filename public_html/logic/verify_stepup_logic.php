@@ -8,12 +8,12 @@
  * TOTP/backup code (verified here, then stamped via
  * SessionControl::stamp_second_factor()), and returns to the origin action.
  *
+ * @version 1.2 - wrong codes are limited for the account too, whatever networks they come from (SecondFactorCode)
  * @version 1.1 - the review of a DNS account recovery is not skipped on a recent confirmation by another factor
  * @version 1.0
  */
 function verify_stepup_logic(array $input): LogicResult {
 	require_once(PathHelper::getIncludePath('includes/LogicResult.php'));
-	require_once(PathHelper::getIncludePath('includes/RequestLogger.php'));
 	require_once(PathHelper::getIncludePath('data/users_class.php'));
 
 	$session = SessionControl::get_instance();
@@ -44,26 +44,20 @@ function verify_stepup_logic(array $input): LogicResult {
 
 	// TOTP step-up submission.
 	if (!empty($_POST) && $has_totp) {
-		if (!RequestLogger::check_attempt_limit('stepup', 5, 300, false)) {
+		$checked = SecondFactorCode::check('stepup', $user, $input['totp_code'] ?? '');
+		if ($checked['reason'] === 'limited') {
 			return LogicResult::error('Too many attempts. Please wait 5 minutes and try again.');
 		}
-		$submitted = isset($input['totp_code']) ? trim($input['totp_code']) : '';
-		$canonical = strtoupper(preg_replace('/[\s-]+/', '', $submitted));
-		$valid = false;
-		if (preg_match('/^\d{6}$/', $canonical)) {
-			$valid = $user->verify_totp($canonical);
-		} elseif (preg_match('/^[A-Z0-9]{8}$/', $canonical)) {
-			$valid = $user->verify_backup_code($canonical);
+		if ($checked['reason'] === 'limited_account') {
+			return LogicResult::error(SecondFactorCode::ACCOUNT_LIMITED);
 		}
-		if (!$valid) {
-			RequestLogger::log('stepup', 'stepup_attempt', false, array('user_id' => $user->key));
+		if (!$checked['ok']) {
 			return LogicResult::render(array(
 				'session' => $session, 'settings' => $settings,
 				'return' => $return, 'has_totp' => $has_totp, 'has_passkey' => $has_passkey,
 				'error' => 'That code did not match. Please try again.',
 			));
 		}
-		RequestLogger::log('stepup', 'stepup_attempt', true, array('user_id' => $user->key));
 		$session->stamp_second_factor('totp_stepup');
 		return LogicResult::redirect($return);
 	}

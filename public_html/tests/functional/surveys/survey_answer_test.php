@@ -85,7 +85,7 @@ function sa_make_option($question, $label, $value) {
 
 function sa_make_survey($name) {
 	$s = new Survey(NULL);
-	$s->set('svy_name', 'HarnessTest ' . $name . ' ' . bin2hex(random_bytes(3)));
+	$s->set('svy_name', harness_fixture_name($name . ' ' . bin2hex(random_bytes(3))));
 	$s->save();
 	$s->load();
 	harness_register_row('svy_surveys', 'svy_survey_id', $s->key);
@@ -163,8 +163,8 @@ check($q_int->validate_answers('5.5') !== 'valid',
 	'integer rule refuses a fractional value');
 check($q_int->validate_answers('abc') !== 'valid',
 	'integer rule refuses non-numeric text');
-check($q_int->validate_answers('') !== 'valid',
-	'integer rule refuses an empty string');
+check($q_int->validate_answers('') === 'valid' && $q_int->validate_answers(NULL) === 'valid' && $q_int->validate_answers(array()) === 'valid',
+	'an optional number question may be left blank');
 
 $q_dec = sa_make_question('Decimal probe', Question::TYPE_SHORT_TEXT, array('decimal' => 1));
 check($q_dec->validate_answers('1.5') === 'valid',
@@ -196,6 +196,11 @@ check($q_len->validate_answers('ab') !== 'valid',
 	'a value under min_length is refused');
 check($q_len->validate_answers('abcdefghij') !== 'valid',
 	'a value over max_length is refused');
+check($q_len->validate_answers('') === 'valid',
+	'an optional question with a minimum length may be left blank');
+$q_len_required = sa_make_question('Required length probe', Question::TYPE_SHORT_TEXT, array('min_length' => 3, 'required' => 1));
+check(strpos($q_len_required->validate_answers(''), 'You did not answer') === 0 && strpos($q_len_required->validate_answers('  '), 'You did not answer') === 0,
+	'a required one may not, nor hold only spaces', $q_len_required->validate_answers('  '));
 
 $q_val = sa_make_question('Value probe', Question::TYPE_SHORT_TEXT,
 	array('min_value' => 10, 'max_value' => 20));
@@ -294,6 +299,14 @@ check(!isset($stored_req[$q_opt_b->key]),
 	'an optional question left unanswered stores no row',
 	'an absent answer is not the same as an empty answer');
 
+// The database ends a text at a NUL, so one inside an answer lost the rest of it.
+harness_call_logic('logic/survey_logic.php', 'survey_logic', array(
+	'survey_id' => $encoded_req,
+	'question_' . $q_req_a->key => "Alex\0 Rivera",
+), 'POST');
+check(sa_answers($survey_req->key, $user->key)[$q_req_a->key] === 'Alex Rivera',
+	'an answer with a NUL in it is stored whole, less the NUL', json_encode(sa_answers($survey_req->key, $user->key)));
+
 // ============================================================================
 section('One bad answer saves nothing, and every question is asked in order');
 // ============================================================================
@@ -354,20 +367,43 @@ $encoded_store = LibraryFunctions::encode($survey_store->key);
 
 harness_call_logic('logic/survey_logic.php', 'survey_logic', array(
 	'survey_id' => $encoded_store,
-	'question_' . $q_text->key => '  <b>bold</b> answer  ',
+	'question_' . $q_text->key => '  I have <5 years & a <b>dog</b>  ',
 	'question_' . $q_list->key => array('red', 'blue'),
 ), 'POST');
 
 $stored = sa_answers($survey_store->key, $user->key);
 check(isset($stored[$q_text->key]),
 	'a text answer is stored');
-check(isset($stored[$q_text->key]) && strpos($stored[$q_text->key], '<b>') === false,
-	'markup is stripped from a stored answer',
-	'answers are rendered back to admins, so tags must not survive');
-check(isset($stored[$q_text->key]) && $stored[$q_text->key] === 'bold answer',
-	'surrounding whitespace is trimmed from a stored answer');
+check(isset($stored[$q_text->key]) && $stored[$q_text->key] === 'I have <5 years & a <b>dog</b>',
+	'it is kept as typed, without the spaces around it', (string)($stored[$q_text->key] ?? ''));
 check(isset($stored[$q_list->key]) && $stored[$q_list->key] === 'red,blue',
 	'a multi-select answer is stored as its comma-joined values');
+
+// Every page that prints an answer escapes it.
+$sa_page = function ($file, array $get) {
+	$_SERVER['REQUEST_METHOD'] = 'GET';
+	$_SERVER['REQUEST_URI'] = '/' . $file;
+	$is_valid_page = true; // the router's
+	$_GET = $_REQUEST = $get;
+	$_POST = array();
+	ob_start();
+	include(PathHelper::getIncludePath($file));
+	$_GET = $_REQUEST = array();
+	return (string)ob_get_clean();
+};
+$admin = make_user('survey_answer_admin', 10);
+SessionControl::get_instance()->set_api_user($admin->key);
+$escaped_answer = 'I have &lt;5 years &amp; a &lt;b&gt;dog&lt;/b&gt;';
+$html = $sa_page('adm/admin_survey_answers.php', array('svy_survey_id' => $survey_store->key, 'survey_id' => $survey_store->key, 'qst_question_id' => $q_text->key, 'question_id' => $q_text->key));
+check(strpos($html, $escaped_answer) !== false && strpos($html, '<b>dog</b>') === false, 'the answers page escapes it');
+check(strpos($html, LibraryFunctions::convert_time(gmdate('Y-m-d H:i:s'), 'UTC', SessionControl::get_instance()->get_timezone(), 'M j, Y')) !== false, 'and shows when it was given');
+$html = $sa_page('adm/admin_survey_user_answers.php', array('svy_survey_id' => $survey_store->key, 'survey_id' => $survey_store->key, 'usr_user_id' => $user->key, 'user_id' => $user->key));
+check(strpos($html, $escaped_answer) !== false && strpos($html, '<b>dog</b>') === false, 'so does the page of one person\'s answers');
+SessionControl::get_instance()->set_api_user($user->key);
+$html = $sa_page('views/survey.php', array('survey_id' => $encoded_store));
+check(strpos($html, $escaped_answer) !== false && strpos($html, '<b>dog</b>') === false, 'and the survey itself, shown again');
+$html = $sa_page('views/survey_finish.php', array('survey_id' => $encoded_store));
+check(strpos($html, 'Survey Complete') !== false && strpos($html, 'href="/surveys"') === false, 'the finish page offers no list of surveys, for there is none');
 
 // ============================================================================
 section('Re-submission updates rather than accumulates');

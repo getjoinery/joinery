@@ -14,6 +14,7 @@
  * https://postmarkapp.com/developer/user-guide/send-email-with-api). So a
  * pinned Message-ID is sent together with X-PM-KeepID.
  *
+ * @version 2.2 - "Name <address>" is EmailMessage::addressText()'s
  * @version 2.1 - a batch whose message has attachments goes one /email per recipient, with retries, so
  *   500 copies of a file never share one request (review B12); batch entries never carry the pinned
  *   Message-ID, which belongs to one message (B15); a display name is quoted per RFC 5322, so a comma
@@ -239,7 +240,7 @@ class PostmarkProvider implements EmailServiceProvider, SingleKeyProvider {
     private function buildPayload(EmailMessage $message, bool $pin_message_id = true): array {
         $settings = Globalvars::get_instance();
 
-        $from = self::formatAddress((string)$message->getFrom(), (string)$message->getFromName());
+        $from = EmailMessage::addressText((string)$message->getFrom(), (string)$message->getFromName());
 
         $payload = [
             'From' => $from,
@@ -300,26 +301,10 @@ class PostmarkProvider implements EmailServiceProvider, SingleKeyProvider {
         $parts = [];
         foreach ($list as $r) {
             if (!empty($r['email'])) {
-                $parts[] = self::formatAddress((string)$r['email'], (string)($r['name'] ?? ''));
+                $parts[] = EmailMessage::addressText((string)$r['email'], (string)($r['name'] ?? ''));
             }
         }
         return implode(',', $parts);
-    }
-
-    /**
-     * "Name <email>", the name quoted per RFC 5322 when it holds anything
-     * but letters, digits, spaces and the atom specials (a comma would
-     * otherwise split one address into two).
-     */
-    private static function formatAddress(string $email, string $name): string {
-        $name = trim($name);
-        if ($name === '') {
-            return $email;
-        }
-        if (!preg_match("/^[A-Za-z0-9!#$%&'*+\/=?^_`{|}~ -]+\z/", $name)) {
-            $name = '"' . addcslashes($name, '"\\') . '"';
-        }
-        return $name . ' <' . $email . '>';
     }
 
     /** One API call with the server token. */

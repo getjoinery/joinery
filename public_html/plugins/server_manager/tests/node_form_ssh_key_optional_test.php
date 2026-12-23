@@ -17,6 +17,7 @@
  *
  * Run: php plugins/server_manager/tests/node_form_ssh_key_optional_test.php [base_url] [origin_ip]
  *
+ * @version 1.1 - its rows are named by harness_fixture_name(), so another run leaves them alone while this one lives
  * @version 1.0
  */
 
@@ -34,7 +35,7 @@ $jar = harness_jar_new('nfs');
 
 $make = function (string $label, bool $paired) use ($run_id) {
 	$node = new ManagedNode(NULL);
-	$node->set('mgn_name', 'HarnessTest ssh form ' . $label . ' ' . $run_id);
+	$node->set('mgn_name', harness_fixture_name('ssh form ' . $label . ' ' . $run_id));
 	$node->set('mgn_slug', 'harness-ssh-' . $label . '-' . $run_id);
 	$node->set('mgn_host', '192.0.2.' . ($paired ? '21' : '22'));
 	$node->set('mgn_web_root', '/var/www/html/harness' . $label . '/public_html');

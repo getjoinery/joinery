@@ -17,12 +17,14 @@
 		}
 	}
 
+	$page_tier_access = $page->authenticate_tier(SessionControl::get_instance());
+
 	$paget = new PublicPage();
 	$page_header_options = array(
 		'is_valid_page'    => $is_valid_page ?? false,
 		'title'            => $page->get('pag_title'),
 		'entity_type'      => 'page',
-		'entity_body_html' => $page->get_filled_content(),
+		'entity_body_html' => $page_tier_access['allowed'] ? $page->get_filled_content() : null,
 	);
 	$og_img = $page->get_picture_link('og_image') ?: $page->get_picture_link('hero');
 	if ($og_img) {
@@ -41,8 +43,6 @@
 		'alt_text' => $page->get('pag_title'),
 	]);
 
-	$session = SessionControl::get_instance();
-	$page_tier_access = $page->authenticate_tier($session);
 	if ($page_tier_access['allowed']) {
 		echo $page->get_filled_content();
 	} else {

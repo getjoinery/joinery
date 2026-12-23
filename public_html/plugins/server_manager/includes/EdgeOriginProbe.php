@@ -37,6 +37,7 @@
  * per-address limit (api_rate_limit_requests); RUNS_PER_HOUR keeps this far
  * under it, and a 429 is reported as the site's own limit, apart from errors.
  *
+ * @version 1.2 - an IPv6 address is put in brackets by IpAddress::inUrl(), the one rule for it
  * @version 1.1 - one DNS resolution per run; the verdict names an edge that challenged the probe (403/503
  *                through the edge and not direct); the header names what an agent-reported address allows
  * @version 1.0
@@ -257,7 +258,7 @@ class EdgeOriginProbe {
 			$opts[CURLOPT_HTTPHEADER] = array('Content-Type: application/json');
 		}
 		if ($path['kind'] === 'direct') {
-			$addr = IpAddress::family($path['address']) === 6 ? '[' . $path['address'] . ']' : $path['address'];
+			$addr = IpAddress::inUrl((string)$path['address']);
 			$opts[CURLOPT_RESOLVE]        = array($site['host'] . ':443:' . $addr);
 			$opts[CURLOPT_SSL_VERIFYPEER] = false;
 			$opts[CURLOPT_SSL_VERIFYHOST] = 0;

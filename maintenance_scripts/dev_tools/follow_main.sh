@@ -10,6 +10,10 @@
 #   2. Refuses, and says so, when the checkout has local edits or untracked files
 #      (someone edited the box), when main is not a fast-forward of HEAD, or while a
 #      publish is building (it reads this tree).
+#   2a. Adds the pull's new tables and columns before the fast-forward, from a copy of the
+#      new tree laid out in ~/.cache, the way a release's upgrade does
+#      (DeploymentHelper::schemaAhead()). The site answers requests throughout, and the new
+#      code's first ones find the columns they name. Failing costs only the head start.
 #   3. Fast-forwards to origin/main.
 #   3a. Holds the site's scheduled-task passes off from before the fast-forward until
 #      update_database has run (the hold a test takes, tests/lib/harness.php): a pass in
@@ -43,6 +47,8 @@
 # Cron (the account that owns the checkout, no sudo needed), with SITE the site's folder:
 #   * * * * * SITE/maintenance_scripts/dev_tools/follow_main.sh >> SITE/logs/follow_main.log 2>&1
 #
+# @version 1.12 - new tables and columns are added before the fast-forward: an agent's check-in between it and
+#               update_database failed on a column not there yet (mgn_agent_left_unasked, build, 12-20)
 # @version 1.11 - the checkout is the one this script sits in and the database is named after it: the path
 #               and database name of dev's site were written in, so no other box could run it
 # @version 1.10 - a scratch clone (FOLLOW_MAIN_REPO) no longer asks this box whether a publish is building, nor
@@ -257,6 +263,32 @@ hold_task_passes() {
     return 1
 }
 
+# Add what the pull declares and this site's database does not have, while the old
+# code still serves (step 2a). A scratch clone has only the stand-in its caller names.
+schema_ahead() {
+    git diff --name-only "$old" "$new" | grep -q -E "$DB_PATHS" || return 0
+    [ -z "${FOLLOW_MAIN_REPO:-}" ] || [ -n "${FOLLOW_MAIN_SCHEMA_AHEAD:-}" ] || return 0
+    local stage said
+    # One a killed run left behind (91 MB each).
+    find "${HOME}/.cache" -maxdepth 1 -type d -name 'follow_main.stage.??????' -mmin +60 -exec rm -rf {} + 2>/dev/null || true
+    stage="$(mktemp -d "${HOME}/.cache/follow_main.stage.XXXXXX")" || return 0
+    if git archive "$new" public_html | tar -x -C "$stage"; then
+        if [ -n "${FOLLOW_MAIN_SCHEMA_AHEAD:-}" ]; then
+            said="$("$FOLLOW_MAIN_SCHEMA_AHEAD" "$stage" 2>&1)"
+        else
+            said="$(cd "$REPO/public_html" && php -r '
+                require $argv[1] . "/public_html/includes/PathHelper.php";
+                $r = DeploymentHelper::schemaAhead($argv[2], $argv[1]);
+                echo $r["ok"] ? implode("; ", $r["changes"]) : "not added: " . $r["reason"];
+            ' "$REPO" "$stage" 2>&1 | tail -c 600)"
+        fi
+        [ -z "$said" ] || say "new tables and columns, before the pull: $said"
+    else
+        say "new tables and columns were not added before the pull: $(git rev-parse --short "$new") could not be laid out"
+    fi
+    rm -rf "${stage:?}"
+}
+
 if ! git fetch -q origin "$BRANCH" 2>/tmp/follow_main.fetch.$$; then
     say "fetch failed: $(tail -1 /tmp/follow_main.fetch.$$)"
     rm -f /tmp/follow_main.fetch.$$
@@ -307,6 +339,8 @@ if publish_building; then
 fi
 
 hold_task_passes || true
+schema_ahead
+publish_building && exit 0   # one that began while the passes were held and the columns added
 
 if ! git -c core.fileMode=false merge -q --ff-only "$new" 2>&1; then
     say "fast-forward to $(git rev-parse --short "$new") failed"

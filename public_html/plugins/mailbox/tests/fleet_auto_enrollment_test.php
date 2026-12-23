@@ -16,6 +16,7 @@
  *
  * Run: php tests/run.php db --filter=fleet_auto_enrollment
  *
+ * @version 1.5 - its rows are named by harness_fixture_name(), so another run leaves them alone while this one lives
  * @version 1.4 - a site key never reaches the tier slot; a record in the way is left for the buyer; a removed site's slot is released
  * @version 1.3 - a Starter site's inbound records: listed for the buyer on their own name, published on ours
  * @version 1.2 - applies() and seedNode() take the provision; a buyer's two Starter sites each get a key and a
@@ -143,7 +144,7 @@ require_once(PathHelper::getIncludePath('plugins/server_manager/data/management_
 // An unpaired node has no route, and no key is minted for it: the provision
 // re-asks every tick until the agent pairs, and a key per tick would churn.
 $unpaired = new ManagedNode(NULL);
-$unpaired->set('mgn_name', 'HarnessTest fleet unpaired');
+$unpaired->set('mgn_name', harness_fixture_name('fleet unpaired'));
 $unpaired->set('mgn_slug', 'harnesstest-fleet-unpaired-' . substr(md5(uniqid('', true)), 0, 6));
 $unpaired->set('mgn_host', '192.0.2.40');
 $unpaired->set('mgn_uptime_enabled', false);
@@ -162,7 +163,7 @@ check($after === $before, 'and mints no key for it');
 
 // A paired node reporting fleet_enroll gets one job carrying the three values.
 $paired = new ManagedNode(NULL);
-$paired->set('mgn_name', 'HarnessTest fleet paired');
+$paired->set('mgn_name', harness_fixture_name('fleet paired'));
 $paired->set('mgn_slug', 'harnesstest-fleet-paired-' . substr(md5(uniqid('', true)), 0, 6));
 $paired->set('mgn_host', '192.0.2.41');
 $paired->set('mgn_uptime_enabled', false);
@@ -248,7 +249,7 @@ require_once(PathHelper::getIncludePath('plugins/server_manager/data/hosted_tria
 $starter_buyer = make_user('FleetStarterBuyer');
 $mk_site_node = function (string $tag) {
 	$n = new ManagedNode(NULL);
-	$n->set('mgn_name', 'HarnessTest fleet ' . $tag);
+	$n->set('mgn_name', harness_fixture_name('fleet ' . $tag));
 	$n->set('mgn_slug', 'harnesstest-fleet-' . $tag . '-' . substr(md5(uniqid('', true)), 0, 6));
 	$n->set('mgn_host', '192.0.2.42');
 	$n->set('mgn_uptime_enabled', false);

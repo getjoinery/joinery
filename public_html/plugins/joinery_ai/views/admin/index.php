@@ -136,27 +136,14 @@ foreach ($recipes as $recipe) {
     } else {
         $sched_label = ucfirst($freq);
     }
-    if ($freq === 'weekly') {
+    // The day and time in the admin's timezone.
+    list($sched_day, $sched_time) = RecipeSchedule::localDayTime($recipe, $session->get_timezone());
+    if ($freq === 'weekly' && $sched_day !== null) {
         $days = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-        $dow = $recipe->get('rcp_schedule_day_of_week');
-        if ($dow !== null && $dow !== '') {
-            $sched_label .= ' ' . ($days[(int)$dow] ?? '?');
-        }
+        $sched_label .= ' ' . ($days[$sched_day] ?? '?');
     }
-    if (in_array($freq, ['daily', 'weekly'])) {
-        $time = $recipe->get('rcp_schedule_time');
-        if (is_object($time) && method_exists($time, 'format')) {
-            $time = $time->format('H:i:s');
-        }
-        if ($time) {
-            // Stored as UTC; convert to admin's timezone for display, using
-            // today's date as the DST-reference (matches save path).
-            $today = gmdate('Y-m-d');
-            $local = LibraryFunctions::convert_time(
-                $today . ' ' . $time, 'UTC', $session->get_timezone(), 'H:i'
-            );
-            $sched_label .= ' ' . $local;
-        }
+    if (in_array($freq, ['daily', 'weekly']) && $sched_time !== null) {
+        $sched_label .= ' ' . $sched_time;
     }
     $row[] = $sched_label;
 

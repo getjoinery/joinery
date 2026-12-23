@@ -95,6 +95,22 @@ check($row['verdict'] === 'amber' && $row['critical'] === array() && $row['kerne
 $row = FleetSecurityView::row(fs_machine(5, 'night', array_merge($clean_hr, array('security_pending' => fs_pending(array(fs_pkg('curl', false), fs_pkg('tar', false)))))), null, $NOW);
 check($row['verdict'] === 'amber' && $row['reasons'] === array('2 other fixes wait for the next run'), 'other fixes only: amber', json_encode($row));
 
+// Nothing waits, on package lists a mirror has not renewed: the count may be too low.
+$stale = function ($lists_at, $error = 'not every package list was refreshed: Failed to fetch http://mirror.example/InRelease') use ($clean_hr, $NOW) {
+	return FleetSecurityView::row(fs_machine(5, 'stale', array_merge($clean_hr, array('security_pending' =>
+		array('lists_at' => $lists_at, 'lists_error' => $error) + fs_pending(array())))), null, $NOW);
+};
+$row = $stale('2026-10-19T13:00:00Z');
+check($row['verdict'] === 'amber' && $row['reasons'] === array('its package lists have not all been refreshed for 3 days, so a newer fix may not show (not every package list was refreshed: Failed to fetch http://mirror.example/InRelease)')
+		&& $row['issues'][0]['kind'] === 'look' && $row['issues'][0]['text'] === 'its package lists have not all been refreshed for 3 days',
+	'no fix waiting, on lists three days old: amber, how old and what did not answer', json_encode($row));
+$row = $stale('2026-10-22T09:30:00Z');
+check($row['verdict'] === 'amber' && $row['issues'][0]['text'] === 'its package lists have not all been refreshed for 4 hours', '  four hours old: in hours', json_encode($row));
+check($stale('2026-10-22T12:40:00Z')['verdict'] === 'green', '  one refresh that failed, on lists an hour old: green');
+check($stale('')['issues'][0]['text'] === 'its package lists have never all been fetched', '  never fetched: said so');
+$sum = FleetSecurityView::summary(array($stale('2026-10-19T13:00:00Z')));
+check(strpos(json_encode($sum), 'have not all been refreshed for 3 days') !== false, '  and the page\'s one answer carries it', json_encode($sum));
+
 // Package fixes ahead of Ubuntu (specs/package_fixes_ahead_of_ubuntu.md WP6).
 $pfx = function (array $f) { return array_merge(array('source' => 'php8.5', 'version' => '8.5.4-0ubuntu1.5+joinery1', 'installed' => true,
 	'handed_back' => null, 'ubuntu_lacks' => null, 'ahead_of_build' => null, 'source_refused' => false), $f); };
@@ -251,7 +267,7 @@ section('Install security updates everywhere: one node at a time');
 function fs_node(array $fields = array()) {
 	$node = new ManagedNode(NULL);
 	$suffix = bin2hex(random_bytes(3));
-	$node->set('mgn_name', $fields['mgn_name'] ?? ('HarnessTest FS ' . $suffix));
+	$node->set('mgn_name', $fields['mgn_name'] ?? (harness_fixture_name('FS ' . $suffix)));
 	unset($fields['mgn_name']);
 	$node->set('mgn_slug', 'harnessfs-' . $suffix);
 	$node->set('mgn_host', '192.0.2.31');
@@ -295,18 +311,18 @@ function fs_run_cleanup() {
 // Leave nothing of a real run in the way of the test's own.
 check(FleetSecurityRun::running() === null, 'no fleet run is under way before the test (one would make start refuse)');
 
-$host_node = fs_node(array('mgn_name' => 'HarnessTest FS b host'));
-$m_node = fs_node(array('mgn_name' => 'HarnessTest FS a machine'));
-$c_node = fs_node(array('mgn_name' => 'HarnessTest FS a site', 'mgn_container_name' => 'fsa'));
-$old_agent = fs_node(array('mgn_name' => 'HarnessTest FS old agent', 'mgn_agent_primitives' => 'check_status,host_report'));
-$off = fs_node(array('mgn_name' => 'HarnessTest FS off', 'mgn_enabled' => false));
+$host_node = fs_node(array('mgn_name' => harness_fixture_name('FS b host')));
+$m_node = fs_node(array('mgn_name' => harness_fixture_name('FS a machine')));
+$c_node = fs_node(array('mgn_name' => harness_fixture_name('FS a site'), 'mgn_container_name' => 'fsa'));
+$old_agent = fs_node(array('mgn_name' => harness_fixture_name('FS old agent'), 'mgn_agent_primitives' => 'check_status,host_report'));
+$off = fs_node(array('mgn_name' => harness_fixture_name('FS off'), 'mgn_enabled' => false));
 $cands = array($c_node, $old_agent, $host_node, $off, $m_node);
 
 $plan = FleetSecurityRunner::plan($cands);
-check(array_map(function ($n) { return (string)$n->get('mgn_name'); }, $plan['nodes']) === array('HarnessTest FS a machine', 'HarnessTest FS b host', 'HarnessTest FS a site'),
+check(array_map(function ($n) { return (string)$n->get('mgn_name'); }, $plan['nodes']) === array(harness_fixture_name('FS a machine'), harness_fixture_name('FS b host'), harness_fixture_name('FS a site')),
 	'the plan: machines by name, then site containers', json_encode(array_map(function ($n) { return $n->get('mgn_name'); }, $plan['nodes'])));
 $lo = array_column($plan['left_out'], 'reason', 'name');
-check(count($lo) === 2 && $lo['HarnessTest FS off'] === 'switched off' && strpos($lo['HarnessTest FS old agent'], 'install_security_updates') !== false,
+check(count($lo) === 2 && $lo[harness_fixture_name('FS off')] === 'switched off' && strpos($lo[harness_fixture_name('FS old agent')], 'install_security_updates') !== false,
 	'left out by name: a node switched off, and one whose agent lacks the word', json_encode($lo));
 
 $run = FleetSecurityRunner::start(null, $cands);
@@ -353,7 +369,7 @@ FleetSecurityRunner::advance($run2);
 $run2->load();
 $s2 = $run2->steps();
 check((string)$run2->get('fsr_status') === FleetSecurityRun::STATUS_HALTED && $s2[0]['verdict'] === 'failed' && $s2[1]['verdict'] === 'skipped' && $s2[2]['verdict'] === 'skipped'
-		&& strpos((string)$run2->get('fsr_halt_reason'), 'HarnessTest FS a machine: its updater reported an error') === 0,
+		&& strpos((string)$run2->get('fsr_halt_reason'), harness_fixture_name('FS a machine') . ': its updater reported an error') === 0,
 	'a failed updater halts the run at that node; the rest are skipped', (string)$run2->get('fsr_halt_reason'));
 
 // A job the agent failed (no result) halts it too.
@@ -377,16 +393,16 @@ check((string)$run4->get('fsr_status') === FleetSecurityRun::STATUS_STOPPED && $
 check(FleetSecurityRun::running() === null, 'nothing is left running');
 
 // A site container whose host is replacing its containers (reviewer2 c).
-$rh_node = fs_node(array('mgn_name' => 'HarnessTest FS r host'));
+$rh_node = fs_node(array('mgn_name' => harness_fixture_name('FS r host')));
 $group = new ManagedHost(NULL);
 $group->set('mgh_slug', 'harnessfs-' . bin2hex(random_bytes(3)));
-$group->set('mgh_name', 'HarnessTest FS group');
+$group->set('mgh_name', harness_fixture_name('FS group'));
 $group->set('mgh_host', '192.0.2.32');
 $group->set('mgh_mgn_managed_node_id', (int)$rh_node->key);
 $group->save();
 $group->load();
 harness_register_row('mgh_managed_hosts', 'mgh_managed_host_id', $group->key);
-$rc_node = fs_node(array('mgn_name' => 'HarnessTest FS r site', 'mgn_container_name' => 'fsr', 'mgn_mgh_managed_host_id' => (int)$group->key));
+$rc_node = fs_node(array('mgn_name' => harness_fixture_name('FS r site'), 'mgn_container_name' => 'fsr', 'mgn_mgh_managed_host_id' => (int)$group->key));
 $host_report = function ($running, $replacing = false) use ($rh_node) {
 	$rh_node->set('mgn_last_host_report', array('site_refresh' => array('scheduled' => true, 'running' => $running, 'replaced' => array(), 'passed_over' => array(), 'holds' => array(), 'security_packages' => array()),
 		'containers' => array(array('name' => 'fsr', 'state' => 'running', 'replacing' => $replacing))));
@@ -395,7 +411,7 @@ $host_report = function ($running, $replacing = false) use ($rh_node) {
 $host_report(true);
 $plan = FleetSecurityRunner::plan(array($rh_node, $rc_node));
 $lo = array_column($plan['left_out'], 'reason', 'name');
-check(count($plan['nodes']) === 1 && strpos($lo['HarnessTest FS r site'] ?? '', 'its host is replacing its containers') === 0,
+check(count($plan['nodes']) === 1 && strpos($lo[harness_fixture_name('FS r site')] ?? '', 'its host is replacing its containers') === 0,
 	'a container whose host is replacing its containers is left out, saying why', json_encode($lo));
 $host_report(false);
 check(FleetSecurityRunner::host_replacing($rc_node) === null && FleetSecurityRunner::host_replacing($rh_node) === null,
@@ -416,17 +432,17 @@ check($s5[1]['verdict'] === 'skipped' && strpos($s5[1]['reason'], 'its container
 
 // Q7: a container host that replaces its site containers does so once, as its Refresh now,
 // in place of an install inside each container.
-$qh = fs_node(array('mgn_name' => 'HarnessTest FS q host', 'mgn_agent_primitives' => 'check_status,host_report,install_security_updates,refresh_site_containers'));
+$qh = fs_node(array('mgn_name' => harness_fixture_name('FS q host'), 'mgn_agent_primitives' => 'check_status,host_report,install_security_updates,refresh_site_containers'));
 $qgroup = new ManagedHost(NULL);
 $qgroup->set('mgh_slug', 'harnessfs-' . bin2hex(random_bytes(3)));
-$qgroup->set('mgh_name', 'HarnessTest FS q group');
+$qgroup->set('mgh_name', harness_fixture_name('FS q group'));
 $qgroup->set('mgh_host', '192.0.2.33');
 $qgroup->set('mgh_mgn_managed_node_id', (int)$qh->key);
 $qgroup->save();
 $qgroup->load();
 harness_register_row('mgh_managed_hosts', 'mgh_managed_host_id', $qgroup->key);
-$qa = fs_node(array('mgn_name' => 'HarnessTest FS q site a', 'mgn_container_name' => 'fsqa', 'mgn_mgh_managed_host_id' => (int)$qgroup->key));
-$qb = fs_node(array('mgn_name' => 'HarnessTest FS q site b', 'mgn_container_name' => 'fsqb', 'mgn_mgh_managed_host_id' => (int)$qgroup->key,
+$qa = fs_node(array('mgn_name' => harness_fixture_name('FS q site a'), 'mgn_container_name' => 'fsqa', 'mgn_mgh_managed_host_id' => (int)$qgroup->key));
+$qb = fs_node(array('mgn_name' => harness_fixture_name('FS q site b'), 'mgn_container_name' => 'fsqb', 'mgn_mgh_managed_host_id' => (int)$qgroup->key,
 	'mgn_agent_primitives' => 'check_status,host_report'));
 $q_report = function (array $sr) use ($qh) {
 	$qh->set('mgn_last_host_report', array('site_refresh' => array_merge(array('scheduled' => true, 'running' => false, 'check' => 'ok',
@@ -450,15 +466,15 @@ $q_cleanup = function () use ($qh) {
 $q_report(array());
 $plan = FleetSecurityRunner::plan(array($qb, $qh, $qa));
 check(array_map(function ($p) { return array((string)$p['node']->get('mgn_name'), $p['word'], $p['covers']); }, $plan['steps']) === array(
-		array('HarnessTest FS q host', 'install_security_updates', array()),
-		array('HarnessTest FS q host', 'refresh_site_containers', array('HarnessTest FS q site a', 'HarnessTest FS q site b')))
+		array(harness_fixture_name('FS q host'), 'install_security_updates', array()),
+		array(harness_fixture_name('FS q host'), 'refresh_site_containers', array(harness_fixture_name('FS q site a'), harness_fixture_name('FS q site b'))))
 		&& count($plan['nodes']) === 3 && $plan['left_out'] === array(),
 	'the plan: the host\'s own install, then one replacement of its site containers naming both; a container\'s own agent need not have the word',
 	json_encode(array_map(function ($p) { return array($p['node']->get('mgn_name'), $p['word'], $p['covers']); }, $plan['steps'])));
 $q_report(array('scheduled' => false));
 $plan = FleetSecurityRunner::plan(array($qh, $qa, $qb));
 check(array_column($plan['steps'], 'word') === array('install_security_updates', 'install_security_updates')
-		&& strpos(array_column($plan['left_out'], 'reason', 'name')['HarnessTest FS q site b'] ?? '', 'install_security_updates') !== false,
+		&& strpos(array_column($plan['left_out'], 'reason', 'name')[harness_fixture_name('FS q site b')] ?? '', 'install_security_updates') !== false,
 	'a host whose nightly refresh is off: its containers install in place, and one whose agent lacks the word is left out', json_encode($plan['left_out']));
 $q_report(array());
 
@@ -559,6 +575,18 @@ FleetSecurityRunner::advance($run7);
 $run7->load();
 check((string)$run7->get('fsr_status') === FleetSecurityRun::STATUS_HALTED && strpos($run7->steps()[0]['reason'], 'its site containers have not been replaced in') === 0,
 	'a replacement not seen to end within its run\'s own bounds halts the run', json_encode($run7->steps()[0]));
+
+// An install that could not refresh every package list, with nothing to install on the lists it had.
+$note = function (array $object) {
+	$job = new ManagementJob(NULL);
+	$job->set('mjb_status', 'completed');
+	$job->set('mjb_result', json_encode(array('read' => true) + $object));
+	return FleetSecurityRunner::verdict($job);
+};
+$v = $note(fs_object('nothing_to_install', 0, array('apt_update' => 'failed')));
+check($v['verdict'] === 'done' && $v['reason'] === 'not every package list could be refreshed, so a newer update may be missing',
+	'nothing to install, on lists that could not all be refreshed: passed, saying so', json_encode($v));
+check($note(fs_object('nothing_to_install'))['reason'] === '', '  on fresh lists: nothing to say');
 
 // What a host's ended run means.
 $sr_of = function (array $sr) {

@@ -14,9 +14,11 @@
  * to that account's address: consumer/provider SMTP rewrites the envelope sender
  * and From to the authenticated identity, so every message ships AS the connected
  * address (the accepted single-identity trade-off, §5). Account health is shared
- * with inbound — a send rejected for missing scope/auth flags iia_needs_reauth so
- * one Reconnect fixes both directions.
+ * with inbound — a sign-in the server refuses flags iia_needs_reauth so one
+ * Reconnect fixes both directions.
  *
+ * @version 1.2 - a send that fails hands the message back with the From it came with, so a fallback service sends it as
+ *   the site; only an answer that refuses the sign-in asks for a reconnect, never one that refuses the message
  * @version 1.1 - send() notes the connected path to MailSendOutcome (handed on to the account's own server)
  * @version 1.0
  */
@@ -98,10 +100,25 @@ class ConnectedMailboxProvider implements EmailServiceProvider {
 
         // Force From to the authenticated identity. Consumer/provider SMTP rewrites
         // it anyway; setting it explicitly keeps headers honest and avoids rejects.
+        // It stays after a send, which is counted under the domain it went out as;
+        // a message that was not sent goes back as it came, for the fallback service.
+        $from = $message->getFrom();
+        $from_name = $message->getFromName();
         $settings = Globalvars::get_instance();
-        $fromName = $message->getFromName() ?: $settings->get_setting('defaultemailname');
-        $message->from($account->get('iia_username'), $fromName);
+        $message->from($account->get('iia_username'), $from_name ?: $settings->get_setting('defaultemailname'));
+        $sent = false;
+        try {
+            $sent = self::sendAs($account, $message);
+        } finally {
+            if (!$sent) {
+                $message->from($from, $from_name);
+            }
+        }
+        return $sent;
+    }
 
+    /** Send a message that already carries the account's From. */
+    private static function sendAs(InboundImapAccount $account, EmailMessage $message): bool {
         // Proactive guard: never attempt a send we know is unauthorized.
         if (!$account->isSendAuthorized()) {
             error_log('[ConnectedMailboxProvider] Account #' . $account->key
@@ -129,7 +146,7 @@ class ConnectedMailboxProvider implements EmailServiceProvider {
             return true;
         }
 
-        self::classifyFailure($account, (string)$mailer->ErrorInfo);
+        self::classifyFailure($account, (string)$mailer->ErrorInfo, $mailer->signInRefusal());
         return false;
     }
 
@@ -178,31 +195,55 @@ class ConnectedMailboxProvider implements EmailServiceProvider {
     }
 
     /**
-     * Classify a send failure into the two actionable buckets the spec calls for
-     * (§4.1, §9). Auth/scope failures flag the shared account for Reconnect; rate-
-     * limit/quota failures record a visible status and a migration nudge. The
-     * error string comes from PHPMailer/the SMTP server — never a credential.
+     * Whether a failed send says the account's sign-in was refused: the one failure
+     * a reconnect mends, and the one that stops every later message.
+     *
+     * The server's answer to the sign-in decides when there is one: 535, 534, or
+     * the 334 that carries a token's refusal. A 4xx there is "try again later".
+     *
+     * Past the sign-in, only an answer that says the session is not signed in
+     * counts: 5.7.8, 5.7.9, 5.7.14, and Microsoft's 5.7.139 and 5.7.57 ("Client
+     * was not authenticated"). Every other 5.7 answer is about this message or
+     * its sender: 5.7.1 (refused as spam or by policy), 5.7.26, and Microsoft's
+     * 5.7.60 (may not send as this address), which an account that IS signed in
+     * gets, and gets again after a reconnect.
+     *
+     * @param string      $error           PHPMailer's ErrorInfo
+     * @param string|null $sign_in_refusal SmtpMailer::signInRefusal()
      */
-    private static function classifyFailure(InboundImapAccount $account, string $error): void {
-        $lc = strtolower($error);
+    public static function isSignInRefusal(string $error, ?string $sign_in_refusal): bool {
+        if ($sign_in_refusal !== null && preg_match('/^4/', $sign_in_refusal)) {
+            return false;
+        }
+        return ($sign_in_refusal !== null && preg_match('/^(?:334|53[45])/', $sign_in_refusal))
+            || stripos($error, 'could not authenticate') !== false
+            || preg_match('/(?<![0-9.])5\.7\.(?:8|9|14|57|139)(?![0-9])/', $sign_in_refusal . ' ' . $error);
+    }
 
-        $auth_markers = array('could not authenticate', 'authentication', '5.7.', 'invalid credentials',
-            'username and password', 'auth ', 'authenticationfailed');
-        foreach ($auth_markers as $marker) {
-            if (strpos($lc, $marker) !== false) {
-                if ($account->isOAuth()) {
-                    $account->markNeedsReauth();
-                }
-                error_log('[ConnectedMailboxProvider] Send authentication failed for account #' . $account->key
-                    . '. If this is a Microsoft 365 account, your tenant may block SMTP AUTH org-wide — '
-                    . 'use Mailgun/SES, or have your admin enable SMTP AUTH. Otherwise reconnect the account.');
-                return;
+    /**
+     * Classify a send failure into the two actionable buckets the spec calls for
+     * (§4.1, §9). A refused sign-in flags the shared account for Reconnect; rate-
+     * limit/quota failures record a visible status and a migration nudge. The
+     * strings come from PHPMailer/the SMTP server — never a credential.
+     */
+    private static function classifyFailure(InboundImapAccount $account, string $error, ?string $sign_in_refusal = null): void {
+        if (self::isSignInRefusal($error, $sign_in_refusal)) {
+            if ($account->isOAuth()) {
+                $account->markNeedsReauth();
             }
+            error_log('[ConnectedMailboxProvider] Send authentication failed for account #' . $account->key
+                . '. If this is a Microsoft 365 account, your tenant may block SMTP AUTH org-wide — '
+                . 'use Mailgun/SES, or have your admin enable SMTP AUTH. Otherwise reconnect the account.');
+            return;
         }
 
-        $rate_markers = array('rate', 'quota', 'too many', 'throttl', '4.7.', 'try again later', 'limit exceeded');
+        if ($sign_in_refusal !== null) {
+            $error .= ' ' . $sign_in_refusal;
+        }
+        $rate_markers = array('/\brate\b/i', '/quota/i', '/too many/i', '/throttl/i', '/(?<![0-9.])4\.7\./', '/try again later/i',
+            '/limit exceeded/i');
         foreach ($rate_markers as $marker) {
-            if (strpos($lc, $marker) !== false) {
+            if (preg_match($marker, $error)) {
                 $provider_label = $account->getPreset()['label'] ?? 'The connected account';
                 $account->recordStatus($provider_label . ' is rate-limiting send — consider a dedicated provider (Mailgun/SES).');
                 error_log('[ConnectedMailboxProvider] ' . $provider_label

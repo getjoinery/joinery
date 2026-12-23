@@ -7,6 +7,8 @@
  * with. The Connect card renders only for a bring-your-own-cloud site that is
  * still waiting for its account link; a hosted buyer connects nothing.
  *
+ * @version 2.40 - the stop question says when the bundle's subscription also pays for something else and so goes on
+ * @version 2.39 - a hosted site says its backups wait for the owner's recovery key; missing DNS records are said by what they stop; the lost-password note says the reset link needs the email records first
  * @version 2.38 - a DNS provider the buyer chose is not called the one their domain is at
  * @version 2.37 - a long site name wraps on a phone
  * @version 2.36 - a missing sending record says the site cannot send email until it is in place, not that mail lands in spam
@@ -221,6 +223,10 @@ echo $page->render_messages();
 				}
 				echo htmlspecialchars($mail_label); ?></dd>
 			<?php endif; ?>
+			<?php if ($site['backups_wait'] && $site['suspended'] === null && !$sms_shut): ?>
+			<dt>Backups</dt>
+			<dd>Waiting for you. They start once your recovery key is set up in your site's setup, and only you can do that.</dd>
+			<?php endif; ?>
 			<?php if ($site['suspended'] !== null): ?>
 			<dt>Suspended</dt>
 			<dd><?php echo htmlspecialchars($site['suspended']); ?> Reply to the email we sent if this is a mistake or once it is fixed.</dd>
@@ -307,10 +313,8 @@ echo $page->render_messages();
 		<section class="sms-dns">
 			<h3>Add your email and messaging records</h3>
 			<p>Add <?php echo count($site['mail_records']) === 1 ? 'this record' : 'these records'; ?> where your domain
-				is registered, in the same visit. Until they are in place,
-				<?php if (in_array(true, array_column($site['mail_records'], 'sends'), true)): ?>your site cannot send
-				any email,<?php endif; ?> email sent to your domain may not reach your site, and other Joinery sites
-				cannot reach yours directly.</p>
+				is registered, in the same visit. Until <?php echo count($site['mail_records']) === 1 ? 'it is' : 'they are'; ?> in place,
+				<?php echo htmlspecialchars(profile_sites_records_matter($site['mail_records'])); ?>.</p>
 			<?php foreach ($site['mail_records'] as $record): ?>
 			<dl class="sms-facts">
 				<dt>Type</dt><dd><?php echo htmlspecialchars($record['type']); ?></dd>
@@ -399,7 +403,8 @@ echo $page->render_messages();
 		<?php echo $availability_html; ?>
 		<?php endif; ?>
 
-		<?php if ($site['password_state'] === 'sealed' && ($site['dns_record'] !== null || !empty($site['dns_pending']))): ?>
+		<?php if ($sms_off): // nowhere to sign in while the site is switched off ?>
+		<?php elseif ($site['password_state'] === 'sealed' && ($site['dns_record'] !== null || !empty($site['dns_pending']))): ?>
 			<?php // Shown once: not offered while there is nowhere to sign in with it. ?>
 			<p class="sms-note">Your admin password is shown here, once, as soon as your domain points at
 				your site. Until then there is nowhere to sign in with it.</p>
@@ -413,7 +418,9 @@ echo $page->render_messages();
 				at first sign-in.</p>
 		<?php elseif ($site['password_state'] === 'revealed'): ?>
 			<p class="sms-note">Your admin password was shown once and we no longer have a copy. If you
-				lost it, use the Forgot password link on your own site.</p>
+				lost it, use the Forgot password link on your own site.<?php
+				if ($site['show_mail'] && in_array(true, array_column($site['mail_records'], 'sends'), true)): ?> That link comes by email, so it
+				needs the email records above in place first.<?php endif; ?></p>
 		<?php endif; ?>
 
 		<?php if ($site['removal'] !== ''): // letting go of a site on the buyer's own server ?>
@@ -534,7 +541,7 @@ echo $page->render_messages();
 			'hidden'  => array('action' => 'let_go_server', 'mgn_managed_node_id' => (int)$server['id']),
 			'confirm' => 'Stop our management of ' . $server['name'] . ' and remove it from this page? Your server keeps running and '
 				. 'nothing on it is changed.'
-				. ($server['bundle_cancels'] ? ' Its email and backups subscription is cancelled and runs to the end of the period you have paid for.' : '')
+				. rtrim(' ' . $server['bundle_words'])
 				. ' To have it managed again later, add it from this page.',
 			'class'   => 'btn btn-ghost btn-sm',
 		)); ?></p>

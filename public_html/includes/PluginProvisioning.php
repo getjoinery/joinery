@@ -23,6 +23,7 @@
  * (tasks/PluginHealthReport.php) and its result recorded, so a management
  * node reads it with the rest of the node's status. See recordFleetReport().
  *
+ * @version 1.10 - a probe of an IPv6 address connects
  * @version 1.9 - provisioners are contracts.provisioner entries; errorsFor() checks each check at activation; one written wrong shows as a failed check
  * @version 1.8 - the fleet report carries core's Composer check (composerCheck: the composerAutoLoad setting
  *                accepted, and ComposerValidator finding the loaded vendor tree whole), so a node carrying a
@@ -462,14 +463,14 @@ class PluginProvisioning {
 
         $errno  = 0;
         $errstr = '';
-        $conn = @fsockopen($resolved, $port, $errno, $errstr, self::PROBE_TIMEOUT);
+        $conn = @fsockopen(IpAddress::inUrl($resolved), $port, $errno, $errstr, self::PROBE_TIMEOUT);
         if ($conn) {
             fclose($conn);
             return ['state' => 'reachable', 'reason' => ''];
         }
 
         $why = trim($errstr) !== '' ? trim($errstr) : 'connection refused';
-        return ['state' => 'unmet', 'reason' => $why . " ({$resolved}:{$port})"];
+        return ['state' => 'unmet', 'reason' => $why . ' (' . IpAddress::inUrl($resolved) . ":{$port})"];
     }
 
     /**

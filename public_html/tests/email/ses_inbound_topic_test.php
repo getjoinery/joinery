@@ -19,6 +19,7 @@
  *
  * Run: php tests/run.php --filter=ses_inbound_topic
  *
+ * @version 1.1 - every recipient of a notification is handed over, with the notification's own id
  * @version 1.0
  */
 
@@ -56,7 +57,7 @@ function sit_envelope(string $topic, string $type = 'Notification', string $vers
 		$msg['Message'] = json_encode(array(
 			'content' => "From: a@sender.example\r\nTo: info@site.example\r\nSubject: hi\r\n\r\nbody\r\n",
 			'receipt' => array(
-				'recipients'   => array('Info@Site.Example'),
+				'recipients'   => array('Info@Site.Example', 'second@site.example'),
 				'dmarcVerdict' => array('status' => 'PASS'),
 			),
 		));
@@ -96,6 +97,11 @@ foreach (array('1', '2') as $v) {
 		'a notification from the configured topic is taken (signature version ' . $v . ')');
 }
 check(($out['auth']['dmarc'] ?? '') === 'pass', 'its provider verdicts ride along');
+check(($out['recipients'] ?? null) === array('info@site.example', 'second@site.example'),
+	'and every address Amazon took the message for is handed over', json_encode($out['recipients'] ?? null));
+$raw = sit_envelope(SIT_OURS);
+$id = json_decode($raw, true)['MessageId'];
+check((sit_inbound($raw)['delivery_id'] ?? '') === 'sns:' . $id, 'with the notification\'s id, which a retry repeats');
 
 harness_set_setting_mem('ses_inbound_topic_arn', '  ' . SIT_OURS . "\n");
 check(is_array(sit_inbound(sit_envelope(SIT_OURS))), 'space around the saved ARN is ignored');

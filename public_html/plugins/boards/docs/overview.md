@@ -63,7 +63,7 @@ Positions are fractions stored as `numeric(20,6)`. A drop between two neighbours
 
 ### Deletion
 
-- A board **soft-deletes** with all its cards stamped with one timestamp; `undelete()` brings back exactly the cards that delete took and leaves alone any deleted earlier.
+- A board **soft-deletes** with all its cards stamped with one timestamp; `undelete()` brings back the cards that delete took and leaves alone any deleted earlier. A card made from an email that has another live card stays deleted: an email has one live card.
 - **Permanent delete** removes every row under the board and the attachment Files and background image (`Board::permanent_delete()` collects the Files first, so it works whether the rows go through the deletion rules or the database's foreign keys).
 - Archive is the everyday undo for boards, lists and cards. Deleting a card needs a board admin.
 

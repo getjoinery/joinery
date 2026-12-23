@@ -17,6 +17,8 @@
  * read, so all blank-setting checks run before the setting is pointed at the
  * fixture product.
  *
+ * @version 1.3 - a refused product, or a refused donation, leaves the cart as it was
+ * @version 1.2 - buying the donation product with an amount typed adds one line
  * @version 1.1 - buyer_amount(): malformed amounts are refused, not guessed at
  * @version 1.0
  */
@@ -177,5 +179,129 @@ harness_defer(function () use ($other_id) {
 
 check($other->is_optional_donation() === false,
 	'a different product is unaffected by the configured donation id');
+
+// ---------------------------------------------------------------------------
+section('A donation is one line, whichever page it was typed on');
+// ---------------------------------------------------------------------------
+
+require_once(__DIR__ . '/../../../tests/lib/logic.php');
+harness_set_setting_mem('products_active', '1');
+harness_set_setting_mem(ODP_SETTING, (string)$product_id);
+$other_version = new ProductVersion(NULL);
+$other_version->set('prv_pro_product_id', $other_id);
+$other_version->set('prv_version_name', 'ODP other version');
+$other_version->set('prv_version_price', '8.00');
+$other_version->set('prv_status', 1);
+$other_version->set('prv_price_type', 'single');
+$other_version->save();
+$other_version->load();
+
+$cart = ShoppingCart::current();
+$bought = function ($id, $version_id, $amount) use ($cart) {
+	$cart->clear_cart();
+	$result = harness_call_logic('plugins/store/logic/product_logic.php', 'product_logic', array(
+		'product_id' => $id, 'product_version' => $version_id, 'user_price' => $amount,
+	), 'POST');
+	$lines = array();
+	foreach ($cart->items as $line) { $lines[] = array((int)$line[1]->key, number_format((float)$line[3], 2, '.', '')); }
+	$cart->clear_cart();
+	return array((string)$result->error . (string)($result->data['form_error'] ?? ''), $lines);
+};
+$got = $bought($product_id, $version->key, '30');
+check($got === array('', array(array($product_id, '30.00'))), 'the donation product bought with an amount is one line at that amount', json_encode($got));
+$got = $bought($product_id, $version->key, '');
+check($got === array('', array(array($product_id, '5.00'))), 'and one line at its own price with none', json_encode($got));
+$got = $bought($other_id, $other_version->key, '30');
+check($got === array('', array(array($product_id, '30.00'), array($other_id, '8.00'))), 'an amount typed beside another product is a line of its own', json_encode($got));
+$got = $bought($other_id, $other_version->key, '0.00');
+check($got === array('', array(array($other_id, '8.00'))), 'and 0.00 beside it is no donation', json_encode($got));
+
+// ---------------------------------------------------------------------------
+section('A refusal leaves the cart as the buyer had it');
+// ---------------------------------------------------------------------------
+
+/** A requirement that adds the donation product as its own line: once, or twice when the answer is "two". */
+class OdpCompanionRequirement extends AbstractProductRequirement {
+	public static $line = array();
+	public function extra_cart_lines($form_data, $product) {
+		return array_fill(0, ($form_data['odp_note'] ?? '') === 'two' ? 2 : 1, self::$line);
+	}
+	public function process($post_data, $product, $order_detail, $user) {
+		return array(array('odp_note' => (string)($post_data['odp_note'] ?? '')), array());
+	}
+}
+
+/** Send the product form without emptying the cart; returns array(what was refused, the cart's lines, the lines kept in the session). */
+$send = function (array $form) use ($cart, $other_id, $other_version) {
+	$result = harness_call_logic('plugins/store/logic/product_logic.php', 'product_logic',
+		$form + array('product_id' => $other_id, 'product_version' => $other_version->key), 'POST');
+	$lines = array();
+	foreach ($cart->items as $line) { $lines[] = array((int)$line[1]->key, number_format((float)$line[3], 2, '.', '')); }
+	$kept = array();
+	foreach ($_SESSION[ShoppingCart::SESSION_KEY]['items'] ?? array() as $line) { $kept[] = array((int)$line['product_id'], number_format((float)$line['price'], 2, '.', '')); }
+	return array((string)$result->error . (string)($result->data['form_error'] ?? ''), $lines, $kept);
+};
+$cart->clear_cart();
+$other->set('pro_max_purchase_count', 1);
+$other->save();
+$one_of_each = array(array($product_id, '30.00'), array($other_id, '8.00'));
+$got = $send(array('user_price' => '30'));
+check($got === array('', $one_of_each, $one_of_each), 'the last one left goes in with its donation', json_encode($got));
+$held = $_SESSION[ShoppingCart::SESSION_KEY];
+foreach (array('a second try', 'a third') as $try) {
+	$got = $send(array('user_price' => '30'));
+	check(strpos($got[0], 'left, already in your cart') !== false && $got[1] === $one_of_each && $_SESSION[ShoppingCart::SESSION_KEY] === $held,
+		"$try is refused, and adds no second donation", json_encode($got));
+}
+$cart->clear_cart();
+$other->set('pro_max_purchase_count', 0);
+$other->save();
+$product->set('pro_max_cart_count', 1);
+$product->save();
+$send(array('user_price' => '30'));
+$at = array_key_last($cart->items);
+$held = $_SESSION[ShoppingCart::SESSION_KEY];
+$got = $send(array('user_price' => '40', 'edit_item_index' => $at, 'odp_note' => 'edited'));
+check(strpos($got[0], 'more than 1 time') !== false && $got[1] === $one_of_each && $_SESSION[ShoppingCart::SESSION_KEY] === $held
+	&& ($cart->items[$at][2]['user_price'] ?? null) === '30', 'an edit whose donation is refused leaves the line as it was', json_encode(array($got, $cart->items[$at][2] ?? null)));
+
+// The donation product may be in the cart once, and a requirement of the other adds it.
+AbstractProductRequirement::register('OdpCompanionRequirement', __FILE__);
+OdpCompanionRequirement::$line = array('product_id' => $product_id, 'form_data' => array('product_version' => $version->key));
+$asks = new ProductRequirementInstance(NULL);
+$asks->set('pri_pro_product_id', $other_id);
+$asks->set('pri_class_name', 'OdpCompanionRequirement');
+$asks->save();
+harness_register_row('pri_product_requirement_instances', 'pri_product_requirement_instance_id', $asks->key);
+$cart->clear_cart();
+$cart->add_item($product, array('product_version' => $version->key));
+$held = $_SESSION[ShoppingCart::SESSION_KEY];
+$got = $send(array('odp_note' => 'one'));
+check(strpos($got[0], 'more than 1 time') !== false && $got[1] === array(array($product_id, '5.00')) && $_SESSION[ShoppingCart::SESSION_KEY] === $held,
+	'a product whose companion line is refused does not go in without it', json_encode($got));
+$cart->clear_cart();
+$got = $send(array('odp_note' => 'one'));
+$both = array(array($other_id, '8.00'), array($product_id, '5.00'));
+check($got === array('', $both, $both), 'it goes in with the line when there is room', json_encode($got));
+$held = $_SESSION[ShoppingCart::SESSION_KEY];
+$got = $send(array('odp_note' => 'two', 'edit_item_index' => array_key_first($cart->items)));
+check(strpos($got[0], 'more than 1 time') !== false && $got[1] === $both && $_SESSION[ShoppingCart::SESSION_KEY] === $held,
+	'an edit whose companion line is refused keeps the old answers, the old lines and their order', json_encode($got));
+
+$cart->clear_cart();
+$_SESSION[ShoppingCart::COUPON_PENDING_KEY] = 'ODPWAITING';
+$why = '';
+try {
+	$cart->all_or_nothing(function () use ($cart, $product, $version) {
+		$cart->add_item($product, array('product_version' => $version->key, 'user_price' => '5'));
+		$cart->coupon_codes[] = 'ODPWAITING';
+		unset($_SESSION[ShoppingCart::COUPON_PENDING_KEY]);
+		throw new ShoppingCartException('refused');
+	});
+} catch (ShoppingCartException $e) { $why = $e->getMessage(); }
+check($why === 'refused' && !$cart->items && !$cart->coupon_codes && $_SESSION[ShoppingCart::COUPON_PENDING_KEY] === 'ODPWAITING'
+	&& !$_SESSION[ShoppingCart::SESSION_KEY]['items'], 'a coupon it used waits again, and the refusal goes on', $why);
+unset($_SESSION[ShoppingCart::COUPON_PENDING_KEY]);
+$cart->clear_cart();
 
 harness_finish();

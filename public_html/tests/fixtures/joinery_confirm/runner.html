@@ -73,6 +73,12 @@
 	function submitted() { return JSON.stringify(window.__submitted); }
 	function reset() { window.__submitted = []; if (isOpen()) dialog().close(); }
 
+	// A message of two paragraphs is shown as two: innerText is what is drawn.
+	JoineryModal.confirm('First part.\n\nSecond part.', function () {});
+	report('a message keeps its line breaks', dialog().querySelector('.dialog-message').innerText.trim() === 'First part.\n\nSecond part.',
+		JSON.stringify(dialog().querySelector('.dialog-message').innerText));
+	reset();
+
 	try {
 		// 1. Button that submits a form by id.
 		reset(); click('b_by_id');

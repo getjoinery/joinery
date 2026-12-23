@@ -20,31 +20,35 @@
 		$public_menu = new PublicMenu(NULL);
 	}
 
+	$error = '';
 	if($_POST){
-		if(empty($_POST['pmu_link_choose']) && empty($_POST['pmu_link'])){
-			throw new SystemDisplayableError('You must either choose a page from the drop down or type in a link.');
-			exit();
+		$public_menu->set('pmu_name', trim($_POST['pmu_name'] ?? ''));
+		$public_menu->set('pmu_parent_menu_id', (int)($_POST['pmu_parent_menu_id'] ?? 0));
+		$public_menu->set('pmu_order', (int)($_POST['pmu_order'] ?? 0));
+
+		// A refused link comes back in the form as it was typed.
+		$public_menu->set('pmu_link', !empty($_POST['pmu_link_choose']) ? $_POST['pmu_link_choose'] : trim($_POST['pmu_link'] ?? ''));
+		if($public_menu->get('pmu_name') === ''){
+			$error = 'Enter a menu name.';
+		}
+		elseif($public_menu->get('pmu_link') === ''){
+			$error = 'Choose a page from the list, or type in a link.';
+		}
+		elseif(empty($_POST['pmu_link_choose'])){
+			try {
+				$public_menu->set('pmu_link', PublicMenu::clean_link($_POST['pmu_link']));
+			}
+			catch (PublicMenuException $e) {
+				$error = $e->getMessage();
+			}
 		}
 
-		if(!empty($_POST['pmu_link_choose'])){
-			$public_menu->set('pmu_link', $_POST['pmu_link_choose']);
+		if($error === ''){
+			$public_menu->prepare();
+			$public_menu->save();
+			LibraryFunctions::redirect('/admin/admin_public_menu');
+			return;
 		}
-		else{
-			$public_menu->set('pmu_link', preg_replace("/[^a-zA-Z0-9-\/]/", "", $_POST['pmu_link']));
-		}
-		$public_menu->set('pmu_parent_menu_id', (int)$_POST['pmu_parent_menu_id']);
-		$public_menu->set('pmu_order', (int)$_POST['pmu_order']);
-
-		$editable_fields = array('pmu_name');
-
-		foreach($editable_fields as $field) {
-			$public_menu->set($field, $_POST[$field]);
-		}
-
-		$public_menu->prepare();
-		$public_menu->save();
-		LibraryFunctions::redirect('/admin/admin_public_menu');
-		return;
 	}
 
 	$page = new AdminPage();
@@ -61,6 +65,10 @@
 
 	$pageoptions['title'] = "New Public Menu";
 	$page->begin_box($pageoptions);
+
+	if ($error !== '') {
+		echo '<div class="alert alert-danger" role="alert">' . htmlspecialchars($error) . '</div>';
+	}
 
 	// Editing an existing public menu
 	$formwriter = $page->getFormWriter('form1', [
@@ -83,6 +91,7 @@
 		$optionvals = array('' => '-- None --') + $link_choices;
 		$formwriter->dropinput("pmu_link_choose", "Link existing page", [
 			'options' => $optionvals,
+			'value' => $error !== '' ? ($_POST['pmu_link_choose'] ?? '') : '',
 			'visibility_rules' => [
 				'' => ['show' => ['pmu_link'], 'hide' => []],
 				'default' => ['show' => [], 'hide' => ['pmu_link']]
@@ -90,11 +99,8 @@
 		]);
 	}
 
-	$settings = Globalvars::get_instance();
-	$webDir = $settings->get_setting('webDir');
-
-	$formwriter->textinput('pmu_link', 'Or type in a link', [
-		'prepend' => $webDir,
+	$formwriter->textinput('pmu_link', $link_choices ? 'Or type in a link' : 'Link', [
+		'helptext' => 'A page on this site, such as /about, or a full address starting with https://.',
 		'validation' => false  // Disable auto-validation - handled server-side since this field is conditionally shown
 	]);
 

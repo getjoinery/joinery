@@ -12,7 +12,7 @@ The Event Manager plugin (`/plugins/event_manager/`) is the platform's event sub
 
 | Piece | Role |
 |-------|------|
-| `includes/fulfillment_providers/EventRegistrationFulfillment.php` | Fulfills event-registration products at charge time: creates the `EventRegistrant`, links it on the order item (`odi_evr_event_registrant_id`) |
+| `includes/fulfillment_providers/EventRegistrationFulfillment.php` | Fulfills event-registration products at charge time: creates the `EventRegistrant`, links it on the order item (`odi_evr_event_registrant_id`). Before the charge it refuses an event that is full, cancelled or deleted, counting the places other checkouts are paying for ([The last of a limited supply](../../store/docs/overview.md#the-last-of-a-limited-supply)); a purchase that leaves an event over its limit is reported to the operator. A registrant an admin adds is never refused for the limit |
 | `includes/access_gate_providers/EventRegistrationGate.php` | `event_registration` access gate: videos/files gated to an event's registrants |
 | `includes/recipient_group_providers/` | `event` and `event_waiting_list` bulk-email targeting providers |
 | `includes/calendar_item_sources/` | Feeds events into the core calendar |

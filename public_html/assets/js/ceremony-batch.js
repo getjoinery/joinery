@@ -24,10 +24,14 @@
  * Label templates take {remaining}, {done}, {total} and pluralize with
  * {s:total} (empty for 1, "s" otherwise).
  *
+ * {total} is the starting doneTotal plus what each pass converted, or, where
+ * the config names a totalKey, the total the server's answer carries under it.
+ *
  * A pass that converts NOTHING while work remains is the stuck signal — the one
  * failure mode that must never become an infinite loop. It stops and says what
  * is left.
  *
+ * @version 1.4 - totalKey: the total comes from the server's answer, for a pass that converts more kinds than it totals
  * @version 1.3 - each batch goes through joineryApi.post(), so a page left open past its session carries on
  * @version 1.2 - the usage example names a core action by its own name (drive_level_batch);
  *   plugin/action is a plugin's shape
@@ -103,7 +107,7 @@ window.JoineryCeremonyBatch = (function () {
 			window.joineryApi.post(config.action, config.payload || {}).then(function (d) {
 				var did = parseInt(d[doneKey], 10) || 0;
 				remaining = parseInt(d[remainingKey], 10) || 0;
-				total += did;
+				total = config.totalKey ? (parseInt(d[config.totalKey], 10) || 0) : total + did;
 				if (remaining > 0 && did === 0) {
 					// Nothing moved and work is left: looping again would just
 					// repeat the same failure forever.

@@ -22,6 +22,8 @@
  * what lets a switch-on undo exactly what this did and never an operator's own
  * deliberate off.
  *
+ * @version 1.5 - holds_any(), of_site(), kept_note(): whether a site has a backup stored at all; prune() clears the
+ *                newest-backup time with the bytes
  * @version 1.4 - a refused delete says the provider's reason: object lock names the date it holds the object until (F8)
  * @version 1.3 - prune() throws on a delete the provider refused, and retires a draining space only once its
  *                whole folder is empty
@@ -38,6 +40,29 @@ class NodeBackupShelf {
 
 	/** The marker of a switch-off because the Services subscription lapsed. */
 	const SUSPENDED_FOR_SERVICES = 'suspended_for_services';
+
+	/** Whether backup storage holds any backup of this node, as this management node last read it there. */
+	public static function holds_any($node): bool {
+		return trim((string)$node->get('mgn_backup_shelf_newest_time')) !== '';
+	}
+
+	/**
+	 * Whether a hosted site has a backup stored. Backups start only once its
+	 * owner has a recovery key, so a paid site may have none: nothing said to
+	 * its buyer or to staff may promise a backup without asking this.
+	 */
+	public static function of_site(CustomerCloudProvision $provision): bool {
+		$id = (int)$provision->get('cvp_mgn_managed_node_id');
+		return $id > 0 && ManagedNode::check_if_exists($id) && self::holds_any(new ManagedNode($id, TRUE));
+	}
+
+	/** For a person about to delete the site's server: until when its backups are kept, or that there are none. */
+	public static function kept_note(CustomerCloudProvision $provision, string $shelf_ends): string {
+		if (!self::of_site($provision)) {
+			return 'No backup of it is stored: what is on the server is the only copy.';
+		}
+		return $shelf_ends !== '' ? 'Their backups are kept until ' . $shelf_ends . '.' : 'Their backups are still stored.';
+	}
 
 	/** The bytes the node's backups occupy, as the retention pass last measured them. */
 	public static function bytes($node): int {
@@ -156,6 +181,7 @@ class NodeBackupShelf {
 			}
 		}
 		$node->set('mgn_backup_shelf_bytes', 0);
+		$node->set('mgn_backup_shelf_newest_time', null);
 		$node->set('mgn_backup_shelf_checked_time', gmdate('Y-m-d H:i:s'));
 		$node->save();
 		return $deleted;

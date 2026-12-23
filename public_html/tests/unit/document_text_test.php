@@ -515,4 +515,36 @@ check(strpos($sources['includes/DocumentText.php'], "JAIL_LAUNCHER = '/usr/local
 check(strpos($sources['includes/DocumentText.php'], 'JAIL_REQUIRED = false') !== false,
 	'a missing launcher is advisory in this release (the flip is one constant)');
 
+section('A class map removed as a read starts');
+if (!DocumentText::jailAvailable()) {
+	harness_skip('The launcher\'s own refusal', 'the parser jail is not installed here');
+} else {
+	// The real launcher's words for a file that is gone, and for another refusal.
+	$launch = function (string $grant): array {
+		$proc = proc_open(array(DocumentText::JAIL_LAUNCHER, '--timeout=5', '--read=' . $grant, '--', '/bin/true'),
+			array(array('file', '/dev/null', 'r'), array('file', '/dev/null', 'w'), array('pipe', 'w')), $pipes);
+		$said = (string)stream_get_contents($pipes[2]);
+		fclose($pipes[2]);
+		return array(proc_close($proc), $said);
+	};
+	list($exit, $said) = $launch('/nonexistent/cache/class_map.json');
+	check(DocumentText::classMapWentAway($exit, $said), 'the launcher refusing over a missing class map is known, and the read runs again', $exit . ' ' . trim($said));
+	list($exit, $said) = $launch('/nonexistent/cache/other.json');
+	check($exit === 125 && !DocumentText::classMapWentAway($exit, $said), 'a refusal over any other file is not', $exit . ' ' . trim($said));
+	check(!DocumentText::classMapWentAway(1, 'grant /x/class_map.json: no such file or directory'), 'nor the same words from a parser that ran');
+}
+
+section('What a child that never read its input leaves to run again');
+$pump = new ReflectionMethod('DocumentText', 'pump');
+$pumped = function (string $script, string $input) use ($pump): array {
+	$proc = proc_open(array('/bin/sh', '-c', $script), array(array('pipe', 'r'), array('pipe', 'w'), array('pipe', 'w')), $pipes);
+	$args = array($pipes, &$input, 0);
+	$out = $pump->invokeArgs(null, $args);
+	proc_close($proc);
+	return array(strlen($input), strlen($out['stdout']));
+};
+check($pumped('exit 125', str_repeat('x', 5000))[0] === 5000, 'a small input is still whole');
+check($pumped('exit 125', str_repeat('x', 3000000))[0] === 3000000, 'and so is a large one');
+check($pumped('cat', str_repeat('x', 3000000)) === array(0, 3000000), 'a large one that was read is let go, and its answer is whole');
+
 harness_finish();

@@ -60,7 +60,7 @@ $suffix = getmypid();
 $buyer = make_user('MdwBuyer');
 
 $node = new ManagedNode(NULL);
-$node->set('mgn_name', 'HarnessTest mdw-test-' . $suffix);
+$node->set('mgn_name', harness_fixture_name('mdw-test-' . $suffix));
 $node->set('mgn_slug', 'mdw-test-' . $suffix);
 $node->set('mgn_host', '198.51.100.30');
 $node->set('mgn_ssh_user', 'root');
@@ -527,6 +527,30 @@ $claimed->save();
 $watch = new MdwWatch(new MdwFakeRegistrar());
 check($watch->sweep() === 0, 'an order whose domain line produced a row is silent');
 check(count($watch->alerted) === 0, 'and nobody is emailed about it');
+
+section('An order held for a person is not reported');
+
+list($held_order, $held_line) = mdw_paid_domain_line($buyer, $domain_product);
+ProvisioningSetup::writeSetting('server_manager_domain_orphan_swept_id', (string)($held_line - 1));
+$held = new CustomerCloudProvision(NULL);
+$held->set('cvp_origin', 'buyer');
+$held->set('cvp_usr_user_id', (int)$buyer->key);
+$held->set('cvp_domain', 'mdw-held-' . $suffix . '.com');
+$held->set('cvp_slug', 'mdw-held-' . $suffix);
+$held->set('cvp_hosting_mode', 'operator');
+$held->set('cvp_buyer_email', 'mdw-held-' . $suffix . '@example.com');
+$held->set('cvp_domain_source', 'register');
+$held->set('cvp_external_order_item_id', $held_line);
+$held->set('cvp_status', 'held');
+$held->save();
+harness_register_row('cvp_customer_cloud_provisions', 'cvp_customer_cloud_provision_id', (int)$held->key);
+$watch = new MdwWatch(new MdwFakeRegistrar());
+check($watch->sweep() === 0 && $watch->alerted === array(), 'its row is filed when a person approves it', json_encode($watch->alerted));
+ProvisioningSetup::writeSetting('server_manager_domain_orphan_swept_id', (string)($held_line - 1));
+$held->set('cvp_status', 'failed');
+$held->save();
+$watch = new MdwWatch(new MdwFakeRegistrar());
+check($watch->sweep() === 1 && $watch->alerted[0]['order'] === $held_order, 'one no longer held, and still without a row, is');
 
 section('A line too young to have settled is left for the next tick');
 

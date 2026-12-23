@@ -16,6 +16,7 @@
  *
  * Rows go to the test database and are deleted.
  *
+ * @version 1.1 - its rows are named by harness_fixture_name(), so another run leaves them alone while this one lives
  * @version 1.0
  */
 
@@ -28,7 +29,7 @@ harness_test_mode();
 $suffix = substr(bin2hex(random_bytes(4)), 0, 8);
 $node = function (string $tag, ?int $host_id = null) use ($suffix) {
 	$n = new ManagedNode(NULL);
-	$n->set('mgn_name', 'HarnessTest never-do ' . $tag . ' ' . $suffix);
+	$n->set('mgn_name', harness_fixture_name('never-do ' . $tag . ' ' . $suffix));
 	$n->set('mgn_slug', 'nd-' . $tag . '-' . $suffix);
 	$n->set('mgn_host', '198.51.100.' . random_int(2, 250));
 	if ($host_id) { $n->set('mgn_mgh_managed_host_id', $host_id); }
@@ -50,7 +51,7 @@ $job = function ($n, string $type, int $ago) {
 
 $mh = new ManagedHost(NULL);
 $mh->set('mgh_slug', 'nd-host-' . $suffix);
-$mh->set('mgh_name', 'HarnessTest never-do host ' . $suffix);
+$mh->set('mgh_name', harness_fixture_name('never-do host ' . $suffix));
 $mh->set('mgh_host', '198.51.100.251');
 $mh->save();
 harness_register_row('mgh_managed_hosts', 'mgh_managed_host_id', (int)$mh->key);

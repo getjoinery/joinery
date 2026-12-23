@@ -76,6 +76,30 @@ $last = SiteBackupNotice::lastFinishedRun();
 check($last !== null && $last->get('bkh_outcome') === 'success', 'the newest run is the success');
 check(SiteBackupNotice::render() === '', 'and the notice is gone');
 
+section('A clean-up that has not finished for days is said once the backups are good');
+// Beside a scratch folder's backups, as a run leaves it (BackupCleanup::note()).
+BackupCleanup::$base_for_tests = harness_scratch_dir('site_notice');
+harness_defer(function () { BackupCleanup::$base_for_tests = null; });
+$site_dir = BackupProfile::output_dir('site', BackupCleanup::$base_for_tests);
+$manager_dir = BackupProfile::output_dir('manager', BackupCleanup::$base_for_tests);
+@mkdir($manager_dir, 0700, true);
+$night = function (string $dir, int $days_ago) { BackupCleanup::note($dir, array('old backups' => 'HTTP 403 <refused>'), time() - $days_ago * 86400); };
+$night($manager_dir, 3); $night($manager_dir, 0);
+check(SiteBackupNotice::render() === '', 'the management node\'s runs are not this site\'s own backup');
+$night($site_dir, 3); $night($site_dir, 1);
+check(SiteBackupNotice::render() === '', 'three nights are not news');
+$night($site_dir, 0);
+$html = SiteBackupNotice::render();
+check(strpos($html, 'alert-warning') !== false && strpos($html, 'works, but clearing away what is past its time does not finish') !== false,
+	'the fourth is a notice, and it says the backups work', strip_tags($html));
+check(strpos($html, 'old backups, since ' . gmdate('Y-m-d H:i', time() - 3 * 86400)) !== false && strpos($html, '(HTTP 403 &lt;refused&gt;)') !== false,
+	'which part, since when and why, escaped', $html);
+$row('failed', 'x', '2026-09-13 09:30:00');
+check(strpos(SiteBackupNotice::render(), 'alert-danger') !== false && strpos(SiteBackupNotice::render(), 'clearing away') === false, 'a failed backup is said instead');
+$row('success', 'Backed up site.tar', '2026-09-13 09:40:00');
+BackupCleanup::note($site_dir, array());
+check(SiteBackupNotice::render() === '', 'and a clean-up that finishes ends it');
+
 section('Wording, pure');
 check(SiteBackupNotice::forRun('success', 'x', '2026-01-01 00:00:00', 't') === '', 'success renders nothing');
 check(SiteBackupNotice::forRun('failed', '', '2026-01-01 00:00:00', '') !== '', 'a failure with no message still renders');

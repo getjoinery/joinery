@@ -23,28 +23,78 @@ class WebhookLog extends SystemBase {
 	);
 
 	/**
-	 * Check if an event has already been processed (idempotency check)
+	 * Has this event been handled already (idempotency check)? One whose
+	 * handling failed has not: its endpoint answered 500, so the provider
+	 * sends it again, and that run handles it.
 	 * @param string $event_id The provider's event ID
 	 * @return bool True if already processed
 	 */
 	public static function isDuplicate($event_id) {
 		if (!$event_id) return false;
-		$existing = self::GetByColumn('wbh_event_id', $event_id);
-		return ($existing && $existing->key);
+		return (new MultiWebhookLog(array('wbh_event_id' => $event_id, 'wbh_processed' => true)))->count_all() > 0;
+	}
+
+	/** The row of an earlier try at this event that failed, or null when there was none. */
+	public static function failedTry($event_id): ?WebhookLog {
+		if (!$event_id) return null;
+		return (new MultiWebhookLog(array('wbh_event_id' => $event_id, 'wbh_processed' => false),
+			array('wbh_webhook_log_id' => 'ASC')))->first();
 	}
 
 	/**
-	 * Log a webhook event
+	 * Events come in no fixed order: one can be handled hours after it was
+	 * made, late the first time or sent again after its handling failed. Has a
+	 * newer event of $types about the same thing been handled already? Then
+	 * what this one says is out of date, and acting on it would undo the newer
+	 * one (a paid invoice unpaid again).
+	 *
+	 * Newer is by the provider's own times ($when, and the 'event_time' each
+	 * endpoint keeps in the payload it logs). Where one of the two is not known
+	 * or both are the same second, an event sent again is older than whatever
+	 * arrived after its first try, and nothing more can be said.
+	 *
+	 * @param string   $event_id the provider's id of the event being handled
+	 * @param string   $about    the id of what it is about: a Stripe object's,
+	 *                           a PayPal resource's, an App Store original transaction's
+	 * @param string[] $types    the event types that overtake it, with any subtype
+	 * @param int|null $when     when the provider made this event (Unix seconds), null when it does not say
+	 */
+	public static function overtaken($event_id, string $about, array $types, ?int $when = null): bool {
+		if ($about === '' || !$types) {
+			return false;
+		}
+		$first = self::failedTry($event_id);
+		$q = DbConnector::get_instance()->get_db_link()->prepare(
+			"SELECT COUNT(*) FROM wbh_webhook_logs
+			  WHERE wbh_processed = TRUE
+			    AND (" . implode(' OR ', array_fill(0, count($types), "wbh_event_type = ? OR wbh_event_type LIKE ? || '.%'")) . ")
+			    AND ? IN (wbh_payload->>'id', wbh_payload#>>'{resource,id}', wbh_payload->>'originalTransactionId')
+			    AND CASE WHEN (wbh_payload->>'event_time')::bigint <> ?::bigint
+			             THEN (wbh_payload->>'event_time')::bigint > ?::bigint
+			             ELSE wbh_webhook_log_id > ?::bigint END");
+		$values = array();
+		foreach ($types as $type) {
+			array_push($values, $type, $type);
+		}
+		array_push($values, $about, $when, $when, $first ? (int)$first->key : null);
+		$q->execute($values);
+		return (int)$q->fetchColumn() > 0;
+	}
+
+	/**
+	 * Log a webhook event. One row an event: a second try at one that failed
+	 * writes its outcome on the row the first try left.
 	 * @param string $provider 'stripe' or 'paypal'
 	 * @param string $event_type The event type string
 	 * @param string|null $event_id The provider's unique event ID
-	 * @param mixed $payload The raw webhook payload (will be json_encoded if not string)
+	 * @param mixed $payload The raw webhook payload (will be json_encoded if not string), with the provider's own time
+	 *                       for the event under 'event_time' (Unix seconds) where it gives one: overtaken() reads it
 	 * @param bool $processed Whether the event was successfully processed
 	 * @param string|null $error_message Error message if processing failed
 	 * @return WebhookLog The created log entry
 	 */
 	public static function logEvent($provider, $event_type, $event_id = null, $payload = null, $processed = true, $error_message = null) {
-		$log = new WebhookLog(NULL);
+		$log = self::failedTry($event_id) ?: new WebhookLog(NULL);
 		$log->set('wbh_provider', $provider);
 		$log->set('wbh_event_type', $event_type);
 		$log->set('wbh_event_id', $event_id);
@@ -55,36 +105,6 @@ class WebhookLog extends SystemBase {
 		$log->set('wbh_error_message', $error_message);
 		$log->save();
 		return $log;
-	}
-
-	/**
-	 * Was this subscription's payment already reported as failed within the
-	 * lookback window? One failure email per subscription a day, however many
-	 * times the provider retries the charge; another buyer's failure never
-	 * counts. The event being handled is logged only after it is handled, so
-	 * any matching row is an earlier one.
-	 *
-	 * The subscription is read from the logged payload: a Stripe invoice's
-	 * 'subscription', a PayPal event's resource id.
-	 *
-	 * @param string $provider 'stripe' or 'paypal'
-	 * @param string $event_type The payment failure event type
-	 * @param string $subscription_id The provider's subscription id
-	 * @param int $hours Number of hours to look back (default 24)
-	 */
-	public static function hasRecentPaymentFailure($provider, $event_type, $subscription_id, $hours = 24) {
-		if (trim((string)$subscription_id) === '') {
-			return false;
-		}
-		$dblink = DbConnector::get_instance()->get_db_link();
-		$sql = "SELECT COUNT(*) AS cnt FROM wbh_webhook_logs
-				WHERE wbh_provider = ? AND wbh_event_type = ? AND wbh_processed = TRUE
-				AND wbh_create_time > NOW() - make_interval(hours => ?)
-				AND (wbh_payload->>'subscription' = ? OR wbh_payload#>>'{resource,id}' = ?)";
-		$q = $dblink->prepare($sql);
-		$q->execute([$provider, $event_type, (int)$hours, (string)$subscription_id, (string)$subscription_id]);
-		$row = $q->fetch(PDO::FETCH_ASSOC);
-		return ((int)$row['cnt'] > 0);
 	}
 }
 

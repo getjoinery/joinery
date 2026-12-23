@@ -76,7 +76,8 @@ function book_logic(array $input): LogicResult {
 		$name  = trim(LibraryFunctions::fetch_variable_local($input, 'invitee_name', '', '', '', 'safemode', NULL));
 		$email = trim(LibraryFunctions::fetch_variable_local($input, 'invitee_email', '', '', '', 'safemode', NULL));
 		$notes = trim(LibraryFunctions::fetch_variable_local($input, 'invitee_notes', '', '', '', 'safemode', NULL));
-		$invitee_tz = LibraryFunctions::fetch_variable_local($input, 'invitee_timezone', '', '', '', 'safemode', NULL);
+		// The browser's zone, by its current name; one nobody knows is as good as none sent.
+		$invitee_tz = LibraryFunctions::time_zone_name(LibraryFunctions::fetch_variable_local($input, 'invitee_timezone', '', '', '', 'safemode', NULL));
 		$page_vars['old'] = array('name' => $name, 'email' => $email, 'notes' => $notes);
 
 		if (!preg_match('/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/', $slot_start)) {
@@ -117,11 +118,7 @@ function book_logic(array $input): LogicResult {
 				$lock = $dblink->prepare('SELECT pg_advisory_xact_lock(?)');
 				$lock->execute([(int)$type->get('bty_usr_user_id')]);
 
-				$day = substr($slot_start, 0, 10);
-				$check = $provider->getAvailableSlots($type, $day . ' 00:00:00', $day . ' 23:59:59');
-				$open = false;
-				foreach ($check as $s) { if ($s['start'] === $slot_start) { $open = true; break; } }
-				if (!$open) {
+				if (!$type->offers($provider, $slot_start)) {
 					return null;
 				}
 
@@ -195,7 +192,7 @@ function book_logic(array $input): LogicResult {
 	return LogicResult::render($page_vars);
 }
 
-/** Persist intake survey answers (one per question) against the invitee user. */
+/** Keep the invitee's intake survey answers, one per question: booking again changes the ones already there. */
 function booking_save_survey_answers($survey_id, $user_id, $input) {
 	if (!$survey_id || !$user_id) { return; }
 	require_once(PathHelper::getIncludePath('data/survey_questions_class.php'));
@@ -210,15 +207,15 @@ function booking_save_survey_answers($survey_id, $user_id, $input) {
 		$key = 'question_' . $q->key;
 		if (!isset($input[$key]) || $input[$key] === '' || $input[$key] === array()) { continue; }
 		$answer = is_array($input[$key]) ? implode(',', $input[$key]) : $input[$key];
-		$sa = new SurveyAnswer(NULL);
-		$sa->set('sva_svy_survey_id', $survey_id);
-		$sa->set('sva_qst_question_id', $q->key);
-		$sa->set('sva_usr_user_id', $user_id);
-		$sa->set('sva_answer', $answer);
-		$sa->set('sva_create_time', 'now()');
 		// The invitee's intake answers, part of the booking book_logic() admitted;
 		// the invitee may be a visitor or matched by email, so not the session.
-		try { SystemBase::rule_checked_write(function () use ($sa) { $sa->save(); }); } catch (Exception $e) { error_log('booking survey answer failed: ' . $e->getMessage()); }
+		try {
+			SystemBase::rule_checked_write(function () use ($survey_id, $q, $user_id, $answer) {
+				SurveyAnswer::record($survey_id, $q->key, $user_id, $answer);
+			});
+		} catch (Exception $e) {
+			error_log('booking survey answer failed: ' . $e->getMessage());
+		}
 	}
 }
 

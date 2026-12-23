@@ -19,6 +19,7 @@
  *
  * Run: php tests/integration/cloud_storage_characterization_test.php
  *
+ * @version 3.3 - a file brought back replaces the one there whole
  * @version 3.2 - a push goes to a file store under its folder and the blob records the store and the key;
  *                a pull-back reads that key and forgets both (specs/storage_targets.md WP6)
  * @version 3.1 - a record with no bytes is parked with the reason; a failed push records why; health tells them apart
@@ -153,15 +154,20 @@ try {
 	// -------------------------------------------------------------------
 	$b4 = make_blob_row(['fbb_storage_driver' => 'cloud']);
 	$driver4 = new RecordingMockDriver();
-	$res4 = $pull_row->invoke(null, $profile, (int)$b4->key, $driver4);
-	$reloaded4 = new FileBlob($b4->key, true);
 	$local4 = $upload_dir . '/' . $b4->get('fbb_stored_name');
 	$temp_paths[] = $local4;
+	file_put_contents($local4, 'a local copy a backup waits for');
+	$there4 = fopen($local4, 'rb');
+	$res4 = $pull_row->invoke(null, $profile, (int)$b4->key, $driver4);
+	$reloaded4 = new FileBlob($b4->key, true);
 	ok('reverse: returns pulled', $res4 === 'pulled');
 	ok('reverse: row flipped to local', $reloaded4->get('fbb_storage_driver') === 'local');
 	ok('reverse: read from the key the row recorded', ($driver4->ops('get')[0]['key'] ?? '') === 'chartest/' . $b4->get('fbb_stored_name'));
 	ok('reverse: the row forgets the store and the key', $reloaded4->get('fbb_bkt_backup_target_id') === null && $reloaded4->get('fbb_remote_key') === null);
 	ok('reverse: bytes placed in the restricted dir', file_exists($local4));
+	ok('reverse: the copy that was there is replaced whole, never written over', stream_get_contents($there4) === 'a local copy a backup waits for'
+		&& file_get_contents($local4) !== 'a local copy a backup waits for' && !glob($local4 . '.*'));
+	fclose($there4);
 	$ops4 = array_map(fn($c) => $c['op'], $driver4->calls);
 	$first_get = array_search('get', $ops4, true);
 	$first_del = array_search('delete', $ops4, true);

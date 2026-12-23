@@ -9,7 +9,9 @@
 	$comment = new Comment($_REQUEST['cmt_comment_id'] ?? null, TRUE);
 	$comment->assert_found();
 
-	if(isset($_REQUEST['action']) && $_REQUEST['action'] == 'approve'){
+	// Actions are buttons (POST): a link is a GET any other site can make the browser follow.
+	$action = LibraryFunctions::isFormSubmission() ? (string)($_REQUEST['action'] ?? '') : '';
+	if($action == 'approve'){
 		$comment->set('cmt_is_approved', true);
 		$comment->assert_can_write($session);
 		$comment->save();
@@ -17,7 +19,7 @@
 		header("Location: /plugins/joinery_blog/admin/admin_comments");
 		exit();
 	}
-	else if(isset($_REQUEST['action']) && $_REQUEST['action'] == 'unapprove'){
+	else if($action == 'unapprove'){
 
 		$comment->set('cmt_is_approved', false);
 		$comment->assert_can_write($session);
@@ -26,14 +28,14 @@
 		header("Location: /plugins/joinery_blog/admin/admin_comments");
 		exit();
 	}
-	else if(isset($_REQUEST['action']) && $_REQUEST['action'] == 'delete'){
+	else if($action == 'delete'){
 		$comment->assert_can_write($session);
 		$comment->soft_delete();
 
 		header("Location: /plugins/joinery_blog/admin/admin_comments");
 		exit();
 	}
-	else if(isset($_REQUEST['action']) && $_REQUEST['action'] == 'undelete'){
+	else if($action == 'undelete'){
 		$comment->assert_can_write($session);
 		$comment->undelete();
 

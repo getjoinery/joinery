@@ -7,17 +7,19 @@ function admin_analytics_users_logic(array $input): LogicResult {
 
 	$session = SessionControl::get_instance();
 
-	$today = date("m-d-Y");
-	$startdate = LibraryFunctions::fetch_variable('startdate', date("m-d-Y", strtotime("-1 years")), 0, '');
-	$enddate = LibraryFunctions::fetch_variable('enddate', $today, 0, '');
+	$range = AnalyticsRollup::date_range(
+		LibraryFunctions::fetch_variable('startdate', '', 0, ''),
+		LibraryFunctions::fetch_variable('enddate', '', 0, ''),
+		'-1 years'
+	);
 	$mintotal = (int)LibraryFunctions::fetch_variable('mintotal', 2, 0, '');
-	$disabled = LibraryFunctions::fetch_variable("usr_is_disabled", 1, 0, '');
+	$usrdisabled = LibraryFunctions::fetch_variable("usr_is_disabled", 0, 0, '');
 
 	//Get Data
-	$sql_domains = "select substring(usr_email from '.*@(.*)') as edomain, count(*) as edomaincount from usr_users where usr_signup_date > :startdate and usr_signup_date < :enddate";
-	if (!$disabled)
+	$sql_domains = "select substring(usr_email from '.*@(.*)') as edomain, count(*) as edomaincount from usr_users where usr_signup_date >= :startdate and usr_signup_date <= :enddate";
+	if ($usrdisabled)
 	{
-		$sql_domains .= " and usr_is_disabled = :disabled";
+		$sql_domains .= " and usr_is_disabled IS FALSE";
 	}
 	$sql_domains .= " group by edomain order by edomaincount DESC";
 
@@ -26,12 +28,8 @@ function admin_analytics_users_logic(array $input): LogicResult {
 
 	try{
 		$q = $dblink->prepare($sql_domains);
-		$q->bindParam(':startdate', $startdate, PDO::PARAM_STR);
-		$q->bindParam(':enddate', $enddate, PDO::PARAM_STR);
-		if (!$disabled)
-		{
-			$q->bindParam(':disabled', $disabled, PDO::PARAM_INT);
-		}
+		$q->bindValue(':startdate', $range['from'], PDO::PARAM_STR);
+		$q->bindValue(':enddate', $range['to'], PDO::PARAM_STR);
 		$success = $q->execute();
 		$q->setFetchMode(PDO::FETCH_OBJ);
 	}
@@ -47,21 +45,17 @@ function admin_analytics_users_logic(array $input): LogicResult {
 		$domaincounts[$domain->edomain] = array('total' => $domain->edomaincount, 'vtotal' => 0);
 	}
 
-	$sql_verifieds = "select substring(usr_email from '.*@(.*)') as edomain, count(*) as edomaincount from usr_users where usr_signup_date > :startdate and usr_signup_date < :enddate and usr_email_is_verified is TRUE";
-	if (!$disabled)
+	$sql_verifieds = "select substring(usr_email from '.*@(.*)') as edomain, count(*) as edomaincount from usr_users where usr_signup_date >= :startdate and usr_signup_date <= :enddate and usr_email_is_verified is TRUE";
+	if ($usrdisabled)
 	{
-		$sql_verifieds .= " and usr_is_disabled = :disabled";
+		$sql_verifieds .= " and usr_is_disabled IS FALSE";
 	}
 	$sql_verifieds .= " group by edomain order by edomaincount DESC";
 
 	try{
 		$q = $dblink->prepare($sql_verifieds);
-		$q->bindParam(':startdate', $startdate, PDO::PARAM_STR);
-		$q->bindParam(':enddate', $enddate, PDO::PARAM_STR);
-		if (!$disabled)
-		{
-			$q->bindParam(':disabled', $disabled, PDO::PARAM_INT);
-		}
+		$q->bindValue(':startdate', $range['from'], PDO::PARAM_STR);
+		$q->bindValue(':enddate', $range['to'], PDO::PARAM_STR);
 		$success = $q->execute();
 		$q->setFetchMode(PDO::FETCH_OBJ);
 	}
@@ -80,10 +74,10 @@ function admin_analytics_users_logic(array $input): LogicResult {
 	// Return data for view
 	$result = new LogicResult();
 	$result->data = array(
-		'startdate' => $startdate,
-		'enddate' => $enddate,
+		'startdate' => $range['start'],
+		'enddate' => $range['end'],
 		'mintotal' => $mintotal,
-		'disabled' => $disabled,
+		'usrdisabled' => $usrdisabled,
 		'domaincounts' => $domaincounts,
 		'sql_domains' => $sql_domains,
 		'sql_verifieds' => $sql_verifieds,

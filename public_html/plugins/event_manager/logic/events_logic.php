@@ -28,6 +28,14 @@ require_once(PathHelper::getIncludePath('includes/LogicResult.php'));
 		$page_vars['events_label'] = 'Events';
 	}
 	
+	//GET ALL OF THE TYPES
+	$event_types = new MultiEventType();
+	$event_types->load();
+	$type_names = array();
+	foreach ($event_types as $event_type){
+		$type_names[$event_type->key] = $event_type->get('ety_name');
+	}
+
 	//SEE IF WE ARE ON A TAB
 	if(!isset($input['type']) || $input['type'] == 'future'){
 		//ASSUME WE'RE JUST LISTING FUTURE EVENTS
@@ -41,13 +49,15 @@ require_once(PathHelper::getIncludePath('includes/LogicResult.php'));
 		$searches['past'] = FALSE;
 		$searches['status'] = Event::STATUS_ACTIVE;
 		if($input['type']){
-			$searches['type'] = (int)$input['type'];
+			// A value that names no type finds no events; 0 is no type's id.
+			$is_type = is_scalar($input['type']) && isset($type_names[$input['type']]);
+			$searches['type'] = $is_type ? (int)$input['type'] : 0;
 		}
 		
 	}
 
-	// Expand recurring events for future/active listings; plain query for past
-	$use_recurring = (!isset($input['type']) || $input['type'] == 'future');
+	// Expand recurring events on every tab of coming events; plain query for past
+	$use_recurring = (($input['type'] ?? '') != 'past');
 	if ($use_recurring) {
 		$all_events = MultiEvent::getWithRepeatingEvents($searches, null, $numperpage);
 	} else {
@@ -67,13 +77,10 @@ require_once(PathHelper::getIncludePath('includes/LogicResult.php'));
 	$page_vars['numeventsrecords'] = $numeventsrecords;	
 	
 	
-	//GET ALL OF THE TYPES
-	$event_types = new MultiEventType();
-	$event_types->load();	
 	//BUILD THE TAB MENU
 	$tab_menus = array ('future' => 'Future '.$page_vars['events_label']);
-	foreach ($event_types as $event_type){
-		$tab_menus[$event_type->key] = $event_type->get('ety_name');
+	foreach ($type_names as $type_id => $type_name){
+		$tab_menus[$type_id] = $type_name;
 	}
 	$tab_menus['past'] = 'Past '.$page_vars['events_label'];
 

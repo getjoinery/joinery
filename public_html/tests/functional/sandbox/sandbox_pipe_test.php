@@ -365,7 +365,7 @@ try {
 		$f = sandbox_fixture_plugin($manifest + array(), array('name' => $fence_name, 'files' => array('plugin.php' => $plugin_php, 'data/notes_class.php' => $note_file),
 			'keep_folder' => !$user_ready));
 		if (!$user_ready) {
-			harness_skip('The fenced call', 'jpx-' . $fence_name . ' is not made yet; the root step makes it within a minute of this folder, which is left in place. Run again then.');
+			harness_skip('The fenced call', 'jpx-' . $fence_name . ' is not made yet; the root step makes it within a minute of this folder, and this run waits for it as it ends. Run again then.');
 		} else {
 			$pm->install($fence_name, false);
 			$fence_admin = sandbox_approve($fence_name);

@@ -31,6 +31,7 @@
  *
  * Run: php plugins/server_manager/tests/agent_case_intake_test.php
  *
+ * @version 1.5 - its rows are named by harness_fixture_name(), so another run leaves them alone while this one lives
  * @version 1.4 - the fleet banners (failed units, failing recipes, failed backups) are gone: those conditions
  *                are incidents, tested in incident_sources (incident_triage.md WP3)
  * @version 1.3 - the incident pages (IncidentViews) and the incident line replace the case card and the
@@ -57,7 +58,7 @@ if (session_status() === PHP_SESSION_NONE) {
 section('The table is here and a case round-trips');
 
 $node = new ManagedNode(NULL);
-$node->set('mgn_name', 'HarnessTest case intake');
+$node->set('mgn_name', harness_fixture_name('case intake'));
 $node->set('mgn_slug', 'harnesstest-case-' . bin2hex(random_bytes(3)));
 $node->set('mgn_host', '192.0.2.41');
 $node->set('mgn_ssh_user', 'root');

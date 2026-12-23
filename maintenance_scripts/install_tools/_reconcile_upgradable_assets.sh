@@ -18,6 +18,10 @@
 # thm_receives_upgrades). Preserved-on-deploy items aren't on the upgrade
 # server and must be brought over by whoever did the clone.
 #
+# A row that says uninstalled is not fetched: an admin took that plugin or
+# theme off, and its files are gone or root's to remove. Every other status
+# (active, inactive, installed, error, stale, or none) means it belongs here.
+#
 # On a FRESH install (no clone), the fresh SQL dump has no extension rows
 # beyond the joinery-system theme row, so this script does nothing — by
 # design. Keep that behavior: fresh installs get their system theme baked in
@@ -95,10 +99,10 @@ sync_items() {
 }
 
 sync_items "plugin" "${PUBLIC_HTML}/plugins" \
-    "SELECT plg_name FROM plg_plugins WHERE plg_receives_upgrades = true"
+    "SELECT plg_name FROM plg_plugins WHERE plg_receives_upgrades = true AND plg_status IS DISTINCT FROM 'uninstalled'"
 
 sync_items "theme"  "${PUBLIC_HTML}/theme" \
-    "SELECT thm_name FROM thm_themes WHERE thm_receives_upgrades = true"
+    "SELECT thm_name FROM thm_themes WHERE thm_receives_upgrades = true AND thm_status IS DISTINCT FROM 'uninstalled'"
 
 echo "[sync] Upgradable asset sync complete"
 exit 0

@@ -18,13 +18,17 @@
  * lets the account holder see the site on their Connected sites page and the
  * operator grant it a date before the site has enrolled anything.
  *
- * Disconnect is the account holder's cut-off: the key is deactivated first —
- * from that moment the site can do nothing over it — then every service the
- * site holds is released through the same path the reconcile uses. A
- * provider refusal on one release is surfaced after the others have run; it
- * never leaves the key live. A site someone was tricked into approving keeps
+ * Disconnect is the account holder's cut-off. The subscription that pays for
+ * the site's services is cancelled to the end of its paid period first
+ * (SiteRemoval::cancel_bundle): a cancel the payment provider refuses stops
+ * nothing, so nobody goes on paying for services that were taken away. Then the
+ * key is deactivated — from that moment the site can do nothing over it — and
+ * every service the site holds is released through the same path the reconcile
+ * uses. A provider refusal on one release is surfaced after the others have
+ * run; it never leaves the key live. A site someone was tricked into approving keeps
  * a key only until its owner finds this page.
  *
+ * @version 1.4 - disconnect cancels the subscription that pays for the site's services, first: it went on charging
  * @version 1.3 - sitesFor names each site's row_id, the row a purchase for the site names
  * @version 1.2 - a node-linked row (a site moved off Managed) is not a connection: sitesFor marks it, disconnect leaves it
  * @version 1.1 - disconnect cuts the key before it releases the services
@@ -94,23 +98,32 @@ class ServicesConnect {
 	}
 
 	/**
-	 * Cut a site off: deactivate its key, then release every service it
-	 * holds. Every row is tried; the first provider refusal is thrown once
-	 * the rest have run, with the key already off.
+	 * Cut a site off: cancel the subscription paying for its services, then
+	 * deactivate its key, then release every service it holds. A cancel that is
+	 * refused throws with nothing stopped. Every row is tried; the first
+	 * provider refusal is thrown once the rest have run, with the key already
+	 * off.
+	 *
+	 * @param ?callable $cancel cancels an OrderItem's subscription at its provider, for tests
+	 * @return array{released: int, bundle_words: string} what was released, and what happens to the subscription
 	 */
-	public static function disconnect(int $user_id, string $host, ?Smtp2GoClient $client = null): int {
+	public static function disconnect(int $user_id, string $host, ?Smtp2GoClient $client = null, ?callable $cancel = null): array {
 		$host = JoineryServices::cleanHost($host);
-		$rows = ServiceTenant::forHost($user_id, $host);
-		if (!$rows) {
+		if (!ServiceTenant::forHost($user_id, $host)) {
 			throw new ServicesConnectException('No site by that name is connected to this account.');
 		}
-		// A site moved off Managed holds node-linked rows with no key. They are
-		// not a connection, and one Disconnect would close its mail: the
-		// customer leaves our mail through their own wizard, then the
-		// operator releases the row.
-		$rows = array_values(array_filter($rows, function ($row) { return !$row->is_node_linked(); }));
+		$rows = self::connectedRows($user_id, $host);
 		if (!$rows) {
 			throw new ServicesConnectException('That site moved from Managed hosting and is not a connection to disconnect.');
+		}
+		$bundle_words = self::bundleWords($user_id, $host);
+		foreach (self::payingLines($rows) as $line_id => $row_ids) {
+			try {
+				SiteRemoval::cancel_bundle($line_id, $row_ids, $cancel);
+			} catch (\Throwable $e) {
+				throw new ServicesConnectException('Its subscription could not be cancelled, so nothing was stopped and the site is still connected. '
+					. $e->getMessage());
+			}
 		}
 		$keys = array();
 		foreach ($rows as $row) {
@@ -133,7 +146,44 @@ class ServicesConnect {
 		if ($failed !== null) {
 			throw $failed;
 		}
-		return count($rows);
+		return array('released' => count($rows), 'bundle_words' => $bundle_words);
+	}
+
+	/**
+	 * What a Disconnect does to the subscription paying for this site's
+	 * services, as a sentence; '' when none is running.
+	 */
+	public static function bundleWords(int $user_id, string $host): string {
+		$words = array();
+		foreach (self::payingLines(self::connectedRows($user_id, $host)) as $line_id => $row_ids) {
+			$words[] = SiteRemoval::bundle_words($line_id, $row_ids);
+		}
+		return implode(' ', array_unique(array_filter($words)));
+	}
+
+	/**
+	 * The site's rows a Disconnect releases. A site moved off Managed holds
+	 * node-linked rows with no key. They are not a connection, and one
+	 * Disconnect would close its mail: the customer leaves our mail through
+	 * their own wizard, then the operator releases the row.
+	 *
+	 * @return ServiceTenant[]
+	 */
+	private static function connectedRows(int $user_id, string $host): array {
+		return array_values(array_filter(ServiceTenant::forHost($user_id, $host),
+			function ($row) { return !$row->is_node_linked(); }));
+	}
+
+	/** The order lines that pay for these rows: line id => the ids of the rows it pays for here. */
+	private static function payingLines(array $rows): array {
+		$lines = array();
+		foreach ($rows as $row) {
+			$line_id = (int)$row->get('svt_odi_order_item_id');
+			if ($line_id > 0) {
+				$lines[$line_id][] = (int)$row->key;
+			}
+		}
+		return $lines;
 	}
 
 	/**

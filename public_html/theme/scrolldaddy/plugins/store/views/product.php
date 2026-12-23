@@ -44,7 +44,15 @@ Career Area
                             </div>
                         </div>
                         <div class="job-description mb-40">
-                            <?php echo $product->get('pro_description'); ?>
+                            <?php
+                            $tier_access = $page_vars['tier_access'];
+                            if ($tier_access['allowed']) {
+                                echo $product->get('pro_description');
+                            } else {
+                                require_once(PathHelper::getIncludePath('includes/tier_gate_prompt.php'));
+                                render_tier_gate_prompt($tier_access, ['preview_html' => get_tier_gate_preview_html($product->get('pro_description'))]);
+                            }
+                            ?>
 
                         </div>
                        
@@ -75,7 +83,7 @@ Career Area
 						. '<a href="/profile#orders">purchases</a>.</p>';
 				}
 					//DO NOT DISPLAY THE PRODUCT IF IT IS SOLD OUT 
-				else if(!$product->is_sold_out()){
+				else if(!$product->is_sold_out() && $tier_access['allowed']){
 					$product_url = $product->get_url();
 					$formwriter = $page->getFormWriter('product_form', ['action' => $product_url, 'method' => 'POST']);
 					echo $formwriter->begin_form();

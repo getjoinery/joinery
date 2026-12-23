@@ -22,9 +22,14 @@
  *  - reply marks: a sent reply marks its original \Answered
  *  - a program's draft APPENDed to Drafts becomes a Joinery draft (attachments
  *    and all), found again by its Message-ID, and EXPUNGE deletes it
+ *  - a name written encoded may hold a comma, a semicolon or a bracket, in From,
+ *    To, Cc, Reply-To and a draft's recipients
+ *  - a plain-text draft opens in the web reader with its text, and one over the
+ *    size limit is refused with no row left behind
  *
  * Run: php plugins/mail_apps/tests/mail_apps_send_test.php
  *
+ * @version 1.2 - encoded names with a comma, plain drafts opened, a draft over the limit
  * @version 1.1 - APPEND answers its number (APPENDUID) for Sent and Drafts
  */
 require_once(__DIR__ . '/../../../tests/lib/harness.php');
@@ -211,6 +216,32 @@ $r = $submit($compose('<' . $address . '>', '<bad-' . bin2hex(random_bytes(3)) .
 check($r->error && ($r->data['smtp_code'] ?? '') === '554 5.6.0' && strpos($r->error, 'quoted local') !== false,
 	'Refused 554, naming the address, rather than sent to the rest', json_encode($r->data) . ' ' . $r->error);
 
+section('A name written encoded may hold a comma, a semicolon or a bracket');
+$enc = function (string $name) { return '=?UTF-8?B?' . base64_encode($name) . '?='; };
+$named = str_replace(array('To: "Alice A" <alice@example.org>', 'Cc: carol@example.org'),
+	array('To: ' . $enc('Müller, Jörg') . ' <joerg@example.org>, Team: ' . $enc('Vertrieb; Süd') . ' <sued@example.org>;',
+		'Cc: ' . $enc('Åsa <Sales>') . ' <asa@example.org>'),
+	$compose($enc('Wrïter, W') . ' <' . $address . '>', '<named-' . bin2hex(random_bytes(4)) . '@' . $domain_name . '>',
+		array('Reply-To' => $enc('Désk, Front') . ' <desk@example.org>')));
+$people = array('joerg@example.org', 'sued@example.org', 'asa@example.org');
+$r = $submit($named, $people);
+check(!$r->error, 'The message is taken', json_encode($r->data) . ' ' . $r->error);
+$track((int)$db->query("SELECT iem_inbound_email_message_id FROM iem_inbound_email_messages
+	WHERE iem_message_id_header = " . $db->quote($r->data['message_id'] ?? '') . " AND iem_direction = 'outbound'")->fetchColumn());
+$named_sent = null;
+$why = '';
+try { $named_sent = $carry->invoke($sender, $named, $people, $alias, $address); } catch (MailboxSenderException $e) { $why = $e->getMessage(); }
+check($named_sent !== null && array_column($named_sent['to'], 'name', 'email') === array('joerg@example.org' => 'Müller, Jörg', 'sued@example.org' => 'Vertrieb; Süd'),
+	'To names two people, each whole', $why . json_encode($named_sent['to'] ?? null, JSON_UNESCAPED_UNICODE));
+check($named_sent !== null && array_column($named_sent['cc'], 'email') === array('asa@example.org') && !$named_sent['bcc'], 'Cc one, and nobody turns Bcc',
+	json_encode($named_sent['cc'] ?? null, JSON_UNESCAPED_UNICODE));
+check($named_sent !== null && $named_sent['email']->getFromName() === 'Wrïter, W' && $named_sent['email']->getReplyTo() === 'desk@example.org',
+	'From keeps its name, Reply-To its address');
+$r = $submit(str_replace('To: "Alice A" <alice@example.org>', 'To: Bob, alice@example.org',
+	$compose('<' . $address . '>', '<bob-' . bin2hex(random_bytes(4)) . '@' . $domain_name . '>')), array('alice@example.org'));
+check($r->error && ($r->data['smtp_code'] ?? '') === '554 5.6.0' && strpos($r->error, 'Bob') !== false,
+	'A recipient that is no address is still refused by name', json_encode($r->data) . ' ' . $r->error);
+
 section('An attached message\'s body is never the outer message\'s');
 $inner = "From: <x@example.org>\r\nSubject: Inner\r\nMIME-Version: 1.0\r\nContent-Type: multipart/alternative; boundary=\"in\"\r\n\r\n"
 	. "--in\r\nContent-Type: text/plain\r\n\r\ninner plain\r\n--in\r\nContent-Type: text/html\r\n\r\n<p>inner html</p>\r\n--in--\r\n";
@@ -255,5 +286,45 @@ MailAppMutations::store($ctx, $drafts, array($draft_uid), 'add', array('\\Delete
 MailAppMutations::expunge($ctx, $drafts);
 check(!$db->query("SELECT 1 FROM iem_inbound_email_messages WHERE iem_inbound_email_message_id = " . (int)$draft_id)->fetchColumn(),
 	'EXPUNGE in Drafts deletes the draft');
+
+section('A program\'s plain draft opens with its text');
+$append_draft = function (string $raw) use ($ctx, $drafts, $track) {
+	$before = mafx_live($ctx, $drafts['key']);
+	MailAppMutations::append($ctx, $drafts, $raw, array('\\Draft', '\\Seen'), null);
+	$new = array_diff_key(mafx_live($ctx, $drafts['key']), $before);
+	$id = $new ? intval(reset($new)) : 0;
+	$track($id);
+	return $id;
+};
+$plain_id = $append_draft("From: <$address>\r\nTo: " . $enc('Müller, Jörg') . " <joerg@example.org>, bob\r\nCc: carol@example.org\r\nSubject: Plain\r\n"
+	. "Message-ID: <plain-" . bin2hex(random_bytes(4)) . "@$domain_name>\r\nIn-Reply-To: $original_mid\r\nMIME-Version: 1.0\r\n"
+	. "Content-Type: text/plain; charset=UTF-8\r\n\r\nDear Jörg,\r\n2 < 3 & \"so on\"\r\n> Can you reply?\r\n");
+$opened = (new MailboxDrafts($ctx->viewer))->getDraft($plain_id);
+check(str_replace(array("\r", "\n"), '', (string)($opened['body_html'] ?? '')) === 'Dear Jörg,<br />2 &lt; 3 &amp; &quot;so on&quot;<br />&gt; Can you reply?',
+	'Every line of it, as text', json_encode($opened['body_html'] ?? null, JSON_UNESCAPED_UNICODE));
+check(($opened['quote'] ?? '') === 'in_body', 'And no second quote is put under the one the program wrote');
+check(($opened['to'] ?? '') === '"Müller, Jörg" <joerg@example.org>, bob' && ($opened['cc'] ?? '') === 'carol@example.org',
+	'Its recipients are whole, a half-typed one as typed', json_encode(array($opened['to'] ?? null, $opened['cc'] ?? null), JSON_UNESCAPED_UNICODE));
+
+section('A draft over the size limit is refused, and nothing is saved');
+$rows = function () use ($db, $alias) {
+	return (int)$db->query("SELECT COUNT(*) FROM iem_inbound_email_messages WHERE iem_iea_inbound_email_alias_id = " . intval($alias->key) . " AND iem_direction = 'draft'")->fetchColumn();
+};
+$held = $rows();
+$refusal = '';
+try {
+	$append_draft("From: <$address>\r\nTo: bob@example.org\r\nSubject: Too big\r\nMessage-ID: <big-" . bin2hex(random_bytes(4)) . "@$domain_name>\r\n"
+		. "MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"b1\"\r\n\r\n--b1\r\nContent-Type: text/plain\r\n\r\nsee attached\r\n"
+		. "--b1\r\nContent-Type: application/octet-stream; name=\"big.bin\"\r\nContent-Disposition: attachment; filename=\"big.bin\"\r\n\r\n"
+		. str_repeat('x', MailboxSender::MAX_UPLOAD_BYTES + 1) . "\r\n--b1--\r\n");
+} catch (MailAppRefusal $e) {
+	$refusal = $e->getMessage();
+}
+check(strpos($refusal, 'per-file size limit') !== false, 'It is refused, saying why', $refusal);
+check($rows() === $held, 'No draft was added', $held . ' before, ' . $rows() . ' after');
+foreach ($db->query("SELECT iem_inbound_email_message_id FROM iem_inbound_email_messages WHERE iem_iea_inbound_email_alias_id = " . intval($alias->key)
+	. " AND iem_direction = 'draft'")->fetchAll(PDO::FETCH_COLUMN) as $id) {
+	if (!in_array(intval($id), $stored_ids, true)) { $track(intval($id)); }
+}
 
 harness_finish();

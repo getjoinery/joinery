@@ -30,6 +30,8 @@
  * Nothing here can stop the removal: the container is already gone. Each step
  * that fails says so in the job's notes and in the error log.
  *
+ * @version 1.3 - a line the store's own refresh did not mark cancelled is ended through OrderItem::end_here_now(), which
+ *                announces it
  * @version 1.2 - deletes the site's AI credit key; unspent bought credit ends with the site (specs/hosted_ai_credit.md)
  * @version 1.1 - cancels only a subscription this site's store sold (hosting_after_purchase B11)
  * @version 1.0
@@ -98,9 +100,7 @@ class HostedHeldRemoval {
 		}
 		$item = new OrderItem((int)$item->key, TRUE);
 		if (!$item->get('odi_subscription_cancelled_time')) {
-			$item->set('odi_subscription_cancelled_time', gmdate('Y-m-d H:i:s'));
-			$item->set('odi_subscription_status', 'canceled');
-			$item->save();
+			$item->end_here_now();
 		}
 		return array('Cancelled its hosting subscription (order ' . $order . ').');
 	}

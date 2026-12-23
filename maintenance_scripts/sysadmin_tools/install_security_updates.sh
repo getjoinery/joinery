@@ -4,6 +4,8 @@
 # automatic-update policy allows, and say what changed as ONE JSON object on
 # stdout.
 #
+# Version: 1.6 - a package list that could not be fetched is a refresh that failed (APT::Update::Error-Mode=any):
+#                by itself apt-get update answers 0, and apt_update said ok with no mirror reached
 # Version: 1.5 - a withdrawn package fix build is installed back down after converge (install_package_fixes.sh
 #                rollback, specs/package_fixes_automatic.md WP8)
 # Version: 1.4 - Package fixes ahead of Ubuntu are converged first (install_package_fixes.sh converge, as
@@ -44,6 +46,10 @@
 #     would also take, say, a Docker engine update and restart every site).
 #   - It does not reboot. A package that asks for one is reported
 #     (reboot_required); rebooting is reboot_machine's, a choice a person makes.
+#     A multi-tenant host's own update settings, which this run reads too, set
+#     that reboot for 06:30 on its clock (multi_tenant_host.sh). No setting given to this
+#     run alone could turn it off: unattended-upgrade reads /etc/apt/apt.conf.d
+#     a second time, last.
 #   - It waits up to WAIT_FOR_APT seconds for another package run (the nightly
 #     one, an install) to finish, and reports busy if it never does.
 #   - A package run left half done is finished first with apt-get -f install,
@@ -181,10 +187,11 @@ fi
 
 BEFORE="$(installed)"
 
-if timeout "$UPDATE_TIMEOUT" apt-get -q update >/dev/null 2>&1; then
+if timeout "$UPDATE_TIMEOUT" apt-get -q -o APT::Update::Error-Mode=any update >/dev/null 2>&1; then
     APT_UPDATE="ok"
 else
-    # Stale lists still install what was already known; say so and go on.
+    # At least one list was not fetched. The lists there are still install
+    # what they already name; say so and go on.
     APT_UPDATE="failed"
 fi
 

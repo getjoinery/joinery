@@ -264,6 +264,38 @@ bash "$BACKUP" "$PROJ" --non-interactive --key-file "$W/key" --output-dir "$W/x"
 chk "a name with a slash is refused" "$RC" "1"
 rm -rf "$W/site/sync" "$W/site/public_html/deep" "$W/site/public_html/joinery-core-1.2.tar.gz" "$W/x/$PROJ-exn-file.tar.gz.enc"
 
+# ── A site's archive holds its database, or there is no archive ─────────────
+echo "== A site whose database cannot be read is not backed up =="
+site_backup() { bash "$BACKUP" "$1" --non-interactive --key-file "$W/key" --output-dir "$W/stream" --project-dir "$W/site" \
+    --name "$PROJ-nodb" --archive - --report "$W/stream/report_nodb" > "$W/stream/nodb.enc" 2>"$W/x/nodb.err"; }
+members() { openssl enc -d -aes-256-cbc -pbkdf2 -pass fd:3 -in "$W/stream/nodb.enc" 3< "$W/key" 2>/dev/null | tar -tz 2>/dev/null; }
+(export PGUSER=joinery_nobody_$$ PGPASSWORD=wrong; site_backup "$PROJ"); RC=$?
+chk "PostgreSQL refuses the sign-in: the run fails" "$RC" "1"
+chk "it says so, and writes neither archive nor report" \
+    "$(grep -c "did not say whether database '$PROJ' exists" "$W/x/nodb.err")|$(wc -c < "$W/stream/nodb.enc")|$([ -e "$W/stream/report_nodb" ] && echo report || echo none)" "1|0|none"
+cp "$W/site/config/Globalvars_site.php" "$W/x/config.keep"
+sed -i "s/'$PROJ'/'${PROJ}_gone'/" "$W/site/config/Globalvars_site.php"
+site_backup "$PROJ"; RC=$?
+chk "the database its config names is not there: the run fails and names it" "$RC|$(grep -c "Database '${PROJ}_gone', which .* names, does not exist" "$W/x/nodb.err")" "1|1"
+cp "$W/x/config.keep" "$W/site/config/Globalvars_site.php"
+mkdir -p "$W/noisy"; printf '#!/bin/sh\necho "WARNING:  database \\"postgres\\" has a collation version mismatch" >&2\nexec %s "$@"\n' "$(command -v psql)" > "$W/noisy/psql"; chmod 755 "$W/noisy/psql"
+(export PATH="$W/noisy:$PATH"; site_backup "$PROJ"); RC=$?
+chk "a warning PostgreSQL prints on connecting is no answer: the database is found" "$RC|$(members | grep -c "/$PROJ-[0-9_]*\.sql\.gz\.enc$")" "0|1"
+site_backup "${PROJ}_folder"; RC=$?
+chk "a site whose folder has another name than its database: the config's is taken" "$RC|$(members | grep -c "/$PROJ-[0-9_]*\.sql\.gz\.enc$")" "0|1"
+# No config and so no site: only a virtualhost names it, as 000-default does here.
+if [ -f /etc/apache2/sites-available/000-default.conf ]; then
+    mv "$W/site/config/Globalvars_site.php" "$W/x/config.keep"
+    site_backup 000-default; RC=$?
+    chk "a project with no config and no database is archived without one" "$RC|$(members | grep -c "/NO_DATABASE.txt$")" "0|1"
+    # With no pair handed in, postgres by peer: refused here, and said, never a silent end.
+    [ "$(id -u)" -eq 0 ] || { (unset PGUSER PGPASSWORD; site_backup 000-default); RC=$?
+    chk "nor does it end without a reason when no pair is handed in" "$RC|$([ "$RC" = 0 ] || grep -c "did not say whether database '000-default' exists" "$W/x/nodb.err")" "$([ "$RC" = 0 ] && echo '0|' || echo '1|1')"; }
+    mv "$W/x/config.keep" "$W/site/config/Globalvars_site.php"
+else
+    echo "  SKIP: no 000-default virtualhost here to stand for a project with no config"
+fi
+
 # ── Root-only config/ files: left out by name, said out loud ────────────────
 # A run that cannot read config/admin_credentials.txt (600 root:root on every
 # node) leaves it out and says so; any other unreadable file still fails the

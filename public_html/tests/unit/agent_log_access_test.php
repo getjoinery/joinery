@@ -54,7 +54,7 @@ check(function_exists('admin_management_node_log_access'), 'the page has a log-a
 
 $logic_src = file_get_contents(PathHelper::getIncludePath('adm/logic/admin_management_node_logic.php'));
 foreach (array('log_access_on', 'log_access_off', 'log_access_notice_seen') as $action) {
-	check(strpos($logic_src, "\$input['action'] === '$action'") !== false, "the page handles the $action action");
+	check(strpos($logic_src, "if (\$action === '$action')") !== false, "the page handles the $action action");
 }
 check(preg_match('/Setting::put\(\'agent_log_access_notice_seen\'/', $logic_src) === 1
 	&& preg_match('/LogicResult::render\(/', $logic_src) === 1

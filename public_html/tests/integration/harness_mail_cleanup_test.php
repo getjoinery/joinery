@@ -44,6 +44,7 @@
  *
  * Run: php tests/integration/harness_mail_cleanup_test.php
  *
+ * @version 1.2 - its rows are named by harness_fixture_name(), so another run leaves them alone while this one lives
  * @version 1.1 - the run owns its store alias, so a sibling lane cannot delete
  *   a kept fixture out from under the checks; covers the production gate
  */
@@ -96,7 +97,7 @@ $plant = function ($recipient, $alias_id = null, $received = null) use ($domain_
 	$m->set('iem_iea_inbound_email_alias_id', $alias_id);
 	$m->set('iem_sender', 'sender@example.com');
 	$m->set('iem_recipient', $recipient);
-	$m->set('iem_subject', 'HarnessTest mail cleanup fixture');
+	$m->set('iem_subject', harness_fixture_name('mail cleanup fixture'));
 	$m->set('iem_body_plain', 'body');
 	$m->set('iem_body_html', '');
 	$m->set('iem_message_id_header', 'mailclean-' . bin2hex(random_bytes(8)) . '@example.com');

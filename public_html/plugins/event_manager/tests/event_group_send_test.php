@@ -16,6 +16,7 @@
  *
  * Run: php tests/run.php db --filter=event_group_send
  *
+ * @version 2.1 - its rows are named by harness_fixture_name(), so another run leaves them alone while this one lives
  * @version 2.0 - a DirectMessage, not a campaign Email row
  */
 
@@ -59,7 +60,7 @@ function egs_send($staff, array $fields) {
 	$_SESSION['loggedin'] = true;
 	$_SESSION['permission'] = 10;
 	$result = harness_call_logic('adm/logic/admin_users_message_logic.php', 'admin_users_message_logic',
-		$fields + array('eml_subject' => 'HarnessTest event send', 'eml_message' => 'See you there'), 'POST');
+		$fields + array('eml_subject' => harness_fixture_name('event send'), 'eml_message' => 'See you there'), 'POST');
 	$message = $result->data['message'] ?? null;
 	if ($message) {
 		harness_register_row('dmg_direct_messages', 'dmg_direct_message_id', (int)$message->key);
@@ -86,7 +87,7 @@ try {
 	$msg_before = (int)$q->fetchColumn();
 
 	$event = new Event(NULL);
-	$event->set('evt_name', 'HarnessTest send event ' . bin2hex(random_bytes(3)));
+	$event->set('evt_name', harness_fixture_name('send event ' . bin2hex(random_bytes(3))));
 	$event->set('evt_start_time', gmdate('Y-m-d H:i:s', time() + 86400));
 	$event->set('evt_end_time', gmdate('Y-m-d H:i:s', time() + 90000));
 	$event->set('evt_status', Event::STATUS_ACTIVE);

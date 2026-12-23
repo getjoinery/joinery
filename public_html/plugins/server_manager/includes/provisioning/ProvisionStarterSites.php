@@ -25,6 +25,7 @@
  * The site's limits are the starter settings (server_manager_starter_memory,
  * _cpus, _disk), sized so 7 sites share a Linode 4 GB.
  *
+ * @version 1.6 - the alert emails are plain text whatever a name or a provider answer holds (EmailSender::sendText())
  * @version 1.5 - a place reserved on a host whose own agent node is hidden or gone is given up, and the site goes
  *                where there is room now
  * @version 1.4 - the starter memory default is 448m, 7 sites a host (hosting_paid_launch B3)
@@ -352,7 +353,7 @@ class ProvisionStarterSites {
 			if ($to === '') {
 				return;
 			}
-			EmailSender::quickSend($to, '[starter-hosting] ' . $free . ' Starter place' . ($free === 1 ? '' : 's') . ' left',
+			EmailSender::sendText($to, '[starter-hosting] ' . $free . ' Starter place' . ($free === 1 ? '' : 's') . ' left',
 				'The starter hosts have ' . $free . ' free place' . ($free === 1 ? '' : 's') . ' left. Make another starter host '
 				. '(Install New Node, Install Type Starter host) before they run out; a paid Starter order with no place waits.'
 				. "\n\nLook at it on /admin/server_manager.\n");
@@ -373,7 +374,7 @@ class ProvisionStarterSites {
 			if ($to === '') {
 				return;
 			}
-			EmailSender::quickSend($to, '[starter-hosting] ' . $provision->get('cvp_domain'),
+			EmailSender::sendText($to, '[starter-hosting] ' . $provision->get('cvp_domain'),
 				'Starter site ' . $provision->get('cvp_domain') . ' (provision #' . $provision->key . "):\n\n" . $reason
 				. "\n\nLook at it on /admin/server_manager.\n");
 		} catch (Throwable $e) {

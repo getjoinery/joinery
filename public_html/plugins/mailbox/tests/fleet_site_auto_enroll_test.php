@@ -18,6 +18,7 @@
  *
  * Run: php tests/run.php test-db --filter=fleet_site_auto_enroll
  *
+ * @version 1.2 - enrolling by hand stores the relay receive mode too
  * @version 1.1 - each step is retried until done; the ownership claim is proven
  * @version 1.0
  */
@@ -179,5 +180,20 @@ check($setting('mailbox_fleet_auto_enroll_failed_time') === '', 'and the failure
 $relay = $client->hostedRelayRow();
 if ($relay) { harness_register_row('mrl_mailbox_relays', 'mrl_mailbox_relay_id', $relay->key); }
 Setting::put('mailbox_fleet_auto_enroll_done_time', '');
+
+section('Enrolling by hand, on a site that chose to receive directly');
+// The Enroll button calls enroll() itself. The slot's row starts disabled on a
+// site with a mail server, and the setup checks tell it from a relay the owner
+// disabled by the stored mode.
+if ($relay) { $relay->permanent_delete(); }
+harness_set_setting_mem('deployment_environment', 'bare-metal');
+Setting::put('mailbox_receive_mode', 'direct');
+$client->enroll();
+$relay = $client->hostedRelayRow();
+if ($relay) { harness_register_row('mrl_mailbox_relays', 'mrl_mailbox_relay_id', $relay->key); }
+check($relay !== null && !$relay->get('mrl_is_enabled'), 'its slot starts disabled');
+check($setting('mailbox_receive_mode') === 'relay', 'and its receive mode is relay');
+$mode = (new InboundEmailSetupCheck())->topology()['mode'];
+check($mode === 'fleet', 'so the setup checks walk its mail to the slot', $mode);
 
 harness_finish();

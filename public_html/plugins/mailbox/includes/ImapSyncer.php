@@ -33,6 +33,8 @@
  *
  * See specs/two_way_imap_sync.md and specs/inbound_email_labels.md.
  *
+ * @version 2.5 - a read, star or spam change made while the one before it is being pushed is pushed too: the
+ *   row is marked sent up to the change that was read, never up to the time the push ended
  * @version 2.4 - pushSpam: a member's spam correction moves the message into or out of the
  *   feed's Junk folder
  * @version 2.3 - specs/implemented/imap_client_hardening.md: every write and every pull match
@@ -500,7 +502,7 @@ class ImapSyncer {
 		$db = $this->db();
 		$sql = "SELECT iem_inbound_email_message_id AS id, iem_imap_folder AS folder,
 					iem_imap_uid AS uid, iem_imap_uidvalidity AS uidvalidity, iem_message_id_header AS mid,
-					iem_is_read AS is_read, iem_is_starred AS is_starred
+					iem_is_read AS is_read, iem_is_starred AS is_starred, iem_local_state_modified AS local_modified
 				FROM iem_inbound_email_messages
 				WHERE iem_iia_inbound_imap_account_id = ?
 				  AND iem_imap_folder IS NOT NULL
@@ -528,7 +530,7 @@ class ImapSyncer {
 				}
 				$ids = new Horde_Imap_Client_Ids(array($uid));
 				$this->client->store((string)$r['folder'], array('ids' => $ids, 'add' => $add, 'remove' => $remove));
-				$this->markFlagsSynced(intval($r['id']));
+				$this->markFlagsSynced(intval($r['id']), (string)$r['local_modified']);
 				$pushed++;
 			} catch (Throwable $e) {
 				$this->pushFailed(intval($r['id']));
@@ -763,7 +765,8 @@ class ImapSyncer {
 		$exclusive = $this->account->foldersExclusive();
 		$stmt = $this->db()->prepare(
 			"SELECT iem_inbound_email_message_id AS id, iem_imap_folder AS folder, iem_imap_uid AS uid,
-					iem_imap_uidvalidity AS uidvalidity, iem_message_id_header AS mid, iem_spam_verdict AS verdict
+					iem_imap_uidvalidity AS uidvalidity, iem_message_id_header AS mid, iem_spam_verdict AS verdict,
+					iem_spam_corrected_time AS corrected
 			 FROM iem_inbound_email_messages
 			 WHERE iem_iia_inbound_imap_account_id = ?
 			   AND iem_spam_corrected_time IS NOT NULL
@@ -782,7 +785,7 @@ class ImapSyncer {
 			$spam = (string)$r['verdict'] === InboundEmailMessage::SPAM_VERDICT_SPAM;
 			$inJunk = strcasecmp((string)$r['folder'], $junkName) === 0;
 			if ($spam === $inJunk) {
-				$this->markSpamSynced($msgId);
+				$this->markSpamSynced($msgId, (string)$r['corrected']);
 				continue;
 			}
 			try {
@@ -806,7 +809,7 @@ class ImapSyncer {
 				$this->setLocator($msgId, $dest, $newUid ?? 0,
 					$newUid !== null ? $this->currentUidvalidity($dest) : null);
 				$this->pushSucceeded($msgId);
-				$this->markSpamSynced($msgId);
+				$this->markSpamSynced($msgId, (string)$r['corrected']);
 				$moved++;
 			} catch (Throwable $e) {
 				$this->pushFailed($msgId);
@@ -816,11 +819,11 @@ class ImapSyncer {
 		return $moved;
 	}
 
-	/** The row's correction has reached the source: its sent mark catches up to it. */
-	private function markSpamSynced(int $msgId): void {
+	/** The correction made at $correction has reached the source. One made since then stays to be pushed. */
+	private function markSpamSynced(int $msgId, string $correction): void {
 		$this->db()->prepare(
-			"UPDATE iem_inbound_email_messages SET iem_spam_synced_time = iem_spam_corrected_time
-			 WHERE iem_inbound_email_message_id = ?")->execute(array($msgId));
+			"UPDATE iem_inbound_email_messages SET iem_spam_synced_time = ?
+			 WHERE iem_inbound_email_message_id = ?")->execute(array($correction, $msgId));
 	}
 
 	// ── IMAP write primitives (idempotent) ─────────────────────────────────
@@ -1065,13 +1068,14 @@ class ImapSyncer {
 			$seen ? 'true' : 'false', $msgId));
 	}
 
-	private function markFlagsSynced(int $msgId): void {
+	/** The change made at $pushedChange has reached the source. One made since then stays to be pushed. */
+	private function markFlagsSynced(int $msgId, string $pushedChange): void {
 		$db = $this->db();
 		$stmt = $db->prepare(
-			"UPDATE iem_inbound_email_messages SET iem_synced_state_time = now(),
+			"UPDATE iem_inbound_email_messages SET iem_synced_state_time = ?,
 			        iem_push_attempts = 0, iem_push_retry_after = NULL
 			 WHERE iem_inbound_email_message_id = ?");
-		$stmt->execute(array($msgId));
+		$stmt->execute(array($pushedChange, $msgId));
 	}
 
 	private function flagRowDirty($localModified, $synced): bool {

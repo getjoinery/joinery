@@ -17,6 +17,7 @@
  * Also the copy's page handoff (CopyKeyHandoff): the shapes it accepts, and
  * that it does nothing with no request staged.
  *
+ * @version 1.7 - its rows are named by harness_fixture_name(), so another run leaves them alone while this one lives
  * @version 1.6 - a v2 (X-Wing) copy key request: ciphertext shown, 1216-byte public key answered
  * @version 1.5 - an old container's stop its host never takes up is owed, not waited for: the switch-over ends, and
  *               the stop is recorded when the host runs it (B103)
@@ -72,7 +73,7 @@ SiteCopyRunner::$manifest_reader = function ($source, $chain) use (&$manifest, &
 
 $mk_node = function (string $suffix, array $set) use ($tag) {
 	$n = new ManagedNode(NULL);
-	$n->set('mgn_name', 'HarnessTest SCB ' . $suffix);
+	$n->set('mgn_name', harness_fixture_name('SCB ' . $suffix));
 	$n->set('mgn_slug', 'harnessscb-' . $suffix . '-' . $tag);
 	$n->set('mgn_uptime_enabled', false);
 	foreach ($set as $k => $v) {
@@ -361,7 +362,7 @@ section('A container\'s old container: stopped on its host once the copy has tak
 $hnode = $mk_node('host', array('mgn_host' => '192.0.2.95', 'mgn_agent_public_key' => base64_encode(random_bytes(32)),
 	'mgn_agent_version' => '1.59.0', 'mgn_agent_last_poll' => gmdate('Y-m-d H:i:s'), 'mgn_agent_primitives' => 'host_report,restart_container'));
 $mh = new ManagedHost(NULL);
-foreach (array('mgh_slug' => 'harnessscb-h-' . $tag, 'mgh_name' => 'HarnessTest SCB host', 'mgh_host' => '192.0.2.95',
+foreach (array('mgh_slug' => 'harnessscb-h-' . $tag, 'mgh_name' => harness_fixture_name('SCB host'), 'mgh_host' => '192.0.2.95',
 	'mgh_mgn_managed_node_id' => (int)$hnode->key) as $k => $v) {
 	$mh->set($k, $v);
 }

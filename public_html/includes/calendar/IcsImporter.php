@@ -17,6 +17,7 @@
  * Import is one-directional, manual, owner-scoped: each VEVENT becomes a native
  * cal_entries row owned by the given CalendarSubject. See docs/calendar.md.
  *
+ * @version 1.6 - a time zone by an old name or Outlook's name is read as that zone, not the reader's own
  * @version 1.5
  * @changelog 1.5 - the import's run record (an EventLog row) is the server's own
  *   bookkeeping, written in server_initiated_write(): a member's import was refused it.
@@ -728,7 +729,8 @@ class IcsImporter {
 	private static function _resolveTz($prop, $user_tz) {
 		if (!empty($prop['params']['TZID'])) {
 			$tzid = $prop['params']['TZID'];
-			if (self::_validTz($tzid)) { return [$tzid, null]; }
+			$zone = LibraryFunctions::time_zone_name($tzid);   // Outlook's names and old ones included
+			if ($zone !== '') { return [$zone, null]; }
 			return [$user_tz, 'A time zone in the file ("' . $tzid . '") was not recognized; those times were read in your time zone (' . $user_tz . ').'];
 		}
 		return [$user_tz, null]; // floating time
@@ -774,13 +776,6 @@ class IcsImporter {
 			$out[strtoupper(substr($pair, 0, $eq))] = substr($pair, $eq + 1);
 		}
 		return $out;
-	}
-
-	/** True if $tz is a recognized IANA timezone. */
-	private static function _validTz($tz) {
-		static $list = null;
-		if ($list === null) { $list = timezone_identifiers_list(); }
-		return in_array($tz, $list, true);
 	}
 
 	/**

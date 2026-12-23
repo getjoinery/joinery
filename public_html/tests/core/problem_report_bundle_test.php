@@ -215,6 +215,11 @@ $db->prepare("UPDATE prr_problem_reports SET prr_nonce_time = now() - INTERVAL '
 check($sent_code !== '' && ProblemReport::consumeNonce($sent_code) === null, 'an hour-old code is not confirmed');
 check(ProblemReport::consumeNonce(str_repeat('x', 48)) === null, 'nor is one this site never issued');
 
+$nul = ProblemReport::submit($reporter, $inputs, "I pressed\0 save.", null);
+harness_register_row('prr_problem_reports', 'prr_problem_report_id', $nul->key);
+$nul->load();
+check($nul->get('prr_comment') === 'I pressed save.', 'a NUL in the description loses nothing after it', json_encode($nul->get('prr_comment')));
+
 section('The admin page shows a report, escaped');
 
 $escaped = ProblemReport::submit($reporter, $inputs, '<script>alert(9)</script> it broke', null);

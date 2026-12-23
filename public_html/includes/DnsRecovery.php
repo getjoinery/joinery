@@ -40,6 +40,7 @@
  * Every state change writes one [DNS_RECOVERY] log line: account, domain,
  * state. Never the secret, and never the record's value.
  *
+ * @version 1.4 - its reset code names the account's address: who controls the domain's DNS controls its mail
  * @version 1.3 - its reset codes are PASSWORD_RESET codes
  * @version 1.2 - an old passkey no longer lifts the 30 days by itself: it opens the review to its session, and the
  *               holder's answer lifts them (confirmMine()) or first removes what the recovery let in (disown())
@@ -583,7 +584,9 @@ final class DnsRecovery {
 				return array('state' => 'not_proved', 'hosts' => $proof['hosts'], 'hosts_seen' => $proof['hosts_seen'],
 					'ready' => true);
 			}
-			$code = PasswordResetAuthorizers::issueResetCode($user);
+			// Whoever holds the domain's DNS decides where its mail goes, so
+			// the record proves the address: completing the reset confirms it.
+			$code = PasswordResetAuthorizers::issueResetCode($user, (string)$user->get('usr_email'));
 			$q = $db->prepare('SELECT act_activation_code_id FROM act_activation_codes WHERE act_code = ? AND act_purpose = ?');
 			$q->execute(array(strtolower($code), Activation::PASSWORD_RESET));
 			$db->prepare('UPDATE drw_dns_recovery_waits SET drw_reset_code_id = ?, drw_last_confirmed_time = NOW()

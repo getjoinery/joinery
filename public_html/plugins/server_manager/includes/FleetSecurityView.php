@@ -22,7 +22,8 @@
  *          at-once install's), a kernel fix waits (the night installs it, a
  *          person chooses the reboot), a reboot is owed over a day, another
  *          service runs replaced code until it restarts, the
- *          check has not passed for two hours, or a package run was left half
+ *          check has not passed for two hours, it read package lists that had
+ *          not all been refreshed for two hours, or a package run was left half
  *          done (its own status check: what dpkg --audit lists, which the next
  *          install finishes). Packages half done under a run that holds its
  *          lock are its work in hand, not left half done, for two hours; past
@@ -37,6 +38,8 @@
  * person (KINDS), and a few plain words for the page; summary() gathers them
  * into the page's one answer: is everything patched, and is anything mine to do.
  *
+ * @version 1.11 - package lists a machine could not refresh for over two hours are amber, with how long
+ *                (stale_lists_words()): the fixes counted from them may not be all there are
  * @version 1.10 - a service on replaced code owes a reboot by RebootWhenQuietRunner::services_owing_reboot, the rule the
  *                reboot task acts on: one the hourly check restarts itself is no issue for its first two hours
  * @version 1.9 - a machine on an Ubuntu our early fixes are not built for says it takes none (package_fixes.other_release);
@@ -68,6 +71,30 @@ class FleetSecurityView {
 
 	/** A check older than this has missed two hourly runs. */
 	const STALE_CHECK_SECONDS = 7200;
+
+	/**
+	 * That a machine's hourly check read old package lists, and how old: its
+	 * security_pending's lists_at (when every list was last refreshed) measured
+	 * to its last look, once past STALE_CHECK_SECONDS; null while they are
+	 * fresh. "Not all": one repository that does not answer is enough, and the
+	 * others may be new.
+	 */
+	public static function stale_lists_words(array $sp): ?string {
+		$look = $sp['checked_at'] !== '' ? strtotime($sp['checked_at']) : false;
+		if ($look === false) {
+			return null;
+		}
+		$at = $sp['lists_at'] !== '' ? strtotime($sp['lists_at']) : false;
+		if ($at === false) {
+			return $sp['lists_error'] !== '' ? 'its package lists have never all been fetched' : null;
+		}
+		$age = $look - $at;
+		if ($age <= self::STALE_CHECK_SECONDS) {
+			return null;
+		}
+		$n = $age < 172800 ? intdiv($age, 3600) : intdiv($age, 86400);
+		return 'its package lists have not all been refreshed for ' . $n . ($age < 172800 ? ' hours' : ' days');
+	}
 
 	/** A reboot owed longer than this is amber. */
 	const REBOOT_GRACE_SECONDS = 86400;
@@ -323,6 +350,11 @@ class FleetSecurityView {
 				$ok = $sp['checked_ok_at'] !== '' ? strtotime($sp['checked_ok_at']) : false;
 				if ($ok === false || $now - $ok > self::STALE_CHECK_SECONDS) {
 					$add('amber', 'look', 'no check for fixes has passed in two hours', 'its hourly check for fixes has not passed in two hours');
+				}
+				$stale = self::stale_lists_words($sp);
+				if ($stale !== null) {
+					$add('amber', 'look', $stale . ', so a newer fix may not show' . ($sp['lists_error'] !== '' ? ' (' . $sp['lists_error'] . ')' : ''),
+						$stale);
 				}
 			} else {
 				$add('amber', 'look', 'it does not look for security fixes yet', 'it does not check for fixes yet');

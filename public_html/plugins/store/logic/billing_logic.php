@@ -9,6 +9,9 @@
  * one of the buyer's own active ones. The card is one per Stripe customer,
  * shown once.
  *
+ * @version 1.7 - only a button on the page (a POST) acts; a link shows the page and changes nothing
+ * @version 1.6 - each payment in the history carries its amount as a number, and its currency
+ * @version 1.5 - a payment given back says 'refunded', or 'partly refunded', wherever its row comes from
  * @version 1.4 - the page answers while the store is on, whether or not it sells tiers; it says whether the buyer
  *                has a subscription to manage
  * @version 1.3 - store page addresses come from the store's area words (StoreAddress), never written here
@@ -34,6 +37,23 @@ function billing_line_details(OrderItem $item): array {
         }
     }
     return $lines;
+}
+
+/**
+ * The word the history shows for a payment: what its record says, unless it
+ * was paid and money went back since.
+ */
+function billing_payment_status(string $status, float $paid, float $refunded): string {
+    if ($status !== 'paid' || round($refunded, 2) <= 0) {
+        return $status;
+    }
+    return round($refunded, 2) >= round($paid, 2) ? 'refunded' : 'partly refunded';
+}
+
+/** PayPal's word for a payment in the history's own words. */
+function billing_paypal_status(string $status): string {
+    $status = strtolower($status);
+    return array('completed' => 'paid', 'partially_refunded' => 'partly refunded')[$status] ?? $status;
 }
 
 /**
@@ -151,18 +171,24 @@ function billing_logic(array $input): LogicResult {
         }
     }
 
-    // Load invoices
+    // Load invoices: each payment's amount, with the currency it was made in
     $page_vars['invoices'] = array();
+    $site_currency = (string)$settings->get_setting('site_currency');
     if ($stripe_customer_id) {
         try {
             $stripe_invoices = $stripe_helper->get_customer_invoices($stripe_customer_id, 10);
             foreach ($stripe_invoices as $inv) {
+                // Stripe's own currency for the invoice, whatever the site charges in.
+                $currency = (string)($inv->currency ?? $site_currency);
+                $paid = CurrencyHelper::from_minor($inv->amount_paid, $currency);
                 $page_vars['invoices'][] = array(
                     'time' => (int)$inv->created,
                     'date' => date('M j, Y', $inv->created),
                     'description' => $inv->lines->data[0]->description ?? 'Subscription payment',
-                    'amount' => number_format($inv->amount_paid / 100, 2),
-                    'status' => $inv->status,
+                    'amount' => $paid,
+                    'currency' => $currency,
+                    'status' => billing_payment_status((string)$inv->status, $paid,
+                        is_object($inv->charge ?? null) ? CurrencyHelper::from_minor($inv->charge->amount_refunded, $currency) : 0),
                     'pdf_url' => $inv->invoice_pdf,
                 );
             }
@@ -189,8 +215,9 @@ function billing_logic(array $input): LogicResult {
                 'date' => $bought->get_local('odi_status_change_time', 'M j, Y'),
                 'description' => trim((string)$bought_product->get('pro_name') . ' '
                     . implode(', ', billing_line_details($bought))),
-                'amount' => number_format((float)$bought->get('odi_price'), 2),
-                'status' => $bought->get('odi_refund_time') ? 'refunded' : 'paid',
+                'amount' => (float)$bought->get('odi_price'),
+                'currency' => $site_currency,
+                'status' => billing_payment_status('paid', (float)$bought->get('odi_price'), $bought->amount_given_back()),
                 'pdf_url' => null,
             );
         }
@@ -218,8 +245,9 @@ function billing_logic(array $input): LogicResult {
                     $page_vars['invoices'][] = array(
                         'date' => date('M j, Y', strtotime($txn['time'] ?? $txn['create_time'] ?? 'now')),
                         'description' => $txn['payer_name']['given_name'] ?? 'Subscription payment',
-                        'amount' => number_format(floatval($txn['amount_with_breakdown']['gross_amount']['value'] ?? 0), 2),
-                        'status' => strtolower($txn['status'] ?? 'completed'),
+                        'amount' => floatval($txn['amount_with_breakdown']['gross_amount']['value'] ?? 0),
+                        'currency' => (string)($txn['amount_with_breakdown']['gross_amount']['currency_code'] ?? $site_currency),
+                        'status' => billing_paypal_status((string)($txn['status'] ?? 'COMPLETED')),
                         'pdf_url' => null,
                     );
                 }
@@ -242,16 +270,17 @@ function billing_logic(array $input): LogicResult {
                 $page_vars['invoices'][] = array(
                     'date' => $order->get_local('ord_timestamp', 'M j, Y'),
                     'description' => 'Order #' . $order->key,
-                    'amount' => number_format($order->get('ord_total_cost'), 2),
-                    'status' => 'paid',
+                    'amount' => (float)$order->get('ord_total_cost'),
+                    'currency' => $site_currency,
+                    'status' => billing_payment_status('paid', (float)$order->get('ord_total_cost'), (float)$order->get('ord_refund_amount')),
                     'pdf_url' => null,
                 );
             }
         }
     }
 
-    // Handle POST actions
-    if (isset($input['action'])) {
+    // Handle POST actions: a link is a GET any other site can make the browser follow.
+    if (LibraryFunctions::isFormSubmission() && isset($input['action'])) {
         try {
             switch ($input['action']) {
                 case 'update_payment_method':

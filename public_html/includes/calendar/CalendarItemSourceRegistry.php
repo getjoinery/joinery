@@ -130,15 +130,16 @@ class CalendarItemSourceRegistry {
 
     /**
      * The busy projection: items requested at `busy` visibility, kept only when
-     * they block availability, reduced to {start,end} and merged. This is the
-     * single thing the availability engine and SlotGenerator consume.
+     * they block availability and are not cancelled, reduced to {start,end} and
+     * merged. This is the single thing the availability engine and
+     * SlotGenerator consume.
      *
-     * $include is an optional caller policy on top of blocks_availability — e.g.
-     * a consumer that wants to treat tentative (cal_status) entries differently
-     * can filter on $item->status here, since raw {start,end} blocks have no
-     * per-item metadata left to post-filter on. Default null = every busy item
-     * counts, exactly as before this parameter existed — zero behavior change
-     * for a caller that doesn't pass one (specs/joinery_ai_calendar_ai_surface.md § 4).
+     * $include is an optional caller policy on top of that — e.g. a consumer
+     * that wants to treat tentative (cal_status) entries differently can filter
+     * on $item->status here, since raw {start,end} blocks have no per-item
+     * metadata left to post-filter on. Null (the default) keeps every such
+     * item, tentative ones too. A cancelled item is never offered to it: what
+     * is not going to happen takes no time.
      *
      * @return array[] list of ['start'=>UTC, 'end'=>UTC], sorted and merged
      */
@@ -150,7 +151,7 @@ class CalendarItemSourceRegistry {
     ): array {
         $blocks = [];
         foreach (self::getItems($subject, $start_utc, $end_utc, CalendarItem::VIS_BUSY) as $item) {
-            if (!$item->blocks_availability) {
+            if (!$item->blocks_availability || $item->status === 'cancelled') {
                 continue;
             }
             if ($include !== null && !$include($item)) {

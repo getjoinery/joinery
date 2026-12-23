@@ -287,6 +287,9 @@ class RelayCloudProvisionTest {
 			$relay->save();
 			harness_register_model('MailboxRelay', $relay->key);
 			$relay->ensureTransportKeypair();
+			$mode_before = get_setting_raw('mailbox_receive_mode');
+			harness_defer(function () use ($mode_before) { Setting::put('mailbox_receive_mode', $mode_before); });
+			Setting::put('mailbox_receive_mode', 'direct');
 
 			$this->driver = new RcpFakeDriver();
 			$run = $this->makeRun(array(
@@ -339,6 +342,8 @@ class RelayCloudProvisionTest {
 			check($count === 1, 'no second row for the same server');
 			check((string)$fresh->get('mrl_identity_fingerprint') === $probe2->fingerprint(), 'the row carries the new identity pin');
 			check((string)$fresh->get('mrl_public_ip') === '127.0.0.1', 'the address is kept');
+			check(!$fresh->get('mrl_is_enabled') && get_setting_raw('mailbox_receive_mode') === 'direct',
+				'a relay updated while disabled stays disabled, and mail keeps coming straight here');
 			check((string)$this->reload($run)->get('sro_status') === 'done', 'the update run is done');
 			if (intval($fresh->get('mrl_mgn_managed_node_id')) > 0) {
 				harness_register_model('ManagedNode', intval($fresh->get('mrl_mgn_managed_node_id')));
@@ -369,7 +374,7 @@ class RelayCloudProvisionTest {
 		$made = array();
 		foreach (array(true, false) as $is_relay) {
 			$node = new ManagedNode(NULL);
-			$node->set('mgn_name', 'HarnessTest relay delete ' . ($is_relay ? 'relay' : 'site'));
+			$node->set('mgn_name', harness_fixture_name('relay delete ' . ($is_relay ? 'relay' : 'site')));
 			$node->set('mgn_slug', 'harnesstest-relay-delete-' . substr(md5(uniqid('', true)), 0, 8));
 			$node->set('mgn_host', '192.0.2.' . ($is_relay ? '60' : '61'));
 			$node->set('mgn_uptime_enabled', false);

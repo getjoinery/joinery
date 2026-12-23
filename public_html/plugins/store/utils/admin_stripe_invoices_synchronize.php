@@ -91,7 +91,7 @@
 			'page_title' => 'Stripe invoices',
 			'readable_title' => 'Stripe invoices',
 		'breadcrumbs' => array(
-			'Orders'=>'/admin/admin_orders', 
+			'Orders'=>'/plugins/store/admin/admin_orders',
 			'Stripe Invoices' => '',
 		),
 			'session' => $session,
@@ -232,7 +232,7 @@
 			$page->endtable();	
 		}
 		else{
-			echo "<p>Invoices updated.  <a href=\"/admin/admin_orders\">Return to orders</a></p>\n";
+			echo "<p>Invoices updated.  <a href=\"/plugins/store/admin/admin_orders\">Return to orders</a></p>\n";
 			$page->end_box();
 		}
 

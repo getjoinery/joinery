@@ -16,6 +16,7 @@
  *  - a copy weaker than its source fails the run (weaker()), and a row that
  *    does not apply to the copy's kind of machine is not compared.
  *
+ * @version 1.2 - its rows are named by harness_fixture_name(), so another run leaves them alone while this one lives
  * @version 1.1 - quiet on a server of its own is read from PHP-FPM's answer (B44)
  * @version 1.0
  */
@@ -30,7 +31,7 @@ check($filter !== '' && count($caps) === 6, 'this release names its site filter 
 
 $mk_node = function (string $suffix, array $set) use ($tag) {
 	$n = new ManagedNode(NULL);
-	$n->set('mgn_name', 'HarnessTest CSC ' . $suffix);
+	$n->set('mgn_name', harness_fixture_name('CSC ' . $suffix));
 	$n->set('mgn_slug', 'harnesscsc-' . $suffix . '-' . $tag);
 	$n->set('mgn_host', '192.0.2.' . (180 + crc32($suffix) % 40));
 	$n->set('mgn_uptime_enabled', false);
@@ -80,7 +81,7 @@ try {
 	$esc = null;
 }
 $mh = new ManagedHost(NULL);
-foreach (array('mgh_slug' => 'harnesscsc-h-' . $tag, 'mgh_name' => 'HarnessTest CSC host', 'mgh_host' => (string)$hnode->get('mgn_host'),
+foreach (array('mgh_slug' => 'harnesscsc-h-' . $tag, 'mgh_name' => harness_fixture_name('CSC host'), 'mgh_host' => (string)$hnode->get('mgn_host'),
 		'mgh_mgn_managed_node_id' => (int)$hnode->key) as $k => $v) {
 	$mh->set($k, $v);
 }

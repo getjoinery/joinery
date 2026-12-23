@@ -26,6 +26,7 @@
  *
  * Run: php tests/run.php db --filter=email_lists_wiring
  *
+ * @version 1.1 - its rows are named by harness_fixture_name(), so another run leaves them alone while this one lives
  * @version 1.0
  */
 
@@ -50,7 +51,7 @@ harness_set_setting_mem('mailing_lists_active', '1');
 
 $run = bin2hex(random_bytes(3));
 $list = new MailingList(NULL);
-$list->set('mlt_name', 'HarnessTest Wiring ' . $run);
+$list->set('mlt_name', harness_fixture_name('Wiring ' . $run));
 $list->set('mlt_link', 'harnesstest-wiring-' . $run);
 $list->set('mlt_is_active', true);
 $list->set('mlt_visibility', MailingList::VISIBILITY_PUBLIC);
@@ -102,27 +103,27 @@ check(strpos($panel->render($joiner, new AdminPage()), $list->get('mlt_name')) !
 
 section('G4: campaigns to a group');
 $group = new Group(NULL);
-$group->set('grp_name', 'HarnessTest wiring group ' . $run);
+$group->set('grp_name', harness_fixture_name('wiring group ' . $run));
 $group->set('grp_category', 'user');
 $group->save();
 $group->load();
 harness_register_model('Group', $group->key);
 $campaign = new Email(NULL);
-$campaign->set('eml_subject', 'HarnessTest wiring campaign ' . $run);
+$campaign->set('eml_subject', harness_fixture_name('wiring campaign ' . $run));
 $campaign->set('eml_status', Email::EMAIL_SENT);
 $campaign->save();
 $campaign->load();
 harness_register_model('Email', $campaign->key);
 $campaign->add_recipient_group('group', (int)$group->key);
 $copied = new Email(NULL);
-$copied->set('eml_subject', 'HarnessTest wiring copied ' . $run);
+$copied->set('eml_subject', harness_fixture_name('wiring copied ' . $run));
 $copied->set('eml_status', Email::EMAIL_SENT);
 $copied->save();
 $copied->load();
 harness_register_model('Email', $copied->key);
 $copied->add_recipient_group('group', (int)$group->key);
 $dm = new DirectMessage(NULL);
-$dm->set('dmg_subject', 'HarnessTest wiring copied ' . $run);
+$dm->set('dmg_subject', harness_fixture_name('wiring copied ' . $run));
 $dm->set('dmg_message_html', '<p>x</p>');
 $dm->set('dmg_provider', 'group');
 $dm->set('dmg_reference_id', (int)$group->key);
@@ -131,15 +132,15 @@ $dm->save();
 $dm->load();
 harness_register_row('dmg_direct_messages', 'dmg_direct_message_id', $dm->key);
 $html = AdminEntityPanelRegistry::renderAll('group', $group, new AdminPage());
-check(strpos($html, 'HarnessTest wiring campaign ' . $run) !== false, 'the panel lists the campaign to the group');
-check(strpos($html, 'HarnessTest wiring copied ' . $run) === false, 'and leaves out the past direct message core lists');
+check(strpos($html, harness_fixture_name('wiring campaign ' . $run)) !== false, 'the panel lists the campaign to the group');
+check(strpos($html, harness_fixture_name('wiring copied ' . $run)) === false, 'and leaves out the past direct message core lists');
 
 section('B6: no send to someone who left the list');
 $stays = make_user('WiringStays');
 $leaves = make_user('WiringLeaves');
 $list->add_registrant($stays->key, array('source' => MailingListRegistrant::SOURCE_ADMIN));
 $list->add_registrant($leaves->key, array('source' => MailingListRegistrant::SOURCE_ADMIN));
-$queued = CampaignSender::queue_to_list((int)$list->key, 'HarnessTest wiring send ' . $run, '<p>Hello</p>', 'blank_template');
+$queued = CampaignSender::queue_to_list((int)$list->key, harness_fixture_name('wiring send ' . $run), '<p>Hello</p>', 'blank_template');
 check($queued !== null, 'a campaign to the list is queued');
 if ($queued) {
 	harness_register_model('Email', $queued->key);

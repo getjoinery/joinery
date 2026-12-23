@@ -25,10 +25,12 @@
  *     data-jy-confirm is followed after Confirm;
  *   - data-jy-alert shows one button and submits nothing;
  *   - data-jy-confirm-label and -style set the confirm button's words and style;
- *   - a form's own data-jy-confirm still asks on submit.
+ *   - a form's own data-jy-confirm still asks on submit;
+ *   - a message's own line breaks are shown.
  *
  * Run: php tests/run.php --only=tests/unit/joinery_confirm_test.php
  *
+ * @version 1.3 - a message's line breaks
  * @version 1.2 - covers the JS files Chrome loads, so a change to them runs this suite
  * @version 1.1 - the confirm button's label and style attributes
  * @version 1.0

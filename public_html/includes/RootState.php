@@ -91,6 +91,12 @@ final class RootState {
 		return ($dir ?? self::siteRoot($site_root) . '/cache') . '/host_converger.last';
 	}
 
+	/** When the converger's permissions sweep began to fail (unix seconds); there only while it does. */
+	public static function permissionsFailedFile(?string $site_root = null): string {
+		$dir = self::dir($site_root);
+		return ($dir ?? self::siteRoot($site_root) . '/cache') . '/permissions_failed';
+	}
+
 	/** The converger's certificate summary. */
 	public static function certificatesFile(?string $site_root = null): string {
 		$dir = self::dir($site_root);

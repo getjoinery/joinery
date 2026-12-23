@@ -34,7 +34,7 @@
                         <div class="alert alert-danger mb-4" role="alert">
                             <h6 class="alert-heading mb-2">Please correct the following:</h6>
                             <?php foreach ($invalid_messages as $invalid_message): ?>
-                                <div><?php echo $invalid_message; ?></div>
+                                <div><?php echo htmlspecialchars($invalid_message); ?></div>
                             <?php endforeach; ?>
                         </div>
                     <?php endif;

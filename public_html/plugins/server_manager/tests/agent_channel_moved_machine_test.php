@@ -25,6 +25,8 @@
  *     and a claim without one leaves it as it was.
  * The rows this test makes are removed in cleanup.
  *
+ * @version 1.4 - its rows are named by harness_fixture_name(), so another run leaves them alone while this one lives
+ * @version 1.3
  * @version 1.2
  */
 
@@ -35,7 +37,7 @@ harness_boot();
 $tag = bin2hex(random_bytes(3));
 $mk = function (string $suffix, string $public_key, array $set = array()) use ($tag) {
 	$n = new ManagedNode(NULL);
-	$n->set('mgn_name', 'HarnessTest moved ' . $suffix);
+	$n->set('mgn_name', harness_fixture_name('moved ' . $suffix));
 	$n->set('mgn_slug', 'harnessmoved-' . $suffix . '-' . $tag);
 	$n->set('mgn_host', '127.0.0.1');
 	$n->set('mgn_uptime_enabled', false);

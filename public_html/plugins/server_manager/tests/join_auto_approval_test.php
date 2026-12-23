@@ -25,6 +25,7 @@
  *
  * Run: php plugins/server_manager/tests/join_auto_approval_test.php
  *
+ * @version 1.4 - its rows are named by harness_fixture_name(), so another run leaves them alone while this one lives
  * @version 1.3 - a Starter site in a container: found by its recorded key, approved from its host over IPv4 or IPv6
  * @version 1.2 - a bare install's machine agent is recorded from its adopt line and approved
  * @version 1.1 - a host approval that fails at its last write rolls its node back
@@ -116,7 +117,7 @@ class JoinAutoApprovalTest {
 		$ip6 = '2600:3c02::' . dechex(random_int(0x1000, 0xffff)) . ':e6ff:fea7:' . dechex(random_int(0x1000, 0xffff));
 
 		$site = new ManagedNode(NULL);
-		$site->set('mgn_name', 'HarnessTest jaa site ' . $sfx);
+		$site->set('mgn_name', harness_fixture_name('jaa site ' . $sfx));
 		$site->set('mgn_slug', 'jaa-' . $sfx);
 		$site->set('mgn_host', $ip);
 		$site->set('mgn_uptime_enabled', false);
@@ -204,7 +205,7 @@ class JoinAutoApprovalTest {
 		check($prov->get('cvp_expected_host_key') === 'f2716c8b2d4c52b5' && $prov->get('cvp_expected_site_key') === '07eeae82b00ce63e'
 			&& $prov->get('cvp_keys_captured_time') !== null, 'recording stores both keys on the provision of that site node');
 		$stranger = new ManagedNode(NULL);
-		$stranger->set('mgn_name', 'HarnessTest jaa stranger');
+		$stranger->set('mgn_name', harness_fixture_name('jaa stranger'));
 		$stranger->set('mgn_slug', 'jaa-stranger-' . $p['sfx']);
 		$stranger->set('mgn_host', '203.0.113.9');
 		$stranger->set('mgn_uptime_enabled', false);
@@ -279,7 +280,7 @@ class JoinAutoApprovalTest {
 		$h = $this->provision('done', ['cvp_install_mode' => 'bare', 'cvp_starter_host' => true]);
 		$host = new ManagedHost(NULL);
 		$host->set('mgh_slug', 'jaa-sh-' . $h['sfx']);
-		$host->set('mgh_name', 'HarnessTest jaa starter host ' . $h['sfx']);
+		$host->set('mgh_name', harness_fixture_name('jaa starter host ' . $h['sfx']));
 		$host->set('mgh_host', $h['ip']);
 		$host->set('mgh_tier', 'starter');
 		$host->set('mgh_max_sites', 8);
@@ -290,7 +291,7 @@ class JoinAutoApprovalTest {
 
 		$sfx = substr(bin2hex(random_bytes(4)), 0, 8);
 		$site = new ManagedNode(NULL);
-		$site->set('mgn_name', 'HarnessTest jaa starter site ' . $sfx);
+		$site->set('mgn_name', harness_fixture_name('jaa starter site ' . $sfx));
 		$site->set('mgn_slug', 'jaa-st-' . $sfx);
 		$site->set('mgn_host', $h['ip']);
 		$site->set('mgn_container_name', 'st' . $sfx);
@@ -398,7 +399,7 @@ class JoinAutoApprovalTest {
 		if ($node_id > 0) {
 			harness_register_row('mgn_managed_nodes', 'mgn_managed_node_id', $node_id);
 			$node = new ManagedNode($node_id, TRUE);
-			$node->set('mgn_name', 'HarnessTest ' . $node->get('mgn_name'));
+			$node->set('mgn_name', harness_fixture_name($node->get('mgn_name')));
 			$node->save();
 			check($node->get('mgn_host') === $p['ip'], 'at the instance\'s IPv4, not the IPv6 the join came from', (string)$node->get('mgn_host'));
 		}

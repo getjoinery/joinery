@@ -30,6 +30,7 @@
  * Writes and permanently deletes throwaway rows. Run:
  *   php tests/integration/joinery_ai_pipeline_runner_test.php
  *
+ * @version 1.3 - its rows are named by harness_fixture_name(), so another run leaves them alone while this one lives
  * @version 1.2 - the fixture job states deviceCapable()
  * @version 1.1
  */
@@ -137,7 +138,7 @@ echo "owner_uid=$owner_uid\n\n";
 /** Build a fresh throwaway Recipe + running RecipeRun bound to the fixture job. */
 function make_recipe_and_run(int $owner_uid, int $max_iterations, int $token_budget): array {
     $recipe = new Recipe(NULL);
-    $recipe->set('rcp_name', 'HarnessTest pipeline-fixture ' . gmdate('His') . '-' . mt_rand(1000, 9999));
+    $recipe->set('rcp_name', harness_fixture_name('pipeline-fixture ' . gmdate('His') . '-' . mt_rand(1000, 9999)));
     $recipe->set('rcp_mode', Recipe::MODE_PIPELINE);
     $recipe->set('rcp_pipeline_job', 'test_fixture_job');
     $recipe->set('rcp_owner_user_id', $owner_uid);

@@ -9,7 +9,7 @@
 # site asks for them through root's request queue (RootRequest::helper, the
 # host_helper kind, carried out by the host converger's runner): the web user
 # holds no sudo rule for them, and this script takes away the ones it wrote
-# before. One-time root bootstrap, idempotent:
+# before. Run by the mail installer (install_email.sh step 9) on every pass; idempotent:
 #
 #   - /usr/local/sbin/joinery-mail-listener (off|on|status), the guarded
 #     local-listener decommission switch the Setup tab's Relay section drives

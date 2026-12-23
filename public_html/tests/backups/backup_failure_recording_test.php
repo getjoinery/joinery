@@ -73,6 +73,15 @@ check($reread->get('bkh_outcome') === 'failed', 'fail() reconnected and recorded
 check($reread->get('bkh_message') === 'No space left on device', 'with the message');
 check((string)$reread->get('bkh_finish_time') !== '', 'and a finish time');
 
+section('A stored run whose connection died is still recorded as stored');
+$h = $new_running_row();
+$kill_connection();
+$h->set('bkh_outcome', 'success');
+$h->set('bkh_upload_time', gmdate('Y-m-d H:i:s'));
+$said = (new ReflectionMethod('BackupRunner', 'record_stored'))->invoke(null, $h);
+$reread = new BackupHistory((int)$h->key, TRUE);
+check($said === '' && $reread->is_offsite(), 'the row is saved over a fresh connection, and the run has nothing to add', $said . ' ' . $reread->get('bkh_outcome'));
+
 section('reconnect() stays in the mode it was in');
 $db = DbConnector::get_instance();
 $name_before = $db->get_db_link()->query('SELECT current_database()')->fetchColumn();

@@ -68,7 +68,7 @@ $fresh = new Question(NULL);
 check($fresh->key === NULL, 'A new record has no key until it is saved');
 check($fresh->get('qst_question') === NULL, 'and no field values');
 
-$saved = sbl_question('HarnessTest lifecycle ' . $RUN);
+$saved = sbl_question(harness_fixture_name('lifecycle ' . $RUN));
 check($saved->key !== NULL, 'Saving assigns a key');
 
 // Loading is explicit. The second constructor argument is what separates "I
@@ -77,11 +77,11 @@ $deferred = new Question($saved->key);
 check($deferred->get('qst_question') === NULL,
 	'Constructing with an id alone does not read the row');
 $deferred->load();
-check($deferred->get('qst_question') === 'HarnessTest lifecycle ' . $RUN,
+check($deferred->get('qst_question') === harness_fixture_name('lifecycle ' . $RUN),
 	'load() fetches it');
 
 $immediate = new Question($saved->key, TRUE);
-check($immediate->get('qst_question') === 'HarnessTest lifecycle ' . $RUN,
+check($immediate->get('qst_question') === harness_fixture_name('lifecycle ' . $RUN),
 	'Passing TRUE loads on construction');
 
 
@@ -111,7 +111,7 @@ check($missing_explicit->key === NULL, 'and clears the key the same way');
 
 // The row that does exist is unaffected by any of the above.
 $still_there = new Question($saved->key, TRUE);
-check($still_there->key !== NULL && $still_there->get('qst_question') === 'HarnessTest lifecycle ' . $RUN,
+check($still_there->key !== NULL && $still_there->get('qst_question') === harness_fixture_name('lifecycle ' . $RUN),
 	'A row that does exist still loads normally');
 
 section('Identity');
@@ -142,7 +142,7 @@ check($saved->get('qst_not_a_real_field') === NULL, 'Reading an undeclared field
 // Writing one is worse: it logs an exception that no caller sees, keeps the
 // value in memory so a read-back appears to confirm it worked, and then drops
 // it at save because there is no column. The record saves without complaint.
-$ghost = sbl_question('HarnessTest ghost ' . $RUN);
+$ghost = sbl_question(harness_fixture_name('ghost ' . $RUN));
 // The platform's error handler prints the logged exception; captured so the
 // suite's own report stays readable.
 ob_start();
@@ -160,7 +160,7 @@ check($ghost_reloaded->get('qst_not_a_real_field') === NULL,
 $unsaved = new Question(NULL);
 check($unsaved->get('qst_is_published') === NULL,
 	'A declared default is absent on a fresh object');
-$defaulted = sbl_question('HarnessTest defaults ' . $RUN);
+$defaulted = sbl_question(harness_fixture_name('defaults ' . $RUN));
 check($defaulted->get('qst_is_published') === true,
 	'and materialises only once the row has been saved and read back',
 	var_export($defaulted->get('qst_is_published'), true));
@@ -170,14 +170,14 @@ check($defaulted->get('qst_create_time') !== NULL,
 
 section('Soft delete leaves the row behind');
 
-$doomed = sbl_question('HarnessTest doomed ' . $RUN);
+$doomed = sbl_question(harness_fixture_name('doomed ' . $RUN));
 $doomed_key = $doomed->key;
 $doomed->soft_delete();
 
 $after = new Question($doomed_key, TRUE);
 check($after->key !== NULL, 'A soft-deleted row is still loadable by id');
 check($after->get('qst_delete_time') !== NULL, 'and carries a delete time');
-check($after->get('qst_question') === 'HarnessTest doomed ' . $RUN,
+check($after->get('qst_question') === harness_fixture_name('doomed ' . $RUN),
 	'with its data intact');
 
 // The row is genuinely still in the table. Every query that wants live records

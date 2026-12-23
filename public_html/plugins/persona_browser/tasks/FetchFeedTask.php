@@ -239,7 +239,8 @@ class FetchFeedTask implements ScheduledTaskInterface {
      * The fallbacks are what let a post whose key changed shape — a hash key
      * after its text reformatted, a photo:fbid key after the post permalink
      * became readable — be healed in place rather than re-inserted as a
-     * duplicate.
+     * duplicate. Both look among the posts the owner hid as well, or a hidden
+     * post would come back the day its key changed; a post still showing wins.
      */
     private static function findStored(string $persona, array $item): ?PersonaFeedItem {
         $byKey = new MultiPersonaFeedItem([
@@ -272,10 +273,10 @@ class FetchFeedTask implements ScheduledTaskInterface {
         $db = DbConnector::get_instance()->get_db_link();
         $q = $db->prepare("SELECT pfi_persona_feed_item_id AS id, pfi_message AS msg, pfi_media AS media
                            FROM pfi_persona_feed_items
-                           WHERE pfi_delete_time IS NULL
-                             AND pfi_owner_user_id = ?
+                           WHERE pfi_owner_user_id = ?
                              AND pfi_persona = ?
-                             AND pfi_author = ?");
+                             AND pfi_author = ?
+                           ORDER BY pfi_delete_time IS NOT NULL, pfi_persona_feed_item_id");
         $q->execute([PersonaFeedItem::OWNER_INSTANCE, $persona, $author]);
         foreach ($q->fetchAll(PDO::FETCH_ASSOC) as $r) {
             if ($needle !== null && mb_substr(self::normalizeText($r['msg']), 0, 150) === $needle) {

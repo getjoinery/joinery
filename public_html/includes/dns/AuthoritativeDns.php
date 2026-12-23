@@ -28,6 +28,7 @@
  * one of FALLBACK_REASONS. The line names the zone and never a record's value,
  * so the agent's site_log_count can count them (marker authoritative_dns_fallback).
  *
+ * @version 1.8 - an IPv6 address is put in brackets by IpAddress::inUrl(), the one rule for it
  * @version 1.7 - nameserverIps() keeps only addresses IpAddress::isPublic() passes (loopback, private and
  *   link-local ranges): a zone's owner chooses its nameservers' addresses, and every lookup asked them as given
  * @version 1.6 - nameserverHosts() takes a cap on hosts and a time budget, for a zone a stranger named
@@ -579,7 +580,7 @@ class AuthoritativeDns {
 
 	/** One UDP round trip; null on any failure or a reply whose id does not match. */
 	private static function sendUdp(string $ip, string $packet): ?string {
-		$host = strpos($ip, ':') !== false ? '[' . $ip . ']' : $ip;
+		$host = IpAddress::inUrl($ip);
 		$errno = 0;
 		$errstr = '';
 		$sock = @stream_socket_client('udp://' . $host . ':53', $errno, $errstr, self::TIMEOUT_SECONDS);
@@ -603,7 +604,7 @@ class AuthoritativeDns {
 	 * length first); null on any failure or a reply whose id does not match.
 	 */
 	private static function sendTcp(string $ip, string $packet): ?string {
-		$host = strpos($ip, ':') !== false ? '[' . $ip . ']' : $ip;
+		$host = IpAddress::inUrl($ip);
 		$errno = 0;
 		$errstr = '';
 		$sock = @stream_socket_client('tcp://' . $host . ':53', $errno, $errstr, self::TIMEOUT_SECONDS);

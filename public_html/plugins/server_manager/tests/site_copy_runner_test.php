@@ -14,6 +14,9 @@
  * the census compared informationally; Copy again and Discard; the node-id
  * word's builder, and the row swap made only in the answer to its result.
  *
+ * @version 1.17 - a source too busy to start its backup is waited for, and asked again, within the step's own limit
+ * @version 1.16 - its rows are named by harness_fixture_name(), so another run leaves them alone while this one lives
+ * @version 1.15 - a step that ran out of time says whether its server took it up; the copy is the site once the address is at it
  * @version 1.14 - the release check asks a listener of the test's own, not the box's shared web server (a wide gate slowed it past the probe's wait)
  * @version 1.13 - a copy's server installs from its first boot: the payload's fields and script, and its report's complete()
  * @version 1.12 - a copy of a current source runs at the copy floor (0.8.580, the rotated key), not 0.8.497
@@ -52,7 +55,7 @@ $copy_key = base64_encode(sodium_crypto_sign_publickey($copy_pair));
 
 $mk_node = function (string $suffix, array $set) use ($tag) {
 	$n = new ManagedNode(NULL);
-	$n->set('mgn_name', 'HarnessTest SCP ' . $suffix);
+	$n->set('mgn_name', harness_fixture_name('SCP ' . $suffix));
 	$n->set('mgn_slug', 'harnessscp-' . $suffix . '-' . $tag);
 	$n->set('mgn_host', '192.0.2.60');
 	$n->set('mgn_uptime_enabled', false);
@@ -208,7 +211,7 @@ foreach (array('old' => $sw_src, 'copy' => $sw_copy) as $which => $on) {
 	$e = new DataRootEscrow(NULL);
 	$e->set('dre_identity_key', base64_encode(random_bytes(32)));
 	$e->set('dre_status', 'enrolled');
-	$e->set('dre_hostname', 'HarnessTest swap ' . $which);
+	$e->set('dre_hostname', harness_fixture_name('swap ' . $which));
 	$e->set('dre_mgn_managed_node_id', (int)$on->key);
 	$e->save();
 	harness_register_row('dre_data_root_escrows', 'dre_data_root_escrow_id', $e->key);
@@ -609,6 +612,80 @@ check($copy->status() === SiteCopy::STATUS_HALTED && strpos((string)$copy->get('
 	&& empty($copy->steps()[2]['job_id']), 'a failed backup of the source stops the run before the export, saying why',
 	(string)$copy->get('scp_halt_reason'));
 
+// A backup that never started, because the source was at work on another backup
+// or a verification, is not a failed one: it is asked for again a little later.
+$busy = array('backup_status' => 'skipped', 'busy' => true, 'message' => 'Another backup is running on this machine.');
+SiteCopyRunner::copy_again($copy, null); $copy->load();
+SiteCopyRunner::advance($copy); $copy->load();
+$finish($step_job($copy, 0), 'completed', array('reported' => true));
+SiteCopyRunner::advance($copy); $copy->load();
+SiteCopyRunner::advance($copy); $copy->load();
+$first = $step_job($copy, 1);
+$finish($first, 'completed', $busy);
+SiteCopyRunner::job_finished($first); $copy->load();
+$step = $copy->steps()[1];
+check($copy->status() === SiteCopy::STATUS_COPYING && $step['verdict'] === 'running' && (int)$step['job_id'] === (int)$first->key
+	&& strpos($step['reason'], $src->get('mgn_name') . ' is busy with another backup or a verification. It is asked again at ') === 0,
+	'a source busy with another backup is waited for, and the page says until when',
+	$copy->get('scp_halt_reason') . ' / ' . $step['reason']);
+SiteCopyRunner::advance($copy); $copy->load();
+check((int)$copy->steps()[1]['job_id'] === (int)$first->key, 'it is not asked at every tick');
+$first->set('mjb_completed_time', gmdate('Y-m-d H:i:s', time() - SiteCopyRunner::BUSY_ASK_AGAIN_SECONDS - 1));
+$first->save();
+SiteCopyRunner::advance($copy); $copy->load();
+$step = $copy->steps()[1];
+check($copy->status() === SiteCopy::STATUS_COPYING && !empty($step['job_id']) && (int)$step['job_id'] !== (int)$first->key
+	&& $step['verdict'] === 'running' && $step['reason'] === '', 'a few minutes later it is asked again', json_encode($step));
+$second = $step_job($copy, 1);
+check($second->get('mjb_job_type') === 'backup_run' && (int)$second->get('mjb_mgn_managed_node_id') === (int)$src->key, 'for a backup of the source');
+$finish($second, 'completed', array('backup_status' => 'success'));
+SiteCopyRunner::job_finished($second); $copy->load();
+check($copy->steps()[1]['verdict'] === 'passed' && !empty($copy->steps()[2]['job_id']), 'and once that backup is made the run goes on',
+	(string)$copy->get('scp_halt_reason'));
+$finish($step_job($copy, 2), 'failed', array('exported' => false), 'ended by the test');
+SiteCopyRunner::advance($copy); $copy->load();
+// Bounded by the step's own wait, from the first ask.
+SiteCopyRunner::copy_again($copy, null); $copy->load();
+SiteCopyRunner::advance($copy); $copy->load();
+$finish($step_job($copy, 0), 'completed', array('reported' => true));
+SiteCopyRunner::advance($copy); $copy->load();
+SiteCopyRunner::advance($copy); $copy->load();
+$first = $step_job($copy, 1);
+$first->set('mjb_create_time', gmdate('Y-m-d H:i:s', time() - SiteCopyRunner::STEP_WAIT_MINUTES['backup_run'] * 60 + 60));
+$finish($first, 'completed', $busy);
+$first->set('mjb_completed_time', gmdate('Y-m-d H:i:s', time() - 3600));
+$first->save();
+SiteCopyRunner::advance($copy); $copy->load();
+$second = $step_job($copy, 1);
+check($copy->status() === SiteCopy::STATUS_COPYING && (int)$second->key !== (int)$first->key, 'a source still busy just inside the limit is asked once more',
+	(string)$copy->get('scp_halt_reason'));
+$steps = $copy->steps();
+$steps[1]['state']['first_asked'] -= 120;
+$copy->set_steps($steps);
+$copy->save();
+$finish($second, 'completed', $busy);
+SiteCopyRunner::advance($copy); $copy->load();
+check($copy->status() === SiteCopy::STATUS_HALTED && strpos((string)$copy->get('scp_halt_reason'), 'Back up this site: ' . $src->get('mgn_name')
+	. ' was still busy with another backup or a verification after ' . SiteCopyRunner::STEP_WAIT_MINUTES['backup_run'] . ' minutes') === 0
+	&& empty($copy->steps()[2]['job_id']), 'past the limit the run stops, saying what held it', (string)$copy->get('scp_halt_reason'));
+
+// A step that takes too long says which of the two it is: still at work, or
+// never taken up by its server. Its name is in plain words, as on the page.
+foreach (array('running' => 'it has not finished in ', 'queued' => ' has not taken it up in ') as $status => $words) {
+	SiteCopyRunner::copy_again($copy, null); $copy->load();
+	SiteCopyRunner::advance($copy); $copy->load();
+	$slow = $step_job($copy, 0);
+	$slow->set('mjb_status', $status);
+	$slow->set('mjb_create_time', gmdate('Y-m-d H:i:s', time() - 3 * 86400));
+	$slow->save();
+	SiteCopyRunner::advance($copy); $copy->load();
+	$why = (string)$copy->get('scp_halt_reason');
+	check($copy->status() === SiteCopy::STATUS_HALTED && strpos($why, 'Check the new server has room: ') === 0
+		&& strpos($why, $words) !== false && ($status === 'running' || strpos($why, (string)$cnode->get('mgn_name')) !== false),
+		'a step left ' . $status . ' for days stops the run, saying so', $why);
+	$finish($slow, 'failed', null, 'ended by the test');
+}
+
 // A copy too small for the run stops before anything leaves the source.
 $cnode->set('mgn_last_host_report', json_encode(array('memory' => array('total_bytes' => 1000000000),
 	'disk' => array('avail_bytes' => 1000000))));
@@ -621,6 +698,26 @@ SiteCopyRunner::advance($copy); $copy->load();
 check($copy->status() === SiteCopy::STATUS_HALTED && strpos((string)$copy->get('scp_halt_reason'), 'free') !== false
 	&& empty($copy->steps()[1]['job_id']), 'a copy without the disk for the run stops before anything is asked of the source',
 	(string)$copy->get('scp_halt_reason'));
+
+// The look box goes once the copy is the site: at its last steps, running or
+// stopped, and wherever the address is at the copy. A run that stopped before
+// the switch, or a switch gone back, keeps it.
+$was_switch = $copy->switch_record();
+foreach (array(
+	array(array(), false, 'a run stopped before any switch'),
+	array(array('phase' => 'switch', 'address_at' => 'source'), false, 'a switch stopped before the address moved'),
+	array(array('phase' => 'back', 'address_at' => 'source'), false, 'a switch gone back'),
+	array(array('phase' => 'start', 'address_at' => 'copy'), true, 'the address at the copy, its start stopped'),
+	array(array('phase' => 'settle', 'address_at' => 'copy'), true, 'the last steps stopped'),
+	array(array('phase' => 'settle'), true, 'the last steps of a switch that moves no address of ours'),
+) as $case) {
+	$copy->set_switch_record($case[0]);
+	check($copy->copy_is_the_site() === $case[1], $case[2] . ': the copy is ' . ($case[1] ? '' : 'not ') . 'the site');
+}
+$copy->set_switch_record($was_switch);
+$tab = (string)file_get_contents(PathHelper::getIncludePath('plugins/server_manager/includes/node_detail_tabs/copy.php'));
+check(preg_match('/\nif \(!\$site_copy->copy_is_the_site\(\) && \$site_copy->get\(\'scp_look_path\'\)/', $tab) === 1
+	&& substr_count($tab, 'Look at the copy.') === 2, 'and the Copy tab shows its look box by that');
 
 // Memory: a copy holds at least its source's, except a container site's,
 // whose report is its whole shared server's.
@@ -832,7 +929,7 @@ section('A container source\'s host stages its certificate for the export (C7\'s
 $cs_host = $mk_node('cshost', array('mgn_host' => '192.0.2.81', 'mgn_agent_public_key' => base64_encode(random_bytes(32)),
 	'mgn_agent_version' => '1.90.0', 'mgn_agent_primitives' => 'site_quiet_host,hold_container,check_status'));
 $cs_mgh = new ManagedHost(NULL);
-foreach (array('mgh_name' => 'HarnessTest SCP cs ' . $cs_host->key, 'mgh_slug' => 'harness-scp-cs-' . $cs_host->key, 'mgh_host' => '192.0.2.81',
+foreach (array('mgh_name' => harness_fixture_name('SCP cs ' . $cs_host->key), 'mgh_slug' => 'harness-scp-cs-' . $cs_host->key, 'mgh_host' => '192.0.2.81',
 		'mgh_mgn_managed_node_id' => (int)$cs_host->key) as $k => $v) {
 	$cs_mgh->set($k, $v);
 }

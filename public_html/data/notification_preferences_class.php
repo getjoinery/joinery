@@ -8,7 +8,8 @@
  * push (on by default: a member with no browser or phone registered gets no
  * push either way).
  *
- * @version 1.3
+ * @version 1.4
+ * @changelog 1.4 - save() refuses a subscription its owner may not hold (Notify::may_follow())
  * @changelog 1.3 - ntp_push_enabled
  * @changelog 1.2 - ntp_create_time is stamped when the row is made; it was left empty
  */
@@ -43,6 +44,26 @@ class NotificationPreference extends SystemBase {
 		'ntp_create_time'   => array('type' => 'timestamp(6)', 'default' => 'now()'),
 		'ntp_delete_time'   => array('type' => 'timestamp(6)'),
 	);
+
+	/**
+	 * A subscription to a topic is saved only for someone who may follow it
+	 * (Notify::may_follow()), whoever saves it and by whatever door. Muting is
+	 * open to everybody, and so is a signal that is not a topic.
+	 */
+	function save($debug = false) {
+		$subscribed = $this->get('ntp_subscribed');
+		$muted = $subscribed !== null && filter_var($subscribed, FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE) === false;
+		if (!$muted && !$this->get('ntp_delete_time')) {
+			$meta = Notify::notifiable_signals()[(string)$this->get('ntp_signal_name')] ?? null;
+			if (!empty($meta['notify']['supports_topic'])) {
+				$user = User::GetByColumn('usr_user_id', (int)$this->get('ntp_usr_user_id'));
+				if (!$user || !Notify::may_follow($meta, $user)) {
+					throw new DisplayableUserException('Only an admin account can follow this alert.');
+				}
+			}
+		}
+		return parent::save($debug);
+	}
 
 	/**
 	 * Load the preference row for a (user, signal) pair, or NULL if none.

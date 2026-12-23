@@ -254,7 +254,6 @@ $permitted = array(
 	'includes/RequestLogger.php'                              => 'request log rows, including for reads',
 	'includes/SessionControl.php'                             => 'a visitor event and its A/B counters, recorded on the page view they describe; and logout\'s cleanup (this device\'s remember-me token, its push destination), on whichever request ended the session',
 	'includes/LibraryFunctions.php'                           => 'the scheme a request arrived on, recorded once when it changes, on whatever request saw it',
-	'logic/recovery_verify_logic.php'                         => 'a recovery address confirmed from its mailed link, and the link spent: the link\'s secret is the authority',
 	'data/app_bridge_tokens_class.php'                        => 'an app bridge token claimed when the app opens the bridge page: the token is the authority',
 	'logic/conversation_logic.php'                            => 'a conversation marked read, on the page view that read it',
 	'logic/conversation_thread_logic.php'                     => 'a conversation marked read, on the thread view that read it',
@@ -282,12 +281,14 @@ $permitted = array(
 	'plugins/server_manager/views/admin/publish_upgrade.php'  => 'the page-load tick moves a rollout a person started, as the AdvanceStagedRollouts task would',
 	'plugins/server_manager/views/admin/job_detail.php'       => 'the page-load tick starts the rollout a deploy-all publish asked for, as the AdvanceStagedRollouts task would',
 	'plugins/server_manager/views/admin/fleet_security.php'   => 'the page-load tick moves a security run a person started, as the AdvanceFleetSecurityRuns task would',
+	'adm/logic/admin_plugins_logic.php'                      => 'the note on an uninstalled plugin\'s row that root finished removing its files, written on the first view of the Plugins page after it did, as the next sync would',
+	'adm/logic/admin_themes_logic.php'                       => 'the row of a theme an admin deleted, removed on the first view of the Themes page after root removed its files, as the next sync would',
 	'adm/logic/admin_management_node_logic.php'              => 'the page-load step moves a management node rollout the admin started, as the Advance server rollouts task would',
 	'plugins/store/logic/cart_charge_logic.php'               => 'a payment gateway\'s return (Stripe Checkout, PayPal), verified with the gateway first — persisting its result IS the request',
-	'plugins/store/includes/StripeHelper.php'                 => 'a subscription row or an order\'s refund total reconciled with what Stripe just returned, on a page that shows or checks it; and the version\'s own Stripe price (found or created at prv_version_price, never an amount from the request) stored on it, and the product\'s Stripe product id in the current mode minted and stored on it, whoever\'s request first needed them',
+	'plugins/store/includes/StripeHelper.php'                 => 'a subscription row or an order\'s refund total reconciled with what Stripe just returned, on a page that shows or checks it, and the member\'s tier when it says the plan is over; and the version\'s own Stripe price (found or created at prv_version_price, never an amount from the request) stored on it, and the product\'s Stripe product id in the current mode minted and stored on it, whoever\'s request first needed them',
 	'plugins/joinery_ai/includes/ChatAsync.php'               => 'a chat turn whose worker died marked failed, on whatever poll noticed it',
-	'plugins/store/includes/AppStoreHelper.php'               => 'a subscription row reconciled with the status the App Store just returned, on a page that checks it',
-	'plugins/store/includes/GooglePlayHelper.php'             => 'a subscription row reconciled with the status Google Play just returned, on a page that checks it',
+	'plugins/store/includes/AppStoreHelper.php'               => 'a subscription row reconciled with the status the App Store just returned, on a page that checks it, and the member\'s tier when it says the plan is over',
+	'plugins/store/includes/GooglePlayHelper.php'             => 'a subscription row reconciled with the status Google Play just returned, on a page that checks it, and the member\'s tier when it says the plan is over',
 	// No person behind the request: a credential, signature or token is the
 	// authority, so the model write-path check (declared_permissions 3.2) does
 	// not apply either. Each is a POST.
@@ -367,6 +368,7 @@ $rule_permitted = array(
 	'logic/register_logic.php'     => 'sign-up: the new account, created before anyone is signed in, once the sign-up rules admit it',
 	'plugins/joinery_sso/includes/JoinerySso.php' => 'single sign-on: the arriving person\'s account, its link and its name and email, before anyone is signed in; the code their home site redeemed is the authority',
 	'logic/password_reset_2_logic.php' => 'a password reset, before anyone is signed in: the reset code proved is the authority',
+	'logic/recovery_verify_logic.php' => 'a recovery address confirmed, signed in or not: the code mailed to it is the authority',
 	'logic/email_change_logic.php' => 'an email change, signed in or not: the code mailed to the new address is the authority',
 	'includes/Activation.php' => 'an email verified by the Verify button (verify_email), a password reset or an admin, signed in or not: the mailed code is the authority',
 	'logic/contact_preferences_logic.php' => 'an email footer\'s preferences link, signed out: the link\'s hash names the person, whose own preference rows are saved',
@@ -406,6 +408,7 @@ $rule_permitted = array(
 	'plugins/joinery_ai/includes/ChatAttachmentIngest.php' => 'dropping a broken upload in the member\'s own chat',
 	'plugins/office_editor/includes/OfficeEditorWopi.php' => 'the document editor saving a member\'s edit (PutFile): the signed token, the proof and can_write() admit it; the file, its versions and the change feed are the owner\'s',
 	'plugins/mailbox/data/inbound_email_filters_class.php' => 'a device-run rule\'s match log and forward bookkeeping (confirmation request and its queued email, attempt record), the mailbox\'s own records, for a message its callers checked the caller holds',
+	'plugins/mailbox/data/inbound_email_messages_class.php' => 'a raise: the attachment\'s file in the clear goes with the sealed copy that takes its place, once the pass admitted its caller at the messages\' write level',
 	'plugins/mailbox/includes/ForwardConfirmation.php' => 'the person at a forwarding destination agrees to it, signed out: the mailed token is the authority',
 	'plugins/mailbox/includes/MailboxDrafts.php' => 'a draft\'s own purges after the grant and authorship checks (loadDraftInScope, canAccess)',
 	'plugins/mailbox/includes/MailboxFortressParse.php' => 'a refused device parse removes the part Files it made; standing() checked the sealed owner',
@@ -424,6 +427,8 @@ $rule_permitted = array(
 	'plugins/messenger/logic/messenger_action_logic.php' => 'opening a conversation; a member\'s reaction toggle; the sender\'s delete-for-everyone',
 	'plugins/messenger/logic/messenger_group_logic.php' => 'creating a group; a group admin\'s picture',
 	'plugins/messenger/logic/messenger_send_logic.php' => 'opening a 1:1 after requireMember and the recipient check; the sender\'s federated delivery state',
+	'plugins/server_manager/includes/HostedTrialSignals.php' => 'a hosted site\'s plan row follows what the store announced of the line that pays for it, from whoever\'s request it was announced (a buyer cancelling their own line): the line decides it, never the request',
+	'plugins/server_manager/logic/profile_services_logic.php' => 'a member disconnecting their own site (its rows are looked up by their account): its key, its service rows, their storage spaces and the paying line',
 	'plugins/server_manager/logic/services_enroll_logic.php' => 'a site enrolling in a service makes or finds its own tenant and space',
 	'plugins/server_manager/logic/services_release_logic.php' => 'a site releasing its own service (the tenant is its own key\'s) ends it',
 	'plugins/server_manager/logic/shelf_begin_run_logic.php' => 'a site opening a backup run on its own tenant (tenantFor()): the broker\'s run records',
@@ -435,7 +440,8 @@ $rule_permitted = array(
 	'plugins/store/includes/MobileBilling.php' => 'a member claiming an App Store or Google Play purchase the store verified is granted its tier',
 	'plugins/store/logic/cart_charge_logic.php' => 'the buyer\'s checkout POST: a guest has no identity, a gift\'s rows are the recipient\'s, and what a purchase grants is the payment\'s, so the checkout\'s rules (the session\'s cart; coupons, ownership, availability checked) and the charge are the authority',
 	'plugins/store/logic/checkout_record_paypal_logic.php' => 'the buyer\'s PayPal button recording its own session\'s cart for the payment it is starting, after the checkout\'s checks (ShoppingCart::payment_start_refusal()); a guest has no identity to own the record',
-	'plugins/store/logic/change_tier_logic.php' => 'a member changing or cancelling their own subscription grants or removes its tier group membership and change log once the processor accepted the change',
+	'plugins/store/logic/change_tier_logic.php' => 'a member changing their own subscription is granted its tier group membership and change log once the processor accepted the change',
+	'plugins/store/includes/TierBilling.php' => 'the tier of a member whose plan line ended or moved to another plan: what they pay for decides it, never the request, and whoever ended or moved the line (its member, or the provider) had the right to',
 	'plugins/support_desk/includes/SupportIntake.php' => 'a sessionless asker\'s writes behind the origin callback or thread token',
 	'plugins/support_desk/logic/desk_cancel_logic.php' => 'the cancel flag behind the thread token',
 	'plugins/support_desk/logic/desk_close_logic.php' => 'the asker closing their own thread behind the thread token',
@@ -677,6 +683,32 @@ check($row->get_local('qst_create_time', 'Y-m-d H:i') === LibraryFunctions::conv
 	'and follows the session timezone when it changes');
 
 $row->permanent_delete();
+
+// A zone is renamed now and then, PHP knows only the current names, and an
+// account, an event or the site setting keeps the name it was saved with: a
+// zone built from one by hand throws, and one looked up in PHP's list is taken
+// for no zone at all. LibraryFunctions::time_zone() and time_zone_name() read both.
+$own_zones = array(
+	'includes/LibraryFunctions.php' => 'time_zone() and time_zone_name() themselves',
+	'data/users_addrs_class.php'    => 'the list people choose from',
+	'includes/IcsHelper.php'        => 'the clock changes of a zone its callers have already read',
+	'includes/SandboxRelay.php'     => 'a zone PHP itself named, read back from the sandbox',
+);
+$zone_builders = array();
+foreach ($scan as $file) {
+	if ($file->getExtension() !== 'php') continue;
+	$rel = ltrim(str_replace(PathHelper::getBasePath(), '', $file->getPathname()), '/');
+	if (preg_match('#^(specs|docs|cache|tests)/|(^|/)(vendor|tests)/#', $rel)) continue;
+	if (preg_match('/new\s+\\\\?DateTimeZone\s*\(\s*[^\s\'")]|\b(timezone_open|date_default_timezone_set)\s*\(\s*[^\s\'")]|\btimezone_identifiers_list\s*\(|DateTimeZone::listIdentifiers\s*\(/',
+		file_get_contents($file->getPathname()))) {
+		$zone_builders[] = $rel;
+	}
+}
+$unlisted = array_diff($zone_builders, array_keys($own_zones));
+check(count($unlisted) === 0, 'a stored or sent zone name is read by LibraryFunctions::time_zone() or time_zone_name()',
+	$unlisted ? implode(', ', $unlisted) : 'no other file builds one');
+check(array_diff(array_keys($own_zones), $zone_builders) === array(), 'and every file listed here still builds one',
+	implode(', ', array_diff(array_keys($own_zones), $zone_builders)));
 
 // ------------------------------------------------------------ Setting::put()
 

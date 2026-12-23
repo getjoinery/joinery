@@ -156,7 +156,7 @@ Agents upgrade themselves from the bundled artifact after each platform release 
 
 ### 3. Add managed nodes
 
-Go to `/admin/server_manager/node_add` (or click **Add Node** on the dashboard). There are two ways to add nodes:
+A node is added in one of three ways:
 
 #### From the node
 
@@ -170,22 +170,22 @@ Rejecting a join is reversible for a day. The dashboard lists joins rejected in 
 
 #### Manual
 
-Fill in the form fields directly:
+`/admin/server_manager/node_add` (**Connect Site** on the dashboard) makes the record alone, for a site whose join request is approved on that node's own **API Keys** tab, or for a machine this management node only watches (a mail relay, a DNS server). Saving it does not contact the machine.
 
 | Field | Example (Empowered Health) | Example (ScrollDaddy) |
 |-------|---------------------------|----------------------|
 | Display Name | Empowered Health Production | ScrollDaddy Production |
 | Slug | empoweredhealthtn | scrolldaddy |
-| SSH Host | 23.239.11.53 | 23.239.11.53 |
-| SSH User | root | root |
-| SSH Key Path | /home/user1/.ssh/id_ed25519 | /home/user1/.ssh/id_ed25519 |
-| SSH Port | 22 | 22 |
-| Docker Container | empoweredhealthtn | scrolldaddy |
+| SSH Host (the machine's address) | 23.239.11.53 | 23.239.11.53 |
+| Hosted at | One of our cloud accounts (main) | One of our cloud accounts (main) |
+| Docker Container Name | empoweredhealthtn | scrolldaddy |
 | Container User | _(blank)_ | _(blank)_ |
-| Web Root | /var/www/html/empoweredhealthtn/public_html | /var/www/html/scrolldaddy/public_html |
+| Web Root Path | /var/www/html/empoweredhealthtn/public_html | /var/www/html/scrolldaddy/public_html |
 | Site URL | https://empoweredhealthtn.com | https://scrolldaddy.app |
 
-Click **Add Node**, then use **Test Connection** from the node's Overview tab to verify SSH access.
+**SSH User**, **SSH Key Path** and **SSH Port** are a note for the person who opens a shell on a relay or a DNS server by hand. No operation of the management node opens an SSH session, so a managed site needs none of them.
+
+Save with **Connect Site**, then connect the node's agent from the node, as above. Jobs run on the node once its agent has paired.
 
 ## Admin Pages
 
@@ -201,7 +201,7 @@ The UI is organized around a **dashboard + node detail** pattern. The dashboard 
 | `/admin/server_manager/fleet_security` | **Fleet Security** -- whether anything needs a person, then every machine and site container and whether it is patched; **Install security updates everywhere** (see *Fleet security* below) |
 | `/admin/server_manager/machines` | **Machines** -- every machine we pay for: managed, servers in our cloud accounts no node runs on, and machines written down by hand (see *Machines* below) |
 | `/admin/server_manager/node_detail?mgn_managed_node_id=N` | **Node Detail** -- tabbed page for a single node (see tabs below) |
-| `/admin/server_manager/node_add` | **Add Node** -- the record a node's own join request is approved against |
+| `/admin/server_manager/node_add` | **Connect Site** -- the record a node's own join request is approved against |
 | `/admin/server_manager/targets` | **Backup Targets** -- CRUD for cloud storage targets (any provider in `StorageProvider`), and Where new backups go |
 | `/admin/server_manager/jobs` | **Jobs** -- global job history with filters by node, status, and type |
 | `/admin/server_manager/handover` | **Handover** -- hand machines to another management node, or receive them from one: make or withdraw a handover code, check every node against a code, hand the ticked ones over, and follow each machine leaving or arriving (see *Handing machines between management nodes*) |
@@ -341,7 +341,7 @@ Enrollment is node-initiated and **shares no secret**. On the node, Admin → Sy
 
 On the management node, the request appears on the node's Detail → **API Keys** tab: claimed name, source address, and the same fingerprint. Approving is superadmin-only and should happen **only if the fingerprint matches the node's own page exactly** — the name and address are claims anyone could make; the fingerprint comparison is the entire security of the introduction. Approval binds the public key to the node record, and fills an empty web root from the one the join named; the agent picks it up on its next check and both panels flip to Connected. After that, each status check fills an empty web root and an empty site address the same way, from what the agent reads in the site's own config: the site address becomes `https://` plus the config's domain (`webDir`). A set value is never replaced on its own, and an address another node already holds (other than a copy's source) or this management node's own is left empty and logged. When the site has moved (`manage_domain.sh set`) and its agent reports a domain that differs from the address on record (`ManagedNode::reported_site_domain_mismatch()`, read from the last status check), the node's Overview says so and offers **Update the address to https://…** (`use_reported_site_domain`), which sets it after the same refusals as the fill (`ManagedNode::site_domain_refusal()`); when one applies, the notice names it instead of the button.
 
-**The management node stores only the public half**, so there is no credential on it that could act as the node — and enrollment adds nothing to steal: no token, no code, nothing copied by a human. A wrong approval is visible (the tab stamps the connection time, agent version, and last poll) and severable with the Disconnect button, which forgets the key and drops the node back to API/SSH routing.
+**The management node stores only the public half**, so there is no credential on it that could act as the node — and enrollment adds nothing to steal: no token, no code, nothing copied by a human. A wrong approval is visible (the tab stamps the connection time, agent version, and last poll) and severable with the Disconnect button, which forgets the key; no job runs on the node until its agent pairs again.
 
 Requests are rate-limited, expire after an hour (the agent renews its own while it waits), and are capped in number. A rejected request retires its keypair — the agent introduces itself with a fresh key on the next ask.
 
@@ -377,7 +377,7 @@ Operations cross one at a time. An operation has crossed when `JobCommandBuilder
 
 **Word contracts never change.** A word's name, parameters and meaning are fixed once it ships; its output may gain fields and never loses or redefines one, and the plane reads a missing field as *not reported* (null), never as zero or no. A change to what a word takes or does is a new word with a new name. That is what makes routing by name sufficient on a fleet running several agent versions.
 
-**A feature declares the words it needs.** A feature built from several words asks `AgentVocabulary::missing_words($node, [...])` once, and on a node that lacks any of them shows the one standard state — *Needs a newer agent; update this node*, naming the missing words and, below the floor, the floor (`needs_newer_agent_text` / `needs_newer_agent_html`) — never an error, a blank, or a half-rendered card. Every builder refuses a missing word with the same sentence.
+**A feature declares the words it needs.** A feature built from several words asks `AgentVocabulary::missing_words($node, [...])` once, and on a node that lacks any of them shows the one standard state — *Needs a newer agent; update this node*, naming the missing words and, below the floor, the floor (`needs_newer_agent_text` / `needs_newer_agent_html`) — never an error, a blank, or a half-rendered card. Every builder refuses a missing word with the same sentence. A node that is paired and has not checked in yet has reported its version and no words; the same call says that it reports them at its next check-in.
 
 **Both directions of a version gap.** A claim field this plane does not know is set aside unread (`AgentChannelEndpoint::known_claim_fields`) and the rest of the claim is taken, so an agent newer than its management node keeps reporting its vocabulary; a word this plane has no builder for is stored in the vocabulary and never routed. Against a management node that still refuses an unknown claim field, the agent drops only the field the refusal names and claims again. `tests/agent_version_spread_test.php` holds a recorded older agent's poll and a newer agent's poll against this plane; the agent's `vocabulary_test.go` holds the other side.
 
@@ -511,7 +511,7 @@ Where this management node sells hosting, a member can put a Joinery site they r
 - **Add.** *Add a server I already run* takes the site's address and links to that site's own Management Node page with this node's address filled in (`?connect_to=`; shown as a link, since the script policy lets a form's answer go nowhere but this site). A site still holding a connection its management node ended (*No longer managed*) is disconnected first; Disconnect keeps the address, so the form comes back filled in. The owner presses Connect there, which files the ordinary join request, then *Add this server to my account there*, which opens `/profile/server_manager?claim=<fingerprint>` here. Signed in, they press **Add this server** (`claim_server`): the request is theirs (`ajr_usr_user_id`). Nothing is pasted, and a join can only start from inside the machine's own admin console.
 - **Approval.** Management is free: any account's claimed request is approved at once (`adoptJoin`, `ajr_decided_by = owner`), within the account's limit. A join from a machine this plane provisioned is the exception: `adoptJoin` refuses it, and it waits on *Agents asking to join*, tagged *member's server* with the account, for a person. The site's setup wizard offers the same join on its Help from Joinery step: **Connect to getjoinery** files the request to the site's `services_url`, and the step links its owner here to finish. Backups are not part of free management: this management node backs such a server up only while the email and backups bundle pays for its site (an active backups service row of the owner's for the address the server reports, `JoinedServers::backups_included`). Without it the node is not eligible for scheduled backups (`FleetBackupPolicy::not_included`), raises no backup incidents, and its Backups line reads *Not included: backups come with the email and backups bundle*. Asking to join from the site's own page records `manager_backups = none` there, so the site keeps offering where its backups go until a manager backup lands or a backups service is rented.
 - **Whose it is.** `approveJoin()` writes the claimer onto the node (`mgn_owner_usr_user_id`), and Your Sites lists it under *Servers you run*. One account may have `JoinedServers::LIMIT` of them.
-- **Let go.** *Stop managing and remove*, on such a server and on a built site on the buyer's own Linode, forgets the agent, switches off checks and backups, disables the node and closes its incidents (`InstanceTransferFinish::let_go_node`); a bundle bought for the site is cancelled to the end of its paid period (`SiteRemoval::cancel_bundle`; for a server its owner added, the bundle paying for the owner's service rows at the address the server reports, `JoinedServers::bundle_order_item_id`) and its row leaves the page. The let-go node's row stays, disabled, as a record; like a row whose agent said goodbye, it holds its site address against nobody (`ManagedNode::holds_site_address`): the same machine connected again takes the address, and the name can be ordered as a new site. An order that never built and cost nothing has **Remove**. A site we host ends by cancelling its subscription, and a never-built order that was paid for is a person's to refund.
+- **Let go.** *Stop managing and remove*, on such a server and on a built site on the buyer's own Linode, forgets the agent, switches off checks and backups, disables the node and closes its incidents (`InstanceTransferFinish::let_go_node`); a bundle bought for the site is cancelled to the end of its paid period, unless its subscription also pays for something the buyer keeps, which the question and the message then say (`SiteRemoval::cancel_bundle`; for a server its owner added, the bundle paying for the owner's service rows at the address the server reports, `JoinedServers::bundle_order_item_id`) and its row leaves the page. The let-go node's row stays, disabled, as a record; like a row whose agent said goodbye, it holds its site address against nobody (`ManagedNode::holds_site_address`): the same machine connected again takes the address, and the name can be ordered as a new site. An order that never built and cost nothing has **Remove**. A site we host ends by cancelling its subscription, and a never-built order that was paid for is a person's to refund.
 
 ## Machines with no site
 
@@ -553,7 +553,7 @@ Scope is the core release. A plugin or theme carries its own manifest, and a nod
 
 **The deployment files an upgrade replaces first.** `utils/upgrade.php` copies five of its own files (`utils/upgrade.php`, `utils/update_database.php`, `includes/DatabaseUpdater.php`, `includes/DeploymentHelper.php`, `includes/PackageSignature.php`) over the live ones before anything else is checked, so a run that then stops short of a deploy leaves the old release with new deployment files in it. They no longer match the installed manifest, the agent refuses `upgrade.php` as modified, and every later `apply_update` is refused the same way. Three things keep a node out of that state. The upgrade itself puts the replaced files back, and empties staging, when it ends without the live `VERSION` having changed (`DeploymentHelper::restoreSelfUpdateFiles`). The agent, which lives outside the upgrade's process group, keeps a copy of each of the five that matches the installed manifest before every `apply_update` (`/etc/joinery-agent/release-files/`, tagged with the release) and settles afterwards, and on its manifest-check clock, whatever happened to the run: a file that no longer matches while the `VERSION` is unchanged is written back from the kept copy, never over a running upgrade (the upgrade lock is checked) and only with bytes whose sha256 is the one the key-verified manifest lists for that path. And the `restore_release_file` word does the same on demand for a node already in the state: its one parameter names one of the five files, the bytes come from the kept copy or, failing that, from this management node (artifact kind `release_file`, read out of the published core archive of the installed version by `ReleaseManifestSource::read_file`), they are checked against the manifest before a byte is written, every directory is opened relative to the one before it without following links, the file's mode and owner are kept, and the file it replaces is saved under `release-files/replaced/`. It refuses when the file already matches, when the manifest itself is unusable, and when no source has a verifying copy. The node asks this management node for the file **by the sha256 its manifest lists** (the `release_file` request's `sha256`; `ReleaseManifestSource::read_file_by_hash` searches every published core archive, the node's `VERSION` only a hint of where to look first), because the `VERSION` and the manifest can disagree: a deploy that fails its tier and rolls back puts the old code and `VERSION` back under the new release's manifest, and a file served for the `VERSION`'s release is then exactly the one the node refuses. `repair_release_files` is the same for every differing file in one parameterless word, and the node runs it itself: recipe **`release_files`** checks the five files every ten minutes (`upgrade_preflight`'s `manifest` and `files` facts; an unusable manifest is unknown, the healer's case, never repaired) and repairs after two failing checks, so a node in this state is upgradeable again within about twenty minutes with no one's hand on it.
 
-**The poll names the files.** A node whose manifest is good but whose five deployment files differ reports `script_trust` as `untrusted_file`, and `script_trust_files` lists the ones that differ (`mgn_script_trust_files`). An empty list is the node saying it looked and every file matches, which is what clears the state once a file has been put back; an agent that does not report the list cannot clear it. While an upgrade holds the site's lock (`uploads/.upgrade.lock`) the poll gives neither, so the stored state stands: `upgrade.php` replaces itself minutes before the manifest changes, and a file differs on the way through. The agent asks the kernel's lock table (`/proc/locks`), never the lock itself, because `upgrade.php` refuses to start when it cannot take the lock at once; `upgrade_preflight`'s lock check and the start-up recovery of the deployment files ask the same way. A refusal and the poll's list are two findings held side by side (the refusal in `mgn_script_trust_reason` and `mgn_script_trust_job_type`, the list in `mgn_script_trust_files`), the worse one setting the state, and each clears only itself: a job completing releases its refusal and leaves the files the poll still names, and the poll's empty list releases the files and a refusal of one of them, never a refusal of another script. The node page and the `plane:unmanageable` incident list the files, with **Put them all back** (`repair_release_files`, one job for every differing file) on a node whose agent reports it and **Restore signed copy** beside each on a node whose agent reports `restore_release_file`.
+**The poll names the files.** A node whose manifest is good but whose five deployment files differ reports `script_trust` as `untrusted_file`, and `script_trust_files` lists the ones that differ (`mgn_script_trust_files`). An empty list is the node saying it looked and every file matches, which is what clears the state once a file has been put back; an agent that does not report the list cannot clear it. While an upgrade holds the site's lock (`uploads/.upgrade.lock`) the poll gives neither, so the stored state stands: `upgrade.php` replaces itself minutes before the manifest changes, and a file differs on the way through. The agent asks the kernel's lock table (`/proc/locks`), never the lock itself, because `upgrade.php` refuses to start when it cannot take the lock at once; `upgrade_preflight`'s lock check and the start-up recovery of the deployment files ask the same way. A refusal and the poll's list are two findings held side by side (the refusal in `mgn_script_trust_reason` and `mgn_script_trust_job_type`, the list in `mgn_script_trust_files`), the worse one setting the state, and each clears only itself: a job completing releases its refusal and leaves the files the poll still names, and the poll's empty list releases the files and a refusal of one of them, never a refusal of another script. The node page and the `plane:unmanageable` incident list the files, with **Put them all back** (`repair_release_files`, one job for every differing file) on a node whose agent reports it and **Restore signed copy** beside each on a node whose agent reports `restore_release_file`. A site that runs from source code is offered neither: its files may differ from the last release, and its agent leaves them alone.
 
 **The publishing site's own changes are not tampering.** The site that signs releases runs from the tree it signs, and its live manifest is rewritten only when it publishes, so a script committed or edited in between is refused until the next publish. When a file refusal, or a poll naming differing deployment files, arrives for this management node's own record, this site is a git checkout that re-signs its own tree on publish (`TreeManifestPublisher::signsItsOwnTree()`), and the refused file is either identical to its last commit or one the web server cannot write, nor any folder from it up to the site root (`NodeMonitorHealth::beyond_this_process()`), the state is `unpublished_file` instead (`NodeMonitorHealth::changed_here_after_publish()`, and `file_changed_here_after_publish()` for each file the poll names, every one of which must pass). Agent results are handled by the web server, so the second test asks whether the web user could have made the change, which is the compromise the file check exists to catch; the agent still refuses to run the file. It shows on the node page as a warning and raises no incident, and clears the same way after the publish: the job type completing, the poll's empty list. Any other node, a tree the web user can write (every node a release installs), a process that can write the file, or a site that cannot sign its own tree keeps `untrusted_file`.
 
@@ -567,7 +567,7 @@ The bundle carries the host installers and nothing that reads a site, so a site 
 
 The bundle's contents are a deliberate list in `SupportBundlePublisher`, not a directory sweep — every entry is a script some primitive names, and adding one is a visible decision. The Docker host is its consumer: `decommission_site` runs the bundled `remove_account.sh`, `host_report` reads the machine with `host_report.sh`, and `host_converge` runs the bundled host runner (`_plugin_installers_start.sh --machine`) over the two host installers, `host_housekeeping.sh` and `install_host_converger.sh`, with `_tree_trust.sh` beside them and the Cloudflare range list at its site-root-relative path. That is how a machine with no site converges its own fail2ban and installs its own host timer; the site installers (agent, parser jail, vhost, permissions, secrets) are deliberately not in the list, since a site installer on a machine with no site has nothing to install. A script that sources another needs that sibling in the list at the same relative path, and so does every file the functions it calls there use beside them: `setup_ssl.sh` sources `install.sh`, whose certificate retry is armed by `arm_ssl_retry.sh`, so both ship. The safe test `agent_machine_scripts_bundled` follows each bundled script's calls into `install.sh` and fails on a file the bundle leaves out. Binaries the scripts invoke ship under `bin/` with one file per architecture (`bin/<tool>-linux-amd64`, `bin/<tool>-linux-arm64`) and the script selecting on `uname -m`: one bundle carries both, so no machine can end up holding one built for the wrong architecture.
 
-**An edited publisher publishes from the button.** The agent runs `publish_upgrade.php` only when its bytes match the signed manifest, and the publisher is what signs the next one. So the `publish_upgrade` word keeps a copy of the publisher each time it verifies, in `/var/lib/joinery-agent/signed-copies/` (root only), and on a source checkout whose publisher has been edited it runs that copy, re-checked against the manifest's hash, with `includes/` linked to the live tree (agent 1.143.0+, `signed_copy.go`). The release it builds carries the edited publisher, which runs from the next publish. The job's output says when the copy ran. A box with no kept copy yet still refuses the edited file; the Upgrades page sends to a shell only for an agent older than 1.143.0.
+**An edited publisher publishes from the button.** The agent runs `publish_upgrade.php` only when its bytes match the signed manifest, and the publisher is what signs the next one. So the agent keeps a copy of the publisher whenever the file on disk verifies (before a publish, as one ends, and on its ten-minute settle tick), in `/var/lib/joinery-agent/signed-copies/` (root only), and the `publish_upgrade` word, on a source checkout whose publisher has been edited, runs that copy, re-checked against the manifest's hash, with `includes/` linked to the live tree (agent 1.143.0+, `signed_copy.go`). The release it builds carries the edited publisher, which runs from the next publish. The job's output says when the copy ran. A box with no kept copy yet still refuses the edited file; the Upgrades page sends to a shell only for an agent older than 1.143.0.
 
 The list runs from the publishing box, so `SupportBundlePublisher.php` is a held path (`ReleaseCommit::heldPath()`, with `publish_upgrade.php`, `ReleaseCommit.php` and every other `*Publisher` class): while it has an uncommitted change, the publish refuses. The scripts themselves come from the commit. A bundle that cannot be rebuilt (a listed script missing from the commit) carries the previous one forward with a warning; a release that would ship no bundle at all is refused, a republish too.
 
@@ -640,7 +640,7 @@ An incident **needs you** when it is new, or snoozed and its time has come (`Inc
 | `plane:data_root_locked` | uptime monitoring stored `locked`: the machine answers 503 with `X-Joinery-Locked`, its encrypted data root waiting for its key; evidence: when, and where to unlock it (this node's page where this management node holds its key, else the machine's own page). Not while the data root was stopped by hand | critical |
 | `plane:data_root_stopped` | the machine's latest host report, under six hours old, says its data root was stopped by hand (`data_root_stopped`, `joinery_data_root.sh stop`); evidence: when, the services stopped with it, and how to start it. On the machine only; its sites and site containers raise no `site_down` or `data_root_locked` meanwhile (`IncidentSourceDataRootStopped::stopped_for()`). A site that stops answering, or reads as locked, after its machine's last report has the machine asked for one every two minutes, for ten minutes at most (`report_wanted()`, `HOLD_SECONDS`, the uptime task's short window), and those two alarms wait for it as long, but only while the machine's agent is checking in (`agent_answering()`: a check-in within two minutes, `AGENT_HEARD_SECONDS`). A stop by hand leaves the agent running, so a machine that is silent as well as down raises them at once | warning |
 | `plane:two_layers` | a machine's data sits under two layers of encryption: its data root is encrypted by us and its provider's own disk encryption is on (`DataRootLayers`, from its host report and the provider's layer recorded on its provision). Not on a management node, which never copies itself and keeps both until it is replaced (`DataRootEncryptionOffer::may_keep_provider_layer()`), nor a container (its layers are its host's); its fix is a copy onto a new server born with one layer | warning |
-| `plane:security_fix_pending` | a security fix has waited past its time on a machine, by its hourly check (`host_report`'s `security_pending`, each fix with when it was first seen): a critical one (PHP, Apache, OpenSSL, PostgreSQL; not the kernel, whose reboot is a person's choice) still waiting at the next hourly look (40 minutes or more after it was first seen; the timer spreads over 15), which the check's at-once install should have taken (critical); any other a day after, which the nightly updates should have taken (warning); each wait measured to the machine's last look (`checked_at`), not to when the plane reads the report; or no check passed in three hours while the hourly check is on (warning). That last one is not raised on the publishing site while its report is held until the next publish (`mgn_script_trust` is `unpublished_file`) and the held report showed a pass within three hours of when it was made (`held_report()`): the report stopped, not the check. Evidence: the fixes and since when, and the at-once install's last outcome | critical / warning |
+| `plane:security_fix_pending` | a security fix has waited past its time on a machine, by its hourly check (`host_report`'s `security_pending`, each fix with when it was first seen): a critical one (PHP, Apache, OpenSSL, PostgreSQL; not the kernel, whose reboot is a person's choice) still waiting at the next hourly look (40 minutes or more after it was first seen; the timer spreads over 15), which the check's at-once install should have taken (critical); any other a day after, which the nightly updates should have taken (warning); each wait measured to the machine's last look (`checked_at`), not to when the plane reads the report; or no check passed in three hours while the hourly check is on (warning); or the package lists have not all been refreshed for three hours (warning): the check then reads old lists, and a newer fix does not show. One failed refresh is no incident. The one about the check is not raised on the publishing site while its report is held until the next publish (`mgn_script_trust` is `unpublished_file`) and the held report showed a pass within three hours of when it was made (`held_report()`): the report stopped, not the check. Evidence: the fixes and since when, and the at-once install's last outcome | critical / warning |
 | `plane:old_code_serving` | a node still serves code an update replaced: a php-fpm on a replaced binary (`check_status`'s `php`) ten minutes after its package was installed, or `needrestart` naming PHP-FPM, Apache, PostgreSQL or Postfix ten minutes after the automatic updates last ran | critical |
 | `plane:reboot_not_back` | a machine this plane asked to reboot (the Reboot When Quiet task or the **Reboot** button) has not come back: its `reboot_machine` job completed ten minutes ago and no host report since carries a new boot id. Says whether the reboot was automatic and why. While one is open the task reboots nothing else. Clears when a report shows the machine running again | critical |
 | `plane:copy_holds_updates` | a site has had a copy for three days or more (`IncidentSourceCopyHoldsUpdates::WAIT_DAYS`), in any state: dormant, stopped, or switched over and not kept. A site with a copy takes no release (a rollout waits for it or passes it over, and an update by hand is refused), so one left unfinished falls behind every release. Evidence: the copy's state, when it started, the release the site runs and whether a newer one is published. Clears when the switch-over is kept or the copy is discarded | warning |
@@ -747,7 +747,7 @@ Below it, *Security fixes Ubuntu has not shipped yet* lists each package with a 
 
 Each row and its verdict (`FleetSecurityView`), red rows first:
 
-- A machine's row comes from its host report: its operating system, the security fixes its hourly check found waiting (`security_pending`), what still runs replaced code (`services_needing_restart`), when automatic updates last ran, a reboot owed, and each package fix of ours ahead of Ubuntu (`package_fixes`) in words: our build installed or waiting to install, handed back to Ubuntu's build, held because Ubuntu's build lacks a CVE, Ubuntu's build already newer, or refused by apt. A machine on an Ubuntu release our fixes are not built for (`package_fixes.other_release`; every fix is built for 26.04) takes none, and the row says so in amber. One that was offered a newer package fix channel that did not verify (`package_fixes.channel_refused`, an agent older than the release keys) is red.
+- A machine's row comes from its host report: its operating system, the security fixes its hourly check found waiting (`security_pending`), how long its package lists have not all been refreshed when that is over two hours (amber: a newer fix may be missing from the row), what still runs replaced code (`services_needing_restart`), when automatic updates last ran, a reboot owed, and each package fix of ours ahead of Ubuntu (`package_fixes`) in words: our build installed or waiting to install, handed back to Ubuntu's build, held because Ubuntu's build lacks a CVE, Ubuntu's build already newer, or refused by apt. A machine on an Ubuntu release our fixes are not built for (`package_fixes.other_release`; every fix is built for 26.04) takes none, and the row says so in amber. One that was offered a newer package fix channel that did not verify (`package_fixes.channel_refused`, an agent older than the release keys) is red.
 - A site container's row comes from its own status check (its PHP, and whether its php-fpm runs the binary installed) and from its host's report.
 - Every node's own status check also names the packages a package run left half done (`dpkg_unfinished`), which nothing else reports, since a site container has no hourly check of its own. Its operating system is its host's base image, so the fixes it waits for are the ones the host's base check found (`site_refresh`).
 - **Red:** old code is serving (a php-fpm on a replaced binary, or PHP-FPM, Apache, PostgreSQL or Postfix among what needrestart names, as the `plane:old_code_serving` incident counts it), or a critical fix waits (PHP, Apache, OpenSSL, PostgreSQL, or any package fix of ours), or one was left half done, or apt refused a package fix of ours.
@@ -902,7 +902,7 @@ Either way the copy installs the source's own release, because `vendor/` is neve
 **A copy run** starts by itself once the copy's agent has reported its words, and again at each **Copy again**. One agent job at a time, each judged before the next is queued:
 
 1. `host_report` on the copy, then a fit check from both machines' host reports: memory at least the source's, and free disk for the chain staged, the files unpacked and the database loaded twice over, plus 2 GiB (`SiteCopyRunner::disk_needed()`, an estimate from the chain's sizes). Where the server has a data root, the room is its free space and what the root disk can still give it (`SiteCopyRunner::copy_room()`).
-2. `backup_run` on the source, at its own chain policy, so the copy is of the site as it is now, at the release the copy installed; the run copies the chain this backup is in (an increment of the newest chain, or a new one where the policy began one);
+2. `backup_run` on the source, at its own chain policy, so the copy is of the site as it is now, at the release the copy installed; the run copies the chain this backup is in (an increment of the newest chain, or a new one where the policy began one). A source busy with another backup or a verification has not failed: the step says so and asks again five minutes later (`BUSY_ASK_AGAIN_SECONDS`), for as long as a backup may take, and the final backup of a switch-over does the same;
 3. `copy_export` on the source, which waits for its owner's approval on the source's own Backups page (the tab links there and shows the copy's key fingerprint to compare);
 4. `copy_import`, 5. `copy_stage`, 6. `copy_restore` on the copy;
 7. `site_census` on the source, 8. on the copy, and `SiteCensus::compare(…, false)`: informational, because the source is live and rows it wrote since its backup are expected to differ. A difference that cannot be explained that way (a sealed secret the copy cannot open, a canary that opens on one side only) stops the run.
@@ -917,7 +917,7 @@ The copy is a tracked record, `SiteCopy` (table `scp_site_copies`), moved by `Si
 
 **Switching over** makes the copy the site, from a dormant copy that is current, on the Copy tab (`SiteCopyRunner`, specs/site_copy.md steps 7–10). The tab offers each way the address can move (`SiteCopyRunner::switch_methods()`), with why one is not available:
 
-- **Through the proxy** (`proxied_origin`): the proxied records in front of the site (Cloudflare's orange cloud) point at the copy, so visitors follow within seconds and no resolver cache is involved. The way is offered only where the domain's DNS is at a host that proxies and the site's name does not answer with its own server's address: a name that does is not behind the proxy, and the tab says so before a copy is made and before a press (`SiteCopyMethods::proxy_refusals()`). The first press takes a DNS token for the site's zone in the form and builds the driver from it (`ProxiedOriginMove::driver_class_for()`, from the domain's NS records). The token is then held, sealed, in the copy's record (`SiteCopy::hold_dns_credential()`) for the presses after it, and erased when the switch-over is kept or gone back from, or after 72 hours ([DNS Management](../../../docs/dns_management.md)).
+- **Through the proxy** (`proxied_origin`): the proxied records in front of the site (Cloudflare's orange cloud) point at the copy, and no resolver cache is involved: visitors follow as the proxy's own machines take up the change, the last of them within about two minutes, and until then see the maintenance page the old server still shows. The way is offered only where the domain's DNS is at a host that proxies and the site's name does not answer with its own server's address: a name that does is not behind the proxy, and the tab says so before a copy is made and before a press (`SiteCopyMethods::proxy_refusals()`). The first press takes a DNS token for the site's zone in the form and builds the driver from it (`ProxiedOriginMove::driver_class_for()`, from the domain's NS records). The token is then held, sealed, in the copy's record (`SiteCopy::hold_dns_credential()`) for the presses after it, and erased when the switch-over is kept or gone back from, or after 72 hours ([DNS Management](../../../docs/dns_management.md)).
 - **By IP swap** (`ip_swap`, `IpSwapMove`): the two servers swap their public IPv4 addresses at their provider, so every record, allow-list and reverse DNS naming the site's address stays true. Both servers must have been created by this management node, at the same provider, one whose driver swaps addresses (`CloudAddressSwap`: Linode, and Hetzner's primary IPs), on one account and in one region; a provider that moves an address only between stopped servers (`CloudSwapWhileStopped`: Hetzner) has the copy powered off before the swap too, and on again after, each address move waited on until the provider says it succeeded; the provider credential is the one that created them (the account of ours they are in, or the connected account's grant, which needs `ips:read_write` and `firewall:read_only`). Two servers in different accounts of ours never swap. IPv6 addresses do not move.
 - **By the site's DNS records** (`dns`, `DnsRecordMove`): every unproxied A and AAAA record in the zone naming one of the source's addresses (`ProxiedOriginMove::machine_addresses()`: for a site in a container, its Docker host's addresses too, which is where its IPv6 is known) changes to the copy's address of its family, with a DNS token for the zone typed at the first press and held, sealed, until the switch-over is kept or gone back from, at any DNS host this management node has a driver for.
 - **By the owner's own DNS change** (`manual`), for every copy: the owner changes the records at their DNS host, and this management node watches them settle as it does its own change.
@@ -933,7 +933,7 @@ A copy onto a host is never swapped: its host's address is every one of its site
    A dead source has nothing to freeze and no final copy: its server is powered off first when this management node created it, at any provider with a driver (a local `power_off` step), and the copy is `ready`. A container source shares its server, so the switch-over records its container and its host's node (`SiteCopyRunner::old_container_hold()`, the switch record's `hold`) and stops it later; `switch_refusals()` asks the host's agent for `hold_container`. Any other old server is the owner's to turn off, and the press says so. Every press that cannot be taken back asks in the system modal.
 
    **By the site's DNS records**, with the token, `DnsRecordMove::plan()` reads the zone; a record naming the site's server in a family the copy has no address of stops the switch, named. For a running site, the copy's address its proof asks at is recorded (`probe_at`), and the address it forwards to with the old machine's address of the same family (its host's, for a container; IPv4 where both have one, else IPv6) (`forward_to`, `forward_from`), and so is its server's power, when this management node created it; a machine whose agent is older than `JobCommandBuilder::FORWARD_MIN_AGENT_VERSION` cannot forward, nor can two machines with no address family in common, and the switch goes ahead without it, saying so (`no_forward`). Last, once nothing else can refuse and before anything is frozen, every planned record's TTL goes to 60 seconds (`lower_ttl()`), each record's old TTL kept in the plan (`ttl_lowered`) with the TTL the DNS host holds afterwards, read back (`ttl_held`): a host may keep a longer one (Linode keeps 120), and the tab says the one it holds.
-3. **Move the address** (`ready`, then `move_address()`). **By IP swap**, as local steps this management node does itself: the source's server off, the swap (`POST networking/ips/assign`, both addresses at once), each address's reverse DNS checked and put back if the provider dropped it, this management node's records following the machines (each provision's address, each row's host), the copy restarted so Network Helper writes its new address, and the copy's look path asked at the site's name (`ProxiedOriginMove::prove()`) for up to five minutes. A step that fails before the copy takes the node undoes the swap (`undoing`: the addresses swapped back, the copy restarted on its own, the source powered on, still frozen), and the copy is `ready` again with the reason on the tab. IPv6 addresses never move. Once the copy has started as the site, its IPv6 answers the site's name in reverse DNS when the site's AAAA gives it (`IpSwapMove::name_copy_ipv6()`; the owner points the AAAA there before switching), and the tab shows what happened (`rdns_note`), or, when no AAAA gives it, says to point the AAAA there and keep the switch-over; the moved IPv4 keeps the reverse DNS it brought. When the addresses swap back (an undo, or the way back), an AAAA record of the site still naming the copy's IPv6 is named on the tab, with the source's IPv6 to point it at. **By the owner's own DNS change**, the owner presses once the records point at the copy, and the look path asked at the site's name is the proof; unproven, the copy is `ready` again. A copy from backups has no certificate (none could travel from a dead server), so its proof asks without checking one (the look secret is the proof), and its start ends with `provision_certificate` on the node once the name points at it, then, for a container source, `hold_container stop` on the host: the old container stopped and kept stopped until it is removed. It is last, so the site, which already runs on the copy, never waits on it. A host that answers and does not stop it halts the start, naming it, and **Try starting the copy again** repeats the start. A host that does not answer (its agent not heard from within `SiteCopyRunner::ALIVE_WITHIN_SECONDS`, or the job not taken up within the step's wait) is not waited for: the step is `owed`, the switch-over ends and can be kept, and the stop stays queued on that host, which runs it if it answers again. The switch record's `hold_owed` says why, and the Copy tab says so, after the switch-over is kept too, until the stop has run (`owed_hold_ran()`, from the job's result or the task tick, which finds such copies by `scp_switch`'s `hold_owed` key). Once the host has seen the old container gone (Permanently Delete Site, or its moved-site check reading `absent`), the task tick cancels a stop still queued, so a site installed there later under the same name is never the one stopped. Going back cancels it too, and starts the old container when its host had already taken the stop up (`old_container_restarts()`). **Through the proxy** (with the token again), the records are planned afresh and each is pointed at the copy (`ProxiedOriginMove::move()`, the address alone, so the proxy and the TTL stay; a failed write puts back the ones already written). Then `ProxiedOriginMove::prove()` asks `https://<domain><look path>` through the proxy for up to a minute, with a fresh query string each time: only the copy answers it, with a 303 that sets its look cookie. Unproven, the records move back and the site stays frozen, ready to try again or go back.
+3. **Move the address** (`ready`, then `move_address()`). **By IP swap**, as local steps this management node does itself: the source's server off, the swap (`POST networking/ips/assign`, both addresses at once), each address's reverse DNS checked and put back if the provider dropped it, this management node's records following the machines (each provision's address, each row's host), the copy restarted so Network Helper writes its new address, and the copy's look path asked at the site's name (`ProxiedOriginMove::prove()`) for up to five minutes. A step that fails before the copy takes the node undoes the swap (`undoing`: the addresses swapped back, the copy restarted on its own, the source powered on, still frozen), and the copy is `ready` again with the reason on the tab. IPv6 addresses never move. Once the copy has started as the site, its IPv6 answers the site's name in reverse DNS when the site's AAAA gives it (`IpSwapMove::name_copy_ipv6()`; the owner points the AAAA there before switching), and the tab shows what happened (`rdns_note`), or, when no AAAA gives it, says to point the AAAA there and keep the switch-over; the moved IPv4 keeps the reverse DNS it brought. When the addresses swap back (an undo, or the way back), an AAAA record of the site still naming the copy's IPv6 is named on the tab, with the source's IPv6 to point it at. **By the owner's own DNS change**, the owner presses once the records point at the copy, and the look path asked at the site's name is the proof; unproven, the copy is `ready` again. A copy from backups has no certificate (none could travel from a dead server), so its proof asks without checking one (the look secret is the proof), and its start ends with `provision_certificate` on the node once the name points at it, then, for a container source, `hold_container stop` on the host: the old container stopped and kept stopped until it is removed. It is last, so the site, which already runs on the copy, never waits on it. A host that answers and does not stop it halts the start, naming it, and **Try starting the copy again** repeats the start. A host that does not answer (its agent not heard from within `SiteCopyRunner::ALIVE_WITHIN_SECONDS`, or the job not taken up within the step's wait) is not waited for: the step is `owed`, the switch-over ends and can be kept, and the stop stays queued on that host, which runs it if it answers again. The switch record's `hold_owed` says why, and the Copy tab says so, after the switch-over is kept too, until the stop has run (`owed_hold_ran()`, from the job's result or the task tick, which finds such copies by `scp_switch`'s `hold_owed` key). Once the host has seen the old container gone (Permanently Delete Site, or its moved-site check reading `absent`), the task tick cancels a stop still queued, so a site installed there later under the same name is never the one stopped. Going back cancels it too, and starts the old container when its host had already taken the stop up (`old_container_restarts()`). **Through the proxy** (with the token), the records are planned afresh and each is pointed at the copy (`ProxiedOriginMove::move()`, the address alone, so the proxy and the TTL stay; a failed write puts back the ones already written). Then, as a local step, `ProxiedOriginMove::prove()` asks `https://<domain><look path>` through the proxy for up to five minutes, with a fresh query string each time: only the copy answers it, with a 303 that sets its look cookie. Unproven, the records move back with the held token (`fail_local()`) and the site stays frozen, ready to try again or go back; where that write fails, the tab says the address still points at the copy and that going back puts it back.
    **By the site's DNS records, or by hand**, the copy is first asked its look path at its own address under the site's name (`ProxiedOriginMove::prove()` with the name pinned to the copy's address), so nothing moves toward a copy that does not answer; then, with the token, the records change to the copy's addresses (`DnsRecordMove::move()`; a failed write puts back the ones already written), or, by hand, the owner has changed them. The start that follows (`dns_start_steps()`): the copy takes the node and starts; the machine answering the copy (its own, or its host for a container) believes the old server's forwarded addresses (`trust_forwarder trust`, for `FORWARDER_TRUST_HOURS`); the old server, now the retired row, forwards every visitor whose resolver still names it to the copy, over https, any other http request but the ACME challenge sent to https first (`site_quiet forward`, and for a container `site_quiet_host forward` on its host first); then a copy whose certificate did not travel is issued one, since the issuer's own resolver may be one that still names the old server.
 4. **The copy starts** (`starting`). `take_node_id` on the copy, answered with the row swap; then `site_quiet off` on the node, which is now the copy's machine. The node is `switched`: it keeps its id, slug and history on the new machine, and the old machine's row is `retired`.
 
@@ -1043,7 +1043,7 @@ The row swap (`SiteCopySwap`) moves only the machine columns (`SiteCopySwap::MAC
 | `backup_run` | This management node's own backup of a node. The node runs its backup engine — chain, envelope, upload, local sweep — writing through a broker run opened for that job ([The backup broker](#the-backup-broker)); no bucket key is sent. What opens the archive is not supplied: the node seals to the recovery key it holds and has verified | No |
 | `stage_chain` | Put a whole backup chain back on the node, ready to restore: the plane signs a link to every object under the chain (`JobCommandBuilder::sign_chain_links`) and the node reads its own manifest, fetches what a restore of the run needs, checks each against its upload ledger (recording first the artifacts a matched manifest names that the ledger lacks) and recovers the chain key from its own `backup_site_key`. A chain that key does not open but the recovery key does is staged without a key (`STAGE_KEY=recovery`), for the restore's approval to open. The `stage_chain` **operate primitive** (script `utils/stage_chain.php`, run as the site's web user: it writes only into `backups/`, which is that user's); no approval. The link set is every object in the chain, so the word takes up to 1024 links under a 1020 KiB params ceiling (agent 1.45.0). An agent before 1.45.0 takes 64 links under 60 KiB; a chain past that is refused when that node claims it, naming the update | No |
 | `verify_backup` | Prove one of the node's backups restorable without restoring it, as the `verify_backup` **operate primitive** (script `utils/verify_backup.php`, agent 1.24.0+): the same links as `stage_chain`, under the same bounds, plus a level — 2 opens and reads every artifact to the end, 3 rehearses a restore into a scratch tree and a throwaway database on the node. Nothing on the site is touched, so no approval; the schedule dispatches level 2, a person chooses 3. The `VERIFY_*` result lines stamp `mgn_backup_verify_*` (`JobResultProcessor::process_verify_backup`). See [Verifying backups](../../../docs/backups.md#verifying-backups) | No |
-| `restore_objects` | Bring a run's offloaded files home from the node's manager-profile backup storage, as the `restore_objects` **operate primitive** (script `utils/restore_objects.php`, agent 1.38.0+), paged and driven from the plane (`FleetObjectRestore`): a survey job carries the run's index link and the node answers with the names the file bucket cannot serve; each page job carries the signed links for a slice of them with the envelope of each epoch they are sealed under, filled to the job's byte ceiling, and its result issues the next page. Started by a completed `restore_chain` in `missing` mode (`JobResultProcessor::process_restore_chain`), and by hand from the node's Backups tab (**Bring them back**, the `restore_objects` backup action) when the node's own daily file-store check has found offloaded files its bucket can no longer serve. Overwrites nothing and deletes nothing in any bucket, so no approval. See [Restoring a managed node](../../../docs/backups.md#restoring-a-managed-node-from-its-management-node) | No |
+| `restore_objects` | Bring a run's offloaded files home from the node's manager-profile backup storage, as the `restore_objects` **operate primitive** (script `utils/restore_objects.php`, agent 1.38.0+), paged and driven from the plane (`FleetObjectRestore`): a survey job carries the run's index link and its epochs' envelope links, and the node answers with the names the file bucket cannot serve, those it has no key for last; each page job carries the signed links for a slice of them with the envelope of each epoch they are sealed under, filled to the job's byte ceiling, and its result issues the next page. A file that does not come home is counted and named and the rest go on; the loop's last job then ends as failed with the number. Started by a completed `restore_chain` in `missing` mode (`JobResultProcessor::process_restore_chain`), and by hand from the node's Backups tab (**Bring them back**, the `restore_objects` backup action) when the node's own daily file-store check has found offloaded files its bucket can no longer serve. Overwrites nothing and deletes nothing in any bucket, so no approval. See [Restoring a managed node](../../../docs/backups.md#restoring-a-managed-node-from-its-management-node) | No |
 | `decommission_node` | Permanently remove one container site from its shared host, as the `decommission_site` primitive on the **host's own paired agent** — the site itself approves its removal first. The old machine of a switch-over (state `retired`) takes `decommission_moved_site` instead, where the host's proof that the domain reaches another server stands in for the approval, and a held Starter site marked ready to remove takes `decommission_held_site`, where the host's own 55-day hold does (level 10; see [Removing a container site](#removing-a-container-site-decommission)) | **Yes** (the old machine of a switch-over, or a held Starter site: no) |
 | `moved_site_check` | Ask the Docker host whether the old machine of a switch-over (state `retired`) still holds its domain: `decommission_moved_site`'s proof, reported instead of enforced, removing nothing (agent 1.56.0). Filed against the **host's** node with `victim_node_id`; the answer lands on the victim's `mgn_moved_check_*` (see [Removing a container site](#removing-a-container-site-decommission)) | No |
 | `moved_site_reach` | Place a one-time token on the **new** server of a switch-over (`ssl_probe_place`) and fetch it over the domain, to show the domain reaches the site's new home. Filed against the new server's node with `victim_node_id` (the old row) and `domain`; the answer lands on the old row's `mgn_moved_reach_*`, and `moved_site_reach_clear` (`ssl_probe_clear`) empties the file after the fetch | No |
@@ -1110,7 +1110,7 @@ The chain ends in a `provision_certificate` primitive on the **issuer** — the 
 
 ### Automated Provisioning (installs only)
 
-For nodes installed via **Install New Node**, `ProvisionPendingSsl` (scheduled hourly) watches for nodes with `mgn_ssl_state = 'pending'`. It **observes first**: a machine this plane installs issues its own certificate during the install or on its host's retry timer, and the node's (or its host's) `check_status` enumerates every lineage under `/etc/letsencrypt/live` — a CA-issued, unexpired lineage covering the domain flips the node `active` with no job at all. Only then does it **ask**: it checks DNS and drives the certificate chain above on the issuer. After ~16 hours of failed certificate attempts it flips state to `failed` — except a Cloudflare domain still waiting on its DNS cutover (`CF_ROUTING_UNVERIFIED`), which never flips: a cutover the customer has not made is not a fault, and can legitimately take days. Instead the routing wait is paced — hourly for the first `ROUTING_FAST_ATTEMPTS` tries, then one try every `ROUTING_SLOW_GAP` (six hours) — and entering the slow lane emails the operator once (recipient chain: `server_manager_provisioning_admin_alert_email` → `webmaster_email` → first superadmin; the sent marker is stamped into a job row's parameters as `routing_alert_sent`). The slow lane and the alert apply only while the domain still resolves to Cloudflare: once it repoints, the next attempt is due within the hour, and the 16-hour give-up window opens fresh at the first non-routing failure — time spent parked at Cloudflare never burns it. Manual provisioning via the Setup card is the fallback.
+For nodes installed via **Install New Node**, `ProvisionPendingSsl` (scheduled hourly) watches for nodes with `mgn_ssl_state = 'pending'`. It **observes first**: a machine this plane installs issues its own certificate during the install or on its host's retry timer, and the node's (or its host's) `check_status` enumerates every lineage under `/etc/letsencrypt/live` — a CA-issued, unexpired lineage covering the domain flips the node `active` with no job at all. Only then does it **ask**: it checks DNS and drives the certificate chain above on the issuer. After ~16 hours of failed certificate attempts it flips state to `failed` — except a Cloudflare domain still waiting on its DNS cutover (`CF_ROUTING_UNVERIFIED`), which never flips: a cutover the customer has not made is not a fault, and can legitimately take days. Instead the routing wait is paced — hourly for the first `ROUTING_FAST_ATTEMPTS` tries, then one try every `ROUTING_SLOW_GAP` (six hours) — and entering the slow lane emails the operator once (recipient chain: `server_manager_provisioning_admin_alert_email` → `webmaster_email` → first superadmin; the sent marker is stamped into a job row's parameters as `routing_alert_sent`). The slow lane and the alert apply only while the domain still resolves to Cloudflare: once it repoints, the next attempt is due within the hour, and the 16-hour give-up window opens fresh at the first non-routing failure — time spent parked at Cloudflare never burns it. Pressing the button on the node's page opens a new window too, also after a give-up. Manual provisioning via the Setup card is the fallback.
 
 ## Hosting Provisioning
 
@@ -1397,7 +1397,7 @@ key file, and `config/` on the management node contains none.
 
 ### Test-account cleanup
 
-A management node that holds a cloud account flagged test (see *Cloud accounts*) cleans each such account up on its own, one at a time. The **Delete Old Test Servers** task (`TestCloudCleanup`) runs hourly and is off until turned on under Scheduled Tasks. It deletes servers, and storage volumes attached to nothing, that are older than `server_manager_test_cloud_max_age_hours` (default 24).
+A management node that holds a cloud account flagged test (see *Cloud accounts*) cleans each such account up on its own, one at a time. The **Delete Old Test Servers** task (`TestCloudCleanup`) runs hourly and is off until turned on under Scheduled Tasks. It deletes servers, and storage volumes attached to nothing, that are older than `server_manager_test_cloud_max_age_hours` (24 when it is blank or not a number).
 
 **The safety catch is the account's own name.** Every run reads the account's company name from the provider (`CloudAccountCleanup::accountCompany()`; on Linode, Account Settings, which needs `account:read_only`). It deletes only when the name is exactly `Joinery Test disposable`. On any other account, or when the name cannot be read, it deletes nothing on that account. It then records the refusal, and `plane:test_cloud_cleanup` opens on this management node's own node, naming the account and the company it found. The incident clears when a run passes or the task is turned off. A live account flagged test by mistake, or the task turned on at a production management node, therefore deletes nothing. No site setting can make an account count as disposable.
 
@@ -1850,6 +1850,10 @@ first expiry. `ManagedDomainWatch` is what makes sure it does:
   first mention of graduation anywhere; nothing in the setup wizard or the
   welcome email raises it. It is shown to permission-5+ users only, never to
   the site's visitors.
+- A name with no notice to show, because its site is gone or shut down or
+  because its DNS or mail step never finished, is watched the same way and its
+  buyer is emailed instead, six months, 30 days and 7 days before the expiry
+  (`HostingBuyerNotices::tell_domain_expiry()`).
 - Once a push is in flight it asks `inAccount()`. **False is the success
   signal** — the domain has left the operator's account — and flips the row to
   `self_custody`, updates the box, and emails the buyer a confirmation with
@@ -2030,8 +2034,9 @@ read);
 `shelf_status`
 (the C2 fields plus `writable` and `readable`). Writes need a usable tenant;
 reads (`shelf_list`, a `get`) are allowed to a suspended or released tenant
-until `svt_pruned_time` is set, so the retention promise is a readable one; a
-tenant never entitled reads nothing.
+until `svt_pruned_time` is set, so the retention promise is a readable one (a
+service that comes back clears it, and what it stores from then on is read and,
+after a later stop, pruned like any other); a tenant never entitled reads nothing.
 The ledger (`svo_shelf_objects`, `ShelfObject`) holds one live row per space and
 key — owner's space, run, key, bytes, sha256, chain, signed and completed
 times. An object that goes keeps its row, with `svo_pruned_time` and the cause
@@ -2118,10 +2123,17 @@ place now, an unpaid row waits for the site's next enrol) and **Release**.
 Managed sites have no row and never appear; a moved site's node-linked rows
 do, naming their node. The account holder's **Connected sites** page
 (`/profile/server_manager/services`) lists their linked sites with each
-service's state, date and figure, carries **Disconnect**, which deactivates
-the site's key and then releases every service it holds (a provider refusal
-on one release is surfaced after the rest have run, with the key already
-off), and is where the services are bought.
+service's state, date and figure, carries **Disconnect**, and is where the
+services are bought. Disconnect first cancels the subscription that pays for the
+site's services, to the end of its paid period (`SiteRemoval::cancel_bundle()`,
+the same cancel *Stop managing and remove* makes): a cancel the payment provider
+refuses stops nothing and says so. It then deactivates the site's key and
+releases every service it holds (a mail provider's refusal on one release is
+surfaced after the rest have run, with the key already off). A subscription that
+also pays for something the buyer keeps, such as another site's hosting bought in
+the same checkout, is not cancelled: a cancel at the payment provider ends all of
+it. The question and the message name what it also pays for
+(`SiteRemoval::bundle_words()`).
 
 **Selling the services.** A product grants them by its Purchase grants picker:
 `pro_fulfillment_provider` = `joinery_services` and a **plan** number
@@ -2611,7 +2623,9 @@ space's target; a draining space kept whole until a verify of a chain in the
 active space has passed), and dispatches one `backup_run` per node.
 
 `FleetBackupPolicy` resolves each node's schedule: the declared fleet settings,
-then that node's own `mgn_backup_policy` overrides. **The fleet default is
+then that node's own `mgn_backup_policy` overrides. A number of days or minutes
+in either that is blank or not a whole number is the shipped default
+(`FleetBackupPolicy::DEFAULTS`), never 0; a 0 is a choice someone typed. **The fleet default is
 enabled.** That default is what stops a newly managed node being forgotten —
 there is deliberately no detector for "nobody has decided about this node",
 because a node nobody decided about is backed up anyway.
@@ -2661,6 +2675,13 @@ machine that is already unwell. One retry is allowed: the first run after the
 slot that failed is tried once more an hour after it finished
 (`FleetBackupPolicy::RETRY_AFTER_SECONDS`), so one provider blip does not cost
 the node a day of backups. A failed retry is the last attempt until the next slot.
+
+A run that never started, because the site's own backup, a verification or a
+download being built held its machine, is no attempt. It is sent again every half
+hour (`BUSY_RETRY_SECONDS`) for half a day after the slot
+(`BUSY_RETRY_FOR_SECONDS`), and after that at the next slot. The pass message,
+the node's Backups tab and its Status box say that it waits and when it is tried
+again (`FleetBackupPolicy::busy_text()`).
 
 #### Verifying what was backed up
 
@@ -2727,13 +2748,20 @@ the card says "Last backup is suspiciously small" with both sizes).
 The alarm is "my backups of this node are broken", not "this node is
 unprotected", which is not this management node's call to make.
 
+A node that is backed up and verified, but whose clean-ups after these runs have
+not finished for about three days (`BACKUP_CLEANUP_PROBLEM`, kept on the run's
+result as `cleanup`), reads "Backed up, but clearing away what is past its time
+does not finish" with the part, since when and why, in the node's words
+(`kind` `uncleaned`). It opens no incident: the backups are good. The clean-up
+after a site's own runs is said on that site.
+
 A failed run is reported from the run history, not from the stamp alone. The
 line says since when the runs have been failing and how many, when the last one
 worked, and the reason the node gave — a refusal's reason is recorded on the
 run's result by `process_backup_run` — and links the failed job. The summary is
 `NodeMonitorHealth::backup_run_summary()` over the node's `backup_run` jobs
-(`backup_runs_from_here()`), counting back to the last success and stepping over
-skipped runs and jobs the sweep has not read. A run with no `BACKUP_TIME` line is
+(`backup_runs_from_here()`, which leaves out skipped runs), counting back to the
+last success and stepping over jobs the sweep has not read. A run with no `BACKUP_TIME` line is
 stamped at its job's completion time, so a refusal read by the sweep hours later
 still says when it happened.
 
@@ -2751,9 +2779,12 @@ critical, with the reason the node gave and its run); backups are not happening
 management node, which stops every node's backups at once and is said at once;
 no verified recovery key on the node, never
 backed up, not landing in storage, or the last success older than the schedule
-allows; a node in its first seven days with no recovery key yet opens none, since
+allows; a node in its first two days with no recovery key yet opens none, since
 only its own administrator can set one up, while its Backups tab says so from the
-first pass); or a backup was taken but is not proven whole (`plane:backup_unverified`,
+first pass; a node whose backups became possible again, for whatever reason they
+were not (switched off, the node disabled, no proven recovery key, its agent
+managed from elsewhere, its backups service not paid), is waited for as a new one
+is, from that moment (`mgn_backups_resumed_time`)); or a backup was taken but is not proven whole (`plane:backup_unverified`,
 a warning: a suspiciously small run, an incomplete stored backup, or
 verification failed, stale or never done). A node the scheduler would not back
 up, or whose fleet backups somebody switched off, has none. Each clears when
@@ -2854,40 +2885,48 @@ opens: one the site made itself, or one a management node made of it sealed to t
 same key. A copy sealed to another party's key is that party's to recover from and
 does not count.
 
-## How It Works: Smart Plugin, Dumb Agent
+## How It Works: the Plane Names a Job, the Node Runs It
 
-All job-type intelligence lives in `JobCommandBuilder.php`. The Go agent is a generic executor that understands four primitives: `ssh`, `scp`, `local`, and `api`.
+A job names an operation. This management node chooses which one and with what
+values; the machine's own agent holds the code that does it, and refuses
+anything it does not know ([The agent channel](#the-agent-channel)). Nothing here
+writes a command for a node to run.
 
 **When an admin triggers an operation:**
 
-1. PHP looks up the node's connection details (host, SSH key, container, etc.)
-2. `JobCommandBuilder::build_<type>()` generates an ordered array of steps
-3. PHP writes a job row with the steps in `mjb_commands` (JSON)
-4. Go agent picks up the job, executes each main step in order, streams output
-5. Agent runs the job's teardown steps (if any), then marks the job completed or failed
-6. `JobResultProcessor` optionally parses the output into structured data
+1. `JobCommandBuilder::build_<operation>()` checks that this node can do it and
+   returns the job's envelope. A node that cannot is refused here, with what to do
+   about it: pair the node, or update its agent.
+2. `ManagementJob::createFromBuild()` stores the job as `pending`.
+3. The node's agent asks for work. While no other job is running for that node it
+   is handed the oldest pending one, which then reads `running`
+   (`AgentChannelEndpoint::claim_next_job_for()`).
+4. The agent looks the name up among the primitives compiled into it, checks the
+   values and the primitive's class, and runs it. A destructive one waits for the
+   node's own operator to approve it on the node.
+5. The agent posts one answer: `completed`, `failed` or `refused`, with the
+   primitive's data and its log. `AgentChannelEndpoint::record_result()` writes it to
+   the job: the data as one line of JSON, then the log.
+6. `JobResultProcessor::process_<job type>()` turns the data into the job's result
+   and updates the node.
 
-**Example: what a step-list job looks like in the database:**
+**What a job looks like in the database** (`mjb_commands`):
 
 ```json
 {
-    "steps": [
-        {"type": "ssh", "label": "Prepare the workspace", "cmd": "mkdir -p ..."},
-        {"type": "ssh", "label": "Run the operation", "cmd": "...", "continue_on_error": true}
-    ]
+    "primitive": "restart_unit",
+    "params": {"unit": "php-fpm"},
+    "steps": [{"type": "primitive", "label": "Agent primitive: restart_unit"}]
 }
 ```
 
-The agent doesn't know this is a "backup." It just runs each step's command, captures output, and moves on.
+`primitive` and `params` are what the agent is given. Nothing runs `steps`: it makes
+an agent that does not know the envelope fail the job instead of reporting an empty
+one as done. `params` holds at most 60 KiB (`ManagementJob::MAX_PARAMS_BYTES`), or
+1020 KiB for the few primitives that carry a whole backup chain's links or a copy's
+export (`CHAIN_WORDS`).
 
-### Not every job is a step list
-
-Two job shapes carry no commands for anything to execute.
-
-A **primitive** job names an operation the node's own agent compiled in
-(`{"primitive": "check_status", "params": {}}`). The plane composes nothing; the
-node looks the name up in its own vocabulary and refuses anything it does not
-recognise.
+### Work this management node does itself
 
 A **probe** job (`{"probe": "check_status"}`) is work this plane does itself, and
 it is already finished by the time the row exists. `NodeHealthProbe` reads what
@@ -2900,123 +2939,122 @@ over the loopback and answers 200 or 503, with its disk and memory. No machine
 of ours dials port 25, so this plane never connects to a relay's port 25; a relay
 too old to answer `/health` keeps a TCP check on 25 until its update.
 
-`ManagementJob::createFromBuild()` reads which shape a builder returned and
-stores it correctly, so a caller dispatches an operation and never chooses a
-transport.
+[Edge versus direct](#edge-versus-direct) files the same kind of row
+(`{"probe": "edge_vs_origin"}`).
 
-### Execution phases: main and teardown
-
-A job's steps form two phases. Steps without the `teardown` flag are the **main
-phase**: they run in order, and a hard failure (no `continue_on_error`) stops
-the phase and determines the job's outcome. Steps flagged `"teardown": true`
-are the **teardown phase**: they run on *every* exit path — success, mid-job
-failure, or none-of-the-main-steps-ran — so the scratch files a job creates
-(dumps, staged archives, unpacked installers) are removed even when the job
-aborts on a shared production host.
-
-Teardown semantics:
-
-- **Teardown never changes the outcome.** A failed job stays failed with the
-  original failing step in `mjb_error_message`; a teardown step erroring is
-  logged under the `=== Teardown ===` output header and ignored.
-- **Teardown runs before the terminal status is written.** The job stays
-  `running` while teardown executes, so the per-node concurrency lock holds
-  (no re-run can race the deletions) and the job detail view keeps streaming.
-- **Progress counts main steps only.** `mjb_total_steps` excludes teardown
-  steps and teardown output never advances `mjb_current_step`.
-- **Stale-job replay.** Jobs force-failed at agent startup (left `running` by
-  a crash or restart) get their teardown steps replayed from `mjb_commands` —
-  safe because every teardown command is an idempotent `rm` on a per-job path.
-- **Placement.** Builders put teardown steps at the tail of the array, after
-  every main step, and keep `continue_on_error` on them. An agent that ignores
-  the flag runs the array sequentially, so tail placement makes the steps
-  plain trailing cleanup there — correct, just not failure-proof.
-
-**Which cleanup belongs in which phase:** only **scratch** may be teardown —
-an intermediate the job created purely to move data, where the original still
-exists, at a per-job unique path. Two things look like cleanup and must stay
-main steps: a *policy deletion* of real data (the offsite backup job's "Clean
-up local backup" removes a node's actual backup after upload, and must stay
-behind its upload-succeeded guard), and the *job's deliverable* (the
-publish-upgrade job's release archives are its product; their lifecycle
-belongs to the upgrade repository, never to teardown). The test: if this step
-ran the moment the job ended — including right after a mid-job failure —
-could it destroy data that exists nowhere else, or the thing the job was run
-to produce? If either, it is not teardown.
+`createFromBuild()` reads which of the two a builder returned, so a caller
+dispatches an operation and never chooses how it travels. `ManagementJob::createJob()`
+refuses anything else: a list of steps or shell commands throws, because nothing
+would ever run it.
 
 ## Adding a New Job Type
 
-Adding a new operation requires PHP changes only -- no Go rebuild needed.
+A new operation has two halves: a primitive in the agent (`/home/user1/joinery-agent`),
+which does the work, and a builder here, which asks for it. A builder alone reaches
+no node. `restart_unit` is the example.
 
-1. Add a static method to `JobCommandBuilder`:
+1. **The primitive.** Add a file under the agent's `primitives/` that registers it, and
+   raise `version` in `main.go`:
 
-```php
-// plugins/server_manager/includes/JobCommandBuilder.php
-public static function build_restart_apache($node) {
-    return [
-        ['type' => 'ssh', 'label' => 'Restart Apache',
-         'cmd' => 'systemctl restart apache2'],
-        ['type' => 'ssh', 'label' => 'Verify Apache status',
-         'cmd' => 'systemctl is-active apache2'],
-    ];
+```go
+// primitives/operate_restart_unit.go
+func init() {
+	Register(Primitive{
+		Name:        "restart_unit",
+		Class:       ClassOperate,
+		Machine:     true, // also offered on a machine with no site
+		Description: "Restart one of the host's expected units ...",
+		Params: []ParamSpec{
+			{Name: "unit", Type: ParamEnum, Required: true, Values: restartUnitUnits},
+		},
+		Script: &ScriptSpec{
+			Interpreter: "/bin/bash",
+			ScriptPath:  restartUnitScript,
+			Args:        []string{"{unit}"},
+		},
+		Timeout: 4 * time.Minute,
+	})
 }
 ```
 
-2. Add a UI trigger (button/form) in the appropriate admin view that calls:
+   It has either a `Script`, a file of the release checked against its signed
+   manifest before it runs, or a `Run` function in Go. Every parameter is declared
+   with its bounds, and a destructive primitive also says what its operator is
+   approving (`Describe`, or `Ceremony` when another machine's operator approves).
+   `Register()` stops the agent at start when a declaration is incomplete.
+
+2. **The builder.** Add two methods to `JobCommandBuilder`. The one ending in
+   `_primitive` is what makes the operation known (`has_primitive()`); the other
+   refuses a node that does not have it:
 
 ```php
-$steps = JobCommandBuilder::build_restart_apache($node);
-$job = ManagementJob::createJob($node->key, 'restart_apache', $steps, null, $session->get_user_id());
-header('Location: /admin/server_manager/job_detail?job_id=' . $job->key);
+public static function build_restart_unit($node, $unit) {
+    if (!self::has_primitive($node, 'restart_unit')) {
+        throw new Exception(
+            "Node '{$node->get('mgn_slug')}' cannot restart a service. "
+            . AgentVocabulary::needs_newer_agent_text($node, ['restart_unit']));
+    }
+    return self::build_restart_unit_primitive($node, $unit);
+}
+
+public static function build_restart_unit_primitive($node, $unit) {
+    $unit = (string)$unit;
+    if (!array_key_exists($unit, self::RESTART_UNIT_UNITS)) {
+        throw new Exception("'" . $unit . "' is not a service the node will restart.");
+    }
+    return ['primitive' => 'restart_unit', 'params' => ['unit' => $unit]];
+}
 ```
 
-3. Optionally add a result processor method in `JobResultProcessor` if you want to parse the output into structured data.
+3. **The button.** On the node page, add a POST button with the action's name, a case
+   in `logic/node_detail_actions_logic.php`, and the level the action needs in
+   `SmActionLevels::PAGES`:
 
-## Step Fields Reference
+```php
+case 'restart_unit': {
+    $built = JobCommandBuilder::build_restart_unit($node, (string)($_POST['unit'] ?? ''));
+    $job = ManagementJob::createFromBuild($node->key, 'restart_unit', $built, null, $uid);
+    return self::jobUrl($job);
+}
+```
 
-| Field | Required | Description |
-|-------|----------|-------------|
-| `type` | Yes | `ssh`, `scp`, `local`, or `api` |
-| `label` | Yes | Human-readable description (shown in UI and output) |
-| `cmd` | ssh/local | Shell command to execute |
-| `node_id` | No | Override target node (defaults to job's node). |
-| `on_host` | No | If `true`, run on the SSH host directly, not inside the Docker container. Used for `docker stats`, etc. |
-| `direction` | scp | `upload` (local to remote) or `download` (remote to local) |
-| `remote_path` | scp | File path on the remote host |
-| `local_path` | scp/api | File path on the management node |
-| `method` | api | HTTP method: `GET`, `POST`, `PUT`, `DELETE` (in practice always `GET` — the management API is read-only) |
-| `endpoint` | api | Path relative to `/api/v1/management/` — e.g. `stats`, `backups/list` |
-| `expect_status` | api | HTTP status code that counts as success (default 200) |
-| `query` | api | Object of query-string params (e.g. `{"limit": 50}`) |
-| `body` | api | Request body object (serialized as JSON; ignored for GET/DELETE) |
-| `continue_on_error` | No | If `true`, don't abort the job when this step fails |
-| `timeout` | No | Max seconds for this step (default: 1800 = 30 minutes; teardown steps carry 120) |
-| `teardown` | No | If `true`, the step is teardown-phase: it runs on every exit path, its failure never affects the job outcome, and it must be an idempotent removal of a per-job scratch path. Always placed at the tail of the step array with `continue_on_error` set. |
+4. **The answer.** Add `process_<job type>()` to `JobResultProcessor` when the data
+   should become a result the pages read. Without one the job keeps its output and
+   shows it as it came.
+
+5. **A long one.** An operation that may take longer than 15 minutes gets an entry in
+   `ManagementJob::PRIMITIVE_CLAIM_BUDGETS`, longer than the primitive's own `Timeout`;
+   `tests/primitive_transport_parity_test.php` compares the two.
+
+6. **A question asked from outside the node page.** An `observe` primitive the API may
+   ask ([Asking a node from outside the node page](#asking-a-node-from-outside-the-node-page))
+   is listed in `ObserveWordAsk::WORDS`, with the parameters it takes in `KEYS`.
+
+A node can be asked once its agent is a version that has the primitive and has
+checked in. Until then the builder refuses it.
 
 ## Management API (Read-Only)
 
-Every Joinery instance exposes a namespaced read-only HTTP surface at `/api/v1/management/*`. The management node prefers this over SSH for observability operations (`check_status`, `list_backups`) because it's faster, parallelizable, and auditable.
+Every Joinery instance exposes a namespaced read-only HTTP surface at `/api/v1/management/*`. No job travels over it. With a node's API credential on record this management node reads two of its endpoints itself: `health`, for the API indicator on the node's API Keys tab, and `stats`, for the dashboard's status refresh and for an uptime check set to the API method (`JobCommandBuilder::probe_api_health()` and `fetch_status_via_api()`).
 
 **Endpoints** (all under `/api/v1/management/`, all `GET`, all JSON):
 
-| Endpoint | Replaces SSH step(s) |
-|----------|----------------------|
-| `health` | (new — liveness probe) |
-| `stats` | all steps of `check_status` |
-| `version` | `Check Joinery version` |
-| `databases` | `List databases` |
-| `errors/recent` | `Recent errors` |
-| `backups/list` | `list_backups` |
+| Endpoint | What it answers |
+|----------|-----------------|
+| `health` | That the site answers, and its version |
+| `stats` | Disk, memory, load, uptime, PostgreSQL, Joinery version, databases, the backups' state: the facts `check_status` reports |
+| `version` | Joinery version, schema version and each plugin's version |
+| `databases` | The PostgreSQL databases the site can reach |
+| `errors/recent` | The last error log lines that record a PHP error, warning or exception |
+| `backups/list` | The files in the site's backup folder |
 
 Discovery: `GET /api/v1/management` returns every endpoint with its description.
 
 **Authentication** uses the existing API key system (`apk_api_keys` — same key headers and hashing as public CRUD; resolved by `ApiAuth::authenticate()`). The gate (`ApiAuth::authorize()`, with `requires_machine_key + min_user_permission: 10`) has **two requirements**: the key must be a **machine key** (`apk_type = machine`) — user session keys minted via `/api/v1/auth/login` get 403 here, so a superadmin logging into a phone app can't reach the management node — **and** its owning user must be a superadmin (`usr_permission >= 10`). `apk_permission` is NOT a gate here — it's the CRUD-axis capability and is orthogonal. A superadmin's machine key with `apk_permission=1` can call management endpoints; a permission-5 admin's key cannot, regardless of `apk_permission`.
 
-**Adding a management key for a node:** on the target node, Admin → API Keys → New Key (admin-created keys are machine keys, which is what the management node requires), owner = a superadmin user, `apk_permission = 1`, IP-restrict to the management node's egress IP. Paste the public/secret pair into the node's Overview tab on the management node's Server Manager ("API Credential" panel).
+**Adding a management key for a node:** on the target node, Admin → API Keys → New Key (admin-created keys are machine keys, which is what the management node requires), owner = a superadmin user, `apk_permission = 1`, IP-restrict to the management node's egress IP. Paste the public/secret pair into the node's API Keys tab on the management node's Server Manager ("API Credential" box).
 
-> **IP restriction on docker-prod nodes:** for sites fronted directly by host Apache (no Cloudflare), the container now reads the real client IP via `mod_remoteip` + the host's `X-Forwarded-For: %{REMOTE_ADDR}s` header, so IP restriction works end-to-end. For Cloudflare-fronted sites, the container sees Cloudflare's edge IP — IP restriction is not yet meaningful in that case (a future spec will trust Cloudflare's ranges and read `CF-Connecting-IP`).
-
-**Build-time routing:** `JobCommandBuilder::build_<op>()` picks one implementation in preference order — `build_<op>_primitive()`, then `build_<op>_api()`, then `build_<op>_probe()`, then `build_<op>_ssh()` — and an operation with none it can reach throws rather than emitting an empty job. The API arm is gated on `has_api($node, $op)`: credentials stored on the node row, a matching `build_<op>_api`, and a fresh `/health` probe. There is no runtime fallback; a job is decided at build time and runs that path or fails. `check_status` has no `_ssh` implementation at all.
+> **IP restriction behind a proxy:** the restriction is checked against the address Apache resolved for the request. `host_housekeeping.sh` sets up `mod_remoteip` to take it from `X-Forwarded-For` only when the request came from Cloudflare's published ranges or, inside a container, from the host's own proxy.
 
 **Adding a new management endpoint:** drop a file under `includes/management_api/<name>_handler.php` with `<name>_handler($request)` + `<name>_handler_api()` meta function. Nested paths mirror directories (`backups/list_handler.php` → `GET /api/v1/management/backups/list`). Parallels the action-endpoint convention in `logic/*_logic.php`. The machine-key + superadmin default applies automatically; a handler can **tighten** it (never loosen) by returning an `'auth'` block from `<name>_handler_api()` — e.g. `'auth' => ['capability' => 'delete']` for a destructive endpoint. See [docs/api.md](../../../docs/api.md#declaring-endpoint-authorization).
 
@@ -3109,23 +3147,25 @@ ownership belongs to neither — the buyer is the registrant from registration.
 
 Represents a queued, running, or completed operation. Key fields:
 
-- `mjb_mgn_managed_node_id` -- Target node (FK to mgn_managed_nodes, null for local-only jobs)
+- `mjb_mgn_managed_node_id` -- Target node (FK to mgn_managed_nodes)
 - `mjb_job_type` -- Label for display/filtering (e.g., "backup_run")
 - `mjb_status` -- `pending`, `running`, `completed`, `failed`, or `cancelled`
-- `mjb_commands` -- JSON with the step array the agent executes
-- `mjb_output` -- Progressive text output (appended during execution)
+- `mjb_commands` -- JSON naming the primitive and its params, or the probe ([How It Works](#how-it-works-the-plane-names-a-job-the-node-runs-it))
+- `mjb_agent_outcome` -- What the node answered: `completed`, `failed` or `refused`; `lost` when it never did
+- `mjb_output` -- The node's answer: its data as one line of JSON, then the agent's log
 - `mjb_result` -- Structured JSON populated by `JobResultProcessor` after completion
-- `mjb_current_step` / `mjb_total_steps` -- Progress tracking
+- `mjb_current_step` / `mjb_total_steps` -- 0 of 1 until the node has answered, then 1 of 1
 - `mjb_svr_shelf_run_id` -- The broker run a backup or re-upload job took, opened when the agent claimed it
 
-Create jobs with the static helper:
+Create a job from what a builder returned:
 
 ```php
-$job = ManagementJob::createJob(
-    $node_id,               // target node ID (or null for local)
-    'backup_run',           // job type label
-    $steps,                 // array of step dicts from JobCommandBuilder
-    ['profile' => 'manager'], // parameters (stored for reference/re-run)
+$built = JobCommandBuilder::build_restart_unit($node, 'php-fpm');
+$job = ManagementJob::createFromBuild(
+    $node->key,             // target node
+    'restart_unit',         // job type label
+    $built,                 // the builder's envelope
+    null,                   // more to record with the job; the envelope's params are recorded already
     $session->get_user_id() // who triggered it
 );
 ```
@@ -3223,13 +3263,13 @@ This is distinct from `mgn_ssl_state` / the SSL tile, which track certbot **prov
 
 2. **Database restores replace** -- A database restore leaves the target equal to the snapshot. Every restore verifies the archive with `gunzip -t` before anything is destroyed, drops and recreates the `public` schema so target-only objects are removed too, and loads with `psql -v ON_ERROR_STOP=1` so the first load error fails the job instead of completing a partial restore. Dumps are plain `pg_dump` snapshots -- the restore step owns the replacement guarantee, so it holds for any file it is fed. Backup files restore onto the site that made them, where the database role matches.
 
-3. **Per-node concurrency lock** -- The agent skips jobs if another job is already running on the same node, preventing conflicts.
+3. **One job per node** -- This management node hands a node no job while another is `running` for it, and an agent asks for work only while it runs nothing. Queued jobs run in the order they were made.
 
-4. **Stale job recovery** -- On agent startup, any orphaned `running` jobs are marked `failed` with a descriptive message.
+4. **A job that never reports** -- It is failed as `lost` and never handed out again ([When a claim does not come back](#when-a-claim-does-not-come-back)).
 
-5. **Step timeout** -- 30-minute default per step, overridable. On timeout, the SSH session is killed.
+5. **Time limits** -- Every primitive has its own time limit, compiled into the agent, which ends it there. This management node waits longer than that before it gives the job up (`ManagementJob::PRIMITIVE_CLAIM_BUDGETS`, 15 minutes for the rest).
 
-6. **Single-threaded agent** -- One job at a time. Queued jobs run sequentially.
+6. **No commands from here** -- A job carries a primitive's name and checked values, never a command.
 
 7. **Remote credentials at runtime** -- Database credentials for backup/copy/restore are extracted from each node's `Globalvars_site.php` at execution time, never stored on the management node.
 
@@ -3252,11 +3292,11 @@ Response:
 ```json
 {
     "success": true,
-    "status": "running",
-    "new_output": "=== [Step 2/5] Check memory ===\n...",
-    "output_offset": 1234,
-    "current_step": 2,
-    "total_steps": 5,
+    "status": "completed",
+    "new_output": "Restarted php8.5-fpm.service\n",
+    "output_offset": 29,
+    "current_step": 1,
+    "total_steps": 1,
     "error_message": null
 }
 ```
@@ -3285,18 +3325,15 @@ Used by the backup browser on the Backups tab.
 - Check logs: `journalctl -u joinery-agent -f`
 - Verify DB credentials in `/etc/joinery-agent/joinery-agent.env` match those in `Globalvars_site.php`
 
-**Jobs stay in `pending` forever**
-- Agent is not running or can't connect to the database
-- Another job is running on the same node (per-node lock)
+**Jobs stay in `pending`**
+- The node's agent is not running or cannot reach this management node: `journalctl -u joinery-agent` on the node says which
+- Another job is running on the same node
 
-**SSH step fails with "connection refused"**
-- Verify SSH key path on the node record matches an actual key file
-- Test manually: `ssh -i /path/to/key root@host "echo ok"`
-- For container nodes, verify the container name is correct
+**A job fails with "What it did on the node is unknown"**
+- The agent or its machine restarted before it answered, or the answer never arrived ([When a claim does not come back](#when-a-claim-does-not-come-back)). Look at the node first, then use **Re-run**.
 
-**Job fails with "Agent restarted while job was running"**
-- The agent crashed or was restarted mid-job. Check `journalctl` for the crash cause.
-- The partially-completed job should be inspected manually. Use **Re-run** to retry.
+**A job fails with "Refused by the node:"**
+- The node's agent would not run it, and the rest of the message says why ([Reading refusals](#reading-refusals)).
 
 ## File Reference
 
@@ -3323,7 +3360,7 @@ Used by the backup browser on the Backups tab.
 | `includes/provisioning/ProvisionManagedDomains.php` | Register → web DNS → mail DNS → PTR → active |
 | `includes/provisioning/ManagedDomainWatch.php` | Expiry refresh, the six-month prompt, custody detection, the node banner push |
 | `logic/domain_check_logic.php` | `/api/v1/action/server_manager/domain_check` — live availability for the configure page and the taken-name alternate |
-| `includes/JobCommandBuilder.php` | Command generation for all job types |
+| `includes/JobCommandBuilder.php` | Builds the envelope of every job type |
 | `includes/JobResultProcessor.php` | Parses completed job output into structured data |
 | `includes/S3Signer.php` | AWS SigV4 signer for S3-compatible storage: requests, the one presigner, and paginated listing |
 | `includes/StorageProvider.php` | The one provider catalogue: labels, endpoint patterns, region rules, addressing, console links |
@@ -3357,13 +3394,17 @@ Used by the backup browser on the Backups tab.
 
 | File | Purpose |
 |------|---------|
-| `main.go` | Entry point, signal handling, poll loop |
-| `config.go` | Environment-based configuration |
-| `db.go` | PostgreSQL: job claiming, output writing, heartbeat |
-| `runner.go` | Step executor dispatching to ssh/scp/local |
-| `ssh.go` | SSH connection pooling and command execution |
-| `scp.go` | SCP file transfer |
-| `server.go` | Node connection info struct |
+| `main.go` | Entry point, the agent's version, signal handling |
+| `config.go` | Reads the site's config file and the environment |
+| `identity.go`, `join.go`, `leave.go`, `move.go` | The node's key pair, and joining, leaving and changing its management node |
+| `remote.go` | Asks the management node for work, runs one job at a time, posts the answer |
+| `outbox.go` | Keeps an answer on disk until the management node has it |
+| `approval.go` | Asks the node's own operator to approve a destructive job |
+| `primitives/` | Every operation the agent can run, one file each, and the checks before it runs |
+| `recipes/` | What the agent does on its own clock |
+| `db.go` | Reads the site's own database and writes the agent's heartbeat |
+| `bundle.go` | The signed scripts a machine with no site runs |
+| `update.go` | Replaces the agent with a newer signed one |
 | `Makefile` | build, test, release targets |
 | `build_installer.sh` | Generates self-extracting installer |
 | `install/joinery-agent.service` | systemd unit file |

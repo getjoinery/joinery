@@ -21,6 +21,10 @@
  *                                   not a fault, so it gets the same wind-down
  *                                   rather than an immediate shutdown.
  *
+ * The last one is said once, by the save that ended the line, and can be lost.
+ * So the watch also reads the line of every running site (start_if_ended()):
+ * the signal is the quick way, the line is the record.
+ *
  * WHAT IT NEVER DOES IS ACT. It moves dates on a row. The shutdown, the
  * operator's deletion task and backup storage prune are HostedTrialWatch's, on its
  * own schedule — because a webhook arrives inside somebody's HTTP request, and
@@ -33,6 +37,12 @@
  * host into a grace period minutes after it left
  * (specs/managed_to_self_hosted_transfer.md §5 step 3).
  *
+ * @version 1.9 - start_if_ended(): the watch reads each running site's paying line, so an ending whose announcement was
+ *                lost still starts the wind-down; a new row whose line is set to end on a later day is paid until then
+ * @version 1.8 - only digits are a number of days: "3.9" is the shipped number, not 3
+ * @version 1.7 - days of grace and of kept backups that are not a number are the shipped ones: "3 months" read as 3 days
+ * @version 1.6 - moves the row whoever the request belongs to: a buyer's own cancel announces the end from their request
+ * @version 1.5 - clear_if_paid(): the paying line is asked again before a grace period ends in a shutdown or a prune
  * @version 1.4 - a signal or a catch-up acts only when the row's line is one this site's store sold
  *                (hosting_after_purchase B14)
  * @version 1.3 - a late payment on a shut-down row clears its ready-to-remove mark (hosting_paid_launch B1)
@@ -66,11 +76,17 @@ class HostedTrialSignals {
 			return;
 		}
 
-		switch ($signal) {
-			case 'subscription.payment_failed':  self::start_grace($trial, 'a payment failed'); break;
-			case 'subscription.cancelled':       self::start_grace($trial, 'the subscription was cancelled'); break;
-			case 'subscription.payment_recovered': self::clear_grace($trial); break;
-		}
+		// The store announces a cancel from the request that made it, which can
+		// be the buyer's own. They may cancel their line; the row is not
+		// theirs to write, so what follows from the line is written here as
+		// the site's own rule.
+		SystemBase::rule_checked_write(function () use ($signal, $trial) {
+			switch ($signal) {
+				case 'subscription.payment_failed':  self::start_grace($trial, 'a payment failed'); break;
+				case 'subscription.cancelled':       self::start_grace($trial, 'the subscription was cancelled'); break;
+				case 'subscription.payment_recovered': self::clear_grace($trial); break;
+			}
+		});
 	}
 
 	/**
@@ -83,19 +99,48 @@ class HostedTrialSignals {
 	 * one whose payment is failing, starts the wind-down it would have started.
 	 */
 	public static function catch_up($trial): void {
-		// The store lives on another site in some deployments; a line id from
-		// there is never read as one of ours.
-		$item = self::paying_line($trial);
-		if ($item === null || (int)$item->key !== (int)$trial->get('htr_external_order_item_id')) {
+		$item = self::row_line($trial);
+		if ($item === null) {
 			return;
 		}
-		if ($item->get('odi_subscription_cancelled_time')) {
+		if (self::has_ended($item)) {
 			self::start_grace($trial, 'the subscription was cancelled before the site was ready');
 		}
 		else if (in_array((string)$item->get('odi_subscription_status'),
 				array('past_due', 'unpaid', 'incomplete', 'incomplete_expired'), true)) {
 			self::start_grace($trial, 'a payment failed before the site was ready');
 		}
+	}
+
+	/**
+	 * Start the wind-down of a running site whose subscription the store has
+	 * recorded as over, when nothing started it: the store announces an ending
+	 * once, and a process that dies there, or a listener that fails, loses it.
+	 * For the watch, on each pass. Only an ending counts: a failed charge is
+	 * tried again by the payment provider, which then says it was paid or that
+	 * the subscription is over. True when it started.
+	 */
+	public static function start_if_ended($trial): bool {
+		if (!in_array((string)$trial->get('htr_state'), array(HostedTrial::STATE_TRIAL, HostedTrial::STATE_SUBSCRIBED), true)) {
+			return false;
+		}
+		$line = self::row_line($trial);
+		if ($line === null || !self::has_ended($line)) {
+			return false;
+		}
+		self::start_grace($trial, 'the subscription was found to have ended');
+		return true;
+	}
+
+	/**
+	 * Whether the store has recorded $line's subscription as over: its state
+	 * says so. An end date alone does not: one still to come is a cancel the
+	 * buyer may take back, and one just passed waits for the payment provider's
+	 * word. Nor does a line a plan change put a newer one in place of, whose
+	 * subscription carries on.
+	 */
+	private static function has_ended(OrderItem $line): bool {
+		return $line->recorded_as_ended() && !StripeHelper::line_was_replaced($line);
 	}
 
 	/**
@@ -134,10 +179,12 @@ class HostedTrialSignals {
 			// now, and a signal cannot know that.
 			// Nor is it removed while that is decided: the Remove button and
 			// its alert go with the mark.
-			$trial->set('htr_remove_ready_time', null);
-			$trial->set('htr_note', 'A payment arrived after this site was shut down; '
-				. 'bringing it back is a manual step.');
-			$trial->save();
+			$note = 'A payment arrived after this site was shut down; bringing it back is a manual step.';
+			if ($trial->get('htr_remove_ready_time') || (string)$trial->get('htr_note') !== $note) {
+				$trial->set('htr_remove_ready_time', null);
+				$trial->set('htr_note', $note);
+				$trial->save();
+			}
 			return;
 		}
 		$trial->set('htr_state', HostedTrial::STATE_SUBSCRIBED);
@@ -146,6 +193,55 @@ class HostedTrialSignals {
 		$trial->set('htr_shelf_ends_time', null);
 		$trial->set('htr_note', null);
 		$trial->save();
+	}
+
+	/**
+	 * Ask the store's record itself, before the end of a grace period costs a
+	 * site anything, and clear the grace when the subscription pays. The
+	 * recovery signal is the ordinary way; one that never came must not stop
+	 * a site whose buyer is paying. True when it pays.
+	 */
+	public static function clear_if_paid($trial): bool {
+		if (!self::is_paid($trial)) {
+			return false;
+		}
+		self::clear_grace($trial);
+		return true;
+	}
+
+	/**
+	 * Is the subscription behind this row paying? Only a line this site's
+	 * store sold, read now, whose subscription runs and is not behind on a
+	 * payment. One set to end on a day still to come is paid until then, and
+	 * its end starts a grace period of its own. A line that cannot be read, a
+	 * status the payment provider has not given, and a price given back whole
+	 * since the payment failed are not paying.
+	 */
+	private static function is_paid($trial): bool {
+		$line = self::paying_line($trial);
+		if ($line === null || !$line->get('odi_is_subscription') || $line->subscription_has_ended()
+				|| !in_array((string)$line->get('odi_subscription_status'), array('active', 'trialing'), true)) {
+			return false;
+		}
+		$back = round((float)$line->get('odi_refund_amount'), 2);
+		if ($back <= 0 || $back < round((float)$line->get('odi_price'), 2)) {
+			return true;
+		}
+		// Given back whole. An earlier month's refund says nothing of the
+		// payment that failed; without both dates it counts as this one's.
+		$refunded = trim((string)$line->get('odi_refund_time'));
+		$failed = trim((string)$trial->get('htr_payment_failed_time'));
+		return $refunded !== '' && $failed !== '' && strtotime($refunded . ' UTC') < strtotime($failed . ' UTC');
+	}
+
+	/**
+	 * paying_line(), when it is the line the row names. The store lives on
+	 * another site in some deployments; a line id from there is never read as
+	 * one of ours.
+	 */
+	private static function row_line($trial): ?OrderItem {
+		$line = self::paying_line($trial);
+		return $line !== null && (int)$line->key === (int)$trial->get('htr_external_order_item_id') ? $line : null;
 	}
 
 	/**
@@ -162,12 +258,15 @@ class HostedTrialSignals {
 	}
 
 	public static function grace_days(): int {
-		$value = (int)Globalvars::get_instance()->get_setting('server_manager_hosted_grace_days', true, true);
-		return $value > 0 ? $value : 30;
+		return self::days('server_manager_hosted_grace_days', 30);
 	}
 
 	public static function shelf_days(): int {
-		$value = (int)Globalvars::get_instance()->get_setting('server_manager_hosted_shelf_days', true, true);
-		return $value > 0 ? $value : 90;
+		return self::days('server_manager_hosted_shelf_days', 90);
+	}
+
+	/** A setting's whole number of days, or the shipped one when it is blank, 0 or not a number: a site stops, or its backups go, at the end of them. */
+	private static function days(string $name, int $shipped): int {
+		return LibraryFunctions::whole_number(Globalvars::get_instance()->get_setting($name, true, true), $shipped, 1);
 	}
 }

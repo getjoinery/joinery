@@ -9,8 +9,8 @@
  * Discard. A copy comes from the running site, or from its backups alone when
  * its server is dead (WP10). Then the switch-over: Switch over, Move the
  * address, the way back and Keep the switch-over, the address moving through
- * the proxy (WP7a, asking for the DNS token, which lives for that one request),
- * by an IP swap at Linode (WP12), or, from backups, by the owner's own DNS
+ * the proxy (WP7a, asking for the DNS token, which is held, sealed, until the
+ * switch-over ends), by an IP swap at Linode (WP12), or, from backups, by the owner's own DNS
  * change.
  * SiteCopyRunner does the work, moved by the Advance Site Copies task; this
  * page only shows it, and reloads itself while a copy is moving.
@@ -18,6 +18,10 @@
  * In scope: $node, $page, $session, $base_url, $node_name, $page_regex,
  * $skip_joinery, $tab.
  *
+ * @version 1.49 - an IPv6 address is put in brackets by IpAddress::inUrl(), the one rule for it
+ * @version 1.48 - the rows and boxes that ask for something stand out again: their classes had no rule
+ * @version 1.47 - says how long visitors take to follow through the proxy, and that a move that did not finish was put back
+ * @version 1.46 - no look box once the copy is the site; the steps' names are the runner's (SiteCopyRunner::STEP_NAMES)
  * @version 1.45 - a site the copy serves is not called frozen while the old server is let go; every step has a name
  * @version 1.44 - a proof asked at the copy's own address does not say the site's name reached the copy
  * @version 1.43 - the Switch-over box trimmed: what still names the old address folds away, one line says when
@@ -103,52 +107,6 @@
 
 $copy_h = function ($s) { return htmlspecialchars((string)$s, ENT_QUOTES, 'UTF-8'); };
 
-$copy_step_labels = array(
-	'host_report/copy'   => 'Check the new server has room',
-	'backup_run:run/source' => 'Back up this site',
-	'site_certificate_stage:stage/site_host' => 'Its host hands the site its certificate',
-	'copy_export/source' => 'Export from this site (its owner approves)',
-	'site_certificate_stage:clear/site_host' => 'Its host takes the certificate back',
-	'copy_import/copy'   => 'Hand the export to the copy',
-	'copy_stage/copy'    => 'Download the backup onto the copy',
-	'copy_restore/copy'  => 'Restore it on the copy',
-	'site_census/source' => 'Count this site',
-	'site_census/copy'   => 'Count the copy',
-	'site_quiet:on/source'  => 'Freeze the site',
-	'backup_run/source'     => 'The final backup of this site',
-	'copy_vouch/source'     => 'This site vouches for that backup',
-	'copy_take_vouch/copy'  => 'The copy takes the vouch',
-	'take_node_id/copy'     => 'The copy takes this site\'s node id',
-	'site_quiet:off/source' => 'Let the site run',
-	'go_back/source'        => 'Swap the node records back',
-	'copy_look/copy'        => 'Ask the copy for its look link',
-	'copy_take_key/copy'    => 'Open the backup with the recovery key',
-	'power_off:source/source'  => 'Power this site\'s server off',
-	'power_on:source/source'   => 'Power this site\'s server on',
-	'power_off:copy/source'    => 'Power the copy\'s server off',
-	'power_on:copy/source'     => 'Power the copy\'s server on',
-	'ip_swap:over/source'      => 'Swap the IP addresses at the provider',
-	'ip_swap:back/source'      => 'Swap the IP addresses back',
-	'power_cycle:copy/copy'    => 'Restart the copy\'s server on the address it holds',
-	'probe/copy'               => 'Ask for the copy\'s look link at the site\'s name',
-	'provision_certificate/source' => 'Issue the site\'s certificate on the new server',
-	'hold_container:stop/host'     => 'Stop the old container on its host, and keep it stopped',
-	'site_quiet_host:on/source_host'   => 'Freeze the site from outside: its host keeps it off the network',
-	'site_quiet_host:off/source_host'  => 'Let the site back on the network: its host lifts the freeze',
-	'site_quiet_host:off/copy_host'    => 'Let the copy on the network: its host lifts its quiet',
-	'site_quiet:on/copy'               => 'The old server goes quiet again',
-	'site_quiet:forward/copy'          => 'The old server forwards visitors still sent to it to the copy',
-	'site_quiet_host:forward/source_host' => 'The old container\'s host lets it reach the copy, to forward',
-	'trust_forwarder:trust/source'     => 'The copy believes the addresses the old server forwards',
-	'trust_forwarder:trust/copy_host'  => 'The copy\'s host believes the addresses the old server forwards',
-	'trust_forwarder:untrust/source'   => 'The copy stops believing the old server',
-	'trust_forwarder:untrust/copy'     => 'The copy stops believing the old server',
-	'trust_forwarder:untrust/copy_host' => 'The copy\'s host stops believing the old server',
-	'power_off:source/copy'            => 'Power the old server off',
-	'hold_container:start/host'        => 'Start the old container on its host again',
-	'site_quiet_host:on/copy_host'     => 'The copy\'s host holds it off the network',
-	'hold_container:stop/copy_host'    => 'Stop the copy\'s container on its host, and keep it stopped',
-);
 $copy_verdict_badge = array(
 	'pending' => 'secondary', 'running' => 'primary', 'passed' => 'success', 'failed' => 'danger', 'skipped' => 'secondary',
 	'owed' => 'warning',
@@ -217,7 +175,7 @@ if (!$site_copy) {
 		}
 	}
 	if ($ended_server !== '') {
-		echo '<div class="alert alert-light border">The last copy of this site ended ('
+		echo '<div class="alert svm-alert-plain">The last copy of this site ended ('
 			. $copy_h(strtolower($ended_copy->status_label())) . ', ' . $copy_h(LibraryFunctions::convert_time($ended_copy->get('scp_update_time'), 'UTC', 'UTC', 'M j, H:i')) . ' UTC'
 			. '). If you have not yet, delete its server at the provider: <strong>' . $copy_h($ended_server) . '</strong>.</div>';
 	}
@@ -678,9 +636,7 @@ if ($copy_steps) {
 	}
 	echo '<table class="table table-sm"><thead><tr><th>Step</th><th>Job</th><th>State</th><th></th></tr></thead><tbody>';
 	foreach ($copy_steps as $s) {
-		$step_key = $s['op'] . (!empty($s['arg']) ? ':' . $s['arg'] : '') . '/' . $s['on'];
-		$label = $copy_step_labels[$step_key] ?? ($s['op'] . ' on the ' . $s['on']);
-		echo '<tr><td>' . $copy_h($label) . '</td><td>';
+		echo '<tr><td>' . $copy_h(SiteCopyRunner::step_name($s)) . '</td><td>';
 		if (!empty($s['job_id'])) {
 			echo '<a href="/admin/server_manager/job_detail?job_id=' . (int)$s['job_id'] . '">#' . (int)$s['job_id'] . '</a>';
 		}
@@ -690,7 +646,7 @@ if ($copy_steps) {
 			// A shared host answers by name only: the key page is reached at the
 			// site's name, pointed at the host by one hosts-file line.
 			$key_domain = SiteCopyRunner::site_domain($node);
-			echo '<tr><td colspan="4" class="table-info"><strong>Waiting for the backup\'s recovery key.</strong> Point your computer at '
+			echo '<tr><td colspan="4" class="svm-cell-info"><strong>Waiting for the backup\'s recovery key.</strong> Point your computer at '
 				. 'the copy\'s host with one hosts-file line, <code>' . $copy_h($copy_node->get('mgn_host') . ' ' . $key_domain) . '</code>, then '
 				. '<a href="' . $copy_h('https://' . $key_domain . $site_copy->get('scp_look_path') . '/key') . '" target="_blank" rel="noopener">open '
 				. 'the copy\'s key page</a>, accept the certificate warning (the copy has a placeholder until the switch-over), then check the '
@@ -701,7 +657,7 @@ if ($copy_steps) {
 			// own address, the look link's cookie included (the certificate
 			// warning is the copy's placeholder, accepted once).
 			$copy_ip = (string)$copy_node->get('mgn_host');
-			$copy_ip_host = filter_var($copy_ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6) ? '[' . $copy_ip . ']' : $copy_ip;
+			$copy_ip_host = IpAddress::inUrl((string)$copy_ip);
 			$look_url = 'https://' . $copy_ip_host . $site_copy->get('scp_look_path');
 			$key_note = 'check the backup, the date its storage provider says it was stored, and the key\'s fingerprint it '
 				. 'names, and paste the recovery key. It stays in your browser; this management node never sees it.';
@@ -713,11 +669,11 @@ if ($copy_steps) {
 			if (version_compare((string)$site_copy->get('scp_release'), JobCommandBuilder::COPY_KEY_LOOK_MIN_VERSION, '>=')) {
 				// One link: the key look path sets the look cookie and lands on
 				// the key page. The copy's home page has no accounts yet.
-				echo '<tr><td colspan="4" class="table-info"><strong>Waiting for the backup\'s recovery key.</strong> '
+				echo '<tr><td colspan="4" class="svm-cell-info"><strong>Waiting for the backup\'s recovery key.</strong> '
 					. '<a href="' . $copy_h($look_url . '/key') . '" target="_blank" rel="noopener">Open the copy\'s key page</a>, '
 					. 'accept the certificate warning (the copy has no certificate of its own yet), then ' . $key_note . '</td></tr>';
 			} else {
-				echo '<tr><td colspan="4" class="table-info"><strong>Waiting for the backup\'s recovery key.</strong><ol class="mb-1">'
+				echo '<tr><td colspan="4" class="svm-cell-info"><strong>Waiting for the backup\'s recovery key.</strong><ol class="mb-1">'
 					. '<li><a href="' . $copy_h($look_url) . '" target="_blank" rel="noopener">Open the copy</a> and accept the certificate '
 					. 'warning (the copy has no certificate of its own yet). Close that page: the copy has no accounts yet.</li>'
 					. '<li><a href="' . $copy_h('https://' . $copy_ip_host . '/copy-key') . '" target="_blank" rel="noopener">Open its key '
@@ -745,7 +701,7 @@ if ($copy_steps) {
 		}
 		if ($s['op'] === 'copy_export' && $s['verdict'] === 'running') {
 			$approve_url = rtrim((string)$node->get('mgn_site_url'), '/') . '/admin/admin_backups';
-			echo '<tr><td colspan="4" class="table-info">Waiting for this site\'s owner to approve the export at '
+			echo '<tr><td colspan="4" class="svm-cell-info">Waiting for this site\'s owner to approve the export at '
 				. '<a href="' . $copy_h($approve_url) . '" target="_blank" rel="noopener">' . $copy_h($approve_url) . '</a>'
 				. '. The statement there names the copy by its key fingerprint; it must match the one above.</td></tr>';
 		}
@@ -781,7 +737,7 @@ if ($census) {
 	}
 }
 
-if ($site_copy->get('scp_look_path') && $copy_node && in_array($copy_status, array(SiteCopy::STATUS_DORMANT, SiteCopy::STATUS_HALTED), true)) {
+if (!$site_copy->copy_is_the_site() && $site_copy->get('scp_look_path') && $copy_node && in_array($copy_status, array(SiteCopy::STATUS_DORMANT, SiteCopy::STATUS_HALTED), true)) {
 	$domain = SiteCopyRunner::site_domain($node);
 	$look_ip = (string)$copy_node->get('mgn_host');
 	$hosts_line = '<code>' . $copy_h($look_ip . ' ' . $domain) . '</code>';
@@ -791,13 +747,13 @@ if ($site_copy->get('scp_look_path') && $copy_node && in_array($copy_status, arr
 	if ($site_copy->on_host() || filter_var($look_ip, FILTER_VALIDATE_IP) === false) {
 		// A shared host answers by name only, so its copy is reached at the
 		// site's name, pointed at the host by one hosts-file line.
-		echo '<div class="alert alert-light border"><strong>Look at the copy.</strong> Add the hosts-file line '
+		echo '<div class="alert svm-alert-plain"><strong>Look at the copy.</strong> Add the hosts-file line '
 			. $hosts_line . ', then ' . $by_name . 'open the copy</a>. ' . $undone . ' ' . $stale . '</div>';
 	} else {
 		// A copy on a server of its own answers at its address, the look
 		// link's cookie included: nothing to set up on the owner's computer.
-		$look_ip_host = filter_var($look_ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6) ? '[' . $look_ip . ']' : $look_ip;
-		echo '<div class="alert alert-light border"><strong>Look at the copy.</strong> '
+		$look_ip_host = IpAddress::inUrl((string)$look_ip);
+		echo '<div class="alert svm-alert-plain"><strong>Look at the copy.</strong> '
 			. '<a href="' . $copy_h('https://' . $look_ip_host . $site_copy->get('scp_look_path')) . '" target="_blank" rel="noopener">Open the copy</a> '
 			. 'and accept the certificate warning. ' . $undone
 			. '<details class="mt-2"><summary>To sign in with a passkey</summary>'
@@ -905,7 +861,7 @@ $copy_press_form = function ($action, $button, $btn_class, $confirm_label = '', 
 	$fw->end_form();
 };
 $copy_plain_form = function ($action, $button, $btn_class) use ($base_url, $copy_h) {
-	echo '<form method="post" action="' . $copy_h($base_url . '&tab=copy') . '" class="d-inline">';
+	echo '<form method="post" action="' . $copy_h($base_url . '&tab=copy') . '" class="svm-inline-form">';
 	echo '<input type="hidden" name="action" value="' . $copy_h($action) . '">' . SmAdminCsrf::field();
 	echo '<button type="submit" class="btn ' . $copy_h($btn_class) . '">' . $copy_h($button) . '</button></form>';
 };
@@ -1005,7 +961,7 @@ if ($copy_status === SiteCopy::STATUS_DORMANT && !$in_switch) {
 			echo '<hr><h6>Move the address ' . $copy_h($copy_method_names[$method]) . '</h6>';
 			$any = true;
 			if ($method === SiteCopyRunner::METHOD_PROXIED) {
-				echo '<p class="small">Visitors follow within seconds. If this server\'s firewall lets only the proxy in, give the new '
+				echo '<p class="small">Visitors follow within about two minutes; until then some still see the maintenance page. If this server\'s firewall lets only the proxy in, give the new '
 					. 'server the same rule first. Needs a DNS token for <strong>' . $copy_h($copy_domain) . '</strong>, entered once and erased when the switch-over ends.</p>';
 				$copy_press_form('copy_switch', 'Check the records and start', 'btn-warning', $confirm,
 					array('copy_method' => $method), true);
@@ -1079,7 +1035,8 @@ if ($copy_status === SiteCopy::STATUS_DORMANT && !$in_switch) {
 	}
 	if (!empty($copy_switch['move_failure'])) {
 		echo '<div class="alert alert-warning small">The last move did not finish (' . $copy_h($copy_switch['move_failure']) . ')'
-			. ($copy_method === SiteCopyRunner::METHOD_IP_SWAP ? '; the addresses were put back.' : '.') . '</div>';
+			. ($copy_method === SiteCopyRunner::METHOD_IP_SWAP ? '; the addresses were put back.'
+				: ($copy_method === SiteCopyRunner::METHOD_PROXIED && !$copy_address_at_copy ? '; the address was put back.' : '.')) . '</div>';
 	}
 	foreach (SiteCopyRunner::went_back_notes($copy_switch) as $note) {
 		echo '<div class="alert alert-warning small">' . $copy_h($note) . '</div>';

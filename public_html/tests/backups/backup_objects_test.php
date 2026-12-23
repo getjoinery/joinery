@@ -300,6 +300,44 @@ check(array_keys($rewritten) === array('during.jpg', 'kept.jpg'),
 BackupObjects::write_held($p2, $after, array_keys($rewritten));
 check(BackupObjects::read_held($p2) === $after, 'and a rewrite that saw everything is exact');
 
+// ── An object that changed ──────────────────────────────────────────────────
+section('A held copy from before the object changed is not that object (B526)');
+
+$held_at = array('epoch' => 'e', 'object_bytes' => BackupObjects::stored_bytes(500), 'object_sha256' => 'x', 'as_of' => '2026-12-01 10:00:00.5');
+foreach (array('' => true, '2026-11-30 09:00:00' => true, '2026-12-01 10:00:00.5' => true, '2026-12-01 10:00:00' => true,
+	'2026-12-01 10:00:00.51' => false, '2026-12-02 00:00:00' => false) as $since => $current) {
+	check(BackupObjects::is_current($held_at, array('since' => (string)$since, 'size' => 500)) === $current,
+		'held as of 10:00:00.5, ' . ($since === '' ? 'never changed' : 'last offloaded ' . $since) . ': ' . ($current ? 'current' : 'not'));
+}
+$held_before = array_diff_key($held_at, array('as_of' => 1));
+check(BackupObjects::is_current($held_before, array('since' => '2026-12-02 00:00:00', 'size' => 500)), 'a record that names no time: current when the length is that of the object');
+check(!BackupObjects::is_current($held_before, array('since' => '', 'size' => 480)), 'not when it is another');
+check(BackupObjects::is_current($held_before, array('since' => '', 'size' => 0)) && BackupObjects::is_current($held_before, array()), 'and current when the length is not known');
+foreach (array(0, 15, 16, 700) as $n) {
+	file_put_contents($work . '/len', str_repeat('x', $n));
+	$r = BackupObjects::encrypt_file($work . '/len', $work . '/len.enc', base64_encode(random_bytes(32)));
+	check($r['bytes'] === BackupObjects::stored_bytes($n), $n . ' bytes are stored as ' . $r['bytes']);
+}
+check(BackupObjects::may_release(array('site' => array('beach.jpg' => $held_at)), array('site'), 'beach.jpg', array('since' => '2026-12-02 00:00:00')) === false,
+	'held as it was: its local bytes stay');
+
+$changed = array(array('name' => 'beach.jpg', 'id' => 1, 'since' => '2026-12-02 00:00:00'), array('name' => 'new.jpg', 'id' => 2, 'since' => ''));
+$at = '2026-12-03 00:00:00';
+$idx_at = BackupObjects::build_index($plan, 'chain-20260920_030000/4', $changed, array('beach.jpg' => $held_at),
+	array('new.jpg' => $stored['new.jpg'] + array('as_of' => $at)), array(), $at);
+$from = BackupObjects::held_from_index($idx_at);
+check($idx_at['as_of'] === $at && $from['new.jpg']['as_of'] === $at && $from['beach.jpg']['as_of'] === $held_at['as_of'],
+	'an index says when it was made, and beside a copy from before, when that was right', json_encode($from));
+$idx_at = BackupObjects::build_index($plan, 'chain-20260920_030000/5', $changed, array('beach.jpg' => $held_before), array(), array(), $at);
+check(!isset(BackupObjects::held_from_index($idx_at)['beach.jpg']['as_of']), 'one whose time nobody knows is not given the index\'s');
+
+$p3 = array('profile' => 'manager', 'output_dir' => $work . '/manager3');
+BackupObjects::held_add($p3, 'beach.jpg', array('epoch' => 'e2', 'bytes' => 7, 'sha256' => 'tick', 'as_of' => '2026-12-04 00:00:00'));
+BackupObjects::write_held($p3, array('beach.jpg' => $held_at), array('beach.jpg'), $at);
+check(BackupObjects::read_held($p3)['beach.jpg']['epoch'] === 'e2', 'write_held() leaves what the tick stored after the run began');
+BackupObjects::write_held($p3, array('beach.jpg' => array('epoch' => 'e2', 'object_sha256' => 'run') + $held_at), array('beach.jpg'), $at);
+check(BackupObjects::read_held($p3)['beach.jpg']['object_sha256'] === 'run', 'but not where the run wrote the same place');
+
 // release_waiting over real files
 @mkdir($work . '/tree/static_files/uploads/thumb', 0700, true);
 file_put_contents($work . '/tree/static_files/uploads/tick.jpg', 'a');

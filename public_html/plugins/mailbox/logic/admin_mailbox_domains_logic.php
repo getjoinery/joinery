@@ -1,4 +1,5 @@
 <?php
+// @version 1.12 - deleting, restoring and removing a domain are a POST only: a link changes none
 // @version 1.11 - restoring a domain restores its mailboxes through FortressAnchorRows::bulkWrite()
 // @version 1.10 - the AI switch is kept on Fortress, where the member's own model reads the mail
 // @version 1.9 - switching the sending lock on lands in the send-protection ceremony when the key exists
@@ -655,7 +656,7 @@ function admin_mailbox_domains_logic(array $input): LogicResult {
 	}
 
 	// Handle delete/undelete/permanent_delete actions
-	if ($input && isset($input['action'])) {
+	if (LibraryFunctions::isFormSubmission() && isset($input['action'])) {
 		$action = $input['action'];
 		$domain_id = $input['ied_inbound_email_domain_id'] ?? null;
 

@@ -21,9 +21,11 @@ $dblink = $dbhelper->get_db_link();
 
 $altlinks = array();
 
-$today = date("m-d-Y");
-$startdate = LibraryFunctions::fetch_variable('startdate', date("m-d-Y", strtotime("-1 months")), 0, '');
-$enddate = LibraryFunctions::fetch_variable('enddate', $today, 0, '');
+$range = AnalyticsRollup::date_range(
+	LibraryFunctions::fetch_variable('startdate', '', 0, ''),
+	LibraryFunctions::fetch_variable('enddate', '', 0, ''),
+	'-1 months'
+);
 $interval = LibraryFunctions::fetch_variable('interval', 0, 0, ''); // 0 = daily, 1 = weekly, 2 = monthly (default), 3 = quarterly, 4 = yearly
 $usrdisabled = LibraryFunctions::fetch_variable("usr_is_disabled", 0, 0, '');
 
@@ -51,10 +53,10 @@ switch ($interval)
 $formwriter = $page->getFormWriter('form1');
 echo $formwriter->begin_form();
 $formwriter->textinput('startdate', 'Start Date', [
-	'value' => $startdate
+	'value' => $range['start']
 ]);
 $formwriter->textinput('enddate', 'End Date', [
-	'value' => $enddate
+	'value' => $range['end']
 ]);
 $formwriter->radioinput('interval', 'Group by', [
 	'options' => ['0' => 'Day', '1' => 'Week', '2' => 'Month', '3' => 'Quarter', '4' => 'Year'],
@@ -85,8 +87,8 @@ $dblink = $dbhelper->get_db_link();
 try
 {
 	$q = $dblink->prepare($sql);
-	$q->bindParam(':av_start', $startdate, PDO::PARAM_STR);
-	$q->bindParam(':av_end', $enddate, PDO::PARAM_STR);
+	$q->bindValue(':av_start', $range['from'], PDO::PARAM_STR);
+	$q->bindValue(':av_end', $range['to'], PDO::PARAM_STR);
 	$success = $q->execute();
 	$q->setFetchMode(PDO::FETCH_OBJ);
 }
@@ -128,8 +130,8 @@ $dblink = $dbhelper->get_db_link();
 try
 {
 	$q = $dblink->prepare($sql);
-	$q->bindParam(':av_start', $startdate, PDO::PARAM_STR);
-	$q->bindParam(':av_end', $enddate, PDO::PARAM_STR);
+	$q->bindValue(':av_start', $range['from'], PDO::PARAM_STR);
+	$q->bindValue(':av_end', $range['to'], PDO::PARAM_STR);
 	$success = $q->execute();
 	$q->setFetchMode(PDO::FETCH_OBJ);
 }
@@ -172,8 +174,8 @@ $dblink = $dbhelper->get_db_link();
 try
 {
 	$q = $dblink->prepare($sql);
-	$q->bindParam(':av_start', $startdate, PDO::PARAM_STR);
-	$q->bindParam(':av_end', $enddate, PDO::PARAM_STR);
+	$q->bindValue(':av_start', $range['from'], PDO::PARAM_STR);
+	$q->bindValue(':av_end', $range['to'], PDO::PARAM_STR);
 	$success = $q->execute();
 	$q->setFetchMode(PDO::FETCH_OBJ);
 }
@@ -215,8 +217,8 @@ $dblink = $dbhelper->get_db_link();
 try
 {
 	$q = $dblink->prepare($sql);
-	$q->bindParam(':av_start', $startdate, PDO::PARAM_STR);
-	$q->bindParam(':av_end', $enddate, PDO::PARAM_STR);
+	$q->bindValue(':av_start', $range['from'], PDO::PARAM_STR);
+	$q->bindValue(':av_end', $range['to'], PDO::PARAM_STR);
 	$success = $q->execute();
 	$q->setFetchMode(PDO::FETCH_OBJ);
 }

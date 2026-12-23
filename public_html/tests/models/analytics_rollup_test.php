@@ -18,7 +18,9 @@
  *   - the distinct-visitor rollup carries the day's unique count,
  *   - a second run is idempotent (nothing left to do, no double count),
  *   - the reporting relation blends real visitors (recent) with the event-count
- *     stand-in (rolled up).
+ *     stand-in (rolled up),
+ *   - the statistics pages count the first and the last day in full, whichever
+ *     way the date was typed, and say when a range reaches past the raw rows.
  *
  * The tables are created by update_database from the rollup data classes. If
  * they are not present yet the whole suite skips with that reason rather than
@@ -131,5 +133,90 @@ $counts = array();
 foreach ($q->fetchAll(PDO::FETCH_OBJ) as $r) { $counts[$r->page] = (int)$r->c; }
 check(($counts['/home'] ?? null) === 2, '/home counts 2 real distinct visitors (raw)', json_encode($counts));
 check(($counts['/product'] ?? null) === 3, '/product counts 3 via event-count stand-in (rolled up)', json_encode($counts));
+
+// --- The pages: the days typed are the days counted ----------------------------
+section('The range a report covers');
+$range = AnalyticsRollup::date_range('2026-11-02', '2026-11-22', '-1 months');
+check($range === array('start' => '2026-11-02', 'end' => '2026-11-22', 'from' => '2026-11-02 00:00:00', 'to' => '2026-11-22 23:59:59'),
+	'both days count in full', json_encode($range));
+$range = AnalyticsRollup::date_range('11-02-2026', '11/22/2026', '-1 months');
+check($range['start'] === '2026-11-02' && $range['end'] === '2026-11-22', 'a date typed month first is the same day', json_encode($range));
+$range = AnalyticsRollup::date_range('', '13-45-2026', '-1 months');
+check($range['start'] === date('Y-m-d', strtotime('-1 months')) && $range['end'] === date('Y-m-d'),
+	'an empty box, or one with no real date in it, reads as the default', json_encode($range));
+
+foreach (array('stats', 'funnels', 'users') as $which) {
+	require_once(PathHelper::getIncludePath('adm/logic/admin_analytics_' . $which . '_logic.php'));
+}
+$saved_request = $_REQUEST;
+$ask = function ($logic, array $sent) { $_REQUEST = $sent; return $logic(array())->data; };
+$visits = function (array $data, $page) {
+	foreach ($data['page_visitors'] as $row) { if ($row->page === $page) { return (int)$row->visitorcount; } }
+	return 0;
+};
+$today = gmdate('Y-m-d');
+$today_us = gmdate('m-d-Y');
+
+section('The statistics pages count today');
+$data = $ask('admin_analytics_stats_logic', array('startdate' => $today, 'enddate' => $today));
+check($visits($data, '/home') === 2, "today alone counts today's visits", json_encode($visits($data, '/home')));
+$data = $ask('admin_analytics_stats_logic', array());
+check($visits($data, '/home') === 2, 'the page as it first opens counts today');
+check($data['startdate'] === gmdate('Y-m-d', strtotime('-1 months')) && $data['enddate'] === $today && $data['rollup_notice'] === '',
+	'its boxes show the month it covers, with no note about older days', json_encode(array($data['startdate'], $data['enddate'], $data['rollup_notice'])));
+$data = $ask('admin_analytics_stats_logic', array('startdate' => $today_us, 'enddate' => $today_us));
+check($data['startdate'] === $today && $visits($data, '/home') === 2, 'a date typed month first is shown back as the day it was read as');
+$first_old = date('m-d-Y', strtotime('-200 days'));
+check(AnalyticsRollup::proxy_boundary() === null
+	|| $ask('admin_analytics_stats_logic', array('startdate' => $first_old))['rollup_notice'] !== '',
+	'a range that starts before the raw rows says so');
+
+// A two-step funnel walked today: /home, then /thanks a moment later.
+$seed('c', $PV, '/thanks', null, 'f', gmdate('Y-m-d H:i:s', strtotime($now . ' UTC') + 1));
+$steps = array('step_1_type' => 'page', 'step_1' => '/home', 'step_2_type' => 'page', 'step_2' => '/thanks');
+$data = $ask('admin_analytics_funnels_logic', $steps);
+$reached = array_map(function ($row) { return (int)$row->visitors; }, $data['funnel_stats']);
+check($reached === array(2, 1), 'a funnel counts what happened today', json_encode($reached));
+check($data['enddate'] === $today && $data['rollup_notice'] === '', 'and its boxes show the range it used, with no note about older days', $data['rollup_notice']);
+
+section('Attribution');
+require_once(PathHelper::getIncludePath('adm/logic/admin_analytics_attribution_logic.php'));
+$default = array(date('Y-m-d', strtotime('-30 days')), $today);
+foreach (array(
+	'as it first opens' => array(array(), $default),
+	'with both boxes empty' => array(array('startdate' => '', 'enddate' => ''), $default),
+	'with no date in either box' => array(array('startdate' => 'last week', 'enddate' => '13-45-2026'), $default),
+	'with the dates typed month first' => array(array('startdate' => $today_us, 'enddate' => $today_us), array($today, $today)),
+) as $how => list($sent, $want)) {
+	$said = '';
+	$data = array();
+	try {
+		$_REQUEST = $sent;
+		$asked = admin_analytics_attribution_logic(array());
+		$data = (array)$asked->data;
+		$said = (string)$asked->error;
+	} catch (Throwable $e) { $said = $e->getMessage(); }
+	$direct = array_values(array_filter($data['channels'] ?? array(), function ($row) { return $row->src === '(direct)' || $row->src === 'google'; }));
+	check(array($data['startdate'] ?? null, $data['enddate'] ?? null) === $want && $direct && count($data['xvals']) === (int)round((strtotime($want[1]) - strtotime($want[0])) / 86400) + 1,
+		"$how, the page counts its days", $said . ' ' . json_encode(array($data['startdate'] ?? null, $data['enddate'] ?? null, $direct)));
+}
+
+section('Email deliverability');
+$domain = strtolower($tag) . '.example';
+foreach (array('on' => false, 'off' => true) as $name => $disabled) {
+	$member = make_user('ardomain' . $name);
+	$member->set('usr_email', $name . '@' . $domain);
+	$member->set('usr_is_disabled', $disabled);
+	$member->set('usr_signup_date', $today);
+	$member->save();
+}
+$total = function (array $sent) use ($ask, $domain) {
+	return (int)($ask('admin_analytics_users_logic', $sent)['domaincounts'][$domain]['total'] ?? 0);
+};
+check($total(array()) === 2, 'the page as it first opens counts every account that joined, today included', (string)$total(array()));
+check($total(array('usr_is_disabled' => '1')) === 1, '"Exclude Disabled Users" leaves the disabled account out', (string)$total(array('usr_is_disabled' => '1')));
+$data = $ask('admin_analytics_users_logic', array('usr_is_disabled' => '1'));
+check((bool)$data['usrdisabled'], 'and the box stays ticked');
+$_REQUEST = $saved_request;
 
 harness_finish();

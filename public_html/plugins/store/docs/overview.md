@@ -10,9 +10,15 @@ The plugin is free for noncommercial use (`license: PolyForm-Noncommercial-1.0.0
 
 **Pages:** three areas (plugin.json `areas`), routed in the store's `serve.php` at their internal addresses and answering at the words the site gave them: `products` (`/products`, `/products/{slug}`; fallback `shop`), `cart` (`/cart`, `/cart/checkout`, `/cart/charge`, `/cart/confirm`, `/cart/clear`; fallback `basket`) and the member's `account` (`/profile/billing`, `/profile/billing/orders`, `/profile/billing/subscriptions`, `/profile/billing/orders_recurring_action`, `/profile/billing/change-tier`). The store's own code builds these with `StoreAddress::get(area, page)`; other plugins with `PluginHelper::url('store', ...)`. `/pricing` is core's plans page; the store supplies each tier's offers to it (`TierBilling::tierOffers()`, declared in `plugin.json` under `contracts.tier_offers`, while products and subscriptions are on). The addresses below are the words a site gets when they are free. Admin pages live at `/plugins/store/admin/*`.
 
-**Webhooks:** `/ajax/stripe_webhook` and `/ajax/paypal_subscription_webhook` (URLs registered with the payment providers; files live in `plugins/store/ajax/`). The Stripe endpoint handles `checkout.session.completed`, `customer.subscription.updated`, `customer.subscription.deleted`, `invoice.paid`, `invoice.payment_succeeded`, `invoice.payment_failed`, `charge.refunded`, `charge.dispute.created` and `charge.dispute.closed`; subscribe it to those nine in Stripe (a site on card fields, `checkout_type` `stripe_regular`, may leave out `checkout.session.completed`), on an API version older than 2025-03-31 (2020-08-27 works). Payment Settings' Run All Validations reads each mode's endpoints with that mode's key and says whether this site's URL has one, enabled, with those events and an API version the webhook can read (`StripeHelper::webhook_endpoint_report()`); a restricted key needs Webhook Endpoints: Read for it. The page's checks are `StoreValidations` (each Stripe key and endpoint, live on the live side and test on the test side whatever the session says, the signing secrets, each PayPal credential), shared with the `site_validations` agent word through core's `SiteValidations`. Every Stripe call through `StripeHelper` is retried twice when Stripe says to retry (a lock on an object another request holds, a conflict, a 5xx, a dropped connection); the library sends a retried POST with one idempotency key. Stripe never shows a signing secret again, so only a delivered event proves the saved secret matches. A live site that takes superadmin test purchases has two endpoints at the same URL, one made in the live dashboard and one in test mode, and holds both signing secrets (`stripe_endpoint_secret`, `store_stripe_endpoint_secret_test`); an event verifies against either, and a test-mode event (`livemode` false) is handled on the test side with the test keys (`TestMode::on_test_side()`). `invoice.paid` covers an invoice marked paid by hand in Stripe's dashboard, which sends no `invoice.payment_succeeded`. `charge.refunded` records a refund of an order's own charge made anywhere, Stripe's dashboard included, on its order; without it, the order page folds the refund in when an admin opens it. `customer.subscription.updated` to `incomplete_expired` ends the line as `.deleted` does, and only one of the two sends `subscription.cancelled`.
+**Webhooks:** `/ajax/stripe_webhook` and `/ajax/paypal_subscription_webhook` (URLs registered with the payment providers; files live in `plugins/store/ajax/`). The Stripe endpoint handles `checkout.session.completed`, `customer.subscription.updated`, `customer.subscription.deleted`, `invoice.paid`, `invoice.payment_succeeded`, `invoice.payment_failed`, `charge.refunded`, `charge.dispute.created` and `charge.dispute.closed`; subscribe it to those nine in Stripe (a site on card fields, `checkout_type` `stripe_regular`, may leave out `checkout.session.completed`), on an API version older than 2025-03-31 (2020-08-27 works). Payment Settings' Run All Validations reads each mode's endpoints with that mode's key and says whether this site's URL has one, enabled, with those events and an API version the webhook can read (`StripeHelper::webhook_endpoint_report()`); a restricted key needs Webhook Endpoints: Read for it. The page's checks are `StoreValidations` (each Stripe key and endpoint, live on the live side and test on the test side whatever the session says, the signing secrets, each PayPal credential), shared with the `site_validations` agent word through core's `SiteValidations`. Every Stripe call through `StripeHelper` is retried twice when Stripe says to retry (a lock on an object another request holds, a conflict, a 5xx, a dropped connection); the library sends a retried POST with one idempotency key. Stripe never shows a signing secret again, so only a delivered event proves the saved secret matches. A live site that takes superadmin test purchases has two endpoints at the same URL, one made in the live dashboard and one in test mode, and holds both signing secrets (`stripe_endpoint_secret`, `store_stripe_endpoint_secret_test`); an event verifies against either, and a test-mode event (`livemode` false) is handled on the test side with the test keys (`TestMode::on_test_side()`). `invoice.paid` covers an invoice marked paid by hand in Stripe's dashboard, which sends no `invoice.payment_succeeded`. An invoice for an earlier period than the line is in leaves the line's state, paid or failed, since Stripe goes by the newest invoice: paid, it sends its receipt; failed, it emails nobody and sends no signal. `charge.refunded` records a refund of an order's own charge made anywhere, Stripe's dashboard included, on its order; without it, the order page folds the refund in when an admin opens it. `customer.subscription.updated` to `incomplete_expired` ends the line as `.deleted` does, and only one of the two sends `subscription.cancelled`.
 
-**Refunds:** the order page's [refund] on a line opens `admin_order_refund`, which refunds through `OrderItem::refund_payment()` from the payment that paid that line: a subscription line from its subscription's latest invoice, any other line from the order's charge (`StripeHelper::refundable_charge_for_item()`). A line refunds at most its own price and what is left on that charge (`OrderItem::refundable_amount()`). A subscription line's refund can cancel the subscription at once, through the same cancel as everywhere else; Stripe's `customer.subscription.deleted` then sends `subscription.cancelled`, as for any cancel. A refused cancel is reported beside the refund, which stands. A line refunded in full revokes the ownerships it granted (`OrderItem::revoke_ownerships()`); a part refund leaves them. `OrderItem::refund_in_full()` gives back all that is left of a line and cancels its subscription, for an order that will not be fulfilled. `ord_refund_amount` is the order's total refunded: its lines' recorded refunds, with the order charge's part never below what Stripe reports refunded on it (`Order::refresh_refund_amount()`). A PayPal order is refunded in PayPal.
+**An event that fails, and one that comes late.** An event whose handling failed is answered 500 and is not counted as seen, so the provider sends it again (Stripe and PayPal for three days). What a handler writes is written whole before anything is announced, so a second try says nothing twice. An event is left alone when a newer one about the same subscription, invoice, dispute or refunded charge has been handled (`WebhookLog::overtaken()`): it would undo the newer one. Newer is by the provider's own time for each event, which the endpoint keeps as `event_time` in the payload it logs, not by the order they arrive in. No event brings back a line whose subscription is over.
+
+**A provider's state on a line.** Every writer of a subscription's state (the webhooks, the daily check, a page that looks) saves through `OrderItem::save_provider_state()`, which sends `subscription.payment_recovered` once when a failed charge has been paid, whichever of them writes it first. A check saves through `save_checked_state()`, which also tells what no webhook has: the first to find a charge failed sends `subscription.payment_failed` and the buyer's email, and the first to find a subscription over settles its tier and sends its ended email. A failed charge's event that arrives after the check signals again, as each of a provider's retries does, and sends no second email. An ending is announced once: whichever save takes the line from running to over sends `subscription.cancelled` (`OrderItem::save_ended()` and `tell_ended()`), be it an event, a check or a cancel made here. A provider that cannot be asked, or answers without a state, stores nothing, and the next check asks again. A plan line that a tier change replaced takes no state from its subscription, which pays for the newer line. PayPal keeps a subscription `ACTIVE` while its payments fail; `PaypalHelper::line_state()` reads its `failed_payments_count`, so such a line is `past_due` until PayPal counts none.
+
+**A subscription bought for nothing** (a coupon took the whole price) is made at no payment provider. Its line is paid and active until it is cancelled, which ends it at once (`OrderItem::is_free_subscription()`).
+
+**Refunds:** the order page's [refund] on a line opens `admin_order_refund`, which refunds through `OrderItem::refund_payment()` from the payment that paid that line: a subscription line from its subscription's latest invoice, any other line from the order's charge (`StripeHelper::refundable_charge_for_item()`). A line refunds at most its own price and what is left on that charge (`OrderItem::refundable_amount()`). A subscription line's refund can cancel the subscription at once, through the same cancel as everywhere else, which sends `subscription.cancelled`. A refused cancel is reported beside the refund, which stands. A line refunded in full revokes the ownerships it granted and, bought once, ends the tier it gave (`OrderItem::settle_refund()`, also for a refund of the order's charge made in Stripe's dashboard, from `charge.refunded`); a part refund leaves both. An order's charge can pay for several lines, and a dashboard refund names none: with more than one paid one-time line, it counts for them only when it covers them all (`OrderItem::amount_given_back()`). `OrderItem::refund_in_full()` gives back all that is left of a line and cancels its subscription, for an order that will not be fulfilled. `ord_refund_amount` is the order's total refunded: its lines' recorded refunds, with the order charge's part never below what Stripe reports refunded on it (`Order::refresh_refund_amount()`). A PayPal order is refunded in PayPal.
 
 ## Key Pieces
 
@@ -24,7 +30,7 @@ The plugin is free for noncommercial use (`license: PolyForm-Noncommercial-1.0.0
 | `includes/StripeHelper.php` / `PaypalHelper.php` | Payment provider clients |
 | `includes/requirements/` | Product requirements (data collected from buyers at checkout) — see [Product Requirements](product_requirements.md) |
 | `includes/StripeAccountIds.php` | Keeps the Stripe ids in use with the account the keys belong to — see [The Stripe account behind the ids](#the-stripe-account-behind-the-ids) |
-| `data/stripe_customers_class.php` | User ↔ Stripe customer mapping (`StripeCustomer::GetForUser()`) |
+| `data/stripe_customers_class.php` | User ↔ Stripe customer mapping (`StripeCustomer::GetForUser()`). One account has one customer: a customer found at Stripe by address is taken only by an account that confirmed the address and only when no other account has it. A changed address is passed on to the customer (`StripeHelper::on_account_updated()`, on the `account.updated` signal) |
 | `includes/SubscriptionEmails.php` | Every email the store sends a subscriber about a subscription — see [Subscription emails](#subscription-emails) |
 | `tasks/` | `ReconcileSubscriptions` (daily backstop against the payment providers), `SubscriptionRenewalReminders` scheduled tasks |
 
@@ -61,7 +67,10 @@ The card is entered on the checkout page itself. Stripe.js turns it into a
 PaymentMethod in the browser and the form posts only its id to `/cart/charge`
 (`StripeHelper::output_stripe_regular_form()`); a posted token is made into a
 PaymentMethod (`StripeHelper::payment_method_from_token()`). The charge then
-runs one sequence in `cart_charge_logic`:
+asks whether everything can still be supplied, holding what it takes of a
+limited supply until its lines are written ([The last of a limited
+supply](#the-last-of-a-limited-supply)), and runs one sequence in
+`cart_charge_logic`:
 
 1. the card is saved on the buyer's Stripe customer as the card their
    invoices are charged to (`attach_card()`);
@@ -80,7 +89,10 @@ made is kept in the session (`StripeHelper::CARD_PENDING_KEY`, for an hour)
 and the buyer is sent back to `/cart/checkout`, where the card form runs the bank's
 confirmation as the page loads and posts `card_payment_confirm` back to
 `/cart/charge`. The checkout carries on with the same order, reading the
-outcome from Stripe, provided the cart is the one it paid for. A buyer who
+outcome from Stripe, provided the cart is the one it paid for. Nothing is held
+for a buyer who is at their bank, so a cart whose one-time lines are only
+authorized is asked again whether it can be supplied; a refusal releases the
+authorization. A buyer who
 never confirms is charged nothing: an authorization never captured lapses,
 and an incomplete subscription expires.
 
@@ -164,6 +176,43 @@ action refuses a cart changed since, before PayPal is asked for anything. A
 PayPal payment is captured in the buyer's browser, and only the return
 completes it: no PayPal webhook completes a one-time order.
 
+### The last of a limited supply
+
+`ShoppingCart::supply_refusal()` is the one question whether a cart can still
+be supplied: a product sold in a limited number (`pro_max_purchase_count`),
+then each line's fulfillment provider (`checkAvailability()`). The checkout
+page, the start of a hosted payment and the charge ask it, always before any
+money moves.
+
+**Lines that share one supply.** A provider whose lines can draw on the same
+finite supply (two tickets to one event, or a ticket and a bundle that holds
+the event) also implements `FulfillmentSharedSupply`. Once each line has passed
+`checkAvailability()` alone, `checkLinesTogether($lines)` is asked about all of
+the provider's lines at once and answers the sentence the buyer is shown, or
+null. `limitedSupplies($lines)` names what those lines take that can run out,
+and how many of each (`event:34`, 2).
+
+**Two buyers paying at once.** A purchase is counted once its lines are written,
+which is after its payment, so the charge holds what its cart takes from the
+question until then (`LimitedSupply::hold()`, `release()`). The question counts
+what others hold as taken, and refuses the second buyer before their card is
+tried: "Someone else is paying for the last of Yoga Day right now. Please try
+again in a minute." Nobody waits for a hold: while there is enough for both,
+both buy, and a payment that hangs holds back only its own places. A hold is a
+PostgreSQL advisory lock shared by the request's connection, so it ends with
+the request whatever happens to it. A cart that takes nothing limited holds
+nothing. A provider counts what others hold with
+`LimitedSupply::held_by_others($name)`, asked before it counts what was bought.
+A free order goes through the same question and hold.
+
+**Paid after the question.** A hosted payment (Stripe Checkout, PayPal) is paid
+on the gateway's page, minutes or hours after it was asked about, and nothing is
+held for it. The buyer has paid, so they keep what they bought. When that leaves
+an event over its limit, `fulfill()` answers a `problem` sentence; when it leaves
+a product over its `pro_max_purchase_count`, `ShoppingCart::sold_past_limit()`
+does. The store writes them on the order (`ord_error`, shown on the Orders page)
+and emails them to the operator, once per order. Nothing is refunded.
+
 ## Subscription emails
 
 `SubscriptionEmails` (`plugins/store/includes/SubscriptionEmails.php`) is the one place the store writes to a subscriber about a subscription it bills. Each email is a template on the site's email templates page.
@@ -173,18 +222,21 @@ completes it: no PayPal webhook completes a one-time order.
 | A renewal is charged | `subscription_renewal_receipt` | the Stripe webhook's paid-invoice case | `store_renewal_receipts` |
 | The buyer cancels on the Billing page | `subscription_cancelled`, naming every line the subscription pays for | `orders_recurring_action_logic` | always |
 | The buyer takes a cancel back | `subscription_reactivated` | `orders_recurring_action_logic` | always |
-| The subscription ends | `subscription_expired` | the Stripe webhook's `customer.subscription.deleted`; PayPal's `CANCELLED` (a cancel made at PayPal) and `EXPIRED` | `store_subscription_ended_emails` |
+| The subscription ends | `subscription_expired` | the Stripe webhook's `customer.subscription.deleted`; PayPal's `CANCELLED` (a cancel made at PayPal) and `EXPIRED`; a check that finds it over before either | `store_subscription_ended_emails` |
+| A charge fails | `subscription_payment_failed` | Stripe's `invoice.payment_failed`; PayPal's `PAYMENT.FAILED`; a check that finds it failed before either | always |
 | A renewal is a few days off | `subscription_renewal_reminder` | the `SubscriptionRenewalReminders` task, daily | `store_renewal_reminders`: never, yearly plans only, every plan |
 
-The three settings are on the store's settings page under Subscriptions. A failed payment's email (`subscription_payment_failed`, once per subscription in 24 hours) and a tier change's emails are sent where they happen and have no switch.
+The three settings are on the store's settings page under Subscriptions. A tier change's emails are sent where it happens and have no switch.
+
+**Once each.** The failed-payment and ended emails are send-once emails on the outbox, so an event and a check that find the same thing send one between them. `SubscriptionEmails::payment_failed()` writes `payment_failed:<when>` on the subscription's oldest line and sends nothing for 24 hours after one; `SubscriptionEmails::ended()` writes `ended:<subscription id>` on the line that ended.
 
 **The renewal receipt.** Stripe marks each invoice with why it was made (`billing_reason`). `subscription_cycle` is a renewal and is receipted; `subscription_create` is the first payment, which the order's own receipt covers; `subscription_update` is a plan change, receipted unless the subscription has a tier line (a tier change sends its own email). An invoice that charged nothing, or was marked paid by hand, sends nothing. The amount is the invoice's `amount_paid`, so a coupon shows. Stripe sends two events for one paid invoice; the receipt goes once because it is a send-once email on the outbox (`EmailSender::sendTemplateOnce()`, docs/email_system.md *The outbox*), about the subscription's oldest line with the key `receipt:<invoice id>`: both events pick that line and meet at its key, and only one sends. A PayPal renewal gets no receipt from the store: PayPal emails its own for every payment. With `store_renewal_receipts` on, leave the payment provider's own "successful payments" email off, or each renewal brings two.
 
 **Several lines on one subscription.** One checkout can put several lines on one Stripe subscription (a hosted site and its services). A paid or failed invoice is applied to every current line (`StripeHelper::subscription_current_lines()`), each line's listeners hear `subscription.payment_failed` and `subscription.payment_recovered`, and the receipt and the reminder name all of them in one email.
 
-**The reminder.** `SubscriptionEmails::remind_due()` reads the store's own lines, not the provider: an active subscription billed by Stripe or PayPal, not cancelled, whose `odi_subscription_period_end` falls within the task's `days_ahead` (7 unless set). One email per subscription, a send-once email about its oldest line with the key `renewal:<period end>` (`SubscriptionEmails::period_key()`), so each renewal is reminded once and the task's preview leaves out one already reminded. For a Stripe subscription the amount is what Stripe will charge next (`StripeHelper::upcoming_invoice_amount()`); where that cannot be read the email names no amount. A PayPal line's next payment date comes from PayPal's `RENEWED` event and from the daily `ReconcileSubscriptions` task, which copies PayPal's `next_billing_time` onto every active line. App Store and Google Play subscriptions are not reminded; those stores tell their own buyers.
+**The reminder.** `SubscriptionEmails::remind_due()` reads the store's own lines, not the provider: an active subscription billed by Stripe or PayPal, not cancelled, whose `odi_subscription_period_end` falls within the task's `days_ahead` (7 unless set). One email per subscription, a send-once email about its oldest line with the key `renewal:<period end>` (`SubscriptionEmails::period_key()`), so each renewal is reminded once and the task's preview leaves out one already reminded. For a Stripe subscription the amount is what Stripe will charge next (`StripeHelper::upcoming_invoice_amount()`); where that cannot be read the email names no amount. A PayPal line's next payment date comes from PayPal's `RENEWED` event and from the daily `ReconcileSubscriptions` task, which copies PayPal's `next_billing_time` onto every line that is active, past due or suspended. App Store and Google Play subscriptions are not reminded; those stores tell their own buyers.
 
-**A product that tells its buyer itself.** A fulfillment provider that implements `FulfillmentTellsBuyer` and answers true from `tellsBuyerOfEnding($order_item)` keeps the store's cancel, failed-payment and ended emails off its lines, so the buyer is told once. A failed payment on a subscription that also pays for other lines sends the store's email for those lines, with the invoice's amount. A hosted site's line does (`CustomerCloudFulfillment`): hosting's own notices cover the cancel, the grace and the shutdown, and a site that was refused, discarded or moved is told by that flow. A line that grants a tier gets its ended email from `TierBilling::handleSubscriptionExpired()`. A line already marked cancelled when the provider's ended event arrives gets none: it was ended on this site (a cancel at once, a refund, a site refused or discarded), and that action told the buyer.
+**A product that tells its buyer itself.** A fulfillment provider that implements `FulfillmentTellsBuyer` and answers true from `tellsBuyerOfEnding($order_item)` keeps the store's cancel, failed-payment and ended emails off its lines, so the buyer is told once. A failed payment on a subscription that also pays for other lines sends the store's email for those lines, with the invoice's amount. A hosted site's line does (`CustomerCloudFulfillment`): hosting's own notices cover the cancel, the grace and the shutdown, and a site that was refused, discarded or moved is told by that flow. A line that grants a tier gets its ended email from `TierBilling::tellTierEnded()`, when the tier ended or dropped. A line already recorded as ended when the provider's ended event arrives gets none: a cancel at once, a refund, or a site refused or discarded on this site told the buyer, or the check that recorded it did.
 
 An email that fails never undoes the payment, the cancel or the ending it reports. A receipt or reminder that could not be sent waits on the outbox for its retries; one that fails for good is tried again by the next daily run (a reminder; a receipt has no next pass).
 
@@ -313,6 +365,10 @@ Editing a cart item replaces its companion lines rather than leaving them:
 exact lines, and adds the new ones — otherwise the cart would go on charging
 for the buyer's previous answer. That makes determinism part of the contract:
 the same form data must always produce the same lines.
+
+A product goes into the cart with all its lines or not at all: when the product,
+a companion line or the donation is refused, the cart is left as it was
+(`ShoppingCart::all_or_nothing()`).
 
 The cart's own Edit and Remove still reach a companion line directly, so a
 buyer can delete or reprice one after it is added. Requirements whose line

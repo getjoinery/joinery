@@ -27,6 +27,7 @@
  *
  * See specs/mail_archive_import.md § 4.
  *
+ * @version 1.3 - looksLikeMessageFile() answers for names that say so; opensAsMessage() for the ones that do not
  * @version 1.2 - X-Gmail-Labels reads a quoted name (one holding a comma), as Takeout and a mailbox export write it
  * @version 1.1
  */
@@ -513,24 +514,30 @@ abstract class MailArchiveReader {
 		'outbox'  => 'Outbox',
 	);
 
+	/** Whether a file's extension is one a saved message is given. */
+	public static function hasMessageExtension(string $filename): bool {
+		return in_array(strtolower(pathinfo(basename($filename), PATHINFO_EXTENSION)),
+			array('eml', 'emlx', 'msg', 'mail'), true);
+	}
+
 	/**
-	 * Whether a member of an archive looks like one saved message. Extensionless
-	 * files count because that is exactly what a maildir looks like.
+	 * Whether a member's name says it is one saved message: its extension, or the
+	 * flags a maildir writes after a message it has shown (":2,S").
 	 */
 	public static function looksLikeMessageFile(string $filename): bool {
 		$base = basename($filename);
 		if ($base === '' || $base[0] === '.') {
 			return false; // dotfiles, and Proton's .metadata.json sidecars
 		}
-		$ext = strtolower(pathinfo($base, PATHINFO_EXTENSION));
-		if (in_array($ext, array('eml', 'emlx', 'msg', 'mail'), true)) {
-			return true;
-		}
-		if ($ext === '') {
-			return true; // maildir member
-		}
-		// A maildir name carries its flags after the extension-looking colon part.
-		return strpos($base, ':2,') !== false;
+		return self::hasMessageExtension($base) || strpos($base, ':2,') !== false;
+	}
+
+	/**
+	 * Whether bytes open as a message does: with a header line, or with the
+	 * "From " line of an mbox. For a file whose name says nothing.
+	 */
+	public static function opensAsMessage(string $head): bool {
+		return (bool)preg_match('/^\s*(?:From |[!-9;-~]+[ \t]*:)/', $head);
 	}
 
 	/**

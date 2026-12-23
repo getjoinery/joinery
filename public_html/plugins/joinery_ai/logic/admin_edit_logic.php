@@ -25,17 +25,9 @@ function admin_joinery_ai_edit_logic(array $input): LogicResult {
     } else {
         $recipe = new Recipe(NULL);
         // Pre-fill defaults so the form shows sensible values for a new recipe.
-        // Default time of '07:00:00' is meant as the admin's local time, but
-        // the column stores UTC, so convert before set.
-        $settings = Globalvars::get_instance();
-        // Use today as the DST-reference date so save and display stay in sync
-        // (the platform's display path uses today's DateTime). 2000-01-01 would
-        // anchor in winter and drift by 1h in summer.
-        $default_local_time = '07:00:00';
-        $today = gmdate('Y-m-d');
-        $default_utc_time = LibraryFunctions::convert_time(
-            $today . ' ' . $default_local_time, $session->get_timezone(), 'UTC', 'H:i:s'
-        );
+        // Monday 07:00 is meant as the admin's local time, but the columns
+        // store UTC, so convert before set.
+        list($default_utc_day, $default_utc_time) = RecipeSchedule::utcDayTime(1, '07:00:00', $session->get_timezone());
         // A new recipe arrives on MANUALLY ONLY (rcp_enabled false), the same
         // posture a seeded one arrives in: running something by itself is a
         // choice someone makes, not a default they have to notice and undo.
@@ -43,7 +35,7 @@ function admin_joinery_ai_edit_logic(array $input): LogicResult {
         // picking Daily or Weekly then lands on Monday 07:00 local rather than
         // on midnight UTC.
         $recipe->set('rcp_schedule_frequency', 'weekly');
-        $recipe->set('rcp_schedule_day_of_week', 1);
+        $recipe->set('rcp_schedule_day_of_week', $default_utc_day);
         $recipe->set('rcp_schedule_time', $default_utc_time);
         $recipe->set('rcp_delivery_dashboard', true);
         $recipe->set('rcp_enabled', false);
@@ -102,7 +94,6 @@ function admin_joinery_ai_edit_logic(array $input): LogicResult {
         $simple_fields = array_merge($shape_fields, [
             'rcp_name',
             'rcp_prompt',
-            'rcp_schedule_day_of_week',
             'rcp_model',
             'rcp_min_tier',
             'rcp_trust_floor',
@@ -124,7 +115,7 @@ function admin_joinery_ai_edit_logic(array $input): LogicResult {
         // NULL is how a recipe says "whatever my job asks for", and writing a
         // materialised value would freeze the floor at save time and stop a
         // later release from ever raising it.
-        $null_when_blank = ['rcp_schedule_day_of_week', 'rcp_temperature', 'rcp_top_p',
+        $null_when_blank = ['rcp_temperature', 'rcp_top_p',
             'rcp_min_tier', 'rcp_trust_floor', 'rcp_min_context'];
         foreach ($simple_fields as $f) {
             if (array_key_exists($f, $input)) {
@@ -153,18 +144,24 @@ function admin_joinery_ai_edit_logic(array $input): LogicResult {
             }
         }
 
-        // The timeinput widget posts a normalized 24h "HH:MM" string in the
-        // admin's local timezone via its hidden input (kept in sync by the
-        // shared outputTimeInputJavaScript handler). Convert to UTC for storage.
+        // The day and the time are the admin's local ones (the timeinput widget
+        // posts a normalized 24h "HH:MM" string via its hidden input, kept in
+        // sync by the shared outputTimeInputJavaScript handler). Convert them to
+        // UTC for storage, together: the time can carry the day across midnight.
+        if (array_key_exists('rcp_schedule_day_of_week', $input)) {
+            $day_local = $input['rcp_schedule_day_of_week'];
+            $day_local = ($day_local === null || $day_local === '') ? null : (int)$day_local;
+        } else {
+            list($day_local) = RecipeSchedule::localDayTime($recipe, $session->get_timezone());
+        }
         $time_local = trim($input['rcp_schedule_time'] ?? '');
         if (preg_match('/^\d{1,2}:\d{2}(:\d{2})?$/', $time_local)) {
             if (substr_count($time_local, ':') === 1) $time_local .= ':00';
-            $today = gmdate('Y-m-d');
-            $utc_time = LibraryFunctions::convert_time(
-                $today . ' ' . $time_local, $session->get_timezone(), 'UTC', 'H:i:s'
-            );
+            list($utc_day, $utc_time) = RecipeSchedule::utcDayTime($day_local, $time_local, $session->get_timezone());
+            $recipe->set('rcp_schedule_day_of_week', $utc_day);
             $recipe->set('rcp_schedule_time', $utc_time);
         } else {
+            $recipe->set('rcp_schedule_day_of_week', $day_local);
             $recipe->set('rcp_schedule_time', null);
         }
 

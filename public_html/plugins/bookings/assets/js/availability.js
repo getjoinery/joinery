@@ -4,6 +4,7 @@
  * while it is marked unavailable. The page's #availability-config carries the
  * time and day choices as [value, label] pairs, in order.
  *
+ * @version 1.1 - an end time has choices of its own, midnight among them
  * @version 1.0
  */
 (function () {
@@ -47,7 +48,7 @@
 		div.appendChild(select('win_day[' + n + ']', CFG.day_options, false));
 		div.appendChild(select('win_start[' + n + ']', CFG.time_options, true));
 		div.appendChild(el('span', '', 'to'));
-		div.appendChild(select('win_end[' + n + ']', CFG.time_options, true));
+		div.appendChild(select('win_end[' + n + ']', CFG.end_options, true));
 		div.appendChild(removeButton());
 		document.getElementById('av-windows').appendChild(div);
 	}
@@ -72,7 +73,7 @@
 		times.appendChild(document.createTextNode(' '));
 		times.appendChild(el('span', '', 'to'));
 		times.appendChild(document.createTextNode(' '));
-		times.appendChild(select('ovr_end[' + n + ']', CFG.time_options, true));
+		times.appendChild(select('ovr_end[' + n + ']', CFG.end_options, true));
 		div.appendChild(times);
 		div.appendChild(removeButton());
 		document.getElementById('av-overrides').appendChild(div);

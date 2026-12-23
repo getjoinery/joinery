@@ -27,10 +27,14 @@
  *  - the filter action path (forwardStoredMessage) relays nothing for a stored
  *    message that arrived carrying the marker — read from the retained header
  *    block, because a lean record keeps no raw and a synthesized forward would
- *    carry none of the arrival headers.
+ *    carry none of the arrival headers;
+ *  - From and Reply-To are rewritten as whole header fields, folded lines
+ *    included, the sender's name quoted or encoded, and nothing else in the
+ *    message changes by a byte.
  *
  * Run: php tests/run.php db --filter=forward_loop_guard
  *
+ * @version 1.3 - the header rewrite: folds, names, and what must stay as it came
  * @version 1.2 - the destinations are confirmed, as forwarding requires
  * @version 1.1 - teardown goes through mailbox_purge_domains(), which also removes the
  *   send attempts a forward records; the hand-rolled copy left one per alias behind
@@ -184,6 +188,70 @@ check(preg_match_all('/^Auto-Submitted:/mi', $kept) === 1
 	'an original that already declares itself auto-submitted keeps that one declaration');
 check(InboundEmailRouter::forwardLoopRefusal($router->parseEmail($kept)) !== null,
 	'and is still refused on return, by our own marker');
+
+// =====================================================================
+section('the rewrite touches From and Reply-To, whole, and nothing else');
+// =====================================================================
+
+/** A message whose From and Reply-To are $from and $reply_to as written (folds and all), signed and multipart. */
+$signed = function (string $from, ?string $reply_to) {
+	$head = array(
+		'Return-Path: <sender@example.com>',
+		"Received: from a.example.com by b.example.com\r\n\twith ESMTPS id 1; Tue, 22 Dec 2026 10:00:00 +0000",
+		"DKIM-Signature: v=1; a=rsa-sha256; d=example.com; s=k1;\r\n\th=From:Reply-To:Subject:To;\r\n\tbh=abc=;\r\n\tb=def=",
+		'From: ' . $from);
+	if ($reply_to !== null) { $head[] = 'Reply-To: ' . $reply_to; }
+	$tail = array(
+		'To: "Ford, Tom" <tom@example.test>',
+		"Subject: a subject that is\r\n folded over two lines",
+		'X-From: not the sender',
+		'Message-ID: <rewrite@example.com>',
+		'MIME-Version: 1.0',
+		"Content-Type: multipart/alternative;\r\n boundary=\"rw-b\"");
+	$body = "--rw-b\r\nContent-Type: text/plain\r\n\r\nFrom: a line of text that looks like a header\r\nReply-To: another\r\n"
+		. "--rw-b\r\nContent-Type: text/html\r\n\r\n<p>Hi \$1 \\1</p>\r\n--rw-b--\r\n";
+	return array(implode("\r\n", array_merge($head, $tail)) . "\r\n\r\n" . $body, $head, $tail, $body);
+};
+/** The forward's header fields, folds unjoined: [[lowercase name, whole field], ...], and its body. */
+$fields_of = function (string $raw) {
+	list($head, $body) = explode("\r\n\r\n", $raw, 2);
+	$out = array();
+	foreach (preg_split('/\r\n(?![ \t])/', $head) as $f) { $out[] = array(strtolower(strstr($f, ':', true)), $f); }
+	return array($out, $body);
+};
+$site_from = (string)Globalvars::get_instance()->get_setting('defaultemail');
+$via = ' via ' . ((string)Globalvars::get_instance()->get_setting('defaultemailname') ?: 'Inbound Email');
+if ((string)Globalvars::get_instance()->get_setting('mailbox_from_show_via') === '0') { $via = ''; }
+
+$cases = array(
+	'a plain name'                 => array('Sender <sender@example.com>', 'desk@example.com', 'Sender', 'sender@example.com'),
+	'a name with a comma'          => array('"Ford, Tom" <tom@example.com>', 'desk@example.com', 'Ford, Tom', 'tom@example.com'),
+	'an accented, encoded name'    => array('=?utf-8?Q?Jos=C3=A9_Ruiz?= <jose@example.com>', 'desk@example.com', "Jos\u{e9} Ruiz", 'jose@example.com'),
+	'a name with $1 and \\1 in it' => array('Save $15 \\1 $0 <deals@example.com>', 'desk@example.com', 'Save $15 1 $0', 'deals@example.com'),
+	'a folded From'                => array("\"A Very Long Company Name\"\r\n <long@example.com>", 'desk@example.com', 'A Very Long Company Name', 'long@example.com'),
+	'a folded Reply-To'            => array('Sender <sender@example.com>', "\"Help Desk\"\r\n <desk@example.com>,\r\n\tother@example.com", 'Sender', 'sender@example.com'),
+	'no Reply-To'                  => array('Sender <sender@example.com>', null, 'Sender', 'sender@example.com'),
+);
+foreach ($cases as $what => $case) {
+	list($from, $reply_to, $name, $address) = $case;
+	list($raw, $head, $tail, $body) = $signed($from, $reply_to);
+	list($out) = $router->build($raw, $domain, $recipient('rewrite'));
+	list($fields, $out_body) = $fields_of($out);
+	$named = function (string $n) use ($fields) {
+		return array_values(array_map(function ($f) { return $f[1]; }, array_filter($fields, function ($f) use ($n) { return $f[0] === $n; })));
+	};
+	$from_out = $named('from');
+	$people = count($from_out) === 1 ? MailAddressList::parse(preg_replace('/\r\n[ \t]+/', ' ', substr($from_out[0], 5))) : array();
+	check(count($people) === 1 && $people[0]['email'] === $site_from && $people[0]['name'] === $name . $via,
+		$what . ': one From, one address, the name whole', json_encode($from_out, JSON_UNESCAPED_UNICODE));
+	check($named('reply-to') === array('Reply-To: ' . $address), $what . ': one Reply-To, the sender', json_encode($named('reply-to')));
+	$expect = array_merge(array_slice($head, 0, 3), $tail);
+	$kept = array_values(array_map(function ($f) { return $f[1]; }, array_filter($fields, function ($f) {
+		return !in_array($f[0], array('from', 'reply-to', 'x-original-to', 'x-forwarded-for', 'x-forwarded-by', 'auto-submitted'), true);
+	})));
+	check($kept === $expect && $out_body === $body, $what . ': every other header and the body are byte for byte the original',
+		$out_body === $body ? json_encode(array_diff($kept, $expect)) : 'the body changed');
+}
 
 // =====================================================================
 section('the alias forward path drops a looped message and keeps the copy');

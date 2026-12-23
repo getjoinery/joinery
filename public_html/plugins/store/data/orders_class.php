@@ -238,19 +238,20 @@ class MultiOrder extends SystemMultiBase {
 			$filters['ord_evt_event_id'] = [$this->options['event_id'], PDO::PARAM_INT];
 		}
 
+		// Pairs, not keys: with both given, both ends hold.
 		if (isset($this->options['created_before'])) {
-			$filters['ord_timestamp'] = SqlCondition::bind('<= ?', (string)$this->options['created_before']);
+			$filters[] = ['ord_timestamp', SqlCondition::bind('< ?', (string)$this->options['created_before'])];
 		}
 
 		if (isset($this->options['created_after'])) {
-			$filters['ord_timestamp'] = SqlCondition::bind('>= ?', (string)$this->options['created_after']);
+			$filters[] = ['ord_timestamp', SqlCondition::bind('>= ?', (string)$this->options['created_after'])];
 		}
 
 		if (isset($this->options['test_mode'])) {
 			if ($this->options['test_mode'] == true) {
 				$filters['ord_test_mode'] = "IS TRUE";
 			} else {
-				$filters['ord_test_mode'] = "IS FALSE OR ord_test_mode IS NULL";
+				$filters['ord_test_mode'] = "IS NOT TRUE";
 			}
 		}
 

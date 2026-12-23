@@ -219,8 +219,14 @@ ok('all-day end_local next-day midnight', $m['end_local'] === '2026-07-05 00:00:
 $m = $mapTimes->invoke(null, map_props("UID:t4\nDTSTART:20260601T120000Z\nDURATION:PT1H30M"), $USER_TZ);
 ok('DURATION PT1H30M → end 13:30 UTC', $m['end_utc'] === '2026-06-01 13:30:00');
 
-// Unrecognized TZID (Outlook Windows name) → fall back to user tz + warning.
-$m = $mapTimes->invoke(null, map_props("UID:t5\nDTSTART;TZID=Pacific Standard Time:20260601T120000\nDTEND;TZID=Pacific Standard Time:20260601T130000"), $USER_TZ);
+// Outlook's name for a zone, and an old one, are read as that zone.
+$m = $mapTimes->invoke(null, map_props("UID:t5a\nDTSTART;TZID=Pacific Standard Time:20260601T120000\nDTEND;TZID=Pacific Standard Time:20260601T130000"), $USER_TZ);
+ok('an Outlook zone name is that zone: 12:00 PDT → 19:00 UTC', $m['timezone'] === 'America/Los_Angeles' && $m['start_utc'] === '2026-06-01 19:00:00' && empty($m['warning']));
+$m = $mapTimes->invoke(null, map_props("UID:t5b\nDTSTART;TZID=Asia/Calcutta:20260601T120000\nDTEND;TZID=Asia/Calcutta:20260601T130000"), $USER_TZ);
+ok('an old zone name is that zone: 12:00 IST → 06:30 UTC', $m['timezone'] === 'Asia/Kolkata' && $m['start_utc'] === '2026-06-01 06:30:00' && empty($m['warning']));
+
+// Unrecognized TZID → fall back to user tz + warning.
+$m = $mapTimes->invoke(null, map_props("UID:t5\nDTSTART;TZID=Office Clock:20260601T120000\nDTEND;TZID=Office Clock:20260601T130000"), $USER_TZ);
 ok('unknown TZID falls back to user tz', $m['timezone'] === $USER_TZ && !empty($m['warning']));
 
 harness_finish();

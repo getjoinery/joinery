@@ -12,6 +12,7 @@
  *
  * In scope: $node, $page, $session, $base_url, $may_change.
  *
+ * @version 1.21 - its buttons name only classes the page has rules for
  * @version 1.20 - Busiest programs: what is using the machine's processor and memory, and what its kernel killed for
  *                 memory (top_processes, agent 1.153.0)
  * @version 1.19 - Diagnose and repair: Kernel module, whether one named module is loaded and what holds it (kernel_module, agent 1.152.0)
@@ -63,7 +64,7 @@ $tools_buttons = array();
 // node whose agent can read it offers the report; one that cannot
 // shows nothing rather than a button that would refuse.
 if (JobCommandBuilder::has_primitive($node, 'install_report')) {
-	$tools_buttons['install'] = '<button type="submit" form="nodeActionInstallReport" class="btn btn-sm btn-outline-secondary py-0 px-2 svm-fs-075" title="How the first-boot install went: DNS, certificate, and the tail of the install log">Install Report</button>';
+	$tools_buttons['install'] = '<button type="submit" form="nodeActionInstallReport" class="btn btn-sm btn-outline-secondary py-0 svm-fs-075" title="How the first-boot install went: DNS, certificate, and the tail of the install log">Install Report</button>';
 }
 // Is the site slow, or the path to it? The same requests timed through the
 // site's public name and straight at the machine, side by side, from here
@@ -71,7 +72,7 @@ if (JobCommandBuilder::has_primitive($node, 'install_report')) {
 if (EdgeOriginProbe::site($node) && EdgeOriginProbe::origins($node)) {
 	// Disabled on the first click: a run takes up to a minute, and a second
 	// click would start a second run beside it.
-	$tools_buttons['edge'] = '<button type="submit" form="nodeActionEdgeOrigin" data-jy-busy="Comparing…" class="btn btn-sm btn-outline-secondary py-0 px-2 svm-fs-075" title="Time the same requests through the site\'s public name (its edge, such as Cloudflare) and straight at this machine, side by side, and say which one stalls. Takes up to a minute.">Compare edge and direct</button>';
+	$tools_buttons['edge'] = '<button type="submit" form="nodeActionEdgeOrigin" data-jy-busy="Comparing…" class="btn btn-sm btn-outline-secondary py-0 svm-fs-075" title="Time the same requests through the site\'s public name (its edge, such as Cloudflare) and straight at this machine, side by side, and say which one stalls. Takes up to a minute.">Compare edge and direct</button>';
 }
 
 if ($tools_buttons) {
@@ -153,7 +154,7 @@ if ($machine_qs) {
 	$page->begin_box(['title' => 'The machine']);
 	echo '<table class="table table-sm mb-0 align-middle"><tbody>';
 	foreach ($machine_qs as list($form_id, $label, $what)) {
-		echo '<tr><td style="white-space:nowrap"><button type="submit" form="' . $form_id . '" class="btn btn-sm btn-outline-secondary py-0 px-2 svm-fs-075">'
+		echo '<tr><td style="white-space:nowrap"><button type="submit" form="' . $form_id . '" class="btn btn-sm btn-outline-secondary py-0 svm-fs-075">'
 			. htmlspecialchars($label) . '</button></td><td class="small text-muted">' . htmlspecialchars($what) . '</td></tr>';
 	}
 	echo '</tbody></table>';

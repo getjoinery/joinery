@@ -25,6 +25,7 @@
 			// An unchecked checkbox posts nothing: it reads as empty.
 			$post->set($field, $_POST[$field] ?? null);
 		}
+		AccessFields::applyTier($post, 'pst', $_POST);
 
 		if(!empty($_POST['pst_fil_file_id'])){
 			$post->set('pst_fil_file_id', (int)$_POST['pst_fil_file_id']);
@@ -165,21 +166,7 @@
 	]);
 
 	// Tier Gating
-	$tier_options = ['' => 'Public (no tier required)'];
-	$all_tiers = MultiSubscriptionTier::GetAllActive();
-	foreach ($all_tiers as $tier) {
-		$tier_options[$tier->get('sbt_tier_level')] = htmlspecialchars($tier->get('sbt_display_name')) . ' (Level ' . $tier->get('sbt_tier_level') . ')';
-	}
-	$formwriter->dropinput('pst_tier_min_level', 'Minimum Tier Required', [
-		'options' => $tier_options,
-		'helptext' => 'Restrict this post to users with this subscription tier or higher'
-	]);
-
-	$early_access_options = ['' => 'Never (permanent)', '1' => '1 hour', '3' => '3 hours', '12' => '12 hours', '24' => '1 day', '72' => '3 days', '168' => '7 days', '336' => '14 days', '720' => '30 days', '2160' => '90 days'];
-	$formwriter->dropinput('pst_tier_public_after_hours', 'Make public after', [
-		'options' => $early_access_options,
-		'helptext' => 'Automatically remove the tier gate after this delay from publish time'
-	]);
+	AccessFields::drawTier($formwriter, $post, 'pst', 'post');
 
 	$formwriter->textbox('pst_body', 'Post content', [
 		'validation' => ['required' => true, 'minlength' => 10],

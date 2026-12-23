@@ -15,6 +15,8 @@
  * served from the bucket. A cloud blob that is made public is pulled back
  * before its record flips (FileBlob::flipVisibility()).
  *
+ * @version 1.6 - a backup object says since when its bytes are what they are, how long they are (B526), and when it was
+ *                offloaded (B550)
  * @version 1.5 - targetColumn()/remoteKeyColumn(): the row records its store and the key of its original;
  *                forward items are relative names, reverse items the recorded keys; a backup object
  *                carries its target (specs/storage_targets.md WP6)
@@ -192,7 +194,20 @@ class BlobStorageProfile implements StorageProfile {
 			'remote_key'   => (string)$blob->get('fbb_remote_key'),
 			'content_type' => $blob->get('fbb_mime_type') ?: 'application/octet-stream',
 			'visibility'   => $this->visibility(),
+			'since'        => self::bytesSince($blob->get('fbb_sha256'), $blob->get('fbb_sync_last_attempt')),
+			'size'         => (int)$blob->get('fbb_size_bytes'),
+			'offloaded'    => (string)$blob->get('fbb_sync_last_attempt'),
 		];
+	}
+
+	/**
+	 * Since when a cloud blob's bytes may be what they are, for the backup
+	 * (BackupObjects::is_current()): its last offload. '' for a blob that still
+	 * has the hash it was made with: whoever rewrites the bytes clears it
+	 * (FileBlob::overwriteBytes()), so those are the ones it always had.
+	 */
+	public static function bytesSince($sha256, $last_attempt): string {
+		return trim((string)$sha256) !== '' ? '' : (string)$last_attempt;
 	}
 
 	public function reverseItemsForRow(int $id): array {

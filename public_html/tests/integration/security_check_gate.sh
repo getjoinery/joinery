@@ -39,12 +39,23 @@ fi
 R="$T/root"; STUB="$T/s"
 export SECURITY_CHECK_ROOT="$R" STUB
 mkdir -p "$T/bin" "$STUB" "$R/var/lib/apt/lists" "$R/etc/apt/apt.conf.d"
+# $STUB/unreachable: a mirror that does not answer ("some": another one does), as
+# apt 3.2 behaves: a warning, the old lists kept and exit 0, or exit 100 where
+# APT::Update::Error-Mode=any is asked.
+# The lists it fetches carry the time of the test's own clock (date, below).
 cat > "$T/bin/apt-get" <<'EOF'
 #!/bin/bash
 echo "$*" >> "$STUB/calls"
 case "$*" in
   *update*) [ -f "$STUB/update_fails" ] && { echo "E: Could not get lock /var/lib/apt/lists/lock"; exit 100; }
-            touch "$SECURITY_CHECK_ROOT/var/lib/apt/lists/archive.ubuntu.com_dists_noble-security_main_binary-amd64_Packages"; exit 0 ;;
+            if [ -f "$STUB/unreachable" ]; then
+                l=W; rc=0; case "$*" in *"-o APT::Update::Error-Mode=any"*) l=E; rc=100 ;; esac
+                [ "$(cat "$STUB/unreachable")" = some ] && touch -d "@$(date +%s)" "$SECURITY_CHECK_ROOT/var/lib/apt/lists/archive.ubuntu.com_dists_noble-security_main_binary-amd64_Packages"
+                echo "$l: Failed to fetch http://mirror.example/ubuntu/dists/noble-security/InRelease  Could not connect to mirror.example:80 (192.0.2.1). - connect (111: Connection refused)"
+                echo "$l: Some index files failed to download. They have been ignored, or old ones used instead."
+                exit $rc
+            fi
+            touch -d "@$(date +%s)" "$SECURITY_CHECK_ROOT/var/lib/apt/lists/archive.ubuntu.com_dists_noble-security_main_binary-amd64_Packages"; exit 0 ;;
   *-s*dist-upgrade*) [ -f "$STUB/sim_fails" ] && { echo "E: broken"; exit 100; }; cat "$STUB/sim" ;;
 esac
 EOF
@@ -64,15 +75,17 @@ cat > "$T/bin/pgrep" <<'EOF2'
 [ -f "$STUB/apt_busy" ]
 EOF2
 chmod 755 "$T/bin/apt-get" "$T/bin/systemctl" "$T/bin/needrestart" "$T/bin/pgrep"
-# The script's clock is `date`, moved on by tick() instead of a real second's
-# wait: "first seen" and the last good check's time must differ between runs.
+# The script's clock is `date`, and it stands still: only tick() moves it on.
+# "First seen" and the last good check's time must differ between runs, and two
+# times of one run must be the same however slow the machine is.
 # A call naming its own time (-d, -r) is passed through as it is.
 REAL_DATE="$(command -v date)"
+CLOCK_START="$("$REAL_DATE" +%s)"
 echo 0 > "$STUB/clock_offset"
 cat > "$T/bin/date" <<EOF2
 #!/bin/bash
 for a in "\$@"; do case "\$a" in -d|-d*|--date*|-r|--reference*) exec "$REAL_DATE" "\$@" ;; esac; done
-exec "$REAL_DATE" -d "@\$(( \$("$REAL_DATE" +%s) + \$(cat "$STUB/clock_offset") ))" "\$@"
+exec "$REAL_DATE" -d "@\$(( $CLOCK_START + \$(cat "$STUB/clock_offset") ))" "\$@"
 EOF2
 chmod 755 "$T/bin/date"
 tick() { echo $(( $(cat "$STUB/clock_offset") + 1 )) > "$STUB/clock_offset"; }
@@ -134,8 +147,23 @@ chk "lists unchanged on the mirror keep an old date: this check's own refresh ti
     "$(run run)|$(grep -c "^update -qq" "$STUB/calls")" "0|0"
 sed -i 's/^lists_at=.*/lists_at=2026-01-01T00:00:00Z/' "$R/var/lib/joinery/security-check/state"; touch "$STUB/update_fails"
 chk "old lists that cannot be refreshed (another package run holds them): checked on the old lists, saying so" \
-    "$(run run)|$(st check)|$(st lists_error | grep -c 'not refreshed')|$(st pending)" "0|ok|1|5"
-rm "$STUB/update_fails"; OK_AT="$(st checked_ok_at)"; touch "$STUB/sim_fails"; tick
+    "$(run run)|$(st check)|$(st lists_error)|$(st pending)" "0|ok|not every package list was refreshed: Could not get lock /var/lib/apt/lists/lock|5"
+rm "$STUB/update_fails"; tick; run run > /dev/null
+chk "  refreshed at the next look: nothing is said to fail any more" "$(st lists_error)|$(st lists_failing_since)|$([ "$(st lists_at)" = "$(st checked_at)" ] && echo now)" "||now"
+
+LISTS_OK="$(st lists_at)"; echo all > "$STUB/unreachable"
+echo $(( $(cat "$STUB/clock_offset") + 3600 )) > "$STUB/clock_offset"
+chk "a mirror that does not answer is a refresh that failed, though apt by itself answers 0: the check runs on the old lists" \
+    "$(run run)|$(st check)|$([ "$(st lists_at)" = "$LISTS_OK" ] && echo kept)|$([ "$(st lists_failing_since)" = "$(st checked_at)" ] && echo from_now)" "0|ok|kept|from_now"
+chk "  it names the address that did not answer" "$(st lists_error)" \
+    "not every package list was refreshed: Failed to fetch http://mirror.example/ubuntu/dists/noble-security/InRelease  Could not connect to mirror.example:80 (192.0.2.1). - connect (111: Connection refused)"
+FAILING="$(st lists_failing_since)"; echo some > "$STUB/unreachable"; tick; run run > /dev/null; : > "$STUB/calls"; tick
+chk "one of two mirrors down: the other's new files do not make the lists look fresh, and it is tried again at every look" \
+    "$(run run)|$(grep -c '^update -qq' "$STUB/calls")|$([ "$(st lists_at)" = "$LISTS_OK" ] && echo kept)|$([ "$(st lists_failing_since)" = "$FAILING" ] && echo since_first)" "0|1|kept|since_first"
+rm "$STUB/unreachable"; tick
+chk "  back: the lists are fresh and nothing fails" "$(run run)|$([ "$(st lists_at)" = "$(st checked_at)" ] && echo now)|$(st lists_error)$(st lists_failing_since)" "0|now|"
+
+OK_AT="$(st checked_ok_at)"; touch "$STUB/sim_fails"; tick
 chk "a simulation that fails: recorded as failed, the last good check's time kept" "$(run run)|$(st check)|$(st checked_ok_at)" "1|failed|$OK_AT"
 rm "$STUB/sim_fails" "$STUB/install_fails"; : > "$STUB/calls"
 chk "an at-once install that works: the check is taken again after it, and only the kernel and the rest wait" \

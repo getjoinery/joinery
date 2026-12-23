@@ -61,7 +61,7 @@ function srm_site($buyer, string $name, string $status, string $mode, array $fie
 
 function srm_node(string $slug) {
 	$node = new ManagedNode(NULL);
-	$node->set('mgn_name', 'HarnessTest removal ' . $slug);
+	$node->set('mgn_name', harness_fixture_name('removal ' . $slug));
 	$node->set('mgn_slug', $slug);
 	$node->set('mgn_host', '203.0.113.' . random_int(2, 250));
 	$node->set('mgn_ssh_user', 'root');
@@ -135,6 +135,22 @@ $tenant->save();
 harness_register_row('svt_service_tenants', 'svt_service_tenant_id', $tenant->key);
 check($later->bundle_order_item_id() === (int)$bundle->key, 'the line that pays for its service rows is found');
 check(strpos(SiteRemoval::question($later), 'subscription is cancelled') !== false, 'and the question says it is cancelled with the site');
+// One checkout can put another site's hosting on the same subscription, and a
+// cancel at the payment provider ends all of it.
+$bundle->set('odi_stripe_subscription_id', 'sub_harness_' . $run);
+$bundle->save();
+$other_site = srm_line($buyer, '12.99');
+$other_site->set('odi_is_subscription', true);
+$other_site->set('odi_subscription_status', 'active');
+$other_site->set('odi_stripe_subscription_id', 'sub_harness_' . $run);
+$other_site->save();
+check(!SiteRemoval::bundle_cancellable((int)$bundle->key), 'a bundle on one subscription with another site\'s hosting is not cancelled');
+check(strpos(SiteRemoval::question($later), 'subscription is not cancelled') !== false
+	&& strpos(SiteRemoval::question($later), 'subscription is cancelled') === false, 'and the question says it goes on', SiteRemoval::question($later));
+$other_site->set('odi_subscription_cancelled_time', gmdate('Y-m-d H:i:s', time() - 60));
+$other_site->set('odi_subscription_status', 'canceled');
+$other_site->save();
+check(SiteRemoval::bundle_cancellable((int)$bundle->key), 'once that one has ended, it is');
 $bundle->set('odi_subscription_cancel_at_period_end', true);
 $bundle->save();
 check(strpos(SiteRemoval::question($later), 'subscription is cancelled') === false, 'a bundle already ending is not said to be cancelled');

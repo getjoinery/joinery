@@ -33,6 +33,26 @@
  * profile sweeps its own working directory by age, because the machine holding
  * the files is the only one that can.
  *
+ * @version 1.55 - an offloaded object that changed is stored again, and said as of when it was right (B526); local copies are
+ *                 released from a listing made at the end of the run
+ * @version 1.54 - a clean-up that does not finish is kept with since when (BackupCleanup), for the pages that say it after
+ *                 about three days; an old backup, file or hidden version that could not be deleted counts as not
+ *                 finished, not only a pass that broke off (could_not()). Only digits are a number of days: a stored
+ *                 "-1" or ".5" is the shipped one
+ * @version 1.53 - run() never throws: its first save and its plan are inside its own handling. A run that is in backup
+ *                 storage stays a good one when its size cannot be compared or its history row cannot be saved
+ *                 (record_stored()): its message says so, and the row is left as it was, never marked failed
+ * @version 1.52 - every result of a run that has a history row carries its start time ('started'); what tidies up after a
+ *                 finished run never makes it a failed one (clean_up()), and a surplus backup that cannot be looked at
+ *                 is left without stopping the others; a blank or worded full interval is 7 days
+ *                 and a blank or worded verify interval 7 (full_interval_days(), verify_every_days())
+ * @version 1.51 - a blank local window is the shipped 7 days (keep_local_days()), as a blank offsite one is 28, and a
+ *                 stored window that is not a number reads as the shipped one, never as one day
+ * @version 1.50 - the newest offloaded-files index is looked for past the newest 50 runs: a file backup storage lost is
+ *                 told by it, and stored again under a new key
+ * @version 1.49 - a run that finds another backup or a verification at work says so apart from "not set up" ('busy'), and
+ *                 the caller tries again; the previous full is looked for past the newest 20 runs; retention and the
+ *                 kept offloaded-files indexes read every kept run
  * @version 1.48 - text is cut between characters, never inside one: the database refuses half a character, and the save recording a failure failed itself.
  * @version 1.47 - a manager run's index names each epoch's re-sealed envelope from the links its
  *                 request carried; it named one only on the run that did the re-seal
@@ -297,7 +317,12 @@ class BackupRunner {
 	 *
 	 * Never throws: a backup task that dies takes the scheduler's other work
 	 * with it and reports nothing. Every failure is recorded on the history row
-	 * and reported as a status instead.
+	 * and reported as a status instead; one met before there is a row, or that
+	 * no row could take, is the status alone.
+	 *
+	 * 'started' is the start time on the run's history row, to the second: the
+	 * one time every reader of this run holds it by. A run that never got a row
+	 * has none.
 	 */
 	public static function run(array $config = array()) {
 		@set_time_limit(0);
@@ -308,14 +333,19 @@ class BackupRunner {
 			// Not configured is not a failure. A site that has never set up
 			// backups should say so quietly, not raise an error every hour.
 			return array('status' => 'skipped', 'message' => $e->getMessage());
+		} catch (\Throwable $e) {
+			error_log('BackupRunner: the run could not be planned: ' . $e->getMessage());
+			return array('status' => 'error', 'message' => 'Backup failed: ' . $e->getMessage());
 		}
 
 		// Two locks, for two different problems.
 		//
 		// The machine lock is about the box: two profiles archiving the same tree
 		// at once is twice the I/O for no extra safety, and on a shared host it is
-		// somebody else's I/O too. Whoever gets there second waits for its next
-		// tick rather than competing.
+		// somebody else's I/O too. Whoever gets there second says 'busy' rather
+		// than competing, and is tried again: the site's task at its next tick
+		// (tasks/BackupRun.php), a management node's within the same slot
+		// (FleetBackupPolicy::is_due).
 		//
 		// The profile lock is about correctness: two runs of ONE profile share the
 		// snapshot file, the chain manifest and the dump diff-and-rename, none of
@@ -325,39 +355,30 @@ class BackupRunner {
 		// Both are best effort in the same sense: if the directory cannot be
 		// created yet, the run proceeds and fails further down with a recorded
 		// history row, which is worth more than an unrecorded refusal here.
-		$machine_lock = self::acquire_lock(BackupProfile::machine_lock_path($plan['base_dir']), $plan['base_dir']);
-		if ($machine_lock === false) {
-			return array('status' => 'skipped',
-				'message' => 'Another backup is already running on this machine; not starting a second.');
+		$locks = self::take_locks($plan);
+		if ($locks === false) {
+			return self::busy_result();
 		}
-
-		$lock = self::acquire_lock($plan['output_dir'] . '/.jy_backup.lock', $plan['output_dir']);
-		if ($lock === false) {
-			self::release_lock($machine_lock);
-			return array('status' => 'skipped',
-				'message' => 'Another ' . $plan['profile'] . '-profile backup run is already in progress; '
-					. 'not starting a second.');
-		}
+		list($machine_lock, $lock) = $locks;
 
 		$history = new BackupHistory(NULL);
-		$history->set('bkh_type', $plan['type']);
-		$history->set('bkh_outcome', 'running');
-		$history->set('bkh_slug', $plan['slug']);
-		$history->set('bkh_profile', $plan['profile']);
-		$history->set('bkh_recovery_fpr', $plan['recovery_fpr']);
-		$history->set('bkh_encrypted', $plan['encrypt']);
-		$history->set('bkh_destination', $plan['destination']);
-		if ($plan['target']) {
-			// An ephemeral target has no id. The name is denormalised onto the row
-			// either way, which is what the history has to be able to say.
-			if ($plan['target']->key) {
-				$history->set('bkh_bkt_backup_target_id', $plan['target']->key);
-			}
-			$history->set('bkh_target_name', $plan['target']->get('bkt_name'));
-		}
-		$history->save();
-
 		try {
+			$history->set('bkh_type', $plan['type']);
+			$history->set('bkh_outcome', 'running');
+			$history->set('bkh_slug', $plan['slug']);
+			$history->set('bkh_profile', $plan['profile']);
+			$history->set('bkh_recovery_fpr', $plan['recovery_fpr']);
+			$history->set('bkh_encrypted', $plan['encrypt']);
+			$history->set('bkh_destination', $plan['destination']);
+			if ($plan['target']) {
+				// An ephemeral target has no id. The name is denormalised onto the row
+				// either way, which is what the history has to be able to say.
+				if ($plan['target']->key) {
+					$history->set('bkh_bkt_backup_target_id', $plan['target']->key);
+				}
+				$history->set('bkh_target_name', $plan['target']->get('bkt_name'));
+			}
+			self::with_reconnect(function () use ($history) { $history->save(); });
 			if (!empty($plan['broker'])) {
 				// Where the management node takes this run: its broker run, the
 				// storage space and the target. Asked before anything is built,
@@ -374,24 +395,43 @@ class BackupRunner {
 			if (!empty($plan['broker'])) {
 				$plan['broker']->abort($e->getMessage());
 			}
-			return array('status' => 'error', 'message' => 'Backup failed: ' . $e->getMessage());
+			$result = array('status' => 'error', 'message' => 'Backup failed: ' . $e->getMessage());
 		} finally {
 			self::release_lock($lock);
 			self::release_lock($machine_lock);
 		}
 
-		return $result;
+		return $result + self::started_of($history);
 	}
 
 	/**
-	 * Take the two backup locks for something that is not a backup run — a
-	 * verify reading a chain a run could be writing. Returns the handles, or
-	 * FALSE when either is held. release_locks() gives them back.
+	 * ['started' => ...] from a run's row, which the save of its outcome read
+	 * back; nothing when that save never landed and the row's time is unknown.
+	 */
+	private static function started_of(BackupHistory $history): array {
+		$started = substr((string)$history->get('bkh_start_time'), 0, 19);
+		return preg_match('/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/', $started) ? array('started' => $started) : array();
+	}
+
+	/**
+	 * What run() answers when the machine is at work on another backup or a
+	 * verification. 'busy' tells it from the other skips, which wait on a
+	 * person: this one is only early, and is tried again.
+	 */
+	public static function busy_result(): array {
+		return array('status' => 'skipped', 'busy' => true,
+			'message' => 'Another backup or a verification is running on this machine, so this backup has not started. '
+				. 'A scheduled backup is tried again until that ends.');
+	}
+
+	/**
+	 * Take the two backup locks, for a backup run or for a verify reading a
+	 * chain a run could be writing. Returns the handles, or FALSE when either
+	 * is held. release_locks() gives them back.
 	 *
 	 * The same two locks, for the same two reasons: the machine lock keeps a
 	 * verify's download and decrypt off a box already archiving itself, and the
-	 * profile lock keeps it from reading a manifest mid-rewrite. A run that
-	 * finds them held skips its tick exactly as it would for another run.
+	 * profile lock keeps it from reading a manifest mid-rewrite.
 	 */
 	public static function take_locks(array $plan) {
 		$machine = self::acquire_lock(BackupProfile::machine_lock_path($plan['base_dir']), $plan['base_dir']);
@@ -519,7 +559,7 @@ class BackupRunner {
 			'broker'       => $broker,
 			'type'         => $type,
 			'mode'         => $mode,
-			'full_days'    => max(0, (int)self::setting('backup_full_interval_days')),
+			'full_days'    => self::full_interval_days(),
 			'max_inc'      => self::MAX_INCREMENTALS,
 			'target'       => $target,
 			'encrypt'      => $encrypt,
@@ -530,7 +570,7 @@ class BackupRunner {
 			'base_dir'     => $base,
 			'output_dir'   => BackupProfile::output_dir(BackupProfile::SITE, $base),
 			'keep_days'    => self::keep_days(),
-			'keep_local'   => max(0, (int)self::setting('backup_local_retention_days')),
+			'keep_local'   => self::keep_local_days(),
 			'delete_local' => (string)self::setting('backup_delete_local_after_upload') === '1',
 			// This site prunes its own backup storage. It holds the credentials, and the
 			// backups being counted are its own. getjoinery's storage is pruned by
@@ -679,7 +719,7 @@ class BackupRunner {
 			'project'      => basename(PathHelper::getSiteRoot()),
 			'base_dir'     => $base,
 			'output_dir'   => BackupProfile::output_dir(BackupProfile::MANAGER, $base),
-			'keep_local'   => max(0, (int)($m['keep_local_days'] ?? 7)),
+			'keep_local'   => max(0, (int)($m['keep_local_days'] ?? self::DEFAULT_KEEP_LOCAL_DAYS)),
 			'delete_local' => !empty($m['delete_local_after_upload']),
 			// How long these backups are kept is this site's decision: the run
 			// reports the window (BACKUP_KEEP_DAYS) and the management node
@@ -1241,9 +1281,20 @@ class BackupRunner {
 
 		self::snapshot_release($held);
 
-		$warning = ((int)$artifacts['data']['level'] === 0)
-			? self::full_size_warning($plan, (int)$artifacts['data']['bytes'], (int)$history->key)
-			: '';
+		// The run is in backup storage, and its broker has recorded it: from here
+		// on, what cannot be done is said in the run's message and never thrown.
+		$undone = '';
+		$warning = '';
+		if ((int)$artifacts['data']['level'] === 0) {
+			try {
+				$warning = self::with_reconnect(function () use ($plan, $artifacts, $history) {
+					return self::full_size_warning($plan, (int)$artifacts['data']['bytes'], (int)$history->key);
+				});
+			} catch (\Throwable $e) {
+				error_log('BackupRunner: could not compare the full of ' . $chain_id . ' with the last one: ' . $e->getMessage());
+				$undone .= '; its size could not be compared with the last full backup (' . self::in_one_line($e->getMessage()) . ')';
+			}
+		}
 
 		$history->set('bkh_chain_id', $chain_id);
 		$history->set('bkh_chain_seq', $seq);
@@ -1256,7 +1307,19 @@ class BackupRunner {
 			. ($rebased ? ' (' . implode(' and ', array_keys($rebased)) . ' started over: tree changed)' : '')
 			. ($objects ? self::objects_note($objects) : '')
 			. ($warning !== '' ? ' — WARNING: ' . $warning : ''));
-		$history->save();
+		$unrecorded = self::record_stored($history);
+		if ($unrecorded !== '') {
+			$undone .= $unrecorded;
+			if ($reason !== '') {
+				// The next run extends the newest chain on record, which is the
+				// one before this. These snapshots are this chain's: against
+				// them it would archive only what changed since this run, and
+				// its chain would lack everything in between. Without them it
+				// starts a chain of its own.
+				foreach ($snars as $s) { @unlink($s); @unlink($s . '.tree'); }
+				$undone .= '; the next backup starts over with a full';
+			}
+		}
 
 		if ($plan['delete_local']) {
 			// A machine that asked for its disk back gets it in chain mode too.
@@ -1272,17 +1335,7 @@ class BackupRunner {
 		// the local bytes every enabled profile holds.
 		$released = $objects ? self::finish_objects($plan, $objects) : 0;
 		self::write_ledger_file($plan, $history, $uploaded, $objects);
-
-		// Both retention families run on every backup, so a site switched
-		// between modes still ages its old backups out. Each pass only ever
-		// sees its own kind: cloud retention skips chain rows entirely, so it
-		// can never delete a chain's full out from under its incrementals.
-		// Objects are a third family, pruned by what the first two pruned.
-		$pruned_indexes = array();
-		$pruned = self::enforce_chain_retention($plan, $pruned_indexes) + self::enforce_cloud_retention($plan, $pruned_indexes);
-		$objects_pruned = self::enforce_object_retention($plan, $pruned_indexes);
-		$swept  = self::sweep_local($plan);
-		$hidden = self::sweep_hidden_versions($plan);
+		$cleaned = self::clean_up($plan, 'backup');
 
 		// The size a person reads is the whole run — every artifact it put in
 		// backup storage — with the parts that make it up named beside it, and
@@ -1299,10 +1352,7 @@ class BackupRunner {
 			. ', database ' . self::human($artifacts['db']['bytes'] ?? 0) . ')'
 			. ' in ' . $chain_id . ' to ' . $plan['target']->get('bkt_name');
 		if ($objects) { $msg .= self::objects_message($objects, $released); }
-		if ($pruned) { $msg .= "; pruned {$pruned} old backup" . ($pruned === 1 ? '' : 's'); }
-		if ($objects_pruned) { $msg .= "; removed {$objects_pruned} offloaded file" . ($objects_pruned === 1 ? '' : 's') . ' no kept backup names'; }
-		if ($swept)  { $msg .= "; swept {$swept} local file" . ($swept === 1 ? '' : 's'); }
-		if ($hidden !== '') { $msg .= '; ' . $hidden; }
+		$msg .= $cleaned . $undone;
 
 		$figures = array('level' => $level, 'bytes' => $total);
 		if ($warning !== '') {
@@ -1429,19 +1479,26 @@ class BackupRunner {
 	private static function previous_full_bytes(array $plan, int $exclude_history_id): int {
 		// A version-2 run's data archive, or a version-1 run's files archive:
 		// the part of a full that is the site's own content.
-		$rows = new MultiBackupHistory(
-			array('outcome' => 'success', 'deleted' => false, 'slug' => $plan['slug'], 'type' => 'project',
-			      'profile' => $plan['profile']),
-			array('bkh_start_time' => 'DESC'), 20, 0);
-		foreach ($rows as $r) {
-			if ((int)$r->key === $exclude_history_id) { continue; }
-			foreach ($r->artifacts() as $a) {
-				if (in_array(($a['kind'] ?? ''), array('data', 'files'), true) && (int)($a['level'] ?? -1) === 0) {
-					return (int)($a['bytes'] ?? 0);
+		// Read back a page at a time until one is found: a chain holds as many
+		// incrementals as its interval allows, a week of hourly runs being 167.
+		$page = 100;
+		for ($from = 0; ; $from += $page) {
+			$rows = new MultiBackupHistory(
+				array('outcome' => 'success', 'deleted' => false, 'slug' => $plan['slug'], 'type' => 'project',
+				      'profile' => $plan['profile']),
+				array('bkh_start_time' => 'DESC', 'bkh_backup_history_id' => 'DESC'), $page, $from);
+			foreach ($rows as $r) {
+				if ((int)$r->key === $exclude_history_id) { continue; }
+				foreach ($r->artifacts() as $a) {
+					if (in_array(($a['kind'] ?? ''), array('data', 'files'), true) && (int)($a['level'] ?? -1) === 0) {
+						return (int)($a['bytes'] ?? 0);
+					}
 				}
 			}
+			if (count($rows) < $page) {
+				return 0;
+			}
 		}
-		return 0;
 	}
 
 	/**
@@ -1959,22 +2016,25 @@ class BackupRunner {
 
 		$targets = array();
 		$pruned = 0;
+		$until = microtime(true) + self::PRUNE_PASS_SECONDS;
 		foreach ($surplus as $cid) {
+			if (microtime(true) > $until) { break; }
 			$folders = array();
-			// A chain is deleted whole or not at all: while object lock holds
-			// any of its runs it stays surplus for a pass after that date (F8).
-			$held = 0;
-			foreach ($deletes ? $chains[$cid] : array() as $row) {
-				$held = max($held, $row->held_until());
-			}
-			if ($held > $now || ($deletes && self::chain_folder_held($plan, $chains[$cid], $cid, $targets, $now))) {
-				continue;
-			}
 			try {
+				$runs = self::runs_of($chains[$cid]);
+				// A chain is deleted whole or not at all: while object lock holds
+				// any of its runs it stays surplus for a pass after that date (F8).
+				$held = 0;
+				foreach ($deletes ? $runs : array() as $row) {
+					$held = max($held, $row->held_until());
+				}
+				if ($held > $now || ($deletes && self::chain_folder_held($plan, $runs, $cid, $targets, $now))) {
+					continue;
+				}
 				// Each run is deleted from the target it went to, never "the
 				// current one": after a switch the old chains are still on the
 				// old target, and a 404 from the wrong bucket is not a deletion.
-				foreach ($deletes ? $chains[$cid] : array() as $row) {
+				foreach ($deletes ? $runs : array() as $row) {
 					$rplan = self::row_plan($plan, $row, $targets);
 					// A run kept in getjoinery's backup storage is pruned there,
 					// whatever this site backs up to now: its records go below.
@@ -2022,7 +2082,7 @@ class BackupRunner {
 				// Pruned as well as deleted so the history shows a cleaned-up
 				// chain rather than dropping it (a manual hide sets only delete).
 				$stamp = gmdate('Y-m-d H:i:s');
-				foreach ($chains[$cid] as $row) {
+				foreach ($runs as $row) {
 					$row->set('bkh_pruned_time', $stamp);
 					$row->set('bkh_delete_time', $stamp);
 					$row->save();
@@ -2030,7 +2090,7 @@ class BackupRunner {
 				PathHelper::deleteTree(self::chain_dir($plan, $cid));
 				$pruned++;
 			} catch (\Throwable $e) {
-				error_log('BackupRunner: chain retention failed for ' . $cid . ': ' . $e->getMessage());
+				self::could_not('chain retention failed for ' . $cid, $e->getMessage());
 			}
 		}
 		return $deletes ? $pruned : 0;
@@ -2080,16 +2140,15 @@ class BackupRunner {
 	 * One family of this plan's offsite restore points, newest first, for
 	 * retention: chains (each point a chain, started when its oldest run
 	 * did, verified when any of its runs passed a verify) or standalone runs
-	 * (each point one row). Returns [points, item => rows].
+	 * (each point one row). Returns [points, item => rows], the rows as
+	 * BackupHistory::kept_offsite() reads them; runs_of() loads the ones acted
+	 * on. Every kept run is read, however many: a cut-off list would keep all
+	 * that lies past it for ever.
 	 */
 	private static function retention_points(array $plan, $chained) {
-		$rows = new MultiBackupHistory(
-			array('outcome' => 'success', 'offsite' => true, 'deleted' => false, 'slug' => $plan['slug'],
-			      'chained' => (bool)$chained, 'profile' => $plan['profile']),
-			array('bkh_start_time' => 'DESC'), $chained ? 1000 : 500, 0);
 		$groups = array();
-		foreach ($rows as $r) {
-			$item = $chained ? (string)$r->get('bkh_chain_id') : (string)$r->key;
+		foreach (BackupHistory::kept_offsite((string)$plan['slug'], (string)$plan['profile'], (bool)$chained) as $r) {
+			$item = $chained ? (string)$r['chain_id'] : (string)$r['id'];
 			if ($item === '') { continue; }
 			$groups[$item][] = $r;
 		}
@@ -2097,21 +2156,37 @@ class BackupRunner {
 		foreach ($groups as $item => $group) {
 			$verified = false;
 			foreach ($group as $r) {
-				if ((string)$r->get('bkh_verify_outcome') === 'pass') { $verified = true; }
+				if ((string)$r['verify_outcome'] === 'pass') { $verified = true; }
 			}
 			// Rows came back newest first: the last is where the point started.
 			$points[] = array('item' => (string)$item, 'verified' => $verified,
-				'time' => (int)strtotime(end($group)->get('bkh_start_time') . ' UTC'));
+				'time' => (int)strtotime(end($group)['start_time'] . ' UTC'));
 		}
 		return array($points, $groups);
 	}
+
+	/** The runs behind one retention point's rows, as models. */
+	private static function runs_of(array $rows): array {
+		$runs = array();
+		foreach ($rows as $r) {
+			$runs[] = new BackupHistory((int)$r['id'], TRUE);
+		}
+		return $runs;
+	}
+
+	/**
+	 * How long one retention family deletes for in one run. A site with years of
+	 * surplus runs has thousands of objects to delete, one request each, while
+	 * its backup lock is held; the next run goes on with what is left.
+	 */
+	const PRUNE_PASS_SECONDS = 900;
 
 	/** When each point was first found surplus, from its rows: item => unix time. */
 	private static function listed_before(array $groups) {
 		$listed = array();
 		foreach ($groups as $item => $rows) {
 			foreach ($rows as $r) {
-				$t = trim((string)$r->get('bkh_surplus_time'));
+				$t = trim((string)$r['surplus_time']);
 				if ($t !== '') {
 					$listed[$item] = (int)strtotime($t . ' UTC');
 					break;
@@ -2129,14 +2204,15 @@ class BackupRunner {
 		foreach ($groups as $item => $rows) {
 			$want = isset($listed[$item]) ? gmdate('Y-m-d H:i:s', (int)$listed[$item]) : null;
 			foreach ($rows as $r) {
-				$have = trim((string)$r->get('bkh_surplus_time'));
+				$have = trim((string)$r['surplus_time']);
 				if ($want === null && $have === '') { continue; }
 				if ($want !== null && $have !== '') { continue; }
 				try {
-					$r->set('bkh_surplus_time', $want);
-					$r->save();
+					$run = new BackupHistory((int)$r['id'], TRUE);
+					$run->set('bkh_surplus_time', $want);
+					$run->save();
 				} catch (\Throwable $e) {
-					error_log('BackupRunner: could not record history ' . $r->key . ' as surplus: ' . $e->getMessage());
+					error_log('BackupRunner: could not record history ' . $r['id'] . ' as surplus: ' . $e->getMessage());
 				}
 			}
 		}
@@ -2187,7 +2263,7 @@ class BackupRunner {
 		$history->set('bkh_outcome', 'success');
 		$history->set('bkh_finish_time', gmdate('Y-m-d H:i:s'));
 		$history->set('bkh_message', 'Backed up ' . $archive_name . ($objects ? self::objects_note($objects) : ''));
-		$history->save();
+		$unrecorded = self::record_stored($history);
 
 		if ($plan['delete_local']) {
 			// A streamed archive has no local copy; what is left is the envelope
@@ -2199,26 +2275,86 @@ class BackupRunner {
 
 		$released = $objects ? self::finish_objects($plan, $objects) : 0;
 		self::write_ledger_file($plan, $history, $uploaded, $objects);
-
-		// Only now, with this run safely offsite, is it sound to delete anything.
-		// Chains are pruned here too, so a site switched from chain mode to full
-		// still ages its old chains out — whole, via the chain-atomic pass.
-		$pruned_indexes = array();
-		$pruned = self::enforce_cloud_retention($plan, $pruned_indexes) + self::enforce_chain_retention($plan, $pruned_indexes);
-		$objects_pruned = self::enforce_object_retention($plan, $pruned_indexes);
-		$swept  = self::sweep_local($plan);
-		$hidden = self::sweep_hidden_versions($plan);
+		$cleaned = self::clean_up($plan, 'restore point');
 
 		$msg = 'Backed up ' . $archive_name . ' (' . self::human($archive_bytes) . ')'
 			. ' to ' . $plan['target']->get('bkt_name');
 		if ($objects) { $msg .= self::objects_message($objects, $released); }
-		if ($pruned) { $msg .= "; pruned {$pruned} old restore point" . ($pruned === 1 ? '' : 's'); }
-		if ($objects_pruned) { $msg .= "; removed {$objects_pruned} offloaded file" . ($objects_pruned === 1 ? '' : 's') . ' no kept backup names'; }
-		if ($swept)  { $msg .= "; swept {$swept} local file" . ($swept === 1 ? '' : 's'); }
-		if ($hidden !== '') { $msg .= '; ' . $hidden; }
+		$msg .= $cleaned . $unrecorded;
 
 		// A standalone archive is whole by construction: level 0.
 		return array('status' => 'success', 'message' => $msg, 'level' => 0, 'bytes' => $archive_bytes);
+	}
+
+	/**
+	 * What every finished run does last. Only now, with the run safely offsite
+	 * and its row saying so, is it sound to delete anything.
+	 *
+	 * Both retention families run on every backup, so a site switched between
+	 * modes still ages its old backups out. Each pass only ever sees its own
+	 * kind: cloud retention skips chain rows entirely, so it can never delete a
+	 * chain's full out from under its incrementals. Objects are a third family,
+	 * pruned by what the first two pruned.
+	 *
+	 * Never throws. The run is already stored and recorded as good, and a
+	 * failure to tidy up after it must not turn it into a failed one: the part
+	 * that failed is logged and named in the run's message, the others still
+	 * run, and the next run does it again. What stays undone run after run is
+	 * kept with since when (BackupCleanup), and said where backups are looked at.
+	 *
+	 * $what is what this kind of run calls the things it prunes. Returns the
+	 * clauses for the run's message.
+	 */
+	private static function clean_up(array $plan, string $what): string {
+		$undone = array();
+		$part = function (string $name, callable $do) use (&$undone) {
+			self::$not_done = array();
+			$did = null;
+			try {
+				$did = $do();
+			} catch (\Throwable $e) {
+				self::could_not('cleaning up ' . $name . ' failed', $e->getMessage());
+			}
+			if (self::$not_done) {
+				$more = count(self::$not_done) - 1;
+				$undone[$name] = self::$not_done[0] . ($more ? ', and ' . $more . ' more' : '');
+			}
+			return $did;
+		};
+		$pruned_indexes = array();
+		$pruned = (int)$part('old backups', function () use ($plan, &$pruned_indexes) {
+			return self::enforce_chain_retention($plan, $pruned_indexes);
+		});
+		$pruned += (int)$part('old standalone backups', function () use ($plan, &$pruned_indexes) {
+			return self::enforce_cloud_retention($plan, $pruned_indexes);
+		});
+		$objects = (int)$part('offloaded files', function () use ($plan, &$pruned_indexes) {
+			return self::enforce_object_retention($plan, $pruned_indexes);
+		});
+		$swept  = (int)$part('files on this server', function () use ($plan) { return self::sweep_local($plan); });
+		$hidden = (string)$part('hidden versions', function () use ($plan) { return self::sweep_hidden_versions($plan); });
+		BackupCleanup::note((string)$plan['output_dir'], $undone);
+
+		$msg = '';
+		if ($pruned)  { $msg .= "; pruned {$pruned} old {$what}" . ($pruned === 1 ? '' : 's'); }
+		if ($objects) { $msg .= "; removed {$objects} offloaded file" . ($objects === 1 ? '' : 's') . ' no kept backup names'; }
+		if ($swept)   { $msg .= "; swept {$swept} local file" . ($swept === 1 ? '' : 's'); }
+		if ($hidden !== '') { $msg .= '; ' . $hidden; }
+		if ($undone) {
+			$said = array();
+			foreach ($undone as $name => $why) { $said[] = $name . ': ' . $why; }
+			$msg .= '; cleaning up did not finish and is tried again by the next run (' . implode('; ', $said) . ')';
+		}
+		return $msg;
+	}
+
+	/** What the clean-up part under way could not do and went on past: one stubborn object must not stop the rest. */
+	private static array $not_done = array();
+
+	/** Log what a clean-up part could not do, and keep the reason for clean_up() to say. */
+	private static function could_not(string $what, string $why): void {
+		error_log('BackupRunner: ' . $what . ': ' . $why);
+		self::$not_done[] = self::in_one_line($why);
 	}
 
 	/**
@@ -2515,8 +2651,9 @@ class BackupRunner {
 		if (empty($plan['objects'])) {
 			return null;
 		}
+		$as_of   = BackupObjects::as_of();
 		$objects = BackupObjects::cloud_objects();
-		$picture = BackupObjects::held($plan, self::previous_index_key($plan));
+		$picture = BackupObjects::held($plan, self::previous_index_key($plan), $objects, $as_of);
 		$held    = $picture['held'];
 
 		$project_dir = $plan['project_dir'] ?? PathHelper::getSiteRoot();
@@ -2530,6 +2667,7 @@ class BackupRunner {
 		};
 		$store = BackupObjects::store_missing($plan, $epoch_fn, $objects, $held,
 			self::OBJECT_STORE_BUDGET_BYTES, self::OBJECT_STORE_BUDGET_SECONDS, $picture['unhashed']);
+		$store['stored'] = array_map(function ($entry) use ($as_of) { return $entry + array('as_of' => $as_of); }, $store['stored']);
 
 		// The current epoch's envelope belongs on this destination, so every
 		// object stored here opens from here alone. A site that switched targets
@@ -2581,12 +2719,18 @@ class BackupRunner {
 		// what it lacks, and the backup storage check keeps saying so. It is
 		// not held — held.json never names it, so its local bytes are kept.
 		$still_lost = array_diff_key($picture['lost_entries'], $store['stored']);
+		// One that changed, and could not be stored again, keeps the copy from
+		// before in the index and in held.json, as of the time it was right: a
+		// later run goes on trying, and its local bytes are kept.
+		$still_outdated = array_diff_key($picture['outdated'], $store['stored']);
 
 		return array(
 			'label'     => (string)$run_label,
 			'objects'   => $objects,
 			'held'      => $held,
 			'still_lost' => $still_lost,
+			'still_outdated' => $still_outdated,
+			'as_of'     => $as_of,
 			'held_file' => $picture['file'],
 			'stored'    => $store['stored'],
 			'store'     => $store,
@@ -2605,8 +2749,8 @@ class BackupRunner {
 
 	/** Step 6: the index, from the enumeration, what was held and what this run stored. */
 	private static function write_index_artifact(array $plan, array &$ctx, $path) {
-		$index = BackupObjects::build_index($plan, $ctx['label'], $ctx['objects'], $ctx['held'] + $ctx['still_lost'], $ctx['stored'],
-			$ctx['envelopes'] ?? array());
+		$index = BackupObjects::build_index($plan, $ctx['label'], $ctx['objects'],
+			$ctx['held'] + $ctx['still_lost'] + $ctx['still_outdated'], $ctx['stored'], $ctx['envelopes'] ?? array(), $ctx['as_of']);
 		$ctx['index'] = $index;
 		return BackupObjects::write_index($index, $path);
 	}
@@ -2619,12 +2763,14 @@ class BackupRunner {
 	 */
 	private static function finish_objects(array $plan, array $ctx) {
 		try {
-			BackupObjects::write_held($plan, $ctx['stored'] + $ctx['held'], array_keys($ctx['held_file']));
+			BackupObjects::write_held($plan, $ctx['stored'] + $ctx['held'] + $ctx['still_outdated'], array_keys($ctx['held_file']), $ctx['as_of']);
 		} catch (\Throwable $e) {
 			error_log('BackupRunner: could not record the held set: ' . $e->getMessage());
 		}
 		try {
-			return BackupObjects::release_waiting($ctx['objects'], BackupProfile::enabled(), $plan['base_dir']);
+			// Listed anew: a file that came home while the run was going is no
+			// longer the backup's to release, and one that changed is not held.
+			return BackupObjects::release_waiting(BackupObjects::cloud_objects(), BackupProfile::enabled(), $plan['base_dir']);
 		} catch (\Throwable $e) {
 			error_log('BackupRunner: could not release local copies of offloaded files: ' . $e->getMessage());
 			return 0;
@@ -2681,20 +2827,28 @@ class BackupRunner {
 	 * when there is none. Read from history rather than from the local chain
 	 * manifest so a machine restored from a backup (backups/ is in no archive)
 	 * still finds the hashes its backup storage's objects were recorded with.
+	 *
+	 * Read back a page at a time until one is found: a database-only backup
+	 * carries none, and a site can have made any number of those since.
 	 */
 	private static function previous_index_key(array $plan) {
-		$rows = new MultiBackupHistory(
-			array('outcome' => 'success', 'offsite' => true, 'deleted' => false, 'slug' => $plan['slug'],
-			      'profile' => $plan['profile']),
-			array('bkh_start_time' => 'DESC'), 50, 0);
-		foreach ($rows as $r) {
-			foreach ($r->artifacts() as $a) {
-				if (($a['kind'] ?? '') === 'objects' && !empty($a['key'])) {
-					return (string)$a['key'];
+		$page = 50;
+		for ($from = 0; ; $from += $page) {
+			$rows = new MultiBackupHistory(
+				array('outcome' => 'success', 'offsite' => true, 'deleted' => false, 'slug' => $plan['slug'],
+				      'profile' => $plan['profile']),
+				array('bkh_start_time' => 'DESC', 'bkh_backup_history_id' => 'DESC'), $page, $from);
+			foreach ($rows as $r) {
+				foreach ($r->artifacts() as $a) {
+					if (($a['kind'] ?? '') === 'objects' && !empty($a['key'])) {
+						return (string)$a['key'];
+					}
 				}
 			}
+			if (count($rows) < $page) {
+				return '';
+			}
 		}
-		return '';
 	}
 
 	/** The stored objects of every objects index these history rows carry, keyed by shelf location (epoch/name). */
@@ -2737,11 +2891,12 @@ class BackupRunner {
 		// retained runs on that same target still name. Objects are stored per
 		// target, so another target's runs can neither keep nor free them.
 		$deleted = 0;
+		$refused = array();
 		foreach ($pruned_indexes as $tid => $candidates) {
 			try {
 				if ((int)$tid === 0) {
 					// Storage handed with the run, not a target row: the plan's own.
-					$deleted += BackupObjects::prune_site($plan, $candidates, self::retained_index_keys($plan));
+					$deleted += BackupObjects::prune_site($plan, $candidates, self::retained_index_keys($plan), null, $refused);
 					continue;
 				}
 				$target = new BackupTarget((int)$tid, TRUE);
@@ -2750,40 +2905,34 @@ class BackupRunner {
 					continue;
 				}
 				$deleted += BackupObjects::prune_site(self::plan_for_target($plan, $target), $candidates,
-					self::retained_index_keys($plan, (int)$tid));
+					self::retained_index_keys($plan, (int)$tid), null, $refused);
 			} catch (\Throwable $e) {
-				error_log('BackupRunner: object retention failed on target ' . (int)$tid . ': ' . $e->getMessage());
+				self::could_not('object retention failed on target ' . (int)$tid, $e->getMessage());
 			}
 		}
+		foreach ($refused as $why) { self::could_not('object retention', $why); }
 		return $deleted;
 	}
 
 	/**
 	 * Bucket keys of the retained runs' indexes: the newest index of each
 	 * retained chain first, then every standalone full's, then the older chain
-	 * runs — so a live object is usually cleared by the first few reads.
+	 * runs — so a live object is usually cleared by the first few reads. Every
+	 * retained run's, however many: one left out names files nothing else may.
 	 */
 	private static function retained_index_keys(array $plan, $target_id = null) {
-		$rows = new MultiBackupHistory(
-			array('outcome' => 'success', 'offsite' => true, 'deleted' => false, 'slug' => $plan['slug'],
-			      'profile' => $plan['profile']),
-			array('bkh_start_time' => 'DESC'), 1500, 0);
 		$first = array(); $rest = array(); $seen_chain = array();
-		foreach ($rows as $r) {
-			if ($target_id !== null && (int)$r->get('bkh_bkt_backup_target_id') !== (int)$target_id) {
+		foreach (BackupHistory::kept_offsite((string)$plan['slug'], (string)$plan['profile']) as $r) {
+			if ($target_id !== null && (int)$r['target_id'] !== (int)$target_id) {
 				continue;
 			}
-			$key = '';
-			foreach ($r->artifacts() as $a) {
-				if (($a['kind'] ?? '') === 'objects' && !empty($a['key'])) { $key = (string)$a['key']; }
-			}
-			if ($key === '') { continue; }
-			$cid = (string)$r->get('bkh_chain_id');
+			if (!$r['index_keys']) { continue; }
+			$cid = (string)$r['chain_id'];
 			if ($cid === '' || !isset($seen_chain[$cid])) {
-				$first[] = $key;
+				$first = array_merge($first, $r['index_keys']);
 				if ($cid !== '') { $seen_chain[$cid] = true; }
 			} else {
-				$rest[] = $key;
+				$rest = array_merge($rest, $r['index_keys']);
 			}
 		}
 		return array_merge($first, $rest);
@@ -2835,14 +2984,16 @@ class BackupRunner {
 
 		$targets = array();
 		$pruned = 0;
+		$until = microtime(true) + self::PRUNE_PASS_SECONDS;
 		foreach ($surplus as $item) {
-			$old = $runs[$item][0];
-			if ($deletes && $old->held_until() > $now) {
-				// Object lock still holds it: surplus, kept whole, and deleted
-				// by the first pass after its date (F8).
-				continue;
-			}
+			if (microtime(true) > $until) { break; }
 			try {
+				$old = self::runs_of($runs[$item])[0];
+				if ($deletes && $old->held_until() > $now) {
+					// Object lock still holds it: surplus, kept whole, and deleted
+					// by the first pass after its date (F8).
+					continue;
+				}
 				$rplan = $deletes ? self::row_plan($plan, $old, $targets) : null;
 				// A run kept in getjoinery's backup storage is pruned there (see
 				// enforce_chain_retention): only its record goes.
@@ -2868,7 +3019,7 @@ class BackupRunner {
 			} catch (\Throwable $e) {
 				// One stubborn object must not stop the sweep, and must not
 				// leave a row marked pruned while its objects are still there.
-				error_log('BackupRunner: retention failed for history ' . $old->key . ': ' . $e->getMessage());
+				self::could_not('retention failed for history ' . $item, $e->getMessage());
 			}
 		}
 		return $deletes ? $pruned : 0;
@@ -2926,21 +3077,19 @@ class BackupRunner {
 			$at = strrpos($key, $segment);
 			return $at === false ? '' : substr($key, $at + strlen($segment));
 		};
-		$rows = new MultiBackupHistory(array('outcome' => 'success', 'offsite' => true, 'deleted' => false,
-			'slug' => $plan['slug'], 'profile' => BackupProfile::SITE), array('bkh_start_time' => 'DESC'), 2000, 0);
 		$groups = array();
-		foreach ($rows as $row) {
-			if ((int)$row->get('bkh_bkt_backup_target_id') !== (int)$plan['target']->key) {
+		foreach (BackupHistory::kept_offsite((string)$plan['slug'], BackupProfile::SITE) as $row) {
+			if ((int)$row['target_id'] !== (int)$plan['target']->key) {
 				continue;
 			}
-			$cid = (string)$row->get('bkh_chain_id');
-			$groups[$cid !== '' ? 'chain:' . $cid : 'run:' . (int)$row->key][] = $row;
+			$cid = (string)$row['chain_id'];
+			$groups[$cid !== '' ? 'chain:' . $cid : 'run:' . (int)$row['id']][] = $row;
 		}
 		$pruned = 0;
 		foreach ($groups as $gid => $group) {
 			$newest = 0;
 			foreach ($group as $row) {
-				$newest = max($newest, (int)strtotime((string)$row->get('bkh_start_time') . ' UTC'));
+				$newest = max($newest, (int)strtotime((string)$row['start_time'] . ' UTC'));
 			}
 			if ($newest > $now - self::RECONCILE_GRACE_SECONDS) {
 				continue;
@@ -2950,7 +3099,7 @@ class BackupRunner {
 			if (strpos($gid, 'chain:') === 0) {
 				$names[] = substr($gid, 6) . '/';
 			} else {
-				foreach ($group as $row) {
+				foreach (self::runs_of($group) as $row) {
 					foreach ($row->object_keys() as $key) {
 						$names[] = $below($key);
 					}
@@ -2983,7 +3132,7 @@ class BackupRunner {
 				continue;
 			}
 			$stamp = gmdate('Y-m-d H:i:s');
-			foreach ($group as $row) {
+			foreach (self::runs_of($group) as $row) {
 				$row->set('bkh_pruned_time', $stamp);
 				$row->set('bkh_delete_time', $stamp);
 				$row->save();
@@ -3047,8 +3196,12 @@ class BackupRunner {
 				$folder = BackupTarget::normalise_prefix((string)$t->get('bkt_path_prefix')) . '/' . $plan['slug'] . '/';
 				$line = HiddenVersionSweep::sentence(HiddenVersionSweep::run($t, $folder), (string)$t->get('bkt_name'));
 				if ($line !== '') { $said[] = $line; }
+				// The last sweep's, which a run less than a day after it did not
+				// repeat. Where object lock is on, a refusal is what is expected.
+				$problem = $t->lock_days() > 0 ? '' : HiddenVersionSweep::last_problem($t, $folder);
+				if ($problem !== '') { self::could_not('the hidden-version sweep of ' . $t->get('bkt_name'), $problem); }
 			} catch (\Throwable $e) {
-				error_log('BackupRunner: the hidden-version sweep of ' . $t->get('bkt_name') . ' failed: ' . $e->getMessage());
+				self::could_not('the hidden-version sweep of ' . $t->get('bkt_name') . ' failed', $e->getMessage());
 			}
 		}
 		return implode('; ', $said);
@@ -3191,6 +3344,8 @@ class BackupRunner {
 			if (@unlink($path)) {
 				$swept++;
 				if (is_file($sidecar)) { @unlink($sidecar); }
+			} else {
+				self::could_not('the local sweep', 'could not delete ' . $path);
 			}
 		}
 		return $swept;
@@ -3278,6 +3433,8 @@ class BackupRunner {
 			}
 			if (@rmdir($work)) {
 				$swept++;
+			} else {
+				self::could_not('the local sweep', 'could not delete ' . $work);
 			}
 		}
 		return $swept;
@@ -3314,7 +3471,7 @@ class BackupRunner {
 				continue;
 			}
 			BackupVerifier::remove_tree($work);
-			if (!is_dir($work)) { $swept++; }
+			if (!is_dir($work)) { $swept++; } else { self::could_not('the local sweep', 'could not delete ' . $work); }
 		}
 		return $swept;
 	}
@@ -3322,25 +3479,56 @@ class BackupRunner {
 	// --------------------------------------------------------------- internals
 
 	/**
-	 * Record a run as failed. The failure that ended the run is often the one
-	 * that killed the database connection too — a full disk, a PostgreSQL
-	 * restart — so a first save that throws gets one fresh connection and one
-	 * more try. A row left `running` is invisible to SiteBackupNotice until it
-	 * ages out, which is the backstop for a process that wrote nothing at all.
+	 * What $do returns, tried once more on a fresh connection when it throws:
+	 * a full disk or a PostgreSQL restart takes the connection with it, and
+	 * nothing this process does later works until it has another.
+	 */
+	private static function with_reconnect(callable $do) {
+		try {
+			return $do();
+		} catch (\Throwable $e) {
+			error_log('BackupRunner: a database step failed, reconnecting once: ' . $e->getMessage());
+		}
+		DbConnector::get_instance()->reconnect();
+		return $do();
+	}
+
+	/**
+	 * Save the outcome of a run that is in backup storage. Never throws: the
+	 * backup is there and whoever holds the storage has it on record, so a row
+	 * that cannot be saved is said in the run's message (the clause returned,
+	 * '' when it was saved) and stays as it was, `running`. Nothing marks it
+	 * failed, and a management node takes no verdict from a run its node still
+	 * calls running.
+	 */
+	private static function record_stored(BackupHistory $history): string {
+		try {
+			self::with_reconnect(function () use ($history) { $history->save(); });
+			return '';
+		} catch (\Throwable $e) {
+			error_log('BackupRunner: run ' . (int)$history->key . ' is in backup storage but could not be recorded: ' . $e->getMessage());
+			return '; this backup is in backup storage, but this site could not record it, so its own list does not show it as stored ('
+				. self::in_one_line($e->getMessage()) . ')';
+		}
+	}
+
+	/** An error's own words on one line: a database's run over several, and a management node reads a run's message as one. */
+	private static function in_one_line(string $why): string {
+		return trim((string)preg_replace('/\s+/', ' ', $why));
+	}
+
+	/**
+	 * Record a run as failed, over a fresh connection when the one it had is
+	 * gone: what ended the run is often what killed that too. A row left
+	 * `running` is invisible to SiteBackupNotice until it ages out, which is
+	 * the backstop for a process that wrote nothing at all.
 	 */
 	private static function fail(BackupHistory $history, $message) {
 		$history->set('bkh_outcome', 'failed');
 		$history->set('bkh_finish_time', gmdate('Y-m-d H:i:s'));
 		$history->set('bkh_message', mb_substr((string)$message, 0, 4000));
 		try {
-			$history->save();
-			return;
-		} catch (\Throwable $e) {
-			error_log('BackupRunner: recording the failure failed, reconnecting once: ' . $e->getMessage());
-		}
-		try {
-			DbConnector::get_instance()->reconnect();
-			$history->save();
+			self::with_reconnect(function () use ($history) { $history->save(); });
 		} catch (\Throwable $e) {
 			error_log('BackupRunner: could not record failure: ' . $e->getMessage());
 		}
@@ -3358,14 +3546,48 @@ class BackupRunner {
 	/** backup_retention_days, as settings.json ships it. */
 	const DEFAULT_KEEP_DAYS = 28;
 
+	/** backup_local_retention_days, as settings.json ships it. */
+	const DEFAULT_KEEP_LOCAL_DAYS = 7;
+
+	/** backup_full_interval_days, as settings.json ships it. */
+	const DEFAULT_FULL_INTERVAL_DAYS = 7;
+
 	/**
 	 * Days of backups kept offsite. A blank setting is the shipped default,
 	 * never a one-day window: code can land before its settings are seeded, and
-	 * a run in that gap must not prune a month of history down to a day.
+	 * a run in that gap must not prune a month of history down to a day. So is
+	 * one that is not a number, which no page saves.
 	 */
 	public static function keep_days() {
-		$raw = trim(self::setting('backup_retention_days'));
-		return ($raw === '') ? self::DEFAULT_KEEP_DAYS : max(1, (int)$raw);
+		return max(1, LibraryFunctions::whole_number(self::setting('backup_retention_days'), self::DEFAULT_KEEP_DAYS));
+	}
+
+	/**
+	 * Days a file a run leaves on this server is kept. 0 never sweeps, and is a
+	 * choice someone typed: a blank is the shipped default, or the snapshots a
+	 * restore leaves, each the size of a full backup, would pile up unasked.
+	 */
+	public static function keep_local_days() {
+		return LibraryFunctions::whole_number(self::setting('backup_local_retention_days'), self::DEFAULT_KEEP_LOCAL_DAYS);
+	}
+
+	/**
+	 * Days a chain runs before a fresh full. 0 is a choice someone typed: age
+	 * alone never starts one. A blank is the shipped default, and so is one
+	 * that is not a number, or a chain nobody meant to keep would never end by
+	 * age.
+	 */
+	public static function full_interval_days() {
+		return LibraryFunctions::whole_number(self::setting('backup_full_interval_days'), self::DEFAULT_FULL_INTERVAL_DAYS);
+	}
+
+	/**
+	 * Days between scheduled verifications of the newest backup. 0 never
+	 * verifies, and is a choice someone typed; a blank or one that is not a
+	 * number is the shipped default.
+	 */
+	public static function verify_every_days() {
+		return LibraryFunctions::whole_number(self::setting('backup_verify_every_days'), BackupSafety::DEFAULT_VERIFY_EVERY_DAYS);
 	}
 
 	private static function setting($name) {

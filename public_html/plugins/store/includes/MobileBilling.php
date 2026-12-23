@@ -10,9 +10,21 @@
  *
  * A store purchase becomes a normal Order + OrderItem (payment source
  * app_store/play_store), so subscription summary, admin orders, and tier
- * grant/revoke all work through the existing paths. Tier changes go through
- * TierBilling::handleProductPurchase / handleSubscriptionExpired only.
+ * grant/revoke all work through the existing paths. A purchase grants its tier
+ * through TierBilling::handleProductPurchase, an ending settles it
+ * (TierBilling::settleTier), and a plan the store changed moves it either way
+ * (applyProductMapping()).
  *
+ * A store sends an event again when the webhook could not handle it, so each
+ * can run twice: what it writes is written before anything is announced.
+ *
+ * @version 1.0.7 — a receipt from before the purchase was refunded no longer brings the plan back
+ * @version 1.0.6 — a plan the store changed leaves the member the higher tier something else they bought grants; a line
+ *   recorded as over that Google says runs, or whose member restores it, runs again with its tier; a restore is saved
+ * @version 1.0.5 — an ending is announced once, by whatever records it first (this, a check of the store); a refund
+ *   after an expiry announces nothing more
+ * @version 1.0.4 — a move to a cheaper plan lowers the tier and the line's price; a paid renewal after a failed one
+ *   sends subscription.payment_recovered; an ending is one write, announced after it
  * @version 1.0.3 — an expiry passes its line to handleSubscriptionExpired, which acts only on a tier's line
  * @version 1.0.2 — a first claim is refused unless the receipt's account token
  *   names the claiming member.
@@ -29,6 +41,27 @@ require_once(PathHelper::getIncludePath('data/users_class.php'));
 class MobileBillingException extends Exception {}
 
 class MobileBilling {
+
+	/**
+	 * The App Store notifications that overtake one Apple made before them
+	 * (WebhookLog::overtaken()): each carries the purchase as it was when
+	 * Apple wrote it, and a refund or an expiry since then stands.
+	 */
+	const APP_STORE_OVERTAKEN_BY = array(
+		'SUBSCRIBED'               => self::APP_STORE_NEWER_STATE,
+		'DID_RENEW'                => self::APP_STORE_NEWER_STATE,
+		'OFFER_REDEEMED'           => self::APP_STORE_NEWER_STATE,
+		'DID_CHANGE_RENEWAL_PREF'  => self::APP_STORE_NEWER_STATE,
+		'DID_FAIL_TO_RENEW'        => self::APP_STORE_NEWER_STATE,
+		'DID_CHANGE_RENEWAL_STATUS' => array('DID_CHANGE_RENEWAL_STATUS'),
+		'GRACE_PERIOD_EXPIRED'     => array('SUBSCRIBED', 'DID_RENEW', 'OFFER_REDEEMED'),
+		'EXPIRED'                  => array('SUBSCRIBED', 'DID_RENEW', 'OFFER_REDEEMED'),
+	);
+	const APP_STORE_NEWER_STATE = array('SUBSCRIBED', 'DID_RENEW', 'OFFER_REDEEMED', 'EXPIRED',
+		'GRACE_PERIOD_EXPIRED', 'REFUND', 'REVOKE');
+
+	/** What a member is told of a purchase whose money went back. */
+	const REFUNDED = 'This purchase has been refunded. Subscribe again to get the plan back.';
 
 	/**
 	 * Deterministic, reversible account token for store-side user linkage.
@@ -77,7 +110,7 @@ class MobileBilling {
 		}
 
 		if (!empty($transaction['revocationDate'])) {
-			throw new MobileBillingException('This purchase has been refunded.');
+			throw new MobileBillingException(self::REFUNDED);
 		}
 
 		$expires_ms = (int)($transaction['expiresDate'] ?? 0);
@@ -97,19 +130,14 @@ class MobileBilling {
 		}
 
 		$period_end = gmdate('Y-m-d H:i:s', (int)($expires_ms / 1000));
-		$price = null;
-		if (isset($transaction['price'])) {
-			// App Store Server API prices are in milliunits of the currency.
-			$price = round(((float)$transaction['price']) / 1000, 2);
-		}
-
 		return self::claimStorePurchase($user_id, 'app_store', $mapping, array(
 			'provider_reference_field' => 'odi_app_store_original_transaction_id',
 			'provider_reference'       => $original_transaction_id,
 			'period_end'               => $period_end,
-			'price'                    => $price,
+			'price'                    => self::applePrice($transaction),
 			'sandbox'                  => (strcasecmp((string)$environment, 'Sandbox') === 0),
 			'account_token'            => $transaction['appAccountToken'] ?? null,
+			'said_time'                => intdiv((int)($transaction['signedDate'] ?? $transaction['purchaseDate'] ?? 0), 1000),
 			'product_info'             => array(
 				'app_store_bundle_id'  => $bundle_id,
 				'app_store_product_id' => $product_id,
@@ -158,7 +186,8 @@ class MobileBilling {
 			case 'DID_CHANGE_RENEWAL_PREF':
 				// Plan change: upgrades take effect immediately (the
 				// transaction already carries the new productId), downgrades
-				// at next renewal (handled by the eventual DID_RENEW).
+				// at next renewal, when DID_RENEW carries the cheaper product
+				// and renewStoreItem() moves the line and the tier to it.
 				self::renewStoreItem($order_item, $transaction);
 				return array('processed' => true, 'message' => 'Renewal preference changed');
 
@@ -177,7 +206,7 @@ class MobileBilling {
 
 			case 'GRACE_PERIOD_EXPIRED':
 			case 'EXPIRED':
-				self::expireStoreItem($order_item, 'app_store', $original_transaction_id);
+				self::expireStoreItem($order_item);
 				return array('processed' => true, 'message' => 'Subscription expired');
 
 			case 'REFUND':
@@ -191,7 +220,7 @@ class MobileBilling {
 					$order_item->set('odi_refund_amount', $order_item->get('odi_price'));
 				}
 				$order_item->set('odi_refund_note', 'Refunded by the App Store');
-				self::expireStoreItem($order_item, 'app_store', $original_transaction_id);
+				self::expireStoreItem($order_item);
 				return array('processed' => true, 'message' => 'Refunded and revoked');
 
 			default:
@@ -252,6 +281,7 @@ class MobileBilling {
 			'price'                    => null,
 			'sandbox'                  => isset($purchase['testPurchase']),
 			'account_token'            => $purchase['externalAccountIdentifiers']['obfuscatedExternalAccountId'] ?? null,
+			'said_time'                => time(), // Google is asked at each claim
 			'product_info'             => array(
 				'play_package_name'    => $package_name,
 				'play_subscription_id' => $line_product_id,
@@ -304,7 +334,7 @@ class MobileBilling {
 				$order_item->set('odi_refund_amount', $order_item->get('odi_price'));
 			}
 			$order_item->set('odi_refund_note', 'Revoked by Google Play');
-			self::expireStoreItem($order_item, 'play_store', $purchase_token);
+			self::expireStoreItem($order_item);
 			return array('processed' => true, 'message' => 'Revoked and refunded');
 		}
 
@@ -312,21 +342,22 @@ class MobileBilling {
 		$status = GooglePlayHelper::mapSubscriptionState($state);
 
 		if ($status === 'expired') {
-			self::expireStoreItem($order_item, 'play_store', $purchase_token);
+			self::expireStoreItem($order_item);
 			return array('processed' => true, 'message' => 'Subscription expired');
 		}
 
+		// Recorded here as over, and Google says it runs: the record was wrong.
+		$runs_again = $status === 'active' && $order_item->subscription_has_ended();
+		if ($runs_again) {
+			$order_item->set('odi_subscription_cancelled_time', NULL);
+		}
 		$order_item->set('odi_subscription_status', $status);
 		$expiry = GooglePlayHelper::purchaseExpiryTime($purchase);
 		if ($expiry !== null) {
 			$order_item->set('odi_subscription_period_end', $expiry);
 		}
 		$order_item->set('odi_subscription_cancel_at_period_end', $state === 'SUBSCRIPTION_STATE_CANCELED');
-		$order_item->save();
-
-		if ($status === 'past_due') {
-			self::dispatchSignal('subscription.payment_failed', $order_item, 'play_store', $purchase_token);
-		}
+		$order_item->save_provider_state();
 
 		// Renewals can carry a new productId (plan change at renewal).
 		$line_product_id = '';
@@ -340,6 +371,16 @@ class MobileBilling {
 			if ($mapping !== NULL) {
 				self::applyProductMapping($order_item, $mapping);
 			}
+		}
+		if ($runs_again) {
+			$user = new User($order_item->get('odi_usr_user_id'), TRUE);
+			if ($user->key) {
+				TierBilling::handleProductPurchase($user, self::orderItemProduct($order_item), $order_item, $order_item->get_order());
+			}
+		}
+
+		if ($status === 'past_due') {
+			self::dispatchSignal('subscription.payment_failed', $order_item, 'play_store', $purchase_token);
 		}
 
 		if (($purchase['acknowledgementState'] ?? '') === 'ACKNOWLEDGEMENT_STATE_PENDING') {
@@ -360,6 +401,8 @@ class MobileBilling {
 	/**
 	 * Create or update the Order/OrderItem for a verified store purchase and
 	 * grant the mapped tier. Shared by both stores' claim paths.
+	 * $details['said_time'] is when the store said what the others hold (Unix
+	 * seconds).
 	 */
 	private static function claimStorePurchase($user_id, $source, MobileStoreProduct $mapping, array $details) {
 		$user = new User($user_id, TRUE);
@@ -380,19 +423,29 @@ class MobileBilling {
 			if ((int)$existing->get('odi_usr_user_id') !== (int)$user_id) {
 				throw new MobileBillingException('This purchase belongs to a different account.');
 			}
+			// A receipt the member kept from before the refund still reads as
+			// paid. One the store signed after it is a new purchase, or a
+			// refund the store took back.
+			$refunded = trim((string)$existing->get('odi_refund_time'));
+			if ($refunded !== '' && $details['said_time'] <= strtotime($refunded . ' UTC')) {
+				throw new MobileBillingException(self::REFUNDED);
+			}
 			// Re-claim (restore purchases, app reinstall): refresh state and
-			// re-grant — addUser() is upgrade-only, so this is idempotent.
+			// re-grant. A grant is upgrade-only and the plan's own tier is
+			// applied only when the plan changed, so this is idempotent.
 			$existing->set('odi_subscription_status', 'active');
 			$existing->set('odi_subscription_period_end', $details['period_end']);
+			$existing->set('odi_subscription_cancelled_time', NULL); // it was recorded as over; the store says it runs
 			if (!empty($details['cancel_at_period_end'])) {
 				$existing->set('odi_subscription_cancel_at_period_end', true);
 			}
-			// The tier grant writes rows with no owner (the tier group
-			// membership, its change log). The right was checked: the store
-			// verified the purchase (the claim action) and the item is this
-			// member's (above).
-			SystemBase::rule_checked_write(function () use ($existing, $mapping, $user) {
-				self::applyProductMapping($existing, $mapping);
+			// The store's state on the line, and the tier grant, whose rows have
+			// no owner (the tier group membership, its change log). The right
+			// was checked: the store verified the purchase (the claim action)
+			// and the item is this member's (above).
+			SystemBase::rule_checked_write(function () use ($existing, $mapping, $user, $details) {
+				$existing->save_provider_state();
+				self::applyProductMapping($existing, $mapping, $details['price']);
 				TierBilling::handleProductPurchase($user, self::orderItemProduct($existing), $existing, $existing->get_order());
 			});
 			return self::claimSummary($existing);
@@ -422,47 +475,45 @@ class MobileBilling {
 			);
 		}
 
-		$price = $details['price'];
-		if ($price === null) {
+		// The store's own price where it gave one (Apple's), else the plan's.
+		$price = $details['price'] ?? self::mappedPrice($mapping);
+
+		// The order and its line are one write: an event tried again after a
+		// failure between them would leave a paid order with nothing on it.
+		list($order, $order_item) = DbConnector::transaction(function () use ($user_id, $source, $mapping, $details, $price, $product, $reference_field, $reference) {
+			$order = new Order(NULL);
+			$order->set('ord_usr_user_id', $user_id);
+			$order->set('ord_status', Order::STATUS_PAID);
+			$order->set('ord_total_cost', $price);
+			$order->set('ord_payment_method', $source);
+			$order->set('ord_test_mode', !empty($details['sandbox']));
+			$order->save();
+			$order->load();
+
+			$order_item = new OrderItem(NULL);
+			$order_item->set('odi_ord_order_id', $order->key);
+			$order_item->set('odi_pro_product_id', $product->key);
 			if ($mapping->get('msp_prv_product_version_id')) {
-				$version = new ProductVersion($mapping->get('msp_prv_product_version_id'), TRUE);
-				$price = $version->key ? $version->get('prv_version_price') : $product->get('pro_price');
-			} else {
-				$price = $product->get('pro_price');
+				$order_item->set('odi_prv_product_version_id', $mapping->get('msp_prv_product_version_id'));
 			}
-		}
-
-		$order = new Order(NULL);
-		$order->set('ord_usr_user_id', $user_id);
-		$order->set('ord_status', Order::STATUS_PAID);
-		$order->set('ord_total_cost', $price);
-		$order->set('ord_payment_method', $source);
-		$order->set('ord_test_mode', !empty($details['sandbox']));
-		$order->save();
-		$order->load();
-
-		$order_item = new OrderItem(NULL);
-		$order_item->set('odi_ord_order_id', $order->key);
-		$order_item->set('odi_pro_product_id', $product->key);
-		if ($mapping->get('msp_prv_product_version_id')) {
-			$order_item->set('odi_prv_product_version_id', $mapping->get('msp_prv_product_version_id'));
-		}
-		$order_item->set('odi_usr_user_id', $user_id);
-		$order_item->set('odi_price', $price);
-		$order_item->set('odi_status', OrderItem::STATUS_PAID);
-		$order_item->set('odi_status_change_time', 'now()');
-		$order_item->set('odi_is_subscription', true);
-		$order_item->set('odi_payment_source', $source);
-		$order_item->set($reference_field, $reference);
-		$order_item->set('odi_store_environment', !empty($details['sandbox']) ? 'sandbox' : 'production');
-		$order_item->set('odi_subscription_status', 'active');
-		$order_item->set('odi_subscription_period_end', $details['period_end']);
-		if (!empty($details['cancel_at_period_end'])) {
-			$order_item->set('odi_subscription_cancel_at_period_end', true);
-		}
-		$order_item->set('odi_product_info', base64_encode(serialize($details['product_info'])));
-		$order_item->save();
-		$order_item->load();
+			$order_item->set('odi_usr_user_id', $user_id);
+			$order_item->set('odi_price', $price);
+			$order_item->set('odi_status', OrderItem::STATUS_PAID);
+			$order_item->set('odi_status_change_time', 'now()');
+			$order_item->set('odi_is_subscription', true);
+			$order_item->set('odi_payment_source', $source);
+			$order_item->set($reference_field, $reference);
+			$order_item->set('odi_store_environment', !empty($details['sandbox']) ? 'sandbox' : 'production');
+			$order_item->set('odi_subscription_status', 'active');
+			$order_item->set('odi_subscription_period_end', $details['period_end']);
+			if (!empty($details['cancel_at_period_end'])) {
+				$order_item->set('odi_subscription_cancel_at_period_end', true);
+			}
+			$order_item->set('odi_product_info', base64_encode(serialize($details['product_info'])));
+			$order_item->save();
+			$order_item->load();
+			return array($order, $order_item);
+		});
 
 		// The member's own purchase, verified by the store (the claim action).
 		SystemBase::rule_checked_write(function () use ($user, $product, $order_item, $order) {
@@ -493,12 +544,12 @@ class MobileBilling {
 		if ($order_item->get('odi_subscription_cancelled_time')) {
 			$order_item->set('odi_subscription_cancelled_time', NULL);
 		}
-		$order_item->save();
+		$order_item->save_provider_state();
 
 		if (!empty($transaction['productId'])) {
 			$mapping = MobileStoreProduct::GetByStoreProductId(MobileStoreProduct::STORE_APP_STORE, $transaction['productId']);
 			if ($mapping !== NULL) {
-				self::applyProductMapping($order_item, $mapping);
+				self::applyProductMapping($order_item, $mapping, self::applePrice($transaction));
 			}
 		}
 
@@ -511,43 +562,70 @@ class MobileBilling {
 	}
 
 	/**
-	 * Point an order item at the mapping's product/version (plan changes) and
-	 * grant the new tier when it differs.
+	 * Point an order item at the mapping's product, version and price when the
+	 * store moved the member to another plan, and settle their tier on it
+	 * (TierBilling::settlePlanChange()). The price is the store's own where it
+	 * gave one (Apple's), else the mapped version's.
 	 */
-	private static function applyProductMapping($order_item, MobileStoreProduct $mapping) {
-		$changed = false;
-		if ((int)$order_item->get('odi_pro_product_id') !== (int)$mapping->get('msp_pro_product_id')) {
-			$order_item->set('odi_pro_product_id', $mapping->get('msp_pro_product_id'));
-			$order_item->set('odi_prv_product_version_id', $mapping->get('msp_prv_product_version_id') ?: NULL);
-			$changed = true;
+	private static function applyProductMapping($order_item, MobileStoreProduct $mapping, $store_price = null) {
+		$product_changed = (int)$order_item->get('odi_pro_product_id') !== (int)$mapping->get('msp_pro_product_id');
+		$version_changed = $mapping->get('msp_prv_product_version_id')
+			&& (int)$order_item->get('odi_prv_product_version_id') !== (int)$mapping->get('msp_prv_product_version_id');
+		if (!$product_changed && !$version_changed) {
+			return;
 		}
-		if ($changed) {
+		$order_item->set('odi_pro_product_id', $mapping->get('msp_pro_product_id'));
+		$order_item->set('odi_prv_product_version_id', $mapping->get('msp_prv_product_version_id') ?: NULL);
+		$price = $store_price ?? self::mappedPrice($mapping);
+		if ($price !== null) {
+			$order_item->set('odi_price', $price);
+		}
+		DbConnector::transaction(function () use ($order_item, $mapping, $product_changed) {
 			$order_item->save();
-			$user = new User($order_item->get('odi_usr_user_id'), TRUE);
 			$product = new Product($mapping->get('msp_pro_product_id'), TRUE);
-			if ($user->key && $product->key) {
-				TierBilling::handleProductPurchase($user, $product, $order_item, $order_item->get_order());
+			$user_id = $order_item->get('odi_usr_user_id');
+			if (!$product_changed || !$user_id || !$product->key || !$product->get('pro_sbt_subscription_tier_id')) {
+				return;
 			}
+			$tier = SubscriptionTier::GetByColumn('sbt_subscription_tier_id', (int)$product->get('pro_sbt_subscription_tier_id'));
+			if ($tier) {
+				TierBilling::settlePlanChange($user_id, $order_item, $tier, 'order_item', $order_item->key);
+			}
+		});
+	}
+
+	/** What Apple says the purchase cost, or null: its prices are in milliunits of the currency. */
+	private static function applePrice(array $transaction): ?float {
+		return isset($transaction['price']) ? round(((float)$transaction['price']) / 1000, 2) : null;
+	}
+
+	/** The price of the plan a store product is mapped to, or null when the mapping names no version. */
+	private static function mappedPrice(MobileStoreProduct $mapping) {
+		if (!$mapping->get('msp_prv_product_version_id')) {
+			return null;
 		}
+		$version = ProductVersion::GetByColumn('prv_product_version_id', (int)$mapping->get('msp_prv_product_version_id'));
+		return $version ? $version->get('prv_version_price') : null;
 	}
 
 	/**
-	 * Cancel a store item and revoke the tier — the shared expiry/refund
+	 * End a store item and settle the member's tier — the shared expiry/refund
 	 * path, mirroring the Stripe webhook's subscription.deleted handling.
 	 */
-	private static function expireStoreItem($order_item, $provider, $provider_reference) {
+	private static function expireStoreItem($order_item) {
 		$order_item->set('odi_subscription_status', 'expired');
 		if (!$order_item->get('odi_subscription_cancelled_time')) {
 			$order_item->set('odi_subscription_cancelled_time', gmdate('Y-m-d H:i:s'));
 		}
-		$order_item->save();
-
-		self::dispatchSignal('subscription.cancelled', $order_item, $provider, $provider_reference);
-
 		$user_id = $order_item->get('odi_usr_user_id');
-		if ($user_id) {
-			TierBilling::handleSubscriptionExpired($user_id, $order_item);
+		list($ended_it, $tier_change) = DbConnector::transaction(function () use ($order_item, $user_id) {
+			return array($order_item->save_ended(), TierBilling::settleTier($user_id, $order_item, 'subscription_expired'));
+		});
+
+		if ($ended_it) {
+			$order_item->tell_ended();
 		}
+		TierBilling::tellTierEnded($user_id, $tier_change);
 	}
 
 	private static function dispatchSignal($signal, $order_item, $provider, $provider_reference) {

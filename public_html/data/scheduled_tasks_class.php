@@ -72,7 +72,7 @@ class ScheduledTask extends SystemBase {
 		if (!$site_tz_string) {
 			$site_tz_string = 'America/New_York';
 		}
-		$site_tz = new DateTimeZone($site_tz_string);
+		$site_tz = LibraryFunctions::time_zone($site_tz_string);
 		$now = new DateTime('now', $site_tz);
 
 		$last_run = $this->get('sct_last_run_time');
@@ -137,7 +137,7 @@ class ScheduledTask extends SystemBase {
 		// Get site timezone
 		$settings = Globalvars::get_instance();
 		$site_tz_string = $settings->get_setting('default_timezone') ?: 'America/New_York';
-		$site_tz = new DateTimeZone($site_tz_string);
+		$site_tz = LibraryFunctions::time_zone($site_tz_string);
 		$now = new DateTime('now', $site_tz);
 
 		$schedule_time = $this->get('sct_schedule_time') ?: '09:00:00';

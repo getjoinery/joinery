@@ -296,14 +296,14 @@ check($refused(function () use ($base, $run, $off_type) {
 	$base['entries'][] = array('model' => 'PageContent', 'match' => array('pac_location_name' => 'cpp-off-' . $run),
 		'set' => array('pac_com_component_id' => array('ref' => 'off')));
 	return $base;
-}, 'not an active component type') === true, 'a block of an inactive type is refused');
+}, 'component type "' . $off_type->get('com_title') . '" is not active on this site') === true, 'a block of an inactive type is refused, naming the type');
 check(!cpp_page('cpp-tpl-' . $run) && !cpp_block('cpp-off-' . $run), 'and nothing of a refused pack is written');
 check($refused(function () use ($base, $intro, $html_type) {
 	$base['entries'][] = array('id' => 'off', 'model' => 'Component', 'find' => array('com_type_key' => 'cpp_off_' . substr($intro, -8)));
 	$base['entries'][] = array('model' => 'PageContent', 'match' => array('pac_location_name' => $intro),
 		'set' => array('pac_com_component_id' => array('ref' => 'off')));
 	return $base;
-}, 'not an active component type') === true, 'an existing block changed to an inactive type is refused at check too');
+}, 'is not active on this site') === true, 'an existing block changed to an inactive type is refused at check too');
 
 // ---------------------------------------------------------------------------
 section('Refusals at check');

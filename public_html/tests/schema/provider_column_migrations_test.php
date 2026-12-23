@@ -16,6 +16,7 @@
  *
  * Run: php tests/run.php db --filter=provider_column_migrations
  *
+ * @version 1.1 - its rows are named by harness_fixture_name(), so another run leaves them alone while this one lives
  * @version 1.0
  */
 
@@ -49,7 +50,7 @@ if (!$has_column('mlt_mailing_lists', 'mlt_provider_list_id')) {
 	$in_rollback(function () use ($db, $by, $one) {
 		$db->exec('ALTER TABLE mlt_mailing_lists ADD COLUMN mlt_mailchimp_list_id varchar(64)');
 		$list = new MailingList(NULL);
-		$list->set('mlt_name', 'HarnessTest provider column');
+		$list->set('mlt_name', harness_fixture_name('provider column'));
 		$list->set('mlt_link', 'harnesstest-provider-' . bin2hex(random_bytes(3)));
 		$list->save();
 		$list->load();

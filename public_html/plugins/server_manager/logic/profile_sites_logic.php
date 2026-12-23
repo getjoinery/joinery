@@ -32,6 +32,11 @@
  * lines go and the move's card tells the whole story, with "Stop managing this
  * site" once the customer wants us gone.
  *
+ * @version 1.34 - the password reveal asks for its POST by name, where the action is read
+ * @version 1.33 - letting a server or a site go says when its bundle's subscription also pays for something else and goes on
+ * @version 1.32 - what missing DNS records stop is said by the records that are missing (profile_sites_records_matter());
+ *                 a hosted site with no proven recovery key says its backups have not started; a
+ *                 suspended or shut-down site lists no records
  * @version 1.31 - a Joinery Direct target is compared as its senders read it (DirectCapability::srvTargetAnswers())
  * @version 1.30 - a missing sending record is marked 'sends': until SMTP2GO verifies the domain it refuses the site's mail
  * @version 1.29 - store links built with PluginHelper::url(), shown only while the store answers them
@@ -175,10 +180,10 @@ function profile_sites_logic(array $input): LogicResult {
 			$mine = new ManagedNode((int)($input['mgn_managed_node_id'] ?? 0), TRUE);
 			$mine_name = (string)$mine->get('mgn_name');
 			// let_go() refuses a server that is not this buyer's own.
-			$let_go = array('bundle_cancelled' => false);
+			$let_go = array('bundle_words' => '');
 			SystemBase::rule_checked_write(function () use ($mine, $user_id, &$let_go) { $let_go = JoinedServers::let_go($mine, (int)$user_id); });
 			$text = 'We have stopped managing ' . htmlspecialchars($mine_name) . ' and taken it off this page. Your server is untouched. '
-				. ($let_go['bundle_cancelled'] ? 'Its email and backups subscription is cancelled and runs to the end of the period you have paid for. ' : '')
+				. ltrim(htmlspecialchars($let_go['bundle_words']) . ' ')
 				. 'Your site\'s own Management Node page says so within a few minutes, with the Disconnect button that ends the connection on its side.';
 			$kind = DisplayMessage::MESSAGE_ANNOUNCEMENT;
 		} catch (Throwable $e) {
@@ -204,7 +209,7 @@ function profile_sites_logic(array $input): LogicResult {
 			$text = $removed['kind'] === SiteRemoval::KIND_STOP
 				? 'We have stopped managing ' . htmlspecialchars((string)$gone->get('cvp_domain')) . ' and taken it off this page. Your server is untouched. '
 				. 'Your site\'s own Management Node page says so within a few minutes, with the Disconnect button that ends the connection on its side.'
-					. ($removed['bundle_cancelled'] ? ' Its email and backups subscription is cancelled and runs to the end of the paid period.' : '')
+					. rtrim(' ' . htmlspecialchars($removed['bundle_words']))
 				: htmlspecialchars((string)$gone->get('cvp_domain')) . ' has been removed.';
 			$kind = DisplayMessage::MESSAGE_ANNOUNCEMENT;
 		} catch (Throwable $e) {
@@ -304,7 +309,7 @@ function profile_sites_logic(array $input): LogicResult {
 	$error = '';
 	if (($input['action'] ?? '') === 'reveal_password' && !$is_post) {
 		$error = 'Showing a password is an action, not a link. Use the button on this page.';
-	} elseif (($input['action'] ?? '') === 'reveal_password') {
+	} elseif ($is_post && ($input['action'] ?? '') === 'reveal_password') {
 		$wanted = (int)($input['cvp_customer_cloud_provision_id'] ?? 0);
 		$target = null;
 		foreach ($provisions as $provision) {
@@ -379,10 +384,14 @@ function profile_sites_logic(array $input): LogicResult {
 			}
 		}
 
-		$dns_record   = profile_sites_dns_record($provision);
-		$mail_records = profile_sites_mail_records($provision);
-		$dmarc_record = profile_sites_dmarc_record($provision);
-		$aaaa_record  = profile_sites_aaaa_record($provision);
+		// A switched-off site (suspended, or shut down) asks its buyer for no
+		// records: they are listed again once it runs.
+		$suspension = HostedSuspension::open_for($provision->key);
+		$off = $suspension || ($trial && (string)$trial->get('htr_state') === HostedTrial::STATE_SHUTDOWN);
+		$dns_record   = $off ? null : profile_sites_dns_record($provision);
+		$mail_records = $off ? array() : profile_sites_mail_records($provision);
+		$dmarc_record = $off ? null : profile_sites_dmarc_record($provision);
+		$aaaa_record  = $off ? null : profile_sites_aaaa_record($provision);
 		$dns_box = null;
 		if ($dns_record !== null || $mail_records || $dmarc_record !== null || $aaaa_record !== null) {
 			$plan = profile_sites_dns_plan($provision);
@@ -396,13 +405,14 @@ function profile_sites_logic(array $input): LogicResult {
 		$sites[] = array(
 			// The buyer's own-domain records are held until every one is known,
 			// so there is one trip to the registrar (ProvisionBuyerDns).
-			'dns_pending'     => in_array((string)$provision->get('cvp_status'), array('installing', 'done'), true)
+			'dns_pending'     => !$off && in_array((string)$provision->get('cvp_status'), array('installing', 'done'), true)
 				&& !ProvisionBuyerDns::listed($provision),
 			'dns_record'      => $dns_record,
 			'mail_records'    => $mail_records,
+			'backups_wait'    => $status === 'done' && profile_sites_backups_wait($provision),
 			// The site's own receiving record, held back because the domain
 			// already receives email somewhere else (ProvisionBuyerDns).
-			'mx_left_alone'   => (profile_sites_we_built($provision) && !$provision->is_pre_payment()
+			'mx_left_alone'   => (!$off && profile_sites_we_built($provision) && !$provision->is_pre_payment()
 				&& !JobResultProcessor::plane_registered_domain($provision) && ProvisionBuyerDns::listed($provision))
 				? ProvisionBuyerDns::mx_left_alone($provision) : null,
 			'dmarc_record'    => $dmarc_record,
@@ -448,7 +458,7 @@ function profile_sites_logic(array $input): LogicResult {
 			'with_services'   => $provision->bundle_order_item_id() > 0,
 			'show_mail'       => $hosted || (int)$provision->get('cvp_services_order_item_id') > 0,
 			// An open suspension's reason, shown to the customer (HostedSuspensions).
-			'suspended'       => ($sus = HostedSuspension::open_for($provision->key)) ? (string)$sus->get('hsu_reason') : null,
+			'suspended'       => $suspension ? (string)$suspension->get('hsu_reason') : null,
 			'plan_state'      => $trial ? (string)$trial->get('htr_state') : '',
 			'plan_line'       => $trial ? profile_sites_plan_line($trial, $provision->local_order_item(), $session) : '',
 			'licence_line'    => BusinessLicense::site_line($provision),
@@ -478,7 +488,7 @@ function profile_sites_logic(array $input): LogicResult {
 				// Backups follow the bundle only while it is active (the rule the
 				// scheduler reads): a suspended bundle has stopped them.
 				'backups_state' => JoinedServers::backups_state($node),
-				'bundle_cancels' => SiteRemoval::bundle_cancellable($joined_bundle));
+				'bundle_words' => SiteRemoval::bundle_words($joined_bundle));
 		}, JoinedServers::for_user((int)$user_id)),
 		'joined_waiting'    => JoinedServers::waiting_for_user((int)$user_id),
 		'claim_request'     => ($claim !== '' && ($claim_row = JoinedServers::request_for($claim)) !== null)
@@ -677,6 +687,46 @@ function profile_sites_mail_records($provision): array {
 	return $missing;
 }
 
+/**
+ * What does not work until $records (profile_sites_mail_records()) are in
+ * place, as the end of 'Until they are in place, ...'. Only what these
+ * records are for: a buyer one record short is not told their mail is down.
+ */
+function profile_sites_records_matter(array $records): string {
+	$stops = array();
+	foreach ($records as $record) {
+		$type = strtoupper((string)$record['type']);
+		if (!empty($record['sends'])) {
+			$stops[0] = 'your site cannot send any email';
+		} elseif ($type === 'MX' || !empty($record['receives'])) {
+			$stops[1] = 'email sent to your domain may not reach your site';
+		} elseif (strpos((string)$record['name'], '_joinery') === 0) {
+			$stops[3] = 'other Joinery sites cannot reach yours directly';
+		} else {
+			$stops[2] = 'email from your site may be treated as spam';
+		}
+	}
+	ksort($stops);
+	$last = array_pop($stops);
+	return $stops ? implode(', ', $stops) . ' and ' . $last : (string)$last;
+}
+
+/**
+ * Whether a site hosted here is built but has no proven recovery key, so no
+ * backup of it runs (RecoveryKeyFleet::node_state()): only its owner can set
+ * the key up, in their own site's setup. A node nothing has looked at yet is
+ * not said to wait.
+ */
+function profile_sites_backups_wait($provision): bool {
+	if (!$provision->is_operator_hosted() || (string)$provision->get('cvp_status') !== 'done') {
+		return false;
+	}
+	$node_id = (int)$provision->get('cvp_mgn_managed_node_id');
+	$node = $node_id > 0 ? new ManagedNode($node_id, TRUE) : null;
+	return $node !== null && $node->key
+		&& in_array(RecoveryKeyFleet::node_state($node)['state'], array('missing', 'unproven'), true);
+}
+
 /** The sending and inbound records this plane lists for a site, placed or not. */
 function profile_sites_plane_mail_records($provision): array {
 	$mail = ProvisionHostedMail::records_of($provision);
@@ -779,7 +829,7 @@ function profile_sites_inbound_records($provision): array {
 		}
 		$missing[] = array('type' => $type, 'name' => $name,
 			'value' => ($type === 'MX' ? (int)($record['priority'] ?? 10) . ' ' : '') . $value,
-			'note' => (string)($record['note'] ?? ''));
+			'note' => (string)($record['note'] ?? ''), 'receives' => true);
 	}
 	return $missing;
 }
@@ -877,7 +927,10 @@ function profile_sites_plan_line(HostedTrial $trial, ?OrderItem $item, $session)
 				? 'Ended: runs until ' . $until . ', then it is shut down'
 				: 'Payment needed by ' . $until . ', or the site is shut down';
 		case HostedTrial::STATE_SHUTDOWN:
-			return 'Shut down. Backups kept until ' . $day($trial->get('htr_shelf_ends_time'));
+			// Nothing is promised where no backup was ever stored, or once they are pruned.
+			$kept = $day($trial->get('htr_shelf_ends_time'));
+			$site = new CustomerCloudProvision((int)$trial->get('htr_cvp_customer_cloud_provision_id'), TRUE);
+			return 'Shut down' . ($kept !== '' && NodeBackupShelf::of_site($site) ? '. Backups kept until ' . $kept : '');
 		case HostedTrial::STATE_TRANSFERRED:
 			return 'Moved to your own Linode account';
 	}

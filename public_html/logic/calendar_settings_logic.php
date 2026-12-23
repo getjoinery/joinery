@@ -12,6 +12,7 @@
  * page form submits through /api/v1/action/calendar_settings with
  * action=save; the render branch feeds the web view its current values.
  *
+ * @version 1.3 - a save is a POST only: a link to the page changes no preference
  * @version 1.2 - the read branch reports the protection level, whether the
  *                member holds a vault (Private needs one), and the rows a level
  *                change has still to converge
@@ -31,7 +32,8 @@ function calendar_settings_logic(array $input): LogicResult {
 
 	$user_id = $session->get_user_id();
 
-	if (($input['action'] ?? '') === 'save') {
+	// Saving is the form's POST: a link is a GET any other site can make the browser follow.
+	if (LibraryFunctions::isFormSubmission() && ($input['action'] ?? '') === 'save') {
 		$frequency = (string)($input['summary_frequency'] ?? 'none');
 		if (!in_array($frequency, CalendarPreference::SUMMARY_FREQUENCIES, true)) {
 			return LogicResult::error('Choose a valid summary option.');

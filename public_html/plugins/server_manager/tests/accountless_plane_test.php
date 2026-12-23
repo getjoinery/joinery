@@ -24,6 +24,7 @@
  *
  * Run: php tests/run.php test-db --filter=accountless_plane
  *
+ * @version 1.2 - its rows are named by harness_fixture_name(), so another run leaves them alone while this one lives
  * @version 1.1 - Hosted at reads Not recorded until something places the machine
  * @version 1.0
  */
@@ -34,7 +35,7 @@ harness_test_mode();
 $suffix = substr(bin2hex(random_bytes(4)), 0, 8);
 $node = function (string $tag, array $set = array()) use ($suffix): ManagedNode {
 	$n = new ManagedNode(NULL);
-	$n->set('mgn_name', 'HarnessTest accountless ' . $tag . ' ' . $suffix);
+	$n->set('mgn_name', harness_fixture_name('accountless ' . $tag . ' ' . $suffix));
 	$n->set('mgn_slug', 'acl-' . $tag . '-' . $suffix);
 	$n->set('mgn_host', '198.51.100.' . random_int(2, 250));
 	$n->set('mgn_uptime_enabled', false);
@@ -89,7 +90,7 @@ try {
 		section('Once the plane holds an account');
 		$oca = new OperatorCloudAccount(NULL);
 		$oca->set('oca_method', OperatorCloudAccount::METHOD_KEY);
-		$oca->set('oca_account_name', 'HarnessTest accountless ' . $suffix);
+		$oca->set('oca_account_name', harness_fixture_name('accountless ' . $suffix));
 		$oca->set('oca_is_test', false);
 		$oca->store_credential('harness-accountless-token');
 		$oca->save();

@@ -7,12 +7,15 @@
  * For each remote subscriber with a local account, whichever side changed
  * last wins: a remote subscribe newer than the local state subscribes
  * locally, an older one is pushed back as an unsubscribe, and the same for
- * unsubscribes. A bounced address marks the account bouncing. A remote
- * "pending" is not imported: the provider has no consent for it yet.
+ * unsubscribes. Where it cannot be told which side is newer, unsubscribed
+ * wins. A bounced address marks the account bouncing. A remote "pending" is
+ * not imported: the provider has no consent for it yet.
  *
  * Run by the MailingListSyncTask task and by the "Sync now" button on the
  * mailing lists admin page. Never by a page view.
  *
+ * @version 1.2 - someone who left here counts as unsubscribed at the time they left, so an unsubscribe the
+ *   provider never got is sent again; times are compared as times, and a tie goes to unsubscribed
  * @version 1.1 - a retryable provider error retries the same page (it ended the list on page one, B11); a
  *   list that still fails makes the run unsuccessful; a web request never sleeps between tries
  *   (specs/email_provider_sdk_removal.md review)
@@ -142,13 +145,15 @@ class MailingListSync {
 			return null;
 		}
 
-		$local = $mailing_list->is_user_in_list($user->key);
-		$local_change_time = $local ? $local->get('mlr_change_time') : null;
-		$remote_is_newer = !$local_change_time || $local_change_time < $remote_changed;
+		// The row says what the person last chose here, also when that was to leave.
+		$row = $mailing_list->is_user_in_list($user->key, true);
+		$local = $row && !$row->get('mlr_delete_time');
+		$local_time = $row ? max(self::instant($row->get('mlr_change_time')), self::instant($row->get('mlr_delete_time'))) : 0;
+		$remote_time = self::instant($remote_changed);
 		$who = 'User ' . $user->key . ': ';
 
 		if ($remote_status === 'subscribed' && !$local) {
-			if ($remote_is_newer) {
+			if (!$row || ($local_time && $remote_time > $local_time)) {
 				if (!$test) {
 					// The provider holds the consent for a remote "subscribed".
 					$mailing_list->add_registrant($user->key, array('source' => MailingListRegistrant::SOURCE_PROVIDER, 'email' => $subscriber['email']));
@@ -161,7 +166,7 @@ class MailingListSync {
 			return $who . 'provider set to unsubscribed';
 		}
 		if ($remote_status === 'unsubscribed' && $local) {
-			if ($remote_is_newer) {
+			if (!$remote_time || $remote_time >= $local_time) {
 				if (!$test) {
 					$mailing_list->remove_registrant($user->key);
 				}
@@ -179,6 +184,14 @@ class MailingListSync {
 			return $who . 'marked bouncing';
 		}
 		return null;
+	}
+
+	/**
+	 * A time as Unix seconds, 0 when there is none to be read. The provider
+	 * writes its times with their offset from UTC; ours carry none and are UTC.
+	 */
+	private static function instant($time): int {
+		return (int)strtotime(preg_match('/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d(\.\d+)?$/', (string)$time) ? $time . ' UTC' : (string)$time);
 	}
 
 	private static function push($provider, string $what, string $remote_list_id, User $user): void {

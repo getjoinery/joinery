@@ -30,6 +30,7 @@
  *
  * Run: php plugins/server_manager/tests/agent_channel_test.php
  *
+ * @version 1.14 - its rows are named by harness_fixture_name(), so another run leaves them alone while this one lives
  * @version 1.13 - a step list is refused by createFromBuild; the sweep's step-list case is a row an earlier release filed
  * @version 1.12 - no setAccessible() (a no-op since PHP 8.1, deprecated in 8.5, where it crashed the test before its cleanup and left its nodes behind)
  * @version 1.11 - a claim's root_access is a closed set, and mgn_agent_root_access moves with the machine (beta_break_glass_root_access 5.1)
@@ -68,7 +69,7 @@ $db = DbConnector::get_instance()->get_db_link();
 /** A throwaway node, permanently removed at the end. */
 function agent_channel_node($slug) {
 	$node = new ManagedNode(NULL);
-	$node->set('mgn_name', 'HarnessTest agent channel ' . $slug);
+	$node->set('mgn_name', harness_fixture_name('agent channel ' . $slug));
 	$node->set('mgn_slug', $slug);
 	$node->set('mgn_host', '127.0.0.1');
 	$node->set('mgn_uptime_enabled', false);
@@ -1101,7 +1102,7 @@ check($second === 'agtest-fresh-box-local-2', 'A second machine with the same na
 
 // A slug is unique among live nodes: a removed node's is free again (B52).
 $gone = new ManagedNode(NULL);
-$gone->set('mgn_name', 'HarnessTest slug reuse');
+$gone->set('mgn_name', harness_fixture_name('slug reuse'));
 $gone->set('mgn_slug', 'harnesstest-slug-reuse');
 $gone->set('mgn_host', '203.0.113.81');
 $gone->set('mgn_uptime_enabled', false);
@@ -1110,7 +1111,7 @@ $made_nodes[] = $gone->key;
 $db->prepare('UPDATE mgn_managed_nodes SET mgn_delete_time = now() WHERE mgn_managed_node_id = ?')->execute(array($gone->key));
 check(AgentChannelEndpoint::freeSlug('harnesstest slug reuse') === 'harnesstest-slug-reuse', 'A removed node\'s slug is free for a new one');
 $again = new ManagedNode(NULL);
-$again->set('mgn_name', 'HarnessTest slug reuse');
+$again->set('mgn_name', harness_fixture_name('slug reuse'));
 $again->set('mgn_slug', 'harnesstest-slug-reuse');
 $again->set('mgn_host', '203.0.113.82');
 $again->set('mgn_uptime_enabled', false);

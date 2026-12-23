@@ -82,7 +82,9 @@ The system prompt has three layers (`SupportPrompt`):
    asked from, a breakpoint on the last message, and tool results. Each
    earlier answer in the history ends with a bracketed record of the bug
    reports it filed (by number) and any handover, so a later turn never
-   files the same defect twice or denies one it filed.
+   files the same defect twice or denies one it filed. An answer that failed
+   leaves only that record: the tool trace is saved on the row after every
+   call.
 
 The rules keep the desk on Joinery: installing, running, fixing and building
 on it (plugins, themes, the code and outlines they need, and prompts for

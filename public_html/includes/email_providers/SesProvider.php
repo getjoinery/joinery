@@ -18,6 +18,10 @@
  * CREDENTIALS ARE TYPED-IN KEYS ONLY. Both ses_access_key_id and
  * ses_secret_access_key must be set; blank keys mean SES is not configured.
  *
+ * @version 1.11 - a recipient's display name is quoted as the sender's is (EmailMessage::addressText()), so a comma in
+ *   it no longer has the whole send refused
+ * @version 1.10 - inbound: a message goes to every recipient Amazon took it for, not the first one only; the To line's
+ *   addresses stand in only where this site hosts their domain
  * @version 1.9 - the two SNS fetches use curl, so web PHP can run with allow_url_fopen off
  * @version 1.8 - inbound: a notification is accepted only from the operator's own SNS topic
  *   (ses_inbound_topic_arn), and only that topic's subscription is confirmed; an Amazon signature alone
@@ -249,7 +253,7 @@ class SesProvider implements EmailServiceProvider, InboundEmailProvider, ApiSubm
             return $this->buildRawSendParams($message, $settings);
         }
 
-        $from = self::formatAddress((string)$message->getFrom(), (string)$message->getFromName());
+        $from = EmailMessage::addressText((string)$message->getFrom(), (string)$message->getFromName());
 
         $body = [];
         if ($message->getHtmlBody()) {
@@ -315,45 +319,17 @@ class SesProvider implements EmailServiceProvider, InboundEmailProvider, ApiSubm
      */
     private function buildDestination(array $recipients, array $cc, array $bcc): array {
         $destination = [];
-
-        if (!empty($recipients)) {
-            $destination['ToAddresses'] = array_map(
-                fn($r) => !empty($r['name']) ? $r['name'] . ' <' . $r['email'] . '>' : $r['email'],
-                $recipients
-            );
-        }
-        if (!empty($cc)) {
-            $destination['CcAddresses'] = array_map(
-                fn($r) => !empty($r['name']) ? $r['name'] . ' <' . $r['email'] . '>' : $r['email'],
-                $cc
-            );
-        }
-        if (!empty($bcc)) {
-            $destination['BccAddresses'] = array_map(
-                fn($r) => !empty($r['name']) ? $r['name'] . ' <' . $r['email'] . '>' : $r['email'],
-                $bcc
-            );
+        foreach (['ToAddresses' => $recipients, 'CcAddresses' => $cc, 'BccAddresses' => $bcc] as $field => $list) {
+            if (!empty($list)) {
+                $destination[$field] = array_map(
+                    fn($r) => EmailMessage::addressText((string)$r['email'], $r['name'] ?? null), $list);
+            }
         }
 
         return $destination;
     }
 
     // ── Transport ───────────────────────────────────────────────────────
-
-    /**
-     * "Name <email>", the name quoted per RFC 5322 when it holds anything
-     * but letters, digits, spaces and the atom specials.
-     */
-    private static function formatAddress(string $email, string $name): string {
-        $name = trim($name);
-        if ($name === '') {
-            return $email;
-        }
-        if (!preg_match("/^[A-Za-z0-9!#$%&'*+\/=?^_`{|}~ -]+\z/", $name)) {
-            $name = '"' . addcslashes($name, '"\\') . '"';
-        }
-        return $name . ' <' . $email . '>';
-    }
 
     /**
      * POST /v2/email/outbound-emails. Null when SES accepted the message,
@@ -705,9 +681,9 @@ class SesProvider implements EmailServiceProvider, InboundEmailProvider, ApiSubm
         }
 
         $raw_mime = self::extractRawMime($ses);
-        $recipient = self::extractRecipient($ses);
+        $recipients = self::extractRecipients($ses);
 
-        if ($raw_mime === '' || $recipient === '') {
+        if ($raw_mime === '' || !$recipients) {
             error_log('[SesProvider] inbound rejected — missing message content or recipient '
                 . '(SNS-published content is required; S3-only delivery is not supported here)');
             return null;
@@ -715,7 +691,10 @@ class SesProvider implements EmailServiceProvider, InboundEmailProvider, ApiSubm
 
         $out = [
             'raw_mime' => $raw_mime,
-            'recipient' => $recipient,
+            'recipient' => $recipients[0],
+            'recipients' => $recipients,
+            // The same on every retry of one notification.
+            'delivery_id' => !empty($message['MessageId']) ? 'sns:' . $message['MessageId'] : '',
         ];
 
         $auth = self::extractAuth($ses);
@@ -873,17 +852,35 @@ class SesProvider implements EmailServiceProvider, InboundEmailProvider, ApiSubm
     }
 
     /**
-     * Envelope recipient: receipt.recipients[0], falling back to
-     * mail.destination[0].
+     * Every envelope recipient. SES sends one notification for a message, however
+     * many of the site's addresses it is for: receipt.recipients lists them.
+     *
+     * mail.destination stands in when that list is missing. It is read from the
+     * message's own To line, so it also names people elsewhere: only addresses on
+     * a domain this site hosts are kept.
+     *
+     * @return string[] lowercase, each once
      */
-    private static function extractRecipient(array $ses): string {
-        if (!empty($ses['receipt']['recipients'][0])) {
-            return strtolower(trim((string)$ses['receipt']['recipients'][0]));
+    private static function extractRecipients(array $ses): array {
+        $recipients = self::addressList($ses['receipt']['recipients'] ?? null);
+        if ($recipients) {
+            return $recipients;
         }
-        if (!empty($ses['mail']['destination'][0])) {
-            return strtolower(trim((string)$ses['mail']['destination'][0]));
+        return array_values(array_filter(self::addressList($ses['mail']['destination'] ?? null), function ($address) {
+            return class_exists('InboundEmailDomain') && InboundEmailDomain::isHostedEmailAddress($address);
+        }));
+    }
+
+    /** The addresses in a list from a notification: lowercase, trimmed, each once. */
+    private static function addressList($list): array {
+        $out = [];
+        foreach (is_array($list) ? $list : [] as $address) {
+            $address = is_string($address) ? strtolower(trim($address)) : '';
+            if ($address !== '' && !in_array($address, $out, true)) {
+                $out[] = $address;
+            }
         }
-        return '';
+        return $out;
     }
 
     /**

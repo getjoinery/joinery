@@ -23,6 +23,7 @@
  * The rows are written on the test database (harness_test_mode), and the
  * plugin's state and urls_active there are put back when it ends.
  *
+ * @version 1.1 - its rows are named by harness_fixture_name(), so another run leaves them alone while this one lives
  * @version 1.0
  */
 
@@ -99,7 +100,7 @@ $base = PluginAreas::areaPath($NAME, 'blog');
 $make_post = function (string $slug): Post {
 	$author = make_user('BlogFwd', 5);
 	$post = new Post(NULL);
-	$post->set('pst_title', 'HarnessTest forwarding ' . $slug);
+	$post->set('pst_title', harness_fixture_name('forwarding ' . $slug));
 	$post->set('pst_link', $slug);
 	$post->set('pst_usr_user_id', (int)$author->key);
 	$post->set('pst_body', 'Body');

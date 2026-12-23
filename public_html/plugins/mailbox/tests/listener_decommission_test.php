@@ -17,6 +17,8 @@
  *
  * Run: php tests/run.php db --filter=listener_decommission
  *
+ * @version 1.4 - local mail that came back: what the red box offers with and without a relay
+ * @version 1.3 - a silent port 25 passes only while a relay is enabled
  * @version 1.2
  */
 
@@ -89,9 +91,10 @@ $rows = (new InboundEmailSetupCheck())->checkHostLayer();
 $port = $find($rows, 'host.port25');
 check($port !== null, 'host.port25 row present under decommissioned');
 if ($port !== null) {
-	check($port['status'] === ($listening ? InboundEmailSetupCheck::FAIL : InboundEmailSetupCheck::PASS),
-		'decommissioned inverts port 25: listening=FAIL, silent=PASS',
-		'listening=' . var_export($listening, true) . ' status=' . $port['status']);
+	$relay_in_use = (MailboxRelay::active() !== null);
+	check($port['status'] === ((!$listening && $relay_in_use) ? InboundEmailSetupCheck::PASS : InboundEmailSetupCheck::FAIL),
+		'decommissioned inverts port 25: listening=FAIL, silent=PASS while a relay is the way in',
+		'listening=' . var_export($listening, true) . ' relay=' . var_export($relay_in_use, true) . ' status=' . $port['status']);
 }
 $pf = $find($rows, 'host.postfix');
 check($pf !== null && in_array($pf['status'], array(InboundEmailSetupCheck::PASS, InboundEmailSetupCheck::FAIL), true),
@@ -167,11 +170,19 @@ $html = $render(array('setting' => 'decommissioned', 'listening' => true, 'helpe
 	'relay_enabled' => true, 'guardrail_failures' => array()));
 check(strpos($html, 'answers') !== false && strpos($html, 'listener_decommission') !== false,
 	'uninstalled + answering port surfaces the mismatch even with a relay up');
+check(strpos($html, 'value="listener_restore"') !== false,
+	'and offers to keep it, for an uninstall the server refuses (a cutover not finished)', $html);
 
 $html = $render(array('setting' => 'decommissioned', 'listening' => true, 'helper_installed' => true,
 	'relay_enabled' => false, 'guardrail_failures' => array()));
-check(strpos($html, 'answers') !== false && strpos($html, 'listener_decommission') !== false,
-	'the setting/reality mismatch outranks the relay question');
+check(strpos($html, 'answers') !== false && strpos($html, 'No relay is enabled') !== false,
+	'the mismatch shows with no relay too, and says there is none', $html);
+check(strpos($html, 'through your relay') === false && strpos($html, 'listener_decommission') === false,
+	'it does not say mail arrives through a relay, nor offer the uninstall the server would refuse', $html);
+check(strpos($html, 'value="listener_restore"') !== false && strpos($html, 'Reinstall local mail') !== false,
+	'its one button records that local mail is back', $html);
+$no_relay = array('relay_enabled' => false) + $good;
+check(count(mailbox_listener_guardrail_failures($no_relay)) > 0, 'the uninstall is indeed refused with no relay');
 
 $html = $render(array('setting' => 'active', 'listening' => true, 'helper_installed' => true,
 	'relay_enabled' => true, 'guardrail_failures' => array()));
@@ -185,8 +196,23 @@ check(trim($html) === '',
 
 $html = $render(array('setting' => 'active', 'listening' => true, 'helper_installed' => false,
 	'relay_enabled' => true, 'guardrail_failures' => array()));
-check(trim($html) === '',
-	'missing helper renders nothing at all');
+$needs_setup = function (string $html, string $own_action): bool {
+	return strpos($html, 'has to be set up for this first') !== false && strpos($html, 'run_mail_setup') !== false
+		&& strpos($html, $own_action) === false;
+};
+check(strpos($html, 'potential security risk') !== false && $needs_setup($html, 'listener_decommission'),
+	'helper missing: the uninstall offer keeps its sentence and has the mail setup button in place of its own', $html);
+$html = $render(array('setting' => 'decommissioned', 'listening' => true, 'helper_installed' => false,
+	'relay_enabled' => true, 'guardrail_failures' => array()));
+check(strpos($html, 'came back outside this page') !== false && $needs_setup($html, 'listener_decommission'),
+	'helper missing: so does the one for a listener that came back', $html);
+$html = $render(array('setting' => 'decommissioned', 'listening' => false, 'helper_installed' => false,
+	'relay_enabled' => false, 'guardrail_failures' => array()));
+check(strpos($html, 'nothing can deliver mail here') !== false && $needs_setup($html, 'listener_restore'),
+	'helper missing: and the reinstall offer', $html);
+$html = $render(array('setting' => 'active', 'listening' => true, 'helper_installed' => false,
+	'relay_enabled' => false, 'guardrail_failures' => array('No enabled relay fronts this deployment.')));
+check(trim($html) === '', 'helper missing and a guardrail failing: still nothing', $html);
 
 section('the state assembler reports the relay fact');
 
@@ -194,6 +220,7 @@ harness_set_setting_mem('mailbox_local_listener', 'decommissioned');
 $assembled = mailbox_listener_state();
 check(array_key_exists('relay_enabled', $assembled) && is_bool($assembled['relay_enabled']),
 	'mailbox_listener_state carries relay_enabled as a bool');
+check(is_bool($assembled['postfix_running'] ?? null), 'and whether Postfix runs, which the setup check\'s row looks at');
 check($assembled['relay_enabled'] === (MailboxRelay::active() !== null),
 	'relay_enabled tracks the active relay, not a re-derivation');
 harness_set_setting_mem('mailbox_local_listener', 'active');
@@ -290,10 +317,11 @@ section('helper runner');
 
 if (!is_file(mailbox_listener_helper_path())) {
 	$run = mailbox_listener_run('off');
-	check($run['ok'] === false && strpos($run['message'], 'provision_relay_main.sh') !== false,
-		'missing helper refuses and prescribes the bootstrap', $run['message']);
+	check($run['ok'] === false && strpos($run['message'], 'Run mail setup again') !== false
+			&& strpos($run['message'], 'sudo') === false,
+		'missing helper refuses and names the button', $run['message']);
 } else {
-	harness_skip('missing helper refuses and prescribes the bootstrap', 'helper installed on this box');
+	harness_skip('missing helper refuses and names the button', 'helper installed on this box');
 }
 
 harness_finish();

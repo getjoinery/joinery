@@ -8,11 +8,15 @@
  *   body              the text
  *   reply_to_message_id  the message being quoted, if any
  *   attachment_ids    ids from messenger_upload, attached to this message
+ *   after_message_id  the last message the caller has
  *
  * Returns the stored message in the same shape the poll uses, so the browser
  * appends it with the code path it already has rather than a second renderer.
+ * A caller that says which message it has last gets `messages` too: everything
+ * after that one, in order, the new message included.
  *
- * @version 1.0.1
+ * @version 1.1.0
+ * @changelog 1.1.0 - after_message_id: the answer carries what arrived before the caller's own message
  * @changelog 1.0.1 - opening a 1:1 and recording a federated send run under rule_checked_write()
  */
 
@@ -94,7 +98,10 @@ function messenger_send_logic(array $input): LogicResult {
 	return LogicResult::render(array(
 		'conversation_id' => (int)$conversation->key,
 		'message'         => $payload[0] ?? null,
-	));
+	) + (isset($input['after_message_id']) ? array(
+		'messages'        => Messenger::messagesPayload(Messenger::threadPage($conversation,
+			array('after_message_id' => (int)$input['after_message_id'], 'limit' => 100))['messages'], $user_id),
+	) : array()));
 }
 
 function messenger_send_logic_descriptor(): array {
@@ -108,6 +115,7 @@ function messenger_send_logic_descriptor(): array {
 			'to'                  => array('type' => 'int',    'required' => false, 'label' => 'Member to open a 1:1 with'),
 			'body'                => array('type' => 'string', 'required' => false, 'label' => 'Message'),
 			'reply_to_message_id' => array('type' => 'int',    'required' => false, 'label' => 'Message being quoted'),
+			'after_message_id'    => array('type' => 'int',    'required' => false, 'label' => 'Last message the caller has'),
 			'attachment_ids'      => array('type' => 'array',  'required' => false, 'label' => 'Uploaded attachment ids',
 				'items' => array('type' => 'int'), 'max_items' => 20),
 		),

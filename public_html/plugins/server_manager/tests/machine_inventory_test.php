@@ -125,7 +125,7 @@ check(MachineInventory::lists_account($acct(OperatorCloudAccount::METHOD_KEY, fa
 section('A machine written down');
 
 $m = new FleetHandMachine(NULL);
-$m->set('fhm_name', 'HarnessTest old box');
+$m->set('fhm_name', harness_fixture_name('old box'));
 $m->set('fhm_os', 'Ubuntu 20.04');
 $m->set('fhm_retire_by', '2026-12-31');
 $m->confirm(null);

@@ -17,6 +17,7 @@
  *
  * Included by overview.php with $page, $node and $base_url in scope.
  *
+ * @version 1.15 - its buttons sit side by side
  * @version 1.14 - the unlock's ceremony is a JSON block (no inline script)
  * @version 1.13 - a stored report missing newer fields reads with their defaults
  * @version 1.12 - the unlock page gets the X-Wing ciphertext only: no v1 ephemeral key
@@ -213,7 +214,7 @@ if (is_array($dre_enc) || $dre_row) {
 	if ($may_enrol && !DataRootEscrow::takes_new_enrolments()) {
 		echo '<p class="text-muted small mb-2">' . $dre_h(DataRootEscrow::NO_NEW_ENROLMENTS) . '</p>';
 	} elseif ($may_enrol && JobCommandBuilder::has_primitive($node, 'data_root_enrol')) {
-		echo '<form id="data_root_enrol_form" method="post" action="' . $base_url . '" class="d-inline">'
+		echo '<form id="data_root_enrol_form" method="post" action="' . $base_url . '" class="svm-inline-form">'
 			. '<input type="hidden" name="action" value="data_root_enrol">' . SmAdminCsrf::field()
 			. '<button type="submit" class="btn btn-sm btn-primary">Enrol with this management node</button></form> ';
 		echo '<span class="text-muted small ms-2">This management node then opens its data root at every boot.</span>';
@@ -261,13 +262,13 @@ if (is_array($dre_enc) || $dre_row) {
 	// A recovery key that may have been seen (D8): the volume key changes too.
 	if (is_array($dre_enc) && $dre_open && ($dre_enc['reencrypt'] ?? '') === ''
 			&& JobCommandBuilder::has_primitive($node, 'data_root_rekey')) {
-		echo '<form id="data_root_rekey_form" method="post" action="' . $base_url . '" class="mt-3 d-inline-block me-2">'
+		echo '<form id="data_root_rekey_form" method="post" action="' . $base_url . '" class="mt-3 svm-inline-block me-2">'
 			. '<input type="hidden" name="action" value="data_root_rekey">' . SmAdminCsrf::field()
 			. '<button type="button" class="btn btn-sm btn-outline-secondary" data-jy-confirm="Re-encrypt this data root under a new volume key? Do this when someone else could have seen the recovery key it was sealed to: from then on that key opens no copy of its disk. It runs in the background for hours; its escrow slot is made again with a new secret. One machine at a time." data-jy-submit="data_root_rekey_form">Re-encrypt under a new key&hellip;</button></form>';
 	}
 	if (is_array($dre_enc) && $dre_open && !in_array(($dre_enc['reencrypt'] ?? ''), array('decrypt', 'reencrypt'), true)
 			&& JobCommandBuilder::has_primitive($node, 'data_root_decrypt')) {
-		echo '<form id="data_root_decrypt_form" method="post" action="' . $base_url . '" class="mt-3 d-inline-block me-2">'
+		echo '<form id="data_root_decrypt_form" method="post" action="' . $base_url . '" class="mt-3 svm-inline-block me-2">'
 			. '<input type="hidden" name="action" value="data_root_decrypt">' . SmAdminCsrf::field()
 			. '<button type="button" class="btn btn-sm btn-outline-secondary" data-jy-confirm="Decrypt this data root, back to plain, online? It runs in the background for hours; its data is readable in a copy of its disk from then on." data-jy-submit="data_root_decrypt_form">Decrypt (undo)</button></form>';
 	}

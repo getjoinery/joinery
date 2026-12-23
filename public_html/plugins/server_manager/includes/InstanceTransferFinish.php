@@ -24,6 +24,8 @@
  * Nothing on the box changes and our agent stays (D2): the node carries on as
  * a bring-your-own-cloud node until its customer says otherwise.
  *
+ * @version 1.10 - a moved site's sending domain says verified only when it is: one still waiting for its buyer's
+ *                records was called verified, and nobody asked the provider again
  * @version 1.9 - let_go_node() answers for an unasked goodbye the machine said before it (plane:agent_left_unasked)
  * @version 1.8 - a moved site's AI credit carries on with its email and backups, or ends (specs/hosted_ai_credit.md)
  * @version 1.7 - the done email is send-once on the outbox; the note and alert marks are itx_done_acts
@@ -204,7 +206,8 @@ class InstanceTransferFinish {
 			return true;
 		}
 		self::link_node_services($provision, $node, (string)$row->get('itx_paid_until'),
-			'Moved from Managed on ' . gmdate('Y-m-d') . '.');
+			'Moved from Managed on ' . gmdate('Y-m-d') . '.', 0,
+			trim((string)$provision->get('cvp_mail_verified_time')) !== '');
 		// After the Services rows exist: AI credit carries on with them, or ends.
 		try {
 			HostedAiCredit::carry_or_end($provision, $node);
@@ -241,9 +244,10 @@ class InstanceTransferFinish {
 				$mail->set('svt_provider_subaccount_id', $subaccount);
 				$mail->set('svt_provider_user_id', trim((string)$provision->get('cvp_smtp2go_user_id')) ?: null);
 				$mail->set('svt_provider_domain', Smtp2GoLeg::sendingDomain($domain));
-				// A moved Managed site's domain was verified while hosted; a newly
-				// built one may still be waiting, and the services reconcile
-				// keeps asking the provider until it is.
+				// A domain whose buyer has not added its email records yet is
+				// still waiting, on a moved site as on a newly built one, and
+				// the services reconcile keeps asking the provider until it is
+				// verified.
 				$mail->set('svt_mail_state', $mail_verified ? ServiceTenant::MAIL_DOMAIN_VERIFIED : ServiceTenant::MAIL_DOMAIN_ADDED);
 				$records = $provision->get('cvp_mail_records');
 				$mail->set('svt_mail_records', is_string($records) ? $records : json_encode($records ?: array()));

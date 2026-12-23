@@ -36,7 +36,8 @@
  *
  * Run: php tests/run.php db --filter=messenger_federation
  *
- * @version 1.2
+ * @version 1.3
+ * @changelog 1.3 - A message crosses as it was typed, both ways
  * @changelog 1.2 - Sender-side ladder (S2-S4) and R1 local resolution
  * @changelog 1.1 - People picker contacts section
  */
@@ -158,6 +159,33 @@ $handler->ingest(chat_envelope($alice_address, (int)$bob->key),
 check(count(fed_bodies($conversation)) === 2, 'the thread grows rather than forking');
 
 // =====================================================================
+section('an open chat learns what became of a waiting message');
+
+if ($conversation) {
+	require_once(PathHelper::getIncludePath('plugins/messenger/logic/messenger_poll_logic.php'));
+	$session_before = $_SESSION ?? array();
+	$_SESSION = array('usr_user_id' => (int)$bob->key, 'loggedin' => true, 'permission' => 1);
+	$waiting = $conversation->add_message((int)$bob->key, 'are you there?');
+	$waiting = new Message((int)(is_object($waiting) ? $waiting->key : $waiting), TRUE);
+	$polled = function () use ($conversation, $waiting) {
+		$poll = messenger_poll_logic(array('conversation_id' => (int)$conversation->key, 'after_message_id' => (int)$waiting->key));
+		foreach ($poll->data['conversation']['updates'] ?? array() as $update) {
+			if ($update['id'] === (int)$waiting->key) { return $update['delivery_state'] ?? null; }
+		}
+		return 'not in the poll';
+	};
+	$seen = array();
+	foreach (array(Message::DELIVERY_QUEUED, Message::DELIVERY_FAILED, Message::DELIVERY_DELIVERED) as $state) {
+		$waiting->set('msg_delivery_state', $state);
+		$waiting->save();
+		$seen[] = $polled();
+	}
+	check($seen === array('queued', 'failed', 'delivered'), 'the poll re-states it as queued, failed and delivered', json_encode($seen));
+	$_SESSION = $session_before;
+	$waiting->permanent_delete();
+}
+
+// =====================================================================
 section('a conversation guid belongs to the peer who sent it');
 
 $impostor = 'mallory' . strtolower($suffix) . '@elsewhere.test';
@@ -264,6 +292,20 @@ $reply = $conversation->add_message((int)$bob->key, 'quoting',
 $reply_header = MessengerFederation::messageHeader($conversation, $reply);
 check($reply_header['reply_to_guid'] === (string)$bob_message->get('msg_guid'),
 	'a reply names its parent by the identity both sides share, not by a local row id');
+
+// =====================================================================
+section('a message crosses as it was typed, both ways');
+
+$typed = "is 2 < 3? <b>yes</b> & <script>no</script>";
+$out = new Message((int)$conversation->add_message((int)$bob->key, $typed)->key, TRUE);
+$parts = MessengerFederation::buildParts(MessengerFederation::messageHeader($conversation, $out), (string)$out->get('msg_body'));
+check($parts[1]['bytes'] === $typed && strpos($parts[1]['content_type'], 'text/plain') === 0, 'it leaves as plain text, whole',
+	json_encode($parts[1]));
+$in_guid = Conversation::mint_guid();
+$handler->ingest(chat_envelope($alice_address, (int)$bob->key),
+	chat_parts(array('type' => 'message', 'cnv_guid' => $cnv_guid, 'msg_guid' => $in_guid), $typed), true);
+$in = (new MultiMessage(array('guid' => $in_guid)))->first();
+check($in !== null && $in->get('msg_body') === $typed, 'and arrives the same', json_encode($in ? $in->get('msg_body') : null));
 
 // =====================================================================
 section('an unreachable address reads as unreachable, and offers email');

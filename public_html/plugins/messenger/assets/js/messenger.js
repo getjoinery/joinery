@@ -11,7 +11,8 @@
  * with a conversation open, slow on the list alone, paused while the tab is
  * hidden, and poked immediately after the member does something.
  *
- * @version 1.4.2
+ * @version 1.4.3
+ * @changelog 1.4.3 - A message that could not be delivered says so in words beside its mark; an open chat shows a waiting message arrive or fail; a chat opened by its address is kept up to date like one picked from the list; a send brings what arrived before it, and lands in the chat it was sent in
  * @changelog 1.4.2 - The last member leaving a protected group is asked before it is deleted
  * @changelog 1.4.1 - People picker heads the member's saved addresses 'From your contacts'
  * @changelog 1.4.0 - Call button: starts a call through the action the page names, sends its link here, opens it; web links in messages are clickable
@@ -288,7 +289,8 @@
 	// ---- The open thread ---------------------------------------------
 
 	function openConversation(id) {
-		if (id === state.openId) {
+		// Once its messages are here. One whose fetch failed is fetched again.
+		if (id === state.openId && state.threadReady) {
 			root.dataset.pane = 'thread';
 			return;
 		}
@@ -526,23 +528,7 @@
 		var meta = node('div', 'jy-chat-meta');
 		meta.appendChild(node('span', null, clockTime(message.time)));
 
-		// Ticks only where they mean something: a message that never leaves this
-		// site is delivered the moment it is stored, so a tick there would be
-		// decoration pretending to be information.
-		if (message.is_mine && message.delivery_state && message.delivery_state !== 'local') {
-			var tick = node('span', 'msgr-tick msgr-tick--' + message.delivery_state);
-			if (message.delivery_state === 'delivered') {
-				tick.innerHTML = ICONS.check;
-				tick.title = 'Delivered to the other site';
-			} else if (message.delivery_state === 'failed') {
-				tick.innerHTML = ICONS.warn;
-				tick.title = 'Could not be delivered to the other site';
-			} else {
-				tick.innerHTML = ICONS.clock;
-				tick.title = 'Waiting to reach the other site';
-			}
-			meta.appendChild(tick);
-		}
+		paintTick(meta, message);
 		if (!message.is_deleted) {
 			var actions = node('div', 'msgr-bubble-actions');
 			actions.appendChild(actionButton('React', ICONS.react, function () { openEmoji(message.id); }));
@@ -557,6 +543,36 @@
 		row.appendChild(stack);
 		paintReactions(row, message.reactions);
 		return row;
+	}
+
+	/**
+	 * Where a message that crosses to another site has got to, right after its
+	 * time. Drawn with the row, and again when the poll says it has changed.
+	 *
+	 * Only where it means something: a message that never leaves this site is
+	 * delivered the moment it is stored, so a tick there would be decoration
+	 * pretending to be information.
+	 */
+	function paintTick(meta, message) {
+		var old = meta.querySelector('.msgr-tick');
+		if (old) { old.remove(); }
+		if (!message.is_mine || !message.delivery_state || message.delivery_state === 'local') { return; }
+		var tick = node('span', 'msgr-tick msgr-tick--' + message.delivery_state);
+		if (message.delivery_state === 'delivered') {
+			tick.innerHTML = ICONS.check;
+			tick.title = 'Delivered to the other site';
+		} else if (message.delivery_state === 'failed') {
+			tick.innerHTML = ICONS.warn;
+			// Said in words: a phone has no hover. Where nothing may leave
+			// unsealed, email is not offered as the way round.
+			var conversation = conversationById(state.openId);
+			tick.appendChild(node('span', null, 'Not delivered to the other site.'
+				+ (conversation && !conversation.sealed_exits_only ? ' You can send an email instead.' : '')));
+		} else {
+			tick.innerHTML = ICONS.clock;
+			tick.title = 'Waiting to reach the other site';
+		}
+		meta.insertBefore(tick, meta.children[1] || null);
 	}
 
 	function actionButton(label, svg, onClick) {
@@ -611,6 +627,8 @@
 
 	/** Apply the poll's re-statement of the mutable parts of visible bubbles. */
 	function applyUpdates(updates) {
+		var stick = atBottom();
+		var repainted = false;
 		(updates || []).forEach(function (update) {
 			var row = state.rows[update.id];
 			if (!row) { return; }
@@ -622,7 +640,15 @@
 				if (actions) { actions.remove(); }
 			}
 			paintReactions(row, update.reactions);
+			var message = state.messages.find(function (m) { return m.id === update.id; });
+			var meta = row.querySelector('.jy-chat-meta');
+			if (message && meta && update.delivery_state && update.delivery_state !== message.delivery_state) {
+				message.delivery_state = update.delivery_state;
+				paintTick(meta, message);
+				repainted = true;
+			}
 		});
+		if (stick && repainted) { scrollToBottom(); }
 	}
 
 	function jumpTo(messageId) {
@@ -740,8 +766,15 @@
 		});
 	}
 
+	/** The box grows with its text, up to a point. */
+	function fitInput() {
+		el.input.style.height = 'auto';
+		el.input.style.height = Math.min(el.input.scrollHeight, 160) + 'px';
+	}
+
 	function send() {
-		var body = el.input.value.trim();
+		var typed = el.input.value;
+		var body = typed.trim();
 		if (!body && !state.pending.length) { return; }
 		if (!state.openId) { return; }
 
@@ -752,21 +785,30 @@
 			attachment_ids: state.pending.map(function (p) { return p.attachment_id; })
 		};
 		if (state.replyTo) { payload.reply_to_message_id = state.replyTo.id; }
+		// What arrived since the last poll comes back with the answer, because my
+		// own message moves the cursor past it. Until this chat's messages are here
+		// there is no cursor to name, and the poll brings mine after them.
+		if (state.threadReady) { payload.after_message_id = state.cursor; }
 
 		api('messenger_send', payload).then(function (data) {
-			el.input.value = '';
-			el.input.style.height = 'auto';
-			state.pending = [];
-			state.replyTo = null;
-			state.typingOut = false;
-			renderTray();
-			renderReplyBar();
-			if (data.message) {
-				addMessages([data.message]);
-				noteOwnMessageInList(data.message);
+			// Only what was sent leaves the box: the member may have typed on.
+			if (el.input.value.indexOf(typed) === 0) {
+				el.input.value = el.input.value.slice(typed.length);
+				fitInput();
 			}
-			scrollToBottom();
 			el.send.disabled = false;
+			// The answer belongs to the chat it was sent in, which may no longer
+			// be the one on screen.
+			if (state.openId === payload.conversation_id) {
+				state.pending = [];
+				state.replyTo = null;
+				state.typingOut = false;
+				renderTray();
+				renderReplyBar();
+				addMessages(data.messages);
+				if (data.message) { noteOwnMessageInList(data.message); }
+				scrollToBottom();
+			}
 			loop.poke();
 		}).catch(function (err) {
 			el.send.disabled = false;
@@ -1471,8 +1513,7 @@
 	});
 
 	el.input.addEventListener('input', function () {
-		this.style.height = 'auto';
-		this.style.height = Math.min(this.scrollHeight, 160) + 'px';
+		fitInput();
 		noteTyping();
 	});
 
@@ -1596,6 +1637,8 @@
 		markLocallyRead(state.openId);
 		renderList();
 		scrollToBottom();
+		// The page carried the first page of messages, so the poll may follow on.
+		state.threadReady = true;
 	}
 
 	loop.start();

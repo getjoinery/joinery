@@ -97,6 +97,8 @@
  * a working copy or restored blob of another format fails to open and is
  * rebuilt — the disposable-cache contract, so a shape change never needs a
  * migration, just one rebuild per owner on their next unlocked visit.
+ * @version 1.19 - hasBacklog(): a person with no mailbox left owes nothing
+ * @version 1.18 - enqueueMailbox(): the mail already in a mailbox enters the index of a person newly given access to it
  * @version 1.17 - search splits the query where the index tokenizer does: a word with an
  *   apostrophe or hyphen ("i'm") was a phrase the detail=none table refused; a refusal is logged
  * @version 1.16 - restoreFromBlob() lets a VaultLockedException through: a window that ended mid-open
@@ -384,27 +386,49 @@ class MailboxIndex {
 	public static function enqueueRefold(int $alias_id, int $message_id): void {
 		try {
 			foreach (InboundEmailMailboxGrant::user_ids_for_alias($alias_id) as $uid) {
-				$uid = intval($uid);
-				$multi = new MultiInboundMailboxSearchIndex(array('user_id' => $uid));
-				$multi->load();
-				if (!$multi->count()) {
-					continue; // no index yet — a first search rebuilds and folds this id
-				}
-				$bk = $multi->get(0);
-				$ids = json_decode((string)$bk->get('imi_refold_ids'), true);
-				if (!is_array($ids)) {
-					$ids = array();
-				}
-				$ids = array_map('intval', $ids);
-				if (!in_array($message_id, $ids, true)) {
-					$ids[] = $message_id;
-				}
-				$bk->set('imi_refold_ids', json_encode(array_values($ids)));
-				$bk->save();
+				self::enqueueFor(intval($uid), array($message_id));
 			}
 		} catch (\Throwable $e) {
 			error_log('MailboxIndex: refold enqueue failed for message ' . $message_id . ': ' . $e->getMessage());
 		}
+	}
+
+	/**
+	 * Queue every message a mailbox already holds, for one person who has just
+	 * been given access to it. The mark is one per person, over all their
+	 * mailboxes, so mail below it in a mailbox that joins later is never seen by
+	 * the id > mark main pass.
+	 *
+	 * The queue and not a lower mark: a fold under way, or a restore of the
+	 * persisted blob, would set the mark back up. Best-effort as enqueueRefold().
+	 */
+	public static function enqueueMailbox(int $user_id, int $alias_id): void {
+		try {
+			$stmt = DbConnector::get_instance()->get_db_link()->prepare(
+				"SELECT iem_inbound_email_message_id FROM iem_inbound_email_messages
+				 WHERE iem_iea_inbound_email_alias_id = ?
+				 AND iem_direction IS DISTINCT FROM 'draft'
+				 ORDER BY iem_inbound_email_message_id ASC");
+			$stmt->execute(array($alias_id));
+			self::enqueueFor($user_id, $stmt->fetchAll(PDO::FETCH_COLUMN));
+		} catch (\Throwable $e) {
+			error_log('MailboxIndex: refold enqueue failed for mailbox ' . $alias_id . ', user ' . $user_id . ': ' . $e->getMessage());
+		}
+	}
+
+	/** Add message ids to one person's refold queue, each once. */
+	private static function enqueueFor(int $user_id, array $message_ids): void {
+		if (!count($message_ids)) {
+			return;
+		}
+		$bk = (new MultiInboundMailboxSearchIndex(array('user_id' => $user_id)))->first();
+		if ($bk === null) {
+			return; // no index yet — a first search rebuilds and folds these ids
+		}
+		$ids = json_decode((string)$bk->get('imi_refold_ids'), true);
+		$ids = array_merge(is_array($ids) ? $ids : array(), $message_ids);
+		$bk->set('imi_refold_ids', json_encode(array_values(array_unique(array_map('intval', $ids)))));
+		$bk->save();
 	}
 
 	// ------------------------------------------------------------- internals
@@ -859,13 +883,15 @@ class MailboxIndex {
 			return false;
 		}
 		$bk = $multi->get(0);
-		$refold = json_decode((string)$bk->get('imi_refold_ids'), true);
-		if (is_array($refold) && count($refold)) {
-			return true;
-		}
+		// With no mailbox there is nothing to fold into: a queue left from one
+		// they had waits, and is worked off if they are given one again.
 		$alias_ids = InboundEmailMailboxGrant::alias_ids_for_user($user_id);
 		if (!count($alias_ids)) {
 			return false;
+		}
+		$refold = json_decode((string)$bk->get('imi_refold_ids'), true);
+		if (is_array($refold) && count($refold)) {
+			return true;
 		}
 		$in = implode(',', array_map('intval', $alias_ids));
 		$stmt = DbConnector::get_instance()->get_db_link()->prepare(
@@ -882,17 +908,18 @@ class MailboxIndex {
 	 * The fold() return value, computed from the data rather than from what
 	 * this call happened to do: complete means no rows above the mark and no
 	 * queued refolds, however the fold ended (deadline, lost lock race,
-	 * aborted write, or clean finish).
+	 * aborted write, or clean finish). As in hasBacklog(), a person with no
+	 * mailbox owes neither.
 	 */
 	private function foldStatus(int $user_id, int $folded): array {
 		$total = 0;
 		$remaining = 0;
 		$refolds = 0;
 		$bk = InboundMailboxSearchIndex::loadOrCreateForUser($user_id);
-		$refold = json_decode((string)$bk->get('imi_refold_ids'), true);
-		$refolds = is_array($refold) ? count($refold) : 0;
 		$alias_ids = InboundEmailMailboxGrant::alias_ids_for_user($user_id);
 		if (count($alias_ids)) {
+			$refold = json_decode((string)$bk->get('imi_refold_ids'), true);
+			$refolds = is_array($refold) ? count($refold) : 0;
 			$in = implode(',', array_map('intval', $alias_ids));
 			$db = DbConnector::get_instance()->get_db_link();
 			$stmt = $db->prepare(

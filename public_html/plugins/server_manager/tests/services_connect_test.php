@@ -18,12 +18,16 @@
  *     first key and moves the site's rows to the new one; both services get
  *     an unpaid row on first contact.
  *   - Disconnect releases every service the site holds and deactivates the key.
+ *   - It first cancels the subscription that pays for them: refused, nothing is
+ *     stopped; one that also pays for something the buyer keeps is not
+ *     cancelled, and both the question and the message say so.
  *   - The Connected sites page lists the account's sites with their services.
  *
  * Rows go to the test database and are deleted.
  *
  * Run: php tests/run.php --only=plugins/server_manager/tests/services_connect_test.php
  *
+ * @version 1.2 - Disconnect cancels the paying subscription, first
  * @version 1.1 - Disconnect cuts the key first
  */
 
@@ -127,7 +131,7 @@ check(count($sites) === 1 && $sites[0]['host'] === $host && $sites[0]['active'] 
 	&& isset($sites[0]['services']['mail'], $sites[0]['services']['shelf']), 'one site, active, with both services', json_encode($sites));
 JoineryServices::grant(ServiceTenant::forKey($second['key_id'], 'shelf'), '2030-01-01');
 $released = ServicesConnect::disconnect($owner->key, $host);
-check($released === 2, 'disconnect releases both rows');
+check($released['released'] === 2 && $released['bundle_words'] === '', 'disconnect releases both rows');
 $keys = $keys_of($owner->key);
 check($keys[$second['key_id']] === false, 'and deactivates the key');
 $rows = ServiceTenant::forHost($owner->key, $host);
@@ -164,6 +168,94 @@ $keys = $keys_of($owner->key);
 check($keys[$third['key_id']] === false, 'the key is deactivated although the mail close failed');
 check((string)ServiceTenant::forKey($third['key_id'], 'shelf')->get('svt_state') === 'released', 'backup storage row is released although mail came first and failed');
 check((string)ServiceTenant::forKey($third['key_id'], 'mail')->get('svt_state') === 'active', 'the mail row keeps its state for the next attempt');
+
+section('Disconnect cancels the subscription that pays for the services, before anything is stopped');
+$line_for = function (array $fields = array()) use (&$cleanup, $owner): OrderItem {
+	$order = new Order(NULL);
+	$order->set('ord_usr_user_id', $owner->key);
+	$order->save();
+	$cleanup[] = array('ord_orders', 'ord_order_id', (int)$order->key);
+	$line = new OrderItem(NULL);
+	foreach ($fields + array('odi_ord_order_id' => $order->key, 'odi_usr_user_id' => $owner->key, 'odi_pro_product_id' => 999999004,
+		'odi_price' => '4.99', 'odi_status' => OrderItem::STATUS_PAID, 'odi_is_subscription' => true,
+		'odi_subscription_status' => 'active') as $k => $v) { $line->set($k, $v); }
+	$line->save();
+	$cleanup[] = array('odi_order_items', 'odi_order_item_id', (int)$line->key);
+	return $line;
+};
+// A connected site whose two services one line pays for.
+$paid_site = function (string $name, OrderItem $line) use ($owner, $track_rows): array {
+	$name .= '-' . substr(md5(uniqid('', true)), 0, 6) . '.example.com';
+	$minted = ServicesConnect::mintKey($owner->key, $name);
+	harness_register_key_id($minted['key_id']);
+	$track_rows($owner->key);
+	foreach (ServiceTenant::forHost($owner->key, $name) as $row) {
+		$row->set('svt_state', 'active');
+		$row->set('svt_paid_until', '2030-01-01 23:59:59');
+		$row->set('svt_odi_order_item_id', (int)$line->key);
+		$row->save();
+	}
+	return array($name, $minted['key_id']);
+};
+$states = function (string $name) use ($owner): string {
+	$states = array_map(function ($r) { return (string)$r->get('svt_state'); }, ServiceTenant::forHost($owner->key, $name));
+	return implode(',', $states);
+};
+$cancelled = array();
+// The provider's stand-in: the subscription ends with its paid period.
+$cancel = function (OrderItem $line) use (&$cancelled) {
+	$cancelled[] = (int)$line->key;
+	$line->set('odi_subscription_cancel_at_period_end', true);
+	$line->save();
+};
+
+$line = $line_for();
+list($paid, $paid_key) = $paid_site('paid', $line);
+$why = '';
+try {
+	ServicesConnect::disconnect($owner->key, $paid, null, function () { throw new RuntimeException('harness: payment provider down'); });
+} catch (\Throwable $e) { $why = $e->getMessage(); }
+check(strpos($why, 'nothing was stopped') !== false && strpos($why, 'payment provider down') !== false, 'a refused cancel says so', $why);
+check($keys_of($owner->key)[$paid_key] === true && $states($paid) === 'active,active', 'and stops nothing: the key works, both services run', $states($paid));
+$words = ServicesConnect::bundleWords($owner->key, $paid);
+check(strpos($words, 'is cancelled and runs to the end of the period you have paid for') !== false, 'the question says it is cancelled', $words);
+$key_then = null;
+$done = ServicesConnect::disconnect($owner->key, $paid, null, function (OrderItem $l) use ($cancel, $keys_of, $owner, $paid_key, &$key_then) {
+	$key_then = $keys_of($owner->key)[$paid_key];
+	$cancel($l);
+});
+check($cancelled === array((int)$line->key) && $key_then === true, 'the line is cancelled, once, while the key still works', json_encode($cancelled));
+check($done['released'] === 2 && $done['bundle_words'] === $words && $keys_of($owner->key)[$paid_key] === false
+	&& $states($paid) === 'released,released', 'then the site is cut off, and the message says what the question said', json_encode($done));
+$cancelled = array();
+$ending = $line_for(array('odi_subscription_cancel_at_period_end' => true));
+list($ends) = $paid_site('ends', $ending);
+$done = ServicesConnect::disconnect($owner->key, $ends, null, $cancel);
+check($cancelled === array() && $done['bundle_words'] === '' && $states($ends) === 'released,released', 'one already ending is left as it is');
+
+section('A subscription that pays for something the buyer keeps is not cancelled');
+$sub = 'sub_harness_' . substr(md5(uniqid('', true)), 0, 10);
+list($one, $one_key) = $paid_site('one', $line_for(array('odi_stripe_subscription_id' => $sub)));
+list($two) = $paid_site('two', $line_for(array('odi_stripe_subscription_id' => $sub)));
+$done = ServicesConnect::disconnect($owner->key, $one, null, $cancel);
+check($cancelled === array() && $keys_of($owner->key)[$one_key] === false && $states($one) === 'released,released'
+	&& $states($two) === 'active,active', 'two sites on one subscription: the first is cut off, the second keeps its services', $states($two));
+check(strpos($done['bundle_words'], 'email and backups for ' . $two) !== false && strpos($done['bundle_words'], 'is not cancelled') !== false,
+	'and the message names the site it goes on paying for', $done['bundle_words']);
+$done = ServicesConnect::disconnect($owner->key, $two, null, $cancel);
+check(count($cancelled) === 1 && strpos($done['bundle_words'], 'is cancelled') !== false, 'the last of them cancels it', $done['bundle_words']);
+$cancelled = array();
+$sub .= 'b';
+list($beside) = $paid_site('beside', $line_for(array('odi_stripe_subscription_id' => $sub)));
+$hosting = $line_for(array('odi_stripe_subscription_id' => $sub));   // a hosted site bought in the same checkout
+ServicesConnect::disconnect($owner->key, $beside, null, $cancel);
+check($cancelled === array(), 'nor one that pays for a hosted site');
+list($again) = $paid_site('again', $line_for(array('odi_stripe_subscription_id' => $sub . 'c')));
+$ended = $line_for(array('odi_stripe_subscription_id' => $sub . 'c', 'odi_subscription_cancelled_time' => '2026-01-01 00:00:00',
+	'odi_subscription_status' => 'canceled'));
+$once = $line_for(array('odi_stripe_subscription_id' => $sub . 'c', 'odi_is_subscription' => false));
+ServicesConnect::disconnect($owner->key, $again, null, $cancel);
+check(count($cancelled) === 1, 'an ended line or a one-time purchase beside it does not keep it going');
 
 // ── The authorise page ──────────────────────────────────────────────────────
 section('the authorise page');
@@ -228,10 +320,30 @@ check(strpos((string)($res->data['problem'] ?? ''), 'token') !== false, 'a POST 
 section('the Connected sites page');
 $res = harness_call_logic('plugins/server_manager/logic/profile_services_logic.php', 'profile_services_logic', array(), 'GET');
 $hosts = array_map(function ($s) { return $s['host']; }, $res->data['sites']);
-sort($hosts);
-$expected = array($host2, $host, $host_b);
-sort($expected);
-check($hosts === $expected, 'all three sites are listed', json_encode($hosts));
+check(count(array_intersect($hosts, array($host2, $host, $host_b))) === 3, 'the sites are listed', json_encode($hosts));
+list($kept) = $paid_site('kept', $line_for(array('odi_subscription_cancel_at_period_end' => true)));
+list($asked) = $paid_site('asked', $line_for());
+$res = harness_call_logic('plugins/server_manager/logic/profile_services_logic.php', 'profile_services_logic', array(), 'GET');
+$words = array_column($res->data['sites'], 'bundle_words', 'host');
+check(($words[$kept] ?? null) === '' && strpos($words[$asked] ?? '', 'is cancelled') !== false,
+	'each says what Disconnect does to its subscription', json_encode($words));
+// Its backups are in a storage space, which has no owner for the model check to
+// read: a member's own Disconnect must still finish.
+$target = new BackupTarget(NULL);
+foreach (array('bkt_name' => 'harnesstest connect target', 'bkt_provider' => 's3', 'bkt_bucket' => 'harness', 'bkt_enabled' => true) as $k => $v) { $target->set($k, $v); }
+$target->save();
+$cleanup[] = array('bkt_backup_targets', 'bkt_backup_target_id', (int)$target->key);
+$space = new StorageSpace(NULL);
+foreach (array('sps_bkt_backup_target_id' => (int)$target->key, 'sps_base_key' => 'harness-connect/' . $kept . '/', 'sps_state' => 'active',
+	'sps_svt_service_tenant_id' => (int)array_values(array_filter(ServiceTenant::forHost($owner->key, $kept),
+		function ($r) { return (string)$r->get('svt_service') === 'shelf'; }))[0]->key) as $k => $v) { $space->set($k, $v); }
+$space->save();
+$cleanup[] = array('sps_storage_spaces', 'sps_storage_space_id', (int)$space->key);
+harness_call_logic('plugins/server_manager/logic/profile_services_logic.php', 'profile_services_logic',
+	array('action' => 'disconnect', 'host' => $kept), 'POST');
+$space = new StorageSpace((int)$space->key, TRUE);
+check($states($kept) === 'released,released' && !$space->is_active(), 'a member\'s Disconnect releases a site with stored backups whole',
+	$states($kept) . ' / ' . $space->get('sps_state'));
 $res = harness_call_logic('plugins/server_manager/logic/profile_services_logic.php', 'profile_services_logic',
 	array('action' => 'disconnect', 'host' => $host2), 'POST');
 check($res->redirect === '/profile/server_manager/services', 'Disconnect is a POST that redirects back');

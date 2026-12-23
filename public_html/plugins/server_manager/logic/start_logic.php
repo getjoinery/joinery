@@ -16,6 +16,7 @@
  * the configure page, which both handlers do by reading the session's return
  * slot that this page sets.
  *
+ * @version 1.4 - a sign-in form gone out of date says so, instead of calling a right password incorrect
  * @version 1.3 - a sign-in refused for an unconfirmed email or too many attempts says so, instead of calling a right
  *               password incorrect (specs/hosting_purchase_walkthrough_test.md, finding 59)
  * @version 1.2 - a remembered sign-in waiting on its second factor proves it, coming back to the configure page,
@@ -96,6 +97,9 @@ function start_logic_login_refusal(string $redirect): string {
 		$to = htmlspecialchars((string)($query['e'] ?? ''));
 		return 'Your password is right, but this email address has not been confirmed yet. We have just sent a new confirmation link to '
 			. ($to !== '' ? $to : 'your address') . '. Open it, then sign in here again; your site setup is saved.';
+	}
+	if ($reason === 'form_expired') {
+		return 'That sign-in form had gone out of date, so nothing was checked. Please sign in again.';
 	}
 	if ($reason === 'too_many_attempts') {
 		return 'Too many failed sign-in attempts. Please try again in 15 minutes, or '

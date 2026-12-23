@@ -235,8 +235,10 @@ check(!$handler->mayReport((int)$bad['post_id'], 0), 'a signed-out visitor may n
 $preview = $handler->preview((int)$bad['post_id']);
 check(($preview['excerpt'] ?? '') === 'Buy cheap things' && strpos($preview['url'] ?? '', '?post=' . $bad['post_id']) !== false, 'the queue gets a plain excerpt and a link into the topic');
 check(isset($handler->actions((int)$bad['post_id'])['delete']), 'and may remove it');
-list($report) = ContentReport::file('forum_post', (int)$bad['post_id'], $author, 'spam', null);
+list($report) = ContentReport::file('forum_post', (int)$bad['post_id'], $author, 'spam', "Sells\0 things");
 harness_register_model('ContentReport', (int)$report->key);
+$report->load();
+check($report->get('rpt_note') === 'Sells things', 'the note is kept whole, less a NUL in it', json_encode($report->get('rpt_note')));
 $message = $report->act('delete', $moderator);
 check(stripos($message, 'Removed') !== false, 'acting on the report removes the post', $message);
 check((new ForumPost((int)$bad['post_id'], TRUE))->get('fpo_delete_time') !== null, 'and the post is gone');

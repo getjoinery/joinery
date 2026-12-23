@@ -2,6 +2,7 @@
 /**
  * ManagedNode - A remote Joinery server or container managed by the management node.
  *
+ * @version 1.96 - mgn_backups_resumed_time: when backups of this node last became possible again
  * @version 1.95 - probe_joinery_version() is gone: the node's agent reports the release at every check-in
  * @version 1.94 - quiet_in_site_copy(): the dormant copy, a source switching over, the server left behind
  * @version 1.93 - agent_connection(): the agent's state in words, which is Not connected without a pairing however
@@ -337,6 +338,12 @@ class ManagedNode extends SystemBase {
 		// copies by it, never keeping fewer than the policy's keep_days minimum.
 		// Empty until a run reports it.
 		'mgn_backup_keep_days'          => array('type'=>'int4'),
+		// When this node's fleet backups last became possible again: switched
+		// back on, its recovery key proven, a node to back up once more
+		// (FleetBackupPolicy::is_eligible), or its backups service active. Its
+		// next run is waited for from here (NodeMonitorHealth). Set by save()
+		// and JoinedServers::backups_started().
+		'mgn_backups_resumed_time'      => array('type'=>'timestamp(6)'),
 		'mgn_backup_shelf_checked_time' => array('type'=>'timestamp(6)'),
 		'mgn_backup_shelf_newest_time'  => array('type'=>'timestamp(6)'),
 		// How much this node's backup storage holds, in bytes, as of that same check.
@@ -847,11 +854,34 @@ class ManagedNode extends SystemBase {
 					. "': that name marks the test suites' own nodes, which nothing watches and the tests delete.");
 			}
 		}
+		if ($this->key && !$this->backups_blocked() && $this->as_stored()->backups_blocked()) {
+			$this->set('mgn_backups_resumed_time', gmdate('Y-m-d H:i:s'));
+		}
 		// Every path that makes a node saves it, so the stamp lives here, not in prepare().
 		if (!$this->key) {
 			CloudAccounts::stamp_new($this, 'mgn_cloud_account');
 		}
 		return parent::save($debug);
+	}
+
+	/**
+	 * Whether no scheduled backup runs on this node, by its own row: not one
+	 * to back up, switched off, or known to have no proven recovery key. A key
+	 * state not known yet blocks nothing here, or a status report without it
+	 * would start the wait over.
+	 */
+	private function backups_blocked(): bool {
+		return !FleetBackupPolicy::is_eligible_by_row($this) || FleetBackupPolicy::stored_mode($this) === 'off'
+			|| in_array(RecoveryKeyFleet::node_state($this)['state'], array('missing', 'unproven'), true);
+	}
+
+	/** This row as it is stored: a copy with no set() of this request on it. */
+	private function as_stored(): self {
+		$was = clone $this;
+		foreach ($this->original as $column => $value) {
+			$was->data->$column = $value;
+		}
+		return $was;
 	}
 
 	/**

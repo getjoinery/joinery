@@ -76,7 +76,7 @@ if ($own !== '' && !file_exists($dir . '/joinery-core-' . $own . '.tar.gz')) {
 }
 // A node of this management node still runs 7.0.1: its copy would need it.
 $n = new ManagedNode(NULL);
-$n->set('mgn_name', 'HarnessTest URK ' . $tag);
+$n->set('mgn_name', harness_fixture_name('URK ' . $tag));
 $n->set('mgn_slug', 'harnessurk-' . $tag);
 $n->set('mgn_uptime_enabled', false);
 $n->set('mgn_host', '192.0.2.77');
@@ -104,15 +104,17 @@ foreach (array('7.0.5', '7.0.6') as $v) {
 	$keep($gz . 'SIGNED ARCHIVE ' . $v, $v);
 }
 file_put_contents($dir . '/joinery-core-7.0.9.tar.gz', 'PUBLISHED 7.0.9');
+// Never committed: anything else on this database would take the row for the newest release.
+$db = DbConnector::get_instance()->get_db_link();
+$db->beginTransaction();
 $pub = new Upgrade(NULL);
 $pub->set('upg_major_version', 7);
 $pub->set('upg_minor_version', 0);
 $pub->set('upg_patch_version', 9);
 $pub->set('upg_name', 'joinery-core-7.0.9.tar.gz');
 $pub->save();
-$pub->load();
-harness_register_row('upg_upgrades', 'upg_upgrade_id', $pub->key);
 $report = UpgradeRetention::prune_kept(1);
+$db->rollBack();
 $left = array_map(function ($f) { return basename($f); }, glob($dir . '/joinery-core-*.tar.gz'));
 check(!in_array('joinery-core-7.0.6.tar.gz', $left, true) && !in_array('joinery-core-7.0.5.tar.gz', $left, true),
 	'with the newest one published, the kept ones beyond it go', implode(' ', $left) . ' ' . json_encode($report));

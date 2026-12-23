@@ -4,6 +4,9 @@ require_once(__DIR__ . '/../../includes/PathHelper.php');
 /**
  * admin_themes_logic — the Themes page.
  *
+ * @version 1.8 - Permanently Delete is a root request, whose panel ?removal_request= shows again; the row of a
+ *                deleted theme goes as the page loads once its files are gone
+ * @version 1.7 - Sync names the page blocks it could not register (warning)
  * @version 1.6 - ?download=NAME sends the installed copy as a ZIP; an upload from a theme's own row must hold that theme
  * @version 1.5 - Activate registers a theme that is on disk and not yet registered, where it answered
  *                'not found in database' (home.demona.org, 2026-12-02)
@@ -30,6 +33,7 @@ function admin_themes_logic(array $input): LogicResult {
 
 	$theme_manager = ThemeManager::getInstance();
 	$message = '';
+	$warning = '';
 	$error = '';
 	// Set when an action was queued for the root actor rather than done here.
 	$root_request_id = '';
@@ -211,10 +215,12 @@ function admin_themes_logic(array $input): LogicResult {
 
 					case 'delete':
 						$theme_name = $input['theme_name'];
-						// Use ThemeManager::deleteTheme() which handles files AND database record
-						// It also enforces system theme protection and active theme checks
-						$theme_manager->deleteTheme($theme_name);
-						$message = "Theme '$theme_name' has been completely removed (files and database record).";
+						// deleteTheme() refuses a system theme, the active theme and the
+						// applied look; the files are root's to remove, by request.
+						$root_request_id = $theme_manager->deleteTheme($theme_name, (int)$session->get_user_id());
+						$message = $root_request_id === ''
+							? "Theme '$theme_name' is deleted. Its files were already gone."
+							: "Theme '$theme_name' is being deleted. The host removes its files within a few minutes.";
 						break;
 
 					case 'sync_filesystem':
@@ -241,7 +247,16 @@ function admin_themes_logic(array $input): LogicResult {
 							}
 						}
 
-						if (empty($parts)) {
+						$refused = $result['components']['failed'] ?? array();
+						if ($refused) {
+							$warning = 'Not registered: ' . implode('; ', array_map(function ($key) use ($refused) {
+								return $key . ' (' . $refused[$key] . ')';
+							}, array_keys($refused)));
+						}
+
+						if (empty($parts) && $refused) {
+							$message = 'Sync finished.';
+						} elseif (empty($parts)) {
 							$message = 'Sync complete. Everything is up to date.';
 						} else {
 							$message = 'Sync complete: ' . implode(', ', $parts) . '.';
@@ -252,6 +267,24 @@ function admin_themes_logic(array $input): LogicResult {
 		} catch (Exception $e) {
 			$error = $e->getMessage();
 		}
+	}
+
+	// The transcript link of a theme being deleted comes back here with its
+	// request's id. Only that kind is shown from the URL.
+	if ($root_request_id === '' && !empty($input['removal_request'])) {
+		$status = RootRequest::status((string)$input['removal_request']);
+		if ($status['kind'] === 'remove_theme') {
+			$root_request_id = $status['id'];
+		}
+	}
+
+	// The row of a deleted theme whose files root has removed since.
+	try {
+		SystemBase::server_initiated_write(function () use ($theme_manager) {
+			$theme_manager->dropRemoved();
+		});
+	} catch (Throwable $e) {
+		error_log('admin_themes_logic: a deleted theme\'s row could not be removed: ' . $e->getMessage());
 	}
 
 	// Load current themes (filesystem + database merge)
@@ -293,6 +326,7 @@ function admin_themes_logic(array $input): LogicResult {
 
 	return LogicResult::render(array(
 		'message' => $message,
+		'warning' => $warning,
 		'error' => $error,
 		'themes' => $themes,
 		'replace_panel' => $replace_panel,

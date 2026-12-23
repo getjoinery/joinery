@@ -435,7 +435,12 @@ function _cart_charge_verify_return($settings) {
 
 		if ($is_subscription) {
 			// A subscription is paid only once PayPal confirms it.
-			$payment = $paypal->subDetails($paypal_id);
+			try {
+				$payment = $paypal->subDetails($paypal_id);
+			} catch (PaypalHelperException $e) {
+				error_log('cart_charge: ' . $e->getMessage());
+				$payment = null;
+			}
 			if (!$payment || !in_array($payment['status'] ?? '', ['ACTIVE', 'APPROVED'])) {
 				return _checkout_error('PayPal subscription could not be verified. Please try again.');
 			}
@@ -487,6 +492,7 @@ function _cart_charge_verify_return($settings) {
 				'ord_raw_response'    => json_encode($payment),
 			),
 			'paypal_subscription_id' => $is_subscription ? $paypal_id : null,
+			'paypal_subscription_state' => $is_subscription ? PaypalHelper::line_state($payment) : null,
 		);
 
 		// What PayPal took must be what the record asks: it is whatever the
@@ -552,6 +558,7 @@ function _cart_charge_stripe_checkout_return($stripe_session, callable $unmatche
 			'ord_payment_method'           => 'stripe_checkout',
 		),
 		'stripe_subscription_id' => $stripe_session->subscription ?? null,
+		'stripe_customer'        => $stripe_session->customer ?? null,
 	);
 }
 
@@ -981,6 +988,9 @@ require_once(PathHelper::getIncludePath('includes/LogicResult.php'));
 	if(($settings->get_setting('checkout_type') == 'stripe_regular' || $settings->get_setting('checkout_type') == 'stripe_checkout')
 			&& ($charge_total > 0 || $cart->get_num_recurring() > 0)){
 		$stripe_helper = _cart_charge_gateway('StripeHelper');
+		if(!empty($return['stripe_customer'])){
+			$stripe_helper->record_checkout_customer($billing_user, $return['stripe_customer']);
+		}
 		$stripe_customer_id = $stripe_helper->get_or_create_stripe_customer($billing_user);
 	}
 
@@ -1062,18 +1072,20 @@ require_once(PathHelper::getIncludePath('includes/LogicResult.php'));
 	//Fulfillment availability, pre-charge: anything with a finite supply gets to
 	//refuse while the purchase can still be declined for free. fulfill() runs
 	//only after payment succeeds, so a refusal there would mean the buyer has
-	//already been charged for something that cannot be delivered.
+	//already been charged for something that cannot be delivered. What the cart
+	//takes of a limited supply (an event's places) is held from here until its
+	//lines are written, so another buyer paying now does not take it too
+	//(LimitedSupply); every way out of this function lets it go.
 	//
 	//Asked only while declining IS free. On a gateway's return (a hosted Stripe
 	//Checkout session, a captured PayPal order or subscription) the buyer has
 	//already paid; a refusal here would send them back to /checkout with an
 	//error and leave a paid order with no items and nobody told. The checkout
 	//page asked before it offered that payment; a line that went bad in
-	//between is fulfill()'s to report.
-	require_once(PathHelper::getIncludePath('plugins/store/includes/FulfillmentRegistry.php'));
+	//between is fulfill()'s to report ('problem').
 	$money_moved = ($return !== null || $resuming_card);
 	if(!$money_moved){
-		$unavailable = FulfillmentRegistry::cartRefusal($cart);
+		$unavailable = LimitedSupply::hold($cart);
 		if($unavailable !== null){
 			return _checkout_error($unavailable);
 		}
@@ -1284,6 +1296,13 @@ require_once(PathHelper::getIncludePath('includes/LogicResult.php'));
 				if(!in_array($card_intent->status, array('requires_capture', 'succeeded'), true)){
 					return $payment_refused(StripeHelper::card_payment_refusal($card_intent));
 				}
+				// Back from the bank. Nothing was held while the buyer was there,
+				// and nothing is charged until the capture (or a subscription) below:
+				// asked again, while declining is still free.
+				if($resuming_card && !$stripe_subscriptions && $card_intent->status === 'requires_capture'
+					&& ($unavailable = LimitedSupply::hold($cart)) !== null){
+					return $payment_refused($unavailable, false);
+				}
 			}
 
 			// 2. The subscription.
@@ -1357,10 +1376,11 @@ require_once(PathHelper::getIncludePath('includes/LogicResult.php'));
 	// All wrapped in an inner try/catch. On exception: log to ord_error, notify
 	// ops, render the success page anyway. Order is already PAID (Phase 2)
 	// before we enter this block, so a partial failure leaves the customer with
-	// a confirmed payment and the operator with a worklist via /admin/admin_orders.
+	// a confirmed payment and the operator with a worklist via /plugins/store/admin/admin_orders.
 	// =========================================================================
 	$r1_already_sent = false;
 	$confirmation_surveys = array();
+	$problems = array();   // sentences for the operator about what was delivered
 
 	$send_r1_r2_r3 = function() use (&$line_summaries, &$applied_coupon_codes, &$billing_user, &$order, &$currency_symbol) {
 		$applied_coupon_codes_list = array_keys($applied_coupon_codes);
@@ -1561,6 +1581,14 @@ require_once(PathHelper::getIncludePath('includes/LogicResult.php'));
 					$order_item->set('odi_status', OrderItem::STATUS_PAID);
 					$order_item->set('odi_paypal_subscription_id', $return['paypal_subscription_id']);
 					$order_item->set('odi_payment_source', 'paypal');
+					$order_item->set('odi_subscription_status', $return['paypal_subscription_state']);
+					$order_item->save();
+				}
+				if($order_item->is_free_subscription()){
+					//BOUGHT FOR NOTHING (a coupon took the whole price) and made at no
+					//payment provider: nothing will ever report on it, so it is paid
+					//and active from here, until it is cancelled.
+					$order_item->set('odi_status', OrderItem::STATUS_PAID);
 					$order_item->set('odi_subscription_status', 'active');
 					$order_item->save();
 				}
@@ -1590,13 +1618,16 @@ require_once(PathHelper::getIncludePath('includes/LogicResult.php'));
 					if(!empty($fulfillment_result['confirmation_survey'])){
 						$confirmation_surveys[] = $fulfillment_result['confirmation_survey'];
 					}
+					if(!empty($fulfillment_result['problem'])){
+						$problems[] = $fulfillment_result['problem'];
+					}
 				}
 				else{
 					//A product declares a fulfillment provider but its key resolves
 					//to nothing (plugin deactivated, typo, not yet registered). That
 					//is an error, not an ungated product: the buyer paid but nothing
 					//was granted. Complete the charge, but log it and stamp ord_error
-					//so it surfaces in /admin/admin_orders for manual follow-up.
+					//so it surfaces in /plugins/store/admin/admin_orders for manual follow-up.
 					$fulfillment_error = 'Unregistered fulfillment provider "'
 						. $product->get('pro_fulfillment_provider')
 						. '" on product #' . $product->key . ' — purchase completed without fulfillment.';
@@ -1676,6 +1707,24 @@ require_once(PathHelper::getIncludePath('includes/LogicResult.php'));
 			}
 		}
 
+		//The lines are written: what they took is counted as sold from here.
+		LimitedSupply::release();
+
+		//Delivered, but somebody has to look at it: an event or a product sold
+		//past its limit, by a payment made after the last one was asked about.
+		//The buyer has paid and keeps it. One report for the order.
+		$problems = array_merge($problems, $cart->sold_past_limit());
+		if($problems){
+			//After what a line without its provider wrote there, which has no email.
+			$order->set('ord_error', mb_substr(trim($order->get('ord_error') . ' ' . implode(' ', $problems)), 0, 250));
+			$order->save();
+			_cart_charge_alert_operator('Order #' . $order->key . ' needs a look',
+				implode("\n", $problems) . "\n\n"
+				. 'Order #' . $order->key . ' is paid, and ' . $billing_user->get('usr_email') . " keeps what was bought.\n\n"
+				. 'Nothing was refunded. If it cannot stand, refund the order at /plugins/store/admin/admin_order?ord_order_id=' . $order->key
+				. ' and tell the buyer.');
+		}
+
 		// =========================================================================
 		// BUILD AND SEND RECEIPT EMAILS (between passes — receipts reference
 		// fully-persisted pass-1 data; pass-2 plugin failures cannot strand them).
@@ -1745,8 +1794,7 @@ require_once(PathHelper::getIncludePath('includes/LogicResult.php'));
 			//Refresh cached remaining-count for capacity-limited products.
 			if($product->get('pro_max_purchase_count') > 0){
 				try {
-					$remaining = $product->get('pro_max_purchase_count') - $product->get_number_purchased();
-					$product->set('pro_num_remaining_calc', $remaining);
+					$product->set('pro_num_remaining_calc', $product->number_left());
 					$product->save();
 				}
 				catch (Exception $e) {
@@ -1856,7 +1904,8 @@ require_once(PathHelper::getIncludePath('includes/LogicResult.php'));
 			"Billing user: ".$billing_user->get('usr_email')."\n".
 			"Error: ".$post_charge_e->getMessage()."\n".
 			"Location: ".$post_charge_e->getFile().":".$post_charge_e->getLine()."\n\n".
-			"Order is PAID; manual fix-up via /admin/admin_orders.");
+			($problems ? implode("\n", $problems)."\n\n" : "").
+			"Order is PAID; manual fix-up via /plugins/store/admin/admin_orders.");
 	}
 
 	// Always run — order is PAID (Phase 2), errors recorded on ord_error for
@@ -1899,6 +1948,8 @@ require_once(PathHelper::getIncludePath('includes/LogicResult.php'));
 	}
 	$support_email = $settings->get_setting('defaultemail');
 	return _checkout_error("Something went wrong processing your order. Please try again" . ($support_email ? " or contact us at $support_email" : "") . ".");
+  } finally {
+	LimitedSupply::release();
   }
 }
 

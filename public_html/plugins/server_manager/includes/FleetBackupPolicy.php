@@ -13,6 +13,16 @@
  * on that site's schedule, under its own key, and are not this management node's
  * to schedule, count or alarm about.
  *
+ * @version 1.17 - only digits are a number of days: "-1" or ".5" is the shipped default, not 0
+ * @version 1.16 - a number of days or minutes that is blank or a word is the shipped default (whole()), in the fleet
+ *                 settings, a node's saved schedule and the form that saves it; it read as 0 days: a floor of one day,
+ *                 no fresh full by age, no verification
+ * @version 1.15 - busy_text() names the next try only when is_due() will make it: not on a weekly node's other days, nor
+ *                 past midnight
+ * @version 1.14 - a run that found its machine busy with another backup or a verification is tried again in the same
+ *                slot, every half hour for half a day (busy_retry()); it lost the night
+ * @version 1.13 - is_eligible_by_row(): the part of is_eligible() a node's own row answers; next_run_text() names the day
+ *                of a weekly run
  * @version 1.12 - task_state(): whether the Fleet Backups task that sends the runs is on, paused or off here
  * @version 1.11 - a server its owner added is backed up only while the bundle pays for its site (not_included())
  * @version 1.10 - a failed run in the slot is tried once more an hour after it finished (is_due's earlier_job)
@@ -143,13 +153,17 @@ class FleetBackupPolicy {
 
 	/** The rule eligible_nodes() applies to one node: the one place it is written. */
 	public static function is_eligible($node): bool {
+		return self::is_eligible_by_row($node) && !self::not_included($node);
+	}
+
+	/** is_eligible() without the backups service its site may need: what the node's own row answers. */
+	public static function is_eligible_by_row($node): bool {
 		return (bool)$node->get('mgn_enabled')
 			&& trim((string)$node->get('mgn_delete_time')) === ''
 			&& (bool)$node->get('mgn_web_root')
 			&& !$node->get('mgn_skip_joinery_checks')
 			&& $node->is_operational()
-			&& $node->agent_moved_away() === null
-			&& !self::not_included($node);
+			&& $node->agent_moved_away() === null;
 	}
 
 	/**
@@ -194,12 +208,12 @@ class FleetBackupPolicy {
 			'frequency'          => ($schedule === 'daily') ? 'daily' : 'weekly',
 			'day_of_week'        => ($schedule === 'daily') ? 0 : (int)$schedule,
 			'window_start'       => (string)($input['policy_window_start'] ?? self::DEFAULTS['window_start']),
-			'window_minutes'     => (int)($input['policy_window_minutes'] ?? self::DEFAULTS['window_minutes']),
+			'window_minutes'     => $input['policy_window_minutes'] ?? null,
 			'mode'               => (string)($input['policy_mode'] ?? self::DEFAULTS['mode']),
 			'type'               => self::DEFAULTS['type'],
-			'keep_days'          => (int)($input['policy_keep_days'] ?? self::DEFAULTS['keep_days']),
-			'full_interval_days' => (int)($input['policy_full_interval_days'] ?? self::DEFAULTS['full_interval_days']),
-			'verify_every_days'  => (int)($input['policy_verify_every_days'] ?? self::DEFAULTS['verify_every_days']),
+			'keep_days'          => $input['policy_keep_days'] ?? null,
+			'full_interval_days' => $input['policy_full_interval_days'] ?? null,
+			'verify_every_days'  => $input['policy_verify_every_days'] ?? null,
 		));
 	}
 
@@ -284,16 +298,26 @@ class FleetBackupPolicy {
 		return '';
 	}
 
+	/**
+	 * A policy field that is a whole number. 0 is a choice someone typed; a
+	 * blank, or one that is not a number, is the shipped default. Read as 0,
+	 * the floor under a site's window would be a day, and full backups by age
+	 * and verification would stop, with nobody having asked for either.
+	 */
+	private static function whole(array $p, string $field): int {
+		return LibraryFunctions::whole_number($p[$field] ?? '', (int)self::DEFAULTS[$field]);
+	}
+
 	private static function normalize(array $p): array {
 		$p['enabled']  = !in_array((string)$p['enabled'], array('', '0', 'false', 'off'), true);
 		$p['frequency'] = ((string)$p['frequency'] === 'weekly') ? 'weekly' : 'daily';
 		$p['mode']      = ((string)$p['mode'] === 'full') ? 'full' : 'chain';
 		$p['type']      = ((string)$p['type'] === 'database') ? 'database' : 'project';
-		$p['keep_days'] = max(1, (int)$p['keep_days']);
-		$p['full_interval_days'] = max(0, (int)$p['full_interval_days']);
-		$p['verify_every_days']  = max(0, (int)($p['verify_every_days'] ?? self::DEFAULTS['verify_every_days']));
+		$p['keep_days'] = max(1, self::whole($p, 'keep_days'));
+		$p['full_interval_days'] = max(0, self::whole($p, 'full_interval_days'));
+		$p['verify_every_days']  = max(0, self::whole($p, 'verify_every_days'));
 		$p['day_of_week'] = max(0, min(6, (int)$p['day_of_week']));
-		$p['window_minutes'] = max(1, (int)$p['window_minutes']);
+		$p['window_minutes'] = max(1, self::whole($p, 'window_minutes'));
 		if (!preg_match('/^([01]\d|2[0-3]):([0-5]\d)$/', (string)$p['window_start'])) {
 			$p['window_start'] = self::DEFAULTS['window_start'];
 		}
@@ -326,6 +350,14 @@ class FleetBackupPolicy {
 		return sprintf('%02d:%02d UTC', intdiv($minute, 60), $minute % 60);
 	}
 
+	/** When the next run is, in a sentence: '03:12 UTC', or 'Sunday at 03:12 UTC' on a weekly schedule. */
+	public static function next_run_text(array $policy, string $slug): string {
+		$time = self::slot_time($policy, $slug);
+		return $policy['frequency'] === 'weekly'
+			? array('Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday')[(int)$policy['day_of_week'] % 7] . ' at ' . $time
+			: $time;
+	}
+
 	/**
 	 * Whether this node is due, given its last run.
 	 *
@@ -340,7 +372,12 @@ class FleetBackupPolicy {
 	 * again later" outlasts the upload's own retries now and then, and without
 	 * this one blip costs the node a whole day of backups. The second attempt is
 	 * the last until the next slot ($earlier_job is the run before $last_job,
-	 * which says whether $last_job was already the retry).
+	 * runs that never started left out: attempt_before(); it says whether
+	 * $last_job was already the retry).
+	 *
+	 * And a run that never started, its machine busy with another backup or a
+	 * verification, is no attempt: it is tried again every BUSY_RETRY_SECONDS,
+	 * until BUSY_RETRY_FOR_SECONDS after the slot (busy_retry()).
 	 *
 	 * @param string $now UTC 'Y-m-d H:i:s'
 	 */
@@ -375,6 +412,10 @@ class FleetBackupPolicy {
 	 * slot, and finished long enough ago to try once more (is_due).
 	 */
 	private static function is_retry_due($last_job, $earlier_job, int $slot_ts, int $now_ts): bool {
+		if (self::was_busy($last_job)) {
+			$again = self::busy_retry($last_job, $earlier_job, $slot_ts);
+			return $again !== null && $now_ts >= $again;
+		}
 		if ((string)$last_job->get('mjb_status') !== 'failed') {
 			return false;
 		}
@@ -384,12 +425,87 @@ class FleetBackupPolicy {
 				return false;   // the failed run was already the retry
 			}
 		}
-		$done = (string)$last_job->get('mjb_completed_time');
-		$done_ts = $done !== '' ? strtotime($done . ' UTC') : false;
-		if ($done_ts === false) {
-			$done_ts = strtotime(((string)$last_job->get('mjb_create_time')) . ' UTC');
-		}
+		$done_ts = self::ended_at($last_job);
 		return $done_ts !== false && $now_ts - $done_ts >= self::RETRY_AFTER_SECONDS;
+	}
+
+	/** When a run ended, or was sent when it never said, as a timestamp; false when neither is known. */
+	private static function ended_at($job) {
+		$done = (string)$job->get('mjb_completed_time');
+		$done_ts = $done !== '' ? strtotime($done . ' UTC') : false;
+		return $done_ts !== false ? $done_ts : strtotime(((string)$job->get('mjb_create_time')) . ' UTC');
+	}
+
+	/** Seconds between tries of a run whose machine was busy: a verification can hold it for hours. */
+	const BUSY_RETRY_SECONDS = 1800;
+
+	/** How long after the slot a busy machine is still tried; after that the next slot is waited for. */
+	const BUSY_RETRY_FOR_SECONDS = 43200;
+
+	/** Whether a run never started because its machine was busy with another backup or a verification. */
+	public static function was_busy($job): bool {
+		if (!$job || (string)$job->get('mjb_status') !== 'completed') {
+			return false;
+		}
+		$result = $job->get('mjb_result');
+		if (is_string($result)) { $result = json_decode($result, true); }
+		return is_array($result) && !empty($result['busy']);
+	}
+
+	/**
+	 * When a run whose machine was busy is tried again, as a timestamp, or
+	 * null when the next slot is waited for: a run since the slot
+	 * ($earlier_job, attempt_before()) that did not fail has satisfied it.
+	 */
+	private static function busy_retry($last_job, $earlier_job, int $slot_ts): ?int {
+		$done_ts = self::ended_at($last_job);
+		if ($done_ts === false) {
+			return null;
+		}
+		if ($earlier_job && (string)$earlier_job->get('mjb_status') !== 'failed') {
+			$earlier = strtotime(((string)$earlier_job->get('mjb_create_time')) . ' UTC');
+			if ($earlier !== false && $earlier >= $slot_ts) {
+				return null;
+			}
+		}
+		$again = $done_ts + self::BUSY_RETRY_SECONDS;
+		return $again - $slot_ts <= self::BUSY_RETRY_FOR_SECONDS ? $again : null;
+	}
+
+	/**
+	 * Why a node's backup has not started and when it is tried again, or ''
+	 * when none waits: its newest run found the machine busy, in today's slot,
+	 * and is_due() sends it again at that time. $earlier_job as in is_due().
+	 */
+	public static function busy_text(array $policy, string $slug, $last_job, string $now, $earlier_job = null): string {
+		$now_ts = strtotime($now . ' UTC');
+		if (empty($policy['enabled']) || $now_ts === false || !self::was_busy($last_job)) {
+			return '';
+		}
+		$slot_ts = strtotime(gmdate('Y-m-d', $now_ts) . ' UTC') + (self::slot_minute($policy, $slug) * 60);
+		$started = strtotime(((string)$last_job->get('mjb_create_time')) . ' UTC');
+		$again = self::busy_retry($last_job, $earlier_job, $slot_ts);
+		if ($started === false || $started < $slot_ts || $again === null
+				|| !self::is_due($policy, $slug, $last_job, gmdate('Y-m-d H:i:s', $again), $earlier_job)) {
+			return '';
+		}
+		return 'another backup or a verification was running on its machine; tried again at ' . gmdate('H:i', $again) . ' UTC';
+	}
+
+	/** busy_text() for a node, from its own runs, for its pages. */
+	public static function busy_text_for($node, array $policy): string {
+		$latest = ManagementJob::latestForNode((int)$node->key, 'backup_run');
+		return self::was_busy($latest)
+			? self::busy_text($policy, (string)$node->get('mgn_slug'), $latest, gmdate('Y-m-d H:i:s'), self::attempt_before($latest))
+			: '';
+	}
+
+	/** The newest run of a node before this one that did start, or null: one that found its machine busy was no attempt. */
+	public static function attempt_before($job) {
+		do {
+			$job = ManagementJob::latestForNode((int)$job->get('mjb_mgn_managed_node_id'), 'backup_run', (int)$job->key);
+		} while ($job && self::was_busy($job));
+		return $job;
 	}
 
 	/**

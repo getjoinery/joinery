@@ -20,6 +20,7 @@
  *   typing            true while the caller is composing, false when they stop
  *   mark_read         mark the open conversation read (the tab is focused)
  *
+ * @version 1.0.2 - the re-stated stretch carries each message's delivery state
  * @version 1.0.1 - comments: the window lives in RamStore, not APCu (strategy/object_free_window_store.md WP4)
  * @version 1.0.0
  */
@@ -107,9 +108,10 @@ function messenger_poll_logic(array $input): LogicResult {
 }
 
 /**
- * Reaction and tombstone state for the bubbles a reader is plausibly looking at.
+ * Reaction, tombstone and delivery state for the bubbles a reader is plausibly looking at.
  *
- * A reaction or a delete changes a message that is already on screen, so the
+ * A reaction, a delete or a message to another site arriving or failing
+ * changes a message that is already on screen, so the
  * cursor — which only ever moves forward — would never carry it. Rather than
  * asking the browser to enumerate what it is displaying, the poll re-states the
  * mutable parts of the most recent stretch of the thread. Bounded by
@@ -135,6 +137,7 @@ function messenger_poll_recent_updates(Conversation $conversation, int $user_id)
 			'id'         => $id,
 			'is_deleted' => (bool)$message->get('msg_delete_time'),
 			'reactions'  => $reactions[$id] ?? array(),
+			'delivery_state' => $message->get('msg_delivery_state') ?: 'local',
 		);
 	}
 	return $out;

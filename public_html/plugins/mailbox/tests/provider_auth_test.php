@@ -26,6 +26,7 @@
  *
  * Run: php plugins/mailbox/tests/provider_auth_test.php
  *
+ * @version 1.2 - SES names every recipient of a notification
  * @version 1.1
  */
 
@@ -158,8 +159,11 @@ class ProviderAuthTest {
 		$this->eq('fail', $auth['dmarc'], 'dmarc=fail (SES reports DMARC)');
 		$this->eq('ses', $auth['source'], 'source=ses');
 
-		$rcpt = $this->callStatic('SesProvider', 'extractRecipient', [$ses]);
-		$this->eq('user@dom.com', $rcpt, 'recipient from receipt.recipients[0]');
+		$rcpt = $this->callStatic('SesProvider', 'extractRecipients', [$ses]);
+		$this->eq(['user@dom.com'], $rcpt, 'recipient from receipt.recipients');
+		$ses['receipt']['recipients'] = ['User@Dom.com', 'second@dom.com', ' user@dom.com', '', ['x']];
+		$rcpt = $this->callStatic('SesProvider', 'extractRecipients', [$ses]);
+		$this->eq(['user@dom.com', 'second@dom.com'], $rcpt, 'every recipient is named, each once');
 
 		$mime = $this->callStatic('SesProvider', 'extractRawMime', [$ses]);
 		$this->ok(strpos($mime, 'Subject: hi') !== false, 'raw mime taken from content as-is');

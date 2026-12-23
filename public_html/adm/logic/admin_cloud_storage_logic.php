@@ -13,6 +13,7 @@
  * carries them across. Offload itself runs through one platform task
  * (CloudOffloadRun).
  *
+ * @version 4.3 - every action is a POST only: a link to this page changes nothing
  * @version 4.2 - Retry is a POST only, and the blob's write level is asked before the SQL update
  * @version 4.1 - an older store's key is replaced from its own row (edit_store): it still serves its files
  * @version 4.0 - the file store is a target row (specs/storage_targets.md WP6): save and edit go through
@@ -61,7 +62,8 @@ function admin_cloud_storage_logic(array $input): LogicResult {
 		return ($target->key && !$target->get('bkt_delete_time') && $target->is_file_store()) ? $target : null;
 	};
 
-	if ($input && isset($input['action'])) {
+	// Actions are buttons (POST): a link is a GET any other site can make the browser follow.
+	if (LibraryFunctions::isFormSubmission() && isset($input['action'])) {
 		$action = $input['action'];
 
 		if ($action === 'save_store') {

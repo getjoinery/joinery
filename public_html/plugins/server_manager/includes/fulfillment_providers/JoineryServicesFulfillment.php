@@ -32,6 +32,7 @@
  *
  * A Managed site never buys this: its hosting is the entitlement.
  *
+ * @version 1.6 - the alert emails are plain text whatever a name or a provider answer holds (EmailSender::sendText())
  * @version 1.5 - cancelNotice(): the cancel question says email and backups through us stop, and the site keeps running
  * @version 1.4 - a bundle bought with its site says it is set up for the buyer (after_purchase_message)
  * @version 1.3 - the buy button is the theme's primary button
@@ -491,7 +492,7 @@ class JoineryServicesFulfillment implements FulfillmentProvider, FulfillmentCanc
 				. 'Buyer: ' . $user->get('usr_email') . "\n"
 				. 'Reason: ' . $reason . "\n\n"
 				. "The buyer has paid. Set the date on /admin/server_manager/service_tenants and tell them.\n";
-			EmailSender::quickSend($to, '[services] Paid but not granted: order item #' . $order_item->key, $body);
+			EmailSender::sendText($to, '[services] Paid but not granted: order item #' . $order_item->key, $body);
 		} catch (\Throwable $e) {
 			error_log('JoineryServicesFulfillment: the alert also failed: ' . $e->getMessage());
 		}

@@ -2,8 +2,14 @@
 require_once(PathHelper::getIncludePath('includes/Globalvars.php'));
 require_once(PathHelper::getIncludePath('includes/SessionControl.php'));
 
+/** PayPal could not be read: no answer, a refusal, or an answer that says nothing. Nothing is known, so nothing is to be stored. */
+class PaypalHelperException extends Exception {}
+
 class PaypalHelper{
-	
+
+	/** How long one call may take, as a call to the other stores. */
+	const TIMEOUT_SECONDS = 15;
+
 	private $api_key;
 	private $api_secret_key;
 	private $return_url;
@@ -190,7 +196,7 @@ class PaypalHelper{
 		  CURLOPT_RETURNTRANSFER => true,
 		  CURLOPT_ENCODING => '',
 		  CURLOPT_MAXREDIRS => 10,
-		  CURLOPT_TIMEOUT => 0,
+		  CURLOPT_TIMEOUT => self::TIMEOUT_SECONDS,
 		  CURLOPT_FOLLOWLOCATION => true,
 		  CURLOPT_HTTP_VERSION => CURL_HTTP_VERSION_1_1,
 		  CURLOPT_CUSTOMREQUEST => 'POST',
@@ -216,7 +222,7 @@ class PaypalHelper{
 		  CURLOPT_RETURNTRANSFER => true,
 		  CURLOPT_ENCODING => '',
 		  CURLOPT_MAXREDIRS => 10,
-		  CURLOPT_TIMEOUT => 0,
+		  CURLOPT_TIMEOUT => self::TIMEOUT_SECONDS,
 		  CURLOPT_FOLLOWLOCATION => true,
 		  CURLOPT_HTTP_VERSION => CURL_HTTP_VERSION_1_1,
 		  CURLOPT_CUSTOMREQUEST => 'POST',
@@ -242,7 +248,7 @@ class PaypalHelper{
 		  CURLOPT_RETURNTRANSFER => true,
 		  CURLOPT_ENCODING => '',
 		  CURLOPT_MAXREDIRS => 10,
-		  CURLOPT_TIMEOUT => 0,
+		  CURLOPT_TIMEOUT => self::TIMEOUT_SECONDS,
 		  CURLOPT_FOLLOWLOCATION => true,
 		  CURLOPT_HTTP_VERSION => CURL_HTTP_VERSION_1_1,
 		  CURLOPT_CUSTOMREQUEST => 'GET',
@@ -282,7 +288,7 @@ class PaypalHelper{
 		  CURLOPT_RETURNTRANSFER => true,
 		  CURLOPT_ENCODING => '',
 		  CURLOPT_MAXREDIRS => 10,
-		  CURLOPT_TIMEOUT => 0,
+		  CURLOPT_TIMEOUT => self::TIMEOUT_SECONDS,
 		  CURLOPT_FOLLOWLOCATION => true,
 		  CURLOPT_HTTP_VERSION => CURL_HTTP_VERSION_1_1,
 		  CURLOPT_CUSTOMREQUEST => 'GET',
@@ -331,7 +337,7 @@ class PaypalHelper{
 			CURLOPT_RETURNTRANSFER => true,
 			CURLOPT_ENCODING => '',
 			CURLOPT_MAXREDIRS => 10,
-			CURLOPT_TIMEOUT => 0,
+			CURLOPT_TIMEOUT => self::TIMEOUT_SECONDS,
 			CURLOPT_FOLLOWLOCATION => true,
 			CURLOPT_HTTP_VERSION => CURL_HTTP_VERSION_1_1,
 			CURLOPT_CUSTOMREQUEST => 'POST',
@@ -372,7 +378,7 @@ class PaypalHelper{
 		  CURLOPT_RETURNTRANSFER => true,
 		  CURLOPT_ENCODING => '',
 		  CURLOPT_MAXREDIRS => 10,
-		  CURLOPT_TIMEOUT => 0,
+		  CURLOPT_TIMEOUT => self::TIMEOUT_SECONDS,
 		  CURLOPT_FOLLOWLOCATION => true,
 		  CURLOPT_HTTP_VERSION => CURL_HTTP_VERSION_1_1,
 		  CURLOPT_CUSTOMREQUEST => 'GET',
@@ -466,7 +472,7 @@ class PaypalHelper{
 			CURLOPT_RETURNTRANSFER => true,
 			CURLOPT_ENCODING => '',
 			CURLOPT_MAXREDIRS => 10,
-			CURLOPT_TIMEOUT => 0,
+			CURLOPT_TIMEOUT => self::TIMEOUT_SECONDS,
 			CURLOPT_FOLLOWLOCATION => true,
 			CURLOPT_HTTP_VERSION => CURL_HTTP_VERSION_1_1,
 			CURLOPT_CUSTOMREQUEST => 'POST',
@@ -504,6 +510,7 @@ class PaypalHelper{
 		$ch = curl_init();
 		curl_setopt($ch, CURLOPT_URL, $subscription_url);
 		curl_setopt($ch, CURLOPT_RETURNTRANSFER, 1);
+		curl_setopt($ch, CURLOPT_TIMEOUT, self::TIMEOUT_SECONDS);
 		curl_setopt($ch, CURLOPT_POST, 1);
 		curl_setopt($ch, CURLOPT_POSTFIELDS, $json_data);
 		curl_setopt($ch, CURLOPT_HTTPHEADER, array(
@@ -515,33 +522,75 @@ class PaypalHelper{
 		return json_decode($result, true);
 	}
 	
-	// function to get subscriptions details:-
-	public function subDetails($sub_id){
-		$access_token = $this->getAccessToken();
-		$curl = curl_init();
-
-		curl_setopt_array($curl, array(
-		  CURLOPT_URL => $this->endpoint.'/v1/billing/subscriptions/'.rawurlencode((string)$sub_id),
-		  CURLOPT_RETURNTRANSFER => true,
-		  CURLOPT_ENCODING => '',
-		  CURLOPT_MAXREDIRS => 10,
-		  CURLOPT_TIMEOUT => 0,
-		  CURLOPT_FOLLOWLOCATION => true,
-		  CURLOPT_HTTP_VERSION => CURL_HTTP_VERSION_1_1,
-		  CURLOPT_CUSTOMREQUEST => 'GET',
-		  CURLOPT_HTTPHEADER => array(
-			"Authorization: Basic $access_token"
-		  ),
-		));
-
-		$response = curl_exec($curl);
-
-		return json_decode($response, true);
+	/**
+	 * The state a subscription line holds here for what PayPal says of it
+	 * (subDetails(), or a subscription event's resource). PayPal keeps a
+	 * subscription ACTIVE while its payments fail, until its plan's failure
+	 * threshold suspends it; failed_payments_count is how many have failed in a
+	 * row, 0 again once one is paid. So ACTIVE with failures is past_due here.
+	 *
+	 * @throws PaypalHelperException $details names no status: that is no state,
+	 *         and a line keeps the one it has
+	 */
+	public static function line_state(array $details): string {
+		$status = is_string($details['status'] ?? null) ? strtolower(trim($details['status'])) : '';
+		if ($status === '') {
+			throw new PaypalHelperException('PayPal gave no status for the subscription');
+		}
+		$states = array('approved' => 'active', 'cancelled' => 'canceled');
+		$state = $states[$status] ?? $status;
+		return $state === 'active' && (int)($details['billing_info']['failed_payments_count'] ?? 0) > 0 ? 'past_due' : $state;
 	}
 
-	
-	
-	
+	/**
+	 * What PayPal says of a subscription: its details, with their status, or
+	 * array('name' => 'RESOURCE_NOT_FOUND', ...) for one PayPal does not know.
+	 *
+	 * @throws PaypalHelperException it could not be read (no answer, refused
+	 *         credentials, a rate limit, an error of PayPal's, a body with no
+	 *         status), which says nothing of the subscription
+	 */
+	public function subDetails($sub_id){
+		list($code, $body, $transport) = $this->get('/v1/billing/subscriptions/'.rawurlencode((string)$sub_id));
+		$said = json_decode((string)$body, true);
+		$said = is_array($said) ? $said : array();
+		if ($code === 404 && ($said['name'] ?? '') === 'RESOURCE_NOT_FOUND') {
+			return $said;
+		}
+		if ($code < 200 || $code >= 300) {
+			$why = $code === 0 ? 'no answer' . ($transport !== '' ? ' (' . $transport . ')' : '')
+				: 'HTTP ' . $code . (is_string($said['name'] ?? null) ? ' ' . $said['name'] : '');
+			throw new PaypalHelperException('PayPal could not be asked about subscription ' . $sub_id . ': ' . $why);
+		}
+		if (!is_string($said['status'] ?? null) || $said['status'] === '') {
+			throw new PaypalHelperException('PayPal answered about subscription ' . $sub_id . ' with no status');
+		}
+		return $said;
+	}
+
+	/**
+	 * GET a path of PayPal's API. A seam, so a test can answer for PayPal.
+	 * @return array array(int HTTP status, 0 when PayPal did not answer; string body; string curl's words for no answer)
+	 */
+	protected function get(string $path): array {
+		$curl = curl_init();
+		curl_setopt_array($curl, array(
+			CURLOPT_URL => $this->endpoint . $path,
+			CURLOPT_RETURNTRANSFER => true,
+			CURLOPT_ENCODING => '',
+			CURLOPT_MAXREDIRS => 10,
+			CURLOPT_TIMEOUT => self::TIMEOUT_SECONDS,
+			CURLOPT_FOLLOWLOCATION => true,
+			CURLOPT_HTTP_VERSION => CURL_HTTP_VERSION_1_1,
+			CURLOPT_HTTPHEADER => array('Authorization: Basic ' . $this->getAccessToken()),
+		));
+		$body = curl_exec($curl);
+		if ($body === false) {
+			return array(0, '', (string)curl_error($curl));
+		}
+		return array((int)curl_getinfo($curl, CURLINFO_HTTP_CODE), $body, '');
+	}
+
 	/**
 	 * Cancel a PayPal subscription.
 	 */
@@ -551,6 +600,7 @@ class PaypalHelper{
 		curl_setopt_array($curl, array(
 			CURLOPT_URL => $this->endpoint . '/v1/billing/subscriptions/' . $subscription_id . '/cancel',
 			CURLOPT_RETURNTRANSFER => true,
+			CURLOPT_TIMEOUT => self::TIMEOUT_SECONDS,
 			CURLOPT_CUSTOMREQUEST => 'POST',
 			CURLOPT_POSTFIELDS => json_encode(array('reason' => $reason)),
 			CURLOPT_HTTPHEADER => array(
@@ -572,6 +622,7 @@ class PaypalHelper{
 		curl_setopt_array($curl, array(
 			CURLOPT_URL => $this->endpoint . '/v1/billing/subscriptions/' . $subscription_id . '/suspend',
 			CURLOPT_RETURNTRANSFER => true,
+			CURLOPT_TIMEOUT => self::TIMEOUT_SECONDS,
 			CURLOPT_CUSTOMREQUEST => 'POST',
 			CURLOPT_POSTFIELDS => json_encode(array('reason' => $reason)),
 			CURLOPT_HTTPHEADER => array(
@@ -593,6 +644,7 @@ class PaypalHelper{
 		curl_setopt_array($curl, array(
 			CURLOPT_URL => $this->endpoint . '/v1/billing/subscriptions/' . $subscription_id . '/activate',
 			CURLOPT_RETURNTRANSFER => true,
+			CURLOPT_TIMEOUT => self::TIMEOUT_SECONDS,
 			CURLOPT_CUSTOMREQUEST => 'POST',
 			CURLOPT_POSTFIELDS => json_encode(array('reason' => $reason)),
 			CURLOPT_HTTPHEADER => array(
@@ -615,6 +667,7 @@ class PaypalHelper{
 			CURLOPT_URL => $this->endpoint . '/v1/billing/subscriptions/' . $subscription_id
 				. '/transactions?start_time=' . urlencode($start_time) . '&end_time=' . urlencode($end_time),
 			CURLOPT_RETURNTRANSFER => true,
+			CURLOPT_TIMEOUT => self::TIMEOUT_SECONDS,
 			CURLOPT_HTTPHEADER => array("Authorization: Basic $access_token"),
 		));
 		$response = curl_exec($curl);
@@ -650,6 +703,7 @@ class PaypalHelper{
 		curl_setopt_array($curl, array(
 			CURLOPT_URL => $this->endpoint . '/v1/notifications/verify-webhook-signature',
 			CURLOPT_RETURNTRANSFER => true,
+			CURLOPT_TIMEOUT => self::TIMEOUT_SECONDS,
 			CURLOPT_CUSTOMREQUEST => 'POST',
 			CURLOPT_POSTFIELDS => json_encode($verify_data),
 			CURLOPT_HTTPHEADER => array(

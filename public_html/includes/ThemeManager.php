@@ -6,6 +6,9 @@ require_once(PathHelper::getIncludePath('data/themes_class.php'));
 /**
  * ThemeManager - Manages theme installation, activation, and configuration
  *
+ * @version 1.7 - deleteTheme() queues a remove_theme root request, since the theme's files are root's to remove;
+ *                dropRemoved() removes the row once they are gone
+ * @version 1.6 - one refused component type no longer stops the component sync, or the sync it is part of; a type whose settings are unchanged is not written again
  * @version 1.5 - the stored display name is the manifest's display_name (ComponentBase::display_name_of)
  * @version 1.4 - statusWhenNotStaleSql(): a theme the source lists again goes back from stale to active or installed
  * @version 1.3 - component sync also scans each plugin's views/components/; a plugin component requires its plugin
@@ -179,6 +182,8 @@ class ThemeManager extends AbstractExtensionManager {
      * @throws Exception on validation failure
      */
     protected function onActivate($name, $model, $dblink) {
+        self::refuseWhileRemoving($name, $model);
+
         // A style theme has no pages to activate; it is applied as the look.
         if ($model->is_style()) {
             throw new Exception("Cannot activate theme '$name': " . self::STYLE_THEME_ACTIVATE_REFUSAL);
@@ -271,6 +276,7 @@ class ThemeManager extends AbstractExtensionManager {
         if (!$theme->is_style()) {
             throw new Exception("Cannot apply theme '$name' as a look: it carries pages. Activate it instead.");
         }
+        self::refuseWhileRemoving($name, $theme);
         if (!$this->isInstalled($name)) {
             throw new Exception("Theme '$name' is not on disk.");
         }
@@ -377,11 +383,17 @@ class ThemeManager extends AbstractExtensionManager {
      * only when something actually changed, and returns that boolean — the
      * contract sync() relies on to count "N theme(s) updated".
      *
+     * A theme being deleted is left alone until root has carried the deletion
+     * out. One still on disk after that (root refused or failed, or the files
+     * were put back) is an installed theme again.
+     *
      * @param Theme $model Theme model object
      * @param string $name Theme name
      * @return bool True if a column changed and the row was saved
      */
     protected function updateExistingMetadata($model, $name) {
+        if ($model->removal_pending()) return false;
+
         $manifest_path = $this->getExtensionPath($name) . '/theme.json';
         if (!file_exists($manifest_path)) return false;
 
@@ -404,6 +416,9 @@ class ThemeManager extends AbstractExtensionManager {
         // the preserve-on-deploy flag.
         if (isset($metadata['receives_upgrades'])) {
             $desired['thm_receives_upgrades'] = $metadata['receives_upgrades'];
+        }
+        if ($model->is_uninstalled()) {
+            $desired['thm_status'] = $this->getDefaultStatus();
         }
 
         $changed = false;
@@ -445,11 +460,13 @@ class ThemeManager extends AbstractExtensionManager {
     }
     
     /**
-     * Override sync to include component type discovery and active status sync
+     * Override sync to include component type discovery, active status sync and
+     * the rows of deleted themes
      * @return array Result with theme and component sync counts
      */
     public function sync(array $options = array()) {
         $result = parent::sync($options);
+        $this->dropRemoved();
 
         // Sync active status based on theme_template setting
         $this->syncActiveStatus();
@@ -499,7 +516,11 @@ class ThemeManager extends AbstractExtensionManager {
      * active theme's views/components/ for JSON definition files with
      * matching PHP templates. A plugin's component requires its plugin.
      *
-     * @return array Summary: ['created' => n, 'updated' => n, 'unchanged' => n, 'deactivated' => n]
+     * A type the database refuses is logged and named in 'failed', and the
+     * rest go on.
+     *
+     * @return array Summary: ['created' => n, 'updated' => n, 'unchanged' => n, 'deactivated' => n,
+     *               'failed' => [type key => error]]
      */
     public function syncComponentTypes() {
         require_once(PathHelper::getIncludePath('data/components_class.php'));
@@ -546,75 +567,22 @@ class ThemeManager extends AbstractExtensionManager {
         }
 
         // Sync to database
-        $summary = array('created' => 0, 'updated' => 0, 'unchanged' => 0, 'deactivated' => 0);
+        $summary = array('created' => 0, 'updated' => 0, 'unchanged' => 0, 'deactivated' => 0, 'failed' => array());
         $seen_keys = array();
 
         foreach ($discovered as $type_key => $def) {
+            // Seen, refused or not: a refused one keeps the row it has.
             $seen_keys[] = $type_key;
-            $existing = Component::GetByColumn('com_type_key', $type_key, true);
-
-            if ($existing) {
-                $changed = false;
-                $fields = array('title', 'description', 'category', 'template_file',
-                               'logic_function', 'requires_plugin', 'css_framework');
-
-                foreach ($fields as $field) {
-                    $db_value = $existing->get('com_' . $field);
-                    $new_value = $def[$field];
-                    if ($db_value !== $new_value) {
-                        $existing->set('com_' . $field, $new_value);
-                        $changed = true;
-                    }
-                }
-
-                // Check config schema
-                $existing_schema = $existing->get('com_config_schema');
-                if (json_encode($existing_schema) !== json_encode($def['config_schema'])) {
-                    $existing->set('com_config_schema', $def['config_schema']);
-                    $changed = true;
-                }
-
-                // Check layout_defaults
-                $existing_layout = $existing->get('com_layout_defaults');
-                if (json_encode($existing_layout) !== json_encode($def['layout_defaults'])) {
-                    $existing->set('com_layout_defaults', $def['layout_defaults']);
-                    $changed = true;
-                }
-
-                // Reactivate if needed
-                if (!$existing->get('com_is_active')) {
-                    $existing->set('com_is_active', true);
-                    $changed = true;
-                }
-
-                // Undelete if soft-deleted (filesystem is source of truth)
-                if ($existing->get('com_delete_time')) {
-                    $existing->undelete();
-                    $changed = true;
-                }
-
-                if ($changed) {
-                    $existing->save();
-                    $summary['updated']++;
-                } else {
-                    $summary['unchanged']++;
-                }
-            } else {
-                // Create new
-                $component = new Component(null);
-                $component->set('com_type_key', $type_key);
-                $component->set('com_title', $def['title']);
-                $component->set('com_description', $def['description']);
-                $component->set('com_category', $def['category']);
-                $component->set('com_template_file', $def['template_file']);
-                $component->set('com_config_schema', $def['config_schema']);
-                $component->set('com_logic_function', $def['logic_function']);
-                $component->set('com_requires_plugin', $def['requires_plugin']);
-                $component->set('com_css_framework', $def['css_framework']);
-                $component->set('com_layout_defaults', $def['layout_defaults']);
-                $component->set('com_is_active', true);
-                $component->save();
-                $summary['created']++;
+            try {
+                $did = DbConnector::savepoint('component_type', function () use ($type_key, $def) {
+                    return $this->syncComponentType((string)$type_key, $def);
+                });
+                $summary[$did]++;
+            } catch (Throwable $e) {
+                // One type refused says so and stops nothing else: an upgrade
+                // syncs the themes, then the plugins and their tables.
+                $summary['failed'][$type_key] = $e->getMessage();
+                error_log("ThemeManager: component type '$type_key' not registered: " . $e->getMessage());
             }
         }
 
@@ -660,6 +628,78 @@ class ThemeManager extends AbstractExtensionManager {
         }
 
         return $summary;
+    }
+
+    /**
+     * Write one discovered component type to its row: made, changed or left.
+     *
+     * @return string created | updated | unchanged
+     */
+    private function syncComponentType(string $type_key, array $def): string {
+        $existing = Component::GetByColumn('com_type_key', $type_key, true);
+
+        if ($existing) {
+            $changed = false;
+            $fields = array('title', 'description', 'category', 'template_file',
+                           'logic_function', 'requires_plugin', 'css_framework');
+
+            foreach ($fields as $field) {
+                $db_value = $existing->get('com_' . $field);
+                $new_value = $def[$field];
+                if ($db_value !== $new_value) {
+                    $existing->set('com_' . $field, $new_value);
+                    $changed = true;
+                }
+            }
+
+            // Check config schema
+            $existing_schema = $existing->get_json_decoded('com_config_schema');
+            if (json_encode($existing_schema) !== json_encode($def['config_schema'])) {
+                $existing->set('com_config_schema', $def['config_schema']);
+                $changed = true;
+            }
+
+            // Check layout_defaults
+            $existing_layout = $existing->get_json_decoded('com_layout_defaults');
+            if (json_encode($existing_layout) !== json_encode($def['layout_defaults'])) {
+                $existing->set('com_layout_defaults', $def['layout_defaults']);
+                $changed = true;
+            }
+
+            // Reactivate if needed
+            if (!$existing->get('com_is_active')) {
+                $existing->set('com_is_active', true);
+                $changed = true;
+            }
+
+            // Undelete if soft-deleted (filesystem is source of truth)
+            if ($existing->get('com_delete_time')) {
+                $existing->undelete();
+                $changed = true;
+            }
+
+            if ($changed) {
+                $existing->save();
+                return 'updated';
+            }
+            return 'unchanged';
+        } else {
+            // Create new
+            $component = new Component(null);
+            $component->set('com_type_key', $type_key);
+            $component->set('com_title', $def['title']);
+            $component->set('com_description', $def['description']);
+            $component->set('com_category', $def['category']);
+            $component->set('com_template_file', $def['template_file']);
+            $component->set('com_config_schema', $def['config_schema']);
+            $component->set('com_logic_function', $def['logic_function']);
+            $component->set('com_requires_plugin', $def['requires_plugin']);
+            $component->set('com_css_framework', $def['css_framework']);
+            $component->set('com_layout_defaults', $def['layout_defaults']);
+            $component->set('com_is_active', true);
+            $component->save();
+            return 'created';
+        }
     }
 
     /**
@@ -752,26 +792,74 @@ class ThemeManager extends AbstractExtensionManager {
     }
 
     /**
-     * Delete a theme completely (files and database record)
-     * @param string $theme_name Theme to delete
-     * @return bool Success
+     * Delete a theme. Its files are in the code tree, which is root's, so the
+     * row is marked uninstalled and a `remove_theme` root request is queued.
+     * Root checks the name, the manifest, the row and the settings for itself
+     * (ThemeRemoval::refusal()) and removes theme/<name>. The row goes once the
+     * files are gone (dropRemoved()).
+     *
+     * @param string   $theme_name   Theme to delete
+     * @param int|null $requested_by User id the request is recorded under
+     * @return string The remove_theme request id, or '' when the files were already gone and the theme is deleted
      * @throws Exception If theme cannot be deleted
      */
-    public function deleteTheme($theme_name) {
+    public function deleteTheme($theme_name, $requested_by = null) {
         $theme = Theme::get_by_theme_name($theme_name);
 
         if (!$theme) {
             throw new Exception("Theme not found: $theme_name");
         }
 
-        // Use the Theme model's permanent_delete_with_files method
-        $result = $theme->permanent_delete_with_files();
-
-        if (!$result['success']) {
-            throw new Exception(implode('; ', $result['errors']));
+        $why = ThemeRemoval::keep_reason($theme_name, $theme, ThemeRemoval::in_use());
+        if ($why !== '') {
+            throw new Exception($why);
         }
 
-        return true;
+        if (!$this->isInstalled($theme_name)) {
+            $theme->permanent_delete();
+            return '';
+        }
+
+        // What the files say, asked now so the admin hears it at once.
+        $why = PluginRemoval::files_refusal($theme_name, PathHelper::getAbsolutePath('theme'), 'theme');
+        if ($why !== '') {
+            throw new Exception("Cannot delete theme '$theme_name': $why.");
+        }
+
+        if ($theme->removal_pending()) {
+            return $theme->get_remove_request_id();
+        }
+
+        // The row first: root removes the files of an uninstalled theme only.
+        $theme->set('thm_status', Theme::STATUS_UNINSTALLED);
+        $theme->save();
+        $request_id = RootRequest::submit('remove_theme', array('name' => $theme_name),
+            $requested_by === null ? null : (int)$requested_by);
+        $meta = json_decode((string)$theme->get('thm_metadata'), true);
+        $theme->set('thm_metadata', json_encode(array('_remove_request_id' => $request_id) + (is_array($meta) ? $meta : array())));
+        $theme->save();
+        return $request_id;
+    }
+
+    /**
+     * Remove the row of every deleted theme whose files root has removed. Asked
+     * by each sync, and by the Themes page as it loads. Not by root as it removes
+     * the files: a row goes through the deletion rules, which are database rows
+     * and can have a plugin's model code loaded, and root loads no plugin's code.
+     */
+    public function dropRemoved() {
+        foreach (new MultiTheme(array('thm_status' => Theme::STATUS_UNINSTALLED)) as $theme) {
+            if (!$theme->removal_pending() && !$this->isInstalled($theme->get('thm_name'))) {
+                $theme->permanent_delete();
+            }
+        }
+    }
+
+    /** A theme whose files root is about to remove is put to no use. */
+    private static function refuseWhileRemoving($name, $theme) {
+        if ($theme->removal_pending()) {
+            throw new Exception("Theme '$name' is being deleted.");
+        }
     }
 
 }

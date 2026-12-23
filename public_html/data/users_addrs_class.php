@@ -461,34 +461,23 @@ private static function UcAddress($string) {
 		return $optionvals;
 	}
 
-	static function get_timezone_drop_array($country_code = NULL) {
-		$dbhelper = DbConnector::get_instance();
-		$dblink = $dbhelper->get_db_link();
-
-		$whereclause = 'TRUE';
-		if($country_code){	
-			$whereclause = 'country_code = :country_code';
+	/**
+	 * The time zones a person can choose, as this server's zone data names
+	 * them, UTC first. $stored is the one the form is about to show. Saved
+	 * under a name its zone no longer has (Europe/Kiev), it stands in its
+	 * zone's place: a select whose value is not in its list opens on the first
+	 * entry, and the next save would write that.
+	 */
+	static function get_timezone_drop_array($stored = '') {
+		$zones = DateTimeZone::listIdentifiers();
+		$stored = (string)$stored;
+		$current = in_array($stored, $zones, true) ? '' : LibraryFunctions::time_zone_name($stored);
+		$optionvals = array('UTC' => 'UTC');
+		foreach ($zones as $zone) {
+			$optionvals[$zone === $current ? $stored : $zone] = $zone;
 		}
-
-		$sql = "SELECT * FROM zone WHERE ". $whereclause . " ORDER BY zone_name ASC"; 
-		try {
-			$q = $dblink->prepare($sql);
-			if($country_code){
-				$q->bindParam(':country_code', $country_code, PDO::PARAM_STR);
-			}
-			$success = $q->execute();
-			$q->setFetchMode(PDO::FETCH_OBJ);
-		} catch(PDOException $e) {
-			$dbhelper->handle_query_error($e);
-		}
-
-		// UTC belongs to no country, so the zone table has no row for it,
-		// yet it is the factory default_timezone and what every stored time
-		// is in. A list without it renders that default unselected, and the
-		// first save writes the first zone alphabetically back instead.
-		$optionvals = $country_code ? array() : array('UTC' => 'UTC');
-		while ($zone = $q->fetch()) {
-			$optionvals[$zone->zone_name] = $zone->zone_name;
+		if ($current !== '' && !isset($optionvals[$stored])) {
+			$optionvals = array($stored => $stored) + $optionvals;   // a zone no list offers (Etc/GMT)
 		}
 		return $optionvals;
 	}

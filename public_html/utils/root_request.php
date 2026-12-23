@@ -24,6 +24,7 @@
  * Exit 0 = done. Anything else is recorded against the request and shown to
  * whoever submitted it.
  *
+ * @version 1.18 - remove_theme: delete theme/<name> after ThemeRemoval's checks pass
  * @version 1.17 - host_helper is refused here: the host converger carries it out itself (specs/php_service_sandbox.md D3)
  * @version 1.16 - publish_upgrade asks core whether this site publishes (DeploymentHelper::isUpgradeServer), so root
  *                names no plugin class to decide
@@ -398,6 +399,30 @@ switch ($kind) {
 		// already gone is done: a retried request, or files removed first by
 		// whoever made them (a test's scratch plugin).
 		root_request_plugin_files((string)($args['name'] ?? ''), $kind, false, $request_install_id);
+
+	case 'remove_theme':
+		// The file half of a theme's deletion, held to what remove_plugin is
+		// held to: root believes nothing in the request but the name it goes to
+		// look up. A theme name, a real directory directly under theme/, a
+		// manifest that does not say is_system, a row that says uninstalled,
+		// and neither the active theme nor the applied look, by the settings as
+		// they are now. The row is left for the web side to remove
+		// (ThemeManager::dropRemoved() says why).
+		$name = isset($args['name']) && is_string($args['name']) ? $args['name'] : '';
+		$themes_dir = PathHelper::getAbsolutePath('theme');
+		if (PluginRemoval::already_gone($name, $themes_dir)) {
+			echo "theme/$name is already gone\n";
+			exit(0);
+		}
+		$row = PluginRemoval::is_name($name) ? Theme::get_by_theme_name($name) : null;
+		$refusal = ThemeRemoval::refusal($name, $themes_dir, $row, ThemeRemoval::in_use());
+		if ($refusal !== '') {
+			fwrite(STDERR, "root_request: remove_theme refused: $refusal\n");
+			exit(1);
+		}
+		$count = PluginRemoval::remove($name, $themes_dir);
+		echo "removed theme/$name ($count files and directories)\n";
+		exit(0);
 
 	case 'run_plugin_remover':
 		// The uninstall moment of a plugin with a host_remover

@@ -90,9 +90,7 @@
 							<tr>
 								<td class="p-1" style="width: 35%;">Category:</td>
 								<td class="p-1 text-600">
-									<a href="/admin/admin_group?grp_group_id=<?php echo $event_group->key; ?>">
-										<?php echo htmlspecialchars($event_group->get('grp_name')); ?>
-									</a>
+									<?php echo htmlspecialchars($event_group->get('grp_name')); ?>
 								</td>
 							</tr>
 							<?php endif; ?>
@@ -333,7 +331,7 @@
 	// ===== Series Occurrences Card (only for recurring parents) =====
 	if ($event->is_recurring_parent()):
 		$recurrence_desc = $event->get_recurrence_description();
-		$occurrence_dates = $event->compute_occurrence_dates(date('Y-m-d'), 20);
+		$occurrence_dates = $event->compute_occurrence_dates($event->local_today(), 20);
 		$materialized_instances = $event->get_materialized_instances();
 		$materialized_by_date = [];
 		if (is_array($materialized_instances)) {
@@ -499,8 +497,9 @@
 		foreach ($order_items as $order_item){
 			//ADD AN ASTERISK IF THE ORDER HAS A REFUND
 			$order = $order_item->get_order();
-			$row[] = Markup::format('<a href="/plugins/store/admin/admin_order?ord_order_id=%s">Order# %s</a> ($%s)%s<br>',
-				(string)$order_item->get('odi_ord_order_id'), (string)$order_item->get('odi_ord_order_id'), (string)$order_item->get('odi_price'),
+			$row[] = Markup::format('<a href="/plugins/store/admin/admin_order?ord_order_id=%s">Order# %s</a> (%s)%s<br>',
+				(string)$order_item->get('odi_ord_order_id'), (string)$order_item->get('odi_ord_order_id'),
+				Markup::of(CurrencyHelper::money($order_item->get('odi_price'), Globalvars::get_instance()->get_setting('site_currency'))),
 				$order->get('ord_refund_amount') ? '*' : '');
 		}
 		array_push($rowvalues, Markup::join($row));

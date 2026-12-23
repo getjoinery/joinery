@@ -11,7 +11,7 @@ A subject has **one** schedule (`Schedule` / `data/schedules_class.php`, table `
 
 `Schedule::for_subject(CalendarSubject)` and `Schedule::get_or_create_for_subject(CalendarSubject)` load (or seed) the row.
 
-**Weekly windows** (`ScheduleWindow`, `scw_schedule_windows`): `scw_day_of_week` (0=Sunday…6=Saturday), `scw_start_time`/`scw_end_time` (PostgreSQL `time`). End must be after start; windows do not cross midnight (enter an overnight span as two windows on adjacent days).
+**Weekly windows** (`ScheduleWindow`, `scw_schedule_windows`): `scw_day_of_week` (0=Sunday…6=Saturday), `scw_start_time`/`scw_end_time` (PostgreSQL `time`). End must be after start, and an end of `24:00:00` is the end of that day; windows do not cross midnight (enter an overnight span as two windows on adjacent days).
 
 **Date overrides** (`ScheduleOverride`, `sco_schedule_overrides`): `sco_date` plus nullable `sco_start_time`/`sco_end_time`. If any override rows exist for a date, they **replace** the weekly windows for that date — a single row with null start/end means fully unavailable; rows with times are that date's windows.
 

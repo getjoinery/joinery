@@ -222,9 +222,9 @@ class MultiMailingListRegistrant extends SystemMultiBase {
 		}
 
 		// Consent follows the address: only subscribers whose confirmed address
-		// is still their account's.
+		// is still their account's, and whose account is not closed.
 		if (!empty($this->options['consented'])) {
-			$filters['mlr_confirm_email'] = "= (SELECT lower(usr_email) FROM usr_users WHERE usr_user_id = mlr_usr_user_id)";
+			$filters['mlr_confirm_email'] = "= (SELECT lower(usr_email) FROM usr_users WHERE usr_user_id = mlr_usr_user_id AND usr_delete_time IS NULL)";
 		}
 
 

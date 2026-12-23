@@ -146,7 +146,7 @@ chk "reboot_required is a boolean" "$(jv "$T/out.json" reboot_required | grep -c
 chk "services still on old code are named" "$(jv "$T/out.json" services_needing_restart)" '["php8.3-fpm.service"]'
 chk "the updater ran once, with no arguments" "$(grep -c -x 'unattended-upgrade ' "$T/calls")" "1"
 chk "apt-get ran update, then clean once the install changed something, and nothing else" \
-    "$(grep '^apt-get' "$T/calls" | tr '\n' '|')" "apt-get -q update|apt-get -q -o DPkg::Lock::Timeout=0 clean|"
+    "$(grep '^apt-get' "$T/calls" | tr '\n' '|')" "apt-get -q -o APT::Update::Error-Mode=any update|apt-get -q -o DPkg::Lock::Timeout=0 clean|"
 
 chk "nothing half done: no repair, nothing reloaded" "$(jv "$T/out.json" repaired)|$(jv "$T/out.json" reloaded)|$(jv "$T/out.json" still_on_old_code)|$(grep -c -- ' -f ' "$T/calls")" "false|[]|[]|0"
 

@@ -6,8 +6,9 @@
  * active provider (so a stale webhook from a previously-configured
  * service cannot smuggle mail in once the admin has switched providers),
  * delegates signature verification + payload extraction to the provider,
- * and then hands off to InboundEmailRouter::processEmail().
+ * and then hands off to InboundEmailRouter::processDelivery().
  *
+ * @version 1.3 - a message is routed to every recipient the provider names
  * @version 1.2 - a delivery whose signature does not cover its message is taken once (the provider's once value)
  * @version 1.1 - writes after verification are the server's own (declared_permissions 3.2)
  * @version 1.0
@@ -97,7 +98,8 @@ SystemBase::$allow_get_mutation = true;
 
 try {
 	$router = new InboundEmailRouter();
-	$exit_code = $router->processEmail($result['raw_mime'], $result['recipient'], $result['auth'] ?? null, $result['spam'] ?? null);
+	$exit_code = $router->processDelivery($result['raw_mime'], $result['recipients'] ?? array($result['recipient']),
+		$result['auth'] ?? null, $result['spam'] ?? null, (string)($result['delivery_id'] ?? ''));
 } catch (\Throwable $e) {
 	error_log('inbound_email_webhook: router error: ' . $e->getMessage());
 	http_response_code(503);

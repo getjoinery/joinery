@@ -19,6 +19,7 @@
  *
  * Run: php plugins/server_manager/tests/machine_transfer_test.php
  *
+ * @version 1.4 - its rows are named by harness_fixture_name(), so another run leaves them alone while this one lives
  * @version 1.3 - an account of ours the provider answers 401 is marked refused (cloud_accounts_list)
  * @version 1.2 - a connected account the provider answers 401 is marked revoked; an outage and the operator token mark nothing
  * @version 1.1 - review R2, R5: one machine per node (host over join, newest of equals); a new month's
@@ -55,7 +56,7 @@ class FakeMachineAccount implements CloudMachineTransfer {
 $suffix = bin2hex(random_bytes(3));
 $make_node = function (string $name, string $host, int $mgh = 0) use ($suffix) {
 	$n = new ManagedNode(NULL);
-	$n->set('mgn_name', 'HarnessTest ' . $name);
+	$n->set('mgn_name', harness_fixture_name($name));
 	$n->set('mgn_slug', 'harnesstest-mtr-' . strtolower(preg_replace('/[^a-z0-9]/i', '', $name)) . '-' . $suffix);
 	$n->set('mgn_host', $host);
 	$n->set('mgn_ssh_user', 'root');

@@ -1,4 +1,10 @@
 <?php
+/**
+ * The yearly donations report: what each person paid between two dates, both
+ * days whole, as days of the admin's timezone.
+ *
+ * @version 1.1 - the last day is in it
+ */
 
 function admin_yearly_report_donations_logic(array $input): LogicResult {
 	require_once(PathHelper::getIncludePath('includes/LogicResult.php'));
@@ -11,6 +17,10 @@ function admin_yearly_report_donations_logic(array $input): LogicResult {
 	$numperpage = 60;
 	$startdate = LibraryFunctions::fetch_variable('startdate', '2021-01-01', 0, '');
 	$enddate = LibraryFunctions::fetch_variable('enddate', '2021-12-31', 0, '');
+
+	$timezone = SessionControl::get_instance()->get_timezone();
+	$from = LibraryFunctions::convert_time($startdate . ' 00:00:00', $timezone, 'UTC', 'Y-m-d H:i:s');
+	$before = LibraryFunctions::convert_time($enddate . ' tomorrow', $timezone, 'UTC', 'Y-m-d H:i:s');
 
 	//DIRECT QUERY FOR MEMORY EFFICIENCY
 	$dbhelper = DbConnector::get_instance();
@@ -41,10 +51,10 @@ function admin_yearly_report_donations_logic(array $input): LogicResult {
 		$results[$user->usr_user_id]['email'] = $user->usr_email;
 		$results[$user->usr_user_id]['products'] = array();
 
-		$sql = "SELECT odi_price, odi_pro_product_id, odi_refund_amount FROM odi_order_items WHERE odi_usr_user_id = ? AND odi_status = 2 AND odi_price > 0 AND odi_status_change_time >= ? AND odi_status_change_time <= ?";
+		$sql = "SELECT odi_price, odi_pro_product_id, odi_refund_amount FROM odi_order_items WHERE odi_usr_user_id = ? AND odi_status = 2 AND odi_price > 0 AND odi_status_change_time >= ? AND odi_status_change_time < ?";
 		try {
 			$r = $dblink->prepare($sql);
-			$success = $r->execute([$user->usr_user_id, $startdate, $enddate]);
+			$success = $r->execute([$user->usr_user_id, $from, $before]);
 			$r->setFetchMode(PDO::FETCH_OBJ);
 		} catch(PDOException $e) {
 			$dbhelper->handle_query_error($e);

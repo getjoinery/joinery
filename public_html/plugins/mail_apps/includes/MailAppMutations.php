@@ -32,6 +32,8 @@
  * it by comparing the truth with what programs were told, the same as a
  * change made in the web reader.
  *
+ * @version 1.0.3 - a draft's recipients are split first and decoded after, so an encoded name may hold a comma; a
+ *   program's reply draft says its quote is in its body
  * @version 1.0.2 - a draft's header keeps its raw UTF-8 (MailHeaderText, B30)
  * @version 1.0.1 - APPEND always answers its number (APPENDUID)
  */
@@ -483,11 +485,15 @@ class MailAppMutations {
 			'alias_id'  => $ctx->alias_id,
 			'mode'      => $source_id > 0 ? 'reply' : 'new',
 			'source_id' => $source_id,
-			'to'        => $decode(self::headerValue($raw, 'to')),
-			'cc'        => $decode(self::headerValue($raw, 'cc')),
-			'bcc'       => $decode(self::headerValue($raw, 'bcc')),
+			'to'        => self::draftRecipients(self::headerValue($raw, 'to')),
+			'cc'        => self::draftRecipients(self::headerValue($raw, 'cc')),
+			'bcc'       => self::draftRecipients(self::headerValue($raw, 'bcc')),
 			'subject'   => $decode(self::headerValue($raw, 'subject')),
 		);
+		if ($source_id > 0) {
+			// The program wrote the quote into the body: the reader adds no second one.
+			$params['quote'] = 'in_body';
+		}
 		if ($html !== null && trim($html) !== '') {
 			$params['body_html'] = $html;
 		} else {
@@ -509,6 +515,13 @@ class MailAppMutations {
 				->execute(array($id, substr($message_id_header, 0, 255)));
 		}
 		return $id;
+	}
+
+	/** A draft's address header as the compose field holds it. A half-typed recipient stays as typed. */
+	private static function draftRecipients(string $value): string {
+		$unread = array();
+		$list = MailAddressList::format(MailAddressList::parse($value, $unread));
+		return implode(', ', array_filter(array_merge(array($list), $unread), 'strlen'));
 	}
 
 	/** One header's value (unfolded, first occurrence), or ''. */

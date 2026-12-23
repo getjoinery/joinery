@@ -16,6 +16,7 @@
  *  - is_columns_only() is answered per class;
  *  - a collection with its own query reads a yes/no word as before.
  *
+ * @version 1.1 - its rows are named by harness_fixture_name(), so another run leaves them alone while this one lives
  * @version 1.0
  */
 
@@ -99,11 +100,11 @@ try {
 	$other = make_user($suffix . 'CR', 0);
 	$uid = (int)$owner->key;
 	$rows = array(
-		'a'     => array('pst_title' => 'HarnessTest cdq ' . $suffix . ' a', 'pst_short_description' => 'plain', 'pst_is_published' => true),
-		'b'     => array('pst_title' => 'HarnessTest cdq ' . $suffix . ' b', 'pst_short_description' => 'true', 'pst_is_published' => false),
+		'a'     => array('pst_title' => harness_fixture_name('cdq ' . $suffix . ' a'), 'pst_short_description' => 'plain', 'pst_is_published' => true),
+		'b'     => array('pst_title' => harness_fixture_name('cdq ' . $suffix . ' b'), 'pst_short_description' => 'true', 'pst_is_published' => false),
 		'zero'  => array('pst_title' => '0', 'pst_short_description' => null, 'pst_is_published' => false),
 		'false' => array('pst_title' => 'false', 'pst_short_description' => null, 'pst_is_published' => false),
-		'gone'  => array('pst_title' => 'HarnessTest cdq ' . $suffix . ' gone', 'pst_short_description' => 'plain', 'pst_is_published' => true),
+		'gone'  => array('pst_title' => harness_fixture_name('cdq ' . $suffix . ' gone'), 'pst_short_description' => 'plain', 'pst_is_published' => true),
 	);
 	$ids = array();
 	foreach ($rows as $name => $fields) {

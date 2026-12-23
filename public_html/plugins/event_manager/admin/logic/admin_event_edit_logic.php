@@ -45,7 +45,7 @@ function admin_event_edit_logic(array $input): LogicResult {
 		// Adjust start/end times for the instance date
 		if ($parent->get('evt_start_time')) {
 			$tz = $parent->get('evt_timezone') ?: 'America/New_York';
-			$event_tz = new DateTimeZone($tz);
+			$event_tz = LibraryFunctions::time_zone($tz);
 			$utc_tz = new DateTimeZone('UTC');
 
 			$parent_start = new DateTime($parent->get('evt_start_time'), $utc_tz);
@@ -77,17 +77,37 @@ function admin_event_edit_logic(array $input): LogicResult {
 		$event->set('evt_allow_waiting_list', 0); // Off by default
 	}
 
-	// Process POST actions
+	// The times are checked before anything is written: editing a virtual
+	// instance materializes it, and a refusal after that would leave a
+	// customized occurrence behind. A refused save draws the form as typed.
+	$refused = '';
+	$start = $end = array('sent' => false, 'value' => NULL, 'error' => '');
 	if(LibraryFunctions::isFormSubmission()){
-
-		// A backwards time is refused before anything is written: editing a
-		// virtual instance materializes it, and a refusal after that would
-		// leave a customized occurrence behind. Event::prepare() refuses it too.
-		$posted_start = FormWriterV2Base::process_datetimeinput($input, 'evt_start_time', false);
-		$posted_end = FormWriterV2Base::process_datetimeinput($input, 'evt_end_time', false);
-		if ($posted_start !== NULL && $posted_end !== NULL && strtotime($posted_end) < strtotime($posted_start)) {
-			return LogicResult::error('The event ends before it starts. Set the end time after the start time.');
+		// Local time, in the event's timezone (the label says so). Event::save()
+		// derives UTC from local + evt_timezone; the session's is not used.
+		$start = FormWriterV2Base::read_datetimeinput($input, 'evt_start_time', 'Event start time', false);
+		$end = FormWriterV2Base::read_datetimeinput($input, 'evt_end_time', 'Event end time', false);
+		$no_start = $start['sent'] && $start['value'] === NULL;
+		$refused = $start['error'] ?: $end['error'];
+		if ($refused === '' && $no_start && ($is_virtual_edit || $event->is_instance())) {
+			$refused = 'An occurrence of a repeating event needs a start date.';
 		}
+		elseif ($refused === '' && $no_start && !empty($input['evt_recurrence_type'])) {
+			$refused = 'A repeating event needs a start date.';
+		}
+		elseif ($refused === '' && $no_start && $end['value'] !== NULL) {
+			$refused = 'The event has an end time but no start time. Set a start time, or clear the end time.';
+		}
+		elseif ($refused === '' && $start['value'] !== NULL && $end['value'] !== NULL && strtotime($end['value']) < strtotime($start['value'])) {
+			$refused = 'The event ends before it starts. Set the end time after the start time.';
+		}
+		if ($refused !== '') {
+			admin_event_edit_show_typed($event, $input);
+		}
+	}
+
+	// Process POST actions
+	if(LibraryFunctions::isFormSubmission() && $refused === ''){
 
 		// If editing a virtual instance, materialize it first
 		if ($is_virtual_edit && empty($input['edit_primary_key_value'])) {
@@ -143,16 +163,14 @@ function admin_event_edit_logic(array $input): LogicResult {
 			$input['evt_loc_location_id'] = NULL;
 		}
 
-		// Capture local time from the form (event timezone — label tells user this).
-		// Event::save() derives UTC from local + evt_timezone; session TZ is not used.
-		$start_time = FormWriterV2Base::process_datetimeinput($input, 'evt_start_time', false);
-		if($start_time !== NULL){
-			$event->set('evt_start_time_local', $start_time);
-		}
-
-		$end_time = FormWriterV2Base::process_datetimeinput($input, 'evt_end_time', false);
-		if($end_time !== NULL){
-			$event->set('evt_end_time_local', $end_time);
+		foreach (array('evt_start_time' => $start, 'evt_end_time' => $end) as $field => $time) {
+			if ($time['sent']) {
+				$event->set($field . '_local', $time['value']);
+			}
+			// An older event may hold the UTC copy alone.
+			if ($time['sent'] && $time['value'] === NULL) {
+				$event->set($field, NULL);
+			}
 		}
 
 		// Handle recurrence fields (only if not editing a materialized instance)
@@ -216,6 +234,7 @@ function admin_event_edit_logic(array $input): LogicResult {
 			}
 			$event->set($field, $value);
 		}
+		AccessFields::applyTier($event, 'evt', $input);
 
 		if(!$event->get('evt_link') || Access::permits(10)){
 			if(!empty($input['evt_link'])){
@@ -300,9 +319,14 @@ function admin_event_edit_logic(array $input): LogicResult {
 		NULL);
 	$content_versions->load();
 
+	// The series' coming dates with a record of their own: a save here does not reach them.
+	$own_dates = $event->key ? $event->get_materialized_instances($event->local_today()) : array();
+
 	// Return page variables for rendering
-	return LogicResult::render(array(
+	$page_vars = array(
 		'event' => $event,
+		'own_dates' => $own_dates,
+		'posted' => $refused !== '' ? $input : array(),
 		'breadcrumbs' => $breadcrumbs,
 		'title' => $title,
 		'content' => $content,
@@ -317,7 +341,31 @@ function admin_event_edit_logic(array $input): LogicResult {
 		'session' => $session,
 		'parent_event_id' => $parent_event_id,
 		'instance_date' => $instance_date,
-	));
+	);
+	return $refused !== '' ? LogicResult::error($refused . ' Nothing was saved.', $page_vars) : LogicResult::render($page_vars);
+}
+
+/** Put a refused save's fields on the event, for the form to draw; the event is not saved. */
+function admin_event_edit_show_typed(Event $event, array $input): void {
+	foreach (Event::$field_specifications as $field => $spec) {
+		if ($field !== 'evt_event_id' && isset($input[$field]) && is_scalar($input[$field])) {
+			$event->set($field, $input[$field] === '' ? NULL : $input[$field]);
+		}
+	}
+	// The repeat's days, week and end are drawn from the columns they are stored in.
+	$days = array();
+	for ($i = 0; $i <= 6; $i++) {
+		if (isset($input['recurrence_dow_' . $i])) {
+			$days[] = $i;
+		}
+	}
+	$event->set('evt_recurrence_days_of_week', $days ? implode(',', $days) : NULL);
+	if (($input['monthly_type'] ?? '') !== 'by_week') {
+		$event->set('evt_recurrence_week_of_month', NULL);
+	}
+	if (($input['recurrence_end_type'] ?? '') !== 'on_date') {
+		$event->set('evt_recurrence_end_date', NULL);
+	}
 }
 
 ?>

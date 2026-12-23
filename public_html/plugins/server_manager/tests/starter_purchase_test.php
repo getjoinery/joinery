@@ -141,7 +141,7 @@ $_SESSION['permission'] = 0;
 
 // The host's own agent: a starter host takes sites only while its node is live.
 $host_agent = new ManagedNode(NULL);
-$host_agent->set('mgn_name', 'HarnessTest starter host agent ' . $run);
+$host_agent->set('mgn_name', harness_fixture_name('starter host agent ' . $run));
 $host_agent->set('mgn_slug', 'sp-starter-agent-' . $run);
 $host_agent->set('mgn_host', '203.0.113.' . random_int(2, 250));
 $host_agent->set('mgn_ssh_user', 'root');
@@ -151,7 +151,7 @@ harness_register_row('mgn_managed_nodes', 'mgn_managed_node_id', $host_agent->ke
 $host = new ManagedHost(NULL);
 $host->set('mgh_mgn_managed_node_id', $host_agent->key);
 $host->set('mgh_slug', 'sp-starter-host-' . $run);
-$host->set('mgh_name', 'HarnessTest starter host ' . $run);
+$host->set('mgh_name', harness_fixture_name('starter host ' . $run));
 $host->set('mgh_host', '203.0.113.' . random_int(2, 250));
 $host->set('mgh_tier', 'starter');
 $host->set('mgh_max_sites', 12);

@@ -27,6 +27,7 @@
  *
  * Run: php tests/run.php db --only=plugins/joinery_ai/tests/ai_action_queue_test.php
  *
+ * @version 1.6 - its rows are named by harness_fixture_name(), so another run leaves them alone while this one lives
  * @version 1.5 - the recipe check asks a pipeline recipe's queuesWrites() instead of grepping the source for a
  *   literal that another method happened to carry
  * @version 1.4 - window store is RamStore: no APCu probe, a CLI process holds windows as the web does
@@ -398,7 +399,7 @@ if ($aq_window_capable) {
 	// schedule recipe's shape: a calendar entry read from protected mail,
 	// with notes well past the guard's 64-character floor.
 	$recipe = new Recipe(NULL);
-	$recipe->set('rcp_name', 'HarnessTest queue sealed approval ' . gmdate('His'));
+	$recipe->set('rcp_name', harness_fixture_name('queue sealed approval ' . gmdate('His')));
 	$recipe->set('rcp_mode', Recipe::MODE_PIPELINE);
 	$recipe->set('rcp_pipeline_job', 'email_schedule');
 	$recipe->set('rcp_owner_user_id', $owner_id);

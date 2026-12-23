@@ -6,8 +6,12 @@
  * filtering, forwarding limits, the forwarded-From display, and retention and
  * storage caps. Distinct from the Server tab, which owns provisioning, server
  * identity and the health run: Server is where you check whether things work.
- * One POST saves the whole form; values are read back fresh on the redirect.
+ * One POST saves the whole form; values are read back fresh on the redirect. A
+ * refused save draws the form again with what was typed.
  *
+ * @version 1.10 - every number the page draws is saved: five of the retention box were dropped, and the page said
+ *   saved; a number never set is drawn empty, not as 0
+ * @version 1.9 - a refused save keeps what was typed
  * @version 1.8 - a site container with no relay yet says it receives through one
  * @version 1.7 - learning is offered everywhere filing is on (no scanner-presence clamp); the
  *   learning progress line (spam_learning_in_core.md)
@@ -30,14 +34,13 @@ function admin_mailbox_settings_logic(array $input): LogicResult {
 		'mailbox_spam_learning_enabled',
 		'mailbox_from_show_via',
 	);
-	$int_keys = array(
-		'mailbox_forwarding_max_destinations'      => 1,
-		'mailbox_forwarding_rate_limit_per_alias'  => 0,
-		'mailbox_forwarding_rate_limit_per_domain' => 0,
-		'mailbox_forwarding_rate_limit_window'     => 1,
-		'mailbox_log_retention_days'               => 0,
-		'mailbox_max_per_window'                   => 0,
-	);
+	// The page draws the whole retention group, so the group says what is saved.
+	$number_keys = array_merge(array(
+		'mailbox_forwarding_max_destinations',
+		'mailbox_forwarding_rate_limit_per_alias',
+		'mailbox_forwarding_rate_limit_per_domain',
+		'mailbox_forwarding_rate_limit_window',
+	), SettingsFieldRenderer::namesFor('retention', 'mailbox'));
 
 	if (!empty($input['save_settings']) && LibraryFunctions::isFormSubmission()) {   // a save is a posted form, never a link
 		// What the form posted, never the page's address: every value below is
@@ -57,7 +60,7 @@ function admin_mailbox_settings_logic(array $input): LogicResult {
 			$to_write[$k] = empty($input[$k]) ? '0' : '1';
 		}
 
-		foreach ($int_keys as $k => $unused_min) {
+		foreach ($number_keys as $k) {
 			if (array_key_exists($k, $input)) {
 				$to_write[$k] = trim((string)$input[$k]);
 			}
@@ -98,15 +101,13 @@ function admin_mailbox_settings_logic(array $input): LogicResult {
 		));
 		SettingsWriter::reportTo($write, '~/plugins/mailbox/admin/~');
 
-		if (!empty($write['errors'])) {
+		if (empty($write['errors'])) {
+			$session->save_message(new DisplayMessage(
+				'Settings saved.' . $outbound_note, 'Saved', '~/plugins/mailbox/admin/~',
+				DisplayMessage::MESSAGE_ANNOUNCEMENT, DisplayMessage::MESSAGE_DISPLAY_IN_PAGE
+			));
 			return LogicResult::redirect($base);
 		}
-
-		$session->save_message(new DisplayMessage(
-			'Settings saved.' . $outbound_note, 'Saved', '~/plugins/mailbox/admin/~',
-			DisplayMessage::MESSAGE_ANNOUNCEMENT, DisplayMessage::MESSAGE_DISPLAY_IN_PAGE
-		));
-		return LogicResult::redirect($base);
 	}
 
 	// Current values for the form.
@@ -114,8 +115,8 @@ function admin_mailbox_settings_logic(array $input): LogicResult {
 	foreach ($bool_keys as $k) {
 		$values[$k] = (string)$settings->get_setting($k) === '1';
 	}
-	foreach ($int_keys as $k => $min) {
-		$values[$k] = intval($settings->get_setting($k));
+	foreach ($number_keys as $k) {
+		$values[$k] = (string)$settings->get_setting($k);
 	}
 
 	// Relay configuration state. The connection box renders once the

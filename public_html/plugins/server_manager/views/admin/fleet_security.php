@@ -16,6 +16,7 @@
  * (FleetSecurityRunner). The AdvanceFleetSecurityRuns task moves a run;
  * loading this page moves it too.
  *
+ * @version 1.22 - the detail opener sits on its reason's line: its class had no rule
  * @version 1.21 - a fix every server has is not shown as on the test servers while another fix is tried
  * @version 1.20 - a fix found and not built yet has its row: being built, on the test servers next
  * @version 1.19 - the runner's record is read only on the box fixes are issued from
@@ -361,7 +362,7 @@ if ($pf_role !== 'none' || $pf_channel !== null) {
 				foreach ($fr['people'] as $p) { $why[$p[1]][] = $p; }
 				foreach ($why as $reason => $ps) {
 					echo '<div class="small text-danger mt-1">' . $h($reason) . ' (' . count($ps) . ')';
-					echo ' <details class="d-inline"><summary class="d-inline">detail</summary><code class="small d-block">'
+					echo ' <details class="svm-inline"><summary class="svm-inline">detail</summary><code class="small d-block">'
 						. $h(implode("\n", array_map(function ($p) { return $p[0] . ': ' . $p[2]; }, $ps))) . '</code></details></div>';
 				}
 			}

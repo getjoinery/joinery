@@ -653,7 +653,7 @@ class SessionControl{
 
 		// Statistics off: no row, but A/B tests run on their own switch and keep counting.
 		if (!self::visitor_statistics_on()) {
-			if (class_exists('AbTest', false)) {
+			if (class_exists('AbTest')) {
 				SystemBase::server_initiated_write(function () use ($type) {
 					AbTest::flush_request_accounting($type);
 				});
@@ -696,7 +696,7 @@ class SessionControl{
 		// A/B testing: flush trial + reward counters for this request. The
 		// bandit piggybacks on this pipeline so all counter updates inherit
 		// the bot filter above.
-		if (class_exists('AbTest', false)) {
+		if (class_exists('AbTest')) {
 			AbTest::flush_request_accounting($type);
 		}
 		});

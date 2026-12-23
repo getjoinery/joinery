@@ -14,7 +14,7 @@ function admin_users_logic(array $input): LogicResult {
 	$offset = LibraryFunctions::fetch_variable('offset', 0, 0, '');
 	$sort = LibraryFunctions::fetch_variable('sort', 'user_id', 0, '');
 	$sdirection = LibraryFunctions::fetch_variable('sdirection', 'DESC', 0, '');
-	$searchterm = LibraryFunctions::fetch_variable('searchterm', '', 0, '');
+	$searchterm = trim((string)LibraryFunctions::fetch_variable('searchterm', '', 0, ''));
 
 	// What the search looks for: a user matching any one term is found.
 	$search_terms = array();

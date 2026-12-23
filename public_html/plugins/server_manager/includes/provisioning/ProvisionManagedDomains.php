@@ -38,6 +38,7 @@
  * has four states rather than one call: waiting for an answer is a state the
  * phase already knew how to be in, because an unstamped step is simply retried.
  *
+ * @version 1.10 - the alert emails are plain text whatever a name or a provider answer holds (EmailSender::sendText())
  * @version 1.9 - the web records wait while the site is moving to a copy
  * @version 1.8 - a domain's apex and www get an A record and an AAAA record where the server has
  *                both addresses (NodeDnsPlan::publicAddresses), not one record of one family
@@ -900,7 +901,7 @@ class ProvisionManagedDomains {
 			. 'Reason: ' . $reason . "\n\n"
 			. "It is parked on /admin/server_manager/domains, where Retry puts it back in the queue.\n";
 		try {
-			EmailSender::quickSend($to, '[managed-domain] Registration failed: ' . $row->get('rdm_domain'), $body);
+			EmailSender::sendText($to, '[managed-domain] Registration failed: ' . $row->get('rdm_domain'), $body);
 		} catch (Throwable $e) {
 			error_log('ProvisionManagedDomains: alert send failed: ' . $e->getMessage());
 		}

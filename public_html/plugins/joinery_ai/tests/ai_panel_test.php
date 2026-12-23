@@ -25,6 +25,7 @@
  *
  * Run: php tests/run.php db --only=plugins/joinery_ai/tests/ai_panel_test.php
  *
+ * @version 1.5 - its rows are named by harness_fixture_name(), so another run leaves them alone while this one lives
  * @version 1.4
  * @changelog 1.4 - the owner's own sent mail is never a candidate
  * @changelog 1.3 - lookback_days floor on candidate selection
@@ -110,7 +111,7 @@ function aip_message(int $domain_id, int $alias_id, string $subject, string $off
 function aip_recipe(int $owner_id, array $addresses, bool $enabled = true,
 		bool $tainted_ok = true): Recipe {
 	$recipe = new Recipe(NULL);
-	$recipe->set('rcp_name', 'HarnessTest aip ' . bin2hex(random_bytes(3)));
+	$recipe->set('rcp_name', harness_fixture_name('aip ' . bin2hex(random_bytes(3))));
 	$recipe->set('rcp_mode', Recipe::MODE_PIPELINE);
 	$recipe->set('rcp_pipeline_job', 'email_triage');
 	$recipe->set('rcp_source_config', array('mailbox_aliases' => $addresses));

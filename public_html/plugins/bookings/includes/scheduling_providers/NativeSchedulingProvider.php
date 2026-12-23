@@ -57,10 +57,13 @@ class NativeSchedulingProvider implements SchedulingServiceProvider {
 		$eff_end   = min($end_utc, $bookable_end);
 		if ($eff_end <= $eff_start) { return []; }
 
-		$busy = CalendarItemSourceRegistry::getBusyBlocks($subject, $eff_start, $eff_end);
+		// A commitment just outside the range still keeps its buffer free.
+		$busy = CalendarItemSourceRegistry::getBusyBlocks($subject,
+			gmdate('Y-m-d H:i:s', strtotime($eff_start . ' UTC') - (int)$type->get('bty_buffer_after_minutes') * 60),
+			gmdate('Y-m-d H:i:s', strtotime($eff_end . ' UTC') + (int)$type->get('bty_buffer_before_minutes') * 60));
 
 		$slots = SlotGenerator::forSchedule($schedule, $eff_start, $eff_end, [
-			'duration_minutes'      => (int)($type->get('bty_duration_minutes') ?: 30),
+			'duration_minutes'      => $type->duration_minutes(),
 			'increment_minutes'     => (int)($type->get('bty_slot_increment_minutes') ?: 30),
 			'buffer_before_minutes' => (int)$type->get('bty_buffer_before_minutes'),
 			'buffer_after_minutes'  => (int)$type->get('bty_buffer_after_minutes'),
@@ -113,8 +116,7 @@ class NativeSchedulingProvider implements SchedulingServiceProvider {
 	 * @param array $invitee ['user_id','notes','timezone','utm'=>[...],'status'?]
 	 */
 	public function createBooking(BookingType $type, array $invitee, string $slot_start_utc): Booking {
-		$duration = (int)($type->get('bty_duration_minutes') ?: 30);
-		$end_utc = gmdate('Y-m-d H:i:s', strtotime($slot_start_utc) + $duration * 60);
+		$end_utc = gmdate('Y-m-d H:i:s', strtotime($slot_start_utc) + $type->duration_minutes() * 60);
 
 		$booking = new Booking(NULL);
 		$booking->set('bkn_provider', 'native');

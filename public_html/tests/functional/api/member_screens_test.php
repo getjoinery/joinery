@@ -114,7 +114,7 @@ try {
 	// The apps parse mailing_lists as a list of strings and drop anything else.
 	if (PluginHelper::isPluginActive('email_lists') && get_setting_raw('mailing_lists_active')) {
 		$list = new MailingList(NULL);
-		$list->set('mlt_name', 'HarnessTest dashboard ' . $suffix);
+		$list->set('mlt_name', harness_fixture_name('dashboard ' . $suffix));
 		$list->set('mlt_link', 'harnesstest-dashboard-' . strtolower($suffix));
 		$list->set('mlt_is_active', true);
 		$list->save();
@@ -125,7 +125,7 @@ try {
 		harness_register_row('mlr_mailing_list_registrants', 'mlr_mailing_list_registrant_id', $list->is_user_in_list($user_a->key)->key);
 		$r = api_request('POST', '/api/v1/action/profile_dashboard', $headers_a, array());
 		$lists = $r['json']['data']['mailing_lists'] ?? null;
-		check(is_array($lists) && in_array('HarnessTest dashboard ' . $suffix, $lists, true)
+		check(is_array($lists) && in_array(harness_fixture_name('dashboard ' . $suffix), $lists, true)
 			&& count(array_filter($lists, 'is_string')) === count($lists),
 			'mailing_lists is the names of the member\'s lists, as strings', json_encode($lists));
 	}
@@ -136,6 +136,7 @@ try {
 	$order_a1->set('ord_usr_user_id', $user_a->key);
 	$order_a1->set('ord_total_cost', 10.00);
 	$order_a1->set('ord_timestamp', gmdate('Y-m-d H:i:s'));
+	$order_a1->set('ord_status', Order::STATUS_PAID);
 	$order_a1->save();
 	harness_register_row('ord_orders', 'ord_order_id', $order_a1->key);
 
@@ -143,6 +144,7 @@ try {
 	$order_a2->set('ord_usr_user_id', $user_a->key);
 	$order_a2->set('ord_total_cost', 20.00);
 	$order_a2->set('ord_timestamp', gmdate('Y-m-d H:i:s'));
+	$order_a2->set('ord_status', Order::STATUS_PAID);
 	$order_a2->save();
 	harness_register_row('ord_orders', 'ord_order_id', $order_a2->key);
 
@@ -150,13 +152,22 @@ try {
 	$order_b1->set('ord_usr_user_id', $user_b->key);
 	$order_b1->set('ord_total_cost', 99.00);
 	$order_b1->set('ord_timestamp', gmdate('Y-m-d H:i:s'));
+	$order_b1->set('ord_status', Order::STATUS_PAID);
 	$order_b1->save();
 	harness_register_row('ord_orders', 'ord_order_id', $order_b1->key);
+
+	$declined = new Order(NULL);
+	$declined->set('ord_usr_user_id', $user_a->key);
+	$declined->set('ord_total_cost', 20.00);
+	$declined->set('ord_timestamp', gmdate('Y-m-d H:i:s'));
+	$declined->set('ord_status', Order::STATUS_ERROR);
+	$declined->save();
+	harness_register_row('ord_orders', 'ord_order_id', $declined->key);
 
 	$r = api_request('POST', '/api/v1/action/store/order_list', $headers_a, array());
 	check($r['status'] === 200, 'order_list 200', $r['raw']);
 	$data = $r['json']['data'] ?? array();
-	check(($data['total_count'] ?? null) === 2, 'user A sees exactly their 2 orders', json_encode($data['total_count'] ?? null));
+	check(($data['total_count'] ?? null) === 2, 'user A sees exactly their 2 orders, not the attempt whose card was declined', json_encode($data['total_count'] ?? null));
 	$seen_ids = array_column($data['orders'] ?? array(), 'order_id');
 	check(!in_array((int)$order_b1->key, $seen_ids, true), 'user A\'s order list does not include user B\'s order');
 

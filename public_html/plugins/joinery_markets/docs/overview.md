@@ -65,7 +65,7 @@ All are `POST /api/v1/action/joinery_markets/{action}`, for a signed-in member, 
 | `markets_connect` | none | `url`, the brokerage's sign-in address |
 | `markets_disconnect` | none | `connection`, `demo` |
 
-`markets_bars` with `count` answers the newest `count` bars ending at `to` (now when absent) and says in `more` whether older ones exist; the page pages back by asking again with `to` set just before its oldest bar. With `from` it answers every bar from that time on, which is how the page refreshes the newest few.
+`markets_bars` with `count` answers the newest `count` bars ending at `to` (now when absent) and says in `more` whether older ones may exist (true until an answer comes back empty, since a quiet symbol can have fewer bars than asked for in the window searched); the page pages back by asking again with `to` set just before its oldest bar. With `from` it answers every bar from that time on, which is how the page refreshes the newest few.
 
 A request the member can fix (not a symbol, a full watchlist) comes back as an error with a sentence to show. A lapsed sign-in to the price source comes back as a normal answer, `{ ok: false, reason: 'reconnect' }`. A source that is busy or down comes back as an error carrying `reason`, so the page's poll loop backs off.
 
@@ -87,7 +87,7 @@ A source serves 1-minute bars only so far back: `minuteReachDays()` on the sourc
 
 **Holidays.** A weekday with no bars between days that have them is kept with no bars, so it is not asked for again. Empty days before the first bar, with nothing kept before them, are not kept: the source's history may end there, and they are asked for again.
 
-**Reading.** `markets_bars` for 1-minute bars from a connected source (`MarketSavedBars::bars()`) serves kept days from the table and asks the source only from the first weekday in the window that is not kept. Past the reach, a window holding no kept day steps back to the newest kept days before it, so paging back never stalls on a gap; `more` stays true while older kept days exist. Extended hours off drops a kept day's pre-market and after-hours bars. Demo data is never kept.
+**Reading.** `markets_bars` for 1-minute bars from a connected source (`MarketSavedBars::bars()`) serves kept days from the table and asks the source only from the first weekday in the window that is not kept. Past the reach, a window holding no kept day steps back to the newest kept days before it, so paging back never stalls on a gap; `more` stays true while older bars or kept days may exist. Extended hours off drops a kept day's pre-market and after-hours bars. Demo data is never kept.
 
 ## Live prices
 
@@ -221,4 +221,6 @@ The three sealed values (the app secret and the two token columns) are declared 
 | `markets_actions` | test-db | Each action, per-member isolation, the OAuth provider's discovery |
 | `markets_schwab_source` | safe | What the Schwab driver asks and how it translates canned answers; each way Schwab can say no |
 | `markets_saved_bars` | test-db | Filling within a budget, holidays, a source whose history ends early, reading kept days past the reach, stepping over a gap, the task's per-member behaviour |
+| `markets_reach` | safe | The window asked of a source holds the bars wanted of it, on every day of 28 years of the exchange's own calendar |
+| `markets_paging` | test-db | Paging back through a quiet symbol reaches its first bar and stops there |
 | `markets_connection` | test-db | A sign-in's life: granted, kept fresh, refused, ended, disconnected; the page view saves nothing |

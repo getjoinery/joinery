@@ -9,6 +9,9 @@
  *
  * @see /specs/ab_testing_framework.md
  *
+ * @version 2.0.3 - the list searches: title_like, slug_like, and an any group of its options; every option of one
+ *                 column holds (component_id beside components_only)
+ * @version 2.0.2 - a refused block type is named by its title, with why it is off
  * @version 2.0.1 - a block saved drops the kept copies of every page
  * @version 2.0.0 - in the Joinery Pages plugin; script_check_html() (was ContentScriptCheck::component_html())
  */
@@ -283,7 +286,8 @@ class PageContent extends SystemBase {
 		if ($type_id && $this->value_changes('pac_com_component_id')) {
 			$type = new Component((int)$type_id, TRUE);
 			if (!$type->key || $type->get('com_delete_time') || !$type->get('com_is_active')) {
-				throw new SystemDisplayableError('Component type #' . (int)$type_id . ' is not an active component type on this site.');
+				$named = $type->key ? '"' . $type->get('com_title') . '"' : '#' . (int)$type_id;
+				throw new SystemDisplayableError('The component type ' . $named . ' is not active on this site: its files are missing, or it does not fit the active theme. If its files were just added, press Sync with Filesystem on the Plugins page.');
 			}
 		}
 	}
@@ -323,30 +327,51 @@ class PageContent extends SystemBase {
 class MultiPageContent extends SystemMultiBase {
 	protected static $model_class = 'PageContent';
 
+	/**
+	 * 'any' => [option => value, ...] takes this collection's own options as
+	 * terms of which at least one must match (a search over title and slug),
+	 * beside every option given outside it.
+	 */
 	protected function getMultiResults($only_count = false, $debug = false) {
+		$filters = $this->option_filters();
+		$any = $this->any_option_filters('pac_page_contents', $this->options['any'] ?? null, function () {
+			return $this->option_filters();
+		});
+		return $this->_get_resultsv2('pac_page_contents', $filters, $this->order_by, $only_count, $debug, $any);
+	}
+
+	/** What $this->options asks for, as a list of [column, condition] pairs. */
+	private function option_filters() {
 		$filters = array();
 
 		if (isset($this->options['user_id'])) {
-			$filters['pac_usr_user_id'] = array($this->options['user_id'], PDO::PARAM_INT);
+			$filters[] = ['pac_usr_user_id', [$this->options['user_id'], PDO::PARAM_INT]];
 		}
 
 		// Filter by component type
 		if (isset($this->options['component_id'])) {
-			$filters['pac_com_component_id'] = array($this->options['component_id'], PDO::PARAM_INT);
+			$filters[] = ['pac_com_component_id', [$this->options['component_id'], PDO::PARAM_INT]];
 		}
 
 		// Filter for components only (has component type)
 		if (isset($this->options['components_only']) && $this->options['components_only']) {
-			$filters['pac_com_component_id'] = "IS NOT NULL";
+			$filters[] = ['pac_com_component_id', "IS NOT NULL"];
 		}
 
 		// Filter by slug
 		if (isset($this->options['slug'])) {
-			$filters['pac_location_name'] = array($this->options['slug'], PDO::PARAM_STR);
+			$filters[] = ['pac_location_name', [$this->options['slug'], PDO::PARAM_STR]];
 		}
 
+		// Part of a slug or of a title
+		if (isset($this->options['slug_like'])) {
+			$filters[] = ['pac_location_name', SqlCondition::bind('ILIKE ?', '%' . $this->options['slug_like'] . '%')];
+		}
+		if (isset($this->options['title_like'])) {
+			$filters[] = ['pac_title', SqlCondition::bind('ILIKE ?', '%' . $this->options['title_like'] . '%')];
+		}
 
-		return $this->_get_resultsv2('pac_page_contents', $filters, $this->order_by, $only_count, $debug);
+		return $filters;
 	}
 
 	/**

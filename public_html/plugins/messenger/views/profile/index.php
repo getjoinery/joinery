@@ -8,7 +8,7 @@
  * newest page, embedded as JSON — so the app draws immediately with no
  * round-trip. Everything after that arrives through messenger_poll.
  *
- * @version 1.3.0
+ * @version 1.3.1
  * @changelog 1.3.0 - a Call button in the thread header while a plugin fills SiteLinkRegistry's call role
  * @changelog 1.2.0 - both protection pickers offer the Nothing leaves unsealed add-on under Private
  * @changelog 1.1.0 - Unified picker (remote panel folded into the one search box); pick status line, standard-only note, admin not-set-up notice
@@ -131,7 +131,8 @@ $boot = array(
 			<p class="msgr-site-notice">Cross-site chat isn't set up on this site.
 				<a href="/admin/admin_settings">Set up Joinery Direct</a></p>
 			<?php elseif (($federation['admin_notice'] ?? '') === 'unpublished'): ?>
-			<p class="msgr-site-notice">Joinery Direct is on, but this site's DNS records aren't published yet.
+			<p class="msgr-site-notice">Joinery Direct is on, but the DNS records for <?php echo ($federation['unpublished_domain'] ?? '') !== ''
+				? htmlspecialchars($federation['unpublished_domain'], ENT_QUOTES, 'UTF-8') : 'this site'; ?> aren't published yet.
 				<a href="/plugins/mailbox/admin/admin_mailbox_setup">Publish them on the Setup tab</a></p>
 			<?php endif; ?>
 

@@ -18,6 +18,7 @@
  *
  * Run: php tests/functional/api/content_models_levels_test.php [base_url] [origin_ip]
  *
+ * @version 1.1 - its rows are named by harness_fixture_name(), so another run leaves them alone while this one lives
  * @version 1.0
  */
 require_once(__DIR__ . '/api_test_harness.php');
@@ -54,7 +55,7 @@ $six    = acm_headers($suffix . 'Six', 6);
 $seven  = acm_headers($suffix . 'Sev', 7);
 
 $product = new Product(NULL);
-$product->set('pro_name', 'HarnessTest ACM Product ' . $suffix);
+$product->set('pro_name', harness_fixture_name('ACM Product ' . $suffix));
 $product->set('pro_link', 'acm-product-' . strtolower($suffix));
 $product->set('pro_is_active', true);   // a member reads a product the store shows; an inactive one is a 404 (public_rows_test.php)
 $product->save();
@@ -62,16 +63,16 @@ $product->load();
 harness_register_row('pro_products', 'pro_product_id', $product->key);
 
 $event = new Event(NULL);
-$event->set('evt_name', 'HarnessTest ACM Event ' . $suffix);
+$event->set('evt_name', harness_fixture_name('ACM Event ' . $suffix));
 $event->save();
 $event->load();
 harness_register_row('evt_events', 'evt_event_id', $event->key);
 
 $cases = array(
 	array('Product', 'Products', 'pro_products', 'pro_product_id', 'pro_name', $product->key, $six, $seven, '7 (money)',
-		array('pro_name' => 'HarnessTest ACM New Product ' . $suffix, 'pro_link' => 'acm-new-' . strtolower($suffix))),
+		array('pro_name' => harness_fixture_name('ACM New Product ' . $suffix), 'pro_link' => 'acm-new-' . strtolower($suffix))),
 	array('Event', 'Events', 'evt_events', 'evt_event_id', 'evt_name', $event->key, $member, $six, '6 (content)',
-		array('evt_name' => 'HarnessTest ACM New Event ' . $suffix)),
+		array('evt_name' => harness_fixture_name('ACM New Event ' . $suffix))),
 );
 
 foreach ($cases as list($model, $plural, $table, $pkey, $name_col, $id, $below, $at, $level, $create)) {
@@ -83,7 +84,7 @@ foreach ($cases as list($model, $plural, $table, $pkey, $name_col, $id, $below, 
 	check($r['status'] === 200, "and reads one", $r['status'] . ' ' . substr((string)$r['raw'], 0, 200));
 
 	$was = acm_value($table, $pkey, $id, $name_col);
-	$r = api_request('PUT', "/api/v1/$model/$id?$name_col=" . rawurlencode('HarnessTest Hijacked ' . $suffix), $below);
+	$r = api_request('PUT', "/api/v1/$model/$id?$name_col=" . rawurlencode(harness_fixture_name('Hijacked ' . $suffix)), $below);
 	check($r['status'] >= 400 && $r['status'] < 500, 'a key below the level is refused a PUT', $r['status'] . ' ' . substr((string)$r['raw'], 0, 200));
 	check(acm_value($table, $pkey, $id, $name_col) === $was, 'and the row is unchanged');
 
@@ -93,9 +94,9 @@ foreach ($cases as list($model, $plural, $table, $pkey, $name_col, $id, $below, 
 	$q->execute(array($create[$name_col]));
 	check((int)$q->fetchColumn() === 0, 'which made no row');
 
-	$r = api_request('PUT', "/api/v1/$model/$id?$name_col=" . rawurlencode('HarnessTest ACM Edited ' . $suffix), $at);
+	$r = api_request('PUT', "/api/v1/$model/$id?$name_col=" . rawurlencode(harness_fixture_name('ACM Edited ' . $suffix)), $at);
 	check($r['status'] === 200, 'a key at the level edits', $r['status'] . ' ' . substr((string)$r['raw'], 0, 200));
-	check(acm_value($table, $pkey, $id, $name_col) === 'HarnessTest ACM Edited ' . $suffix, 'and the row has the edit');
+	check(acm_value($table, $pkey, $id, $name_col) === harness_fixture_name('ACM Edited ' . $suffix), 'and the row has the edit');
 
 	$r = api_request('POST', "/api/v1/$model", $at, $create, true);
 	$new_id = acm_new_id($r, $pkey);

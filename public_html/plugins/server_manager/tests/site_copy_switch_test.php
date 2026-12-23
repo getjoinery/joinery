@@ -15,6 +15,7 @@
  * jobs are finished by hand, as site_copy_runner does; the proof through the
  * proxy is a stand-in that answers as the copy or as the frozen site.
  *
+ * @version 1.5 - its rows are named by harness_fixture_name(), so another run leaves them alone while this one lives
  * @version 1.4 - its sources sit at JobCommandBuilder::COPY_SOURCE_MIN_VERSION, the copy floor (B115)
  * @version 1.3 - holds the copy lock for the run, so the live tick never refuses one of its actions
  * @version 1.2 - the source's backups are on a test target of its own (lib/node_space_fixture.php): since a node backs
@@ -102,6 +103,8 @@ $site_records = function () use ($S4) {
 // ── The proof: the proxy answers as whichever machine the record names ─────
 $asks = array();
 ProxiedOriginMove::$sleeper = function ($s) {};
+$followed = array();
+SiteCopyRunner::$worker_starter = function ($id) use (&$followed) { $followed[] = $id; };
 $proxy_reaches = function (bool $copy) use (&$asks, $look) {
 	ProxiedOriginMove::$asker = function ($url) use (&$asks, $copy, $look) {
 		$asks[] = $url;
@@ -114,7 +117,7 @@ $proxy_reaches = function (bool $copy) use (&$asks, $look) {
 // ── Fixtures ───────────────────────────────────────────────────────────────
 $mk_node = function (string $suffix, array $set) use ($tag) {
 	$n = new ManagedNode(NULL);
-	$n->set('mgn_name', 'HarnessTest SCW ' . $suffix);
+	$n->set('mgn_name', harness_fixture_name('SCW ' . $suffix));
 	$n->set('mgn_slug', 'harnessscw-' . $suffix . '-' . $tag);
 	$n->set('mgn_uptime_enabled', false);
 	foreach ($set as $k => $v) {
@@ -445,16 +448,66 @@ check($copy->status() === SiteCopy::STATUS_READY && !empty($copy->switch_record(
 	'the final census matches exactly: ready to move the address', (string)$copy->get('scp_halt_reason'));
 check(!empty($copy->census()['match']), 'and the match is kept for the page');
 
+// The proof is the probe step: asked again until its minutes are up, which
+// winding its clock back stands for.
+$probe_gives_up = function (SiteCopy $copy) {
+	$steps = $copy->steps();
+	$steps[0]['state']['started'] = time() - 3600;
+	$copy->set_steps($steps);
+	$copy->save();
+	SiteCopyRunner::advance($copy);
+	$copy->load();
+};
+SiteCopyRunner::$held_driver = function ($copy) use ($driver) { return $driver(); };
 $proxy_reaches(false);
 $asks = array();
-$threw = '';
-try { SiteCopyRunner::move_address($copy, $driver(), null); } catch (Exception $e) { $threw = $e->getMessage(); }
+$followed = array();
+$held_at = null;
+SiteCopyRunner::move_address($copy, $driver(), null, function () use (&$held_at, &$cf, &$asks) {
+	$held_at = array($cf['records']['r0']['content'], count($asks));
+});
 $copy->load();
-check(strpos($threw, 'moved back') !== false && $cf['records']['r0']['content'] === $S4 && $cf['records']['r1']['content'] === $S4
-	&& $copy->status() === SiteCopy::STATUS_READY && $copy->switch_record()['address_at'] === 'source',
-	'when the proxy never answers as the copy, the records go back and the site stays frozen, ready', $threw);
+check($copy->status() === SiteCopy::STATUS_STARTING && $copy->steps()[0]['op'] === 'probe' && $copy->steps()[0]['verdict'] === 'running'
+	&& $cf['records']['r0']['content'] === $T4 && $copy->switch_record()['address_at'] === 'copy',
+	'a proxy that has not reached the copy yet is waited for: the records stay moved, and the press ends', json_encode($copy->steps()[0]));
+check($followed === array((int)$copy->key), 'and the worker follows the proof from there', json_encode($followed));
+check($held_at === array($T4, 0), 'a token typed for the press is held once the records name the copy, before the proof begins', json_encode($held_at));
 check(count($asks) > 1 && strpos($asks[0], 'https://scp.example.org' . $look . '?switch_probe=') === 0
 	&& $asks[0] !== $asks[1], 'the proof asks the site\'s name for the path only the copy answers, never the same URL twice');
+SiteCopyRunner::advance($copy);
+$copy->load();
+check($copy->status() === SiteCopy::STATUS_STARTING, 'asked again, it still waits: its minutes are not up');
+$probe_gives_up($copy);
+check($cf['records']['r0']['content'] === $S4 && $cf['records']['r1']['content'] === $S4
+	&& $copy->status() === SiteCopy::STATUS_READY && $copy->switch_record()['address_at'] === 'source'
+	&& strpos((string)$copy->switch_record()['move_failure'], 'the copy did not answer at the site\'s name in 5 minutes (last answer: HTTP 503)') === 0,
+	'when the proxy never answers as the copy, the records go back and the site stays frozen, ready, saying why',
+	$copy->status() . ' ' . json_encode($copy->switch_record()['move_failure'] ?? null));
+
+// Records that cannot be moved back stay named as they are, and the way back is said.
+foreach (array('no token held' => function ($copy) { return null; },
+	'a refused write' => function ($copy) use ($driver, &$cf) { $cf['fail_patch_of'] = 'r0'; return $driver(); }) as $what => $held) {
+	$cf_reset($site_records());
+	SiteCopyRunner::$held_driver = $held;
+	SiteCopyRunner::move_address($copy, $driver(), null);
+	$copy->load();
+	$probe_gives_up($copy);
+	$notes = implode(' ', SiteCopyRunner::went_back_notes($copy->switch_record()));
+	check($copy->status() === SiteCopy::STATUS_READY && $copy->switch_record()['address_at'] === 'copy' && $cf['records']['r0']['content'] === $T4
+		&& strpos($notes, 'still points at the copy') !== false && strpos($notes, 'Go back, with the DNS token') !== false,
+		"unproven, with $what: the page says the address still points at the copy and how to put it back", $notes);
+	$cf['fail_patch_of'] = '';
+	SiteCopyRunner::go_back($copy, $driver());
+	$copy->load();
+	$drive($copy, SiteCopy::STATUS_RETURNING, array());
+	$src->load();
+	check($cf['records']['r0']['content'] === $S4 && $cf['records']['r1']['content'] === $S4 && $copy->status() === SiteCopy::STATUS_DORMANT
+		&& $src->is_operational(), 'and going back does put it back: the site runs on its own server', $copy->status());
+	SiteCopyRunner::begin_switch($copy, SiteCopyRunner::METHOD_PROXIED, $driver(), null);
+	$copy->load();
+	$drive($copy, SiteCopy::STATUS_FREEZING, $freeze_results());
+}
+$cf_reset($site_records());
 
 // ---------------------------------------------------------------------------
 section('Move the address, and the copy starts as the site');
@@ -529,6 +582,8 @@ ProxiedOriginMove::$asker = null;
 ProxiedOriginMove::$sleeper = null;
 SiteCopyRunner::$chain_lister = null;
 SiteCopyRunner::$stage_builder = null;
+SiteCopyRunner::$worker_starter = null;
+SiteCopyRunner::$held_driver = null;
 JobCommandBuilder::set_shelf_listing_for_tests(null);
 DbConnector::get_instance()->get_db_link()->query('SELECT pg_advisory_unlock(' . SiteCopyRunner::LOCK_KEY . ')');
 harness_finish();

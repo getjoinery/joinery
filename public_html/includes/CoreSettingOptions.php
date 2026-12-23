@@ -130,7 +130,7 @@ class CoreSettingOptions {
 	/** Every timezone, in the grouped form the platform displays elsewhere. */
 	public static function timezones(): array {
 		require_once(PathHelper::getIncludePath('data/users_addrs_class.php'));
-		return Address::get_timezone_drop_array();
+		return Address::get_timezone_drop_array(Globalvars::get_instance()->get_setting('default_timezone'));
 	}
 
 	/** The welcome and sign-in pages, plus the pages active plugins offer, as homepage candidates. */

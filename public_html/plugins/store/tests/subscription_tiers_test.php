@@ -33,7 +33,7 @@
  *
  * Run: php plugins/store/tests/subscription_tiers_test.php
  *
- * @version 1.0.0
+ * @version 1.0.1 - the plan page is asked as its buttons ask it, by POST
  */
 
 if (php_sapi_name() !== 'cli') { echo "This test must be run from the command line.\n"; exit(1); }
@@ -56,6 +56,7 @@ require_once(PathHelper::getIncludePath('plugins/store/data/product_versions_cla
 require_once(PathHelper::getIncludePath('plugins/store/data/orders_class.php'));
 require_once(PathHelper::getIncludePath('plugins/store/data/order_items_class.php'));
 require_once(PathHelper::getIncludePath('plugins/store/logic/change_tier_logic.php'));
+$_SERVER['REQUEST_METHOD'] = 'POST';   // what is asked of the page here is asked by its buttons
 
 $settings = Globalvars::get_instance();
 
@@ -386,7 +387,6 @@ st_snapshot_settings(array(
 	'subscription_cancellation_enabled',
 	'subscription_cancellation_timing',
 	'subscription_reactivation_enabled',
-	'subscription_cancellation_prorate',
 ));
 
 $user = make_user('TierSub', 1); // registered for teardown by the harness
@@ -649,7 +649,6 @@ if ($subscription) {
 	st_apply_settings(array(
 		'subscription_cancellation_enabled' => '1',
 		'subscription_cancellation_timing'  => 'immediate',
-		'subscription_cancellation_prorate' => '0',
 	));
 
 	$result = change_tier_logic(array('action' => 'cancel'));
@@ -673,7 +672,6 @@ if ($subscription) {
 	st_apply_settings(array(
 		'subscription_cancellation_enabled' => '1',
 		'subscription_cancellation_timing'  => 'end_of_period',
-		'subscription_cancellation_prorate' => '0',
 	));
 
 	$result = change_tier_logic(array('action' => 'cancel'));

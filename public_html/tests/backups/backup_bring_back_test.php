@@ -30,6 +30,8 @@
  *
  * Run: php tests/backups/backup_bring_back_test.php
  *
+ * @version 1.5 - files with no key end the run after twenty, and never before the ones that can be opened
+ * @version 1.4 - one bad file, or a key that cannot be had, does not stop the others
  * @version 1.3 - the placement seam takes the row a profile names for an object (specs/storage_targets.md WP6)
  * @version 1.2 - the run dumps a scratch database, not the site's
  * @version 1.1 - one file store: the cloud rows are private blobs, the store seam takes no argument
@@ -131,6 +133,7 @@ $store->objects['store/' . $tag . 'big.jpg'] = $plain[$tag . 'big.jpg'];
 BackupObjectRestore::$test_hooks = array(
 	'store'     => function () use ($store) { return $store; },
 	'placement' => function (array $row) use ($home) { return $home . '/' . $row['label']; },
+	'failed_file' => $work . '/failed.json',
 );
 BackupObjects::$test_hooks = array('enumerator' => function () use (&$blobs) { return array_values($blobs); });
 BackupProfile::$enabled_for_tests = array();
@@ -236,6 +239,72 @@ foreach (array_keys($plain) as $name) { $set_cloud($name); @unlink($home . '/' .
 $r = BackupObjectRestoreLauncher::run(array('chain_id' => $chain_id, 'seq' => 0, 'mode' => 'all'));
 check($r['result'] === 'ok' && $r['restored'] === 3 && $r['skipped'] === 0 && $row($tag . 'big.jpg') === 'local'
 	&& file_get_contents($home . '/' . $tag . 'big.jpg') === $plain[$tag . 'big.jpg'], 'the served one comes home too', json_encode($r));
+
+// ─────────────────────────────────────────────────────────────────────────────
+section('A file that cannot be brought back does not stop the others');
+
+foreach (array_keys($plain) as $name) { $set_cloud($name); @unlink($home . '/' . $name); }
+$rec = CloudStoreInventory::read();
+$rec['last']['missing'] = array();
+foreach (array_keys($plain) as $name) { $rec['last']['missing'][$name] = array('id' => $ids[$name], 'size' => 1, 'reason' => 'absent'); }
+CloudStoreInventory::write($rec);
+$whole = BackupStaging::$fetch_for_tests;
+$first = array_column($index['objects'], 'name')[0];
+BackupStaging::$fetch_for_tests = function ($url, $sink, $max) use ($whole, $first) {
+	return strpos($url, '/' . $first . '.enc') !== false ? array('ok' => false, 'error' => 'HTTP 404 from storage') : $whole($url, $sink, $max);
+};
+$r = BackupObjectRestoreLauncher::run(array('chain_id' => $chain_id, 'seq' => 0, 'mode' => 'all'));
+check($r['result'] === 'fail' && $r['restored'] === 2 && $r['failed'] === 1 && $row($first) === 'cloud', 'two come home, the lost one is counted, the run ends as failed', json_encode($r));
+$bb = CloudStoreInventory::read()['bring_back'];
+$words = BackupObjectRestoreLauncher::describe_last($bb);
+check($bb['result'] === 'fail' && $bb['failed'] === 1 && strpos($words, 'Brought 2 offloaded files home') !== false
+	&& strpos($words, '1 offloaded file did not come home: could not bring back the offloaded file ' . $first) !== false, 'and the page says both, with its name', $words);
+check(array_keys(CloudStoreInventory::read()['last']['missing']) === array($first), 'only it stays on the missing list');
+BackupStaging::$fetch_for_tests = $whole;
+$r = BackupObjectRestoreLauncher::run(array('chain_id' => $chain_id, 'seq' => 0, 'mode' => 'all'));
+check($r['result'] === 'ok' && $r['restored'] === 1 && $r['failed'] === 0 && $row($first) === 'local' && CloudStoreInventory::read()['bring_back']['failed'] === 0,
+	'a later run brings it back, and the page forgets it', json_encode($r));
+
+// An envelope that is gone takes its own epoch's files only, by name.
+foreach (array_keys($plain) as $name) { $set_cloud($name); @unlink($home . '/' . $name); }
+BackupStaging::$fetch_for_tests = function ($url, $sink, $max) use ($whole) {
+	return strpos($url, 'envelope') !== false ? array('ok' => false, 'error' => 'HTTP 404 from storage') : $whole($url, $sink, $max);
+};
+$r = BackupObjectRestoreLauncher::run(array('chain_id' => $chain_id, 'seq' => 0, 'mode' => 'all'));
+check($r['result'] === 'fail' && $r['failed'] === 3 && $r['untried'] === 0 && substr_count($r['reason'], 'could not bring back the envelope of ' . $epoch) === 1,
+	'files whose key cannot be had are counted, with the one reason', json_encode($r));
+BackupStaging::$fetch_for_tests = $whole;
+
+// More than a page of files of an epoch whose envelope is gone, first in the
+// index: the others come home, and the run stops at twenty of these.
+@unlink($work . '/failed.json');
+$closed_index = $index;
+$closed_entries = array();
+for ($i = 0; $i <= BackupObjectRestoreLauncher::PAGE; $i++) {
+	$name = $tag . sprintf('closed%03d.bin', $i);
+	$blob = new FileBlob();
+	foreach (array('fbb_stored_name' => $name, 'fbb_size_bytes' => 5, 'fbb_mime_type' => 'application/octet-stream', 'fbb_is_private' => true,
+		'fbb_storage_driver' => 'cloud', 'fbb_bkt_backup_target_id' => 1, 'fbb_remote_key' => 'store/' . $name) as $k => $v) { $blob->set($k, $v); }
+	$blob->save();
+	harness_register_row('fbb_file_blobs', 'fbb_file_blob_id', $blob->key);
+	$closed_entries[] = array('name' => $name, 'epoch' => 'epoch-20000101_000000', 'object_bytes' => 10, 'object_sha256' => str_repeat('a', 64), 'stored' => true);
+}
+$closed_index['objects'] = array_merge($closed_entries, $index['objects']);
+$index_key = $base . $chain_id . '/objects-0000.json.gz';
+$index_was = $shelf($index_key);
+$put_index = function ($bytes) use ($fx, $index_key, $work) {
+	file_put_contents($work . '/index.gz', $bytes);
+	S3Signer::put_file(s3fx_creds($fx), 'bkt', '/' . $index_key, $work . '/index.gz');
+};
+$put_index(gzencode(json_encode($closed_index)));
+foreach (array_keys($plain) as $name) { $set_cloud($name); @unlink($home . '/' . $name); }
+$fetched = array();
+$r = BackupObjectRestoreLauncher::run(array('chain_id' => $chain_id, 'seq' => 0, 'mode' => 'all'));
+check($r['restored'] === 3 && $r['failed'] === BackupObjectRestore::GIVE_UP_AFTER && $r['untried'] === BackupObjectRestoreLauncher::PAGE + 1 - BackupObjectRestore::GIVE_UP_AFTER,
+	'the files that have a key come home whatever page they stood on, and the rest are not all waited for', json_encode(array_diff_key($r, array('reason' => 1))));
+check(count(array_keys($fetched, $base . 'objects/' . $epoch . '/envelope.json', true)) === 1, 'each envelope is asked for once');
+$put_index($index_was);
+@unlink($work . '/failed.json');
 
 // ─────────────────────────────────────────────────────────────────────────────
 section('Refusals');

@@ -4,6 +4,7 @@
  *
  * #conversation-config: { compose, conversation_id, recipient_id }.
  *
+ * @version 1.1 - one message is sent at a time (Enter twice sent it twice), and what is typed while it goes is kept
  * @version 1.0
  */
 document.addEventListener('DOMContentLoaded', function() {
@@ -22,9 +23,17 @@ document.addEventListener('DOMContentLoaded', function() {
 	// Send message
 	function sendMessage() {
 		var body = input.value.trim();
-		if (!body) return;
+		if (!body || sendBtn.disabled) return;
 
 		sendBtn.disabled = true;
+		if (conversationId) {
+			// The box is free for the next message while this one goes.
+			input.value = '';
+			fitInput();
+		} else {
+			// The first message opens the conversation's own page: nothing typed here would come along.
+			input.readOnly = true;
+		}
 		var params = { body: body };
 		if (conversationId) {
 			params.conversation_id = conversationId;
@@ -53,11 +62,16 @@ document.addEventListener('DOMContentLoaded', function() {
 			bubble.appendChild(timeDiv);
 			messagesDiv.appendChild(bubble);
 			messagesDiv.scrollTop = messagesDiv.scrollHeight;
-			input.value = '';
 			sendBtn.disabled = false;
 		}).catch(function(err) {
-			alert(err.message || 'Failed to send message');
+			if (input.readOnly) {
+				input.readOnly = false;
+			} else {
+				input.value = input.value ? body + '\n' + input.value : body;
+				fitInput();
+			}
 			sendBtn.disabled = false;
+			alert(err.message || 'Failed to send message');
 		});
 	}
 
@@ -71,10 +85,11 @@ document.addEventListener('DOMContentLoaded', function() {
 	});
 
 	// Auto-resize textarea
-	input.addEventListener('input', function() {
-		this.style.height = 'auto';
-		this.style.height = Math.min(this.scrollHeight, 120) + 'px';
-	});
+	function fitInput() {
+		input.style.height = 'auto';
+		input.style.height = Math.min(input.scrollHeight, 120) + 'px';
+	}
+	input.addEventListener('input', fitInput);
 
 	// More menu actions
 	document.querySelectorAll('.conversation-action-btn').forEach(function(btn) {

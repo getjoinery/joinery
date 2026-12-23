@@ -85,11 +85,11 @@ foreach ($cart->items as $cart_item) {
         $name = trim(($data['full_name_first'] ?? '') . ' ' . ($data['full_name_last'] ?? ''));
         $meta_rows['Name'] = htmlspecialchars($name, ENT_QUOTES, 'UTF-8');
     }
-    if (!empty($data['phone'])) {
-        $meta_rows['Phone'] = htmlspecialchars($data['phone'], ENT_QUOTES, 'UTF-8');
+    if (!empty($data['phn_phone_number'])) {
+        $meta_rows['Phone'] = htmlspecialchars(PhoneNumberRequirement::readable($data), ENT_QUOTES, 'UTF-8');
     }
-    if (!empty($data['dob'])) {
-        $meta_rows['Date of Birth'] = htmlspecialchars($data['dob'], ENT_QUOTES, 'UTF-8');
+    if (!empty($data['dob_month']) && !empty($data['dob_day']) && !empty($data['dob_year'])) {
+        $meta_rows['Date of Birth'] = (int)$data['dob_month'] . '/' . (int)$data['dob_day'] . '/' . (int)$data['dob_year'];
     }
     // The amount a buyer typed for a version priced "User Chooses".
     if (!empty($data['user_price_override']) && $product_version && $product_version->get('prv_price_type') == 'user') {
@@ -163,7 +163,7 @@ foreach ($cart->items as $cart_item) {
     </div>
     <?php endif; ?>
 
-    <?php if (StripeHelper::isTestMode() && !empty($page_vars['all_coupons'])): ?>
+    <?php if (StripeHelper::isTestMode() && !empty($page_vars['all_coupons']) && count($page_vars['all_coupons'])): ?>
     <div class="jy-cart-test-coupons">
         Test coupons:
         <?php foreach ($page_vars['all_coupons'] as $coupon): ?>

@@ -25,6 +25,8 @@
  * file was kept. It is deleted KEEP_SECONDS after it is built, by the hourly
  * BackupDownloadSweep task and by any read of its state after that.
  *
+ * @version 1.3 - start() adds the builder's pid only to a state the builder has not written yet: a build that
+ *                ended at once was put back to building, and its reason lost
  * @version 1.2 - the envelope carries the archive's size and hash under a tamper tag; the readme opens it with --archive
  * @version 1.1 - the download's readme says how its X-Wing envelope opens
  * @version 1.0
@@ -180,6 +182,11 @@ class BackupDownload {
 			$pid = self::launch();
 			if ($pid <= 0) {
 				return self::record_failure($s, 'The build could not be started.');
+			}
+			// The builder reports its own pid and its outcome, and may have by now.
+			$written = self::read_state();
+			if ($written === null || $written !== $s) {
+				return $written ?? $s;
 			}
 			$s['pid'] = $pid;
 			return self::write_state($s);

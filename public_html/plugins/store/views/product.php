@@ -8,6 +8,7 @@
     $product_version = $page_vars['product_version'];
     $cart            = $page_vars['cart'];
     $settings        = Globalvars::get_instance();
+    $tier_access     = $page_vars['tier_access'];
 
     $page = new PublicPage();
     $product_header_options = [
@@ -15,7 +16,7 @@
         'title'            => $product->get('pro_name'),
         'og_type'          => 'product',
         'entity_type'      => 'product',
-        'entity_body_html' => $product->get('pro_description'),
+        'entity_body_html' => $tier_access['allowed'] ? $product->get('pro_description') : null,
     ];
     if ($product->get('pro_short_description')) {
         $product_header_options['meta_description'] = $product->get('pro_short_description');
@@ -88,7 +89,7 @@
                 <?php endif; ?>
 
                 <!-- Description -->
-                <?php if ($product->get('pro_description')): ?>
+                <?php if ($product->get('pro_description') && $tier_access['allowed']): ?>
                 <div class="jy-product-block">
                     <div class="jy-product-desc"><?php echo $product->get('pro_description'); ?></div>
                 </div>
@@ -124,7 +125,10 @@
                         <strong>You already own this.</strong>
                         <span>It is listed with your <a href="/profile#orders">purchases</a>.</span>
                     </div>
-                <?php elseif (!$product_version): ?>
+                <?php elseif (!$tier_access['allowed']):
+                    require_once(PathHelper::getIncludePath('includes/tier_gate_prompt.php'));
+                    render_tier_gate_prompt($tier_access, ['preview_html' => get_tier_gate_preview_html($product->get('pro_description'))]);
+                elseif (!$product_version): ?>
                     <div class="alert alert-error">This product is not available for purchase. No product version found.</div>
                 <?php elseif (!$product->is_sold_out() && ($edit_item_index !== null || $cart->can_add_to_cart($product_version))):
                     $formwriter = $page->getFormWriter('product_form', ['action' => $product->get_url(), 'method' => 'POST']);

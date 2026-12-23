@@ -11,10 +11,12 @@
  * refused their message, in the reader's compose and as a mail program's 451
  * through the mail gateway. The send report's reason is shown, so the person
  * learns what to fix; only a refusal with no reason falls back to checking
- * the mailbox connection.
+ * the mailbox connection. A send Joinery Direct had partly delivered says who
+ * has the message, so sending it again does not hand them a second copy.
  *
  * Pure function, no DB.
  *
+ * @version 1.1 - a part-delivered send
  * @version 1.0
  */
 
@@ -38,5 +40,13 @@ foreach (array(array('error' => null), array('error' => ''), array('error' => ' 
 	check(MailboxSender::refusedMessage($report) === 'The message could not be sent. Check the mailbox connection and try again.',
 		'falls back to checking the mailbox connection', json_encode($report));
 }
+
+section('A refusal after Joinery Direct had delivered to some');
+$m = MailboxSender::refusedMessage(array('error' => 'The smtp service refused the message.', 'direct_delivered' => array('carol@example.net')), array('bob@example.com', 'dan@example.com'));
+check($m === 'Joinery Direct delivered the message to carol@example.net, but it could not be sent to bob@example.com, dan@example.com: '
+	. 'The smtp service refused the message. Take carol@example.net out before you send it again, or they get it twice.',
+	'names who has it, who does not, and why', $m);
+$m = MailboxSender::refusedMessage(array('error' => '', 'direct_delivered' => array('carol@example.net')));
+check(strpos($m, 'could not be sent to the others. Take carol@example.net out') !== false, 'and reads right with no reason', $m);
 
 harness_finish();

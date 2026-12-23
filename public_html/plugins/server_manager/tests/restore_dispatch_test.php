@@ -204,7 +204,7 @@ check(strpos($forever, 'X-Amz-Expires=604800') !== false,
 // A saved node with backup storage of its own: storage is resolved before the
 // key is checked.
 $spaced = new ManagedNode(NULL);
-$spaced->set('mgn_name', 'HarnessTest Restore Dispatch');
+$spaced->set('mgn_name', harness_fixture_name('Restore Dispatch'));
 $spaced->set('mgn_slug', 'harnesstest-rd-' . bin2hex(random_bytes(3)));
 $spaced->set('mgn_host', '192.0.2.10');
 $spaced->set('mgn_agent_public_key', 'AAAA');

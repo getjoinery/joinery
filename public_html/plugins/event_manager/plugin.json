@@ -1,6 +1,6 @@
 {
     "name": "Event Manager",
-    "version": "0.9.11",
+    "version": "0.9.12",
     "contracts": {
         "store.fulfillment": [
             { "key": "event_registration", "class": "EventRegistrationFulfillment" }
@@ -74,7 +74,7 @@
         "php": ">=8.0"
     },
     "depends": {
-        "store": ">=1.0.0"
+        "store": ">=1.0.23"
     },
     "adminMenu": [
         {

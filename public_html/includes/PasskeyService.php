@@ -21,6 +21,8 @@
  * for the same reason. RP ID/origin come from the site's own domain
  * (LibraryFunctions::get_absolute_url()) - no separate setting.
  *
+ * @version 1.21 - verifyAuthentication() asks the account checks every sign-in door shares before a session opens, so an
+ *                unactivated account is refused; verifyAccount() is the same checks for a door that opens none
  * @version 1.20 - rename() cuts a label to what its column holds
  * @version 1.19 - a passkey that answers tells DnsRecovery (it stops a waiting recovery and lifts a finished one's brake);
  *                a new passkey ends the sign-in waiver a recovery left
@@ -448,17 +450,30 @@ class PasskeyService {
 		return $this->verified_credential_id;
 	}
 
+	/**
+	 * The passkey sign-in on the website: the assertion, then the account
+	 * checks a password sign-in makes, then the session.
+	 */
 	public function verifyAuthentication(string $client_response_json): User {
-		$user = $this->verifySignInAssertion($client_response_json);
-
-		// The account's address list, as the password sign-in reads it.
-		$client_ip = (string)SessionControl::get_client_ip(true);
-		if (!$user->is_ip_allowed($client_ip)) {
-			throw new PasskeyException('Login from this IP address (' . $client_ip . ') is not permitted for this account.');
-		}
+		$user = $this->verifyAccount($client_response_json, true);
 
 		SessionControl::get_instance()->store_session_variables($user);
 		SessionControl::get_instance()->mark_known_device($user);
+		return $user;
+	}
+
+	/**
+	 * verifySignInAssertion(), and then whether the account may use what the
+	 * passkey proves (ApiAuth::accountRefusal()): throws with the words the
+	 * password form uses when it may not. Opens no session itself;
+	 * $opens_session says whether the caller is about to.
+	 */
+	public function verifyAccount(string $client_response_json, bool $opens_session): User {
+		$user = $this->verifySignInAssertion($client_response_json);
+		$refusal = ApiAuth::accountRefusal($user, $opens_session);
+		if ($refusal !== null) {
+			throw new PasskeyException(ApiAuth::refusalWords($refusal['reason'], (string)$user->get('usr_email'), $refusal['ip'] ?? ''));
+		}
 		return $user;
 	}
 

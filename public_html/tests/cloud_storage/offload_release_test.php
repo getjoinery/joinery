@@ -31,6 +31,7 @@
  *
  * Run: php tests/cloud_storage/offload_release_test.php
  *
+ * @version 1.3 - a file that changed and was offloaded again
  * @version 1.2 - pushed to a file store (cloud_test_store), as the engine now takes one
  * @version 1.1 - one private store: the blobs are private, in the restricted directory
  * @version 1.0
@@ -86,6 +87,7 @@ $make_blob = function ($tag, $bytes) use (&$temp_paths, $restricted_dir) {
 	harness_register_row('fbb_file_blobs', 'fbb_file_blob_id', $b->key);
 	$path = $restricted_dir . '/' . $name;
 	file_put_contents($path, $bytes);
+	touch($path, time() - 60);   // the tick waits out the second a file was written in
 	$temp_paths[] = $path;
 	return array($b, $path, $name);
 };
@@ -184,7 +186,7 @@ check(isset($held[$n2]), 'the site held set names it');
 // The management node's run happens: its held set names the object.
 $mgr_held = BackupObjects::held_path_for(BackupProfile::MANAGER, $out);
 @mkdir(dirname($mgr_held), 02775, true);
-file_put_contents($mgr_held, json_encode(array('version' => 1, 'objects' => array($n2 => array('epoch' => $epoch, 'object_bytes' => 1, 'object_sha256' => 'x')))));
+file_put_contents($mgr_held, json_encode(array('version' => 1, 'objects' => array($n2 => array('epoch' => $epoch, 'object_bytes' => BackupObjects::stored_bytes(700), 'object_sha256' => 'x')))));
 $obj = $profile->backupObject((int)$b2->key);
 check($obj !== null && $obj['name'] === $n2 && $obj['original'] === $p2 && in_array($p2, $obj['paths'], true),
 	'backupObject() describes the waiting row: name, live original, paths', json_encode($obj));
@@ -196,6 +198,107 @@ list($b3, $p3, $n3) = $make_blob('still', random_bytes(64));
 $sync_row->invoke(null, $profile, (int)$b3->key, cloud_test_store(new RecordingMockDriver()));
 $released = BackupObjects::release_waiting(array($profile->backupObject((int)$b3->key)), BackupProfile::enabled(), $out);
 check($released === 0 && is_file($p3), 'a row the manager set lacks keeps its bytes through a release pass');
+
+// ─────────────────────────────────────────────────────────────────────────────
+section('A file that came home, changed and went out again is stored again (B526)');
+
+// What sealing and opening a file do: other bytes under the name it has.
+$opens = function ($location) use ($fx, $base, $work) {
+	list($in, ) = explode('/', $location);
+	$key = BackupEnvelope::open_as_site(json_decode((string)s3fx_object($fx, 'bkt', '/' . $base . 'objects/' . $in . '/envelope.json'), true));
+	file_put_contents($work . '/v.enc', (string)s3fx_object($fx, 'bkt', '/' . $base . 'objects/' . $location));
+	BackupObjects::decrypt_file($work . '/v.enc', $work . '/v.plain', $key);
+	return file_get_contents($work . '/v.plain');
+};
+$goes_home = function ($blob, $path, $bytes) use ($dblink) {
+	$dblink->prepare("UPDATE fbb_file_blobs SET fbb_storage_driver = 'local', fbb_bkt_backup_target_id = NULL, fbb_remote_key = NULL WHERE fbb_file_blob_id = ?")->execute(array($blob->key));
+	file_put_contents($path, $bytes);
+	return new FileBlob($blob->key, true);
+};
+$goes_out = function ($blob) use ($sync_row, $profile) {
+	return $sync_row->invoke(null, $profile, (int)$blob->key, cloud_test_store(new RecordingMockDriver()));
+};
+$manager_holds = function ($name, $length, $as_of) use ($mgr_held) {
+	file_put_contents($mgr_held, json_encode(array('version' => 1, 'objects' => array($name => array('epoch' => 'epoch-20260101_000000',
+		'object_bytes' => BackupObjects::stored_bytes($length), 'object_sha256' => 'x') + ($as_of ? array('as_of' => $as_of) : array())))));
+};
+BackupProfile::$enabled_for_tests = array(BackupProfile::SITE, BackupProfile::MANAGER);
+$first = 'sealed ' . random_bytes(800);
+list($b7, $p7, $n7) = $make_blob('changed', $first);
+$goes_out($b7);
+$manager_holds($n7, strlen($first), BackupObjects::as_of());
+check(BackupObjects::release_waiting(array($profile->backupObject((int)$b7->key)), BackupProfile::enabled(), $out) === 1, 'both backups hold it as it is: its local bytes go (precondition)');
+$held7 = BackupObjects::read_held($plan)[$n7];
+$second = 'opened ' . random_bytes(700);
+$goes_home($b7, $p7, $first)->overwriteBytes($second);
+check($goes_out($b7) === 'pushed', 'changed, and offloaded again (precondition)');
+$now7 = BackupObjects::read_held($plan)[$n7];
+check($now7['epoch'] !== $held7['epoch'] && $opens($now7['epoch'] . '/' . $n7 . '.enc') === $second, 'the site\'s backup storage has it as it is now', json_encode(array($held7, $now7)));
+check($opens($held7['epoch'] . '/' . $n7 . '.enc') === $first, 'and as it was, where the backups from before name it');
+check(is_file($p7) && BackupObjects::release_waiting(array($profile->backupObject((int)$b7->key)), BackupProfile::enabled(), $out) === 0,
+	'its local bytes stay: the manager holds the file from before');
+$manager_holds($n7, strlen($second), BackupObjects::as_of());
+check(BackupObjects::release_waiting(array($profile->backupObject((int)$b7->key)), BackupProfile::enabled(), $out) === 1 && !is_file($p7), 'and go once it holds this one');
+
+BackupProfile::$enabled_for_tests = array(BackupProfile::SITE);
+$third = 'sealed ' . random_bytes(700);
+$goes_home($b7, $p7, $second)->overwriteBytes($third);
+$goes_out($b7);
+$last7 = BackupObjects::read_held($plan)[$n7];
+check($last7['object_bytes'] === $now7['object_bytes'] && $opens($last7['epoch'] . '/' . $n7 . '.enc') === $third, 'changed to bytes of the same length: taken again too', json_encode($last7));
+
+// A file that still has the hash it was made with never changed.
+list($b8, $p8, $n8) = $make_blob('unchanged', $first);
+$b8->set('fbb_sha256', hash('sha256', $first));
+$b8->save();
+$goes_out($b8);
+$held8 = BackupObjects::read_held($plan)[$n8];
+$goes_home($b8, $p8, $first);
+$goes_out($b8);
+check(BackupObjects::read_held($plan)[$n8] === $held8 && !is_file($p8), 'one that came home and went out unchanged is not stored again');
+@unlink($mgr_held);
+$epoch = BackupObjects::read_epoch($plan)['id'];
+
+// ─────────────────────────────────────────────────────────────────────────────
+section('Bytes written after the offload are never removed (B550)');
+
+BackupProfile::$enabled_for_tests = array(BackupProfile::SITE, BackupProfile::MANAGER);
+list($b9, $p9, $n9) = $make_blob('rewritten', $first);
+$goes_out($b9);
+$manager_holds($n9, strlen($first), BackupObjects::as_of());
+// What a pull-back and a lowering do first: the new bytes are there, the row says cloud still.
+LibraryFunctions::write_whole($p9, $second, 0666);
+check(BackupObjects::release_waiting(array($profile->backupObject((int)$b9->key)), BackupProfile::enabled(), $out) === 0
+	&& is_file($p9) && file_get_contents($p9) === $second, 'every backup holds the file as it was offloaded: the newer bytes stay, from the same second too');
+touch($p9, time() - 60);
+check(BackupObjects::release_waiting(array($profile->backupObject((int)$b9->key)), BackupProfile::enabled(), $out) === 1 && !is_file($p9),
+	'a file from before its offload goes');
+@unlink($mgr_held);
+
+BackupProfile::$enabled_for_tests = array();
+list($b10, $p10, $n10) = $make_blob('pushed', $first);
+$same_length = strrev($first);
+$driver = new class($same_length) extends RecordingMockDriver {
+	private $new_bytes;
+	public function __construct($new_bytes) { $this->new_bytes = $new_bytes; }
+	public function put(string $local_path, string $remote_key, string $content_type): void {
+		parent::put($local_path, $remote_key, $content_type);
+		// By another process, which this one hears nothing of; as old, and as long.
+		file_put_contents($local_path . '.new', $this->new_bytes);
+		exec('touch -r ' . escapeshellarg($local_path) . ' ' . escapeshellarg($local_path . '.new')
+			. ' && mv ' . escapeshellarg($local_path . '.new') . ' ' . escapeshellarg($local_path));
+	}
+};
+$r = $sync_row->invoke(null, $profile, (int)$b10->key, cloud_test_store($driver));
+check($r === 'skipped' && (new FileBlob($b10->key, true))->get('fbb_storage_driver') === 'local' && count($driver->ops('delete')) === 1
+	&& file_get_contents($p10) === $same_length, 'a file written again while it was pushed: the push is undone, and the file stays local', (string)$r);
+
+section('A rewrite never writes over the only copy (B538)');
+$old = fopen($p10, 'rb');
+check((new FileBlob($b10->key, true))->overwriteBytes($third) === true && file_get_contents($p10) === $third, 'the new bytes are in place');
+check(stream_get_contents($old) === $same_length, 'and were not written over the old ones, which a stop would have cut off');
+fclose($old);
+check(!glob($p10 . '.*'), 'nothing is left beside it');
 
 // ─────────────────────────────────────────────────────────────────────────────
 section('A failed tick store leaves the bytes, the row cloud, and no ciphertext');

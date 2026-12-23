@@ -3,8 +3,9 @@
 /**
  * Admin conversation view with moderation
  *
- * @version 1.1
- * @changelog 1.1 - group rendering: kind and protection level, member roles,
+ * @version 1.2
+ * @changelog 1.2 - a delete is a POST only, and finds its conversation in the form its button sends
+ *   1.1 - group rendering: kind and protection level, member roles,
  *   system messages, attachments, and senders on other instances.
  */
 
@@ -18,7 +19,8 @@ require_once(PathHelper::getIncludePath('data/users_class.php'));
 $session = SessionControl::get_instance();
 $session->set_return();
 
-$conversation_id = isset($_GET['cnv_conversation_id']) ? (int)$_GET['cnv_conversation_id'] : 0;
+// In the address of the page, in the form of its buttons.
+$conversation_id = (int)($_REQUEST['cnv_conversation_id'] ?? 0);
 if (!$conversation_id) {
 	header("Location: /admin/admin_conversations");
 	exit();
@@ -27,8 +29,8 @@ if (!$conversation_id) {
 $conversation = new Conversation($conversation_id, TRUE);
 $conversation->assert_found();
 
-// Handle actions
-if (isset($_REQUEST['action'])) {
+// Actions are buttons (POST): a link is a GET any other site can make the browser follow.
+if (LibraryFunctions::isFormSubmission() && isset($_REQUEST['action'])) {
 	$action = $_REQUEST['action'];
 
 	if ($action === 'delete_message' && isset($_REQUEST['msg_message_id'])) {

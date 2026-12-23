@@ -1,6 +1,7 @@
 <?php
 /** @joinery-admin class=config */
 /**
+ * @version 1.5 - after a refused save the sections shown are those of the services typed in the pickers
  * @version 1.4 - the testing note points at the Outbox page (the debug email log is gone)
  * @version 1.3 - the connection check runs when validateConfiguration() passes, for every provider (SES hasCredentials() is gone)
  * @version 1.2 - no New Setting link (there is no such page; settings are declared in settings.json)
@@ -197,7 +198,8 @@
 		// another shows its section at once. Hidden sections still submit, so
 		// switching away and back loses nothing.
 		$discovered_providers = EmailSender::getDiscoveredProviders();
-		$chosen_services = array((string)$current_service, (string)$fallback_service);
+		$chosen_services = array((string)(SettingsWriter::typed('email_service') ?? $current_service),
+			(string)(SettingsWriter::typed('email_fallback_service') ?? $fallback_service));
 		foreach ($discovered_providers as $provider_key => $provider_class) {
 			$provider_label = $provider_class::getLabel();
 			$provider_group = 'email_provider_' . $provider_key;

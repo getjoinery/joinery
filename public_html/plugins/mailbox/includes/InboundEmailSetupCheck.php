@@ -26,11 +26,29 @@
  *
  * TOPOLOGY-AWARE (specs/mailbox_setup_topology_aware.md): every prescription
  * derives from the deployment's receive topology — colocated (the box is the
- * MX), self-hosted relay, or hosted fleet slot. A MailboxRelay row's existence
- * (enabled or not) flips prescriptions to relay targets: the checklist walks
- * the user TO the relay end state, so mid-cutover guidance already names the
- * relay. Topology is deployment-level; security level is per-domain.
+ * MX), self-hosted relay, or hosted fleet slot. A MailboxRelay row flips
+ * prescriptions to relay targets, one not switched on yet included: the
+ * checklist walks the user TO the relay end state, so mid-cutover guidance
+ * already names the relay. A relay the owner disabled, to receive directly, is
+ * not in front, and the checklist walks the mail back here. Topology is
+ * deployment-level; security level is per-domain.
  *
+ * @version 1.95 - and those with an attachment a pass could not seal (B585)
+ * @version 1.94 - a gone relay's old name that points at this server's IPv6 address is mail that comes here too (B528)
+ * @version 1.93 - and the messages a raise to Fortress could not move, which wait for no sealing pass (B519)
+ * @version 1.92 - the sealed-at-rest row names the sealed messages whose original copy a pass left in place, and why (B499)
+ * @version 1.91 - local mail that came back after an uninstall: both rows name the buttons the Relay section has for it
+ * @version 1.90 - the cutover verdict of a deleted relay follows the DNS (goneRelayMxHostname(), mailStillGoesToGoneRelay()),
+ *                and none is recorded from a lookup that did not answer; the sealed-at-rest row counts trashed messages;
+ *                a closed port 25 with no relay enabled fails instead of naming the relay as the way in
+ * @version 1.89 - a relay disabled to receive directly is not in front (topology()): the checks and the DNS plan
+ *                name this server, and one row says when every domain's mail still goes to that relay
+ * @version 1.88 - the sealed-at-rest row says when send attempts recorded before the raise are still unsealed
+ * @version 1.87 - the sealed-at-rest row counts what the seal pass still owes (mailbox_protection_unsealed_sql())
+ * @version 1.86 - behind a relay the forwarding subdomain's SPF names the service that sends, never the relay, which sends
+ *                nothing; no record is asked for where the service uses its own return address (forwardingSpfPlan())
+ * @version 1.85 - a new relay is not judged before its first mail or its first look for security fixes: only mail that
+ *                came through a relay counts towards its verdicts row, and the fixes row reads when it was built
  * @version 1.84 - the send-protection row also shows when protection is off and leftover strict records reject the domain's own
  *                mail (ownMailRejected), and only when no ordinary signature works; foreignDkimSigner() reads the service's own records
  * @version 1.83 - whether Postfix and rspamd run is asked of systemd where it runs the machine, and by process name only in a container
@@ -252,8 +270,13 @@ class InboundEmailSetupCheck {
 	/**
 	 * The deployment's receive topology, resolved once per run from the
 	 * MailboxRelay row — no new state. A relay row created disabled during
-	 * cutover already switches every prescription to relay targets; only
-	 * deleting/releasing the relay returns colocated guidance.
+	 * cutover already switches every prescription to relay targets. Colocated
+	 * guidance comes back when the relay is deleted or released, and when its
+	 * owner disables it to receive directly: Disable stores receive mode
+	 * 'direct' beside the flag (relay_admin.php), which a relay not switched on
+	 * yet never has. The disabled relay's row and names stay in the answer, for
+	 * the one question still asked about it: whether mail still goes there
+	 * (relayCutoverState).
 	 *
 	 * A site container has no mail server of its own (receive_mode.php,
 	 * mailbox_site_has_mail_server). When its mail arrives by SMTP and no relay
@@ -276,12 +299,16 @@ class InboundEmailSetupCheck {
 			$multi = new MultiMailboxRelay(array('deleted' => false));
 			$multi->load();
 			foreach ($multi as $relay) {
+				$enabled = (bool)$relay->get('mrl_is_enabled');
+				require_once(PathHelper::getIncludePath('plugins/mailbox/includes/receive_mode.php'));
+				$set_aside = !$enabled && mailbox_receive_mode() === 'direct';
 				$this->topology = array(
-					'mode'        => ((bool)$relay->get('mrl_is_hosted')) ? 'fleet' : 'self_hosted',
+					'mode'        => $set_aside ? 'colocated'
+						: (((bool)$relay->get('mrl_is_hosted')) ? 'fleet' : 'self_hosted'),
 					'relay'       => $relay,
 					'mx_hostname' => strtolower(trim((string)$relay->get('mrl_mx_hostname'))),
 					'public_ip'   => trim((string)$relay->get('mrl_public_ip')),
-					'enabled'     => (bool)$relay->get('mrl_is_enabled'),
+					'enabled'     => $enabled,
 				);
 				break; // at most one relay per deployment
 			}
@@ -1040,12 +1067,9 @@ class InboundEmailSetupCheck {
 
 		$sub = $model->forwarding_subdomain();
 		if ($sub !== '' && strcasecmp($sub, $domain) !== 0) {
-			$sender_ip = $fronted ? $topology['public_ip'] : $this->publicIp;
-			$fwd_mech = $fronted ? ''
-				: $this->providerMechanism($this->relayInfo()['provider_class'], $domain);
-			if ($sender_ip !== '') {
-				$this->planAdd($plan, 'TXT', $sub,
-					'v=spf1 ip4:' . $sender_ip . ($fwd_mech !== '' ? ' ' . $fwd_mech : '') . ' -all', null,
+			$fwd = $this->forwardingSpfPlan($domain);
+			if ($fwd['prescribe'] === 'record' && $this->forwardingSpfPublishable($sub, $fwd['value'])) {
+				$this->planAdd($plan, 'TXT', $sub, $fwd['value'], null,
 					'SPF for the forwarding subdomain — forwarded mail still has to pass.');
 			}
 			$this->planAdd($plan, 'MX', $sub, $mx_target, 10,
@@ -1361,11 +1385,10 @@ class InboundEmailSetupCheck {
 		if ($decommissioned) {
 			$out[] = $running
 				? $this->r('host.postfix', '', 'host', 'Postfix installed and running', self::REQUIRED, self::FAIL,
-					'The local listener is recorded as decommissioned, but Postfix is running.',
-					'Something restarted it outside this platform. Decommission again from the Relay section, '
-					. 'or Restore to make the record honest.')
+					'Local mail is recorded as uninstalled, but Postfix is running.', '', $this->listenerBackFix())
 				: $this->r('host.postfix', '', 'host', 'Postfix installed and running', self::RECOMMENDED, self::PASS,
-					'Postfix is stopped — the local listener is decommissioned; the relay receives all mail.');
+					'Postfix is stopped — the local listener is decommissioned'
+					. ($this->topology()['enabled'] ? '; the relay receives all mail.' : '.'));
 		} elseif ($installed && $running) {
 			$out[] = $this->r('host.postfix', '', 'host', 'Postfix installed and running', self::REQUIRED, self::PASS,
 				'Postfix is installed and running.');
@@ -1424,34 +1447,56 @@ class InboundEmailSetupCheck {
 		$p = @stream_socket_client('tcp://127.0.0.1:25', $en, $es, 2);
 		$listening = (bool)$p;
 		if ($p) { @fclose($p); }
-		if ($decommissioned) {
+		$out[] = $this->port25Result($decommissioned, $listening);
+
+		return $out;
+	}
+
+	/** The way out when local mail came back after an uninstall: the buttons mailbox_listener_box_render() shows then. */
+	private function listenerBackFix(): array {
+		return array('text' => $this->topology()['enabled']
+			? 'In the Relay section on the Server tab, press Uninstall local mail, or Reinstall local mail to keep it.'
+			: 'No relay is enabled to take your mail in. In the Relay section on the Server tab, press Reinstall local '
+				. 'mail to keep it: otherwise an update of this site stops it again.');
+	}
+
+	/** Port 25 on this server: what it should be depends on the recorded listener and on a relay. */
+	private function port25Result(bool $decommissioned, bool $listening): array {
+		$label = 'SMTP port 25 listening';
+		if ($decommissioned && $listening) {
 			// Expectation inverted: the listener is recorded as gone, so an
 			// answering port 25 is a real mismatch, and silence is the healthy state.
-			$out[] = $listening
-				? $this->r('host.port25', '', 'host', 'SMTP port 25 listening', self::REQUIRED, self::FAIL,
-					'The local listener is recorded as decommissioned, but port 25 answers on this box.',
-					'Something reopened it outside this platform. Decommission again from the Relay section, '
-					. 'or Restore to make the record honest.')
-				: $this->r('host.port25', '', 'host', 'SMTP port 25 listening', self::RECOMMENDED, self::PASS,
-					'Port 25 is closed — the local listener is decommissioned; the relay is the only mail door.');
-		} elseif ($this->fronted()) {
+			return $this->r('host.port25', '', 'host', $label, self::REQUIRED, self::FAIL,
+				'Local mail is recorded as uninstalled, but port 25 answers on this server.', '', $this->listenerBackFix());
+		}
+		if ($decommissioned && !$this->topology()['enabled']) {
+			// The listener went because a relay takes the mail in. With none
+			// enabled, silence means there is no way in at all.
+			return $this->r('host.port25', '', 'host', $label, self::REQUIRED, self::FAIL,
+				'Port 25 is closed and no relay is enabled, so mail for your domains cannot arrive.',
+				'Local mail was uninstalled when a relay took the mail in.',
+				array('text' => 'Set up or enable a relay in the Relay section, or press Reinstall local mail there.'));
+		}
+		if ($decommissioned) {
+			return $this->r('host.port25', '', 'host', $label, self::RECOMMENDED, self::PASS,
+				'Port 25 is closed — the local listener is decommissioned; the relay is the only mail door.');
+		}
+		if ($this->fronted()) {
 			// The relay is the public MX; the box's own listener is dead weight
 			// awaiting decommission (specs/mailbox_listener_decommission.md) —
 			// its state is informational, never a required condition.
-			$out[] = $this->r('host.port25', '', 'host', 'SMTP port 25 listening', self::RECOMMENDED, self::INFO,
+			return $this->r('host.port25', '', 'host', $label, self::RECOMMENDED, self::INFO,
 				'The relay is this deployment\'s public MX; this box\'s own mail listener is pending decommission.',
 				'Port 25 ' . ($listening ? 'is' : 'is not') . ' listening locally. Once every domain\'s MX points '
 				. 'at the relay, decommission the listener from the Relay section on the Server tab.');
-		} elseif ($listening) {
-			$out[] = $this->r('host.port25', '', 'host', 'SMTP port 25 listening', self::REQUIRED, self::PASS,
+		}
+		if ($listening) {
+			return $this->r('host.port25', '', 'host', $label, self::REQUIRED, self::PASS,
 				'Port 25 is listening locally.',
 				'Reachability from the internet is confirmed only by the end-to-end test below — some ISPs block inbound port 25.');
-		} else {
-			$out[] = $this->r('host.port25', '', 'host', 'SMTP port 25 listening', self::REQUIRED, self::FAIL,
-				'Nothing is listening on port 25 locally.', '', $this->installerFix());
 		}
-
-		return $out;
+		return $this->r('host.port25', '', 'host', $label, self::REQUIRED, self::FAIL,
+			'Nothing is listening on port 25 locally.', '', $this->installerFix());
 	}
 
 	/** Postfix's name for rspamd's milter, on both of its milter lists. */
@@ -1470,7 +1515,7 @@ class InboundEmailSetupCheck {
 	 * since this process may not be able to see another account's processes;
 	 * by process name where there is no systemd (a container).
 	 */
-	private static function serviceRunning(string $unit, string $process): bool {
+	public static function serviceRunning(string $unit, string $process): bool {
 		$out = array();
 		$code = 1;
 		if (is_dir('/run/systemd/system')) {
@@ -1733,7 +1778,9 @@ class InboundEmailSetupCheck {
 	 * box in the sealed .meta sidecar (InboundEmailRouter::authFromRelayMeta).
 	 *
 	 * The signal is behavioral, as everywhere else: recent mail carrying
-	 * iem_auth_source = 'relay'. What makes this check worth its own branch is the
+	 * iem_auth_source = 'relay'. Only mail that came through a relay counts
+	 * (iem_relay_spool_id): sent mail, and mail from before there was a relay, say
+	 * nothing about it. What makes this check worth its own branch is the
 	 * middle case — mail arriving with NO relay verdict. That means the relay is
 	 * delivering but its stamps are being refused, and the reason is almost always
 	 * an authserv-id that is not the relay's mail hostname. Reporting that as
@@ -1755,7 +1802,7 @@ class InboundEmailSetupCheck {
 		try {
 			$db = DbConnector::get_instance()->get_db_link();
 			$row = $db->query(
-				"SELECT COUNT(*) AS total,
+				"SELECT COUNT(*) FILTER (WHERE iem_relay_spool_id IS NOT NULL) AS total,
 				        COUNT(*) FILTER (WHERE iem_auth_source = 'relay') AS relayed
 				   FROM iem_inbound_email_messages
 				  WHERE iem_received_time > NOW() - INTERVAL '30 days'"
@@ -1777,7 +1824,7 @@ class InboundEmailSetupCheck {
 			return $this->r('host.inbound_verification', '', 'host', $label, self::REQUIRED, self::WARN,
 				'Mail is arriving from the ' . $where . ', but none of it carries a verdict — SPF/DKIM/DMARC '
 				. 'are recorded as "unverified".',
-				$any_seen . ' message(s) stored in the last 30 days, none stamped by the relay. The relay only '
+				$any_seen . ' message(s) came through the relay in the last 30 days, none stamped by it. The relay only '
 				. 'signs Authentication-Results under its own mail hostname (' . $relay_host . '), and this box '
 				. 'accepts a stamp only under that name. A relay provisioned with a different hostname, or with '
 				. 'its rspamd stopped, produces exactly this. Re-run the relay provisioner '
@@ -1786,8 +1833,8 @@ class InboundEmailSetupCheck {
 		}
 
 		return $this->r('host.inbound_verification', '', 'host', $label, self::REQUIRED, self::INFO,
-			'The ' . $where . ' verifies SPF/DKIM/DMARC and passes the verdicts through; no mail received yet '
-			. 'to confirm it.',
+			'The ' . $where . ' verifies SPF/DKIM/DMARC and passes the verdicts through; no mail has come '
+			. 'through it yet to confirm it.',
 			'Send a test message to an address on a hosted domain and re-check.',
 			null, true);
 	}
@@ -1867,7 +1914,8 @@ class InboundEmailSetupCheck {
 		}
 		$name = trim((string)$relay->get('mrl_name')) ?: ($topo['mx_hostname'] !== '' ? $topo['mx_hostname'] : 'the relay');
 		$fixes = $health['ping']['security_fixes'] ?? null;
-		return self::relaySecurityFixesResult(is_array($fixes) ? $fixes : null, $name, self::healthAge($health));
+		return self::relaySecurityFixesResult(is_array($fixes) ? $fixes : null, $name, self::healthAge($health),
+			null, (string)($health['ping']['build']['built_at'] ?? ''));
 	}
 
 	/**
@@ -1875,9 +1923,10 @@ class InboundEmailSetupCheck {
 	 * report them. The relay's code changes only with a relay update
 	 * (specs/security_fixes_on_relay_and_dns.md RQ1), so a newer list of our
 	 * early fixes it refused is renewed by one. Public and static so the
-	 * answers can be tested without a relay.
+	 * answers can be tested without a relay. $built_at: when the relay's server
+	 * was built, so one too new to have looked yet is not reported as stopped.
 	 */
-	public static function relaySecurityFixesResult(?array $fixes, string $name, string $age_note = '', ?int $now = null): ?array {
+	public static function relaySecurityFixesResult(?array $fixes, string $name, string $age_note = '', ?int $now = null, string $built_at = ''): ?array {
 		if ($fixes === null) {
 			return null;
 		}
@@ -1897,6 +1946,11 @@ class InboundEmailSetupCheck {
 		}
 		$checked = strtotime((string)($fixes['checked_at'] ?? '')) ?: 0;
 		$now = $now ?? time();
+		$built = strtotime($built_at) ?: 0;
+		if ($checked === 0 && $built > 0 && $now - $built <= 3 * 3600) {
+			return $row(self::INFO, $name . ' is new and has not looked for security fixes yet.',
+				'It looks every hour, the first time within an hour of being built.' . $age_note);
+		}
 		if ($checked === 0 || $now - $checked > 3 * 3600) {
 			return $row(self::WARN, $name . ' has not looked for security fixes in the last three hours.',
 				'It looks every hour; a gap this long means its hourly check is not running.' . $age_note);
@@ -2311,7 +2365,7 @@ class InboundEmailSetupCheck {
 		// inverts the correct DNS shape: SPF must NOT authorize the box, DMARC
 		// must be strict (p=reject; aspf=s; adkim=s), the DKIM record must match
 		// the in-app sealed key's public half (not the on-disk key rspamd signs with), the
-		// forwarding subdomain's SPF must authorize the box, and the domain must
+		// forwarding subdomain's SPF must authorize whatever sends its mail, and the domain must
 		// not be relay-provider-verified. Domains without send protection keep
 		// the ambient shape below — see protectedShapeApplies() for why the
 		// enforcement flag branches this and the security level does not.
@@ -2502,6 +2556,13 @@ class InboundEmailSetupCheck {
 			$blocked_catchall  = false;     // at least one ownerless catch-all message
 			$blocked_novault   = false;     // at least one owner without a vault
 			$converging_oldest = null;      // earliest arrival still waiting to seal
+			$copies     = 0;                // sealed, but a pass had to leave the raw copy
+			$copy_ids   = array();
+			$files      = 0;                // sealed, but not every attachment could be
+			$file_ids   = array();
+			$moves      = 0;                // Standard still: the move to Fortress failed
+			$move_ids   = array();
+			$attempts   = 0;                // send attempts recorded before the raise
 			$counted    = false;
 			try {
 				$db = DbConnector::get_instance()->get_db_link();
@@ -2512,16 +2573,31 @@ class InboundEmailSetupCheck {
 				// as unsealed reports the safest arrival path as a failure.
 				// Only rows whose MAILBOX seals: a Standard mailbox's plaintext is
 				// correct, not backlog, and counting it would report a stuck seal
-				// that nothing is trying to perform.
+				// that nothing is trying to perform. A message in Trash is owed the
+				// seal like any other; it is parsed only once it is restored.
+				$copy_left = mailbox_protection_plain_raw_sql('m') . ' AND m.iem_pending_parse = false AND m.iem_seal_attempt_time IS NOT NULL';
+				$file_left = mailbox_protection_plain_files_sql('m') . ' AND NOT ' . mailbox_protection_plain_raw_sql('m')
+					. ' AND m.iem_pending_parse = false AND m.iem_seal_attempt_time IS NOT NULL';
+				$not_moved = 'm.iem_content_sealed = false AND m.iem_pending_parse = false AND m.iem_fortress_move_attempt_time IS NOT NULL'
+					. ' AND ' . InboundEmailAlias::effectiveLevelSql('a', 'd') . " = '" . InboundEmailDomain::LEVEL_FORTRESS . "'";
+				$few_ids = function (string $where): string {
+					return "ARRAY_TO_STRING((ARRAY_AGG(m.iem_inbound_email_message_id ORDER BY m.iem_inbound_email_message_id)
+					            FILTER (WHERE " . $where . "))[1:5], ',')";
+				};
 				$stmt = $db->prepare(
 					"SELECT m.iem_iea_inbound_email_alias_id AS alias_id,
-					        COUNT(*) FILTER (WHERE m.iem_content_sealed = false AND m.iem_pending_parse = false) AS unsealed,
-					        COUNT(*) FILTER (WHERE m.iem_pending_parse = true) AS pending,
-					        MIN(m.iem_received_time) FILTER (WHERE m.iem_content_sealed = false
-					            AND m.iem_pending_parse = false) AS oldest_unsealed
+					        COUNT(*) FILTER (WHERE " . mailbox_protection_unsealed_sql('m') . ") AS unsealed,
+					        COUNT(*) FILTER (WHERE m.iem_pending_parse = true AND m.iem_delete_time IS NULL) AS pending,
+					        MIN(m.iem_received_time) FILTER (WHERE " . mailbox_protection_unsealed_sql('m') . ") AS oldest_unsealed,
+					        COUNT(*) FILTER (WHERE " . $copy_left . ") AS copies,
+					        " . $few_ids($copy_left) . " AS copy_ids,
+					        COUNT(*) FILTER (WHERE " . $file_left . ") AS files,
+					        " . $few_ids($file_left) . " AS file_ids,
+					        COUNT(*) FILTER (WHERE " . $not_moved . ") AS moves,
+					        " . $few_ids($not_moved) . " AS move_ids
 					   FROM iem_inbound_email_messages m
 					   " . mailbox_protection_posture_join() . "
-					  WHERE m.iem_ied_inbound_email_domain_id = ? AND m.iem_delete_time IS NULL
+					  WHERE m.iem_ied_inbound_email_domain_id = ?
 					    AND " . mailbox_protection_seals_sql() . "
 					  GROUP BY m.iem_iea_inbound_email_alias_id");
 				$stmt->execute(array(intval($model->key)));
@@ -2549,6 +2625,12 @@ class InboundEmailSetupCheck {
 					$seal_scope = InboundEmailMessage::sealScopeFor($alias_id ?: null, intval($model->key));
 					if ($owner_id !== null && InboundEmailMessage::loadSealVault($owner_id, $seal_scope) !== null) {
 						$converging += $n;
+						$copies += intval($group['copies']);
+						$copy_ids = array_merge($copy_ids, array_filter(explode(',', (string)$group['copy_ids'])));
+						$files += intval($group['files']);
+						$file_ids = array_merge($file_ids, array_filter(explode(',', (string)$group['file_ids'])));
+						$moves += intval($group['moves']);
+						$move_ids = array_merge($move_ids, array_filter(explode(',', (string)$group['move_ids'])));
 						$oldest = (string)($group['oldest_unsealed'] ?? '');
 						if ($oldest !== '' && ($converging_oldest === null || $oldest < $converging_oldest)) {
 							$converging_oldest = $oldest;
@@ -2606,6 +2688,7 @@ class InboundEmailSetupCheck {
 						$blocked_novault = true;
 					}
 				}
+				$attempts = mailbox_protection_attempt_backlog_count(intval($model->key));
 				$counted = true;
 			} catch (\Throwable $e) {
 				// Count unavailable — say nothing rather than fabricate a verdict.
@@ -2657,6 +2740,45 @@ class InboundEmailSetupCheck {
 					. 'Those messages stay readable on the server, which is the one thing this '
 					. 'security level exists to prevent.',
 					array('text' => $action));
+			} elseif ($copies + $files + $moves > 0) {
+				// Tried, and left: another pass alone may not change that, so it is
+				// not reported as mail that waits for one.
+				$which = function (int $n, array $ids): string {
+					$ids = array_slice($ids, 0, 5);
+					return ($n === 1 ? 'The message is number ' : 'The messages are numbers ') . implode(', ', $ids)
+						. ($n > count($ids) ? ' and ' . ($n - count($ids)) . ' more' : '') . '. The error log has the reason for each.';
+				};
+				$rest = $converging - $copies - $files - $moves;
+				$summary = $detail = $action = array();
+				if ($copies > 0) {
+					$summary[] = $copies . ($copies === 1 ? ' sealed message still has its' : ' sealed messages still have their')
+						. ' original copy stored unencrypted, because the sealing pass had to leave it.';
+					$detail[] = 'The pass takes the attachments out of that copy, then deletes it. It leaves a copy that it cannot '
+						. 'read or delete, and one that may be cut short, because the rest of it is stored nowhere else. '
+						. $which($copies, $copy_ids);
+					$action[] = 'Open the domain editor to run the pass again: a copy that was out of reach is finished '
+						. 'then. One that may be cut short stays until its message is deleted for good, which deletes the copy too.';
+				}
+				if ($files > 0) {
+					$summary[] = $files . ($files === 1 ? ' sealed message still has' : ' sealed messages still have')
+						. ' an attachment stored unencrypted, because the sealing pass could not read or replace its file.';
+					$detail[] = 'The text of such a message is sealed, and so are its other attachments. '
+						. $which($files, $file_ids);
+					$action[] = 'Put right what the error log says, then open the domain editor to run the pass again.';
+				}
+				if ($moves > 0) {
+					$summary[] = $moves . ($moves === 1 ? ' message is' : ' messages are')
+						. ' still stored unencrypted, because the move to Fortress did not work for ' . ($moves === 1 ? 'it.' : 'them.');
+					$detail[] = 'A message moves whole or stays as it was. It stays when an attachment or its original copy cannot be '
+						. 'read, or when that copy may be cut short. ' . $which($moves, $move_ids);
+					$action[] = 'The move is tried again, an hour or more later, while the owner has the mailbox open and the vault '
+						. 'unlocked. A message whose original copy is cut short stays unencrypted until it is deleted for good.';
+				}
+				if ($rest > 0) {
+					$summary[] = $rest . ' more ' . ($rest === 1 ? 'message is' : 'messages are') . ' waiting for the sealing pass.';
+				}
+				$out[] = $this->r('domain.sealed_backlog', $domain, 'domain', 'Mail sealed at rest',
+					self::RECOMMENDED, self::WARN, implode(' ', $summary), implode(' ', $detail), array('text' => implode(' ', $action)));
 			} elseif ($converging > 0) {
 				// Waiting to seal is the NORMAL in-between state, not a problem:
 				// mail seals as it arrives, and a backlog appears only after a
@@ -2681,9 +2803,21 @@ class InboundEmailSetupCheck {
 						: $converging . ' ' . $noun . ' waiting for the sealing pass.',
 					'Every message is briefly unsealed between arriving and being sealed. The owner '
 					. 'has a vault, so these will seal — they are stored as plaintext until they do. '
-					. 'Nothing seals them on a timer, so the pass runs when the domain editor is '
-					. 'opened.',
-					array('text' => 'Open the domain editor to run the pass.'));
+					. 'Nothing seals them on a timer, so the pass runs when the editor is opened.',
+					array('text' => 'Open the domain editor, or the mailbox\'s own when only that mailbox is '
+						. 'Private, to run the pass.'));
+			} elseif ($attempts > 0) {
+				// None is ever briefly unsealed, as a message is: a mailbox that
+				// seals records its attempts sealed. These are from before.
+				$out[] = $this->r('domain.sealed_backlog', $domain, 'domain', 'Mail sealed at rest',
+					self::RECOMMENDED, self::WARN,
+					($attempts === 1 ? '1 record of a sent message is' : $attempts . ' records of sent messages are')
+						. ' still stored unencrypted, waiting for the sealing pass.',
+					'The platform keeps a record of every message sent or forwarded from a mailbox, with whom '
+					. 'it went to. These were made while the mailbox was Standard. Nothing seals them on a '
+					. 'timer, so the pass runs when the editor is opened.',
+					array('text' => 'Open the domain editor, or the mailbox\'s own when only that mailbox is '
+						. 'Private, to run the pass.'));
 			} elseif ($counted) {
 				$out[] = $this->r('domain.sealed_backlog', $domain, 'domain', 'Mail sealed at rest',
 					self::REQUIRED, self::PASS,
@@ -3249,9 +3383,14 @@ class InboundEmailSetupCheck {
 
 		// Cutover progress: relays are born enabled, so this row reports how
 		// far the DNS move has come (and flags the one bad state — cutover
-		// complete while the relay sits emergency-disabled).
-		if ($this->fronted() && !$this->relayNeeded()) {
-			$out[] = $this->relayEnableResult();
+		// complete while the relay sits disabled). Asked of a relay disabled to
+		// receive directly too: the verdict it records has to change once the
+		// mail comes here (checkInboundMailServer() fails while it says cut over).
+		if ($this->topology()['relay'] !== null) {
+			$cutover = $this->relayEnableResult();
+			if ($cutover !== null) {
+				$out[] = $cutover;
+			}
 		}
 
 		return $out;
@@ -3261,19 +3400,34 @@ class InboundEmailSetupCheck {
 	 * Whether DNS has fully cut over to the relay: every enabled, non-IMAP
 	 * hosted domain's MX names the relay MX hostname and, on a fleet slot,
 	 * every ownership proof is verified. THE shared evaluation — the
-	 * cutover-completion row and the listener-decommission guardrails
-	 * (specs/mailbox_listener_decommission.md) both read it; there is no
-	 * second copy.
+	 * cutover-completion row, the listener-decommission guardrails
+	 * (specs/mailbox_listener_decommission.md) and, for a relay that is gone,
+	 * mailStillGoesToGoneRelay() all read it; there is no second copy.
+	 *
+	 * With no relay row left the question is asked of the relay deleted last.
+	 * For that one and one set aside (topology()), a name moved to this server
+	 * is mail that comes here, though the MX still says the relay's name.
+	 *
+	 * The verdict is recorded, except where a lookup or a read did not answer:
+	 * then nothing was learned, and the recorded one stands.
 	 *
 	 * @return array{complete:bool,reason:string} reason names the first
 	 *         blocker ('' when complete).
 	 */
 	public function relayCutoverState(): array {
 		$t = $this->topology();
-		$expected = $t['mx_hostname'];
 		$is_fleet = ($t['mode'] === 'fleet');
+		$not_answered = function (string $reason): array {
+			return array('complete' => false, 'reason' => $reason);
+		};
+		try {
+			$expected = $t['relay'] !== null ? $t['mx_hostname'] : self::goneRelayMxHostname();
+		} catch (\Throwable $e) {
+			return $not_answered('The relay could not be read.');
+		}
 		if ($expected === '') {
-			return $this->recordCutover(array('complete' => false, 'reason' => 'The relay has no MX hostname recorded yet.'));
+			return $this->recordCutover(array('complete' => false, 'reason' => $t['relay'] !== null
+				? 'The relay has no MX hostname recorded yet.' : 'This site has no relay.'));
 		}
 
 		$domains = array();
@@ -3286,7 +3440,7 @@ class InboundEmailSetupCheck {
 				}
 			}
 		} catch (\Throwable $e) {
-			return $this->recordCutover(array('complete' => false, 'reason' => 'The hosted domains could not be read.'));
+			return $not_answered('The hosted domains could not be read.');
 		}
 		if (empty($domains)) {
 			return $this->recordCutover(array('complete' => false, 'reason' => 'No enabled hosted domain is registered yet.'));
@@ -3295,7 +3449,7 @@ class InboundEmailSetupCheck {
 		foreach ($domains as $domain) {
 			list($mx, $ok) = $this->dns(function () use ($domain) { return DnsResolver::getMx($domain); });
 			if (!$ok) {
-				return $this->recordCutover(array('complete' => false, 'reason' => 'The MX lookup for ' . $domain . ' failed.'));
+				return $not_answered('The MX lookup for ' . $domain . ' failed.');
 			}
 			if (empty($mx) || strtolower(rtrim($mx[0]['host'], '.')) !== $expected) {
 				return $this->recordCutover(array('complete' => false, 'reason'
@@ -3303,20 +3457,63 @@ class InboundEmailSetupCheck {
 			}
 			if ($is_fleet) {
 				$claim = $this->fleetClaimFor($domain);
+				if (!$this->fleetState()['ok']) {
+					return $not_answered($domain . '\'s ownership proof could not be checked.');
+				}
 				if ($claim === null || (string)($claim['status'] ?? '') !== 'verified') {
 					return $this->recordCutover(array('complete' => false, 'reason'
 						=> $domain . '\'s ownership proof is not published yet.'));
 				}
 			}
 		}
+		if ($this->boxIsMailServer() && $this->publicIp !== '') {
+			list($a, $ok) = $this->dns(function () use ($expected) { return DnsResolver::getA($expected); });
+			list($aaaa, $ok6) = $this->dns(function () use ($expected) { return DnsResolver::getAaaa($expected); });
+			if (!$ok || !$ok6) {
+				return $not_answered('The lookup for ' . $expected . ' failed.');
+			}
+			$points_at = array_merge($a, $aaaa);
+			$ipv6 = InboundEmailHealth::originAddresses()['ipv6'];
+			if (IpAddress::in($this->publicIp, $points_at) || ($ipv6 !== '' && IpAddress::in($ipv6, $points_at))) {
+				return $this->recordCutover(array('complete' => false, 'reason' => $expected . ' points at this server.'));
+			}
+		}
 		return $this->recordCutover(array('complete' => true, 'reason' => ''));
+	}
+
+	/** The MX hostname of the relay deleted last (of those that had one), '' when there was none. */
+	private static function goneRelayMxHostname(): string {
+		foreach (new MultiMailboxRelay(array('deleted' => true), array('mrl_delete_time' => 'DESC')) as $relay) {
+			$host = strtolower(trim((string)$relay->get('mrl_mx_hostname')));
+			if ($host !== '') {
+				return $host;
+			}
+		}
+		return '';
+	}
+
+	/**
+	 * Whether the world still sends this site's mail to a relay while none is
+	 * enabled: the relay was deleted, or disabled, and the domains' MX records
+	 * still name it. Free while the recorded verdict says no. While it says
+	 * yes, the DNS is asked again and the verdict follows it: with the relay
+	 * gone nothing else asks.
+	 */
+	public static function mailStillGoesToGoneRelay(): bool {
+		$settings = Globalvars::get_instance();
+		if ((string)$settings->get_setting('mailbox_relay_cutover_complete') !== '1' || MailboxRelay::active() !== null) {
+			return false;
+		}
+		(new self())->relayCutoverState();
+		return (string)$settings->get_setting('mailbox_relay_cutover_complete') === '1';
 	}
 
 	/**
 	 * Persist the computed cutover verdict (mailbox_relay_cutover_complete) so
 	 * per-send and per-check consumers — outbound doctrine enforcement, the
 	 * origin-hidden health check — can read it without DNS lookups. Recorded
-	 * on every evaluation; check passes and Setup page loads keep it fresh.
+	 * on every evaluation that got its answers; check passes and Setup page
+	 * loads keep it fresh.
 	 */
 	private function recordCutover(array $state): array {
 		if ($this->read_only) {
@@ -3346,14 +3543,24 @@ class InboundEmailSetupCheck {
 	 * the relay (and, on a fleet slot, every ownership proof is published).
 	 * The one bad state: cutover complete while the relay sits disabled (the
 	 * emergency stop was left on) — mail arrives with no consumer, REQUIRED
-	 * FAIL.
+	 * FAIL. A relay disabled to receive directly (topology()) has a row in that
+	 * state only; once a domain's mail has moved here, the domain rows say
+	 * what is left, and this is null.
 	 */
-	private function relayEnableResult() {
+	private function relayEnableResult(): ?array {
 		$t = $this->topology();
 		$expected = $t['mx_hostname'];
 		$is_fleet = ($t['mode'] === 'fleet');
 		$state = $this->relayCutoverState();
 
+		if ($t['mode'] === 'colocated') {
+			return !$state['complete'] ? null
+				: $this->r('plugin.relay_enable', '', 'plugin', 'Relay cutover', self::REQUIRED, self::FAIL,
+					'Mail still goes to the relay, which is disabled, so none of it reaches this server.',
+					'Every hosted domain\'s MX points at ' . $expected . '. New mail waits there.',
+					array('text' => 'Point each domain\'s MX at this server (the domain checks show the record), '
+						. 'or enable the relay again in the Relay section above.'));
+		}
 		if ($state['complete'] && !$t['enabled']) {
 			return $this->r('plugin.relay_enable', '', 'plugin', 'Relay cutover', self::REQUIRED, self::FAIL,
 				'DNS is cut over but the relay is disabled — mail is arriving at the relay with no consumer.',
@@ -3585,7 +3792,6 @@ class InboundEmailSetupCheck {
 				   FROM iem_inbound_email_messages
 				  WHERE iem_ied_inbound_email_domain_id = ?
 				    AND iem_iea_inbound_email_alias_id IS NULL
-				    AND iem_delete_time IS NULL
 				    AND iem_content_sealed = false
 				    AND iem_pending_parse = false
 				  ORDER BY iem_recipient
@@ -4518,12 +4724,45 @@ class InboundEmailSetupCheck {
 	}
 
 	/**
-	 * The forwarding subdomain's SPF must authorize whatever forwards the mail:
-	 * this box when colocated, the RELAY when a relay/fleet slot fronts the
-	 * deployment (forwards leave direct from its IP). Alias forwarding runs
-	 * while locked and needs an SPF-passing envelope for bounce routing. Under
-	 * the bare domain's aspf=s this subdomain can never align the identity, so
-	 * it adds no spoofing capability.
+	 * The SPF the forwarding subdomain needs, by who sends a forwarded message:
+	 *   'record' — it leaves with this subdomain in its envelope from a sender
+	 *              SPF can name. 'value' is copy-ready, 'mechanism' the
+	 *              provider's part of it.
+	 *   'none'   — the provider sends with a return address of its own (an API
+	 *              provider takes no envelope), so nothing looks here.
+	 *   'unnamed' — it leaves with this subdomain in its envelope through a mail
+	 *              service whose addresses are not known here.
+	 * 'label' is the sender, for row text.
+	 *
+	 * A relay sends nothing, so its address is in none of them; and where this
+	 * box is not the mail server, neither is the box's.
+	 */
+	private function forwardingSpfPlan(string $domain): array {
+		$relay = $this->relayInfo();
+		$class = (string)$relay['provider_class'];
+		$mech = $this->providerMechanism($class, $domain);
+		if ($this->boxIsMailServer()) {
+			return array('prescribe' => 'record', 'mechanism' => $mech, 'label' => 'this server',
+				'value' => 'v=spf1 ip4:' . ($this->publicIp !== '' ? $this->publicIp : 'YOUR_SERVER_IP')
+					. ($mech !== '' ? ' ' . $mech : '') . ' -all');
+		}
+		$label = $relay['label'] !== '' ? $relay['label'] : 'the mail service';
+		if ($class !== '' && in_array('ApiSubmissionRelay', class_implements($class) ?: array(), true)) {
+			return array('prescribe' => 'none', 'value' => '', 'mechanism' => '', 'label' => $label);
+		}
+		if ($mech === '') {
+			return array('prescribe' => 'unnamed', 'value' => '', 'mechanism' => '', 'label' => $label);
+		}
+		return array('prescribe' => 'record', 'value' => 'v=spf1 ' . $mech . ' -all',
+			'mechanism' => $mech, 'label' => $label);
+	}
+
+	/**
+	 * The forwarding subdomain's SPF must authorize whatever forwards the mail
+	 * (forwardingSpfPlan()). Alias forwarding runs while locked and needs an
+	 * SPF-passing envelope for bounce routing. Under the bare domain's aspf=s
+	 * this subdomain can never align the identity, so it adds no spoofing
+	 * capability.
 	 */
 	private function forwardingSubdomainSpfResult($model) {
 		$domain = (string)$model->get('ied_domain');
@@ -4539,24 +4778,13 @@ class InboundEmailSetupCheck {
 				array('text' => 'Set the forwarding subdomain on the Protect page.'));
 		}
 
-		// Who forwards decides the authorized sender.
-		$fronted = $this->fronted();
-		if ($fronted) {
-			$t = $this->topology();
-			$sender_ip = $t['public_ip'];
-			$sender_label = 'the relay';
-			$fwd_mech = '';
-			$spfValue = 'v=spf1 ip4:' . ($sender_ip !== '' ? $sender_ip : 'YOUR_RELAY_IP') . ' -all';
-		} else {
-			$sender_ip = $this->publicIp;
-			$sender_label = 'this server';
-			$relay = $this->relayInfo();
-			$fwd_mech = $this->providerMechanism($relay['provider_class'], $domain);
-			$spfValue = 'v=spf1 ip4:' . ($sender_ip !== '' ? $sender_ip : 'YOUR_SERVER_IP')
-				. ($fwd_mech !== '' ? ' ' . $fwd_mech : '') . ' -all';
-		}
-
+		$plan = $this->forwardingSpfPlan($domain);
+		$spfValue = $plan['value'];
+		$fwd_mech = $plan['mechanism'];
 		list($txt, $ok) = $this->dns(function () use ($sub) { return DnsResolver::getTxt($sub); });
+		if ($plan['prescribe'] !== 'record') {
+			return $this->forwardingSpfUnneeded($domain, $sub, $plan, $ok ? $this->extractSpf($txt) : '');
+		}
 		if (!$ok) {
 			return $this->r('domain.fwd_spf', $domain, 'domain', 'Forwarding subdomain SPF', self::REQUIRED, self::UNKNOWN,
 				'DNS TXT lookup for ' . $sub . ' failed — try again.');
@@ -4571,6 +4799,28 @@ class InboundEmailSetupCheck {
 			return $this->spfDuplicateResult($sub, 'Forwarding subdomain SPF', $this->spfCount($txt),
 				strpos($spfValue, 'YOUR_') === false ? $spfValue : '', 'domain.fwd_spf', $domain);
 		}
+		if (!$this->boxIsMailServer()) {
+			// The sender is a service, named by its own terms, not by an address.
+			if ($this->spfCoversMechanism($spf, $fwd_mech)) {
+				return $this->r('domain.fwd_spf', $domain, 'domain', 'Forwarding subdomain SPF', self::REQUIRED, self::PASS,
+					$sub . ' SPF authorizes ' . $plan['label'] . ', which sends forwarded mail.');
+			}
+			if ($this->spfNamesOnlyTheRelay($spf)) {
+				return $this->r('domain.fwd_spf', $domain, 'domain', 'Forwarding subdomain SPF', self::REQUIRED, self::FAIL,
+					$sub . ' SPF authorizes only the relay, which sends nothing. ' . $plan['label']
+						. ' sends forwarded mail, and it is refused.',
+					'Record: ' . $spf, $this->dnsFix('TXT', $sub, $spfValue));
+			}
+			// Known here is the host mail is handed to, not the addresses the
+			// service sends from, so a record it does not cover may still be the
+			// right one: said, never replaced.
+			return $this->r('domain.fwd_spf', $domain, 'domain', 'Forwarding subdomain SPF', self::RECOMMENDED, self::WARN,
+				$sub . ' SPF does not name ' . preg_replace('/^a:/', '', $fwd_mech) . ', where this site hands over forwarded mail. '
+					. 'If your mail service gave you this record, leave it.',
+				'Record: ' . $spf);
+		}
+		$sender_ip = $this->publicIp;
+		$sender_label = 'this server';
 		if ($sender_ip === '') {
 			return $this->r('domain.fwd_spf', $domain, 'domain', 'Forwarding subdomain SPF', self::REQUIRED, self::UNKNOWN,
 				$sub . ' has an SPF record, but the forwarding sender\'s IP could not be determined.');
@@ -4598,6 +4848,53 @@ class InboundEmailSetupCheck {
 		return $this->r('domain.fwd_spf', $domain, 'domain', 'Forwarding subdomain SPF', self::REQUIRED, self::FAIL,
 			$sub . ' SPF does not authorize ' . $sender_label . ' (' . $sender_ip . ').', 'Record: ' . $spf,
 			$this->dnsFix('TXT', $sub, $spfValue));
+	}
+
+	/** Whether an SPF record authorizes the relay in front of this site and nothing else. */
+	private function spfNamesOnlyTheRelay(string $spf): bool {
+		$relay_ip = $this->fronted() ? (string)$this->topology()['public_ip'] : '';
+		return $relay_ip !== ''
+			&& strtolower(trim(preg_replace('/\s+/', ' ', $spf))) === 'v=spf1 ip4:' . strtolower($relay_ip) . ' -all';
+	}
+
+	/**
+	 * Whether a DNS plan may publish $value at the forwarding subdomain.
+	 * Publishing replaces the SPF record there. Where a mail service sends, a
+	 * record already published may be the one that service gave the owner, so it
+	 * is kept; only the relay's, which is wrong, gives way. Two records are an
+	 * error either way.
+	 */
+	private function forwardingSpfPublishable(string $sub, string $value): bool {
+		if ($this->boxIsMailServer()) {
+			return true;
+		}
+		list($txt, $ok) = $this->dns(function () use ($sub) { return DnsResolver::getTxt($sub); });
+		if (!$ok) {
+			return false;
+		}
+		$spf = $this->extractSpf($txt);
+		return $spf === '' || $spf === $value || $this->spfCount($txt) > 1 || $this->spfNamesOnlyTheRelay($spf);
+	}
+
+	/**
+	 * The forwarding subdomain's SPF row where no record is prescribed. A record
+	 * that names the relay alone is worth removing: the relay sends nothing, and
+	 * the record's -all refuses whatever does.
+	 */
+	private function forwardingSpfUnneeded(string $domain, string $sub, array $plan, string $spf) {
+		if ($this->spfNamesOnlyTheRelay($spf)) {
+			return $this->r('domain.fwd_spf', $domain, 'domain', 'Forwarding subdomain SPF', self::RECOMMENDED, self::WARN,
+				$sub . ' SPF authorizes only the relay, which sends nothing: mail forwarded with this name is refused.',
+				'Record: ' . $spf, array('text' => 'Remove the TXT record at ' . $sub . '.'));
+		}
+		if ($plan['prescribe'] === 'none') {
+			return $this->r('domain.fwd_spf', $domain, 'domain', 'Forwarding subdomain SPF', self::REQUIRED, self::PASS,
+				$plan['label'] . ' sends with its own return address, so ' . $sub . ' needs no SPF record.');
+		}
+		return $this->r('domain.fwd_spf', $domain, 'domain', 'Forwarding subdomain SPF', self::RECOMMENDED, self::INFO,
+			'Forwarded mail leaves through a mail service whose addresses are not known here, so no SPF record is prescribed for '
+				. $sub . '.',
+			$spf !== '' ? 'Record: ' . $spf : 'If your mail service gives you an SPF record, publish it at ' . $sub . '.');
 	}
 
 	/**

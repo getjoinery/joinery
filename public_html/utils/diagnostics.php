@@ -152,11 +152,11 @@ echo 'Converted from UTC to UTC: '.LibraryFunctions::convert_time($time, 'UTC', 
 echo 'Converted from UTC to America/New_York: '.LibraryFunctions::convert_time($time, 'UTC', $tz2). "\n";
 
 
-$dt = new DateTime($time, new DateTimeZone($tz)); //first argument "must" be a string
+$dt = new DateTime($time, LibraryFunctions::time_zone($tz)); //first argument "must" be a string
 echo 'Formatted input time: '.$dt->format('d.m.Y, H:i:s e T');
 echo "\n";
 
-$dt->setTimezone(new DateTimeZone($tz2));
+$dt->setTimezone(LibraryFunctions::time_zone($tz2));
 
 echo 'Input time with timezone: '.$dt->format('d.m.Y, H:i:s e T') ;
 

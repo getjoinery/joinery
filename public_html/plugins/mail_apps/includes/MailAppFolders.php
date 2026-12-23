@@ -35,6 +35,8 @@
  * change made in the web reader while no mail program was connected is found
  * on the next reconcile, and mailbox needs to know none of this.
  *
+ * @version 1.1.3 - waiting mail is taken in the order DeferredIngest takes it, and only what the window can parse:
+ *                messages that cannot be parsed, or wait for a browser, no longer stand before the rest (B500)
  * @version 1.1.2 - a large numbering refreshes the statistics before the next step joins the numbers to the
  *                messages: believed empty, that join made a first sync of 100,000 messages run for hours
  * @version 1.1.1 - a large numbering refreshes the statistics of the messages table too: believed empty (its
@@ -499,6 +501,9 @@ class MailAppFolders {
 		return (bool)$stmt->fetchColumn();
 	}
 
+	/** Relay-sealed messages parsed at most in one reconcile of a folder. */
+	const PARSE_MAX = 50;
+
 	/** Parse relay-sealed mail in this folder that the open window has not parsed yet (bounded). */
 	private static function parsePending(MailAppContext $ctx, array $folder): void {
 		try {
@@ -511,9 +516,9 @@ class MailAppFolders {
 			}
 			$stmt = DbConnector::get_instance()->get_db_link()->query("SELECT iem_inbound_email_message_id
 				FROM iem_inbound_email_messages WHERE " . self::scopeSql($ctx, $folder)
-				. " AND iem_pending_parse LIMIT 50");
-			$ids = array_map('intval', $stmt->fetchAll(PDO::FETCH_COLUMN));
-			$pending = $ids ? DeferredIngest::pendingAmong($ctx->user_id, $ids) : array();
+				. ' AND ' . DeferredIngest::pendingSql($ctx->user_id)
+				. ' ORDER BY ' . DeferredIngest::PENDING_ORDER . ' LIMIT ' . self::PARSE_MAX);
+			$pending = array_map('intval', $stmt->fetchAll(PDO::FETCH_COLUMN));
 			if ($pending) {
 				DeferredIngest::parseMessages($ctx->user_id, $key, $pending);
 			}

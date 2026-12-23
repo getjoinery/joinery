@@ -132,59 +132,13 @@ $page_vars = process_logic(scheduled_block_edit_logic(array_merge($_GET, $_POST,
 	// always-on baseline would silently erase any "Block" override on a scheduled block.
 	// Scheduled blocks are an overrides list — only the rows the user has chosen to
 	// override against the always-on baseline are shown; "Add override" appends new rows.
-	$can_edit_main = $device->are_filters_editable();
-	$has_advanced = SubscriptionTier::getUserFeature($session->get_user_id(), 'dns_filtering_scrolldaddy_advanced_filters', false);
-
-	// Curated category metadata. Each entry: 'type' => 'filter'|'service' tells us which
-	// rules table the key belongs to (drives lookup in $filter_rules vs $service_rules).
-	// 'advanced' marks tier-gated entries (ScrollDaddyHelper::getRestrictedFilters()).
-	$lifestyle_groups = [
-		'General' => [
-			'porn' => ['label' => 'Adult content', 'type' => 'filter'],
-			'drugs' => ['label' => 'Illegal drugs', 'type' => 'filter'],
-			'gambling' => ['label' => 'Gambling sites', 'type' => 'filter'],
-			'cryptominers' => ['label' => 'Cryptocurrency', 'type' => 'filter'],
-			'dating' => ['label' => 'Dating sites', 'type' => 'filter'],
-			'games' => ['label' => 'Games', 'type' => 'filter'],
-		],
-		'Search Safety' => [
-			'safesearch' => ['label' => 'SafeSearch (Google / Bing / DuckDuckGo)', 'type' => 'filter'],
-			'safeyoutube' => ['label' => 'YouTube Restricted Mode', 'type' => 'filter'],
-		],
-		'Social Media' => [
-			'facebook' => ['label' => 'Facebook', 'type' => 'service'],
-			'instagram' => ['label' => 'Instagram', 'type' => 'service'],
-			'linkedin' => ['label' => 'LinkedIn', 'type' => 'service'],
-			'pinterest' => ['label' => 'Pinterest', 'type' => 'service'],
-			'reddit' => ['label' => 'Reddit', 'type' => 'service'],
-			'snapchat' => ['label' => 'Snapchat', 'type' => 'service'],
-			'tiktok' => ['label' => 'TikTok', 'type' => 'service'],
-			'twitter' => ['label' => 'Twitter / X', 'type' => 'service'],
-			'wechat' => ['label' => 'WeChat', 'type' => 'service'],
-			'youtube' => ['label' => 'YouTube', 'type' => 'service'],
-		],
-		'Messaging' => [
-			'discord' => ['label' => 'Discord', 'type' => 'service'],
-			'messenger' => ['label' => 'Messenger', 'type' => 'service'],
-			'telegram' => ['label' => 'Telegram', 'type' => 'service'],
-			'whatsapp' => ['label' => 'WhatsApp', 'type' => 'service'],
-		],
-	];
-	$advanced_groups = [
-		'Ads & Trackers' => [
-			'ads_small' => ['label' => 'Ads & Trackers (Light)', 'type' => 'filter'],
-			'ads_medium' => ['label' => 'Ads & Trackers (Balanced)', 'type' => 'filter'],
-			'ads' => ['label' => 'Ads & Trackers (Strict)', 'type' => 'filter'],
-		],
-		'Malware & Phishing' => [
-			'malware' => ['label' => 'Malware (Light)', 'type' => 'filter'],
-			'ip_malware' => ['label' => 'Malware (Balanced)', 'type' => 'filter'],
-			'ai_malware' => ['label' => 'Malware (Strict)', 'type' => 'filter'],
-			'typo' => ['label' => 'Phishing domains', 'type' => 'filter'],
-			'fakenews' => ['label' => 'Hoaxes and disinformation', 'type' => 'filter'],
-		],
-	];
-	$advanced_keys = ScrollDaddyHelper::getRestrictedFilters();
+	// Which categories there are, and which of them this member may edit here, come
+	// from ScrollDaddyHelper: the save (scheduled_block_edit_logic) asks it the same.
+	$can_edit = ScrollDaddyHelper::editableSets($device, (int)$session->get_user_id());
+	$can_edit_main = $can_edit['lifestyle'];
+	$has_advanced = $can_edit['advanced'];
+	$lifestyle_groups = ScrollDaddyHelper::$editor_groups['lifestyle'];
+	$advanced_groups = ScrollDaddyHelper::$editor_groups['advanced'];
 
 	// Flatten metadata for quick lookup by key
 	$category_meta = [];
@@ -343,7 +297,7 @@ $page_vars = process_logic(scheduled_block_edit_logic(array_merge($_GET, $_POST,
 			echo '<p class="text-muted">Block or allow specific hostnames — for example <code>youtube.com</code> or <code>reddit.com</code>.</p>';
 			echo '<table class="sd-table dnsf-w-full" id="domain-rules-table"><thead><tr><th>Hostname</th><th>Action</th><th></th></tr></thead><tbody id="domain-rules-rows">';
 			foreach($domain_rules as $rule){
-				$rid = $rule->get('sbr_rule_id');
+				$rid = (int)$rule->key;
 				$host = htmlspecialchars($rule->get('sbr_hostname'));
 				$action_label = $rule->get('sbr_action') == 1 ? 'Allow' : 'Block';
 				echo '<tr data-rule-id="'.$rid.'"><td>'.$host.'</td><td>'.$action_label.'</td><td><button type="button" class="th-btn style5 sd-rule-delete dnsf-btn-danger" data-rule-id="'.$rid.'">Delete</button></td></tr>';

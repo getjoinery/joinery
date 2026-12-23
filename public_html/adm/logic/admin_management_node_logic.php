@@ -12,6 +12,7 @@ require_once(__DIR__ . '/../../includes/PathHelper.php');
  * agent_join_state, which this page renders. No credential ever exists in the
  * web tier, and nothing this page stores could enroll anyone.
  *
+ * @version 2.7 - every action is a POST only: a link to this page connects, cancels and deploys nothing
  * @version 2.6 - root_access_off is gone: no management node keeps a root password
  * @version 2.5 - the domain and email are checked before a provider is asked; two deploys at once keep the older; a
  *                brought install can be cancelled; a failure to start is said, not a server error (reviewer2 Z5, Z7)
@@ -51,17 +52,20 @@ function admin_management_node_logic(array $input): LogicResult {
 
 	$settings = Globalvars::get_instance();
 
+	// Actions are buttons (POST): a link is a GET any other site can make the browser follow.
+	$action = LibraryFunctions::isFormSubmission() ? (string)($input['action'] ?? '') : '';
+
 	// Whether a connected management node may read this site's logs. The
 	// agent reads the same setting before every log word and refuses when it
 	// is off; the switch is the owner's, not the plane's. Either way it is
 	// flipped counts as having seen the notice about it.
-	if (isset($input['action']) && $input['action'] === 'log_access_on') {
+	if ($action === 'log_access_on') {
 		Setting::put('agent_log_access', '1');
 		Setting::put('agent_log_access_notice_seen', '1');
 		return LogicResult::redirect('/admin/admin_management_node?logs=on');
 	}
 
-	if (isset($input['action']) && $input['action'] === 'log_access_off') {
+	if ($action === 'log_access_off') {
 		Setting::put('agent_log_access', '');
 		Setting::put('agent_log_access_notice_seen', '1');
 		return LogicResult::redirect('/admin/admin_management_node?logs=off');
@@ -70,8 +74,8 @@ function admin_management_node_logic(array $input): LogicResult {
 	// What the Help panel may send to the support desk, and whether a
 	// management node this site is joined to may read it during a support
 	// thread (support_chatbot.md, Consent). Live reads need the facts.
-	if (isset($input['action']) && in_array($input['action'], array('support_facts_on', 'support_facts_off', 'support_reads_on', 'support_reads_off'), true)) {
-		$a = $input['action'];
+	if (in_array($action, array('support_facts_on', 'support_facts_off', 'support_reads_on', 'support_reads_off'), true)) {
+		$a = $action;
 		if ($a === 'support_facts_on') {
 			Setting::put('support_chat_consent', 'yes');
 		} elseif ($a === 'support_facts_off') {
@@ -88,12 +92,12 @@ function admin_management_node_logic(array $input): LogicResult {
 
 	// The one-time notice's acknowledgement: a POST from the notice itself or
 	// from this page, never a write made because somebody viewed a page.
-	if (isset($input['action']) && $input['action'] === 'log_access_notice_seen') {
+	if ($action === 'log_access_notice_seen') {
 		Setting::put('agent_log_access_notice_seen', '1');
 		return LogicResult::redirect('/admin/admin_management_node');
 	}
 
-	if (isset($input['action']) && $input['action'] === 'connect') {
+	if ($action === 'connect') {
 		$refusal = BetaPermissions::ask_to_join((string)($input['management_node_url'] ?? ''));
 		if ($refusal !== null) {
 			return LogicResult::redirect('/admin/admin_management_node?error=' . urlencode($refusal));
@@ -101,7 +105,7 @@ function admin_management_node_logic(array $input): LogicResult {
 		return LogicResult::redirect('/admin/admin_management_node?requested=1');
 	}
 
-	if (isset($input['action']) && $input['action'] === 'cancel') {
+	if ($action === 'cancel') {
 		Setting::put('agent_join_request', '');
 		Setting::put('agent_join_state', '');
 		return LogicResult::redirect('/admin/admin_management_node?cancelled=1');
@@ -112,7 +116,7 @@ function admin_management_node_logic(array $input): LogicResult {
 	// any job it is running, sends one signed goodbye so the management node
 	// forgets this machine's key immediately, then deletes its own identity —
 	// and does all of that whether or not the management node is reachable.
-	if (isset($input['action']) && $input['action'] === 'disconnect') {
+	if ($action === 'disconnect') {
 		// A site we host stays connected: its hosting runs through it.
 		if (HostedPlanNotice::hostedHere()) {
 			return LogicResult::redirect('/admin/admin_management_node?error=' . urlencode(
@@ -135,7 +139,7 @@ function admin_management_node_logic(array $input): LogicResult {
 			. (preg_match('#^https://[a-z0-9.-]+(:\d+)?$#i', $connect_to) ? '?connect_to=' . rawurlencode($connect_to) : ''));
 	}
 
-	if (isset($input['action']) && $input['action'] === 'cancel_disconnect') {
+	if ($action === 'cancel_disconnect') {
 		Setting::put('agent_leave_request', '');
 		return LogicResult::redirect('/admin/admin_management_node');
 	}
@@ -143,7 +147,7 @@ function admin_management_node_logic(array $input): LogicResult {
 	// Deploy a management node (specs/server_rollouts.md D7): a server rollout
 	// of the management_node payload, at a provider or on a server the owner
 	// already has.
-	$deploy = admin_management_node_deploy_actions($input, $session);
+	$deploy = admin_management_node_deploy_actions($action, $input, $session);
 	if ($deploy !== null) {
 		return $deploy;
 	}
@@ -180,8 +184,7 @@ function admin_management_node_logic(array $input): LogicResult {
  *   mn_rollout_cancel   stop a run nothing has been made for yet
  *   mn_rollout_dismiss  clear a finished run from the page
  */
-function admin_management_node_deploy_actions(array $input, $session): ?LogicResult {
-	$action = (string)($input['action'] ?? '');
+function admin_management_node_deploy_actions(string $action, array $input, $session): ?LogicResult {
 	$back = '/admin/admin_management_node#deploy';
 	$fail = function (string $why) {
 		return LogicResult::redirect('/admin/admin_management_node?error=' . urlencode($why) . '#deploy');

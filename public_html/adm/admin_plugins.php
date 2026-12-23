@@ -1,5 +1,7 @@
 <?php
 /** @joinery-admin class=config */
+// @version 1.26 - a plugin whose files were put back after its removal offers Install however long ago the removal was
+// @version 1.25 - an uninstalled plugin whose files root did not remove says so and offers Run removal again, host remover or not
 // @version 1.24 - a plugin the compatibility check found something missing for says what, where and in which plugin, with Keep it off, Switch on anyway and Dismiss
 // @version 1.23 - table cells that are HTML are built with Markup and handed to disprow as they are
 // @version 1.23 - an extension is listed directly under the plugin it extends and says so; a plugin says which plugins it uses
@@ -82,7 +84,7 @@ $provisioning_plugins = $page_vars['provisioning_plugins'] ?? array();
 // plugin with a host installer (PluginInstallerStatus).
 $installer_status = $page_vars['installer_status'] ?? array();
 // name => whether the plugin on disk declares a host_remover (the host setup
-// line says so; Run removal again needs one).
+// line says so).
 $remover_declared = $page_vars['remover_declared'] ?? array();
 // Run setup again and Run removal again queue a root request, which the API
 // takes from a superadmin.
@@ -484,6 +486,9 @@ $page->begin_box(array('altlinks' => $altlinks));
                 // are on disk again: they were put back (the publishing box's
                 // own tree), and the one thing to do is install it.
                 $files_back = false;
+                // One whose removal did not finish and is not queued or running: it
+                // failed, or its request is gone (root keeps an outcome for 30 days).
+                $removal_open = false;
                 $remove_id = '';
                 $remove_state = null;
                 $removal_kind = '';
@@ -498,15 +503,20 @@ $page->begin_box(array('altlinks' => $altlinks));
                         $remove_id = $plugin['plugin']->get_remove_request_id();
                         $remove_state = $remove_id !== '' ? RootRequest::status($remove_id) : null;
                         $removal_kind = $remove_state !== null ? (string)$remove_state['kind'] : '';
-                        $files_back = $remove_state !== null && $remove_state['state'] === 'done';
+                        $files_back = $plugin['plugin']->removal_finished();
+                        $removal_open = !$files_back && !in_array($remove_state['state'] ?? '', array('queued', 'running'), true);
                     }
                     if ($files_back) {
                         $status_parts[] = Markup::of('<br><small class="text-muted">Data removed; its files were put back after the removal</small>');
                     } elseif ($plugin['directory_exists']) {
-                        $status_parts[] = Markup::format('<br><small class="text-muted">Data removed; %s',
-                            $removal_kind === 'run_plugin_remover'
-                                ? 'its machine state and files being removed by the host'
-                                : 'files being removed by the host');
+                        if ($removal_open) {
+                            $removal_says = 'its files are still here';
+                        } elseif ($removal_kind === 'run_plugin_remover') {
+                            $removal_says = 'its machine state and files being removed by the host';
+                        } else {
+                            $removal_says = 'files being removed by the host';
+                        }
+                        $status_parts[] = Markup::format('<br><small class="text-muted">Data removed; %s', $removal_says);
                         if ($remove_state !== null) {
                             $status_parts[] = ' (request ' . $remove_state['state'];
                             if ($remove_state['state'] === 'failed') {
@@ -518,10 +528,9 @@ $page->begin_box(array('altlinks' => $altlinks));
                             $status_parts[] = Markup::of(')');
                         }
                         $status_parts[] = Markup::of('</small>');
-                        // The remover is idempotent: once the cause is fixed, a
+                        // A removal is idempotent: once the cause is fixed, a
                         // fresh request finishes the job.
-                        if ($can_run_installer && $remove_state !== null && $remove_state['state'] === 'failed'
-                            && !empty($remover_declared[$plugin['name']])) {
+                        if ($can_run_installer && $removal_open) {
                             $status_parts[] = Markup::format(' <button type="button" class="btn btn-sm btn-outline-secondary plugin-run-remover"'
                                 . ' data-run-remover="%s">Run removal again</button>', $plugin['name']);
                         }
@@ -690,7 +699,9 @@ $page->begin_box(array('altlinks' => $altlinks));
                     }
 
                     if ($plugin_status === Plugin::STATUS_UNINSTALLED && !$files_back) {
-                        $action_cell = Markup::of('<span class="text-muted">Files being removed</span>');
+                        $action_cell = Markup::of($removal_open
+                            ? '<span class="text-muted">Files not removed</span>'
+                            : '<span class="text-muted">Files being removed</span>');
                     } elseif (!empty($actions)) {
                         $action_parts = array(Markup::of('<div class="dropdown">'));
                         $action_parts[] = Markup::of('<button class="btn btn-soft-default dropdown-toggle" type="button" data-toggle="dropdown" aria-haspopup="true" aria-expanded="false">Actions</button>');

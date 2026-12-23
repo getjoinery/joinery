@@ -45,6 +45,8 @@ function event_logic(array $input): LogicResult {
 			}
 			$virtual = $resolved;
 			$page_vars['event'] = $virtual;
+			// A date with no record of its own is kept for the series' tier.
+			$page_vars['tier_access'] = $event->authenticate_tier($session);
 			$page_vars['is_virtual'] = true;
 			$page_vars['registration_message'] = 'Registration is not yet open for this date.';
 			$page_vars['view_course_link'] = '';
@@ -78,7 +80,7 @@ function event_logic(array $input): LogicResult {
 		return LogicResult::not_found();
 	} else if (!$instance_date && $event->is_recurring_parent()) {
 		// Bare parent URL — redirect to next upcoming instance
-		$next_dates = $event->compute_occurrence_dates(date('Y-m-d'), 1);
+		$next_dates = $event->compute_occurrence_dates($event->local_today(), 1);
 		if (!empty($next_dates)) {
 			return LogicResult::redirect(Event::page_url($event, $next_dates[0]));
 		}
@@ -90,6 +92,7 @@ function event_logic(array $input): LogicResult {
 	if (!PublicRows::mayView($event, $session)) {
 		return LogicResult::not_found();
 	}
+	$page_vars['tier_access'] = $event->authenticate_tier($session);
 
 		
 	//FIGURE OUT WHETHER THE USER CAN REGISTER OR NOT, WHAT ARE THE OPTIONS
@@ -110,21 +113,19 @@ function event_logic(array $input): LogicResult {
 		$is_registered = EventRegistrant::check_if_registrant_exists($session->get_user_id(), $event->key);
 	}
 	
-	$register_url = $event->get_register_url();
 	if($is_registered){
-		if($register_url){
-			$register_urls[] = array('label' => 'Make a payment', 'link' => $register_url);
-		}
+		$register_urls = $event->registration_buttons('Make a payment');
 		$register_urls[] = array('label' => 'View Course', 'link' => $event->sessions_page_url());
 	}
 	else{
+		$registration_buttons = $event->registration_buttons('Register Now');
 		if($event->get('evt_status') == Event::STATUS_COMPLETED){
 			$registration_message = 'This event is complete.';
 		}	
 		else if($event->get('evt_status') == Event::STATUS_CANCELED){
 			$registration_message = 'This event has been cancelled.';
 		}						
-		else if($event->get('evt_is_accepting_signups') && $register_url){	
+		else if($event->get('evt_is_accepting_signups') && $registration_buttons){	
 			if($event->get('evt_allow_waiting_list') && ($event->get('evt_max_signups') && $numregistrants >= $event->get('evt_max_signups'))){
 				if($session->get_user_id() && $on_waiting_list){
 					$registration_message = 'You are on the waiting list.';			
@@ -138,7 +139,7 @@ function event_logic(array $input): LogicResult {
 				$registration_message = 'This event is full.';
 			}
 			else{
-				$register_urls[] = array('label' => 'Register Now', 'link' => $register_url);
+				$register_urls = $registration_buttons;
 			}
 		}
 		else if($event->get('evt_allow_waiting_list')){
@@ -191,6 +192,7 @@ function event_logic(array $input): LogicResult {
 	if($event->get('evt_session_display_type')== Event::DISPLAY_SEPARATE){
 		$searches = array();
 		$searches['event_id'] = $event->key;
+		$searches['deleted'] = false;
 		$event_sessions = new MultiEventSession($searches,
 			array('evs_start_time'=>'ASC', 'evs_session_number'=>'ASC')); 
 		$event_sessions->load();	
@@ -203,6 +205,7 @@ function event_logic(array $input): LogicResult {
 
 		$searches = array();
 		$searches['event_id'] = $event->key;
+		$searches['deleted'] = false;
 		$searches['future_or_none'] = true;
 		$future_event_sessions = new MultiEventSession($searches,
 			array('evs_start_time'=>'ASC', 'evs_session_number'=>'ASC')); 
@@ -213,6 +216,7 @@ function event_logic(array $input): LogicResult {
 	
 		$searches = array();
 		$searches['event_id'] = $event->key;
+		$searches['deleted'] = false;
 		$searches['past'] = 'now()';
 		$past_event_sessions = new MultiEventSession($searches,
 			array('evs_start_time'=>'DESC', 'evs_session_number'=>'DESC'));

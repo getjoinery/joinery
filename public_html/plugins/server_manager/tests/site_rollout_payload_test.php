@@ -28,6 +28,7 @@
  *
  * Rows are fixtures removed at teardown.
  *
+ * @version 1.2 - its rows are named by harness_fixture_name(), so another run leaves them alone while this one lives
  * @version 1.1 - review round 2: retry only a failed install, a refused re-image keeps the console password, a release
  *                not served yet, a pass that stopped part-way, a refused boot poll, a quiet install still reports
  * @version 1.0
@@ -150,7 +151,7 @@ function srp_provision(string $tag, array $values = array(), bool $save = true):
 function srp_node(string $tag, array $values = array()): ManagedNode {
 	global $suffix;
 	$n = new ManagedNode(NULL);
-	$n->set('mgn_name', 'HarnessTest site payload ' . $tag . ' ' . $suffix);
+	$n->set('mgn_name', harness_fixture_name('site payload ' . $tag . ' ' . $suffix));
 	$n->set('mgn_slug', 'srp-node-' . $tag . '-' . $suffix);
 	$n->set('mgn_host', '198.51.100.71');
 	$n->set('mgn_uptime_enabled', false);

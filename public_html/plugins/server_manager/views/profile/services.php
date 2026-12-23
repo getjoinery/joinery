@@ -6,6 +6,8 @@
  * was connected, and per service the state, the paid-through date and the
  * figure against the allowance. Disconnect (a POST) cuts a site off.
  *
+ * @version 1.8 - Disconnect's question says what happens to the subscription
+ * @version 1.7 - the backups button is named as the setup step names it
  * @version 1.6 - a long site name wraps on a phone
  * @version 1.5 - store links built with PluginHelper::url(), shown only while the store answers them
  * @version 1.4 - buttons and colours follow the theme: the page sits in the jy-ui kit, buttons are btn btn-primary / btn-secondary, colours are theme tokens
@@ -103,7 +105,7 @@ echo '<div class="jy-ui">';
 			<?php endforeach; ?>
 		</div>
 		<p class="sms-note">Once it is paid, go back to your site's setup and press Save on the Email step, or
-			Store backups with getjoinery on the Backups step.</p>
+			Store backups with Joinery on the Backups step.</p>
 		<?php endif; ?>
 		<?php if ($site['node_linked']): ?>
 		<p class="sms-note">To send email another way, use your site's own setup wizard (its Email step) to switch to
@@ -112,7 +114,8 @@ echo '<div class="jy-ui">';
 		<div class="sms-actions">
 			<?php echo PublicPage::action_button('Disconnect', $self_url, array(
 				'hidden'  => array('action' => 'disconnect', 'host' => $site['host']),
-				'confirm' => 'Disconnect ' . $site['host'] . '? Its key stops working, its outbound email through getjoinery is closed, and its backup storage is kept 90 days and then pruned.',
+				'confirm' => 'Disconnect ' . $site['host'] . '? Its key stops working, its outbound email through getjoinery is closed, and its backup storage is kept 90 days and then pruned.'
+					. rtrim(' ' . $site['bundle_words']),
 				'class'   => 'btn btn-secondary',
 			)); ?>
 		</div>

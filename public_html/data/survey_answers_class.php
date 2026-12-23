@@ -62,17 +62,6 @@ class SurveyAnswer extends SystemBase {	public static $prefix = 'sva';
 	    'sva_create_time' => array('type'=>'timestamp(6)', 'default'=>'now()'),
 	);
 
-function check_for_duplicates() {
-		
-		$count = new MultiSurveyAnswer(array(
-			'survey_id' => $this->get('sva_svy_survey_id'),
-			'question_id' => $this->get('sva_qst_question_id'),
-			'user_id' => $this->get('sva_usr_user_id'),
-		));
-		 
-		return $count->first() ?: false;
-	}	
-
 	static function get_answer($survey_id, $question_id, $user_id) {
 		
 		$answer = new MultiSurveyAnswer(array(
@@ -83,6 +72,23 @@ function check_for_duplicates() {
 		 
 		return $answer->first() ?: false;
 	}	
+
+	/**
+	 * Keep this person's answer to a question of a survey. One person has one
+	 * answer to it, so answering again changes the answer already there.
+	 */
+	static function record($survey_id, $question_id, $user_id, $answer): SurveyAnswer {
+		$survey_answer = self::get_answer($survey_id, $question_id, $user_id);
+		if (!$survey_answer) {
+			$survey_answer = new SurveyAnswer(NULL);
+			$survey_answer->set('sva_svy_survey_id', $survey_id);
+			$survey_answer->set('sva_qst_question_id', $question_id);
+			$survey_answer->set('sva_usr_user_id', $user_id);
+		}
+		$survey_answer->set('sva_answer', $answer);
+		$survey_answer->save();
+		return $survey_answer;
+	}
 
 	// Unique constraints now handled automatically by SystemBase
 	

@@ -22,14 +22,17 @@
 
 	if($_POST){
 
+		// The name first: one that is refused leaves the bundle as it was.
+		$name = strip_tags(trim($_POST['grp_name']));
 		if ($group){
+			$group->rename($name);
 			$group->remove_all_members();
 		}
 		else{
-			$group = Group::add_group(strip_tags(trim($_POST['grp_name'])), $session->get_user_id(), 'event');
+			$group = Group::add_group($name, $session->get_user_id(), 'event');
 		}
 
-		foreach ($_REQUEST['event_list'] as $event_id){
+		foreach ((array)($_POST['event_list'] ?? array()) as $event_id){
 			$group->add_member($event_id);
 		}
 
@@ -66,7 +69,7 @@
 	$formwriter->begin_form();
 
 	$formwriter->textinput('grp_name', 'Bundle name', [
-		'validation' => ['required' => true, 'maxlength' => 255]
+		'validation' => ['required' => true, 'maxlength' => 100]
 	]);
 
 	//GET ALL EVENTS

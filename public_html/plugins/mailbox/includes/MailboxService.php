@@ -49,6 +49,7 @@
  * File::is_viewable() (owner-or-admin), so a session-gated /uploads URL can
  * never authorize this content.
  *
+ * @version 1.76 - purgeFromTrash() ends the drain of a lowered mailbox whose last sealed message it deleted
  * @version 1.75 - text cut to a length is cut between characters, never inside one
  * @version 1.74 - a list row whose newest message the member sent carries recipients (its To list)
  * @version 1.73 - a PDF attachment previews as 'pdf' (pages and words drawn in the browser)
@@ -3056,6 +3057,7 @@ class MailboxService {
 			});
 			$count++;
 		}
+		InboundEmailMessage::endFinishedDrains();
 		return $count;
 	}
 

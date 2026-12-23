@@ -23,8 +23,10 @@
  * rather than trusting one flow's ordering to save the others.
  *
  * Sections: code issue properties; expiry; single-use across all three lookups;
- * ownership; the reset completion flow; and the credential-event consequences a
- * completed reset must trigger.
+ * ownership; the reset completion flow; the credential-event consequences a
+ * completed reset must trigger; which open links a new password, a new address
+ * or a new request ends; the two fields of the change-password form; and which
+ * resets confirm the account's address (only one whose code was mailed to it).
  *
  * Run: php tests/account_security/password_reset_test.php
  */
@@ -250,6 +252,14 @@ $res = harness_call_logic('logic/password_reset_2_logic.php', 'password_reset_2_
 check($res->error !== null && stripos((string)$res->error, 'did not match') !== false,
 	'mismatched password fields are refused',
 	'error: ' . var_export($res->error, true));
+$res = harness_call_logic('logic/password_reset_2_logic.php', 'password_reset_2_logic', array(
+	'act_code'           => $mismatch_code,
+	'usr_password'       => '10000000',
+	'usr_password_again' => '1e7',
+), 'POST');
+check($res->error !== null && stripos((string)$res->error, 'did not match') !== false,
+	'and so are two that are the same number written two ways',
+	'error: ' . var_export($res->error, true));
 $resetter->load();
 check($resetter->check_password($new_password),
 	'a refused reset leaves the existing password in place');
@@ -287,6 +297,230 @@ check($res->error !== null, 'an account with recovery disabled cannot be reset',
 $disabled->load();
 check(!$disabled->check_password('Blocked_Passw0rd'),
 	'the recovery-disabled account keeps its password');
+
+// ---------------------------------------------------------------------------
+section('A new password or address ends the links mailed before it');
+
+/** An account with one open link of each kind, and whether each still opens. */
+$linked = function (string $tag) {
+	$u = make_user('Links' . $tag);
+	$codes = array(
+		'change'  => Activation::getTempCode($u->key, '30 days', Activation::EMAIL_CHANGE, NULL, 'harness-' . strtolower($tag) . '-' . bin2hex(random_bytes(4)) . '@example.com'),
+		'reset'   => pr_code($u),
+		'signup'  => Activation::getTempCode($u->key, '30 days', Activation::EMAIL_VERIFY),
+	);
+	harness_defer(function () use ($u) {
+		DbConnector::get_instance()->get_db_link()->prepare('DELETE FROM act_activation_codes WHERE act_usr_user_id = ?')->execute(array((int)$u->key));
+	});
+	return array(new User($u->key, TRUE), $codes);
+};
+$open = function (array $codes): string {
+	return ($codes['change'] && Activation::checkTempCode($codes['change'], Activation::EMAIL_CHANGE) ? 'change ' : '')
+		. (Activation::checkTempCode($codes['reset'], Activation::PASSWORD_RESET) ? 'reset ' : '')
+		. (Activation::checkTempCode($codes['signup'], Activation::EMAIL_VERIFY) ? 'signup' : '');
+};
+
+list($u, $codes) = $linked('Edit');
+check($open($codes) === 'change reset signup', 'the three links open', $open($codes));
+$_SESSION['usr_user_id'] = (int)$u->key;
+$_SESSION['permission'] = 0;
+$_SESSION['loggedin'] = 1;
+$edit = function (array $fields) {
+	return harness_call_logic('logic/password_edit_logic.php', 'password_edit_logic', $fields, 'POST');
+};
+$res = $edit(array('usr_old_password' => 'TestPassword_LinksEdit', 'usr_password' => 'Typed_Passw0rd_A', 'usr_password_again' => 'Typed_Passw0rd_B'));
+$u = new User($u->key, TRUE);
+check($res->error !== null && stripos((string)$res->error, 'did not match') !== false && $u->check_password('TestPassword_LinksEdit'),
+	'two new passwords that differ change nothing', var_export($res->error, true));
+check($open($codes) === 'change reset signup', 'and end no link', $open($codes));
+$res = $edit(array('usr_old_password' => 'TestPassword_LinksEdit', 'usr_password' => 'Typed_Passw0rd_A', 'usr_password_again' => 'Typed_Passw0rd_A'));
+$u = new User($u->key, TRUE);
+check($res->error === null && $u->check_password('Typed_Passw0rd_A'), 'two that match change it', var_export($res->error, true));
+check($open($codes) === 'signup', 'and end the open email change and password reset', $open($codes));
+unset($_SESSION['usr_user_id'], $_SESSION['permission'], $_SESSION['loggedin']);
+
+ob_start();
+$writer = new FormWriterV2HTML5('form1');
+$writer->begin_form();
+password_edit_logic_form($writer, $u);
+$writer->end_form();
+$html = (string)ob_get_clean();
+check(strpos($html, 'at least 8 characters') !== false && strpos($html, 'at least 5') === false, 'the form names the length that is asked for');
+check(preg_match('/equalTo[^}]*usr_password/', $html) === 1, 'and compares the two fields as they are typed');
+
+// The page an account without a password sets its first one on.
+$none = make_user('SetFirst');
+DbConnector::get_instance()->get_db_link()->prepare('UPDATE usr_users SET usr_password = NULL WHERE usr_user_id = ?')->execute(array((int)$none->key));
+$_SESSION['usr_user_id'] = (int)$none->key;
+$_SESSION['permission'] = 0;
+$_SESSION['loggedin'] = 1;
+$set_page = function (): string {
+	$_SERVER['REQUEST_URI'] = '/password-set';
+	$params = array();
+	ob_start();
+	include(PathHelper::getIncludePath('views/password-set.php'));
+	return (string)ob_get_clean();
+};
+$html = $set_page();
+check(strpos($html, 'Must be at least ' . User::PASSWORD_MIN_LENGTH . ' characters.') !== false, 'the Set a Password page names the length that is asked for',
+	preg_match('/Must be at least[^<]*/', $html, $m) ? $m[0] : 'nothing');
+$set = function (string $password) {
+	return harness_call_logic('logic/password_set_logic.php', 'password_set_logic', array('usr_password' => $password, 'usr_password_again' => $password, 'accept_terms' => '1'));
+};
+$short = str_repeat('a', User::PASSWORD_MIN_LENGTH - 1);
+$said = '';
+try { $set($short); } catch (DisplayableUserException $e) { $said = $e->getMessage(); }
+check($said === 'Your password must be at least ' . User::PASSWORD_MIN_LENGTH . ' characters' && (new User($none->key, TRUE))->get('usr_password') === null,
+	'one character fewer is refused, naming the same number', $said);
+$res = $set($short . 'a');
+check(($res->data['message_title'] ?? '') === 'Password set' && (new User($none->key, TRUE))->check_password($short . 'a'),
+	'that many are taken, and the box says the password is set', json_encode(array($res->error, $res->data['message_title'] ?? null)));
+unset($_SESSION['usr_user_id'], $_SESSION['permission'], $_SESSION['loggedin'], $_SESSION['terms_accepted']);
+
+list($u, $codes) = $linked('Reset');
+$other_reset = pr_code($u);
+$u->set('usr_terms_accepted_time', gmdate('Y-m-d H:i:s'));
+$u->save();
+check($open($codes) === 'change reset signup', 'a save that touches neither leaves them', $open($codes));
+$res = harness_call_logic('logic/password_reset_2_logic.php', 'password_reset_2_logic', array(
+	'act_code' => $other_reset, 'usr_password' => 'Reset_Passw0rd', 'usr_password_again' => 'Reset_Passw0rd'), 'POST');
+check($res->error === null && $open($codes) === 'signup', 'a completed reset ends the other reset link and the email change',
+	var_export($res->error, true) . ' ' . $open($codes));
+
+list($u, $codes) = $linked('First');
+DbConnector::get_instance()->get_db_link()->prepare('UPDATE usr_users SET usr_password = NULL WHERE usr_user_id = ?')->execute(array((int)$u->key));
+$u = new User($u->key, TRUE);
+$u->set('usr_password', User::GeneratePassword('First_Passw0rd'));
+$u->save();
+check($open($codes) === 'signup', 'so does a first password on an account that had none', $open($codes));
+
+list($u, $codes) = $linked('Rehash');
+$before = (string)$u->get('usr_password');
+User::$allow_test_rehash = true;
+$signed_in = $u->check_password('TestPassword_LinksRehash');
+User::$allow_test_rehash = false;
+$u = new User($u->key, TRUE);
+check($signed_in && (string)$u->get('usr_password') !== $before && $open($codes) === 'change reset signup',
+	'the silent rehash at sign-in is no new password: the links still open', $open($codes));
+
+list($u, $codes) = $linked('Asked');
+Activation::email_change_send($u->key, 'harness-second-' . bin2hex(random_bytes(4)) . '@example.com');
+$q = DbConnector::get_instance()->get_db_link()->prepare('SELECT act_code FROM act_activation_codes
+	WHERE act_usr_user_id = ? AND act_purpose = ? AND act_delete_time IS NULL');
+$q->execute(array((int)$u->key, Activation::EMAIL_CHANGE));
+$left = $q->fetchAll(PDO::FETCH_COLUMN);
+check(count($left) === 1 && $left[0] !== strtolower($codes['change']), 'a new email change request ends the one before it', json_encode(count($left)));
+$codes['change'] = Activation::getTempCode($u->key, '30 days', Activation::EMAIL_CHANGE, NULL, 'harness-third-' . bin2hex(random_bytes(4)) . '@example.com');
+$changed = SystemBase::rule_checked_write(function () use ($left) { return Activation::ChangeEmailUser($left[0]); });
+check($changed && strpos((string)$changed->get('usr_email'), 'harness-second-') === 0 && $open($codes) === '',
+	'a completed change ends every other link', $open($codes));
+
+list($u, $codes) = $linked('Same');
+$same = Activation::getTempCode($u->key, '30 days', Activation::EMAIL_CHANGE, NULL, strtolower((string)$u->get('usr_email')));
+SystemBase::rule_checked_write(function () use ($same) { return Activation::ChangeEmailUser($same); });
+check($open($codes) === 'signup' && !Activation::checkTempCode($same, Activation::EMAIL_CHANGE), 'also when the address is the one the account has', $open($codes));
+
+list($u, $codes) = $linked('Moved');
+$u->set('usr_email', 'harness-moved-' . bin2hex(random_bytes(4)) . '@example.com');
+$u->save();
+check($open($codes) === '', 'an address staff change ends all three: a signup link mailed to the old one would confirm the new', $open($codes));
+
+list($u, $codes) = $linked('Recovery');
+$u->set('usr_recovery_email', 'harness-out-' . bin2hex(random_bytes(4)) . '@example.com');
+$u->save();
+check($open($codes) === 'change signup', 'a new recovery address ends an open reset, and only that', $open($codes));
+$codes['reset'] = pr_code($u);
+$u = new User($u->key, TRUE);
+$u->set('usr_recovery_email_verified_time', gmdate('Y-m-d H:i:s'));
+$u->save();
+check($open($codes) === 'change reset signup', 'confirming it ends none', $open($codes));
+$u->set('usr_recovery_email', NULL);
+$u->save();
+check($open($codes) === 'change signup', 'giving it up ends the reset that may have gone there', $open($codes));
+
+// ---------------------------------------------------------------------------
+section('A reset confirms the address only when its code was mailed there');
+
+$_SERVER['REMOTE_ADDR'] = '192.0.2.64';
+/** An account whose address was never confirmed; its codes go with the suite. */
+$unconfirmed = function (string $tag, array $fields = array()): User {
+	$u = make_user($tag);
+	foreach ($fields + array('usr_is_activated' => false, 'usr_email_is_verified' => false, 'usr_terms_accepted_time' => gmdate('Y-m-d H:i:s')) as $field => $value) {
+		$u->set($field, $value);
+	}
+	$u->save();
+	harness_defer(function () use ($u) {
+		DbConnector::get_instance()->get_db_link()->prepare('DELETE FROM act_activation_codes WHERE act_usr_user_id = ?')->execute(array((int)$u->key));
+	});
+	return new User($u->key, TRUE);
+};
+/** Set $password with the code in $link (a reset page's address, or a bare code): how the account stands after it. */
+$finish = function (User $u, string $link, string $password): string {
+	$code = strpos($link, 'act_code=') === false ? $link : substr($link, strpos($link, 'act_code=') + 9);
+	$res = harness_call_logic('logic/password_reset_2_logic.php', 'password_reset_2_logic', array(
+		'act_code' => $code, 'usr_password' => $password, 'usr_password_again' => $password), 'POST');
+	$after = new User($u->key, TRUE);
+	return ($res->error === null && $after->check_password($password) ? 'reset' : 'refused')
+		. ($after->get('usr_email_is_verified') ? ', confirmed' : ', not confirmed')
+		. ($after->get('usr_is_activated') ? ', activated' : ', not activated');
+};
+
+$by_app = $unconfirmed('ResetByApp');
+$by_app->enable_totp('JBSWY3DPEHPK3PXP');
+$res = harness_call_logic('logic/password_reset_totp_logic.php', 'password_reset_totp_logic', array(
+	'email' => $by_app->get('usr_email'), 'totp_code' => \OTPHP\TOTP::createFromSecret('JBSWY3DPEHPK3PXP')->at(time())), 'POST');
+check(strpos((string)$res->redirect, '/password-reset-2?act_code=') === 0, 'an authenticator code opens the reset page', json_encode(array($res->redirect === null, $res->error)));
+$got = $finish($by_app, (string)$res->redirect, 'ByApp_Passw0rd');
+check($got === 'reset, not confirmed, not activated', 'and the reset leaves an unconfirmed address unconfirmed', $got);
+
+// What a passkey's reset, with or without its second factor, hands the browser.
+$by_passkey = $unconfirmed('ResetByPasskey');
+$got = $finish($by_passkey, PasswordResetAuthorizers::issueResetUrl($by_passkey), 'ByPasskey_Passw0rd');
+check($got === 'reset, not confirmed, not activated', 'so does the link a passkey hands over', $got);
+
+/** The code mailed to each address by one forgotten-password request. */
+$mailed = function (User $u): array {
+	$codes = array();
+	harness_set_setting_mem('email_dry_run', '0');
+	EmailSender::$capture = function ($template, $to, $vars) use (&$codes) { $codes[strtolower((string)$to)] = (string)($vars['act_code'] ?? ''); return true; };
+	try {
+		Activation::email_forgotpw_send($u);
+	} finally {
+		EmailSender::$capture = null;
+		harness_set_setting_mem('email_dry_run', '1');
+	}
+	return $codes;
+};
+$by_mail = $unconfirmed('ResetByMail');
+$codes = $mailed($by_mail);
+check(array_keys($codes) === array(strtolower((string)$by_mail->get('usr_email'))), 'fixture: one mail, to the sign-in address', json_encode(array_keys($codes)));
+$got = $finish($by_mail, (string)reset($codes), 'ByMail_Passw0rd');
+check($got === 'reset, confirmed, activated', 'the code mailed to the sign-in address confirms it', $got);
+
+$inbox = harness_fixture_email('reset-recovery-' . bin2hex(random_bytes(3)));
+$recovering = array('usr_recovery_email' => $inbox, 'usr_recovery_email_verified_time' => gmdate('Y-m-d H:i:s'));
+$by_recovery = $unconfirmed('ResetByRecovery', $recovering);
+$codes = $mailed($by_recovery);
+$at_login = $codes[strtolower((string)$by_recovery->get('usr_email'))] ?? '';
+$at_recovery = $codes[strtolower($inbox)] ?? '';
+check(count($codes) === 2 && $at_login !== '' && $at_recovery !== '' && $at_login !== $at_recovery, 'with a recovery address, two mails with a code each', json_encode(array_keys($codes)));
+$got = $finish($by_recovery, $at_recovery, 'ByRecovery_Passw0rd');
+check($got === 'reset, not confirmed, not activated', 'the recovery inbox\'s code sets the password and says nothing of the sign-in address', $got);
+check(!Activation::checkTempCode($at_login, Activation::PASSWORD_RESET), 'and using it ends the other one');
+
+$both = $unconfirmed('ResetByEither', array('usr_recovery_email' => harness_fixture_email('reset-recovery-' . bin2hex(random_bytes(3)))) + $recovering);
+$codes = $mailed($both);
+$at_login = $codes[strtolower((string)$both->get('usr_email'))] ?? '';
+$got = $finish($both, $at_login, 'Either_Passw0rd');
+check($got === 'reset, confirmed, activated' && count($codes) === 2
+	&& count(array_filter($codes, function ($c) { return Activation::checkTempCode($c, Activation::PASSWORD_RESET); })) === 0,
+	'the sign-in address\'s own code confirms it, and ends the recovery inbox\'s', $got);
+
+// The address on the code is compared with the one the account has now.
+$renamed = $unconfirmed('ResetRenamed');
+$old_code = Activation::getTempCode($renamed->key, '1 day', Activation::PASSWORD_RESET, NULL, 'harness-was-' . bin2hex(random_bytes(3)) . '@example.com');
+$got = $finish($renamed, $old_code, 'Renamed_Passw0rd');
+check($got === 'reset, not confirmed, not activated', 'a code mailed to some other address confirms nothing', $got);
 
 // ---------------------------------------------------------------------------
 section('Reset request throttling');

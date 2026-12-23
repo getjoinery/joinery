@@ -317,6 +317,10 @@ default: `Globalvars::get_setting()` answers the default rather than the `''` th
 `(int)` turns into 0. A stored `0` is a value and is read as stored. Clearing a number
 field on a settings page therefore puts it back to its default.
 
+A `number` setting saves digits only, whatever `validation` it declares: `3 months` and
+`2.5` are refused where they are typed. One whose declared default has decimals (`"1.00"`)
+takes them.
+
 ### Missing settings
 
 `Globalvars::get_setting('name')` for a row that does not exist (and is not a declared
@@ -607,7 +611,10 @@ Behaviour worth knowing:
   so writing unchanged values would re-stamp `stg_update_time` on a hundred-odd
   rows and destroy the only record of when a value actually changed.
 - **A validation failure writes nothing at all**, rather than writing the valid
-  half and leaving the admin to guess.
+  half and leaving the admin to guess. The fields drawn in the same request show
+  what was typed (`SettingsWriter::typed()`), except a credential, so a page
+  answers a refused save by drawing itself, not with a redirect. A page that
+  refuses before it calls `write()` hands the input to `SettingsWriter::keepTyped()`.
 - **The vault gate blocks the change, not the save.** Everything else on the page
   still saves, and the admin is told what was held back. The settings page draws
   a vault-gated field marked Protected, and locked, saying where to unlock, while

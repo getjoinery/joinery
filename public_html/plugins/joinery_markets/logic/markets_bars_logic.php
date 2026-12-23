@@ -14,8 +14,11 @@
  *   extended  include pre-market and after-hours bars
  *
  * Answers { bars: [[t, o, h, l, c, v], ...], source, demo, more }. `more` says
- * whether older bars may exist beyond the ones returned.
+ * whether older bars may exist beyond the ones returned: with `count`, it is
+ * true until an answer comes back empty. Fewer bars than asked for do not mean
+ * the end, since a quiet symbol has no bar for a stretch without a trade.
  *
+ * @version 1.1.1 - `more` is true whenever older bars may exist, not only when the count was met
  * @version 1.1.0 - 1-minute bars read kept days (MarketSavedBars)
  * @version 1.0.0
  */
@@ -41,13 +44,21 @@ function markets_bars_logic(array $input): LogicResult {
 			// for this member (MarketsSaveBars).
 			$saved = MarketSavedBars::bars($user_id, $source, $symbol, Markets::reachFor($interval, $count, $to, $extended), $to, $extended, $count, $now);
 			$bars = $saved['bars'];
-			$more = count($bars) >= $count || $saved['older'];
+			$more = $bars || $saved['older'];
 			if (count($bars) > $count) {
 				$bars = array_slice($bars, -$count);
 			}
 		} else {
-			$bars = $source->bars($symbol, $interval, Markets::reachFor($interval, $count, $to, $extended), $to, $extended);
-			$more = count($bars) >= $count;
+			try {
+				$bars = $source->bars($symbol, $interval, Markets::reachFor($interval, $count, $to, $extended), $to, $extended);
+			} catch (MarketSourceException $e) {
+				// Asked for bars older than the first there is: the end, not a fault.
+				if ($e->reason() !== MarketSourceException::NO_HISTORY || empty($input['to'])) {
+					throw $e;
+				}
+				$bars = array();
+			}
+			$more = (bool)$bars;
 			if (count($bars) > $count) {
 				$bars = array_slice($bars, -$count);
 			}

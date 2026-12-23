@@ -30,6 +30,7 @@
  *
  * Run: php plugins/server_manager/tests/storage_spaces_test.php
  *
+ * @version 1.4 - its rows are named by harness_fixture_name(), so another run leaves them alone while this one lives
  * @version 1.3 - an owner has one active space: opening one active on another target drains the other
  * @version 1.2 - a verified chain in a space that cannot be listed still sets the floor
  * @version 1.1 - prunes delete on the second pass a day apart; a customer's old space is released by a verified
@@ -55,7 +56,7 @@ harness_set_setting_mem('server_manager_backup_target_id', '0');
 
 $make_target = function (string $label, string $bucket, bool $enabled = true) use ($creds, $suffix) {
 	$t = new BackupTarget(NULL);
-	$t->set('bkt_name', 'HarnessTest ' . $label . ' ' . $suffix);
+	$t->set('bkt_name', harness_fixture_name($label . ' ' . $suffix));
 	$t->set('bkt_provider', 's3');
 	$t->set('bkt_bucket', $bucket);
 	$t->set('bkt_path_prefix', '/harness//spaces/');
@@ -67,7 +68,7 @@ $make_target = function (string $label, string $bucket, bool $enabled = true) us
 };
 $make_node = function (string $label) use ($suffix) {
 	$n = new ManagedNode(NULL);
-	$n->set('mgn_name', 'HarnessTest Space ' . $label . ' ' . $suffix);
+	$n->set('mgn_name', harness_fixture_name('Space ' . $label . ' ' . $suffix));
 	$n->set('mgn_slug', 'harnesssp-' . strtolower($label) . '-' . $suffix);
 	$n->set('mgn_host', '192.0.2.40');
 	$n->save();
@@ -180,6 +181,20 @@ foreach (array($old1, $old2) as $c) {
 }
 $put('spa', $sa->base() . 'manager/objects/epoch-20200101_000000/envelope.json', '{}');
 $put('spb', $sb->base() . 'manager/' . $new1 . '/manifest.json', '{}');
+
+// The site's own newest backup, verified from the Backups tab: nothing of ours was opened.
+$site_verify = new ManagementJob(NULL);
+$site_verify->set('mjb_mgn_managed_node_id', (int)$node->key);
+$site_verify->set('mjb_job_type', 'verify_backup');
+$site_verify->set('mjb_status', 'completed');
+$site_verify->set('mjb_commands', array());
+$site_verify->set('mjb_parameters', json_encode(array('chain_id' => $new1, 'space_id' => (int)$sb->key, 'profile' => 'site')));
+$site_verify->set('mjb_result', json_encode(array('verify_status' => 'pass', 'level' => 2)));
+$site_verify->set('mjb_completed_time', gmdate('Y-m-d H:i:s'));
+$site_verify->save();
+harness_register_row('mjb_management_jobs', 'mjb_management_job_id', $site_verify->key);
+check(FleetBackupRetention::verified_chains($node) === array(), 'a verify of the site\'s own backup protects none of ours');
+check(!FleetBackupRetention::active_verified($node, $sb), 'nor does it let the draining space go');
 
 $r = FleetBackupRetention::prune($node, 7);
 check($r['error'] === '' && $r['listed'] && (int)$r['space']->key === (int)$sb->key, 'the pass lists every space, the active one reported', $r['error']);

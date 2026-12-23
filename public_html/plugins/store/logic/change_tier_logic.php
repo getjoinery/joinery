@@ -1,4 +1,35 @@
 <?php
+/**
+ * The change-tier page and API action: a member moves their plan up or down,
+ * cancels it, or takes a cancel back.
+ *
+ * @version 1.6 - a downgrade leaves the member the higher tier something else they bought grants, and says so
+ * @version 1.5 - only a button on the page (a POST) acts; a link shows the page and changes nothing
+ * @version 1.4 - a cancel at once is recorded by OrderItem::end_here_now(), which announces it
+ * @version 1.3 - a cancel promises no refund: none is made
+ * @version 1.2 - the cancel button and its question say when the plan ends: a PayPal plan ends at once; no button for
+ *                a plan an app store bills, which it refused
+ * @version 1.1 - a plan change is to the version its card showed (product_version_id); a cancel leaves the tier another
+ *                current plan pays for; a plan bought for nothing cancels here; a later plan change keeps the other
+ *                items on the subscription
+ */
+
+/**
+ * To the chosen plan's product page, at the chosen version: a member with
+ * nothing to re-price buys it.
+ */
+function _change_tier_buy(array $input): LogicResult {
+    list($product, $version) = TierBilling::chosenPlan($input);
+    return LogicResult::redirect($product->get_url() . '?product_version_id=' . (int)$version->key);
+}
+
+/** What the member's plan line is called: the tier its product grants, else the tier they hold. */
+function _change_tier_plan_name($line, $current_tier): string {
+    $product = Product::GetByColumn('pro_product_id', (int)$line->get('odi_pro_product_id'), true);
+    $tier = $product ? SubscriptionTier::GetByColumn('sbt_subscription_tier_id', (int)$product->get('pro_sbt_subscription_tier_id')) : null;
+    $tier = $tier ?: $current_tier;
+    return $tier ? (string)$tier->get('sbt_display_name') : 'your plan';
+}
 
 function change_tier_logic(array $input): LogicResult {
     require_once(PathHelper::getIncludePath('includes/LogicResult.php'));
@@ -40,8 +71,7 @@ function change_tier_logic(array $input): LogicResult {
         'subscription_downgrade_timing' => $settings->get_setting('subscription_downgrade_timing') ?? 'end_of_period',
         'subscription_cancellation_enabled' => $settings->get_setting('subscription_cancellation_enabled') == '1',
         'subscription_cancellation_timing' => $settings->get_setting('subscription_cancellation_timing') ?? 'end_of_period',
-        'subscription_reactivation_enabled' => $settings->get_setting('subscription_reactivation_enabled') == '1',
-        'subscription_cancellation_prorate' => $settings->get_setting('subscription_cancellation_prorate') == '1'
+        'subscription_reactivation_enabled' => $settings->get_setting('subscription_reactivation_enabled') == '1'
     );
 
     // Get user's current tier
@@ -89,7 +119,7 @@ function change_tier_logic(array $input): LogicResult {
     if ($current_subscription) {
         if ($current_subscription->get('odi_paypal_subscription_id')) {
             $is_paypal = true;
-        } else {
+        } elseif (!$current_subscription->is_free_subscription()) {
             // Also check the order's payment method
             $sub_order_id = $current_subscription->get('odi_ord_order_id');
             if ($sub_order_id) {
@@ -118,8 +148,8 @@ function change_tier_logic(array $input): LogicResult {
     }
     $page_vars['store_billed_source'] = $store_billed_source;
 
-    // Handle POST actions
-    if (isset($input['action'])) {
+    // Handle POST actions: a link is a GET any other site can make the browser follow.
+    if (LibraryFunctions::isFormSubmission() && isset($input['action'])) {
 
         if ($store_billed_source !== null) {
             require_once(PathHelper::getIncludePath('plugins/store/includes/TierBilling.php'));
@@ -132,10 +162,12 @@ function change_tier_logic(array $input): LogicResult {
         // Check if user has an active subscription
         if (!$current_subscription) {
             // For upgrade action with no active subscription, redirect to product page (new purchase / reactivation)
-            if ($input['action'] === 'upgrade' && !empty($input['product_id'])) {
-                $reactivate_product = new Product(intval($input['product_id']), TRUE);
-                if ($reactivate_product->key) {
-                    return LogicResult::redirect($reactivate_product->get_url());
+            if ($input['action'] === 'upgrade' && (!empty($input['product_id']) || !empty($input['product_version_id']))) {
+                try {
+                    return _change_tier_buy($input);
+                } catch (Exception $e) {
+                    $page_vars['error_message'] = $e->getMessage();
+                    return LogicResult::render($page_vars);
                 }
             }
             $page_vars['error_message'] = 'No active subscription found. Please purchase a subscription first.';
@@ -154,16 +186,9 @@ function change_tier_logic(array $input): LogicResult {
                         throw new Exception('PayPal subscriptions cannot be upgraded directly. Please cancel your current subscription and subscribe to a new plan.');
                     }
 
-                    // Validate product selection
-                    if (!isset($input['product_id'])) {
-                        throw new Exception('Please select a plan to upgrade to.');
-                    }
-
-                    // Validate product exists and loads correctly
-                    $product = new Product($input['product_id'], TRUE);
-                    if (!$product->key) {
-                        throw new Exception('The selected plan could not be found. Please try again or contact support.');
-                    }
+                    // The price the member chose: the email, the order, its line and
+                    // the subscription all come from this version.
+                    list($product, $product_version) = TierBilling::chosenPlan($input);
 
                     if (!$product->get('pro_sbt_subscription_tier_id')) {
                         throw new Exception('The selected product is not associated with a subscription tier. Please contact support.');
@@ -183,12 +208,10 @@ function change_tier_logic(array $input): LogicResult {
                         throw new Exception("Cannot upgrade from {$current_tier_name} to {$new_tier_name}. The selected plan is not a higher tier than your current plan.");
                     }
 
-                    // Get the new price ID from product
-                    $versions = $product->get_product_versions();
-                    $product_version = $versions->count() > 0 ? $versions->get(0) : null;
-
-                    if (!$product_version) {
-                        throw new Exception('The selected plan does not have any active pricing versions. Please contact support.');
+                    // A plan bought for nothing has no subscription to re-price:
+                    // the new plan is bought, and its tier takes over.
+                    if ($current_subscription->is_free_subscription()) {
+                        return _change_tier_buy($input);
                     }
 
                     // The version's own price, looked up rather than read from the
@@ -236,6 +259,7 @@ function change_tier_logic(array $input): LogicResult {
                     $order->set('ord_usr_user_id', $user_id);
                     $order->set('ord_status', Order::STATUS_PAID);
                     $order->set('ord_total_cost', $product_version->get('prv_version_price'));
+                    $order->set('ord_test_mode', (bool)$stripe_helper->test_mode);
                     $order->save();
 
                     // Mark old order item as cancelled: it ended with the change, the new line carries the subscription on
@@ -294,16 +318,9 @@ function change_tier_logic(array $input): LogicResult {
                         throw new Exception('Plan downgrades are not currently available. Please contact support for assistance.');
                     }
 
-                    // Validate product selection
-                    if (!isset($input['product_id'])) {
-                        throw new Exception('Please select a plan to downgrade to.');
-                    }
-
-                    // Validate product exists and loads correctly
-                    $product = new Product($input['product_id'], TRUE);
-                    if (!$product->key) {
-                        throw new Exception('The selected plan could not be found. Please try again or contact support.');
-                    }
+                    // The price the member chose: the email, the order, its line and
+                    // the subscription all come from this version.
+                    list($product, $product_version) = TierBilling::chosenPlan($input);
 
                     if (!$product->get('pro_sbt_subscription_tier_id')) {
                         throw new Exception('The selected product is not associated with a subscription tier. Please contact support.');
@@ -323,12 +340,9 @@ function change_tier_logic(array $input): LogicResult {
                         throw new Exception("Cannot downgrade from {$current_tier_name} to {$new_tier_name}. The selected plan is not a lower tier than your current plan.");
                     }
 
-                    // Get the new price ID from product
-                    $versions = $product->get_product_versions();
-                    $product_version = $versions->count() > 0 ? $versions->get(0) : null;
-
-                    if (!$product_version) {
-                        throw new Exception('The selected plan does not have any active pricing versions. Please contact support.');
+                    if ($current_subscription->is_free_subscription()) {
+                        throw new Exception('Your plan costs nothing, so there is no payment to lower. To move to '
+                            . $new_tier_name . ', cancel this plan and then buy that one.');
                     }
 
                     // The version's own price, looked up rather than read from the
@@ -356,7 +370,8 @@ function change_tier_logic(array $input): LogicResult {
                     // The item that bills the tier line: one subscription may pay
                     // for several lines (a tier and hosting bought together).
                     try {
-                        $item_id = $stripe_helper->subscription_item_for_line($subscription, $current_subscription)->id;
+                        $plan_item = $stripe_helper->subscription_item_for_line($subscription, $current_subscription);
+                        $item_id = $plan_item->id;
                     } catch (Exception $e) {
                         throw new Exception('Unable to find your plan on your subscription: ' . $e->getMessage());
                     }
@@ -367,7 +382,7 @@ function change_tier_logic(array $input): LogicResult {
                     // early, and the button they clicked told them otherwise.
                     if (strtolower($page_vars['settings']['subscription_downgrade_timing']) != 'immediate') {
                         try {
-                            $schedule = $stripe_helper->schedule_subscription_change($subscription_id, $new_price_id);
+                            $schedule = $stripe_helper->schedule_subscription_change($subscription_id, $plan_item->price->id, $new_price_id);
                         } catch (Exception $e) {
                             throw new Exception('Failed to schedule your plan change with the payment processor: ' . $e->getMessage());
                         }
@@ -385,7 +400,7 @@ function change_tier_logic(array $input): LogicResult {
                             EmailSender::sendTemplate('subscription_downgraded', $user->get('usr_email'), [
                                 'recipient' => $user->export_as_array(),
                                 'tier_name' => $new_tier->get('sbt_display_name'),
-                                'previous_tier_name' => $current_tier_name,
+                                'previous_tier_name' => _change_tier_plan_name($current_subscription, $current_tier),
                                 'effective_date' => $effective_date,
                             ]);
                         } catch (Exception $e) {
@@ -411,6 +426,7 @@ function change_tier_logic(array $input): LogicResult {
                     $order->set('ord_usr_user_id', $user_id);
                     $order->set('ord_status', Order::STATUS_PAID);
                     $order->set('ord_total_cost', 0); // Credit applied, no charge
+                    $order->set('ord_test_mode', (bool)$stripe_helper->test_mode);
                     $order->save();
 
                     // Mark old order item as cancelled: it ended with the change, the new line carries the subscription on
@@ -433,19 +449,15 @@ function change_tier_logic(array $input): LogicResult {
                     $new_order_item->set('odi_subscription_period_end', date('Y-m-d H:i:s', $updated_subscription->current_period_end));
                     $new_order_item->save();
 
-                    // Update user's tier (use 'subscription_change' reason to allow downgrades)
                     // The member's own subscription, changed at the processor above.
-                    $tier_result = SystemBase::rule_checked_write(function () use ($new_tier, $user_id, $order) {
-                        return $new_tier->addUser($user_id, 'subscription_change', 'order', $order->key, null);
-                    });
+                    $tier_held = TierBilling::settlePlanChange($user_id, $new_order_item, $new_tier, 'order', $order->key);
 
                     // Send downgrade email
                     try {
-                        $current_tier_display = $current_tier ? $current_tier->get('sbt_display_name') : 'Free';
                         EmailSender::sendTemplate('subscription_downgraded', $user->get('usr_email'), [
                             'recipient' => $user->export_as_array(),
                             'tier_name' => $new_tier->get('sbt_display_name'),
-                            'previous_tier_name' => $current_tier_display,
+                            'previous_tier_name' => _change_tier_plan_name($current_subscription, $current_tier),
                             'effective_date' => 'Immediately',
                         ]);
                     } catch (Exception $e) {
@@ -454,12 +466,23 @@ function change_tier_logic(array $input): LogicResult {
 
                     // Success message
                     $page_vars['success_message'] = 'Successfully downgraded to ' . $new_tier->get('sbt_display_name');
+                    if ((int)$tier_held->key !== (int)$new_tier->key) {
+                        $page_vars['success_message'] .= '. You keep ' . $tier_held->get('sbt_display_name') . ', which you also bought.';
+                    }
                     break;
 
                 case 'cancel':
                     // Check if cancellation is enabled
                     if (!$page_vars['settings']['subscription_cancellation_enabled']) {
                         throw new Exception('Subscription cancellation is not currently available. Please contact support for assistance.');
+                    }
+
+                    // Bought for nothing: no processor bills it, so it ends here.
+                    if ($current_subscription->is_free_subscription()) {
+                        $current_subscription->end_here_now();
+                        SubscriptionEmails::cancel_confirmed($current_subscription);
+                        $page_vars['success_message'] = 'Your subscription has been cancelled successfully.';
+                        break;
                     }
 
                     // Determine payment system and validate subscription ID
@@ -477,24 +500,12 @@ function change_tier_logic(array $input): LogicResult {
                         $result = $paypal->cancel_subscription($paypal_sub_id);
 
                         if ($result) {
-                            $current_subscription->set('odi_subscription_cancelled_time', 'now()');
-                            $current_subscription->set('odi_subscription_status', 'canceled');
-                            $current_subscription->save();
-
-                            // The member's own subscription, cancelled at the processor above.
-                            SystemBase::rule_checked_write(function () use ($user_id, $current_tier_level, $current_subscription) {
-                                SubscriptionTier::removeUserFromAllTiers($user_id);
-
-                                ChangeTracking::logChange(
-                                    'subscription_tier', null, $user_id, 'tier_removed',
-                                    $current_tier_level, null, 'subscription_cancelled',
-                                    'order_item', $current_subscription->key, $user_id
-                                );
-                            });
+                            // The tier stays when another plan of theirs pays for it.
+                            $current_subscription->end_here_now();
 
                             // Send cancellation email
                             try {
-                                $tier_display = $current_tier ? $current_tier->get('sbt_display_name') : 'your plan';
+                                $tier_display = _change_tier_plan_name($current_subscription, $current_tier);
                                 EmailSender::sendTemplate('subscription_cancelled', $user->get('usr_email'), [
                                     'recipient' => $user->export_as_array(),
                                     'tier_name' => $tier_display,
@@ -517,24 +528,12 @@ function change_tier_logic(array $input): LogicResult {
                         }
 
                         if ($result) {
-                            $current_subscription->set('odi_subscription_cancelled_time', 'now()');
-                            $current_subscription->set('odi_subscription_status', 'canceled');
-                            $current_subscription->save();
-
-                            // The member's own subscription, cancelled at the processor above.
-                            SystemBase::rule_checked_write(function () use ($user_id, $current_tier_level, $current_subscription) {
-                                SubscriptionTier::removeUserFromAllTiers($user_id);
-
-                                ChangeTracking::logChange(
-                                    'subscription_tier', null, $user_id, 'tier_removed',
-                                    $current_tier_level, null, 'subscription_cancelled',
-                                    'order_item', $current_subscription->key, $user_id
-                                );
-                            });
+                            // The tier stays when another plan of theirs pays for it.
+                            $current_subscription->end_here_now();
 
                             // Send cancellation email
                             try {
-                                $tier_display = $current_tier ? $current_tier->get('sbt_display_name') : 'your plan';
+                                $tier_display = _change_tier_plan_name($current_subscription, $current_tier);
                                 EmailSender::sendTemplate('subscription_cancelled', $user->get('usr_email'), [
                                     'recipient' => $user->export_as_array(),
                                     'tier_name' => $tier_display,
@@ -545,9 +544,6 @@ function change_tier_logic(array $input): LogicResult {
                             }
 
                             $page_vars['success_message'] = 'Your subscription has been cancelled successfully.';
-                            if ($page_vars['settings']['subscription_cancellation_prorate']) {
-                                $page_vars['success_message'] .= ' A prorated refund will be processed to your payment method.';
-                            }
                         } else {
                             throw new Exception('Unable to cancel your subscription. Please try again or contact support.');
                         }
@@ -568,7 +564,7 @@ function change_tier_logic(array $input): LogicResult {
 
                             // Send cancellation email
                             try {
-                                $tier_display = $current_tier ? $current_tier->get('sbt_display_name') : 'your plan';
+                                $tier_display = _change_tier_plan_name($current_subscription, $current_tier);
                                 EmailSender::sendTemplate('subscription_cancelled', $user->get('usr_email'), [
                                     'recipient' => $user->export_as_array(),
                                     'tier_name' => $tier_display,
@@ -617,7 +613,7 @@ function change_tier_logic(array $input): LogicResult {
 
                             // Send reactivation email
                             try {
-                                $tier_display = $current_tier ? $current_tier->get('sbt_display_name') : 'your plan';
+                                $tier_display = _change_tier_plan_name($current_subscription, $current_tier);
                                 $period_end = $current_subscription->get('odi_subscription_period_end');
                                 EmailSender::sendTemplate('subscription_reactivated', $user->get('usr_email'), [
                                     'recipient' => $user->export_as_array(),
@@ -651,7 +647,7 @@ function change_tier_logic(array $input): LogicResult {
 
                             // Send reactivation email
                             try {
-                                $tier_display = $current_tier ? $current_tier->get('sbt_display_name') : 'your plan';
+                                $tier_display = _change_tier_plan_name($current_subscription, $current_tier);
                                 $period_end = $current_subscription->get('odi_subscription_period_end');
                                 EmailSender::sendTemplate('subscription_reactivated', $user->get('usr_email'), [
                                     'recipient' => $user->export_as_array(),
@@ -720,6 +716,7 @@ function change_tier_logic(array $input): LogicResult {
                 if ($version_period == $period_filter) {
                     $tier_data['products'][] = array(
                         'id' => $product->key,
+                        'version_id' => $product_version->key,
                         'name' => $product->get('pro_name'),
                         'price' => $product_version->get('prv_version_price'),
                         'period' => $version_period
@@ -762,12 +759,20 @@ function change_tier_logic(array $input): LogicResult {
     // Prepare cancellation button data
     $page_vars['show_cancel_button'] = false;
     $page_vars['cancel_button_text'] = '';
+    $page_vars['cancel_confirm_text'] = '';
 
     if ($has_active_subscription && !$has_cancelled_subscription) {
-        $page_vars['show_cancel_button'] = $page_vars['settings']['subscription_cancellation_enabled'];
-        $page_vars['cancel_button_text'] = (strtolower($page_vars['settings']['subscription_cancellation_timing']) == 'immediate')
-            ? 'Cancel Immediately'
-            : 'Cancel at Period End';
+        // No button for a plan an app store bills: the page says where that is cancelled.
+        $page_vars['show_cancel_button'] = $page_vars['settings']['subscription_cancellation_enabled']
+            && $current_subscription->subscription_cancel_blocker() === null;
+        // As the cancel above does it: PayPal ends a plan at once whatever the
+        // timing setting says, and so does a plan that costs nothing.
+        $by_paypal = (bool)$current_subscription->get('odi_paypal_subscription_id');
+        $ends_now = $by_paypal || $current_subscription->is_free_subscription()
+            || strtolower($page_vars['settings']['subscription_cancellation_timing']) == 'immediate';
+        $page_vars['cancel_button_text'] = $ends_now ? 'Cancel Immediately' : 'Cancel at Period End';
+        $page_vars['cancel_confirm_text'] = 'Cancel your subscription? ' . ($by_paypal ? 'PayPal ends it now.'
+            : ($ends_now ? 'It ends now.' : 'It stays active until the end of the period you have paid for.'));
     }
 
     // Prepare reactivation button data
@@ -783,13 +788,14 @@ function change_tier_logic(array $input): LogicResult {
 function change_tier_logic_descriptor(): array {
 	return [
 		'auth' => ['min_user_permission' => 0],
-		'description'      => 'Change the current user\'s subscription tier. action=upgrade or downgrade requires product_id; cancel and reactivate do not.',
+		'description'      => 'Change the current user\'s subscription tier. action=upgrade or downgrade requires product_id, and product_version_id when the plan is sold at more than one price; cancel and reactivate need neither.',
 		'requires_session' => true,
 		'mutates'          => true,
 		'ai_agent'         => 'confirm',
 		'input'            => [
 			'action' => ['type' => 'select', 'required' => true, 'label' => 'Action', 'options' => ['upgrade', 'downgrade', 'cancel', 'reactivate']],
 			'product_id' => ['type' => 'int', 'required' => false, 'label' => 'Product ID (upgrade / downgrade)'],
+			'product_version_id' => ['type' => 'int', 'required' => false, 'label' => 'Price of the product (upgrade / downgrade)'],
 		],
 	];
 }

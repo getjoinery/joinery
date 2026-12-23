@@ -6,6 +6,7 @@
  *  - a receipt when a renewal is paid (renewal_paid());
  *  - a confirmation when its buyer cancels it or takes the cancel back
  *    (cancel_confirmed(), resumed());
+ *  - a notice when a charge for it fails (payment_failed());
  *  - a notice when it ends (ended());
  *  - a reminder a few days before it renews (remind_due()).
  *
@@ -18,10 +19,15 @@
  * nothing went), never throws, and never undoes what it was called about: an
  * email that fails leaves the payment, the cancel or the ending as it is.
  *
- * The receipt and the reminder are send-once emails on the outbox
- * (EmailSender::sendTemplateOnce(), specs/email_outbox.md), about the
- * subscription's oldest line: receipt:<invoice id>, renewal:<period end>.
+ * The receipt, the reminder and the failed-payment notice are send-once emails
+ * on the outbox (EmailSender::sendTemplateOnce(), specs/email_outbox.md), about
+ * the subscription's oldest line: receipt:<invoice id>, renewal:<period end>,
+ * payment_failed:<when>. The ended notice is one about its own line:
+ * ended:<subscription id>.
  *
+ * @version 1.7 - an amount's currency and cents are CurrencyHelper's; a currency with no symbol is named, not shown as $
+ * @version 1.6 - payment_failed(): the one place a failed-payment email is sent from; ended() goes once for a line's
+ *   subscription, whether an event or a check of the provider finds the ending first
  * @version 1.5 - link_vars(): billing_url and subscriptions_url, supplied to every subscription email
  * @version 1.4 - store page addresses come from the store's area words (StoreAddress), never written here
  * @version 1.3 - the receipt and the reminder are send-once on the outbox, about the subscription's anchor line; claim()
@@ -93,7 +99,7 @@ class SubscriptionEmails {
 			$vars = array(
 				'recipient'         => $user->export_as_array(),
 				'plan_name'         => self::labels($lines),
-				'amount'            => self::money(self::from_minor($cents, (string)($invoice->currency ?? '')), (string)($invoice->currency ?? '')),
+				'amount'            => self::money(CurrencyHelper::from_minor($cents, (string)($invoice->currency ?? '')), (string)($invoice->currency ?? '')),
 				'card_label'        => self::card_label($invoice, $stripe_helper),
 				'paid_date'         => self::day($paid_at > 0 ? gmdate('Y-m-d H:i:s', $paid_at) : self::now(), $user),
 				'next_payment_date' => self::day($period_end, $user),
@@ -159,9 +165,10 @@ class SubscriptionEmails {
 
 	/**
 	 * This line's subscription has ended (its provider said so). Not for a
-	 * line that grants a tier (TierBilling::handleSubscriptionExpired tells
-	 * that), a product that tells its buyer itself, or a first payment that
-	 * was never made.
+	 * line that grants a tier (TierBilling::tellTierEnded() tells that, when
+	 * the tier ended or dropped), a product that tells its buyer itself, or a
+	 * first payment that was never made. Once for the subscription: its
+	 * provider's event and a check of the provider can both find the ending.
 	 */
 	public static function ended(OrderItem $line): string {
 		try {
@@ -181,12 +188,54 @@ class SubscriptionEmails {
 			if ($user === null) {
 				return 'the line has no account to write to';
 			}
-			return self::send('subscription_expired', $user, array(
+			return self::send_once('subscription_expired', $user, array(
 				'recipient' => $user->export_as_array(),
 				'tier_name' => self::labels(array($line)),
-			)) ? 'sent' : 'the email could not be sent';
+			), $line, 'ended:' . $line->provider_subscription_id(), 'already told');
 		} catch (Throwable $e) {
 			error_log('SubscriptionEmails::ended: line #' . (int)$line->key . ': ' . $e->getMessage());
+			return 'failed: ' . $e->getMessage();
+		}
+	}
+
+	/**
+	 * A charge for the subscription that pays for $lines failed. One email for
+	 * the subscription and at most one a day, whichever hears of it: each of
+	 * the provider's retries sends an event, and a check of the provider can
+	 * find it before any of them. Not for the lines whose product tells its
+	 * buyer itself.
+	 *
+	 * @param OrderItem[] $lines   the lines the subscription pays for now
+	 * @param object|null $invoice the unpaid Stripe invoice, when there is one to read
+	 */
+	public static function payment_failed(array $lines, $invoice = null): string {
+		try {
+			$lines = self::told_by_store($lines);
+			if (!$lines) {
+				return 'its product tells the buyer';
+			}
+			$user = self::subscriber($lines);
+			if ($user === null) {
+				return 'the line has no account to write to';
+			}
+			$vars = self::payment_failed_vars($lines, $invoice);
+			if (count($lines) === 1 && $lines[0]->buyer_label() === '') {
+				$tier = SubscriptionTier::GetUserTier((int)$user->key);
+				$vars['tier_name'] = $tier ? $tier->get('sbt_display_name') : 'your current plan';
+			}
+			$vars['recipient'] = $user->export_as_array();
+			$anchor = self::anchor($lines);
+			return Order::with_payment_lock('failed:' . (int)$anchor->key, function () use ($anchor, $user, $vars) {
+				$day_ago = gmdate('Y-m-d H:i:s', strtotime(self::now() . ' UTC') - 86400);
+				foreach (EmailSender::onceKeys($anchor, 'payment_failed:') as $told) {
+					if ($told > 'payment_failed:' . $day_ago) {
+						return 'already told';
+					}
+				}
+				return self::send_once('subscription_payment_failed', $user, $vars, $anchor, 'payment_failed:' . self::now(), 'already told');
+			});
+		} catch (Throwable $e) {
+			error_log('SubscriptionEmails::payment_failed: line #' . (int)($lines[0]->key ?? 0) . ': ' . $e->getMessage());
 			return 'failed: ' . $e->getMessage();
 		}
 	}
@@ -291,7 +340,7 @@ class SubscriptionEmails {
 	public static function payment_failed_vars(array $lines, $invoice = null): array {
 		$currency = (string)($invoice->currency ?? '');
 		if ($invoice !== null && isset($invoice->amount_due)) {
-			$amount = self::from_minor((int)$invoice->amount_due, $currency);
+			$amount = CurrencyHelper::from_minor((int)$invoice->amount_due, $currency);
 		} else {
 			$amount = 0.0;
 			foreach ($lines as $line) {
@@ -300,7 +349,7 @@ class SubscriptionEmails {
 		}
 		return array(
 			'tier_name'      => self::labels($lines),
-			'billing_amount' => number_format($amount, self::has_no_minor_unit($currency) ? 0 : 2),
+			'billing_amount' => number_format($amount, CurrencyHelper::has_no_minor_unit($currency) ? 0 : 2),
 		);
 	}
 
@@ -395,25 +444,14 @@ class SubscriptionEmails {
 	/** An amount in $currency (the site's when none is given), with its symbol. */
 	private static function money(float $amount, string $currency = ''): string {
 		$code = trim($currency) !== '' ? $currency : (string)Globalvars::get_instance()->get_setting('site_currency');
-		return CurrencyHelper::symbol($code) . number_format($amount, self::has_no_minor_unit($code) ? 0 : 2);
-	}
-
-	/** A provider's amount in a currency's smallest unit, as the main unit. */
-	private static function from_minor(int $minor, string $currency): float {
-		return self::has_no_minor_unit($currency) ? (float)$minor : $minor / 100;
-	}
-
-	/** Currencies Stripe bills in whole units (no cents). */
-	private static function has_no_minor_unit(string $currency): bool {
-		return in_array(strtolower(trim($currency)), array('bif', 'clp', 'djf', 'gnf', 'jpy', 'kmf', 'krw', 'mga', 'pyg',
-			'rwf', 'ugx', 'vnd', 'vuv', 'xaf', 'xof', 'xpf'), true);
+		return CurrencyHelper::money($amount, $code);
 	}
 
 	/**
 	 * A line and the other lines its subscription pays for now: one checkout
 	 * can put several on one Stripe subscription, and a cancel ends them all.
 	 */
-	private static function with_siblings(OrderItem $line): array {
+	public static function with_siblings(OrderItem $line): array {
 		$sub = trim((string)$line->get('odi_stripe_subscription_id'));
 		if ($sub === '' || $line->get_payment_source() !== 'stripe') {
 			return array($line);
@@ -471,7 +509,7 @@ class SubscriptionEmails {
 		}
 		try {
 			$due = (new StripeHelper())->upcoming_invoice_amount($subscription_id);
-			return $due === null ? null : self::money(self::from_minor($due['minor'], $due['currency']), $due['currency']);
+			return $due === null ? null : self::money(CurrencyHelper::from_minor($due['minor'], $due['currency']), $due['currency']);
 		} catch (Throwable $e) {
 			return null;
 		}

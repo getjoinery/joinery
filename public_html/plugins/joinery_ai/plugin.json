@@ -406,14 +406,6 @@
             "helptext": "New chats start with the Memory capability enabled; each chat can toggle it off. Memories are managed under Joinery AI → Memory."
         },
         {
-            "name": "joinery_ai_chat_default_tools",
-            "default": "",
-            "label": "Default tools for new chats",
-            "type": "text",
-            "helptext": "Comma-separated tool names offered to a new chat when the user has not chosen their own. Empty means every tool the chat level allows.",
-            "group": "chat"
-        },
-        {
             "name": "joinery_ai_chat_system_prompt",
             "default": "",
             "group": "chat",

@@ -45,7 +45,7 @@ $other_ours = $ours === CloudAccounts::MAIN ? CloudAccounts::TEST : CloudAccount
 function nhr_node(string $label, array $set = array()) {
 	global $suffix;
 	$node = new ManagedNode(NULL);
-	$node->set('mgn_name', 'HarnessTest NHR ' . $label);
+	$node->set('mgn_name', harness_fixture_name('NHR ' . $label));
 	$node->set('mgn_slug', 'nhr-' . strtolower($label) . '-' . $suffix);
 	$node->set('mgn_host', '198.51.100.71');
 	$node->set('mgn_enabled', true);
@@ -103,7 +103,7 @@ function nhr_job(?int $node_id = null, string $status = 'completed', string $typ
 }
 
 $target_id = nhr_insert('bkt_backup_targets', 'bkt_backup_target_id', array(
-	'bkt_name' => 'HarnessTest NHR target ' . $suffix, 'bkt_provider' => 's3'));
+	'bkt_name' => harness_fixture_name('NHR target ' . $suffix), 'bkt_provider' => 's3'));
 
 function nhr_space(int $node_id, string $state = 'active'): int {
 	global $target_id, $suffix;
@@ -146,7 +146,7 @@ check(CloudAccounts::of_node($n_ext) === CloudAccounts::MAIN && CloudAccounts::o
 
 $server = nhr_node('server', array('mgn_cloud_account' => CloudAccounts::EXTERNAL));
 $host_id = nhr_insert('mgh_managed_hosts', 'mgh_managed_host_id', array(
-	'mgh_name' => 'HarnessTest NHR host ' . $suffix, 'mgh_slug' => 'nhr-host-' . $suffix, 'mgh_host' => '198.51.100.72',
+	'mgh_name' => harness_fixture_name('NHR host ' . $suffix), 'mgh_slug' => 'nhr-host-' . $suffix, 'mgh_host' => '198.51.100.72',
 	'mgh_mgn_managed_node_id' => $server->key, 'mgh_cloud_account' => CloudAccounts::MAIN));
 $on_server = nhr_node('onserver', array('mgn_mgh_managed_host_id' => $host_id, 'mgn_cloud_account' => CloudAccounts::MAIN,
 	'mgn_container_name' => 'nhronsrv'));
@@ -269,7 +269,7 @@ section('A container site\'s server is its host\'s: hiding it keeps the record o
 // it was refused, and hiding any plane-made Docker site threw.
 $dock_host = nhr_node('dockhost', array('mgn_web_root' => ''));
 $dock_mgh = nhr_insert('mgh_managed_hosts', 'mgh_managed_host_id', array(
-	'mgh_name' => 'HarnessTest NHR dock ' . $suffix, 'mgh_slug' => 'nhr-dock-' . $suffix, 'mgh_host' => '198.51.100.75',
+	'mgh_name' => harness_fixture_name('NHR dock ' . $suffix), 'mgh_slug' => 'nhr-dock-' . $suffix, 'mgh_host' => '198.51.100.75',
 	'mgh_mgn_managed_node_id' => $dock_host->key));
 $docker_server = array('cvp_oca_operator_cloud_account_id' => (int)$srv_oca->key, 'cvp_instance_id' => 'nhr-inst-d-' . $suffix,
 	'cvp_instance_ip' => '198.51.100.75', 'cvp_region' => 'us-east', 'cvp_docker_mode' => 'docker',
@@ -310,7 +310,7 @@ $dock_order->set('cvp_delete_time', null);
 $dock_order->save();
 $placed_host = nhr_node('placedhost', array('mgn_web_root' => ''));
 $placed_mgh = nhr_insert('mgh_managed_hosts', 'mgh_managed_host_id', array(
-	'mgh_name' => 'HarnessTest NHR placed ' . $suffix, 'mgh_slug' => 'nhr-placed-' . $suffix, 'mgh_host' => '198.51.100.77',
+	'mgh_name' => harness_fixture_name('NHR placed ' . $suffix), 'mgh_slug' => 'nhr-placed-' . $suffix, 'mgh_host' => '198.51.100.77',
 	'mgh_mgn_managed_node_id' => $placed_host->key));
 $placed_site = nhr_node('placedsite', array('mgn_mgh_managed_host_id' => $placed_mgh, 'mgn_container_name' => 'nhrplaced'));
 nhr_provision($buyer, $placed_site, array('cvp_oca_operator_cloud_account_id' => (int)$srv_oca->key, 'cvp_docker_mode' => 'docker'));
@@ -320,7 +320,7 @@ check(HeldCloudAccounts::node_account($placed_host) === null && NodeRemoval::ins
 // is not a bare-metal install (review B6 F1).
 $elsewhere_host = nhr_node('elsehost', array('mgn_web_root' => '', 'mgn_host' => '198.51.100.78'));
 $elsewhere_mgh = nhr_insert('mgh_managed_hosts', 'mgh_managed_host_id', array(
-	'mgh_name' => 'HarnessTest NHR else ' . $suffix, 'mgh_slug' => 'nhr-else-' . $suffix, 'mgh_host' => '198.51.100.78',
+	'mgh_name' => harness_fixture_name('NHR else ' . $suffix), 'mgh_slug' => 'nhr-else-' . $suffix, 'mgh_host' => '198.51.100.78',
 	'mgh_mgn_managed_node_id' => $elsewhere_host->key));
 $elsewhere_site = nhr_node('elsesite', array('mgn_mgh_managed_host_id' => $elsewhere_mgh, 'mgn_container_name' => 'nhrelse'));
 nhr_provision($buyer, $elsewhere_site, array('cvp_oca_operator_cloud_account_id' => (int)$srv_oca->key, 'cvp_docker_mode' => 'docker',
@@ -331,7 +331,7 @@ check(HeldCloudAccounts::host_server_record($elsewhere_host) === null && NodeRev
 	&& !CloudServerAdoption::refusals($elsewhere_host), 'nor a record for its machine: it may still adopt its own server');
 $bare_host = nhr_node('barehost', array('mgn_web_root' => '', 'mgn_host' => '198.51.100.80'));
 $bare_mgh = nhr_insert('mgh_managed_hosts', 'mgh_managed_host_id', array(
-	'mgh_name' => 'HarnessTest NHR bare ' . $suffix, 'mgh_slug' => 'nhr-bare-' . $suffix, 'mgh_host' => '198.51.100.80',
+	'mgh_name' => harness_fixture_name('NHR bare ' . $suffix), 'mgh_slug' => 'nhr-bare-' . $suffix, 'mgh_host' => '198.51.100.80',
 	'mgh_mgn_managed_node_id' => $bare_host->key));
 $bare_site = nhr_node('baresite', array('mgn_mgh_managed_host_id' => $bare_mgh, 'mgn_container_name' => 'nhrbare'));
 nhr_provision($buyer, $bare_site, array('cvp_oca_operator_cloud_account_id' => (int)$srv_oca->key, 'cvp_docker_mode' => 'bare-metal',
@@ -341,7 +341,7 @@ check(HeldCloudAccounts::node_account($bare_host) === null && NodeRemoval::insta
 // The same, matched by IPv6 alone: addresses compare as addresses.
 $v6_host = nhr_node('v6host', array('mgn_web_root' => '', 'mgn_host' => '2001:db8:81:0::1'));
 $v6_mgh = nhr_insert('mgh_managed_hosts', 'mgh_managed_host_id', array(
-	'mgh_name' => 'HarnessTest NHR v6 ' . $suffix, 'mgh_slug' => 'nhr-v6-' . $suffix, 'mgh_host' => '2001:db8:81::1',
+	'mgh_name' => harness_fixture_name('NHR v6 ' . $suffix), 'mgh_slug' => 'nhr-v6-' . $suffix, 'mgh_host' => '2001:db8:81::1',
 	'mgh_mgn_managed_node_id' => $v6_host->key));
 $v6_site = nhr_node('v6site', array('mgn_mgh_managed_host_id' => $v6_mgh, 'mgn_container_name' => 'nhrv6'));
 nhr_provision($buyer, $v6_site, array('cvp_oca_operator_cloud_account_id' => (int)$srv_oca->key, 'cvp_docker_mode' => 'docker',
@@ -374,7 +374,7 @@ check(count($live_rows($dock_host->key)) === 1 && strpos(implode(' ', $dock_site
 
 // A container site whose host has no node here: nothing is kept, and the page says why.
 $orphan_mgh = nhr_insert('mgh_managed_hosts', 'mgh_managed_host_id', array(
-	'mgh_name' => 'HarnessTest NHR orphan ' . $suffix, 'mgh_slug' => 'nhr-orphan-' . $suffix, 'mgh_host' => '198.51.100.76'));
+	'mgh_name' => harness_fixture_name('NHR orphan ' . $suffix), 'mgh_slug' => 'nhr-orphan-' . $suffix, 'mgh_host' => '198.51.100.76'));
 $orphan_site = nhr_node('orphansite', array('mgn_mgh_managed_host_id' => $orphan_mgh, 'mgn_container_name' => 'nhrorphan'));
 nhr_provision($buyer, $orphan_site, array('cvp_instance_id' => 'nhr-inst-o-' . $suffix, 'cvp_instance_ip' => '198.51.100.76',
 	'cvp_docker_mode' => 'docker', 'cvp_oca_operator_cloud_account_id' => (int)$srv_oca->key));
@@ -474,7 +474,7 @@ $cp_why = NodeRemoval::refusal($cp_src, '', null, $no_dns, 'tok');
 check(strpos($cp_why, 'has a copy under way') !== false && strpos($cp_why, 'Copy tab') !== false,
 	'a site with a copy under way is refused until the copy is discarded or kept (B116)', $cp_why);
 $cp_why = NodeRemoval::refusal($cp_row, '', null, $no_dns, 'tok');
-check(strpos($cp_why, 'This is the copy of \'HarnessTest NHR cpsrc\'') !== false,
+check(strpos($cp_why, 'This is the copy of \'' . harness_fixture_name('NHR cpsrc') . '\'') !== false,
 	'and so is the copy\'s own row, naming the site whose Copy tab discards it', $cp_why);
 $cp->set('scp_status', SiteCopy::STATUS_DISCARDED);
 $cp->save();
@@ -498,7 +498,7 @@ check(NodeRemoval::refusal($c_never, '', null, $no_dns, 'tok') === '', 'a contai
 // the host machine deleted by its address.
 $b76_server = nhr_node('b76server', array('mgn_cloud_account' => $ours, 'mgn_host' => '198.51.100.81'));
 $b76_host = new ManagedHost(NULL);
-$b76_host->set('mgh_name', 'HarnessTest NHR b76 host ' . $suffix);
+$b76_host->set('mgh_name', harness_fixture_name('NHR b76 host ' . $suffix));
 $b76_host->set('mgh_slug', 'nhr-b76host-' . $suffix);
 $b76_host->set('mgh_host', '198.51.100.81');
 $b76_host->set('mgh_mgn_managed_node_id', (int)$b76_server->key);
@@ -540,7 +540,7 @@ $b34_hosts = array();
 foreach (array('empty' => array(), 'site' => array(), 'prov' => array('mgh_provisioning_enabled' => true, 'mgh_max_sites' => 4)) as $b34_kind => $b34_set) {
 	$b34_node = nhr_node('b34' . $b34_kind, array('mgn_cloud_account' => $ours));
 	$b34_host = new ManagedHost(NULL);
-	$b34_host->set('mgh_name', 'HarnessTest NHR B34 ' . $b34_kind . ' ' . $suffix);
+	$b34_host->set('mgh_name', harness_fixture_name('NHR B34 ' . $b34_kind . ' ' . $suffix));
 	$b34_host->set('mgh_slug', 'harnesstest-nhr-b34-' . $b34_kind . '-' . $suffix);
 	$b34_host->set('mgh_host', '198.51.100.9' . count($b34_hosts));
 	$b34_host->set('mgh_mgn_managed_node_id', (int)$b34_node->key);
@@ -594,7 +594,9 @@ check(strpos(NodeRemoval::left_running_text(false, CloudAccounts::NOT_RECORDED),
 		&& strpos(NodeRemoval::left_running_text(false, CloudAccounts::NOT_RECORDED), 'No record here says which account') !== false
 		&& strpos(NodeRemoval::left_running_text(true, 'Linode test'), 'keeps running at Linode test') !== false
 		&& strpos(NodeRemoval::left_running_text(true, 'Linode test'), 'billed') === false
-		&& strpos(NodeRemoval::left_running_text(false, 'Linode test'), 'does not hold that account') !== false,
+		&& strpos(NodeRemoval::left_running_text(false, 'Linode test'), 'does not hold that account') !== false
+		&& strpos(NodeRemoval::left_running_text(false, 'Our test cloud account', false), 'does not hold') === false
+		&& strpos(NodeRemoval::left_running_text(false, 'Our test cloud account', false), 'No record here ties it to a stored account') !== false,
 	'an account on no record is said as that, never named as a place');
 check(strpos($m_left_notes, 'No record here says which account it is in, so nothing here lists the machine any more') !== false && strpos($m_left_notes, 'billed until deleted') !== false,
 	'and, the account not being held here, that nothing here lists the machine any more', $m_left_notes);

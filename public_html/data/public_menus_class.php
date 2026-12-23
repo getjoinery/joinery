@@ -39,6 +39,25 @@ class PublicMenu extends SystemBase {	public static $prefix = 'pmu';
 	    'pmu_order' => array('type'=>'int2'),
 	);	
 
+	const LINK_MAX_LENGTH = 100;   // pmu_link's column
+
+	/**
+	 * A typed menu link, trimmed: a page on this site ('/about') or a full
+	 * http(s) address. Anything else is refused with the reason, never changed.
+	 */
+	public static function clean_link($typed): string {
+		$link = trim((string)$typed);
+		if (mb_strlen($link) > self::LINK_MAX_LENGTH) {
+			throw new PublicMenuException('That link is too long. A menu link holds up to ' . self::LINK_MAX_LENGTH . ' characters.');
+		}
+		$is_page = preg_match('~^/(?!/)~', $link) === 1;
+		$is_address = preg_match('~^https?://~i', $link) === 1 && filter_var($link, FILTER_VALIDATE_URL) !== false;
+		if ((!$is_page && !$is_address) || preg_match('~[\s"\'<>\\\\]~', $link)) {
+			throw new PublicMenuException('Type a page on this site, such as /about, or a full address starting with https://.');
+		}
+		return $link;
+	}
+
 }
 
 class MultiPublicMenu extends SystemMultiBase {

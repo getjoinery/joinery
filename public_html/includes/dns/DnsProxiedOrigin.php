@@ -4,15 +4,16 @@
  * and the edge reaches the address the record names (Cloudflare's orange
  * cloud).
  *
- * Changing that address moves a site to another server within seconds,
- * because visitors only ever see the edge and no resolver cache is involved.
+ * Changing that address moves a site to another server within about two
+ * minutes: visitors only ever see the edge, so no resolver cache is involved,
+ * and the edge's own machines take up the change one after another.
  * A site copy's switch-over uses it (specs/site_copy.md WP7a). It is the one
  * write that keeps a record proxied: a publish always writes DNS-only.
  *
  * A driver implementing this reports $proxied on every address record it
  * lists.
  *
- * @version 1.0
+ * @version 1.1 - says how long visitors take to follow
  */
 
 require_once(PathHelper::getIncludePath('includes/dns/DnsProvider.php'));

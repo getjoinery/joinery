@@ -24,7 +24,14 @@ function admin_booking_logic(array $input): LogicResult {
 	$host = $booking->get('bkn_usr_user_id_booked') ? new User($booking->get('bkn_usr_user_id_booked'), TRUE) : new User(NULL);
 	$client = $booking->get('bkn_usr_user_id_client') ? new User($booking->get('bkn_usr_user_id_client'), TRUE) : new User(NULL);
 
-	if (isset($_POST['cancel_booking'])) {
+	// A page opened before the booking was cancelled, held or completed.
+	$cancelling = isset($_POST['cancel_booking']);
+	$marking = isset($_POST['mark_no_show']) || isset($_POST['mark_completed']);
+	if (($cancelling && !$booking->can_cancel()) || ($marking && !$booking->is_active_booking())) {
+		return LogicResult::redirect('/plugins/bookings/admin/admin_booking?bkn_booking_id=' . $booking->key . '&change_error=1');
+	}
+
+	if ($cancelling) {
 		$reason = trim(LibraryFunctions::fetch_variable_local($input, 'cancel_reason', '', '', '', 'safemode', NULL));
 		$booking->set('bkn_status', Booking::BOOKING_STATUS_CANCELED);
 		$booking->set('bkn_canceled_by', 'admin');
@@ -49,5 +56,6 @@ function admin_booking_logic(array $input): LogicResult {
 
 	return LogicResult::render(array(
 		'session' => $session, 'booking' => $booking, 'type' => $type, 'host' => $host, 'client' => $client,
+		'change_error' => !empty($input['change_error']),
 	));
 }

@@ -285,8 +285,88 @@ class ShoppingCart {
 				return $refusal;
 			}
 		}
-		require_once(PathHelper::getIncludePath('plugins/store/includes/FulfillmentRegistry.php'));
-		return FulfillmentRegistry::cartRefusal($this) ?? $this->card_checkout_refusal();
+		return $this->supply_refusal() ?? $this->card_checkout_refusal();
+	}
+
+	/** How many of a product are in this cart. */
+	private function quantity_of(Product $product): int {
+		$count = 0;
+		foreach ($this->items as $item) {
+			if ((int)$item[1]->key === (int)$product->key) {
+				$count += (int)$item[0];
+			}
+		}
+		return $count;
+	}
+
+	/**
+	 * Why something in this cart cannot be supplied, as the buyer-facing
+	 * sentence, or null: more of a limited product than are left (others may
+	 * have bought it since it was added), or a line its fulfillment provider
+	 * refuses. What another checkout is paying for at this moment counts as
+	 * gone (LimitedSupply). Asked wherever a payment step is about to start,
+	 * never after money has moved.
+	 */
+	public function supply_refusal(): ?string {
+		$asked = array();
+		foreach ($this->items as $item) {
+			$product = $item[1];
+			if (isset($asked[(int)$product->key])) {
+				continue;
+			}
+			$asked[(int)$product->key] = true;
+			if ((int)$product->get('pro_max_purchase_count') <= 0) {
+				continue;
+			}
+			$held = LimitedSupply::held_by_others('product:' . (int)$product->key);   // before the count
+			$left = $product->number_left();
+			$wanted = $this->quantity_of($product);
+			if ($wanted <= $left - $held) {
+				continue;
+			}
+			if ($wanted <= $left) {
+				return LimitedSupply::held_sentence($product->get('pro_name'));
+			}
+			return $left <= 0
+				? $product->get('pro_name') . ' is sold out. Remove it from your cart to continue.'
+				: 'Only ' . $left . ' of ' . $product->get('pro_name') . ' left. Remove the others from your cart to continue.';
+		}
+		return FulfillmentRegistry::cartRefusal($this);
+	}
+
+	/**
+	 * What this cart takes that can run out, by name, and how many of each: a
+	 * product sold in a limited number, and what its lines' providers name (an
+	 * event's places). LimitedSupply holds these while the cart is paid for.
+	 *
+	 * @return array<string, int>
+	 */
+	public function limited_supplies(): array {
+		$takes = FulfillmentRegistry::cartLimitedSupplies($this);
+		foreach ($this->items as $item) {
+			if ((int)$item[1]->get('pro_max_purchase_count') > 0) {
+				$takes['product:' . (int)$item[1]->key] = $this->quantity_of($item[1]);
+			}
+		}
+		return $takes;
+	}
+
+	/**
+	 * The products of this cart sold past their limit, asked once its lines are
+	 * written: a sentence each, for the operator. A hosted payment is paid after
+	 * supply_refusal() was asked, so one can be.
+	 *
+	 * @return string[]
+	 */
+	public function sold_past_limit(): array {
+		$over = array();
+		foreach ($this->items as $item) {
+			$limit = (int)$item[1]->get('pro_max_purchase_count');
+			if ($limit > 0 && ($sold = (int)$item[1]->get_number_purchased()) > $limit) {
+				$over[(int)$item[1]->key] = $item[1]->get('pro_name') . ' is over its limit: ' . $sold . ' sold, limit ' . $limit . '.';
+			}
+		}
+		return array_values($over);
 	}
 
 	/**
@@ -295,9 +375,8 @@ class ShoppingCart {
 	 * would refuse has to be refused before the money is taken.
 	 */
 	private static function new_account_email_refusal(string $email): ?string {
-		preg_match('/\((\d+)\)/', User::$field_specifications['usr_email']['type'], $width);
-		if (mb_strlen($email) > (int)$width[1]) {
-			return 'The email address ' . $email . ' is too long: use one of ' . (int)$width[1] . ' characters or fewer.';
+		if (($refusal = User::email_too_long($email)) !== null) {
+			return $refusal;
 		}
 		if (!LibraryFunctions::IsValidEmail($email)) {
 			return 'We cannot send mail to ' . $email . '. Check the address for a typing mistake.';
@@ -331,6 +410,29 @@ class ShoppingCart {
 		if ($num_recurring == 0) return true;
 		if ($num_recurring == 1 && $num_non_recurring == 0) return true;
 		return false;
+	}
+
+	/**
+	 * Run $change, which adds, edits or takes out several lines, and keep all
+	 * of it or none of it. Each line is refused on its own, so one can be
+	 * refused after another went in: the cart is then put back as it was, with
+	 * the coupon that was waiting to be used, and what was thrown goes on.
+	 */
+	public function all_or_nothing(callable $change): void {
+		$was = get_object_vars($this);
+		$coupon = $_SESSION[self::COUPON_PENDING_KEY] ?? null;
+		try {
+			$change();
+		} catch (Throwable $e) {
+			foreach ($was as $name => $value) {
+				$this->$name = $value;
+			}
+			if ($coupon !== null) {
+				$_SESSION[self::COUPON_PENDING_KEY] = $coupon;
+			}
+			$this->persist();
+			throw $e;
+		}
 	}
 
 	public function add_item($product, $form_data) {
@@ -403,6 +505,14 @@ class ShoppingCart {
 		}
 
 			
+		// A product with a limited number: what is in this cart counts as gone.
+		$left = $product->number_left();
+		if ($left !== null && $this->quantity_of($product) >= $left) {
+			throw new ShoppingCartException($left <= 0
+				? 'This item is sold out.'
+				: 'Only ' . $left . ' left, already in your cart. <a href="' . htmlspecialchars(StoreAddress::get('cart', 'cart'), ENT_QUOTES, 'UTF-8') . '">View your shopping cart</a>.');
+		}
+
 		$current_count = 0;
 		if ($product->get('pro_max_cart_count')) {
 			// Check to make sure we haven't gone over this item's maximum purchase count
@@ -568,7 +678,12 @@ class ShoppingCart {
 	}
 
 	public function remove_coupon($coupon_code){
-		unset($this->coupon_codes[array_search(trim($coupon_code), $this->coupon_codes)]);
+		$key = array_search(trim((string)$coupon_code), $this->coupon_codes);
+		if ($key === false) {
+			// Not in the cart, or taken out already (the button pressed twice).
+			return;
+		}
+		unset($this->coupon_codes[$key]);
 		$this->update_items_for_coupon();
 
 		//IF THERE ARE NONE LEFT, CLEAR THE BILLING USER

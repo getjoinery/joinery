@@ -25,6 +25,7 @@ require_once(PathHelper::getIncludePath('data/users_class.php'));
  * panel contract all live in EmailPipelineJobBase, shared with the other two
  * email jobs.
  *
+ * @version 1.8 - a time zone by an old name is taken, not swapped for the owner's
  * @version 1.7
  * @changelog 1.7 - location, link, notes in the verdict; the link must be
  *   verbatim in the digest the model read (specs/calendar_entry_details.md)
@@ -145,8 +146,8 @@ class EmailScheduleJob extends EmailPipelineJobBase {
         // the recipe owner's profile timezone (specs/joinery_ai_email_triage.md
         // open question #7, resolved here for the schedule job).
         $owner_id = (int)$recipe->get('rcp_owner_user_id');
-        $tz = (string)($verdict['timezone'] ?? '');
-        if (!in_array($tz, DateTimeZone::listIdentifiers(), true)) {
+        $tz = LibraryFunctions::time_zone_name($verdict['timezone'] ?? '');
+        if ($tz === '') {
             $owner = new User($owner_id, TRUE);
             $tz = $owner->key ? (string)$owner->get('usr_timezone') : 'UTC';
         }

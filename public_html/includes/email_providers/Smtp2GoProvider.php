@@ -27,6 +27,8 @@
  * envelope sender and no chosen envelope recipients, so it cannot express what
  * inbound forwarding needs. Forwarding keeps using the SMTP relay.
  *
+ * @version 1.9 - a display name with a comma or other special character is quoted, the sender's and the recipients'
+ *   (EmailMessage::addressText())
  * @version 1.8 - requests go through ProviderHttp; an attachment that yields no bytes fails the send
  *   (specs/email_provider_sdk_removal.md WP1, B6)
  * @version 1.7 - RefusesUnregisteredSenderDomains: it refuses a From domain the account does not hold
@@ -295,12 +297,8 @@ class Smtp2GoProvider implements EmailServiceProvider, DkimRecordSource, Sending
      * the recipients, which send() and sendBatch() fill in differently.
      */
     private function buildPayload(EmailMessage $message): array {
-        $from = $message->getFromName()
-            ? $message->getFromName() . ' <' . $message->getFrom() . '>'
-            : (string)$message->getFrom();
-
         $payload = array(
-            'sender'  => $from,
+            'sender'  => EmailMessage::addressText((string)$message->getFrom(), $message->getFromName()),
             'subject' => (string)$message->getSubject(),
         );
         if ($message->getHtmlBody()) {
@@ -357,8 +355,7 @@ class Smtp2GoProvider implements EmailServiceProvider, DkimRecordSource, Sending
         $out = array();
         foreach ($list as $entry) {
             if (empty($entry['email'])) { continue; }
-            $name = trim((string)($entry['name'] ?? ''));
-            $out[] = $name !== '' ? ($name . ' <' . $entry['email'] . '>') : (string)$entry['email'];
+            $out[] = EmailMessage::addressText((string)$entry['email'], $entry['name'] ?? null);
         }
         return $out;
     }

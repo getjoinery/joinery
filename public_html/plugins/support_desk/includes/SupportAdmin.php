@@ -6,6 +6,7 @@
  * write a FAQ entry from a thread, which both answers that thread as a person
  * and puts the entry in the index.
  *
+ * @version 0.1.3 - a failed answer shows what it had done
  * @version 0.1.2 - Answer once also answers a signed-in member
  * @version 0.1.1 - a reply's input shows how much came from the provider's cache
  * @version 0.1.0
@@ -99,7 +100,8 @@ class SupportAdmin {
 			}
 			$status = (string)$m->get('aim_status');
 			if ($status === AiConversationMessage::STATUS_FAILED) {
-				$out .= ChatTranscript::failedBubble('Failed: ' . (string)$m->get('aim_error'), (int)$m->key);
+				$out .= ChatTranscript::failedBubble('Failed: ' . (string)$m->get('aim_error'), (int)$m->key)
+					. ChatTranscript::traceHtml(self::traceWithDetail((string)$m->get('aim_tool_calls')));
 				continue;
 			}
 			if ($status === AiConversationMessage::STATUS_RUNNING) {

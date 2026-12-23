@@ -194,7 +194,7 @@ try {
 		$ready = function_exists('posix_getpwnam') && posix_getpwnam(SandboxRunner::userFor($fence_name)) !== false;
 		sandbox_fixture_plugin($manifest, array('name' => $fence_name, 'files' => $files, 'keep_folder' => !$ready));
 		if (!$ready) {
-			harness_skip('The fenced run', 'jpx-' . $fence_name . ' is not made yet; the root step makes it within a minute of this folder, which is left in place. Run again then.');
+			harness_skip('The fenced run', 'jpx-' . $fence_name . ' is not made yet; the root step makes it within a minute of this folder, and this run waits for it as it ends. Run again then.');
 		} else {
 			$pm->install($fence_name, false);
 			sandbox_approve($fence_name);

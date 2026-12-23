@@ -137,7 +137,8 @@
 .setup-card h1 { margin-top: 0; font-size: 1.4em; }
 .setup-copy { color: var(--jy-muted, #475467); margin-bottom: 20px; }
 /* A button naming an address (Send me a test at ...) wraps on a phone instead of leaving the card. */
-.setup-card .btn { white-space: normal; max-width: 100%; overflow-wrap: anywhere; }
+.setup-card .btn { height: auto; min-height: var(--jy-control-h-md); padding-top: 8px; padding-bottom: 8px; line-height: 1.25; white-space: normal; max-width: 100%; overflow-wrap: anywhere; }
+.setup-card .btn-sm { min-height: var(--jy-control-h-sm); padding-top: 4px; padding-bottom: 4px; }
 .setup-nav { display: flex; justify-content: space-between; align-items: center; margin-top: 24px; }
 /* A step whose answer is one-or-the-other puts both answers on one row. */
 .setup-choice { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }

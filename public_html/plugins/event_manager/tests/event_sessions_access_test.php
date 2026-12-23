@@ -12,7 +12,8 @@
  * /profile/events/sessions_course) are also API actions, so the logic itself
  * must hold the materials back: a member who is not registered, or whose
  * registration has expired, gets the reason (error_message) and nothing else.
- * A registrant gets the sessions.
+ * A registrant gets the sessions; on a course, a session number it does not
+ * have is not found, and a course with no sessions yet says so.
  *
  * Run: php tests/run.php db --filter=event_sessions_access
  */
@@ -43,7 +44,7 @@ function esa_sign_in($user) {
 /** An event with one session, in the given session layout. */
 function esa_event($display_type) {
 	$event = new Event(NULL);
-	$event->set('evt_name', 'HarnessTest sessions event ' . bin2hex(random_bytes(3)));
+	$event->set('evt_name', harness_fixture_name('sessions event ' . bin2hex(random_bytes(3))));
 	$event->set('evt_start_time', gmdate('Y-m-d H:i:s', time() + 86400));
 	$event->set('evt_end_time', gmdate('Y-m-d H:i:s', time() + 90000));
 	$event->set('evt_status', Event::STATUS_ACTIVE);
@@ -112,5 +113,32 @@ foreach ($pages as $label => list($display_type, $path, $fn)) {
 	check(empty($data['error_message']) && isset($data['event_sessions']),
 		'a registrant gets the sessions', json_encode(array_keys($data)));
 }
+
+section('A course without the session asked for');
+$course = 'plugins/event_manager/logic/event_sessions_course_logic.php';
+$event = esa_event(2);
+esa_register($member, $event);
+$ask = function (array $input) use ($course, $event) {
+	return harness_call_logic($course, 'event_sessions_course_logic', $input + array('evt_event_id' => $event->key), 'GET');
+};
+esa_sign_in($member);
+$r = $ask(array('session_number' => 1));
+check(isset($r->data['event_session']) && $r->data['event_session']->get('evs_title') === 'Session one', 'a number it has shows that session');
+foreach (array(99, 99999, -1) as $number) {
+	$r = $ask(array('session_number' => $number));
+	check(($r->data['http_status'] ?? null) === 404, 'number ' . $number . ', which it does not have, is not found', json_encode(array_keys((array)$r->data)));
+}
+esa_sign_in($stranger);
+$r = $ask(array('session_number' => 99));
+check(strpos($r->data['error_message'] ?? '', 'not registered') !== false, 'a member who is not registered is told so first');
+
+$db = DbConnector::get_instance()->get_db_link();
+$db->prepare('UPDATE evs_event_sessions SET evs_delete_time = now() WHERE evs_evt_event_id = ?')->execute(array($event->key));
+esa_sign_in($member);
+$r = $ask(array());
+$data = (array)$r->data;
+check(strpos($data['error_message'] ?? '', 'no sessions yet') !== false && ($data['error_title'] ?? '') === 'No Sessions Yet',
+	'a course with none left says it has no sessions yet, under its own title', json_encode($data));
+check(!isset($data['event_session']), 'and a deleted session is not shown', json_encode(array_keys($data)));
 
 harness_finish();

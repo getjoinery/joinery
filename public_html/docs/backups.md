@@ -206,9 +206,15 @@ both chains — each run advances it, so each profile would treat the other's wo
 as already archived.
 
 Two locks are held. The per-profile lock is correctness: two runs of one profile
-share a snapshot and a manifest. The machine-wide lock is courtesy and I/O: a run
-that finds the other profile working reports itself `skipped` and waits for its
-next tick.
+share a snapshot and a manifest. The machine-wide lock is courtesy and I/O. A run
+that finds either held, by another backup, a verification or a download being
+built, does not start: it reports itself `skipped` and `busy`
+(`BackupRunner::busy_result()`). The site's own scheduled task answers `retry`
+for that, so it shows as **Waiting** and starts at the first tick after the
+other work ends; a management node tries its run again every half hour, for half
+a day after the slot (`BACKUP_BUSY=1`, `FleetBackupPolicy::is_due()`). A run
+skipped for any other reason, such as no backup target, waits for its next
+scheduled time.
 
 ## What a backup is
 
@@ -266,6 +272,10 @@ starts a new chain (`layout_split`).
 A database-only backup is the same shape with `{database}-{YYYYMMDD_HHMMSS}.sql.gz.enc`
 as the archive. All three families carry the same stamp, which is what a
 management node's retention sorts backup storage by.
+
+A whole-site archive always holds the site's database, the one its config
+names. When PostgreSQL does not answer, or has no such database, the run fails
+and says so; an archive of the files alone is never recorded as a backup.
 
 **Nothing an engine produces lands on this disk.** The data and code archives, the
 standalone archive and the database dump are each one pipeline —
@@ -370,8 +380,9 @@ current, in the same `aes-256-cbc-pbkdf2` form as an archive, so the
 *Opening a backup with no Joinery anywhere* procedure opens an object
 unchanged. A new epoch starts when there is none, when the recovery recipient
 changed, when the site key cannot open the current envelope (degrade, never
-fail every run), or when backup storage is proven to have lost an object
-stored under the current epoch: a fresh encryption is never the ciphertext
+fail every run), or when an object stored under the current epoch has to be
+stored again — backup storage is proven to have lost it, or it has changed
+since (below): a fresh encryption is never the ciphertext
 the backup sets naming the lost key recorded, so it is never written there. On recovery-key rotation the older epochs are **re-sealed**,
 not re-encrypted: each envelope the site key opens (the current one, or a
 retired one the converger kept, below) is rebuilt for the current recipients and
@@ -393,6 +404,22 @@ management node's job result and this site's history say so), and **Recovery
 Readiness** says so on the recovery-key card — "N objects (X GB) open only
 with a retired recovery key" — with no automatic re-copy. Keep that key.
 
+**An object that changed.** A name outlives its bytes: a change of protection
+level rewrites a file, or a message's raw copy, under the name it has. What is
+held under a name counts only while it was taken since the object came to be as
+it is (`BackupObjects::is_current()`): the object says since when its bytes may
+be what they are (`since`, when the offload last touched it; empty for a blob that
+still has the hash it was made with, which nothing has rewritten), and the index and
+`held.json` say as of when a held copy was right (`as_of`, when the run listed
+the objects or the tick stored it; an index entry of another time carries its
+own). An object that changed is stored again under another epoch, by the tick
+on the site's own backup storage and by the next run of each profile, and its
+local bytes wait for that. The copy from before stays where the backup sets
+naming it look for it, until none kept does. Until the new one is stored, the
+index goes on naming the earlier copy, as of the time it was right. A record
+that names no `as_of` is judged by length: an encrypted object's size follows
+from the size its row records.
+
 **Enabled profiles, and the hold.** A profile stores offloaded files when it
 is *enabled* (`BackupProfile::enabled()`): the site profile when a target is
 enabled, the recovery key proven and the backup type includes files; the
@@ -404,7 +431,11 @@ the way out (`docs/cloud_storage.md` § An offloaded file is in backup
 storage before its local copy goes), the manager profile by its `held.json`,
 which the management node's runs write. Only then are the original and its
 variants released. With no profile enabled nothing is held, and the file
-store alone serves the file.
+store alone serves the file. A file written after its offload is never
+released (`BackupObjects::written_since()`): it is being brought home or
+changed, its row does not say so yet, and those bytes are the only ones. A file
+from the very second of its offload counts as written after it; the offload tick
+waits that second out, so no file is kept for it.
 
 **The run.** Before the archive: the epoch; what backup storage holds (the site
 profile lists its `objects/` prefix; the manager profile reads the newest
@@ -819,6 +850,20 @@ disk is overwritten (a file already at the placement is adopted when it matches
 its row and refused by name when it does not) and nothing in any bucket is
 deleted; running it again finishes what an interrupted run left. Variants are
 regenerated on demand.
+
+A file that cannot be brought home (damaged in backup storage, no key for its
+epoch, a different file already on disk) does not stop the rest. The run
+carries on, counts it (`RESTORE_OBJECTS_FAILED`), names the first five with
+their reasons and ends as failed, so the script exits 1. Twenty files failing
+one after the other end the run, because the cause is then not the files:
+storage that does not answer, a full disk, or a key that cannot be had. The
+ones not reached are counted (`RESTORE_OBJECTS_UNTRIED`). The names that
+failed, and the epochs that had no key, are kept beside the backups
+(`.jy_restore_failed.json`), and the next run takes the files not yet tried
+first and those after them. Files whose epoch has no key are always taken
+last, so they never keep a file that can be opened from coming home. This
+holds on every path that brings files home, because each tries every epoch's
+key before it takes the first file.
 
 For a chain that carries tamper tags, `restore_chain.sh` settles the index
 before anything is written: the run's manifest says which index it wrote, so
@@ -1700,7 +1745,10 @@ node's prune of its nodes and its customers:
   a verify passed (a pass on any of its runs) is kept however old, with every
   point newer than it, until a newer one passes. Backups that upload fine but
   do not open can never age the last good one out; verification is weekly by
-  default for that reason, and storage grows while nothing passes.
+  default for that reason, and storage grows while nothing passes. A verify
+  counts for the copies it read: one of the site's own backups, verified from
+  the management node's Backups tab, protects and releases nothing the
+  management node keeps.
 - **The newest backup stays**, whatever the rule says.
 - **Nothing goes the first time it is surplus.** A pass that finds a point
   surplus records when — `bkh_surplus_time` on its rows on a site,
@@ -1951,11 +1999,14 @@ brings those home too, in `missing` mode — only what the file bucket cannot
 serve. The node never lists its backup storage and holds no read credential, so every
 object arrives by a link the plane signs, and a job is bounded, so the work is
 paged and the plane drives the loop (`FleetObjectRestore`): a **survey** job
-(the `restore_objects` primitive with the run's index link and no object
-links) has the node read the index — ledger-checked like every artifact —
-`HEAD` its file bucket per offloaded file, and answer with the names it would
-bring home (`RESTORE_OBJECTS_WANT`, at most a thousand, `RESTORE_OBJECTS_MORE`
-when there are more). The plane signs a **page** of links from that answer —
+(the `restore_objects` primitive with the run's index link, the envelope link
+of each epoch and no object links) has the node read the index —
+ledger-checked like every artifact — `HEAD` its file bucket per offloaded file,
+try each epoch's key, and answer with the names it would bring home
+(`RESTORE_OBJECTS_WANT`, at most a thousand, `RESTORE_OBJECTS_MORE` when there
+are more). The files it has no key for are named last, so no page of them comes
+before a page that can be opened. A survey links the newest 64 epochs; the
+files of any older one are named last too. The plane signs a **page** of links from that answer —
 object links plus the envelope of each epoch those objects are sealed under,
 filled to the job's byte ceiling and never more than 150 — and each page's
 result issues the next, so no link waits in a queue past its expiry. When the
@@ -1965,8 +2016,12 @@ envelope with its own key, fetches objects one at a time, checks each against
 the index before decrypting it and against its row after, and sets the row to
 `local` only once the file is in place. `restore_objects` is an operate
 primitive: it overwrites nothing and deletes nothing in any bucket, so no page
-needs an approval. A failed page ends the loop with its reason on its own job;
-a restore whose result is read long after it finished starts none. The job's
+needs an approval. A page on which some files did not come home names the first
+few on its own job and the next page follows; each file is sent once, and the
+loop's last job ends as failed with the number for the whole loop. A page the
+node gave up on, or a job that failed as a whole, ends the loop with its reason
+on its own job. **Bring them back** starts it again, with the files not yet
+tried first; a restore whose result is read long after it finished starts none. The job's
 record names the survey it pages and its slice, and the survey's result holds
 the names, so a store of ten thousand files is stored once, not once per page.
 
@@ -2202,7 +2257,8 @@ with **Bring them back** beside it:
   object and envelope links signed here with the site's own credential
   (`S3Signer::presign_get`) and opened with its own key; the engine is the
   same `BackupObjectRestore` the node path runs. One at a time, by a lock in
-  the profile's `objects/` directory. What it did lands on the inventory
+  the profile's `objects/` directory. What it did, with the number that did
+  not come home and the first few names, lands on the inventory
   record, both pages read it, and the names it brought home leave the missing
   list at once.
 - **A site backed up only by its management node** holds no backup storage credential,
@@ -2331,11 +2387,13 @@ refuses; the check exists so the one that would take the last of the disk says
 so first. When the filesystem cannot report its free space the run proceeds.
 
 **A run says its level and size as numbers.** `utils/run_backup.php` prints a
-small contract after its human line: `BACKUP_RESULT`, `BACKUP_TIME`, and — on a
+small contract after its human line: `BACKUP_RESULT`, `BACKUP_TIME` (the start
+time on the run's own history row, which names the run), and — on a
 success — `BACKUP_LEVEL` (0 for a full, 1 for an incremental; always 0 for a
 standalone archive) and `BACKUP_BYTES` (the run's whole size — every artifact it put
 in backup storage, the database included), then
-`BACKUP_WARNING` when there is one. A management node stores the level and
+`BACKUP_WARNING` when there is one, and `BACKUP_CLEANUP_PROBLEM` when a clean-up
+after the profile's runs has not finished for about three days. A management node stores the level and
 size on the job result, so a run's size is a field and never prose to parse.
 
 The `config/` files readable by root only are in no archive, whoever runs the
@@ -2386,19 +2444,52 @@ page (superadmin) carries the notice (`includes/SiteBackupNotice.php`, a core
 last line (`bkh_message`, colour codes stripped, the last `|`-joined segment).
 It reads the newest site-profile row; a run still recorded as running is not a
 failure, and a manager-profile row never speaks for the site's own backup. The
-next site-profile success clears it. A site that has never configured a target
-has no row and hears nothing.
+next site-profile success clears it, unless a clean-up has not finished for days
+(below): then a warning says that. A site that has never configured a target has
+no row and hears nothing.
 
 A row still marked `running` whose start is more than six hours old
 (`SiteBackupNotice::STALE_RUN_HOURS`) is a run that died without writing its
 end — the kernel killed it, or it lost its database and could not get it back.
 The notice names it as *started at … and never finished*. The runner makes the
-second case rare: when recording a failure throws, `BackupRunner::fail()` asks
-`DbConnector::reconnect()` for a fresh connection once and saves again, because
-the failure that ended the run (a full disk, a PostgreSQL restart) is often the
-one that killed the connection. `reconnect()` rebuilds the current mode's link
+second case rare: when saving a run's first record or its outcome, good or bad,
+throws, `BackupRunner::with_reconnect()` asks `DbConnector::reconnect()` for a
+fresh connection once and saves again, because what ended the run (a full disk,
+a PostgreSQL restart) often killed the connection too. `reconnect()` rebuilds the current mode's link
 from the same settings; it is for a long-running CLI process, and nothing that
 runs inside a web request calls it.
+
+**A run that is in backup storage stays a good one.** Once every object is
+uploaded and the broker of a brokered run has recorded it, nothing that follows
+turns it into a failed run. A size that cannot be compared with the last full, a
+history row that cannot be saved (`BackupRunner::record_stored()`) and a
+clean-up that does not finish are each said in the run's message, and the run
+reports `BACKUP_RESULT=success`, so the site and the management node agree. The
+row that could not be saved stays `running`, which a management node takes no
+verdict from; no later run fills it in. A restore on this site marks every
+`running` row but the restored run's own as never finished, this one too. A chain is still whole: the next run
+extends it from its local manifest, which names the unrecorded run. Where the
+unrecorded run was the one that started a chain, its tar snapshots are removed,
+because the newest chain on record is the one before it and must not be extended
+against them; the next run starts a chain with a full. Retention goes by the
+rows, so in a site's own bucket the objects of an unrecorded chain start, or of
+an unrecorded standalone backup, stay until someone deletes them; the message
+names the backup.
+
+**A clean-up that keeps failing is said after about three days.** Every run ends
+by clearing away what is past its time: old backups, offloaded files no kept
+backup names, files on this server, hidden versions. A part has not finished
+when it broke off, or when anything it tried to delete was refused; a file object
+lock still holds is not a refusal. One night is in that run's message only, for
+the next run tries again. `BackupCleanup` keeps, in `.jy_cleanup.json` beside the
+profile's backups, since when each part has not finished and the last reason, and
+forgets a part the moment it finishes. From the fourth night of a daily backup
+it is said, with the part, since when and why: in the site's admin notice and in
+the Status box of its Backups page, and, for a management node's runs, by the
+run's `BACKUP_CLEANUP_PROBLEM` line, which the management node keeps on the job's
+result and shows on the node's Backups line. The backup itself is good, so it is
+no `BACKUP_WARNING` and opens no incident. A record no run has renewed for eight
+days says nothing.
 
 Because manager-profile rows land in the site's own database, the site can
 answer "does someone back me up?" locally: `BackupHistory::manager_coverage()`
@@ -2598,11 +2689,11 @@ plaintext and hand the restore engine a file it will not decrypt.
 | `backup_target_id` | none | Which target scheduled backups upload to |
 | `backup_type` | `project` | Whole site, or database only |
 | `backup_mode` | `chain` | Incremental chains, or a full every time |
-| `backup_full_interval_days` | `7` | Days before a chain rolls to a fresh full |
-| `backup_verify_every_days` | `7` | Days between verifications of the newest backup by opening and reading it; 0 never |
-| `backup_retention_days` | `28` | Days of restore points kept offsite; blank reads as 28 |
+| `backup_full_interval_days` | `7` | Days before a chain rolls to a fresh full; 0 never by age alone, anything but a whole number reads as 7 |
+| `backup_verify_every_days` | `7` | Days between verifications of the newest backup by opening and reading it; 0 never, anything but a whole number reads as 7 |
+| `backup_retention_days` | `28` | Days of restore points kept offsite; anything but a whole number reads as 28 |
 | `backup_exclude` | — | Extra directory names to skip (build output, caches). A name matches a directory of that name at **any depth** — this is tar's exclude semantics, and it applies to the built-in skips (`cache`, `tmp`, `logs`, …) too. `vendor/` is skipped at the site root only: there it is Composer's tree; inside `public_html` (`assets/vendor`, a plugin's own) it is signed code and is archived |
-| `backup_local_retention_days` | `7` | Days kept locally; 0 never sweeps |
+| `backup_local_retention_days` | `7` | Days kept locally; 0 never sweeps, anything but a whole number reads as 7 |
 | `backup_delete_local_after_upload` | on | Remove what a run left on disk — the metadata artifact, a standalone run's envelope sidecar — once uploaded; archives and dumps stream and are never on disk |
 | `backup_path_slug` | project dir | Folder in the bucket this site files under |
 

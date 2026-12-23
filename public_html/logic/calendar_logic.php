@@ -280,15 +280,12 @@ function _calendar_save_entry(CalendarSubject $subject, $session, string $defaul
     if ($tz === '') {
         $tz = $default_tz;
     } else {
-        // Matched whatever its letter case; stored as the zone data spells it.
-        $known = null;
-        foreach (DateTimeZone::listIdentifiers(DateTimeZone::ALL_WITH_BC) as $zone) {
-            if (strcasecmp($zone, $tz) === 0) { $known = $zone; break; }
-        }
-        if ($known === null) {
+        // Matched whatever its letter case or age; stored by its current name.
+        $known = LibraryFunctions::time_zone_name($tz);
+        if ($known === '') {
             $out['errors'][] = 'Unknown time zone.';
         }
-        $tz = $known ?? $default_tz;
+        $tz = $known !== '' ? $known : $default_tz;
     }
     $out['timezone'] = $tz;
 
@@ -307,18 +304,57 @@ function _calendar_save_entry(CalendarSubject $subject, $session, string $defaul
         return $out;
     }
 
+    // The stored entry comes first: an edit keeps its length in days, and an
+    // edit of a whole series starts from the day the series started.
+    try {
+        $entry = $eid ? new CalendarEntry($eid, true) : new CalendarEntry(NULL);
+        if ($eid) {
+            if (!$entry->key || $entry->get('cal_delete_time')) {
+                $out['errors'][] = 'Entry not found.';
+                return $out;
+            }
+            $entry->assert_can_write($session);
+        }
+    } catch (SystemAuthenticationError $e) {
+        $out['errors'][] = 'Entry not found.';
+        return $out;
+    }
+
+    // An occurrence edit is identified by the occurrence_date, not by the
+    // scope (which page script sets and can be absent); with no scope it
+    // is the safe 'this occurrence only', never a whole-series rewrite.
+    $is_occurrence = $eid && preg_match('/^\d{4}-\d{2}-\d{2}$/', $odate) && $entry->is_recurring_parent();
+    if (!$is_occurrence) {
+        $scope = '';
+    } elseif ($scope === '') {
+        $scope = 'this';
+    } elseif ($scope !== 'this' && $scope !== 'future') {
+        $scope = 'all';
+    }
+
+    $rec     = (isset($in['recurrence']) && is_array($in['recurrence'])) ? $in['recurrence'] : null;
+    $repeats = $rec && in_array(($rec['type'] ?? ''), ['daily', 'weekly', 'monthly', 'yearly'], true);
+
+    // The days a series moves by: how far the occurrence's date was moved.
+    // The whole series moves that far from the day it started; every other
+    // save, a series that stops repeating included, starts on the date typed.
+    $moved = ($repeats && ($scope === 'future' || $scope === 'all')) ? _calendar_days_between($odate, $date) : 0;
+    $first = ($repeats && $scope === 'all')
+        ? _calendar_add_days(substr(_calendar_local_span($entry)[0], 0, 10), $moved) : $date;
+
     if ($all_day) {
-        $start_local = $date . ' 00:00:00';
-        $end_local   = date('Y-m-d', strtotime($date . ' +1 day')) . ' 00:00:00';
+        $start_local = $first . ' 00:00:00';
+        $end_local   = _calendar_add_days($first, _calendar_days_kept($entry, true) + 1) . ' 00:00:00';
     } else {
         $start_t = _calendar_normalize_time($in['start_time'] ?? '');
         $end_t   = _calendar_normalize_time($in['end_time'] ?? '');
-        if ($start_t === '' || $end_t === '' || $end_t <= $start_t) {
+        $days    = _calendar_days_kept($entry, false, $start_t, $end_t);
+        if ($start_t === '' || $end_t === '' || ($days === 0 && $end_t <= $start_t)) {
             $out['errors'][] = 'Enter a start and end time (end after start), or mark it all-day.';
             return $out;
         }
-        $start_local = $date . ' ' . $start_t;
-        $end_local   = $date . ' ' . $end_t;
+        $start_local = $first . ' ' . $start_t;
+        $end_local   = _calendar_add_days($first, $days) . ' ' . $end_t;
     }
     $start_utc = LibraryFunctions::convert_time($start_local, $tz, 'UTC', 'Y-m-d H:i:s');
     $end_utc   = LibraryFunctions::convert_time($end_local,   $tz, 'UTC', 'Y-m-d H:i:s');
@@ -330,8 +366,7 @@ function _calendar_save_entry(CalendarSubject $subject, $session, string $defaul
     $rec_week     = null;   // monthly-by-weekday ordinal (1-4, -1)
     $rec_end_date = null;
 
-    $rec = (isset($in['recurrence']) && is_array($in['recurrence'])) ? $in['recurrence'] : null;
-    if ($rec && in_array(($rec['type'] ?? ''), ['daily', 'weekly', 'monthly', 'yearly'], true)) {
+    if ($repeats) {
         $rec_type     = $rec['type'];
         $rec_interval = max(1, (int)($rec['interval'] ?? 1));
 
@@ -354,6 +389,21 @@ function _calendar_save_entry(CalendarSubject $subject, $session, string $defaul
             }
         }
 
+        // A repeat left as it was moves with the occurrence: a Monday entry
+        // moved to Tuesday repeats on Tuesdays. Days picked anew stand.
+        if ($moved && $rec_type === 'weekly' && $entry->get('cal_recurrence_type') === 'weekly') {
+            $stored = (string)$entry->get('cal_recurrence_days_of_week');
+            $stored = $stored === ''
+                ? [(int)date('w', strtotime(_calendar_local_span($entry)[0]))]
+                : array_map('intval', explode(',', $stored));
+            sort($stored);
+            if ($rec_days === implode(',', $stored)) {
+                $days = array_map(function ($d) use ($moved) { return ((($d + $moved) % 7) + 7) % 7; }, $stored);
+                sort($days);
+                $rec_days = implode(',', $days);
+            }
+        }
+
         // Ends: never / on date / after N occurrences. A count becomes a
         // stored end date: walk the pattern on a throwaway entry carrying the
         // same repeat and start, so the recurrence engine alone decides the dates.
@@ -361,30 +411,28 @@ function _calendar_save_entry(CalendarSubject $subject, $session, string $defaul
         if ($ends === 'date') {
             $d = (string)($rec['end_date'] ?? '');
             $rec_end_date = preg_match('/^\d{4}-\d{2}-\d{2}$/', $d) ? $d : null;
+            // An end left as it was moves too, or the last occurrence falls off.
+            if ($moved && $rec_end_date !== null && $rec_end_date === substr((string)$entry->get('cal_recurrence_end_date'), 0, 10)) {
+                $rec_end_date = _calendar_add_days($rec_end_date, $moved);
+            }
         } elseif ($ends === 'count' && (int)($rec['count'] ?? 0) >= 1) {
-            $probe = new CalendarEntry(NULL);
-            _calendar_set_recurrence($probe, $rec_type, $rec_interval, $rec_days, $rec_week, null);
-            $probe->set('cal_start_local', $start_local);
-            $rec_end_date = $probe->nth_occurrence_date($date, (int)$rec['count']);
+            $probe = _calendar_series_probe($start_local, $rec_type, $rec_interval, $rec_days, $rec_week, null);
+            $rec_end_date = $probe->nth_occurrence_date($first, (int)$rec['count']);
+        }
+
+        // The date typed has to be one the moved series falls on ("the second
+        // Tuesday" does not follow an entry moved to a Wednesday).
+        if ($moved && !_calendar_series_probe($start_local, $rec_type, $rec_interval, $rec_days, $rec_week, $rec_end_date)->date_matches_pattern($date)) {
+            $out['errors'][] = 'This repeat does not fall on ' . date('F j, Y', strtotime($date)) . '. Change the repeat to match'
+                . ($scope === 'all' && $rec_week === null ? ', or save the change for this and future occurrences.' : '.');
+            return $out;
         }
     }
 
     try {
-        $entry = $eid ? new CalendarEntry($eid, true) : new CalendarEntry(NULL);
-        if ($eid) {
-            if (!$entry->key || $entry->get('cal_delete_time')) {
-                $out['errors'][] = 'Entry not found.';
-                return $out;
-            }
-            $entry->assert_can_write($session);
-        }
-
-        // An occurrence edit is identified by the occurrence_date, not by the
-        // scope (which page script sets and can be absent); with no scope it
-        // is the safe 'this occurrence only', never a whole-series rewrite.
-        if ($eid && preg_match('/^\d{4}-\d{2}-\d{2}$/', $odate) && $entry->is_recurring_parent()) {
+        if ($is_occurrence) {
             _calendar_save_recurring_scope(
-                $entry, ($scope !== '' ? $scope : 'this'), $odate, $title, $all_day, $blocks,
+                $entry, $scope, $odate, $moved, $title, $all_day, $blocks,
                 $start_local, $end_local, $start_utc, $end_utc, $tz,
                 $rec_type, $rec_interval, $rec_days, $rec_week, $rec_end_date,
                 $subject, $reminder, $details
@@ -427,6 +475,81 @@ function _calendar_normalize_time($raw): string {
         return $t;
     }
     return '';
+}
+
+/** Whole days from one Y-m-d to another; negative when $to is the earlier. */
+function _calendar_days_between(string $from, string $to): int {
+    return (int)round((strtotime($to . ' UTC') - strtotime($from . ' UTC')) / 86400);
+}
+
+/** Y-m-d, $days later (or earlier, when negative). */
+function _calendar_add_days(string $date, int $days): string {
+    return date('Y-m-d', strtotime($date . sprintf(' %+d days', $days)));
+}
+
+/** A stored entry's wall-clock [start, end], 'Y-m-d H:i:s' in its own zone. */
+function _calendar_local_span(CalendarEntry $entry): array {
+    $span = [];
+    foreach (['start', 'end'] as $which) {
+        $local = $entry->get('cal_' . $which . '_local')
+            ?: LibraryFunctions::convert_time($entry->get('cal_' . $which . '_utc'), 'UTC', $entry->get('cal_timezone') ?: 'UTC', 'Y-m-d H:i:s');
+        $span[] = substr((string)$local, 0, 19);
+    }
+    return $span;
+}
+
+/**
+ * How many days after its first day an entry ends: 0 when it ends the day it
+ * starts, 1 for a night shift or a two-day trip. The form has one date, so a
+ * save takes this from the stored entry; a new entry has none.
+ *
+ * $all_day is what the entry is being saved as. An all-day entry ends at the
+ * midnight after its last day, so that midnight is not a day of its own.
+ *
+ * An entry shorter than a day that runs past midnight ends the next day only
+ * while its end time is the earlier of the two: moved to 9:00-10:00, it is an
+ * hour long, not twenty-five.
+ */
+function _calendar_days_kept(CalendarEntry $entry, bool $all_day, string $start_t = '', string $end_t = ''): int {
+    if (!$entry->key) {
+        return 0;
+    }
+    [$start, $end] = _calendar_local_span($entry);
+    $days = max(0, _calendar_days_between(substr($start, 0, 10), substr($end, 0, 10)));
+    if ($all_day || $entry->get('cal_all_day')) {
+        return ($days > 0 && substr($end, 11) === '00:00:00') ? $days - 1 : $days;
+    }
+    if ($days === 1 && substr($end, 11) <= substr($start, 11) && $end_t > $start_t) {
+        return 0;
+    }
+    return $days;
+}
+
+/** A throwaway entry carrying a repeat and its start, to ask which dates it falls on. */
+function _calendar_series_probe(string $start_local, ?string $type, int $interval, ?string $days, ?int $week, ?string $end_date): CalendarEntry {
+    $probe = new CalendarEntry(NULL);
+    _calendar_set_recurrence($probe, $type, $interval, $days, $week, $end_date);
+    $probe->set('cal_start_local', $start_local);
+    return $probe;
+}
+
+/**
+ * A series that moved by $moved days takes its skipped dates with it, and the
+ * occurrences edited on their own go on standing in for the dates they replaced.
+ */
+function _calendar_move_exceptions(CalendarEntry $series, int $moved): void {
+    // One date per series may be held once: the end the series moves toward goes first.
+    $order = ['cex_exception_date' => $moved > 0 ? 'DESC' : 'ASC'];
+    foreach (new MultiCalEntryException(['cal_entry_id' => $series->key], $order) as $exc) {
+        $exc->set('cex_exception_date', _calendar_add_days(substr($exc->get('cex_exception_date'), 0, 10), $moved));
+        $exc->save();
+    }
+    foreach (new MultiCalendarEntry(['cal_parent_entry_id' => $series->key]) as $replacement) {
+        if ($replacement->get('cal_parent_entry_date')) {
+            $replacement->set('cal_parent_entry_date', _calendar_add_days(substr($replacement->get('cal_parent_entry_date'), 0, 10), $moved));
+            $replacement->save();
+        }
+    }
 }
 
 function _calendar_set_fields(
@@ -524,6 +647,25 @@ function _calendar_set_recurrence(
     }
 }
 
+/**
+ * The occurrences of a series that were edited on their own, each an entry of
+ * its own, standing in for the date $from (Y-m-d) or a later one; all of them
+ * without $from. The date counted is the one replaced, not where it was moved to.
+ */
+function _calendar_replacements(CalendarEntry $series, string $from = ''): array {
+    $found = [];
+    foreach (new MultiCalendarEntry(['cal_parent_entry_id' => $series->key, 'deleted' => false]) as $replacement) {
+        if ($from === '' || substr((string)$replacement->get('cal_parent_entry_date'), 0, 10) >= $from) {
+            $found[] = $replacement;
+        }
+    }
+    return $found;
+}
+
+/**
+ * Delete one occurrence of a series, it and the ones after it, or all of them.
+ * The occurrences edited on their own go with the dates they stand in for.
+ */
 function _calendar_delete_recurring(CalendarEntry $entry, string $scope, string $odate): void {
     switch ($scope) {
         case 'this':
@@ -542,6 +684,9 @@ function _calendar_delete_recurring(CalendarEntry $entry, string $scope, string 
             if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $odate)) {
                 return;
             }
+            foreach (_calendar_replacements($entry, $odate) as $replacement) {
+                $replacement->soft_delete();
+            }
             $prev = date('Y-m-d', strtotime($odate . ' -1 day'));
             $entry->set('cal_recurrence_end_date', $prev);
             $entry->set('cal_update_time', gmdate('Y-m-d H:i:s'));
@@ -550,6 +695,9 @@ function _calendar_delete_recurring(CalendarEntry $entry, string $scope, string 
 
         case 'all':
         default:
+            foreach (_calendar_replacements($entry) as $replacement) {
+                $replacement->soft_delete();
+            }
             $entry->soft_delete();
             break;
     }
@@ -559,6 +707,7 @@ function _calendar_save_recurring_scope(
     CalendarEntry $parent,
     string $scope,
     string $odate,
+    int $moved,
     string $title,
     bool $all_day,
     bool $blocks,
@@ -576,6 +725,8 @@ function _calendar_save_recurring_scope(
     $reminder = false,
     array $details = []
 ): void {
+    // $moved: the days the occurrence's date was moved by, which the skipped
+    // dates of a series move by too.
     // $reminder: false = not submitted (keep/copy what the row has),
     // null = "use my default", int = explicit choice (0 = no reminder).
     // $details: the location/link/notes keys the save sent (any subset);
@@ -621,7 +772,7 @@ function _calendar_save_recurring_scope(
             $future_exceptions = [];
             foreach ($exc_rows as $ex) {
                 if ($ex->get('cex_exception_date') >= $odate) {
-                    $future_exceptions[] = $ex->get('cex_exception_date');
+                    $future_exceptions[] = _calendar_add_days($ex->get('cex_exception_date'), $moved);
                 }
             }
 
@@ -642,11 +793,19 @@ function _calendar_save_recurring_scope(
                 $new_exc->set('cex_exception_date', $ex_date);
                 $new_exc->save();
             }
+            // So do the occurrences edited on their own: they belong to the new
+            // series from here, and go with it when it is deleted.
+            foreach (_calendar_replacements($parent, $odate) as $replacement) {
+                $replacement->set('cal_parent_entry_id', $new_parent->key);
+                $replacement->set('cal_parent_entry_date',
+                    _calendar_add_days(substr($replacement->get('cal_parent_entry_date'), 0, 10), $moved));
+                $replacement->save();
+            }
             break;
 
         case 'all':
         default:
-            // Update the parent in place; preserve existing exceptions.
+            // Update the parent in place; its exceptions stay, moved when it moved.
             _calendar_set_fields($parent, $title, $all_day, $blocks, $start_local, $end_local, $start_utc, $end_utc, $tz);
             _calendar_set_recurrence($parent, $rec_type, $rec_interval, $rec_days, $rec_week, $rec_end_date);
             if ($reminder !== false) {
@@ -654,6 +813,9 @@ function _calendar_save_recurring_scope(
             }
             _calendar_apply_details($parent, $details);
             $parent->save();
+            if ($moved) {
+                _calendar_move_exceptions($parent, $moved);
+            }
             break;
     }
 }

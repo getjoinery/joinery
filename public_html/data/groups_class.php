@@ -17,6 +17,7 @@ class GroupException extends SystemBaseException {}
 /**
  * Group - a named set of members (users, events, ...) under a category.
  *
+ * @version 1.3 - rename(): a new name under the rules a new group is held to
  * @version 1.2 - not public over the API: read at the model's own level
  * @version 1.1 - get_member_ids_for_member(): every membership row behind one
  *                member, read once (specs/post_release_fleet_defects.md B4.2)
@@ -139,6 +140,23 @@ class Group extends SystemBase {
 		
 	}
 	
+	/** Rename this group, under the rules add_group() holds a new one to. */
+	public function rename($name): void {
+		if(!$name){
+			throw new GroupException('A group cannot be saved without a name.');
+		}
+		if(strlen($name) > 100){
+			throw new GroupException('The group name "'.$name.'" is too long.');
+		}
+		$same_name = Group::get_by_name($name, $this->get('grp_category'));
+		if($same_name && $same_name->key != $this->key){
+			throw new GroupException('A group named "'.$name.'" already exists.');
+		}
+		$this->set('grp_name', $name);
+		$this->prepare();
+		$this->save();
+	}
+
 	//RETURNS A LIST OF GROUPS WITH THE SPECIFIED CATEGORY
 	public static function get_groups_in_category($category, $return_deleted=false, $return_type = 'objects'){
 		if(!$category){

@@ -11,9 +11,19 @@ user has at most one active source at a time (see
 [Mobile Billing](mobile_billing.md) for the source model and exclusivity
 rules). All four drive the same grant path:
 `TierBilling::handleProductPurchase()` → `SubscriptionTier::addUser()` on
-purchase/renewal, and `TierBilling::handleSubscriptionExpired()` →
-`SubscriptionTier::removeUserFromAllTiers()` on expiry, cancellation, or
-refund.
+purchase/renewal, and `TierBilling::settleTier()` on expiry, cancellation,
+or refund: the member keeps the highest tier their other current plans pay
+for, or that they bought once and were not refunded in full, and is in none
+when neither is left. The provider paths go through
+`TierBilling::handleSubscriptionExpired()`, which also tells the member when
+the tier ended or dropped. A plan moved to another, by the member or by its
+provider, asks the same question (`TierBilling::settlePlanChange()`): the member
+gets the new plan's tier, or keeps a higher one that something else they bought
+grants. A tier an admin gave by hand is not told apart from
+a bought one: it goes when the member's plan ends. A tier bought once goes when
+its whole price is refunded, here or in Stripe's dashboard
+(`TierBilling::handleRefund()`), unless the member's tier is one that purchase
+did not give.
 
 ## How It Works
 
@@ -123,14 +133,13 @@ and keeps the declared default number of versions (50, or 5 for a large file).
 
 ### 6. Admin Settings
 
-Six settings control subscription management behaviors (Products → Settings):
+Five settings control subscription management behaviors (Products → Settings):
 
 1. **subscription_downgrades_enabled** - Allow users to downgrade to lower tiers
 2. **subscription_downgrade_timing** - When downgrades take effect (`immediate` or `end_of_period`)
 3. **subscription_cancellation_enabled** - Allow users to cancel subscriptions
 4. **subscription_cancellation_timing** - When cancellations take effect (`immediate` or `end_of_period`)
 5. **subscription_reactivation_enabled** - Allow users to reactivate cancelled subscriptions
-6. **subscription_cancellation_prorate** - Issue refunds for immediate cancellations
 
 ## User Experience
 
@@ -160,7 +169,8 @@ their tier when their subscription lapses, so move them off the tier first.
 
 **Cancel:**
 - Only if `subscription_cancellation_enabled = true`
-- Timing and refunds controlled by settings
+- Takes effect based on `subscription_cancellation_timing` setting
+- Refunds nothing by itself; an admin refunds a line from its order page
 
 **Reactivate:**
 - Only if `subscription_reactivation_enabled = true`
@@ -422,10 +432,12 @@ Each gatable entity has a `{prefix}_tier_min_level` field. When set to a tier le
 '{prefix}_tier_public_after_hours' => array('type'=>'int4', 'is_nullable'=>true),
 ```
 
-3. Call `authenticate_tier()` in the view:
+3. Call `authenticate_tier()` in the view, before `public_header()`: the body goes to the header as `entity_body_html` only when access is allowed. A theme's own copy of the view does the same.
 ```php
 $session = SessionControl::get_instance();
 $access = $entity->authenticate_tier($session);
+
+$page->public_header(['entity_body_html' => $access['allowed'] ? $entity->get('..._body') : null]);
 
 if ($access['allowed']) {
     // Render full content
@@ -443,20 +455,20 @@ if ($this->get('{prefix}_tier_min_level')) {
 }
 ```
 
-5. Add a tier dropdown to the admin edit page:
+5. Draw and save the fields on the admin edit page with `AccessFields` (`includes/AccessFields.php`):
 ```php
-require_once(PathHelper::getIncludePath('data/subscription_tiers_class.php'));
-$tier_options = ['' => 'No tier required'];
-$all_tiers = MultiSubscriptionTier::GetAllActive();
-foreach ($all_tiers as $tier) {
-    $tier_options[$tier->get('sbt_tier_level')] = $tier->get('sbt_display_name') . ' (Level ' . $tier->get('sbt_tier_level') . ')';
-}
-$formwriter->dropinput('{prefix}_tier_min_level', 'Minimum Tier Required', [
-    'options' => $tier_options
-]);
+AccessFields::drawTier($formwriter, $entity, '{prefix}', 'post');   // in the form; the last argument is what the help line calls it
+AccessFields::applyTier($entity, '{prefix}', $_POST);               // in the save
 ```
+`drawTier()` draws the level and, where the model has the early access column, the delay. A stored level whose tier is switched off stays in the list, so saving the form keeps it. `applyTier()` stores an empty choice as NULL and leaves a field the form did not send as it was.
 
-6. Register the entity so the tier admin page's gated-content summary counts it. Core entity types register in `TierGatedContentRegistry::registerCoreDefaults()` (bottom of `includes/TierGatedContentRegistry.php`); a plugin declares its types in `plugin.json` under `contracts.tier_gated_content`:
+6. Name the gated columns in the model, so the REST API and AI queries hold them back as the page does:
+```php
+public static $tier_gated_fields = array('{prefix}_body');
+```
+Anything else that shows the body, such as a listing's excerpt, asks `authenticate_tier()` itself (`Post::bodyExcerpt()`).
+
+7. Register the entity so the tier admin page's gated-content summary counts it. Core entity types register in `TierGatedContentRegistry::registerCoreDefaults()` (bottom of `includes/TierGatedContentRegistry.php`); a plugin declares its types in `plugin.json` under `contracts.tier_gated_content`:
 ```json
 "contracts": {
     "tier_gated_content": [
@@ -482,6 +494,15 @@ Returns an array with:
 - `user_level` (int|null) — The user's current tier level
 - `required_tier` (SubscriptionTier|null) — The required tier object
 - `upgrade_options` (array) — Available upgrade products
+
+### What Each Entity Keeps for the Tier
+
+| Entity | Kept | Notes |
+|---|---|---|
+| Post | The body, and its excerpt in listings | The title and short description stay public |
+| Page | The blocks | |
+| Event | The description, and the registration links | A date of a recurring event with no record of its own is kept for the series' tier; an occurrence with its own record has its own |
+| Product | The description, and buying it from its page | The name, price and short description stay public |
 
 ### Multi-Class Filtering
 

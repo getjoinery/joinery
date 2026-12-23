@@ -49,7 +49,7 @@
 	echo '<strong>Created:</strong> '.$question->get_local('qst_create_time') .'<br />';
 
 	if($_POST){
-		echo '<b>'.$valid.'</b>';
+		echo '<b>'.htmlspecialchars($valid).'</b>';
 	}
 
 	// Get V2 FormWriter instance

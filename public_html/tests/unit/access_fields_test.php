@@ -27,6 +27,9 @@
  *     one of the choices is not stored
  *   - both edit pages save and draw through AccessFields and set none of the
  *     five columns themselves
+ *   - the subscription tier of a post, a page, an event and a product (the
+ *     level, and the delay after which it opens to everyone) is saved and
+ *     drawn the same way: their pages drew the two dropdowns and saved neither
  *
  * Runs offline — no network, no DB.
  *
@@ -42,6 +45,16 @@ class AccessFieldsTestRecord {
     public function __construct(array $stored = []) { $this->stored = $stored; }
     public function get($column) { return $this->stored[$column] ?? null; }
     public function set($column, $value) { $this->set[$column] = $value; }
+}
+/** Stands in for a post or an event, whose tier gate can lift by itself. */
+class AccessFieldsTestTimedRecord extends AccessFieldsTestRecord {
+    public static $field_specifications = ['pst_tier_min_level' => [], 'pst_tier_public_after_hours' => [], 'pst_published_time' => [],
+        'evt_tier_min_level' => [], 'evt_tier_public_after_hours' => []];
+}
+/** Records what a form is asked to draw. */
+class AccessFieldsTestForm {
+    public $drawn = [];
+    public function dropinput($name, $label, $options) { $this->drawn[$name] = $options; }
 }
 function applied(string $prefix, array $post, array $stored = []): array {
     $record = new AccessFieldsTestRecord($stored);
@@ -94,8 +107,37 @@ check(AccessFields::keepStored($list, 7, 'Level 7') === $list + ['7' => 'Level 7
 check(AccessFields::keepStored($list, '5', 'x') === $list && AccessFields::keepStored($list, 0, 'x') === $list, 'a value the list holds adds nothing (5, and 0)');
 check(AccessFields::keepStored($list, null, 'x') === $list && AccessFields::keepStored($list, '', 'x') === $list, 'no stored value adds nothing');
 $draw = file_get_contents(PathHelper::getIncludePath('includes/AccessFields.php'));
-check(substr_count($draw, 'self::keepStored(') === 3 && substr_count($draw, 'self::gateOptions($current)') === 1,
-    'all four dropdowns keep the stored value: level, group and tier through keepStored, the gate through gateOptions');
+check(substr_count($draw, 'self::keepStored(') === 4 && substr_count($draw, 'self::gateOptions($current)') === 1,
+    'all five dropdowns keep the stored value: level, group, tier and its delay through keepStored, the gate through gateOptions');
+
+section('The subscription tier of a post, a page, an event, a product');
+$tier_applied = function (string $prefix, array $post, $record) {
+    AccessFields::applyTier($record, $prefix, $post);
+    return $record->set;
+};
+check($tier_applied('pst', ['pst_tier_min_level' => '20', 'pst_tier_public_after_hours' => '72'], new AccessFieldsTestTimedRecord())
+    === ['pst_tier_min_level' => 20, 'pst_tier_public_after_hours' => 72], 'the level and the delay chosen are the ones stored');
+check($tier_applied('pst', ['pst_tier_min_level' => '', 'pst_tier_public_after_hours' => ''], new AccessFieldsTestTimedRecord())
+    === ['pst_tier_min_level' => null, 'pst_tier_public_after_hours' => null], 'left empty, both are stored as NULL');
+check($tier_applied('pst', ['pst_title' => 'x'], new AccessFieldsTestTimedRecord()) === [], 'a form that sends neither changes neither');
+check($tier_applied('pro', ['pro_tier_min_level' => '10', 'pro_tier_public_after_hours' => '72'], new AccessFieldsTestRecord())
+    === ['pro_tier_min_level' => 10], 'a model with no delay column stores the level alone');
+
+$draw_tier = function (string $prefix, $record): array {
+    $form = new AccessFieldsTestForm();
+    AccessFields::drawTier($form, $record, $prefix, 'post');
+    return $form->drawn;
+};
+$drawn = $draw_tier('pst', new AccessFieldsTestTimedRecord(['pst_tier_min_level' => 987, 'pst_tier_public_after_hours' => 5]));
+check(array_keys($drawn) === ['pst_tier_min_level', 'pst_tier_public_after_hours'], 'both dropdowns are drawn', implode(',', array_keys($drawn)));
+check(($drawn['pst_tier_min_level']['options'][987] ?? '') === 'Level 987 (no active tier)', 'a level whose tier was switched off is shown, so a save sends it back');
+check(($drawn['pst_tier_public_after_hours']['options'][5] ?? '') === '5 hours', 'and so is a delay the list does not hold');
+check(array_key_first($drawn['pst_tier_min_level']['options']) === '' && array_key_first($drawn['pst_tier_public_after_hours']['options']) === '',
+    'no tier and never are the first choices');
+check(strpos($drawn['pst_tier_public_after_hours']['helptext'], 'publish time') !== false
+    && strpos($draw_tier('evt', new AccessFieldsTestTimedRecord())['evt_tier_public_after_hours']['helptext'], 'creation time') !== false,
+    'the delay counts from publishing where there is a publish time, else from creation');
+check(array_keys($draw_tier('pro', new AccessFieldsTestRecord())) === ['pro_tier_min_level'], 'a model with no delay column draws the level alone');
 
 section('Both edit pages go through it');
 foreach (['adm/admin_file_edit.php' => 'fil', 'adm/admin_video_edit.php' => 'vid'] as $page => $p) {
@@ -103,6 +145,17 @@ foreach (['adm/admin_file_edit.php' => 'fil', 'adm/admin_video_edit.php' => 'vid
     check(strpos($source, "AccessFields::apply(") !== false && strpos($source, "AccessFields::draw(") !== false, "$page saves and draws with AccessFields");
     $by_hand = preg_match_all("/['\"]{$p}_(?:min_permission|grp_group_id|access_provider|access_ref|tier_min_level)['\"]/", $source);
     check($by_hand === 0, "$page names none of the five columns itself", "$by_hand mentions");
+}
+
+section('The four edit pages save and draw the tier through it');
+foreach (['plugins/joinery_blog/admin/admin_post_edit.php' => ['pst', null], 'plugins/joinery_pages/admin/admin_page_edit.php' => ['pag', null],
+    'plugins/event_manager/admin/admin_event_edit.php' => ['evt', 'plugins/event_manager/admin/logic/admin_event_edit_logic.php'],
+    'plugins/store/admin/admin_product_edit.php' => ['pro', 'plugins/store/admin/logic/admin_product_edit_logic.php']] as $page => [$p, $saver]) {
+    $source = file_get_contents(PathHelper::getIncludePath($page));
+    $saves = $saver ? file_get_contents(PathHelper::getIncludePath($saver)) : $source;
+    check(preg_match('/AccessFields::applyTier\(\$\w+, \'' . $p . '\', \$(_POST|input)\)/', $saves) === 1, ($saver ?: $page) . ' saves it');
+    check(preg_match('/AccessFields::drawTier\(\$formwriter, \$\w+, \'' . $p . '\', /', $source) === 1
+        && !preg_match("/['\"]{$p}_tier_(?:min_level|public_after_hours)['\"]/", $source . $saves), "$page draws it, and names neither column itself");
 }
 
 harness_finish();

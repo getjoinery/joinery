@@ -35,10 +35,16 @@ $db = DbConnector::get_instance()->get_db_link();
 $db->beginTransaction();
 $suffix = substr(bin2hex(random_bytes(4)), 0, 8);
 
+/** Hears what is announced, in place of the site's subscribers. */
+class HsrSignals {
+	public static $heard = array();
+	public static function handle($signal, $payload) { self::$heard[] = array($signal, (int)($payload['order_item_id'] ?? 0)); }
+}
+
 function hsr_node(array $fields) {
 	$node = new ManagedNode(NULL);
 	$s = bin2hex(random_bytes(3));
-	$node->set('mgn_name', 'HarnessTest held ' . $s);
+	$node->set('mgn_name', harness_fixture_name('held ' . $s));
 	$node->set('mgn_slug', 'harnesstest-held-' . $s);
 	$node->set('mgn_host', '192.0.2.20');
 	$node->set('mgn_ssh_user', 'root');
@@ -56,7 +62,7 @@ $host_node = hsr_node(array(
 ));
 $host = new ManagedHost(NULL);
 $host->set('mgh_slug', 'harnesstest-held-host-' . $suffix);
-$host->set('mgh_name', 'HarnessTest held host ' . $suffix);
+$host->set('mgh_name', harness_fixture_name('held host ' . $suffix));
 $host->set('mgh_host', '192.0.2.20');
 $host->set('mgh_mgn_managed_node_id', $host_node->key);
 $host->prepare();
@@ -211,8 +217,13 @@ $item->load();
 check(strpos(implode(' ', $notes), 'Cancel it by hand') !== false && !$item->get('odi_subscription_cancelled_time'),
 	'a cancel that fails says to cancel by hand and leaves the line as it is', json_encode($notes));
 $asked = array();
+$bus = new ReflectionProperty('SignalBus', 'subscribers_cache');
+$bus->setValue(null, array('hsr' => array('class' => 'HsrSignals', 'method' => 'handle', 'signals' => array('subscription.cancelled'))));
 $notes = HostedHeldRemoval::finish($site, function () { return null; }, function ($i) use (&$asked) { $asked[] = (int)$i->key; });
+$bus->setValue(null, null);
 $item->load();
+check(HsrSignals::$heard === array(array('subscription.cancelled', (int)$item->key)), 'its end is announced, though the processor\'s part did not record it',
+	json_encode(HsrSignals::$heard));
 check($asked === array((int)$item->key) && $item->get('odi_subscription_cancelled_time') && (string)$item->get('odi_subscription_status') === 'canceled',
 	'a past_due subscription still open is cancelled at its processor and marked cancelled', json_encode($notes));
 $asked = array();

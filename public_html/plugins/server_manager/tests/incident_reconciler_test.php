@@ -46,6 +46,8 @@
  *
  * Run: php plugins/server_manager/tests/incident_reconciler_test.php
  *
+ * @version 1.12 - its rows are named by harness_fixture_name(), so another run leaves them alone while this one lives; the
+ *                naming check takes the helper as well as the prefix
  * @version 1.11 - an unasked goodbye is a warning on a server its owner added
  * @version 1.10 - plane:agent_left_unasked: marked at a goodbye that is not a move asked from here finishing, cleared by
  *                 a person or a new join, and kept on a disabled node
@@ -68,7 +70,7 @@ require_once(__DIR__ . '/../../../tests/lib/harness.php');
 harness_boot();
 
 $node = new ManagedNode(NULL);
-$node->set('mgn_name', 'HarnessTest reconciler');
+$node->set('mgn_name', harness_fixture_name('reconciler'));
 $node->set('mgn_slug', 'harnesstest-rec-' . bin2hex(random_bytes(3)));
 $node->set('mgn_host', '192.0.2.43');
 $node->set('mgn_ssh_user', 'root');
@@ -551,7 +553,7 @@ section('A node that goes takes its incidents and their timelines with it (site_
 
 $down_node = function (string $tag) use ($site_down) {
 	$n = new ManagedNode(NULL);
-	$n->set('mgn_name', 'HarnessTest reconciler ' . $tag);
+	$n->set('mgn_name', harness_fixture_name('reconciler ' . $tag));
 	$n->set('mgn_slug', 'harnesstest-rec-' . $tag . '-' . bin2hex(random_bytes(3)));
 	$n->set('mgn_host', '192.0.2.44');
 	$n->set('mgn_ssh_user', 'root');
@@ -626,7 +628,7 @@ $other = new PDO('pgsql:host=localhost port=5432 dbname=' . $settings->get_setti
 	$settings->get_setting('dbusername'), $settings->get_setting('dbpassword'));
 $other->query('SELECT pg_advisory_lock(' . IncidentReconciler::LOCK_KEY . ')');
 $waits = new ManagedNode(NULL);
-$waits->set('mgn_name', 'HarnessTest reconciler waits');
+$waits->set('mgn_name', harness_fixture_name('reconciler waits'));
 $waits->set('mgn_slug', 'harnesstest-rec-waits-' . bin2hex(random_bytes(3)));
 $waits->set('mgn_host', '192.0.2.45');
 $waits->set('mgn_ssh_user', 'root');
@@ -673,7 +675,7 @@ check(ManagedNode::is_fixture_name('HarnessTest x') && !ManagedNode::is_fixture_
 
 // Outside a test process no node takes the name: nothing would watch it, and
 // the harness deletes such rows. A plain PHP process stands for an operator.
-$probe_name = 'HarnessTest operator ' . bin2hex(random_bytes(3));
+$probe_name = harness_fixture_name('operator ' . bin2hex(random_bytes(3)));
 $probe = PHP_BINARY . ' -r ' . escapeshellarg('require ' . var_export(PathHelper::getIncludePath('includes/PathHelper.php'), true) . ';'
 	. ' $n = new ManagedNode(NULL); $n->set("mgn_name", ' . var_export($probe_name, true) . '); $n->set("mgn_slug", "harnesstest-op-' . bin2hex(random_bytes(3)) . '");'
 	. ' $n->set("mgn_host", "192.0.2.47"); $n->set("mgn_ssh_user", "root");'
@@ -693,6 +695,7 @@ $files = array_merge(glob($root . 'tests/*/*.php'), glob($root . 'tests/*/*/*.ph
 foreach ($files as $file) {
 	foreach (file($file) as $i => $line) {
 		if (preg_match("/(set\\('mgn_name',|'mgn_name' => )/", $line, $m) && strpos($line, 'HarnessTest ') === false
+			&& strpos($line, 'harness_fixture_name(') === false
 			&& !($file === __FILE__ && strpos($line, 'Reconciler plain') !== false)) {
 			$unnamed[] = substr($file, strlen($root)) . ':' . ($i + 1);
 		}

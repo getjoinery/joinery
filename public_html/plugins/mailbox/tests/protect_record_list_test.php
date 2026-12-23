@@ -1,7 +1,7 @@
 <?php
 /** @joinery-test
  * name: protect_record_list
- * tier: db
+ * tier: test-db
  * env: dev-only
  * needs: []
  * covers: [public_html/plugins/mailbox/assets/protect_records.js]
@@ -19,6 +19,8 @@
  *  - The recheck action reads and writes nothing, and the script it feeds
  *    enables the button on signing_ready.
  *
+ * @version 1.4 - runs on the test database: the check reads which relay the site has, and
+ *   another suite's relay row decided it
  * @version 1.3 - automated mail leads the ceremony (WP6)
  * @version 1.2 - rows keyed by place, not value; two SPF records at the forwarding name block signing
  * @version 1.1 - reviewer2's review: both strict records always listed, a second SPF or DMARC record is
@@ -28,6 +30,7 @@
 
 require_once(__DIR__ . '/../../../tests/lib/harness.php');
 harness_boot();
+harness_test_mode();
 require_once(PathHelper::getIncludePath('plugins/mailbox/includes/protect_identity.php'));
 require_once(PathHelper::getIncludePath('plugins/mailbox/includes/protect_record_table.php'));
 require_once(PathHelper::getIncludePath('plugins/mailbox/logic/protect_record_list_logic.php'));

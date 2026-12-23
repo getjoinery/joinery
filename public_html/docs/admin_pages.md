@@ -434,9 +434,10 @@ See [FormWriter — Edit Forms](formwriter.md#edit-forms-with-edit_primary_key_v
 > take a single `$input` (`array_merge($_GET, $_POST)`) must gate the save handler
 > with `LibraryFunctions::isFormSubmission()` — `$input` is never empty on a GET
 > (the edit link carries the record id), so `if($input)` runs the save on
-> page-open and can null out the record. `SystemBase` enforces this at the write
-> boundary; intentional GET-action links (e.g. `?action=delete`) must opt in via
-> `SystemBase::$allow_get_mutation`. See
+> page-open and can null out the record. An action branch (`$input['action']`)
+> takes the same test: a delete, a send or a switch is a POST button, and a link
+> with `?action=delete` changes nothing. `tests/unit/link_never_acts_test.php`
+> fails on a page that acts without asking. See
 > [Logic Architecture — Detecting form submission](logic_architecture.md#detecting-form-submission--use-isformsubmission-never-ifinput).
 
 ```php
@@ -605,8 +606,8 @@ Both content pages and table pages support an `altlinks` dropdown — a small me
 ```php
 // Content pages — pass to begin_box()
 $altlinks = array(
-    'Enable'  => '/admin/admin_page_name?action=enable',
-    'Disable' => '/admin/admin_page_name?action=disable',
+    'Edit'    => '/admin/admin_page_name_edit',
+    'Disable' => array('post' => '/admin/admin_page_name', 'hidden' => array('action' => 'disable'), 'confirm' => 'Disable this?'),
 );
 $page->begin_box(array('altlinks' => $altlinks));
 // content
@@ -625,6 +626,8 @@ $page->tableheader($headers, array(
     'search_on' => TRUE,
 ), $pager);
 ```
+
+A plain address is a link, for opening a page or a download. An entry that changes something describes a `post`: the menu draws it as a button that sends the `hidden` fields, and asks `confirm` first where one is given.
 
 Action handling and the resulting flash message belong in the logic file (see the [DisplayMessage pattern](#displaymessage-flash-messages) below). Never handle actions inline in the view and never pass messages through query strings.
 

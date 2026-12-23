@@ -22,6 +22,10 @@
  *    is read back, a web name behind Cloudflare is refused, and the hourly
  *    task leaves it to the host.
  *
+ *  - mail apps that were on when the compatibility check switched the plugin
+ *    off come back once it is on again; off by a person, or stopped since,
+ *    they stay off.
+ *
  * On the test database, because a relay row here becomes the deployment's
  * active relay. The fake relays have no identity pin, so the fragment push
  * refuses at once and nothing leaves this machine.
@@ -31,7 +35,7 @@ harness_boot();
 harness_test_mode();
 
 $settings = Globalvars::get_instance();
-$names = array('mail_apps_enabled', 'mail_apps_served_name', 'mail_apps_route', 'mail_apps_route_notice',
+$names = array('mail_apps_enabled', 'mail_apps_served_name', 'mail_apps_route', 'mail_apps_route_notice', 'mail_apps_put_back',
 	'mailbox_public_ip', 'mailbox_mail_hostname');
 $was = array();
 foreach ($names as $name) {
@@ -67,8 +71,13 @@ harness_defer(function () use ($host) {
 	@rmdir($host . '/cache');
 	@rmdir($host);
 });
-MailAppGateway::standInForHelper(function (array $args, ?string $stdin) use (&$calls, $site_files) {
+$queued_off = false;   // an off root has not carried out yet: it does, before whatever is asked next
+MailAppGateway::standInForHelper(function (array $args, ?string $stdin) use (&$calls, &$queued_off, $site_files) {
 	$calls[] = $args;
+	if ($queued_off) {
+		@unlink($site_files . '.enabled');
+		$queued_off = false;
+	}
 	switch ($args[0]) {
 		case 'on':
 			file_put_contents($site_files . '.mailhost', $args[2] . "\n");
@@ -363,6 +372,105 @@ $gone = MailAppGateway::withdrawFromHost();
 check($gone['ok'] && !file_exists($box . '/request.json') && !file_exists($box . '/answer.json'),
 	'uninstall takes the request and the answer away, so the host forgets the site (not only stops serving it)');
 check(MailAppGateway::withdrawFromHost()['ok'], '  and a second time is still fine');
+
+section('Switched off by the compatibility check, a container\'s mail apps come back too');
+require_once(PathHelper::getIncludePath('plugins/mail_apps/deactivate.php'));
+require_once(PathHelper::getIncludePath('plugins/mail_apps/activate.php'));
+$put_back = function () use ($settings) { return (string)$settings->get_setting('mail_apps_put_back'); };
+$is_on = function () use ($settings) { return (bool)$settings->get_setting('mail_apps_enabled'); };
+Setting::put('mail_apps_route_notice', '');
+mail_apps_deactivate(true);
+check(!$is_on() && json_decode((string)@file_get_contents($box . '/request.json'), true) === array('on' => false), 'off, and the host is asked to stop');
+$kept = MailAppGateway::keepReachable();
+$request = json_decode((string)@file_get_contents($box . '/request.json'), true);
+if (MailAppGateway::cannotTurnOn() === null) {
+	check($is_on() && $request === array('on' => true, 'name' => $web) && $put_back() === '', 'the hourly task asks the host again: ' . $kept['message']);
+} else {
+	check(!$kept['ok'] && !$is_on() && $put_back() === $web, 'a web name behind Cloudflare is refused, and tried again next hour: ' . $kept['message']);
+}
 MailAppGateway::standInForContainer(null);
+
+section('Switched off by the compatibility check, and back');
+foreach (new MultiMailboxRelay(array('deleted' => false)) as $gone_relay) { $gone_relay->soft_delete(); }
+Setting::put('mail_apps_put_back', '');
+Setting::put('mail_apps_route_notice', '');
+$on = MailAppGateway::allow();
+check($on['ok'] && MailAppGateway::servedName() === 'mail.direct.example', 'on, directly: ' . $on['message']);
+$upkeep = (new MultiScheduledTask(array('task_class' => 'KeepMailAppsReachable', 'deleted' => false)))->first();
+if ($upkeep === null) {
+	$upkeep = new ScheduledTask(null);
+	$upkeep->set('sct_name', 'Keep mail apps reachable');
+	$upkeep->set('sct_task_class', 'KeepMailAppsReachable');
+	$upkeep->set('sct_plugin_name', 'mail_apps');
+	$upkeep->set('sct_frequency', 'hourly');
+	$upkeep->set('sct_is_active', false);
+	$upkeep->save();
+	harness_defer(function () use ($upkeep) { $upkeep->permanent_delete(); });
+}
+$ran_now = function () use ($upkeep) {
+	$row = new ScheduledTask($upkeep->key, true);
+	$row->set('sct_last_run_time', gmdate('Y-m-d H:i:s'));
+	$row->save();
+};
+$last_run = function () use ($upkeep) { return (new ScheduledTask($upkeep->key, true))->get('sct_last_run_time'); };
+$ran_now();
+mail_apps_deactivate(true);
+check(!$is_on() && !file_exists($site_files . '.enabled') && $put_back() === 'mail.direct.example', 'off on the host and on record, and the name programs used is kept');
+mail_apps_deactivate(true);
+check($put_back() === 'mail.direct.example', 'a second switch-off before they came back keeps it');
+mail_apps_activate();
+check($last_run() === null, 'the plugin back on: the hourly task is due at once');
+$calls = array();
+$kept = MailAppGateway::keepReachable();
+check($kept['ok'] && $is_on() && file_exists($site_files . '.enabled') && $put_back() === '', 'and turns them on again: ' . $kept['message'], json_encode($verbs()));
+check(MailAppGateway::routeNotice() === null, 'under the same name, so there is nothing for members to change');
+$ran_now();
+mail_apps_activate();
+check($last_run() !== null, 'an ordinary switch-on moves no task');
+
+mail_apps_deactivate(true);
+Setting::put('mailbox_mail_hostname', 'mail2.direct.example');
+MailAppGateway::keepReachable();
+$notice = MailAppGateway::routeNotice();
+check($is_on() && $notice !== null && strpos($notice['text'], 'mail2.direct.example') !== false, 'another name than before: on, with a notice that members must change it', json_encode($notice));
+Setting::put('mailbox_mail_hostname', 'mail.direct.example');
+
+mail_apps_deactivate(true);
+$stop = MailAppGateway::runChain('disallow', bin2hex(random_bytes(6)));
+$calls = array();
+MailAppGateway::keepReachable();
+check($stop && $put_back() === '' && !$is_on() && $calls === array(), 'told to leave them off, the hourly task does');
+
+MailAppGateway::allow();
+mail_apps_deactivate(false);
+mail_apps_activate();
+$calls = array();
+MailAppGateway::keepReachable();
+check($put_back() === '' && !$is_on() && $calls === array(), 'switched off by a person, they stay off when the plugin is back on');
+mail_apps_deactivate(true);
+check($put_back() === '', 'and a check that finds them off remembers nothing');
+
+// During an upgrade the off waits in root's queue until the upgrade is over: the host still serves the site when
+// the plugin comes back, and stops just after.
+Setting::put('mail_apps_put_back', 'mail.direct.example');
+touch($site_files . '.enabled');
+MailAppGateway::settle();
+check($is_on() && $put_back() === 'mail.direct.example', 'a host still on is recorded as on, and what is to be put back stays');
+$queued_off = true;
+$calls = array();
+$kept = MailAppGateway::keepReachable();
+check($verbs() === array('on ' . MailAppGateway::siteName() . ' mail.direct.example') && $put_back() === '', 'the hourly task asks for on all the same, behind the off: '
+	. $kept['message'], json_encode($verbs()));
+MailAppGateway::keepReachable();
+check($is_on() && file_exists($site_files . '.enabled'), 'so they are on after the late off, an hour later too');
+
+// A refusal keeps the record.
+MailAppGateway::disallow();
+Setting::put('mail_apps_put_back', 'mail.direct.example');
+Setting::put('mailbox_mail_hostname', '');
+$kept = MailAppGateway::keepReachable();
+if (MailAppGateway::cannotTurnOn() !== null) {
+	check(!$kept['ok'] && $put_back() === 'mail.direct.example', 'one that cannot be turned on yet is said and tried again next hour: ' . $kept['message']);
+}
 
 harness_finish();

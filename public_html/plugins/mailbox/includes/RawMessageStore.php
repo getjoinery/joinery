@@ -35,6 +35,15 @@
  * names each cloud row as the object 'mailbox/{id}.eml' (BackupObjects), and
  * backupRow() is what a restore puts it back by.
  *
+ * @version 1.9.1 - read() checks what a file store answered against what it holds (B594): a raise that got an empty answer
+ *                deleted the object, attachments and all
+ * @version 1.9 - write() moves the whole copy into place, so a stop part way leaves the one that was there (B525); a backup
+ *                object says since when its bytes are what they are, and how long they are (B526)
+ * @version 1.8 - columnsFor(): a row whose raw was written again names that copy and no other; removeOffloaded(): the
+ *                object it named before goes from the file store (B518)
+ * @version 1.7 - remove(): a removal that fails says so, for a caller about to forget where the copy was; isGone():
+ *                a copy that is certainly not there, apart from one out of reach for now; an offloaded raw is read and
+ *                removed on disk too while it waits there for the backups
  * @version 1.6 - the row records its store and full key; read()/delete() take the row's descriptor
  *                (descriptorOf()); backupObjects()/backupObject()/backupRow(): offloaded mail is in
  *                backups (specs/storage_targets.md WP6)
@@ -144,7 +153,8 @@ class RawMessageStore implements StorageProfile {
 	public function backupObjects(): array {
 		$dblink = DbConnector::get_instance()->get_db_link();
 		$q = $dblink->query(
-			"SELECT iem_inbound_email_message_id, iem_raw_storage_key, iem_raw_bkt_backup_target_id, iem_raw_remote_key
+			"SELECT iem_inbound_email_message_id, iem_raw_storage_key, iem_raw_bkt_backup_target_id, iem_raw_remote_key,
+			        iem_raw_sync_last_attempt, iem_raw_sealed, iem_size_bytes
 			   FROM " . self::TABLE . " WHERE iem_raw_storage_driver = 'cloud'
 			  ORDER BY iem_inbound_email_message_id ASC");
 		$out = [];
@@ -175,6 +185,11 @@ class RawMessageStore implements StorageProfile {
 			'remote_key'   => (string)$row['iem_raw_remote_key'],
 			'content_type' => self::CONTENT_TYPE,
 			'visibility'   => $this->visibility(),
+			// Lowering a message puts the opened copy under the same name; the next
+			// offload brings it. Only an opened one is as long as the message.
+			'since'        => (string)$row['iem_raw_sync_last_attempt'],
+			'size'         => $row['iem_raw_sealed'] ? 0 : (int)$row['iem_size_bytes'],
+			'offloaded'    => (string)$row['iem_raw_sync_last_attempt'],
 		];
 	}
 
@@ -213,6 +228,9 @@ class RawMessageStore implements StorageProfile {
 	 * persists: ['driver' => 'local', 'key' => <relative key>]. Throws
 	 * RawMessageStoreException on any filesystem failure so the ingest path can
 	 * fall back to an inline write.
+	 *
+	 * A message that has a copy there gets this one in its place, in one step:
+	 * a stop at any point leaves one of the two, whole.
 	 */
 	public static function write(int $message_id, string $raw): array {
 		$key = self::keyFor($message_id);
@@ -222,12 +240,26 @@ class RawMessageStore implements StorageProfile {
 		if (!is_dir($dir) && !@mkdir($dir, 0777, true) && !is_dir($dir)) {
 			throw new RawMessageStoreException('Could not create the local raw-message directory: ' . $dir);
 		}
-		if (@file_put_contents($local_path, $raw) === false) {
+		if (!LibraryFunctions::write_whole($local_path, $raw, 0666)) {
 			throw new RawMessageStoreException('Could not write the raw message to: ' . $local_path);
 		}
-		@chmod($local_path, 0666);
 
 		return ['driver' => 'local', 'key' => $key];
+	}
+
+	/**
+	 * The columns that make a row name the copy write() has just made, and no
+	 * other: not the one it held itself, nor the one in the file store
+	 * (removeOffloaded()).
+	 */
+	public static function columnsFor(array $written): array {
+		return [
+			'iem_raw_message'              => '',
+			'iem_raw_storage_driver'       => $written['driver'],
+			'iem_raw_storage_key'          => $written['key'],
+			'iem_raw_bkt_backup_target_id' => null,
+			'iem_raw_remote_key'           => null,
+		];
 	}
 
 	/**
@@ -247,8 +279,11 @@ class RawMessageStore implements StorageProfile {
 	/**
 	 * Read the raw bytes for a stored-raw descriptor. 'local' reads the file;
 	 * 'cloud' pulls the private object from the store the row names to a
-	 * unique temp, returns its bytes, and unlinks the temp. Throws
-	 * RawMessageStoreException on any failure (callers — the message accessor
+	 * unique temp, returns its bytes, and unlinks the temp (an object the
+	 * store lost is read from the local copy, while the backups still wait
+	 * for it). What the store answers is checked against what it says it holds
+	 * (CloudOffloadEngine::fetch()): a pass that seals a message deletes the
+	 * object once it has read it. Throws RawMessageStoreException on any failure (callers — the message accessor
 	 * — catch and degrade to "temporarily unavailable"). inline / remote are
 	 * resolved by the accessor, not here.
 	 */
@@ -278,7 +313,13 @@ class RawMessageStore implements StorageProfile {
 				throw new RawMessageStoreException('Could not allocate a temp file for a cloud raw read.');
 			}
 			try {
-				$cloud->get($remote_key, $tmp);
+				try {
+					CloudOffloadEngine::fetch($cloud, $remote_key, $tmp);
+				} catch (CloudStorageObjectMissing $e) {
+					if ($key === '' || !@copy(self::localPathForKey($key), $tmp)) {
+						throw $e;
+					}
+				}
 				$bytes = @file_get_contents($tmp);
 				if ($bytes === false) {
 					throw new RawMessageStoreException('Could not read the pulled cloud raw message.');
@@ -293,40 +334,140 @@ class RawMessageStore implements StorageProfile {
 	}
 
 	/**
-	 * Best-effort delete of the stored object (the message hard-delete hook),
-	 * for a descriptor (descriptorOf()). 'local' unlinks the file; 'cloud'
-	 * deletes the private object from the store the row names. inline and
-	 * remote are no-ops (no platform-owned object to reclaim). Cloud-delete
-	 * failures are logged as orphans — the row is removed regardless.
+	 * Remove the stored raw a descriptor (descriptorOf()) names, everywhere it
+	 * is: 'local' the file; 'cloud' the private object in the store the row
+	 * names, and the local copy that waits there for the backups. inline and
+	 * remote are no-ops (no platform-owned object to reclaim).
+	 *
+	 * Throws RawMessageStoreException when a copy may still be there, so a
+	 * caller that is about to forget where it was does not. A copy that is
+	 * already gone is a removal that worked.
 	 */
-	public static function delete(array $raw): void {
+	public static function remove(array $raw): void {
 		$driver = (string)($raw['driver'] ?? '');
 		$key = (string)($raw['key'] ?? '');
-		if ($driver === 'local') {
-			$local_path = self::localPathForKey($key);
-			if (is_file($local_path)) {
-				@unlink($local_path);
-			}
+		if ($driver !== 'local' && $driver !== 'cloud') {
 			return;
 		}
+		$local_path = $key !== '' ? self::localPathForKey($key) : '';
+		foreach ($local_path !== '' ? (glob($local_path . '.*.part') ?: []) : [] as $part) {
+			@unlink($part);   // of a write() that was stopped
+		}
+		$left = $local_path !== '' && !@unlink($local_path)
+			&& ($driver === 'local' ? !self::localCopyGone($local_path) : is_file($local_path));
 		if ($driver === 'cloud') {
-			$target_id = (int)($raw['target_id'] ?? 0);
 			$remote_key = (string)($raw['remote_key'] ?? '');
-			$cloud = CloudStorageDriverFactory::forTarget($target_id);
+			$cloud = CloudStorageDriverFactory::forTarget((int)($raw['target_id'] ?? 0));
 			if (!$cloud || $remote_key === '') {
-				error_log('CLOUD_STORAGE_ORPHAN: table=' . self::TABLE . ' target=' . $target_id
-					. ' keys=' . ($remote_key !== '' ? $remote_key : $key) . ' (no driver for its file store at delete)');
-				return;
+				throw new RawMessageStoreException('no driver for its file store at delete');
 			}
 			try {
 				$cloud->delete($remote_key);
 			} catch (Exception $e) {
-				error_log('CLOUD_STORAGE_ORPHAN: table=' . self::TABLE . ' target=' . $target_id
-					. ' keys=' . $remote_key . ' (' . $e->getMessage() . ')');
+				throw new RawMessageStoreException($e->getMessage(), 0, $e);
 			}
+		}
+		if ($left) {
+			throw new RawMessageStoreException('the file ' . $local_path . ' could not be removed');
+		}
+	}
+
+	/**
+	 * Best-effort remove() (the message hard-delete hook): a copy that would
+	 * not go is logged as an orphan — the row is removed regardless.
+	 */
+	public static function delete(array $raw): void {
+		try {
+			self::remove($raw);
+		} catch (RawMessageStoreException $e) {
+			error_log('CLOUD_STORAGE_ORPHAN: table=' . self::TABLE . ' target=' . (int)($raw['target_id'] ?? 0)
+				. ' keys=' . ((string)($raw['remote_key'] ?? '') ?: (string)($raw['key'] ?? '')) . ' (' . $e->getMessage() . ')');
+		}
+	}
+
+	/**
+	 * Delete the object a row named in the file store before it was given
+	 * another copy (columnsFor()); $raw is its descriptor from then. Best effort,
+	 * as delete() is. Under the offload's lock on the row, and only while the row
+	 * does not name that object: the next offload may put the new copy there.
+	 */
+	public static function removeOffloaded(int $message_id, array $raw): void {
+		if ((string)($raw['driver'] ?? '') !== 'cloud') {
 			return;
 		}
-		// inline / remote — nothing platform-owned to delete.
+		$lock = [CloudOffloadEngine::lockSpace(self::TABLE), $message_id];
+		$dblink = DbConnector::get_instance()->get_db_link();
+		$q = $dblink->prepare('SELECT CASE WHEN pg_try_advisory_lock(?, ?) THEN 1 ELSE 0 END');
+		$q->execute($lock);
+		if (!(int)$q->fetchColumn()) {
+			// An offload or a backup holds the row: an offload writes over it, or it stays, and is logged.
+			error_log('CLOUD_STORAGE_ORPHAN: table=' . self::TABLE . ' target=' . (int)$raw['target_id'] . ' keys=' . $raw['remote_key'] . ' (the row is locked)');
+			return;
+		}
+		try {
+			$row = (new self())->_row($message_id);
+			if (!$row || (string)$row['iem_raw_remote_key'] !== (string)$raw['remote_key']
+					|| (int)$row['iem_raw_bkt_backup_target_id'] !== (int)$raw['target_id']) {
+				self::delete(['key' => ''] + $raw);
+			}
+		} finally {
+			$dblink->prepare('SELECT pg_advisory_unlock(?, ?)')->execute($lock);
+		}
+	}
+
+	/**
+	 * Is the stored raw a descriptor names certainly gone? False whenever it is
+	 * there, or may only be out of reach: the caller is about to give up on it,
+	 * and a wrong yes would lose the pointer to a message in the clear.
+	 */
+	public static function isGone(array $raw): bool {
+		$driver = (string)($raw['driver'] ?? '');
+		$key = (string)($raw['key'] ?? '');
+		if ($key === '') {
+			return false;
+		}
+		if ($driver === 'local') {
+			return self::localCopyGone(self::localPathForKey($key));
+		}
+		$remote_key = (string)($raw['remote_key'] ?? '');
+		if ($driver !== 'cloud' || $remote_key === '' || is_file(self::localPathForKey($key))) {
+			return false;
+		}
+		$cloud = CloudStorageDriverFactory::forTarget((int)($raw['target_id'] ?? 0));
+		return $cloud !== null && self::cloudCopyGone($cloud, $remote_key);
+	}
+
+	/**
+	 * Is this file certainly gone? Yes only when its folder is there, can be
+	 * listed, and does not list it. A folder that is missing or refused may be
+	 * a disk that is not mounted.
+	 */
+	public static function localCopyGone(string $path): bool {
+		clearstatcache(true, $path);
+		$names = @scandir(dirname($path));
+		return is_array($names) && !in_array(basename($path), $names, true);
+	}
+
+	/**
+	 * Is this object certainly gone? Yes only when the store answers that there
+	 * is no such object and still answers for its bucket: a bucket that is gone
+	 * or was never this one says the same of every key.
+	 */
+	public static function cloudCopyGone(CloudStorageDriver $cloud, string $remote_key): bool {
+		$tmp = tempnam(sys_get_temp_dir(), 'iem_raw_');
+		if ($tmp === false) {
+			return false;
+		}
+		try {
+			$cloud->get_range($remote_key, $tmp, 0, 0);
+			return false;
+		} catch (CloudStorageObjectMissing $e) {
+			return !empty($cloud->ping()['ok']);
+		} catch (Throwable $e) {
+			return false;
+		} finally {
+			@unlink($tmp);
+		}
 	}
 
 	// =====================================================================
@@ -370,7 +511,8 @@ class RawMessageStore implements StorageProfile {
 		$dblink = DbConnector::get_instance()->get_db_link();
 		$q = $dblink->prepare(
 			'SELECT iem_inbound_email_message_id, iem_raw_storage_driver, iem_raw_storage_key,
-			        iem_raw_bkt_backup_target_id, iem_raw_remote_key
+			        iem_raw_bkt_backup_target_id, iem_raw_remote_key,
+			        iem_raw_sync_last_attempt, iem_raw_sealed, iem_size_bytes
 			   FROM ' . self::TABLE . ' WHERE iem_inbound_email_message_id = ?');
 		$q->execute([$id]);
 		$row = $q->fetch(PDO::FETCH_ASSOC);

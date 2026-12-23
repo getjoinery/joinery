@@ -30,8 +30,8 @@ FleetBackupPolicy::assume_task_state('on');
 /** A stand-in for a job row: is_due asks it when it was created and, for a retry, how it ended. */
 class FbsJob {
 	private $fields;
-	public function __construct($created, $status = 'completed', $completed = null) {
-		$this->fields = array('mjb_create_time' => $created, 'mjb_status' => $status, 'mjb_completed_time' => $completed);
+	public function __construct($created, $status = 'completed', $completed = null, $result = null) {
+		$this->fields = array('mjb_create_time' => $created, 'mjb_status' => $status, 'mjb_completed_time' => $completed, 'mjb_result' => $result);
 	}
 	public function get($field) { return $this->fields[$field] ?? null; }
 }
@@ -123,6 +123,54 @@ check(!FleetBackupPolicy::is_due($policy, 'alpha', $ran_today, $at(300), $ran_ye
 $failed_no_end = new FbsJob($at(1), 'failed', null);
 check(FleetBackupPolicy::is_due($policy, 'alpha', $failed_no_end, $at(62), $ran_yesterday),
 	'a failed run with no finish time counts from when it was made');
+
+// A run that found the machine busy with the site's own backup or a
+// verification never started, so it did not fill the slot. It is sent again,
+// spaced so that a long verification does not fill the job table.
+$was_busy = function ($from) use ($at) {
+	return new FbsJob($at($from), 'completed', $at($from + 1), json_encode(array('backup_status' => 'skipped', 'busy' => true)));
+};
+$not_set_up = new FbsJob($at(1), 'completed', $at(2), json_encode(array('backup_status' => 'skipped')));
+check(!FleetBackupPolicy::is_due($policy, 'alpha', $was_busy(1), $at(10), $ran_yesterday),
+	'a run whose machine was busy is not sent again at once');
+check(FleetBackupPolicy::is_due($policy, 'alpha', $was_busy(1), $at(32), $ran_yesterday)
+	&& FleetBackupPolicy::is_due($policy, 'alpha', $was_busy(1), $at(32), null),
+	'half an hour later it is, in the same slot');
+check(!FleetBackupPolicy::is_due($policy, 'alpha', $not_set_up, $at(300), $ran_yesterday),
+	'a run skipped for any other reason waits for the next slot');
+$sent = 0;
+$last = $was_busy(1);
+for ($m = 2; $m <= 1200; $m++) {
+	if (FleetBackupPolicy::is_due($policy, 'alpha', $last, $at($m), $ran_yesterday)) { $sent++; $last = $was_busy($m); $latest_try = $m; }
+}
+check($sent >= 20 && $sent <= 24 && $latest_try <= 720, 'behind a verification that never ends it is sent every half hour for half a day, then no more',
+	$sent . ' tries, the last ' . $latest_try . ' minutes after the slot');
+check(!FleetBackupPolicy::is_due($policy, 'alpha', $was_busy(200), $at(300), $ran_today),
+	'a run by hand that found the machine busy does not send a second backup on a night that has one');
+check(FleetBackupPolicy::is_due($policy, 'alpha', $was_busy(64), $at(100), $failed),
+	'the retry of a failed run is tried again when its machine was busy');
+check(FleetBackupPolicy::busy_text($policy, 'alpha', $was_busy(1), $at(10), $ran_yesterday)
+		=== 'another backup or a verification was running on its machine; tried again at ' . substr($at(32), 11, 5) . ' UTC',
+	'meanwhile a person is told it waits and when it is tried again', FleetBackupPolicy::busy_text($policy, 'alpha', $was_busy(1), $at(10), $ran_yesterday));
+check(FleetBackupPolicy::busy_text($policy, 'alpha', $was_busy(200), $at(210), $ran_today) === ''
+	&& FleetBackupPolicy::busy_text($policy, 'alpha', $not_set_up, $at(10)) === ''
+	&& FleetBackupPolicy::busy_text($policy, 'alpha', $was_busy(715), $at(730)) === ''
+	&& FleetBackupPolicy::busy_text(array_merge($policy, array('enabled' => false)), 'alpha', $was_busy(1), $at(10)) === '',
+	'and nothing when no backup waits');
+// A weekly node's machine found busy by a run made by hand, on another day
+// than its own, and a daily one whose next try would fall past midnight.
+$slot_day = (int)gmdate('w', strtotime($at(1) . ' UTC'));
+$on_day  = array_merge($policy, array('frequency' => 'weekly', 'day_of_week' => $slot_day));
+$off_day = array_merge($policy, array('frequency' => 'weekly', 'day_of_week' => ($slot_day + 1) % 7));
+check(FleetBackupPolicy::busy_text($on_day, 'alpha', $was_busy(1), $at(10)) === FleetBackupPolicy::busy_text($policy, 'alpha', $was_busy(1), $at(10))
+	&& FleetBackupPolicy::busy_text($on_day, 'alpha', $was_busy(1), $at(10)) !== '',
+	'a weekly node is told the same on its own day');
+check(!FleetBackupPolicy::is_due($off_day, 'alpha', $was_busy(1), $at(32)) && FleetBackupPolicy::busy_text($off_day, 'alpha', $was_busy(1), $at(10)) === '',
+	'and is promised no try on a day it makes none', FleetBackupPolicy::busy_text($off_day, 'alpha', $was_busy(1), $at(10)));
+$late = array_merge($policy, array('window_start' => '23:30', 'window_minutes' => 1));
+$late_busy = new FbsJob('2026-09-14 23:31:00', 'completed', '2026-09-14 23:32:00', json_encode(array('backup_status' => 'skipped', 'busy' => true)));
+check(FleetBackupPolicy::busy_text($late, 'alpha', $late_busy, '2026-09-14 23:40:00') === '',
+	'nor past midnight, where the next slot is waited for', FleetBackupPolicy::busy_text($late, 'alpha', $late_busy, '2026-09-14 23:40:00'));
 
 $weekly = array_merge($policy, array('frequency' => 'weekly', 'day_of_week' => 3));
 check((int)gmdate('w', strtotime($after . ' UTC')) !== 3
@@ -236,6 +284,19 @@ check($p['frequency'] === 'daily', 'daily is daily');
 check($p['window_start'] === FleetBackupPolicy::DEFAULTS['window_start'],
 	'an unparseable window start falls back to the shipped default', $p['window_start']);
 check($p['keep_days'] === 1, 'retention never normalizes to zero days', (string)$p['keep_days']);
+
+$shipped = array('window_minutes' => 120, 'keep_days' => 7, 'full_interval_days' => 7, 'verify_every_days' => 7);
+foreach (array('a cleared box' => '', 'a word' => 'weekly', 'a number with words' => '7 days', 'a number below zero' => '-1', 'a fraction' => '.5') as $what => $typed) {
+	$p = FleetBackupPolicy::from_form(array('policy_schedule' => 'daily', 'policy_window_minutes' => $typed, 'policy_keep_days' => $typed,
+		'policy_full_interval_days' => $typed, 'policy_verify_every_days' => $typed));
+	check(array_intersect_key($p, $shipped) == $shipped, $what . ' is the shipped number, never one day or never', json_encode($p));
+}
+$p = FleetBackupPolicy::for_node(new FbsNode(json_encode(array('keep_days' => '', 'verify_every_days' => 'weekly', 'full_interval_days' => 0))));
+check($p['keep_days'] === 7 && $p['verify_every_days'] === 7 && $p['full_interval_days'] === 0,
+	'a schedule already stored is read by the same rule, and a 0 someone chose stays 0', json_encode($p));
+$p = FleetBackupPolicy::for_node(new FbsNode(json_encode(array('keep_days' => '-1', 'verify_every_days' => -1, 'full_interval_days' => 0.5))));
+check($p['keep_days'] === 7 && $p['verify_every_days'] === 7 && $p['full_interval_days'] === 7,
+	'a stored number below zero or with a fraction is no number of days either, not never', json_encode($p));
 
 // ── Retention grouping ──────────────────────────────────────────────────────
 section('A chain is one restore point, kept or deleted whole');
@@ -389,6 +450,11 @@ check($h['is_problem'] && $h['kind'] === 'stopped' && strpos($h['label'], 'is pa
 $h = NodeMonitorHealth::fleet_backup_health($health_node(array('mgn_last_backup_outcome' => 'failed')), $policy);
 check(strpos($h['detail'], 'No recent backup of this node from here has worked') !== false && strpos($h['detail'], ' ago') === false,
 	'a failed last run is not given as a backup', $h['detail']);
+$h = NodeMonitorHealth::fleet_backup_health($health_node(array('mgn_backup_shelf_checked_time' => gmdate('Y-m-d H:i:s', $now - 600))), $policy);
+check(strpos($h['detail'], 'No recent backup of this node from here has worked') !== false && strpos($h['detail'], ' ago') === false,
+	'nor is a reported success that never reached storage', $h['detail']);
+$h = NodeMonitorHealth::fleet_backup_health($fresh, $policy);
+check(strpos($h['detail'], 'that worked was 2 hr ago') !== false, 'a success that landed is', $h['detail']);
 $h = NodeMonitorHealth::fleet_backup_health($health_node(array('mgn_last_backup_time' => null, 'mgn_last_backup_outcome' => null)), $policy);
 check(strpos($h['detail'], 'never been backed up from here') !== false, 'a node never backed up says so in the same verdict', $h['detail']);
 FleetBackupPolicy::assume_task_state('on');
@@ -414,6 +480,37 @@ $h = NodeMonitorHealth::fleet_backup_health($overdue(2 * 86400 + NodeMonitorHeal
 check($h['is_problem'] && $h['label'] === 'Backups have stopped' && $h['kind'] === 'stopped',
 	'past the time that run has to finish, backups have stopped', $h['label']);
 
+section('Backups that became possible again are waited for, not alarmed');
+
+$resumed = function (int $ago, array $extra) use ($now, $health_node) {
+	return $health_node(array_merge(array('mgn_backups_resumed_time' => gmdate('Y-m-d H:i:s', $now - $ago),
+		'mgn_last_backup_time' => gmdate('Y-m-d H:i:s', $now - 90 * 86400)), $extra));
+};
+$pruned = array('mgn_backup_shelf_checked_time' => gmdate('Y-m-d H:i:s', $now - 3600), 'mgn_backup_shelf_newest_time' => null);
+$h = NodeMonitorHealth::fleet_backup_health($resumed(600, $pruned), $daily);
+check(!$h['is_problem'] && $h['kind'] === 'ok' && strpos($h['detail'], 'The next run is scheduled for') !== false,
+	'a site back after its backups were pruned waits for its next run', $h['label'] . ' | ' . $h['detail']);
+$h = NodeMonitorHealth::fleet_backup_health($resumed(3 * 86400, array()), $daily);
+check($h['is_problem'] && $h['label'] === 'Backups have stopped', 'three days on with no run, it has stopped', $h['label']);
+$h = NodeMonitorHealth::fleet_backup_health($resumed(600, array('mgn_last_backup_outcome' => 'failed')), $daily);
+check($h['is_problem'] && $h['kind'] === 'failed', 'a last run that failed is still said', $h['label']);
+$h = NodeMonitorHealth::fleet_backup_health($resumed(86400, array_merge($pruned, array('mgn_last_backup_time' => gmdate('Y-m-d H:i:s', $now - 7200)))), $daily);
+check($h['is_problem'] && ($h['reason'] ?? '') === NodeMonitorHealth::NOT_LANDING, 'a run since then that never landed is still caught', $h['label']);
+$first = array('mgn_last_backup_time' => null, 'mgn_last_backup_outcome' => null, 'mgn_create_time' => gmdate('Y-m-d H:i:s', $now - 9 * 86400));
+$h = NodeMonitorHealth::fleet_backup_health($resumed(600, $first), $daily);
+check(!$h['is_problem'] && $h['label'] === 'No backup yet', 'a buyer who sets the recovery key on day nine waits for the first run', $h['label']);
+$h = NodeMonitorHealth::fleet_backup_health($resumed(3 * 86400, $first), $daily);
+check($h['is_problem'] && $h['label'] === 'Never backed up', 'and three days later it was never backed up', $h['label']);
+$weekly = array_merge($policy, array('frequency' => 'weekly', 'day_of_week' => 2));
+$h = NodeMonitorHealth::fleet_backup_health($resumed(3 * 86400, $first), $weekly);
+check(!$h['is_problem'] && strpos($h['detail'], 'scheduled for Tuesday at ') !== false, 'a weekly node waits for its day, which is named', $h['detail']);
+$h = NodeMonitorHealth::fleet_backup_health($health_node(array('mgn_create_time' => gmdate('Y-m-d H:i:s', $now - 3 * 86400)) + $first), $weekly);
+check(!$h['is_problem'], 'so does a new weekly node', $h['label']);
+$h = NodeMonitorHealth::fleet_backup_health($resumed(10 * 86400, array('mgn_create_time' => gmdate('Y-m-d H:i:s', $now - 30 * 86400)) + $first), $weekly);
+check($h['is_problem'] && $h['label'] === 'Never backed up', 'ten days on, it was never backed up', $h['label']);
+$h = NodeMonitorHealth::fleet_backup_health($resumed(600, array()), $weekly);
+check(strpos($h['detail'], 'The next run is scheduled for Tuesday at ') !== false, 'and the wait after a pause names it too', $h['detail']);
+
 section('A failing node is reported from its run history, not just its stamp');
 
 // Newest first, as backup_runs_from_here() returns them. Two refusals, a skip
@@ -434,12 +531,12 @@ check($sum['job_id'] === 40 && strpos($sum['reason'], 'Refused by the node') ===
 
 // What the node page calls the last success is never the failed run itself.
 $stamped = function (string $outcome) { return new FbsHealthNode(array('mgn_last_backup_time' => '2026-09-02 04:45:12', 'mgn_last_backup_outcome' => $outcome)); };
-check(NodeMonitorHealth::last_good_backup($stamped('failed'), array('kind' => 'failed'), $rows) === '2026-08-30 23:20:23', 'after a failed run, the last success is the good one before it');
-check(NodeMonitorHealth::last_good_backup($stamped('failed'), array('kind' => 'failed'), array_slice($rows, 0, 3)) === null, 'with only failures there is none to name');
+check(NodeMonitorHealth::last_good_backup($stamped('failed'), $rows) === '2026-08-30 23:20:23', 'after a failed run, the last success is the good one before it');
+check(NodeMonitorHealth::last_good_backup($stamped('failed'), array_slice($rows, 0, 3)) === null, 'with only failures there is none to name');
 $warned = array_merge(array(array('id' => 42, 'outcome' => 'warning', 'time' => '2026-09-02 04:45:12', 'message' => 'small')), array_slice($rows, 3));
-check(NodeMonitorHealth::last_good_backup($stamped('warning'), array('kind' => 'unverified'), $warned) === '2026-08-30 23:20:23', 'a suspiciously small run is not a success either');
-check(NodeMonitorHealth::last_good_backup($stamped('success'), array('kind' => 'stopped')) === '2026-09-02 04:45:12', 'a successful last run is the last success');
-check(NodeMonitorHealth::last_good_backup($stamped('success'), array('kind' => 'stopped', 'reason' => NodeMonitorHealth::NOT_LANDING)) === null, 'nothing is called a success when the storage shows nothing arrived');
+check(NodeMonitorHealth::last_good_backup($stamped('warning'), $warned) === '2026-08-30 23:20:23', 'a suspiciously small run is not a success either');
+check(NodeMonitorHealth::last_good_backup($stamped('success')) === '2026-09-02 04:45:12', 'a successful last run is the last success');
+check(NodeMonitorHealth::last_good_backup($health_node(array('mgn_backup_shelf_checked_time' => gmdate('Y-m-d H:i:s', $now - 600)))) === null, 'nothing is called a success when the storage shows nothing arrived');
 $sixty = array_fill(0, NodeMonitorHealth::RUNS_READ, array('id' => 7, 'outcome' => 'error', 'time' => '2026-09-01 04:45:00', 'message' => ''));
 $said = new ReflectionMethod('NodeMonitorHealth', 'failed_backup_detail');
 check(strpos($said->invoke(null, NodeMonitorHealth::backup_run_summary($sixty), 60), 'None of the last 60 runs worked.') !== false
@@ -562,7 +659,7 @@ check(!FleetBackupPolicy::is_verify_due($vpolicy, $vnode(array('mgn_backup_verif
 $vform = FleetBackupPolicy::from_form(array('policy_schedule' => 'daily', 'policy_verify_every_days' => '14'));
 check($vform['verify_every_days'] === 14, 'the policy editor\'s field is read', (string)$vform['verify_every_days']);
 $vform = FleetBackupPolicy::from_form(array('policy_schedule' => 'daily', 'policy_verify_every_days' => '-3'));
-check($vform['verify_every_days'] === 0, 'a negative interval normalizes to never');
+check($vform['verify_every_days'] === 7, 'a number below zero is nobody\'s choice of a number: the shipped 7 days, not never', (string)$vform['verify_every_days']);
 
 section('The card says whether a backup is verified restorable, in the page\'s words');
 

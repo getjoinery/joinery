@@ -16,21 +16,35 @@
  * Android package names), store_play_service_account_json (the service account's
  * JSON key), store_play_rtdn_audience (expected `aud` on RTDN push tokens).
  *
+ * @version 1.5.0 - an answer with no state, or one not known here, says nothing of the subscription; it was read as expired
+ * @version 1.4.0 - a refresh of a line whose purchase Google no longer knows ends it, once the day it was paid to is past
+ * @version 1.3.0 - a purchase Google no longer knows is told apart from a failure that may pass
+ *                (GooglePlayPurchaseGoneException); a refused request says Google's reason
+ * @version 1.2.0 - a refresh that finds the subscription over ends the member's tier (OrderItem::save_checked_state())
  * @version 1.1.0 - stored product info unserializes only Address and stdClass objects (v1_key_retirement C2)
  * @version 1.0.0
  */
 
-class GooglePlayHelperException extends Exception {}
+/** Its code is the HTTP status Google answered with, 0 when it answered none. */
+class GooglePlayHelperException extends Exception {
+	/** Google's word for why it refused ('applicationNotFound'), '' when it gave none. */
+	public string $reason = '';
+}
+
+/** Google does not know this purchase, or no longer does: asking again changes nothing. */
+class GooglePlayPurchaseGoneException extends GooglePlayHelperException {}
 
 class GooglePlayHelper {
 
 	const ANDROID_PUBLISHER = 'https://androidpublisher.googleapis.com/androidpublisher/v3';
 	const GOOGLE_JWKS_URL   = 'https://www.googleapis.com/oauth2/v3/certs';
 
-	// Test seams. Tests inject API results and their own JWKS; live code
-	// never sets these.
+	// Test seams. Tests inject API results, their own JWKS, and what Google
+	// answers over HTTP (fn($method, $url) giving array(status, body)); live
+	// code never sets these.
 	public static $api_response_override = null;
 	public static $jwks_override = null;
+	public static $http_override = null;
 
 	private static $cached_access_token = null;
 	private static $cached_access_token_expires = 0;
@@ -121,6 +135,13 @@ class GooglePlayHelper {
 
 	/**
 	 * The subscriptionsv2 purchase resource for a purchase token.
+	 *
+	 * @throws GooglePlayPurchaseGoneException Google says there is no such
+	 *         purchase: 410 (over for too long to be asked about), or a 404 of
+	 *         its own about the token. A 404 about the app is a package name or
+	 *         an access grant to put right, so it is a failure like any other.
+	 * @throws GooglePlayHelperException it could not be read, or the answer
+	 *         names no state, which says nothing of the subscription
 	 */
 	public static function getSubscriptionPurchase($package_name, $purchase_token) {
 		if (self::$api_response_override !== null) {
@@ -128,10 +149,23 @@ class GooglePlayHelper {
 		}
 		$url = self::ANDROID_PUBLISHER . '/applications/' . rawurlencode($package_name)
 			. '/purchases/subscriptionsv2/tokens/' . rawurlencode($purchase_token);
-		return self::httpRequest('GET', $url, null, array(
+		$headers = array(
 			'Authorization: Bearer ' . self::getAccessToken(),
 			'Accept: application/json',
-		));
+		);
+		try {
+			$purchase = self::httpRequest('GET', $url, null, $headers);
+		} catch (GooglePlayHelperException $e) {
+			if ($e->getCode() === 410 || ($e->getCode() === 404 && $e->reason !== '' && $e->reason !== 'applicationNotFound')) {
+				throw new GooglePlayPurchaseGoneException('Google no longer knows this purchase (HTTP ' . $e->getCode()
+					. ($e->reason !== '' ? ', ' . $e->reason : '') . ')', $e->getCode(), $e);
+			}
+			throw $e;
+		}
+		if (!is_string($purchase['subscriptionState'] ?? null) || $purchase['subscriptionState'] === '') {
+			throw new GooglePlayHelperException('Google answered about a purchase with no state');
+		}
+		return $purchase;
 	}
 
 	/**
@@ -155,6 +189,9 @@ class GooglePlayHelper {
 	 * Map a subscriptionsv2 subscriptionState to the odi_subscription_status
 	 * vocabulary shared with Stripe ('active', 'grace_period', 'past_due',
 	 * 'paused', 'expired').
+	 *
+	 * @throws GooglePlayHelperException $state is missing or not one of these:
+	 *         that is no state, and a line keeps the one it has
 	 */
 	public static function mapSubscriptionState($state) {
 		$map = array(
@@ -165,7 +202,11 @@ class GooglePlayHelper {
 			'SUBSCRIPTION_STATE_PAUSED'          => 'paused',
 			'SUBSCRIPTION_STATE_EXPIRED'         => 'expired',
 		);
-		return $map[$state] ?? 'expired';
+		if (!is_string($state) || !isset($map[$state])) {
+			throw new GooglePlayHelperException('Google gave no state known here for the subscription: '
+				. (is_string($state) && $state !== '' ? $state : 'none'));
+		}
+		return $map[$state];
 	}
 
 	/**
@@ -189,6 +230,16 @@ class GooglePlayHelper {
 	 * Refresh a store-billed order item's subscription fields from the Play
 	 * Developer API. Same role as
 	 * StripeHelper::update_subscription_in_order_item.
+	 *
+	 * Google forgets a purchase some time after it ends, and then no answer
+	 * says "expired" any more. A purchase it no longer knows is over when our
+	 * own record agrees: the day the line was last paid to is past. A line paid
+	 * to a later day, or with no such day on record, keeps its state: one odd
+	 * answer from Google takes nothing from a member who pays.
+	 *
+	 * @throws GooglePlayHelperException Google could not be asked, gave no state
+	 *         known here, or no longer knows a purchase our record does not call
+	 *         over; nothing is stored
 	 */
 	public static function update_subscription_in_order_item($order_item) {
 		$purchase_token = $order_item->get('odi_play_purchase_token');
@@ -198,7 +249,16 @@ class GooglePlayHelper {
 
 		$order = $order_item->get_order();
 		$package_name = self::packageNameForOrderItem($order_item);
-		$purchase = self::getSubscriptionPurchase($package_name, $purchase_token);
+		try {
+			$purchase = self::getSubscriptionPurchase($package_name, $purchase_token);
+		} catch (GooglePlayPurchaseGoneException $e) {
+			$paid_to = trim((string)$order_item->get('odi_subscription_period_end'));
+			if ($paid_to === '' || strtotime($paid_to . ' UTC') > time()) {
+				throw $e;
+			}
+			error_log('GooglePlayHelper: order item ' . $order_item->key . ' was paid to ' . $paid_to . ' and is over: ' . $e->getMessage());
+			$purchase = array('subscriptionState' => 'SUBSCRIPTION_STATE_EXPIRED');
+		}
 
 		$status = self::mapSubscriptionState($purchase['subscriptionState'] ?? '');
 		$order_item->set('odi_subscription_status', $status);
@@ -218,7 +278,7 @@ class GooglePlayHelper {
 
 		// Reconciliation: the row brought into line with what Google just said,
 		// often on a page view that checked the subscription lazily.
-		SystemBase::server_initiated_write(function () use ($order_item) { $order_item->save(); });
+		SystemBase::server_initiated_write(function () use ($order_item) { $order_item->save_checked_state(); });
 		return $order_item;
 	}
 
@@ -352,7 +412,32 @@ class GooglePlayHelper {
 		return rtrim(strtr(base64_encode($data), '+/', '-_'), '=');
 	}
 
+	/** Google's reason in the body of a refused request, '' when there is none. */
+	private static function refusalReason($body): string {
+		$error = json_decode((string)$body, true)['error'] ?? null;
+		$reason = is_array($error) ? ($error['errors'][0]['reason'] ?? $error['status'] ?? '') : '';
+		return is_string($reason) ? $reason : '';
+	}
+
 	private static function httpRequest($method, $url, $body, array $headers) {
+		list($status, $response) = self::$http_override !== null
+			? (self::$http_override)($method, $url) : self::fetch($method, $url, $body, $headers);
+		if ($status < 200 || $status >= 300) {
+			$reason = self::refusalReason($response);
+			$refused = new GooglePlayHelperException('Google API returned HTTP ' . $status
+				. ($reason !== '' ? ' (' . $reason . ')' : '') . ' for ' . strtok($url, '?'), (int)$status);
+			$refused->reason = $reason;
+			throw $refused;
+		}
+		$decoded = json_decode($response, true);
+		if ($response !== '' && !is_array($decoded)) {
+			throw new GooglePlayHelperException('Google API returned invalid JSON');
+		}
+		return is_array($decoded) ? $decoded : array();
+	}
+
+	/** Send one request; returns the HTTP status and the body. */
+	private static function fetch($method, $url, $body, array $headers): array {
 		$ch = curl_init($url);
 		curl_setopt_array($ch, array(
 			CURLOPT_RETURNTRANSFER => true,
@@ -370,14 +455,7 @@ class GooglePlayHelper {
 		if ($response === false) {
 			throw new GooglePlayHelperException('Google API request failed: ' . $curl_error);
 		}
-		if ($status < 200 || $status >= 300) {
-			throw new GooglePlayHelperException('Google API returned HTTP ' . $status . ' for ' . strtok($url, '?'));
-		}
-		$decoded = json_decode($response, true);
-		if ($response !== '' && !is_array($decoded)) {
-			throw new GooglePlayHelperException('Google API returned invalid JSON');
-		}
-		return is_array($decoded) ? $decoded : array();
+		return array($status, $response);
 	}
 }
 

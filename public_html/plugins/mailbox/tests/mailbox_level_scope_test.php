@@ -23,10 +23,12 @@
  *    the message rather than writing it in plaintext — and the decline is
  *    retryable, so callers hold the mail rather than bouncing it.
  *  - ImapFeedProvisioner find-or-create, for a new provider domain and for one
- *    this deployment already hosts.
+ *    this deployment already hosts; it raises no mailbox that holds mail in the clear.
+ *  - A raise takes subjects and senders' names out of the routing log, which is not sealed.
  *
  * Run: php tests/run.php db --filter=mailbox_level_scope
  *
+ * @version 1.3 - a mailbox holding unprotected mail is not raised at connect; a raise clears the routing log
  * @version 1.2 - post-quantum sealing: keys from generateKeypair() (X-Wing), v2 seal prefixes
  * @version 1.1 - fixtures carry the harnesstest label so a killed run's leftovers reclaim at the next db boot
  * @version 1.0
@@ -337,6 +339,36 @@ try {
 	check(intval($again->get('iia_iea_inbound_email_alias_id')) === intval($made_alias->key),
 		'and the same mailbox');
 
+	// Asked for Private on a mailbox that already holds mail in the clear: left Standard, and said.
+	$plain_address = 'harnesstest_mlsp' . bin2hex(random_bytes(3)) . '@gmail.com';
+	$plain_account = ImapFeedProvisioner::provision('imap_gmail', $plain_address, array('reader_user_id' => $reader_id), null);
+	harness_register_row('iia_inbound_imap_accounts', 'iia_inbound_imap_account_id', intval($plain_account->key));
+	$plain_alias = new InboundEmailAlias(intval($plain_account->get('iia_iea_inbound_email_alias_id')), TRUE);
+	harness_register_row('iea_inbound_email_aliases', 'iea_inbound_email_alias_id', intval($plain_alias->key));
+	$held = $router->storeMessage($raw, $router->parseEmail($raw), $plain_alias, $made_domain, $plain_address,
+		array('dkim' => 'none', 'spf' => 'none', 'dmarc' => 'none', 'source' => 'none'), array('signal' => 'none', 'score' => null));
+	harness_register_model('InboundEmailMessage', intval($held['message']->key));
+	check(mailbox_protection_backlog_count(intval($made_domain->key), intval($plain_alias->key)) === 0
+		&& mailbox_protection_plain_count(intval($plain_alias->key)) === 1, 'its one message is in the clear, and at Standard is no backlog');
+	$notes = array();
+	$ask = array('reader_user_id' => $reader_id, 'security_level' => InboundEmailDomain::LEVEL_PRIVATE);
+	ImapFeedProvisioner::provision('imap_gmail', $plain_address, $ask, null, $notes);
+	$plain_alias->load();
+	check($plain_alias->security_level() === InboundEmailDomain::LEVEL_STANDARD && count($notes) === 1 && strpos($notes[0], 'stays Standard for now') !== false,
+		'a mailbox holding unprotected mail is not raised behind the ceremony\'s back, and the operator is told', json_encode($notes));
+	$held['message']->permanent_delete();
+	$log = InboundEmailLog::CreateEntry('"Ann Author" <ann@elsewhere.example>', $plain_address, 'Quarterly figures', '', InboundEmailLog::STATUS_STORED,
+		intval($plain_alias->key), null, intval($made_domain->key));
+	harness_register_model('InboundEmailLog', intval($log->key));
+	$notes = array();
+	ImapFeedProvisioner::provision('imap_gmail', $plain_address, $ask, null, $notes);
+	$plain_alias->load();
+	$log->load();
+	check($plain_alias->security_level() === InboundEmailDomain::LEVEL_PRIVATE && $notes === array(), 'with that mail gone it is raised', json_encode($notes));
+	check((string)$log->get('iel_subject') === '' && $log->get('iel_from_address') === 'ann@elsewhere.example',
+		'and the routing log keeps the address the mail came from, not the name or the subject',
+		$log->get('iel_from_address') . ' / ' . $log->get('iel_subject'));
+
 	// An address on a domain this deployment already HOSTS reuses that domain and
 	// keeps its level: that domain is an identity we hold, so it decides.
 	list($hosted_reader, $hosted_secret) = mls_vault_user('MlsHosted');
@@ -354,13 +386,50 @@ try {
 	check($hosted_alias->security_level() === InboundEmailDomain::LEVEL_PRIVATE,
 		'so it inherits Private');
 
+	// -----------------------------------------------------------------------
+	section('the routing log of a raised domain');
+
+	$log_domain = mls_domain(InboundEmailDomain::LEVEL_STANDARD);
+	$log_inherits = mls_alias($log_domain, 'loginherits');
+	$log_own = mls_alias($log_domain, 'logown', InboundEmailDomain::LEVEL_STANDARD);
+	$line = function (?InboundEmailAlias $alias, string $from, string $status = InboundEmailLog::STATUS_STORED) use ($log_domain): InboundEmailLog {
+		$log = InboundEmailLog::CreateEntry($from, 'x@y.example', 'Quarterly figures', '', $status,
+			$alias ? intval($alias->key) : null, null, intval($log_domain->key));
+		harness_register_model('InboundEmailLog', intval($log->key));
+		return $log;
+	};
+	$lines = array(
+		'in brackets' => array($line($log_inherits, '"Smith, Ann <x>" <ann@e.example>'), 'ann@e.example', ''),
+		'before a comment' => array($line($log_inherits, 'ann@e.example (Ann Smith)'), 'ann@e.example', ''),
+		'bare' => array($line($log_inherits, 'ann@e.example'), 'ann@e.example', ''),
+		'with no address' => array($line($log_inherits, 'Ann Smith'), '', ''),
+		'of no mailbox' => array($line(null, 'Ann <ann@e.example>', InboundEmailLog::STATUS_REJECTED), 'ann@e.example', ''),
+		'of a filed report' => array($line(null, 'Reports <noreply@e.example>', InboundEmailLog::STATUS_REPORT_FILED), 'Reports <noreply@e.example>', 'Quarterly figures'),
+		'of a mailbox left at Standard' => array($line($log_own, 'Ann <ann@e.example>'), 'Ann <ann@e.example>', 'Quarterly figures'),
+	);
+	$read = function () use ($lines): array {
+		$out = array();
+		foreach ($lines as $which => $l) { $l[0]->load(); $out[$which] = array((string)$l[0]->get('iel_from_address'), (string)$l[0]->get('iel_subject')); }
+		return $out;
+	};
+	$before = $read();
+	InboundEmailLog::clearSealedContent(intval($log_domain->key));
+	check($read() === $before, 'at Standard nothing is taken out');
+	(new MailboxDomainLevel($log_domain, $reader_id))->flip(InboundEmailDomain::LEVEL_PRIVATE);
+	$after = $read();
+	foreach ($lines as $which => $l) {
+		check($after[$which] === array($l[1], $l[2]), 'raised, a sender ' . $which . ' leaves "' . $l[1] . '" and ' . ($l[2] === '' ? 'no subject' : 'its subject'),
+			implode(' / ', $after[$which]));
+	}
+	check(InboundEmailLog::clearSealedContent(intval($log_domain->key)) === 0, 'a second pass finds nothing');
+
 	// Grants created by the provisioner are torn down with everything else.
-	harness_defer(function () use ($made_alias, $hosted_alias, $sealing, $doomed_alias, $holderless) {
+	harness_defer(function () use ($made_alias, $plain_alias, $hosted_alias, $sealing, $doomed_alias, $holderless) {
 		$db = DbConnector::get_instance()->get_db_link();
 		$stmt = $db->prepare('DELETE FROM ieg_inbound_email_mailbox_grants
 			WHERE ieg_iea_inbound_email_alias_id = ANY(?)');
 		$stmt->execute(array('{' . implode(',', array(
-			intval($made_alias->key), intval($hosted_alias->key),
+			intval($made_alias->key), intval($plain_alias->key), intval($hosted_alias->key),
 			intval($sealing->key), intval($doomed_alias->key), intval($holderless->key),
 		)) . '}'));
 	});

@@ -10,6 +10,7 @@
  * any to-do. The buttons call the transfer_operator API action. The code itself
  * is never shown here: only the customer's own signed-in page shows it.
  *
+ * @version 1.3 - the date column does not wrap: its class had no rule
  * @version 1.2 - the transfer buttons' script is assets/js/transfers.js
  * @version 1.1 - shown only where this site sells hosting (SmHosting)
  * @version 1.0
@@ -93,7 +94,7 @@ carry on as a Services subscription. Start a move from a site's node page, or he
 				<br><small class="text-muted"><?php echo htmlspecialchars($when($check['checked_time'] ?? '')); ?></small>
 				<?php if ((int)$check['blockers'] > 0): ?><br><small class="text-danger"><?php echo htmlspecialchars(InstanceTransfers::blocker_summary($check)); ?></small><?php endif; ?>
 				<?php else: ?>—<?php endif; ?></td>
-			<td class="text-nowrap">
+			<td class="svm-nowrap">
 				<?php if ($row->is_open() && $t['provision_id']): ?>
 					<button type="button" class="btn btn-sm btn-outline-secondary" data-transfer-do="check" data-provision="<?php echo $t['provision_id']; ?>">Re-check</button>
 				<?php endif; ?>

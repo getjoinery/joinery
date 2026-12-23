@@ -3,8 +3,8 @@
  * Sessionless passkey password-reset — step 2: verify
  * (specs/mailbox_security_levels.md § Password reset, Population 3).
  *
- * The security-critical authorizer. It verifies the passkey assertion (reusing
- * PasskeyService::verifyAuthentication), then:
+ * The security-critical authorizer. It verifies the passkey assertion and that
+ * the account may use it (PasskeyService::verifyAccount()), then:
  *
  *   - For an account with NO active vault (or a vault holder with no INDEPENDENT
  *     second factor): the passkey alone authorizes the reset — a no-vault passkey
@@ -16,12 +16,13 @@
  *     split forbids). So the response demands the second factor first; the
  *     browser runs it against /password-reset-2fa, then completes.
  *
- * verifyAuthentication() establishes a session as a side effect (its sign-in
- * contract). A reset must NOT leave a passkey-only login standing — least of all
- * for a vault holder, for whom sole passkey sign-in is disabled account-wide — so
- * that session is discarded here and replaced with a scoped, expiring reset
- * ticket in $_SESSION. Authorization always completes on /password-reset-2.
+ * No session is opened: a reset must NOT leave a passkey-only login standing —
+ * least of all for a vault holder, for whom sole passkey sign-in is disabled
+ * account-wide. What the browser's session held is dropped, and a second factor
+ * still owed leaves a scoped, expiring reset ticket in it. Authorization always
+ * completes on /password-reset-2.
  *
+ * @version 1.5 - no session is opened and thrown away; an account whose email is unconfirmed may still reset
  * @version 1.4 - the session id changes through SessionGuard::rotate()
  * @version 1.3 - the reset ticket names the passkey that was verified, from its own row, not the id the browser sent
  * @version 1.2 - open whether or not the site takes sign-ups (register_active gates registering only)
@@ -51,7 +52,7 @@ function password_reset_passkey_verify_logic(array $input): LogicResult {
 
 	try {
 		$service = new PasskeyService();
-		$user = $service->verifyAuthentication(json_encode($credential));
+		$user = $service->verifyAccount(json_encode($credential), false);
 	} catch (Exception $e) {
 		RequestLogger::log('password_reset', 'passkey_verify', false);
 		return LogicResult::error($e->getMessage());
@@ -59,7 +60,6 @@ function password_reset_passkey_verify_logic(array $input): LogicResult {
 
 	$uid = (int)$user->key;
 	if ($user->get('usr_password_recovery_disabled')) {
-		$_SESSION = array();
 		return LogicResult::error('Password recovery is turned off for this account. Please contact us.');
 	}
 
@@ -70,8 +70,8 @@ function password_reset_passkey_verify_logic(array $input): LogicResult {
 	$used_cred = $service->verifiedCredentialId();
 	$second    = PasswordResetAuthorizers::secondFactorRequirement($user, $used_cred);
 
-	// Discard the passkey-established login. A reset completes on /password-reset-2;
-	// for a vault holder a standing passkey-only session would itself be the hole.
+	// Whoever this browser was signed in as, the reset starts from an empty
+	// session with an id of its own.
 	$_SESSION = array();
 	SessionGuard::rotate();
 

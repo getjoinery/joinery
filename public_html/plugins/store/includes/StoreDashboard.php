@@ -12,6 +12,7 @@
  * subscriptions[{order_item_id,product_name,price,status}],
  * active_subscription_count — so the app contract is unchanged.
  *
+ * @version 2.1 - a running subscription's state is said in the buyer's words, never the payment provider's code
  * @version 2.0 - the providers are static methods of StoreDashboard, named in plugin.json; a subscription whose
  *   product row is gone shows as 'Subscription' and no longer stops the dashboard
  */
@@ -90,7 +91,8 @@ class StoreDashboard {
 			$items[] = new ProfileDashboardItem(
 				$data,
 				$product_name !== '' ? $product_name : 'Subscription',
-				$status === 'ending' ? 'Active until ' . $sub->get_local('odi_subscription_cancelled_time') : ucfirst($status),
+				$status === 'ending' ? 'Active until ' . $sub->get_local('odi_subscription_cancelled_time')
+					: ($ends !== '' ? 'Cancelled' : $sub->subscription_state_words()),
 				$symbol . number_format((float)$sub->get('odi_price'), 2, '.', ','),
 				$status === 'cancelled' ? 'Cancelled' : ($status === 'ending' ? 'Cancelled' : null),
 				StoreAddress::get('account', 'subscriptions')

@@ -40,6 +40,19 @@ class Url extends SystemBase {
 	    'url_create_time' => array('type'=>'timestamp(6)', 'default'=>'now()'),
 	    'url_delete_time' => array('type'=>'timestamp(6)'),
 	);
+
+	/**
+	 * A typed redirect destination, kept as typed (the other site's paths may
+	 * be case-sensitive): a full http(s) address, or a page on this site,
+	 * which gets its leading slash when it was left out.
+	 */
+	public static function clean_destination($typed): string {
+		$destination = trim((string)$typed);
+		if (preg_match('~^(/|https?://)~i', $destination)) {
+			return $destination;
+		}
+		return '/' . $destination;
+	}
 }
 
 class MultiUrl extends SystemMultiBase {

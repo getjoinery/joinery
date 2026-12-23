@@ -21,6 +21,86 @@ class LibraryFunctions {
 		return ($_SERVER['REQUEST_METHOD'] ?? '') === 'POST';
 	}
 
+	/**
+	 * A stored or typed whole number of days, hours or the like: a string of
+	 * digits, at least $min. Anything else ("", "-1", ".5", "3 months") is
+	 * nobody's choice of a number and is the shipped one, never the 0 or the 3
+	 * a cast makes of it.
+	 */
+	public static function whole_number($raw, int $shipped, int $min = 0): int {
+		$raw = trim((string)$raw);
+		return ctype_digit($raw) && (int)$raw >= $min ? (int)$raw : $shipped;
+	}
+
+	/**
+	 * Put $bytes at $path in one step, with the permissions $mode: written and
+	 * synced beside it, then moved there. A stop at any point leaves what was
+	 * there or the new bytes, whole; once this has returned true they are the new
+	 * ones, after a power cut too (the folder is synced as well, where the disk
+	 * allows it). A link at $path is replaced, not followed.
+	 */
+	public static function write_whole(string $path, string $bytes, int $mode): bool {
+		return self::place_whole($path, $mode, function ($out) use ($bytes) {
+			return @fwrite($out, $bytes) === strlen($bytes);
+		});
+	}
+
+	/** write_whole() with the bytes of the file at $src, which stays where it is. */
+	public static function copy_whole(string $src, string $path, int $mode): bool {
+		return self::place_whole($path, $mode, function ($out) use ($src) {
+			$in = @fopen($src, 'rb');
+			if (!$in) { return false; }
+			$copied = stream_copy_to_stream($in, $out);
+			$length = fstat($in)['size'];
+			fclose($in);
+			return $copied === $length;
+		});
+	}
+
+	/** write_whole() by moving the file at $src there, from another disk too. It is gone afterwards; on failure it stays. */
+	public static function move_whole(string $src, string $path, int $mode): bool {
+		// rename() between two disks copies onto the target, where a stop leaves a cut-off file.
+		$stat = @stat($src);
+		if ($stat && $stat['dev'] === (@stat(dirname($path))['dev'] ?? null)) {
+			if (@chmod($src, $mode) && self::sync_to_disk($src) && @rename($src, $path)) {
+				self::sync_to_disk(dirname($path));
+				return true;
+			}
+			@chmod($src, $stat['mode'] & 07777);
+		}
+		if (!self::copy_whole($src, $path, $mode)) {
+			return false;
+		}
+		@unlink($src);
+		return true;
+	}
+
+	/** @param callable $fill writes the bytes to the open file it is given; false when they are not all there */
+	private static function place_whole(string $path, int $mode, callable $fill): bool {
+		$part = $path . '.' . bin2hex(random_bytes(4)) . '.part';
+		$out = @fopen($part, 'xb');
+		if (!$out) {
+			return false;
+		}
+		$whole = @chmod($part, $mode) && $fill($out) && fflush($out) && fsync($out);
+		fclose($out);
+		if ($whole && @rename($part, $path)) {
+			self::sync_to_disk(dirname($path));
+			return true;
+		}
+		@unlink($part);
+		return false;
+	}
+
+	/** Have the disk hold what was written to a file, or moved into a folder, before this returns. */
+	private static function sync_to_disk(string $path): bool {
+		$h = @fopen($path, 'r');
+		if (!$h) { return false; }
+		$synced = @fsync($h);
+		fclose($h);
+		return $synced;
+	}
+
 	/** A byte count people read: '193 bytes', '24 KB', '2.4 MB', '1.2 GB', '3.5 TB'. */
 	public static function format_bytes($bytes): string {
 		$bytes = max(0, (int)$bytes);
@@ -723,22 +803,77 @@ class LibraryFunctions {
 		return $string;
 	}
 
-	static function htmlToText($temphtml) {
+	/**
+	 * The plain-text version of an HTML mail: what a reader of the text part
+	 * sees. A link keeps its address, or there is nothing to follow; one whose
+	 * words are its address is not written twice, and one around a picture goes
+	 * by the picture's description.
+	 */
+	static function htmlToText($html): string {
+		$steps = array(
+			'~<!--.*?-->~s' => '',
+			'~<(style|script|head)\b[^>]*>.*?</\1\s*>~is' => '',
+			'~\s*\R\s*~' => ' ',   // a line break in the source is a space
+			'~<br\b[^>]*>\s*~i' => "\n",
+			'~</(p|h[1-6])\s*>\s*~i' => "\n\n",
+			'~</(div|tr|li|table|ul|ol)\s*>\s*~i' => "\n",
+			'~</t[dh]\s*>~i' => ' ',
+			// Where a block opens. It ends the line only when words stand before it.
+			'~<(p|h[1-6]|div|tr|li|table|ul|ol)\b[^>]*>~i' => "\x01",
+		);
+		$text = (string)$html;
+		foreach ($steps as $pattern => $with) {
+			$text = preg_replace($pattern, $with, $text) ?? $text;
+		}
+		$text = preg_replace_callback('~<a\b[^>]*?\shref\s*=\s*(["\'])(https?://.*?)\1[^>]*>(.*?)</a\s*>~is', function ($m) {
+			$words = trim(strip_tags($m[3]), " \n\r\t\x01");
+			if ($words === '' && preg_match('~<img\b[^>]*~i', $m[3], $img)) {
+				$words = preg_match('~\salt\s*=\s*(["\'])(.*?)\1~is', $img[0], $alt) ? trim(strip_tags($alt[2])) : '';
+				if ($words === '') { return $m[2]; }
+			}
+			return $words === '' || preg_match('~^https?://~i', $words) ? $words : $words . ' (' . $m[2] . ')';
+		}, $text) ?? $text;
+		$text = html_entity_decode(strip_tags($text), ENT_QUOTES | ENT_HTML5, 'UTF-8');
+		$text = str_replace("\u{00A0}", ' ', $text);
+		$text = preg_replace(array('~(?<=[^\s\x01])[ \t]*\x01[ \t\x01]*~', '~[ \t]*\x01~', '~[ \t]+~', '~ ?\n ?~', '~\n{3,}~'),
+			array("\n", '', ' ', "\n", "\n\n"), $text) ?? $text;
+		return trim($text);
+	}
 
-		$tempplain = $temphtml;
-		$search = "/<style>.*<\/style>/smU";
-		$tempplain = preg_replace($search, "", $tempplain);
-		$tempplain = str_replace("<br>", "\n", "$tempplain");
-		$tempplain = str_replace("<br />", "\n", "$tempplain");
-		$tempplain = str_replace("</p>", "\n", "$tempplain");
-		$tempplain = str_replace("<BR>", "\n", "$tempplain");
-		$tempplain = str_replace("<BR />", "\n", "$tempplain");
-		$tempplain = str_replace("</P>", "\n", "$tempplain");
-		$tempplain = str_replace("&nbsp;", " ", "$tempplain");
-		$tempplain = strip_tags($tempplain);
+	/**
+	 * The current name of a time zone that something outside the site named (a
+	 * browser, a calendar file, an app, a model), or '' for one nobody knows.
+	 * Browsers report old names (Chrome says Asia/Calcutta for all of India)
+	 * and Outlook writes Windows ones (India Standard Time); PHP knows neither,
+	 * and converting a time with one throws. A name is matched whatever its
+	 * letter case. An offset (+05:00) is not a name.
+	 */
+	static function time_zone_name($name): string {
+		static $known = null;
+		if ($known === null) {
+			$known = array();
+			foreach (DateTimeZone::listIdentifiers(DateTimeZone::ALL_WITH_BC) as $zone) {
+				$known[strtolower($zone)] = $zone;
+			}
+		}
+		$name = is_string($name) ? trim($name) : '';
+		if ($name === '' || strlen($name) > 64) {
+			return '';
+		}
+		if (isset($known[strtolower($name)])) {
+			return $known[strtolower($name)];
+		}
+		$current = IntlTimeZone::getIanaID(IntlTimeZone::getIDForWindowsID($name) ?: $name);
+		return $current ? ($known[strtolower($current)] ?? '') : '';
+	}
 
-		return($tempplain);
-
+	/**
+	 * A stored time zone name as PHP's object, an old name included: an account
+	 * or an event keeps the name it was saved with, and a zone is renamed now
+	 * and then (Europe/Kiev is Europe/Kyiv). Throws for one nobody knows.
+	 */
+	static function time_zone($name): DateTimeZone {
+		return new DateTimeZone(self::time_zone_name($name) ?: (string)$name);
 	}
 
 	//CONVERT TIME FROM ONE TIMEZONE TO ANOTHER
@@ -756,14 +891,14 @@ class LibraryFunctions {
 			$dt = clone $starttime; // Clone to avoid modifying the original
 			// If the DateTime object has a timezone, only update if it's different
 			if ($dt->getTimezone()->getName() !== $fromtz) {
-				$dt->setTimezone(new DateTimeZone($fromtz));
+				$dt->setTimezone(self::time_zone($fromtz));
 			}
 		} else {
 			// String input - create new DateTime object
-			$dt = new DateTime($starttime, new DateTimeZone($fromtz));
+			$dt = new DateTime($starttime, self::time_zone($fromtz));
 		}
 
-		$dt->setTimezone(new DateTimeZone($totz));
+		$dt->setTimezone(self::time_zone($totz));
 
 		return $dt->format($format) ;
 	}
@@ -1322,45 +1457,6 @@ class LibraryFunctions {
 				}
 			}
 		}
-	}
-
-	/**
-	 * Check if a directory can be deleted (all files/subdirs are writable)
-	 * Used for pre-flight checks before permanent deletion operations.
-	 * @param string $dir Directory path
-	 * @return array ['can_delete' => bool, 'errors' => array of problem paths]
-	 */
-	public static function check_directory_deletable($dir) {
-		$result = array('can_delete' => true, 'errors' => array());
-
-		if (!is_dir($dir)) {
-			return $result; // Doesn't exist = can "delete"
-		}
-
-		if (!is_writable($dir)) {
-			$result['can_delete'] = false;
-			$result['errors'][] = $dir;
-			return $result;
-		}
-
-		$files = array_diff(scandir($dir), array('.', '..'));
-		foreach ($files as $file) {
-			$path = $dir . '/' . $file;
-			if (is_dir($path)) {
-				$sub_result = self::check_directory_deletable($path);
-				if (!$sub_result['can_delete']) {
-					$result['can_delete'] = false;
-					$result['errors'] = array_merge($result['errors'], $sub_result['errors']);
-				}
-			} else {
-				if (!is_writable($path)) {
-					$result['can_delete'] = false;
-					$result['errors'][] = $path;
-				}
-			}
-		}
-
-		return $result;
 	}
 
 	/**

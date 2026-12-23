@@ -53,11 +53,16 @@ member handed a return goes straight to it. Pinned by
 
 **Email activation gates every session-opening path.** When
 `activation_required_login` is on, an unactivated account with an email is refused a session
-by web sign-in (`login_logic`) and by API login (`ApiAuth::attemptLogin`, the
-door the native apps use) alike — same setting, same gate. Each refusal
-re-sends the activation email, and the refusal is only issued after the
-password verifies, so it discloses nothing about account existence. Pinned by
-`tests/account_security/login_test.php` (web) and
+by web sign-in with a password (`login_logic`) or a passkey
+(`PasskeyService::verifyAuthentication()`) and by the apps' sign-in with either
+(`ApiAuth::attemptLogin()`, `attemptPasskeyLogin()`) alike — same setting, same
+gate, and all but the password form ask it in one place with the other account
+checks (`ApiAuth::accountRefusal()`: a disabled account, a machine account, the
+allowed addresses). Each refusal re-sends the activation email, and is only
+issued after the password or the passkey verifies, so it discloses nothing about
+account existence. A password reset opens no session, so it is not held. Pinned
+by `tests/account_security/login_test.php` (web),
+`tests/account_security/passkey_ceremony_test.php` (the website's passkey) and
 `tests/functional/api/session_keys_test.php` (API).
 
 **A disabled or deleted account acts nowhere.** Web sign-in, remember-me and
@@ -672,8 +677,13 @@ link (and the code every other reset path hands to `/password-reset-2`) is an
 `Activation::PASSWORD_RESET` code; the signup verification link is an
 `Activation::EMAIL_VERIFY` code. `/password-reset-2` takes only the first and
 the verify page only the second, so a 30-day signup link never sets a password
-and a reset link opens nothing on the verify page. A completed reset still
-verifies the address it was mailed to.
+and a reset link opens nothing on the verify page. A completed reset also
+confirms the account's email when the code carries that address, which only two
+do: the one in the mail sent to it, and the one a
+[DNS account recovery](#dns-account-recovery) issues, since whoever controls the
+domain's DNS controls where its mail goes. The copy sent to the recovery address
+has a code of its own, and a passkey or authenticator reset names no address:
+each sets the password and leaves an unconfirmed email unconfirmed.
 
 **A code is spent once, everywhere.** An activation or reset code is a bearer
 token: for as long as it resolves, it *is* the account. Consuming one
@@ -686,6 +696,15 @@ with no password set is signed in and sent to `/password-set`. A resolver that h
 would make an already-used activation email a live credential until its expiry.
 Codes are never invalidated merely by being *read*, so re-clicking a link that
 was never completed still works.
+
+**A new password or address ends the links mailed before it.** Every open
+email-change and password-reset code of the account ends when its password or
+its email changes, whoever makes the change (`User::save()` calls
+`Activation::endAccountLinks()`; the silent rehash at sign-in is not a change).
+Asking for another email change ends the link of the one before. A new email
+also ends a signup link mailed to the old one, which would confirm an address it
+never reached, and a recovery address changed or removed ends every open reset,
+one of which may have gone there.
 
 **Reset authorizers.** "Forgot password" offers whichever the account holds,
 each routed through the one completion path
@@ -708,9 +727,11 @@ consumed by `password_reset_2_logic`, never anything vault-scoped):
 - **TOTP alone** — for accounts **without** a vault only
   (`password_reset_totp_logic`); a vault holder is refused and steered to the
   passkey path *before* any code is verified, so a denied reset never burns a
-  backup code. Rate-limited.
+  backup code. Ten wrong codes a day are taken for an account and for a typed
+  name ([Sign-in limits](#sign-in-limits)).
 - **External recovery address** — an out-of-band inbox the reset link is also
-  sent to (`usr_recovery_email`, verified via `recovery_verify_logic`;
+  sent to (`usr_recovery_email`, confirmed by the button the mailed link
+  opens, `recovery_verify_logic`; opening the link confirms nothing;
   set/removed under step-up in `security_logic`). **Vault recovery codes are
   never account-reset authorizers** — they answer "give me my data", never "log
   me in", and are only consumed by `vault_unlock_recovery_logic`.
@@ -1073,6 +1094,20 @@ account's count; passkey sign-in keeps its own count and still works.
 Every other limit that guards an account — second factor, step-up, password
 reset, sign-up, passkey sign-in, vault unlock, recovery checks, device-link
 codes — counts by network too (`RequestLogger::check_attempt_limit`).
+
+**Wrong authenticator and backup codes count for the account too.** A 6-digit
+code has a million values and a window of three is accepted at a time, so a
+count by network alone leaves an account open to a caller with many networks.
+Every page that takes such a code (`/verify-totp`, the app sign-in,
+`/verify-stepup`, turning the app off on the Security page,
+`/password-reset-2fa`, `/profile/test-authenticator`, `/password-reset-totp`)
+checks it through one class, `SecondFactorCode`, whose table holds each door's
+limits. Ten wrong codes in fifteen minutes refuse the next for that account,
+from any network and before it is tried. `/password-reset-totp` asks no password
+first, so its count is ten in a day, for the account and for the name typed,
+whether or not an account has that name; the mailed reset and the passkey reset
+stay open meanwhile. A page that takes a code never calls
+`User::verify_totp()` or `User::verify_backup_code()` itself.
 
 ### Allowed sign-in addresses
 

@@ -14,6 +14,7 @@
  * flag clears and the cursor resets.
  *
  * @see specs/implemented/inbound_email_filters.md
+ * @version 1.2 - received mail only: a draft or a sent message is never changed by a rule
  * @version 1.1 - the batch's end writes only the walk's two columns, never the whole rule
  * @version 1.0
  */
@@ -52,9 +53,11 @@ class ApplyInboundEmailFilters implements ScheduledTaskInterface {
 			$domainId = intval($filter->get('ief_ied_inbound_email_domain_id'));
 
 			// Locally-received only: reference-backed (IMAP-sourced) rows have a
-			// non-null account id and are out of scope. Scope to the alias, or to the
-			// whole domain for a domain-wide filter.
+			// non-null account id and are out of scope, and so is what was written
+			// here (a draft, a sent message). Scope to the alias, or to the whole
+			// domain for a domain-wide filter.
 			$where = array(
+				"iem_direction = 'inbound'",
 				'iem_iia_inbound_imap_account_id IS NULL',
 				'iem_delete_time IS NULL',
 				'iem_inbound_email_message_id > ?',

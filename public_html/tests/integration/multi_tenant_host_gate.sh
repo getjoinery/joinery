@@ -97,7 +97,7 @@ cat > "$T/bin/nft" <<'STUB'
 echo "nft $*" >> "$STUB_T/calls"
 [ "$1" = "-c" ] && { cat > /dev/null; exit "${STUB_NFT_CHECK_RC:-0}"; }
 [ "$1" = "list" ] && exit "${STUB_NFT_LIST_RC:-0}"
-cat > /dev/null
+cat > /dev/null; exit "${STUB_NFT_LOAD_RC:-0}"
 STUB
 cat > "$T/bin/systemctl" <<'STUB'
 #!/bin/bash
@@ -169,7 +169,8 @@ has "updates: run every night" "$REB" '^APT::Periodic::Unattended-Upgrade "1";$'
 has "updates: lists refreshed" "$REB" '^APT::Periodic::Update-Package-Lists "1";$'
 has "reboot: on" "$REB" '^Unattended-Upgrade::Automatic-Reboot "true";$'
 has "reboot: even with someone logged in" "$REB" '^Unattended-Upgrade::Automatic-Reboot-WithUsers "true";$'
-has "reboot: as soon as the update needs it" "$REB" '^Unattended-Upgrade::Automatic-Reboot-Time "now";$'
+REBT="$(printf '%s\n' "$REB" | sed -n 's/^Unattended-Upgrade::Automatic-Reboot-Time "\([0-9][0-9]\):\([0-9][0-9]\)";$/\1 \2/p' | awk '{print $1*60+$2}')"
+chk "reboot: at a time, never now: a fix the hourly check installs by day waits for it (dk1, 2026-12-22)" "${REBT:-none}" "390"
 chk "the drop-in sorts after Ubuntu's 50unattended-upgrades" \
     "$(printf '%s\n' 50unattended-upgrades 52joinery-multi-tenant-reboot | sort | tail -1)" "52joinery-multi-tenant-reboot"
 TIM="$(cat "$T/root/etc/systemd/system/apt-daily-upgrade.timer.d/joinery-multi-tenant.conf" 2>/dev/null)"
@@ -180,6 +181,66 @@ spread=$(printf '%s\n' "$TIM" | sed -n 's/^RandomizedDelaySec=\([0-9]*\)m$/\1/p'
 has "timer: a missed night is not made up at boot" "$TIM" '^Persistent=false$'
 chk "the window opens after the backup window ends (05:00 UTC)" "$([ "${start:-0}" -ge 300 ] && echo yes)" "yes"
 chk "and closes before the next one opens (03:00 UTC)" "$([ $(( ${start:-0} + ${spread:-1440} )) -le 1620 ] && echo yes)" "yes"
+
+chk "the reboot comes after the last minute the nightly run may start, the same night" \
+    "$([ $(( ${start:-0} + ${spread:-1440} )) -lt "${REBT:-0}" ] && echo yes)" "yes"
+
+echo "=== refresh: a host an earlier release installed ==="
+RC="$T/root/etc/apt/apt.conf.d/52joinery-multi-tenant-reboot"; TD="$T/root/etc/systemd/system/apt-daily-upgrade.timer.d/joinery-multi-tenant.conf"
+cp "$RC" "$T/rc.want"; cp "$TD" "$T/td.want"
+LISTS="nft list table inet joinery_site_walls|nft list table bridge joinery_site_walls|"
+sed -i 's/Automatic-Reboot-Time ".*"/Automatic-Reboot-Time "now"/' "$RC"; : > "$T/calls"
+out="$(bash "$MTH" refresh 2>&1)"; rc=$?
+chk "a reboot set to now becomes this release's, and nothing is restarted" \
+    "$rc|$(cmp -s "$RC" "$T/rc.want" && echo same)|$(calls)|$out" "0|same|$LISTS|update settings: the reboot after an update written again"
+: > "$T/calls"
+out="$(bash "$MTH" refresh 2>&1)"; rc=$?
+chk "again: nothing differs, nothing said" "$rc|$out|$(calls)" "0||$LISTS"
+: > "$T/calls"
+sed -i 's/05:30/04:00/' "$TD"
+bash "$MTH" refresh > /dev/null 2>&1; rc=$?
+chk "another time for the nightly run: written again, and the timer takes it" \
+    "$rc|$(cmp -s "$TD" "$T/td.want" && echo same)|$(calls)" "0|same|systemctl daemon-reload|systemctl restart apt-daily-upgrade.timer|$LISTS"
+echo "=== refresh: walls an earlier release installed ==="
+CP="$T/root/usr/local/sbin/joinery-site-walls"; HK="$T/root/etc/containers/oci/hooks.d/joinery-site-walls.json"
+older() { grep -v 'podman0" jump' "$MTH" > "$CP"; chmod 755 "$CP"; : > "$T/calls"; }
+older; rm -f "$HK"
+out="$(bash "$MTH" refresh 2>&1)"; rc=$?
+chk "a ruleset without a bridge this release walls: checked, loaded, then the copy written, no unit restarted" \
+    "$rc|$(cmp -s "$CP" "$MTH" && echo same)|$(stat -c %a "$CP")|$(calls)" "0|same|755|nft -c -f -|nft -f -|systemctl daemon-reload|"
+chk "  the hook an older release did not have is there, and no half-written file is left" \
+    "$(grep -c createRuntime "$HK")|$(find "$T/root" -name '*.joinery-new' | wc -l)" "1|0"
+older; cp "$CP" "$T/cp.old"
+out="$(STUB_NFT_CHECK_RC=1 bash "$MTH" refresh 2>&1)"; rc=$?
+chk "a ruleset nft refuses: exit 1, nothing loaded, the older copy kept" \
+    "$rc|$(cmp -s "$CP" "$T/cp.old" && echo kept)|$(calls)|$(grep -c 'the ones in place stay' <<< "$out")" "1|kept|nft -c -f -||1"
+older
+out="$(STUB_NFT_LOAD_RC=1 bash "$MTH" refresh 2>&1)"; rc=$?
+chk "a load that fails: exit 1, the older copy kept" "$rc|$(cmp -s "$CP" "$T/cp.old" && echo kept)" "1|kept"
+{ cat "$MTH"; echo "# another comment"; } > "$CP"; chmod 755 "$CP"; : > "$T/calls"
+bash "$MTH" refresh > /dev/null 2>&1; rc=$?
+chk "a copy whose ruleset is the same is written again without a load: the drop counts are kept" \
+    "$rc|$(cmp -s "$CP" "$MTH" && echo same)|$(calls)" "0|same|${LISTS}systemctl daemon-reload|"
+: > "$T/calls"; STUB_NFT_LIST_RC=1 bash "$MTH" refresh > /dev/null 2>&1
+chk "the walls flushed by hand: loaded again" "$(calls)" "nft list table inet joinery_site_walls|nft -c -f -|nft -f -|"
+if [ "$(id -u)" -ne 0 ]; then   # root writes into any folder
+    older; cp "$CP" "$T/cp.old"; chmod 555 "$(dirname "$CP")"
+    out="$(bash "$MTH" refresh 2>&1)"; rc=$?
+    chmod 755 "$(dirname "$CP")"
+    chk "a copy that cannot be written: exit 1, and never said to be written" \
+        "$rc|$(cmp -s "$CP" "$T/cp.old" && echo kept)|$(grep -c 'written again' <<< "$out")" "1|kept|0"
+    sed -i 's/05:30/04:00/' "$TD"; cp "$TD" "$T/td.old"; chmod 555 "$(dirname "$TD")"
+    out="$(bash "$MTH" refresh 2>&1)"; rc=$?
+    chmod 755 "$(dirname "$TD")"
+    chk "nor the nightly run's time" "$rc|$(cmp -s "$TD" "$T/td.old" && echo kept)|$(grep -c 'written again' <<< "$out")" "1|kept|0"
+    bash "$MTH" refresh > /dev/null 2>&1; rc=$?
+    chk "  and the next run that can write puts both right" \
+        "$rc|$(cmp -s "$CP" "$MTH" && echo same)|$(cmp -s "$TD" "$T/td.want" && echo same)" "0|same|same"
+fi
+mv "$RC" "$T/rc.aside"
+out="$(bash "$MTH" refresh 2>&1)"; rc=$?
+chk "a machine that is not a multi-tenant host is given nothing" "$rc|$([ -e "$RC" ] && echo made || echo none)" "0|none"
+mv "$T/rc.aside" "$RC"
 
 echo "=== install again: nothing differs ==="
 : > "$T/calls"

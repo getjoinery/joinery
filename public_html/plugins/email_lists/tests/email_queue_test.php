@@ -14,6 +14,7 @@
  *    skipped, the count is what the email has after expansion;
  *  - status and scheduled time move only when there is someone to send to;
  *  - a mailing-list email expands its subscribers;
+ *  - a closed account is on no campaign: not counted, not queued, not sent to;
  *  - the core `user` provider is an audience of one, absent from the picker;
  *  - MultiEmail's recipient_group filter matches the add side only.
  *
@@ -38,7 +39,7 @@ RecipientGroupProviderRegistry::register(new HarnessFakeRecipientProvider());
 
 function eq_make_email($label) {
 	$email = new Email(NULL);
-	$email->set('eml_subject', 'HarnessTest ' . $label . ' ' . bin2hex(random_bytes(3)));
+	$email->set('eml_subject', harness_fixture_name($label . ' ' . bin2hex(random_bytes(3))));
 	$email->set('eml_message_html', '<p>body</p>');
 	$email->set('eml_message_plain', 'body');
 	$email->set('eml_status', Email::EMAIL_CREATED);
@@ -122,7 +123,7 @@ try {
 
 	section('Mailing list email');
 	$list = new MailingList(NULL);
-	$list->set('mlt_name', 'HarnessTest queue list ' . bin2hex(random_bytes(3)));
+	$list->set('mlt_name', harness_fixture_name('queue list ' . bin2hex(random_bytes(3))));
 	$list->set('mlt_link', 'harnesstest-queue-' . bin2hex(random_bytes(3)));
 	$list->set('mlt_is_active', true);
 	$list->save();
@@ -139,6 +140,45 @@ try {
 	$expected = array($ida, $idc); sort($expected);
 	check($nl === 2, 'a mailing-list email queues to its subscribers', "got $nl");
 	check(eq_recipient_ids($list_email) === $expected, 'the subscribers are the recipients', json_encode(eq_recipient_ids($list_email)));
+
+	section('A closed account gets no campaign');
+	$d = make_user('EqD');
+	$e = make_user('EqE');
+	foreach (array($d, $e) as $u) {
+		$list->add_registrant($u->key, array('source' => MailingListRegistrant::SOURCE_ADMIN));
+		harness_register_model('MailingListRegistrant', $list->is_user_in_list($u->key)->key);
+	}
+	HarnessFakeRecipientProvider::$audiences[4] = array($ida, (int)$d->key, (int)$e->key);
+	$d->soft_delete();
+	check($list->count_subscribed_users() === 3 && !in_array((int)$d->key, array_map('intval', $list->get_subscribed_users('array')), true),
+		'the list counts its subscribers without it', (string)$list->count_subscribed_users());
+	$to_list = eq_make_email('ClosedList');
+	$to_list->set('eml_mlt_mailing_list_id', $list->key);
+	$to_list->save();
+	check($to_list->queue() === 3 && !in_array((int)$d->key, eq_recipient_ids($to_list), true), 'a list campaign is not queued to it', json_encode(eq_recipient_ids($to_list)));
+	$to_group = eq_make_email('ClosedGroup');
+	$to_group->add_recipient_group('harness_fake', 4);
+	$ng = $to_group->queue();
+	check($ng === 2 && !in_array((int)$d->key, eq_recipient_ids($to_group), true), 'nor a group campaign, and the count says 2', "got $ng: " . json_encode(eq_recipient_ids($to_group)));
+
+	// Closed after the campaign was queued.
+	$e->soft_delete();
+	$to = array();
+	EmailSender::$capture = function ($template, $address) use (&$to) { $to[] = $address; return true; };
+	harness_defer(function () { EmailSender::$capture = null; });
+	$with_template = function (Email $campaign) {
+		$campaign->set('eml_message_template_html', 'blank_template');
+		$campaign->save();
+		return $campaign;
+	};
+	$r = CampaignSender::send_email($with_template($to_group));
+	check($r === array('sent' => 1, 'failed' => 0, 'skipped' => 1), 'closed since it was queued: a group campaign skips it at send time', json_encode($r));
+	$r = CampaignSender::send_email($with_template($to_list));
+	check($r === array('sent' => 2, 'failed' => 0, 'skipped' => 1), 'and so does a list campaign', json_encode($r));
+	check(!in_array(strtolower((string)$e->get('usr_email')), array_map('strtolower', $to), true) && count($to) === 3, 'nothing was sent to its address', count($to) . ' sent');
+	$status = array();
+	foreach (new MultiEmailRecipient(array('email_id' => $to_group->key)) as $row) { $status[(int)$row->get('erc_usr_user_id')] = (int)$row->get('erc_status'); }
+	check(($status[(int)$e->key] ?? null) === EmailRecipient::UNSUBSCRIBED, 'its line on the campaign is not left waiting');
 
 	section('The user provider');
 	$provider = RecipientGroupProviderRegistry::get('user');

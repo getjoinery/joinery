@@ -8,7 +8,7 @@
 	require_once(PathHelper::getIncludePath('data/settings_class.php'));
 	require_once(PathHelper::getIncludePath('data/email_templates_class.php'));
 
-	$session = SessionControl::get_instance();
+	require_once(PathHelper::getIncludePath('plugins/store/admin/logic/admin_settings_payments_logic.php'));
 
 	$settings = Globalvars::get_instance();
 
@@ -47,29 +47,9 @@
 		}
 	}
 
-	// Run All Validations: every payment check, asked once (each provider
-	// call is a read; StoreValidations lists them). null until it is pressed.
-	$validation_rows = null;
-	if (isset($_GET['run_validation']) && $_GET['run_validation'] == '1') {
-		$validation_rows = array();
-		foreach (SiteValidations::check_rows(array_keys(StoreValidations::CHECKS)) as $row) {
-			$validation_rows[$row['id']] = $row;
-		}
-	}
-
-	if($_POST){
-		// One save path for every settings page — scope, validation and
-		// credential handling all come from the store's declarations in
-		// plugin.json. See includes/SettingsWriter.php.
-		require_once(PathHelper::getIncludePath('includes/SettingsWriter.php'));
-		$write = SettingsWriter::write($_POST, array(
-			'page'   => 'admin_settings_payments',
-			'source' => 'store',
-		));
-		SettingsWriter::reportTo($write, '~/admin/admin_settings_payments~');
-
-		LibraryFunctions::redirect('/admin/admin_settings');
-	}
+	$page_vars = process_logic(admin_settings_payments_logic(array_merge($_GET, $_POST)));
+	$session = $page_vars['session'];
+	$validation_rows = $page_vars['validation_rows'];
 
 	$page = new AdminPage();
 	$page->admin_header(	

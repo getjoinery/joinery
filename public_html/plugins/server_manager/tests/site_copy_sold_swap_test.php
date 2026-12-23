@@ -40,7 +40,7 @@ $tag = substr(bin2hex(random_bytes(4)), 0, 8);
 function scs_host($n, $tag) {
 	$h = new ManagedHost(NULL);
 	$h->set('mgh_slug', 'harnesstest-scs-' . $n . '-' . $tag);
-	$h->set('mgh_name', 'HarnessTest scs ' . $n . ' ' . $tag);
+	$h->set('mgh_name', harness_fixture_name('scs ' . $n . ' ' . $tag));
 	$h->set('mgh_host', '192.0.2.' . (70 + $n));
 	$h->prepare();
 	$h->save();
@@ -50,7 +50,7 @@ function scs_host($n, $tag) {
 function scs_node(array $f) {
 	$n = new ManagedNode(NULL);
 	$s = bin2hex(random_bytes(3));
-	$n->set('mgn_name', 'HarnessTest scs ' . $s);
+	$n->set('mgn_name', harness_fixture_name('scs ' . $s));
 	$n->set('mgn_slug', 'harnesstest-scs-' . $s);
 	$n->set('mgn_ssh_user', 'root');
 	foreach ($f as $k => $v) { $n->set($k, $v); }

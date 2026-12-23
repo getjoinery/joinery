@@ -22,11 +22,13 @@
  *
  * Every window is a setting, so an operator sets it beside the feature it
  * governs rather than inside a task edit form. 0 in any window means never
- * purge: the rule is skipped, not run with some default.
+ * purge: the rule is skipped, not run with some default. A window that is not a
+ * whole number is nobody's answer, so its rule fails and removes nothing.
  *
  * A rule that throws is caught and recorded, and the remaining rules still run.
  * One bad table must never leave every other retention window unswept.
  *
+ * @version 1.3 - a window that is not a whole number removes nothing and fails its rule: '3 months' was read as 3 days
  * @version 1.2 - the result names failed rules first, then what was removed: it is cut at 500 characters where it is stored
  * @version 1.1 - a class may declare a list of retention policies; the registry key is a rule id, and each rule carries its own table
  */
@@ -115,6 +117,9 @@ class RetentionSweep implements ScheduledTaskInterface {
 		$value = $settings->get_setting($policy['window_setting']);
 		if ($value === null || $value === '') {
 			throw new Exception('setting "' . $policy['window_setting'] . '" is not declared');
+		}
+		if (!ctype_digit(trim((string)$value))) {
+			throw new Exception('setting "' . $policy['window_setting'] . '" is not a whole number, so nothing was removed');
 		}
 		$window = (int)$value;
 

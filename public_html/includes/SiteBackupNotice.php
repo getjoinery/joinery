@@ -18,6 +18,10 @@
  * `running`, and past STALE_RUN_HOURS it is named as the run that never
  * finished.
  *
+ * After a good run, what clean-ups have not finished for about three days
+ * (BackupCleanup) is named instead: the backups are fine, the storage fills.
+ *
+ * @version 1.4 - after a good run: what clean-ups after this site's backups have not finished for days (forCleanup())
  * @version 1.3 - the notice is the theme's standard danger alert (no notice-specific CSS), so it matches the other alerts
  * @version 1.2 - the notice names the site by its address (webDir), not "this site"
  * @version 1.1 - a `running` row older than STALE_RUN_HOURS reads as a run that never finished
@@ -43,8 +47,9 @@ class SiteBackupNotice {
 		if ((string)$last->get('bkh_outcome') === 'running') {
 			return self::forStaleRun((string)$last->get('bkh_start_time'), (string)$last->get('bkh_target_name'), self::siteName());
 		}
-		return self::forRun((string)$last->get('bkh_outcome'), (string)$last->get('bkh_message'),
+		$failed = self::forRun((string)$last->get('bkh_outcome'), (string)$last->get('bkh_message'),
 			(string)$last->get('bkh_finish_time'), (string)$last->get('bkh_target_name'), self::siteName());
+		return $failed !== '' ? $failed : self::forCleanup(BackupCleanup::for_profile(BackupProfile::SITE), self::siteName());
 	}
 
 	/**
@@ -104,6 +109,19 @@ class SiteBackupNotice {
 		return '<div class="alert alert-danger" role="alert">'
 			. '<div class="alert-body"><strong>' . htmlspecialchars($lead, ENT_QUOTES, 'UTF-8') . '</strong> '
 			. htmlspecialchars($body, ENT_QUOTES, 'UTF-8')
+			. ' <a href="/admin/admin_backups" class="alert-link">Backups</a></div>'
+			. '</div>';
+	}
+
+	/** The notice for what BackupCleanup::standing() found; '' for nothing. Public and pure. */
+	public static function forCleanup(array $standing, string $site = ''): string {
+		if (!$standing) {
+			return '';
+		}
+		$lead = self::whose($site) . ' works, but clearing away what is past its time does not finish.';
+		return '<div class="alert alert-warning" role="alert">'
+			. '<div class="alert-body"><strong>' . htmlspecialchars($lead, ENT_QUOTES, 'UTF-8') . '</strong> '
+			. 'Not finished: ' . htmlspecialchars(BackupCleanup::words($standing), ENT_QUOTES, 'UTF-8') . '. ' . BackupCleanup::MEANWHILE
 			. ' <a href="/admin/admin_backups" class="alert-link">Backups</a></div>'
 			. '</div>';
 	}

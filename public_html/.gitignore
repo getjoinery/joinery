@@ -24,6 +24,13 @@ Globalvars_site.php
 /GEMINI.md
 /AGENTS.md
 
+# Sandboxed plugins the test suites write into plugins/ and may leave there for
+# the root step that fences them (tests/lib/sandbox.php). The notes sample's
+# source is docs/examples/notes_sample.
+/plugins/hts*/
+/plugins/sbx*/
+/plugins/notes_sample/
+
 # A plugin ships its libraries in its own vendor/, which its signature covers
 # (specs/plugin_own_vendor.md): nothing in it is ignored. This must stay the
 # last line: the last matching pattern decides.

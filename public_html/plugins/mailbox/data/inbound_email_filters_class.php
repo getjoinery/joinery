@@ -37,6 +37,8 @@
  * wrapper differs.
  *
  * @see specs/implemented/inbound_email_filters.md
+ * @version 1.14 - a rule's forward is relayed from the message in hand and logged by what the relay answered;
+ *   the match log names its message, and carries no sender for sealed mail
  * @version 1.13 - a filter that carries a value binds it (SqlCondition); no value is joined into a condition
  * @version 1.12 - a device-run rule's match log and forward bookkeeping run as rule_checked_write(): a member's parse had them refused
  * @version 1.11 - access_owner_is(): a mailbox's filter is its grant holders'; a domain-wide one is level-only
@@ -614,12 +616,19 @@ class InboundEmailFilter extends SystemBase {
 	 *   2. mark_spam  — only if no never_spam fired.
 	 *   3. label / star / mark_read / archive — independent flag/membership writes.
 	 *   4. forward_to — relay a copy (best-effort; failures logged, never fatal).
+	 *                   The answer lists what the relay said of each destination:
+	 *                   forward: accepted, forward_failed: refused, not_forwarded:
+	 *                   never tried (not confirmed yet, or the loop guard).
 	 *   5. delete (soft) — last, so a logged/forwarded copy still happened.
 	 *
 	 * Writes go straight to the row at system authority (no viewer scope), the
 	 * same fields MailboxService mutates for a logged-in user.
+	 *
+	 * $raw and $router are the message as it arrived and the router that took it
+	 * in, for the forward (see runForMessage()).
 	 */
-	static function applyActionSet(InboundEmailMessage $msg, array $a, bool $allow_forward = true): array {
+	static function applyActionSet(InboundEmailMessage $msg, array $a, bool $allow_forward = true,
+			string|\Closure|null $raw = null, ?InboundEmailRouter $router = null): array {
 		$mid = intval($msg->key);
 		if ($mid <= 0) { return array(); }
 		$db = DbConnector::get_instance()->get_db_link();
@@ -670,13 +679,20 @@ class InboundEmailFilter extends SystemBase {
 
 		// 4. Forward a copy through the same relay alias-forwarding uses.
 		if ($allow_forward && !empty($a['forward_to'])) {
+			$answers = null;
 			try {
-				require_once(PathHelper::getIncludePath('plugins/mailbox/includes/InboundEmailRouter.php'));
-				$router = new InboundEmailRouter();
-				$router->forwardStoredMessage($msg, $a['forward_to']);
-				$done[] = 'forward:' . implode(',', $a['forward_to']);
+				$answers = ($router ?? new InboundEmailRouter())->forwardStoredMessage($msg, $a['forward_to'],
+					$raw instanceof \Closure ? $raw() : $raw);
 			} catch (\Throwable $e) {
 				error_log('InboundEmailFilter: forward action failed for message ' . $mid . ': ' . $e->getMessage());
+			}
+			$by_answer = array();
+			foreach ($a['forward_to'] as $dest) {
+				$ok = ($answers === null) ? false : ($answers[strtolower(trim((string)$dest))] ?? null);
+				$by_answer[$ok === null ? 'not_forwarded' : ($ok ? 'forward' : 'forward_failed')][] = $dest;
+			}
+			foreach ($by_answer as $answer => $dests) {
+				$done[] = $answer . ':' . implode(',', $dests);
 			}
 		}
 
@@ -703,9 +719,15 @@ class InboundEmailFilter extends SystemBase {
 	 * @param InboundEmailAlias|null $alias     the matched alias, or null for catch-all store
 	 * @param array|null             $plaintext sender/subject/body_plain/body_html the caller
 	 *                                          already has decoded, for a sealed row — see matches().
+	 * @param string|\Closure|null   $raw       the message as it arrived, which a "Forward to" relays: the
+	 *                                          stored row keeps no raw, and a sealed one cannot be read back
+	 *                                          here. A caller that would have to build it hands in a function
+	 *                                          that does, called only when a matching rule forwards.
+	 * @param InboundEmailRouter|null $router   the router storing the message, whose relay a forward uses
 	 * @return array{matched:int[],actions:string[]}
 	 */
-	static function runForMessage(InboundEmailMessage $msg, array $parsed = array(), ?InboundEmailAlias $alias = null, ?array $plaintext = null): array {
+	static function runForMessage(InboundEmailMessage $msg, array $parsed = array(), ?InboundEmailAlias $alias = null,
+			?array $plaintext = null, string|\Closure|null $raw = null, ?InboundEmailRouter $router = null): array {
 		$aliasId  = $msg->get('iem_iea_inbound_email_alias_id') !== null
 			? intval($msg->get('iem_iea_inbound_email_alias_id')) : null;
 		$domainId = intval($msg->get('iem_ied_inbound_email_domain_id'));
@@ -739,7 +761,7 @@ class InboundEmailFilter extends SystemBase {
 			return array('matched' => array(), 'actions' => array());
 		}
 
-		$actions = self::applyActionSet($msg, $accum, true);
+		$actions = self::applyActionSet($msg, $accum, true, $raw, $router);
 		self::logMatch($msg, $matched, $actions, $plaintext['sender'] ?? null);
 		return array('matched' => $matched, 'actions' => $actions);
 	}
@@ -768,29 +790,48 @@ class InboundEmailFilter extends SystemBase {
 	/**
 	 * Record a filter match on the existing inbound transaction log (the iel_ log
 	 * surfaced under the Logs tab), so "why did this message get labeled/archived/
-	 * deleted" is answerable the same way auth/spam disposition is.
+	 * deleted" is answerable the same way auth/spam disposition is. The line names
+	 * the message, so its timeline shows it.
+	 *
+	 * The log is not sealed. On sealed mail, and in a mailbox that seals, who wrote
+	 * is content, so the line carries no sender; neither does it ever carry a
+	 * subject or a body (specs/implemented/inbound_email_encryption_at_rest.md § 7).
+	 * $sender is passed in rather than read from the row, which at ingest may
+	 * already be sealed.
 	 */
 	private static function logMatch(InboundEmailMessage $msg, array $matchedIds, array $actions, ?string $sender = null): void {
 		try {
-			// $sender is a routing address, not content, so it is fine to log
-			// (the class docblock's "metadata only" rule targets subject/body).
-			// It is passed in rather than read via $msg->get('iem_sender') because
-			// this runs at ingest with no unlock window — a sealed row's own
-			// column would raise VaultLockedException. Subject/body are never
-			// logged at all (specs/implemented/inbound_email_encryption_at_rest.md § 7).
 			InboundEmailLog::CreateEntry(
-				(string)($sender ?? ''),
+				self::mailIsSealed($msg) ? '' : (string)($sender ?? ''),
 				(string)$msg->get('iem_recipient'), // never sealed
-				'', // never log subject/body — see specs/implemented/inbound_email_encryption_at_rest.md § 7
+				'',
 				'filters: #' . implode(', #', $matchedIds) . ' -> ' . (count($actions) ? implode(', ', $actions) : 'no-op'),
 				InboundEmailLog::STATUS_FILTERED,
 				$msg->get('iem_iea_inbound_email_alias_id') !== null ? intval($msg->get('iem_iea_inbound_email_alias_id')) : null,
 				null,
-				intval($msg->get('iem_ied_inbound_email_domain_id'))
+				intval($msg->get('iem_ied_inbound_email_domain_id')),
+				intval($msg->key)
 			);
 		} catch (\Throwable $e) {
 			error_log('InboundEmailFilter: match logging failed for message ' . $msg->key . ': ' . $e->getMessage());
 		}
+	}
+
+	/**
+	 * Is this message's content sealed, or kept in a mailbox that seals? The
+	 * object handed over at ingest was made before its row was sealed, so the
+	 * mailbox (with none, the domain) is asked as well as the row.
+	 */
+	private static function mailIsSealed(InboundEmailMessage $msg): bool {
+		if ($msg->get('iem_content_sealed')) {
+			return true;
+		}
+		$alias_id = intval($msg->get('iem_iea_inbound_email_alias_id'));
+		if ($alias_id > 0) {
+			return (new InboundEmailAlias($alias_id, TRUE))->seals_content();
+		}
+		$domain_id = intval($msg->get('iem_ied_inbound_email_domain_id'));
+		return $domain_id > 0 && (new InboundEmailDomain($domain_id, TRUE))->seals_content();
 	}
 
 	// ------------------------------------------------------------ Gmail import

@@ -4,7 +4,7 @@
  * tier: db
  * env: any
  * needs: []
- * covers: [plugins/server_manager/includes/ManagedSiteDraft.php, plugins/server_manager/includes/fulfillment_providers/CustomerCloudFulfillment.php, plugins/server_manager/includes/fulfillment_providers/JoineryServicesFulfillment.php, plugins/server_manager/includes/requirements/JoineryServiceRequirement.php, plugins/server_manager/includes/requirements/ManagedSiteRequirement.php, plugins/server_manager/data/customer_cloud_accounts_class.php, plugins/server_manager/includes/provisioning/ProvisionOwnLinode.php, plugins/server_manager/includes/provisioning/ServiceTenantWatch.php]
+ * covers: [plugins/server_manager/includes/ManagedSiteDraft.php, plugins/server_manager/logic/profile_configure_logic.php, plugins/server_manager/includes/fulfillment_providers/CustomerCloudFulfillment.php, plugins/server_manager/includes/fulfillment_providers/JoineryServicesFulfillment.php, plugins/server_manager/includes/requirements/JoineryServiceRequirement.php, plugins/server_manager/includes/requirements/ManagedSiteRequirement.php, plugins/server_manager/data/customer_cloud_accounts_class.php, plugins/server_manager/includes/provisioning/ProvisionOwnLinode.php, plugins/server_manager/includes/provisioning/ServiceTenantWatch.php]
  */
 /**
  * Buying On your own Linode (specs/own_linode_we_install.md): a free plan
@@ -27,6 +27,7 @@
 if (php_sapi_name() !== 'cli') { echo "This test must be run from the command line.\n"; exit(1); }
 
 require_once(__DIR__ . '/../../../tests/lib/harness.php');
+require_once(__DIR__ . '/../../../tests/lib/logic.php');
 harness_boot();
 // The buyer's sign-in address must be at a domain that takes mail (the setup
 // form asks DNS). This suite answers DNS itself, so no lookup leaves the box.
@@ -187,6 +188,20 @@ $r2 = ManagedSiteDraft::save_and_freeze(null, ol_post('managed', 'ol-m-' . $run 
 $mdraft = $r2['row'] ? ol_register($r2['row']) : null;
 check($mdraft && ManagedSiteDraft::plan_of($mdraft) === 'managed' && !$mdraft->get('cvp_services_wanted'),
 	'a Managed draft records Managed and never the bundle tick', json_encode($r2['errors']));
+// Sent again with a domain that is refused, the form comes back as it was sent.
+$configure = function (bool $services) use ($draft, $run) {
+	return harness_call_logic('plugins/server_manager/logic/profile_configure_logic.php', 'profile_configure_logic',
+		array('action' => 'save', 'cvp_customer_cloud_provision_id' => (int)$draft->key) + ol_post('own_linode', 'not a domain', $services));
+};
+ManagedSiteDraft::unfreeze($draft);
+$again = $configure(false);
+check(!empty($again->data['errors']) && ($again->data['values']['with_services'] ?? null) === '',
+	'a bundle unticked on a form that is refused stays unticked', json_encode($again->data['values']['with_services'] ?? $again->error));
+$again = $configure(true);
+check(!empty($again->data['errors']) && ($again->data['values']['with_services'] ?? null) === '1', 'and a ticked one ticked');
+$draft = new CustomerCloudProvision((int)$draft->key, TRUE);
+ManagedSiteDraft::save_and_freeze($draft, ol_post('own_linode', 'ol-a-' . $run . '.com', true), $buyer);
+$draft = new CustomerCloudProvision((int)$draft->key, TRUE);
 $legacy = new CustomerCloudProvision(NULL);
 $legacy->set('cvp_landing', 'instance');
 check(ManagedSiteDraft::plan_of($legacy) === 'managed', 'a row with no recorded plan is read from its landing');
@@ -393,10 +408,10 @@ section('The buyer disconnects the account from the Connect page');
 
 require_once(PathHelper::getIncludePath('plugins/server_manager/logic/profile_connect_cloud_logic.php'));
 $held = function () use ($gacct) { return trim((string)(new CustomerCloudAccount((int)$gacct->key, TRUE))->get('cca_access_token')) !== ''; };
-$ask = function (string $method) {
+$ask = function (string $method, string $action = 'disconnect') {
 	$was = $_SERVER['REQUEST_METHOD'] ?? null;
 	$_SERVER['REQUEST_METHOD'] = $method;
-	$r = profile_connect_cloud_logic(array('action' => 'disconnect'));
+	$r = profile_connect_cloud_logic(array('action' => $action));
 	if ($was === null) { unset($_SERVER['REQUEST_METHOD']); } else { $_SERVER['REQUEST_METHOD'] = $was; }
 	return (string)$r->redirect;
 };
@@ -404,6 +419,7 @@ $_SESSION['usr_user_id'] = (int)$seller->key;
 $_SESSION['loggedin'] = 1;
 $ask('GET');
 check($held(), 'opening the address as a link disconnects nothing');
+check($ask('GET', 'connect') === '', 'and a link with action=connect shows the page: it sends nobody to Linode for consent');
 $g3->set('cvp_status', 'booting');
 $g3->save();
 check(strpos($ask('POST'), 'error=building') !== false && $held(), 'refused while a server is being built on it');
@@ -444,7 +460,7 @@ section('After the build: the bundle\'s rows, even when the mail leg failed (B3,
 
 $mk_node = function ($tag) use ($run) {
 	$n = new ManagedNode(NULL);
-	$n->set('mgn_name', 'HarnessTest own-linode ' . $tag . ' ' . $run);
+	$n->set('mgn_name', harness_fixture_name('own-linode ' . $tag . ' ' . $run));
 	$n->set('mgn_slug', 'ol-node-' . $tag . '-' . $run);
 	$n->set('mgn_host', '203.0.113.' . random_int(2, 250));
 	$n->set('mgn_uptime_enabled', false);

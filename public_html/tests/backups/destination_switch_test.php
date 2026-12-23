@@ -33,6 +33,7 @@
  *
  * Run: php tests/backups/destination_switch_test.php
  *
+ * @version 1.4 - its rows are named by harness_fixture_name(), so another run leaves them alone while this one lives
  * @version 1.3 - objects proven missing are stored again; a stale listing and a lost source are told apart
  * @version 1.2 - held.json is a picture of one destination: a manager-profile run on a new one stores the offloaded file there
  * @version 1.1 - retention deletes on the second pass that finds a chain surplus, a day after the first
@@ -98,7 +99,7 @@ harness_defer(function () { BackupObjects::$test_hooks = array(); BackupProfile:
 $suffix = bin2hex(random_bytes(3));
 $make_target = function ($label, $bucket) use ($fx, $suffix) {
 	$t = new BackupTarget(NULL);
-	$t->set('bkt_name', 'HarnessTest Switch ' . $label . ' ' . $suffix);
+	$t->set('bkt_name', harness_fixture_name('Switch ' . $label . ' ' . $suffix));
 	$t->set('bkt_provider', 'generic');
 	$t->set('bkt_bucket', $bucket);
 	$t->set('bkt_path_prefix', 'joinery-backups');

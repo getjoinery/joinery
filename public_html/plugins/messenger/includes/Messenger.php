@@ -8,7 +8,8 @@
  * message to the browser in exactly the same shape. Both live here so the
  * answers cannot drift between endpoints.
  *
- * @version 1.2.0
+ * @version 1.2.1
+ * @changelog 1.2.1 - excerpt() shortens a message and leaves its "<" alone; the page writes it as text
  * @changelog 1.2.0 - the Nothing leaves unsealed add-on: its default, its flag in the
  *   conversation payload, and the level-plus-add-ons summary for the chip
  */
@@ -610,7 +611,7 @@ class Messenger {
 
 	/** A one-line preview for the conversation list and reply quotes. */
 	public static function excerpt(string $body, int $length = 120): string {
-		$body = trim(preg_replace('/\s+/u', ' ', strip_tags($body)));
+		$body = trim(preg_replace('/\s+/u', ' ', $body));
 		if (mb_strlen($body) <= $length) {
 			return $body;
 		}

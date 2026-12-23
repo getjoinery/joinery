@@ -126,7 +126,7 @@ if (!$device->get('sdd_is_active')) {
 			// Format timestamp in device timezone
 			try {
 				$dt = new DateTime($entry['timestamp'], new DateTimeZone('UTC'));
-				$dt->setTimezone(new DateTimeZone($device_tz));
+				$dt->setTimezone(LibraryFunctions::time_zone($device_tz));
 				$time_display = $dt->format('M j, Y g:i:s A T');
 			} catch (Exception $e) {
 				$time_display = htmlspecialchars($entry['timestamp']);

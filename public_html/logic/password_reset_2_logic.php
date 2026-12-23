@@ -1,5 +1,6 @@
 <?php
 /**
+ * @version 1.8 - the two passwords are compared exactly: two number-like ones ('1e7', '10000000') are not the same
  * @version 1.7 - takes only a password reset code: a signup verification link sets no password
  * @version 1.6 - a reset code a DNS account recovery issued completes that recovery in the same save as the password
  * @version 1.5 - a reset code that does not open is logged, so the five-tries limit on this form counts something
@@ -62,7 +63,7 @@ require_once(PathHelper::getIncludePath('includes/LogicResult.php'));
 			return LogicResult::error('The following required fields were not set: passwords');
 		}
 
-		if ($input['usr_password'] != $input['usr_password_again']) {
+		if ($input['usr_password'] !== $input['usr_password_again']) {
 			return LogicResult::error('Your password did not match in both fields.');
 		}
 

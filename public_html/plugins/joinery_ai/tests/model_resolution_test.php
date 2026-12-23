@@ -32,6 +32,7 @@
  *
  * Run: php tests/run.php safe --filter=joinery_ai_model_resolution
  *
+ * @version 1.1 - a failover sends the thinking directive of the model that answers
  * @version 1.0
  */
 
@@ -511,6 +512,51 @@ with_catalog($FIXTURE, $REFERENCE, function () use ($req) {
 		&& $r2->thinkingDirective()['effort'] === 'low',
 		'and runs at its lowest effort', json_encode($r2->thinkingDirective()));
 });
+
+// The caller reads the directive once, before the first request. The request a
+// failover sends must still carry the directive of the model that answers it.
+$dispatch = function (array $first, array $sibling, string $level) use ($req): array {
+	$needs = $req()->withThinkingLevel($level);
+	$res = new class($first, [$sibling], $needs, AiModelResolver::thinkingDirectiveFor($first, $needs)) extends AiModelResolution {
+		public $sent = [];
+		public $first = true;
+		public function provider(): LlmProviderInterface {
+			return new class($this) implements LlmProviderInterface {
+				private $run;
+				public function __construct($run) { $this->run = $run; }
+				public function id(): string { return 'fake'; }
+				public function reachabilityProbe(): ?string { return null; }
+				public function createMessage(array $params): array { return $this->createMessageStreamed($params, function () {}); }
+				public function createMessageStreamed(array $params, callable $onTextDelta, ?callable $shouldAbort = null): array {
+					$this->run->sent[$params['model']] = $params['thinking'] ?? null;
+					if ($this->run->first) { $this->run->first = false; throw new LlmProviderException('Local network error: connection refused'); }
+					return ['content' => []];
+				}
+			};
+		}
+	};
+	$held = $res->thinkingDirective();
+	$res->send(['messages' => [], 'thinking' => $held], function () {});
+	$sent = $res->sent;
+	$res->send(['messages' => [], 'thinking' => $held], function () {});   // the loop's next request
+	check($res->sent === $sent, 'the request after a failover carries the same directive', json_encode($res->sent));
+	return $sent;
+};
+$entry = function (string $id, string $thinking, array $extra = []): array {
+	return $extra + ['id' => $id, 'label' => $id, 'endpoint' => 'local', 'thinking' => $thinking, 'thinking_style' => 'budget'];
+};
+$sent = $dispatch($entry('thinks', 'optional'), $entry('cannot', 'none'), 'high');
+check($sent['thinks'] == ['style' => 'budget', 'enabled' => true, 'effort' => 'high', 'level' => 'high'],
+	'the first choice is asked to reason as the recipe says', json_encode($sent));
+check(isset($sent['cannot']) && $sent['cannot']['enabled'] === false && $sent['cannot']['effort'] === null,
+	'a sibling that cannot reason is not asked to', json_encode($sent));
+$sent = $dispatch($entry('cannot', 'none'), $entry('thinks', 'optional', ['thinking_style' => 'adaptive']), 'high');
+check($sent['thinks'] == ['style' => 'adaptive', 'enabled' => true, 'effort' => 'high', 'level' => 'high'],
+	'a sibling that can reason does so, though the first choice could not', json_encode($sent));
+$sent = $dispatch($entry('deep', 'optional', ['effort_levels' => ['low', 'medium', 'high', 'xhigh', 'max']]),
+	$entry('shallow', 'optional', ['effort_levels' => ['low', 'medium']]), 'max');
+check($sent['deep']['effort'] === 'max' && $sent['shallow']['effort'] === 'medium',
+	'and a sibling runs at the highest effort it accepts', json_encode($sent));
 
 // ===========================================================================
 section('J. Context floors fail closed on an unknown window');

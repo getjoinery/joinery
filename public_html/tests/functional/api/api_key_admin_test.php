@@ -18,6 +18,8 @@
  *    Active, with its permission derived from its scope;
  *  - saving an edit leaves the key's owner alone (it used to become whoever
  *    saved), and a scoped key cannot be opened for editing;
+ *  - emptying the start or expires date clears it, a date with no hour is
+ *    refused with what was typed still on the form, a field not posted stays;
  *  - the address restriction refuses a malformed entry at save, naming it,
  *    and matches as addresses and prefixes of either family
  *    (ApiAuth::restrictionAllows);
@@ -26,6 +28,8 @@
  *
  * Run: php tests/run.php db --filter=api_key_admin
  *
+ * @version 1.6 - emptied and half-typed dates
+ * @version 1.5 - its rows are named by harness_fixture_name(), so another run leaves them alone while this one lives
  * @version 1.4 - the page's level is its header, which the router asks
  * @version 1.3 - an action's level is read through Access::allows(); a user's level is one permissions.json names
  * @version 1.2 - the key page is level 10 (B16); keys are made by a 10
@@ -84,7 +88,7 @@ try {
 	$admin = make_user('KeyAdmin', 10);
 	$sign_in($admin);
 	$result = harness_call_logic('adm/logic/admin_api_key_edit_logic.php', 'admin_api_key_edit_logic', array(
-		'apk_name'          => 'HarnessTest scoped',
+		'apk_name'          => harness_fixture_name('scoped'),
 		'reach'             => 'scoped',
 		'scope_read'        => array('Post'),
 		'apk_permission'    => 4,
@@ -110,36 +114,69 @@ try {
 
 	section('Saving an edit keeps the owner');
 	$owner = make_user('KeyOwner', 8);
-	$plain = make_machine_key((int)$owner->key, 'HarnessTest plain', 3);
+	$plain = make_machine_key((int)$owner->key, harness_fixture_name('plain'), 3);
 	$editor = make_user('KeyEditor', 10);
 	$sign_in($editor);
 	$result = harness_call_logic('adm/logic/admin_api_key_edit_logic.php', 'admin_api_key_edit_logic', array(
 		'edit_primary_key_value' => (int)$plain['api_key']->key,
-		'apk_name'               => 'HarnessTest renamed',
+		'apk_name'               => harness_fixture_name('renamed'),
 		'apk_is_active'          => 1,
 		'apk_permission'         => 3,
 		'apk_ip_restriction'     => '',
 	), 'POST');
 	check(!$result->error, 'The edit saves', (string)$result->error);
 	$reloaded = new ApiKey((int)$plain['api_key']->key, TRUE);
-	check($reloaded->get('apk_name') === 'HarnessTest renamed', 'The edit took');
+	check($reloaded->get('apk_name') === harness_fixture_name('renamed'), 'The edit took');
 	check((int)$reloaded->get('apk_usr_user_id') === (int)$owner->key,
 		'and the key still acts as its owner, not as the admin who saved it');
 
 	$result = harness_call_logic('adm/logic/admin_api_key_edit_logic.php', 'admin_api_key_edit_logic', array(
 		'edit_primary_key_value' => (int)$plain['api_key']->key,
-		'apk_name'               => 'HarnessTest renamed',
+		'apk_name'               => harness_fixture_name('renamed'),
 		'apk_is_active'          => 1,
 		'apk_permission'         => 99,
 		'apk_ip_restriction'     => '',
 	), 'POST');
 	check((bool)$result->error, 'A permission outside 1-4 is refused with a message', (string)$result->error);
 
+	section('The start and expires dates');
+	$dated = new ApiKey(NULL);
+	foreach (array('apk_name' => harness_fixture_name('dated'), 'apk_is_active' => 1, 'apk_permission' => 1, 'apk_usr_user_id' => $admin->key,
+		'apk_public_key' => 'public_' . LibraryFunctions::random_string(16), 'apk_secret_key' => ApiKey::GenerateKey('x' . LibraryFunctions::random_string(16)),
+		'apk_start_time' => '2030-01-02 15:00:00', 'apk_expires_time' => '2031-01-02 15:00:00') as $column => $value) {
+		$dated->set($column, $value);
+	}
+	$dated->save();
+	harness_register_key_id($dated->key);
+	$dates_of = function () use ($dated) {
+		$k = new ApiKey($dated->key, TRUE);
+		return array(substr((string)$k->get('apk_start_time'), 0, 16), substr((string)$k->get('apk_expires_time'), 0, 16));
+	};
+	$time = function ($field, $date, $hour) {
+		return array($field . '_dateinput' => $date, $field . '_timeinput_hour' => $hour, $field . '_timeinput_minute' => '00', $field . '_timeinput_ampm' => 'PM');
+	};
+	$save = function (array $sent) use ($dated) {
+		return harness_call_logic('adm/logic/admin_api_key_edit_logic.php', 'admin_api_key_edit_logic',
+			$sent + array('edit_primary_key_value' => $dated->key, 'apk_name' => harness_fixture_name('dated'), 'apk_is_active' => '1', 'apk_permission' => '1'), 'POST');
+	};
+	$res = $save(array());
+	check(!$res->error && $dates_of() === array('2030-01-02 15:00', '2031-01-02 15:00'), 'A save without the date fields leaves both dates', json_encode($dates_of()));
+	$res = $save($time('apk_expires_time', '2032-05-06', ''));
+	check(strpos((string)$res->error, 'Key expires time: the date has no hour.') === 0 && $dates_of() === array('2030-01-02 15:00', '2031-01-02 15:00'),
+		'A date with no hour is refused, and nothing is saved', (string)$res->error);
+	$fw = new FormWriterV2HTML5('dates');
+	ob_start();
+	$fw->datetimeinput('apk_expires_time', 'Key expires time (optional)', array('posted' => $res->data['input'] ?? array()));
+	$html = (string)ob_get_clean();
+	check(strpos($html, 'value="2032-05-06"') !== false, 'The date typed is still on the form', $html);
+	$res = $save($time('apk_expires_time', '', '3') + $time('apk_start_time', '2030-01-02', '3'));
+	check(!$res->error && $dates_of()[1] === '' && $dates_of()[0] !== '', 'Emptying the expires date clears it, whatever hour is left beside it', $res->error . json_encode($dates_of()));
+
 	section('The address restriction');
 	foreach (array('2001:db8::/129', 'fe80::1%eth0', '[2001:db8::1]', '10.0.0.300') as $bad) {
 		$result = harness_call_logic('adm/logic/admin_api_key_edit_logic.php', 'admin_api_key_edit_logic', array(
 			'edit_primary_key_value' => (int)$plain['api_key']->key,
-			'apk_name'               => 'HarnessTest renamed',
+			'apk_name'               => harness_fixture_name('renamed'),
 			'apk_is_active'          => 1,
 			'apk_permission'         => 3,
 			'apk_ip_restriction'     => '198.51.100.7, ' . $bad,
@@ -150,7 +187,7 @@ try {
 	}
 	$result = harness_call_logic('adm/logic/admin_api_key_edit_logic.php', 'admin_api_key_edit_logic', array(
 		'edit_primary_key_value' => (int)$plain['api_key']->key,
-		'apk_name'               => 'HarnessTest renamed',
+		'apk_name'               => harness_fixture_name('renamed'),
 		'apk_is_active'          => 1,
 		'apk_permission'         => 3,
 		'apk_ip_restriction'     => ' 198.51.100.7 ,, 2001:db8:abcd:1::/64, ',

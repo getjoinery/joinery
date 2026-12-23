@@ -54,7 +54,7 @@ section('Who uses the rule');
 $cli = file_get_contents(PathHelper::getIncludePath('utils/agent_control.php'));
 check(strpos($cli, 'admin_management_node_cli_join_request(') !== false, 'agent_control.php --join goes through it');
 $logic = file_get_contents(PathHelper::getIncludePath('adm/logic/admin_management_node_logic.php'));
-$connect = substr($logic, strpos($logic, "\$input['action'] === 'connect'"), 800);
+$connect = substr($logic, strpos($logic, "if (\$action === 'connect')"), 800);
 $beta = file_get_contents(PathHelper::getIncludePath('includes/BetaPermissions.php'));
 $ask = substr($beta, strpos($beta, 'public static function ask_to_join('), 1200);
 check(strpos($connect, 'admin_management_node_cli_join_request') === false && strpos($connect, 'BetaPermissions::ask_to_join(') !== false

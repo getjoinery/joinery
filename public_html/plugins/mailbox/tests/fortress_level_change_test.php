@@ -25,10 +25,20 @@
  *  - a row that cannot move is stamped and passed by, and a row sealed to
  *    another owner's key is not the raise's to take (B24);
  *  - a lowered row whose key a rotation re-sealed still settles (B22), and
- *    no Fortress-only column outlives the lowering (B25).
+ *    no Fortress-only column outlives the lowering (B25);
+ *  - a raise lets go of nothing it could not read: a raw copy or a file that
+ *    is out of reach keeps its message where it is, one that is certainly gone
+ *    does not; and a raw copy that will not be deleted keeps its message in
+ *    the backlog, still named, until a later pass removes it (B432, B433). The
+ *    same for an attachment kept in a source mailbox that does not answer
+ *    (B485), and for a raw copy that may be cut short (B499).
  *
  * Run: php tests/run.php test-db --filter=fortress_level_change
  *
+ * @version 1.8 - B519: what the Setup tab says of messages that could not move
+ * @version 1.7 - B499: raw copies that may be cut short
+ * @version 1.6 - B485: attachments kept in a source mailbox
+ * @version 1.5 - B432, B433: copies out of reach, gone, and refusing to go
  * @version 1.4 - loweringChanges() names what was lowered and to what
  * @version 1.3 - window store is RamStore: no APCu probe, a CLI process holds windows as the web does
  * @version 1.2 - post-quantum sealing: keys from generateKeypair() (X-Wing), v2 seal prefixes
@@ -41,6 +51,7 @@ harness_boot();
 harness_test_mode();
 require_once(__DIR__ . '/../../../tests/lib/vault_fixtures.php');
 require_once(__DIR__ . '/lib/fortress_fixture.php');
+require_once(__DIR__ . '/../../../tests/lib/cloud_fixtures.php'); // InMemoryBlobDriver
 require_once(PathHelper::getIncludePath('plugins/mailbox/includes/attachment_retrieval.php'));
 require_once(PathHelper::getIncludePath('plugins/mailbox/includes/protection_ceremony.php'));
 
@@ -285,6 +296,232 @@ try {
 	check($csv_file->read_bytes('original') === "quarter,revenue\nq3,1200\n", 'its parts too');
 	check($srow['iem_search_text'] === null && $srow['iem_snippet'] === null && $srow['iem_attachment_manifest'] === null
 		&& $srow['iem_search_written_time'] === null, 'and it keeps no Fortress-only column');
+
+	// -------------------------------------------------- what a raise lets go of
+	section('Standard → Fortress when a copy cannot be read, or will not go (B432, B433)');
+
+	$store = new InMemoryBlobDriver();
+	$store_id = 990433001;
+	CloudStorageDriverFactory::$test_drivers[$store_id] = $store;
+	harness_defer(function () use ($store_id) { unset(CloudStorageDriverFactory::$test_drivers[$store_id]); });
+
+	/** A Standard message kept as its raw copy in the file store, its attachments only in that copy. */
+	$in_raw = function (string $subject) use ($fx, $db, $store, $store_id): int {
+		$id = fortress_ingest($fx, $subject, 'quokkafig');
+		foreach (new MultiInboundMessageAttachment(array('message_id' => $id)) as $att) {
+			$file = new File(intval($att->get('ima_fil_file_id')), TRUE);
+			$att->permanent_delete();
+			$file->permanent_delete();
+		}
+		$raw = fortress_raw($fx, (string)fortress_row($id)['iem_message_id_header'], $subject, 'quokkafig');
+		$key = RawMessageStore::keyFor($id);
+		$store->objects['flc/' . $key] = $raw;
+		InboundEmailMessage::updateColumns($id, array('iem_raw_storage_driver' => 'cloud', 'iem_raw_storage_key' => $key,
+			'iem_raw_bkt_backup_target_id' => $store_id, 'iem_raw_remote_key' => 'flc/' . $key));
+		(new ReflectionMethod('InboundEmailRouter', 'writeManifestFromRaw'))->invoke(new InboundEmailRouter(), $id, $raw, '');
+		return $id;
+	};
+	/** A Standard message whose CSV file is in the file store. Returns [message id, file id, object key]. */
+	$in_file = function (string $subject) use ($fx, $store, $store_id): array {
+		$id = fortress_ingest($fx, $subject, 'quokkafig');
+		foreach (flc_parts($id) as $r) { if ($r['ima_filename'] === 'figures.csv') { $fid = intval($r['ima_fil_file_id']); } }
+		$file = new File($fid, TRUE);
+		$file->replace_bytes('own bytes of ' . $subject);
+		$blob = new FileBlob(intval((new File($fid, TRUE))->get('fil_fbb_file_blob_id')), TRUE);
+		$key = 'flc/' . $blob->get('fbb_stored_name');
+		$store->objects[$key] = 'own bytes of ' . $subject;
+		unlink($blob->filesystem_path('original'));
+		$blob->set('fbb_storage_driver', 'cloud');
+		$blob->set('fbb_bkt_backup_target_id', $store_id);
+		$blob->set('fbb_remote_key', $key);
+		$blob->save();
+		return array($id, $fid, $key);
+	};
+	// Each arrives in a request of its own, which has opened nothing sealed.
+	$arrives = function (callable $make, string $subject) {
+		return SealedEgressGuard::isolate(function () use ($make, $subject) { return $make($subject); });
+	};
+	$raw_away = $arrives($in_raw, 'Raw away');
+	$raw_gone = $arrives($in_raw, 'Raw gone');
+	$raw_stays = $arrives($in_raw, 'Raw stays');
+	list($file_away, $file_away_id, $file_away_key) = $arrives($in_file, 'File away');
+	list($file_gone, $file_gone_id, $file_gone_key) = $arrives($in_file, 'File gone');
+	// And one of its others is in the trash, since three days ago.
+	$binned_att = 0;
+	foreach (flc_parts($file_gone) as $r) {
+		if ($r['ima_filename'] === 'quarterly-report.pdf') {
+			$binned_att = intval($r['ima_inbound_message_attachment_id']);
+			File::updateColumns(intval($r['ima_fil_file_id']), array('fil_delete_time' => gmdate('Y-m-d H:i:s', time() - 3 * 86400)));
+		}
+	}
+	// A plain file something else will not let go of: an event session lists it.
+	$file_kept = $arrives(function (string $subject) use ($fx) { return fortress_ingest($fx, $subject, 'quokkafig'); }, 'File kept');
+	$file_kept_id = 0;
+	foreach (flc_parts($file_kept) as $r) { if ($r['ima_filename'] === 'figures.csv') { $file_kept_id = intval($r['ima_fil_file_id']); } }
+	$db->prepare('INSERT INTO esf_event_session_files (esf_evs_event_session_id, esf_fil_file_id) VALUES (0, ?)')->execute(array($file_kept_id));
+	harness_defer(function () use ($db, $file_kept_id) {
+		$db->prepare('DELETE FROM esf_event_session_files WHERE esf_fil_file_id = ?')->execute(array($file_kept_id));
+	});
+	$key_of = function (int $id) { return (string)fortress_row($id)['iem_raw_remote_key']; };
+	$raw_away_key = $key_of($raw_away);
+	$raw_stays_key = $key_of($raw_stays);
+	unset($store->objects[$key_of($raw_gone)], $store->objects[$file_gone_key]);
+	$store->refuse_keys = array($raw_away_key, $file_away_key);
+	$store->refuse_delete_keys = array($raw_stays_key);
+
+	$domain = flc_level($domain, InboundEmailDomain::LEVEL_FORTRESS);
+	MailboxFortressLevel::drainRaise($owner_id, $key, microtime(true) + 60);
+	$on_mail_key = function (int $id) { return InboundEmailMessage::isBrowserSealed(fortress_row($id)); };
+	$with_files = function (int $id) { return count(array_filter(flc_parts($id), function ($r) { return intval($r['ima_fil_file_id']) > 0; })); };
+
+	$row = fortress_row($raw_away);
+	check(!$on_mail_key($raw_away) && $row['iem_subject'] === 'Raw away' && $row['iem_raw_remote_key'] === $raw_away_key
+		&& isset($store->objects[$raw_away_key]) && count(flc_parts($raw_away)) === 3,
+		'a raw copy out of reach: the message stays as it was, and the copy with it');
+	check(!$on_mail_key($file_away) && (new File($file_away_id, TRUE))->key && isset($store->objects[$file_away_key]) && $with_files($file_away) === 3,
+		'a file out of reach: the message stays as it was, and the file with it');
+	check(!$on_mail_key($file_kept) && fortress_row($file_kept)['iem_subject'] === 'File kept' && $with_files($file_kept) === 3
+		&& in_array($file_kept_id, array_map(function ($r) { return intval($r['ima_fil_file_id']); }, flc_parts($file_kept)), true),
+		'a file that will not go: the message stays as it was, still naming it');
+	check((string)$row['iem_fortress_move_attempt_time'] !== '' && (string)fortress_row($file_away)['iem_fortress_move_attempt_time'] !== ''
+		&& (string)fortress_row($file_kept)['iem_fortress_move_attempt_time'] !== '', 'all are tried again later');
+	check($on_mail_key($raw_gone) && $key_of($raw_gone) === '' && count(flc_parts($raw_gone)) === 3 && $with_files($raw_gone) === 0
+		&& strpos((string)fortress_row($raw_gone)['iem_raw_sync_last_error'], 'raw copy missing') === 0,
+		'a raw copy that is certainly gone: the message moves, its attachments listed without a file, and says so');
+	check($on_mail_key($file_gone) && $with_files($file_gone) === 2 && !(new File($file_gone_id, TRUE))->key,
+		'a file that is certainly gone: the message moves with the others');
+	$in_trash = $elsewhere = 0;
+	foreach (flc_parts($file_gone) as $part => $r) {
+		$file = new File(intval($r['ima_fil_file_id']), TRUE);
+		$binned_day = (string)$file->get('fil_delete_time');
+		if (intval($r['ima_inbound_message_attachment_id']) !== $binned_att) {
+			$elsewhere += $binned_day === '' ? 0 : 1;
+		} elseif (strpos($binned_day, gmdate('Y-m-d', time() - 3 * 86400)) === 0) {
+			$in_trash = fortress_open_field($fx, (string)$file->read_bytes('original'), fortress_open_dek($fx, (string)fortress_row($file_gone)['iem_sealed_key']),
+				'mail:' . $file_gone . ':att:' . $part) === '%PDF-1.4 fortress report' ? 1 : 0;
+		}
+	}
+	check($in_trash === 1 && $elsewhere === 0, 'one in the trash is there still, since the same day, under the message\'s key', $in_trash . ' ' . $elsewhere);
+	$row = fortress_row($raw_stays);
+	check($on_mail_key($raw_stays) && $with_files($raw_stays) === 3 && $row['iem_raw_remote_key'] === $raw_stays_key
+		&& $row['iem_raw_storage_driver'] === 'cloud' && isset($store->objects[$raw_stays_key]),
+		'a raw copy that will not be deleted: the message moves, and still names it');
+	check(MailboxFortressLevel::backlogCount($owner_id) === 4 && MailboxFortressLevel::backlogCount($owner_id, 0, true) === 0
+		&& (string)$row['iem_fortress_move_attempt_time'] !== '', 'all four are still counted, and left alone for a while',
+		MailboxFortressLevel::backlogCount($owner_id) . ' waiting');
+
+	$store->refuse_keys = array();
+	$store->refuse_delete_keys = array();
+	$db->prepare('DELETE FROM esf_event_session_files WHERE esf_fil_file_id = ?')->execute(array($file_kept_id));
+	$db->prepare('UPDATE iem_inbound_email_messages SET iem_fortress_move_attempt_time = NULL WHERE iem_ied_inbound_email_domain_id = ?')
+		->execute(array(intval($domain->key)));
+	check(MailboxFortressLevel::backlogCount($owner_id, 0, true) === 4
+		&& array_slice(MailboxFortressLevel::raiseCandidates($owner_id, 10), 0, 3) == array($raw_away, $file_away, $file_kept),
+		'when their turn comes, the messages to move are first');
+	$moved = MailboxFortressLevel::drainRaise($owner_id, $key, microtime(true) + 60);
+	check($moved === 4 && !(new File($file_kept_id, TRUE))->key && MailboxFortressLevel::backlogCount($owner_id) === 0 && !MailboxFortressLevel::hasRaiseWork($owner_id),
+		'with the store answering, one pass finishes them', (string)$moved);
+	check(!$store->objects && $key_of($raw_stays) === '' && $key_of($raw_away) === '' && fortress_row($raw_stays)['iem_raw_storage_driver'] === 'inline',
+		'and no plain copy is left in the store', json_encode(array_keys($store->objects)));
+	$opened = array();
+	foreach (array($raw_away, $file_away, $raw_stays) as $mid) {
+		$dek = fortress_open_dek($fx, (string)fortress_row($mid)['iem_sealed_key']);
+		foreach (flc_parts($mid) as $part => $r) {
+			$opened[] = fortress_open_field($fx, (string)(new File(intval($r['ima_fil_file_id']), TRUE))->read_bytes('original'), $dek, 'mail:' . $mid . ':att:' . $part);
+		}
+	}
+	check(count($opened) === 9 && in_array('own bytes of File away', $opened, true)
+		&& count(array_keys($opened, "quarter,revenue\nq3,1200\n", true)) === 2 && count(array_keys($opened, '%PDF-1.4 fortress report', true)) === 3,
+		'every attachment opens under its message\'s key to what arrived');
+
+	// ------------------------------------------- attachments at a source mailbox
+	section('Standard → Fortress with attachments kept in a source mailbox (B485)');
+
+	/** A feed of no mailbox any more. Its host is refused before any connection is made. */
+	$feed = function (string $label): int {
+		$account = new InboundImapAccount(NULL);
+		$account->set('iia_label', 'harnesstest ' . $label);
+		$account->set('iia_provider_key', 'imap_generic');
+		$account->set('iia_imap_host', '127.0.0.1');
+		$account->set('iia_username', 'harnesstest_flc@example.test');
+		$account->set('iia_is_enabled', false);
+		$account->save();
+		harness_register_model('InboundImapAccount', intval($account->key));
+		return intval($account->key);
+	};
+	/** A Standard message whose attachments are at the feed's source. */
+	$at_source = function (string $subject, int $account_id) use ($fx): int {
+		$id = fortress_ingest($fx, $subject, 'quokkafig');
+		foreach (new MultiInboundMessageAttachment(array('message_id' => $id)) as $att) {
+			$file = new File(intval($att->get('ima_fil_file_id')), TRUE);
+			$att->set('ima_fil_file_id', NULL);
+			$att->save();
+			$file->permanent_delete();
+		}
+		InboundEmailMessage::updateColumns($id, array('iem_raw_storage_driver' => 'remote', 'iem_imap_folder' => 'INBOX',
+			'iem_imap_uid' => 7, 'iem_imap_uidvalidity' => 1, 'iem_iia_inbound_imap_account_id' => $account_id));
+		return $id;
+	};
+	$domain = flc_level($domain, InboundEmailDomain::LEVEL_STANDARD);
+	$silent = $feed('silent');
+	$removed = $feed('removed');
+	$src_away = SealedEgressGuard::isolate(function () use ($at_source, $silent) { return $at_source('Source away', $silent); });
+	$src_gone = SealedEgressGuard::isolate(function () use ($at_source, $removed) { return $at_source('Source gone', $removed); });
+	(new InboundImapAccount($removed, TRUE))->soft_delete();
+	$domain = flc_level($domain, InboundEmailDomain::LEVEL_FORTRESS);
+	MailboxFortressLevel::drainRaise($owner_id, $key, microtime(true) + 60);
+	$row = fortress_row($src_away);
+	check(!$on_mail_key($src_away) && $row['iem_subject'] === 'Source away' && $row['iem_raw_storage_driver'] === 'remote'
+		&& intval($row['iem_iia_inbound_imap_account_id']) === $silent && (string)$row['iem_fortress_move_attempt_time'] !== '',
+		'a source that does not answer: the message stays as it was, and is tried again later');
+	check(MailboxFortressLevel::backlogCount($owner_id) === 1, 'and is still counted', MailboxFortressLevel::backlogCount($owner_id) . ' waiting');
+	check($on_mail_key($src_gone) && count(flc_parts($src_gone)) === 3 && $with_files($src_gone) === 0,
+		'a source that was removed: the message moves, its attachments listed without a file');
+	(new InboundImapAccount($silent, TRUE))->soft_delete();
+	InboundEmailMessage::updateColumns($src_away, array('iem_fortress_move_attempt_time' => null));
+	MailboxFortressLevel::drainRaise($owner_id, $key, microtime(true) + 60);
+	check($on_mail_key($src_away) && MailboxFortressLevel::backlogCount($owner_id) === 0, 'so does the other, once its source is removed too');
+
+	// --------------------------------------------- a raw copy that may be cut short
+	section('Standard → Fortress when a raw copy may be cut short (B499)');
+
+	$domain = flc_level($domain, InboundEmailDomain::LEVEL_STANDARD);
+	$cut_known = $arrives($in_raw, 'Cut, its length known');
+	$cut_unlisted = $arrives($in_raw, 'Cut, and never listed');
+	foreach (new MultiInboundMessageAttachment(array('message_id' => $cut_unlisted)) as $att) { $att->permanent_delete(); }
+	InboundEmailMessage::updateColumns($cut_unlisted, array('iem_size_bytes' => null));
+	$cut_keys = array($cut_known => $key_of($cut_known), $cut_unlisted => $key_of($cut_unlisted));
+	$was = array();
+	foreach ($cut_keys as $id => $object) {
+		$was[$id] = $store->objects[$object];
+		$store->objects[$object] = substr($was[$id], 0, strrpos($was[$id], "--OUT\r\n") + 40);
+	}
+	$cut_to = $store->objects;
+	$domain = flc_level($domain, InboundEmailDomain::LEVEL_FORTRESS);
+	MailboxFortressLevel::drainRaise($owner_id, $key, microtime(true) + 60);
+	foreach (array($cut_known => 3, $cut_unlisted => 0) as $id => $listed) {
+		$row = fortress_row($id);
+		check(!$on_mail_key($id) && strpos((string)$row['iem_subject'], 'Cut, ') === 0 && $row['iem_raw_remote_key'] === $cut_keys[$id]
+			&& count(flc_parts($id)) === $listed && $with_files($id) === 0 && (string)$row['iem_fortress_move_attempt_time'] !== '',
+			$row['iem_subject'] . ': the message and its list stay as they were');
+	}
+	check($store->objects === $cut_to, 'and both copies are kept');
+	check(MailboxFortressLevel::backlogCount($owner_id) === 2 && MailboxFortressLevel::backlogCount($owner_id, 0, true) === 0,
+		'both are counted as not moved, which the mailbox says', MailboxFortressLevel::backlogCount($owner_id) . ' waiting');
+	$said = array('status' => '', 'summary' => '(no row)', 'detail' => '');
+	foreach ((new InboundEmailSetupCheck())->runDomainChecks((string)$domain->get('ied_domain')) as $r) {
+		if (($r['id'] ?? '') === 'domain.sealed_backlog') { $said = $r; }
+	}
+	check($said['status'] === InboundEmailSetupCheck::WARN && strpos($said['summary'], '2 messages are still stored unencrypted, because the move to Fortress did not work for them') === 0
+		&& strpos($said['summary'], 'waiting for the sealing pass') === false, 'and so does the Setup tab: not as mail that waits for a sealing pass (B519)', $said['status'] . ' — ' . $said['summary']);
+	check(strpos($said['detail'], $cut_known . ', ' . $cut_unlisted) !== false && strpos($said['detail'], 'cut short') !== false, 'which ones, and why', $said['detail']);
+	foreach ($cut_keys as $id => $object) {
+		$store->objects[$object] = $was[$id];
+		InboundEmailMessage::updateColumns($id, array('iem_fortress_move_attempt_time' => null));
+	}
+	MailboxFortressLevel::drainRaise($owner_id, $key, microtime(true) + 60);
+	check($on_mail_key($cut_known) && $on_mail_key($cut_unlisted) && $with_files($cut_known) === 3 && $with_files($cut_unlisted) === 3 && !$store->objects,
+		'whole again, both move with every attachment, and the copies go');
 
 } catch (\Throwable $e) {
 	check(false, 'EXCEPTION', get_class($e) . ': ' . $e->getMessage() . ' @ ' . $e->getFile() . ':' . $e->getLine());

@@ -36,6 +36,8 @@
  * repair's: it is sealed whole by whoever wrote it, and its key opens only on
  * its owner's devices (specs/client_custody_mail.md § R7).
  *
+ * @version 1.4 - each try is noted on the row and rows not tried yet come first, so ones that cannot be repaired
+ *   never fill a pass while others wait (B500)
  * @version 1.3 - the owing rows are the model's PROMOTED_RESEAL_OWED_SQL, read by its index: the
  *   heartbeat probe walked every sealed message the owner has (0.4-2 s on 73k)
  * @version 1.2 - a recipient in the browser's format (v1.edge., a mailbox moved
@@ -82,8 +84,8 @@ class PromotedRowRepair {
 	/**
 	 * Repair up to $max rows owned by $user_id, using their in-window vault
 	 * secret. Returns the number of rows completed. Per-row failures are logged
-	 * and the row is left for the next drain — one bad row never stalls the
-	 * rest (the same contract DeferredIngest holds).
+	 * and the row is left for a later drain, after the rows not tried yet —
+	 * bad rows never stall the rest (the same contract DeferredIngest holds).
 	 *
 	 * $deadline is a microtime(true) value: repair stops before starting a new
 	 * row once it passes.
@@ -101,6 +103,9 @@ class PromotedRowRepair {
 			}
 			$id = intval($row['iem_inbound_email_message_id']);
 			try {
+				// Noted before the try, so that one which ends the request counts
+				// too. A repair that works clears it.
+				InboundEmailMessage::updateColumns($id, array('iem_seal_attempt_time' => gmdate('Y-m-d H:i:s')));
 				// One row is one unit for the hot-turn rule: unwrapping the DEK
 				// opens this owner's sealed scope, and nothing one row decrypts
 				// is in play when the next one starts.
@@ -117,7 +122,10 @@ class PromotedRowRepair {
 		return $done;
 	}
 
-	/** The rows owing repair, oldest first — same predicate as hasWork(). */
+	/**
+	 * The rows owing repair, oldest first — same predicate as hasWork(). One
+	 * whose repair failed comes after those not tried yet, the longest untried first.
+	 */
 	private static function candidateRows(int $user_id, int $max): array {
 		$db = DbConnector::get_instance()->get_db_link();
 		$stmt = $db->prepare(
@@ -128,7 +136,7 @@ class PromotedRowRepair {
 			  WHERE iem_sealed_owner_user_id = ?
 			    AND " . InboundEmailMessage::PROMOTED_RESEAL_OWED_SQL . "
 			    AND NOT " . InboundEmailMessage::mailKeySql() . "
-			  ORDER BY iem_inbound_email_message_id ASC
+			  ORDER BY iem_seal_attempt_time ASC NULLS FIRST, iem_inbound_email_message_id ASC
 			  LIMIT " . intval($max));
 		$stmt->execute(array($user_id));
 		return $stmt->fetchAll(PDO::FETCH_ASSOC);
@@ -176,7 +184,7 @@ class PromotedRowRepair {
 
 		// 3. Debt paid.
 		$stmt = $db->prepare(
-			'UPDATE iem_inbound_email_messages SET iem_reseal_pending = false
+			'UPDATE iem_inbound_email_messages SET iem_reseal_pending = false, iem_seal_attempt_time = NULL
 			  WHERE iem_inbound_email_message_id = ?');
 		$stmt->execute(array($id));
 		return true;

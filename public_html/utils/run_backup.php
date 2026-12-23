@@ -32,8 +32,12 @@
  * broker run's token.
  *
  * Concurrency is handled by the runner itself: a run that finds another in
- * progress — either profile — reports itself skipped rather than racing it.
+ * progress — either profile — reports itself skipped and busy rather than
+ * racing it.
  *
+ * @version 1.10 - BACKUP_CLEANUP_PROBLEM: what clean-ups after this profile's runs have not finished for about three days
+ * @version 1.9 - BACKUP_TIME is the start time on the run's history row, not a clock read a moment before it
+ * @version 1.8 - BACKUP_BUSY=1 beside BACKUP_RESULT=skipped when another backup or a verification held the machine
  * @version 1.7 - the slot is a broker run on the management node (specs/storage_targets.md WP5)
  * @version 1.6 - BACKUP_BYTES is the run's whole size, every artifact it put in backup storage
  * @version 1.5 - BACKUP_KEEP_DAYS line on a manager-profile run: this site's retention window, which the
@@ -108,11 +112,17 @@ echo '[' . gmdate('Y-m-d H:i:s') . ' UTC] ' . $profile . ' '
 
 // Machine-readable lines for a management node parsing the step output. The
 // human line above is not a contract; these are. The time is when this run
-// STARTED, matching what the history rows record — so a management node stamping
-// it holds the same value a later status check would copy from history, and
-// "when was this node last backed up" means one thing however it was learned.
+// STARTED, read from its own history row — so a management node stamping it
+// holds the same value a later status check copies from history, and "when was
+// this node last backed up" means one thing however it was learned. A run with
+// no row (a skip) says when it was asked for.
 echo 'BACKUP_RESULT=' . ($result['status'] ?? 'error') . "\n";
-echo 'BACKUP_TIME=' . $started . "\n";
+echo 'BACKUP_TIME=' . ($result['started'] ?? $started) . "\n";
+// A skip because another backup or a verification was at work, which the
+// management node tries again in the same slot; no other skip is.
+if (!empty($result['busy'])) {
+	echo "BACKUP_BUSY=1\n";
+}
 if (isset($result['level'])) {
 	echo 'BACKUP_LEVEL=' . (int)$result['level'] . "\n";
 }
@@ -121,6 +131,14 @@ if (isset($result['bytes'])) {
 }
 if (!empty($result['warning'])) {
 	echo 'BACKUP_WARNING=' . str_replace(array("\r", "\n"), ' ', (string)$result['warning']) . "\n";
+}
+// What the clean-up after these runs has not finished for days, and why
+// (BackupCleanup). The run itself is good, so this is no BACKUP_WARNING.
+if (($result['status'] ?? '') === 'success') {
+	$undone = BackupCleanup::words(BackupCleanup::for_profile($profile));
+	if ($undone !== '') {
+		echo 'BACKUP_CLEANUP_PROBLEM=' . $undone . "\n";
+	}
 }
 // How many days of backups this site keeps. The management node deletes its
 // copies of this site by it, never keeping fewer than its own minimum.

@@ -441,7 +441,8 @@ copy's switch-over (Server Manager, `plugins/server_manager/docs/overview.md`
 § Site copy). The site sits behind a proxy (Cloudflare's orange cloud), and
 moving it to its new server means pointing the proxied A and AAAA records that
 name the old server's address at the new one. Visitors only ever reach the
-proxy, so they follow within seconds.
+proxy, so no resolver cache holds the old address; the last of them follow
+within about two minutes.
 
 It is narrow on purpose. A driver offers it by implementing `DnsProxiedOrigin`
 (`includes/dns/DnsProxiedOrigin.php`): `listRecords()` reports each address
@@ -451,7 +452,10 @@ refused. It is the one write that leaves a record proxied: a publish always
 writes DNS-only. The owner presses for it, with the token typed at the switch-over's first press,
 after the page has named every record it will change; a record that is not
 proxied, or a site name pointing somewhere else, stops it before anything is
-written. Nothing is recorded in `dnr_managed_dns_records`: the records stay the
+written. One write follows with no press of its own: when the proxy has not
+reached the new server five minutes after the move, the same records are
+pointed back at the old one, with the token held, sealed, since it was typed.
+Nothing is recorded in `dnr_managed_dns_records`: the records stay the
 owner's. Cloudflare is the driver that implements it.
 
 ### Moving a site's own records

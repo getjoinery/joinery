@@ -15,6 +15,8 @@
  * (the admin endpoint per its backing rules, the member endpoint via
  * MailboxViewer scope) and only then retrieves.
  *
+ * @version 1.5.1 - one whose file is in the trash is handed over to a caller that asks for it
+ * @version 1.5.0 - a failure says 'gone' when the source mailbox certainly holds the attachment no longer (B485)
  * @version 1.4.1 - text cut to a length is cut between characters, never inside one
  * @version 1.4.0 - a Fortress attachment is handed over as stored (ciphertext): only the
  *   owner's browser opens it, and the stream names and types nothing
@@ -38,12 +40,20 @@ require_once(PathHelper::getIncludePath('plugins/mailbox/data/inbound_email_mess
  * browser opens it under the row key only it can unseal
  * (specs/client_custody_mail.md § R4). A caller that needs plaintext refuses it.
  *
+ * 'gone' => true: the attachment is in a source mailbox, and certainly there no
+ * longer, or that mailbox is not connected any more. Without it, one kept in a
+ * source mailbox is only out of reach, and a later try may work.
+ *
+ * One whose file is in the trash is handed over to $trashed_too alone: the caller
+ * stores it again and shows it to nobody.
+ *
  * @return array ['ok' => bool, 'content' => string|null, 'error' => string|null, 'locked' => bool,
- *                'browser_sealed' => bool]
+ *                'browser_sealed' => bool, 'gone' => bool (failures only)]
  */
-function mailbox_retrieve_attachment_bytes(InboundMessageAttachment $att, InboundEmailMessage $message): array {
-	$fail = function (string $error, bool $locked = false) {
-		return array('ok' => false, 'content' => null, 'error' => $error, 'locked' => $locked, 'browser_sealed' => false);
+function mailbox_retrieve_attachment_bytes(InboundMessageAttachment $att, InboundEmailMessage $message, bool $trashed_too = false): array {
+	$fail = function (string $error, bool $locked = false, bool $gone = false) {
+		return array('ok' => false, 'content' => null, 'error' => $error, 'locked' => $locked, 'browser_sealed' => false,
+			'gone' => $gone);
 	};
 
 	$fil_id = intval($att->get('ima_fil_file_id'));
@@ -63,7 +73,7 @@ function mailbox_retrieve_attachment_bytes(InboundMessageAttachment $att, Inboun
 		require_once(PathHelper::getIncludePath('data/files_class.php'));
 		require_once(PathHelper::getIncludePath('includes/VaultUnlock.php')); // declares VaultLockedException
 		$file = new File($fil_id, TRUE);
-		if (!$file->key || $file->get('fil_delete_time')) {
+		if (!$file->key || ($file->get('fil_delete_time') && !$trashed_too)) {
 			return $fail('This attachment is no longer available.');
 		}
 		$content = $file->read_bytes('original');
@@ -88,7 +98,7 @@ function mailbox_retrieve_attachment_bytes(InboundMessageAttachment $att, Inboun
 		// IMAP on-demand single-part fetch.
 		$account_id = intval($message->get('iem_iia_inbound_imap_account_id'));
 		if ($account_id <= 0) {
-			return $fail('The source mailbox for this message is no longer available.');
+			return $fail('The source mailbox for this message is no longer available.', false, true);
 		}
 
 		require_once(PathHelper::getIncludePath('plugins/mailbox/data/inbound_imap_accounts_class.php'));
@@ -96,7 +106,7 @@ function mailbox_retrieve_attachment_bytes(InboundMessageAttachment $att, Inboun
 
 		$account = new InboundImapAccount($account_id, TRUE);
 		if (!$account->key) {
-			return $fail('The source IMAP account for this message no longer exists.');
+			return $fail('The source IMAP account for this message no longer exists.', false, true);
 		}
 
 		$ingestor = new ImapIngestor($account);
@@ -110,7 +120,9 @@ function mailbox_retrieve_attachment_bytes(InboundMessageAttachment $att, Inboun
 		$ingestor->close();
 
 		if (empty($result['ok'])) {
-			return $fail($result['message'] ?? 'This attachment is no longer available in the source mailbox.');
+			// An account that was removed is not coming back into reach.
+			return $fail($result['message'] ?? 'This attachment is no longer available in the source mailbox.', false,
+				!empty($result['gone']) || (bool)$account->get('iia_delete_time'));
 		}
 		return array('ok' => true, 'content' => (string)$result['content'], 'error' => null, 'locked' => false,
 			'browser_sealed' => false);

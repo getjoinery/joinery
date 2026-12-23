@@ -144,8 +144,7 @@
 		$affiliate_user = new User($coupon_code->get('ccd_usr_user_id_affiliate'), TRUE);
 		// Format must match AJAX response: "Name - Email"
 		$display_text = $affiliate_user->display_name() . ' - ' . $affiliate_user->login_label();
-		// Options array format: [label => value]
-		$affiliate_options = [$display_text => $affiliate_user->key];
+		$affiliate_options = [(int)$affiliate_user->key => $display_text];
 	}
 
 	$formwriter->dropinput('ccd_usr_user_id_affiliate', 'Affiliate User for this coupon', [

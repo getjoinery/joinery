@@ -193,7 +193,7 @@ $oca77->save();
 $oca77->load();
 harness_register_row('oca_operator_cloud_accounts', 'oca_operator_cloud_account_id', $oca77->key);
 $node77 = new ManagedNode(NULL);
-$node77->set('mgn_name', 'HarnessTest t2b77 node');
+$node77->set('mgn_name', harness_fixture_name('t2b77 node'));
 $node77->set('mgn_slug', 't2b77-' . $suffix77);
 $node77->set('mgn_host', '192.0.2.77');
 $node77->set('mgn_uptime_enabled', false);
@@ -262,7 +262,7 @@ check($blocked77 !== null && strpos((string)EscrowTier2::refusal($row77, '192.0.
 	'scopes never read: still Tier 2, the boot refused until a check reads them, and a critical incident', json_encode($inc77));
 $acct77->set('oca_scopes', 'linodes:read_write events:read_only');
 $acct77->save();
-check(EscrowTier2::machines_in_account((int)$oca77->key) === array((int)$node77->key => 'HarnessTest t2b77 node'),
+check(EscrowTier2::machines_in_account((int)$oca77->key) === array((int)$node77->key => harness_fixture_name('t2b77 node')),
 	'machines_in_account names the encrypted machine its removal would drop to Tier 1 (N1)', json_encode(EscrowTier2::machines_in_account((int)$oca77->key)));
 $acct77->set('oca_scopes', 'linodes:read_write');
 $acct77->set('oca_status', OperatorCloudAccount::STATUS_REFUSED);

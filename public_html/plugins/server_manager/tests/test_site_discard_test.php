@@ -29,6 +29,8 @@
  *    cancelled when the provider's part did not; a subaccount SMTP2GO no
  *    longer lists counts as gone.
  *
+ * @version 1.5 - a line the discard itself stamps cancelled has its end announced
+ * @version 1.4 - its rows are named by harness_fixture_name(), so another run leaves them alone while this one lives
  * @version 1.3 - a Starter site whose host machine is already deleted finishes without asking that host
  * @version 1.2 - a test site's mail trap follows the same account (ProvisionHostedMail::test_trap)
  * @version 1.1 - fixture boxes are on the Test side; a Main-side box is refused
@@ -71,6 +73,11 @@ class FakeDiscardCloud implements CloudComputeProvider, CloudAccountCleanup, Clo
 }
 
 /** The test zone's DNS. */
+/** Hears what is announced, in place of the site's subscribers. */
+class TsdSignals {
+	public static $heard = array();
+	public static function handle($signal, $payload) { self::$heard[] = array($signal, (int)($payload['order_item_id'] ?? 0)); }
+}
 class FakeDiscardDns {
 	public $records = array();
 	public $fail_on = '';
@@ -133,7 +140,7 @@ check((bool)$test_account->get('oca_is_test'), 'the fixture account is flagged t
 
 $node = function (string $name, string $slug, int $host_id = 0) use (&$tsd_rows) {
 	$n = new ManagedNode(NULL);
-	$n->set('mgn_name', 'HarnessTest ' . $name);
+	$n->set('mgn_name', harness_fixture_name($name));
 	$n->set('mgn_slug', $slug);
 	$n->set('mgn_host', '192.0.2.60');
 	$n->set('mgn_ssh_user', 'root');
@@ -346,7 +353,10 @@ $cloud->company = TestCloudCleanup::COMPANY;
 section('A step that fails keeps the records');
 
 $dns->fail_on = 'em1187684.m1.joinerytest.com';
+$bus = new ReflectionProperty('SignalBus', 'subscribers_cache');
+$bus->setValue(null, array('tsd' => array('class' => 'TsdSignals', 'method' => 'handle', 'signals' => array('subscription.cancelled'))));
 $out = TestSiteDiscard::discard($p, $seams);
+$bus->setValue(null, null);
 check(!$out['finished'] && $out['failed'] && strpos(implode(' ', $out['failed']), 'em1187684') !== false,
 	'the failed record is named, and the discard is not finished', json_encode($out['failed']));
 check($cloud->deleted === array((string)$p->get('cvp_instance_id')), 'the server was deleted', json_encode($cloud->deleted));
@@ -355,6 +365,7 @@ check($cancelled === array(array((int)$item->key, true)), 'the test subscription
 $item->load();
 check((bool)$item->get('odi_subscription_cancelled_time') && (string)$item->get('odi_subscription_status') === 'canceled',
 	'the line is stamped cancelled, though the provider\'s part did not stamp it');
+check(TsdSignals::$heard === array(array('subscription.cancelled', (int)$item->key)), 'and its end is announced', json_encode(TsdSignals::$heard));
 $p->load();
 $site_node->load();
 check($site_node->key && !$p->get('cvp_delete_time') && trim((string)$p->get('cvp_smtp2go_subaccount_id')) === '',
@@ -426,7 +437,7 @@ $sh_agent->set('mgn_agent_primitives', 'check_status,decommission_site');
 $sh_agent->save();
 $sh = new ManagedHost(NULL);
 $sh->set('mgh_slug', 'starter-h-' . $tag);
-$sh->set('mgh_name', 'HarnessTest starter host ' . $tag);
+$sh->set('mgh_name', harness_fixture_name('starter host ' . $tag));
 $sh->set('mgh_host', '192.0.2.61');
 $sh->set('mgh_tier', 'starter');
 $sh->set('mgh_max_sites', 12);

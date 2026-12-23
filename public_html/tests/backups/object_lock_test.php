@@ -30,6 +30,7 @@
  *
  * Run: php tests/backups/object_lock_test.php
  *
+ * @version 1.2 - its rows are named by harness_fixture_name(), so another run leaves them alone while this one lives
  * @version 1.1 - a new target on a bucket with no object lock is saved without a lock (BackupTargetForm 1.9)
  * @version 1.0
  */
@@ -55,7 +56,7 @@ $H = 3600;
 
 $make_target = function (string $label, array $c, string $bucket, int $days, string $purpose = 'backups') use ($suffix) {
 	$t = new BackupTarget(NULL);
-	$t->set('bkt_name', 'HarnessTest Lock ' . $label . ' ' . $suffix);
+	$t->set('bkt_name', harness_fixture_name('Lock ' . $label . ' ' . $suffix));
 	$t->set('bkt_provider', 's3');
 	$t->set('bkt_bucket', $bucket);
 	$t->set('bkt_path_prefix', 'harness/lock-' . strtolower($label));
@@ -96,7 +97,7 @@ $t->set('bkt_lock_days', 5);
 check($t->lock_refusal() === '' && $t->lock_days() === 5, 'five days on an S3 backup target is fine');
 $why = '';
 $bad = new BackupTarget(NULL);
-foreach (array('bkt_name' => 'HarnessTest Lock bad ' . $suffix, 'bkt_provider' => 'r2', 'bkt_bucket' => 'x', 'bkt_lock_days' => 3) as $k => $v) { $bad->set($k, $v); }
+foreach (array('bkt_name' => harness_fixture_name('Lock bad ' . $suffix), 'bkt_provider' => 'r2', 'bkt_bucket' => 'x', 'bkt_lock_days' => 3) as $k => $v) { $bad->set($k, $v); }
 try { $bad->save(); harness_register_row('bkt_backup_targets', 'bkt_backup_target_id', $bad->key); } catch (BackupTargetException $e) { $why = $e->getMessage(); }
 check($why !== '', 'and a target saved with a lock its provider cannot take is refused', $why);
 check(BackupTarget::suggested_lock_days() >= 2, 'the suggested lock covers retention plus the full-backup interval', (string)BackupTarget::suggested_lock_days());
@@ -248,7 +249,9 @@ S3Signer::put_file($L->write_credentials(), 'lk', '/' . $okey, $f2);
 S3Signer::put_file($L->write_credentials(), 'lk', '/' . $ekey, $f2);
 @unlink($f2);
 $cand = array('epoch-20260101_000000/aa.bin' => array('name' => 'aa.bin', 'epoch' => 'epoch-20260101_000000'));
-$n = BackupObjects::prune_site($oplan, $cand, array());
+$refused = array();
+$n = BackupObjects::prune_site($oplan, $cand, array(), null, $refused);
+check($refused === array(), 'object lock holding a file is no trouble to report', json_encode($refused));
 check($n === 0 && s3fx_object($fx, 'lk', '/' . $okey) !== null && BackupObjects::unpruned_targets($oplan) === array((int)$L->key),
 	'a file the lock holds is not deleted, and is remembered for this target', json_encode(BackupObjects::unpruned_targets($oplan)));
 check(BackupObjects::prune_site($oplan, array(), array()) === 0 && s3fx_object($fx, 'lk', '/' . $okey) !== null,
@@ -267,16 +270,32 @@ $f4 = $file('unlocked offloaded');
 S3Signer::put_file($L->get_credentials(), 'lk', '/' . $bkey, $f4);
 @unlink($f4);
 $cand = array('epoch-20260101_000000/bb.bin' => array('name' => 'bb.bin', 'epoch' => 'epoch-20260101_000000'));
-$n = BackupObjects::prune_site($oplan, $cand, array($obase . 'no-such-index.json'));
+$n = BackupObjects::prune_site($oplan, $cand, array($obase . 'no-such-index.json'), null, $refused);
+check(count($refused) === 1 && strpos($refused[0], 'no-such-index.json could not be read') !== false, 'an index that cannot be read is, by name', json_encode($refused));
 check($n === 0 && s3fx_object($fx, 'lk', '/' . $bkey) !== null && BackupObjects::unpruned_targets($oplan) === array((int)$L->key),
 	'a pass that cannot read a retained index deletes nothing, and remembers what its pruned runs named');
+// The nightly pass says so too: a kept run on this target, its index gone.
+$kept = new BackupHistory(NULL);
+foreach (array('bkh_type' => 'project', 'bkh_outcome' => 'success', 'bkh_slug' => $oplan['slug'], 'bkh_profile' => 'site', 'bkh_destination' => 'target',
+	'bkh_bkt_backup_target_id' => $L->key, 'bkh_target_name' => $L->get('bkt_name'), 'bkh_start_time' => gmdate('Y-m-d H:i:s', time() - $D),
+	'bkh_upload_time' => gmdate('Y-m-d H:i:s', time() - $D)) as $k => $v) { $kept->set($k, $v); }
+$kept->set_artifacts(array(array('name' => 'no-such-index.json', 'kind' => 'objects', 'key' => $obase . 'no-such-index.json')));
+$kept->save();
+harness_register_row('bkh_backup_history', 'bkh_backup_history_id', $kept->key);
+$not_done = new ReflectionProperty('BackupRunner', 'not_done');
+$not_done->setValue(null, array());
+$n = BackupRunner::enforce_object_retention($oplan + array('prunes_cloud' => true, 'objects' => true), array());
+check($n === 0 && strpos(implode(' ', $not_done->getValue()), 'no-such-index.json could not be read') !== false,
+	'and the backup run counts it among what its clean-up could not finish', json_encode($not_done->getValue()));
+$not_done->setValue(null, array());
+$kept->permanent_delete();
 $n = BackupObjects::prune_site($oplan, array(), array());
 check($n === 1 && s3fx_object($fx, 'lk', '/' . $bkey) === null && BackupObjects::unpruned_targets($oplan) === array(),
 	'so the next pass that can read them deletes it');
 
 section('The connection test proves the lock');
 $probe = new BackupTarget(NULL);
-foreach (array('bkt_name' => 'HarnessTest Lock probe ' . $suffix, 'bkt_provider' => 's3', 'bkt_bucket' => 'lkp',
+foreach (array('bkt_name' => harness_fixture_name('Lock probe ' . $suffix), 'bkt_provider' => 's3', 'bkt_bucket' => 'lkp',
 	'bkt_path_prefix' => 'harness/probe', 'bkt_lock_days' => 2) as $k => $v) { $probe->set($k, $v); }
 $probe->set('bkt_credentials', $creds);
 $r = TargetTester::test($probe);
@@ -304,7 +323,7 @@ check($r['success'] && !in_array('Lock', array_column($r['steps'], 'label'), tru
 section('A new target that cannot lock is saved without a lock, and says so');
 $fresh = function (array $c, string $bucket, int $days, string $label) use ($suffix) {
 	$t = new BackupTarget(NULL);
-	foreach (array('bkt_name' => 'HarnessTest Lock form ' . $label . ' ' . $suffix, 'bkt_provider' => 's3', 'bkt_bucket' => $bucket,
+	foreach (array('bkt_name' => harness_fixture_name('Lock form ' . $label . ' ' . $suffix), 'bkt_provider' => 's3', 'bkt_bucket' => $bucket,
 		'bkt_path_prefix' => 'harness/form-' . $label, 'bkt_lock_days' => $days, 'bkt_enabled' => true) as $k => $v) { $t->set($k, $v); }
 	$t->set('bkt_credentials', $c);
 	return $t;

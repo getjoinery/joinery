@@ -38,31 +38,29 @@ $return_page_id = !empty($_REQUEST['pag_page_id'])
 	? intval($_REQUEST['pag_page_id'])
 	: null;
 
-// Check if loading a previous version
-$loading_version = false;
+// A chosen version shows its settings in the form; saving the form restores
+// it. The form's address still names the version when it is sent, so a version
+// is loaded only for a request that is not a save. One of another component is
+// ignored.
 $version_notice = '';
-if (isset($_GET['cvn_content_version_id']) && $_GET['cvn_content_version_id'] && $content->key) {
-	$loading_version = true;
-	$content_version = new ContentVersion($_GET['cvn_content_version_id'], TRUE);
-	$content_version->assert_found();
+if (!$_POST && !empty($_GET['cvn_content_version_id'])) {
+	$content_version = ContentVersion::show_in_record($_GET['cvn_content_version_id'], $content, ContentVersion::TYPE_PAGE_CONTENT, NULL);
+	if ($content_version) {
+		$versioned_config = json_decode((string)$content_version->get('cvn_content'), true);
+		if ($versioned_config !== null) {
+			$content->set_config($versioned_config);
+		}
 
-	// Parse the versioned config JSON
-	$versioned_content = $content_version->get('cvn_content');
-	$versioned_config = json_decode($versioned_content, true);
-	if ($versioned_config !== null) {
-		// Valid JSON - restore as component config
-		$content->set_config($versioned_config);
+		$version_notice = 'Viewing version from ' .
+			$content_version->get_local('cvn_create_time') .
+			'. Save to restore this version.';
 	}
-
-	$version_notice = 'Viewing version from ' .
-		$content_version->get_local('cvn_create_time') .
-		'. Save to restore this version.';
 }
 
 $component_type = null;
 
-// Process form submission (skip if loading a version to prevent accidental overwrite)
-if ($_POST && !$loading_version) {
+// Process form submission
+if ($_POST) {
 	// Set basic fields
 	$content->set('pac_title', trim($_POST['pac_title']));
 

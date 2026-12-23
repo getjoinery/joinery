@@ -39,6 +39,9 @@
  *
  * Run: php plugins/mailbox/tests/relay_upgrade_test.php
  *
+ * @version 1.7 - on both routes, a relay that cannot say whether others share it is said to be one that cannot
+ * @version 1.6 - an update says how many queued messages it would lose, on the owner's own server too
+ * @version 1.5 - what a run under way says: an update that keeps its server never reads as making one
  * @version 1.4 - the Relay section's short status: Working, or only what is wrong or under way; an old test says nothing
  * @version 1.3 - the relay's run is a server rollout: the checks read RelayRolloutPayload and ServerRolloutRunner
  * @version 1.2 - every column uptimeCheckFor sets takes its value: no null into a NOT NULL column
@@ -80,6 +83,9 @@ class RelayUpgradeTest {
 		section('The shared-relay wipe guard');
 		$this->assertSoleGuard();
 
+		section('An update says what it would lose, whoever re-images the server');
+		$this->assertQueueWarning();
+
 		section('Queue depth: absent is not zero');
 		$this->assertAbsentIsNotZero();
 
@@ -97,6 +103,9 @@ class RelayUpgradeTest {
 
 		section('The shard version comes from its birth report');
 		$this->assertShardMarker();
+
+		section('A run under way: an update that keeps its server never reads as making one');
+		$this->assertRunWords();
 
 		section('The status: Working, or only what is wrong or under way');
 		$this->assertStatus();
@@ -164,6 +173,37 @@ class RelayUpgradeTest {
 		// label; the honest reading is that the DEPLOYMENT is behind.
 		check(!RelayVersion::offersUpgrade(RelayVersion::AHEAD),
 			'ahead offers nothing — the site is the thing that is behind');
+	}
+
+	/** What both routes that wipe the server say first: what is in the Postfix queue, and whether others may be on it. */
+	private function assertQueueWarning() {
+		require_once(PathHelper::getIncludePath('plugins/mailbox/includes/relay_section.php'));
+		$page = new AdminPage();
+		foreach (array('cloud' => 'the platform re-images', 'brought' => 'the owner re-images') as $route => $who) {
+			$render = function ($queue) use ($page, $route): string {
+				return html_entity_decode(mailbox_relay_upgrade_control($page, 7,
+					array('route' => $route, 'sole' => true, 'queue' => $queue), false, 'linode'), ENT_QUOTES);
+			};
+			$html = $render(3);
+			$said = substr_count($html, '3 message(s) are still queued on the relay and would be lost.');
+			check($said === 2, $who . ': a queue of three is named beside the button and in the confirmation', $said . ' time(s)');
+			check(strpos($render(0), 'queued on the relay') === false, $who . ': an empty queue is not mentioned');
+			check(strpos($render(null), 'queued on the relay') === false, $who . ': nor is one the relay does not report');
+
+			// The answer to this question is what sends shared_ack, so it has to be asked.
+			$asked = function ($sole) use ($page, $route): array {
+				$html = html_entity_decode(mailbox_relay_upgrade_control($page, 7,
+					array('route' => $route, 'sole' => $sole, 'queue' => 0), false, 'linode'), ENT_QUOTES);
+				return array('confirmation' => strpos($html, 'too old to report whether other deployments share it') !== false,
+					'beside' => strpos($html, 'confirm it serves only this site') !== false,
+					'sent' => strpos($html, 'shared_ack') !== false);
+			};
+			check($asked(null) === array('confirmation' => true, 'beside' => true, 'sent' => true),
+				$who . ': a relay that cannot say whether others share it is named so in the confirmation and beside the button',
+				json_encode($asked(null)));
+			check($asked(true) === array('confirmation' => false, 'beside' => false, 'sent' => false),
+				$who . ': one that says it is alone is not', json_encode($asked(true)));
+		}
 	}
 
 	/**
@@ -602,6 +642,32 @@ class RelayUpgradeTest {
 			is_dir($path) ? $this->rmTree($path) : @unlink($path);
 		}
 		@rmdir($dir);
+	}
+
+	private function assertRunWords() {
+		require_once(PathHelper::getIncludePath('plugins/mailbox/includes/relay_section.php'));
+		$say = function (string $kind, ?string $path, string $status): string {
+			$run = new ServerRollout(NULL);
+			$run->set('sro_kind', $kind);
+			$run->set('sro_update_path', $path);
+			$run->set('sro_status', $status);
+			return mailbox_relay_run_words($run);
+		};
+		// The path is recorded a moment after the run starts, so none yet counts as keeping the server.
+		foreach (array(null, 'reimage', 'rerun') as $path) {
+			foreach (ServerRollout::STATUSES as $status) {
+				// 'creating' is a create's, 'switching' and 'handing_over' a replacement's.
+				if (in_array($status, array('creating', 'switching', 'handing_over'), true)) continue;
+				$words = $say('upgrade', $path, $status);
+				check(stripos($words, 'creat') === false && stripos($words, 'new server') === false,
+					'update (' . ($path ?? 'path not recorded yet') . "), $status: no server is said to be made", $words);
+			}
+		}
+		check(strpos($say('provision', null, 'ready'), 'Creating the server') === 0
+			&& strpos($say('provision', null, 'booting'), 'Server created in your account') === 0, 'a new relay does say its server is created');
+		check(strpos($say('upgrade', 'swap', 'booting'), 'Server created in your account') === 0
+			&& strpos($say('upgrade', 'rename', 'provisioning'), 'The new server is building itself') === 0,
+			'an update that replaces the server says the new one is created');
 	}
 
 	private function eq($expected, $actual, string $label) {

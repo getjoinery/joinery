@@ -213,7 +213,8 @@ It is offered when the relay is this deployment's own and runs 3.12 or later, or
 The scheduled task **KeepMailAppsReachable** (hourly, `MailAppGateway::keepReachable()`) never changes a working route. It:
 - re-points a **gone** route by whatever the rule picks now (Allow again), or turns mail apps off when nothing can carry them, and leaves the admin page a notice (`mail_apps_route_notice`) until it is dismissed;
 - follows a relay that moved to a new address (re-provisioned, or moved to another shard): the helper's `status` names the relay addresses it was told, and when the relay's `mrl_public_ip` is not among them, `on` runs again so the firewall and `proxy_from` follow;
-- renews the certificate obtained through the relay once it has fewer than 30 days left; the relay issues at most one every 12 hours.
+- renews the certificate obtained through the relay once it has fewer than 30 days left; the relay issues at most one every 12 hours;
+- turns mail apps on again when the platform's [compatibility check](../../../docs/plugin_developer_guide.md) switched the plugin off with them on and it is back. `deactivate.php` keeps the name programs connected to (`mail_apps_put_back`) only then, `activate.php` makes the task due at once, and a refusal is tried again each hour. The admin page says so meanwhile, with **Leave them off**. A person switching the plugin or mail apps off empties the setting, so neither comes back by itself.
 
 The host installer (`provisioning/install_mail_gateway.sh`) runs as root on every converge of a site with the plugin active, and puts these in place, switched off:
 - the binary and the `joinery-mailgw` user;

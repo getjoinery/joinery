@@ -43,7 +43,7 @@ require_once(PathHelper::getIncludePath('plugins/event_manager/includes/fulfillm
 /** An event with $max seats (0 = uncapped), registered for teardown. */
 function ec_make_event($name, $max) {
 	$event = new Event(NULL);
-	$event->set('evt_name', 'HarnessTest ' . $name . ' ' . bin2hex(random_bytes(3)));
+	$event->set('evt_name', harness_fixture_name($name . ' ' . bin2hex(random_bytes(3))));
 	$event->set('evt_start_time', gmdate('Y-m-d H:i:s', time() + 86400));
 	$event->set('evt_end_time', gmdate('Y-m-d H:i:s', time() + 90000));
 	$event->set('evt_status', Event::STATUS_ACTIVE);
@@ -73,7 +73,7 @@ function ec_seat($event, $user, $expires = null) {
 function ec_make_product($event_id, $group_id = null) {
 	$slug = bin2hex(random_bytes(3));
 	$product = new Product(NULL);
-	$product->set('pro_name', 'HarnessTest Ticket ' . $slug);
+	$product->set('pro_name', harness_fixture_name('Ticket ' . $slug));
 	$product->set('pro_link', 'harnesstest-ticket-' . $slug);
 	$product->set('pro_is_active', true);
 	$product->set('pro_fulfillment_provider', 'event_registration');
@@ -89,7 +89,7 @@ function ec_make_product($event_id, $group_id = null) {
 
 /** An event bundle group containing $events, registered for teardown. */
 function ec_make_bundle($owner_user_id, array $events) {
-	$group = Group::add_group('HarnessTest Bundle ' . bin2hex(random_bytes(3)), $owner_user_id, 'event');
+	$group = Group::add_group(harness_fixture_name('Bundle ' . bin2hex(random_bytes(3))), $owner_user_id, 'event');
 	harness_register_row('grp_groups', 'grp_group_id', $group->key);
 	foreach ($events as $event) {
 		$member = $group->add_member(is_object($event) ? $event->key : (int)$event);
@@ -274,7 +274,7 @@ check((int)$after_repeat === (int)$after,
 section('An event cannot end before it starts');
 
 $backwards = new Event(NULL);
-$backwards->set('evt_name', 'HarnessTest backwards');
+$backwards->set('evt_name', harness_fixture_name('backwards'));
 $backwards->set('evt_timezone', 'America/New_York');
 $backwards->set('evt_start_time_local', '2026-11-23 20:00:00');
 $backwards->set('evt_end_time_local', '2026-11-23 19:00:00');

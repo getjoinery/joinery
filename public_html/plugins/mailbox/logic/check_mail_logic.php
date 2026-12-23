@@ -26,13 +26,15 @@
  * pull holds a per-relay advisory lock, the IMAP ingest a per-account one —
  * so a click can never race the scheduled passes.
  *
- * Time: a click is answered inside ImapFetch::INTERACTIVE_BUDGET_SECONDS. The
- * IMAP lane hands every account the same absolute deadline; a fetch the
+ * Time: a click is answered inside ImapFetch::INTERACTIVE_BUDGET_SECONDS. Both
+ * lanes work to the same absolute deadline: mail the relay pull did not reach
+ * comes with the scheduled one, and every IMAP account is handed it; a fetch the
  * deadline stops (or an account it never reached) is left due, so the
  * scheduled poller finishes it at its next tick instead of one interval
  * later. The response says what was deferred and how long each lane took
  * (specs/mailbox_refresh_budget.md).
  *
+ * @version 1.4.0 - the relay pull ends at the click's deadline too
  * @version 1.3.0 - the pull and the fetch write as server_initiated_write(): the click only brings the
  *               scheduled ingest forward, and what it stores is delivery no person authored
  * @version 1.2.2 - comment wording: the list says `parsing`, the reader starts the drain
@@ -60,7 +62,7 @@ function check_mail_logic(array $input): LogicResult {
 	$deadline = microtime(true) + ImapFetch::INTERACTIVE_BUDGET_SECONDS;
 
 	$started = microtime(true);
-	$relay = _check_mail_relay();
+	$relay = _check_mail_relay($deadline);
 	$relay['took_ms'] = (int)round((microtime(true) - $started) * 1000);
 
 	$started = microtime(true);
@@ -71,7 +73,7 @@ function check_mail_logic(array $input): LogicResult {
 }
 
 /** The relay-spool lane: pull sealed blobs off the fronting relay now. */
-function _check_mail_relay(): array {
+function _check_mail_relay(float $deadline): array {
 	if (mailbox_receive_mode() !== 'relay') {
 		// Direct MX: mail is pushed at SMTP time; there is no pull leg to run.
 		return array('pulled' => false, 'reason' => 'direct');
@@ -95,8 +97,8 @@ function _check_mail_relay(): array {
 	$consumer = new RelaySpoolConsumer($relay);
 	// The relay reconcile task's own pull, run early: the deployment's whole
 	// spool, written as delivery (no person authors arriving mail).
-	$result = SystemBase::server_initiated_write(function () use ($consumer) {
-		return $consumer->pull(100);
+	$result = SystemBase::server_initiated_write(function () use ($consumer, $deadline) {
+		return $consumer->pull(100, $deadline);
 	});
 
 	if (($result['status'] ?? '') === 'error') {

@@ -16,6 +16,7 @@
  *
  * Run: php tests/run.php test-db --filter=reported_site_domain
  *
+ * @version 1.2 - its rows are named by harness_fixture_name(), so another run leaves them alone while this one lives
  * @version 1.1 - the first address a node takes turns its uptime monitoring on (not a copy, not mid-install)
  * @version 1.0
  */
@@ -26,7 +27,7 @@ harness_test_mode();
 $suffix = substr(md5((string)microtime(true)), 0, 6);
 $make = function (string $tag, string $url, ?string $reported) use ($suffix): ManagedNode {
 	$n = new ManagedNode(NULL);
-	$n->set('mgn_name', 'HarnessTest domain ' . $tag . ' ' . $suffix);
+	$n->set('mgn_name', harness_fixture_name('domain ' . $tag . ' ' . $suffix));
 	$n->set('mgn_slug', 'harnessdomain-' . $tag . '-' . $suffix);
 	$n->set('mgn_host', '127.0.0.1');
 	$n->set('mgn_uptime_enabled', false);

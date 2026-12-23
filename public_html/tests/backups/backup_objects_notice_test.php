@@ -55,7 +55,7 @@ $rows = array(
 	array('name' => 'd.jpg', 'size' => 7 * $MB, 'paths' => array($tmp . '/d.jpg')),
 	array('name' => 'e.jpg', 'size' => 5 * $MB, 'paths' => array($tmp . '/e.jpg')),
 );
-$entry = function ($epoch, $bytes) { return array('epoch' => $epoch, 'object_bytes' => $bytes, 'object_sha256' => str_repeat('a', 64)); };
+$entry = function ($epoch, $bytes) { return array('epoch' => $epoch, 'object_bytes' => $bytes, 'object_sha256' => str_repeat('a', 64), 'as_of' => '2026-09-20 03:00:00'); };
 
 section('The figures');
 
@@ -91,6 +91,11 @@ check($st['last_success']['manager'] === '2026-09-01 03:00:00', 'the last succes
 $st2 = BackupObjectsStatus::figures($rows, array(BackupProfile::SITE, BackupProfile::MANAGER), $held, $runs, $keys);
 check($st2['waiting']['count'] === 1 && $st2['catchup']['count'] === 3, 'a file whose local copy is gone stops waiting and is to copy');
 file_put_contents($tmp . '/c.jpg', str_repeat('x', $MB));
+
+// One that changed since it was held (B526): what is held is the file from before.
+$changed_rows = array_map(function ($row) { return $row['name'] === 'a.jpg' ? array('since' => '2026-09-21 03:00:00') + $row : $row; }, $rows);
+$st5 = BackupObjectsStatus::figures($changed_rows, array(BackupProfile::SITE, BackupProfile::MANAGER), $held, $runs, $keys);
+check($st5['releasable']['count'] === 0 && $st5['waiting']['count'] === 3, 'a file that changed since every backup took it waits for them again', json_encode($st5['waiting']));
 
 // No profile enabled: nothing waits, nothing is to copy, nothing is releasable.
 $st3 = BackupObjectsStatus::figures($rows, array(), array(), array(), $keys);

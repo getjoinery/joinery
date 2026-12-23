@@ -26,6 +26,15 @@
  * matches its record. That is what makes the restore repeatable: a run that
  * stops half way is finished by running it again.
  *
+ * A file that cannot be brought home does not stop the rest: it is counted,
+ * the first few are named with their reasons, and the run ends as failed. A
+ * run gives up only when GIVE_UP_AFTER files in a row fail, which says the
+ * cause is not the files. A file whose epoch has no key fails like any other,
+ * and such files are taken last, so they never keep one that can be opened
+ * from being tried. Which names failed, and which epochs had no key, is
+ * remembered beside the backups, so the next survey names the files not yet
+ * tried first and those of a keyless epoch last.
+ *
  * The survey is the read-only half: which names would be brought home, from
  * which epochs. A dry run prints it; a management node's first job asks the
  * node for it and signs a page of links per answer, driving the loop from its
@@ -37,6 +46,12 @@
  * it is handed; the two test hooks stand in for the file bucket and the
  * placement so a suite can run against scratch.
  *
+ * @version 1.5 - survey() takes which epochs a key was just had for, so files that can be opened are named before all
+ *                that cannot, on the first survey too and across every page signed from it
+ * @version 1.4 - a file with no key counts towards giving up, and is tried after every file that has one: a run of such
+ *               files ends the loop at its first page, not after every page has failed whole
+ * @version 1.3 - one bad file, or one epoch with no key, no longer ends the run: failures are counted and named, and the
+ *               next survey starts with the files not yet tried
  * @version 1.2 - a file placed with nothing to compare but its size is counted (size_only): its row keeps no hash
  *               and its index entry none; bring() reports it, restore() counts it, the contract and describe() say it
  * @version 1.1.1 - row_for() walks StorageProfileRegistry::present(): a never-installed plugin's profile has no table
@@ -94,13 +109,30 @@ class BackupObjectRestore {
 	/** The most objects one page brings home (BackupStaging::MAX_OBJECT_LINKS). */
 	const PAGE_MAX = BackupStaging::MAX_OBJECT_LINKS;
 
+	/** The most epochs one request carries the envelope links of. */
+	const MAX_EPOCHS = 64;
+
+	/** How many of the files that did not come home a result names. */
+	const FAILED_NAMED = 5;
+
+	/**
+	 * This many files failing one after the other ends the run: storage that
+	 * does not answer, a disk that is full or a key that cannot be had fails
+	 * every file the same way, each after its own wait or on its own page.
+	 */
+	const GIVE_UP_AFTER = 20;
+
+	/** Beside the backups: name => when it last failed to come home, and epoch => when it last had no key. */
+	const FAILED_FILE = '.jy_restore_failed.json';
+
 	/** How long to wait on a row the offload tick is holding, per object. */
 	const ROW_LOCK_TRIES = 5;
 
 	/**
 	 * Test seams. 'store' => fn(): ?CloudStorageDriver, the file bucket a
 	 * row is served from; 'placement' => fn(array $row): string,
-	 * where its object belongs on disk. Production leaves both unset.
+	 * where its object belongs on disk; 'failed_file' => string, in place of
+	 * FAILED_FILE. Production leaves all unset.
 	 */
 	public static $test_hooks = array();
 
@@ -152,7 +184,7 @@ class BackupObjectRestore {
 		}
 		try {
 			$envelopes = BackupStaging::link_map($config['epoch_envelope_urls'] ?? null, 'epoch_envelope_urls',
-				BackupStaging::EPOCH_ID_PATTERN, 64);
+				BackupStaging::EPOCH_ID_PATTERN, self::MAX_EPOCHS);
 			$objects   = BackupStaging::link_map($config['object_urls'] ?? null, 'object_urls');
 		} catch (BackupStagingException $e) {
 			throw new BackupObjectRestoreException($e->getMessage(), $e->getCode());
@@ -252,6 +284,34 @@ class BackupObjectRestore {
 				continue;
 			}
 			$keys[$epoch] = self::open_envelope($epoch, (string)$envelope_path($epoch), $n);
+		}
+		return $keys;
+	}
+
+	/**
+	 * epoch_keys(), an epoch at a time: one that yields no key costs its own
+	 * files only. It is left out of the answer and its reason goes in $no_key,
+	 * which restore() gives for each of its files.
+	 *
+	 * @param callable $envelope_path fn(string $epoch, array $index): string, $index being the epoch's own
+	 *                 entries; it may fetch the envelope, and throw when it cannot
+	 * @param array    $no_key        epoch => why there is no key for it
+	 * @return array epoch => data key
+	 */
+	public static function keys_by_epoch(array $index, callable $envelope_path, array $key_files, array &$no_key) {
+		$of = array();
+		foreach (BackupObjects::index_entries($index) as $name => $e) { $of[(string)$e['epoch']][] = (string)$name; }
+		ksort($of);
+		$keys = array();
+		foreach ($of as $epoch => $names) {
+			$own = self::subset($index, $names);
+			try {
+				$keys += self::epoch_keys($own, function ($epoch) use ($envelope_path, $own) {
+					return (string)$envelope_path($epoch, $own);
+				}, $key_files);
+			} catch (BackupObjectRestoreException | BackupStagingException $e) {
+				$no_key[(string)$epoch] = $e->getMessage();
+			}
 		}
 		return $keys;
 	}
@@ -360,9 +420,46 @@ class BackupObjectRestore {
 		return 'want';
 	}
 
+	/** Where the names that did not come home are kept between runs. */
+	private static function failed_path(): string {
+		return (string)(self::$test_hooks['failed_file'] ?? rtrim(BackupRunner::output_dir(), '/') . '/' . self::FAILED_FILE);
+	}
+
+	/** The names whose last try failed, and the epochs that had no key: name or epoch => when, as a unix time. */
+	public static function failed_before(): array {
+		$path = self::failed_path();
+		$read = is_file($path) ? json_decode((string)@file_get_contents($path), true) : null;
+		return is_array($read) ? array_map('intval', $read) : array();
+	}
+
+	/**
+	 * Remember which names and epochs failed, and forget the ones settled. It
+	 * only orders the next survey, so a record that cannot be written costs
+	 * nothing else.
+	 */
+	private static function remember(array $failed, array $settled): void {
+		$was = self::failed_before();
+		$now = array_diff_key($was, array_flip($settled));
+		foreach ($failed as $name) { $now[$name] = time(); }
+		if ($now === $was) {
+			return;
+		}
+		$path = self::failed_path();
+		$part = $path . '.' . getmypid();
+		if (@file_put_contents($part, json_encode($now, JSON_FORCE_OBJECT)) === false || !@rename($part, $path)) {
+			@unlink($part);
+			error_log('BackupObjectRestore: could not record which offloaded files did not come home, in ' . $path);
+		}
+	}
+
 	/**
 	 * The read-only half: which names would be brought home, and from which
-	 * epochs. The list is capped at $max names and $max_bytes (the names and
+	 * epochs. The files not yet tried come first, then those whose last try
+	 * failed, the longest ago first; the files of an epoch with no key come
+	 * after all of these, in the same order among themselves. $opens says which
+	 * epochs those are not: it is keyed by the epochs whose key was just had.
+	 * Null when nobody looked: then an epoch that had no key the last time is
+	 * one. The list is capped at $max names and $max_bytes (the names and
 	 * the commas between them, as the contract prints it); `more` says it
 	 * was. The counts are of everything, capped or not.
 	 *
@@ -370,10 +467,22 @@ class BackupObjectRestore {
 	 *                'epochs' => epoch => n wanted, 'not_stored' => int, 'served' => int,
 	 *                'local' => int, 'no_row' => int]
 	 */
-	public static function survey(array $index, $mode, $max = self::SURVEY_MAX_NAMES, $max_bytes = self::SURVEY_MAX_BYTES) {
+	public static function survey(array $index, $mode, $max = self::SURVEY_MAX_NAMES, $max_bytes = self::SURVEY_MAX_BYTES,
+	                              ?array $opens = null) {
 		$out = array('want' => array(), 'more' => false, 'wanted' => 0, 'indexed' => 0, 'epochs' => array(),
 			'not_stored' => 0, 'served' => 0, 'local' => 0, 'no_row' => 0);
 		$bytes = 0;
+		$add = function ($name) use (&$out, &$bytes, $max, $max_bytes) {
+			$grown = $bytes + strlen($name) + ($out['want'] ? 1 : 0);
+			if (count($out['want']) < (int)$max && $grown <= (int)$max_bytes) {
+				$out['want'][] = $name;
+				$bytes = $grown;
+			} else {
+				$out['more'] = true;
+			}
+		};
+		$before = self::failed_before();
+		$again = array(); $keyless = array(); $keyless_again = array();
 		foreach (($index['objects'] ?? array()) as $e) {
 			$name = (string)($e['name'] ?? '');
 			if ($name === '') { continue; }
@@ -384,19 +493,37 @@ class BackupObjectRestore {
 				$out['wanted']++;
 				$epoch = (string)($e['epoch'] ?? '');
 				$out['epochs'][$epoch] = ($out['epochs'][$epoch] ?? 0) + 1;
-				$grown = $bytes + strlen($name) + ($out['want'] ? 1 : 0);
-				if (count($out['want']) < (int)$max && $grown <= (int)$max_bytes) {
-					$out['want'][] = $name;
-					$bytes = $grown;
+				if ($opens === null ? isset($before[$epoch]) : !isset($opens[$epoch])) {
+					if (isset($before[$name])) { $keyless_again[$name] = $before[$name]; } else { $keyless[] = $name; }
+				} elseif (isset($before[$name])) {
+					$again[$name] = $before[$name];
 				} else {
-					$out['more'] = true;
+					$add($name);
 				}
 				continue;
 			}
 			$out[$decision]++;
 		}
+		asort($again);
+		asort($keyless_again);
+		foreach (array_merge(array_keys($again), $keyless, array_keys($keyless_again)) as $name) { $add((string)$name); }
 		ksort($out['epochs']);
 		return $out;
+	}
+
+	/**
+	 * The survey a management node asks for by link. With the epochs' envelope
+	 * links it carries, each key is tried first, so the files that cannot be
+	 * opened are named last: a page of nothing but those ends the restore, and
+	 * no file that can be opened may be waiting behind it. A request with no
+	 * envelope links goes by what earlier runs found.
+	 *
+	 * @param callable $envelope_path as keys_by_epoch() takes it
+	 */
+	public static function survey_by_links(array $index, array $request, callable $envelope_path): array {
+		$no_key = array();
+		$opens = $request['epoch_envelope_urls'] ? self::keys_by_epoch($index, $envelope_path, array(), $no_key) : null;
+		return self::survey($index, $request['mode'], self::SURVEY_MAX_NAMES, self::SURVEY_MAX_BYTES, $opens);
 	}
 
 	/** The index narrowed to some of its names — what a page needs keys and envelopes for. Pure. */
@@ -408,6 +535,15 @@ class BackupObjectRestore {
 			if (isset($want[(string)($e['name'] ?? '')])) { $out['objects'][] = $e; }
 		}
 		return $out;
+	}
+
+	/** Names whose epoch has a key, then the rest, each in the order given. $entries is BackupObjects::index_entries(). Pure. */
+	public static function with_a_key_first(array $entries, array $names, array $keys): array {
+		$with = array(); $without = array();
+		foreach ($names as $name) {
+			if (isset($keys[(string)($entries[(string)$name]['epoch'] ?? '')])) { $with[] = (string)$name; } else { $without[] = (string)$name; }
+		}
+		return array_merge($with, $without);
 	}
 
 	// ---------------------------------------------------------- bring home
@@ -423,17 +559,25 @@ class BackupObjectRestore {
 	 * decision is not 'want' is skipped, not fetched — a page composed from
 	 * an earlier survey may find the file bucket has recovered since.
 	 *
-	 * @param array    $keys     epoch => data key (epoch_keys())
+	 * A file that cannot be brought home is counted and the next one is tried;
+	 * the caller ends its run as failed (outcome()). After GIVE_UP_AFTER in a
+	 * row the rest are left, counted under 'untried'. The files whose epoch has
+	 * a key go first, so the ones without never use up that count for them.
+	 *
+	 * @param array    $keys     epoch => data key (epoch_keys(), keys_by_epoch())
 	 * @param callable $progress fn(string $what, string $name, string $detail)
+	 * @param array    $no_key   epoch => why it has no key (keys_by_epoch())
 	 * 'size_only' counts the files placed with nothing to compare but their
 	 * size: the row keeps no hash and the index entry has none. Such a file is
 	 * placed like any other, and the count says how many were not proven
 	 * unaltered.
 	 *
-	 * @return array ['restored' => n, 'bytes' => n, 'kept' => n, 'skipped' => n, 'size_only' => n]
-	 * @throws BackupObjectRestoreException
+	 * @return array ['restored' => n, 'bytes' => n, 'kept' => n, 'skipped' => n, 'size_only' => n, 'failed' => n,
+	 *                'untried' => n, 'failures' => the first FAILED_NAMED as ['name', 'reason']]
+	 * @throws BackupObjectRestoreException for a name the index does not mark stored
 	 */
-	public static function restore(array $index, array $names, $mode, array $keys, callable $source, ?callable $progress = null) {
+	public static function restore(array $index, array $names, $mode, array $keys, callable $source, ?callable $progress = null,
+	                               array $no_key = array()) {
 		$entries = BackupObjects::index_entries($index);
 		foreach ($names as $name) {
 			if (!isset($entries[(string)$name])) {
@@ -441,40 +585,99 @@ class BackupObjectRestore {
 					. ', which this run\'s index does not mark stored', BackupObjectRestoreException::MALFORMED);
 			}
 		}
-		$out = array('restored' => 0, 'bytes' => 0, 'kept' => 0, 'skipped' => 0, 'size_only' => 0);
-		foreach ($names as $name) {
-			$name  = (string)$name;
-			$entry = $entries[$name];
-			$row   = self::row_for($name);
-			$decision = self::decide($mode, $row);
-			if ($decision === 'kept') {
-				self::adopt($name, $row);
-				$out['kept']++;
-				if ($progress) { $progress('kept', $name, 'already on disk; its record is set to local'); }
-				continue;
+		$out = array('restored' => 0, 'bytes' => 0, 'kept' => 0, 'skipped' => 0, 'size_only' => 0, 'failed' => 0, 'untried' => 0,
+			'failures' => array());
+		$failed = array(); $settled = array();
+		$in_a_row = 0;
+		try {
+			foreach (self::with_a_key_first($entries, $names, $keys) as $i => $name) {
+				$entry = $entries[$name];
+				$row   = self::row_for($name);
+				$epoch = (string)$entry['epoch'];
+				$tried = false;   // a file already here that is refused says nothing about the next one
+				try {
+					$decision = self::decide($mode, $row);
+					if ($decision === 'kept') {
+						self::adopt($name, $row);
+						$out['kept']++;
+						$settled[] = $name;
+						if ($progress) { $progress('kept', $name, 'already on disk; its record is set to local'); }
+						continue;
+					}
+					if ($decision !== 'want') {
+						$out['skipped']++;
+						$settled[] = $name;
+						if ($progress) { $progress('skipped', $name, self::decision_words($decision)); }
+						continue;
+					}
+					$tried = true;
+					if (!isset($keys[$epoch])) {
+						$failed[] = $epoch;
+						throw new BackupObjectRestoreException($no_key[$epoch]
+							?? 'no key for ' . $epoch . ', which ' . $name . ' is sealed under');
+					}
+					$got = $source($name, $entry);
+					$size_only = false;
+					try {
+						$bytes = self::bring($name, $entry, (string)$got['path'], $keys[$epoch], $row, $size_only);
+					} finally {
+						if (!empty($got['temporary'])) { @unlink((string)$got['path']); }
+					}
+				} catch (BackupObjectRestoreException $e) {
+					$out['failed']++;
+					$failed[] = $name;
+					if (count($out['failures']) < self::FAILED_NAMED) {
+						$out['failures'][] = array('name' => $name, 'reason' => $e->getMessage());
+					}
+					if ($progress) { $progress('failed', $name, $e->getMessage()); }
+					if ($tried && ++$in_a_row >= self::GIVE_UP_AFTER) {
+						$out['untried'] = count($names) - $i - 1;
+						if ($out['untried'] > 0) { break; }
+					}
+					continue;
+				}
+				$in_a_row = 0;
+				$settled[] = $name;
+				$out['restored']++;
+				$out['bytes'] += (int)$bytes;
+				if ($size_only) { $out['size_only']++; }
+				if ($progress) { $progress('restored', $name, BackupFetch::human($bytes) . ($size_only ? ', checked by size only' : '')); }
 			}
-			if ($decision !== 'want') {
-				$out['skipped']++;
-				if ($progress) { $progress('skipped', $name, self::decision_words($decision)); }
-				continue;
-			}
-			$epoch = (string)$entry['epoch'];
-			if (!isset($keys[$epoch])) {
-				throw new BackupObjectRestoreException('no key for ' . $epoch . ', which ' . $name . ' is sealed under');
-			}
-			$got = $source($name, $entry);
-			$size_only = false;
-			try {
-				$bytes = self::bring($name, $entry, (string)$got['path'], $keys[$epoch], $row, $size_only);
-			} finally {
-				if (!empty($got['temporary'])) { @unlink((string)$got['path']); }
-			}
-			$out['restored']++;
-			$out['bytes'] += (int)$bytes;
-			if ($size_only) { $out['size_only']++; }
-			if ($progress) { $progress('restored', $name, BackupFetch::human($bytes) . ($size_only ? ', checked by size only' : '')); }
+		} finally {
+			self::remember(array_unique($failed), array_merge($settled, array_map('strval', array_keys($keys))));
 		}
 		return $out;
+	}
+
+	/**
+	 * How a run that placed files ends, from restore()'s counts: ok, or fail
+	 * with a reason that says how many did not come home and names the first
+	 * few.
+	 *
+	 * @return array ['result' => …] and, for a failure, 'reason'
+	 */
+	public static function outcome(array $counts): array {
+		$failed  = (int)($counts['failed'] ?? 0);
+		$untried = (int)($counts['untried'] ?? 0);
+		if ($failed === 0 && $untried === 0) {
+			return array('result' => self::RESULT_OK);
+		}
+		$by_reason = array();
+		foreach (array_slice((array)($counts['failures'] ?? array()), 0, self::FAILED_NAMED) as $f) {
+			$by_reason[mb_substr((string)$f['reason'], 0, 400)][] = (string)$f['name'];
+		}
+		$said = array(); $named = 0;
+		foreach ($by_reason as $reason => $names) {
+			$said[] = (count($names) === 1 && strpos((string)$reason, $names[0]) !== false ? '' : implode(', ', $names) . ': ') . $reason;
+			$named += count($names);
+		}
+		if ($failed > $named) { $said[] = 'and ' . number_format($failed - $named) . ' more'; }
+		$reason = number_format($failed) . ' offloaded file' . ($failed === 1 ? '' : 's') . ' did not come home: ' . implode('; ', $said);
+		if ($untried > 0) {
+			$reason .= '. ' . self::GIVE_UP_AFTER . ' failed one after the other, so ' . number_format($untried)
+				. ' more ' . ($untried === 1 ? 'was' : 'were') . ' not tried; the next run starts with ' . ($untried === 1 ? 'it' : 'those');
+		}
+		return array('result' => self::RESULT_FAIL, 'reason' => $reason);
 	}
 
 	/** Why a name was skipped, in words. */
@@ -650,7 +853,8 @@ class BackupObjectRestore {
 	/**
 	 * The result lines a script prints and a management node reads back.
 	 * A survey carries WANTED, WANT (the capped list) and EPOCHS; a page
-	 * carries RESTORED, BYTES and KEPT; both carry the counts of what was
+	 * carries RESTORED, BYTES and KEPT, and FAILED and UNTRIED when some did
+	 * not come home; both carry the counts of what was
 	 * skipped and what was never in backup storage.
 	 */
 	public static function format_contract(array $r) {
@@ -673,6 +877,8 @@ class BackupObjectRestore {
 			$lines[] = 'RESTORE_OBJECTS_BYTES=' . (int)($r['bytes'] ?? 0);
 			$lines[] = 'RESTORE_OBJECTS_KEPT=' . (int)($r['kept'] ?? 0);
 			$lines[] = 'RESTORE_OBJECTS_SIZE_ONLY=' . (int)($r['size_only'] ?? 0);
+			if (!empty($r['failed']))  { $lines[] = 'RESTORE_OBJECTS_FAILED=' . (int)$r['failed']; }
+			if (!empty($r['untried'])) { $lines[] = 'RESTORE_OBJECTS_UNTRIED=' . (int)$r['untried']; }
 		}
 		$lines[] = 'RESTORE_OBJECTS_SKIPPED=' . (int)($r['skipped'] ?? (($r['served'] ?? 0) + ($r['local'] ?? 0) + ($r['no_row'] ?? 0)));
 		$lines[] = 'RESTORE_OBJECTS_DURATION=' . (int)($r['duration'] ?? 0);
@@ -697,6 +903,7 @@ class BackupObjectRestore {
 			switch ($key) {
 				case 'indexed': case 'not_on_shelf': case 'wanted': case 'restored': case 'bytes':
 				case 'kept': case 'skipped': case 'duration': case 'more': case 'size_only':
+				case 'failed': case 'untried':
 					$out[$key === 'not_on_shelf' ? 'not_stored' : $key] = (int)$val;
 					break;
 				case 'want':
@@ -730,9 +937,13 @@ class BackupObjectRestore {
 	 * The result in plain words. A survey: "1,204 offloaded files to bring
 	 * home (8,811 need nothing: served by the file store, or already here)".
 	 * A page: "Brought 36 offloaded files home (412 MB) (2 already on disk)",
-	 * with how many of them were checked by size only when any were.
+	 * with how many of them were checked by size only when any were. One that
+	 * left some behind says what came home and then why the rest did not.
 	 */
 	public static function describe(array $r) {
+		if (($r['result'] ?? '') !== self::RESULT_OK && !empty($r['failed'])) {
+			return self::describe(array('result' => self::RESULT_OK) + $r) . '. ' . (string)($r['reason'] ?? '');
+		}
 		if (($r['result'] ?? '') !== self::RESULT_OK) {
 			return 'Could not bring the offloaded files home: ' . (string)($r['reason'] ?? 'no reason given');
 		}

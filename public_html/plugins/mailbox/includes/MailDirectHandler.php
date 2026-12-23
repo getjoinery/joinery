@@ -20,6 +20,7 @@
  * is for). Anything a kind needs to say travels in its parts, never in new
  * envelope fields; that is what keeps the envelope kind-independent.
  *
+ * @version 1.4 - the header part's Reply-To is read, so a reply goes where the sender asked
  * @version 1.3
  * @changelog 1.2 - the header part carries To and Cc, so the receiver stores
  *   who else the message went to (iem_to / iem_cc)
@@ -175,6 +176,8 @@ class MailDirectHandler implements DirectKindHandler {
 				// Reply All draws from. Stored in canonical form (iem_to / iem_cc).
 				case 'to': $out['to'] = MailAddressList::fromHeader($value); break;
 				case 'cc': $out['cc'] = MailAddressList::fromHeader($value); break;
+				// Where the sender wants the answer: their text, cleaned as To and Cc are.
+				case 'reply-to': $out['reply_to'] = MailAddressList::fromHeader($value); break;
 				// The sender's Date is DELIBERATELY not trusted for received_time. It
 				// is free text inside the sealed body; honouring it lets a sender pin
 				// a message to the top of the inbox with a future date or bury it with

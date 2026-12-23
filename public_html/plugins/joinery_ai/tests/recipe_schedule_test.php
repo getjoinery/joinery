@@ -27,6 +27,8 @@
  *
  * Run: php tests/run.php safe --filter=recipe_schedule
  *
+ * @version 1.2 - its rows are named by harness_fixture_name(), so another run leaves them alone while this one lives; the
+ *                naming check takes the helper as well as the prefix
  * @version 1.1 - a test's recipes are named as fixtures, which the dispatcher never schedules
  * @version 1.0
  */
@@ -44,7 +46,7 @@ require_once(PathHelper::getIncludePath('plugins/joinery_ai/includes/PipelineJob
 function rs_recipe(string $frequency, bool $enabled = true,
 		?string $time_utc = null, ?int $dow = null): Recipe {
 	$recipe = new Recipe(NULL);
-	$recipe->set('rcp_name', 'HarnessTest schedule fixture');
+	$recipe->set('rcp_name', harness_fixture_name('schedule fixture'));
 	$recipe->set('rcp_enabled', $enabled);
 	$recipe->set('rcp_schedule_frequency', $frequency);
 	$recipe->set('rcp_schedule_time', $time_utc);
@@ -207,7 +209,8 @@ try {
 	foreach ($files as $file) {
 		if (strpos($file, '/tests/tools/') !== false) continue;   // operator tools, not suites
 		foreach (file($file) as $i => $line) {
-			if (strpos($line, "set('rcp_name',") !== false && strpos($line, 'HarnessTest ') === false) {
+			if (strpos($line, "set('rcp_name',") !== false && strpos($line, 'HarnessTest ') === false
+				&& strpos($line, 'harness_fixture_name(') === false) {
 				$unnamed[] = substr($file, strlen($root)) . ':' . ($i + 1);
 			}
 		}

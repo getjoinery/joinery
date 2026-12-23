@@ -64,6 +64,7 @@
  * source or dead (runs_from_backups()); a living source is still frozen and
  * copied once more at the switch.
  *
+ * @version 1.8 - copy_is_the_site(): when nothing done on the copy is undone any more
  * @version 1.7 - frozen_for_visitors(): not once the copy answers, the letting go included
  * @version 1.6 - scp_dns_credential: the DNS token typed to start a switch-over, sealed, held until the
  *                switch-over is kept or gone back from, or DNS_CREDENTIAL_HOURS pass, so it is typed once
@@ -201,6 +202,17 @@ class SiteCopy extends SystemBase {
 			$s = json_decode($s, true);
 		}
 		return is_array($s) ? $s : array();
+	}
+
+	/**
+	 * Whether the copy is the site now: the site's address is at it, or its
+	 * last steps, after the switch, are running or stopped. Open to everyone,
+	 * so nothing done there is undone. A switch gone back puts the address at
+	 * the source again.
+	 */
+	public function copy_is_the_site(): bool {
+		$switch = $this->switch_record();
+		return ($switch['phase'] ?? '') === 'settle' || ($switch['address_at'] ?? '') === 'copy';
 	}
 
 	public function set_switch_record(array $record): void {

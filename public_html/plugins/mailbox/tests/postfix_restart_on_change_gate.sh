@@ -203,6 +203,26 @@ echo "$T/nowhere" > "$STUB/queue_dir"; : > "$STUB/chowned"
 ( set -euo pipefail; postfix_chroot_root_owned ); rc=$?
 chk "no queue directory: exit 0, nothing chowned" "$rc|$(grep -c . "$STUB/chowned")" "0|0"
 
+echo "== which root helpers this box gets =="
+{ extract live_relay_rows; extract relay_helper_set; } > "$T/helpers.sh"
+chk "both functions are extracted from the shipped script" \
+    "$(grep -cE '^(live_relay_rows|relay_helper_set)\(\) \{' "$T/helpers.sh")" "2"
+# shellcheck disable=SC1090
+source "$T/helpers.sh"
+HELPER_DIR="$T/sbin"; mkdir -p "$HELPER_DIR"
+db_psql() { [ "$ROWS" = "fails" ] && { echo "no such table" >&2; return 1; }; echo "$ROWS"; }
+which_set() { ( set -euo pipefail; ROWS="$1"; LISTENER_DECOMMISSIONED="$2"; relay_helper_set ); }
+chk "no relay, nothing recorded: the signing key helper alone" "$(which_set 0 0)" "add-only"
+chk "a relay: the full set" "$(which_set 1 0)" "full"
+chk "a listener recorded as decommissioned, with no relay: the full set" "$(which_set 0 1)" "full"
+chk "the relay query fails: as with no relay" "$(which_set fails 0)" "add-only"
+for h in joinery-mail-listener joinery-dkim-remove; do
+    : > "$HELPER_DIR/$h"; chmod 755 "$HELPER_DIR/$h"
+    chk "$h is here already: the full set" "$(which_set 0 0)" "full"
+    rm -f "${HELPER_DIR:?}/$h"
+done
+chk "section 9 asks relay_helper_set" "$(grep -c '^HELPER_SET="$(relay_helper_set)"$' "$SCRIPT")" "1"
+
 echo ""
 echo "postfix_restart_on_change gate: $passed passed, $failed failed"
 [ "$failed" -eq 0 ]

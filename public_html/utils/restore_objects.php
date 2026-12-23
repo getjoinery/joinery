@@ -34,7 +34,9 @@
  *   like every artifact, and every object against the index. A first job with
  *   no object links is a SURVEY: the node answers with the names it would
  *   bring home (RESTORE_OBJECTS_WANT), and the management node signs pages of
- *   links from that answer. No key and no bucket credential arrives on either
+ *   links from that answer. The survey carries the epochs' envelopes, so the
+ *   node tries every key first and names the files it cannot open last: a page
+ *   of those ends the restore, and must not come before the rest. No key and no bucket credential arrives on either
  *   shape; a request carrying one is refused.
  *
  *     {"chain_id":"chain-20260912_044520","profile":"manager","seq":3,"mode":"missing",
@@ -56,18 +58,24 @@
  *   RESTORE_OBJECTS_BYTES=<plaintext bytes placed>      (page, tree)
  *   RESTORE_OBJECTS_KEPT=<n already on disk, adopted>   (page, tree)
  *   RESTORE_OBJECTS_SIZE_ONLY=<n placed with no hash to check, in the row or the index>  (page, tree)
+ *   RESTORE_OBJECTS_FAILED=<n that did not come home>   (page, tree; only when some did not)
+ *   RESTORE_OBJECTS_UNTRIED=<n left when it gave up>    (page, tree; only when it did)
  *   RESTORE_OBJECTS_SKIPPED=<n served, local or without a row>
  *   RESTORE_OBJECTS_DURATION=<seconds>
  *   RESTORE_OBJECTS_REASON=<one line>                   (fail only)
  *
  * Exits 0 on ok, 1 on a transfer, key, integrity or placement failure, 2 on a
- * request it could not understand (RESTORE_OBJECTS_FAIL: on stderr). A
- * failure stops at the object that failed, named; what was placed before it
- * stays placed and recorded.
+ * request it could not understand (RESTORE_OBJECTS_FAIL: on stderr). A file
+ * that fails does not stop the rest: it is counted, the first few are named in
+ * the reason, and the run ends as fail. Twenty failures one after the other
+ * end the run; the next one starts with the files not yet tried. Files whose
+ * epoch has no key are taken last. What was placed stays placed and recorded.
  *
  * Validate with `php -l` only — never the file validator (this is a CLI with a
  * run-on-include body).
  *
+ * @version 1.2.0 - a survey that carries envelope links opens them, and names the files it has no key for last
+ * @version 1.1.0 - a file that fails does not stop the rest (RESTORE_OBJECTS_FAILED, RESTORE_OBJECTS_UNTRIED)
  * @version 1.0.2 - the refuse, finish and fail helpers are declared never
  * @version 1.0.1 - the tree path's survey is uncapped by bytes as well as by count
  * @version 1.0
@@ -197,17 +205,18 @@ function restore_objects_tree($config) {
 	}
 
 	$dir = $request['objects_dir'];
+	$no_key = array();
 	try {
-		$keys = BackupObjectRestore::epoch_keys(BackupObjectRestore::subset($index, $survey['want']),
+		$keys = BackupObjectRestore::keys_by_epoch(BackupObjectRestore::subset($index, $survey['want']),
 			// The envelope the index names for the epoch (one re-sealed to the
 			// current recovery key) when the downloaded tree has it.
 			function ($epoch) use ($dir, $index) {
 				$named = $dir . '/' . substr(BackupObjects::envelope_relname_in($index, $epoch), strlen(BackupObjects::DIR) + 1);
 				return is_file($named) ? $named : $dir . '/' . $epoch . '/' . BackupObjects::ENVELOPE_NAME;
 			},
-			$request['epoch_keys']);
+			$request['epoch_keys'], $no_key);
 		$counts = BackupObjectRestore::restore($index, $survey['want'], $request['mode'], $keys,
-			BackupObjectRestore::tree_source($dir), 'restore_objects_progress');
+			BackupObjectRestore::tree_source($dir), 'restore_objects_progress', $no_key);
 	} catch (BackupObjectRestoreException $e) {
 		if ($e->getCode() === BackupObjectRestoreException::MALFORMED) { restore_objects_refuse($e->getMessage(), $e->getCode()); }
 		restore_objects_fail($base, $e->getMessage());
@@ -215,7 +224,7 @@ function restore_objects_tree($config) {
 		restore_objects_fail($base, $e->getMessage());
 	}
 	unset($base['wanted'], $base['epochs']);
-	restore_objects_finish(array_merge($base, $counts, array('result' => BackupObjectRestore::RESULT_OK,
+	restore_objects_finish(array_merge($base, $counts, BackupObjectRestore::outcome($counts), array(
 		'skipped' => $counts['skipped'] + $survey['served'] + $survey['local'] + $survey['no_row'])));
 }
 
@@ -246,9 +255,18 @@ function restore_objects_links($config) {
 	}
 	$base['run'] = (string)($index['run'] ?? $base['run']);
 
+	// An epoch's envelope, fetched by its link.
+	$envelope = function ($epoch, array $own) use ($work, $request) {
+		return BackupStaging::fetch_envelopes($work, $own, $request['epoch_envelope_urls'], 'restore_objects_progress')['envelopes'][$epoch] ?? '';
+	};
+
 	// No object links: the survey. Named, capped, and the counts around it.
 	if (!$request['object_urls']) {
-		$survey = BackupObjectRestore::survey($index, $request['mode']);
+		try {
+			$survey = BackupObjectRestore::survey_by_links($index, $request, $envelope);
+		} catch (\Throwable $e) {
+			restore_objects_fail($base, $e->getMessage());
+		}
 		$settled = $survey['served'] + $survey['local'] + $survey['no_row'];
 		unset($survey['served'], $survey['local'], $survey['no_row']);
 		restore_objects_finish(array_merge($base, $survey, array('result' => BackupObjectRestore::RESULT_OK,
@@ -260,13 +278,11 @@ function restore_objects_links($config) {
 	// checked, decrypted, placed, recorded.
 	$names = array_keys($request['object_urls']);
 	$page  = BackupObjectRestore::subset($index, $names);
+	$no_key = array();
 	try {
-		$envelopes = BackupStaging::fetch_envelopes($work, $page, $request['epoch_envelope_urls'], 'restore_objects_progress');
-		$keys = BackupObjectRestore::epoch_keys($page, function ($epoch) use ($envelopes) {
-			return (string)($envelopes['envelopes'][$epoch] ?? '');
-		});
+		$keys = BackupObjectRestore::keys_by_epoch($page, $envelope, array(), $no_key);
 		$counts = BackupObjectRestore::restore($index, $names, $request['mode'], $keys,
-			BackupObjectRestore::link_source($work, $request['object_urls'], 'restore_objects_progress'), 'restore_objects_progress');
+			BackupObjectRestore::link_source($work, $request['object_urls'], 'restore_objects_progress'), 'restore_objects_progress', $no_key);
 	} catch (BackupStagingException $e) {
 		if ($e->getCode() === BackupStagingException::MALFORMED) { restore_objects_refuse($e->getMessage(), $e->getCode()); }
 		restore_objects_fail($base, $e->getMessage());
@@ -278,6 +294,6 @@ function restore_objects_links($config) {
 	}
 	$stored = count(BackupObjects::index_entries($index));
 	$not_stored = count($index['objects'] ?? array()) - $stored;
-	restore_objects_finish(array_merge($base, $counts, array('result' => BackupObjectRestore::RESULT_OK,
+	restore_objects_finish(array_merge($base, $counts, BackupObjectRestore::outcome($counts), array(
 		'indexed' => $stored, 'not_stored' => $not_stored)));
 }

@@ -22,6 +22,7 @@
  * alias, so nothing here can select real mail). Run:
  *   php tests/integration/email_security_scan_job_test.php
  *
+ * @version 1.3 - its rows are named by harness_fixture_name(), so another run leaves them alone while this one lives
  * @version 1.2
  */
 /** @joinery-test
@@ -103,7 +104,7 @@ ok('test alias appears in the option list', array_key_exists($address, $options)
 // --- 3. validateConfig(): grant required ------------------------------------
 section("3. validateConfig");
 $recipe = new Recipe(NULL);
-$recipe->set('rcp_name', "HarnessTest email-security-scan-{$suffix}");
+$recipe->set('rcp_name', harness_fixture_name("email-security-scan-{$suffix}"));
 $recipe->set('rcp_mode', Recipe::MODE_PIPELINE);
 $recipe->set('rcp_pipeline_job', 'email_security_scan');
 $recipe->set('rcp_owner_user_id', $owner_uid);

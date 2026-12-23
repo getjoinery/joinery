@@ -22,12 +22,15 @@
  *
  * `missing` mode (the pages' button) touches only what the file bucket cannot
  * serve; `all` brings every offloaded file home. Nothing already on disk is
- * overwritten and nothing in any bucket is deleted; a run that stops half way
- * is finished by running it again. One at a time: a second start while one is
+ * overwritten and nothing in any bucket is deleted; a file that cannot be
+ * brought back does not stop the rest, and a run that stops half way is
+ * finished by running it again. One at a time: a second start while one is
  * running is refused by the lock.
  *
  * No key and no credential is printed or written anywhere by this class.
  *
+ * @version 1.3.0 - every epoch's key is opened before the first file, and the files that have one go first, on any page
+ * @version 1.2.0 - carries on past a file that cannot be brought back; the record counts them and names the first few
  * @version 1.1.0 - a run's files are brought back from the target it went to (BackupRunner::plan_for_run())
  * @version 1.0.1 - in_progress() is the one rule for "one is running" (started, not reported, under
  *                  STALE_SECONDS), shared by start_newest() and the panel, so a run that died without
@@ -138,7 +141,7 @@ class BackupObjectRestoreLauncher {
 		CloudStoreInventory::note_bring_back(array(
 			'started' => gmdate('Y-m-d H:i:s'), 'finished' => null, 'mode' => $request['mode'],
 			'run' => $request['chain_id'] . '/' . $request['seq'], 'result' => null, 'reason' => '',
-			'restored' => 0, 'kept' => 0, 'skipped' => 0, 'size_only' => 0, 'bytes' => 0, 'wanted' => 0, 'by' => 'this site',
+			'restored' => 0, 'kept' => 0, 'skipped' => 0, 'size_only' => 0, 'failed' => 0, 'bytes' => 0, 'wanted' => 0, 'by' => 'this site',
 		));
 		try {
 			BackupVerifyLauncher::detach(PathHelper::getIncludePath('utils/bring_back_objects.php'), json_encode($request));
@@ -178,7 +181,7 @@ class BackupObjectRestoreLauncher {
 		if (!self::in_progress($current)) {
 			CloudStoreInventory::note_bring_back(array('started' => gmdate('Y-m-d H:i:s'), 'finished' => null, 'mode' => $mode,
 				'run' => $base_result['run'], 'result' => null, 'reason' => '', 'restored' => 0, 'kept' => 0, 'skipped' => 0, 'size_only' => 0,
-				'bytes' => 0, 'wanted' => 0, 'by' => 'this site'));
+				'failed' => 0, 'bytes' => 0, 'wanted' => 0, 'by' => 'this site'));
 		}
 		try {
 			if (!BackupObjectRestore::is_mode($mode)) {
@@ -216,7 +219,8 @@ class BackupObjectRestoreLauncher {
 			$settled = (int)$survey['served'] + (int)$survey['local'] + (int)$survey['no_row'];
 			CloudStoreInventory::note_bring_back(array('wanted' => (int)$survey['wanted']));
 
-			$counts = array('restored' => 0, 'bytes' => 0, 'kept' => 0, 'skipped' => 0, 'size_only' => 0);
+			$counts = array('restored' => 0, 'bytes' => 0, 'kept' => 0, 'skipped' => 0, 'size_only' => 0, 'failed' => 0, 'untried' => 0);
+			$failures = array();
 			if ($survey['want']) {
 				$work = rtrim(BackupObjects::tmp_dir($plan), '/') . '/bring-back-' . getmypid();
 				BackupStaging::prepare_workspace($work);
@@ -224,38 +228,39 @@ class BackupObjectRestoreLauncher {
 					return S3Signer::presign_get($creds, $bucket, '/' . ltrim($base . $relname, '/'), self::LINK_SECONDS);
 				};
 				$entries = BackupObjects::index_entries($index);
-				$keys = array();
+				$handed = 0;
 				$note = function ($what, $name, $detail = '') use (&$done, $progress) {
 					if ($what === 'restored' || $what === 'kept') { $done[] = $name; }
 					if ($progress) { $progress($what, $name, $detail); }
 				};
-				foreach (array_chunk($survey['want'], self::PAGE) as $names) {
-					$page = BackupObjectRestore::subset($index, $names);
-					// Envelopes once per epoch across the run, not once per page.
-					$need = array();
-					foreach ($page['objects'] as $e) {
-						$epoch = (string)$e['epoch'];
-						if (!isset($keys[$epoch])) { $need[$epoch] = $sign(BackupObjects::envelope_relname_in($index, $epoch)); }
-					}
-					if ($need) {
-						$envelopes = BackupStaging::fetch_envelopes($work, $page, $need, $note);
-						$keys += BackupObjectRestore::epoch_keys($page, function ($epoch) use ($envelopes) {
-							return (string)($envelopes['envelopes'][$epoch] ?? '');
-						});
-					}
+				// Each epoch's envelope once, before any file: a page of files
+				// with no key gives up, so every file that has one goes before it.
+				$no_key = array();
+				$keys = BackupObjectRestore::keys_by_epoch(BackupObjectRestore::subset($index, $survey['want']),
+					function ($epoch, array $own) use ($work, $index, $sign, $note) {
+						$link = array($epoch => $sign(BackupObjects::envelope_relname_in($index, $epoch)));
+						return BackupStaging::fetch_envelopes($work, $own, $link, $note)['envelopes'][$epoch] ?? '';
+					}, array(), $no_key);
+				foreach (array_chunk(BackupObjectRestore::with_a_key_first($entries, $survey['want'], $keys), self::PAGE) as $names) {
 					$links = array();
 					foreach ($names as $name) {
 						$links[$name] = $sign(BackupObjects::object_relname((string)$entries[$name]['epoch'], $name));
 					}
 					$r = BackupObjectRestore::restore($index, $names, $mode, $keys,
-						BackupObjectRestore::link_source($work, $links, $note), $note);
+						BackupObjectRestore::link_source($work, $links, $note), $note, $no_key);
 					foreach ($counts as $k => $v) { $counts[$k] += (int)$r[$k]; }
 					CloudStoreInventory::note_bring_back(array('restored' => $counts['restored'], 'kept' => $counts['kept'],
-						'bytes' => $counts['bytes']));
+						'failed' => $counts['failed'], 'bytes' => $counts['bytes']));
+					$failures = array_merge($failures, $r['failures']);
+					$handed += count($names);
+					if ($r['untried'] > 0) {
+						// It gave up: the pages not reached are untried too.
+						$counts['untried'] += count($survey['want']) - $handed;
+						break;
+					}
 				}
 			}
-			$result = array_merge($base_result, $counts, array(
-				'result'   => BackupObjectRestore::RESULT_OK,
+			$result = array_merge($base_result, $counts, BackupObjectRestore::outcome($counts + array('failures' => $failures)), array(
 				'skipped'  => $counts['skipped'] + $settled,
 				'duration' => (int)round(microtime(true) - $t0),
 			));
@@ -291,6 +296,7 @@ class BackupObjectRestoreLauncher {
 			'kept'     => (int)($result['kept'] ?? 0),
 			'skipped'  => (int)($result['skipped'] ?? 0),
 			'size_only' => (int)($result['size_only'] ?? 0),
+			'failed'   => (int)($result['failed'] ?? 0),
 			'bytes'    => (int)($result['bytes'] ?? 0),
 			'wanted'   => (int)($result['wanted'] ?? 0),
 			'run'      => (string)$result['run'],
@@ -340,7 +346,7 @@ class BackupObjectRestoreLauncher {
 		$r = array(
 			'result' => $bb['result'] ?? BackupObjectRestore::RESULT_FAIL, 'reason' => $bb['reason'] ?? '',
 			'restored' => (int)($bb['restored'] ?? 0), 'bytes' => (int)($bb['bytes'] ?? 0), 'kept' => (int)($bb['kept'] ?? 0),
-			'skipped' => (int)($bb['skipped'] ?? 0), 'size_only' => (int)($bb['size_only'] ?? 0),
+			'skipped' => (int)($bb['skipped'] ?? 0), 'size_only' => (int)($bb['size_only'] ?? 0), 'failed' => (int)($bb['failed'] ?? 0),
 		);
 		return 'Last brought back ' . BackupVerifier::when_words((string)$bb['finished'])
 			. (!empty($bb['by']) && $bb['by'] !== 'this site' ? ' by ' . $bb['by'] : '')

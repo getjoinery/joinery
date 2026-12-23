@@ -26,11 +26,15 @@
  *
  * Run: php plugins/mailbox/tests/imap_syncer_test.php  (requires schema synced).
  *
+ * @version 2.6 - the feed editor's save is asked as its form asks it, by POST
+ * @version 2.5 - a message is first stored read and starred as the source has it, and nothing is pushed for it;
+ *   a change made while a push is under way is pushed too
  * @version 2.4 - spam corrections reach the source's Junk folder
  * @version 2.3
  */
 
 require_once(__DIR__ . '/../../../tests/lib/harness.php');
+require_once(__DIR__ . '/../../../tests/lib/logic.php');
 harness_boot();
 require_once(PathHelper::getIncludePath('plugins/mailbox/data/inbound_email_domains_class.php'));
 require_once(PathHelper::getIncludePath('plugins/mailbox/data/inbound_email_aliases_class.php'));
@@ -90,6 +94,13 @@ class FakeImapClient implements ImapClient {
 	public $vanishedByFolder = array(); // name => [uids]
 	public $caps = array('QRESYNC' => true, 'X-GM-EXT-1' => false);
 	public $ops = array();              // recorded writes
+	public $during = null;              // called once, while the next STORE or MOVE/COPY is under way
+
+	private function underWay(): void {
+		$call = $this->during;
+		$this->during = null;
+		if ($call !== null) { $call(); }
+	}
 
 	public function status(string $mailbox, int $flags): array {
 		$f = $this->folders[$mailbox] ?? array();
@@ -148,6 +159,7 @@ class FakeImapClient implements ImapClient {
 			}
 			$this->folders[$mailbox]['messages'][$uid]['flags'] = array_values(array_unique($flags));
 		}
+		$this->underWay();
 		return new Horde_Imap_Client_Ids($uids);
 	}
 
@@ -167,6 +179,7 @@ class FakeImapClient implements ImapClient {
 				unset($this->folders[$source]['messages'][$uid]);
 			}
 		}
+		$this->underWay();
 		return new Horde_Imap_Client_Ids($newUids);
 	}
 
@@ -246,6 +259,8 @@ class ImapSyncerTest {
 			$this->testNoServerModseqSkipsPull();
 			$this->testRealCursorNotClobberedByZeroModseq();
 			$this->testFlagsPush();
+			$this->testChangeDuringPushIsPushedToo();
+			$this->testFirstStoreCarriesFlags();
 			$this->testPushCreatesPendingFolder();
 			$this->testMembershipPushNonExclusiveCopy();
 			$this->testMembershipPushNonExclusiveRemove();
@@ -524,6 +539,79 @@ class ImapSyncerTest {
 		$this->ok(in_array('\seen', $client->folders['INBOX']['messages'][12]['flags'], true),
 			'push applies \\Seen on the source');
 		$this->ok($this->reload($msg)->get('iem_synced_state_time') !== null, 'push stamps synced_state_time (clears dirty)');
+	}
+
+	private function testChangeDuringPushIsPushedToo() {
+		$client = new FakeImapClient();
+		$this->makeFolder('INBOX', 'inbox');
+		InboundImapFolder::upsert(intval($this->account->key), 'Spam', 'junk', false);
+		$service = new MailboxService($this->allAccessViewer());
+		$msg = $this->makeMessage('INBOX', 14);
+		$ids = array(intval($msg->key));
+		$client->folders['INBOX'] = array('uidvalidity' => 1, 'uidnext' => 15,
+			'messages' => array(14 => array('flags' => array(), 'message_id' => $msg->get('iem_message_id_header'))));
+		$client->folders['Spam'] = array('uidvalidity' => 1, 'uidnext' => 1, 'messages' => array());
+
+		// Read, and starred while the read mark is on its way.
+		$service->markRead($ids, true);
+		$client->during = function () use ($service, $ids) { $service->setStarred($ids, true); };
+		$this->syncer($client)->push(50);
+		$this->ok($client->folders['INBOX']['messages'][14]['flags'] === array('\\seen'), 'the first push carries what was read: \\Seen, no \\Flagged');
+		$stores = $client->opCount('store');
+		$this->syncer($client)->push(50);
+		$this->ok($client->opCount('store') === $stores + 1
+			&& in_array('\\flagged', $client->folders['INBOX']['messages'][14]['flags'], true),
+			'a star set while the push was under way is pushed by the next one');
+		$this->syncer($client)->push(50);
+		$this->ok($client->opCount('store') === $stores + 1, 'and then nothing is left to push');
+
+		// Spam, and taken back while the move is on its way.
+		$service->setSpamVerdict($ids, InboundEmailMessage::SPAM_VERDICT_SPAM);
+		$client->during = function () use ($service, $ids) { $service->setSpamVerdict($ids, InboundEmailMessage::SPAM_VERDICT_HAM); };
+		$this->syncer($client)->push(50);
+		$this->ok($this->reload($msg)->get('iem_imap_folder') === 'Spam', 'a spam mark reaches Junk (precondition)');
+		$this->syncer($client)->push(50);
+		$this->ok($this->reload($msg)->get('iem_imap_folder') === 'INBOX',
+			'Not spam said while that move was under way brings it back');
+		$ops = count($client->ops);
+		$this->syncer($client)->push(50);
+		$this->ok(count($client->ops) === $ops, 'and then nothing is left to push');
+	}
+
+	/** A message is first stored as the source has it, and that is no change made here. */
+	private function testFirstStoreCarriesFlags() {
+		$client = new FakeImapClient();
+		$folder = $this->makeFolder('INBOX', 'inbox');
+		$ingestor = new ImapIngestor($this->account, $client);
+		$store = new ReflectionMethod('ImapIngestor', 'ingestOneStored');
+		$first = function (int $uid, ?array $flags) use ($store, $ingestor, $folder) {
+			$data = new Horde_Imap_Client_Data_Fetch();
+			$data->setUid($uid);
+			if ($flags !== null) { $data->setFlags($flags); }
+			$data->setSize(100);
+			$data->setImapDate('22-Dec-2026 10:00:00 +0000');
+			$data->setEnvelope(new Horde_Imap_Client_Data_Envelope(array('subject' => 'First stored',
+				'from' => new Horde_Mail_Rfc822_List('someone@example.test'), 'message_id' => '<first' . $uid . '-' . $this->suffix . '@x>')));
+			$out = $store->invoke($ingestor, $folder, $uid, $data, new InboundEmailRouter(), $this->alias,
+				new InboundEmailDomain($this->domain_id, TRUE), strtolower($this->alias->get_full_address()), 1, false,
+				array(), 'text', '', array());
+			return new InboundEmailMessage(intval($out['message_id']), TRUE);
+		};
+		$stored = array(
+			'read and starred' => array($first(60, array('\\Seen', '\\Flagged')), true, true),
+			'read'             => array($first(61, array('\\seen')), true, false),
+			'starred, unread'  => array($first(62, array('\\Answered', '\\Flagged')), false, true),
+			'neither'          => array($first(63, array()), false, false),
+			'no flags sent'    => array($first(64, null), false, false),
+		);
+		foreach ($stored as $what => $s) {
+			list($msg, $read, $starred) = $s;
+			$this->ok($msg->key && $this->pgBool($msg->get('iem_is_read')) === $read && $this->pgBool($msg->get('iem_is_starred')) === $starred
+				&& ($msg->get('iem_read_time') !== null) === $read, 'at the source ' . $what . ': stored so');
+			$this->ok($msg->get('iem_local_state_modified') === null, 'and not as a change made here');
+		}
+		$this->syncer($client)->push(50);
+		$this->ok($client->opCount('store') === 0, 'nothing is pushed back for any of them');
 	}
 
 	// ── membership ─────────────────────────────────────────────────────────
@@ -973,7 +1061,7 @@ class ImapSyncerTest {
 		$save = function (array $scopeInput) use ($session, $admin) {
 			$session->set_api_user($admin->key);
 			try {
-				return admin_mailbox_imap_edit_logic(array_merge(array(
+				return harness_call_logic('plugins/mailbox/logic/admin_mailbox_imap_edit_logic.php', 'admin_mailbox_imap_edit_logic', array_merge(array(
 					'_submitted'                     => '1',
 					'edit_primary_key_value'         => intval($this->account->key),
 					'iia_provider_key'               => 'imap_generic',

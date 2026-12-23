@@ -11,6 +11,8 @@
  * rule, 2026-09-29). An IPv6 address has many spellings, an IPv4 can be
  * written IPv4-mapped, and anything that is not an address matches nothing.
  *
+ * @version 1.3 - a mail server given as an IPv6 address: SmtpMailer and SmtpProvider's port probe
+ * @version 1.2 - inUrl(), and the probes that dial with it
  * @version 1.1
  */
 require_once(__DIR__ . '/../lib/harness.php');
@@ -28,6 +30,45 @@ check(!IpAddress::same('2001:db8::5', '2001:db8::6'), 'a different IPv6');
 check(!IpAddress::same('', '') && !IpAddress::same('localhost', 'localhost') && !IpAddress::same('12:34:56', '12:34:56'),
 	'nothing that is not an address matches, not even itself');
 check(IpAddress::in('2001:DB8::5', array('198.51.100.1', '2001:db8:0::5')), 'in() finds an address in a list, by value');
+
+section('inUrl()');
+check(IpAddress::inUrl('2001:db8::5') === '[2001:db8::5]' && IpAddress::inUrl(' ::1 ') === '[::1]', 'an IPv6 address stands in brackets');
+check(IpAddress::inUrl('[2001:db8::5]') === '[2001:db8::5]', 'one that has them keeps one pair');
+check(IpAddress::inUrl('203.0.113.7') === '203.0.113.7' && IpAddress::inUrl('node.example.com') === 'node.example.com' && IpAddress::inUrl('') === '',
+	'an IPv4 address, a name and nothing are as they were');
+$probe = new ReflectionMethod('PluginProvisioning', 'runProbeCheck');
+$listen = @stream_socket_server('tcp://[::1]:0', $errno, $errstr);
+if ($listen === false) {
+	harness_skip('a plugin\'s probe of an IPv6 address', 'this machine has no IPv6 loopback');
+} else {
+	$name = (string)stream_socket_get_name($listen, false);
+	$port = (int)substr($name, strrpos($name, ':') + 1);
+	$r = $probe->invoke(null, array('probe' => 'tcp', 'host' => '::1', 'port' => $port));
+	check($r['state'] === 'reachable', 'a plugin\'s probe reaches a service on an IPv6 address', json_encode($r));
+	fclose(stream_socket_accept($listen, 1));
+
+	// A mail server given as a bare IPv6 address. The listener answers nothing,
+	// so the mailer gives up after its second; what counts is who was called.
+	$config = new SmtpConfig();
+	$config->host = '::1';
+	$config->port = $port;
+	$config->encryption = 'none';
+	$mailer = new SmtpMailer($config);
+	$mailer->Timeout = 1;
+	$mailer->getSMTPInstance()->Timelimit = 1;
+	try { $mailer->smtpConnect(); } catch (Throwable $e) { /* nothing greets it */ }
+	$called = @stream_socket_accept($listen, 0);
+	check($called !== false && $mailer->Host === '[::1]' && $mailer->Port === $port, 'a message goes to a mail server on an IPv6 address',
+		$mailer->Host . ' ' . $mailer->Port);
+	if ($called) { fclose($called); }
+	$note = SmtpProvider::unansweredPortNote('::1', $port);
+	$called = @stream_socket_accept($listen, 0);
+	check($called !== false && $note === null, 'and the check for a blocked mail port asks that server', (string)$note);
+	if ($called) { fclose($called); }
+	fclose($listen);
+	$r = $probe->invoke(null, array('probe' => 'tcp', 'host' => '::1', 'port' => $port));
+	check($r['state'] === 'unmet' && strpos($r['reason'], '([::1]:' . $port . ')') !== false, 'and says so when nothing listens there', json_encode($r));
+}
 
 section('isPublic()');
 check(IpAddress::isPublic('2600:3c03::1') && IpAddress::isPublic('8.8.8.8'), 'a global IPv6 and a global IPv4 are public');

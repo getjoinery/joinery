@@ -13,6 +13,7 @@
  * the reason a reboot is not offered; the Data root gauge's script version and
  * a service kept there with no drop-in; the Plugins row.
  *
+ * @version 1.2 - its rows are named by harness_fixture_name(), so another run leaves them alone while this one lives
  * @version 1.1 - the reboot confirm is the kit's data-jy-confirm, not an inline handler
  * @version 1.0
  */
@@ -34,7 +35,7 @@ function nor_words() {
 function nor_node(array $fields) {
 	$n = new ManagedNode(NULL);
 	$suffix = bin2hex(random_bytes(3));
-	$n->set('mgn_name', 'HarnessTest NOR ' . $suffix);
+	$n->set('mgn_name', harness_fixture_name('NOR ' . $suffix));
 	$n->set('mgn_slug', 'harnessnor-' . $suffix);
 	$n->set('mgn_host', '192.0.2.61');
 	$n->set('mgn_web_root', '/var/www/html/nor/public_html');
@@ -106,7 +107,7 @@ check(strpos($diag, 'form="nodeActionListeningSockets"') !== false && strpos($di
 	'Listening ports is offered on the Diagnostics tab, with its form');
 check(strpos($html, '>Listening ports</button>') === false, 'and not on the Overview');
 check(strpos($diag, 'All containers') !== false, 'All containers is offered where the report lists containers (a machine with an engine)');
-check(preg_match('/data-jy-confirm="Reboot HarnessTest NOR [0-9a-f]{6}\?[^"]*" data-jy-submit="nodeActionRebootMachine"/', $html) === 1,
+check(preg_match('/data-jy-confirm="Reboot ' . preg_quote((string)$node->get('mgn_name'), '/') . '\?[^"]*" data-jy-submit="nodeActionRebootMachine"/', $html) === 1,
 	'Reboot asks in the system modal, naming the machine, then posts the reboot form');
 check(strpos($html, 'id="nodeActionRebootMachine"') !== false && strpos($html, 'value="reboot_machine"') !== false,
 	'the reboot form posts the reboot_machine action');

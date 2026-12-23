@@ -26,6 +26,7 @@
  * the buyer is shown the plane's records and the site is not asked again
  * every few minutes for ever.
  *
+ * @version 1.8 - nor is a site frozen for its switch-over, or an old server (quiet_in_site_copy)
  * @version 1.7 - a dormant copy is not asked what its domain needs: it refused the word every pass until it took over
  * @version 1.6 - overdue() reads the install's end from the site's run (SiteRolloutPayload::installEnded)
  * @version 1.5 - a starter host's own row has no buyer list: it is no site (it was asked every pass, and refused)
@@ -185,11 +186,6 @@ class ProvisionBuyerDns {
 	}
 
 	/**
-	 * The receiving record (our relay's, or the site's own) held back because its domain already
-	 * receives email elsewhere, for the page to say so: array(name, value,
-	 * priority, hosts), or null when nothing was held back.
-	 */
-	/**
 	 * The relay records this plane lists for a site that receives through
 	 * the fleet (FleetService::site_inbound_records), without the MX where
 	 * the domain already receives email elsewhere: the same guard as the
@@ -210,6 +206,11 @@ class ProvisionBuyerDns {
 		return $out;
 	}
 
+	/**
+	 * The receiving record (our relay's, or the site's own) held back because its domain already
+	 * receives email elsewhere, for the page to say so: array(name, value,
+	 * priority, hosts), or null when nothing was held back.
+	 */
 	public static function mx_left_alone($provision): ?array {
 		$candidates = (array)self::site_records($provision);
 		if (class_exists('FleetService') && (string)$provision->get('cvp_inbound_dns_state') === 'buyer') {
@@ -238,10 +239,11 @@ class ProvisionBuyerDns {
 			return 0;
 		}
 		$node = new ManagedNode($node_id, TRUE);
-		// A dormant copy is not the site yet: it runs only read-only words and
-		// the copy's own, and it has no buyer to show a list to. It is asked
-		// once it has taken over, when this row names a working site.
-		if (trim((string)$node->get('mgn_install_state')) === 'copy') {
+		// A server a site copy keeps quiet runs only read-only words and the
+		// copy's own: a dormant copy, which is not the site yet, a site frozen
+		// while it switches over, an old server. The site is asked once its
+		// row names a working one again.
+		if ($node->quiet_in_site_copy()) {
 			return 0;
 		}
 		$domain = strtolower(trim((string)$provision->get('cvp_domain')));

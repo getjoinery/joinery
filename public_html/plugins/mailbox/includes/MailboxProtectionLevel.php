@@ -4,7 +4,8 @@
  * changes (a domain, and a mailbox pulled in over IMAP, which carries a level
  * of its own) and the two server-side convergences behind them.
  *
- *   MailboxSealConvergence   Private rows stored before the raise, sealed to
+ *   MailboxSealConvergence   Private rows stored before the raise, messages
+ *                            and send attempts, sealed to
  *                            each mailbox's holder (public key only, so any
  *                            admin session drives it).
  *   MailboxUnsealConvergence rows on a scope that no longer seals, opened back
@@ -30,6 +31,16 @@
  * have their own gates, and a mailbox lowers before its grants sync and raises
  * after.
  *
+ * @version 1.11 - the attachments a message keeps in files of their own are sealed too (B585)
+ * @version 1.10 - a raw copy that may be cut short is kept: the message's text is sealed, its attachment list is left
+ *   as it is, and it goes on being counted (B499)
+ * @version 1.9 - a sealed message is finished without a listed attachment its raw copy certainly does not have (B486)
+ * @version 1.8 - a raise seals the messages in Trash too; a lowering opens live ones only
+ * @version 1.7 - a message whose raw copy is certainly gone is finished without it; one whose copy is out of reach waits
+ * @version 1.6 - a raise takes the subjects and senders' names of its mailboxes out of the routing log, which is not sealed
+ * @version 1.5 - a raise seals the send attempts recorded before it, with the messages
+ * @version 1.4 - a message and its attachments seal together or not at all, and one left sealed with its raw
+ *   copy in the clear is found, finished and counted (mailbox_protection_unsealed_sql())
  * @version 1.3 - MailboxAliasLevel::flip() to a level that does not seal clears the mailbox's own AI switch
  * @version 1.2 - a lowering marks the drain it owes, a raise ends it, and the unseal pass acts only
  *   where one is owed (FortressAnchor drain marks; specs/fortress_new_material_anchors.md D3)
@@ -38,7 +49,13 @@
  */
 require_once(PathHelper::getIncludePath('plugins/mailbox/includes/protection_ceremony.php'));
 
-/** Private rows not yet sealed, in one domain or one mailbox. */
+/**
+ * Private rows not yet sealed, in one domain or one mailbox: a message, the raw
+ * copy or the attachments stored with it (mailbox_protection_unsealed_sql()), or a send
+ * attempt recorded before the raise (mailbox_protection_unsealed_attempts_sql()).
+ * A message in Trash is sealed with the rest: it can be restored, and it may
+ * never be purged (mailbox_trash_retention_days = 0).
+ */
 class MailboxSealConvergence implements ProtectionLevelConvergence {
 
 	private $domain;
@@ -53,26 +70,68 @@ class MailboxSealConvergence implements ProtectionLevelConvergence {
 		$this->rows = $rows;
 	}
 
+	/** Send attempts first: they are small, and one whose seal fails waits only for the next pass. */
 	public function pending(int $limit): array {
+		$attempts = $this->pendingAttempts($limit);
+		if (count($attempts) >= $limit) {
+			return $attempts;
+		}
 		$db = DbConnector::get_instance()->get_db_link();
 		$stmt = $db->prepare(
 			"SELECT m.iem_inbound_email_message_id, m.iem_iea_inbound_email_alias_id, m.iem_seal_attempt_time
 			 FROM iem_inbound_email_messages m
 			 " . mailbox_protection_posture_join() . "
 			 WHERE m.iem_ied_inbound_email_domain_id = ?
-			   AND m.iem_content_sealed = false AND m.iem_pending_parse = false
-			   AND m.iem_delete_time IS NULL
+			   AND " . mailbox_protection_unsealed_sql('m') . "
 			   -- Private only: Fortress mail moves in its owner's window (MailboxFortressLevel).
 			   AND " . InboundEmailAlias::effectiveLevelSql('a', 'd') . " = '" . InboundEmailDomain::LEVEL_PRIVATE . "'"
 			. mailbox_protection_alias_scope_sql($this->alias_scope_id, 'm') . "
 			   AND (m.iem_seal_attempt_time IS NULL
 			        OR m.iem_seal_attempt_time < NOW() AT TIME ZONE 'UTC' - INTERVAL '" . MailboxUnsealConvergence::RETRY_SECONDS . " seconds')
-			 ORDER BY m.iem_inbound_email_message_id ASC LIMIT " . intval($limit));
+			 ORDER BY m.iem_inbound_email_message_id ASC LIMIT " . intval($limit - count($attempts)));
+		$stmt->execute(array(intval($this->domain->key)));
+		return array_merge($attempts, $stmt->fetchAll(PDO::FETCH_ASSOC));
+	}
+
+	/**
+	 * The attempts of the mailboxes whose holder has a vault. Those of one with
+	 * nobody to seal to stay counted, and take no place from what can be done.
+	 */
+	private function pendingAttempts(int $limit): array {
+		$db = DbConnector::get_instance()->get_db_link();
+		$from = mailbox_protection_unsealed_attempts_sql($this->alias_scope_id);
+		$stmt = $db->prepare('SELECT DISTINCT t.mst_iea_inbound_email_alias_id ' . $from);
+		$stmt->execute(array(intval($this->domain->key)));
+		$alias_ids = array();
+		foreach ($stmt->fetchAll(PDO::FETCH_COLUMN) as $alias_id) {
+			if ($this->vaultFor(intval($alias_id)) !== null) {
+				$alias_ids[] = intval($alias_id);
+			}
+		}
+		if (!$alias_ids) {
+			return array();
+		}
+		$stmt = $db->prepare('SELECT t.mst_mailbox_send_attempt_id, t.mst_iea_inbound_email_alias_id ' . $from
+			. ' AND t.mst_iea_inbound_email_alias_id IN (' . implode(',', $alias_ids) . ')
+			 ORDER BY t.mst_mailbox_send_attempt_id LIMIT ' . intval($limit));
 		$stmt->execute(array(intval($this->domain->key)));
 		return $stmt->fetchAll(PDO::FETCH_ASSOC);
 	}
 
-	/** Only unsealed rows are pending, and an unsealed row is nobody's browser's. */
+	/**
+	 * The vault a mailbox's rows seal to (0: mail of no mailbox), or null.
+	 * sealOwnerUserId() decides, so delivery and this backlog pass can never
+	 * disagree about whose key a message belongs under.
+	 */
+	private function vaultFor(int $alias_id): ?UserEncryptionVault {
+		if (!array_key_exists($alias_id, $this->vaults)) {
+			$owner_id = InboundEmailMessage::sealOwnerUserId($alias_id ?: null, intval($this->domain->key));
+			$this->vaults[$alias_id] = ($owner_id !== null) ? UserEncryptionVault::loadForUser($owner_id) : null;
+		}
+		return $this->vaults[$alias_id];
+	}
+
+	/** No row pending here is a browser's: an unsealed one is nobody's, and an end-to-end one keeps no raw copy. */
 	public function browserSealed($item): bool {
 		return false;
 	}
@@ -83,28 +142,83 @@ class MailboxSealConvergence implements ProtectionLevelConvergence {
 	 * (specs/mailbox_unmatched_sealing.md); a row with nobody holding a vault
 	 * to seal to is left (null) and stays counted in the backlog, which the
 	 * Setup tab keeps loud.
+	 *
+	 * The message, the attachments in its raw copy and its attachment list change
+	 * in one transaction, so a failure leaves the row as it was, tried again
+	 * later. Attachments that have files of their own, as those of mail that came
+	 * in at Standard do, follow one by one, so one that cannot be read keeps
+	 * neither the text nor the others in the clear
+	 * (InboundEmailMessage::sealPlainAttachments()). The raw copy goes last, once the sealed parts are kept; until it is gone the
+	 * row stays pending, whatever stopped the pass. A raw copy that cannot be
+	 * read is one of two things: certainly gone (RawMessageStore::isGone()), and
+	 * the row is finished without it, or out of reach, and the row waits for it.
+	 * One that may be cut short waits too, copy and attachment list untouched
+	 * (InboundEmailRouter::rawFallsShort()); its text is sealed all the same. The
+	 * Setup tab says which messages those are.
+	 * A send attempt is one row, sealed in one write
+	 * (MailboxSendAttempt::sealExisting()).
 	 */
 	public function convertOne($item): ?int {
-		require_once(PathHelper::getIncludePath('plugins/mailbox/includes/InboundEmailRouter.php'));
-		$alias_id = intval($item['iem_iea_inbound_email_alias_id']);
-		if (!array_key_exists($alias_id, $this->vaults)) {
-			// sealOwnerUserId() decides, so delivery and this backlog pass can
-			// never disagree about whose key a message belongs under.
-			$owner_id = InboundEmailMessage::sealOwnerUserId($alias_id ?: null, intval($this->domain->key));
-			$this->vaults[$alias_id] = ($owner_id !== null) ? UserEncryptionVault::loadForUser($owner_id) : null;
+		if (isset($item['mst_mailbox_send_attempt_id'])) {
+			$vault = $this->vaultFor(intval($item['mst_iea_inbound_email_alias_id']));
+			return $vault !== null
+				&& MailboxSendAttempt::sealExisting(intval($item['mst_mailbox_send_attempt_id']), $vault) ? 0 : null;
 		}
-		$vault = $this->vaults[$alias_id];
+		require_once(PathHelper::getIncludePath('plugins/mailbox/includes/InboundEmailRouter.php'));
+		$vault = $this->vaultFor(intval($item['iem_iea_inbound_email_alias_id']));
 		if ($vault === null) {
 			return null;
 		}
 		$id = intval($item['iem_inbound_email_message_id']);
-		$msg = new InboundEmailMessage($id, TRUE);
-		if (!$msg->key) {
-			return null;
+		if ($this->router === null) {
+			$this->router = new InboundEmailRouter();
 		}
+		$db = DbConnector::get_instance()->get_db_link();
 		try {
-			$dek = InboundEmailMessage::sealExistingRow($msg, $vault);
+			$db->beginTransaction();
+			// Held until the commit, and asked again: another pass may have done it.
+			$lock = $db->prepare('SELECT 1 FROM iem_inbound_email_messages m WHERE m.iem_inbound_email_message_id = ? AND '
+				. mailbox_protection_unsealed_sql('m') . ' FOR UPDATE');
+			$lock->execute(array($id));
+			if (!$lock->fetchColumn()) {
+				$db->rollBack();
+				return null;
+			}
+			$msg = new InboundEmailMessage($id, TRUE);
+			// A raw copy sealed with its message is not this pass's to open or delete.
+			$has_raw = !$msg->get('iem_raw_sealed') && (in_array((string)$msg->get('iem_raw_storage_driver'), array('local', 'cloud'), true)
+				|| (string)$msg->get('iem_raw_message') !== '');
+			$raw = $has_raw ? $msg->getRawMessage() : null;
+			$done_with_raw = $has_raw && ($raw !== null || RawMessageStore::isGone(RawMessageStore::descriptorOf($msg)));
+			$raw = (string)$raw;
+			$note = null;
+			$short = null;
+			if ($msg->get('iem_content_sealed')) {
+				if ($has_raw && !$done_with_raw) {
+					throw new RuntimeException('message ' . $id . ' is sealed and its raw copy, which is not, cannot be read');
+				}
+				if ($raw !== '') {
+					$note = $this->router->sealAttachmentsFromRaw($msg, $raw);
+				}
+			} else {
+				$short = $raw !== '' ? $this->router->rawFallsShort($msg, $raw) : null;
+				$dek = InboundEmailMessage::sealExistingRow($msg, $vault);
+				if ($raw !== '' && $short === null) {
+					$note = $this->router->resealBackfillAttachments($id, $raw, $dek);
+				}
+			}
+			$db->commit();
+			$bytes = strlen($raw) + InboundEmailMessage::sealPlainAttachments($id);
+			if ($short !== null) {
+				throw new RuntimeException('message ' . $id . ' is sealed; its raw copy, which is not, may be cut short and is kept: ' . $short);
+			}
+			if ($done_with_raw) {
+				$this->router->destroyRawAfterBackfill($id, $note);
+			}
 		} catch (\Throwable $e) {
+			if ($db->inTransaction()) {
+				$db->rollBack();
+			}
 			// Stamped: passes take the rows behind it for a while (it stays counted).
 			InboundEmailMessage::updateColumns($id, array('iem_seal_attempt_time' => gmdate('Y-m-d H:i:s')));
 			throw $e;
@@ -112,15 +226,7 @@ class MailboxSealConvergence implements ProtectionLevelConvergence {
 		if (!empty($item['iem_seal_attempt_time'])) {
 			InboundEmailMessage::updateColumns($id, array('iem_seal_attempt_time' => null));
 		}
-		$raw = $msg->getRawMessage();
-		if ($raw !== null && $raw !== '') {
-			if ($this->router === null) {
-				$this->router = new InboundEmailRouter();
-			}
-			$this->router->resealBackfillAttachments(intval($msg->key), $raw, $dek);
-			$this->router->destroyRawAfterBackfill(intval($msg->key));
-		}
-		return strlen((string)$raw);
+		return $bytes;
 	}
 
 	public function remaining(): int {
@@ -138,7 +244,8 @@ class MailboxSealConvergence implements ProtectionLevelConvergence {
  * which unwraps only inside the sealed owner's window, so this converges only
  * rows sealed to the caller. The scope is asked of the MAILBOX
  * (specs/mailbox_connect_flow.md § D), so a still-Private pulled-in mailbox on
- * a lowered domain keeps its mail sealed while its neighbours converge.
+ * a lowered domain keeps its mail sealed while its neighbours converge. Live
+ * rows only: one in Trash stays sealed, and is taken once it is restored.
  */
 class MailboxUnsealConvergence implements ProtectionLevelConvergence {
 
@@ -560,7 +667,8 @@ abstract class MailboxLevelScope implements ProtectionLevelScope {
 	 * Around a flip of $fact row $id from $was to $target: a lowering marks the
 	 * row as owing a drain before it writes (FortressAnchor::lowered(); D3), so
 	 * the unseal passes may act on what it covers; a raise ends the drain once
-	 * it has written.
+	 * it has written, and takes out of the routing log what it may hold only of
+	 * a mailbox that does not seal.
 	 */
 	protected static function drainBefore(string $fact, int $id, string $was, string $target): void {
 		if (ProtectionLevel::rank($target) < ProtectionLevel::rank($was)) {
@@ -568,9 +676,10 @@ abstract class MailboxLevelScope implements ProtectionLevelScope {
 		}
 	}
 
-	protected static function drainAfter(string $fact, int $id, string $was, string $target): void {
+	protected function drainAfter(string $fact, int $id, string $was, string $target): void {
 		if (ProtectionLevel::rank($target) > ProtectionLevel::rank($was)) {
 			FortressAnchor::drained($fact, $id);
+			InboundEmailLog::clearSealedContent(intval($this->domain->key), $this->aliasScopeId());
 		}
 	}
 
@@ -637,7 +746,7 @@ class MailboxDomainLevel extends MailboxLevelScope {
 		$this->domain->set_security_level($target);
 		$this->domain->prepare();
 		$this->domain->save();
-		self::drainAfter('domain', intval($this->domain->key), $was, $target);
+		$this->drainAfter('domain', intval($this->domain->key), $was, $target);
 		$this->forgetConvergence();
 	}
 
@@ -692,7 +801,7 @@ class MailboxAliasLevel extends MailboxLevelScope {
 		$this->alias->prepare();
 		$this->alias->save();
 		$this->alias->load();
-		self::drainAfter('mailbox', intval($this->alias->key), $was, $target);
+		$this->drainAfter('mailbox', intval($this->alias->key), $was, $target);
 		$this->forgetConvergence();
 	}
 

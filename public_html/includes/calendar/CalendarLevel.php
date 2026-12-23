@@ -23,6 +23,7 @@
  * The static half answers the per-row policy the model asks at write time:
  * levelFor() / sealsFor(), memoized per request and forgotten on flip().
  *
+ * @version 1.1 - a raise seals the entries deleted before it too: a deleted entry stays in the table for good
  * @version 1.0
  */
 require_once(PathHelper::getIncludePath('includes/ProtectionLevel.php'));
@@ -126,10 +127,15 @@ class CalendarLevel implements ProtectionLevelScope {
 
 	// ----------------------------------------------------------- the converge
 
-	/** SQL over `cal_entries` columns: a live row of this member whose seal flag disagrees with $sealing. */
+	/**
+	 * SQL over `cal_entries` columns: a row of this member whose seal flag
+	 * disagrees with $sealing. Raising takes deleted entries too: nothing ever
+	 * purges one, so what is left readable stays readable. Lowering leaves them
+	 * sealed; one that is brought back is live again, and the next pass opens it.
+	 */
 	private static function backlogSql(bool $sealing, bool $ready): string {
 		return "cal_subject_type = '" . CalendarSubject::TYPE_USER . "' AND cal_subject_id = ?
-			AND cal_delete_time IS NULL AND cal_content_sealed = " . ($sealing ? 'false' : 'true')
+			AND " . ($sealing ? 'cal_content_sealed = false' : 'cal_delete_time IS NULL AND cal_content_sealed = true')
 			. ($ready ? ' AND ' . self::readySql('cal_level_attempt_time') : '');
 	}
 

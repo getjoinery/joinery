@@ -53,6 +53,14 @@
  * cid-rewritten into the stored/sent HTML). The stored iem_body_plain is derived from
  * the final sanitized HTML.
  *
+ * @version 1.37.1 - Cc and Bcc people the message could not be sent to are named too
+ * @version 1.37 - a send Joinery Direct had partly delivered when the carrier failed is recorded partial, and the words
+ *   say who has the message already (failedSend())
+ * @version 1.36 - a send Joinery Direct and the carrier shared, with everyone reached, is recorded sent, not partial
+ * @version 1.35 - a program's From, To, Cc and Reply-To are split first and decoded after (headerRecipients()), so an
+ *   encoded name may hold a comma or a bracket
+ * @version 1.34 - a send attempt holds a Direct list only when Direct took some recipient
+ * @version 1.33 - the browser's zone is read by LibraryFunctions::time_zone_name()
  * @version 1.32 - text cut to a length is cut between characters, never inside one
  * @version 1.31 - a part saved on a draft whose bytes cannot be read refuses the send (it was skipped);
  *   a send whose Sent copy could not keep an upload says so in its warning; a Sent copy's part keeps a
@@ -339,7 +347,7 @@ class MailboxSender {
 		if ($quote_in_body) {
 			$userHtml = preg_replace('/<blockquote>/i', '<blockquote style="' . self::QUOTE_STYLE . '">', $userHtml);
 		}
-		$this->quoteTimeZone = self::validTimeZone((string)($params['quote_tz'] ?? ''));
+		$this->quoteTimeZone = LibraryFunctions::time_zone_name($params['quote_tz'] ?? '');
 		try {
 			$body_html = $this->buildBody($mode, $userHtml, $quote_in_body ? null : $quote);
 		} catch (VaultLockedException $e) {
@@ -376,14 +384,10 @@ class MailboxSender {
 			throw new MailboxLockedException('Your vault is locked — unlock it to send from this address.');
 		} catch (Throwable $e) {
 			error_log('MailboxSender: send threw for alias ' . $alias_id . ': ' . $e->getMessage());
-			$attempt(MailboxSendAttempt::OUTCOME_FAILED, $e->getMessage(), $draft_row_id);
-			throw new MailboxSenderException('The message could not be sent: ' . $e->getMessage());
+			throw self::failedSend($sender, $email, $attempt, $draft_row_id, $e->getMessage());
 		}
 		if (!$ok) {
-			$report = $sender->lastSendReport();
-			$attempt(MailboxSendAttempt::OUTCOME_FAILED,
-				$report['error'] ?: 'The transport refused the message.', $draft_row_id);
-			throw new MailboxSenderException(self::refusedMessage($report));
+			throw self::failedSend($sender, $email, $attempt, $draft_row_id);
 		}
 
 		// §9 Sent / compose interop, only when the feed opted into compose/Sent sync.
@@ -538,13 +542,10 @@ class MailboxSender {
 			throw new MailboxLockedException('Your vault is locked — unlock it to send from this address.');
 		} catch (Throwable $e) {
 			error_log('MailboxSender: raw send threw for alias ' . $alias->key . ': ' . $e->getMessage());
-			$attempt(MailboxSendAttempt::OUTCOME_FAILED, $e->getMessage(), null);
-			throw new MailboxSenderException('The message could not be sent: ' . $e->getMessage());
+			throw self::failedSend($sender, $email, $attempt, null, $e->getMessage());
 		}
 		if (!$ok) {
-			$report = $sender->lastSendReport();
-			$attempt(MailboxSendAttempt::OUTCOME_FAILED, $report['error'] ?: 'The transport refused the message.', null);
-			throw new MailboxSenderException(self::refusedMessage($report));
+			throw self::failedSend($sender, $email, $attempt, null);
 		}
 
 		$sent_copy = MailboxSendAttempt::SENT_COPY_NOT_APPLICABLE;
@@ -672,7 +673,7 @@ class MailboxSender {
 		}
 
 		// The From must be this mailbox. The display name the program set is kept.
-		$from_list = $this->parseAddressList($decode($first('from')));
+		$from_list = $this->headerRecipients($first('from'));
 		if (count($from_list) !== 1 || !in_array(strtolower($from_list[0]['email']),
 				array(strtolower($alias->get_full_address()), strtolower($from_address)), true)) {
 			throw new MailboxSenderException('This message is not from ' . $alias->get_full_address()
@@ -708,8 +709,8 @@ class MailboxSender {
 			}
 			return $out;
 		};
-		$to = $keep($this->parseAddressList(self::withoutGroups($decode(implode(', ', (array)($headers['to'] ?? array()))))));
-		$cc = $keep($this->parseAddressList(self::withoutGroups($decode(implode(', ', (array)($headers['cc'] ?? array()))))));
+		$to = $keep($this->headerRecipients($headers['to'] ?? ''));
+		$cc = $keep($this->headerRecipients($headers['cc'] ?? ''));
 		$bcc = array();
 		foreach (array_keys($envelope) as $addr) {
 			$bcc[] = array('email' => $addr, 'name' => '');
@@ -736,7 +737,7 @@ class MailboxSender {
 		foreach ($bcc as $r) { $email->bcc($r['email'], null); }
 		$email->subject($decode($first('subject')));
 		$email->messageId($message_id);
-		$reply_to = $this->parseAddressList($decode($first('reply-to')));
+		$reply_to = $this->headerRecipients($first('reply-to'));
 		if ($reply_to) {
 			$email->replyTo($reply_to[0]['email']);
 		}
@@ -1163,7 +1164,8 @@ class MailboxSender {
 		return true;
 	}
 
-	private function textToHtml(string $text): string {
+	/** Plain text as the HTML that shows it: escaped, its line breaks kept. */
+	public static function textToHtml(string $text): string {
 		return nl2br(htmlspecialchars($text));
 	}
 
@@ -1182,38 +1184,6 @@ class MailboxSender {
 		}
 		$out = LibraryFunctions::convert_time($utc, 'UTC', $tz, 'D, M j, Y \a\t g:i A T');
 		return $out ?: $utc;
-	}
-
-	/**
-	 * The older zone names browsers report (ICU keeps them; Chrome says
-	 * Asia/Calcutta for all of India), as the current names. PHP built against a
-	 * tzdata without its legacy links (Ubuntu's, unless tzdata-legacy is
-	 * installed) knows only the current ones.
-	 */
-	const ZONE_ALIASES = array(
-		'Asia/Calcutta' => 'Asia/Kolkata', 'Asia/Saigon' => 'Asia/Ho_Chi_Minh', 'Asia/Katmandu' => 'Asia/Kathmandu',
-		'Asia/Rangoon' => 'Asia/Yangon', 'Asia/Dacca' => 'Asia/Dhaka', 'Asia/Thimbu' => 'Asia/Thimphu',
-		'Asia/Ujung_Pandang' => 'Asia/Makassar', 'Asia/Ulan_Bator' => 'Asia/Ulaanbaatar', 'Europe/Kiev' => 'Europe/Kyiv',
-		'America/Buenos_Aires' => 'America/Argentina/Buenos_Aires', 'America/Catamarca' => 'America/Argentina/Catamarca',
-		'America/Cordoba' => 'America/Argentina/Cordoba', 'America/Jujuy' => 'America/Argentina/Jujuy',
-		'America/Mendoza' => 'America/Argentina/Mendoza', 'America/Indianapolis' => 'America/Indiana/Indianapolis',
-		'America/Louisville' => 'America/Kentucky/Louisville', 'America/Godthab' => 'America/Nuuk',
-		'Atlantic/Faeroe' => 'Atlantic/Faroe', 'Africa/Asmera' => 'Africa/Asmara', 'Pacific/Truk' => 'Pacific/Chuuk',
-		'Pacific/Ponape' => 'Pacific/Pohnpei', 'Pacific/Enderbury' => 'Pacific/Kanton',
-	);
-
-	/** A time zone name PHP can use (an older alias as its current name), or ''. */
-	private static function validTimeZone(string $tz): string {
-		if ($tz === '' || strlen($tz) > 64 || !preg_match('#^[A-Za-z0-9_+\-/]+$#', $tz)) {
-			return '';
-		}
-		$tz = self::ZONE_ALIASES[$tz] ?? $tz;
-		try {
-			new DateTimeZone($tz);
-		} catch (Throwable $e) {
-			return '';
-		}
-		return $tz;
 	}
 
 	/**
@@ -1993,9 +1963,6 @@ class MailboxSender {
 				$labels = EmailSender::getAvailableServices();
 				$label = ($key !== null && isset($labels[$key])) ? $labels[$key] : ($key ?: 'no transport');
 			}
-			if ($outcome === MailboxSendAttempt::OUTCOME_SENT && !empty($direct) && !$all_direct) {
-				$outcome = MailboxSendAttempt::OUTCOME_PARTIAL; // Direct took some, the carrier the rest
-			}
 
 			MailboxSendAttempt::record(array(
 				'mst_kind'                     => MailboxSendAttempt::KIND_COMPOSE,
@@ -2011,7 +1978,7 @@ class MailboxSender {
 				'mst_outcome'                  => $outcome,
 				'mst_error'                    => $error,
 				'mst_receipt'                  => $report['receipt'] ?? null,
-				'mst_direct_delivered'         => $direct,
+				'mst_direct_delivered'         => $direct ?: null, // Direct's share; that it took some shows with the window closed too
 				'mst_sent_copy_filed'          => $sent_copy,
 			));
 		} catch (\Throwable $e) {
@@ -2315,14 +2282,59 @@ class MailboxSender {
 	}
 
 	/**
+	 * The people in an address header a mail program wrote (a repeated header is
+	 * one list), split as it came and each name decoded after. As with a typed
+	 * list, an entry that is not an address refuses the message.
+	 *
+	 * @param string|string[] $value
+	 * @return array<int, array{email:string,name:string}>
+	 */
+	private function headerRecipients($value): array {
+		$unread = array();
+		$list = MailAddressList::parse(implode(', ', (array)$value), $unread);
+		foreach (array_merge($unread, array_column($list, 'email')) as $email) {
+			if (!filter_var($email, FILTER_VALIDATE_EMAIL)) {
+				throw new MailboxSenderException('Not a valid email address: ' . $email, MailboxSenderException::REFUSED);
+			}
+		}
+		return $list;
+	}
+
+	/**
+	 * A send the transport threw on ($thrown, its words) or refused: records the
+	 * attempt and returns the exception to throw. Where Joinery Direct had
+	 * already taken some of the recipients, the attempt is partial.
+	 */
+	private static function failedSend(EmailSender $sender, EmailMessage $email, callable $attempt, ?int $row_id,
+			?string $thrown = null): MailboxSenderException {
+		$report = $sender->lastSendReport();
+		if ($thrown !== null) {
+			$report['error'] = $thrown;
+		}
+		$attempt(empty($report['direct_delivered']) ? MailboxSendAttempt::OUTCOME_FAILED : MailboxSendAttempt::OUTCOME_PARTIAL,
+			$report['error'] ?: 'The transport refused the message.', $row_id);
+		// The sender takes whom Direct delivered to off the message, so who is left on it is still owed.
+		$owed = array_merge($email->getRecipients(), $email->getCc(), $email->getBcc());
+		return new MailboxSenderException(self::refusedMessage($report, array_column($owed, 'email')));
+	}
+
+	/**
 	 * What the person sees when the transport refused the message: the reason
 	 * the send report gives (no email service is configured, the service is
 	 * missing its settings, the provider refused it), so a reader compose or a
 	 * mail program's 451 says what to fix. Only a refusal with no reason falls
-	 * back to checking the mailbox connection.
+	 * back to checking the mailbox connection. Where Joinery Direct had taken
+	 * some recipients it names them, and $owed, those it could not be sent to.
 	 */
-	public static function refusedMessage(array $report): string {
+	public static function refusedMessage(array $report, array $owed = array()): string {
 		$why = trim((string)($report['error'] ?? ''));
+		$has_it = $report['direct_delivered'] ?? array();
+		if ($has_it) {
+			$has_it = implode(', ', $has_it);
+			return 'Joinery Direct delivered the message to ' . $has_it . ', but it could not be sent to '
+				. ($owed ? implode(', ', $owed) : 'the others') . ($why === '' ? '' : ': ' . rtrim($why, '.')) . '. Take '
+				. $has_it . ' out before you send it again, or they get it twice.';
+		}
 		if ($why === '') {
 			return 'The message could not be sent. Check the mailbox connection and try again.';
 		}

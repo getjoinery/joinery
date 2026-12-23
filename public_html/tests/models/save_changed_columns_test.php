@@ -7,7 +7,8 @@
  *
  * Saving an existing record writes the columns the caller set, and leaves the
  * copy holding the row as stored. A copy loaded a moment before another save
- * therefore cannot put back what that save changed.
+ * therefore cannot put back what that save changed. A NUL, which would end a
+ * text in the database, is left out and the rest is kept.
  */
 if (php_sapi_name() !== 'cli') { echo "This test must be run from the command line.\n"; exit(1); }
 
@@ -52,6 +53,28 @@ $sorter->save();
 $now = new Group((int)$g->key, TRUE);
 check($now->get('grp_name') === "scc-renamed-$tag", 'the first save survives the second', (string)$now->get('grp_name'));
 check($now->get('grp_category') === 'scc-b', 'and the second is written');
+
+// ---------------------------------------------------------------------------
+section('a NUL ends no text');
+// The database ends a text at one, so what follows it would be lost.
+$g = scc_group("scc-nul-\0$tag", "sc\0c-a");
+check($g->get('grp_name') === "scc-nul-$tag" && $g->get('grp_category') === 'scc-a', 'a new row keeps what follows it',
+	json_encode(array($g->get('grp_name'), $g->get('grp_category'))));
+$g->set('grp_name', "scc-\0nul2-$tag\0");
+$g->save();
+$now = new Group((int)$g->key, TRUE);
+check($now->get('grp_name') === "scc-nul2-$tag" && $g->get('grp_name') === "scc-nul2-$tag", 'so does a changed one, and the copy holds the text as stored',
+	json_encode(array($now->get('grp_name'), $g->get('grp_name'))));
+Group::updateColumns((int)$g->key, array('grp_name' => "scc-\0nul3-$tag\0"));
+check((new Group((int)$g->key, TRUE))->get('grp_name') === "scc-nul3-$tag", 'and a targeted UPDATE', (string)(new Group((int)$g->key, TRUE))->get('grp_name'));
+// JSON refuses one, and the row with it.
+$log = new WebhookLog(NULL);
+$log->set('wbh_provider', 'scc');
+$log->set('wbh_event_type', 'scc.nul');
+$log->set('wbh_payload', array('note' => "one\0 two", 'more' => array("\0three", 4)));
+$log->save();
+harness_register_row('wbh_webhook_logs', 'wbh_webhook_log_id', (int)$log->key);
+check((new WebhookLog((int)$log->key, TRUE))->get_json_decoded('wbh_payload') == array('note' => 'one two', 'more' => array('three', 4)), 'nor does one inside an array for a JSON column');
 
 // ---------------------------------------------------------------------------
 section('a save after a targeted UPDATE keeps it');
@@ -180,7 +203,7 @@ section('an event saved through an earlier copy keeps its UTC time matching its 
 if (class_exists('Event')) {
 	$utc_of = function ($local, $tz) { return LibraryFunctions::convert_time($local, $tz, 'UTC', 'Y-m-d H:i:s'); };
 	$ev = new Event(NULL);
-	$ev->set('evt_name', "HarnessTest SaveChanged $tag");
+	$ev->set('evt_name', harness_fixture_name("SaveChanged $tag"));
 	$ev->set('evt_timezone', 'America/New_York');
 	$ev->set('evt_start_time_local', '2026-11-03 10:00:00');
 	$ev->set('evt_end_time_local', '2026-11-03 11:00:00');
@@ -191,7 +214,7 @@ if (class_exists('Event')) {
 	$mover->set('evt_start_time_local', '2026-11-10 10:00:00');
 	$mover->set('evt_end_time_local', '2026-11-10 11:00:00');
 	$mover->save();
-	$renamer->set('evt_name', "HarnessTest SaveChanged renamed $tag");
+	$renamer->set('evt_name', harness_fixture_name("SaveChanged renamed $tag"));
 	$renamer->save();
 	$e = new Event((int)$ev->key, TRUE);
 	check(substr((string)$e->get('evt_start_time_local'), 0, 19) === '2026-11-10 10:00:00', 'the move survives the rename');

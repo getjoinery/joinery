@@ -6,6 +6,7 @@ require_once(PathHelper::getThemeFilePath('PublicPage.php', 'includes'));
 $session    = SessionControl::get_instance();
 $session_id = $_GET['session_id'] ?? null;
 $settings   = Globalvars::get_instance();
+$currency   = $settings->get_setting('site_currency');
 
 $cart     = ShoppingCart::current();
 $receipts = $cart->last_receipt;
@@ -87,7 +88,7 @@ $page->public_header([
                                     <?php endif; ?>
                                 </td>
                                 <td class="jy-cc-cell-price">
-                                    $<?php echo number_format($receipt['price'], 2, '.', ','); ?>
+                                    <?php echo CurrencyHelper::money($receipt['price'], $currency); ?>
                                 </td>
                             </tr>
                             <?php endforeach; ?>
@@ -96,7 +97,7 @@ $page->public_header([
                             <tr class="jy-cc-foot-row">
                                 <td class="jy-cc-cell-totlabel">Total</td>
                                 <td class="jy-cc-cell-tot">
-                                    $<?php echo number_format($total, 2, '.', ','); ?>
+                                    <?php echo CurrencyHelper::money($total, $currency); ?>
                                 </td>
                             </tr>
                         </tfoot>

@@ -10,6 +10,8 @@
 	require_once(PathHelper::getIncludePath('plugins/event_manager/data/event_sessions_class.php'));
 
 	$session = SessionControl::get_instance();
+	$refused = '';
+	$start = $end = array('sent' => false, 'value' => NULL, 'error' => '');
 
 	if (isset($_REQUEST['evs_event_session_id']) || isset($_POST['edit_primary_key_value'])) {
 		$session_id = isset($_POST['edit_primary_key_value']) ? $_POST['edit_primary_key_value'] : $_REQUEST['evs_event_session_id'];
@@ -27,13 +29,15 @@
 		exit();
 	}
 
-	if(($_REQUEST['action'] ?? null) == 'delete'){
+	// Actions are buttons (POST): a link is a GET any other site can make the browser follow.
+	$action = LibraryFunctions::isFormSubmission() ? (string)($_REQUEST['action'] ?? '') : '';
+	if($action == 'delete'){
 		// The model's permanent delete: its level, its deletion rules, and a POST.
 		$event_session->permanent_delete();
 		LibraryFunctions::redirect('/plugins/event_manager/admin/admin_event?evt_event_id='.$event->key);
 		return;
 	}
-	else if(($_REQUEST['action'] ?? null) == 'addfile'){
+	else if($action == 'addfile'){
 		$event_session = new EventSession($_REQUEST['evs_event_session_id'], TRUE);
 		$event_session->assert_found();
 		$event_session->assert_can_write($session);
@@ -47,7 +51,7 @@
 		header("Location: /plugins/event_manager/admin/admin_event_session_edit?evs_event_session_id=".$event_session->key);
 		exit();
 	}
-	else if(($_REQUEST['action'] ?? null) == 'removefile'){
+	else if($action == 'removefile'){
 		$event_session = new EventSession($_REQUEST['evs_event_session_id'], TRUE);
 		$event_session->assert_found();
 		$event_session->assert_can_write($session);
@@ -58,7 +62,7 @@
 		header("Location: /plugins/event_manager/admin/admin_event_session_edit?evs_event_session_id=".$event_session->key);
 		exit();
 	}
-	else if(($_REQUEST['action'] ?? null) == 'newsession-days'){
+	else if($action == 'newsession-days'){
 
 		//PULL LATEST Session
 		$searches = array();
@@ -121,6 +125,29 @@
 	}
 	else if($_POST){
 
+		// Local time, in the event's timezone (the label says so). save() derives
+		// UTC from local + event timezone; the session's is not used here.
+		$start = FormWriterV2Base::read_datetimeinput($_POST, 'evs_start_time', 'Session start time', false);
+		$end = FormWriterV2Base::read_datetimeinput($_POST, 'evs_end_time', 'Session end time', false);
+		$refused = $start['error'] ?: $end['error'];
+		if ($refused === '' && $start['sent'] && $start['value'] === NULL && $end['value'] !== NULL) {
+			$refused = 'The session has an end time but no start time. Set a start time, or clear the end time.';
+		}
+		elseif ($refused === '' && $start['value'] !== NULL && $end['value'] !== NULL && strtotime($end['value']) < strtotime($start['value'])) {
+			$refused = 'The session ends before it starts. Set the end time after the start time.';
+		}
+	}
+
+	// A refused save draws the form again with what was typed; nothing is saved.
+	if ($refused !== '') {
+		foreach (array('evs_title', 'evs_session_number', 'evs_content', 'evs_vid_video_id', 'evs_tier_min_level') as $field) {
+			if (isset($_POST[$field]) && is_scalar($_POST[$field])) {
+				$event_session->set($field, $_POST[$field] === '' ? NULL : $_POST[$field]);
+			}
+		}
+	}
+	else if($_POST){
+
 		// Normalize empty optional foreign keys to NULL for database compatibility
 		if(empty($_POST['evs_vid_video_id'])){
 			$_POST['evs_vid_video_id'] = NULL;
@@ -162,16 +189,14 @@
 		$event_session->set('evs_evt_event_id', $event->key);
 	}
 
-	// Capture local time from the form (event timezone — label tells user this).
-	// save() derives UTC from local + event timezone; session TZ is not used here.
-	$start_time = FormWriterV2Base::process_datetimeinput($_POST, 'evs_start_time', false);
-	if($start_time !== NULL){
-		$event_session->set('evs_start_time_local', $start_time);
-	}
-
-	$end_time = FormWriterV2Base::process_datetimeinput($_POST, 'evs_end_time', false);
-	if($end_time !== NULL){
-		$event_session->set('evs_end_time_local', $end_time);
+	foreach (array('evs_start_time' => $start, 'evs_end_time' => $end) as $field => $time) {
+		if ($time['sent']) {
+			$event_session->set($field . '_local', $time['value']);
+		}
+		// An older session may hold the UTC copy alone.
+		if ($time['sent'] && $time['value'] === NULL) {
+			$event_session->set($field, NULL);
+		}
 	}
 
 	$editable_fields = array('evs_content', 'evs_links', 'evs_picture_link', 'evs_is_public', 'evs_title', 'evs_vid_video_id');
@@ -202,6 +227,11 @@
 	$pageoptions['title'] = "New Session";
 	$page->begin_box($pageoptions);
 
+	if ($refused !== '') {
+		echo '<div class="alert alert-danger" role="alert">' . htmlspecialchars($refused . ' Nothing was saved.') . '</div>';
+	}
+	$posted = $refused !== '' ? $_POST : array();
+
 	// FormWriter V2 with model and edit_primary_key_value
 	$formwriter = $page->getFormWriter('form1', [
 		'model' => $event_session,
@@ -230,9 +260,14 @@
 		'validation' => ['required' => true, 'digits' => true]
 	]);
 
-	$formwriter->datetimeinput('evs_start_time', 'Session start time ('. ($event->get('evt_timezone') ? $event->get('evt_timezone') : 'local') . ' timezone)');
+	// Drawn in the event's timezone, as the labels say and as the save reads them.
+	$event_time = function ($field) use ($event, $event_session) {
+		return $event_session->get($field . '_local')
+			?: (LibraryFunctions::convert_time($event_session->get($field), 'UTC', $event->get('evt_timezone'), 'Y-m-d H:i:s') ?: null);
+	};
+	$formwriter->datetimeinput('evs_start_time', 'Session start time ('. ($event->get('evt_timezone') ? $event->get('evt_timezone') : 'local') . ' timezone)', ['value' => $event_time('evs_start_time'), 'posted' => $posted]);
 
-	$formwriter->datetimeinput('evs_end_time', 'Session end time ('. ($event->get('evt_timezone') ? $event->get('evt_timezone') : 'local') . ' timezone)');
+	$formwriter->datetimeinput('evs_end_time', 'Session end time ('. ($event->get('evt_timezone') ? $event->get('evt_timezone') : 'local') . ' timezone)', ['value' => $event_time('evs_end_time'), 'posted' => $posted]);
 
 	$formwriter->textbox('evs_content', 'Session description', [
 		'rows' => 5,

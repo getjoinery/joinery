@@ -32,7 +32,7 @@ foreach ($db->query("SELECT mgn_managed_node_id FROM mgn_managed_nodes WHERE mgn
 $db->beginTransaction();
 
 $node = new ManagedNode(NULL);
-$node->set('mgn_name', 'HarnessTest staged runs');
+$node->set('mgn_name', harness_fixture_name('staged runs'));
 $node->set('mgn_slug', 'stagedruns-' . bin2hex(random_bytes(3)));
 $node->set('mgn_host', '203.0.113.7');
 $node->set('mgn_uptime_enabled', false);

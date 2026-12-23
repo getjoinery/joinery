@@ -30,6 +30,7 @@
  * offset: PHP drops every upload past max_file_uploads (20 on this stack), and
  * a newsletter with more inline images than that is ordinary (B37).
  *
+ * @version 1.10 - next() leaves out every row the device names, however many (B500)
  * @version 1.9 - a parse may fill iem_reply_to
  * @version 1.8 - attachment rows are marked ima_inline_by_body: decided by the body they were written with (B5)
  * @version 1.7 - a refused parse removes its own part Files as rule_checked_write() (standing() checked the owner)
@@ -85,8 +86,9 @@ class MailboxFortressParse {
 	 * remain (this one included). Newest first, the order DeferredIngest drains
 	 * in, so the mail you are most likely to look for opens first.
 	 *
-	 * $skip names rows this device already failed to parse, so one message it
-	 * cannot read does not stand in front of the rest.
+	 * $skip names rows this device already failed to parse, so messages it
+	 * cannot read do not stand in front of the rest. All of them count: one left
+	 * out would be handed to the device again and again.
 	 *
 	 * $max_bytes > 0 leaves out messages larger than the asking device can
 	 * hold (a phone); they stay for a device that can.
@@ -101,8 +103,8 @@ class MailboxFortressParse {
 		if ($remaining === 0) {
 			return array('remaining' => 0, 'item' => null);
 		}
-		$skip = array_values(array_slice(array_unique(array_filter(array_map('intval', $skip))), 0, 100));
-		$not = $skip ? ' AND iem_inbound_email_message_id NOT IN (' . implode(',', array_fill(0, count($skip), '?')) . ')' : '';
+		$skip = array_unique(array_filter(array_map('intval', $skip)));
+		$not = ' AND iem_inbound_email_message_id <> ALL(?::bigint[])';
 		if ($max_bytes > 0) {
 			$not .= ' AND iem_size_bytes <= ' . intval($max_bytes);
 		}
@@ -110,7 +112,7 @@ class MailboxFortressParse {
 				iem_iea_inbound_email_alias_id, iem_recipient, iem_size_bytes
 			FROM iem_inbound_email_messages WHERE ' . $where . $not . '
 			ORDER BY iem_received_time DESC, iem_inbound_email_message_id DESC LIMIT 1');
-		$stmt->execute(array_merge(array($user_id), $skip));
+		$stmt->execute(array($user_id, '{' . implode(',', $skip) . '}'));
 		$r = $stmt->fetch(PDO::FETCH_ASSOC);
 		if (!$r) {
 			// Nothing this device can take: the rest are ones it skipped or,

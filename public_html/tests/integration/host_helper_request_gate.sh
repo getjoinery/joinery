@@ -140,7 +140,7 @@ chk "start is not asked of the editor through the queue" "$(transcript "$N-c0000
 chk "the listener takes its verb and nothing after it" "$(transcript "$N-c0000013" | grep -c 'takes exactly one word')" "1"
 chk "and so does the editor's command" "$(transcript "$N-c0000014" | grep -c 'takes exactly one word')" "1"
 chk "a file that is not a request is left alone, and the queue is looked at once" "$(test -f "$Q/stray.json" && echo kept)|$(printf '%s\n' "$out" | grep -c 'ignoring stray')" "kept|1"
-chk "a helper is run under a clock that kills, and the kind is read under one" "$(grep -c 'timeout -k 10 "${HOST_HELPER_TIMEOUT}" "${path}"' "$RUNNER")|$(grep -c 'kind="$(timeout -k 2 5 php -r' "$RUNNER")" "1|1"
+chk "a helper is run under a clock that kills, and the kind is read under one" "$(grep -c 'timeout -k 10 "${HOST_HELPER_TIMEOUT}" "${HOST_HELPER_DIR}/${helper}"' "$RUNNER")|$(grep -c 'kind="$(timeout -k 2 5 php -r' "$RUNNER")" "1|1"
 chk "a word that begins with a dash says why" "$(transcript "$N-c0000005" | grep -c 'letter or digit first')" "1"
 chk "the dispatcher was never reached" "$(cat "$T"/logs/root_requests/*.log | grep -c 'DISPATCHER RAN')" "0"
 chk "no input file is left behind" "$(ls -A "$Q/running" 2>/dev/null | wc -l)" "0"
@@ -210,6 +210,46 @@ request "$N-e0000005" '{"helper":"office-editor-ctl","argv":["off"]}'
 JOINERY_ACTIVE_PLUGINS=alphap timeout 120 bash "$T/nogate.sh" --site-root="$T" >/dev/null 2>&1
 : > "$T/installer.at"; tick >/dev/null
 chk "the same after a full run that carried out an off" "$(test -s "$T/installer.at" && echo ran || echo quiet)" "ran"
+
+echo "== the host part of a plugin that is off goes off at a full run =="
+# An installer already running as the plugin was switched off puts its part
+# back after the off; the next full run takes it off again.
+export JOINERY_HOST_PART_ETC="$T/etc"
+UNIT="$T/etc/systemd/system/joinery-office-editor-start.path"
+part() { # part SITE_ROOT: that site's editor is on, on this server
+    mkdir -p "$T/etc/joinery/office_editor" "$(dirname "$UNIT")"
+    printf '[Path]\nPathChanged=%s/cache/office_editor_start\n' "$1" > "$UNIT"; : > "$T/etc/joinery/office_editor/installed"; : > "$T/calls"
+}
+rm -f "$H/office-editor-ctl"; helper office-editor-ctl 'rm -f "'"$T"'/etc/joinery/office_editor/installed"; echo off'
+# The database's answer now, for the second look; fixtures have no database.
+full() { JOINERY_ACTIVE_PLUGINS="$1" JOINERY_ACTIVE_PLUGINS_NOW="$2" timeout 120 bash "$T/nogate.sh" --site-root="$T" 2>&1; }
+part "$T"; out="$(full alphap alphap)"
+chk "its helper is run with off, once, and it is said" "$(calls office-editor-ctl):$(calls 'words:1:off'):$(grep -c 'office_editor is off and its host part is on' <<< "$out")" "1:1:1"
+: > "$T/installer.at"; full alphap alphap >/dev/null
+chk "with the part off, the next full run runs nothing more" "$(calls office-editor-ctl)" "1"
+tick >/dev/null; : > "$T/installer.at"; tick >/dev/null
+chk "and this off makes no tick converge again" "$(test -s "$T/installer.at" && echo ran || echo quiet)" "quiet"
+part "$T"; full "alphap office_editor" alphap >/dev/null
+chk "the part of a plugin that is on stays" "$(calls office-editor-ctl)" "0"
+part "$T"; full alphap $'alphap\noffice_editor' >/dev/null
+chk "so does that of one switched on since the run began" "$(calls office-editor-ctl)" "0"
+part /var/www/html/another; full alphap alphap >/dev/null
+chk "and another site's, on the same server" "$(calls office-editor-ctl)" "0"
+part "$T"; helper office-editor-ctl 'echo "Apache says no"; exit 1'
+out="$(full alphap alphap)"
+chk "an off that fails is said, and the run goes on to the installers" "$(grep -c 'office-editor-ctl off ended with 1' <<< "$out"):$(grep -c 'alphap: running' <<< "$out")" "1:1"
+part "$T"; chmod 777 "$H/office-editor-ctl"; full alphap alphap >/dev/null
+chk "a helper somebody else could write is not run" "$(calls office-editor-ctl)" "0"
+chmod 755 "$H/office-editor-ctl"
+# A site with no plugin on at all, and one whose database does not answer:
+# read_active_plugins stands in, since JOINERY_ACTIVE_PLUGINS cannot be empty.
+standin() { sed "s/^read_active_plugins() {\$/read_active_plugins() { $1; }\nread_active_plugins_real() {/" "$T/nogate.sh" > "$T/standin.sh"
+    env -u JOINERY_ACTIVE_PLUGINS -u JOINERY_ACTIVE_PLUGINS_NOW timeout 120 bash "$T/standin.sh" --site-root="$T" 2>&1; }
+part "$T"; out="$(standin 'return 0')"
+chk "with no plugin on at all it still goes off" "$(calls office-editor-ctl):$(grep -c 'no active plugins' <<< "$out")" "1:1"
+part "$T"; out="$(standin 'return 3')"
+chk "a database that does not answer is not every plugin off" "$(calls office-editor-ctl):$(grep -c 'could not read the site database' <<< "$out")" "0:1"
+unset JOINERY_HOST_PART_ETC
 
 echo "== a request that lands during the pass is carried out in it =="
 # The helper itself queues the next request, as a press during the pass would.

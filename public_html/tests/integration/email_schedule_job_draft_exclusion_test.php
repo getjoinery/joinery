@@ -12,6 +12,7 @@
  * would also log a recipe-item dedup mark that suppresses the real scan of the later
  * sent (morphed, same-id) version.
  *
+ * @version 1.2 - its rows are named by harness_fixture_name(), so another run leaves them alone while this one lives
  * @version 1.1 - a sent (outbound) message is not a candidate either; an inbound one is
  * @version 1.0
  */
@@ -67,7 +68,7 @@ $grant->save();
 harness_register_row('ieg_inbound_email_mailbox_grants', 'ieg_inbound_email_mailbox_grant_id', (int)$grant->key);
 
 $recipe = new Recipe(NULL);
-$recipe->set('rcp_name', "HarnessTest email-schedule-draft-{$suffix}");
+$recipe->set('rcp_name', harness_fixture_name("email-schedule-draft-{$suffix}"));
 $recipe->set('rcp_mode', Recipe::MODE_PIPELINE);
 $recipe->set('rcp_pipeline_job', 'email_schedule');
 $recipe->set('rcp_owner_user_id', $owner_uid);

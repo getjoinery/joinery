@@ -19,6 +19,7 @@
  * action=disconnect forgets the stored grant (CustomerCloudAccount::clear_grant),
  * except while work under way still needs it (CustomerCloudAccount::in_use_by).
  *
+ * @version 1.7 - connect is a POST only, as disconnect is: a link starts no consent
  * @version 1.6 - action=disconnect
  * @version 1.5 - a buyer with a paid own-Linode site waiting to connect is asked linodes:read_write only, as from a setup
  * @version 1.4 - from an own-Linode site setup: asks linodes:read_write only and returns to that setup
@@ -48,7 +49,10 @@ function profile_connect_cloud_logic(array $input): LogicResult {
 	$provider_class = OAuth2ProviderRegistry::get('linode');
 	$provider_configured = $provider_class !== null && $provider_class::isConfigured();
 
-	if (($input['action'] ?? '') === 'connect') {
+	// Actions are buttons (POST): a link is a GET any other site can make the browser follow.
+	$action = LibraryFunctions::isFormSubmission() ? (string)($input['action'] ?? '') : '';
+
+	if ($action === 'connect') {
 		if (!$provider_configured) {
 			return LogicResult::redirect($self_url . '?error=unconfigured');
 		}
@@ -91,10 +95,7 @@ function profile_connect_cloud_logic(array $input): LogicResult {
 
 	$account = CustomerCloudAccount::get_for_user($user_id, 'linode');
 
-	if (($input['action'] ?? '') === 'disconnect') {
-		if (!LibraryFunctions::isFormSubmission()) {
-			return LogicResult::redirect($self_url);
-		}
+	if ($action === 'disconnect') {
 		if ($account !== null) {
 			$in_use = $account->in_use_by();
 			if ($in_use !== null) {

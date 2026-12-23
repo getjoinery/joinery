@@ -21,6 +21,9 @@
  *
  * Uses only the browser's own RTCPeerConnection and getUserMedia.
  *
+ * @version 1.3.1 - your own shared screen is not mirrored, as your camera is
+ * @version 1.3.0 - a screen is shared from a browser with no camera, or with neither camera nor microphone; when it stops,
+ *                  the tile goes back to what it was, here and at the others
  * @version 1.2.0 - an admin is pointed at the relay settings when a connection fails; Email link (mailto); a guest asked to sign in comes back to the call after signing in
  * @version 1.1.0 - the start button and open calls are on /profile/call; /call with no code says to open the link
  * @version 1.0.1 - the poll backs off at most 15 seconds after failures
@@ -140,6 +143,7 @@
 	var localStream = null;
 	var cameraTrack = null;
 	var screenTrack = null;
+	var screenStream = null;
 
 	function lobby() {
 		show('jcall-lobby');
@@ -328,21 +332,20 @@
 			handshakeUntil: Date.now() + HANDSHAKE_MS,
 			connected: false,
 			failed: false,
-			relay: false
+			relay: false,
+			video: null      // the sender this browser's picture goes out on, once there has been one
 		};
 		peers[id] = peer;
 		addTile(id, '', false);
 
 		if (localStream) {
 			localStream.getAudioTracks().forEach(function (t) { pc.addTrack(t, localStream); });
-			var video = screenTrack || cameraTrack;
-			if (video) {
-				pc.addTrack(video, localStream);
-			} else {
-				pc.addTransceiver('video', { direction: 'recvonly' });
-			}
 		} else {
 			pc.addTransceiver('audio', { direction: 'recvonly' });
+		}
+		if (screenTrack || cameraTrack) {
+			sendVideo(peer, screenTrack || cameraTrack);
+		} else {
 			pc.addTransceiver('video', { direction: 'recvonly' });
 		}
 
@@ -358,7 +361,15 @@
 		};
 		pc.ontrack = function (e) {
 			var v = tileVideo(id);
-			if (v) { v.srcObject = e.streams[0] || new MediaStream([e.track]); }
+			if (!v) { return; }
+			var stream = e.streams[0] || new MediaStream([e.track]);
+			v.srcObject = stream;
+			// They stopped sending this track (a shared screen, with no camera
+			// behind it): draw what is left, or its last picture stays up.
+			stream.onremovetrack = function () {
+				var tile = tileVideo(id);
+				if (tile) { tile.srcObject = stream.getTracks().length ? new MediaStream(stream.getTracks()) : null; }
+			};
 		};
 		pc.onconnectionstatechange = function () {
 			var state = pc.connectionState;
@@ -557,6 +568,7 @@
 		screen.addEventListener('click', function () {
 			if (screenTrack) { stopScreen(); return; }
 			navigator.mediaDevices.getDisplayMedia({ video: true }).then(function (s) {
+				screenStream = s;
 				screenTrack = s.getVideoTracks()[0];
 				screenTrack.addEventListener('ended', stopScreen);
 				useVideoTrack(screenTrack);
@@ -603,15 +615,30 @@
 		screen.textContent = 'Share screen';
 	}
 
-	/** Send a different video track (camera, another camera, the screen) to everyone. */
+	/** Send a different video track (camera, another camera, the screen) to everyone, or none (null). */
 	function useVideoTrack(track) {
-		Object.keys(peers).forEach(function (id) {
-			peers[id].pc.getSenders().forEach(function (s) {
-				if (s.track && s.track.kind === 'video') { s.replaceTrack(track).catch(function () {}); }
-			});
-		});
+		Object.keys(peers).forEach(function (id) { sendVideo(peers[id], track); });
 		var mine = tileVideo(me);
-		if (mine && track) { mine.srcObject = new MediaStream([track].concat(localStream ? localStream.getAudioTracks() : [])); }
+		if (mine) { mine.srcObject = track ? new MediaStream([track].concat(localStream ? localStream.getAudioTracks() : [])) : localStream; }
+		var tile = tileEl(me);
+		if (tile) { tile.classList.toggle('is-screen', track !== null && track === screenTrack); }
+	}
+
+	/**
+	 * Send one person this video track, or none (null). The first one is added
+	 * with the stream it belongs to, which is what makes it appear at their
+	 * end; later ones take its place. The direction tells them whether a
+	 * picture is coming at all, so their tile follows.
+	 */
+	function sendVideo(peer, track) {
+		if (!peer.video) {
+			if (track) { peer.video = peer.pc.addTrack(track, localStream || screenStream); }
+			return;
+		}
+		peer.video.replaceTrack(track).catch(function () {});
+		peer.pc.getTransceivers().forEach(function (t) {
+			if (t.sender === peer.video) { t.direction = track ? 'sendrecv' : 'recvonly'; }
+		});
 	}
 
 	function fillDevicePickers() {

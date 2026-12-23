@@ -27,6 +27,17 @@ echo '<div class="row">
     <div class="col-md-8">
       <div class="p-3">';
 
+if ($own_dates) {
+	$links = array();
+	foreach ($own_dates as $own_date) {
+		$links[] = Markup::format('<a href="/plugins/event_manager/admin/admin_event?evt_event_id=%s">%s</a>',
+			$own_date->key, date('M j, Y', strtotime($own_date->get('evt_materialized_instance_date'))));
+	}
+	echo Markup::format('<div class="alert alert-info">%s customized or cancelled: %s. %s own settings, the tier included. Saving this form does not change %s.</div>',
+		count($links) === 1 ? '1 coming date of this event was' : count($links) . ' coming dates of this event were',
+		Markup::join($links, ', '), count($links) === 1 ? 'It keeps its' : 'They keep their', count($links) === 1 ? 'it' : 'them');
+}
+
 // FormWriter V2 with model and edit_primary_key_value
 $formwriter = $page->getFormWriter('form1', [
 	'model' => $event,
@@ -108,9 +119,16 @@ $formwriter->dropinput('evt_is_accepting_signups', 'Registration', [
 	'options' => $optionvals
 ]);
 
-$formwriter->datetimeinput('evt_start_time', 'Event start time ('. ($event->get('evt_timezone') ? $event->get('evt_timezone') : 'local') . ' timezone)');
+// Drawn in the event's timezone, as the label says and as the save reads it.
+$formwriter->datetimeinput('evt_start_time', 'Event start time ('. ($event->get('evt_timezone') ? $event->get('evt_timezone') : 'local') . ' timezone)', [
+	'value' => $event->get_event_start_time('event', 'Y-m-d H:i:s') ?: null,
+	'posted' => $posted
+]);
 
-$formwriter->datetimeinput('evt_end_time', 'Event end time ('. ($event->get('evt_timezone') ? $event->get('evt_timezone') : 'local'). ' timezone)');
+$formwriter->datetimeinput('evt_end_time', 'Event end time ('. ($event->get('evt_timezone') ? $event->get('evt_timezone') : 'local'). ' timezone)', [
+	'value' => $event->get_event_end_time('event', 'Y-m-d H:i:s') ?: null,
+	'posted' => $posted
+]);
 
 // Recurrence section - only show for parent events and new events, NOT for materialized instances
 if (!$event->is_instance()) {
@@ -189,26 +207,7 @@ if (!$event->is_instance()) {
 } // end recurrence section
 
 // Tier Gating
-require_once(PathHelper::getIncludePath('data/subscription_tiers_class.php'));
-$tier_options = ['' => 'Public (no tier required)'];
-$all_tiers_list = MultiSubscriptionTier::GetAllActive();
-foreach ($all_tiers_list as $tier) {
-	$tier_options[$tier->get('sbt_tier_level')] = htmlspecialchars($tier->get('sbt_display_name')) . ' (Level ' . $tier->get('sbt_tier_level') . ')';
-}
-$formwriter->dropinput('evt_tier_min_level', 'Minimum Tier Required', [
-	'options' => $tier_options,
-	'helptext' => 'Restrict this event to users with this subscription tier or higher',
-	'visibility_rules' => [
-		'' => ['show' => [], 'hide' => ['evt_tier_public_after_hours']],
-		'default' => ['show' => ['evt_tier_public_after_hours'], 'hide' => []]
-	]
-]);
-
-$early_access_options = ['' => 'Never (permanent)', '1' => '1 hour', '3' => '3 hours', '12' => '12 hours', '24' => '1 day', '72' => '3 days', '168' => '7 days', '336' => '14 days', '720' => '30 days', '2160' => '90 days'];
-$formwriter->dropinput('evt_tier_public_after_hours', 'Make public after', [
-	'options' => $early_access_options,
-	'helptext' => 'Automatically remove the tier gate after this delay from creation time'
-]);
+AccessFields::drawTier($formwriter, $event, 'evt', 'event');
 
 $formwriter->textbox('evt_description', 'Event Description', [
 	'rows' => 10,
@@ -236,7 +235,7 @@ $formwriter->textinput('evt_external_register_link', 'External register link (if
 	'maxlength' => 255
 ]);
 
-$optionvals = Address::get_timezone_drop_array();
+$optionvals = Address::get_timezone_drop_array($event->get('evt_timezone'));
 $formwriter->dropinput('evt_timezone', 'Event Time Zone', [
 	'options' => $optionvals
 ]);

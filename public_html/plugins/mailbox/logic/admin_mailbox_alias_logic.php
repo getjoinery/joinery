@@ -1,5 +1,6 @@
 <?php
 /**
+ * @version 1.3 - a save and a resend are a POST only: a link to the editor opens it and changes nothing
  * @version 1.2 - any user can be given access: the list shows staff and whoever holds a grant, and
  *   add_access_user (the site's user search) adds anyone else, a member included
  * @version 1.1 - forwarding is refused where the mailbox's level does not offer it; a saved
@@ -31,7 +32,7 @@ function admin_mailbox_alias_logic(array $input): LogicResult {
 	// Resend a forwarding confirmation request (a single-button form under the
 	// editor). Handled before the save path, and returns from it.
 	require_once(PathHelper::getIncludePath('plugins/mailbox/includes/forward_confirmation_panel.php'));
-	if ($alias->key && ($input['action'] ?? '') === 'resend_forward_confirmation') {
+	if ($alias->key && LibraryFunctions::isFormSubmission() && ($input['action'] ?? '') === 'resend_forward_confirmation') {
 		$msg = mailbox_forward_confirmation_resend($input, intval($alias->get('iea_ied_inbound_email_domain_id')),
 			intval($alias->key), $alias->get_destinations_array());
 		$session->save_message(new DisplayMessage($msg, 'Forwarding', '~/plugins/mailbox/admin/~',
@@ -40,7 +41,7 @@ function admin_mailbox_alias_logic(array $input): LogicResult {
 	}
 
 	// Process form submission
-	if ($input && isset($input['iea_alias'])) {
+	if (LibraryFunctions::isFormSubmission() && isset($input['iea_alias'])) {
 		// Vault-gated settings pull-forward (specs/implemented/inbound_email_
 		// encryption_at_rest.md, from specs/mailbox_security_levels.md § Vault-
 		// Gated Settings): capture the pre-edit destinations/mode so a real

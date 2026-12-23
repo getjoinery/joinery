@@ -71,6 +71,12 @@ offer code redeemed in the store) is refused as not linked to an account.
 Once a purchase has an order item, later claims (restore purchases) are
 checked against that item's owner.
 
+A purchase recorded as refunded is claimed again only with a receipt Apple
+signed after the refund (`signedDate`): a member who buys again gets in, and one
+who posts the receipt they kept is told "This purchase has been refunded.
+Subscribe again to get the plan back." Google is asked at every claim, so a
+refunded Play purchase answers for itself.
+
 ## Verification
 
 **Apple** (`plugins/store/includes/AppStoreHelper.php`): StoreKit 2
@@ -101,17 +107,34 @@ payload signature, not session credentials.
   (Pub/Sub push). The RTDN is only a poke; the handler fetches current state
   from the Play Developer API. Idempotent on the Pub/Sub message ID.
 
+A notification whose handling failed is answered 500 and does not count as
+seen, so the store sends it again. One about a purchase Google no longer knows
+is answered 200 and logged with the reason: no later delivery could find it. An
+App Store notification signed before one already handled for the same
+subscription is left alone (`WebhookLog::overtaken()`).
+
 Event handling lives in `plugins/store/includes/MobileBilling.php`
 (`applyAppStoreEvent` / `applyPlayEvent`), shared with the claim actions:
 
 | Store event | Effect |
 |---|---|
-| Renewal (DID_RENEW / RTDN 2) | status active, period end extended |
+| Renewal (DID_RENEW / RTDN 2) | status active, period end extended; `subscription.payment_recovered` signal when the renewal before it had failed |
 | Auto-renew off (DID_CHANGE_RENEWAL_STATUS / state CANCELED) | `odi_subscription_cancel_at_period_end`, entitled until expiry |
 | Billing failure (DID_FAIL_TO_RENEW / ON_HOLD) | `grace_period`/`past_due` + `subscription.payment_failed` signal; grace period stays entitled |
-| Expiry (EXPIRED / RTDN 13) | order item cancelled + `TierBilling::handleSubscriptionExpired()` revokes the tier |
+| Expiry (EXPIRED / RTDN 13) | order item cancelled + `TierBilling::settleTier()` leaves the member the tier their other plans pay for, or none |
 | Refund (REFUND, REVOKE / RTDN 12) | refund fields recorded + same revocation path |
-| Plan change | order item remapped to the new store product's plan, tier re-granted |
+| Plan change | order item moved to the new store product's plan and price, and the member to its tier, higher or lower, unless something else they bought grants a higher one (`TierBilling::settlePlanChange()`) |
+
+Google forgets a purchase some time after it ends. A refresh of a line whose
+purchase Google no longer knows
+(`GooglePlayHelper::update_subscription_in_order_item()`) ends the line when the
+day it was paid to is past, and changes nothing when that day is still to come
+or is not on record. A line recorded as over runs again, with its tier, when
+Google says it runs or its member restores the purchase.
+
+An answer from Google or Apple with no state, or one these helpers do not know,
+says nothing of the subscription: a refresh changes nothing, a claim is refused,
+and a Google notification is answered 500, so it comes again.
 
 ## Sandbox and test purchases
 

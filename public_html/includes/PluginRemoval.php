@@ -21,6 +21,12 @@
  * test removing its own scratch plugin) are as removed as root would leave
  * them.
  *
+ * A deleted theme's directory goes the same way (`remove_theme`): is_name(),
+ * files_refusal(), already_gone() and remove() are asked for theme/ as for
+ * plugins/, and what only a theme has is in ThemeRemoval.
+ *
+ * @version 1.4 - is_name() and files_refusal(): the name and directory checks, shared with a theme's removal
+ *                (ThemeRemoval); a name ending in a line break is not a name
  * @version 1.3 - refusal() takes the install id the request names, and refuses a row holding another
  *                (spec plugin_install_identity A10)
  * @version 1.2 - declared_remover(): the host_remover a plugin's manifest declares, which decides whether an
@@ -47,15 +53,61 @@ class PluginRemoval {
 	}
 
 	/**
+	 * Whether $name is one directory's name and nothing else: a letter, then
+	 * letters, digits, - and _. No path part, no dot, no line break. Every
+	 * check here asks this before the name is put in a path.
+	 */
+	public static function is_name(string $name): bool {
+		return preg_match('/^[a-zA-Z][a-zA-Z0-9_-]*\z/', $name) === 1;
+	}
+
+	/**
 	 * Whether plugins/<name> is already gone: a plugin name, and nothing at
 	 * all at that path, not even a link. Then a removal is done.
 	 */
 	public static function already_gone(string $name, string $plugins_dir): bool {
-		if ($name === '' || !Plugin::is_valid_plugin_name($name) || preg_match('/^[a-zA-Z]/', $name) !== 1) {
+		if (!self::is_name($name)) {
 			return false;
 		}
 		$path = rtrim($plugins_dir, '/') . '/' . $name;
 		return !is_link($path) && !file_exists($path);
+	}
+
+	/**
+	 * Why <parent>/<name> is not a directory root may remove, or '' when its
+	 * files say nothing against it: the name is a name, and the directory is a
+	 * real one directly under the parent whose own manifest does not say
+	 * is_system. The database half of the answer is the caller's.
+	 *
+	 * @param string $name       The name from the request
+	 * @param string $parent_dir The plugins or the theme directory
+	 * @param string $type       'plugin' or 'theme': the manifest's name, and the word in the refusal
+	 */
+	public static function files_refusal(string $name, string $parent_dir, string $type): string {
+		if (!self::is_name($name)) {
+			return "'$name' is not a $type name";
+		}
+		$dir = rtrim($parent_dir, '/') . '/' . $name;
+		$shown = basename($parent_dir) . '/' . $name;
+		if (is_link($dir)) {
+			return "$shown is a symlink, not a $type directory";
+		}
+		if (!is_dir($dir)) {
+			return "$shown does not exist";
+		}
+		$real_dir = realpath($dir);
+		$real_parent = realpath($parent_dir);
+		if ($real_dir === false || $real_parent === false || dirname($real_dir) !== $real_parent) {
+			return "$shown is not directly under the " . basename($parent_dir) . ' directory';
+		}
+		$manifest_path = "$dir/$type.json";
+		if (is_file($manifest_path)) {
+			$manifest = json_decode((string)file_get_contents($manifest_path), true);
+			if (is_array($manifest) && !empty($manifest['is_system'])) {
+				return "$type '$name' is marked is_system in its manifest; this node cannot be without it";
+			}
+		}
+		return '';
 	}
 
 	/**
@@ -70,27 +122,9 @@ class PluginRemoval {
 	 * @return string '' or the refusal
 	 */
 	public static function refusal(string $name, string $plugins_dir, ?Plugin $row, ?string $install_id = null): string {
-		if ($name === '' || !Plugin::is_valid_plugin_name($name) || preg_match('/^[a-zA-Z]/', $name) !== 1) {
-			return "'$name' is not a plugin name";
-		}
-		$dir = rtrim($plugins_dir, '/') . '/' . $name;
-		if (is_link($dir)) {
-			return "plugins/$name is a symlink, not a plugin directory";
-		}
-		if (!is_dir($dir)) {
-			return "plugins/$name does not exist";
-		}
-		$real_dir = realpath($dir);
-		$real_parent = realpath($plugins_dir);
-		if ($real_dir === false || $real_parent === false || dirname($real_dir) !== $real_parent) {
-			return "plugins/$name is not directly under the plugins directory";
-		}
-		$manifest_path = $dir . '/plugin.json';
-		if (is_file($manifest_path)) {
-			$manifest = json_decode((string)file_get_contents($manifest_path), true);
-			if (is_array($manifest) && !empty($manifest['is_system'])) {
-				return "plugin '$name' is marked is_system in its manifest; this node cannot be without it";
-			}
+		$why = self::files_refusal($name, $plugins_dir, 'plugin');
+		if ($why !== '') {
+			return $why;
 		}
 		if ($row === null) {
 			return "plugin '$name' has no database row; only a row in the uninstalled state is removed";
@@ -111,8 +145,9 @@ class PluginRemoval {
 	}
 
 	/**
-	 * Remove plugins/<name>. Never follows a symlink: a link inside the plugin
-	 * is unlinked, not descended, so nothing outside the directory is touched.
+	 * Remove plugins/<name> (or theme/<name>). Never follows a symlink: a link
+	 * inside it is unlinked, not descended, so nothing outside the directory is
+	 * touched.
 	 *
 	 * @return int Files and directories removed
 	 * @throws RuntimeException when something could not be removed
@@ -122,7 +157,7 @@ class PluginRemoval {
 		$removed = 0;
 		self::remove_tree($dir, $removed);
 		if (file_exists($dir) || is_link($dir)) {
-			throw new RuntimeException("plugins/$name is still there after removal");
+			throw new RuntimeException(basename($plugins_dir) . "/$name is still there after removal");
 		}
 		return $removed;
 	}

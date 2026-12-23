@@ -264,7 +264,7 @@ class Message extends SystemBase {	public static $prefix = 'msg';
 
 function display_title(){
 		if($this->get('msg_body')){
-			return mb_substr(strip_tags($this->get('msg_body')), 0, 100);
+			return mb_substr($this->get('msg_body'), 0, 100);
 		}
 		else{
 			return '';

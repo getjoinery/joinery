@@ -13,8 +13,10 @@
  * families where the server has both, the email records, and DMARC while the
  * domain has none. The optional IPv6 line is listed while the name lacks it.
  * A name we registered gets nothing (we publish it ourselves), and neither
- * does a site not built yet.
+ * does a site not built yet, or one that is switched off.
  *
+ * @version 1.3 - its rows are named by harness_fixture_name(), so another run leaves them alone while this one lives
+ * @version 1.2 - a suspended site's card lists no records
  * @version 1.1 - a site whose mailbox plugin is off (mailbox_inactive) is answered for
  */
 
@@ -28,7 +30,7 @@ $suffix = substr(bin2hex(random_bytes(4)), 0, 8);
 $domain = 'odp-' . $suffix . '.example.com';
 
 $node = new ManagedNode(NULL);
-$node->set('mgn_name', 'HarnessTest own-domain ' . $suffix);
+$node->set('mgn_name', harness_fixture_name('own-domain ' . $suffix));
 $node->set('mgn_slug', 'odp-' . $suffix);
 $node->set('mgn_host', '203.0.113.' . random_int(2, 250));
 $node->set('mgn_ssh_user', 'root');
@@ -273,6 +275,79 @@ $want = array(
 );
 sort($want);
 check($got === $want, 'A and AAAA from the server, both email records, the Direct records, and DMARC while there is none', json_encode($got));
+
+section('What is not in place is said by what it stops');
+$sends = array('type' => 'CNAME', 'name' => 'em77.' . $domain, 'sends' => true);
+$mx = array('type' => 'MX', 'name' => $domain);
+$claim = array('type' => 'TXT', 'name' => '_claim.' . $domain, 'receives' => true);
+$spf = array('type' => 'TXT', 'name' => $domain);
+$srv = array('type' => 'SRV', 'name' => '_joinery._tcp.' . $domain);
+check(profile_sites_records_matter(array($sends)) === 'your site cannot send any email', 'a sending record stops sending, and nothing else');
+check(profile_sites_records_matter(array($srv)) === 'other Joinery sites cannot reach yours directly', 'a Joinery Direct record does not put the email in doubt');
+check(profile_sites_records_matter(array($claim)) === profile_sites_records_matter(array($mx))
+	&& profile_sites_records_matter(array($mx)) === 'email sent to your domain may not reach your site', 'a receiving record stops receiving');
+check(profile_sites_records_matter(array($srv, $spf, $mx, $sends, $sends)) === 'your site cannot send any email, email sent to your domain may not reach your site,'
+	. ' email from your site may be treated as spam and other Joinery sites cannot reach yours directly', 'all of them, each once, the worst first',
+	profile_sites_records_matter(array($srv, $spf, $mx, $sends, $sends)));
+
+section('Backups wait for the owner\'s recovery key, and say so');
+$status_was = $node->get('mgn_last_status_data');
+$key_state = function (string $state, string $fpr) use ($node) {
+	$node->set('mgn_last_status_data', json_encode($state === '' ? array() : array('backup_recovery_state' => $state)));
+	$node->set('mgn_backup_recovery_fpr', $fpr);
+	$node->save();
+};
+$key_state('', '');
+check(!profile_sites_backups_wait($provision), 'a site nothing has looked at yet is not said to wait');
+$key_state('unproven', str_repeat('ab', 32));
+check(profile_sites_backups_wait($provision), 'a key set but never proven waits');
+$key_state('proven', str_repeat('ab', 32));
+check(!profile_sites_backups_wait($provision), 'a proven one does not');
+$key_state('unconfigured', '');
+check(profile_sites_backups_wait($provision), 'no key waits');
+$provision->set('cvp_hosting_mode', 'customer');
+$own_server = profile_sites_backups_wait($provision);
+$provision->set('cvp_hosting_mode', 'operator');
+check(!$own_server, 'a site on its owner\'s own server is not told of backups it may not have');
+$node->set('mgn_last_status_data', $status_was);
+$node->save();
+$welcome = new ReflectionMethod('JobResultProcessor', 'build_hosted_welcome_email_body');
+foreach (array('' => 'a domain we registered', $v4 => 'the buyer\'s own domain') as $ip => $what) {
+	$body = (string)$welcome->invoke(null, $domain, 'Pat', 'https://plane.example.com/profile/server_manager', true, (string)$ip);
+	check(!preg_match('/backups are (all )?(set up|running)|its server and offsite backups/', $body)
+		&& strpos($body, 'they start once you make your recovery key') !== false, 'the welcome email for ' . $what . ' says when backups start, not that they run');
+}
+
+section('A switched-off site asks its buyer for no records');
+$buyer = make_user('odpbuyer', 0);
+$owner_before = (int)$provision->get('cvp_usr_user_id');
+$provision->set('cvp_usr_user_id', (int)$buyer->key);
+$provision->save();
+SessionControl::get_instance()->set_api_user((int)$buyer->key);
+$card = function () use ($provision): array {
+	foreach (profile_sites_logic(array())->data['sites'] as $row) {
+		if ((int)$row['id'] === (int)$provision->key) { return $row; }
+	}
+	return array();
+};
+$shown = $card();
+check(!empty($shown['mail_records']) && $shown['suspended'] === null, 'while it runs, its missing records are listed',
+	json_encode($shown['mail_records'] ?? null));
+$hold = new HostedSuspension(NULL);
+$hold->set('hsu_cvp_customer_cloud_provision_id', (int)$provision->key);
+$hold->set('hsu_reason', 'Test of a suspended card');
+$hold->save();
+harness_register_row('hsu_hosted_suspensions', 'hsu_hosted_suspension_id', (int)$hold->key);
+$shown = $card();
+check($shown['suspended'] === 'Test of a suspended card' && $shown['mail_records'] === array() && $shown['dns_record'] === null
+	&& $shown['dmarc_record'] === null && $shown['aaaa_record'] === null && $shown['dns_box'] === null
+	&& $shown['mx_left_alone'] === null && $shown['dns_pending'] === false,
+	'suspended, the card gives the reason and lists nothing to add (w54, 2026-12-22)', json_encode($shown));
+$hold->set('hsu_unsuspend_time', gmdate('Y-m-d H:i:s'));
+$hold->save();
+check(!empty($card()['mail_records']), 'and lists them again once it runs');
+$provision->set('cvp_usr_user_id', $owner_before);
+$provision->save();
 
 section('DMARC already published is left alone');
 DnsResolver::setBackend(new FakeDnsBackend(array(

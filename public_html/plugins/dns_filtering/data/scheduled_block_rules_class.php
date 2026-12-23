@@ -30,6 +30,20 @@ class SdScheduledBlockRule extends SystemBase {
 	    'sbr_hard_block' => array('type'=>'int2', 'default'=>0),
 	);
 
+	/**
+	 * The hostname in what a member typed or pasted, as the resolver compares it:
+	 * lower case, with no address around it and no trailing dot. '' when it holds
+	 * no usable one.
+	 */
+	public static function clean_hostname($text): string {
+		$url = 'http://' . preg_replace('/^https?:\/\//i', '', trim((string)$text));
+		if (!filter_var($url, FILTER_VALIDATE_URL)) {
+			return '';
+		}
+		$host = strtolower(rtrim((string)parse_url($url, PHP_URL_HOST), '.'));
+		return preg_match('/^([a-z0-9-]+\.)+[a-z]{2,}$/', $host) === 1 ? $host : '';
+	}
+
 	/** A rule of a block is the block's device owner's (SdScheduledBlock::ownerOfBlock()). */
 	public function access_owner_is($user_id): bool {
 		return (int)$user_id > 0

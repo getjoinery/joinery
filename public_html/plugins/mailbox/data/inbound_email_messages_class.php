@@ -106,6 +106,18 @@
  * cleared last). aliasSealedContentActive() is the search-path key: the sealed FTS index
  * serves a mailbox only while sealed content actually remains.
  *
+ * @version 1.66 - sealPlainAttachments(): a raise seals the attachments that have files of their own (B585)
+ * @version 1.65 - a lowering that was stopped is taken up again: a copy it had opened already, the raw or an attachment's,
+ *   is read as the opened one it is, though the row still says sealed (B525); bytes in the browser's format are never
+ *   taken for opened ones (B566), and a read says on the row that the raw copy is an opened one (B567)
+ * @version 1.64 - a lowered message names the opened raw copy it was left with, not the sealed one in the row or the file
+ *                store; a row lowered without that is read, and put right, from the file (loweredRaw(), B518)
+ * @version 1.63 - iem_seal_attempt_time also notes a try at sealing a promoted row's recipient (PromotedRowRepair)
+ * @version 1.62 - iem_seal_attempt_time also notes a try at parsing relay-sealed mail (DeferredIngest); iem_raw_sync_last_error
+ *                also names listed attachments the raw copy did not have
+ * @version 1.61 - endFinishedDrains() counts sealed messages in Trash as mail left; a Trash purge ends a finished drain too
+ * @version 1.60 - an index of the rows on the mail key whose raw copy would not go (MailboxFortressLevel);
+ *                iem_raw_sync_last_error also says a raw copy was missing when its message was sealed
  * @version 1.59 - iem_reply_to: the Reply-To list as the message carried it, sealed like iem_to
  * @version 1.58 - drainAllowed() checks the mailbox and domain rows too; endFinishedDrains() (reviewer2 R6)
  * @version 1.57 - drainAllowed(): the Fortress lowering walk acts only where the app lowered (D3)
@@ -509,7 +521,7 @@ class InboundEmailMessage extends SystemBase {
 		'iem_raw_remote_key'        => array('type'=>'varchar(1024)'),                    // cloud: the full key it was written under
 		'iem_raw_sync_failed_count' => array('type'=>'int4', 'default'=>0),               // offload retry counter (engine failure cap)
 		'iem_raw_sync_last_attempt' => array('type'=>'timestamp(6)'),                     // offload breadcrumb
-		'iem_raw_sync_last_error'   => array('type'=>'varchar(255)'),                     // why the last offload attempt did not move it
+		'iem_raw_sync_last_error'   => array('type'=>'varchar(255)'),                     // why the last offload attempt did not move it, or what was missing (the copy, or a part of it) when the message was sealed
 		'iem_message_id_header'   => array('type'=>'varchar(255)', 'unique_with'=>array('iem_recipient', 'iem_direction')),
 		'iem_thread_key'          => array('type'=>'varchar(255)'), // indexed via migration iem_001 (no declarative non-unique index support)
 		'iem_direction'           => array('type'=>'varchar(10)', 'default'=>'inbound', 'is_nullable'=>false), // inbound | outbound (reply/forward sent from the reader)
@@ -636,7 +648,9 @@ class InboundEmailMessage extends SystemBase {
 		// lowering's passes take the rows behind it for a while, so a row that
 		// cannot open never stalls the ones that can. It stays counted.
 		'iem_unseal_attempt_time' => array('type'=>'timestamp(6)', 'is_nullable'=>true),
-		// The same for sealing a row during a raise (MailboxSealConvergence).
+		// The same for sealing a row during a raise (MailboxSealConvergence), and, on a
+		// row waiting to be parsed (DeferredIngest) or for its recipient to be sealed
+		// (PromotedRowRepair), when that was last tried: it goes last.
 		'iem_seal_attempt_time'   => array('type'=>'timestamp(6)', 'is_nullable'=>true),
 		'iem_size_bytes'          => array('type'=>'int4'),
 		// IMAP locator (populated only for reference-backed, IMAP-sourced rows;
@@ -726,6 +740,10 @@ class InboundEmailMessage extends SystemBase {
 		array('columns' => array('iem_iea_inbound_email_alias_id', 'iem_ied_inbound_email_domain_id'),
 			'where' => "iem_pending_parse = false AND (iem_sealed_key IS NULL OR NOT iem_sealed_key LIKE '"
 				. self::MAIL_KEY_LIKE . "%')"),
+		// The rows the same raise moved whose raw copy would not go: none as a
+		// rule, asked on the same heartbeat.
+		array('columns' => array('iem_iea_inbound_email_alias_id', 'iem_ied_inbound_email_domain_id'),
+			'where' => "iem_sealed_key LIKE '" . self::MAIL_KEY_LIKE . "%' AND iem_raw_storage_driver IN ('local', 'cloud')"),
 		// Rows with an attachment manifest, by owner: only Fortress mail has
 		// one, and a lowered row keeps it until it settles (MailboxFortressLevel's
 		// settle backlog, asked on every vault heartbeat).
@@ -1102,7 +1120,11 @@ class InboundEmailMessage extends SystemBase {
 	/**
 	 * End the drain of every marked mailbox and domain with no sealed mail
 	 * left (reviewer2 R6): a pair's mark lasts only while its pair drains,
-	 * whichever pass emptied it. Never inside a batch's transaction (D3).
+	 * whichever pass emptied it. A sealed message in Trash is mail left: it is
+	 * opened once it is restored, and the pass may do that only under the mark.
+	 * So a purge ends a drain too. Nothing the owner is shown reads the mark:
+	 * what a lowering still owes counts live mail (MailboxUnsealConvergence).
+	 * Never inside a batch's transaction (D3).
 	 */
 	public static function endFinishedDrains(): void {
 		$db = DbConnector::get_instance()->get_db_link();
@@ -1112,8 +1134,7 @@ class InboundEmailMessage extends SystemBase {
 		try {
 			$store = FortressAnchor::store();
 			$left_in_mailbox = $db->prepare('SELECT 1 FROM iem_inbound_email_messages
-				WHERE iem_iea_inbound_email_alias_id = ? AND (iem_content_sealed = true OR iem_pending_parse = true)
-				  AND iem_delete_time IS NULL LIMIT 1');
+				WHERE iem_iea_inbound_email_alias_id = ? AND (iem_content_sealed = true OR iem_pending_parse = true) LIMIT 1');
 			foreach ($store->drainsOf('mailbox') as $id) {
 				$left_in_mailbox->execute(array($id));
 				if (!$left_in_mailbox->fetchColumn()) {
@@ -1125,7 +1146,7 @@ class InboundEmailMessage extends SystemBase {
 			$left_in_domain = $db->prepare('SELECT 1 FROM iem_inbound_email_messages m
 				LEFT JOIN iea_inbound_email_aliases a ON a.iea_inbound_email_alias_id = m.iem_iea_inbound_email_alias_id
 				WHERE m.iem_ied_inbound_email_domain_id = ? AND (m.iem_content_sealed = true OR m.iem_pending_parse = true)
-				  AND m.iem_delete_time IS NULL AND COALESCE(TRIM(a.iea_security_level), \'\') = \'\' LIMIT 1');
+				  AND COALESCE(TRIM(a.iea_security_level), \'\') = \'\' LIMIT 1');
 			foreach ($store->drainsOf('domain') as $id) {
 				$left_in_domain->execute(array($id));
 				if (!$left_in_domain->fetchColumn()) {
@@ -1755,9 +1776,8 @@ class InboundEmailMessage extends SystemBase {
 	 *    and the only one that can be written without an open window — which is
 	 *    what lets a background import seal bytes onto an existing message.
 	 *  - ima_is_sealed on the ATTACHMENT row: an AEAD blob under the owning
-	 *    MESSAGE's DEK. A per-file fact (a backfilled message's pre-vault Files
-	 *    stay plaintext while its body is sealed), never inferred from the
-	 *    message's own flags.
+	 *    MESSAGE's DEK. A per-file fact (a raised message's body is sealed before
+	 *    its Files are), never inferred from the message's own flags.
 	 *
 	 * The two are never both true on one attachment. $file is optional purely to
 	 * save a re-load: a caller that does not pass it still gets plaintext, never
@@ -1790,7 +1810,6 @@ class InboundEmailMessage extends SystemBase {
 			return $bytes; // stored plaintext - nothing to open
 		}
 		$message_id = intval($msg->key);
-		$ad = self::attachmentAd($message_id, (string)$att->get('ima_mime_part'));
 		if ($fil_id > 0) {
 			// Message-DEK shape under a grant: the DEK was unwrapped at mint
 			// time, in-window; the AD is rebuilt from the manifest row exactly
@@ -1799,7 +1818,7 @@ class InboundEmailMessage extends SystemBase {
 			if ($dek !== null) {
 				require_once(PathHelper::getIncludePath('includes/VaultCrypto.php'));
 				$crypto = new VaultCrypto();
-				return $crypto->openField($bytes, $dek, $ad);
+				return self::openAttachmentBytes($crypto, $dek, $att, $message_id, $bytes);
 			}
 		}
 		$owner_id = self::sealedOwnerUserId($msg->get('iem_sealed_owner_user_id'), $msg->get('iem_iea_inbound_email_alias_id'));
@@ -1808,7 +1827,7 @@ class InboundEmailMessage extends SystemBase {
 			throw new VaultLockedException();
 		}
 		$crypto = self::openMessageDekCrypto($owner_id, (string)$msg->get('iem_sealed_key'));
-		return $crypto['crypto']->openField($bytes, $crypto['dek'], $ad);
+		return self::openAttachmentBytes($crypto['crypto'], $crypto['dek'], $att, $message_id, $bytes);
 	}
 
 	/**
@@ -1977,6 +1996,67 @@ class InboundEmailMessage extends SystemBase {
 	}
 
 	/**
+	 * Seal the attachments that a sealed message still keeps in files in the
+	 * clear. A message that came in at Standard, or was lowered to it, has one for
+	 * each attachment and no raw copy, and sealExistingRow() seals its text alone.
+	 *
+	 * Each is stored again under a key of its own (AttachmentByteCustody), which
+	 * takes no window, and the file in the clear goes in the same transaction. Bytes
+	 * that another file has too, such as a copy saved to Drive, stay for that file.
+	 * One in the trash stays there, sealed, and can still be taken out. One whose bytes
+	 * are certainly gone stays listed, without a file. One that cannot
+	 * be read stays as it is, and the first such error is thrown once the others
+	 * are done. Its caller holds no transaction. Returns how many bytes were sealed.
+	 */
+	public static function sealPlainAttachments(int $message_id): int {
+		$msg = new InboundEmailMessage($message_id, TRUE);
+		if (!$msg->key || !$msg->get('iem_content_sealed') || self::isBrowserSealed($msg)) {
+			return 0;
+		}
+		$owner_id = intval(self::sealedOwnerFor($msg));
+		$sealed = 0;
+		$failed = null;
+		foreach (new MultiInboundMessageAttachment(array('message_id' => $message_id, 'file_backed' => true)) as $att) {
+			try {
+				$sealed += DbConnector::transaction(function () use ($att, $owner_id): int {
+					// Held until the commit, and asked again: another pass may have done it.
+					DbConnector::get_instance()->get_db_link()->prepare('SELECT 1 FROM ima_inbound_message_attachments
+						WHERE ima_inbound_message_attachment_id = ? FOR UPDATE')->execute(array(intval($att->key)));
+					$att->load();
+					$file = new File(intval($att->get('ima_fil_file_id')), TRUE);
+					if (!$file->key || $att->get('ima_is_sealed') || $file->get('fil_content_sealed')) {
+						return 0;
+					}
+					$bytes = $file->read_bytes('original');
+					if ($bytes === null) {
+						if (!MailboxFortressLevel::fileIsGone($file)) {
+							throw new RuntimeException('its file cannot be read');
+						}
+						InboundMessageAttachment::updateColumns(intval($att->key), array('ima_fil_file_id' => null));
+					} elseif (!AttachmentByteCustody::adoptBytes($att, $bytes, true, $owner_id, true)) {
+						throw new RuntimeException('it could not be stored');
+					} elseif ($file->get('fil_delete_time')) {
+						$att->load();
+						File::updateColumns(intval($att->get('ima_fil_file_id')), array('fil_delete_time' => $file->get('fil_delete_time')));
+					}
+					// Whoever may start the pass may finish it; a delete of its own asks for more.
+					SystemBase::rule_checked_write(function () use ($file) { $file->permanent_delete(); });
+					return strlen((string)$bytes);
+				});
+			} catch (\Throwable $e) {
+				$failed = $failed ?? new RuntimeException('message ' . $message_id . ' is sealed; its attachment '
+					. intval($att->key) . ' is not: ' . $e->getMessage(), 0, $e);
+			}
+			// The file saw a transaction open, and left its bytes to the end of that.
+			FileBlob::flushDeferredReclaims();
+		}
+		if ($failed !== null) {
+			throw $failed;
+		}
+		return $sealed;
+	}
+
+	/**
 	 * Unseal one row back to plaintext — the inverse of sealAndPersistContent(),
 	 * for a domain that no longer seals (specs/mailbox_lowering_unseal.md). Runs
 	 * only inside the sealed OWNER's unlock window: unsealing needs the
@@ -2099,7 +2179,7 @@ class InboundEmailMessage extends SystemBase {
 				}
 				$att_writes[] = array(
 					'att' => $att, 'file' => $file,
-					'plain' => $crypto->openField($bytes, $dek, self::attachmentAd($message_id, (string)$att->get('ima_mime_part'))),
+					'plain' => self::openAttachmentBytes($crypto, $dek, $att, $message_id, $bytes),
 				);
 			}
 
@@ -2135,7 +2215,9 @@ class InboundEmailMessage extends SystemBase {
 				DriveSealed::unsealExistingFile($file);
 			}
 			if ($raw_plain !== null) {
-				RawMessageStore::write($message_id, $raw_plain);
+				// Opened, it is a file here, and the row names that one: a copy in
+				// the row or in the file store is the sealed one still.
+				$columns += RawMessageStore::columnsFor(RawMessageStore::write($message_id, $raw_plain));
 				$columns['iem_raw_sealed'] = false;
 			}
 			// No Fortress-only column outlives the row's sealing: on a plaintext
@@ -2154,6 +2236,9 @@ class InboundEmailMessage extends SystemBase {
 			error_log('unsealAndPersistContent: write-back failed for message ' . $message_id . ': ' . $e->getMessage());
 			$outcome = 'failed';
 			return false;
+		}
+		if ($raw_plain !== null) {
+			RawMessageStore::removeOffloaded($message_id, RawMessageStore::descriptorOf($msg));
 		}
 		$outcome = 'unsealed';
 		return true;
@@ -2250,8 +2335,76 @@ class InboundEmailMessage extends SystemBase {
 				throw new VaultLockedException();
 			}
 			$crypto = self::openMessageDekCrypto($owner_id, (string)$this->get('iem_sealed_key'));
+			if ($this->isOpenedRaw($raw)) {
+				// Sealed content all the same; and the row says what the copy is from
+				// here on, so that a pass that seals this message takes it up.
+				SealedEgressGuard::markHot(self::rawAd(intval($this->key)));
+				self::updateColumns(intval($this->key), array('iem_raw_sealed' => false));
+				$this->set('iem_raw_sealed', false);
+				return $raw;
+			}
 			return $crypto['crypto']->openField($raw, $crypto['dek'], self::rawAd(intval($this->key)));
 		}
+		return self::isSealedBytes($raw) ? $this->loweredRaw() : $raw;
+	}
+
+	/** Are these sealed, in the server's format or the browser's? */
+	private static function isSealedBytes(string $bytes): bool {
+		return strncmp($bytes, 'v1.aead.', 8) === 0 || VaultCrypto::isEdgeField($bytes);
+	}
+
+	/**
+	 * The bytes of an attachment sealed under its message's key, opened; as they
+	 * are, when a lowering that was stopped opened them and could not say so on
+	 * the attachment any more: in no sealed format, and as long as it is.
+	 */
+	private static function openAttachmentBytes(VaultCrypto $crypto, string $dek, InboundMessageAttachment $att,
+			int $message_id, string $bytes): string {
+		$ad = self::attachmentAd($message_id, (string)$att->get('ima_mime_part'));
+		if (!self::isSealedBytes($bytes) && strlen($bytes) === intval($att->get('ima_size_bytes'))) {
+			SealedEgressGuard::markHot($ad);
+			return $bytes;
+		}
+		return $crypto->openField($bytes, $dek, $ad);
+	}
+
+	/**
+	 * Is this the message itself, in the place of its sealed copy? A lowering
+	 * that stops after it put the opened copy there, and before the row says so,
+	 * leaves that. It starts as a message does and is no shorter than the one
+	 * that arrived; anything else is neither, and does not open.
+	 */
+	private function isOpenedRaw(string $raw): bool {
+		return preg_match('/\A(?:From |[!-9;-~]++[ \t]*:)/', substr($raw, 0, 1000)) === 1
+			&& strlen($raw) >= intval($this->get('iem_size_bytes'));
+	}
+
+	/**
+	 * The raw of a message that is not sealed, though its row names a sealed
+	 * copy: a lowering opened it into the local store and cleared the key, and
+	 * the row went on naming the sealed one. It is read from there, and the row
+	 * names it from then on. Null when it is not there: the key of the sealed
+	 * one is gone, so nobody can open that.
+	 */
+	private function loweredRaw(): ?string {
+		$id = intval($this->key);
+		$opened = array('driver' => 'local', 'key' => RawMessageStore::keyFor($id));
+		try {
+			$raw = RawMessageStore::read($opened);
+		} catch (RawMessageStoreException $e) {
+			$raw = '';
+		}
+		if ($raw === '' || self::isSealedBytes($raw)) {
+			error_log('InboundEmailMessage: the raw copy of message ' . $id . ' is sealed under a key that is gone');
+			return null;
+		}
+		$was = RawMessageStore::descriptorOf($this);
+		$columns = RawMessageStore::columnsFor($opened);
+		self::updateColumns($id, $columns);
+		foreach ($columns as $column => $value) {
+			$this->set($column, $value);
+		}
+		RawMessageStore::removeOffloaded($id, $was);
 		return $raw;
 	}
 
@@ -2326,6 +2479,12 @@ class InboundEmailMessage extends SystemBase {
 		} catch (Throwable $e) {
 			error_log('InboundEmailMessage: attachment File reclaim enumeration failed (id=' . $this->key
 				. '): ' . $e->getMessage());
+		}
+
+		// A lowered message whose row still holds the sealed copy: the opened one,
+		// a file, is found first, so that it goes too.
+		if (!$this->get('iem_raw_sealed') && self::isSealedBytes((string)$this->get('iem_raw_message'))) {
+			$this->loweredRaw();
 		}
 
 		// Fallback path: reclaim the stored raw object if one was persisted.
@@ -2568,6 +2727,8 @@ class InboundEmailMessage extends SystemBase {
 				error_log('InboundEmailMessage::' . $context . ': failed for message ' . $id . ': ' . $e->getMessage());
 			}
 		}
+
+		self::endFinishedDrains();
 
 		$message = $purged . ' message(s)';
 		if (count($rows) >= self::PURGE_MAX_PER_RUN) {

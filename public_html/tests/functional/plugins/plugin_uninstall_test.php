@@ -5,7 +5,7 @@
  * alone: true
  * env: dev-only
  * needs: []
- * covers: [public_html/includes/PluginRemoval.php]
+ * covers: [public_html/includes/PluginRemoval.php, public_html/includes/PluginManager.php, public_html/logic/plugin_remover_run_logic.php, public_html/adm/admin_plugins.php, public_html/adm/logic/admin_plugins_logic.php, public_html/includes/VaultHealth.php]
  */
 /**
  * PluginManager::uninstall() on a read-only tree (specs/post_release_fleet_defects.md B1).
@@ -25,12 +25,21 @@
  *   - the app credentials of the purposes it declares (appAccess) are deleted,
  *     live and revoked alike; another purpose's, and a purpose an active
  *     plugin still declares, are kept
+ *   - the Plugins page shows a removal request's transcript, and offers a
+ *     removal that failed again; the fresh request carries the install id root
+ *     holds it to (utils/root_request.php, run here as the test's own user)
+ *   - files put back after a finished removal are offered Install, never
+ *     removal, once root no longer keeps the request's outcome too
+ *   - the vault health row names an unsigned plugin only while its files are here
  *
  * Writes go to the test database; the fixture directory and the request file
  * are removed by the test itself.
  *
  * Run:  php tests/functional/plugins/plugin_uninstall_test.php
  *
+ * @version 1.7 - a finished removal is remembered past root's outcome, seen by the page or by a sync
+ * @version 1.6 - a failed removal is asked for again from the page, its transcript shows, and an uninstalled plugin's
+ *                record is not named as unsigned code
  * @version 1.5 - a removal request carries the install id (spec plugin_install_identity A10)
  * @version 1.4 - the queue is where RootState says (specs/shell_command_audit.md D1)
  * @version 1.3 - a plugin with a host_remover queues run_plugin_remover, one request for the remover and the files (specs/plugin_host_removal.md WP5)
@@ -41,6 +50,7 @@
 if (php_sapi_name() !== 'cli') { echo "This test must be run from the command line.\n"; exit(1); }
 
 require_once(__DIR__ . '/../../lib/harness.php');
+require_once(__DIR__ . '/../../lib/page.php');
 harness_boot();
 harness_test_mode();
 
@@ -342,5 +352,170 @@ $manager->uninstall($APPS);
 check($exists($kept) && $exists($other), 'a purpose an active plugin declares keeps its app passwords');
 AppAccess::setDeclarationsForTests(null);
 $drop_queued();
+
+// ---------------------------------------------------------------------------
+section('A removal that failed is asked for again from the page');
+
+// Root's whole folder is a scratch one here, so a request can be moved to where
+// the runner would leave it.
+$root = harness_scratch_dir('plugin_uninstall');
+foreach (array('running', 'done', 'failed') as $state) { @mkdir($root . '/root_request_outcomes/' . $state, 0770, true); }
+$stand_in = RootRequest::$queue_stand_in;
+RootState::$override = $root;
+RootRequest::$queue_stand_in = null;
+harness_defer(function () use ($stand_in) { RootState::$override = null; RootRequest::$queue_stand_in = $stand_in; });
+
+$in_child = '$db = DbConnector::get_instance(); $db->set_test_mode(); RootState::$override = ' . var_export($root, true) . ';';
+$waiting = function () use ($root) {
+    return array_map(function ($f) { return basename($f, '.json'); }, glob($root . '/root_requests/*.json') ?: array());
+};
+$body_of = function (string $id) use ($root) { return json_decode((string)@file_get_contents("$root/root_requests/$id.json"), true) ?: array(); };
+$end = function (string $id, string $state, string $from = 'root_requests') use ($root) {
+    rename("$root/$from/$id.json", "$root/root_request_outcomes/$state/$id.json");
+    if ($state !== 'running') { file_put_contents("$root/root_request_outcomes/$state/$id.exit", $state === 'done' ? "0\n" : "1\n"); }
+};
+// The dispatcher root runs, for one waiting request, in a process of its own.
+$carry_out = function (string $id) use ($in_child, $end) {
+    $end($id, 'running');
+    list($out, , $err) = harness_page_in_child('', array('code' => $in_child
+        . '$argv = array("root_request.php", "remove_plugin", "--request=' . $id . '"); require(PathHelper::getIncludePath("utils/root_request.php"));'));
+    $end($id, strpos($out, 'removed plugins/') !== false ? 'done' : 'failed', 'root_request_outcomes/running');
+    return $out . $err;
+};
+$admin = make_user('uninstall_admin', 10);
+$lower = make_user('uninstall_lower', 8);
+$page = function (array $get = array(), $who = null) use ($in_child, $admin, $NAME) {
+    $who = $who ?? $admin;
+    list($html, , $err) = harness_page_in_child('', array('uri' => '/admin/admin_plugins', 'get' => $get, 'user' => $who->key,
+        'level' => (int)$who->get('usr_permission'), 'code' => $in_child . 'require(PathHelper::getIncludePath("adm/admin_plugins.php"));'));
+    $cell = '';
+    foreach (preg_split('~(?=<tr\b)~', $html) as $tr) {
+        if (strpos($tr, $NAME) !== false) { $cell = (string)strstr($tr . '</tr>', '</tr>', true); }
+    }
+    return array($cell, $html, $err);
+};
+$ask_again = function (string $name) use ($admin) {
+    $_SESSION['loggedin'] = true;
+    $_SESSION['usr_user_id'] = $admin->key;
+    $_SESSION['permission'] = 10;
+    return plugin_remover_run_logic(array('plugin' => $name));
+};
+require_once(PathHelper::getIncludePath('logic/plugin_remover_run_logic.php'));
+
+$dir = $write_plugin($NAME);
+$manager->install($NAME, false);
+$first = $manager->uninstall($NAME, (int)$admin->key);
+$install_id = (string)Plugin::get_by_plugin_name($NAME)->get('plg_install_id');
+list($cell, , $err) = $page();
+check(strpos($cell, 'files being removed by the host (request queued; ') !== false && strpos($cell, 'data-run-remover') === false,
+    'while the request waits the page says so and offers nothing', $cell !== '' ? $cell : substr($err, 0, 400));
+list(, $html) = $page(array('installer_request' => $first));
+check(strpos($html, 'data-request="' . $first . '"') !== false, 'its transcript link shows the remove_plugin request');
+$answer = $ask_again($NAME);
+check(($answer->data['request_id'] ?? '') === $first && $waiting() === array($first), 'asked again while it waits, the same request answers', (string)$answer->error);
+
+$end($first, 'failed');
+list($cell) = $page();
+check(strpos($cell, 'its files are still here (request failed, exit 1; ') !== false && strpos($cell, 'Files not removed') !== false
+    && strpos($cell, 'data-run-remover="' . $NAME . '"') !== false, 'a failed one says so and offers Run removal again', $cell);
+list($cell) = $page(array(), $lower);
+check($cell !== '' && strpos($cell, 'data-run-remover') === false, 'to a superadmin only');
+
+$answer = $ask_again($NAME);
+$second = (string)($answer->data['request_id'] ?? '');
+$body = $body_of($second);
+check($second !== '' && $second !== $first && $waiting() === array($second), 'asked again, one new request is queued', (string)$answer->error);
+check(($body['kind'] ?? '') === 'remove_plugin' && ($body['args'] ?? null) === array('name' => $NAME, 'install_id' => $install_id)
+    && ($body['requested_by'] ?? 0) === (int)$admin->key, 'it is the uninstall\'s own request: the name and the install id', json_encode($body));
+check(Plugin::get_by_plugin_name($NAME)->get_remove_request_id() === $second, 'and the row names it');
+
+// The install id rule: a retry is for the install that was removed.
+$row = Plugin::get_by_plugin_name($NAME);
+Plugin::updateColumns((int)$row->key, array('plg_install_id' => str_repeat('a', 32)));
+$said = $carry_out($second);
+check(strpos($said, 'was installed again since this removal was asked for') !== false && is_dir($dir),
+    'root refuses it once the row holds another install\'s id', $said);
+Plugin::updateColumns((int)$row->key, array('plg_install_id' => $install_id));
+
+foreach (glob($root . '/root_request_outcomes/failed/*') as $f) { unlink($f); }
+list($cell) = $page();
+check(strpos($cell, 'its files are still here (request unknown)') !== false && strpos($cell, 'data-run-remover="' . $NAME . '"') !== false,
+    'a request root no longer keeps (30 days) leaves the offer standing', $cell);
+
+// An unsigned plugin is named while its files are here, and not by its record.
+Plugin::updateColumns((int)$row->key, array('plg_trust' => 'unsigned'));
+check(strpos((string)VaultHealth::checkUnsignedExtensions()['reason'], $NAME) !== false, 'the vault health row names it while its files are here');
+$third = (string)($ask_again($NAME)->data['request_id'] ?? '');
+$said = $carry_out($third);
+check(strpos($said, "removed plugins/$NAME (") !== false && !file_exists($dir), 'root carries the new request out', $said);
+$row = Plugin::get_by_plugin_name($NAME);
+check($row->is_uninstalled() && $row->get('plg_trust') === 'unsigned'
+    && strpos((string)VaultHealth::checkUnsignedExtensions()['reason'], $NAME) === false, 'the vault health row does not name its record');
+$answer = $ask_again($NAME);
+check($answer->error !== null && $waiting() === array(), 'with the files gone there is nothing to ask for', (string)$answer->error);
+
+// ---------------------------------------------------------------------------
+section('Files put back after a finished removal are there to stay');
+
+$forget = function () use ($root) { foreach (glob($root . '/root_request_outcomes/*/*') as $f) { unlink($f); } };
+$remembered = function () use ($NAME) {
+    $meta = json_decode((string)Plugin::get_by_plugin_name($NAME)->get('plg_metadata'), true);
+    return !empty($meta['_removal_finished']);
+};
+$offers_install = function (string $cell) use ($NAME) {
+    return strpos($cell, 'its files were put back after the removal') !== false && strpos($cell, '>Install<') !== false
+        && strpos($cell, 'data-run-remover') === false;
+};
+
+// Seen by the page: put back while root keeps the outcome, looked at once, by
+// an admin who may not write the row.
+$write_plugin($NAME);
+check(RootRequest::status($third)['state'] === 'done' && !$remembered(), 'its files are put back while root still keeps the outcome');
+list($cell, , $err) = $page(array(), $lower);
+check($cell !== '' && $remembered(), 'a view of the page notes on the row that the removal finished', $cell !== '' ? $cell : substr($err, 0, 400));
+$forget();
+check(RootRequest::status($third)['state'] === 'unknown', 'root no longer keeps the outcome');
+list($cell) = $page();
+check($offers_install($cell), 'the page still offers Install, and no removal', $cell);
+$answer = $ask_again($NAME);
+check($answer->error !== null && strpos((string)$answer->error, 'put back') !== false && $waiting() === array() && is_dir($dir),
+    'and a removal asked for all the same is refused', (string)$answer->error);
+
+// Seen by a sync alone, after the files went and before they were put back.
+$manager->install($NAME, false);
+check(!$remembered(), 'an install starts afresh');
+$fourth = $manager->uninstall($NAME, (int)$admin->key);
+$manager->sync();
+check(!$remembered() && PluginInstallIdentity::removalPending($NAME), 'a removal that waits is not a finished one');
+harness_remove_tree($dir);
+$manager->sync();
+check(!$remembered(), 'nor is one that waits with the files gone already: root has yet to look');
+$write_plugin($NAME);
+$carry_out($fourth);
+check(!file_exists($dir), 'root removes the files');
+$forget();
+$manager->sync();
+$write_plugin($NAME);
+list($cell) = $page();
+check($offers_install($cell), 'a sync that found the files gone is enough, with no outcome and no earlier view of the page', $cell);
+check(strpos((string)$ask_again($NAME)->error, 'put back') !== false && $waiting() === array(), 'and its removal is not asked for again');
+
+// A new uninstall is a new removal, whatever became of the last.
+$manager->install($NAME, false);
+$fifth = $manager->uninstall($NAME, (int)$admin->key);
+$end($fifth, 'failed');
+$forget();
+$manager->sync();
+list($cell) = $page();
+check(!$remembered() && strpos($cell, 'data-run-remover="' . $NAME . '"') !== false, 'one that failed is still offered again', $cell);
+
+// One with a host remover is asked for again as its own kind, held to its install.
+$manager->uninstall($REM, 4500);
+foreach ($waiting() as $id) { $end($id, 'failed'); }
+$answer = $ask_again($REM);
+$body = $body_of((string)($answer->data['request_id'] ?? ''));
+check(($body['kind'] ?? '') === 'run_plugin_remover' && ($body['args'] ?? null)
+    === array('plugin' => $REM, 'install_id' => (string)Plugin::get_by_plugin_name($REM)->get('plg_install_id')),
+    'a plugin with a host remover runs it again, with the install id', json_encode($body));
 
 harness_finish();

@@ -85,8 +85,7 @@ class InboundMessageAttachment extends SystemBase {
 		// Sealed Vault (docs/sealed_vault.md): true ⇒ the linked File's bytes are
 		// an AEAD blob under the owning message's DEK. Recorded PER FILE because
 		// sealed state is a property of the stored bytes, not of the message — a
-		// backfilled message's pre-vault Files stay plaintext while its content
-		// columns are sealed. Every reader of the File bytes consults this flag
+		// raise seals a message's content columns before its Files. Every reader of the File bytes consults this flag
 		// via InboundEmailMessage::openSealedAttachment().
 		'ima_is_sealed'     => array('type'=>'bool', 'default'=>false, 'is_nullable'=>false),
 		// Last time the inline-image backfill tried to turn this reference row

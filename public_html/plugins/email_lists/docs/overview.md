@@ -62,7 +62,7 @@ The email goes through core `EmailSender` (everyday mail, allowed on included em
 
 ## Sending campaigns
 
-`CampaignSender` sends: `send_due()` (the `SendCampaigns` task and the "Send queued emails" button), `send_email()`, `send_test()`, and `queue_to_list()` for code that writes a campaign. Each recipient is checked again at send time: someone who left the campaign's list, or unsubscribed from its contact type, since it was queued is marked unsubscribed and not sent to. A recipient is marked sent only once the provider took the message, so a pass that stops resumes where it stopped.
+`CampaignSender` sends: `send_due()` (the `SendCampaigns` task and the "Send queued emails" button), `send_email()`, `send_test()`, and `queue_to_list()` for code that writes a campaign. Each recipient is checked again at send time: someone who left the campaign's list, unsubscribed from its contact type, or closed their account since it was queued is marked unsubscribed and not sent to. A closed account is never queued, to a list or a group, and is not in a list's subscriber count. A recipient is marked sent only once the provider took the message, so a pass that stops resumes where it stopped.
 
 ## Campaign templates
 
@@ -74,7 +74,7 @@ A site that sends through the included Joinery email (`EmailSender::usesIncluded
 
 ## Sync with the provider
 
-`MailingListSync::run()` reconciles each list that has a provider list id with the provider: whichever side changed last wins; a bounced address marks the account bouncing; a remote `pending` is not imported. It runs from `MailingListSyncTask` and from the "Sync with provider now" button on the lists page, never from a page view.
+`MailingListSync::run()` reconciles each list that has a provider list id with the provider: whichever side changed last wins, and where that cannot be told, unsubscribed wins. Leaving a list counts as a change here, so an unsubscribe the provider could not be told of is sent to it again; a bounced address marks the account bouncing; a remote `pending` is not imported. It runs from `MailingListSyncTask` and from the "Sync with provider now" button on the lists page, never from a page view.
 
 ## Upgrade
 

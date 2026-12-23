@@ -20,6 +20,7 @@
  *
  * The blocks are written on the test database (harness_test_mode).
  *
+ * @version 1.2 - its rows are named by harness_fixture_name(), so another run leaves them alone while this one lives
  * @version 1.1 - a newer stamp than the blocks' HTML pass is allowed (email_lists adoption, stamp 7)
  * @version 1.0
  */
@@ -42,7 +43,7 @@ $make_block = function (array $config) use ($suffix): PageContent {
 	static $n = 0;
 	$block = new PageContent(NULL);
 	$block->set('pac_location_name', 'harnesstest-blm-' . $suffix . '-' . (++$n));
-	$block->set('pac_title', 'HarnessTest block links');
+	$block->set('pac_title', harness_fixture_name('block links'));
 	$block->set('pac_config', $config);
 	$block->save();
 	$block->load();

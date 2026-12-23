@@ -44,6 +44,7 @@
  * sends: a message leaves as plaintext for its recipients (B10), so a reply
  * carries the quoted source and a forward its parts.
  *
+ * @version 1.27 - mail opened here, or moved by a rule run here, brings the unread numbers up to date with the list
  * @version 1.26 - saveDraft fails when the server does not hold a part it posted
  * @version 1.25 - an opened list row of a message the member sent carries recipients (its sealed To list)
  * @version 1.24 - a PDF attachment offers the page preview (preview_kind pdf), drawn on this device
@@ -770,7 +771,7 @@ window.MailboxFortress = (function () {
 				}
 			} finally {
 				draining = null;
-				if (stored && window.MailboxReader && MailboxReader.refreshList) MailboxReader.refreshList();
+				if (stored && window.MailboxReader && MailboxReader.refreshMail) MailboxReader.refreshMail();
 			}
 			return stored;
 		})();
@@ -973,7 +974,7 @@ window.MailboxFortress = (function () {
 				}
 			} finally {
 				backlogging = null;
-				if (applied && window.MailboxReader && MailboxReader.refreshList) MailboxReader.refreshList();
+				if (applied && window.MailboxReader && MailboxReader.refreshMail) MailboxReader.refreshMail();
 			}
 			return applied;
 		})();

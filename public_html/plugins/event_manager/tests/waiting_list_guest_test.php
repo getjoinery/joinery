@@ -18,6 +18,7 @@
  *
  * Run: php tests/run.php --filter=event_waiting_list_guest
  *
+ * @version 1.2 - its rows are named by harness_fixture_name(), so another run leaves them alone while this one lives
  * @version 1.1 - the page's address is /events/waiting_list
  * @version 1.0
  */
@@ -33,7 +34,7 @@ if (!$settings->get_setting('events_active') || $settings->get_setting('use_capt
 }
 
 $event = new Event(NULL);
-$event->set('evt_name', 'HarnessTest waitlist ' . bin2hex(random_bytes(3)));
+$event->set('evt_name', harness_fixture_name('waitlist ' . bin2hex(random_bytes(3))));
 $event->set('evt_start_time', gmdate('Y-m-d H:i:s', time() + 86400));
 $event->set('evt_end_time', gmdate('Y-m-d H:i:s', time() + 90000));
 $event->set('evt_status', Event::STATUS_ACTIVE);
@@ -46,12 +47,16 @@ $member = make_user('WlMember' . bin2hex(random_bytes(3)), 0);
 $previous_method = $_SERVER['REQUEST_METHOD'] ?? null;
 $_SERVER['REQUEST_METHOD'] = 'POST';
 $_SERVER['REQUEST_URI'] = '/events/waiting_list';
+// An address of its own: the page allows one address few sign-ups, whoever else ran this suite just before.
+$previous_address = $_SERVER['REMOTE_ADDR'] ?? null;
+$_SERVER['REMOTE_ADDR'] = '2001:db8:' . bin2hex(random_bytes(2)) . ':' . bin2hex(random_bytes(2)) . '::1';
 Access::$sapi = 'fpm-fcgi';
 $session = SessionControl::get_instance();
 $session->set_api_user(0, null, 0);
-harness_defer(function () use ($previous_method, $session) {
+harness_defer(function () use ($previous_method, $previous_address, $session) {
 	Access::$sapi = PHP_SAPI;
 	if ($previous_method === null) unset($_SERVER['REQUEST_METHOD']); else $_SERVER['REQUEST_METHOD'] = $previous_method;
+	if ($previous_address === null) unset($_SERVER['REMOTE_ADDR']); else $_SERVER['REMOTE_ADDR'] = $previous_address;
 	$session->clear_api_user();
 	$_POST = array();
 });

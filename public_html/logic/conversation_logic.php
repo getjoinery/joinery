@@ -2,6 +2,7 @@
 /**
  * Single conversation logic (view + compose mode)
  *
+ * @version 1.3 - opens on the newest messages; offset counts back from the newest. Marks read what the page showed
  * @version 1.2 - a negative offset counts as 0
  * @version 1.1 - sign-in through check_permission(0), so the navigation gates apply
  * @version 1.0
@@ -105,32 +106,38 @@ function conversation_logic(array $input): LogicResult {
 		return LogicResult::redirect('/profile/conversations');
 	}
 
-	// Load messages
+	// Load messages: a page is counted back from the newest one, so the
+	// conversation opens where it was left off, and shown oldest first, as it
+	// was said. Two messages of one second go by their ids.
 	$numperpage = 50;
 	$page_offset = isset($input['offset']) ? max(0, (int)$input['offset']) : 0;
 
-	$messages = new MultiMessage(
+	$newest_first = new MultiMessage(
 		array('conversation_id' => $conversation_id, 'deleted' => false),
-		array('msg_sent_time' => 'ASC'),
+		array('msg_sent_time' => 'DESC', 'msg_message_id' => 'DESC'),
 		$numperpage,
 		$page_offset
 	);
-	$num_messages = $messages->count_all();
-	$messages->load();
+	$num_messages = $newest_first->count_all();
+	$messages = array_reverse(iterator_to_array($newest_first, false));
 
 	// Get other participant
 	$other_user = $conversation->get_other_participant($current_user_id);
 
-	// Mark conversation as read
+	// Mark as read what this page shows: up to its newest message, never back
+	// past what was read before. An empty conversation is read as it stands.
+	$read_to = $messages ? (string)end($messages)->get('msg_sent_time') : gmdate('Y-m-d H:i:s');
 	$participants = new MultiConversationParticipant(
 		['conversation_id' => $conversation_id, 'user_id' => $current_user_id]
 	);
 	$participants->load();
 	if ($participants->count() > 0) {
 		$my_participant = $participants->get(0);
-		$my_participant->set('cnp_last_read_time', gmdate('Y-m-d H:i:s'));
-		// Observation: that it was read, on the page view that read it.
-		SystemBase::server_initiated_write(function () use ($my_participant) { $my_participant->save(); });
+		if ($read_to > (string)$my_participant->get('cnp_last_read_time')) {
+			$my_participant->set('cnp_last_read_time', $read_to);
+			// Observation: that it was read, on the page view that read it.
+			SystemBase::server_initiated_write(function () use ($my_participant) { $my_participant->save(); });
+		}
 	}
 
 	// Invalidate unread count cache

@@ -639,6 +639,7 @@ class InstanceTransfers {
 			'instance_id'     => (string)$provision->get('cvp_instance_id'),
 			'buyer_email'     => (string)$provision->get('cvp_buyer_email'),
 			'shelf_ends_time' => $trial ? (string)$trial->get('htr_shelf_ends_time') : '',
+			'backups'         => NodeBackupShelf::kept_note($provision, $trial ? trim((string)$trial->get('htr_shelf_ends_time')) : ''),
 		));
 	}
 

@@ -48,7 +48,7 @@ require_once(PathHelper::getIncludePath('plugins/server_manager/data/management_
 function st_node(array $fields = array()) {
 	$node = new ManagedNode(NULL);
 	$suffix = bin2hex(random_bytes(3));
-	$node->set('mgn_name', 'HarnessTest ST ' . $suffix);
+	$node->set('mgn_name', harness_fixture_name('ST ' . $suffix));
 	$node->set('mgn_slug', 'harnessst-' . $suffix);
 	$node->set('mgn_host', '192.0.2.30');
 	$node->set('mgn_ssh_user', 'root');
@@ -269,6 +269,13 @@ $names = array('public_html/utils/upgrade.php', 'public_html/includes/Deployment
 NodeMonitorHealth::note_reported_script_trust($files, 'untrusted_file', $names);
 $files->save();
 $files->load();
+$files->set('mgn_agent_recipes', 'release_files:armed:fail');
+$put_back = NodeMonitorHealth::script_trust_health($files);
+$files->set('mgn_agent_recipes', 'release_files:not-applicable');
+$from_source = NodeMonitorHealth::script_trust_health($files);
+check(strpos(json_encode($put_back), 'Put them all back') !== false && strpos(json_encode($from_source), 'Put them all back') === false
+	&& strpos(json_encode($from_source), 'runs from source code') !== false,
+	'a site that runs from source code is not promised a repair its agent leaves out', json_encode($from_source));
 check($files->get('mgn_script_trust') === 'untrusted_file' && NodeMonitorHealth::script_trust_files($files) === $names,
 	'a reported untrusted_file keeps the names of the differing files');
 check(strpos((string)$files->get('mgn_script_trust_reason'), 'public_html/utils/upgrade.php') !== false,

@@ -30,6 +30,7 @@
  *
  * Run: php plugins/server_manager/tests/stored_root_passwords_emptied_test.php
  *
+ * @version 1.1 - its rows are named by harness_fixture_name(), so another run leaves them alone while this one lives
  * @version 1.0
  */
 
@@ -122,7 +123,7 @@ try {
 		$ids['working'] = $insert('working', array('cvp_status' => 'installing', 'cvp_install_password' => 'held', 'cvp_root_pass_sealed' => 'enc-fixture-working'));
 
 		$node = new ManagedNode(NULL);
-		$node->set('mgn_name', 'HarnessTest RPE ' . $suffix);
+		$node->set('mgn_name', harness_fixture_name('RPE ' . $suffix));
 		$node->set('mgn_slug', 'rpe-' . $suffix);
 		$node->set('mgn_host', '198.51.100.83');
 		$node->set('mgn_uptime_enabled', false);

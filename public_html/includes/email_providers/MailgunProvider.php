@@ -20,6 +20,7 @@
  * Implements SendingDomainRegistrar: the same API can create a sending domain,
  * which is what makes the machine sender ceremony's register step a button.
  *
+ * @version 1.17 - "Name <address>" is EmailMessage::addressText()'s
  * @version 1.16 - a display name with a comma or other special character is quoted, so it is one recipient
  * @version 1.15 - an inbound signature must be recent (a day), and names its signed pair so the webhook takes it once
  * @version 1.14 - a send the key may not make through a picked account domain (401/403) goes again through the
@@ -435,17 +436,7 @@ class MailgunProvider implements EmailServiceProvider, InboundEmailProvider, Api
 
     /** Render one EmailMessage recipient ['email','name'] as "Name <email>". */
     private function formatAddress(array $addr): string {
-        $email = $addr['email'] ?? '';
-        $name = trim(str_replace(["\r", "\n"], ' ', (string)($addr['name'] ?? '')));
-        if ($name === '') {
-            return $email;
-        }
-        // A name with a comma, quote or other special character is quoted
-        // (RFC 5322), or Mailgun reads 'Smith, Jo' as two recipients.
-        if (preg_match('/[()<>\[\]:;@\\\\,."]/', $name)) {
-            $name = '"' . addcslashes($name, '"\\') . '"';
-        }
-        return $name . ' <' . $email . '>';
+        return EmailMessage::addressText((string)($addr['email'] ?? ''), $addr['name'] ?? null);
     }
 
     // ── DeliveryEventSource ─────────────────────────────────────────────

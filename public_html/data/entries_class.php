@@ -26,6 +26,7 @@ class CalendarEntryException extends SystemBaseException {}
  * quick-create popover, the API save and an approved AI proposal all work
  * with the window closed. Editing sealed content needs the window.
  *
+ * @version 1.4 - an occurrence that began before the window and runs into it is found: past midnight, or over several days
  * @version 1.3 - a filter that carries a value binds it (SqlCondition); no value is joined into a condition
  * @version 1.2 - recurrence arithmetic lives in RecurrenceRule; the public methods delegate to it
  * @version 1.1 - sealed content columns on a Private calendar; cal_level_attempt_time
@@ -348,6 +349,7 @@ class CalendarEntry extends SystemBase {
 	 * Compute CalendarItem instances for the given UTC window.
 	 * Loads exceptions from the DB, skips those dates, and builds CalendarItem
 	 * value objects with DST-safe times (wall-clock H:i:s + per-instance UTC conversion).
+	 * An occurrence already under way when the window opens is in it.
 	 *
 	 * @param string $start_utc   Y-m-d H:i:s UTC
 	 * @param string $end_utc     Y-m-d H:i:s UTC
@@ -365,9 +367,28 @@ class CalendarEntry extends SystemBase {
 
 		$tz = $this->get('cal_timezone') ?: 'UTC';
 
-		// Convert UTC window to local dates for the date-pattern walk.
+		// Extract local wall-clock times from cal_start_local / cal_end_local.
+		$local_start = $this->get('cal_start_local') ?: $this->get('cal_start_utc');
+		$local_end   = $this->get('cal_end_local')   ?: $this->get('cal_end_utc');
+		$start_time  = $local_start ? substr($local_start, 11) : '00:00:00'; // H:i:s
+		$end_time    = $local_end   ? substr($local_end,   11) : '00:00:00';
+
+		// Does the entry span multiple days? Compute the day offset from start to end.
+		$local_start_date = $local_start ? substr($local_start, 0, 10) : null;
+		$local_end_date   = $local_end   ? substr($local_end,   0, 10) : null;
+		$day_offset       = 0;
+		if ($local_start_date && $local_end_date && $local_end_date > $local_start_date) {
+			$day_offset = (int)(new DateTime($local_start_date))->diff(new DateTime($local_end_date))->days;
+		}
+
+		// Convert UTC window to local dates for the date-pattern walk. It begins
+		// the entry's own length before the window, where an occurrence that
+		// runs into it started; the overlap test below drops the rest.
 		$start_date = LibraryFunctions::convert_time($start_utc, 'UTC', $tz, 'Y-m-d');
 		$end_date   = LibraryFunctions::convert_time($end_utc,   'UTC', $tz, 'Y-m-d');
+		if ($day_offset > 0) {
+			$start_date = date('Y-m-d', strtotime($start_date . ' -' . $day_offset . ' days'));
+		}
 
 		$dates = $this->compute_dates_in_range($start_date, $end_date);
 		if (empty($dates)) {
@@ -385,22 +406,8 @@ class CalendarEntry extends SystemBase {
 			}
 		}
 
-		// Extract local wall-clock times from cal_start_local / cal_end_local.
-		$local_start = $this->get('cal_start_local') ?: $this->get('cal_start_utc');
-		$local_end   = $this->get('cal_end_local')   ?: $this->get('cal_end_utc');
-		$start_time  = $local_start ? substr($local_start, 11) : '00:00:00'; // H:i:s
-		$end_time    = $local_end   ? substr($local_end,   11) : '00:00:00';
-
-		// Does the entry span multiple days? Compute the day offset from start to end.
-		$local_start_date = $local_start ? substr($local_start, 0, 10) : null;
-		$local_end_date   = $local_end   ? substr($local_end,   0, 10) : null;
-		$day_offset       = 0;
-		if ($local_start_date && $local_end_date && $local_end_date > $local_start_date) {
-			$day_offset = (int)(new DateTime($local_start_date))->diff(new DateTime($local_end_date))->days;
-		}
-
 		$items = [];
-		$event_tz = new DateTimeZone($tz);
+		$event_tz = LibraryFunctions::time_zone($tz);
 		$utc_tz   = new DateTimeZone('UTC');
 		$all_day  = (bool)$this->get('cal_all_day');
 		$parent_id = $this->key;
@@ -569,12 +576,15 @@ class MultiCalendarEntry extends SystemMultiBase {
 				$filters['cal_start_utc'] = SqlCondition::bind('<= ?', (string)$ts);
 			}
 		}
-		// Recurring-parent window pre-filter: series must reach window start.
+		// Recurring-parent window pre-filter: series must reach window start. Its
+		// last occurrence reaches as many days past the end date as an entry of
+		// it is long (cal_end_local's date less cal_start_local's).
 		// Value must be a date from server code — format validated, never user input.
 		if (isset($this->options['end_date_null_or_gte'])) {
 			$d = $this->options['end_date_null_or_gte'];
 			if (preg_match('/^\d{4}-\d{2}-\d{2}$/', $d)) {
-				$filters['(cal_recurrence_end_date'] = SqlCondition::bind('IS NULL OR cal_recurrence_end_date >= ?)', (string)$d);
+				$filters['(cal_recurrence_end_date'] = SqlCondition::bind(
+					'IS NULL OR cal_recurrence_end_date + COALESCE(cal_end_local::date - cal_start_local::date, cal_end_utc::date - cal_start_utc::date, 0) >= ?)', (string)$d);
 			}
 		}
 

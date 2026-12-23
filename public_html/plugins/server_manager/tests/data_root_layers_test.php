@@ -24,6 +24,7 @@
  *  - the machine is told the provider's layer when it reports another, so its
  *    own data root script refuses as the node page does (B114).
  *
+ * @version 1.3 - its rows are named by harness_fixture_name(), so another run leaves them alone while this one lives
  * @version 1.2 - the node page's Encrypt button stays off where the one-layer rule always refuses (B148)
  * @version 1.1 - the one fix while the provider's layer is on, and the machine told the layer (B114)
  * @version 1.0
@@ -35,7 +36,7 @@ harness_boot();
 $tag = bin2hex(random_bytes(3));
 $mk_node = function (string $suffix, array $set) use ($tag) {
 	$n = new ManagedNode(NULL);
-	$n->set('mgn_name', 'HarnessTest DRL ' . $suffix);
+	$n->set('mgn_name', harness_fixture_name('DRL ' . $suffix));
 	$n->set('mgn_slug', 'harnessdrl-' . $suffix . '-' . $tag);
 	$n->set('mgn_uptime_enabled', false);
 	$n->set('mgn_host', '192.0.2.' . (100 + crc32($suffix) % 50));
@@ -85,7 +86,7 @@ check($l['count'] === null && $l['ours'] === false && $l['provider'] === 'unknow
 $hnode = $mk_node('host', array('mgn_host' => '192.0.2.160', 'mgn_last_host_report' => $ours));
 $provision($hnode, 'disabled', 'h');
 $mh = new ManagedHost(NULL);
-foreach (array('mgh_slug' => 'harnessdrl-h-' . $tag, 'mgh_name' => 'HarnessTest DRL host', 'mgh_host' => '192.0.2.160',
+foreach (array('mgh_slug' => 'harnessdrl-h-' . $tag, 'mgh_name' => harness_fixture_name('DRL host'), 'mgh_host' => '192.0.2.160',
 		'mgh_mgn_managed_node_id' => (int)$hnode->key) as $k => $v) {
 	$mh->set($k, $v);
 }

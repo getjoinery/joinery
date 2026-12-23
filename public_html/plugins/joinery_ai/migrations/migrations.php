@@ -220,4 +220,17 @@ return [
 			echo "joinery_ai_local_model: " . $q->rowCount() . " row(s) removed.\n";
 		},
 	],
+	[
+		// What a chat may use is its own two switches, site data and web
+		// search. The list of default tools is no longer declared, so nothing
+		// reads its row.
+		'id' => 'aic_003_drop_chat_default_tools',
+		'version' => '0.9.27',
+		'up' => function($dbconnector) {
+			$stmt = $dbconnector->get_db_link()->prepare("DELETE FROM stg_settings WHERE stg_name = ?");
+			foreach (array('joinery_ai_chat_default_tools') as $name) {
+				$stmt->execute(array($name));
+			}
+		},
+	],
 ];

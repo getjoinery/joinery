@@ -29,7 +29,7 @@ harness_boot();
 $pair = sodium_crypto_sign_keypair();
 $secret = sodium_crypto_sign_secretkey($pair);
 $node = new ManagedNode(NULL);
-$node->set('mgn_name', 'HarnessTest test build hold');
+$node->set('mgn_name', harness_fixture_name('test build hold'));
 $node->set('mgn_slug', 'harnesshold-' . bin2hex(random_bytes(3)));
 $node->set('mgn_host', '127.0.0.1');
 $node->set('mgn_uptime_enabled', false);

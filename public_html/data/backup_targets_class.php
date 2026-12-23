@@ -17,6 +17,8 @@
  * seals; get_credentials() unseals. A legacy plaintext credential object reads
  * back unchanged, so existing rows migrate the next time they are saved.
  *
+ * @version 3.14 - suggested_lock_days() reads a blank full interval as BackupRunner does, 7 days, not 1
+ * @version 3.13 - suggested_lock_days() reads a blank retention as BackupRunner does, 28 days, not 1
  * @version 3.12 - location_refusal() no longer names the lock: the lock days of a target in use can be raised
  * @version 3.11 - bkt_bucket is declared required, so the test generator fills it
  * @version 3.10 - credential_problem() refuses a Linode region that is not a cluster: Linode shows its regions as
@@ -305,8 +307,7 @@ class BackupTarget extends SystemBase {
 	 * be restored from: this site's retention plus its full-backup interval.
 	 */
 	public static function suggested_lock_days(): int {
-		$settings = Globalvars::get_instance();
-		return max(1, (int)$settings->get_setting('backup_retention_days')) + max(1, (int)$settings->get_setting('backup_full_interval_days'));
+		return BackupRunner::keep_days() + max(1, BackupRunner::full_interval_days());
 	}
 
 	/** Days what is written here is locked for; 0 when nothing is. */

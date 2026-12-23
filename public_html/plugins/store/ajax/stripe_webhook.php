@@ -49,7 +49,8 @@ if (empty($event->livemode) && !TestMode::active()) {
 }
 
 /**
- * Handle one verified event: record it once, act on it, log it, answer 200.
+ * Handle one verified event: act on it, log it, answer 200, or 500 when acting
+ * on it failed, so Stripe sends it again. An event handled already is skipped.
  * $stripe_helper is on the side the event came from.
  */
 function _stripe_webhook_handle($event, $stripe_helper) {
@@ -70,7 +71,11 @@ $event_type = $event->type;
 $error_message = null;
 
 try {
-    switch ($event_type) {
+    switch (_stripe_webhook_what($event)) {
+        case 'overtaken':
+            error_log("Stripe webhook: $event_type $event_id came after a newer event was handled; nothing to do");
+            break;
+
         case 'checkout.session.completed':
             $sessionobject = $event->data->object;
 
@@ -105,6 +110,7 @@ try {
                 if (!$order) {
                     $order = new Order(NULL);
                     $order->set('ord_total_cost', $sessionobject->amount_total / 100);
+                    $order->set('ord_test_mode', StripeHelper::isTestMode());
                     if ($sessionobject->client_reference_id) {
                         $order->set('ord_usr_user_id', $sessionobject->client_reference_id);
                     }
@@ -130,10 +136,11 @@ try {
             // Every line the subscription currently pays for: one checkout
             // can put several on it, one item each; a tier line a tier
             // change replaced is not one (StripeHelper::subscription_current_lines).
-            $current_lines = StripeHelper::subscription_current_lines($subscription_id);
+            // An event that says it runs, about lines that ended, is an old one.
+            $current_lines = _stripe_webhook_running(StripeHelper::subscription_current_lines($subscription_id));
 
             if ($current_lines) {
-                $status = $subscription->status; // active, past_due, canceled, unpaid, etc.
+                $status = $subscription->status; // active, past_due, unpaid, etc.
                 foreach ($current_lines as $line) {
                     $line->set('odi_subscription_status', $status);
                     if ($subscription->current_period_end) {
@@ -178,12 +185,10 @@ try {
                         $line->set('odi_prv_product_version_id', $version->key);
                         $line->set('odi_price', $version->get('prv_version_price'));
 
-                        // 'subscription_change' is the reason that permits a move in
-                        // either direction; 'purchase' would refuse the downgrade.
                         $user_id = $line->get('odi_usr_user_id');
                         if ($new_product->get('pro_sbt_subscription_tier_id') && $user_id) {
                             $new_tier = new SubscriptionTier($new_product->get('pro_sbt_subscription_tier_id'), TRUE);
-                            $new_tier->addUser($user_id, 'subscription_change', 'order_item', $line->key, null);
+                            TierBilling::settlePlanChange($user_id, $line, $new_tier, 'order_item', $line->key);
                         }
                         error_log("Stripe webhook: subscription $subscription_id price changed to $new_price_id, line #"
                             . $line->key . " moved to product " . $new_product->key);
@@ -193,27 +198,9 @@ try {
                         . " item(s) no line matches and " . count($unbilled) . " line(s) no item bills; no line was moved");
                 }
 
-                $ended_tier_line = null;
                 foreach ($current_lines as $line) {
-                    $line->save();
-                    // A first payment never made within Stripe's 23 hours ends the
-                    // subscription as incomplete_expired. Whichever of this and
-                    // .deleted arrives first sends the one cancellation; the other
-                    // finds the line already ended (its cancelled time is set). A
-                    // failed first invoice may have marked the line past_due in
-                    // between, so the line's earlier status is not what decides.
-                    if ($status === 'incomplete_expired' && !$line->get('odi_subscription_cancelled_time')) {
-                        _stripe_webhook_subscription_ended($line, $subscription_id, false);
-                        if ($ended_tier_line === null && TierBilling::lineGrantsTier($line)) {
-                            $ended_tier_line = $line;
-                        }
-                    }
+                    $line->save_provider_state();
                 }
-                // The tier is revoked once, for the tier line among them.
-                if ($ended_tier_line !== null && $ended_tier_line->get('odi_usr_user_id')) {
-                    TierBilling::handleSubscriptionExpired($ended_tier_line->get('odi_usr_user_id'), $ended_tier_line);
-                }
-
                 // Trigger tier validation
                 $user_id = $current_lines[0]->get('odi_usr_user_id');
                 if ($user_id) {
@@ -222,10 +209,13 @@ try {
 
                 error_log("Stripe webhook: subscription $subscription_id updated, status: $status");
             } else {
-                error_log("Stripe webhook: no order item found for subscription $subscription_id");
+                error_log("Stripe webhook: no running order item found for subscription $subscription_id");
             }
             break;
 
+        // Also an .updated that says the subscription is over: canceled, or
+        // incomplete_expired (a first payment never made within Stripe's 23
+        // hours). Whichever is handled first ends the lines and tells it.
         case 'customer.subscription.deleted':
             $subscription = $event->data->object;
             $subscription_id = $subscription->id;
@@ -238,35 +228,18 @@ try {
             $order_items = StripeHelper::subscription_current_lines($subscription_id);
 
             if ($order_items) {
-                $ended_tier_line = null;
+                $never_paid = (string)($subscription->status ?? '') === 'incomplete_expired';
+                $ended = _stripe_webhook_subscription_ended($order_items, $never_paid ? 'incomplete_expired' : 'canceled');
+                // The buyer hears that it ended (a tier line from the tier,
+                // above), unless it was recorded before this event: by a cancel
+                // made here (at once, a refund, a site refused, discarded or
+                // moved) or a check of Stripe, and whoever did that told them.
                 $told = array();
                 foreach ($order_items as $order_item) {
-                    $ends = (string)$order_item->get('odi_subscription_cancelled_time');
-                    if ((string)$order_item->get('odi_subscription_status') === 'incomplete_expired' && $ends !== '') {
-                        // Ended already by its .updated (above).
-                        error_log("Stripe webhook: subscription $subscription_id line #" . $order_item->key . " already ended as incomplete_expired");
-                        continue;
-                    }
-                    // Read before it is overwritten: a line already cancelled was
-                    // ended on this site (a cancel at once, a refund, a site
-                    // refused, discarded or moved), and whoever did that told the
-                    // buyer. A first payment never made is no ending to tell.
-                    $ended_here = (string)$order_item->get('odi_subscription_status') === 'canceled';
-                    $never_paid = in_array('incomplete_expired',
-                        array((string)$order_item->get('odi_subscription_status'), (string)($subscription->status ?? '')), true);
-                    _stripe_webhook_subscription_ended($order_item, $subscription_id, false);
-                    if ($ended_tier_line === null && TierBilling::lineGrantsTier($order_item)) {
-                        $ended_tier_line = $order_item;
-                    }
-                    // The buyer hears that it ended (a tier line from the tier, below).
-                    $told[] = '#' . $order_item->key . ' ' . ($ended_here ? 'ended on this site'
+                    $told[] = '#' . $order_item->key . ' ' . (!in_array($order_item, $ended, true) ? 'told when it was recorded'
                         : ($never_paid ? 'the first payment was never made' : SubscriptionEmails::ended($order_item)));
                 }
-                // The tier is revoked once, for the tier line among them.
-                if ($ended_tier_line !== null && $ended_tier_line->get('odi_usr_user_id')) {
-                    TierBilling::handleSubscriptionExpired($ended_tier_line->get('odi_usr_user_id'), $ended_tier_line);
-                }
-                error_log("Stripe webhook: subscription $subscription_id deleted; ended notice: " . implode(', ', $told));
+                error_log("Stripe webhook: subscription $subscription_id ended; ended notice: " . implode(', ', $told));
             } else {
                 error_log("Stripe webhook: no order item found for subscription $subscription_id");
             }
@@ -286,46 +259,21 @@ try {
                 $order_items = StripeHelper::subscription_current_lines((string)$subscription_id);
 
                 if ($order_items) {
-                    $period_end = null;
-                    if ($invoice->lines && $invoice->lines->data) {
-                        foreach ($invoice->lines->data as $line) {
-                            if ($line->period && $line->period->end) {
-                                $period_end = date('Y-m-d H:i:s', $line->period->end);
-                                break;
-                            }
-                        }
-                    }
-
+                    // A line that was in trouble hears that the charge went
+                    // through (save_provider_state()), whichever of this and
+                    // customer.subscription.updated arrives first. A payment
+                    // does not bring back a subscription that is over (its last
+                    // invoice, paid afterwards): the ended lines stay ended,
+                    // and only the receipt goes. Nor does an invoice for an
+                    // earlier period than the line is in settle the one after it.
+                    $paid_to = _stripe_webhook_invoice_to($invoice);
                     $recovered = 0;
-                    foreach ($order_items as $order_item) {
-                        // Was this line in trouble before this charge landed? Read
-                        // BEFORE the status is overwritten: a recovery is only a
-                        // recovery relative to the state it recovered from, and
-                        // every ordinary renewal is already active.
-                        $was_in_trouble = in_array((string)$order_item->get('odi_subscription_status'),
-                            array('past_due', 'unpaid', 'incomplete'), true);
+                    foreach (_stripe_webhook_decided_by($invoice, $order_items) as $order_item) {
                         $order_item->set('odi_subscription_status', 'active');
-                        if ($period_end !== null) {
-                            $order_item->set('odi_subscription_period_end', $period_end);
+                        if ($paid_to) {
+                            $order_item->set('odi_subscription_period_end', gmdate('Y-m-d H:i:s', $paid_to));
                         }
-                        $order_item->save();
-
-                        // A failed charge broadcasts subscription.payment_failed, so
-                        // whatever started a clock on that has to be able to hear the
-                        // charge that fixed it. Without this, nothing on the platform
-                        // can clear a grace period: subscription.expired carries only
-                        // user and tier ids, and a successful invoice dispatched
-                        // nothing at all.
-                        if ($was_in_trouble) {
-                            $recovered++;
-                            require_once(PathHelper::getIncludePath('includes/SignalBus.php'));
-                            SignalBus::dispatch('subscription.payment_recovered', array(
-                                'order_item_id'            => $order_item->key,
-                                'user_id'                  => $order_item->get('odi_usr_user_id'),
-                                'provider'                 => 'stripe',
-                                'provider_subscription_id' => $subscription_id,
-                            ));
-                        }
+                        $recovered += (int)$order_item->save_provider_state();
                     }
 
                     // The buyer's receipt for a renewal, once for the invoice.
@@ -361,14 +309,21 @@ try {
             if ($subscription_id) {
                 // Every line the subscription pays for is unpaid, and whatever
                 // each pays for hears of it (a hosted site starts its grace).
-                $order_items = StripeHelper::subscription_current_lines((string)$subscription_id);
+                // A line that ended has had its end told, and owes nothing. Nor
+                // is a line unpaid because an earlier period's invoice failed
+                // again: the newer one was paid, or its own failure says so.
+                $order_items = _stripe_webhook_decided_by($invoice, StripeHelper::subscription_current_lines((string)$subscription_id));
 
                 if ($order_items) {
-                    require_once(PathHelper::getIncludePath('includes/SignalBus.php'));
+                    // Every line is written before anything is announced: a
+                    // write that fails is tried again with nothing said twice.
+                    DbConnector::transaction(function () use ($order_items) {
+                        foreach ($order_items as $order_item) {
+                            $order_item->set('odi_subscription_status', 'past_due');
+                            $order_item->save();
+                        }
+                    });
                     foreach ($order_items as $order_item) {
-                        $order_item->set('odi_subscription_status', 'past_due');
-                        $order_item->save();
-
                         SignalBus::dispatch('subscription.payment_failed', array(
                             'order_item_id'            => $order_item->key,
                             'user_id'                  => $order_item->get('odi_usr_user_id'),
@@ -377,15 +332,12 @@ try {
                         ));
                     }
 
-                    // One payment failure email for the subscription (with
-                    // dedup), for the lines whose product does not tell its
-                    // buyer itself (a hosted site's grace notice does).
-                    $told = SubscriptionEmails::told_by_store($order_items);
-                    if ($told && $told[0]->get('odi_usr_user_id')) {
-                        _stripe_webhook_send_payment_failure_email($told[0]->get('odi_usr_user_id'), $told[0], $told, $invoice);
-                    }
+                    // One payment failure email for the subscription, whichever
+                    // of this event, an earlier one and the daily check heard
+                    // of the failure first.
+                    $told = SubscriptionEmails::payment_failed($order_items, $invoice);
 
-                    error_log("Stripe webhook: payment failed for subscription $subscription_id");
+                    error_log("Stripe webhook: payment failed for subscription $subscription_id; email: $told");
                 }
             }
             break;
@@ -393,7 +345,8 @@ try {
         case 'charge.refunded':
             // A refund made anywhere (the admin refund page, Stripe's dashboard)
             // lands on the order at once; amount_refunded is the charge's total
-            // refunded so far, so a repeat or out-of-order event changes nothing.
+            // refunded so far, so a repeat changes nothing, and one that comes
+            // after a newer one never gets here (_stripe_webhook_what()).
             $charge = $event->data->object;
             $order = Order::GetByStripeCharge($charge->id);
             if (!$order && !empty($charge->payment_intent)) {
@@ -405,6 +358,14 @@ try {
                     $order->set('ord_refund_time', 'now()');
                 }
                 $order->save();
+                // What a line bought goes with its whole price, wherever the
+                // refund was made. A line refunded here lost it then
+                // (refund_payment()), and what a person gave back since stays.
+                foreach ($order->get_order_items() as $line) {
+                    if ((float)$line->get('odi_refund_amount') < (float)$line->get('odi_price')) {
+                        $line->settle_refund();
+                    }
+                }
                 error_log("Stripe webhook: charge {$charge->id} refunded " . ($charge->amount_refunded / 100) . " on order {$order->key}");
             }
             break;
@@ -413,99 +374,152 @@ try {
             // The buyer's bank opened a dispute (a chargeback). Nothing about
             // the order changes here; the fact goes out on order.disputed for
             // the operator's alert and for whatever the order paid for.
-            _stripe_webhook_dispute($stripe_helper, $event->data->object, 'order.disputed');
+            _stripe_webhook_dispute($stripe_helper, $event->data->object, 'order.disputed', $event_id);
             break;
 
         case 'charge.dispute.closed':
             // Decided: won, lost, or warning_closed. order.dispute_closed carries
             // the status; a won dispute lets go of what the opening one held.
-            _stripe_webhook_dispute($stripe_helper, $event->data->object, 'order.dispute_closed');
+            _stripe_webhook_dispute($stripe_helper, $event->data->object, 'order.dispute_closed', $event_id);
             break;
 
         default:
             error_log("Stripe webhook: unhandled event type $event_type");
             break;
     }
-} catch (Exception $e) {
+} catch (Throwable $e) {
     $error_message = $e->getMessage();
     error_log("Stripe webhook processing error for $event_type: " . $error_message);
 }
 
-// Log the event
+// Log the event, with Stripe's time for it (WebhookLog::overtaken())
+$object = $event->data->object ?? null;
 WebhookLog::logEvent(
     'stripe',
     $event_type,
     $event_id,
-    json_encode($event->data->object ?? null),
+    json_encode($object ? array('event_time' => _stripe_webhook_time($event)) + $object->toArray() : null),
     ($error_message === null),
     $error_message
 );
 
-http_response_code(200);
+// An event whose handling failed is not done: Stripe sends it again for three
+// days, and its next try starts afresh (WebhookLog::isDuplicate()).
+http_response_code($error_message === null ? 200 : 500);
 }
 
 /**
- * A Stripe subscription has ended: record it on its line, tell whatever
- * listens for a cancelled subscription (a hosted site's wind-down), and let
- * the buyer's tier lapse when the line is a tier's ($revoke_tier false: the
- * caller revokes it once for several lines).
+ * A Stripe subscription has ended: record it on its lines ($state: canceled, or
+ * incomplete_expired when its first payment was never made) and settle the
+ * member's tier for the tier line among them, as one write, then tell whatever
+ * listens for a cancelled subscription (a hosted site's wind-down) and the
+ * member whose tier ended. Nothing is announced unless all of it was written,
+ * so a failed try can be made again. A line already recorded as ended keeps
+ * its state and was announced then.
+ *
+ * @return OrderItem[] the lines this ended
  */
-function _stripe_webhook_subscription_ended($order_item, $subscription_id, $revoke_tier = true) {
-    if ((string)$order_item->get('odi_subscription_status') !== 'incomplete_expired') {
-        $order_item->set('odi_subscription_status', 'canceled');
-    }
-    if (!$order_item->get('odi_subscription_cancelled_time')) {
-        $order_item->set('odi_subscription_cancelled_time', gmdate('Y-m-d H:i:s'));
-    }
-    $order_item->save();
-
-    require_once(PathHelper::getIncludePath('includes/SignalBus.php'));
-    SignalBus::dispatch('subscription.cancelled', array(
-        'order_item_id'            => $order_item->key,
-        'user_id'                  => $order_item->get('odi_usr_user_id'),
-        'provider'                 => 'stripe',
-        'provider_subscription_id' => $subscription_id,
-    ));
-
-    $user_id = $order_item->get('odi_usr_user_id');
-    if ($revoke_tier && $user_id) {
-        TierBilling::handleSubscriptionExpired($user_id, $order_item);
-    }
-}
-
-/**
- * Send payment failure email to user with dedup check
- */
-function _stripe_webhook_send_payment_failure_email($user_id, $order_item, array $order_items = array(), $invoice = null) {
-    // Check for recent payment failure email
-    if (WebhookLog::hasRecentPaymentFailure('stripe', 'invoice.payment_failed', (string)$order_item->get('odi_stripe_subscription_id'))) {
-        error_log("Stripe webhook: skipping payment failure email, recent one exists");
-        return;
-    }
-
-    try {
-        require_once(PathHelper::getIncludePath('includes/EmailSender.php'));
-        require_once(PathHelper::getIncludePath('data/users_class.php'));
-
-        $user = new User($user_id, TRUE);
-        if (!$user->key) return;
-
-        // Every line the unpaid invoice bills, by the names their buyer knows
-        // them by, and the invoice's own amount.
-        $vars = SubscriptionEmails::payment_failed_vars($order_items ?: array($order_item), $invoice);
-        if ($order_item->buyer_label() === '' && count($order_items) < 2) {
-            $tier = SubscriptionTier::GetUserTier($user_id);
-            $vars['tier_name'] = $tier ? $tier->get('sbt_display_name') : 'your current plan';
+function _stripe_webhook_subscription_ended(array $order_items, string $state): array {
+    $tier_line = null;
+    foreach ($order_items as $order_item) {
+        if (TierBilling::lineGrantsTier($order_item)) {
+            $tier_line = $order_item;
+            break;
         }
-
-        EmailSender::sendTemplate('subscription_payment_failed', $user->get('usr_email'), [
-            'recipient' => $user->export_as_array(),
-            'tier_name' => $vars['tier_name'],
-            'billing_amount' => $vars['billing_amount'],
-        ]);
-    } catch (Exception $e) {
-        error_log("Stripe webhook: failed to send payment failure email: " . $e->getMessage());
     }
+    list($ended, $tier_change) = DbConnector::transaction(function () use ($order_items, $tier_line, $state) {
+        $ended = array();
+        foreach ($order_items as $order_item) {
+            if (!$order_item->recorded_as_ended()) {
+                $order_item->set('odi_subscription_status', $state);
+            }
+            $order_item->subscription_ends_by_now();
+            if ($order_item->save_ended()) {
+                $ended[] = $order_item;
+            }
+        }
+        return array($ended, $tier_line ? TierBilling::settleTier($tier_line->get('odi_usr_user_id'), $tier_line, 'subscription_expired') : null);
+    });
+
+    foreach ($ended as $order_item) {
+        $order_item->tell_ended();
+    }
+    if ($tier_line) {
+        TierBilling::tellTierEnded($tier_line->get('odi_usr_user_id'), $tier_change);
+    }
+    return $ended;
+}
+
+/**
+ * The lines among $order_items not recorded as ended. A subscription that is
+ * over at Stripe is over for good, so no event about its payments or its state
+ * is acted on for a line that ended.
+ */
+function _stripe_webhook_running(array $order_items): array {
+    return array_values(array_filter($order_items, function ($order_item) { return !$order_item->recorded_as_ended(); }));
+}
+
+/**
+ * The day $invoice pays to (Unix seconds): its latest line's, since a renewal
+ * can also bill for a change in the period before it. 0 when it does not say.
+ */
+function _stripe_webhook_invoice_to($invoice): int {
+    $to = 0;
+    foreach ($invoice->lines->data ?? array() as $line) {
+        $to = max($to, (int)($line->period->end ?? 0));
+    }
+    return $to;
+}
+
+/**
+ * The running lines among $order_items whose state $invoice decides, paid or
+ * failed: not a line that is in a later period than the invoice pays to.
+ * Stripe goes by a subscription's newest invoice, and says so itself
+ * (customer.subscription.updated) when that settles.
+ */
+function _stripe_webhook_decided_by($invoice, array $order_items): array {
+    $to = _stripe_webhook_invoice_to($invoice);
+    return array_values(array_filter(_stripe_webhook_running($order_items), function ($order_item) use ($to) {
+        $line_to = trim((string)$order_item->get('odi_subscription_period_end'));
+        return !$to || $line_to === '' || $to >= strtotime($line_to . ' UTC');
+    }));
+}
+
+/** When Stripe made this event (Unix seconds), or null when it does not say. */
+function _stripe_webhook_time($event): ?int {
+    return isset($event->created) ? (int)$event->created : null;
+}
+
+/**
+ * What to do with $event: its type; 'customer.subscription.deleted' for an
+ * .updated that says the subscription is over; or 'overtaken' when a newer
+ * event that says otherwise was handled (WebhookLog::overtaken()): a
+ * subscription changed again or ended, an unpaid invoice paid, a dispute
+ * closed, a charge refunded further. invoice.paid is never overtaken: its receipt is still owed.
+ */
+function _stripe_webhook_what($event): string {
+    $object = $event->data->object;
+    $id = (string)($object->id ?? '');
+    $when = _stripe_webhook_time($event);
+    $overtaken = false;
+    switch ($event->type) {
+        case 'customer.subscription.updated':
+            if (in_array((string)($object->status ?? ''), OrderItem::ENDED_STATES, true)) {
+                return 'customer.subscription.deleted';
+            }
+            $overtaken = WebhookLog::overtaken($event->id, $id, array('customer.subscription.updated', 'customer.subscription.deleted'), $when);
+            break;
+        case 'invoice.payment_failed':
+            $overtaken = WebhookLog::overtaken($event->id, $id, array('invoice.paid', 'invoice.payment_succeeded'), $when);
+            break;
+        case 'charge.dispute.created':
+            $overtaken = WebhookLog::overtaken($event->id, $id, array('charge.dispute.closed'), $when);
+            break;
+        case 'charge.refunded':
+            $overtaken = WebhookLog::overtaken($event->id, $id, array('charge.refunded'), $when);
+            break;
+    }
+    return $overtaken ? 'overtaken' : $event->type;
 }
 
 /**
@@ -514,10 +528,11 @@ function _stripe_webhook_send_payment_failure_email($user_id, $order_item, array
  * dispatch $signal (order.disputed or order.dispute_closed). An unmatched
  * live charge is still dispatched, so the operator hears of every real dispute;
  * an unmatched test-mode one is another site's on the same account and is only
- * logged. One whose lookup failed is recorded in the webhook log as not
- * processed.
+ * logged. One whose lookup failed is dispatched once and recorded as not
+ * processed, so Stripe sends it again; a later try that finds the order
+ * dispatches it with its order.
  */
-function _stripe_webhook_dispute($stripe_helper, $dispute, $signal) {
+function _stripe_webhook_dispute($stripe_helper, $dispute, $signal, $event_id = null) {
     $charge_id = (string)($dispute->charge ?? '');
     $order = $charge_id !== '' ? Order::GetByStripeCharge($charge_id) : null;
     if (!$order && !empty($dispute->payment_intent)) {
@@ -560,6 +575,14 @@ function _stripe_webhook_dispute($stripe_helper, $dispute, $signal) {
         return;
     }
 
+    if (isset($trace_failure)) {
+        $earlier = WebhookLog::failedTry($event_id);
+        if ($earlier && strpos((string)$earlier->get('wbh_error_message'), "dispute {$dispute->id}: could not trace") === 0) {
+            // An earlier try told the operator and could not match it either.
+            throw new Exception($trace_failure);
+        }
+    }
+
     require_once(PathHelper::getIncludePath('includes/SignalBus.php'));
     SignalBus::dispatch($signal, array(
         'order_id'       => $order ? (int)$order->key : 0,
@@ -574,7 +597,8 @@ function _stripe_webhook_dispute($stripe_helper, $dispute, $signal) {
     error_log("Stripe webhook: dispute " . ($dispute->id ?? '') . " " . ($dispute->status ?? '') . " on charge $charge_id"
         . ($order ? " (order {$order->key})" : ' (no order found)'));
     // Dispatched all the same, so the operator hears of it; the event is
-    // recorded as not processed, since what it paid for was never matched.
+    // recorded as not processed, since what it paid for was never matched, and
+    // comes again.
     if (isset($trace_failure)) {
         throw new Exception($trace_failure);
     }

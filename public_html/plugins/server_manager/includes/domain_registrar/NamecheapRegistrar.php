@@ -29,6 +29,7 @@
  * buyer paid with what the registrar charges, and a coupon applied on one side
  * only breaks that comparison in one direction or the other.
  *
+ * @version 1.1.4 - whether this account holds a domain is read from the account's own list, never from getInfo's error text
  * @version 1.1.3 - checkAvailability() also answers renew_year: the buyer's yearly renewal in their own account
  * @version 1.1.2 - dnsCredential() carries the endpoint (sandbox or live), so the DNS driver talks to the
  *                  same Namecheap the registrar registered with
@@ -49,10 +50,6 @@ class NamecheapRegistrar implements DomainRegistrarProvider {
 
 	const API_BASE         = 'https://api.namecheap.com/xml.response';
 	const API_BASE_SANDBOX = 'https://api.sandbox.namecheap.com/xml.response';
-
-	/** Namecheap's own error text when a domain is not held by this account. */
-	const NOT_IN_ACCOUNT_MARKERS = array('domain not found', 'not found in your account',
-		'domain name not found', 'is not associated with your account');
 
 	/** @var Client */
 	private $http;
@@ -299,24 +296,37 @@ class NamecheapRegistrar implements DomainRegistrarProvider {
 	 * getInfo for a domain, or null when this account does not hold it.
 	 *
 	 * "Not in this account" is the graduation success signal, so it is a null
-	 * return rather than an exception; every other refusal still throws.
+	 * return rather than an exception; every other refusal still throws. The
+	 * account's own domain list decides which it was: getInfo refuses a name
+	 * held elsewhere in words a wrong key or a bad request may use too.
 	 */
 	private function getInfoXml(string $domain) {
 		try {
 			$xml = $this->call('namecheap.domains.getInfo', array('DomainName' => $domain));
 		} catch (DomainRegistrarException $e) {
-			if (!$e->transient && $this->looksLikeNotInAccount($e->getMessage())) {
-				return null;
+			if ($e->transient || $this->accountLists($domain)) {
+				throw $e;
 			}
-			throw $e;
+			return null;
 		}
-		return $xml->CommandResponse->DomainGetInfoResult ?? null;
+		if (!isset($xml->CommandResponse->DomainGetInfoResult)) {
+			// An answer that says nothing of the domain is no word that it left.
+			if ($this->accountLists($domain)) {
+				throw DomainRegistrarException::transient('Namecheap answered domains.getInfo without a domain.');
+			}
+			return null;
+		}
+		return $xml->CommandResponse->DomainGetInfoResult;
 	}
 
-	private function looksLikeNotInAccount(string $message): bool {
-		$message = strtolower($message);
-		foreach (self::NOT_IN_ACCOUNT_MARKERS as $marker) {
-			if (strpos($message, $marker) !== false) {
+	/** Is $domain on the account's own list? SearchTerm matches part of a name, so names are compared whole. */
+	private function accountLists(string $domain): bool {
+		$xml = $this->call('namecheap.domains.getList', array('SearchTerm' => $domain, 'PageSize' => 100));
+		if (!isset($xml->CommandResponse->DomainGetListResult)) {
+			throw DomainRegistrarException::transient('Namecheap answered domains.getList without a list.');
+		}
+		foreach ($xml->CommandResponse->DomainGetListResult->Domain as $row) {
+			if (strcasecmp((string)$row['Name'], $domain) === 0) {
 				return true;
 			}
 		}

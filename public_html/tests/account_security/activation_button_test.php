@@ -27,6 +27,8 @@
  *    plugin claims them (Activation::registerLanding); an older link verifies
  *    and asks for a sign-in;
  *  - a password reset fires it with method password_reset;
+ *  - a recovery address is confirmed by its page's button, once, and only
+ *    while it is still the account's choice; opening the link confirms nothing;
  *  - a confirmed address change fires it with method email_change, even for
  *    an account verified before.
  *
@@ -36,6 +38,8 @@
  *
  * Run: php tests/run.php db --filter=activation_button
  *
+ * @version 1.3 - a recovery address is confirmed by the button too
+ * @version 1.2 - its rows are named by harness_fixture_name(), so another run leaves them alone while this one lives
  * @version 1.1 - the button signs in for a short while, once, and lands where a plugin says
  * @version 1.0
  */
@@ -54,7 +58,7 @@ $db = DbConnector::get_instance()->get_db_link();
 $receiver = new SignalReceiver(NULL);
 $receiver->set('sgr_kind', SignalReceiver::KIND_SANDBOX);
 $receiver->set('sgr_plugin', 'hts_' . bin2hex(random_bytes(3)));
-$receiver->set('sgr_name', 'HarnessTest email_verified');
+$receiver->set('sgr_name', harness_fixture_name('email_verified'));
 $receiver->set('sgr_signals', array('account.email_verified'));
 $receiver->set('sgr_is_active', true);
 $receiver->save();
@@ -192,6 +196,29 @@ $user = Activation::ActivateUser($c2, NULL, 'password_reset');
 $got = $queued($m);
 check($user && $is_verified($u2) && count($got) === 1 && ($got[0]['method'] ?? '') === 'password_reset',
 	'method password_reset', json_encode($got));
+
+section('A recovery address is confirmed by the button');
+$u5 = make_user('ActBtnRecovery');
+$recovery = harness_fixture_email('ActBtnRecoveryInbox');
+$u5->set('usr_recovery_email', $recovery);
+$u5->save();
+$c5 = Activation::getTempCode($u5->key, '2 days', Activation::RECOVERY_VERIFY, NULL, strtolower($recovery));
+$confirmed = function () use ($u5): bool {
+	return (string)(new User($u5->key, TRUE))->get('usr_recovery_email_verified_time') !== '';
+};
+$confirm = function (string $method) use ($c5) {
+	return harness_call_logic('logic/recovery_verify_logic.php', 'recovery_verify_logic', array('act_code' => $c5), $method)->data;
+};
+$_SESSION = array();
+$got = $confirm('GET');
+check($got['state'] === 'confirm' && $got['recovery_email'] === strtolower($recovery) && !$confirmed(), 'opening the link names the address and confirms nothing', json_encode($got['state']));
+$u5->set('usr_recovery_email', harness_fixture_email('ActBtnRecoveryOther'));
+$u5->save();
+check($confirm('POST')['state'] === 'invalid' && !$confirmed(), 'the button does nothing for an address the member has since changed');
+$u5->set('usr_recovery_email', $recovery);
+$u5->save();
+check($confirm('POST')['state'] === 'done' && $confirmed(), 'the button confirms it');
+check($confirm('POST')['state'] === 'invalid' && $confirm('GET')['state'] === 'invalid', 'once');
 
 section('A confirmed address change fires, verified before or not');
 $u3 = make_user('ActBtnChange');

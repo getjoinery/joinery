@@ -34,7 +34,7 @@ function admin_question_logic(array $input): LogicResult {
 
 	$valid = '';
 	if(LibraryFunctions::isFormSubmission()){
-		$valid = $question->validate_answers($input['question_'.$question->key]);
+		$valid = $question->validate_answers($input['question_'.$question->key] ?? NULL);
 	}
 
 	$page_vars = array(

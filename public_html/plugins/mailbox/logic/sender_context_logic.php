@@ -210,7 +210,7 @@ function sender_context_logic(array $input): LogicResult {
 			'email'          => (string)$user->get('usr_email'),
 			'email_verified' => (bool)$user->get('usr_email_is_verified'),
 			'member_since'   => $user->get('usr_terms_accepted_time'),
-			'edit_url'       => '/admin/admin_user_edit?usr_user_id=' . $uid,
+			'edit_url'       => '/admin/admin_users_edit?usr_user_id=' . $uid,
 		),
 	));
 

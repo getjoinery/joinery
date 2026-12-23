@@ -1314,6 +1314,21 @@ check(!preg_match('/install_mail_provider\.php[^\n]*\|\| (fail|exit)/', $site_in
     && !preg_match('/MAIL_RC[^\n]*exit/', $site_init_src),
     'neither service is a condition of the install',
     'a rejected key must leave a running site and a wizard that asks again');
+// The tool's last line but one is what the provider says of the sending domain.
+// Run for real it needs a provider's key, so its question is asked here.
+require_once(PathHelper::getIncludePath('logic/setup_logic.php'));
+class InstallerContractDomainProvider implements SendingDomainRegistrar {
+    public static function createSendingDomain(string $domain): array { return array('status' => 'ok'); }
+    public static function getSendingDomainState(string $domain): string { return 'unverified ' . $domain; }
+    public static function verifySendingDomain(string $domain): string { return ''; }
+}
+$mail_tool_src = (string)file_get_contents($mail_tool);
+check(_setup_mail_sending_state('InstallerContractDomainProvider', 'site.example') === 'unverified site.example'
+    && _setup_mail_sending_state('SmtpProvider', 'site.example') === '',
+    'a provider that holds sending domains is asked for the domain\'s state, one that does not is not');
+check(preg_match('/if \(\$checked_state === \'\'\) \{\n\t\$checked_state = _setup_mail_sending_state\(\$provider_class, \$sending_domain\);/', $mail_tool_src) === 1
+    && strpos($mail_tool_src, '$registrar') === false,
+    'and the email tool asks it whenever a DNS publish has not told it already');
 check(strpos($site_init_src, 'install_services.txt') !== false
     && strpos($site_init_src, 'MAIL_OUTCOME="failed:') !== false
     && strpos($site_init_src, 'BACKUP_OUTCOME="failed:') !== false,

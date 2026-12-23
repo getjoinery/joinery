@@ -15,8 +15,11 @@
  *     window closed (sealing takes only the public key);
  *   - lowering needs the owner's window, before anything changes, and opens
  *     everything back to plaintext;
- *   - a running turn blocks the change;
+ *   - a running turn blocks the change, a deleted one too; one whose worker
+ *     died is ended and does not;
  *   - the level flips first, and a long chat converges in bounded batches;
+ *   - raising seals the turns deleted before it too, and a raise cut short is
+ *     finished on a chat deleted since; lowering leaves deleted rows sealed;
  *   - a change asks for a recent second factor, for an owner who has one.
  */
 if (php_sapi_name() !== 'cli') { echo "This test must be run from the command line.\n"; exit(1); }
@@ -137,6 +140,17 @@ harness_register_row('aim_conversation_messages', 'aim_conversation_message_id',
 $r = clc_set_level($busy, AiConversation::LEVEL_PRIVATE);
 check($r->error !== null && stripos((string)$r->error, 'reply') !== false && clc_state($busy)['level'] === AiConversation::LEVEL_STANDARD,
 	'a chat with a reply in flight keeps its level until the reply finishes', (string)$r->error);
+$run->soft_delete();
+$r = clc_set_level($busy, AiConversation::LEVEL_PRIVATE);
+check($r->error !== null && clc_state($busy)['level'] === AiConversation::LEVEL_STANDARD,
+	'deleting that reply does not stop its worker, so the chat still waits', (string)$r->error);
+// Its worker died: the row says "running" for good, with what had been written so far.
+AiConversationMessage::updateColumns((int)$run->key, array('aim_content' => 'half an answer',
+	'aim_create_time' => gmdate('Y-m-d H:i:s', time() - ChatAsync::staleCeilingSeconds() - 60)));
+$r = clc_converge($busy, clc_set_level($busy, AiConversation::LEVEL_PRIVATE));
+$dead = $db->query('SELECT aim_status, aim_content, aim_content_sealed FROM aim_conversation_messages WHERE aim_conversation_message_id = ' . (int)$run->key)->fetch(PDO::FETCH_ASSOC);
+check($r->error === null && $dead['aim_status'] === AiConversationMessage::STATUS_FAILED && strpos((string)$dead['aim_content'], 'v1.aead.') === 0,
+	'a deleted reply whose worker died is ended, and sealed with the rest', (string)$r->error . ' ' . json_encode($dead));
 
 // ---------------------------------------------------------------------------
 section('Raising seals everything, with the window closed');
@@ -235,6 +249,40 @@ if (!$window_ok) {
 	ChatConversationLevel::drain((int)$owner->key, microtime(true) + 60);
 	$st = clc_state($halt);
 	check($st['sealed'] === 0 && !$st['conv_sealed'], 'in the owner\'s window the drain opens the rest', json_encode($st));
+	VaultUnlock::close((int)$owner->key, UserEncryptionVault::SCOPE_USER);
+}
+
+// ---------------------------------------------------------------------------
+section('Deleted turns and deleted chats are sealed with the rest');
+// Neither is ever purged by itself: only a superadmin's purge removes them.
+
+$keeps = clc_chat((int)$owner->key, 4);
+$gone_turn = null;
+foreach (new MultiAiConversationMessage(array('conversation_id' => (int)$keeps->key), array('aim_conversation_message_id' => 'ASC')) as $m) { $gone_turn = $m; break; }
+$gone_turn->soft_delete();
+$r = clc_converge($keeps, clc_set_level($keeps, AiConversation::LEVEL_PRIVATE));
+$gone_row = $db->query('SELECT aim_content, aim_content_sealed FROM aim_conversation_messages WHERE aim_conversation_message_id = ' . (int)$gone_turn->key)->fetch(PDO::FETCH_ASSOC);
+check($r->error === null && strpos((string)$gone_row['aim_content'], 'v1.aead.') === 0,
+	'a turn deleted while the chat was Standard is sealed by the raise', (string)$r->error . ' ' . json_encode($gone_row));
+
+$cut = clc_chat((int)$owner->key, 60);
+$r = clc_set_level($cut, AiConversation::LEVEL_PRIVATE);   // one pass, then the owner deletes the chat
+$cut->soft_delete();
+check((int)($r->data['remaining'] ?? 0) > 0 && ChatConversationLevel::hasWork((int)$owner->key),
+	'a chat deleted before its raise finished is still work', json_encode($r->data));
+ChatConversationLevel::drain((int)$owner->key, microtime(true) + 60);
+$st = clc_state($cut);
+check($st['sealed'] === 60 && !ChatConversationLevel::hasWork((int)$owner->key), 'and the deferred work seals the rest of it', json_encode($st));
+
+if (!$window_ok) {
+	harness_skip('lowering beside deleted rows', 'no session');
+} else {
+	vault_fixture_open_window((int)$owner->key, $kp['secret'], UserEncryptionVault::SCOPE_USER);
+	$r = clc_converge($keeps, clc_set_level($keeps, AiConversation::LEVEL_STANDARD));
+	$back = new AiConversationMessage((int)$gone_turn->key, TRUE);
+	check($r->error === null && clc_state($keeps)['sealed'] === 0 && $back->rowIsSealed() && (string)$back->get('aim_content') === 'turn 0 of the plan',
+		'lowering leaves the deleted turn sealed, and it opens for its owner', (string)$r->error);
+	check(!ChatConversationLevel::hasWork((int)$owner->key), 'and it is no work for the next window');
 	VaultUnlock::close((int)$owner->key, UserEncryptionVault::SCOPE_USER);
 }
 

@@ -7,8 +7,12 @@ require_once(PathHelper::getIncludePath('plugins/event_manager/data/event_regist
  * Projects a subject's event commitments onto their calendar: events they lead,
  * plus events they are actively registered for. Recurring events expand through
  * Event::get_instances_for_range() so unmaterialized (virtual) occurrences show
- * up too. Every event commitment blocks availability.
+ * up too. Every event commitment blocks availability; a cancelled event or
+ * occurrence is no commitment.
  *
+ * @version 1.3 - an occurrence under way for more than a day is found too
+ * @version 1.2 - cancelled events and occurrences are left out; an evening occurrence is found
+ *                after midnight UTC
  * @version 1.1 - item links from Event::page_url(), at the events area's word
  */
 class EventItemSource implements CalendarItemSource {
@@ -29,8 +33,9 @@ class EventItemSource implements CalendarItemSource {
             return [];
         }
 
-        $start_date = substr($start_utc, 0, 10);
-        // Pad the end date by one day so an instance late on the last day is caught.
+        // An occurrence's date is its date where it takes place, up to a day away
+        // from the UTC one: pad both ends by a day. overlaps() trims by the time.
+        $start_date = date('Y-m-d', strtotime(substr($start_utc, 0, 10) . ' -1 day'));
         $end_date = date('Y-m-d', strtotime(substr($end_utc, 0, 10) . ' +1 day'));
 
         $items = [];
@@ -87,6 +92,9 @@ class EventItemSource implements CalendarItemSource {
             }
         }
 
+        $events = array_filter($events, function ($event) {
+            return $event->get('evt_status') != Event::STATUS_CANCELED;
+        });
         return array_values($events);
     }
 
@@ -106,9 +114,18 @@ class EventItemSource implements CalendarItemSource {
         $out = [];
 
         if ($event->is_recurring_parent()) {
+            // An occurrence that runs into the window began as long before it as
+            // the event lasts.
+            $lasts = strtotime((string)$event->get('evt_end_time')) - strtotime((string)$event->get('evt_start_time'));
+            if ($lasts > 0) {
+                $start_date = date('Y-m-d', strtotime($start_date . ' -' . (int)ceil($lasts / 86400) . ' days'));
+            }
             foreach ($event->get_instances_for_range($start_date, $end_date) as $instance) {
                 // Materialized instances are Event objects; virtual ones are stdClass.
                 if (is_a($instance, 'Event')) {
+                    if ($instance->get('evt_status') == Event::STATUS_CANCELED) {
+                        continue;
+                    }
                     $i_start = $instance->get('evt_start_time');
                     $i_end   = $instance->get('evt_end_time');
                     $i_name  = $instance->get('evt_name');

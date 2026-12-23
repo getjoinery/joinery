@@ -26,6 +26,8 @@
  *
  * Run: php tests/run.php db --filter=message_address_lists
  *
+ * @version 1.4 - an address inside an encoded word (B445)
+ * @version 1.3 - Reply-To crosses on Joinery Direct, to a plain and to a sealing mailbox
  * @version 1.2 - Reply-To (iem_reply_to): stored on every ingest path, sealed, read back, and from the header block on an older row
  * @version 1.1 - the typed compose field: MailboxSender::parseAddressList keeps names
  */
@@ -69,6 +71,23 @@ check(MailAddressList::fromHeader('Team: a@x.example, "Support <fake@evil.exampl
 check(MailAddressList::fromHeader('=?UTF-8?Q?J=C3=BCrgen_M=C3=BCller?= <j@x.example>, a@x.example, A@X.EXAMPLE')
 		=== '"Jürgen Müller" <j@x.example>, a@x.example',
 	'encoded words decode and a repeated address (any case) is stored once');
+// RFC 2047 forbids it, but some programs encode the address along with the name.
+$word = function (string $text) { return '=?UTF-8?B?' . base64_encode($text) . '?='; };
+foreach (array(
+	'the address alone' => array($word('kaj@x.example'), 'kaj@x.example'),
+	'name and address' => array($word('Ford, Åse <f@x.example>') . ', a@x.example', '"Ford, Åse" <f@x.example>, a@x.example'),
+	'name and address in a word each' => array($word('Åse') . "\r\n " . $word(' <f@x.example>'), '"Åse" <f@x.example>'),
+	'the address inside its brackets' => array('"Kaj" <' . $word('kaj@x.example') . '>', '"Kaj" <kaj@x.example>'),
+	'quoted-printable' => array('=?utf-8?Q?kaj=40x.example?=', 'kaj@x.example'),
+	'a whole list' => array($word('Åse <a@x.example>, b@x.example'), '"Åse" <a@x.example>, b@x.example'),
+	'an address in a name beside the real one' => array($word('fake@evil.example') . ' <real@ok.example>', '"fake@evil.example" <real@ok.example>'),
+) as $what => $case) {
+	check(MailAddressList::fromHeader($case[0]) === $case[1], 'encoded as one word, ' . $what . ': read', MailAddressList::fromHeader($case[0]));
+}
+$unread = array();
+check(MailAddressList::parse($word('Meet @ noon') . ', ' . $word('Kaj, b@x.example') . ', ' . $word("a@x.example\r\nBcc: b@x.example"), $unread) === array()
+	&& count($unread) === 3 && $unread[0] === 'Meet @ noon', 'encoded text that is not all addresses is no recipient, and is handed back whole',
+	json_encode($unread));
 check(MailAddressList::fromHeader(array('a@x.example', 'b@x.example')) === 'a@x.example, b@x.example',
 	'a repeated header (array) is one list');
 check(MailAddressList::fromHeader('') === '' && MailAddressList::fromHeader(null) === '',
@@ -289,6 +308,27 @@ $meta = $parse->invoke(null, $header_block, $envelope);
 check(($meta['to'] ?? '') === '"Bob" <bob@x.test>, carol@x.test' && ($meta['cc'] ?? '') === '"Dan, Jr." <dan@x.test>',
 	'the receiver reads both lists back into meta', json_encode(array($meta['to'] ?? null, $meta['cc'] ?? null)));
 
+// Reply-To: the address the sender wants answers at, or a reply goes to From.
+$email->replyTo('answers@x.test');
+$meta = $parse->invoke(null, MailDirectHandler::buildParts($email)[0]['bytes'], $envelope);
+check(($meta['reply_to'] ?? '') === 'answers@x.test', 'Reply-To crosses in the header part', json_encode($meta['reply_to'] ?? null));
+$hostile = $parse->invoke(null, "Subject: Hi\r\nReply-To: \"Desk <evil@x.test>\" <desk@x.test>, no address here, Two <two@x.test>\r\n", $envelope);
+check(($hostile['reply_to'] ?? '') === '"Desk evil@x.test" <desk@x.test>, "Two" <two@x.test>',
+	'and is cleaned as To and Cc are, whatever the sender wrote', json_encode($hostile['reply_to'] ?? null));
+
+$direct_ids = array();
+foreach (array('plain' => array($plain_alias, $plain_domain, $plain_addr),
+		'sealed' => array($sealed_alias, $sealed_domain, 'inbox@' . $sealed_domain->get('ied_domain'))) as $kind => $to) {
+	$saved = $router->storeDirectMessage(array_merge($meta, array('message_id' => '<addr-direct-' . $kind . '-' . $suffix . '@x.test>')),
+		array('body_plain' => 'Hi', 'body_html' => '', 'attachments' => array()), $to[0], $to[1], $to[2], true);
+	$direct_ids[$kind] = (int)$saved['message']->key;
+	harness_register_model('InboundEmailMessage', $direct_ids[$kind]);
+}
+check((string)$raw_row($direct_ids['plain'])['iem_reply_to'] === 'answers@x.test',
+	'a plain mailbox stores it', (string)$raw_row($direct_ids['plain'])['iem_reply_to']);
+check(strpos((string)$raw_row($direct_ids['sealed'])['iem_reply_to'], 'v1.aead.') === 0,
+	'a sealing mailbox stores it sealed', (string)$raw_row($direct_ids['sealed'])['iem_reply_to']);
+
 // Last on purpose: opening the sealed lists below marks this process as having
 // held sealed content, after which the egress guard refuses any plaintext
 // write over 64 characters — which every ingest above legitimately does.
@@ -314,6 +354,12 @@ check($crypto->openField((string)$row['iem_to'], $dek, InboundEmailMessage::seal
 check(strpos((string)$row['iem_reply_to'], 'v1.aead.') === 0
 	&& $crypto->openField((string)$row['iem_reply_to'], $dek, InboundEmailMessage::sealAd($sealed_id, 'iem_reply_to')) === '"The List" <list@akamai.example>',
 	'Reply-To is sealed too, and opens to the canonical list');
+
+$direct_row = $raw_row($direct_ids['sealed']);
+$direct_dek = $crypto->openItemDek((string)$direct_row['iem_sealed_key'], vault_fixture_key($kp['secret']));
+check((string)$direct_row['iem_reply_to'] !== ''
+	&& $crypto->openField((string)$direct_row['iem_reply_to'], $direct_dek, InboundEmailMessage::sealAd($direct_ids['sealed'], 'iem_reply_to')) === 'answers@x.test',
+	'the Direct message\'s sealed Reply-To opens to the address the sender set');
 
 $thread = $thread_of($sealed_alias, $reload($sealed_id));
 check($thread[0]['to'] === MailboxService::SEALED_PLACEHOLDER && $thread[0]['cc'] === MailboxService::SEALED_PLACEHOLDER,

@@ -22,6 +22,8 @@
  * incrementals whose full is gone, which is not a smaller backup — it is no
  * backup, and it looks like a restore point right up until someone needs it.
  *
+ * @version 1.18 - only a verify of this node's own copies protects or releases them: one of the site's own
+ *                 backups, sent from the Backups tab, says nothing about them
  * @version 1.17 - object_store() and index_links() take the node's recovery fingerprint: an epoch's
  *                 current envelope is the one re-sealed to that key when the folder holds it, else
  *                 the newest written
@@ -358,7 +360,9 @@ class FleetBackupRetention {
 	/**
 	 * The chains of this node a verify has passed, as 'space id|chain id' and,
 	 * for a verify sent before verifies named their space, '|chain id'. Read
-	 * from the completed verify_backup jobs, newest first.
+	 * from the completed verify_backup jobs, newest first. The copies this
+	 * management node took only: the site's own backups can be verified from
+	 * here too, and those are not what this retention keeps or deletes.
 	 */
 	public static function verified_chains($node): array {
 		$db = DbConnector::get_instance()->get_db_link();
@@ -371,7 +375,8 @@ class FleetBackupRetention {
 		foreach ($q->fetchAll(PDO::FETCH_ASSOC) as $row) {
 			$params = json_decode((string)$row['mjb_parameters'], true);
 			$res = json_decode((string)$row['mjb_result'], true);
-			if (!is_array($params) || !is_array($res) || ($res['verify_status'] ?? '') !== 'pass') {
+			if (!is_array($params) || !is_array($res) || ($res['verify_status'] ?? '') !== 'pass'
+					|| !self::is_of_our_copies($params)) {
 				continue;
 			}
 			$chain = (string)($params['chain_id'] ?? '');
@@ -380,6 +385,11 @@ class FleetBackupRetention {
 			$out[($space > 0 ? $space : '') . '|' . $chain] = true;
 		}
 		return $out;
+	}
+
+	/** Did a verify job read a copy this management node took? No profile named means that (sign_chain_links()). */
+	private static function is_of_our_copies(array $params): bool {
+		return BackupProfile::normalize(trim((string)($params['profile'] ?? '')) ?: BackupProfile::MANAGER) === BackupProfile::MANAGER;
 	}
 
 	/**
@@ -403,7 +413,7 @@ class FleetBackupRetention {
 			$params = json_decode((string)$row['mjb_parameters'], true);
 			$res = json_decode((string)$row['mjb_result'], true);
 			if (is_array($params) && (int)($params['space_id'] ?? 0) === (int)$active->key
-					&& is_array($res) && ($res['verify_status'] ?? '') === 'pass') {
+					&& self::is_of_our_copies($params) && is_array($res) && ($res['verify_status'] ?? '') === 'pass') {
 				return true;
 			}
 		}

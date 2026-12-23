@@ -10,8 +10,11 @@ function admin_agent_files_logic(array $input): LogicResult {
 	$session = SessionControl::get_instance();
 	$session->set_return();
 
+	// Actions are buttons (POST): a link is a GET any other site can make the browser follow.
+	$action = LibraryFunctions::isFormSubmission() ? (string)($input['action'] ?? '') : '';
+
 	// Action: write-to-disk on an existing row
-	if (isset($input['action']) && $input['action'] === 'write_to_disk' && !empty($input['agf_agent_file_id'])) {
+	if ($action === 'write_to_disk' && !empty($input['agf_agent_file_id'])) {
 		// Root writes the file into the code tree.
 		Access::demand(10, $session);
 		// CLAUDE.md and its siblings live in the code tree, which the web user
@@ -38,7 +41,7 @@ function admin_agent_files_logic(array $input): LogicResult {
 	}
 
 	// Action: switch to a pending upgrade candidate
-	if (isset($input['action']) && $input['action'] === 'switch_to_candidate' && !empty($input['agf_agent_file_id'])) {
+	if ($action === 'switch_to_candidate' && !empty($input['agf_agent_file_id'])) {
 		try {
 			$active = new AgentFile((int)$input['agf_agent_file_id'], TRUE);
 			$active->switch_to_candidate();

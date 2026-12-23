@@ -4,8 +4,10 @@
  *
  * POST /api/v1/action/order_list (session key). Params: offset (10/page,
  * matching the web order history page). Returns each order with its line
- * item summaries, sharing orders_profile_logic.php's query path.
+ * item summaries: the orders the web page lists (orders_profile_logic.php),
+ * paid ones only.
  *
+ * @version 1.0.2 - paid orders only; a declined card's attempt was listed as an order
  * @version 1.0.1
  */
 
@@ -27,7 +29,7 @@ function order_list_logic(array $input): LogicResult {
 	$page_offset = isset($input['offset']) ? max(0, (int)$input['offset']) : 0;
 
 	$orders = new MultiOrder(
-		array('user_id' => $user_id),
+		array('user_id' => $user_id, 'ord_status' => Order::STATUS_PAID),
 		array('ord_order_id' => 'DESC'),
 		$numperpage,
 		$page_offset

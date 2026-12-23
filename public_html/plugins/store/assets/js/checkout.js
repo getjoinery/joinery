@@ -6,10 +6,13 @@
  *   data-co-open="key"        a completed section's header reopens it;
  *   data-co-continue="key"    checks a section and moves on;
  *   data-co-apply-coupon / data-co-remove-coupon="code";
- *   data-co-action="login | complete | apply-coupon | close-login | login-submit".
+ *   data-co-action="login | complete | apply-coupon | close-login".
+ * The sign-in box is a form of the page's own that posts to /login.
  * The page's addresses ride on its wrapper, the store's area words decide them:
  *   data-co-checkout-url, data-co-charge-url.
  *
+ * @version 1.3 - the sign-in box posts its own form (the one built here carried no form token, so /login refused it);
+ *   a coupon that could not be removed says so
  * @version 1.2 - the checkout and charge addresses come from the page
  * @version 1.1 - its messages and the sign-in box show by the hidden property: each starts [hidden], which
  *   beats a style.display, so none of them ever appeared
@@ -141,9 +144,16 @@
         );
     }
 
-    function applyCouponCode(code) {
+    // What went wrong with a coupon, under the coupon box; '' takes it away.
+    function couponError(message) {
         var errorEl = document.getElementById('coupon_error');
-        if (errorEl) errorEl.hidden = true;
+        if (!errorEl) return;
+        errorEl.textContent = message;
+        errorEl.hidden = !message;
+    }
+
+    function applyCouponCode(code) {
+        couponError('');
 
         jyApiAction('store/checkout_apply_coupon', { coupon_code: code })
             .then(function(res) {
@@ -151,19 +161,22 @@
                     // Reload to reflect updated prices in order summary
                     window.location.reload();
                 } else {
-                    if (errorEl) { errorEl.textContent = res.payload.error || 'Unable to apply coupon.'; errorEl.hidden = false; }
+                    couponError(res.payload.error || 'Unable to apply coupon.');
                 }
             })
             .catch(function() {
-                if (errorEl) { errorEl.textContent = 'An error occurred. Please try again.'; errorEl.hidden = false; }
+                couponError('An error occurred. Please try again.');
             });
     }
 
     function removeCoupon(code) {
+        couponError('');
         jyApiAction('store/checkout_remove_coupon', { coupon_code: code })
             .then(function(res) {
                 if (res.ok) {
                     window.location.reload();
+                } else {
+                    couponError('The coupon was not removed: ' + (res.payload.error || 'please try again.'));
                 }
             });
     }
@@ -203,37 +216,6 @@
         var lm = document.getElementById('login-modal'); lm.hidden = true; lm.style.display = '';
     }
 
-    function submitLogin() {
-        var email = document.getElementById('login_modal_email').value.trim();
-        var password = document.getElementById('login_modal_password').value;
-        var errorEl = document.getElementById('login-modal-error');
-
-        if (!email || !password) {
-            if (errorEl) { errorEl.textContent = 'Please enter email and password.'; errorEl.hidden = false; }
-            return;
-        }
-
-        // Submit as a real form POST to /login with redirect back to the checkout
-        var form = document.createElement('form');
-        form.method = 'POST';
-        form.action = '/login';
-
-        var fields = {
-            'email': email,
-            'password': password,
-            'redirect': checkoutUrl
-        };
-        for (var key in fields) {
-            var input = document.createElement('input');
-            input.type = 'hidden';
-            input.name = key;
-            input.value = fields[key];
-            form.appendChild(input);
-        }
-        document.body.appendChild(form);
-        form.submit();
-    }
-
     // Progress bar update
     function updateProgress() {
         var sections = document.querySelectorAll('.checkout-section');
@@ -255,7 +237,6 @@
     window.removeCoupon = removeCoupon;
     window.showLoginModal = showLoginModal;
     window.closeLoginModal = closeLoginModal;
-    window.submitLogin = submitLogin;
 
     // Disable submit buttons on form submission
     document.addEventListener('submit', function(e) {
@@ -325,7 +306,6 @@
             case 'complete': submitBillingAndComplete(); break;
             case 'apply-coupon': applyCoupon(); break;
             case 'close-login': closeLoginModal(); break;
-            case 'login-submit': submitLogin(); break;
         }
     });
     document.addEventListener('keydown', function (e) {

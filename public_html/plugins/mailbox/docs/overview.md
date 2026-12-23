@@ -58,7 +58,7 @@ hidden?
 **It is a setting, not a gate.** An undecided deployment receives directly and
 works. The relay itself decides it: **Enable relay** in the Server tab's Relay
 section sets `relay`, **Disable relay** sets `direct`, and either can be changed
-at any time. A relay provisioned as part of setup does not decide it on its own.
+at any time. A new relay starts enabled, so its arrival sets `relay` too.
 
 `mailbox_receive_mode()` (`includes/receive_mode.php`) resolves the mode:
 
@@ -190,11 +190,16 @@ rather than blocks — proceeding past it is an explicit act.
 #### Topology-aware prescriptions
 
 Every prescription derives from the deployment's **receive topology**,
-resolved from the `MailboxRelay` row: **colocated** (no relay row — the box is
-the MX), **self-hosted relay** (`mrl_is_hosted = false`), or **hosted fleet
-slot** (`mrl_is_hosted = true`). A relay row's *existence* — enabled or not —
-flips every prescription to relay targets: the checklist walks the user to the
-relay end state, so mid-cutover guidance already names the relay. Topology is
+resolved from the `MailboxRelay` row: **colocated** (no relay row, or one its
+owner disabled — the box is the MX), **self-hosted relay**
+(`mrl_is_hosted = false`), or **hosted fleet slot** (`mrl_is_hosted = true`). A
+relay row flips every prescription to relay targets, a hosted slot not switched
+on yet included: the checklist walks the user to the relay end state, so
+mid-cutover guidance already names the relay. **Disable relay** stores the
+receive mode `direct` beside the flag, and a disabled relay under that mode is
+not in front: every prescription names this server, so the checklist walks the
+mail back here, and enabling the relay turns them round again. A site with no
+mail server of its own stays behind its relay either way. Topology is
 deployment-level; the security level is per-domain.
 
 Under a fronted topology:
@@ -220,12 +225,18 @@ Under a fronted topology:
   this row reports how far the DNS move has come — INFO with the first
   incomplete reason while MX records move, PASS once every hosted domain's MX
   targets the relay (and every ownership proof is published). The one bad
-  state — cutover complete while the relay sits emergency-disabled (mail
-  arriving with no consumer) — is a REQUIRED FAIL. Every evaluation records
+  state — cutover complete while the relay sits disabled (mail
+  arriving with no consumer) — is a REQUIRED FAIL, and the only row a relay
+  disabled to receive directly gets. Every evaluation records
   its verdict in the `mailbox_relay_cutover_complete` setting, which is what
   the outbound doctrine enforcement and the origin-hidden health check read —
   a fronted deployment keeps sending the legacy way until the cutover verdict
-  flips, so nothing breaks mid-move and nothing leaks after it.
+  flips, so nothing breaks mid-move and nothing leaks after it. An evaluation
+  whose lookup did not answer records nothing: the last verdict stands. Once
+  the relay is disabled or deleted, the mail server check and the Relay section
+  say that mail still goes to it for as long as the domains' MX records name it
+  and its name points elsewhere (`mailStillGoesToGoneRelay()`, which asks the
+  DNS again each time while the verdict says so).
 
 Fleet state (slot + ownership proofs) is read live from the fleet service once
 per check run — never cached; if the service is unreachable, the ownership row
@@ -318,7 +329,9 @@ provider, reader, protection level — and no ids, because none of those rows ex
 `ImapFeedProvisioner::provision()`, which is the one path a pulled-in domain, alias,
 grant and feed come into being by; the combined editor edits what it made. A grant that
 carries `account_id` instead is a **reconnect**, and stores the token on the feed that
-already exists.
+already exists. A mailbox asked for at Private that already holds mail, or records of sent
+mail, in the clear is left at Standard, and the operator is told to raise it from its editor,
+where the ceremony seals what is there.
 
 **The address comes from the provider.** Google and Microsoft report which account
 consented (`OAuth2Client::fetchIdentity()`), and that answer is authoritative — it is
@@ -418,7 +431,9 @@ precedence order:
 1. **Webhook provider verdicts.** A provider that received and verified the
    message upstream (Mailgun, SendGrid, SES) returns its SPF/DKIM/DMARC results
    from `handleInbound()` as an `auth` array. The webhook dispatcher threads
-   that into `processEmail()`, and the router records it with
+   that into `processDelivery()`, which routes the message to each address the
+   provider names (SES sends one notification for all of them) with
+   `processEmail()`, and the router records it with
    `iem_auth_source =` the provider key (`mailgun` / `sendgrid` / `ses`).
 2. **Authentication-Results header.** For the self-hosted Postfix path, rspamd
    evaluates SPF/DKIM/DMARC on receipt, as Postfix's milter, and stamps one
@@ -1228,8 +1243,9 @@ a vacation reply still reaches the owner.
 A refused message is never bounced, because a bounce to a forwarder is the same
 loop by another route. The alias path logs it `rejected` with the reason and
 keeps whatever its delivery mode keeps (a `forward_and_store` copy was already
-stored). The filter action reads the retained header block (`iem_raw_headers`)
-when the row keeps no raw, so a lean record is guarded too.
+stored). The filter action reads the message as it arrived, which ingest hands
+it; without that it reads the raw the row keeps, or its retained header block
+(`iem_raw_headers`), so a lean record is guarded too.
 
 The **SRS bounce notification** (`handleSRSBounce`) is not a relay — it is a
 freshly generated delivery-failure message, sent through the normal provider
@@ -1963,10 +1979,18 @@ the card converges history in place: page JS loops the `mailbox/seal_batch`
 API action (bounded batches via `mailbox_protection_seal_batch`, 200 rows per
 pass — sealing needs only the holder's vault PUBLIC key, so any admin session
 drives it), counting the progress row down until the backlog is empty, then
-resolves it into the sealed-count fact. A batch that seals nothing while rows
+resolves it into the sealed-count fact. The backlog is the messages and the
+send attempts recorded while the mailbox was Standard, which name whom each
+message went to (`MailboxSendAttempt::sealExisting()`); the fact counts the
+messages (`sealed_total`). Messages in Trash are part of both: one can be
+restored, and Trash can be kept for good. A batch that seals nothing while rows
 remain (a holder's vault deleted after the raise) stops the loop with a red
 row pointing at the Setup tab; without JS a noscript form runs the same
-batches one page load at a time. A raise on a domain that asked for the sending
+batches one page load at a time. Mail that came in at Standard keeps each
+attachment as a file of its own: once the text is sealed, each is stored again
+sealed and the file in the clear is deleted
+(`InboundEmailMessage::sealPlainAttachments()`); one in the trash is sealed there and
+can still be taken out. A raise on a domain that asked for the sending
 lock, before send protection is on, renders the card as a handoff — the title stays honest
 ("Earlier messages sealed — one step left") and the button continues into the
 protect ceremony. The Setup tab carries a per-domain **Mail sealed at rest**
@@ -1979,8 +2003,19 @@ holder, several holders, or a vault deleted after the raise — is the REQUIRED
 FAIL, naming the mailbox, because that is protection silently degrading.
 Relay-sealed rows awaiting parse (`iem_pending_parse`) count as neither: the
 relay already sealed them to the owner's vault public key, and they open at
-the owner's next unlock. PASS says so when any are in flight. The editor
-resumes the sealing pass on its next visit whenever a backlog exists.
+the owner's next unlock. PASS says so when any are in flight. A sealed message
+whose original copy the pass had to leave unencrypted (out of reach, or perhaps
+cut short), one with an attachment that could not be read, and a message a raise to Fortress could not move, have a WARN of
+their own, with the message numbers. With every message
+sealed and send attempts from before the raise left, the row is a RECOMMENDED
+WARN counting those. The editor
+resumes the sealing pass on its next visit whenever a backlog exists. A
+message the pass could not finish is left alone for an hour, so it does not hold up
+the rest.
+
+The routing log is not sealed, so a mailbox that seals writes lines with the
+envelope sender's address alone and no subject. The raise takes both out of the
+lines written before it (`InboundEmailLog::clearSealedContent()`).
 
 **A lowering converges history back out**
 (specs/mailbox_lowering_unseal.md). Leaving a sealing level lands on the
@@ -1998,7 +2033,11 @@ blobs) drain through `DeferredIngest` first and unseal on a later pass.
 `unsealAndPersistContent()` is recovery-safe: plaintext writes back
 per-file/per-flag and the key wrapping clears last, so an interrupted pass
 always leaves a still-sealed row for the next pass, never a stranded
-ciphertext. Search follows the scope's actual sealed content
+ciphertext. A pass stopped between putting an opened copy (the raw, an
+attachment) in the sealed one's place and saying so leaves an opened copy the
+row calls sealed: it is recognised for what it is, reads with the vault
+open, and the next pass finishes the row; a copy that is neither sealed nor
+the whole message fails and is left as it is. Search follows the scope's actual sealed content
 (`scopeSealedContentActive()`): the sealed FTS index serves a scope only
 while a mailbox in it seals or sealed rows remain — a fully-converged lowered
 mailbox searches plain Postgres FTS with no unlock. The Setup tab carries an
@@ -2597,7 +2636,9 @@ follows the row's existence rather than a flag — `MailboxIndex::enqueueRefold(
 an id whose row is about to go, and the refold pass re-inserts only if the message is
 still there. The queue also carries content that appears *behind* the mark: a
 pending-parse row folds as a no-op (its content fields do not exist yet) and
-`parsePendingMessage()` enqueues its refold when the fields land. Processed refolds
+`parsePendingMessage()` enqueues its refold when the fields land; and a mailbox a person
+is newly given access to holds mail older than their mark, so saving the grant enqueues
+all of it (`MailboxIndex::enqueueMailbox()`). Processed refolds
 leave the queue only after a persist has carried them (or when no blob exists), so a
 restore of an older blob can never revive a stale entry.
 
@@ -2899,7 +2940,9 @@ Mail sealed at the relay that arrived while the owner was logged out is stored u
 so the backlog drains wherever the owner is on the site with their vault open —
 not only when they open the mailbox. It parses newest first, so the most recent
 mail becomes readable first, and because the AI jobs skip unparsed mail and also
-take the newest first, the two never work against each other.
+take the newest first, the two never work against each other. A message whose parse
+failed comes after those not tried yet, so mail that cannot be parsed never fills a
+pass while other mail waits.
 
 The mailbox list never parses. One parse includes the spam scan, which can wait
 seconds on the scanner's network lookups, so a list that parsed first would hold
@@ -2952,11 +2995,18 @@ compromised (even root) box does not control.
 - **SRS envelope on the forwarding subdomain.** Alias forwarding runs while
   logged out, so its SRS envelope leaves from `ied_forwarding_subdomain` —
   strictly per-domain, always a subdomain of the protected domain (e.g.
-  `fwd.<domain>`), set on the Protect page. Its SPF authorizes the box and its
-  MX points back at the box (Postfix accepts it via the pgsql domain map), so
+  `fwd.<domain>`), set on the Protect page. Its SPF authorizes whatever sends
+  the forwarded message with that envelope (below) and its MX points back at the
+  box, or at the relay in front of it (Postfix accepts it via the pgsql domain map), so
   forwarded mail passes SPF and delivery-failure notices (DSNs to the SRS
   envelope) route back to the router. The forwarded message's `From:` is the
   original sender's own domain, so forwarding never needs the user's identity.
+  Who sends decides the SPF (`InboundEmailSetupCheck::forwardingSpfPlan()`). Where
+  the box is the mail server it is the box, plus the forwarding provider's terms.
+  Behind a relay, or in a site container, it is the email service alone, because a
+  relay sends nothing: an SMTP service is named by its own terms; Mailgun and
+  Amazon SES send with a return address of their own, so the subdomain needs no
+  SPF record; a service whose addresses are not known here gets a note and no record.
   The SRS bounce notification sends from the platform's default identity — the
   one the ambient provider is verified for — so the notice itself is
   deliverable.
@@ -2974,8 +3024,8 @@ Inbound verification is unaffected.
 **Setup verification inverts for a protected domain.** The Setup tab checks that
 SPF *excludes* the box, DMARC is strict, the published DKIM record matches the
 sealed key's public half (`ied_dkim_public_dns`, cleartext so it verifies while
-locked), the forwarding subdomain's SPF authorizes the box and its MX resolves to
-the box, and the domain is not relay-provider-verified. These are REQUIRED, so
+locked), the forwarding subdomain's SPF authorizes whatever sends its mail and its
+MX resolves to the box or its relay, and the domain is not relay-provider-verified. These are REQUIRED, so
 `InboundEmailHealth` gates on them and activation blocks until the whole shape —
 forwarding subdomain included — is published. One assembly
 (`InboundEmailSetupCheck::protectedShapeResults()`) feeds both the Setup tab and
@@ -3098,8 +3148,8 @@ difference. Where the helper is not installed, the switch-off message names the
 
 **Every box with a mail server has the add helper.** The mail installer
 (`install_email.sh`) runs `provision_relay_main.sh --dkim-add-only`, which
-installs `joinery-dkim-add` alone; a box that fronts a relay has it with the
-other two helpers. The web user holds no sudo rule for any of them. The helper
+installs `joinery-dkim-add` alone; a site with a relay, or whose own listener is
+recorded as decommissioned, gets it with the other two helpers (`relay_helper_set`). The web user holds no sudo rule for any of them. The helper
 only adds: a key already there is kept, so the
 site can neither remove nor replace one through it. Its callers are the
 switch-off above, the DKIM row's **Make a signing key**, and
@@ -3402,9 +3452,11 @@ per-account advisory fetch lock inside `ImapIngestor::poll()` keeps a click
 and the scheduled poller off the same account at once.
 
 **A click is answered in bounded time.** A browser, and the proxy in front of
-it, waits only so long for a request, so the IMAP lane hands every account one
-absolute deadline, `ImapFetch::INTERACTIVE_BUDGET_SECONDS` after the click.
-A cycle stops between folders and between messages once it passes — nothing
+it, waits only so long for a request, so both lanes work to one absolute
+deadline, `ImapFetch::INTERACTIVE_BUDGET_SECONDS` after the click. The relay pull
+stops between entries once it passes, and what it did not reach stays on the relay
+for the scheduled pass. The IMAP lane hands the deadline to every account: a cycle
+stops between folders and between messages once it passes — nothing
 already started is cut — with the folder cursor held below the first message
 not walked, so nothing is skipped, only left. An account the deadline stopped,
 or one the lane never reached, is left **due** (`ImapFetch::leaveDue` clears its
@@ -3511,11 +3563,11 @@ the tenant with what its spool still holds. Removing a tenant that is not
 registered answers ok: the removal is already done. An empty
 `tenant-set-domains` list leaves the tenant allowed nothing.
 
-The main box's half is `provisioning/provision_relay_main.sh` (root, once per
-deployment): it installs three narrow root helpers, which the site asks for through its root request queue —
+The main box's half is `provisioning/provision_relay_main.sh`, which the mail
+installer runs on every pass (each deploy, once a day, and Run mail setup again): it installs three narrow root helpers, which the site asks for through its root request queue —
 `joinery-mail-listener`, the guarded local-listener switch,
 `joinery-dkim-remove` and `joinery-dkim-add`. With `--dkim-add-only` it installs
-the last alone, which is what a box fronting no relay gets from the mail installer. Nothing about a relay lives on the main box's disk: the
+the last alone, which is what a site with no relay gets. Nothing about a relay lives on the main box's disk: the
 relay client identity and the relay's pin are rows in the database.
 
 The **Server tab's Relay section** is the dashboard. It shows the relay's
@@ -3772,7 +3824,8 @@ again at drain time (re-asked live, because a tenant can have been added since t
 relay last spoke). Anything short of a confirmed count of one answers `false`,
 including an unreadable tenant registry. A relay too old to answer reports
 `null`, which is not consent: the upgrade proceeds only with an explicit
-acknowledgement that the relay serves this site alone. Without the guard, one
+acknowledgement that the relay serves this site alone, which the confirmation
+asks for whether the platform or the owner re-images the server. Without the guard, one
 tenant clicking Update would destroy every other tenant's mail, registry entries
 and allowlists — the drain empties only the asking tenant's spool.
 
@@ -3871,17 +3924,22 @@ only when it is actually possible: once every guardrail passes, an amber
 local mail software unnecessary and a security risk — plus the button); while
 any guardrail fails, nothing renders at all (the Setup rows already walk the
 missing pieces), and the server-side re-check on POST remains the
-enforcement. The button runs `/usr/local/sbin/joinery-mail-listener off` — a
-narrow root helper installed by `provision_relay_main.sh` — which stops and
-disables Postfix and
-closes 25/tcp at the firewall. After an uninstall the block goes quiet while a
+enforcement. The button runs `/usr/local/sbin/joinery-mail-listener off`, a
+narrow root helper installed by `provision_relay_main.sh`, which stops and
+disables Postfix and closes 25/tcp at the firewall. Where the helper is not on
+the server yet, the block says the server has to be set up first and its button
+is **Run mail setup again**. After an uninstall the block goes quiet while a
 relay is still receiving mail — reinstalling would reopen attack surface no
 mail would use — and returns only once no enabled relay remains, as an amber
 warning that this server has no way left to receive mail plus **Reinstall
 local mail** (`on`, the always-safe inverse; it has no guardrails of its own).
-The one exception is a setting/reality mismatch: if port 25 answers while the
-record says uninstalled, the red block appears regardless of the relay and
-re-offers the uninstall. The guardrails: an enabled relay exists, DNS has fully cut over
+The one exception is a setting/reality mismatch: if port 25 answers or
+Postfix runs while the record says uninstalled, a red block appears regardless of the relay. With a
+relay enabled it offers both **Uninstall local mail** and **Reinstall local
+mail**, which records that local mail is here to stay; with none it offers only
+the reinstall, because the uninstall would be refused. The failing
+`host.postfix` and `host.port25` rows name the same buttons.
+The guardrails: an enabled relay exists, DNS has fully cut over
 (`InboundEmailSetupCheck::relayCutoverState()`, the same evaluation behind the
 cutover-completion row), the spool pull is healthy
 (`checkRelaySpoolDraining`), and outbound does not lean on the local Postfix
@@ -3891,7 +3949,8 @@ inferred**: the `mailbox_local_listener` setting (`active` |
 `host.port25` / `host.postfix` / `host.checker` setup rows and
 `InboundEmailHealth::checkInboundMailServer()` compare it with reality — under
 `decommissioned`, an answering port 25 is the failure, and silence is the
-healthy state. Root runs the helper on the deployment's own box when the site
+healthy state while a relay is enabled; with none, `host.port25` fails and says
+that no mail can arrive. Root runs the helper on the deployment's own box when the site
 asks for it through its root request queue; the request's id is kept from the
 moment it is queued (`mailbox_listener_request`), and if the page never hears
 the answer its outcome is recorded when it comes (`mailbox_listener_settle()`),
@@ -4881,11 +4940,12 @@ mailboxes the member holds a grant for, plus the one named in `?mailbox=` when t
 it (an all-access reader arriving from that mailbox's pane manages their own contacts for it,
 as the pane shows). It offers **Add a contact** (name and email, `mailbox/contacts_import`
 with `name`), **Import** (.vcf / .csv), **Download vCard** and **Download CSV**
-(`mailbox/contacts_export`, beside the list's heading), and the list, sorted by name, each row with a pencil
+(`mailbox/contacts_export`, beside the list's heading), and the list, sorted by name and
+shown 200 to a page under a heading that counts them all, each row with a pencil
 that opens an edit dialog: **Save** (`mailbox/contact_save`) and **Delete**
-(`mailbox/contact_delete`, after a confirm). `?edit=ID` opens that contact's dialog on
-arrival, which is what the pane's pencil beside a contact links to. Every change reloads the
-page, so the list is always what is stored.
+(`mailbox/contact_delete`, after a confirm). `?edit=ID` shows the page of the list that
+contact is on and opens its dialog on arrival, which is what the pane's pencil beside a
+contact links to. Every change reloads the page, so the list is always what is stored.
 
 A changed name keeps the row, re-sealed under its own DEK when sealed. A changed address is a
 new blind-index entry on the same mailbox, so `MailboxContacts::updateContact()` stores it
@@ -4960,14 +5020,22 @@ What a line can be, and where it comes from:
 **Send attempts.** Every send the reader makes writes one `MailboxSendAttempt`
 row (`compose`), whether the carrier took the message or refused it; every
 forward the router relays for a message that has a stored copy writes one
-(`forward`). The row records the transport and its label, the outcome (`sent`,
-`failed`, `partial`), the carrier's error text, its receipt, the recipients,
-and — asked later — the delivery status. On a Private mailbox the
-recipients and the error seal to the owner's vault with the rest of the mail;
-a sealing mailbox with nobody to seal to records the attempt without them.
-The long plain facts — Message-ID, From, transport label, receipt, the Direct
-list — are written onto the row after it is inserted and sealed, the order
+(`forward`). The row records the transport and its label, the outcome (`sent`
+when every recipient was taken, by the carrier, Joinery Direct or both;
+`failed`; `partial` when some were and others refused or failed), the
+carrier's error text, its receipt, the recipients, and — asked later — the
+delivery status. On a Private mailbox the
+recipients, the error, the Direct list and the carrier's delivery events seal
+to the owner's vault with the rest of the mail; a sealing mailbox with nobody
+to seal to records the attempt without them. Attempts recorded while the
+mailbox was Standard are sealed by its raise: to Private by the seal pass, to
+Fortress by the raise's deferred work, with the messages.
+The long plain facts — Message-ID, From, transport label, receipt — are
+written onto the row after it is inserted and sealed, the order
 `SealedEgressGuard` accepts from a send that has opened sealed mail.
+Where Joinery Direct delivered to some recipients and the carrier then failed
+for the rest, the attempt is `partial` and the sender is told by name who has the
+message and who does not, so sending again does not reach anyone twice.
 Writing the record never fails or delays a send: both writers run after the
 transport has answered and swallow their own errors. An attempt on a message
 that was never stored (a pure-forward alias) is not written — no timeline could
@@ -4988,11 +5056,18 @@ the answer is cached on the attempt (`mst_delivery_status`, `mst_delivery_detail
 `mst_delivery_checked_time`). A status still in motion (`unknown`, `accepted`,
 `deferred`) is re-asked at most every two minutes; `delivered` and `failed` are
 settled and re-asked only by the panel's **Check again** button. A carrier that
-cannot be reached leaves the cache standing and says so.
+cannot be reached leaves the cache standing and says so, and one that no longer
+keeps a message's events takes back nothing it said before.
+
+On a Private mailbox an answer that arrives while the window is closed is
+cached bare: when and what happened, without the recipient or the receiving
+server's words (`MailboxSendAttempt::cacheDelivery()`). The next look with the
+window open asks the carrier again and seals the full answer.
 
 Reading the timeline needs exactly the grant reading the message needs; a
 NULL-alias message stays superadmin-only. A closed vault window drops the
-header hops and the sealed attempt fields, returns `locked: true` beside the
+header hops and the sealed attempt fields (who a message went to, over
+Joinery Direct or through the carrier, and what was said about them), returns `locked: true` beside the
 rest, and the panel offers the one-tap unlock.
 
 ## API Surface
@@ -5442,7 +5517,10 @@ its Trash rail entry.
 mutation carries is what keeps discarded mail out of the read/star/archive/spam/label
 paths, so it is not a parameter those methods can be handed. Restore needs no
 bookkeeping: trashing never touched read, star, archive, spam verdict or label
-membership, so the message returns exactly as it left.
+membership, so the message returns exactly as it left. Beside these, raising a mailbox's
+protection seals what is in its Trash, so a restored message is sealed already. Lowering
+opens live messages only: a sealed one stays sealed in Trash, and is opened after it is
+restored.
 
 **A purge reclaims everything or it is not a purge.** Both the reader's *Delete forever*
 and the scheduled task go row by row through `InboundEmailMessage::permanent_delete()`,
@@ -6148,7 +6226,9 @@ used (`ImapIngestor::locate()`): its UIDVALIDITY must match and its UID must sti
 answer; otherwise the message is found by Message-ID in the same folder, then in the
 feed's other tracked folders, and the locator follows it. A message the source no
 longer holds anywhere is kept and marked `iem_source_gone_time`; the reader says so
-above its attachments instead of failing on each click. The manifest +
+above its attachments instead of failing on each click. When a folder could not be
+searched, nothing is marked: the row forgets the UID that no longer answers, and the
+next sight of the message gives it its place. The manifest +
 endpoint + reader list are **transport-agnostic**: the download dispatches on where
 the bytes live — a `File` for push mail, an IMAP fetch for `remote` mail, a raw
 section for a legacy/fallback row (see **Attachment & message storage**) — through the
@@ -6230,9 +6310,9 @@ Standard state (read, star, spam, archive, deletion) is a column on the message;
 feed's Junk folder (a `COPY` on Gmail, which treats a copy into Spam as reporting it)
 and **Not spam** `MOVE`s it from Junk to INBOX; the Junk folder need not be tracked.
 A correction is unsent while `iem_spam_corrected_time` is later than
-`iem_spam_synced_time`, and `ImapSyncer::pushSpam()` catches the second up to the first
-once the move lands (or at once, when the message already sits where its verdict
-says). Until then the source's folders do not override it: a Junk or INBOX arrival
+`iem_spam_synced_time`, and `ImapSyncer::pushSpam()` sets the second to the time of the
+correction it sent once the move lands (or at once, when the message already sits where
+its verdict says), so one made meanwhile is still unsent. Until then the source's folders do not override it: a Junk or INBOX arrival
 changes the verdict only on a row with no unsent correction. On a Read-only feed a
 correction stays local and is never sent.
 
@@ -6272,8 +6352,9 @@ as the folder's `STATUS MESSAGES`, so a short or failed answer removes nothing. 
 push the server keeps refusing (its folder deleted at the source) backs off —
 doubling from a minute to a day (`iem_push_retry_after`) — instead of holding the
 head of the queue. With QRESYNC, a message that vanishes from INBOX or another
-non-label folder is looked for in the feed's other tracked folders and followed, or
-kept and marked gone from the source (`iem_source_gone_time`).
+non-label folder is looked for in the feed's other tracked folders and followed, or,
+when all of them could be searched and none holds it, kept and marked gone from the
+source (`iem_source_gone_time`).
 
 **Changing labels from the reader.** The open-thread toolbar has a **Move to** (folder
 icon, exclusive feeds) / **Labels** (tag icon, non-exclusive feeds, e.g. Gmail) control:
@@ -6476,7 +6557,14 @@ tar is sequential-access only and is expanded whole. Working areas are removed w
 run finishes.
 
 A container inside a container is **reported, not followed** — that way lies a zip
-bomb, and no real export tool produces one.
+bomb, and no real export tool produces one. Files that are not messages are counted,
+and the first five are named, in the run's note, so nothing is left out unsaid.
+
+A maildir is read whole: `cur` and `new`, each message filed under the folder that
+holds them (`.Sent/cur/…` is Sent). A message no mail program has shown yet has no
+flags in its name, so in those two folders, and for any file without an extension, how
+the file opens decides: a header line or a `From ` line is a message, and the server's
+own index files (`dovecot-uidlist`, `maildirfolder`) are not.
 
 Provider conventions are read where present and cost nothing where absent: Proton's
 `<id>.metadata.json` sidecars, Gmail's `X-Gmail-Labels` header (where read state is

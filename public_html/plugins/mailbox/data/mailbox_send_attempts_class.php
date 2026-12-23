@@ -18,19 +18,32 @@
  * timeline last asked (A4), never a value the send itself writes: a send knows
  * acceptance, not arrival.
  *
- * On a Private mailbox the recipient list and the carrier's error
- * text can name correspondents, so they seal to the mailbox owner's vault like
- * the message's own content. Message-ID, transport, outcome and timing carry no
- * content and stay plain. Sealing needs only the owner's public key, so a row
- * seals from any process; a sealing mailbox whose owner has no vault gets a row
- * WITHOUT those two fields rather than a plaintext one (see record()).
+ * On a Private mailbox the recipient list, the carrier's error text, the Direct
+ * list and the carrier's delivery events can name correspondents, so they seal
+ * to the mailbox owner's vault like the message's own content. Message-ID,
+ * transport, outcome and timing carry no content and stay plain. Sealing needs
+ * only the owner's public key, so a row seals from any process; a sealing
+ * mailbox whose owner has no vault gets a row WITHOUT those fields rather than
+ * a plaintext one (see record()).
  *
- * The Message-ID, the From address, the transport label, the carrier's receipt
- * and the Direct list are written onto the row after it exists (record()): a
- * reply or forward has opened the sealed original, and SealedEgressGuard refuses
- * a long plain string on an INSERT but accepts it on a row sealed to the same
- * owner.
+ * An attempt recorded while the mailbox was Standard holds those fields in the
+ * clear. Raising the mailbox seals them with its messages (sealExisting(),
+ * driven by MailboxSealConvergence and MailboxFortressRaise).
  *
+ * The delivery events arrive later, and adding to a sealed row takes its key,
+ * which only an open window gives. With the window closed they are kept bare:
+ * when, and what happened, without who or the receiving server's words
+ * (cacheDelivery()). The timeline asks the carrier again once the window opens.
+ *
+ * The Message-ID, the From address, the transport label and the carrier's
+ * receipt are written onto the row after it exists (record()): a reply or
+ * forward has opened the sealed original, and SealedEgressGuard refuses a long
+ * plain string on an INSERT but accepts it on a row sealed to the same owner.
+ *
+ * @version 1.5 - a sealing mailbox whose owner has no vault records an attempt without the names, as one with no owner does
+ * @version 1.4 - an attempt recorded before its mailbox sealed is sealed with the mailbox's mail (unsealedSql(),
+ *   sealExisting()); partial means some recipients were refused or failed
+ * @version 1.3 - the Direct list and the carrier's delivery events seal with the recipients
  * @version 1.2 - a filter that carries a value binds it (SqlCondition); no value is joined into a condition
  * @version 1.1 - record() writes the long plain facts after the row is sealed, so a
  *   reply on a Private mailbox records its attempt instead of being refused
@@ -50,20 +63,23 @@ class MailboxSendAttempt extends SystemBase {
 	const KIND_COMPOSE = 'compose';
 	const KIND_FORWARD = 'forward';
 
-	const OUTCOME_SENT    = 'sent';     // the carrier took it for every recipient
+	const OUTCOME_SENT    = 'sent';     // taken for every recipient, by the carrier, Joinery Direct or both
 	const OUTCOME_FAILED  = 'failed';   // the carrier took it for none
-	const OUTCOME_PARTIAL = 'partial';  // some recipients (Direct delivered some, the carrier failed some)
+	const OUTCOME_PARTIAL = 'partial';  // taken for some recipients; the others were refused or failed
 
 	const SENT_COPY_PROVIDER      = 'provider';       // the account's SMTP filed the Sent copy itself
 	const SENT_COPY_APPENDED      = 'appended';       // we APPENDed it to the account's Sent folder
 	const SENT_COPY_APPEND_FAILED = 'append_failed';
 	const SENT_COPY_NOT_APPLICABLE = 'not_applicable'; // hosted alias / forward: there is no remote Sent
 
-	public static $sealed_fields = array('mst_recipients', 'mst_error');
+	public static $sealed_fields = array('mst_recipients', 'mst_error', 'mst_direct_delivered', 'mst_delivery_detail');
 
 	/** Plain columns that can run long, written onto the row once it exists (record()). */
 	const WRITTEN_AFTER_INSERT = array('mst_message_id_header', 'mst_from_address', 'mst_transport_label',
-		'mst_receipt', 'mst_direct_delivered');
+		'mst_receipt');
+
+	/** The key a bare list of delivery events sits under in mst_delivery_detail (bareEvents()). */
+	const BARE_EVENTS = 'bare';
 
 	protected static $foreign_key_actions = array(
 		// A mailbox going away takes its send history with it.
@@ -100,10 +116,13 @@ class MailboxSendAttempt extends SystemBase {
 		// JSON {id, response}: what the carrier said on acceptance (A3).
 		'mst_receipt'                 => array('type'=>'text'),
 		// JSON [addresses] Joinery Direct delivered before any carrier was involved.
+		// Sealed on a protected mailbox.
 		'mst_direct_delivered'        => array('type'=>'text'),
 		'mst_sent_copy_filed'         => array('type'=>'varchar(20)'),
 		// What the carrier said when last asked (A4) — a cache, see the class comment.
 		'mst_delivery_status'         => array('type'=>'varchar(12)', 'is_nullable'=>false, 'default'=>'unknown'),
+		// JSON [{time, event, recipient, detail}], sealed on a protected mailbox, or
+		// {"bare": [{time, event}]} where it could not be (cacheDelivery()).
 		'mst_delivery_detail'         => array('type'=>'text'),
 		'mst_delivery_checked_time'   => array('type'=>'timestamp(6)'),
 		// Sealing metadata (SystemBase conventions): the flag, the wrapped DEK, the
@@ -130,6 +149,11 @@ class MailboxSendAttempt extends SystemBase {
 		return $alias->key ? (bool)$alias->seals_content() : false;
 	}
 
+	/** A bare list of delivery events names nobody, so it is stored and read as it is. */
+	protected static function sealedFieldIsActive(string $field, array $row): bool {
+		return $field !== 'mst_delivery_detail' || !self::isBareEvents($row[$field] ?? null);
+	}
+
 	/**
 	 * Whose vault: the owner recorded at seal time; for a row being sealed for
 	 * the first time, the mailbox's seal owner — never the person who pressed
@@ -154,10 +178,10 @@ class MailboxSendAttempt extends SystemBase {
 	 * returns null, because the record must never cost the message it describes.
 	 *
 	 * $fields are column => value with the mst_ prefix; arrays are JSON-encoded.
-	 * On a sealing mailbox whose owner has no vault, the two content fields are
+	 * On a sealing mailbox whose owner has no vault, the content fields are
 	 * dropped rather than written in the clear.
 	 *
-	 * The row is inserted with its short facts and its sealed pair, then given
+	 * The row is inserted with its short facts and its sealed fields, then given
 	 * WRITTEN_AFTER_INSERT — the order SealedEgressGuard accepts from a process
 	 * that has opened sealed mail. Should that second write be refused, the row
 	 * still records that the attempt happened.
@@ -170,8 +194,13 @@ class MailboxSendAttempt extends SystemBase {
 			// not the words. (The send itself already refused on this condition
 			// where it stores content; this is the failed-send path, which has
 			// nothing else to refuse.)
-			$drop = self::shouldSeal($fields) && self::sealedOwnerUserIdFor($fields) === null
-				? self::$sealed_fields : array();
+			$drop = array();
+			if (self::shouldSeal($fields)) {
+				$owner_id = self::sealedOwnerUserIdFor($fields);
+				if ($owner_id === null || UserEncryptionVault::loadForUser($owner_id) === null) {
+					$drop = self::$sealed_fields;
+				}
+			}
 
 			$row = new MailboxSendAttempt(NULL);
 			$after = array();
@@ -206,15 +235,135 @@ class MailboxSendAttempt extends SystemBase {
 	}
 
 	/**
-	 * Store what the carrier said when asked about delivery (A4). A targeted
-	 * update: the cache columns are plain, so this never touches sealed content.
+	 * Store what the carrier said when asked about delivery (A4). $events null
+	 * leaves the recorded ones as they are.
+	 *
+	 * The events name people, so a sealed row takes them sealed, under the key it
+	 * already has. Where that key cannot be opened (the window is closed), or the
+	 * mailbox seals and the row could not, they are stored bare. Events already
+	 * sealed are not given up for a bare list that adds up to the same status.
+	 *
+	 * Targeted updates, as the person reading the timeline need not be the one
+	 * the row belongs to.
 	 */
 	public static function cacheDelivery(int $id, string $status, ?array $events): void {
+		$sets = 'mst_delivery_status = ?, mst_delivery_checked_time = now()';
+		$params = array($status);
+		if ($events !== null) {
+			$row = new MailboxSendAttempt($id, TRUE);
+			$sealed = $row->rowIsSealedInDb();
+			$json = $events ? json_encode($events, JSON_UNESCAPED_UNICODE) : null;
+			$dek = $sealed ? $row->openRowDek() : null;
+			if ($dek !== null) {
+				self::sealColumns($id, null, array('mst_delivery_detail' => $json), $dek);
+			} elseif (!$sealed || !$row->holds('mst_delivery_detail') || $row->hasBareEvents()
+					|| (string)$row->get('mst_delivery_status') !== $status) {
+				$sets .= ', mst_delivery_detail = ?';
+				$params[] = ($sealed || self::shouldSeal(get_object_vars($row->data))) ? self::bareEvents($events) : $json;
+			}
+		}
+		$params[] = $id;
 		$db = DbConnector::get_instance()->get_db_link();
-		$stmt = $db->prepare('UPDATE mst_mailbox_send_attempts
-			SET mst_delivery_status = ?, mst_delivery_detail = ?, mst_delivery_checked_time = now()
-			WHERE mst_mailbox_send_attempt_id = ?');
-		$stmt->execute(array($status, $events === null ? null : json_encode($events, JSON_UNESCAPED_UNICODE), $id));
+		$stmt = $db->prepare('UPDATE mst_mailbox_send_attempts SET ' . $sets . ' WHERE mst_mailbox_send_attempt_id = ?');
+		$stmt->execute($params);
+	}
+
+	/**
+	 * SQL: an attempt that names people in the clear: a sealed field with
+	 * something in it on a row that is not sealed. Bare events name nobody.
+	 * Right for an attempt of a Standard mailbox; on one that seals, work for
+	 * sealExisting().
+	 */
+	public static function unsealedSql(string $tbl): string {
+		$held = array();
+		foreach (self::$sealed_fields as $field) {
+			$held[] = "COALESCE({$tbl}.{$field}, '') <> ''"
+				. ($field === 'mst_delivery_detail' ? " AND {$tbl}.{$field} NOT LIKE '{\"" . self::BARE_EVENTS . "\":%'" : '');
+		}
+		return "({$tbl}.mst_content_sealed = false AND ((" . implode(') OR (', $held) . ')))';
+	}
+
+	/**
+	 * Seal one attempt recorded before its mailbox sealed to $vault: every
+	 * field that names people, in one write. The row is held and asked again
+	 * first, so two passes cannot seal it twice. False when it owed nothing. A
+	 * failure throws and leaves the row as it was.
+	 */
+	public static function sealExisting(int $id, UserEncryptionVault $vault): bool {
+		$db = DbConnector::get_instance()->get_db_link();
+		$db->beginTransaction();
+		try {
+			$stmt = $db->prepare('SELECT * FROM mst_mailbox_send_attempts t WHERE t.mst_mailbox_send_attempt_id = ? AND '
+				. self::unsealedSql('t') . ' FOR UPDATE');
+			$stmt->execute(array($id));
+			$row = $stmt->fetch(PDO::FETCH_ASSOC);
+			if (!$row) {
+				$db->rollBack();
+				return false;
+			}
+			$values = array();
+			foreach (self::$sealed_fields as $field) {
+				if ((string)($row[$field] ?? '') !== '' && self::sealedFieldIsActive($field, $row)) {
+					$values[$field] = $row[$field];
+				}
+			}
+			self::sealColumns($id, $vault, $values);
+			$db->commit();
+		} catch (\Throwable $e) {
+			if ($db->inTransaction()) {
+				$db->rollBack();
+			}
+			throw $e;
+		}
+		return true;
+	}
+
+	/** This sealed row's key, or null while its owner's window is closed. */
+	private function openRowDek(): ?string {
+		$owner_id = self::sealedOwnerUserIdFor(get_object_vars($this->data));
+		if ($owner_id === null) {
+			return null;
+		}
+		try {
+			return $this->existingRowDek($owner_id);
+		} catch (VaultLockedException $e) {
+			return null;
+		} catch (\Throwable $e) {
+			error_log('MailboxSendAttempt: the key of attempt ' . intval($this->key) . ' could not be opened: ' . $e->getMessage());
+			return null;
+		}
+	}
+
+	/** Delivery events as they may stand in the clear on a sealing mailbox: when, and what happened. */
+	public static function bareEvents(array $events): ?string {
+		$bare = array();
+		foreach ($events as $event) {
+			$bare[] = array('time' => (string)($event['time'] ?? ''), 'event' => (string)($event['event'] ?? ''));
+		}
+		return $bare ? json_encode(array(self::BARE_EVENTS => $bare)) : null;
+	}
+
+	private static function isBareEvents($stored): bool {
+		return is_string($stored) && strpos($stored, '{"' . self::BARE_EVENTS . '":') === 0;
+	}
+
+	/** Were this row's delivery events stored without who and why? */
+	public function hasBareEvents(): bool {
+		return self::isBareEvents($this->data->mst_delivery_detail ?? null);
+	}
+
+	/** Does a column hold anything? Answers for a sealed one with the window closed too. */
+	public function holds(string $col): bool {
+		return (string)($this->data->$col ?? '') !== '';
+	}
+
+	/**
+	 * What the carrier said when last asked, oldest first: each {time, event},
+	 * with {recipient, detail} unless they are bare.
+	 */
+	public function deliveryEvents(): array {
+		$stored = $this->json('mst_delivery_detail');
+		return $this->hasBareEvents() ? (array)($stored[self::BARE_EVENTS] ?? array()) : $stored;
 	}
 
 	/** Decode a JSON column, [] when empty or malformed. */

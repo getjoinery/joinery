@@ -52,6 +52,7 @@ if(Activation::CheckForActiveCode($user->key, Activation::EMAIL_CHANGE)) {
 }
 $formwriter->textinput('usr_email_new', 'Email', [
 	'value' => $user->get('usr_email'),
+	'maxlength' => 64,
 	'helptext' => 'Leave blank for an account that signs in with a username and has no email.',
 ]);
 $formwriter->textinput('usr_username', 'Username', [
@@ -59,7 +60,7 @@ $formwriter->textinput('usr_username', 'Username', [
 	'helptext' => 'Optional. Signs in wherever an email does. 3 to 32 letters, digits, dots, dashes or underscores. An account needs an email, a username, or both.',
 ]);
 
-$optionvals = Address::get_timezone_drop_array();
+$optionvals = Address::get_timezone_drop_array($user->get('usr_timezone'));
 $formwriter->dropinput('usr_timezone', 'Time Zone', [
 	'options' => $optionvals,
 	'validation' => ['required' => true]

@@ -49,9 +49,9 @@
  *                   an approval page, site_copy.md B44), copy_take_vouch,
  *                   copy_stage, copy_restore, and both censuses, which must
  *                   match exactly. Then `ready`.
- *   move_address()  the owner's press, with the token again: the proxied
- *                   records move to the copy, and the copy's own answer
- *                   through the proxy proves it; unproven, they move back.
+ *   move_address()  the owner's press, with the token: the proxied records
+ *                   move to the copy, and the copy's own answer through the
+ *                   proxy proves it (a local step); unproven, they move back.
  *                   Then (starting) take_node_id, which the management node
  *                   answers with the row swap, and site_quiet off on the node
  *                   that is now the copy's machine. Then `switched`.
@@ -67,9 +67,9 @@
  * The address moves one of three ways (switch_methods()):
  *
  *   proxied_origin  the proxy in front of the site forwards to the copy (WP7a,
- *                   above). Nothing here holds a DNS credential: each press
- *                   builds the driver from what the owner typed, and it is gone
- *                   when the request ends.
+ *                   above). The token typed at the first press is held,
+ *                   sealed, in the copy's record until the switch-over ends
+ *                   (SiteCopy::hold_dns_credential()).
  *   ip_swap         the two servers swap their public IPv4 addresses at Linode
  *                   (WP12): the source powered off, the swap, the copy
  *                   restarted on its new address, the copy's look path asked at
@@ -98,6 +98,12 @@
  * that keeps advancing the copy until it waits on an agent job or stops, so a
  * machine's reboot is followed in seconds rather than at the next task tick.
  *
+ * @version 1.52 - a backup of the site that did not start because its server was busy with another backup or a
+ *                 verification is asked for again, for as long as a backup may take, instead of stopping the run
+ * @version 1.51 - a move through the proxy is proven by the probe step, as an IP swap is, for up to its five minutes
+ *                 and outside the owner's press
+ * @version 1.50 - a step is named in plain words where a run stops (STEP_NAMES, the Copy tab's own), and one its
+ *                server never took up says so
  * @version 1.49 - the release a copy installs is the one the source's agent reports at every check-in; the site is no longer asked
  * @version 1.48 - discarding a copy waits for the step in progress with no database time limit
  * @version 1.47 - the room for a copy is the data root's where the server has one (copy_room), and a new server's plan allows for what its root disk keeps
@@ -267,6 +273,54 @@ class SiteCopyRunner {
 	/** How old the source's newest backup may be when a run starts. */
 	const BACKUP_MAX_AGE_HOURS = 24;
 
+	/** Each step in plain words, by OP[:ARG]/WHERE: the Copy tab's list, and why a run stopped. */
+	const STEP_NAMES = array(
+		'host_report/copy'   => 'Check the new server has room',
+		'backup_run:run/source' => 'Back up this site',
+		'site_certificate_stage:stage/site_host' => 'Its host hands the site its certificate',
+		'copy_export/source' => 'Export from this site (its owner approves)',
+		'site_certificate_stage:clear/site_host' => 'Its host takes the certificate back',
+		'copy_import/copy'   => 'Hand the export to the copy',
+		'copy_stage/copy'    => 'Download the backup onto the copy',
+		'copy_restore/copy'  => 'Restore it on the copy',
+		'site_census/source' => 'Count this site',
+		'site_census/copy'   => 'Count the copy',
+		'site_quiet:on/source'  => 'Freeze the site',
+		'backup_run/source'     => 'The final backup of this site',
+		'copy_vouch/source'     => 'This site vouches for that backup',
+		'copy_take_vouch/copy'  => 'The copy takes the vouch',
+		'take_node_id/copy'     => 'The copy takes this site\'s node id',
+		'site_quiet:off/source' => 'Let the site run',
+		'go_back/source'        => 'Swap the node records back',
+		'copy_look/copy'        => 'Ask the copy for its look link',
+		'copy_take_key/copy'    => 'Open the backup with the recovery key',
+		'power_off:source/source'  => 'Power this site\'s server off',
+		'power_on:source/source'   => 'Power this site\'s server on',
+		'power_off:copy/source'    => 'Power the copy\'s server off',
+		'power_on:copy/source'     => 'Power the copy\'s server on',
+		'ip_swap:over/source'      => 'Swap the IP addresses at the provider',
+		'ip_swap:back/source'      => 'Swap the IP addresses back',
+		'power_cycle:copy/copy'    => 'Restart the copy\'s server on the address it holds',
+		'probe/copy'               => 'Ask for the copy\'s look link at the site\'s name',
+		'provision_certificate/source' => 'Issue the site\'s certificate on the new server',
+		'hold_container:stop/host'     => 'Stop the old container on its host, and keep it stopped',
+		'site_quiet_host:on/source_host'   => 'Freeze the site from outside: its host keeps it off the network',
+		'site_quiet_host:off/source_host'  => 'Let the site back on the network: its host lifts the freeze',
+		'site_quiet_host:off/copy_host'    => 'Let the copy on the network: its host lifts its quiet',
+		'site_quiet:on/copy'               => 'The old server goes quiet again',
+		'site_quiet:forward/copy'          => 'The old server forwards visitors still sent to it to the copy',
+		'site_quiet_host:forward/source_host' => 'The old container\'s host lets it reach the copy, to forward',
+		'trust_forwarder:trust/source'     => 'The copy believes the addresses the old server forwards',
+		'trust_forwarder:trust/copy_host'  => 'The copy\'s host believes the addresses the old server forwards',
+		'trust_forwarder:untrust/source'   => 'The copy stops believing the old server',
+		'trust_forwarder:untrust/copy'     => 'The copy stops believing the old server',
+		'trust_forwarder:untrust/copy_host' => 'The copy\'s host stops believing the old server',
+		'power_off:source/copy'            => 'Power the old server off',
+		'hold_container:start/host'        => 'Start the old container on its host again',
+		'site_quiet_host:on/copy_host'     => 'The copy\'s host holds it off the network',
+		'hold_container:stop/copy_host'    => 'Stop the copy\'s container on its host, and keep it stopped',
+	);
+
 	/**
 	 * How long each step may take, from queueing, before the run stops on it.
 	 * The export holds the source owner's approval window inside its claim.
@@ -306,6 +360,9 @@ class SiteCopyRunner {
 		// The copy's machine believing the old server's forwarded addresses.
 		'trust_forwarder' => 10,
 	);
+
+	/** Seconds after a backup its server was too busy to start before it is asked for again. */
+	const BUSY_ASK_AGAIN_SECONDS = 300;
 
 	/** How long the copy's machine believes the old server, in hours: past any watch's wait. */
 	const FORWARDER_TRUST_HOURS = 72;
@@ -432,6 +489,9 @@ class SiteCopyRunner {
 	 * @var callable|null
 	 */
 	public static $worker_starter = null;
+
+	/** Tests: function (SiteCopy) => ?DnsProvider, in place of the driver built from the held token. */
+	public static $held_driver = null;
 
 	/**
 	 * Whether a release carries a file: fn(string $version, string $file): bool.
@@ -1933,7 +1993,7 @@ class SiteCopyRunner {
 	 * One step of a run: queue the current step's job, or judge the job that
 	 * finished, or finish the run.
 	 */
-	/** One move of a run. True when a step passed, so the next can be queued now. */
+	/** One move of a run. True when a step passed, or is to be asked for again, so the next job can be queued now. */
 	private static function advance_run(SiteCopy $copy): bool {
 		$steps = $copy->steps();
 		$pos = null;
@@ -2030,13 +2090,17 @@ class SiteCopyRunner {
 					self::owe_hold($copy, $steps, $pos, $target->get('mgn_name') . " has not taken it up in {$limit} minutes");
 					return true;
 				}
-				self::fail_step($copy, $steps, $pos, "it has not finished in {$limit} minutes (status "
-					. $job->get('mjb_status') . '; is the agent claiming jobs?)');
+				self::fail_step($copy, $steps, $pos, (string)$job->get('mjb_status') === 'running'
+					? "it has not finished in {$limit} minutes"
+					: $target->get('mgn_name') . " has not taken it up in {$limit} minutes. Is that server on, and its agent running?");
 			}
 			return false;
 		}
 		JobResultProcessor::process_if_due($job);
 		$job->load();
+		if ($step['op'] === 'backup_run' && FleetBackupPolicy::was_busy($job)) {
+			return self::ask_again_when_free($copy, $steps, $pos, $job, $target);
+		}
 		$why = self::judge($copy, $step, $job, $source, $node);
 		if ($why !== null) {
 			self::fail_step($copy, $steps, $pos, $why);
@@ -2047,6 +2111,37 @@ class SiteCopyRunner {
 		$copy->set_steps($steps);
 		$copy->save();
 		return true;
+	}
+
+	/**
+	 * A backup that did not start: its server was at work on another backup or
+	 * a verification. Nothing failed, so it is asked for again
+	 * BUSY_ASK_AGAIN_SECONDS later, until the step's own wait has passed since
+	 * the first ask; then the run stops. True when it is to be queued now.
+	 */
+	private static function ask_again_when_free(SiteCopy $copy, array $steps, int $pos, ManagementJob $job, ManagedNode $target): bool {
+		$state = (array)($steps[$pos]['state'] ?? array());
+		$asked = strtotime((string)$job->get('mjb_create_time') . ' UTC') ?: time();
+		$state['first_asked'] = (int)($state['first_asked'] ?? $asked);
+		$limit = self::STEP_WAIT_MINUTES['backup_run'];
+		if (time() - $state['first_asked'] > $limit * 60) {
+			self::fail_step($copy, $steps, $pos, $target->get('mgn_name') . ' was still busy with another backup or a verification after '
+				. $limit . ' minutes');
+			return false;
+		}
+		$answered = strtotime((string)$job->get('mjb_completed_time') . ' UTC') ?: $asked;
+		$again = $answered + self::BUSY_ASK_AGAIN_SECONDS;
+		$now = time() >= $again;
+		$steps[$pos]['state'] = $state;
+		$steps[$pos]['reason'] = $now ? '' : $target->get('mgn_name') . ' is busy with another backup or a verification. It is asked again at '
+			. gmdate('H:i', $again) . ' UTC.';
+		if ($now) {
+			$steps[$pos]['job_id'] = null;
+			$steps[$pos]['verdict'] = 'pending';
+		}
+		$copy->set_steps($steps);
+		$copy->save();
+		return $now;
 	}
 
 	/** The job for one step. */
@@ -3218,12 +3313,17 @@ class SiteCopyRunner {
 
 	/**
 	 * Move the address (step 9) and start the copy (step 10). Through the
-	 * proxy, with the owner's DNS token, here and now: unproven, the records
-	 * move back and the site stays frozen. By IP swap, as local steps the
-	 * worker follows: unproven, the swap is undone. By the owner's own DNS
-	 * change: the copy's answer at the site's name is the proof.
+	 * proxy, the records move here and now, with the owner's DNS token, and the
+	 * proof is a local step the worker follows: unproven, the records move back
+	 * and the site stays frozen. By IP swap, as local steps the worker follows:
+	 * unproven, the swap is undone. By the owner's own DNS change: the copy's
+	 * answer at the site's name is the proof.
+	 *
+	 * $on_moved is called once the records name the copy, before the proof
+	 * begins: a token typed for this press is held there, since moving the
+	 * records back needs it after the press has ended.
 	 */
-	public static function move_address(SiteCopy $copy, ?DnsProvider $driver, $user_id): void {
+	public static function move_address(SiteCopy $copy, ?DnsProvider $driver, $user_id, ?callable $on_moved = null): void {
 		if (!self::lock()) {
 			throw new SiteCopyException('This copy is being moved along right now; try again in a moment.');
 		}
@@ -3314,37 +3414,20 @@ class SiteCopyRunner {
 			} catch (Exception $e) {
 				throw new SiteCopyException('The address did not move. ' . $e->getMessage());
 			}
-			// Recorded before the proof, so a request that dies here leaves the
-			// page knowing where the address points.
+			// Recorded at once, so a request that dies here leaves the page
+			// knowing where the address points.
 			$switch['zone'] = $plan['zone'];
 			$switch['records'] = $plan['records'];
 			$switch['address_at'] = 'copy';
 			$switch['moved_time'] = gmdate('Y-m-d H:i:s');
+			$switch['proof'] = null;
 			$copy->set_switch_record($switch);
 			$copy->save();
-
-			$proof = ProxiedOriginMove::prove($domain, (string)$copy->get('scp_look_path'), null, self::copy_carries_certificate($copy));
-			$switch['proof'] = $proof;
-			if (!$proof['proven']) {
-				try {
-					$left = ProxiedOriginMove::move_back($driver, $plan);
-				} catch (Exception $e) {
-					$copy->set_switch_record($switch);
-					$copy->save();
-					throw new SiteCopyException('The proxy did not reach the copy within ' . $proof['seconds'] . ' seconds (last '
-						. 'answer: ' . $proof['last'] . '), and moving the address back failed: ' . $e->getMessage()
-						. ' Visitors reach the copy, which is not open. Go back, with the token, to put the address back.');
-				}
-				$switch['address_at'] = 'source';
-				$switch['moved_back_time'] = gmdate('Y-m-d H:i:s');
-				$copy->set_switch_record($switch);
-				$copy->save();
-				throw new SiteCopyException('The proxy did not reach the copy within ' . $proof['seconds'] . ' seconds (last '
-					. 'answer: ' . $proof['last'] . '), so the address was moved back. The site is still frozen: try again, '
-					. 'or go back.' . ($left ? ' ' . implode(' ', $left) : ''));
+			if ($on_moved) {
+				$on_moved();
 			}
-			$copy->set_switch_record($switch);
-			self::lay_steps($copy, self::start_steps($copy, $node), SiteCopy::STATUS_STARTING, 'start');
+			$template = array(array('op' => 'probe', 'on' => 'copy'));
+			self::lay_steps($copy, array_merge($template, self::start_steps($copy, $node)), SiteCopy::STATUS_STARTING, 'start');
 			self::advance_locked($copy);
 		} finally {
 			self::unlock();
@@ -3773,7 +3856,8 @@ class SiteCopyRunner {
 			$limit = self::STEP_WAIT_MINUTES[$op] ?? 10;
 			if (time() - (int)$state['started'] > $limit * 60) {
 				$copy->set_switch_record($switch);
-				self::fail_local($copy, $steps, $pos, "it did not finish in {$limit} minutes"
+				self::fail_local($copy, $steps, $pos, ($op === 'probe' ? 'the copy did not answer at the site\'s name' : 'it did not finish')
+					. " in {$limit} minutes"
 					. (!empty($state['last']) ? ' (last answer: ' . $state['last'] . ')' : ''));
 				return false;
 			}
@@ -3797,24 +3881,41 @@ class SiteCopyRunner {
 	 * A local step of moving the address failed. Before the copy takes the
 	 * node, an address swap is undone (the addresses swapped back, the copy
 	 * restarted on its own, the source started again, still frozen) and the
-	 * copy is ready again; an address the owner moved by hand is theirs to
+	 * copy is ready again; records moved through the proxy are pointed back,
+	 * with the held token; an address the owner moved by hand is theirs to
 	 * check. Anything else stops the copy where it is.
 	 */
 	private static function fail_local(SiteCopy $copy, array $steps, int $pos, string $why): void {
 		$switch = $copy->switch_record();
-		$method = (string)($switch['method'] ?? '');
+		$method = (string)($switch['method'] ?? self::METHOD_PROXIED);
 		$op = (string)$steps[$pos]['op'];
 		if (($switch['phase'] ?? '') !== 'start' || !in_array($op, array('power_off', 'ip_swap', 'power_cycle', 'probe'), true)
-				|| !in_array($method, array(self::METHOD_IP_SWAP, self::METHOD_MANUAL), true)) {
+				|| !in_array($method, array(self::METHOD_IP_SWAP, self::METHOD_MANUAL, self::METHOD_PROXIED), true)) {
 			self::fail_step($copy, $steps, $pos, $why);
 			return;
 		}
 		$steps[$pos]['verdict'] = 'failed';
 		$steps[$pos]['reason'] = mb_substr($why, 0, 500);
 		$copy->set_steps(self::skip_pending($steps));
-		$switch['move_failure'] = $op . ': ' . mb_substr($why, 0, 500);
-		if ($method === self::METHOD_MANUAL) {
-			$switch['address_at'] = 'source';
+		$switch['move_failure'] = ($op === 'probe' ? '' : $op . ': ') . mb_substr($why, 0, 500);
+		if ($method === self::METHOD_MANUAL || $method === self::METHOD_PROXIED) {
+			if ($method === self::METHOD_PROXIED) {
+				try {
+					$driver = self::held_dns_driver($copy);
+					if (!$driver) {
+						throw new SiteCopyException('no DNS token is held for this switch-over.');
+					}
+					$switch['moved_back_notes'] = ProxiedOriginMove::move_back($driver,
+						array('zone' => $switch['zone'] ?? '', 'records' => $switch['records'] ?? array()));
+					$switch['address_at'] = 'source';
+					$switch['moved_back_time'] = gmdate('Y-m-d H:i:s');
+				} catch (Throwable $e) {
+					$switch['moved_back_notes'] = array('The address still points at the copy, which is not open, because moving it back '
+						. 'failed: ' . $e->getMessage() . ' Go back, with the DNS token, to put it back.');
+				}
+			} else {
+				$switch['address_at'] = 'source';
+			}
 			$copy->set_switch_record($switch);
 			$copy->set('scp_status', SiteCopy::STATUS_READY);
 			$copy->save();
@@ -3836,6 +3937,16 @@ class SiteCopyRunner {
 			$undo[] = array('op' => 'power_on', 'on' => 'source', 'arg' => 'source');
 		}
 		self::lay_steps($copy, $undo, SiteCopy::STATUS_UNDOING, 'undo');
+	}
+
+	/** The DNS driver built from the token held in the copy's record; null when none is held. */
+	private static function held_dns_driver(SiteCopy $copy): ?DnsProvider {
+		if (self::$held_driver) {
+			return (self::$held_driver)($copy);
+		}
+		$held = $copy->held_dns_credential();
+		$class = (string)($held['class'] ?? '');
+		return $held !== null && is_subclass_of($class, 'DnsProvider') ? new $class($held['credential']) : null;
 	}
 
 	/**
@@ -4002,8 +4113,13 @@ class SiteCopyRunner {
 		$steps[$pos]['verdict'] = 'failed';
 		$steps[$pos]['reason'] = mb_substr($why, 0, 500);
 		$copy->set_steps(self::skip_pending($steps));
-		$label = $steps[$pos]['op'] . (!empty($steps[$pos]['arg']) ? ' ' . $steps[$pos]['arg'] : '') . ' on the ' . $steps[$pos]['on'];
-		self::halt($copy, $label . ': ' . $why);
+		self::halt($copy, self::step_name($steps[$pos]) . ': ' . $why);
+	}
+
+	/** A step in plain words (STEP_NAMES). */
+	public static function step_name(array $step): string {
+		$key = $step['op'] . (!empty($step['arg']) ? ':' . $step['arg'] : '') . '/' . $step['on'];
+		return self::STEP_NAMES[$key] ?? ($step['op'] . ' on the ' . $step['on']);
 	}
 
 	private static function halt(SiteCopy $copy, string $why): void {

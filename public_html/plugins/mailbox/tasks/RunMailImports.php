@@ -25,6 +25,8 @@
  * the filesystem cannot take. See diskHold() — the run holds where it is and
  * resumes by itself, rather than filling the disk and failing mid-message.
  *
+ * @version 1.5 - what a scan left out reaches the run's row, where the page reads it; it stayed in memory
+ * @version 1.4 - the files of an archive that are not messages are counted and named on the run (scanNote())
  * @version 1.3
  */
 
@@ -128,16 +130,8 @@ class RunMailImports implements ScheduledTaskInterface {
 				. $result['found'] . ' more message(s), ' . $run->get('mir_total_entries') . ' so far.');
 		}
 
-		// A container inside the container is reported rather than followed —
-		// recursing is how a small archive becomes a full disk.
-		$note = '';
-		if (!empty($result['nested'])) {
-			$note = ' Skipped ' . count($result['nested']) . ' nested archive(s): '
-				. implode(', ', array_slice($result['nested'], 0, 5)) . '.';
-			$run->set('mir_error', trim('Nested archives were not opened:' . $note));
-		}
-
-		$run->moveTo(MailImportRun::STATE_SCANNED);
+		$note = self::scanNote($result);
+		$run->moveTo(MailImportRun::STATE_SCANNED, $note !== '' ? $note : null);
 
 		// The run now STOPS and waits for a decision only its owner can make. Tell
 		// them, rather than relying on them remembering to come back to a page they
@@ -147,7 +141,35 @@ class RunMailImports implements ScheduledTaskInterface {
 		));
 
 		return array('status' => 'success', 'message' => 'Import run #' . $run->key . ' scanned: '
-			. $run->get('mir_total_entries') . ' message(s) found, waiting for the user to choose.' . $note);
+			. $run->get('mir_total_entries') . ' message(s) found, waiting for the user to choose.' . ($note !== '' ? ' ' . $note : ''));
+	}
+
+	/**
+	 * What a finished scan did not take from the archive, for the person whose mail
+	 * it is: a container inside the container (reported rather than followed —
+	 * recursing is how a small archive becomes a full disk), and every file that is
+	 * not a message. '' when nothing was left out.
+	 */
+	public static function scanNote(array $result): string {
+		$parts = array();
+		$nested = (array)($result['nested'] ?? array());
+		if ($nested) {
+			$parts[] = 'Nested archives were not opened: ' . self::named($nested, count($nested)) . '.';
+		}
+		$left = intval($result['left_out'] ?? 0);
+		if ($left > 0) {
+			$parts[] = ($left === 1 ? '1 file in the archive is not a message and was left out: '
+				: $left . ' files in the archive are not messages and were left out: ')
+				. self::named((array)($result['left_out_names'] ?? array()), $left) . '.';
+		}
+		return implode(' ', $parts);
+	}
+
+	/** Up to five names, and how many more there are. */
+	private static function named(array $names, int $count): string {
+		$shown = array_slice($names, 0, 5);
+		$more = $count - count($shown);
+		return implode(', ', $shown) . ($more > 0 ? ', and ' . $more . ' more' : '');
 	}
 
 	/** Store one batch, and finish the run when there is nothing pending left. */

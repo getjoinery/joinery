@@ -22,6 +22,7 @@
  *     restart the node did not accept, or an installer that never reached its
  *     ok line, into a failed job.
  *
+ * @version 1.2 - its rows are named by harness_fixture_name(), so another run leaves them alone while this one lives
  * @version 1.1 - file_head cases read rspamd's worker-proxy.inc and dkim_signing.conf (agent 1.57.0)
  * @version 1.0
  */
@@ -32,7 +33,7 @@ harness_boot();
 function avw_node(array $fields = array()) {
 	$node = new ManagedNode(NULL);
 	$suffix = bin2hex(random_bytes(3));
-	$node->set('mgn_name', 'HarnessTest AVW ' . $suffix);
+	$node->set('mgn_name', harness_fixture_name('AVW ' . $suffix));
 	$node->set('mgn_slug', 'harnessavw-' . $suffix);
 	$node->set('mgn_host', '192.0.2.40');
 	$node->set('mgn_web_root', '/var/www/html/avw/public_html');

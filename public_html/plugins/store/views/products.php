@@ -47,7 +47,7 @@ $page->public_header([
                             <?php echo htmlspecialchars($product->get('pro_name')); ?>
                         </a>
                     </h3>
-                    <?php if ($product->get('pro_description')): ?>
+                    <?php if ($product->get('pro_description') && !PublicRows::heldBack($product, $page_vars['session'])['tier_locked']): ?>
                     <p class="jy-products-desc">
                         <?php
                         $desc = strip_tags($product->get('pro_description'));

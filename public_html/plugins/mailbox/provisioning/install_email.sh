@@ -2,6 +2,9 @@
 #
 # install_email.sh - host installer + base configurator for Mailbox.
 #
+# Version: 2.41 - the note on a listener recorded as decommissioned names the button that puts local mail back
+# Version: 2.40 - a site with a relay, or whose own listener is recorded as decommissioned, gets the relay's root
+#                helpers from here (relay_helper_set): a relay made on the Server tab never runs the script by hand
 # Version: 2.39 - mailbox_mail_hostname is used only when it is a host name: it comes from the database,
 #                which the web user writes, and goes into main.cf as root (specs/no_plugin_root.md B4)
 # Version: 2.38 - main.cf is written only where a setting differs (postconf_set): Postfix will not read main.cf
@@ -528,6 +531,30 @@ db_psql() {
     PGPASSWORD="${DBPASS}" psql "${DB_PSQL_ARGS[@]}" "$@"
 }
 
+# How many relays this site has, enabled or not. A query that fails counts as none.
+live_relay_rows() {
+    local rows
+    rows="$(db_psql -c "SELECT count(*) FROM mrl_mailbox_relays WHERE mrl_delete_time IS NULL" 2>/dev/null | head -1 | tr -d '[:space:]' || true)"
+    echo "${rows:-0}"
+}
+
+# Which of provision_relay_main.sh's root helpers this box gets: full, or
+# add-only (the signing key helper alone). Full where one of the relay's is here
+# already, where the site has a relay, or where its listener is recorded as
+# decommissioned: a site moved to a new server with that record and no relay has
+# no other way to put local mail back. The rows are the web user's to write, so
+# this is tidiness, not a boundary: what the web user may have root do is held by
+# root's own list of helpers and verbs (_plugin_installers_start.sh, host_helper_verbs).
+HELPER_DIR="/usr/local/sbin"
+relay_helper_set() {
+    if [[ -x "${HELPER_DIR}/joinery-mail-listener" || -x "${HELPER_DIR}/joinery-dkim-remove" \
+            || "${LISTENER_DECOMMISSIONED:-0}" == "1" || "$(live_relay_rows)" =~ ^[1-9] ]]; then
+        echo full
+    else
+        echo add-only
+    fi
+}
+
 # The Postfix role itself (CREATE ROLE, ALTER ROLE ... attributes and password)
 # is role management, which the site's own database role may not do
 # (NOCREATEROLE, mail_access_hardening WP4): that runs as postgres. The grants
@@ -608,8 +635,9 @@ if [[ "${LISTENER_RECORDED,,}" == "decommissioned" ]]; then
     echo
     echo "listener: recorded as DECOMMISSIONED - configuration will be converged, but"
     echo "          postfix will NOT be enabled or started and"
-    echo "          port 25 will NOT be reopened. Restore from the Setup tab's Relay"
-    echo "          section to put local mail back."
+    echo "          port 25 will NOT be reopened. To put local mail back, press"
+    echo "          Reinstall local mail in the Relay section on the Server tab (it is"
+    echo "          there once no relay is enabled)."
     echo
 else
     LISTENER_DECOMMISSIONED=0
@@ -822,9 +850,9 @@ if [[ -z "${AUTHSERV_ID}" && "${HOSTNAME_REFUSED}" == "0" ]]; then
     SITE_DOMAIN="$(read_site_setting webDir | tr 'A-Z' 'a-z' | tr -d '[:space:]')"
     SITE_DOMAIN="${SITE_DOMAIN%%/*}"
     RECEIVE_MODE="$(db_psql -c "SELECT stg_value FROM stg_settings WHERE stg_name = 'mailbox_receive_mode'" 2>/dev/null | head -1 | tr -d '[:space:]' || true)"
-    RELAY_ROWS="$(db_psql -c "SELECT count(*) FROM mrl_mailbox_relays WHERE mrl_delete_time IS NULL" 2>/dev/null | head -1 | tr -d '[:space:]' || true)"
+    RELAY_ROWS="$(live_relay_rows)"
     if [[ "${SITE_DOMAIN}" =~ ^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?$ && "${SITE_DOMAIN}" == *.* && ! "${SITE_DOMAIN}" =~ ^[0-9.]+$ ]] \
-            && [[ "${RECEIVE_MODE}" != "relay" && "${RELAY_ROWS:-0}" == "0" ]]; then
+            && [[ "${RECEIVE_MODE}" != "relay" && "${RELAY_ROWS}" == "0" ]]; then
         if db_psql -v host="${SITE_DOMAIN}" >/dev/null 2>&1 <<'SQL'
 UPDATE stg_settings SET stg_value = :'host' WHERE stg_name = 'mailbox_mail_hostname' AND coalesce(stg_value, '') = '';
 INSERT INTO stg_settings (stg_name, stg_value)
@@ -1043,26 +1071,27 @@ else
     exit 1
 fi
 
-section_mark "9. relay helpers: converge them if this box fronts a relay"
-# --- 9. relay helpers: converge them if this box fronts a relay -----------------
+section_mark "9. the root helpers the site asks for"
+# --- 9. the root helpers the site asks for --------------------------------------
 # provision_relay_main.sh writes three root helpers (joinery-mail-listener,
 # joinery-dkim-remove, joinery-dkim-add) into /usr/local/sbin. Those are INSTALLED COPIES, so
 # shipping a corrected script does not correct a helper already sitting on disk:
 # without this step a fix can deploy and still never take effect. This installer
-# IS the declared host_installer and runs on deploys, so converge the helpers
-# here - on a box that already carries them. Converge what exists; never conjure it.
+# IS the declared host_installer and runs on deploys and once a day, so the
+# helpers are converged here, and a site that has just got its relay is given them.
 RELAY_MAIN="${SCRIPT_DIR}/provision_relay_main.sh"
-if [[ -x "/usr/local/sbin/joinery-mail-listener" || -x "/usr/local/sbin/joinery-dkim-remove" ]]; then
-    if [[ ! -f "${RELAY_MAIN}" ]]; then
-        echo "WARNING: relay identity present but ${RELAY_MAIN} is missing - helpers NOT converged." >&2
-    elif bash "${RELAY_MAIN}"; then
+HELPER_SET="$(relay_helper_set)"
+if [[ ! -f "${RELAY_MAIN}" ]]; then
+    echo "WARNING: ${RELAY_MAIN} is missing - root helpers NOT converged." >&2
+elif [[ "${HELPER_SET}" == "full" ]]; then
+    if bash "${RELAY_MAIN}"; then
         echo "Relay helpers converged."
     else
         # Never fail the mail install over this: the mail stack is configured and
-        # running by now, and the Setup tab surfaces a missing helper on its own.
+        # running by now, and the Server tab says so where a helper is missing.
         echo "WARNING: relay helper convergence failed - run 'sudo bash ${RELAY_MAIN}' manually." >&2
     fi
-elif [[ -f "${RELAY_MAIN}" ]]; then
+else
     # A box that fronts no relay still gives its domains signing keys: the Setup
     # tab's Make a signing key, and a managed domain being prepared, both run as
     # the web user, which asks root for it through the site's request queue. It
@@ -1073,8 +1102,6 @@ elif [[ -f "${RELAY_MAIN}" ]]; then
     else
         echo "WARNING: the signing key helper was not installed - run 'sudo bash ${RELAY_MAIN} --dkim-add-only' manually." >&2
     fi
-else
-    echo "No relay identity on this box - skipping relay helper convergence."
 fi
 
 section_mark "summary"

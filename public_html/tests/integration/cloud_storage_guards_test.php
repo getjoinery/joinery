@@ -25,6 +25,7 @@
  *
  * Run: php tests/integration/cloud_storage_guards_test.php
  *
+ * @version 4.1 - its rows are named by harness_fixture_name(), so another run leaves them alone while this one lives
  * @version 4.0 - the file store is a target row: R1 on it, the backup form refuses it, lists keep the
  *                purposes apart, the factory's latch and per-row store; the binding guard is gone
  * @version 3.1 - replacing a key: the map it writes carries no latch and no drain flag, and a key
@@ -62,7 +63,7 @@ function guard_store($name, $bucket) {
 try {
 	section('A file store is a target row; its location is fixed once a file is in it');
 
-	$store = guard_store('HarnessTest Files ' . $suffix, 'guard-files-' . $suffix);
+	$store = guard_store(harness_fixture_name('Files ' . $suffix), 'guard-files-' . $suffix);
 	ok('it is a file store', $store->is_file_store() && $store->prefix() === 'guard-site');
 	ok('its key is sealed like every target\'s', strpos((string)$dblink->query('SELECT bkt_credentials::text FROM bkt_backup_targets WHERE bkt_backup_target_id = ' . (int)$store->key)->fetchColumn(), 'SK1') === false);
 	ok('holding nothing, its location may change', $store->location_refusal() === '');

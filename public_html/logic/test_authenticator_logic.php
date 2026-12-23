@@ -16,11 +16,12 @@ require_once(__DIR__ . '/../includes/PathHelper.php');
  * Backup codes are not accepted. They are single-use, and spending one to learn
  * that it works destroys the thing it proved.
  *
+ * @version 1.2 - a code is tried by the form's POST only: a link spends no try and no code
+ * @version 1.1 - wrong codes are limited for the account too, whatever networks they come from (SecondFactorCode)
  * @version 1.0
  */
 function test_authenticator_logic(array $input): LogicResult {
 	require_once(PathHelper::getIncludePath('includes/LogicResult.php'));
-	require_once(PathHelper::getIncludePath('includes/RequestLogger.php'));
 	require_once(PathHelper::getIncludePath('data/users_class.php'));
 
 	$session = SessionControl::get_instance();
@@ -44,21 +45,18 @@ function test_authenticator_logic(array $input): LogicResult {
 		'result'            => null,
 	);
 
-	if (($input['action'] ?? '') === 'test_totp') {
-		// Its own rate-limit bucket. Sharing the sign-in bucket would let a
+	if (LibraryFunctions::isFormSubmission() && ($input['action'] ?? '') === 'test_totp') {
+		// Counted on its own ('try_out'). Sharing the sign-in's count would let a
 		// person testing their app lock themselves out of the thing they were
 		// checking they could still do.
-		if (!RequestLogger::check_attempt_limit('totp_test', 10, 300, false)) {
+		$checked = SecondFactorCode::check('try_out', $user, $input['totp_code'] ?? '');
+		if ($checked['reason'] === 'limited') {
 			return LogicResult::error('Too many attempts. Wait five minutes and try again.');
 		}
-
-		$code = preg_replace('/[\s-]+/', '', (string)($input['totp_code'] ?? ''));
-		$matched = $user->verify_totp($code);
-		$page_vars['result'] = $matched ? 'match' : 'no_match';
-
-		RequestLogger::log('totp_test', 'test_attempt', $matched, array(
-			'user_id' => (int)$user->key,
-		));
+		if ($checked['reason'] === 'limited_account') {
+			return LogicResult::error(SecondFactorCode::ACCOUNT_LIMITED);
+		}
+		$page_vars['result'] = $checked['ok'] ? 'match' : 'no_match';
 	}
 
 	return LogicResult::render($page_vars);

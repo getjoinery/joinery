@@ -454,20 +454,33 @@ state exists for a deployment that configures a free period (**Hosted tier →
 Free trial length**, matching the trial on the product's subscription version);
 with the length at zero, no row ever passes through it.
 
-**The clock is set by the store's signals, not by the watch.**
+**The clock is set by the store's facts, not by the watch.**
 `HostedTrialSignals` listens for `subscription.payment_failed`,
 `subscription.payment_recovered` and `subscription.cancelled`, and moves dates
 on the row. It never acts: powering off a customer's machine from inside a
 webhook is how a retry or a duplicate delivery becomes an outage.
 
-The watch then acts on those dates, on its own schedule:
+The store announces an ending once, so the watch also has it read the paying
+order line of every running site on each pass
+(`HostedTrialSignals::start_if_ended()`): a line recorded as over starts the
+grace period the announcement would have started. A line that is past due, or
+set to end on a later day, does not.
+
+The watch then acts on those dates, on its own schedule. Before it stops a site
+or prunes its backups it reads the paying order line again
+(`HostedTrialSignals::clear_if_paid()`): when the subscription is active and not
+behind, the grace is cleared as `subscription.payment_recovered` clears it and
+nothing is stopped, so a recovery signal that never came costs a paying buyer
+nothing. For a site already shut down the backups are kept, and the task's
+result says so on each run until a person brings the site back, or refunds the
+payment and cancels the subscription.
 
 | When | What happens |
 |---|---|
 | A charge fails | The grace period starts and the site's banner says so. It does not restart on a second failed retry — a card that never works would otherwise buy unlimited hosting. |
-| The grace ends | The instance is **shut down** by API and `hosted.deletion_required` is raised, asking a person to delete it at the provider. It keeps billing until they do; that is the price of rule 4. The node's fleet backups and uptime checks are switched off in the same step, so a machine somebody turned off on purpose does not spend the next month failing runs and tripping down-alerts over the one line that is actually actionable. |
+| The grace ends | The instance is **shut down** by API and `hosted.deletion_required` is raised, asking a person to delete it at the provider. The notice says until when the site's backups are kept, or that none is stored and the server holds the only copy. It keeps billing until they do; that is the price of rule 4. The node's fleet backups and uptime checks are switched off in the same step, so a machine somebody turned off on purpose does not spend the next month failing runs and tripping down-alerts over the one line that is actually actionable. |
 | The grace ends, for a Starter site | Its host's agent stops the site's container and keeps it stopped (`hold_container`); the host and its other sites are not touched, and nothing is deleted. The site is recorded as shut down only when the host's answer says the container is stopped and held (the job's `done`, not its status): until then it stays in grace, its backups and uptime checks stay on, and its backup storage is not pruned. A hold that failed or did not take is asked for again once an hour, and said in the task's result each run. Once held, backups and uptime checks are switched off and `hosted.container_held` is raised: the container still takes a place on its host until a person removes the site. |
-| Backup storage date passes | The customer's whole prefix is pruned. Between the shutdown and this, a returning customer is recoverable — a fresh install plus restore-over-agent, with **their** recovery key. A Starter site is then marked ready to remove and `hosted.removal_ready` is raised; a person removes it with Permanently Delete Site on its node page, and its host does so only for a container it has held stopped for 55 days. Nothing removes it on its own. A late payment clears the mark. |
+| Backup storage date passes | The customer's whole prefix is pruned. Between the shutdown and this, a returning customer is recoverable — a fresh install plus restore-over-agent, with **their** recovery key. That holds only for a site with a backup stored (`NodeBackupShelf::of_site()`): everything said to the buyer and to staff asks it first. A Starter site is then marked ready to remove and `hosted.removal_ready` is raised; a person removes it with Permanently Delete Site on its node page, and its host does so only for a container it has held stopped for 55 days. Nothing removes it on its own. A late payment clears the mark. |
 | A payment arrives | Everything pending is cancelled. After a shutdown, bringing the site back is a deliberate manual step: the machine may have been deleted by then, and a signal cannot know that. For a Starter site that step is **Bring back** on its node page (see O3 below). |
 
 Both dates are counted from the **failed payment**, not from the shutdown, so
@@ -754,10 +767,10 @@ server is powered off and waiting to be deleted (O8); a late payment writes a
 note on the hosting row and brings nothing back by itself. There is no Bring
 back for a server-based site, and no step that carries its content onto a new
 site: a copy from its backups makes a new server, but its hosting row stays
-shut down and would still prune those backups on their date. So a shut-down
-Managed site is not brought back. Refund the late payment and tell the buyer;
-they may order a new site, which starts empty. Then delete the old server as
-in O8.
+shut down and would still prune those backups once that subscription no longer
+pays. So a shut-down Managed site is not brought back. Refund the late payment,
+cancel its subscription and tell the buyer; they may order a new site, which
+starts empty. Then delete the old server as in O8.
 
 **O8. Deleting a shut-down Managed server.** When a hosted site's grace runs
 out, the platform powers its server off and sends **Hosted instance needs

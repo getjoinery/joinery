@@ -27,8 +27,12 @@
  * flips to 'failed'. It retries hourly for ROUTING_FAST_ATTEMPTS tries, then
  * drops to one try every ROUTING_SLOW_GAP, and sends the operator one alert at
  * the changeover. Anything else gives up after ~16 hours of certificate
- * attempts and flips mgn_ssl_state='failed' for manual resolution.
+ * attempts and flips mgn_ssl_state='failed' for manual resolution. The button
+ * on the node's page starts it again, with 16 hours of its own.
  *
+ * @version 1.10 - pressing the button, or a retry after giving up, opens its own 16 hours of certificate attempts
+ *                 (ATTEMPTS_END); the limit was counted from the first attempt ever, so a retry got one try
+ * @version 1.9 - the alert emails are plain text whatever a name or a provider answer holds (EmailSender::sendText())
  * @version 1.8 - a certificate attempt that needs a person is the incident plane:ssl_not_issued (waiting_on_someone()),
  *                no longer an email
  * @version 1.7 - a node under PAIRING_GRACE_SECONDS old with no agent to issue its certificate is waiting, not an
@@ -85,6 +89,13 @@ class ProvisionPendingSsl {
 	const JOB_PROBE_PLACE  = 'ssl_probe_place';
 	const JOB_PROBE_CLEAR  = 'ssl_probe_clear';
 	const JOB_CERTIFICATE  = 'provision_certificate';
+
+	/**
+	 * The mark on a chain job, in its parameters, that ends a run of attempts:
+	 * set on the newest finished one when the plane gives up and when a person
+	 * presses the button. What comes after it is counted on its own.
+	 */
+	const ATTEMPTS_END = 'attempts_end';
 
 	/** Seconds between routing-probe retries in the fast lane. */
 	const ROUTING_FAST_GAP = 3600;
@@ -361,9 +372,10 @@ class ProvisionPendingSsl {
 				if ($misses >= self::ROUTING_FAST_ATTEMPTS && !$this->alert_sent($jobs, 'routing_alert_sent')) {
 					$first = reset($jobs);
 					$this->send_routing_alert($node, $domain, $misses, $first['mjb_create_time']);
-					$this->mark_alert_sent((int)$last['mjb_management_job_id'], 'routing_alert_sent');
+					$this->mark_job((int)$last['mjb_management_job_id'], 'routing_alert_sent');
 				}
 			} else if (self::certificate_give_up_due($jobs, time())) {
+				$this->mark_job((int)$last['mjb_management_job_id'], self::ATTEMPTS_END);
 				$node->set('mgn_ssl_state', 'failed');
 				$node->save();
 				return self::chain_result(0, 0,
@@ -440,11 +452,20 @@ class ProvisionPendingSsl {
 	 * than a second copy of them that drifts. It dispatches only the FIRST step;
 	 * the scheduled pass carries the chain the rest of the way, which is what
 	 * makes pressing the button and waiting for the timer the same operation.
+	 * What was tried before the press no longer counts toward giving up.
 	 *
 	 * @return array{started:int,skipped:int,error:string,note:string}
 	 */
 	public static function begin_chain($node, string $domain, $created_by = null): array {
 		$task = new self();
+		$jobs = $task->chain_jobs(DbConnector::get_instance()->get_db_link(), $node->key);
+		foreach (array_reverse($jobs) as $job) {
+			// One still on its way is the agent's to write, and belongs to this run.
+			if (!in_array($job['mjb_status'], array('pending', 'running'), true)) {
+				$task->mark_job((int)$job['mjb_management_job_id'], self::ATTEMPTS_END);
+				break;
+			}
+		}
 		return $task->start_chain(
 			$node,
 			$domain,
@@ -583,22 +604,29 @@ class ProvisionPendingSsl {
 	/**
 	 * True once certificate attempts alone have run 16+ hours without issuing.
 	 *
-	 * Counted from the first certificate attempt that did not produce one, so
-	 * time a domain spent waiting at Cloudflare never burns this window.
+	 * Counted from the first certificate attempt of this run of attempts
+	 * (ATTEMPTS_END) that did not produce one, so time a domain spent waiting
+	 * at Cloudflare never burns this window, and neither does what was tried
+	 * before the plane gave up or a person asked again.
 	 */
 	public static function certificate_give_up_due(array $jobs, int $now): bool {
+		$first = null;
 		foreach ($jobs as $job) {
-			if ($job['mjb_job_type'] !== self::JOB_CERTIFICATE) {
-				continue;
+			if (!empty(self::job_params($job)[self::ATTEMPTS_END])) {
+				$first = null;
+			} elseif ($first === null && $job['mjb_job_type'] === self::JOB_CERTIFICATE) {
+				$first = $job;
 			}
-			if ($job['mjb_status'] === 'completed'
-				&& SslProvisionOutcome::is_issued(SslProvisionOutcome::classify($job['mjb_output'] ?? '')['state'])) {
-				// It worked at least once; this is not a node stuck failing.
-				return false;
-			}
-			return ($now - strtotime($job['mjb_create_time'] . ' UTC')) > 57600;
 		}
-		return false;
+		if ($first === null) {
+			return false;
+		}
+		if ($first['mjb_status'] === 'completed'
+			&& SslProvisionOutcome::is_issued(SslProvisionOutcome::classify($first['mjb_output'] ?? '')['state'])) {
+			// It worked at least once; this is not a node stuck failing.
+			return false;
+		}
+		return ($now - strtotime($first['mjb_create_time'] . ' UTC')) > 57600;
 	}
 
 	/**
@@ -740,7 +768,8 @@ class ProvisionPendingSsl {
 		return false;
 	}
 
-	private function mark_alert_sent(int $job_id, string $key): void {
+	/** Set a yes in one job's parameters. */
+	private function mark_job(int $job_id, string $key): void {
 		$job    = new ManagementJob($job_id, TRUE);
 		$params = $job->get('mjb_parameters');
 		if (is_string($params)) {
@@ -771,7 +800,7 @@ class ProvisionPendingSsl {
 		      . "See the node's detail page in Server Manager to investigate or provision manually.";
 		try {
 			require_once(PathHelper::getIncludePath('includes/EmailSender.php'));
-			EmailSender::quickSend($to, "[server-manager] SSL routing still unverified: {$domain}", $body);
+			EmailSender::sendText($to, "[server-manager] SSL routing still unverified: {$domain}", $body);
 		} catch (Exception $e) {
 			error_log('ProvisionPendingSsl: routing alert send failed: ' . $e->getMessage());
 		}

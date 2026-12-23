@@ -4,8 +4,10 @@
  * from its server to its copy's, by changing the address the proxy forwards to
  * (specs/site_copy.md WP7a, step 9).
  *
- * Visitors only ever reach the proxy, so they follow within seconds: no
- * resolver cache holds the old address. That is also the limit of the method:
+ * Visitors only ever reach the proxy, so no resolver cache holds the old
+ * address: they follow as the proxy's own machines take up the change, the
+ * last of them about two minutes later (Cloudflare, measured 2026-12-22), and
+ * until then see the old server's maintenance page. The limit of the method:
  * every record naming the old server's address must be proxied, or the
  * visitors that record serves would keep reaching the old server for as long
  * as their resolvers cache it.
@@ -26,11 +28,15 @@
  *                The other ways of moving the address prove themselves the
  *                same way (an IP swap, a DNS change the owner made).
  *
- * The DNS credential lives for one request: the page builds the driver from
- * what the owner typed and hands it here; nothing here keeps it. These are the
- * owner's own records, changed on their press with a token they gave for it,
- * so nothing is recorded in the platform's DNS ownership table.
+ * The caller hands in the driver, built from the DNS token the owner typed or
+ * from the one held, sealed, since the switch-over's first press
+ * (SiteCopy::hold_dns_credential()); nothing here keeps it. These are the
+ * owner's own records, moved on their press with a token they gave for it, and
+ * moved back by the runner when the move is not proven, so nothing is recorded
+ * in the platform's DNS ownership table.
  *
+ * @version 1.6 - an IPv6 address is put in brackets by IpAddress::inUrl(), the one rule for it
+ * @version 1.5 - says how long visitors take to follow
  * @version 1.4 - a container site's machine addresses include its Docker host's, so a DNS move finds the AAAA naming
  *                the host's IPv6 (only the A moved, and IPv6 visitors stayed on the old host: C7's B47)
  * @version 1.3 - prove() can ask the copy's own address under the site's name ($at), for a switch whose records
@@ -48,7 +54,7 @@ class ProxiedOriginMoveException extends Exception {}
 
 class ProxiedOriginMove {
 
-	/** How long prove() waits for the proxy to reach the copy, in seconds. */
+	/** How long prove() asks when its caller names no time, in seconds: a copy asked at its own address, in the press. */
 	const PROVE_SECONDS = 60;
 
 	/** Between two asks of prove(), in seconds. */
@@ -330,7 +336,7 @@ class ProxiedOriginMove {
 		$cookie = '';
 		$ch = curl_init($url);
 		if ($name !== '' && $at !== '') {
-			curl_setopt($ch, CURLOPT_RESOLVE, array($name . ':443:' . (strpos($at, ':') !== false ? '[' . $at . ']' : $at)));
+			curl_setopt($ch, CURLOPT_RESOLVE, array($name . ':443:' . IpAddress::inUrl($at)));
 		}
 		curl_setopt_array($ch, array(
 			CURLOPT_RETURNTRANSFER => true,

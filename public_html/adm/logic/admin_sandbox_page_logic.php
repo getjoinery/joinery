@@ -10,6 +10,7 @@
  *             answer, through SandboxHost, waiting at most a few seconds
  *   settings  the plugin's declared settings, saved by the one settings writer
  *
+ * @version 1.6 - a refused settings save draws the form again with what was typed
  * @version 1.5 - a drawn page's post carries its uploads (spec sandboxed_plugin_uploads)
  * @version 1.4 - a framed page (design 9): the outer page, once its frame is approved
  * @version 1.3 - a plugin holding all-rows grants on personal models shows its pages only to a viewer who may read
@@ -113,11 +114,12 @@ function admin_sandbox_page_logic(array $input): LogicResult {
 		if ($input['action'] === 'settings') {
 			$write = SettingsWriter::write($input, array('page' => 'admin_sandbox_page', 'source' => $plugin));
 			SettingsWriter::reportTo($write, '~/admin/admin_sandbox_page~');
+			// A refused save falls through: the form is drawn again with what was typed.
 			if (empty($write['errors'])) {
 				$session->save_message(new DisplayMessage('Settings saved.', '', NULL,
 					DisplayMessage::MESSAGE_ANNOUNCEMENT, DisplayMessage::MESSAGE_DISPLAY_IN_PAGE));
+				return LogicResult::redirect($here);
 			}
-			return LogicResult::redirect($here);
 		}
 	}
 

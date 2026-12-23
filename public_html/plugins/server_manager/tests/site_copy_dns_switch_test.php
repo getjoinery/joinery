@@ -30,6 +30,7 @@
  *  - a manual switch's way back: the records the owner points back, named
  *    before going back and, after, while DNS still names the copy.
  *
+ * @version 1.8 - its rows are named by harness_fixture_name(), so another run leaves them alone while this one lives
  * @version 1.7 - its sources sit at JobCommandBuilder::COPY_SOURCE_MIN_VERSION, the copy floor (B115)
  * @version 1.6 - a container site's DNS move takes the AAAA naming its host's IPv6 (C7's B47)
  * @version 1.5 - holds the copy lock for the run, so the live tick never refuses one of its actions
@@ -172,7 +173,7 @@ $dns = function () { return new ScdFakeDns(array('token' => 'x')); };
 // ── Fixtures ───────────────────────────────────────────────────────────────
 $mk_node = function (string $suffix, array $set) use ($tag) {
 	$n = new ManagedNode(NULL);
-	$n->set('mgn_name', 'HarnessTest SCD ' . $suffix);
+	$n->set('mgn_name', harness_fixture_name('SCD ' . $suffix));
 	$n->set('mgn_slug', 'harnessscd-' . $suffix . '-' . $tag);
 	$n->set('mgn_uptime_enabled', false);
 	foreach ($set as $k => $v) {
@@ -354,7 +355,7 @@ foreach (array('cvp_origin' => 'admin', 'cvp_usr_user_id' => 1, 'cvp_domain' => 
 $dhp->save();
 harness_register_row('cvp_customer_cloud_provisions', 'cvp_customer_cloud_provision_id', $dhp->key);
 $dmgh = new ManagedHost(NULL);
-foreach (array('mgh_name' => 'HarnessTest SCD dock ' . $tag, 'mgh_slug' => 'harnessscd-dock-' . $tag, 'mgh_host' => $S4,
+foreach (array('mgh_name' => harness_fixture_name('SCD dock ' . $tag), 'mgh_slug' => 'harnessscd-dock-' . $tag, 'mgh_host' => $S4,
 		'mgh_mgn_managed_node_id' => (int)$dhost->key) as $k => $v) {
 	$dmgh->set($k, $v);
 }
@@ -891,8 +892,10 @@ if (!$can_seal) {
 	check(trim((string)$tk->get('scp_dns_credential')) === '' && $tk->held_dns_credential() === null, 'keeping or going back erases it');
 }
 $logic_src = (string)file_get_contents(PathHelper::getIncludePath('plugins/server_manager/logic/node_detail_actions_logic.php'));
-check(substr_count($logic_src, 'self::hold_typed_dns($site_copy);') === 2 && substr_count($logic_src, '$site_copy->drop_dns_credential();') === 2,
+check(substr_count($logic_src, 'self::hold_typed_dns($site_copy);') === 3 && substr_count($logic_src, '$site_copy->drop_dns_credential();') === 2,
 	'the presses that start and move hold it; the presses that keep and go back erase it');
+check(strpos($logic_src, 'function () use ($site_copy) { self::hold_typed_dns($site_copy); });') !== false,
+	'the press that moves holds it as the records move, so an unproven move can put them back');
 
 DbConnector::get_instance()->get_db_link()->query('SELECT pg_advisory_unlock(' . SiteCopyRunner::LOCK_KEY . ')');
 harness_finish();

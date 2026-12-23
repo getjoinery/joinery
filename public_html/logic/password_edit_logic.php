@@ -1,4 +1,7 @@
 <?php
+/**
+ * @version 1.1 - the two new passwords must match, as on every other password form
+ */
 require_once(__DIR__ . '/../includes/PathHelper.php');
 
 function password_edit_logic(array $input): LogicResult{
@@ -31,6 +34,10 @@ require_once(PathHelper::getIncludePath('includes/LogicResult.php'));
 
 		if(!isset($input['usr_password']) || !isset($input['usr_password_again'])){
 			return LogicResult::error('The following required fields were not set: passwords');
+		}
+
+		if ($input['usr_password'] !== $input['usr_password_again']) {
+			return LogicResult::error('Your password did not match in both fields.');
 		}
 
 		if ($has_old_password) {
@@ -111,10 +118,14 @@ function password_edit_logic_form($formwriter, $user = null, $input = []) {
 	}
 	$formwriter->passwordinput('usr_password', 'New Password', [
 		'required' => true,
-		'helptext' => 'Must be at least 5 characters.',
+		'helptext' => 'Must be at least 8 characters.',
 	]);
 	$formwriter->passwordinput('usr_password_again', 'Retype New Password', [
 		'required' => true,
+		'validation' => [
+			'matches'  => 'usr_password',
+			'messages' => ['matches' => 'Passwords do not match'],
+		],
 	]);
 
 	$formwriter->submitbutton('btn_submit', 'Submit');

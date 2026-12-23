@@ -135,11 +135,12 @@
 	$formwriter->textinput('amu_defaultpage', 'Page (Full path starting with /)');
 
 	if ($location === 'admin_sidebar') {
+		// The top-level sidebar items this one can sit under, in menu order.
 		$menulist = new MultiAdminMenu(
-			array('has_no_parent_menu_id'=>true),
-			NULL, NULL, NULL);
-		$menulist->load();
-		$optionvals = $menulist->get_dropdown_array();
+			array('has_no_parent_menu_id' => true, 'location' => 'admin_sidebar'),
+			array('order' => 'ASC'));
+		$optionvals = array('' => '-- None (Top Level) --') + $menulist->get_dropdown_array();
+		unset($optionvals[$admin_menu->key]);
 		$formwriter->dropinput('amu_parent_menu_id', 'Parent Menu', [
 			'options' => $optionvals
 		]);

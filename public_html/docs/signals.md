@@ -176,7 +176,7 @@ preferences, webhook URLs) lives in DB tables, never in these files.
        'post_id'         => $post->key,
        'post_title'      => $post->get('pst_title'),
        'post_url'        => $post->get_url(),
-       'comment_excerpt' => mb_substr(strip_tags($comment_body), 0, 180),
+       'comment_excerpt' => mb_substr((string)$comment->get('cmt_body'), 0, 180),
        'author_name'     => $comment->get('cmt_author_name'),
        'source_user_id'  => $comment->get('cmt_usr_user_id'),
    ));

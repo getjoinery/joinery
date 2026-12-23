@@ -15,7 +15,7 @@ function admin_page_permanent_delete_logic(array $input): LogicResult {
 	$page_vars = array();
 
 	// Handle POST - process deletion
-	if (!empty($input['confirm'])) {
+	if (LibraryFunctions::isFormSubmission() && !empty($input['confirm'])) {
 		$pag_page_id = LibraryFunctions::fetch_variable('pag_page_id', NULL, 1, 'You must provide a page to delete.', $input);
 
 		$page = new Page($pag_page_id, TRUE);

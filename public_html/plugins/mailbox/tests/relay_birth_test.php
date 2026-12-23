@@ -20,7 +20,8 @@
  *           (RelayRolloutPayload::verifyReport), or when the token is spent;
  *           accepted only after a pinned ping to the provider's address
  *           answers - then the row carries the pin and names its run, the map
- *           is on the relay, the run is done and its credentials are erased
+ *           is on the relay, mail is received through it whatever an earlier
+ *           Disable stored, the run is done and its credentials are erased
  *
  * The report is signed by the real relay binary's own birth-report verb, so
  * the test never holds a relay key; the run row is a fixture removed at
@@ -69,6 +70,14 @@ class BirthTestDriver implements CloudComputeProvider {
 $driver = new BirthTestDriver();
 ServerRolloutRunner::$driver_factory = function ($run) use ($driver) { return $driver; };
 harness_defer(function () { ServerRolloutRunner::$driver_factory = null; });
+
+// An earlier relay was disabled, which stored that mail comes straight here.
+$mode_before = get_setting_raw('mailbox_receive_mode');
+harness_defer(function () use ($mode_before) { Setting::put('mailbox_receive_mode', $mode_before); });
+Setting::put('mailbox_receive_mode', 'direct');
+$stored_mode = function (): string {
+	return (string)Globalvars::get_instance()->get_setting('mailbox_receive_mode', true, true);
+};
 
 // ---------------------------------------------------------------------------
 section('A run in booting, with a token and its bundle copy');
@@ -185,6 +194,7 @@ $rows = new MultiMailboxRelay(array('deleted' => false));
 $stray = 0;
 foreach ($rows as $row) { if ((string)$row->get('mrl_cloud_instance_id') === (string)$run->get('sro_instance_id')) { $stray++; } }
 check($stray === 0, 'a refused birth leaves no relay row behind', $stray . ' row(s)');
+check($stored_mode() === 'direct', 'nor does it change how mail is received', $stored_mode());
 
 // Now the relay answers.
 $probe2 = new RelayPingProbe($binary);
@@ -209,6 +219,7 @@ if ($relay_id > 0) {
 	check(intval($relay->get('mrl_map_version')) >= 1 && is_array($probe2->acceptedFragment('main')), 'the map push was the gate: the relay holds the fragment');
 	check($relay->lastHealth() !== null, 'the born relay\'s health is stored from the ping in hand');
 	check((string)$relay->get('mrl_transport_public_key') !== '', 'the transport keypair exists');
+	check($stored_mode() === 'relay', 'the relay starts enabled, so mail is received through it: Check mail collects from it', $stored_mode());
 	if (intval($relay->get('mrl_mgn_managed_node_id')) > 0) {
 		harness_register_model('ManagedNode', intval($relay->get('mrl_mgn_managed_node_id')));
 		$node = new ManagedNode(intval($relay->get('mrl_mgn_managed_node_id')), TRUE);

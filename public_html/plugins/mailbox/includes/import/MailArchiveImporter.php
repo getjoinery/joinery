@@ -29,6 +29,7 @@
  *
  * See specs/mail_archive_import.md.
  *
+ * @version 1.13 - a scan passes on what it left out of the archive (left_out, left_out_names)
  * @version 1.12 - the run's counters are recounted from the entries after each batch (B68)
  * @version 1.11 - the plugin's file origin tag is its own constant, declared in plugin.json "fileSources"
  * @version 1.10 - labels are the run's mailbox's (mailbox_per_mailbox_labels.md)
@@ -272,7 +273,8 @@ class MailArchiveImporter {
 
 	/**
 	 * Walk more of the archive, writing entries, until the deadline or the batch
-	 * limit. Returns ['found'=>int, 'done'=>bool].
+	 * limit. Returns ['found'=>int, 'done'=>bool, 'nested'=>string[], 'left_out'=>int,
+	 * 'left_out_names'=>string[]] — the last three over the whole walk so far.
 	 *
 	 * Nothing is stored here and nothing is decided: the scan's only job is to make
 	 * the archive's contents queryable, so that the choice the user is asked to
@@ -316,7 +318,9 @@ class MailArchiveImporter {
 		));
 
 		return array('found' => $found, 'done' => !empty($newState['done']),
-			'nested' => (array)($newState['nested'] ?? array()));
+			'nested' => (array)($newState['nested'] ?? array()),
+			'left_out' => intval($newState['left_out'] ?? 0),
+			'left_out_names' => (array)($newState['left_out_names'] ?? array()));
 	}
 
 	/**

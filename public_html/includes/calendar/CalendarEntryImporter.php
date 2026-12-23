@@ -17,6 +17,7 @@ require_once(PathHelper::getIncludePath('data/entries_class.php'));
  * one place the subject is fixed by the CALLER's code — never by anything
  * the model produced — for every consumer.
  *
+ * @version 1.2 - a time zone by an old name is taken (LibraryFunctions::time_zone_name())
  * @version 1.1
  * @changelog 1.1 - location, link, notes (specs/calendar_entry_details.md)
  */
@@ -46,8 +47,10 @@ class CalendarEntryImporter {
         }
         $title = mb_substr($title, 0, 255);
 
-        if (!in_array($tz, DateTimeZone::listIdentifiers(), true)) {
-            throw new InvalidArgumentException("timezone ('$tz') is not a recognized IANA timezone.");
+        $named = $tz;
+        $tz = LibraryFunctions::time_zone_name($named);
+        if ($tz === '') {
+            throw new InvalidArgumentException("timezone ('$named') is not a recognized IANA timezone.");
         }
 
         if (!preg_match('/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/', $start_local)) {

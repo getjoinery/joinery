@@ -6,11 +6,20 @@
  * The driver handles only cloud-side operations — local file handling
  * stays in the existing File / RouteHelper code paths.
  *
+ * @version 1.3 - CloudStorageObjectMissing: a get says "not there" apart from every other failure
  * @version 1.2 - url() is the bucket's own address, read only by the privacy gate
  * @version 1.1 - head(): does the bucket hold this object, and at what size — the question the
  *                backup's object restore and the file-store inventory ask without moving bytes
  * @version 1.0
  */
+
+/**
+ * The store answered that it holds no such object (404). Thrown by get() and
+ * get_range() for that answer and no other, so a caller that can do without
+ * the object may go on, and one that met a refusal, a timeout or a fault
+ * never mistakes it for an absence.
+ */
+class CloudStorageObjectMissing extends RuntimeException {}
 
 interface CloudStorageDriver {
 	/**
@@ -28,7 +37,8 @@ interface CloudStorageDriver {
 	 *
 	 * @param string $remote_key  Bucket key (without prefix).
 	 * @param string $local_path  Destination filesystem path.
-	 * @throws RuntimeException on GET failure.
+	 * @throws CloudStorageObjectMissing when the bucket has no such object.
+	 * @throws RuntimeException on any other GET failure.
 	 */
 	public function get(string $remote_key, string $local_path): void;
 
@@ -44,7 +54,8 @@ interface CloudStorageDriver {
 	 * @param string $local_path  Destination filesystem path (receives ONLY the span).
 	 * @param int    $start       First byte offset, inclusive.
 	 * @param int    $end         Last byte offset, inclusive.
-	 * @throws RuntimeException on GET failure.
+	 * @throws CloudStorageObjectMissing when the bucket has no such object.
+	 * @throws RuntimeException on any other GET failure.
 	 */
 	public function get_range(string $remote_key, string $local_path, int $start, int $end): void;
 

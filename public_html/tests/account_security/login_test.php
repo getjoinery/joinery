@@ -564,6 +564,15 @@ check(login_is_retry($res) && empty($_SESSION['totp_pending_user_id']),
 	'a wrong password on a 2FA account is refused without minting a pending state',
 	'redirect: ' . var_export($res->redirect, true));
 
+// A code page left open too long starts the sign-in over, and says why.
+$_SESSION = array('totp_pending_user_id' => (int)$totp_user->key, 'totp_pending_expires' => time() - 1);
+$res = harness_call_logic('logic/verify_totp_logic.php', 'verify_totp_logic', array(), 'GET');
+check($res->redirect === '/login?msgtext=session_expired' && empty($_SESSION['totp_pending_user_id']),
+	'an expired second-factor step goes back to the sign-in page', 'redirect: ' . var_export($res->redirect, true));
+harness_call_logic('logic/login_logic.php', 'login_logic', array('msgtext' => 'session_expired'), 'GET');
+$said = array_map(function ($m) { return $m->message; }, SessionControl::get_instance()->get_messages('/login'));
+check(count($said) === 1 && strpos($said[0], 'took too long') !== false, 'which gives the reason', json_encode($said));
+
 // Cadence sensitive_only signs in on the password alone, deferring the factor
 // to sensitive actions (each independently step-up gated).
 $totp_user->set('usr_2fa_cadence', 'sensitive_only');

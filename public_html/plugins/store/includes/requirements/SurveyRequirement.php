@@ -6,6 +6,11 @@
  * Renders all survey questions on the product page.
  * Config: {"survey_id": N, "event_id": N}
  *
+ * A question's field is question_N, as Question::output_question() names it;
+ * what the order keeps of it is survey_q_N.
+ *
+ * @version 1.3 - a question a QuestionRequirement on the same product also asks is read as given, not as shown
+ * @version 1.2 - reads the fields the form posts (question_N), ticked lists included; buying again changes the answers already there
  * @version 1.1 - EventRegistrant resolves by name; no require of the event plugin's file
  * @version 1.0
  */
@@ -42,12 +47,19 @@ class SurveyRequirement extends AbstractProductRequirement {
         return $this->survey_questions;
     }
 
+    /** What the buyer entered for a question: text, or a list of ticked boxes. */
+    private static function answer(array $data, Question $question) {
+        // A QuestionRequirement on the same product may already keep it.
+        return QuestionRequirement::given_answer($data['question_' . $question->key] ?? '') ?? '';
+    }
+
     public function render_fields($formwriter, $product, $existing_data = []) {
-        $questions = $this->getSurveyQuestions();
-        foreach ($questions as $question) {
-            $field_name = 'survey_q_' . $question->key;
-            $value = isset($existing_data[$field_name]) ? $existing_data[$field_name] : null;
-            $question->output_question($formwriter, $value);
+        foreach ($this->getSurveyQuestions() as $question) {
+            $value = self::answer($existing_data, $question);
+            if ($question->get('qst_type') == Question::TYPE_CHECKBOX_LIST && !is_array($value)) {
+                $value = explode(',', $value);
+            }
+            $question->output_question($formwriter, $value === '' ? null : $value);
         }
     }
 
@@ -55,8 +67,7 @@ class SurveyRequirement extends AbstractProductRequirement {
         $errors = array();
         $questions = $this->getSurveyQuestions();
         foreach ($questions as $question) {
-            $field_name = 'survey_q_' . $question->key;
-            $answer = isset($post_data[$field_name]) ? $post_data[$field_name] : '';
+            $answer = self::answer($post_data, $question);
 
             if ($question->get('qst_type') == Question::TYPE_CONFIRMATION) {
                 if (empty($answer)) {
@@ -65,16 +76,9 @@ class SurveyRequirement extends AbstractProductRequirement {
                 continue;
             }
 
-            if ($question->get('qst_is_required') && ($answer === '' || $answer === null)) {
-                $errors[] = 'Please answer: ' . $question->get('qst_question');
-                continue;
-            }
-
-            if ($answer !== '' && $answer !== null) {
-                $result = $question->validate_answers($answer);
-                if ($result !== 'valid') {
-                    $errors[] = $result;
-                }
+            $result = $question->validate_answers($answer);
+            if ($result !== 'valid') {
+                $errors[] = $result;
             }
         }
         return $errors;
@@ -87,8 +91,13 @@ class SurveyRequirement extends AbstractProductRequirement {
 
         foreach ($questions as $question) {
             $field_name = 'survey_q_' . $question->key;
-            $answer = isset($post_data[$field_name]) ? $post_data[$field_name] : '';
+            $answer = self::answer($post_data, $question);
             $readable = $question->get_answer_readable($answer, false);
+            // The cart line keeps ticked boxes joined, as a survey answer does. A
+            // QuestionRequirement's own record of the question stays as it is.
+            if (is_array($answer) && !isset($post_data['question_' . $question->key]['answer'])) {
+                $data_array['question_' . $question->key] = implode(',', $answer);
+            }
 
             $data_array[$field_name] = array(
                 'name' => $field_name,
@@ -110,14 +119,9 @@ class SurveyRequirement extends AbstractProductRequirement {
 
         foreach ($questions as $question) {
             $field_name = 'survey_q_' . $question->key;
-            if (isset($data[$field_name]) && is_array($data[$field_name])) {
-                $answer_data = $data[$field_name];
-                $survey_answer = new SurveyAnswer(NULL);
-                $survey_answer->set('sva_svy_survey_id', $survey_id);
-                $survey_answer->set('sva_qst_question_id', $question->key);
-                $survey_answer->set('sva_usr_user_id', $user ? $user->key : null);
-                $survey_answer->set('sva_answer', $answer_data['answer']);
-                $survey_answer->save();
+            $answer = trim((string)($data[$field_name]['answer'] ?? ''));
+            if ($user && $answer !== '') {
+                SurveyAnswer::record($survey_id, $question->key, $user->key, $answer);
             }
         }
 

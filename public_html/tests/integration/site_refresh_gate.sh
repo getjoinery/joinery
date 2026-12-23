@@ -636,6 +636,24 @@ echo 'Inst libfoo-security-dev [1] (2 Ubuntu:26.04/resolute-updates [amd64])' > 
 chk "a package named for security, from -updates, is no fix" "$(srun check)|$(st pending_security)|$(st base_due)" "0|0|no"
 chk "the check container holds only apt's file capabilities, gains none, and counts a full upgrade" \
     "$(grep -c -- '--cap-drop=ALL --cap-add=CHOWN --cap-add=DAC_OVERRIDE --cap-add=FOWNER --security-opt=no-new-privileges' "$STUB/check_args")|$(grep -c 'full-upgrade' "$STUB/check_args")" "1|1"
+# Its own command run as it is, over a stand-in apt that meets a mirror which
+# does not answer as apt 3.2 does: a warning and exit 0, or exit 100 where
+# APT::Update::Error-Mode=any is asked.
+CHECK_CMD="$(sed 's/.* -c dpkg-query/dpkg-query/' "$STUB/check_args")"
+mkdir -p "$T/checkbin"
+printf '%s\n' '#!/bin/bash' 'case "$*" in' \
+    '  *update*) l=W; rc=0; case "$*" in *"-o APT::Update::Error-Mode=any"*) l=E; rc=100 ;; esac' \
+    '    echo "$l: Failed to fetch http://mirror.example/InRelease  Could not connect" >&2; echo "$l: Some index files failed to download." >&2; exit $rc ;;' \
+    '  *full-upgrade*) echo "0 upgraded, 0 newly installed" ;;' 'esac' > "$T/checkbin/apt-get"
+printf '#!/bin/bash\necho "installed curl=1"\n' > "$T/checkbin/dpkg-query"
+chmod 755 "$T/checkbin/apt-get" "$T/checkbin/dpkg-query"
+PATH="$T/checkbin:$PATH" bash -c "$CHECK_CMD" > "$T/unreachable"
+chk "a mirror the check container cannot reach is a failed refresh, never a base that waits for nothing" \
+    "$(cat "$T/unreachable")" "$(printf 'VER curl=1\nUPDATE_FAILED Failed to fetch http://mirror.example/InRelease  Could not connect')"
+cp "$STUB/apt" "$T/apt.kept"; cp "$T/unreachable" "$STUB/apt"
+chk "  the check fails, saying what did not answer" "$(srun check)|$(st check)|$(st check_error)" \
+    "1|failed|not every package list could be fetched in the check container: Failed to fetch http://mirror.example/InRelease  Could not connect"
+cp "$T/apt.kept" "$STUB/apt"
 chk "  each capability its own flag: Docker refuses a comma list (box proof, exit 125)" "$(grep -c -- '--cap-add=[A-Z_]*,' "$STUB/check_args")" "0"
 touch "$STUB/check_fail"; : > "$STUB/calls"
 chk "a check that fails still replaces the sites already due on the current base, and builds nothing" \

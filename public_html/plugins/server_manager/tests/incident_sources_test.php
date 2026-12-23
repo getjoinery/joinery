@@ -19,6 +19,7 @@
  *
  * Run: php plugins/server_manager/tests/incident_sources_test.php
  *
+ * @version 1.17 - its rows are named by harness_fixture_name(), so another run leaves them alone while this one lives
  * @version 1.16 - plane:security_fix_pending: a report held until the publishing site's next publish does not read as a check that stopped
  * @version 1.15 - plane:copy_holds_updates: a warning once a site's copy is three days old, since the site takes no release
  *                meanwhile; gone when the copy is finished or discarded
@@ -56,7 +57,7 @@ $signals = array();
 IncidentReconciler::$dispatch = function ($signal, $payload) use (&$signals) { $signals[] = $signal; };
 
 $node = new ManagedNode(NULL);
-$node->set('mgn_name', 'HarnessTest incident sources');
+$node->set('mgn_name', harness_fixture_name('incident sources'));
 $node->set('mgn_slug', 'harnesstest-src-' . bin2hex(random_bytes(3)));
 $node->set('mgn_host', '192.0.2.44');
 $node->set('mgn_ssh_user', 'root');
@@ -408,6 +409,17 @@ $set(array('mgn_last_host_report' => $sp(array(), array('checked_ok_at' => '2026
 $v = $sfp->evaluate($node, $now);
 check($v !== null && $v['severity'] === 'warning' && strpos($v['detail']['What'], 'the simulated upgrade failed') !== false,
 	'no check passed in five hours: a warning with the last failure', json_encode($v));
+// A machine that cannot reach a mirror: apt answers 0 on the lists it has, and no fix waits on them.
+$dead = array('lists_at' => '2026-10-19T09:00:00Z', 'lists_error' => 'not every package list was refreshed: Failed to fetch http://mirror.example/InRelease');
+$set(array('mgn_last_host_report' => $sp(array(), $dead + array('lists_failing_since' => '2026-10-22T13:50:00Z'))));
+check($sfp->evaluate($node, $now) === null, 'one refresh that failed, on lists three days old (a machine just switched on): nothing, the next hour tries again');
+$set(array('mgn_last_host_report' => $sp(array(), $dead + array('lists_failing_since' => '2026-10-22T10:30:00Z'))));
+$v = $sfp->evaluate($node, $now);
+check($v !== null && $v['severity'] === 'warning' && $v['title'] === 'The package lists have not all been refreshed since 2026-10-19T09:00:00Z'
+	&& strpos($v['detail']['What'], 'http://mirror.example/') !== false,
+	'every refresh failing for over three hours: a warning, since when, naming the address', json_encode($v));
+$set(array('mgn_last_host_report' => $sp(array($pkg('php8.3-fpm', true, '2026-10-22T12:30:00Z')), $dead + array('lists_failing_since' => '2026-10-22T10:30:00Z'))));
+check(($sfp->evaluate($node, $now)['severity'] ?? '') === 'critical', 'a critical fix the old lists do name is still what it says first');
 $set(array('mgn_last_host_report' => $sp(array(), array('checked_ok_at' => '2026-10-22T09:00:00Z', 'scheduled' => false))));
 check($sfp->evaluate($node, $now) === null, 'an old check where the hourly check is off: nothing here');
 $set(array('mgn_last_host_report' => JobResultProcessor::sanitise_host_report(array('security_pending' => 'none'))));
@@ -858,6 +870,9 @@ $set(array('mgn_create_time' => gmdate('Y-m-d H:i:s', time() - 3 * 86400)));
 check($holding() === array('stopped'), 'Past its first two days, the same node opens it', json_encode($holding()));
 // From here on the node holds a proven key, so each case is judged on its runs.
 $set(array('mgn_last_status_data' => array('backup_recovery_state' => 'proven'), 'mgn_backup_recovery_fpr' => str_repeat('ab', 16)));
+check($holding() === array() && strpos($backup_sources['stopped']->cleared_text($node), 'Its first run is scheduled for') !== false,
+	'Its key just proven: the incident clears, saying the first run is still to come', $backup_sources['stopped']->cleared_text($node));
+$set(array('mgn_backups_resumed_time' => gmdate('Y-m-d H:i:s', time() - 9 * 86400)));
 // The task that sends the runs is paused or off on this management node: the
 // node's backups have stopped from that moment, whatever its last run says
 // (the publishing box, 2026-12-18).

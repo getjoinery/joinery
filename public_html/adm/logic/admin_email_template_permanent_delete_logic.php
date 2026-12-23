@@ -19,7 +19,7 @@ function admin_email_template_permanent_delete_logic(array $input): LogicResult 
 	$page_vars = array();
 
 	// Handle POST - Process deletion
-	if (!empty($input['confirm'])) {
+	if (LibraryFunctions::isFormSubmission() && !empty($input['confirm'])) {
 		$emt_email_template_id = LibraryFunctions::fetch_variable('emt_email_template_id', NULL, 1, 'You must provide a email_template to delete here.');
 		$confirm = LibraryFunctions::fetch_variable('confirm', NULL, 1, 'You must confirm the action.');
 

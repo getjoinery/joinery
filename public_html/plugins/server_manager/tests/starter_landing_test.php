@@ -50,7 +50,7 @@ $suffix = substr(bin2hex(random_bytes(4)), 0, 8);
 
 function sl_node($slug, array $extra = array()) {
 	$node = new ManagedNode(NULL);
-	$node->set('mgn_name', 'HarnessTest starter ' . $slug);
+	$node->set('mgn_name', harness_fixture_name('starter ' . $slug));
 	$node->set('mgn_slug', $slug);
 	$node->set('mgn_host', '203.0.113.' . random_int(2, 250));
 	$node->set('mgn_ssh_user', 'root');
@@ -66,7 +66,7 @@ function sl_node($slug, array $extra = array()) {
 function sl_host($slug, $tier, $host_node = null) {
 	$host = new ManagedHost(NULL);
 	$host->set('mgh_slug', $slug);
-	$host->set('mgh_name', 'HarnessTest host ' . $slug);
+	$host->set('mgh_name', harness_fixture_name('host ' . $slug));
 	$host->set('mgh_host', '203.0.113.' . random_int(2, 250));
 	$host->set('mgh_max_sites', 12);
 	$host->set('mgh_provisioning_enabled', true);

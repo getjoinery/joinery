@@ -8,8 +8,11 @@ function admin_mailbox_logic(array $input): LogicResult {
 	$session = SessionControl::get_instance();
 	$settings = Globalvars::get_instance();
 
+	// Actions are buttons (POST): a link is a GET any other site can make the browser follow.
+	$action = LibraryFunctions::isFormSubmission() ? (string)($input['action'] ?? '') : '';
+
 	// Handle delete action
-	if ($input && isset($input['action']) && $input['action'] === 'delete') {
+	if ($action === 'delete') {
 		$alias = new InboundEmailAlias($input['iea_inbound_email_alias_id'], TRUE);
 		$alias->assert_found();
 		$alias->soft_delete();
@@ -27,7 +30,7 @@ function admin_mailbox_logic(array $input): LogicResult {
 	// Handle restore of a soft-deleted mailbox. Stored messages keep their
 	// pointer to the alias through soft delete, so restoring the alias brings
 	// its mail back in the reader with no re-attachment step.
-	if ($input && isset($input['action']) && $input['action'] === 'undelete') {
+	if ($action === 'undelete') {
 		$alias = new InboundEmailAlias($input['iea_inbound_email_alias_id'], TRUE);
 		$alias->assert_found();
 		$alias->undelete();
@@ -42,7 +45,7 @@ function admin_mailbox_logic(array $input): LogicResult {
 		return LogicResult::redirect('/plugins/mailbox/admin/admin_mailbox_accounts');
 	}
 
-	if ($input && isset($input['action']) && $input['action'] === 'permanent_delete') {
+	if ($action === 'permanent_delete') {
 		$alias = new InboundEmailAlias($input['iea_inbound_email_alias_id'], TRUE);
 		$alias->assert_found();
 
@@ -71,7 +74,7 @@ function admin_mailbox_logic(array $input): LogicResult {
 	}
 
 	// Handle enable/disable toggle
-	if ($input && isset($input['action']) && $input['action'] === 'toggle_enabled') {
+	if ($action === 'toggle_enabled') {
 		$alias = new InboundEmailAlias($input['iea_inbound_email_alias_id'], TRUE);
 		$alias->assert_found();
 		$alias->set('iea_is_enabled', $alias->get('iea_is_enabled') ? false : true);

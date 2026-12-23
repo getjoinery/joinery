@@ -21,6 +21,8 @@
  *
  * Run: php tests/unit/root_request_test.php
  *
+ * @version 1.13 - seventeen kinds: remove_theme, a deleted theme's files, on the checks a plugin's removal asks and
+ *                never the active theme or the applied look; a name ending in a line break is no name
  * @version 1.12 - install_extension.php runs no database half as root, signed package or not
  * @version 1.12 - sixteen kinds: host_helper, one of a fixed table of root helpers with its words, carried out by
  *                the runner itself; helper() refuses before it queues, and await() reads the outcome
@@ -221,7 +223,7 @@ check(strpos($installer, "'unsigned_package_installed'") !== false
 // this server's data root to the site's own recovery key, which its backups
 // already trust, or republishes the signed release the site runs. If that
 // stops being true, this is the check that should stop it.
-check(count(RootRequest::KINDS) === 16, 'there are sixteen kinds', implode(', ', RootRequest::KINDS));
+check(count(RootRequest::KINDS) === 17, 'there are seventeen kinds', implode(', ', RootRequest::KINDS));
 $dispatcher = (string)file_get_contents(PathHelper::getIncludePath('utils/root_request.php'));
 $publish_case = substr($dispatcher, (int)strpos($dispatcher, "case 'publish_upgrade':"), 1600);
 check(strpos($publish_case, 'if (DeploymentHelper::mayMintReleaseVersion()) {') !== false
@@ -316,8 +318,8 @@ check(PluginRemoval::refusal('-rf', $plugins_dir, $uninstalled) !== '', 'a name 
 check(PluginRemoval::refusal('nosuch', $plugins_dir, $uninstalled) !== '', 'a name with no directory is refused');
 check(PluginRemoval::already_gone('nosuch', $plugins_dir) && !PluginRemoval::already_gone('goodplug', $plugins_dir)
 		&& !PluginRemoval::already_gone('linked', $plugins_dir) && !PluginRemoval::already_gone('../etc', $plugins_dir)
-		&& !PluginRemoval::already_gone('', $plugins_dir),
-	'already gone: only a plugin name with nothing at its path (not a directory, not a link, not a path)');
+		&& !PluginRemoval::already_gone('', $plugins_dir) && !PluginRemoval::already_gone("nosuch\n", $plugins_dir),
+	'already gone: only a plugin name with nothing at its path (not a directory, not a link, not a path, no line break)');
 check(strpos(PluginRemoval::refusal('linked', $plugins_dir, $uninstalled), 'symlink') !== false,
 	'a symlink under plugins/ is refused, so nothing outside plugins/ is ever removed');
 check(strpos(PluginRemoval::refusal('sysplug', $plugins_dir, $uninstalled), 'is_system') !== false,
@@ -350,6 +352,80 @@ check(is_file($rp . '/elsewhere/outside/keep.txt'), 'a symlink inside the plugin
 @rmdir($rp . '/elsewhere/outside'); @rmdir($rp . '/elsewhere');
 @unlink($rp . '/plugins/sysplug/plugin.json'); @rmdir($rp . '/plugins/sysplug');
 @rmdir($rp . '/plugins'); @rmdir($rp);
+
+section('remove_theme: root deletes a theme directory on the same checks, and never a theme the site is using');
+
+// The dispatcher's case, run for real in tests/functional/plugins/theme_removal_test.php;
+// here what it is made of.
+check(in_array('remove_theme', RootRequest::KINDS, true), "'remove_theme' is a kind");
+$theme_case = substr($dispatcher, (int)strpos($dispatcher, "case 'remove_theme':"));
+$theme_case = substr($theme_case, 0, (int)strpos($theme_case, "\tcase '", 5));
+check(substr_count($theme_case, '$args') === 3 && strpos($theme_case, "\$name = isset(\$args['name']) && is_string(\$args['name']) ? \$args['name'] : '';") !== false,
+	'the case reads the name from the request and nothing else');
+$refusal_at = strpos($theme_case, 'ThemeRemoval::refusal($name, $themes_dir, $row, ThemeRemoval::in_use())');
+$remove_at  = strpos($theme_case, 'PluginRemoval::remove($name, $themes_dir)');
+check($refusal_at !== false && $remove_at !== false && $refusal_at < $remove_at
+	&& strpos($theme_case, "\$themes_dir = PathHelper::getAbsolutePath('theme');") !== false
+	&& strpos($theme_case, 'Theme::get_by_theme_name($name)') !== false,
+	'and asks ThemeRemoval::refusal(), with the row and the settings root reads itself, before it removes anything under the real theme directory');
+check($theme_case !== '' && preg_match('/->(permanent_delete|save|set)\(/', $theme_case) === 0,
+	'it writes no row: deleting one follows deletion rules, which can load a plugin\'s models, and this runs as root');
+
+$rt = harness_scratch_dir('remove_theme');
+$themes_dir = $rt . '/theme';
+foreach (array('goodtheme' => array('name' => 'Good'), 'systheme' => array('name' => 'Sys', 'is_system' => true)) as $n => $manifest) {
+	@mkdir($themes_dir . '/' . $n . '/assets', 0700, true);
+	file_put_contents($themes_dir . '/' . $n . '/theme.json', json_encode($manifest));
+	file_put_contents($themes_dir . '/' . $n . '/assets/look.css', '');
+}
+@mkdir($themes_dir . '/nomanifest', 0700, true);
+@mkdir($rt . '/elsewhere/outside', 0700, true);
+file_put_contents($rt . '/elsewhere/outside/keep.txt', 'keep');
+symlink($rt . '/elsewhere/outside', $themes_dir . '/linked');
+
+$theme_row = function (string $status, bool $active = false, bool $system = false) {
+	$t = new Theme(null);
+	$t->set('thm_name', 'x');
+	$t->set('thm_status', $status);
+	$t->set('thm_is_active', $active);
+	$t->set('thm_is_system', $system);
+	return $t;
+};
+$deleted = $theme_row('uninstalled');
+$unused = array('active' => 'othertheme', 'look' => '');
+$why_not = function (string $name, ?Theme $row, array $in_use) use ($themes_dir) {
+	return ThemeRemoval::refusal($name, $themes_dir, $row, $in_use);
+};
+
+$believed = array();
+foreach (array('', '.', '..', '../etc', '../plugins', 'goodtheme/../systheme', 'goodtheme/', '/etc', 'good theme', '-rf', '9theme',
+		"goodtheme\n", "goodtheme\0", 'goodtheme.replaced.1') as $bad) {
+	if (strpos($why_not($bad, $deleted, $unused), 'is not a theme name') === false || PluginRemoval::already_gone($bad, $themes_dir)) {
+		$believed[] = json_encode($bad);
+	}
+}
+check($believed === array(), 'a name that is anything but one plain directory name is refused as no theme name', implode(', ', $believed));
+check(strpos($why_not('nosuch', $deleted, $unused), 'theme/nosuch does not exist') !== false, 'a name with no directory is refused');
+check(strpos($why_not('linked', $deleted, $unused), 'symlink') !== false, 'a symlink under theme/ is refused, so nothing outside theme/ is ever removed');
+check(strpos($why_not('systheme', $deleted, $unused), 'is_system in its manifest') !== false,
+	'a manifest that says is_system is refused whatever the row says');
+check(strpos($why_not('goodtheme', $theme_row('uninstalled', false, true), $unused), 'system theme') !== false, 'a row marked is_system is refused');
+check(strpos($why_not('goodtheme', null, $unused), 'no database row') !== false, 'no row: refused');
+check(strpos($why_not('goodtheme', $theme_row('installed'), $unused), "'installed', not uninstalled") !== false,
+	'a theme nobody deleted is refused');
+check(strpos($why_not('goodtheme', $deleted, array('active' => 'goodtheme', 'look' => '')), 'active theme') !== false,
+	'the theme the settings name as active is refused, even with a row that says uninstalled');
+check(strpos($why_not('goodtheme', $theme_row('uninstalled', true), $unused), 'active theme') !== false, 'a row still flagged active is refused');
+check(strpos($why_not('goodtheme', $deleted, array('active' => 'othertheme', 'look' => 'goodtheme')), 'applied look') !== false,
+	'the applied look is refused');
+check($why_not('goodtheme', $deleted, $unused) === '', 'a real directory directly under theme/, a deleted theme\'s row and neither slot naming it: allowed');
+check($why_not('nomanifest', $deleted, $unused) === '', 'one with no theme.json left (a removal that stopped part way) can still be removed');
+check(is_file($themes_dir . '/goodtheme/theme.json') && is_file($themes_dir . '/systheme/theme.json') && is_link($themes_dir . '/linked'),
+	'every answer left the directories exactly as they were');
+
+symlink($rt . '/elsewhere/outside', $themes_dir . '/goodtheme/assets/link');
+check(PluginRemoval::remove('goodtheme', $themes_dir) === 5 && !file_exists($themes_dir . '/goodtheme'), 'remove() deletes the theme directory');
+check(is_file($rt . '/elsewhere/outside/keep.txt') && is_dir($themes_dir . '/systheme'), 'a symlink inside it is unlinked, its target and the other themes untouched');
 
 section('A request names the document, never the directory');
 

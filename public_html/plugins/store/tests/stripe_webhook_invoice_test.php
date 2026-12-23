@@ -15,15 +15,15 @@
  *   - invoice.paid, all an invoice marked paid by hand in Stripe sends, does too.
  *
  * Each is a save with no one signed in, under the declared-permissions save
- * check. The endpoint answers 200 even when its handler throws (it logs the
- * error and the event), so the stored status, not the status code, is what
- * proves the save happened.
+ * check. The stored status, not the status code, is what proves the save
+ * happened.
  *
  * The line has no user, so the failure email (sent to the subscriber) is never
  * sent from here.
  *
  * Run: php plugins/store/tests/stripe_webhook_invoice_test.php [base_url] [origin_ip]
  *
+ * @version 1.3 - its rows are named by harness_fixture_name(), so another run leaves them alone while this one lives
  * @version 1.2 - every line of a subscription takes the event; an invoice that is no renewal is not receipted
  * @version 1.1 - invoice.paid
  * @version 1.0
@@ -70,7 +70,7 @@ harness_defer(function () use ($run_id) {
 });
 
 $product = new Product(NULL);
-$product->set('pro_name', 'HarnessTest SWI Plan ' . $run_id);
+$product->set('pro_name', harness_fixture_name('SWI Plan ' . $run_id));
 $product->set('pro_link', 'swi-plan-' . $run_id);
 $product->set('pro_is_active', false);
 $product->save();

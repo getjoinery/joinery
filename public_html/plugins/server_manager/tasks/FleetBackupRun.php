@@ -34,6 +34,8 @@
  * A node whose agent is not checking in is skipped and named: a job sent to it
  * would wait unclaimed and run whenever the agent came back, not in its slot.
  *
+ * @version 1.17 - a node whose machine was busy with another backup or a verification is named, with when it is tried
+ *                 again (FleetBackupPolicy::busy_text())
  * @version 1.16 - a failed run in the slot is retried once an hour after it finished (FleetBackupPolicy::is_due)
  * @version 1.15 - the hidden-version sweep skips a site's own getjoinery backup storage target (WP4 review L11)
  * @version 1.14 - the run is told what the backup storage check proved missing from its space (objects_missing),
@@ -197,12 +199,15 @@ class FleetBackupRun implements ScheduledTaskInterface, ScheduledTaskDryRunnable
 				continue;
 			}
 
-			// The run before the newest, only when the newest failed: is_due
-			// retries a failed run in the slot once, and this says whether it
-			// already was the retry.
-			$earlier = ($latest && $latest->get('mjb_status') === 'failed')
-				? ManagementJob::latestForNode($node->key, 'backup_run', $latest->key) : null;
+			// The run before the newest, only when the newest failed or never
+			// started: is_due retries a failed run in the slot once, and this
+			// says whether it already was the retry; and one whose machine was
+			// busy, unless this one has already filled the slot.
+			$earlier = ($latest && ($latest->get('mjb_status') === 'failed' || FleetBackupPolicy::was_busy($latest)))
+				? FleetBackupPolicy::attempt_before($latest) : null;
 			if (!FleetBackupPolicy::is_due($policy, $slug, $latest, $now, $earlier)) {
+				$busy_text = FleetBackupPolicy::busy_text($policy, $slug, $latest, $now, $earlier);
+				if ($busy_text !== '') { $skipped[] = $slug . ' (' . $busy_text . ')'; }
 				continue;
 			}
 

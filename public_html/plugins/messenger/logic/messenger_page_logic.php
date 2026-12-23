@@ -9,7 +9,8 @@
  *
  * Not an API action: this is a page, so it has no descriptor.
  *
- * @version 1.1.0
+ * @version 1.2.0
+ * @changelog 1.2.0 - unpublished_domain names the domain whose Direct records are missing
  * @changelog 1.1.0 - Ships structured federation state (site_ready / member_can_send / admin_notice) so the picker explains the next unfinished step instead of hiding
  */
 
@@ -84,6 +85,7 @@ function messenger_page_logic(array $input): LogicResult {
 		'site_ready'      => $site_ready,
 		'member_can_send' => $site_ready && MessengerFederation::addressFor($user_id) !== null,
 		'admin_notice'    => '',
+		'unpublished_domain' => '',
 	);
 	if (Access::permits(10, $session)) {
 		if (!MessengerFederation::available()) {
@@ -98,6 +100,7 @@ function messenger_page_logic(array $input): LogicResult {
 				$capability = DirectCapability::lookup((string)$identity->get('jdi_domain'));
 				if ($capability === null || !isset($capability['keys'][(string)$identity->get('jdi_key_id')])) {
 					$federation['admin_notice'] = 'unpublished';
+					$federation['unpublished_domain'] = (string)$identity->get('jdi_domain');
 					break;
 				}
 			}

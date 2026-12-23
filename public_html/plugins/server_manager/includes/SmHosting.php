@@ -15,6 +15,7 @@
  * not count. Every hosting page asks here, so they appear and disappear
  * together; the menus follow the setting.
  *
+ * @version 1.17 - buyer_mail_closing(): how a hosting email ends, naming this site and its support address
  * @version 1.16 - user_facts(): a buyer's sites, answered under the core contract user_facts for the self audience
  * @version 1.15 - landingAfterConfirm(), named in plugin.json (contract activation_landing)
  * @version 1.14 - the install's end is the site's run's (SiteRolloutPayload::installEnded)
@@ -235,6 +236,21 @@ class SmHosting {
 			}
 		}
 		return '';
+	}
+
+	/**
+	 * How a hosting email to a buyer ends: where to write (left out where no
+	 * address is set) and who it is from, as HTML or as plain text.
+	 */
+	public static function buyer_mail_closing(bool $html = true): string {
+		$email = self::support_email();
+		$from = '— ' . (trim((string)Globalvars::get_instance()->get_setting('site_name')) ?: (string)parse_url(LibraryFunctions::get_absolute_url('/'), PHP_URL_HOST));
+		$ask = $email !== '' ? 'Questions? Reply to this email or write to ' . $email . '.' : '';
+		if (!$html) {
+			return ($ask !== '' ? $ask . "\n\n" : '') . $from . "\n";
+		}
+		return ($ask !== '' ? '<p style="color:#666;font-size:.9em">' . htmlspecialchars($ask, ENT_QUOTES, 'UTF-8') . "</p>\n" : '')
+			. '<p>' . htmlspecialchars($from, ENT_QUOTES, 'UTF-8') . '</p>';
 	}
 
 	/** @var bool|null The in-use answer for this request. */

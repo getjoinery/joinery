@@ -6,6 +6,7 @@
  * instead, if the list has it. A choice the visitor made, or a form shown
  * again with their answer, is left alone.
  *
+ * @version 1.1 - a browser that reports a zone's old name (Asia/Calcutta) gets that zone, not the site's
  * @version 1.0
  */
 (function () {
@@ -17,8 +18,7 @@
 			if (select.options[i].defaultSelected) { rendered = select.options[i].value; break; }
 		}
 		if (select.value !== rendered) { return; }
-		var detected = '';
-		try { detected = Intl.DateTimeFormat().resolvedOptions().timeZone || ''; } catch (e) { return; }
+		var detected = joineryBrowserZone();   // base.js
 		if (!detected || detected === rendered) { return; }
 		for (var j = 0; j < select.options.length; j++) {
 			if (select.options[j].value === detected) { select.value = detected; return; }

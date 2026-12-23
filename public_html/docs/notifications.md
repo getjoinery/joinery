@@ -61,7 +61,7 @@ plugin's `plugin.json` declares this one:
 | `notify` key | Meaning |
 |--------------|---------|
 | `ntf_type` | Display type / icon for the in-app notification |
-| `supports_topic` | Whether users may opt in to it |
+| `supports_topic` | Whether admins may opt in to it |
 | `audience` | A group that always gets it, resolved by Notify at send time. `superadmins`: every superadmin who is a person. `admins`: every admin (permission 5 and up) who is a person. The dispatch passes no `recipients` for it |
 | `default_email` | Whether a targeted recipient with no saved preference is emailed; also the default of the "also email me" toggle |
 | `title_template` | Notification title (also the email subject) |
@@ -82,7 +82,7 @@ require_once(PathHelper::getIncludePath('includes/SignalBus.php'));
 SignalBus::dispatch('comment.posted', array(
     'post_title'      => $post->get('pst_title'),
     'post_url'        => $post->get_url(),
-    'comment_excerpt' => mb_substr(strip_tags($comment_body), 0, 180),
+    'comment_excerpt' => mb_substr($comment_body, 0, 180),
     'author_name'     => $commenter_name,
     'source_user_id'  => $commenter_id,
 ));
@@ -106,7 +106,13 @@ row where `ntp_subscribed = true`), de-duplicates, and drops `source_user_id` so
 nobody is notified of their own action. The system and deleted users
 (`User::is_placeholder()`) are never recipients on either channel: they are not
 people, and their email addresses are placeholders on a domain nobody here
-controls.
+controls. Nor is a closed (soft-deleted) account.
+
+A topic is an alert for the people who run the site, so a topic subscription
+holds only while its owner could open the page that offers it: a live, enabled
+account that may read content pages (`Notify::may_follow()`). The same rule is
+read when the row is saved, by any door, and at every delivery. A signal meant
+for members leaves `supports_topic` out and names its `recipients`.
 
 Per recipient:
 
@@ -115,7 +121,7 @@ Per recipient:
 | Targeted, no preference row | yes | signal's `default_email` | yes |
 | Targeted, muted (`ntp_subscribed = false`) | skipped | — | — |
 | Targeted, subscribed | yes | their `ntp_email_enabled` | their `ntp_push_enabled` |
-| Topic subscriber | yes | their `ntp_email_enabled` | their `ntp_push_enabled` |
+| Topic subscriber who may follow it | yes | their `ntp_email_enabled` | their `ntp_push_enabled` |
 
 Push reaches only the browsers (and apps) the person registered; with none, it costs nothing.
 

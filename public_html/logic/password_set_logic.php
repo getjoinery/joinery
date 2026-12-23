@@ -1,5 +1,7 @@
 <?php
 /**
+ * @version 1.4 - the page says the password was set, not that a code was sent
+ * @version 1.3 - the two passwords are compared exactly: two number-like ones ('1e7', '10000000') are not the same
  * @version 1.2 - open whether or not the site takes sign-ups (register_active gates registering only)
  * @version 1.1 - the terms checkbox appears only for terms the person owes (TermsOwed)
  */
@@ -41,7 +43,7 @@ require_once(PathHelper::getIncludePath('includes/LogicResult.php'));
 				return LogicResult::error('The following required fields were not set: passwords');
 		}
 
-		if ($input['usr_password'] != $input['usr_password_again']) {
+		if ($input['usr_password'] !== $input['usr_password_again']) {
 			return LogicResult::error('Your password did not match in both fields.');
 		}
 
@@ -62,7 +64,7 @@ require_once(PathHelper::getIncludePath('includes/LogicResult.php'));
 		$_SESSION['terms_accepted'] = true;
 
 		$page_vars['message_type'] = 'success';
-		$page_vars['message_title'] = 'Reset code sent';
+		$page_vars['message_title'] = 'Password set';
 		$page_vars['message'] = 'Your password has been set. <a href="/login">Click here to log in</a>.';
 	}
 	return LogicResult::render($page_vars);

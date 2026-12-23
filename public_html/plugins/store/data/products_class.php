@@ -28,6 +28,9 @@ class BasicProductRequirementException extends SystemBaseException {}
  * this site does not register, and an ownership tag on a product with a subscription version. Every
  * writer that calls it keeps those rules: the admin form, the REST create and update, content packs.
  *
+ * @version 1.18 - get_product_versions() answers the oldest first, always; number_left(): how many of a limited product can
+ *                still be sold, never below zero
+ * @version 1.17 - the description is held back while the product's subscription tier is not met ($tier_gated_fields)
  * @version 1.16 - validate_form() hands back the buyer's data without the form's token and button
  * @version 1.15 - purchase scripts: only core's hook file and ACTIVE plugins' are loaded, and only a
  *                 _product_script function one of them defines is run (product_script_files(),
@@ -65,6 +68,9 @@ class Product extends SystemBase {
 	public static $api_writable = true;
 	public static $api_public_read = true;
 	public static $public_area_settings = array('products_active');
+
+	/** Held back while the product's subscription tier is not met (PublicRows). */
+	public static $tier_gated_fields = array('pro_description');
 
 	/** What a purchase delivers and how it is fulfilled: never on the product's page (PublicRows). */
 	public static $held_fields = array('pro_digital_link', 'pro_after_purchase_message', 'pro_fulfillment_provider', 'pro_fulfillment_ref', 'pro_product_scripts');
@@ -624,10 +630,14 @@ public function get_requirement_info($output='text') {
 		return $valid_coupon_codes;
 	}
 
+	/**
+	 * This product's versions, the oldest first: always the same order, so the
+	 * first is always the same one.
+	 */
 	public function get_product_versions($active=TRUE, $product_version_id=NULL) {
 		$product_versions = new MultiProductVersion(
 			array('product_id' => $this->key, 'is_active' => $active), 
-			NULL
+			array('prv_product_version_id' => 'ASC')
 		);
 		$product_versions->load();
 		
@@ -657,20 +667,14 @@ public function get_requirement_info($output='text') {
 		return $orders->count_all();		
 	}
 	
+	/** How many can still be sold, or null when the number is not limited. */
+	function number_left(): ?int {
+		$limit = (int)$this->get('pro_max_purchase_count');
+		return $limit > 0 ? max(0, $limit - (int)$this->get_number_purchased()) : null;
+	}
+
 	function is_sold_out(){
-		
-		if($this->get('pro_max_purchase_count') == 0){
-			return false;
-		}
-		
-		//CHECK AGAINST MAX NUMBER ALLOWED
-		$sold_out = false;
-		if($this->get('pro_max_purchase_count')){
-			if($this->get_number_purchased() >= $this->get('pro_max_purchase_count')){
-				$sold_out = true;
-			}
-		}	
-		return $sold_out;
+		return $this->number_left() === 0;
 	}
 
 	function get_product_requirements() {
@@ -732,12 +736,9 @@ public function get_requirement_info($output='text') {
 		}
 
 		//IF NO ITEMS REMAINING, SHOW ERROR
-		if($this->get('pro_max_purchase_count') > 0){
-			$remaining = $this->get('pro_max_purchase_count') - $this->get_number_purchased();
-			if(!$remaining){
-				throw new SystemDisplayableErrorNoLog(
-							'This item is sold out.');
-			}
+		if($this->is_sold_out()){
+			throw new SystemDisplayableErrorNoLog(
+						'This item is sold out.');
 		}
 
 		// Validate all requirements via the AbstractProductRequirement

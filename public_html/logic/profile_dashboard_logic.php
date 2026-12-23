@@ -8,6 +8,7 @@
  * subscriptions_active are omitted keys when the setting is off, so a
  * client renders strictly from present keys.
  *
+ * @version 1.0.1 - unread counts the other person's messages, never the member's own
  * @version 1.0.0
  */
 
@@ -72,7 +73,7 @@ function profile_dashboard_logic(array $input): LogicResult {
 				'other_display_name' => $other_user ? $other_user->display_name() : 'Unknown',
 				'preview'             => $cnv->latest_message_body ?? '',
 				'last_message_time'   => $cnv->latest_message_time ?? null,
-				'unread'              => empty($cnv->cnp_last_read_time) || ($cnv->latest_message_time ?? '') > $cnv->cnp_last_read_time,
+				'unread'              => $cnv->unread_count > 0,
 			);
 		}
 		$out['recent_conversations'] = $conversations_out;

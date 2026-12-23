@@ -22,23 +22,22 @@ function admin_file_logic(array $input): LogicResult {
 		$user = null;
 	}
 
-	// Handle actions
-	$post_action = $input['action'] ?? null;
-	$get_action = $input['action'] ?? null;
+	// Actions are buttons (POST): a link is a GET any other site can make the browser follow.
+	$action = LibraryFunctions::isFormSubmission() ? (string)($input['action'] ?? '') : '';
 
-	if($post_action == 'remove'){
+	if($action == 'remove'){
 		$file->assert_can_write($session);
 		$file->permanent_delete();
 
 		return LogicResult::redirect('/admin/admin_files');
 	}
-	else if($get_action == 'delete'){
+	else if($action == 'delete'){
 		$file->assert_can_write($session);
 		$file->soft_delete();
 
 		return LogicResult::redirect('/admin/admin_files');
 	}
-	else if($get_action == 'undelete'){
+	else if($action == 'undelete'){
 		$file->assert_can_write($session);
 		$file->undelete();
 

@@ -53,7 +53,8 @@ class RecoveryKeyFleet {
 			return self::result('n/a', '', 'Hosts no Joinery site, so there is nothing to back up.');
 		}
 
-		$status = json_decode((string)$node->get('mgn_last_status_data'), true);
+		$status = $node->get('mgn_last_status_data');
+		if (!is_array($status)) { $status = json_decode((string)$status, true); }
 		$state  = is_array($status) ? (string)($status['backup_recovery_state'] ?? '') : '';
 		$fpr    = (string)$node->get('mgn_backup_recovery_fpr');
 

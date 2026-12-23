@@ -15,6 +15,9 @@
  * The detail fields (location, link, notes) round-trip through the setter,
  * ride the feed at details and are stripped at busy, the link rule refuses
  * anything but http(s), and the .ics importer maps LOCATION/DESCRIPTION/URL.
+ * A repeating entry that runs past midnight or over several days is there
+ * until it is over, its last occurrence included, and an ended series is not
+ * read for it.
  */
 require_once(__DIR__ . '/../lib/harness.php');
 harness_boot();
@@ -180,6 +183,60 @@ foreach ($src->getItems($subject, '2030-07-11 00:00:00', '2030-07-12 00:00:00', 
 }
 ok('recurring occurrence keeps the parent zone and its 9 AM wall-clock', $occ && $occ->timezone === 'America/Los_Angeles' && $occ->start_utc === '2030-07-11 16:00:00');
 $la->soft_delete();
+
+section('A repeating entry is there until it is over');
+$ny = function (string $local): string { return LibraryFunctions::convert_time($local, 'America/New_York', 'UTC', 'Y-m-d H:i:s'); };
+$series = function (string $start, string $end, string $type, ?string $days, ?string $until, bool $all_day = false) use ($subject, $ny): CalendarEntry {
+    $e = new CalendarEntry(NULL);
+    $e->set('cal_subject_type', $subject->type);
+    $e->set('cal_subject_id', $subject->id);
+    $e->set('cal_type', 'personal');
+    $e->set_core_fields('Away', $all_day, true, $start, $end, $ny($start), $ny($end), 'America/New_York');
+    $e->set('cal_recurrence_type', $type);
+    $e->set('cal_recurrence_interval', 1);
+    $e->set('cal_recurrence_days_of_week', $days);
+    $e->set('cal_recurrence_end_date', $until);
+    $e->save();
+    harness_register_row('cal_entries', 'cal_entry_id', (int)$e->key);
+    return $e;
+};
+/** The occurrence dates of $e the source gives for a window in New York time. */
+$seen = function (CalendarEntry $e, string $from, string $to) use ($src, $subject, $ny): string {
+    $dates = [];
+    foreach ($src->getItems($subject, $ny($from), $ny($to), CalendarItem::VIS_BUSY) as $i) {
+        if (strpos((string)$i->source_key, 'native:cal-' . $e->key . '-') === 0) { $dates[] = $i->occurrence_date; }
+    }
+    return implode(' ', $dates);
+};
+// Every weekend of January 2031 off: Friday 17:00 to Monday 08:00.
+$weekend = $series('2031-01-10 17:00:00', '2031-01-13 08:00:00', 'weekly', '5', '2031-01-24');
+$got = $seen($weekend, '2031-01-18 10:00:00', '2031-01-18 18:00:00');
+ok('a weekend off is there on Saturday', $got === '2031-01-17', $got);
+$got = $seen($weekend, '2031-01-20 07:00:00', '2031-01-20 09:00:00');
+ok('and in its last hour', $got === '2031-01-17', $got);
+$got = $seen($weekend, '2031-01-20 08:00:00', '2031-01-20 20:00:00');
+ok('but not once it is over', $got === '', $got);
+$got = $seen($weekend, '2031-01-26 10:00:00', '2031-01-26 18:00:00');
+ok('the last weekend is there on Sunday, past the day the series ends', $got === '2031-01-24', $got);
+$got = $seen($weekend, '2031-01-17 12:00:00', '2031-01-25 12:00:00');
+ok('a longer window has each once', $got === '2031-01-17 2031-01-24', $got);
+$trip = $series('2031-01-05 00:00:00', '2031-01-08 00:00:00', 'monthly', null, null, true);
+$got = $seen($trip, '2031-02-07 09:00:00', '2031-02-07 17:00:00') . '|' . $seen($trip, '2031-02-08 09:00:00', '2031-02-08 17:00:00');
+ok('three days all day: there on the third, gone on the fourth', $got === '2031-02-05|', $got);
+$class = $series('2031-01-07 21:00:00', '2031-01-07 22:00:00', 'weekly', '2', '2031-01-28');
+$got = $seen($class, '2031-01-28 21:15:00', '2031-01-28 21:45:00');
+ok('the last of an evening series is there, though its date has passed in UTC', $got === '2031-01-28', $got);
+$loaded = function (string $date) use ($subject): array {
+    $ids = [];
+    foreach (new MultiCalendarEntry(['subject_type' => $subject->type, 'subject_id' => $subject->id, 'deleted' => false,
+        'recurring_only' => true, 'end_date_null_or_gte' => $date]) as $e) { $ids[] = (int)$e->key; }
+    return $ids;
+};
+ok('a series is read until its last occurrence can have ended, and not after',
+    in_array((int)$weekend->key, $loaded('2031-01-27'), true) && !in_array((int)$weekend->key, $loaded('2031-01-28'), true)
+    && in_array((int)$class->key, $loaded('2031-01-28'), true) && !in_array((int)$class->key, $loaded('2031-01-29'), true)
+    && in_array((int)$trip->key, $loaded('2040-01-01'), true));
+foreach ([$weekend, $trip, $class] as $e) { $e->soft_delete(); }
 
 // cleanup + confirm the source drops soft-deleted entries
 $entry->soft_delete();

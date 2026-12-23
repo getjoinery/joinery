@@ -39,6 +39,7 @@
  * $api_public_read on a model that does not say both is not honored: the API
  * treats the model as not public (declared()).
  *
+ * @version 1.1 - heldFromVisitor(): what a row holds back where no session of the reader's own is there to ask
  * @version 1.0
  */
 final class PublicRows {
@@ -137,5 +138,20 @@ final class PublicRows {
 			$fields = $fields + array_intersect_key((array)$row->fields_held_from($session), array_flip(self::holdableFields($class)));
 		}
 		return array('tier_locked' => $tier_locked, 'fields' => $fields);
+	}
+
+	/**
+	 * What a reader is not shown of a public row when there is no session of
+	 * their own to ask (a scheduled task reading for a member), field => null:
+	 * every field the model may hold back, but the tier-gated ones only on a row
+	 * that asks for a tier. A row that asks for none shows them to everybody.
+	 */
+	public static function heldFromVisitor($row): array {
+		$class = get_class($row);
+		$held = self::holdableFields($class);
+		if (property_exists($class, 'tier_gated_fields') && (int)$row->get($class::$prefix . '_tier_min_level') <= 0) {
+			$held = array_diff($held, (array)$class::$tier_gated_fields);
+		}
+		return array_fill_keys($held, null);
 	}
 }

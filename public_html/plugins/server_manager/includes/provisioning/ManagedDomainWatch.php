@@ -41,6 +41,11 @@
  * that prompt is their first mention of a deadline that takes their site and
  * their email with it if they miss it.
  *
+ * @version 1.9 - the alert emails are plain text whatever a name or a provider answer holds (EmailSender::sendText())
+ * @version 1.8 - a name bought and not yet wired up is watched too: one whose mail records never finished reached
+ *                its expiry with nobody told
+ * @version 1.7 - an order held for a person is not reported as a domain paid for and never registered
+ * @version 1.6 - no notice is filed for a server a site copy keeps quiet
  * @version 1.5 - a domain whose site is removed or shut down is told to its buyer by email at the notice's stages
  *                (HostingBuyerNotices::tell_domain_expiry; hosting_after_purchase D2)
  * @version 1.4 - no notice is sent to a node removed from the dashboard
@@ -117,16 +122,7 @@ class ManagedDomainWatch {
 			}
 		}
 
-		// A name bought and then parked, because its site was removed before
-		// it was wired up, sits in our registrar account too and lapses at its
-		// expiry unless its buyer takes it: its expiry and custody are watched,
-		// and its buyer emailed at the notice's stages (hosting_after_purchase D2).
-		$parked = new MultiRegisteredDomain(array('status' => RegisteredDomain::STATUS_FAILED, 'deleted' => false));
-		foreach ($parked as $row) {
-			if (!trim((string)$row->get('rdm_registered_time'))
-					|| (string)$row->get('rdm_graduation_state') === RegisteredDomain::GRAD_SELF) {
-				continue;
-			}
+		foreach (self::bought_unfinished() as $row) {
 			try {
 				$worked += $this->refresh_expiry($row);
 				$worked += $this->check_custody($row);
@@ -145,6 +141,29 @@ class ManagedDomainWatch {
 			'status'  => 'success',
 			'message' => 'Domain watch: ' . $worked . ' update(s). ' . implode('; ', array_slice($this->notes, 0, 3)),
 		);
+	}
+
+	/**
+	 * Names bought and not wired up. Each sits in our registrar account and
+	 * lapses at its expiry unless its buyer takes it: one parked because its
+	 * site was removed, or one whose DNS or mail step never finished. Its
+	 * expiry and custody are watched, and its buyer emailed at the notice's
+	 * stages (hosting_after_purchase D2).
+	 *
+	 * @return RegisteredDomain[]
+	 */
+	public static function bought_unfinished(): array {
+		$bought = array();
+		foreach (new MultiRegisteredDomain(array(
+			'statuses' => array(RegisteredDomain::STATUS_REGISTERED, RegisteredDomain::STATUS_FAILED),
+			'deleted'  => false,
+		)) as $row) {
+			if (trim((string)$row->get('rdm_registered_time')) !== ''
+					&& (string)$row->get('rdm_graduation_state') !== RegisteredDomain::GRAD_SELF) {
+				$bought[] = $row;
+			}
+		}
+		return $bought;
 	}
 
 	/**
@@ -287,6 +306,9 @@ class ManagedDomainWatch {
 	 * has its own queue entry; reporting it again from this side would be a
 	 * second voice on a problem somebody is already looking at.
 	 *
+	 * An order held for a person has no row yet either, by design: approving
+	 * it files one, refusing it refunds the line. It counts as filed.
+	 *
 	 * @return int alerts sent.
 	 */
 	private function sweep_unclaimed_domain_lines(): int {
@@ -326,7 +348,11 @@ class ManagedDomainWatch {
 				        (SELECT count(*) FROM rdm_registered_domains r
 				         JOIN odi_order_items p ON p.odi_order_item_id = r.rdm_external_order_item_id
 				         WHERE p.odi_ord_order_id = d.odi_ord_order_id
-				           AND r.rdm_delete_time IS NULL) AS filed_rows
+				           AND r.rdm_delete_time IS NULL)
+				        + (SELECT count(*) FROM cvp_customer_cloud_provisions c
+				         JOIN odi_order_items h ON h.odi_order_item_id = c.cvp_external_order_item_id
+				         WHERE h.odi_ord_order_id = d.odi_ord_order_id AND c.cvp_status = 'held'
+				           AND c.cvp_domain_source = 'register' AND c.cvp_delete_time IS NULL) AS filed_rows
 				 FROM odi_order_items d
 				 WHERE d.odi_pro_product_id = :product_id
 				   AND d.odi_status = :paid
@@ -417,7 +443,7 @@ class ManagedDomainWatch {
 			. "file the row by hand.\n\n"
 			. "This is reported once per order.\n";
 		try {
-			EmailSender::quickSend($to, '[managed-domain] Paid but never registered: order ' . $order_id, $body);
+			EmailSender::sendText($to, '[managed-domain] Paid but never registered: order ' . $order_id, $body);
 			return true;
 		} catch (Throwable $e) {
 			error_log('ManagedDomainWatch: unclaimed-order alert send failed: ' . $e->getMessage());
@@ -502,6 +528,9 @@ class ManagedDomainWatch {
 		}
 		if ($landed && self::notice_matches($landed, $desired)) {
 			return $changed;   // the box already holds it
+		}
+		if ($node->quiet_in_site_copy()) {
+			return $changed;   // a site copy keeps it quiet, so it refuses the notice; told once it runs again
 		}
 		if ($latest) {
 			$since = strtotime((string)($latest['mjb_completed_time'] ?: $latest['mjb_create_time']));
@@ -655,7 +684,7 @@ class ManagedDomainWatch {
 			. "Your website and email keep working exactly as they are — the DNS records moved with\n"
 			. "the domain and nothing needs changing.\n";
 		try {
-			EmailSender::quickSend($to, 'Your domain ' . $domain . ' is now fully yours', $body);
+			EmailSender::sendText($to, 'Your domain ' . $domain . ' is now fully yours', $body);
 		} catch (Throwable $e) {
 			error_log('ManagedDomainWatch: self-custody email to ' . $to . ' failed: ' . $e->getMessage());
 		}

@@ -20,6 +20,9 @@
  *     options so one class serves the plain and the ownership-gated cases. It
  *     answers visibility() 'private', as every profile of the one store does.
  *
+ * @version 1.5 - InMemoryBlobDriver: $refuse_delete_keys names keys whose delete fails, $answers whether the bucket does
+ * @version 1.4 - InMemoryBlobDriver says CloudStorageObjectMissing for an unknown key, as the real driver
+ *                does, and $refuse_keys names keys whose get fails for another reason
  * @version 1.3 - the file store is a target row (specs/storage_targets.md WP6): ScratchTableProfile records
  *                its store and key (target_id, remote_key columns), names forward items and reads its
  *                recorded key back; cloud_test_store() is a CloudFileStore over a test driver, with no
@@ -106,29 +109,46 @@ class RecordingMockDriver implements CloudStorageDriver {
 class InMemoryBlobDriver implements CloudStorageDriver {
 	/** @var array remote_key => stored bytes */
 	public $objects = [];
+	/** @var string[] remote_keys whose get is refused, though the object may be there */
+	public $refuse_keys = [];
+	/** @var array remote_key => the bytes the next get() answers with in place of the object's, once */
+	public $wrong = [];
+	/** @var string[] remote_keys whose delete fails, the object staying */
+	public $refuse_delete_keys = [];
+	/** @var bool what ping() says: false is a bucket that is gone or refuses the key */
+	public $answers = true;
 
 	public function put(string $local_path, string $remote_key, string $content_type): void {
 		$this->objects[$remote_key] = (string)file_get_contents($local_path);
 	}
 	public function get(string $remote_key, string $local_path): void {
+		if (in_array($remote_key, $this->refuse_keys, true)) {
+			throw new RuntimeException('mock: get refused for ' . $remote_key);
+		}
 		if (!array_key_exists($remote_key, $this->objects)) {
-			throw new RuntimeException('mock: no such object ' . $remote_key);
+			throw new CloudStorageObjectMissing('mock: no such object ' . $remote_key);
 		}
 		$dir = dirname($local_path);
 		if (!is_dir($dir)) { mkdir($dir, 0777, true); }
-		file_put_contents($local_path, $this->objects[$remote_key]);
+		file_put_contents($local_path, $this->wrong[$remote_key] ?? $this->objects[$remote_key]);
+		unset($this->wrong[$remote_key]);
 	}
 	public function get_range(string $remote_key, string $local_path, int $start, int $end): void {
 		if (!array_key_exists($remote_key, $this->objects)) {
-			throw new RuntimeException('mock: no such object ' . $remote_key);
+			throw new CloudStorageObjectMissing('mock: no such object ' . $remote_key);
 		}
 		$dir = dirname($local_path);
 		if (!is_dir($dir)) { mkdir($dir, 0777, true); }
 		file_put_contents($local_path, substr($this->objects[$remote_key], $start, $end - $start + 1));
 	}
-	public function delete(string $remote_key): void { unset($this->objects[$remote_key]); }
+	public function delete(string $remote_key): void {
+		if (in_array($remote_key, $this->refuse_delete_keys, true)) {
+			throw new RuntimeException('mock: delete refused for ' . $remote_key);
+		}
+		unset($this->objects[$remote_key]);
+	}
 	public function url(string $remote_key): string { return ''; }
-	public function ping(): array { return ['ok' => true, 'message' => 'mock']; }
+	public function ping(): array { return ['ok' => $this->answers, 'message' => 'mock']; }
 	public function head(string $remote_key): ?array {
 		if (!array_key_exists($remote_key, $this->objects)) { return null; }
 		return ['size' => strlen($this->objects[$remote_key]), 'etag' => md5($this->objects[$remote_key])];

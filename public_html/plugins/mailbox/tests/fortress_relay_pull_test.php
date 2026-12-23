@@ -59,6 +59,8 @@
  *
  * Run: php tests/run.php test-db --filter=fortress_relay_pull
  *
+ * @version 1.9 - every row a device names as skipped is left out, however many (B500)
+ * @version 1.8 - the "apply to existing" walk hands out received mail only
  * @version 1.7 - the site's account of the relay's identity (updateFor), the code people compare (fingerprint)
  *                and the Relay section's trust box (trustBox) (specs/relay_update_trust_step.md)
  * @version 1.6 - the proxy passes the browser's challenge to the relay, and refuses a malformed one
@@ -299,6 +301,18 @@ try {
 	$skipped_next = MailboxFortressParse::next($owner_id, array($id));
 	check($skipped_next['item'] === null && $skipped_next['remaining'] === 1,
 		'a row this device skipped is not handed out again, and still counts as waiting');
+	$many = array_merge(range(2000000001, 2000000300), array($id));   // no message has these other ids
+	$after_many = MailboxFortressParse::next($owner_id, $many);
+	check($after_many['item'] === null && $after_many['remaining'] === 1,
+		'nor when it skipped three hundred before it (B500)', json_encode($after_many['item']['id'] ?? null));
+	require_once(PathHelper::getIncludePath('plugins/mailbox/logic/fortress_pending_logic.php'));
+	try {
+		$input = DescriptorValidator::coerce(fortress_pending_logic_descriptor(), array('skip' => implode(',', $many)));
+		$refused = null;
+	} catch (InvalidArgumentException $e) {
+		$refused = $e->getMessage();
+	}
+	check($refused === null && ($input['skip'] ?? '') === implode(',', $many), 'and the action takes a list that long', (string)$refused);
 	check(MailboxFortressParse::next($owner_id, array(), strlen($raw) - 1)['item'] === null
 		&& MailboxFortressParse::next($owner_id, array(), strlen($raw))['item']['id'] === $id,
 		'a device that can hold less than the message is not handed it; one that can is');
@@ -544,6 +558,15 @@ try {
 	$back_rule = $make_rule(intval($alias->key), array('ief_match_subject' => 'relay sealed', 'ief_action_archive' => true));
 	$back_rule->requestApplyExisting();
 	$back_rule->save();
+	// What the owner wrote is not received mail: one row at a time stands for it.
+	$written = array();
+	foreach (array('outbound', 'draft') as $direction) {
+		$db->prepare('UPDATE iem_inbound_email_messages SET iem_direction = ? WHERE iem_inbound_email_message_id = ?')->execute(array($direction, $id2));
+		$written[$direction] = array_map(function ($x) { return $x['id']; }, MailboxDeviceRules::backlog($owner_id)['rows']);
+	}
+	$db->prepare("UPDATE iem_inbound_email_messages SET iem_direction = 'inbound' WHERE iem_inbound_email_message_id = ?")->execute(array($id2));
+	check(!in_array($id2, $written['outbound'], true) && !in_array($id2, $written['draft'], true) && in_array($id, $written['draft'], true),
+		'the walk hands out neither a sent message nor a draft', json_encode($written));
 	$page = MailboxDeviceRules::backlog($owner_id);
 	$page_ids = array_map(function ($x) { return $x['id']; }, $page['rows']);
 	check(($page['rule']['id'] ?? 0) === intval($back_rule->key) && in_array($id, $page_ids, true) && in_array($id2, $page_ids, true),

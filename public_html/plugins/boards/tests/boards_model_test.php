@@ -22,6 +22,8 @@
  *
  * Run: php tests/run.php test-db --filter=boards_model
  *
+ * @version 1.2 - a NUL in a card's texts
+ * @version 1.1 - undelete and a card whose email has a newer one
  * @version 1.0
  */
 
@@ -246,6 +248,37 @@ $still = new BoardCard((int)$gone_earlier->key, TRUE);
 check((bool)$still->get('bcd_delete_time'), 'and leaves alone a card that was deleted earlier on its own');
 Boards::forgetRoles();
 
+// An email's card went with its board, and the email was made a card again on
+// another board: it has one live card, so that one stays.
+$mail_board = BoardsManager::createBoard($owner, 'Mail board ' . $suffix);
+harness_register_model('Board', (int)$mail_board->key);
+$mail_list = BoardsManager::createList($mail_board, $owner, 'Inbox');
+$newer_board = BoardsManager::createBoard($owner, 'Newer board ' . $suffix);
+harness_register_model('Board', (int)$newer_board->key);
+$newer_list = BoardsManager::createList($newer_board, $owner, 'Inbox');
+$message = 990000000 + random_int(1, 9999999);
+$from_mail = array();
+foreach (array('again' => $message, 'once' => $message + 1, 'by hand' => null) as $which => $message_id) {
+	$from_mail[$which] = $card = BoardsCards::create($mail_board, $mail_list, $owner, 'Card ' . $which, array('notify' => false));
+	$card->set('bcd_iem_message_id', $message_id);
+	$card->save();
+}
+$mail_board->soft_delete();
+$newer = BoardsCards::create($newer_board, $newer_list, $owner, 'Card again', array('notify' => false));
+$newer->set('bcd_iem_message_id', $message);
+$newer->save();
+$mail_board = new Board((int)$mail_board->key, TRUE);
+$why = '';
+try { $mail_board->undelete(); } catch (Throwable $ex) { $why = $ex->getMessage(); }
+$back = array();
+foreach ($from_mail as $which => $card) { $card->load(); $back[$which] = !$card->get('bcd_delete_time'); }
+$mail_board->load();
+$newer->load();
+check($why === '' && !$mail_board->get('bbd_delete_time'), 'a board one of whose emails has a newer card is undeleted', $why);
+check($back === array('again' => false, 'once' => true, 'by hand' => true) && !$newer->get('bcd_delete_time'),
+	'that card stays deleted, the newer one stays, and the rest come back', json_encode($back));
+Boards::forgetRoles();
+
 // =====================================================================
 section('a card moves between boards, keeping what it should');
 
@@ -288,6 +321,19 @@ check(boards_count('bck_checklists', 'bck_bcd_card_id = ?', array((int)$mover->k
 $file = new File((int)$file->key, TRUE);
 check((int)$file->get('fil_access_ref') === (int)$other->key, 'the attachment is now gated on the other board');
 check(!(new BoardsAttachmentGate())->userMayAccess((int)$w['editor']->key, (int)$other->key), 'so the editor of the first board cannot open it');
+
+section('a NUL ends no text, and refuses none');
+
+$nul = BoardsCards::create($other, $other_list, $owner, "Paste\0d card", array('notify' => false, 'description' => "before\0after"));
+check($nul->get('bcd_title') === 'Pasted card' && $nul->get('bcd_description') === 'beforeafter', 'a card\'s title and description are kept whole',
+	json_encode(array($nul->get('bcd_title'), $nul->get('bcd_description'))));
+BoardsCards::update($nul, $other, $owner, array('description' => "changed\0 since"));
+$said = BoardsCards::addComment($nul, $other, $owner, "one\0 two", array());
+$nul = new BoardCard((int)$nul->key, TRUE);
+check($nul->get('bcd_description') === 'changed since' && $said->get('bco_body') === 'one two', 'so are a changed description and a comment',
+	json_encode(array($nul->get('bcd_description'), $said->get('bco_body'))));
+$said = BoardsCards::editComment($said, $nul, $other, $owner, "three\0 four");
+check($said->get('bco_body') === 'three four', 'and an edited comment', json_encode($said->get('bco_body')));
 
 section('a copy keeps the shape and none of the people');
 

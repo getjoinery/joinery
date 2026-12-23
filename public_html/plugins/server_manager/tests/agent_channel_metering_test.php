@@ -26,6 +26,7 @@
  *
  * Run: php plugins/server_manager/tests/agent_channel_metering_test.php
  *
+ * @version 1.2 - its rows are named by harness_fixture_name(), so another run leaves them alone while this one lives
  * @version 1.1 - per node for a signed request, per address for the rest (S23)
  * @version 1.0
  */
@@ -122,7 +123,7 @@ section('A request a node signed counts toward that node, never its address');
 $mk_signed_node = function (string $tag) use ($db) {
 	$pair = sodium_crypto_sign_keypair();
 	$node = new ManagedNode(NULL);
-	$node->set('mgn_name', 'HarnessTest metering ' . $tag);
+	$node->set('mgn_name', harness_fixture_name('metering ' . $tag));
 	$node->set('mgn_slug', 'harnessmeter-' . $tag . '-' . bin2hex(random_bytes(3)));
 	$node->set('mgn_host', '127.0.0.1');
 	$node->set('mgn_uptime_enabled', false);

@@ -19,6 +19,7 @@
  *
  * Run: php plugins/server_manager/tests/cloud_server_adoption_test.php
  *
+ * @version 1.3 - its rows are named by harness_fixture_name(), so another run leaves them alone while this one lives
  * @version 1.2 - the accounts are real rows; a server in a Hetzner account of ours is recorded as Hetzner's (B40)
  * @version 1.1 - accounts of ours are keyed oca:<id>; a server in a second account of ours names it
  * @version 1.0
@@ -40,7 +41,7 @@ class FakeAdoptionAccount implements CloudMachineTransfer {
 $suffix = bin2hex(random_bytes(3));
 $make_node = function (string $name, string $host, array $extra = array()) use ($suffix) {
 	$n = new ManagedNode(NULL);
-	$n->set('mgn_name', 'HarnessTest ' . $name);
+	$n->set('mgn_name', harness_fixture_name($name));
 	$n->set('mgn_slug', 'harnesstest-adopt-' . strtolower($name) . '-' . $suffix);
 	$n->set('mgn_host', $host);
 	$n->set('mgn_site_url', 'https://' . strtolower($name) . '-' . $suffix . '.example.invalid');
@@ -107,7 +108,7 @@ $make_oca = function (string $provider) use ($suffix) {
 	$oca = new OperatorCloudAccount(NULL);
 	$oca->set('oca_provider', $provider);
 	$oca->set('oca_method', OperatorCloudAccount::METHOD_KEY);
-	$oca->set('oca_account_name', 'HarnessTest adopt ' . $provider . ' ' . $suffix);
+	$oca->set('oca_account_name', harness_fixture_name('adopt ' . $provider . ' ' . $suffix));
 	$oca->set('oca_is_test', true);
 	$oca->store_credential('harness-adopt-token');
 	$oca->save();
@@ -121,7 +122,7 @@ $cca = new CustomerCloudAccount(NULL);
 $cca->set('cca_usr_user_id', $uid);
 $cca->set('cca_provider', 'linode');
 $cca->set('cca_status', 'active');
-$cca->set('cca_account_name', 'HarnessTest adopt connected ' . $suffix);
+$cca->set('cca_account_name', harness_fixture_name('adopt connected ' . $suffix));
 $cca->storeToken(new OAuth2Token('harness-adopt-cust', null, gmdate('Y-m-d H:i:s', time() + 7200), 'linodes:read_write'));
 $cca->save();
 $cca->load();

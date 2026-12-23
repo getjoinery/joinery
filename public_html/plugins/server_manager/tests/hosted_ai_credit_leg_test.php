@@ -56,7 +56,7 @@ $F = 1000000;
 
 function hai_node(string $slug): ManagedNode {
 	$node = new ManagedNode(NULL);
-	$node->set('mgn_name', 'HarnessTest AI ' . $slug);
+	$node->set('mgn_name', harness_fixture_name('AI ' . $slug));
 	$node->set('mgn_slug', $slug);
 	$node->set('mgn_host', '203.0.113.' . random_int(2, 250));
 	$node->set('mgn_ssh_user', 'root');

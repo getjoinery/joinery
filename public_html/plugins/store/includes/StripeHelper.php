@@ -759,18 +759,42 @@ class StripeHelper {
 		return $create_list;
 	}
 
+	/**
+	 * This account's Stripe customer: the one on record for it, else one Stripe
+	 * holds under its email address (recorded from then on). The address finds
+	 * one only when it is confirmed as the account's own: a guest checkout makes
+	 * an account from whatever address is typed. A customer another account holds
+	 * is never taken by its address: that account had the address before, and its
+	 * cards and payments are its own.
+	 */
 	public function get_customer($user, $return_type='object') {
 		$this->settle_account();
+		$recorded = $this->read_customer_id($user);
+		if ($recorded && $return_type === 'id') {
+			return $recorded;
+		}
+		if ($recorded && $return_type === 'object') {
+			$customer = $this->client()->customers->retrieve($recorded);
+			return empty($customer['deleted']) ? $customer : null;
+		}
 		// Stripe's SDK drops a null parameter, so a search with no email would be an
 		// unfiltered list and its first customer someone else's: an account with
 		// no email is never looked up, only created (get_or_create_stripe_customer).
-		$stripe_customer = $user->get('usr_email')
+		$stripe_customer = $user->get('usr_email') && $user->get('usr_email_is_verified')
 			? $this->client()->customers->all(["email" => $user->get('usr_email')])
 			: array('data' => array());
 
+		$found = null;
+		foreach ($stripe_customer['data'] as $candidate) {
+			if (!$this->held_by_another($user, $candidate['id'])) {
+				$found = $candidate;
+				break;
+			}
+		}
+
 		// No matching customer in Stripe — caller (e.g. get_or_create_stripe_customer)
 		// is responsible for creating one. Return-type-appropriate "not found" sentinel.
-		if(empty($stripe_customer['data'])){
+		if(!$found){
 			if($return_type == 'id'){
 				return false;
 			}
@@ -782,11 +806,11 @@ class StripeHelper {
 			}
 		}
 
-		$customer_id = $stripe_customer['data'][0]['id'];
+		$customer_id = $found['id'];
 		$this->write_customer_id($user, $customer_id);
 
 		if($return_type == 'object'){
-			return $stripe_customer['data'][0];
+			return $found;
 		}
 		else if($return_type == 'id'){
 			return $customer_id;
@@ -796,6 +820,89 @@ class StripeHelper {
 		}
 	}
 	
+	/** Whether an account other than $user has this Stripe customer on record in the current mode. */
+	private function held_by_another($user, $customer_id): bool {
+		foreach (new MultiStripeCustomer(array(($this->test_mode ? 'stc_customer_id_test' : 'stc_customer_id') => (string)$customer_id)) as $row) {
+			if ((int)$row->get('stc_usr_user_id') !== (int)$user->key) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/** Tests only: stands in for the helper the account.updated handler makes. */
+	public static $account_updated_stand_in = null;
+
+	/**
+	 * Signal account.updated: an account that changed its email address takes
+	 * its Stripe customer along, so the receipts Stripe may send, its invoices
+	 * and the billing portal do not go on naming an address that may be someone
+	 * else's by now. A failure is logged and nothing else; the change stands.
+	 */
+	public static function on_account_updated($signal, array $payload): void {
+		if (!in_array('email', explode(',', (string)($payload['changed'] ?? '')), true)) {
+			return;
+		}
+		$user = new User((int)($payload['user_id'] ?? 0), TRUE);
+		if (!$user->key || !StripeCustomer::GetForUser($user->key)->get(self::isTestMode() ? 'stc_customer_id_test' : 'stc_customer_id')) {
+			return;
+		}
+		try {
+			$stripe = self::$account_updated_stand_in ? (self::$account_updated_stand_in)() : new self();
+			self::briefly(function () use ($stripe, $user) { $stripe->update_customer_email($user); });
+		} catch (\Throwable $e) {
+			// Stripe's own words can carry the address.
+			error_log('StripeHelper: the changed email address of account ' . (int)$user->key
+				. ' did not reach its Stripe customer (' . get_class($e) . ')');
+		}
+	}
+
+	/**
+	 * Run $call with one short try at Stripe, for a call nobody is waiting on
+	 * the answer of. The limits are the SDK's own, shared by every call in the
+	 * request, so they are put back after.
+	 */
+	private static function briefly(callable $call): void {
+		$http = \Stripe\HttpClient\CurlClient::instance();
+		$was = array($http->getTimeout(), $http->getConnectTimeout(), \Stripe\Stripe::getMaxNetworkRetries());
+		$http->setTimeout(10);
+		$http->setConnectTimeout(5);
+		\Stripe\Stripe::setMaxNetworkRetries(0);
+		try {
+			$call();
+		} finally {
+			$http->setTimeout($was[0]);
+			$http->setConnectTimeout($was[1]);
+			\Stripe\Stripe::setMaxNetworkRetries($was[2]);
+		}
+	}
+
+	/** Give the account's Stripe customer its current email address, or none. One other accounts also have on record is left alone. */
+	public function update_customer_email($user): void {
+		$customer_id = $this->read_customer_id($user);
+		if (!$customer_id || $this->held_by_another($user, $customer_id)) {
+			return;
+		}
+		// An empty text clears the address; the SDK would drop a null.
+		$this->client()->customers->update($customer_id, array('email' => (string)$user->get('usr_email')));
+	}
+
+	/**
+	 * Record the customer a hosted checkout was paid on, so the account and what
+	 * it bought are on one customer. A customer already on record stays, and one
+	 * another account holds is not taken.
+	 *
+	 * @param mixed $customer Stripe's id, the customer itself, or null (a one-time payment makes none)
+	 */
+	public function record_checkout_customer($user, $customer): void {
+		$customer_id = is_object($customer) ? (string)$customer->id : (string)$customer;
+		if ($customer_id === '' || $this->read_customer_id($user) || $this->held_by_another($user, $customer_id)) {
+			return;
+		}
+		$this->settle_account();
+		$this->write_customer_id($user, $customer_id);
+	}
+
 	public function get_customers($params){
 		$stripe_customers = $this->client()->customers->all($params);
 		return $stripe_customers;
@@ -1168,24 +1275,42 @@ class StripeHelper {
 	 * to update_subscription_in_order_item()'s original inline logic — this only
 	 * separates the local write from the fetch.
 	 *
+	 * A plan line that a tier change replaced takes nothing from the
+	 * subscription, which pays for the line that replaced it: it stays ended.
+	 *
 	 * @param OrderItem $order_item        The order item row to update.
 	 * @param mixed     $stripe_subscription  A \Stripe\Subscription (array-accessible).
 	 * @return void
 	 */
 	public function apply_subscription_to_order_item($order_item, $stripe_subscription){
+		if (self::line_was_replaced($order_item)) {
+			// One that reads as running is ended here, or nothing would ever
+			// end it: a provider's events go to the current lines. Its member
+			// is told nothing, since their plan carries on.
+			if (!$order_item->recorded_as_ended()) {
+				$order_item->set('odi_subscription_cancel_at_period_end', false);
+				$order_item->subscription_ends_by_now();
+				$order_item->set('odi_subscription_status', 'canceled');
+				SystemBase::server_initiated_write(function () use ($order_item) { $order_item->save(); });
+			}
+			return;
+		}
 		// odi_subscription_cancelled_time is when the subscription ENDS, as the
 		// change-tier page writes it: a cancel at period end ends at the end of
 		// the paid period (Stripe's cancel_at), not at canceled_at, which is the
 		// moment the cancel was asked for. Read as the end, a buyer still billed
 		// through the period was shown nothing and could not reactivate.
 		// A scheduled end (cancel_at: at the period end, or on a chosen date)
-		// wins over canceled_at, which is only when it was asked for.
+		// wins over canceled_at, which is only when it was asked for. One that
+		// has ended says when itself (ended_at), before a date it was set to
+		// end on or not.
 		$at_period_end = !empty($stripe_subscription['cancel_at_period_end']);
 		$order_item->set('odi_subscription_cancel_at_period_end', $at_period_end);
 		$ends = (int)($stripe_subscription['cancel_at'] ?? 0);
 		if (!$ends && $at_period_end) {
 			$ends = (int)($stripe_subscription['current_period_end'] ?? 0);
 		}
+		$ends = (int)($stripe_subscription['ended_at'] ?? 0) ?: $ends;
 		if ($ends) {
 			$order_item->set('odi_subscription_cancelled_time', gmdate('Y-m-d H:i:s', $ends));
 		} elseif (!empty($stripe_subscription['canceled_at'])) {
@@ -1204,7 +1329,7 @@ class StripeHelper {
 		$order_item->set('odi_subscription_status', $stripe_subscription['status']);
 		// Reconciliation: the row brought into line with what Stripe just said,
 		// often while a page that shows the subscription is being viewed.
-		SystemBase::server_initiated_write(function () use ($order_item) { $order_item->save(); });
+		SystemBase::server_initiated_write(function () use ($order_item) { $order_item->save_checked_state(); });
 	}
 
 	/**
@@ -1234,6 +1359,20 @@ class StripeHelper {
 			}
 		}
 		return $current;
+	}
+
+	/** Whether this line's own subscription no longer pays for it: a tier change put a newer line in its place. */
+	public static function line_was_replaced($line): bool {
+		$subscription_id = (string)$line->get('odi_stripe_subscription_id');
+		if (!$line->key || $subscription_id === '') {
+			return false;
+		}
+		foreach (self::subscription_current_lines($subscription_id) as $current) {
+			if ((int)$current->key === (int)$line->key) {
+				return false;
+			}
+		}
+		return true;
 	}
 
 	/**
@@ -1290,7 +1429,23 @@ class StripeHelper {
 		return $hits[0];
 	}
 
+	/**
+	 * Let go of the schedule attached to a subscription, if one is (a plan
+	 * change set for the period end). Stripe refuses a cancel, a second
+	 * schedule or another change while one is attached, or undoes it when the
+	 * schedule's next phase starts; the member's newest choice is the one that
+	 * counts. The subscription itself carries on as it is.
+	 */
+	private function release_schedule($subscription_id): void {
+		$schedule = $this->get_subscription($subscription_id)->schedule ?? null;
+		$schedule_id = is_object($schedule) ? (string)$schedule->id : (string)$schedule;
+		if ($schedule_id !== '') {
+			$this->client()->subscriptionSchedules->release($schedule_id);
+		}
+	}
+
 	public function change_subscription($subscription_id, $item_id_to_update, $new_stripe_price){
+		$this->release_schedule($subscription_id);
 		$subscription = $this->client()->subscriptions->update(
 			$subscription_id,
 			[
@@ -1313,13 +1468,16 @@ class StripeHelper {
 	 * is right for an upgrade but wrong for a downgrade the customer was told
 	 * takes effect at period end. Stripe expresses "later" as a subscription
 	 * schedule: phase one is the current price running to the existing period
-	 * end, phase two starts the new price.
+	 * end, phase two is the same items with only the plan's own re-priced: the
+	 * other lines on the subscription (hosting bought with a plan) stay billed.
 	 *
 	 * @param string $subscription_id
-	 * @param string $new_stripe_price The price id to move to at period end
+	 * @param string $current_stripe_price The price id the plan's item is billed at now
+	 * @param string $new_stripe_price The price id to move it to at period end
 	 * @return object|false The schedule on success, false if it did not take
 	 */
-	public function schedule_subscription_change($subscription_id, $new_stripe_price){
+	public function schedule_subscription_change($subscription_id, $current_stripe_price, $new_stripe_price){
+		$this->release_schedule($subscription_id);
 		$schedule = $this->client()->subscriptionSchedules->create([
 			'from_subscription' => $subscription_id,
 		]);
@@ -1329,14 +1487,28 @@ class StripeHelper {
 		}
 
 		// from_subscription seeds a single phase mirroring the live subscription.
-		// Preserve it verbatim as the paid-through phase, then append the new price.
+		// Preserve it verbatim as the paid-through phase, then append the change.
 		$current = $schedule->phases[0];
 		$current_items = [];
+		$next_items = [];
+		$moved = 0;
 		foreach($current->items as $item){
-			$current_items[] = [
-				'price'    => $item->price,
+			$price_id = is_object($item->price) ? $item->price->id : $item->price;
+			$row = [
+				'price'    => $price_id,
 				'quantity' => isset($item->quantity) ? $item->quantity : 1,
 			];
+			$current_items[] = $row;
+			if($price_id === $current_stripe_price){
+				$row['price'] = $new_stripe_price;
+				$moved++;
+			}
+			$next_items[] = $row;
+		}
+		if($moved !== 1){
+			// Not told which item is the plan's: leave the subscription as it was.
+			$this->client()->subscriptionSchedules->release($schedule->id);
+			return false;
 		}
 
 		$updated = $this->client()->subscriptionSchedules->update(
@@ -1349,7 +1521,7 @@ class StripeHelper {
 						'end_date'   => $current->end_date,
 					],
 					[
-						'items'      => [['price' => $new_stripe_price, 'quantity' => 1]],
+						'items'      => $next_items,
 						'iterations' => 1,
 					],
 				],
@@ -1361,6 +1533,7 @@ class StripeHelper {
 
 	public function cancel_subscription($subscription_id, $cancel_type){
 		if($cancel_type == 'period_end'){
+			$this->release_schedule($subscription_id);
 			$subscription = $this->client()->subscriptions->update(
 				$subscription_id,
 				[
@@ -1375,6 +1548,7 @@ class StripeHelper {
 			}
 		}
 		else if($cancel_type == 'immediate'){
+			$this->release_schedule($subscription_id);
 			$stripe_subscription = $this->get_subscription($subscription_id);
 			$subscription = $stripe_subscription->cancel();
 			if($subscription->canceled_at){
@@ -1394,6 +1568,7 @@ class StripeHelper {
 	 * @return object|false Returns the subscription object on success, false on failure
 	 */
 	public function reactivate_subscription($subscription_id){
+		$this->release_schedule($subscription_id);
 		$subscription = $this->client()->subscriptions->update(
 			$subscription_id,
 			[
@@ -1666,6 +1841,8 @@ class StripeHelper {
 		$invoices = $this->client()->invoices->all([
 			'customer' => $stripe_customer_id,
 			'limit' => $limit,
+			// The invoice of a refunded payment still says 'paid'; its charge holds what went back.
+			'expand' => ['data.charge'],
 		]);
 		return $invoices->data;
 	}

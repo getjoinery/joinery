@@ -67,8 +67,8 @@ function checkout_logic(array $input): LogicResult{
 			$page_vars['all_coupons'] = $coupon_codes;
 		}
 
-		if (isset($_GET['clear_coupon_code'])) {
-			$cart->remove_coupon($_GET['clear_coupon_code']);
+		if ($cart_is_post && isset($input['clear_coupon_code'])) {
+			$cart->remove_coupon((string)$input['clear_coupon_code']);
 			return LogicResult::redirect(StoreAddress::get('cart', 'checkout'));
 		}
 		else if (isset($_GET['coupon_code']) && $_GET['coupon_code']) {
@@ -86,8 +86,8 @@ function checkout_logic(array $input): LogicResult{
 		return User::add_email_first(User::CHECKOUT_NEEDS_EMAIL);
 	}
 
-	// Billing user handling
-	if (isset($_GET['use_current_user']) && $_GET['use_current_user'] == 1 && $session->is_logged_in()) {
+	// Billing user handling: changing whom the order bills is a button (POST), as removing a line is.
+	if ($cart_is_post && ($input['use_current_user'] ?? 0) == 1 && $session->is_logged_in()) {
 		$user = new User($session->get_user_id(), TRUE);
 		$cart->billing_user = array(
 			'billing_first_name' => $user->get('usr_first_name'),
@@ -97,7 +97,7 @@ function checkout_logic(array $input): LogicResult{
 		$cart->persist();
 		return LogicResult::redirect(StoreAddress::get('cart', 'checkout'));
 	}
-	else if (isset($_GET['newbilling']) && $_GET['newbilling'] == 1) {
+	else if ($cart_is_post && ($input['newbilling'] ?? 0) == 1) {
 		$cart->billing_user = NULL;
 		$cart->persist();
 	}
@@ -203,14 +203,13 @@ function checkout_logic(array $input): LogicResult{
 		$page_vars['stripe_helper'] = $stripe_helper;
 	}
 
-	// Before any payment step exists, every line's fulfilment provider gets to
-	// refuse — an event with no seats left, a hosted site whose setup changed
-	// after it was added. A hosted Stripe Checkout session charges the card
+	// Before any payment step exists, a limited product may have sold out and
+	// every line's fulfilment provider gets to refuse — an event with no seats
+	// left, a hosted site whose setup changed after it was added. A hosted Stripe Checkout session charges the card
 	// before the buyer is back here, so the question has to be asked before
 	// the session is created; a refusal replaces the payment forms with the
 	// sentence, and no session, plan or order is made.
-	require_once(PathHelper::getIncludePath('plugins/store/includes/FulfillmentRegistry.php'));
-	$page_vars['payment_refusal'] = ($cart->get_total() > 0) ? FulfillmentRegistry::cartRefusal($cart) : null;
+	$page_vars['payment_refusal'] = ($cart->get_total() > 0) ? $cart->supply_refusal() : null;
 	// The card form takes one subscription per checkout (cart_charge_logic).
 	if ($page_vars['payment_refusal'] === null && $cart->get_total() > 0) {
 		$page_vars['payment_refusal'] = $cart->card_checkout_refusal();

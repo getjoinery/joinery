@@ -32,6 +32,7 @@
  * that repairs a broken box would mean a box too broken to reach its database
  * is a box that cannot be repaired.
  *
+ * @version 1.15 - remove_theme {name}: a deleted theme's files, as remove_plugin for a plugin's (ThemeRemoval)
  * @version 1.14 - $queue_stand_in: under the test harness every kind of request goes to a folder nothing reads, where
  *                only helper calls were stopped before
  * @version 1.13 - host_helper {helper, argv, stdin}: one of the plugins' root helpers, asked for through the queue
@@ -92,6 +93,7 @@ class RootRequest {
 		'save_doc',
 		'set_receives_upgrades',   // {type, name, value}: the fork mark in a theme's or plugin's live manifest
 		'remove_plugin',           // delete plugins/<name> once its row says uninstalled (PluginRemoval)
+		'remove_theme',            // delete theme/<name> once its row says uninstalled and the site does not use it (ThemeRemoval)
 		'data_root_encrypt',       // encrypt this server's data root, sealed to this site's own proven recovery key
 		'data_root_reseal',        // seal the data root's break-glass copy to this site's own proven recovery key
 		'data_root_rekey',         // re-encrypt this server's data root under a new volume key (a key that may have been seen)

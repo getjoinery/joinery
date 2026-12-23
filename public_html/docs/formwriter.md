@@ -495,7 +495,8 @@ the response envelope's `data`.
   POSTs `{q, ...}` (a query string on the configured URL folds into the body)
   and reads `data.items` (`[{id, text}]`).
 - **Image selector** (`imageselector`, default endpoint `/api/v1/action/image_list`):
-  POSTs `{q, offset, limit}` and reads `data.{images, total, hasMore}`.
+  POSTs `{q, offset, limit}` and reads `data.{images, total, hasMore}`. The
+  default endpoint offers the images the Files page opens on, and no private file.
 
 ### Textarea
 
@@ -722,22 +723,27 @@ $formwriter->end_form();
 
 **Processing submitted datetime values:**
 
-Use the static helper method to process datetime submissions:
+`FormWriterV2Base::read_datetimeinput()` says what the posted field asks for. A field the post does not carry leaves the column alone, an empty date clears it, and a date with no hour is refused with a message:
 
 ```php
-// In logic file
-require_once(PathHelper::getIncludePath('includes/FormWriterV2Base.php'));
-
-// Get local time (preferred — caller stores local; model's save() derives UTC)
-$start_time = FormWriterV2Base::process_datetimeinput($_POST, 'ccd_start_time', false);
-if($start_time !== NULL){
-    $model->set('ccd_start_time_local', $start_time);
+// To UTC from the session timezone (server-side validity windows where there
+// is no separate "event timezone" — e.g. API keys)
+$expires = FormWriterV2Base::read_datetimeinput($input, 'apk_expires_time', 'Key expires time');
+if ($expires['error'] !== '') {
+    return LogicResult::error($expires['error'], $page_vars);
 }
-
-// Or convert to UTC using the session timezone (for server-side validity windows
-// where there is no separate "event timezone" — e.g. coupon codes, API keys)
-$expires = FormWriterV2Base::process_datetimeinput($_POST, 'ccd_end_time', true);
+if ($expires['sent']) {
+    $api_key->set('apk_expires_time', $expires['value']);   // NULL when the date was emptied
+}
 ```
+
+Where a date is required, an empty one is refused by the caller: `$expires['sent'] && $expires['value'] === NULL`. The form a refused save draws passes the post back, and the field shows what was typed:
+
+```php
+$formwriter->datetimeinput('apk_expires_time', 'Key expires time (optional)', ['posted' => $input]);
+```
+
+**Parameters:** `$post_vars`, `$field_name`, `$label` (the field's name as the form shows it, for the refusal) and `$to_utc` (default `true`). The value is converted by `process_datetimeinput()`, which can also be called alone and returns `NULL` when the date or the hour is missing.
 
 **FormWriterV2Base::process_datetimeinput() Parameters:**
 - `$post_vars` - The `$_POST` array
@@ -757,12 +763,12 @@ if($_POST){
     // Store local time; Event::save() derives UTC from local + evt_timezone.
     // Do NOT use to_utc=true here — the event's timezone, not the session
     // timezone, is the correct basis for conversion.
-    $start_time = FormWriterV2Base::process_datetimeinput($input, 'evt_start_time', false);
-    if($start_time !== NULL){
-        $event->set('evt_start_time_local', $start_time);
+    $start = FormWriterV2Base::read_datetimeinput($input, 'evt_start_time', 'Event start time', false);
+    if ($start['sent']) {
+        $event->set('evt_start_time_local', $start['value']);
     }
     $event->prepare();
-    $event->save();   // save() converts local+evt_timezone → UTC
+    $event->save();   // save() converts local+evt_timezone → UTC, and clears both together
 }
 ```
 

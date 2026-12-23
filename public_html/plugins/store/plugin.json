@@ -1,6 +1,6 @@
 {
     "name": "Store",
-    "version": "1.0.23",
+    "version": "1.0.24",
     "ownContracts": {
         "fulfillment": {
             "summary": "delivers what a customer bought",
@@ -20,6 +20,9 @@
         }
     },
     "contracts": {
+        "signal_subscriber": [
+            { "name": "store_stripe_customer_email", "class": "StripeHelper", "method": "on_account_updated", "signals": ["account.updated"] }
+        ],
         "seo_entity": [
             { "type": "product", "class": "Product", "multi": "MultiProduct",
               "namespace": "{area:store.products}",
@@ -401,18 +404,6 @@
             "helptext": "Sent a week before the renewal by the Subscription renewal reminders task, which sets how many days ahead."
         },
         {
-            "name": "subscription_cancellation_prorate",
-            "default": "1",
-            "legacy_core": true,
-            "group": "subscriptions",
-            "label": "Refund the unused part on cancellation",
-            "type": "select",
-            "options": {
-                "1": "Yes",
-                "0": "No"
-            }
-        },
-        {
             "name": "subscription_cancellation_timing",
             "default": "Immediate",
             "legacy_core": true,
@@ -422,19 +413,8 @@
             "options": {
                 "Immediate": "Immediately",
                 "End of period": "At the end of the billing period"
-            }
-        },
-        {
-            "name": "subscription_downgrade_prorate",
-            "default": "1",
-            "legacy_core": true,
-            "group": "subscriptions",
-            "label": "Credit the unused part on downgrade",
-            "type": "select",
-            "options": {
-                "1": "Yes",
-                "0": "No"
-            }
+            },
+            "helptext": "A cancellation refunds nothing by itself. To give money back, refund the line from its order page."
         },
         {
             "name": "subscription_downgrade_timing",
@@ -466,18 +446,6 @@
             "legacy_core": true,
             "group": "subscriptions",
             "label": "Members can reactivate a cancelled subscription",
-            "type": "select",
-            "options": {
-                "1": "Yes",
-                "0": "No"
-            }
-        },
-        {
-            "name": "subscription_upgrade_prorate",
-            "default": "1",
-            "legacy_core": true,
-            "group": "subscriptions",
-            "label": "Charge only the difference on upgrade",
             "type": "select",
             "options": {
                 "1": "Yes",

@@ -20,7 +20,8 @@
  * unless its host confirms the nonce; a later call refused without the
  * thread's token, from another host, or without the key it was opened with;
  * a turn that searches, reads and answers, written onto its row with its
- * trace and tokens; a tool the turn was not offered refused by the loop;
+ * trace and tokens; a turn its model leaves half way failed with the tokens
+ * it had spent; a tool the turn was not offered refused by the loop;
  * escalate handing the thread to a person, and the next turn seeing a record
  * of what an earlier answer did (reports filed, handovers); the per-site budget; the local FAQ
  * entering and leaving the index; thumbs-down landing on the gap report; a
@@ -474,6 +475,73 @@ SupportGaps::close($thread, 'docs commit abc123');
 $still = array_filter(SupportGaps::unanswered(), function ($g) use ($first) { return $g['thread_id'] === $first['thread_id']; });
 $thread->load();
 check(!$still && (string)$thread->get('sth_gap_note') === 'docs commit abc123', 'closing it by naming what answers it takes it off');
+
+// ---------------------------------------------------------------------------
+section('A turn its model leaves half way');
+
+list($half) = SupportIntake::createThread(SupportThread::SURFACE_WIDGET, array('ip' => '203.0.113.9', 'title' => 'half a turn'));
+$threads_made[] = (int)$half->key;
+$half_row = new AiConversationMessage((int)SupportIntake::addQuestion($half, 'How do I restore a backup?')['message_id'], TRUE);
+$leaver = new class extends FakeLlmProvider {
+	public function createMessageStreamed(array $params, callable $onTextDelta, ?callable $shouldAbort = null): array {
+		if ($this->calls++ === 0) return sde_tool_use('h1', 'search_docs', array('query' => 'restore backup'));
+		throw new LlmProviderException('Stand-in 5xx: HTTP 503');
+	}
+};
+$half_out = SupportTurn::runAndFinalize($half, $half_row, $leaver->resolution('fake/support-model'));
+$half_row->load();
+$half->load();
+check($half_out === null && (string)$half_row->get('aim_status') === 'failed'
+	&& (string)$half_row->get('aim_error') === 'The support desk could not reach its model just now. Try again in a few minutes.',
+	'the row fails in the desk\'s own words', $half_row->get('aim_status') . ' ' . $half_row->get('aim_error'));
+check((int)$half_row->get('aim_input_tokens') === 100 && (int)$half_row->get('aim_output_tokens') === 20,
+	'and keeps the tokens of the call that answered', $half_row->get('aim_input_tokens') . '/' . $half_row->get('aim_output_tokens'));
+check((int)$half->get('sth_input_tokens') === 100 && (int)$half->get('sth_output_tokens') === 20,
+	'which count toward the day\'s allowance with the thread\'s', $half->get('sth_input_tokens') . '/' . $half->get('sth_output_tokens'));
+
+// ---------------------------------------------------------------------------
+section('What a failed answer had already done');
+
+$fails_after = function (callable $fail) {
+	return new class($fail) extends FakeLlmProvider {
+		private $fail;
+		public function __construct(callable $fail) { $this->fail = $fail; }
+		public function createMessageStreamed(array $params, callable $onTextDelta, ?callable $shouldAbort = null): array {
+			if ($this->calls++ === 0) return sde_tool_use('w1', 'escalate', array('reason' => 'restore fails after following the doc'));
+			($this->fail)();
+		}
+	};
+};
+foreach (array(
+	'its provider stopped answering' => function () { throw new LlmProviderException('Stand-in 5xx: HTTP 503'); },
+	'something broke'                => function () { throw new \RuntimeException('stand-in fault'); },
+) as $why => $fail) {
+	list($did) = SupportIntake::createThread(SupportThread::SURFACE_SITE, array('ip' => '203.0.113.9', 'title' => 'failed after a handover'));
+	$threads_made[] = (int)$did->key;
+	$did_row = new AiConversationMessage((int)SupportIntake::addQuestion($did, 'My restore fails.')['message_id'], TRUE);
+	$midway = null;
+	SupportTurn::runAndFinalize($did, $did_row, $fails_after(function () use ($fail, $did_row, &$midway) {
+		$midway = (new AiConversationMessage((int)$did_row->key, TRUE))->get('aim_tool_calls');
+		$fail();
+	})->resolution('fake/support-model'));
+	$did_row->load();
+	$did->load();
+	$kept = json_decode((string)$did_row->get('aim_tool_calls'), true);
+	check((string)$did_row->get('aim_status') === 'failed' && (string)$did->get('sth_state') === SupportThread::STATE_WAITING
+		&& is_array($kept) && count($kept) === 1 && $kept[0]['name'] === 'escalate' && !empty($kept[0]['completed_time']),
+		"$why after a handover: the answer keeps it", $did_row->get('aim_status') . ' ' . $did_row->get('aim_tool_calls'));
+	check($midway === $did_row->get('aim_tool_calls'), 'from the moment it was done, so a worker that dies leaves it too', (string)$midway);
+	SupportThread::updateColumns((int)$did->key, array('sth_state' => SupportThread::STATE_OPEN));
+	$did->load();
+	SupportIntake::addQuestion($did, 'Did anyone see it?');
+	$told = SupportTurn::history($did->conversation(), $did, 0);
+	check(count($told) === 3 && $told[1]['role'] === 'assistant' && strpos($told[1]['content'], 'failed before it was finished') !== false
+		&& strpos($told[1]['content'], '[What you did in this answer: handed the thread to a person.]') !== false && $told[2]['role'] === 'user',
+		'and the next answer is told so', json_encode($told));
+	check(strpos(SupportAdmin::transcriptHtml($did, 'UTC'), 'joai-chat-tool">escalate') !== false, 'the operator sees it too');
+}
+$told = SupportTurn::history($half->conversation(), $half, 0);
+check(count($told) === 1 && $told[0]['role'] === 'user', 'one that had only looked things up is left out, as an unanswered question', json_encode($told));
 
 // ---------------------------------------------------------------------------
 section('Budgets');

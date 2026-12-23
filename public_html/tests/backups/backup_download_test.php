@@ -141,6 +141,31 @@ check(count(glob($dir . '/*')) === 1, 'and keeps nothing but its state', implode
 BackupDownload::discard();
 check(BackupDownload::state() === null, 'a failure can be deleted');
 
+section('A build that ends before its start has finished');
+$hooks(array('launch' => function () use ($dir) {
+	$path = $dir . '/' . BackupDownload::STATE_FILE;
+	$st = json_decode(file_get_contents($path), true);
+	$st['status'] = 'failed';
+	$st['message'] = 'A backup was running on this server, so nothing was built.';
+	$st['expires'] = $st['started'] + BackupDownload::KEEP_SECONDS;
+	file_put_contents($path, json_encode($st));
+	return 4242;
+}));
+$s = BackupDownload::start(7);
+check($s['status'] === 'failed' && BackupDownload::state()['message'] === 'A backup was running on this server, so nothing was built.',
+	'its own outcome stands, with its reason', json_encode(BackupDownload::state()));
+$hooks(array('launch' => function () use ($dir) {
+	$path = $dir . '/' . BackupDownload::STATE_FILE;
+	$st = json_decode(file_get_contents($path), true);
+	$st['pid'] = 777;
+	file_put_contents($path, json_encode($st));
+	return 4242;
+}));
+BackupDownload::start(7);
+check(BackupDownload::state()['pid'] === 777, 'and the process it reported itself is kept', json_encode(BackupDownload::state()));
+unlink($dir . '/' . BackupDownload::STATE_FILE);
+$hooks(array('launch' => function () { return 4242; }));
+
 section('A build whose process died');
 $hooks(array('engine' => $good_engine));
 BackupDownload::start(7);

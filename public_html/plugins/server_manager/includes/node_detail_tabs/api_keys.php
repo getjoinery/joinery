@@ -9,6 +9,9 @@
  * In scope: $node, $page, $session, $base_url, $node_name, $page_regex,
  * $skip_joinery, $tab.
  *
+ * @version 1.14 - says what the API credential is read for, and that a node's jobs run through its agent alone:
+ *                 nothing goes over SSH
+ * @version 1.13 - the box of a machine being deleted stands out: its class had no rule
  * @version 1.12 - the Agent Channel badge is ManagedNode::agent_connection(), as on the Overview tab
  * @version 1.11 - the API probe is assets/js/api-probe.js
  * @version 1.10 - the silence note is for a node being deleted: no agent is switched off by its operator
@@ -36,7 +39,7 @@
 
 	$pageoptions = ['title' => 'API Credential'];
 	$page->begin_box($pageoptions);
-	echo '<p class="text-muted small mb-3">Pastable API credentials let the management node use this node\'s HTTP management API instead of SSH for read-only operations (stats, version, backup listing, backup fetch). ';
+	echo '<p class="text-muted small mb-3">With a key of this node\'s own, this management node reads its version and its disk, memory and load over HTTPS: for the dashboard, for the line below, and for an uptime check set to API probe. No job uses it; jobs run through the node\'s agent. ';
 	echo 'Create a key on the node: Admin → API Keys, owned by a superadmin user, with permission 1 (read-only). IP-restrict to this management node\'s egress IP.</p>';
 
 	if ($has_api_pub && $has_api_sec) {
@@ -45,7 +48,7 @@
 		echo ' <span id="apiProbeIndicator" class="ms-2 small text-muted" data-node-id="' . intval($node->key) . '">Probing…</span>';
 		echo '</div>';
 	} else {
-		echo '<div class="mb-2"><span class="badge bg-secondary">Not configured</span> <span class="text-muted small ms-2">Jobs route via SSH.</span></div>';
+		echo '<div class="mb-2"><span class="badge bg-secondary">Not configured</span> <span class="text-muted small ms-2">The dashboard asks only whether the site answers, and which version it runs.</span></div>';
 	}
 
 	$fw_api = $page->getFormWriter('api_keys_form', [
@@ -62,7 +65,7 @@
 	$fw_api->passwordinput('mgn_api_secret_key', 'Secret key', [
 		'stored'      => $has_api_sec,
 		'placeholder' => 'paste secret_key here',
-		'helptext'    => 'Clear the public key and save to remove the credential; jobs then route via SSH.',
+		'helptext'    => 'Clear the public key and save to remove the credential.',
 	]);
 	$fw_api->checkboxinput('mgn_tls_insecure', 'Skip TLS certificate verification (only for dev/local instances without a trusted CA cert)', [
 		'checked' => (bool)$api_tls_insecure,
@@ -106,7 +109,7 @@
 		// purpose; one that broke does too.
 		$being_deleted = $node->agent_being_deleted();
 		if ($being_deleted) {
-			echo '<div class="alert alert-secondary py-2 small mb-2">'
+			echo '<div class="alert svm-alert-plain py-2 small mb-2">'
 			   . '<strong>Being deleted</strong> since ' . htmlspecialchars($node->get_local('mgn_agent_quiet_time'))
 			   . '. Its agent stops with it, so the silence since then is expected.</div>';
 		}
@@ -202,10 +205,10 @@
 	}
 
 	if ($agent_paired) {
-		echo '<p class="text-muted small">Everything the agent can do runs through it; operations it cannot do yet use the API and SSH.</p>';
+		echo '<p class="text-muted small">This node\'s jobs run through its agent and no other way.</p>';
 
 		echo '<button type="button" class="btn btn-sm btn-outline-danger" '
-		   . 'data-jy-confirm="Forget this node\'s agent key? Its work goes back to the API and SSH, and reconnecting starts over from the node\'s Management Node page." data-jy-submit="agent_unpair_form">Disconnect</button>';
+		   . 'data-jy-confirm="Forget this node\'s agent key? No job can run on it until its agent pairs again, which starts over from the node\'s Management Node page." data-jy-submit="agent_unpair_form">Disconnect</button>';
 
 		$fw_unpair = $page->getFormWriter('agent_unpair_form');
 		$fw_unpair->begin_form();

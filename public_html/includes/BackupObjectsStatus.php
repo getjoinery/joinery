@@ -28,6 +28,7 @@
  * admin page can afford it. Pure over what it reads: the same facts give the
  * same figures, and the test hooks hand the facts in.
  *
+ * @version 1.3 - a held copy from before a file changed counts as lacking (BackupObjects::is_current(), B526)
  * @version 1.2 - recent(): the picture kept for RECENT_SECONDS, for the notice on every admin page
  * @version 1.1 - the file store's key is read from its target row (specs/storage_targets.md WP6)
  * @version 1.0
@@ -141,7 +142,7 @@ class BackupObjectsStatus {
 			$lacking = array();
 			foreach ($enabled as $profile) {
 				$set = $held[$profile] ?? null;
-				if (!is_array($set) || !isset($set[$name])) { $lacking[] = $profile; }
+				if (!is_array($set) || !isset($set[$name]) || !BackupObjects::is_current($set[$name], $row)) { $lacking[] = $profile; }
 			}
 
 			if ($on_disk !== null) {
@@ -334,7 +335,7 @@ class BackupObjectsStatus {
 			$restricted_dir = rtrim((string)$settings->get_setting('upload_dir'), '/');
 			$fast_dir       = dirname($restricted_dir) . '/static_files/uploads';
 			$db = DbConnector::get_instance()->get_db_link();
-			$st = $db->prepare('SELECT fbb_stored_name, fbb_size_bytes, fbb_is_private FROM fbb_file_blobs WHERE fbb_storage_driver = ?');
+			$st = $db->prepare('SELECT fbb_stored_name, fbb_size_bytes, fbb_is_private, fbb_sha256, fbb_sync_last_attempt FROM fbb_file_blobs WHERE fbb_storage_driver = ?');
 			$st->execute(array('cloud'));
 			while ($row = $st->fetch(PDO::FETCH_ASSOC)) {
 				$name = (string)$row['fbb_stored_name'];
@@ -344,6 +345,7 @@ class BackupObjectsStatus {
 				$out[] = array(
 					'name'  => $name,
 					'size'  => (int)$row['fbb_size_bytes'],
+					'since' => BlobStorageProfile::bytesSince($row['fbb_sha256'], $row['fbb_sync_last_attempt']),
 					'paths' => array($own . '/' . $name, $other . '/' . $name),
 				);
 			}

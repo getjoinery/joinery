@@ -17,6 +17,8 @@
  * that never had one — a container converges at every start
  * and a managed node through its upgrade job.
  *
+ * @version 1.5 - a permissions sweep that has failed for ten minutes is named (permissionsFailedAdvice()): the web
+ *                user may be able to write the site's code, and only the converger's log said so
  * @version 1.4 - the last-run record and the converger log are where RootState says (specs/shell_command_audit.md D1)
  * @version 1.3 - A failed or refused plugin installer is named, with the Plugins page where its output and
  *                Run setup again are; reinstalling the converger fixes neither. A failed core installer
@@ -49,6 +51,9 @@ class HostConvergerNotice {
 	 */
 	const FIRST_RUN_GRACE = 900;
 
+	/** A sweep that failed once is tried again within the minute; one failing this long is a fact to act on. */
+	const PERMISSIONS_FAILED_AFTER = 600;
+
 	/** What installs a converger: a systemd timer, or a cron entry where PID 1 is not systemd. */
 	const UNIT_FILES = array('/etc/systemd/system/joinery-host-converger.timer', '/etc/cron.d/joinery-host-converger');
 
@@ -59,7 +64,7 @@ class HostConvergerNotice {
 		$facts = self::facts();
 		return self::forState($facts['installed'], $facts['last_run'], $facts['outcome'], time(),
 			self::installCommand(), (int)($facts['pending_requests'] ?? 0), $facts['oldest_request_age'] ?? null,
-			$facts['installed_time'], $facts['failed_plugins'] ?? array());
+			$facts['installed_time'], $facts['failed_plugins'] ?? array(), $facts['permissions_failed_since'] ?? null);
 	}
 
 	/**
@@ -100,6 +105,18 @@ class HostConvergerNotice {
 		return $outcome === 'installer-refused'
 			? 'A core installer was refused because it could not be attributed: it is owned by the wrong account or is writable by more than its owner. The reason is in ' . RootState::convergerLogHint() . '.'
 			: 'A core installer failed. Its output is in ' . RootState::convergerLogHint() . '.';
+	}
+
+	/** Whether the permissions sweep has failed for long enough to say so. $since from facts(). */
+	public static function permissionsFailing(?int $since, int $now): bool {
+		return $since !== null && $now - $since >= self::PERMISSIONS_FAILED_AFTER;
+	}
+
+	/** What the notice and the health check say about a permissions sweep that keeps failing. */
+	public static function permissionsFailedAdvice(int $since): string {
+		return 'Since ' . gmdate('Y-m-d H:i', $since) . ' UTC this server has not been able to put the site\'s files back '
+			. 'to their owners and permissions, so the web server\'s account may be able to change the site\'s own code. '
+			. 'The reason is in ' . RootState::convergerLogHint() . ', on the lines that start with "permissions:".';
 	}
 
 	/**
@@ -147,6 +164,7 @@ class HostConvergerNotice {
 			$last_run = (int)$m[1];
 			$outcome = $m[2];
 		}
+		$since = trim((string)@file_get_contents(RootState::permissionsFailedFile($site_root)));
 		// The converger is also the root actor that carries out root requests, so
 		// the queue's depth and the age of its oldest entry are facts about the
 		// same machine (specs/implemented/read_only_tree.md). Read here so the notice, the
@@ -163,6 +181,7 @@ class HostConvergerNotice {
 			'installed_time'     => $installed_time,
 			'last_run'           => $last_run,
 			'outcome'            => $outcome,
+			'permissions_failed_since' => ctype_digit($since) ? (int)$since : null,
 			'pending_requests'   => count($pending),
 			'oldest_request_age' => $oldest_age,
 			// Read only when it is used: a glob of plugins/ and a file per
@@ -175,12 +194,22 @@ class HostConvergerNotice {
 	/** The notice for one set of facts. Public and pure so the wording can be tested. */
 	public static function forState(bool $installed, ?int $last_run, string $outcome, int $now,
 			string $command, int $pending = 0, ?int $oldest_age = null, ?int $installed_time = null,
-			array $failed_plugins = array()): string {
+			array $failed_plugins = array(), ?int $permissions_failed_since = null): string {
 		$run = self::runState(array('installed' => $installed, 'installed_time' => $installed_time, 'last_run' => $last_run), $now);
 		if ($run === 'absent' || $run === 'starting') {
 			return '';
 		}
 		$fresh = $run === 'fresh';
+
+		if ($fresh && $outcome !== 'data-root-not-ready' && self::permissionsFailing($permissions_failed_since, $now)) {
+			return self::css()
+				. '<div class="jy-converger-notice" role="status">'
+				. '<div class="jy-converger-notice__text"><strong>'
+				. htmlspecialchars('This site\'s files are not held at their permissions.', ENT_QUOTES, 'UTF-8')
+				. '</strong> '
+				. htmlspecialchars(self::permissionsFailedAdvice((int)$permissions_failed_since), ENT_QUOTES, 'UTF-8')
+				. '</div></div>';
+		}
 
 		// A queue that is not moving is its own alarm, even on a converger that
 		// is otherwise healthy: the timer can tick while every request it picks

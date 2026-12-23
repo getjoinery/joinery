@@ -27,7 +27,7 @@ class Activation {
 	const DNS_RECOVERY = 6;
 	/** The Cancel link in a DNS account recovery's warning mail. */
 	const DNS_RECOVERY_CANCEL = 7;
-	/** A password reset: only /password-reset-2 takes it, and it verifies the address it was mailed to. */
+	/** A password reset: only /password-reset-2 takes it. It confirms the account's address only when that is the address it carries. */
 	const PASSWORD_RESET = 8;
 
 	/** Minutes after an activation link is mailed during which pressing its button also signs the person in. */
@@ -94,7 +94,10 @@ class Activation {
 	}
 
 	/**
-	 * Verify the address an EMAIL_VERIFY code was mailed for (the code is not spent here).
+	 * The account a mailed code opens, with its address verified (the code is not spent here).
+	 * A password reset code verifies the address only when it carries that very
+	 * address: one that went to the recovery inbox, or was handed out for a
+	 * passkey or an authenticator, resets the password and proves no inbox.
 	 * $method is how the person proved it (activation: the Verify button;
 	 * password_reset; admin), carried on account.email_verified. Every caller
 	 * is a POST: opening the mailed link only shows the button (verify_email_logic).
@@ -103,9 +106,9 @@ class Activation {
 		// A reset takes only a reset code, and the Verify button only a
 		// signup code: a 30-day signup link never sets a password.
 		$purpose = $method === 'password_reset' ? Activation::PASSWORD_RESET : Activation::EMAIL_VERIFY;
-		$user_id = self::getIdFromTempCode(strtolower($act_code), $purpose);
-		if ($user_id) {
-			$user = new User($user_id, TRUE);
+		$code = self::getTempCodeInfo(strtolower($act_code), $purpose);
+		if ($code) {
+			$user = new User($code->act_usr_user_id, TRUE);
 		} else {
 			return FALSE;
 		}
@@ -114,6 +117,12 @@ class Activation {
 			// If we have passed in a user id to confirm before doing the activation
 			// then if it doesn't match return FALSE
 			return FALSE;
+		}
+
+		$address = strtolower(trim((string)$user->get('usr_email')));
+		if ($method === 'password_reset'
+				&& ($address === '' || strtolower(trim((string)$code->act_usr_email)) !== $address)) {
+			return $user;
 		}
 
 		// The mailed code authorizes this, not the session cookie, and nobody
@@ -165,7 +174,9 @@ class Activation {
 		// fires even for an account verified before, since the address changed.
 		$user->email_verify_user(TRUE, TRUE, 'email_change');
 
-		Activation::deleteTempCode($act_code);
+		// This code and every other: the save ends them for a changed address,
+		// and here they end when the address was already the account's.
+		self::endAccountLinks($user->key);
 		return $user;
 	}
 
@@ -266,6 +277,17 @@ class Activation {
 		$statement->execute();
 	}
 
+	/**
+	 * End every open link that hands over the account: an email change asked
+	 * for, and a password reset. A new password or a new address is what a
+	 * person does to shut somebody else out, so a link mailed before it does
+	 * not outlive it. User::save() calls this for both, whoever makes the change.
+	 */
+	static function endAccountLinks($usr_user_id): void {
+		self::deleteUserCodes($usr_user_id, self::EMAIL_CHANGE);
+		self::deleteUserCodes($usr_user_id, self::PASSWORD_RESET);
+	}
+
 	// act_delete_time IS NULL is part of what makes a code valid, not an extra the
 	// caller may remember to add. Without it here, a consumed code stayed live
 	// for the rest of its lifetime through every path that resolves a code
@@ -329,15 +351,16 @@ class Activation {
 
 	/**
 	 * Password reset: the reset link, to the account's email and to its verified
-	 * recovery address. Returns whether the copy to the account's email went; an
-	 * account with no email gets only the recovery copy, if it has one.
+	 * recovery address, each with its own code carrying the address it went to.
+	 * Setting the password with one ends the other (endAccountLinks()). Returns
+	 * whether the copy to the account's email went; an account with no email
+	 * gets only the recovery copy, if it has one.
 	 */
 	static function email_forgotpw_send(User $user){
-		// The reset email tells the member the link expires after 24 hours.
-		$act_code = self::getTempCode($user->key, '24 hours', Activation::PASSWORD_RESET, NULL, $user->get('usr_email'));
-
 		$success = FALSE;
 		if ($user->get('usr_email')) {
+			// The reset email tells the member the link expires after 24 hours.
+			$act_code = self::getTempCode($user->key, '24 hours', Activation::PASSWORD_RESET, NULL, $user->get('usr_email'));
 			$success = EmailSender::sendTemplate('forgotpw_content',
 				$user->get('usr_email'),
 				[
@@ -350,7 +373,7 @@ class Activation {
 
 		// External recovery-address authorizer (specs/mailbox_security_levels.md
 		// § Password reset, Population 3): a verified recovery address is a
-		// deliberate out-of-band reset path, so the same link is also sent there.
+		// deliberate out-of-band reset path, so a link is also sent there.
 		// This is what carries a Population-2 user (login email is a hosted
 		// mailbox they may be locked out of) — the link lands in an inbox they
 		// still control. Best-effort: a failed recovery copy never blocks the
@@ -358,10 +381,11 @@ class Activation {
 		$recovery = $user->recovery_email();
 		if ($recovery !== '' && strtolower($recovery) !== strtolower((string)$user->get('usr_email'))) {
 			try {
+				$recovery_code = self::getTempCode($user->key, '24 hours', Activation::PASSWORD_RESET, NULL, strtolower($recovery));
 				EmailSender::sendTemplate('forgotpw_content',
 					$recovery,
 					[
-						'act_code' => $act_code,
+						'act_code' => $recovery_code,
 						'web_dir' => LibraryFunctions::get_absolute_url(''),
 						'recipient' => $user->export_as_array()
 					]
@@ -375,7 +399,7 @@ class Activation {
 
 	// External recovery-address verification (specs/mailbox_security_levels.md
 	// § Password reset). Sends a verify link to the CANDIDATE recovery address;
-	// clicking it (recovery_verify_logic) stamps usr_recovery_email_verified_time.
+	// its button (recovery_verify_logic) stamps usr_recovery_email_verified_time.
 	// Mirrors email_change_send: the code proves control of the target inbox.
 	static function email_recovery_verify_send($usr_user_id, $recovery_email){
 		$user = new User($usr_user_id, TRUE);
@@ -388,15 +412,22 @@ class Activation {
 			strtolower(trim($recovery_email)),
 			trim($site . ' — confirm your recovery address'),
 			"You (or someone using your " . $site . " account) added this address as a password-recovery address.\n\n"
-			. "Confirm it by opening this link:\n" . $link . "\n\n"
+			. "Confirm it by opening this link and pressing the button:\n" . $link . "\n\n"
 			. "If you did not request this, you can ignore this email."
 		);
 	}
 
-	// Email change
+	// Email change. An address no account could have is refused here, before a
+	// code is made or a link is mailed that could not work. One change is open
+	// at a time: a new request ends the link of the one before it, which may
+	// have gone to a mistyped address.
 	static function email_change_send($usr_user_id, $new_email){
 		$user = new User($usr_user_id, TRUE);
 		$new_email = strtolower(trim((string)$new_email));
+		if (($refusal = User::email_too_long($new_email)) !== null) {
+			throw new DisplayableUserException($refusal);
+		}
+		self::deleteUserCodes($user->key, Activation::EMAIL_CHANGE);
 		$act_code = self::getTempCode($user->key, '30 days', Activation::EMAIL_CHANGE, NULL, $new_email);
 
 		$message = EmailMessage::fromTemplate('email_change_content', [

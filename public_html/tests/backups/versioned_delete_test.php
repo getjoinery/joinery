@@ -20,6 +20,8 @@
  *
  * Run: php tests/backups/versioned_delete_test.php
  *
+ * @version 1.3 - what a sweep could not do is still known to a run that does not repeat it
+ * @version 1.2 - its rows are named by harness_fixture_name(), so another run leaves them alone while this one lives
  * @version 1.1 - the file store's put, and its daily sweep, keep one copy of a key
  * @version 1.0
  */
@@ -89,7 +91,7 @@ check(s3fx_previous($fx) === array() && s3fx_object($fx, 'vb', '/files/variant_n
 
 section('What earlier deletes only hid is swept, and nothing else');
 $t = new BackupTarget(NULL);
-$t->set('bkt_name', 'HarnessTest versioned ' . bin2hex(random_bytes(3)));
+$t->set('bkt_name', harness_fixture_name('versioned ' . bin2hex(random_bytes(3))));
 $t->set('bkt_provider', 's3');
 $t->set('bkt_bucket', 'vb');
 $t->set('bkt_path_prefix', 'harness/vd');
@@ -116,6 +118,11 @@ check(s3fx_hidden($fx) === array('vb/outside/gone.bin') && s3fx_object($fx, 'vb'
 	'the live object and anything outside the folder are untouched', json_encode(s3fx_hidden($fx)));
 check(HiddenVersionSweep::run($t, 'harness/vd/', null, $now + 120) === null, 'a folder that finished clean is not swept again the same day');
 check(HiddenVersionSweep::run($t, 'harness/vd/', null, $now + 86400 + 121) !== null, 'and is a day later');
+$kept = $t->get('bkt_hidden_sweep');
+$t->set('bkt_hidden_sweep', array('harness/vd/' => array('time' => $now + 86400, 'keys' => 0, 'left' => 0, 'refused' => 1, 'problem' => 'a.bin: HTTP 403')));
+check(HiddenVersionSweep::run($t, 'harness/vd/', null, $now + 86400 + 60) === null && HiddenVersionSweep::last_problem($t, 'harness/vd/') === 'a.bin: HTTP 403'
+	&& HiddenVersionSweep::last_problem($t, 'harness/other/') === '', 'what a sweep could not do is still known an hour later, when it is not repeated');
+$t->set('bkt_hidden_sweep', $kept);
 $state = (new BackupTarget($t->key, TRUE))->get('bkt_hidden_sweep');
 $state = is_string($state) ? json_decode($state, true) : $state;
 check(isset($state['harness/vd/']) && (int)$state['harness/vd/']['keys'] === 0, 'what each folder found is kept on the target row', json_encode($state));
@@ -140,7 +147,7 @@ check(strpos(HiddenVersionSweep::sentence($r, 'X'), 'removed older copies of 1 f
 	'its line says what it removed', HiddenVersionSweep::sentence($r, 'X'));
 $mk_target = function ($name, $purpose, $folder) use ($creds) {
 	$x = new BackupTarget(NULL);
-	$x->set('bkt_name', 'HarnessTest ' . $name . ' ' . bin2hex(random_bytes(3)));
+	$x->set('bkt_name', harness_fixture_name($name . ' ' . bin2hex(random_bytes(3))));
 	$x->set('bkt_provider', 's3');
 	$x->set('bkt_bucket', 'vb');
 	$x->set('bkt_path_prefix', $folder);

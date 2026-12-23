@@ -15,12 +15,14 @@
 		}
 	}
 
+	$page_tier_access = $page->authenticate_tier(SessionControl::get_instance());
+
 	$paget = new PublicPage();
 	$page_header_options = array(
 		'is_valid_page' => $is_valid_page ?? false,
 		'title' => $page->get('pag_title')
 	);
-	$pag_desc = trim(strip_tags($page->get_filled_content()));
+	$pag_desc = $page_tier_access['allowed'] ? trim(strip_tags($page->get_filled_content())) : '';
 	if (mb_strlen($pag_desc) > 160) {
 		$pag_desc = mb_substr($pag_desc, 0, 157) . '...';
 	}
@@ -55,8 +57,6 @@
 							'alt_text' => $page->get('pag_title'),
 						]);
 
-						$session = SessionControl::get_instance();
-						$page_tier_access = $page->authenticate_tier($session);
 						if ($page_tier_access['allowed']) {
 							echo $page->get_filled_content();
 						} else {

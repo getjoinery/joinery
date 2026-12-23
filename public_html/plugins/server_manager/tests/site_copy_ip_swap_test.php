@@ -16,6 +16,7 @@
  * file, whose machines take a call or two to change state, as real ones do.
  * Agent jobs are finished by hand, as site_copy_switch does.
  *
+ * @version 1.7 - its rows are named by harness_fixture_name(), so another run leaves them alone while this one lives
  * @version 1.6 - its sources sit at JobCommandBuilder::COPY_SOURCE_MIN_VERSION, the copy floor (B115)
  * @version 1.5 - B70: a kept swap's unnamed IPv6 is named alone with Set Reverse DNS
  * @version 1.4 - B45: the copy's IPv6 is named in reverse DNS when the AAAA gives it, at the switch or at Keep, and
@@ -239,7 +240,7 @@ ProxiedOriginMove::$asker = function ($url) use ($fake, $S4, $look, &$copy_answe
 // ── Fixtures ───────────────────────────────────────────────────────────────
 $mk_node = function (string $suffix, array $set) use ($tag) {
 	$n = new ManagedNode(NULL);
-	$n->set('mgn_name', 'HarnessTest SCI ' . $suffix);
+	$n->set('mgn_name', harness_fixture_name('SCI ' . $suffix));
 	$n->set('mgn_slug', 'harnessscI-' . $suffix . '-' . $tag);
 	$n->set('mgn_uptime_enabled', false);
 	foreach ($set as $k => $v) {
@@ -423,7 +424,7 @@ $cnode->save();
 $c_row = new DataRootEscrow(NULL);
 $c_row->set('dre_identity_key', base64_encode(random_bytes(32)));
 $c_row->set('dre_status', 'enrolled');
-$c_row->set('dre_hostname', 'HarnessTest ip swap copy');
+$c_row->set('dre_hostname', harness_fixture_name('ip swap copy'));
 $c_row->set('dre_mgn_managed_node_id', $cnode->key);
 $c_row->save();
 harness_register_row('dre_data_root_escrows', 'dre_data_root_escrow_id', $c_row->key);
@@ -492,13 +493,13 @@ $aaaa = array('2600:3c03::2');
 $back_row = new DataRootEscrow(NULL);
 $back_row->set('dre_identity_key', base64_encode(random_bytes(32)));
 $back_row->set('dre_status', 'enrolled');
-$back_row->set('dre_hostname', 'HarnessTest ip swap back');
+$back_row->set('dre_hostname', harness_fixture_name('ip swap back'));
 $back_row->set('dre_mgn_managed_node_id', $src->key);
 $back_row->save();
 $old_row = new DataRootEscrow(NULL);
 $old_row->set('dre_identity_key', base64_encode(random_bytes(32)));
 $old_row->set('dre_status', 'enrolled');
-$old_row->set('dre_hostname', 'HarnessTest ip swap old');
+$old_row->set('dre_hostname', harness_fixture_name('ip swap old'));
 $old_row->set('dre_mgn_managed_node_id', $cnode->key);
 $old_row->save();
 harness_register_row('dre_data_root_escrows', 'dre_data_root_escrow_id', $old_row->key);
@@ -575,7 +576,7 @@ check(in_array('rdns ' . $S4 . ' mail.example.org', $fake->calls, true),
 	'a reverse DNS the provider dropped in the move is set back', json_encode($fake->calls));
 $drive($copy2, array(SiteCopy::STATUS_UNDOING));
 $src->load();
-check($copy2->status() === SiteCopy::STATUS_READY && strpos((string)($copy2->switch_record()['move_failure'] ?? ''), 'probe') === 0,
+check($copy2->status() === SiteCopy::STATUS_READY && strpos((string)($copy2->switch_record()['move_failure'] ?? ''), 'the copy did not answer at the site\'s name in 5 minutes') === 0,
 	'the copy did not answer, so the move is undone and the copy is ready again, saying why',
 	$copy2->status() . ' ' . json_encode($copy2->switch_record()['move_failure'] ?? null) . ' ' . implode(' ', $ops_of($copy2)));
 check($fake->owner[$S4] === '11' && $fake->status['11'] === 'running' && $fake->status['12'] === 'running',

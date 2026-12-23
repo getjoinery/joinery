@@ -23,6 +23,9 @@
  * board drawing - drag and drop - filters - card back - pickers - board menu -
  * shortcuts - live updates - start.
  *
+ * @version 1.0.4 - a save that fails keeps what was typed (closeWhenSaved, the card box, the description) and its message shows
+ *   over an open dialog; a picked mention survives a redraw; Space presses a focused button; a restored or archived board gets or
+ *   loses its add boxes at once, for everyone looking at it; closing a card while its comment is sent leaves the next card alone
  * @version 1.0.3 - the list-meaning dialog says a release moves the done cards to the released list
  * @version 1.0.2 - a large attachment opens and finishes through upload_init / upload_complete, so it works with Drive off
  * @version 1.0.1 - a board whose mail domain went off still shows its admin the domain picker
@@ -110,7 +113,9 @@
 		var old = document.querySelector('.jy-boards-toast');
 		if (old) { old.parentNode.removeChild(old); }
 		var t = el('div', { class: 'jy-boards-toast' + (isError ? ' is-error' : ''), role: isError ? 'alert' : 'status', text: message });
-		document.body.appendChild(t);
+		// A modal dialog covers the page, so what went wrong is said in the dialog it went wrong in.
+		var top = isError ? dialogStack[dialogStack.length - 1] : null;
+		(top ? top.dlg : document.body).appendChild(t);
 		if (liveEl) { liveEl.textContent = message; }
 		clearTimeout(toastTimer);
 		toastTimer = setTimeout(function () { if (t.parentNode) { t.parentNode.removeChild(t); } }, isError ? 7000 : 3500);
@@ -235,6 +240,8 @@
 		function api_close() {
 			if (closed) { return; }
 			closed = true;
+			var said = dlg.querySelector('.jy-boards-toast');
+			if (said) { document.body.appendChild(said); }
 			try { dlg.close(); } catch (e) { /* already closed */ }
 			if (dlg.parentNode) { dlg.parentNode.removeChild(dlg); }
 			dialogStack = dialogStack.filter(function (d) { return d !== handle; });
@@ -264,7 +271,13 @@
 		return d;
 	}
 
-	/** A one-field prompt: title, label, value, then onSubmit(value). */
+	/** Close a dialog once its save is in. A save that failed (run() gives null) leaves it open, with what was typed. */
+	function closeWhenSaved(d, btn, saving) {
+		btn.disabled = true;
+		saving.then(function (r) { if (r) { d.close(); } else { btn.disabled = false; } });
+	}
+
+	/** A one-field prompt: title, label, value, then onSubmit(value), which returns its save's promise. */
 	function promptDialog(title, label, value, submitLabel, onSubmit, multiline) {
 		var d = openDialog({ title: title, cls: 'jy-boards-dialog--small' });
 		var input = multiline
@@ -275,12 +288,12 @@
 		function go() {
 			var v = input.value.trim();
 			if (!v) { input.focus(); return; }
-			d.close();
-			onSubmit(v);
+			if (!submitBtn.disabled) { closeWhenSaved(d, submitBtn, onSubmit(v)); }
 		}
 		input.addEventListener('keydown', function (e) { if (e.key === 'Enter' && !multiline) { e.preventDefault(); go(); } });
 		d.foot.appendChild(button('Cancel', 'btn-secondary', d.close));
-		d.foot.appendChild(button(submitLabel, 'btn-primary', go));
+		var submitBtn = button(submitLabel, 'btn-primary', go);
+		d.foot.appendChild(submitBtn);
 		input.focus(); input.select();
 		return d;
 	}
@@ -628,7 +641,7 @@
 		if (isAdmin() && !S.board.archived) {
 			name.addEventListener('click', function () {
 				promptDialog('Rename board', 'Board name', S.board.name, 'Save', function (v) {
-					run(api_('boards_board_save', { op: 'update', board_id: S.board.id, name: v })).then(function (d) { if (d) { S.board = d.board; renderChrome(); } });
+					return run(api_('boards_board_save', { op: 'update', board_id: S.board.id, name: v })).then(function (d) { if (d) { S.board = d.board; renderChrome(); } return d; });
 				});
 			});
 		}
@@ -673,7 +686,7 @@
 				}));
 			}
 		}
-		renderAddList();
+		refreshAffordances();
 		if (S.role === 'viewer') { D.board.classList.add('is-readonly'); } else { D.board.classList.remove('is-readonly'); }
 	}
 
@@ -914,7 +927,8 @@
 				if (!v) { ta.focus(); return; }
 				ta.disabled = true;
 				run(api_('boards_card_save', { op: 'create', list_id: listId, title: v, at: 'bottom' })).then(function (d) {
-					if (d && d.card) { upsertCard(d.card); syncList(listId); }
+					if (!d) { ta.disabled = false; ta.focus(); return; }
+					if (d.card) { upsertCard(d.card); syncList(listId); }
 					openComposer();
 					var cards = node._cards; cards.scrollTop = cards.scrollHeight;
 				});
@@ -953,7 +967,7 @@
 		d.foot.appendChild(button('Cancel', 'btn-secondary', d.close));
 	}
 
-	/** After a role change the composers and add-list box follow it. */
+	/** The add boxes follow the viewer's role and whether the board is archived; a card being typed stays. */
 	function refreshAffordances() {
 		Object.keys(D.listEls).forEach(function (id) {
 			var node = D.listEls[id];
@@ -1319,9 +1333,11 @@
 
 	var CB = null;   // the open card back: { id, handle, detail, ... }
 
-	/** Type "@" in a text box to pick a person on this board; returns who was picked. */
-	function attachMentions(ta, host) {
-		var chosen = {};
+	/**
+	 * Type "@" in a text box to pick a person on this board; returns who was picked.
+	 * chosen holds the picks (id -> name) and is the caller's, kept with the draft: a redraw makes a new box.
+	 */
+	function attachMentions(ta, host, chosen) {
 		var menu = el('ul', { class: 'jy-boards-mentionmenu', role: 'listbox', hidden: true });
 		host.style.position = 'relative';
 		host.appendChild(menu);
@@ -1348,7 +1364,8 @@
 			var caret = tok.start + insert.length;
 			ta.setSelectionRange(caret, caret);
 			chosen[p.id] = p.name;
-			hide(); ta.focus();
+			ta.dispatchEvent(new Event('input', { bubbles: true }));   // the draft keeps the name written here; hides the menu
+			ta.focus();
 		}
 		ta.addEventListener('input', function () {
 			tok = token();
@@ -1389,7 +1406,7 @@
 			}
 		});
 		handle.head.hidden = true;
-		CB = { id: id, handle: handle, detail: null, pushed: false, drafts: { comment: '' }, editDesc: false, editTitle: false, stale: false };
+		CB = { id: id, handle: handle, detail: null, pushed: false, drafts: { comment: '', commentMentions: {}, descMentions: {} }, editDesc: false, editTitle: false, stale: false };
 		handle.body.appendChild(el('p', { class: 'jy-boards-muted', text: 'Loading…' }));
 
 		if (!opts.noPush) {
@@ -1430,12 +1447,13 @@
 		});
 	}
 
-	/** Run a card operation and redraw the card back from the answer. */
-	function cardOp(body) {
+	/** Run a card operation and redraw the card back from the answer; saved() runs before the redraw, only when it worked. */
+	function cardOp(body, saved) {
 		body.card_id = CB.id; body.detail = true;
 		var id = CB.id;
 		return run(api_('boards_card_save', body)).then(function (d) {
 			if (!d) { return null; }
+			if (saved) { saved(); }
 			if (d.archived || d.deleted) {
 				delete S.cards[id]; syncAllCards(); closeCard();
 				return d;
@@ -1514,12 +1532,16 @@
 		var title;
 		if (CB.editTitle && editor) {
 			title = input('text', card.title, { maxlength: 255, 'aria-label': 'Card title', class: 'jy-boards-input jy-boards-cb-titleinput' });
-			var saved = false;
+			var saved = false, cb = CB;
 			var saveTitle = function (save) {
 				if (saved) { return; } saved = true;
-				CB.editTitle = false;
+				cb.editTitle = false;
 				var v = title.value.trim();
-				if (save && v && v !== card.title) { cardOp({ op: 'update', title: v }); } else { renderCardBack(); }
+				if (save && v && v !== card.title) {
+					cardOp({ op: 'update', title: v }).then(function (d) {
+						if (!d && document.contains(title)) { saved = false; cb.editTitle = true; }
+					});
+				} else { renderCardBack(); }
 			};
 			title.addEventListener('blur', function () { saveTitle(true); });
 			title.addEventListener('keydown', function (e) {
@@ -1632,6 +1654,9 @@
 
 	// ---- description ------------------------------------------------------
 
+	/** Leave the description box and forget what was typed in it. */
+	function dropDescDraft(cb) { cb.editDesc = false; delete cb.drafts.desc; cb.drafts.descMentions = {}; }
+
 	function renderDescription(dt, editor) {
 		var card = dt.card;
 		var sec = sectionEl('Description', []);
@@ -1640,20 +1665,23 @@
 			var ta = el('textarea', { class: 'jy-boards-input', rows: 6, 'aria-label': 'Description', placeholder: 'Add a more detailed description. Markdown works; type @ to mention someone.' });
 			ta.value = CB.drafts.desc !== undefined ? CB.drafts.desc : card.description;
 			host.appendChild(ta);
-			var mentions = attachMentions(ta, host);
-			ta.addEventListener('input', function () { CB.drafts.desc = ta.value; });
+			var cb = CB;
+			var mentions = attachMentions(ta, host, cb.drafts.descMentions);
+			ta.addEventListener('input', function () { cb.drafts.desc = ta.value; });
 			ta.addEventListener('keydown', function (e) {
-				if (e.key === 'Escape' && !e.defaultPrevented) { e.preventDefault(); e.stopPropagation(); CB.editDesc = false; delete CB.drafts.desc; renderCardBack(); }
+				if (e.key === 'Escape' && !e.defaultPrevented) { e.preventDefault(); e.stopPropagation(); dropDescDraft(cb); renderCardBack(); }
 				if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); save(); }
 			});
 			function save() {
-				var text = ta.value;
-				CB.editDesc = false; delete CB.drafts.desc;
-				cardOp({ op: 'update', description: text, mentions: mentions.ids() });
+				cb.drafts.desc = ta.value;
+				ta.disabled = true;
+				cardOp({ op: 'update', description: ta.value, mentions: mentions.ids() }, function () { dropDescDraft(cb); }).then(function (d) {
+					if (!d) { ta.disabled = false; ta.focus(); }
+				});
 			}
 			append(sec, [host, el('div', { class: 'jy-boards-composer-actions' }, [
 				button('Save', 'btn-primary btn-sm', save),
-				button('Cancel', 'btn-secondary btn-sm', function () { CB.editDesc = false; delete CB.drafts.desc; renderCardBack(); })])]);
+				button('Cancel', 'btn-secondary btn-sm', function () { dropDescDraft(cb); renderCardBack(); })])]);
 			setTimeout(function () { ta.focus(); }, 0);
 		} else if (card.description_html) {
 			var view = el('div', { class: 'jy-boards-md' });
@@ -1689,7 +1717,7 @@
 	}
 
 	function addChecklist() {
-		promptDialog('Add a checklist', 'Title', 'Checklist', 'Add', function (v) { chk({ op: 'create', title: v }); });
+		promptDialog('Add a checklist', 'Title', 'Checklist', 'Add', function (v) { return chk({ op: 'create', title: v }); });
 	}
 
 	function renderChecklist(c, editor) {
@@ -1699,7 +1727,7 @@
 		var titleEl = el('h4', { class: 'jy-boards-cl-title', text: c.title, tabindex: editor ? 0 : null });
 		if (editor) {
 			titleEl.addEventListener('click', function () {
-				promptDialog('Rename checklist', 'Title', c.title, 'Save', function (v) { chk({ op: 'rename', checklist_id: c.id, title: v }); });
+				promptDialog('Rename checklist', 'Title', c.title, 'Save', function (v) { return chk({ op: 'rename', checklist_id: c.id, title: v }); });
 			});
 		}
 		var head = el('div', { class: 'jy-boards-cl-head' }, [titleEl, el('span', { class: 'jy-boards-muted', text: done + '/' + c.items.length })]);
@@ -1738,7 +1766,7 @@
 		var text = el('span', { class: 'jy-boards-cl-text' + (item.is_done ? ' is-done' : ''), text: item.text, tabindex: editor ? 0 : null });
 		if (editor) {
 			text.addEventListener('click', function () {
-				promptDialog('Edit item', 'Item', item.text, 'Save', function (v) { chk({ op: 'item_update', item_id: item.id, text: v }); });
+				promptDialog('Edit item', 'Item', item.text, 'Save', function (v) { return chk({ op: 'item_update', item_id: item.id, text: v }); });
 			});
 		}
 		var li = el('li', { class: 'jy-boards-cl-item' }, [box, text]);
@@ -1763,9 +1791,8 @@
 		var due = input('datetime-local', toLocalInput(item.due));
 		append(d.body, [field('Assigned to', who), field('Due', due)]);
 		d.foot.appendChild(button('Cancel', 'btn-secondary', d.close));
-		d.foot.appendChild(button('Save', 'btn-primary', function () {
-			d.close();
-			chk({ op: 'item_update', item_id: item.id, user_id: parseInt(who.value, 10), due: fromLocalInput(due.value) });
+		d.foot.appendChild(button('Save', 'btn-primary', function (e) {
+			closeWhenSaved(d, e.currentTarget, chk({ op: 'item_update', item_id: item.id, user_id: parseInt(who.value, 10), due: fromLocalInput(due.value) }));
 		}));
 	}
 
@@ -1814,21 +1841,22 @@
 		if (editor) {
 			var host = el('div', { class: 'jy-boards-mentionhost' });
 			var ta = el('textarea', { class: 'jy-boards-input', rows: 2, 'aria-label': 'Write a comment', placeholder: 'Write a comment… type @ to mention someone' });
-			ta.value = CB.drafts.comment || '';
+			var cb = CB;
+			ta.value = cb.drafts.comment || '';
 			host.appendChild(ta);
-			var mentions = attachMentions(ta, host);
-			ta.addEventListener('input', function () { CB.drafts.comment = ta.value; });
+			var mentions = attachMentions(ta, host, cb.drafts.commentMentions);
+			ta.addEventListener('input', function () { cb.drafts.comment = ta.value; });
 			function post() {
 				var v = ta.value.trim();
 				if (!v) { ta.focus(); return; }
 				var ids = mentions.ids();
 				ta.disabled = true;
-				var id = CB.id;
-				run(api_('boards_comment_save', { op: 'create', card_id: id, body: v, mentions: ids })).then(function (d) {
+				run(api_('boards_comment_save', { op: 'create', card_id: cb.id, body: v, mentions: ids })).then(function (d) {
 					if (!d) { ta.disabled = false; return; }
-					CB.drafts.comment = '';
+					cb.drafts.comment = '';
+					cb.drafts.commentMentions = {};
 					upsertCard(d.card); syncAllCards();
-					if (CB && CB.id === id) { CB.detail.comments = d.comments; CB.focusEl = 'textarea[aria-label="Write a comment"]'; refreshCardActivity(); renderCardBack(); }
+					if (CB && CB.id === cb.id && CB.detail) { CB.detail.comments = d.comments; CB.focusEl = 'textarea[aria-label="Write a comment"]'; refreshCardActivity(); renderCardBack(); }
 				});
 			}
 			ta.addEventListener('keydown', function (e) { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); post(); } });
@@ -1858,8 +1886,9 @@
 			actions.appendChild(button('Edit', 'btn-secondary btn-sm', function () {
 				promptDialog('Edit comment', 'Comment', c.body, 'Save', function (v) {
 					var id = CB.id;
-					run(api_('boards_comment_save', { op: 'update', card_id: id, comment_id: c.id, body: v })).then(function (d) {
+					return run(api_('boards_comment_save', { op: 'update', card_id: id, comment_id: c.id, body: v })).then(function (d) {
 						if (d && CB && CB.id === id) { CB.detail.comments = d.comments; renderCardBack(); }
+						return d;
 					});
 				}, true);
 			}));
@@ -2023,10 +2052,10 @@
 		if (CB.detail.card.due) {
 			d.foot.appendChild(button('Remove', 'btn-danger-soft', function () { d.close(); cardOp({ op: 'update', due: '' }); }));
 		}
-		d.foot.appendChild(button('Save', 'btn-primary', function () {
+		d.foot.appendChild(button('Save', 'btn-primary', function (e) {
 			var iso = fromLocalInput(inp.value);
 			if (!iso) { inp.focus(); return; }
-			d.close(); cardOp({ op: 'update', due: iso });
+			closeWhenSaved(d, e.currentTarget, cardOp({ op: 'update', due: iso }));
 		}));
 		inp.focus();
 	}
@@ -2051,9 +2080,9 @@
 			file.value = '';
 		});
 		d.foot.appendChild(button('Cancel', 'btn-secondary', d.close));
-		d.foot.appendChild(button('Attach link', 'btn-primary', function () {
+		d.foot.appendChild(button('Attach link', 'btn-primary', function (e) {
 			if (!url.value.trim()) { url.focus(); return; }
-			d.close(); cardOp({ op: 'add_link', url: url.value.trim(), name: name.value.trim() });
+			closeWhenSaved(d, e.currentTarget, cardOp({ op: 'add_link', url: url.value.trim(), name: name.value.trim() }));
 		}));
 	}
 
@@ -2192,30 +2221,33 @@
 			drawLists();
 
 			d.foot.appendChild(button('Cancel', 'btn-secondary', d.close));
-			d.foot.appendChild(button(isMove ? 'Move' : 'Copy', 'btn-primary', function () {
+			d.foot.appendChild(button(isMove ? 'Move' : 'Copy', 'btn-primary', function (e) {
 				var cards = posSel._cards || [], at = parseInt(posSel.value, 10) || 0;
 				var prevId = at > 0 && cards[at - 1] ? cards[at - 1].id : null;
 				var nextId = cards[at] ? cards[at].id : null;
 				var listId = parseInt(listSel.value, 10), boardId = parseInt(boardSel.value, 10);
 				if (!listId) { return; }
-				d.close();
+				var saving;
 				if (isMove) {
-					run(api_('boards_card_move', { card_id: cardId, list_id: listId, prev_id: prevId, next_id: nextId })).then(function (r) {
-						if (!r) { return; }
+					saving = run(api_('boards_card_move', { card_id: cardId, list_id: listId, prev_id: prevId, next_id: nextId })).then(function (r) {
+						if (!r) { return null; }
 						if (r.board_id !== S.board.id) {
 							delete S.cards[cardId]; syncAllCards(); closeCard();
 							toast('Card moved to the board “' + (targets.filter(function (t) { return t.id === r.board_id; })[0] || {}).name + '”.');
 						} else {
 							upsertCard(r.card); syncAllCards(); if (CB && CB.id === cardId) { refreshCard(); }
 						}
+						return r;
 					});
 				} else {
-					run(api_('boards_card_save', { op: 'copy', card_id: cardId, list_id: listId, title: title.value.trim(), keep_members: keep.checked ? 1 : 0, prev_id: prevId, next_id: nextId })).then(function (r) {
-						if (!r) { return; }
+					saving = run(api_('boards_card_save', { op: 'copy', card_id: cardId, list_id: listId, title: title.value.trim(), keep_members: keep.checked ? 1 : 0, prev_id: prevId, next_id: nextId })).then(function (r) {
+						if (!r) { return null; }
 						if (r.board_id === S.board.id) { upsertCard(r.card); syncAllCards(); toast('Card copied.'); }
 						else { toast('Card copied to the other board.'); }
+						return r;
 					});
 				}
+				closeWhenSaved(d, e.currentTarget, saving);
 			}));
 		});
 	}
@@ -2239,7 +2271,7 @@
 			changes.op = 'update'; changes.board_id = S.board.id;
 			run(api_('boards_board_save', changes)).then(function (r) {
 				if (!r) { return; }
-				S.board = r.board; S.role = r.role; renderChrome(); refreshAffordances(); syncLists();
+				S.board = r.board; S.role = r.role; renderChrome(); syncLists();
 				if (then) { then(r); }
 			});
 		}
@@ -2326,11 +2358,11 @@
 			}));
 			actions.push(S.board.archived
 				? button('Restore board', 'btn-primary btn-sm', function () {
-					run(api_('boards_board_save', { op: 'restore', board_id: S.board.id })).then(function (r) { if (r) { S.board = r.board; renderChrome(); refreshAffordances(); d.close(); } });
+					run(api_('boards_board_save', { op: 'restore', board_id: S.board.id })).then(function (r) { if (r) { S.board = r.board; renderChrome(); d.close(); } });
 				})
 				: button('Archive board', 'btn-secondary btn-sm', function () {
 					confirmDialog('Archive this board? It becomes read only. You can restore it from here.', 'Archive board', function () {
-						run(api_('boards_board_save', { op: 'archive', board_id: S.board.id })).then(function (r) { if (r) { S.board = r.board; renderChrome(); refreshAffordances(); d.close(); } });
+						run(api_('boards_board_save', { op: 'archive', board_id: S.board.id })).then(function (r) { if (r) { S.board = r.board; renderChrome(); d.close(); } });
 					});
 				}));
 			actions.push(button('Delete board', 'btn-danger-soft btn-sm', function () {
@@ -2365,7 +2397,7 @@
 		};
 		draw();
 		append(e.body, [field('Name', name), el('div', {}, [el('span', { class: 'jy-boards-fieldlabel', text: 'Colour' }), swatches])]);
-		function applied(r) { if (r) { S.labels = r.labels; buildFilterBar(); syncAllCards(); if (after) { after(); } } }
+		function applied(r) { if (r) { S.labels = r.labels; buildFilterBar(); syncAllCards(); if (after) { after(); } } return r; }
 		e.foot.appendChild(button('Cancel', 'btn-secondary', e.close));
 		if (l) {
 			e.foot.appendChild(button('Delete', 'btn-danger-soft', function () {
@@ -2373,9 +2405,8 @@
 				confirmDialog('Delete this label from every card on the board?', 'Delete label', function () { run(api_('boards_label_save', { op: 'delete', label_id: l.id })).then(applied); }, true);
 			}));
 		}
-		e.foot.appendChild(button('Save', 'btn-primary', function () {
-			e.close();
-			run(api_('boards_label_save', l ? { op: 'update', label_id: l.id, name: name.value, color: color } : { op: 'create', board_id: S.board.id, name: name.value, color: color })).then(applied);
+		e.foot.appendChild(button('Save', 'btn-primary', function (ev) {
+			closeWhenSaved(e, ev.currentTarget, run(api_('boards_label_save', l ? { op: 'update', label_id: l.id, name: name.value, color: color } : { op: 'create', board_id: S.board.id, name: name.value, color: color })).then(applied));
 		}));
 		name.focus();
 	}
@@ -2604,6 +2635,7 @@
 		var c = S.cards[id];
 
 		if (key === ' ') {
+			if (t && t.closest && t.closest('button, summary')) { return; }   // Space presses it
 			e.preventDefault();
 			var mine = c.members.indexOf(S.me) !== -1;
 			run(api_('boards_card_save', { op: mine ? 'remove_member' : 'add_member', card_id: id, user_id: S.me, detail: !!CB })).then(function (r) {
@@ -2687,7 +2719,6 @@
 		var chromeBefore = JSON.stringify([S.board, S.role, S.watching, S.people.map(function (p) { return [p.id, p.role]; })]);
 		var filterBefore = JSON.stringify([S.labels, S.people.map(function (p) { return p.id; })]);
 
-		var roleChanged = data.role !== S.role;
 		S.role = data.role;
 		if (data.board) { S.board = data.board; }
 		if (data.people) { S.people = data.people; }
@@ -2707,7 +2738,6 @@
 		});
 
 		if (chromeBefore !== JSON.stringify([S.board, S.role, S.watching, S.people.map(function (p) { return [p.id, p.role]; })])) { renderChrome(); }
-		if (roleChanged) { refreshAffordances(); }
 		if (filterBefore !== JSON.stringify([S.labels, S.people.map(function (p) { return p.id; })]) && !document.activeElement.closest('.jy-boards-filterbar')) { buildFilterBar(); }
 		syncLists();
 		syncAllCards();

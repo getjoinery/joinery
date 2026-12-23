@@ -13,6 +13,12 @@ require_once(PathHelper::getIncludePath('data/settings_class.php'));
  * This consolidated class replaces the previous multi-class structure with
  * a single cohesive manager that extends AbstractExtensionManager
  *
+ * @version 1.50 - recordFinishedRemovals(): an uninstalled plugin's row remembers that its files were removed, past the
+ *                30 days root keeps the request's outcome
+ * @version 1.49 - requestRemoval(): the root request that removes an uninstalled plugin's files, asked by uninstall()
+ *                and again by Run removal again, with the install id each time
+ * @version 1.48 - a plugin with no stored manifest is synced without a deprecation notice
+ * @version 1.47 - activation (after its commit) and sync register the page blocks a plugin ships (views/components/)
  * @version 1.46 - reading a manifest no longer stamps plg_installed_time: only install() does
  * @version 1.45 - statusWhenNotStaleSql(): a sync puts a plugin the source lists again back from stale to active or inactive
  * @version 1.44 - the compatibility check (PluginCompatibility, spec plugin_compatibility_check): a switch-on is refused
@@ -338,7 +344,7 @@ class PluginManager extends AbstractExtensionManager {
         // Carry runtime-only '_'-prefixed keys over from the stored cache;
         // replace everything else with the live manifest.
         $merged = $manifest;
-        $stored = json_decode($model->get('plg_metadata'), true);
+        $stored = json_decode((string)$model->get('plg_metadata'), true);
         if (is_array($stored)) {
             foreach ($stored as $key => $value) {
                 if (is_string($key) && isset($key[0]) && $key[0] === '_') {
@@ -1323,6 +1329,39 @@ class PluginManager extends AbstractExtensionManager {
     }
 
     /**
+     * After the activation has committed: the page blocks the plugin ships,
+     * so the page editor offers them at once. Outside the transaction, as one
+     * block the database refuses would undo the activation, and the sync
+     * reads every plugin's blocks.
+     */
+    protected function afterActivate($name, $model) {
+        $this->registerPageBlocks(array($name));
+    }
+
+    /**
+     * Register the page blocks (views/components/) of these plugins, when any
+     * of them ships some. Never throws.
+     *
+     * @param string[] $names
+     * @return string|null what went wrong, or null
+     */
+    protected function registerPageBlocks(array $names): ?string {
+        $ship = array_filter($names, function ($name) {
+            return is_dir(PathHelper::getAbsolutePath("plugins/{$name}/views/components"));
+        });
+        if (!$ship) {
+            return null;
+        }
+        try {
+            $failed = ThemeManager::getInstance()->syncComponentTypes()['failed'];
+            return $failed ? 'page blocks not registered: ' . implode(', ', array_keys($failed)) : null;
+        } catch (Throwable $e) {
+            error_log('PluginManager: page blocks not registered (' . implode(', ', $ship) . '): ' . $e->getMessage());
+            return 'page blocks not registered: ' . $e->getMessage();
+        }
+    }
+
+    /**
      * Resume the scheduled tasks that belong to a plugin, when it is
      * activated again. A retired task is left alone: it is off because its
      * code file is gone, not because the plugin was, and resuming it would
@@ -1383,7 +1422,9 @@ class PluginManager extends AbstractExtensionManager {
             require_once($deactivate_file);
             $deactivate_fn = $name . '_deactivate';
             if (function_exists($deactivate_fn)) {
-                $deactivate_fn();
+                // TRUE when the compatibility check switches it off, which
+                // puts the plugin back by itself; false when a person does.
+                $deactivate_fn(isset($this->check_deactivation[$name]));
             }
         }
 
@@ -1924,22 +1965,34 @@ class PluginManager extends AbstractExtensionManager {
             error_log("Plugin uninstall ('$name'): could not remove " . implode(', ', $left));
         }
 
-        // Step 9: Ask root to remove the files. The request carries the name
-        // and the install id; PluginRemoval::refusal() is what root checks, and
-        // it refuses once the row holds another install's id. A
-        // plugin whose manifest declares a host_remover gets one request that
-        // runs the remover (what its installer put on the machine goes) and
-        // then removes the files: one request, not two, because two from one
-        // call run in random order (specs/plugin_host_removal.md D6).
+        // Step 9: Ask root to remove the files.
+        return $this->requestRemoval($plugin, $requested_by === null ? null : (int)$requested_by);
+    }
+
+    /**
+     * Ask root to remove an uninstalled plugin's files, and save the row with
+     * the request's id: the one the Plugins page shows. uninstall() asks, and
+     * Run removal again (plugin_remover_run) asks again when that failed.
+     *
+     * The request carries the name and the row's install id;
+     * PluginRemoval::refusal() is what root checks, and it refuses once the row
+     * holds another install's id. A plugin whose manifest declares a
+     * host_remover gets one request that runs the remover (what its installer
+     * put on the machine goes) and then removes the files: one request, not
+     * two, because two from one call run in random order
+     * (specs/plugin_host_removal.md D6).
+     *
+     * @return string The request's id, or '' when the directory is already gone
+     */
+    public function requestRemoval(Plugin $plugin, ?int $requested_by = null): string {
+        $name = (string)$plugin->get('plg_name');
+        $install_id = (string)$plugin->get('plg_install_id');
         $request_id = '';
-        $plugin_dir = PathHelper::getAbsolutePath("plugins/{$name}");
-        if (is_dir($plugin_dir)) {
+        if (is_dir(PathHelper::getAbsolutePath("plugins/{$name}"))) {
             if (PluginRemoval::declared_remover($name, PathHelper::getAbsolutePath('plugins')) !== '') {
-                $request_id = RootRequest::submit('run_plugin_remover', array('plugin' => $name, 'install_id' => $install_id),
-                    $requested_by === null ? null : (int)$requested_by);
+                $request_id = RootRequest::submit('run_plugin_remover', array('plugin' => $name, 'install_id' => $install_id), $requested_by);
             } else {
-                $request_id = RootRequest::submit('remove_plugin', array('name' => $name, 'install_id' => $install_id),
-                    $requested_by === null ? null : (int)$requested_by);
+                $request_id = RootRequest::submit('remove_plugin', array('name' => $name, 'install_id' => $install_id), $requested_by);
             }
         }
         $this->setRemoveRequestId($plugin, $request_id);
@@ -1948,25 +2001,38 @@ class PluginManager extends AbstractExtensionManager {
     }
 
     /**
-     * Record a removal request (remove_plugin or run_plugin_remover) queued
-     * after the uninstall, so the Plugins page has one id to show: Run removal
-     * again (plugin_remover_run) replaces the failed request's id with the
-     * fresh one's.
+     * Note on the row of every uninstalled plugin whose removal has finished
+     * that it has (Plugin::removal_finished()): its request says done, or
+     * nothing is queued and the folder is gone. Asked by each sync, and by the
+     * Plugins page as it loads. Kept like the request's id, and cleared with it.
      */
-    public function recordRemoveRequest(Plugin $plugin, string $request_id): void {
-        $this->setRemoveRequestId($plugin, $request_id);
-        $plugin->save();
+    public function recordFinishedRemovals(): void {
+        foreach (new MultiPlugin(array('plg_status' => Plugin::STATUS_UNINSTALLED)) as $plugin) {
+            $name = (string)$plugin->get('plg_name');
+            $meta = json_decode((string)$plugin->get('plg_metadata'), true);
+            $meta = is_array($meta) ? $meta : array();
+            if (!empty($meta['_removal_finished'])) {
+                continue;
+            }
+            if ($plugin->removal_finished()
+                    || (!is_dir($this->getExtensionPath($name)) && !PluginInstallIdentity::removalPending($name))) {
+                $meta['_removal_finished'] = true;
+                Plugin::updateColumns((int)$plugin->key, array('plg_metadata' => json_encode($meta)));
+            }
+        }
     }
 
     /**
      * Record (or clear, with '') the removal request on the row, under a
      * runtime key of plg_metadata so sync()'s metadata refresh carries it over.
+     * Either way no earlier removal's finish stands for this one.
      */
     protected function setRemoveRequestId(Plugin $plugin, string $request_id): void {
         $meta = json_decode((string)$plugin->get('plg_metadata'), true);
         if (!is_array($meta)) {
             $meta = array();
         }
+        unset($meta['_removal_finished']);
         if ($request_id === '') {
             unset($meta['_remove_request_id']);
         } else {
@@ -2108,6 +2174,8 @@ class PluginManager extends AbstractExtensionManager {
                 error_log("PluginManager sync: plugin '{$gone_name}' folder gone, uninstall failed: " . $e->getMessage());
             }
         }
+
+        $this->recordFinishedRemovals();
 
         // A plugin whose install failed stays in 'error' after the fix for the
         // failure ships, because nothing re-runs the install. Its files changing
@@ -2359,6 +2427,15 @@ class PluginManager extends AbstractExtensionManager {
         }
         if (!empty($sync_hook_messages)) {
             $result['sync_hook_messages'] = $sync_hook_messages;
+        }
+
+        // The page blocks the active plugins ship: one added in a new version
+        // of a plugin that is on. Before the content packs, which may name it.
+        $blocks_error = $this->registerPageBlocks(array_map(function ($plugin) {
+            return (string)$plugin->get('plg_name');
+        }, is_array($active_plugins) ? $active_plugins : iterator_to_array($active_plugins)));
+        if ($blocks_error !== null) {
+            $result['warnings'][] = $blocks_error;
         }
 
         // Each active plugin's content packs not yet applied since its install:

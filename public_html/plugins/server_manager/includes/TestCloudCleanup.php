@@ -23,6 +23,8 @@
  * records were left. A record left on a released address names whoever the
  * provider gives that address to next (fleet_security_patching WP10).
  *
+ * @version 1.7 - only digits are an age limit: "1.5" is the shipped 24 hours, not 1
+ * @version 1.6 - an age limit that is not a number is the shipped 24 hours: "2 days" read as 2 hours
  * @version 1.5 - refuse_oversized_server(): a server made on a test account is no bigger than the size limit
  *                (server_manager_test_cloud_max_memory_mb, 1 GB), whoever asks for it
  * @version 1.4 - a live-proof test build's node (mgn_agent_test_build) holds no server: its server goes at its age
@@ -117,8 +119,7 @@ class TestCloudCleanup {
 	}
 
 	public static function max_age_hours(): int {
-		$hours = (int)trim((string)Globalvars::get_instance()->get_setting(self::MAX_AGE_SETTING));
-		return $hours > 0 ? $hours : self::DEFAULT_MAX_AGE_HOURS;
+		return LibraryFunctions::whole_number(Globalvars::get_instance()->get_setting(self::MAX_AGE_SETTING), self::DEFAULT_MAX_AGE_HOURS, 1);
 	}
 
 	/**

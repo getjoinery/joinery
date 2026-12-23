@@ -16,6 +16,8 @@
  * generic machinery:
  *
  *  - a raise seals the whole history, bodies and attachment bytes alike;
+ *  - a raise that broke off part way is finished by the next one, under the
+ *    same key, and is refused while nobody present can open that key;
  *  - any single present member's window is enough to read the thread;
  *  - a member added later can read it; a member removed cannot, from then on;
  *  - a vault key rotation re-wraps the grants and every message still opens;
@@ -30,6 +32,9 @@
  *
  * Run: php tests/run.php db --filter=messenger_sealed
  *
+ * @version 1.8 - the sweep goes oldest first, whatever index the database reads (B591)
+ * @version 1.7 - a raise that broke off part way is finished under the key it began with: every message
+ *                and attachment opens afterwards; the mark goes on after the bytes
  * @version 1.6 - a protected chat and its files go with its last member, and not before
  * @version 1.5 - an upload nobody sent: refused while locked, deleted on discard, swept after a day
  * @version 1.4 - window store is RamStore: no APCu probe, a CLI process holds windows as the web does
@@ -52,6 +57,7 @@ require_once(PathHelper::getIncludePath('data/conversations_class.php'));
 require_once(PathHelper::getIncludePath('data/conversation_key_grants_class.php'));
 require_once(PathHelper::getIncludePath('data/messages_class.php'));
 require_once(PathHelper::getIncludePath('plugins/messenger/includes/Messenger.php'));
+require_once(PathHelper::getIncludePath('plugins/messenger/logic/messenger_action_logic.php'));
 
 if (!vault_ensure_session()) {
 	harness_skip('could not start a CLI session');
@@ -172,10 +178,28 @@ $payload = Messenger::messagesPayload(
 check($payload[0]['is_locked'] === true, 'and the thread payload says locked');
 check($payload[0]['body'] === '', 'with nothing where the words would be');
 
+// The app's own thread action, which reads rows of its own.
+require_once(PathHelper::getIncludePath('logic/conversation_thread_logic.php'));
+$app_thread = function (array $member) use ($room): array {
+	$before = $_SESSION ?? array();
+	$_SESSION['usr_user_id'] = $member['id'];
+	$_SESSION['loggedin'] = 1;
+	$_SESSION['permission'] = 0;
+	$r = conversation_thread_logic(array('conversation_id' => (int)$room->key));
+	$_SESSION = $before;
+	return $r->error !== null ? array($r->error) : array_column($r->data['messages'], 'body');
+};
+$bodies = array_values(array_filter($app_thread($alice), function ($b) { return $b !== ''; }));
+check($bodies && array_unique($bodies) === array('Protected message'), 'the app\'s thread shows the inbox\'s words for a locked message, never ciphertext',
+	json_encode($bodies));
+
 // =====================================================================
 section('any one present member is enough');
 
 open_window($bob);
+$bodies = $app_thread($bob);
+check(in_array('said before protection', $bodies, true) && in_array('and a reply before it too', $bodies, true)
+	&& strpos(json_encode($bodies), 'v1.aead') === false, 'the app\'s thread shows the words to a member who is present', json_encode($bodies));
 $read = (new Message((int)$first->key, TRUE))->get('msg_body');
 check($read === 'said before protection',
 	'a message Alice wrote opens on Bob\'s window — grants, not ownership');
@@ -836,6 +860,115 @@ check(!File::check_if_exists((int)$picture->key), 'and the group picture');
 check(File::check_if_exists((int)$shared->key), 'a file another chat also carries stays');
 check(File::check_if_exists((int)$borrowed->key), 'and one another group shows');
 check(Conversation::check_if_exists((int)$open->key), 'and a chat that was never protected stays');
+
+// =====================================================================
+section('a raise that broke off is finished by the next one, and everything opens');
+
+lock_everyone(array($alice, $bob, $carol));
+$broken = msgr_track(Conversation::create_conversation(array($alice['id'], $bob['id']), 'Broken ' . $suffix,
+	array('admin_user_id' => $alice['id'])));
+$said = array();
+$sent = array();
+foreach (array('one', 'two', 'three', 'four') as $word) {
+	$bytes = 'PLAIN-' . $word . '-' . $suffix . str_repeat('.', 500);
+	$file = File::createFromBytes($bytes, $word . '-' . $suffix . '.txt', 'text/plain', $alice['id'],
+		array('fil_access_provider' => 'messenger_conversation', 'fil_access_ref' => (int)$broken->key,
+			'fil_source' => MessengerUploads::FILE_SOURCE));
+	harness_register_model('File', (int)$file->key);
+	$message = $broken->add_message($alice['id'], 'said ' . $word, array('attachments' => array($file)));
+	$said[$word] = (int)$message->key;
+	$sent[$word] = array('id' => (int)$file->key, 'bytes' => $bytes);
+}
+$file_of = function (string $word) use ($sent): File { return new File($sent[$word]['id'], TRUE); };
+$level_of = function () use ($broken): string {
+	return (new Conversation((int)$broken->key, TRUE))->protection_level();
+};
+
+// The second message's file cannot be read, so the sweep stops there with that
+// message's words sealed and its file not.
+$blob = new FileBlob((int)$file_of('two')->get('fil_fbb_file_blob_id'), TRUE);
+$path = $blob->filesystem_path('original');
+rename($path, $path . '.away');
+harness_defer(function () use ($path) { if (is_file($path . '.away')) { @unlink($path . '.away'); } });
+// Read as on a big table: through the one index of a conversation's messages, which has the newest first. A minute lies
+// between two of them, as four said in one second have no newest.
+$db->exec('UPDATE msg_messages SET msg_sent_time = msg_sent_time - make_interval(mins => ' . $said['four'] . ' - msg_message_id::int)
+	WHERE msg_message_id IN (' . implode(', ', $said) . ')');
+$db->exec('SET enable_seqscan = off');
+$db->exec('SET enable_bitmapscan = off');
+$stopped = '';
+try { $broken->raise(ProtectionLevel::PRIVATE_, $alice['id']); }
+catch (ConversationSealingException $e) { $stopped = $e->getMessage(); }
+$db->exec('RESET enable_seqscan');
+$db->exec('RESET enable_bitmapscan');
+check($stopped !== '', 'the first raise stops at a file it cannot read', $stopped);
+check($level_of() === ProtectionLevel::STANDARD, 'and the conversation still reads as Standard');
+check(raw_body($said['one'])['msg_content_sealed'] === true && raw_body($said['two'])['msg_content_sealed'] === true
+	&& raw_body($said['three'])['msg_content_sealed'] !== true, 'with the history sealed as far as that message and no further');
+rename($path . '.away', $path);
+
+// A rewrite that fails leaves the file unmarked: a file marked Private always
+// holds a container.
+$unwritable = new class($sent['two']['id'], TRUE) extends File {
+	function replace_bytes($new_bytes) { return false; }
+};
+$refused = false;
+try { ConversationSealing::sealAttachment($unwritable, random_bytes(32)); }
+catch (ConversationSealingException $e) { $refused = true; }
+check($refused && !$file_of('two')->is_sealed() && $file_of('two')->read_bytes() === $sent['two']['bytes'],
+	'a file whose bytes could not be rewritten is not marked Private');
+
+// The two states a stop between the bytes and the mark leaves behind.
+$marked_only = $file_of('three');
+$marked_only->set('fil_protection_level', ProtectionLevel::PRIVATE_);
+$marked_only->set('fil_plain_size_bytes', strlen($sent['three']['bytes']));
+$marked_only->save();
+open_window($alice);
+$file_of('four')->replace_bytes(SealedFileContainer::sealBytes($sent['four']['bytes'], $broken->conversation_key()));
+lock_everyone(array($alice, $bob));
+
+$grants_of = function () use ($db, $broken): array {
+	return $db->query('SELECT ckg_usr_user_id, ckg_wrapped_key FROM ckg_conversation_key_grants
+		WHERE ckg_cnv_conversation_id = ' . (int)$broken->key . ' ORDER BY 1')->fetchAll(PDO::FETCH_KEY_PAIR);
+};
+$grants_before = $grants_of();
+$locked = false;
+$again = new Conversation((int)$broken->key, TRUE);
+try { $again->raise(ProtectionLevel::PRIVATE_, $alice['id']); }
+catch (VaultLockedException $e) { $locked = true; }
+check($locked, 'with the vault locked the second raise says so, as nobody can open the key the first one made');
+check($level_of() === ProtectionLevel::STANDARD && raw_body($said['three'])['msg_content_sealed'] !== true,
+	'and it changes nothing');
+
+open_window($alice);
+$answer = messenger_action_protection(new Conversation((int)$broken->key, TRUE), $alice['id'],
+	array('protection_level' => ProtectionLevel::PRIVATE_));
+check($answer->error === null && $level_of() === ProtectionLevel::PRIVATE_, 'unlocked, the raise is finished',
+	(string)$answer->error);
+check($grants_of() === $grants_before && count($grants_before) === 2, 'under the key the first one handed out');
+
+foreach (array('Alice' => $alice, 'Bob' => $bob) as $who => $member) {
+	lock_everyone(array($alice, $bob));
+	open_window($member);
+	foreach ($said as $word => $id) {
+		$body = null;
+		try { $body = (new Message($id, TRUE))->get('msg_body'); } catch (Throwable $e) { $body = get_class($e); }
+		check($body === 'said ' . $word, $who . ' reads message ' . $word, (string)$body);
+	}
+}
+$dek = $again->conversation_key();
+foreach ($sent as $word => $was) {
+	$file = $file_of($word);
+	$opened = null;
+	try { $opened = SealedFileContainer::openBytes((string)$file->read_bytes(), $dek); }
+	catch (Throwable $e) { $opened = get_class($e); }
+	check($opened === $was['bytes'], 'the file of message ' . $word . ' opens to the bytes that were sent', substr((string)$opened, 0, 40));
+	check($file->is_sealed() && (int)$file->get('fil_plain_size_bytes') === strlen($was['bytes']),
+		'and is marked Private with its real size');
+	foreach (new MultiMessageAttachment(array('message_id' => $said[$word])) as $row) {
+		check(Messenger::isTrue($row->get('msa_is_sealed')), 'and listed as sealed');
+	}
+}
 
 lock_everyone(array($alice, $bob, $carol));
 harness_finish();

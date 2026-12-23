@@ -59,6 +59,12 @@
             "default": "",
             "managed": true,
             "helptext": "The last change KeepMailAppsReachable made without the admin (a relay that is gone), as time|text. Shown on the Mail apps admin page until dismissed."
+        },
+        {
+            "name": "mail_apps_put_back",
+            "default": "",
+            "managed": true,
+            "helptext": "The name mail programs connected to when the compatibility check switched this plugin off with mail apps on. Once the plugin is on again KeepMailAppsReachable turns mail apps on again and empties it. A person switching the plugin or mail apps off empties it too."
         }
     ],
     "adminMenu": [

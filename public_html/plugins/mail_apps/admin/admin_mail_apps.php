@@ -10,6 +10,7 @@
  * request — a round trip with a throwaway app password (sign in, open INBOX,
  * sign out, revoke).
  *
+ * @version 1.8.0 - says when mail apps are to be turned on again after the compatibility check, with Leave them off
  * @version 1.7.0 - the switch is MailAppGateway::startChain(): the change runs in a background worker and this page
  *                  shows the step it is on; settle() holds what the page says to what the host does
  * @version 1.6.1 - status rows are text, or Markup built with format() and join()
@@ -219,6 +220,11 @@ if ($route_state !== null && $route_state['state'] === 'offer') {
 } elseif ($route_state !== null && $route_state['state'] === 'gone') {
 	echo '<p><strong>The relay programs connect through is gone.</strong> Within the hour mail apps are turned on by '
 		. 'the way that works now, or off when nothing can carry them, and this page will say which.</p>';
+}
+if (!$enabled && ($chain === null || $chain['state'] !== 'running') && MailAppGateway::toPutBack() !== null) {
+	echo '<p><strong>Mail apps are being turned on again.</strong> They were on when this site switched the plugin off for a while. '
+		. 'It tries now and once an hour. '
+		. AdminPage::action_button('Leave them off', $self, array('hidden' => array('action' => 'disallow'))) . '</p>';
 }
 if ($why_not !== null && !$enabled) {
 	echo '<p><strong>Not available here yet:</strong> ' . $esc($why_not) . '</p>';

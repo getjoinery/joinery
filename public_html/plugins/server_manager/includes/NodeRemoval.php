@@ -43,6 +43,7 @@
  * retry kept for a server never made (cvp_kept_address_ids) are let go of,
  * since nothing will take them.
  *
+ * @version 1.12 - a machine left running with no record of its account is said as that, though we hold accounts of that kind
  * @version 1.11 - removal_texts(): what the page asks before a removal is written here, and no sentence names
  *                "Not recorded" as a place (at_account)
  * @version 1.10 - a removed node whose machine's account is on no record says so, not "keeps running at Not recorded"
@@ -139,7 +140,7 @@ class NodeRemoval {
 		$message = 'Remove this ' . $what . ' permanently? Every record of it goes: its jobs and history, its incidents, its provisioning record and its backup storage records. This cannot be undone.';
 		if ($kind === self::MACHINE_NONE && CloudAccounts::is_ours($node)) {
 			$message .= ' ' . $node->agent_moved_away_text()
-				. self::left_running_text(self::account_token($node) !== '', self::account_label($node));
+				. self::left_running_text(self::account_token($node) !== '', self::account_label($node), HeldCloudAccounts::node_account($node) !== null);
 		} elseif ($kind === self::MACHINE_NONE) {
 			$message .= ' It is hosted at ' . CloudAccounts::hosted_at_label(CloudAccounts::hosted_at($node)) . ': the ' . $what
 				. ' keeps running there and is no longer managed from here.';
@@ -190,8 +191,16 @@ class NodeRemoval {
 		return $account_token !== '' ? self::MACHINE_PROVIDER : self::MACHINE_ATTEST;
 	}
 
-	/** What a removed node's machine still does, by its account: held here, named but not held, or on no record. */
-	public static function left_running_text(bool $held, string $account): string {
+	/**
+	 * What a removed node's machine still does, by its account: held here,
+	 * named but not held, or on no record ($named false: a machine joined by
+	 * hand, known at most to be in one of our accounts).
+	 */
+	public static function left_running_text(bool $held, string $account, bool $named = true): string {
+		if (!$held && !$named && $account !== CloudAccounts::NOT_RECORDED) {
+			return ' Its machine keeps running at ' . $account . ' and is no longer managed from here. No record here ties it'
+				. ' to a stored account, so nothing here can delete it: it is billed until you delete it at the provider.';
+		}
 		if (!$held && $account === CloudAccounts::NOT_RECORDED) {
 			return ' Its machine keeps running and is no longer managed from here. No record here says which account it is in,'
 				. ' so nothing here lists the machine any more: it is billed until deleted at its provider.';
@@ -579,7 +588,7 @@ class NodeRemoval {
 				. ($held || self::account_label($node) === CloudAccounts::NOT_RECORDED ? '' : ' (account not held here)') . '; '
 				. ($instance !== '' ? 'instance ' . $instance : 'address ' . trim((string)$node->get('mgn_host')))
 				. '; its agent left on ' . $moved['time'] . ($moved['to'] !== '' ? ' for ' . $moved['to'] : ', naming no management node'));
-			$left_note = $left . self::left_running_text($held, self::account_label($node));
+			$left_note = $left . self::left_running_text($held, self::account_label($node), HeldCloudAccounts::node_account($node) !== null);
 		}
 		$released = $node->remove_permanently();
 		if ($left_note !== '') {

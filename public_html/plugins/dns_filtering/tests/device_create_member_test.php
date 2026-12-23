@@ -10,7 +10,8 @@
  * as a web POST under the model write-path check (spec declared_permissions
  * 3.2). A device is personal: a member may write only one that is theirs, so
  * the row must carry its owner at its first save. It once saved an empty row
- * first, which every member's add was refused at.
+ * first, which every member's add was refused at. A rename that sends the name
+ * alone, as the app does, leaves the device's other choices alone.
  *
  * Run: php tests/run.php --filter=dns_device_create_member
  *
@@ -86,5 +87,19 @@ check(!empty($rows[0]['sdd_resolver_uid']) && strpos((string)($rows[0]['sdd_devi
 $orphans = (int)$db->query("SELECT COUNT(*) FROM sdd_devices WHERE sdd_usr_user_id IS NULL AND sdd_create_time > now() - interval '5 minutes'")->fetchColumn();
 check($orphans === 0, 'and no ownerless device was saved', (string)$orphans);
 $_POST = array();
+
+section('renaming a device alone leaves the rest as it was');
+$device = new SdDevice((int)$db->query('SELECT MAX(sdd_device_id) FROM sdd_devices WHERE sdd_usr_user_id = ' . (int)$member->key)->fetchColumn(), TRUE);
+$_POST = array('device_id' => (int)$device->key, 'device_name' => 'Tablet');
+$error = null;
+try {
+	device_edit_logic($_POST);
+} catch (Throwable $e) {
+	$error = get_class($e) . ': ' . $e->getMessage();
+}
+$device->load();
+check($error === null && strpos((string)$device->get('sdd_device_name'), 'Tablet') !== false, 'the rename is saved', (string)$error);
+check($device->get('sdd_timezone') === 'America/New_York', 'its time zone stays', var_export($device->get('sdd_timezone'), true));
+check((int)$device->get('sdd_allow_device_edits') === 1, 'and so does the choice of when it may be edited', var_export($device->get('sdd_allow_device_edits'), true));
 
 harness_finish();

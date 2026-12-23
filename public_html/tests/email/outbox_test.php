@@ -234,7 +234,7 @@ try {
 			now() - interval '20 minutes') RETURNING equ_queued_email_id");
 		$q->execute(array($subject, $body ? '<p>b</p>' : null));
 		$id = (int)$q->fetchColumn();
-		QueuedEmail::$written_ids[$id] = true;
+		QueuedEmail::note_written((int)$id);
 		return $id;
 	};
 	$with = $stale('Stale with ' . $run, true);
@@ -562,7 +562,7 @@ try {
 			VALUES ('s@example.com', 's', 't@example.com', 't', ?, ?, 0, now() - interval '400 days', ?, ?, ?) RETURNING equ_queued_email_id");
 		$q->execute(array($subject, $status, $about ? $about::$tablename : null, $about ? (int)$about->key : null, $key));
 		$id = (int)$q->fetchColumn();
-		QueuedEmail::$written_ids[$id] = true;
+		QueuedEmail::note_written((int)$id);
 		return $id;
 	};
 	$gone_user = make_user('OutboxGone');

@@ -41,6 +41,7 @@
  * data object itself, so a node cannot hand the plane a payload the plane will
  * store verbatim and later parse as its own.
  *
+ * @version 1.74 - forgetAgent()'s own note says what a disconnect means: no job runs until the agent pairs again
  * @version 1.73 - the claim takes the release the node's site runs (site_release, agent 1.156.0) and keeps it as the
  *   node's version: a site does not say it in public
  * @version 1.72 - isThisMachine() reads IpAddress::ofThisMachine(), which answers inside PHP's fence
@@ -2931,12 +2932,6 @@ class AgentChannelEndpoint {
 	}
 
 	/**
-	 * Forget a node's agent: the pairing ends and the node's work routes over
-	 * the API and SSH again. The one place both endings converge — the
-	 * plane-side Disconnect action and the node-initiated leave do exactly
-	 * this, so they cannot drift apart.
-	 */
-	/**
 	 * Is a job this node holds still wanted? Answered for the node's own jobs
 	 * only. withdrawn is true when the job was cancelled or removed here (a site copy's
 	 * Discard cancels the step it was waiting on); the node then stops waiting
@@ -2995,6 +2990,12 @@ class AgentChannelEndpoint {
 		return array($canonical, base64_encode($sig));
 	}
 
+	/**
+	 * Forget a node's agent: the pairing ends, and no job runs on the node
+	 * until it pairs again. The one place both endings converge — the
+	 * plane-side Disconnect action and the node-initiated leave do exactly
+	 * this, so they cannot drift apart.
+	 */
 	public static function forgetAgent($node) {
 		$node->set('mgn_agent_public_key', null);
 		$node->set('mgn_agent_kem_public_key', null);

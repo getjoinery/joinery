@@ -4,6 +4,7 @@
  * Server Manager Dashboard
  * URL: /admin/server_manager
  *
+ * @version 1.76 - the row chooser of an asking data root has the look of the form fields
  * @version 1.75 - a finished test site is listed on the board, so it can still be discarded: finished sites were listed
  *                 only while their install password was held, and with no password kept none was
  * @version 1.74 - the kept root password's Reveal, Retire and Retire all are gone, with the install password line of a provision (specs/remove_emergency_root_access.md)
@@ -957,7 +958,7 @@ $show_account_tabs = $account === CloudAccounts::TEST || $tab_nodes[CloudAccount
 							<input type="hidden" name="action" value="escrow_approve">
 							<input type="hidden" name="dre_data_root_escrow_id" value="<?php echo (int)$pe->key; ?>">
 							<?php echo SmAdminCsrf::field(); ?>
-							<select name="mgn_managed_node_id" class="form-select form-select-sm d-inline-block w-auto" title="Which of this management node's rows it is, so its unlock and its locked incident show there">
+							<select name="mgn_managed_node_id" class="form-control form-control-sm svm-select-inline" title="Which of this management node's rows it is, so its unlock and its locked incident show there">
 								<option value="0">Not one of this management node's rows</option>
 								<?php foreach ($escrow_node_choices as $eid => $ename): ?>
 									<option value="<?php echo $eid; ?>"<?php echo (int)$pe->get('dre_mgn_managed_node_id') === $eid ? ' selected' : ''; ?>>It is <?php echo htmlspecialchars($ename); ?></option>

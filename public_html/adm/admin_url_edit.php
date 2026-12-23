@@ -35,16 +35,15 @@
 		}
 		$url->set('url_incoming', strtolower($url_incoming));
 
-		$url_redirect_url = $_POST['url_redirect_url'];
-		if($url_redirect_url[0] != '/' && !stristr($url_redirect_url, 'http')){
-			$url_redirect_url = '/'.$url_redirect_url;
-		}
-		$url->set('url_redirect_url', strtolower($url_redirect_url));		
+		$url->set('url_redirect_url', Url::clean_destination($_POST['url_redirect_url']));
 
 		$editable_fields = array('url_redirect_file', 'url_type');
 
 		foreach($editable_fields as $field) {
-			$url->set($field, $_POST[$field]);
+			// A field the form did not send keeps what it holds.
+			if(array_key_exists($field, $_POST)){
+				$url->set($field, $_POST[$field]);
+			}
 		}
 
 		$url->prepare();

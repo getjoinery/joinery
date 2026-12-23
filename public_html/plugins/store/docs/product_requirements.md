@@ -2,14 +2,14 @@
 
 Product Requirements are fields collected from a buyer on the product page, before or during checkout. They are the correct tool when a product needs information from the purchaser — never write custom form fields or cart scripts for this.
 
-See also: [Questions & Surveys](questions_surveys.md) — the underlying question system that `QuestionRequirement` and `SurveyRequirement` wrap.
+See also: [Questions & Surveys](../../../docs/questions_surveys.md) — the underlying question system that `QuestionRequirement` and `SurveyRequirement` wrap.
 
 ## How it works
 
 1. An admin attaches one or more requirement instances to a product via the product edit page.
 2. On the public product page, `$product->get_product_requirements()` returns the ordered list of requirements. Each requirement renders its fields via `render_fields($formwriter, $product)`.
 3. On form submission, `$product->validate_form($form_data, $session)` calls `validate()` then `process()` on each requirement in order.
-4. After successful payment, `cart_charge_logic.php` calls `post_purchase()` on each requirement **attached to the product as a `pri_` row** (e.g. to save survey answers, subscribe to a newsletter). Requirements injected at read time — the auto-added event survey, and anything a fulfillment provider contributes through `extraRequirements()` — render and validate normally but never receive `post_purchase()`. A requirement whose real work happens after payment has to be attached, not injected.
+4. After successful payment, `cart_charge_logic.php` calls `post_purchase()` on each requirement **attached to the product as a `pri_` row** (e.g. to subscribe the buyer to a newsletter). Requirements injected at read time — the auto-added event survey, and anything a fulfillment provider contributes through `extraRequirements()` — render and validate normally but never receive `post_purchase()`. A requirement whose real work happens after payment has to be attached, not injected.
 
 ## Built-in requirement types
 
@@ -23,13 +23,13 @@ See also: [Questions & Surveys](questions_surveys.md) — the underlying questio
 | `UserPriceRequirement` | User Chooses Price | An amount the buyer types, which prices the line (and adds the optional donation product) |
 | `NewsletterSignupRequirement` | Newsletter Signup | Optional email opt-in checkbox; declared by the email_lists plugin, known while it is active |
 | `QuestionRequirement` | Question | Any single `Question` (all types supported) |
-| `SurveyRequirement` | Survey | All questions in a `Survey`, saves `SurveyAnswer` records on purchase |
+| `SurveyRequirement` | Survey | All questions in the `Survey` of an event that asks it before purchase. Contributed by the event, never attached as a `pri_` row — see [Event surveys](#event-surveys) |
 | `ManagedSiteRequirement` | Managed site | One hidden answer: the id of the site the buyer configured on Server Manager's configure page before paying. Renders no fields; refuses anything but the signed-in buyer's own frozen draft; adds the one-year domain line from the quote frozen on that draft. Contributed by the `customer_cloud` fulfillment provider, never attached as a `pri_` row — see [Server Manager](../../server_manager/docs/overview.md#the-buyer-configures-first-then-pays-payment-activates) |
 | `JoineryServiceRequirement` | Site | One hidden answer: the id of one of the buyer's connected self-hosted site's service rows, posted by the Buy button on Server Manager's Connected sites page. Renders no fields; refuses anything but a live row of the signed-in buyer's whose key is still active. Contributed by the `joinery_services` fulfillment provider, never attached as a `pri_` row — see [Server Manager](../../server_manager/docs/overview.md#joinery-run-services-for-self-hosted-sites) |
 
 ## Admin UI
 
-Requirements are managed on the product edit page at `/admin/admin_product_edit?pro_product_id={id}`. The requirements section lets you add, order, and remove requirement instances for that product.
+Requirements are managed on the product edit page at `/plugins/store/admin/admin_product_edit?pro_product_id={id}`. The requirements section lets you add, order, and remove requirement instances for that product.
 
 ## Attaching requirements programmatically
 
@@ -39,12 +39,12 @@ Use `$product->save_requirement_instances($requirements)` — it diffs against e
 $product->save_requirement_instances([
     ['class_name' => 'FullNameRequirement', 'config' => []],
     ['class_name' => 'QuestionRequirement',  'config' => ['question_id' => 42]],
-    ['class_name' => 'SurveyRequirement',    'config' => ['survey_id' => 7]],
 ]);
 ```
 
 For `QuestionRequirement`, `config` must contain `question_id`.
-For `SurveyRequirement`, `config` must contain `survey_id` (and optionally `event_id` to mark the event registrant's survey as completed on purchase).
+
+A survey cannot be attached to a product. `SurveyRequirement` is not in the registry, so the product edit page does not offer it, and a `pri_` row naming it is logged as unknown and asks nothing. To ask a survey's questions of a product's buyer, attach each question.
 
 ## Reading existing requirements
 
@@ -52,13 +52,15 @@ For `SurveyRequirement`, `config` must contain `survey_id` (and optionally `even
 // Returns ordered AbstractProductRequirement[] for a product
 $requirements = AbstractProductRequirement::getProductRequirements($product_id);
 
-// Or via the Product model (also auto-adds event pre-purchase surveys):
+// Or via the Product model (also adds what its fulfillment provider contributes, such as an event's survey):
 $requirements = $product->get_product_requirements();
 ```
 
-## Auto-injected survey requirements
+## Event surveys
 
-If a product is linked to an event (`pro_evt_event_id`) and that event has `evt_survey_display = 'required_before_purchase'`, a `SurveyRequirement` is automatically appended to the requirement list — no `ProductRequirementInstance` record needed. This is handled inside `Product::get_product_requirements()`.
+A survey reaches a product through its event. When the product's fulfillment is an event registration and that event has a survey with `evt_survey_display = 'required_before_purchase'`, `EventRegistrationFulfillment::extraRequirements()` adds a `SurveyRequirement` to the list `Product::get_product_requirements()` returns. There is no `ProductRequirementInstance` row for it.
+
+The buyer's answers are kept on the order line as labelled answers (`survey_q_{question_id}`), shown on the cart and on the admin's order page. No `SurveyAnswer` is saved for them, since a requirement added this way gets no `post_purchase()`.
 
 ## Writing a custom requirement (plugin use)
 
@@ -125,6 +127,11 @@ saved on the order item as a labelled answer: the buyer sees it on the cart and
 the admin sees it on the order page. Add `'internal' => true` to an answer that
 is bookkeeping (a row id the fulfilment provider reads back, a freeze time):
 it is still saved and shown on the admin's order page, and the cart skips it.
+
+`answer` is the readable one. A requirement whose fields cannot be filled in
+again from it (a choice, ticked boxes) puts what was posted beside it as
+`'raw' => $posted`, and reads it back in `render_fields()` when the buyer edits
+the cart line; no page or order shows `raw`. `QuestionRequirement` does this.
 
 #### The scope of `extra_cart_lines()`
 

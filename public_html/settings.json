@@ -128,7 +128,8 @@
       "group": "backups",
       "label": "Days before a fresh full backup",
       "type": "text",
-      "helptext": "How long one chain runs before the next backup starts a new one with a full. Shorter chains cost more storage and restore faster; longer chains cost less and mean more archives to apply. Only applies to incremental backups."
+      "validation": {"pattern": "/^[0-9]+$/", "messages": {"pattern": "Enter a whole number of days, 0 for no fresh full by age, or leave it blank for 7."}},
+      "helptext": "How long one chain runs before the next backup starts a new one with a full. Blank means 7 days; 0 means age alone never starts one. Shorter chains cost more storage and restore faster; longer chains cost less and mean more archives to apply. Only applies to incremental backups."
     },
     {
       "name": "backup_verify_every_days",
@@ -136,7 +137,8 @@
       "group": "backups",
       "label": "Days between backup verifications (0 = never)",
       "type": "text",
-      "helptext": "How often this site's newest backup is verified restorable by opening and reading it: every archive the backup depends on is downloaded from the target, decrypted with this site's own key and read to the end, then removed. Nothing on the site is touched. Each verification downloads the whole set once, so on metered storage that is egress once per interval."
+      "validation": {"pattern": "/^[0-9]+$/", "messages": {"pattern": "Enter a whole number of days, 0 to never verify, or leave it blank for 7."}},
+      "helptext": "How often this site's newest backup is verified restorable by opening and reading it. Blank means every 7 days. Every archive the backup depends on is downloaded from the target, decrypted with this site's own key and read to the end, then removed. Nothing on the site is touched. Each verification downloads the whole set once, so on metered storage that is egress once per interval."
     },
     {
       "name": "backup_retention_days",
@@ -144,7 +146,8 @@
       "group": "backups",
       "label": "Days of backups to keep offsite",
       "type": "text",
-      "helptext": "How far back you can restore. Every backup from the last this-many days is kept in the bucket, along with the one just before them that a restore to the first of those days starts from; older ones are deleted, and only ever after a newer backup has been confirmed uploaded — a run that failed never causes an older backup to be removed."
+      "validation": {"pattern": "/^[0-9]+$/", "min": 1, "messages": {"pattern": "Enter a whole number of days, or leave it blank for 28.", "min": "Must be 1 or more."}},
+      "helptext": "How far back you can restore. Blank keeps 28 days. Every backup from the last this-many days is kept in the bucket, along with the one just before them that a restore to the first of those days starts from; older ones are deleted, and only ever after a newer backup has been confirmed uploaded — a run that failed never causes an older backup to be removed."
     },
     {
       "name": "backup_exclude",
@@ -160,7 +163,8 @@
       "group": "backups",
       "label": "Days to keep backups on this machine",
       "type": "text",
-      "helptext": "Archives and dumps stream to the bucket and are never kept on this server; this window governs the small files a run does leave behind (a chain run's metadata artifact, a standalone archive's envelope) and sweeps the auto_pre_* snapshots a restore leaves behind, which are the size of a full backup. 0 means never delete local files."
+      "validation": {"pattern": "/^[0-9]+$/", "messages": {"pattern": "Enter a whole number of days, 0 to never delete, or leave it blank for 7."}},
+      "helptext": "Archives and dumps stream to the bucket and are never kept on this server; this window governs the small files a run does leave behind (a chain run's metadata artifact, a standalone archive's envelope) and sweeps the auto_pre_* snapshots a restore leaves behind, which are the size of a full backup. 0 means never delete local files; blank keeps 7 days."
     },
     {
       "name": "backup_delete_local_after_upload",
@@ -1541,7 +1545,8 @@
       "group": "joinery_direct",
       "label": "Discard held mail after (days)",
       "type": "number",
-      "helptext": "How long a held delivery waits for an unlock that never comes before it is discarded. 0 keeps it indefinitely."
+      "validation": {"pattern": "/^[0-9]+$/", "messages": {"pattern": "Enter a whole number of days, 0 to keep it indefinitely, or leave it blank for 30."}},
+      "helptext": "How long a held delivery waits for an unlock that never comes before it is discarded. Blank means 30 days; 0 keeps it indefinitely."
     },
     {
       "name": "joinery_direct_preflight_limit",
@@ -2763,20 +2768,6 @@
       "default": "",
       "managed": true,
       "helptext": "Auto-calculated from baseDir by Globalvars. Shown read-only on the settings page; never edited directly."
-    },
-    {
-      "name": "comment_notification_emails",
-      "default": "",
-      "group": "notifications",
-      "label": "Emails to receive comment notifications (separate with comma)",
-      "type": "text"
-    },
-    {
-      "name": "single_purchase_notification_emails",
-      "default": "",
-      "group": "notifications",
-      "label": "Emails to receive one time purchase notifications (separate with comma)",
-      "type": "text"
     },
     {
       "name": "subscription_notification_emails",

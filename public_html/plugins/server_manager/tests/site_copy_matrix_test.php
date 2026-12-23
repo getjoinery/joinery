@@ -25,6 +25,7 @@
  * of a site whose agent key is not on record, and alive or dead is the
  * source's, whatever the target (on a host too).
  *
+ * @version 1.3 - its rows are named by harness_fixture_name(), so another run leaves them alone while this one lives
  * @version 1.2 - its sources sit at JobCommandBuilder::COPY_SOURCE_MIN_VERSION, the copy floor (B115)
  * @version 1.1 - a site whose agent was never heard from is not copied as a running one (B101)
  * @version 1.0
@@ -41,7 +42,7 @@ harness_defer(function () { SiteCopyMethods::$dns_host = null; });
 
 $mk_node = function (string $suffix, array $set) use ($tag) {
 	$n = new ManagedNode(NULL);
-	$n->set('mgn_name', 'HarnessTest SCM ' . $suffix);
+	$n->set('mgn_name', harness_fixture_name('SCM ' . $suffix));
 	$n->set('mgn_slug', 'harnessscm-' . $suffix . '-' . $tag);
 	$n->set('mgn_uptime_enabled', false);
 	foreach ($set as $k => $v) {
@@ -84,7 +85,7 @@ $base = array('mgn_site_url' => 'https://scm.example.org', 'mgn_agent_public_key
 $hnode = $mk_node('hostagent', array('mgn_host' => '192.0.2.150', 'mgn_agent_public_key' => base64_encode(random_bytes(32)),
 	'mgn_agent_version' => JobCommandBuilder::FORWARD_MIN_AGENT_VERSION, 'mgn_agent_primitives' => 'host_report,site_certificate_stage,site_quiet_host,hold_container'));
 $mh = new ManagedHost(NULL);
-foreach (array('mgh_slug' => 'harnessscm-h-' . $tag, 'mgh_name' => 'HarnessTest SCM host', 'mgh_host' => '192.0.2.150',
+foreach (array('mgh_slug' => 'harnessscm-h-' . $tag, 'mgh_name' => harness_fixture_name('SCM host'), 'mgh_host' => '192.0.2.150',
 		'mgh_mgn_managed_node_id' => (int)$hnode->key) as $k => $v) {
 	$mh->set($k, $v);
 }
