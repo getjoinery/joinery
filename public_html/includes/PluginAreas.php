@@ -24,6 +24,7 @@
  * so an area keeps the word it got: a plugin activated later never takes it.
  * Whether a word is free is AddressSpace::holder()'s answer alone.
  *
+ * @version 1.5 - assign() is one process at a time: two syncs at once met on one word and one of them stopped
  * @version 1.4 - rows() reads the words table without first asking whether it exists (one statement a request, not two); the question is still asked first inside an open transaction
  * @version 1.3 - pagePath(): a listed page's address for the plugin's own code, never null
  * @version 1.2 - words come from the manifest only: word, then fallback, then the internal address; no renames, retired words or Addresses page
@@ -398,13 +399,42 @@ class PluginAreas {
 	 * the word it got while its manifest still names it, so links to it stay
 	 * good; a word the manifest no longer names for that area is let go first.
 	 *
+	 * One process at a time gives out words. Two at once (an upgrade's sync and an
+	 * admin's) would both read a word as free, and the second insert would be
+	 * refused as a duplicate and end that sync. Inside a transaction the turn
+	 * lasts until it ends, because its rows are seen by nobody before that.
+	 *
 	 * @return string[] one line per area not at its word, saying why
 	 */
 	public static function assign(string $plugin): array {
-		$notes = array();
 		if (!self::tableExists()) {
-			return $notes;
+			return array();
 		}
+		$db = DbConnector::get_instance()->get_db_link();
+		$in_transaction = $db->inTransaction();
+		try {
+			$db->query('SELECT ' . ($in_transaction ? 'pg_advisory_xact_lock' : 'pg_advisory_lock') . "(hashtext('plugin_area_words'))");
+		} catch (PDOException $e) {
+			// 55P03: the wait ran out (DbConnector's lock_timeout). In a transaction
+			// nothing more can run after it, so there it ends the activation.
+			if ($in_transaction || $e->getCode() !== '55P03') {
+				throw $e;
+			}
+			return array("$plugin: its areas were not looked at, because another plugin change is still under way. Run Sync again.");
+		}
+		self::forget();   // what was read before our turn may be old
+		try {
+			return self::giveWords($plugin);
+		} finally {
+			if (!$in_transaction) {
+				$db->query("SELECT pg_advisory_unlock(hashtext('plugin_area_words'))");
+			}
+		}
+	}
+
+	/** assign(), in its turn. */
+	private static function giveWords(string $plugin): array {
+		$notes = array();
 		$declared = self::readDeclared($plugin);
 		$labels = self::rawLabels($plugin);
 		if ($declared === null || $labels === null) {

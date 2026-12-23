@@ -2,6 +2,9 @@
 # rebase_site_container.sh — move a Docker site onto a newer base image whose
 # PostgreSQL is a newer major version, carrying its database across.
 #
+# Version: 1.22 - the site's agent is held between two jobs before its writes stop or its container goes: a job it
+#                had in hand, or had just been handed, died with it and was never reported. swap refuses
+#                while it is at work, with nothing changed
 # Version: 1.21 - comments only: the roles restore never carries the postgres role (its lines are left out of
 #                roles.sql), so the rebuilt container's postgres role has no password from the start
 # Version: 1.20 - The rebuilt container signs root in as postgres by peer (specs/postgres_superuser_peer_auth.md):
@@ -658,6 +661,11 @@ if [ "$STAGE" = "swap" ]; then
     fi
     save_run_spec || die "could not keep ${SITE}'s run spec and environment in ${WORK}; nothing was changed"
 
+    # The agent starts no job from here on. Nothing has stopped yet, so a job in hand
+    # is a reason to come back later.
+    AGENT_RC=0; site_agent_hold "$SITE" 60 || AGENT_RC=$?
+    [ "$AGENT_RC" != 2 ] || die "${SITE}'s agent has a job in hand; nothing was changed. Run swap again when it has ended"
+    [ "$AGENT_RC" = 0 ] || die "whether ${SITE}'s agent is at work could not be told; nothing was changed"
     say "Stopping the site's writes (PHP-FPM, cron, the agent, Postfix)"
     stop_site_writes || die "the site's writes could not be stopped; nothing was moved. Restart it with: ${ENGINE} restart ${SITE}"
     count_rows "$DB" > "${WORK}/counts.before.tsv"
@@ -718,6 +726,8 @@ if [ "$STAGE" = "swap" ]; then
             || die "Apache refuses its configuration without ${OTHER}. Roll back with: $0 ${SITE} rollback"
         say "Disabled ${OTHER}: ${SITE}.conf serves ${SITE} now (the files are kept for rollback)"
     fi
+    # The database is about to be replaced under it, so a job that goes on is cut off.
+    site_agent_hold_or_say "$SITE" 60
     stop_site_writes || die "the rebuilt site's writes could not be stopped. Roll back with: $0 ${SITE} rollback"
 
     say "Restoring roles, then ${DB}"
@@ -768,6 +778,7 @@ if [ "$STAGE" = "rollback" ]; then
     run_spec_check_file "${WORK}/run_spec" || die "no usable kept run spec for ${SITE} in ${WORK}; nothing was changed"
     run_spec_fits_host "${WORK}/run_spec" "Lower or remove the cpus= line in that kept copy" || die "this host cannot run ${SITE}'s kept run spec as it is; nothing was changed"
     say "Removing the rebuilt container and its database volume"
+    site_agent_hold_or_say "$SITE" 60
     site_engine stop "$SITE" > /dev/null 2>&1 || true
     site_engine rm "$SITE" > /dev/null 2>&1 || true
     site_engine volume rm "${SITE}_postgres" > /dev/null 2>&1 || true

@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # migrate_site_to_code_volumes.sh — move a site's code onto named volumes.
 #
+# Version: 1.6 - the site's agent is held between two jobs before its container stops (site_agent_hold,
+#                _site_run_spec.sh), so no job it had just been handed is lost with it
 # Version: 1.5 - a site its host holds quiet is refused before anything changes (run_spec_quiet_refusal,
 #               specs/site_container_engine.md D9).
 # Version: 1.4 - On the site container engine (specs/site_container_engine.md WP3) there is nothing to
@@ -296,6 +298,7 @@ PLAN="${WORK_DIR}/${SITE}.run-plan"
 } > "$PLAN"
 say "Run plan written to ${PLAN}"
 
+site_agent_hold_or_say "$SITE" 60
 say "Stopping ${SITE}"
 docker stop "$SITE" > /dev/null
 say "Removing container (volumes are untouched)"

@@ -145,6 +145,28 @@ if ($copy3 !== null) {
 	check($err === '' && !is_link($copy3 . '/config') && $state() === $real_was, 'a link found in the copy goes, and what it leads to is untouched', $err . json_encode($state()));
 }
 
+section('A session that worked in another tree first');
+// The copy was made from a second clone of the site, and that one is gone.
+$other = $tmp . '/other/site';
+mkdir(dirname($other));
+$git($tmp, 'clone -q site other/site');
+mkdir($other . '/config');
+copy($site . '/config/Globalvars_site.php', $other . '/config/Globalvars_site.php');
+file_put_contents($other . '/public_html/only_there.php', "<?php // only there\n");
+$git($other, 'add public_html/only_there.php');
+$git($other, 'commit -qm there');
+list($there) = private_copy_tree($other, array());
+list($copy4, $err) = private_copy_build($other, $there, $tmp . '/four');
+check($err === '' && is_file($copy4 . '/public_html/only_there.php'), 'a copy is made from the other tree', $err);
+exec('rm -rf -- ' . escapeshellarg($other));
+$put('public_html/a.php', "<?php // since\n");
+$git($site, 'commit -qam since');
+list($here) = private_copy_tree($site, array());
+list($copy4, $err) = private_copy_build($site, $here, $tmp . '/four');
+check($err === '' && $copy4 !== null && !is_file($copy4 . '/public_html/only_there.php')
+	&& file_get_contents($copy4 . '/public_html/a.php') === "<?php // since\n", 'the same copy then follows this tree', (string)$err);
+check($copy4 !== null && $git($copy4, 'config remote.origin.url') === $site && $git($copy4, 'rev-parse HEAD') === $git($site, 'rev-parse HEAD'), 'its last commit and its origin too');
+
 section('Whose folder is it');
 mkdir($tmp . '/home');
 $a = private_copy_claim($tmp . '/home', 'some session');

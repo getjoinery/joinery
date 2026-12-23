@@ -340,6 +340,35 @@ check(PluginAreas::activeWord($A, 'shelf') === null && count(array_filter(Plugin
 check(count(array_filter(PluginAreas::rows(), function ($r) use ($A) { return $r['plugin'] === $A && $r['area'] === 'bad'; })) === 1,
 	'an area left out for a malformed entry keeps its word');
 
+// ── Two processes at once ───────────────────────────────────────────────────
+section('An activation and a sync at the same moment: each word is given out once');
+$words_of_B = function () use ($db, $B) {
+	$q = $db->prepare('SELECT paw_scope, paw_word, paw_area FROM paw_plugin_area_words WHERE paw_plugin = ? ORDER BY 1, 2');
+	$q->execute(array($B));
+	return json_encode($q->fetchAll(PDO::FETCH_ASSOC));
+};
+$db->prepare('DELETE FROM paw_plugin_area_words WHERE paw_plugin = ?')->execute(array($B));
+PluginAreas::forget();
+// This process is the activation: its words are written, and not yet to be seen.
+$db->beginTransaction();
+PluginAreas::assign($B);
+$given = $words_of_B();
+$code = 'require ' . var_export($root . '/includes/PathHelper.php', true) . '; DbConnector::get_instance()->set_test_mode();'
+	. ' PluginAreas::assign(' . var_export($B, true) . '); echo "ended";';
+$sync = proc_open(array(PHP_BINARY, '-r', $code), array(1 => array('pipe', 'w'), 2 => array('redirect', 1)), $pipes);
+$waits = false;
+for ($i = 0; $i < 200 && !$waits; $i++) {
+	usleep(50000);
+	$waits = (bool)$db->query('SELECT count(*) FROM pg_locks WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid))')->fetchColumn();
+}
+$db->commit();
+$said = trim((string)stream_get_contents($pipes[1]));
+proc_close($sync);
+PluginAreas::forget();
+check($waits, 'the sync waits for the activation');
+check($said === 'ended', 'and then ends well', substr($said, 0, 400));
+check($given !== '[]' && $words_of_B() === $given, 'the words are the ones the activation gave out', $given . ' then ' . $words_of_B());
+
 // ── Deactivate, uninstall ───────────────────────────────────────────────────
 section('Deactivation keeps the words; uninstall deletes them');
 $manager->deactivate($B);

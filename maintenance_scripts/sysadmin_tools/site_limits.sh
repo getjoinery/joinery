@@ -4,6 +4,8 @@
 # rebuilding it: its memory, its CPU ceiling and its disk allowance, and say
 # what is now in force, as ONE JSON object on stdout.
 #
+# Version: 1.3 - the site's agent is held between two jobs before the restart a memory change makes
+#                (site_agent_hold, _site_run_spec.sh), so no job it had just been handed is lost with it
 # Version: 1.2 - the engine is the one this host's sites run on (_site_engine.sh, through the run
 #                spec helper): Docker, or the site container engine (specs/site_container_engine.md
 #                WP3), whose update takes the same memory and CPU figures.
@@ -30,7 +32,9 @@
 #     memory limit at all. none for either is refused here; install.sh site
 #     --memory=none or --cpus=none rebuilds the container without it.
 #   - The container is restarted when its memory changed: PostgreSQL and
-#     PHP-FPM size themselves from it when they start.
+#     PHP-FPM size themselves from it when they start. Its agent is held
+#     between two jobs first; one still at work after 30 seconds is cut off,
+#     which stderr says.
 #   - The disk allowance changes on the disk pool (docker_disk_pool.sh allow;
 #     release for none) and in the run spec. A site given its first
 #     allowance here has its writable layer capped from its next rebuild.
@@ -116,6 +120,7 @@ fi
 
 # PostgreSQL and PHP-FPM size themselves from the memory limit as they start.
 if [[ "$DONE" == true && "$MEM" != "$OLD_MEM" ]]; then
+    site_agent_hold_or_say "$NAME" 30 >&2   # stdout is the one JSON object
     if run "$ENGINE" restart "$NAME" >/dev/null 2>&1; then RESTARTED=true; else DONE=false; REASON="restart_failed"; fi
 fi
 

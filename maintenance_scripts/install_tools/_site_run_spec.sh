@@ -3,6 +3,8 @@
 # _site_run_spec.sh - how a site's container is run, recorded once on its
 # Docker host (specs/multi_tenant_docker_hosts.md WP0).
 #
+# Version: 1.22 - site_agent_hold, site_agent_hold_or_say, site_agent_release: a site's agent starts no job while its container is
+#                about to be stopped
 # Version: 1.21 - run_spec_save_env keeps nothing a first boot read (every JOINERY_ name, UPGRADE_SERVER, the
 #                 clone names): a rebuilt container no longer inherits the admin password and the mail,
 #                 backup and DNS keys its first container was started with.
@@ -1108,4 +1110,78 @@ run_spec_code_manifest() {  # SITE
                 && [ -f "$d/RELEASE_MANIFEST.sig" ] && [ ! -L "$d/RELEASE_MANIFEST.sig" ] || continue
             (cd "$r" && sha256sum -c --status "$d/RELEASE_MANIFEST") 2> /dev/null && { printf "%s\n" "$d"; exit 0; }
         done' _ "$1" 2> /dev/null
+}
+
+# --- the agent in a site's container --------------------------------------------
+# Stopping a container ends its agent, and with it a job it runs or has just been
+# handed: never finished, never reported, and failed as lost by its management
+# node. The agent holds /etc/joinery-agent/job.lock from before it asks for a job
+# until the outcome is posted (its joblock.go; install_agent.sh takes the same
+# file). So whoever stops a container takes that lock in it first, and leaves it
+# to a process that goes with the container, or after SITE_AGENT_HOLD_SECONDS if
+# the container was never stopped.
+SITE_AGENT_HOLD_SECONDS=900
+# Ends a hold ($1: how long it was to last). The pid is of this container start or
+# of an earlier one, so it is ended only while it is that sleep.
+SITE_AGENT_RELEASE_SCRIPT='
+end_hold() {
+    local pid
+    pid="$(tr -dc 0-9 < /run/joinery/agent-hold.pid)"
+    [ -n "$pid" ] && [ "$(tr "\0" " " < "/proc/$pid/cmdline")" = "sleep $1 " ] && kill "$pid"
+    rm -f /run/joinery/agent-hold.pid
+} 2> /dev/null
+end_hold "$1"
+'
+# Runs in the container: $1 is how long to hold, $2 how long to wait. Exit 75: at
+# work. A hold left by a run that ended before its stop is ended first: it is not
+# the agent at work. An agent from before the lock says it by its marker alone, and
+# that is read where the lock cannot be taken too.
+SITE_AGENT_HOLD_SCRIPT="$SITE_AGENT_RELEASE_SCRIPT"'
+dir=/etc/joinery-agent
+[ -d "$dir" ] || exit 0
+until=$(( $(date +%s) + $2 ))
+locked=0
+if command -v flock > /dev/null && (umask 077; : >> "$dir/job.lock") && chmod 600 "$dir/job.lock" && exec 8>> "$dir/job.lock"; then
+    flock -w "$2" 8 || exit 75
+    locked=1
+fi
+at_work() {
+    local pid
+    pid="$(sed -n 1p "$dir/job-running" 2> /dev/null | tr -dc 0-9)"
+    [ -n "$pid" ] && [ "$(cat "/proc/$pid/comm" 2> /dev/null)" = joinery-agent ]
+}
+while at_work; do
+    [ "$(date +%s)" -lt "$until" ] || exit 75
+    sleep 1
+done
+[ "$locked" -eq 1 ] || exit 0
+(exec setsid sleep "$1") < /dev/null > /dev/null 2>&1 &
+mkdir -p /run/joinery && echo "$!" > /run/joinery/agent-hold.pid
+exit 0
+'
+
+# Keep SITE's agent from starting a job until its container ends. 0: held, or there
+# is no agent to hold. 2: it is at work, and still was after WAIT seconds. 1: the
+# container could not be asked.
+site_agent_hold() {  # SITE WAIT
+    local bin rc=0
+    bin="$(site_engine_bin)" || return 1
+    timeout "$(( $2 + 30 ))" "$bin" exec "$1" bash -c "$SITE_AGENT_HOLD_SCRIPT" joinery-agent-hold "$SITE_AGENT_HOLD_SECONDS" "$2" \
+        > /dev/null 2>&1 < /dev/null || rc=$?
+    case "$rc" in 0) return 0 ;; 75) return 2 ;; *) return 1 ;; esac
+}
+
+# The same for a stop that goes ahead whatever the agent is doing. Never fails.
+site_agent_hold_or_say() {  # SITE WAIT
+    local rc=0
+    site_agent_hold "$1" "$2" || rc=$?
+    [ "$rc" -ne 2 ] || echo "NOTE: ${1}'s agent has a job in hand; it is cut off, and its management node shows it as lost"
+    return 0
+}
+
+# The container was not stopped after all: its agent goes on. Never fails.
+site_agent_release() {  # SITE
+    local bin
+    bin="$(site_engine_bin)" || return 0
+    timeout 30 "$bin" exec "$1" bash -c "$SITE_AGENT_RELEASE_SCRIPT" joinery-agent-release "$SITE_AGENT_HOLD_SECONDS" > /dev/null 2>&1 < /dev/null || true
 }

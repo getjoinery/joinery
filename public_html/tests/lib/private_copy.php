@@ -30,6 +30,7 @@
  * git, so only the first run of a session pays for making one. One unused for
  * PRIVATE_COPY_TTL_S is removed.
  *
+ * @version 1.2 - a kept copy follows the tree it is asked for, not the one that first made it
  * @version 1.1 - a suite that asks for a page is answered by the copy's own server (private_web.php)
  * @version 1.0
  */
@@ -260,6 +261,9 @@ function private_copy_build($site_root, $tree, $dir) {
 		if (!is_dir($copy . '/.git')) {
 			list($rc, $out) = private_copy_git($site_root, array('clone', '--quiet', '--shared', '--no-checkout', $site_root, $copy));
 			if ($rc !== 0) return array(null, implode("\n", $out));
+		} else {
+			$err = private_copy_follow($site_root, $copy);
+			if ($err !== '') return array(null, $err);
 		}
 		// What the site has beside its code. None of it is the copy's to report as changed.
 		file_put_contents($copy . '/.git/info/exclude', "/config\n/" . implode("\n/", PRIVATE_COPY_LINKED) . "\n");
@@ -286,6 +290,25 @@ function private_copy_build($site_root, $tree, $dir) {
 	}
 	$now = gate_tree_id($copy);
 	return $now === $tree ? array($copy, '') : array(null, "the copy holds tree $now, not $tree");
+}
+
+/**
+ * A kept copy reads the commits and files of the repository it was cloned from out
+ * of that one's store (--shared). A session may since work in another tree of the
+ * site: the store is then the wrong one, short of what was committed here since, or
+ * gone with its tree. Point the copy at $site_root's. Returns '', or what went wrong.
+ */
+function private_copy_follow($site_root, $copy) {
+	list($rc, $out) = private_copy_git($site_root, array('rev-parse', '--path-format=absolute', '--git-path', 'objects'));
+	$store = trim((string)end($out));
+	if ($rc !== 0 || !is_dir($store)) return "git cannot say where $site_root keeps its commits: " . implode("\n", $out);
+	$file = $copy . '/.git/objects/info/alternates';
+	if (is_file($file) && trim((string)file_get_contents($file)) === $store) return '';
+	if (!is_dir(dirname($file))) mkdir(dirname($file), 0755, true);
+	if (file_put_contents($file, $store . "\n") === false) return "$file cannot be written";
+	list($rc, $out) = private_copy_git($copy, array('config', 'remote.origin.url', $site_root),
+		'-u ' . REPO_GUARD_ENV . ' GIT_DIR=' . escapeshellarg($copy . '/.git') . ' ');
+	return $rc === 0 ? '' : 'git config: ' . implode("\n", $out);
 }
 
 /**

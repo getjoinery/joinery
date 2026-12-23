@@ -54,6 +54,7 @@ case "$1" in
     inspect) case "${@: -1}" in sitea|nospec) echo "SITENAME=${@: -1}" ;; other) echo "SITENAME=sitea" ;; *) exit 1 ;; esac ;;
     info) echo 2 ;;
     update|restart) echo "docker $*" >> "$GATE_LOG" ;;
+    exec) echo "docker exec $2 ${6:-}" >> "$GATE_LOG"; [ ! -f "$GATE_LOG.at_work" ] || exit 75 ;;
 esac
 STUB
 chmod 755 "$T/bin/docker" "$T/tools/docker_disk_pool.sh"
@@ -74,8 +75,13 @@ chk "memory goes to docker update, swap held to it" "$(grep -c '^docker update -
 chk "the allowance goes to the disk pool" "$(grep -c '^pool allow sitea 2G$' "$T/log")" "1"
 chk "the run spec records both, and keeps the CPU ceiling" "$(key memory)|$(key cpus)|$(key disk)" "768m|0.5|2G"
 chk "the memory change restarts the site" "$(grep -c '^docker restart sitea$' "$T/log")|$(grep -c '"restarted":true' <<< "$out")" "1|1"
+chk "its agent is held between two jobs before that restart" "$(grep -E '^docker (exec|restart)' "$T/log" | tr '\n' '|')" "docker exec sitea joinery-agent-hold|docker restart sitea|"
 chk "the object says what is in force" "$(grep -o '"memory":"[^"]*","cpus":"[^"]*","disk":"[^"]*"' <<< "$out")" '"memory":"768m","cpus":"0.5","disk":"2G"'
-reset
+reset; touch "$T/log.at_work"
+out="$(run sitea 768m keep keep 2> "$T/err")"
+chk "an agent at work does not stop it: restarted, said on stderr, and stdout still one JSON object" \
+    "$(grep -c '^docker restart sitea$' "$T/log")|$(grep -c 'has a job in hand' "$T/err")|$(wc -l <<< "$out")|$(python3 -c 'import json,sys; print(json.load(sys.stdin)["restarted"])' <<< "$out")" "1|1|1|True"
+rm -f "$T/log.at_work"; reset
 out="$(run sitea keep 1.0 keep)"
 chk "a CPU change alone: docker update --cpus, no restart" "$(grep -c '^docker update --cpus=1.0 sitea$' "$T/log")|$(grep -c restart "$T/log")|$(key cpus)" "1|0|1.0"
 reset

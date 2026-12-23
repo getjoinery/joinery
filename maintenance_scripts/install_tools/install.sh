@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+#VERSION 3.80 - site on a site that is here already: its agent is held between two jobs before its container stops, so no
+#              job it had just been handed is lost with it
 #VERSION 3.79 - .htaccess is off in every folder, and the SOAP extension is not installed: nothing here uses either
 #VERSION 3.78 - PostgreSQL's settings files (pg_hba.conf, pg_ident.conf, postgresql.conf, conf.d) are read and written as the
 #              database user, who owns their folder, never by root: root wrote and chowned through a folder where that
@@ -6362,6 +6364,7 @@ do_site_docker() {
     STOPPED_FOR_PORT_CHECK=""
     if site_engine ps --format '{{.Names}}' 2>/dev/null | grep -q "^${SITENAME}$"; then
         print_info "Existing container '${SITENAME}' is running — stopping it before port check"
+        site_agent_hold_or_say "$SITENAME" 30
         site_engine stop "$SITENAME" > /dev/null 2>&1 || true
         # Until the container is removed below, any way out of this run (an
         # answered n, a refusal) starts it again: the site is left as found.

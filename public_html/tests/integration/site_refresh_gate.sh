@@ -156,6 +156,8 @@ case "$1" in
        id="$(resolve "$2")" || exit 1; echo "$id" > "$(tagf "$3")" ;;
   rmi) rm -f "$(tagf "$2")" ;;
   stop) d="$S/containers/${@: -1}"; [ -d "$d" ] && echo exited > "$d/state"
+        [ -f "$S/agent_held.${@: -1}" ] && echo held >> "$S/agent_at_stop" || echo free >> "$S/agent_at_stop"
+        rm -f "$S/agent_held.${@: -1}"
         [ -f "$S/arm_fail_all" ] && touch "$S/fail_all"
         [ -f "$JOINERY_SITE_STATE_ROOT/etc/joinery/sites/${@: -1}/replacing" ] && echo marked >> "$S/mark_at_stop" ;;
   rm) if [ "$3" = "--storage" ]; then grep -v "^$4 " "$S/external" > "$S/external.n"; mv "$S/external.n" "$S/external"; exit 0; fi
@@ -195,7 +197,13 @@ case "$1" in
              if [ -f "$S/busy_left.$2" ]; then n="$(cat "$S/busy_left.$2")"; [ "$n" -gt 0 ] && { echo $((n - 1)) > "$S/busy_left.$2"; echo "9 php utils/process_scheduled_tasks.php"; exit 0; }; fi
              [ -f "$S/busy.$2" ] && { cat "$S/busy.$2"; exit 0; }; exit 1 ;;
       php) cat "$S/declared" 2>/dev/null ;;
-      bash) cat "$S/mfdir.$2" 2>/dev/null ;;
+      bash) case "${6:-}" in
+              joinery-agent-hold) [ -f "$S/agent_rc" ] && exit "$(cat "$S/agent_rc")"; touch "$S/agent_held.$2"
+                  [ -f "$S/task_at_hold" ] && cp "$S/task_at_hold" "$S/busy.$2"
+                  [ -f "$S/hold_slow" ] && sleep 2; exit 0 ;;
+              joinery-agent-release) rm -f "$S/agent_held.$2" ;;
+              *) cat "$S/mfdir.$2" 2>/dev/null ;;
+            esac ;;
     esac ;;
   cp)
     src="${2#*:}"; [ -f "$S/fs$src" ] || exit 1; cp "$S/fs$src" "$3" ;;
@@ -292,7 +300,11 @@ echo "$BASE" > "$STUB/tags/joinery-base:${BASE_VERSION}"; echo 19 > "$STUB/pgmaj
 chk "a base whose PostgreSQL cannot open the database: refused, naming the rebase" "$(rec sa)|$(grep -m1 -c 'rebase_site_container' "$T/out")" "1|1"
 rm "$STUB/pgmajor"; echo "4242 php /var/www/html/sa/public_html/utils/upgrade.php" > "$STUB/busy.sa"
 chk "busy with an upgrade: refused as busy (2), before anything is built" "$(rec sa)|$(outcome)|$(grep -m1 -c 'upgrade.php' "$T/out")|$(grep -c '^build' "$STUB/calls")" "2|refused|1|0"
-rm "$STUB/busy.sa"; echo 2 > "$STUB/pgrep_rc"
+rm "$STUB/busy.sa"; echo 75 > "$STUB/agent_rc"; : > "$STUB/calls"
+chk "its agent has a job in hand: refused as busy (2), and the container is not stopped" "$(rec sa)|$(outcome)|$(grep -m1 -c 'its agent has a job in hand' "$T/out")|$(grep -c '^stop' "$STUB/calls")" "2|refused|1|0"
+echo 126 > "$STUB/agent_rc"
+chk "whether its agent is at work cannot be told: refused" "$(rec sa)|$(grep -m1 -c 'could not be told' "$T/out")|$(grep -c '^stop' "$STUB/calls")" "1|1|0"
+rm "$STUB/agent_rc"; echo 2 > "$STUB/pgrep_rc"
 chk "busy cannot be told (pgrep does not run): refused, never taken for idle" "$(rec sa)|$(grep -m1 -c 'could not be told' "$T/out")" "1|1"
 rm "$STUB/pgrep_rc"; printf 'php8.5-apcu|php-apcu\n--allow-unauthenticated\n' > "$STUB/declared"
 chk "a declared package that is not a package name: refused" "$(rec sa)|$(grep -m1 -c 'not a package name' "$T/out")" "1|1"
@@ -318,7 +330,9 @@ printf 'outcome=rolled_back\nbase=%s\n' "${BASE:0:12}" > "$R/var/lib/joinery/sit
 echo 'POSTGRES_PASSWORD=stale' > "$R/run/joinery/recreate.sa.env"
 echo 'POSTGRES_PASSWORD=stale' > "$R/etc/joinery/sites/sa/recreate.env"
 : > "$STUB/calls"
+rm -f "$STUB/agent_at_stop"
 chk "replaced: exit 0" "$(rec sa)|$(outcome)" "0|replaced"
+chk "the container stopped with its agent held between two jobs" "$(head -1 "$STUB/agent_at_stop")" "held"
 NEW="$(tagid joinery-sa:latest)"
 chk "the image was built before anything stopped" "$(awk '/^build/ && !b { b = NR } /^stop/ && !s { s = NR } END { print (b && s && b < s) ? "yes" : "no" }' "$STUB/calls")" "yes"
 chk "the new image carries the base's id" "$(cat "$STUB/images/$NEW/label")" "$BASE"
@@ -350,6 +364,7 @@ echo "=== recreate_site: back onto the previous image ==="
 reset
 touch "$STUB/next_build_fails"
 chk "a new container that does not come up: rolled back (3)" "$(rec sa)|$(outcome)" "3|rolled_back"
+chk "  its agent, which has asked for work since it started, held at that stop too" "$(tr '\n' ' ' < "$STUB/agent_at_stop")" "held held "
 FAILED_ID="$(tagid joinery-sa:failed)"
 chk "the site runs its previous image again" "$(cimg sa)|$(cat "$STUB/containers/sa/state")|$(tagid joinery-sa:latest)" "$OLD_A|running|$OLD_A"
 chk "the image that failed is kept as joinery-sa:failed" "$([ -f "$STUB/images/$FAILED_ID/fail" ] && echo yes)" "yes"
@@ -411,8 +426,10 @@ chk "a replacement killed part way (its mark left, the site stopped): put back o
     "$(rec sa)|$(outcome)|$(cimg sa)|$(cat "$STUB/containers/sa/state")|$(grep -c '^build' "$STUB/calls")" "0|restored|$OLD_A|running|0"
 chk "  and its mark is gone" "$(ls "$R/etc/joinery/sites/sa/")" "run_spec"
 echo "$NEWBAD" > "$STUB/containers/sa/image"; echo "$NEWBAD" > "$STUB/tags/joinery-sa:latest"; date -u > "$R/etc/joinery/sites/sa/replacing"
+rm -f "$STUB/agent_at_stop"
 chk "an interrupted replacement left running a new image that does not answer: put back too" \
     "$(rec sa)|$(outcome)|$(cimg sa)" "0|restored|$OLD_A"
+chk "  and its agent held at the stop" "$(tr '\n' ' ' < "$STUB/agent_at_stop")" "held "
 rm -rf "$STUB/containers/sa"; date -u > "$R/etc/joinery/sites/sa/replacing"
 printf 'SITENAME=sa\nDOMAIN_NAME=sa.example.com\nPOSTGRES_PASSWORD=pw-sa\n' > "$R/etc/joinery/sites/sa/recreate.env"
 chk "killed between remove and run (no container): run again from the environment file it left" \
@@ -431,6 +448,22 @@ sleep 1; kill -TERM "$RPID"; wait "$RPID" 2> /dev/null
 chk "a run stopped (TERM) in the swap keeps its mark and its environment file" \
     "$([ -f "$R/etc/joinery/sites/sa/replacing" ] && echo mark)|$([ -f "$R/etc/joinery/sites/sa/recreate.env" ] && echo env)" "mark|env"
 chk "  and the next run (waiting out the stopped run's last command) completes it onto the previous image" "$(RECREATE_LOCK_WAIT=15 rec sa)|$(outcome)|$(cimg sa)|$(ls "$R/etc/joinery/sites/sa/")" "0|restored|$OLD_A|run_spec"
+
+reset
+echo "9 php utils/process_scheduled_tasks.php" > "$STUB/task_at_hold"
+chk "a scheduled task that starts while its agent is waited for: busy (2), not cut off, and the agent goes on" \
+    "$(BUSY_WAIT_SECONDS=1 rec sa)|$(grep -m1 -c 'process_scheduled_tasks' "$T/out")|$(nothing_stopped)|$(ls "$STUB" | grep -c '^agent_held')" "2|1|0|0"
+# Stopped (TERM) once the agent is held: while a task is waited out, then in the hold itself.
+for when in "while a task is waited out" "in the hold itself"; do
+    reset; echo "9 php utils/process_scheduled_tasks.php" > "$STUB/task_at_hold"
+    [ "$when" = "in the hold itself" ] && touch "$STUB/hold_slow"
+    BUSY_WAIT_SECONDS=60 bash "$RECREATE" sa > "$T/term.out" 2>&1 &
+    RPID=$!; held=no
+    for i in $(seq 1 100); do [ -f "$STUB/agent_held.sa" ] && { held=yes; break; }; sleep 0.1; done
+    [ "$when" = "in the hold itself" ] || sleep 0.5
+    kill -TERM "$RPID"; wait "$RPID" 2> /dev/null
+    chk "a run stopped (TERM) $when lets the agent go on" "$held|$(ls "$STUB" | grep -c '^agent_held')" "yes|0"
+done
 
 echo "=== site_refresh check ==="
 reset

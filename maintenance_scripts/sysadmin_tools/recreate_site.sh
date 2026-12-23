@@ -6,6 +6,8 @@
 # environment and its signed release manifest
 # (specs/multi_tenant_host_hardening.md D9).
 #
+# Version: 1.10 - the site's agent is held between two jobs before its container stops: a job it had in hand, or
+#                had just been handed, died with the container and was never reported. At work is busy (2)
 # Version: 1.9 - a failed replacement's container output is kept in the log directory and no longer printed
 # Version: 1.8 - the run spec's volumes are checked in one engine call, each asked alone only when that fails;
 #                RECREATE_HEALTH_POLL_SECONDS, RECREATE_BUSY_POLL_SECONDS, RECREATE_KILL_GRACE_SECONDS: the
@@ -69,7 +71,8 @@
 # PostgreSQL opens the site's database; nothing busy inside (an upgrade, a
 # backup, a restore, a scheduled task: a short one is waited out for up to two
 # minutes); the image built and carrying the base's id; and, after the build,
-# still not quiet, held, busy or failing.
+# still not quiet, held, busy or failing, and its agent between two jobs, where
+# it is kept until its container ends (site_agent_hold, _site_run_spec.sh).
 #
 # Every call into the site (each runs programs the tenant can write) and the
 # build are bounded, so one site can cost the nightly run only its own slot:
@@ -100,7 +103,8 @@
 #   0  replaced           the site runs on the new image (or restored: an
 #                         interrupted replacement completed onto the previous image)
 #   1  refused / failed   nothing was stopped; the site runs as it was
-#   2  busy               an upgrade, backup or restore runs in it; nothing changed
+#   2  busy               an upgrade, backup or restore runs in it, or its agent
+#                         has a job in hand; nothing changed
 #   3  rolled_back        the new container did not come up; the site runs again
 #                         on its previous image (kept as joinery-SITE:previous;
 #                         the image that failed as joinery-SITE:failed, until
@@ -410,6 +414,10 @@ cleanup() {
         rm -f "$ENV_FILE"
         [ "${MARKED:-0}" -eq 1 ] && rm -f "$REPLACING"
     fi
+    # Its container was not stopped: its agent goes on. Last, since it asks the
+    # container, and a stopped run may have only seconds.
+    [ "${AGENT_HELD:-0}" -eq 1 ] && site_agent_release "$SITE"
+    return 0
 }
 # A rollback, or a site left down, holds the site: site_refresh replaces it
 # again only on a new base, start command or system call filter (a down one
@@ -450,6 +458,7 @@ if [ "$COMPLETE" -eq 1 ]; then
     fi
     mark || refuse "the mark ${REPLACING} could not be written"
     t_stop="$(date -u +%s.%N)"
+    site_agent_hold_or_say "$SITE" 5
     remove_container 20 || { OUTCOME="down"; REASON="the container left by the interrupted replacement could not be removed: ${SITE} is down"; echo "recreate_site: ${REASON}" >&2; hold_self down; result; exit 4; }
     site_engine tag "joinery-${SITE}:previous" "joinery-${SITE}" \
         || { OUTCOME="down"; REASON="its previous image could not be tagged to run: ${SITE} is down"; echo "recreate_site: ${REASON}" >&2; hold_self down; result; exit 4; }
@@ -624,6 +633,14 @@ run_spec_save_env "$SITE" "$ENV_FILE" || { drop_next; refuse "${SITE}'s environm
 # What may have changed while the image built: quiet or held, busy, failing.
 run_spec_quiet_refusal "$SITE" 2> /dev/null && { drop_next; refuse "${SITE} became quiet on this host while its image built"; }
 [ -e "${SITE_ETC}/held" ] && { drop_next; refuse "${SITE} was held stopped while its image built"; }
+# The site's agent starts no job from here until its container ends. Held before
+# the site is asked whether it is busy: a scheduled task that starts while an
+# agent's job is waited out is then seen, not cut off. AGENT_HELD first: a run
+# stopped in the wait lets go too.
+AGENT_HELD=1
+site_agent_hold "$SITE" 30; rc=$?
+[ "$rc" -eq 1 ] && { drop_next; refuse "whether ${SITE}'s agent is at work could not be told"; }
+[ "$rc" -eq 2 ] && { drop_next; refuse "${SITE} is busy: its agent has a job in hand" 2; }
 settle; rc=$?
 [ "$rc" -eq 1 ] && { drop_next; refuse "whether ${SITE} is busy could not be told"; }
 [ "$rc" -eq 2 ] && { drop_next; refuse "${SITE} is busy: ${BUSY:0:160}" 2; }
@@ -648,6 +665,7 @@ if ! remove_container; then
     site_engine rmi "joinery-${SITE}:next" > /dev/null 2>&1
     result; exit 1
 fi
+AGENT_HELD=0   # it ended with its container
 FAIL_WHY=""
 if ! site_engine tag "joinery-${SITE}:next" "joinery-${SITE}"; then
     # The old image is still tagged to run: never report it as the new one.
@@ -685,6 +703,8 @@ site_engine image inspect "joinery-${SITE}:next" > /dev/null 2>&1 \
     && site_engine tag "joinery-${SITE}:next" "joinery-${SITE}:failed" > /dev/null 2>&1 && drop_next
 [ "$(site_engine image inspect -f '{{.Id}}' "joinery-${SITE}" 2>/dev/null | sed 's/^sha256://')" = "$NEW_IMAGE" ] \
     && site_engine tag "joinery-${SITE}" "joinery-${SITE}:failed" > /dev/null 2>&1
+# Its agent has been asking for work since the new container started.
+site_agent_hold_or_say "$SITE" 5
 if ! remove_container 20; then
     OUTCOME="down"
     REASON="${FAIL_WHY}; and its new container could not be removed to put the previous image back: ${SITE} is down"
