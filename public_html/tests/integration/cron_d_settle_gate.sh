@@ -2,6 +2,7 @@
 # @joinery-test
 # name: cron_d_settle
 # tier: safe
+# parallel: true
 # env: any
 # needs: []
 # timeout: 90

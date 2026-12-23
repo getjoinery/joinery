@@ -2,6 +2,7 @@
 # @joinery-test
 # name: plugin_installer_request
 # tier: safe
+# parallel: true
 # env: any
 # needs: []
 # timeout: 180

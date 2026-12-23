@@ -238,7 +238,14 @@ function harness_request_handle($method, $url, array $opts = array()) {
 	// A request to this site's own web server runs code this process never
 	// loads; the result says so (harness_finish(): `web`), and the runner then
 	// treats the suite as a dev-web one for reuse and --changed.
-	if ($host === parse_url(harness_http_base_url(), PHP_URL_HOST)) $GLOBALS['HARNESS_DROVE_WEB'] = true;
+	if ($host === parse_url(harness_http_base_url(), PHP_URL_HOST)) {
+		$GLOBALS['HARNESS_DROVE_WEB'] = true;
+		// What answers is the real tree on the site's database, and this process may be
+		// neither. The runner sees `web` and runs the suite again from the real tree.
+		if ((string)getenv('JOINERY_TEST_SHARED_ROOT') !== '') { // private_copy.php
+			throw new RuntimeException("This is a private copy, and the site's web server answers from the real tree: run this suite there.");
+		}
+	}
 
 	$headers = isset($opts['headers']) ? $opts['headers'] : array();
 	// Marks the request as a test's, so an error it causes is not reported

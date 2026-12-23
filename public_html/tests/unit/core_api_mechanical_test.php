@@ -3,7 +3,7 @@
  * name: core_api_mechanical
  * tier: db
  * env: dev-only
- * needs: []
+ * needs: [site-data]
  */
 /**
  * The core-API rules that stopped being gotchas.

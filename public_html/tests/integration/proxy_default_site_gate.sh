@@ -2,6 +2,7 @@
 # @joinery-test
 # name: proxy_default_site
 # tier: safe
+# parallel: true
 # env: any
 # needs: []
 # timeout: 90
@@ -166,7 +167,9 @@ cat > "$T/bin/systemctl" <<STUB
 echo "systemctl \$*" >> "$T/calls"
 [ "\$1" = reload-or-restart ] && { [ -f "$T/logs/pid" ] && exec /usr/sbin/apache2 -k graceful -f "$T/main.conf"; exec /usr/sbin/apache2 -k start -f "$T/main.conf"; }
 if [ "\$1" = stop ] || [ "\$1" = restart ]; then
-    [ -f "$T/logs/pid" ] && { /usr/sbin/apache2 -k stop -f "$T/main.conf"; for _ in \$(seq 50); do [ -f "$T/logs/pid" ] || break; sleep 0.1; done; }
+    # Until the process has ended, as systemd waits: Apache removes its pid file
+    # first and holds its ports a moment longer, and a start in between is refused.
+    [ -f "$T/logs/pid" ] && { was="\$(cat "$T/logs/pid")"; /usr/sbin/apache2 -k stop -f "$T/main.conf"; for _ in \$(seq 200); do kill -0 "\$was" 2>/dev/null || break; sleep 0.05; done; }
     [ "\$1" = stop ] && exit 0
 fi
 if [ "\$1" = start ] || [ "\$1" = restart ]; then

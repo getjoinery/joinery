@@ -3,7 +3,7 @@
  * name: secret_replacement_list
  * tier: db
  * env: dev-only
- * needs: []
+ * needs: [site-data]
  * covers: [includes/SecretReplacementList.php, includes/SecretReconciler.php, adm/logic/admin_sealed_secrets_logic.php]
  */
 /**

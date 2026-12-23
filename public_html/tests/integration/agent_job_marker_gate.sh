@@ -2,6 +2,7 @@
 # @joinery-test
 # name: agent_job_marker
 # tier: safe
+# parallel: true
 # env: any
 # needs: []
 # timeout: 60
@@ -41,7 +42,7 @@ set -u
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 SITE="$(dirname "$ROOT")"
 INSTALLER="${SITE}/maintenance_scripts/install_tools/install_agent.sh"
-AGENT_SRC="${HOME}/joinery-agent/jobmarker.go"
+AGENT_SRC="${JOINERY_AGENT_SOURCE:-$HOME/joinery-agent}/jobmarker.go"
 
 T=$(mktemp -d)
 trap '[ -n "${FAKE_PID:-}" ] && kill "$FAKE_PID" 2>/dev/null; rm -rf "${T:?}"' EXIT

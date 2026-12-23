@@ -3471,7 +3471,7 @@ check(strpos($install_src, 'Point $DOMAIN_NAME at this server whenever you') !==
 
 // The other side of the contract, when the agent source is on this box: every
 // marker the reader matches on must be one of the strings above.
-$agent_reader = '/home/user1/joinery-agent/primitives/observe_install_report.go';
+$agent_reader = (getenv('JOINERY_AGENT_SOURCE') ?: '/home/user1/joinery-agent') . '/primitives/observe_install_report.go';
 if (class_exists('AgentDistPublisher')) {
 	$agent_reader = AgentDistPublisher::sourcePath() . '/primitives/observe_install_report.go';
 }

@@ -29,7 +29,7 @@ if (php_sapi_name() !== 'cli') { echo "This test must be run from the command li
 require_once(__DIR__ . '/../lib/harness.php');
 harness_boot();
 
-$work = sys_get_temp_dir() . '/jy_backup_download_' . getmypid();
+$work = sys_get_temp_dir() . '/backup_download_test_' . getmypid();
 @mkdir($work, 0700, true);
 harness_defer(function () use ($work) { exec('rm -rf ' . escapeshellarg($work)); });
 $dir = $work . '/download';

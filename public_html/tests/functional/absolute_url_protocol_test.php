@@ -3,7 +3,7 @@
  * name: absolute_url_protocol
  * tier: db
  * env: dev-only
- * needs: []
+ * needs: [dev-web]
  * covers: [maintenance_scripts/install_tools/host_housekeeping.sh]
  */
 /**

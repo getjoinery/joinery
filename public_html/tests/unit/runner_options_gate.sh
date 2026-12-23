@@ -5,7 +5,7 @@
 # env: any
 # needs: []
 # timeout: 90
-# covers: tests/run.php
+# covers: [tests/run.php, tests/lib/discovery.php, tests/lib/gate.php, tests/lib/coverage.php]
 #
 # tests/run.php takes a tier and a fixed set of options. An option nobody
 # declared is a typo, and a typo must be refused, not ignored: a runner that

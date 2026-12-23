@@ -28,7 +28,7 @@
  * name: email_security_scan_job
  * tier: db
  * env: dev-only
- * needs: []
+ * needs: [site-data]
  */
 
 require_once(__DIR__ . '/../lib/harness.php');

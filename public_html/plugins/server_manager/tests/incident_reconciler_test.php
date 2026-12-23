@@ -535,6 +535,7 @@ $other = new PDO('pgsql:host=localhost port=5432 dbname=' . $settings->get_setti
 $other->query('SELECT pg_advisory_lock(' . IncidentReconciler::LOCK_KEY . ')');
 $held = (int)$main->query('SELECT count(*) FROM pg_locks WHERE locktype = \'advisory\' AND granted'
 	. ' AND ((classid::bigint << 32) | objid::bigint) = ' . IncidentReconciler::LOCK_KEY
+	. ' AND database = (SELECT oid FROM pg_database WHERE datname = current_database())' // pg_locks lists every database's
 	. ' AND pid <> pg_backend_pid()')->fetchColumn() === 1;
 check($held, 'Setup: another connection holds the lock');
 $c = $pass();

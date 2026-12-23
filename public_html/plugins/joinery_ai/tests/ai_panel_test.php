@@ -3,7 +3,7 @@
  * name: ai_panel
  * tier: db
  * env: dev-only
- * needs: []
+ * needs: [site-data]
  */
 /**
  * Multi-mailbox recipe bindings + the area AI panel

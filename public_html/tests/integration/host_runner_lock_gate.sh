@@ -2,6 +2,7 @@
 # @joinery-test
 # name: host_runner_lock
 # tier: safe
+# parallel: true
 # env: any
 # needs: []
 # timeout: 120
@@ -171,12 +172,15 @@ chk "the first ran them all regardless" "$(grep -c 'core installers: running' "$
 echo "== a record the runner cannot read is reported as unknown, never guessed =="
 # Something else holds the file with garbage in it (or the holder is between
 # truncating and writing): the message says unknown rather than parsing it.
-( exec 9>>"$LOCK"; flock 9; printf 'not a pid\n' > "$LOCK"; sleep 2 ) &
+# It holds on until told to let go (or for 30 s), so a slow box changes nothing.
+rm -f "$T/let_go"
+( exec 9>>"$LOCK"; flock 9; printf 'not a pid\n' > "$LOCK"; for _ in $(seq 1 300); do [ -e "$T/let_go" ] && break; sleep 0.1; done ) &
 HOLDER=$!
-sleep 0.3
+for _ in $(seq 1 100); do [ "$(cat "$LOCK" 2>/dev/null)" = "not a pid" ] && break; sleep 0.05; done
 second=$(JOINERY_LOCK_WAIT_SECONDS=1 bash "$RUNNER" --site-root="$T" 2>&1); rc=$?
 chk "exits 0" "$rc" "0"
 chk "and says holder unknown" "$(echo "$second" | grep -c 'another run holds the lock (holder unknown) - waited 1s, leaving it to that one')" "1"
+touch "$T/let_go"
 wait "$HOLDER"
 
 echo "== a run the holder starts itself exits at once, waiting for nothing =="
@@ -379,13 +383,15 @@ echo "== a timer tick leaves a site that is upgrading alone =="
 mkdir -p "$T/uploads"
 : > "$T/uploads/.upgrade.lock"
 starts_before="$(wc -l < "$T/agent.starts" 2>/dev/null || echo 0)"
-flock "$T/uploads/.upgrade.lock" sleep 2.5 &
+rm -f "$T/let_go" "$T/held"
+flock "$T/uploads/.upgrade.lock" bash -c 'touch "$1/held"; for _ in $(seq 1 300); do [ -e "$1/let_go" ] && break; sleep 0.1; done' _ "$T" &
 holder=$!
-sleep 1
+for _ in $(seq 1 100); do [ -e "$T/held" ] && break; sleep 0.05; done
 out="$(bash "$RUNNER" --when-changed --site-root="$T" 2>&1)"; rc=$?
 chk "a --when-changed tick while upgrade.php holds the lock says so and exits 0" \
     "$rc:$(printf '%s\n' "$out" | grep -c 'is upgrading - leaving this tick to the upgrade')" "0:1"
 chk "and runs no installer" "$(wc -l < "$T/agent.starts" 2>/dev/null || echo 0)" "$starts_before"
+touch "$T/let_go"
 wait "$holder"
 out="$(bash "$RUNNER" --when-changed --site-root="$T" 2>&1)"
 chk "once the upgrade lets go, the next tick runs" "$(printf '%s\n' "$out" | grep -c 'is upgrading')" "0"

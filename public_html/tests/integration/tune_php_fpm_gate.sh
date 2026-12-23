@@ -2,6 +2,7 @@
 # @joinery-test
 # name: tune_php_fpm
 # tier: safe
+# parallel: true
 # env: any
 # needs: []
 # timeout: 60
@@ -177,15 +178,18 @@ while (!feof($s)) {
 }
 echo (strpos($out, 'DONE') !== false && $ended) ? "FINISHED" : "CUT";
 PHP
-    echo '<?php usleep(1500000); echo "DONE";' > "$T/slow.php"
+    echo '<?php touch(__DIR__ . "/started"); usleep(1500000); echo "DONE";' > "$T/slow.php"
     reload_mid_request() {   # $1 = process_control_timeout
         local d; d="$(mktemp -d)"   # a short path: a socket's is at most 108 bytes
         printf '[global]\npid = %s/fpm.pid\nerror_log = %s/err.log\nprocess_control_timeout = %s\ndaemonize = yes\n[t]\nlisten = %s/s.sock\npm = static\npm.max_children = 2\n' "$d" "$d" "$1" "$d" > "$d/fpm.conf"
         "$BIN" -y "$d/fpm.conf" -n >/dev/null 2>&1 || { echo "NOSTART"; rm -rf "${d:?}"; return; }
         for _ in $(seq 1 25); do [ -S "$d/s.sock" ] && break; sleep 0.2; done
+        rm -f "$T/started"
         php "$T/fcgi.php" "$d/s.sock" "$T/slow.php" > "$d/res" &
         local cp=$! fp
-        sleep 0.5
+        # In flight means inside the script: on a busy box the client can take
+        # longer to connect than any fixed wait.
+        for _ in $(seq 1 100); do [ -e "$T/started" ] && break; sleep 0.05; done
         kill -USR2 "$(cat "$d/fpm.pid")"     # what systemctl reload sends
         wait "$cp"
         cat "$d/res"

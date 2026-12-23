@@ -3,7 +3,7 @@
  * name: updates_page
  * tier: db
  * env: dev-only
- * needs: []
+ * needs: [site-data]
  * covers: [public_html/plugins/server_manager/includes/node_detail_tabs/updates.php]
  */
 /**

@@ -2,6 +2,7 @@
 # @joinery-test
 # name: postfix_restart_on_change
 # tier: safe
+# parallel: true
 # env: any
 # needs: []
 # timeout: 60

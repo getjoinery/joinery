@@ -2,6 +2,7 @@
 # @joinery-test
 # name: remove_site_certificate
 # tier: safe
+# parallel: true
 # env: any
 # needs: []
 # timeout: 60

@@ -2,6 +2,7 @@
 # @joinery-test
 # name: credentials_site_scheme
 # tier: safe
+# parallel: true
 # env: any
 # needs: []
 # timeout: 60

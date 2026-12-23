@@ -3,7 +3,7 @@
  * name: job_command_builder
  * tier: db
  * env: dev-only
- * needs: []
+ * needs: [site-data]
  * covers: [maintenance_scripts/sysadmin_tools/restore_database.sh]
  */
 /**

@@ -2,6 +2,7 @@
 # @joinery-test
 # name: fix_permissions_sweep_race
 # tier: safe
+# parallel: true
 # env: any
 # needs: []
 # timeout: 60

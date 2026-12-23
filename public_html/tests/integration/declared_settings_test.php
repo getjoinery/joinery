@@ -3,7 +3,7 @@
  * name: declared_settings
  * tier: db
  * env: dev-only
- * needs: []
+ * needs: [site-data]
  */
 /**
  * A setting is declared once, rendered by shared code, and validated on write

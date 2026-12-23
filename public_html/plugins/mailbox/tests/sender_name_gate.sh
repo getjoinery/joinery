@@ -2,6 +2,7 @@
 # @joinery-test
 # name: mailbox_sender_name
 # tier: safe
+# parallel: true
 # env: any
 # needs: [node]
 # timeout: 60

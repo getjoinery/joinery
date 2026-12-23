@@ -2,6 +2,7 @@
 # @joinery-test
 # name: device_handoff_vector
 # tier: safe
+# parallel: true
 # env: any
 # needs: [node]
 # timeout: 60

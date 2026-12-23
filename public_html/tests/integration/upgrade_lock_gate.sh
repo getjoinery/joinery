@@ -2,6 +2,7 @@
 # @joinery-test
 # name: upgrade_lock
 # tier: safe
+# parallel: true
 # env: any
 # needs: []
 # timeout: 60

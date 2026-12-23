@@ -2,6 +2,7 @@
 # @joinery-test
 # name: sync_engine
 # tier: safe
+# parallel: true
 # env: any
 # needs: [rust]
 # covers: [sync/**]

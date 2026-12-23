@@ -43,6 +43,8 @@
  * share nothing that is written (harness_finish() enforces the switch — a
  * test-db suite that never enters test mode fails its own run). The suites stay
  * serial INSIDE the lane; two of them concurrently would race on the copy.
+ * `parallel: true` suites run three at a time in a pool: the PHP ones before
+ * the serial batch, the shell gates beside it (tests/lib/batches.php).
  * --serial forces the fully serial order, for debugging and as the fallback.
  */
 
@@ -53,9 +55,11 @@ if (php_sapi_name() !== 'cli') {
 
 require_once(__DIR__ . '/lib/harness.php');    // parser + Globalvars, no side effects until harness_boot()
 require_once(__DIR__ . '/lib/discovery.php');  // harness_discover(), harness_rel()
-require_once(__DIR__ . '/lib/batches.php');    // harness_split_batches(): the pool, the lane, the serial batch, the suites that run alone
+require_once(__DIR__ . '/lib/launch.php');     // run_one(): start one suite in its own process, read its result
+require_once(__DIR__ . '/lib/batches.php');    // harness_split_batches(), run_batches(): the pool, the lane, the serial batch, the suites that run alone
 require_once(__DIR__ . '/lib/coverage.php');   // coverage map + --changed selection
 require_once(__DIR__ . '/lib/gate.php');       // the lock, run records, result reuse
+require_once(__DIR__ . '/lib/private_copy.php'); // --mine and --copy: a run in a folder of its own
 require_once(__DIR__ . '/lib/php_warnings.php'); // warnings the site logs during the run
 require_once(__DIR__ . '/lib/undefined_variables.php'); // undefvar_psalm_bin() for the psalm need
 
@@ -76,6 +80,8 @@ $filter = '';
 $only = '';                  // exact repo-relative path — run just this one declared test
 $tier_arg = 'safe';
 $timeout_override = null;     // --timeout= overrides every test's declared timeout
+$copy_mode = '';              // --mine or --copy: run in a private copy of the tree
+$mine_named = array();        // --mine=PATH,...: files to test beside the ones the log says are mine
 $want_fresh = false;          // --fresh: run everything selected, borrow no result
 $no_wait = false;             // --no-wait: exit 3 when the gate is held instead of waiting
 foreach ($args as $a) {
@@ -85,6 +91,12 @@ foreach ($args as $a) {
 	if (strpos($a, '--only=') === 0)    { $only = substr($a, strlen('--only=')); continue; }
 	if (strpos($a, '--timeout=') === 0) { $timeout_override = max(1, (int)substr($a, strlen('--timeout='))); continue; }
 	if ($a === '--changed') { $changed_mode = true; continue; }
+	if ($a === '--mine' || strpos($a, '--mine=') === 0) {
+		$copy_mode = $copy_mode === 'copy' ? 'both' : 'mine';
+		$mine_named = array_merge($mine_named, array_filter(array_map('trim', explode(',', substr($a, strlen('--mine=')))), 'strlen'));
+		continue;
+	}
+	if ($a === '--copy') { $copy_mode = $copy_mode === 'mine' ? 'both' : 'copy'; continue; }
 	if (strpos($a, '--changed=') === 0) { $changed_mode = true; $changed_ref = substr($a, strlen('--changed=')); continue; }
 	if ($a === '--json' || $a === '--list' || $a === '--serial' || $a === '--lane-worker') continue;
 	if ($a === '--help' || $a === '-h') { fwrite(STDOUT, runner_usage()); exit(0); }
@@ -111,6 +123,9 @@ function runner_usage(): string {
 		. "  --filter=TEXT    narrow by name or path substring\n"
 		. "  --only=PATH      run just this one declared test, by repo-relative path\n"
 		. "  --changed[=REF]  only the suites the edited files can reach (not for live or deploy)\n"
+		. "  --mine[=PATHS]   test the last commit plus the files this session changed, in a private copy,\n"
+		. "                   with the suites those files can reach (PATHS: more files, comma-separated)\n"
+		. "  --copy           run in a private copy of the whole tree as it stands now\n"
 		. "  --fresh          run every selected suite; borrow no earlier result\n"
 		. "  --no-wait        exit 3 at once if another run holds the gate or the test database\n"
 		. "  --serial         disable the test-db lane overlap\n"
@@ -182,6 +197,21 @@ $selected_tiers = $tiers_to_run[$tier_arg];
 $debug_on = (bool)Globalvars::get_instance()->get_setting('debug');
 $ROOT = dirname(__DIR__); // public_html
 
+// --mine and --copy: make the copy and go on as its runner. Returns only when
+// that could not be done.
+if ($copy_mode !== '') {
+	if ($copy_mode === 'both' || $tier_arg === 'live' || $tier_arg === 'deploy' || ($copy_mode === 'mine' && ($changed_mode || $only !== ''))) {
+		fwrite(STDERR, $copy_mode === 'both' ? "--mine and --copy conflict: a copy holds your files or all of them.\n"
+			: ($tier_arg === 'live' || $tier_arg === 'deploy' ? "--$copy_mode does not apply to the '$tier_arg' tier.\n"
+			: "--mine already chooses the suites, by the files it tests: leave out --changed and --only.\n"));
+		exit(2);
+	}
+	exit(private_copy_run($ROOT, $copy_mode, $mine_named, array_values(array_filter($args, function ($a) {
+		return $a !== '--copy' && $a !== '--mine' && strpos($a, '--mine=') !== 0;
+	})), $debug_on, $want_json));
+}
+$shared_root = private_copy_shared_root($ROOT); // the real tree's public_html when this run is in a copy
+
 // ---------------------------------------------------------------------------
 // Lane worker mode (internal — spawned by the overlapped gate, not by hand).
 // Runs the test records received as a JSON array on stdin serially, each in its
@@ -191,8 +221,6 @@ $ROOT = dirname(__DIR__); // public_html
 // `_timeout` the parent resolved.
 // ---------------------------------------------------------------------------
 const JOINERY_LANE_SENTINEL = '::JOINERY-LANE-RESULT::';
-/** How many `parallel: true` suites run at once. The box has four cores; one is the lane's. */
-const PARALLEL_WIDTH = 3;
 if (in_array('--lane-worker', $args, true)) {
 	$payload = json_decode((string)stream_get_contents(STDIN), true);
 	if (!is_array($payload)) {
@@ -378,34 +406,44 @@ if ($want_list) {
 $to_run = array();
 $skipped_env = array();   // [{path, meta, reason}]
 $skipped_needs = array(); // [{path, meta, reason}]
-foreach ($declared as $d) {
-	// --only selects one exact test by repo-relative path, ignoring tier batching
-	// (but still subject to the env gate below). Otherwise filter by tier + substring.
-	if ($only !== '') {
-		if (harness_rel($d['path'], $ROOT) !== $only) continue;
-	} else {
-		if (!in_array($d['meta']['tier'], $selected_tiers, true)) continue;
-		// Match the name or the REPO-RELATIVE path — not the absolute path, whose
-		// install-prefix segments (html, joinerytest) would match every test.
-		if ($filter !== '' && stripos($d['meta']['name'], $filter) === false
-			&& stripos(harness_rel($d['path'], $ROOT), $filter) === false) continue;
-	}
+$collect = function () use (&$declared, &$to_run, &$skipped_env, &$skipped_needs, $only, $filter, $selected_tiers, $debug_on, $ROOT, $shared_root) {
+	$to_run = $skipped_env = $skipped_needs = array();
+	$map = $shared_root !== null ? coverage_map_load($ROOT) : array();
+	foreach ($declared as $d) {
+		// --only selects one exact test by repo-relative path, ignoring tier batching
+		// (but still subject to the env gate below). Otherwise filter by tier + substring.
+		if ($only !== '') {
+			if (harness_rel($d['path'], $ROOT) !== $only) continue;
+		} else {
+			if (!in_array($d['meta']['tier'], $selected_tiers, true)) continue;
+			// Match the name or the REPO-RELATIVE path — not the absolute path, whose
+			// install-prefix segments (html, joinerytest) would match every test.
+			if ($filter !== '' && stripos($d['meta']['name'], $filter) === false
+				&& stripos(harness_rel($d['path'], $ROOT), $filter) === false) continue;
+		}
 
-	// env gate (pre-spawn): dev-only tests refuse to run when debug is off.
-	if ($d['meta']['env'] === 'dev-only' && !$debug_on) {
-		$skipped_env[] = $d + array('reason' => "dev-only, but 'debug' setting is off (production)");
-		continue;
-	}
+		// env gate (pre-spawn): dev-only tests refuse to run when debug is off.
+		if ($d['meta']['env'] === 'dev-only' && !$debug_on) {
+			$skipped_env[] = $d + array('reason' => "dev-only, but 'debug' setting is off (production)");
+			continue;
+		}
 
-	// needs gate: an unmet dependency (macmini off, node absent, missing creds)
-	// is a SKIP with a reason — not a hard failure, and not a silent pass.
-	$unmet = harness_unmet_needs($d['meta']['needs'] ?? array());
-	if ($unmet) {
-		$skipped_needs[] = $d + array('reason' => 'unmet needs: ' . implode(', ', $unmet));
-		continue;
+		// needs gate: an unmet dependency (macmini off, node absent, missing creds)
+		// is a SKIP with a reason — not a hard failure, and not a silent pass.
+		$unmet = harness_unmet_needs($d['meta']['needs'] ?? array());
+		if ($unmet) {
+			$skipped_needs[] = $d + array('reason' => 'unmet needs: ' . implode(', ', $unmet));
+			continue;
+		}
+		// In a private copy, a suite about the installed site runs from the real tree.
+		if ($shared_root !== null && private_copy_in_place($d['meta'], $map['public_html/' . harness_rel($d['path'], $ROOT)] ?? array())
+			&& is_file($shared_root . '/' . harness_rel($d['path'], $ROOT))) {
+			$d['_in_place'] = $shared_root;
+		}
+		$to_run[] = $d;
 	}
-	$to_run[] = $d;
-}
+};
+$collect();
 
 // --changed: intersect the batch with what the edited files can reach. The
 // coverage map records each suite's reach (see tests/lib/coverage.php); a
@@ -414,7 +452,7 @@ foreach ($declared as $d) {
 // against the WHOLE estate, so a file whose suite lives in another tier is
 // not misreported as unreached.
 $selection = null;
-if ($changed_mode) {
+$select_changed = function () use (&$to_run, &$selection, &$declared, $changed_ref, $ROOT, $tier_arg, $want_json) {
 	$changed = coverage_changed_files(dirname($ROOT), $changed_ref);
 	if ($changed === null) {
 		fwrite(STDERR, "--changed needs git and a repository"
@@ -429,8 +467,8 @@ if ($changed_mode) {
 	$as_sel = function ($d) use ($ROOT) {
 		return array('path' => 'public_html/' . harness_rel($d['path'], $ROOT), 'meta' => $d['meta']);
 	};
-	$sel = coverage_select(array_map($as_sel, $to_run), $map, $changed, $code_unchanged, $fn_changes);
-	$sel_estate = coverage_select(array_map($as_sel, $declared), $map, $changed, $code_unchanged, $fn_changes);
+	$sel = coverage_select(array_map($as_sel, $to_run), $map, $changed, $code_unchanged, $fn_changes, coverage_fixture_readers($ROOT));
+	$sel_estate = coverage_select(array_map($as_sel, $declared), $map, $changed, $code_unchanged, $fn_changes, coverage_fixture_readers($ROOT));
 	if ($sel['run_all'] === '') {
 		$kept = array();
 		foreach ($to_run as $d) {
@@ -469,6 +507,9 @@ if ($changed_mode) {
 			foreach ($selection['uncovered'] as $u) echo "  $u\n";
 		}
 	}
+};
+if ($changed_mode) {
+	$select_changed();
 	// Selecting nothing is a legitimate green - a docs-only change - not the
 	// typo the zero-match guard below exists to catch.
 	if (count($to_run) === 0) {
@@ -521,7 +562,7 @@ $my_tree = $tier_arg === 'deploy' ? null : gate_tree_id($SITE_ROOT);
 $reused = array();      // rel path => a result borrowed from an earlier run
 $reuse_runs = array();  // run_id => how many results came from it
 $reuse_why = array();   // rel path => why the newest record that had it was refused
-$take_reuse = function () use (&$to_run, &$reused, &$reuse_runs, &$reuse_why, $gate_dir, $my_tree, $SITE_ROOT, $ROOT, $debug_on, $want_fresh) {
+$take_reuse = function () use (&$to_run, &$reused, &$reuse_runs, &$reuse_why, $gate_dir, &$my_tree, $SITE_ROOT, $ROOT, $debug_on, $want_fresh) {
 	if ($want_fresh || $my_tree === null || !$to_run) return;
 	$plan = gate_reuse_plan($to_run, gate_records_load($gate_dir), $my_tree, $SITE_ROOT, $ROOT, $debug_on, $reuse_why);
 	if (!$plan) return;
@@ -578,6 +619,18 @@ if ($tier_arg !== 'deploy' && count($to_run) > $gate_cutoff) {
 		$gate_held = true;
 		$gate_waited_s = time() - $t0;
 		if (!$want_json) echo 'Gate acquired after ' . gate_fmt_duration($gate_waited_s) . ".\n";
+		// The tree may have been edited during the wait, and what runs is what it
+		// holds now: which suites, and which tree the results are of, are asked
+		// again. A private copy is nobody else's, so it cannot have changed.
+		$tree_now = gate_tree_id($SITE_ROOT);
+		if ($tree_now !== $my_tree) {
+			if (!$want_json) echo "The tree changed during the wait; choosing the suites again.\n";
+			$my_tree = $tree_now;
+			$reused = $reuse_runs = $reuse_why = array();
+			$declared = harness_discover($ROOT)['declared'];
+			$collect();
+			if ($changed_mode) $select_changed();
+		}
 		// The holder's results are all in now; take the ones that apply here.
 		$take_reuse();
 	}
@@ -632,7 +685,7 @@ $run_info = array(
 	'tier' => $tier_arg, 'args' => array_values(array_filter($args, function ($a) { return strpos($a, '--') === 0; })),
 	'filter' => $filter, 'only' => $only, 'changed_mode' => $changed_mode,
 	'selected' => count($to_run) + count($reused), 'tree' => $my_tree, 'debug_env' => $debug_on,
-	'locked' => $gate_held,
+	'locked' => $gate_held, 'private_copy' => $shared_root !== null,
 ) + gate_session_identity();
 $run_id = gate_record_start($gate_dir, $run_info);
 if ($gate_held) gate_holder_write($gate_dir, $run_info + array('run_id' => $run_id));
@@ -646,7 +699,11 @@ $rg_before = $rg_root !== null ? repo_guard_snapshot($rg_root) : null;
 
 // Where the site's error log ends: a warning a request raised during the run
 // fails it (tests/lib/php_warnings.php). A deploy run is upgrade.php's.
-$pw_mark = $tier_arg === 'deploy' ? null : php_warnings_mark();
+// In a private copy only the suites run from the real tree ask the site, and
+// what is logged is about that tree.
+$in_place = count(array_filter($to_run, function ($d) { return !empty($d['_in_place']); }));
+$pw_mark = $tier_arg === 'deploy' || ($shared_root !== null && !$in_place) ? null
+	: php_warnings_mark($shared_root !== null ? dirname($shared_root) : null);
 
 // Every result lands here: into the aggregate and onto the run record, one
 // line as it completes, which is what a waiting runner reads for progress.
@@ -673,9 +730,13 @@ foreach ($reused as $rel => $r) {
 // An `alone: true` suite writes into the real tree, or walks all of it: it
 // waits for the lane to be joined and runs last, with nothing of this run
 // beside it (tests/lib/batches.php).
+if ($in_place && !$want_json) {
+	echo $in_place . ' suite' . ($in_place === 1 ? ' asks' : 's ask') . " the site itself, so what they test is the shared tree with everybody's edits.\n";
+}
 $batches = harness_split_batches($to_run, !$want_serial && $only === '');
 $lane_tests = $batches['lane'];
 $pool_tests = $batches['pool'];
+$gate_tests = $batches['gates'];
 $main_tests = $batches['serial'];
 foreach ($batches['refused'] as $refused) {
 	list($d, $note) = $refused;
@@ -686,24 +747,39 @@ foreach ($batches['refused'] as $refused) {
 	$land($r);
 	if (!$want_json) print_human_line($r, $ROOT);
 }
-$pool_done = function ($r) use ($land, $ROOT, $want_json) {
+// In a private copy, the serial suites that can do without the site's own rows
+// run on databases of their own, several at a time (tests/lib/worker_databases.php).
+// Their names are one set per box, so only a run that holds the gate uses them.
+$worker_tests = $worker_dbs = array();
+if ($shared_root !== null && $gate_held && !$want_serial && $only === '') {
+	$rest = array();
+	foreach ($main_tests as $d) {
+		if (worker_database_fits($d, (string)file_get_contents($d['path']))) $worker_tests[] = $d;
+		else $rest[] = $d;
+	}
+	if (count($worker_tests) < WORKER_DATABASES_FROM) {
+		$worker_tests = array();
+	} else {
+		list($worker_dbs, $why) = worker_databases_make(WORKER_DATABASES, $ROOT);
+		if ($worker_dbs) $main_tests = $rest;
+		else $worker_tests = array();
+		if (!$want_json) echo $worker_dbs ? count($worker_tests) . ' suites run on ' . count($worker_dbs) . " databases of their own, beside the rest.\n"
+			: "No worker databases, so every suite runs on the site's: $why\n";
+	}
+}
+$asked_web = array(); // path => the result: run from the copy, and turned out to need the real tree
+$suite_done = function ($r) use ($land, $ROOT, $want_json, $shared_root, &$asked_web) {
+	if (private_copy_asked_web($r, $shared_root)) {
+		$asked_web[$r['path']] = $r;
+		if (!$want_json) echo "  ...  {$r['name']} asks the site's web server: it runs again from the shared tree.\n";
+		return;
+	}
 	$land($r);
 	if (!$want_json) print_human_line($r, $ROOT);
 };
 
-$run_serially = function (array $list, ?callable $after_each = null) use ($land, $ROOT, $want_json, $timeout_override) {
-	foreach ($list as $d) {
-		// A test uses its own declared timeout unless --timeout= overrides all tests.
-		$effective_timeout = $timeout_override !== null ? $timeout_override : ($d['meta']['timeout'] ?? 180);
-		$r = $land(run_one($d, $ROOT, $effective_timeout));
-		if (!$want_json) print_human_line($r, $ROOT);
-		if ($after_each) $after_each();
-	}
-};
-
 if (!$lane_tests) {
-	run_pool($pool_tests, $ROOT, $timeout_override, $pool_done, function () {});
-	$run_serially($main_tests);
+	run_batches($pool_tests, $gate_tests, $main_tests, $ROOT, $timeout_override, $suite_done, function () {}, $worker_tests, $worker_dbs);
 } else {
 	$payload = array();
 	foreach ($lane_tests as $d) {
@@ -737,20 +813,19 @@ if (!$lane_tests) {
 
 	$lane_state = array('rf' => fopen($lane_path, 'rb'), 'buf' => '');
 	$lane_done = array(); // repo-relative path => true, for crash accounting
-	$absorb = function ($records) use ($land, &$lane_done, $ROOT, $want_json) {
+	$absorb = function ($records) use ($land, &$lane_done, $ROOT, $want_json, $shared_root, $suite_done) {
 		foreach ($records as $r) {
 			$lane_done[$r['path']] = true;
+			if (private_copy_asked_web($r, $shared_root)) { $suite_done($r); continue; }
 			$land($r);
 			if (!$want_json) print_human_line($r, $ROOT, 'test-db');
 		}
 	};
 
-	run_pool($pool_tests, $ROOT, $timeout_override, $pool_done, function () use (&$absorb, &$lane_state) {
-		$absorb(lane_drain($lane_state));
-	});
-	$run_serially($main_tests, function () use (&$absorb, &$lane_state) {
+	run_batches($pool_tests, $gate_tests, $main_tests, $ROOT, $timeout_override, $suite_done, function () use (&$absorb, &$lane_state) {
 		$absorb(lane_drain($lane_state)); // print lane completions as they land
-	});
+	}, $worker_tests, $worker_dbs);
+
 
 	$lane_exit = proc_close($lane_proc); // join: wait for the lane to finish
 	$absorb(lane_drain($lane_state));
@@ -780,7 +855,28 @@ if (!$lane_tests) {
 		if (!$want_json) print_human_line($r, $ROOT, 'test-db');
 	}
 }
-$run_serially($batches['alone']);
+// A pass on a worker's empty tables that checked less than the suite can says too
+// little. It runs again on the site's database, and that result is the one kept.
+$checked_less = coverage_checked_less($results, coverage_map_load($ROOT), $ROOT);
+if ($checked_less) {
+	list($results, $again, $given_back) = coverage_run_again($checked_less, $results, $declared, $ROOT);
+	foreach ($given_back as $p => $from) {
+		unset($reused[$p]);
+		if (--$reuse_runs[$from] < 1) unset($reuse_runs[$from]);
+	}
+	run_batches(array(), array(), $again, $ROOT, $timeout_override, $suite_done, function () {});
+}
+run_batches(array(), array(), $batches['alone'], $ROOT, $timeout_override, $suite_done, function () {});
+if ($asked_web) {
+	// With no suite known to ask the site, nobody marked where its log ends.
+	if ($pw_mark === null) $pw_mark = php_warnings_mark(dirname($shared_root));
+	list($again, $lost) = private_copy_run_again($asked_web, $declared, $ROOT, $shared_root);
+	foreach ($lost as $r) {
+		$land($r);
+		if (!$want_json) print_human_line($r, $ROOT);
+	}
+	run_batches(array(), array(), $again, $ROOT, $timeout_override, $suite_done, function () {});
+}
 
 /** Read any newly completed lane results from the worker's output file.
  *  Returns the decoded result records; parse state (read handle + partial-line
@@ -798,80 +894,6 @@ function lane_drain(&$st) {
 		if (is_array($decoded)) $records[] = $decoded;
 	}
 	return $records;
-}
-
-/**
- * A compile cache shared by every suite in the run. Each suite is a fresh PHP
- * process, and with opcache off on the CLI each one compiled the platform from
- * source — about an eighth of a small suite's time. The cache lives on disk
- * beside the coverage map, is checked against every file's mtime on every
- * include (revalidate_freq=0), and never holds anything under the temp
- * directories or the site's cache/ (the generated class map), where PHP is
- * written and rewritten within the same second. Returns '' when the cache cannot be set up, so a suite simply
- * runs uncached.
- */
-function opcache_flags($root) {
-	static $flags = null;
-	if ($flags !== null) return $flags;
-	$flags = '';
-	// The deploy tier runs as root on customer nodes during an upgrade; it
-	// leaves nothing behind in their site cache, and gains nothing worth it.
-	if (($GLOBALS['tier_arg'] ?? '') === 'deploy') return $flags;
-	if (!extension_loaded('Zend OPcache')) return $flags;
-	$dir = dirname($root) . '/cache/tests/opcache';
-	if (!is_dir($dir) && !@mkdir($dir, 0700, true)) return $flags;
-	$blacklist = $dir . '/.blacklist';
-	$lines = array_unique(array(rtrim(sys_get_temp_dir(), '/') . '/*', '/tmp/*', '/dev/shm/*',
-		dirname($root) . '/cache/*'));
-	if (@file_put_contents($blacklist, implode("\n", $lines) . "\n") === false) return $flags;
-	$flags = '-d opcache.enable_cli=1 -d opcache.file_cache=' . escapeshellarg($dir)
-		. ' -d opcache.file_cache_only=1 -d opcache.validate_timestamps=1 -d opcache.revalidate_freq=0'
-		. ' -d opcache.blacklist_filename=' . escapeshellarg($blacklist) . ' ';
-	return $flags;
-}
-
-/**
- * The function trace, prepended so it starts before the suite's first line
- * (tests/lib/function_trace.php). Only where xhprof is loaded; elsewhere a
- * suite reports files only and selects as files. The deploy tier is never
- * reused, so it is never traced.
- */
-function function_trace_flags($root) {
-	if (($GLOBALS['tier_arg'] ?? '') === 'deploy' || !extension_loaded('xhprof')) return '';
-	return '-d auto_prepend_file=' . escapeshellarg($root . '/tests/lib/function_trace.php') . ' ';
-}
-
-/**
- * Run `parallel: true` suites PARALLEL_WIDTH at a time, handing each result to
- * $done as it lands. Only safe-tier suites may declare it, and the harness
- * makes their database session read-only, so a pooled suite that writes fails
- * on its own write rather than against a neighbour. $tick runs while the pool
- * waits, so the test-db lane's completions still print as they land.
- */
-function run_pool(array $tests, $root, $timeout_override, callable $done, callable $tick) {
-	$queue = $tests;
-	$running = array();
-	while ($queue || $running) {
-		while ($queue && count($running) < PARALLEL_WIDTH) {
-			$d = array_shift($queue);
-			$t = $timeout_override !== null ? $timeout_override : ($d['meta']['timeout'] ?? 180);
-			$running[] = run_one_start($d, $root, $t);
-		}
-		foreach ($running as $i => $h) {
-			$st = proc_get_status($h['proc']);
-			if ($st['running']) continue;
-			unset($running[$i]);
-			$done(run_one_finish($h, $st['exitcode']));
-		}
-		$tick();
-		if ($running) usleep(20000);
-	}
-}
-
-/** Run a single test in a subprocess and normalize it to a result record. A
- *  hung test is killed after $timeout_s (coreutils `timeout`, exit 124/137). */
-function run_one($d, $root, $timeout_s) {
-	return run_one_finish(run_one_start($d, $root, $timeout_s));
 }
 
 /**
@@ -909,195 +931,6 @@ function runner_plugin_need($need) {
 	return $rc === 0;
 }
 
-/** Whether this runner is root. Only the deploy tier ever is. */
-function runner_is_root() {
-	return (function_exists('posix_geteuid') ? posix_geteuid() : (int)trim((string)shell_exec('id -u'))) === 0;
-}
-
-/**
- * The command that starts one suite, given the suite's own command line.
- *
- * A root runner (the deploy tier inside an upgrade or a publish) starts a
- * suite as the web user, with none of root's environment: a suite loads the
- * site, every active plugin's start-up file with it, and root runs no plugin
- * code. The one exception is a suite that declares `needs: [root]`. Where the
- * switch cannot be made the suite is not run as root: its command becomes one
- * that says why and fails.
- */
-function runner_suite_command($d, $root, $command) {
-	if (!runner_is_root() || in_array('root', $d['meta']['needs'] ?? array(), true)) {
-		return 'exec ' . $command;
-	}
-	$as = DeploymentHelper::asWebUser($command, $root);
-	if ($as['refused'] !== '') {
-		return 'echo ' . escapeshellarg('Not run: ' . $as['refused']) . ' >&2; exit 1';
-	}
-	return $as['command'];
-}
-
-/** Start one suite's subprocess and return the handle run_one_finish() reads. */
-function run_one_start($d, $root, $timeout_s) {
-	$path = $d['path'];
-	$is_sh = strtolower(pathinfo($path, PATHINFO_EXTENSION)) === 'sh';
-	// A suite runs as plain CLI PHP: the unlock windows live in RamStore, which
-	// a CLI process uses as the web does, so nothing needs APCu turned on. The
-	// suites that test APCu itself (the class map) start their own processes
-	// with the flag they need.
-	$inner = $is_sh
-		? 'bash ' . escapeshellarg($path)
-		: escapeshellarg(PHP_BINARY) . ' ' . opcache_flags($root) . function_trace_flags($root) . escapeshellarg($path) . ' --json';
-	// -k 5s sends SIGKILL 5s after SIGTERM if the test ignores the term.
-	//
-	// The child starts with ONLY stdio open. This process inherits descriptors
-	// from whatever invoked it and holds bookkeeping handles of its own (the
-	// test-db lane's files), and PHP's proc_open passes every one of them to
-	// the child - so without this, a test behaves differently in the gate than
-	// run alone (a red gate over a green test, observed 2026-08-30 when leaked
-	// fds >= 10 killed installer_contract's keepalive launcher). bash, not sh:
-	// dash cannot express closing a two-digit descriptor.
-	$closes = '';
-	for ($fd = 3; $fd <= 31; $fd++) { $closes .= ' ' . $fd . '>&-'; }
-	// The suite's name rides along, so a change the git guard refuses names it.
-	$cmd = 'bash -c ' . escapeshellarg(
-		'exec' . $closes . '; ' . runner_suite_command($d, $root,
-			'env ' . REPO_GUARD_SUITE_ENV . '=' . escapeshellarg(preg_replace('/[^A-Za-z0-9_.:-]/', '_', (string)$d['meta']['name']))
-			. ' timeout -k 5s ' . (int)$timeout_s . 's ' . $inner));
-
-	// Capture stdout/stderr to temp files, not pipes: a child that writes more
-	// than the ~64KB pipe buffer to one stream before we drain it would deadlock.
-	// With files the child never blocks, and proc_close() waits for exit.
-	$out = tmpfile();
-	$err = tmpfile();
-	// stdin is /dev/null: a suite inherited the runner's (a terminal, or a
-	// pipe that never closes), and anything in it that reads stdin, as an
-	// engine stub does, waited out its own timeout on every call.
-	$descriptors = array(0 => array('file', '/dev/null', 'r'), 1 => $out, 2 => $err);
-	$start = microtime(true);
-	$proc = proc_open($cmd, $descriptors, $pipes, $root);
-	return array('d' => $d, 'root' => $root, 'timeout_s' => $timeout_s, 'is_sh' => $is_sh,
-		'proc' => $proc, 'out' => $out, 'err' => $err, 'start' => $start);
-}
-
-/**
- * Wait for a started suite and normalize it to a result record. $exit is the
- * code proc_get_status() already reported when a pool saw the process end:
- * PHP hands an exit code out once, so proc_close() would then answer -1.
- */
-function run_one_finish(array $h, $exit = null) {
-	$r = run_one_finish_raw($h, $exit);
-	// Is this result a complete statement of what it depends on? Decided here,
-	// where the suite's header is at hand, so a lane worker's results carry it too.
-	$r['reach_complete'] = gate_reach_complete($r, $h['d']['meta']);
-	return $r;
-}
-
-function run_one_finish_raw(array $h, $exit = null) {
-	$d = $h['d']; $root = $h['root']; $timeout_s = $h['timeout_s']; $is_sh = $h['is_sh'];
-	$path = $d['path']; $out = $h['out']; $err = $h['err'];
-	$closed = proc_close($h['proc']);
-	if ($exit === null) $exit = $closed;
-	$ms = (int)round((microtime(true) - $h['start']) * 1000);
-	rewind($out); $stdout = stream_get_contents($out); fclose($out);
-	rewind($err); $stderr = stream_get_contents($err); fclose($err);
-
-	// timeout(1) exits 124 (killed after grace) or 137 (SIGKILL) on expiry.
-	if ($exit === 124 || $exit === 137) {
-		return array(
-			'name' => $d['meta']['name'], 'path' => harness_rel($path, $root),
-			'tier' => $d['meta']['tier'], 'env' => $d['meta']['env'],
-			'status' => 'fail',
-			'stats' => array('total' => 0, 'passed' => 0, 'failed' => 1, 'skipped' => 0),
-			'sections' => array(), 'duration_ms' => $ms, 'exit' => $exit,
-			'note' => "timed out after {$timeout_s}s (killed)",
-			'files' => array(), 'covers' => $d['meta']['covers'] ?? array(),
-		);
-	}
-
-	$contract = extract_contract($stdout);
-
-	if ($contract && isset($contract['stats'])) {
-		$failed = ($contract['stats']['failed'] > 0) || ($exit !== 0 && $exit !== 1);
-		return array(
-			'name' => $contract['name'], 'path' => harness_rel($path, $root),
-			'tier' => $d['meta']['tier'], 'env' => $d['meta']['env'],
-			'status' => $failed ? 'fail' : 'pass',
-			'stats' => $contract['stats'], 'sections' => $contract['sections'] ?? array(),
-			'duration_ms' => $contract['duration_ms'] ?? $ms, 'exit' => $exit,
-			'files' => $contract['files'] ?? array(), 'covers' => $d['meta']['covers'] ?? array(),
-		) + (!empty($contract['web']) ? array('web' => true) : array()) + (!empty($contract['functions']) && is_array($contract['functions'])
-			// Stored once per distinct set; the result carries its id.
-			&& ($set = coverage_fnset_put($root, $contract['functions'])) !== ''
-			? array('functions_set' => $set) : array());
-	}
-
-	// A declared .php test MUST emit a result contract. If it doesn't, it either
-	// crashed or was never converted to the harness — always a failure, no matter
-	// what it exited with (an unconverted test that prints "Failed" but exits 0
-	// must not read as green). Shell gates carry no contract by design and keep
-	// exit-code semantics — that is their contract.
-	if ($is_sh) {
-		$status = ($exit === 0) ? 'pass' : 'fail';
-		$note = 'shell gate (exit-code only)' . ($exit !== 0 ? '; exit=' . $exit : '');
-	} else {
-		$status = 'fail';
-		$note = 'no result contract emitted' . ($exit !== 0 ? '; exit=' . $exit : '');
-		// A suite the root runner would not start says why on its first line.
-		if (preg_match('/^Not run: [^\n]*/', ltrim($stderr), $nr)) {
-			$note = $nr[0];
-		}
-	}
-	$tail = trim(substr($stderr !== '' ? $stderr : $stdout, -400));
-	// A shell gate names each failed check on a "FAIL:" line. Carried with the
-	// result, so a failure says which check it was: a publish refused by a gate
-	// once reported only "exit=1", and nothing recorded what had failed.
-	$fail_lines = array();
-	if ($is_sh && $status === 'fail') {
-		foreach (preg_split('/\R/', $stdout) as $l) {
-			if (preg_match('/^\s*FAIL:\s*(.+)$/', $l, $fm)) $fail_lines[] = trim($fm[1]);
-			if (count($fail_lines) === 5) break;
-		}
-	}
-	return array(
-		'name' => $d['meta']['name'], 'path' => harness_rel($path, $root),
-		'tier' => $d['meta']['tier'], 'env' => $d['meta']['env'],
-		'status' => $status, 'stats' => $is_sh ? shell_gate_stats($stdout, $status)
-			: array('total' => 0, 'passed' => 0, 'failed' => $status === 'fail' ? 1 : 0, 'skipped' => 0),
-		'sections' => array(), 'duration_ms' => $ms, 'exit' => $exit,
-		'note' => $note, 'output_tail' => $tail, 'fail_lines' => $fail_lines,
-		'files' => array(), 'covers' => $d['meta']['covers'] ?? array(),
-	);
-}
-
-/**
- * A shell gate's check counts, read from the "PASS:", "FAIL:" and "SKIP:" lines
- * its checks print. The exit code alone still decides pass or fail; the counts
- * are for the summary, where a gate of twenty checks once showed as none, and a
- * gate whose checks had stopped running looked the same as one that passed. A
- * gate that fails without naming a check counts as one failed check.
- */
-function shell_gate_stats($stdout, $status) {
-	$n = array('PASS' => 0, 'FAIL' => 0, 'SKIP' => 0);
-	if (preg_match_all('/^\s*(PASS|FAIL|SKIP):/m', (string)$stdout, $m)) {
-		foreach ($m[1] as $word) $n[$word]++;
-	}
-	if ($status === 'fail' && $n['FAIL'] === 0) $n['FAIL'] = 1;
-	// A passing gate may print another script's FAIL line while proving it refuses.
-	if ($status === 'pass') $n['FAIL'] = 0;
-	return array('total' => $n['PASS'] + $n['FAIL'] + $n['SKIP'],
-		'passed' => $n['PASS'], 'failed' => $n['FAIL'], 'skipped' => $n['SKIP']);
-}
-
-/** Pull the JSON contract from a subprocess's stdout via the sentinel. */
-function extract_contract($stdout) {
-	$pos = strrpos($stdout, JOINERY_RESULT_SENTINEL);
-	if ($pos === false) return null;
-	$json = substr($stdout, $pos + strlen(JOINERY_RESULT_SENTINEL));
-	$nl = strpos($json, "\n");
-	if ($nl !== false) $json = substr($json, 0, $nl);
-	$decoded = json_decode(trim($json), true);
-	return is_array($decoded) ? $decoded : null;
-}
-
 function print_human_line($r, $root, $tag = '') {
 	$mark = $r['status'] === 'pass' ? 'PASS' : 'FAIL';
 	$s = $r['stats'];
@@ -1106,6 +939,7 @@ function print_human_line($r, $root, $tag = '') {
 	// than leaving it to the totals at the bottom.
 	if (!empty($s['skipped'])) $counts .= " ({$s['skipped']} skipped)";
 	$line = sprintf("  %-4s %-28s %-9s %6dms  %s", $mark, $r['name'], $counts, $r['duration_ms'], $r['path']);
+	if (!empty($r['in_place'])) $tag = ltrim($tag . ', shared tree', ', ');
 	if ($tag !== '') $line .= "  [$tag]";
 	echo $line . "\n";
 	if ($r['status'] === 'fail' && !empty($r['note'])) echo "         ↳ " . $r['note'] . "\n";
@@ -1149,7 +983,7 @@ if ($rg_before !== null) {
 }
 
 // What PHP wrote to the site's error log while the suites ran.
-$pw = php_warnings_since($pw_mark);
+$pw = php_warnings_since($pw_mark, $shared_root);
 if ($pw) {
 	$r = $land(array(
 		'name' => 'php_warnings', 'path' => 'tests/lib/php_warnings.php', 'tier' => $tier_arg, 'env' => 'dev-only',
@@ -1195,6 +1029,8 @@ if ($want_json) {
 		'selection' => $selection,
 		'totals' => $totals,
 		'repository_notes' => $rg_notes,
+		'checked_less' => (object)$checked_less,
+		'checked_nothing' => array_values(array_map(function ($r) { return $r['path']; }, array_filter($results, 'coverage_checked_nothing'))),
 		'results' => $results,
 		'skipped_env' => array_map(function ($s) use ($ROOT) {
 			return array('name' => $s['meta']['name'], 'path' => harness_rel($s['path'], $ROOT), 'reason' => $s['reason']);
@@ -1241,6 +1077,15 @@ if ($tests_failed > 0) {
 	}
 }
 
+$checked_nothing = array_filter($results, 'coverage_checked_nothing');
+if ($checked_nothing) {
+	echo "\nPassed without checking anything (every check was skipped):\n";
+	foreach ($checked_nothing as $r) echo '  - ' . $r['name'] . '  (' . $r['path'] . ")\n";
+}
+if ($checked_less) {
+	echo "\nRan again on the site's database, having checked less on a worker's (make the rows, or say needs: [site-data]):\n";
+	foreach ($checked_less as $p => $how) echo '  - ' . $p . '  (' . $how . ")\n";
+}
 if ($skipped_env) {
 	echo "\nSkipped (environment):\n";
 	foreach ($skipped_env as $s) echo "  - " . $s['meta']['name'] . " (" . $s['reason'] . ")\n";

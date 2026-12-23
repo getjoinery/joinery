@@ -2,9 +2,10 @@
 # @joinery-test
 # name: never_do_check
 # tier: safe
+# parallel: true
 # env: any
 # needs: []
-# timeout: 400
+# timeout: 900
 # covers: [maintenance_scripts/sysadmin_tools/never_do_check.sh]
 #
 # never_do_check.sh is what the agent's never_do_check observe word runs as

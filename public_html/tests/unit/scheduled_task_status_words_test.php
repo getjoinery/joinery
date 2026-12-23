@@ -60,7 +60,7 @@ $runner = (string)file_get_contents($root . '/utils/process_scheduled_tasks.php'
 check(substr_count($runner, "'error'") >= 2, 'the runner marks a task it could not run with error');
 
 section('The agent counts exactly the failure words');
-$agent = '/home/user1/joinery-agent/primitives/observe_check_status_cron.go';
+$agent = (getenv('JOINERY_AGENT_SOURCE') ?: '/home/user1/joinery-agent') . '/primitives/observe_check_status_cron.go';
 if (is_readable($agent)) {
 	$src = (string)file_get_contents($agent);
 	check(substr_count($src, "sct_last_run_status = 'error'") === 1 && $FAILURE === array('error'),

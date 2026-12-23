@@ -2,6 +2,7 @@
 # @joinery-test
 # name: mailbox_port_vectors
 # tier: safe
+# parallel: true
 # env: any
 # needs: [node]
 # timeout: 120

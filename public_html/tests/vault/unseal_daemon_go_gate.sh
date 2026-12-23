@@ -2,6 +2,7 @@
 # @joinery-test
 # name: unseal_daemon_go
 # tier: safe
+# parallel: true
 # env: any
 # needs: []
 # timeout: 300

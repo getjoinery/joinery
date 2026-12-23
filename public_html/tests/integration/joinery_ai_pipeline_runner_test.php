@@ -3,7 +3,7 @@
  * name: joinery_ai_pipeline_runner
  * tier: db
  * env: dev-only
- * needs: []
+ * needs: [site-data]
  */
 /**
  * Item-pipeline mode — PipelineRunner's per-item loop end-to-end

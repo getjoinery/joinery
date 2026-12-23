@@ -191,7 +191,7 @@ function race_complete_while_trashing($worker_path, $owner_id, $token, $folder_i
 	$dblink->prepare("SELECT pg_advisory_lock(?, ?)")->execute(array(DriveHelper::QUOTA_LOCK_CLASS, (int)$owner_id));
 
 	$descriptors = array(1 => array('pipe', 'w'), 2 => array('pipe', 'w'));
-	$env = $_ENV;
+	$env = getenv();
 	$env['PATH'] = getenv('PATH');
 	$cmd = escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg($worker_path)
 		. ' ' . (int)$owner_id . ' ' . escapeshellarg($token);
@@ -276,7 +276,7 @@ $token2 = race_staged_upload('lands-normally.bin', $folder2, random_bytes(9000))
 check(!empty($token2), 'a second upload is staged');
 
 $descriptors = array(1 => array('pipe', 'w'), 2 => array('pipe', 'w'));
-$env = $_ENV; $env['PATH'] = getenv('PATH');
+$env = getenv(); $env['PATH'] = getenv('PATH');
 $cmd = escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg($worker_path)
 	. ' ' . $owner_id . ' ' . escapeshellarg((string)$token2);
 $proc = proc_open($cmd, $descriptors, $pipes, null, $env);
@@ -344,7 +344,7 @@ $tokenV = race_staged_upload('to-be-trashed.bin', $folder3, random_bytes(4000));
 $outV = '';
 if ($tokenV) {
 	$descriptors = array(1 => array('pipe', 'w'), 2 => array('pipe', 'w'));
-	$env = $_ENV; $env['PATH'] = getenv('PATH');
+	$env = getenv(); $env['PATH'] = getenv('PATH');
 	$cmd = escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg($worker_path)
 		. ' ' . $owner_id . ' ' . escapeshellarg((string)$tokenV);
 	$proc = proc_open($cmd, $descriptors, $pipes, null, $env);
@@ -468,7 +468,7 @@ $seed_token = race_staged_upload('dedup-seed.bin', $seed_folder, $dedup_body);
 $outSeed = '';
 if ($seed_token) {
 	$descriptors = array(1 => array('pipe', 'w'), 2 => array('pipe', 'w'));
-	$env = $_ENV; $env['PATH'] = getenv('PATH');
+	$env = getenv(); $env['PATH'] = getenv('PATH');
 	$cmd = escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg($worker_path)
 		. ' ' . $owner_id . ' ' . escapeshellarg((string)$seed_token);
 	$proc = proc_open($cmd, $descriptors, $pipes, null, $env);
@@ -498,7 +498,7 @@ check(race_unreachable_count($owner_id) === 0, 'no live file sits under a trashe
 $dblink->prepare("SELECT pg_advisory_lock(?, ?)")->execute(array(DriveHelper::TRASH_LOCK_CLASS, $owner_id));
 
 $descriptors = array(1 => array('pipe', 'w'), 2 => array('pipe', 'w'));
-$env = $_ENV; $env['PATH'] = getenv('PATH');
+$env = getenv(); $env['PATH'] = getenv('PATH');
 $cmd = escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg($init_worker_path)
 	. ' ' . $owner_id . ' ' . $folder4 . ' ' . escapeshellarg($dedup_sha)
 	. ' ' . strlen($dedup_body) . ' ' . escapeshellarg('deduped-in-flight.bin');
@@ -562,7 +562,7 @@ $folder5 = (int)($rF5->data['folder']['id'] ?? 0);
 if ($folder5) { $made_folders[] = $folder5; }
 
 $descriptors = array(1 => array('pipe', 'w'), 2 => array('pipe', 'w'));
-$env = $_ENV; $env['PATH'] = getenv('PATH');
+$env = getenv(); $env['PATH'] = getenv('PATH');
 $cmd = escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg($init_worker_path)
 	. ' ' . $owner_id . ' ' . $folder5 . ' ' . escapeshellarg($dedup_sha)
 	. ' ' . strlen($dedup_body) . ' ' . escapeshellarg('deduped-normally.bin');

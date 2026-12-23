@@ -350,10 +350,11 @@ try {
 	$result = harness_call_logic($page, 'admin_sandbox_approve_logic', array('plugin' => $name), 'GET');
 	check(!empty($result->data['new']['Send data to these websites']) && $result->data['new']['Send data to these websites'] === array('more.example.com'),
 		'The approval page names what is new', json_encode($result->data['new'] ?? null));
-	$approve($name);
+	$answer = $approve($name);
+	$said = $_SESSION['saved_messages'] ?? array();
 	$reset();
 	check(!SandboxConsent::needsApproval($name) && SandboxHost::envelope($name, 'on_ui', array())['outbound_hosts'] === array('hooks.example.com', 'more.example.com'),
-		'Approved, it has the new host');
+		'Approved, it has the new host', $answer->error ?: ($said ? end($said)->message : 'the approval said nothing'));
 	$member_page = harness_call_logic('logic/sandbox_page_logic.php', 'sandbox_page_logic', array('plugin' => $name, 'page' => 'ask'), 'GET');
 	check(!$member_page->error, 'and its member page', (string)$member_page->error);
 	check((int)SandboxInstall::forPlugin($name)->get('sbi_apk_api_key_id') !== $old_key

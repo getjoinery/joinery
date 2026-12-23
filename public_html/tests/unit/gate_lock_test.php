@@ -4,7 +4,7 @@
  * tier: safe
  * env: dev-only
  * needs: []
- * covers: [public_html/tests/run.php]
+ * covers: [public_html/tests/run.php, public_html/tests/lib/discovery.php]
  * timeout: 120
  */
 /**
@@ -66,6 +66,8 @@ check(!gate_reach_complete(array_merge($php_pass, array('status' => 'fail', 'not
 check(!gate_reach_complete($php_pass, array('tier' => 'safe', 'env' => 'any', 'needs' => array('dev-web'))), 'a dev-web suite is not (Apache-side reach is unseen)');
 check(!gate_reach_complete($php_pass + array('web' => true), array('tier' => 'safe', 'env' => 'any', 'needs' => array())),
 	'nor is one that drove the web server without declaring dev-web');
+check(!gate_reach_complete($php_pass + array('in_place' => true), array('tier' => 'safe', 'env' => 'any', 'needs' => array())),
+	'nor is one a private copy ran from the shared tree: its record names another');
 check(!gate_reach_complete($php_pass, array('tier' => 'live', 'env' => 'dev-only', 'needs' => array())), 'a live suite is never reused');
 check(!gate_reach_complete($php_pass, array('tier' => 'deploy', 'env' => 'any', 'needs' => array())), 'a deploy suite is never reused');
 check(!gate_reach_complete($php_pass, array('tier' => 'db', 'env' => 'prod-verify', 'needs' => array())), 'a prod-verify suite is never reused');
@@ -90,8 +92,13 @@ $why = gate_reuse_refusal($res, $meta, $rel, array('public_html/tests/unit/x_tes
 check($why !== '', 'the suite\'s own file changing refuses', $why);
 $why = gate_reuse_refusal($res, $meta, $rel, array('public_html/data/x/deep/file.json'), true);
 check($why !== '' && strpos($why, 'covers') === 0, 'a change under a covers glob refuses', $why);
-$why = gate_reuse_refusal($res, $meta, $rel, array('public_html/tests/lib/gate.php'), true);
-check($why !== '' && strpos($why, 'harness') !== false, 'the harness changing refuses everything', $why);
+$why = gate_reuse_refusal($res, $meta, $rel, array('public_html/tests/lib/launch.php'), true);
+check(strpos($why, 'how every suite is run changed') === 0, 'a change to how suites are run refuses everything', $why);
+check(gate_reuse_refusal($res, $meta, $rel, array('public_html/tests/lib/gate.php'), true) === '', 'a change to the gate itself does not: this suite loads none of it');
+$fixture = array('public_html/tests/fixtures/shared.eml');
+check(gate_reuse_refusal($res, $meta, $rel, $fixture, true) !== '' && gate_reuse_refusal($res, $meta, $rel, $fixture, true, array(), array(), array()) === ''
+	&& gate_reuse_refusal($res, $meta, $rel, $fixture, true, array(), array(), array('public_html/' . $rel => true)) !== '',
+	'a shared fixture refuses a suite that could name one, and every suite when that is not known');
 $why = gate_reuse_refusal($res, $meta, $rel, array('public_html/tests/unit/fixtures/thing.bin'), true);
 check($why !== '', 'a fixture in the suite\'s area changing refuses', $why);
 check(gate_reuse_refusal($res, $meta, $rel, array('public_html/includes/A.php'), true, array('public_html/includes/A.php' => true)) === '',
@@ -109,6 +116,24 @@ $why = gate_reuse_refusal($res, $meta, $rel, array('public_html/includes/A.php')
 check(strpos($why, 'loads') === 0, 'a result with no function set is file level', $why);
 check(gate_reuse_refusal($res, $meta, $rel, array(), false) !== '', 'a different debug environment refuses');
 check(gate_reuse_refusal(array('status' => 'pass', 'reach_complete' => false, 'files' => array()), $meta, $rel, array(), true) !== '', 'an incomplete reach refuses');
+check(gate_reuse_refusal($res, array('needs' => array('dev-web')) + $meta, $rel, array(), true) === 'reach not complete',
+	'a result recorded as complete is judged again by the rule of today');
+check(strpos(gate_reuse_refusal($res + array('header' => 'x'), $meta, $rel, array(), true), 'its header reads differently') === 0
+	&& gate_reuse_refusal($res + array('header' => coverage_header_id($meta)), $meta, $rel, array(), true) === '',
+	'one run under a header that reads differently today refuses');
+$copy_run = array('tree' => 'T', 'run_id' => 'r', 'private_copy' => true, 'debug_env' => true, 'results' => array($rel => $res));
+$elsewhere = $gate_dir . '/elsewhere'; // stands for the real tree a copy was made from
+mkdir($elsewhere . '/tests', 0755, true);
+touch($elsewhere . '/tests/run.php');
+$lent = function ($run, $to) use ($rel, $meta, $SITE_ROOT, $ROOT, $elsewhere) {
+	$was = getenv(PRIVATE_COPY_ENV);
+	putenv(PRIVATE_COPY_ENV . ($to === 'copy' ? '=' . $elsewhere : ''));
+	$plan = gate_reuse_plan(array(array('path' => $rel, 'meta' => $meta)), array($run), 'T', $SITE_ROOT, $ROOT, true);
+	putenv(PRIVATE_COPY_ENV . ($was === false ? '' : '=' . $was));
+	return isset($plan[$rel]);
+};
+check($lent(array('private_copy' => false) + $copy_run, 'real') && !$lent($copy_run, 'real') && $lent($copy_run, 'copy'),
+	'a private copy lends its results to another copy, never to the real tree');
 check(gate_reuse_refusal(array_merge($res, array('status' => 'fail')), $meta, $rel, array(), true) !== '',
 	'a recorded fail is never borrowed: a red suite is re-proven on this tree (and a rerun alone diagnoses flakiness)');
 

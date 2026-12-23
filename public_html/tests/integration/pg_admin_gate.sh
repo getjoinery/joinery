@@ -2,6 +2,7 @@
 # @joinery-test
 # name: pg_admin
 # tier: safe
+# parallel: true
 # env: any
 # needs: []
 # timeout: 60

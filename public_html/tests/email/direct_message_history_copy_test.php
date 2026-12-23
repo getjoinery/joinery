@@ -3,7 +3,7 @@
  * name: direct_message_history_copy
  * tier: db
  * env: dev-only
- * needs: []
+ * needs: [site-data]
  */
 /**
  * migrations/copy_direct_messages_to_history.php — past direct messages,

@@ -2,6 +2,7 @@
 # @joinery-test
 # name: remove_refused_packages
 # tier: safe
+# parallel: true
 # env: any
 # needs: []
 # timeout: 60

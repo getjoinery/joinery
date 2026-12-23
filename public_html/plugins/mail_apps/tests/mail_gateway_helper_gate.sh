@@ -2,9 +2,10 @@
 # @joinery-test
 # name: mail_gateway_helper
 # tier: safe
+# parallel: true
 # env: any
 # needs: []
-# timeout: 60
+# timeout: 180
 # covers: [public_html/plugins/mail_apps/provisioning/install_mail_gateway.sh]
 #
 # The root helper install_mail_gateway.sh writes to /usr/local/sbin, driven

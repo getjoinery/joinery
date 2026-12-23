@@ -2,6 +2,7 @@
 # @joinery-test
 # name: parser_jail_acl
 # tier: safe
+# parallel: true
 # env: any
 # needs: []
 # timeout: 30

@@ -2,6 +2,7 @@
 # @joinery-test
 # name: reboot_machine
 # tier: safe
+# parallel: true
 # env: any
 # needs: []
 # timeout: 60

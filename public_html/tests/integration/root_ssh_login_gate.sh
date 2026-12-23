@@ -2,6 +2,7 @@
 # @joinery-test
 # name: root_ssh_login
 # tier: safe
+# parallel: true
 # env: any
 # needs: []
 # timeout: 60

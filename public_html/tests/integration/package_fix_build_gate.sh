@@ -2,6 +2,7 @@
 # @joinery-test
 # name: package_fix_build
 # tier: safe
+# parallel: true
 # env: any
 # needs: []
 # timeout: 600
@@ -467,8 +468,9 @@ chk "under the floor the watcher marks the run" "$( ( export JOINERY_PACKAGE_FIX
 rm -f "$DB/run.777/disk-short"
 chk "at the floor it does not" "$( ( export JOINERY_PACKAGE_FIXES_BUILD_BASE="$DB"; source "$BR"; disk_avail_kb() { echo $((5 * G)); }; sleep() { command sleep 0.1; }; TARGET="$DB/run.777/merged"; disk_watch "$DB/run.777"; command sleep 0.6; disk_watch_stop; [ -e "$DB/run.777/disk-short" ] && echo marked || echo clear ) 2>&1)" "clear"
 # A build's need is the most it held at once: build.sh removes its work before it returns.
+# Stopping the watcher can end its cat half way; what cat says then is not the answer.
 rm -f "$DB/run.777/disk-start" "$DB/run.777/disk-low"
-chk "the watcher records the largest drop in free space" "$( ( export JOINERY_PACKAGE_FIXES_BUILD_BASE="$DB"; source "$BR"; disk_avail_kb() { cat "$DB/avail"; }; sleep() { command sleep 0.1; }; TARGET="$DB/run.777/merged"; echo $((20 * G)) > "$DB/avail"; disk_watch "$DB/run.777"; echo $((11 * G)) > "$DB/avail"; command sleep 0.5; echo $((19 * G)) > "$DB/avail"; command sleep 0.5; disk_watch_stop; disk_peak_kb "$DB/run.777" 100 ) 2>&1)" "$((9 * G))"
+chk "the watcher records the largest drop in free space" "$( ( export JOINERY_PACKAGE_FIXES_BUILD_BASE="$DB"; source "$BR"; disk_avail_kb() { cat "$DB/avail" 2>/dev/null; }; sleep() { command sleep 0.1; }; TARGET="$DB/run.777/merged"; echo $((20 * G)) > "$DB/avail"; disk_watch "$DB/run.777"; echo $((11 * G)) > "$DB/avail"; for _ in $(seq 100); do [ -s "$DB/run.777/disk-low" ] && break; command sleep 0.1; done; echo $((19 * G)) > "$DB/avail"; command sleep 0.5; disk_watch_stop; disk_peak_kb "$DB/run.777" 100 ) 2>&1)" "$((9 * G))"
 chk "  what is left counts when it is more" "$(br 0 disk_peak_kb "$DB/run.777" $((10 * G)))" "$((10 * G))"
 rm -f "$DB/run.777/disk-start" "$DB/run.777/disk-low" "$DB/avail"
 chk "  and with no drop seen it is what is left" "$(br 0 disk_peak_kb "$DB/run.777" 4096)" "4096"

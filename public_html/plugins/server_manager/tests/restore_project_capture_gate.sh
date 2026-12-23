@@ -2,6 +2,7 @@
 # @joinery-test
 # name: restore_project_capture
 # tier: safe
+# parallel: true
 # env: any
 # needs: []
 # timeout: 60

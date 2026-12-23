@@ -3,7 +3,7 @@
  * name: schedule_job_proposal
  * tier: db
  * env: dev-only
- * needs: []
+ * needs: [site-data]
  */
 /**
  * The email schedule job proposes; the owner writes (specs/security_inventory.md S17).

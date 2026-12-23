@@ -17,21 +17,22 @@
  * A machine with no readable log has nothing to read: every function here is
  * then a no-op.
  *
+ * @version 1.1 - the log of another site root can be read (a run in a private copy)
  * @version 1.0
  */
 
 /** The longest stretch of log read at the end of a run. */
 const PHP_WARNINGS_READ_CAP = 64 * 1024 * 1024;
 
-/** The site's error log, or null where it cannot be read. */
-function php_warnings_log() {
-	$log = dirname(__DIR__, 3) . '/logs/error.log';
+/** The error log of the site at $site_root (this one unless given), or null where it cannot be read. */
+function php_warnings_log($site_root = null) {
+	$log = ($site_root ?? dirname(__DIR__, 3)) . '/logs/error.log';
 	return is_readable($log) ? $log : null;
 }
 
 /** Where the log ends now: [path, inode, size], or null with no log. */
-function php_warnings_mark() {
-	$log = php_warnings_log();
+function php_warnings_mark($site_root = null) {
+	$log = php_warnings_log($site_root);
 	if ($log === null) return null;
 	clearstatcache(true, $log);
 	$st = @stat($log);

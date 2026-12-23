@@ -47,7 +47,9 @@ $session->set_api_user($owner->key);
 harness_defer(function () use ($session) { $session->clear_api_user(); });
 
 $dblink = DbConnector::get_instance()->get_db_link();
-$baseline = (int)$dblink->query("SELECT COALESCE(MAX(fch_file_change_id),0) FROM fch_file_changes")->fetchColumn();
+// The feed's position to read from: a change of its own, since on an empty log there is no position to hold.
+FileChange::record(FileChange::KIND_CREATED, 'folder', 0, $owner->key, $owner->key);
+$baseline = (int)$dblink->query('SELECT MAX(fch_file_change_id) FROM fch_file_changes')->fetchColumn();
 
 // ---------------------------------------------------------------------------
 section('every mutation kind is recorded and surfaced by the feed');

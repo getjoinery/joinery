@@ -2,6 +2,7 @@
 # @joinery-test
 # name: fix_permissions_mode_before_owner
 # tier: safe
+# parallel: true
 # env: any
 # needs: []
 # timeout: 30

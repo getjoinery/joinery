@@ -2,6 +2,7 @@
 # @joinery-test
 # name: agent_keepalive_liveness
 # tier: safe
+# parallel: true
 # env: any
 # needs: []
 # timeout: 90

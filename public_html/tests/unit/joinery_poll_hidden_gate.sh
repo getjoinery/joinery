@@ -2,6 +2,7 @@
 # @joinery-test
 # name: joinery_poll_hidden
 # tier: safe
+# parallel: true
 # env: any
 # needs: [node]
 # timeout: 30

@@ -2,6 +2,7 @@
 # @joinery-test
 # name: hold_container
 # tier: safe
+# parallel: true
 # env: any
 # needs: []
 # timeout: 60

@@ -2,6 +2,7 @@
 # @joinery-test
 # name: sync_daemon_pacing
 # tier: safe
+# parallel: true
 # env: any
 # needs: [rust]
 # covers: [sync/**]

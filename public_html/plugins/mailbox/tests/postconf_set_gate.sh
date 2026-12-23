@@ -2,6 +2,7 @@
 # @joinery-test
 # name: postconf_set
 # tier: safe
+# parallel: true
 # env: any
 # needs: []
 # timeout: 30

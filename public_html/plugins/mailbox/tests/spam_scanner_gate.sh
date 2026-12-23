@@ -2,6 +2,7 @@
 # @joinery-test
 # name: spam_scanner_provisioner
 # tier: safe
+# parallel: true
 # env: any
 # needs: []
 # timeout: 60

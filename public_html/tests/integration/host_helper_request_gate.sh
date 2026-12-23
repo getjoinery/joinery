@@ -2,6 +2,7 @@
 # @joinery-test
 # name: host_helper_request
 # tier: safe
+# parallel: true
 # env: any
 # needs: []
 # timeout: 180

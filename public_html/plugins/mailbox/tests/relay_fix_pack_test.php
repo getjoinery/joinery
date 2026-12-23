@@ -22,9 +22,9 @@
  *
  * Run: php plugins/mailbox/tests/relay_fix_pack_test.php
  *
- * The R2-1 test creates one scratch message row and deletes it; it is skipped
- * when no inbound domain exists to attach it to.
+ * The R2-1 test creates an inbound domain and one message row on it, and deletes both.
  *
+ * @version 1.2 - the scratch row's domain is the test's own
  * @version 1.1 - a lowercased SRS address is recognised (and still fails validation)
  * @version 1.0
  */
@@ -87,14 +87,11 @@ class RelayFixPackTest {
 		section('updateColumns typed binding');
 		$db = DbConnector::get_instance()->get_db_link();
 
-		$domain_id = $db->query(
-			"SELECT ied_inbound_email_domain_id FROM ied_inbound_email_domains
-			  WHERE ied_delete_time IS NULL LIMIT 1"
-		)->fetchColumn();
-		if (!$domain_id) {
-			harness_skip('no inbound domain to attach a scratch row to');
-			return;
-		}
+		$domain = new InboundEmailDomain(NULL);
+		$domain->set('ied_domain', 'relayfix-' . bin2hex(random_bytes(4)) . '.example');
+		$domain->set('ied_is_enabled', true);
+		$domain->save();
+		harness_register_row('ied_inbound_email_domains', 'ied_inbound_email_domain_id', (int)$domain->key);
 
 		$stmt = $db->prepare(
 			"INSERT INTO iem_inbound_email_messages
@@ -104,7 +101,7 @@ class RelayFixPackTest {
 				 '', '', '', true)
 			 RETURNING iem_inbound_email_message_id"
 		);
-		$stmt->execute(array($domain_id));
+		$stmt->execute(array((int)$domain->key));
 		$id = intval($stmt->fetchColumn());
 		$this->ok($id > 0, 'scratch row created');
 

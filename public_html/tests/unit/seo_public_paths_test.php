@@ -3,7 +3,7 @@
  * name: seo_public_paths
  * tier: db
  * env: any
- * needs: []
+ * needs: [site-data]
  */
 /**
  * The sitemap and the SEO inventory list only declared public pages

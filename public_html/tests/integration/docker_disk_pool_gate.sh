@@ -2,6 +2,7 @@
 # @joinery-test
 # name: docker_disk_pool
 # tier: safe
+# parallel: true
 # env: any
 # needs: []
 # timeout: 60

@@ -2,6 +2,7 @@
 # @joinery-test
 # name: xwing_browser
 # tier: safe
+# parallel: true
 # env: any
 # needs: [node]
 # timeout: 60

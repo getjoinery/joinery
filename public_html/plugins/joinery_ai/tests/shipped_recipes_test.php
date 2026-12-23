@@ -3,7 +3,7 @@
  * name: shipped_recipes
  * tier: db
  * env: any
- * needs: []
+ * needs: [site-data]
  */
 /**
  * Recipes that ship with new installs

@@ -2,6 +2,7 @@
 # @joinery-test
 # name: vault_rotation_resume
 # tier: safe
+# parallel: true
 # env: any
 # needs: [node]
 # timeout: 60

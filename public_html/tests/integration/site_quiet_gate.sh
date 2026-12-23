@@ -2,6 +2,7 @@
 # @joinery-test
 # name: site_quiet
 # tier: safe
+# parallel: true
 # env: any
 # needs: []
 # timeout: 120
@@ -322,8 +323,11 @@ PY
     chk "anything else without the cookie: 503, no Location" "$(answer qsite.example /copy-key)" "503||-"
     chk "a wrong secret: 503" "$(answer qsite.example "/.joinery-look/$(printf '0%.0s' $(seq 32))/key" | cut -d'|' -f1)" "503"
     chk "with the cookie, the site answers (404 here: no page)" "$(answer qsite.example /copy-key "joinery_look=${secret}" | cut -d'|' -f1)" "404"
+    # Until the process has ended: Apache removes its pid file first and holds
+    # its port a moment longer, and the start below would be refused.
+    WAS="$(cat "$AP/logs/pid" 2>/dev/null)"
     /usr/sbin/apache2 -k stop -f "$AP/main.conf" >/dev/null 2>&1
-    for _ in $(seq 50); do [ -e "$AP/logs/pid" ] || break; sleep 0.1; done
+    for _ in $(seq 100); do [ -n "$WAS" ] && kill -0 "$WAS" 2>/dev/null || break; sleep 0.1; done
 
     # The forward, served: its copy is a closed port here, so a proxied
     # request is answered 503 at once (the proxy cannot connect), and only a

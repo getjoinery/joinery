@@ -2,6 +2,7 @@
 # @joinery-test
 # name: container_inventory
 # tier: safe
+# parallel: true
 # env: any
 # needs: []
 # timeout: 60

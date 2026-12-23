@@ -3,7 +3,7 @@
  * name: staged_rollout
  * tier: db
  * env: dev-only
- * needs: []
+ * needs: [site-data]
  */
 
 /**

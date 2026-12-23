@@ -3,7 +3,7 @@
  * name: joinery_ai_paired_host_app
  * tier: db
  * env: dev-only
- * needs: []
+ * needs: [dev-web]
  * timeout: 240
  * covers: [sync/jla/**, sync/jd-platform/**]
  */

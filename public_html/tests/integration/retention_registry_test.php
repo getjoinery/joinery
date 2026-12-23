@@ -4,6 +4,7 @@
  * tier: db
  * env: dev-only
  * needs: []
+ * alone: true   # the retention sweep it runs removes the search files in /dev/shm that no open window holds, another suite's too
  */
 /**
  * Retention registry — the declarations that replaced twelve purge tasks

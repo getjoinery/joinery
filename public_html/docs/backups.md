@@ -1907,6 +1907,11 @@ the box as `copy_take_key` does, writes the chain key where Prepare would have,
 and only then restores. A right answer without the value, or a value that does
 not open the box, refuses the restore.
 
+**One schema is dropped at a time.** All databases on a server share one room for
+locks, and dropping a full site's schema takes about half of it. A second restore
+on the same server says it is waiting, and goes on when the first drop is done. It
+waits before it closes its own database, so a wait never takes a site down.
+
 **Nothing else writes while it loads.** `restore_database.sh` renames the
 database `{name}__restoring` for the load, so a page or a scheduled task that
 asks for it by name finds nothing and writes nothing: a row written mid-load

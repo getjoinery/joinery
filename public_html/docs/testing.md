@@ -44,7 +44,7 @@ running anything:
  * name: cloud_offload_engine
  * tier: safe            # safe | db | test-db | live
  * env: dev-only         # any | prod-verify | dev-only
- * needs: []             # e.g. [stripe-test-keys, macmini, mailgun, b2, rust, curl, chrome, test-cloud, agent-source]
+ * needs: []             # e.g. [stripe-test-keys, macmini, mailgun, b2, rust, curl, chrome, test-cloud, agent-source, installed-site, site-data]
  * covers: []            # optional repo-relative globs the suite reaches WITHOUT loading
  * timeout: 180          # optional wall-clock cap in seconds (default 180, max 1800; 5400 for a live suite)
  * parallel: true        # optional, safe tier only: runs beside other suites
@@ -52,15 +52,24 @@ running anything:
  */
 ```
 
-`parallel: true` puts a safe-tier suite in a pool that runs three at a time
-ahead of the serial batch. Declare it only for a suite that shares nothing
+`parallel: true` puts a safe-tier suite in a pool that runs three at a time.
+The pool's PHP suites run first and the serial batch starts when the last of
+them has ended; its shell gates then run beside the serial batch, those with the
+longest `timeout:` first. Gates that need `rust` share one build folder, so only
+one of them runs at a time (`HARNESS_ONE_AT_A_TIME_NEEDS` in
+`tests/lib/batches.php`). Declare it only for a suite that shares nothing
 written: no database writes (not even rolled-back ones), no site settings, no
 mail, no fixed file paths (temp names carry `getmypid()` or random bytes), no
 servers or ports, and no assertion on a machine-wide quantity such as free disk
-space. Two parts of that are enforced. The harness makes a parallel suite's
-database session read-only, so a write fails on the spot, and skips the shared
-mail and fixture cleanup passes. The runner fails any suite outside the safe
-tier that declares it. `--serial` and `--only` run parallel suites serially.
+space. A shell gate that declares it works in a `mktemp` folder with stand-ins
+for the programs it would call, and does not walk the live `public_html/`, where
+a database suite may be putting a fixture plugin. Most of that is enforced. A
+parallel suite's database session is read-only (the harness sets it for PHP, the
+runner's `PGOPTIONS` for a shell gate), so a write fails on the spot, and the
+harness skips the shared mail and fixture cleanup passes. The runner fails any
+suite outside the safe tier that declares it. `harness_contract` reads every
+parallel shell gate and fails one that walks the live tree, uses the real
+database, stops programs by name, or builds with cargo without needing `rust`. `--serial` and `--only` run parallel suites serially.
 
 `alone: true` holds a suite back until the pool, the serial batch and the
 test-db lane have all ended, then runs it alone in its own run. Declare it on a
@@ -186,7 +195,7 @@ holds, and the summary names which:
 
 - the map has no entry for it — unknown means run, never skip;
 - its own file changed, or a fixture in its area (`tests/X/fixtures/` selects
-  the suites under `tests/X/`; `tests/fixtures/` selects everything);
+  the suites under `tests/X/`; for `tests/fixtures/` see below);
 - a changed file is in its recorded `files` or matches its `covers`;
 - it drives the web server (`needs: [dev-web]`, or its last run requested a
   page from this site through `harness_request()`, which the result records as
@@ -224,14 +233,25 @@ namespace; a trait's methods, and those of an anonymous class at file scope,
 compare by method name alone, since the trace reports them under the class
 that uses them. A closure belongs to the function whose body holds it.
 
-A change to `tests/run.php`, `tests/lib/harness.php`, `tests/lib/coverage.php`,
-`tests/lib/discovery.php`, `tests/lib/gate.php` or `tests/lib/function_trace.php`
-runs the whole batch: the harness changing invalidates every recorded reach,
-and no suite loads the runner, the selection, the discovery or the gate, so
-reach cannot see them. Every other file under
-`tests/lib/` — a fixture library, the HTTP or logic helpers — is loaded by the
-suites that use it and recorded in their reach, so it selects only those. A
-stale or missing map can therefore only widen a run, never wrongly narrow it.
+**What a change to the tests' own machinery selects.** Three files run the
+whole batch, because every result hangs on them and no suite's reach can show
+it: `tests/lib/launch.php` (how a suite is started and its result read),
+`tests/lib/function_trace.php` (started before its first line) and
+`tests/lib/batches.php` (who runs beside whom). Everything else selects like any
+other file:
+
+- `tests/lib/harness.php` is in every PHP suite's recorded reach. An edit inside
+  its functions selects the suites that ran them, any other edit every PHP
+  suite. No shell gate loads it.
+- The rest of the runner (`tests/run.php`, and `coverage.php`, `discovery.php`
+  and `gate.php` under `tests/lib/`) decides which suites run and what is
+  printed, and selects the suites that load it or name it in `covers:`.
+- Any other file under `tests/lib/`, a fixture library or the HTTP or logic
+  helpers, selects the suites that load it.
+- A shared fixture (`tests/fixtures/`) selects the suites whose own text, or a
+  test file they load, says `fixtures` (`coverage_fixture_readers()`).
+
+A stale or missing map can only widen a run, never wrongly narrow it.
 
 **What the output says.** The summary states how many changed files selected
 how many suites and why each ran; the aggregate JSON carries the same as
@@ -241,14 +261,84 @@ listed as uncovered — a coverage gap named at the moment someone is looking
 selects nothing exits 0: a docs-only change is legitimately green.
 
 `--changed` refuses the `live` and `deploy` tiers (real effects and deployed
-nodes are never silently narrowed), refuses `--only` (which already names its
+nodes are never silently narrowed; `--mine` and `--copy` refuse them too), refuses `--only` (which already names its
 test), and refuses to run without git and a repository.
+
+### `--mine` and `--copy`: a run in a folder of its own
+
+Several sessions edit one working tree. A run there tests everybody's unfinished
+edits, and a file saved while it runs changes what the later suites test. Two
+options run the suites in a private copy instead (`tests/lib/private_copy.php`):
+
+- **`--mine`** tests the last commit plus the files this session changed, with the
+  suites those files can reach (it implies `--changed`). It is the working loop:
+  `php tests/run.php --mine`, and `php tests/run.php db --mine` before a commit.
+- **`--copy`** tests the whole tree exactly as it stands when the run starts.
+
+*Whose files.* `work --mine` answers from the edit log, where a hook writes which
+session changed which file: an edit, or a shell command that took under a minute
+and named the file, counts as the session's own; a command that only ran while the
+file changed is weaker. A session is known by its name, so it keeps its files after
+`/clear`. The run prints what is not clear-cut, and what it leaves out though a command
+of yours ran as it changed. A file two
+sessions edited is tested whole, with both edits. A file the log cannot place is
+taken as yours, because leaving out your own change would pass a test that never
+saw it. A file nobody logged is left out; `--mine=PATH,PATH` adds files by name,
+and is the whole list for an assistant without the log.
+
+*What the copy is.* A git clone under `~/.joinery-tests/<session>/` that shares
+the repository's objects: its HEAD is the real HEAD and its uncommitted files are the
+ones under test, so selection, tree id and reuse work in it unchanged. It takes about
+two seconds to make or bring up to date, keeps its compiled code between runs, and is
+removed after a week unused. It reads the site's own settings, databases, uploaded files,
+`vendor/`, and the built binaries and release files beside the code. The Rust sync engine
+it compiles for itself, so its first run of those gates takes minutes longer. The agent's source,
+a repository of its own, is taken as the site is: as it stands for `--copy`, at its last
+commit for `--mine`, where `JOINERY_AGENT_SOURCE=~/joinery-agent`
+tests its uncommitted files. To work in a copy by hand, put a file named `KEEP` beside its site folder: no run then resets or removes it.
+
+*What stays shared.* The gate, its records and the coverage map are the real tree's,
+so runs still take turns. A copy borrows any run's results, but only another copy borrows
+its own: it lacks some files git ignores, and a suite that skips a check there has not
+checked it in the real tree. A suite that asks the web
+server, or one that tests the installed site, runs from the shared tree and its line
+says `[shared tree]`: those test everybody's edits, and their results are never
+borrowed. A suite says it is one with `needs: [installed-site]`.
+
+*A database for each worker.* In a copy, the serial suites that can do without the
+site's rows run three at a time, each worker on a database of its own
+(`tests/lib/worker_databases.php`): the structure of the site's database with its
+small reference tables and no content, as the test database is. They are made at
+the start of each run that has twelve or more such suites. Two suites there cannot
+meet in a table, a setting or a count, whatever their code does. The copy's settings
+file names the database to every process a suite starts; nothing in the site's code
+knows about it. Each worker database hands out ids of a range of its own and has its
+own upload folders: code that removes files no row names would otherwise remove the
+site's.
+These stay in the serial batch, on the site's database:
+
+- a suite that asks the web server or needs the installed site;
+- one that switches to the test database itself (`harness_test_mode()`);
+- a shell gate that is not `parallel: true`;
+- one that is about rows this site has, which says so with `needs: [site-data]`. Most
+  suites that should say it and do not fail every time, on an empty table. One that
+  only checks less there would pass, so each pass is compared with the fullest one the
+  same test file has had on the site's database. One that falls short runs again there
+  at the end, that result counts, and the summary names the suite.
+
+A suite makes the rows it needs, so few should ever say it. Other files are shared by
+the suites of one run: work in a scratch directory named for the process. A process a
+suite starts must be given the suite's environment (`getenv()`, never `$_ENV`, which
+PHP leaves empty here): in a copy, one that is not told its database stops with an
+error. By hand in a copy, set `JOINERY_TEST_DBNAME` to the site's database.
+
+`--mine` refuses `--changed` and `--only`, which choose the suites another way.
 
 ### One run at a time: the gate
 
 Several agents share one box, and each runs the gate before checking in. A
-gate is a three-wide pool plus the test-database lane plus whatever a suite
-compiles, so two of them at once is more than four cores carry: the box
+gate is a serial batch, a three-wide pool beside it, the test-database lane and
+whatever a suite compiles, so two of them at once is more than the box carries: the box
 stops answering, and the overlap is also where most flaky reds come from
 (two runs sharing one database and one tree). So the box runs one at a time.
 
@@ -256,7 +346,8 @@ A run selecting more than ten suites takes an exclusive lock on
 `{site root}/cache/tests/gate.lock` before its first suite and holds it until
 its last result is in. A second such run prints who holds the gate and how
 far along it is, then a progress line every thirty seconds, and starts the
-moment the lock frees:
+moment the lock frees. If the tree was edited during the wait, it chooses its
+suites again and records the tree it then finds:
 
 ```
 Gate held by public-html-41 (pid 3408152): db --changed, 212/711 suites done, 0 failed, held 4m10s. Waiting (340 suites to run, more than the cutoff of 10)...
@@ -393,8 +484,8 @@ database held, what a setting was, or what another process wrote while the
 suite ran. That is the assumption `--changed` already makes when it skips a
 suite, and a result that was wrong for one of those reasons stays wrong when
 borrowed. `--fresh` looks at no record, and **the pre-publish gate is
-`php tests/run.php db --fresh`**: a release proves the tree it ships, on the
-box, now. Reuse is for the working loop and the pre-checkin gate, where the
+`php tests/run.php db --copy --fresh`**: a release proves the tree it ships, on the
+box, now, and an edit made while the gate runs is not in it. Reuse is for the working loop and the pre-checkin gate, where the
 question is "did my change break something".
 
 ### `deploy` is not a development tier
@@ -448,9 +539,10 @@ currently checks.
 The working loop is a scoped run: `php tests/run.php --changed` executes only
 the safe suites the edited files can reach — typically seconds. Pre-checkin,
 `php tests/run.php db --changed` does the same over the full gate's batch.
-The complete gate, `php tests/run.php db --fresh`, is the pre-publish proof:
-about 810 suites in roughly 35 to 40 minutes on the dev box, half of it in the
-90 shell gates (the test-db lane hides inside the db batch's wall clock).
+The complete gate, `php tests/run.php db --copy --fresh`, is the pre-publish proof:
+about 1,240 suites in roughly 20 minutes on the dev box. Four fifths of them are done
+in the first six minutes; the rest of the time is the long shell gates. Without
+`--copy` the database suites run one after another, and it takes longer.
 Without `--fresh` a run borrows whatever earlier results still hold, so a full
 `db` run takes anywhere from seconds to that, depending on how widely loaded
 the edited files are.

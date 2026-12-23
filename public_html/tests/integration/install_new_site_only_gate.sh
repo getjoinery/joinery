@@ -2,6 +2,7 @@
 # @joinery-test
 # name: install_new_site_only
 # tier: safe
+# parallel: true
 # env: any
 # needs: []
 # timeout: 120

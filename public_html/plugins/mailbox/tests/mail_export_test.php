@@ -40,6 +40,7 @@
  */
 require_once(__DIR__ . '/../../../tests/lib/harness.php');
 harness_boot();
+harness_hold_task_passes(); // cron runs a queued export or import, and tells its owner, within the minute
 require_once(__DIR__ . '/../../../tests/lib/vault_fixtures.php');
 require_once(__DIR__ . '/../../../tests/lib/http.php');
 $has_session = vault_ensure_session(); // before any output: the Private build opens a window

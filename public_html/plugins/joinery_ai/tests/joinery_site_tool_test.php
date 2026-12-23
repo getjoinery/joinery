@@ -3,7 +3,7 @@
  * name: joinery_ai_joinery_site_tool
  * tier: db
  * env: dev-only
- * needs: []
+ * needs: [dev-web]
  * timeout: 300
  */
 /**

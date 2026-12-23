@@ -2,6 +2,7 @@
 # @joinery-test
 # name: site_engine
 # tier: safe
+# parallel: true
 # env: any
 # needs: []
 # timeout: 120

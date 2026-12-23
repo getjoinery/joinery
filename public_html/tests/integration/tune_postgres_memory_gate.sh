@@ -2,6 +2,7 @@
 # @joinery-test
 # name: tune_postgres_memory
 # tier: safe
+# parallel: true
 # env: any
 # needs: []
 # timeout: 60

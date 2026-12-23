@@ -2,6 +2,7 @@
 # @joinery-test
 # name: largest_files
 # tier: safe
+# parallel: true
 # env: any
 # needs: []
 # timeout: 180

@@ -2,6 +2,7 @@
 # @joinery-test
 # name: follow_main
 # tier: safe
+# parallel: true
 # env: any
 # needs: []
 # timeout: 60

@@ -2,6 +2,7 @@
 # @joinery-test
 # name: unjoined_refresh
 # tier: safe
+# parallel: true
 # env: any
 # needs: []
 # timeout: 120

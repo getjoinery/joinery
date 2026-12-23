@@ -3,7 +3,7 @@
  * name: install_service_tools
  * tier: db
  * env: dev-only
- * needs: []
+ * needs: [site-data]
  */
 
 /**
@@ -25,11 +25,13 @@ $php = PHP_BINARY;
 
 /** Run a tool with exactly this environment; returns [exit code, stdout lines]. */
 function install_tool_run(string $tool, array $env): array {
+	// env -i so nothing from this shell leaks in as an input. In a private copy the
+	// database's name is one (tests/lib/worker_databases.php).
+	if (getenv('JOINERY_TEST_DBNAME')) $env['JOINERY_TEST_DBNAME'] = getenv('JOINERY_TEST_DBNAME');
 	$prefix = '';
 	foreach ($env as $k => $v) {
 		$prefix .= $k . '=' . escapeshellarg($v) . ' ';
 	}
-	// env -i so nothing from this shell leaks in as an input.
 	$cmd = 'env -i ' . $prefix . escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg($tool) . ' 2>&1';
 	exec($cmd, $lines, $code);
 	return array($code, $lines);

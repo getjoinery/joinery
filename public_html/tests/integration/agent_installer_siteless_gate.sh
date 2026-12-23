@@ -2,6 +2,7 @@
 # @joinery-test
 # name: agent_installer_siteless
 # tier: safe
+# parallel: true
 # env: any
 # needs: []
 # timeout: 90

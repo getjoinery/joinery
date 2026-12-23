@@ -2,6 +2,7 @@
 # @joinery-test
 # name: drive_crypto_roundtrip
 # tier: safe
+# parallel: true
 # env: any
 # needs: [node]
 # timeout: 60

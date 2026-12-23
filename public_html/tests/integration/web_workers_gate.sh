@@ -2,6 +2,7 @@
 # @joinery-test
 # name: web_workers
 # tier: safe
+# parallel: true
 # env: any
 # needs: []
 # timeout: 60

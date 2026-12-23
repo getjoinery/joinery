@@ -2,6 +2,7 @@
 # @joinery-test
 # name: docker_multi_tenant
 # tier: safe
+# parallel: true
 # env: any
 # needs: []
 # timeout: 60

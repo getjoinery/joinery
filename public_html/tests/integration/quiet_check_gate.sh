@@ -2,6 +2,7 @@
 # @joinery-test
 # name: quiet_check
 # tier: safe
+# parallel: true
 # env: any
 # needs: []
 # timeout: 60

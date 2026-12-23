@@ -2,6 +2,7 @@
 # @joinery-test
 # name: upgrade_cleanup
 # tier: safe
+# parallel: true
 # env: any
 # needs: []
 # timeout: 60

@@ -2,6 +2,7 @@
 # @joinery-test
 # name: install_kernel_floor
 # tier: safe
+# parallel: true
 # env: any
 # needs: []
 # timeout: 60

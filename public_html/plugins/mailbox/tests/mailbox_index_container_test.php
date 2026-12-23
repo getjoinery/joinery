@@ -4,6 +4,7 @@
  * tier: db
  * env: dev-only
  * needs: []
+ * alone: true   # its sweep removes the search files in /dev/shm that no open window holds, another suite's too
  */
 /**
  * MailboxIndex persistence (specs/mailbox_search_index_streaming_seal.md § 3.3–3.4):

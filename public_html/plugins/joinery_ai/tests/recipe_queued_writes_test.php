@@ -3,7 +3,7 @@
  * name: recipe_queued_writes
  * tier: db
  * env: dev-only
- * needs: []
+ * needs: [site-data]
  */
 /**
  * A recipe that reads strangers proposes; the owner writes — and a memory

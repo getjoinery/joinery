@@ -2,6 +2,7 @@
 # @joinery-test
 # name: restore_adopt_key
 # tier: safe
+# parallel: true
 # env: any
 # needs: []
 # timeout: 120

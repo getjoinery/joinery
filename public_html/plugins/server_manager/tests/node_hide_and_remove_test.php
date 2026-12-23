@@ -3,7 +3,7 @@
  * name: node_hide_and_remove
  * tier: db
  * env: dev-only
- * needs: []
+ * needs: [site-data]
  */
 /**
  * Hide a site, or remove it for good (spec node_hide_and_remove).

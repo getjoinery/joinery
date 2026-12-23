@@ -2,6 +2,7 @@
 # @joinery-test
 # name: unban_address
 # tier: safe
+# parallel: true
 # env: any
 # needs: []
 # timeout: 60

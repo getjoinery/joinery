@@ -3,7 +3,7 @@
  * name: mailbox_container_mail
  * tier: db
  * env: dev-only
- * needs: []
+ * needs: [site-data]
  */
 /**
  * A site container has no mail server of its own

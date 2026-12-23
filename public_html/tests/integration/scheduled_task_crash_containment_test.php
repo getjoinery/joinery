@@ -249,6 +249,9 @@ PHP
 require_once(PathHelper::getIncludePath('includes/ScheduledTaskInterface.php'));
 class CrashTestOutOfMemory implements ScheduledTaskInterface {
 	public function run(array $config) {
+		// The class map goes, as when a plugin is switched meanwhile, so
+		// recording the failure has to build it again.
+		ClassAutoloader::flush();
 		ini_set('memory_limit', (memory_get_usage() + 4 * 1024 * 1024) . '');
 		$hog = array();
 		while (true) { $hog[] = str_repeat('x', 1024 * 1024); }
@@ -266,6 +269,33 @@ PHP
 	check(count($recorded) === 1 && strpos($recorded[0], 'memory') !== false,
 		'and the fatal is recorded as an error once', json_encode($recorded));
 	check($exit_code !== 0, 'the pass still exits non-zero', (string)$exit_code);
+
+	// Where php.ini lets no script past its own limit (max_memory_limit, PHP
+	// 8.5), there is no more room to give. Asking for it would raise a warning,
+	// recorded ahead of the fatal. The task leaves 32 MB and asks for 48.
+	$db->exec("DELETE FROM sct_scheduled_tasks WHERE sct_task_class LIKE 'CrashTest%'");
+	$write_task('CrashTestOutOfMemory', <<<'PHP'
+<?php
+require_once(PathHelper::getIncludePath('includes/ScheduledTaskInterface.php'));
+class CrashTestOutOfMemory implements ScheduledTaskInterface {
+	public function run(array $config) {
+		$hog = str_repeat('x', ini_parse_quantity(ini_get('memory_limit')) - memory_get_usage(true) - 32 * 1024 * 1024);
+		return array('status' => 'success', 'message' => strlen($hog . str_repeat('y', 48 * 1024 * 1024)));
+	}
+}
+PHP
+	);
+	$activate('CrashTestOutOfMemory');
+	$warned = "SELECT count(*) FROM err_general_errors WHERE err_message LIKE 'Failed to set memory_limit%'";
+	$warned_before = (int)$db->query($warned)->fetchColumn();
+	$output = array();
+	exec('php -d memory_limit=128M -d max_memory_limit=128M ' . escapeshellarg($runner) . ' 2>&1', $output, $exit_code);
+	$oom = $status_of('CrashTestOutOfMemory');
+	check($oom['sct_last_run_status'] === 'error' && strpos((string)$oom['sct_last_run_message'], 'memory') !== false
+		&& count($errors_at('CrashTestOutOfMemory')) === 2,
+		'with a ceiling on the limit, the row and the error are recorded all the same', json_encode(array($oom, $errors_at('CrashTestOutOfMemory'))));
+	check((int)$db->query($warned)->fetchColumn() === $warned_before && strpos(implode("\n", $output), 'Failed to set memory_limit') === false,
+		'and no warning about the limit is raised or recorded', implode("\n", $output));
 
 	// -----------------------------------------------------------------------
 	section('H. The same failure with other counts is the same failure');

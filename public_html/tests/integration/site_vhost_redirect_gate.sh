@@ -2,6 +2,7 @@
 # @joinery-test
 # name: site_vhost_redirect
 # tier: safe
+# parallel: true
 # env: any
 # needs: []
 # timeout: 60

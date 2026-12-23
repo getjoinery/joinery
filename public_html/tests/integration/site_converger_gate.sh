@@ -2,9 +2,10 @@
 # @joinery-test
 # name: site_converger
 # tier: safe
+# parallel: true
 # env: any
 # needs: []
-# timeout: 60
+# timeout: 180
 # covers: [maintenance_scripts/sysadmin_tools/site_converger.sh]
 #
 # site_converger.sh (the site_converger observe word) driven against a stub

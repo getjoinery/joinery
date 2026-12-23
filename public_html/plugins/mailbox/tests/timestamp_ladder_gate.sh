@@ -2,6 +2,7 @@
 # @joinery-test
 # name: mailbox_timestamp_ladder
 # tier: safe
+# parallel: true
 # env: any
 # needs: [node]
 # timeout: 60

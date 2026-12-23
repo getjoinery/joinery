@@ -3,7 +3,7 @@
  * name: joinery_calls
  * tier: db
  * env: any
- * needs: []
+ * needs: [site-data]
  */
 /**
  * The rules of a Joinery call (specs/calls_plugin.md §12).

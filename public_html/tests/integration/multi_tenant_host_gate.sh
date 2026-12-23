@@ -2,6 +2,7 @@
 # @joinery-test
 # name: multi_tenant_host
 # tier: safe
+# parallel: true
 # env: any
 # needs: []
 # timeout: 60

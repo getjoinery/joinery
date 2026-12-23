@@ -2,6 +2,7 @@
 # @joinery-test
 # name: listening_sockets
 # tier: safe
+# parallel: true
 # env: any
 # needs: []
 # timeout: 60

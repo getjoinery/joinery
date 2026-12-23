@@ -3,7 +3,7 @@
  * name: site_rollout_payload
  * tier: db
  * env: any
- * needs: []
+ * needs: [site-data]
  * timeout: 180
  *
  * The site payload (specs/server_rollouts.md D9, WP5): a server this

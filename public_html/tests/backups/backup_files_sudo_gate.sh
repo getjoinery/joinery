@@ -2,6 +2,7 @@
 # @joinery-test
 # name: backup_files_sudo
 # tier: safe
+# parallel: true
 # env: any
 # needs: []
 # timeout: 120

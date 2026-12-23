@@ -2,6 +2,7 @@
 # @joinery-test
 # name: setup_ssl_retry
 # tier: safe
+# parallel: true
 # env: any
 # needs: []
 # timeout: 60

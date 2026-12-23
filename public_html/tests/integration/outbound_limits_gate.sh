@@ -2,6 +2,7 @@
 # @joinery-test
 # name: outbound_limits
 # tier: safe
+# parallel: true
 # env: any
 # needs: []
 # timeout: 120

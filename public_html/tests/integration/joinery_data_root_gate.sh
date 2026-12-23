@@ -2,9 +2,10 @@
 # @joinery-test
 # name: joinery_data_root
 # tier: safe
+# parallel: true
 # env: any
 # needs: []
-# timeout: 300
+# timeout: 600
 # covers: [maintenance_scripts/install_tools/joinery_data_root.sh, maintenance_scripts/install_tools/install.sh]
 #
 # The host's data root (specs/one_data_root.md WP1), against a scratch root
@@ -1005,7 +1006,7 @@ chk "XFS on the mapping, not the image" \
 chk "the key material in /run is gone" "$(ls "$R/run/joinery" | grep -c data-root-key)" "0"
 chk "the unlock identity is made for the escrow holder to know it by (D3)" "$(grep -c '^agent data-root identity$' "$LOG")" "1"
 # The agent adds escrow slots itself (escrow.go): its slot settings are these.
-AGENT_ESCROW="${HOME}/joinery-agent/escrow.go"
+AGENT_ESCROW="${JOINERY_AGENT_SOURCE:-$HOME/joinery-agent}/escrow.go"
 if [ -f "$AGENT_ESCROW" ]; then
     chk "the agent's key slots are the script's: PBKDF2-SHA256 at the same count" \
         "$(grep -c -e 'luksSlotPBKDF      = "pbkdf2"' -e 'luksSlotHash       = "sha256"' -e "luksSlotIterations = \"$(sed -n 's/^LUKS_ITERATIONS=//p' "$SCRIPT")\"" "$AGENT_ESCROW")" "3"

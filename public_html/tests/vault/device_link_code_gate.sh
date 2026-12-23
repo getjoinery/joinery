@@ -2,6 +2,7 @@
 # @joinery-test
 # name: vault_device_link_code
 # tier: safe
+# parallel: true
 # env: any
 # needs: [node]
 # timeout: 60

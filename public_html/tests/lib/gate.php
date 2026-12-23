@@ -47,6 +47,7 @@
  * while the real gate is held; JOINERY_GATE_CUTOFF (same gating) lowers the
  * queue cutoff so such a test can exercise the wait.
  *
+ * @version 1.9 - a shared fixture refuses only the suites whose test code names one (coverage_fixture_readers())
  * @version 1.8 - gate_test_db_hold(): one run at a time rebuilds the test database, and never under another run using it
  * @version 1.7 - gate_records_load() yields one record at a time: a box with two days of records held 1.9 GB per
  *                run, and three runs at once filled it
@@ -492,6 +493,7 @@ function gate_reach_complete(array $r, array $meta) {
 	if (($meta['env'] ?? '') === 'prod-verify') return false;
 	if (in_array('dev-web', $meta['needs'] ?? array(), true)) return false;
 	if (!empty($r['web'])) return false; // it drove the web server without declaring dev-web
+	if (!empty($r['in_place'])) return false; // it tested the shared tree, not the copy its record names
 	$is_sh = strtolower(pathinfo($r['path'] ?? '', PATHINFO_EXTENSION)) === 'sh';
 	// A shell gate's covers is its whole declaration, so one that declares none
 	// has said nothing about what it tests: it is never borrowed, it runs.
@@ -505,15 +507,17 @@ function gate_reach_complete(array $r, array $meta) {
  * as discovered now; $rel is its path under public_html. Returns '' when
  * reusable, else the reason it is not.
  */
-function gate_reuse_refusal(array $result, array $meta, $rel, array $changed, $debug_env_matches, array $code_unchanged = array(), array $fn_changes = array()) {
-	if (empty($result['reach_complete'])) return 'reach not complete';
+function gate_reuse_refusal(array $result, array $meta, $rel, array $changed, $debug_env_matches, array $code_unchanged = array(), array $fn_changes = array(), ?array $fixture_readers = null) {
+	// Judged by today's rule as well as the one it was recorded under.
+	if (empty($result['reach_complete']) || !gate_reach_complete($result + array('path' => $rel), $meta)) return 'reach not complete';
 	if (($result['status'] ?? '') === 'fail') return 'a fail is never borrowed; it is re-proven here';
 	if (($result['status'] ?? '') !== 'pass') return 'not a pass';
 	if (!$debug_env_matches) return 'different debug environment';
 	$key = 'public_html/' . ltrim($rel, '/');
 	$entry = array('files' => array_values($result['files'] ?? array()), 'covers' => array_values($result['covers'] ?? array()));
 	if (isset($result['functions']) && is_array($result['functions'])) $entry['functions'] = $result['functions'];
-	$sel = coverage_select(array(array('path' => $key, 'meta' => $meta)), array($key => $entry), $changed, $code_unchanged, $fn_changes);
+	if (isset($result['header'])) $entry['header'] = $result['header'];
+	$sel = coverage_select(array(array('path' => $key, 'meta' => $meta)), array($key => $entry), $changed, $code_unchanged, $fn_changes, $fixture_readers);
 	if ($sel['run_all'] !== '') return $sel['run_all'];
 	if (isset($sel['selected'][$key])) return $sel['selected'][$key];
 	return '';
@@ -523,7 +527,10 @@ function gate_reuse_refusal(array $result, array $meta, $rel, array $changed, $d
  * Decide reuse for a selection. $to_run: discovered records [{path, meta}];
  * $records: gate_records_load(), newest first; $my_tree: gate_tree_id(). Returns
  * [rel path => result with reused_from]. Every record is diffed at most once,
- * and only while a selected suite is still undecided. $why collects, for each
+ * and only while a selected suite is still undecided. A run in a private copy
+ * lends only to another: a copy lacks what git ignores and nobody linked (a
+ * built app, for one), and a suite that found nothing to check there has not
+ * checked it in the real tree. $why collects, for each
  * suite NOT borrowed, the refusal from the newest record that had it, so the
  * summary can say what blocked reuse (usually one widely loaded file).
  */
@@ -533,8 +540,10 @@ function gate_reuse_plan(array $to_run, iterable $records, $my_tree, $site_root,
 	if ($my_tree === null) return $reused;
 	$pending = array();
 	foreach ($to_run as $d) $pending[harness_rel($d['path'], $root)] = $d['meta'];
+	$in_copy = private_copy_shared_root($root) !== null;
 	foreach ($records as $run) {
 		if (!$pending) break;
+		if (!empty($run['private_copy']) && !$in_copy) continue;
 		$wanted = array_intersect_key($run['results'], $pending);
 		if (!$wanted) continue;
 		$changed = gate_changed_between($site_root, $run['tree'], $my_tree, $code_unchanged, $fn_changes);
@@ -548,7 +557,7 @@ function gate_reuse_plan(array $to_run, iterable $records, $my_tree, $site_root,
 				$set = coverage_fnset_get($root, $r['functions_set']);
 				if ($set !== null) $r['functions'] = $set;
 			}
-			$refusal = gate_reuse_refusal($r, $pending[$rel], $rel, $changed, $debug_matches, $code_unchanged, $fn_changes);
+			$refusal = gate_reuse_refusal($r, $pending[$rel], $rel, $changed, $debug_matches, $code_unchanged, $fn_changes, coverage_fixture_readers($root));
 			unset($r['functions']);
 			if ($refusal !== '') { if (!isset($why[$rel])) $why[$rel] = $refusal; continue; }
 			unset($why[$rel]);

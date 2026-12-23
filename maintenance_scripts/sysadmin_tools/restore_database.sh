@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+#Version 3.25 - One schema is dropped at a time on a server: many restores at once filled PostgreSQL's room for
+#              locks and all failed. The wait comes before the database is closed
 #Version 3.24 - An option with no value after it is refused (the script looped on it forever), and an unknown
 #   option prints RESTORE_USAGE_ERROR like every other usage error
 #Version 3.23 - The key canary check finds the site by its database name (site_config_of_database), as the
@@ -88,6 +90,8 @@
 #     truncated file, or corrupt archive exits with the database untouched.
 #   * Replace semantics: DROP SCHEMA public CASCADE; CREATE SCHEMA public; then
 #     load under ON_ERROR_STOP=1 as --db-user (no dropdb/createdb superuser need).
+#   * One schema is dropped at a time on a server: the drop locks every object
+#     of the database at once, and all databases share one room for locks.
 #   * Closed while it is replaced: the database is renamed DB_NAME__restoring for
 #     the load, so nothing that asks for it by name writes to it mid-load, and is
 #     renamed back once loaded, or as it is if the load fails (stage 3).
@@ -682,6 +686,24 @@ keep_recovery_key() {
     fi
 }
 
+# The drop below holds a lock on every table, index, constraint and default
+# until it ends: about 5,300 for a full site, where a stock PostgreSQL has room
+# for some 10,000 among all its databases. Past that the drop fails, and so does
+# any other statement there that needs a lock. So one is dropped at a time.
+# The turn is waited for BEFORE the database is closed: a wait costs time, never
+# a site that is down. PostgreSQL's own folder stands for the server: every
+# account can open it and nobody writes to it. A drop takes seconds; without the
+# folder, or after two minutes, this one goes ahead unqueued.
+TURN=""
+if [ "$DB_EXISTS" = "1" ] || [ "$LOAD_DB" = "$WORK_DB" ]; then
+    TURN_AT=/var/lib/postgresql
+    if [ -r "$TURN_AT" ] && command -v flock >/dev/null 2>&1 && exec {TURN}<"$TURN_AT"; then
+        if ! flock -n "$TURN"; then
+            info "⏳ Another database on this server is being replaced; waiting for it..."
+            flock -w 120 "$TURN" || info "⚠ Still being replaced after two minutes; going ahead."
+        fi
+    fi
+fi
 if [ "$DB_EXISTS" = "1" ]; then
     info "🔒 Closing '$DB_NAME' to everything but this restore (renamed '$WORK_DB' for the load)..."
     if ! db_rename "$DB_NAME" "$WORK_DB"; then
@@ -699,6 +721,7 @@ if [ "$LOAD_DB" = "$WORK_DB" ]; then
         echo "RESTORE_LOAD_FAILED"
         exit 6
     fi
+    [ -z "$TURN" ] || exec {TURN}<&-
 else
     info "🏗️  Database '$DB_NAME' does not exist — creating it (as '$WORK_DB' until it is loaded)."
     if ! createdb -T template0 -U "$DB_USER" "$WORK_DB" 1>&2; then

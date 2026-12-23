@@ -2,6 +2,7 @@
 # @joinery-test
 # name: top_processes
 # tier: safe
+# parallel: true
 # env: any
 # needs: []
 # timeout: 60

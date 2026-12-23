@@ -59,8 +59,9 @@ $engine = $tools . '/restore_database.sh';
 $scratch = 'jy_rsrb_' . bin2hex(random_bytes(4));
 function rsrb_psql($sql, $db, $user, $pass) {
 	$out = array(); $rc = 0;
-	exec(sprintf('PGPASSWORD=%s psql -U %s -d %s -XtAc %s 2>&1', escapeshellarg($pass), escapeshellarg($user),
-		escapeshellarg($db), escapeshellarg($sql)), $out, $rc);
+	putenv('PGPASSWORD=' . $pass); // never on the command line, which every account can read
+	exec(sprintf('psql -U %s -d %s -XtAc %s 2>&1', escapeshellarg($user), escapeshellarg($db), escapeshellarg($sql)), $out, $rc);
+	putenv('PGPASSWORD');
 	return array($rc, trim(implode("\n", $out)));
 }
 list($rc, $out) = rsrb_psql("CREATE DATABASE {$scratch}", $live_db, $db_user, $db_pass);

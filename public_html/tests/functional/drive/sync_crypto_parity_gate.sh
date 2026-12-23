@@ -2,6 +2,7 @@
 # @joinery-test
 # name: sync_crypto_parity
 # tier: safe
+# parallel: true
 # env: any
 # needs: [rust, node]
 # covers: [sync/**, public_html/assets/js/vault-crypto.js, public_html/assets/js/drive-crypto.js]

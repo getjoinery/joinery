@@ -3,7 +3,7 @@
  * name: password_field_no_value
  * tier: db
  * env: dev-only
- * needs: []
+ * needs: [site-data]
  */
 /**
  * A stored credential never reaches the page, and a save never loses or wipes

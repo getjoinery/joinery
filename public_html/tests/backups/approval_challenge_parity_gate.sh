@@ -2,6 +2,7 @@
 # @joinery-test
 # name: approval_challenge_parity
 # tier: safe
+# parallel: true
 # env: any
 # needs: [go, node]
 # timeout: 180

@@ -2,6 +2,7 @@
 # @joinery-test
 # name: host_restrictions
 # tier: safe
+# parallel: true
 # env: any
 # needs: []
 # timeout: 60

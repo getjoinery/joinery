@@ -2,6 +2,7 @@
 # @joinery-test
 # name: joinery_local_ai_app
 # tier: safe
+# parallel: true
 # env: any
 # needs: [rust]
 # covers: [sync/jla/**, sync/jd-platform/**]

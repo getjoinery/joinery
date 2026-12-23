@@ -97,7 +97,7 @@ if ($fx === null) {
 }
 harness_defer(function() use ($fx) { s3fx_stop($fx); });
 
-$work = sys_get_temp_dir() . '/jy_backup_safety_' . getmypid();
+$work = sys_get_temp_dir() . '/backup_safety_test_' . getmypid();
 @mkdir($work . '/site', 0700, true);
 harness_defer(function() use ($work) { exec('rm -rf ' . escapeshellarg($work)); });
 

@@ -3,6 +3,7 @@
  * name: restore_database_envelope
  * tier: db
  * env: dev-only
+ * alone: true   # it checks that no restore left a file in /tmp, whoever ran it
  * needs: []
  */
 /**
@@ -108,10 +109,11 @@ $scratch = 'jy_rde_' . bin2hex(random_bytes(4));
 
 /** Run psql against $db and return [exit_code, stdout]. */
 function rde_psql($sql, $db, $user, $pass) {
-	$cmd = sprintf('PGPASSWORD=%s psql -U %s -d %s -tAc %s 2>&1',
-		escapeshellarg($pass), escapeshellarg($user), escapeshellarg($db), escapeshellarg($sql));
+	$cmd = sprintf('psql -U %s -d %s -tAc %s 2>&1', escapeshellarg($user), escapeshellarg($db), escapeshellarg($sql));
 	$out = []; $rc = 0;
+	putenv('PGPASSWORD=' . $pass); // never on the command line, which every account can read
 	exec($cmd, $out, $rc);
+	putenv('PGPASSWORD');
 	return [$rc, trim(implode("\n", $out))];
 }
 
@@ -292,6 +294,26 @@ check(!rde_sentinel_survives($scratch, $db_user, $db_pass),
 	'and the schema it replaced is gone',
 	'restore_database replaces a schema; a sentinel that survived it means the load ran somewhere '
 	. 'other than where the test was looking');
+
+section('One schema is dropped at a time on a server');
+
+// Every database on a server shares one room for locks, and a drop takes most
+// of it. Something else holds the turn here: the restore waits, then goes on.
+if (!is_readable('/var/lib/postgresql')) {
+	harness_skip('the restore waits for its turn', 'this machine has no /var/lib/postgresql to queue at');
+} else {
+	$holder = proc_open(['flock', '/var/lib/postgresql', 'sh', '-c', 'echo held; exec sleep 2'],
+		[0 => ['file', '/dev/null', 'r'], 1 => ['pipe', 'w'], 2 => ['file', '/dev/null', 'w']], $held);
+	fgets($held[1]);
+	list($marker, $stderr) = rde_restore($engine, $scratch, $archive, $home, $db_user, $db_pass);
+	$ended = !proc_get_status($holder)['running'];
+	fclose($held[1]);
+	proc_close($holder);
+	check(strpos($stderr, 'waiting for it') !== false && $ended && $marker === 'RESTORE_OK',
+		'a restore says it waits for the other one, waits, and then succeeds', $marker . "\n" . $stderr);
+	check(strpos($stderr, 'waiting for it') < strpos($stderr, 'Closing '),
+		'and its own database stays open until its turn has come', $stderr);
+}
 
 section('A dump the engine streamed opens unchanged');
 

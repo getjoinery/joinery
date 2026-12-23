@@ -214,7 +214,8 @@ class InboundRawStorageTest {
 		}
 
 		try {
-			$r = $this->ingest('fallback-' . $this->suffix);
+			// Bytes of its own: ones already stored are linked to, and nothing is written.
+			$r = $this->ingest('fallback-' . $this->suffix, '%PDF-1.4 fallback ' . $this->suffix);
 			$msg = new InboundEmailMessage($r['id'], TRUE);
 			$driver = (string)$msg->get('iem_raw_storage_driver');
 			$this->ok($driver === 'local' || $driver === 'inline',

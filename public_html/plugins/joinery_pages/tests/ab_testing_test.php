@@ -3,7 +3,7 @@
  * name: ab_testing
  * tier: db              # creates test + variant rows in the dev DB, self-cleans
  * env: dev-only
- * needs: []
+ * needs: [site-data]
  */
 
 /**

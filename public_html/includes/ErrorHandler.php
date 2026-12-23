@@ -6,6 +6,8 @@ require_once(__DIR__ . '/PathHelper.php');
  * 
  * This file consolidates interfaces and response classes to reduce file count
  * while maintaining clear separation of concerns.
+ *
+ * @version 1.2.0 - a process that dies of a fatal error gets room to record it (roomToRecord())
  */
 
 // ================================
@@ -352,6 +354,7 @@ class ErrorManager {
     public function handleFatalError(): void {
         $error = error_get_last();
         if ($error && in_array($error['type'], [E_ERROR, E_PARSE, E_CORE_ERROR, E_COMPILE_ERROR, E_USER_ERROR])) {
+            $this->roomToRecord();
             $fatalException = new \ErrorException(
                 $error['message'], 0, $error['type'], $error['file'], $error['line']
             );
@@ -359,6 +362,28 @@ class ErrorManager {
             // would stop the ones after it (a task runner marking its task
             // failed). PHP already ends a fatal with a non-zero status (255).
             $this->handleException($fatalException, false);
+        }
+    }
+
+    /**
+     * A process that ran out of memory still holds all of it when its shutdown
+     * functions run. Recording the error, and every shutdown function after
+     * this one, gets 64 MB more: rebuilding the class map alone takes 15 MB.
+     * Never past max_memory_limit (PHP 8.5): PHP refuses that with a warning,
+     * which would itself be recorded, before the error and with no room.
+     */
+    private function roomToRecord(): void {
+        $limit = ini_parse_quantity((string)ini_get('memory_limit'));
+        if ($limit <= 0) {
+            return; // no limit
+        }
+        $room = $limit + 64 * 1024 * 1024;
+        $ceiling = ini_parse_quantity((string)(ini_get('max_memory_limit') ?: '-1'));
+        if ($ceiling > 0) {
+            $room = min($room, $ceiling);
+        }
+        if ($room > $limit) {
+            ini_set('memory_limit', (string)$room);
         }
     }
 

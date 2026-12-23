@@ -2,6 +2,7 @@
 # @joinery-test
 # name: mailbox_mime_parser
 # tier: safe
+# parallel: true
 # env: any
 # needs: [node]
 # timeout: 60

@@ -2,6 +2,7 @@
 # @joinery-test
 # name: container_mail_stack
 # tier: safe
+# parallel: true
 # env: any
 # needs: []
 # timeout: 60

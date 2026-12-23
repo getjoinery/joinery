@@ -3,7 +3,7 @@
  * name: sandbox_sample_plugin
  * tier: db
  * env: dev-only
- * needs: []
+ * needs: [dev-web]
  * timeout: 240
  * covers: [public_html/docs/examples/notes_sample/**]
  */

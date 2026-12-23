@@ -2,6 +2,7 @@
 # @joinery-test
 # name: restart_unit
 # tier: safe
+# parallel: true
 # env: any
 # needs: []
 # timeout: 60

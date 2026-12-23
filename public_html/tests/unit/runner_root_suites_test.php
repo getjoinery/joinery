@@ -35,19 +35,22 @@ $ROOT_SUITES = array(
 
 $root = rtrim(PathHelper::getRootDir(), '/');
 $runner = (string)file_get_contents($root . '/tests/run.php');
+$launch = (string)file_get_contents($root . '/tests/lib/launch.php');
 
 section('The runner hands a suite to the web user');
 
 $body = '';
-if (preg_match('/^function runner_suite_command\(.*?^}/ms', $runner, $m)) {
+if (preg_match('/^function runner_suite_command\(.*?^}/ms', $launch, $m)) {
 	$body = $m[0];
 }
-check($body !== '', 'tests/run.php has runner_suite_command()');
+check($body !== '', 'tests/lib/launch.php has runner_suite_command()');
 check(strpos($body, 'DeploymentHelper::asWebUser(') !== false, 'it switches through DeploymentHelper::asWebUser()');
 check((bool)preg_match('/refused\'\]\s*!==\s*\'\'.*?exit 1/s', $body), 'a refused switch fails the suite and does not run it');
 check((bool)preg_match('/in_array\(\'root\',\s*\$d\[\'meta\'\]\[\'needs\'\]/', $body), 'only a suite that declares the root need stays root');
-check(substr_count($runner, 'proc_open(') === 2 && substr_count($runner, 'runner_suite_command(') === 2,
-	'the one place a suite is started builds its command there (two proc_open calls: the suite and the test-db lane worker)');
+check(substr_count($launch, 'proc_open(') === 1 && substr_count($launch, 'runner_suite_command(') === 2,
+	'the one place a suite is started builds its command there');
+check(substr_count($runner, 'proc_open(') === 1 && strpos($runner, "' --lane-worker'") !== false,
+	'tests/run.php starts one process itself, the test-db lane worker');
 check((bool)preg_match('/case \'root\':.*?runner_is_root\(\)/s', $runner), 'the root need is met only for a root runner');
 
 section('The suites that stay root');

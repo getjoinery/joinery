@@ -23,6 +23,9 @@
  * tests/unit/changed_selection_test.php exercises the selection logic with
  * fabricated maps and change lists.
  *
+ * @version 1.8 - an edit to the harness selects by the functions it changed, and one to the runner by
+ *                what loads it; only launch.php, function_trace.php and batches.php run everything;
+ *                a shared fixture selects the suites whose test code names one
  * @version 1.7 - tests/lib/batches.php (who runs beside whom) changing runs the whole batch
  * @version 1.6 - a suite whose last run drove the web server (map entry `web`) selects as dev-web, declared or not
  * @version 1.5 - a shell gate that declares no covers: is selected by every change (it never said what it tests)
@@ -37,9 +40,11 @@
  * @version 1.0
  */
 
+require_once(__DIR__ . '/private_copy.php'); // a run in a private copy shares the real tree's map
+
 /** Where the map lives: beside class_map.php, per box, never committed. */
 function coverage_map_path($root) {
-	return dirname($root) . '/cache/test_coverage_map.json';
+	return dirname(private_copy_state_root($root)) . '/cache/test_coverage_map.json';
 }
 
 /** ['<repo-relative suite path>' => {name, recorded_at, files, covers}] */
@@ -47,6 +52,67 @@ function coverage_map_load($root) {
 	$raw = @file_get_contents(coverage_map_path($root));
 	$map = $raw === false ? null : json_decode($raw, true);
 	return is_array($map) ? $map : array();
+}
+
+/** The check harness_finish() adds to a suite that could have touched the repository. */
+const HARNESS_REPO_UNCHANGED = 'the real repository is as this test found it';
+
+/**
+ * Did this suite pass with every check of its own skipped? The harness adds a check
+ * to some suites itself (the repository is unchanged), which says nothing about them.
+ */
+function coverage_checked_nothing(array $result) {
+	if ($result['status'] !== 'pass' || ($result['stats']['skipped'] ?? 0) < 1) return false;
+	foreach ($result['sections'] ?? array() as $section) {
+		foreach ($section['checks'] ?? array() as $check) {
+			if ($check['passed'] !== null && $check['label'] !== HARNESS_REPO_UNCHANGED) return false;
+		}
+	}
+	return !empty($result['sections']) || $result['stats']['passed'] === 0;
+}
+
+/**
+ * The passes on a worker database that checked less than the same test file did when
+ * it last passed on the site's: [path => "31 checks, 33 on the site's database"].
+ */
+function coverage_checked_less(array $results, array $map, $root) {
+	$less = array();
+	foreach ($results as $r) {
+		$was = $map['public_html/' . ltrim($r['path'] ?? '', '/')]['site_checks'] ?? null;
+		if (empty($r['worker_database']) || ($r['status'] ?? '') !== 'pass' || !is_array($was) || $was[2] !== @md5_file($root . '/' . $r['path'])) continue;
+		$now = array((int)$r['stats']['total'], (int)$r['stats']['skipped']);
+		if ($now[0] < $was[0] || $now[1] > $was[1]) {
+			$less[$r['path']] = $now[0] . ' checks' . ($now[1] ? ', ' . $now[1] . ' skipped' : '') . '; ' . $was[0] . ($was[1] ? ', ' . $was[1] . ' skipped' : '') . " on the site's database";
+		}
+	}
+	return $less;
+}
+
+/**
+ * What to do about the suites coverage_checked_less() named: [the results without
+ * theirs, the suites to run again, path => run a borrowed one came from]. A borrowed
+ * result can be one of them, when the site's database has since shown the test to
+ * check more, so the suites are found among all that are declared. One not found
+ * keeps the result it has.
+ */
+function coverage_run_again(array $less, array $results, array $declared, $root) {
+	$again = $keep = $from = array();
+	foreach ($declared as $d) {
+		$rel = harness_rel($d['path'], $root);
+		if (isset($less[$rel])) $again[$rel] = $d;
+	}
+	foreach ($results as $r) {
+		if (!isset($again[$r['path'] ?? ''])) $keep[] = $r;
+		elseif (!empty($r['reused_from'])) $from[$r['path']] = $r['reused_from']['run_id'];
+	}
+	return array($keep, array_values($again), $from);
+}
+
+/** What a suite's header says about how it is run, as one short id. */
+function coverage_header_id(array $meta) {
+	$says = array();
+	foreach (array('tier', 'env', 'needs', 'timeout', 'parallel', 'alone') as $k) $says[$k] = $meta[$k] ?? null;
+	return substr(md5(json_encode($says)), 0, 12);
 }
 
 /**
@@ -68,16 +134,34 @@ function coverage_map_update(array $results, $root) {
 		$entry['name'] = $r['name'] ?? ($entry['name'] ?? '');
 		$entry['recorded_at'] = $now;
 		if (!empty($r['files'])) {
-			$entry['files'] = array_values($r['files']);
+			$files = array_values($r['files']);
+			$set = (string)($r['functions_set'] ?? '');
+			$web = !empty($r['web']); // drove the web server, declared or not
+			// A run that skipped a check, or found empty tables, may have reached less
+			// than the suite can: it adds to what is known and takes nothing away.
+			if ((!empty($r['stats']['skipped']) || !empty($r['worker_database'])) && !empty($entry['files'])) {
+				$files = array_values(array_unique(array_merge($entry['files'], $files)));
+				$both = array(coverage_fnset_get($root, $entry['functions_set'] ?? ''), coverage_fnset_get($root, $set));
+				$set = $both[0] === null || $both[1] === null ? '' : coverage_fnset_put($root, array_keys($both[0] + $both[1]));
+				$web = $web || !empty($entry['web']);
+			}
+			$entry['files'] = $files;
 			// A set describes the files beside it: a run that reported files but
 			// no set (no trace) leaves the suite file level until one does.
-			if (!empty($r['functions_set'])) $entry['functions_set'] = $r['functions_set'];
+			if ($set !== '') $entry['functions_set'] = $set;
 			else unset($entry['functions_set']);
-			// Whether this run drove the web server, declared or not.
-			if (!empty($r['web'])) $entry['web'] = true;
+			if ($web) $entry['web'] = true;
 			else unset($entry['web']);
 		}
+		if (($r['status'] ?? '') === 'pass' && empty($r['worker_database'])) {
+			$checks = array((int)($r['stats']['total'] ?? 0), (int)($r['stats']['skipped'] ?? 0), (string)@md5_file($root . '/' . $r['path']));
+			// Of one version of the test, the fullest pass is what it can check.
+			$was = $entry['site_checks'] ?? null;
+			if (is_array($was) && $was[2] === $checks[2]) { $checks[0] = max($checks[0], $was[0]); $checks[1] = min($checks[1], $was[1]); }
+			$entry['site_checks'] = $checks;
+		}
 		$entry['covers'] = array_values($r['covers'] ?? array());
+		if (isset($r['header'])) $entry['header'] = $r['header'];
 		$map[$key] = $entry;
 	}
 	$tmp = @tempnam($dir, 'coverage-');
@@ -409,7 +493,7 @@ function coverage_ran_any(array $changed, array $functions) {
 
 /** Where the function sets live: beside the coverage map, per box. */
 function coverage_fnset_dir($root) {
-	return dirname($root) . '/cache/test_fnsets';
+	return dirname(private_copy_state_root($root)) . '/cache/test_fnsets';
 }
 
 /**
@@ -516,6 +600,31 @@ function coverage_glob_match($glob, $path) {
 }
 
 /**
+ * The test code that could read a shared fixture (tests/fixtures/): every PHP
+ * file and shell gate of the estate whose text says `fixtures`, as [repo path
+ * => true]. A suite reads one only through its own code or a test file it
+ * loads, however the rest of the path is put together, so a suite that is not
+ * here and loads nothing that is cannot depend on one. The runner's own
+ * libraries and the harness say the word and read none.
+ */
+function coverage_fixture_readers($root) {
+	static $found = array();
+	if (isset($found[$root])) return $found[$root];
+	$out = array();
+	$skip = array('harness.php', 'coverage.php', 'discovery.php', 'gate.php', 'batches.php', 'launch.php');
+	foreach (array_merge(array($root . '/tests'), glob($root . '/plugins/*/tests', GLOB_ONLYDIR) ?: array()) as $dir) {
+		$it = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($dir, FilesystemIterator::SKIP_DOTS), RecursiveIteratorIterator::LEAVES_ONLY, RecursiveIteratorIterator::CATCH_GET_CHILD);
+		foreach ($it as $f) {
+			if (!in_array(strtolower($f->getExtension()), array('php', 'sh'), true)) continue;
+			$rel = 'public_html/' . ltrim(substr($f->getPathname(), strlen($root)), '/');
+			if (strpos($rel, 'public_html/tests/lib/') === 0 && in_array($f->getFilename(), $skip, true)) continue;
+			if (stripos((string)@file_get_contents($f->getPathname()), 'fixtures') !== false) $out[$rel] = true;
+		}
+	}
+	return $found[$root] = $out;
+}
+
+/**
  * Pure selection. $tests: [{path (repo-relative, public_html/...), meta}];
  * $map: coverage_map_load(); $changed: repo-relative changed paths;
  * $code_unchanged: [path => true] for the changed PHP files whose change is
@@ -528,27 +637,30 @@ function coverage_glob_match($glob, $path) {
  * the suite only when its entry's 'functions' (a resolved set, see
  * coverage_map_with_functions()) holds one of the changed keys; a file with no
  * answer, a whole-file answer, or a suite with no set selects as a file.
+ * $fixture_readers: coverage_fixture_readers(), the test code that names a
+ * shared fixture; null means unknown, and a shared fixture then selects
+ * every suite.
  * Returns ['run_all' => reason|'', 'selected' => [path => reason],
  *          'uncovered' => [path, ...]].
  */
-function coverage_select($tests, $map, $changed, $code_unchanged = array(), $fn_changes = array()) {
+function coverage_select($tests, $map, $changed, $code_unchanged = array(), $fn_changes = array(), $fixture_readers = null) {
 	$core_dirs = array('public_html/includes/', 'public_html/data/', 'public_html/logic/',
 		'public_html/views/', 'public_html/adm/', 'public_html/api/', 'public_html/ajax/',
 		'public_html/theme/');
-	// The runner, the selection, the discovery, the gate, the function trace
-	// and the harness changing invalidates every recorded reach (and every
-	// recorded function set): no suite loads the first three, so
-	// reach cannot see them, and the harness is under every suite and every
-	// shell gate's subject. Anything else under tests/lib/ — a fixture
-	// library, the HTTP or logic helpers — is loaded by the suites that use it
-	// and recorded in their reach, so it selects like any other file.
-	$harness = array('public_html/tests/run.php', 'public_html/tests/lib/harness.php',
-		'public_html/tests/lib/coverage.php', 'public_html/tests/lib/discovery.php',
-		'public_html/tests/lib/gate.php', 'public_html/tests/lib/batches.php',
-		'public_html/tests/lib/function_trace.php');
+	// What every suite's result hangs on, and no suite's reach can show: how a
+	// suite is started and read, the trace started before its first line, and
+	// who runs beside whom. Everything else about the tests selects like any
+	// other file. harness.php is in the recorded reach of every PHP suite, so
+	// an edit inside its functions runs the suites that ran them, any other
+	// edit runs them all, and no shell gate loads it. The rest of the runner
+	// (options, selection, reuse, the lock, the summary) decides which suites
+	// run and what is printed, never how one behaves: it selects the suites
+	// that load it or name it in covers:.
+	$everything = array('public_html/tests/lib/launch.php',
+		'public_html/tests/lib/function_trace.php', 'public_html/tests/lib/batches.php');
 	foreach ($changed as $c) {
-		if (in_array($c, $harness, true) && !isset($code_unchanged[$c])) {
-			return array('run_all' => 'the test harness itself changed (' . $c . ')',
+		if (in_array($c, $everything, true) && !isset($code_unchanged[$c])) {
+			return array('run_all' => 'how every suite is run changed (' . $c . ')',
 				'selected' => array(), 'uncovered' => array());
 		}
 	}
@@ -565,6 +677,10 @@ function coverage_select($tests, $map, $changed, $code_unchanged = array(), $fn_
 			// A shell gate's covers is its whole declaration; with none it has
 			// said nothing about what it tests, so any change may be its subject.
 			$reason = 'a shell gate with no covers: runs on every change';
+		} elseif (isset($entry['header']) && $entry['header'] !== coverage_header_id($meta)) {
+			// Its file may be untouched: the code that reads headers changed. No
+			// shell gate loads that code, so nothing else would show it.
+			$reason = 'its header reads differently: the way it is run changed';
 		}
 		$reach = $entry === null ? array() : array_flip($entry['files'] ?? array());
 		$covers = array_merge($meta['covers'] ?? array(), $entry['covers'] ?? array());
@@ -585,7 +701,12 @@ function coverage_select($tests, $map, $changed, $code_unchanged = array(), $fn_
 			}
 			if ($hit === '' && strpos($c, '/fixtures/') !== false) {
 				$fx_parent = substr($c, 0, strpos($c, '/fixtures/') + 1);
-				if ($fx_parent === 'public_html/tests/' || strpos($path, $fx_parent) === 0) {
+				if ($fx_parent === 'public_html/tests/') {
+					// The shared fixtures: every suite whose test code could name one.
+					if ($fixture_readers === null || isset($fixture_readers[$path]) || array_intersect_key($reach, $fixture_readers)) {
+						$hit = 'shares fixtures with ' . $c;
+					}
+				} elseif (strpos($path, $fx_parent) === 0) {
 					$hit = 'shares fixtures with ' . $c;
 				}
 			}

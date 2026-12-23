@@ -2,6 +2,7 @@
 # @joinery-test
 # name: reset_failed_unit
 # tier: safe
+# parallel: true
 # env: any
 # needs: []
 # timeout: 60

@@ -2,6 +2,7 @@
 # @joinery-test
 # name: agent_keepalive_start_guard
 # tier: safe
+# parallel: true
 # env: any
 # needs: []
 # timeout: 60

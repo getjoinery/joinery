@@ -2,9 +2,10 @@
 # @joinery-test
 # name: disk_usage
 # tier: safe
+# parallel: true
 # env: any
 # needs: []
-# timeout: 300
+# timeout: 600
 # covers: [maintenance_scripts/sysadmin_tools/disk_usage.sh]
 #
 # disk_usage.sh is what the agent's disk_usage observe word runs as root

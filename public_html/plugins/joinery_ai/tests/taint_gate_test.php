@@ -3,7 +3,7 @@
  * name: taint_gate
  * tier: db
  * env: dev-only
- * needs: []
+ * needs: [site-data]
  */
 /**
  * TaintGate + untrusted-envelope conformance — joinery_ai's prompt-injection

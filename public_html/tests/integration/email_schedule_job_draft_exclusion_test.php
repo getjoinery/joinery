@@ -3,7 +3,7 @@
  * name: email_schedule_job_draft_exclusion
  * tier: db
  * env: dev-only
- * needs: []
+ * needs: [site-data]
  */
 /**
  * Compose maturity fix pack Fix 9 — EmailScheduleJob::nextItem() must never surface a

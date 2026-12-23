@@ -2,6 +2,7 @@
 # @joinery-test
 # name: joinery_direct_wire
 # tier: safe
+# parallel: true
 # env: any
 # needs: []
 # timeout: 180

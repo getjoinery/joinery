@@ -112,7 +112,7 @@ file_put_contents($worker_path, $worker_src);
 $N = 8;
 $php = PHP_BINARY;
 $descriptors = array(1 => array('pipe', 'w'), 2 => array('pipe', 'w'));
-$env = $_ENV;
+$env = getenv();
 $env['VAULT_RC'] = $code_kek;
 $env['VAULT_RC_STORE'] = RamStore::directory();
 $env['PATH'] = getenv('PATH');

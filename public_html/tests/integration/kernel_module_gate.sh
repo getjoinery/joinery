@@ -2,6 +2,7 @@
 # @joinery-test
 # name: kernel_module
 # tier: safe
+# parallel: true
 # env: any
 # needs: []
 # timeout: 60

@@ -4,6 +4,7 @@
  * tier: db
  * env: dev-only
  * needs: []
+ * alone: true   # its sweep removes the search files in /dev/shm that no open window holds, another suite's too
  */
 /**
  * The File era's index copies that no File holds any more are counted and

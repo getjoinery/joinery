@@ -3,6 +3,7 @@
  * name: mailbox_index_persist
  * tier: db
  * env: dev-only
+ * alone: true   # its sweep removes the index files no row of its database names, so another suite's too
  * needs: []
  */
 /**
@@ -256,6 +257,7 @@ check(is_file($blob), 'the next fold persisted again');
 
 section('the sweep takes what nobody owns and leaves what somebody does');
 
+InboundMailboxSearchIndex::sweepPersistedIndexes(false); // what other runs left is not this one's to count
 $dir = MailboxIndex::blobDir();
 $orphan_uid = 2147483001;                        // no bookkeeping row can name it
 $orphan = $dir . '/' . $orphan_uid . '.bin';

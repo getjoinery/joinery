@@ -2,6 +2,7 @@
 # @joinery-test
 # name: ensure_placeholder_cert
 # tier: safe
+# parallel: true
 # env: any
 # needs: []
 # timeout: 60

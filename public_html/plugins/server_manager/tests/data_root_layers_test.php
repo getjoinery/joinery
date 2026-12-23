@@ -3,7 +3,7 @@
  * name: data_root_layers
  * tier: db
  * env: any
- * needs: []
+ * needs: [site-data]
  */
 
 /**

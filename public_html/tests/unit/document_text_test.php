@@ -3,6 +3,7 @@
  * name: document_text
  * tier: safe
  * env: any
+ * alone: true   # it checks that no staged file is left in /dev/shm, whoever made it
  * needs: []
  * timeout: 180
  */

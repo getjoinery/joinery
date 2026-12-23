@@ -2,6 +2,7 @@
 # @joinery-test
 # name: site_quiet_host
 # tier: safe
+# parallel: true
 # env: any
 # needs: []
 # timeout: 120

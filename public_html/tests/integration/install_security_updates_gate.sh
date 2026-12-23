@@ -2,9 +2,10 @@
 # @joinery-test
 # name: install_security_updates
 # tier: safe
+# parallel: true
 # env: any
 # needs: []
-# timeout: 60
+# timeout: 180
 # covers: [maintenance_scripts/sysadmin_tools/install_security_updates.sh]
 #
 # install_security_updates.sh is what the agent's install_security_updates

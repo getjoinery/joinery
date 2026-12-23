@@ -2,6 +2,7 @@
 # @joinery-test
 # name: trust_forwarder
 # tier: safe
+# parallel: true
 # env: any
 # needs: []
 # timeout: 60

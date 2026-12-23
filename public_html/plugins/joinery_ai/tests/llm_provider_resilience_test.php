@@ -3,7 +3,7 @@
  * name: joinery_ai_llm_provider_resilience
  * tier: safe
  * env: any
- * needs: []
+ * needs: [site-data]
  * timeout: 60
  */
 require_once(__DIR__ . '/../../../tests/lib/harness.php');

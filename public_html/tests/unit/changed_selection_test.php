@@ -11,8 +11,9 @@
  *
  * The rule under guard: a scoped run may only ever run LESS than the full
  * gate, and only for a reason the map can state — never skip a suite it
- * cannot account for. So: an unknown suite runs; a harness change runs
- * everything; a suite runs when a changed file is in its recorded reach, its
+ * cannot account for. So: an unknown suite runs; a change to how every suite
+ * is started, or beside what, runs everything, and one to the harness runs
+ * the PHP suites that ran what changed; a suite runs when a changed file is in its recorded reach, its
  * covers globs, its fixtures, or (for a dev-web suite) core; and a changed
  * code file nothing reaches is named, while prose is not. A PHP file whose
  * edit is only comments and layout runs the same code, so it selects nothing
@@ -24,6 +25,7 @@
  * Run: php tests/unit/changed_selection_test.php
  */
 require_once(__DIR__ . '/../lib/harness.php');
+require_once(__DIR__ . '/../lib/discovery.php');
 require_once(__DIR__ . '/../lib/coverage.php');
 harness_boot();
 
@@ -70,11 +72,32 @@ check($r['selected'] === array(), 'a clean tree selects nothing');
 
 section('The overrides');
 
-$r = coverage_select($tests, $map, array('public_html/tests/lib/harness.php'));
-check($r['run_all'] !== '', 'a harness change runs the whole batch, with the reason stated', $r['run_all']);
-foreach (array('public_html/tests/run.php', 'public_html/tests/lib/coverage.php', 'public_html/tests/lib/discovery.php', 'public_html/tests/lib/gate.php', 'public_html/tests/lib/batches.php') as $f) {
-	$r = coverage_select($tests, $map, array($f));
-	check($r['run_all'] !== '', 'the runner, the selection and the discovery changing run the whole batch (' . $f . ')');
+foreach (array('launch', 'function_trace', 'batches') as $f) {
+	$r = coverage_select($tests, $map, array('public_html/tests/lib/' . $f . '.php'));
+	check($r['run_all'] !== '', 'a change to how every suite is run runs the whole batch, with the reason stated (' . $f . '.php)', $r['run_all']);
+}
+$hp = 'public_html/tests/lib/harness.php';
+$hmap = $map;
+foreach ($hmap as $k => $e) {
+	if (substr($k, -4) === '.php') $hmap[$k]['files'][] = $hp;
+}
+$hmap[$vault['path']]['functions'] = array('harness_boot' => true, 'harness_skip' => true);
+$hmap[$mailbox['path']]['functions'] = array('harness_boot' => true);
+$php_suites = array($mailbox['path'], $vault['path'], $web['path']);
+$r = coverage_select($tests, $hmap, array($hp));
+check($r['run_all'] === '' && array_keys($r['selected']) === $php_suites,
+	'a harness edit outside its functions runs every PHP suite, and no shell gate: none loads it', json_encode($r));
+$r = coverage_select($tests, $hmap, array($hp), array(), array($hp => array('harness_boot' => true)));
+check(array_keys($r['selected']) === $php_suites, 'so does one inside a function they all ran', json_encode($r['selected']));
+$r = coverage_select($tests, $hmap, array($hp), array(), array($hp => array('harness_skip' => true)));
+check(array_keys($r['selected']) === array($vault['path'], $web['path']),
+	'one inside a function few suites run selects those, and any suite whose functions are not known', json_encode($r['selected']));
+$runner_test = $T('public_html/tests/unit/gate_lock_test.php', array(), array('public_html/tests/run.php'));
+foreach (array('run.php', 'lib/coverage.php', 'lib/discovery.php', 'lib/gate.php') as $f) {
+	$r = coverage_select(array_merge($tests, array($runner_test)), $map + array($runner_test['path'] => array('covers' => array(),
+		'files' => array('public_html/tests/lib/coverage.php', 'public_html/tests/lib/discovery.php', 'public_html/tests/lib/gate.php'))), array('public_html/tests/' . $f));
+	check($r['run_all'] === '' && array_keys($r['selected']) === array($runner_test['path']),
+		'the rest of the runner selects the suites that load or cover it (' . $f . ')', json_encode($r));
 }
 
 $r = coverage_select($tests, $map, array('public_html/tests/lib/http.php'));
@@ -89,7 +112,13 @@ check(isset($r['selected']['public_html/tests/vault/registry_test.php']), 'an ar
 check(!isset($r['selected']['public_html/plugins/mailbox/tests/drafts_test.php']), 'and only its area');
 
 $r = coverage_select($tests, $map, array('public_html/tests/fixtures/shared.eml'));
-check(count($r['selected']) === count($tests), 'the shared fixtures select everything');
+check(count($r['selected']) === count($tests), 'the shared fixtures select everything when nothing says who reads them');
+$r = coverage_select($tests, $map, array('public_html/tests/fixtures/shared.eml'), array(), array(), array($gate['path'] => true, 'public_html/tests/lib/http.php' => true));
+check(array_keys($r['selected']) === array($web['path'], $gate['path']),
+	'else the suites whose own text, or a test file they load, names a fixture', json_encode(array_keys($r['selected'])));
+$readers = coverage_fixture_readers(dirname(__DIR__, 2));
+check(isset($readers['public_html/tests/unit/changed_selection_test.php']) && !isset($readers[$hp]) && !isset($readers['public_html/tests/lib/http.php']),
+	'read from the test code itself; the harness says the word and reads none', count($readers) . ' files');
 
 section('covers: globs — reach without loading');
 
@@ -146,8 +175,8 @@ $r = coverage_select($tests, $map, array('public_html/includes/VaultCrypto.php')
 check($r['selected'] === array(), 'a comment-only core edit selects neither the suite that loads it nor a dev-web suite',
 	json_encode(array_keys($r['selected'])));
 check($r['uncovered'] === array(), 'and is not reported uncovered');
-$r = coverage_select($tests, $map, array('public_html/tests/lib/harness.php'), array('public_html/tests/lib/harness.php' => true));
-check($r['run_all'] === '', 'a comment-only harness edit does not run everything', $r['run_all']);
+$r = coverage_select($tests, $map, array('public_html/tests/lib/launch.php'), array('public_html/tests/lib/launch.php' => true));
+check($r['run_all'] === '' && !$r['selected'], 'a comment-only edit to how suites are run runs nothing', $r['run_all']);
 $own = 'public_html/tests/vault/registry_test.php';
 $r = coverage_select($tests, $map, array($own), array($own => true));
 check(isset($r['selected'][$own]), "a suite's own file still selects it: its header is a comment");
@@ -239,6 +268,59 @@ check(isset($r['selected']['public_html/tests/functional/api/member_screens_test
 $r = coverage_select(array($vault), $fn_map, array('public_html/tests/vault/registry_test.php'), array(),
 	array('public_html/tests/vault/registry_test.php' => array('x' => true)));
 check(isset($r['selected']['public_html/tests/vault/registry_test.php']), "a suite's own file still selects it whatever changed inside");
+
+section('A pass that checked nothing');
+$pass_with = function (array $checks, array $stats) {
+	return array('status' => 'pass', 'stats' => $stats + array('failed' => 0), 'sections' => $checks ? array(array('checks' => $checks)) : array());
+};
+$skip = array('label' => 'needs a superuser', 'passed' => null);
+$guard = array('label' => HARNESS_REPO_UNCHANGED, 'passed' => true);
+check(coverage_checked_nothing($pass_with(array($skip), array('total' => 0, 'passed' => 0, 'skipped' => 1)))
+	&& coverage_checked_nothing($pass_with(array($skip, $guard), array('total' => 1, 'passed' => 1, 'skipped' => 1))), 'every check of its own skipped: named, whatever the harness added');
+check(!coverage_checked_nothing($pass_with(array($skip, $skip, array('label' => 'a real one', 'passed' => true)), array('total' => 1, 'passed' => 1, 'skipped' => 2))), 'one real check beside more skips: not named');
+check(!coverage_checked_nothing($pass_with(array($guard), array('total' => 1, 'passed' => 1, 'skipped' => 0)))
+	&& !coverage_checked_nothing($pass_with(array(), array('total' => 9, 'passed' => 9, 'skipped' => 1))), 'nor one that skipped nothing, nor one whose checks were not kept');
+check(strpos((string)file_get_contents(dirname(__DIR__) . '/lib/harness.php'), "'" . HARNESS_REPO_UNCHANGED . "'") !== false, 'the harness words its own check so');
+
+section('What a run adds to the map');
+$home = sys_get_temp_dir() . '/joinery-map-test-' . getmypid();
+harness_defer(function () use ($home) { exec('rm -rf -- ' . escapeshellarg($home)); });
+mkdir($home . '/cache', 0755, true);
+mkdir($home . '/public_html/tests', 0755, true);
+file_put_contents($home . '/public_html/tests/a_test.php', '<?php');
+$r1 = $home . '/public_html';
+$ran = function (array $names) use ($r1) { return coverage_fnset_put($r1, $names); };
+$result = array('path' => 'tests/a_test.php', 'name' => 'a', 'status' => 'pass', 'stats' => array('total' => 5, 'skipped' => 0), 'web' => true,
+	'files' => array('public_html/a.php', 'public_html/b.php'), 'functions_set' => $ran(array('A::one', 'B::two')));
+$entry = function (array $r) use ($r1) { coverage_map_update(array($r), $r1); return coverage_map_load($r1)['public_html/tests/a_test.php']; };
+$entry($result);
+$thin = array('stats' => array('total' => 1, 'skipped' => 1), 'web' => false, 'files' => array('public_html/a.php', 'public_html/c.php'), 'functions_set' => $ran(array('A::one', 'C::three'))) + $result;
+$e = $entry($thin);
+check($e['files'] === array('public_html/a.php', 'public_html/b.php', 'public_html/c.php') && !empty($e['web'])
+	&& array_keys((array)coverage_fnset_get($r1, $e['functions_set'])) === array('a::one', 'b::two', 'c::three'),
+	'a run that skipped a check adds to the known reach and takes nothing away', json_encode($e));
+$e = $entry(array('functions_set' => '') + $thin);
+check(empty($e['functions_set']) && count($e['files']) === 3, 'with no trace of its own it leaves the suite at file level', json_encode($e));
+$e = $entry($result);
+check($e['files'] === $result['files'] && $e['functions_set'] === $result['functions_set'], 'a whole run says it all anew', json_encode($e));
+$on_worker = array('worker_database' => true, 'stats' => array('total' => 4, 'skipped' => 0), 'files' => array('public_html/a.php')) + $result;
+$e = $entry($on_worker);
+check($e['files'] === $result['files'] && $e['site_checks'][0] === 5, 'a run on a worker database takes nothing away, and is not what the next is compared with', json_encode($e));
+$map1 = coverage_map_load($r1);
+check(coverage_checked_less(array($on_worker), $map1, $r1) === array('tests/a_test.php' => "4 checks; 5 on the site's database"), 'a pass there that checked less is named', json_encode(coverage_checked_less(array($on_worker), $map1, $r1)));
+check(coverage_checked_less(array(array('stats' => $result['stats']) + $on_worker, array('status' => 'fail') + $on_worker, $result), $map1, $r1) === array(), 'one that checked as much is not, nor a fail, nor a run on the site\'s own');
+$other = array('path' => 'tests/b_test.php') + $result;
+$suite = array('path' => $r1 . '/tests/a_test.php', 'meta' => array());
+$borrowed = array('reused_from' => array('run_id' => 'R')) + $on_worker;
+$less = coverage_checked_less(array($borrowed, $other), $map1, $r1);
+check(coverage_run_again($less, array($borrowed, $other), array($suite), $r1) === array(array($other), array($suite), array('tests/a_test.php' => 'R')),
+	'a borrowed pass that turns out to have checked less is run again too, and no longer counted as borrowed', json_encode($less));
+check(coverage_run_again($less, array($borrowed, $other), array(), $r1) === array(array($borrowed, $other), array(), array()),
+	'no result is dropped without a suite to run in its place');
+$e = $entry(array('stats' => array('total' => 3, 'skipped' => 0)) + $result);
+check($e['site_checks'][0] === 5, 'the fullest pass of a test file is the one to compare with', json_encode($e['site_checks']));
+file_put_contents($r1 . '/tests/a_test.php', '<?php // edited');
+check(coverage_checked_less(array($on_worker), $map1, $r1) === array(), 'nor a test file edited since: its counts are of another test');
 
 section('Function sets');
 $fs_root = sys_get_temp_dir() . '/fnset_test_' . getmypid() . '/public_html';

@@ -2,6 +2,7 @@
 # @joinery-test
 # name: reclaim_managed_file
 # tier: safe
+# parallel: true
 # env: any
 # needs: []
 # timeout: 60

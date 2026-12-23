@@ -2,6 +2,7 @@
 # @joinery-test
 # name: install_package_fixes
 # tier: safe
+# parallel: true
 # env: any
 # needs: []
 # timeout: 180

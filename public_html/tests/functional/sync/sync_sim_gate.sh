@@ -2,10 +2,11 @@
 # @joinery-test
 # name: sync_sim
 # tier: safe
+# parallel: true
 # env: any
 # needs: [rust]
 # covers: [sync/**]
-# timeout: 600
+# timeout: 1200
 #
 # The two harnesses the sync client is verified with, held to their own
 # standards: the simulation harness ({repo root}/sync/jd-sim/) — virtual

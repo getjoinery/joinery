@@ -3,7 +3,7 @@
  * name: drive_versions
  * tier: db
  * env: dev-only
- * needs: []
+ * needs: [site-data]
  */
 if (php_sapi_name() !== 'cli') { echo "This test must be run from the command line.\n"; exit(1); }
 
@@ -288,7 +288,7 @@ WORKER;
 
 	$N = 6;
 	$descriptors = array(1 => array('pipe', 'w'), 2 => array('pipe', 'w'));
-	$env = $_ENV;
+	$env = getenv();
 	$env['PATH'] = getenv('PATH');
 	$start_at = microtime(true) + 2.0;
 	$procs = array(); $pipes = array(); $out = array();

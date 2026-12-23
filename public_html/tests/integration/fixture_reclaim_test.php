@@ -3,6 +3,7 @@
  * name: fixture_reclaim
  * tier: db
  * env: dev-only
+ * alone: true   # its last check needs no other run alive
  * needs: []
  */
 /**

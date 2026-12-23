@@ -3,7 +3,7 @@
  * name: settings_reserved_names
  * tier: db
  * env: dev-only
- * needs: []
+ * needs: [site-data]
  */
 /**
  * The boundary between a setting and the form plumbing that shares its POST.

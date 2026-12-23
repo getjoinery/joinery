@@ -2,6 +2,7 @@
 # @joinery-test
 # name: restart_container
 # tier: safe
+# parallel: true
 # env: any
 # needs: []
 # timeout: 60

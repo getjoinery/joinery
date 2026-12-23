@@ -3,7 +3,7 @@
  * name: sandbox_own_rows
  * tier: db
  * env: dev-only
- * needs: []
+ * needs: [dev-web]
  * timeout: 240
  */
 /**

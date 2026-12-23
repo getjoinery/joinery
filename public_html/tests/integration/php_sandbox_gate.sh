@@ -2,6 +2,7 @@
 # @joinery-test
 # name: php_sandbox_words
 # tier: safe
+# parallel: true
 # env: any
 # needs: []
 # timeout: 60

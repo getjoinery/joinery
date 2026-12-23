@@ -2,6 +2,7 @@
 # @joinery-test
 # name: net_health
 # tier: safe
+# parallel: true
 # env: any
 # needs: []
 # timeout: 90

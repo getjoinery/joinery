@@ -3,7 +3,7 @@
  * name: account_registration
  * tier: db
  * env: dev-only
- * needs: []
+ * needs: [site-data]
  */
 /**
  * Registration lifecycle — the front door, previously untested end to end.

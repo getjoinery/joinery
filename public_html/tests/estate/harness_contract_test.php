@@ -37,12 +37,20 @@
  *
  * Run: php tests/run.php safe --filter=harness_contract
  *
+ * 6. A shell gate that says `parallel: true` runs beside the serial batch, so it
+ *    may not walk the live public_html (a database suite puts fixture plugins
+ *    there), sign in to the real database as an administrator, or stop programs
+ *    by name; and one that builds with cargo needs `rust`, which is what keeps
+ *    two of them apart.
+ *
+ * @version 1.2 - what a pooled shell gate may not do, and the runner's order for them
  * @version 1.1 - `alone: true`: the split, and which suites must say it
  * @version 1.0
  */
 
 require_once(__DIR__ . '/../lib/harness.php');
 require_once(__DIR__ . '/../lib/batches.php');
+require_once(__DIR__ . '/../lib/discovery.php');
 harness_boot();
 
 /** Every *_test.php in the estate, repo-relative. */
@@ -115,6 +123,22 @@ function hc_must_run_alone(string $source, array $meta): string {
 	return '';
 }
 
+/**
+ * Why a shell gate may not run beside the serial batch, or '' when it may.
+ * Read over its commands: a comment line is not one, and neither is a line that
+ * writes a stand-in for a program into the gate's own bin folder.
+ */
+function hc_gate_must_be_serial(string $source, array $meta): string {
+	$code = preg_replace('/^\s*#.*$/m', '', $source);
+	$live = '["\']?\$\{?(?:ROOT|PUBLIC|PUBLIC_HTML|SITE_ROOT|REPO)\}?(?:\/public_html)?(?:\/plugins|\/theme)?\/?["\']?(?=[\s;|&)]|$)';
+	if (preg_match('/(?:^|[;&|(]\s*)(?:cp\s+-\w*[rRa]\w*|rsync|find|tar|grep\s+(?:-\S+\s+)*-\w*r\w*)\s[^|;\n]*' . $live . '/m', $code)) return 'walks the live tree';
+	if (preg_match('/(?:^|[;&|(]\s*)grep\s+[^|;\n]*-\w*r\w*\s[^|;\n]*\$\{?ROOT\}?\/public_html"?(?=[\s;|&)]|$)/m', $code)) return 'walks the live tree';
+	if (preg_match('/(?:^|[;&|(]\s*)(?:sudo\s+(?:-\S+\s+)*)?(?:createdb|dropdb|psql\s+(?:-\S+\s+)*-U\s*postgres)\b/m', $code)) return 'uses the real database';
+	if (preg_match('/(?:^|[;&|(]\s*)(?:killall\b|pkill\s+(?!-P\b))/m', $code)) return 'stops programs by name';
+	if (preg_match('/\bcargo\s+(?:build|test|check|run)\b/', $code) && !in_array('rust', $meta['needs'] ?? array(), true)) return 'builds with cargo and does not need rust';
+	return '';
+}
+
 $public_root = dirname(dirname(__DIR__));
 $files = hc_test_files();
 
@@ -176,6 +200,26 @@ check(hc_must_run_alone('$x = new Recursive' . 'DirectoryIterator($root);', $lan
 	&& hc_must_run_alone('$x = new Recursive' . 'DirectoryIterator($root);', $pool_meta) === '',
 	'a walk is caught in the lane only: the pool ends before the serial batch writes anything');
 
+section('A shell gate that runs beside the serial batch shares nothing with it');
+$gates = array_filter(harness_discover($public_root)['declared'], 'harness_is_shell_gate');
+$pooled = array_filter($gates, function (array $d): bool { return !empty($d['meta']['parallel']); });
+$shares = array();
+foreach ($pooled as $d) {
+	$why = hc_gate_must_be_serial((string)file_get_contents($d['path']), $d['meta']);
+	if ($why !== '') $shares[] = harness_rel($d['path'], $public_root) . ' (' . $why . ')';
+}
+check(count($pooled) > 50, 'the pool has shell gates to read', count($pooled) . ' of ' . count($gates));
+check(empty($shares), 'no pooled gate walks the live tree, uses the real database or stops programs by name', implode('; ', $shares));
+$why = function (string $line, array $needs = array()): string { return hc_gate_must_be_serial("#!/bin/bash\n" . $line . "\n", array('needs' => $needs)); };
+check($why('cp -r "$ROOT/public_html" "$T/"') !== '' && $why('for f in $(grep -rl x "$ROOT/maintenance_scripts" "$ROOT/public_html" 2>/dev/null); do') !== ''
+	&& $why('find "$ROOT/public_html/plugins" -name x') !== '', 'a copy, a search and a find over the live tree are caught');
+check($why('cp -r "$ROOT/maintenance_scripts/install_tools" "$T/"') === '' && $why('cp "$ROOT/public_html/includes/X.php" "$T/"') === ''
+	&& $why('# find "$ROOT/public_html"') === '', 'copying the tools or one file, or a comment, is fine');
+check($why('psql -U postgres -c "SELECT 1"') !== '' && $why('sudo -n createdb x') !== '' && $why('cat > "$T/bin/psql" <<EOF') === '',
+	'the real database is caught, and a stand-in for psql is not');
+check($why('pkill -f server') !== '' && $why('killall x') !== '' && $why('pkill -P "$pid"') === '', 'stopping by name is caught; stopping the gate\'s own children is not');
+check($why('nice -n 19 cargo test') !== '' && $why('nice -n 19 cargo test', array('rust')) === '', 'a cargo build needs rust');
+
 section('The runner keeps apart what must not meet');
 $rec = function (string $name, string $tier, bool $parallel = false, bool $alone = false): array {
 	return array('path' => $name, 'meta' => array('name' => $name, 'tier' => $tier, 'parallel' => $parallel, 'alone' => $alone));
@@ -195,6 +239,19 @@ $b = harness_split_batches(array($rec('t1', 'test-db'), $rec('t2', 'test-db')), 
 check(!$b['lane'] && $names($b['serial']) === 't1,t2', 'a run of nothing but lane suites runs them here');
 $b = harness_split_batches(array($rec('x', 'safe', true, true), $rec('y', 'db', true)), true);
 check(count($b['refused']) === 2 && !$b['alone'] && !$b['pool'] && !$b['serial'], 'alone with parallel, and parallel outside the safe tier, are refused by name');
+$gate = function (string $name, int $timeout = 180, array $needs = array()): array {
+	return array('path' => $name . '.sh', 'meta' => array('name' => $name, 'tier' => 'safe', 'parallel' => true, 'alone' => false, 'timeout' => $timeout, 'needs' => $needs));
+};
+$b = harness_split_batches(array($gate('g1'), $rec('p1', 'safe', true), $gate('g2', 420), $gate('r1', 90, array('rust')), $rec('d1', 'db'), $gate('r2', 600, array('rust')), $gate('g3')), true);
+check($names($b['pool']) === 'p1' && $names($b['serial']) === 'd1' && $names($b['gates']) === 'r2.sh,r1.sh,g2.sh,g1.sh,g3.sh',
+	'pooled shell gates are a batch of their own: those that must follow one another first, then the longest', json_encode(array_map($names, $b)));
+$b = harness_split_batches(array($gate('g1'), $rec('d1', 'db')), false);
+check(!$b['gates'] && $names($b['serial']) === 'g1.sh,d1', 'and serial with --serial or --only');
+$q = array($gate('r1', 90, array('rust')), $gate('r2', 90, array('rust')), $gate('g1'));
+check(harness_next_gate($q, array()) === 0 && harness_next_gate($q, array($gate('r0', 90, array('rust')))) === 2
+	&& harness_next_gate($q, array($gate('g0'))) === 0, 'one gate that builds with cargo at a time; the next free one goes ahead of it');
+check(harness_next_gate(array($q[0]), array($gate('r0', 90, array('rust')))) === null && harness_next_gate(array(), array()) === null,
+	'and none starts when each one left would have to wait');
 $header = tempnam(sys_get_temp_dir(), 'hc-');
 file_put_contents($header, "<?php\n/** @joinery-test\n * name: x\n * tier: test-db\n * alone: true\n * env: dev-only\n */\n");
 $parsed = harness_parse_metadata($header);

@@ -3,7 +3,7 @@
  * name: joinery_ai_private_ai_consent
  * tier: db
  * env: dev-only
- * needs: []
+ * needs: [site-data]
  * timeout: 300
  */
 /**

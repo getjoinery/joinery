@@ -105,7 +105,7 @@ $empty->getRecentErrors();
 check($empty->readFrom() === null, 'and no time');
 
 section('Where the log is, and saying so when it is not there');
-$_ = harness_set_setting_mem('apache_error_log', '');
+$_ = harness_set_setting_mem('apache_error_log', ' '); // '' would be read from the database instead
 check(ErrorLogParser::logPath() === PathHelper::getSiteRoot() . '/logs/error.log', 'an empty setting means the site\'s own log', ErrorLogParser::logPath());
 $_ = harness_set_setting_mem('apache_error_log', '/srv/elsewhere.log');
 check(ErrorLogParser::logPath() === '/srv/elsewhere.log', 'a set one is used');
