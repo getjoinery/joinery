@@ -41,6 +41,7 @@
  * data object itself, so a node cannot hand the plane a payload the plane will
  * store verbatim and later parse as its own.
  *
+ * @version 1.75 - a result moves the staged rollout its job belongs to on now, as it does a site copy
  * @version 1.74 - forgetAgent()'s own note says what a disconnect means: no job runs until the agent pairs again
  * @version 1.73 - the claim takes the release the node's site runs (site_release, agent 1.156.0) and keeps it as the
  *   node's version: a site does not say it in public
@@ -1844,6 +1845,8 @@ class AgentChannelEndpoint {
 		// After the swap, so a switch-over judges take_node_id by what it did.
 		$job->load();
 		SiteCopyRunner::job_finished($job);
+		// A rollout's step, the same: the next check, apply or node starts now.
+		StagedRolloutRunner::job_finished($job);
 
 		api_success($taken > 0 ? ['recorded' => true, 'node_id_taken' => $taken] : ['recorded' => true], '', 200);
 	}

@@ -18,6 +18,8 @@
  * machine, management nodes last), and writes what became of it onto the
  * publish job.
  *
+ * @version 1.12 - a node's report through the agent channel moves the rollout, and a stage that is done starts the next
+ *                in the same pass
  * @version 1.11 - a halt or a stop during a node's readiness or page checks ends the rollout, with no apply after it
  * @version 1.10 - its rows are named by harness_fixture_name(), so another run leaves them alone while this one lives
  * @version 1.9 - a node silent since before the rollout is skipped, once the release has passed on another
@@ -34,6 +36,7 @@
  */
 
 require_once(__DIR__ . '/../../../tests/lib/harness.php');
+require_once(__DIR__ . '/../../../tests/lib/http.php');
 harness_boot();
 
 // The box's cron advances site copies and rollouts in this database every
@@ -193,9 +196,9 @@ $finish = function ($job, $status, $apply) {
 $finish($job1, 'completed', srl_apply(array('version_after' => $release)));
 StagedRolloutRunner::advance($r); $r->load();
 check((int)$r->get('srl_position') === 1 && $r->steps()[0]['verdict'] === 'passed', 'a good apply moves the rollout on');
-StagedRolloutRunner::advance($r); $r->load();
 $steps = $r->steps();
-check(!empty($steps[1]['job_id']) && $steps[1]['verdict'] === 'running', 'and the next tick queues the second node');
+check(!empty($steps[1]['job_id']) && $steps[1]['verdict'] === 'running' && empty($steps[2]['job_id']),
+	'and the same pass queues the second node, and only the second');
 $job2 = new ManagementJob($steps[1]['job_id'], TRUE);
 harness_register_row('mjb_management_jobs', 'mjb_management_job_id', $job2->key);
 $finish($job2, 'completed', srl_apply(array('version_after' => $release,
@@ -421,6 +424,108 @@ StagedRolloutRunner::advance($r2); $r2->load(); $steps = $r2->steps();
 check((string)$r2->get('srl_status') === StagedRollout::STATUS_HALTED && empty($steps[0]['job_id'])
 	&& strpos((string)$r2->get('srl_halt_reason'), 'public_html/utils/upgrade.php') !== false,
 	'a failing check halts the rollout at that node with no apply ever queued', (string)$r2->get('srl_halt_reason'));
+
+// ---------------------------------------------------------------------------
+section('A node\'s report moves the rollout, with no task pass or page load');
+
+// The agent posts its result to the real endpoint, signed; nothing here calls
+// advance(), and the box's own task passes are held off.
+$stopping = StagedRollout::running();
+if ($stopping) { StagedRolloutRunner::stop($stopping, null); }
+$signs = array();
+$mk_signer = function ($suffix) use ($mk, &$signs) {
+	$n = $mk($suffix, 'apply_update,check_status,upgrade_preflight');
+	$pair = sodium_crypto_sign_keypair();
+	$n->set('mgn_agent_public_key', base64_encode(sodium_crypto_sign_publickey($pair)));
+	$n->set('mgn_uptime_enabled', false);
+	$n->save();
+	$signs[(int)$n->key] = sodium_crypto_sign_secretkey($pair);
+	return $n;
+};
+$report = function ($node, $job_id, array $data, $status = 'completed') use (&$signs) {
+	$job = new ManagementJob((int)$job_id, TRUE);
+	harness_register_row('mjb_management_jobs', 'mjb_management_job_id', $job->key);
+	$job->set('mjb_status', 'running'); // as the node's claim leaves it
+	$job->set('mjb_started_time', gmdate('Y-m-d H:i:s'));
+	$job->save();
+	$raw = json_encode(array('node_id' => (int)$node->key, 'job_id' => (int)$job->key, 'status' => $status, 'data' => $data));
+	$ts = (string)time();
+	$nonce = bin2hex(random_bytes(8));
+	$message = "joinery-agent-v1\nPOST\n/api/v1/agent/result\n" . (int)$node->key . "\n{$ts}\n{$nonce}\n" . hash('sha256', $raw);
+	$answer = harness_request('POST', '/api/v1/agent/result', array('body' => $raw, 'headers' => array(
+		'Content-Type: application/json',
+		'X-Joinery-Agent-Node: ' . (int)$node->key,
+		'X-Joinery-Agent-Timestamp: ' . $ts,
+		'X-Joinery-Agent-Nonce: ' . $nonce,
+		'X-Joinery-Agent-Signature: ' . base64_encode(sodium_crypto_sign_detached($message, $signs[(int)$node->key])),
+	)));
+	return (int)$answer['status'];
+};
+$ready = array('ok' => true, 'checks' => array(array('check' => 'files', 'ok' => true, 'reason' => 'ok')));
+$applied = function (array $over = array()) use ($release) {
+	return array('output' => "transcript\nAPPLY_RESULT: " . json_encode(srl_apply(array_replace_recursive(array('version_after' => $release), $over))) . "\n");
+};
+
+$e1 = $mk_signer('report1');
+$e2 = $mk_signer('report2');
+$er = StagedRolloutRunner::start(array($e1->key, $e2->key), null);
+harness_register_row('srl_staged_rollouts', 'srl_staged_rollout_id', $er->key);
+$st = $er->steps();
+check(!empty($st[0]['preflight_job_id']) && empty($st[0]['job_id']), 'the first node is asked whether it can take an upgrade');
+$code = $report($e1, $st[0]['preflight_job_id'], $ready);
+$er->load(); $st = $er->steps();
+check($code === 200 && !empty($st[0]['job_id']), 'its good answer queues its apply', $code . ' ' . json_encode($st));
+$code = $report($e1, $st[0]['job_id'], $applied());
+$er->load(); $st = $er->steps();
+check($code === 200 && $st[0]['verdict'] === 'passed' && !empty($st[1]['preflight_job_id']) && empty($st[1]['job_id']),
+	'its good apply passes it, and the next node is asked at once', $code . ' ' . json_encode($st));
+$code = $report($e2, $st[1]['preflight_job_id'], $ready);
+$er->load(); $st = $er->steps();
+check($code === 200 && !empty($st[1]['job_id']) && $er->is_running(), 'which is applied in its turn', $code . ' ' . json_encode($st));
+$code = $report($e2, $st[1]['job_id'], $applied());
+$er->load();
+check($code === 200 && (string)$er->get('srl_status') === StagedRollout::STATUS_COMPLETED, 'and the last good apply completes the rollout', $code . ' ' . json_encode($er->steps()));
+
+// A bad apply halts it on the report, and the next node is never asked.
+$ef = StagedRolloutRunner::start(array($e1->key, $e2->key), null);
+harness_register_row('srl_staged_rollouts', 'srl_staged_rollout_id', $ef->key);
+$report($e1, $ef->steps()[0]['preflight_job_id'], $ready);
+$ef->load();
+$code = $report($e1, $ef->steps()[0]['job_id'], $applied(array('deploy_tier' => array('verdict' => 'failed', 'failed_tests' => array('boot')))));
+$ef->load(); $st = $ef->steps();
+check($code === 200 && (string)$ef->get('srl_status') === StagedRollout::STATUS_HALTED && $st[0]['verdict'] === 'failed'
+	&& $st[1]['verdict'] === 'skipped' && empty($st[1]['preflight_job_id']) && empty($st[1]['job_id']),
+	'an apply that failed its deploy tier halts the rollout on the report, and the next node is not touched', $code . ' ' . json_encode($st));
+
+// A stopped rollout stays stopped when the apply in flight reports.
+$es = StagedRolloutRunner::start(array($e1->key, $e2->key), null);
+harness_register_row('srl_staged_rollouts', 'srl_staged_rollout_id', $es->key);
+$report($e1, $es->steps()[0]['preflight_job_id'], $ready);
+$es->load();
+StagedRolloutRunner::stop($es, null); $es->load();
+$code = $report($e1, $es->steps()[0]['job_id'], $applied());
+$es->load(); $st = $es->steps();
+check($code === 200 && (string)$es->get('srl_status') === StagedRollout::STATUS_STOPPED && empty($st[1]['preflight_job_id']) && empty($st[1]['job_id']),
+	'a report after Stop starts nothing', $code . ' ' . json_encode($st));
+
+// A job of no rollout, and one whose rollout is gone, are recorded and move nothing.
+$loose = ManagementJob::createFromBuild($e1->key, 'check_status', array('primitive' => 'check_status', 'params' => array()), array('staged_rollout_id' => 2147483000), null);
+check($report($e1, $loose->key, array()) === 200 && (new ManagementJob($loose->key, TRUE))->get('mjb_status') === 'completed',
+	'a job naming a rollout that is gone is still recorded');
+
+// Another mover holds the rollout: the report is recorded, and the next tick moves it.
+$lk = StagedRolloutRunner::start(array($e1->key), null);
+harness_register_row('srl_staged_rollouts', 'srl_staged_rollout_id', $lk->key);
+$db_link = DbConnector::get_instance()->get_db_link();
+$db_link->query('SELECT pg_advisory_lock(' . StagedRolloutRunner::LOCK_KEY . ')');
+$code = $report($e1, $lk->steps()[0]['preflight_job_id'], $ready);
+$lk->load();
+$held = empty($lk->steps()[0]['job_id']);
+$db_link->query('SELECT pg_advisory_unlock(' . StagedRolloutRunner::LOCK_KEY . ')');
+StagedRolloutRunner::advance_all(); $lk->load();
+check($code === 200 && $held && !empty($lk->steps()[0]['job_id']), 'a report that finds the rollout held is recorded, and the next tick moves it', $code . ' ' . json_encode($lk->steps()));
+harness_register_row('mjb_management_jobs', 'mjb_management_job_id', (int)$lk->steps()[0]['job_id']);
+StagedRolloutRunner::stop($lk, null);
 
 // ---------------------------------------------------------------------------
 section('A node silent since before the rollout started');
@@ -684,7 +789,6 @@ check((int)$sr->get('srl_position') === 0 && $step_of($sr, $t1)['verdict'] === '
 $finish($job_of($sr, $t2), 'completed', srl_apply(array('version_after' => $release)));
 StagedRolloutRunner::advance($sr); $sr->load();
 check((int)$sr->get('srl_position') === 1, 'both test sites done: the next stage is under way');
-StagedRolloutRunner::advance($sr); $sr->load();
 check(!empty($step_of($sr, $r1)['job_id']) && !empty($step_of($sr, $r3)['job_id']) && empty($step_of($sr, $r2)['job_id'])
 	&& $step_of($sr, $r2)['verdict'] === 'pending',
 	'the rest go at once, but one at a time on each machine: the second container waits for the first', json_encode($sr->steps()));
@@ -888,10 +992,10 @@ check((string)$status_job->get('mjb_job_type') === 'rollout_status', 'with a rol
 $done($status_job, array('read' => true, 'status' => 'running', 'passed' => 1, 'failed' => 0, 'skipped' => 0, 'left_out' => 0, 'reason' => ''));
 $st = $tick($r);
 check($st['verdict'] === 'running' && strpos($st['reason'], '1 upgraded') !== false && (int)$st['status_job_id'] === (int)$status_job->key,
-	'a rollout running there is waited for, and not asked after again within two minutes', json_encode($st));
-$steps = $r->steps(); $steps[0]['status_asked_at'] = time() - 600; $steps[0]['asked_at'] = time() - 7200; $r->set_steps($steps); $r->save();
+	'a rollout running there is waited for, and not asked after again at once', json_encode($st));
+$steps = $r->steps(); $steps[0]['status_asked_at'] = time() - 119; $steps[0]['asked_at'] = time() - 7200; $r->set_steps($steps); $r->save();
 $st = $tick($r);
-check($st['verdict'] === 'running' && (int)$st['status_job_id'] !== (int)$status_job->key, 'it is asked again later, and a rollout running there is waited for however long');
+check($st['verdict'] === 'running' && (int)$st['status_job_id'] !== (int)$status_job->key, 'it is asked again at the second tick after, and a rollout running there is waited for however long');
 $done(new ManagementJob($st['status_job_id'], TRUE), array('read' => true, 'status' => 'completed', 'passed' => 2, 'failed' => 0, 'skipped' => 1, 'left_out' => 1, 'reason' => ''));
 $st = $tick($r);
 check($st['verdict'] === 'passed' && strpos($st['reason'], '2 upgraded, 1 skipped, 1 left out') !== false, 'completed there passes the step, with the counts shown', json_encode($st));

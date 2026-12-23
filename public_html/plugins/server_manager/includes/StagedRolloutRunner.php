@@ -22,14 +22,19 @@
  * ends halted once none is left running. Stop ends it at once: an apply in
  * flight finishes on its node, and nothing further is queued.
  *
- * advance() is called by the AdvanceStagedRollouts task every tick and by the
- * page on load; it is idempotent, and every state it moves between is saved
- * before the next is entered, so a crash between two calls resumes where it
- * stood.
+ * A rollout moves on when a node reports one of its jobs (job_finished(), from
+ * the agent channel). The AdvanceStagedRollouts task calls advance() every tick
+ * and the page on load, for what no report brings: a wait that is over, a node
+ * that never answered, a report that came while another mover held the lock. It
+ * is idempotent, and every state it moves between is saved before the next is
+ * entered, so a crash between two calls resumes where it stood.
  *
  * The words a rollout needs from each node are declared here
  * (AgentVocabulary: one place, the standard state when a node lacks them).
  *
+ * @version 1.22 - a rollout moves on when a node reports, not at the next minute's task (job_finished), and starts the
+ *                next stage in the pass that ends the one before: a node took three minutes for one minute's work.
+ *                A management node is asked where its own rollout stands every two minutes throughout
  * @version 1.21 - a halt or a stop ends a step whose apply was never queued, its readiness or page checks still out or
  *                not, as skipped: a newer release published during those checks left the rollout running for good
  * @version 1.20 - stopping a rollout waits for the step in progress with no database time limit
@@ -97,7 +102,7 @@ class StagedRolloutRunner {
 	/** How long one round of a node's page checks may take before the rollout halts at it. */
 	const PROBE_WAIT_MINUTES = 15;
 
-	/** The advisory lock every mover takes: the task tick and the page load never race. */
+	/** The advisory lock every mover takes: a node's report, the task tick and the page load never race. */
 	const LOCK_KEY = 7720230923;
 
 	/** Take the rollout lock; false when another mover holds it. */
@@ -806,12 +811,28 @@ class StagedRolloutRunner {
 	}
 
 	/**
-	 * One tick of the state machine, over the current stage: every step under
-	 * way is moved (judged, or left waiting); then, while nothing has failed,
-	 * a step not yet begun starts on each machine with none running; then the
-	 * stage is done when every step passed, and the rollout when the last
-	 * stage is. A failed step stops anything further from starting, and the
-	 * rollout ends halted once no step of the stage is still running.
+	 * A node posted a job's result: when the job is a rollout's, move that
+	 * rollout on now instead of at the next task tick. Never throws; a rollout
+	 * that cannot move here moves at the next tick.
+	 */
+	public static function job_finished(ManagementJob $job): void {
+		try {
+			$id = (int)(self::job_params($job)['staged_rollout_id'] ?? 0);
+			if ($id <= 0) {
+				return;
+			}
+			$rollout = new StagedRollout($id, TRUE);
+			if ($rollout->key && !$rollout->get('srl_delete_time')) {
+				self::advance($rollout);
+			}
+		} catch (Throwable $e) {
+			error_log('StagedRolloutRunner: advancing on job #' . (int)$job->key . "'s result failed: " . $e->getMessage());
+		}
+	}
+
+	/**
+	 * Move a rollout as far as it can go now, under the lock: a stage that is
+	 * done starts the next one in the same pass.
 	 */
 	public static function advance(StagedRollout $rollout) {
 		if (!self::lock()) {
@@ -825,9 +846,26 @@ class StagedRolloutRunner {
 		}
 	}
 
+	/** advance_stage() until the current stage has something to wait for. Each pass that goes on is one stage further. */
 	private static function advance_locked(StagedRollout $rollout) {
+		while (self::advance_stage($rollout)) {
+			// The next stage starts now.
+		}
+	}
+
+	/**
+	 * One pass over the current stage: every step under way is moved (judged,
+	 * or left waiting); then, while nothing has failed, a step not yet begun
+	 * starts on each machine with none running; then the stage is done when
+	 * every step passed, and the rollout when the last stage is. A failed step
+	 * stops anything further from starting, and the rollout ends halted once
+	 * no step of the stage is still running.
+	 *
+	 * @return bool whether the stage is done and another follows it
+	 */
+	private static function advance_stage(StagedRollout $rollout): bool {
 		if (!$rollout->is_running()) {
-			return;
+			return false;
 		}
 		$steps = $rollout->steps();
 		$stage = (int)$rollout->get('srl_position');
@@ -843,7 +881,7 @@ class StagedRolloutRunner {
 		}
 		if (!$in_stage) {
 			self::finish($rollout, StagedRollout::STATUS_COMPLETED, null);
-			return;
+			return false;
 		}
 
 		$busy = array();
@@ -892,19 +930,21 @@ class StagedRolloutRunner {
 			} else {
 				self::finish($rollout, StagedRollout::STATUS_HALTED, (string)$rollout->get('srl_halt_reason'));
 			}
-			return;
+			return false;
 		}
 		$all_passed = true;
 		foreach ($in_stage as $i) {
 			$all_passed = $all_passed && in_array($steps[$i]['verdict'], array('passed', 'skipped'), true);
 		}
-		if ($all_passed) {
-			$rollout->set('srl_position', $stage + 1);
-			$rollout->save();
-			if (!$later) {
-				self::finish($rollout, StagedRollout::STATUS_COMPLETED, null);
-			}
+		if (!$all_passed) {
+			return false;
 		}
+		$rollout->set('srl_position', $stage + 1);
+		$rollout->save();
+		if (!$later) {
+			self::finish($rollout, StagedRollout::STATUS_COMPLETED, null);
+		}
+		return $later;
 	}
 
 	/** A step's stage; a step recorded before stages existed is a stage of its own. */
@@ -965,7 +1005,7 @@ class StagedRolloutRunner {
 	 * its node whether it can take an upgrade, render its pages before, queue
 	 * its apply, judge the finished apply, render its pages after, pass it.
 	 * A failure marks it failed (fail_step); the rollout is ended by
-	 * advance_locked().
+	 * advance_stage().
 	 */
 	private static function advance_step(StagedRollout $rollout, array &$steps, $pos) {
 		$step = $steps[$pos];
@@ -1127,9 +1167,11 @@ class StagedRolloutRunner {
 	const PASS_ON_ASK_MINUTES = 15;
 	/** How long it may say nothing readable, or that it has no rollout of the release, since it last said otherwise. */
 	const PASS_ON_SILENT_MINUTES = 30;
-	/** How often it is asked where its own rollout stands, before that rollout is under way and once it is. */
-	const PASS_ON_ASK_EVERY_SECONDS = 120;
-	const PASS_ON_ASK_EVERY_RUNNING_SECONDS = 600;
+	/**
+	 * How often it is asked where its own rollout stands: every second tick. Short of 120, so that a tick a second
+	 * early still asks.
+	 */
+	const PASS_ON_ASK_EVERY_SECONDS = 100;
 
 	/**
 	 * A management node in a rollout, after its apply proved good: it
@@ -1238,9 +1280,7 @@ class StagedRolloutRunner {
 		if ($verdict[0] !== 'wait') {
 			return $verdict;
 		}
-		// Ask again: every two minutes until its rollout is under way, every ten after.
-		$every = (!empty($answer['read']) && $answer['status'] === 'running') ? self::PASS_ON_ASK_EVERY_RUNNING_SECONDS : self::PASS_ON_ASK_EVERY_SECONDS;
-		if ($now - (int)($steps[$pos]['status_asked_at'] ?? 0) >= $every) {
+		if ($now - (int)($steps[$pos]['status_asked_at'] ?? 0) >= self::PASS_ON_ASK_EVERY_SECONDS) {
 			try {
 				$job = ManagementJob::createFromBuild($node->key, 'rollout_status',
 					JobCommandBuilder::build_rollout_status($node, $release), $extra, $by);
@@ -1572,7 +1612,7 @@ class StagedRolloutRunner {
 
 	/**
 	 * Mark a step failed. The first failure is the rollout's halt reason, and
-	 * from then on nothing further starts; advance_locked() ends the rollout
+	 * from then on nothing further starts; advance_stage() ends the rollout
 	 * once no step is still running.
 	 */
 	private static function fail_step(StagedRollout $rollout, array &$steps, $pos, $why) {
