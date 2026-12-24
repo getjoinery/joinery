@@ -131,6 +131,7 @@ check($r['status'] === 200 && ($poll['host_id'] ?? 0) === $host_id, 'a check-in 
 check(($poll['profile']['model'] ?? '') === 'qwen4-35b-a3b-ud-q3kxl' && ($poll['profile']['source']['kind'] ?? '') === 'huggingface',
 	'a 32 GB Mac is handed the 35B profile from Hugging Face', json_encode($poll['profile'] ?? null));
 check(($poll['ollama_env']['OLLAMA_NO_CLOUD'] ?? '') === 'true', 'with Ollama\'s cloud switched off');
+check(($poll['ollama_env']['OLLAMA_CONTEXT_LENGTH'] ?? '') === '65536', 'and the window its profile names', json_encode($poll['ollama_env'] ?? null));
 AiEndpointRegistry::clearCache();
 check(AiEndpointRegistry::model($MODEL) === null, 'nothing is offered while it is getting ready');
 

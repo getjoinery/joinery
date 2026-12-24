@@ -167,10 +167,17 @@ class AiHostProfiles {
 		return $all ? 'a Mac with Apple silicon and ' . (int)($all[0]['min_memory_gb'] ?? 0) . ' GB of memory or more' : null;
 	}
 
-	/** Environment every paired computer starts its Ollama with. @return array<string,string> */
-	public static function ollamaEnv(): array {
+	/**
+	 * Environment a paired computer starts its Ollama with: the settings every
+	 * computer gets, with those of the profile it takes laid over them. A
+	 * profile's own are measured on a Mac and never go to a Windows PC.
+	 *
+	 * @return array<string,string>
+	 */
+	public static function ollamaEnv(?array $profile, string $platform): array {
+		$own = $profile !== null && !self::isWindows($platform) ? (array)($profile['ollama_env'] ?? array()) : array();
 		$env = array();
-		foreach ((array)(self::data()['ollama_env'] ?? array()) as $k => $v) {
+		foreach (array_merge((array)(self::data()['ollama_env'] ?? array()), $own) as $k => $v) {
 			if (preg_match('/^OLLAMA_[A-Z_]+$/', (string)$k)) {
 				$env[(string)$k] = (string)$v;
 			}

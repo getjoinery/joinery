@@ -25,6 +25,7 @@
  *
  * Run: php tests/run.php db --filter=sandbox_background_calls
  *
+ * @version 1.4 - the share of a pass is read from the plugin's own rows
  * @version 1.3 - slots are filled in this run's own lock folder (sandbox_lock_dir())
  * @version 1.2 - its model is a model file (spec sandboxed_plugin_model_files)
  * @version 1.1 - reviewer2 L1-L4: a withdrawn signal ends unsent, a plugin's share of a pass, busy not counted, the wording
@@ -179,7 +180,14 @@ try {
 		SignalDeliveryQueue::$sandbox_share_seconds = $saved_share;
 		SandboxHost::$runner = null;
 	}
-	check($counts['delivered'] === 2 && $counts['left'] >= 2, 'A plugin past its share of a pass leaves its other rows for the next', json_encode($counts));
+	// This plugin's own four rows: the pass serves every receiver there is,
+	// and another suite's plugin may be listening to the same signal.
+	$own = $db->prepare('SELECT sgd_status, COUNT(*) FROM sgd_signal_deliveries WHERE sgd_sgr_signal_receiver_id = ? AND sgd_signal_delivery_id > ? GROUP BY sgd_status');
+	$own->execute(array((int)$receiver->key, (int)$queued->key));
+	$own = array_map('intval', $own->fetchAll(PDO::FETCH_KEY_PAIR));
+	ksort($own);
+	check($own === array(SignalDelivery::STATUS_DELIVERED => 2, SignalDelivery::STATUS_PENDING => 2) && $counts['left'] >= 2,
+		'A plugin past its share of a pass leaves its other rows for the next', json_encode(array('own' => $own, 'pass' => $counts)));
 
 	// A plugin this server cannot run: uncounted tries still end, once the
 	// row is older than the whole counted schedule.

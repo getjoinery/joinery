@@ -117,7 +117,7 @@ function ai_host_poll_logic(array $input): LogicResult {
 		'profile'    => $profile,
 		'shortfall'  => $shortfall,
 		'optional_models' => $profile ? AiHostProfiles::optionalFor(...$computer) : array(),
-		'ollama_env' => AiHostProfiles::ollamaEnv(),
+		'ollama_env' => AiHostProfiles::ollamaEnv($profile, $computer[0]),
 		'job'        => $job,
 		'poll_after' => 2,
 	));

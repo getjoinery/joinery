@@ -18,6 +18,7 @@
  *  - a Windows PC is matched on the windows block (card and main memory); one
  *    below it gets none and the sentence saying what it lacks
  *  - every Ollama setting is an OLLAMA_ name, and Ollama's cloud is off
+ *  - a profile's own settings go to a Mac that takes it, and to no Windows PC
  *  - every profile's model is graded by the reference file, not the size ladder
  */
 require_once(__DIR__ . '/../../../tests/lib/harness.php');
@@ -175,9 +176,28 @@ foreach (array('in full' => AiHostProfiles::downloadHtml(), 'in the setup wizard
 	check(!$missing, "each installer's SHA-256 and the command to compare it are shown $where", implode(', ', $missing));
 }
 
-$env = AiHostProfiles::ollamaEnv();
+$env = AiHostProfiles::ollamaEnv(null, 'macos');
 check(count($env) === count((array)$raw['ollama_env']), 'every Ollama setting is an OLLAMA_ name');
 check(($env['OLLAMA_NO_CLOUD'] ?? '') === 'true', 'Ollama\'s cloud models are switched off');
+
+// What each kind of computer is really given, by the profile it takes.
+$envFor = function (string $platform, int $memory_gb, ?int $gpu_gb = null, ?string $gpu = null) {
+	return AiHostProfiles::ollamaEnv(AiHostProfiles::forComputer($platform, $memory_gb, $gpu_gb, $gpu), $platform);
+};
+$window = array('OLLAMA_CONTEXT_LENGTH' => '65536');
+check($envFor('macos', 32) === array_merge($env, $window), 'a 32 GB Mac gets the 65,536-token window, and every other setting as it is', json_encode($envFor('macos', 32)));
+check($envFor('macos', 128) === array_merge($env, $window), 'and so does a larger Mac');
+check($env['OLLAMA_CONTEXT_LENGTH'] === '24576' && $envFor('macos', 16) === $env, 'a 16 GB Mac keeps the smaller window', json_encode($envFor('macos', 16)));
+$pc = array('windows', 64, 8, 'NVIDIA T1000');
+check((AiHostProfiles::forComputer(...$pc)['ollama_env'] ?? array()) === $window && $envFor(...$pc) === $env,
+	'a Windows PC keeps it too, though its profile has a larger one for a Mac', json_encode($envFor(...$pc)));
+$bad = array();
+foreach (AiHostProfiles::all() as $p) {
+	foreach ((array)($p['ollama_env'] ?? array()) as $k => $v) {
+		if (!preg_match('/^OLLAMA_[A-Z_]+$/', (string)$k) || !is_string($v)) $bad[] = $p['key'] . ": $k";
+	}
+}
+check(!$bad, 'every setting inside a profile is an OLLAMA_ name with a text value', implode(', ', $bad));
 
 $ungraded = array();
 foreach (array_merge(AiHostProfiles::all(), $optional) as $p) {
