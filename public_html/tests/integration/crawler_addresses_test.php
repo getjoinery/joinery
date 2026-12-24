@@ -4,7 +4,7 @@
  * tier: safe
  * env: any
  * needs: []
- * covers: views/documentation.php, views/robots.php, views/sitemap.php, views/license.php, docs/**.md, plugins/**.md, includes/PublicPageBase.php, includes/core_routes.php, includes/DocsScanner.php, theme/**index.php
+ * covers: data/seo_page_metadata_class.php, views/documentation.php, views/robots.php, views/sitemap.php, views/license.php, docs/**.md, plugins/**.md, includes/PublicPageBase.php, includes/core_routes.php, includes/DocsScanner.php, theme/**index.php
  */
 /**
  * What a search engine is told about the pages that share one path:
@@ -21,7 +21,9 @@
  *    as HTML and go on sending it after a change; nor is the SSL probe;
  *  - the homepage a theme draws itself (alternate_homepage = /welcome) is not
  *    marked noindex, and says it is a valid page, which is what counts its
- *    visits. A plugin's page at / is pages_wiring's to check.
+ *    visits. A plugin's page at / is pages_wiring's to check;
+ *  - a homepage that only sends visitors to another page (/login) is not in
+ *    the sitemap; one that shows a page is.
  *
  * Read-only: each request runs in a child process (fixtures/route_in_child.php)
  * with settings changed in its memory only, and with no user agent, so it is
@@ -29,6 +31,7 @@
  *
  * Run: php tests/run.php safe --filter=crawler_addresses
  *
+ * @version 1.1 - a homepage that forwards is not in the sitemap
  * @version 1.0
  */
 if (php_sapi_name() !== 'cli') { echo "This test must be run from the command line.\n"; exit(1); }
@@ -131,6 +134,19 @@ $text = "User-agent: *\nDisallow: /admin";
 list($status, , , $body) = ca_child('/robots.txt', '', array('robots_text=' . $text));
 check($status === 200 && $body === $text . "\n\nSitemap: " . LibraryFunctions::get_absolute_url('/sitemap.xml') . "\n",
 	"answers the site's text and the sitemap's address", substr($body, 0, 200));
+
+section('The homepage in the sitemap');
+foreach (array('/login' => false, '/welcome' => true) as $homepage => $shown) {
+	$settings = array('alternate_homepage=' . $homepage, 'urls_active=0', 'webDir=example.com');
+	list($status) = ca_child('/', '', $settings);
+	check($status === ($shown ? 200 : 302), "$homepage: / " . ($shown ? 'shows a page' : 'forwards'), "$status");
+	list($status, , , $xml) = ca_child('/sitemap.xml', '', $settings);
+	$doc = @simplexml_load_string($xml);
+	$paths = array();
+	foreach ($doc ? $doc->url : array() as $url) $paths[] = parse_url((string)$url->loc, PHP_URL_PATH);
+	check($status === 200 && in_array('/site-directory', $paths, true), "$homepage: the sitemap lists the site's pages", "$status");
+	check(in_array('/', $paths, true) === $shown, "$homepage: / is " . ($shown ? 'one of them' : 'not one of them'), implode(' ', array_slice($paths, 0, 3)));
+}
 
 section('The homepage a theme draws itself');
 $views = glob(PathHelper::getIncludePath('theme') . '/*/views/index.php');

@@ -490,26 +490,30 @@ class SeoPageMetadata extends SystemBase {
 		if ($homepage === '/' || self::canonicalize_path($path) !== $homepage) {
 			return false;
 		}
-		$page = RouteHelper::pluginPageAt($address);
-		return $page !== null && $page['route'] !== null;
+		return RouteHelper::homepageAnswer($address)['route'] !== null;
 	}
 
 	/**
-	 * The records whose address this site answers itself. An address on the
-	 * URL redirects list (Url) sends the visitor elsewhere before any page is
-	 * looked for (RouteHelper::checkUrlRedirects()), so a sitemap naming it
-	 * lists a page the site does not have.
+	 * The records whose address this site answers with a page. An address on
+	 * the URL redirects list (Url) sends the visitor elsewhere before any page
+	 * is looked for (RouteHelper::checkUrlRedirects()), and '/' does while the
+	 * homepage setting names an address it forwards to, such as /login
+	 * (RouteHelper::homepageAnswer()). A sitemap naming either lists a page the
+	 * site does not have.
 	 *
 	 * @param array $records rows of enumerate_public_paths()
 	 * @return array the rows left, renumbered
 	 */
 	public static function without_redirected(array $records): array {
-		if (!Globalvars::get_instance()->get_setting('urls_active')) {
-			return $records;
-		}
+		$settings = Globalvars::get_instance();
 		$redirected = array();
-		foreach (new MultiUrl(array('deleted' => false)) as $url) {
-			$redirected['/' . $url->get('url_incoming')] = true;
+		if (RouteHelper::homepageAnswer((string)$settings->get_setting('alternate_homepage'))['forward'] !== null) {
+			$redirected['/'] = true;
+		}
+		if ($settings->get_setting('urls_active')) {
+			foreach (new MultiUrl(array('deleted' => false)) as $url) {
+				$redirected['/' . $url->get('url_incoming')] = true;
+			}
 		}
 		return array_values(array_filter($records, function ($rec) use ($redirected) {
 			return !isset($redirected[$rec['path']]);

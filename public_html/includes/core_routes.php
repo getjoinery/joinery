@@ -11,6 +11,7 @@
  * call or constant only the new release has would stop the upgrade.
  * tests/integration/plugin_page_addresses_test.php holds it to that.
  *
+ * @version 1.4.5 — what / does for a homepage setting is RouteHelper::homepageAnswer()'s to say.
  * @version 1.4.4 — the page shown at / is a valid page there, a plugin's or a theme's own (indexed, counted as a visit); robots.txt and the SSL probe are never cached.
  * @version 1.4.3 — /profile/conversations and /profile/conversation serve the older pages where the messenger is off.
  * @version 1.4.2 — /tests goes to /tests/, the dashboard's address.
@@ -236,29 +237,17 @@ return [
             $template_file = '';
             $base_file = '';
 
-            if($alternate_page !== ''){
-                $page_pieces = explode('/', $alternate_page);
-                $first_segment = $page_pieces[1] ?? '';
-                $plugin_page = RouteHelper::pluginPageAt($alternate_page);
-                if($plugin_page !== null && $plugin_page['route'] !== null){
-                    // The router marks the page of a route it matched itself; it
-                    // never saw this one. Unmarked, the homepage tells search
-                    // engines not to index it and its visits are not counted.
-                    $GLOBALS['is_valid_page'] = (bool)($plugin_page['route']['valid_page'] ?? true);
-                    return RouteHelper::handleDynamicRoute($plugin_page['route'], $params, $template_directory);
-                } else if($plugin_page !== null && $plugin_page['off']){
-                    // The plugin, or the page's setting, is off: the welcome
-                    // page, not a forward to a 404.
-                } else if($plugin_page === null && PluginAddressMoves::absentPluginWord($first_segment) !== null){
-                    // A page of a plugin that moved out of core and is not
-                    // on this site (/page/about with no Joinery Pages): the
-                    // welcome page, not a forward to a 404.
-                } else if($alternate_page === '/welcome'){
-                    // The welcome page renders here: the fallback below.
-                } else if($alternate_page !== '/' && $alternate_page[0] === '/'){
-                    header('Location: '.$alternate_page, true, 302);
-                    return true;
-                }
+            $answer = RouteHelper::homepageAnswer($alternate_page);
+            if($answer['route'] !== null){
+                // The router marks the page of a route it matched itself; it
+                // never saw this one. Unmarked, the homepage tells search
+                // engines not to index it and its visits are not counted.
+                $GLOBALS['is_valid_page'] = (bool)($answer['route']['valid_page'] ?? true);
+                return RouteHelper::handleDynamicRoute($answer['route'], $params, $template_directory);
+            }
+            if($answer['forward'] !== null){
+                header('Location: '.$answer['forward'], true, 302);
+                return true;
             }
 
             // Default homepage: also used as fallback when the alternate settings

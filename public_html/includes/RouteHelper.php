@@ -2124,6 +2124,36 @@ class RouteHelper {
         return $found;
     }
 
+    /**
+     * What '/' does for one homepage setting (alternate_homepage, or a
+     * member's alternate_loggedin_homepage). The '/' route acts on this answer
+     * and the sitemap reads it, so a homepage that only forwards is not listed.
+     *
+     *   ['route' => a plugin page's route, 'forward' => null]  that page is drawn at '/'
+     *   ['route' => null, 'forward' => the address]            '/' sends the visitor there
+     *   ['route' => null, 'forward' => null]                   the welcome page: the setting is
+     *       blank or /welcome, or names a page that is switched off or whose
+     *       plugin moved out of core and is not on this site
+     *
+     * A plugin page may be named by its full address (https://this.site/blog);
+     * only a path is forwarded to.
+     */
+    public static function homepageAnswer(string $address): array {
+        $welcome = ['route' => null, 'forward' => null];
+        $plugin_page = self::pluginPageAt($address);
+        if ($plugin_page !== null && $plugin_page['route'] !== null) {
+            return ['route' => $plugin_page['route'], 'forward' => null];
+        }
+        // A page of a plugin that moved out of core and is not on this site
+        // (/page/about with no Joinery Pages): not a forward to a 404.
+        $gone = $plugin_page !== null ? $plugin_page['off']
+            : PluginAddressMoves::absentPluginWord(explode('/', $address)[1] ?? '') !== null;
+        if ($gone || $address === '' || $address === '/' || $address === '/welcome' || $address[0] !== '/') {
+            return $welcome;
+        }
+        return ['route' => null, 'forward' => $address];
+    }
+
     public static function loadPluginRoutes() {
         $all_plugin_routes = ['static' => [], 'dynamic' => [], 'custom' => []];
         

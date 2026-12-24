@@ -15,6 +15,7 @@
  *
  * Run: php tests/run.php db --filter=seo_public_paths
  *
+ * @version 1.6 - a homepage that forwards is not in the sitemap; what / does for each homepage setting
  * @version 1.5 - the blog is listed while it has a post
  * @version 1.4 - a list page is listed while it has something to list; what robots.txt says of the sitemap
  * @version 1.3 - an address the site forwards elsewhere is not in the sitemap
@@ -136,13 +137,37 @@ $records = array(array('path' => '/'), array('path' => '/' . $gone), array('path
 $memory = new ReflectionProperty('Globalvars', 'settings');
 $globalvars = Globalvars::get_instance();
 $globalvars->get_setting('urls_active');
+$globalvars->get_setting('alternate_homepage');
 $stored = (array)$memory->getValue($globalvars);
-$memory->setValue($globalvars, array_merge($stored, array('urls_active' => '1')));
-check(array_column(SeoPageMetadata::without_redirected($records), 'path') === array('/', '/' . $kept),
+$listed = function (string $urls_active, string $homepage) use ($memory, $globalvars, $stored, $records): array {
+	$memory->setValue($globalvars, array_merge($stored, array('urls_active' => $urls_active, 'alternate_homepage' => $homepage)));
+	try {
+		return array_column(SeoPageMetadata::without_redirected($records), 'path');
+	} finally {
+		$memory->setValue($globalvars, $stored);
+	}
+};
+check($listed('1', '/welcome') === array('/', '/' . $kept),
 	'a redirected address is left out; one whose redirect was deleted stays');
-$memory->setValue($globalvars, array_merge($stored, array('urls_active' => '0')));
-check(count(SeoPageMetadata::without_redirected($records)) === 3, 'with redirects switched off every address stays');
-$memory->setValue($globalvars, $stored);
+check(count($listed('0', '/welcome')) === 3, 'with redirects switched off every address stays');
+check($listed('1', '/login') === array('/' . $kept), 'nor is a homepage that sends visitors to /login');
+check($listed('0', '/login') === array('/' . $gone, '/' . $kept), 'with redirects switched off too');
+
+section('what / does for a homepage setting');
+$welcome = array('route' => null, 'forward' => null);
+foreach (array('' => 'blank', '/welcome' => '/welcome', '/' => '/ itself', 'login' => 'no leading slash', 'https://example.com/' => 'another site') as $address => $label) {
+	check(RouteHelper::homepageAnswer($address) === $welcome, "$label: the welcome page");
+}
+foreach (array('/login', '/site-directory', '/pricing?plan=1') as $address) {
+	check(RouteHelper::homepageAnswer($address) === array('route' => null, 'forward' => $address), "$address: forwards there");
+}
+foreach (array('joinery_blog' => '/blog', 'joinery_pages' => '/page/spp-any') as $plugin => $address) {
+	check(RouteHelper::homepageAnswer('https://example.com' . $address) === RouteHelper::homepageAnswer($address), "$address: the same by its full address");
+	$answer = RouteHelper::homepageAnswer($address);
+	$found = RouteHelper::pluginPageAt($address);
+	check($answer['forward'] === null && $answer['route'] === ($found['route'] ?? null),
+		"$address: drawn at / while $plugin serves it, the welcome page while it does not, never a forward");
+}
 
 section('robots.txt names the sitemap');
 $map = 'https://example.com/sitemap.xml';
