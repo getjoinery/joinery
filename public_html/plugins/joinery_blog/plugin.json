@@ -1,6 +1,6 @@
 {
     "name": "Joinery Blog",
-    "version": "1.0.11",
+    "version": "1.0.12",
     "contracts": {
         "seo_entity": [
             { "type": "post", "class": "Post", "multi": "MultiPost",
