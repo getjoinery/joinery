@@ -2079,18 +2079,7 @@ class RouteHelper {
      * serves).
      */
     public static function pluginPageAt(string $address): ?array {
-        $path = (string)parse_url($address, PHP_URL_PATH);
-        if ($path === '' || $path[0] !== '/') {
-            return null;
-        }
-        if (!class_exists('PluginAreas')) {
-            require_once(PathHelper::getIncludePath('includes/PluginAreas.php'));
-        }
-        $area_route = PluginAreas::route($path);
-        if ($area_route !== null && isset($area_route['rewrite'])) {
-            $path = $area_route['rewrite'];
-        }
-        $plugin = self::extractPluginNameFromPattern($path);
+        [$plugin, $path] = self::pluginAddressed($address);
         if ($plugin === null || !PluginHelper::isPluginName($plugin)
             || !is_dir(PathHelper::getIncludePath('plugins/' . $plugin))) {
             return null;
@@ -2122,6 +2111,40 @@ class RouteHelper {
             return $found;
         }
         return $found;
+    }
+
+    /**
+     * The plugin an address is under if it is under one, and the address its
+     * routes declare: [name, path]. The name comes from the area word
+     * (/blog), or is the segment a plugin's own name would be in (/forum,
+     * /profile/mailbox); whether there is such a plugin is not asked, so
+     * /login gives 'login'. [null, path] when there is no such segment.
+     */
+    private static function pluginAddressed(string $address): array {
+        $path = (string)parse_url($address, PHP_URL_PATH);
+        if ($path === '' || $path[0] !== '/') {
+            return [null, $path];
+        }
+        $path = PluginAreas::route($path)['rewrite'] ?? $path;
+        return [self::extractPluginNameFromPattern($path), $path];
+    }
+
+    /**
+     * Put each homepage setting that names a page of this plugin back to its
+     * default. Uninstall asks, while the plugin still has its area words: the
+     * page goes with the plugin, and without the words nothing tells its
+     * address from one this site answers, so '/' would forward to a 404.
+     * Another site's address stays, whatever its path (memberHomepage()).
+     */
+    public static function resetHomepagesOf(string $plugin): void {
+        $site = LibraryFunctions::get_absolute_url('/');
+        foreach (['alternate_homepage', 'alternate_loggedin_homepage'] as $setting) {
+            $address = (string)Globalvars::get_instance()->get_setting($setting);
+            $here = strpos($address, $site) === 0 || SessionControl::is_local_path($address);
+            if ($here && self::pluginAddressed($address)[0] === $plugin) {
+                Setting::put($setting, SettingsDeclarations::get($setting)['default'] ?? '');
+            }
+        }
     }
 
     /**

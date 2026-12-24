@@ -24,11 +24,14 @@
  *     later answers stays the site's and is reported;
  *   - profile scope is its own space of words;
  *   - with the words table missing, everything answers at internal addresses;
- *   - deactivation keeps the words, uninstall deletes them.
+ *   - deactivation keeps the words, uninstall deletes them;
+ *   - uninstall puts a homepage setting that names one of the plugin's pages
+ *     back to its default, and leaves one that names another page.
  *
  * Two fixture plugins are written under plugins/ for the run (routing finds
  * plugins there only) and installed on the test database.
  *
+ * @version 1.3 - uninstall and the homepage settings
  * @version 1.2 - words from the manifest only: word, fallback, internal address; an update that changes a word
  * @version 1.1 - review fixes: encoded and 308 forwards, folders hold names, the losing area's SEO rows, relabelled and malformed areas, cache cleared at uninstall
  * @version 1.0
@@ -379,9 +382,40 @@ check(empty($m['matched']) || ($m['type'] ?? '') === 'view_fallback' && strpos(j
 	'its pages do not answer', json_encode($m));
 StaticPageCache::createCache('/zzspare', array(), '<html><body>cached zzspare page with enough words to be kept</body></html>');
 check(StaticPageCache::checkCache('/zzspare', array()) !== false, 'a page is cached at its word (precondition)');
+$homepages = function () use ($db): array {
+	$q = $db->query("SELECT stg_name, stg_value FROM stg_settings WHERE stg_name IN ('alternate_homepage', 'alternate_loggedin_homepage') ORDER BY 1");
+	return $q->fetchAll(PDO::FETCH_KEY_PAIR);
+};
+$homepages_before = $homepages();
+harness_defer(function () use ($homepages_before) {
+	foreach ($homepages_before as $setting => $value) { Setting::put($setting, $value); }
+});
+Setting::put('alternate_homepage', '/zzspare?from=home');
+Setting::put('alternate_loggedin_homepage', "/profile/$B");
+check(RouteHelper::homepageAnswer('/zzspare?from=home') === array('route' => null, 'forward' => null),
+	'a homepage that is a page of a plugin switched off is the welcome page');
 $manager->uninstall($B);
+check($homepages() === array('alternate_homepage' => '/welcome', 'alternate_loggedin_homepage' => '/profile'),
+	'uninstall puts both homepages that name its pages back to their defaults, by word and by name', json_encode($homepages()));
 check(StaticPageCache::checkCache('/zzspare', array()) === false, 'uninstall cleared the page cache');
 check(PluginAreas::activeWord($B, 'spare') === null && AddressSpace::holder('public', 'zzspare') === null,
 	'uninstall freed its words');
+
+section('An uninstall leaves the homepages of others, and does not need the files');
+$page_of_A = PluginAreas::areaPath($A, 'rack', 'item');
+check(PluginAreas::route($page_of_A) !== null && strpos($page_of_A, "/$A") !== 0, 'the other plugin has a word (precondition)', $page_of_A);
+Setting::put('alternate_homepage', $page_of_A);
+Setting::put('alternate_loggedin_homepage', '/login');
+RouteHelper::resetHomepagesOf($B);
+check($homepages() === array('alternate_homepage' => $page_of_A, 'alternate_loggedin_homepage' => '/login'),
+	"another plugin's page and a core page stay", json_encode($homepages()));
+Setting::put('alternate_homepage', rtrim(LibraryFunctions::get_absolute_url('/'), '/') . $page_of_A);
+Setting::put('alternate_loggedin_homepage', 'https://example.com' . $page_of_A);
+$manager->deactivate($A);
+$rm_tree("$root/plugins/$A");
+(new ReflectionProperty('PluginHelper', 'instances'))->setValue(null, array());
+$manager->uninstall($A);
+check($homepages() === array('alternate_homepage' => '/welcome', 'alternate_loggedin_homepage' => 'https://example.com' . $page_of_A),
+	"a plugin whose folder is gone takes its homepage with it too, named by this site's full address; another site's page at the same path stays", json_encode($homepages()));
 
 harness_finish();

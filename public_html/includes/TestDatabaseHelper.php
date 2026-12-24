@@ -10,6 +10,8 @@
  *   TestDatabaseHelper::copy('structure');       // Rebuild (schema + reference data)
  *   TestDatabaseHelper::hold();                  // Keep a rebuild off for the rest of this process
  *
+ * Version: 2.05 - paw_plugin_area_words is reference data the copy carries: without it the copy's
+ *   plugins were on and their pages at no word (/page/... named no plugin), until a sync ran there
  * Version: 2.04 - a rebuild waits for every process on the test database (hold(), which
  *   DbConnector::set_test_mode() takes) and names it, instead of ending its connection; a
  *   process that arrives during a rebuild waits for it
@@ -283,6 +285,7 @@ class TestDatabaseHelper {
         return array(
             'stg_settings',        // get_setting() reads this through the test connection
             'plg_plugins',         // decides which plugins are active, so which classes resolve
+            'paw_plugin_area_words', // the word each plugin's pages answer at (/events, /page); goes with plg_plugins
             'amu_admin_menus',     // cheap; keeps an admin page under test from looking broken
             'zone',                // IANA zone names (users_addrs_class.php)
             'cco_country_codes',   // reference data

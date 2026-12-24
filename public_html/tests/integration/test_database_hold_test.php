@@ -21,6 +21,8 @@
  *   - a process that arrives during a rebuild waits for it
  *   - a process that holds the test database can rebuild it: it never waits
  *     for itself
+ *   - the rebuilt copy has the site's plugins and the words their pages answer
+ *     at, one with the other (B13)
  *
  * On a scratch database of this suite's own, named as dbname_test in this
  * process and in the ones it starts. The shared test database is not touched.
@@ -103,6 +105,15 @@ $tell('by_hand_suite', 'end');
 check($wait_for('rebuild', 'rebuilt', 120), 'and rebuilds it', $told_err('rebuild'));
 $ends = $log('by_hand_suite')['ends'] ?? null;
 check($ends !== null && $ends < ($log('rebuild')['rebuilt'] ?? 0), 'once the suite has ended by itself', json_encode(array($log('by_hand_suite'), $log('rebuild'))));
+$words = function (PDO $on): array {
+	return $on->query('SELECT paw_scope, paw_word, paw_plugin, paw_area FROM paw_plugin_area_words ORDER BY 1, 2')->fetchAll(PDO::FETCH_ASSOC);
+};
+$copy = new PDO('pgsql:host=localhost;port=5432;dbname=' . $NAME, $settings->get_setting('dbusername'), $settings->get_setting('dbpassword'));
+$copy->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+$here = $words(DbConnector::get_instance()->get_db_link());
+check($here !== array(), 'this site has plugins whose pages answer at a word (precondition)');
+check($words($copy) === $here, 'the copy has the same words, beside the same plugins', json_encode($words($copy)));
+$copy = null;
 
 section('A process that arrives during a rebuild waits for it');
 // This connection stands for a rebuild: it holds what one holds.

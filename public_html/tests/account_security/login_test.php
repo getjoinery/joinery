@@ -634,7 +634,7 @@ foreach (array(
 	array('/profile/mailbox', '/profile/mailbox', 'an address / forwards to is gone to directly'),
 	array($own . '/profile/mailbox', '/profile/mailbox', "this site's full address is its path"),
 	array('https://example.com/members', 'https://example.com/members', "another site's address is kept"),
-	// By the plugin's own name: a test database holds no area words, so /page/... names no plugin there.
+	// By the plugin's own name, whichever word its pages have here.
 	array('/joinery_pages/page/no-such-page', '/', "a plugin's page is reached at /, there or not"),
 	array($own . '/joinery_pages/page/no-such-page', '/', 'by its full address too'),
 	array('/joinery_pages/page/no-such-page?part=2#end', '/?part=2#end', 'with what the address asks of the page'),

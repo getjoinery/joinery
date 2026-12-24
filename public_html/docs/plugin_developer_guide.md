@@ -510,7 +510,7 @@ Email templates name an area page through a variable the sender fills from the a
 
 `tests/unit/plugin_address_literals_test.php` holds all of this: it fails on a plugin page's address written as text anywhere code, JSON or a template can hold a link, and on a `url()` call from core, a theme, or a plugin that does not depend on the one it names.
 
-**Lifecycle.** Deactivating a plugin keeps its words; uninstalling deletes them. Every change of a word clears the page cache.
+**Lifecycle.** Deactivating a plugin keeps its words; uninstalling deletes them, and puts a homepage setting that names one of its pages back to its default. Every change of a word clears the page cache.
 
 ### Required Plugin Structure
 
@@ -1867,7 +1867,7 @@ Sync is the recommended way to apply schema changes after code deploys. It is al
 
 First it notes the last number each of the plugin's sequences gave ([Record numbers](#record-numbers-across-installs)); when that cannot be written, nothing is removed.
 
-0. Deletes every app credential of the purposes its `appAccess` declares, live and revoked alike, so reinstalling the plugin brings none of them back. A purpose an active plugin declares is left alone.
+0. Deletes every app credential of the purposes its `appAccess` declares, live and revoked alike, so reinstalling the plugin brings none of them back. A purpose an active plugin declares is left alone. Puts a homepage setting (`alternate_homepage`, `alternate_loggedin_homepage`) that names one of its pages back to its default, and deletes its [area words](#areas-and-words).
 1. Deletes declared settings (from current `plugin.json`). A setting an earlier version declared goes in step 7b.
 2. Deletes declared admin menus
 3. Removes deletion rules

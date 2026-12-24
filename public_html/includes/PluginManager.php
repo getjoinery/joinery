@@ -13,6 +13,7 @@ require_once(PathHelper::getIncludePath('data/settings_class.php'));
  * This consolidated class replaces the previous multi-class structure with
  * a single cohesive manager that extends AbstractExtensionManager
  *
+ * @version 1.53 - uninstall puts a homepage setting that names one of the plugin's pages back to its default
  * @version 1.52 - a missing folder never costs a plugin its records: sync() switches one that is on off, marks its row and
  *                switches it on again once the files are back (filesCameBack()); it uninstalls only a row nobody ever
  *                installed (pluginsWithFilesGone()). Switching a plugin on again leaves a scheduled task an admin
@@ -1820,6 +1821,10 @@ class PluginManager extends AbstractExtensionManager {
         // Step 0: Delete the app credentials of the purposes it declares. First,
         // so a refusal leaves everything else in place for a retry.
         $this->deleteAppCredentials($manifest);
+
+        // A homepage setting that names one of its pages. Before the words go:
+        // they are what says whose page /events is.
+        RouteHelper::resetHomepagesOf((string)$name);
 
         // Its area words, retired ones included: the words are free again
         // (specs/plugin_page_addresses.md §2.4).
