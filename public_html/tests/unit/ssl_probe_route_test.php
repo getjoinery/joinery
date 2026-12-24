@@ -21,6 +21,7 @@
 
 require_once(__DIR__ . '/../lib/harness.php');
 require_once(__DIR__ . '/../lib/route.php');
+ob_start();   // the view sets its answer code and headers, which nothing printed before may prevent
 harness_boot();
 
 $probe_file = PathHelper::getIncludePath('sm-ssl-probe.txt');

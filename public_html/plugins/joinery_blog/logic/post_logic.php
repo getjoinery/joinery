@@ -34,9 +34,26 @@ function post_logic(array $input): LogicResult {
 	$page_vars['tags'] = $tags;
 		
 
+	// A refused comment, by the comment it replies to (0: the post itself): the
+	// view shows its message at that form, and the form as it was filled in.
+	$page_vars['comment_refused'] = array();
+	$new_comment = null;
 	if (!empty($_POST)) {
-
-		$new_comment = Comment::add_comment($post->key, $session, $_POST);
+		try {
+			$new_comment = Comment::add_comment($post->key, $session, $_POST);
+		} catch (CommentRefused $e) {
+			$typed = array();
+			foreach (array('name', 'cmt') as $field) {
+				$typed[$field] = is_string($_POST[$field] ?? null) ? $_POST[$field] : '';
+			}
+			$parent = $_POST['cmt_comment_id_parent'] ?? 0;
+			$page_vars['comment_refused'][is_string($parent) ? (int)$parent : 0] = array(
+				'message' => $e->getMessage(),
+				'values'  => $typed,
+			);
+		}
+	}
+	if ($new_comment) {
 
 		//IF AUTHOR IS COMMENTER
 		if($author->key == $new_comment->get('cmt_usr_user_id')){
@@ -69,6 +86,17 @@ function post_logic(array $input): LogicResult {
 		NULL);
 	$comments->load();
 	$page_vars['comments'] = $comments;
+	// The comment it replies to may be gone by now, and its form with it: then
+	// it comes back in the form for the post itself.
+	if ($page_vars['comment_refused']) {
+		$with_form = array();
+		foreach ($comments as $comment) {
+			$with_form[(int)$comment->key] = true;
+		}
+		if (!isset($with_form[key($page_vars['comment_refused'])])) {
+			$page_vars['comment_refused'] = array(0 => reset($page_vars['comment_refused']));
+		}
+	}
 	$numcomments = $comments->count_all();
 
 	// Load replies (comments with a parent) and group by parent ID

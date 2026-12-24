@@ -3,6 +3,9 @@
 
 class CommentException extends SystemBaseException {}
 class CommentNotSentException extends CommentException {};
+// A comment its writer can put right and send again. The post page shows the
+// message at the form, with what was typed still in it (post_logic()).
+class CommentRefused extends CommentException implements DisplayableErrorMessageNoLog {}
 
 class Comment extends SystemBase {	public static $prefix = 'cmt';
 	public static $tablename = 'cmt_comments';
@@ -115,15 +118,23 @@ class Comment extends SystemBase {	public static $prefix = 'cmt';
 			}
 
 			if(!$formwriter->antispam_question_check($data, 'blog')){
-				throw new SystemDisplayableError(
+				throw new CommentRefused(
 					'Please type the correct value into the anti-spam field.');			
 			}
 
 			$captcha_success = $formwriter->captcha_check($data, 'blog');
 			if (!$captcha_success) {
 				$errormsg = 'Sorry, you must click the CAPTCHA to submit the form.';
-				throw new SystemDisplayableError($errormsg);	
+				throw new CommentRefused($errormsg);	
 			}	
+		}
+
+		// A field left out, or sent as a list, is an empty one.
+		foreach(array('cmt', 'name') as $field){
+			$data[$field] = is_string($data[$field] ?? null) ? $data[$field] : '';
+		}
+		if(trim($data['cmt']) === ''){
+			throw new CommentRefused('Please write a comment.');
 		}
 
 		$comment = new Comment(NULL);  
@@ -136,8 +147,12 @@ class Comment extends SystemBase {	public static $prefix = 'cmt';
 		$comment_text = iconv(mb_detect_encoding($data['cmt'], mb_detect_order(), true), "UTF-8", $data['cmt']);
 		$author_name = iconv(mb_detect_encoding($data['name'], mb_detect_order(), true), "UTF-8", $data['name']);
 		
-		if(isset($data['cmt_comment_id_parent'])){
-			$comment->set('cmt_comment_id_parent', $data['cmt_comment_id_parent']);
+		// A reply stands under its comment only while the post shows that one; under
+		// one that is gone nobody would see it, so it is a comment on the post.
+		$parent = $data['cmt_comment_id_parent'] ?? '';
+		$parent = is_scalar($parent) && preg_match('/^[0-9]{1,9}$/D', (string)$parent) ? (int)$parent : 0;
+		if($parent && (new MultiComment(array('cmt_comment_id' => $parent, 'post_id' => $post_id, 'approved' => true, 'deleted' => false)))->count_all()){
+			$comment->set('cmt_comment_id_parent', $parent);
 		}
 		$comment->set('cmt_pst_post_id', $post_id);
 		$comment->set('cmt_author_name', $author_name);

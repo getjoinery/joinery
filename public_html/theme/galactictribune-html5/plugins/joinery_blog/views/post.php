@@ -114,9 +114,11 @@
 				</button>
 
 				<?php if ($may_comment): ?>
-				<div id="comment<?php echo $comment->key; ?>container" class="gt-reply-form" hidden>
+				<?php $refused = $page_vars['comment_refused'][$comment->key] ?? null; ?>
+				<div id="comment<?php echo $comment->key; ?>container" class="gt-reply-form" <?php echo $refused ? '' : 'hidden'; ?>>
 					<?php
-					$reply_fw = $page->getFormWriter('form' . $comment->key, ['action' => $_SERVER['REQUEST_URI']]);
+					if ($refused) { echo PublicPage::alert('', htmlspecialchars($refused['message']), 'error'); }
+					$reply_fw = $page->getFormWriter('form' . $comment->key, ['action' => $_SERVER['REQUEST_URI'] . '#comment' . $comment->key . 'container', 'values' => $refused['values'] ?? []]);
 					$reply_fw->antispam_question_validate([], 'blog');
 					$reply_fw->begin_form();
 					echo $reply_fw->hiddeninput('cmt_comment_id_parent', $comment->key);
@@ -143,10 +145,12 @@
 		<?php endif; ?>
 
 		<?php if ($may_comment): ?>
-		<div>
+		<div id="add-comment">
 			<h2>Leave a Comment</h2>
 			<?php
-			$formwriter = $page->getFormWriter('form1', ['action' => $_SERVER['REQUEST_URI']]);
+			$refused = $page_vars['comment_refused'][0] ?? null;
+			if ($refused) { echo PublicPage::alert('', htmlspecialchars($refused['message']), 'error'); }
+			$formwriter = $page->getFormWriter('form1', ['action' => $_SERVER['REQUEST_URI'] . '#add-comment', 'values' => $refused['values'] ?? []]);
 			$formwriter->antispam_question_validate([], 'blog');
 			$formwriter->begin_form();
 			$comment_fields($formwriter, 'Name', 'Comment', 6, 'Post Comment');

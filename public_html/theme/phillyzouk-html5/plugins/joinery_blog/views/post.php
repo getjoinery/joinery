@@ -80,13 +80,13 @@ $page->public_header($hoptions);
                     <div class="article-share">
                         <ul class="social">
                             <li>
-                                <a href="https://www.facebook.com/sharer/sharer.php?u=<?php echo urlencode('https://' . $_SERVER['HTTP_HOST'] . $post->get_url()); ?>" target="_blank">f</a>
+                                <a href="https://www.facebook.com/sharer/sharer.php?u=<?php echo urlencode(LibraryFunctions::get_absolute_url($post->get_url())); ?>" target="_blank">f</a>
                             </li>
                             <li>
-                                <a href="https://twitter.com/intent/tweet?url=<?php echo urlencode('https://' . $_SERVER['HTTP_HOST'] . $post->get_url()); ?>&text=<?php echo urlencode($post->get('pst_title')); ?>" target="_blank">t</a>
+                                <a href="https://twitter.com/intent/tweet?url=<?php echo urlencode(LibraryFunctions::get_absolute_url($post->get_url())); ?>&text=<?php echo urlencode($post->get('pst_title')); ?>" target="_blank">t</a>
                             </li>
                             <li>
-                                <a href="https://www.linkedin.com/shareArticle?mini=true&url=<?php echo urlencode('https://' . $_SERVER['HTTP_HOST'] . $post->get_url()); ?>" target="_blank">in</a>
+                                <a href="https://www.linkedin.com/shareArticle?mini=true&url=<?php echo urlencode(LibraryFunctions::get_absolute_url($post->get_url())); ?>" target="_blank">in</a>
                             </li>
                         </ul>
                     </div>
@@ -155,9 +155,11 @@ $page->public_header($hoptions);
                             </div>
 
                             <!-- Reply Form Container -->
-                            <div id="reply-form-<?php echo $comment->key; ?>" class="reply-form-container" style="display:none;">
+                            <?php $refused = $page_vars['comment_refused'][$comment->key] ?? null; ?>
+                            <div id="reply-form-<?php echo $comment->key; ?>" class="reply-form-container" style="display:<?php echo $refused ? 'block' : 'none'; ?>;">
                                 <?php
-                                $formwriter = $page->getFormWriter('form'.$comment->key, ['action' => $_SERVER['REQUEST_URI']]);
+                                if ($refused) { echo PublicPage::alert('', htmlspecialchars($refused['message']), 'error'); }
+                                $formwriter = $page->getFormWriter('form'.$comment->key, ['action' => $_SERVER['REQUEST_URI'] . '#reply-form-' . $comment->key, 'values' => $refused['values'] ?? []]);
                                 $formwriter->begin_form();
                                 $formwriter->hiddeninput('cmt_comment_id_parent', $comment->key);
                                 ?>
@@ -212,10 +214,12 @@ $page->public_header($hoptions);
 
                     <!-- Add Comment Form -->
                     <?php if($settings->get_setting('comments_unregistered_users') || $session->get_user_id()): ?>
-                    <div class="comment-form">
+                    <div class="comment-form" id="add-comment">
                         <h3>Leave a Comment</h3>
                         <?php
-                        $formwriter = $page->getFormWriter('form1', ['action' => $_SERVER['REQUEST_URI']]);
+                        $refused = $page_vars['comment_refused'][0] ?? null;
+                        if ($refused) { echo PublicPage::alert('', htmlspecialchars($refused['message']), 'error'); }
+                        $formwriter = $page->getFormWriter('form1', ['action' => $_SERVER['REQUEST_URI'] . '#add-comment', 'values' => $refused['values'] ?? []]);
                         $formwriter->begin_form();
                         ?>
                         <div class="form-group">

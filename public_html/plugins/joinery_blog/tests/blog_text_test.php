@@ -16,6 +16,8 @@
  *  - the comment.posted signal carries the start of the comment as typed;
  *  - a comment opened in its admin form shows whether it is approved, so
  *    correcting its text does not take it off the site;
+ *  - a refused comment (a wrong anti-spam word) comes back in the form it was
+ *    sent from, with the message and what was typed;
  *  - the feed is well-formed XML whatever a title, a short description or the
  *    site's name holds, and a reader gets back what was typed.
  *
@@ -24,6 +26,7 @@
  *
  * Run: php plugins/joinery_blog/tests/blog_text_test.php
  *
+ * @version 1.3 - a refused comment keeps what was typed
  * @version 1.2 - a NUL in a comment
  * @version 1.1 - the comment's admin form
  * @version 1.0
@@ -130,6 +133,70 @@ foreach (array(1 => 'approved', 0 => 'not approved') as $approved => $state) {
 $listed = file_get_contents(PathHelper::getIncludePath('plugins/joinery_blog/logic/post_logic.php'));
 check(strpos($listed, "'comment_excerpt' => mb_substr((string)\$new_comment->get('cmt_body'), 0, 180)") !== false, 'the comment.posted signal carries its start as typed');
 $_SESSION = array();
+
+section('A comment that is refused is still in the form');
+$comment->set('cmt_is_approved', true);
+$comment->save();
+$count = function () use ($on): int { return (new MultiComment(array('post_id' => $on->key)))->count_all(); };
+$send = function (string $theme, array $form) use ($on): array {
+	return harness_page_in_child(($theme === 'default' ? '' : "theme/$theme/") . 'plugins/joinery_blog/views/post.php', array(
+		'uri' => $on->get_url(), 'get' => array('slug' => $on->get('pst_link')), 'post' => $form,
+		'settings' => array('blog_active' => '1', 'comments_active' => '1', 'show_comments' => '1', 'comments_unregistered_users' => '1',
+			'anti_spam_answer' => 'zen', 'use_captcha_comments' => '0', 'theme_template' => $theme)));
+};
+$long = "A long & careful reply $run <3";
+$form = array('name' => "Vic & Co $run", 'cmt' => $long, 'antispam_question' => 'wrong');
+foreach (array('default', 'phillyzouk-html5', 'galactictribune-html5', 'jeremytunnell-html5') as $theme) {
+	if ($theme !== 'default' && !is_dir(PathHelper::getIncludePath('theme/' . $theme))) {
+		harness_skip($theme, 'theme not on this deployment');
+		continue;
+	}
+	$before = $count();
+	// The form it was sent from, by the comment it replies to (0: the post itself).
+	foreach ($theme === 'jeremytunnell-html5' ? array(0) : array(0, (int)$comment->key) as $parent) {
+		list($html, $code, $err) = $send($theme, $form + ($parent ? array('cmt_comment_id_parent' => (string)$parent) : array()));
+		$dom = new DOMDocument();
+		$dom->loadHTML('<?xml encoding="UTF-8">' . $html);
+		$at = new DOMXPath($dom);
+		$box = $parent ? "//*[@id='comment{$parent}container' or @id='reply-form-{$parent}']" : "//*[@id='add-comment']";
+		$one = function (string $q) use ($at, $box): string { $n = $at->query($box . $q)->item(0); return $n ? trim($n->nodeName === 'input' ? $n->getAttribute('value') : $n->textContent) : '(none)'; };
+		$what = $theme . ($parent ? ', a reply' : ', a comment');
+		check($code === 200 && strpos($one("//*[@role='alert']"), 'correct value into the anti-spam field') !== false, "$what: the message is at its form", "$code " . $one("//*[@role='alert']") . substr($err, 0, 200));
+		check($one("//textarea[@name='cmt']") === $long && $one("//input[@name='name']") === $form['name'], 'with what was typed still in it',
+			$one("//textarea[@name='cmt']") . ' / ' . $one("//input[@name='name']"));
+		check(substr_count($html, 'correct value into the anti-spam field') === 1 && $at->query("//textarea[@name='cmt'][normalize-space()]")->length === 1, 'and in no other form');
+		if ($parent) {
+			$node = $at->query($box)->item(0);
+			check($node && !$node->hasAttribute('hidden') && strpos($node->getAttribute('style'), 'none') === false, 'which is open');
+		}
+	}
+	check($count() === $before, "$theme: nothing is stored");
+}
+foreach (array('gone by now' => '999999999', 'sent as a list' => array('5')) as $what => $parent) {
+	list($html, $code) = $send('default', $form + array('cmt_comment_id_parent' => $parent));
+	$dom = new DOMDocument();
+	$dom->loadHTML('<?xml encoding="UTF-8">' . $html);
+	$at = new DOMXPath($dom);
+	$box = $at->query("//*[@id='add-comment']")->item(0);
+	check($code === 200 && $box && strpos($box->textContent, 'correct value into the anti-spam field') !== false && strpos($box->textContent, $long) !== false,
+		"a reply to a comment $what comes back in the form for the post", (string)$code);
+}
+list($html) = $send('default', array('name' => 'Vic', 'cmt' => "  \n", 'antispam_question' => 'zen'));
+check(strpos($html, 'Please write a comment.') !== false, 'an empty one is told so');
+list($html, $code) = $send('default', array('name' => array('Vic'), 'cmt' => array('x'), 'antispam_question' => 'zen'));
+check($code === 200 && strpos($html, 'Please write a comment.') !== false, 'and so is one sent as a list', (string)$code);
+$before = $count();
+list(, $code) = $send('default', array('antispam_question' => 'Zen') + $form);
+$new = (new MultiComment(array('post_id' => $on->key), array('comment_id' => 'DESC')))->first();
+if ($new && $new->get('cmt_body') === $long) { harness_register_model('Comment', $new->key); }
+check($count() === $before + 1 && $new->get('cmt_body') === $long && $code === 302, 'the right word stores it and goes back to the post', $code . ' ' . $count());
+foreach (array('on this post' => array((string)$comment->key, (int)$comment->key), 'gone by now' => array('999999999', 0), 'sent as a list' => array(array('5'), 0)) as $what => list($parent, $under)) {
+	list(, $code) = $send('default', array('antispam_question' => 'zen', 'cmt' => "$long $what", 'cmt_comment_id_parent' => $parent) + $form);
+	$new = (new MultiComment(array('post_id' => $on->key), array('comment_id' => 'DESC')))->first();
+	$mine = $new && $new->get('cmt_body') === "$long $what";
+	if ($mine) { harness_register_model('Comment', $new->key); }
+	check($mine && $code === 302 && (int)$new->get('cmt_comment_id_parent') === $under, "a reply to a comment $what is stored " . ($under ? 'under it' : 'as one on the post'), $code . ' ' . ($mine ? (int)$new->get('cmt_comment_id_parent') : 'not stored'));
+}
 
 section('The feed is well-formed whatever is typed');
 $title = 'Café & "Bar" <i>x</i> ' . "\x0B" . $run . ' — 5 > 3';

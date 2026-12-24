@@ -94,13 +94,15 @@
         <div class="col-lg-9">
 
             <?php if ($page_vars['settings']->get_setting('comments_unregistered_users') || $page_vars['session']->get_user_id()): ?>
-            <div class="card shadow-sm rounded-4 mb-5">
+            <div class="card shadow-sm rounded-4 mb-5" id="add-comment">
                 <div class="card-header bg-primary text-white">
                     <h4 class="mb-0">Add Comment</h4>
                 </div>
                 <div class="card-body p-4">
                     <?php
-                    $formwriter = $page->getFormWriter('form1', ['action' => $_SERVER['REQUEST_URI']]);
+                    $refused = $page_vars['comment_refused'][0] ?? null;
+                    if ($refused) { echo PublicPage::alert('', htmlspecialchars($refused['message']), 'error'); }
+                    $formwriter = $page->getFormWriter('form1', ['action' => $_SERVER['REQUEST_URI'] . '#add-comment', 'values' => $refused['values'] ?? []]);
                     $formwriter->antispam_question_validate([], 'blog');
                     $formwriter->begin_form();
                     ?>
@@ -151,9 +153,11 @@
                                 <button id="comment<?php echo $comment->key; ?>" class="commentbutton btn btn-outline btn-sm">Reply</button>
 
                                 <?php if ($page_vars['settings']->get_setting('comments_unregistered_users') || $page_vars['session']->get_user_id()): ?>
-                                <div id="comment<?php echo $comment->key; ?>container" hidden class="mt-3 p-3 bg-light jy-radius-4">
+                                <?php $refused = $page_vars['comment_refused'][$comment->key] ?? null; ?>
+                                <div id="comment<?php echo $comment->key; ?>container" <?php echo $refused ? '' : 'hidden'; ?> class="mt-3 p-3 bg-light jy-radius-4">
                                     <?php
-                                    $reply_fw = $page->getFormWriter('form' . $comment->key, ['action' => $_SERVER['REQUEST_URI']]);
+                                    if ($refused) { echo PublicPage::alert('', htmlspecialchars($refused['message']), 'error'); }
+                                    $reply_fw = $page->getFormWriter('form' . $comment->key, ['action' => $_SERVER['REQUEST_URI'] . '#comment' . $comment->key . 'container', 'values' => $refused['values'] ?? []]);
                                     $reply_fw->antispam_question_validate([], 'blog');
                                     $reply_fw->begin_form();
                                     echo $reply_fw->hiddeninput('cmt_comment_id_parent', $comment->key);

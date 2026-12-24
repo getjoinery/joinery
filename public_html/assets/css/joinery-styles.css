@@ -104,6 +104,11 @@ form.jy-inline-form { display: inline; margin: 0; }
    header from shifting when navigating between scrolling pages and
    viewport-fit app pages. */
 html:has(body.jy-default) { scrollbar-gutter: stable; }
+
+/* A link to a place in the page (#comments) leaves it below the sticky header,
+   and below the member sub-nav that sticks under that. */
+html:has(body.jy-default) { scroll-padding-top: 76px; }
+html:has(body.jy-default .jy-member-subnav) { scroll-padding-top: 120px; }
 body.jy-default {
   margin: 0;
   font-family: var(--jy-font-sans);

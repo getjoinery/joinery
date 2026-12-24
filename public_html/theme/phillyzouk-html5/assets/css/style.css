@@ -13,7 +13,8 @@
     box-sizing: border-box;
 }
 
-html { scroll-behavior: smooth; }
+/* A link to a place in the page leaves it below the sticky nav. */
+html { scroll-behavior: smooth; scroll-padding-top: 92px; }
 
 body {
     font-family: 'Poppins', sans-serif;

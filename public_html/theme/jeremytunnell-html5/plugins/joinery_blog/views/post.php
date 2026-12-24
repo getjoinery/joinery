@@ -78,10 +78,15 @@
 		if($settings->get_setting('comments_unregistered_users') || $session->get_user_id()){
 
 ?>
-	<div class="comments-section">
+	<div class="comments-section" id="add-comment">
 		<?php
+				$refused = $page_vars['comment_refused'][0] ?? null;
+				if($refused){
+					echo PublicPage::alert('', htmlspecialchars($refused['message']), 'error');
+				}
 				$formwriter = $page->getFormWriter("form1", [
-					'action' => $_SERVER['REQUEST_URI']
+					'action' => $_SERVER['REQUEST_URI'] . '#add-comment',
+					'values' => $refused['values'] ?? [],
 				]);
 
 				$formwriter->antispam_question_validate([], 'blog');

@@ -6,6 +6,8 @@
 # environment and its signed release manifest
 # (specs/multi_tenant_host_hardening.md D9).
 #
+# Version: 1.11 - a busy site's job is named by its program alone; its arguments, which
+#                may name files and people, are never printed, so never reach the host's journal
 # Version: 1.10 - the site's agent is held between two jobs before its container stops: a job it had in hand, or
 #                had just been handed, died with the container and was never reported. At work is busy (2)
 # Version: 1.9 - a failed replacement's container output is kept in the log directory and no longer printed
@@ -500,12 +502,15 @@ fi
 BUSY_PATTERN='utils/(upgrade|run_backup|restore_objects|upload_backup|download_backup|verify_backup|process_scheduled_tasks)\.php|sysadmin_tools/(backup_[a-z_]+|restore_[a-z_]+|copy_database)\.sh|(^|/)pg_(dump|dumpall|restore|basebackup)( |$)'
 BUSY_WAIT="${BUSY_WAIT_SECONDS:-120}"
 [[ "$BUSY_WAIT" =~ ^[0-9]{1,4}$ ]] || BUSY_WAIT=120
-# Sets BUSY to the first such process; 1 when it cannot be told, which refuses.
+# Sets BUSY to the program of the first such process, never its arguments (they
+# name files and people); 1 when it cannot be told, which refuses.
 busy_in_site() {
     local out rc
     out="$(in_site 30 exec "$SITE" pgrep -af -- "$BUSY_PATTERN" 2> /dev/null)"; rc=$?
     case "$rc" in
-        0) BUSY="$(head -1 <<< "$out")"; [ -n "$BUSY" ] || BUSY="(a process pgrep did not name)" ;;
+        0) out="$(cut -d' ' -f2- <<< "$out")"   # without the process number pgrep puts first
+           BUSY="$(grep -m1 -oE -- "$BUSY_PATTERN" <<< "$out" | head -1 | tr -d ' ')"; BUSY="${BUSY##*/}"
+           [ -n "$BUSY" ] || BUSY="(a process pgrep did not name)" ;;
         1) BUSY="" ;;
         *) return 1 ;;
     esac
