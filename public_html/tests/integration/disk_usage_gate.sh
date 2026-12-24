@@ -47,19 +47,37 @@ jv() {
 KEYS="filesystem,tree,data_root,machine,var_lib_other_bytes,depth,max_entries,generated_at"
 MACHINE="/var/log,/var/lib/postgresql,/var/cache,/var/backups,/var/lib/docker,/var/lib/containers,/var/lib/containerd,/var/lib/joinery,/var/lib/joinery-jail,/var/lib/joinery-package-fixes-build,/var/lib/joinery-site-engine-build,/var/lib/snapd,/var/lib/apt,/var/lib/dpkg,/var/lib/rspamd,/usr,/boot,/var/lib,/var/www,/var/spool,/var/tmp,/root,/home,/opt,/srv,/snap"
 
-echo "=== The real run on this box ==="
-bash "$SCRIPT" > "$T/real.json" 2> "$T/real.err"; rc=$?
+echo "=== A whole run, over sample folders ==="
+# The script on a small site tree of its own, with the real du. For a folder
+# of the machine itself du is given a small sample instead: walking this
+# machine's whole disk takes a minute or more and proves nothing further.
+SITE="$T/box/site"
+mkdir -p "$SITE/public_html/uploads" "$SITE/backups/old" "$SITE/maintenance_scripts/sysadmin_tools" "$T/small"
+head -c 3000000 /dev/zero > "$SITE/backups/old/a"; head -c 1000000 /dev/zero > "$SITE/public_html/uploads/b"
+cp "$SCRIPT" "$SITE/maintenance_scripts/sysadmin_tools/"
+cat > "$T/small/du" <<STUB
+#!/bin/bash
+set -o pipefail
+t="\${@: -1}"
+case "\$t" in "$T"/*) exec /usr/bin/du "\$@" ;; esac
+mkdir -p "$T/sample\$t"; head -c 5000 /dev/zero > "$T/sample\$t/file"
+/usr/bin/du "\${@:1:\$#-1}" "$T/sample\$t" | sed "s|\t$T/sample|\t|"
+STUB
+chmod +x "$T/small/du"
+whole() { PATH="$T/small:$PATH" bash "$SITE/maintenance_scripts/sysadmin_tools/disk_usage.sh" "$@"; }
+whole > "$T/real.json" 2> "$T/real.err"; rc=$?
 chk "exit 0" "$rc" "0"
 chk "one line" "$(wc -l < "$T/real.json")" "1"
 chk "nothing on stderr" "$(wc -c < "$T/real.err")" "0"
 chk "a JSON object" "$(jv "$T/real.json" "" type)" "object"
 chk "every key present, in order" "$(jv "$T/real.json" "" keys)" "$KEYS"
-chk "the filesystem is this site's web root" "$(jv "$T/real.json" filesystem.path)" "$ROOT/public_html"
+chk "the filesystem is this site's web root" "$(jv "$T/real.json" filesystem.path)" "$SITE/public_html"
 chk "the filesystem figures are integers" "$(jv "$T/real.json" filesystem.used_bytes type)/$(jv "$T/real.json" filesystem.avail_bytes type)" "integer/integer"
-chk "the tree is this site root" "$(jv "$T/real.json" tree.path)" "$ROOT"
-chk "the tree total is an integer" "$(jv "$T/real.json" tree.total_bytes type)" "integer"
-chk "a walk that could not read everything says so" "$(jv "$T/real.json" tree.partial type)" "boolean"
+chk "the tree is this site root" "$(jv "$T/real.json" tree.path)" "$SITE"
+chk "the tree total is what du says it is" "$(jv "$T/real.json" tree.total_bytes type)/$(jv "$T/real.json" tree.total_bytes)" "integer/$(/usr/bin/du -x -b -s "$SITE" | cut -f1)"
+chk "a walk that read everything says so" "$(jv "$T/real.json" tree.partial type)/$(jv "$T/real.json" tree.partial)" "boolean/false"
 chk "the tree entries are a list" "$(jv "$T/real.json" tree.entries type)" "list"
+chk "two levels of it, the folder with the most first" "$(jv "$T/real.json" tree.entries.0.path)/$(jv "$T/real.json" tree.entries.0.bytes)/$(grep -c '"backups/old"' "$T/real.json")" "backups/$(/usr/bin/du -b -s "$SITE/backups" | cut -f1)/1"
 chk "at most twenty of them" "$( [ "$(jv "$T/real.json" tree.entries count)" -le 20 ]; echo $? )" "0"
 chk "the depth and cap are reported" "$(jv "$T/real.json" depth)/$(jv "$T/real.json" max_entries)" "2/20"
 if findmnt -n --mountpoint /srv/joinery >/dev/null 2>&1; then
@@ -95,9 +113,13 @@ chk "the machine list is the compiled one" "$( php -r '
 chk "what /var/lib holds outside the named folders is one figure" "$( t=$(jv "$T/real.json" var_lib_other_bytes type); v=$(jv "$T/real.json" var_lib_other_bytes); [ "$t" = "integer" ] || [ "$v" = "unknown" ] || [ "$v" = "absent" ]; echo $? )" "0"
 
 echo "=== An argument and stdin change nothing ==="
-echo "some stdin the script must ignore" | bash "$SCRIPT" / --max-depth=9 /etc > "$T/arg.json" 2>/dev/null
+# With a folder in the tree that cannot be read, too (root reads every one).
+mkdir "$SITE/locked"; chmod 000 "$SITE/locked"
+echo "some stdin the script must ignore" | whole / --max-depth=9 /etc > "$T/arg.json" 2> "$T/arg.err"; rc=$?
+chmod 700 "$SITE/locked"
+chk "a walk that could not read everything says so, and still answers" "$rc/$(jv "$T/arg.json" tree.partial)/$(jv "$T/arg.json" tree.total_bytes type)/$(wc -c < "$T/arg.err")" "0/$([ "$(id -u)" = 0 ] && echo false || echo true)/integer/0"
 chk "with arguments and stdin: the same keys" "$(jv "$T/arg.json" "" keys)" "$KEYS"
-chk "the argument did not become the tree" "$(jv "$T/arg.json" tree.path)" "$ROOT"
+chk "the argument did not become the tree" "$(jv "$T/arg.json" tree.path)" "$SITE"
 chk "the argument did not become the depth" "$(jv "$T/arg.json" depth)" "2"
 chk "no environment hook: the script reads none" "$(grep -c 'JOINERY_' "$SCRIPT")" "0"
 

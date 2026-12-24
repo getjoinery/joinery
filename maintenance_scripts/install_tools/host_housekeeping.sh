@@ -4,6 +4,8 @@
 # configured and RUNNING, and Apache logging the real client, so that a ban
 # lands on an attacker and never on a proxy.
 #
+# Version: 1.81 - each section's time is taken from bash's own clock: a date and an awk for each of forty sections
+#               took more than half of a run that had nothing to do
 # Version: 1.80 - one process of PostgreSQL, Postfix, PHP or the agent ended for want of memory no longer stops the
 #               whole service, and PostgreSQL and Postfix start again when they do go down (section 10g, B619)
 # Version: 1.79 - a list is read whole before it is searched: a loop or search that stopped at its answer left the
@@ -350,14 +352,17 @@ set -u
 # starts ("housekeeping: 2. fail2ban took 1.9s"), so an upgrade's transcript
 # says where this installer's time goes. section_mark NAME ends the section
 # running and starts NAME; an empty NAME only ends it.
+# The clock is bash's own, in microseconds, and no program is started: there
+# are some forty marks, and a date and an awk for each took more than half of a
+# run that had nothing to do.
 SECTION_NAME=""
-SECTION_T0="$(date +%s.%N)"
+SECTION_T0="${EPOCHREALTIME/[!0-9]/}"
 section_mark() {
-    local now
-    now="$(date +%s.%N)"
+    local now="${EPOCHREALTIME/[!0-9]/}" tenths
     if [[ -n "${SECTION_NAME}" ]]; then
-        awk -v n="${SECTION_NAME}" -v a="${SECTION_T0}" -v b="${now}" \
-            'BEGIN { d = b - a; if (d < 0) d = 0; printf "housekeeping: %s took %.1fs\n", n, d }'
+        tenths=$(( (now - SECTION_T0 + 50000) / 100000 ))
+        (( tenths >= 0 )) || tenths=0      # the clock was set back meanwhile
+        echo "housekeeping: ${SECTION_NAME} took $((tenths / 10)).$((tenths % 10))s"
     fi
     SECTION_NAME="${1:-}"
     SECTION_T0="${now}"

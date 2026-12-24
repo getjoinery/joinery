@@ -23,7 +23,9 @@
 #   - an installer that exits 78 declined to install here: the record says
 #     refused, with its last line as the reason, and the run is not marked
 #     installer-failed;
-#   - an installer that leaves a daemon holding stdout does not hang the run;
+#   - an installer that leaves a daemon holding stdout does not hang the run,
+#     and the daemon does not keep the runner lock once the run is over, while
+#     a run killed half way leaves the lock with its installer;
 #   - the runner's own stdout lines are unchanged.
 
 set -u
@@ -32,7 +34,7 @@ export JOINERY_PACKAGE_RUN=no
 TOOLS="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)/maintenance_scripts/install_tools"
 RUNNER="$TOOLS/_plugin_installers_start.sh"
 T=$(mktemp -d)
-trap 'kill "$(cat "$T/daemon.pid" 2>/dev/null)" 2>/dev/null; rm -rf "${T:?}"' EXIT
+trap 'kill $(cat "$T/daemon.pid" "$T/slow.pid" 2>/dev/null) 2>/dev/null; rm -rf "${T:?}"' EXIT
 passed=0; failed=0
 
 chk() {
@@ -76,6 +78,7 @@ plugin untrustp "echo ran-untrustp"
 chmod 775 "$PH/plugins/untrustp/install/host.sh"
 plugin unsigp "echo ran-unsigp"
 plugin betap "echo ran-betap; echo x >> '$T/betap.count'"
+plugin slowp "echo \$\$ > '$T/slow.pid'; exec sleep 60"
 plugin refusep "echo refusep: checking; echo; echo 'refusep: this server has under 2 GB of memory - nothing installed.'; exit 78"
 mkdir -p "$PH/plugins/gammap"; printf '{"name":"gammap"}' > "$PH/plugins/gammap/plugin.json"
 
@@ -107,6 +110,11 @@ elapsed=$(( $(date +%s) - start ))
 chk "the run finished, exit 0" "$rc" "0"
 chk "a daemon left holding an installer's stdout does not hang the run" "$([ "$elapsed" -lt 50 ] && echo yes || echo "no (${elapsed}s)")" "yes"
 chk "the dispatcher is never reached for this kind" "$(echo "$out" | grep -c 'DISPATCHER RAN')$(cat "$T"/logs/root_requests/*.log | grep -c 'DISPATCHER RAN')" "00"
+
+echo "== the runner lock goes when the run does (B648) =="
+lock() { flock -n "$T/cache/host_installers.lock" true && echo free || echo held; }
+alive() { kill -0 "$(cat "$1" 2>/dev/null)" 2>/dev/null && echo running || echo gone; }
+chk "a program an installer left running does not keep it" "$(alive "$T/daemon.pid")|$(lock)" "running|free"
 
 echo "== an active plugin: its installer runs exactly once =="
 chk "the request is done, exit 0" "$(exitcode done "$N-a0000001")" "0"
@@ -200,6 +208,32 @@ chk "the files the links pointed at are untouched" "$(cat "$T/victim_log")|$(cat
 chk "the record and log were written as files of their own" \
     "$(test -L "$T/logs/plugin_installers/alphap.log" && echo link || grep -c '^ran-alphap$' "$T/logs/plugin_installers/alphap.log")|$(test -L "$T/cache/plugin_installers/alphap.json" && echo link || php -r 'echo json_decode(file_get_contents($argv[1]),true)["outcome"];' "$T/cache/plugin_installers/alphap.json")" "1|ok"
 chk "and the request's transcript too" "$(test -L "$T/logs/root_requests/$N-e0000001.log" && echo link || echo file)|$(exitcode done "$N-e0000001")" "file|0"
+
+echo "== the lock goes at the end of a run of one installer too (B648) =="
+chk "each of these starts with the lock free" "$(kill "$(cat "$T/daemon.pid")" 2>/dev/null; rm -f "$T/daemon.pid"; lock)" "free"
+JOINERY_ACTIVE_PLUGINS=daemonp bash "$T/nogate.sh" --site-root="$T" --only-plugin=daemonp >/dev/null 2>&1
+chk "--only-plugin" "$(alive "$T/daemon.pid")|$(lock)" "running|free"
+kill "$(cat "$T/daemon.pid")"; rm -f "$T/daemon.pid"
+printf '#!/bin/bash\nsleep 60 >/dev/null 2>&1 & echo $! > "%s/daemon.pid"\n' "$T" > "$T/maintenance_scripts/install_tools/host_swap.sh"
+bash "$T/nogate.sh" --site-root="$T" --only=host_swap.sh >/dev/null 2>&1
+chk "--only" "$(alive "$T/daemon.pid")|$(lock)" "running|free"
+kill "$(cat "$T/daemon.pid")"
+# The ends this fixture does not reach: a quiet site, a data root that is not
+# ready (two), and a tick with nothing to converge. Each says it is one.
+chk "a quiet site, a data root not ready and an idle tick end the same way" "$(awk '
+    /record_last "quiet-\$\{QUIET_REASON\}-incomplete"|record_last "data-root-(locked|not-ready)"|requests_unseen && run_root_requests helpers/ { due = 1 }
+    due && /^ *exit 0$/ { ends++; if (last ~ /^ *RUN_OVER=1$/) said++; due = 0 }
+    { last = $0 }
+    END { print ends "/" said }' "$RUNNER")" "4/4"
+
+echo "== a run killed half way (B648) =="
+JOINERY_ACTIVE_PLUGINS=slowp bash "$T/nogate.sh" --site-root="$T" --only-plugin=slowp >/dev/null 2>&1 & run=$!
+for _ in $(seq 100); do [ -s "$T/slow.pid" ] && break; sleep 0.1; done
+kill "$run"; wait "$run" 2>/dev/null
+chk "a run killed half way leaves it with the installer that goes on" "$(alive "$T/slow.pid")|$(lock)" "running|held"
+kill "$(cat "$T/slow.pid")"
+for _ in $(seq 50); do [ "$(lock)" = free ] && break; sleep 0.1; done
+chk "and it is free when that one ends" "$(alive "$T/slow.pid")|$(lock)" "gone|free"
 
 echo
 echo "plugin_installer_request gate: $passed passed, $failed failed"

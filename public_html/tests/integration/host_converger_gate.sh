@@ -7,7 +7,7 @@
 # env: any
 # needs: []
 # timeout: 120
-# covers: [maintenance_scripts/install_tools/*.sh, public_html/utils/verify_package.php, public_html/includes/PackageSignature.php, public_html/plugins/server_manager/includes/TreeManifestPublisher.php, public_html/utils/root_request.php, public_html/includes/PluginRemoval.php, public_html/includes/ThemeRemoval.php]
+# covers: [maintenance_scripts/install_tools/_plugin_installers_start.sh, maintenance_scripts/install_tools/*.sh, public_html/utils/verify_package.php, public_html/includes/PackageSignature.php, public_html/plugins/server_manager/includes/TreeManifestPublisher.php, public_html/utils/root_request.php, public_html/includes/PluginRemoval.php, public_html/includes/ThemeRemoval.php]
 #
 # The host converger's change detection (specs/host_converger.md), run against
 # a temporary site tree as an unprivileged user: the installers themselves

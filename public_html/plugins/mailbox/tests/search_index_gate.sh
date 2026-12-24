@@ -12,8 +12,8 @@
 # Runs MailboxSearchCore (the pure half of a browser's search index over
 # Fortress mail, specs/client_custody_mail.md § R5) under Node: tokenizer,
 # encodings, merge equals a build from scratch, queries equal a brute-force
-# scan, the device_hits vector PHP decodes, and the 100,000-message size and
-# speed benchmark (numbers printed).
+# scan, the device_hits vector PHP decodes, and the size and speed benchmark
+# (numbers printed).
 # Shell-gate contract: exit 0 = pass, non-zero = fail.
 
 set -euo pipefail

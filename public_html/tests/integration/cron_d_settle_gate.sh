@@ -75,8 +75,8 @@ JOINERY_CRON_D_DIR="$CD" bash "$RUNNER" --when-changed --site-root="$T" > "$T/ti
 chk "the folder's mtime is unchanged after a tick" "$(stat -c %Y "$CD")" "$before"
 
 echo "== the settle is wired to every exit =="
-chk "set as the run's exit trap after the lock" "$(grep -c "^trap 'cron_d_settle' EXIT$" "$RUNNER")" "1"
-chk "and kept when the converge sets its own" "$(grep -cE "^ +trap 'record_last \"\\$\{CONVERGE_OUTCOME\}\"; (.*; )?cron_d_settle' EXIT$" "$RUNNER")" "1"
+chk "set as the run's exit trap after the lock" "$(grep -c "^trap 'cron_d_settle; runner_lock_release' EXIT$" "$RUNNER")" "1"
+chk "and kept when the converge sets its own" "$(grep -cE "^ +trap 'record_last \"\\$\{CONVERGE_OUTCOME\}\"; (.*; )?cron_d_settle; runner_lock_release' EXIT$" "$RUNNER")" "1"
 chk "no other EXIT trap replaces it" "$(grep -E "^\s*trap .* EXIT" "$RUNNER" | grep -vc cron_d_settle)" "0"
 
 echo

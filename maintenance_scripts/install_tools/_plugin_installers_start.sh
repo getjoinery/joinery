@@ -3,6 +3,8 @@
 # _plugin_installers_start.sh - run the platform's host installers: core's
 # first, then every active plugin's.
 #
+# Version: 2.80 - a run that is over gives the runner lock up itself (runner_lock_release): a program an installer
+#                 left running held it for as long as it lived, and every later run waited out its ten minutes.
 # Version: 2.79 - remove_theme joins the root request kinds: a deleted theme's files, removed once root has
 #                 checked the row, the manifest and the site's settings (utils/root_request.php, ThemeRemoval).
 # Version: 2.78 - a full run turns off the host part of a plugin that is off (switch_off_left_parts): an
@@ -917,8 +919,11 @@ fi
 # because descriptors at 10 and above are inherited by PHP subprocesses here
 # and have killed a child before. Children inherit 9 on purpose: the lock is
 # held while ANY part of this run is alive, so a hung installer keeps it
-# until the service timeout kills the control group, and it can never go
-# stale - a kernel flock dies with its holders. Append mode, because opening
+# until the service timeout kills the control group, and an installer that
+# goes on after this process was killed keeps the next run out. It can never go
+# stale - a kernel flock dies with its holders - and a run that is over does not
+# leave it to a program an installer left running: it unlocks it itself
+# (runner_lock_release, below). Append mode, because opening
 # for write would truncate the holder's record before a busy run could read
 # it.
 if [[ "$(id -u)" == "0" ]]; then
@@ -1014,7 +1019,21 @@ cron_d_settle() {
     done
     touch "${CRON_D_DIR}" 2>/dev/null || true
 }
-trap 'cron_d_settle' EXIT
+
+# --- The lock goes when the run does ------------------------------------------
+# Every program this run starts holds the lock with it, through the descriptor
+# it inherits. One that an installer leaves running (a daemon started outside
+# systemd, in a site container) would hold it for as long as it lives. The
+# descriptors share one lock, so unlocking it here unlocks it for all of them.
+# Only a run that reached its end does that: RUN_OVER is set where no installer
+# is under way any more. A run killed half way leaves the lock with the
+# installer it left going, and the next run waits for that one to finish.
+RUN_OVER=0
+runner_lock_release() {
+    (( RUN_OVER == 1 )) || return 0
+    flock -u 9 2>/dev/null || true
+}
+trap 'cron_d_settle; runner_lock_release' EXIT
 
 # --- Still a site ------------------------------------------------------------
 # A run that found the site and then waited for the lock may have waited out
@@ -1531,6 +1550,7 @@ if [[ "${MACHINE}" == "0" && -f "${TOOLS_DIR}/_site_state.sh" ]]; then
                 echo "host converger: ${SITENAME} is quiet (${QUIET_REASON}) and a measure did not hold - retried next run" >&2
                 record_last "quiet-${QUIET_REASON}-incomplete"
             fi
+            RUN_OVER=1
             exit 0
         elif site_state_leftovers; then
             echo "host converger: ${SITENAME} is no longer quiet - putting back what the quiet state held"
@@ -1646,10 +1666,12 @@ if [[ "${DATA_ROOT_RC}" == "1" ]]; then
             mkdir -p /run/joinery 2>/dev/null && : > /run/joinery/converger-locked 2>/dev/null || true
         fi
         record_last "data-root-locked"
+        RUN_OVER=1
         exit 0
     fi
     echo "host installers: the data root is not ready - nothing runs until it is (joinery_data_root.sh status says why)" >&2
     record_last "data-root-not-ready"
+    RUN_OVER=1
     exit 0
 fi
 
@@ -1938,6 +1960,7 @@ run_one_plugin_installer() {
 
 if [[ -n "${ONLY_INSTALLER}" ]]; then
     run_core_installer "${ONLY_INSTALLER}"
+    RUN_OVER=1
     exit 0
 fi
 
@@ -1967,6 +1990,7 @@ if [[ -n "${ONLY_PLUGIN}" ]]; then
         exit 0
     fi
     run_one_plugin_installer "${ONLY_PLUGIN}"
+    RUN_OVER=1
     exit 0
 fi
 
@@ -2846,6 +2870,7 @@ if [[ "${WHEN_CHANGED}" == "1" ]]; then
         # start a running service again, so it would wait a minute.
         requests_unseen && run_root_requests helpers
         stamp_after_off
+        RUN_OVER=1
         exit 0
     fi
     if [[ "${REQUESTS_WAITING}" == "1" ]]; then
@@ -2863,7 +2888,7 @@ if [[ "${WHEN_CHANGED}" == "1" ]]; then
     # A permissions sweep that failed this tick (apply_tree_permissions, above)
     # is what this run records, not overwritten by the converge that follows.
     [[ "${CONVERGE_OUTCOME:-}" == "permissions-failed" ]] || CONVERGE_OUTCOME="converged"
-    trap 'record_last "${CONVERGE_OUTCOME}"; stamp_after_off; cron_d_settle' EXIT
+    trap 'record_last "${CONVERGE_OUTCOME}"; stamp_after_off; cron_d_settle; runner_lock_release' EXIT
 fi
 
 # --- A full run of a site's installers is a converge ------------------------
@@ -3000,4 +3025,5 @@ if [[ -n "${FULL_RUN_HASH}" && "${CONVERGE_OUTCOME:-}" == "converged" ]]; then
 fi
 stamp_after_off
 
+RUN_OVER=1
 exit 0

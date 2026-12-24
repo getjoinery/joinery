@@ -30,7 +30,10 @@
 #   - nothing is made under /var/www/html.
 #
 # apache2ctl and systemctl are stubs, Apache is a sleep whose pid file is in
-# this gate's own Apache folder.
+# this gate's own Apache folder. render_vhost.sh's waits are short here (a
+# stand-in sleep): what it waits for has happened by the time a stub returns.
+# Only the two converges at once run at the real pace, which is what makes
+# them meet.
 
 set -u
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
@@ -54,7 +57,7 @@ cat > "$T/bin/apache2ctl" <<STUB
 echo "\$*" >> "$T/calls"
 [ "\$1" = -t ] && grep -q 'ServerName bad.test' "$A/bad.conf" 2>/dev/null && grep -q '^#Version $(sed -n 's/^#Version //p' "$TOOLS/default_proxy_vhost.conf")' "$A/bad.conf" \
     && { echo "AH00526: line 1: refused here"; exit 1; }
-[ "\$1" = -t ] && for _ in \$(seq 100); do [ -f "$T/hold" ] || break; sleep 0.1; done
+[ "\$1" = -t ] && for _ in \$(seq 100); do [ -f "$T/hold" ] || break; /usr/bin/sleep 0.1; done
 poisoned() { [ -s "$T/poison" ] && cat "$E"/*.conf 2>/dev/null | grep -qf "$T/poison"; }
 [ "\$1" = graceful ] && { [ -f "$T/dies" ] || poisoned; } && kill "\$(cat "$T/apache2/apache2.pid")" 2>/dev/null
 exit 0
@@ -64,10 +67,15 @@ cat > "$T/bin/systemctl" <<STUB
 echo "systemctl \$*" >> "$T/calls"
 [ "\$1" = is-failed ] && { [ -f "$T/failed" ]; exit; }
 [ "\$1" = start ] && [ -s "$T/poison" ] && cat "$E"/*.conf 2>/dev/null | grep -qf "$T/poison" && exit 1
-[ "\$1" = start ] && { sleep 300 >/dev/null 2>&1 & echo \$! > "$T/apache2/apache2.pid"; }
+[ "\$1" = start ] && { /usr/bin/sleep 300 >/dev/null 2>&1 & echo \$! > "$T/apache2/apache2.pid"; }
 exit 0
 STUB
-chmod +x "$T/bin/apache2ctl" "$T/bin/systemctl"
+cat > "$T/bin/sleep" <<STUB
+#!/bin/bash
+[ -f "$T/real_pace" ] || set -- 0.02
+exec /usr/bin/sleep "\$@"
+STUB
+chmod +x "$T/bin/apache2ctl" "$T/bin/systemctl" "$T/bin/sleep"
 export PATH="$T/bin:$PATH" JOINERY_APACHE_ETC="$T/apache2" JOINERY_PLACEHOLDER_ROOT="$T/ph" JOINERY_LETSENCRYPT_DIR="$T/le"
 
 render() { sed -e "s|{{DOMAIN_NAME}}|$3|g" -e "s|{{SITE_NAME}}|$2|g" -e "s|{{SERVER_IP}}|*|g" -e "s|{{PORT}}|$4|g" "$1"; }
@@ -221,13 +229,13 @@ rm "$A/other.conf" "$E/other.conf"; run >/dev/null
 chk "once that is gone the next run starts it, on the new vhost" "$(up):$(owed):$(head -1 "$A/s1.conf")" "up:done:$(head -1 "$TOOLS/default_proxy_vhost.conf")"
 
 echo "=== two sites' converges at once ==="
-fresh; site "$O" s1 s1.test 8301; site "$O" s2 s2.test 8302; rm "$E/s2.conf"
+fresh; site "$O" s1 s1.test 8301; site "$O" s2 s2.test 8302; rm "$E/s2.conf"; touch "$T/real_pace"
 bash "$SCRIPT" --machine x > "$T/one" 2>&1 &
 for _ in $(seq 100); do [ "$(reloads)" = 1 ] && break; sleep 0.1; done
 ln -s ../sites-available/s2.conf "$E/s2.conf"
 # The second is held just after it wrote its vhost, until the first is done.
 one=$!; touch "$T/hold"; bash "$SCRIPT" --machine x > "$T/two" 2>&1 & two=$!
-wait "$one"; rm "$T/hold"; wait "$two"; rc=$?
+wait "$one"; rm "$T/hold"; wait "$two"; rc=$?; rm "$T/real_pace"
 chk "each applies its own vhost, one after the other" "$rc:$(grep -c 'reloaded Apache' "$T/one"):$(grep -c 'reloaded Apache' "$T/two"):$(reloads):$(owed)" "0:1:1:2:done"
 
 echo "=== a reclaimed vhost that stops Apache ==="

@@ -91,8 +91,10 @@ chk "and before the entry-point refresh, which it must not do" "$( [ "$ONLY_AT" 
 # One lock the runner holds: the queue's own is gone, descriptor 9 is already
 # held. The only other flocks are non-blocking probes on descriptor 8: of the
 # upgrade's lock, and in --remove-site of the caller's lock (held by an
-# ancestor, so a fresh descriptor must be refused it).
-chk "exactly one lock the runner holds" "$(grep '^[^#]*flock ' "$RUNNER" | grep -c -v 'flock -n 8 8<"\${SITE_ROOT}/uploads/.upgrade.lock"\|flock -n 8 2>/dev/null')" "1"
+# ancestor, so a fresh descriptor must be refused it). The run unlocks it in
+# one place, as the last thing of every exit after it was taken.
+chk "exactly one lock the runner holds" "$(grep '^[^#]*flock ' "$RUNNER" | grep -c -v 'flock -n 8 8<"\${SITE_ROOT}/uploads/.upgrade.lock"\|flock -n 8 2>/dev/null\|flock -u 9')" "1"
+chk "which it gives up in one place, last on every exit" "$(grep -c '^[^#]*flock -u 9' "$RUNNER")|$(grep -E "^\s*trap .* EXIT" "$RUNNER" | grep -vc "; runner_lock_release' EXIT$")" "1|0"
 chk "the two probes never block" "$(grep '^[^#]*flock ' "$RUNNER" | grep -c 'flock -n 8 ')" "2"
 chk "and it waits, bounded" "$(grep -c '^if ! flock -w "\${LOCK_WAIT_SECONDS}" 9; then$' "$RUNNER")" "1"
 # The wait is compiled: minutes, long enough for a full converge or an
