@@ -34,6 +34,8 @@
 	 * could have changed in between. The origin
 	 * (root_node) upgrades from nothing and aborts before any of this.
 	 *
+	 * @version 1.59 - a theme or plugin the source publishes with a newer release than the staged core ends the upgrade before
+	 *                 the deploy (upgrade_refuse_newer_than_core()): the source published while this run was downloading
 	 * @version 1.58 - a plugin or theme this site has and whose files are missing is downloaded with the rest (extensions_to_download()),
 	 *                 and a missing active theme says whether the upgrade source has it
 	 * @version 1.57 - the install history row is written over a fresh database connection when the run lost its own
@@ -830,6 +832,39 @@
 		}
 		upgrade_echo(htmlspecialchars($label) . ' verified: ' . (int)$verdict->files . ' files signed'
 			. ($verdict->log ? ', logged at ' . htmlspecialchars($verdict->log['origin']) . ' index ' . (int)$verdict->log['index'] : '') . '<br>');
+	}
+
+	// The release of the core that waits in staging, while the themes and plugins
+	// download. Its VERSION file is aside then ($staged_version_aside), so it is
+	// read there: staging has none, and a core of no known release fits nothing.
+	function upgrade_staged_core_version($staged_version_aside) {
+		$version = is_file($staged_version_aside) ? trim((string)@file_get_contents($staged_version_aside)) : '';
+		if ($version === '') {
+			upgrade_abort('Upgrade stopped: the release of the downloaded core could not be read',
+				'There is no version in ' . htmlspecialchars($staged_version_aside)
+				. ', so the themes and plugins cannot be checked against it. Nothing has been deployed. Start the upgrade again.');
+		}
+		return $version;
+	}
+
+	// A theme or plugin of a newer release than the staged core: the source
+	// published while this run was downloading, and the two were not built to
+	// run together. Ask after upgrade_verify_staged(), which proves the
+	// statement this reads. An older one goes on. On a self-update's re-run
+	// this file runs against the site's old includes/, which may not have the
+	// method.
+	function upgrade_refuse_newer_than_core($dir, $core_version, $label) {
+		if (!method_exists('ReleaseProvenance', 'newerThan')) {
+			return;
+		}
+		$newer = ReleaseProvenance::newerThan($dir, $core_version);
+		if ($newer === null) {
+			return;
+		}
+		upgrade_abort('Upgrade stopped: a newer release was published',
+			'The upgrade source published release ' . htmlspecialchars($newer) . ' while this upgrade was downloading (the '
+			. htmlspecialchars($label) . ' is from it, the downloaded core is ' . htmlspecialchars($core_version)
+			. '). Nothing has been deployed. Start the upgrade again.');
 	}
 
 	// The staged core archive's signed listing, read under the key it verified
@@ -1867,8 +1902,9 @@
 			}
 
 			$skipped_items = [];
-			$downloaded_count  = download_extension_set($themes_to_download,  $theme_url_by_name,  'theme',  'theme',   $stage_directory, $skipped_items);
-			$downloaded_count += download_extension_set($plugins_to_download, $plugin_url_by_name, 'plugin', 'plugins', $stage_directory, $skipped_items);
+			$core_version = upgrade_staged_core_version($staged_version_aside);
+			$downloaded_count  = download_extension_set($themes_to_download,  $theme_url_by_name,  'theme',  'theme',   $stage_directory, $core_version, $skipped_items);
+			$downloaded_count += download_extension_set($plugins_to_download, $plugin_url_by_name, 'plugin', 'plugins', $stage_directory, $core_version, $skipped_items);
 
 			upgrade_echo("✓ Downloaded {$downloaded_count} theme/plugin archives<br>");
 
@@ -3341,9 +3377,10 @@
 	 * @param string      $type            'theme' or 'plugin' (used in user-facing messages)
 	 * @param string      $target_subdir   subdir under $stage_directory ('theme' or 'plugins')
 	 * @param string      $stage_directory stage root
+	 * @param string      $core_version    the staged core's release; an extension of a newer one ends the upgrade
 	 * @param string[]   &$skipped_items   ref-appended skip messages
 	 */
-	function download_extension_set($names, $url_lookup, $type, $target_subdir, $stage_directory, &$skipped_items) {
+	function download_extension_set($names, $url_lookup, $type, $target_subdir, $stage_directory, $core_version, &$skipped_items) {
 		$type_label = ucfirst($type);
 		$count = 0;
 		foreach ($names as $name) {
@@ -3360,6 +3397,7 @@
 				// signed listing has to describe exactly this directory.
 				upgrade_verify_staged($stage_directory . '/' . $target_subdir . '/' . $name,
 					'public_html/' . $target_subdir . '/' . $name, $type . ' ' . $name);
+				upgrade_refuse_newer_than_core($stage_directory . '/' . $target_subdir . '/' . $name, $core_version, $type . ' ' . $name);
 				upgrade_echo(" ✓<br>");
 				$count++;
 			} else {

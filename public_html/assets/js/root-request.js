@@ -4,7 +4,10 @@
  * root_request_status action every two seconds until it is done or failed.
  * Each .jy-rootreq box carries its request id (data-request) and, for a
  * package that may not verify, where to go on exit 3 (data-unverified-url).
+ * An install refused because its package is from a newer release (exit 4)
+ * shows the sentence the run printed after "refused: ".
  *
+ * @version 1.2 - exit 4 shows the run's own sentence
  * @version 1.1 - polls through joineryApi.post() (current token, stale-token retry); a refusal
  *   is shown and ends the poll, and a signed-out answer slows it
  * @version 1.0
@@ -20,6 +23,12 @@
 	var noteEl  = box.querySelector('.jy-rootreq__note');
 	var logEl   = box.querySelector('.jy-rootreq__log');
 	var words   = { queued: 'Queued', running: 'Running', done: 'Done', failed: 'Failed' };
+
+	// The sentence on the last "refused: " line of a transcript, or ''.
+	function refusal(transcript) {
+		var lines = String(transcript || '').split('\n').filter(function (l) { return l.indexOf('refused: ') === 0; });
+		return lines.length ? lines[lines.length - 1].slice('refused: '.length) : '';
+	}
 
 	function tick() {
 		window.joineryApi.post('root_request_status', { id: id }).then(function (data) {
@@ -40,6 +49,8 @@
 				noteEl.textContent = 'waiting for this machine’s root actor';
 			} else if (data.state === 'failed' && data.abandoned) {
 				noteEl.textContent = 'interrupted — the run carrying it out was killed; submit it again';
+			} else if (data.state === 'failed' && data.exit_code === 4 && refusal(data.transcript)) {
+				noteEl.textContent = refusal(data.transcript);
 			} else if (data.state === 'failed') {
 				noteEl.textContent = 'exit ' + (data.exit_code === null ? '?' : data.exit_code);
 			} else {

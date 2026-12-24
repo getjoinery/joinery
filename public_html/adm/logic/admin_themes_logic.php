@@ -4,6 +4,7 @@ require_once(__DIR__ . '/../../includes/PathHelper.php');
 /**
  * admin_themes_logic — the Themes page.
  *
+ * @version 1.9 - missing_look: the chosen look while its files are missing
  * @version 1.8 - Permanently Delete is a root request, whose panel ?removal_request= shows again; the row of a
  *                deleted theme goes as the page loads once its files are gone
  * @version 1.7 - Sync names the page blocks it could not register (warning)
@@ -335,6 +336,7 @@ function admin_themes_logic(array $input): LogicResult {
 		// The two slots: the page theme and the look (specs/style_themes.md).
 		'page_theme' => (string)Globalvars::get_instance()->get_setting('theme_template', true, true),
 		'look' => $theme_manager->activeLook(),
+		'missing_look' => $theme_manager->missingLook(),
 		'root_request_id' => $root_request_id,
 		'unsigned_warning' => $unsigned_warning,
 		'root_actor_notice' => AdminPage::root_actor_notice()

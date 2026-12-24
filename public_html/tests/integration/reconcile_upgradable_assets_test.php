@@ -24,6 +24,7 @@
  *
  * Run:  php tests/integration/reconcile_upgradable_assets_test.php
  *
+ * @version 1.2 - a package from a newer release than the site is refused and the start goes on
  * @version 1.1 - update_database runs again where a plugin or theme came back
  * @version 1.0
  */
@@ -96,16 +97,23 @@ check($places === 1, 'the script names the site folder in one place');
 file_put_contents($scratch . '/moved.sh', $moved);
 file_put_contents($scratch . '/bin/runuser', "#!/bin/bash\necho \"\$*\" >> " . escapeshellarg($scratch . '/ran_as') . "\n");
 chmod($scratch . '/bin/runuser', 0700);
-$start = function (string $fetch) use ($scratch): string {
+$start = function (string $fetch, array &$out = array(), ?int &$code = null) use ($scratch): string {
 	file_put_contents($scratch . '/bin/php', "#!/bin/bash\n" . $fetch . "\n");
 	@unlink($scratch . '/ran_as');
 	$out = array();
-	exec('SITENAME=zznosuchsite PATH=' . escapeshellarg($scratch . '/bin') . ':"$PATH" bash ' . escapeshellarg($scratch . '/moved.sh') . ' 2>&1', $out);
+	exec('SITENAME=zznosuchsite PATH=' . escapeshellarg($scratch . '/bin') . ':"$PATH" bash ' . escapeshellarg($scratch . '/moved.sh') . ' 2>&1', $out, $code);
 	return trim((string)@file_get_contents($scratch . '/ran_as'));
 };
 $folder = escapeshellarg($site . '/zznosuchsite/public_html');
 $ran = $start('exit 1');
 check($ran === '', 'not when every fetch was refused', $ran);
+// One from a newer release than the site: install_extension.php says so and ends with exit 4.
+$sentence = 'refused: This theme is from release 0.8.810 and this site runs 0.8.797. Update the site first, then install it.';
+$said = array();
+$ran = $start('echo ' . escapeshellarg($sentence) . ' >&2; exit 4', $said, $code);
+check($code === 0 && $ran === '', 'nor when each is from a newer release than the site; the start goes on', "exit $code $ran");
+check(in_array('[sync]   ' . $sentence, $said, true) && in_array('[sync] Did not install ' . $name('active'), $said, true),
+	'and the container\'s log says why', implode(' | ', array_slice($said, 0, 4)));
 $as_web_user = function (string $ran): bool {
 	return substr_count($ran, "\n") === 0 && strpos($ran, '-u www-data -- env -i ') === 0 && substr($ran, -strlen('/public_html/utils/update_database.php')) === '/public_html/utils/update_database.php';
 };

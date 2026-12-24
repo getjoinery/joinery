@@ -109,6 +109,10 @@ class AdminPage extends PublicPage {
 	 * sees the warning rather than a failed request they have to interpret
 	 * (specs/package_signing.md WP6).
 	 *
+	 * One refused because the package is from a newer release than this site
+	 * fails with exit 4 (RootRequest::EXIT_TOO_NEW); the panel shows the
+	 * sentence on its `refused: ` line in place of the number.
+	 *
 	 * @param string $id             The request id returned by RootRequest::submit()
 	 * @param string $unverified_url Same-site URL to go to on exit 3, or ''
 	 * @return string HTML

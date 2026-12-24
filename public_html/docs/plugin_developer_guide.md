@@ -784,6 +784,36 @@ What this rules out in practice:
 a caller that tries finds out at the door rather than half way through an
 extraction.
 
+#### A package from a newer release
+
+An upgrade source offers the plugins and themes of its own release, so a site
+that is a release behind is offered packages that may need a class or a column
+it does not have. Each package of a logged release carries the release's
+statement (`RELEASE_STATEMENT`), which names the version. After a package has
+verified as `signed`, and before a key is recorded or a file moves, that version
+is compared with the site's (`ReleaseProvenance::newerThanSite()`). A newer one
+is refused:
+
+> This plugin is from release 0.8.810 and this site runs 0.8.797. Update the site first, then install it.
+
+- `utils/install_extension.php` prints it as `refused: <sentence>` and ends with
+  exit 4 (`RootRequest::EXIT_TOO_NEW`), for an install by name and for an
+  uploaded package, and the request panel shows the sentence.
+  `refreshFromUpstream()` throws `PackageTooNewException`. The installed copy,
+  the plugin's tables and its settings stay as they were, and an install by name
+  does not go on to the files on disk.
+- The site's own release and an older one go on. So does a package that names no
+  version of three numbers, such as one Joinery did not publish: what it needs
+  is for its `requires.joinery` to say.
+- A site whose own version cannot be read refuses every package that names one.
+- A container's start that meets one leaves the sentence in the container's log
+  and goes on. The plugin or theme then counts as one whose files are missing,
+  and comes with the next upgrade.
+
+So a site one release behind installs and repairs nothing by name until it is
+updated, also a package that did not change in between: every publish writes the
+new statement into every package.
+
 #### What a package carries
 
 Every plugin and theme archive the publisher ships carries a signed listing of
@@ -1854,7 +1884,7 @@ Root does not trust the request (the queue is web-writable). Before deleting, `P
 
 **Hook failure is fatal.** If step 6 throws or returns false, steps 6b to 9 do NOT run — tables, shared rows and the row remain intact. Steps 0–5 are idempotent, so the operator fixes the hook and re-runs uninstall. Use this to guard external work: if you can't revoke an API key, don't let the plugin's local state be destroyed.
 
-**A plugin whose folder is missing keeps its records.** A folder can be gone because the upgrade source did not answer when a container started, so sync never deletes a plugin's records for it (`PluginManager::pluginsWithFilesGone()`):
+**A plugin whose folder is missing keeps its records.** A folder can be gone because the upgrade source did not answer when a container started, or offered [a newer release](#a-package-from-a-newer-release) than the site runs, so sync never deletes a plugin's records for it (`PluginManager::pluginsWithFilesGone()`):
 
 - One that is on is switched off, for its code cannot run, and its row is marked (`plg_metadata._files_missing_since`, read by `Plugin::files_missing_since()`). The first sync that finds its files back switches it on again, after any plugin it requires; one that cannot be switched on is tried by every later sync, and the reason is a sync warning.
 - One that a person switched off stays off, and its records stay.
@@ -2866,7 +2896,11 @@ naming the kind, and that is the record. The red Unsigned badge and the
 vault health row cover page themes only. A later version of a style theme
 that adds PHP or script is a page theme, with the full unsigned warning; if
 it is acknowledged and installed while it is the applied look, the sync
-clears the look and the transcript says so.
+clears the look and the transcript says so. A look whose folder is missing,
+while the site still has the theme, stays chosen: pages go without it until the
+files are back. The Themes page says so and offers Remove
+(`ThemeManager::missingLook()`), since a theme that is the chosen look cannot
+be deleted.
 
 **Apply and Activate.** On the Themes page a page theme has Activate and a
 style theme has Apply, or Remove when it is the look. Activate on a style

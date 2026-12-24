@@ -14,6 +14,7 @@ require_once(PathHelper::getIncludePath('includes/Globalvars.php'));
  * utils/install_extension.php. refreshFromUpstream() refuses at the door when
  * called under the web server.
  *
+ * @version 1.17 - refreshFromUpstream() refuses a verified package from a newer release than this site (PackageTooNewException)
  * @version 1.16 - the unsigned-package alert is plain text whatever the package calls itself (sendText())
  * @version 1.15 - a fetched extension is extracted under umask 022, whatever the caller's; the status a cleared row
  *                takes is the subclass's own (statusWhenNotStaleSql()), so a theme goes back to active or installed
@@ -277,6 +278,11 @@ abstract class AbstractExtensionManager {
      * verdict throws PackageUnverifiedException with the verdict in it, and
      * the live directory is exactly as it was (specs/package_signing.md WP2).
      *
+     * NOTHING FROM A NEWER RELEASE IS PLACED. The upgrade source offers the
+     * packages of its own release, which may need what this site's core does
+     * not have yet. A verified one that names a newer release than the site's
+     * throws PackageTooNewException, with the live directory as it was.
+     *
      * Fetch failures stay non-fatal: the caller falls through to on-disk files,
      * which it then verifies for itself.
      *
@@ -284,6 +290,7 @@ abstract class AbstractExtensionManager {
      * @return bool True when a verified package was placed; false when nothing
      *              was fetched (origin, no source, not in the catalog, transfer failed)
      * @throws PackageUnverifiedException when the fetched package is not ours
+     * @throws PackageTooNewException when it is from a newer release than this site
      */
     public function refreshFromUpstream($name) {
         self::refuse_from_web('refreshFromUpstream');
@@ -408,6 +415,12 @@ abstract class AbstractExtensionManager {
         if (!$verdict->signed()) {
             PathHelper::deleteTree($work);
             throw new PackageUnverifiedException($verdict);
+        }
+        // Which release built it: read from the directory just verified.
+        $too_new = ReleaseProvenance::newerThanSite($fetched, $this->extension_type);
+        if ($too_new !== null) {
+            PathHelper::deleteTree($work);
+            throw new PackageTooNewException($too_new);
         }
         // Keys its release-log chain proved go to the node's key files - by
         // root only: the verifier never writes them (B9). The log keys now,

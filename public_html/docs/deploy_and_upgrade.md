@@ -696,6 +696,8 @@ The upgrade verifies at every point where bytes would otherwise move from the ar
 
 Any verdict but `signed` — `unlogged` included — aborts with `Upgrade refused: … verdict: <name>: <why>` and nothing is deployed. `upgrade_source` therefore chooses where a verified archive is fetched from and nothing more: pointing it elsewhere gets a refused upgrade, not somebody else's code running as root. The origin (`root_node`) upgrades from nothing and aborts before any of this. The same verifier gates `install_extension.php` — a marketplace download is verified in a root-owned working directory before it replaces `plugins/<name>`, and a staged upload after the copy out of staging. A plugin that is not in the upgrade source's catalog installs by name from the files already on disk only when they verify; the publishing box, which holds `config/agent_signing_key`, trusts its own tree.
 
+**A theme or plugin from a newer release than the downloaded core ends the upgrade before the deploy.** The core downloads first and the themes and plugins after it, so a source that publishes in between hands over parts of two releases. Each theme and plugin, once verified, is compared with the core waiting in staging, whose `VERSION` is aside in `VERSION.until-deploy` (`upgrade_refuse_newer_than_core()`): "The upgrade source published release 0.8.811 while this upgrade was downloading … Start the upgrade again." A package of an earlier release goes on. An install by name or from an upload is held to the site's own release ([Plugin Developer Guide](plugin_developer_guide.md#a-package-from-a-newer-release)).
+
 #### Deployment self-update (read before editing `upgrade.php`)
 
 A release can change the deployment tooling itself, so before deploying anything the upgrade compares five files between the staged archive and the live site:
@@ -1871,7 +1873,7 @@ The client is core and ships to every site; only the *source* site needs the ser
 4. Install queues an `install_plugin` / `install_theme` root request and the page shows its transcript; root downloads the tar.gz into a working directory of its own, verifies it against the release key (`PackageSignature`), and only then puts it in place (`AbstractExtensionManager::refreshFromUpstream()`, run by `utils/install_extension.php`). The API action answers with the request id, which the caller polls through `root_request_status`.
 5. After install, files are on disk and synced to the database — user must activate separately via Themes or Plugins admin page
 
-The marketplace is first-party only: an archive from it that does not verify is refused outright. Nothing in the web tier downloads or extracts an archive; `refreshFromUpstream()` throws from a web request.
+The marketplace is first-party only: an archive from it that does not verify is refused outright. So is one from a newer release than the site runs, and the page says to update the site first ([Plugin Developer Guide](plugin_developer_guide.md#a-package-from-a-newer-release)). Nothing in the web tier downloads or extracts an archive; `refreshFromUpstream()` throws from a web request.
 
 ### Prerequisites
 

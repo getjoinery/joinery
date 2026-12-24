@@ -32,6 +32,7 @@
  * that repairs a broken box would mean a box too broken to reach its database
  * is a box that cannot be repaired.
  *
+ * @version 1.16 - EXIT_TOO_NEW: an install refused because its package is from a newer release than this site
  * @version 1.15 - remove_theme {name}: a deleted theme's files, as remove_plugin for a plugin's (ThemeRemoval)
  * @version 1.14 - $queue_stand_in: under the test harness every kind of request goes to a folder nothing reads, where
  *                only helper calls were stopped before
@@ -239,6 +240,9 @@ class RootRequest {
 
 	/** The exit code a refused-unverified install_package records: the one outcome with a next step for the operator. */
 	const EXIT_UNVERIFIED = 3;
+
+	/** The exit code of an install whose package is from a newer release than this site: its `refused: ` line is the answer to show. */
+	const EXIT_TOO_NEW = 4;
 
 	/** Where requests, their transcripts and their outcomes live. */
 	/** The fixture layout, under the site root, where no root directory exists (RootState). */

@@ -16,6 +16,11 @@
  * It also asks the site's upgrade source which release it offers now
  * (offered()), for the pages that say whether this site is current.
  *
+ * And it compares a verified package's release with this site's
+ * (newerThanSite()): a plugin or theme from a newer release is refused before
+ * anything is replaced, for it may need what this site's core does not have.
+ *
+ * @version 1.3 - newerThan() and newerThanSite(): the release a verified package was published with, against the site's
  * @version 1.2 - commit_url() links a core commit the public history rewrote to the commit that stands for it
  *                (ReleaseHistoryMap, specs_private_repo D5)
  * @version 1.1 - offered(): the version the upgrade source offers, asked live
@@ -99,6 +104,51 @@ class ReleaseProvenance {
 		return $version === ''
 			? array('version' => '', 'error' => 'The upgrade source answered, but named no version.')
 			: array('version' => $version, 'error' => '');
+	}
+
+	/**
+	 * The release the package in $package_dir was published with, when that is
+	 * newer than $version; null when it is the same or an older one.
+	 *
+	 * Ask only of a directory PackageSignature::verify() has just called
+	 * `signed`: the statement read here is one of the files that verdict
+	 * covers, and on any other package it is whatever somebody wrote. A
+	 * package with no statement, or one that names no version of three
+	 * numbers, answers null: nothing in it says which release it is from.
+	 * Where $version is not a version of three numbers the package counts as
+	 * newer, for nothing shows that it fits.
+	 */
+	public static function newerThan(string $package_dir, string $version): ?string {
+		$theirs = trim((string)(self::running($package_dir)['version'] ?? ''));
+		if (!self::isVersion($theirs)) {
+			return null;
+		}
+		$version = trim($version);
+		// Digits and dots alone, so version_compare() compares the numbers.
+		return (!self::isVersion($version) || version_compare($theirs, $version, '>')) ? $theirs : null;
+	}
+
+	/**
+	 * Why a verified package cannot go onto this site, or null when it can:
+	 * it is from a newer release than the site's own (newerThan()).
+	 *
+	 * @param string $type 'plugin' or 'theme', the word the sentence uses
+	 */
+	public static function newerThanSite(string $package_dir, string $type): ?string {
+		$site = trim((string)LibraryFunctions::get_joinery_version());
+		$theirs = self::newerThan($package_dir, $site);
+		if ($theirs === null) {
+			return null;
+		}
+		$type = $type === 'theme' ? 'theme' : 'plugin';
+		if (!self::isVersion($site)) {
+			return "This $type is from release $theirs, and the release this site runs could not be read. Update the site first, then install it.";
+		}
+		return "This $type is from release $theirs and this site runs $site. Update the site first, then install it.";
+	}
+
+	private static function isVersion(string $version): bool {
+		return preg_match('/^\d+\.\d+\.\d+$/D', $version) === 1;
 	}
 
 	/**

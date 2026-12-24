@@ -98,6 +98,12 @@ class CoreSettingOptions {
 		foreach (self::styleThemeNames() as $name => $display) {
 			$options[$name] = $display;
 		}
+		// Listed while its files are missing too: left out, the page would show
+		// None, and saving anything else on it would store that.
+		$missing = (new ThemeManager())->missingLook();
+		if ($missing !== '') {
+			$options[$missing] = $missing . ' (files missing)';
+		}
 		return $options;
 	}
 

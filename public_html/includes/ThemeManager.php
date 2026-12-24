@@ -6,6 +6,7 @@ require_once(PathHelper::getIncludePath('data/themes_class.php'));
 /**
  * ThemeManager - Manages theme installation, activation, and configuration
  *
+ * @version 1.8 - a look whose files are only missing is kept until they are back (clearStaleLook())
  * @version 1.7 - deleteTheme() queues a remove_theme root request, since the theme's files are root's to remove;
  *                dropRemoved() removes the row once they are gone
  * @version 1.6 - one refused component type no longer stops the component sync, or the sync it is part of; a type whose settings are unchanged is not written again
@@ -307,6 +308,25 @@ class ThemeManager extends AbstractExtensionManager {
     }
 
     /**
+     * The chosen look while its files are missing, or ''. No page carries it
+     * then (activeLook()); it stays chosen until they are back or someone
+     * removes it, so the pages that show or change the choice ask for it here.
+     */
+    public function missingLook() {
+        $look = trim((string)Globalvars::get_instance()->get_setting('theme_look', true, true));
+        return $look !== '' && $this->lookFilesAreOnlyMissing($look) ? $look : '';
+    }
+
+    /** Whether the site still has $look as a style theme and only its files are not on disk. */
+    protected function lookFilesAreOnlyMissing($look) {
+        if (!preg_match('/^[A-Za-z0-9_-]+$/', $look) || $this->isInstalled($look)) {
+            return false;
+        }
+        $theme = Theme::get_by_theme_name($look);
+        return $theme && $theme->is_style() && !$theme->is_uninstalled();
+    }
+
+    /**
      * Why theme_look's value no longer names a look, or null when it does:
      * the row is gone, the directory is gone, or the theme now carries pages.
      */
@@ -333,10 +353,14 @@ class ThemeManager extends AbstractExtensionManager {
      * line always. Returns the reason when something was cleared, null
      * otherwise. Called by every sync, which is where a theme's kind is
      * re-read from disk.
+     *
+     * A look whose files are missing while the site still has the theme is
+     * kept: pages go without it meanwhile (activeLook()), and it is on again
+     * when the files are back.
      */
     public function clearStaleLook() {
         $look = trim((string)Globalvars::get_instance()->get_setting('theme_look', true, true));
-        if ($look === '') {
+        if ($look === '' || $this->lookFilesAreOnlyMissing($look)) {
             return null;
         }
         $why = $this->lookStaleReason($look);

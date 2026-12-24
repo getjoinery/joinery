@@ -203,6 +203,25 @@ list($done, $said) = $carry_out(RootRequest::submit('remove_theme', array('name'
 check(!$done && strpos($said, "'' is not a theme name") !== false && is_dir($dir), 'and one whose name is no name at all', $said);
 
 // ---------------------------------------------------------------------------
+section('A look whose files are missing');
+
+$manager->applyLook($NAME);
+harness_remove_tree($dir);
+ThemeHelper::forget($NAME);
+$manager->sync();
+list($cell, $html) = $page();
+check($manager->activeLook() === '' && $manager->missingLook() === $NAME && strpos($html, 'zzremovaltheme is chosen, and its files are missing') !== false,
+	'the page says which look is chosen and that its files are missing');
+check(strpos($cell, 'Missing Files') !== false && strpos($cell, 'value="remove_look"') !== false, 'and offers to remove it', $cell);
+check((CoreSettingOptions::looks()[$NAME] ?? '') === $NAME . ' (files missing)', 'the settings page lists it, so a save there keeps it');
+$manager->removeLook();
+check($manager->missingLook() === '' && $throws(function () use ($manager, $NAME) { $manager->deleteTheme($NAME); }) === '', 'once removed, the theme can be deleted');
+$manager->sync();
+check($row() === null && !isset(CoreSettingOptions::looks()[$NAME]), 'and nothing of it is left');
+$write();
+$manager->sync();
+
+// ---------------------------------------------------------------------------
 section('The files go, then the row');
 
 $id = $manager->deleteTheme($NAME, (int)$admin->key);

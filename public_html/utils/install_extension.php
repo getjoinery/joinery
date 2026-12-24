@@ -24,7 +24,11 @@
  * run exits EXIT_UNVERIFIED with the staged bytes left where they are, so the
  * page that asked can show the warning and the operator can look.
  *
- * THE ONE WAY PAST THAT is --acknowledged: the owner has read the warning and
+ * NOR DOES A PACKAGE FROM A NEWER RELEASE THAN THE SITE'S. A verified package
+ * names the release it was published with; a newer one is printed as one line,
+ * `refused: <why>`, and the run exits EXIT_TOO_NEW with everything as it was.
+ *
+ * THE ONE WAY PAST AN UNVERIFIED PACKAGE is --acknowledged: the owner has read the warning and
  * said install anyway. The root request dispatcher passes it only after
  * PackageAcknowledgement::check() stood; an operator at a shell passes it by
  * hand. An acknowledged unsigned package installs under the UNSIGNED
@@ -77,6 +81,7 @@
  * Updates from Joinery is turned on. The by-name form writes no mark: the catalog's
  * copy is ours and keeps receiving upgrades.
  *
+ * @version 1.24 - a verified package from a newer release than the site's is refused, exit 4, by name and uploaded
  * @version 1.23 - the unsigned-package alert is plain text whatever the package calls itself (sendText())
  * @version 1.22 - root runs no package's database half, signed or not: a root run starts it as the web user
  *                 (root resolves core's classes alone, specs/root_loads_no_plugin_class.md WP9 part 3), and
@@ -209,6 +214,13 @@ function install_extension_is_root(): bool {
  * it: this is the one outcome that has a next step for the operator.
  */
 const EXIT_UNVERIFIED = 3;
+
+/**
+ * The exit code for a verified package from a newer release than this site
+ * (ReleaseProvenance::newerThanSite()). Its own code because the page shows
+ * the `refused: ` line and not the number (RootRequest::EXIT_TOO_NEW).
+ */
+const EXIT_TOO_NEW = 4;
 
 $manager = ($type === 'theme') ? new ThemeManager() : new PluginManager();
 $dest_parent = PathHelper::getAbsolutePath($type === 'theme' ? 'theme' : 'plugins');
@@ -910,6 +922,14 @@ try {
 				echo "$restricted $type: installing on the owner's acknowledgement, under the unsigned restrictions\n";
 			}
 		} else {
+			// Ours, and which release of ours: read from the directory just
+			// verified, before a key is recorded or anything moves.
+			$too_new = ReleaseProvenance::newerThanSite($dir, $type);
+			if ($too_new !== null) {
+				fwrite(STDERR, "refused: $too_new\n");
+				PathHelper::deleteTree($work);
+				exit(EXIT_TOO_NEW);
+			}
 			install_extension_persist_keys($verdict);
 		}
 
@@ -1067,6 +1087,11 @@ try {
 				echo 'verdict: ' . $e->verdict->line() . "\n";
 				fwrite(STDERR, "install_extension: refusing to install an unverified $type (" . $e->getMessage() . ")\n");
 				exit(EXIT_UNVERIFIED);
+			} catch (PackageTooNewException $e) {
+				// Not on to the files on disk: the package was asked for by
+				// name, and this is the answer to that.
+				fwrite(STDERR, 'refused: ' . $e->getMessage() . "\n");
+				exit(EXIT_TOO_NEW);
 			}
 			if ($refreshed) {
 				echo "verdict: signed: fetched from the upgrade source and verified\n";

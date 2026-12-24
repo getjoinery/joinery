@@ -37,6 +37,7 @@
  * The rule lives in core because the reader runs on nodes where the publisher
  * plugin is not active.
  *
+ * @version 1.14 - PackageTooNewException, beside PackageUnverifiedException
  * @version 1.13 - an unknown_key verdict says whether the signing key is one this machine retired (PackageVerdict::$retired)
  * @version 1.12 - carriesTrustedListing(): whether a key this machine trusts signed the package's listing, edited since or not
  * @version 1.11 - excluded(): under public_html/plugins/<name>/vendor/ only .git folders and .gitignore files
@@ -1357,6 +1358,14 @@ class PackageUnverifiedException extends Exception {
 		$this->verdict = $verdict;
 		parent::__construct($verdict->line());
 	}
+}
+
+/**
+ * Thrown by a fetch-and-place step when the package verified and is from a
+ * newer release than this site. The message is the sentence for the operator
+ * (ReleaseProvenance::newerThanSite()).
+ */
+class PackageTooNewException extends Exception {
 }
 
 /**

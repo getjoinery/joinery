@@ -209,6 +209,27 @@ foreach ($asks as $file => $n) {
 		"$file asks at each sync where a directory can have arrived by hand");
 }
 
+section('A look whose files are only missing is kept until they are back');
+$manager->applyLook(TLT_FIXTURE);
+$away = harness_scratch_dir('theme_look') . '/' . TLT_FIXTURE;
+check(rename($fixture_dir, $away), 'its folder is taken away');
+$result = $manager->sync();
+check(($result['look_cleared'] ?? null) === null && (string)get_setting_raw('theme_look') === TLT_FIXTURE,
+	'a sync without its folder leaves the choice alone', json_encode($result['look_cleared'] ?? null) . ' ' . get_setting_raw('theme_look'));
+check($manager->activeLook() === '', 'and pages go without the look meanwhile');
+$manager->sync();
+check((string)get_setting_raw('theme_look') === TLT_FIXTURE, 'the next sync too');
+check(rename($away, $fixture_dir), 'its folder is put back');
+$manager->sync();
+check($manager->activeLook() === TLT_FIXTURE, 'with its folder back, the look is on again', $manager->activeLook());
+rename($fixture_dir, $away);
+$row = Theme::get_by_theme_name(TLT_FIXTURE);
+$status = $row->get('thm_status');
+Theme::updateColumns((int)$row->key, array('thm_status' => Theme::STATUS_UNINSTALLED));
+check(is_string($manager->clearStaleLook()) && (string)get_setting_raw('theme_look') === '', 'a theme an admin deleted is not kept as the look');
+Theme::updateColumns((int)$row->key, array('thm_status' => $status));
+rename($away, $fixture_dir);
+
 section('A look that gains pages is dropped from the slot by the sync');
 $manager->applyLook(TLT_FIXTURE);
 @mkdir($fixture_dir . '/includes', 0755);

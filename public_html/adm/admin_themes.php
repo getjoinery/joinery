@@ -1,5 +1,6 @@
 <?php
 /** @joinery-admin class=config */
+// @version 1.11 - the chosen look is named, and can be removed, while its files are missing
 // @version 1.10 - a theme being deleted says so, with its request's state and transcript, and offers no action until it is done
 // @version 1.9 - Sync names the page blocks it could not register, in yellow
 // @version 1.8 - the theme's folder under its name where the two differ
@@ -41,6 +42,8 @@ $themes = $page_vars['themes'];
 // layered over it, or none.
 $page_theme = (string)($page_vars['page_theme'] ?? '');
 $look = (string)($page_vars['look'] ?? '');
+// The chosen look while its files are missing: on no page, and still removable.
+$missing_look = (string)($page_vars['missing_look'] ?? '');
 $look_help = 'A styling theme changes colours, fonts and images on the pages you already have. Your page theme stays active.';
 // An upload names an installed theme: both copies side by side, Replace and
 // Discard (specs/package_replace_on_upload.md).
@@ -144,7 +147,9 @@ $page->begin_box(array('altlinks' => $altlinks));
             <h3>Installed Themes (<?= count($themes) ?>)</h3>
             <p class="mb-3">
                 Pages: <strong><?= htmlspecialchars($page_theme !== '' ? $page_theme : 'none') ?></strong><br>
-                Look: <strong><?= htmlspecialchars($look !== '' ? $look : 'none') ?></strong>
+                Look: <strong><?= htmlspecialchars($look !== '' ? $look : 'none') ?></strong><?= $missing_look === '' ? ''
+                    : ' (' . htmlspecialchars($missing_look) . ' is chosen, and its files are missing. It is on again when they are back.)' ?>
+
             </p>
             <table class="table table-striped">
                 <thead>
@@ -176,7 +181,7 @@ $page->begin_box(array('altlinks' => $altlinks));
                                 // A style theme is stylesheets, fonts and images with no
                                 // pages: it is applied as the look, never activated.
                                 $is_style = (($theme_data['kind'] ?? 'page') === 'style');
-                                $is_look = $is_style && $look !== '' && $look === $theme_name;
+                                $is_look = $is_style && in_array($theme_name, array_filter(array($look, $missing_look), 'strlen'), true);
 
                                 // Get status badge
                                 if (!$files_exist) {
