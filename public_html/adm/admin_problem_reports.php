@@ -4,6 +4,7 @@
  * Admin: Problem Reports. See adm/logic/admin_problem_reports_logic.php.
  *
  * @version 1.2.1 - list cells that are HTML are handed to disprow as Markup
+ * @version 1.2.1 - says where reports go by host alone
  * @version 1.2.0 - what the upgrade source answered about each report, and when its reporter was told
  * @version 1.1.0 - automatic reports: no reporter, and how often the error happened
  * @version 1.0.0
@@ -27,7 +28,7 @@ $page->admin_header(array(
 
 if ($page_vars['sending_enabled']) {
 	echo '<p>Members report problems from error pages and error messages. Each report is sent to <strong>'
-		. htmlspecialchars($page_vars['destination']) . '</strong>, the upgrade source, and kept here for the retention window. '
+		. htmlspecialchars($page_vars['destination']) . '</strong> and kept here for the retention window. '
 		. (ProblemReport::autoSendEnabled()
 			? 'This site also reports unexpected errors on its own: one report per error and version, then a count of how often it recurs. '
 			: '')

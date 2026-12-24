@@ -9,8 +9,8 @@
  * /api/v1/action/support_desk/desk_* actions from the server: the site is the
  * identity, the browser holds no key, and the facts are built where they are.
  *
- * Where: support_url, an https address. Blank asks the upgrade source, where
- * this site's problem reports go (ProblemReport::destinationUrl()). With
+ * Where: support_url, an https address; blank asks the upgrade source. This
+ * site's problem reports go to the same place (ProblemReport::destinationUrl()). With
  * neither naming an https node there is no Help panel: no button, and the
  * panel's actions refuse (enabled()). A node without the support desk answers
  * that support is not offered there, and the panel says so with a link to the

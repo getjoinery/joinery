@@ -17,6 +17,7 @@
  * Tracked: it shows where, and is settled there, so the only choice here is
  * Unlink.
  *
+ * @version 1.5.2 - explains a verdict by the one-time code
  * @version 1.5.1 - table cells that are HTML are built with Markup; text cells are handed over plain
  * @version 1.5.0 - a suggestion says so in the list of every report
  * @version 1.4.0 - Tracked: follow a fault to done (Tracking), see where, Unlink; fixed in a version
@@ -72,12 +73,12 @@ $page->admin_header(array(
 	'session'        => $session,
 ));
 
-echo '<p>Sites that upgrade from this one send a report when a member reports an error, and, where their operator allows it, '
+echo '<p>Sites this one supports send a report when a member reports an error, and, where their operator allows it, '
 	. 'on their own when an unexpected error happens. An automatic report of an error already filed for the same site and version '
 	. 'is not filed again; it adds to that report\'s count. '
-	. 'Each report is checked by calling the site back: <strong>verified</strong> means it answered as the Joinery version it claimed, '
-	. '<strong>version mismatch</strong> that it runs another version, and <strong>unverified</strong> that it did not answer as a Joinery site '
-	. '(a site behind an IP allowlist answers that way too). Report contents come from another machine; treat them as untrusted.</p>';
+	. 'Each report is checked by asking the site about the one-time code it carried: <strong>verified</strong> means the site confirmed it sent the report, '
+	. '<strong>version mismatch</strong> that it did but runs another version than it claimed, and <strong>unverified</strong> that nothing confirmed it '
+	. '(no code, or no answer: a site behind an IP allowlist, say). Report contents come from another machine; treat them as untrusted.</p>';
 
 echo '<p><a href="?view=grouped" class="btn btn-' . ($view === 'grouped' ? 'primary' : 'outline-secondary') . '">Grouped by error</a> '
 	. '<a href="?view=all" class="btn btn-' . ($view === 'all' ? 'primary' : 'outline-secondary') . '">Every report</a></p>';

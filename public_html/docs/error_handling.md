@@ -177,14 +177,15 @@ exception message passes; that is why the reporter sees everything first.
 ### Sending
 
 `ProblemReport::send()` posts the bundle, description and image as multipart form data to
-`{upgrade_source}/api/v1/action/bug_reports/report_submit` through `SafeHttpClient` (no
-redirects, 20 s, 64 KiB answer). The receiving end is the `bug_reports` plugin
+`/api/v1/action/bug_reports/report_submit` on the site that supports this one
+(`ProblemReport::destinationUrl()`: `support_url`, or `upgrade_source` when that is blank)
+through `SafeHttpClient` (no redirects, 20 s, 64 KiB answer). The receiving end is the `bug_reports` plugin
 ([its overview](../plugins/bug_reports/docs/overview.md)).
 
 | Status | Meaning |
 |---|---|
 | `queued` | Saved, not sent yet |
-| `sent` | The upgrade source accepted it; its report id is kept |
+| `sent` | The receiving site accepted it; its report id is kept |
 | `failed` | A try did not succeed; the reason is kept |
 | `kept` | Sending is switched off; the report stays on this site |
 
@@ -196,11 +197,11 @@ happened), opens one to its full bundle, and has a
 
 ### Hearing back
 
-With a person's report the upgrade source answers a `status_token`, kept as
+With a person's report the receiving site answers a `status_token`, kept as
 `prr_remote_token`. Each hour the same task asks it how those reports stand
 (`ProblemReport::askStatus()`: a POST of up to 50 `{id, token}` pairs to
 `bug_reports/report_status`, ten questions a pass at most), for reports that are sent, hold
-a token, went to the current upgrade source, are under a year old and are not yet fixed
+a token, went to the current receiving site, are under a year old and are not yet fixed
 or closed. The answer is kept on the row: `prr_remote_state` (`open`, `tracked`, `fixed`
 or `closed`) and, when a release carried the fix, `prr_fixed_in`. System › Problem Reports
 shows it as **Their answer**. An upgrade source that does not answer the question
@@ -254,7 +255,7 @@ carries only the row's withheld reference.
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `problem_reports_send` | on | Send reports to the upgrade source. Off keeps them on this site. |
+| `problem_reports_send` | on | Send reports to the support desk (`support_url`), or to the upgrade source when that is blank. Off keeps them on this site. |
 | `problem_reports_auto_send` | off | Report unexpected errors automatically, with no one reviewing the report first. Needs sending on. |
 | `problem_reports_retention_days` | 90 | Days to keep reports and their images; the daily retention sweep deletes older ones. 0 keeps them. |
 

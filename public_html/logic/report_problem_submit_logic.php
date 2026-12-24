@@ -7,7 +7,7 @@
  * (problem, the default, or suggestion: an idea, sent with no error), and
  * an optional `image` file. The bundle is rebuilt here from the same inputs
  * the page showed, saved with the comment and image, and sent once to the
- * upgrade source. The answer says what happened: sent, queued for another
+ * site that supports this one. The answer says what happened: sent, queued for another
  * try, or kept on this site because the operator switched sending off.
  *
  * See specs/implemented/bug_reports.md.
@@ -52,7 +52,7 @@ function report_problem_submit_logic(array $input): LogicResult {
 
 function report_problem_submit_logic_descriptor(): array {
 	return array(
-		'description' => 'Save a problem report (comment, optional image, and the error reference the report page was opened with) and send it to the upgrade source. Multipart form data; the image field is `image`.',
+		'description' => 'Save a problem report (comment, optional image, and the error reference the report page was opened with) and send it to the site that supports this one. Multipart form data; the image field is `image`.',
 		'mutates'     => true,
 		'auth'        => array(
 			'min_user_permission' => 0,

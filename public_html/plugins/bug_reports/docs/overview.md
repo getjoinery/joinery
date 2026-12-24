@@ -1,11 +1,11 @@
 # Bug Reports plugin
 
-Receives problem reports from the sites that upgrade from this one. Install it on an
-upgrade source only: getjoinery.com for customer sites, and dev for our own fleet.
+Receives problem reports from the sites this one supports. Install it only on a site
+others report to: getjoinery.com for customer sites, and dev for our own fleet.
 
 A member on any Joinery site can press **Report this problem** on an error page or an
 error message. Their site builds a report, shows them all of it, and sends it to its
-`upgrade_source` (core: the `ProblemReport` model, see
+support desk (`support_url`), or to its `upgrade_source` when that is blank (core: the `ProblemReport` model, see
 [docs/error_handling.md](../../../docs/error_handling.md)). This plugin is the other
 end: it files each report, checks that the sender is a Joinery site, groups the same
 error across sites, and shows the reports to administrators.
@@ -56,7 +56,7 @@ In order, `BugReportIntake::receive()`:
    | Verdict | Meaning |
    |---|---|
    | `verified` | The site confirmed that it sent the report, and runs the release it claims. |
-   | `version_mismatch` | The site answered with a different version. |
+   | `version_mismatch` | The site confirmed that it sent the report, but runs another release than it claims. |
    | `unverified` | Not confirmed: no code, refused, timed out, a private address, a code the site does not know or issued for another host. A site behind an IP allowlist lands here too. |
 
    A report is stored whatever the verdict, except that an `unverified` report from an

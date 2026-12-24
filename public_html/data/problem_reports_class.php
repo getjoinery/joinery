@@ -13,8 +13,9 @@
  * The report page and its submit action share inputs(), reporter() and
  * buildBundle(), so what the page shows and what submit() saves cannot drift.
  * send() POSTs a multipart body (bundle JSON, comment, image) to
- * {upgrade_source}/api/v1/action/bug_reports/report_submit, the receiving
- * action of the bug_reports plugin on the site this one upgrades from. The
+ * {destinationUrl()}/api/v1/action/bug_reports/report_submit, the receiving
+ * action of the bug_reports plugin on the site that supports this one: the
+ * support desk (support_url), or the upgrade source when that is blank. The
  * request goes through SafeHttpClient: no redirects, a short timeout, and a
  * small response cap, since the answer is only a report id.
  *
@@ -35,6 +36,7 @@
  *
  * See specs/implemented/bug_reports.md.
  *
+ * @version 1.7.0 - a report goes to the support desk (support_url), or to the upgrade source when none is named
  * @version 1.6.0 - a report carries a one-time code the receiver asks this site about, so it knows the report came from here
  * @version 1.5.0 - the upgrade source's answer: prr_remote_token/state/fixed_in, askStatus(), tellFixed()
  * @version 1.4.0 - inputs() carries the kind; a suggestion keeps neither the error nor the message
@@ -279,13 +281,22 @@ class ProblemReport extends SystemBase {
 		return $value === null || $value === '' ? true : (bool)(int)$value;
 	}
 
-	/** The upgrade source's base URL, where reports go. */
+	/**
+	 * The base URL reports go to: the site that supports this one (support_url),
+	 * or the upgrade source when that names no https site. A release can come
+	 * from a machine that only publishes and answers nobody.
+	 */
 	public static function destinationUrl(): string {
-		$source = trim((string)Globalvars::get_instance()->get_setting('upgrade_source', true, true));
+		$settings = Globalvars::get_instance();
+		$support = trim((string)$settings->get_setting('support_url', true, true));
+		if (preg_match('#^https://[^/\s]+#', $support)) {
+			return rtrim($support, '/');
+		}
+		$source = trim((string)$settings->get_setting('upgrade_source', true, true));
 		return rtrim($source !== '' ? $source : 'https://getjoinery.com', '/');
 	}
 
-	/** The upgrade source's host name, for the page and the admin list. */
+	/** The host reports go to, for the page and the admin list. */
 	public static function destinationHost(): string {
 		return (string)parse_url(self::destinationUrl(), PHP_URL_HOST);
 	}

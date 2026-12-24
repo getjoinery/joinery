@@ -18,11 +18,12 @@
  * as a path (specs/implemented/agent_on_node_architecture.md §3.5 rule 8).
  *
  * Verdicts:
- *   verified          the claimed site answered with the claimed version
- *   version_mismatch  the claimed site answered with a different version
- *   unverified        the claimed site did not answer as a Joinery site
- *                     (refused, timed out, private address, or no header —
- *                     a site behind an IP allowlist lands here too)
+ *   verified          the claimed site confirmed the report's one-time code
+ *                     and runs the claimed version
+ *   version_mismatch  it confirmed the code, but runs another version
+ *   unverified        nothing confirmed it: no code, a code the site does not
+ *                     know or issued for another host, or no answer (refused,
+ *                     timed out, private address, a site behind an IP allowlist)
  *
  * Statuses, which a person sets on a whole fault (triage_group()), the same
  * choices an incident offers:

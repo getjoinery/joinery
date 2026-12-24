@@ -187,6 +187,27 @@ check(strpos($client->calls[0]['body'], 'I pressed save and it broke.') !== fals
 check($report->get('prr_bundle') === json_encode($report->bundle(), JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE),
 	'the stored bundle is the one that was sent');
 
+section('Where a report goes');
+
+$spp_url = get_setting_raw('support_url');
+harness_defer(function () use ($spp_url) { set_setting_raw('support_url', (string)$spp_url); });
+harness_set_setting_mem('upgrade_source', 'https://publishes.example.net/');
+harness_set_setting_mem('support_url', 'https://desk.example.org/');
+check(ProblemReport::destinationUrl() === 'https://desk.example.org' && ProblemReport::destinationHost() === 'desk.example.org',
+	'to the support desk, whatever site the releases come from', ProblemReport::destinationUrl());
+$desk_report = ProblemReport::submit($reporter, $inputs, 'Does the desk hear this?', null);
+harness_register_row('prr_problem_reports', 'prr_problem_report_id', $desk_report->key);
+$last = end($client->calls);
+check($last['url'] === 'https://desk.example.org' . ProblemReport::ACTION_PATH && $desk_report->get('prr_destination') === 'desk.example.org',
+	'and that is where it is sent and what its row says', $last['url']);
+check(SupportChatClient::destinationUrl() === ProblemReport::destinationUrl(), 'the Help panel asks the same site');
+harness_set_setting_mem('support_url', 'desk.example.org');
+check(ProblemReport::destinationUrl() === 'https://publishes.example.net', 'an address that is not https names no desk: the upgrade source has it');
+set_setting_raw('support_url', '');
+Globalvars::get_instance()->forget_setting('support_url');
+check(ProblemReport::destinationUrl() === 'https://publishes.example.net' && SupportChatClient::destinationUrl() === 'https://publishes.example.net',
+	'a blank support desk sends both to the upgrade source');
+
 section('The receiver can ask whether a report came from here');
 
 require_once(PathHelper::getIncludePath('logic/support_origin_confirm_logic.php'));

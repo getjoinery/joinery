@@ -955,9 +955,9 @@
       "name": "problem_reports_send",
       "default": "1",
       "group": "problem_reports",
-      "label": "Send problem reports to the upgrade source",
+      "label": "Send problem reports",
       "type": "checkbox",
-      "helptext": "Members and administrators can report an error from any error page or error message. A report carries versions, the error, and the reporter's comment and image, and from an administrator also masked log lines and a list of changed setting names. It never carries member data, addresses or setting values, and the reporter sees all of it before sending. Off keeps reports on this site only."
+      "helptext": "Members and administrators can report an error from any error page or error message. Reports go to the support desk below, or to the upgrade source when that is blank. A report carries versions, the error, and the reporter's comment and image, and from an administrator also masked log lines and a list of changed setting names. It never carries member data, addresses or setting values, and the reporter sees all of it before sending. Off keeps reports on this site only."
     },
     {
       "name": "problem_reports_auto_send",
@@ -973,7 +973,7 @@
       "group": "problem_reports",
       "label": "Support desk",
       "type": "text",
-      "helptext": "The management node the Help button asks, as https://host. Blank asks the upgrade source, where problem reports go.",
+      "helptext": "The management node the Help button asks and problem reports go to, as https://host. Blank means the upgrade source.",
       "validation": {
         "pattern": "/^https:\\/\\/([A-Za-z0-9.-]+|\\[[0-9A-Fa-f:.]+\\])(:[0-9]+)?\\/?$/",
         "messages": { "pattern": "An https URL with a host name or address and optional port, and nothing after it (https://example.com or https://[2001:db8::1]), or blank to ask the upgrade source." }

@@ -281,7 +281,7 @@ from the current page. Each setup wizard step carries an Ask for help button
 (`PublicPageBase::render_support_help_slot()`), with the step as its route
 (`setup:{key}`). Ask for help opens the Help panel (`assets/js/support_panel.js`),
 which asks the support desk of the node named by `support_url`, or of the
-upgrade source (where problem reports go) when `support_url` is blank.
+upgrade source when `support_url` is blank. Problem reports go to the same node.
 The browser only calls this site's own actions —
 `support_state`, `support_consent`, `support_send`, `support_poll`,
 `support_cancel`, `support_threads`, `support_feedback`, `support_escalate`,
