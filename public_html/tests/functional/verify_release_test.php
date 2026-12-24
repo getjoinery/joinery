@@ -2,8 +2,10 @@
 /** @joinery-test
  * name: verify_release
  * tier: safe
+ * slow: true
  * env: dev-only
  * needs: []
+ * covers: [includes/ReleaseVerifier.php, utils/verify_release.php]
  * timeout: 600
  */
 /**

@@ -49,8 +49,12 @@ running anything:
  * timeout: 180          # optional wall-clock cap in seconds (default 180, max 1800; 5400 for a live suite)
  * parallel: true        # optional, safe tier only: runs beside other suites
  * alone: true           # optional: runs last, with nothing else of its run beside it
+ * slow: true            # optional: takes over 10 s, so most scoped runs leave it out
  */
 ```
+
+`slow: true` is for a suite that takes longer than ten seconds. See [Everyday and
+slow suites](#everyday-and-slow-suites) for when it runs and what its `covers:` must name.
 
 `parallel: true` puts a safe-tier suite in a pool that runs three at a time.
 The pool's PHP suites run first and the serial batch starts when the last of
@@ -116,6 +120,8 @@ php tests/run.php db --timeout=30   # override every test's declared wall-clock 
 php tests/run.php --list       # list discovered tests, run nothing
 php tests/run.php --json       # emit the aggregate JSON contract (for CI)
 php tests/run.php db --fresh   # run every selected suite; borrow no earlier result
+php tests/run.php db --mine --slow  # with the slow suites the change can reach
+php tests/run.php db --copy=HEAD    # everything, on the last commit with nobody's edits
 php tests/run.php db --no-wait # exit 3 at once if another run holds the gate or the test database
 php tests/run.php --help       # the usage text; runs nothing
 ```
@@ -209,7 +215,7 @@ holds, and the summary names which:
   page from this site through `harness_request()`, which the result records as
   `web`) and a core directory
   (`includes/`, `data/`, `logic/`, `views/`, `adm/`, `api/`, `ajax/`,
-  `theme/`, `serve.php`) or its own plugin changed — Apache-side reach is not
+  `theme/`, `serve.php`) or its own plugin (but for its `.md` files) changed — Apache-side reach is not
   in the process's include list. Where a private copy's own server answered it (see
   below), what its pages ran is in its recorded `files` and `functions`, and a changed PHP
   file selects it only through those;
@@ -274,7 +280,9 @@ that suite, and no earlier pass is borrowed. A suite reads it when its text name
 does, or its process ran the code that finds it (`coverage_reads_agent()`): nothing is
 declared.
 
-A stale or missing map can only widen a run, never wrongly narrow it.
+A stale or missing map can only widen a run, never wrongly narrow it. Of the suites selected,
+the slow ones the change does not name are then left out, and the output names them
+([Everyday and slow suites](#everyday-and-slow-suites)).
 
 **What the output says.** The summary states how many changed files selected
 how many suites and why each ran; the aggregate JSON carries the same as
@@ -296,7 +304,8 @@ options run the suites in a private copy instead (`tests/lib/private_copy.php`):
 - **`--mine`** tests the last commit plus the files this session changed, with the
   suites those files can reach (it implies `--changed`). It is the working loop:
   `php tests/run.php --mine`, and `php tests/run.php db --mine` before a commit.
-- **`--copy`** tests the whole tree exactly as it stands when the run starts.
+- **`--copy`** tests the whole tree exactly as it stands when the run starts, and
+  **`--copy=HEAD`** the last commit alone.
 
 *Whose files.* `work --mine` answers from the edit log, where a hook writes which
 session changed which file: an edit, or a shell command that took under a minute
@@ -526,6 +535,61 @@ borrowed. `--fresh` looks at no record, and **the pre-publish gate is
 box, now, and an edit made while the gate runs is not in it. Reuse is for the working loop and the pre-checkin gate, where the
 question is "did my change break something".
 
+### Everyday and slow suites
+
+What makes the tests take long is minutes, not the number of suites: some sixty long ones
+hold about two thirds of the work. So a suite is one of two kinds (`tests/lib/everyday.php`):
+
+- an **everyday** suite runs whenever a change can reach it;
+- a **slow** one says `slow: true` in its header. It runs in a run of a whole tier (the night
+  run, the run before a publish), when a run names it (`--only`, `--filter`, `--slow`), and when
+  the change is to its own file or to something its `covers:` names directly. Every other
+  `--changed` or `--mine` run leaves it out, and prints which it left. It also names each changed
+  file that only those suites open or run (*Not tested by this run*): a green run says nothing about
+  one. A suite that only reads the text of all the source does not count as testing a file.
+
+*Named directly* is one file (`maintenance_scripts/install_tools/install.sh`) or one whole folder
+(`sync/**`). A pattern that picks files out of folders (`views/*.php`) is not, and neither is
+a folder everything is in (`public_html/**`). Such a glob still selects an everyday suite. A slow
+suite names at least one file or folder: what a person changing it would expect to be tested.
+`harness_contract` fails one that does not.
+
+**Two limits**, both in `tests/lib/everyday.php`:
+
+| | limit | a `--changed` or `--mine` run fails when |
+|---|---|---|
+| one everyday suite | 10 s | a suite whose own file the change touches takes longer |
+| all of them together | 30 minutes of test work | they take longer, and the change brings in more test time than it takes out |
+
+So while the total is over 30 minutes, a new test goes in only with as much taken out: remove one,
+merge two, make one quicker, or mark one slow that takes over ten seconds. A run of a whole tier prints
+where both stand and fails for neither, since neither the night run nor a publish can shorten a test.
+
+*Where the times come from.* The coverage map keeps each suite's last five passes on this machine. A
+busy machine makes a time longer and nothing makes one shorter, so a suite's time is the quickest of
+them, and with fewer than three passes it is over its limit only at twice that. The total adds up the
+same quickest passes: it moves when tests are added, removed or changed, not with what else the
+machine was doing, and it is less than a run on a busy machine takes. A pass that skipped more than the
+suite must is not counted. A scoped run borrows no pass over 10 s of a suite
+the change touches, so a time taken on a busy machine is cleared by running again. A suite whose file is
+only renamed is neither brought in nor taken out.
+
+*A suite that takes longer and cannot be slow* is listed in `EVERYDAY_LONG` with the reason.
+`undefined_variables` is one: it reads the files being edited, so on a commit it has nothing to read.
+
+**The night run.** `maintenance_scripts/dev_tools/nightly_tests.sh`, from the crontab of the
+account that owns the development tree, runs `db --copy=HEAD --fresh`: every suite, slow ones
+included, on the last commit. What failed goes to `logs/nightly_tests.log` and to a card on the work
+board, "Night test run failed", which gets a note each night it goes on and closes itself
+after a night that passes. Every scoped run then names the suites that already failed there, so a
+session can tell its own break from one that landed before it.
+
+A night passes only when everything was tested. It fails for a suite that did not run because
+something this machine has was missing, one that checked nothing, and one that skipped a check the
+same test file once ran. `EVERYDAY_NIGHT_WITHOUT` lists the suites that never run fully there, with why,
+and `EVERYDAY_NIGHT_NEEDS` the needs that hang on another machine, an outside account or root. The few
+suites about the installed site run in the shared tree, unfinished edits included, and the report says so.
+
 ### `deploy` is not a development tier
 
 `safe`, `db` and `test-db` all run in a checkout, and their tests are entitled
@@ -574,33 +638,33 @@ currently checks.
 
 ### What each tier costs
 
-The working loop is a scoped run: `php tests/run.php --changed` executes only
+The working loop is a scoped run: `php tests/run.php --mine` executes only
 the safe suites the edited files can reach — typically seconds. Pre-checkin,
-`php tests/run.php db --changed` does the same over the full gate's batch.
-The complete gate, `php tests/run.php db --copy --fresh`, is the pre-publish proof:
-about 1,240 suites in roughly 20 minutes on the dev box. Four fifths of them are done
-in the first six minutes; the rest of the time is the long shell gates. Without
-`--copy` the database suites run one after another, and it takes longer.
+`php tests/run.php db --mine` does the same over the full gate's batch, without most
+slow suites. The complete gate, `php tests/run.php db --copy --fresh`, is the pre-publish proof:
+some 1,340 suites in roughly 20 minutes on the dev box. Four fifths of them are done
+in the first six minutes; the rest of the time is the long shell gates, nearly all of them
+slow suites. Without `--copy` the database suites run one after another, and it takes longer.
 Without `--fresh` a run borrows whatever earlier results still hold, so a full
 `db` run takes anywhere from seconds to that, depending on how widely loaded
 the edited files are.
 
-Most suites are cheap — over 200 finish in under a second each. The expensive
+Most suites are cheap: half finish in under a second. The expensive
 ones are expensive for a legible reason — they drive a real subsystem end to
 end rather than a unit of one:
 
 | test | tier | ~time | what it drives |
 |---|---|---|---|
-| `sync_sim` | safe | 25s | a real `cargo test` of the sync simulator and soak rig (`covers: [sync/**]`, so a scoped run pays it only when `sync/` changed) |
-| `models_crud` | test-db | 19s | CRUD against every data class in the platform |
-| `restore_roundtrip` | db | 13s | five real PostgreSQL dump/restore round trips |
-| `plugin_sync` | db | 11s | a full `PluginManager::sync()` over every active plugin, twice (the idempotence check) |
-| `multi_models_crud` | test-db | 10s | every Multi collection's filter surface |
-| `drive_encryption` | db | 10s | the real chunked encrypted upload pipeline |
-| `booking_flow` | db | 8s | the whole booking subsystem, availability through checkout |
+| `sync_sim` | safe | 11 min | a real `cargo test` of the sync simulator and soak rig |
+| `site_refresh` | safe | 5 min | a site container's operating system replaced, every step and every way back |
+| `host_housekeeping` | safe | 4 min | the host's nightly upkeep script, end to end |
+| `models_crud` | test-db | 60 s | CRUD against every data class in the platform |
+| `restore_roundtrip` | db | 33 s | five real PostgreSQL dump/restore round trips |
+| `plugin_sync` | db | 16 s | a full `PluginManager::sync()` over every active plugin, twice (the idempotence check) |
 
-Adding a small test costs the gate almost nothing. Adding a suite that boots a
-subsystem costs it seconds, so give one of those a `tier:` it has earned.
+`php tests/run.php --list` says which are slow. Adding a small test costs the gate almost
+nothing. Adding a suite that boots a subsystem costs seconds out of the everyday budget, or makes it
+a slow one.
 
 Those are the costs of running a suite. A pre-checkin gate pays them only for
 the suites whose reach differs from a recorded run (see [Run records and

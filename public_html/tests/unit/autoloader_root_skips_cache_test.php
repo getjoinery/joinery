@@ -2,6 +2,7 @@
 /** @joinery-test
  * name: autoloader_root_skips_cache
  * tier: safe
+ * slow: true
  * parallel: true
  * env: any
  * needs: []

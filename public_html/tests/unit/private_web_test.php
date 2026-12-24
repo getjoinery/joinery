@@ -2,10 +2,11 @@
 /** @joinery-test
  * name: private_web
  * tier: safe
+ * slow: true
  * env: dev-only
  * needs: []
  * timeout: 120
- * covers: [maintenance_scripts/install_tools/default_virtualhost.conf, public_html/tests/lib/private_web_note.php]
+ * covers: [public_html/tests/lib/private_web.php, maintenance_scripts/install_tools/default_virtualhost.conf, public_html/tests/lib/private_web_note.php]
  */
 /**
  * A private copy's own web server (tests/lib/private_web.php), on a site made up here:

@@ -9,6 +9,7 @@
  *   --mine   the last commit plus the files this session changed, and only the
  *            suites those files can reach (it implies --changed)
  *   --copy   the whole tree exactly as it stands when the run is started
+ *   --copy=HEAD  the last commit, with nobody's edits (the night run)
  *
  * The copy is a git clone that shares the real repository's objects. Its HEAD is
  * the real HEAD and its uncommitted files are the ones under test, so every
@@ -30,6 +31,7 @@
  * git, so only the first run of a session pays for making one. One unused for
  * PRIVATE_COPY_TTL_S is removed.
  *
+ * @version 1.3 - --copy=HEAD: the last commit alone
  * @version 1.2 - a kept copy follows the tree it is asked for, not the one that first made it
  * @version 1.1 - a suite that asks for a page is answered by the copy's own server (private_web.php)
  * @version 1.0
@@ -456,7 +458,7 @@ function private_copy_run($root, $mode, array $named, array $args, $debug_on, $q
 	if (!function_exists('pcntl_exec')) return $fail("--$mode needs PHP's pcntl extension.");
 	$say = function ($line) use ($quiet) { if (!$quiet) echo $line . "\n"; };
 
-	$files = null;
+	$files = $mode === 'copy=HEAD' ? array() : null;
 	if ($mode === 'mine') {
 		list($files, $lines, $err) = private_copy_mine($site_root, $named, private_copy_ask_work());
 		if ($err !== '') return $fail($err);
@@ -488,7 +490,7 @@ function private_copy_run($root, $mode, array $named, array $args, $debug_on, $q
 	if (!is_file($copy . '/public_html/tests/lib/private_copy.php')) {
 		return $fail("--$mode: the last commit's runner cannot run in a private copy. Use --changed until tests/lib/private_copy.php is committed.");
 	}
-	$say(($files === null ? 'Testing a copy of the whole tree as it stands' : 'Testing the last commit plus ' . count($files) . ' file' . (count($files) === 1 ? '' : 's') . ' of yours')
+	$say(($files === null ? 'Testing a copy of the whole tree as it stands' : ($mode === 'copy=HEAD' ? 'Testing the last commit' : 'Testing the last commit plus ' . count($files) . ' file' . (count($files) === 1 ? '' : 's') . ' of yours'))
 		. sprintf(', in %s (ready in %.1f s)', $copy, microtime(true) - $t0));
 
 	// The same process goes on as the copy's runner, so a signal reaches it and

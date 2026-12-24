@@ -2,9 +2,10 @@
 /** @joinery-test
  * name: admin_page_levels
  * tier: db
+ * slow: true
  * env: dev-only
  * needs: []
- * covers: [public_html/adm/**, public_html/plugins/**admin/**]
+ * covers: [public_html/includes/AdminPageAccess.php, public_html/adm/**, public_html/plugins/**admin/**]
  * timeout: 900
  */
 /**

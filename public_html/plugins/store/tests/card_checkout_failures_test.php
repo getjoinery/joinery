@@ -2,8 +2,10 @@
 /** @joinery-test
  * name: card_checkout_failures
  * tier: db
+ * slow: true
  * env: dev-only
  * needs: []
+ * covers: [plugins/store/logic/cart_charge_logic.php]
  * timeout: 300
  */
 

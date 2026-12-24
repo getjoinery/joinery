@@ -2,8 +2,10 @@
 /** @joinery-test
  * name: multi_models_crud
  * tier: test-db         # runs against the copied test database
+ * slow: true
  * env: dev-only
  * needs: [test-db]
+ * covers: [includes/SystemBase.php, tests/models/MultiModelTester.php]
  * timeout: 900
  */
 

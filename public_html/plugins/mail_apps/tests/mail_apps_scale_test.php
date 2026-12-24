@@ -2,8 +2,10 @@
 /** @joinery-test
  * name: mail_apps_scale
  * tier: test-db
+ * slow: true
  * env: dev-only
  * needs: []
+ * covers: [plugins/mail_apps/includes/MailAppFolders.php]
  * timeout: 1200
  */
 /**

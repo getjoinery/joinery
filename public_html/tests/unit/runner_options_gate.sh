@@ -5,7 +5,7 @@
 # env: any
 # needs: []
 # timeout: 90
-# covers: [tests/run.php, tests/lib/discovery.php, tests/lib/gate.php, tests/lib/coverage.php]
+# covers: [tests/run.php, tests/lib/discovery.php, tests/lib/gate.php, tests/lib/coverage.php, tests/lib/everyday.php, tests/lib/private_copy.php]
 #
 # tests/run.php takes a tier and a fixed set of options. An option nobody
 # declared is a typo, and a typo must be refused, not ignored: a runner that
@@ -37,7 +37,7 @@ echo "== --help prints usage and runs nothing =="
 php "$RUNNER" --help >"$T/out" 2>"$T/err"; rc=$?
 chk "--help exits 0" "$rc" "0"
 chk "--help prints the usage line" "$(grep -c '^Usage: php tests/run.php' "$T/out")" "1"
-chk "--help names every option" "$(grep -cE '^  --(filter|only|changed|fresh|no-wait|serial|timeout|json|list|help)' "$T/out")" "10"
+chk "--help names every option" "$(grep -cE '^  --(filter|only|changed|mine|copy|slow|fresh|no-wait|serial|timeout|json|list|help)' "$T/out")" "13"
 chk "--help runs no test" "$(grep -c 'PASS\|FAIL' "$T/out")" "0"
 php "$RUNNER" -h >"$T/out2" 2>/dev/null; rc=$?
 chk "-h is the same" "$rc:$(cmp -s "$T/out" "$T/out2" && echo same)" "0:same"
@@ -60,9 +60,18 @@ chk "unknown tier prints the usage" "$(grep -c '^Usage: php tests/run.php' "$T/e
 echo "== the declared options still parse =="
 php "$RUNNER" --list --serial >"$T/out" 2>"$T/err"; rc=$?
 chk "--list --serial exits 0" "$rc" "0"
+chk "--list says which suites are slow" "$(grep -c ' slow$' "$T/out" | awk '{print ($1>10)?"yes":"no"}')" "yes"
 chk "--list is a listing, not a run" "$(grep -c 'Discovered tests' "$T/out")" "1"
 php "$RUNNER" --list --json >"$T/out" 2>"$T/err"; rc=$?
 chk "--list --json exits 0 with JSON" "$rc:$(head -c1 "$T/out")" "0:{"
+
+echo "== --slow and --copy=HEAD parse; a copy holds one thing =="
+php "$RUNNER" --list --slow >"$T/out" 2>"$T/err"; rc=$?
+chk "--slow is an option" "$rc" "0"
+php "$RUNNER" db --mine --copy=HEAD >"$T/out" 2>"$T/err"; rc=$?
+chk "--mine with --copy=HEAD is refused" "$rc:$(grep -c 'conflict' "$T/err")" "2:1"
+php "$RUNNER" db --copy=HAED >"$T/out" 2>"$T/err"; rc=$?
+chk "a copy of anything else is refused" "$rc:$(grep -c "Unknown option '--copy=HAED'" "$T/err")" "2:1"
 
 echo "== --only takes one path; a comma list names nothing =="
 php "$RUNNER" --only=tests/unit/a_test.php,tests/unit/b_test.php >"$T/out" 2>"$T/err"; rc=$?

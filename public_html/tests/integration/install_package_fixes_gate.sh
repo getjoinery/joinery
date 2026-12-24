@@ -2,6 +2,7 @@
 # @joinery-test
 # name: install_package_fixes
 # tier: safe
+# slow: true
 # parallel: true
 # env: any
 # needs: []

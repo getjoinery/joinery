@@ -2,8 +2,10 @@
 /** @joinery-test
  * name: destination_switch
  * tier: db
+ * slow: true
  * env: dev-only
  * needs: []
+ * covers: [includes/BackupRunner.php, includes/HiddenVersionSweep.php]
  * timeout: 300
  */
 /**

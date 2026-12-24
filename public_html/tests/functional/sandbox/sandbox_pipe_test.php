@@ -2,8 +2,10 @@
 /** @joinery-test
  * name: sandbox_pipe
  * tier: db
+ * slow: true
  * env: dev-only
  * needs: [installed-site]
+ * covers: [includes/SandboxRunner.php, includes/SandboxRelay.php, includes/SandboxHost.php]
  * timeout: 240
  */
 /**
@@ -361,11 +363,10 @@ try {
 	if (SandboxRunner::unavailable('hts_none') === SandboxRunner::NO_FENCE) {
 		harness_skip('The fenced call', 'this box has no launcher with the allowlist');
 	} else {
-		$user_ready = function_exists('posix_getpwnam') && posix_getpwnam(SandboxRunner::userFor($fence_name)) !== false;
-		$f = sandbox_fixture_plugin($manifest + array(), array('name' => $fence_name, 'files' => array('plugin.php' => $plugin_php, 'data/notes_class.php' => $note_file),
-			'keep_folder' => !$user_ready));
+		$user_ready = sandbox_fence_ready($fence_name);
+		$f = sandbox_fixture_plugin($manifest + array(), array('name' => $fence_name, 'files' => array('plugin.php' => $plugin_php, 'data/notes_class.php' => $note_file)));
 		if (!$user_ready) {
-			harness_skip('The fenced call', 'jpx-' . $fence_name . ' is not made yet; the root step makes it within a minute of this folder, and this run waits for it as it ends. Run again then.');
+			harness_skip('The fenced call', 'jpx-' . $fence_name . ' is not there, and the root step did not come to make it');
 		} else {
 			$pm->install($fence_name, false);
 			$fence_admin = sandbox_approve($fence_name);

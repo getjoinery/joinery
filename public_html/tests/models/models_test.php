@@ -2,8 +2,10 @@
 /** @joinery-test
  * name: models_crud
  * tier: test-db         # runs against the copied test database
+ * slow: true
  * env: dev-only
  * needs: [test-db]
+ * covers: [includes/SystemBase.php, tests/models/ModelTester.php]
  */
 
 /**

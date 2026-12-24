@@ -2,8 +2,10 @@
 /** @joinery-test
  * name: backup_runner_stream
  * tier: db
+ * slow: true
  * env: dev-only
  * needs: []
+ * covers: [includes/BackupRunner.php]
  * timeout: 300
  */
 /**

@@ -108,12 +108,13 @@ function harness_covers_resolve($glob) {
  *
  * Handles both PHP block comments (`* key: value`) and shell comments
  * (`# key: value`). Inline `# ...` comments after a value are stripped, so the
- * annotated examples in the spec parse cleanly.
+ * annotated examples in the spec parse cleanly. $source, when given, is read in
+ * place of the file: what an earlier commit held at that path.
  */
-function harness_parse_metadata($filepath) {
-	if (!is_readable($filepath)) return null;
+function harness_parse_metadata($filepath, $source = null) {
+	if ($source === null && !is_readable($filepath)) return null;
 	// Only the head of the file can carry the header; cap the read.
-	$head = (string)file_get_contents($filepath, false, null, 0, 4096);
+	$head = $source !== null ? substr($source, 0, 4096) : (string)file_get_contents($filepath, false, null, 0, 4096);
 	// Anchor the marker to the start of a header line (after comment framing
 	// only) so a mere prose MENTION of "@joinery-test" mid-line — docs, a test
 	// that describes the header format — is not mistaken for a real header and
@@ -125,7 +126,7 @@ function harness_parse_metadata($filepath) {
 	// the dashboard only marks a test CLI-only when its author explicitly set a
 	// long cap, so default-cap tests stay web-runnable.
 	$meta = array('name' => '', 'tier' => 'safe', 'env' => 'dev-only', 'needs' => array(),
-		'covers' => array(), 'timeout' => 180, 'timeout_explicit' => false, 'parallel' => false, 'alone' => false);
+		'covers' => array(), 'timeout' => 180, 'timeout_explicit' => false, 'parallel' => false, 'alone' => false, 'slow' => false);
 	$after = substr($head, $marker_offset);
 	$lines = preg_split('/\r\n|\r|\n/', $after);
 	foreach ($lines as $i => $raw) {
@@ -135,7 +136,7 @@ function harness_parse_metadata($filepath) {
 		if ($line === '' ) continue;
 		// End of the comment block.
 		if (strpos($raw, '*/') !== false && strpos($raw, ':') === false) break;
-		if (!preg_match('/^(name|tier|env|needs|covers|timeout|parallel|alone)\s*:\s*(.*)$/i', $line, $m)) {
+		if (!preg_match('/^(name|tier|env|needs|covers|timeout|parallel|alone|slow)\s*:\s*(.*)$/i', $line, $m)) {
 			// A non key:value line ends the header region (blank framing aside).
 			if (strpos($line, '@') === 0) continue;
 			break;
@@ -163,8 +164,8 @@ function harness_parse_metadata($filepath) {
 			// below, once the tier is known (HARNESS_TIMEOUT_MAX).
 			$meta['timeout'] = is_numeric($val) ? max(1, (int)$val) : 180;
 			$meta['timeout_explicit'] = true;
-		} elseif ($key === 'parallel' || $key === 'alone') {
-			// Only the literal `true` opts in; anything else is the serial batch.
+		} elseif ($key === 'parallel' || $key === 'alone' || $key === 'slow') {
+			// Only the literal `true` opts in; anything else is an everyday suite of the serial batch.
 			$meta[$key] = (strtolower($val) === 'true');
 		} else {
 			$meta[$key] = $val;
@@ -1595,8 +1596,8 @@ function harness_cleanup_stale_fixtures() {
  * that starts with hts. A name is alive while its folder here is younger than
  * HARNESS_STALE_FIXTURE_SECONDS or a process holds its lock: suites also run
  * from other copies of the tree, whose folders are not here, and a suite may
- * leave a folder for the root step to make its user for (keep_folder), which
- * takes a minute. The lock is held while a dead name is cleared, so a run
+ * put a folder here for the root step to make its user for, which takes a minute
+ * (sandbox_fence_ready()). The lock is held while a dead name is cleared, so a run
  * starting on it waits.
  */
 function harness_reclaim_sandbox_fixtures($db): void {

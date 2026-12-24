@@ -2,6 +2,7 @@
 # @joinery-test
 # name: mail_gateway_helper
 # tier: safe
+# slow: true
 # parallel: true
 # env: any
 # needs: []

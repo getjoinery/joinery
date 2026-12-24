@@ -2,6 +2,7 @@
 # @joinery-test
 # name: copy_restore
 # tier: db
+# slow: true
 # env: dev-only
 # needs: []
 # timeout: 300

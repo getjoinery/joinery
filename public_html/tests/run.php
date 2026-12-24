@@ -21,6 +21,11 @@
  *   php tests/run.php --help          # usage; an option nobody declared is refused, not ignored
  *   php tests/run.php db --fresh      # run every selected suite; borrow no result
  *   php tests/run.php db --no-wait    # exit 3 at once if another run holds the gate or the test database
+ *   php tests/run.php db --mine --slow # with the slow suites the change can reach
+ *
+ * A suite that says `slow: true` is left out of a scoped run (--changed, --mine)
+ * unless the change names it, and the everyday ones share a budget of minutes
+ * that a scoped run enforces. See tests/lib/everyday.php.
  *
  * One run at a time per box. A run selecting more than GATE_QUEUE_CUTOFF
  * suites takes the gate lock and holds it to its last result; a second such
@@ -84,20 +89,22 @@ $timeout_override = null;     // --timeout= overrides every test's declared time
 $copy_mode = '';              // --mine or --copy: run in a private copy of the tree
 $mine_named = array();        // --mine=PATH,...: files to test beside the ones the log says are mine
 $want_fresh = false;          // --fresh: run everything selected, borrow no result
+$want_slow = false;           // --slow: a scoped run keeps every slow suite the change can reach
 $no_wait = false;             // --no-wait: exit 3 when the gate is held instead of waiting
 foreach ($args as $a) {
 	if ($a === '--fresh') { $want_fresh = true; continue; }
 	if ($a === '--no-wait') { $no_wait = true; continue; }
+	if ($a === '--slow') { $want_slow = true; continue; }
 	if (strpos($a, '--filter=') === 0)  { $filter = substr($a, strlen('--filter=')); continue; }
 	if (strpos($a, '--only=') === 0)    { $only = substr($a, strlen('--only=')); continue; }
 	if (strpos($a, '--timeout=') === 0) { $timeout_override = max(1, (int)substr($a, strlen('--timeout='))); continue; }
 	if ($a === '--changed') { $changed_mode = true; continue; }
 	if ($a === '--mine' || strpos($a, '--mine=') === 0) {
-		$copy_mode = $copy_mode === 'copy' ? 'both' : 'mine';
+		$copy_mode = !in_array($copy_mode, array('', 'mine'), true) ? 'both' : 'mine';
 		$mine_named = array_merge($mine_named, array_filter(array_map('trim', explode(',', substr($a, strlen('--mine=')))), 'strlen'));
 		continue;
 	}
-	if ($a === '--copy') { $copy_mode = $copy_mode === 'mine' ? 'both' : 'copy'; continue; }
+	if ($a === '--copy' || $a === '--copy=HEAD') { $copy_mode = $copy_mode === 'mine' ? 'both' : substr($a, 2); continue; }
 	if (strpos($a, '--changed=') === 0) { $changed_mode = true; $changed_ref = substr($a, strlen('--changed=')); continue; }
 	if ($a === '--json' || $a === '--list' || $a === '--serial' || $a === '--lane-worker') continue;
 	if ($a === '--help' || $a === '-h') { fwrite(STDOUT, runner_usage()); exit(0); }
@@ -126,7 +133,8 @@ function runner_usage(): string {
 		. "  --changed[=REF]  only the suites the edited files can reach (not for live or deploy)\n"
 		. "  --mine[=PATHS]   test the last commit plus the files this session changed, in a private copy,\n"
 		. "                   with the suites those files can reach (PATHS: more files, comma-separated)\n"
-		. "  --copy           run in a private copy of the whole tree as it stands now\n"
+		. "  --copy[=HEAD]    run in a private copy of the whole tree as it stands now, or of the last commit\n"
+		. "  --slow           with --changed or --mine: also the slow suites the files can reach\n"
 		. "  --fresh          run every selected suite; borrow no earlier result\n"
 		. "  --no-wait        exit 3 at once if another run holds the gate or the test database\n"
 		. "  --serial         disable the test-db lane overlap\n"
@@ -208,7 +216,7 @@ if ($copy_mode !== '') {
 		exit(2);
 	}
 	exit(private_copy_run($ROOT, $copy_mode, $mine_named, array_values(array_filter($args, function ($a) {
-		return $a !== '--copy' && $a !== '--mine' && strpos($a, '--mine=') !== 0;
+		return $a !== '--copy' && $a !== '--copy=HEAD' && $a !== '--mine' && strpos($a, '--mine=') !== 0;
 	})), $debug_on, $want_json));
 }
 $shared_root = private_copy_shared_root($ROOT); // the real tree's public_html when this run is in a copy
@@ -389,7 +397,7 @@ if ($want_list) {
 		if (empty($by_tier[$t])) continue;
 		echo "[$t]\n";
 		foreach ($by_tier[$t] as $d) {
-			$needs = $d['meta']['needs'] ? ' needs=' . implode(',', $d['meta']['needs']) : '';
+			$needs = ($d['meta']['needs'] ? ' needs=' . implode(',', $d['meta']['needs']) : '') . ($d['meta']['slow'] ? ' slow' : '');
 			echo sprintf("  %-28s %-12s %s%s\n", $d['meta']['name'], 'env=' . $d['meta']['env'], harness_rel($d['path'], $ROOT), $needs);
 		}
 	}
@@ -458,7 +466,7 @@ $collect();
 // not misreported as unreached.
 $selection = null;
 $my_agent = $tier_arg === 'deploy' ? null : gate_agent_id(private_copy_agent_source());
-$select_changed = function () use (&$my_agent, &$to_run, &$selection, &$declared, $changed_ref, $ROOT, $tier_arg, $want_json) {
+$select_changed = function () use (&$my_agent, &$to_run, &$selection, &$declared, $changed_ref, $ROOT, $tier_arg, $want_json, $want_slow, $filter) {
 	$changed = coverage_changed_files(dirname($ROOT), $changed_ref);
 	if ($changed === null) {
 		fwrite(STDERR, "--changed needs git and a repository"
@@ -487,11 +495,17 @@ $select_changed = function () use (&$my_agent, &$to_run, &$selection, &$declared
 		}
 		$to_run = $kept;
 	}
+	// The slow ones wait for a run of a whole tier, unless this run asks for them.
+	$slow_left = array();
+	if (!$want_slow && $filter === '') list($to_run, $slow_left) = everyday_split($to_run, $changed, $code_unchanged, $ROOT);
+	$only_slow = $slow_left && $sel['run_all'] === '' ? everyday_only_slow($declared, $changed, $code_unchanged, $map, $ROOT) : array();
 	$selection = array(
 		'mode' => 'changed', 'ref' => $changed_ref, 'changed' => $changed,
 		'comment_only' => array_keys($code_unchanged),
 		'run_all' => $sel['run_all'], 'selected' => count($to_run),
 		'uncovered' => $sel_estate['uncovered'],
+		'only_slow' => $only_slow,
+		'slow_left_out' => array_map(function ($d) use ($ROOT) { return harness_rel($d['path'], $ROOT); }, $slow_left),
 	);
 	if (!$want_json) {
 		echo 'Changed: ' . count($changed) . ' file' . (count($changed) === 1 ? '' : 's')
@@ -508,6 +522,15 @@ $select_changed = function () use (&$my_agent, &$to_run, &$selection, &$declared
 			if (empty($d['_selected_because'])) continue;
 			if (++$shown > 20) { echo "  ... and " . (count($to_run) - 20) . " more\n"; break; }
 			echo '  ' . sprintf('%-28s', $d['meta']['name']) . ' ' . $d['_selected_because'] . "\n";
+		}
+		if ($slow_left) {
+			$names = array_map(function ($d) { return $d['meta']['name']; }, $slow_left);
+			echo 'Slow suites it can reach, left for the night run and the one before a publish (--slow runs them now): '
+				. count($names) . ': ' . implode(', ', array_slice($names, 0, 8)) . (count($names) > 8 ? ', ...' : '') . "\n";
+		}
+		if ($only_slow) {
+			echo "Not tested by this run - only slow suites open or run these:\n";
+			foreach ($only_slow as $u) echo "  $u\n";
 		}
 		if ($selection['uncovered']) {
 			echo "Uncovered - no suite in the estate reaches these:\n";
@@ -526,7 +549,8 @@ if ($changed_mode) {
 				'checks_passed' => 0, 'checks_failed' => 0, 'checks_skipped' => 0,
 			), 'results' => array())) . "\n";
 		} else {
-			echo "Nothing the edited files reach is in this batch. Green by scope.\n";
+			echo $selection['slow_left_out'] ? "Only slow suites reach the edited files, so nothing ran.\n"
+				: "Nothing the edited files reach is in this batch. Green by scope.\n";
 		}
 		exit(0);
 	}
@@ -569,9 +593,13 @@ $my_tree = $tier_arg === 'deploy' ? null : gate_tree_id($SITE_ROOT);
 $reused = array();      // rel path => a result borrowed from an earlier run
 $reuse_runs = array();  // run_id => how many results came from it
 $reuse_why = array();   // rel path => why the newest record that had it was refused
-$take_reuse = function () use (&$to_run, &$reused, &$reuse_runs, &$reuse_why, $gate_dir, &$my_tree, &$my_agent, $SITE_ROOT, $ROOT, $debug_on, $want_fresh) {
+$take_reuse = function () use (&$selection, &$to_run, &$reused, &$reuse_runs, &$reuse_why, $gate_dir, &$my_tree, &$my_agent, $SITE_ROOT, $ROOT, $debug_on, $want_fresh) {
 	if ($want_fresh || $my_tree === null || !$to_run) return;
 	$plan = gate_reuse_plan($to_run, gate_records_load($gate_dir), $my_tree, $SITE_ROOT, $ROOT, $debug_on, $reuse_why, $my_agent);
+	if ($selection !== null) foreach ($to_run as $d) {
+		$rel = harness_rel($d['path'], $ROOT);
+		if (isset($plan[$rel]) && everyday_time_again($rel, $d['meta'], $selection['changed'], (int)$plan[$rel]['duration_ms'])) unset($plan[$rel]);
+	}
 	if (!$plan) return;
 	$kept = array();
 	foreach ($to_run as $d) {
@@ -702,6 +730,8 @@ $run_info = array(
 	'locked' => $gate_held, 'private_copy' => $shared_root !== null,
 ) + gate_session_identity();
 $run_id = gate_record_start($gate_dir, $run_info);
+// Everything, on a commit as it is: what this run finds is kept for the ones after it.
+$whole_commit = $shared_root !== null && $tier_arg === 'db' && !$changed_mode && $only === '' && $filter === '' && coverage_changed_files(dirname($ROOT)) === array();
 if ($gate_held) gate_holder_write($gate_dir, $run_info + array('run_id' => $run_id));
 
 // The real repository as this run found it, with the guard hooks in place.
@@ -993,6 +1023,29 @@ function print_human_line($r, $root, $tag = '') {
 // result stays out: the map already holds exactly that reach from the run
 // that produced it.
 coverage_map_update(array_values(array_filter($results, function ($r) { return empty($r['reused_from']); })), $ROOT, $my_agent);
+// Of the results kept, those that checked less than the same test once did.
+$skipped_more = coverage_skipped_more($results, coverage_map_load($ROOT), $ROOT);
+// The two limits of the everyday suites (tests/lib/everyday.php), with this run's times in.
+// A scoped run holds its own change to them; a run of a whole tier says where they stand.
+$everyday = null;
+if ($debug_on && $only === '' && array_intersect($selected_tiers, EVERYDAY_TIERS)) {
+	$times = coverage_map_load($ROOT);
+	$everyday = everyday_state($declared, $times, $ROOT);
+	if ($changed_mode) {
+		$refused = everyday_refusals($selection['changed'], $everyday, everyday_moved($selection['changed'], $declared, $times, $ROOT, function ($path) use ($ROOT, $changed_ref) {
+			list($rc, $was) = private_copy_git(dirname($ROOT), array('show', ($changed_ref !== '' ? $changed_ref : 'HEAD') . ':' . $path));
+			return $rc === 0 ? harness_parse_metadata($path, implode("\n", $was)) : null;
+		}));
+		if ($refused) {
+			$r = $land(array(
+				'name' => 'everyday_limits', 'path' => 'tests/lib/everyday.php', 'tier' => $tier_arg, 'env' => 'dev-only',
+				'status' => 'fail', 'stats' => array('total' => count($refused), 'passed' => 0, 'failed' => count($refused), 'skipped' => 0),
+				'duration_ms' => 0, 'note' => 'this change takes the everyday tests over a limit (docs/testing.md, Everyday and slow suites)', 'fail_lines' => $refused,
+			));
+			if (!$want_json) print_human_line($r, $ROOT);
+		}
+	}
+}
 // Function sets live as long as a record could still name them.
 coverage_fnsets_prune($ROOT, GATE_RECORD_TTL_S);
 
@@ -1048,6 +1101,15 @@ $reuse_summary = array('reused' => count($reused), 'ran' => $tests_total - count
 	'from_runs' => $reuse_runs, 'not_borrowed' => $not_borrowed, 'fresh' => $want_fresh);
 $gate_summary = array('locked' => $gate_held, 'waited_s' => $gate_waited_s, 'cutoff' => $gate_cutoff);
 gate_record_finish($gate_dir, $run_id, array('totals' => $totals, 'reuse' => $reuse_summary, 'waited_s' => $gate_waited_s));
+// What a whole run of a commit found is kept for the runs after it: a suite that failed
+// there fails for a reason the next session's change did not bring.
+$last_full = everyday_last_full($gate_dir);
+if ($whole_commit) {
+	$last_full = array('run_id' => $run_id, 'started' => $run_info['started'], 'tests' => $tests_total,
+		'commit' => trim((string)end(private_copy_git(dirname($ROOT), array('rev-parse', '--short', 'HEAD'))[1])), 'failed' => array());
+	foreach ($results as $r) if ($r['status'] === 'fail') $last_full['failed'][$r['path']] = $r['name'];
+	everyday_last_full_write($gate_dir, $last_full);
+}
 if ($gate_held) { gate_holder_clear($gate_dir); gate_unlock($gate_fh); }
 
 if ($want_json) {
@@ -1063,8 +1125,11 @@ if ($want_json) {
 		'test_db_refresh' => $test_db_refresh,
 		'selection' => $selection,
 		'totals' => $totals,
+		'everyday' => $everyday,
+		'last_full' => $last_full,
 		'repository_notes' => $rg_notes,
 		'checked_less' => (object)$checked_less,
+		'skipped_more' => (object)$skipped_more,
 		'checked_nothing' => array_values(array_map(function ($r) { return $r['path']; }, array_filter($results, 'coverage_checked_nothing'))),
 		'results' => $results,
 		'skipped_env' => array_map(function ($s) use ($ROOT) {
@@ -1096,6 +1161,23 @@ if ($not_borrowed) {
 	echo 'Not borrowed: ' . implode('; ', $parts) . $rest . "\n";
 }
 foreach ($rg_notes as $n) echo 'Repository: ' . $n . "\n";
+if ($everyday !== null) {
+	echo everyday_summary($everyday) . "\n";
+	foreach ($changed_mode ? array() : array('over' => 'Over ' . EVERYDAY_SUITE_S . ' s and not marked slow', 'quick' => 'Marked slow and quick enough not to be') as $k => $what) {
+		if (!$everyday[$k]) continue;
+		echo $what . ': ' . implode(', ', array_map(function ($p, $t) { return sprintf('%s (%.0f s)', $p, $t); }, array_keys($everyday[$k]), $everyday[$k])) . "\n";
+	}
+}
+if ($changed_mode && $everyday !== null) {
+	foreach ($everyday['once'] as $p => $t) {
+		if (in_array('public_html/' . $p, $selection['changed'], true)) echo sprintf("%s took %.0f s here. If that was not a busy machine, make it quicker or say slow: true: an everyday suite may take %d.\n", $p, $t, EVERYDAY_SUITE_S);
+	}
+}
+if ($changed_mode && $last_full !== null) {
+	$still = $last_full['failed'];
+	foreach ($results as $r) if ($r['status'] === 'pass') unset($still[$r['path']]);
+	if ($still) echo 'Already failing before this change, in the run of everything of ' . str_replace('T', ' ', substr($last_full['started'], 0, 16)) . ' UTC on ' . $last_full['commit'] . ': ' . implode(', ', $still) . "\n";
+}
 echo 'Run record: ' . $run_id . ($gate_held ? ' (held the gate' . ($gate_waited_s ? ', waited ' . gate_fmt_duration($gate_waited_s) : '') . ')' : ' (below the cutoff, no lock)') . "\n";
 
 // Failures are named again at the end, not only where they occurred. A long
@@ -1120,6 +1202,10 @@ if ($checked_nothing) {
 if ($checked_less) {
 	echo "\nRan again on the site's database, having checked less on a worker's (make the rows, or say needs: [site-data]):\n";
 	foreach ($checked_less as $p => $how) echo '  - ' . $p . '  (' . $how . ")\n";
+}
+if ($skipped_more) {
+	echo "\nSkipped checks they once ran (something they need has gone):\n";
+	foreach ($skipped_more as $p => $how) echo '  - ' . $p . '  (' . $how . ")\n";
 }
 if ($skipped_env) {
 	echo "\nSkipped (environment):\n";

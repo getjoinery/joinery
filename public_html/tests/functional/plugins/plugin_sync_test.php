@@ -2,9 +2,10 @@
 /** @joinery-test
  * name: plugin_sync
  * tier: db
+ * slow: true
  * env: dev-only
  * needs: []
- * covers: [public_html/utils/*.php]
+ * covers: [public_html/utils/*.php, public_html/includes/PluginManager.php]
  */
 /**
  * PluginManager::sync() — the deploy-time schema mutator.

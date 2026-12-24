@@ -2,8 +2,10 @@
 /** @joinery-test
  * name: contacts_page
  * tier: db
+ * slow: true
  * env: dev-only
  * needs: []
+ * covers: [plugins/mailbox/logic/mailbox_contacts_page_logic.php, public_html/plugins/mailbox/includes/MailboxContacts.php]
  */
 /**
  * The Contacts page (/profile/mailbox/contacts) with more contacts than the

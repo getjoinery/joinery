@@ -2,6 +2,7 @@
 /** @joinery-test
  * name: unseal_install
  * tier: safe
+ * slow: true
  * env: any
  * needs: []
  * timeout: 90

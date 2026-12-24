@@ -2,6 +2,7 @@
 # @joinery-test
 # name: host_report
 # tier: safe
+# slow: true
 # parallel: true
 # env: any
 # needs: []

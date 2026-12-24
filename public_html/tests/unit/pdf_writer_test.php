@@ -2,8 +2,10 @@
 /** @joinery-test
  * name: pdf_writer
  * tier: safe
+ * slow: true
  * env: any
  * needs: []
+ * covers: [includes/PdfWriter.php, includes/PdfComposer.php, includes/PdfSeal.php]
  * timeout: 300
  */
 /**

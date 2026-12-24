@@ -139,9 +139,9 @@ try {
 
 	$why = SandboxRunner::unavailable('hts_none');
 	$fenced = !($why === SandboxRunner::NO_FENCE || $why === SandboxRunner::OLD_LAUNCHER)
-		&& function_exists('posix_getpwnam') && posix_getpwnam(SandboxRunner::userFor('notes_sample')) !== false;
+		&& sandbox_fence_ready('notes_sample');
 	sandbox_fixture_plugin(json_decode((string)file_get_contents($sample . '/manifest.json'), true),
-		array('name' => 'notes_sample', 'files' => sbx_sample_files($sample . '/src'), 'keep_folder' => !$fenced));
+		array('name' => 'notes_sample', 'files' => sbx_sample_files($sample . '/src')));
 	$pm = PluginManager::getInstance();
 	$sign_in($admin);
 	$pm->install('notes_sample', false);
@@ -155,7 +155,7 @@ try {
 		$checks('Fenced', $admin, $member);
 	} else {
 		section('Unfenced, the same PHP command line');
-		harness_skip('The fenced run', 'jpx-notes_sample is not made yet (or this box has no launcher 2.1); the root step makes it within a minute of the folder, and this run waits for it as it ends');
+		harness_skip('The fenced run', 'jpx-notes_sample is not there and the root step did not come to make it, or this box has no launcher 2.1');
 		SandboxRunner::$command_override = function (array $envelope) {
 			$cmd = SandboxRunner::command($envelope);
 			return array_slice($cmd, array_search('--', $cmd, true) + 1);

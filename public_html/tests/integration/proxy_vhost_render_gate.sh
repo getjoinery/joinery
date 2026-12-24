@@ -2,6 +2,7 @@
 # @joinery-test
 # name: proxy_vhost_render
 # tier: safe
+# slow: true
 # parallel: true
 # env: any
 # needs: []

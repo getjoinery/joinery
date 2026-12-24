@@ -2,6 +2,7 @@
 # @joinery-test
 # name: site_run_spec
 # tier: safe
+# slow: true
 # parallel: true
 # env: any
 # needs: []

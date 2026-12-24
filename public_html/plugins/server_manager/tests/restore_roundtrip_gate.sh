@@ -2,6 +2,7 @@
 # @joinery-test
 # name: restore_roundtrip
 # tier: db
+# slow: true
 # env: dev-only
 # needs: []
 # timeout: 180

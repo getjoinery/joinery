@@ -344,10 +344,10 @@ try {
 	if ($why === SandboxRunner::NO_FENCE || $why === SandboxRunner::OLD_LAUNCHER) {
 		harness_skip('The fenced mail layer', 'this box has no launcher 2.1 with the allowlist');
 	} else {
-		$ready = function_exists('posix_getpwnam') && posix_getpwnam(SandboxRunner::userFor($fence)) !== false;
-		sandbox_fixture_plugin($manifest, array('name' => $fence, 'files' => sbx_em_files(), 'keep_folder' => !$ready));
+		$ready = sandbox_fence_ready($fence);
+		sandbox_fixture_plugin($manifest, array('name' => $fence, 'files' => sbx_em_files()));
 		if (!$ready) {
-			harness_skip('The fenced mail layer', 'jpx-' . $fence . ' is not made yet; the root step makes it within a minute of this folder, and this run waits for it as it ends. Run again then.');
+			harness_skip('The fenced mail layer', 'jpx-' . $fence . ' is not there, and the root step did not come to make it');
 		} else {
 			$run($fence, 'Fenced', true, $values + array('config' => PathHelper::getRootDir() . '/../config/Globalvars_site.php'));
 		}

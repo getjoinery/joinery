@@ -2,6 +2,7 @@
 # @joinery-test
 # name: outbound_limits
 # tier: safe
+# slow: true
 # parallel: true
 # env: any
 # needs: []

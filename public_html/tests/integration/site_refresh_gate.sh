@@ -2,6 +2,7 @@
 # @joinery-test
 # name: site_refresh
 # tier: safe
+# slow: true
 # parallel: true
 # env: any
 # needs: []

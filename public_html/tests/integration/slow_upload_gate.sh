@@ -2,6 +2,7 @@
 # @joinery-test
 # name: slow_upload
 # tier: safe
+# slow: true
 # parallel: true
 # env: any
 # needs: []

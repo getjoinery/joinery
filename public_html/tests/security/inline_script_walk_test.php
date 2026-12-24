@@ -2,9 +2,10 @@
 /** @joinery-test
  * name: inline_script_walk
  * tier: db
+ * slow: true
  * env: dev-only
  * needs: [dev-web]
- * covers: [public_html/views/*.php, public_html/views/profile/*.php, public_html/plugins/**views/*.php, public_html/plugins/**views/profile/*.php]
+ * covers: [public_html/views/*.php, public_html/views/profile/*.php, public_html/plugins/**views/*.php, public_html/plugins/**views/profile/*.php, public_html/includes/PageScript.php]
  * timeout: 1200
  */
 /**

@@ -2,6 +2,7 @@
 /** @joinery-test
  * name: plugin_files_missing
  * tier: test-db
+ * slow: true
  * env: dev-only
  * needs: [test-db]
  * timeout: 300

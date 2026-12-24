@@ -2,6 +2,7 @@
 # @joinery-test
 # name: mailbox_search_index
 # tier: safe
+# slow: true
 # parallel: true
 # env: any
 # needs: [node]

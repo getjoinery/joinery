@@ -2,6 +2,7 @@
 /** @joinery-test
  * name: plugin_uninstall
  * tier: test-db
+ * slow: true
  * alone: true
  * env: dev-only
  * needs: []

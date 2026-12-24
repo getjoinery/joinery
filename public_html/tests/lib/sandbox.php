@@ -14,6 +14,8 @@
  *
  * Both clean themselves up at harness_finish().
  *
+ * @version 1.7 - sandbox_fence_ready(): a missing jail user is waited for before the fenced half, in a private copy
+ *                too, in place of skipping it; keep_folder is gone
  * @version 1.6 - sandbox_fixture_name(): a fixture's name is the same at every run, so the root step does not make a
  *                new jail user for each run until the box has no more to give; a killed run's rows are cleared first;
  *                every fixture's name is held, which is how the harness's sweep knows a live one (sandbox_name_lock())
@@ -183,14 +185,44 @@ function sandbox_sync_fixture(string $name): void {
 }
 
 /**
+ * Is the jail user of this fixture there, so its fenced half can run?
+ *
+ * The root step makes the user, once a minute, for a sandboxed plugin's folder in
+ * the site's own tree, and removes it a week after the folder was last seen. A run
+ * in a private copy shows that tree no folder, so the user of a suite only ever run
+ * there goes for good. Where it is missing, a folder of the right shape is put into the
+ * site's tree until the user is there. False only when the root step does not come.
+ */
+function sandbox_fence_ready(string $name): bool {
+	$user = SandboxRunner::userFor($name);
+	if (!function_exists('posix_getpwnam')) return false;
+	if (posix_getpwnam($user) !== false) return true;
+	sandbox_hold_name($name);
+	$tree = (string)getenv('JOINERY_TEST_SHARED_ROOT'); // set in a private copy: the site's public_html
+	$dir = ($tree !== '' ? $tree : rtrim(PathHelper::getIncludePath(''), '/')) . '/plugins/' . $name;
+	$made = !is_dir($dir) && @mkdir($dir, 0755);
+	if ($made) {
+		$clear = function () use ($dir) {
+			@unlink($dir . '/manifest.json');
+			@rmdir($dir . '/src');
+			@rmdir($dir);
+		};
+		harness_defer($clear); // a run that stops while it waits
+		file_put_contents($dir . '/manifest.json', json_encode(array('name' => $name, 'id' => md5('fixture:' . $name), 'title' => 'HarnessTest ' . $name, 'version' => '1.0.0', 'platform' => 1)));
+		mkdir($dir . '/src', 0755);
+	}
+	for ($i = 0; $i < 75 && posix_getpwnam($user) === false; $i++) sleep(1);
+	if ($made) $clear();
+	return posix_getpwnam($user) !== false;
+}
+
+/**
  * Write a sandboxed plugin folder (manifest.json + src/) named by
  * sandbox_fixture_name(), or
  * $opts['name'], with $manifest merged over a minimal valid one, and
  * $opts['files'] (path under src/ => contents) in src/. Removed, with its
- * tables, row, menus, settings, install row and logs, at teardown; with
- * $opts['keep_folder'], for a plugin whose user is not made yet, the teardown
- * first gives the root step its minute to make it, so a later run finds it; the
- * folder stays on disk only when the root step did not come.
+ * tables, row, menus, settings, install row and logs, at teardown. A fixture
+ * that is to run in the fence asks sandbox_fence_ready() first.
  *
  * @return array{name:string, dir:string}
  */
@@ -207,7 +239,6 @@ function sandbox_fixture_plugin(array $manifest = array(), array $opts = array()
 		$met[$name] = true;
 		sandbox_clear_fixture_rows($name);
 	}
-	$keep = !empty($opts['keep_folder']);
 	$dir = SandboxPlugins::dirFor($name);
 	if (is_dir($dir . '/' . SandboxPlugins::SOURCE_DIR)) {
 		harness_remove_tree($dir . '/' . SandboxPlugins::SOURCE_DIR);
@@ -230,20 +261,11 @@ function sandbox_fixture_plugin(array $manifest = array(), array $opts = array()
 	SandboxModels::reset();
 	SettingsDeclarations::reset();
 
-	harness_defer(function () use ($name, $dir, $keep) {
+	harness_defer(function () use ($name, $dir) {
 		sandbox_clear_fixture_rows($name);
-		// A folder in the tree is what the root step makes the user from, and
-		// what git and every plugin walk see: it goes once the user is there.
-		$user = SandboxRunner::userFor($name);
-		for ($i = 0; $keep && $i < 75; $i++) {
-			if (posix_getpwnam($user) !== false) { $keep = false; break; }
-			sleep(1);
-		}
-		if (!$keep) {
-			@unlink($dir . '/manifest.json');
-			harness_remove_tree($dir . '/' . SandboxPlugins::SOURCE_DIR);
-			@rmdir($dir);
-		}
+		@unlink($dir . '/manifest.json');
+		harness_remove_tree($dir . '/' . SandboxPlugins::SOURCE_DIR);
+		@rmdir($dir);
 		SandboxPlugins::reset();
 		SandboxModels::reset();
 		SettingsDeclarations::reset();

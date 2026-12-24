@@ -2,6 +2,7 @@
 # @joinery-test
 # name: package_fix_build
 # tier: safe
+# slow: true
 # parallel: true
 # env: any
 # needs: []

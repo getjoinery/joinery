@@ -2,6 +2,7 @@
 # @joinery-test
 # name: disk_usage
 # tier: safe
+# slow: true
 # parallel: true
 # env: any
 # needs: []

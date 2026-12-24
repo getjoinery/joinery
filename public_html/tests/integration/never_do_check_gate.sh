@@ -2,6 +2,7 @@
 # @joinery-test
 # name: never_do_check
 # tier: safe
+# slow: true
 # parallel: true
 # env: any
 # needs: []

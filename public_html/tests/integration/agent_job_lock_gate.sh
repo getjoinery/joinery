@@ -2,6 +2,7 @@
 # @joinery-test
 # name: agent_job_lock
 # tier: safe
+# slow: true
 # parallel: true
 # env: any
 # needs: []

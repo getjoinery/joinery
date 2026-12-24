@@ -2,8 +2,10 @@
 /** @joinery-test
  * name: joinery_ai_paired_host_relay
  * tier: db
+ * slow: true
  * env: dev-only
  * needs: []
+ * covers: [plugins/joinery_ai/includes/AiHostAction.php, plugins/joinery_ai/includes/AiHostProfiles.php, plugins/joinery_ai/logic/ai_host_offer_logic.php, plugins/joinery_ai/logic/ai_host_stream_logic.php]
  * timeout: 300
  */
 /**

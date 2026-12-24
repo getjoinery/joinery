@@ -2,8 +2,10 @@
 /** @joinery-test
  * name: backup_verify_objects
  * tier: db
+ * slow: true
  * env: dev-only
  * needs: []
+ * covers: [includes/BackupVerifier.php, includes/BackupVerifyLauncher.php]
  * timeout: 300
  */
 /**

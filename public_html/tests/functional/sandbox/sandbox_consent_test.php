@@ -2,9 +2,10 @@
 /** @joinery-test
  * name: sandbox_consent
  * tier: db
+ * slow: true
  * env: dev-only
  * needs: []
- * covers: [public_html/plugins/**plugin.json]
+ * covers: [public_html/plugins/**plugin.json, public_html/includes/SandboxConsent.php, public_html/includes/SandboxCredentials.php]
  * timeout: 300
  */
 /**

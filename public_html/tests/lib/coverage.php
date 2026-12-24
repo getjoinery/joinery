@@ -23,6 +23,7 @@
  * tests/unit/changed_selection_test.php exercises the selection logic with
  * fabricated maps and change lists.
  *
+ * @version 1.11 - each entry keeps what the suite's last passes took (everyday.php); a plugin's .md file selects no web suite
  * @version 1.10 - a web suite whose pages were traced (web_traced) is selected by what they ran, and by what
  *                 shows without being loaded (COVERAGE_SEEN_UNLOADED, files that are not PHP); an admin
  *                 page's @joinery-admin line is code, not a comment
@@ -45,6 +46,7 @@
  */
 
 require_once(__DIR__ . '/private_copy.php'); // a run in a private copy shares the real tree's map
+require_once(__DIR__ . '/everyday.php');     // what the map keeps of a suite's times, and what is done with them
 
 /** How test code names the agent's source, a repository of its own that no list of files here can hold. */
 const COVERAGE_AGENT_NAMED = '#JOINERY_AGENT_SOURCE|agent_source_path|AgentDistPublisher::(?:sourcePath|DEFAULT_SOURCE_PATH)|user1/joinery-agent#';
@@ -102,6 +104,22 @@ function coverage_checked_less(array $results, array $map, $root) {
 		}
 	}
 	return $less;
+}
+
+/**
+ * The passes that skipped more than the same test file did at its fullest: [path =>
+ * "19 checks, 1 skipped; 39 at its fullest"]. Something the suite needs has gone, and
+ * its pass says less than it did. Asked of the results that are kept.
+ */
+function coverage_skipped_more(array $results, array $map, $root) {
+	$more = array();
+	foreach ($results as $r) {
+		$was = $map['public_html/' . ltrim($r['path'] ?? '', '/')]['site_checks'] ?? null;
+		if (($r['status'] ?? '') !== 'pass' || !is_array($was) || $was[2] !== @md5_file($root . '/' . $r['path'])) continue;
+		$skipped = (int)($r['stats']['skipped'] ?? 0);
+		if ($skipped > $was[1]) $more[$r['path']] = (int)$r['stats']['total'] . ' checks, ' . $skipped . ' skipped; ' . $was[0] . ($was[1] ? ', ' . $was[1] . ' skipped' : '') . ' at its fullest';
+	}
+	return $more;
 }
 
 /**
@@ -188,6 +206,12 @@ function coverage_map_update(array $results, $root, $agent = null) {
 			if (coverage_reads_agent($key, $entry, $root)) $entry['agent'] = $agent;
 			else unset($entry['agent']);
 		}
+		// What it takes, for the limits the everyday suites have (tests/lib/everyday.php). A run
+		// that skipped more than the suite must took less for it, and says nothing.
+		if (($r['status'] ?? '') === 'pass' && !empty($r['duration_ms']) && !coverage_checked_nothing($r)
+				&& (int)($r['stats']['skipped'] ?? 0) <= (int)($entry['site_checks'][1] ?? PHP_INT_MAX)) {
+			$entry['times'] = everyday_times_add($entry['times'] ?? null, (string)@md5_file($root . '/' . $r['path']), (int)$r['duration_ms']);
+		}
 		$entry['covers'] = array_values($r['covers'] ?? array());
 		if (isset($r['header'])) $entry['header'] = $r['header'];
 		$map[$key] = $entry;
@@ -226,7 +250,8 @@ function coverage_changed_files($repo_root, $ref = '') {
 		}
 	}
 	if ($ref !== '') {
-		exec($git . ' diff --name-only ' . escapeshellarg($ref) . ' 2>/dev/null', $dlines, $rc);
+		// Both sides of a rename are changes here too.
+		exec($git . ' diff --no-renames --name-only ' . escapeshellarg($ref) . ' 2>/dev/null', $dlines, $rc);
 		if ($rc !== 0) return null; // a bad ref must refuse, not silently narrow
 		foreach ($dlines as $p) { $paths[] = trim($p); }
 	}
@@ -803,7 +828,7 @@ function coverage_select($tests, $map, $changed, $code_unchanged = array(), $fn_
 					if (strpos($c, $d) === 0) { $hit = 'drives the web server and core changed (' . $c . ')'; break; }
 				}
 				if ($hit === '' && $c === 'public_html/serve.php') $hit = 'drives the web server and serve.php changed';
-				if ($hit === '' && $plugin_prefix !== '' && strpos($c, $plugin_prefix) === 0) {
+				if ($hit === '' && $plugin_prefix !== '' && strpos($c, $plugin_prefix) === 0 && substr($c, -3) !== '.md') {
 					$hit = 'drives the web server and its plugin changed (' . $c . ')';
 				}
 				// Outside those it may matter: the suite runs, and the file still counts as reached by none.

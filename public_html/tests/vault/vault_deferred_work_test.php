@@ -2,8 +2,10 @@
 /** @joinery-test
  * name: vault_deferred_work
  * tier: db
+ * slow: true
  * env: dev-only
  * needs: []
+ * covers: [includes/VaultDeferredWork.php]
  */
 require_once(__DIR__ . '/../lib/harness.php');
 harness_boot();

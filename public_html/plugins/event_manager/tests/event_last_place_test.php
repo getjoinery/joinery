@@ -2,10 +2,11 @@
 /** @joinery-test
  * name: event_last_place
  * tier: db
+ * slow: true
  * env: dev-only
  * needs: []
  * timeout: 300
- * covers: [public_html/plugins/event_manager/tests/support/event_buyer.php]
+ * covers: [public_html/plugins/store/includes/LimitedSupply.php, public_html/plugins/event_manager/tests/support/event_buyer.php]
  */
 /**
  * The last place of an event is sold once.

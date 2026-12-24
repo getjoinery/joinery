@@ -2,8 +2,10 @@
 /** @joinery-test
  * name: backup_objects_run
  * tier: db
+ * slow: true
  * env: dev-only
  * needs: []
+ * covers: [includes/BackupRunner.php, includes/BackupBroker.php]
  * timeout: 300
  */
 /**

@@ -2,6 +2,7 @@
 /** @joinery-test
  * name: joinery_ai_paired_host_app
  * tier: db
+ * slow: true
  * env: dev-only
  * needs: [dev-web, installed-site]
  * timeout: 240

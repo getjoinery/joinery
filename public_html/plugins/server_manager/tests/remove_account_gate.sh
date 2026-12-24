@@ -2,6 +2,7 @@
 # @joinery-test
 # name: remove_account
 # tier: db
+# slow: true
 # env: dev-only
 # needs: []
 # timeout: 120

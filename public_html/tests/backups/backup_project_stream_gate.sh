@@ -2,6 +2,7 @@
 # @joinery-test
 # name: backup_project_stream
 # tier: db
+# slow: true
 # env: dev-only
 # timeout: 300
 # needs: []

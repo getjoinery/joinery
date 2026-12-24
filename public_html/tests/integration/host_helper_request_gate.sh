@@ -2,6 +2,7 @@
 # @joinery-test
 # name: host_helper_request
 # tier: safe
+# slow: true
 # parallel: true
 # env: any
 # needs: []

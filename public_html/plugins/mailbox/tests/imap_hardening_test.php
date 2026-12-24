@@ -2,8 +2,10 @@
 /** @joinery-test
  * name: imap_hardening
  * tier: test-db
+ * slow: true
  * env: dev-only
  * needs: [test-db]
+ * covers: [plugins/mailbox/includes/ImapSyncer.php, plugins/mailbox/includes/ImapIngestor.php, plugins/mailbox/includes/ImapClient.php, plugins/mailbox/includes/ImapFetch.php]
  * timeout: 300
  */
 /**

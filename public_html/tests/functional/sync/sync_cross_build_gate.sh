@@ -2,6 +2,7 @@
 # @joinery-test
 # name: sync_cross_build
 # tier: safe
+# slow: true
 # parallel: true
 # env: any
 # needs: [rust]

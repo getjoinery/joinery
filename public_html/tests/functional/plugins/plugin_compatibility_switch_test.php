@@ -2,6 +2,7 @@
 /** @joinery-test
  * name: plugin_compatibility_switch
  * tier: db
+ * slow: true
  * env: dev-only
  * needs: []
  * timeout: 300

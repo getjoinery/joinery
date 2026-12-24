@@ -2,6 +2,7 @@
 # @joinery-test
 # name: joinery_data_root
 # tier: safe
+# slow: true
 # parallel: true
 # env: any
 # needs: []

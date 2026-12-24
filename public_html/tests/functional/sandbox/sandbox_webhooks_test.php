@@ -292,10 +292,10 @@ try {
 	if ($why === SandboxRunner::NO_FENCE || $why === SandboxRunner::OLD_LAUNCHER) {
 		harness_skip('The fenced webhook', 'this box has no launcher 2.1 with the allowlist');
 	} else {
-		$ready = function_exists('posix_getpwnam') && posix_getpwnam(SandboxRunner::userFor($fence)) !== false;
-		sandbox_fixture_plugin($manifest, array('name' => $fence, 'files' => array('logic/inbound_logic.php' => $inbound), 'keep_folder' => !$ready));
+		$ready = sandbox_fence_ready($fence);
+		sandbox_fixture_plugin($manifest, array('name' => $fence, 'files' => array('logic/inbound_logic.php' => $inbound)));
 		if (!$ready) {
-			harness_skip('The fenced webhook', 'jpx-' . $fence . ' is not made yet; the root step makes it within a minute of this folder, and this run waits for it as it ends. Run again then.');
+			harness_skip('The fenced webhook', 'jpx-' . $fence . ' is not there, and the root step did not come to make it');
 		} else {
 			$pm->install($fence, false);
 			sandbox_approve($fence);

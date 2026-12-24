@@ -2,9 +2,10 @@
 /** @joinery-test
  * name: private_copy
  * tier: safe
+ * slow: true
  * env: dev-only
  * needs: []
- * covers: [public_html/tests/run.php, public_html/tests/lib/launch.php]
+ * covers: [public_html/tests/lib/private_copy.php, public_html/tests/run.php, public_html/tests/lib/launch.php]
  * timeout: 120
  */
 /**
@@ -259,6 +260,9 @@ list($rc, $out) = $run($ROOT, '--copy --only=tests/unit/dns_resolver_test.php');
 $copies = glob($tmp . '/copies/*/*/public_html/tests/run.php');
 check($rc === 0 && strpos($out, 'Testing a copy of the whole tree as it stands') === 0 && strpos($out, 'PASS dns_resolver') !== false && count($copies) === 1, 'one suite runs in the copy', $out);
 $records = glob($tmp . '/gate/runs/*.json');
+// What a copy of the last commit holds, without starting its runner: that one is the commit's.
+$head_tree = private_copy_tree(dirname($ROOT), array())[0];
+check($head_tree !== null && $head_tree === private_copy_code_only(dirname($ROOT), trim(private_copy_git(dirname($ROOT), array('rev-parse', 'HEAD^{tree}'))[1][0]))[0], '--copy=HEAD is the last commit, with nobody\'s edits');
 $rec = $records ? json_decode((string)file_get_contents($records[0]), true) : array();
 check(count($records) === 1 && ($rec['tree'] ?? '') !== '' && $rec['tree'] === gate_tree_id(dirname($copies[0], 3)), 'its record is in the gate everybody shares and names the tree it tested', json_encode($rec['tree'] ?? null));
 

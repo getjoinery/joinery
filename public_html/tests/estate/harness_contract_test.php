@@ -54,6 +54,7 @@
 require_once(__DIR__ . '/../lib/harness.php');
 require_once(__DIR__ . '/../lib/batches.php');
 require_once(__DIR__ . '/../lib/discovery.php');
+require_once(__DIR__ . '/../lib/coverage.php');  // and with it everyday.php
 harness_boot();
 
 /** Every *_test.php in the estate, repo-relative. */
@@ -203,6 +204,17 @@ section('Every declared test emits the result contract');
 check(empty($missing_finish),
 	'every declared PHP test calls harness_finish()',
 	implode('; ', $missing_finish));
+
+section('A slow suite says what it tests');
+$slow_silent = $slow_tier = array();
+foreach (harness_discover($public_root)['declared'] as $d) {
+	if (empty($d['meta']['slow'])) continue;
+	$rel = harness_rel($d['path'], $public_root);
+	if (!in_array($d['meta']['tier'], EVERYDAY_TIERS, true)) $slow_tier[] = $rel . ' (' . $d['meta']['tier'] . ')';
+	if (!array_filter($d['meta']['covers'], 'everyday_names_directly')) $slow_silent[] = $rel;
+}
+check(!$slow_silent, 'each names a file or a whole folder in covers:, so a change to that runs it (tests/lib/everyday.php)', implode('; ', $slow_silent));
+check(!$slow_tier, 'and is of a tier a change is tested with: no other one runs unless named', implode('; ', $slow_tier));
 
 section('Nothing that looks like a test is invisible to the runner');
 check(empty($undeclared),

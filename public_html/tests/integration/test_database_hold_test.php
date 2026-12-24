@@ -2,9 +2,10 @@
 /** @joinery-test
  * name: test_database_hold
  * tier: db
+ * slow: true
  * env: dev-only
  * needs: []
- * covers: [public_html/tests/lib/gate.php]
+ * covers: [public_html/tests/lib/gate.php, public_html/includes/TestDatabaseHelper.php]
  * timeout: 300
  */
 /**

@@ -2,11 +2,12 @@
 # @joinery-test
 # name: plugin_installer_request
 # tier: safe
+# slow: true
 # parallel: true
 # env: any
 # needs: []
 # timeout: 180
-# covers: [maintenance_scripts/install_tools/*.sh]
+# covers: [maintenance_scripts/install_tools/*.sh, maintenance_scripts/install_tools/_plugin_installers_start.sh]
 #
 # Run setup again, from the runner's side (plugin_installer_from_the_browser.md
 # D1, D2): a run_plugin_installer root request, carried out by the runner's own

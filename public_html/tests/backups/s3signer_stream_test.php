@@ -2,8 +2,10 @@
 /** @joinery-test
  * name: s3signer_stream
  * tier: safe
+ * slow: true
  * env: any
  * needs: []
+ * covers: [includes/S3Signer.php]
  */
 /**
  * S3Signer::put_stream() — an archive that never lands on disk.

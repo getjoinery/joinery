@@ -2,6 +2,7 @@
 # @joinery-test
 # name: install_security_updates
 # tier: safe
+# slow: true
 # parallel: true
 # env: any
 # needs: []

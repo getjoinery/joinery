@@ -2,9 +2,10 @@
 /** @joinery-test
  * name: gate_lock
  * tier: safe
+ * slow: true
  * env: dev-only
  * needs: []
- * covers: [public_html/tests/run.php, public_html/tests/lib/discovery.php]
+ * covers: [public_html/tests/lib/gate.php, public_html/tests/run.php, public_html/tests/lib/discovery.php]
  * timeout: 120
  */
 /**
