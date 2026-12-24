@@ -11,6 +11,7 @@
  * call or constant only the new release has would stop the upgrade.
  * tests/integration/plugin_page_addresses_test.php holds it to that.
  *
+ * @version 1.4.6 — a homepage set to a page that is not there any more is the welcome page.
  * @version 1.4.5 — what / does for a homepage setting is RouteHelper::homepageAnswer()'s to say.
  * @version 1.4.4 — the page shown at / is a valid page there, a plugin's or a theme's own (indexed, counted as a visit); robots.txt and the SSL probe are never cached.
  * @version 1.4.3 — /profile/conversations and /profile/conversation serve the older pages where the messenger is off.
@@ -215,11 +216,12 @@ return [
         // The alternate_loggedin_homepage / alternate_homepage settings can hold:
         //   - a plugin's page  -> render it here (an address one of an active
         //                         plugin's routes answers, such as /blog); while
-        //                         that plugin or the page's setting is off, the
-        //                         welcome page; a page of a plugin that moved
-        //                         out of core and is not on this site
-        //                         (PluginAddressMoves::absentPluginWord), the
-        //                         welcome page too
+        //                         that plugin or the page's setting is off, or
+        //                         when the page is not there (deleted since the
+        //                         setting was saved), the welcome page; a page
+        //                         of a plugin that moved out of core and is not
+        //                         on this site (absentPluginWord), the welcome
+        //                         page too
         //   - "/welcome"       -> the welcome page (views/index.php, or the theme's own) here
         //   - any other URL    -> 302 redirect to it (so the front controller routes it normally)
         // Factory defaults are /welcome and /profile: a visitor sees a plain
@@ -234,8 +236,14 @@ return [
                 $alternate_page = (string)$settings->get_setting('alternate_homepage');
             }
 
-            $template_file = '';
-            $base_file = '';
+            // The welcome page: the theme's own homepage, or core's.
+            $welcome = function() use ($params, $settings, $session, $template_directory) {
+                // A theme's own homepage reads this; no matched route set it for a page
+                // drawn here, and without it the homepage goes out as noindex.
+                $is_valid_page = true;
+                $template_file = $template_directory.'/views/index.php';
+                require_once(file_exists($template_file) ? $template_file : PathHelper::getIncludePath('views/index.php'));
+            };
 
             $answer = RouteHelper::homepageAnswer($alternate_page);
             if($answer['route'] !== null){
@@ -243,31 +251,21 @@ return [
                 // never saw this one. Unmarked, the homepage tells search
                 // engines not to index it and its visits are not counted.
                 $GLOBALS['is_valid_page'] = (bool)($answer['route']['valid_page'] ?? true);
-                return RouteHelper::handleDynamicRoute($answer['route'], $params, $template_directory);
+                // Whether the page is there only the page can say, by answering
+                // not found: the front door is then the welcome page, not a 404.
+                LibraryFunctions::answer_missing_page_with($welcome);
+                $drawn = RouteHelper::handleDynamicRoute($answer['route'], $params, $template_directory);
+                LibraryFunctions::answer_missing_page_with(null);
+                if($drawn){
+                    return true;
+                }
             }
             if($answer['forward'] !== null){
                 header('Location: '.$answer['forward'], true, 302);
                 return true;
             }
 
-            // Default homepage: also used as fallback when the alternate settings
-            // don't resolve to a real file (prevents silent blank 200 responses).
-            if($template_file === '' || !file_exists($template_file)){
-                $template_file = $template_directory.'/views/index.php';
-            }
-            if($base_file === '' || !file_exists($base_file)){
-                $base_file = PathHelper::getIncludePath('views/index.php');
-            }
-
-            // A theme's own homepage reads this; no matched route set it for a page
-            // drawn here, and without it the homepage goes out as noindex.
-            $is_valid_page = true;
-
-            if(file_exists($template_file)){
-                require_once($template_file);
-            } else if(file_exists($base_file)){
-                require_once($base_file);
-            }
+            $welcome();
             return true; // Handled
         },
         

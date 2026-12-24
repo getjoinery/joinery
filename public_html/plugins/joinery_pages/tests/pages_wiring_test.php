@@ -28,6 +28,7 @@
  * homepage renders run in a child process on the site's own database, only
  * where the plugin is on.
  *
+ * @version 1.2 - a homepage set to a page that is not there is the welcome page
  * @version 1.1 - the page the homepage shows has one address, '/'
  * @version 1.0
  */
@@ -235,6 +236,22 @@ if (!$site_has_pages || $site_slug === '') {
 	check($status === 200 && strpos($out, 'Welcome to') !== false, 'with pages switched off it is the welcome page', 'status ' . $status);
 	list($status, $out) = pw_child($child, array('route', '/', 'alternate_homepage=/site-directory'));
 	check(strpos($out, 'Welcome to') === false, 'a homepage set to another address is not the welcome page (B10)', 'status ' . $status);
+}
+if (!$site_has_pages) {
+	harness_skip('a homepage set to a page that is not there', 'the plugin is off on this site');
+} else {
+	$gone = '/page/pw-no-such-page-' . getmypid();
+	$on = array('page_contents_active=1', 'urls_active=0');
+	list($status, $out) = pw_child($child, array_merge(array('route', '/', 'alternate_homepage=' . $gone, 'theme_template=joinery-system'), $on));
+	check($status === 200 && strpos($out, 'Welcome to') !== false && stripos($out, 'Page not found') === false,
+		'a homepage set to a page that is not there is the welcome page', 'status ' . $status);
+	check(substr_count(strtolower($out), '<title>') === 1 && !preg_match('/<meta name="robots"[^>]*noindex/i', $out)
+		&& strpos($out, '<link rel="canonical" href="' . LibraryFunctions::get_absolute_url('/') . '"') !== false,
+		"one whole page, open to search engines, whose address is '/'");
+	list($status, $out) = pw_child($child, array_merge(array('route', '/sitemap.xml', 'alternate_homepage=' . $gone), $on));
+	check($status === 200 && strpos($out, '<loc>' . LibraryFunctions::get_absolute_url('/') . '</loc>') !== false, 'so the sitemap lists it');
+	list($status, $out) = pw_child($child, array_merge(array('route', $gone, 'alternate_homepage=' . $gone), $on));
+	check($status === 404 && strpos($out, 'Welcome to') === false, "the page's own address is a 404", 'status ' . $status);
 }
 if ($site_location === '') {
 	harness_skip('location pages without the pages setting', 'no published location, or events off, on this site');

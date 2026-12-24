@@ -25,6 +25,7 @@
  * homepage renders run in a child process on the site's own database, only
  * where the plugin is on.
  *
+ * @version 1.1 - a homepage set to a tag no post has is the welcome page
  * @version 1.0
  */
 
@@ -196,6 +197,8 @@ if (!$site_has_blog) {
 	list($status, $out) = bw_child($child, array('route', '/', 'alternate_homepage=/blog', 'blog_active=1'));
 	check($status === 200 && strpos($out, 'Welcome to') === false && stripos($out, 'Page not found') === false,
 		'a homepage set to /blog renders the blog there', 'status ' . $status);
+	list($status, $out) = bw_child($child, array('route', '/', 'alternate_homepage=/blog/tag/bw-no-such-tag', 'blog_active=1', 'theme_template=joinery-system'));
+	check($status === 200 && strpos($out, 'Welcome to') !== false, 'a homepage set to a tag no post has is the welcome page', 'status ' . $status);
 	list($status, $out) = bw_child($child, array('route', '/', 'alternate_homepage=/blog', 'blog_active=0'));
 	check($status === 200 && strpos($out, 'Welcome to') !== false, 'with the blog switched off it is the welcome page', 'status ' . $status);
 }

@@ -258,7 +258,27 @@ class LibraryFunctions {
 		}
 	}
 
+	/** What display_404_page() shows in place of the 404 page (answer_missing_page_with()). */
+	private static $missing_page_answer = null;
+
+	/**
+	 * What to show if the page this request goes on to draw is not there; null
+	 * for the 404 page. '/' uses it: the homepage may be set to a page that was
+	 * deleted since, and the site's front door is then the welcome page.
+	 */
+	static function answer_missing_page_with(?callable $draw): void {
+		self::$missing_page_answer = $draw;
+	}
+
 	static function display_404_page(): never {
+		if (self::$missing_page_answer !== null) {
+			// Used once: a page missing while this one is drawn is a 404.
+			$draw = self::$missing_page_answer;
+			self::$missing_page_answer = null;
+			$draw();
+			exit();
+		}
+
 		$settings = Globalvars::get_instance();
 
 		$theme_template = $settings->get_setting('theme_template');
