@@ -21,10 +21,12 @@
  * earlier pass of it is reused for a tree whose PHP differs.
  *
  * It runs alone: over a hundred edited files Psalm holds about 3 GB, which beside
- * other suites can use up the machine's memory.
+ * other suites can use up the machine's memory. Each Psalm run has a memory limit
+ * too (UNDEFVAR_MEMORY_LIMIT): one that goes over is killed and fails this suite.
  *
  * Run: php tests/run.php --changed (or --filter=undefined_variables)
  *
+ * @version 1.4 - each Psalm run has a memory limit, proven here with a small one
  * @version 1.3 - it runs alone, for the memory Psalm takes
  * @version 1.2 - a long list is checked in groups (UNDEFVAR_FILES_AT_ONCE), each with the planted reads in it
  * @version 1.1 - a class-folder file is checked as itself (the row for undefvar_held_twice, and the planted class below)
@@ -57,6 +59,19 @@ $web_root = $repo_root . '/public_html';
 check(undefvar_held_twice(array(realpath($web_root . '/includes/PathHelper.php'), realpath($web_root . '/serve.php')),
 		array($web_root . '/includes', $web_root . '/data')) === array(realpath($web_root . '/includes/PathHelper.php')),
 	'a checked file inside a class folder is named to be left out of it, and one outside is not');
+
+// The memory limit Psalm runs under, proven on a program that takes 200 MB when
+// allowed 64: it must be killed, never finish.
+$cap = undefvar_memory_cap('64M');
+if ($cap === '') {
+	harness_skip('a run that goes over its memory limit is killed', 'this user has no systemd user manager, so Psalm runs unlimited');
+} else {
+	$said = array();
+	exec($cap . escapeshellarg(PHP_BINARY) . ' -d memory_limit=-1 -r '
+		. escapeshellarg('$a = array(); for ($i = 0; $i < 200; $i++) { $a[] = str_repeat("x", 1048576); } echo "finished";')
+		. ' 2>/dev/null; exit $?', $said, $rc);
+	check($rc === 137 && !$said, 'a run that goes over its memory limit is killed', 'exit ' . $rc . ' ' . implode(' ', $said));
+}
 
 // Psalm's cache lives with whoever runs it: it touches its own cache files,
 // which a shared directory under the site's cache/ (the web user's) refuses.

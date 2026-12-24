@@ -30,6 +30,7 @@
  * Psalm is not part of the platform. It is found at $JOINERY_PSALM, or under
  * ~/tools/psalm (composer require --dev vimeo/psalm there).
  *
+ * @version 1.4 - a Psalm run has a memory limit (UNDEFVAR_MEMORY_LIMIT) and is killed alone when it goes over
  * @version 1.3 - a checked file inside a class folder is left out of that folder (Psalm held its class twice and,
  *   keeping the original, checked none of the copy and reported nothing); api/apiv1.php is given so api_error() is
  *   known to never return
@@ -72,6 +73,27 @@ function undefvar_cache_dir(): string {
 
 /** How many files one Psalm run is given: with some 500 its workers are killed for memory. */
 const UNDEFVAR_FILES_AT_ONCE = 90;
+
+/** The memory one Psalm run and its workers may hold together, as systemd writes it; a full group takes about 3 GB. */
+const UNDEFVAR_MEMORY_LIMIT = '5G';
+
+/**
+ * The start of a shell command that gives what follows it $limit of memory, its
+ * child processes included, and no swap. Over the limit the kernel kills that
+ * command alone (exit 137), where without one it runs the whole machine out.
+ * Empty where this user has no systemd user manager to ask (the web server's
+ * user, or cron with nobody signed in): the command then runs unlimited.
+ */
+function undefvar_memory_cap(string $limit = UNDEFVAR_MEMORY_LIMIT): string {
+	// Named, since cron and a bare environment do not carry it.
+	$runtime = '/run/user/' . (int)posix_geteuid();
+	if (!is_dir($runtime)) { return ''; }
+	// Its own reading of $name in an argument is off: the command gets what it was given.
+	$cap = 'XDG_RUNTIME_DIR=' . escapeshellarg($runtime) . ' systemd-run --user --scope --quiet --expand-environment=no'
+		. ' -p MemoryMax=' . escapeshellarg($limit) . ' -p MemorySwapMax=0 -p OOMPolicy=kill ';
+	exec($cap . 'true 2>/dev/null', $said, $rc);
+	return $rc === 0 ? $cap : '';
+}
 
 /** How large Psalm's cache may grow before a run starts it afresh. */
 const UNDEFVAR_CACHE_LIMIT_BYTES = 8 * 1024 * 1024 * 1024;
@@ -256,8 +278,9 @@ function undefvar_check(array $files, string $repo_root, string $work, string $c
 
 	$report = $work . '/report.json';
 	@unlink($report);
-	$cmd = 'nice ' . escapeshellarg($bin) . ' -c ' . escapeshellarg($work . '/psalm.xml')
-		. ' --threads=2 --no-progress --monochrome --output-format=json --report=' . escapeshellarg($report) . ' 2>&1';
+	$cap = undefvar_memory_cap();
+	$cmd = $cap . 'nice ' . escapeshellarg($bin) . ' -c ' . escapeshellarg($work . '/psalm.xml')
+		. ' --threads=2 --no-progress --monochrome --output-format=json --report=' . escapeshellarg($report) . ' 2>&1; exit $?';
 	// Psalm's cache of a class file can fall behind the file (an edit that
 	// moves a closure, seen as 'Expecting ...:closure to have storage'), and
 	// Psalm then dies on a tree it checks cleanly from nothing. So a run that
@@ -273,6 +296,11 @@ function undefvar_check(array $files, string $repo_root, string $work, string $c
 		}
 		$output = array();
 		exec($cmd, $output, $rc);
+		if ($cap !== '' && $rc === 137) {
+			// Not the cache's doing: an empty one takes more memory, not less.
+			throw new RuntimeException('Psalm was killed (exit 137), which is what going over its memory limit of '
+				. UNDEFVAR_MEMORY_LIMIT . ' does; it was given ' . count($files) . ' file(s)');
+		}
 		// Psalm exits 2 when it found issues, which at errorLevel 1 is always.
 		$issues = is_file($report) ? json_decode((string)file_get_contents($report), true) : null;
 		if (is_array($issues) && ($rc === 0 || $rc === 2)) {

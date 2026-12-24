@@ -466,7 +466,12 @@ reachable. An edited file that lives in a class folder (`includes/`, `data/`, a
 plugin's) is left out of the folders Psalm resolves classes from, so its
 copy is the one checked, and the suite plants a read in a class of
 `includes/` on every run to prove it. `api/apiv1.php` is given to Psalm so
-`api_error()` is known to never return. Psalm is a developer tool, not part of
+`api_error()` is known to never return. A Psalm run and its workers may hold
+5 GB together (`UNDEFVAR_MEMORY_LIMIT`): one that goes over is killed, and the
+suite fails saying so, where without a limit it could run the whole machine out
+of memory. The limit comes from the user's own systemd manager; a user without
+one (the web server's) runs Psalm unlimited, and the suite says it skipped that
+check. Psalm is a developer tool, not part of
 the platform: `needs: [psalm]` finds it at `$JOINERY_PSALM` or under
 `~/tools/psalm`, and a box without it skips the suite.
 

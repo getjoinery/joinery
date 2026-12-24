@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
 # Keep the dev box's disk from filling with agent scratch.
 #
-# Every Claude session gets its own scratchpad under /tmp/claude-1000/<project>/<session>/
-# and nothing ever removes it. A drive-sync session builds Rust there (a `target`
+# Every Claude session gets its own scratchpad, /tmp/claude-1000/s/<number>/, and a
+# folder for its background tasks, /tmp/claude-1000/<project>/<session>/, and
+# nothing else ever removes them. A drive-sync session builds Rust there (a `target`
 # dir is 2 GB+, and a session may keep several); the root disk is one 79 GB
 # volume, and it hit 100% on 2026-09-12 with 42 GB of scratch in it.
 #
-# /tmp is a RAM disk on this box (tmpfs, half the memory), so scratch an ended
-# session leaves behind is held in memory: on 2026-11-20 one ended session's
-# Psalm cache held 4.4 GB of it and filled swap.
+# Where /tmp is a RAM disk (tmpfs), scratch an ended session leaves behind is
+# held in memory: on 2026-11-20 one ended session's Psalm cache held 4.4 GB of it
+# and filled swap.
 #
 # What this prunes, and only this:
 #   1. Scratchpads of sessions that have ended, once nothing in them has been
@@ -19,7 +20,10 @@
 #      under the session it started in). A running session's scratchpad is
 #      never removed, however long it sits idle, and neither is a folder its
 #      transcript shows it writing background task output to (a resumed
-#      session keeps writing tasks/ under the id it first ran as).
+#      session keeps writing tasks/ under the id it first ran as). Nothing
+#      records which session a numbered folder belongs to, so one that any
+#      running session's transcript names is kept, and so is an empty one: a
+#      running session may not have used its own yet.
 #   2. Any Rust `target` dir under /tmp/claude-1000 not written to in
 #      $TARGET_DAYS days, wherever it sits — a build cache, always rebuildable.
 #   3. Stale git worktrees under /tmp/claude-1000 (registered with the repo,
@@ -42,6 +46,7 @@
 # disk in under two hours:
 #   17 * * * * /var/www/html/joinerytest/maintenance_scripts/dev_tools/prune_dev_scratch.sh --delete >> /var/www/html/joinerytest/logs/prune_dev_scratch.log 2>&1
 #
+# @version 1.3 - rule 1 covers the numbered scratchpads (s/<number>/) too
 # @version 1.2 - rule 1 removes an ended session's scratchpad after $ENDED_HOURS idle hours (/tmp is RAM),
 #               and never a running session's, one it writes task output to, or one a process is using
 # @version 1.1
@@ -103,7 +108,7 @@ if [ -d "$REPO/.git" ]; then
 	[ "$DO_DELETE" = 1 ] && git -C "$REPO" worktree prune
 fi
 
-# 1. Ended sessions' scratchpads: <project>/<session-uuid>/.
+# 1. Ended sessions' scratchpads: <project>/<session-uuid>/ and s/<number>/.
 # Running sessions: each record whose pid is alive and started when the record
 # says (procStart is /proc/PID/stat's start time; a reused pid differs).
 live=" "
@@ -124,6 +129,10 @@ d=json.load(open(sys.argv[1])); print(d.get("pid",""), d.get("sessionId",""), d.
 		live="$live$tasks_sid "
 	done < <(grep -oE "Output is being written to: $SCRATCH_ROOT/[^/]+/[0-9a-f-]{36}/tasks/" "$transcript" 2>/dev/null \
 		| sed -E 's|.*/([0-9a-f-]{36})/tasks/$|\1|' | sort -u)
+	# The numbered scratchpads it, or an agent it started, has named.
+	while read -r number; do
+		live="$live$number "
+	done < <(grep -rhoE "$SCRATCH_ROOT/s/[0-9]+" "$transcript" "${transcript%.jsonl}" 2>/dev/null | sed 's|.*/||' | sort -u)
 done
 # Folders a process is using: an open file or a working directory inside one.
 in_use=" "
@@ -136,8 +145,10 @@ for proj in "$SCRATCH_ROOT"/*/; do
 	[ -d "$proj" ] || continue
 	for sess in "$proj"*/; do
 		[ -d "$sess" ] || continue
-		case "$(basename "$sess")" in
-			[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]-*) ;;
+		case "$(basename "$proj")/$(basename "$sess")" in
+			s/*[!0-9]*) continue;;
+			s/*) [ -n "$(find "$sess" -not -type d -print -quit 2>/dev/null)" ] || continue;;
+			*/[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]-*) ;;
 			*) continue;;  # not a session dir
 		esac
 		sid="$(basename "$sess")"
