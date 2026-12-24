@@ -116,12 +116,14 @@ $page_vars = process_logic(scheduled_block_edit_logic(array_merge($_GET, $_POST,
 		echo '<div class="col-md-6">';
 		$formwriter->dropinput('start_time', 'Start Time', [
 			'options' => array_filter($time_options, function($time) use ($may_become) { return $may_become(['start' => $time]); }, ARRAY_FILTER_USE_KEY),
+			'empty_option' => $start === '' ? 'Choose a time' : false,
 			'value' => $start
 		]);
 		echo '</div>';
 		echo '<div class="col-md-6">';
 		$formwriter->dropinput('end_time', 'End Time', [
-			'options' => array_filter($time_options, function($time) use ($may_become) { return $may_become(['end' => $time]); }, ARRAY_FILTER_USE_KEY),
+			'options' => array_filter($time_options + ['23:59' => '11:59 PM'], function($time) use ($may_become) { return $may_become(['end' => $time]); }, ARRAY_FILTER_USE_KEY),
+			'empty_option' => $end === '' ? 'Choose a time' : false,
 			'value' => $end
 		]);
 		echo '</div>';

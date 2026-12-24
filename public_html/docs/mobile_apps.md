@@ -683,7 +683,10 @@ What the library provides:
   untouched. The native app bar shows the page title; system back walks webview
   history before the shell's navigation. Pull-to-refresh, file uploads (SAF
   picker), downloads (DownloadManager, carrying the bridged cookie), and
-  loading/error/offline-retry states are built in. Sign-out clears the site's
+  loading/error/offline-retry states are built in. A file a page makes itself
+  (a `blob:` link with `download`: a recovery key, contacts, an opened sealed
+  attachment) exists only in the page, so `PageFiles` reads it out of the page
+  into the phone's Downloads and says its name; pages need nothing for it. Sign-out clears the site's
   cookies and web storage (the `SessionController.onSignOut` hook).
 - **Native screens** — `LoginScreen`, the two-step native password-reset flow
   (`password_reset_1`, code entry from the emailed link, `password_reset_2` with

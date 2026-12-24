@@ -16,6 +16,8 @@
 # phase3_conversation_fixtures.php).
 #
 # Legs:
+#   0. The core library's own tests on the phone (PageFilesOnPhoneTest: a file a
+#      page made is saved to Downloads); no site needed
 #   1. Native member screens render with NO webview present (dashboard, orders,
 #      subscriptions, events, conversations, security)
 #   2. Deliberately-web surfaces load through the bridge from their native
@@ -40,6 +42,7 @@
 # NOTE: do not run the emulator while the mini's Ollama is serving a
 # generation — they starve each other (16GB box).
 #
+# Version: 1.2.0 (runs the core library's tests on the phone)
 # Version: 1.1.2 (on exit, removes the label its folder leg made)
 # Version: 1.1.1 (Change Plan opens the page the site names)
 # Version: 1.1.0 (this site, not dev.getjoinery.com; the shared emulator boot; mail through the local sink)
@@ -178,6 +181,17 @@ emulator_boot_install "$APP_APK" "$TEST_APK" || { echo "FATAL: emulator/install 
 
 echo "== push fixture creds to the device (stdin, never argv) =="
 push_device_creds || { echo "FATAL: could not stage device creds"; exit 1; }
+
+# ---- 0. the core library on the phone ----------------------------------------
+
+echo ""
+echo "== Core library on the phone (a file a page made is saved) =="
+if ssh macmini "source ~/.android-env; cd $MINI_BUILD && $GRADLE :joinery-android:connectedDebugAndroidTest --console=plain 2>&1 \
+        | grep -E 'FAILED|expected|Finished|BUILD'" | tee /dev/stderr | grep -q 'BUILD SUCCESSFUL'; then
+    record_pass "Core library on the phone"
+else
+    record_fail "Core library on the phone"
+fi
 
 # ---- 1. native member screens render (no webview) ---------------------------
 

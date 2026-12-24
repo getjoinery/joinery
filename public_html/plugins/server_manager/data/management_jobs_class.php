@@ -5,6 +5,7 @@
  * @version 1.53 - an idle claim fails only a hand-out older than IDLE_CLAIM_GRACE_SECONDS
  * @version 1.52 - update_database has a claim budget above its half-hour timeout
  * @version 1.51 - rerun() refuses a word asked at most once in a while (site_validations) inside that while
+ * @version 1.51 - a completed routine job (ROUTINE_TYPES) is deleted after server_manager_routine_job_retention_days
  * @version 1.50 - no step list is run any more (the SSH install executor is gone, specs/server_rollouts.md D9): createJob()
  *                 refuses every one, and BOOTSTRAP_JOB_TYPES is gone
  * @version 1.49 - a filter that carries a value binds it (SqlCondition); no value is joined into a condition
@@ -116,14 +117,26 @@ class ManagementJob extends SystemBase {
 	 * § Retention windows) hands the window to purgeLogExcerpts, which blanks
 	 * the excerpt and keeps the row: the job stays on the record, the redacted
 	 * lines it carried go.
+	 *
+	 * A completed routine job (ROUTINE_TYPES) is no record of anything: what it
+	 * found is on its node, and there is one per machine every few minutes. Its
+	 * row is deleted. One that failed stays.
 	 */
 	public static $retention_policy = array(
-		'label'          => 'Log excerpts',
-		'purge_method'   => 'purgeLogExcerpts',
-		'window_setting' => 'server_manager_log_excerpt_retention_days',
+		array(
+			'key'            => 'log_excerpts',
+			'label'          => 'Log excerpts',
+			'purge_method'   => 'purgeLogExcerpts',
+			'window_setting' => 'server_manager_log_excerpt_retention_days',
+		),
+		array(
+			'key'            => 'routine_jobs',
+			'label'          => 'Routine server checks',
+			'purge_method'   => 'purgeRoutineJobs',
+			'window_setting' => 'server_manager_routine_job_retention_days',
+		),
 	);
 
-	/** The job types whose result is a log excerpt and is pruned on the window above. */
 	/**
 	 * Jobs this plane runs on a short clock, whose completed rows would bury
 	 * every other job in a list (the never-do check, every five minutes). Lists
@@ -131,6 +144,7 @@ class ManagementJob extends SystemBase {
 	 */
 	const ROUTINE_TYPES = array('never_do_check');
 
+	/** The job types whose result is a log excerpt and is blanked on its window (purgeLogExcerpts). */
 	const LOG_EXCERPT_TYPES = array('site_log', 'site_log_count', 'log_table_tail', 'unit_journal', 'file_head', 'site_converger', 'largest_files');
 
 	public static $field_specifications = array(
@@ -929,7 +943,26 @@ class ManagementJob extends SystemBase {
 	 * @return bool
 	 */
 	/**
-	 * The retention rule's method: blank the result and output of every
+	 * The routine jobs' retention method: delete every completed ROUTINE_TYPES
+	 * job older than the window.
+	 *
+	 * @param int $days the resolved window
+	 * @return array ['removed' => int, 'message' => string]
+	 */
+	public static function purgeRoutineJobs($days) {
+		$types = "'" . implode("','", self::ROUTINE_TYPES) . "'";
+		$stmt = DbConnector::get_instance()->get_db_link()->prepare(
+			"DELETE FROM mjb_management_jobs
+			  WHERE mjb_job_type IN ($types)
+			    AND mjb_status = 'completed'
+			    AND COALESCE(mjb_completed_time, mjb_update_time, mjb_create_time) < now() - (INTERVAL '1 day' * :days)");
+		$stmt->execute(array(':days' => (int)$days));
+		$removed = $stmt->rowCount();
+		return array('removed' => $removed, 'message' => $removed ? $removed . ' deleted' : '');
+	}
+
+	/**
+	 * The log excerpts' retention method: blank the result and output of every
 	 * completed log-excerpt job older than the window, in place of the excerpt
 	 * writing {"pruned": true} so the job page can say what happened. The row,
 	 * its type, timing and status stay: the record that the plane read this

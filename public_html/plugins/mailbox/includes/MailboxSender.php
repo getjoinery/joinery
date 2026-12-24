@@ -53,6 +53,7 @@
  * cid-rewritten into the stored/sent HTML). The stored iem_body_plain is derived from
  * the final sanitized HTML.
  *
+ * @version 1.39 - whatBecameOf() says what happened to a draft that is no longer there, without a send
  * @version 1.38 - a send that names a draft already sent or deleted elsewhere is refused (MailboxDraftRefusal), and
  *   one draft is sent by one request at a time; a compose is marked personal, so everyone sees its To and Cc
  * @version 1.37.1 - Cc and Bcc people the message could not be sent to are named too
@@ -174,9 +175,15 @@ class MailboxDraftRefusal extends MailboxSenderException {
 	/** Another request is sending it at this moment. */
 	const SENDING = 'draft_sending';
 
+	/** What became of a draft that is not there any more. */
+	const BECAME = array(
+		self::SENT => 'This message was already sent, from another window or device.',
+		self::GONE => 'This draft was sent or deleted in another window or on another device.',
+	);
+
 	const WORDS = array(
-		self::SENT    => 'This message was already sent, from another window or device. It was not sent again.',
-		self::GONE    => 'This draft was sent or deleted in another window or on another device. Nothing was sent now.',
+		self::SENT    => self::BECAME[self::SENT] . ' It was not sent again.',
+		self::GONE    => self::BECAME[self::GONE] . ' Nothing was sent now.',
 		self::SENDING => 'This message is being sent from another window or device. Look in Sent in a minute.',
 	);
 
@@ -1423,10 +1430,9 @@ class MailboxSender {
 	}
 
 	/**
-	 * The draft a send names, or a refusal saying what became of it. A sent
-	 * draft is known by its row, which became the Sent row; by an attempt that
-	 * went out while its Sent copy could not be stored; or, for a Fortress one,
-	 * by the line its send left in the request log.
+	 * The draft a send names, or a refusal saying what became of it. One that
+	 * went out while its Sent copy could not be stored is still a draft row; its
+	 * attempt says it was sent.
 	 *
 	 * @throws MailboxDraftRefusal
 	 */
@@ -1440,6 +1446,16 @@ class MailboxSender {
 			}
 			return $draft;
 		}
+		throw new MailboxDraftRefusal($this->whatBecameOf($draft_id));
+	}
+
+	/**
+	 * What became of a draft this person does not have (any more):
+	 * MailboxDraftRefusal::SENT or ::GONE. A sent draft is known by its row,
+	 * which became the Sent row, or, for a Fortress one, by the line its send
+	 * left in the request log.
+	 */
+	public function whatBecameOf(int $draft_id): string {
 		$row = new InboundEmailMessage($draft_id, TRUE);
 		$sent = $row->key && $row->get('iem_direction') === 'outbound'
 			&& $this->viewer->canAccess(intval($row->get('iem_iea_inbound_email_alias_id')));
@@ -1447,7 +1463,7 @@ class MailboxSender {
 			$sent = (new MultiRequestLog(array('feature' => self::DRAFT_SENT_FEATURE,
 				'user_id' => $this->viewer->getUserId(), 'rql_key' => (string)$draft_id)))->count_all() > 0;
 		}
-		throw new MailboxDraftRefusal($sent ? MailboxDraftRefusal::SENT : MailboxDraftRefusal::GONE);
+		return $sent ? MailboxDraftRefusal::SENT : MailboxDraftRefusal::GONE;
 	}
 
 	/**

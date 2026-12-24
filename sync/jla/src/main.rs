@@ -41,13 +41,9 @@ fn main() {
         return;
     }
     let dir = Store::default_dir();
-    let store = match Store::open(&dir) {
-        Ok(s) => s,
-        Err(e) => {
-            eprintln!("Joinery Local AI cannot use {}: {e}", dir.display());
-            std::process::exit(1);
-        }
-    };
+    if let Err(e) = std::fs::create_dir_all(&dir) {
+        cannot_use(&dir, &e);
+    }
     let _one = match jd_platform::instance::take(&dir, Duration::from_secs(2)) {
         jd_platform::instance::Taken::Held(g) => Some(g),
         jd_platform::instance::Taken::Unguarded(_) => None,
@@ -67,6 +63,7 @@ fn main() {
     }
 
     if let Some(i) = args.iter().position(|a| a == "--unpair") {
+        let store = Store::open(&dir).unwrap_or_else(|e| cannot_use(&dir, &e));
         match args.get(i + 1).filter(|a| !a.starts_with("--")) {
             Some(site) => {
                 match jla::agent::leave_one(&store, site) {
@@ -90,10 +87,10 @@ fn main() {
     }
 
     let ollama = match std::env::var("JLA_OLLAMA_URL") {
-        Ok(url) => Ollama::external(&url, store.models_dir()),
+        Ok(url) => Ollama::external(&url, Store::models_in(&dir)),
         Err(_) => match jla::bundled_ollama() {
             Some(exe) => {
-                let ollama = Ollama::managed(exe, store.models_dir(), Some(dir.join("ollama.log")));
+                let ollama = Ollama::managed(exe, Store::models_in(&dir), Some(dir.join("ollama.log")));
                 // This is the only copy of the app, so one running now was left behind.
                 ollama.end_leftover();
                 ollama
@@ -105,13 +102,12 @@ fn main() {
         },
     };
 
-    let splash = Splash::for_this_computer(&dir, &store.models_dir());
+    let splash = Splash::for_this_computer(&dir, &Store::models_in(&dir));
     if let Some(s) = &splash {
         s.end_leftover();
     }
 
-    let agent = Agent::new(store, ollama).with_splash(splash);
-    let status = agent.status_handle();
+    let status = jla::agent::first_status();
     let (tx, rx) = mpsc::channel();
     if let Some(i) = args.iter().position(|a| a == "--pair") {
         match args.get(i + 1) {
@@ -124,7 +120,15 @@ fn main() {
             }
         }
     }
-    let worker = std::thread::spawn(move || agent.run(rx));
+    // The saved sign-ins are read on the worker's thread: macOS may ask the
+    // person first, and the menu and app.log have to say so meanwhile.
+    let worker = {
+        let (dir, status) = (dir.clone(), status.clone());
+        std::thread::spawn(move || {
+            let store = jla::agent::while_it_waits(&status, || Store::open(&dir)).unwrap_or_else(|e| cannot_use(&dir, &e));
+            Agent::new(store, ollama, status).with_splash(splash).run(rx)
+        })
+    };
 
     // Every change of state goes to app.log in the app's folder, for anyone
     // helping with a problem (and the code to approve, when pairing).
@@ -157,6 +161,11 @@ fn main() {
         #[cfg(any(target_os = "macos", target_os = "windows"))]
         menu::run(status, tx);
     }
+}
+
+fn cannot_use(dir: &std::path::Path, e: &std::io::Error) -> ! {
+    eprintln!("Joinery Local AI cannot use {}: {e}", dir.display());
+    std::process::exit(1);
 }
 
 fn run_headless(status: Arc<Mutex<Status>>, worker: std::thread::JoinHandle<()>) {

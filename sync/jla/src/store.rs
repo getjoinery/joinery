@@ -232,7 +232,12 @@ impl Store {
     }
 
     pub fn models_dir(&self) -> PathBuf {
-        self.dir.join("models")
+        Store::models_in(&self.dir)
+    }
+
+    /// Where the models are, in the app's folder `dir`.
+    pub fn models_in(dir: &Path) -> PathBuf {
+        dir.join("models")
     }
 
     pub fn sites(&self) -> Vec<SavedSite> {

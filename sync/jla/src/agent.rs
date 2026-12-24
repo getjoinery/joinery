@@ -41,7 +41,9 @@
 //!
 //! A site that refuses the credential is dropped from the list alone. A
 //! password that cannot be read (a locked keychain) is not that: the site
-//! stays listed and the slot is tried again every minute.
+//! stays listed and the slot is tried again every minute. One whose read does
+//! not come back (macOS asks on the screen whether the app may, after every
+//! update of it) is said to wait for that (`while_it_waits`).
 
 use crate::host;
 use crate::model::{self, Progress};
@@ -211,11 +213,45 @@ pub const FOLLOW_GRACE: Duration = Duration::from_secs(30);
 /// The most models one report carries; the site reads no more.
 pub const MAX_REPORTED_MODELS: usize = 64;
 
+/// How long a read of the saved sign-ins may take before the app says that it waits.
+const SAY_WAITING_AFTER: Duration = if cfg!(test) { Duration::from_millis(50) } else { Duration::from_secs(3) };
+
+/// What it waits for, as the menu and app.log say it.
+pub const WAITS_FOR_SIGN_INS: &str = if cfg!(target_os = "macos") {
+    "this Mac asks on its screen whether Joinery Local AI may use its saved sign-ins. Enter the Mac's password there and choose Always Allow"
+} else {
+    "this computer has not handed over the saved sign-ins yet"
+};
+
+/// The status before anything is known.
+pub fn first_status() -> Arc<Mutex<Status>> {
+    let state = State::Preparing { percent: 0, detail: "Starting".into() };
+    Arc::new(Mutex::new(Status { state, sites: Vec::new(), model: None, runner: None, extras: Vec::new() }))
+}
+
+/// Do `read`, which uses the credential store, and say in `status` that the
+/// app waits for a person when it takes long. Once this returns, nothing here
+/// writes to `status` any more.
+pub fn while_it_waits<T>(status: &Arc<Mutex<Status>>, read: impl FnOnce() -> T) -> T {
+    let (done, over) = std::sync::mpsc::channel::<()>();
+    let shown = status.clone();
+    let watch = std::thread::spawn(move || {
+        if over.recv_timeout(SAY_WAITING_AFTER) == Err(RecvTimeoutError::Timeout) {
+            shown.lock().unwrap().state = State::Problem(WAITS_FOR_SIGN_INS.into());
+        }
+    });
+    let out = read();
+    drop(done);
+    let _ = watch.join();
+    out
+}
+
 impl Agent {
-    pub fn new(store: Store, ollama: Ollama) -> Agent {
+    /// An agent that shows what it does in `status`.
+    pub fn new(store: Store, ollama: Ollama, status: Arc<Mutex<Status>>) -> Agent {
         let followed = store.followed();
         let mut agent = Agent {
-            status: Arc::new(Mutex::new(Status { state: State::NotPaired, sites: Vec::new(), model: None, runner: None, extras: Vec::new() })),
+            status,
             store,
             ollama: Arc::new(ollama),
             splash: None,
@@ -254,7 +290,7 @@ impl Agent {
     /// Read the list and the passwords. A site whose password is not there is
     /// dropped; one whose password cannot be read is kept and says so.
     fn load_sites(&mut self) {
-        let passwords = self.store.passwords();
+        let passwords = while_it_waits(&self.status, || self.store.passwords());
         let mut kept: Vec<Paired> = Vec::new();
         for saved in self.store.sites() {
             let old = self.sites.iter().position(|p| p.saved.id == saved.id).map(|i| self.sites.remove(i));
@@ -290,10 +326,6 @@ impl Agent {
             }
         }
         self.sites = kept;
-    }
-
-    pub fn status_handle(&self) -> Arc<Mutex<Status>> {
-        self.status.clone()
     }
 
     fn site_statuses(&self) -> Vec<SiteStatus> {
@@ -385,7 +417,7 @@ impl Agent {
         self.step_pairing();
         if self.sites.iter().any(|p| p.standing == Standing::Unreadable) && self.slot_tried.elapsed() >= RETRY_SLOT_AFTER {
             self.slot_tried = Instant::now();
-            self.store.reopen_slot();
+            while_it_waits(&self.status, || self.store.reopen_slot());
             self.load_sites();
         }
         if self.sites.is_empty() {
@@ -1305,7 +1337,7 @@ mod tests {
             store.set_password(&saved.id, Some("secret")).unwrap();
             ids.push(saved.id);
         }
-        let agent = Agent::new(store, Ollama::external(&ollama.base, dir.join("models")));
+        let agent = Agent::new(store, Ollama::external(&ollama.base, dir.join("models")), first_status());
         *agent.prep.lock().unwrap() = Prep::Done(OWN.into());
         (agent, ids)
     }
@@ -1582,6 +1614,49 @@ mod tests {
     }
 
     #[test]
+    fn a_read_that_waits_for_a_person_is_said_and_then_taken_back() {
+        /// A credential store that answers once somebody lets it.
+        struct Asking(FakeSlot, Mutex<Receiver<()>>);
+        impl store::Slot for Asking {
+            fn get(&self) -> Result<Option<String>, String> {
+                let _ = self.1.lock().unwrap().recv();
+                self.0.get()
+            }
+            fn set(&self, value: &str) -> Result<(), String> {
+                self.0.set(value)
+            }
+            fn delete(&self) -> Result<(), String> {
+                self.0.delete()
+            }
+        }
+        let ollama = pretend_ollama(Duration::ZERO);
+        let a = pretend_site(Some(OWN), vec![]);
+        let dir = temp_dir("asking");
+        let slot = FakeSlot::default();
+        let store = Store::open_with(&dir, Box::new(slot.clone())).unwrap();
+        let saved = store.add_site(&a.base, None).unwrap();
+        store.set_password(&saved.id, Some("secret")).unwrap();
+
+        let (allow, answer) = std::sync::mpsc::channel();
+        let store = Store::open_with(&dir, Box::new(Asking(slot, Mutex::new(answer)))).unwrap();
+        let status = first_status();
+        assert_eq!(status.lock().unwrap().state, State::Preparing { percent: 0, detail: "Starting".into() });
+        let (shown, model_dir, base) = (status.clone(), dir.join("models"), ollama.base.clone());
+        let starting = std::thread::spawn(move || Agent::new(store, Ollama::external(&base, model_dir), shown));
+        let until = Instant::now() + Duration::from_secs(5);
+        while !matches!(status.lock().unwrap().state, State::Problem(_)) && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(status.lock().unwrap().state, State::Problem(WAITS_FOR_SIGN_INS.into()), "said while the question is open");
+        drop(allow);
+        let agent = starting.join().unwrap();
+        assert!(matches!(status.lock().unwrap().state, State::Preparing { .. }), "and no longer once it is answered");
+        assert!(agent.sites[0].client.has_secret());
+        assert_eq!(while_it_waits(&status, || 7), 7);
+        assert!(matches!(status.lock().unwrap().state, State::Preparing { .. }), "a quick read says nothing");
+    }
+
+    #[test]
     fn a_sign_in_that_cannot_be_read_keeps_the_site_and_one_that_is_gone_drops_it() {
         let ollama = pretend_ollama(Duration::ZERO);
         let a = pretend_site(Some(OWN), vec![]);
@@ -1592,7 +1667,7 @@ mod tests {
         store.set_password(&saved.id, Some("secret")).unwrap();
         *slot.locked.lock().unwrap() = true;
 
-        let mut agent = Agent::new(Store::open_with(&dir, Box::new(slot.clone())).unwrap(), Ollama::external(&ollama.base, dir.join("models")));
+        let mut agent = Agent::new(Store::open_with(&dir, Box::new(slot.clone())).unwrap(), Ollama::external(&ollama.base, dir.join("models")), first_status());
         agent.step();
         assert_eq!(agent.sites.len(), 1, "locked is not left");
         assert_eq!(agent.sites[0].standing, Standing::Unreadable);

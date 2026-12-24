@@ -336,12 +336,30 @@ public final class DraftSession {
             guard let url = p.url else {
                 throw FortressError.message("\"\(p.filename)\" is saved on this draft but cannot be fetched here. Send it from a computer.")
             }
-            let stored = try await fs.client.fetchBytes(url)
+            let stored: Data
+            do {
+                stored = try await fs.client.fetchBytes(url)
+            } catch {
+                throw await goneDraft(draftID) ?? error
+            }
             let data = try VaultCrypto.openEdgeBytes(String(decoding: stored, as: UTF8.self), key: dek,
                                                      ad: "\(adPrefix)\(draftID):att:\(p.mimePart)")
             out.append(MailOutgoingAttachment(filename: p.filename, mimeType: p.contentType, data: data))
         }
         return out
+    }
+
+    /// A draft sent or deleted elsewhere took its files with it, so fetching
+    /// them fails before the server can refuse the send. The server's word that
+    /// the draft is gone, as an error `DraftGone` reads; nil while it is there,
+    /// or nobody can say.
+    func goneDraft(_ id: Int) async -> Error? {
+        do {
+            _ = try await api.action("mailbox/draft_get", [(key: "draft_id", value: .number(Double(id)))])
+        } catch {
+            if DraftGone(error) != nil { return error }
+        }
+        return nil
     }
 
     public func delete() async {

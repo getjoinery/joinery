@@ -9,10 +9,15 @@
  * one-tap unlock affordance, same as reading sealed mail). Scope is enforced in
  * MailboxDrafts — a draft outside the viewer's grants returns an empty result.
  *
+ * A draft that is not there any more is an error with data.reason `draft_sent` or
+ * `draft_gone`, as mailbox/send refuses it. A client whose fetch of a draft's saved
+ * files fails asks here whether the draft went with them.
+ *
  * An end-to-end (Fortress) draft comes back sealed, for the browser to open:
  * {draft_id, alias_id, fortress: true, sealed_ad_prefix, thread_key, sealed: {key, sealed_dek, sealed_ad_prefix, iem_*}
  * or null before its first sealed save, parts: [{id, mime_part, size_bytes, inline}]}.
  *
+ * @version 1.2 - a draft that is not there any more says what became of it, with a reason code
  * @version 1.1 - the Fortress draft's sealed shape
  * @version 1.0.1
  */
@@ -21,6 +26,7 @@ function draft_get_logic(array $input): LogicResult {
 	require_once(PathHelper::getIncludePath('includes/LogicResult.php'));
 	require_once(PathHelper::getIncludePath('plugins/mailbox/includes/MailboxViewer.php'));
 	require_once(PathHelper::getIncludePath('plugins/mailbox/includes/MailboxDrafts.php'));
+	require_once(PathHelper::getIncludePath('plugins/mailbox/includes/MailboxSender.php'));
 
 	$session = SessionControl::get_instance();
 	if (!$session->get_user_id()) {
@@ -43,7 +49,8 @@ function draft_get_logic(array $input): LogicResult {
 	}
 
 	if (empty($data)) {
-		return LogicResult::error('That draft no longer exists.');
+		$reason = (new MailboxSender($viewer))->whatBecameOf($draft_id);
+		return LogicResult::error(MailboxDraftRefusal::BECAME[$reason], array('reason' => $reason));
 	}
 	if (!empty($data['locked'])) {
 		return LogicResult::render(array('locked' => true));

@@ -1559,13 +1559,20 @@ printf '<?php\n' > "$R$S/config/Globalvars_site.php"; echo key > "$R$S/config/ba
 : > "$LOG"; JOINERY_TEST_ROOT_VIEW="$T/hidden" run tick >/dev/null 2>&1
 chk "while it encrypts, config/ stays where it is" "$(cat "$B" 2>/dev/null | grep -c " $S/config$")|$(cat "$R$S/config/backup_site_key")" "0|key"
 sed -i 's/^reencrypt=.*/reencrypt=/' "$C"
+# The service the run is part of: this gate's own may be cron's.
+stub ps 'cat "$GATE_T/own_unit"'
+echo cron.service > "$T/own_unit"
+out="$(JOINERY_TEST_ROOT_VIEW="$T/hidden" run tick 2>&1)"
+chk "a run that is part of a service PHP's folders need stopped (cron) leaves both alone, says so, and stops nothing" \
+    "$(grep -c 'this run is part of cron.service' <<< "$out")|$(grep -c ' /var/lib/php/' "$B")|$(cat "$R/var/lib/php/sessions/sess_1")|$(stat -c %a "$R/var/lib/php/sessions")|$(grep -c '^systemctl stop .*cron.service' "$LOG")" "2|0|s|1733|0"
+echo joinery-host-converger.service > "$T/own_unit"
 out="$(JOINERY_TEST_ROOT_VIEW="$T/hidden" run tick 2>&1)"
 chk "once it is done, the tick moves it onto the data root, recorded as a bind" \
     "$(grep -c "^sites/encsite/config $S/config$" "$B")|$(cat "$R/srv/joinery/sites/encsite/config/backup_site_key")|$(cat "$R/srv/joinery/sites/encsite/config/backup-ledger/a")" "1|key|l"
 chk "seen at its path through the mount" "$(cat "$R$S/config/Globalvars_site.php")" "<?php"
 m="$(stat -c %a "$T/hidden$S/config")"; chmod 700 "$T/hidden$S/config"
 chk "the root disk's copy deleted, and the folder left a locked mountpoint" "$m|$(ls -A "$T/hidden$S/config" | wc -l)" "0|0"
-chk "the freed blocks handed back to the provider" "$(grep -c '^fstrim' "$LOG")" "1"
+chk "the freed blocks handed back to the provider, by each of the two runs that moved something" "$(grep -c '^fstrim' "$LOG")" "2"
 echo "--- the rest of the root disk (D10) ---"
 # Read, not run: the swap rule acts only on a real machine (no fixture root).
 chk "a plain swap device is let go, an encrypted one and compressed memory (zram) never (B32)" \

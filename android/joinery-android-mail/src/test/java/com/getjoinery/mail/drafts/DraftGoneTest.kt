@@ -37,7 +37,8 @@ class DraftGoneTest {
         val req = chain.request()
         val path = req.url.encodedPath
         val text = Buffer().also { req.body?.writeTo(it) }.readUtf8()
-        val refused = path.endsWith("/mailbox/send") && reason.isNotEmpty()
+        val refused = (path.endsWith("/mailbox/send") || path.endsWith("/mailbox/draft_get")) && reason.isNotEmpty()
+        val lost = path.startsWith("/file/")
         val body = when {
             path.endsWith("/vault_client_probe") ->
                 """{"success":true,"data":{"set_up":true,"public_key":"${vault.publicKeyB64}","key_generation":1}}"""
@@ -46,7 +47,7 @@ class DraftGoneTest {
             else -> """{"success":true,"data":{"draft_id":$nextDraft,"sealed_ad_prefix":"mail:","attachments":[],"parts":[]}}"""
         }
         if (!path.endsWith("/vault_client_probe")) posted.add(text)
-        Response.Builder().request(req).protocol(Protocol.HTTP_1_1).code(if (refused) 422 else 200).message("")
+        Response.Builder().request(req).protocol(Protocol.HTTP_1_1).code(if (refused) 422 else if (lost) 404 else 200).message("")
             .body(body.toByteArray().toResponseBody(null)).build()
     }).build()
 
@@ -92,6 +93,30 @@ class DraftGoneTest {
             gone.notice(emptyList()))
         assertEquals("The server's words. What you typed is still here: press Send again to send it as a new message. " +
             "First attach again: a.pdf, b.png.", gone.notice(listOf("a.pdf", "b.png")))
+    }
+
+    @Test
+    fun aFortressDraftWhoseFilesWentWithItIsGoneToo() = runBlocking {
+        val s = MailDrafts.Session(fortress = true).apply {
+            draftId = 7
+            adPrefix = "mail:"
+            dek = ByteArray(32)
+            parts.add(SavedPart(1, "draft:1", "a.pdf", "application/pdf", "", false, 3, "https://dev.example.test/file/1"))
+        }
+        suspend fun failure(): Exception = try {
+            MailDrafts(client, null).openedParts(s, setOf("draft:1"))
+            throw AssertionError("the file was fetched")
+        } catch (e: JoineryApiError) {
+            e
+        }
+        for (code in listOf("draft_sent", "draft_gone")) {
+            reason = code
+            assertEquals(code, "The server's words.", DraftGone.from(failure())?.text)
+        }
+        reason = ""
+        val still = failure()
+        assertNull("a draft that is still there is not gone", DraftGone.from(still))
+        assertEquals("This file could not be fetched.", (still as JoineryApiError).displayMessage)
     }
 
     @Test

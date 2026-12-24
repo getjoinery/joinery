@@ -1199,9 +1199,11 @@ chk "PHP and the agent keep the Restart they have" "$(for u in php8.5-fpm joiner
 chk "Apache, whose own unit says it, gets no file" "$([ -e "$OU/apache2.service.d/joinery-oom.conf" ] && echo written || echo none)" "none"
 if command -v systemd-analyze >/dev/null 2>&1; then
     mkdir -p "$T/oomv/x.service.d"; printf '[Service]\nType=forking\nExecStart=/bin/true\n' > "$T/oomv/x.service"; oomf postgresql@ > "$T/oomv/x.service.d/joinery-oom.conf"
-    chk "systemd reads every line of it" "$(SYSTEMD_UNIT_PATH="$T/oomv:" systemd-analyze --user verify "$T/oomv/x.service" 2>&1 | grep -c 'joinery-oom.conf')" "0"
+    # A run started by cron has no runtime folder, and without one systemd-analyze reads no file at all.
+    mkdir -p "$T/oomv-run"
+    chk "systemd reads every line of it" "$(XDG_RUNTIME_DIR="$T/oomv-run" SYSTEMD_UNIT_PATH="$T/oomv:" systemd-analyze --user verify "$T/oomv/x.service" 2>&1 | grep -c 'joinery-oom.conf')" "0"
     echo 'NoSuchSetting=1' >> "$T/oomv/x.service.d/joinery-oom.conf"
-    chk "and would name one it does not know" "$(SYSTEMD_UNIT_PATH="$T/oomv:" systemd-analyze --user verify "$T/oomv/x.service" 2>&1 | grep -c 'joinery-oom.conf')" "1"
+    chk "and would name one it does not know" "$(XDG_RUNTIME_DIR="$T/oomv-run" SYSTEMD_UNIT_PATH="$T/oomv:" systemd-analyze --user verify "$T/oomv/x.service" 2>&1 | grep -c 'joinery-oom.conf')" "1"
 fi
 before="$(tree_sum "$OM")"
 out="$(JOINERY_HOUSEKEEPING_ROOT="$OM" bash "$SCRIPT" x "$T/oom-site" 2>&1)"

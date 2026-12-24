@@ -273,6 +273,21 @@
       }
     },
     {
+      "name": "server_manager_routine_job_retention_days",
+      "default": "7",
+      "group": "monitoring",
+      "label": "Days to keep routine server checks",
+      "helptext": "Every machine is checked every five minutes for things that should never be on it. What a check finds is kept with the machine; the finished check itself is deleted from the job list after this many days. A check that failed is kept. 0 keeps every check.",
+      "type": "number",
+      "validation": {
+        "number": true,
+        "min": 0,
+        "messages": {
+          "min": "Must be 0 or more."
+        }
+      }
+    },
+    {
       "name": "server_manager_cert_expiry_warn_days",
       "default": "21",
       "group": "monitoring",

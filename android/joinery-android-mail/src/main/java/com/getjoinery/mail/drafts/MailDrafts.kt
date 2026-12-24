@@ -370,12 +370,29 @@ class MailDrafts(
         for (p in s.parts) {
             if (p.mimePart !in keep) continue
             val url = p.url ?: throw DraftException("An attachment of this draft could not be fetched.")
-            val stored = client.fetchBytes(url)
+            val stored = try {
+                client.fetchBytes(url)
+            } catch (e: Exception) {
+                throw s.draftId?.let { goneDraft(it) } ?: e
+            }
             val bytes = FortressOpener.openStoredPart(stored, dek, "$prefix${s.draftId}:att:${p.mimePart}")
             out.add(MailOutgoingAttachment(filename = p.filename, mimeType = p.contentType, data = bytes))
         }
         return out
     }
+
+    /** A draft sent or deleted elsewhere took its files with it, so fetching
+     *  them fails before the server can refuse the send. The server's word that
+     *  the draft is gone, as an error [DraftGone] reads; null while it is there,
+     *  or nobody can say. */
+    internal suspend fun goneDraft(draftId: Int): Exception? =
+        try {
+            client.submitAction("mailbox/draft_get", JsonValue.obj("draft_id" to JsonValue.Num(draftId.toDouble())))
+            null
+        } catch (e: Exception) {
+            if (e is kotlin.coroutines.cancellation.CancellationException) throw e
+            e.takeIf { DraftGone.from(it) != null }
+        }
 
     // MARK: Delete
 

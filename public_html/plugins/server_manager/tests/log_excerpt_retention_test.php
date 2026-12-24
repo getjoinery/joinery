@@ -59,7 +59,8 @@ function ler_result($job) {
 // ---------------------------------------------------------------------------
 section('A. The rule is declared in the standard shape and its window is a declared setting');
 
-$policy = ManagementJob::$retention_policy;
+$policies = array_column(ManagementJob::$retention_policy, null, 'key');
+$policy = $policies['log_excerpts'] ?? array();
 check(($policy['purge_method'] ?? null) === 'purgeLogExcerpts', 'ManagementJob declares the method form with purgeLogExcerpts');
 check(($policy['window_setting'] ?? null) === 'server_manager_log_excerpt_retention_days', 'the window is server_manager_log_excerpt_retention_days');
 $plugin = json_decode(file_get_contents(PathHelper::getIncludePath('plugins/server_manager/plugin.json')), true);
@@ -107,5 +108,28 @@ check(isset($r['failed_units']), 'a host_report result is not the sweep\'s busin
 $again = ManagementJob::purgeLogExcerpts(30);
 list($j, $r) = ler_result($old_log);
 check($r === array('pruned' => true), 'a second run leaves the pruned marker as it was');
+
+// ---------------------------------------------------------------------------
+section('D. A completed routine job is deleted past its own window, a failed one is not');
+
+$policy = $policies['routine_jobs'] ?? array();
+check(($policy['purge_method'] ?? null) === 'purgeRoutineJobs' && ($policy['window_setting'] ?? null) === 'server_manager_routine_job_retention_days',
+	'ManagementJob declares a second rule, with a window of its own', json_encode($policy));
+$declared = null;
+foreach ($plugin['settings'] as $s) { if ($s['name'] === 'server_manager_routine_job_retention_days') { $declared = $s; } }
+check(($declared['default'] ?? null) === '7', 'the window is declared in plugin.json and is 7 days');
+
+$counts        = array('alarm' => 0, 'review' => 0);
+$old_routine   = ler_job($node, 'never_do_check', 'completed', 4000, $counts);
+$new_routine   = ler_job($node, 'never_do_check', 'completed', 3989, $counts);
+$bad_routine   = ler_job($node, 'never_do_check', 'failed',    4000, array('refused' => 'no'));
+$other_job     = ler_job($node, 'host_report',    'completed', 4000, array('failed_units' => array()));
+$out = ManagementJob::purgeRoutineJobs(3995);
+$there = function ($job) { return ManagementJob::GetByColumn('mjb_management_job_id', $job->key) !== null; };
+check($out['removed'] === 1 && $out['message'] === '1 deleted', 'the sweep says how many it deleted', json_encode($out));
+check(!$there($old_routine), 'an old completed never_do_check is gone');
+check($there($new_routine), 'one inside the window stays');
+check($there($bad_routine), 'an old one that failed stays');
+check($there($other_job), 'and so does an old job of any other type');
 
 harness_finish();

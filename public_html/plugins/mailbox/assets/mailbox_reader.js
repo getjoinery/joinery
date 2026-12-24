@@ -1,5 +1,6 @@
 /*
  * Mailbox Reader — vanilla-JS Gmail-style inbox over the scoped AJAX endpoints.
+ * @version 3.32 - an end-to-end draft sent or deleted elsewhere says so too, where its saved files went with it
  * @version 3.31 - the line that says a message goes directly is shown for a message to one person only, and never left over
  *   from the compose before
  * @version 3.30 - a send whose draft was sent or deleted elsewhere says so and keeps what was typed; sent again, it goes
@@ -5961,7 +5962,12 @@
 		m.parts.forEach(function (p) { if (!p.image) body.append('attachments[]', p.file, p.file.name); });
 		// Saved on the draft: opened here and posted with the rest.
 		if (m.draft.dek) {
-			var saved = await MailboxFortress.draftFiles(m.draft, m.chips);
+			var saved;
+			try {
+				saved = await MailboxFortress.draftFiles(m.draft, m.chips);
+			} catch (e) {
+				throw (await goneDraft(m.draft.id)) || e;
+			}
 			saved.forEach(function (f) { body.append('attachments[]', f, f.name); });
 		}
 		// Every inline image still in the body, saved or not.
@@ -5971,6 +5977,23 @@
 			body.append('attachments[]', im.file, im.file.name);
 		});
 		return manifest;
+	}
+
+	// A draft sent or deleted elsewhere took its files with it, so opening them
+	// fails before the server can refuse the send. The server's word that the
+	// draft is gone, as an error; null while it is there, or nobody can say.
+	async function goneDraft(id) {
+		try {
+			await joineryApi.post(CFG.draftGetUrl, { draft_id: id });
+		} catch (e) {
+			if (saysDraftGone(e)) return e;
+		}
+		return null;
+	}
+
+	function saysDraftGone(err) {
+		var reason = err && err.data && err.data.reason;
+		return reason === 'draft_sent' || reason === 'draft_gone';
 	}
 
 	function aliasIsFortress(aliasId) {
@@ -6289,7 +6312,7 @@
 			try {
 				body = await sendBody(open() ? takeMessage() : send.message);
 			} catch (err) {
-				throw new Error((err && err.message) || 'The message could not be prepared for sending.');
+				throw saysDraftGone(err) ? err : new Error((err && err.message) || 'The message could not be prepared for sending.');
 			}
 			if (send.stopped) return;
 
@@ -6370,8 +6393,7 @@
 	function sendFailed(send, text, err) {
 		send.posted = false;
 		send.error = text;
-		var reason = err && err.data && err.data.reason;
-		send.draftGone = reason === 'draft_sent' || reason === 'draft_gone';
+		send.draftGone = saysDraftGone(err);
 		if (composeSend !== send) return;
 		composeSend = null;
 		showSendButton();

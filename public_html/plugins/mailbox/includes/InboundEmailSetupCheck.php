@@ -33,6 +33,7 @@
  * not in front, and the checklist walks the mail back here. Topology is
  * deployment-level; security level is per-domain.
  *
+ * @version 2.00 - SMTP2GO is among the providers an SPF record of a protected domain may not name
  * @version 1.99 - the sealed-at-rest row passes with the messages their owner keeps at an older level, and says how many; one
  *                that stayed at Private after a failed move is named as sealed there, not as unencrypted
  * @version 1.98 - the parent's DMARC record is DnsAuthChecker::parentDmarc()'s, found under .me.uk and its like too (B605)
@@ -4720,7 +4721,7 @@ class InboundEmailSetupCheck {
 						'value' => '(delete this record)')));
 		}
 		$provider_hosts = array('mailgun.org', 'sendgrid.net', 'amazonses.com', 'spf.protection.outlook.com',
-			'_spf.google.com', 'sparkpostmail.com', 'mailchimp.com', 'servers.mcsv.net', 'sendinblue.com', 'postmarkapp.com');
+			'_spf.google.com', 'sparkpostmail.com', 'mailchimp.com', 'servers.mcsv.net', 'sendinblue.com', 'postmarkapp.com', 'smtp2go.com');
 		$found = '';
 		if ($spf !== '') {
 			foreach (preg_split('/\s+/', trim($spf)) as $term) {

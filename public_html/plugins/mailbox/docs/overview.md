@@ -4785,7 +4785,9 @@ without the row it would leave out the attachments saved with it: HTTP 422 with
 `data.reason` `draft_sent` (it already went), `draft_gone` (sent or deleted elsewhere, or
 not this person's) or `draft_sending` (another request is sending it). What was typed
 stays in the compose window, which names the files to attach again and, once the writer
-confirms, sends the rest as a new message by leaving `draft_id` out.
+confirms, sends the rest as a new message by leaving `draft_id` out. `draft_get` answers
+`draft_sent` and `draft_gone` the same way: a Fortress compose, which opens the draft's
+saved files itself before it sends, asks there when they cannot be fetched.
 
 Attachments persist onto the draft on save; the save response returns the authoritative
 attachment list so the client never re-uploads bytes it already sent, and a saved chip's

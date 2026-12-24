@@ -679,6 +679,15 @@ list($id_gone, $reason, $error) = $press($gone_did);
 check($id_gone === 0 && $reason === 'draft_gone' && count($went) === 1 && strpos($error, 'Nothing was sent') !== false,
 	'a deleted draft is refused, saying so', json_encode(array($id_gone, $reason, $error)));
 
+// Opening one says the same, in words that name no send.
+require_once(PathHelper::getIncludePath('plugins/mailbox/logic/draft_get_logic.php'));
+$open = draft_get_logic(array('draft_id' => $gone_did));
+check(($open->data['reason'] ?? '') === 'draft_gone' && strpos((string)$open->error, 'sent or deleted') !== false && strpos((string)$open->error, 'Nothing was sent') === false,
+	'opening a deleted draft gives the same reason', json_encode(array($open->error, $open->data)));
+$open = draft_get_logic(array('draft_id' => $sent_did));
+check(($open->data['reason'] ?? '') === 'draft_sent' && strpos((string)$open->error, 'already sent') !== false,
+	'and opening a sent one says it was sent', json_encode(array($open->error, $open->data)));
+
 // A sent Fortress draft leaves no row: its send notes the id.
 $log_before = intval($db->query('SELECT COALESCE(MAX(rql_request_log_id), 0) FROM rql_request_logs')->fetchColumn());
 RequestLogger::log('mailbox_draft_sent', 'send', true, array('user_id' => $std_uid, 'key' => (string)$gone_did));
@@ -700,6 +709,8 @@ $std_drafts->deleteDraft($unkept_did);
 SessionControl::get_instance()->set_api_user($co_uid, null);
 list(, $reason) = $press($authz_did);
 check($reason === 'draft_gone' && count($went) === 1, 'another person\'s draft is refused as not there', $reason);
+$open = draft_get_logic(array('draft_id' => $authz_did));
+check(($open->data['reason'] ?? '') === 'draft_gone', 'and opening it says no more than that', json_encode(array($open->error, $open->data)));
 SessionControl::get_instance()->set_api_user($std_uid, null);
 
 list($fresh, $reason, $error) = $press(0);

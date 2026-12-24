@@ -452,6 +452,8 @@ What a log job returns is recorded as the job's result by `JobResultProcessor` (
 
 An excerpt does not live on the plane for good. `ManagementJob` declares a retention rule in the method form: after `server_manager_log_excerpt_retention_days` (30 by default; 0 keeps everything) the standard sweep blanks the result and transcript of a completed log job and writes `{"pruned": true}` in its place, so the job row stays as the record that the plane read that node's logs on that day.
 
+A second rule deletes the completed routine jobs (`ManagementJob::ROUTINE_TYPES`: the `never_do_check` every machine gets every five minutes) after `server_manager_routine_job_retention_days` (7 by default; 0 keeps everything). What such a check found is on its node, so the row records nothing. One that failed is kept.
+
 ### Reading refusals
 
 A refused job is a terminal failure like any other, and reads as one everywhere a job status is shown — the message says `Refused by the node:` and then the node's own reason. The outcome the node actually reported is also recorded on its own (`mjb_agent_outcome`: `completed`, `failed` or `refused`), so a refusal can be **counted** rather than found by matching the text of an error message. `ManagementJob::refusalCountForNode()` is that count, windowed.

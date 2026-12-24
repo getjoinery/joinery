@@ -109,6 +109,10 @@ function scheduled_block_edit_logic(array $input): LogicResult{
 			elseif(DeviceLock::minuteOfDay($start_time) === null || DeviceLock::minuteOfDay($end_time) === null){
 				$refused = 'Choose a start time and an end time. Nothing was saved.';
 			}
+			elseif(DeviceLock::minuteOfDay($start_time) === DeviceLock::minuteOfDay($end_time)){
+				// Here and on the DNS servers such a schedule runs for no time at all.
+				$refused = 'A schedule that starts and ends at the same time never runs. For a whole day, choose 12:00 AM to 11:59 PM. Nothing was saved.';
+			}
 		}
 
 		// The page draws controls only for the categories this member's plan has, and

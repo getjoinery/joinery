@@ -15,6 +15,7 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.ActivityResultLauncher
@@ -70,7 +71,8 @@ class WebPageState {
  *   handler.
  * - System back walks webview history first (this screen's [BackHandler]), then
  *   the shell's navigation. Pull-to-refresh, file uploads (SAF picker),
- *   downloads (DownloadManager), and loading/error/offline-retry states.
+ *   downloads (DownloadManager, and [PageFiles] for a file the page made), and
+ *   loading/error/offline-retry states.
  *
  * The caller owns the app bar and reads the page title / back affordance from
  * [state].
@@ -185,6 +187,8 @@ private class WebController(
     private var bridging = false
 
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
+
+    private val pageFiles = PageFiles(context, scope)
 
     fun attach(webView: WebView, swipe: SwipeRefreshLayout) {
         this.webView = webView
@@ -324,9 +328,12 @@ private class WebController(
         override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
             state.isLoading = true
             state.failureMessage = null
+            view?.let { pageFiles.watch(it) }
         }
 
         override fun onPageFinished(view: WebView?, url: String?) {
+            // Again: the one at the start may still have run in the page before.
+            view?.let { pageFiles.watch(it) }
             if (bridging) {
                 bridging = false
                 web.markBridged()
@@ -410,9 +417,12 @@ private class WebController(
     /** Content the webview can't render (PDFs, attachments) hands off to
      *  DownloadManager, carrying the bridged session cookie so authenticated
      *  files download. Lands in the app's external Downloads dir (no runtime
-     *  permission on any supported API) with a completion notification. */
+     *  permission on any supported API) with a completion notification. A file
+     *  the page made itself has no address to fetch: [PageFiles] saves it. */
     fun downloadListener() = android.webkit.DownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
-        runCatching {
+        if (PageFiles.handles(url)) {
+            webView?.let { pageFiles.save(it, url) }
+        } else runCatching {
             val request = DownloadManager.Request(Uri.parse(url))
             CookieManager.getInstance().getCookie(url)?.let { request.addRequestHeader("Cookie", it) }
             request.addRequestHeader("User-Agent", userAgent)
@@ -422,6 +432,6 @@ private class WebController(
             request.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
             request.setDestinationInExternalFilesDir(context, Environment.DIRECTORY_DOWNLOADS, name)
             (context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager).enqueue(request)
-        }
+        }.onFailure { Toast.makeText(context, PageFiles.NOT_SAVED, Toast.LENGTH_LONG).show() }
     }
 }

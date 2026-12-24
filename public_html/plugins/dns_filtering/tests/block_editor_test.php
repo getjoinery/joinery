@@ -354,6 +354,12 @@ foreach (array('days_blocked' => 'Choose at least one day', 'start_time' => 'Cho
 	check($result instanceof LogicResult && strpos((string)$result->error, $words) === 0 && $result->data === array() && be_everything($device_id) === $before,
 		"without $missing the save is refused through the API, and nothing is stored", $result instanceof LogicResult ? (string)$result->error : $result);
 }
+$result = be_post('scheduled_block_edit_logic', array('start_time' => '00:00', 'end_time' => '00:00') + $schedule + array('rule_porn' => '0'));
+check($result instanceof LogicResult && strpos((string)$result->error, 'A schedule that starts and ends at the same time never runs') === 0 && be_everything($device_id) === $before,
+	'one that starts and ends at the same time would never run: refused, and nothing is stored', $result instanceof LogicResult ? (string)$result->error : $result);
+$html = be_page('scheduled_block_edit', array('device_id' => $device_id));
+check(preg_match_all('/<select[^>]*name="(?:start|end)_time"[^>]*>\s*<option value=""[^>]*>Choose a time</', $html) === 2 && strpos($html, '<option value="23:59"') !== false,
+	'a new schedule starts with no time chosen, and may run to the end of the day', substr(strip_tags($html), 0, 300));
 $html = be_page('scheduled_block_edit', array(), array_merge(array_diff_key($schedule, array('days_blocked' => 1)),
 	array('sdb_name' => 'Typed name', 'start_time' => '10:00', 'end_time' => '11:00', 'rule_dating' => '0')));
 check(strpos($html, 'Choose at least one day') !== false && be_everything($device_id) === $before, 'on the web the page says so, and nothing is stored', substr(strip_tags($html), 0, 300));

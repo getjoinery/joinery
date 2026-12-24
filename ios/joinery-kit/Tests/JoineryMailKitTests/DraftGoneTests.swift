@@ -7,7 +7,7 @@ import XCTest
 /// draft.
 @MainActor
 final class DraftGoneTests: XCTestCase {
-    /// Answers `mailbox/send` with a refusal and `draft_save` with draft 8, and
+    /// Answers `mailbox/send` and `draft_get` with a refusal and `draft_save` with draft 8, and
     /// keeps every body posted.
     final class MailStub: URLProtocol {
         nonisolated(unsafe) static var reason = ""
@@ -16,7 +16,8 @@ final class DraftGoneTests: XCTestCase {
         override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
         override func startLoading() {
             Self.posted.append(Self.text(of: request))
-            let refused = request.url!.path.hasSuffix("/mailbox/send") && !Self.reason.isEmpty
+            let asked = ["/mailbox/send", "/mailbox/draft_get"].contains { request.url!.path.hasSuffix($0) }
+            let refused = asked && !Self.reason.isEmpty
             let body = refused
                 ? #"{"api_version":"1.0","errortype":"ActionError","error":"The server's words.","data":{"reason":"\#(Self.reason)"}}"#
                 : #"{"api_version":"1.0","data":{"sent":true,"draft_id":8,"attachments":[]}}"#
@@ -87,6 +88,21 @@ final class DraftGoneTests: XCTestCase {
                        "The server's words. What you typed is still here: press Send again to send it as a new message.")
         XCTAssertEqual(gone.notice(lost: ["a.pdf", "b.png"]),
                        "The server's words. What you typed is still here: press Send again to send it as a new message. First attach again: a.pdf, b.png.")
+    }
+
+    func testADraftWhoseFilesCannotBeFetchedIsAskedAfter() async throws {
+        let draft = DraftSession(api: api(), fortress: nil, isFortress: true, draftID: 7)
+        for reason in ["draft_sent", "draft_gone"] {
+            MailStub.reason = reason
+            let error = await draft.goneDraft(7)
+            XCTAssertEqual(try DraftGone(XCTUnwrap(error))?.text, "The server's words.", reason)
+        }
+        MailStub.reason = "draft_sending"
+        let sending = await draft.goneDraft(7)
+        XCTAssertNil(sending, "a refusal that is not about a lost draft says nothing")
+        MailStub.reason = ""
+        let there = await draft.goneDraft(7)
+        XCTAssertNil(there, "nor does a draft that is still there")
     }
 
     func testTheNextSaveMakesANewDraftAndTheNextSendNamesNone() async throws {

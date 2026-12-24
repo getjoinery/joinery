@@ -18,6 +18,7 @@
  * run over a small stand-in for the page and the server; a slice that no longer
  * resolves is a failure (see sender_name.mjs).
  *
+ * @version 1.10 - an end-to-end draft's files go with it when it is sent or deleted elsewhere
  * @version 1.9 - the line that says a message goes directly
  * @version 1.8 - a send whose draft was sent or deleted elsewhere
  * @version 1.7 - a new message to the address a link named
@@ -92,6 +93,8 @@ function compose(level = 'standard') {
 			page.api.push([url, body]);
 			if (url === 'delete') delete server.drafts[body.draft_id];
 			if (url !== 'get') return {};
+			if (server.unreachable) throw new Error('No answer.');
+			if (server.gone && !server.drafts[body.draft_id]) { await server.sendHold; throw Object.assign(new Error('It was sent elsewhere.'), { status: 422, data: { reason: server.gone } }); }
 			const said = await server.reads[body.draft_id];
 			return said || { draft_id: body.draft_id, alias_id: 7, mode: 'new', to: 'dora@x.example', subject: 'Kept', body_html: server.drafts[body.draft_id].body,
 				attachments: [], inline: [], fortress: page.level === 'fortress' };
@@ -150,7 +153,8 @@ function compose(level = 'standard') {
 			d.dek = true;
 		},
 		openDraft: async data => { await page.unsealing; return { fields: data, d: { id: data.draft_id, parts: [], dek: true } }; },
-		draftFiles: async (d, keep) => d.parts.filter(p => !p.inline && keep.includes(p.mime_part)).map(p => new File(['x'], p.filename)),
+		// The files of a draft that was sent or deleted go with it.
+		draftFiles: async (d, keep) => { if (!server.drafts[d.id]) throw new Error('An attachment of this draft could not be fetched.'); return d.parts.filter(p => !p.inline && keep.includes(p.mime_part)).map(p => new File(['x'], p.filename)); },
 	};
 	const reader = new Function('document', 'window', 'CFG', 'alert', 'setTimeout', 'clearTimeout', 'joineryApi', 'page', '$', 'URL', 'MailboxFortress', 'confirm', `
 		var state = { mailboxes: [], draftAlias: 7, draftsView: false };
@@ -537,6 +541,7 @@ for (const level of ['standard', 'fortress']) {
 		x.insertInlineImage(image('pic.png'));
 		await x.save();
 		x.server.drafts = {};              // sent, or deleted, in another window
+		x.server.gone = reason;
 		x.server.sendAnswer = refusal(reason);
 		x.page.timers.length = 0;
 		return x;
@@ -555,6 +560,13 @@ for (const level of ['standard', 'fortress']) {
 		c.page.says = true;
 		c.submit(); await settle();
 		ok('yes sends it once as a new message, with the picture', c.server.sent.length === 1 && c.server.sent[0].body === typed && /^[^+]*pic\.png$/.test(c.server.sent[0].files) && c.page.closed, [c.server.sent, c.page.closed]);
+	}
+	if (level === 'fortress') {
+		c = await gone('draft_gone');
+		c.server.unreachable = true;
+		c.submit(); await settle();
+		ok('its files are gone and nobody can say why: that is what is said, and the compose keeps its draft',
+			c.page.error === 'An attachment of this draft could not be fetched.' && c.server.sent.length === 0 && c.state.draftId !== null, [c.page.error, c.state.draftId]);
 	}
 	c = await gone('draft_gone');
 	c.type('the letter, and more');
