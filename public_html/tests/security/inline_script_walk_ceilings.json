@@ -6,7 +6,6 @@
         "/admin/admin_address_edit",
         "/admin/admin_api_key",
         "/admin/admin_component_type",
-        "/admin/admin_contact_type",
         "/admin/admin_conversation",
         "/admin/admin_direct_message",
         "/admin/admin_email_template",

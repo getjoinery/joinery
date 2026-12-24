@@ -40,18 +40,20 @@ $formwriter->textinput('eml_subject', 'Subject', [
 	'validation' => ['required' => true, 'minlength' => 10]
 ]);
 
-$optionvals = $contact_types->get_dropdown_array();
-if($contact_types->count()){
-	$formwriter->dropinput("eml_ctt_contact_type_id", "Email content type (for unsubscribes)", [
-		'options' => $optionvals,
-		'validation' => ['required' => true]
-	]);
-}
-
 $optionvals = $mailing_lists->get_dropdown_array();
 $optionvals[''] = 'Custom';
 $formwriter->dropinput("eml_mlt_mailing_list_id", "Mailing list or custom list", [
-	'options' => $optionvals
+	'options' => $optionvals,
+	'visibility_rules' => [
+		'' => ['show' => ['service_notice']],
+		'default' => ['hide' => ['service_notice']],
+	],
+]);
+
+// A mailing list's subscribers can always leave, so this is for a custom list only.
+$formwriter->checkboxinput('service_notice', 'Service notice: send to everyone, with no unsubscribe button', [
+	'checked' => $email->is_service_notice(),
+	'helptext' => 'For something people need to know, such as a changed venue. It also goes to people who opted out of your announcements.',
 ]);
 
 $formwriter->textinput('eml_preview_text', 'Preview text');

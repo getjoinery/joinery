@@ -5,14 +5,16 @@
  * The SendCampaigns task calls send_due() every run; the "Send queued emails"
  * and "Send test" buttons on the campaign admin pages call send_due() and
  * send_test(). Each recipient is checked again at send time (spec
- * email_lists_plugin B6): someone who left the campaign's list,
- * unsubscribed from its contact type, or whose account was closed or disabled
- * since it was queued is not sent to.
+ * email_lists_plugin B6): someone who left the campaign's list, opted out of
+ * announcements (a campaign to no list, unless it is a service notice), or
+ * whose account was closed or disabled since it was queued is not sent to.
  * A recipient is marked sent only after the provider took the message, and a
  * second pass skips anyone already sent, so a pass that stops part way
  * resumes where it stopped. On the included email nothing is queued or sent
  * (CampaignRules); a test send to yourself still is.
  *
+ * @version 1.6 - a campaign to no list can be stopped too (CampaignOptOut): the headers, a footer link, and the check at
+ *   send time; preview() is the message as it would go out
  * @version 1.5 - a campaign to a list carries the one-click unsubscribe headers (CampaignUnsubscribe)
  * @version 1.4 - nor is an account that is disabled
  * @version 1.3 - an account closed since the campaign was queued is not sent to
@@ -66,7 +68,6 @@ class CampaignSender {
 			$email->set('eml_held_reason', null);
 		}
 		list($list, $list_name) = self::list_of($email);
-		$contact_type_id = $email->get('eml_ctt_contact_type_id');
 		$out = array('sent' => 0, 'failed' => 0, 'skipped' => 0);
 
 		$footer = self::footer();
@@ -84,9 +85,9 @@ class CampaignSender {
 			// Consented, not only on the list: an address changed without proof since
 			// queueing has not confirmed, and the send would go to it.
 			$left_list = $list && $user && !$list->is_consented($user->key);
-			$left_type = $contact_type_id && $user && $user->is_unsubscribed_to_contact_type($contact_type_id);
+			$opted_out = $user && $email->is_refused_by($user);
 			$left_site = $user && !Email::may_receive($user);
-			if ($left_list || $left_type || $left_site) {
+			if ($left_list || $opted_out || $left_site) {
 				$recipient->set('erc_status', EmailRecipient::UNSUBSCRIBED);
 				$recipient->save();
 				$out['skipped']++;
@@ -159,6 +160,12 @@ class CampaignSender {
 		return (bool)$sender->send($message);
 	}
 
+	/** The campaign's HTML as $as would get it, for the preview on its page. */
+	public static function preview(Email $email, User $as): string {
+		list($list, $list_name) = self::list_of($email);
+		return (string)self::build_message($email, $as->export_as_array(), $as->get('usr_email'), $as->display_name(), $as, $list, $list_name, self::footer())->getHtmlBody();
+	}
+
 	/** The campaign's mailing list and its name, or [null, null]. */
 	private static function list_of(Email $email): array {
 		if (!$email->get('eml_mlt_mailing_list_id')) {
@@ -187,6 +194,9 @@ class CampaignSender {
 
 	/** @param string|array $footer from footer(), worked out once per send */
 	private static function build_message(Email $email, array $recipient_data, $address, $name, ?User $user, ?MailingList $list, ?string $list_name, $footer): EmailMessage {
+		// What this campaign's unsubscribe stops, or null: a service notice, or
+		// a recipient with no account to remember the choice for.
+		$stops = !$user || $email->is_service_notice() ? null : ($list ? (int)$list->key : CampaignUnsubscribe::ANNOUNCEMENTS);
 		$message = EmailMessage::fromTemplate($email->get('eml_message_template_html'), array(
 			'subject' => $email->get('eml_subject'),
 			'preview_text' => $email->get('eml_preview_text'),
@@ -196,6 +206,10 @@ class CampaignSender {
 			'utm_content' => urlencode((string)$email->get('eml_subject')),
 			'mailing_list_id' => $list ? $list->key : null,
 			'mailing_list_string' => $list_name,
+			// A site with no key to sign a link with sends the person to the
+			// preferences page, which asks them to sign in.
+			'announcements_opt_out_url' => $stops === CampaignUnsubscribe::ANNOUNCEMENTS
+				? (CampaignUnsubscribe::link((int)$user->key, $stops) ?? LibraryFunctions::get_absolute_url('/profile/contact_preferences')) : null,
 			'recipient' => $recipient_data,
 		), $footer);
 		$message->subject($email->get('eml_subject'))->to($address, $name);
@@ -203,8 +217,8 @@ class CampaignSender {
 		if ($email->get('eml_from_address') && $email->get('eml_from_address') != $settings->get_setting('defaultemail')) {
 			$message->from($email->get('eml_from_address'), $email->get('eml_from_name'));
 		}
-		if ($user && $list) {
-			CampaignUnsubscribe::add_headers($message, $user, $list);
+		if ($stops !== null) {
+			CampaignUnsubscribe::add_headers($message, (int)$user->key, $stops);
 		}
 		return $message;
 	}

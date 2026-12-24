@@ -7,6 +7,7 @@
  * action, update_mailing_lists), and the campaigns they were sent. Core's
  * user page lists only direct messages.
  *
+ * @version 1.1 - says when the member opted out of announcements
  * @version 1.0 - from the Mailing List Subscriptions card and the received and
  *   sent email cards of adm/admin_user.php, and the list boxes of
  *   adm/admin_users_edit.php
@@ -79,6 +80,11 @@ class MailingListsUserPanel implements AdminUserPanel {
 		if ($waiting) {
 			echo '<p class="mb-0 mt-2 text-muted">Waiting for the member to confirm by email: <strong>' . htmlspecialchars(implode(', ', $waiting))
 				. '</strong>. A list\'s page can resend the link, or mark it confirmed for consent given another way.</p>';
+		}
+		$opt_out = CampaignOptOut::of((int)$user->key);
+		if ($opt_out) {
+			echo '<p class="mb-0 mt-2 text-muted">Opted out of announcements on ' . htmlspecialchars((string)$opt_out->get_local('cpo_opt_out_time', 'M j, Y'))
+				. ': campaigns to a group or an event skip them, unless one is a service notice. Only the member can turn them back on.</p>';
 		}
 		echo '</div></div>';
 

@@ -212,13 +212,6 @@
             "parent": "users"
         },
         {
-            "slug": "contact-types",
-            "title": "Contact Types",
-            "url": "admin_contact_types",
-            "order": 3,
-            "parent": "emails"
-        },
-        {
             "slug": "api_keys",
             "title": "API Keys",
             "url": "admin_api_keys",

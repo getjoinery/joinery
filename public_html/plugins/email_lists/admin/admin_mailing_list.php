@@ -131,12 +131,6 @@
 								<td class="p-1 text-600"><code><?php echo htmlspecialchars($mailing_list->get('mlt_provider_list_id')); ?></code></td>
 							</tr>
 							<?php endif; ?>
-							<?php if($mailing_list->get('mlt_ctt_contact_type_id')): ?>
-							<tr>
-								<td class="p-1 text-800 fw-semi-bold">Contact Type</td>
-								<td class="p-1 text-600"><?php echo htmlspecialchars($mailing_list->get('mlt_ctt_contact_type_id')); ?></td>
-							</tr>
-							<?php endif; ?>
 						</tbody>
 					</table>
 				</div>

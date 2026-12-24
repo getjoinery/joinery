@@ -16,6 +16,7 @@
  *
  * Run: php tests/run.php db --filter=provider_column_migrations
  *
+ * @version 1.2 - 123 on a table of its own: 265 drops the one it renamed a column of
  * @version 1.1 - its rows are named by harness_fixture_name(), so another run leaves them alone while this one lives
  * @version 1.0
  */
@@ -72,20 +73,23 @@ if (!$has_column('mlt_mailing_lists', 'mlt_provider_list_id')) {
 }
 
 section('123 with both columns copies the list ids, with the old one only renames');
+// The table is a retired one (migration 265 drops it), so it is made here as
+// a site old enough to need 123 has it.
 $in_rollback(function () use ($db, $by, $one, $has_column) {
-	$db->exec('ALTER TABLE ctt_contact_types ADD COLUMN ctt_mailchimp_list_id varchar(64)');
-	$id = (int)$one('SELECT min(ctt_contact_type_id) FROM ctt_contact_types');
-	if (!$id) {
-		$db->exec("INSERT INTO ctt_contact_types (ctt_name) VALUES ('HarnessTest provider column')");
-		$id = (int)$one('SELECT max(ctt_contact_type_id) FROM ctt_contact_types');
-	}
-	$db->exec("UPDATE ctt_contact_types SET ctt_provider_list_id = NULL, ctt_mailchimp_list_id = 'mc-456' WHERE ctt_contact_type_id = $id");
+	$db->exec('DROP TABLE IF EXISTS ctt_contact_types');
+	$db->exec('CREATE TABLE ctt_contact_types (ctt_contact_type_id bigserial PRIMARY KEY, ctt_provider_list_id varchar(255), ctt_mailchimp_list_id varchar(64))');
+	$db->exec("INSERT INTO ctt_contact_types (ctt_mailchimp_list_id) VALUES ('mc-456')");
 	check((int)$one($by['123']['test']) === 0, 'the test says run');
 	$db->exec($by['123']['migration_sql']);
-	check($one("SELECT ctt_provider_list_id FROM ctt_contact_types WHERE ctt_contact_type_id = $id") === 'mc-456', 'the list id is copied');
+	check($one('SELECT ctt_provider_list_id FROM ctt_contact_types') === 'mc-456', 'the list id is copied');
 	$db->exec('ALTER TABLE ctt_contact_types DROP COLUMN ctt_provider_list_id');
 	$db->exec($by['123']['migration_sql']);
 	check($has_column('ctt_contact_types', 'ctt_provider_list_id') && !$has_column('ctt_contact_types', 'ctt_mailchimp_list_id'), 'old column only: it is renamed');
+
+	$db->exec($by['265']['migration_sql']);
+	check($one("SELECT to_regclass('ctt_contact_types')") === null, '265 drops the table');
+	$db->exec($by['265']['migration_sql']);
+	check(true, 'and runs again on a site without it');
 });
 
 section('124 with both columns does nothing, with the old one only renames');

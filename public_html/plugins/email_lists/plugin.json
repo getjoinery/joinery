@@ -32,7 +32,8 @@
             { "key": "mailing_list", "class": "MailingListRecipientProvider" }
         ],
         "contact_preferences_section": [
-            { "id": "mailing_lists", "class": "EmailListPreferences", "render": "preferences_render", "save": "preferences_save" }
+            { "id": "mailing_lists", "class": "EmailListPreferences", "render": "preferences_render", "save": "preferences_save" },
+            { "id": "announcements", "class": "EmailListPreferences", "render": "announcements_render", "save": "announcements_save" }
         ],
         "signup_field": [
             { "id": "email_lists_newsletter", "class": "EmailListPreferences", "render": "signup_render", "handle": "signup_handle" }

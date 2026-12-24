@@ -71,13 +71,8 @@
 		);
 		$page->tableheader($headers, $box_vars);
 
-		$total_unsubscribed = 0;
-		$total_duplicates = 0;
-		$recipient_list = array();
 		foreach($recipient_groups as $recipient_group){
 
-			$group_total = 0;
-			$group_unsubscribed = 0;
 			$rowvalues=array();
 
 			$add_user_list = array();
@@ -89,28 +84,14 @@
 				$label = $provider->reference_label($ref_id);
 			}
 
-			$num_total = 0;
-			foreach($add_user_list as $user_id){
-				$user= new User($user_id, TRUE);
-				if(!Email::may_receive($user)){
-					continue;
-				}
-				if(!$user->is_unsubscribed_to_contact_type($email->get('eml_ctt_contact_type_id'))){
-					$group_total++;
-					$recipient_list[] = $user->key;
-				}
-				else{
-					$group_unsubscribed++;
-				}
-				$num_total++;
-			}
+			$count = $email->count_audience($add_user_list);
 			if($recipient_group->get('erg_operation') == 'add'){
 				array_push($rowvalues, 'Add: '. $label);
-				array_push($rowvalues, 'Users subscribed: '.$group_total . ', unsubscribed: '.$group_unsubscribed);
+				array_push($rowvalues, 'Users: '.$count['goes_to'].($count['opted_out'] ? ' ('.$count['opted_out'].' more opted out of announcements)' : ''));
 			}
 			else{
 				array_push($rowvalues, 'Excluded: '. $label);
-				array_push($rowvalues, 'Users to exclude: '. $num_total);
+				array_push($rowvalues, 'Users to exclude: '. array_sum($count));
 			}
 
 			$delform = Markup::of(AdminPage::action_button('Delete', '/plugins/email_lists/admin/admin_email_recipients_modify', [

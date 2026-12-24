@@ -90,15 +90,6 @@
    "class": "content",
    "note": "custom HTML: write 8 (3.1)"
   },
-  "/admin/admin_contact_type": {
-   "class": "content"
-  },
-  "/admin/admin_contact_type_edit": {
-   "class": "content"
-  },
-  "/admin/admin_contact_types": {
-   "class": "content"
-  },
   "/admin/admin_content_reports": {
    "class": "personal",
    "note": "reporter identity"
@@ -1049,10 +1040,6 @@
    "class": "restricted",
    "confidence": "instinct",
    "owner_column": false
-  },
-  "ContactType": {
-   "class": "content",
-   "confidence": "instinct"
   },
   "ContentReport": {
    "class": "personal",

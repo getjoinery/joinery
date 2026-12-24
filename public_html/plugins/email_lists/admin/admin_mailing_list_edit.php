@@ -25,13 +25,6 @@
 	$page->begin_box($pageoptions);
 
 	// Load related data
-	$contact_types = new MultiContactType(
-		array('deleted'=>false),
-		NULL,		//SORT BY => DIRECTION
-		NULL,  //NUM PER PAGE
-		NULL);  //OFFSET
-	$contact_types->load();
-
 	$templates = new MultiEmailTemplate(
 		array('template_type' => EmailTemplate::TEMPLATE_TYPE_INNER),
 		NULL,		//SORT BY => DIRECTION
@@ -71,13 +64,6 @@
 			2 => 'Public but unlisted (Can only register with the link)'
 		]
 	]);
-
-	if($contact_types->count()){
-		$optionvals = $contact_types->get_dropdown_array();
-		$formwriter->dropinput('mlt_ctt_contact_type_id', 'Email content type (for unsubscribes)', [
-			'options' => $optionvals
-		]);
-	}
 
 	$optionvals = $templates->get_dropdown_array();
 	$formwriter->dropinput('mlt_emt_email_template_id', 'Welcome email template', [

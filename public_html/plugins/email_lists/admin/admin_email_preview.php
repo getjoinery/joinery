@@ -20,29 +20,6 @@ $email->assert_found();
 if ($email->get('eml_status') == Email::EMAIL_SENT) {
 	echo $email->get('eml_message_html');
 } else {
-	$recipient = new User($session->get_user_id(), TRUE);
-
-	if ($email->get('eml_mlt_mailing_list_id')) {
-		$mailing_list_id = $email->get('eml_mlt_mailing_list_id');
-		$mailing_list = new MailingList($mailing_list_id, TRUE);
-		$mailing_list_string = $mailing_list->get('mlt_name');
-	} else {
-		$mailing_list_id = NULL;
-		$mailing_list_string = NULL;
-	}
-
-	$message = EmailMessage::fromTemplate($email->get('eml_message_template_html'), array(
-		'subject' => 'COPY: ' . $email->get('eml_subject'),
-		'preview_text' => $email->get('eml_preview_text'),
-		'body' => $email->get('eml_message_html'),
-		'utm_medium' => 'email',
-		'utm_campaign' => $mailing_list_string,
-		'utm_content' => urlencode($email->get('eml_subject')),
-		'mailing_list_id' => $mailing_list_id,
-		'mailing_list_string' => $mailing_list_string,
-		'recipient' => $recipient->export_as_array()
-	), CampaignSender::footer());
-
-	echo $message->getHtmlBody();
+	echo CampaignSender::preview($email, new User($session->get_user_id(), TRUE));
 }
 ?>

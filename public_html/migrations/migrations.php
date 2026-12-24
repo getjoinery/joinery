@@ -1881,3 +1881,18 @@
 	$migration['migration_file'] = 'reserved_accounts_in_place.php';
 	$migration['migration_sql'] = NULL;
 	$migrations[] = $migration;
+
+	// Content types, the labels a campaign could carry for people to opt out
+	// by, are gone: nothing recorded an opt-out, and announcements have one
+	// opt-out of their own (the email_lists plugin's CampaignOptOut).
+	// Idempotent.
+	$migration = array();
+	$migration['database_version'] = '265';
+	$migration['test'] = NULL;
+	$migration['migration_file'] = NULL;
+	$migration['migration_sql'] = "DO \$\$ BEGIN
+		DELETE FROM amu_admin_menus WHERE amu_slug = 'contact-types' AND amu_defaultpage = 'admin_contact_types';
+		DROP TABLE IF EXISTS ctt_contact_types;
+		DROP SEQUENCE IF EXISTS ctt_contact_types_ctt_contact_type_id_seq;
+	END \$\$";
+	$migrations[] = $migration;

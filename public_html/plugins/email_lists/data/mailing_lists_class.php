@@ -63,7 +63,6 @@ class MailingList extends SystemBase {	public static $prefix = 'mlt';
 	protected static $foreign_key_actions = [
 		'mlt_emt_email_template_id' => ['action' => 'prevent', 'message' => 'Cannot delete email template - mailing lists exist'],
 		'mlt_fil_file_id' => ['action' => 'null'],
-		'mlt_ctt_contact_type_id' => ['action' => 'prevent', 'message' => 'mailing lists are built from this contact type - repoint them first'],
 	];
 	
 	const VISIBILITY_PRIVATE = 0;  //NOT LISTED ANYWHERE FOR SUBSCRIPTION, MUST BE SIGNED UP BY AN ADMIN
@@ -104,7 +103,6 @@ class MailingList extends SystemBase {	public static $prefix = 'mlt';
 	    'mlt_delete_time' => array('type'=>'timestamp(6)'),
 	    'mlt_emt_email_template_id' => array('type'=>'int4'),
 	    'mlt_fil_file_id' => array('type'=>'int4'),
-	    'mlt_ctt_contact_type_id' => array('type'=>'int4'),
 	    'mlt_tier_min_level' => array('type'=>'int4', 'is_nullable'=>true),
 	);
 

@@ -14,7 +14,6 @@ require_once(PathHelper::getIncludePath('data/users_addrs_class.php'));
 require_once(PathHelper::getIncludePath('data/phone_numbers_class.php'));
 require_once(PathHelper::getIncludePath('data/activation_codes_class.php'));
 require_once(PathHelper::getIncludePath('data/visitor_events_class.php'));
-require_once(PathHelper::getIncludePath('data/contact_types_class.php'));
 
 class UserException extends SystemBaseException {}
 class DisplayableUserException extends UserException implements DisplayableErrorMessage {}
@@ -82,7 +81,7 @@ class User extends SystemBase {	public static $prefix = 'usr';
 	// from export_as_array() — see the export_as_array() override below.
 	public static $api_derived_fields = array(
 		'key', 'display_name', 'usr_day_since_register', 'usr_days_since_last_email',
-		'contact_preferences', 'phone', 'address',
+		'phone', 'address',
 	);
 
 	// AI auto-discovery (read)
@@ -281,20 +280,6 @@ class User extends SystemBase {	public static $prefix = 'usr';
 		return preg_replace_callback("~(?<=[-'])\\p{Ll}~u", function ($m) {
 			return mb_strtoupper($m[0], 'UTF-8');
 		}, $string);
-	}
-
-	//RETURNS AN ARRAY OF CONTACT TYPES THE USER HAS UNSUBSCRIBED FROM
-	//A USER WHO HAS NEVER UNSUBSCRIBED FROM ANYTHING HAS NO STORED VALUE, WHICH
-	//IS THE SAME ANSWER AS AN EMPTY LIST - SAY SO IN ONE PLACE SO EVERY CALLER
-	//BELOW IS HANDED A REAL ARRAY
-	public function get_contact_type_unsubscribes(){
-		$unsubscribes = json_decode((string)$this->get('usr_contact_type_unsubscribes'));
-		return is_array($unsubscribes) ? $unsubscribes : array();
-	}
-
-	//WILL RETURN TRUE IF THE USER IS UNSUBSCRIBED FROM THAT CONTACT TYPE
-	public function is_unsubscribed_to_contact_type($contact_type_id){
-		return in_array($contact_type_id, $this->get_contact_type_unsubscribes());
 	}
 
 	/**
@@ -545,8 +530,6 @@ class User extends SystemBase {	public static $prefix = 'usr';
 		unset($user_data['usr_password']);
 
 		$user_data['display_name'] = $this->display_name();
-
-		$user_data['contact_preferences'] = $this->get_contact_type_unsubscribes();
 
 		// Embed children via export_for_api() (not export_as_array()) so the unreadable
 		// floor is honored through the nested back door too (§5.5).

@@ -2,6 +2,7 @@
 /**
  * Email Lists plugin migrations.
  *
+ * @version 1.2 - el_003 gives the campaign footer the announcements link, and drops the content type columns
  * @version 1.1 - el_002 adds the campaign templates: newsletter-1 and mailing_list_footer
  * @version 1.0 - el_001 records the consent of subscribers who joined before consent was recorded
  */
@@ -72,6 +73,26 @@ return [
 						->execute(array($templates[0][2], $templates[0][3], $row['emt_email_template_id']));
 				}
 			}
+			return true;
+		},
+	],
+	[
+		// A campaign that did not go to a list says how to stop them, where its
+		// footer said only 'manage your preferences'. A footer an admin worded
+		// otherwise keeps its words. The content type a campaign and a list
+		// could name was read by nothing: its columns go. Idempotent.
+		'id' => 'el_003_announcements_opt_out',
+		'version' => '1.2.0',
+		'up' => function($dbconnector) {
+			$dblink = $dbconnector->get_db_link();
+			$dblink->prepare("UPDATE emt_email_templates SET emt_body = replace(emt_body, ?, ?), emt_update_time = now()
+				WHERE emt_name = 'mailing_list_footer' AND strpos(emt_body, ?) > 0")->execute(array(
+				'Please <a href="*web_dir*/profile">click here</a> to manage your preferences.',
+				'{announcements_opt_out_url}Please <a href="*announcements_opt_out_url*">click here</a> to stop getting announcements from us.{end announcements_opt_out_url}',
+				'Please <a href="*web_dir*/profile">click here</a> to manage your preferences.',
+			));
+			$dblink->exec('ALTER TABLE eml_emails DROP COLUMN IF EXISTS eml_ctt_contact_type_id');
+			$dblink->exec('ALTER TABLE mlt_mailing_lists DROP COLUMN IF EXISTS mlt_ctt_contact_type_id');
 			return true;
 		},
 	],

@@ -18,7 +18,6 @@ class Email extends SystemBase {	public static $prefix = 'eml';
 
 	protected static $foreign_key_actions = [
 		'eml_usr_user_id' => ['action' => 'set_value', 'value' => User::USER_DELETED],
-		'eml_ctt_contact_type_id' => ['action' => 'null'],
 		'eml_mlt_mailing_list_id' => ['action' => 'null']
 	];
 
@@ -31,7 +30,7 @@ class Email extends SystemBase {	public static $prefix = 'eml';
 	const EMAIL_QUEUED = 5;
 	const EMAIL_SENT = 10;
 	
-	const TYPE_TRANSACTIONAL = 1;
+	const TYPE_TRANSACTIONAL = 1;   // a service notice (is_service_notice())
 	const TYPE_MARKETING = 2;
 
 	public $webdir = '';
@@ -70,7 +69,6 @@ class Email extends SystemBase {	public static $prefix = 'eml';
 	    'eml_scheduled_time' => array('type'=>'timestamp(6)'),
 	    'eml_type' => array('type'=>'int2'),
 	    'eml_delete_time' => array('type'=>'timestamp(6)'),
-	    'eml_ctt_contact_type_id' => array('type'=>'int4'),
 	    'eml_mlt_mailing_list_id' => array('type'=>'int4'),
 	    // Why a queued campaign is waiting instead of sending (CampaignRules::HELD), or null.
 	    'eml_held_reason' => array('type'=>'varchar(255)'),
@@ -161,6 +159,39 @@ class Email extends SystemBase {	public static $prefix = 'eml';
 			&& trim((string)$user->get('usr_email')) !== '';
 	}
 
+	/**
+	 * Whether this goes to everyone chosen, even someone who opted out of
+	 * announcements, with no unsubscribe button: something they need to know,
+	 * such as a changed venue. A campaign to a mailing list never is one; its
+	 * subscribers can always leave.
+	 */
+	public function is_service_notice(): bool {
+		return (int)$this->get('eml_type') === self::TYPE_TRANSACTIONAL && !$this->get('eml_mlt_mailing_list_id');
+	}
+
+	/** Whether the person said no to this: they opted out of announcements, and it is one (not to a list, not a service notice). */
+	public function is_refused_by(User $user): bool {
+		return !$this->get('eml_mlt_mailing_list_id') && !$this->is_service_notice() && CampaignOptOut::of((int)$user->key) !== null;
+	}
+
+	/**
+	 * Of these accounts, how many this goes to, and how many it would go to
+	 * had they not opted out. Accounts no campaign may go to are in neither.
+	 *
+	 * @param int[] $user_ids
+	 * @return array{goes_to:int, opted_out:int}
+	 */
+	public function count_audience(array $user_ids): array {
+		$count = array('goes_to' => 0, 'opted_out' => 0);
+		foreach ($user_ids as $user_id) {
+			$user = new User($user_id, TRUE);
+			if (self::may_receive($user)) {
+				$count[$this->is_refused_by($user) ? 'opted_out' : 'goes_to']++;
+			}
+		}
+		return $count;
+	}
+
 	/** The audience a recipient group names, or a refusal when it cannot be found. */
 	private static function audience_or_refuse(string $key): RecipientGroupProvider {
 		$provider = RecipientGroupProviderRegistry::get($key);
@@ -177,7 +208,7 @@ class Email extends SystemBase {	public static $prefix = 'eml';
 	 *
 	 * One row per resolved user who is not already on the email (matched on
 	 * address, as EmailRecipient::CheckIfExists does). Someone a campaign may
-	 * not go to (may_receive()) is skipped.
+	 * not go to (may_receive()), or who refused it (is_refused_by()), is skipped.
 	 *
 	 * With at least one recipient on the email the row is stamped
 	 * eml_scheduled_time = now() and eml_status = EMAIL_QUEUED, and the
@@ -200,7 +231,7 @@ class Email extends SystemBase {	public static $prefix = 'eml';
 		$count = 0;
 		foreach ($this->resolve_recipient_user_ids() as $user_id) {
 			$user = new User($user_id, TRUE);
-			if (!self::may_receive($user)) {
+			if (!self::may_receive($user) || $this->is_refused_by($user)) {
 				continue;
 			}
 			if (!EmailRecipient::CheckIfExists($this->key, $user->get('usr_email'))) {

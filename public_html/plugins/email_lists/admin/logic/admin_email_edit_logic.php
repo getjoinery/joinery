@@ -27,7 +27,7 @@ function admin_email_edit_logic(array $input): LogicResult {
 			$input['eml_mlt_mailing_list_id'] = NULL;
 		}
 
-		$editable_fields = array('eml_description', 'eml_subject', 'eml_from_address', 'eml_from_name', 'eml_message_html', 'eml_preview_text', 'eml_ctt_contact_type_id', 'eml_mlt_mailing_list_id');
+		$editable_fields = array('eml_description', 'eml_subject', 'eml_from_address', 'eml_from_name', 'eml_message_html', 'eml_preview_text', 'eml_mlt_mailing_list_id');
 
 		foreach($editable_fields as $field) {
 			$email->set($field, $input[$field]);
@@ -40,7 +40,7 @@ function admin_email_edit_logic(array $input): LogicResult {
 
 		$email->set('eml_reply_to',$input['eml_from_address']);
 		$email->set('eml_message_template_html', $input['eml_message_template_html']);
-		$email->set('eml_type', Email::TYPE_MARKETING);
+		$email->set('eml_type', !empty($input['service_notice']) && !$input['eml_mlt_mailing_list_id'] ? Email::TYPE_TRANSACTIONAL : Email::TYPE_MARKETING);
 
 		$email->prepare();
 		$email->save();
@@ -53,14 +53,6 @@ function admin_email_edit_logic(array $input): LogicResult {
 	$sitename = $settings->get_setting('site_name');
 	$defaultemailname = $settings->get_setting('defaultemailname');
 	$defaultemail = $settings->get_setting('defaultemail');
-
-	// Load contact types for dropdown
-	$contact_types = new MultiContactType(
-		array('deleted'=>false),
-		NULL,
-		NULL,
-		NULL);
-	$contact_types->load();
 
 	// Load mailing lists for dropdown
 	$mailing_lists = new MultiMailingList(
@@ -76,7 +68,6 @@ function admin_email_edit_logic(array $input): LogicResult {
 		'sitename' => $sitename,
 		'defaultemailname' => $defaultemailname,
 		'defaultemail' => $defaultemail,
-		'contact_types' => $contact_types,
 		'mailing_lists' => $mailing_lists,
 		'session' => $session,
 		'settings' => $settings,

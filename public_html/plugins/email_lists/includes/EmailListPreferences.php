@@ -7,6 +7,7 @@
  * static methods named in plugin.json (contracts.contact_preferences_section,
  * contracts.signup_field).
  *
+ * @version 1.3 - announcements: a section of its own, the choice a campaign's unsubscribe button makes (CampaignOptOut)
  * @version 1.2 - no resend button in a form definition; an unsaved user waits on nothing
  * @version 1.1 - the sections are static methods named in plugin.json
  * @version 1.0 - from logic/contact_preferences_logic.php and the newsletter
@@ -58,6 +59,42 @@ class EmailListPreferences {
 			$chosen = array_values(array_intersect(array_map('strval', $chosen), array_map('strval', $lists['checked'])));
 		}
 		return EmailListSubscriptions::set_lists($user, $chosen, $offered);
+	}
+
+	/**
+	 * The preferences-page section for announcements: campaigns to a group or
+	 * an event, not to a mailing list. Through a footer link it shows only
+	 * while the person gets them, since the link can only stop mail.
+	 */
+	public static function announcements_render($formwriter, User $user, array $context): void {
+		$opted_out = CampaignOptOut::of((int)$user->key) !== null;
+		if ($opted_out && !empty($context['via_link'])) {
+			return;
+		}
+		// An unticked box is not posted at all, so this says the box was there.
+		$formwriter->hiddeninput('announcements_offered', '', array('value' => '1'));
+		$formwriter->checkboxinput('announcements', 'Send me announcements', array(
+			'checked' => !$opted_out,
+			'helptext' => 'News sent to members or to people who signed up for an event. Notices you need, such as a changed venue, reach you either way.',
+		));
+	}
+
+	/** The announcements section: saving it. A form that did not show the box changes nothing. */
+	public static function announcements_save(User $user, array $input, array $context): array {
+		if (empty($input['announcements_offered'])) {
+			return array();
+		}
+		$wanted = !empty($input['announcements']);
+		$opted_out = CampaignOptOut::of((int)$user->key) !== null;
+		if ($wanted !== $opted_out || ($wanted && !empty($context['via_link']))) {
+			return array();
+		}
+		if ($wanted) {
+			CampaignOptOut::opt_in((int)$user->key);
+			return array(array('message_type' => 'success', 'message_title' => 'Success', 'message' => 'You will get announcements again.'));
+		}
+		CampaignOptOut::opt_out((int)$user->key);
+		return array(array('message_type' => 'success', 'message_title' => 'Success', 'message' => 'You will not get announcements.'));
 	}
 
 	/**
