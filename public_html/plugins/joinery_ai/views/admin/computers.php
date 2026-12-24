@@ -4,18 +4,23 @@
  * Joinery AI - Your Computers
  * URL: /admin/joinery_ai/computers
  *
- * Two lists. Computers that run AI are paired with this site to do its AI work
- * (the Joinery Local AI app on a Mac or a Windows PC). Each row says what the computer is, what it serves, and when
+ * Two lists, each with Add a computer in its header: a popup, opened by
+ * computers.js or by the link's own address. On screen both are adding; pairing
+ * is what the first one does underneath.
+ *
+ * Computers that run AI do this site's AI work (the Joinery Local AI app on a
+ * Mac or a Windows PC). Each row says what the computer is, what it serves, and when
  * it last checked in; Remove revokes its credential. A computer's own model is
  * always offered; any other model it serves is offered only when ticked here.
  * Computers that use AI each have an address (AiUse) a program on them takes,
- * made by Add a computer and shown once; Remove ends it. The app opens the page
+ * shown once; Remove ends it. The app opens the page
  * with ?add for that.
  *
- * The app sends the admin here with ?code= to approve a pairing; the approval
- * card shows what is asking and pairs it (plugins/joinery_ai/assets/js/computers.js,
+ * The app sends the admin here with ?code= to approve it; the popup shows what
+ * is asking and adds it (plugins/joinery_ai/assets/js/computers.js,
  * joinery_ai/ai_host_link_approve).
  *
+ * @version 1.1.1 - both Add a computer buttons in the table headers; a person reads add, never pair
  * @version 1.1.0 - Computers that use AI: Add a computer, its address, Remove
  * @version 1.0.8 - the empty list names the app's own button
  * @version 1.0.7 - the pairing form is a popup behind a Pair a computer button, opened by itself when the app sends a code
@@ -77,30 +82,30 @@ $page->admin_header(array(
 ));
 
 echo '<p>A computer of your own can run this site\'s AI. Install <strong>Joinery Local AI</strong> on '
-	. htmlspecialchars(implode(', or ', array_filter(array(AiHostProfiles::requirement('macos'), AiHostProfiles::requirement('windows')))))
-	. ', and it downloads a model sized for that computer, pairs with this site and keeps itself running. '
+	. 'a Mac or a Windows PC, and it downloads a model sized for that computer, connects to this site and keeps itself running. '
 	. 'Requests reach it through this site, and nothing goes to an AI company. '
 	. 'Your other computers can use it too, from anywhere.</p>';
 echo AiHostProfiles::downloadHtml();
 
 if (!$enabled) {
-	echo '<div class="jy-alert jy-alert-info">Paired computers are switched off on this site. Turn on '
+	echo '<div class="jy-alert jy-alert-info">Computers of your own are switched off on this site. Turn on '
 		. '<em>Allow computers running Joinery Local AI</em> in <a href="/admin/admin_settings_plugins?plugin=joinery_ai">Joinery AI settings</a>.</div>';
 }
 
-$paired = mb_substr(trim((string)($_GET['paired'] ?? '')), 0, 64);
-if ($enabled && $code === '' && isset($_GET['paired'])) {
-	echo Markup::format('<div class="jy-alert jy-alert-success" role="status">%s is paired. The app picks this up in a few seconds, then downloads its model if it does not have it yet.</div>',
-		$paired !== '' ? $paired : 'The computer');
+if ($enabled && $code === '' && isset($_GET['added'])) {
+	$added = mb_substr(trim((string)$_GET['added']), 0, 64);
+	echo Markup::format('<div class="jy-alert jy-alert-success" role="status">%s was added. The app picks this up in a few seconds, then downloads its model if it does not have it yet.</div>',
+		$added !== '' ? $added : 'The computer');
 }
 
-// The pairing form lives in a popup: the button opens it, and so does arriving
+// The code form lives in a popup: Add a computer opens it, and so does arriving
 // from the app with ?code=. assets/js/computers.js moves this box into it.
+$in_app = Markup::format('In Joinery Local AI on that computer, press <em>Use it from anywhere…</em> and enter <strong>%s</strong>.',
+	(string)($_SERVER['HTTP_HOST'] ?? 'the address of this site'));
 if ($enabled) {
-	echo '<p><button type="button" id="aihPairOpen" class="btn btn-primary">Pair a computer</button></p>';
 	echo '<div id="aihPairBox" hidden>';
-	echo '<h3>Pair a computer</h3>';
-	echo '<p class="jy-muted">The Joinery Local AI app shows a code when it asks to pair with this site.</p>';
+	echo '<h3>Add a computer</h3>';
+	if ($code === '') echo '<p class="jy-muted">' . $in_app . ' It then shows a code.</p>';
 	echo '<div id="aihAlert" class="jy-alert" role="status" hidden></div>';
 	echo '<dl id="aihDetails" hidden><dt>Computer</dt><dd id="aihName"></dd><dt>Asked from</dt><dd id="aihIp"></dd></dl>';
 	$formwriter = $page->getFormWriter('aih_pair', array('action' => '/admin/joinery_ai/computers'));
@@ -110,7 +115,7 @@ if ($enabled) {
 	$formwriter->textinput('name', 'Name for this computer', array('maxlength' => 64,
 		'value' => mb_substr(trim((string)($_GET['name'] ?? '')), 0, 64),
 		'helptext' => 'Shown in this list. Leave it empty to keep the name the computer gave.'));
-	$formwriter->submitbutton('btn_pair', 'Pair this computer');
+	$formwriter->submitbutton('btn_pair', 'Add this computer');
 	echo ' <button type="button" id="aihDeny" class="btn btn-secondary">Not mine, refuse</button>';
 	$formwriter->end_form();
 	echo '</div>';
@@ -118,7 +123,8 @@ if ($enabled) {
 
 $hosts = new MultiAiHost(array('deleted' => false), array('aih_create_time' => 'ASC'));
 $page->tableheader(array('Computer', 'State', 'Model', 'Last checked in', 'Actions'),
-	array('title' => 'Computers that run AI (' . count($hosts) . ')'));
+	array('title' => 'Computers that run AI (' . count($hosts) . ')',
+		'altlinks' => $enabled ? array('Add a computer' => '/admin/joinery_ai/computers?code') : array()));
 
 foreach ($hosts as $host) {
 	$age = $host->secondsSincePoll();
@@ -137,7 +143,7 @@ foreach ($hosts as $host) {
 	if (!$live) {
 		$state = 'Removed elsewhere (its credential was revoked)';
 	} elseif ($age === null) {
-		$state = 'Paired, waiting for it to check in';
+		$state = 'Added, waiting for it to check in';
 	} elseif (!$fresh) {
 		$state = 'Not checking in (asleep, off or offline)';
 	} else {
@@ -179,7 +185,7 @@ foreach ($hosts as $host) {
 	$row[] = $age === null ? 'never' : $host->get_local('aih_last_poll_time', 'M j, Y g:i A');
 	$row[] = Markup::of(AdminPage::action_button('Remove', '/admin/joinery_ai/computers', array(
 		'hidden'        => array('action' => 'remove', 'host_id' => (int)$host->key),
-		'confirm'       => 'Remove ' . $host->get('aih_name') . '? It stops running AI for this site at once; pairing it again needs a new code.',
+		'confirm'       => 'Remove ' . $host->get('aih_name') . '? It stops running AI for this site at once; adding it again needs a new code.',
 		'confirm_label' => 'Remove',
 		'confirm_style' => 'danger',
 		'class'         => 'btn btn-soft-danger btn-sm',
@@ -187,8 +193,8 @@ foreach ($hosts as $host) {
 	$page->disprow($row);
 }
 if (!count($hosts)) {
-	echo '<tr><td colspan="5" class="text-center text-muted py-4">No computers paired yet. '
-		. 'Install Joinery Local AI on a computer and press <em>Pair with your site</em>.</td></tr>';
+	echo '<tr><td colspan="5" class="text-center text-muted py-4">None yet. '
+		. ($enabled ? $in_app : '') . '</td></tr>';
 }
 $page->endtable();
 
@@ -196,7 +202,6 @@ $page->endtable();
 
 $users = AiUse::computers();
 if ($enabled) {
-	echo '<p class="mt-4"><button type="button" id="aihAddOpen" class="btn btn-primary">Add a computer</button></p>';
 	echo '<div id="aihAddBox" hidden>';
 	echo '<h3>Add a computer</h3>';
 	echo '<div id="aihAddAlert" class="jy-alert" role="status" hidden></div>';
@@ -220,7 +225,8 @@ if ($enabled) {
 	echo '</div>';
 }
 
-$page->tableheader(array('Computer', 'Added', 'Last used', 'Actions'), array('title' => 'Computers that use AI (' . count($users) . ')'));
+$page->tableheader(array('Computer', 'Added', 'Last used', 'Actions'), array('title' => 'Computers that use AI (' . count($users) . ')',
+	'altlinks' => $enabled ? array('Add a computer' => '/admin/joinery_ai/computers?add') : array()));
 foreach ($users as $id => $credential) {
 	$name = (string)$credential->get('apk_name');
 	$page->disprow(array(
@@ -245,6 +251,6 @@ if ($enabled && $users && !AiHost::forPrograms()) {
 }
 
 echo PageScript::src('assets/js/passkeys.js'),
-	PageScript::json('ai-computers-config', array('code' => $code, 'add' => isset($_GET['add']), 'purpose' => AiUse::PURPOSE, 'address' => AiUse::address('PASSWORD'))),
+	PageScript::json('ai-computers-config', array('code' => $code, 'connect' => isset($_GET['code']), 'add' => isset($_GET['add']), 'purpose' => AiUse::PURPOSE, 'address' => AiUse::address('PASSWORD'))),
 	PageScript::src('plugins/joinery_ai/assets/js/computers.js');
 $page->admin_footer();

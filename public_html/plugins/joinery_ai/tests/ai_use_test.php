@@ -21,7 +21,7 @@
  *  - the answer comes as it is made, with the computer's own status and type
  *  - a part sent twice is added once; an error after the start is told in the
  *    form of the stream; a program that hangs up frees the computer
- *  - too many at once is refused
+ *  - too many at once is refused, and only a request that is still there counts
  *  - nothing of it stays in the database, and no log row holds the password
  */
 require_once(__DIR__ . '/../../../tests/functional/api/api_test_harness.php');
@@ -307,17 +307,38 @@ for ($i = 0; $i < 30 && $rows(); $i++) usleep(100000);
 check($rows() === 0, 'nothing of any request is left in the database');
 
 $most = AiUse::atOnce();
-$waiting = array();
-for ($i = 0; $i < $most - 1; $i++) $waiting[] = AiHostJob::enqueueForProgram('nobody-has-this', '/v1/responses', '{}');
-$a = $program('/responses', '{"model":"' . $MODEL . '"}', 1);
-check($a['status'] !== 503, 'the web server lets in as many as this side counts, so it reads the workers too', $a['status'] . ' ' . $a['text']);
-for ($i = 0; $i < 50 && $rows() > $most - 1; $i++) usleep(100000);
-$waiting[] = AiHostJob::enqueueForProgram('nobody-has-this', '/v1/responses', '{}');
-$past = AiHostJob::enqueueForProgram('nobody-has-this', '/v1/responses', '{}', $most);
-if ($past !== null) $waiting[] = $past;
-check($past === null, 'no row is made past the limit');
+// Is a request let in? It waits for a computer then, and is ended here by taking its row away.
+$let_in = function () use ($program, $db, $MODEL) {
+	$a = $program('/responses', '{"model":"' . $MODEL . '"}', 1);
+	$ids = $db->query('SELECT aij_ai_host_job_id FROM aij_ai_host_jobs WHERE aij_model = ' . $db->quote($MODEL))->fetchAll(PDO::FETCH_COLUMN);
+	foreach ($ids as $id) AiHostJob::release((int)$id);
+	return $a['status'] === 0 && count($ids) === 1;
+};
+
+// What a request whose PHP was killed leaves behind is a row, and no request.
+$left_behind = array();
+for ($i = 0; $i < $most; $i++) $left_behind[] = AiHostJob::enqueueForProgram('nobody-has-this', '/v1/responses', '{}');
+$in = $let_in();
+foreach ($left_behind as $id) AiHostJob::release($id);
+check($in, 'rows left by requests that were killed take no place');
+
+// The places are database locks: hold them as requests of other programs would.
+$lock = $db->prepare('SELECT pg_try_advisory_lock(hashtext(?), ?)');
+$hold = function (int $n) use ($lock) {
+	for ($i = 0; $i < 50; $i++) {
+		$lock->execute(array(AiUse::PLACES, $n));
+		if ($lock->fetchColumn()) return true;
+		usleep(100000);
+	}
+	return false;
+};
+$held = true;
+for ($n = 1; $n < $most; $n++) $held = $hold($n) && $held;
+check($held, 'a request that is over gave its place back');
+check($let_in(), 'the web server lets in as many as this side counts, so it reads the workers too');
+check($hold($most), 'and the last place is given back as well');
 $a = $program('/responses', '{"model":"' . $MODEL . '"}');
-foreach ($waiting as $id) AiHostJob::release($id);
+$db->query('SELECT pg_advisory_unlock_all()');
 check($a['status'] === 503 && strpos($a['text'], 'busy') !== false, 'one more than the site takes at once is told to come back, with the code programs do that at', $a['status'] . ' ' . $a['text']);
 
 // ===========================================================================

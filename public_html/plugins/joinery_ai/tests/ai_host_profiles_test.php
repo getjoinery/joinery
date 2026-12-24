@@ -145,8 +145,11 @@ check(AiHostProfiles::forComputer('windows', 128, 24, $card) === null
 	'a profile without a windows block is never offered to a PC');
 AiHostProfiles::setDataForTests(null);
 
-check(strpos((string)AiHostProfiles::requirement('windows'), 'NVIDIA graphics card with 6 GB or more, at least 16 GB of main memory, and 48 GB of the two together') !== false
-	&& AiHostProfiles::requirement('macos') === 'a Mac with Apple silicon and 16 GB of memory or more', 'the requirement lines read from the profiles');
+check(AiHostProfiles::requirement('windows') === 'Requires an NVIDIA graphics card with at least 6 GB of VRAM, and 48 GB of system RAM (32 GB is enough with a 16 GB card).'
+	&& AiHostProfiles::requirement('macos') === 'Requires Apple silicon and at least 16 GB of memory.', 'the requirement lines read from the profiles',
+	AiHostProfiles::requirement('windows') . ' ' . AiHostProfiles::requirement('macos'));
+check(AiHostProfiles::forComputer('windows', 48, 6, $card) !== null && AiHostProfiles::forComputer('windows', 32, 16, $card) !== null
+	&& AiHostProfiles::forComputer('windows', 16, 8, $card) === null, 'and a PC that has what the line asks gets a model');
 
 // ---------------------------------------------------------------------------
 section('Models offered beside a computer\'s own');
@@ -181,6 +184,7 @@ foreach (array('in full' => AiHostProfiles::downloadHtml(), 'in the setup wizard
 		if (strpos($html, '>' . $pin['sha256'] . '<') === false) $missing[] = "$platform hash";
 		if (strpos($html, '>' . htmlspecialchars($command) . '<') === false) $missing[] = "$platform command";
 	}
+	check(substr_count($html, 'Requires an NVIDIA') === 1 && substr_count($html, 'Requires Apple') === 1, "what each computer needs is said once $where");
 	check(!$missing, "each installer's SHA-256 and the command to compare it are shown $where", implode(', ', $missing));
 }
 

@@ -28,8 +28,9 @@
  * wrote it: then aij_path says which form it has, and the computer answers it
  * the way it answers a program at home, its status and content type included.
  *
+ * @version 1.2.1 - how many programs may wait is AiUse's to say, no longer counted in rows
  * @version 1.2.0 - a program's own request (enqueueForProgram, aij_path) with the answer's status and type; append() takes
- *                  a part once, by where it begins; openForPrograms()
+ *                  a part once, by where it begins
  * @version 1.1.1 - a tool that takes no parameters reaches the computer with its {} intact (requestBody()): every
  *                  support question from a managed site was refused by the model (dev, 2026-12-22)
  * @version 1.1.0 - a job handed over and never received is handed over again (aij_handovers, the request kept until the first lines), and failed past MAX_HANDOVERS; readFrom gives the seconds since the claim; hostBusy()
@@ -112,36 +113,12 @@ class AiHostJob extends SystemBase {
 		return (int)$q->fetchColumn();
 	}
 
-	/**
-	 * Queue a program's own request, a person waiting for it. Returns the job
-	 * id, or null with $most of them open already. They are counted and added
-	 * one at a time, so requests that arrive together do not all find room.
-	 */
-	public static function enqueueForProgram(string $model, string $path, string $body, int $most = PHP_INT_MAX): ?int {
-		$db = self::db();
-		$own = !$db->inTransaction();
-		if ($own) $db->beginTransaction();
-		try {
-			$db->query("SELECT pg_advisory_xact_lock(hashtext('ai_host_jobs_for_programs'))");
-			$id = null;
-			if (self::openForPrograms() < $most) {
-				$q = $db->prepare("INSERT INTO aij_ai_host_jobs (aij_model, aij_priority, aij_path, aij_request, aij_status)
-					VALUES (?, ?, ?, ?, 'waiting') RETURNING aij_ai_host_job_id");
-				$q->execute(array($model, self::PRIORITY_INTERACTIVE, $path, $body));
-				$id = (int)$q->fetchColumn();
-			}
-			if ($own) $db->commit();
-			return $id;
-		} catch (Throwable $e) {
-			if ($own && $db->inTransaction()) $db->rollBack();
-			throw $e;
-		}
-	}
-
-	/** How many requests of programs wait or are being answered. */
-	public static function openForPrograms(): int {
-		return (int)self::db()->query("SELECT count(*) FROM aij_ai_host_jobs
-			WHERE aij_path IS NOT NULL AND aij_status IN ('waiting', 'running')")->fetchColumn();
+	/** Queue a program's own request, a person waiting for it. Returns the job id. */
+	public static function enqueueForProgram(string $model, string $path, string $body): int {
+		$q = self::db()->prepare("INSERT INTO aij_ai_host_jobs (aij_model, aij_priority, aij_path, aij_request, aij_status)
+			VALUES (?, ?, ?, ?, 'waiting') RETURNING aij_ai_host_job_id");
+		$q->execute(array($model, self::PRIORITY_INTERACTIVE, $path, $body));
+		return (int)$q->fetchColumn();
 	}
 
 	/**

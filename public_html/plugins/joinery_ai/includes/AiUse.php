@@ -32,6 +32,7 @@
  * Nothing of a request or an answer is logged, and the row it passes through is
  * deleted at the end.
  *
+ * @version 1.1.1 - a place is a database lock, given back however the request ends
  * @version 1.1.0 - busy is a 503 with Retry-After; programs hold a third of the PHP workers at most
  */
 class AiUse {
@@ -66,6 +67,9 @@ class AiUse {
 	/** Seconds a computer that has the request may be silent: it asks every two whether to go on. */
 	const HEARD_SECONDS = 60;
 
+	/** The database locks that are the places of open requests, numbered from 1. */
+	const PLACES = 'joinery_ai_use';
+
 	/** Seconds after which a program told that the computer is busy should ask again. */
 	const BUSY_ASK_AGAIN = 2;
 
@@ -78,6 +82,20 @@ class AiUse {
 	public static function atOnce(?int $workers = null): int {
 		$set = (int)Globalvars::get_instance()->get_setting('joinery_ai_use_at_once');
 		return max(1, min($set, (int)round(($workers ?? self::phpWorkers()) / 3)));
+	}
+
+	/**
+	 * Take one of $most places for this request; false with none free. A place
+	 * is a lock on this process's own database connection, so it is given back
+	 * however the process ends, killed by a reload of PHP included.
+	 */
+	private static function takePlace(int $most): bool {
+		$q = DbConnector::get_instance()->get_db_link()->prepare('SELECT pg_try_advisory_lock(hashtext(?), ?)');
+		for ($n = 1; $n <= $most; $n++) {
+			$q->execute(array(self::PLACES, $n));
+			if ($q->fetchColumn()) return true;
+		}
+		return false;
 	}
 
 	/** This server's PHP workers; the 5 PHP comes with when that cannot be read. */
@@ -171,12 +189,12 @@ class AiUse {
 			(string)Globalvars::get_instance()->get_setting('joinery_ai_default_model'));
 		$streamed = ($asked->stream ?? false) === true;
 		unset($asked);
-		$job = AiHostJob::enqueueForProgram($model, $form, $body, $most);
-		unset($body);
-		if ($job === null) {
+		if (!self::takePlace($most)) {
 			$answer->refuse(503, 'The computer that runs the AI is busy: ' . $most . ' request' . ($most === 1 ? '' : 's') . ' wait here already. Try again in a moment.', self::BUSY_ASK_AGAIN);
 			return;
 		}
+		$job = AiHostJob::enqueueForProgram($model, $form, $body);
+		unset($body);
 		self::passThrough($answer, $job, $model, $form, $streamed);
 	}
 
@@ -253,7 +271,7 @@ class AiUse {
 			return $asleep->get('aih_name') . ' cannot be reached: it last checked in ' . PairedHostProvider::ago((int)$asleep->secondsSincePoll())
 				. '. It may be asleep, off, or offline.';
 		}
-		return 'No computer that runs AI is paired with this site.';
+		return 'No computer that runs AI was added to this site.';
 	}
 
 	/**

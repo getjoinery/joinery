@@ -26,7 +26,7 @@ function ai_host_link_approve_logic(array $input): LogicResult {
 		return LogicResult::error('Enter the code the app shows.');
 	}
 	if ($session->step_up_outstanding(null, 300)) {
-		return LogicResult::error('Confirm it is you before pairing a computer.', array('requires_stepup' => true));
+		return LogicResult::error('Confirm it is you before adding a computer.', array('requires_stepup' => true));
 	}
 	if (DeviceLink::guessing_too_much()) {
 		return LogicResult::error('Too many incorrect codes. Wait a few minutes and try again.');

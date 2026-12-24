@@ -40,7 +40,7 @@ class AiHostAction {
 
 	/** The answer for a credential with no computer behind it: the app offers to pair again. */
 	public static function unpaired(): LogicResult {
-		return LogicResult::error('This computer is no longer paired with this site.', array('unpaired' => true));
+		return LogicResult::error('This computer was removed from this site.', array('unpaired' => true));
 	}
 
 	/** Note that the computer is there, without a full report (a stream append counts). */

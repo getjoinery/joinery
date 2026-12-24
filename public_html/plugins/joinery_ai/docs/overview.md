@@ -1007,7 +1007,8 @@ profile for the computer is passed over and shows the shortfall on its own row.
 
 **Getting the app.** Your Computers and the setup wizard's *A computer of mine*
 screen show a download button per platform (`AiHostProfiles::downloadHtml()`),
-each with the line saying what that platform needs (`AiHostProfiles::requirement()`).
+each with one sentence saying what that platform needs (`AiHostProfiles::requirement()`,
+from the smallest profile it can take).
 The wizard shows the brief form (`downloadHtml(true)`): the buttons in one row, with what
 each computer needs and how to open the download folded under one line.
 Each installer is named by its own pin file, written by that platform's build:
@@ -1015,9 +1016,7 @@ Each installer is named by its own pin file, written by that platform's build:
 and `local_ai_app_windows.json` for the Windows setup `.exe`
 (`sync/packaging/windows-localai/build.ps1`), each with its file, version, size
 and SHA-256 (`AiHostProfiles::installers()`). A platform with no pin file gets
-no button. The Windows button also says what was measured (an NVIDIA T1000 with
-8 GB and 64 GB of main memory, about 30 seconds an email) and that other setups
-were not. A button goes to `/utils/local_ai_app?file=`, which sends the browser
+no button. A button goes to `/utils/local_ai_app?file=`, which sends the browser
 to the file in this site's `static_files/local_ai/` when it is there and
 otherwise to the same address on the site it takes upgrades from
 (`upgrade_source`), ending at the origin, where this site's own installer for
@@ -1035,9 +1034,11 @@ it: on a Mac, *Open Anyway* in Privacy & Security; on Windows, *More info*, then
 **Pairing.** The app opens a device-link ceremony for the app purpose
 `ai_host` (declared in `plugin.json` `appAccess`, with `linkPage`
 `/admin/joinery_ai/computers`; switched by `joinery_ai_paired_hosts_enabled`).
+On screen this is *adding* a computer; *pair* is only what the code calls it.
 The admin approves the code on **Joinery AI > Your Computers**
-(`views/admin/computers.php`, `assets/js/computers.js`) after a step-up:
-`ai_host_link_approve` mints an `ai_host` app password for the admin and records
+(`views/admin/computers.php`, `assets/js/computers.js`; the app opens it with the code,
+and *Add a computer* in the header of **Computers that run AI** asks for one) after a
+step-up: `ai_host_link_approve` mints an `ai_host` app password for the admin and records
 the computer as an `AiHost` (`aih_ai_hosts`). The credential acts as that admin
 and reaches only the computer actions below, which also require
 `config:write`. Removing the computer (`ai_host_remove`, or the app's own
@@ -1285,7 +1286,7 @@ would go to the other address with the request. It says where the site sent it.
 
 ### Computers that use AI (`/joinery_ai/use/`)
 
-An admin's other computers use the AI of their paired computers through the site, from any
+An admin's other computers use the AI of the computers that run it through the site, from any
 network and over https, with no program of ours on them. *Your Computers* has two lists:
 **Computers that run AI**, and **Computers that use AI** (name, last used, Remove). *Add a
 computer* asks for a name and, after a step-up, shows one address once, with Copy:
@@ -1328,7 +1329,8 @@ or `x-api-key`. The app's window opens the page with *Use it from anywhere…*.
 - *How many at once.* Each open request keeps one of the site's PHP workers, and a site has
   between 3 and 80 of them, by its memory. So programs may hold a third of them, and never more
   than `joinery_ai_use_at_once` (10): 3 requests on a site with 8 workers
-  (`AiUse::atOnce()`). One more gets a 503 with `Retry-After`, at which programs ask again by
+  (`AiUse::atOnce()`). A place is a lock on the request's own database connection
+  (`AiUse::takePlace()`), so it is free again however the request ends. One more gets a 503 with `Retry-After`, at which programs ask again by
   themselves. What the paired computer
   itself sends for it, up to four requests a second, counts against its admin's
   app-credential request limit like the rest of its work.

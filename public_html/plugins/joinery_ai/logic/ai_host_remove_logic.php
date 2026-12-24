@@ -10,7 +10,7 @@
 function ai_host_remove_logic(array $input): LogicResult {
 	$host = new AiHost((int)$input['host_id'], TRUE);
 	if (!$host->key || $host->get('aih_delete_time')) {
-		return LogicResult::error('That computer is not paired with this site.');
+		return LogicResult::error('That computer is not in the list any more.');
 	}
 	$host->remove();
 	return LogicResult::render(array('removed' => true, 'host_id' => (int)$host->key));

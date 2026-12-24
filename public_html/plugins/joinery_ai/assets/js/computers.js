@@ -1,12 +1,12 @@
 /**
- * Your Computers (plugins/joinery_ai/views/admin/computers.php): approving a
- * computer that asked to pair, and adding one that uses the AI.
+ * Your Computers (plugins/joinery_ai/views/admin/computers.php): adding a
+ * computer that runs AI, by the code its app shows, and one that uses it.
  *
- * The pairing form is a popup: Pair a computer opens it, and so does arriving
- * with a code.
+ * Each form is a popup. Add a computer in the header of its list opens it, and
+ * so does the address that button links to (?code, ?add).
  *
  * The Joinery Local AI app opens this page with ?code=. The page shows what is
- * asking (joinery_ai/ai_host_link_info), and Pair this computer approves it
+ * asking (joinery_ai/ai_host_link_info), and Add this computer approves it
  * (joinery_ai/ai_host_link_approve). An approval asks for a fresh confirmation
  * that it is the admin; the server says so (requires_stepup) and the page goes
  * through the shared confirmation and back here with the code kept, where the
@@ -14,11 +14,12 @@
  * this tab's sessionStorage, never the address: a link cannot ask this page to
  * approve a code.
  *
- * Add a computer makes the address a program on that computer is given: an app
+ * Adding one that uses AI makes the address a program on that computer is given: an app
  * password (app_password_create) in the site's address for it. It is shown in
  * the popup once and kept nowhere. The confirmation goes as above, the name
  * kept in the note.
  *
+ * @version 1.1.1 - the buttons are links in the table headers; a person reads add, never pair
  * @version 1.1.0 - Add a computer
  * @version 1.0.3 - the form is a popup (JoineryModal) behind Pair a computer; arriving with a code opens it
  * @version 1.0.2 - coming back from the confirmation finishes the pairing without a second press; a pairing ends on the list, with the computer in it
@@ -85,7 +86,7 @@
 			});
 			lockForm();
 			// On to the list, which now has the computer in it.
-			window.location = '/admin/joinery_ai/computers?paired=' + encodeURIComponent(res.name || '');
+			window.location = '/admin/joinery_ai/computers?added=' + encodeURIComponent(res.name || '');
 		} catch (e) {
 			if (e && e.data && e.data.requires_stepup) {
 				// The name typed so far comes back with the code, and the
@@ -96,7 +97,7 @@
 				window.location = '/profile/verify-stepup?return=' + encodeURIComponent(back);
 				return;
 			}
-			alertBox((e && e.message) || 'The computer could not be paired.', 'danger');
+			alertBox((e && e.message) || 'The computer could not be added.', 'danger');
 		}
 	}
 
@@ -130,6 +131,17 @@
 		else { document.addEventListener('DOMContentLoaded', attach); }
 	}
 
+	/** A header button opens its popup here; in a new tab, its address does. */
+	function onHeaderButton(query, open) {
+		document.querySelectorAll('a[href="/admin/joinery_ai/computers?' + query + '"]').forEach(function (a) {
+			a.addEventListener('click', function (e) {
+				if (e.ctrlKey || e.metaKey || e.shiftKey) { return; }
+				e.preventDefault();
+				open();
+			});
+		});
+	}
+
 	/** The form, in the kit popup. */
 	function openForm() {
 		var box = $('aihPairBox');
@@ -137,13 +149,13 @@
 		box.hidden = false;
 		// The popup's own row carries the actions, so they stay on screen
 		// however short the window; the form's copies are put away (its submit
-		// button stays in the form, so Enter still pairs).
+		// button stays in the form, so Enter still works).
 		var form = box.querySelector('form');
 		box.querySelectorAll('form button').forEach(function (b) { b.hidden = true; });
 		JoineryModal.open(box, { buttons: [
 			{ label: 'Close', style: 'secondary' },
 			{ label: 'Not mine, refuse', style: 'secondary', close: false, onClick: function () { deny(); } },
-			{ label: 'Pair this computer', style: 'primary', close: false, onClick: function () {
+			{ label: 'Add this computer', style: 'primary', close: false, onClick: function () {
 				if (form && form.requestSubmit) { form.requestSubmit(); } else { approve(); }
 			} }
 		] });
@@ -225,7 +237,7 @@
 	function initAdd() {
 		var f = field('user_name');
 		if (!f) { return; }
-		$('aihAddOpen').onclick = openAdd;
+		onHeaderButton('add', openAdd);
 		interceptSubmit(f.closest('form'), add);
 		var pending = takeNote(ADDING);
 		if (CFG.add) { openAdd(); }
@@ -236,8 +248,8 @@
 		initAdd();
 		var f = field('code');
 		if (!f) { return; }
-		if ($('aihPairOpen')) { $('aihPairOpen').onclick = openForm; }
-		if (CFG.code) { openForm(); }
+		onHeaderButton('code', openForm);
+		if (CFG.connect) { openForm(); }
 		f.addEventListener('change', resolve);
 		interceptSubmit(f.closest('form'), approve);
 		if ($('aihDeny')) { $('aihDeny').onclick = deny; }

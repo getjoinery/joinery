@@ -12,6 +12,7 @@
  * The Joinery Local AI app has the same rules and a copy of the file, for a
  * computer no site gives a profile (sync/jla/src/profiles.rs): change both.
  *
+ * @version 1.6.0 - requirement() is one sentence per platform, said once under its download button
  * @version 1.5.1 - the app downloads its model without being paired
  * @version 1.5.0 - downloadHtml() shows each installer's SHA-256 and how to compare it
  * @version 1.4.0 - optionalFor(): models offered to a computer beside its own
@@ -159,16 +160,23 @@ class AiHostProfiles {
 		return $lacks;
 	}
 
-	/** What a computer needs for the smallest profile on $platform, as a phrase ("a Mac with ..."), or null when none runs there. */
+	/**
+	 * What a computer needs for the smallest profile on $platform, as one
+	 * sentence, or null when none runs there. A PC whose main memory alone is
+	 * the total always has enough; one with 32 GB needs the rest on its card.
+	 */
 	public static function requirement(string $platform): ?string {
 		if (self::isWindows($platform)) {
 			$w = self::smallestWindows();
 			if ($w === null) return null;
-			return 'a Windows PC with an NVIDIA graphics card with ' . (int)($w['min_gpu_memory_gb'] ?? 0) . ' GB or more, at least '
-				. (int)($w['min_memory_gb'] ?? 0) . ' GB of main memory, and ' . (int)($w['min_total_gb'] ?? 0) . ' GB of the two together';
+			$total = (int)($w['min_total_gb'] ?? 0);
+			$card = (int)($w['min_gpu_memory_gb'] ?? 0);
+			$ram = max($total, (int)($w['min_memory_gb'] ?? 0));
+			return 'Requires an NVIDIA graphics card with at least ' . $card . ' GB of VRAM, and ' . $ram . ' GB of system RAM'
+				. ($ram > 32 && $total - 32 >= $card ? ' (32 GB is enough with a ' . ($total - 32) . ' GB card)' : '') . '.';
 		}
 		$all = self::all();
-		return $all ? 'a Mac with Apple silicon and ' . (int)($all[0]['min_memory_gb'] ?? 0) . ' GB of memory or more' : null;
+		return $all ? 'Requires Apple silicon and at least ' . (int)($all[0]['min_memory_gb'] ?? 0) . ' GB of memory.' : null;
 	}
 
 	/**
@@ -238,9 +246,6 @@ class AiHostProfiles {
 				. 'Download for ' . $labels[$platform] . ($brief || $pin['version'] === '' ? '' : ' ' . htmlspecialchars($pin['version'])) . '</a>';
 			$note = '';
 			if ($platform === 'windows') {
-				$note .= '<p class="jy-muted">Measured on an NVIDIA T1000 (8 GB) with 64 GB: about 30 seconds an email. '
-					. 'Other setups have not been measured; a smaller card is slower. Once installed, it downloads Ollama and the model '
-					. '(about 33 GB).</p>';
 				if (!$pin['signed']) {
 					$note .= '<p class="jy-muted">Run the downloaded file. The first time, Windows says <em>Windows protected your PC</em>: '
 						. 'choose <em>More info</em>, then <em>Run anyway</em>.</p>';
@@ -255,7 +260,7 @@ class AiHostProfiles {
 			$html = '<p>' . implode(' ', $buttons) . '</p><details><summary class="jy-muted">What each computer needs, and opening the download</summary>';
 			foreach ($pins as $platform => $pin) {
 				$need = self::requirement($platform);
-				$html .= '<p><strong>' . $labels[$platform] . '</strong>' . ($need !== null ? ': ' . htmlspecialchars($need) . '.' : '') . '</p>' . $notes[$platform];
+				$html .= '<p><strong>' . $labels[$platform] . '</strong>' . ($need !== null ? ': ' . htmlspecialchars($need) : '') . '</p>' . $notes[$platform];
 			}
 			return $html . '</details>';
 		}
@@ -264,7 +269,7 @@ class AiHostProfiles {
 			$html .= '<p>' . $buttons[$platform] . ' <span class="jy-muted">' . max(1, (int)round($pin['size'] / 1048576)) . ' MB</span>';
 			$need = self::requirement($platform);
 			if ($need !== null) {
-				$html .= '<br><small class="jy-muted">For ' . htmlspecialchars($need) . '.</small>';
+				$html .= '<br><small class="jy-muted">' . htmlspecialchars($need) . '</small>';
 			}
 			$html .= '</p>' . $notes[$platform];
 		}

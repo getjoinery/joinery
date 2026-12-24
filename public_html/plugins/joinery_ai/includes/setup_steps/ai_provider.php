@@ -191,8 +191,8 @@ if ($setup_ai_found) {
 		. 'press "Test it" to ask now.</p>';
 }
 if ($setup_ai_paired > 0) {
-	echo '<p>' . $setup_ai_paired . ' computer' . ($setup_ai_paired === 1 ? ' is' : 's are')
-		. ' paired with this site through Joinery Local AI: <a href="/admin/joinery_ai/computers">Your Computers</a>.</p>';
+	echo '<p>' . $setup_ai_paired . ' computer' . ($setup_ai_paired === 1 ? ' runs' : 's run')
+		. ' AI for this site with Joinery Local AI: <a href="/admin/joinery_ai/computers">Your Computers</a>.</p>';
 }
 ?>
 			<?php // Shown when nothing answered and no model or paired computer is there already: the app that sets one up. ?>
@@ -200,7 +200,7 @@ if ($setup_ai_paired > 0) {
 				<h4>Set one up with Joinery Local AI</h4>
 				<p>Joinery has apps you can download that set up local AI for you. Pick your computer below.</p>
 				<?php echo AiHostProfiles::downloadHtml(true); ?>
-				<p class="jy-muted">Once it is installed, its window opens. Press <em>Pair with your site</em> and enter
+				<p class="jy-muted">Once it is installed, its window opens. Press <em>Use it from anywhere…</em> and enter
 				<strong><?php echo htmlspecialchars((string)($_SERVER['HTTP_HOST'] ?? 'this site\'s address')); ?></strong>. It does the rest.</p>
 			</div>
 		</div>
