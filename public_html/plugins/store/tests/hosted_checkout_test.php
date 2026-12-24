@@ -175,8 +175,10 @@ function hco_lines($order) {
 	return $order ? count(iterator_to_array(new MultiOrderItem(array('odi_ord_order_id' => $order->key)))) : 0;
 }
 
-$db = DbConnector::get_instance()->get_db_link();
-$records = function () use ($db) { return (int)$db->query('SELECT count(*) FROM gpr_gateway_payment_records')->fetchColumn(); };
+/** The payments this run's browser session recorded: another suite can be recording its own on the same database. */
+$records = function (): int {
+	return (int)(new MultiGatewayPaymentRecord(array('gpr_session_hash' => GatewayPaymentRecord::current_session_hash())))->count_all();
+};
 
 // ===========================================================================
 section('A page view records nothing; the button starts and records');
@@ -217,7 +219,8 @@ foreach (array('too long' => str_repeat('a', 81) . '@example.com', 'not an addre
 		$at_stripe = count($stripe->made);
 		list($result, $messages) = hco_request('POST', array(), array('start_hosted_checkout' => '1', 'cart_cs' => $cart->get_hash()));
 		check($result->redirect === StoreAddress::get('cart', 'checkout') && strpos($messages, $bad) !== false
-			&& $records() === $before && count($stripe->made) === $at_stripe, $what . ', for ' . $whose . ': named, and no payment starts', $messages);
+			&& $records() === $before && count($stripe->made) === $at_stripe, $what . ', for ' . $whose . ': named, and no payment starts',
+			$messages . ' to ' . $result->redirect . ', recorded ' . $before . ' -> ' . $records() . ', at Stripe ' . $at_stripe . ' -> ' . count($stripe->made));
 	}
 }
 $session = SessionControl::get_instance();

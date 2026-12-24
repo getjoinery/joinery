@@ -153,12 +153,15 @@ check((int)$db->query("SELECT count(*) FROM url_urls WHERE url_incoming LIKE '/%
 check((string)Globalvars::get_instance()->get_setting('urls_active', true, true) === '1', 'forwarding is switched on');
 
 section('A second run writes nothing');
-$count = function () use ($db): int {
-	return (int)$db->query('SELECT count(*) FROM url_urls')->fetchColumn();
+// This run's own posts and the feed: another suite can write a post on the same database meanwhile.
+$count = function () use ($db, $incoming_like): int {
+	$q = $db->prepare("SELECT count(*) FROM url_urls WHERE url_incoming LIKE ? OR url_incoming = 'rss20_feed'");
+	$q->execute(array($incoming_like));
+	return (int)$q->fetchColumn();
 };
 $before = $count();
 $again = PluginAddressMoves::run(2);
-check(($again['url_urls.forwards'] ?? 0) === 0 && $count() === $before, 'no row is written twice', json_encode($again));
+check($before >= 3 && $count() === $before, 'no row is written twice', $before . ' -> ' . $count() . ' ' . json_encode($again));
 
 section('A later post gets no row');
 $new = $make_post('bf-' . $suffix . '-new');

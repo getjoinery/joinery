@@ -47,17 +47,21 @@ if ! command -v go >/dev/null 2>&1; then
     exit 0
 fi
 
-if (cd "${SEALER}" && go vet ./... >/dev/null 2>&1); then
+# What failed is said from the run that failed: a second run may pass. The runner
+# shows the FAIL line only, so the names are in it.
+if GO_OUT="$(cd "${SEALER}" && go vet ./... 2>&1)"; then
     ok "go vet is clean"
 else
-    bad "go vet reported problems"
+    bad "go vet reported problems: $(tail -n 1 <<< "${GO_OUT}")"
+    tail -n 20 <<< "${GO_OUT}" | sed 's/^/    /'
 fi
 
-if (cd "${SEALER}" && go test ./... >/dev/null 2>&1); then
+if GO_OUT="$(cd "${SEALER}" && go test ./... 2>&1)"; then
     ok "the relay's Go tests pass (wire forms, freshness, caps, decoys, sessions, relay routes)"
 else
-    bad "the relay's Go tests failed"
-    (cd "${SEALER}" && go test ./... 2>&1 | tail -20)
+    failed="$(grep -E '^[[:space:]]*--- FAIL|^panic:|build failed' <<< "${GO_OUT}" | tr -s '[:space:]' ' ')"
+    bad "the relay's Go tests failed: ${failed:-$(tail -n 1 <<< "${GO_OUT}")}"
+    tail -n 60 <<< "${GO_OUT}" | sed 's/^/    /'
 fi
 
 echo

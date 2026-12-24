@@ -140,14 +140,16 @@ check($main->can_create(), 'it can create servers');
 
 $fakes['tok-bad'] = new FakeCloudAccountDriver('tok-bad');
 $fakes['tok-bad']->fail = 401;
-$before = (int)$db->query("SELECT count(*) FROM oca_operator_cloud_accounts")->fetchColumn();
+// The accounts this admin added: another suite can add its own on the same database meanwhile.
+$added = function () use ($uid): int { return (int)(new MultiOperatorCloudAccount(array('oca_added_by_usr_user_id' => $uid)))->count_all(); };
+$before = $added();
 $said = '';
 try {
 	OperatorCloudAccount::add_key('tok-bad', $uid);
 } catch (OperatorCloudAccountException $e) {
 	$said = $e->getMessage();
 }
-check(strpos($said, 'did not accept') !== false && (int)$db->query("SELECT count(*) FROM oca_operator_cloud_accounts")->fetchColumn() === $before,
+check(strpos($said, 'did not accept') !== false && $before > 0 && $added() === $before,
 	'a key the provider refuses is said and saves nothing: ' . $said);
 $said = '';
 try {

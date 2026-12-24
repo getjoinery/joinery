@@ -384,7 +384,9 @@ try {
 		'and the lowering receipt says so instead of reading done');
 
 	section('fortress_parse_store stores the parse once');
-	$files_before = intval($db->query('SELECT count(*) FROM fil_files')->fetchColumn());
+	// The owner's Files: another suite can make its own on the same database meanwhile.
+	$files = function () use ($owner_id): int { return (int)(new MultiFile(array('fil_usr_user_id' => $owner_id)))->count_all(); };
+	$files_before = $files();
 	$stored = MailboxFortressParse::storeParts($owner_id, $params, array($part));
 	check($stored === array('id' => $id, 'stored' => true), 'the owner\'s post is stored');
 	$row = $row_of($id);
@@ -417,8 +419,7 @@ try {
 	check(!isset($owner_service->listThreads(intval($alias->key), array('inbox' => true))['fortress_pending']),
 		'and the list says nothing waits');
 	check($spam_on || $unread_of() === $unread_waiting + 1, 'filed in the Inbox, it counts as unread only now');
-	check(intval($db->query('SELECT count(*) FROM fil_files')->fetchColumn()) === $files_before + 1,
-		'one File for the one part, none left over');
+	check($files() === $files_before + 1, 'one File for the one part, none left over', $files_before . ' -> ' . $files());
 	check(MailboxFortressLevel::loweringBacklogCount($owner_id, intval($domain->key)) === 1,
 		'parsed, it joins the lowering walk');
 	$domain->set_security_level(InboundEmailDomain::LEVEL_FORTRESS);

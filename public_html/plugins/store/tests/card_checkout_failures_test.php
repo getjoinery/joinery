@@ -123,7 +123,7 @@ class CcfStripe extends StripeHelper {
 
 	public function intent($status, $amount) {
 		return \Stripe\PaymentIntent::constructFrom(array(
-			'id' => 'pi_ccf', 'object' => 'payment_intent', 'status' => $status, 'client_secret' => 'pi_ccf_secret',
+			'id' => 'pi_ccf_' . $GLOBALS['run_id'], 'object' => 'payment_intent', 'status' => $status, 'client_secret' => 'pi_ccf_secret',
 			'amount_received' => $status === 'succeeded' ? $amount : 0,
 			'latest_charge' => $status === 'succeeded' ? 'ch_ccf' : null,
 			'last_payment_error' => $status === 'requires_payment_method' ? array('type' => 'invalid_request_error',
@@ -134,11 +134,11 @@ class CcfStripe extends StripeHelper {
 
 	public function sub(array $plan) {
 		return \Stripe\Subscription::constructFrom(array(
-			'id' => 'sub_ccf', 'object' => 'subscription', 'status' => $plan[0], 'current_period_end' => 1893456000,
+			'id' => 'sub_ccf_' . $GLOBALS['run_id'], 'object' => 'subscription', 'status' => $plan[0], 'current_period_end' => 1893456000,
 			'latest_invoice' => array(
 				'id' => 'in_ccf', 'object' => 'invoice', 'amount_paid' => $plan[1],
 				'payment_intent' => array(
-					'id' => 'pi_sub', 'object' => 'payment_intent', 'status' => $plan[2], 'client_secret' => 'pi_sub_secret',
+					'id' => 'pi_sub_' . $GLOBALS['run_id'], 'object' => 'payment_intent', 'status' => $plan[2], 'client_secret' => 'pi_sub_secret',
 					'last_payment_error' => $plan[3] ? array('type' => 'card_error', 'message' => $plan[3]) : null,
 				),
 			),
@@ -306,7 +306,7 @@ check($stripe->log() === 'paymentMethods.attach,customers.update,paymentIntents.
 	'the card is saved, the payment authorized, then captured', $stripe->log());
 check(($stripe->last_create['intent']['capture_method'] ?? '') === 'manual' && empty($stripe->last_create['intent']['setup_future_usage']),
 	'authorized for capture later, not saved for later use with no subscription to follow');
-check(ccf_status($order) === Order::STATUS_PAID && $order->get('ord_stripe_payment_intent_id') === 'pi_ccf'
+check(ccf_status($order) === Order::STATUS_PAID && $order->get('ord_stripe_payment_intent_id') === 'pi_ccf_' . $run_id
 	&& $order->get('ord_stripe_charge_id') === 'ch_ccf', 'the order is paid and names its payment and charge');
 check(count(ccf_items($order)) === 1, 'with its line');
 
@@ -324,7 +324,7 @@ $items = ccf_items($order);
 $sub_item = null;
 foreach ($items as $item) { if ($item->get('odi_is_subscription')) $sub_item = $item; }
 check(ccf_status($order) === Order::STATUS_PAID && count($items) === 2, 'the order is paid with both lines');
-check($sub_item && $sub_item->get('odi_stripe_subscription_id') === 'sub_ccf' && $sub_item->get('odi_stripe_foreign_invoice_id') === 'in_ccf'
+check($sub_item && $sub_item->get('odi_stripe_subscription_id') === 'sub_ccf_' . $run_id && $sub_item->get('odi_stripe_foreign_invoice_id') === 'in_ccf'
 	&& $sub_item->get('odi_subscription_status') === 'active', 'the subscription line carries its subscription and first invoice');
 check($sub_item && strpos((string)$sub_item->get('odi_subscription_period_end'), '2030-01-01') === 0,
 	'with its period end recorded at checkout (R2)');

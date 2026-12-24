@@ -68,8 +68,9 @@ harness_set_setting_mem('paypal_api_key_test', 'ppu_fake_key');
 harness_set_setting_mem('paypal_api_secret_test', 'ppu_fake_secret');
 
 section('The PayPal button while PayPal cannot be reached');
+/** The payments this run's browser session recorded: another suite can be recording its own on the same database. */
 $records = function (): int {
-	return (int)DbConnector::get_instance()->get_db_link()->query('SELECT count(*) FROM gpr_gateway_payment_records')->fetchColumn();
+	return (int)(new MultiGatewayPaymentRecord(array('gpr_session_hash' => GatewayPaymentRecord::current_session_hash())))->count_all();
 };
 $before = $records();
 $hash = $cart->get_hash();
