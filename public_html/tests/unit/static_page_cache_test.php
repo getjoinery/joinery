@@ -534,4 +534,105 @@ $_SERVER['REQUEST_URI'] = '/admin/admin_static_cache';
 check(StaticPageCache::markAsNostatic('/kept') !== false && StaticPageCache::checkCache('/kept', array()) === 'nostatic', 'an admin can mark a page from the cache\'s own admin page');
 if ($kept_uri === null) { unset($_SERVER['REQUEST_URI']); } else { $_SERVER['REQUEST_URI'] = $kept_uri; }
 
+section('a mark a person set stays until they delete it');
+$mark_uri = $_SERVER['REQUEST_URI'] ?? null;
+$_SERVER['REQUEST_URI'] = '/admin/admin_static_cache';
+$mark_status = function (string $path) use ($dir): string {
+	StaticPageCache::setCacheDirForTests($dir . '/marks');
+	foreach (StaticPageCache::listEntries() as $e) {
+		if ($e['url'] === $path) return $e['status'] . ($e['by_admin'] ? ' by admin' : '');
+	}
+	return 'none';
+};
+StaticPageCache::setCacheDirForTests($dir . '/marks');
+unset($_SERVER['REQUEST_URI']);
+StaticPageCache::createCache('/mine', array(), $html);
+check(file_exists($dir . '/marks/mine.html'), 'a page is saved');
+check(StaticPageCache::markAsNostatic('/mine', array(), true) === true && $mark_status('/mine') === 'nostatic by admin'
+	&& !file_exists($dir . '/marks/mine.html'), 'marking it takes the saved copy away', $mark_status('/mine'));
+StaticPageCache::invalidateUrl('/mine', array());
+check($mark_status('/mine') === 'nostatic by admin', 'the refresh and the second look leave the mark', $mark_status('/mine'));
+check(StaticPageCache::checkCache('/mine', array()) === 'nostatic', 'so the page is still not served from the cache');
+StaticPageCache::createCache('/mine/child', array(), $html);
+check(StaticPageCache::invalidatePath('/mine', true) === 1 && $mark_status('/mine') === 'nostatic by admin' && $mark_status('/mine/child') === 'none',
+	'a change to the page and those under it leaves the mark and drops the copies', $mark_status('/mine'));
+check(StaticPageCache::createCache('/mine', array(), $html) === false && $mark_status('/mine') === 'nostatic by admin'
+	&& !file_exists($dir . '/marks/mine.html'), 'a page that was being built when the mark was set is not saved', $mark_status('/mine'));
+StaticPageCache::markAsNostatic('/mine', array());
+check($mark_status('/mine') === 'nostatic by admin', "the site's own verdict does not replace it", $mark_status('/mine'));
+StaticPageCache::deleteEntry('/mine', array());
+check($mark_status('/mine') === 'none' && StaticPageCache::checkCache('/mine', array()) === false, 'deleting it lets the page be saved again', $mark_status('/mine'));
+StaticPageCache::createCache('/race', array(), $html);
+$race = json_decode((string)file_get_contents($dir . '/marks/index.json'), true);
+foreach ($race as $key => $e) if (($e['url'] ?? '') === '/race') $race[$key] = array('status' => 'nostatic', 'url' => '/race', 'time' => 1, 'set_by' => 'admin');
+file_put_contents($dir . '/marks/index.json', json_encode($race));
+unlink($dir . '/marks/race.html');
+check(StaticPageCache::checkCache('/race', array()) === false && $mark_status('/race') === 'nostatic by admin',
+	'a request that read the index before the mark was set does not take it away', $mark_status('/race'));
+StaticPageCache::deleteEntry('/race', array());
+StaticPageCache::createCache('/gone', array(), $html);
+StaticPageCache::createCache('/gone.xml', array(), '<?xml version="1.0"?><a/>');
+$gone_files = function () use ($dir) { return count(glob($dir . '/marks/gone*') ?: array()); };
+check($gone_files() === 2, 'two pages are saved, one of them not HTML', (string)$gone_files());
+StaticPageCache::invalidateUrl('/gone', array());
+StaticPageCache::invalidateUrl('/gone.xml', array());
+check($gone_files() === 0, 'invalidateUrl() deletes the saved file with the entry', (string)$gone_files());
+StaticPageCache::createCache('/gone', array(), $html);
+StaticPageCache::createCache('/gone.xml', array(), '<?xml version="1.0"?><a/>');
+StaticPageCache::invalidatePaths(array('/gone', '/gone.xml'), array());
+check($gone_files() === 0, 'and so does invalidatePaths()', (string)$gone_files());
+StaticPageCache::markAsNostatic('/its-own', array());
+StaticPageCache::invalidateUrl('/its-own', array());
+check($mark_status('/its-own') === 'none', "the site's own mark still goes at the second look", $mark_status('/its-own'));
+
+StaticPageCache::markAsNostatic('/login', array(), true);
+check(StaticPageCache::isExcludedPath('/login') && StaticPageCache::checkCache('/login', array()) === 'nostatic' && $mark_status('/login') === 'nostatic by admin', 'a mark on a path that is never cached is left alone too');
+StaticPageCache::skipThisRequest();
+check(StaticPageCache::markAsNostatic('/skipped', array()) === false && StaticPageCache::markAsNostatic('/skipped', array(), true) === true,
+	'a person can set one from a page that is itself never cached');
+StaticPageCache::setCacheDirForTests($dir . '/marks');
+for ($i = 0; $i < StaticPageCache::MAX_QUERY_COPIES; $i++) $flood['q' . $i] = array('status' => 'nostatic', 'url' => '/full?x=' . $i, 'time' => time() + 1000 + $i);
+file_put_contents($dir . '/marks/index.json', json_encode($flood + (array)json_decode((string)file_get_contents($dir . '/marks/index.json'), true)));
+StaticPageCache::setCacheDirForTests($dir . '/marks');
+check(StaticPageCache::markAsNostatic('/full', array('x' => 'new')) === false && StaticPageCache::markAsNostatic('/full', array('x' => 'new'), true) === true,
+	"and on a path whose made-up queries have used up its entries");
+check(StaticPageCache::markAsNostatic('/full', array('utm_source' => 'x'), true) === false, 'a campaign link is refused, and says so');
+$listed = StaticPageCache::listEntries();
+check(array_unique(array_column(array_slice($listed, 0, 3), 'by_admin')) === array(true) && $listed[3]['by_admin'] === false
+	&& $listed[3]['modified'] >= $listed[4]['modified'], "the list puts a person's marks first, then the newest");
+array_map('unlink', array_filter(glob($dir . '/marks/{,.}*', GLOB_BRACE) ?: array(), 'is_file'));
+@rmdir($dir . '/marks');
+StaticPageCache::setCacheDirForTests($dir);
+if ($mark_uri !== null) $_SERVER['REQUEST_URI'] = $mark_uri;
+
+section('an address is read as it was written');
+foreach (array('/about' => array('/about', ''), 'https://example.com/about?b=2&a=1' => array('/about', 'b=2&a=1'), 'https://example.com' => array('/', ''), '' => array('/', ''),
+	'/schedule/10:30' => array('/schedule/10:30', ''), 'https://example.com:8080/schedule/10:30?x=1' => array('/schedule/10:30', 'x=1'),
+	'/watch?t=1:30' => array('/watch', 't=1:30'), '/a?b=http://c:80/' => array('/a', 'b=http://c:80/'), '/a?b=1#frag' => array('/a', 'b=1')) as $address => $parts) {
+	check(StaticPageCache::splitAddress($address) === $parts, $address === '' ? '(nothing)' : $address, json_encode(StaticPageCache::splitAddress($address)));
+}
+$mark_uri = $_SERVER['REQUEST_URI'] ?? null;
+unset($_SERVER['REQUEST_URI']);
+StaticPageCache::setCacheDirForTests($dir . '/marks');
+$kept = function (string $path): bool { return StaticPageCache::getCacheMetadata($path, array()) !== null; };
+foreach (array('/', '/schedule/10:30', '/blog/tag/AI', '/blog/tag/chronic%20pain', '/blog/tag/other') as $path) StaticPageCache::createCache($path, array(), $html);
+StaticPageCache::invalidatePath('/');
+check(!$kept('/') && $kept('/schedule/10:30'), 'a change to the homepage leaves /schedule/10:30 saved');
+StaticPageCache::invalidatePaths(array('/schedule/10:30', '/blog/tag/ai', '/blog/tag/chronic pain'), array());
+check(!$kept('/schedule/10:30') && !$kept('/blog/tag/AI') && !$kept('/blog/tag/chronic%20pain') && $kept('/blog/tag/other'),
+	'a changed page is found whatever capitals and %-codes its copy was asked for with, and no other goes');
+
+section('a copy that goes between the look and the read');
+StaticPageCache::createCache('/vanishes', array(), $html);
+$file = StaticPageCache::checkCache('/vanishes', array());
+check(is_string($file) && unlink($file), 'the copy is found, then goes');
+ob_start();
+$answered = StaticPageCache::serve($file, '/vanishes', array());
+$sent = ob_get_clean();
+check($answered === false && $sent === '' && $kept('/vanishes'), 'the page is built, not answered empty');
+array_map('unlink', array_filter(glob($dir . '/marks/{,.}*', GLOB_BRACE) ?: array(), 'is_file'));
+@rmdir($dir . '/marks');
+StaticPageCache::setCacheDirForTests($dir);
+if ($mark_uri !== null) $_SERVER['REQUEST_URI'] = $mark_uri;
+
 harness_finish();

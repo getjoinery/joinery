@@ -30,6 +30,7 @@
  *
  * Run: php tests/run.php --only=tests/core/cached_page_no_database_test.php
  *
+ * @version 1.9 - a mark a person set outlives the second look and a flush from the web
  * @version 1.8 - the one request in a hundred that rebuilds a page saves what it built, and never while the cache is off
  * @version 1.7 - a __route of the request's own chooses nothing, and an oddly spelled address keeps its own copy
  * @version 1.6 - Strict-Transport-Security goes to a cached request that came over HTTPS, from a copy built over HTTP
@@ -165,6 +166,8 @@ require_once($root . "/includes/Globalvars.php");
 StaticPageCache::setCacheDirForTests(getenv("CPT_CACHE"));
 // The router rolls rand(1, 100) once for a page the cache knows: a test says what comes up.
 if (isset($_SERVER["HTTP_X_CPT_SEED"])) { mt_srand((int)$_SERVER["HTTP_X_CPT_SEED"]); }
+// A flush made by a web request, as a settings save makes one.
+if (isset($_SERVER["HTTP_X_CPT_FLUSH"])) { StaticPageCache::clearAll(); }
 register_shutdown_function(function () {
 	$connected = class_exists("DbConnector", false)
 		&& (new ReflectionProperty("DbConnector", "instance"))->getValue() !== null;
@@ -379,6 +382,17 @@ if ($served !== null) {
 	check(empty($get($page, $usual)['log']['hit']) && $state() === 'nostatic', 'a page marked as never cached is built each time');
 	$get($page, $refresh);
 	check($state() === 'cached' && !empty($get($page, $usual)['log']['hit']), 'until the second look finds it can be, and saves it', $state());
+
+	StaticPageCache::setCacheDirForTests($dir . '/cache');
+	StaticPageCache::markAsNostatic($page, array(), true);
+	$get($page, $refresh);
+	check($state() === 'nostatic' && empty($get($page, $usual)['log']['hit']), 'a mark a person set outlives the second look', $state());
+	$get($page, array($usual[0], 'X-Cpt-Flush: 1'));
+	check($state() === 'nostatic' && $saved_pages() === 0, 'and a flush of the whole cache, which drops every saved page', $state() . ', ' . $saved_pages());
+	StaticPageCache::setCacheDirForTests($dir . '/cache');
+	StaticPageCache::deleteEntry($page, array());
+	$get($page, $usual);
+	check($state() === 'cached' && !empty($get($page, $usual)['log']['hit']), 'until it is deleted: the page is saved and served again', $state());
 
 	StaticPageCache::setCacheDirForTests($dir . '/cache');
 	StaticPageCache::invalidateUrl($page, array());

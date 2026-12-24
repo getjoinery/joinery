@@ -96,9 +96,8 @@ if ($action) {
             case 'invalidate_url':
                 $url = LibraryFunctions::fetch_variable('url', '', 1, '');
                 if ($url) {
-                    $url_parts = parse_url($url);
-                    $path = $url_parts['path'] ?? '/';
-                    parse_str($url_parts['query'] ?? '', $params);
+                    list($path, $query) = StaticPageCache::splitAddress(trim($url));
+                    parse_str($query, $params);
                     StaticPageCache::invalidateUrl($path, $params);
                     $message = new DisplayMessage(
                         "Invalidated cache for: {$url}",
@@ -131,17 +130,15 @@ if ($action) {
                     // The check is of this site's own pages. Whatever is typed, only
                     // its path and query are kept and the address fetched is the
                     // site's own: this page never fetches an address an admin chose.
-                    $typed = preg_match('/^https?:\/\//i', $url) ? (parse_url($url) ?: array()) : (parse_url('/' . ltrim($url, '/')) ?: array());
-                    $own = LibraryFunctions::get_absolute_url(($typed['path'] ?? '/') . (isset($typed['query']) ? '?' . $typed['query'] : ''));
-                    $other_site = isset($typed['host'])
-                        && strcasecmp((string)$typed['host'], (string)parse_url($own, PHP_URL_HOST)) !== 0 ? (string)$typed['host'] : '';
-                    $url = $own;
+                    $url = trim($url);
+                    $typed_host = preg_match('~^https?://(?:[^/?#@]*@)?([^/?#]*?)(?::\d*)?(?:[/?#]|$)~i', $url, $m) ? $m[1] : '';
+                    list($path, $query) = StaticPageCache::splitAddress($url);
+                    $url = LibraryFunctions::get_absolute_url('/' . ltrim($path, '/') . ($query !== '' ? '?' . $query : ''));
+                    $other_site = strcasecmp($typed_host, (string)parse_url(LibraryFunctions::get_absolute_url('/'), PHP_URL_HOST)) !== 0 ? $typed_host : '';
                     $diagnosis = StaticPageCache::diagnoseCacheability($url, true);
 
                     // Check for actual cached file and its HTML comment
-                    $url_parts = parse_url($url);
-                    $path = $url_parts['path'] ?? '/';
-                    parse_str($url_parts['query'] ?? '', $params);
+                    parse_str($query, $params);
                     $cache_file_path = StaticPageCache::checkCache($path, $params);
 
                     if ($cache_file_path && $cache_file_path !== 'nostatic' && file_exists($cache_file_path)) {
@@ -239,15 +236,15 @@ if ($action) {
             case 'mark_nostatic':
                 $url = LibraryFunctions::fetch_variable('url', '', 1, '');
                 if ($url) {
-                    $url_parts = parse_url($url);
-                    $path = $url_parts['path'] ?? '/';
-                    parse_str($url_parts['query'] ?? '', $params);
-                    StaticPageCache::markAsNostatic($path, $params);
+                    list($path, $query) = StaticPageCache::splitAddress(trim($url));
+                    parse_str($query, $params);
+                    $marked = StaticPageCache::markAsNostatic($path, $params, true);
                     $message = new DisplayMessage(
-                        "Marked as non-cacheable: {$url}",
-                        'Success',
+                        $marked ? "Marked as non-cacheable: {$url}"
+                            : "Not marked: {$url}. A link with campaign tags or a click id is never saved; mark the page's own address. For any other address, check that the cache directory is writable.",
+                        $marked ? 'Success' : 'Error',
                         '/\/admin\/admin_static_cache.*/',
-                        DisplayMessage::MESSAGE_ANNOUNCEMENT,
+                        $marked ? DisplayMessage::MESSAGE_ANNOUNCEMENT : DisplayMessage::MESSAGE_ERROR,
                         DisplayMessage::MESSAGE_DISPLAY_IN_PAGE,
                         'cache_action',
                         true
@@ -271,12 +268,11 @@ if ($action) {
             case 'delete_from_index':
                 $url = LibraryFunctions::fetch_variable('url', '', 1, '');
                 if ($url) {
-                    $url_parts = parse_url($url);
-                    $path = $url_parts['path'] ?? '/';
-                    parse_str($url_parts['query'] ?? '', $params);
+                    list($path, $query) = StaticPageCache::splitAddress($url);
+                    parse_str($query, $params);
 
-                    // Remove from index (this also deletes cache file if it exists)
-                    StaticPageCache::invalidateUrl($path, $params);
+                    // Remove from index, a mark set here included (this also deletes cache file if it exists)
+                    StaticPageCache::deleteEntry($path, $params);
                     $message = new DisplayMessage(
                         "Deleted from index: {$url}",
                         'Success',
@@ -314,49 +310,10 @@ if ($action) {
 $stats = StaticPageCache::getCacheStats();
 $cached_urls = StaticPageCache::getCachedUrls(50);
 
-// Get the index to see all entries (cached and nostatic)
-$index_file = PathHelper::getSiteRoot() . '/cache/static_pages/index.json';
-$all_urls = [];
-
-if (file_exists($index_file)) {
-    $index = json_decode(file_get_contents($index_file), true);
-
-    foreach ($index as $hash => $entry) {
-        // Skip the _config entry
-        if ($hash === StaticPageCache::CONFIG_KEY || $hash === StaticPageCache::LEGACY_CONFIG_KEY || $hash === StaticPageCache::HEADERS_KEY) continue;
-
-        // Handle new array format with URL and status
-        if (is_array($entry) && isset($entry['status'])) {
-            if ($entry['status'] === 'cached') {
-                // For cached entries, get file info
-                $cache_file = PathHelper::getSiteRoot() . '/cache/static_pages/' . $hash . '.html';
-                if (file_exists($cache_file)) {
-                    $all_urls[] = [
-                        'url' => $entry['url'],
-                        'status' => 'cached',
-                        'size' => filesize($cache_file),
-                        'modified' => isset($entry['time']) ? $entry['time'] : filemtime($cache_file)
-                    ];
-                }
-            } else {
-                // For nostatic entries
-                $all_urls[] = [
-                    'url' => $entry['url'],
-                    'status' => $entry['status'],
-                    'size' => 0,
-                    'modified' => isset($entry['time']) ? $entry['time'] : time()
-                ];
-            }
-        }
-    }
-}
-
-// Sort by modified time (most recent first)
-usort($all_urls, function($a, $b) {
-    return $b['modified'] - $a['modified'];
-});
-
-$recent_urls = array_slice($all_urls, 0, 50);
+// Every mark a person set is listed: this is the only place to delete one.
+$all_urls = StaticPageCache::listEntries();
+$marks = count(array_filter(array_column($all_urls, 'by_admin')));
+$recent_urls = array_slice($all_urls, 0, max(50, $marks));
 
 // Display admin page
 $page->admin_header(array(
@@ -631,6 +588,7 @@ $page->begin_box(array('altlinks' => $altlinks));
                 $formwriter->begin_form();
                 $formwriter->textinput('url', 'URL to exclude', [
                     'placeholder' => '/dynamic',
+                    'helptext' => 'That exact address is built for every visitor until you delete the mark from the list below. The same page with a query, such as /about?page=2, is another address.',
                     'validation' => ['required' => true]
                 ]);
                 $formwriter->hiddeninput('action', '', ['value' => 'mark_nostatic']);
@@ -648,9 +606,9 @@ $page->begin_box(array('altlinks' => $altlinks));
         // Set up table
         $headers = array("URL", "Status", "Size", "Modified", "Actions");
 
-        $pager = new Pager(array('numrecords' => count($recent_urls), 'numperpage' => 50));
+        $pager = new Pager(array('numrecords' => count($recent_urls), 'numperpage' => max(50, $marks)));
         $table_options = array(
-            'title' => 'Recent URLs (showing up to 50)',
+            'title' => 'Recent URLs (showing up to 50, and every mark set by an admin)',
             'search_on' => FALSE
         );
 
@@ -674,7 +632,7 @@ $page->begin_box(array('altlinks' => $altlinks));
             if ($item['status'] === 'cached') {
                 $status_badge = Markup::of('<span class="badge bg-success text-white">Cached</span>');
             } elseif ($item['status'] === 'nostatic') {
-                $status_badge = Markup::of('<span class="badge bg-warning text-dark">Not Cacheable</span>');
+                $status_badge = Markup::format('<span class="badge bg-warning text-dark">%s</span>', $item['by_admin'] ? 'Not Cacheable (set by an admin)' : 'Not Cacheable');
             } else {
                 $status_badge = Markup::format('<span class="badge bg-secondary text-white">%s</span>', $item['status']);
             }

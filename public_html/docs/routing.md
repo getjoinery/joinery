@@ -354,6 +354,8 @@ The cache is managed by `includes/StaticPageCache.php` and checked inside `Route
 - Pages that cannot be cached (login-required, POST responses, error pages) are marked `nostatic`
   in the index and skipped on future checks. On 1% of those requests the mark is dropped and the page
   is judged afresh; while the cache is switched off, nothing is saved.
+- A page an admin marks as non-cacheable (Admin → Static Cache) stays marked through every refresh,
+  invalidation and flush, until the mark is deleted on that page. Its entry carries `set_by`.
 - Some paths are never cached nor served from the cache, whatever the index holds
   (`StaticPageCache::isExcludedPath()`): the sign-in and password-reset steps, the cart and
   checkout, file downloads, and `/copy-key`, which shows what this machine's agent is waiting for.
@@ -365,7 +367,8 @@ The cache is managed by `includes/StaticPageCache.php` and checked inside `Route
   built and never saved: the visit the tags describe is recorded when the page is built.
 
 **Cache location:** `{site_root}/cache/static_pages/`
-- `index.json` — maps URL keys to `{status, url, time, extension, https_redirect, headers_id}` entries.
+- `index.json` — maps URL keys to `{status, url, time, extension, https_redirect, headers_id}` entries,
+  with `set_by` on a mark an admin set.
   The security headers a page was built with are kept once per distinct set under the `.headers` key,
   and an entry names its set in `headers_id`; `.config` holds whether the cache is on.
 - `.index.lock` — held while the index is read, changed and written, so two requests changing it at
@@ -397,6 +400,7 @@ invalidation covers the common cases (see below), so manual clearing should rare
 - A forum change → that topic's pages, its category, `/forum` and `/sitemap` (see the forum plugin's docs)
 
 **Invalidating from code:** `StaticPageCache::invalidateUrl($url, $params)` removes one exact URL.
+`deleteEntry($url, $params)` also removes a mark an admin set.
 `StaticPageCache::invalidatePath($path, $with_children = false)` removes every cached copy of a
 path whatever its query string (`?page=2` goes with the first page), and with `$with_children`
 everything under it too. Content whose change reaches every page of it — a thread, a list —

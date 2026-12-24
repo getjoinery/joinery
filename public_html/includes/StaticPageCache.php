@@ -6,6 +6,8 @@
  * It works in conjunction with RouteHelper to cache and serve static HTML versions
  * of public pages, dramatically improving performance for anonymous users.
  *
+ * @version 2.11 - a mark a person set (markAsNostatic() with $by_admin) stays until deleteEntry(); listEntries();
+ *                splitAddress() reads every address, /schedule/10:30 too; serve() builds a page whose copy has just gone
  * @version 2.10 - a page asked for by another spelling of its address is served the copy and never makes it
  * @version 2.9 - a path keeps at most MAX_QUERY_COPIES entries made by query strings: a request with a new
  *                query past that is built and served but adds no copy and no index entry
@@ -412,7 +414,20 @@ class StaticPageCache {
         if (isset($index[self::generateCacheKey($url, $params)])) {
             return false;
         }
-        return self::countPath(parse_url((string)$url, PHP_URL_PATH)) >= self::MAX_QUERY_COPIES;
+        return self::countPath(self::splitAddress((string)$url)[0]) >= self::MAX_QUERY_COPIES;
+    }
+
+    /**
+     * The path and the query string of an address, whole or from its first
+     * slash. Not parse_url(): that gives up on a path that ends in a colon and
+     * digits (/schedule/10:30), which then reads as the homepage.
+     *
+     * @return string[] [path, query string]
+     */
+    public static function splitAddress(string $address): array {
+        $address = (string)preg_replace('~^(?:[a-z][a-z0-9+.\-]*:)?//[^/?#]*~i', '', $address);
+        $parts = explode('?', explode('#', $address, 2)[0], 2);
+        return array($parts[0] === '' ? '/' : $parts[0], $parts[1] ?? '');
     }
 
     private static function hasArrayParam($params): bool {
@@ -648,7 +663,7 @@ class StaticPageCache {
         // otherwise keep serving one visitor's session-state HTML to everyone.
         // Drop any such stale entry so the index self-heals on every deploy.
         if (self::isExcludedPath($url)) {
-            if (isset($index[$hash])) {
+            if (isset($index[$hash]) && !self::isAdminMark($index[$hash])) {
                 self::invalidateUrl($url, $params);
             }
             return 'nostatic';
@@ -673,7 +688,7 @@ class StaticPageCache {
                 }
                 // File missing, update index
                 self::changeIndex(function (array $index) use ($hash) {
-                    if (!isset($index[$hash])) {
+                    if (!isset($index[$hash]) || self::isAdminMark($index[$hash])) {
                         return null;
                     }
                     unset($index[$hash]);
@@ -750,7 +765,12 @@ class StaticPageCache {
         if (!empty($entry['https_redirect']) && !$secure) {
             return false;
         }
-        $body = (string)file_get_contents($cache_file);
+        // The copy can go between the look and the read (a refresh, a mark): the
+        // page is built then, never answered empty.
+        $body = @file_get_contents($cache_file);
+        if ($body === false) {
+            return false;
+        }
         $headers = array_map('strval', $entry['headers']);
         foreach ($headers as $line) {
             $name = strtolower(trim(strtok($line, ':')));
@@ -873,10 +893,20 @@ class StaticPageCache {
                 'https_redirect' => !empty($transport['https_redirect']),
                 'hsts' => (string)($transport['hsts'] ?? ''),
             ];
-            self::changeIndex(function (array $index) use ($hash, $entry) {
+            $kept_out = false;
+            self::changeIndex(function (array $index) use ($hash, $entry, &$kept_out) {
+                // A person marked the page while this copy was being built.
+                if (self::isAdminMark($index[$hash] ?? null)) {
+                    $kept_out = true;
+                    self::deleteSavedPage($hash, $entry);
+                    return null;
+                }
                 $index[$hash] = $entry;
                 return $index;
             });
+            if ($kept_out) {
+                return false;
+            }
         } catch (Exception $e) {
             // Index update failed, but cache file exists - non-fatal
             error_log("StaticPageCache: Index update failed: " . $e->getMessage());
@@ -1348,11 +1378,33 @@ class StaticPageCache {
     }
 
     /**
-     * Mark a URL as non-cacheable
+     * Whether an index entry is a mark a person set on the Static Cache page.
+     * The site's own marks are a verdict on one response, and are dropped and
+     * judged again; a person's is an instruction, and stays through every
+     * refresh and flush until they delete it (deleteEntry()).
      */
-    public static function markAsNostatic($url, $params = []) {
-        if (self::$skip_request) {
-            return false;   // a never-cached page leaves no index entry, whoever asks
+    private static function isAdminMark($entry): bool {
+        return is_array($entry) && ($entry['status'] ?? '') === 'nostatic' && ($entry['set_by'] ?? '') === 'admin';
+    }
+
+    /** Delete the saved page of an index entry, if there is one. */
+    private static function deleteSavedPage(string $hash, $entry): void {
+        $file = self::$cache_dir . $hash . (is_array($entry) ? ($entry['extension'] ?? '.html') : '.html');
+        if (file_exists($file)) {
+            @unlink($file);
+        }
+    }
+
+    /**
+     * Mark a URL as non-cacheable
+     *
+     * @param bool $by_admin a person asked for it: the mark stays until
+     *                       deleteEntry(), and the page's saved copy goes now
+     * @return bool false when it was not marked
+     */
+    public static function markAsNostatic($url, $params = [], bool $by_admin = false) {
+        if (self::$skip_request && !$by_admin) {
+            return false;   // a never-cached page leaves no index entry
         }
         self::init();
 
@@ -1362,7 +1414,7 @@ class StaticPageCache {
         }
 
         if (self::hasArrayParam($params) || self::carriesCampaign($params) || self::carriesClickId($params)
-                || self::indexUnavailable() || self::queryCopiesFull($url, $params)) {
+                || self::indexUnavailable() || (!$by_admin && self::queryCopiesFull($url, $params))) {
             return false;
         }
 
@@ -1379,7 +1431,15 @@ class StaticPageCache {
             'url' => $url_with_params,
             'time' => time()
         ];
-        self::changeIndex(function (array $index) use ($hash, $entry) {
+        if ($by_admin) {
+            $entry['set_by'] = 'admin';
+        }
+        self::changeIndex(function (array $index) use ($hash, $entry, $by_admin) {
+            if ($by_admin) {
+                self::deleteSavedPage($hash, $index[$hash] ?? null);
+            } elseif (self::isAdminMark($index[$hash] ?? null)) {
+                return null;
+            }
             $index[$hash] = $entry;
             return $index;
         });
@@ -1387,9 +1447,21 @@ class StaticPageCache {
     }
 
     /**
-     * Invalidate (delete) a cached URL
+     * Invalidate (delete) a cached URL. A mark a person set stays.
      */
     public static function invalidateUrl($url, $params = []) {
+        return self::dropEntry($url, $params, false);
+    }
+
+    /**
+     * Forget everything the index holds about a URL, a person's mark too: the
+     * Static Cache page's Delete.
+     */
+    public static function deleteEntry($url, $params = []) {
+        return self::dropEntry($url, $params, true);
+    }
+
+    private static function dropEntry($url, $params, bool $admin_mark_too) {
         self::init();
 
         // If cache directory couldn't be initialized, skip operation
@@ -1398,23 +1470,13 @@ class StaticPageCache {
         }
 
         $hash = self::generateCacheKey($url, $params);
-        $cache_dir = self::$cache_dir;
 
-        self::changeIndex(function (array $index) use ($hash, $cache_dir) {
-            // Get the file extension from index if available
-            $extension = '.html'; // Default
-            if (isset($index[$hash]['extension'])) {
-                $extension = $index[$hash]['extension'];
-            }
+        self::changeIndex(function (array $index) use ($hash, $admin_mark_too) {
+            self::deleteSavedPage($hash, $index[$hash] ?? null);
 
-            // Delete cache file if it exists
-            $cache_file = $cache_dir . $hash . $extension;
-            if (file_exists($cache_file)) {
-                @unlink($cache_file);
-            }
-
-            // Nothing written down about this URL: nothing to rewrite.
-            if (!isset($index[$hash])) {
+            // Nothing written down about this URL, or a mark that stays:
+            // nothing to rewrite.
+            if (!isset($index[$hash]) || (!$admin_mark_too && self::isAdminMark($index[$hash]))) {
                 return null;
             }
             unset($index[$hash]);
@@ -1427,7 +1489,8 @@ class StaticPageCache {
     /**
      * Invalidate every cached copy of a path, whatever its query string — a
      * page's ?page=2 goes stale with its first page. With $with_children, also
-     * every path under it ($path . '/...'). Returns how many entries went.
+     * every path under it ($path . '/...'). A mark a person set stays. Returns
+     * how many entries went.
      *
      * invalidateUrl() removes one exact URL; this is for content whose change
      * reaches every variant of its pages.
@@ -1456,7 +1519,10 @@ class StaticPageCache {
         if (self::$cache_dir === null || self::indexUnavailable()) {
             return 0;
         }
-        $norm = function ($p) { return '/' . trim((string)$p, '/'); };
+        // Without capitals and %-codes: a record names its page one way, and a
+        // copy is kept under the address as it was asked for. One copy too many
+        // costs a rebuild.
+        $norm = function ($p) { return strtolower(rawurldecode('/' . trim((string)$p, '/'))); };
         $exact = array();
         foreach ($paths as $p) {
             $exact[$norm($p)] = true;
@@ -1468,13 +1534,13 @@ class StaticPageCache {
             $roots[] = rtrim($p, '/') . '/';
         }
         $removed = 0;
-        $cache_dir = self::$cache_dir;
-        self::changeIndex(function (array $index) use (&$removed, $exact, $roots, $norm, $cache_dir) {
+        self::changeIndex(function (array $index) use (&$removed, $exact, $roots, $norm) {
         foreach ($index as $hash => $entry) {
-            if ($hash === self::CONFIG_KEY || $hash === self::HEADERS_KEY || !is_array($entry) || !isset($entry['url'])) {
+            if ($hash === self::CONFIG_KEY || $hash === self::HEADERS_KEY || !is_array($entry) || !isset($entry['url'])
+                    || self::isAdminMark($entry)) {
                 continue;
             }
-            $entry_path = $norm(parse_url((string)$entry['url'], PHP_URL_PATH));
+            $entry_path = $norm(self::splitAddress((string)$entry['url'])[0]);
             $hit = isset($exact[$entry_path]);
             if (!$hit) {
                 foreach ($roots as $root) {
@@ -1487,10 +1553,7 @@ class StaticPageCache {
             if (!$hit) {
                 continue;
             }
-            $file = $cache_dir . $hash . ($entry['extension'] ?? '.html');
-            if (file_exists($file)) {
-                @unlink($file);
-            }
+            self::deleteSavedPage((string)$hash, $entry);
             unset($index[$hash]);
             $removed++;
         }
@@ -1513,7 +1576,7 @@ class StaticPageCache {
         $n = 0;
         foreach (self::loadIndex() as $hash => $entry) {
             if ($hash !== self::CONFIG_KEY && $hash !== self::HEADERS_KEY && is_array($entry) && isset($entry['url'])
-                    && '/' . trim((string)parse_url((string)$entry['url'], PHP_URL_PATH), '/') === $path) {
+                    && '/' . trim(self::splitAddress((string)$entry['url'])[0], '/') === $path) {
                 $n++;
             }
         }
@@ -1542,7 +1605,7 @@ class StaticPageCache {
     }
 
     /**
-     * Clear all cached files
+     * Clear all cached files. A mark a person set stays.
      */
     public static function clearAll() {
         self::init();
@@ -1562,7 +1625,7 @@ class StaticPageCache {
 
         $count = 0;
         foreach ($cache_files as $file) {
-            if (unlink($file)) {
+            if (@unlink($file)) {
                 $count++;
             }
         }
@@ -1576,9 +1639,10 @@ class StaticPageCache {
             return $count;
         }
 
-        // Clear index entries except config
+        // Clear index entries except config and the marks a person set
         self::changeIndex(function (array $index) {
-            return [self::CONFIG_KEY => ($index[self::CONFIG_KEY] ?? ['enabled' => true])];
+            return [self::CONFIG_KEY => ($index[self::CONFIG_KEY] ?? ['enabled' => true])]
+                + array_filter($index, [self::class, 'isAdminMark']);
         });
 
         return $count;
@@ -1600,6 +1664,40 @@ class StaticPageCache {
             return $index;
         });
         return true;
+    }
+
+    /**
+     * What the index holds, for the Static Cache page: the marks a person set
+     * first, since each stays until it is deleted there, then the newest.
+     *
+     * @return array [['url' =>, 'status' =>, 'by_admin' =>, 'size' =>, 'modified' =>], ...]
+     */
+    public static function listEntries(): array {
+        $entries = array();
+        foreach (self::loadIndex() as $hash => $entry) {
+            if ($hash === self::CONFIG_KEY || $hash === self::HEADERS_KEY || !is_array($entry) || !isset($entry['status'], $entry['url'])) {
+                continue;
+            }
+            $size = 0;
+            if ($entry['status'] === 'cached') {
+                $file = self::$cache_dir . $hash . ($entry['extension'] ?? '.html');
+                if (!file_exists($file)) {
+                    continue;
+                }
+                $size = (int)filesize($file);
+            }
+            $entries[] = array(
+                'url' => (string)$entry['url'],
+                'status' => (string)$entry['status'],
+                'by_admin' => self::isAdminMark($entry),
+                'size' => $size,
+                'modified' => (int)($entry['time'] ?? 0),
+            );
+        }
+        usort($entries, function ($a, $b) {
+            return array($b['by_admin'], $b['modified']) <=> array($a['by_admin'], $a['modified']);
+        });
+        return $entries;
     }
 
     /**
@@ -1660,9 +1758,8 @@ class StaticPageCache {
         ];
 
         // Parse URL
-        $url_parts = parse_url($url);
-        $path = $url_parts['path'] ?? '/';
-        parse_str($url_parts['query'] ?? '', $params);
+        list($path, $query) = self::splitAddress((string)$url);
+        parse_str($query, $params);
 
         // Check if already cached or marked nostatic
         $hash = self::generateCacheKey($path, $params);
