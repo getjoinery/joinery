@@ -31,6 +31,8 @@ harness_set_setting_mem('email_dry_run', '1');
 
 class MlsRecordingProvider {
 	public $told = array();
+	public static function getKey(): string { return 'harness'; }
+	public static function getLabel(): string { return 'Harness'; }
 	public function subscribe($list, $email, $first, $last) { $this->told[] = 'subscribe'; return 'x'; }
 	public function unsubscribe($list, $email) { $this->told[] = 'unsubscribe'; return true; }
 }
@@ -110,5 +112,22 @@ $got = $sync($person('left', '2026-12-11 18:00:00'), 'subscribed', '2026-12-11T1
 check($got[0] === array('unsubscribe') && $got[1] === false, 'the same second: they stay off', json_encode($got));
 $got = $sync($person('on', '2026-12-11 18:00:00'), 'unsubscribed', '2026-12-11T18:00:00+00:00');
 check($got[0] === array() && $got[1] === false, 'and come off', json_encode($got));
+
+section('An address that bounced at the provider');
+$dead = $person('on', '2026-12-10 09:00:00');
+$got = $sync($dead, 'bounced', '2026-12-11T10:00:00+00:00', true);
+check(strpos($got[2], 'address bounces') !== false && RefusedAddress::of($dead->get('usr_email')) === null, 'a dry run says so and keeps nothing', json_encode($got));
+$got = $sync($dead, 'bounced', '2026-12-11T10:00:00+00:00');
+$row = RefusedAddress::of($dead->get('usr_email'));
+harness_register_model('RefusedAddress', $row->key);
+check($got[1] === true && $row->get('rfa_provider') === 'harness' && $row->get('rfa_reason') === 'bounced'
+	&& substr((string)$row->get('rfa_refused_time'), 0, 19) === '2026-12-11 10:00:00', 'it is kept as refused since then', json_encode($got));
+check($sync($dead, 'bounced', '2026-12-11T10:00:00+00:00')[2] === '', 'the next sync has nothing new to say');
+$sync($dead, 'subscribed', '2026-12-10T10:00:00+00:00');
+check(RefusedAddress::of($dead->get('usr_email')) !== null, 'another list there that has had the address since before the bounce clears nothing');
+$account = new User($dead->key, TRUE);
+check($account->get('usr_is_activated') && (bool)$account->get('usr_email_is_verified') === (bool)$dead->get('usr_email_is_verified'), 'and the person can still sign in');
+$got = $sync($dead, 'subscribed', '2026-12-12T10:00:00+00:00');
+check(RefusedAddress::of($dead->get('usr_email')) === null && strpos($got[2], 'no longer bounces') !== false, 'subscribed there again: mail goes to it', json_encode($got));
 
 harness_finish();

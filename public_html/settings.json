@@ -3046,6 +3046,12 @@
       "helptext": "The account this site is connected to at the services deployment, as shown on the wizard step. Written by the Connect return."
     },
     {
+      "name": "refused_addresses_state",
+      "default": "",
+      "managed": true,
+      "helptext": "When the site's email service was last asked which addresses it will not deliver to, and why it could not answer, as JSON. Written by the Refused Address Check task; read by the email settings page."
+    },
+    {
       "name": "services_mail_state",
       "default": "",
       "managed": true,

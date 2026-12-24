@@ -77,7 +77,10 @@
 							</tr>
 							<tr>
 								<td class="p-1 text-800 fw-semi-bold">Subscribed Users</td>
-								<td class="p-1 text-600"><?php echo $mailing_list->count_subscribed_users(); ?></td>
+								<td class="p-1 text-600"><?php
+									$unreachable = count(RefusedAddress::among($mailing_list->get_subscribed_users('array')));
+									echo $mailing_list->count_subscribed_users() . ($unreachable ? ' (' . $unreachable . ' of them can\'t be reached)' : '');
+								?></td>
 							</tr>
 							<?php endif; ?>
 							<?php if($mailing_list->get('mlt_create_time')): ?>

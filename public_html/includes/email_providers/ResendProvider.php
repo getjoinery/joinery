@@ -24,6 +24,7 @@
  *  - No Content-ID field: an inline part is sent as a regular attachment and
  *    a marker is logged.
  *
+ * @version 2.5 - RefusedAddressSource: the addresses it will not deliver to, and trying one again
  * @version 2.4 - "Name <address>" is EmailMessage::addressText()'s
  * @version 2.3 - the pinned Message-ID is no longer sent: Resend replaces it with Amazon SES's own (live check 11-22)
  * @version 2.2 - a key Resend does not know reads as API Key Rejected: the live API answers 400 validation_error
@@ -38,7 +39,7 @@
 
 require_once(PathHelper::getComposerAutoloadPath());
 
-class ResendProvider implements EmailServiceProvider, SingleKeyProvider {
+class ResendProvider implements EmailServiceProvider, SingleKeyProvider, RefusedAddressSource {
 
     const API_BASE = 'https://api.resend.com';
 
@@ -384,5 +385,42 @@ class ResendProvider implements EmailServiceProvider, SingleKeyProvider {
             }
         }
         return $out;
+    }
+
+    // ── RefusedAddressSource ────────────────────────────────────────────
+
+    /** The account's suppressions, 100 to a page (the most it gives). */
+    public static function refusedAddresses(int $since): iterable {
+        $key = (string)Globalvars::get_instance()->get_setting('resend_api_key');
+        $after = '';
+        do {
+            try {
+                $resp = self::call('GET', '/suppressions?limit=100' . ($after === '' ? '' : '&after=' . rawurlencode($after)), $key, null, 2);
+            } catch (ProviderHttpException $e) {
+                throw new RefusedListException('Resend could not be asked which addresses bounce: ' . $e->getMessage(), 0, $e);
+            }
+            if (($resp->json()['name'] ?? '') === 'restricted_api_key') {
+                throw new RefusedListException('This Resend key may only send, so it can\'t read which addresses bounce. A key with Full access can.');
+            }
+            $body = $resp->json();
+            if (!$resp->ok() || !is_array($body['data'] ?? null)) {
+                throw new RefusedListException(self::describeError($resp));
+            }
+            $rows = self::asList($body['data']);
+            foreach ($rows as $row) {
+                yield array('address' => (string)($row['email'] ?? ''), 'reason' => RefusedAddress::reason_from((string)($row['origin'] ?? '')),
+                    'time' => RefusedAddress::utc($row['created_at'] ?? null), 'detail' => '');
+            }
+            $after = $rows ? (string)(end($rows)['id'] ?? '') : '';
+        } while (!empty($body['has_more']) && $after !== '');
+    }
+
+    public static function refusedListIsWhole(): bool {
+        return true;
+    }
+
+    public static function allowAddress(string $address): bool {
+        $resp = self::call('DELETE', '/suppressions/' . rawurlencode($address), (string)Globalvars::get_instance()->get_setting('resend_api_key'));
+        return $resp->ok() || $resp->status === 404;
     }
 }

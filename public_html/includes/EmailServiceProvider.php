@@ -10,8 +10,10 @@
  *
  * This file also declares the optional RawMessageRelay, ApiSubmissionRelay,
  * DkimRecordSource, SendingDomainRegistrar, RefusesUnregisteredSenderDomains,
- * SingleKeyProvider, SendReceiptSource and DeliveryEventSource capabilities (below).
+ * SingleKeyProvider, SendReceiptSource, DeliveryEventSource and RefusedAddressSource
+ * capabilities (below).
  *
+ * @version 1.10 - RefusedAddressSource: a provider that can list the addresses it will not deliver to
  * @version 1.9 - RefusesUnregisteredSenderDomains: a provider that refuses a send from a domain it does not hold
  * @version 1.8 - SendReceiptSource / DeliveryEventSource: what the carrier said when it took a
  *                message, and what it can say later about whether the message arrived
@@ -311,3 +313,38 @@ interface DeliveryEventSource {
      */
     public function deliveryEvents(string $message_id_header, string $from_domain): ?array;
 }
+
+/**
+ * A provider that can list the addresses it will not deliver to: mail to them
+ * bounced, or was reported as spam. Every service that keeps such a list drops
+ * later mail to those addresses without telling the sender, so this is the
+ * only way a site learns of it. RefusedAddresses reads it once a day.
+ *
+ * Reading may need more than a sending key; each implementation says which
+ * permission is missing in words an admin can act on.
+ *
+ * @version 1.0
+ */
+interface RefusedAddressSource {
+    /**
+     * The refused addresses, page after page.
+     *
+     * @param int $since read only what is newer (seconds, 0 = as far back as the
+     *                   service goes). A service whose list is whole ignores it.
+     * @return iterable<array{address: string, reason: string, time: string, detail: string}>
+     *         reason is a RefusedAddress constant, time is UTC 'Y-m-d H:i:s',
+     *         detail the receiving server's or the service's words, '' for none
+     * @throws RefusedListException when it cannot be read, or the answer is not a list (a 200 that
+     *         carries something else), with the sentence to show the admin
+     */
+    public static function refusedAddresses(int $since): iterable;
+
+    /** Whether that is every refused address, so one that is missing is no longer refused. */
+    public static function refusedListIsWhole(): bool;
+
+    /** Take one address off the service's list. False when the service would not. */
+    public static function allowAddress(string $address): bool;
+}
+
+/** A provider's list of refused addresses could not be read; the message is for the admin. */
+class RefusedListException extends RuntimeException {}

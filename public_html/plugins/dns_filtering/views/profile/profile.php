@@ -22,6 +22,7 @@ require_once(PathHelper::getThemeFilePath('PublicPage.php', 'includes'));
 	echo PublicPage::BeginPage('My Profile', $hoptions);
 
 	echo $page->render_messages('profilebox');	
+	echo RefusedAddresses::own_notice($page_vars['user']);
 	echo PublicPage::tab_menu($page_vars['tab_menus'], 'My Profile');
 	?>
 

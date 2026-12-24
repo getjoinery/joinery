@@ -19,6 +19,7 @@
  * (https://anymail.readthedocs.io/en/stable/esps/sendgrid/); the live check
  * confirms the delivered message carries it.
  *
+ * @version 2.3 - RefusedAddressSource: the addresses it will not deliver to, and trying one again
  * @version 2.2 - a personal message to several people is one message with everyone in its To line
  * @version 2.1 - a key that may send but not read the account (a "Mail Send" restricted key answers 403 at
  *   /v3/user/account) validates as API Key Valid (Restricted), read from GET /v3/scopes, so
@@ -32,7 +33,7 @@
 require_once(PathHelper::getComposerAutoloadPath());
 require_once(PathHelper::getIncludePath('includes/InboundEmailProvider.php'));
 
-class SendGridProvider implements EmailServiceProvider, InboundEmailProvider, SingleKeyProvider {
+class SendGridProvider implements EmailServiceProvider, InboundEmailProvider, SingleKeyProvider, RefusedAddressSource {
 
     public static function getKey(): string {
         return 'sendgrid';
@@ -604,5 +605,49 @@ class SendGridProvider implements EmailServiceProvider, InboundEmailProvider, Si
             'severity' => $severity, 'status' => $status, 'summary' => $summary,
             'detail' => $detail, 'fix' => $fix, 'recheckable' => $recheckable,
         ];
+    }
+
+    // ── RefusedAddressSource ────────────────────────────────────────────
+
+    const REFUSED_LISTS = array('bounces' => RefusedAddress::BOUNCED, 'spam_reports' => RefusedAddress::COMPLAINED);
+
+    public static function refusedAddresses(int $since): iterable {
+        $key = (string)Globalvars::get_instance()->get_setting('sendgrid_api_key');
+        foreach (self::REFUSED_LISTS as $list => $reason) {
+            $offset = 0;
+            do {
+                try {
+                    $resp = self::call('GET', '/v3/suppression/' . $list . '?limit=500&offset=' . $offset, $key);
+                } catch (ProviderHttpException $e) {
+                    throw new RefusedListException('SendGrid could not be asked which addresses bounce: ' . $e->getMessage(), 0, $e);
+                }
+                if ($resp->status === 401 || $resp->status === 403) {
+                    throw new RefusedListException('This SendGrid key may not read which addresses bounce. In SendGrid under Settings, then API Keys, give it access to Suppressions (Bounces and Spam Reports).');
+                }
+                $rows = $resp->json();
+                if (!$resp->ok() || !is_array($rows) || !array_is_list($rows)) {
+                    throw new RefusedListException(self::describeError($resp));
+                }
+                foreach ($rows as $row) {
+                    yield array('address' => (string)($row['email'] ?? ''), 'reason' => $reason,
+                        'time' => RefusedAddress::utc($row['created'] ?? null), 'detail' => (string)($row['reason'] ?? ''));
+                }
+                $offset += 500;
+            } while (count($rows) === 500);
+        }
+    }
+
+    public static function refusedListIsWhole(): bool {
+        return true;
+    }
+
+    public static function allowAddress(string $address): bool {
+        $key = (string)Globalvars::get_instance()->get_setting('sendgrid_api_key');
+        $all = true;
+        foreach (array_keys(self::REFUSED_LISTS) as $list) {
+            $resp = self::call('DELETE', '/v3/suppression/' . $list . '/' . rawurlencode($address), $key);
+            $all = $all && ($resp->ok() || $resp->status === 404);
+        }
+        return $all;
     }
 }

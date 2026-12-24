@@ -216,6 +216,38 @@ try {
 	check(!in_array(strtolower((string)$g->get('usr_email')), $sent_to, true), 'nothing was sent to its address', json_encode($sent_to));
 	check(in_array(strtolower((string)$bare->get('erc_email')), $sent_to, true), 'and a recipient without an account is sent to as before');
 
+	section('An address the email service refuses gets no campaign');
+	$h = make_user('EqH');
+	$list->add_registrant($h->key, array('source' => MailingListRegistrant::SOURCE_ADMIN));
+	harness_register_model('MailingListRegistrant', $list->is_user_in_list($h->key)->key);
+	HarnessFakeRecipientProvider::$audiences[6] = array($ida, (int)$h->key);
+	RefusedAddress::note((string)$h->get('usr_email'), 'harness', RefusedAddress::BOUNCED, '2026-11-14 08:00:00', '550 no such user');
+	harness_register_model('RefusedAddress', RefusedAddress::of($h->get('usr_email'))->key);
+	$line = function (Email $campaign, User $user): EmailRecipient {
+		return (new MultiEmailRecipient(array('email_id' => $campaign->key, 'user_id' => (int)$user->key)))->first();
+	};
+	$mark = function (Email $campaign) use ($with_template): Email { $campaign->queue(); return $with_template($campaign); };
+	$group = eq_make_email('RefusedGroup');
+	$group->add_recipient_group('harness_fake', 6);
+	check(Email::audience_text($group->count_audience(array($ida, (int)$h->key))) === '1 (1 more can\'t be reached)', 'the campaign page counts them apart',
+		json_encode($group->count_audience(array($ida, (int)$h->key))));
+	$notice = eq_make_email('RefusedNotice');
+	$notice->set('eml_type', Email::TYPE_TRANSACTIONAL);
+	$notice->add_recipient_group('harness_fake', 6);
+	$to_list = eq_make_email('RefusedList');
+	$to_list->set('eml_mlt_mailing_list_id', $list->key);
+	$to_list->save();
+	foreach (array('an announcement' => $group, 'a service notice' => $notice, 'a list campaign' => $to_list) as $what => $campaign) {
+		$to = array();
+		$r = CampaignSender::send_email($mark($campaign));
+		check($r['skipped'] === 1 && $r['sent'] >= 1 && !in_array(strtolower((string)$h->get('usr_email')), array_map('strtolower', $to), true), "$what skips it", json_encode($r));
+		check($line($campaign, $h)->status_text() === 'Not sent: the address bounced on Nov 14, 2026', 'and its page says why', $line($campaign, $h)->status_text());
+	}
+	check($line($group, $a)->status_text() === 'Sent', 'the others read Sent', $line($group, $a)->status_text());
+	RefusedAddress::note((string)$a->get('usr_email'), 'harness', RefusedAddress::COMPLAINED, gmdate('Y-m-d H:i:s', time() + 60));
+	harness_register_model('RefusedAddress', RefusedAddress::of($a->get('usr_email'))->key);
+	check(strpos($line($group, $a)->status_text(), 'Sent, then the person reported our mail as spam on ') === 0, 'until one is refused after it was sent', $line($group, $a)->status_text());
+
 	section('The user provider');
 	$provider = RecipientGroupProviderRegistry::get('user');
 	check($provider instanceof UserRecipientProvider, 'core registers the user provider');

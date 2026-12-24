@@ -1,6 +1,7 @@
 <?php
 /** @joinery-admin class=config */
 /**
+ * @version 1.6 - says how many addresses the site's email service refuses, or why it can't tell
  * @version 1.5 - after a refused save the sections shown are those of the services typed in the pickers
  * @version 1.4 - the testing note points at the Outbox page (the debug email log is gone)
  * @version 1.3 - the connection check runs when validateConfiguration() passes, for every provider (SES hasCredentials() is gone)
@@ -255,6 +256,10 @@
 				}
 
 				echo '</div>';
+			}
+			$refused_line = $provider_key === $current_service ? RefusedAddresses::status_line() : '';
+			if ($refused_line !== '') {
+				echo '<p style="margin-top: 10px;">' . htmlspecialchars($refused_line) . '</p>';
 			}
 			echo '</div>';
 			echo '</div>';

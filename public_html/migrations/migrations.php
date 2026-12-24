@@ -1896,3 +1896,22 @@
 		DROP SEQUENCE IF EXISTS ctt_contact_types_ctt_contact_type_id_seq;
 	END \$\$";
 	$migrations[] = $migration;
+
+	// A bounce at MailChimp used to deactivate the account, so a person with a
+	// proved address could not sign in. Those accounts are active again, unless
+	// the address was changed since (the new one has yet to be proved). No code
+	// reads the marker; the column stays, so an older release put back still
+	// finds it. Idempotent.
+	$migration = array();
+	$migration['database_version'] = '266';
+	$migration['test'] = NULL;
+	$migration['migration_file'] = NULL;
+	$migration['migration_sql'] = "DO \$\$ BEGIN
+		IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'usr_users' AND column_name = 'usr_email_bounce_unverify_time') THEN
+			UPDATE usr_users SET usr_is_activated = true, usr_email_is_verified = true, usr_email_bounce_unverify_time = NULL
+				WHERE usr_email_bounce_unverify_time IS NOT NULL AND usr_is_activated IS NOT TRUE
+					AND usr_email_is_verified_time < usr_email_bounce_unverify_time
+					AND (usr_email_changed_time IS NULL OR usr_email_changed_time < usr_email_bounce_unverify_time);
+		END IF;
+	END \$\$";
+	$migrations[] = $migration;

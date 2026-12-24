@@ -102,6 +102,20 @@ array(
 								<?php endif; ?>
 							</td>
 						</tr>
+						<?php if($refused = RefusedAddress::of($user->get('usr_email'))): ?>
+						<tr>
+							<td class="p-1" style="width: 35%;">Mail delivery:</td>
+							<td class="p-1">
+								Not delivered since <?php echo htmlspecialchars($refused->get_local('rfa_refused_time', 'M j, Y') . ': ' . $refused->what_happened()
+									. ($refused->get('rfa_detail') ? ' (' . $refused->get('rfa_detail') . ')' : '')); ?>
+								<?php echo AdminPage::action_button('Try again', '/admin/admin_user', [
+									'hidden' => ['action' => 'try_address_again', 'usr_user_id' => $user->key],
+									'model'  => $user,
+									'verb'   => 'write',
+								]); ?>
+							</td>
+						</tr>
+						<?php endif; ?>
 						<?php if($user->get('usr_username')): ?>
 						<tr>
 							<td class="p-1" style="width: 35%;">Username:</td>

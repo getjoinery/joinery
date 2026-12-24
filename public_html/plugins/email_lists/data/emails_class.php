@@ -175,21 +175,35 @@ class Email extends SystemBase {	public static $prefix = 'eml';
 	}
 
 	/**
-	 * Of these accounts, how many this goes to, and how many it would go to
-	 * had they not opted out. Accounts no campaign may go to are in neither.
+	 * Of these accounts, how many this goes to, how many it would go to had
+	 * they not opted out, and how many more have an address the email service
+	 * will not deliver to. Accounts no campaign may go to are in none.
 	 *
 	 * @param int[] $user_ids
-	 * @return array{goes_to:int, opted_out:int}
+	 * @return array{goes_to:int, opted_out:int, unreachable:int}
 	 */
 	public function count_audience(array $user_ids): array {
-		$count = array('goes_to' => 0, 'opted_out' => 0);
+		$count = array('goes_to' => 0, 'opted_out' => 0, 'unreachable' => 0);
+		$unreachable = array_flip(RefusedAddress::among($user_ids));
 		foreach ($user_ids as $user_id) {
 			$user = new User($user_id, TRUE);
 			if (self::may_receive($user)) {
-				$count[$this->is_refused_by($user) ? 'opted_out' : 'goes_to']++;
+				$count[$this->is_refused_by($user) ? 'opted_out' : (isset($unreachable[(int)$user->key]) ? 'unreachable' : 'goes_to')]++;
 			}
 		}
 		return $count;
+	}
+
+	/** count_audience() in words: '380 (3 more opted out of announcements, 12 more can't be reached)'. */
+	public static function audience_text(array $count): string {
+		$more = array();
+		if ($count['opted_out']) {
+			$more[] = $count['opted_out'] . ' more opted out of announcements';
+		}
+		if ($count['unreachable']) {
+			$more[] = $count['unreachable'] . ' more can\'t be reached';
+		}
+		return $count['goes_to'] . ($more ? ' (' . implode(', ', $more) . ')' : '');
 	}
 
 	/** The audience a recipient group names, or a refusal when it cannot be found. */

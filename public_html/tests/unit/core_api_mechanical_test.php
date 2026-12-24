@@ -377,6 +377,7 @@ $rule_permitted = array(
 	'plugins/email_lists/admin/logic/admin_email_logic.php' => 'a recipient group is removed as part of its email, once the email\'s write rule passed',
 	'plugins/joinery_blog/data/comments_class.php' => 'visitor blog comment, admitted by the comments settings, honeypot, anti-spam and CAPTCHA',
 	'data/file_uploads_class.php' => 'discarding the uploader\'s own scratch upload row',
+	'includes/RefusedAddresses.php' => 'an address that bounced is tried again: an admin who may write personal details, or the person themselves for their own address, a week or more after the bounce',
 	'includes/Tracking.php' => 'a link between a ticket and where it is followed: the tracker checked its own viewer (a board editor) and the source described the ticket to them',
 	'includes/PushSender.php' => 'a push endpoint is re-pointed to whoever registers it from that browser now',
 	'logic/conversation_send_logic.php' => 'a signed-in member opening a 1:1 conversation',

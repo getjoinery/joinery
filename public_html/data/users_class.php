@@ -49,7 +49,7 @@ class User extends SystemBase {	public static $prefix = 'usr';
 		// What the site records about an account, and its sign-in state: set
 		// by the flows that prove them, by no one's API update.
 		'usr_authhash', 'usr_remember_tokens', 'usr_totp_backup_codes', 'usr_totp_enabled_time',
-		'usr_totp_last_used_step', 'usr_email_is_verified_time', 'usr_email_bounce_unverify_time',
+		'usr_totp_last_used_step', 'usr_email_is_verified_time',
 		'usr_recovery_email_verified_time', 'usr_signup_date', 'usr_signup_ip', 'usr_lastlogin_time',
 		'usr_delete_time', 'usr_pic_picture_id', 'usr_phn_phone_number_id',
 	);
@@ -184,7 +184,6 @@ class User extends SystemBase {	public static $prefix = 'usr';
 	    'usr_timezone' => array('type'=>'varchar(32)', 'required'=>true, 'default'=>'America/New_York'),
 	    'usr_email_is_verified' => array('type'=>'bool', 'default'=>false),
 	    'usr_email_is_verified_time' => array('type'=>'timestamp(6)'),
-	    'usr_email_bounce_unverify_time' => array('type'=>'timestamp(6)'),
 	    'usr_is_activated' => array('type'=>'bool', 'default'=>false),
 	    'usr_is_disabled' => array('type'=>'bool', 'default'=>false),
 	    // A machine account belongs to a program, not a person: it never holds a
@@ -1257,17 +1256,6 @@ class User extends SystemBase {	public static $prefix = 'usr';
 				'source_user_id' => (int)($source_user_id !== NULL ? $source_user_id : $this->key),
 			));
 		}
-	}
-
-	function email_unverify_bouncing_user($use_transaction=TRUE) {
-		$unverify = function () {
-			$this->set('usr_is_activated', FALSE);
-			$this->set('usr_email_is_verified', FALSE);
-			$this->set('usr_email_bounce_unverify_time', 'now');
-
-			$this->save();
-		};
-		$use_transaction ? DbConnector::transaction($unverify) : $unverify();
 	}
 
 	function display_name() {

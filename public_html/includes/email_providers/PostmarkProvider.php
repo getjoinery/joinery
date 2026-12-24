@@ -14,6 +14,7 @@
  * https://postmarkapp.com/developer/user-guide/send-email-with-api). So a
  * pinned Message-ID is sent together with X-PM-KeepID.
  *
+ * @version 2.3 - RefusedAddressSource: the addresses it will not deliver to, and trying one again
  * @version 2.2 - "Name <address>" is EmailMessage::addressText()'s
  * @version 2.1 - a batch whose message has attachments goes one /email per recipient, with retries, so
  *   500 copies of a file never share one request (review B12); batch entries never carry the pinned
@@ -25,7 +26,7 @@
  *   with X-PM-KeepID (B1); an attachment that yields no bytes fails the send (B6)
  */
 
-class PostmarkProvider implements EmailServiceProvider, SingleKeyProvider {
+class PostmarkProvider implements EmailServiceProvider, SingleKeyProvider, RefusedAddressSource {
 
     const API_BASE = 'https://api.postmarkapp.com';
 
@@ -323,5 +324,38 @@ class PostmarkProvider implements EmailServiceProvider, SingleKeyProvider {
             return $body['Message'];
         }
         return 'HTTP ' . $resp->status;
+    }
+
+    // ── RefusedAddressSource ────────────────────────────────────────────
+
+    /** The suppressions of the message stream the site sends on, in one answer. */
+    public static function refusedAddresses(int $since): iterable {
+        try {
+            $resp = self::call('GET', self::suppressionsPath() . '/dump', (string)Globalvars::get_instance()->get_setting('postmark_server_token'), null, 2);
+        } catch (ProviderHttpException $e) {
+            throw new RefusedListException('Postmark could not be asked which addresses bounce: ' . $e->getMessage(), 0, $e);
+        }
+        if (!$resp->ok() || !is_array($resp->json()['Suppressions'] ?? null)) {
+            throw new RefusedListException('Postmark would not say which addresses bounce: ' . self::errorText($resp));
+        }
+        foreach ($resp->json()['Suppressions'] as $row) {
+            yield array('address' => (string)($row['EmailAddress'] ?? ''), 'reason' => RefusedAddress::reason_from((string)($row['SuppressionReason'] ?? '')),
+                'time' => RefusedAddress::utc($row['CreatedAt'] ?? null), 'detail' => '');
+        }
+    }
+
+    public static function refusedListIsWhole(): bool {
+        return true;
+    }
+
+    /** Postmark keeps an address whose owner reported spam, and says so in its answer. */
+    public static function allowAddress(string $address): bool {
+        $resp = self::call('POST', self::suppressionsPath() . '/delete', (string)Globalvars::get_instance()->get_setting('postmark_server_token'),
+            array('Suppressions' => array(array('EmailAddress' => $address))));
+        return $resp->ok() && ($resp->json()['Suppressions'][0]['Status'] ?? '') === 'Deleted';
+    }
+
+    private static function suppressionsPath(): string {
+        return '/message-streams/' . rawurlencode(Globalvars::get_instance()->get_setting('postmark_message_stream') ?: 'outbound') . '/suppressions';
     }
 }

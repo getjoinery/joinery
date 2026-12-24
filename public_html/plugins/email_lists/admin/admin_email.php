@@ -92,7 +92,7 @@
 				$count = $email->count_audience($add_user_list);
 				if($recipient_group->get('erg_operation') == 'add'){
 					array_push($rowvalues, 'Add: '. $label);
-					array_push($rowvalues, 'Users: '.$count['goes_to'].($count['opted_out'] ? ' ('.$count['opted_out'].' more opted out of announcements)' : ''));
+					array_push($rowvalues, 'Users: '.Email::audience_text($count));
 				}
 				else{
 					array_push($rowvalues, 'Excluded: '. $label);
@@ -159,17 +159,7 @@
 			$rowvalues=array();
 			array_push($rowvalues, Markup::format('<a href="/admin/admin_user?usr_user_id=%s">%s</a>', (string)$recipient_user->key, (string)$recipient->get('erc_name')));
 			array_push($rowvalues, $recipient->get('erc_email'));
-			$status = 'Queued';
-			if($recipient->get('erc_status') == EmailRecipient::EMAIL_SENT){
-				$status = 'Sent';
-			}
-			else if($recipient->get('erc_status') == EmailRecipient::SEND_FAILURE){
-				$status = 'Send Failed';
-			}
-			else if($recipient->get('erc_status') == EmailRecipient::UNSUBSCRIBED){
-				$status = 'Not sent: unsubscribed, or the account is closed or disabled';
-			}
-			array_push($rowvalues, $status);
+			array_push($rowvalues, $recipient->status_text());
 			$page->disprow($rowvalues);
 		}
 

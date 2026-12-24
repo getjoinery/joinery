@@ -25,6 +25,7 @@ class EmailRecipient extends SystemBase {	public static $prefix = 'erc';
 	const EMAIL_SENT = 1;
 	const UNSUBSCRIBED = 2;
 	const SEND_FAILURE = 3;
+	const REFUSED = 4;   // the email service will not deliver to the address (RefusedAddress)
 
 		/**
 	 * Field specifications define database column properties and validation rules
@@ -69,6 +70,29 @@ class EmailRecipient extends SystemBase {	public static $prefix = 'erc';
 
 	function is_sent() { 
 		return $this->get('erc_status') == self::EMAIL_SENT;
+	}
+
+	/**
+	 * What became of this one, for the campaign page. A refusal that came after
+	 * the send belongs to a sent one too: the mail left, and may not have arrived.
+	 */
+	function status_text(): string {
+		$status = (int)$this->get('erc_status');
+		if ($status === self::SEND_FAILURE) {
+			return 'Send Failed';
+		}
+		if ($status === self::UNSUBSCRIBED) {
+			return 'Not sent: unsubscribed, or the account is closed or disabled';
+		}
+		if ($status !== self::EMAIL_SENT && $status !== self::REFUSED) {
+			return 'Queued';
+		}
+		$refused = RefusedAddress::of($this->get('erc_email'));
+		$what = $refused ? $refused->what_happened() . ' on ' . $refused->get_local('rfa_refused_time', 'M j, Y') : '';
+		if ($status === self::REFUSED) {
+			return 'Not sent: ' . ($what ?: 'the email service did not deliver to this address then');
+		}
+		return $what !== '' && $refused->get('rfa_refused_time') >= $this->get('erc_sent_time') ? 'Sent, then ' . $what : 'Sent';
 	}
 
 	function url_tracking_code() { 

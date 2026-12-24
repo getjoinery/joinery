@@ -17,13 +17,14 @@
  * its own Message-ID, so the mailbox's stored copy of a message sent here
  * carries an ID the delivered message does not.
  *
+ * @version 2.2 - RefusedAddressSource: the addresses it will not deliver to, and trying one again
  * @version 2.1 - headers is always a JSON object (review B20); a send counts only when the answer parses
  *   and names the message (messageId, or messageIds for a batch)
  * @version 2.0 - on ProviderHttp, no SDK (specs/email_provider_sdk_removal.md WP2): one payload builder for
  *   send and batch (B2); an attachment that yields no bytes fails the send (B6); 5xx no longer retried
  */
 
-class BrevoProvider implements EmailServiceProvider, SingleKeyProvider {
+class BrevoProvider implements EmailServiceProvider, SingleKeyProvider, RefusedAddressSource {
 
     const API_BASE = 'https://api.brevo.com/v3';
 
@@ -306,5 +307,40 @@ class BrevoProvider implements EmailServiceProvider, SingleKeyProvider {
             return $body['message'];
         }
         return 'HTTP ' . $resp->status;
+    }
+
+    // ── RefusedAddressSource ────────────────────────────────────────────
+
+    /** Its blocked contacts, 100 to a page (the most it gives). */
+    public static function refusedAddresses(int $since): iterable {
+        $key = (string)Globalvars::get_instance()->get_setting('brevo_api_key');
+        $offset = 0;
+        do {
+            try {
+                $resp = self::call('GET', '/smtp/blockedContacts?limit=100&offset=' . $offset, $key);
+            } catch (ProviderHttpException $e) {
+                throw new RefusedListException('Brevo could not be asked which addresses bounce: ' . $e->getMessage(), 0, $e);
+            }
+            $body = $resp->json();
+            // With nobody blocked, 'contacts' may be left out.
+            $rows = $body['contacts'] ?? (($body['count'] ?? null) === 0 || $body === array() ? array() : null);
+            if (!$resp->ok() || !is_array($rows)) {
+                throw new RefusedListException('Brevo would not say which addresses bounce: ' . self::errorText($resp));
+            }
+            foreach ($rows as $row) {
+                yield array('address' => (string)($row['email'] ?? ''), 'reason' => RefusedAddress::reason_from((string)($row['reason']['code'] ?? '')),
+                    'time' => RefusedAddress::utc($row['blockedAt'] ?? null), 'detail' => (string)($row['reason']['message'] ?? ''));
+            }
+            $offset += 100;
+        } while (count($rows) === 100);
+    }
+
+    public static function refusedListIsWhole(): bool {
+        return true;
+    }
+
+    public static function allowAddress(string $address): bool {
+        $resp = self::call('DELETE', '/smtp/blockedContacts/' . rawurlencode($address), (string)Globalvars::get_instance()->get_setting('brevo_api_key'));
+        return $resp->ok() || $resp->status === 404;
     }
 }

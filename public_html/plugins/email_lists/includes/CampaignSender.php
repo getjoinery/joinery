@@ -95,6 +95,14 @@ class CampaignSender {
 			}
 
 			$address = $user ? $user->get('usr_email') : $recipient->get('erc_email');
+			// The email service would drop it without a word.
+			if (RefusedAddress::of($address) !== null) {
+				$recipient->set('erc_email', $address);
+				$recipient->set('erc_status', EmailRecipient::REFUSED);
+				$recipient->save();
+				$out['skipped']++;
+				continue;
+			}
 			$name = $user ? $user->display_name() : $recipient->get('erc_name');
 			$data = $user ? $user->export_as_array() : array(
 				'usr_email' => $recipient->get('erc_email'),

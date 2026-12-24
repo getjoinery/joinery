@@ -128,6 +128,7 @@ function dashboard_render_section($section) {
 
         <?php
         echo $page->render_messages('profilebox');
+        echo RefusedAddresses::own_notice($page_vars['user']);
         ?>
 
         <?php

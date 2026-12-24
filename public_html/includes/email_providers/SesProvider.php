@@ -18,6 +18,7 @@
  * CREDENTIALS ARE TYPED-IN KEYS ONLY. Both ses_access_key_id and
  * ses_secret_access_key must be set; blank keys mean SES is not configured.
  *
+ * @version 1.12 - RefusedAddressSource: the addresses it will not deliver to, and trying one again
  * @version 1.11 - a recipient's display name is quoted as the sender's is (EmailMessage::addressText()), so a comma in
  *   it no longer has the whole send refused
  * @version 1.10 - inbound: a message goes to every recipient Amazon took it for, not the first one only; the To line's
@@ -39,7 +40,7 @@
 require_once(PathHelper::getComposerAutoloadPath());
 require_once(PathHelper::getIncludePath('includes/InboundEmailProvider.php'));
 
-class SesProvider implements EmailServiceProvider, InboundEmailProvider, ApiSubmissionRelay, DkimRecordSource {
+class SesProvider implements EmailServiceProvider, InboundEmailProvider, ApiSubmissionRelay, DkimRecordSource, RefusedAddressSource {
 
     /** Error codes that mean the key pair itself was refused, in both AWS naming sets. */
     const CREDENTIAL_ERRORS = ['UnrecognizedClientException', 'InvalidSignatureException',
@@ -355,7 +356,7 @@ class SesProvider implements EmailServiceProvider, InboundEmailProvider, ApiSubm
      * @throws InvalidArgumentException when the region is unusable
      * @throws ProviderHttpException when no response came back
      */
-    private static function call(string $method, string $path, ?array $json = null): ProviderHttpResponse {
+    private static function call(string $method, string $path, ?array $json = null, array $query = []): ProviderHttpResponse {
         $settings = Globalvars::get_instance();
         $access_key = (string)$settings->get_setting('ses_access_key_id');
         $secret_key = (string)$settings->get_setting('ses_secret_access_key');
@@ -375,7 +376,7 @@ class SesProvider implements EmailServiceProvider, InboundEmailProvider, ApiSubm
             'retry_if'  => function (ProviderHttpResponse $resp) {
                 return str_starts_with(self::errorOf($resp)[0], 'Throttling');
             },
-            'sign' => function (array $headers, string $body) use ($method, $host, $path, $region, $access_key, $secret_key) {
+            'sign' => function (array $headers, string $body) use ($method, $host, $path, $query, $region, $access_key, $secret_key) {
                 $signed = [];
                 foreach ($headers as $name => $value) {
                     if (strcasecmp((string)$name, 'content-type') === 0) {
@@ -383,7 +384,7 @@ class SesProvider implements EmailServiceProvider, InboundEmailProvider, ApiSubm
                     }
                 }
                 return AwsSigV4::signHeaders([
-                    'method' => $method, 'host' => $host, 'path' => $path,
+                    'method' => $method, 'host' => $host, 'path' => $path, 'query' => $query,
                     'headers' => $signed, 'payload_hash' => hash('sha256', $body),
                     'service' => 'ses', 'region' => $region,
                     'access_key' => $access_key, 'secret_key' => $secret_key,
@@ -394,7 +395,7 @@ class SesProvider implements EmailServiceProvider, InboundEmailProvider, ApiSubm
         if ($json !== null) {
             $options['json'] = $json;
         }
-        return ProviderHttp::request($method, 'https://' . $host . $path, $options);
+        return ProviderHttp::request($method, 'https://' . $host . $path . ($query ? '?' . ProviderHttp::buildQuery($query) : ''), $options);
     }
 
     /**
@@ -925,5 +926,41 @@ class SesProvider implements EmailServiceProvider, InboundEmailProvider, ApiSubm
             'severity' => $severity, 'status' => $status, 'summary' => $summary,
             'detail' => $detail, 'fix' => $fix, 'recheckable' => $recheckable,
         ];
+    }
+
+    // ── RefusedAddressSource ────────────────────────────────────────────
+
+    /** The account-level suppression list of the configured region. */
+    public static function refusedAddresses(int $since): iterable {
+        $query = ['PageSize' => 1000];
+        do {
+            try {
+                $resp = self::call('GET', '/v2/email/suppression/addresses', null, $query);
+            } catch (ProviderHttpException $e) {
+                throw new RefusedListException('Amazon SES could not be asked which addresses bounce: ' . $e->getMessage(), 0, $e);
+            }
+            $body = $resp->json();
+            $rows = $body['SuppressedDestinationSummaries'] ?? ($body === [] ? [] : null);
+            if (!$resp->ok() || !is_array($rows)) {
+                [$code, $message] = self::errorOf($resp);
+                throw new RefusedListException(str_starts_with($code, 'AccessDenied')
+                    ? 'This Amazon SES key may not read which addresses bounce. Allow it ses:ListSuppressedDestinations (and ses:DeleteSuppressedDestination, to try one again) in IAM.'
+                    : 'Amazon SES would not say which addresses bounce: ' . ($message !== '' ? $message : 'HTTP ' . $resp->status));
+            }
+            foreach ($rows as $row) {
+                yield ['address' => (string)($row['EmailAddress'] ?? ''), 'reason' => RefusedAddress::reason_from((string)($row['Reason'] ?? '')),
+                    'time' => RefusedAddress::utc($row['LastUpdateTime'] ?? null), 'detail' => ''];
+            }
+            $query['NextToken'] = (string)($body['NextToken'] ?? '');
+        } while ($query['NextToken'] !== '');
+    }
+
+    public static function refusedListIsWhole(): bool {
+        return true;
+    }
+
+    /** Amazon matches the address's capitals here, so one it lists otherwise is not found, and not taken off. */
+    public static function allowAddress(string $address): bool {
+        return self::call('DELETE', '/v2/email/suppression/addresses/' . rawurlencode($address))->ok();
     }
 }

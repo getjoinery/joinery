@@ -129,6 +129,18 @@ function admin_user_logic(array $input): LogicResult {
 			return LogicResult::redirect('/admin/admin_user?usr_user_id='.$user->key);
 		}
 
+		else if($action == 'try_address_again'){
+			Access::demand('personal:write', $session);
+			$address = (string)$user->get('usr_email');
+			$still = RefusedAddresses::try_again($address);
+			if ($still) {
+				admin_user_say($session, implode(' and ', $still) . ' still refuses ' . $address . '. Take it off the list of blocked or suppressed addresses there; until then nothing sent to it arrives.', false);
+			} else {
+				admin_user_say($session, 'Mail goes to ' . $address . ' again. If it bounces once more, this page will say so.', true);
+			}
+			return LogicResult::redirect('/admin/admin_user?usr_user_id='.$user->key);
+		}
+
 		// ---- Administrative second-factor reset (specs/admin_second_factor_management.md) ----
 		// A superadmin's recovery lever for a user who lost a factor. Every one
 		// of these is an action_button POST: the sanctioned tokenless

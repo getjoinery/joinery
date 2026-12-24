@@ -1,0 +1,7 @@
+{
+    "name": "Refused Address Check",
+    "description": "Asks the site's email service once a day which addresses it will not deliver to (mail bounced, or was reported as spam) and keeps the ones that belong to an account. Campaigns skip them, and the person's user page says so. Does nothing when the service has no such list.",
+    "activate_on_install": true,
+    "default_frequency": "daily",
+    "default_time": "05:10:00"
+}

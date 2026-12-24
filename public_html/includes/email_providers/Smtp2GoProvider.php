@@ -27,6 +27,7 @@
  * envelope sender and no chosen envelope recipients, so it cannot express what
  * inbound forwarding needs. Forwarding keeps using the SMTP relay.
  *
+ * @version 1.10 - RefusedAddressSource: the addresses it will not deliver to, and trying one again
  * @version 1.9 - a display name with a comma or other special character is quoted, the sender's and the recipients'
  *   (EmailMessage::addressText())
  * @version 1.8 - requests go through ProviderHttp; an attachment that yields no bytes fails the send
@@ -51,7 +52,7 @@
 require_once(PathHelper::getComposerAutoloadPath());
 
 
-class Smtp2GoProvider implements EmailServiceProvider, DkimRecordSource, SendingDomainRegistrar, RefusesUnregisteredSenderDomains, SingleKeyProvider {
+class Smtp2GoProvider implements EmailServiceProvider, DkimRecordSource, SendingDomainRegistrar, RefusesUnregisteredSenderDomains, SingleKeyProvider, RefusedAddressSource {
 
     /** The regionless endpoint, which serves accounts in every region. */
     const API_BASE = 'https://api.smtp2go.com/v3/';
@@ -71,6 +72,8 @@ class Smtp2GoProvider implements EmailServiceProvider, DkimRecordSource, Sending
         '/domain/add'    => array('register the sending domain', 'Sender Domains'),
         '/domain/view'   => array('read the domain\'s DNS records', 'Sender Domains'),
         '/domain/verify' => array('ask SMTP2GO to re-check DNS', 'Sender Domains'),
+        '/suppression/view'   => array('see which addresses bounce', 'Suppressions'),
+        '/suppression/remove' => array('try an address that bounced again', 'Suppressions'),
     );
 
     /** @var array<string,string> Per-request cache of domain => state. */
@@ -716,5 +719,43 @@ class Smtp2GoProvider implements EmailServiceProvider, DkimRecordSource, Sending
     /** Drop a domain's cached answer, so the next read asks SMTP2GO again. */
     private static function forget(string $domain): void {
         unset(self::$domain_state[$domain], self::$domain_entry[$domain]);
+    }
+
+    // ── RefusedAddressSource ────────────────────────────────────────────
+
+    /** Its suppressions. Both dates are sent: left out, they cover the last weeks only. */
+    public static function refusedAddresses(int $since): iterable {
+        $body = array('start_date' => '2000-01-01T00:00:00Z', 'end_date' => gmdate('Y-m-d\TH:i:s\Z', time() + 86400));
+        do {
+            try {
+                $data = self::post('suppression/view', $body);
+            } catch (RuntimeException $e) {
+                throw new RefusedListException(stripos($e->getMessage(), 'permission') !== false
+                    ? 'This SMTP2GO key may not read which addresses bounce. In SMTP2GO under Sending, then API Keys, give it the Suppressions permission.'
+                    : $e->getMessage(), 0, $e);
+            }
+            if (!is_array($data['results'] ?? null)) {
+                throw new RefusedListException('SMTP2GO did not answer with a list of addresses.');
+            }
+            foreach ($data['results'] as $row) {
+                yield array('address' => (string)($row['email_address'] ?? ''), 'reason' => RefusedAddress::reason_from((string)($row['reason'] ?? '')),
+                    'time' => RefusedAddress::utc($row['timestamp'] ?? null), 'detail' => (string)($row['block_description'] ?? ''));
+            }
+            $next = $data['continue_token'] ?? null;
+            if ($next && $next === ($body['continue_token'] ?? null)) {
+                throw new RefusedListException('SMTP2GO gave the same page of refused addresses twice.');
+            }
+            $body['continue_token'] = $next;
+        } while ($body['continue_token']);
+    }
+
+    public static function refusedListIsWhole(): bool {
+        return true;
+    }
+
+    /** It answers for each reason asked about; those the address was not listed for read 'removed: false'. */
+    public static function allowAddress(string $address): bool {
+        $data = self::post('suppression/remove', array('email_address' => $address, 'reasons' => array('bounce', 'spam', 'unsubscribe', 'manual')));
+        return in_array(true, array_column(self::asList($data['suppressions'] ?? null), 'removed'), true);
     }
 }

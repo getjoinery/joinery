@@ -87,7 +87,7 @@
 			$count = $email->count_audience($add_user_list);
 			if($recipient_group->get('erg_operation') == 'add'){
 				array_push($rowvalues, 'Add: '. $label);
-				array_push($rowvalues, 'Users: '.$count['goes_to'].($count['opted_out'] ? ' ('.$count['opted_out'].' more opted out of announcements)' : ''));
+				array_push($rowvalues, 'Users: '.Email::audience_text($count));
 			}
 			else{
 				array_push($rowvalues, 'Excluded: '. $label);

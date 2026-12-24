@@ -869,6 +869,30 @@ The two places a signing decision is made, `SmtpProvider::send()` and `RawRelayC
 
 No row holds an address, a subject or a body. `MailSendOutcome::summaryForDomain($domain)` returns a domain's rows, newest first, at most 20: `path`, `outcome`, `selector`, `d`, `reason`, `provider`, `test_mode`, `count`, `first_time`, `last_time` (ISO 8601 UTC).
 
+### Addresses the email service refuses
+
+When a mailbox no longer exists, or a person reports a message as spam, the email service puts the address on a list of its own and drops everything sent there later, without a word to the sender. Once a day the **Refused Address Check** task (`RefusedAddresses::check()`) asks the site's email service for that list and keeps the addresses some account has, as `RefusedAddress` rows (`rfa_refused_addresses`): the address, the service, the reason (`bounced`, `complained`, `unsubscribed`, `blocked`), since when, and the service's words. `RefusedAddress::of($address)` is the newest refusal of an address, or null; `RefusedAddress::among($user_ids)` picks the accounts whose address is refused.
+
+- **The key is the address, not the account.** Someone who changes theirs can be reached again with nothing to update.
+- **It is a copy of the service's list, not a second opinion.** An address no longer on a whole list is cleared. An answer that fails or breaks off changes nothing. Rows of a service the site no longer uses stay, so the first campaign on the next one skips them too.
+- **The date is when it began.** A service that drops a later message for an old bounce reports that as well; the row keeps the first date and words. A report of spam outranks a bounce of the same address.
+- **Campaigns skip a refused address**, and their page says why. Account mail (a password reset, a receipt) is still handed to the service: its answer is the current one, and the copy can be a day old.
+- **The admin's user page** says since when nothing is delivered and why, with a **Try again** button (`RefusedAddresses::try_again()`): it takes the address off the service's list and deletes the row. When the service will not, the page says where the address still stands.
+- **The person's dashboard** says so too (`RefusedAddresses::own_notice()`), with a link to change their address. They may press Try again themselves for a bounce that is over seven days old, never for a report of spam, so a dead address is tried at most once a week.
+- **The email settings page** says how many addresses are refused and when that was read, or what stands in the way. Sending never depends on it.
+
+| Service | Reads | What the key needs |
+|---|---|---|
+| SMTP2GO | its suppressions | the Suppressions permission |
+| Mailgun | its events since the last read: bounces, and reports of spam | any key; to try an address again, one that may change the domain's suppressions |
+| Postmark | the message stream's suppressions | the server token; a report of spam cannot be removed |
+| SendGrid | its bounces and spam reports | access to Suppressions |
+| Brevo | its blocked contacts | the API key |
+| Amazon SES | the account's suppression list in the configured region | `ses:ListSuppressedDestinations`, and `ses:DeleteSuppressedDestination` to try one again |
+| Resend | its suppressions | a Full access key |
+
+Mailjet, plain SMTP, a connected account and the included email have no list the site can read.
+
 ### Custom Headers and Attachments
 
 ```php
@@ -1441,6 +1465,24 @@ records). Local-submission providers (`postfix`, `smtp`) never implement it —
 the server's own rspamd signs for them. The mailbox Setup tab consumes this to drive its
 per-domain DKIM rows; see
 [Mailbox — DKIM signing](../plugins/mailbox/docs/overview.md#dkim-signing).
+
+### Refused addresses (optional capability)
+
+A provider whose service lists the addresses it will not deliver to implements
+`RefusedAddressSource` (same file):
+
+```php
+public static function refusedAddresses(int $since): iterable  // ['address', 'reason', 'time', 'detail'], page after page
+public static function refusedListIsWhole(): bool              // false when it gives only what is newer than $since
+public static function allowAddress(string $address): bool     // take one off the list; false when the service would not
+```
+
+`refusedAddresses()` throws `RefusedListException` when the list cannot be read,
+with the sentence to show the admin: which permission the key lacks, by the name
+the service's own pages use. It throws as well when a 200 carries anything but the
+list, since an empty whole list clears every row of that service. `RefusedAddress::reason_from()` and
+`RefusedAddress::utc()` read the service's word for the reason and its time. See
+[Addresses the email service refuses](#addresses-the-email-service-refuses).
 
 Protected-domain `From` addresses remain usable only via the session-gated
 mailbox compose path (the injected transport), never by transactional senders —

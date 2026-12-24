@@ -8,12 +8,14 @@
  * last wins: a remote subscribe newer than the local state subscribes
  * locally, an older one is pushed back as an unsubscribe, and the same for
  * unsubscribes. Where it cannot be told which side is newer, unsubscribed
- * wins. A bounced address marks the account bouncing. A remote "pending" is
- * not imported: the provider has no consent for it yet.
+ * wins. A bounced address is kept as refused (RefusedAddress) until the
+ * provider sends to it again; the account itself is untouched. A remote
+ * "pending" is not imported: the provider has no consent for it yet.
  *
  * Run by the MailingListSyncTask task and by the "Sync now" button on the
  * mailing lists admin page. Never by a page view.
  *
+ * @version 1.3 - a bounced address is recorded as refused; it no longer deactivates the account
  * @version 1.2 - someone who left here counts as unsubscribed at the time they left, so an unsubscribe the
  *   provider never got is sent again; times are compared as times, and a tie goes to unsubscribed
  * @version 1.1 - a retryable provider error retries the same page (it ended the list on page one, B11); a
@@ -152,6 +154,9 @@ class MailingListSync {
 		$remote_time = self::instant($remote_changed);
 		$who = 'User ' . $user->key . ': ';
 
+		// Subscribed there after the bounce: another list may still have the address from before it.
+		$reachable_again = $remote_status === 'subscribed' && !$test
+			&& RefusedAddress::forget($user->get('usr_email'), $provider::getKey(), RefusedAddress::utc($remote_time));
 		if ($remote_status === 'subscribed' && !$local) {
 			if (!$row || ($local_time && $remote_time > $local_time)) {
 				if (!$test) {
@@ -178,12 +183,11 @@ class MailingListSync {
 			return $who . 'provider set to subscribed';
 		}
 		if ($remote_status === 'bounced') {
-			if (!$test) {
-				$user->email_unverify_bouncing_user();
-			}
-			return $who . 'marked bouncing';
+			$new = $test ? !RefusedAddress::of($user->get('usr_email'))
+				: RefusedAddress::note($user->get('usr_email'), $provider::getKey(), RefusedAddress::BOUNCED, RefusedAddress::utc($remote_time), $provider::getLabel() . ' removed the address from its list after it bounced');
+			return $new ? $who . 'address bounces' : null;
 		}
-		return null;
+		return $reachable_again ? $who . 'address no longer bounces' : null;
 	}
 
 	/**

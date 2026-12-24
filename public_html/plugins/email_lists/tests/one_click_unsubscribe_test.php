@@ -192,7 +192,7 @@ $r = CampaignSender::send_email($waiting);
 check($r === array('sent' => 0, 'failed' => 0, 'skipped' => 1) && !$sent, 'one queued before they opted out is not sent to them', json_encode($r));
 $next = $make_campaign(null, $other);
 check(count(new MultiEmailRecipient(array('email_id' => $next->key))) === 0 && (int)$next->get('eml_status') === Email::EMAIL_CREATED, 'nor are they put on the next one');
-check($next->count_audience(array((int)$other->key, (int)$member->key)) === array('goes_to' => 1, 'opted_out' => 1), 'whose page counts them apart');
+check($next->count_audience(array((int)$other->key, (int)$member->key)) === array('goes_to' => 1, 'opted_out' => 1, 'unreachable' => 0), 'whose page counts them apart');
 $r = CampaignSender::send_email($make_campaign($list, $member));
 check($r['sent'] === 1 && isset($sent[$mine]), 'a campaign to their list still reaches them', json_encode($r));
 

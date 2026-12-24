@@ -21,6 +21,7 @@
  * Implements SendingDomainRegistrar: the same API can create a sending domain,
  * which is what makes the machine sender ceremony's register step a button.
  *
+ * @version 1.19 - RefusedAddressSource: the addresses it will not deliver to, and trying one again
  * @version 1.18 - a personal message to several people is one message with everyone in its To line
  * @version 1.17 - "Name <address>" is EmailMessage::addressText()'s
  * @version 1.16 - a display name with a comma or other special character is quoted, so it is one recipient
@@ -53,7 +54,7 @@
 require_once(PathHelper::getComposerAutoloadPath());
 require_once(PathHelper::getIncludePath('includes/InboundEmailProvider.php'));
 
-class MailgunProvider implements EmailServiceProvider, InboundEmailProvider, ApiSubmissionRelay, DkimRecordSource, SendingDomainRegistrar, SingleKeyProvider, SendReceiptSource, DeliveryEventSource {
+class MailgunProvider implements EmailServiceProvider, InboundEmailProvider, ApiSubmissionRelay, DkimRecordSource, SendingDomainRegistrar, SingleKeyProvider, SendReceiptSource, DeliveryEventSource, RefusedAddressSource {
 
     const DEFAULT_API_BASE = 'https://api.mailgun.net';
 
@@ -1081,5 +1082,86 @@ class MailgunProvider implements EmailServiceProvider, InboundEmailProvider, Api
             'severity' => $severity, 'status' => $status, 'summary' => $summary,
             'detail' => $detail, 'fix' => $fix, 'recheckable' => $recheckable,
         ];
+    }
+
+    // ── RefusedAddressSource ────────────────────────────────────────────
+
+    /** How far back a first read asks; Mailgun keeps events for less on most plans. */
+    const REFUSED_FIRST_READ = 30 * 86400;
+
+    /**
+     * From its events, not its bounce list: a key made for sending from one
+     * domain, the kind to give a site, reads the first and is refused the
+     * second. An address already on that list shows as an event of its own
+     * ('suppress-bounce') the next time anything is sent to it.
+     */
+    public static function refusedAddresses(int $since): iterable {
+        $begin = $since ?: time() - self::REFUSED_FIRST_READ;
+        foreach (self::sendingDomains() as $domain) {
+            foreach (array(array('event' => 'failed', 'severity' => 'permanent'), array('event' => 'complained')) as $filter) {
+                $path = '/v3/' . rawurlencode($domain) . '/events';
+                $options = array('query' => $filter + array('begin' => $begin, 'ascending' => 'yes', 'limit' => 300));
+                do {
+                    try {
+                        $resp = self::call('GET', $path, $options, true);
+                    } catch (ProviderHttpException $e) {
+                        throw new RefusedListException('Mailgun could not be asked which addresses bounce: ' . $e->getMessage(), 0, $e);
+                    }
+                    if (!self::succeeded($resp) || !is_array($resp->json()['items'] ?? null)) {
+                        throw new RefusedListException('Mailgun would not say which addresses bounce for ' . $domain . '. ' . self::describeError($resp, true));
+                    }
+                    $json = $resp->json();
+                    $items = array_filter($json['items'], 'is_array');
+                    foreach ($items as $item) {
+                        $reason = self::refusalReason($item);
+                        if ($reason !== null) {
+                            yield array('address' => (string)($item['recipient'] ?? ''), 'reason' => $reason,
+                                'time' => RefusedAddress::utc($item['timestamp'] ?? null), 'detail' => self::describeEvent($item)['detail']);
+                        }
+                    }
+                    // The next page is a whole address on the service's own host; only its path is followed.
+                    $path = (string)parse_url((string)($json['paging']['next'] ?? ''), PHP_URL_PATH);
+                    $options = array();
+                } while ($items && $path !== '');
+            }
+        }
+    }
+
+    /**
+     * Why an event means the address is refused, or null when it does not: a
+     * message turned away for its content or its sender is a permanent failure
+     * too, and says nothing about the address.
+     */
+    private static function refusalReason(array $item): ?string {
+        if (($item['event'] ?? '') === 'complained') {
+            return RefusedAddress::COMPLAINED;
+        }
+        $reason = (string)($item['reason'] ?? '');
+        if ($reason === 'bounce' || strpos($reason, 'suppress-') === 0) {
+            return RefusedAddress::reason_from($reason);
+        }
+        return ($item['delivery-status']['bounce-type'] ?? '') === 'hard' ? RefusedAddress::BOUNCED : null;
+    }
+
+    public static function refusedListIsWhole(): bool {
+        return false;
+    }
+
+    public static function allowAddress(string $address): bool {
+        $all = true;
+        foreach (self::sendingDomains() as $domain) {
+            foreach (array('bounces', 'complaints', 'unsubscribes') as $list) {
+                $resp = self::call('DELETE', '/v3/' . rawurlencode($domain) . '/' . $list . '/' . rawurlencode($address));
+                $all = $all && (self::succeeded($resp) || $resp->status === 404);
+            }
+        }
+        return $all;
+    }
+
+    /** The domains the site's own mail goes out through: the configured one, and the From address's where the account has it. */
+    private static function sendingDomains(): array {
+        $settings = Globalvars::get_instance();
+        return array_values(array_unique(array_filter(array((string)$settings->get_setting('mailgun_domain'),
+            self::apiDomainForSender((string)$settings->get_setting('defaultemail'))))));
     }
 }
