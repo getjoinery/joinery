@@ -99,8 +99,14 @@ function Invoke-Sign([string]$Path) {
 }
 
 Write-Host "--- cargo build $Triple ---"
-Invoke-Native cargo @('build', '--release', '--locked', '--manifest-path', (Join-Path $Sync 'Cargo.toml'),
-    '--target-dir', $TargetDir, '--target', $Triple, '-p', 'jla')
+# JSON among its lines says where the build scripts' folders are: jla's build.rs
+# draws the app icon in its own, and the installer uses it.
+$icon = Invoke-Native cargo @('build', '--release', '--locked', '--message-format=json-render-diagnostics',
+    '--manifest-path', (Join-Path $Sync 'Cargo.toml'), '--target-dir', $TargetDir, '--target', $Triple, '-p', 'jla') |
+    ForEach-Object { if ($_.StartsWith('{')) { $_ | ConvertFrom-Json } else { Write-Host $_ } } |
+    Where-Object { $_.reason -eq 'build-script-executed' } | ForEach-Object { Join-Path $_.out_dir 'joinery-local-ai.ico' } |
+    Where-Object { Test-Path $_ } | Select-Object -Last 1
+if (-not $icon) { throw "jla's build script left no icon" }
 
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 $stage = Join-Path $OutDir 'stage'
@@ -114,7 +120,7 @@ Copy-Item (Join-Path $TargetDir "$Triple\release\joinery-local-ai.exe") $exe
 $said = (& $exe --version | Out-String).Trim()
 if ($said -ne $Version) { throw "the program reports '$said', expected $Version" }
 
-$nsisArgs = @("/DVERSION=$Version", "/DVERSION_NUMERIC=$VersionNumeric", "/DBINDIR=$stage")
+$nsisArgs = @("/DVERSION=$Version", "/DVERSION_NUMERIC=$VersionNumeric", "/DBINDIR=$stage", "/DICON=$icon")
 if ($Signing) {
     Write-Host '--- sign the program ---'
     Invoke-Sign $exe

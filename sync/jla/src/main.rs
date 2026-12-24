@@ -1,9 +1,10 @@
 //! `joinery-local-ai`: the Joinery Local AI app.
 //!
-//! On a Mac it is a menu-bar item (no Dock icon), on Windows a notification
-//! area icon, showing what the app is doing and, for each site it is paired
-//! with, Open Your Computers and Leave; then Add a site…. Elsewhere, or with
-//! `--headless`, it runs in the foreground and prints each change.
+//! On a Mac it has a window, a Dock icon and a menu-bar item, on Windows a
+//! notification area icon, showing what the app is doing and, for each site it
+//! is paired with, Open Your Computers and Leave; then Add a site…. The window
+//! opens when the app is opened, not when it starts at login. Elsewhere, or
+//! with `--headless`, it runs in the foreground and prints each change.
 //!
 //!   joinery-local-ai                   run
 //!   joinery-local-ai --pair SITE       run, pairing with SITE as well
@@ -28,9 +29,8 @@
 // is read through a pipe.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
-use jla::agent::{Agent, Command, State, Status};
-#[cfg(any(target_os = "macos", target_os = "windows"))]
-use jla::agent::{Extra, ExtraState};
+use jla::agent::{Agent, Command, Status};
+use jla::face::describe;
 use jla::ollama::Ollama;
 use jla::others::{self, Others};
 use jla::splash::Splash;
@@ -38,6 +38,14 @@ use jla::store::Store;
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+
+#[cfg(target_os = "macos")]
+mod window;
+
+/// In the app's folder: the app was opened while it runs, by a second copy
+/// that then ended. The one running shows itself.
+#[cfg(target_os = "macos")]
+const SHOW: &str = "show";
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -58,6 +66,12 @@ fn main() {
                 std::process::exit(1);
             }
             eprintln!("Joinery Local AI is already running.");
+            #[cfg(target_os = "macos")]
+            let _ = std::fs::write(dir.join(SHOW), "");
+            #[cfg(target_os = "windows")]
+            if args.is_empty() {
+                menu::say_where();
+            }
             std::process::exit(0);
         }
     };
@@ -185,7 +199,7 @@ fn main() {
         others.close();
     } else {
         #[cfg(any(target_os = "macos", target_os = "windows"))]
-        menu::run(status, others, tx);
+        menu::run(&dir, status, others, tx);
     }
 }
 
@@ -213,161 +227,180 @@ fn unix_now() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
-/// One line saying what the app is doing.
-pub fn describe(s: &Status) -> String {
-    match &s.state {
-        State::NotPaired => "Not paired with a site".into(),
-        State::Pairing { code, url } => format!("Approve code {code} at {url}"),
-        State::Preparing { percent, detail } => format!("Getting ready: {detail} ({percent}%)"),
-        State::Ready => format!(
-            "Ready{}{}{}",
-            s.model.as_deref().map(|m| format!(", running {m}")).unwrap_or_default(),
-            if s.sites.len() > 1 { format!(" for {} sites", s.sites.len()) } else { String::new() },
-            s.runner.as_deref().map(|r| format!(". {r}")).unwrap_or_default()
-        ),
-        State::Working => "Working on a request".into(),
-        State::Problem(why) => format!("Needs attention: {why}"),
-    }
-}
-
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 mod menu {
-    //! The tray menu, the same on both systems; `os` is what differs: the
-    //! event pump, the icon, the dialogs and removing the app.
+    //! The tray menu and the window, the same list on both systems; `os` is
+    //! what differs: the event pump, the icon, the window, the dialogs and
+    //! removing the app.
 
-    use super::{describe, Command, Extra, ExtraState, Others, State, Status};
+    use super::{Command, Others, Status};
+    use jla::agent::{Extra, ExtraState, State};
+    use jla::face::{self, Act, Item};
+    use std::path::Path;
     use std::sync::mpsc::Sender;
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
     use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
-    use tray_icon::TrayIcon;
+    use tray_icon::{Icon, TrayIcon};
 
     #[cfg(target_os = "macos")]
     use mac as os;
     #[cfg(target_os = "windows")]
     use win as os;
 
-    struct Drawn {
-        /// What the menu was drawn from: redrawn when it changes.
-        key: String,
-        /// Native item id, what it does, and the site it is for (empty for none).
-        ids: Vec<(String, &'static str, String)>,
+    #[cfg(target_os = "windows")]
+    pub use win::say_where;
+
+    /// What the menu and the window were drawn from: redrawn when it changes.
+    #[derive(Clone, PartialEq)]
+    struct Shown {
+        state: State,
+        line: String,
+        details: String,
+        items: Vec<Item>,
     }
 
-    /// Everything the menu shows, as one string.
-    fn key_of(s: &Status, line: &str, others: Option<&str>) -> String {
-        let mut k = format!("{line}|{others:?}|{}", s.models.is_empty());
-        for site in &s.sites {
-            k.push_str(&format!("|{}|{}|{}", site.id, site.base, site.trouble));
-        }
-        for e in &s.extras {
-            k.push_str(&format!("|{}|{:?}", e.model, e.state));
-        }
-        k
-    }
-
-    pub fn run(status: Arc<Mutex<Status>>, others: Arc<Others>, commands: Sender<Command>) {
-        let Some(app) = os::start() else { return };
+    pub fn run(dir: &Path, status: Arc<Mutex<Status>>, others: Arc<Others>, commands: Sender<Command>) {
+        let end = {
+            let (others, commands) = (others.clone(), commands.clone());
+            move || end(&others, &commands)
+        };
+        let Some(app) = os::start(dir, Box::new(end.clone())) else { return };
         let mut icon: Option<TrayIcon> = None;
-        let mut drawn: Option<Drawn> = None;
+        let mut shown: Option<Shown> = None;
+        // Native item id, and what it does.
+        let mut ids: Vec<(String, Act)> = Vec::new();
         // Asked about in this run: one question a model, whatever comes of it.
         let mut asked: Vec<String> = Vec::new();
         // Models with a question on the screen now: never two for one model.
         let open: Arc<Mutex<Vec<String>>> = Arc::default();
+        let mut opened = false;
         loop {
-            let snapshot = status.lock().unwrap().clone();
-            if let Some(e) = snapshot.extras.iter().find(|e| e.state == ExtraState::Ask && !asked.contains(&e.model)) {
-                asked.push(e.model.clone());
-                offer(e, commands.clone(), open.clone());
-            }
-            let line = describe(&snapshot);
-            let others_line = others.line();
-            let key = key_of(&snapshot, &line, others_line.as_deref());
-            if drawn.as_ref().map(|d| d.key != key).unwrap_or(true) {
-                drawn = Some(draw(&mut icon, &snapshot, others_line.as_deref(), line, key));
-            }
-            while let Ok(event) = MenuEvent::receiver().try_recv() {
-                let Some(d) = &drawn else { continue };
-                let Some((_, id, site_id)) = d.ids.iter().find(|(native, _, _)| *native == event.id.0) else { continue };
-                let site = snapshot.sites.iter().find(|s| s.id == *site_id);
-                match *id {
-                    "pair" => {
-                        if let Some(site) = os::ask_site(None) {
-                            let _ = commands.send(Command::Pair(site));
-                        }
-                    }
-                    "approve" => {
-                        if let State::Pairing { url, .. } = &snapshot.state {
-                            let _ = jd_platform::browser::open_url(url);
-                        }
-                    }
-                    "open" => {
-                        if let Some(site) = site {
-                            let _ = jd_platform::browser::open_url(&format!("{}/admin/joinery_ai/computers", site.base));
-                        }
-                    }
-                    "unpair" => {
-                        if let Some(site) = site {
-                            let q = format!("Leave {}? It will stop sending AI work to this {}. The downloaded model stays until you remove the app.", site.base, os::COMPUTER);
-                            if os::confirm(&q, "Leave") {
-                                let _ = commands.send(Command::Leave(site.id.clone()));
-                            }
-                        }
-                    }
-                    "extra-install" => {
-                        if let Some(e) = snapshot.extras.iter().find(|e| e.model == *site_id) {
-                            offer(e, commands.clone(), open.clone());
-                        }
-                    }
-                    "extra-remove" => {
-                        if let Some(e) = snapshot.extras.iter().find(|e| e.model == *site_id) {
-                            if os::confirm(&format!("Remove {} from this {}? It frees {} GB. Sites using it go back to what else they have.", e.label, os::COMPUTER, e.download_gb), "Remove") {
-                                let _ = commands.send(Command::RemoveExtra(e.model.clone()));
-                            }
-                        }
-                    }
-                    "others-on" => {
-                        if os::confirm(&format!("Let other computers use the AI on this {}?\n\nPrograms such as Codex can then use it from computers on your home network or your Tailscale. They need a key, which this menu gives you. Their requests take turns with your sites' work.\n\nOnly Tailscale encrypts what they send, so use that on a network you share with strangers.{}", os::COMPUTER, os::OTHERS_NOTE), "Allow") {
-                            tell_if_failed(jla::others::open_firewall().and_then(|()| others.switch_on()));
-                        }
-                    }
-                    "others-codex" => os::copy(&others.codex_settings().unwrap_or_default()),
-                    "others-key" => os::copy(&others.address_and_key().unwrap_or_default()),
-                    "others-off" => {
-                        if os::confirm("Stop letting other computers use this AI? Their key stops working for good: allowing them again makes a new one.", "Stop") {
-                            tell_if_failed(others.switch_off());
-                        }
-                    }
-                    "remove" => {
-                        if os::confirm(os::REMOVE_QUESTION, "Remove") {
-                            others.close();
-                            let _ = commands.send(Command::LeaveAll);
-                            std::thread::sleep(Duration::from_secs(2));
-                            if os::remove_app() {
-                                std::process::exit(0);
-                            }
-                        }
-                    }
-                    "quit" => {
-                        others.close();
-                        // The app's programs are ended before it goes. The sending
-                        // fails once they are; a request under way may take longer.
-                        let asked = Instant::now();
-                        while commands.send(Command::Quit).is_ok() && asked.elapsed() < Duration::from_secs(15) {
-                            std::thread::sleep(Duration::from_millis(100));
-                        }
-                        std::process::exit(0);
-                    }
-                    _ => {}
+            os::turn(|| {
+                let snapshot = status.lock().unwrap().clone();
+                if let Some(e) = snapshot.extras.iter().find(|e| e.state == ExtraState::Ask && !asked.contains(&e.model)) {
+                    asked.push(e.model.clone());
+                    offer(e, commands.clone(), open.clone());
                 }
-            }
-            os::pump(&app, Duration::from_millis(500));
+                // Looked up before the menu is drawn anew: what is clicked was in the
+                // menu as it was, which stays open while the state goes on changing.
+                let mut acts = os::pressed(&app);
+                while let Ok(event) = MenuEvent::receiver().try_recv() {
+                    acts.extend(ids.iter().find(|(native, _)| *native == event.id.0).map(|(_, act)| act.clone()));
+                }
+                let now = Shown {
+                    state: snapshot.state.clone(),
+                    line: face::describe(&snapshot),
+                    details: face::details(&snapshot),
+                    items: face::items(&snapshot, others.line().as_deref(), os::COMPUTER),
+                };
+                if shown.as_ref() != Some(&now) {
+                    let menu;
+                    (menu, ids) = draw(&now);
+                    os::show(&app, &mut icon, menu, &now);
+                    shown = Some(now.clone());
+                }
+                // Started at login the app stays out of the way, unless it needs somebody.
+                if os::wanted(&app) || !opened && (!os::at_login() || face::waits_for_a_person(&snapshot.state)) {
+                    opened = true;
+                    os::open(&app, &now);
+                }
+                for act in acts {
+                    let base = |id: &str| snapshot.sites.iter().find(|s| s.id == id).map(|s| s.base.clone());
+                    let extra = |model: &str| snapshot.extras.iter().find(|e| e.model == model);
+                    match act {
+                        Act::Pair => {
+                            if let Some(site) = os::ask_site(None) {
+                                let _ = commands.send(Command::Pair(site));
+                            }
+                        }
+                        Act::Approve => {
+                            if let State::Pairing { url, .. } = &snapshot.state {
+                                let _ = jd_platform::browser::open_url(url);
+                            }
+                        }
+                        Act::Open(id) => {
+                            if let Some(base) = base(&id) {
+                                let _ = jd_platform::browser::open_url(&format!("{base}/admin/joinery_ai/computers"));
+                            }
+                        }
+                        Act::Leave(id) => {
+                            if let Some(base) = base(&id) {
+                                let q = format!("Leave {base}? It will stop sending AI work to this {}. The downloaded model stays until you remove the app.", os::COMPUTER);
+                                if os::confirm(&q, "Leave") {
+                                    let _ = commands.send(Command::Leave(id));
+                                }
+                            }
+                        }
+                        Act::InstallExtra(model) => {
+                            if let Some(e) = extra(&model) {
+                                offer(e, commands.clone(), open.clone());
+                            }
+                        }
+                        Act::RemoveExtra(model) => {
+                            if let Some(e) = extra(&model) {
+                                if os::confirm(&format!("Remove {} from this {}? It frees {} GB. Sites using it go back to what else they have.", e.label, os::COMPUTER, e.download_gb), "Remove") {
+                                    let _ = commands.send(Command::RemoveExtra(model));
+                                }
+                            }
+                        }
+                        Act::OthersOn => {
+                            if os::confirm(&format!("Let other computers use the AI on this {}?\n\nPrograms such as Codex can then use it from computers on your home network or your Tailscale. They need a key, which you can copy here afterwards. Their requests take turns with your sites' work.\n\nOnly Tailscale encrypts what they send, so use that on a network you share with strangers.{}", os::COMPUTER, os::OTHERS_NOTE), "Allow") {
+                                tell_if_failed(jla::others::open_firewall().and_then(|()| others.switch_on()));
+                            }
+                        }
+                        Act::CopyCodex => {
+                            if let Some((address, or)) = others.whole_address() {
+                                os::copy(&address);
+                                let or = or.map(|or| format!("\n\n{or}")).unwrap_or_default();
+                                os::tell(&format!("The address for Codex is copied.\n\nIn the Codex app on the other computer, open Settings, then Model Providers, then Add, and pick Gateway or custom provider. Name it Joinery Local AI, paste the address as the Base URL, and leave the box for an API key empty. Switch on Set as current provider and save.{or}\n\nThe address contains the key, so send it in a private way. Codex shows it in some of its error messages: take it out before you pass one on."), false);
+                            }
+                        }
+                        Act::CopyKey => {
+                            if let Some(text) = others.address_and_key() {
+                                os::copy(&text);
+                                os::tell("The address and key are copied.\n\nPaste them where the other program asks for them. Whoever has the key can use this AI, so send it in a private way.", false);
+                            }
+                        }
+                        Act::OthersOff => {
+                            if os::confirm("Stop letting other computers use this AI? Their key stops working for good: allowing them again makes a new one.", "Stop") {
+                                tell_if_failed(others.switch_off());
+                            }
+                        }
+                        Act::Remove => {
+                            if os::confirm(os::REMOVE_QUESTION, "Remove") {
+                                others.close();
+                                let _ = commands.send(Command::LeaveAll);
+                                std::thread::sleep(Duration::from_secs(2));
+                                if os::remove_app() {
+                                    std::process::exit(0);
+                                }
+                            }
+                        }
+                        Act::Quit => {
+                            end();
+                            std::process::exit(0);
+                        }
+                    }
+                }
+                os::pump(&app, Duration::from_millis(500));
+            });
+        }
+    }
+
+    /// End the app's programs before it goes. The sending fails once they are;
+    /// a request under way may take longer.
+    fn end(others: &Others, commands: &Sender<Command>) {
+        others.close();
+        let asked = Instant::now();
+        while commands.send(Command::Quit).is_ok() && asked.elapsed() < Duration::from_secs(15) {
+            std::thread::sleep(Duration::from_millis(100));
         }
     }
 
     fn tell_if_failed(done: Result<(), String>) {
         if let Err(why) = done {
-            os::tell(&why);
+            os::tell(&why, true);
         }
     }
 
@@ -399,132 +432,171 @@ mod menu {
         });
     }
 
-    fn draw(icon: &mut Option<TrayIcon>, s: &Status, others: Option<&str>, line: String, key: String) -> Drawn {
+    fn draw(now: &Shown) -> (Menu, Vec<(String, Act)>) {
         let menu = Menu::new();
         let mut ids = Vec::new();
-        let mut add = |label: &str, id: &'static str, site: &str, enabled: bool| {
-            let item = MenuItem::new(label, enabled, None);
-            if !id.is_empty() {
-                ids.push((item.id().0.clone(), id, site.to_string()));
-            }
-            let _ = menu.append(&item);
+        let words = |text: &str| {
+            let _ = menu.append(&MenuItem::new(text, false, None));
         };
         // The whole line is in the tooltip and app.log; the menu keeps to one
         // readable width.
-        add(&jla::ollama::truncate(&line, 90), "", "", false);
-        if matches!(s.state, State::Pairing { .. }) {
-            add("Open the approval page", "approve", "", true);
-        }
-        // Each site, what is wrong with it if anything, and what can be done with it.
-        for site in &s.sites {
-            let _ = menu.append(&PredefinedMenuItem::separator());
-            add(&jla::ollama::truncate(&site.base, 90), "", "", false);
-            if !site.trouble.is_empty() {
-                add(&jla::ollama::truncate(&format!("  {}", site.trouble), 90), "", "", false);
+        words(&jla::ollama::truncate(&now.line, 90));
+        for item in &now.items {
+            if item.gap {
+                let _ = menu.append(&PredefinedMenuItem::separator());
             }
-            add("  Open Your Computers", "open", &site.id, true);
-            add("  Leave", "unpair", &site.id, true);
-        }
-        let _ = menu.append(&PredefinedMenuItem::separator());
-        add(if s.sites.is_empty() { "Pair with a site…" } else { "Add a site…" }, "pair", "", true);
-        if !s.extras.is_empty() {
-            let _ = menu.append(&PredefinedMenuItem::separator());
-        }
-        for e in &s.extras {
-            match &e.state {
-                ExtraState::Ask | ExtraState::Available => add(&format!("Install {} ({} GB)…", e.label, e.download_gb), "extra-install", &e.model, true),
-                ExtraState::NoRoom(gb) => add(&format!("{} needs {gb} GB of free disk", e.label), "", "", false),
-                ExtraState::Installing { percent, detail } => add(&jla::ollama::truncate(&format!("Installing {}: {detail} ({percent}%)", e.label), 90), "", "", false),
-                ExtraState::Failed(why) => add(&jla::ollama::truncate(&format!("{} could not be installed: {why}", e.label), 90), "", "", false),
-                ExtraState::Installed => add(&format!("Remove {}…", e.label), "extra-remove", &e.model, true),
+            let indent = if item.text.is_empty() { "" } else { "  " };
+            if !item.text.is_empty() {
+                words(&item.text);
+            }
+            if !item.note.is_empty() {
+                words(&format!("  {}", item.note));
+            }
+            for b in &item.buttons {
+                let line = MenuItem::new(format!("{indent}{}", b.label), b.enabled, None);
+                ids.push((line.id().0.clone(), b.act.clone()));
+                let _ = menu.append(&line);
             }
         }
-        let _ = menu.append(&PredefinedMenuItem::separator());
-        match others {
-            Some(line) => {
-                add(&jla::ollama::truncate(line, 90), "", "", false);
-                add("  Copy the settings for Codex", "others-codex", "", !s.models.is_empty());
-                add("  Copy the address and key", "others-key", "", true);
-                add("  Stop letting them in…", "others-off", "", true);
-            }
-            None => add("Let other computers use this AI…", "others-on", "", true),
-        }
-        let _ = menu.append(&PredefinedMenuItem::separator());
-        add(&format!("Remove from this {}…", os::COMPUTER), "remove", "", true);
-        add("Quit Joinery Local AI", "quit", "", true);
-        os::show(icon, menu, &s.state, &line);
-        Drawn { key, ids }
+        (menu, ids)
+    }
+
+    /// A picture `build.rs` drew.
+    fn picture(rgba: &[u8], side: u32) -> Option<Icon> {
+        Icon::from_rgba(rgba.to_vec(), side, side).ok()
     }
 
     #[cfg(target_os = "macos")]
     mod mac {
-        use super::State;
-        use objc2::rc::Retained;
+        use super::super::{window, SHOW};
+        use super::{picture, Act, Shown, State};
+        use objc2::rc::{autoreleasepool, Retained};
         use objc2::MainThreadMarker;
         use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy, NSEventMask};
         use objc2_foundation::{NSDate, NSDefaultRunLoopMode};
+        use std::path::{Path, PathBuf};
         use std::time::Duration;
-        use tray_icon::menu::Menu;
+        use tray_icon::menu::{Menu, PredefinedMenuItem, Submenu};
         use tray_icon::{TrayIcon, TrayIconBuilder};
+
+        pub use window::confirm;
 
         pub const COMPUTER: &str = "Mac";
         pub const OTHERS_NOTE: &str = "";
         pub const REMOVE_QUESTION: &str = "Remove Joinery Local AI from this Mac? It leaves every site it is paired with, and the app and its downloaded model are deleted. macOS asks for an administrator password.";
 
-        pub fn start() -> Option<Retained<NSApplication>> {
-            let mtm = MainThreadMarker::new()?;
-            let app = NSApplication::sharedApplication(mtm);
-            app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
-            app.finishLaunching();
-            Some(app)
+        pub struct App {
+            app: Retained<NSApplication>,
+            window: window::Window,
+            show: PathBuf,
+            /// The app's own menu, in the menu bar while its window is in front.
+            _menu: Menu,
         }
 
-        /// A text glyph in the menu bar.
-        pub fn show(icon: &mut Option<TrayIcon>, menu: Menu, state: &State, line: &str) {
-            let glyph = match state {
-                State::Ready => "◉",
-                State::Working => "◉•",
-                State::Preparing { .. } => "◌",
-                State::Problem(_) => "◉!",
-                _ => "○",
+        pub fn start(dir: &Path, end: Box<dyn Fn()>) -> Option<App> {
+            let mtm = MainThreadMarker::new()?;
+            let app = NSApplication::sharedApplication(mtm);
+            app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
+            let window = window::Window::new(&app, mtm);
+            window.on_end(end);
+            let menu = Menu::new();
+            let own = Submenu::new("Joinery Local AI", true);
+            let _ = own.append_items(&[&PredefinedMenuItem::hide(None), &PredefinedMenuItem::separator(), &PredefinedMenuItem::quit(None)]);
+            let edit = Submenu::new("Edit", true);
+            let _ = edit.append_items(&[
+                &PredefinedMenuItem::cut(None),
+                &PredefinedMenuItem::copy(None),
+                &PredefinedMenuItem::paste(None),
+                &PredefinedMenuItem::select_all(None),
+            ]);
+            let windows = Submenu::new("Window", true);
+            let _ = windows.append_items(&[&PredefinedMenuItem::minimize(None), &PredefinedMenuItem::close_window(None)]);
+            let _ = menu.append_items(&[&own, &edit, &windows]);
+            menu.init_for_nsapp();
+            let show = dir.join(SHOW);
+            let _ = std::fs::remove_file(&show);
+            app.finishLaunching();
+            Some(App { app, window, show, _menu: menu })
+        }
+
+        /// One turn of the app's loop. Nothing else empties the main thread's
+        /// pool, since the loop is the app's own: without this everything AppKit
+        /// hands out in it, menus and windows, would stay in memory.
+        pub fn turn(turn: impl FnOnce()) {
+            autoreleasepool(|_| turn());
+        }
+
+        /// Started by the login item, not by a person.
+        pub fn at_login() -> bool {
+            std::env::var("XPC_SERVICE_NAME").is_ok_and(|name| name == "com.getjoinery.localai")
+        }
+
+        pub fn open(app: &App, now: &Shown) {
+            draw(app, now);
+            app.window.open(&app.app);
+        }
+
+        fn draw(app: &App, now: &Shown) {
+            app.window.draw(&app.app, jla::face::headline(&now.state), &now.details, &now.items);
+        }
+
+        pub fn wanted(app: &App) -> bool {
+            app.window.wanted() | std::fs::remove_file(&app.show).is_ok()
+        }
+
+        pub fn pressed(app: &App) -> Vec<Act> {
+            app.window.pressed()
+        }
+
+        /// The window, and the Joinery J in the menu bar with a sign beside it
+        /// while there is something to say.
+        pub fn show(app: &App, icon: &mut Option<TrayIcon>, menu: Menu, now: &Shown) {
+            // Closed, it is drawn when it opens.
+            if app.window.is_out() {
+                draw(app, now);
+            }
+            let line = &now.line;
+            let sign = match now.state {
+                State::Ready => "",
+                State::Working => "•",
+                State::Problem(_) => "!",
+                _ => "…",
             };
             match icon {
                 Some(i) => {
-                    let _ = i.set_menu(Some(Box::new(menu)));
-                    let _ = i.set_title(Some(glyph));
+                    i.set_menu(Some(Box::new(menu)));
+                    i.set_title(Some(sign));
                     let _ = i.set_tooltip(Some(line));
                 }
                 None => {
-                    *icon = TrayIconBuilder::new().with_menu(Box::new(menu)).with_title(glyph).with_tooltip(line).build().ok();
+                    let mut b = TrayIconBuilder::new().with_menu(Box::new(menu)).with_title(sign).with_tooltip(line).with_icon_as_template(true);
+                    if let Some(j) = picture(include_bytes!(concat!(env!("OUT_DIR"), "/menu.rgba")), 36) {
+                        b = b.with_icon(j);
+                    }
+                    *icon = b.build().ok();
                 }
             }
         }
 
-        pub fn pump(app: &NSApplication, timeout: Duration) {
+        pub fn pump(app: &App, timeout: Duration) {
             let until = NSDate::dateWithTimeIntervalSinceNow(timeout.as_secs_f64());
             // SAFETY: an immutable string constant AppKit exports for this argument.
             let mode = unsafe { NSDefaultRunLoopMode };
-            while let Some(event) = app.nextEventMatchingMask_untilDate_inMode_dequeue(NSEventMask::Any, Some(&until), mode, true) {
-                app.sendEvent(&event);
-                if until.timeIntervalSinceNow() <= 0.0 {
+            while let Some(event) = app.app.nextEventMatchingMask_untilDate_inMode_dequeue(NSEventMask::Any, Some(&until), mode, true) {
+                app.app.sendEvent(&event);
+                app.app.updateWindows();
+                if app.window.has_news() || until.timeIntervalSinceNow() <= 0.0 {
                     break;
                 }
             }
         }
 
-        /// The system's own dialog, through osascript: no window code in the app.
         pub fn ask_site(current: Option<&str>) -> Option<String> {
-            let default = current.unwrap_or("https://");
-            let script = format!(
-                "text returned of (display dialog \"The address of your Joinery site:\" default answer \"{}\" with title \"Joinery Local AI\" buttons {{\"Cancel\", \"Pair\"}} default button \"Pair\")",
-                default.replace('\\', "").replace('"', "")
-            );
-            let out = std::process::Command::new("/usr/bin/osascript").args(["-e", &script]).output().ok()?;
-            if !out.status.success() {
-                return None;
-            }
-            let site = String::from_utf8_lossy(&out.stdout).trim().to_string();
-            (!site.is_empty() && site != "https://").then_some(site)
+            window::ask_line("The address of your Joinery site:", current.unwrap_or("https://"), "Pair")
+        }
+
+        pub fn tell(what: &str, _trouble: bool) {
+            window::tell(what);
         }
 
         /// The question and the button reach the script as arguments, never as
@@ -538,7 +610,9 @@ mod menu {
             "end run",
         ];
 
-        /// What the person chose; None when the question could not be shown.
+        /// Ask from a thread that is not the main one, through osascript: the
+        /// question may stay open for days and the window goes on. What the
+        /// person chose; None when the question could not be shown.
         pub fn ask(question: &str, button: &str) -> Option<bool> {
             let out = std::process::Command::new("/usr/bin/osascript").args(ASK).args([question, button]).output().ok()?;
             if out.status.success() {
@@ -546,15 +620,6 @@ mod menu {
             }
             // Cancel ends the script with AppleScript's error -128.
             String::from_utf8_lossy(&out.stderr).contains("(-128)").then_some(false)
-        }
-
-        pub fn confirm(question: &str, button: &str) -> bool {
-            ask(question, button) == Some(true)
-        }
-
-        pub fn tell(what: &str) {
-            const TELL: [&str; 6] = ["-e", "on run argv", "-e", "display dialog (item 1 of argv) with title \"Joinery Local AI\" buttons {\"OK\"} default button \"OK\"", "-e", "end run"];
-            let _ = std::process::Command::new("/usr/bin/osascript").args(TELL).arg(what).output();
         }
 
         /// Put `text` on the clipboard.
@@ -580,33 +645,58 @@ mod menu {
 
     #[cfg(target_os = "windows")]
     mod win {
-        use super::State;
+        use super::{picture, Act, Shown, State};
+        use std::path::Path;
         use std::time::{Duration, Instant};
         use tray_icon::menu::Menu;
-        use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
+        use tray_icon::{TrayIcon, TrayIconBuilder};
         use windows_sys::Win32::UI::WindowsAndMessaging::{
             DispatchMessageW, MessageBoxW, MsgWaitForMultipleObjects, PeekMessageW, TranslateMessage, IDYES, MB_DEFBUTTON2,
-            MB_ICONQUESTION, MB_ICONWARNING, MB_SETFOREGROUND, MB_TOPMOST, MB_YESNO, MSG, PM_REMOVE, QS_ALLINPUT,
+            MB_ICONINFORMATION, MB_ICONQUESTION, MB_ICONWARNING, MB_SETFOREGROUND, MB_TOPMOST, MB_YESNO, MSG, PM_REMOVE, QS_ALLINPUT,
         };
 
         pub const COMPUTER: &str = "PC";
         pub const OTHERS_NOTE: &str = "\n\nWindows then asks for an administrator's permission, to open its firewall for this app.";
         pub const REMOVE_QUESTION: &str = "Remove Joinery Local AI from this PC? It leaves every site it is paired with, and the app, its Ollama and its downloaded model are deleted.";
 
-        pub fn start() -> Option<()> {
+        pub fn start(_: &Path, _: Box<dyn Fn()>) -> Option<()> {
             Some(())
         }
 
-        /// A filled circle in the state's colour; the notification area shows
-        /// only images.
-        pub fn show(icon: &mut Option<TrayIcon>, menu: Menu, state: &State, line: &str) {
-            let colour = match state {
-                State::Ready | State::Working => (40, 170, 70),
-                State::Preparing { .. } => (230, 160, 0),
-                State::Problem(_) => (210, 50, 50),
-                _ => (140, 140, 140),
+        pub fn turn(turn: impl FnOnce()) {
+            turn();
+        }
+
+        /// There is no window here; opening the app again says where its icon is.
+        pub fn at_login() -> bool {
+            true
+        }
+
+        pub fn open(_: &(), _: &Shown) {}
+
+        pub fn wanted(_: &()) -> bool {
+            false
+        }
+
+        pub fn pressed(_: &()) -> Vec<Act> {
+            Vec::new()
+        }
+
+        /// For somebody who opens the app while it runs.
+        pub fn say_where() {
+            tell("Joinery Local AI is running.\n\nIts icon, a J, is at the right end of the taskbar, near the clock. If you do not see it, click the small arrow (^) there. Click the icon to see what the app is doing and what you can do.", false);
+        }
+
+        /// The app icon in the state's colour; the notification area shows only
+        /// images.
+        pub fn show(_: &(), icon: &mut Option<TrayIcon>, menu: Menu, now: &Shown) {
+            let line = &now.line;
+            let image = match now.state {
+                State::Ready | State::Working => picture(include_bytes!(concat!(env!("OUT_DIR"), "/ready.rgba")), 32),
+                State::Preparing { .. } => picture(include_bytes!(concat!(env!("OUT_DIR"), "/busy.rgba")), 32),
+                State::Problem(_) => picture(include_bytes!(concat!(env!("OUT_DIR"), "/trouble.rgba")), 32),
+                _ => picture(include_bytes!(concat!(env!("OUT_DIR"), "/idle.rgba")), 32),
             };
-            let image = circle(colour);
             match icon {
                 Some(i) => {
                     let _ = i.set_menu(Some(Box::new(menu)));
@@ -627,22 +717,6 @@ mod menu {
         /// (seen on Windows 11); a longer one ends with "…" rather than mid-word.
         fn tooltip(line: &str) -> String {
             jla::ollama::truncate(line, 62)
-        }
-
-        /// 32×32 RGBA, the edge softened over one pixel.
-        pub(crate) fn circle((r, g, b): (u8, u8, u8)) -> Option<Icon> {
-            const N: u32 = 32;
-            let mut px = Vec::with_capacity((N * N * 4) as usize);
-            let c = (N as f32 - 1.0) / 2.0;
-            let radius = N as f32 / 2.0 - 2.0;
-            for y in 0..N {
-                for x in 0..N {
-                    let d = ((x as f32 - c).powi(2) + (y as f32 - c).powi(2)).sqrt();
-                    let a = (radius + 0.5 - d).clamp(0.0, 1.0);
-                    px.extend_from_slice(&[r, g, b, (a * 255.0) as u8]);
-                }
-            }
-            Icon::from_rgba(px, N, N).ok()
         }
 
         pub fn pump(_: &(), timeout: Duration) {
@@ -703,10 +777,11 @@ mod menu {
             ask(question, button) == Some(true)
         }
 
-        pub fn tell(what: &str) {
+        pub fn tell(what: &str, trouble: bool) {
+            let sign = if trouble { MB_ICONWARNING } else { MB_ICONINFORMATION };
             let (text, title) = (wide(what), wide("Joinery Local AI"));
             // SAFETY: both strings are NUL-terminated and live for the call.
-            unsafe { MessageBoxW(std::ptr::null_mut(), text.as_ptr(), title.as_ptr(), MB_ICONWARNING | MB_SETFOREGROUND | MB_TOPMOST) };
+            unsafe { MessageBoxW(std::ptr::null_mut(), text.as_ptr(), title.as_ptr(), sign | MB_SETFOREGROUND | MB_TOPMOST) };
         }
 
         /// Put `text` on the clipboard.

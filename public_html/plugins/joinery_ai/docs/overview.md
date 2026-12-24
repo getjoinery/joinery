@@ -956,9 +956,18 @@ app pairs with the site, downloads a model sized for that computer, runs its own
 Ollama, and answers the site's requests. The site cannot reach the computer, so
 the computer asks for work.
 
+**What a person sees of it.** On a Mac the app has an icon in the Dock and a window,
+which opens when somebody opens the app or clicks that icon: what it is doing, its
+sites, and a button for everything it can do. A Joinery J at the top of the screen has
+the same as a menu. Started at login it shows no window, unless it needs somebody: no
+site is paired, or macOS asks for the Mac's password. Closing the window leaves the app
+running; Quit ends it. On Windows it is an icon near the clock with that menu, and
+opening the app while it runs says so. Window and menu are drawn from one list
+(`sync/jla/src/face.rs`).
+
 **One computer, several sites.** The app pairs with up to 12 sites
 (`store::MAX_SITES`) and serves them all with one Ollama and one model of its
-own. Its menu lists each site with Open Your Computers and Leave, and *Add a
+own. It lists each site with Open Your Computers and Leave, and *Add a
 site*. It keeps the list in `config.json` in its folder and every site's app
 password in one item of the system credential store, as a JSON object keyed by
 an id it gives the site when the pairing is approved (`sync/jla/src/store.rs`);
@@ -1099,7 +1108,7 @@ reported.
 with 32 GB or more. The check-in answers with those the computer meets
 (`optional_models`, `AiHostProfiles::optionalFor()`). Once its own model is
 ready, and the disk has room for the download and 5 GB more, the app asks the
-person once. The answer is kept in `config.json`, and the menu offers Install or
+person once. The answer is kept in `config.json`, and the app offers Install or
 Remove afterwards. Its size includes the helper Splash needs, on a Mac that uses
 Splash. The download runs while requests are served and resumes after
 a restart. The computer's own model stays the default; a site offers the extra
@@ -1113,22 +1122,33 @@ downloaded file's own, to compare.
 
 **Other computers.** Programs on other computers, such as Codex, can use the
 computer's AI directly, without a site (`sync/jla/src/others.rs`). It is off until
-somebody picks *Let other computers use this AI* in the app's menu, or runs the app
-once with `--others on`. The menu then copies a finished settings file for Codex, or
-the address and key. The app listens on port 11441 at every address, IPv4 and IPv6;
+somebody picks *Let other computers use this AI* in the app, or runs the app
+once with `--others on`. The app then copies the address and key, or one address for
+Codex. The app listens on port 11441 at every address, IPv4 and IPv6;
 Ollama and Splash stay on loopback. It takes connections only from private networks and
-Tailscale, only with the key (`Authorization: Bearer` or `x-api-key`), and only for
+Tailscale, only with the key (`Authorization: Bearer`, `x-api-key`, or in the address), and only for
 `GET /v1/models` and POST to `/v1/chat/completions`, `/v1/responses` and
 `/v1/messages`. It does not encrypt: Tailscale does, a home network relies on its
 Wi-Fi. Ollama's own cloud is switched off (`OLLAMA_NO_CLOUD`), so no request leaves the
 computer for ollama.com, a site's neither. The key is the file `other_computers.key` in
 the app's folder; switching off deletes it, and switching on again makes a new one.
 
+*Codex* takes that one address, `http://ADDRESS:11441/KEY/v1`, in its own window:
+Settings, Model Providers, Add, Gateway or custom provider. It is given a name and the
+address as the Base URL, and is made the current provider. Its box for an API key takes
+the name of an environment variable, not a key, and stays empty; somebody who prefers it
+puts the key in such a variable and uses the address without the key. The window asks for
+no model, so Codex goes on naming one of OpenAI's: a model this computer does not have is
+answered by the computer's own. Codex does not know that model's window either. It sums a
+long chat up when the tokens used come near the window it knows, so once three quarters
+of the real one are used the answer reports 2,000,000 (`Filling`). Codex keeps the
+address, and so the key, in its `config.toml`, and shows it with errors other than a 400,
+and when it cannot reach the computer; so everything refused over such an address is a
+400. If the address got into the wrong hands, switching off and on makes a new key.
+
 A request takes its turn like a site's job. The sites hear `busy` while it is answered
 and are asked for work before the next one, so neither side holds the other out for more
-than one request. The settings name the model, so they are copied again after a site
-changes the computer's model; a request for a model it does not have is refused with
-the names it has. An answer may take an hour, and ten minutes without a word from the
+than one request. An answer may take an hour, and ten minutes without a word from the
 model; one asked for in one piece has ten minutes, so long ones are asked for as a
 stream. On Windows the app opens the firewall for itself when it is switched
 on, which takes an administrator; refused, it stays off. A Mac whose own firewall is on
@@ -1161,7 +1181,7 @@ its first file, so its name does not matter.
 - *Privacy.* It listens on 127.0.0.1:11440 only, and its cache of earlier prompts on
   disk is switched off. Its files are in `splash/` in the app's folder; its log,
   `splash.log`, holds counts and times and no prompt.
-- *What the admin sees.* The computer's row on Your Computers, and the app's menu, say
+- *What the admin sees.* The computer's row on Your Computers, and the app, say
   which program answers and, when it is Ollama on such a Mac, why (`state_detail` in
   the check-in). `loaded_context` is the window from the site's Ollama settings, which
   Splash is started with too, as is the time an idle model stays in memory.

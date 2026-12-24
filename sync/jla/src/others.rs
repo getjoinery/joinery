@@ -20,6 +20,15 @@
 //! piece by piece. Nothing of either is written to disk or to a log. Ollama
 //! and Splash themselves stay on the loopback address.
 //!
+//! **A program that cannot be told everything.** The Codex app's own window for
+//! another provider asks for an address and the name of a variable with the
+//! key, not for a model. So the key may also stand in the address, `/KEY/v1`.
+//! And a model this computer does not have, its maker's, is answered by the
+//! one the computer is set to. A program that did not name that one does not
+//! know how much it holds, and is told when little room is left (`Filling`).
+//! Codex shows the address with every refusal but a 400, and people pass on
+//! what they are shown, so a key in the address is refused with nothing else.
+//!
 //! **Taking turns.** A request is a `Command` to the agent, which does it on
 //! its own thread like a site's job: the sites hear that this computer is busy
 //! meanwhile, and are asked for work before the next one. So a request from
@@ -30,7 +39,9 @@ use crate::agent::{Command, Status};
 use crate::direct::Reply;
 use crate::splash::{Runners, Turn};
 use jd_platform::control::new_token;
+use serde_json::value::RawValue;
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 use std::io::{Error, ErrorKind, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, Shutdown, SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::path::{Path, PathBuf};
@@ -67,6 +78,8 @@ const SILENT_LIMIT: Duration = Duration::from_secs(600);
 const WHOLE_LIMIT: Duration = Duration::from_secs(3600);
 /// More than any line of a stream that names an error.
 const MAX_LINE: usize = 64 * 1024;
+/// The tokens said to be used when little room is left: more than any model holds.
+const FULL: u64 = 2_000_000;
 const LOOK_EVERY: Duration = Duration::from_millis(100);
 const RETRY_PORT_AFTER: Duration = Duration::from_secs(5);
 
@@ -153,6 +166,10 @@ pub struct Asked {
     body: String,
     /// It asked for the answer as a stream, not in one piece at the end.
     streamed: bool,
+    /// The model's window, when the program that asks does not know it.
+    untold: Option<u64>,
+    /// The key came in the address.
+    in_address: bool,
     closed: Arc<AtomicBool>,
     _stands: Stands,
 }
@@ -245,11 +262,11 @@ impl Others {
         Some(told(&own_addresses(), self.port, &key, &status.models))
     }
 
-    /// The same as a settings file for Codex; None while there is no model yet.
-    pub fn codex_settings(&self) -> Option<String> {
+    /// The address with the key in it, for a program that asks for nothing
+    /// else, and the other way to say which computer it is, if there is one.
+    pub fn whole_address(&self) -> Option<(String, Option<String>)> {
         let key = self.open.lock().unwrap().as_ref()?.key.clone();
-        let status = self.status.lock().unwrap().clone();
-        codex(&own_addresses(), self.port, &key, status.models.first()?, status.window)
+        whole_address(&own_addresses(), self.port, &key)
     }
 
     fn listen(&self, key: String) {
@@ -373,21 +390,11 @@ pub fn told_now(key: &str) -> String {
     told(&own_addresses(), PORT, key, &[])
 }
 
-fn codex(addresses: &[IpAddr], port: u16, key: &str, model: &str, window: Option<u64>) -> Option<String> {
+fn whole_address(addresses: &[IpAddr], port: u16, key: &str) -> Option<(String, Option<String>)> {
     let (first, rest) = addresses.split_first()?;
-    let mut out = String::from("# Save this as joinery.config.toml in the .codex folder of your home folder,\n# then start Codex with: codex --profile joinery\n");
-    out.push_str(&format!("model = {}\nmodel_provider = \"joinery\"\n", json!(model)));
-    if let Some(w) = window {
-        // Codex sums up what was said when this much is used.
-        out.push_str(&format!("model_context_window = {w}\nmodel_auto_compact_token_limit = {}\n", w / 8 * 7));
-    }
-    out.push_str("web_search = \"disabled\"\n\n[model_providers.joinery]\nname = \"Joinery Local AI\"\n");
-    out.push_str(&format!("base_url = \"{}\"\n", url(first, port)));
-    for a in rest {
-        out.push_str(&format!("# Or, on the same network: base_url = \"{}\"\n", url(a, port)));
-    }
-    out.push_str(&format!("wire_api = \"responses\"\nexperimental_bearer_token = \"{key}\"\n"));
-    Some(out)
+    let place = |a: &IpAddr| SocketAddr::new(*a, port).to_string();
+    let or = rest.first().map(|a| format!("If that computer is not on your Tailscale, put {} in place of {} in the address.", place(a), place(first)));
+    Some((format!("http://{}/{key}/v1", place(first)), or))
 }
 
 /// The networks Windows' firewall lets through: those of `nearby`, so the port
@@ -469,30 +476,41 @@ impl Door {
         let _ = stream.set_nodelay(true);
         let _ = stream.set_write_timeout(Some(SOCKET_LIMIT));
         let mut stands = Stands::Outside { _stranger: stranger };
-        match self.read(&mut stream, &mut stands) {
+        let mut in_address = false;
+        match self.read(&mut stream, &mut stands, &mut in_address) {
             Ok(Wanted::Models(names)) => {
                 let list: Vec<Value> = names.iter().map(|n| json!({"id": n, "object": "model", "created": 0, "owned_by": "joinery-local-ai"})).collect();
                 say(&mut stream, 200, &json!({"object": "list", "data": list}));
             }
-            Ok(Wanted::Answer { path, model, body, streamed }) => {
-                let asked = Asked { stream, path, model, body, streamed, closed: self.closed, _stands: stands };
+            Ok(Wanted::Answer { path, model, body, streamed, untold }) => {
+                let asked = Asked { stream, path, model, body, streamed, untold, in_address, closed: self.closed, _stands: stands };
                 // Only an app that is closing does not take it.
                 let _ = self.commands.send(Command::Answer(asked));
             }
-            Err(Refusal(code, why)) => refuse(&mut stream, code, &why),
+            Err(Refusal(code, why)) => refuse(&mut stream, if in_address { 400 } else { code }, &why),
         }
     }
 
     /// Read one request, as far as it is let in.
-    fn read(&self, stream: &mut TcpStream, stands: &mut Stands) -> Result<Wanted, Refusal> {
+    fn read(&self, stream: &mut TcpStream, stands: &mut Stands, in_address: &mut bool) -> Result<Wanted, Refusal> {
         let head = read_head(stream)?;
-        if !same(&head.key, &self.key) || self.closed.load(Ordering::SeqCst) {
+        let mut path = head.path.split('?').next().unwrap_or_default();
+        let mut key = head.key.as_str();
+        // The key in the address goes no further, not into a refusal either.
+        let split = path.get(1..).and_then(|p| p.find('/')).map(|at| path.split_at(at + 1)).filter(|(first, _)| same(&first[1..], &self.key));
+        if let Some((first, rest)) = split {
+            (key, path) = (&first[1..], rest);
+            *in_address = true;
+        }
+        if !same(key, &self.key) || self.closed.load(Ordering::SeqCst) {
             return Err(Refusal(401, "The key is missing or wrong. Copy it again from the menu of Joinery Local AI.".into()));
         }
         let place = Place::take(&self.at_once).ok_or_else(|| Refusal(429, format!("{MAX_AT_ONCE} requests are waiting here already. Try again later.")))?;
         *stands = Stands::Inside { _place: place };
-        let models = self.status.lock().unwrap().models.clone();
-        let path = head.path.split('?').next().unwrap_or_default();
+        let (models, window) = {
+            let s = self.status.lock().unwrap();
+            (s.models.clone(), s.window)
+        };
         if head.method == "GET" && path == "/v1/models" {
             return Ok(Wanted::Models(models));
         }
@@ -514,7 +532,7 @@ impl Door {
         if read.is_err() || body.len() < length {
             return Err(Refusal(400, "The request broke off.".into()));
         }
-        let body = String::from_utf8(body).map_err(|_| Refusal(400, "The request is not text.".into()))?;
+        let mut body = String::from_utf8(body).map_err(|_| Refusal(400, "The request is not text.".into()))?;
         let Ok(Value::Object(asked)) = serde_json::from_str::<Value>(&body) else {
             return Err(Refusal(400, "The request is not a JSON object.".into()));
         };
@@ -523,23 +541,26 @@ impl Door {
         if asked.keys().any(|k| k != "model" && k.eq_ignore_ascii_case("model")) {
             return Err(Refusal(400, "The request names its model twice, or not as \"model\".".into()));
         }
-        let model = asked.get("model").and_then(Value::as_str).unwrap_or_default().to_string();
+        let mut model = asked.get("model").and_then(Value::as_str).unwrap_or_default().to_string();
         let streamed = asked.get("stream") == Some(&Value::Bool(true));
         if models.is_empty() {
             return Err(Refusal(503, "The AI on this computer is not ready. The menu of Joinery Local AI says why.".into()));
         }
+        let mut untold = None;
         // By the exact name: Splash is started for one, and Ollama would take
         // a name it does not have for a model to be found elsewhere.
         if !models.contains(&model) {
-            return Err(Refusal(404, format!("This computer has no model named '{model}'. It has: {}.", models.join(", "))));
+            model = models[0].clone();
+            body = with_model(&body, &model);
+            untold = window;
         }
-        Ok(Wanted::Answer { path, model, body, streamed })
+        Ok(Wanted::Answer { path, model, body, streamed, untold })
     }
 }
 
 enum Wanted {
     Models(Vec<String>),
-    Answer { path: &'static str, model: String, body: String, streamed: bool },
+    Answer { path: &'static str, model: String, body: String, streamed: bool, untold: Option<u64> },
 }
 
 /// The request line and the headers, read within `HEAD_LIMIT` as a whole: a
@@ -646,7 +667,7 @@ impl Asked {
 
     /// On a thread of its own, because `refuse` lingers and the agent has work.
     pub fn refuse(mut self, code: u16, why: &str) {
-        let why = why.to_string();
+        let (why, code) = (why.to_string(), if self.in_address { 400 } else { code });
         std::thread::spawn(move || refuse(&mut self.stream, code, &why));
     }
 
@@ -685,10 +706,11 @@ fn answer_within(runners: &Runners, mut asked: Asked, silent_limit: Duration, wh
         // a long prompt may be read, while the other side hangs up.
         let (runners, turn, path) = (runners.clone(), turn.clone(), asked.path);
         let (model, body) = (std::mem::take(&mut asked.model), std::mem::take(&mut asked.body));
+        let filling = asked.untold.map(Filling::new);
         std::thread::spawn(move || {
             let mut events = Events::default();
             let last = match runners.pass(path, &model, &body, &turn) {
-                Ok(reply) => pass_on(reply, &turn, &tx, &mut events),
+                Ok(reply) => pass_on(reply, &turn, &tx, &mut events, filling),
                 Err(e) => Piece::Refused(e.0),
             };
             // Before the agent is told, as in `relay`: Splash is stopped first.
@@ -713,6 +735,7 @@ fn answer_within(runners: &Runners, mut asked: Asked, silent_limit: Duration, wh
         let sent = match rx.recv_timeout(LOOK_EVERY) {
             Ok(Piece::Head(code, kind)) => {
                 begun = true;
+                let code = if asked.in_address && code != 200 { 400 } else { code };
                 let head = format!("HTTP/1.1 {code} {}\r\nContent-Type: {kind}\r\nCache-Control: no-store\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n", reason(code));
                 asked.stream.write_all(head.as_bytes())
             }
@@ -720,7 +743,8 @@ fn answer_within(runners: &Runners, mut asked: Asked, silent_limit: Duration, wh
                 if spoke {
                     heard = Instant::now();
                 }
-                asked.piece(&data)
+                // A piece of nothing would be the end: a long line is held back until it is whole.
+                if data.is_empty() { Ok(()) } else { asked.piece(&data) }
             }
             Ok(Piece::End) => {
                 let _ = asked.piece(b"");
@@ -763,8 +787,9 @@ fn answer_within(runners: &Runners, mut asked: Asked, silent_limit: Duration, wh
 }
 
 /// Read the program's answer to its end and hand it over in pieces.
-fn pass_on(reply: Reply, turn: &Turn, tx: &Sender<Piece>, events: &mut Events) -> Piece {
+fn pass_on(reply: Reply, turn: &Turn, tx: &Sender<Piece>, events: &mut Events, filling: Option<Filling>) -> Piece {
     let streamed = reply.kind.starts_with("text/event-stream");
+    let mut filling = filling.filter(|_| streamed);
     if tx.send(Piece::Head(reply.status, reply.kind)).is_err() {
         return Piece::Broke;
     }
@@ -781,12 +806,73 @@ fn pass_on(reply: Reply, turn: &Turn, tx: &Sender<Piece>, events: &mut Events) -
         if n == 0 {
             // A stream says itself that it is at its end; the program closes
             // the connection just the same when it dies.
+            if let Some(rest) = filling.as_mut().map(Filling::rest) {
+                let _ = tx.send(Piece::Some(rest, false));
+            }
             return if !streamed || events.ended { Piece::End } else { Piece::Broke };
         }
         let spoke = !streamed || events.hear(&buffer[..n]);
-        if tx.send(Piece::Some(buffer[..n].to_vec(), spoke)).is_err() {
+        let data = match &mut filling {
+            Some(f) => f.pass(&buffer[..n]),
+            None => buffer[..n].to_vec(),
+        };
+        if tx.send(Piece::Some(data, spoke)).is_err() {
             return Piece::Broke;
         }
+    }
+}
+
+/// Tells a program that does not know the model's window when little room is
+/// left in it. Such a program sums up what was said once the tokens used come
+/// near the window of the model it asked for, so then it is told of more than
+/// any model holds. That is the only event changed.
+struct Filling {
+    /// From this many tokens on: a quarter of the window is left for what a
+    /// tool puts out, the answer, and the summing up.
+    from: u64,
+    /// A line that has not come to its end.
+    line: Vec<u8>,
+    at_end: bool,
+}
+
+impl Filling {
+    fn new(window: u64) -> Filling {
+        Filling { from: window / 4 * 3, line: Vec::new(), at_end: false }
+    }
+
+    /// What to hand on for `data`: whole lines.
+    fn pass(&mut self, data: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        for part in data.split_inclusive(|b| *b == b'\n') {
+            self.line.extend_from_slice(part);
+            if !part.ends_with(b"\n") {
+                break;
+            }
+            out.extend(self.rest());
+        }
+        out
+    }
+
+    /// What to hand on for the line held back: a whole one, or the last, which
+    /// may have no end.
+    fn rest(&mut self) -> Vec<u8> {
+        let line = std::mem::take(&mut self.line);
+        if let Some(name) = line.strip_prefix(b"event:") {
+            self.at_end = name.trim_ascii() == b"response.completed";
+        }
+        line.strip_prefix(b"data:").filter(|_| self.at_end).and_then(|data| self.told(data)).unwrap_or(line)
+    }
+
+    /// The end of an answer with `FULL` in it; None while there is room.
+    fn told(&self, data: &[u8]) -> Option<Vec<u8>> {
+        let mut end: Value = serde_json::from_slice(data).ok()?;
+        let usage = end.get_mut("response")?.get_mut("usage")?;
+        if usage["total_tokens"].as_u64()? < self.from {
+            return None;
+        }
+        usage["input_tokens"] = json!(FULL);
+        usage["total_tokens"] = json!(FULL + usage["output_tokens"].as_u64().unwrap_or(0));
+        Some(format!("data: {end}\n").into_bytes())
     }
 }
 
@@ -860,6 +946,13 @@ pub fn with_settings(body: &str, settings: &[(String, Value)]) -> String {
         front.push_str(&format!("{}:{value},", json!(name)));
     }
     format!("{front}{}", body.trim_start().trim_start_matches('{'))
+}
+
+/// `body` for another model than it names. The rest stays as it was written.
+fn with_model(body: &str, model: &str) -> String {
+    let Ok(named) = serde_json::from_str::<BTreeMap<String, &RawValue>>(body) else { return body.to_string() };
+    let others = named.iter().filter(|(n, _)| *n != "model").map(|(n, v)| format!(",{}:{v}", json!(n)));
+    format!("{{\"model\":{}{}}}", json!(model), others.collect::<String>())
 }
 
 #[cfg(test)]
@@ -1061,13 +1154,10 @@ pub(crate) mod tests {
         assert!(post("/v1/responses/resp_1", &ask).starts_with("HTTP/1.1 404 "));
         assert!(post("/v1/responses", "[1]").contains("not a JSON object"));
         assert!(post("/v1/responses", "{").contains("not a JSON object"));
-        let said = post("/v1/responses", r#"{"model":"own-model:cloud"}"#);
-        assert!(said.starts_with("HTTP/1.1 404 ") && said.contains("It has: own-model, other."), "{said}");
         for second in ["MODEL", "Model", "mod\\u0045l"] {
             let said = post("/v1/responses", &format!(r#"{{"model":"{MODEL}","{second}":"gpt-oss:120b-cloud"}}"#));
             assert!(said.starts_with("HTTP/1.1 400 ") && said.contains("names its model twice"), "Ollama would take the last: {said}");
         }
-        assert!(post("/v1/responses", &format!(r#"{{"model":"{MODEL}","model":"x:cloud"}}"#)).starts_with("HTTP/1.1 404 "), "the last is the one looked at");
         let head = |more: &str| format!("POST /v1/responses HTTP/1.1\r\nAuthorization: Bearer {}\r\n{more}\r\n", app.key);
         assert!(app.raw("127.0.0.1", &head("Transfer-Encoding: chunked\r\n")).starts_with("HTTP/1.1 411 "));
         assert!(app.raw("127.0.0.1", &head("Content-Length: 99999999\r\n")).starts_with("HTTP/1.1 413 "));
@@ -1298,7 +1388,7 @@ pub(crate) mod tests {
         again.switch_off().unwrap();
         assert!(!again.is_on() && saved_key(&app.dir).is_none());
         app.wait_shut();
-        assert!(again.address_and_key().is_none() && again.codex_settings().is_none());
+        assert!(again.address_and_key().is_none() && again.whole_address().is_none());
         again.switch_on().unwrap();
         assert_ne!(saved_key(&app.dir).unwrap(), app.key, "and a new key after");
         app.wait_open();
@@ -1369,32 +1459,134 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_settings_file_for_codex_names_the_address_the_model_and_the_window() {
+    fn a_program_that_asks_for_an_address_only_gets_the_key_in_it() {
         let addresses: Vec<IpAddr> = ["100.69.133.69", "192.168.1.167"].iter().map(|a| a.parse().unwrap()).collect();
-        let said = codex(&addresses, PORT, "abc", "own-model", Some(65536)).unwrap();
-        let wanted = "\
-# Save this as joinery.config.toml in the .codex folder of your home folder,
-# then start Codex with: codex --profile joinery
-model = \"own-model\"
-model_provider = \"joinery\"
-model_context_window = 65536
-model_auto_compact_token_limit = 57344
-web_search = \"disabled\"
-
-[model_providers.joinery]
-name = \"Joinery Local AI\"
-base_url = \"http://100.69.133.69:11441/v1\"
-# Or, on the same network: base_url = \"http://192.168.1.167:11441/v1\"
-wire_api = \"responses\"
-experimental_bearer_token = \"abc\"
-";
-        assert_eq!(said, wanted);
-        assert!(codex(&[], PORT, "abc", "m", None).is_none());
-        assert_eq!(url(&"fd7a::1".parse().unwrap(), 5), "http://[fd7a::1]:5/v1");
+        let (whole, or) = whole_address(&addresses, PORT, "abc").unwrap();
+        assert_eq!(whole, "http://100.69.133.69:11441/abc/v1");
+        assert_eq!(or.unwrap(), "If that computer is not on your Tailscale, put 192.168.1.167:11441 in place of 100.69.133.69:11441 in the address.");
+        assert_eq!(whole_address(&addresses[1..], PORT, "abc").unwrap(), ("http://192.168.1.167:11441/abc/v1".into(), None));
+        assert_eq!(whole_address(&["fd7a::1".parse().unwrap()], 5, "abc").unwrap().0, "http://[fd7a::1]:5/abc/v1");
+        assert!(whole_address(&[], PORT, "abc").is_none());
         assert_eq!(
             told(&addresses, PORT, "abc", &["a".into(), "b".into()]),
             "Address: http://100.69.133.69:11441/v1\nOr, on the same network: http://192.168.1.167:11441/v1\nKey: abc\nModel: a, or b\n"
         );
+    }
+
+    #[test]
+    fn the_key_in_the_address_lets_in_and_never_comes_back() {
+        let app = App::new("others-address");
+        let get = |path: &str| app.raw("127.0.0.1", &format!("GET {path} HTTP/1.1\r\nHost: x\r\n\r\n"));
+        for path in ["/v1/models", "//v1/models", "/wrong/v1/models", "/", "", "/é/v1/models", "/v1/models?key=KEY", "/v1/KEY/models", "/KEY", "/KEYx/v1/models"] {
+            let said = get(&path.replace("KEY", &app.key));
+            assert!(said.starts_with("HTTP/1.1 401 ") && !said.contains(MODEL) && !said.contains(&app.key), "{path}: {said}");
+        }
+        assert!(get(&format!("/{}/v1/models?client_version=1", app.key)).contains(r#""id":"own-model""#));
+
+        // Every refusal is a 400: Codex shows the address with the others.
+        let refused = |said: &str, why: &str| assert!(said.starts_with("HTTP/1.1 400 ") && said.contains(why) && !said.contains(&app.key), "{said}");
+        refused(&get(&format!("/{}/v1/other", app.key)), "Nothing answers GET /v1/other here");
+        let ask = |ollama_says: &'static str| {
+            // With a key of its maker's beside it, as a program signed in there sends.
+            let mut stream = app.connect("127.0.0.1").unwrap();
+            stream.write_all(format!("POST /{}/v1/responses HTTP/1.1\r\nAuthorization: Bearer theirs\r\nContent-Length: 2\r\n\r\n{{}}", app.key).as_bytes()).unwrap();
+            let Ok(Command::Answer(asked)) = app.commands.recv_timeout(Duration::from_secs(10)) else { panic!("it did not reach the agent") };
+            answer(&ollama(vec![ollama_says]).0, asked);
+            rest_of(stream)
+        };
+        refused(&ask("HTTP/1.1 500 X\r\nContent-Length: 28\r\n\r\n{\"error\":\"the runner stopped\"}"), "the runner stopped");
+        refused(&ask("HTTP/1.1 404 X\r\nContent-Type: application/json\r\nContent-Length: 12\r\n\r\n{\"no\":\"way\"}"), "{\"no\":\"way\"}");
+        assert!(ask("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}").starts_with("HTTP/1.1 200 "));
+        app.others.status.lock().unwrap().models.clear();
+        refused(&app.raw("127.0.0.1", &format!("POST /{}/v1/responses HTTP/1.1\r\nContent-Length: 2\r\n\r\n{{}}", app.key)), "is not ready");
+    }
+
+    #[test]
+    fn a_model_this_computer_does_not_have_is_answered_by_its_own() {
+        let app = App::new("others-model");
+        let went_on = |body: &str| {
+            let (_stream, asked) = app.asked(body);
+            (asked.model.clone(), asked.body.clone(), asked.untold)
+        };
+        let own = |body: &str| (MODEL.to_string(), body.to_string(), Some(65536));
+        assert_eq!(
+            went_on(r#"{ "z": 12345678901234567890123, "model": "gpt-9", "stream":true, "a":[1, {"y":1,"b":2}]}"#),
+            own(r#"{"model":"own-model","a":[1, {"y":1,"b":2}],"stream":true,"z":12345678901234567890123}"#)
+        );
+        // Never by one that Ollama would find elsewhere.
+        for body in ["{}", r#"{"model":"own-model:cloud"}"#, r#"{"model":"own-model","model":"x:cloud"}"#, r#"{"model":["x:cloud"]}"#, r#"{"mod\u0065l":"x:cloud"}"#] {
+            assert_eq!(went_on(body), own(r#"{"model":"own-model"}"#), "{body}");
+        }
+        // One that names a model of this computer has been told of it.
+        assert_eq!(went_on(r#"{ "model": "other"}"#), ("other".into(), r#"{ "model": "other"}"#.into(), None));
+    }
+
+    #[test]
+    fn a_program_that_does_not_know_the_window_is_told_when_little_room_is_left() {
+        let end = |used: u64| format!("event: response.completed\ndata: {{\"response\":{{\"id\":\"r\",\"usage\":{{\"input_tokens\":{},\"output_tokens\":7,\"total_tokens\":{used}}}}}}}\n\n", used - 7);
+        // However the pieces are cut.
+        let pass = |text: &str, size: usize| {
+            let mut f = Filling::new(65536);
+            String::from_utf8(text.as_bytes().chunks(size).flat_map(|c| f.pass(c)).collect()).unwrap()
+        };
+        for size in [1, 7, 4096] {
+            let room = format!("{SPOKEN}{}", end(49151));
+            assert_eq!(pass(&room, size), room, "as it was written");
+            let said = pass(&format!("{SPOKEN}{}", end(49152)), size);
+            assert!(said.starts_with(SPOKEN) && said.ends_with("\n\n"), "{said}");
+            let told: Value = serde_json::from_str(said.lines().last().filter(|l| !l.is_empty()).or(said.lines().rev().nth(1)).unwrap().strip_prefix("data:").unwrap()).unwrap();
+            assert_eq!(told["response"], json!({"id": "r", "usage": {"input_tokens": FULL, "output_tokens": 7, "total_tokens": FULL + 7}}));
+        }
+        for odd in ["event: response.completed\ndata: {}\n\n", "event: response.completed\ndata: {\"response\":{\"usage\":null}}\n\n", "event: response.completed\r\ndata: x\r\n\r\n", "data: {\"response\":{\"usage\":{\"total_tokens\":99999}}}\n\n"] {
+            assert_eq!(pass(odd, 5), odd);
+        }
+
+        // On the whole way through, and only for one who does not know.
+        let app = App::new("others-filling");
+        let answered = |untold| {
+            let (stream, mut asked) = app.asked(&format!(r#"{{"model":"{MODEL}","stream":true}}"#));
+            asked.untold = untold;
+            answer(&ollama(vec![STREAM, SPOKEN, "event: response.completed\ndata: {\"response\":{\"usage\":{\"total_", "tokens\":60000,\"output_tokens\":5}}}\n\n"]).0, asked);
+            rest_of(stream)
+        };
+        let said = answered(Some(65536));
+        assert!(said.contains(SPOKEN) && said.contains("2000005") && !said.contains("60000") && said.ends_with("\r\n0\r\n\r\n"), "{said:?}");
+        let said = answered(None);
+        assert!(said.contains("60000") || said.contains("tokens\":60000"), "{said:?}");
+        assert!(!said.contains("2000005"), "{said:?}");
+    }
+
+    /// The answer in a chunked body, and whether it came to its end there.
+    fn unchunked(said: &str) -> (String, bool) {
+        let mut rest = said.split_once("\r\n\r\n").unwrap().1;
+        let mut out = String::new();
+        while let Some((size, after)) = rest.split_once("\r\n") {
+            let size = usize::from_str_radix(size, 16).unwrap();
+            if size == 0 {
+                return (out, after == "\r\n");
+            }
+            out.push_str(&after[..size]);
+            rest = &after[size + 2..];
+        }
+        (out, false)
+    }
+
+    #[test]
+    fn a_line_longer_than_a_piece_and_a_last_one_without_an_end_come_through() {
+        let app = App::new("others-long-line");
+        let through = |pieces: &[&'static str]| {
+            let (stream, mut asked) = app.asked(&format!(r#"{{"model":"{MODEL}","stream":true}}"#));
+            asked.untold = Some(65536);
+            answer(&ollama([&[STREAM], pieces].concat()).0, asked);
+            unchunked(&rest_of(stream))
+        };
+        // The second piece ends no line, and nor does the third.
+        let long = ["event: response.output_item.done\ndata: {\"item\":\"a long", " file, its middle", " and more", " and its end\"}\n\n", ENDED];
+        assert_eq!(through(&long), (long.concat(), true));
+        let last = ["event: response.completed\ndata: {\"response\":{\"usage\":{\"total_tokens\":6,\"output_tokens\":5}}}"];
+        assert_eq!(through(&last), (last.concat(), true));
+        let (said, whole) = through(&["event: response.completed\ndata: {\"response\":{\"usage\":{\"total_tokens\":60000,\"output_tokens\":5}}}"]);
+        assert!(whole && said.contains("2000005"), "{said}");
     }
 
     #[test]

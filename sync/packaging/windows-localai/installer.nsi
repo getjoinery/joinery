@@ -1,5 +1,5 @@
 ; Joinery Local AI for Windows: a per-user installer. Built by build.ps1,
-; which passes VERSION, VERSION_NUMERIC, BINDIR and OUTFILE
+; which passes VERSION, VERSION_NUMERIC, BINDIR, ICON and OUTFILE
 ; (specs/joinery_local_ai_windows.md W12).
 ;
 ; Per-user throughout, so installing needs no administrator: the program goes
@@ -55,6 +55,9 @@ VIAddVersionKey "LegalCopyright" "${PUBLISHER}"
   !uninstfinalize '"${SIGN_COMMAND}" "%1"' = 0
 !endif
 
+; The app icon jla's build.rs draws from sync/packaging/icons/joinery-local-ai.svg.
+!define MUI_ICON "${ICON}"
+!define MUI_UNICON "${ICON}"
 !define MUI_ABORTWARNING
 !define MUI_FINISHPAGE_RUN "$INSTDIR\${APP_EXE}"
 !define MUI_FINISHPAGE_RUN_TEXT "Start ${APP_NAME}"

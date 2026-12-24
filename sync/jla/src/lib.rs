@@ -13,11 +13,13 @@
 //! - `others`: letting programs on other computers use the AI directly
 //!   (specs/local_ai_app_other_computers.md)
 //! - `agent`: the loop that ties them together
+//! - `face`: what the menu and the Mac's window show and offer
 //! - `store`: what is kept between runs (the list of sites, their passwords)
 //! - `host`: what this computer is, and keeping it awake on mains power
 
 pub mod agent;
 pub mod direct;
+pub mod face;
 pub mod host;
 pub mod model;
 pub mod ollama;

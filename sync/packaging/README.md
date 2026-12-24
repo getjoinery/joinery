@@ -180,7 +180,9 @@ answers instead of it on an M1 or M2 Mac, each pinned by version and SHA-256
 in the script. Splash's helper models and settings are in `sync/jla/src/splash.rs`
 and belong to that one version of it: measure again before changing it. The installer refuses an Intel Mac and one below the smallest
 profile's memory, sets the graphics memory limit at boot and starts the app at
-login; `uninstall.sh` (also inside the app) undoes all of it.
+login; `uninstall.sh` (also inside the app) undoes all of it. The app is an
+ordinary one, with a Dock icon and a window (`sync/jla/src/window.rs`) beside its
+menu-bar item.
 
 ```
 rsync -az --exclude target/ sync/ macmini:<dir>/
@@ -238,3 +240,9 @@ the macOS build renders the app icon into `JoineryDrive.icns` with `sips`;
 `jd-shell`'s build script renders the state icons into the tray (Windows draws
 them, Linux offers them beside the theme names) and, for Windows, the app icon
 and version resource. Nothing rendered is committed.
+
+`joinery-local-ai.svg` is the Joinery Local AI app's icon and
+`joinery-local-ai-menu.svg` its picture in the Mac's menu bar. The macOS build
+renders the first into `JoineryLocalAI.icns`; `jla`'s build script renders the
+second, and for Windows the program's icon and the notification area's, the
+app icon in the colour of each state.

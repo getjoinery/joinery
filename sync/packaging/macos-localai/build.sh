@@ -110,6 +110,20 @@ done
 cp "$HERE/uninstall.sh" "$APP/Contents/Resources/uninstall.sh"
 chmod 755 "$APP/Contents/MacOS/joinery-local-ai" "$APP/Contents/Resources/uninstall.sh"
 
+# The app icon. sips draws an SVG at the size its first line gives, and only
+# that line is changed.
+echo "--- icon ---"
+ICONSET="$STAGE/JoineryLocalAI.iconset"
+mkdir -p "$ICONSET"
+sed -E '1s/ width="[0-9]+" height="[0-9]+"/ width="1024" height="1024"/' "$HERE/../icons/joinery-local-ai.svg" >"$STAGE/icon.svg"
+sips -s format png "$STAGE/icon.svg" --out "$STAGE/icon.png" >/dev/null
+for size in 16 32 128 256 512; do
+	double=$((size * 2))
+	sips -z "$size" "$size" "$STAGE/icon.png" --out "$ICONSET/icon_${size}x${size}.png" >/dev/null
+	sips -z "$double" "$double" "$STAGE/icon.png" --out "$ICONSET/icon_${size}x${size}@2x.png" >/dev/null
+done
+iconutil -c icns -o "$APP/Contents/Resources/JoineryLocalAI.icns" "$ICONSET"
+
 sed -e "s/@BUNDLE_ID@/$BUNDLE_ID/" \
 	-e "s/@VERSION_NUMERIC@/$JD_VERSION_NUMERIC/g" \
 	-e "s/@VERSION@/$JD_VERSION/" \
