@@ -15,6 +15,7 @@
 	$page->public_header(array(
 		'is_valid_page' => $is_valid_page ?? false,
 		'title' => $post->get('pst_title'),
+		'noindex' => !$post->get('pst_is_on_homepage'),
 	));
 
 	echo PublicPage::BeginPage();

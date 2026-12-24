@@ -10,6 +10,7 @@
     $post_header_options = [
         'is_valid_page'    => $is_valid_page,
         'title'            => $post->get('pst_title'),
+        'noindex' => !$post->get('pst_is_on_homepage'),
         'og_type'          => 'article',
         'entity_type'      => 'post',
         'entity_body_html' => $tier_access['allowed'] ? $post->get('pst_body') : null,

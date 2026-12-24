@@ -4,6 +4,7 @@
  * /{blog area word}/post/{pst_link} (Post::$url_area); its tag listing is
  * Post::tagUrl().
  *
+ * @version 2.3.0 - an unlisted post is not in the sitemap; the 'tag' option and tagsWithPosts(): a tag's listing follows the blog's own listing rule
  * @version 2.2.0 - bodyExcerpt() shows no more of a post kept for a subscription tier than the site's preview length
  * @version 2.1.0 - bodyExcerpt(): the plain start of a post, for a listing
  * @version 2.0.0 - in the Joinery Blog plugin; the post page is under the blog area
@@ -49,6 +50,13 @@ class Post extends SystemBase {	public static $prefix = 'pst';
 		return PluginAreas::areaPath('joinery_blog', 'blog', 'tag/' . rawurlencode($tag));
 	}
 
+	/** Those of $tags whose listing has a post in it for this visitor: any other tag's page is not found. */
+	public static function tagsWithPosts(array $tags): array {
+		return array_values(array_filter($tags, function ($tag) {
+			return (new MultiPost(array('tag' => $tag) + self::public_list_options()))->count_all() > 0;
+		}));
+	}
+
 	/**
 	 * The start of the post's text as one plain line, at most $length
 	 * characters, with an ellipsis where it was cut. It is text, not HTML: a
@@ -78,10 +86,10 @@ class Post extends SystemBase {	public static $prefix = 'pst';
 	];
 
 	/**
-	 * The posts the sitemap and SEO inventory list: published and not deleted, while the blog is switched on, the same rule post_logic applies before showing one.
+	 * The posts the sitemap and SEO inventory list: published and not deleted, while the blog is switched on, and not one an admin set as unlisted, which is not to be found by searching.
 	 */
 	public static function seo_public_records(): array {
-		return SeoPageMetadata::public_link_records('Post', 'pst_is_published = TRUE', array('blog_active'));
+		return SeoPageMetadata::public_link_records('Post', 'pst_is_published = TRUE AND pst_is_on_homepage = TRUE', array('blog_active'));
 	}
 
 		/**
@@ -254,48 +262,6 @@ class MultiPost extends SystemMultiBase {
 		return $items;
 
 	}
-	
-	static function get_posts_for_tag($tag, $numperpage=NULL, $page_offset=NULL){ 
-		$group = Group::get_by_name($tag, 'post_tag');
-
-		if(!$group){
-			return false;
-		}
-		
-		$group_members = new MultiGroupMember(
-			array('group_id' => $group->key),  //SEARCH CRITERIA
-			array('group_member_id'=>'desc'),
-			$numperpage,
-			$page_offset
-		);
-		$group_members->load();
-
-		$posts = new MultiPost(NULL); // hand-built: a tag with no shown posts lists none, never every post
-		foreach ($group_members as $group_member){
-			$post = new Post($group_member->get('grm_foreign_key_id'), TRUE);
-			if(!$post->get('pst_delete_time') && $post->get('pst_is_on_homepage') && $post->get('pst_published_time')){ 
-				$posts->add($post);
-			}
-		}	
-
-		return $posts;
-	}	
-	
-	static function get_num_posts_for_tag($tag, $numperpage=NULL, $page_offset=NULL){ 
-		$group = Group::get_by_name($tag, 'post_tag');
-
-		if(!$group){
-			return false;
-		}
-		
-		$group_members = new MultiGroupMember(
-			array('group_id' => $group->key),  //SEARCH CRITERIA
-			array('group_member_id'=>'desc'),
-			$numperpage,
-			$page_offset
-		);
-		return $group_members->count_all();
-	}
 
 	protected function getMultiResults($only_count = false, $debug = false) {
 		$filters = [];
@@ -310,6 +276,12 @@ class MultiPost extends SystemMultiBase {
 
 		if (isset($this->options['published'])) {
 			$filters['pst_is_published'] = $this->options['published'] ? "= TRUE" : "= FALSE";
+		}
+
+		if (isset($this->options['tag'])) {
+			$filters['pst_post_id'] = SqlCondition::bind("IN (SELECT grm_foreign_key_id FROM grm_group_members
+				JOIN grp_groups ON grp_group_id = grm_grp_group_id
+				WHERE grp_category = 'post_tag' AND grp_delete_time IS NULL AND grp_name = ?)", (string)$this->options['tag']);
 		}
 
 		if (isset($this->options['pinned'])) {

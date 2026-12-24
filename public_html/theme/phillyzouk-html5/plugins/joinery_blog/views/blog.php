@@ -125,7 +125,7 @@ $page->public_header($hoptions);
                     <ul>
                         <?php
                         $recent_posts = new MultiPost(
-                            array('published' => TRUE, 'deleted' => false),
+                            Post::public_list_options(),
                             array('pst_published_time' => 'DESC'),
                             6, 0
                         );

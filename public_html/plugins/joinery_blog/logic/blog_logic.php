@@ -3,6 +3,7 @@
  * The blog listing ({blog area}), a tag's listing ({blog area}/tag/{tag},
  * input 'tag') and the feed's posts.
  *
+ * @version 2.1.0 - a tag's listing follows the blog's listing rule, and is not found when it has no post
  * @version 2.0.0 - in the Joinery Blog plugin; the tag comes from the route
  */
 
@@ -29,33 +30,29 @@
 		
 
 		
-		// A tag listing ({blog area}/tag/{tag}) gets the tag from its route.
+		// Published, listed, and within the visitor's tier where the site
+		// hides the rest from listings: the post's own listing rule. A tag
+		// listing ({blog area}/tag/{tag}) gets the tag from its route.
 		$tag = isset($input['tag']) ? (string)$input['tag'] : '';
+		$search_criteria = Post::public_list_options();
 		if ($tag !== '') {
-			$page_vars['posts'] = MultiPost::get_posts_for_tag($tag, $numperpage, $page_offset);
-			$numrecords = MultiPost::get_num_posts_for_tag($tag, $numperpage, $page_offset);
-			if(empty($page_vars['posts'])){
-				return LogicResult::error('No blog posts found for this tag.');
-			}
-			$page_vars['title'] = 'Blog Posts with tag '.$tag;
+			$search_criteria['tag'] = $tag;
 		}
-		else{
-			// Published, listed, and within the visitor's tier where the site
-			// hides the rest from listings: the post's own listing rule.
-			$search_criteria = Post::public_list_options();
 
-			$posts = new MultiPost(
-				$search_criteria,
-				array($page_sort=>$page_direction),
-				$numperpage,
-				$page_offset);
-			$numrecords = $posts->count_all();
-			$posts->load();
-			$page_vars['posts'] = $posts;
-			$page_vars['title'] = 'Blog';
+		$posts = new MultiPost(
+			$search_criteria,
+			array($page_sort=>$page_direction),
+			$numperpage,
+			$page_offset);
+		$numrecords = $posts->count_all();
+		if ($tag !== '' && !$numrecords) {
+			return LogicResult::not_found('No blog posts found for this tag.');
 		}
+		$posts->load();
+		$page_vars['posts'] = $posts;
+		$page_vars['title'] = $tag !== '' ? 'Blog Posts with tag '.$tag : 'Blog';
 		
-		$search_criteria = array('published'=>TRUE, 'deleted'=>FALSE, 'listed'=>TRUE, 'pinned'=>TRUE);
+		$search_criteria = array('pinned'=>TRUE) + Post::public_list_options();
 		$pinned_posts = new MultiPost(
 			$search_criteria,
 			array($page_sort=>$page_direction),
@@ -67,7 +64,7 @@
 		$page_vars['pinned_posts'] = $pinned_posts;		
 		
 		
-		$page_vars['tags'] = Group::get_groups_in_category('post_tag', false, 'names');
+		$page_vars['tags'] = Post::tagsWithPosts(Group::get_groups_in_category('post_tag', false, 'names'));
 
 		$page_vars['pager'] = new Pager(array('numrecords'=>$numrecords, 'numperpage'=> $numperpage));
 		

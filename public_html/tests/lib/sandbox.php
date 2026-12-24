@@ -14,6 +14,7 @@
  *
  * Both clean themselves up at harness_finish().
  *
+ * @version 1.8 - a fixture name's lock is in /tmp whatever TMPDIR says, so every run on the box sees it
  * @version 1.7 - sandbox_fence_ready(): a missing jail user is waited for before the fenced half, in a private copy
  *                too, in place of skipping it; keep_folder is gone
  * @version 1.6 - sandbox_fixture_name(): a fixture's name is the same at every run, so the root step does not make a
@@ -61,7 +62,10 @@ function sandbox_name_lock(string $name, bool $wait) {
 	// Read-only when it is there: in a sticky folder another user's file
 	// cannot be opened for writing (fs.protected_regular), and flock needs no
 	// write access. Made (readable to all) only when missing.
-	$path = sys_get_temp_dir() . '/joinery-sandbox-fixture-' . $name . '.lock';
+	// In /tmp by name, never sys_get_temp_dir(): a run with a TMPDIR of its own
+	// shares the database, so it must see the same lock, or its sweep takes a
+	// live fixture for a killed run's.
+	$path = '/tmp/joinery-sandbox-fixture-' . $name . '.lock';
 	$fh = @fopen($path, 'r');
 	if ($fh === false) {
 		$fh = @fopen($path, 'x');

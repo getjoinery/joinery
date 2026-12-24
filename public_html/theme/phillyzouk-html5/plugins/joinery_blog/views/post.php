@@ -9,7 +9,8 @@ $session = $page_vars['session'];
 $page = new PublicPage();
 $hoptions = array(
     'is_valid_page' => $is_valid_page ?? false,
-    'title' => $post->get('pst_title')
+    'title' => $post->get('pst_title'),
+    'noindex' => !$post->get('pst_is_on_homepage'),
 );
 $page->public_header($hoptions);
 ?>
@@ -94,7 +95,7 @@ $page->public_header($hoptions);
                 <!-- Post Navigation -->
                 <?php
                 $prev_posts = new MultiPost(
-                    array('published' => TRUE, 'deleted' => false, 'before_date' => $post->get('pst_published_time')),
+                    array('before_date' => $post->get('pst_published_time')) + Post::public_list_options(),
                     array('pst_published_time' => 'DESC'),
                     1, 0
                 );
@@ -105,7 +106,7 @@ $page->public_header($hoptions);
                 }
 
                 $next_posts = new MultiPost(
-                    array('published' => TRUE, 'deleted' => false, 'after_date' => $post->get('pst_published_time')),
+                    array('after_date' => $post->get('pst_published_time')) + Post::public_list_options(),
                     array('pst_published_time' => 'ASC'),
                     1, 0
                 );
@@ -267,7 +268,7 @@ $page->public_header($hoptions);
                     <h3>Recent Posts</h3>
                     <?php
                     $recent_posts = new MultiPost(
-                        array('published' => TRUE, 'deleted' => false),
+                        Post::public_list_options(),
                         array('pst_published_time' => 'DESC'),
                         3, 0
                     );

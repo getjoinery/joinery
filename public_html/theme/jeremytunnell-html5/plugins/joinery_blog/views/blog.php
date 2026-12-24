@@ -9,7 +9,7 @@
 	$sort = LibraryFunctions::fetch_variable('sort', 'post_id', 0, '');
 	$direction = LibraryFunctions::fetch_variable('direction', 'DESC', 0, '');
 
-	$search_criteria = array('published'=>TRUE, 'deleted'=>false, 'listed'=>true);
+	$search_criteria = Post::public_list_options();
 
 	$posts = new MultiPost(
 		$search_criteria,

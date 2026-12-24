@@ -4,7 +4,7 @@
  * tier: db
  * env: dev-only
  * needs: []
- * covers: [public_html/includes/SystemBase.php, public_html/includes/StaticPageCache.php, public_html/data/videos_class.php, public_html/data/entity_photos_class.php, public_html/plugins/joinery_pages/data/pages_class.php, public_html/plugins/joinery_blog/data/posts_class.php, public_html/plugins/joinery_blog/data/comments_class.php, public_html/plugins/store/data/products_class.php, public_html/plugins/store/data/product_versions_class.php, public_html/plugins/event_manager/data/events_class.php, public_html/plugins/event_manager/data/event_sessions_class.php]
+ * covers: [public_html/includes/SystemBase.php, public_html/includes/StaticPageCache.php, public_html/data/seo_page_metadata_class.php, public_html/data/videos_class.php, public_html/data/entity_photos_class.php, public_html/plugins/joinery_pages/data/pages_class.php, public_html/plugins/joinery_blog/data/posts_class.php, public_html/plugins/joinery_blog/data/comments_class.php, public_html/plugins/store/data/products_class.php, public_html/plugins/store/data/product_versions_class.php, public_html/plugins/event_manager/data/events_class.php, public_html/plugins/event_manager/data/event_sessions_class.php]
  */
 /**
  * A record that visitors can see leaves no kept copy of the pages it shows on
@@ -12,6 +12,7 @@
  * query the copy was asked for with, its list, and the homepage
  * (SystemBase::kept_page_roots(), drop_kept_pages()).
  *
+ * @version 1.2 - a page's search settings (SeoPageMetadata) leave no kept copy of that page
  * @version 1.1 - its rows are named by harness_fixture_name(), so another run leaves them alone while this one lives
  * @version 1.0
  */
@@ -101,6 +102,25 @@ foreach ($makes as $class => list($plugin, $prefix, $fill)) {
 
 	$record = $make('harnesstest-again-' . $mark);
 	$kept[$class] = $record;
+}
+
+section('The search settings of a page');
+foreach (array('/harness-seo-' . $mark => '/harness-seo-' . $mark, '/harness seo ' . $mark => '/harness%20seo%20' . $mark,
+	'/harness-caps-' . $mark => '/Harness-CAPS-' . $mark) as $path => $page) {
+	$pages = array($page, $page . '?ref=x');
+	$keep(array_merge($pages, array($elsewhere)));
+	$row = new SeoPageMetadata(NULL);
+	$row->set('spm_path', $path);
+	$row->save();
+	harness_register_model('SeoPageMetadata', $row->key);
+	$keep($pages);
+	$row = new SeoPageMetadata($row->key, TRUE);
+	$row->set('spm_noindex', true);
+	$row->save();
+	check($left($pages) === array(), "$page: hiding it from search engines leaves no kept copy", json_encode($left($pages)));
+	$keep($pages);
+	(new SeoPageMetadata($row->key, TRUE))->soft_delete();
+	check($left($pages) === array() && $left(array($elsewhere)) === array($elsewhere), 'nor does deleting the settings; a page elsewhere stays kept', json_encode($left($pages)));
 }
 
 section('A record shown on another\'s page');

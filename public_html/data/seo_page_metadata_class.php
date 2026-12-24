@@ -124,6 +124,14 @@ class SeoPageMetadata extends SystemBase {
 		parent::save($debug);
 	}
 
+	/** The page at spm_path shows these fields in its head, so no kept copy of it stays. */
+	public function drop_kept_pages(): void {
+		$path = (string)$this->get('spm_path');
+		if ($path !== '') {
+			StaticPageCache::invalidatePath($path);
+		}
+	}
+
 	public static function canonicalize_path($path) {
 		if ($path === null || $path === '') {
 			return '/';
@@ -468,6 +476,22 @@ class SeoPageMetadata extends SystemBase {
 		}
 
 		return $records;
+	}
+
+	/**
+	 * Whether a path is the page '/' shows a visitor (alternate_homepage set to
+	 * a plugin's page, such as /page/home). That page's address is '/': its own
+	 * path names '/' as the original, and the sitemap leaves it out. A homepage
+	 * that is the welcome page, or that forwards, has no such second address.
+	 */
+	public static function is_homepage_copy(string $path): bool {
+		$address = (string)Globalvars::get_instance()->get_setting('alternate_homepage');
+		$homepage = self::canonicalize_path((string)parse_url($address, PHP_URL_PATH));
+		if ($homepage === '/' || self::canonicalize_path($path) !== $homepage) {
+			return false;
+		}
+		$page = RouteHelper::pluginPageAt($address);
+		return $page !== null && $page['route'] !== null;
 	}
 
 	/**

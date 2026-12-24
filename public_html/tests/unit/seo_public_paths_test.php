@@ -15,6 +15,7 @@
  *
  * Run: php tests/run.php db --filter=seo_public_paths
  *
+ * @version 1.5 - the blog is listed while it has a post
  * @version 1.4 - a list page is listed while it has something to list; what robots.txt says of the sitemap
  * @version 1.3 - an address the site forwards elsewhere is not in the sitemap
  * @version 1.2 - every entity type lists only what its page shows, and every type is known on the command line
@@ -74,6 +75,7 @@ if (!empty($by_type['product'])) {
 
 $list_pages = array(
 	'event_manager' => array('events', 'event', true),
+	'joinery_blog'  => array('joinery_blog.blog', 'post', true),
 	'store'         => array('products', 'product', (string)Globalvars::get_instance()->get_setting('products_list_items_active', true, true) === '1'),
 );
 foreach ($list_pages as $plugin => list($area, $type, $open)) {
@@ -81,6 +83,12 @@ foreach ($list_pages as $plugin => list($area, $type, $open)) {
 	$address = PluginAreas::resolveLink(PluginAreas::expandToken($plugin, '{area:' . $area . '}'));
 	check(in_array($address, $static, true) === ($open && !empty($by_type[$type])),
 		"$address is listed exactly while the page is on and there is a $type to list");
+}
+
+if (PluginHelper::isPluginActive('joinery_blog')) {
+	harness_set_setting_mem('blog_active', '0');
+	$blog = PluginAreas::resolveLink(PluginAreas::expandToken('joinery_blog', '{area:joinery_blog.blog}'));
+	check(!in_array($blog, array_column(SeoPageMetadata::enumerate_public_paths(), 'path'), true), "$blog is left out with no post to list");
 }
 
 $listed_none = function ($type, $table, $pkey, $hidden_where, $label) use ($by_type, $db) {

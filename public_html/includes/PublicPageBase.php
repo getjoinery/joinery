@@ -818,6 +818,11 @@ abstract class PublicPageBase {
 		// the address a search engine indexes or a shared link carries.
 		$path = parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH);
 
+		// The page the homepage shows is at '/', whichever way it was reached.
+		if (SeoPageMetadata::is_homepage_copy((string)$path)) {
+			$path = '/';
+		}
+
 		// Get domain from webDir setting (contains domain only, e.g. 'example.com')
 		$webDir = $settings->get_setting('webDir');
 

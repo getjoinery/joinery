@@ -36,6 +36,9 @@
 		if ($seo && $seo['spm_noindex']) {
 			continue;
 		}
+		if (SeoPageMetadata::is_homepage_copy($path)) {
+			continue;   // listed as '/'
+		}
 
 		// The documentation is listed, every document of it, by the site it is
 		// published at. The copy any other site serves names that one.

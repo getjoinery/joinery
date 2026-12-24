@@ -116,7 +116,7 @@ $page->public_header([
                         <div class="tab-content active" data-tab-content="pinned">
                             <?php
                             $pinned_posts = new MultiPost(
-                                ['published' => true, 'deleted' => false, 'pinned' => true],
+                                ['pinned' => true] + Post::public_list_options(),
                                 ['pst_published_time' => 'DESC'],
                                 3, 0
                             );
@@ -143,7 +143,7 @@ $page->public_header([
                         <div class="tab-content" data-tab-content="recent">
                             <?php
                             $recent_posts = new MultiPost(
-                                ['published' => true, 'deleted' => false],
+                                Post::public_list_options(),
                                 ['pst_published_time' => 'DESC'],
                                 3, 0
                             );

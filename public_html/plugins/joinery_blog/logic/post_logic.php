@@ -30,7 +30,7 @@ function post_logic(array $input): LogicResult {
 	//GET AUTHOR
 	$author = new User($post->get('pst_usr_user_id'), TRUE);
 	$page_vars['author'] = $author;
-	$tags = Group::get_groups_for_member($post->key, 'post_tag', false, 'names');
+	$tags = Post::tagsWithPosts(Group::get_groups_for_member($post->key, 'post_tag', false, 'names'));
 	$page_vars['tags'] = $tags;
 		
 

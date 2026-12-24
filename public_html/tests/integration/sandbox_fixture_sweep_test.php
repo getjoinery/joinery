@@ -58,11 +58,14 @@ $plant(false);
 harness_reclaim_sandbox_fixtures($db);
 check($left() === 0, 'goes too');
 
-section('A run alive in another copy of the tree');
+section('A run alive in another copy of the tree, with a temporary folder of its own');
 // The name is held before the rows are there: a suite starting between the two
 // would clear them, as it should.
-$holder = proc_open(array(PHP_BINARY, '-r', '$f = fopen($argv[1], "c"); flock($f, LOCK_EX); echo "held\n"; fgets(STDIN);',
-	'--', sys_get_temp_dir() . '/joinery-sandbox-fixture-' . $name . '.lock'), array(array('pipe', 'r'), array('pipe', 'w')), $pipes);
+// It has a temporary folder of its own, as a review's copy may: the database is
+// shared all the same, so the lock has to be.
+$holder = proc_open(array(PHP_BINARY, '-r', 'require $argv[1]; $f = sandbox_name_lock($argv[2], false); echo $f ? "held\n" : "not held\n"; fgets(STDIN);',
+	'--', PathHelper::getIncludePath('tests/lib/sandbox.php'), $name), array(array('pipe', 'r'), array('pipe', 'w')), $pipes, null,
+	array('TMPDIR' => harness_scratch_dir('sweep_tmp')) + getenv());
 check(trim((string)fgets($pipes[1])) === 'held', 'another process holds its name');
 $plant(true);
 harness_reclaim_sandbox_fixtures($db);

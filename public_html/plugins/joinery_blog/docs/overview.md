@@ -26,7 +26,7 @@ Every link to a blog page is built from the area, never written as `/blog`, sinc
 | Link | Call |
 |---|---|
 | A post | `$post->get_url()` (`Post::$url_area`) |
-| A tag's listing | `Post::tagUrl($tag)` |
+| A tag's listing | `Post::tagUrl($tag)`; the posts are `new MultiPost(array('tag' => $tag) + Post::public_list_options())`. A tag with no post to list is not found, and `Post::tagsWithPosts($tags)` leaves it out of the tags a page links |
 | The listing | `PluginAreas::pagePath('joinery_blog', 'blog', 'blog')` |
 | The feed | `PluginAreas::pagePath('joinery_blog', 'blog', 'rss20_feed')` |
 

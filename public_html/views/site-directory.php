@@ -122,7 +122,7 @@
                 </div>
                 <div class="card-body">
                     <?php
-                    $posts = new MultiPost(['published' => true, 'deleted' => false]);
+                    $posts = new MultiPost(Post::public_list_options());
                     $posts->load();
                     if ($posts->count() > 0): ?>
                     <ul class="list-unstyled mb-0">

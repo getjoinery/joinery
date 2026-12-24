@@ -9,7 +9,8 @@
 	$page = new PublicPage();
 	$hoptions = array(
 		'is_valid_page' => $is_valid_page ?? false,
-		'title' => $post->get('pst_title')
+		'title' => $post->get('pst_title'),
+		'noindex' => !$post->get('pst_is_on_homepage'),
 	);
 	$page->public_header($hoptions);
 

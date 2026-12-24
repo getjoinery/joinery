@@ -4,7 +4,7 @@
  * tier: db
  * env: any
  * needs: []
- * covers: plugins/joinery_pages/serve.php, plugins/joinery_pages/plugin.json, plugins/joinery_pages/data/pages_class.php, includes/PluginAddressMoves.php, includes/SiteLinkRegistry.php, includes/CoreSettingOptions.php, includes/core_routes.php, includes/ComponentRenderer.php
+ * covers: plugins/joinery_pages/serve.php, plugins/joinery_pages/plugin.json, plugins/joinery_pages/data/pages_class.php, includes/PluginAddressMoves.php, includes/SiteLinkRegistry.php, includes/CoreSettingOptions.php, includes/core_routes.php, includes/ComponentRenderer.php, includes/PublicPageBase.php, data/seo_page_metadata_class.php, views/sitemap.php
  */
 /**
  * Pages live in the Joinery Pages plugin (specs/pages_plugin.md §2-§4, §7):
@@ -28,6 +28,7 @@
  * homepage renders run in a child process on the site's own database, only
  * where the plugin is on.
  *
+ * @version 1.1 - the page the homepage shows has one address, '/'
  * @version 1.0
  */
 
@@ -213,6 +214,23 @@ if (!$site_has_pages || $site_slug === '') {
 		'a homepage set to a page renders it there', 'status ' . $status);
 	check(stripos($out, '<title>') !== false && !preg_match('/<meta name="robots"[^>]*noindex/i', $out),
 		'and does not tell search engines to leave it out');
+	$at = '/page/' . $site_slug;
+	$canonical = function (string $path, string $homepage) use ($child): string {
+		list(, $out) = pw_child($child, array('route', $path, 'alternate_homepage=' . $homepage, 'page_contents_active=1'));
+		return preg_match('/<link rel="canonical" href="([^"]*)"/', $out, $m) ? html_entity_decode($m[1]) : 'none';
+	};
+	$in_sitemap = function (string $path, string $homepage) use ($child): bool {
+		list(, $out) = pw_child($child, array('route', '/sitemap.xml', 'alternate_homepage=' . $homepage, 'page_contents_active=1', 'urls_active=0'));
+		return strpos($out, '<loc>' . htmlspecialchars(LibraryFunctions::get_absolute_url($path), ENT_XML1) . '</loc>') !== false;
+	};
+	$root_url = LibraryFunctions::get_absolute_url('/');
+	check($canonical('/', $at) === $root_url && $canonical($at, $at) === $root_url, "that page's address is '/', at its own path too",
+		$canonical('/', $at) . ' ' . $canonical($at, $at));
+	check($in_sitemap('/', $at) && !$in_sitemap($at, $at), "and the sitemap lists it once, as '/'");
+	check($canonical($at, '/welcome') === LibraryFunctions::get_absolute_url($at) && $in_sitemap($at, '/welcome'),
+		'a page that is not the homepage keeps its own address, and is listed', $canonical($at, '/welcome'));
+	check($canonical('/site-directory', '/site-directory') === LibraryFunctions::get_absolute_url('/site-directory')
+		&& $in_sitemap('/site-directory', '/site-directory'), 'so does one the homepage forwards to', $canonical('/site-directory', '/site-directory'));
 	list($status, $out) = pw_child($child, array('route', '/', 'alternate_homepage=/page/' . $site_slug, 'page_contents_active=0'));
 	check($status === 200 && strpos($out, 'Welcome to') !== false, 'with pages switched off it is the welcome page', 'status ' . $status);
 	list($status, $out) = pw_child($child, array('route', '/', 'alternate_homepage=/site-directory'));

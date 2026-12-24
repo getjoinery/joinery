@@ -11,7 +11,7 @@ function index_logic(array $input): LogicResult {
     $page_vars['recent_posts'] = array();
     if (class_exists('MultiPost')) {
         $recent_posts = new MultiPost(
-            array('published' => TRUE, 'deleted' => false),
+            Post::public_list_options(),
             array('pst_published_time' => 'DESC'),
             4, 0
         );
