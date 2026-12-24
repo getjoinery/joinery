@@ -18,7 +18,9 @@
  */
 
 require_once(__DIR__ . '/../lib/harness.php');
+require_once(__DIR__ . '/../lib/test_plugins.php');
 harness_boot();
+harness_hold_test_plugins();
 harness_test_mode();
 
 $manager = PluginManager::getInstance();

@@ -876,7 +876,7 @@ if (!$lane_tests) {
 } else {
 	$payload = array();
 	foreach ($lane_tests as $d) {
-		$d['_timeout'] = $timeout_override !== null ? $timeout_override : ($d['meta']['timeout'] ?? 180);
+		$d['_timeout'] = harness_time_limit($d, $timeout_override);
 		$payload[] = $d;
 	}
 

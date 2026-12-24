@@ -148,6 +148,13 @@ function hc_walks_plainly(string $source, array $meta): bool {
 	return false;
 }
 
+/** Does this suite work with the plugins of the test database without taking its turn (tests/lib/test_plugins.php)? */
+function hc_needs_test_plugins(string $source): bool {
+	return harness_switches_database($source) && !harness_holds_test_plugins($source)
+		&& preg_match('/\b(?:Plugin|Theme)Manager(?:::getInstance)?\s*\(|\bextends\s+(?:Plugin|Theme)Manager\b|PluginAddressMoves::(?:adoptAll|runOnce)\s*\('
+			. '|\b(?:UPDATE|INSERT\s+INTO|DELETE\s+FROM)\s+(?:plg_plugins|thm_themes|paw_plugin_area_words)\b/', $source);
+}
+
 /**
  * Why a shell gate may not run beside the serial batch, or '' when it may.
  * Read over its commands: a comment line is not one, and neither is a line that
@@ -176,6 +183,7 @@ $missing_finish = array();
 $undeclared = array();
 $must_be_alone = array();
 $walks_plainly = array();
+$out_of_turn = array();
 
 foreach ($files as $rel) {
 	$source = @file_get_contents($public_root . '/' . $rel);
@@ -199,6 +207,7 @@ foreach ($files as $rel) {
 		$must_be_alone[] = $rel . ' (' . $why . ')';
 	}
 	if ($meta !== null && hc_walks_plainly($source, $meta)) $walks_plainly[] = $rel;
+	if ($rel !== 'tests/estate/harness_contract_test.php' && hc_needs_test_plugins($source)) $out_of_turn[] = $rel;
 }
 
 check(empty($offenders),
@@ -250,6 +259,19 @@ section('Nothing that looks like a test is invisible to the runner');
 check(empty($undeclared),
 	'every *_test.php carries an @joinery-test header',
 	implode('; ', $undeclared));
+
+section('Suites that work with the plugins of the test database take turns');
+check(empty($out_of_turn), 'every such suite calls harness_hold_test_plugins()', implode('; ', $out_of_turn));
+$uses = "harness_test_mode();\n\$m = PluginManager::getInstance();";
+check(hc_needs_test_plugins($uses) && hc_needs_test_plugins('harness_test_mode(); PluginAddressMoves::runOnce();')
+	&& hc_needs_test_plugins('harness_test_mode(); $db->exec("UPDATE plg_plugins SET plg_active = 0");')
+	&& !hc_needs_test_plugins("harness_hold_test_plugins();\n$uses") && !hc_needs_test_plugins('$m = PluginManager::getInstance();'),
+	'one that does not is caught; one that does, or is not on the test database, is fine');
+$turn = harness_scratch_dir('hc_turn') . '/turn_test.php';
+file_put_contents($turn, "<?php harness_hold_test_plugins();\n");
+$limit = function (string $path, ?int $override) { return harness_time_limit(array('path' => $path, 'meta' => array('timeout' => 200)), $override); };
+check($limit($turn, null) === 200 + TEST_PLUGINS_WAIT_S && $limit($turn, 50) === 50 + TEST_PLUGINS_WAIT_S && $limit(__DIR__ . '/no_such_test.php', null) === 200
+	&& $limit(__DIR__ . '/no_such_test.php', 50) === 50, 'its wait is added to its time limit, and to nobody else\'s');
 
 section('A suite that writes into the real tree from the lane or the pool runs alone');
 check(empty($must_be_alone), 'every such suite says alone: true', implode('; ', $must_be_alone));

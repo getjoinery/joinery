@@ -30,6 +30,7 @@
 if (php_sapi_name() !== 'cli') { echo "This test must be run from the command line.\n"; exit(1); }
 
 require_once(__DIR__ . '/../../../tests/lib/harness.php');
+require_once(__DIR__ . '/../../../tests/lib/test_plugins.php');
 harness_boot();
 
 $NAME = 'joinery_blog';
@@ -48,6 +49,7 @@ function bf_child_status(string $child, string $path): int {
 	return preg_match('/CHILD_STATUS=(\d+)/', $err, $m) ? (int)$m[1] : 0;
 }
 
+harness_hold_test_plugins();
 harness_test_mode();
 PluginHelper::forgetActiveSet();
 $manager = PluginManager::getInstance();

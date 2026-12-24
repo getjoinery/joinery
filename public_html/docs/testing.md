@@ -85,6 +85,15 @@ judge the fixture as if it were ours. Declare it too on one that takes gigabytes
 nothing about another session's run: a run of ten suites or fewer takes no gate
 lock and can be beside this one.
 
+**The plugins of the test database.** The test database is one for every copy of the tree, and
+a fixture plugin's folder is only in the copy that made it, so a sync from another copy would
+mark that plugin as gone. Suites that use `PluginManager`, `ThemeManager` or the feature moves on the
+test database, or write a plugin's or theme's row there themselves, therefore take turns, whichever copy or session they run from and also when
+started by hand: they call `harness_hold_test_plugins()` (`tests/lib/test_plugins.php`) before
+`harness_test_mode()`. One that has to wait names the suite it waits for. The wait is not part of its
+time, nor of its `timeout:`; after ten minutes it fails, naming the holder. `harness_contract` fails a suite that
+does not take its turn.
+
 **Walking folders.** Some suites put a plugin or theme folder into the tree while
 they run. A suite that can run beside one walks folders with `tree_walk($dir)`
 (`tests/lib/tree_walk.php`): it passes over a folder that goes before it is opened, and

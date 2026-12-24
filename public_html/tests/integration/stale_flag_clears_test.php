@@ -17,7 +17,9 @@
  * @version 1.0
  */
 require_once(__DIR__ . '/../lib/harness.php');
+require_once(__DIR__ . '/../lib/test_plugins.php');
 harness_boot();
+harness_hold_test_plugins();
 harness_test_mode();
 
 $suffix = substr(bin2hex(random_bytes(4)), 0, 8);

@@ -32,12 +32,14 @@
 if (php_sapi_name() !== 'cli') { echo "This test must be run from the command line.\n"; exit(1); }
 
 require_once(__DIR__ . '/../../../tests/lib/harness.php');
+require_once(__DIR__ . '/../../../tests/lib/test_plugins.php');
 harness_boot();
 
 section('The manifest lets an upgrade fetch it');
 $manifest = json_decode(file_get_contents(PathHelper::getIncludePath('plugins/joinery_pages/plugin.json')), true);
 check(($manifest['included_in_publish'] ?? false) === true, 'included_in_publish is true: upgrade.php fetches only published plugins');
 
+harness_hold_test_plugins();
 harness_test_mode();
 PluginHelper::forgetActiveSet();
 

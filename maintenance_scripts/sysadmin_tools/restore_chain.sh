@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 
 # restore_chain.sh - Restore a project from an incremental backup chain
+# Version: 1.16.1 - what the run lists at the site root is compared in the shell. Piped into grep -q, which stops
+#   reading at its match, the comparison now and then failed under pipefail, and a listed entry was removed
 # Version: 1.16.0 - the data root grows as the restore fills it (keep_data_root_growing): the converger that
 #   grows it is held off until the restore ends, and a large site filled it before that
 # Version: 1.15.1 - the offloaded-files engine is started with the host runner lock closed (9>&-): the uploads
@@ -806,9 +808,12 @@ ROOT_LISTING="$( { ( openssl enc -aes-256-cbc -d -pbkdf2 -pass fd:3 -in "${FILES
 if [ -n "$ROOT_LISTING" ]; then
     while IFS= read -r -d '' entry; do
         name="$(basename "$entry")"
-        if printf '%s\n' "$ROOT_LISTING" | grep -qxF -- "$name"; then
-            continue
-        fi
+        # Compared here, with no other program: whatever stops one half-way would
+        # read as 'not listed', and delete. A name with a line break in it is
+        # listed by its first line (held in a variable: written into the pattern,
+        # an empty first line matches nothing).
+        listed_as="${name%%$'\n'*}"
+        case $'\n'"$ROOT_LISTING"$'\n' in *$'\n'"$listed_as"$'\n'*) continue ;; esac
         case "$name" in deploy|upgrades|upgrade_archives|public_html_*) continue ;; esac
         if command -v mountpoint >/dev/null 2>&1; then
             mountpoint -q "$entry" 2>/dev/null && continue

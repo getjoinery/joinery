@@ -32,6 +32,7 @@
 if (php_sapi_name() !== 'cli') { echo "This test must be run from the command line.\n"; exit(1); }
 
 require_once(__DIR__ . '/../../../tests/lib/harness.php');
+require_once(__DIR__ . '/../../../tests/lib/test_plugins.php');
 require_once(__DIR__ . '/../../../tests/lib/route.php');
 harness_boot();
 
@@ -101,6 +102,7 @@ check(strpos($menus, '"slug": "blog"') === false && strpos($menus, '"slug": "blo
 // Whether the site's own database has the blog on, for the homepage renders.
 $site_has_blog = PluginHelper::isPluginActive($NAME);
 
+harness_hold_test_plugins();
 harness_test_mode();
 // The answer above came from the site's database; ask the test one afresh.
 PluginHelper::forgetActiveSet();

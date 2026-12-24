@@ -46,7 +46,9 @@
 if (php_sapi_name() !== 'cli') { echo "This test must be run from the command line.\n"; exit(1); }
 
 require_once(__DIR__ . '/../../lib/harness.php');
+require_once(__DIR__ . '/../../lib/test_plugins.php');
 harness_boot();
+harness_hold_test_plugins();
 harness_test_mode();
 
 /** The manager with the theme question answered by the test. */

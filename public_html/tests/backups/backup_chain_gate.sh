@@ -190,6 +190,30 @@ chk "what is under the root is restored as at run 1" \
     "$(cd "$W/out/site" && find . -type f ! -path './deploy/*' ! -path './config/*' | sort | tr '\n' ' ')" \
     "./added.txt ./keep.txt ./sub/nested.txt ./will_change.txt "
 
+# ── Everything the run lists at the site root stays, however long the list ──
+#
+# More names than a pipe holds (64 KB): a comparison that stops reading at its
+# match, with the list still being written, once removed what it had just found.
+echo "== A long list at the site root =="
+M="$W/many"; mkdir -p "$M/site/sub" "$M/arts" "$M/out"
+LONG=$(printf 'n%.0s' $(seq 1 230))
+for n in $(seq 1 300); do : > "$M/site/${n}_$LONG"; done
+echo x > "$M/site/sub/x"; echo x > "$M/site/a name with spaces"; echo x > "$M/site/star*"; echo x > "$M/site/two"$'\n'"lines"; echo x > "$M/site/"$'\n'"first"
+OUT=$(bash "$BACKUP" testsite --project-dir "$M/site" --output-dir "$M/arts" \
+        --name files-0000 --snar "$M/site.snar" --key-file "$W/chain.key" 2>/dev/null)
+cat > "$M/arts/manifest.json" <<JSON
+{"version": 1, "chain_id": "chain-20260802_120000", "slug": "testsite",
+ "created": "2026-08-02T12:00:00Z", "updated": "2026-08-02T12:00:00Z",
+ "runs": [{"seq": 0, "level": 0, "time": "2026-08-02T12:00:00Z", "artifacts": {"files": {
+   "name": "$(basename "$(echo "$OUT" | sed -n 's/^ARCHIVE=//p')")",
+   "bytes": $(echo "$OUT" | sed -n 's/^BYTES=//p'), "sha256": "$(echo "$OUT" | sed -n 's/^SHA256=//p')"}}}]}
+JSON
+mkdir -p "$M/out/site"; echo stray > "$M/out/site/name"
+bash "$RESTORE" testsite --target-dir "$M/out/site" --artifacts "$M/arts" \
+    --key-file "$W/chain.key" --force --skip-database >/dev/null 2>&1
+chk "every one of 305 entries at the site root is there after a restore, and the stray one is gone" \
+    "$(diff -r "$M/site" "$M/out/site" 2>&1 | wc -l)" "0"
+
 # ── A failed extraction puts the machine's own config back (B108) ───────────
 #
 # The extraction writes the chain's config/Globalvars_site.php over this

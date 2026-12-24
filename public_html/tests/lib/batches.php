@@ -16,6 +16,7 @@
  * to, so those two never meet. A pooled shell gate works in a scratch folder
  * with stand-ins for the services it calls, and shares neither.
  *
+ * @version 1.3 - harness_time_limit(): a suite that takes turns on the test database's plugins may wait for them
  * @version 1.2 - a suite of another tier that switches to the test database waits for the lane,
  *                which is on that database: two of them met in a plugin sync
  * @version 1.1 - pooled shell gates are a batch of their own, beside the serial batch;
@@ -23,6 +24,8 @@
  *                run_batches() runs them
  * @version 1.0
  */
+
+require_once(__DIR__ . '/test_plugins.php');
 
 /**
  * Needs that only one running suite may hold. Every gate that builds with cargo
@@ -43,6 +46,16 @@ function harness_switches_database(string $source): bool {
 function harness_on_test_database(array $d): bool {
 	return $d['meta']['tier'] === 'test-db'
 		|| (is_file($d['path']) && harness_switches_database((string)file_get_contents($d['path'])));
+}
+
+/**
+ * The seconds a suite may take before it is killed: what its header says, unless
+ * --timeout= overrides every test's. One that waits its turn for the test database's
+ * plugins gets the longest wait on top, since another session's suite may have them.
+ */
+function harness_time_limit(array $d, ?int $override): int {
+	$own = $override ?? (int)($d['meta']['timeout'] ?? 180);
+	return $own + (is_file($d['path']) && harness_holds_test_plugins((string)file_get_contents($d['path'])) ? TEST_PLUGINS_WAIT_S : 0);
 }
 
 /**
@@ -154,8 +167,7 @@ function harness_next_gate(array $queue, array $running) {
  */
 function run_batches(array $pool, array $gates, array $serial, $root, $timeout_override, callable $done, callable $tick, array $workers = array(), array $databases = array()) {
 	$start = function (array $d) use ($root, $timeout_override) {
-		// A test uses its own declared timeout unless --timeout= overrides all tests.
-		return run_one_start($d, $root, $timeout_override !== null ? $timeout_override : ($d['meta']['timeout'] ?? 180));
+		return run_one_start($d, $root, harness_time_limit($d, $timeout_override));
 	};
 	$running = array(); // the pool's slots: handles from run_one_start()
 	$current = null;    // the serial batch's one
