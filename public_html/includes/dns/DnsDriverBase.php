@@ -17,6 +17,7 @@
  *    cannot leak into a session, a log line or an error report. There is no
  *    persistence path in this code at all.
  *
+ * @version 1.6 - $response in request() starts with a value
  * @version 1.5 - zoneNameservers() defaults to the vendor's fixed set; per-account vendors override
  * @version 1.4 - apiGateNote() defaults open: only a vendor with a gate declares one
  * @version 1.3 - srvNameFromParts() reassembles a whole SRV name from split labels
@@ -381,6 +382,7 @@ abstract class DnsDriverBase implements DnsProvider {
 			$options['headers'] ?? array()
 		);
 		$attempt = 0;
+		$response = null;
 		while (true) {
 			try {
 				$response = $this->http->request($method, $url, $options);

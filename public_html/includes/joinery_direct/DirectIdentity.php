@@ -26,6 +26,7 @@
  * reference, so core never names a plugin symbol (the discipline
  * `MailIdentityGuard` already sets).
  *
+ * @version 1.4 - the resolvers ensureCustody() asks for start with a value
  * @version 1.3 - the three resolvers are declared in plugin.json (contract direct_signing_identity); could-not-ask throws
  * @version 1.2 - ensureCustody(): a key whose custody no longer matches its domain moves
  *   into the right one in place, keeping its key id (security_weak_spots_2026_11 WP1);
@@ -216,6 +217,8 @@ class DirectSigningIdentity {
 		if ($active === null) {
 			return null;
 		}
+		$authority = null;
+		$domain_owner_resolver = null;
 		try {
 			$authority = self::resolver('authority');
 			$domain_owner_resolver = self::resolver('domain_owner');

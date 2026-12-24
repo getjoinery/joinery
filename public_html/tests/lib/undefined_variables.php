@@ -30,6 +30,25 @@
  * Psalm is not part of the platform. It is found at $JOINERY_PSALM, or under
  * ~/tools/psalm (composer require --dev vimeo/psalm there).
  *
+ * Three things keep it quick from one run to the next. Psalm keeps what it
+ * learned of a file until the file's text changes, but drops all of it when its
+ * settings change, and keeps it apart for each folder it is started from. So:
+ *
+ * - The files to check are named on Psalm's command line, never in its settings.
+ * - The class folders and the checked files are copied to one fixed place
+ *   (undefvar_lay_site()), and Psalm is started there, whichever tree is checked.
+ * - A checked file stands at its own path in that copy, so a class exists once.
+ *   Psalm checks nothing inside the second copy of a class it meets, and says
+ *   nothing of it; a class file that loads another by path (require_once of
+ *   __DIR__ . '/LibraryFunctions.php') is enough to make it meet both. For the
+ *   same reason a checked class whose name another file uses too is renamed in
+ *   the copy (undefvar_name_twins_apart()). It is as silent about a trait no
+ *   checked class uses, so each gets one there (undefvar_use_traits()).
+ *
+ * @version 1.5 - what Psalm learned is kept from one list of files, and one tree, to the next; a checked class that
+ *   another file loads by path, or whose name another file uses too, is checked (Psalm met it twice and skipped it), and so
+ *   is a trait; the size limit clears all of
+ *   the cache, not one tree's part of it
  * @version 1.4 - a Psalm run has a memory limit (UNDEFVAR_MEMORY_LIMIT) and is killed alone when it goes over
  * @version 1.3 - a checked file inside a class folder is left out of that folder (Psalm held its class twice and,
  *   keeping the original, checked none of the copy and reported nothing); api/apiv1.php is given so api_error() is
@@ -55,8 +74,9 @@ function undefvar_psalm_bin(): ?string {
 }
 
 /**
- * Psalm's cache directory for this check (about 1 GB), owned by the running
- * user, since Psalm touches its own cache files: in that user's home, or for a
+ * The directory this check keeps Psalm's cache and its copy of the code in,
+ * owned by the running user, since Psalm touches its own cache files: in that
+ * user's home, or for a
  * user whose home is not writable (the web server's), a directory of its own
  * under the site's test cache. Never the temp directory, which is RAM here.
  */
@@ -74,7 +94,7 @@ function undefvar_cache_dir(): string {
 /** How many files one Psalm run is given: with some 500 its workers are killed for memory. */
 const UNDEFVAR_FILES_AT_ONCE = 90;
 
-/** The memory one Psalm run and its workers may hold together, as systemd writes it; a full group takes about 3 GB. */
+/** The memory one Psalm run and its workers may hold together, as systemd writes it; a full group takes about 1.2 GB, more when there is no cache yet. */
 const UNDEFVAR_MEMORY_LIMIT = '5G';
 
 /**
@@ -95,8 +115,8 @@ function undefvar_memory_cap(string $limit = UNDEFVAR_MEMORY_LIMIT): string {
 	return $rc === 0 ? $cap : '';
 }
 
-/** How large Psalm's cache may grow before a run starts it afresh. */
-const UNDEFVAR_CACHE_LIMIT_BYTES = 8 * 1024 * 1024 * 1024;
+/** How large Psalm's cache may grow before a run starts it afresh; it holds one version of each file, some 300 MB. */
+const UNDEFVAR_CACHE_LIMIT_BYTES = 2 * 1024 * 1024 * 1024;
 
 /** What Psalm's cache takes on disk; 0 when it cannot be measured. */
 function undefvar_cache_bytes(string $cache): int {
@@ -166,121 +186,213 @@ function undefvar_strip_dynamic_includes(string $src): string {
 }
 
 /**
- * The files among $originals (real paths) that sit inside one of the folders
- * $extra_dirs, which Psalm would otherwise read a second time.
+ * The folders classes resolve from, repo-relative: core's and every plugin's
+ * data/ and includes/. Without them Psalm abandons a function at its first
+ * unknown class and checks nothing after it. Only plugin folders git tracks: a
+ * test's throwaway plugin (plugins/zzinstid, a sandbox fixture) comes and goes
+ * while this runs. A plugin not yet committed loses nothing: its edited and new
+ * files are among the checked ones, classes included.
  */
-function undefvar_held_twice(array $originals, array $extra_dirs): array {
-	$twice = array();
-	foreach ($originals as $real) {
-		foreach ($extra_dirs as $dir) {
-			$dir_real = realpath($dir);
-			if ($dir_real !== false && strpos((string)$real, $dir_real . '/') === 0) { $twice[] = (string)$real; break; }
-		}
-	}
-	return $twice;
-}
-
-/**
- * Check $files (each label => the file's path; the label, normally its
- * repo-relative path, is what findings name) and return the findings, each
- * array('file', 'line', 'type', 'variable', 'message'). Throws when Psalm could
- * not run. $work is a directory this call may fill; $cache keeps Psalm's cache
- * between runs. Classes resolve from the tree at $repo_root.
- * $stands_for names, by label, the tree file a source is an altered copy of
- * (a test's planted class), where that is not the source itself.
- */
-function undefvar_check(array $files, string $repo_root, string $work, string $cache, array $stands_for = array()): array {
-	if (!$files) { return array(); }
-	$bin = undefvar_psalm_bin();
-	if ($bin === null) { throw new RuntimeException('Psalm is not installed (set JOINERY_PSALM, or install it under ~/tools/psalm)'); }
-
-	$copies = array();   // copy path => label
-	$originals = array(); // the real path of each file a copy stands for
-	$n = 0;
-	foreach ($files as $label => $source) {
-		// Numbered, so two labels never share a copy, and kept under the
-		// label's own name so a finding reads naturally while debugging.
-		$copy = $work . '/tree/' . (++$n) . '/' . basename((string)$label);
-		if (!is_dir(dirname($copy)) && !@mkdir(dirname($copy), 0770, true) && !is_dir(dirname($copy))) {
-			throw new RuntimeException('could not create ' . dirname($copy));
-		}
-		file_put_contents($copy, undefvar_strip_dynamic_includes((string)file_get_contents($source)));
-		$copies[realpath($copy)] = (string)$label;
-		$real = realpath((string)($stands_for[$label] ?? $source));
-		if ($real !== false) { $originals[$real] = true; }
-	}
-
-	// Classes resolve from the real tree: core and every plugin's data/ and
-	// includes/. Without them Psalm abandons a function at its first unknown
-	// class and checks nothing after it. Only plugin folders git tracks: a
-	// test's throwaway plugin (plugins/zzinstid, a sandbox fixture) comes and
-	// goes while this runs, and a folder gone by the time Psalm reads its
-	// config fails the run. A plugin not yet committed loses nothing: its
-	// edited and new files are among the copies above, classes included.
-	$web = $repo_root . '/public_html';
-	$extra = array($web . '/includes', $web . '/data');
+function undefvar_class_dirs(string $repo_root): array {
 	$tracked = (string)shell_exec('git -C ' . escapeshellarg($repo_root) . ' ls-files -z -- '
 		. escapeshellarg('public_html/plugins/*/data/*') . ' ' . escapeshellarg('public_html/plugins/*/includes/*') . ' 2>/dev/null');
-	$plugin_dirs = array();
+	$dirs = array();
 	foreach (explode("\0", $tracked) as $file) {
-		if (preg_match('#^public_html/plugins/[^/]+/(data|includes)/#', $file, $m)) {
-			$plugin_dirs[$repo_root . '/' . substr($m[0], 0, -1)] = true;
-		}
+		if (preg_match('#^(public_html/plugins/[^/]+/(?:data|includes))/#', $file, $m)) { $dirs[$m[1]] = true; }
 	}
-	if (!$plugin_dirs) {
+	if (!$dirs) {
 		// Git said nothing (refused the folder, say). Run without plugin classes
 		// and Psalm would stop at the first one and pass having checked less.
 		throw new RuntimeException('git ls-files named no plugin data/ or includes/ folder under ' . $repo_root
 			. '; the plugins\' classes could not be listed for Psalm');
 	}
-	ksort($plugin_dirs);
-	foreach (array_keys($plugin_dirs) as $dir) {
-		if (is_dir($dir)) {
-			$extra[] = $dir;
+	$dirs['public_html/includes'] = $dirs['public_html/data'] = true;
+	ksort($dirs);
+	return array_values(array_filter(array_keys($dirs), function ($dir) use ($repo_root) { return is_dir($repo_root . '/' . $dir); }));
+}
+
+/** The names of the classes, interfaces, traits and enums a PHP source defines, lower case. */
+function undefvar_classes_in(string $src): array {
+	preg_match_all('/^[ \t]*(?:#\[[^\]]*\][ \t]*)*(?:(?:abstract|final|readonly)\s+)*(?:class|interface|trait|enum)\s+(\w+)/im', $src, $m);
+	return array_values(array_unique(array_map('strtolower', $m[1])));
+}
+
+/**
+ * The source with, after its last line, a class for each trait it defines that
+ * uses the trait: Psalm reads a trait's methods only through a class it checks,
+ * and says nothing of a trait that has none. The class has a parent, an empty
+ * one: in a class with none, Psalm stops reading a method at a parent:: call.
+ */
+function undefvar_use_traits(string $src): string {
+	if (!preg_match_all('/^[ \t]*(?:#\[[^\]]*\][ \t]*)*trait\s+(\w+)/im', $src, $m)) { return $src; }
+	$tokens = token_get_all($src);
+	$last = end($tokens);
+	if (is_array($last) && in_array($last[0], array(T_CLOSE_TAG, T_INLINE_HTML), true)) { $src .= "\n<?php"; }
+	foreach (array_unique($m[1]) as $trait) {
+		$src .= "\nabstract class UndefvarParent_$trait { }\nabstract class UndefvarUses_$trait extends UndefvarParent_$trait { use $trait; }";
+	}
+	return $src . "\n";
+}
+
+/**
+ * Give each class of the checked files $rels that another file of $site defines
+ * too (every theme has a PublicPage) a name of its own in the checked copy:
+ * Psalm checks nothing inside the second class of a name. Lines stay where they
+ * were. One file keeps the name, one that is not checked where there is one, so
+ * the rest of the code still finds a class by it.
+ */
+function undefvar_name_twins_apart(string $site, array $rels): void {
+	$names = array();
+	foreach ($rels as $rel) {
+		foreach (undefvar_classes_in((string)file_get_contents($site . '/' . $rel)) as $name) { $names[$name] = true; }
+	}
+	if (!$names) { return; }
+	exec('grep -rliE --include=' . escapeshellarg('*.php') . ' ' . escapeshellarg('^[[:space:]]*(#\[[^]]*\][[:space:]]*)*((abstract|final|readonly)[[:space:]]+)*(class|interface|trait|enum)[[:space:]]+('
+		. implode('|', array_keys($names)) . ')([^[:alnum:]_]|$)') . ' ' . escapeshellarg($site), $paths, $rc);
+	if ($rc !== 0) { throw new RuntimeException('the classes of the checked files could not be looked up (grep exit ' . $rc . ')'); }
+	$checked = array_fill_keys($rels, true);
+	$in = array(); // class name => the files that define it, those not checked first
+	foreach ($paths as $path) {
+		$rel = substr($path, strlen($site) + 1);
+		foreach (undefvar_classes_in((string)file_get_contents($path)) as $name) {
+			if (!isset($names[$name])) { continue; }
+			$in[$name] = $in[$name] ?? array();
+			if (isset($checked[$rel])) { $in[$name][] = $rel; } else { array_unshift($in[$name], $rel); }
 		}
 	}
+	$rename = array(); // file => class name => the name it gets
+	foreach ($in as $name => $files) {
+		foreach (array_slice($files, 1) as $rel) {
+			if (isset($checked[$rel])) { $rename[$rel][$name] = $name . '_' . substr(md5($rel), 0, 8); }
+		}
+	}
+	foreach ($rename as $rel => $to) {
+		$out = '';
+		foreach (token_get_all((string)file_get_contents($site . '/' . $rel)) as $tok) {
+			$out .= !is_array($tok) ? $tok : ($tok[0] === T_STRING ? ($to[strtolower($tok[1])] ?? $tok[1]) : $tok[1]);
+		}
+		if (file_put_contents($site . '/' . $rel, $out) === false) { throw new RuntimeException('could not write ' . $rel . ' for Psalm'); }
+	}
+}
+
+/**
+ * Make $site the code Psalm reads: the PHP files of $class_dirs as they stand
+ * in the tree at $repo_root, its Composer files and packages, and over those
+ * each of $files and $around (repo-relative path => the file whose text stands
+ * there). The unresolvable includes of $files are stripped, and a trait one of
+ * them defines is given a class that uses it. Nothing else stays from an earlier
+ * run.
+ */
+function undefvar_lay_site(string $site, string $repo_root, array $class_dirs, array $files, array $around = array()): void {
+	$web = $repo_root . '/public_html';
+	if (!is_dir($site . '/public_html') && !@mkdir($site . '/public_html', 0770, true)) {
+		throw new RuntimeException('could not create ' . $site . '/public_html');
+	}
+	// Compared by content, since an edit can keep a file's size and time. The
+	// /./ is where rsync's -R starts the path it recreates.
+	$from = '';
+	foreach ($class_dirs as $dir) { $from .= ' ' . escapeshellarg($repo_root . '/./' . $dir); }
+	exec('rsync -rLtR --checksum --delete --prune-empty-dirs --include=' . escapeshellarg('*/') . ' --include=' . escapeshellarg('*.php')
+		. ' --exclude=' . escapeshellarg('*') . $from . ' ' . escapeshellarg($site . '/') . ' 2>&1', $said, $rc);
+	if ($rc !== 0 && $rc !== 24) { // 24: a file went away while it was read
+		throw new RuntimeException('the class folders could not be copied (rsync exit ' . $rc . '): ' . implode(' ', array_slice($said, 0, 3)));
+	}
+
+	// Psalm finds the packages' classes through composer.json's vendor-dir.
+	$vendor = realpath($repo_root . '/vendor');
+	if ($vendor === false || !is_file($vendor . '/autoload.php')) {
+		throw new RuntimeException('no Composer packages at ' . $repo_root . '/vendor; their classes would be unknown to Psalm');
+	}
+	if (@readlink($site . '/vendor') !== $vendor) {
+		@unlink($site . '/vendor');
+		if (!symlink($vendor, $site . '/vendor')) { throw new RuntimeException('could not link ' . $site . '/vendor'); }
+	}
+	foreach (array('composer.json', 'composer.lock') as $name) {
+		if (!copy($web . '/' . $name, $site . '/public_html/' . $name)) { throw new RuntimeException('could not copy ' . $name); }
+	}
+
+	foreach ($files + $around as $rel => $source) {
+		$to = $site . '/' . $rel;
+		if (!is_dir(dirname($to)) && !@mkdir(dirname($to), 0770, true)) { throw new RuntimeException('could not create ' . dirname($to)); }
+		$text = file_get_contents((string)$source);
+		if ($text !== false && isset($files[$rel])) { $text = undefvar_use_traits(undefvar_strip_dynamic_includes($text)); }
+		if ($text === false || file_put_contents($to, $text) === false) {
+			throw new RuntimeException('could not copy ' . $rel . ' for Psalm');
+		}
+	}
+
+	// A file an earlier run checked, in no class folder and not checked now.
+	$walk = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($site, FilesystemIterator::SKIP_DOTS));
+	foreach ($walk as $path => $info) {
+		$rel = substr((string)$path, strlen($site) + 1);
+		if (substr($rel, -4) !== '.php' || $info->isLink() || isset($files[$rel]) || isset($around[$rel])) { continue; }
+		foreach ($class_dirs as $dir) {
+			if (strpos($rel, $dir . '/') === 0) { continue 2; }
+		}
+		unlink((string)$path);
+	}
+	undefvar_name_twins_apart($site, array_map('strval', array_keys($files)));
+}
+
+/**
+ * Check $files (each repo-relative path => the file whose text is checked as
+ * standing there; normally the file itself) and return the findings, each
+ * array('file', 'line', 'type', 'variable', 'message'), 'file' being the path.
+ * Throws when Psalm could not run. $work is a directory this call may fill;
+ * $cache keeps Psalm's cache between runs: give the same two every time, and
+ * let one run at a time have them. Classes resolve from the tree at $repo_root.
+ * $around are files, given as $files are, that stand in the tree as they are and
+ * are not checked (a test's planted class).
+ */
+function undefvar_check(array $files, string $repo_root, string $work, string $cache, array $around = array()): array {
+	if (!$files) { return array(); }
+	$bin = undefvar_psalm_bin();
+	if ($bin === null) { throw new RuntimeException('Psalm is not installed (set JOINERY_PSALM, or install it under ~/tools/psalm)'); }
+
+	$site = $work . '/site';
+	$class_dirs = undefvar_class_dirs($repo_root);
 	// The API's own functions, api_error() above all: it never returns, and a
 	// catch block that ends in it leaves nothing unset. Unknown to Psalm, the
-	// call would count as one that returns. A project file, since Psalm makes
-	// a function global only from one; its own findings name no copy and are
-	// dropped.
-	$extra_files = array();
-	if (is_file($web . '/api/apiv1.php') && !isset($originals[(string)realpath($web . '/api/apiv1.php')])) {
-		$extra_files[] = $web . '/api/apiv1.php';
-	}
+	// call would count as one that returns. Named beside the checked files,
+	// since Psalm makes a function global only from one of those; its own
+	// findings are dropped.
+	$api = 'public_html/api/apiv1.php';
+	$with = $around;
+	if (!isset($files[$api]) && is_file($repo_root . '/' . $api)) { $with[$api] = $repo_root . '/' . $api; }
+	undefvar_lay_site($site, $repo_root, $class_dirs, $files, $with);
+	$site = (string)realpath($site);
+
+	$named = array(); // path in the copy => repo-relative path
+	foreach (array_keys($files) as $rel) { $named[$site . '/' . $rel] = (string)$rel; }
+	$args = '';
+	foreach (array_keys($named) as $path) { $args .= ' ' . escapeshellarg($path); }
+	if (isset($with[$api])) { $args .= ' ' . escapeshellarg($site . '/' . $api); }
+
+	// Nothing here may depend on the files checked: another text is another
+	// cache, and Psalm starts from nothing.
 	$x = function ($s) { return htmlspecialchars($s, ENT_QUOTES | ENT_XML1); };
 	$xml = '<?xml version="1.0"?>' . "\n"
 		. '<psalm errorLevel="1" findUnusedCode="false" findUnusedBaselineEntry="false" phpVersion="8.5"'
-		. ' allFunctionsGlobal="true" resolveFromConfigFile="false" cacheDirectory="' . $x($cache) . '">' . "\n<projectFiles>\n";
-	foreach (array_keys($copies) as $copy) { $xml .= '<file name="' . $x($copy) . '"/>' . "\n"; }
-	foreach ($extra_files as $file) { $xml .= '<file name="' . $x($file) . '"/>' . "\n"; }
-	$xml .= "</projectFiles>\n<extraFiles>\n";
-	foreach ($extra as $dir) { $xml .= '<directory name="' . $x($dir) . '"/>' . "\n"; }
-	// A checked file that lives in one of those folders is left out of them:
-	// Psalm would otherwise hold its class twice, the copy and the original,
-	// keep whichever it met first, and where that was the original check
-	// none of the copy's methods and report nothing for the file.
-	$twice = undefvar_held_twice(array_keys($originals), $extra);
-	if ($twice) {
-		$xml .= "<ignoreFiles>\n";
-		foreach ($twice as $real) { $xml .= '<file name="' . $x($real) . '"/>' . "\n"; }
-		$xml .= "</ignoreFiles>\n";
+		. ' allFunctionsGlobal="true" resolveFromConfigFile="false" cacheDirectory="' . $x($cache) . '">' . "\n"
+		. '<projectFiles><directory name="' . $x($site) . '"/></projectFiles>' . "\n<extraFiles>\n";
+	foreach ($class_dirs as $dir) {
+		if (is_dir($site . '/' . $dir)) { $xml .= '<directory name="' . $x($site . '/' . $dir) . '"/>' . "\n"; }
 	}
 	$xml .= "</extraFiles>\n</psalm>\n";
 	file_put_contents($work . '/psalm.xml', $xml);
 
-	// Psalm keeps every version of every file it has read and removes none: 1
-	// to 4 GB a day here. Past the limit the whole cache goes, never a part,
-	// since its folders refer to each other.
-	if (undefvar_cache_bytes($cache) > UNDEFVAR_CACHE_LIMIT_BYTES) {
-		exec('nice ' . escapeshellarg($bin) . ' -c ' . escapeshellarg($work . '/psalm.xml') . ' --clear-cache 2>&1');
-	}
+	$psalm = 'nice ' . escapeshellarg($bin) . ' -c ' . escapeshellarg($work . '/psalm.xml') . ' --root=' . escapeshellarg($site . '/public_html');
+	// The whole cache goes, never a part, since its folders refer to each other.
+	$clear = $psalm . ' --clear-global-cache 2>&1';
+	if (undefvar_cache_bytes($cache) > UNDEFVAR_CACHE_LIMIT_BYTES) { exec($clear); }
 
 	$report = $work . '/report.json';
 	@unlink($report);
 	$cap = undefvar_memory_cap();
-	$cmd = $cap . 'nice ' . escapeshellarg($bin) . ' -c ' . escapeshellarg($work . '/psalm.xml')
-		. ' --threads=2 --no-progress --monochrome --output-format=json --report=' . escapeshellarg($report) . ' 2>&1; exit $?';
+	// One process: with a cache to go by, a second takes longer to start and to
+	// hand its share over than it saves, and as much memory again.
+	$cmd = $cap . $psalm . ' --threads=1 --scan-threads=1 --no-progress --monochrome --output-format=json --report=' . escapeshellarg($report)
+		. $args . ' 2>&1; exit $?';
 	// Psalm's cache of a class file can fall behind the file (an edit that
 	// moves a closure, seen as 'Expecting ...:closure to have storage'), and
 	// Psalm then dies on a tree it checks cleanly from nothing. So a run that
@@ -291,7 +403,7 @@ function undefvar_check(array $files, string $repo_root, string $work, string $c
 	$output = array();
 	foreach (array(false, true) as $retry) {
 		if ($retry) {
-			exec('nice ' . escapeshellarg($bin) . ' -c ' . escapeshellarg($work . '/psalm.xml') . ' --clear-cache 2>&1');
+			exec($clear);
 			@unlink($report);
 		}
 		$output = array();
@@ -312,10 +424,7 @@ function undefvar_check(array $files, string $repo_root, string $work, string $c
 		throw new RuntimeException('Psalm did not finish (exit ' . $rc . '): ' . mb_substr(implode(' ', array_slice($said, 0, 4)), 0, 600));
 	}
 
-	return undefvar_findings($issues, function ($path) use ($copies) {
-		$real = realpath($path) ?: $path;
-		return $copies[$real] ?? null;
-	});
+	return undefvar_findings($issues, function ($path) use ($named) { return $named[$path] ?? null; });
 }
 
 /**

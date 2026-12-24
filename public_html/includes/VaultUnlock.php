@@ -54,6 +54,7 @@
  * credential's revocation (lockCredentialWindow()) end it; signing out of one
  * browser does not.
  *
+ * @version 1.37 - $opened (openInDaemon) and $ok (the window lookup) start with a value
  * @version 1.36 - lockAll() spares any number of keys its caller still needs; arm() records the host checks
  * @version 1.35 - open() with an unlocker stops a DNS account recovery waiting on the account
  * @version 1.34 - a plugin's hooks are entries in its manifest (VaultDeclaredHooks), merged with core's by declared order;
@@ -372,6 +373,7 @@ class VaultUnlock {
 			throw new VaultHeldException();
 		}
 		[$idle, $absolute] = self::daemonClocks($user_id, $caps);
+		$opened = null;
 		for ($attempt = 0; ; $attempt++) {
 			try {
 				$opened = DaemonVaultKey::open($rec['socket'], $user_id, $scope, $idle, $absolute, $unlocker, $wrap_under, $reveal);
@@ -1221,6 +1223,7 @@ class VaultUnlock {
 			return null;
 		}
 		$state = self::$memo[$slot] ?? null;
+		$ok = false;
 		if ($state === null || $state['slot_id'] !== $slot_info['id']) {
 			$value = RamStore::get($slot, $ok, RamStore::LIFETIME);
 			$key = null;

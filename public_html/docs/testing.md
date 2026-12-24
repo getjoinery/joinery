@@ -474,12 +474,13 @@ files on its command line. Every session's private copy is checked in that same
 place, one at a time, so a run reads again only the files that differ. Psalm
 checks nothing inside the second class of a name and does not say so, so a class
 exists once in that copy: a checked class whose name another file uses too (each
-theme's `PublicPage`) is renamed there. The suite plants four reads on every run:
-one in a plain file, one in a class of `includes/` that another class file loads
-by path, one in a class whose name `includes/` has too, and one whose answer
-hangs on a class that changes every time, which fails if Psalm goes by what it
-remembered of that class. Past 2 GB
-(`UNDEFVAR_CACHE_LIMIT_BYTES`) what Psalm keeps is cleared.
+theme's `PublicPage`) is renamed there. It is as silent about a trait that no
+checked class uses, so an edited trait gets a class there that uses it. The
+suite plants five reads on every run: one in a plain file, one in a trait, one
+in a class of `includes/` that another class file loads by path, one in a class
+whose name `includes/` has too, and one whose answer hangs on a class that
+changes every time, which fails if Psalm goes by what it remembered of that
+class. Past 2 GB (`UNDEFVAR_CACHE_LIMIT_BYTES`) what Psalm keeps is cleared.
 
 A Psalm run and its workers may hold
 5 GB together (`UNDEFVAR_MEMORY_LIMIT`): one that goes over is killed, and the

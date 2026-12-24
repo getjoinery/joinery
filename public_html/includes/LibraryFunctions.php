@@ -1168,6 +1168,9 @@ class LibraryFunctions {
 
 	static function diff($old, $new){
 		$maxlen=0;
+		$omax=0;
+		$nmax=0;
+		$matrix=array();
 		foreach($old as $oindex => $ovalue){
 			$nkeys = array_keys($new, $ovalue);
 			foreach($nkeys as $nindex){

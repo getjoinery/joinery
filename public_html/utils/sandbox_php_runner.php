@@ -49,6 +49,7 @@
  * a signature is checked over, is SandboxRequest::rawBody(): php://input here
  * is the runner's own pipe.
  *
+ * @version 1.9 - $action starts with a value
  * @version 1.8 - CONTENT_TYPE and CONTENT_LENGTH where native code reads them (reviewer2 N2)
  * @version 1.7 - a webhook's headers in $_SERVER and its body in SandboxRequest::rawBody() (spec
  *                sandboxed_plugin_api_actions phase 2)
@@ -214,6 +215,7 @@ if ($src_real !== false && $entry !== false && (strpos($entry, $src_real . '/') 
 }
 // A page is the plugin's view for it: src/admin/{slug}.php or src/views/{slug}.php.
 $view = false;
+$action = '';
 if ($export === 'on_page') {
 	$slug = (string)($envelope['input']['page'] ?? '');
 	$folder = ($envelope['input']['kind'] ?? '') === 'admin' ? 'admin' : 'views';
