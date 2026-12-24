@@ -13,6 +13,7 @@
  * resumes where it stopped. On the included email nothing is queued or sent
  * (CampaignRules); a test send to yourself still is.
  *
+ * @version 1.5 - a campaign to a list carries the one-click unsubscribe headers (CampaignUnsubscribe)
  * @version 1.4 - nor is an account that is disabled
  * @version 1.3 - an account closed since the campaign was queued is not sent to
  * @version 1.2 - campaign mail is unrecorded: each send has its own erc_email_recipients row
@@ -101,7 +102,7 @@ class CampaignSender {
 
 			$sender = new EmailSender();
 			// One per subscriber, recorded in erc_email_recipients, not the outbox.
-			$ok = (bool)$sender->send(self::build_message($email, $data, $address, $name, $list, $list_name, $footer)
+			$ok = (bool)$sender->send(self::build_message($email, $data, $address, $name, $user, $list, $list_name, $footer)
 				->unrecorded('campaign recipient'));
 			if ($ok) {
 				$recipient->set('erc_sent_time', 'now()');
@@ -152,7 +153,7 @@ class CampaignSender {
 	/** Send the campaign to $to alone, as a test. True when the provider took it. */
 	public static function send_test(Email $email, User $to): bool {
 		list($list, $list_name) = self::list_of($email);
-		$message = self::build_message($email, $to->export_as_array(), $to->get('usr_email'), $to->display_name(), $list, $list_name, self::footer());
+		$message = self::build_message($email, $to->export_as_array(), $to->get('usr_email'), $to->display_name(), $to, $list, $list_name, self::footer());
 		$message->unrecorded('campaign test');
 		$sender = new EmailSender();
 		return (bool)$sender->send($message);
@@ -185,7 +186,7 @@ class CampaignSender {
 	}
 
 	/** @param string|array $footer from footer(), worked out once per send */
-	private static function build_message(Email $email, array $recipient_data, $address, $name, ?MailingList $list, ?string $list_name, $footer): EmailMessage {
+	private static function build_message(Email $email, array $recipient_data, $address, $name, ?User $user, ?MailingList $list, ?string $list_name, $footer): EmailMessage {
 		$message = EmailMessage::fromTemplate($email->get('eml_message_template_html'), array(
 			'subject' => $email->get('eml_subject'),
 			'preview_text' => $email->get('eml_preview_text'),
@@ -201,6 +202,9 @@ class CampaignSender {
 		$settings = Globalvars::get_instance();
 		if ($email->get('eml_from_address') && $email->get('eml_from_address') != $settings->get_setting('defaultemail')) {
 			$message->from($email->get('eml_from_address'), $email->get('eml_from_name'));
+		}
+		if ($user && $list) {
+			CampaignUnsubscribe::add_headers($message, $user, $list);
 		}
 		return $message;
 	}
