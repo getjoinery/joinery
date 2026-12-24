@@ -10,15 +10,19 @@
 //! - `splash`: on an M1 or M2 Mac, the faster program that answers instead of
 //!   Ollama where it can (specs/local_ai_app_splash_runner.md)
 //! - `relay`: doing one job
+//! - `others`: letting programs on other computers use the AI directly
+//!   (specs/local_ai_app_other_computers.md)
 //! - `agent`: the loop that ties them together
 //! - `store`: what is kept between runs (the list of sites, their passwords)
 //! - `host`: what this computer is, and keeping it awake on mains power
 
 pub mod agent;
+pub mod direct;
 pub mod host;
 pub mod model;
 pub mod ollama;
 pub mod ollama_dist;
+pub mod others;
 pub mod relay;
 pub mod site;
 pub mod splash;

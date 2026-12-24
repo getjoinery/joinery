@@ -12,7 +12,10 @@
 ; Uninstalling stops the app (Ollama ends with it: it runs in the app's job
 ; object), leaves every site it is paired with (`--unpair`, which also
 ; deletes the credential from Credential Manager), and deletes the program, every entry,
-; and %LOCALAPPDATA%\Joinery Local AI: Ollama and the model, about 32 GB.
+; and %LOCALAPPDATA%\Joinery Local AI: Ollama and the model, about 32 GB. The
+; one thing outside the user's own is the firewall rule the app makes when other
+; computers are let in (sync/jla/src/others.rs): removing it asks for an
+; administrator, and a silent uninstall that is not one leaves it.
 
 Unicode true
 ManifestDPIAware true
@@ -174,6 +177,17 @@ Section "Uninstall"
   ${If} ${FileExists} "$INSTDIR\${APP_EXE}"
     nsExec::Exec '"$INSTDIR\${APP_EXE}" --unpair'
     Pop $0
+  ${EndIf}
+
+  nsExec::Exec '"$SYSDIR\netsh.exe" advfirewall firewall show rule name="${APP_NAME}"'
+  Pop $0
+  ${If} $0 == "0"
+    ${If} ${Silent}
+      nsExec::Exec '"$SYSDIR\netsh.exe" advfirewall firewall delete rule name="${APP_NAME}"'
+      Pop $0
+    ${Else}
+      ExecShellWait "runas" "$SYSDIR\netsh.exe" 'advfirewall firewall delete rule name="${APP_NAME}"' SW_HIDE
+    ${EndIf}
   ${EndIf}
 
   DeleteRegValue HKCU "${RUN_KEY}" "${RUN_VALUE}"

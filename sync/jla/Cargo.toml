@@ -1,11 +1,11 @@
 [package]
 name = "jla"
-description = "Joinery Local AI: runs a site's AI on a Mac or a Windows PC the admin owns. Pairs with the site, runs its own Ollama, on an M1 or M2 Mac also Splash, downloads the model the site names for this computer, and answers the site's requests (specs/joinery_ai_mac_host_installer.md, specs/joinery_local_ai_windows.md, specs/local_ai_app_splash_runner.md)."
+description = "Joinery Local AI: runs a site's AI on a Mac or a Windows PC the admin owns. Pairs with the site, runs its own Ollama, on an M1 or M2 Mac also Splash, downloads the model the site names for this computer, and answers the site's requests (specs/joinery_ai_mac_host_installer.md, specs/joinery_local_ai_windows.md, specs/local_ai_app_splash_runner.md), and on request programs on other computers use it too (specs/local_ai_app_other_computers.md)."
 edition.workspace = true
 rust-version.workspace = true
 # Its own version, apart from the Drive client's workspace version: what the
 # installer, its file name and the site's list of computers show.
-version = "0.2.5"
+version = "0.2.6"
 license.workspace = true
 publish.workspace = true
 

@@ -6,9 +6,9 @@
 //!
 //! One computer serves several sites with one Ollama and one model of its
 //! own. Each site is checked in with on its own clock (`ai_host_poll`): every
-//! two seconds while it answers, ten seconds after a failure, so a site that
-//! is down costs the others little. A check-in carries a report of what this
-//! computer is and serves.
+//! two seconds while it answers, ten seconds after a failure and up to a minute
+//! while it stays away, so a site that is down costs the others little. A
+//! check-in carries a report of what this computer is and serves.
 //!
 //! **Which model.** Sites may name different profiles. The app follows the
 //! earliest-paired site that gives one (`followed`): its profile and Ollama
@@ -39,6 +39,10 @@
 //! on checking in with the other sites, saying `busy`, so they wait for this
 //! computer instead of calling it gone. The helper reports and nothing else.
 //!
+//! **Other computers.** A request a program on another computer sent (`others`)
+//! arrives as a `Command` and is done on this thread in the same way, every
+//! site hearing `busy`. Afterwards the sites are asked for work first.
+//!
 //! A site that refuses the credential is dropped from the list alone. A
 //! password that cannot be read (a locked keychain) is not that: the site
 //! stays listed and the slot is tried again every minute. One whose read does
@@ -49,11 +53,13 @@ use crate::host;
 use crate::model::{self, Progress};
 use crate::ollama::Ollama;
 use crate::ollama_dist;
+use crate::others::{self, Asked};
 use crate::relay::{self, Outcome};
 use crate::site::{LinkPoll, LinkStart, Site, SiteError};
 use crate::splash::{Runners, Splash};
 use crate::store::{self, Followed, Password, SavedSite, Store};
 use serde_json::{json, Value};
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, TryRecvError};
 use std::sync::{Arc, Mutex};
@@ -113,6 +119,10 @@ pub struct Status {
     /// Which program answers for that model, where there are two.
     pub runner: Option<String>,
     pub extras: Vec<Extra>,
+    /// The models that can be asked now, its own first; empty until that one is ready.
+    pub models: Vec<String>,
+    /// How many tokens one of them takes in at once, when the settings say.
+    pub window: Option<u64>,
 }
 
 pub enum Command {
@@ -127,6 +137,8 @@ pub enum Command {
     DeclineExtra(String),
     /// Remove it, after the person confirmed that.
     RemoveExtra(String),
+    /// Answer what a program on another computer asked.
+    Answer(Asked),
     Quit,
 }
 
@@ -156,6 +168,8 @@ struct Paired {
     client: Site,
     standing: Standing,
     due: Instant,
+    /// Check-ins it did not answer, since the last it did.
+    failed: u32,
     /// The profile and settings of its last answer this run, when it gave one.
     offer: Option<(Value, Vec<(String, String)>)>,
     /// The extra models of that answer.
@@ -193,6 +207,8 @@ pub struct Agent {
     extras: Vec<Value>,
     extras_read: Option<Instant>,
     slot_tried: Instant,
+    /// Its own model, while that can be asked.
+    ready: Option<String>,
     /// Downloading this app's Ollama (Windows).
     dist: Arc<Mutex<Prep>>,
     /// The old copies are removed once the pinned one runs.
@@ -205,6 +221,8 @@ pub struct Agent {
 
 const POLL_EVERY: Duration = Duration::from_secs(2);
 const RETRY_SITE_AFTER: Duration = Duration::from_secs(10);
+/// The longest wait for one that stays away; each failure doubles it.
+const RETRY_SITE_AT_LEAST: Duration = Duration::from_secs(60);
 const RETRY_PREP_AFTER: Duration = Duration::from_secs(60);
 const RETRY_SLOT_AFTER: Duration = Duration::from_secs(60);
 const EXTRAS_EVERY: Duration = Duration::from_secs(30);
@@ -216,9 +234,10 @@ pub const MAX_REPORTED_MODELS: usize = 64;
 /// How long a read of the saved sign-ins may take before the app says that it waits.
 const SAY_WAITING_AFTER: Duration = if cfg!(test) { Duration::from_millis(50) } else { Duration::from_secs(3) };
 
-/// What it waits for, as the menu and app.log say it.
+/// What it waits for, as the menu and app.log say it. The menu shows 90
+/// characters of a line, "Needs attention: " included.
 pub const WAITS_FOR_SIGN_INS: &str = if cfg!(target_os = "macos") {
-    "this Mac asks on its screen whether Joinery Local AI may use its saved sign-ins. Enter the Mac's password there and choose Always Allow"
+    "enter the Mac's password in the box macOS shows and choose Always Allow"
 } else {
     "this computer has not handed over the saved sign-ins yet"
 };
@@ -226,7 +245,7 @@ pub const WAITS_FOR_SIGN_INS: &str = if cfg!(target_os = "macos") {
 /// The status before anything is known.
 pub fn first_status() -> Arc<Mutex<Status>> {
     let state = State::Preparing { percent: 0, detail: "Starting".into() };
-    Arc::new(Mutex::new(Status { state, sites: Vec::new(), model: None, runner: None, extras: Vec::new() }))
+    Arc::new(Mutex::new(Status { state, sites: Vec::new(), model: None, runner: None, extras: Vec::new(), models: Vec::new(), window: None }))
 }
 
 /// Do `read`, which uses the credential store, and say in `status` that the
@@ -269,6 +288,7 @@ impl Agent {
             extras: Vec::new(),
             extras_read: None,
             slot_tried: Instant::now(),
+            ready: None,
             dist: Arc::new(Mutex::new(Prep::Idle)),
             old_ollamas_removed: false,
             gpu: (host::gpu_name(), host::gpu_memory_gb()),
@@ -276,6 +296,9 @@ impl Agent {
             free_for_tests: None,
         };
         agent.load_sites();
+        // Both clocks start once the first read is over: it may have waited for a person.
+        agent.slot_tried = Instant::now();
+        agent.started = Instant::now();
         let state = if agent.sites.is_empty() { State::NotPaired } else { State::Preparing { percent: 0, detail: "Starting".into() } };
         agent.set_state(state);
         agent
@@ -379,16 +402,28 @@ impl Agent {
     /// Run until told to quit.
     pub fn run(mut self, commands: Receiver<Command>) {
         let _awake = host::SleepGuard::hold();
-        loop {
-            match commands.try_recv() {
-                Ok(Command::Quit) | Err(TryRecvError::Disconnected) => break,
-                Ok(c) => self.command(c),
-                Err(TryRecvError::Empty) => {}
+        // What other computers asked, in the order it came: one for each turn
+        // of the loop, so the sites are asked for work between any two, and
+        // none before what the person here wants, which may be to quit.
+        let mut asked: VecDeque<Asked> = VecDeque::new();
+        'run: loop {
+            loop {
+                match commands.try_recv() {
+                    Ok(Command::Quit) | Err(TryRecvError::Disconnected) => break 'run,
+                    Ok(Command::Answer(a)) => asked.push_back(a),
+                    Ok(c) => self.command(c),
+                    Err(TryRecvError::Empty) => break,
+                }
+            }
+            asked.retain(|a| !a.over());
+            if let Some(a) = asked.pop_front() {
+                self.command(Command::Answer(a));
             }
             let wait = self.step();
             // Wake early for a command.
-            match commands.recv_timeout(wait) {
+            match commands.recv_timeout(if asked.is_empty() { wait } else { Duration::ZERO }) {
                 Ok(Command::Quit) | Err(RecvTimeoutError::Disconnected) => break,
+                Ok(Command::Answer(a)) => asked.push_back(a),
                 Ok(c) => self.command(c),
                 Err(RecvTimeoutError::Timeout) => {}
             }
@@ -400,6 +435,10 @@ impl Agent {
     }
 
     fn command(&mut self, c: Command) {
+        // Nobody at this computer sent it, so what the menu says stays.
+        if let Command::Answer(asked) = c {
+            return self.answer(asked);
+        }
         self.notice = None;
         match c {
             Command::Pair(base) => self.begin_pairing(&base),
@@ -408,7 +447,7 @@ impl Agent {
             Command::InstallExtra(model) => self.install_extra(&model),
             Command::DeclineExtra(model) => self.decline_extra(&model),
             Command::RemoveExtra(model) => self.remove_extra(&model),
-            Command::Quit => {}
+            Command::Answer(_) | Command::Quit => {}
         }
     }
 
@@ -416,11 +455,13 @@ impl Agent {
     pub fn step(&mut self) -> Duration {
         self.step_pairing();
         if self.sites.iter().any(|p| p.standing == Standing::Unreadable) && self.slot_tried.elapsed() >= RETRY_SLOT_AFTER {
-            self.slot_tried = Instant::now();
             while_it_waits(&self.status, || self.store.reopen_slot());
             self.load_sites();
+            // After the read, which may have waited for a person: a minute from the answer.
+            self.slot_tried = Instant::now();
         }
         if self.sites.is_empty() {
+            self.set_models(None, &[]);
             self.set_state(State::NotPaired);
             return Duration::from_secs(1);
         }
@@ -429,6 +470,7 @@ impl Agent {
         let prep = self.prep.lock().unwrap().clone();
         let (state, ready_model) = self.prepare(&prep);
         let report = self.report(&prep, ready_model.as_deref(), false);
+        self.set_models(ready_model.as_deref(), report["models"].as_array().map_or(&[], Vec::as_slice));
         self.tend_splash(ready_model.as_deref());
         let extras = self.step_extras(ready_model.as_deref());
         self.status.lock().unwrap().extras = extras;
@@ -444,7 +486,9 @@ impl Agent {
             if !self.sites[i].client.has_secret() || Instant::now() < self.sites[i].due {
                 continue;
             }
-            let want_job = ready_model.is_some();
+            // One that did not answer is only asked whether it is back: the
+            // short way, because all else waits for it.
+            let want_job = ready_model.is_some() && !matches!(self.sites[i].standing, Standing::Unreachable(_));
             let body = json!({"report": report, "want_job": want_job});
             // Only an ask for work may be handed a job, and it waits for its answer.
             let answer = if want_job { self.sites[i].client.action("ai_host_poll", &body) } else { self.sites[i].client.quick_action("ai_host_poll", &body) };
@@ -456,15 +500,9 @@ impl Agent {
             self.set_state(State::Working);
             let id = self.sites[i].saved.id.clone();
             let outcome = self.work(i, &job, &prep, ready_model.as_deref());
+            self.all_due();
             // By id: what the other sites answered meanwhile may have dropped
             // one, and the sites after it moved up.
-            // Everyone is due at once, so the turn order decides who is asked
-            // next and not whose clock happens to have run out: without this
-            // the site just served is the only one due and takes every turn.
-            let at = Instant::now();
-            for p in self.sites.iter_mut().filter(|p| !matches!(p.standing, Standing::Unreachable(_))) {
-                p.due = at;
-            }
             if let Some(now) = self.sites.iter().position(|p| p.saved.id == id) {
                 self.last_served = now;
                 if outcome == Outcome::Unpaired {
@@ -486,6 +524,38 @@ impl Agent {
             .clamp(Duration::from_millis(50), POLL_EVERY)
     }
 
+    /// Everyone is due at once, so the turn order decides who is asked next
+    /// and not whose clock happens to have run out: without this the site just
+    /// served is the only one due and takes every turn.
+    fn all_due(&mut self) {
+        let at = Instant::now();
+        for p in self.sites.iter_mut().filter(|p| !matches!(p.standing, Standing::Unreachable(_))) {
+            p.due = at;
+        }
+    }
+
+    /// What can be asked now: the models of the last report, once its own is ready.
+    fn set_models(&mut self, own: Option<&str>, models: &[Value]) {
+        self.ready = own.map(str::to_string);
+        let names = models.iter().filter_map(|m| m["id"].as_str().map(str::to_string)).collect();
+        let mut s = self.status.lock().unwrap();
+        s.models = if own.is_some() { names } else { Vec::new() };
+        s.window = context_setting(&self.env);
+    }
+
+    /// Answer what a program on another computer asked, as `work` does a job.
+    fn answer(&mut self, asked: Asked) {
+        let Some(own) = self.ready.clone() else {
+            return asked.refuse(503, "The AI on this computer is not ready. The menu of Joinery Local AI says why.");
+        };
+        self.set_state(State::Working);
+        let prep = self.prep.lock().unwrap().clone();
+        let runners = self.runners();
+        self.while_busy(None, &prep, Some(&own), |_| others::answer(&runners, asked));
+        self.all_due();
+        self.set_state(State::Ready);
+    }
+
     /// Take in one check-in's answer.
     fn hear(&mut self, i: usize, answer: Result<Value, SiteError>) -> Heard {
         let data = match answer {
@@ -498,12 +568,14 @@ impl Agent {
             Err(e) => {
                 let p = &mut self.sites[i];
                 p.standing = Standing::Unreachable(e.to_string());
-                p.due = Instant::now() + RETRY_SITE_AFTER;
+                p.due = Instant::now() + (RETRY_SITE_AFTER * (1 << p.failed.min(3))).min(RETRY_SITE_AT_LEAST);
+                p.failed += 1;
                 return Heard::Nothing;
             }
         };
         let p = &mut self.sites[i];
         p.due = Instant::now() + POLL_EVERY;
+        p.failed = 0;
         p.answered = true;
         if let Some(name) = data["name"].as_str() {
             if p.saved.name.as_deref() != Some(name) {
@@ -596,10 +668,21 @@ impl Agent {
         (shown, None)
     }
 
-    /// Do one job for site `i`. Meanwhile the other sites hear that this
-    /// computer is there and busy; what they answer is taken in afterwards,
-    /// except profiles and settings, which wait for `follow` between jobs.
+    fn runners(&self) -> Runners {
+        Runners { ollama: self.ollama.clone(), splash: self.splash.clone() }
+    }
+
+    /// Do one job for site `i`.
     fn work(&mut self, i: usize, job: &Value, prep: &Prep, ready_model: Option<&str>) -> Outcome {
+        let runners = self.runners();
+        self.while_busy(Some(i), prep, ready_model, |sites| relay::run_job(&sites[i].client, &runners, job))
+    }
+
+    /// Do `doing`, for site `i` or for another computer. Meanwhile the other
+    /// sites hear that this computer is there and busy; what they answer is
+    /// taken in afterwards, except profiles and settings, which wait for
+    /// `follow` between jobs.
+    fn while_busy<T>(&mut self, i: Option<usize>, prep: &Prep, ready_model: Option<&str>, doing: impl FnOnce(&[Paired]) -> T) -> T {
         let busy = json!({"report": self.report(prep, ready_model, true), "want_job": false});
         let stop = AtomicBool::new(false);
         let heard: Mutex<Vec<(usize, Result<Value, SiteError>)>> = Mutex::new(Vec::new());
@@ -607,11 +690,10 @@ impl Agent {
             .sites
             .iter()
             .enumerate()
-            .filter(|(k, p)| *k != i && p.client.has_secret())
+            .filter(|(k, p)| Some(*k) != i && p.client.has_secret())
             .map(|(k, p)| (k, &p.client, p.due))
             .collect();
-        let runners = Runners { ollama: self.ollama.clone(), splash: self.splash.clone() };
-        let site = &self.sites[i].client;
+        let sites = &self.sites;
         let outcome = std::thread::scope(|scope| {
             scope.spawn(|| {
                 let mut due: Vec<Instant> = others.iter().map(|o| o.2).collect();
@@ -632,7 +714,7 @@ impl Agent {
                     std::thread::sleep(Duration::from_millis(200));
                 }
             });
-            let outcome = relay::run_job(site, &runners, job);
+            let outcome = doing(sites);
             stop.store(true, Ordering::Relaxed);
             outcome
         });
@@ -640,7 +722,7 @@ impl Agent {
         let mut heard = heard.into_inner().unwrap();
         heard.sort_by(|a, b| b.0.cmp(&a.0));
         for (k, answer) in heard {
-            if k != i {
+            if Some(k) != i {
                 let _ = self.hear(k, answer.map(without_job));
             }
         }
@@ -1050,6 +1132,7 @@ fn new_paired(saved: &SavedSite) -> Paired {
         client: Site::new(&saved.base, None),
         standing: Standing::Starting,
         due: Instant::now(),
+        failed: 0,
         offer: None,
         optional: Vec::new(),
         answered: false,
@@ -1413,6 +1496,120 @@ mod tests {
         assert!(polls(&b).iter().all(|p| p["report"]["busy"] == false), "the site being worked for hears it through the job");
     }
 
+    /// The whole loop: every request of another computer has a site's job
+    /// before and after it, and quitting starts nothing.
+    #[test]
+    fn many_requests_from_another_computer_wait_their_turn_each_and_quitting_does_not_wait_for_them() {
+        use std::io::Write;
+        let ollama = pretend_ollama(Duration::from_millis(150));
+        let a = pretend_site(Some(OWN), (1..=40).collect());
+        let (agent, _) = agent_for("queue", &[&a], &ollama);
+        let status = agent.status.clone();
+        let dir = temp_dir("others-queue");
+        let (tx, rx) = std::sync::mpsc::channel();
+        let port = others::tests::free_port();
+        let others = others::Others::new(&dir, port, status.clone(), tx.clone());
+        others.switch_on().unwrap();
+        let key = others::saved_key(&dir).unwrap();
+        let until = |what: &str, done: &dyn Fn() -> bool| {
+            let start = Instant::now();
+            while !done() {
+                assert!(start.elapsed() < Duration::from_secs(20), "{what}");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        let ask = |n: usize| -> Vec<TcpStream> {
+            until("it does not listen", &|| TcpStream::connect(("127.0.0.1", port)).is_ok());
+            (0..n)
+                .map(|_| {
+                    let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+                    let body = json!({"model": OWN, "messages": [], "from": "other"}).to_string();
+                    write!(stream, "POST /v1/chat/completions HTTP/1.1\r\nAuthorization: Bearer {key}\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+                    stream
+                })
+                .collect()
+        };
+        let order = || -> String {
+            let seen = ollama.seen.lock().unwrap();
+            seen.iter().filter(|(p, _)| p == "/v1/chat/completions").map(|(_, b)| if b["from"] == "other" { 'o' } else { 'S' }).collect()
+        };
+        let running = std::thread::spawn(move || agent.run(rx));
+        until("no job was done", &|| order().starts_with('S'));
+        let _streams = ask(6);
+        until("they were not answered", &|| order().matches('o').count() == 6);
+        let said = order();
+        assert!(!said.contains("oo"), "{said}");
+
+        let _streams = ask(10);
+        std::thread::sleep(Duration::from_millis(100));
+        others.close();
+        let before = order().len();
+        let started = Instant::now();
+        tx.send(Command::Quit).unwrap();
+        running.join().unwrap();
+        assert!(started.elapsed() < Duration::from_secs(3), "{:?}", started.elapsed());
+        assert!(order().len() <= before + 1, "what was under way may end, nothing else is begun");
+    }
+
+    #[test]
+    fn another_computer_and_the_sites_take_turns() {
+        use std::io::{Read, Write};
+        let ollama = pretend_ollama(Duration::from_millis(1200));
+        let a = pretend_site(Some(OWN), vec![1]);
+        let (mut agent, _) = agent_for("others", &[&a], &ollama);
+        let dir = temp_dir("others-agent");
+        let (tx, rx) = std::sync::mpsc::channel();
+        let port = others::tests::free_port();
+        let others = others::Others::new(&dir, port, agent.status.clone(), tx);
+        others.switch_on().unwrap();
+        let key = others::saved_key(&dir).unwrap();
+        let ask = || {
+            let start = Instant::now();
+            let mut stream = loop {
+                match TcpStream::connect(("127.0.0.1", port)) {
+                    Ok(s) => break s,
+                    Err(e) => assert!(start.elapsed() < Duration::from_secs(10), "{e}"),
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            };
+            let body = json!({"model": OWN, "messages": []}).to_string();
+            write!(stream, "POST /v1/chat/completions HTTP/1.1\r\nAuthorization: Bearer {key}\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+            stream
+        };
+        let read = |mut s: TcpStream| {
+            let mut out = String::new();
+            let _ = s.read_to_string(&mut out);
+            out
+        };
+        assert!(read(ask()).starts_with("HTTP/1.1 503 "), "before the first step no model is ready");
+
+        agent.status.lock().unwrap().models = vec![OWN.into()];
+        let early = ask();
+        agent.command(rx.recv_timeout(Duration::from_secs(10)).unwrap());
+        assert!(read(early).starts_with("HTTP/1.1 503 "), "nor for one that was let in as it went away");
+
+        // The first step hears which model the site wants, the second does its job.
+        steps(&mut agent, 2);
+        assert_eq!(calls(&ollama, "/v1/chat/completions"), 1);
+        assert_eq!(agent.status.lock().unwrap().models, vec![OWN.to_string(), "trial".into()]);
+        let stream = ask();
+        let before = polls(&a).len();
+        agent.notice = Some("said to the person here".into());
+        agent.command(rx.recv_timeout(Duration::from_secs(10)).unwrap());
+        let said = read(stream);
+        assert!(said.starts_with("HTTP/1.1 200 ") && said.contains("hi") && said.ends_with("0\r\n\r\n"), "{said:?}");
+        assert!(agent.notice.is_some());
+        let heard = polls(&a)[before..].to_vec();
+        assert!(!heard.is_empty() && heard.iter().all(|b| b["report"]["busy"] == true && b["want_job"] == false), "{heard:?}");
+        assert!(agent.sites[0].due <= Instant::now(), "the site is asked for work before the next one");
+
+        // Without a site there is no model.
+        agent.leave_all();
+        agent.step();
+        assert!(agent.status.lock().unwrap().models.is_empty() && agent.ready.is_none());
+        others.close();
+    }
+
     #[test]
     fn a_site_that_removes_the_computer_is_dropped_alone() {
         let ollama = pretend_ollama(Duration::ZERO);
@@ -1426,6 +1623,35 @@ mod tests {
         assert_eq!(agent.store.password(&ids[0]), Password::Missing, "and its password from the slot");
         assert_eq!(agent.store.password(&ids[1]), Password::Known("secret".into()));
         assert_eq!(calls(&b, "/ai_host_finish"), 1, "the other is served");
+    }
+
+    #[test]
+    fn a_site_that_stays_away_is_asked_less_often_and_only_whether_it_is_back() {
+        let ollama = pretend_ollama(Duration::ZERO);
+        let back = Arc::new(AtomicBool::new(true));
+        let up = back.clone();
+        let a = stand(move |path, body| match path.ends_with("/ai_host_poll") {
+            true if !up.load(Ordering::SeqCst) => (500, "{}".into()),
+            true => (200, json!({"data": {"profile": {"key": "k", "model": OWN}, "job": if body["want_job"] == true { json!({"id": 1, "request": {"model": OWN, "messages": []}}) } else { Value::Null }}}).to_string()),
+            false => (200, r#"{"data":{"status":"running"}}"#.into()),
+        });
+        let (mut agent, _) = agent_for("away", &[&a], &ollama);
+        agent.step();
+        back.store(false, Ordering::SeqCst);
+        let mut waits = Vec::new();
+        for _ in 0..5 {
+            agent.sites[0].due = Instant::now();
+            agent.step();
+            waits.push(agent.sites[0].due.saturating_duration_since(Instant::now()).as_secs() + 1);
+        }
+        assert_eq!(waits, vec![10, 20, 40, 60, 60]);
+        back.store(true, Ordering::SeqCst);
+        agent.sites[0].due = Instant::now();
+        steps(&mut agent, 2);
+        let asked: Vec<bool> = polls(&a).iter().map(|b| b["want_job"] == true).collect();
+        assert_eq!(asked, vec![false, true, false, false, false, false, false, true], "work is asked for once it answered again");
+        assert_eq!(calls(&a, "/ai_host_finish"), 1);
+        assert_eq!(agent.sites[0].failed, 0);
     }
 
     #[test]
@@ -1648,6 +1874,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         assert_eq!(status.lock().unwrap().state, State::Problem(WAITS_FOR_SIGN_INS.into()), "said while the question is open");
+        assert!("Needs attention: ".len() + WAITS_FOR_SIGN_INS.chars().count() <= 90, "the menu cuts off the rest");
         drop(allow);
         let agent = starting.join().unwrap();
         assert!(matches!(status.lock().unwrap().state, State::Preparing { .. }), "and no longer once it is answered");

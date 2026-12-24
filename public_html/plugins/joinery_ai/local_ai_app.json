@@ -1,12 +1,12 @@
 {
-  "version": "0.2.5",
-  "file": "JoineryLocalAI-0.2.5-macos-arm64.pkg",
-  "size": 332948658,
-  "sha256": "55a093828179b17010a839116b2f9f5a9b22446a1fc33f556305273688f97b2e",
+  "version": "0.2.6",
+  "file": "JoineryLocalAI-0.2.6-macos-arm64.pkg",
+  "size": 333021133,
+  "sha256": "9ee570f7ce9e00b10d87cbd2a32976f00e5466700cd6f0c061100b0f7b2e2b65",
   "ollama_version": "0.40.21",
   "splash_version": "1.9.1-m1",
   "min_macos": "13.0",
   "min_memory_gb": 16,
   "signed": false,
-  "from": "https://dev.getjoinery.com/static_files/local_ai/JoineryLocalAI-0.2.5-macos-arm64.pkg"
+  "from": "https://dev.getjoinery.com/static_files/local_ai/JoineryLocalAI-0.2.6-macos-arm64.pkg"
 }

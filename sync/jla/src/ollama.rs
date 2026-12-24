@@ -15,12 +15,14 @@
 //! graphics card's memory) when the app stops it or the app itself ends, even
 //! by a crash.
 
+use crate::direct::{self, Reply};
+use crate::splash::Turn;
 use serde_json::{json, Value};
 use std::ffi::OsString;
 use std::io::Read;
 use std::path::PathBuf;
 use std::process::{Child, Stdio};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 pub const PORT: u16 = 11439;
@@ -124,7 +126,9 @@ const MAC_PASS: [&str; 5] = ["HOME", "PATH", "TMPDIR", "USER", "LANG"];
 /// Ollama's environment, less the address and models folder (always the
 /// app's, set after). `keep_all` (Windows) keeps every inherited name except
 /// `OLLAMA_` ones; otherwise only `MAC_PASS`. Then the profile's `OLLAMA_`
-/// settings, never its address, folder or allowed origins.
+/// settings, never its address, folder or allowed origins, and last the switch
+/// that keeps it from Ollama's own cloud: it would send a request for a cloud
+/// model, or a search, to ollama.com.
 pub fn child_env(inherited: Vec<(OsString, OsString)>, profile: &[(String, String)], keep_all: bool) -> Vec<(OsString, OsString)> {
     let mut out: Vec<(OsString, OsString)> = inherited
         .into_iter()
@@ -138,10 +142,11 @@ pub fn child_env(inherited: Vec<(OsString, OsString)>, profile: &[(String, Strin
         })
         .collect();
     for (k, v) in profile {
-        if k.starts_with("OLLAMA_") && k != "OLLAMA_HOST" && k != "OLLAMA_MODELS" && k != "OLLAMA_ORIGINS" {
+        if k.starts_with("OLLAMA_") && !["OLLAMA_HOST", "OLLAMA_MODELS", "OLLAMA_ORIGINS", "OLLAMA_NO_CLOUD"].contains(&k.as_str()) {
             out.push((k.into(), v.into()));
         }
     }
+    out.push(("OLLAMA_NO_CLOUD".into(), "1".into()));
     out
 }
 
@@ -530,17 +535,38 @@ impl ChatClient {
             .agent
             .post(&format!("{}/v1/chat/completions", self.base))
             .send_json(request.clone());
-        match r {
-            Ok(resp) => Ok(Box::new(resp.into_reader())),
-            Err(ureq::Error::Status(code, resp)) => {
-                let body = resp.into_string().unwrap_or_default();
-                let v: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
-                let msg = v["error"]["message"].as_str().or(v["error"].as_str()).map(str::to_string).unwrap_or(body);
-                Err(OllamaError(format!("the model refused the request ({code}): {}", truncate(&msg, 300))))
-            }
-            Err(e) => Err(OllamaError(format!("{} could not be reached: {e}", self.name))),
+        r.map(|resp| Box::new(resp.into_reader()) as Box<dyn Read + Send>).map_err(|e| self.failed(e))
+    }
+
+    /// Send what another computer asked as it wrote it, and return the answer
+    /// whatever it is: a refusal is one too, and says what is wrong with the
+    /// request. Only a failure of the program itself is an error.
+    pub fn pass(&self, path: &str, body: &str, turn: &Arc<Turn>) -> OllamaResult<Reply> {
+        let reply = direct::post(&self.base, path, body, turn).map_err(|e| self.not_reached(&e))?;
+        if reply.status < 500 {
+            return Ok(reply);
+        }
+        let mut said = Vec::new();
+        let _ = reply.body.take(64 * 1024).read_to_end(&mut said);
+        Err(refused(reply.status, String::from_utf8_lossy(&said).into_owned()))
+    }
+
+    fn failed(&self, e: ureq::Error) -> OllamaError {
+        match e {
+            ureq::Error::Status(code, resp) => refused(code, resp.into_string().unwrap_or_default()),
+            e => self.not_reached(&e),
         }
     }
+
+    fn not_reached(&self, e: &dyn std::fmt::Display) -> OllamaError {
+        OllamaError(format!("{} could not be reached: {e}", self.name))
+    }
+}
+
+fn refused(code: u16, body: String) -> OllamaError {
+    let v: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
+    let msg = v["error"]["message"].as_str().or(v["error"].as_str()).map(str::to_string).unwrap_or(body);
+    OllamaError(format!("the model refused the request ({code}): {}", truncate(&msg, 300)))
 }
 
 /// A command's output by line; empty when it could not run or said nothing.
@@ -825,9 +851,9 @@ mod tests {
     #[test]
     fn on_windows_ollama_keeps_the_environment_less_the_persons_ollama_settings() {
         let inherited = pairs(&[("SystemRoot", "C:\\Windows"), ("PATH", "C:\\x"), ("CUDA_PATH", "C:\\cuda"), ("OLLAMA_KEEP_ALIVE", "-1"), ("ollama_host", "0.0.0.0")]);
-        let profile = vec![("OLLAMA_KEEP_ALIVE".to_string(), "1h".to_string()), ("OLLAMA_HOST".to_string(), "0.0.0.0:1".to_string()), ("NOT_OLLAMA".to_string(), "x".to_string())];
+        let profile = vec![("OLLAMA_KEEP_ALIVE".to_string(), "1h".to_string()), ("OLLAMA_HOST".to_string(), "0.0.0.0:1".to_string()), ("NOT_OLLAMA".to_string(), "x".to_string()), ("OLLAMA_NO_CLOUD".to_string(), "0".to_string())];
         let out = names(&child_env(inherited, &profile, true));
-        assert_eq!(out, ["SystemRoot=C:\\Windows", "PATH=C:\\x", "CUDA_PATH=C:\\cuda", "OLLAMA_KEEP_ALIVE=1h"]);
+        assert_eq!(out, ["SystemRoot=C:\\Windows", "PATH=C:\\x", "CUDA_PATH=C:\\cuda", "OLLAMA_KEEP_ALIVE=1h", "OLLAMA_NO_CLOUD=1"]);
     }
 
     #[test]
@@ -835,6 +861,6 @@ mod tests {
         let inherited = pairs(&[("HOME", "/Users/a"), ("PATH", "/usr/bin"), ("SECRET", "x"), ("OLLAMA_DEBUG", "1")]);
         let profile = vec![("OLLAMA_FLASH_ATTENTION".to_string(), "1".to_string()), ("OLLAMA_MODELS".to_string(), "/tmp".to_string())];
         let out = names(&child_env(inherited, &profile, false));
-        assert_eq!(out, ["HOME=/Users/a", "PATH=/usr/bin", "OLLAMA_FLASH_ATTENTION=1"]);
+        assert_eq!(out, ["HOME=/Users/a", "PATH=/usr/bin", "OLLAMA_FLASH_ATTENTION=1", "OLLAMA_NO_CLOUD=1"]);
     }
 }

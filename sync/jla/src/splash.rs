@@ -27,9 +27,11 @@
 //! folder `splash/home` in the app's own folder for its home, so it never meets
 //! a Splash the person installed.
 
+use crate::direct::Reply;
 use crate::host;
 use crate::model::{download_pinned, ensure_disk, Progress};
 use crate::ollama::{truncate, ChatClient, ModelParts, Ollama, OllamaError, OllamaResult};
+use crate::others::with_settings;
 use serde_json::{json, Value};
 use std::fs;
 use std::io::Read;
@@ -203,10 +205,28 @@ impl Runners {
     /// Send a chat request as the site wrote it and return the streamed answer.
     /// May take minutes: Splash may have to start first.
     pub fn chat_stream(&self, request: &Value, turn: &Turn) -> OllamaResult<Box<dyn Read + Send>> {
-        if let Some(answer) = self.splash.as_ref().and_then(|s| s.chat_stream(&self.ollama, request, turn)) {
+        let model = request["model"].as_str().unwrap_or_default();
+        let send = |c: ChatClient, parts: &ModelParts| c.chat_stream(&with_sampling(request, parts));
+        if let Some(answer) = self.splash.as_ref().and_then(|s| s.ask(&self.ollama, model, turn, send)) {
             return answer;
         }
         self.ask_ollama(request, turn)
+    }
+
+    /// The same for a request another computer sent, in any of the ways
+    /// `others` takes, as it was written.
+    pub fn pass(&self, path: &str, model: &str, body: &str, turn: &Arc<Turn>) -> OllamaResult<Reply> {
+        let send = |c: ChatClient, parts: &ModelParts| {
+            let settings: Vec<(String, Value)> = parts.sampling.iter().map(|(name, value)| (name.clone(), as_splash_reads(*value))).collect();
+            c.pass(path, &with_settings(body, &settings), turn)
+        };
+        if let Some(answer) = self.splash.as_ref().and_then(|s| s.ask(&self.ollama, model, turn, send)) {
+            return answer;
+        }
+        if turn.over.load(Ordering::Relaxed) {
+            return Err(OllamaError(NOBODY_WAITS.into()));
+        }
+        self.ollama.chat_client().pass(path, body, turn)
     }
 
     /// Send it to Ollama, unless the job ended meanwhile: stopping Splash can
@@ -404,16 +424,16 @@ impl Splash {
         self.health.lock().unwrap().rest_until.is_some_and(|t| Instant::now() < t)
     }
 
-    /// Answer a request, or None when Ollama is to. Splash is stopped before
-    /// None is returned, so its memory is free for Ollama.
-    fn chat_stream(&self, ollama: &Ollama, request: &Value, turn: &Turn) -> Option<OllamaResult<Box<dyn Read + Send>>> {
+    /// Have it running with `model` and `send` it a request, or None when
+    /// Ollama is to answer. Splash is stopped before None is returned, so its
+    /// memory is free for Ollama.
+    fn ask<T>(&self, ollama: &Ollama, model: &str, turn: &Turn, send: impl FnOnce(ChatClient, &ModelParts) -> OllamaResult<T>) -> Option<OllamaResult<T>> {
         if !self.able {
             return None;
         }
         if self.ended_by_itself() {
             self.went_wrong("it stopped by itself");
         }
-        let model = request["model"].as_str().unwrap_or_default();
         let plan = if self.resting() { None } else { self.plan_for(ollama, model).filter(|(p, _)| self.helper_ready(p)) };
         let Some((plan, parts)) = plan else {
             self.stop();
@@ -424,10 +444,10 @@ impl Splash {
                 return Err(OllamaError(NOBODY_WAITS.into()));
             }
             turn.with_splash.store(true, Ordering::Relaxed);
-            self.chat_client().chat_stream(&with_sampling(request, &parts))
+            send(self.chat_client(), &parts)
         });
         match answer {
-            Ok(reader) => Some(Ok(reader)),
+            Ok(answer) => Some(Ok(answer)),
             Err(e) if turn.over.load(Ordering::Relaxed) || self.quitting.load(Ordering::Relaxed) => Some(Err(e)),
             Err(e) => {
                 turn.with_splash.store(false, Ordering::Relaxed);
@@ -696,6 +716,15 @@ fn symlink(_: &Path, _: &Path) -> std::io::Result<()> {
     Err(std::io::Error::other("Splash runs on a Mac only"))
 }
 
+/// Splash refuses a top_k that is not written as a whole number.
+fn as_splash_reads(value: f64) -> Value {
+    if value.fract() == 0.0 {
+        json!(value as i64)
+    } else {
+        json!(value)
+    }
+}
+
 /// The request, with the model's own sampling settings where it names none:
 /// what Ollama does with them by itself.
 fn with_sampling(request: &Value, parts: &ModelParts) -> Value {
@@ -703,9 +732,7 @@ fn with_sampling(request: &Value, parts: &ModelParts) -> Value {
     if let Some(fields) = request.as_object_mut() {
         for (name, value) in &parts.sampling {
             if fields.get(name).is_none_or(Value::is_null) {
-                // Splash refuses a top_k that is not written as a whole number.
-                let value = if value.fract() == 0.0 { json!(*value as i64) } else { json!(value) };
-                fields.insert(name.clone(), value);
+                fields.insert(name.clone(), as_splash_reads(*value));
             }
         }
     }

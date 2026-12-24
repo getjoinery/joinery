@@ -1590,7 +1590,7 @@ dependencies = [
 
 [[package]]
 name = "jla"
-version = "0.2.5"
+version = "0.2.6"
 dependencies = [
  "jd-platform",
  "objc2 0.6.4",

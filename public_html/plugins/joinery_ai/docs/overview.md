@@ -1111,6 +1111,29 @@ be told not to think.
 the installer's SHA-256 from its pin file and the command that gives the
 downloaded file's own, to compare.
 
+**Other computers.** Programs on other computers, such as Codex, can use the
+computer's AI directly, without a site (`sync/jla/src/others.rs`). It is off until
+somebody picks *Let other computers use this AI* in the app's menu, or runs the app
+once with `--others on`. The menu then copies a finished settings file for Codex, or
+the address and key. The app listens on port 11441 at every address, IPv4 and IPv6;
+Ollama and Splash stay on loopback. It takes connections only from private networks and
+Tailscale, only with the key (`Authorization: Bearer` or `x-api-key`), and only for
+`GET /v1/models` and POST to `/v1/chat/completions`, `/v1/responses` and
+`/v1/messages`. It does not encrypt: Tailscale does, a home network relies on its
+Wi-Fi. Ollama's own cloud is switched off (`OLLAMA_NO_CLOUD`), so no request leaves the
+computer for ollama.com, a site's neither. The key is the file `other_computers.key` in
+the app's folder; switching off deletes it, and switching on again makes a new one.
+
+A request takes its turn like a site's job. The sites hear `busy` while it is answered
+and are asked for work before the next one, so neither side holds the other out for more
+than one request. The settings name the model, so they are copied again after a site
+changes the computer's model; a request for a model it does not have is refused with
+the names it has. An answer may take an hour, and ten minutes without a word from the
+model; one asked for in one piece has ten minutes, so long ones are asked for as a
+stream. On Windows the app opens the firewall for itself when it is switched
+on, which takes an administrator; refused, it stays off. A Mac whose own firewall is on
+asks whether the app may accept connections.
+
 **Splash, on M1 and M2 Macs.** The Mac app carries a second program that runs a
 model, Splash, beside Ollama. On a Mac with an M1 or M2 chip of any kind and macOS
 26.4 or later it answers for the models it was measured with, Qwen4 35B and Muse

@@ -10,9 +10,13 @@
 //!   joinery-local-ai --unpair SITE     leave SITE and exit
 //!   joinery-local-ai --unpair          leave every site and exit
 //!
-//! `--pair` and `--unpair` are for when the app is not running; while it is,
-//! its menu does both.
+//!   joinery-local-ai --others on       let other computers use this AI, print
+//!                                      the address and key they need, and exit
+//!   joinery-local-ai --others off      let them in no more and exit
 //!   joinery-local-ai --version         print the version and exit
+//!
+//! `--pair`, `--unpair` and `--others` are for when the app is not running;
+//! while it is, its menu does them.
 //!
 //! `JLA_OLLAMA_URL` points it at an Ollama something else runs (development);
 //! otherwise it runs its own: the one inside the app bundle on a Mac, the
@@ -28,6 +32,7 @@ use jla::agent::{Agent, Command, State, Status};
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 use jla::agent::{Extra, ExtraState};
 use jla::ollama::Ollama;
+use jla::others::{self, Others};
 use jla::splash::Splash;
 use jla::store::Store;
 use std::sync::mpsc;
@@ -48,8 +53,8 @@ fn main() {
         jd_platform::instance::Taken::Held(g) => Some(g),
         jd_platform::instance::Taken::Unguarded(_) => None,
         jd_platform::instance::Taken::AlreadyRunning { .. } => {
-            if args.iter().any(|a| a == "--pair" || a == "--unpair") {
-                eprintln!("Joinery Local AI is running: use its menu to add or leave a site.");
+            if args.iter().any(|a| a == "--pair" || a == "--unpair" || a == "--others") {
+                eprintln!("Joinery Local AI is running: use its menu for this.");
                 std::process::exit(1);
             }
             eprintln!("Joinery Local AI is already running.");
@@ -82,6 +87,24 @@ fn main() {
                     std::process::exit(1);
                 }
             },
+        }
+        return;
+    }
+
+    if let Some(i) = args.iter().position(|a| a == "--others") {
+        let done = match args.get(i + 1).map(String::as_str) {
+            Some("on") => others::open_firewall()
+                .and_then(|()| others::saved_key(&dir).map_or_else(|| others::save_new_key(&dir), Ok))
+                .map(|key| others::told_now(&key)),
+            Some("off") => others::delete_key(&dir).map(|()| "Other computers are not let in.\n".into()),
+            _ => Err("--others needs on or off.".into()),
+        };
+        match done {
+            Ok(said) => print!("{said}"),
+            Err(e) => {
+                eprintln!("{e}");
+                std::process::exit(1);
+            }
         }
         return;
     }
@@ -120,6 +143,8 @@ fn main() {
             }
         }
     }
+    let others = Arc::new(Others::new(&dir, others::PORT, status.clone(), tx.clone()));
+
     // The saved sign-ins are read on the worker's thread: macOS may ask the
     // person first, and the menu and app.log have to say so meanwhile.
     let worker = {
@@ -133,21 +158,21 @@ fn main() {
     // Every change of state goes to app.log in the app's folder, for anyone
     // helping with a problem (and the code to approve, when pairing).
     {
-        let status = status.clone();
+        let (status, others) = (status.clone(), others.clone());
         let log = dir.join("app.log");
         if std::fs::metadata(&log).map(|m| m.len() > 1_000_000).unwrap_or(false) {
             let _ = std::fs::rename(&log, dir.join("app.log.1"));
         }
         std::thread::spawn(move || {
             use std::io::Write;
-            let mut last = String::new();
+            let mut last = [String::new(), String::new()];
             loop {
-                let line = describe(&status.lock().unwrap());
-                if line != last {
+                let lines = [describe(&status.lock().unwrap()), others.line().unwrap_or_default()];
+                for (line, last) in lines.into_iter().zip(&mut last).filter(|(line, last)| line != *last) {
                     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&log) {
-                        let _ = writeln!(f, "{} {}", unix_now(), line);
+                        let _ = writeln!(f, "{} {}", unix_now(), if line.is_empty() { "Other computers are not let in" } else { &line });
                     }
-                    last = line;
+                    *last = line;
                 }
                 std::thread::sleep(Duration::from_millis(500));
             }
@@ -157,9 +182,10 @@ fn main() {
     let has_tray = cfg!(any(target_os = "macos", target_os = "windows"));
     if args.iter().any(|a| a == "--headless") || !has_tray {
         run_headless(status, worker);
+        others.close();
     } else {
         #[cfg(any(target_os = "macos", target_os = "windows"))]
-        menu::run(status, tx);
+        menu::run(status, others, tx);
     }
 }
 
@@ -209,7 +235,7 @@ mod menu {
     //! The tray menu, the same on both systems; `os` is what differs: the
     //! event pump, the icon, the dialogs and removing the app.
 
-    use super::{describe, Command, Extra, ExtraState, State, Status};
+    use super::{describe, Command, Extra, ExtraState, Others, State, Status};
     use std::sync::mpsc::Sender;
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
@@ -229,8 +255,8 @@ mod menu {
     }
 
     /// Everything the menu shows, as one string.
-    fn key_of(s: &Status, line: &str) -> String {
-        let mut k = line.to_string();
+    fn key_of(s: &Status, line: &str, others: Option<&str>) -> String {
+        let mut k = format!("{line}|{others:?}|{}", s.models.is_empty());
         for site in &s.sites {
             k.push_str(&format!("|{}|{}|{}", site.id, site.base, site.trouble));
         }
@@ -240,7 +266,7 @@ mod menu {
         k
     }
 
-    pub fn run(status: Arc<Mutex<Status>>, commands: Sender<Command>) {
+    pub fn run(status: Arc<Mutex<Status>>, others: Arc<Others>, commands: Sender<Command>) {
         let Some(app) = os::start() else { return };
         let mut icon: Option<TrayIcon> = None;
         let mut drawn: Option<Drawn> = None;
@@ -255,9 +281,10 @@ mod menu {
                 offer(e, commands.clone(), open.clone());
             }
             let line = describe(&snapshot);
-            let key = key_of(&snapshot, &line);
+            let others_line = others.line();
+            let key = key_of(&snapshot, &line, others_line.as_deref());
             if drawn.as_ref().map(|d| d.key != key).unwrap_or(true) {
-                drawn = Some(draw(&mut icon, &snapshot, line, key));
+                drawn = Some(draw(&mut icon, &snapshot, others_line.as_deref(), line, key));
             }
             while let Ok(event) = MenuEvent::receiver().try_recv() {
                 let Some(d) = &drawn else { continue };
@@ -299,8 +326,21 @@ mod menu {
                             }
                         }
                     }
+                    "others-on" => {
+                        if os::confirm(&format!("Let other computers use the AI on this {}?\n\nPrograms such as Codex can then use it from computers on your home network or your Tailscale. They need a key, which this menu gives you. Their requests take turns with your sites' work.\n\nOnly Tailscale encrypts what they send, so use that on a network you share with strangers.{}", os::COMPUTER, os::OTHERS_NOTE), "Allow") {
+                            tell_if_failed(jla::others::open_firewall().and_then(|()| others.switch_on()));
+                        }
+                    }
+                    "others-codex" => os::copy(&others.codex_settings().unwrap_or_default()),
+                    "others-key" => os::copy(&others.address_and_key().unwrap_or_default()),
+                    "others-off" => {
+                        if os::confirm("Stop letting other computers use this AI? Their key stops working for good: allowing them again makes a new one.", "Stop") {
+                            tell_if_failed(others.switch_off());
+                        }
+                    }
                     "remove" => {
                         if os::confirm(os::REMOVE_QUESTION, "Remove") {
+                            others.close();
                             let _ = commands.send(Command::LeaveAll);
                             std::thread::sleep(Duration::from_secs(2));
                             if os::remove_app() {
@@ -309,6 +349,7 @@ mod menu {
                         }
                     }
                     "quit" => {
+                        others.close();
                         // The app's programs are ended before it goes. The sending
                         // fails once they are; a request under way may take longer.
                         let asked = Instant::now();
@@ -321,6 +362,12 @@ mod menu {
                 }
             }
             os::pump(&app, Duration::from_millis(500));
+        }
+    }
+
+    fn tell_if_failed(done: Result<(), String>) {
+        if let Err(why) = done {
+            os::tell(&why);
         }
     }
 
@@ -352,7 +399,7 @@ mod menu {
         });
     }
 
-    fn draw(icon: &mut Option<TrayIcon>, s: &Status, line: String, key: String) -> Drawn {
+    fn draw(icon: &mut Option<TrayIcon>, s: &Status, others: Option<&str>, line: String, key: String) -> Drawn {
         let menu = Menu::new();
         let mut ids = Vec::new();
         let mut add = |label: &str, id: &'static str, site: &str, enabled: bool| {
@@ -393,6 +440,16 @@ mod menu {
             }
         }
         let _ = menu.append(&PredefinedMenuItem::separator());
+        match others {
+            Some(line) => {
+                add(&jla::ollama::truncate(line, 90), "", "", false);
+                add("  Copy the settings for Codex", "others-codex", "", !s.models.is_empty());
+                add("  Copy the address and key", "others-key", "", true);
+                add("  Stop letting them in…", "others-off", "", true);
+            }
+            None => add("Let other computers use this AI…", "others-on", "", true),
+        }
+        let _ = menu.append(&PredefinedMenuItem::separator());
         add(&format!("Remove from this {}…", os::COMPUTER), "remove", "", true);
         add("Quit Joinery Local AI", "quit", "", true);
         os::show(icon, menu, &s.state, &line);
@@ -411,6 +468,7 @@ mod menu {
         use tray_icon::{TrayIcon, TrayIconBuilder};
 
         pub const COMPUTER: &str = "Mac";
+        pub const OTHERS_NOTE: &str = "";
         pub const REMOVE_QUESTION: &str = "Remove Joinery Local AI from this Mac? It leaves every site it is paired with, and the app and its downloaded model are deleted. macOS asks for an administrator password.";
 
         pub fn start() -> Option<Retained<NSApplication>> {
@@ -494,6 +552,16 @@ mod menu {
             ask(question, button) == Some(true)
         }
 
+        pub fn tell(what: &str) {
+            const TELL: [&str; 6] = ["-e", "on run argv", "-e", "display dialog (item 1 of argv) with title \"Joinery Local AI\" buttons {\"OK\"} default button \"OK\"", "-e", "end run"];
+            let _ = std::process::Command::new("/usr/bin/osascript").args(TELL).arg(what).output();
+        }
+
+        /// Put `text` on the clipboard.
+        pub fn copy(text: &str) {
+            jla::others::hand_to(std::process::Command::new("/usr/bin/pbcopy").env("LANG", "en_US.UTF-8"), text);
+        }
+
         /// Run the bundled uninstaller through the system's administrator prompt.
         pub fn remove_app() -> bool {
             let Ok(exe) = std::env::current_exe() else { return false };
@@ -518,10 +586,11 @@ mod menu {
         use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
         use windows_sys::Win32::UI::WindowsAndMessaging::{
             DispatchMessageW, MessageBoxW, MsgWaitForMultipleObjects, PeekMessageW, TranslateMessage, IDYES, MB_DEFBUTTON2,
-            MB_ICONQUESTION, MB_SETFOREGROUND, MB_TOPMOST, MB_YESNO, MSG, PM_REMOVE, QS_ALLINPUT,
+            MB_ICONQUESTION, MB_ICONWARNING, MB_SETFOREGROUND, MB_TOPMOST, MB_YESNO, MSG, PM_REMOVE, QS_ALLINPUT,
         };
 
         pub const COMPUTER: &str = "PC";
+        pub const OTHERS_NOTE: &str = "\n\nWindows then asks for an administrator's permission, to open its firewall for this app.";
         pub const REMOVE_QUESTION: &str = "Remove Joinery Local AI from this PC? It leaves every site it is paired with, and the app, its Ollama and its downloaded model are deleted.";
 
         pub fn start() -> Option<()> {
@@ -632,6 +701,17 @@ mod menu {
 
         pub fn confirm(question: &str, button: &str) -> bool {
             ask(question, button) == Some(true)
+        }
+
+        pub fn tell(what: &str) {
+            let (text, title) = (wide(what), wide("Joinery Local AI"));
+            // SAFETY: both strings are NUL-terminated and live for the call.
+            unsafe { MessageBoxW(std::ptr::null_mut(), text.as_ptr(), title.as_ptr(), MB_ICONWARNING | MB_SETFOREGROUND | MB_TOPMOST) };
+        }
+
+        /// Put `text` on the clipboard.
+        pub fn copy(text: &str) {
+            jla::others::hand_to(&mut jla::host::command("clip.exe"), text);
         }
 
         /// Start the installer's uninstaller beside the program; it stops this

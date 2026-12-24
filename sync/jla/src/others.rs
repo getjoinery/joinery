@@ -1,0 +1,1513 @@
+//! Other computers: programs on them (Codex, an editor) use this computer's AI
+//! without a site between (specs/local_ai_app_other_computers.md).
+//!
+//! Off until the person switches it on in the menu. What is kept is one file,
+//! `KEY_FILE` in the app's folder: while it is there other computers are let
+//! in, and it holds the key they must send. Switching it off deletes the key,
+//! so on again is a new one. The key is not in the credential store: it only
+//! gives less than every program of this user already has, the app's Ollama on
+//! the loopback address.
+//!
+//! **Who gets in.** The app listens on `PORT` at every address, IPv4 and IPv6.
+//! A connection from anywhere but this computer, a private network or
+//! Tailscale (`nearby`) is closed unanswered. Then the key is asked for,
+//! before anything else of the request is read. There is no encryption of its
+//! own: Tailscale has it, a home network relies on its Wi-Fi's.
+//!
+//! **What they can ask.** The list of models and the three common ways to ask
+//! one (`PATHS`), which Ollama and Splash both speak. The request goes to them
+//! as it was written, with none of its headers, and the answer comes back
+//! piece by piece. Nothing of either is written to disk or to a log. Ollama
+//! and Splash themselves stay on the loopback address.
+//!
+//! **Taking turns.** A request is a `Command` to the agent, which does it on
+//! its own thread like a site's job: the sites hear that this computer is busy
+//! meanwhile, and are asked for work before the next one. So a request from
+//! here waits for a site's job, a site's job waits for one of these, and never
+//! are two models wanted at once.
+
+use crate::agent::{Command, Status};
+use crate::direct::Reply;
+use crate::splash::{Runners, Turn};
+use jd_platform::control::new_token;
+use serde_json::{json, Value};
+use std::io::{Error, ErrorKind, Read, Write};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, Shutdown, SocketAddr, TcpListener, TcpStream, UdpSocket};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+pub const PORT: u16 = 11441;
+pub const KEY_FILE: &str = "other_computers.key";
+/// What can be asked of a model, and in whose way: OpenAI's two, Anthropic's.
+pub const PATHS: [&str; 3] = ["/v1/chat/completions", "/v1/responses", "/v1/messages"];
+/// The largest request: a full window of text is under 1 MB, pictures are more.
+const MAX_BODY: usize = 64 * 1024 * 1024;
+const MAX_HEAD: usize = 64 * 1024;
+/// The most requests let in at once, the waiting ones included.
+const MAX_AT_ONCE: usize = 16;
+/// The most connections that have not shown the key yet, and how many of them
+/// one address may have: a neighbour without the key cannot take every place.
+/// Everybody is a stranger until the key is read, so one address gets more than
+/// there are places: a program that asks many at once is told it is too many.
+const MAX_STRANGERS: usize = 4 * MAX_STRANGERS_EACH;
+const MAX_STRANGERS_EACH: usize = 2 * MAX_AT_ONCE;
+/// How long a connection may take to say what it wants and show the key.
+const HEAD_LIMIT: Duration = Duration::from_secs(10);
+/// How long one read or write may stand still after that.
+const SOCKET_LIMIT: Duration = Duration::from_secs(30);
+/// The longest a model may say nothing: twice what a site allows it, as the
+/// longest prompt Muse can take needs almost six minutes on an M1 Max.
+const SILENT_LIMIT: Duration = Duration::from_secs(600);
+/// The longest one answer may take, start to end. Ollama lets a model that
+/// does not come to an end go on for ten windows, which is hours.
+const WHOLE_LIMIT: Duration = Duration::from_secs(3600);
+/// More than any line of a stream that names an error.
+const MAX_LINE: usize = 64 * 1024;
+const LOOK_EVERY: Duration = Duration::from_millis(100);
+const RETRY_PORT_AFTER: Duration = Duration::from_secs(5);
+
+/// The switch, and the listening it turns on and off. One for the app.
+pub struct Others {
+    dir: PathBuf,
+    port: u16,
+    status: Arc<Mutex<Status>>,
+    commands: Sender<Command>,
+    open: Mutex<Option<Open>>,
+    /// Why nobody can get in although it is on.
+    trouble: Arc<Mutex<Option<String>>>,
+    at_once: Arc<AtomicUsize>,
+    strangers: Arc<Mutex<Vec<IpAddr>>>,
+}
+
+struct Open {
+    key: String,
+    closed: Arc<AtomicBool>,
+    listening: JoinHandle<()>,
+}
+
+/// What each connection needs of the switch.
+#[derive(Clone)]
+struct Door {
+    key: String,
+    closed: Arc<AtomicBool>,
+    status: Arc<Mutex<Status>>,
+    commands: Sender<Command>,
+    at_once: Arc<AtomicUsize>,
+}
+
+/// One of the `MAX_AT_ONCE`, given back when dropped.
+struct Place(Arc<AtomicUsize>);
+
+impl Place {
+    fn take(count: &Arc<AtomicUsize>) -> Option<Place> {
+        let place = Place(count.clone());
+        (count.fetch_add(1, Ordering::SeqCst) < MAX_AT_ONCE).then_some(place)
+    }
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// One of the `MAX_STRANGERS`, given back when dropped.
+struct Stranger(Arc<Mutex<Vec<IpAddr>>>, IpAddr);
+
+impl Stranger {
+    fn enter(all: &Arc<Mutex<Vec<IpAddr>>>, from: IpAddr) -> Option<Stranger> {
+        let from = from.to_canonical();
+        let mut there = all.lock().unwrap();
+        if there.len() >= MAX_STRANGERS || there.iter().filter(|a| **a == from).count() >= MAX_STRANGERS_EACH {
+            return None;
+        }
+        there.push(from);
+        Some(Stranger(all.clone(), from))
+    }
+}
+
+impl Drop for Stranger {
+    fn drop(&mut self) {
+        let mut there = self.0.lock().unwrap();
+        if let Some(i) = there.iter().position(|a| *a == self.1) {
+            there.swap_remove(i);
+        }
+    }
+}
+
+/// What a connection counts as: a stranger until it has shown the key.
+enum Stands {
+    Outside { _stranger: Stranger },
+    Inside { _place: Place },
+}
+
+/// A request that was let in, for the agent to answer.
+pub struct Asked {
+    stream: TcpStream,
+    path: &'static str,
+    model: String,
+    body: String,
+    /// It asked for the answer as a stream, not in one piece at the end.
+    streamed: bool,
+    closed: Arc<AtomicBool>,
+    _stands: Stands,
+}
+
+/// The key in the app's folder, when other computers are let in.
+pub fn saved_key(dir: &Path) -> Option<String> {
+    std::fs::read_to_string(dir.join(KEY_FILE)).ok().map(|k| k.trim().to_string()).filter(|k| !k.is_empty())
+}
+
+/// Let other computers in from the next start on, or from now (`Others::switch_on`).
+pub fn save_new_key(dir: &Path) -> Result<String, String> {
+    let key = new_token();
+    let path = dir.join(KEY_FILE);
+    let _ = std::fs::remove_file(&path);
+    let mut open = std::fs::OpenOptions::new();
+    open.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut open, 0o600);
+    open.open(&path).and_then(|mut f| f.write_all(key.as_bytes())).map_err(|e| format!("The key could not be saved ({e})."))?;
+    Ok(key)
+}
+
+pub fn delete_key(dir: &Path) -> Result<(), String> {
+    match std::fs::remove_file(dir.join(KEY_FILE)) {
+        Err(e) if e.kind() != ErrorKind::NotFound => Err(format!("The key could not be deleted ({e}).")),
+        _ => Ok(()),
+    }
+}
+
+impl Others {
+    /// As it was left: listening when the key is there.
+    pub fn new(dir: &Path, port: u16, status: Arc<Mutex<Status>>, commands: Sender<Command>) -> Others {
+        let others = Others {
+            dir: dir.to_path_buf(),
+            port,
+            status,
+            commands,
+            open: Mutex::new(None),
+            trouble: Arc::default(),
+            at_once: Arc::default(),
+            strangers: Arc::default(),
+        };
+        if let Some(key) = saved_key(dir) {
+            others.listen(key);
+        }
+        others
+    }
+
+    pub fn is_on(&self) -> bool {
+        self.open.lock().unwrap().is_some()
+    }
+
+    pub fn switch_on(&self) -> Result<(), String> {
+        if !self.is_on() {
+            self.listen(save_new_key(&self.dir)?);
+        }
+        Ok(())
+    }
+
+    /// Nobody is let in any more, and what is being answered stops. The key goes.
+    pub fn switch_off(&self) -> Result<(), String> {
+        self.close();
+        delete_key(&self.dir)
+    }
+
+    /// Stop listening and answering. The key stays, so the next start listens.
+    pub fn close(&self) {
+        if let Some(open) = self.open.lock().unwrap().take() {
+            open.closed.store(true, Ordering::SeqCst);
+            let _ = open.listening.join();
+        }
+        *self.trouble.lock().unwrap() = None;
+    }
+
+    /// A line for the menu and app.log; None while it is off.
+    pub fn line(&self) -> Option<String> {
+        if !self.is_on() {
+            return None;
+        }
+        Some(match &*self.trouble.lock().unwrap() {
+            Some(why) => format!("Other computers cannot use this AI: {why}"),
+            None => "Other computers can use this AI".into(),
+        })
+    }
+
+    /// What a program on another computer has to be told.
+    pub fn address_and_key(&self) -> Option<String> {
+        let key = self.open.lock().unwrap().as_ref()?.key.clone();
+        let status = self.status.lock().unwrap().clone();
+        Some(told(&own_addresses(), self.port, &key, &status.models))
+    }
+
+    /// The same as a settings file for Codex; None while there is no model yet.
+    pub fn codex_settings(&self) -> Option<String> {
+        let key = self.open.lock().unwrap().as_ref()?.key.clone();
+        let status = self.status.lock().unwrap().clone();
+        codex(&own_addresses(), self.port, &key, status.models.first()?, status.window)
+    }
+
+    fn listen(&self, key: String) {
+        let closed = Arc::new(AtomicBool::new(false));
+        let door = Door { key: key.clone(), closed: closed.clone(), status: self.status.clone(), commands: self.commands.clone(), at_once: self.at_once.clone() };
+        let (port, trouble, strangers) = (self.port, self.trouble.clone(), self.strangers.clone());
+        let listening = std::thread::spawn(move || {
+            let mut tried: Option<Instant> = None;
+            let mut listeners = Vec::new();
+            while !door.closed.load(Ordering::SeqCst) {
+                if listeners.is_empty() && tried.is_none_or(|t| t.elapsed() >= RETRY_PORT_AFTER) {
+                    tried = Some(Instant::now());
+                    let bound = bind(port);
+                    *trouble.lock().unwrap() = bound.as_ref().err().map(|e| format!("port {port} could not be opened ({e})"));
+                    listeners = bound.unwrap_or_default();
+                }
+                for listener in &listeners {
+                    // Not without an end: the other listener and the switch wait.
+                    for _ in 0..MAX_STRANGERS {
+                        let Ok((stream, peer)) = listener.accept() else { break };
+                        // Closed unanswered: from the Internet, or one too many.
+                        if !stream.local_addr().is_ok_and(|own| nearby(peer.ip(), own.ip())) {
+                            continue;
+                        }
+                        let Some(stranger) = Stranger::enter(&strangers, peer.ip()) else { continue };
+                        let door = door.clone();
+                        std::thread::spawn(move || door.answer(stream, stranger));
+                    }
+                }
+                std::thread::sleep(LOOK_EVERY / 2);
+            }
+        });
+        *self.open.lock().unwrap() = Some(Open { key, closed, listening });
+    }
+}
+
+/// Listen at every address, IPv4 and IPv6. IPv4 first, and kept: a Mac opens
+/// the IPv6 one, which takes IPv4 as well, even while another program has the
+/// port for IPv4, and that program would be sent the key. Linux refuses the
+/// second for that, so there the IPv6 one is first. Nothing is opened just to
+/// look: a program the app starts at that moment would hold it open.
+fn bind(port: u16) -> std::io::Result<Vec<TcpListener>> {
+    let four = || TcpListener::bind((Ipv4Addr::UNSPECIFIED, port));
+    let six = || TcpListener::bind((Ipv6Addr::UNSPECIFIED, port));
+    // Windows says 'denied' of a port a program has for itself alone. Any other
+    // failure of the IPv6 one is a computer without IPv6.
+    let taken = |e: &Error| matches!(e.kind(), ErrorKind::AddrInUse | ErrorKind::PermissionDenied);
+    let listeners = if cfg!(target_os = "linux") {
+        match six() {
+            Ok(six) => std::iter::once(six).chain(four().ok()).collect(),
+            Err(e) if taken(&e) => return Err(e),
+            Err(_) => vec![four()?],
+        }
+    } else {
+        let four = four()?;
+        match six() {
+            Ok(six) => vec![four, six],
+            Err(e) if taken(&e) => return Err(e),
+            Err(_) => vec![four],
+        }
+    };
+    for l in &listeners {
+        l.set_nonblocking(true)?;
+    }
+    Ok(listeners)
+}
+
+/// Is `peer` this computer, or on a network that is not the Internet: a
+/// private one, Tailscale's, or for IPv6, whose addresses at home are public
+/// ones, the same network as the address it reached (`own`)? Two homes behind
+/// one Teredo server share those 64 bits (2001:0::/32), so not there.
+fn nearby(peer: IpAddr, own: IpAddr) -> bool {
+    match (peer.to_canonical(), own.to_canonical()) {
+        (IpAddr::V4(p), _) => {
+            let [a, b, ..] = p.octets();
+            p.is_loopback() || p.is_private() || p.is_link_local() || (a == 100 && (64..128).contains(&b))
+        }
+        (IpAddr::V6(p), own) => {
+            p.is_loopback()
+                || p.is_unique_local()
+                || p.is_unicast_link_local()
+                || (p.segments()[..2] != [0x2001, 0] && matches!(own, IpAddr::V6(o) if o.segments()[..4] == p.segments()[..4]))
+        }
+    }
+}
+
+/// This computer's addresses as another one reaches it, the Tailscale one
+/// first. Asking which address a packet would leave from sends none.
+fn own_addresses() -> Vec<IpAddr> {
+    let from = |bind: &str, to: &str| -> Option<IpAddr> {
+        let s = UdpSocket::bind(bind).ok()?;
+        s.connect(to).ok()?;
+        Some(s.local_addr().ok()?.ip())
+    };
+    // Tailscale's own service address, then one nobody has.
+    let tailscale = from("0.0.0.0:0", "100.100.100.100:53").filter(|a| matches!(a, IpAddr::V4(v) if v.octets()[0] == 100));
+    let network = from("0.0.0.0:0", "192.0.2.1:53").or_else(|| from("[::]:0", "[2001:db8::1]:53"));
+    let mut out: Vec<IpAddr> = tailscale.into_iter().chain(network).filter(|a| !a.is_unspecified() && !a.is_loopback()).collect();
+    out.dedup();
+    out
+}
+
+fn url(address: &IpAddr, port: u16) -> String {
+    format!("http://{}/v1", SocketAddr::new(*address, port))
+}
+
+/// The address and key as text, for `--others on` and the menu.
+pub fn told(addresses: &[IpAddr], port: u16, key: &str, models: &[String]) -> String {
+    let mut out = String::new();
+    for (i, a) in addresses.iter().enumerate() {
+        out.push_str(&format!("{}: {}\n", if i == 0 { "Address" } else { "Or, on the same network" }, url(a, port)));
+    }
+    out.push_str(&format!("Key: {key}\n"));
+    if !models.is_empty() {
+        out.push_str(&format!("Model: {}\n", models.join(", or ")));
+    }
+    out
+}
+
+pub fn told_now(key: &str) -> String {
+    told(&own_addresses(), PORT, key, &[])
+}
+
+fn codex(addresses: &[IpAddr], port: u16, key: &str, model: &str, window: Option<u64>) -> Option<String> {
+    let (first, rest) = addresses.split_first()?;
+    let mut out = String::from("# Save this as joinery.config.toml in the .codex folder of your home folder,\n# then start Codex with: codex --profile joinery\n");
+    out.push_str(&format!("model = {}\nmodel_provider = \"joinery\"\n", json!(model)));
+    if let Some(w) = window {
+        // Codex sums up what was said when this much is used.
+        out.push_str(&format!("model_context_window = {w}\nmodel_auto_compact_token_limit = {}\n", w / 8 * 7));
+    }
+    out.push_str("web_search = \"disabled\"\n\n[model_providers.joinery]\nname = \"Joinery Local AI\"\n");
+    out.push_str(&format!("base_url = \"{}\"\n", url(first, port)));
+    for a in rest {
+        out.push_str(&format!("# Or, on the same network: base_url = \"{}\"\n", url(a, port)));
+    }
+    out.push_str(&format!("wire_api = \"responses\"\nexperimental_bearer_token = \"{key}\"\n"));
+    Some(out)
+}
+
+/// The networks Windows' firewall lets through: those of `nearby`, so the port
+/// does not even show on the Internet.
+const NEAR: &str = "LocalSubnet,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,169.254.0.0/16,100.64.0.0/10,fc00::/7,fe80::/10";
+
+/// What an administrator has to run, for `program` and this port. The blocking
+/// rules Windows made for the app go first: they would win. NETSH stands for
+/// Windows' own program with its whole path. The uninstaller removes the rule
+/// by its name.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn firewall_commands(program: &str) -> String {
+    format!(
+        "\"NETSH\" advfirewall firewall delete rule name=all dir=in program=\"{program}\" & \
+         \"NETSH\" advfirewall firewall add rule name=\"Joinery Local AI\" dir=in action=allow profile=any protocol=TCP localport={PORT} remoteip={NEAR} program=\"{program}\""
+    )
+}
+
+/// Have Windows' firewall let other computers through to this app, asking for
+/// an administrator when that takes one. Without this Windows blocks the app
+/// the moment it listens and asks about it once: missed, it stays blocked and
+/// nothing here would know. What runs as administrator is Windows' own, by its
+/// whole path: anybody's program can write to the app's folder.
+#[cfg(windows)]
+pub fn open_firewall() -> Result<(), String> {
+    let refused = || "Windows' firewall was not opened, so other computers are not let in.".to_string();
+    let script = "try { $s = [Environment]::SystemDirectory; $c = $env:JLA_RULE.Replace('NETSH', $s + '\\netsh.exe'); \
+                  exit (Start-Process -FilePath ($s + '\\cmd.exe') -ArgumentList ('/d /s /c \"' + $c + '\"') -Verb RunAs -WindowStyle Hidden -Wait -PassThru).ExitCode } catch { exit 1 }";
+    let me = std::env::current_exe().map_err(|_| refused())?;
+    let done = crate::host::command("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script])
+        .env("JLA_RULE", firewall_commands(&me.display().to_string()))
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status();
+    if done.is_ok_and(|s| s.success()) {
+        Ok(())
+    } else {
+        Err(refused())
+    }
+}
+
+/// Only Windows closes itself to an app it has not asked about.
+#[cfg(not(windows))]
+pub fn open_firewall() -> Result<(), String> {
+    Ok(())
+}
+
+/// Run `program` with `text` as its input: the systems' own clipboard
+/// programs. The key never stands in a command line, where others can read it.
+pub fn hand_to(program: &mut std::process::Command, text: &str) {
+    let child = program.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn();
+    if let Ok(mut child) = child {
+        if let Some(mut input) = child.stdin.take() {
+            let _ = input.write_all(text.as_bytes());
+        }
+        let _ = child.wait();
+    }
+}
+
+/// A refusal, as OpenAI's API writes one.
+struct Refusal(u16, String);
+
+struct Head {
+    method: String,
+    path: String,
+    key: String,
+    length: Option<usize>,
+    expects: bool,
+    /// What came after it already.
+    rest: Vec<u8>,
+}
+
+impl Door {
+    fn answer(self, mut stream: TcpStream, stranger: Stranger) {
+        // On a Mac and on Windows it has this from the listener.
+        let _ = stream.set_nonblocking(false);
+        let _ = stream.set_nodelay(true);
+        let _ = stream.set_write_timeout(Some(SOCKET_LIMIT));
+        let mut stands = Stands::Outside { _stranger: stranger };
+        match self.read(&mut stream, &mut stands) {
+            Ok(Wanted::Models(names)) => {
+                let list: Vec<Value> = names.iter().map(|n| json!({"id": n, "object": "model", "created": 0, "owned_by": "joinery-local-ai"})).collect();
+                say(&mut stream, 200, &json!({"object": "list", "data": list}));
+            }
+            Ok(Wanted::Answer { path, model, body, streamed }) => {
+                let asked = Asked { stream, path, model, body, streamed, closed: self.closed, _stands: stands };
+                // Only an app that is closing does not take it.
+                let _ = self.commands.send(Command::Answer(asked));
+            }
+            Err(Refusal(code, why)) => refuse(&mut stream, code, &why),
+        }
+    }
+
+    /// Read one request, as far as it is let in.
+    fn read(&self, stream: &mut TcpStream, stands: &mut Stands) -> Result<Wanted, Refusal> {
+        let head = read_head(stream)?;
+        if !same(&head.key, &self.key) || self.closed.load(Ordering::SeqCst) {
+            return Err(Refusal(401, "The key is missing or wrong. Copy it again from the menu of Joinery Local AI.".into()));
+        }
+        let place = Place::take(&self.at_once).ok_or_else(|| Refusal(429, format!("{MAX_AT_ONCE} requests are waiting here already. Try again later.")))?;
+        *stands = Stands::Inside { _place: place };
+        let models = self.status.lock().unwrap().models.clone();
+        let path = head.path.split('?').next().unwrap_or_default();
+        if head.method == "GET" && path == "/v1/models" {
+            return Ok(Wanted::Models(models));
+        }
+        let Some(path) = PATHS.into_iter().find(|p| head.method == "POST" && *p == path) else {
+            return Err(Refusal(404, format!("Nothing answers {} {path} here. There are GET /v1/models and POST {}.", head.method, PATHS.join(", "))));
+        };
+        let length = head.length.ok_or_else(|| Refusal(411, "The request does not say how long it is.".into()))?;
+        if length > MAX_BODY {
+            return Err(Refusal(413, format!("The request is larger than {} MB.", MAX_BODY / 1024 / 1024)));
+        }
+        if head.expects {
+            let _ = stream.write_all(b"HTTP/1.1 100 Continue\r\n\r\n");
+        }
+        let _ = stream.set_read_timeout(Some(SOCKET_LIMIT));
+        let mut body = head.rest;
+        body.truncate(length);
+        let missing = (length - body.len()) as u64;
+        let read = Read::take(&mut *stream, missing).read_to_end(&mut body);
+        if read.is_err() || body.len() < length {
+            return Err(Refusal(400, "The request broke off.".into()));
+        }
+        let body = String::from_utf8(body).map_err(|_| Refusal(400, "The request is not text.".into()))?;
+        let Ok(Value::Object(asked)) = serde_json::from_str::<Value>(&body) else {
+            return Err(Refusal(400, "The request is not a JSON object.".into()));
+        };
+        // Ollama reads names whatever their case and takes the last, so a
+        // second one would choose another model than the one looked at here.
+        if asked.keys().any(|k| k != "model" && k.eq_ignore_ascii_case("model")) {
+            return Err(Refusal(400, "The request names its model twice, or not as \"model\".".into()));
+        }
+        let model = asked.get("model").and_then(Value::as_str).unwrap_or_default().to_string();
+        let streamed = asked.get("stream") == Some(&Value::Bool(true));
+        if models.is_empty() {
+            return Err(Refusal(503, "The AI on this computer is not ready. The menu of Joinery Local AI says why.".into()));
+        }
+        // By the exact name: Splash is started for one, and Ollama would take
+        // a name it does not have for a model to be found elsewhere.
+        if !models.contains(&model) {
+            return Err(Refusal(404, format!("This computer has no model named '{model}'. It has: {}.", models.join(", "))));
+        }
+        Ok(Wanted::Answer { path, model, body, streamed })
+    }
+}
+
+enum Wanted {
+    Models(Vec<String>),
+    Answer { path: &'static str, model: String, body: String, streamed: bool },
+}
+
+/// The request line and the headers, read within `HEAD_LIMIT` as a whole: a
+/// connection that dawdles holds one of the few places.
+fn read_head(stream: &mut TcpStream) -> Result<Head, Refusal> {
+    let started = Instant::now();
+    let mut got = Vec::new();
+    let end = loop {
+        if let Some(at) = got.windows(4).position(|w| w == b"\r\n\r\n") {
+            break at;
+        }
+        let left = HEAD_LIMIT.saturating_sub(started.elapsed());
+        if got.len() > MAX_HEAD || left.is_zero() {
+            return Err(Refusal(400, "The request's headers are too long or came too slowly.".into()));
+        }
+        let _ = stream.set_read_timeout(Some(left));
+        let mut piece = [0u8; 8192];
+        match stream.read(&mut piece) {
+            Ok(n) if n > 0 => got.extend_from_slice(&piece[..n]),
+            _ => return Err(Refusal(400, "The request broke off.".into())),
+        }
+    };
+    let text = String::from_utf8_lossy(&got[..end]).into_owned();
+    let mut lines = text.split("\r\n");
+    let mut first = lines.next().unwrap_or_default().split(' ');
+    let mut word = || first.next().unwrap_or_default().to_string();
+    let mut head = Head { method: word(), path: word(), key: String::new(), length: None, expects: false, rest: got[end + 4..].to_vec() };
+    for (name, value) in lines.filter_map(|l| l.split_once(':')) {
+        let value = value.trim();
+        match name.to_ascii_lowercase().as_str() {
+            "authorization" => {
+                if let Some((how, key)) = value.split_once(' ') {
+                    if how.eq_ignore_ascii_case("bearer") {
+                        head.key = key.trim().to_string();
+                    }
+                }
+            }
+            // Anthropic's way of sending it.
+            "x-api-key" => head.key = value.to_string(),
+            "content-length" => head.length = value.parse().ok(),
+            "expect" => head.expects = value.eq_ignore_ascii_case("100-continue"),
+            _ => {}
+        }
+    }
+    Ok(head)
+}
+
+/// Compared by their digests, so the time it takes tells nothing of the key.
+fn same(a: &str, b: &str) -> bool {
+    let digest = |s: &str| ring::digest::digest(&ring::digest::SHA256, s.as_bytes());
+    digest(a).as_ref() == digest(b).as_ref()
+}
+
+fn reason(code: u16) -> &'static str {
+    match code {
+        200 => "OK",
+        400 => "Bad Request",
+        401 => "Unauthorized",
+        404 => "Not Found",
+        411 => "Length Required",
+        413 => "Payload Too Large",
+        429 => "Too Many Requests",
+        502 => "Bad Gateway",
+        503 => "Service Unavailable",
+        504 => "Gateway Timeout",
+        _ => "Answer",
+    }
+}
+
+fn say(stream: &mut TcpStream, code: u16, body: &Value) {
+    let body = body.to_string();
+    let text = format!("HTTP/1.1 {code} {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", reason(code), body.len());
+    let _ = stream.write_all(text.as_bytes());
+}
+
+/// Refuse, and take in what is still being sent for a moment: a connection
+/// closed over unread data takes the refusal back on a Mac and on Windows.
+fn refuse(stream: &mut TcpStream, code: u16, why: &str) {
+    say(stream, code, &json!({"error": {"message": why, "type": "joinery_local_ai", "param": null, "code": null}}));
+    let _ = stream.shutdown(Shutdown::Write);
+    let until = Instant::now() + Duration::from_secs(2);
+    let mut scratch = [0u8; 65536];
+    loop {
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() || stream.set_read_timeout(Some(left)).is_err() || !matches!(stream.read(&mut scratch), Ok(n) if n > 0) {
+            return;
+        }
+    }
+}
+
+impl Asked {
+    /// Nobody waits for the answer any more: the other side hung up, or other
+    /// computers are no longer let in.
+    pub(crate) fn over(&self) -> bool {
+        if self.closed.load(Ordering::SeqCst) || self.stream.set_nonblocking(true).is_err() {
+            return true;
+        }
+        let gone = match self.stream.peek(&mut [0u8; 1]) {
+            Ok(n) => n == 0,
+            Err(e) => e.kind() != ErrorKind::WouldBlock,
+        };
+        self.stream.set_nonblocking(false).is_err() || gone
+    }
+
+    /// On a thread of its own, because `refuse` lingers and the agent has work.
+    pub fn refuse(mut self, code: u16, why: &str) {
+        let why = why.to_string();
+        std::thread::spawn(move || refuse(&mut self.stream, code, &why));
+    }
+
+    /// Send a piece of the answer. The end is a piece of its own, so an answer
+    /// that broke off is told from a whole one.
+    fn piece(&mut self, data: &[u8]) -> std::io::Result<()> {
+        let mut out = format!("{:x}\r\n", data.len()).into_bytes();
+        out.extend_from_slice(data);
+        out.extend_from_slice(b"\r\n");
+        self.stream.write_all(&out)
+    }
+}
+
+enum Piece {
+    Head(u16, String),
+    /// Some of the answer, and whether the model said something in it.
+    Some(Vec<u8>, bool),
+    End,
+    Broke,
+    Refused(String),
+}
+
+/// Have the model answer one request, and pass the answer on as it comes.
+pub fn answer(runners: &Runners, asked: Asked) {
+    answer_within(runners, asked, SILENT_LIMIT, WHOLE_LIMIT)
+}
+
+fn answer_within(runners: &Runners, mut asked: Asked, silent_limit: Duration, whole_limit: Duration) {
+    if asked.over() {
+        return;
+    }
+    let turn = Arc::new(Turn::default());
+    let (tx, rx) = mpsc::channel();
+    {
+        // On a thread of its own, as in `relay`: Splash may have to start, and
+        // a long prompt may be read, while the other side hangs up.
+        let (runners, turn, path) = (runners.clone(), turn.clone(), asked.path);
+        let (model, body) = (std::mem::take(&mut asked.model), std::mem::take(&mut asked.body));
+        std::thread::spawn(move || {
+            let mut events = Events::default();
+            let last = match runners.pass(path, &model, &body, &turn) {
+                Ok(reply) => pass_on(reply, &turn, &tx, &mut events),
+                Err(e) => Piece::Refused(e.0),
+            };
+            // Before the agent is told, as in `relay`: Splash is stopped first.
+            match &last {
+                // Whole for the asker, who is told of the error in it.
+                Piece::End if events.failed => {
+                    runners.broke(&turn, "it reported an error");
+                }
+                Piece::End => runners.went_well(&turn),
+                Piece::Broke if !turn.over.load(Ordering::Relaxed) => {
+                    runners.broke(&turn, "its answer broke off");
+                }
+                _ => {}
+            }
+            let _ = tx.send(last);
+        });
+    }
+    let started = Instant::now();
+    let (mut looked, mut heard) = (started, started);
+    let mut begun = false;
+    loop {
+        let sent = match rx.recv_timeout(LOOK_EVERY) {
+            Ok(Piece::Head(code, kind)) => {
+                begun = true;
+                let head = format!("HTTP/1.1 {code} {}\r\nContent-Type: {kind}\r\nCache-Control: no-store\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n", reason(code));
+                asked.stream.write_all(head.as_bytes())
+            }
+            Ok(Piece::Some(data, spoke)) => {
+                if spoke {
+                    heard = Instant::now();
+                }
+                asked.piece(&data)
+            }
+            Ok(Piece::End) => {
+                let _ = asked.piece(b"");
+                break;
+            }
+            Ok(Piece::Refused(why)) => {
+                asked.refuse(502, &why);
+                break;
+            }
+            Ok(Piece::Broke) | Err(RecvTimeoutError::Disconnected) => break,
+            Err(RecvTimeoutError::Timeout) => Ok(()),
+        };
+        if sent.is_err() {
+            break;
+        }
+        if looked.elapsed() >= LOOK_EVERY {
+            looked = Instant::now();
+            if asked.over() {
+                break;
+            }
+        }
+        let silent = heard.elapsed() >= silent_limit;
+        if silent || started.elapsed() >= whole_limit {
+            turn.over.store(true, Ordering::Relaxed);
+            // An answer in one piece is silent until it is there: no fault of the program's.
+            if silent && asked.streamed {
+                runners.broke(&turn, "it said nothing for too long");
+            }
+            if !begun {
+                let minutes = if silent { silent_limit } else { whole_limit }.as_secs() / 60;
+                let why = if asked.streamed { "The model said nothing" } else { "The answer was not there" };
+                let hint = if asked.streamed { "" } else { " Ask for it as a stream (\"stream\": true), which may take longer." };
+                asked.refuse(504, &format!("{why} after {minutes} minutes.{hint}"));
+            }
+            break;
+        }
+    }
+    // The request to the program is dropped within a moment (`direct`).
+    turn.over.store(true, Ordering::Relaxed);
+}
+
+/// Read the program's answer to its end and hand it over in pieces.
+fn pass_on(reply: Reply, turn: &Turn, tx: &Sender<Piece>, events: &mut Events) -> Piece {
+    let streamed = reply.kind.starts_with("text/event-stream");
+    if tx.send(Piece::Head(reply.status, reply.kind)).is_err() {
+        return Piece::Broke;
+    }
+    let mut reader = reply.body;
+    let mut buffer = vec![0u8; 16 * 1024];
+    loop {
+        if turn.over.load(Ordering::Relaxed) {
+            return Piece::Broke;
+        }
+        let n = match reader.read(&mut buffer) {
+            Ok(n) => n,
+            Err(_) => return Piece::Broke,
+        };
+        if n == 0 {
+            // A stream says itself that it is at its end; the program closes
+            // the connection just the same when it dies.
+            return if !streamed || events.ended { Piece::End } else { Piece::Broke };
+        }
+        let spoke = !streamed || events.hear(&buffer[..n]);
+        if tx.send(Piece::Some(buffer[..n].to_vec(), spoke)).is_err() {
+            return Piece::Broke;
+        }
+    }
+}
+
+/// Follows a stream of events for three things: is the model saying something,
+/// did the answer come to its end, and did the program say that it failed?
+#[derive(Default)]
+struct Events {
+    line: Vec<u8>,
+    /// The name of the event under way.
+    event: String,
+    ended: bool,
+    failed: bool,
+}
+
+impl Events {
+    /// Take in what came; true when some of it was said by the model.
+    fn hear(&mut self, data: &[u8]) -> bool {
+        let mut spoke = false;
+        for b in data {
+            if *b == b'\n' {
+                spoke |= self.hear_line();
+                self.line.clear();
+            } else if self.line.len() < MAX_LINE {
+                self.line.push(*b);
+            }
+        }
+        spoke
+    }
+
+    fn hear_line(&mut self) -> bool {
+        let line = String::from_utf8_lossy(&self.line);
+        let line = line.trim();
+        if line.is_empty() || line.starts_with(':') {
+            return false;
+        }
+        if let Some(name) = line.strip_prefix("event:") {
+            self.event = name.trim().to_string();
+            self.ended |= ["response.completed", "response.incomplete", "response.failed", "message_stop", "error"].contains(&self.event.as_str());
+            return false;
+        }
+        if let Some(data) = line.strip_prefix("data:").map(str::trim) {
+            self.ended |= data == "[DONE]";
+            self.failed |= failure(&self.event, data);
+        }
+        // The others only show that the program is there.
+        !["response.in_progress", "ping"].contains(&self.event.as_str())
+    }
+}
+
+/// Does this event say that the program failed? One that finds fault with the
+/// request does not: that is the asker's.
+fn failure(event: &str, data: &str) -> bool {
+    let named = ["response.failed", "error"].contains(&event);
+    if !named && !data.contains("\"error\"") {
+        return false;
+    }
+    let told: Value = serde_json::from_str(data).unwrap_or(Value::Null);
+    let error = [&told["error"], &told["response"]["error"]].into_iter().find(|e| !e.is_null());
+    match error {
+        Some(e) => e["type"] != "invalid_request_error",
+        None => named,
+    }
+}
+
+/// `body` with the settings it does not name put in front, for a program that
+/// does not know the model's own. The rest stays as it was written.
+pub fn with_settings(body: &str, settings: &[(String, Value)]) -> String {
+    let Ok(Value::Object(named)) = serde_json::from_str::<Value>(body) else { return body.to_string() };
+    let mut front = String::from("{");
+    for (name, value) in settings.iter().filter(|(n, _)| !named.contains_key(n)) {
+        front.push_str(&format!("{}:{value},", json!(name)));
+    }
+    format!("{front}{}", body.trim_start().trim_start_matches('{'))
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use crate::agent::first_status;
+    use crate::ollama::Ollama;
+    use crate::store::tests::temp_dir;
+    use std::sync::mpsc::Receiver;
+
+    const MODEL: &str = "own-model";
+    const SPOKEN: &str = "event: response.output_text.delta\ndata: {\"delta\":\"hi\"}\n\n";
+    const ENDED: &str = "event: response.completed\ndata: {}\n\n";
+
+    /// An app letting other computers in at a free port, with `model` ready.
+    struct App {
+        dir: PathBuf,
+        others: Others,
+        commands: Receiver<Command>,
+        key: String,
+    }
+
+    /// A port like the app's own: not one the system gives to connections that
+    /// go out, which would hold it now and then. Nothing is opened to find it:
+    /// a program another test starts at that moment would keep it open.
+    #[cfg(unix)]
+    pub(crate) fn free_port() -> u16 {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        loop {
+            let port = 20_000 + (std::process::id() as usize * 97 + NEXT.fetch_add(1, Ordering::SeqCst)) % 10_000;
+            if TcpStream::connect((Ipv4Addr::LOCALHOST, port as u16)).is_err() {
+                return port as u16;
+            }
+        }
+    }
+
+    /// Windows keeps some ranges for itself, and hands nothing open to a
+    /// program that is started.
+    #[cfg(windows)]
+    pub(crate) fn free_port() -> u16 {
+        TcpListener::bind((Ipv6Addr::UNSPECIFIED, 0)).unwrap().local_addr().unwrap().port()
+    }
+
+    fn until(what: &str, done: impl Fn() -> bool) {
+        let start = Instant::now();
+        while !done() {
+            assert!(start.elapsed() < Duration::from_secs(10), "{what}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    impl App {
+        fn new(tag: &str) -> App {
+            let dir = temp_dir(tag);
+            let status = first_status();
+            {
+                let mut s = status.lock().unwrap();
+                s.models = vec![MODEL.into(), "other".into()];
+                s.window = Some(65536);
+            }
+            let (tx, commands) = mpsc::channel();
+            let others = Others::new(&dir, free_port(), status, tx);
+            assert!(!others.is_on() && others.line().is_none(), "off until somebody switches it on");
+            others.switch_on().unwrap();
+            let key = saved_key(&dir).unwrap();
+            let app = App { dir, others, commands, key };
+            app.wait_open();
+            app
+        }
+
+        fn wait_open(&self) {
+            until("it does not listen", || self.connect("127.0.0.1").is_ok());
+        }
+
+        /// A program another test starts may hold the port a moment longer.
+        fn wait_shut(&self) {
+            until("it still listens", || self.connect("127.0.0.1").is_err());
+        }
+
+        fn connect(&self, host: &str) -> std::io::Result<TcpStream> {
+            let stream = TcpStream::connect((host, self.others.port))?;
+            stream.set_read_timeout(Some(Duration::from_secs(10)))?;
+            Ok(stream)
+        }
+
+        /// Send `text` and read all that comes back.
+        fn raw(&self, host: &str, text: &str) -> String {
+            let mut stream = self.connect(host).unwrap();
+            let _ = stream.write_all(text.as_bytes());
+            let mut out = Vec::new();
+            let _ = stream.read_to_end(&mut out);
+            String::from_utf8_lossy(&out).into_owned()
+        }
+
+        fn post(&self, path: &str, body: &str) -> String {
+            format!("POST {path} HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {}\r\nContent-Length: {}\r\n\r\n{body}", self.key, body.len())
+        }
+
+        /// Send a request, and answer it as the agent would, with `ollama`.
+        fn asked(&self, body: &str) -> (TcpStream, Asked) {
+            let mut stream = self.connect("127.0.0.1").unwrap();
+            stream.write_all(self.post("/v1/responses", body).as_bytes()).unwrap();
+            let Ok(Command::Answer(asked)) = self.commands.recv_timeout(Duration::from_secs(10)) else { panic!("it did not reach the agent") };
+            (stream, asked)
+        }
+    }
+
+    impl Drop for App {
+        fn drop(&mut self) {
+            self.others.close();
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    /// An Ollama that writes `pieces`, a moment apart, and closes; what it was
+    /// sent comes out of the channel, and true once a write failed.
+    fn ollama(pieces: Vec<&'static str>) -> (Runners, Receiver<String>, Arc<AtomicBool>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let (tx, rx) = mpsc::channel();
+        let hung_up = Arc::new(AtomicBool::new(false));
+        let gone = hung_up.clone();
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                let Ok(head) = read_head(&mut stream) else { continue };
+                let mut body = head.rest;
+                let missing = head.length.unwrap_or(0) - body.len();
+                let _ = Read::take(&mut stream, missing as u64).read_to_end(&mut body);
+                let _ = tx.send(format!("{} {}", head.path, String::from_utf8_lossy(&body)));
+                for p in &pieces {
+                    if stream.write_all(p.as_bytes()).is_err() {
+                        gone.store(true, Ordering::SeqCst);
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(30));
+                }
+            }
+        });
+        (Runners { ollama: Arc::new(Ollama::external(&base, PathBuf::from("/nowhere"))), splash: None }, rx, hung_up)
+    }
+
+    const STREAM: &str = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nX-Secret: no\r\nConnection: close\r\n\r\n";
+
+    fn rest_of(mut stream: TcpStream) -> String {
+        let mut out = String::new();
+        let _ = stream.read_to_string(&mut out);
+        out
+    }
+
+    #[test]
+    fn only_this_computer_a_private_network_and_tailscale_are_near() {
+        let near = |peer: &str, own: &str| nearby(peer.parse().unwrap(), own.parse().unwrap());
+        for peer in ["127.0.0.1", "10.1.2.3", "172.16.0.9", "172.31.255.1", "192.168.1.20", "169.254.7.7", "100.64.0.1", "100.127.255.254", "::ffff:192.168.1.20", "::ffff:100.69.1.1"] {
+            assert!(near(peer, "192.168.1.167"), "{peer}");
+            assert!(near(peer, "::ffff:192.168.1.167"), "{peer}");
+        }
+        for peer in ["8.8.8.8", "172.32.0.1", "192.169.0.1", "100.63.0.1", "100.128.0.1", "::ffff:8.8.8.8", "2600:4040:772b:9b00::5"] {
+            assert!(!near(peer, "192.168.1.167"), "{peer}");
+        }
+        let own = "2600:4040:772b:9b00:1471:f244:4ded:27c0";
+        for peer in ["::1", "fe80::1", "fd7a:115c:a1e0::b138:8546", "2600:4040:772b:9b00:1::9"] {
+            assert!(near(peer, own), "{peer}");
+        }
+        for peer in ["2600:4040:772b:9b01::9", "2001:4860:4860::8888"] {
+            assert!(!near(peer, own), "{peer}");
+        }
+        assert!(!near("2001:0:4136:e378:8000:63bf:3fff:fdd2", "2001:0:4136:e378:1::7"), "two homes with one Teredo server");
+        // And Windows' firewall lets through nobody else.
+        for net in NEAR.split(',').skip(1) {
+            assert!(near(net.split('/').next().unwrap(), "192.168.1.167"), "{net}");
+        }
+    }
+
+    #[test]
+    fn nothing_is_told_without_the_key_and_the_models_are_told_with_it() {
+        let app = App::new("others-key");
+        let get = |auth: &str| format!("GET /v1/models?client_version=1 HTTP/1.1\r\nHost: x\r\n{auth}\r\n");
+        for auth in ["", "Authorization: Bearer \r\n", "Authorization: Bearer wrong\r\n", "Authorization: Basic x\r\n", "x-api-key: wrong\r\n"] {
+            let said = app.raw("127.0.0.1", &get(auth));
+            assert!(said.starts_with("HTTP/1.1 401 ") && !said.contains(MODEL), "{auth}: {said}");
+        }
+        // Refused before its body came, however large it says that is.
+        assert!(app.raw("127.0.0.1", "POST /v1/responses HTTP/1.1\r\nContent-Length: 99999999\r\n\r\n").starts_with("HTTP/1.1 401 "));
+        for auth in [format!("Authorization: Bearer {}\r\n", app.key), format!("authorization: bearer {}\r\n", app.key), format!("X-Api-Key: {}\r\n", app.key)] {
+            for host in ["127.0.0.1", "::1"] {
+                let said = app.raw(host, &get(&auth));
+                assert!(said.starts_with("HTTP/1.1 200 OK") && said.contains(r#""id":"own-model""#) && said.contains(r#""id":"other""#), "{said}");
+            }
+        }
+        assert!(app.commands.try_recv().is_err(), "none of it is the agent's work");
+    }
+
+    #[test]
+    fn what_cannot_be_answered_is_refused_with_the_reason() {
+        let app = App::new("others-refused");
+        let post = |path: &str, body: &str| app.raw("127.0.0.1", &app.post(path, body));
+        let ask = format!(r#"{{"model":"{MODEL}"}}"#);
+        assert!(post("/api/delete", &ask).starts_with("HTTP/1.1 404 "), "Ollama's own ways in stay closed");
+        assert!(post("/v1/responses/resp_1", &ask).starts_with("HTTP/1.1 404 "));
+        assert!(post("/v1/responses", "[1]").contains("not a JSON object"));
+        assert!(post("/v1/responses", "{").contains("not a JSON object"));
+        let said = post("/v1/responses", r#"{"model":"own-model:cloud"}"#);
+        assert!(said.starts_with("HTTP/1.1 404 ") && said.contains("It has: own-model, other."), "{said}");
+        for second in ["MODEL", "Model", "mod\\u0045l"] {
+            let said = post("/v1/responses", &format!(r#"{{"model":"{MODEL}","{second}":"gpt-oss:120b-cloud"}}"#));
+            assert!(said.starts_with("HTTP/1.1 400 ") && said.contains("names its model twice"), "Ollama would take the last: {said}");
+        }
+        assert!(post("/v1/responses", &format!(r#"{{"model":"{MODEL}","model":"x:cloud"}}"#)).starts_with("HTTP/1.1 404 "), "the last is the one looked at");
+        let head = |more: &str| format!("POST /v1/responses HTTP/1.1\r\nAuthorization: Bearer {}\r\n{more}\r\n", app.key);
+        assert!(app.raw("127.0.0.1", &head("Transfer-Encoding: chunked\r\n")).starts_with("HTTP/1.1 411 "));
+        assert!(app.raw("127.0.0.1", &head("Content-Length: 99999999\r\n")).starts_with("HTTP/1.1 413 "));
+        assert!(app.raw("127.0.0.1", &format!("GET / HTTP/1.1\r\nX: {}\r\n\r\n", "x".repeat(MAX_HEAD + 9000))).starts_with("HTTP/1.1 400 "));
+        app.others.status.lock().unwrap().models.clear();
+        assert!(post("/v1/responses", &ask).starts_with("HTTP/1.1 503 "), "no model is ready");
+        assert!(app.commands.try_recv().is_err());
+    }
+
+    #[test]
+    fn a_request_goes_on_as_it_was_written_and_its_answer_comes_back_whole() {
+        let app = App::new("others-whole");
+        let (runners, sent, _) = ollama(vec![STREAM, SPOKEN, ENDED]);
+        // The order, the spaces and a number no float holds stay.
+        let body = format!(r#"{{ "z": 12345678901234567890123, "model": "{MODEL}", "a":[1, 2]}}"#);
+        let (stream, asked) = app.asked(&body);
+        answer(&runners, asked);
+        assert_eq!(sent.recv().unwrap(), format!("/v1/responses {body}"));
+        let said = rest_of(stream);
+        assert!(said.starts_with("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n"), "{said}");
+        assert!(!said.contains("X-Secret"), "{said}");
+        assert!(said.contains(SPOKEN) && said.contains(ENDED) && said.ends_with("\r\n0\r\n\r\n"), "{said:?}");
+
+        // A program that asks first whether it may send.
+        let mut stream = app.connect("127.0.0.1").unwrap();
+        stream.write_all(format!("POST /v1/responses HTTP/1.1\r\nExpect: 100-continue\r\nAuthorization: Bearer {}\r\nContent-Length: {}\r\n\r\n", app.key, body.len()).as_bytes()).unwrap();
+        let mut said = [0u8; 25];
+        stream.read_exact(&mut said).unwrap();
+        assert_eq!(&said, b"HTTP/1.1 100 Continue\r\n\r\n");
+        stream.write_all(body.as_bytes()).unwrap();
+        assert!(matches!(app.commands.recv_timeout(Duration::from_secs(10)), Ok(Command::Answer(a)) if a.body == body));
+    }
+
+    #[test]
+    fn an_answer_that_breaks_off_does_not_look_whole_and_a_refusal_is_passed_on() {
+        let app = App::new("others-broken");
+        let body = format!(r#"{{"model":"{MODEL}"}}"#);
+        let run = |pieces| {
+            let (stream, asked) = app.asked(&body);
+            answer(&ollama(pieces).0, asked);
+            rest_of(stream)
+        };
+        let said = run(vec![STREAM, SPOKEN]);
+        assert!(said.contains(SPOKEN) && !said.ends_with("0\r\n\r\n"), "{said:?}");
+        let said = run(vec!["HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: 11\r\n\r\n{\"too\":big}"]);
+        assert!(said.starts_with("HTTP/1.1 400 ") && said.contains("{\"too\":big}") && said.ends_with("0\r\n\r\n"), "{said:?}");
+        let said = run(vec!["HTTP/1.1 500 X\r\nContent-Length: 28\r\n\r\n{\"error\":\"the runner stopped\"}"]);
+        assert!(said.starts_with("HTTP/1.1 502 ") && said.contains("the runner stopped"), "{said:?}");
+        let said = run(vec!["HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 99\r\n\r\n{\"half\":"]);
+        assert!(!said.ends_with("0\r\n\r\n"), "an answer in one piece, cut: {said:?}");
+    }
+
+    #[test]
+    fn one_who_hangs_up_or_is_shut_out_is_answered_no_further() {
+        let app = App::new("others-gone");
+        let body = format!(r#"{{"model":"{MODEL}"}}"#);
+        let long = || {
+            let mut pieces = vec![STREAM];
+            pieces.extend(std::iter::repeat_n(SPOKEN, 600));
+            ollama(pieces)
+        };
+        let (runners, sent, hung_up) = long();
+        let (stream, asked) = app.asked(&body);
+        let started = Instant::now();
+        let answering = std::thread::spawn(move || answer(&runners, asked));
+        sent.recv().unwrap();
+        drop(stream);
+        answering.join().unwrap();
+        assert!(started.elapsed() < Duration::from_secs(5));
+        until("the model goes on for nobody", || hung_up.load(Ordering::SeqCst));
+
+        // One who hung up while waiting is not asked about at all.
+        let (runners, sent, _) = long();
+        let (stream, asked) = app.asked(&body);
+        drop(stream);
+        std::thread::sleep(Duration::from_millis(50));
+        answer(&runners, asked);
+        assert!(sent.try_recv().is_err());
+
+        let (stream, asked) = app.asked(&body);
+        let answering = std::thread::spawn(move || answer(&runners, asked));
+        sent.recv().unwrap();
+        app.others.switch_off().unwrap();
+        answering.join().unwrap();
+        assert!(!rest_of(stream).ends_with("0\r\n\r\n"));
+    }
+
+    #[test]
+    fn a_model_that_only_shows_it_is_there_is_given_up() {
+        let app = App::new("others-silent");
+        let mut pieces = vec![STREAM];
+        pieces.extend(std::iter::repeat_n("event: response.in_progress\ndata: {}\n\n: still here\n\n", 600));
+        let (stream, asked) = app.asked(&format!(r#"{{"model":"{MODEL}","stream":true}}"#));
+        let started = Instant::now();
+        answer_within(&ollama(pieces).0, asked, Duration::from_millis(500), WHOLE_LIMIT);
+        assert!((500..5000).contains(&(started.elapsed().as_millis() as u64)));
+        assert!(!rest_of(stream).ends_with("0\r\n\r\n"));
+    }
+
+    #[test]
+    fn a_model_that_does_not_come_to_an_end_is_given_up() {
+        let app = App::new("others-endless");
+        let mut pieces = vec![STREAM];
+        pieces.extend(std::iter::repeat_n(SPOKEN, 600));
+        let (runners, _sent, hung_up) = ollama(pieces);
+        let (stream, asked) = app.asked(&format!(r#"{{"model":"{MODEL}","stream":true}}"#));
+        let started = Instant::now();
+        answer_within(&runners, asked, SILENT_LIMIT, Duration::from_millis(700));
+        assert!((700..5000).contains(&(started.elapsed().as_millis() as u64)));
+        let said = rest_of(stream);
+        assert!(said.contains(SPOKEN) && !said.ends_with("0\r\n\r\n"), "{said:?}");
+        until("the model goes on", || hung_up.load(Ordering::SeqCst));
+    }
+
+    /// An Ollama that says nothing until the other side closes; true then.
+    fn mute() -> (Runners, Receiver<()>, Arc<AtomicBool>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let (tx, rx) = mpsc::channel();
+        let closed = Arc::new(AtomicBool::new(false));
+        let its = closed.clone();
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = read_head(&mut stream);
+            let _ = tx.send(());
+            let _ = stream.set_read_timeout(None);
+            while matches!(stream.read(&mut [0u8; 4096]), Ok(n) if n > 0) {}
+            its.store(true, Ordering::SeqCst);
+        });
+        (Runners { ollama: Arc::new(Ollama::external(&base, PathBuf::from("/nowhere"))), splash: None }, rx, closed)
+    }
+
+    #[test]
+    fn an_answer_in_one_piece_that_takes_too_long_is_refused_and_one_nobody_waits_for_ends() {
+        let app = App::new("others-one-piece");
+        for (more, hint) in [("", true), (r#","stream":true"#, false)] {
+            let (runners, _sent, closed) = mute();
+            let (stream, asked) = app.asked(&format!(r#"{{"model":"{MODEL}"{more}}}"#));
+            answer_within(&runners, asked, Duration::from_millis(300), WHOLE_LIMIT);
+            let said = rest_of(stream);
+            assert!(said.starts_with("HTTP/1.1 504 ") && said.contains("Ask for it as a stream") == hint, "{said}");
+            until("the model goes on", || closed.load(Ordering::SeqCst));
+        }
+
+        let (runners, sent, closed) = mute();
+        let (stream, asked) = app.asked(&format!(r#"{{"model":"{MODEL}"}}"#));
+        let answering = std::thread::spawn(move || answer(&runners, asked));
+        sent.recv().unwrap();
+        assert!(!closed.load(Ordering::SeqCst));
+        drop(stream);
+        answering.join().unwrap();
+        until("the model goes on for nobody", || closed.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn those_without_the_key_do_not_take_the_places_of_those_with_it() {
+        let app = App::new("others-places");
+        let get = format!("GET /v1/models HTTP/1.1\r\nAuthorization: Bearer {}\r\n\r\n", app.key);
+        // As many at once as there are places, all with the key: each is answered.
+        for _ in 0..5 {
+            let all: Vec<TcpStream> = (0..MAX_AT_ONCE).map(|_| app.connect("127.0.0.1").unwrap()).collect();
+            for mut stream in all {
+                stream.write_all(get.as_bytes()).unwrap();
+                assert!(rest_of(stream).starts_with("HTTP/1.1 200 "));
+            }
+        }
+        until("the ones before are still there", || app.others.strangers.lock().unwrap().is_empty());
+
+        // A neighbour takes all it can get and says nothing.
+        let idle: Vec<TcpStream> = (0..40).map(|_| app.connect("127.0.0.1").unwrap()).collect();
+        until("they are not there", || app.others.strangers.lock().unwrap().len() == MAX_STRANGERS_EACH);
+        assert!(app.raw("::1", &get).starts_with("HTTP/1.1 200 "), "another address has its own places");
+        assert_eq!(app.others.at_once.load(Ordering::SeqCst), 0);
+        drop(idle);
+        until("their places are not given back", || app.others.strangers.lock().unwrap().is_empty());
+        assert!(app.raw("127.0.0.1", &get).starts_with("HTTP/1.1 200 "));
+
+        // Together they get no more than their part.
+        let all: Arc<Mutex<Vec<IpAddr>>> = Arc::default();
+        let there: Vec<Stranger> = (0..200u8).filter_map(|i| Stranger::enter(&all, Ipv4Addr::new(10, 0, 0, i).into())).collect();
+        assert_eq!(there.len(), MAX_STRANGERS);
+        drop(there);
+        assert!(all.lock().unwrap().is_empty());
+        let one: IpAddr = "::ffff:10.0.0.1".parse().unwrap();
+        let _there: Vec<Stranger> = (1..MAX_STRANGERS_EACH).filter_map(|_| Stranger::enter(&all, one)).collect();
+        let _last = Stranger::enter(&all, one.to_canonical()).unwrap();
+        assert!(Stranger::enter(&all, one).is_none(), "one address, however it is written");
+
+        // With the key there is an end too, and it is said.
+        let body = format!(r#"{{"model":"{MODEL}"}}"#);
+        let mut waiting = Vec::new();
+        for _ in 0..MAX_AT_ONCE {
+            waiting.push(app.asked(&body));
+        }
+        assert!(app.others.strangers.lock().unwrap().is_empty());
+        assert!(app.raw("127.0.0.1", &get).starts_with("HTTP/1.1 429 "));
+        waiting.pop();
+        assert!(app.raw("127.0.0.1", &get).starts_with("HTTP/1.1 200 "));
+    }
+
+    #[test]
+    fn the_firewall_is_opened_for_this_program_this_port_and_near_networks_only() {
+        let said = firewall_commands(r"C:\Users\Tom & Ann\Joinery Local AI\joinery-local-ai.exe");
+        let (first, second) = said.split_once("\" & \"NETSH").unwrap();
+        assert_eq!(first, r#""NETSH" advfirewall firewall delete rule name=all dir=in program="C:\Users\Tom & Ann\Joinery Local AI\joinery-local-ai.exe"#);
+        assert!(second.contains("action=allow") && second.contains(" localport=11441 remoteip=LocalSubnet,10.0.0.0/8,") && second.ends_with(r#"ai.exe""#), "{second}");
+        assert_eq!(said.matches("NETSH").count(), 2);
+    }
+
+    #[test]
+    fn switching_it_off_ends_the_key_and_closing_the_app_does_not() {
+        let app = App::new("others-switch");
+        #[cfg(unix)]
+        assert_eq!(std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(app.dir.join(KEY_FILE)).unwrap().permissions()) & 0o777, 0o600);
+        assert_eq!(app.key.len(), 64);
+        app.others.switch_on().unwrap();
+        assert_eq!(saved_key(&app.dir).unwrap(), app.key, "on again while it is on changes nothing");
+        assert_eq!(app.others.line().unwrap(), "Other computers can use this AI");
+
+        app.others.close();
+        assert!(!app.others.is_on());
+        app.wait_shut();
+        let again = Others::new(&app.dir, app.others.port, app.others.status.clone(), app.others.commands.clone());
+        assert!(again.is_on(), "the next start lets them in");
+        app.wait_open();
+        assert!(again.address_and_key().unwrap().contains(&app.key));
+
+        again.switch_off().unwrap();
+        assert!(!again.is_on() && saved_key(&app.dir).is_none());
+        app.wait_shut();
+        assert!(again.address_and_key().is_none() && again.codex_settings().is_none());
+        again.switch_on().unwrap();
+        assert_ne!(saved_key(&app.dir).unwrap(), app.key, "and a new key after");
+        app.wait_open();
+        assert!(app.raw("127.0.0.1", &app.post("/v1/responses", "{}")).starts_with("HTTP/1.1 401 "));
+        again.close();
+    }
+
+    /// A program the app starts holds what the app has open until it has begun.
+    /// So the port is never opened just to look: whoever came in that moment
+    /// would reach nobody, and the port would seem to be taken.
+    #[cfg(unix)]
+    #[test]
+    fn the_first_one_to_come_is_answered_while_programs_are_started() {
+        let dir = temp_dir("others-first");
+        let done = Arc::new(AtomicBool::new(false));
+        let starting: Vec<_> = (0..3)
+            .map(|_| {
+                let done = done.clone();
+                std::thread::spawn(move || {
+                    while !done.load(Ordering::SeqCst) {
+                        let _ = std::process::Command::new("true").status();
+                    }
+                })
+            })
+            .collect();
+        let mut wrong = Vec::new();
+        for _ in 0..60 {
+            let others = Others::new(&dir, free_port(), first_status(), mpsc::channel().0);
+            others.switch_on().unwrap();
+            let start = Instant::now();
+            let said = loop {
+                if let Ok(mut stream) = TcpStream::connect((Ipv4Addr::LOCALHOST, others.port)) {
+                    let _ = stream.write_all(b"GET /v1/models HTTP/1.1\r\n\r\n");
+                    break rest_of(stream);
+                }
+                assert!(start.elapsed() < Duration::from_secs(4), "it does not listen: {:?}", others.line());
+            };
+            if !said.starts_with("HTTP/1.1 401 ") {
+                wrong.push(format!("{said:?} {:?}", others.line()));
+            }
+            others.switch_off().unwrap();
+        }
+        done.store(true, Ordering::SeqCst);
+        starting.into_iter().for_each(|t| t.join().unwrap());
+        assert!(wrong.is_empty(), "{} of 60: {:?}", wrong.len(), wrong.first());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_port_another_program_has_is_said() {
+        let dir = temp_dir("others-port");
+        for address in [IpAddr::from(Ipv4Addr::UNSPECIFIED), Ipv6Addr::UNSPECIFIED.into()] {
+            let taken = TcpListener::bind((address, 0)).unwrap();
+            let port = taken.local_addr().unwrap().port();
+            let others = Others::new(&dir, port, first_status(), mpsc::channel().0);
+            others.switch_on().unwrap();
+            until("it is not said", || others.line().unwrap().contains("could not be opened"));
+            // Not by halves either: its own connections would be answered.
+            for host in ["127.0.0.1", "::1"] {
+                let Ok(mut stream) = TcpStream::connect((host, port)) else { continue };
+                stream.set_read_timeout(Some(Duration::from_millis(300))).unwrap();
+                let _ = stream.write_all(b"GET /v1/models HTTP/1.1\r\n\r\n");
+                assert!(!matches!(stream.read(&mut [0u8; 9]), Ok(n) if n > 0), "{address} taken, answered at {host}");
+            }
+            others.switch_off().unwrap();
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_settings_file_for_codex_names_the_address_the_model_and_the_window() {
+        let addresses: Vec<IpAddr> = ["100.69.133.69", "192.168.1.167"].iter().map(|a| a.parse().unwrap()).collect();
+        let said = codex(&addresses, PORT, "abc", "own-model", Some(65536)).unwrap();
+        let wanted = "\
+# Save this as joinery.config.toml in the .codex folder of your home folder,
+# then start Codex with: codex --profile joinery
+model = \"own-model\"
+model_provider = \"joinery\"
+model_context_window = 65536
+model_auto_compact_token_limit = 57344
+web_search = \"disabled\"
+
+[model_providers.joinery]
+name = \"Joinery Local AI\"
+base_url = \"http://100.69.133.69:11441/v1\"
+# Or, on the same network: base_url = \"http://192.168.1.167:11441/v1\"
+wire_api = \"responses\"
+experimental_bearer_token = \"abc\"
+";
+        assert_eq!(said, wanted);
+        assert!(codex(&[], PORT, "abc", "m", None).is_none());
+        assert_eq!(url(&"fd7a::1".parse().unwrap(), 5), "http://[fd7a::1]:5/v1");
+        assert_eq!(
+            told(&addresses, PORT, "abc", &["a".into(), "b".into()]),
+            "Address: http://100.69.133.69:11441/v1\nOr, on the same network: http://192.168.1.167:11441/v1\nKey: abc\nModel: a, or b\n"
+        );
+    }
+
+    #[test]
+    fn the_end_and_the_words_of_each_way_to_answer_are_known() {
+        let hear = |text: &str| {
+            let mut e = Events::default();
+            // However it is cut into pieces.
+            let spoke = text.as_bytes().chunks(3).fold(false, |s, c| e.hear(c) | s);
+            (spoke, e.ended)
+        };
+        assert_eq!(hear(": here\n\n"), (false, false));
+        assert_eq!(hear("event: response.in_progress\ndata: {}\n\n"), (false, false));
+        assert_eq!(hear("event: ping\r\ndata: {}\r\n\r\n"), (false, false));
+        assert_eq!(hear(SPOKEN), (true, false));
+        assert_eq!(hear("data: {\"choices\":[]}\n\n"), (true, false));
+        assert_eq!(hear("data: {\"choices\":[]}\n\ndata: [DONE]\n\n"), (true, true));
+        for name in ["response.completed", "response.incomplete", "response.failed", "message_stop", "error"] {
+            assert!(hear(&format!("event: {name}\ndata: {{}}\n\n")).1, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_program_that_says_it_failed_is_told_from_one_that_finds_fault_with_the_request() {
+        let failed = |text: &str| {
+            let mut e = Events::default();
+            for c in text.as_bytes().chunks(5) {
+                e.hear(c);
+            }
+            e.failed
+        };
+        let long = "x".repeat(2000);
+        assert!(failed("data: {\"error\": {\"message\": \"the engine stopped\", \"type\": \"server_error\"}}\n\ndata: [DONE]\n\n"));
+        assert!(failed("data: {\"error\":\"plain\"}\n\n"));
+        assert!(failed("event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"api_error\",\"message\":\"x\"}}\n\n"));
+        assert!(failed("event: response.failed\ndata: {\"response\":{\"error\":{\"message\":\"x\",\"type\":\"server_error\"}}}\n\n"));
+        assert!(failed("event: response.failed\ndata: not to be read\n\n"));
+        for fine in [
+            format!("data: {{\"error\":{{\"message\":\"{long}\",\"type\":\"invalid_request_error\"}}}}\n\n"),
+            "event: response.completed\ndata: {\"response\":{\"error\":null}}\n\n".into(),
+            "data: {\"choices\":[{\"delta\":{\"content\":\"{\\\"error\\\":1}\"}}]}\n\n".into(),
+        ] {
+            assert!(!failed(&fine), "{fine}");
+        }
+    }
+
+    #[test]
+    fn settings_are_put_in_front_and_only_where_none_is_named() {
+        let settings = [("top_k".to_string(), json!(20)), ("temperature".to_string(), json!(0.5))];
+        assert_eq!(with_settings(r#" {"b": 1, "temperature":1 }"#, &settings), r#"{"top_k":20,"b": 1, "temperature":1 }"#);
+        assert_eq!(with_settings(r#"{"b":1}"#, &[]), r#"{"b":1}"#);
+        assert_eq!(with_settings("[]", &settings), "[]");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn splash_answers_where_it_can_and_a_bad_request_is_not_its_failure() {
+        let rig = crate::splash::tests::Rig::new("others").with_helper();
+        let pass = |path: &str| {
+            let turn: Arc<Turn> = Arc::default();
+            let mut reply = rig.runners.pass(path, "known", r#"{"model":"known","messages":[{"role":"user","content":"hello"}]}"#, &turn).unwrap();
+            let (code, with_splash) = (reply.status, turn.with_splash.load(Ordering::Relaxed));
+            let mut said = String::new();
+            let _ = reply.body.read_to_string(&mut said);
+            (code, with_splash, said)
+        };
+        let (code, with_splash, said) = pass("/v1/chat/completions");
+        assert!(code == 200 && with_splash && said.contains("from splash"), "{code} {said}");
+        let sent = std::fs::read_to_string(rig.dir.join("requests")).unwrap();
+        assert!(sent.contains(r#""top_k":20"#) && sent.contains(r#""temperature":1"#), "with the model's own settings: {sent}");
+
+        rig.mode("refuse");
+        for _ in 0..crate::splash::MAX_FAILURES {
+            let (code, with_splash, said) = pass("/v1/chat/completions");
+            assert!(code == 400 && with_splash && said.contains("exceeds the context window"), "{code} {said}");
+        }
+        assert_eq!(rig.splash().failures(), 0);
+        rig.mode("die");
+        assert!(pass("/v1/chat/completions").2.contains("from ollama"), "one that dies leaves it to Ollama");
+        assert_eq!(rig.splash().failures(), 1);
+
+        // One that fails within its answer: the asker is told, and it counts,
+        // as in a site's job, until Splash rests.
+        let app = App::new("others-splash");
+        app.others.status.lock().unwrap().models = vec!["known".into()];
+        let ask = || {
+            let mut stream = app.connect("127.0.0.1").unwrap();
+            let body = r#"{"model":"known","stream":true,"messages":[{"role":"user","content":"hello"}]}"#;
+            stream.write_all(app.post("/v1/chat/completions", body).as_bytes()).unwrap();
+            let Ok(Command::Answer(asked)) = app.commands.recv_timeout(Duration::from_secs(10)) else { panic!("it did not reach the agent") };
+            answer(&rig.runners, asked);
+            rest_of(stream)
+        };
+        // Neither an answer in one piece that takes long nor one without an end
+        // is its fault. It answers once before, so that it is running.
+        rig.mode("");
+        assert!(ask().contains("from splash"));
+        assert_eq!(rig.splash().failures(), 0);
+        rig.mode("silent");
+        for (stream, silent, whole) in [(false, 300, 60_000), (true, 60_000, 300)] {
+            let mut asking = app.connect("127.0.0.1").unwrap();
+            let body = format!(r#"{{"model":"known","stream":{stream},"messages":[{{"role":"user","content":"hello"}}]}}"#);
+            asking.write_all(app.post("/v1/chat/completions", &body).as_bytes()).unwrap();
+            let Ok(Command::Answer(asked)) = app.commands.recv_timeout(Duration::from_secs(10)) else { panic!("it did not reach the agent") };
+            answer_within(&rig.runners, asked, Duration::from_millis(silent), Duration::from_millis(whole));
+            assert_eq!(rig.splash().failures(), 0, "stream {stream}");
+        }
+        rig.mode("cut");
+        for failures in 1..=crate::splash::MAX_FAILURES {
+            let said = ask();
+            assert!(said.contains("the engine stopped") && said.ends_with("0\r\n\r\n"), "{said:?}");
+            // The last of them starts its rest, and the count over.
+            assert_eq!(rig.splash().failures(), failures % crate::splash::MAX_FAILURES);
+        }
+        assert!(ask().contains("from ollama"), "it rests");
+    }
+}

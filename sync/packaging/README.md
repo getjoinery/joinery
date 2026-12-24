@@ -213,7 +213,9 @@ Ollama's Windows build itself (1.7 GB, pinned by version, size and SHA-256 in
 installer is per-user (NSIS, no administrator), starts the app at logon
 (`HKCU\...\Run`, value `JoineryLocalAI`), and its uninstaller leaves the site
 and deletes the app, `%LOCALAPPDATA%\Joinery Local AI` (Ollama and the model)
-and every entry. On Windows on ARM it refuses to install; `/TESTONARM` lets a
+and every entry. The firewall rule *Joinery Local AI*, which the app makes when
+other computers are let in, goes too: that asks for an administrator, and a
+silent uninstall without those rights leaves it. On Windows on ARM it refuses to install; `/TESTONARM` lets a
 development VM install it anyway.
 
 It builds natively on Windows, on an ARM64 PC too, with Visual Studio's x64
