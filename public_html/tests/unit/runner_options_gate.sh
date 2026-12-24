@@ -37,7 +37,7 @@ echo "== --help prints usage and runs nothing =="
 php "$RUNNER" --help >"$T/out" 2>"$T/err"; rc=$?
 chk "--help exits 0" "$rc" "0"
 chk "--help prints the usage line" "$(grep -c '^Usage: php tests/run.php' "$T/out")" "1"
-chk "--help names every option" "$(grep -cE '^  --(filter|only|changed|mine|copy|slow|fresh|no-wait|serial|timeout|json|list|help)' "$T/out")" "13"
+chk "--help names every option" "$(grep -cE '^  --(filter|only|changed|mine|files|copy|slow|fresh|no-wait|serial|timeout|json|list|help)' "$T/out")" "14"
 chk "--help runs no test" "$(grep -c 'PASS\|FAIL' "$T/out")" "0"
 php "$RUNNER" -h >"$T/out2" 2>/dev/null; rc=$?
 chk "-h is the same" "$rc:$(cmp -s "$T/out" "$T/out2" && echo same)" "0:same"

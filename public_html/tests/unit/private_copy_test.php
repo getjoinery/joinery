@@ -9,7 +9,7 @@
  * timeout: 120
  */
 /**
- * A run on a private copy of the tree (--mine, --copy; tests/lib/private_copy.php).
+ * A run on a private copy of the tree (--mine, --files, --copy; tests/lib/private_copy.php).
  *
  * The parts are exercised on a small throwaway repository. The last section
  * makes a real copy of this tree in a temp folder and starts its runner, with
@@ -80,6 +80,27 @@ list($files, $say) = private_copy_mine($site, array(), $weak);
 $text = implode("\n", $say);
 check(!in_array('public_html/b.php', $files, true) && preg_match('/^LEFT OUT, 1 changed while a command of yours ran.*\n  public_html\/b\.php  \(other\)$/m', $text) === 1,
 	'a file another session is the likelier author of is left out, counted and named', $text);
+list($files, $say, $err) = private_copy_mine($site, array('b.php'), $log, true);
+$text = implode("\n", $say);
+check($files === array('public_html/b.php') && $err === '', '--files is the whole list: nothing the log calls mine comes with it', json_encode($files));
+check(preg_match('/^Not named, so not tested.*\(2\):\n  public_html\/a\.php\n  public_html\/new\.php  \(or other\)$/', $text) === 1, 'and the run names what the log calls mine or perhaps mine', $text);
+list(, $say) = private_copy_mine($site, array('a.php', 'new.php'), $log, true);
+$text = implode("\n", $say);
+check(strpos($text, 'Not named') === false && strpos($text, 'public_html/a.php  (other)') !== false && strpos($text, 'public_html/new.php  (other)') !== false, 'a named file another session edited too is said to be whole', $text);
+list($files, $say, $err) = private_copy_mine($site, array('b.php'), null, true);
+check($files === array('public_html/b.php') && count($say) === 1 && strpos($say[0], 'cannot say') !== false && $err === '', 'it needs no log, and says what it then cannot tell', implode("\n", $say));
+mkdir($site . '/public_html/folder');
+file_put_contents($site . '/public_html/folder/one.php', "<?php\n");
+file_put_contents($site . '/public_html/folder/two.php', "<?php\n");
+$by_folder = array('mine' => array('public_html/a.php', 'public_html/folder/one.php'), 'outranked' => array('public_html/folder/two.php' => array('third')));
+list($files, $say) = private_copy_mine($site, array('folder', './a.php'), $by_folder, true);
+$text = implode("\n", $say);
+check($files === array('public_html/folder/one.php', 'public_html/folder/two.php', 'public_html/a.php'), 'a folder is the changed files in it, and ./a.php is a.php', json_encode($files));
+check(strpos($text, 'Not named') === false && strpos($text, 'public_html/folder/two.php  (third)') !== false, 'so none of them is called untested, and another session\'s is said to be in', $text);
+array_map('unlink', glob($site . '/public_html/folder/*'));
+rmdir($site . '/public_html/folder');
+check(strpos(private_copy_mine($site, array(), $log, true)[2], '--files=PATH') !== false && strpos(private_copy_mine($site, array('.gitignore'), $log, true)[2], "--files: '.gitignore' has no uncommitted change") === 0,
+	'an empty list is refused, and so is a file with no change');
 
 section('The copy');
 list($copy, $err) = private_copy_build($site, $tree, $tmp . '/one');
@@ -252,7 +273,7 @@ $run = function ($root, $args, $env = array()) use ($tmp) {
 	exec($cmd . ' ' . escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg($root . '/tests/run.php') . ' ' . $args . ' 2>&1', $out, $rc);
 	return array($rc, implode("\n", $out));
 };
-foreach (array('--mine --copy', '--mine --changed', '--mine --only=tests/unit/private_copy_test.php', 'live --copy', 'deploy --mine') as $args) {
+foreach (array('--mine --copy', '--mine --changed', '--mine --only=tests/unit/private_copy_test.php', '--files=', '--files=tests/run.php --mine', '--files=tests/run.php --copy=HEAD', '--files=tests/run.php --changed', 'live --copy', 'deploy --mine') as $args) {
 	list($rc, $out) = $run($ROOT, $args);
 	check($rc === 2 && substr_count($out, "\n") === 0 && $out !== '', "refused with one line: $args", $out);
 }

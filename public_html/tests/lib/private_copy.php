@@ -31,6 +31,7 @@
  * git, so only the first run of a session pays for making one. One unused for
  * PRIVATE_COPY_TTL_S is removed.
  *
+ * @version 1.4 - --files: the last commit plus the files named, and no others
  * @version 1.3 - --copy=HEAD: the last commit alone
  * @version 1.2 - a kept copy follows the tree it is asked for, not the one that first made it
  * @version 1.1 - a suite that asks for a page is answered by the copy's own server (private_web.php)
@@ -400,20 +401,39 @@ function private_copy_agent($source, $dir, $tree = null) {
  * log of who changed what: its own files, and any it cannot tell are not its
  * own, because leaving out a file the session did change would pass a test that
  * never saw the change.
+ *
+ * With $only_named ($option is then --files) the names are the whole list, as for the
+ * files of one commit, and what the log calls this session's beside them is printed.
  */
-function private_copy_mine($site_root, array $named, ?array $log) {
+function private_copy_mine($site_root, array $named, ?array $log, $only_named = false) {
 	$files = array(); $say = array();
+	$option = $only_named ? '--files' : '--mine';
 	foreach ($named as $p) {
 		$p = strpos($p, $site_root . '/') === 0 ? substr($p, strlen($site_root) + 1) : $p;
-		$dirty = null;
+		// By git's own names, as the log has them: a folder is the changed files in it, and ./x is x.
+		$dirty = array();
 		foreach (array_unique(array($p, 'public_html/' . $p)) as $try) {
-			list($rc, $out) = private_copy_git($site_root, array('--no-optional-locks', '--literal-pathspecs', 'status', '--porcelain', '--untracked-files=all', '--', $try));
-			if ($rc === 0 && $out) { $dirty = $try; break; }
+			list($rc, $out) = private_copy_git($site_root, array('--no-optional-locks', '--literal-pathspecs', 'status', '--porcelain', '-z', '--no-renames', '--untracked-files=all', '--', $try));
+			foreach ($rc === 0 ? explode("\0", implode("\n", $out)) : array() as $entry) {
+				if (preg_match('/^[ MTADRCU?]{2} (.+)\z/ms', $entry, $m)) $dirty[$m[1]] = true;
+			}
+			if ($dirty) break;
 		}
-		if ($dirty === null) return array(null, array(), "--mine: '$p' has no uncommitted change.");
-		$files[$dirty] = true;
+		if (!$dirty) return array(null, array(), "$option: '$p' has no uncommitted change.");
+		$files += $dirty;
 	}
-	if ($log === null) {
+	if ($only_named) {
+		if (!$files) return array(null, array(), '--files tests the files it names, and it names none: --files=PATH,PATH');
+		if ($log === null) $say[] = '`work --mine` gave no answer, so this run cannot say which other files are yours.';
+		$log = $log ?? array();
+		$shared = array_intersect_key(($log['shared'] ?? array()) + ($log['unclear'] ?? array()) + ($log['outranked'] ?? array()), $files);
+		$beside = array_diff(array_merge($log['mine'] ?? array(), array_keys($log['unclear'] ?? array())), array_keys($files));
+		if ($beside) {
+			$say[] = 'Not named, so not tested, though yours or perhaps yours by the log (' . count($beside) . '):';
+			foreach ($beside as $p) $say[] = '  ' . $p . (isset($log['unclear'][$p]) ? '  (or ' . implode(', ', $log['unclear'][$p]) . ')' : '');
+		}
+		$log = array('shared' => $shared);
+	} elseif ($log === null) {
 		if (!$files) return array(null, array(), '--mine cannot tell which files are yours: `work --mine` gave no answer. Name them: --mine=PATH,PATH');
 		return array(array_keys($files), array('`work --mine` gave no answer, so only the files you named are tested.'), '');
 	}
@@ -448,7 +468,7 @@ function private_copy_ask_work() {
 
 /**
  * Make the copy and become the runner in it. Returns only on failure, with an
- * exit code. $args are this runner's own, without --mine and --copy.
+ * exit code. $args are this runner's own, without --mine, --files and --copy.
  */
 function private_copy_run($root, $mode, array $named, array $args, $debug_on, $quiet) {
 	$fail = function ($why) { fwrite(STDERR, $why . "\n"); return 2; };
@@ -459,8 +479,8 @@ function private_copy_run($root, $mode, array $named, array $args, $debug_on, $q
 	$say = function ($line) use ($quiet) { if (!$quiet) echo $line . "\n"; };
 
 	$files = $mode === 'copy=HEAD' ? array() : null;
-	if ($mode === 'mine') {
-		list($files, $lines, $err) = private_copy_mine($site_root, $named, private_copy_ask_work());
+	if ($mode === 'mine' || $mode === 'files') {
+		list($files, $lines, $err) = private_copy_mine($site_root, $named, private_copy_ask_work(), $mode === 'files');
 		if ($err !== '') return $fail($err);
 		foreach ($lines as $l) $say($l);
 		$args[] = '--changed';
@@ -490,7 +510,7 @@ function private_copy_run($root, $mode, array $named, array $args, $debug_on, $q
 	if (!is_file($copy . '/public_html/tests/lib/private_copy.php')) {
 		return $fail("--$mode: the last commit's runner cannot run in a private copy. Use --changed until tests/lib/private_copy.php is committed.");
 	}
-	$say(($files === null ? 'Testing a copy of the whole tree as it stands' : ($mode === 'copy=HEAD' ? 'Testing the last commit' : 'Testing the last commit plus ' . count($files) . ' file' . (count($files) === 1 ? '' : 's') . ' of yours'))
+	$say(($files === null ? 'Testing a copy of the whole tree as it stands' : ($mode === 'copy=HEAD' ? 'Testing the last commit' : 'Testing the last commit plus ' . count($files) . ' file' . (count($files) === 1 ? '' : 's') . ($mode === 'files' ? ' you named' : ' of yours')))
 		. sprintf(', in %s (ready in %.1f s)', $copy, microtime(true) - $t0));
 
 	// The same process goes on as the copy's runner, so a signal reaches it and

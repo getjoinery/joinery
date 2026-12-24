@@ -206,10 +206,11 @@ check(empty($missing_finish),
 	implode('; ', $missing_finish));
 
 section('A slow suite says what it tests');
-$slow_silent = $slow_tier = array();
+$slow_silent = $slow_tier = $unread_lines = array();
 foreach (harness_discover($public_root)['declared'] as $d) {
-	if (empty($d['meta']['slow'])) continue;
 	$rel = harness_rel($d['path'], $public_root);
+	if (!empty($d['meta']['unknown'])) $unread_lines[] = $rel . ' (' . implode(', ', $d['meta']['unknown']) . ')';
+	if (empty($d['meta']['slow'])) continue;
 	if (!in_array($d['meta']['tier'], EVERYDAY_TIERS, true)) $slow_tier[] = $rel . ' (' . $d['meta']['tier'] . ')';
 	if (!array_filter($d['meta']['covers'], 'everyday_names_directly')) $slow_silent[] = $rel;
 }
@@ -333,8 +334,24 @@ check(harness_next_gate(array($q[0]), array($gate('r0', 90, array('rust')))) ===
 $header = tempnam(sys_get_temp_dir(), 'hc-');
 file_put_contents($header, "<?php\n/** @joinery-test\n * name: x\n * tier: test-db\n * alone: true\n * env: dev-only\n */\n");
 $parsed = harness_parse_metadata($header);
-unlink($header);
 check($parsed['alone'] === true && $parsed['env'] === 'dev-only', 'the header line is read, and the lines after it still are');
+check(!isset($parsed['unknown']), 'a header the runner can read has no such line');
+foreach (array('timout: 9', 'Timout: 9', 'time_out: 9', 'timeout = 9') as $line) {
+	file_put_contents($header, "<?php\n/** @joinery-test\n * name: x\n * $line\n * alone: true\n * timeout: 600\n *\n * note: what it does.\n * tier: live\n */\n");
+	$parsed = harness_parse_metadata($header);
+	check($parsed['alone'] === true && $parsed['timeout'] === 600 && $parsed['unknown'] === array($line), "a line nobody can read is named, and the lines below it still count: $line", json_encode($parsed));
+	check($parsed['tier'] === 'safe', 'and the text below the empty line is still no part of the header');
+}
+file_put_contents($header, "<?php\n/** @joinery-test\n * name: x\n * newer: true */\n/**\n * tier: live\n */\n");
+$parsed = harness_parse_metadata($header);
+check($parsed['tier'] === 'safe' && count($parsed['unknown']) === 1, 'nor is the comment after its own', json_encode($parsed));
+file_put_contents($header, "<?php\n/** @joinery-test\n * name: x\n */\n/**\n * tier: live\n */\n");
+check(harness_parse_metadata($header)['tier'] === 'safe', 'whatever the header\'s last line is');
+file_put_contents($header, "#!/bin/bash\n# @joinery-test\n# name: x\n# newer: true\n# needs: [rust]\nset -u\n");
+$parsed = harness_parse_metadata($header);
+check($parsed['needs'] === array('rust') && $parsed['unknown'] === array('newer: true'), 'in a shell gate too, where the code under it is none', json_encode($parsed));
+unlink($header);
+check(empty($unread_lines), 'every line of every header here is one the runner reads', implode('; ', $unread_lines));
 
 harness_finish();
 ?>

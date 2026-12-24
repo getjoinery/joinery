@@ -86,8 +86,8 @@ $filter = '';
 $only = '';                  // exact repo-relative path — run just this one declared test
 $tier_arg = 'safe';
 $timeout_override = null;     // --timeout= overrides every test's declared timeout
-$copy_mode = '';              // --mine or --copy: run in a private copy of the tree
-$mine_named = array();        // --mine=PATH,...: files to test beside the ones the log says are mine
+$copy_mode = '';              // --mine, --files or --copy: run in a private copy of the tree
+$mine_named = array();        // --mine=PATH,...: files to test beside the ones the log says are mine; --files=PATH,...: only these
 $want_fresh = false;          // --fresh: run everything selected, borrow no result
 $want_slow = false;           // --slow: a scoped run keeps every slow suite the change can reach
 $no_wait = false;             // --no-wait: exit 3 when the gate is held instead of waiting
@@ -99,12 +99,13 @@ foreach ($args as $a) {
 	if (strpos($a, '--only=') === 0)    { $only = substr($a, strlen('--only=')); continue; }
 	if (strpos($a, '--timeout=') === 0) { $timeout_override = max(1, (int)substr($a, strlen('--timeout='))); continue; }
 	if ($a === '--changed') { $changed_mode = true; continue; }
-	if ($a === '--mine' || strpos($a, '--mine=') === 0) {
-		$copy_mode = !in_array($copy_mode, array('', 'mine'), true) ? 'both' : 'mine';
-		$mine_named = array_merge($mine_named, array_filter(array_map('trim', explode(',', substr($a, strlen('--mine=')))), 'strlen'));
+	if ($a === '--mine' || strpos($a, '--mine=') === 0 || strpos($a, '--files=') === 0) {
+		list($how, $paths) = explode('=', substr($a, 2), 2) + array('', '');
+		$copy_mode = !in_array($copy_mode, array('', $how), true) ? 'both' : $how;
+		$mine_named = array_merge($mine_named, array_filter(array_map('trim', explode(',', $paths)), 'strlen'));
 		continue;
 	}
-	if ($a === '--copy' || $a === '--copy=HEAD') { $copy_mode = $copy_mode === 'mine' ? 'both' : substr($a, 2); continue; }
+	if ($a === '--copy' || $a === '--copy=HEAD') { $copy_mode = in_array($copy_mode, array('', 'copy', 'copy=HEAD'), true) ? substr($a, 2) : 'both'; continue; }
 	if (strpos($a, '--changed=') === 0) { $changed_mode = true; $changed_ref = substr($a, strlen('--changed=')); continue; }
 	if ($a === '--json' || $a === '--list' || $a === '--serial' || $a === '--lane-worker') continue;
 	if ($a === '--help' || $a === '-h') { fwrite(STDOUT, runner_usage()); exit(0); }
@@ -133,8 +134,9 @@ function runner_usage(): string {
 		. "  --changed[=REF]  only the suites the edited files can reach (not for live or deploy)\n"
 		. "  --mine[=PATHS]   test the last commit plus the files this session changed, in a private copy,\n"
 		. "                   with the suites those files can reach (PATHS: more files, comma-separated)\n"
+		. "  --files=PATHS    the same with only the files it names, whoever changed them: those of one commit\n"
 		. "  --copy[=HEAD]    run in a private copy of the whole tree as it stands now, or of the last commit\n"
-		. "  --slow           with --changed or --mine: also the slow suites the files can reach\n"
+		. "  --slow           with --changed, --mine or --files: also the slow suites the files can reach\n"
 		. "  --fresh          run every selected suite; borrow no earlier result\n"
 		. "  --no-wait        exit 3 at once if another run holds the gate or the test database\n"
 		. "  --serial         disable the test-db lane overlap\n"
@@ -206,17 +208,17 @@ $selected_tiers = $tiers_to_run[$tier_arg];
 $debug_on = (bool)Globalvars::get_instance()->get_setting('debug');
 $ROOT = dirname(__DIR__); // public_html
 
-// --mine and --copy: make the copy and go on as its runner. Returns only when
+// --mine, --files and --copy: make the copy and go on as its runner. Returns only when
 // that could not be done.
 if ($copy_mode !== '') {
-	if ($copy_mode === 'both' || $tier_arg === 'live' || $tier_arg === 'deploy' || ($copy_mode === 'mine' && ($changed_mode || $only !== ''))) {
-		fwrite(STDERR, $copy_mode === 'both' ? "--mine and --copy conflict: a copy holds your files or all of them.\n"
+	if ($copy_mode === 'both' || $tier_arg === 'live' || $tier_arg === 'deploy' || (in_array($copy_mode, array('mine', 'files'), true) && ($changed_mode || $only !== ''))) {
+		fwrite(STDERR, $copy_mode === 'both' ? "--mine, --files and --copy conflict: a copy holds your files, the ones you name, or all of them.\n"
 			: ($tier_arg === 'live' || $tier_arg === 'deploy' ? "--$copy_mode does not apply to the '$tier_arg' tier.\n"
-			: "--mine already chooses the suites, by the files it tests: leave out --changed and --only.\n"));
+			: "--$copy_mode already chooses the suites, by the files it tests: leave out --changed and --only.\n"));
 		exit(2);
 	}
 	exit(private_copy_run($ROOT, $copy_mode, $mine_named, array_values(array_filter($args, function ($a) {
-		return $a !== '--copy' && $a !== '--copy=HEAD' && $a !== '--mine' && strpos($a, '--mine=') !== 0;
+		return $a !== '--copy' && $a !== '--copy=HEAD' && $a !== '--mine' && strpos($a, '--mine=') !== 0 && strpos($a, '--files=') !== 0;
 	})), $debug_on, $want_json));
 }
 $shared_root = private_copy_shared_root($ROOT); // the real tree's public_html when this run is in a copy

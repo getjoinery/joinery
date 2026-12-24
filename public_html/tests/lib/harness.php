@@ -109,7 +109,8 @@ function harness_covers_resolve($glob) {
  * Handles both PHP block comments (`* key: value`) and shell comments
  * (`# key: value`). Inline `# ...` comments after a value are stripped, so the
  * annotated examples in the spec parse cleanly. $source, when given, is read in
- * place of the file: what an earlier commit held at that path.
+ * place of the file: what an earlier commit held at that path. Lines the header
+ * holds that mean nothing here are listed as 'unknown', a key that is there only then.
  */
 function harness_parse_metadata($filepath, $source = null) {
 	if ($source === null && !is_readable($filepath)) return null;
@@ -129,17 +130,23 @@ function harness_parse_metadata($filepath, $source = null) {
 		'covers' => array(), 'timeout' => 180, 'timeout_explicit' => false, 'parallel' => false, 'alone' => false, 'slow' => false);
 	$after = substr($head, $marker_offset);
 	$lines = preg_split('/\r\n|\r|\n/', $after);
+	$below = false; // past the first empty line, where a file's own description may stand
 	foreach ($lines as $i => $raw) {
 		if ($i === 0) continue; // the marker line itself
 		// Normalize away comment framing: leading *, #, / and whitespace.
 		$line = ltrim($raw, " \t*#/");
-		if ($line === '' ) continue;
 		// End of the comment block.
 		if (strpos($raw, '*/') !== false && strpos($raw, ':') === false) break;
+		if ($line === '') { $below = true; continue; }
 		if (!preg_match('/^(name|tier|env|needs|covers|timeout|parallel|alone|slow)\s*:\s*(.*)$/i', $line, $m)) {
-			// A non key:value line ends the header region (blank framing aside).
 			if (strpos($line, '@') === 0) continue;
-			break;
+			// A line below an empty one is no part of the header, and ends it.
+			if ($below || !preg_match('~^[ \t]*(\*|#|//)~', $raw)) break;
+			// One among the header's own, a newer runner's or a misspelt one, takes nothing
+			// from the lines below it. harness_contract fails on one.
+			$meta['unknown'][] = $line;
+			if (strpos($raw, '*/') !== false) break;
+			continue;
 		}
 		$key = strtolower($m[1]);
 		$val = $m[2];

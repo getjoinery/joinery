@@ -96,6 +96,10 @@ Set `timeout:` only when a suite genuinely needs longer than the 180-second
 default — a multi-minute build gate or a live third-party flow. The runner kills
 a test that exceeds its cap and marks it failed.
 
+A header line the runner cannot read (`timout: 300`, `timeout = 300`) is passed over, and the lines
+below it still count. `harness_contract` fails a header that has one, so leave an empty line
+between the header and any text of your own.
+
 A file that looks like a test (`*_test.php`, `test_*.php`, or a `*_gate.sh`) but
 has no header is listed as **undeclared** in the runner's summary — never
 silently skipped.
@@ -121,6 +125,7 @@ php tests/run.php --list       # list discovered tests, run nothing
 php tests/run.php --json       # emit the aggregate JSON contract (for CI)
 php tests/run.php db --fresh   # run every selected suite; borrow no earlier result
 php tests/run.php db --mine --slow  # with the slow suites the change can reach
+php tests/run.php db --files=includes/Foo.php,tests/unit/foo_test.php  # the last commit plus these files only
 php tests/run.php db --copy=HEAD    # everything, on the last commit with nobody's edits
 php tests/run.php db --no-wait # exit 3 at once if another run holds the gate or the test database
 php tests/run.php --help       # the usage text; runs nothing
@@ -292,18 +297,21 @@ listed as uncovered — a coverage gap named at the moment someone is looking
 selects nothing exits 0: a docs-only change is legitimately green.
 
 `--changed` refuses the `live` and `deploy` tiers (real effects and deployed
-nodes are never silently narrowed; `--mine` and `--copy` refuse them too), refuses `--only` (which already names its
+nodes are never silently narrowed; `--mine`, `--files` and `--copy` refuse them too), refuses `--only` (which already names its
 test), and refuses to run without git and a repository.
 
-### `--mine` and `--copy`: a run in a folder of its own
+### `--mine`, `--files` and `--copy`: a run in a folder of its own
 
 Several sessions edit one working tree. A run there tests everybody's unfinished
-edits, and a file saved while it runs changes what the later suites test. Two
+edits, and a file saved while it runs changes what the later suites test. Three
 options run the suites in a private copy instead (`tests/lib/private_copy.php`):
 
 - **`--mine`** tests the last commit plus the files this session changed, with the
   suites those files can reach (it implies `--changed`). It is the working loop:
   `php tests/run.php --mine`, and `php tests/run.php db --mine` before a commit.
+- **`--files=PATH,PATH`** does the same with only the files it names, whoever changed them:
+  for a commit whose files are known; a folder stands for the changed files in it. It prints
+  the files the log calls yours and the list leaves out.
 - **`--copy`** tests the whole tree exactly as it stands when the run starts, and
   **`--copy=HEAD`** the last commit alone.
 
@@ -326,7 +334,7 @@ removed after a week unused. It reads the site's own settings, databases, upload
 `vendor/`, and the built binaries and release files beside the code. The Rust sync engine
 it compiles for itself, so its first run of those gates takes minutes longer. The agent's source,
 a repository of its own, is taken as the site is: as it stands for `--copy`, at its last
-commit for `--mine`, where `JOINERY_AGENT_SOURCE=~/joinery-agent`
+commit for `--mine` and `--files`, where `JOINERY_AGENT_SOURCE=~/joinery-agent`
 tests its uncommitted files. To work in a copy by hand, put a file named `KEEP` beside its site folder: no run then resets or removes it.
 
 *What stays shared.* The gate, its records and the coverage map are the real tree's,
@@ -379,7 +387,7 @@ suite starts must be given the suite's environment (`getenv()`, never `$_ENV`, w
 PHP leaves empty here): in a copy, one that is not told its database stops with an
 error. By hand in a copy, set `JOINERY_TEST_DBNAME` to the site's database.
 
-`--mine` refuses `--changed` and `--only`, which choose the suites another way.
+`--mine` and `--files` refuse `--changed`, `--only` and each other, which choose the suites or the files another way.
 
 ### One run at a time: the gate
 
