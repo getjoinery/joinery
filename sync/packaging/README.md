@@ -171,8 +171,8 @@ metadata, which is where Linux package managers check.
 
 ## Joinery Local AI (macOS)
 
-`macos-localai/build.sh` builds the Mac app that runs a site's AI
-(`sync/jla`, plugins/joinery_ai/docs/overview.md) and its installer,
+`macos-localai/build.sh` builds the Mac app that runs an AI for its owner's
+programs and sites (`sync/jla`, plugins/joinery_ai/docs/overview.md) and its installer,
 `JoineryLocalAI-<v>-macos-arm64.pkg`, Apple silicon only. The app has its own
 version, `version` in `sync/jla/Cargo.toml`, apart from the workspace version
 above. The app carries Ollama's standalone build and Splash, the program that
@@ -211,9 +211,9 @@ same variables as the Drive client (`MACOS_SIGN_IDENTITY`,
 graphics card, and its installer, `JoineryLocalAI-<v>-windows-x64-setup.exe`
 (about 1 MB), x64 only. The installer carries only the app: the app downloads
 Ollama's Windows build itself (1.7 GB, pinned by version, size and SHA-256 in
-`sync/jla/src/ollama_dist.rs`) once the site names a model for the PC. The
+`sync/jla/src/ollama_dist.rs`). The
 installer is per-user (NSIS, no administrator), starts the app at logon
-(`HKCU\...\Run`, value `JoineryLocalAI`), and its uninstaller leaves the site
+(`HKCU\...\Run`, value `JoineryLocalAI`, with `--at-login`), and its uninstaller leaves the site
 and deletes the app, `%LOCALAPPDATA%\Joinery Local AI` (Ollama and the model)
 and every entry. The firewall rule *Joinery Local AI*, which the app makes when
 other computers are let in, goes too: that asks for an administrator, and a

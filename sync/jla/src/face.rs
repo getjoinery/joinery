@@ -1,8 +1,9 @@
-//! What the app shows a person: its menu and, on a Mac, its window. Both are
-//! drawn from the same list, so they say and offer the same.
+//! What the app shows a person: its menu and its window. Both are drawn from
+//! the same list, so they say and offer the same.
 
 use crate::agent::{ExtraState, State, Status, WAITS_FOR_SIGN_INS};
 use crate::ollama::truncate;
+use crate::others::Address;
 
 /// What a menu line or a button does.
 #[derive(Clone, Debug, PartialEq)]
@@ -14,10 +15,11 @@ pub enum Act {
     Leave(String),
     InstallExtra(String),
     RemoveExtra(String),
-    OthersOn,
-    CopyCodex,
-    CopyKey,
-    OthersOff,
+    /// Let programs use the AI, those of the network too.
+    AddressOn,
+    Copy,
+    NewAddress,
+    AddressOff,
     Remove,
     Quit,
 }
@@ -62,7 +64,6 @@ impl Item {
 /// One line saying what the app is doing.
 pub fn describe(s: &Status) -> String {
     match &s.state {
-        State::NotPaired => "Not paired with a site".into(),
         State::Pairing { code, url } => format!("Approve code {code} at {url}"),
         State::Preparing { percent, detail } => format!("Getting ready: {detail} ({percent}%)"),
         State::Ready => format!(
@@ -73,18 +74,19 @@ pub fn describe(s: &Status) -> String {
         ),
         State::Working => "Working on a request".into(),
         State::Problem(why) => format!("Needs attention: {why}"),
+        State::TooSmall(why) => why.clone(),
     }
 }
 
 /// The same in a few words, for the top of the window.
 pub fn headline(state: &State) -> &'static str {
     match state {
-        State::NotPaired => "Add your Joinery site to start",
         State::Pairing { .. } => "Waiting for your approval",
         State::Preparing { .. } => "Getting ready",
         State::Ready => "Your AI is ready",
         State::Working => "Your AI is answering",
         State::Problem(_) => "Needs your attention",
+        State::TooSmall(_) => "This computer cannot run this AI",
     }
 }
 
@@ -92,6 +94,9 @@ pub fn headline(state: &State) -> &'static str {
 pub fn details(s: &Status) -> String {
     let line = describe(s);
     let rest = ["Ready, ", "Getting ready: ", "Needs attention: "].iter().find_map(|said| line.strip_prefix(said)).unwrap_or(&line);
+    if rest.starts_with("http") {
+        return rest.into();
+    }
     let mut letters = rest.chars();
     letters.next().map(|first| first.to_uppercase().chain(letters).collect()).unwrap_or_default()
 }
@@ -99,20 +104,44 @@ pub fn details(s: &Status) -> String {
 /// Is it waiting for somebody to do something here before it can start? The
 /// window opens by itself then.
 pub fn waits_for_a_person(state: &State) -> bool {
-    match state {
-        State::NotPaired => true,
-        State::Problem(why) => why == WAITS_FOR_SIGN_INS,
-        _ => false,
-    }
+    matches!(state, State::Problem(why) if why == WAITS_FOR_SIGN_INS)
 }
 
-/// Everything under the line that says what the app is doing. `others` is the
-/// line about other computers while they are let in; `computer` is Mac or PC.
-pub fn items(s: &Status, others: Option<&str>, computer: &str) -> Vec<Item> {
+/// The address, to be copied into a program: once the AI can answer.
+fn address_item(s: &Status, address: Option<&Result<Address, String>>, computer: &str) -> Option<Item> {
+    if s.models.is_empty() {
+        let first = s.sites.is_empty() && matches!(s.state, State::Preparing { .. });
+        return first.then(|| Item::new(true, "Once this is done, you copy the address for your programs here."));
+    }
+    let stop = |item: Item| item.button("Stop…", Act::AddressOff);
+    Some(match address {
+        None => Item::new(true, "Other programs can use this AI too.").button("Get the address…", Act::AddressOn),
+        Some(Err(why)) => stop(Item::new(true, &format!("Other programs cannot use this AI: {why}"))),
+        Some(Ok(a)) => {
+            let item = Item::new(true, &a.shown).button("Copy the address", Act::Copy);
+            let note = if a.changed {
+                format!("This {computer} has a new network address. Copy it into your programs again.")
+            } else if a.offline {
+                format!("This {computer} is on no network now, so only programs on it can use this AI.")
+            } else if a.network {
+                "For any program that lets you add your own AI. Works on your home network.".into()
+            } else {
+                format!("For any program on this {computer} that lets you add your own AI.")
+            };
+            let item = item.note(&note);
+            stop(if a.network { item.button("New address…", Act::NewAddress) } else { item.button("Other computers too…", Act::AddressOn) })
+        }
+    })
+}
+
+/// Everything under the line that says what the app is doing. `address` is
+/// what `Others::address` says; `computer` is Mac or PC.
+pub fn items(s: &Status, address: Option<&Result<Address, String>>, computer: &str) -> Vec<Item> {
     let mut out = Vec::new();
     if matches!(s.state, State::Pairing { .. }) {
         out.push(Item::default().button("Open the approval page", Act::Approve));
     }
+    out.extend(address_item(s, address, computer));
     for site in &s.sites {
         out.push(
             Item::new(true, &site.base)
@@ -121,7 +150,12 @@ pub fn items(s: &Status, others: Option<&str>, computer: &str) -> Vec<Item> {
                 .button("Leave", Act::Leave(site.id.clone())),
         );
     }
-    out.push(Item::new(true, "").button(if s.sites.is_empty() { "Pair with a site…" } else { "Add a site…" }, Act::Pair));
+    match (s.sites.is_empty(), &s.state) {
+        // Nothing to offer a site.
+        (true, State::TooSmall(_)) => {}
+        (true, _) => out.push(Item::new(true, "Have a Joinery site? It can use this AI too.").button("Pair with your site…", Act::Pair)),
+        _ => out.push(Item::new(true, "").button("Add a site…", Act::Pair)),
+    }
     for (i, e) in s.extras.iter().enumerate() {
         let gap = i == 0;
         out.push(match &e.state {
@@ -134,13 +168,6 @@ pub fn items(s: &Status, others: Option<&str>, computer: &str) -> Vec<Item> {
             ExtraState::Installed => Item::new(gap, "").button(&format!("Remove {}…", e.label), Act::RemoveExtra(e.model.clone())),
         });
     }
-    out.push(match others {
-        Some(line) => Item::new(true, line)
-            .button("Copy the address for Codex", Act::CopyCodex)
-            .button("Copy the address and key", Act::CopyKey)
-            .button("Stop letting them in…", Act::OthersOff),
-        None => Item::new(true, "").button("Let other computers use this AI…", Act::OthersOn),
-    });
     out.push(Item::new(true, "").button(&format!("Remove from this {computer}…"), Act::Remove).button("Quit Joinery Local AI", Act::Quit));
     out
 }
@@ -154,33 +181,60 @@ mod tests {
         items.iter().flat_map(|i| i.buttons.iter().map(|b| b.act.clone())).collect()
     }
 
+    fn found(network: bool, changed: bool) -> Result<Address, String> {
+        Ok(Address { whole: "http://192.168.1.167:11441/SECRET/v1".into(), shown: "http://192.168.1.167:11441/…".into(), place: "192.168.1.167:11441".into(), network, offline: false, changed, tailscale: None })
+    }
+
     #[test]
     fn it_offers_what_can_be_done_now() {
         let mut s = first_status().lock().unwrap().clone();
-        s.state = State::NotPaired;
-        assert_eq!(acts(&items(&s, None, "Mac")), [Act::Pair, Act::OthersOn, Act::Remove, Act::Quit]);
+        let first = items(&s, Some(&found(true, false)), "Mac");
+        assert_eq!(acts(&first), [Act::Pair, Act::Remove, Act::Quit], "no address before the AI can answer");
+        assert_eq!(first[0].text, "Once this is done, you copy the address for your programs here.");
+        s.state = State::TooSmall("This Mac needs 16 GB".into());
+        assert_eq!(acts(&items(&s, None, "Mac")), [Act::Remove, Act::Quit]);
         s.state = State::Pairing { code: "ABCD".into(), url: "https://a.example/x".into() };
         assert_eq!(acts(&items(&s, None, "Mac"))[0], Act::Approve);
 
         s.state = State::Ready;
+        s.models = vec!["m".into()];
+        assert_eq!(acts(&items(&s, None, "Mac")), [Act::AddressOn, Act::Pair, Act::Remove, Act::Quit]);
         s.sites = vec![SiteStatus { id: "1".into(), base: "https://a.example".into(), name: None, trouble: "cannot be reached".into() }];
         s.extras = vec![Extra { model: "m".into(), label: "Muse".into(), about: String::new(), download_gb: 9, state: ExtraState::Available }];
-        let on = items(&s, Some("Other computers can use this AI"), "Mac");
+        let on = items(&s, Some(&found(true, false)), "Mac");
         assert_eq!(
             acts(&on),
             [
+                Act::Copy,
+                Act::NewAddress,
+                Act::AddressOff,
                 Act::Open("1".into()),
                 Act::Leave("1".into()),
                 Act::Pair,
                 Act::InstallExtra("m".into()),
-                Act::CopyCodex,
-                Act::CopyKey,
-                Act::OthersOff,
                 Act::Remove,
                 Act::Quit
             ]
         );
-        assert_eq!((on[0].text.as_str(), on[0].note.as_str()), ("https://a.example", "cannot be reached"));
+        assert_eq!((on[1].text.as_str(), on[1].note.as_str()), ("https://a.example", "cannot be reached"));
+    }
+
+    #[test]
+    fn the_address_says_where_it_works_and_never_shows_the_key() {
+        let mut s = first_status().lock().unwrap().clone();
+        s.models = vec!["m".into()];
+        let item = |address| items(&s, Some(&address), "PC").remove(0);
+        let home = item(found(true, false));
+        assert_eq!((home.text.as_str(), home.note.as_str()), ("http://192.168.1.167:11441/…", "For any program that lets you add your own AI. Works on your home network."));
+        assert_eq!(item(found(true, true)).note, "This PC has a new network address. Copy it into your programs again.");
+        let here = item(found(false, false));
+        assert_eq!(here.note, "For any program on this PC that lets you add your own AI.");
+        assert_eq!(acts(&[here]), [Act::Copy, Act::AddressOn, Act::AddressOff]);
+        let shut = item(Err("port 11441 could not be opened".into()));
+        assert_eq!((shut.text.as_str(), acts(&[shut.clone()])), ("Other programs cannot use this AI: port 11441 could not be opened", vec![Act::AddressOff]));
+        for address in [found(true, false), found(true, true), found(false, false)] {
+            assert!(!format!("{:?}", items(&s, Some(&address), "PC")).contains("SECRET"));
+        }
     }
 
     #[test]
@@ -192,13 +246,13 @@ mod tests {
         };
         assert_eq!(said(State::Ready), "Your AI is ready. Running the model");
         assert_eq!(said(State::Problem("the disk is full".into())), "Needs your attention. The disk is full");
+        assert_eq!(said(State::TooSmall("This PC needs 16 GB".into())), "This computer cannot run this AI. This PC needs 16 GB");
+        assert_eq!(said(State::Problem("https://a.example: it is down".into())), "Needs your attention. https://a.example: it is down");
         assert_eq!(said(State::Preparing { percent: 5, detail: "Starting".into() }), "Getting ready. Starting (5%)");
-        assert_eq!(said(State::NotPaired), "Add your Joinery site to start. Not paired with a site");
     }
 
     #[test]
     fn it_opens_by_itself_only_when_somebody_has_to_act() {
-        assert!(waits_for_a_person(&State::NotPaired));
         assert!(waits_for_a_person(&State::Problem(WAITS_FOR_SIGN_INS.into())));
         assert!(!waits_for_a_person(&State::Problem("the site is down".into())));
         assert!(!waits_for_a_person(&State::Ready));

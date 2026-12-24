@@ -1,19 +1,22 @@
 //! `joinery-local-ai`: the Joinery Local AI app.
 //!
-//! On a Mac it has a window, a Dock icon and a menu-bar item, on Windows a
-//! notification area icon, showing what the app is doing and, for each site it
-//! is paired with, Open Your Computers and Leave; then Add a site…. The window
-//! opens when the app is opened, not when it starts at login. Elsewhere, or
-//! with `--headless`, it runs in the foreground and prints each change.
+//! It has a window, and an icon with a menu: in the Mac's menu bar, or in
+//! Windows' notification area. They show what the app is doing, the address to
+//! give a program, and the sites it is paired with. The window opens when the
+//! app is opened and on its very first start, not when it starts at login.
+//! Elsewhere, or with `--headless`, it runs in the foreground and prints each
+//! change.
 //!
 //!   joinery-local-ai                   run
 //!   joinery-local-ai --pair SITE       run, pairing with SITE as well
 //!   joinery-local-ai --unpair SITE     leave SITE and exit
 //!   joinery-local-ai --unpair          leave every site and exit
 //!
-//!   joinery-local-ai --others on       let other computers use this AI, print
-//!                                      the address and key they need, and exit
-//!   joinery-local-ai --others off      let them in no more and exit
+//!   joinery-local-ai --at-login        run, with the window shut (Windows'
+//!                                      logon entry; a Mac tells by itself)
+//!   joinery-local-ai --others on       let programs on the network use this AI,
+//!                                      print the address they need, and exit
+//!   joinery-local-ai --others off      let no program in any more and exit
 //!   joinery-local-ai --version         print the version and exit
 //!
 //! `--pair`, `--unpair` and `--others` are for when the app is not running;
@@ -41,10 +44,13 @@ use std::time::Duration;
 
 #[cfg(target_os = "macos")]
 mod window;
+#[cfg(target_os = "windows")]
+#[path = "window_win.rs"]
+mod window;
 
 /// In the app's folder: the app was opened while it runs, by a second copy
 /// that then ended. The one running shows itself.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 const SHOW: &str = "show";
 
 fn main() {
@@ -53,9 +59,18 @@ fn main() {
         println!("{}", env!("CARGO_PKG_VERSION"));
         return;
     }
+    #[cfg(target_os = "macos")]
+    jla::host::more_connections();
     let dir = Store::default_dir();
     if let Err(e) = std::fs::create_dir_all(&dir) {
         cannot_use(&dir, &e);
+    }
+    // Before the wait for the lock, so a window that is asked for comes at once.
+    // With no other copy, this one takes the file away when it starts.
+    #[cfg(target_os = "windows")]
+    if args.is_empty() {
+        window::let_another_come_forward();
+        let _ = std::fs::write(dir.join(SHOW), "");
     }
     let _one = match jd_platform::instance::take(&dir, Duration::from_secs(2)) {
         jd_platform::instance::Taken::Held(g) => Some(g),
@@ -68,10 +83,6 @@ fn main() {
             eprintln!("Joinery Local AI is already running.");
             #[cfg(target_os = "macos")]
             let _ = std::fs::write(dir.join(SHOW), "");
-            #[cfg(target_os = "windows")]
-            if args.is_empty() {
-                menu::say_where();
-            }
             std::process::exit(0);
         }
     };
@@ -108,9 +119,9 @@ fn main() {
     if let Some(i) = args.iter().position(|a| a == "--others") {
         let done = match args.get(i + 1).map(String::as_str) {
             Some("on") => others::open_firewall()
-                .and_then(|()| others::saved_key(&dir).map_or_else(|| others::save_new_key(&dir), Ok))
-                .map(|key| others::told_now(&key)),
-            Some("off") => others::delete_key(&dir).map(|()| "Other computers are not let in.\n".into()),
+                .and_then(|()| others::save_on(&dir))
+                .map(|address| format!("{address}\n")),
+            Some("off") => others::save_off(&dir).map(|()| "No program is let in.\n".into()),
             _ => Err("--others needs on or off.".into()),
         };
         match done {
@@ -144,6 +155,9 @@ fn main() {
         s.end_leftover();
     }
 
+    // Asked before the agent keeps anything.
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    let (first, undecided) = (!dir.join("config.json").exists(), others::undecided(&dir));
     let status = jla::agent::first_status();
     let (tx, rx) = mpsc::channel();
     if let Some(i) = args.iter().position(|a| a == "--pair") {
@@ -184,7 +198,7 @@ fn main() {
                 let lines = [describe(&status.lock().unwrap()), others.line().unwrap_or_default()];
                 for (line, last) in lines.into_iter().zip(&mut last).filter(|(line, last)| line != *last) {
                     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&log) {
-                        let _ = writeln!(f, "{} {}", unix_now(), if line.is_empty() { "Other computers are not let in" } else { &line });
+                        let _ = writeln!(f, "{} {}", unix_now(), if line.is_empty() { "No other program is let in" } else { &line });
                     }
                     *last = line;
                 }
@@ -199,7 +213,7 @@ fn main() {
         others.close();
     } else {
         #[cfg(any(target_os = "macos", target_os = "windows"))]
-        menu::run(&dir, status, others, tx);
+        menu::run(&dir, first, undecided, status, others, tx);
     }
 }
 
@@ -248,9 +262,6 @@ mod menu {
     #[cfg(target_os = "windows")]
     use win as os;
 
-    #[cfg(target_os = "windows")]
-    pub use win::say_where;
-
     /// What the menu and the window were drawn from: redrawn when it changes.
     #[derive(Clone, PartialEq)]
     struct Shown {
@@ -260,7 +271,9 @@ mod menu {
         items: Vec<Item>,
     }
 
-    pub fn run(dir: &Path, status: Arc<Mutex<Status>>, others: Arc<Others>, commands: Sender<Command>) {
+    /// `first` is the first start of a new installation. `undecided`: nobody
+    /// has said yet whether programs are let in.
+    pub fn run(dir: &Path, first: bool, undecided: bool, status: Arc<Mutex<Status>>, others: Arc<Others>, commands: Sender<Command>) {
         let end = {
             let (others, commands) = (others.clone(), commands.clone());
             move || end(&others, &commands)
@@ -275,6 +288,7 @@ mod menu {
         // Models with a question on the screen now: never two for one model.
         let open: Arc<Mutex<Vec<String>>> = Arc::default();
         let mut opened = false;
+        let mut first_address = undecided;
         loop {
             os::turn(|| {
                 let snapshot = status.lock().unwrap().clone();
@@ -292,7 +306,7 @@ mod menu {
                     state: snapshot.state.clone(),
                     line: face::describe(&snapshot),
                     details: face::details(&snapshot),
-                    items: face::items(&snapshot, others.line().as_deref(), os::COMPUTER),
+                    items: face::items(&snapshot, others.address().as_ref(), os::COMPUTER),
                 };
                 if shown.as_ref() != Some(&now) {
                     let menu;
@@ -301,9 +315,15 @@ mod menu {
                     shown = Some(now.clone());
                 }
                 // Started at login the app stays out of the way, unless it needs somebody.
-                if os::wanted(&app) || !opened && (!os::at_login() || face::waits_for_a_person(&snapshot.state)) {
+                if os::wanted(&app) || !opened && (first || !os::at_login() || face::waits_for_a_person(&snapshot.state)) {
                     opened = true;
                     os::open(&app, &now);
+                }
+                // A new installation lets them in as soon as it has chosen a
+                // model, which a computer that is too small never does.
+                if first_address && snapshot.model.is_some() {
+                    first_address = false;
+                    os::first_address(&others);
                 }
                 for act in acts {
                     let base = |id: &str| snapshot.sites.iter().find(|s| s.id == id).map(|s| s.base.clone());
@@ -344,26 +364,19 @@ mod menu {
                                 }
                             }
                         }
-                        Act::OthersOn => {
-                            if os::confirm(&format!("Let other computers use the AI on this {}?\n\nPrograms such as Codex can then use it from computers on your home network or your Tailscale. They need a key, which you can copy here afterwards. Their requests take turns with your sites' work.\n\nOnly Tailscale encrypts what they send, so use that on a network you share with strangers.{}", os::COMPUTER, os::OTHERS_NOTE), "Allow") {
-                                tell_if_failed(jla::others::open_firewall().and_then(|()| others.switch_on()));
+                        Act::AddressOn => tell_if_failed(os::let_in(&others)),
+                        Act::Copy => copy_address(&others),
+                        Act::NewAddress => {
+                            if os::confirm("Make a new address?\n\nUse this when the address got into the wrong hands. Programs with the old one stop working until you paste the new one.", "New address") {
+                                match others.new_address() {
+                                    Ok(()) => copy_address(&others),
+                                    Err(why) => os::tell(&why, true),
+                                }
                             }
                         }
-                        Act::CopyCodex => {
-                            if let Some((address, or)) = others.whole_address() {
-                                os::copy(&address);
-                                let or = or.map(|or| format!("\n\n{or}")).unwrap_or_default();
-                                os::tell(&format!("The address for Codex is copied.\n\nIn the Codex app on the other computer, open Settings, then Model Providers, then Add, and pick Gateway or custom provider. Name it Joinery Local AI, paste the address as the Base URL, and leave the box for an API key empty. Switch on Set as current provider and save.{or}\n\nThe address contains the key, so send it in a private way. Codex shows it in some of its error messages: take it out before you pass one on."), false);
-                            }
-                        }
-                        Act::CopyKey => {
-                            if let Some(text) = others.address_and_key() {
-                                os::copy(&text);
-                                os::tell("The address and key are copied.\n\nPaste them where the other program asks for them. Whoever has the key can use this AI, so send it in a private way.", false);
-                            }
-                        }
-                        Act::OthersOff => {
-                            if os::confirm("Stop letting other computers use this AI? Their key stops working for good: allowing them again makes a new one.", "Stop") {
+                        Act::AddressOff => {
+                            let sites = if snapshot.sites.is_empty() { "" } else { " Your sites go on using it." };
+                            if os::confirm(&format!("Stop other programs from using this AI?\n\nThe address stops working for good: allow them again and you get a new one.{sites}"), "Stop") {
                                 tell_if_failed(others.switch_off());
                             }
                         }
@@ -396,6 +409,19 @@ mod menu {
         while commands.send(Command::Quit).is_ok() && asked.elapsed() < Duration::from_secs(15) {
             std::thread::sleep(Duration::from_millis(100));
         }
+    }
+
+    /// Copy the address and say what to do with it.
+    fn copy_address(others: &Others) {
+        let Some(Ok(address)) = others.address() else { return };
+        os::copy(&address.whole);
+        others.copied(&address);
+        let reach = match address.network {
+            true => format!("It works on your home network, while this {} is on. Whoever has it can use this AI, so send it in a private way, and take it out of an error message before you pass one on.", os::COMPUTER),
+            false => format!("It works in programs on this {}.", os::COMPUTER),
+        };
+        let tailscale = address.tailscale.map(|t| format!("\n\nFor a computer on your Tailscale, put {t} in place of {}. That works away from home too.", address.place)).unwrap_or_default();
+        os::tell(&format!("The address is copied.\n\nPaste it where your program asks for the address of your own AI, often called Base URL or API URL. If it also wants a key or a model, type anything.\n\n{reach}{tailscale}"), false);
     }
 
     fn tell_if_failed(done: Result<(), String>) {
@@ -468,13 +494,14 @@ mod menu {
 
     #[cfg(target_os = "macos")]
     mod mac {
-        use super::super::{window, SHOW};
+        use super::super::{window, Others, SHOW};
         use super::{picture, Act, Shown, State};
         use objc2::rc::{autoreleasepool, Retained};
         use objc2::MainThreadMarker;
         use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy, NSEventMask};
         use objc2_foundation::{NSDate, NSDefaultRunLoopMode};
         use std::path::{Path, PathBuf};
+        use std::sync::Arc;
         use std::time::Duration;
         use tray_icon::menu::{Menu, PredefinedMenuItem, Submenu};
         use tray_icon::{TrayIcon, TrayIconBuilder};
@@ -482,7 +509,6 @@ mod menu {
         pub use window::confirm;
 
         pub const COMPUTER: &str = "Mac";
-        pub const OTHERS_NOTE: &str = "";
         pub const REMOVE_QUESTION: &str = "Remove Joinery Local AI from this Mac? It leaves every site it is paired with, and the app and its downloaded model are deleted. macOS asks for an administrator password.";
 
         pub struct App {
@@ -559,7 +585,7 @@ mod menu {
             let sign = match now.state {
                 State::Ready => "",
                 State::Working => "•",
-                State::Problem(_) => "!",
+                State::Problem(_) | State::TooSmall(_) => "!",
                 _ => "…",
             };
             match icon {
@@ -597,6 +623,19 @@ mod menu {
 
         pub fn tell(what: &str, _trouble: bool) {
             window::tell(what);
+        }
+
+        /// The window says what it is for. A Mac whose own firewall is on asks.
+        pub fn first_address(others: &Arc<Others>) {
+            super::tell_if_failed(others.switch_on(true));
+        }
+
+        pub fn let_in(others: &Arc<Others>) -> Result<(), String> {
+            let question = "Let other programs use this AI?\n\nYou get an address to paste into them. It works on this Mac and on your home network, for whoever has it. What they send is not encrypted, so do not use it on a network you share with strangers.";
+            if !confirm(question, "Allow") {
+                return Ok(());
+            }
+            others.switch_on(true)
         }
 
         /// The question and the button reach the script as arguments, never as
@@ -645,56 +684,102 @@ mod menu {
 
     #[cfg(target_os = "windows")]
     mod win {
+        use super::super::{window, Others, SHOW};
         use super::{picture, Act, Shown, State};
-        use std::path::Path;
+        use std::path::{Path, PathBuf};
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
         use std::time::{Duration, Instant};
         use tray_icon::menu::Menu;
-        use tray_icon::{TrayIcon, TrayIconBuilder};
+        use tray_icon::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
         use windows_sys::Win32::UI::WindowsAndMessaging::{
             DispatchMessageW, MessageBoxW, MsgWaitForMultipleObjects, PeekMessageW, TranslateMessage, IDYES, MB_DEFBUTTON2,
             MB_ICONINFORMATION, MB_ICONQUESTION, MB_ICONWARNING, MB_SETFOREGROUND, MB_TOPMOST, MB_YESNO, MSG, PM_REMOVE, QS_ALLINPUT,
         };
 
         pub const COMPUTER: &str = "PC";
-        pub const OTHERS_NOTE: &str = "\n\nWindows then asks for an administrator's permission, to open its firewall for this app.";
         pub const REMOVE_QUESTION: &str = "Remove Joinery Local AI from this PC? It leaves every site it is paired with, and the app, its Ollama and its downloaded model are deleted.";
 
-        pub fn start(_: &Path, _: Box<dyn Fn()>) -> Option<()> {
-            Some(())
+        /// The icon was clicked with the left button; the right one opens the menu.
+        static CLICKED: AtomicBool = AtomicBool::new(false);
+
+        pub struct App {
+            window: window::Window,
+            show: PathBuf,
+        }
+
+        pub fn start(dir: &Path, _end: Box<dyn Fn()>) -> Option<App> {
+            let show = dir.join(SHOW);
+            let _ = std::fs::remove_file(&show);
+            TrayIconEvent::set_event_handler(Some(|event| {
+                if matches!(event, TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. }) {
+                    CLICKED.store(true, Ordering::SeqCst);
+                }
+            }));
+            Some(App { window: window::Window::new()?, show })
         }
 
         pub fn turn(turn: impl FnOnce()) {
             turn();
         }
 
-        /// There is no window here; opening the app again says where its icon is.
+        /// Started by the logon entry, not by a person.
         pub fn at_login() -> bool {
-            true
+            std::env::args().any(|a| a == "--at-login")
         }
 
-        pub fn open(_: &(), _: &Shown) {}
-
-        pub fn wanted(_: &()) -> bool {
-            false
+        pub fn open(app: &App, now: &Shown) {
+            draw(app, now);
+            app.window.open();
         }
 
-        pub fn pressed(_: &()) -> Vec<Act> {
-            Vec::new()
+        fn draw(app: &App, now: &Shown) {
+            app.window.draw(jla::face::headline(&now.state), &now.details, &now.items);
         }
 
-        /// For somebody who opens the app while it runs.
-        pub fn say_where() {
-            tell("Joinery Local AI is running.\n\nIts icon, a J, is at the right end of the taskbar, near the clock. If you do not see it, click the small arrow (^) there. Click the icon to see what the app is doing and what you can do.", false);
+        /// The icon was clicked, or the app opened while it runs.
+        pub fn wanted(app: &App) -> bool {
+            CLICKED.swap(false, Ordering::SeqCst) | std::fs::remove_file(&app.show).is_ok()
+        }
+
+        pub fn pressed(app: &App) -> Vec<Act> {
+            app.window.pressed()
+        }
+
+        /// This PC's own programs at once. Those of other computers take an
+        /// administrator, so that is asked, on a thread of its own: the
+        /// question may stay open and the window goes on.
+        pub fn first_address(others: &Arc<Others>) {
+            super::tell_if_failed(others.switch_on(false));
+            let others = others.clone();
+            std::thread::spawn(move || super::tell_if_failed(let_in(&others)));
+        }
+
+        /// Without its question answered with yes, for this PC alone.
+        pub fn let_in(others: &Arc<Others>) -> Result<(), String> {
+            if !others.is_on() {
+                others.switch_on(false)?;
+            }
+            let question = "Do you want to use this AI from other computers at home too?\n\nYes: they can use it with the address you copy here. Windows then asks for an administrator's permission. What they send is not encrypted, so do not do this on a network you share with strangers.\n\nNo: only programs on this PC can use it. You can change this later.";
+            if ask(question, "") == Some(true) {
+                window::meanwhile(jla::others::open_firewall)?;
+                others.switch_on(true)?;
+            }
+            Ok(())
         }
 
         /// The app icon in the state's colour; the notification area shows only
         /// images.
-        pub fn show(_: &(), icon: &mut Option<TrayIcon>, menu: Menu, now: &Shown) {
+        pub fn show(app: &App, icon: &mut Option<TrayIcon>, menu: Menu, now: &Shown) {
+            // One nobody sees is drawn when it is opened.
+            if app.window.is_out() {
+                draw(app, now);
+            }
             let line = &now.line;
             let image = match now.state {
                 State::Ready | State::Working => picture(include_bytes!(concat!(env!("OUT_DIR"), "/ready.rgba")), 32),
                 State::Preparing { .. } => picture(include_bytes!(concat!(env!("OUT_DIR"), "/busy.rgba")), 32),
-                State::Problem(_) => picture(include_bytes!(concat!(env!("OUT_DIR"), "/trouble.rgba")), 32),
+                State::Problem(_) | State::TooSmall(_) => picture(include_bytes!(concat!(env!("OUT_DIR"), "/trouble.rgba")), 32),
                 _ => picture(include_bytes!(concat!(env!("OUT_DIR"), "/idle.rgba")), 32),
             };
             match icon {
@@ -704,7 +789,7 @@ mod menu {
                     let _ = i.set_tooltip(Some(tooltip(line)));
                 }
                 None => {
-                    let mut b = TrayIconBuilder::new().with_menu(Box::new(menu)).with_tooltip(tooltip(line)).with_menu_on_left_click(true);
+                    let mut b = TrayIconBuilder::new().with_menu(Box::new(menu)).with_tooltip(tooltip(line)).with_menu_on_left_click(false);
                     if let Some(img) = image {
                         b = b.with_icon(img);
                     }
@@ -719,17 +804,23 @@ mod menu {
             jla::ollama::truncate(line, 62)
         }
 
-        pub fn pump(_: &(), timeout: Duration) {
+        pub fn pump(app: &App, timeout: Duration) {
             let deadline = Instant::now() + timeout;
             loop {
                 // SAFETY: MSG is plain data, and every call gets a pointer to
                 // this one live, writable value.
                 let mut msg: MSG = unsafe { std::mem::zeroed() };
                 while unsafe { PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_REMOVE) } != 0 {
+                    if app.window.takes(&msg) {
+                        continue;
+                    }
                     unsafe {
                         TranslateMessage(&msg);
                         DispatchMessageW(&msg);
                     }
+                }
+                if app.window.has_news() || CLICKED.load(Ordering::SeqCst) {
+                    return;
                 }
                 let left = deadline.saturating_duration_since(Instant::now());
                 if left.is_zero() {
@@ -747,12 +838,11 @@ mod menu {
             let script = "Add-Type -AssemblyName Microsoft.VisualBasic; \
                 [Console]::OutputEncoding = [Text.Encoding]::UTF8; \
                 [Microsoft.VisualBasic.Interaction]::InputBox('The address of your Joinery site:', 'Joinery Local AI', $env:JLA_ASK_DEFAULT)";
-            let out = jla::host::command("powershell.exe")
-                .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script])
+            let mut asking = jla::host::command("powershell.exe");
+            asking.args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script])
                 .env("JLA_ASK_DEFAULT", current.unwrap_or("https://"))
-                .stdin(std::process::Stdio::null())
-                .output()
-                .ok()?;
+                .stdin(std::process::Stdio::null());
+            let out = window::meanwhile(move || asking.output()).ok()?;
             let site = String::from_utf8_lossy(&out.stdout).trim().to_string();
             (!site.is_empty() && site != "https://").then_some(site)
         }
@@ -768,7 +858,7 @@ mod menu {
             let title = wide("Joinery Local AI");
             // SAFETY: both strings are NUL-terminated and live for the call.
             let answer = unsafe {
-                MessageBoxW(std::ptr::null_mut(), text.as_ptr(), title.as_ptr(), MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2 | MB_SETFOREGROUND | MB_TOPMOST)
+                MessageBoxW(window::owner(), text.as_ptr(), title.as_ptr(), MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2 | MB_SETFOREGROUND | MB_TOPMOST)
             };
             (answer != 0).then_some(answer == IDYES)
         }
@@ -781,7 +871,7 @@ mod menu {
             let sign = if trouble { MB_ICONWARNING } else { MB_ICONINFORMATION };
             let (text, title) = (wide(what), wide("Joinery Local AI"));
             // SAFETY: both strings are NUL-terminated and live for the call.
-            unsafe { MessageBoxW(std::ptr::null_mut(), text.as_ptr(), title.as_ptr(), sign | MB_SETFOREGROUND | MB_TOPMOST) };
+            unsafe { MessageBoxW(window::owner(), text.as_ptr(), title.as_ptr(), sign | MB_SETFOREGROUND | MB_TOPMOST) };
         }
 
         /// Put `text` on the clipboard.

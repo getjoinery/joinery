@@ -140,7 +140,14 @@ check((string)$host->get('aih_own_model') === $model && $host->ownModel() === $m
 check(array_keys($served) === array($model, 'handmade') && array_column($host->offeredFacts(), 'id') === array($model)
 	&& AiEndpointRegistry::model('handmade') === null,
 	'a model put into its Ollama by hand is reported after its own, and not offered until ticked', json_encode(array_keys($served)));
-$config = json_decode((string)@file_get_contents($home . '/config.json'), true);
+// Its own pick is ready before the site has answered; it follows the site from
+// the first answer, which may be held for a moment.
+$deadline = microtime(true) + 10;
+do {
+	$config = json_decode((string)@file_get_contents($home . '/config.json'), true);
+	if (($config['followed']['site'] ?? '') !== '') break;
+	usleep(200000);
+} while (microtime(true) < $deadline);
 check(count($config['sites'] ?? array()) === 1 && ($config['sites'][0]['base'] ?? '') === harness_http_base_url()
 	&& ($config['followed']['site'] ?? '') === ($config['sites'][0]['id'] ?? 'x')
 	&& strpos((string)@file_get_contents($home . '/api-secret.secret'), '"' . ($config['sites'][0]['id'] ?? 'x') . '"') !== false,

@@ -176,7 +176,7 @@ impl Window {
                 all.addArrangedSubview(&quiet(mtm, &item.note, WIDTH - 2.0 * EDGE));
             }
         }
-        all.addArrangedSubview(&quiet(mtm, "You can close this window: the AI keeps running. To see it again, click the Joinery Local AI icon in the Dock, the row of icons at the edge of the screen.", WIDTH - 2.0 * EDGE));
+        all.addArrangedSubview(&quiet(mtm, "You can close this window: the app keeps running. To see it again, click the Joinery Local AI icon in the Dock, the row of icons at the edge of the screen.", WIDTH - 2.0 * EDGE));
         *self.delegate.ivars().acts.borrow_mut() = acts;
         self.show(&all);
     }

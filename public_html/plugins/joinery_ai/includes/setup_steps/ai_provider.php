@@ -200,7 +200,7 @@ if ($setup_ai_paired > 0) {
 				<h4>Set one up with Joinery Local AI</h4>
 				<p>Joinery has apps you can download that set up local AI for you. Pick your computer below.</p>
 				<?php echo AiHostProfiles::downloadHtml(true); ?>
-				<p class="jy-muted">Once it is installed, click its icon, choose <em>Pair with a site</em> and enter
+				<p class="jy-muted">Once it is installed, its window opens. Press <em>Pair with your site</em> and enter
 				<strong><?php echo htmlspecialchars((string)($_SERVER['HTTP_HOST'] ?? 'this site\'s address')); ?></strong>. It does the rest.</p>
 			</div>
 		</div>

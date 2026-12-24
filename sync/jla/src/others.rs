@@ -1,15 +1,16 @@
-//! Other computers: programs on them (Codex, an editor) use this computer's AI
-//! without a site between (specs/local_ai_app_other_computers.md).
+//! The address: programs use this computer's AI without a site between
+//! (specs/local_ai_app_on_its_own.md, specs/local_ai_app_other_computers.md).
 //!
-//! Off until the person switches it on in the menu. What is kept is one file,
-//! `KEY_FILE` in the app's folder: while it is there other computers are let
-//! in, and it holds the key they must send. Switching it off deletes the key,
-//! so on again is a new one. The key is not in the credential store: it only
-//! gives less than every program of this user already has, the app's Ollama on
-//! the loopback address.
+//! A person copies one address into a program, and that is all it needs. It is
+//! for the programs of this computer, or of the network it is on as well
+//! (`network`). What is kept is two files in the app's folder: `KEY_FILE`, with
+//! the key they must send, and `KEPT_FILE`, with who is let in. Switching it
+//! off empties the first, so on again is a new key. The key is not in the
+//! credential store: it only gives less than every program of this user already
+//! has, the app's Ollama on the loopback address.
 //!
-//! **Who gets in.** The app listens on `PORT` at every address, IPv4 and IPv6.
-//! A connection from anywhere but this computer, a private network or
+//! **Who gets in.** The app listens on `PORT`, IPv4 and IPv6, at every address or
+//! at the loopback one alone. A connection from anywhere but this computer, a private network or
 //! Tailscale (`nearby`) is closed unanswered. Then the key is asked for,
 //! before anything else of the request is read. There is no encryption of its
 //! own: Tailscale has it, a home network relies on its Wi-Fi's.
@@ -20,14 +21,20 @@
 //! piece by piece. Nothing of either is written to disk or to a log. Ollama
 //! and Splash themselves stay on the loopback address.
 //!
-//! **A program that cannot be told everything.** The Codex app's own window for
-//! another provider asks for an address and the name of a variable with the
-//! key, not for a model. So the key may also stand in the address, `/KEY/v1`.
-//! And a model this computer does not have, its maker's, is answered by the
-//! one the computer is set to. A program that did not name that one does not
-//! know how much it holds, and is told when little room is left (`Filling`).
-//! Codex shows the address with every refusal but a 400, and people pass on
-//! what they are shown, so a key in the address is refused with nothing else.
+//! **One address for any program.** Some have no box for a key, some want one
+//! whatever it is, some ask for a model by its maker's name. So the key also
+//! stands in the address, `/KEY/v1`, and with it there nothing else is looked at.
+//! `/v1` may be missing or be there twice, as some add it themselves. A model
+//! this computer does not have is answered by the one it is set to. A program
+//! that did not name that one does not know how much it holds, and is told when
+//! little room is left (`Filling`). Codex shows the address with every refusal
+//! but a 400, and people pass on what they are shown, so a key in the address is
+//! refused with nothing else. A program made of web pages may read the answers
+//! when it has that address (`opening`).
+//!
+//! **The number in it.** It is this computer's number on the network, not its name:
+//! Windows does not find a Mac by name every time. A router may hand out another
+//! one, so the number last copied is kept and compared (`Address::changed`).
 //!
 //! **Taking turns.** A request is a `Command` to the agent, which does it on
 //! its own thread like a site's job: the sites hear that this computer is busy
@@ -39,6 +46,7 @@ use crate::agent::{Command, Status};
 use crate::direct::Reply;
 use crate::splash::{Runners, Turn};
 use jd_platform::control::new_token;
+use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -53,6 +61,7 @@ use std::time::{Duration, Instant};
 
 pub const PORT: u16 = 11441;
 pub const KEY_FILE: &str = "other_computers.key";
+const KEPT_FILE: &str = "other_computers.json";
 /// What can be asked of a model, and in whose way: OpenAI's two, Anthropic's.
 pub const PATHS: [&str; 3] = ["/v1/chat/completions", "/v1/responses", "/v1/messages"];
 /// The largest request: a full window of text is under 1 MB, pictures are more.
@@ -81,7 +90,7 @@ const MAX_LINE: usize = 64 * 1024;
 /// The tokens said to be used when little room is left: more than any model holds.
 const FULL: u64 = 2_000_000;
 const LOOK_EVERY: Duration = Duration::from_millis(100);
-const RETRY_PORT_AFTER: Duration = Duration::from_secs(5);
+const RETRY_PORT_AFTER: Duration = Duration::from_secs(1);
 
 /// The switch, and the listening it turns on and off. One for the app.
 pub struct Others {
@@ -90,6 +99,9 @@ pub struct Others {
     status: Arc<Mutex<Status>>,
     commands: Sender<Command>,
     open: Mutex<Option<Open>>,
+    /// Held while it is switched: a question on its own thread may be answered
+    /// the moment something is clicked in the window.
+    switching: Mutex<()>,
     /// Why nobody can get in although it is on.
     trouble: Arc<Mutex<Option<String>>>,
     at_once: Arc<AtomicUsize>,
@@ -98,8 +110,10 @@ pub struct Others {
 
 struct Open {
     key: String,
+    network: bool,
     closed: Arc<AtomicBool>,
-    listening: JoinHandle<()>,
+    /// Ends with what it listened by.
+    listening: JoinHandle<Vec<TcpListener>>,
 }
 
 /// What each connection needs of the switch.
@@ -174,29 +188,95 @@ pub struct Asked {
     _stands: Stands,
 }
 
-/// The key in the app's folder, when other computers are let in.
+/// Where a program finds this AI.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Address {
+    /// What the program is given. The key is in it.
+    pub whole: String,
+    /// The same to look at, without the key.
+    pub shown: String,
+    /// Number and port, as they stand in it.
+    pub place: String,
+    /// It is for other computers too, not for this one alone.
+    pub network: bool,
+    /// But this computer is on no network now.
+    pub offline: bool,
+    /// The address last copied had a number this computer no longer has.
+    pub changed: bool,
+    /// Number and port on Tailscale, when those are others.
+    pub tailscale: Option<String>,
+}
+
+/// What is kept beside the key. An app before 0.2.9 kept nothing: it let the
+/// network in or nobody.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct Kept {
+    network: bool,
+    /// The number in the address last copied.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    copied: Option<IpAddr>,
+}
+
+impl Kept {
+    /// A file that cannot be understood lets in no more than this computer.
+    fn read(dir: &Path) -> Kept {
+        let Ok(text) = std::fs::read_to_string(dir.join(KEPT_FILE)) else { return Kept { network: true, copied: None } };
+        serde_json::from_str(&text).unwrap_or(Kept { network: false, copied: None })
+    }
+
+    fn write(&self, dir: &Path) -> Result<(), String> {
+        std::fs::write(dir.join(KEPT_FILE), json!(self).to_string()).map_err(|e| format!("The setting could not be saved ({e})."))
+    }
+}
+
+/// Has nobody said yet whether programs are let in? Whoever only ever paired
+/// this computer with a site did not install the app for programs: that is a
+/// no, and kept, or the start after its last site is gone would let them in.
+pub fn undecided(dir: &Path) -> bool {
+    if dir.join(KEY_FILE).exists() {
+        return false;
+    }
+    let saved = std::fs::read_to_string(dir.join("config.json")).unwrap_or_default();
+    let saved: Value = serde_json::from_str(&saved).unwrap_or_default();
+    // An app before 0.2.2 kept one site, in "site".
+    let paired = saved["site"].is_string() || saved["sites"].as_array().is_some_and(|s| !s.is_empty());
+    if paired {
+        let _ = save_off(dir);
+    }
+    !paired
+}
+
+/// The key in the app's folder, when programs are let in.
 pub fn saved_key(dir: &Path) -> Option<String> {
     std::fs::read_to_string(dir.join(KEY_FILE)).ok().map(|k| k.trim().to_string()).filter(|k| !k.is_empty())
 }
 
-/// Let other computers in from the next start on, or from now (`Others::switch_on`).
-pub fn save_new_key(dir: &Path) -> Result<String, String> {
-    let key = new_token();
+fn save_key(dir: &Path, key: &str) -> std::io::Result<()> {
     let path = dir.join(KEY_FILE);
     let _ = std::fs::remove_file(&path);
     let mut open = std::fs::OpenOptions::new();
     open.write(true).create_new(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut open, 0o600);
-    open.open(&path).and_then(|mut f| f.write_all(key.as_bytes())).map_err(|e| format!("The key could not be saved ({e})."))?;
+    open.open(&path)?.write_all(key.as_bytes())
+}
+
+fn save_new_key(dir: &Path) -> Result<String, String> {
+    let key = new_token();
+    save_key(dir, &key).map_err(|e| format!("The key could not be saved ({e})."))?;
     Ok(key)
 }
 
-pub fn delete_key(dir: &Path) -> Result<(), String> {
-    match std::fs::remove_file(dir.join(KEY_FILE)) {
-        Err(e) if e.kind() != ErrorKind::NotFound => Err(format!("The key could not be deleted ({e}).")),
-        _ => Ok(()),
-    }
+/// Let the network in from the next start on, and say at which address.
+pub fn save_on(dir: &Path) -> Result<String, String> {
+    let key = saved_key(dir).map_or_else(|| save_new_key(dir), Ok)?;
+    Kept { network: true, ..Kept::read(dir) }.write(dir)?;
+    Ok(address(&Numbers::now(), PORT, &key, true, None).whole)
+}
+
+/// The file stays, empty: without it the next start would be a first one.
+pub fn save_off(dir: &Path) -> Result<(), String> {
+    save_key(dir, "").map_err(|e| format!("The key could not be deleted ({e})."))
 }
 
 impl Others {
@@ -208,12 +288,13 @@ impl Others {
             status,
             commands,
             open: Mutex::new(None),
+            switching: Mutex::new(()),
             trouble: Arc::default(),
             at_once: Arc::default(),
             strangers: Arc::default(),
         };
         if let Some(key) = saved_key(dir) {
-            others.listen(key);
+            others.listen(key, Kept::read(dir).network, Vec::new());
         }
         others
     }
@@ -222,65 +303,94 @@ impl Others {
         self.open.lock().unwrap().is_some()
     }
 
-    pub fn switch_on(&self) -> Result<(), String> {
-        if !self.is_on() {
-            self.listen(save_new_key(&self.dir)?);
+    /// Let in the programs of this computer, or of the `network` as well. The
+    /// key stays the one there is.
+    pub fn switch_on(&self, network: bool) -> Result<(), String> {
+        let _one = self.switching.lock().unwrap();
+        if self.open.lock().unwrap().as_ref().is_some_and(|o| o.network == network) {
+            return Ok(());
         }
+        // Who is let in before the key: a key alone lets the network in.
+        Kept { network, ..Kept::read(&self.dir) }.write(&self.dir)?;
+        let key = saved_key(&self.dir).map_or_else(|| save_new_key(&self.dir), Ok)?;
+        self.shut();
+        self.listen(key, network, Vec::new());
+        Ok(())
+    }
+
+    /// Another key: the address there was lets nobody in any more. The port is
+    /// never given up, so nothing can come between.
+    pub fn new_address(&self) -> Result<(), String> {
+        let _one = self.switching.lock().unwrap();
+        let key = save_new_key(&self.dir)?;
+        let listeners = self.end();
+        self.listen(key, Kept::read(&self.dir).network, listeners);
         Ok(())
     }
 
     /// Nobody is let in any more, and what is being answered stops. The key goes.
     pub fn switch_off(&self) -> Result<(), String> {
-        self.close();
-        delete_key(&self.dir)
+        let _one = self.switching.lock().unwrap();
+        self.shut();
+        save_off(&self.dir)
     }
 
     /// Stop listening and answering. The key stays, so the next start listens.
     pub fn close(&self) {
-        if let Some(open) = self.open.lock().unwrap().take() {
-            open.closed.store(true, Ordering::SeqCst);
-            let _ = open.listening.join();
-        }
+        let _one = self.switching.lock().unwrap();
+        self.shut();
+    }
+
+    fn shut(&self) {
+        drop(self.end());
         *self.trouble.lock().unwrap() = None;
     }
 
-    /// A line for the menu and app.log; None while it is off.
-    pub fn line(&self) -> Option<String> {
-        if !self.is_on() {
-            return None;
+    fn end(&self) -> Vec<TcpListener> {
+        let Some(open) = self.open.lock().unwrap().take() else { return Vec::new() };
+        open.closed.store(true, Ordering::SeqCst);
+        open.listening.join().unwrap_or_default()
+    }
+
+    /// The address, or why no program can use this AI; None while it is off.
+    pub fn address(&self) -> Option<Result<Address, String>> {
+        let (key, network) = self.open.lock().unwrap().as_ref().map(|o| (o.key.clone(), o.network))?;
+        if let Some(why) = &*self.trouble.lock().unwrap() {
+            return Some(Err(why.clone()));
         }
-        Some(match &*self.trouble.lock().unwrap() {
-            Some(why) => format!("Other computers cannot use this AI: {why}"),
-            None => "Other computers can use this AI".into(),
+        Some(Ok(address(&Numbers::now(), self.port, &key, network, Kept::read(&self.dir).copied)))
+    }
+
+    /// The address was copied: a change of its number is told from now on.
+    pub fn copied(&self, address: &Address) {
+        let number = address.place.parse::<SocketAddr>().ok().map(|a| a.ip());
+        let _ = Kept { copied: number, ..Kept::read(&self.dir) }.write(&self.dir);
+    }
+
+    /// A line for app.log; None while it is off.
+    pub fn line(&self) -> Option<String> {
+        Some(match self.address()? {
+            Err(why) => format!("No program can use this AI: {why}"),
+            Ok(a) if a.network && !a.offline => format!("Programs on this network can use this AI at {}", a.place),
+            Ok(_) => "Programs on this computer can use this AI".into(),
         })
     }
 
-    /// What a program on another computer has to be told.
-    pub fn address_and_key(&self) -> Option<String> {
-        let key = self.open.lock().unwrap().as_ref()?.key.clone();
-        let status = self.status.lock().unwrap().clone();
-        Some(told(&own_addresses(), self.port, &key, &status.models))
-    }
-
-    /// The address with the key in it, for a program that asks for nothing
-    /// else, and the other way to say which computer it is, if there is one.
-    pub fn whole_address(&self) -> Option<(String, Option<String>)> {
-        let key = self.open.lock().unwrap().as_ref()?.key.clone();
-        whole_address(&own_addresses(), self.port, &key)
-    }
-
-    fn listen(&self, key: String) {
+    /// `listeners` are those there are; without any it opens the port.
+    fn listen(&self, key: String, network: bool, mut listeners: Vec<TcpListener>) {
         let closed = Arc::new(AtomicBool::new(false));
         let door = Door { key: key.clone(), closed: closed.clone(), status: self.status.clone(), commands: self.commands.clone(), at_once: self.at_once.clone() };
         let (port, trouble, strangers) = (self.port, self.trouble.clone(), self.strangers.clone());
         let listening = std::thread::spawn(move || {
             let mut tried: Option<Instant> = None;
-            let mut listeners = Vec::new();
             while !door.closed.load(Ordering::SeqCst) {
                 if listeners.is_empty() && tried.is_none_or(|t| t.elapsed() >= RETRY_PORT_AFTER) {
                     tried = Some(Instant::now());
-                    let bound = bind(port);
-                    *trouble.lock().unwrap() = bound.as_ref().err().map(|e| format!("port {port} could not be opened ({e})"));
+                    let bound = bind(port, network);
+                    *trouble.lock().unwrap() = bound.as_ref().err().map(|e| match taken(e) {
+                        true => format!("another program here has its port, {port}"),
+                        false => format!("port {port} could not be opened ({e})"),
+                    });
                     listeners = bound.unwrap_or_default();
                 }
                 for listener in &listeners {
@@ -298,9 +408,25 @@ impl Others {
                 }
                 std::thread::sleep(LOOK_EVERY / 2);
             }
+            listeners
         });
-        *self.open.lock().unwrap() = Some(Open { key, closed, listening });
+        *self.open.lock().unwrap() = Some(Open { key, network, closed, listening });
     }
+}
+
+/// Listen for the programs of this computer, or for the network's too.
+fn bind(port: u16, network: bool) -> std::io::Result<Vec<TcpListener>> {
+    let listeners = if network {
+        bind_all(port)?
+    } else {
+        // A computer without IPv6 has the first alone.
+        let four = TcpListener::bind((Ipv4Addr::LOCALHOST, port))?;
+        std::iter::once(four).chain(TcpListener::bind((Ipv6Addr::LOCALHOST, port)).ok()).collect()
+    };
+    for l in &listeners {
+        l.set_nonblocking(true)?;
+    }
+    Ok(listeners)
 }
 
 /// Listen at every address, IPv4 and IPv6. IPv4 first, and kept: a Mac opens
@@ -308,30 +434,29 @@ impl Others {
 /// port for IPv4, and that program would be sent the key. Linux refuses the
 /// second for that, so there the IPv6 one is first. Nothing is opened just to
 /// look: a program the app starts at that moment would hold it open.
-fn bind(port: u16) -> std::io::Result<Vec<TcpListener>> {
+fn bind_all(port: u16) -> std::io::Result<Vec<TcpListener>> {
     let four = || TcpListener::bind((Ipv4Addr::UNSPECIFIED, port));
     let six = || TcpListener::bind((Ipv6Addr::UNSPECIFIED, port));
-    // Windows says 'denied' of a port a program has for itself alone. Any other
-    // failure of the IPv6 one is a computer without IPv6.
-    let taken = |e: &Error| matches!(e.kind(), ErrorKind::AddrInUse | ErrorKind::PermissionDenied);
-    let listeners = if cfg!(target_os = "linux") {
-        match six() {
-            Ok(six) => std::iter::once(six).chain(four().ok()).collect(),
-            Err(e) if taken(&e) => return Err(e),
-            Err(_) => vec![four()?],
-        }
-    } else {
-        let four = four()?;
-        match six() {
-            Ok(six) => vec![four, six],
-            Err(e) if taken(&e) => return Err(e),
-            Err(_) => vec![four],
-        }
-    };
-    for l in &listeners {
-        l.set_nonblocking(true)?;
+    if cfg!(target_os = "linux") {
+        return match six() {
+            Ok(six) => Ok(std::iter::once(six).chain(four().ok()).collect()),
+            Err(e) if taken(&e) => Err(e),
+            Err(_) => Ok(vec![four()?]),
+        };
     }
-    Ok(listeners)
+    let four = four()?;
+    // Any other failure of the IPv6 one is a computer without IPv6.
+    match six() {
+        Ok(six) => Ok(vec![four, six]),
+        Err(e) if taken(&e) => Err(e),
+        Err(_) => Ok(vec![four]),
+    }
+}
+
+/// Has another program the port? Windows says 'denied' of one a program has for
+/// itself alone.
+fn taken(e: &Error) -> bool {
+    matches!(e.kind(), ErrorKind::AddrInUse | ErrorKind::PermissionDenied)
 }
 
 /// Is `peer` this computer, or on a network that is not the Internet: a
@@ -353,48 +478,44 @@ fn nearby(peer: IpAddr, own: IpAddr) -> bool {
     }
 }
 
-/// This computer's addresses as another one reaches it, the Tailscale one
-/// first. Asking which address a packet would leave from sends none.
-fn own_addresses() -> Vec<IpAddr> {
-    let from = |bind: &str, to: &str| -> Option<IpAddr> {
-        let s = UdpSocket::bind(bind).ok()?;
-        s.connect(to).ok()?;
-        Some(s.local_addr().ok()?.ip())
-    };
-    // Tailscale's own service address, then one nobody has.
-    let tailscale = from("0.0.0.0:0", "100.100.100.100:53").filter(|a| matches!(a, IpAddr::V4(v) if v.octets()[0] == 100));
-    let network = from("0.0.0.0:0", "192.0.2.1:53").or_else(|| from("[::]:0", "[2001:db8::1]:53"));
-    let mut out: Vec<IpAddr> = tailscale.into_iter().chain(network).filter(|a| !a.is_unspecified() && !a.is_loopback()).collect();
-    out.dedup();
-    out
+/// The numbers another computer reaches this one by.
+struct Numbers {
+    network: Option<IpAddr>,
+    tailscale: Option<IpAddr>,
 }
 
-fn url(address: &IpAddr, port: u16) -> String {
-    format!("http://{}/v1", SocketAddr::new(*address, port))
-}
-
-/// The address and key as text, for `--others on` and the menu.
-pub fn told(addresses: &[IpAddr], port: u16, key: &str, models: &[String]) -> String {
-    let mut out = String::new();
-    for (i, a) in addresses.iter().enumerate() {
-        out.push_str(&format!("{}: {}\n", if i == 0 { "Address" } else { "Or, on the same network" }, url(a, port)));
+impl Numbers {
+    /// Asking which address a packet would leave from sends none.
+    fn now() -> Numbers {
+        let from = |bind: &str, to: &str| -> Option<IpAddr> {
+            let s = UdpSocket::bind(bind).ok()?;
+            s.connect(to).ok()?;
+            Some(s.local_addr().ok()?.ip()).filter(|a| !a.is_unspecified() && !a.is_loopback())
+        };
+        Numbers {
+            // An address nobody has.
+            network: from("0.0.0.0:0", "192.0.2.1:53").or_else(|| from("[::]:0", "[2001:db8::1]:53")),
+            // Tailscale's own service address.
+            tailscale: from("0.0.0.0:0", "100.100.100.100:53").filter(|a| matches!(a, IpAddr::V4(v) if v.octets()[0] == 100)),
+        }
     }
-    out.push_str(&format!("Key: {key}\n"));
-    if !models.is_empty() {
-        out.push_str(&format!("Model: {}\n", models.join(", or ")));
+}
+
+fn address(numbers: &Numbers, port: u16, key: &str, network: bool, copied: Option<IpAddr>) -> Address {
+    // On no network at all, its own programs still find it.
+    let number = numbers.network.or(numbers.tailscale).filter(|_| network);
+    let place = |a: IpAddr| SocketAddr::new(a, port).to_string();
+    let here = place(number.unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST)));
+    Address {
+        whole: format!("http://{here}/{key}/v1"),
+        shown: format!("http://{here}/…"),
+        network,
+        offline: network && number.is_none(),
+        // One copied for this computer alone goes on working on it.
+        changed: number.is_some() && copied.is_some_and(|c| !c.is_loopback() && Some(c) != numbers.network && Some(c) != numbers.tailscale),
+        tailscale: numbers.tailscale.filter(|t| number.is_some_and(|n| n != *t)).map(place),
+        place: here,
     }
-    out
-}
-
-pub fn told_now(key: &str) -> String {
-    told(&own_addresses(), PORT, key, &[])
-}
-
-fn whole_address(addresses: &[IpAddr], port: u16, key: &str) -> Option<(String, Option<String>)> {
-    let (first, rest) = addresses.split_first()?;
-    let place = |a: &IpAddr| SocketAddr::new(*a, port).to_string();
-    let or = rest.first().map(|a| format!("If that computer is not on your Tailscale, put {} in place of {} in the address.", place(a), place(first)));
-    Some((format!("http://{}/{key}/v1", place(first)), or))
 }
 
 /// The networks Windows' firewall lets through: those of `nearby`, so the port
@@ -420,7 +541,7 @@ fn firewall_commands(program: &str) -> String {
 /// whole path: anybody's program can write to the app's folder.
 #[cfg(windows)]
 pub fn open_firewall() -> Result<(), String> {
-    let refused = || "Windows' firewall was not opened, so other computers are not let in.".to_string();
+    let refused = || "Windows did not give its permission, so other computers cannot use this AI. Programs on this PC can.".to_string();
     let script = "try { $s = [Environment]::SystemDirectory; $c = $env:JLA_RULE.Replace('NETSH', $s + '\\netsh.exe'); \
                   exit (Start-Process -FilePath ($s + '\\cmd.exe') -ArgumentList ('/d /s /c \"' + $c + '\"') -Verb RunAs -WindowStyle Hidden -Wait -PassThru).ExitCode } catch { exit 1 }";
     let me = std::env::current_exe().map_err(|_| refused())?;
@@ -480,14 +601,17 @@ impl Door {
         match self.read(&mut stream, &mut stands, &mut in_address) {
             Ok(Wanted::Models(names)) => {
                 let list: Vec<Value> = names.iter().map(|n| json!({"id": n, "object": "model", "created": 0, "owned_by": "joinery-local-ai"})).collect();
-                say(&mut stream, 200, &json!({"object": "list", "data": list}));
+                say(&mut stream, 200, in_address, &json!({"object": "list", "data": list}));
             }
             Ok(Wanted::Answer { path, model, body, streamed, untold }) => {
                 let asked = Asked { stream, path, model, body, streamed, untold, in_address, closed: self.closed, _stands: stands };
                 // Only an app that is closing does not take it.
                 let _ = self.commands.send(Command::Answer(asked));
             }
-            Err(Refusal(code, why)) => refuse(&mut stream, if in_address { 400 } else { code }, &why),
+            Ok(Wanted::MayI) => {
+                let _ = stream.write_all(PAGES_MAY.as_bytes());
+            }
+            Err(Refusal(code, why)) => refuse(&mut stream, code, in_address, &why),
         }
     }
 
@@ -503,7 +627,10 @@ impl Door {
             *in_address = true;
         }
         if !same(key, &self.key) || self.closed.load(Ordering::SeqCst) {
-            return Err(Refusal(401, "The key is missing or wrong. Copy it again from the menu of Joinery Local AI.".into()));
+            return Err(Refusal(401, "The key is missing or wrong. Copy the address again from Joinery Local AI.".into()));
+        }
+        if head.method == "OPTIONS" && *in_address {
+            return Ok(Wanted::MayI);
         }
         let place = Place::take(&self.at_once).ok_or_else(|| Refusal(429, format!("{MAX_AT_ONCE} requests are waiting here already. Try again later.")))?;
         *stands = Stands::Inside { _place: place };
@@ -511,10 +638,11 @@ impl Door {
             let s = self.status.lock().unwrap();
             (s.models.clone(), s.window)
         };
-        if head.method == "GET" && path == "/v1/models" {
+        let asked_for = after_version(path);
+        if head.method == "GET" && asked_for == "/models" {
             return Ok(Wanted::Models(models));
         }
-        let Some(path) = PATHS.into_iter().find(|p| head.method == "POST" && *p == path) else {
+        let Some(path) = PATHS.into_iter().find(|p| head.method == "POST" && after_version(p) == asked_for) else {
             return Err(Refusal(404, format!("Nothing answers {} {path} here. There are GET /v1/models and POST {}.", head.method, PATHS.join(", "))));
         };
         let length = head.length.ok_or_else(|| Refusal(411, "The request does not say how long it is.".into()))?;
@@ -544,7 +672,7 @@ impl Door {
         let mut model = asked.get("model").and_then(Value::as_str).unwrap_or_default().to_string();
         let streamed = asked.get("stream") == Some(&Value::Bool(true));
         if models.is_empty() {
-            return Err(Refusal(503, "The AI on this computer is not ready. The menu of Joinery Local AI says why.".into()));
+            return Err(Refusal(503, "The AI on this computer is not ready. Joinery Local AI says why.".into()));
         }
         let mut untold = None;
         // By the exact name: Splash is started for one, and Ollama would take
@@ -558,7 +686,22 @@ impl Door {
     }
 }
 
+/// A path without the `/v1` in front: a program may add its own to the
+/// address, or leave it out, or put a `/` between.
+fn after_version(path: &str) -> &str {
+    let mut rest = path;
+    loop {
+        rest = match rest.strip_prefix("/v1").filter(|r| r.starts_with('/')) {
+            Some(r) => r,
+            None if rest.starts_with("//") => &rest[1..],
+            None => return rest,
+        };
+    }
+}
+
 enum Wanted {
+    /// A page's engine asks whether the page may.
+    MayI,
     Models(Vec<String>),
     Answer { path: &'static str, model: String, body: String, streamed: bool, untold: Option<u64> },
 }
@@ -630,16 +773,29 @@ fn reason(code: u16) -> &'static str {
     }
 }
 
-fn say(stream: &mut TcpStream, code: u16, body: &Value) {
+/// How every answer begins; the empty line that ends it is not in it. Over an
+/// address with the key in it every refusal is a 400 (see the top), and a
+/// program made of web pages may read the answer: its engine asks for that.
+/// Other pages are told nothing of the kind.
+fn opening(code: u16, kind: &str, in_address: bool) -> String {
+    let code = if in_address && code != 200 { 400 } else { code };
+    let pages = if in_address { "Access-Control-Allow-Origin: *\r\n" } else { "" };
+    format!("HTTP/1.1 {code} {}\r\nContent-Type: {kind}\r\n{pages}Connection: close\r\n", reason(code))
+}
+
+/// What such an engine is told when it asks, before the request itself.
+const PAGES_MAY: &str = "HTTP/1.1 204 No Content\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, POST\r\nAccess-Control-Allow-Headers: *, Authorization\r\nAccess-Control-Allow-Private-Network: true\r\nAccess-Control-Max-Age: 600\r\nConnection: close\r\n\r\n";
+
+fn say(stream: &mut TcpStream, code: u16, in_address: bool, body: &Value) {
     let body = body.to_string();
-    let text = format!("HTTP/1.1 {code} {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", reason(code), body.len());
+    let text = format!("{}Content-Length: {}\r\n\r\n{body}", opening(code, "application/json", in_address), body.len());
     let _ = stream.write_all(text.as_bytes());
 }
 
 /// Refuse, and take in what is still being sent for a moment: a connection
 /// closed over unread data takes the refusal back on a Mac and on Windows.
-fn refuse(stream: &mut TcpStream, code: u16, why: &str) {
-    say(stream, code, &json!({"error": {"message": why, "type": "joinery_local_ai", "param": null, "code": null}}));
+fn refuse(stream: &mut TcpStream, code: u16, in_address: bool, why: &str) {
+    say(stream, code, in_address, &json!({"error": {"message": why, "type": "joinery_local_ai", "param": null, "code": null}}));
     let _ = stream.shutdown(Shutdown::Write);
     let until = Instant::now() + Duration::from_secs(2);
     let mut scratch = [0u8; 65536];
@@ -667,8 +823,8 @@ impl Asked {
 
     /// On a thread of its own, because `refuse` lingers and the agent has work.
     pub fn refuse(mut self, code: u16, why: &str) {
-        let (why, code) = (why.to_string(), if self.in_address { 400 } else { code });
-        std::thread::spawn(move || refuse(&mut self.stream, code, &why));
+        let why = why.to_string();
+        std::thread::spawn(move || refuse(&mut self.stream, code, self.in_address, &why));
     }
 
     /// Send a piece of the answer. The end is a piece of its own, so an answer
@@ -735,8 +891,7 @@ fn answer_within(runners: &Runners, mut asked: Asked, silent_limit: Duration, wh
         let sent = match rx.recv_timeout(LOOK_EVERY) {
             Ok(Piece::Head(code, kind)) => {
                 begun = true;
-                let code = if asked.in_address && code != 200 { 400 } else { code };
-                let head = format!("HTTP/1.1 {code} {}\r\nContent-Type: {kind}\r\nCache-Control: no-store\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n", reason(code));
+                let head = format!("{}Cache-Control: no-store\r\nTransfer-Encoding: chunked\r\n\r\n", opening(code, &kind, asked.in_address));
                 asked.stream.write_all(head.as_bytes())
             }
             Ok(Piece::Some(data, spoke)) => {
@@ -981,6 +1136,9 @@ pub(crate) mod tests {
     #[cfg(unix)]
     pub(crate) fn free_port() -> u16 {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
+        // As the app does when it starts.
+        #[cfg(target_os = "macos")]
+        crate::host::more_connections();
         loop {
             let port = 20_000 + (std::process::id() as usize * 97 + NEXT.fetch_add(1, Ordering::SeqCst)) % 10_000;
             if TcpStream::connect((Ipv4Addr::LOCALHOST, port as u16)).is_err() {
@@ -1016,7 +1174,7 @@ pub(crate) mod tests {
             let (tx, commands) = mpsc::channel();
             let others = Others::new(&dir, free_port(), status, tx);
             assert!(!others.is_on() && others.line().is_none(), "off until somebody switches it on");
-            others.switch_on().unwrap();
+            others.switch_on(true).unwrap();
             let key = saved_key(&dir).unwrap();
             let app = App { dir, others, commands, key };
             app.wait_open();
@@ -1373,9 +1531,9 @@ pub(crate) mod tests {
         #[cfg(unix)]
         assert_eq!(std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(app.dir.join(KEY_FILE)).unwrap().permissions()) & 0o777, 0o600);
         assert_eq!(app.key.len(), 64);
-        app.others.switch_on().unwrap();
+        app.others.switch_on(true).unwrap();
         assert_eq!(saved_key(&app.dir).unwrap(), app.key, "on again while it is on changes nothing");
-        assert_eq!(app.others.line().unwrap(), "Other computers can use this AI");
+        assert!(app.others.line().unwrap().starts_with("Programs on this "));
 
         app.others.close();
         assert!(!app.others.is_on());
@@ -1383,17 +1541,89 @@ pub(crate) mod tests {
         let again = Others::new(&app.dir, app.others.port, app.others.status.clone(), app.others.commands.clone());
         assert!(again.is_on(), "the next start lets them in");
         app.wait_open();
-        assert!(again.address_and_key().unwrap().contains(&app.key));
+        assert!(again.address().unwrap().unwrap().whole.ends_with(&format!("/{}/v1", app.key)));
+
+        // Another address ends the one there was, and lets in the same ones.
+        again.new_address().unwrap();
+        let second = saved_key(&app.dir).unwrap();
+        assert_ne!(second, app.key);
+        let get = |key: &str| app.raw("127.0.0.1", &format!("GET /{key}/v1/models HTTP/1.1\r\n\r\n"));
+        assert!(get(&app.key).starts_with("HTTP/1.1 401 ") && get(&second).starts_with("HTTP/1.1 200 "));
+        assert!(Kept::read(&app.dir).network);
 
         again.switch_off().unwrap();
-        assert!(!again.is_on() && saved_key(&app.dir).is_none());
+        assert!(!again.is_on() && saved_key(&app.dir).is_none() && again.address().is_none());
         app.wait_shut();
-        assert!(again.address_and_key().is_none() && again.whole_address().is_none());
-        again.switch_on().unwrap();
-        assert_ne!(saved_key(&app.dir).unwrap(), app.key, "and a new key after");
+        assert!(!undecided(&app.dir), "switched off is decided");
+        assert!(!Others::new(&app.dir, app.others.port, app.others.status.clone(), app.others.commands.clone()).is_on());
+        again.switch_on(true).unwrap();
+        assert!(![app.key.clone(), second].contains(&saved_key(&app.dir).unwrap()), "and a new key after");
         app.wait_open();
         assert!(app.raw("127.0.0.1", &app.post("/v1/responses", "{}")).starts_with("HTTP/1.1 401 "));
         again.close();
+    }
+
+    #[test]
+    fn this_computer_alone_is_let_in_until_the_network_is_too_with_one_key() {
+        let dir = temp_dir("others-reach");
+        assert!(undecided(&dir));
+        let others = Others::new(&dir, free_port(), first_status(), mpsc::channel().0);
+        others.switch_on(false).unwrap();
+        let open = |host: IpAddr| TcpStream::connect_timeout(&(host, others.port).into(), Duration::from_secs(1)).is_ok();
+        until("it does not listen", || open(Ipv4Addr::LOCALHOST.into()));
+        let here = others.address().unwrap().unwrap();
+        assert!(!here.network && here.place == format!("127.0.0.1:{}", others.port) && here.tailscale.is_none());
+        let number = Numbers::now().network;
+        if let Some(number) = number {
+            assert!(!open(number), "another computer would reach it at {number}");
+        }
+
+        others.switch_on(true).unwrap();
+        // A program another test starts may hold the first listener a moment.
+        until("it does not listen", || open(number.unwrap_or(Ipv4Addr::LOCALHOST.into())));
+        let there = others.address().unwrap().unwrap();
+        assert_eq!(there.whole.split('/').nth(3), here.whole.split('/').nth(3), "the one copied goes on working here");
+        if let Some(number) = number {
+            assert!(open(number) && !there.offline && there.place.starts_with(&SocketAddr::new(number, 0).to_string().replace(":0", "")));
+        }
+        others.close();
+        let again = Others::new(&dir, others.port, first_status(), mpsc::channel().0);
+        assert!(again.address().unwrap().unwrap().network, "kept for the next start");
+        again.switch_off().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_computer_that_was_only_ever_paired_is_not_opened_to_programs() {
+        for (kept, asked) in [
+            (r#"{"sites":[{"id":"a1","base":"https://a.example"}]}"#, false),
+            (r#"{"site":"https://a.example"}"#, false),
+            (r#"{"sites":[]}"#, true),
+            ("not json", true),
+        ] {
+            let dir = temp_dir("others-paired");
+            std::fs::write(dir.join("config.json"), kept).unwrap();
+            assert_eq!(undecided(&dir), asked, "{kept}");
+            // Its last site goes: the next start is no other.
+            std::fs::write(dir.join("config.json"), r#"{"sites":[]}"#).unwrap();
+            assert_eq!(undecided(&dir), asked, "{kept}");
+            assert!(saved_key(&dir).is_none());
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// What 0.2.8 left behind: the key alone, and the network let in.
+    #[test]
+    fn an_app_updated_from_before_keeps_its_key_and_who_it_let_in() {
+        let dir = temp_dir("others-before");
+        std::fs::write(dir.join(KEY_FILE), "abc").unwrap();
+        assert!(!undecided(&dir));
+        let others = Others::new(&dir, free_port(), first_status(), mpsc::channel().0);
+        assert!(others.is_on() && Kept::read(&dir).network);
+        let now = others.address().unwrap().unwrap();
+        assert!(now.whole.ends_with("/abc/v1") && !now.changed);
+        others.close();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A program the app starts holds what the app has open until it has begun.
@@ -1417,7 +1647,7 @@ pub(crate) mod tests {
         let mut wrong = Vec::new();
         for _ in 0..60 {
             let others = Others::new(&dir, free_port(), first_status(), mpsc::channel().0);
-            others.switch_on().unwrap();
+            others.switch_on(true).unwrap();
             let start = Instant::now();
             let said = loop {
                 if let Ok(mut stream) = TcpStream::connect((Ipv4Addr::LOCALHOST, others.port)) {
@@ -1444,8 +1674,8 @@ pub(crate) mod tests {
             let taken = TcpListener::bind((address, 0)).unwrap();
             let port = taken.local_addr().unwrap().port();
             let others = Others::new(&dir, port, first_status(), mpsc::channel().0);
-            others.switch_on().unwrap();
-            until("it is not said", || others.line().unwrap().contains("could not be opened"));
+            others.switch_on(true).unwrap();
+            until("it is not said", || others.line().unwrap().contains("another program here has its port"));
             // Not by halves either: its own connections would be answered.
             for host in ["127.0.0.1", "::1"] {
                 let Ok(mut stream) = TcpStream::connect((host, port)) else { continue };
@@ -1459,18 +1689,86 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_program_that_asks_for_an_address_only_gets_the_key_in_it() {
-        let addresses: Vec<IpAddr> = ["100.69.133.69", "192.168.1.167"].iter().map(|a| a.parse().unwrap()).collect();
-        let (whole, or) = whole_address(&addresses, PORT, "abc").unwrap();
-        assert_eq!(whole, "http://100.69.133.69:11441/abc/v1");
-        assert_eq!(or.unwrap(), "If that computer is not on your Tailscale, put 192.168.1.167:11441 in place of 100.69.133.69:11441 in the address.");
-        assert_eq!(whole_address(&addresses[1..], PORT, "abc").unwrap(), ("http://192.168.1.167:11441/abc/v1".into(), None));
-        assert_eq!(whole_address(&["fd7a::1".parse().unwrap()], 5, "abc").unwrap().0, "http://[fd7a::1]:5/abc/v1");
-        assert!(whole_address(&[], PORT, "abc").is_none());
-        assert_eq!(
-            told(&addresses, PORT, "abc", &["a".into(), "b".into()]),
-            "Address: http://100.69.133.69:11441/v1\nOr, on the same network: http://192.168.1.167:11441/v1\nKey: abc\nModel: a, or b\n"
-        );
+    fn the_address_has_the_home_number_and_says_when_that_changed() {
+        let ip = |a: &str| a.parse::<IpAddr>().unwrap();
+        let numbers = |network: &str, tailscale: &str| Numbers { network: network.parse().ok(), tailscale: tailscale.parse().ok() };
+        let home = numbers("192.168.1.167", "");
+        let told = |numbers: &Numbers, network, copied: Option<&str>| address(numbers, PORT, "abc", network, copied.map(ip));
+
+        let a = told(&home, true, None);
+        assert_eq!((a.whole.as_str(), a.shown.as_str(), a.network, a.tailscale.as_deref()), ("http://192.168.1.167:11441/abc/v1", "http://192.168.1.167:11441/…", true, None));
+        assert_eq!(told(&numbers("fd7a::1", ""), true, None).whole, "http://[fd7a::1]:11441/abc/v1");
+
+        // The home number, though Tailscale's is there: most computers at home are not on it.
+        let both = numbers("192.168.1.167", "100.69.133.69");
+        let a = told(&both, true, None);
+        assert_eq!((a.place.as_str(), a.tailscale.as_deref()), ("192.168.1.167:11441", Some("100.69.133.69:11441")));
+        let a = told(&numbers("", "100.69.133.69"), true, None);
+        assert_eq!((a.place.as_str(), a.network, a.tailscale), ("100.69.133.69:11441", true, None));
+
+        assert!(!told(&home, true, Some("192.168.1.167")).changed);
+        assert!(told(&home, true, Some("192.168.1.20")).changed);
+        assert!(!told(&both, true, Some("100.69.133.69")).changed, "0.2.8 gave Tailscale's");
+        assert!(!told(&home, true, Some("127.0.0.1")).changed, "copied for this computer, where it still works");
+
+        // For this computer alone, or on no network: its own programs find it.
+        for (a, network) in [(told(&both, false, Some("192.168.1.20")), false), (told(&numbers("", ""), true, Some("192.168.1.20")), true)] {
+            assert_eq!((a.whole.as_str(), a.network, a.offline, a.changed, a.tailscale), ("http://127.0.0.1:11441/abc/v1", network, network, false, None));
+        }
+
+        let dir = temp_dir("others-copied");
+        let others = Others::new(&dir, free_port(), first_status(), mpsc::channel().0);
+        others.switch_on(true).unwrap();
+        let mut a = others.address().unwrap().unwrap();
+        others.copied(&a);
+        assert!(!others.address().unwrap().unwrap().changed);
+        a.place = "192.0.2.77:11441".into();
+        others.copied(&a);
+        assert_eq!(others.address().unwrap().unwrap().changed, !a.offline);
+        others.switch_off().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_program_may_add_its_own_v1_or_leave_it_out() {
+        let app = App::new("others-paths");
+        for way in ["/v1/models", "/models", "/v1/v1/models", "/v1//models", "//v1/models", "/v1/models?limit=1000"] {
+            let said = app.raw("127.0.0.1", &format!("GET /{}{way} HTTP/1.1\r\n\r\n", app.key));
+            assert!(said.starts_with("HTTP/1.1 200 ") && said.contains(MODEL), "{way}: {said}");
+        }
+        for (way, path) in [("/v1/v1/messages?beta=true", PATHS[2]), ("/messages", PATHS[2]), ("/chat/completions", PATHS[0]), ("/v1/responses", PATHS[1])] {
+            let _stream = {
+                let mut stream = app.connect("127.0.0.1").unwrap();
+                stream.write_all(format!("POST /{}{way} HTTP/1.1\r\nx-api-key: whatever\r\nContent-Length: 2\r\n\r\n{{}}", app.key).as_bytes()).unwrap();
+                stream
+            };
+            assert!(matches!(app.commands.recv_timeout(Duration::from_secs(10)), Ok(Command::Answer(a)) if a.path == path), "{way}");
+        }
+        for way in ["/v1", "/v1/", "/v2/models", "/v1x/models", "/models/v1", "/v1/api/tags"] {
+            assert!(app.raw("127.0.0.1", &format!("GET /{}{way} HTTP/1.1\r\n\r\n", app.key)).contains("Nothing answers GET"), "{way}");
+        }
+    }
+
+    /// A desktop program made of web pages has an engine that asks before a page
+    /// may read another computer's answer.
+    #[test]
+    fn a_program_made_of_web_pages_may_read_the_answers_when_it_has_the_address() {
+        let app = App::new("others-pages");
+        let allows = |said: &str| said.contains("\r\nAccess-Control-Allow-Origin: *\r\n");
+        let ask = |method: &str, path: &str, more: &str| app.raw("127.0.0.1", &format!("{method} {path} HTTP/1.1\r\nOrigin: app://chat\r\n{more}\r\n"));
+        let asks = "Access-Control-Request-Method: POST\r\nAccess-Control-Request-Headers: authorization, content-type\r\n";
+        let right = format!("/{}/v1/chat/completions", app.key);
+        let said = ask("OPTIONS", &right, asks);
+        assert!(said.starts_with("HTTP/1.1 204 ") && allows(&said) && said.contains("Allow-Headers: *, Authorization\r\n") && said.ends_with("\r\n\r\n"), "{said}");
+        assert!(allows(&ask("GET", &format!("/{}/v1/models", app.key), "")));
+        let refused = ask("POST", &right, "");
+        assert!(refused.starts_with("HTTP/1.1 400 ") && allows(&refused), "so the program can say why: {refused}");
+        // Any other page learns nothing, not even with the key beside the address.
+        let bearer = format!("Authorization: Bearer {}\r\n", app.key);
+        for (method, path, more) in [("OPTIONS", "/v1/chat/completions", asks), ("OPTIONS", "/wrong/v1/models", asks), ("GET", "/", ""), ("GET", "/v1/models", &bearer), ("OPTIONS", "/v1/models", &bearer)] {
+            let said = ask(method, path, more);
+            assert!(!said.contains("Access-Control") && !said.starts_with("HTTP/1.1 204"), "{method} {path}: {said}");
+        }
     }
 
     #[test]
@@ -1701,5 +1999,54 @@ pub(crate) mod tests {
             assert_eq!(rig.splash().failures(), failures % crate::splash::MAX_FAILURES);
         }
         assert!(ask().contains("from ollama"), "it rests");
+    }
+
+    #[test]
+    fn a_new_address_and_a_stop_end_what_is_under_way() {
+        let app = App::new("others-under-way");
+        let (_program, asked) = app.asked("{}");
+        assert!(!asked.over());
+        app.others.new_address().unwrap();
+        assert!(asked.over(), "asked at the old address");
+        app.wait_open();
+        let key = saved_key(&app.dir).unwrap();
+        let mut stream = app.connect("127.0.0.1").unwrap();
+        stream.write_all(format!("POST /{key}/v1/responses HTTP/1.1\r\nContent-Length: 2\r\n\r\n{{}}").as_bytes()).unwrap();
+        let Ok(Command::Answer(asked)) = app.commands.recv_timeout(Duration::from_secs(10)) else { panic!("it did not reach the agent") };
+        assert!(!asked.over());
+        app.others.switch_off().unwrap();
+        assert!(asked.over(), "asked before the stop");
+    }
+
+    #[test]
+    fn a_damaged_file_lets_in_no_more_than_this_computer() {
+        let dir = temp_dir("others-damaged");
+        let others = Others::new(&dir, free_port(), first_status(), mpsc::channel().0);
+        others.switch_on(false).unwrap();
+        others.close();
+        std::fs::write(dir.join(KEPT_FILE), "").unwrap();
+        let again = Others::new(&dir, others.port, first_status(), mpsc::channel().0);
+        assert!(!again.address().unwrap().unwrap().network);
+        again.close();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn two_who_switch_it_on_at_once_leave_nothing_open_after_a_stop() {
+        let dir = temp_dir("others-two");
+        let others = Others::new(&dir, free_port(), first_status(), mpsc::channel().0);
+        others.switch_on(false).unwrap();
+        let open = || TcpStream::connect((Ipv4Addr::LOCALHOST, others.port)).is_ok();
+        until("it does not listen", open);
+        std::thread::scope(|s| {
+            for _ in 0..2 {
+                s.spawn(|| others.switch_on(true).unwrap());
+            }
+        });
+        until("it does not listen", open);
+        others.switch_off().unwrap();
+        std::thread::sleep(RETRY_PORT_AFTER + Duration::from_millis(300));
+        assert!(!open(), "the one nobody knows of still listens");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

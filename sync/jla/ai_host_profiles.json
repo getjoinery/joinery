@@ -1,0 +1,67 @@
+{
+    "_comment": "Which model a paired computer (Joinery Local AI) runs, by its memory. Read by the computer through joinery_ai/ai_host_poll, so a change here reaches every paired computer with a publish and no app release. A profile lists only what was measured on such a machine; a larger machine takes the largest profile it fits until a bigger model is measured on one. A Hugging Face model is pinned by revision and each file's SHA-256 (the digest Ollama stores the file under), so a changed file is refused. A profile is offered to a Windows PC only when it has a windows block: min_total_gb is the graphics card's memory and main memory together (what one lacks the other can make up, since Ollama keeps what fits on the card and the rest in main memory), min_memory_gb the main memory Windows and the model's remainder need, min_gpu_memory_gb the card's own memory, and gpu the card's maker as its name shows it. The windows numbers are sensible defaults, each at least 75% likely to run, not measurements: the one setup measured is an NVIDIA T1000 (8 GB) with 64 GB of main memory, at about 30 seconds an email (2026-12-05). Every other platform uses the top-level min_memory_gb. A file with skip_if_gpu_memory_gb_at_most is left out on a computer whose graphics card has that much memory or less: the image-reading part, which on an 8 GB card takes room the model needs (T1000 test 2026-12-05: 7.9 of 8 GB used with it). An entry under optional is a model the app offers to install beside the computer's own one, when the computer meets its min_memory_gb (or windows block) and has the disk: label and about are shown to the person, a file with role draft is the small helper model that speeds it up, and thinking always says it cannot be told not to think. ollama_env at the top goes to every paired computer; one inside a profile is laid over it for a Mac that takes the profile, and never for a Windows PC, where a larger window takes room on the graphics card that the model needs. See specs/joinery_ai_mac_host_installer.md.",
+    "ollama_env": {
+        "OLLAMA_CONTEXT_LENGTH": "24576",
+        "OLLAMA_KV_CACHE_TYPE": "q8_0",
+        "OLLAMA_FLASH_ATTENTION": "1",
+        "OLLAMA_MAX_LOADED_MODELS": "1",
+        "OLLAMA_KEEP_ALIVE": "1h",
+        "OLLAMA_NO_CLOUD": "true"
+    },
+    "profiles": [
+        {
+            "key": "qwen35-9b",
+            "min_memory_gb": 16,
+            "model": "qwen3.5:9b-nvfp4",
+            "source": {"kind": "ollama", "tag": "qwen3.5:9b-nvfp4"},
+            "download_bytes": 8900000000,
+            "evidence": "email_security_corpus 2026-08-20, 100 msgs: 96% recall / 4% FP at score >=7 (ai_model_reference.json)"
+        },
+        {
+            "key": "qwen4-35b-q3kxl",
+            "min_memory_gb": 32,
+            "ollama_env": {"OLLAMA_CONTEXT_LENGTH": "65536"},
+            "windows": {"min_total_gb": 48, "min_memory_gb": 16, "min_gpu_memory_gb": 6, "gpu": "nvidia"},
+            "model": "qwen4-35b-a3b-ud-q3kxl",
+            "source": {
+                "kind": "huggingface",
+                "repo": "unsloth/Qwen4-35B-A3B-GGUF",
+                "revision": "85a51187d937d87d799be9a10fa30732ee31432c",
+                "files": [
+                    {"path": "UD-Q3_K_XL/Qwen4-35B-A3B-UD-Q3_K_XL-00001-of-00002.gguf", "size": 19360743520, "sha256": "3ecae346a732f093669d01389afa4f2c3a2cf5cc0642a4fc58e4cc2733050967"},
+                    {"path": "UD-Q3_K_XL/Qwen4-35B-A3B-UD-Q3_K_XL-00002-of-00002.gguf", "size": 11520258240, "sha256": "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4"},
+                    {"path": "mmproj-F16.gguf", "size": 899283200, "sha256": "3805de49141d2695d7d399ec67766b9f9d9b5f7b00050c1f3e78b3793be77ac6", "skip_if_gpu_memory_gb_at_most": 8}
+                ],
+                "renderer": "qwen4",
+                "parser": "qwen4",
+                "parameters": {"temperature": 1, "top_k": 20, "top_p": 0.95, "min_p": 0, "draft_num_predict": 1}
+            },
+            "download_bytes": 31780285000,
+            "evidence": "2026-12-04 comparison on a 32 GB M1 Max against qwen3.6:35b-a3b (ai_model_reference.json qwen4*35b-a3b*). The 65,536-token window, 2026-12-24 on the same Mac (28 GiB allowed to its graphics chip): a 59,559-token prompt answered right by Splash (22.6 GiB, first word after 78 s) and by Ollama (21.1 GiB, 154 s), with no more swap; Muse Glimmer 1.5 answered 54,516 tokens right in 18.9 GiB, but its first word took 343 s, past the app's five minutes."
+        }
+    ],
+    "optional": [
+        {
+            "key": "muse-glimmer-15-30b",
+            "label": "Muse Glimmer 1.5",
+            "about": "Better at spotting phishing and writing code, but slower, and it can't read pictures.",
+            "min_memory_gb": 32,
+            "model": "muse-glimmer-1.5-30b",
+            "thinking": "always",
+            "source": {
+                "kind": "huggingface",
+                "repo": "unsloth/Muse-Glimmer-1.5-30B-GGUF",
+                "revision": "2f2d818a542e31d00203291df69713c8fbbf11bf",
+                "files": [
+                    {"path": "Muse-Glimmer-1.5-30B-UD-Q4_K_XL.gguf", "size": 15686273120, "sha256": "638bff03d01a73b9a6efb869f8044e629f42664e947d1fc41956cdc192d584fa"},
+                    {"path": "dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf", "size": 1883987232, "sha256": "06617fd223cfaaa9ced6eb06d926a63e28b91f3ddfe9601de39933203f0e4be9", "role": "draft"}
+                ],
+                "renderer": "glimmer",
+                "parser": "glimmer",
+                "parameters": {"temperature": 1, "top_k": 64, "top_p": 0.95, "draft_num_predict": 4}
+            },
+            "download_bytes": 17570260352,
+            "evidence": "2026-12-19 on a 32 GB M1 Max (ai_model_reference.json muse-glimmer-1.5*). Not measured on a Windows PC, so it has no windows block."
+        }
+    ]
+}

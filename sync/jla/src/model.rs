@@ -55,7 +55,7 @@ pub fn prepare(ollama: &Ollama, profile: &Value, gpu_memory_gb: Option<u64>, mut
             })
         }
         Some("huggingface") => prepare_hf(ollama, model, source, gpu_memory_gb, &mut progress),
-        other => Err(OllamaError(format!("the site named a model source this app does not know: {}", other.unwrap_or("none")))),
+        other => Err(OllamaError(format!("the model comes from a source this app does not know: {}", other.unwrap_or("none")))),
     }
 }
 

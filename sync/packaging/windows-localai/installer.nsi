@@ -1,13 +1,12 @@
 ; Joinery Local AI for Windows: a per-user installer. Built by build.ps1,
 ; which passes VERSION, VERSION_NUMERIC, BINDIR, ICON and OUTFILE
-; (specs/joinery_local_ai_windows.md W12).
+; (specs/joinery_local_ai_windows.md W12, specs/local_ai_app_on_its_own.md).
 ;
 ; Per-user throughout, so installing needs no administrator: the program goes
 ; to %LOCALAPPDATA%\Programs\Joinery Local AI; the Start menu entry, the logon
 ; entry (HKCU Run, value JoineryLocalAI) and the Apps & Features entry all live
 ; under the current user. The installer is small: the app downloads its pinned
-; Ollama and the model itself once the site names a model for this PC, into
-; %LOCALAPPDATA%\Joinery Local AI.
+; Ollama and the model itself into %LOCALAPPDATA%\Joinery Local AI.
 ;
 ; Uninstalling stops the app (Ollama ends with it: it runs in the app's job
 ; object), leaves every site it is paired with (`--unpair`, which also
@@ -150,7 +149,8 @@ Section "Install"
   WriteUninstaller "$INSTDIR\uninstall.exe"
 
   CreateShortcut "$SMPROGRAMS\${APP_NAME}.lnk" "$INSTDIR\${APP_EXE}" "" "$INSTDIR\${APP_EXE}" 0 SW_SHOWNORMAL "" "${APP_NAME}"
-  WriteRegStr HKCU "${RUN_KEY}" "${RUN_VALUE}" '"$INSTDIR\${APP_EXE}"'
+  ; At logon its window stays shut.
+  WriteRegStr HKCU "${RUN_KEY}" "${RUN_VALUE}" '"$INSTDIR\${APP_EXE}" --at-login'
 
   WriteRegStr HKCU "${UNINST_KEY}" "DisplayName" "${APP_NAME}"
   WriteRegStr HKCU "${UNINST_KEY}" "DisplayVersion" "${VERSION}"
@@ -168,7 +168,7 @@ Section "Install"
   ; "Start Joinery Local AI" on its finish page.
   ${If} ${Silent}
   ${AndIf} $WasRunning == "1"
-    Exec '"$INSTDIR\${APP_EXE}"'
+    Exec '"$INSTDIR\${APP_EXE}" --at-login'
   ${EndIf}
 SectionEnd
 

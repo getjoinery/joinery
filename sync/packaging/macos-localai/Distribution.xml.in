@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- The installer's checks run before anything is written: an Intel Mac, or one
-     with less memory than the smallest model the site offers, is told why and
+     with less memory than the smallest model it knows, is told why and
      nothing is installed. -->
 <installer-gui-script minSpecVersion="2">
     <title>Joinery Local AI</title>

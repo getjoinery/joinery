@@ -952,18 +952,28 @@ entry into a `measured` one.
 A site can run its AI on a computer its admin owns without anyone typing an
 address, a model name or a key. The admin installs the **Joinery Local AI** app
 on a Mac with Apple silicon or a Windows PC with an NVIDIA graphics card; the
-app pairs with the site, downloads a model sized for that computer, runs its own
-Ollama, and answers the site's requests. The site cannot reach the computer, so
+app downloads a model sized for that computer, runs its own Ollama, pairs with the site,
+and answers the site's requests. The site cannot reach the computer, so
 the computer asks for work.
 
-**What a person sees of it.** On a Mac the app has an icon in the Dock and a window,
-which opens when somebody opens the app or clicks that icon: what it is doing, its
-sites, and a button for everything it can do. A Joinery J at the top of the screen has
-the same as a menu. Started at login it shows no window, unless it needs somebody: no
-site is paired, or macOS asks for the Mac's password. Closing the window leaves the app
-running; Quit ends it. On Windows it is an icon near the clock with that menu, and
-opening the app while it runs says so. Window and menu are drawn from one list
-(`sync/jla/src/face.rs`).
+The app also works without any site. It then chooses the model itself and gives its
+owner one address for the programs they use (*The address* below). A site is one more
+user of it.
+
+**What a person sees of it.** The app has a window: what it is doing, the address to copy,
+its sites, and a button for everything it can do. The window opens on the first start and
+whenever somebody opens the app; closing it leaves the app running, and Quit ends it.
+Started at login it shows no window, unless macOS asks for the Mac's password. The same
+is in a menu, behind a Joinery J: at the top of the screen on a Mac, near the clock on
+Windows, where a left click on it opens the window. Window and menu are drawn from one
+list (`sync/jla/src/face.rs`), the window by `window.rs` on a Mac and `window_win.rs` on
+Windows. A computer that can run no model is told what it lacks.
+
+**The app's own choice of model.** The app carries a copy of `ai_host_profiles.json`
+(`sync/jla/ai_host_profiles.json`) and the same rules (`sync/jla/src/profiles.rs`). It
+downloads that model as soon as it is installed. When a paired site names a profile,
+the app follows the site. `tests/ai_host_profiles_test.php` fails when the two files
+differ, so a change to the list goes into both and reaches the app with its next version.
 
 **One computer, several sites.** The app pairs with up to 12 sites
 (`store::MAX_SITES`) and serves them all with one Ollama and one model of its
@@ -1120,39 +1130,54 @@ be told not to think.
 the installer's SHA-256 from its pin file and the command that gives the
 downloaded file's own, to compare.
 
-**Other computers.** Programs on other computers, such as Codex, can use the
-computer's AI directly, without a site (`sync/jla/src/others.rs`). It is off until
-somebody picks *Let other computers use this AI* in the app, or runs the app
-once with `--others on`. The app then copies the address and key, or one address for
-Codex. The app listens on port 11441 at every address, IPv4 and IPv6;
-Ollama and Splash stay on loopback. It takes connections only from private networks and
-Tailscale, only with the key (`Authorization: Bearer`, `x-api-key`, or in the address), and only for
-`GET /v1/models` and POST to `/v1/chat/completions`, `/v1/responses` and
-`/v1/messages`. It does not encrypt: Tailscale does, a home network relies on its
-Wi-Fi. Ollama's own cloud is switched off (`OLLAMA_NO_CLOUD`), so no request leaves the
-computer for ollama.com, a site's neither. The key is the file `other_computers.key` in
-the app's folder; switching off deletes it, and switching on again makes a new one.
+**The address.** Any program that lets its user add an AI of their own can use the
+computer's AI directly, without a site (`sync/jla/src/others.rs`). The app gives one
+address, `http://NUMBER:11441/KEY/v1`, and *Copy the address* is all there is to set up:
+the key is in it, a model name the computer does not have is answered by the computer's
+own model, and whatever else a program sends as a key is ignored. It answers
+`GET /v1/models` and POST to `/v1/chat/completions`, `/v1/responses` and `/v1/messages`.
+A program that adds `/v1` to an address by itself may do so. A desktop
+program made of web pages has an engine that asks before it lets a page read another
+computer's answers; over an address with the right key in it the app says yes, and tells
+any other page nothing. A program that asks for key
+and address apart takes `http://NUMBER:11441/v1` and the key as `Authorization: Bearer`
+or `x-api-key`.
 
-*Codex* takes that one address, `http://ADDRESS:11441/KEY/v1`, in its own window:
-Settings, Model Providers, Add, Gateway or custom provider. It is given a name and the
-address as the Base URL, and is made the current provider. Its box for an API key takes
-the name of an environment variable, not a key, and stays empty; somebody who prefers it
-puts the key in such a variable and uses the address without the key. The window asks for
-no model, so Codex goes on naming one of OpenAI's: a model this computer does not have is
-answered by the computer's own. Codex does not know that model's window either. It sums a
-long chat up when the tokens used come near the window it knows, so once three quarters
-of the real one are used the answer reports 2,000,000 (`Filling`). Codex keeps the
-address, and so the key, in its `config.toml`, and shows it with errors other than a 400,
-and when it cannot reach the computer; so everything refused over such an address is a
-400. If the address got into the wrong hands, switching off and on makes a new key.
+*Who can use it.* On a Mac the address works on the home network from the start. On
+Windows it works on that PC, and the app asks once whether other computers may use it
+too; yes opens the firewall, which takes an administrator, and without one it stays with
+that PC. *Other computers too…* asks again. The app listens on port 11441, on loopback
+or at every address, IPv4 and IPv6; Ollama and Splash stay on loopback. It takes
+connections only from this computer, private networks and Tailscale. It does not encrypt:
+Tailscale does, a home network relies on its Wi-Fi. A Mac whose own firewall is on asks
+whether the app may accept connections. An app that was only ever paired with a site
+lets no program in until *Get the address…* is pressed.
+
+*When the address changes.* NUMBER is the computer's on the home network, not a name,
+because Windows does not find a Mac by name reliably. A router may give the computer
+another number. The app remembers which one was copied, and says when it is another:
+the address has to be copied again. The message after copying also names the computer's
+Tailscale number, when it has one; put in place of the other it works away from home.
+
+*In the wrong hands.* Whoever has the address can use the AI. *New address…* makes
+another key and ends the old one; *Stop…* lets no program in. The key is the file
+`other_computers.key` in the app's folder, empty once stopped; who is let in and the
+number copied are in `other_computers.json`. Programs show the address in their error
+messages, so everything refused over an address with the key in it is a 400, which the
+fewest of them print with it. Ollama's own cloud is switched off (`OLLAMA_NO_CLOUD`), so
+no request leaves the computer for ollama.com, a site's neither. `--others on` and
+`--others off` do the same from a terminal while the app is not running.
+
+*Long chats.* A program that shortens a chat when it nears its model's window does not
+know this computer's window, since it named another model. Once three quarters of the
+real one are used, a streamed `/v1/responses` answer reports 2,000,000 tokens used
+(`Filling`), so the program shortens it in time.
 
 A request takes its turn like a site's job. The sites hear `busy` while it is answered
 and are asked for work before the next one, so neither side holds the other out for more
 than one request. An answer may take an hour, and ten minutes without a word from the
 model; one asked for in one piece has ten minutes, so long ones are asked for as a
-stream. On Windows the app opens the firewall for itself when it is switched
-on, which takes an administrator; refused, it stays off. A Mac whose own firewall is on
-asks whether the app may accept connections.
+stream.
 
 **Splash, on M1 and M2 Macs.** The Mac app carries a second program that runs a
 model, Splash, beside Ollama. On a Mac with an M1 or M2 chip of any kind and macOS

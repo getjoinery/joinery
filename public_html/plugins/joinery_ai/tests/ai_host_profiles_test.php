@@ -20,6 +20,7 @@
  *  - every Ollama setting is an OLLAMA_ name, and Ollama's cloud is off
  *  - a profile's own settings go to a Mac that takes it, and to no Windows PC
  *  - every profile's model is graded by the reference file, not the size ladder
+ *  - the Joinery Local AI app's copy of the file is the same
  */
 require_once(__DIR__ . '/../../../tests/lib/harness.php');
 harness_boot();
@@ -61,6 +62,13 @@ foreach (array_merge(AiHostProfiles::all(), $optional) as $p) {
 	}
 }
 check(!$bad, 'every profile is complete and every download pinned', implode('; ', $bad));
+
+// The app's source is beside public_html in the project, and not on a site.
+$apps_copy = dirname(rtrim(PathHelper::getBasePath(), '/')) . '/sync/jla/ai_host_profiles.json';
+if (is_file($apps_copy)) {
+	check(file_get_contents($apps_copy) === file_get_contents(PathHelper::getIncludePath(AiHostProfiles::FILE)),
+		'the app carries the same list (copy ai_host_profiles.json to sync/jla/, and the app needs a new version)');
+}
 
 $all = AiHostProfiles::all();
 $min = (int)($all[0]['min_memory_gb'] ?? 0);

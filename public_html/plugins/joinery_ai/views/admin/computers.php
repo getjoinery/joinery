@@ -13,6 +13,7 @@
  * card shows what is asking and pairs it (plugins/joinery_ai/assets/js/computers.js,
  * joinery_ai/ai_host_link_approve).
  *
+ * @version 1.0.8 - the empty list names the app's own button
  * @version 1.0.7 - the pairing form is a popup behind a Pair a computer button, opened by itself when the app sends a code
  * @version 1.0.6 - after a pairing the page is the list, with the computer in it and a line saying so
  * @version 1.0.5 - a computer's other models, each offered on this site only when ticked; Working for another site
@@ -172,7 +173,7 @@ foreach ($hosts as $host) {
 }
 if (!count($hosts)) {
 	echo '<tr><td colspan="5" class="text-center text-muted py-4">No computers paired yet. '
-		. 'Install Joinery Local AI on a computer and choose <em>Pair with a site</em>.</td></tr>';
+		. 'Install Joinery Local AI on a computer and press <em>Pair with your site</em>.</td></tr>';
 }
 $page->endtable();
 

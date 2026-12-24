@@ -9,6 +9,10 @@
  * Windows, is matched on min_memory_gb; a Windows PC on the profile's
  * `windows` block, and a profile without one is never offered to a PC.
  *
+ * The Joinery Local AI app has the same rules and a copy of the file, for a
+ * computer no site gives a profile (sync/jla/src/profiles.rs): change both.
+ *
+ * @version 1.5.1 - the app downloads its model without being paired
  * @version 1.5.0 - downloadHtml() shows each installer's SHA-256 and how to compare it
  * @version 1.4.0 - optionalFor(): models offered to a computer beside its own
  * @version 1.3.0 - downloadHtml(true): the brief form, buttons in a row with the detail folded away
@@ -235,8 +239,8 @@ class AiHostProfiles {
 			$note = '';
 			if ($platform === 'windows') {
 				$note .= '<p class="jy-muted">Measured on an NVIDIA T1000 (8 GB) with 64 GB: about 30 seconds an email. '
-					. 'Other setups have not been measured; a smaller card is slower. The PC downloads Ollama and the model '
-					. '(about 33 GB) after it is paired.</p>';
+					. 'Other setups have not been measured; a smaller card is slower. Once installed, it downloads Ollama and the model '
+					. '(about 33 GB).</p>';
 				if (!$pin['signed']) {
 					$note .= '<p class="jy-muted">Run the downloaded file. The first time, Windows says <em>Windows protected your PC</em>: '
 						. 'choose <em>More info</em>, then <em>Run anyway</em>.</p>';

@@ -1,4 +1,4 @@
-//! The app's one loop: pair, check in with every site, get the model ready,
+//! The app's one loop: get the model ready, pair, check in with every site,
 //! take jobs.
 //!
 //! Runs on its own thread. The menu bar (or the command line) reads `Status`
@@ -17,10 +17,13 @@
 //! the computer really runs (`own_model`), which each of them always offers.
 //! Every other model in the app's Ollama is reported too; a site offers those
 //! only when its admin ticks them. Profile and settings are applied only
-//! between jobs: a change restarts Ollama.
+//! between jobs: a change restarts Ollama. Without a site, or while none gives a
+//! profile, the app follows its own pick (`profiles`), so it needs no site to
+//! work (specs/local_ai_app_on_its_own.md).
 //!
 //! **Extra models.** The followed site may also name models this computer can
-//! have beside its own (`optional_models`). Once its own model is ready, each
+//! have beside its own (`optional_models`). A computer that follows its own pick
+//! is offered none. Once its own model is ready, each
 //! is offered to the person once, when the disk has room (`Extra`); the answer
 //! is kept in `config.json`, and the menu can change it later. A wanted one is
 //! downloaded in the background while jobs go on, and is then one of the other
@@ -54,6 +57,7 @@ use crate::model::{self, Progress};
 use crate::ollama::Ollama;
 use crate::ollama_dist;
 use crate::others::{self, Asked};
+use crate::profiles::{self, Computer};
 use crate::relay::{self, Outcome};
 use crate::site::{LinkPoll, LinkStart, Site, SiteError};
 use crate::splash::{Runners, Splash};
@@ -67,10 +71,11 @@ use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum State {
-    NotPaired,
     /// Waiting for an admin to approve `code` at `url`.
     Pairing { code: String, url: String },
     Preparing { percent: u64, detail: String },
+    /// This computer can run none of the models this app knows; what it lacks.
+    TooSmall(String),
     Ready,
     Working,
     Problem(String),
@@ -195,8 +200,13 @@ pub struct Agent {
     /// Said until the next command: a pairing refused, a site that removed this computer.
     notice: Option<String>,
     started: Instant,
-    /// The site followed and what it asked for; applied only between jobs.
+    /// The site followed and what it asked for, or the app's own pick; applied
+    /// only between jobs.
     followed: Option<Followed>,
+    /// What this computer runs when no site says (its site is `OWN_PICK`), or
+    /// why no model does.
+    own_pick: Result<Followed, String>,
+    computer: Computer,
     env: Vec<(String, String)>,
     profile_model: Option<String>,
     /// The index after which the next ask for work starts.
@@ -219,6 +229,8 @@ pub struct Agent {
     free_for_tests: Option<u64>,
 }
 
+/// Stands for a site in `Followed` when the app chose the model itself.
+const OWN_PICK: &str = "";
 const POLL_EVERY: Duration = Duration::from_secs(2);
 const RETRY_SITE_AFTER: Duration = Duration::from_secs(10);
 /// The longest wait for one that stays away; each failure doubles it.
@@ -269,6 +281,10 @@ impl Agent {
     /// An agent that shows what it does in `status`.
     pub fn new(store: Store, ollama: Ollama, status: Arc<Mutex<Status>>) -> Agent {
         let followed = store.followed();
+        let gpu = (host::gpu_name(), host::gpu_memory_gb());
+        let computer =
+            Computer { platform: host::platform().into(), memory_gb: host::memory_gb().unwrap_or(0), gpu_memory_gb: gpu.1, gpu: gpu.0.clone() };
+        let own_pick = profiles::pick(&computer).map(|(profile, env)| Followed { site: OWN_PICK.into(), profile, env: env_of(&env) });
         let mut agent = Agent {
             status,
             store,
@@ -281,6 +297,8 @@ impl Agent {
             notice: None,
             started: Instant::now(),
             followed,
+            own_pick,
+            computer,
             env: Vec::new(),
             profile_model: None,
             last_served: 0,
@@ -291,7 +309,7 @@ impl Agent {
             ready: None,
             dist: Arc::new(Mutex::new(Prep::Idle)),
             old_ollamas_removed: false,
-            gpu: (host::gpu_name(), host::gpu_memory_gb()),
+            gpu,
             #[cfg(test)]
             free_for_tests: None,
         };
@@ -299,8 +317,7 @@ impl Agent {
         // Both clocks start once the first read is over: it may have waited for a person.
         agent.slot_tried = Instant::now();
         agent.started = Instant::now();
-        let state = if agent.sites.is_empty() { State::NotPaired } else { State::Preparing { percent: 0, detail: "Starting".into() } };
-        agent.set_state(state);
+        agent.set_state(State::Preparing { percent: 0, detail: "Starting".into() });
         agent
     }
 
@@ -377,8 +394,6 @@ impl Agent {
             State::Pairing { code: p.start.code.clone(), url: p.start.verify_url.clone() }
         } else if let (Some(n), true) = (&self.notice, !matches!(state, State::Working)) {
             State::Problem(n.clone())
-        } else if sites.is_empty() {
-            State::NotPaired
         } else if state == State::Ready {
             match sites.iter().find(|s| !s.trouble.is_empty()) {
                 Some(s) => State::Problem(format!("{}: {}", s.base, s.trouble)),
@@ -460,12 +475,6 @@ impl Agent {
             // After the read, which may have waited for a person: a minute from the answer.
             self.slot_tried = Instant::now();
         }
-        if self.sites.is_empty() {
-            self.set_models(None, &[]);
-            self.set_state(State::NotPaired);
-            return Duration::from_secs(1);
-        }
-
         self.follow();
         let prep = self.prep.lock().unwrap().clone();
         let (state, ready_model) = self.prepare(&prep);
@@ -546,7 +555,7 @@ impl Agent {
     /// Answer what a program on another computer asked, as `work` does a job.
     fn answer(&mut self, asked: Asked) {
         let Some(own) = self.ready.clone() else {
-            return asked.refuse(503, "The AI on this computer is not ready. The menu of Joinery Local AI says why.");
+            return asked.refuse(503, "The AI on this computer is not ready. Joinery Local AI says why.");
         };
         self.set_state(State::Working);
         let prep = self.prep.lock().unwrap().clone();
@@ -608,14 +617,17 @@ impl Agent {
     /// What it last asked for is remembered, so a later site answering first
     /// changes nothing; a later one is followed only when no earlier one
     /// gives a profile, or the earliest has nothing remembered and has not
-    /// answered within `FOLLOW_GRACE` of the start.
+    /// answered within `FOLLOW_GRACE` of the start. Until one is, the app goes
+    /// by its own pick.
     fn follow(&mut self) {
         let views: Vec<FollowView> = self
             .sites
             .iter()
             .map(|p| FollowView { id: &p.saved.id, answered: p.answered, offer: p.offer.as_ref() })
             .collect();
-        let chosen = choose_followed(&views, self.followed.as_ref(), self.started.elapsed());
+        // Nothing is remembered and a site has not answered yet: it is heard before gigabytes are fetched.
+        let waits = self.followed.is_none() && self.started.elapsed() < FOLLOW_GRACE && self.sites.iter().any(|p| !p.answered);
+        let chosen = choose_followed(&views, self.followed.as_ref(), self.started.elapsed()).or_else(|| self.own_pick.clone().ok().filter(|_| !waits));
         if chosen != self.followed {
             self.followed = chosen;
             self.store.set_followed(self.followed.as_ref());
@@ -626,15 +638,16 @@ impl Agent {
     /// computer is doing and, once it is ready, its own model.
     fn prepare(&mut self, prep: &Prep) -> (State, Option<String>) {
         let Some(followed) = self.followed.clone() else {
-            let trouble = self.sites.iter().find_map(|p| match &p.standing {
-                Standing::Shortfall(why) => Some(why.clone()),
-                _ => None,
-            });
-            return match trouble {
-                Some(why) if self.sites.iter().all(|p| matches!(p.standing, Standing::Shortfall(_))) => (State::Problem(why), None),
+            // Too small for every model this app knows. A site may know a smaller one.
+            let asked = self.started.elapsed() < FOLLOW_GRACE && self.sites.iter().any(|p| p.standing == Standing::Starting);
+            return match &self.own_pick {
+                Err(why) if !asked => (State::TooSmall(why.clone()), None),
                 _ => (State::Preparing { percent: 0, detail: "Starting".into() }, None),
             };
         };
+        // Said before anything is downloaded: it can run one.
+        let model = followed.profile["model"].as_str().unwrap_or_default().to_string();
+        self.profile_model = Some(model.clone());
         if let Some(shown) = self.ollama_download() {
             return (shown, None);
         }
@@ -653,8 +666,6 @@ impl Agent {
                 }
             }
         }
-        let model = followed.profile["model"].as_str().unwrap_or_default().to_string();
-        self.profile_model = Some(model.clone());
         if matches!(prep, Prep::Done(m) if *m == model) {
             return (State::Ready, Some(model));
         }
@@ -830,7 +841,6 @@ impl Agent {
         self.sites.clear();
         self.followed = None;
         self.last_served = 0;
-        self.set_state(State::NotPaired);
     }
 
     /// Site `i` said this computer is no longer paired with it.
@@ -930,13 +940,19 @@ impl Agent {
     /// The extra models the followed site names for this computer.
     fn optional(&self) -> Vec<Value> {
         let Some(f) = &self.followed else { return Vec::new() };
+        if f.site == OWN_PICK {
+            return profiles::optional(&self.computer);
+        }
         self.sites.iter().find(|p| p.saved.id == f.site).map(|p| p.optional.clone()).unwrap_or_default()
     }
 
     /// How each extra model stands, starting the download of a wanted one.
-    /// Nothing is offered or fetched until the computer's own model is ready.
+    /// Nothing is offered or fetched until the computer's own model is ready,
+    /// nor to a computer no site named a model for: there it only lists what is
+    /// installed, to be removed.
     fn step_extras(&mut self, own: Option<&str>) -> Vec<Extra> {
         let Some(own) = own else { return Vec::new() };
+        let alone = self.followed.as_ref().is_some_and(|f| f.site == OWN_PICK);
         let mut out = Vec::new();
         for o in self.optional() {
             let Some(model) = o["model"].as_str().filter(|m| !m.is_empty() && *m != own).map(str::to_string) else { continue };
@@ -953,6 +969,7 @@ impl Agent {
                     }
                     ExtraState::Installed
                 }
+                _ if alone => continue,
                 _ => match self.store.extra_choice(&model) {
                     Some(true) => match &prep {
                         Prep::Failed(why, at) if mine && at.elapsed() < RETRY_PREP_AFTER => ExtraState::Failed(why.clone()),
@@ -1292,6 +1309,38 @@ mod tests {
         assert_eq!(choose_followed(&[], Some(&followed("gone", "mx")), late), None);
     }
 
+    /// Without a site: it prepares the app's own pick, is ready, and a request
+    /// from a program is answered. Then a site joins and decides.
+    #[test]
+    fn without_a_site_it_runs_its_own_pick_until_one_gives_a_profile() {
+        let ollama = pretend_ollama(Duration::ZERO);
+        let (mut agent, _) = agent_for("alone", &[], &ollama);
+        assert!(agent.own_pick.is_err(), "too small in tests");
+        steps(&mut agent, 2);
+        assert_eq!(shown(&agent), State::TooSmall("too small for tests".into()));
+
+        agent.own_pick = Ok(followed(OWN_PICK, OWN));
+        steps(&mut agent, 3);
+        assert_eq!(shown(&agent), State::Ready);
+        assert_eq!(agent.status.lock().unwrap().models, [OWN, "trial"]);
+        assert!(agent.status.lock().unwrap().extras.is_empty(), "no second model is offered");
+        assert_eq!(agent.store.followed(), Some(followed(OWN_PICK, OWN)), "so the next start is not a first one");
+
+        // Paired and not heard yet: it goes on with its own.
+        let site = pretend_site(Some("theirs"), vec![]);
+        let saved = agent.store.add_site(&site.base, None).unwrap();
+        agent.store.set_password(&saved.id, Some("secret")).unwrap();
+        agent.load_sites();
+        agent.follow();
+        assert_eq!(agent.followed, Some(followed(OWN_PICK, OWN)));
+        steps(&mut agent, 2);
+        assert_eq!(agent.followed.as_ref().map(|f| (f.site.as_str(), f.profile["model"].as_str())), Some((saved.id.as_str(), Some("theirs"))));
+
+        agent.leave_site(&saved.id);
+        steps(&mut agent, 2);
+        assert_eq!(agent.followed, Some(followed(OWN_PICK, OWN)), "after the last site it is its own again");
+    }
+
     #[test]
     fn other_models_are_named_plainly_without_its_own() {
         let installed: Vec<String> = ["zeta:latest", "own-model:latest", "alpha:7b", "alpha:7b", "beta"].iter().map(|s| s.to_string()).collect();
@@ -1420,7 +1469,9 @@ mod tests {
             store.set_password(&saved.id, Some("secret")).unwrap();
             ids.push(saved.id);
         }
-        let agent = Agent::new(store, Ollama::external(&ollama.base, dir.join("models")), first_status());
+        let mut agent = Agent::new(store, Ollama::external(&ollama.base, dir.join("models")), first_status());
+        // Whatever the box that runs the tests could run.
+        agent.own_pick = Err("too small for tests".into());
         *agent.prep.lock().unwrap() = Prep::Done(OWN.into());
         (agent, ids)
     }
@@ -1432,6 +1483,10 @@ mod tests {
                 p.due = Instant::now();
             }
         }
+    }
+
+    fn shown(agent: &Agent) -> State {
+        agent.status.lock().unwrap().state.clone()
     }
 
     #[test]
@@ -1509,7 +1564,7 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::channel();
         let port = others::tests::free_port();
         let others = others::Others::new(&dir, port, status.clone(), tx.clone());
-        others.switch_on().unwrap();
+        others.switch_on(true).unwrap();
         let key = others::saved_key(&dir).unwrap();
         let until = |what: &str, done: &dyn Fn() -> bool| {
             let start = Instant::now();
@@ -1561,7 +1616,7 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::channel();
         let port = others::tests::free_port();
         let others = others::Others::new(&dir, port, agent.status.clone(), tx);
-        others.switch_on().unwrap();
+        others.switch_on(true).unwrap();
         let key = others::saved_key(&dir).unwrap();
         let ask = || {
             let start = Instant::now();
@@ -1909,5 +1964,28 @@ mod tests {
         *slot.value.lock().unwrap() = None;
         agent.load_sites();
         assert!(agent.sites.is_empty(), "a slot that opens and holds nothing is a site that is gone");
+    }
+
+    /// Paired, and nothing remembered of the site: its answer comes first.
+    #[test]
+    fn a_paired_computer_fetches_nothing_of_its_own_before_the_site_has_answered() {
+        let ollama = stand(|path, _| match path {
+            "/api/version" => (200, r#"{"version":"0.0.0"}"#.into()),
+            "/api/show" => (404, "{}".into()),
+            "/api/pull" => (200, "{\"status\":\"success\"}\n".into()),
+            _ => (200, r#"{"models":[]}"#.into()),
+        });
+        let named = |model: &str| json!({"model": model, "source": {"kind": "ollama", "tag": model}});
+        let site = stand(move |_, _| (200, json!({"data": {"profile": named("theirs"), "ollama_env": {}}}).to_string()));
+        let (mut agent, _) = agent_for("asked-first", &[&site], &ollama);
+        agent.own_pick = Ok(Followed { site: OWN_PICK.into(), profile: named("mine"), env: vec![] });
+        *agent.prep.lock().unwrap() = Prep::Idle;
+        let start = Instant::now();
+        while calls(&ollama, "/api/pull") == 0 && start.elapsed() < Duration::from_secs(10) {
+            steps(&mut agent, 1);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let first = ollama.seen.lock().unwrap().iter().find(|(p, _)| p == "/api/pull").map(|(_, b)| b.to_string()).unwrap();
+        assert!(first.contains("theirs"), "{first}");
     }
 }

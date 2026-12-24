@@ -32,6 +32,32 @@ pub fn command(program: impl AsRef<std::ffi::OsStr>) -> Command {
     cmd
 }
 
+/// Let the app have more files and connections open than the 256 a Mac allows a
+/// program at first. A Mac hangs up on a caller there is no room for; Linux
+/// keeps it waiting, and Windows has no such limit.
+#[cfg(target_os = "macos")]
+pub fn more_connections() {
+    const RLIMIT_NOFILE: i32 = 8;
+    const ENOUGH: u64 = 4096;
+    #[repr(C)]
+    struct Limit {
+        now: u64,
+        most: u64,
+    }
+    unsafe extern "C" {
+        fn getrlimit(what: i32, limit: *mut Limit) -> i32;
+        fn setrlimit(what: i32, limit: *const Limit) -> i32;
+    }
+    let mut limit = Limit { now: 0, most: 0 };
+    // SAFETY: the system's own calls, with its `struct rlimit`: two u64.
+    unsafe {
+        if getrlimit(RLIMIT_NOFILE, &mut limit) == 0 && limit.now < ENOUGH {
+            limit.now = ENOUGH.min(limit.most);
+            setrlimit(RLIMIT_NOFILE, &limit);
+        }
+    }
+}
+
 fn run(cmd: &str, args: &[&str]) -> Option<String> {
     let out = command(cmd).args(args).stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
     if !out.status.success() {

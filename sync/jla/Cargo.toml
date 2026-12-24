@@ -1,11 +1,11 @@
 [package]
 name = "jla"
-description = "Joinery Local AI: runs a site's AI on a Mac or a Windows PC the admin owns. Pairs with the site, runs its own Ollama, on an M1 or M2 Mac also Splash, downloads the model the site names for this computer, and answers the site's requests (specs/joinery_ai_mac_host_installer.md, specs/joinery_local_ai_windows.md, specs/local_ai_app_splash_runner.md), and on request programs on other computers use it too (specs/local_ai_app_other_computers.md)."
+description = "Joinery Local AI: runs an AI on a Mac or a Windows PC, for any program its owner gives the address (specs/local_ai_app_on_its_own.md) and for the Joinery sites it is paired with (specs/joinery_ai_mac_host_installer.md, specs/joinery_local_ai_windows.md). Runs its own Ollama, on an M1 or M2 Mac also Splash (specs/local_ai_app_splash_runner.md), with a model sized for the computer."
 edition.workspace = true
 rust-version.workspace = true
 # Its own version, apart from the Drive client's workspace version: what the
 # installer, its file name and the site's list of computers show.
-version = "0.2.8"
+version = "0.2.9"
 license.workspace = true
 publish.workspace = true
 
@@ -55,13 +55,19 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["std
 [target.'cfg(target_os = "windows")'.dependencies]
 windows-sys = { version = "0.59", features = [
     "Win32_Foundation",
+    "Win32_Graphics_Gdi",
     "Win32_Security",
     "Win32_Storage_FileSystem",
     "Win32_System_JobObjects",
+    "Win32_System_LibraryLoader",
     "Win32_System_Power",
     "Win32_System_Registry",
     "Win32_System_SystemInformation",
+    "Win32_System_SystemServices",
     "Win32_System_Threading",
+    "Win32_UI_Controls",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_WindowsAndMessaging",
 ] }
 
