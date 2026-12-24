@@ -3,6 +3,8 @@
 # restart_container.sh - restart one of this host's Joinery containers, and say
 # what its state was before and after, as ONE JSON object on stdout.
 #
+# Version: 1.5 - the site's agent is held between two jobs before the restart (site_agent_hold,
+#                _site_run_spec.sh), so no job it had just been handed is lost with it
 # Version: 1.4 - the host's outbound limits are put back at once (joinery-limits): a restart gives the
 #                site a new bridge with none, and the timer took up to five minutes
 # Version: 1.3 - a container being replaced (recreate_site.sh's mark, /etc/joinery/sites/{site}/replacing,
@@ -28,8 +30,14 @@
 #   - A container held stopped (hold_container.sh) is refused, and nothing
 #     changes.
 #   - It restarts, and only restarts: no stop without a start, no rm, no
-#     exec, no pull. docker restart keeps the container, its writable layer
-#     and its volumes.
+#     pull. docker restart keeps the container, its writable layer and its
+#     volumes. What it runs inside the container is the hold alone: the site's
+#     agent is given five seconds to end its job, and a container that does
+#     not answer 35. This is a repair, so it goes ahead either way;
+#     agent_job_cut_off says when it ended a job.
+#   - The object is ALL this prints when it has run, stderr included: the agent
+#     keeps both as one output, which its recipe and the management node read
+#     as one JSON object.
 #   - Every key is ALWAYS present. A state this run cannot read is the string
 #     unknown; the exit code is 0 whenever the object was printed.
 #   - Only compiled facts are printed, reduced to a safe character set.
@@ -58,8 +66,8 @@ refuse() {
     exit 2
 }
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-[[ -f "$HERE/../install_tools/_site_engine.sh" ]] || refuse "there is no install_tools/_site_engine.sh beside this script's tree; nothing was restarted"
-. "$HERE/../install_tools/_site_engine.sh"
+[[ -f "$HERE/../install_tools/_site_run_spec.sh" ]] || refuse "there is no install_tools/_site_run_spec.sh beside this script's tree; nothing was restarted"
+. "$HERE/../install_tools/_site_run_spec.sh"
 ENGINE="$(site_engine_bin)" || refuse "this machine's container engine could not be named; nothing was restarted"
 command -v "$ENGINE" >/dev/null 2>&1 || refuse "this machine has no ${ENGINE}"
 
@@ -106,13 +114,18 @@ state_object() {
 
 BEFORE="$(state_object)"
 RESTARTED=false
+AT_WORK=false; CUT_OFF=false
+site_agent_hold "$NAME" 5
+[[ $? -eq 2 ]] && AT_WORK=true
 if timeout "$RESTART_TIMEOUT" "$ENGINE" restart "$NAME" >/dev/null 2>&1; then
-    RESTARTED=true
+    RESTARTED=true; CUT_OFF="$AT_WORK"
     # The restart made the site's bridge anew, without its limits. The host's
     # unit puts them back; where it fails its timer runs within five minutes.
     if [[ -f "${RESTART_CONTAINER_ETC:-/etc}/systemd/system/joinery-limits.service" ]]; then
         timeout 30 systemctl start joinery-limits.service >/dev/null 2>&1 || true
     fi
+else
+    site_agent_release "$NAME"
 fi
 AFTER="$(state_object)"
 
@@ -120,6 +133,7 @@ printf '{'
 printf '"container":%s,' "$(json_safe "$NAME")"
 printf '"before":%s,' "$BEFORE"
 printf '"restarted":%s,' "$RESTARTED"
-printf '"after":%s' "$AFTER"
+printf '"after":%s,' "$AFTER"
+printf '"agent_job_cut_off":%s' "$CUT_OFF"
 printf '}\n'
 exit 0

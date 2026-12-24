@@ -4,6 +4,7 @@
 # rebuilding it: its memory, its CPU ceiling and its disk allowance, and say
 # what is now in force, as ONE JSON object on stdout.
 #
+# Version: 1.4 - a restart that failed lets the site's agent go on
 # Version: 1.3 - the site's agent is held between two jobs before the restart a memory change makes
 #                (site_agent_hold, _site_run_spec.sh), so no job it had just been handed is lost with it
 # Version: 1.2 - the engine is the one this host's sites run on (_site_engine.sh, through the run
@@ -34,7 +35,8 @@
 #   - The container is restarted when its memory changed: PostgreSQL and
 #     PHP-FPM size themselves from it when they start. Its agent is held
 #     between two jobs first; one still at work after 30 seconds is cut off,
-#     which stderr says.
+#     which agent_job_cut_off says. The object is ALL this prints when it has
+#     run, stderr included: the agent keeps both as one output.
 #   - The disk allowance changes on the disk pool (docker_disk_pool.sh allow;
 #     release for none) and in the run spec. A site given its first
 #     allowance here has its writable layer capped from its next rebuild.
@@ -95,7 +97,7 @@ if [[ -n "$DISK" ]] && ! bash "$TOOLS/docker_disk_pool.sh" can-cap >/dev/null 2>
     refuse "${NAME}'s disk cannot be capped here: $(bash "$TOOLS/docker_disk_pool.sh" can-cap 2>&1 | sed 's/^docker_disk_pool: //')"
 fi
 
-DONE=true; REASON=""; RESTARTED=false
+DONE=true; REASON=""; RESTARTED=false; CUT_OFF=false
 
 # Memory and CPU, live. Swap is held to the memory figure, as run_spec_args does.
 args=()
@@ -120,8 +122,15 @@ fi
 
 # PostgreSQL and PHP-FPM size themselves from the memory limit as they start.
 if [[ "$DONE" == true && "$MEM" != "$OLD_MEM" ]]; then
-    site_agent_hold_or_say "$NAME" 30 >&2   # stdout is the one JSON object
-    if run "$ENGINE" restart "$NAME" >/dev/null 2>&1; then RESTARTED=true; else DONE=false; REASON="restart_failed"; fi
+    AT_WORK=false
+    site_agent_hold "$NAME" 30
+    [[ $? -eq 2 ]] && AT_WORK=true
+    if run "$ENGINE" restart "$NAME" >/dev/null 2>&1; then
+        RESTARTED=true; CUT_OFF="$AT_WORK"
+    else
+        DONE=false; REASON="restart_failed"
+        site_agent_release "$NAME"
+    fi
 fi
 
 in_force() { run_spec_get "$NAME" "$1"; }
@@ -132,6 +141,7 @@ printf '"memory":%s,' "$(json_safe "$(in_force memory)")"
 printf '"cpus":%s,' "$(json_safe "$(in_force cpus)")"
 printf '"disk":%s,' "$(json_safe "$(in_force disk)")"
 printf '"restarted":%s,' "$RESTARTED"
-printf '"reason":%s' "$(json_safe "$REASON")"
+printf '"reason":%s,' "$(json_safe "$REASON")"
+printf '"agent_job_cut_off":%s' "$CUT_OFF"
 printf '}\n'
 exit 0

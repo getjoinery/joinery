@@ -53,7 +53,7 @@ cat > "$T/bin/docker" <<'STUB'
 case "$1" in
     inspect) case "${@: -1}" in sitea|nospec) echo "SITENAME=${@: -1}" ;; other) echo "SITENAME=sitea" ;; *) exit 1 ;; esac ;;
     info) echo 2 ;;
-    update|restart) echo "docker $*" >> "$GATE_LOG" ;;
+    update|restart) echo "docker $*" >> "$GATE_LOG"; [ "$1" = restart ] && [ -f "$GATE_LOG.no_restart" ] && exit 1; exit 0 ;;
     exec) echo "docker exec $2 ${6:-}" >> "$GATE_LOG"; [ ! -f "$GATE_LOG.at_work" ] || exit 75 ;;
 esac
 STUB
@@ -78,10 +78,15 @@ chk "the memory change restarts the site" "$(grep -c '^docker restart sitea$' "$
 chk "its agent is held between two jobs before that restart" "$(grep -E '^docker (exec|restart)' "$T/log" | tr '\n' '|')" "docker exec sitea joinery-agent-hold|docker restart sitea|"
 chk "the object says what is in force" "$(grep -o '"memory":"[^"]*","cpus":"[^"]*","disk":"[^"]*"' <<< "$out")" '"memory":"768m","cpus":"0.5","disk":"2G"'
 reset; touch "$T/log.at_work"
-out="$(run sitea 768m keep keep 2> "$T/err")"
-chk "an agent at work does not stop it: restarted, said on stderr, and stdout still one JSON object" \
-    "$(grep -c '^docker restart sitea$' "$T/log")|$(grep -c 'has a job in hand' "$T/err")|$(wc -l <<< "$out")|$(python3 -c 'import json,sys; print(json.load(sys.stdin)["restarted"])' <<< "$out")" "1|1|1|True"
-rm -f "$T/log.at_work"; reset
+# Both streams, as the agent keeps them (its script.go).
+out="$(run sitea 768m keep keep 2>&1)"
+chk "an agent at work does not stop it: restarted, and all it prints is one JSON object that says so" \
+    "$(grep -c '^docker restart sitea$' "$T/log")|$(python3 -c 'import json,sys; o=json.load(sys.stdin); print(o["restarted"], o["agent_job_cut_off"])' <<< "$out")" "1|True True"
+rm -f "$T/log.at_work"; reset; touch "$T/log.no_restart"
+out="$(run sitea 768m keep keep)"
+chk "a restart that failed is reported, and the agent goes on" \
+    "$(grep -c '"restarted":false.*"agent_job_cut_off":false' <<< "$out")|$(grep -E '^docker (exec|restart)' "$T/log" | tr '\n' '|')" "1|docker exec sitea joinery-agent-hold|docker restart sitea|docker exec sitea joinery-agent-release|"
+rm -f "$T/log.no_restart"; reset
 out="$(run sitea keep 1.0 keep)"
 chk "a CPU change alone: docker update --cpus, no restart" "$(grep -c '^docker update --cpus=1.0 sitea$' "$T/log")|$(grep -c restart "$T/log")|$(key cpus)" "1|0|1.0"
 reset

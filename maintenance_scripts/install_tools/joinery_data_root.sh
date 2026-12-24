@@ -4,6 +4,9 @@
 # /srv/joinery, on a filesystem of its own (specs/one_data_root.md), and on an
 # encrypted volume where it was made so (specs/hosted_data_promise_disk_encryption.md).
 #
+# Version: 1.43 - migrate: the agent in each container is held between two jobs before Docker's containers stop
+#                (site_agent_hold, _site_run_spec.sh), so no job it had just been handed is lost with it. One
+#                at work for 30 seconds more ends the move with nothing moved
 # Version: 1.42 - a service systemd is waiting to start again, or that is reloading, counts as running: a stop ended its waiting, and nothing
 #                started it again (host_housekeeping.sh section 10g gives PostgreSQL and Postfix a Restart)
 # Version: 1.41 - fstab is moved into place only when every line of it was written: with no room on the root disk
@@ -2173,6 +2176,8 @@ migrate_abort() {
     fi
     if (( ${#MIGRATE_CONTAINERS[@]} > 0 )); then
         docker start "${MIGRATE_CONTAINERS[@]}" >/dev/null || say "WARNING: not every container started again: ${MIGRATE_CONTAINERS[*]}"
+        # One that never stopped still holds its agent.
+        for t in "${MIGRATE_CONTAINERS[@]}"; do JOINERY_SITE_ENGINE_KIND=docker site_agent_release "$t"; done
     fi
     if (( ${#MIGRATE_TIMERS[@]} > 0 )); then
         systemctl start "${MIGRATE_TIMERS[@]}" || say "WARNING: the host converger's ${MIGRATE_TIMERS[*]} did not start again"
@@ -2233,6 +2238,8 @@ do_migrate() {
         export DOCKER_DAEMON_JSON="${ROOT}/etc/docker/daemon.json"
         # shellcheck source=_docker_daemon_json.sh
         . "$(dirname "$SELF")/_docker_daemon_json.sh" || die "_docker_daemon_json.sh is missing beside this script"
+        # shellcheck source=_site_run_spec.sh
+        . "$(dirname "$SELF")/_site_run_spec.sh" || die "_site_run_spec.sh is missing beside this script"
         MIGRATE_DOCKER_FROM="$(migrate_docker_root)"
     fi
     # The site container engine keeps its storage on the data root from its
@@ -2382,6 +2389,13 @@ do_migrate() {
     if [[ -n "$MIGRATE_DOCKER_FROM" ]] && systemctl is-active --quiet docker.service 2>/dev/null; then
         mapfile -t MIGRATE_CONTAINERS < <(docker ps --format '{{.Names}}' 2>/dev/null)
         if (( ${#MIGRATE_CONTAINERS[@]} > 0 )); then
+            # Nothing has moved yet, so an agent at work is a reason to come back
+            # later. A container that cannot be asked (a database, a proxy) has none.
+            local at_work
+            for name in "${MIGRATE_CONTAINERS[@]}"; do
+                at_work=0; JOINERY_SITE_ENGINE_KIND=docker site_agent_hold "$name" 30 || at_work=$?
+                (( at_work != 2 )) || die "the agent in ${name} has a job in hand. Run this again when it has ended"
+            done
             say "Stopping containers: ${MIGRATE_CONTAINERS[*]}"
             docker stop -t 60 "${MIGRATE_CONTAINERS[@]}" >/dev/null || die "not every container stopped"
         fi

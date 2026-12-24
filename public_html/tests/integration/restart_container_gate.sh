@@ -6,7 +6,7 @@
 # env: any
 # needs: []
 # timeout: 60
-# covers: [maintenance_scripts/sysadmin_tools/restart_container.sh]
+# covers: [maintenance_scripts/sysadmin_tools/restart_container.sh, maintenance_scripts/install_tools/_site_run_spec.sh]
 #
 # restart_container.sh is what the agent's restart_container operate word runs
 # as root on a Docker host (specs/agent_recipes_and_vocabulary.md, First
@@ -14,8 +14,9 @@
 # contract: only a container on the host's own list (its name is its SITENAME)
 # is restarted; a name that fails the pattern, a container the operator runs,
 # or one planted with another site's SITENAME is refused and nothing changes;
-# the only verb that changes anything is restart; and the object always has
-# every key. Every docker call goes to a stub.
+# the only verb that changes anything is restart; the site's agent is held
+# between two jobs first, and never keeps the repair from happening; and the
+# object always has every key. Every docker call goes to a stub.
 
 set -u
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
@@ -46,6 +47,7 @@ jv() {
 mkdir -p "$T/bin"
 cat > "$T/bin/docker" <<STUB
 #!/bin/bash
+[ "\$1" = exec ] && { echo "exec \$2 \$6" >> "$T/calls"; [ "\$6" = joinery-agent-hold ] && exit "\${STUB_HOLD_RC:-0}"; exit 0; }
 echo "\$*" >> "$T/calls"
 case "\$1" in
     ps) printf 'siteone\nimpostor\npostgres\n' ;;
@@ -78,11 +80,19 @@ rm -f "$T/calls" "$T/was_restarted"
 PATH="$T/bin:$PATH" bash "$SCRIPT" siteone > "$T/out.json" 2> "$T/err"; rc=$?
 chk "exit 0" "$rc" "0"
 chk "nothing on stderr" "$(wc -c < "$T/err")" "0"
-chk "every key present, in order" "$(jv "$T/out.json" "" keys)" "container,before,restarted,after"
+chk "every key present, in order" "$(jv "$T/out.json" "" keys)" "container,before,restarted,after,agent_job_cut_off"
 chk "before exited, after running" "$(jv "$T/out.json" before.state)/$(jv "$T/out.json" after.state)" "exited/running"
 chk "restarted true" "$(jv "$T/out.json" restarted)" "true"
 chk "restart ran once, naming the container" "$(grep -c '^restart siteone$' "$T/calls")" "1"
-chk "no other verb but ps, inspect and restart" "$(grep -v -E '^(ps |inspect |restart siteone$)' "$T/calls" | wc -l)" "0"
+chk "no other verb but ps, inspect and restart, and the agent's hold" "$(grep -v -E '^(ps |inspect |exec siteone joinery-agent-hold$|restart siteone$)' "$T/calls" | wc -l)" "0"
+chk "its agent is held between two jobs before that restart" "$(grep -E '^(exec|restart)' "$T/calls" | tr '\n' '|')" "exec siteone joinery-agent-hold|restart siteone|"
+rm -f "$T/calls" "$T/was_restarted"
+# Both streams, as the agent keeps them (its script.go).
+STUB_HOLD_RC=75 PATH="$T/bin:$PATH" bash "$SCRIPT" siteone > "$T/out.json" 2>&1
+chk "an agent at work does not keep the repair from happening: restarted, and all it prints is one JSON object that says so" "$(jv "$T/out.json" restarted)|$(jv "$T/out.json" agent_job_cut_off)" "true|true"
+rm -f "$T/calls" "$T/was_restarted"
+STUB_HOLD_RC=126 PATH="$T/bin:$PATH" bash "$SCRIPT" siteone > "$T/out.json" 2>&1
+chk "nor does a container that answers no exec, and nothing is said of a job" "$(jv "$T/out.json" restarted)|$(jv "$T/out.json" agent_job_cut_off)" "true|false"
 
 echo "=== The host's outbound limits are put back after a restart ==="
 printf '#!/bin/bash\necho "systemctl $*" >> "%s/limits"; echo noise; exit "${STUB_LIMITS_RC:-0}"\n' "$T" > "$T/bin/systemctl"; chmod +x "$T/bin/systemctl"
@@ -103,6 +113,7 @@ rm -f "$T/calls" "$T/was_restarted"
 STUB_RESTART_RC=1 PATH="$T/bin:$PATH" bash "$SCRIPT" siteone > "$T/refused.json" 2>/dev/null; rc=$?
 chk "still exit 0 with an object" "$rc/$(jv "$T/refused.json" container)" "0/siteone"
 chk "restarted false" "$(jv "$T/refused.json" restarted)" "false"
+chk "and its agent goes on" "$(grep -E '^(exec|restart)' "$T/calls" | tr '\n' '|')" "exec siteone joinery-agent-hold|restart siteone|exec siteone joinery-agent-release|"
 
 echo "=== On the site container engine: restarted by podman, never docker ==="
 cp "$T/bin/docker" "$T/bin/podman"

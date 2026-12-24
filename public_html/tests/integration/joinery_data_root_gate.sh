@@ -904,17 +904,29 @@ chk "once it will mount: exit 0, and only s5 moves" "$rc|$(grep -c 'onto the dat
 echo "--- Docker's data-root ---"
 stub dockerd 'exit 0'
 # docker: one container running, stopped and started by name.
-stub docker 'echo "docker $*" >> "$GATE_LOG"; case "$1" in ps) echo s9site ;; esac; exit 0'
+stub docker '[ "$1" = exec ] && { echo "docker exec $2 $6" >> "$GATE_LOG"; [ "$6" = joinery-agent-hold ] && [ -f "$GATE_LOG.hold_rc" ] && exit "$(cat "$GATE_LOG.hold_rc")"; exit 0; }
+echo "docker $*" >> "$GATE_LOG"; case "$1" in ps) echo s9site ;; stop) [ ! -f "$GATE_LOG.no_stop" ] || exit 1 ;; esac; exit 0'
 mkdir -p "$R/var/lib/docker/volumes/s9_uploads/_data" "$R/etc/docker"
 echo vol > "$R/var/lib/docker/volumes/s9_uploads/_data/v.jpg"
 echo '{"log-driver": "json-file"}' > "$R/etc/docker/daemon.json"
 printf '%s\n' 'docker.service loaded active running Docker' 'docker.socket loaded active running Docker Socket' \
     'containerd.service loaded active running containerd' > "$T/active_units"
-: > "$LOG"
+: > "$LOG"; touch "$LOG.no_stop"
 out="$(run migrate 2>&1)"; rc=$?
-chk "exit 0: Docker's data on the data root" "$rc|$(cat "$R/srv/joinery/docker/volumes/s9_uploads/_data/v.jpg")" "0|vol"
+chk "a container that does not stop: nothing moved, and the agent in each goes on" \
+    "$rc|$(grep -c 'not every container stopped' <<< "$out")|$(cat "$R/var/lib/docker/volumes/s9_uploads/_data/v.jpg")|$(grep -E '^docker (exec|stop|start)' "$LOG" | paste -sd'|')" \
+    "1|1|vol|docker exec s9site joinery-agent-hold|docker stop -t 60 s9site|docker start s9site|docker exec s9site joinery-agent-release"
+rm -f "$LOG.no_stop"; : > "$LOG"; echo 75 > "$LOG.hold_rc"
+out="$(run migrate 2>&1)"; rc=$?
+chk "an agent with a job in hand: refused, no container stopped, nothing moved" \
+    "$rc|$(grep -c 'the agent in s9site has a job in hand' <<< "$out")|$(grep -c '^docker stop' "$LOG")|$(cat "$R/var/lib/docker/volumes/s9_uploads/_data/v.jpg")" "1|1|0|vol"
+echo 126 > "$LOG.hold_rc"; : > "$LOG"
+out="$(run migrate 2>&1)"; rc=$?
+chk "exit 0: Docker's data on the data root, a container that answers no exec being no reason to stop" "$rc|$(cat "$R/srv/joinery/docker/volumes/s9_uploads/_data/v.jpg")" "0|vol"
 chk "its containers stopped by Docker first, then Docker, then containerd last" \
     "$(grep -e '^docker stop' -e '^systemctl stop' "$LOG" | grep -v converger | paste -sd'|')" "docker stop -t 60 s9site|systemctl stop docker.service docker.socket|systemctl stop containerd.service"
+chk "the agent in each held between two jobs before that stop" "$(grep -E '^docker (exec|stop)' "$LOG" | paste -sd'|')" "docker exec s9site joinery-agent-hold|docker stop -t 60 s9site"
+rm -f "$LOG.hold_rc"
 chk "and the containers that were running started again after Docker" \
     "$(grep -e '^docker start' -e '^systemctl start docker.service' "$LOG" | paste -sd'|')" "systemctl start docker.service|docker start s9site"
 chk "daemon.json: data-root set, every other key kept" \
