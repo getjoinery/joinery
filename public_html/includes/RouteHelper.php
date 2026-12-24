@@ -1563,10 +1563,16 @@ class RouteHelper {
                 // This handles cases where a page was temporarily uncacheable (e.g., error state)
                 // (never for a campaign-tagged request: it is uncacheable by rule, not by verdict)
                 if (rand(1, 100) === 1 && !StaticPageCache::carriesCampaign($cache_params)) {
-                    // Clear the nostatic marking and try to cache it again
+                    // Clear the nostatic marking and ask again: 'not cached' now
+                    // means the marking was all that held the page back, so it is
+                    // built and judged like any other. Still nostatic means a rule
+                    // does (the cache is switched off, say), and nothing is saved.
                     StaticPageCache::invalidateUrl($request_path, $cache_params);
-                    ob_start();
-                    $cache_buffer_started = true;
+                    $cache_result = StaticPageCache::checkCache($request_path, $cache_params);
+                    if ($cache_result === false) {
+                        ob_start();
+                        $cache_buffer_started = true;
+                    }
                 }
                 // Otherwise continue normal processing without caching
             } elseif ($cache_result !== false) {
@@ -1576,7 +1582,8 @@ class RouteHelper {
                 if (rand(1, 100) === 1) {
                     // Invalidate this cache and regenerate
                     StaticPageCache::invalidateUrl($request_path, $cache_params);
-                    // Continue with normal processing to regenerate
+                    // Nothing is saved any more, so the page built now is
+                    $cache_result = false;
                     ob_start();
                     $cache_buffer_started = true;
                 } elseif (StaticPageCache::serve($cache_result, $request_path, $cache_params)) {

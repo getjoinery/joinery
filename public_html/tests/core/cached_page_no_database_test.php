@@ -30,6 +30,7 @@
  *
  * Run: php tests/run.php --only=tests/core/cached_page_no_database_test.php
  *
+ * @version 1.8 - the one request in a hundred that rebuilds a page saves what it built, and never while the cache is off
  * @version 1.7 - a __route of the request's own chooses nothing, and an oddly spelled address keeps its own copy
  * @version 1.6 - Strict-Transport-Security goes to a cached request that came over HTTPS, from a copy built over HTTP
  * @version 1.5 - the cache carries no nonce (WP10): the nonce swap checks are replaced by one that none is saved or served
@@ -162,6 +163,8 @@ chdir($root);
 require_once($root . "/includes/PathHelper.php");
 require_once($root . "/includes/Globalvars.php");
 StaticPageCache::setCacheDirForTests(getenv("CPT_CACHE"));
+// The router rolls rand(1, 100) once for a page the cache knows: a test says what comes up.
+if (isset($_SERVER["HTTP_X_CPT_SEED"])) { mt_srand((int)$_SERVER["HTTP_X_CPT_SEED"]); }
 register_shutdown_function(function () {
 	$connected = class_exists("DbConnector", false)
 		&& (new ReflectionProperty("DbConnector", "instance"))->getValue() !== null;
@@ -215,6 +218,10 @@ if (!is_resource($proc)) {
 
 $jar = $dir . '/cookies.txt';
 $get = function (string $path, array $send = array(), ?string $post = null) use ($port, $jar, $log) {
+	$read_log = function () use ($log): array {
+		return is_file($log) ? file($log, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) : array();
+	};
+	$seen = count($read_log());
 	$ch = curl_init('http://127.0.0.1:' . $port . $path);
 	curl_setopt_array($ch, array(
 		CURLOPT_RETURNTRANSFER => true,
@@ -243,7 +250,14 @@ $get = function (string $path, array $send = array(), ?string $post = null) use 
 		}
 	}
 	sort($security);
-	$lines = is_file($log) ? file($log, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) : array();
+	// The web process writes its line as the request ends, which can be after
+	// the whole answer has arrived: wait for this request's own.
+	$lines = $read_log();
+	for ($i = 0; $i < 200 && count($lines) <= $seen; $i++) {
+		usleep(10000);
+		$lines = $read_log();
+	}
+	if (count($lines) <= $seen) $lines = array();
 	$last = $lines ? json_decode((string)end($lines), true) : null;
 	return array('status' => $status, 'log' => is_array($last) ? $last : array(), 'security' => $security, 'hsts' => $hsts,
 		'title' => preg_match('#<title>(.*?)</title>#s', $raw, $m) ? trim($m[1]) : '', 'body' => $raw);
@@ -331,6 +345,52 @@ $r = $get('/zz-none', array(), '__route=login');
 check($r['status'] === 404 && $r['title'] !== $login['title'], 'a form field named __route chooses nothing either', $r['status'] . ' ' . $r['title']);
 $r = $get('/login?__route=zz-none');
 check($r['status'] === 200 && $r['title'] === $login['title'], '/login?__route=zz-none is still /login', $r['status'] . ' ' . $r['title']);
+
+if ($served !== null) {
+	section('The one request in a hundred that rebuilds a page saves what it built');
+	$seed_for = function (bool $one): string {
+		for ($seed = 1; ; $seed++) {
+			mt_srand($seed);
+			if ((rand(1, 100) === 1) === $one) break;
+		}
+		mt_srand();
+		return 'X-Cpt-Seed: ' . $seed;
+	};
+	$refresh = array($seed_for(true));
+	$usual = array($seed_for(false));
+	$page = $served['path'];
+	// What the index the web process wrote says of the page.
+	$state = function () use ($dir, $page): string {
+		foreach ((array)json_decode((string)file_get_contents($dir . '/cache/index.json'), true) as $entry) {
+			if (is_array($entry) && ($entry['url'] ?? null) === $page) return (string)($entry['status'] ?? '');
+		}
+		return 'none';
+	};
+	$saved_pages = function () use ($dir): int { return count(glob($dir . '/cache/*.html') ?: array()); };
+
+	$get($page, $usual);
+	check(!empty($get($page, $usual)['log']['hit']), "$page is served from the cache");
+	$rebuilt = $get($page, $refresh);
+	check($rebuilt['status'] === 200 && empty($rebuilt['log']['hit']), 'the refresh builds it again');
+	check($state() === 'cached' && !empty($get($page, $usual)['log']['hit']), 'and saves it: the next visitor is served from the cache', $state());
+
+	StaticPageCache::setCacheDirForTests($dir . '/cache');
+	StaticPageCache::markAsNostatic($page, array());
+	check(empty($get($page, $usual)['log']['hit']) && $state() === 'nostatic', 'a page marked as never cached is built each time');
+	$get($page, $refresh);
+	check($state() === 'cached' && !empty($get($page, $usual)['log']['hit']), 'until the second look finds it can be, and saves it', $state());
+
+	StaticPageCache::setCacheDirForTests($dir . '/cache');
+	StaticPageCache::invalidateUrl($page, array());
+	StaticPageCache::setEnabled(false);
+	$before = $saved_pages();
+	$off = $get($page, $refresh);
+	check($off['status'] === 200 && $state() === 'none' && $saved_pages() === $before,
+		'while the cache is switched off, neither look saves anything', $state() . ', ' . $before . ' then ' . $saved_pages());
+	StaticPageCache::setCacheDirForTests($dir . '/cache');
+	StaticPageCache::setEnabled(true);
+	StaticPageCache::setCacheDirForTests(null);
+}
 
 if ($served !== null && $served['path'] !== '/') {
 	section('A page asked for in an odd way is not the copy the next visitor gets');
