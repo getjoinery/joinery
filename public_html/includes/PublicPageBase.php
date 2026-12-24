@@ -193,18 +193,6 @@ abstract class PublicPageBase {
 			. '</a></' . $tag . '>';
 	}
 
-	/**
-	 * The visitor's resolved location, as SessionControl reports it.
-	 *
-	 * Declared because the constructor assigns it: creating a property that no
-	 * class declares has been deprecated since PHP 8.2 and becomes an error in
-	 * PHP 9. Every page construction hit it, so it was the most-raised
-	 * deprecation in the tree after the null-argument ones.
-	 *
-	 * @var mixed
-	 */
-	protected $location_data;
-
 	protected static $header_defaults = array(
 		//'title' => '',
 		'showheader' => TRUE,
@@ -223,8 +211,6 @@ abstract class PublicPageBase {
 
 		$settings = Globalvars::get_instance();
 		$session = SessionControl::get_instance();
-
-		$this->location_data = $session->get_location_data();
 
 		// This is for apache specific logging, so we have to check to make sure we are
 		// serving off apache before we can set the userid.

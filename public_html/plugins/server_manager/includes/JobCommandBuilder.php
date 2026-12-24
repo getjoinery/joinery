@@ -9,7 +9,7 @@
  * agent to dispatch to.
  *
  * @version 1.210 - a verify takes a standalone backup by its archive's name (filename): three links and no others,
- *                  refused for an agent below 1.156.3 or a site below release 0.8.804 (StandaloneVerifyRefused)
+ *                  refused for an agent below 1.156.3 or a site below release 0.8.805 (StandaloneVerifyRefused)
  * @version 1.209 - a survey of a run's offloaded files carries its epochs' envelope links, so the node names the files it
  *                  can open first
  * @version 1.208 - no_backup_word() tells an agent that has not said yet what it can do, and one that does not offer
@@ -879,7 +879,7 @@ class JobCommandBuilder {
 	 * backup. An older one would refuse the request, and that refusal would be
 	 * stamped as a failed verify, so it is never sent one.
 	 */
-	const VERIFY_FILENAME_MIN_CORE_VERSION = '0.8.804';
+	const VERIFY_FILENAME_MIN_CORE_VERSION = '0.8.805';
 
 	/**
 	 * The first agent whose copy_take_key reads the backup at its provider

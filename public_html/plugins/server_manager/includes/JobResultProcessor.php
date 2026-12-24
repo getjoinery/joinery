@@ -5,6 +5,7 @@
  * Called when a job transitions to 'completed'. Extracts meaningful data
  * from raw command output and updates related records.
  *
+ * @version 1.215 - a result that could not be stored says so on its job's page (NOT_RECORDED), until a later look stores it
  * @version 1.214 - a status keeps since when a site's recovery key and root's record of it have disagreed; a record
  *                  root cannot read is still unusable when the stored status is read back
  * @version 1.213 - process_site_limits: a change to a site's limits the host did not make, or made in part, is a failed
@@ -721,7 +722,13 @@ class JobResultProcessor {
 		// a GET (job detail page, status poll). These writes are server-side
 		// reconciliation, not something a user asked a link for.
 		SystemBase::server_initiated_write(function () use ($job, $method) {
-			self::$method($job);
+			try {
+				self::$method($job);
+			} catch (Throwable $e) {
+				self::note_not_recorded($job, $e->getMessage());
+				throw $e;
+			}
+			self::note_not_recorded($job, null);   // what an earlier try noted
 			// Sweep invariant: a terminal job must never leave processing without
 			// a recorded result — the dashboard sweep keys on mjb_result IS NULL
 			// and would re-process it on every render, forever. Handlers record
@@ -733,6 +740,30 @@ class JobResultProcessor {
 				$job->save();
 			}
 		});
+	}
+
+	/** How the job page's error starts when what the job reported could not be stored. */
+	const NOT_RECORDED = 'What this job reported was not recorded: ';
+
+	/**
+	 * The reason on the job's own page, after any error of the job's own; null
+	 * takes it away again. The job otherwise reads as finished. Its result
+	 * stays empty, so the next look tries again. Written to that one column:
+	 * whatever refused the result must not refuse this.
+	 */
+	private static function note_not_recorded($job, ?string $why): void {
+		$had = (string)$job->get('mjb_error_message');
+		$own = rtrim(explode(self::NOT_RECORDED, $had, 2)[0]);
+		$now = $why === null ? $own : ltrim($own . "\n" . self::NOT_RECORDED . $why);
+		if ($now === $had) {
+			return;
+		}
+		try {
+			ManagementJob::updateColumns((int)$job->key, array('mjb_error_message' => $now === '' ? null : $now));
+			$job->set('mjb_error_message', $now === '' ? null : $now);
+		} catch (Throwable $e) {
+			error_log('JobResultProcessor: job ' . $job->key . ' could not be marked: ' . $e->getMessage());
+		}
 	}
 
 	/**

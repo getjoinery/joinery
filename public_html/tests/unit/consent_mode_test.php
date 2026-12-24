@@ -38,9 +38,8 @@ section('What each stored value shows');
 $consent = ConsentHelper::get_instance();
 $session_before = $_SESSION ?? array();
 harness_defer(function () use ($session_before) { $_SESSION = $session_before; });
-// A visitor's session that says where they are, or what they were shown before, decides nothing.
+// A visitor's session that says what they were shown before decides nothing.
 $_SESSION['consent_mode'] = 'off';
-$_SESSION['location_info'] = array('country_code' => 'US', 'region' => 'TX');
 foreach (array('off' => 'off', 'gdpr' => 'gdpr', 'ccpa' => 'ccpa', 'auto' => 'gdpr', 'something-else' => 'gdpr') as $stored => $shown) {
 	harness_set_setting_mem('cookie_consent_mode', $stored);
 	check($consent->getMode() === $shown, "stored '$stored' is '$shown'", $consent->getMode());

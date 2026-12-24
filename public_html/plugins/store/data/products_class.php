@@ -1121,17 +1121,7 @@ public function get_requirement_info($output='text') {
 	}
 
 	function permanent_delete($debug=false){
-		DbConnector::transaction(function () use ($debug) {
-			//DELETE ENTITY PHOTOS
-			$photos = new MultiEntityPhoto(
-				['entity_type' => 'product', 'entity_id' => $this->key]
-			);
-			foreach($photos as $photo){
-				$photo->permanent_delete();
-			}
-
-			parent::permanent_delete($debug);
-		});
+		EntityPhoto::delete_with('product', $this->key, function () use ($debug) { return parent::permanent_delete($debug); }, $debug);
 
 		return true;
 	}

@@ -6,7 +6,7 @@ The Joinery license includes a **plugin and theme exception**. Plugins and theme
 
 ## Overview
 
-This guide outlines the current plugin and theme architecture after implementing the hybrid plugin/theme system. The system provides clear separation of concerns between plugins (backend-only) and themes (user-facing routing and presentation), while enabling themes to seamlessly integrate with plugin functionality through a sophisticated view resolution system.
+A plugin adds a feature: its data models, its admin pages, and the member and public pages that use them. A theme sets how the site looks, and may replace any page of core or of a plugin with its own version. The router looks for a page in the theme first, then in the plugin, then in core.
 
 It covers native plugins: PHP with a `plugin.json`. A folder holding only a `manifest.json` and a `src/` directory is a sandboxed plugin instead, which native loading skips. That kind is experimental, under active development and switched off by default: use it for experiments only. See [Sandboxed Plugins](sandboxed_plugins.md).
 
@@ -3187,7 +3187,7 @@ protected function getTableClasses() {
 ## Best Practices Summary
 
 ### For Plugin Developers
-1. **Backend-only focus** - No user-facing routes or views
+1. **Whole features** - Models, logic, admin pages and the feature's own views, which any theme may replace
 2. **Proper data models** using SystemBase patterns
 3. **Admin interfaces** accessible via `/plugins/{name}/admin/*`
 4. **Clean uninstall** scripts for data cleanup

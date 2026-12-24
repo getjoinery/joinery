@@ -27,7 +27,7 @@
  * Setup tab re-runs everything live and is the only thing that claims a domain
  * is correct or broken.
  *
- * @version 1.0.1 - a domain that cannot be saved is logged and the rest are still checked
+ * @version 1.0.1 - a domain that cannot be saved is logged and named in the result, which then is an error; the rest are still checked
  * @version 1.0
  */
 
@@ -45,6 +45,7 @@ class CheckDomainSetup implements ScheduledTaskInterface {
 		$checker = new InboundEmailSetupCheck();
 		$counts = array('ok' => 0, 'attention' => 0, 'unknown' => 0, 'skipped' => 0);
 		$flagged = array();
+		$unsaved = array();
 
 		foreach ($domains as $domain) {
 			// An IMAP-source domain pulls its mail from somebody else's server;
@@ -68,22 +69,22 @@ class CheckDomainSetup implements ScheduledTaskInterface {
 				continue;
 			}
 
+			// Nothing evaluable means no new information — keep what was there.
+			if ($status !== 'unknown' || (string)$domain->get('ied_setup_status') === '') {
+				try {
+					$domain->set('ied_setup_status', $status);
+					$domain->set('ied_setup_checked_time', gmdate('Y-m-d H:i:s'));
+					$domain->save();
+				} catch (\Throwable $e) {
+					error_log('CheckDomainSetup: ' . $name . ' was not saved: ' . $e->getMessage());
+					$unsaved[] = $name;
+					continue;
+				}
+			}
+
 			$counts[$status]++;
 			if ($status === 'attention') {
 				$flagged[] = $name;
-			}
-
-			// Nothing evaluable means no new information — keep what was there.
-			if ($status === 'unknown' && (string)$domain->get('ied_setup_status') !== '') {
-				continue;
-			}
-
-			try {
-				$domain->set('ied_setup_status', $status);
-				$domain->set('ied_setup_checked_time', gmdate('Y-m-d H:i:s'));
-				$domain->save();
-			} catch (\Throwable $e) {
-				error_log('CheckDomainSetup: ' . $name . ' was not saved: ' . $e->getMessage());
 			}
 		}
 
@@ -94,6 +95,9 @@ class CheckDomainSetup implements ScheduledTaskInterface {
 			$message .= ' Flagged: ' . implode(', ', $flagged) . '.';
 		}
 
+		if (!empty($unsaved)) {
+			return array('status' => 'error', 'message' => $message . ' Checked, but the result could not be saved: ' . implode(', ', $unsaved) . '.');
+		}
 		return array('status' => 'success', 'message' => $message);
 	}
 

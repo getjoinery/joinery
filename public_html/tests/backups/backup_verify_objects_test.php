@@ -353,6 +353,33 @@ $r = BackupVerifier::rehearse_standalone($dir, $archive, $key_file, $db, array('
 check($r['result'] === 'fail' && strpos($r['reason'], 'elsewhere.bin') !== false, 'and so does one the index does not hold', $r['reason']);
 
 // ─────────────────────────────────────────────────────────────────────────────
+section('A disk that fills part way is this machine, not the backup');
+
+// The real programs, but for the one step that meets the full disk: tar when it
+// unpacks (not when it lists), and psql when it loads the dump.
+$full_disk = function (string $program, string $when, callable $rehearse) use ($work) {
+	$bin = $work . '/fullbin';
+	@mkdir($bin, 0700, true);
+	$real = trim((string)shell_exec('command -v ' . $program));
+	file_put_contents($bin . '/' . $program, "#!/bin/bash\ncase \" \$* \" in " . $when . ") cat >/dev/null 2>&1 </dev/stdin; "
+		. "echo '" . $program . ": a/b: Cannot write: No space left on device' >&2; exit 2 ;; esac\nexec " . $real . " \"\$@\"\n");
+	chmod($bin . '/' . $program, 0700);
+	$path = getenv('PATH');
+	putenv('PATH=' . $bin . ':' . $path);
+	try { return $rehearse(); } finally { putenv('PATH=' . $path); unlink($bin . '/' . $program); }
+};
+list($dir_c, $key_c, $objects_c) = $stage($chain_id, $manifest, 0, $links3);
+$chain_run = function () use ($dir_c, $manifest, $key_c, $db, $objects_c) { return BackupVerifier::rehearse($dir_c, $manifest, 0, $key_c, $db, 'site', $objects_c); };
+list($dir_s, $key_s, $objects_s) = $stage_one(BackupVerifyLauncher::object_links($index_one, 3, $sign));
+$alone_run = function () use ($dir_s, $archive, $key_s, $db, $objects_s) { return BackupVerifier::rehearse_standalone($dir_s, $archive, $key_s, $db, $objects_s); };
+foreach (array('a chain, unpacking' => array('tar', '*" -xzf "*', $chain_run), 'a chain, loading' => array('psql', '*" -f "*', $chain_run),
+	'a standalone backup, unpacking' => array('tar', '*" -xz "*', $alone_run)) as $which => $f) {
+	$r = $full_disk($f[0], $f[1], $f[2]);
+	check($r['result'] === 'skipped' && strpos($r['reason'], 'ran out of disk') !== false, $which . ': skipped, and it says why', json_encode($r));
+}
+check(strpos(BackupVerifier::describe($r), 'Could not verify the backup of ') === 0, 'in words, it could not be verified', BackupVerifier::describe($r));
+
+// ─────────────────────────────────────────────────────────────────────────────
 section('A row that disagrees with the plaintext fails by name');
 
 // The database now says mid.bin (no hash on its row) is one byte; the next

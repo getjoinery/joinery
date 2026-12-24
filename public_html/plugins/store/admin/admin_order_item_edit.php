@@ -30,6 +30,11 @@
 		$order_item = new OrderItem(NULL);
 		$order = new Order($order_id, TRUE);
 		$order->assert_found();
+		// A line added here is a paid one, and an order holding one counts as
+		// paid: the buyer would be shown an attempt whose card was declined.
+		if(!$order->was_paid()){
+			throw new DisplayableUserException('Order '.$order->key.' was never paid, so nothing can be added to it.');
+		}
 	}
 
 	if($_POST){

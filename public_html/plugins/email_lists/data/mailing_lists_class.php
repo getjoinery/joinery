@@ -437,6 +437,10 @@ class MailingList extends SystemBase {	public static $prefix = 'mlt';
 		return $file->get_url($size_key, 'full');
 	}
 
+	/** Its photo links go with it. */
+	function permanent_delete($debug = false) {
+		return EntityPhoto::delete_with('mailing_list', $this->key, function () use ($debug) { return parent::permanent_delete($debug); }, $debug);
+	}
 }
 
 class MultiMailingList extends SystemMultiBase {

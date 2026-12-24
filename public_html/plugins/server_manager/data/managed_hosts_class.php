@@ -152,7 +152,10 @@ class ManagedHost extends SystemBase {
 		// A starter host's address is read as an address: the certificate
 		// check compares the domain's A record to it, and the buyer's welcome
 		// email names it as the record to add.
+		// Like the slug and the places below, judged when it is written: what an
+		// agent or a job stores about the host does not answer for an older row.
 		if ((string)$this->get('mgh_tier') === 'starter'
+				&& ($this->value_changes('mgh_tier') || $this->value_changes('mgh_host'))
 				&& filter_var(trim((string)$this->get('mgh_host')), FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) === false) {
 			throw new ManagedHostException('A starter host\'s Host address must be its public IPv4 address itself, not a hostname '
 				. 'or an IPv6 address: a site\'s certificate waits for the domain\'s A record to name it, and the buyer is told to add that record.');
@@ -181,12 +184,13 @@ class ManagedHost extends SystemBase {
 				}
 			}
 		}
-		if ($this->get('mgh_provisioning_enabled') && (int)$this->get('mgh_max_sites') < 1) {
+		if (($this->value_changes('mgh_provisioning_enabled') || $this->value_changes('mgh_max_sites'))
+				&& $this->get('mgh_provisioning_enabled') && (int)$this->get('mgh_max_sites') < 1) {
 			throw new ManagedHostException('Set Max Sites before turning provisioning on: it is how many sites this host can hold, and new sites are only placed up to it.');
 		}
 
 		// Two live hosts never share a slug; a retired one keeps its own.
-		if (!$this->get('mgh_delete_time')) {
+		if (!$this->get('mgh_delete_time') && ($this->value_changes('mgh_slug') || $this->value_changes('mgh_delete_time'))) {
 			foreach (new MultiManagedHost(array('slug' => $slug, 'deleted' => false)) as $ex) {
 				if ($ex->key != $this->key) {
 					throw new ManagedHostException('A host with this slug already exists.');

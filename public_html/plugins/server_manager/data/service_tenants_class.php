@@ -172,7 +172,8 @@ class ServiceTenant extends SystemBase {
 		'svt_provider_domain'    => array('type'=>'varchar(255)'),
 		'svt_provider_user_id'   => array('type'=>'varchar(128)'),
 		'svt_mail_state'         => array('type'=>'varchar(24)'),
-		// When the reconcile last asked the provider whether a node-linked row's domain verifies (hourly).
+		// When the reconcile last went to the provider about the domain: whether a node-linked row's
+		// verifies, or to finish a release whose removal did not land. Each hourly.
 		'svt_mail_probed_time'   => array('type'=>'timestamp(6)'),
 		'svt_mail_records'       => array('type'=>'text'),
 		// The sentence the site shows (a refusal's cause, a pause), or null.

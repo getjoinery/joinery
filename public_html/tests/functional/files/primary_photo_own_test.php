@@ -14,8 +14,12 @@
  * another kind of thing, or a deleted one is refused and the picture is left
  * as it was.
  *
+ * Deleted for good, a thing takes its photo links along and leaves the
+ * pictures: every model with photos deletes through EntityPhoto::delete_with().
+ *
  * Run: php tests/run.php db --filter=primary_photo_own
  *
+ * @version 1.1 - the photo links of a thing deleted for good
  * @version 1.0
  */
 
@@ -29,18 +33,19 @@ $other = make_user($suffix . 'PX');
 $session = SessionControl::get_instance();
 $session->store_session_variables($admin);
 
-$made = array();
-$make_photo = function ($user) use (&$made) {
+$count = 0;
+$make_photo = function ($user) use (&$count) {
 	$file = new File(NULL);
-	$file->set('fil_name', 'primary_photo_own_' . $user->key . '_' . count($made) . '.jpg');
+	$file->set('fil_name', 'primary_photo_own_' . $user->key . '_' . $count++ . '.jpg');
 	$file->set('fil_usr_user_id', $user->key);
 	$file->save();
+	harness_register_model('File', (int)$file->key);
 	$photo = new EntityPhoto(NULL);
 	$photo->set('eph_entity_type', 'user');
 	$photo->set('eph_entity_id', $user->key);
 	$photo->set('eph_fil_file_id', $file->key);
 	$photo->save();
-	$made[] = array($photo, $file);
+	harness_register_model('EntityPhoto', (int)$photo->key);
 	return $photo;
 };
 $own = $make_photo($owner);
@@ -79,10 +84,47 @@ foreach ($files as $path) {
 }
 check($defs >= 7, 'the models were found', (string)$defs);
 
-$session->store_session_variables($admin);
-foreach ($made as $pair) {
-	$pair[0]->permanent_delete();
-	$pair[1]->permanent_delete();
+section('a thing deleted for good takes its photo links along');
+foreach ($files as $path) {
+	$src = file_get_contents($path);
+	// A person's photos go with their files.
+	if (basename($path) !== 'users_class.php' && preg_match('/fileOfPhotoFor\(\$photo_id, (\'\w+\')/', $src, $m)) {
+		check(strpos($src, 'EntityPhoto::delete_with(' . $m[1] . ', $this->key,') !== false, basename($path) . ' deletes through EntityPhoto::delete_with()');
+	}
 }
+$session->store_session_variables($admin);
+if (PluginHelper::isPluginActive('event_manager')) {
+	$place = new Location(NULL);
+	$place->set('loc_name', harness_fixture_name('Photo place ' . $suffix));
+	$place->set('loc_link', 'photo-place-' . strtolower($suffix));
+	$place->save();
+	harness_register_model('Location', (int)$place->key);
+	$link = function (string $type, $of) use ($place) {
+		$photo = new EntityPhoto(NULL);
+		$photo->set('eph_entity_type', $type);
+		$photo->set('eph_entity_id', $place->key);
+		$photo->set('eph_fil_file_id', $of->get('eph_fil_file_id'));
+		$photo->save();
+		harness_register_row('eph_entity_photos', 'eph_entity_photo_id', (int)$photo->key);
+		return (int)$photo->key;
+	};
+	$its = $link('location', $own);
+	$binned = $link('location', $theirs);
+	(new EntityPhoto($binned, TRUE))->soft_delete();
+	$anothers = $link('event', $own);
+	$left = function (int $id): bool { return (bool)EntityPhoto::check_if_exists($id); };
+	ob_start();
+	$place->permanent_delete(true);
+	ob_end_clean();
+	check($left($its), 'a delete that only shows what it would do leaves them');
+	$place->permanent_delete();
+	check(!$left($its) && !$left($binned), 'both of its links are gone, one in the trash too');
+	check($left($anothers), 'another kind of thing with the same number keeps its own');
+	check((bool)File::check_if_exists((int)$own->get('eph_fil_file_id')), 'and the picture stays');
+} else {
+	harness_skip('a place deleted for good', 'the event manager is not active here');
+}
+
+$session->store_session_variables($admin);
 
 harness_finish();

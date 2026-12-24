@@ -256,6 +256,11 @@ function is_stripe_order(){
 		parent::permanent_delete($debug);
 	}
 
+	/** Whether it is an order and not an attempt: paid itself, or holding a line that was (MultiOrder's 'paid'). */
+	public function was_paid(): bool {
+		return $this->key && (new MultiOrder(array('order_id' => (int)$this->key, 'paid' => true)))->count_all() > 0;
+	}
+
 	function get_order_items() {
 		$multi_order_item = new MultiOrderItem(array('order_id' => $this->key));
 		$multi_order_item->load();

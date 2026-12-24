@@ -54,6 +54,7 @@
  * and a prune empties the node's prefix — so the broker's ledger, its stale
  * runs and its chain retention do not apply.
  *
+ * @version 1.19 - a mail release that did not land is tried again hourly, not at every run
  * @version 1.18 - a chain retention leans on is held against its own manifest, as a node's is (is_whole())
  * @version 1.17 - a backup is let go only by a verified one that could replace it, and that the ledger still holds whole; a
  *                verified standalone run is named by the archive it stored, and protects like a chain; leftovers of
@@ -273,9 +274,15 @@ class ServiceTenantWatch {
 		} elseif ($state === ServiceTenant::STATE_RELEASED && $service === ServiceTenant::SERVICE_MAIL && $client !== null
 				&& (trim((string)$row->get('svt_provider_user_id')) !== '' || trim((string)$row->get('svt_provider_domain')) !== '')) {
 			// A release whose domain or user removal did not land, or a row
-			// released before releases removed them.
-			JoineryServices::finishMailRelease($row, $client);
-			$acted++;
+			// released before releases removed them. Hourly: each try reopens
+			// and closes the subaccount.
+			$probed = trim((string)$row->get('svt_mail_probed_time'));
+			if ($probed === '' || strtotime($probed . ' UTC') <= strtotime($now . ' UTC') - self::MAIL_PROBE_SECONDS) {
+				$row->set('svt_mail_probed_time', $now);
+				$row->save();
+				JoineryServices::finishMailRelease($row, $client);
+				$acted++;
+			}
 		}
 
 		if ($service === ServiceTenant::SERVICE_MAIL) {

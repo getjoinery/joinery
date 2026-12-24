@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+#VERSION 2.28 - A site verified gone leaves no unfinished-install mark (install.sh's /etc/joinery/new-site/SITE): it
+#               tells the next --new-site-only install of the name that what it finds there may be removed
 #VERSION 2.27 - render_vhost.sh's records of the site's vhost (.SITE.conf.rendered, .SITE.conf.refused) go with
 #               the vhost, and its own test site's: a new site of the same name was compared with the old
 #               one's, read as edited by hand, and never took a template change
@@ -464,6 +466,13 @@ vhost_records() {
     return 0
 }
 
+# What an install that never finished is known by (install.sh new_site_mark).
+# It says that what is there under the name may be removed, so it stays while
+# anything is left and goes once the site is verified gone.
+clear_unfinished_install_mark() {
+    rm -f "$FS/etc/joinery/new-site/${SITE_NAME:?}" || echo "WARNING: $FS/etc/joinery/new-site/$SITE_NAME could not be removed"
+}
+
 # The marks other scripts leave for this site by exact path: hold_container.sh's
 # 'held' (a switch-over's old container held stopped), site_quiet_host.sh's
 # 'quiet' (the host's record of a dormant copy or a frozen source) and 'forward'
@@ -532,6 +541,7 @@ if [ "$IS_DOCKER" = false ] && [ "$IS_BAREMETAL" = false ]; then
     # job re-run (or a teardown that already happened) must not fail here. The
     # marker lets the caller distinguish "already gone" from "removed just now".
     clear_site_marks
+    clear_unfinished_install_mark
     # Nothing of the site is left under its id block: a claim on it goes too.
     rm -f "$SITES_STATE/$SITE_NAME/idblock"
     echo "No site found with name '$SITE_NAME':"
@@ -1066,5 +1076,6 @@ if [ -n "$LEFTOVERS" ]; then
     exit 1
 fi
 
+clear_unfinished_install_mark
 echo "DECOMMISSION_VERIFIED $SITE_NAME"
 echo "You can now run 'install.sh site' to create a new site."

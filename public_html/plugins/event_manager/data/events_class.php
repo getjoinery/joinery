@@ -577,7 +577,9 @@ function get_leader() {
 
 	/** Its saved versions go with it. */
 	function permanent_delete($debug = false) {
-		return ContentVersion::delete_with(ContentVersion::TYPE_EVENT, $this->key, function () use ($debug) { return parent::permanent_delete($debug); }, $debug);
+		return EntityPhoto::delete_with('event', $this->key, function () use ($debug) {
+			return ContentVersion::delete_with(ContentVersion::TYPE_EVENT, $this->key, function () use ($debug) { return parent::permanent_delete($debug); }, $debug);
+		}, $debug);
 	}
 
 	function save($debug=false) {

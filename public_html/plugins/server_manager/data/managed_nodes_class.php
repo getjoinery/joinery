@@ -1792,6 +1792,9 @@ class ManagedNode extends SystemBase {
 			throw new ManagedNodeException('Node name is required.');
 		}
 
+		// The address and the name are judged when they are written, not when a
+		// check, a job or an agent stores what it found: a node stored before
+		// one of these rules is still reported down.
 		if (empty($this->get('mgn_host'))) {
 			throw new ManagedNodeException('SSH host is required.');
 		}
@@ -1803,16 +1806,16 @@ class ManagedNode extends SystemBase {
 		// An empty user is a node made without one (an agent join, a copy, a
 		// provisioned server): the column's default, root, fills it on insert.
 		$ssh_user = (string)$this->get('mgn_ssh_user');
-		if ($ssh_user !== '' && !self::is_ssh_user($ssh_user)) {
+		if ($ssh_user !== '' && $this->value_changes('mgn_ssh_user') && !self::is_ssh_user($ssh_user)) {
 			throw new ManagedNodeException('SSH user must be a plain account name (letters, digits, _ . -; not starting with a dash).');
 		}
-		if (!self::is_ssh_host((string)$this->get('mgn_host'))) {
+		if ($this->value_changes('mgn_host') && !self::is_ssh_host((string)$this->get('mgn_host'))) {
 			throw new ManagedNodeException('SSH host must be a hostname or an IP address.');
 		}
 
 		// Two live nodes never share a slug. A hidden one keeps its own, which a
 		// newer node may have taken (AgentChannelEndpoint::freeSlug()).
-		if (!$this->get('mgn_delete_time')) {
+		if (!$this->get('mgn_delete_time') && ($this->value_changes('mgn_slug') || $this->value_changes('mgn_delete_time'))) {
 			foreach (new MultiManagedNode(array('slug' => $slug, 'deleted' => false)) as $ex) {
 				if ($ex->key != $this->key) {
 					throw new ManagedNodeException('A node with this slug already exists.');

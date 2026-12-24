@@ -275,10 +275,15 @@ reset
 mkdir -p "$T/fs/var/www/html/foo/public_html" "$T/fs/var/www/html/foo_test/public_html"
 echo "DocumentRoot /var/www/html/foo/public_html" > "$T/fs/etc/apache2/sites-available/foo.conf"
 printf 'foo\nfoo_test\npostgres\n' > "$D/databases"
+mkdir -p "$T/fs/etc/joinery/new-site"; touch "$T/fs/etc/joinery/new-site/foo" "$T/fs/etc/joinery/new-site/food"
 out="$(run_nodocker foo)"; rc=$?
 chk "D: verifies" "$(echo "$out" | grep -c '^DECOMMISSION_VERIFIED foo$')" "1"
 chk "D: web root gone" "$(there /var/www/html/foo)" "no"
 chk "D: test twin gone" "$(there /var/www/html/foo_test)" "no"
+chk "D: the mark of an install that never finished goes with it, another name's stays" "$(there /etc/joinery/new-site/foo)|$(there /etc/joinery/new-site/food)" "no|yes"
+touch "$T/fs/etc/joinery/new-site/foo"
+out="$(run_nodocker foo)"
+chk "D: and a run that finds nothing of the site clears it too" "$(echo "$out" | grep -c '^REMOVE_ACCOUNT_NOTHING foo$')|$(there /etc/joinery/new-site/foo)" "1|no"
 chk "D: both databases dropped, never prompting, their connections ended" "$(grep -cE '^dropdb -w --force --if-exists -U postgres foo(_test)? ' "$D/log")" "2"
 
 # --- E: a bare-metal site whose <site>_test and <site>-le-ssl are sites of their own.
@@ -643,7 +648,9 @@ bare_site gee
 printf 'gee\npostgres\n' > "$D/databases"
 printf 'plugin removers: the host runner lock /x/cache/host_installers.lock is not held by a caller of this run - refused, nothing ran\n' > "$D/removers"
 echo 2 > "$D/removers_rc"
+mkdir -p "$T/fs/etc/joinery/new-site"; touch "$T/fs/etc/joinery/new-site/gee"
 out="$(run_nodocker gee)"; rc=$?
+chk "Q3: while something is left, the mark of an unfinished install stays" "$(there /etc/joinery/new-site/gee)" "yes"
 chk "Q3: a mode that refused is a leftover naming its reason" \
     "$(echo "$out" | grep -c "^  - the plugins' removers did not run: the host runner lock /x/cache/host_installers.lock is not held by a caller of this run - refused, nothing ran\$")|$(echo "$out" | grep -c '^DECOMMISSION_FAILED_VERIFY gee$')" "1|1"
 # A re-run after a removal that stopped part way: only the database is left,

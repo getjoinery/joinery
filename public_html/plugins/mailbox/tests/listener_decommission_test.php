@@ -324,4 +324,27 @@ if (!is_file(mailbox_listener_helper_path())) {
 	harness_skip('missing helper refuses and names the button', 'helper installed on this box');
 }
 
+section('an answer that comes after the page stopped waiting');
+
+$id = '1700000000-0a1b2c3d';
+$came = function (string $verb, string $state, ?int $code, string $text) use ($id) {
+	return mailbox_listener_outcome($verb, $id, array('state' => $state, 'exit_code' => $code), $text);
+};
+check($came('off', 'queued', null, '') === null && $came('off', 'running', null, 'LISTENER_OFF') === null, 'one still waiting changes nothing');
+check($came('off', 'done', 0, "stopped\nLISTENER_OFF") === array('listener' => 'decommissioned', 'kept' => '')
+	&& $came('on', 'done', 0, 'LISTENER_ON') === array('listener' => 'active', 'kept' => ''), 'one that worked is recorded, and nothing waits');
+check($came('off', 'failed', 5, 'port 25 is still let in by rule 3') === array('listener' => null, 'kept' => 'failed-off:' . $id)
+	&& $came('off', 'done', 0, 'no marker')['kept'] === 'failed-off:' . $id, 'one that failed is kept as failed, and local mail as it was');
+check($came('on', 'unknown', null, '') === array('listener' => null, 'kept' => ''), 'one this server has no record of leaves nothing');
+
+$box = function (string $kept): string {
+	harness_set_setting_mem('mailbox_listener_request', $kept);
+	ob_start();
+	mailbox_listener_box_render(null, array('setting' => 'active', 'guardrail_failures' => array('x'), 'listening' => true, 'helper_installed' => true));
+	return (string)ob_get_clean();
+};
+check(strpos($box('failed-off:' . $id), 'Uninstalling local mail did not finish on the server. It left no account of why.') !== false,
+	'the Relay section says that it did not finish', $box('failed-off:' . $id));
+check(strpos($box('off:' . $id), 'has been asked for and is not done yet') !== false, 'and a waiting one that it waits');
+
 harness_finish();

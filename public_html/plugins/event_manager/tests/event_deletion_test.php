@@ -115,11 +115,14 @@ foreach (array(
 }
 
 // The cascade is the whole mechanism, so children deleted in Event's own method
-// would silently take over from it. That method names the saved versions only.
+// would silently take over from it. That method names the photo links and the
+// saved versions only, which no rule reaches.
 $own = new ReflectionMethod('Event', 'permanent_delete');
 $body = implode('', array_slice(file($own->getFileName()), $own->getStartLine(), $own->getEndLine() - $own->getStartLine() - 1));
-check(preg_match('/^\s*return ContentVersion::delete_with\(ContentVersion::TYPE_EVENT, [^;]*parent::permanent_delete\(\$debug\); \}, \$debug\);\s*$/', $body) === 1,
-	'Event\'s own permanent_delete() takes its saved versions and no child — the deletion rules own the cascade', trim($body));
+check(preg_match('/^\s*return EntityPhoto::delete_with\(\'event\', \$this->key, function \(\) use \(\$debug\) \{'
+		. '\s*return ContentVersion::delete_with\(ContentVersion::TYPE_EVENT, [^;]*parent::permanent_delete\(\$debug\); \}, \$debug\);'
+		. '\s*\}, \$debug\);\s*$/', $body) === 1,
+	'Event\'s own permanent_delete() takes its photo links, its saved versions and no child — the deletion rules own the cascade', trim($body));
 
 // ---------------------------------------------------------------------------
 section('The executed cascade');

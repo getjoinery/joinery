@@ -1871,3 +1871,13 @@
 	$migration['migration_file'] = NULL;
 	$migration['migration_sql'] = "UPDATE stg_settings SET stg_value = 'gdpr' WHERE stg_name = 'cookie_consent_mode' AND stg_value = 'auto'";
 	$migrations[] = $migration;
+
+	// Users 2 and 3 are the platform's reserved accounts. On a site older than
+	// their seed two members hold the numbers; they get numbers of their own,
+	// where it is certain which rows are theirs. Idempotent.
+	$migration = array();
+	$migration['database_version'] = '264';
+	$migration['test'] = NULL;
+	$migration['migration_file'] = 'reserved_accounts_in_place.php';
+	$migration['migration_sql'] = NULL;
+	$migrations[] = $migration;

@@ -175,6 +175,38 @@ if ($live_targets) {
 	harness_skip('an agent file in the trash', 'no live agent file names a file here');
 }
 
+section('What a check finds is stored on a row older than a rule');
+// Rows as they stood before the rule, written past the model.
+if (PluginHelper::isPluginActive('server_manager')) {
+	$n = new ManagedNode(NULL);
+	foreach (array('mgn_name' => harness_fixture_name('MR node ' . $tag), 'mgn_slug' => 'mrtest-node-' . $tag, 'mgn_host' => '192.0.2.64') as $k => $v) { $n->set($k, $v); }
+	$n->save();
+	harness_register_row('mgn_managed_nodes', 'mgn_managed_node_id', (int)$n->key);
+	$db->prepare('UPDATE mgn_managed_nodes SET mgn_host = ?, mgn_ssh_user = ? WHERE mgn_managed_node_id = ?')->execute(array('-bad host', 'a b', (int)$n->key));
+	$n = new ManagedNode((int)$n->key, true);
+	$said = '';
+	try { $n->set('mgn_uptime_last_error', 'did not answer'); $n->save(); } catch (Throwable $e) { $said = $e->getMessage(); }
+	check($said === '' && (new ManagedNode((int)$n->key, true))->get('mgn_uptime_last_error') === 'did not answer',
+		'a server whose stored address breaks the rule is still reported down', $said);
+	$said = '';
+	try { $n->set('mgn_host', '-oProxyCommand=x'); $n->save(); } catch (Throwable $e) { $said = $e->getMessage(); }
+	check($said === 'SSH host must be a hostname or an IP address.', 'and a bad address written to it is refused', $said);
+}
+if (PluginHelper::isPluginActive('mailbox')) {
+	$d = new InboundEmailDomain(NULL);
+	$d->set('ied_domain', 'mrold-' . $tag . '.example');
+	$d->save();
+	harness_register_row('ied_inbound_email_domains', 'ied_inbound_email_domain_id', (int)$d->key);
+	$db->prepare('UPDATE ied_inbound_email_domains SET ied_domain = ? WHERE ied_inbound_email_domain_id = ?')->execute(array('mrold_' . $tag, (int)$d->key));
+	$d = new InboundEmailDomain((int)$d->key, true);
+	$said = '';
+	try { $d->set('ied_setup_status', 'attention'); $d->save(); } catch (Throwable $e) { $said = $e->getMessage(); }
+	check($said === '', 'so is a mail domain whose stored name breaks the rule', $said);
+	$said = '';
+	try { $d->set('ied_domain', 'not a domain'); $d->save(); } catch (Throwable $e) { $said = $e->getMessage(); }
+	check($said === 'Invalid domain format.', 'and a bad name written to it is refused', $said);
+}
+
 section('stamp_on_save');
 $job = new ManagementJob(NULL);
 $job->set('mjb_job_type', 'model_rules_test');

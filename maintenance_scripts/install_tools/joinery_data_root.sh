@@ -4,6 +4,10 @@
 # /srv/joinery, on a filesystem of its own (specs/one_data_root.md), and on an
 # encrypted volume where it was made so (specs/hosted_data_promise_disk_encryption.md).
 #
+# Version: 1.45 - whether a mount of a removed site, a running encryption or the chip's slot is there is read from the whole
+#                answer, and held in memory: a quiet grep ends at its first match, and a long answer still being written
+#                then read as no; so did a <<< over 64 KB, which goes through a file in /tmp, on a full disk.
+#                remove-site keeps a site's data when the mounts cannot be read
 # Version: 1.44 - grow is refused while an encryption, its undo or a re-key rewrites the volume, as the tick's is, and goes
 #                ahead once an encryption only waits for its last step; grow nowait, for a restore: another run at work
 #                is no reason to wait. A growth cut short between the file and its filesystem is finished by the next
@@ -1985,7 +1989,7 @@ do_unbind() {
 # and so does its data on the data root, as a container site's volumes go with
 # it. Nothing to do on a host with no data root, or for a site with none.
 do_remove_site() {
-    local name="${1:-}" rel target n=0
+    local name="${1:-}" rel target mounts n=0
     [[ "$name" =~ ^[a-z0-9][a-z0-9_-]{0,49}$ ]] || die "'${name}' is not a site name"
     need_root
     [[ -f "$CONF" ]] || return 0
@@ -2010,7 +2014,7 @@ do_remove_site() {
         [[ "$msource" == *"[/sites/${name}/"* ]] || continue
         mrel="${msource#*\[/}"; mrel="${mrel%%\]*}"; mrel="${mrel%%//deleted}"
         mtarget="${mtarget#"$ROOT"}"
-        printf '%s\n' "${gone[@]}" | grep -qxF "${mrel} ${mtarget}" 2>/dev/null || stray+=("$mrel $mtarget")
+        [[ $'\n'"$(printf '%s\n' "${gone[@]}")"$'\n' == *$'\n'"${mrel} ${mtarget}"$'\n'* ]] || stray+=("$mrel $mtarget")
     done < <(findmnt -rn -o TARGET,SOURCE 2>/dev/null || true)
     if (( ${#gone[@]} > 0 )); then
         awk -v p="sites/${name}/" '!(NF == 2 && index($1, p) == 1)' "$BINDS" > "${BINDS}.tmp.$$" && mv -f "${BINDS}.tmp.$$" "$BINDS" \
@@ -2039,10 +2043,17 @@ do_remove_site() {
             n=$((n + 1))
         done
     fi
-    if findmnt -rn -o SOURCE 2>/dev/null | grep -qF "[/sites/${name}/"; then
+    # The whole answer is read first and matched here, wherever a yes or no
+    # hangs on it. Down a pipe grep -q ends at its first match, the command
+    # still writing is then killed, and under pipefail the match reads as none;
+    # a <<< over 64 KB is a file in /tmp, and on a full disk reads as none too.
+    mounts="$(findmnt -rn -o SOURCE 2>/dev/null)" || mounts=""
+    if [[ "$mounts" == *"[/sites/${name}/"* ]]; then
         die "a mount of ${name}'s data is still in place (findmnt | grep sites/${name}); its data is kept until that is gone"
     fi
     if [[ -e "${MNT}/sites/${name}" ]] && mounted_ok; then
+        # The data root is itself a mount: no answer means the look failed.
+        [[ -n "$mounts" ]] || die "this machine's mounts could not be read (findmnt), so ${name}'s data is kept; run this again"
         rm -rf "${MNT:?}/sites/${name:?}" || die "could not remove ${MNT_REAL}/sites/${name}"
         say "${name}: ${n} mount(s) taken away and its data on the data root removed (${MNT_REAL}/sites/${name})"
     elif (( n > 0 )); then
@@ -3041,7 +3052,7 @@ do_encrypt_resume() {
     [[ "$mode" == "decrypt" ]] && header=(--header "${ROOT}$(conf_get decrypt_header)")
     dev="$(luks_dev)" || { say "data root: the volume's device cannot be found"; return 1; }
     # Already done (a run that finished and was stopped before it noted it).
-    if cryptsetup luksDump "${header[@]}" "$dev" 2>/dev/null | grep -q 'online-reencrypt'; then
+    if [[ "$(cryptsetup luksDump "${header[@]}" "$dev" 2>/dev/null)" == *online-reencrypt* ]]; then
         say "data root: ${mode}ing online, at idle priority"
         # The driving slot is named for an encryption or its undo. A change
         # of volume key has two slots behind the one secret, the old key's
@@ -3058,7 +3069,7 @@ do_encrypt_resume() {
             done
         rc="${PIPESTATUS[0]}"
         set -e
-        if cryptsetup luksDump "${header[@]}" "$dev" 2>/dev/null | grep -q 'online-reencrypt'; then
+        if [[ "$(cryptsetup luksDump "${header[@]}" "$dev" 2>/dev/null)" == *online-reencrypt* ]]; then
             say "data root: the ${mode} stopped part-way (cryptsetup exit ${rc}); it resumes"
             return 1
         fi
@@ -3093,7 +3104,7 @@ encrypt_finish() {  # DEV KEYFILE
     finish_hold_runners
     # A TPM2 chip is enrolled now, through the driving slot before it goes: no
     # slot can be added while an encryption is part-way.
-    if tpm2_wanted && ! "$AGENT_BIN" data-root slots "$dev" 2>/dev/null | grep -q 'token=systemd-tpm2'; then
+    if tpm2_wanted && [[ "$("$AGENT_BIN" data-root slots "$dev" 2>/dev/null)" != *token=systemd-tpm2* ]]; then
         if systemd-cryptenroll --unlock-key-file="$key" --tpm2-device=auto --tpm2-pcrs=7 "$dev" >/dev/null 2>&1; then
             say "data root: TPM2: this machine's chip opens it at boot"
         else

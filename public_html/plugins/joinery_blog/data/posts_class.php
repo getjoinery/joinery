@@ -232,16 +232,10 @@ function prepare() {
 				$group->remove_member($this->key);
 			}
 
-			//DELETE ENTITY PHOTOS
-			$photos = new MultiEntityPhoto(
-				['entity_type' => 'post', 'entity_id' => $this->key]
-			);
-			foreach($photos as $photo){
-				$photo->permanent_delete();
-			}
-
-			// Its saved versions go with it.
-			ContentVersion::delete_with(ContentVersion::TYPE_POST, $this->key, function () use ($debug) { return parent::permanent_delete($debug); }, $debug);
+			// Its photo links and its saved versions go with it.
+			EntityPhoto::delete_with('post', $this->key, function () use ($debug) {
+				return ContentVersion::delete_with(ContentVersion::TYPE_POST, $this->key, function () use ($debug) { return parent::permanent_delete($debug); }, $debug);
+			}, $debug);
 		});
 
 		return true;

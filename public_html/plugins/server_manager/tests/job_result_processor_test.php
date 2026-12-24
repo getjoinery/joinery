@@ -4205,4 +4205,31 @@ JobResultProcessor::process($fs_job);
 $fs_refused = new ManagedNode((int)$fs_refused->key, TRUE);
 check($fs_refused->reported_upgrade_source() === 'old.example.com', 'a refused ask changes nothing');
 
+section('A result that cannot be stored says so on the job, until it can');
+$nr_node = jrp_node();
+$nr_db = DbConnector::get_instance()->get_db_link();
+$nr_name = $nr_node->get('mgn_name');
+// A node with no name, which its model refuses to save.
+$nr_db->prepare("UPDATE mgn_managed_nodes SET mgn_name = '' WHERE mgn_managed_node_id = ?")->execute(array((int)$nr_node->key));
+foreach (array('' => 'completed', 'The agent gave up.' => 'failed') as $nr_own => $nr_status) {
+	$nr_job = jrp_job($nr_node, 'check_status', $GOOD_SSH);
+	$nr_job->set('mjb_status', $nr_status);
+	$nr_job->set('mjb_error_message', $nr_own === '' ? null : $nr_own);
+	$nr_job->save();
+	$nr_db->prepare("UPDATE mgn_managed_nodes SET mgn_name = '' WHERE mgn_managed_node_id = ?")->execute(array((int)$nr_node->key));
+	$nr_said = array();
+	foreach (array(1, 2) as $nr_try) {
+		try { JobResultProcessor::process(new ManagementJob((int)$nr_job->key, TRUE)); } catch (Throwable $e) { $nr_said[] = $e->getMessage(); }
+	}
+	$nr_stored = new ManagementJob((int)$nr_job->key, TRUE);
+	check(count($nr_said) === 2 && !$nr_stored->get('mjb_result')
+		&& (string)$nr_stored->get('mjb_error_message') === ltrim($nr_own . "\n" . JobResultProcessor::NOT_RECORDED . $nr_said[0]),
+		"a $nr_status job: the reason is on it once, after its own error, and it is tried again", json_encode(array($nr_said, $nr_stored->get('mjb_error_message'))));
+	$nr_db->prepare('UPDATE mgn_managed_nodes SET mgn_name = ? WHERE mgn_managed_node_id = ?')->execute(array($nr_name, (int)$nr_node->key));
+	JobResultProcessor::process(new ManagementJob((int)$nr_job->key, TRUE));
+	$nr_stored = new ManagementJob((int)$nr_job->key, TRUE);
+	check((bool)$nr_stored->get('mjb_result') && (string)$nr_stored->get('mjb_error_message') === $nr_own, 'and once it is stored only its own error is left',
+		(string)$nr_stored->get('mjb_error_message'));
+}
+
 harness_finish();

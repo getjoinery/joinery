@@ -12,6 +12,7 @@
  * the mailbox_local_listener setting ('active' | 'decommissioned') so the
  * setup and health checks can compare expectation with reality.
  *
+ * @version 1.9 - a request that failed after the page stopped waiting says so, with what the helper said, until the next try
  * @version 1.8 - an uninstall the helper found not done says what is still on, and claims nothing about the rest
  * @version 1.7 - local mail that came back outside this page can be kept (Reinstall local mail); with no relay enabled that
  *                is the only offer, since the uninstall would be refused. Postfix running with port 25 silent counts too,
@@ -197,20 +198,36 @@ function mailbox_listener_settle(): void {
 	if ($kept === '' || !preg_match('/^(on|off):(\d{9,12}-[0-9a-f]{8})$/', $kept, $m)) {
 		return;
 	}
-	$status = RootRequest::status($m[2]);
-	if ($status['state'] === 'queued' || $status['state'] === 'running') {
+	$came = mailbox_listener_outcome($m[1], $m[2], RootRequest::status($m[2]), RootRequest::transcript($m[2]));
+	if ($came === null) {
 		return;
 	}
-	$took = $status['state'] === 'done' && $status['exit_code'] === 0
-		&& strpos(RootRequest::transcript($m[2]), $m[1] === 'off' ? 'LISTENER_OFF' : 'LISTENER_ON') !== false;
 	// A row reconciled from root's record, on whatever request first reads it.
-	SystemBase::server_initiated_write(function () use ($took, $m) {
-		if ($took) {
-			Setting::put('mailbox_local_listener', $m[1] === 'off' ? 'decommissioned' : 'active');
+	SystemBase::server_initiated_write(function () use ($came) {
+		if ($came['listener'] !== null) {
+			Setting::put('mailbox_local_listener', $came['listener']);
 		}
-		// Done, failed, or a request this server no longer has: nothing waits.
-		Setting::put('mailbox_listener_request', '');
+		Setting::put('mailbox_listener_request', $came['kept']);
 	});
+}
+
+/**
+ * What came of a request: the state it left local mail in (null: unchanged)
+ * and what mailbox_listener_request keeps. Null while it still waits.
+ *
+ * One that failed is kept as failed-<verb>:<id>, so the Relay section can say
+ * what the helper said: nobody was waiting when it answered. One this server
+ * has no record of leaves nothing to say.
+ */
+function mailbox_listener_outcome(string $verb, string $id, array $status, string $transcript): ?array {
+	if ($status['state'] === 'queued' || $status['state'] === 'running') {
+		return null;
+	}
+	if ($status['state'] === 'done' && $status['exit_code'] === 0
+			&& strpos($transcript, $verb === 'off' ? 'LISTENER_OFF' : 'LISTENER_ON') !== false) {
+		return array('listener' => $verb === 'off' ? 'decommissioned' : 'active', 'kept' => '');
+	}
+	return array('listener' => null, 'kept' => $status['state'] === 'unknown' ? '' : 'failed-' . $verb . ':' . $id);
 }
 
 /**
@@ -331,7 +348,14 @@ function mailbox_listener_box_render($page, array $state): void {
 	// A change the server has been asked for and has not carried out: say so,
 	// and offer nothing until its outcome is in (mailbox_listener_settle()).
 	$waiting = trim((string)Globalvars::get_instance()->get_setting('mailbox_listener_request'));
-	if ($waiting !== '') {
+	if (preg_match('/^failed-(on|off):([0-9a-f-]+)$/', $waiting, $failed)) {
+		$text = trim(RootRequest::transcript($failed[2]));
+		echo '<div class="alert alert-danger" style="margin-top:1rem;"><p>'
+			. ($failed[1] === 'off' ? 'Uninstalling local mail' : 'Reinstalling local mail')
+			. ' did not finish on the server. ' . ($text !== '' ? 'It said:</p><pre>'
+				. htmlspecialchars(mb_substr($text, -2000), ENT_QUOTES | ENT_HTML5) . '</pre>' : 'It left no account of why.</p>')
+			. '</div>';
+	} elseif ($waiting !== '') {
 		echo '<div class="alert alert-warning" style="margin-top:1rem;"><p>'
 			. (strpos($waiting, 'off:') === 0 ? 'Uninstalling local mail' : 'Reinstalling local mail')
 			. ' has been asked for and is not done yet. ' . htmlspecialchars(RootRequest::helperQueuedNote(), ENT_QUOTES | ENT_HTML5)

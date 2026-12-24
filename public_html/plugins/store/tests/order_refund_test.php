@@ -680,4 +680,13 @@ check($said === 500 && $rf_holds() === 'RF diamond' && !$rf_sent, 'of two lines,
 $said = $all_back();
 check($said === 200 && $rf_holds() !== 'RF diamond' && count($rf_sent) === 1, 'the next try takes back both, and the member is told once', json_encode(array($said, $rf_holds(), $rf_sent)));
 
+section('An order that was paid, and an attempt that was not');
+$rf_attempt = rf_order(array('ord_status' => Order::STATUS_ERROR));
+rf_line($rf_attempt, 10, array('odi_status' => OrderItem::STATUS_ERROR));
+check(!$rf_attempt->was_paid() && !rf_order(array('ord_status' => Order::STATUS_UNPAID))->was_paid(), 'a declined card and an order nobody paid are attempts, so no line is added to them');
+$rf_part = rf_order(array('ord_status' => Order::STATUS_UNPAID));
+rf_line($rf_part, 10);
+check($rf_part->was_paid() && rf_order(array('ord_status' => Order::STATUS_PAID))->was_paid(), 'a paid one is an order, and so is one that holds a paid line');
+check(!(new Order(NULL))->was_paid(), 'and one not saved yet is not');
+
 harness_finish();

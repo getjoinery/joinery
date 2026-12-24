@@ -379,6 +379,8 @@ function permanent_delete($debug = false) {
 }
 ```
 
+A model that holds photos (`EntityPhoto`, linked by kind and id in the same way) deletes through `EntityPhoto::delete_with('event', $this->key, ...)`, called the same way. The photo links go with the record; the pictures stay in the file library. A model with both nests one call in the other.
+
 ## Database Structure
 
 Deletion rules are stored in the `del_deletion_rules` table:

@@ -255,6 +255,26 @@ $calls = $paths($drain());
 $mail = ServiceTenant::forKey($key_id, 'mail');
 check(in_array('subaccount/close', $calls, true) && $mail->get('svt_revoked_time') !== null, 'the next pass retries the close until it lands');
 
+section('mail: a release the provider refused is tried again hourly');
+$as_was = array('svt_state' => $mail->get('svt_state'), 'svt_provider_domain' => $mail->get('svt_provider_domain'),
+	'svt_provider_user_id' => $mail->get('svt_provider_user_id'), 'svt_mail_probed_time' => $mail->get('svt_mail_probed_time'),
+	'svt_figure_time' => $mail->get('svt_figure_time'));
+foreach (array('svt_state' => 'released', 'svt_provider_domain' => 'left.example', 'svt_provider_user_id' => null, 'svt_mail_probed_time' => null) as $k => $v) { $mail->set($k, $v); }
+$mail->save();
+$tried = function (string $now) use ($watch, $mail, $drain, $paths, $reply, $mock): int {
+	$mock->reset();
+	$reply(array(array(), array('error' => 'Temporary failure'), array(), array(), array()));   // reopen, domain/remove, close
+	$mail->set('svt_figure_time', $now);   // the hourly count of what it sent is not what this asks
+	$watch->watch($mail, $now);
+	return count(array_keys($paths($drain()), 'domain/remove', true));
+};
+check($tried('2036-02-01 01:00:00') === 1, 'the first run after it tries');
+check($tried('2036-02-01 01:15:00') === 0 && $tried('2036-02-01 01:59:00') === 0, 'the runs of the next hour do not reopen the account again');
+check($tried('2036-02-01 02:00:00') === 1 && (string)$mail->get('svt_provider_domain') === 'left.example', 'the hour after does');
+$mock->reset();
+foreach ($as_was as $k => $v) { $mail->set($k, $v); }
+$mail->save();
+
 // ── Shelf: ledger, listing, retention ───────────────────────────────────────
 section('shelf: the ladder starts the retention clock; prune when its day comes');
 JoineryServices::enrol($owner->key, $key_id, 'shelf', $host, $client);

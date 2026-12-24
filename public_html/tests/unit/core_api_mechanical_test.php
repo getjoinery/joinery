@@ -456,6 +456,7 @@ $rule_permitted = array(
 	'plugins/joinery_ai/logic/ai_host_link_approve_logic.php' => 'an admin who may change settings approving a computer\'s pairing code: the save binds the link to them and parks its credential for one collection',
 	'plugins/mailbox/logic/device_ai_host_logic.php' => 'a member clearing their own device AI address removes their own row',
 	'data/content_versions_class.php' => 'a version of a row being saved, after that save\'s own write rule decided',
+	'data/entity_photos_class.php' => 'the photo links of a record deleted for good, after that delete\'s own rule decided',
 	'plugins/mailbox/logic/fleet_claim_domain_logic.php' => 'a domain claim on the caller\'s own fleet slot (callerSlot: the key\'s site or the buyer\'s tier slot)',
 	'plugins/mailbox/logic/fleet_verify_domain_logic.php' => 'verifying a claim verifyClaim checked belongs to the caller\'s own slot',
 	'plugins/mailbox/logic/fleet_release_logic.php' => 'releasing the caller\'s own fleet slot (callerSlot)',

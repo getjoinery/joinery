@@ -297,8 +297,9 @@ class InboundEmailDomain extends SystemBase {
 		$domain = strtolower(trim($this->get('ied_domain')));
 		$this->set('ied_domain', $domain);
 
-		// Validate domain format
-		if (!preg_match('/^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/', $domain)) {
+		// The name is judged when it is written, not when a check stores what it
+		// found about a domain that was here before the rule.
+		if ($this->value_changes('ied_domain') && !preg_match('/^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/', $domain)) {
 			throw new InboundEmailDomainException('Invalid domain format.');
 		}
 
@@ -318,13 +319,14 @@ class InboundEmailDomain extends SystemBase {
 		} else {
 			// Validate catch-all address if provided (forward mode)
 			$catch_all = $this->get('ied_catch_all_address');
-			if ($catch_all && !filter_var($catch_all, FILTER_VALIDATE_EMAIL)) {
+			if ($catch_all && ($this->value_changes('ied_catch_all_address') || $this->value_changes('ied_catch_all_mode'))
+				&& !filter_var($catch_all, FILTER_VALIDATE_EMAIL)) {
 				throw new InboundEmailDomainException('Invalid catch-all email address.');
 			}
 		}
 
 		// A domain is live once, so one in the trash is not restored beside its successor.
-		if (!$this->get('ied_delete_time')) {
+		if (!$this->get('ied_delete_time') && ($this->value_changes('ied_domain') || $this->value_changes('ied_delete_time'))) {
 			foreach (new MultiInboundEmailDomain(array('domain' => $domain, 'deleted' => false)) as $ex) {
 				if ($ex->key != $this->key) {
 					throw new InboundEmailDomainException('Domain already exists.');

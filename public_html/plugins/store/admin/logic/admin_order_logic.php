@@ -47,7 +47,7 @@ function admin_order_logic(array $input): LogicResult {
 	$options['altlinks'] = array();
 	if ($order->can_write($session)) {
 		$options['altlinks']['Edit Order'] = '/plugins/store/admin/admin_order_edit?ord_order_id=' . $order->key;
-		$options['altlinks']['Add Order Item'] = '/plugins/store/admin/admin_order_item_edit?ord_order_id='.$order->key;
+		if ($order->was_paid()) $options['altlinks']['Add Order Item'] = '/plugins/store/admin/admin_order_item_edit?ord_order_id='.$order->key;
 	}
 	if ($order->can_delete($session, true)) {
 		$options['altlinks']['Permanent Delete'] = '/plugins/store/admin/admin_order_delete?ord_order_id=' . $order->key;

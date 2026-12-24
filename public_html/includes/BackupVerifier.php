@@ -43,6 +43,7 @@
  * the shape format_contract() prints; nothing here prints, and nothing here
  * accepts a key other than the file it is pointed at.
  *
+ * @version 1.11 - a rehearsal that fills the disk part way is a skip that says so, not a failed backup (failed_or_full)
  * @version 1.10 - a standalone backup at both levels (read_standalone, rehearse_standalone), its disk check, and its
  *                history row by its archive's name; the words leave out the files of a database-only backup; no room
  *                for a dump's first bytes is said as that, not as a file that is no PostgreSQL dump
@@ -495,7 +496,7 @@ class BackupVerifier {
 		$run = self::run_command($cmd, array());
 		if ($run['rc'] !== 0 || strpos($run['output'], 'RESTORE_OK') === false) {
 			self::remove_tree($scratch);
-			return self::failed($result, 'replaying the files into scratch failed: ' . self::said($run['output']), $started);
+			return self::failed_or_full($result, 'replaying the files into scratch failed: ' . self::said($run['output']), $run['output'], $started);
 		}
 
 		$counted = self::count_tree($target);
@@ -564,8 +565,8 @@ class BackupVerifier {
 			$run = self::run_command($cmd, $env);
 			if ($run['rc'] !== 0 || !preg_match('/^RESTORE_OK$/m', $run['output'])) {
 				$marker = preg_match('/^([A-Z_]+)$/m', $run['output'], $m) ? $m[1] : 'no marker';
-				return self::failed($result, 'loading the database dump failed (' . $marker . '): '
-					. self::said($run['output']), $started);
+				return self::failed_or_full($result, 'loading the database dump failed (' . $marker . '): '
+					. self::said($run['output']), $run['output'], $started);
 			}
 
 			$counts = self::count_database($db, $db_name);
@@ -765,7 +766,7 @@ class BackupVerifier {
 				$inner = $dump = $work . '/' . self::INNER_DUMP;
 				$tree  = self::unpack_site_archive($work, $archive, $key_file, $result['archive_root'], $result['dump_member'], $inner);
 				if (!$tree['ok']) {
-					return self::failed($result, $archive . ': ' . $tree['error'], $started);
+					return self::failed_or_full($result, $archive . ': ' . $tree['error'], $tree['output'] ?? '', $started);
 				}
 				$result['files']          = $tree['files'];
 				$result['restored_bytes'] = $tree['bytes'];
@@ -1170,6 +1171,20 @@ class BackupVerifier {
 		$result['result']   = self::RESULT_FAIL;
 		$result['reason']   = (string)$reason;
 		$result['duration'] = self::elapsed($started);
+		return $result;
+	}
+
+	/**
+	 * A step that could not be finished: a skip when its output says the disk
+	 * filled, which is this machine and not the backup, else a failure. The
+	 * checks for room before each step go by an estimate, so it can happen.
+	 */
+	private static function failed_or_full(array $result, $reason, $output, $started) {
+		$result = self::failed($result, $reason, $started);
+		if (stripos((string)$output, 'No space left on device') !== false) {
+			$result['result'] = self::RESULT_SKIPPED;
+			$result['reason'] = 'this machine ran out of disk while it was being unpacked or loaded';
+		}
 		return $result;
 	}
 
@@ -1585,7 +1600,7 @@ class BackupVerifier {
 	 * Unpack a whole-site archive into $work/scratch, count the site's files,
 	 * move the dump out to $inner, and remove the rest: the load needs the room.
 	 *
-	 * @return array ['ok', 'error', 'files', 'bytes']
+	 * @return array ['ok', 'error', 'files', 'bytes'], and 'output' (what tar said) where the unpacking failed
 	 */
 	private static function unpack_site_archive($work, $archive, $key_file, $root, $dump, $inner) {
 		$scratch = $work . '/scratch';
@@ -1599,7 +1614,7 @@ class BackupVerifier {
 				'LC_ALL=C tar -xz --no-same-owner -C ' . escapeshellarg($scratch) => 'unpacking it',
 			));
 			if ($run['error'] !== '') {
-				return array('ok' => false, 'error' => 'could not be unpacked into scratch (' . $run['error'] . ')');
+				return array('ok' => false, 'error' => 'could not be unpacked into scratch (' . $run['error'] . ')', 'output' => $run['output']);
 			}
 			$tree = self::count_tree($scratch . '/' . $root . '/project_files');
 			if ($tree['files'] === 0) {

@@ -2172,9 +2172,9 @@ sound. The Backups page shows the two dates side by side for that reason.
 **The node's history row is the authority.** A verify stamps the run it opened
 (`bkh_verify_time`, `bkh_verify_level` 2 or 3, `bkh_verify_outcome` pass or
 fail, `bkh_verify_message` in plain words) whichever profile took the run. A
-verify that was *skipped* — not enough disk, a throwaway database that could not
-be created, a machine busy with a backup for too long — stamps the message
-only, because nothing was proven either way: the last real outcome stands and
+verify that was *skipped* — not enough disk before it starts or part way
+through, a throwaway database that could not be created, a machine busy with a
+backup for too long — stamps the message only, because nothing was proven either way: the last real outcome stands and
 the skip's reason rides beside it. A request refused before anything was read
 is noted the same way. The management node's copy
 (`mgn_backup_verify_*`) is refreshed from the job's result lines and from the
@@ -2252,7 +2252,8 @@ VERIFY_FREE_BYTES=<n>                        (skipped for disk only)
 
 Exit 0 on pass or skipped, 1 on fail, 2 on a request it could not understand. A
 skip's reason is `disk` (with both numbers, so the card can say "needs N free,
-has M"), `createdb`, or `busy`. An object retention deleted from under a verify
+has M"), `createdb`, `busy`, or a sentence saying the disk filled while the
+backup was being unpacked or loaded. An object retention deleted from under a verify
 in flight fails with reason `gone`, naming the object — an archive, an epoch
 envelope or a sampled offloaded file alike; the next pass verifies the newer
 backup, and the retention pass never holds a deletion for a verify in flight.

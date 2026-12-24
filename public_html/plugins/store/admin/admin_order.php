@@ -227,12 +227,14 @@
 						<p class="text-600 mb-0">No items in this order.</p>
 					<?php endif; ?>
 
-					<!-- Add New Item Link -->
+					<!-- Add New Item Link: a line added is a paid one, so only on an order that was paid -->
+					<?php if ($order->was_paid()): ?>
 					<div class="mt-3 pt-3 border-top">
 						<a href="/plugins/store/admin/admin_order_item_edit?ord_order_id=<?php echo $order->key; ?>" class="btn btn-sm btn-soft-default">
 							<span class="fas fa-plus me-1"></span>Add Order Item
 						</a>
 					</div>
+					<?php endif; ?>
 				</div>
 			</div>
 

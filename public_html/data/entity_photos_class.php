@@ -6,6 +6,7 @@
  * via entity_type + entity_id pattern. Supports ordering, primary flag,
  * and captions.
  *
+ * @version 1.2.2 - delete_with(): a record deleted for good takes its photo links along; every model with photos deletes through it
  * @version 1.2.1 - a photo saved or removed drops the kept copies of its record's pages (kept_page_roots)
  * @version 1.2.0 - fileOfPhotoFor(): the one check every set_primary_photo() asks; a photo is the thing's own or refused
  * @version 1.1.0 - access_owner_is(): a user's own photo, and a photo of a file they uploaded, are theirs
@@ -89,6 +90,28 @@ class EntityPhoto extends SystemBase {
 			throw new SystemDisplayablePermanentError($refusal);
 		}
 		return (int)$photo->get('eph_fil_file_id');
+	}
+
+	/**
+	 * Delete a record for good ($delete, which asks the record's own rule) and
+	 * its photo links with it, as one write. Each model that holds photos
+	 * deletes through this. The pictures stay in the file library.
+	 *
+	 * @return mixed what $delete returned
+	 */
+	public static function delete_with(string $entity_type, $entity_id, callable $delete, $debug = false) {
+		if (!$entity_id || $debug) {
+			return $delete();
+		}
+		return DbConnector::transaction(function () use ($entity_type, $entity_id, $delete) {
+			$done = $delete();
+			self::rule_checked_write(function () use ($entity_type, $entity_id) {
+				foreach (new MultiEntityPhoto(array('entity_type' => $entity_type, 'entity_id' => (int)$entity_id)) as $photo) {
+					$photo->permanent_delete();
+				}
+			});
+			return $done;
+		});
 	}
 
 	/** A photo has no page of its own: it stands on its record's. */

@@ -784,6 +784,31 @@ rm -f "$T/othermounts"
 chk "a mount of the site's data that no record names is taken away with the site, and its data goes" \
     "$rc|$(grep -c '^systemctl stop var-www-html-s6-logs.mount$' "$LOG")|$( [ -e "$T/root/srv/joinery/sites/s6" ] && echo kept || echo gone)|$(grep -c '1 mount(s) taken away and its data on the data root removed' <<< "$out")" "0|1|gone|1"
 
+echo "=== remove-site: a mount found at the last look keeps the data, however long the mount table is (1.45) ==="
+run bind sites/s7/logs /var/www/html/s7/logs >/dev/null 2>&1
+echo keep > "$T/root/srv/joinery/sites/s7/logs/error.log"
+cp "$T/bin/findmnt" "$T/findmnt.ok"
+{ sed '$d' "$T/findmnt.ok" | sed 's|^case "\$\*" in$|&\n  "-rn -o SOURCE") echo "/dev/loop0[/sites/s7/logs]"; for i in {1..4000}; do echo "/dev/loop0[/sites/other$i/uploads]"; done ;;|'; echo esac; } > "$T/bin/findmnt"
+cp "$T/bin/findmnt" "$T/bin/findmnt.long"
+out="$(run remove-site s7 2>&1)"; rc=$?
+cp "$T/findmnt.ok" "$T/bin/findmnt"
+chk "exit 1, said, and the data stays" \
+    "$rc|$(grep -c "a mount of s7's data is still in place" <<< "$out")|$(cat "$T/root/srv/joinery/sites/s7/logs/error.log" 2>/dev/null)" "1|1|keep"
+# A full disk, as far as a program sees it: nothing over 64 KB can be written.
+cp "$T/bin/findmnt.long" "$T/bin/findmnt"
+out="$( (trap '' XFSZ; ulimit -f 64; run remove-site s7) 2>&1)"; rc=$?
+cp "$T/findmnt.ok" "$T/bin/findmnt"; rm -f "$T/bin/findmnt.long"
+chk "and so on a full disk, where no long answer can be put in a file" \
+    "$rc|$(grep -c "a mount of s7's data is still in place" <<< "$out")|$(cat "$T/root/srv/joinery/sites/s7/logs/error.log" 2>/dev/null)" "1|1|keep"
+
+{ sed '$d' "$T/findmnt.ok" | sed 's|^case "\$\*" in$|&\n  "-rn -o SOURCE") exit 1 ;;|'; echo esac; } > "$T/bin/findmnt"
+out="$(run remove-site s7 2>&1)"; rc=$?
+cp "$T/findmnt.ok" "$T/bin/findmnt"
+chk "mounts that cannot be read keep the data too" \
+    "$rc|$(grep -c "mounts could not be read (findmnt), so s7's data is kept" <<< "$out")|$(cat "$T/root/srv/joinery/sites/s7/logs/error.log" 2>/dev/null)" "1|1|keep"
+out="$(run remove-site s7 2>&1)"; rc=$?
+chk "and read again with nothing mounted, it goes" "$rc|$([ -e "$T/root/srv/joinery/sites/s7" ] && echo there || echo gone)" "0|gone"
+
 echo "=== migrate (WP3, D5): an install's data moves onto the data root ==="
 rm -rf "$T/root/etc/joinery" "$T/root/etc/fstab" "$T/root/srv/joinery.img" "$T/root/srv/joinery" "$T/root/srv/joinery.old" "$SD" "$T/root/run" "$T/root/var" "$T/active"
 unmount; : > "$LOG"

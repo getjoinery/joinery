@@ -1671,23 +1671,8 @@ class SessionControl{
 			return $_SESSION['timezone'];
 		}
 
-		// If we can't get that, fallback to any search they may have done
-		if ($location_data = $this->get_location_data()) {
-			$timezone = $location_data['timezone'];
-			// It is possible this is set to FALSE if we couldn't get
-			// the timezone from the search, in which case we need to
-			// fallback to the default timezone :(
-			if ($timezone) {
-				return $timezone;
-			}
-		}
-
-		// Otherwise fallback to the default (if given) or PST
+		// Otherwise the default given, or Eastern
 		return $default ?: 'America/New_York';
-	}
-
-	function get_location_data() {
-		return isset($_SESSION['location_info']) ? $_SESSION['location_info'] : FALSE;
 	}
 
 

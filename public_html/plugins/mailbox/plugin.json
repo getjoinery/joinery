@@ -590,7 +590,7 @@
             "name": "mailbox_listener_request",
             "default": "",
             "managed": true,
-            "helptext": "A request to stop or start the local mail listener that the server had not carried out when the page stopped waiting (verb:request id). Its outcome is recorded when it comes; empty when nothing waits."
+            "helptext": "A request to stop or start the local mail listener that the server had not carried out when the page stopped waiting (verb:request id), or that failed after that (failed-verb:request id). Its outcome is recorded when it comes; empty when nothing waits."
         },
         {
             "name": "mailbox_fleet_auto_enroll_failed_time",
