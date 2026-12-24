@@ -30,6 +30,7 @@
  *
  * Run: php tests/backups/backup_bring_back_test.php
  *
+ * @version 1.6 - the newest chain is what files come back from, with a newer standalone backup beside it
  * @version 1.5 - files with no key end the run after twenty, and never before the ones that can be opened
  * @version 1.4 - one bad file, or a key that cannot be had, does not stop the others
  * @version 1.3 - the placement seam takes the row a profile names for an object (specs/storage_targets.md WP6)
@@ -340,6 +341,29 @@ $hist->set('bkh_chain_id', 'db-only');
 $threw = '';
 try { BackupObjectRestoreLauncher::request($hist, 'missing'); } catch (BackupObjectRestoreLauncherException $e) { $threw = $e->getMessage(); }
 check(strpos($threw, 'not part of a set') !== false, 'a run outside a chain has nothing to read from', $threw);
+
+// A standalone backup newer than every chain: a verify opens it, and offloaded
+// files still come from the newest chain. Rolled back, so no other process sees
+// the two rows.
+$pdo->beginTransaction();
+try {
+	$newest = array();
+	foreach (array('chain' => '2099-01-01 04:00:00', 'alone' => '2099-01-02 04:00:00') as $kind => $start) {
+		$h = new BackupHistory(NULL);
+		$h->set('bkh_type', 'project'); $h->set('bkh_outcome', 'success');
+		$h->set('bkh_slug', $slug); $h->set('bkh_profile', 'site');
+		$h->set('bkh_start_time', $start); $h->set('bkh_upload_time', $start);
+		if ($kind === 'chain') { $h->set('bkh_chain_id', $chain_id); $h->set('bkh_chain_seq', 0); }
+		$h->save();
+		$newest[$kind] = (int)$h->key;
+	}
+	$from = BackupObjectRestoreLauncher::newest_run();
+	$opens = BackupVerifyLauncher::newest_run();
+} finally {
+	$pdo->rollBack();
+}
+check($opens !== null && (int)$opens->key === $newest['alone'], 'with a standalone backup newer than the newest chain, a verify opens the standalone one');
+check($from !== null && (int)$from->key === $newest['chain'], 'and the files are brought back from the chain', $from ? 'row ' . $from->key : 'none');
 
 // The page's start: a second one while one is running is refused before
 // anything is started (only checked where this database has a run to name;

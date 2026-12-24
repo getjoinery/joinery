@@ -286,6 +286,108 @@ try {
 check($threw !== null && $threw->getCode() === BackupStagingException::MALFORMED,
 	'a key on the wire is refused as an unrecognised key, exit 2');
 
+// ── A standalone backup ─────────────────────────────────────────────────────
+section('A request for a standalone backup names its archive, and only a verify may make one');
+
+$archive = 'testsite-20260905_040000.tar.gz.enc';
+$db_only = 'testsite-20260905_040000.sql.gz.enc';
+$one = array('filename' => $archive, 'profile' => 'manager', 'level' => 2, 'artifact_urls' => array(
+	$archive => 'https://x.invalid/a?sig=1', $archive . '.keys.json' => 'https://x.invalid/k?sig=1'));
+$chain_request = array('chain_id' => 'chain-20260901_040000', 'profile' => 'manager', 'level' => 2, 'seq' => 1,
+	'manifest_url' => 'https://x.invalid/m?sig=1', 'artifact_urls' => array('files-0000.tar.gz.enc' => 'https://x.invalid/f?sig=1'));
+// What verify_backup.php asks for, and what stage_chain.php does.
+$parse = function (array $config, $standalone = true) {
+	try {
+		return $standalone ? BackupStaging::parse_request($config, array('level'), true) : BackupStaging::parse_request($config);
+	} catch (BackupStagingException $e) {
+		return ($e->getCode() === BackupStagingException::MALFORMED ? '' : 'wrong code: ') . $e->getMessage();
+	}
+};
+$req = $parse($one);
+check($req === array('filename' => $archive, 'profile' => 'manager', 'artifact_urls' => $one['artifact_urls'], 'level' => 2),
+	'it comes back with its archive, and with nothing of a chain\'s', json_encode($req));
+check(is_array($parse(array('filename' => $db_only) + $one)), 'a database-only archive too');
+check($parse($chain_request) === array('chain_id' => 'chain-20260901_040000', 'profile' => 'manager',
+	'manifest_url' => 'https://x.invalid/m?sig=1', 'artifact_urls' => $chain_request['artifact_urls'], 'seq' => 1, 'level' => 2),
+	'a chain\'s request is read as it is without the third argument', json_encode($parse($chain_request)));
+foreach (array(
+	array('both a chain and an archive', $one + $chain_request, 'names both a chain (chain_id) and an archive (filename)'),
+	array('neither', array_diff_key($one, array('filename' => 1)), 'names no backup'),
+	array('an archive with a run number', $one + array('seq' => 0), "'seq' belongs to a chain"),
+	array('an archive with a manifest', $one + array('manifest_url' => 'https://x.invalid/m?sig=1'), "'manifest_url' belongs to a chain"),
+	array('a path', array('filename' => '../' . $archive) + $one, "'filename' must be the name of an encrypted backup archive"),
+	array('a chain\'s file by its folder', array('filename' => 'chain-20260901_040000/files-0000.tar.gz.enc') + $one, "'filename' must be"),
+	array('a name with a line break', array('filename' => "x\n" . $archive) + $one, "'filename' must be"),
+	array('a name that ends in one', array('filename' => $archive . "\n") + $one, "'filename' must be"),
+	array('a name that starts as an option', array('filename' => '-' . $archive) + $one, "'filename' must be"),
+	array('a name over 255 characters', array('filename' => str_repeat('a', 250) . '.tar.gz.enc') + $one, "'filename' must be"),
+	array('an empty name', array('filename' => '') + $one, "'filename' must be"),
+	array('a list for a name', array('filename' => array($archive)) + $one, "'filename' must be"),
+	array('an archive that is not encrypted', array('filename' => 'testsite-20260905_040000.tar.gz') + $one, "'filename' must be"),
+	array('a key file', array('filename' => $archive . '.keys.json') + $one, "'filename' must be"),
+	array('no links', array('artifact_urls' => array()) + $one, "'artifact_urls' must be"),
+	array('a link keyed by a path', array('artifact_urls' => array('../' . $archive => 'https://x.invalid/a')) + $one, 'keyed by a path'),
+	array('a plain-http link', array('artifact_urls' => array($archive => 'http://x.invalid/a')) + $one, 'not an https URL'),
+	array('a key on the wire', $one + array('recovery_private_key' => 'nope'), 'unrecognised key(s): recovery_private_key'),
+) as list($what, $config, $says)) {
+	$got = $parse($config);
+	check(is_string($got) && strpos($got, $says) !== false && strpos($got, 'wrong code') === false, $what . ' is malformed, and the refusal says why',
+		is_string($got) ? $got : 'accepted: ' . json_encode($got));
+}
+$got = $parse(array_diff_key($one, array('level' => 1)), false);
+check($got === 'configuration carries unrecognised key(s): filename', 'the request shape stage_chain.php reads still refuses filename',
+	is_string($got) ? $got : json_encode($got));
+
+/** Run one of the two scripts with a request on stdin: [exit status, stdout, stderr]. */
+$run_script = function ($script, array $request) {
+	$proc = proc_open('php ' . escapeshellarg(PathHelper::getIncludePath('utils/' . $script)),
+		array(0 => array('pipe', 'r'), 1 => array('pipe', 'w'), 2 => array('pipe', 'w')), $pipes);
+	fwrite($pipes[0], json_encode($request)); fclose($pipes[0]);
+	$out = stream_get_contents($pipes[1]); $err = stream_get_contents($pipes[2]); fclose($pipes[1]); fclose($pipes[2]);
+	return array(proc_close($proc), $out, $err);
+};
+list($rc, $out, $err) = $run_script('stage_chain.php', array_diff_key($one, array('level' => 1)));
+check($rc === 2 && strpos($err, 'STAGE_FAIL: configuration carries unrecognised key(s): filename') === 0 && strpos($out, 'STAGE_RESULT=error') !== false,
+	'and so does the script itself: Prepare stages chains only', $err);
+list($rc, $out, $err) = $run_script('verify_backup.php', $one + $chain_request);
+check($rc === 2 && strpos($err, 'names both a chain') !== false && strpos($out, 'VERIFY_RESULT=fail') !== false,
+	'verify_backup.php refuses a request that names two backups (exit 2)', $err);
+
+section('Disk needed for a standalone backup');
+
+check(BackupVerifier::standalone_disk_needed($archive, 1000, 50, 2) === 1050, 'level 2 needs the archive and its index');
+check(BackupVerifier::standalone_disk_needed($db_only, 1000, 0, 2) === 1000, 'a database-only one the archive');
+check(BackupVerifier::standalone_disk_needed($archive, 1000, 50, 3, 700) === 1050 + 2000 + 700,
+	'a rehearsal of a whole site adds twice the archive and the offloaded sample');
+check(BackupVerifier::standalone_disk_needed($db_only, 1000, 0, 3) === 1000 + 3000, 'and of a database-only one three times the archive');
+check(BackupVerifier::standalone_disk_check($archive, 1000, 50, 3, '/nonexistent', 3750, 700) === null, 'exactly enough room is enough');
+$short = BackupVerifier::standalone_disk_check($archive, 1000, 50, 3, '/nonexistent', 3749, 700);
+check(is_array($short) && $short['result'] === 'skipped' && $short['reason'] === 'disk' && $short['needs_bytes'] === 3750 && $short['free_bytes'] === 3749,
+	'one byte short is a skip with both numbers, not a failure', json_encode($short));
+check($short['run'] === $archive && $short['run_time'] === '2026-09-05 04:00:00' && $short['level'] === 3,
+	'named by the archive, with the time its name carries', json_encode($short));
+
+section('The words for a standalone backup');
+
+check(BackupVerifier::archive_time('db_20200101_000000-20260905_041530.sql.gz.enc') === '2026-09-05 04:15:30',
+	'the time is the stamp at the end of the name, whatever the site is called');
+check(BackupVerifier::archive_time('handmade.tar.gz.enc') === '' && BackupVerifier::archive_time('x-20261399_040000.tar.gz.enc') === '',
+	'a name with no stamp, or no such day, gives no time');
+$one_pass = array('result' => 'pass', 'level' => 2, 'run' => $db_only, 'run_time' => '2026-09-05 04:00:00', 'artifacts' => 1, 'bytes' => 2048, 'files' => 0);
+check(BackupVerifier::describe($one_pass) === 'Opened and read the backup of 2026-09-05 04:00 UTC: 1 archive, 2 KB.',
+	'a database-only backup says nothing about files', BackupVerifier::describe($one_pass));
+$read_back = BackupVerifier::parse_contract(BackupVerifier::format_contract(array_merge($one_pass, array('level' => 3, 'tables' => 214, 'rows' => array('usr_users' => 12)))));
+check($read_back['run'] === $db_only && BackupVerifier::describe($read_back)
+	=== 'Rehearsed a restore of the backup of 2026-09-05 04:00 UTC: 1 archive, 2 KB, 214 tables, 12 users.',
+	'nor when the management node words it from the lines it was sent', BackupVerifier::describe($read_back));
+check(strpos(BackupVerifier::describe(array_merge($one_pass, array('run' => $archive, 'files' => 1842))), ', 1,842 files.') !== false,
+	'a whole-site one says how many');
+check(strpos(BackupVerifier::describe(array_merge($one_pass, array('run' => 'chain-20260901_040000/2'))), ', 0 files.') !== false,
+	'and a chain\'s words are as they are for every count');
+check(BackupVerifier::describe(array('result' => 'skipped', 'reason' => 'createdb', 'level' => 3, 'run' => $db_only, 'run_time' => '2026-09-05 04:00:00'))
+	=== 'Could not rehearse the backup of 2026-09-05 04:00 UTC: a throwaway database could not be created on this machine.',
+	'a database-only rehearsal that could not start does not claim its files replayed');
+
 // ── The local sweep ─────────────────────────────────────────────────────────
 section('A verify directory a killed process left is swept; a live one is not');
 
@@ -413,6 +515,65 @@ $attempted = new MultiBackupHistory(array('slug' => $slug, 'verify_attempted' =>
 check(count($attempted) === 2, "the 'verify_attempted' filter selects both", count($attempted));
 check(BackupVerifier::stamp_history(array('result' => 'pass', 'level' => 2), 'chain-20260901_040000', 7, 'manager') === 0,
 	'a run this machine has no row for stamps nothing');
+
+section('A standalone backup\'s row is found by its archive\'s name');
+
+$mk_one = function ($archive, $profile, $start, $chain_id = null, $file = null) use ($slug) {
+	$row = new BackupHistory(NULL);
+	$row->set('bkh_type', 'project');
+	$row->set('bkh_slug', $slug);
+	$row->set('bkh_profile', $profile);
+	$row->set('bkh_outcome', 'success');
+	if ($chain_id !== null) { $row->set('bkh_chain_id', $chain_id); $row->set('bkh_chain_seq', 0); }
+	$row->set('bkh_artifacts', array(
+		array('key' => 'k/' . $archive, 'kind' => 'archive', 'name' => $archive, 'bytes' => 1000, 'sha256' => str_repeat('a', 64)),
+		array('key' => 'k/' . $archive . '.keys.json', 'kind' => 'envelope', 'name' => $archive . '.keys.json', 'bytes' => 10, 'sha256' => str_repeat('b', 64))));
+	$row->set('bkh_start_time', $start);
+	$row->set('bkh_finish_time', $start);
+	$row->set('bkh_upload_time', $start);
+	$row->save();
+	harness_register_row('bkh_backup_history', 'bkh_backup_history_id', $row->key);
+	return $row;
+};
+$name = $slug . '-20260905_040000.tar.gz.enc';
+$message = function (BackupHistory $row) { return (string)(new BackupHistory($row->key, TRUE))->get('bkh_verify_message'); };
+$outcome = function (BackupHistory $row) { return (new BackupHistory($row->key, TRUE))->get('bkh_verify_outcome'); };
+$mine     = $mk_one($name, 'manager', '2026-09-05 04:00:00');
+$other    = $mk_one($slug . '-20260906_040000.tar.gz.enc', 'manager', '2026-09-06 04:00:00');   // newer, another backup
+$theirs   = $mk_one($name, 'site', '2026-09-05 04:00:00');                                       // the other profile's
+$chained  = $mk_one($name, 'manager', '2026-09-07 04:00:00', 'chain-20260907_040000');           // newer, a chain's run
+$others = function () use ($other, $theirs, $chained, $message, $outcome) {
+	return $message($other) . $message($theirs) . $message($chained) . $outcome($other) . $outcome($theirs) . $outcome($chained);
+};
+
+$n = BackupVerifier::note_standalone($name, 'manager', 'the link had expired');
+check($n === 1 && $message($mine) === 'Could not verify the backup of 2026-09-05 04:00 UTC: the link had expired' && $outcome($mine) === null,
+	'a refusal is noted there, as its message only', $message($mine));
+$n = BackupVerifier::stamp_standalone(array('result' => 'skipped', 'level' => 2, 'run' => $name, 'reason' => 'busy: another backup was running'), $name, 'manager');
+check($n === 1 && $message($mine) === 'Could not verify the backup of 2026-09-05 04:00 UTC: busy: another backup was running' && $outcome($mine) === null,
+	'a busy machine too', $message($mine));
+$n = BackupVerifier::stamp_standalone(array('result' => 'pass', 'level' => 2, 'run' => $name, 'run_time' => '2026-09-05 04:00:00',
+	'artifacts' => 1, 'bytes' => 1000, 'files' => 4), $name, 'manager');
+$row = new BackupHistory($mine->key, TRUE);
+check($n === 1 && $row->get('bkh_verify_outcome') === 'pass' && (int)$row->get('bkh_verify_level') === 2 && $row->get('bkh_verify_time') !== null
+	&& $message($mine) === 'Opened and read the backup of 2026-09-05 04:00 UTC: 1 archive, 1 KB, 4 files.',
+	'and a pass, in full', $message($mine));
+check($others() === '', 'no other row was touched: not a newer backup\'s, not the other profile\'s, not a chain\'s run', $others());
+$n = BackupVerifier::stamp_standalone(array('result' => 'fail', 'level' => 3, 'run' => $name, 'reason' => 'x'), $name, 'site');
+check($n === 1 && $outcome($theirs) === 'fail' && $outcome($mine) === 'pass', 'the other profile\'s verify lands on its own');
+check(BackupVerifier::stamp_standalone(array('result' => 'pass', 'level' => 2), $slug . '-20260905_040000', 'manager') === 0
+	&& BackupVerifier::stamp_standalone(array('result' => 'pass', 'level' => 2), '%', 'manager') === 0
+	&& BackupVerifier::stamp_standalone(array('result' => 'pass', 'level' => 2), '', 'manager') === 0,
+	'part of a name, a pattern and no name match nothing');
+$only_chained = $slug . '-20260908_040000.tar.gz.enc';
+$run_row = $mk_one($only_chained, 'manager', '2026-09-08 04:00:00', 'chain-20260908_040000');
+check(BackupVerifier::stamp_standalone(array('result' => 'pass', 'level' => 2), $only_chained, 'manager') === 0 && $outcome($run_row) === null,
+	'and a name only a chain\'s run carries stamps nothing');
+
+list($rc, $out, $err) = $run_script('verify_backup.php', array('filename' => $name, 'level' => 9) + $one);
+check($rc === 2 && $message($mine) === "Could not verify the backup of 2026-09-05 04:00 UTC: 'level' must be 2 (open and read) or 3 (rehearse a restore)"
+	&& $outcome($mine) === 'pass', 'the script\'s own refusal lands on that row, beside the last real result', $err . $message($mine));
+check($message($chained) === '', 'and not on the chain\'s');
 
 // ── A chatty child ──────────────────────────────────────────────────────────
 section('A child that floods stderr does not hang the verify');

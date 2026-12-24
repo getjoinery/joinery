@@ -34,6 +34,9 @@
  * A node whose agent is not checking in is skipped and named: a job sent to it
  * would wait unclaimed and run whenever the agent came back, not in its slot.
  *
+ * @version 1.18 - the scheduled verify opens the newest complete backup of either kind (newest_to_verify()); a node too
+ *                 old to verify a standalone one is named under "verification skipped", on its card too, and backed up
+ *                 as usual
  * @version 1.17 - a node whose machine was busy with another backup or a verification is named, with when it is tried
  *                 again (FleetBackupPolicy::busy_text())
  * @version 1.16 - a failed run in the slot is retried once an hour after it finished (FleetBackupPolicy::is_due)
@@ -168,14 +171,20 @@ class FleetBackupRun implements ScheduledTaskInterface, ScheduledTaskDryRunnable
 					continue;   // the backup waits for the verify, as below
 				} else {
 					try {
-						self::dispatch_verify($node);
+						self::dispatch_verify($node, $policy);
 						$verified[] = $slug;
 						$busy[$machine] = $slug . '\'s verification';
 						// The backup of this node waits for its next tick: the
 						// verify reads the chain the backup would extend.
 						continue;
 					} catch (Throwable $e) {
-						$problems[] = $slug . ' verify: ' . $e->getMessage();
+						// A node whose agent or release is too old for a
+						// standalone backup is waiting for its update, not failing.
+						if ($e instanceof StandaloneVerifyRefused) {
+							$verify_skipped[] = $slug . ' (' . $e->getMessage() . ')';
+						} else {
+							$problems[] = $slug . ' verify: ' . $e->getMessage();
+						}
 						// Said on the card too, beside the last real result, the
 						// way a skip is: the node was not verified and this is why.
 						try {
@@ -379,32 +388,73 @@ class FleetBackupRun implements ScheduledTaskInterface, ScheduledTaskDryRunnable
 	/**
 	 * Dispatch a level 2 verify of this node's newest backup from here.
 	 *
-	 * The newest manager-profile chain in backup storage, as the Backups tab lists
-	 * it; the node picks the newest run inside it (no seq is sent). Always
+	 * The newest one newest_to_verify() finds in backup storage; of a chain the
+	 * node picks the newest run (no seq is sent). Always
 	 * level 2: a rehearsal is a person's decision, and no schedule can select
 	 * it.
+	 *
+	 * The job record keeps space_id and profile beside the backup's name:
+	 * retention files a pass under the space it was read from, and counts only
+	 * this management node's own copies (FleetBackupRetention::verified_chains()).
 	 */
-	private static function dispatch_verify($node) {
+	private static function dispatch_verify($node, array $policy) {
+		// A node that takes a full backup every time has a standalone one to
+		// verify. Asked before its storage is listed: one too old for it is due
+		// at every tick until it is updated, and a listing each time is not free.
+		if ($policy['mode'] === 'full') {
+			JobCommandBuilder::assert_node_verifies_archive($node);
+		}
 		$listed = BackupChainListHelper::for_node($node, 20);
 		if (!empty($listed['error'])) {
 			throw new Exception('backup storage could not be listed: ' . $listed['error']);
 		}
-		$newest = null;
-		foreach ($listed['chains'] as $chain) {
-			if (($chain['profile'] ?? '') === BackupProfile::MANAGER) { $newest = $chain; break; }
-		}
+		$newest = self::newest_to_verify($listed);
 		if ($newest === null) {
 			throw new Exception('no backup taken from here is in backup storage to verify');
 		}
-		$params = array(
-			'chain_id' => $newest['chain_id'],
-			'space_id' => (int)$newest['space_id'],
+		$params = $newest + array(
 			'profile'  => BackupProfile::MANAGER,
 			'level'    => BackupVerifier::LEVEL_READ,
 		);
 		$built = JobCommandBuilder::build_verify_backup($node, $params);
 		ManagementJob::createFromBuild($node->key, 'verify_backup', $built, $params, null);
 		FleetBackupPolicy::note_verify_sent($node);
+	}
+
+	/**
+	 * The newest backup taken from here that a verify can open, of either kind:
+	 * a chain by its newest run, a standalone backup by the time in its name.
+	 * Never one of the site's own, and never one with a file missing: a chain
+	 * is listed only when its manifest could be read, and an archive needs its
+	 * key file.
+	 *
+	 * @param array $listed BackupChainListHelper::for_node()
+	 * @return array|null which backup and where: ['chain_id' or 'filename', 'space_id']; null when there is none
+	 */
+	public static function newest_to_verify(array $listed): ?array {
+		$newest = null;
+		$newest_time = -1;
+		foreach ($listed['chains'] ?? array() as $chain) {
+			if (($chain['profile'] ?? '') !== BackupProfile::MANAGER) { continue; }
+			$time = FleetBackupRetention::start_time_of($chain['chain_id']);
+			foreach ($chain['runs'] ?? array() as $run) {
+				$time = max($time, (int)strtotime((string)($run['time'] ?? '')));
+			}
+			if ($time > $newest_time) {
+				$newest = array('chain_id' => (string)$chain['chain_id'], 'space_id' => (int)$chain['space_id']);
+				$newest_time = $time;
+			}
+		}
+		foreach ($listed['archives'] ?? array() as $archive) {
+			if (($archive['profile'] ?? '') !== BackupProfile::MANAGER || empty($archive['encrypted']) || empty($archive['complete'])) {
+				continue;
+			}
+			if ((int)$archive['time'] > $newest_time) {
+				$newest = array('filename' => (string)$archive['name'], 'space_id' => (int)$archive['space_id']);
+				$newest_time = (int)$archive['time'];
+			}
+		}
+		return $newest;
 	}
 
 	/**

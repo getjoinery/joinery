@@ -12,6 +12,8 @@
  * backups in the node's storage spaces with a per-run key; neither goes
  * through the broker. So the acts live here once.
  *
+ * It also deletes one backup a person named on the node's Backups tab.
+ *
  * NOTHING HERE DELETES A BACKUP FOR BEING OVER AN ALLOWANCE. Over the cap,
  * backups stop being extended; the existing ones are the customer's. Emptying
  * the prefix is a separate act, called only when a keep-period promised to the
@@ -22,6 +24,7 @@
  * what lets a switch-on undo exactly what this did and never an operator's own
  * deliberate off.
  *
+ * @version 1.6 - delete_file(): one file a person named, and with a standalone archive its key file and its index
  * @version 1.5 - holds_any(), of_site(), kept_note(): whether a site has a backup stored at all; prune() clears the
  *                newest-backup time with the bytes
  * @version 1.4 - a refused delete says the provider's reason: object lock names the date it holds the object until (F8)
@@ -184,6 +187,81 @@ class NodeBackupShelf {
 		$node->set('mgn_backup_shelf_newest_time', null);
 		$node->set('mgn_backup_shelf_checked_time', gmdate('Y-m-d H:i:s'));
 		$node->save();
+		return $deleted;
+	}
+
+	/**
+	 * Delete one file from a node's backup storage, as a person asked.
+	 *
+	 * A standalone archive goes with its key file and its offloaded-files
+	 * index: left behind, those two are files that open nothing. They are
+	 * found by listing what begins like the archive and matched by whole name,
+	 * since another archive may begin the same. An index carries the archive's
+	 * name without its ending, so it stays while another whole-site archive
+	 * that would have the same one is there. Any other file goes alone.
+	 *
+	 * All or nothing where storage lets us know: a lock on any of the files
+	 * refuses the delete before the first one goes. The archive goes first, so
+	 * one that fails half way leaves no archive that nobody can open, only
+	 * files the tab lists as "Other backup files"; asked again, it deletes
+	 * those.
+	 *
+	 * @return string[] the keys deleted
+	 * @throws Exception naming what is still there
+	 */
+	public static function delete_file(StorageSpace $space, string $key): array {
+		$dir = substr($key, 0, (int)strrpos($key, '/') + 1);
+		$name = substr($key, strlen($dir));
+		$folders = array($space->base());
+		foreach (BackupProfile::names() as $profile) {
+			$folders[] = $space->base() . BackupProfile::path_segment($profile) . '/';
+		}
+		list($target, $creds, $bucket) = $space->reach();
+		if (!in_array($dir, $folders, true) || !BackupChainListHelper::is_archive_name($name)) {
+			TargetBackups::delete_object($target, $key);
+			return array($key);
+		}
+
+		$stem = BackupChainListHelper::archive_stem($name);
+		$files = BackupChainListHelper::archive_files($name);
+		$there = array();
+		foreach (S3Signer::list($creds, $bucket, $dir . $stem . '.') as $object) {
+			$there[(string)$object['key']] = true;
+		}
+		foreach (BackupNaming::PROJECT_EXTENSIONS as $extension) {
+			if ($stem . $extension !== $name && isset($there[$dir . $stem . $extension])) {
+				unset($files['index']);
+			}
+		}
+		$keys = array();
+		foreach ($files as $file) {
+			if (isset($there[$dir . $file])) { $keys[] = $dir . $file; }
+		}
+		if (!$keys) {
+			throw new RuntimeException($name . ' is no longer in backup storage.');
+		}
+		foreach ($keys as $one) {
+			$head = S3Signer::head($creds, $bucket, '/' . $one);
+			$status = (int)($head['status'] ?? 0);
+			if (($status < 200 || $status >= 300) && $status !== 404) {
+				throw new RuntimeException('backup storage did not answer for ' . basename($one) . ' (HTTP ' . $status . '), so nothing was deleted.');
+			}
+			$until = strtotime((string)($head['headers']['x-amz-object-lock-retain-until-date'] ?? ''));
+			if ($until && $until > time()) {
+				throw new RuntimeException(basename($one) . ' is locked in backup storage until ' . gmdate('Y-m-d H:i', $until)
+					. ' UTC, so nothing was deleted.');
+			}
+		}
+		$deleted = array();
+		foreach ($keys as $one) {
+			try {
+				TargetBackups::delete_object($target, $one);
+			} catch (Throwable $e) {
+				throw new RuntimeException($e->getMessage() . ($deleted
+					? ' Still in backup storage: ' . implode(', ', array_map('basename', array_diff($keys, $deleted))) . '.' : ''), 0, $e);
+			}
+			$deleted[] = $one;
+		}
 		return $deleted;
 	}
 }

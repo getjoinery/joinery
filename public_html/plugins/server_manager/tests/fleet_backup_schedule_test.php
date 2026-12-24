@@ -16,6 +16,11 @@
  * a restore point right up until someone needs it.
  *
  * Both are pure, so both are asserted directly rather than inferred from a run.
+ * So are two more decisions about the same listing: which backup the scheduled
+ * verify opens, and what the storage check says of each backup.
+ *
+ * @version 1.1 - a standalone backup is held against its key file, and may be the one the scheduled verify opens
+ * @version 1.0
  */
 
 require_once(__DIR__ . '/../../../tests/lib/harness.php');
@@ -1015,18 +1020,110 @@ $idx_full = array('version' => 1, 'created' => '2026-08-25T12:00:00Z', 'epochs' 
 	array('name' => 'lonely.gif', 'epoch' => 'epoch-20260810_000000', 'object_bytes' => 50, 'object_sha256' => 'c', 'stored' => true),
 ));
 $shelf_f = array_values(array_filter($shelf, function ($o) { return strpos($o['key'], '/chain-2026') === false; }));   // the standalone and the store
-$r = FleetBackupRetention::check_shelf($shelf_f, $base, $creds, 'bucket', $by_key(array('demo-20260825_120000.objects.json.gz' => $idx_full)));
+// Its key file, as a run writes it: what the archive and the index are.
+$demo = 'demo-20260825_120000.tar.gz.enc';
+$key_file = array('version' => 2, 'artifact' => $demo, 'recipients' => array(array('kind' => 'recovery')),
+	'archive' => array('name' => $demo, 'bytes' => 7000, 'sha256' => str_repeat('a', 64)),
+	'index' => array('name' => 'demo-20260825_120000.objects.json.gz', 'bytes' => 250, 'sha256' => str_repeat('b', 64)), 'tag' => str_repeat('c', 64));
+$r = FleetBackupRetention::check_shelf($shelf_f, $base, $creds, 'bucket', $by_key(array($demo . '.keys.json' => $key_file, 'demo-20260825_120000.objects.json.gz' => $idx_full)));
 check($r['problem'] === '' && $r['unread'] === '', 'a standalone full whose index is whole has nothing to say', json_encode($r));
 $r = FleetBackupRetention::check_shelf(array_values(array_filter($shelf_f, function ($o) { return basename($o['key']) !== 'lonely.gif.enc'; })),
-	$base, $creds, 'bucket', $by_key(array('demo-20260825_120000.objects.json.gz' => $idx_full)));
+	$base, $creds, 'bucket', $by_key(array($demo . '.keys.json' => $key_file, 'demo-20260825_120000.objects.json.gz' => $idx_full)));
 check(strpos($r['problem'], 'the backup set begun 2026-08-25 12:00 UTC names 1 offloaded file its backup storage does not hold (lonely.gif)') !== false,
 	'an object a standalone full\'s index names and backup storage lacks is that backup\'s problem', json_encode($r));
 $r = FleetBackupRetention::check_shelf(array_values(array_filter($shelf_f, function ($o) { return strpos($o['key'], 'epoch-20260810_000000/envelope.json') === false; })),
-	$base, $creds, 'bucket', $by_key(array('demo-20260825_120000.objects.json.gz' => $idx_full)));
+	$base, $creds, 'bucket', $by_key(array($demo . '.keys.json' => $key_file, 'demo-20260825_120000.objects.json.gz' => $idx_full)));
 check(strpos($r['problem'], 'epoch-20260810_000000 but that epoch\'s envelope is not in backup storage') !== false, 'and so is its epoch\'s missing envelope', json_encode($r));
-$r = FleetBackupRetention::check_shelf($shelf_f, $base, $creds, 'bucket', $by_key(array('demo-20260825_120000.objects.json.gz' => new Exception('HTTP 503'))));
+$r = FleetBackupRetention::check_shelf($shelf_f, $base, $creds, 'bucket', $by_key(array($demo . '.keys.json' => $key_file, 'demo-20260825_120000.objects.json.gz' => new Exception('HTTP 503'))));
 check($r['problem'] === '' && strpos($r['unread'], 'offloaded-files index of the backup set begun 2026-08-25 12:00 UTC could not be read (HTTP 503)') !== false,
 	'a standalone index that could not be read is this pass\'s problem, never stamped', json_encode($r));
+
+section('A standalone backup is held against its key file');
+$words = 'the backup begun 2026-08-25 12:00 UTC';
+/** The check over the standalone's folder, its files changed as $change says (name => size, null takes it out). */
+$check_full = function (array $change, $key_answer) use ($shelf_f, $base, $creds, $by_key, $idx_full, $demo) {
+	$listing = array();
+	foreach ($shelf_f as $o) {
+		$name = basename($o['key']);
+		if (array_key_exists($name, $change)) {
+			if ($change[$name] === null) { continue; }
+			$o['size'] = $change[$name];
+		}
+		$listing[] = $o;
+	}
+	$asked = array();
+	$read = $by_key(array($demo . '.keys.json' => $key_answer, 'demo-20260825_120000.objects.json.gz' => $idx_full));
+	$r = FleetBackupRetention::check_shelf($listing, $base, $creds, 'bucket', function ($key) use ($read, &$asked) { $asked[] = basename($key); return $read($key); });
+	return $r + array('asked' => $asked);
+};
+$r = $check_full(array(), $key_file);
+check($r['problem'] === '' && $r['unread'] === '' && $r['asked'] === array($demo . '.keys.json', 'demo-20260825_120000.objects.json.gz'),
+	'whole: nothing to say, after one small read of each', json_encode($r));
+$r = $check_full(array($demo . '.keys.json' => null), $key_file);
+check($r['problem'] === $words . ' has no key file in backup storage, so nobody can open it' && $r['unread'] === '',
+	'an archive with no key file is named', json_encode($r));
+$r = $check_full(array($demo => 6999), $key_file);
+check($r['problem'] === $words . ' is 6999 bytes in backup storage where its key file records 7000', 'a short archive is named, with both sizes', json_encode($r));
+$r = $check_full(array('demo-20260825_120000.objects.json.gz' => null), $key_file);
+check($r['problem'] === $words . ' has an offloaded-files index by its key file but it is not in backup storage', 'a missing index is named', json_encode($r));
+$r = $check_full(array('demo-20260825_120000.objects.json.gz' => 249), $key_file);
+check($r['problem'] === $words . ' holds its offloaded-files index at 249 bytes in backup storage where its key file records 250'
+	&& !in_array('demo-20260825_120000.objects.json.gz', $r['asked'], true), 'a short index is named once, and not read as if it were whole', json_encode($r));
+$untagged = array_diff_key($key_file, array('archive' => 1, 'index' => 1, 'tag' => 1));
+$r = $check_full(array($demo => 6999), $untagged);
+check($r['problem'] === '' && $r['unread'] === '', 'a key file from before tamper tags records no sizes, so only that it is there is checked', json_encode($r));
+$r = $check_full(array($demo => null), $key_file);
+check($r['problem'] === '' && !in_array($demo . '.keys.json', $r['asked'], true), 'a key file whose archive is gone is no backup, and is not read', json_encode($r));
+$r = $check_full(array(), new Exception('HTTP 503'));
+check($r['problem'] === '' && $r['unread'] === 'the key file of ' . $words . ' could not be read (HTTP 503)',
+	'a key file storage did not hand over is this pass\'s problem, never stamped', json_encode($r));
+$r = $check_full(array(), new BackupEnvelopeException('not readable JSON'));
+check($r['problem'] === $words . ' has a key file that does not read, so nobody can open it' && $r['unread'] === '',
+	'one that came and is no key file is the backup\'s', json_encode($r));
+$plain = array(array('key' => $base . 'demo-20260825_120000.sql.gz', 'size' => 5));
+$r = FleetBackupRetention::check_shelf($plain, $base, $creds, 'bucket', $by_key(array()));
+check($r['problem'] === '' && $r['unread'] === '', 'an archive that is not encrypted owes no key file', json_encode($r));
+
+section('The scheduled verify opens the newest complete backup of either kind');
+require_once(PathHelper::getIncludePath('plugins/server_manager/tasks/FleetBackupRun.php'));
+/** A node's folder as BackupChainListHelper lists it: $files is path => size under it. */
+$listed = function (array $files, array $chains = array()) {
+	$listing = array();
+	foreach ($files as $path => $size) { $listing[] = array('key' => 'jb/demo/' . $path, 'size' => $size, 'last_modified' => '2026-10-09T03:00:00Z'); }
+	return array('chains' => $chains, 'archives' => BackupChainListHelper::archives_in($listing, 'jb/demo/', array('space_id' => 7, 'space_state' => 'active', 'target_name' => 'T')));
+};
+$chain = function (string $id, string $newest_run, string $profile = 'manager', int $space = 7) {
+	return array('chain_id' => $id, 'profile' => $profile, 'space_id' => $space, 'runs' => array(array('seq' => 0, 'time' => ''), array('seq' => 1, 'time' => $newest_run)));
+};
+/** An archive with its key file. */
+$whole = function (string ...$paths) {
+	$out = array();
+	foreach ($paths as $p) { $out[$p] = 100; $out[$p . '.keys.json'] = 10; }
+	return $out;
+};
+$old_chain = $chain('chain-20260301_030000', '2026-03-05T03:00:00Z');
+$moved = $whole('manager/demo-20261007_030000.tar.gz.enc', 'manager/demo-20261008_030000.tar.gz.enc');
+check(FleetBackupRun::newest_to_verify($listed($moved, array($old_chain))) === array('filename' => 'demo-20261008_030000.tar.gz.enc', 'space_id' => 7),
+	'a node that moved from chains to full backups: the newest archive, not its last chain',
+	json_encode(FleetBackupRun::newest_to_verify($listed($moved, array($old_chain)))));
+check(FleetBackupRun::newest_to_verify($listed($moved, array($chain('chain-20261001_030000', '2026-10-09T03:00:00Z'))))
+	=== array('chain_id' => 'chain-20261001_030000', 'space_id' => 7), 'a chain is as new as its newest run, not its first');
+check(FleetBackupRun::newest_to_verify($listed(array(), array($chain('chain-20261001_030000', '2026-10-02T03:00:00Z'), $old_chain)))
+	=== array('chain_id' => 'chain-20261001_030000', 'space_id' => 7), 'chains alone: the newest one, as ever');
+$site_newer = $whole('site/demo-20261009_030000.tar.gz.enc');
+check(FleetBackupRun::newest_to_verify($listed($moved + $site_newer, array($chain('chain-20261009_020000', '2026-10-09T02:00:00Z', 'site'))))['filename'] === 'demo-20261008_030000.tar.gz.enc',
+	'never one of the site\'s own, of either kind, however new');
+check(FleetBackupRun::newest_to_verify($listed($site_newer)) === null, 'and nothing at all when only the site\'s own are there');
+check(FleetBackupRun::newest_to_verify($listed($moved + array('manager/demo-20261009_030000.tar.gz.enc' => 100)))['filename'] === 'demo-20261008_030000.tar.gz.enc',
+	'an archive without its key file is passed over');
+check(FleetBackupRun::newest_to_verify($listed($moved + array('manager/demo-20261009_030000.tar.gz.enc.keys.json' => 10)))['filename'] === 'demo-20261008_030000.tar.gz.enc',
+	'and so is a key file without its archive');
+check(FleetBackupRun::newest_to_verify($listed($moved + array('manager/demo-20261009_030000.tar.gz' => 100)))['filename'] === 'demo-20261008_030000.tar.gz.enc',
+	'and one that is not encrypted, which a verify does not take');
+check(FleetBackupRun::newest_to_verify($listed($moved + $whole('manager/old/demo-20261009_030000.tar.gz.enc')))['filename'] === 'demo-20261008_030000.tar.gz.enc',
+	'and one that is not directly in the folder');
+check(FleetBackupRun::newest_to_verify($listed($whole('manager/demo-20261009_030000.sql.gz.enc') + $moved))['filename'] === 'demo-20261009_030000.sql.gz.enc',
+	'a database-only backup counts: a verify opens what the site takes now');
 
 section('An object is deleted only when no retained index names it and it landed before the newest run');
 $idx_old = array('version' => 1, 'created' => '2026-08-20T03:30:00Z', 'epochs' => array('epoch-20260801_000000', 'epoch-20260810_000000'), 'objects' => array(

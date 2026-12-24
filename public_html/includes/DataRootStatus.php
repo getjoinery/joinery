@@ -27,6 +27,7 @@
  * records that provider's layer on the server (provider_layer in the status
  * file), and encrypt_offer says to copy the site onto a new server instead.
  *
+ * @version 1.4 - the verified backup an encryption needs is a whole-site one: a database-only backup holds no files
  * @version 1.3 - sealed_to() takes the key's whole fingerprint; useStatusFileForTest()
  * @version 1.2 - encrypt_offer refuses while the provider's own disk encryption is on (provider_layer, B114)
  * @version 1.1 - tpm2_chip() and tpm2_off(): whether the server has a TPM2 chip, and whether it is kept from
@@ -155,7 +156,7 @@ class DataRootStatus {
 				$reasons[] = 'Set up this site\'s recovery key and prove you hold it first: the break-glass copy is sealed to it.';
 			}
 			if (!self::verified_backup_recent()) {
-				$reasons[] = 'Verify a backup first: one verified within the last day.';
+				$reasons[] = 'Verify a whole-site backup first: one that passed within the last day. A database-only one does not count.';
 			}
 			// One layer is the rule (specs/site_copy_final_test.md E2, B114): its
 			// management node records the provider's own encryption here, and
@@ -169,10 +170,10 @@ class DataRootStatus {
 		return array('offered' => $offered, 'ready' => $offered && !$reasons, 'reasons' => $reasons);
 	}
 
-	/** A backup of this site's own verified as passing within the last day. */
+	/** A whole-site backup of this site's own verified as passing within the last day, and none failed since. */
 	public static function verified_backup_recent(): bool {
-		$row = BackupVerifyLauncher::last_verified();
-		if (!$row || (string)$row->get('bkh_verify_outcome') !== 'pass') {
+		$row = BackupVerifyLauncher::last_passed_whole_site();
+		if (!$row) {
 			return false;
 		}
 		$at = strtotime((string)$row->get('bkh_verify_time') . ' UTC');

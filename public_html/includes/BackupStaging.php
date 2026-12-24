@@ -1,13 +1,13 @@
 <?php
 /**
- * BackupStaging — bringing one of this machine's own chains back from backup storage.
+ * BackupStaging — bringing one of this machine's own backups back from backup storage.
  *
  * Two scripts need the same thing and must not be allowed to drift: Prepare
  * (utils/stage_chain.php) stages a chain so a restore can be approved against
- * it, and Verify (utils/verify_backup.php) stages a chain so it can be opened
- * and read without touching the site. Everything that decides whether a byte
- * is allowed onto this machine lives here, once, so a verify can never fetch
- * something a Prepare would refuse:
+ * it, and Verify (utils/verify_backup.php) stages a chain or a standalone
+ * backup so it can be opened and read without touching the site. Everything
+ * that decides whether a byte is allowed onto this machine lives here, once,
+ * so a verify can never fetch something a Prepare would refuse:
  *
  *   - the request shape (a chain id that is safe as a directory name, https
  *     links only, bare artifact names only, no key and no credential);
@@ -19,12 +19,22 @@
  *   - the chain data key recovered from this machine's own site key and written
  *     restricted before content.
  *
+ * A standalone backup is one archive that needs no other, named by its file
+ * name. It has no manifest: its files are the archive, the key file beside it
+ * and its offloaded-files index when it has one, all three named from the
+ * archive's name, and its upload ledger entries carry no chain folder. A
+ * script gets that form only by asking for it (parse_request's $standalone,
+ * and functions of its own), so a chain's code never meets a request with no
+ * chain in it.
+ *
  * Every function here is pure over an explicit working directory; nothing
  * chooses where to work, and nothing prints. A failure is a
  * BackupStagingException whose code is the exit status the calling script
  * should use — 2 for a malformed request, 1 for a transfer, envelope or
  * integrity failure — and whose message is exactly what the script used to say.
  *
+ * @version 1.12 - a standalone backup, by its archive's name: parse_request()'s third argument, open_standalone_key()
+ *                 and fetch_standalone(); a chain is staged as before
  * @version 1.11 - an exception for want of disk carries the two numbers (BackupStagingException::$short)
  * @version 1.10 - write_chain_key() checks a tagged chain's tamper tags before it writes the key
  * @version 1.9 - prepare_workspace() names the owner of a workspace this run cannot write
@@ -121,16 +131,23 @@ class BackupStaging {
 	 * map a caller is allowed to send is the one place it could smuggle a path,
 	 * a key or a credential.
 	 *
-	 * @return array ['chain_id','profile','manifest_url','artifact_urls','seq', ...extras]
+	 * $standalone says this caller can also stage a standalone backup. Such a
+	 * request carries filename (the archive's bare name) in place of chain_id,
+	 * and neither manifest_url nor seq; a request that carries both names, or
+	 * neither, is refused. A caller that does not say so refuses filename like
+	 * any other key it does not know.
+	 *
+	 * @return array ['chain_id','profile','manifest_url','artifact_urls','seq', ...extras], or for a
+	 *               standalone backup ['filename','profile','artifact_urls', ...extras]
 	 * @throws BackupStagingException code MALFORMED
 	 */
-	public static function parse_request($config, array $extra = array()) {
+	public static function parse_request($config, array $extra = array(), $standalone = false) {
 		if (!is_array($config)) {
 			throw new BackupStagingException('this run needs its configuration as JSON on stdin', BackupStagingException::MALFORMED);
 		}
 
 		$required = array('chain_id', 'profile', 'manifest_url', 'artifact_urls');
-		$accepted = array_merge($required, array('seq'), $extra);
+		$accepted = array_merge($required, array('seq'), $standalone ? array('filename') : array(), $extra);
 		$unknown = array_diff(array_keys($config), $accepted);
 		if ($unknown) {
 			sort($unknown);
@@ -138,13 +155,14 @@ class BackupStaging {
 				'configuration carries unrecognised key(s): ' . implode(', ', $unknown), BackupStagingException::MALFORMED);
 		}
 
+		$filename = $standalone ? self::requested_archive($config) : '';
 		$chain_id = trim((string)($config['chain_id'] ?? ''));
 		// It becomes a DIRECTORY NAME, so no separator and no dot is what keeps
 		// the workspace inside the backup base.
-		if (!preg_match(self::CHAIN_ID_PATTERN, $chain_id)) {
+		if ($filename === '' && !preg_match(self::CHAIN_ID_PATTERN, $chain_id)) {
 			throw new BackupStagingException('that is not a chain id', BackupStagingException::MALFORMED);
 		}
-		if (!BackupFetch::is_signed_url((string)($config['manifest_url'] ?? ''))) {
+		if ($filename === '' && !BackupFetch::is_signed_url((string)($config['manifest_url'] ?? ''))) {
 			throw new BackupStagingException("'manifest_url' must be an https URL", BackupStagingException::MALFORMED);
 		}
 		if (!is_array($config['artifact_urls'] ?? null) || !$config['artifact_urls']) {
@@ -181,7 +199,11 @@ class BackupStaging {
 			$artifact_urls[$name] = (string)$url;
 		}
 
-		$out = array(
+		$out = ($filename !== '') ? array(
+			'filename'      => $filename,
+			'profile'       => $profile,
+			'artifact_urls' => $artifact_urls,
+		) : array(
 			'chain_id'      => $chain_id,
 			'profile'       => $profile,
 			'manifest_url'  => trim((string)$config['manifest_url']),
@@ -194,6 +216,45 @@ class BackupStaging {
 			}
 		}
 		return $out;
+	}
+
+	/**
+	 * The archive a request names, or '' for a request that names a chain.
+	 * Which one it is goes by the key that is there, never by an empty value:
+	 * an empty filename is a bad archive name, not a chain.
+	 *
+	 * @throws BackupStagingException code MALFORMED
+	 */
+	private static function requested_archive(array $config) {
+		$archive = array_key_exists('filename', $config);
+		$chain   = array_key_exists('chain_id', $config);
+		if ($archive && $chain) {
+			throw new BackupStagingException('the request names both a chain (chain_id) and an archive (filename); '
+				. 'it is about one backup', BackupStagingException::MALFORMED);
+		}
+		if (!$archive && !$chain) {
+			throw new BackupStagingException('the request names no backup: it needs chain_id for a chain, '
+				. 'or filename for a standalone backup', BackupStagingException::MALFORMED);
+		}
+		if (!$archive) {
+			return '';
+		}
+		// The name lands as a file in the working directory, so it is held to
+		// the shape a link may be keyed by; and only an encrypted archive has
+		// the key file a verify opens it with.
+		$name = $config['filename'];
+		if (!is_string($name) || strlen($name) > 255 || !preg_match(self::LINK_NAME_PATTERN, $name)
+				|| !BackupNaming::is_encrypted($name)) {
+			throw new BackupStagingException("'filename' must be the name of an encrypted backup archive "
+				. '(it ends in .tar.gz.enc or .sql.gz.enc, and is not a path)', BackupStagingException::MALFORMED);
+		}
+		foreach (array('manifest_url', 'seq') as $key) {
+			if (array_key_exists($key, $config)) {
+				throw new BackupStagingException("'" . $key . "' belongs to a chain, and this request names the archive "
+					. $name, BackupStagingException::MALFORMED);
+			}
+		}
+		return $name;
 	}
 
 	/**
@@ -388,15 +449,24 @@ class BackupStaging {
 			throw new BackupStagingException('the chain manifest does not pass its tamper tags. ' . $e->getMessage());
 		}
 
+		$wrote = self::write_key($key_path, $data_key);
+		sodium_memzero($data_key);
+		if (!$wrote) {
+			throw new BackupStagingException('could not write the recovered chain key');
+		}
+		return $key_path;
+	}
+
+	/** A recovered key to a file nothing else on this machine can read, restricted before content. */
+	private static function write_key($key_path, $data_key): bool {
 		$old_umask = umask(0077);
 		$wrote = @file_put_contents($key_path, $data_key);
 		umask($old_umask);
-		sodium_memzero($data_key);
 		if ($wrote === false) {
-			throw new BackupStagingException('could not write the recovered chain key');
+			return false;
 		}
 		@chmod($key_path, 0600);
-		return $key_path;
+		return true;
 	}
 
 	/** stage_key(): the chain key was recovered from this machine's own key. */
@@ -465,22 +535,33 @@ class BackupStaging {
 	 */
 	public static function fetch_artifacts($profile, $work, $chain_id, array $wanted, array $artifact_urls,
 	                                       $seq = null, ?callable $progress = null) {
+		return self::fetch_set($profile, $work, (string)$chain_id . '/', $wanted, $artifact_urls,
+			'this chain\'s manifest says run ' . (int)$seq . ' needs it', $progress);
+	}
+
+	/**
+	 * One set of files into $work, each checked against the upload ledger under
+	 * $ledger_prefix and its name. $needed_by ends the sentence for a file with
+	 * no link: what says it is needed.
+	 */
+	private static function fetch_set($profile, $work, $ledger_prefix, array $wanted, array $artifact_urls,
+	                                  $needed_by, ?callable $progress) {
 		$work = rtrim($work, '/');
 		$fetched = 0;
 		$bytes   = 0;
 		foreach ($wanted as $name) {
 			if (!isset($artifact_urls[$name])) {
-				// The links are signed from a listing of the chain's prefix in
-				// backup storage (the management node's builder and the site's
-				// own launcher both), so a name the manifest needs with no link
-				// is a name backup storage did not hold when the request was
-				// signed — the same outcome as a link that answers 404.
+				// The links are signed from a listing of backup storage (the
+				// management node's builder and the site's own launcher both), so
+				// a name that is needed with no link is a name backup storage did
+				// not hold when the request was signed — the same outcome as a
+				// link that answers 404.
 				throw new BackupStagingException('gone: ' . $name . ' is no longer in backup storage (no download link '
-					. 'was signed for it), and this chain\'s manifest says run ' . (int)$seq . ' needs it');
+					. 'was signed for it), and ' . $needed_by);
 			}
 			$local = $work . '/' . $name;
 			if (is_file($local)) {
-				$check = BackupLedger::verify($profile, $chain_id . '/' . $name, $local);
+				$check = BackupLedger::verify($profile, $ledger_prefix . $name, $local);
 				if ($check['ok']) {
 					if ($progress) { $progress('already staged', $name); }
 					$fetched++;
@@ -491,7 +572,7 @@ class BackupStaging {
 			}
 
 			if ($progress) { $progress('fetching', $name); }
-			$got = BackupFetch::fetch_artifact($profile, $work, $chain_id . '/' . $name, $name, $artifact_urls[$name]);
+			$got = BackupFetch::fetch_artifact($profile, $work, $ledger_prefix . $name, $name, $artifact_urls[$name]);
 			if (!$got['ok']) {
 				$short = $got['short'] ?? null;
 				if ($short !== null) {
@@ -506,6 +587,53 @@ class BackupStaging {
 			$bytes += (int)$got['bytes'];
 		}
 		return array('fetched' => $fetched, 'bytes' => $bytes);
+	}
+
+	// --------------------------------------------------- a standalone backup
+
+	/**
+	 * Files of one standalone backup into $work, ledger-checked like a chain's.
+	 *
+	 * The ledger files a standalone backup's uploads under their bare names. A
+	 * chain's files never come this way: they are in the ledger under the
+	 * chain's folder, so a bare name cannot stand for one.
+	 *
+	 * @param string $archive the archive's name
+	 * @param array  $wanted  which of its files, by name (the caller derives them from $archive)
+	 * @return array ['fetched' => int, 'bytes' => int]
+	 * @throws BackupStagingException
+	 */
+	public static function fetch_standalone($profile, $work, $archive, array $wanted, array $artifact_urls, ?callable $progress = null) {
+		return self::fetch_set($profile, $work, '', $wanted, $artifact_urls, 'the backup ' . $archive . ' needs it', $progress);
+	}
+
+	/**
+	 * A standalone backup's key file into $work, and the data key it holds,
+	 * recovered with this machine's own site key and written beside it.
+	 *
+	 * First and on its own: it is one small file, and a backup whose key does
+	 * not open here is not worth its archive's download.
+	 *
+	 * @return array ['envelope' => array, 'key_file' => string]
+	 * @throws BackupStagingException
+	 */
+	public static function open_standalone_key($profile, $work, $archive, array $artifact_urls, ?callable $progress = null) {
+		$name = BackupEnvelope::sidecar_name($archive);
+		self::fetch_standalone($profile, $work, $archive, array($name), $artifact_urls, $progress);
+		try {
+			$envelope = BackupEnvelope::read_sidecar(rtrim($work, '/') . '/' . $name);
+			$data_key = BackupEnvelope::open_as_site($envelope);
+		} catch (Exception $e) {
+			throw new BackupStagingException('the key file of ' . $archive . ' did not open with this machine\'s own backup key: '
+				. $e->getMessage());
+		}
+		$key_path = rtrim($work, '/') . '/' . self::KEY_NAME;
+		$wrote = self::write_key($key_path, $data_key);
+		sodium_memzero($data_key);
+		if (!$wrote) {
+			throw new BackupStagingException('could not write the recovered key of ' . $archive);
+		}
+		return array('envelope' => $envelope, 'key_file' => $key_path);
 	}
 
 	// -------------------------------------------------------------- objects

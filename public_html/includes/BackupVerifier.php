@@ -3,11 +3,17 @@
  * BackupVerifier — proving a staged backup can be recovered without restoring it.
  *
  * A backup that has never been opened is a hope. This is the engine behind the
- * word "verified" on every page that shows a backup: given a chain already on
- * disk (its manifest, its artifacts and the recovered chain key), it opens the
- * backup and reads it to the end, and — when a person asks for it — replays it
- * into a scratch directory and a throwaway database, counts what came back,
- * and deletes both. Nothing on the live site is touched at any level.
+ * word "verified" on every page that shows a backup: given a backup already on
+ * disk with its recovered key, it opens the backup and reads it to the end,
+ * and — when a person asks for it — replays it into a scratch directory and a
+ * throwaway database, counts what came back, and deletes both. Nothing on the
+ * live site is touched at any level.
+ *
+ * A backup is a chain (its manifest and its artifacts; read_all, rehearse) or a
+ * standalone archive that needs no other (the archive, its key file and, when
+ * it has one, its offloaded-files index; read_standalone, rehearse_standalone).
+ * Retention keeps a verified backup and may let older ones go, so a pass is
+ * given only for a backup that would bring the site back.
  *
  * Two levels live here:
  *
@@ -22,6 +28,11 @@
  *   scratch tree under the working directory and restore_database.sh into a
  *   database this engine creates and drops. Proves the set is recoverable.
  *
+ * A standalone whole-site archive holds its dump inside it, encrypted a second
+ * time with the same key. Level 2 lists the archive to its end, requires the
+ * site's files and exactly one dump in it, and reads that dump to its end too;
+ * level 3 unpacks the archive into scratch and loads the dump it held.
+ *
  * Level 1, "checked in backup storage", is the management node's and lives in the
  * fleet backup pass; it needs no artifact on disk.
  *
@@ -32,6 +43,10 @@
  * the shape format_contract() prints; nothing here prints, and nothing here
  * accepts a key other than the file it is pointed at.
  *
+ * @version 1.10 - a standalone backup at both levels (read_standalone, rehearse_standalone), its disk check, and its
+ *                history row by its archive's name; the words leave out the files of a database-only backup; no room
+ *                for a dump's first bytes is said as that, not as a file that is no PostgreSQL dump
+ *                a dump that stops before pg_dump's last line fails, in a chain and in a standalone backup
  * @version 1.9 - text is cut between characters, never inside one: the database refuses half a character, and the save recording a failure failed itself.
  * @version 1.8 - a failed rehearsal's reason carries what the tools said and nothing a row or a file was called:
  *   the reason is stored on the management node
@@ -92,6 +107,9 @@ class BackupVerifier {
 	/** How much of the decompressed dump is inspected for its header. */
 	const DUMP_HEAD_BYTES = 65536;
 
+	/** How much of a dump's end is kept, to look for the line pg_dump writes last. */
+	const DUMP_TAIL_BYTES = 4096;
+
 	/** Prefix of a verify's working directory under a profile's backup directory. */
 	const WORK_PREFIX = 'verify-';
 
@@ -119,6 +137,22 @@ class BackupVerifier {
 
 	/** Name of the one plaintext a sample check holds at a time, under the working directory. */
 	const SAMPLE_PLAIN = 'sample.plain';
+
+	/**
+	 * Name the dump out of a whole-site archive has while it is loaded. Its own
+	 * name came out of the archive and may hold anything; this one is ours, and
+	 * its ending is what restore_database.sh tells an encrypted dump by.
+	 */
+	const INNER_DUMP = 'inner-dump.sql.gz.enc';
+
+	/** Free disk a loaded database is taken to need: this many times its compressed dump. */
+	const DATABASE_FACTOR = 3;
+
+	/** Free disk an unpacked tree is taken to need: this many times its compressed archive. */
+	const TREE_FACTOR = 2;
+
+	/** Tests only: fn(string $dir): int, the free space a check made during a rehearsal sees. */
+	public static $free_for_tests = null;
 
 	// ---------------------------------------------------------------- words
 
@@ -215,12 +249,12 @@ class BackupVerifier {
 		// extracted artifacts plus the combined copy (the full's raw size).
 		$database = 0;
 		if (!empty($plan['database']) && $plan['database']['kind'] === 'db') {
-			$database = (int)($plan['database']['artifacts'][0]['bytes'] ?? 0) * 3;
+			$database = (int)($plan['database']['artifacts'][0]['bytes'] ?? 0) * self::DATABASE_FACTOR;
 		} elseif (!empty($plan['database'])) {
 			foreach ($plan['database']['artifacts'] as $a) { $database += (int)($a['raw_bytes'] ?? $a['bytes'] ?? 0); }
 			$database += (int)($plan['database']['artifacts'][0]['raw_bytes'] ?? $plan['database']['artifacts'][0]['bytes'] ?? 0);
 		}
-		return $needed + ($full_tree * 2) + $database;
+		return $needed + ($full_tree * self::TREE_FACTOR) + $database;
 	}
 
 	/**
@@ -232,8 +266,37 @@ class BackupVerifier {
 	 */
 	public static function disk_check(array $manifest, $seq, $level, $dir, $free = null, $extra_bytes = 0, $staged = false) {
 		$needed = self::disk_needed($manifest, $seq, $level, $extra_bytes, $staged);
+		return self::skip_for_disk(self::blank($manifest, $seq, $level), $needed, $dir, $free);
+	}
+
+	/**
+	 * disk_needed() for a standalone backup, from the sizes the upload ledger
+	 * records: the archive and its index, and for a rehearsal what the archive
+	 * unpacks to (twice a whole-site archive, three times a dump) and the sample
+	 * of offloaded files (sample_bytes). The dump inside a whole-site archive has
+	 * no size anybody knows before it is unpacked, so rehearse_standalone()
+	 * checks for it then.
+	 */
+	public static function standalone_disk_needed($archive, $archive_bytes, $index_bytes, $level, $sample_bytes = 0) {
+		$archive_bytes = max(0, (int)$archive_bytes);
+		$needed = $archive_bytes + max(0, (int)$index_bytes);
+		if ((int)$level < self::LEVEL_REHEARSE) {
+			return $needed;
+		}
+		$factor = (BackupNaming::restore_type($archive) === 'project') ? self::TREE_FACTOR : self::DATABASE_FACTOR;
+		return $needed + ($archive_bytes * $factor) + max(0, (int)$sample_bytes);
+	}
+
+	/** disk_check() for a standalone backup: the finished skip, or null when it fits. */
+	public static function standalone_disk_check($archive, $archive_bytes, $index_bytes, $level, $dir, $free = null, $sample_bytes = 0) {
+		$needed = self::standalone_disk_needed($archive, $archive_bytes, $index_bytes, $level, $sample_bytes);
+		return self::skip_for_disk(self::blank_standalone($archive, $level), $needed, $dir, $free);
+	}
+
+	/** $result as a skip that says both numbers, or null when $dir has $needed bytes free. */
+	private static function skip_for_disk(array $result, $needed, $dir, $free = null) {
 		if ($free === null) {
-			$free = @disk_free_space($dir);
+			$free = (self::$free_for_tests !== null) ? call_user_func(self::$free_for_tests, (string)$dir) : @disk_free_space($dir);
 		}
 		if ($free === false || $free === null) {
 			return null;   // unknowable here; BackupFetch checks again per artifact
@@ -241,7 +304,6 @@ class BackupVerifier {
 		if ((float)$free >= (float)$needed) {
 			return null;
 		}
-		$result = self::blank($manifest, $seq, $level);
 		$result['result']      = self::RESULT_SKIPPED;
 		$result['reason']      = 'disk';
 		$result['needs_bytes'] = (int)$needed;
@@ -399,11 +461,12 @@ class BackupVerifier {
 		}
 		$seq  = (int)$result['seq'];
 		$plan = BackupChain::restore_plan($manifest, $seq);
+		$index_path = empty($plan['objects']['name']) ? '' : $work . '/' . $plan['objects']['name'];
 
 		// A sampled object whose bytes are not the ones the index records
 		// fails now, before the tree is replayed and the dump loaded: the
 		// answer needs neither, and both take the time.
-		$sample_bytes = self::check_sample_bytes($work, $plan, $objects);
+		$sample_bytes = self::check_sample_bytes($index_path, $objects);
 		if ($sample_bytes !== '') {
 			return self::failed($result, $sample_bytes, $started);
 		}
@@ -449,7 +512,7 @@ class BackupVerifier {
 		if (empty($dump['name'])) {
 			// A files-only run has no dump to load; the rehearsal is the tree,
 			// and the sample is opened with nothing to compare it to.
-			$sample = self::open_sample($work, $plan, $objects, null);
+			$sample = self::open_sample($work, $index_path, $objects, null);
 			if (!$sample['ok']) {
 				return self::failed($result, $sample['error'], $started);
 			}
@@ -461,7 +524,20 @@ class BackupVerifier {
 			return $result;
 		}
 
-		$db_name = self::throwaway_db_name((string)($manifest['slug'] ?? 'site'));
+		return self::rehearse_database($result, $work, $work . '/' . $dump['name'], $key_file, $db,
+			self::throwaway_db_name((string)($manifest['slug'] ?? 'site')), $index_path, $objects, $started);
+	}
+
+	/**
+	 * The database half of a rehearsal, the same for a chain's dump and a
+	 * standalone backup's: load $dump_path into a throwaway database, count what
+	 * came back, open the staged sample against its rows, and drop it.
+	 *
+	 * @return array $result, finished
+	 */
+	private static function rehearse_database(array $result, $work, $dump_path, $key_file, array $db, $db_name,
+	                                          $index_path, ?array $objects, $started) {
+		$tools = rtrim(PathHelper::getSiteRoot(), '/') . '/maintenance_scripts/sysadmin_tools';
 		$result['db_name'] = $db_name;
 		try {
 			$admin = self::connect($db, (string)($db['connect_db'] ?? 'postgres'));
@@ -478,7 +554,7 @@ class BackupVerifier {
 		try {
 			$cmd = 'bash ' . escapeshellarg($tools . '/restore_database.sh')
 				. ' ' . escapeshellarg($db_name)
-				. ' ' . escapeshellarg($work . '/' . $dump['name'])
+				. ' ' . escapeshellarg($dump_path)
 				. ' --non-interactive'
 				. ' --key-file ' . escapeshellarg($key_file)
 				. ' --db-user ' . escapeshellarg((string)($db['user'] ?? 'postgres'));
@@ -499,7 +575,7 @@ class BackupVerifier {
 			// The sample, against the rows the dump brought back: the one
 			// check that ties an object in backup storage to the file the site
 			// would serve.
-			$sample = self::open_sample($work, $plan, $objects, self::connect($db, $db_name));
+			$sample = self::open_sample($work, $index_path, $objects, self::connect($db, $db_name));
 			if (!$sample['ok']) {
 				return self::failed($result, $sample['error'], $started);
 			}
@@ -513,6 +589,197 @@ class BackupVerifier {
 		$result['result']   = self::RESULT_PASS;
 		$result['duration'] = self::elapsed($started);
 		return $result;
+	}
+
+	// ------------------------------------------------- a standalone backup
+
+	/**
+	 * Bring one standalone backup from backup storage into $work, ready for
+	 * read_standalone() or rehearse_standalone(): its key file, opened with this
+	 * machine's own key; its offloaded-files index; and only then, when the disk
+	 * holds what the level needs, the archive itself; last the offloaded files
+	 * the request links.
+	 *
+	 * The index is fetched when anything says there is one: a link, the key
+	 * file, or this machine's own upload ledger. One that is needed and was not
+	 * linked is a failure that says so.
+	 *
+	 * @param callable|null $progress fn('fetching'|'already staged', $name) before each file
+	 * @return array ['skip' => array|null, 'key_file' => string, 'objects' => array|null]; a skip is a
+	 *               finished result (too little disk), and then nothing more was fetched
+	 * @throws BackupStagingException|BackupObjectsException
+	 */
+	public static function stage_standalone($profile, $work, $archive, $level, array $artifact_urls, array $envelope_urls,
+	                                        array $object_urls, ?callable $progress = null) {
+		$work = rtrim($work, '/');
+		$key = BackupStaging::open_standalone_key($profile, $work, $archive, $artifact_urls, $progress);
+
+		$index_name = BackupNaming::index_for_archive($archive);
+		$recorded   = BackupLedger::lookup($profile, $index_name);
+		$index = null;
+		if (isset($artifact_urls[$index_name]) || !empty($key['envelope']['index']) || $recorded !== null) {
+			BackupStaging::fetch_standalone($profile, $work, $archive, array($index_name), $artifact_urls, $progress);
+			$index = BackupObjects::read_index_file($work . '/' . $index_name);
+		} elseif ($object_urls) {
+			throw new BackupStagingException('the request links offloaded files, but ' . $archive . ' carries no index of them',
+				BackupStagingException::MALFORMED);
+		}
+
+		$archived = BackupLedger::lookup($profile, $archive);
+		$skip = self::standalone_disk_check($archive, (int)($archived['bytes'] ?? 0), (int)($recorded['bytes'] ?? 0), $level, $work, null,
+			$index === null ? 0 : self::sample_bytes($index, array_keys($object_urls)));
+		if ($skip !== null) {
+			return array('skip' => $skip, 'key_file' => $key['key_file'], 'objects' => null);
+		}
+
+		BackupStaging::fetch_standalone($profile, $work, $archive, array($archive), $artifact_urls, $progress);
+		$objects = ($index === null) ? null
+			: BackupStaging::fetch_objects($work, $index, $envelope_urls, $object_urls, $progress);
+		return array('skip' => null, 'key_file' => $key['key_file'], 'objects' => $objects);
+	}
+
+	/**
+	 * Level 2 for a standalone backup in $work: the archive, its key file and
+	 * its index when it has one.
+	 *
+	 * The archive and the index are checked against the key file's tamper tag
+	 * before a byte is decrypted. A key from before tags owes none, and the
+	 * upload ledger's hash, checked when the file was fetched, stands for it.
+	 * An index the key file names and nobody brought is a failure: without it
+	 * the backup's offloaded files cannot be found again.
+	 *
+	 * A database-only archive is read as a chain's dump is. A whole-site one is
+	 * listed to its end and must hold the site's files and exactly one dump,
+	 * which is then read to its own end: retention lets older backups go once
+	 * this one is verified, so an archive with no database in it must not pass.
+	 *
+	 * @param array|null $objects as for read_all()
+	 */
+	public static function read_standalone($work, $archive, $key_file, ?array $objects = null) {
+		$started = microtime(true);
+		$work    = rtrim($work, '/');
+		$archive = (string)$archive;
+		$result  = self::blank_standalone($archive, self::LEVEL_READ);
+
+		if (!BackupNaming::is_encrypted($archive) || strpos($archive, '/') !== false) {
+			return self::failed($result, 'that is not the name of an encrypted backup archive', $started);
+		}
+		$path = $work . '/' . $archive;
+		if (!is_file($path)) {
+			return self::failed($result, 'the archive ' . $archive . ' is not here to read', $started);
+		}
+		if (!is_file($key_file) || !is_readable($key_file)) {
+			return self::failed($result, 'the key at ' . basename((string)$key_file) . ' is not readable', $started);
+		}
+
+		$index_name = BackupNaming::index_for_archive($archive);
+		$index_path = $work . '/' . $index_name;
+		$has_index  = is_file($index_path);
+		try {
+			$envelope = BackupEnvelope::read_sidecar(BackupEnvelope::sidecar_name($path));
+			BackupEnvelope::verify_archive_tag($envelope, (string)@file_get_contents($key_file), $path, $has_index ? $index_path : null);
+		} catch (\Throwable $e) {
+			return self::failed($result, $archive . ': ' . $e->getMessage(), $started);
+		}
+		if (!$has_index && !empty($envelope['index'])) {
+			return self::failed($result, 'gone: ' . $index_name . ', the offloaded-files index this backup\'s key file names, '
+				. 'was not brought back', $started);
+		}
+
+		$read = (BackupNaming::restore_type($archive) === 'project')
+			? self::read_site_archive($path, $key_file) : self::read_dump($path, $key_file);
+		if (!$read['ok']) {
+			return self::failed($result, $archive . ': ' . $read['error'], $started);
+		}
+		$result['artifacts'] = 1;
+		$result['bytes']     = (int)@filesize($path);
+		$result['files']     = (int)($read['files'] ?? 0);
+
+		if ($has_index) {
+			$index = self::read_index($index_path);
+			if (!$index['ok']) {
+				return self::failed($result, $index_name . ': ' . $index['error'], $started);
+			}
+			$result['artifacts']++;
+			$result['bytes'] += (int)@filesize($index_path);
+			if ($objects !== null) {
+				$epochs = self::open_epochs($index['index'], $objects);
+				if (!$epochs['ok']) {
+					return self::failed($result, $epochs['error'], $started);
+				}
+				$result['objects']      = $epochs['count'];
+				$result['object_bytes'] = $epochs['bytes'];
+			}
+		}
+
+		$result['result']       = self::RESULT_PASS;
+		$result['archive_root'] = (string)($read['root'] ?? '');
+		$result['dump_member']  = (string)($read['dump'] ?? '');
+		$result['unpacked']     = (int)($read['unpacked'] ?? 0);
+		$result['duration']     = self::elapsed($started);
+		return $result;
+	}
+
+	/**
+	 * Level 3 for a standalone backup: level 2, then the archive is unpacked
+	 * into scratch under $work, its site files are counted and removed, and the
+	 * dump it held is loaded into a throwaway database, counted and dropped,
+	 * with the staged sample opened against its rows. A database-only backup
+	 * goes straight to the load. restore_project.sh is not used: it restores
+	 * onto the live site.
+	 *
+	 * Free space is checked again before the unpack and before the load, with
+	 * sizes nobody knows until then. Too little is a skip, never a failure.
+	 *
+	 * @param array $db as for rehearse(); the throwaway database is throwaway_db_name($archive)
+	 * @param array|null $objects as for rehearse()
+	 */
+	public static function rehearse_standalone($work, $archive, $key_file, array $db, ?array $objects = null) {
+		$started = microtime(true);
+		$work    = rtrim($work, '/');
+		$archive = (string)$archive;
+
+		$result = self::read_standalone($work, $archive, $key_file, $objects);
+		$result['level'] = self::LEVEL_REHEARSE;
+		if ($result['result'] !== self::RESULT_PASS) {
+			$result['duration'] = self::elapsed($started);
+			return $result;
+		}
+
+		$index_path = $work . '/' . BackupNaming::index_for_archive($archive);
+		if (!is_file($index_path)) { $index_path = ''; }
+		$sample_bytes = self::check_sample_bytes($index_path, $objects);
+		if ($sample_bytes !== '') {
+			return self::failed($result, $sample_bytes, $started);
+		}
+
+		$dump  = $work . '/' . $archive;
+		$inner = '';
+		try {
+			if (BackupNaming::restore_type($archive) === 'project') {
+				$skip = self::skip_for_disk($result, $result['unpacked'], $work);
+				if ($skip !== null) {
+					$skip['duration'] = self::elapsed($started);
+					return $skip;
+				}
+				$inner = $dump = $work . '/' . self::INNER_DUMP;
+				$tree  = self::unpack_site_archive($work, $archive, $key_file, $result['archive_root'], $result['dump_member'], $inner);
+				if (!$tree['ok']) {
+					return self::failed($result, $archive . ': ' . $tree['error'], $started);
+				}
+				$result['files']          = $tree['files'];
+				$result['restored_bytes'] = $tree['bytes'];
+			}
+			$skip = self::skip_for_disk($result, (int)@filesize($dump) * self::DATABASE_FACTOR, $work);
+			if ($skip !== null) {
+				$skip['duration'] = self::elapsed($started);
+				return $skip;
+			}
+			return self::rehearse_database($result, $work, $dump, $key_file, $db, self::throwaway_db_name($archive),
+				$index_path, $objects, $started);
+		} finally {
+			if ($inner !== '') { @unlink($inner); }
+		}
 	}
 
 	/**
@@ -639,6 +906,9 @@ class BackupVerifier {
 		$when   = self::when_words((string)($r['run_time'] ?? ''));
 		$result = (string)($r['result'] ?? self::RESULT_FAIL);
 		$verb   = ($level === self::LEVEL_REHEARSE) ? 'Rehearsed a restore of' : 'Opened and read';
+		// A database-only archive holds no files to count. A chain's run is not
+		// an archive's name, so its count is always said, a zero too.
+		$no_files = (int)($r['files'] ?? 0) === 0 && BackupNaming::restore_type((string)($r['run'] ?? '')) === 'database';
 
 		if ($result === self::RESULT_SKIPPED) {
 			$reason = (string)($r['reason'] ?? '');
@@ -648,8 +918,8 @@ class BackupVerifier {
 					. BackupFetch::human((int)($r['free_bytes'] ?? 0)) . '.';
 			}
 			if ($reason === 'createdb') {
-				return 'Could not rehearse the backup of ' . $when
-					. ': the files replayed, but a throwaway database could not be created on this machine.';
+				return 'Could not rehearse the backup of ' . $when . ': ' . ($no_files ? '' : 'the files replayed, but ')
+					. 'a throwaway database could not be created on this machine.';
 			}
 			return 'Could not verify the backup of ' . $when . ': ' . $reason;
 		}
@@ -661,7 +931,9 @@ class BackupVerifier {
 		$n = (int)($r['artifacts'] ?? 0);
 		$parts[] = $n . ' archive' . ($n === 1 ? '' : 's');
 		$parts[] = BackupFetch::human((int)($r['bytes'] ?? 0));
-		$parts[] = number_format((int)($r['files'] ?? 0)) . ' files';
+		if (!$no_files) {
+			$parts[] = number_format((int)($r['files'] ?? 0)) . ' files';
+		}
 		$objects = (int)($r['objects'] ?? 0);
 		if ($objects > 0) {
 			$parts[] = number_format($objects) . ' offloaded file' . ($objects === 1 ? '' : 's')
@@ -703,12 +975,27 @@ class BackupVerifier {
 	 * @return int rows stamped (0 when this machine has no row for the run)
 	 */
 	public static function stamp_history(array $result, $chain_id, $seq, $profile = null) {
+		return self::stamp_rows(self::history_rows($chain_id, $seq, $profile), $result);
+	}
+
+	/**
+	 * stamp_history() for a standalone backup: the row is found by the archive's
+	 * name (standalone_rows).
+	 *
+	 * @return int rows stamped (0 when this machine has no row for the backup)
+	 */
+	public static function stamp_standalone(array $result, $archive, $profile) {
+		return self::stamp_rows(self::standalone_rows($archive, $profile), $result);
+	}
+
+	/** @param BackupHistory[] $rows */
+	private static function stamp_rows(array $rows, array $result) {
 		$outcome = (string)($result['result'] ?? '');
 		if (!in_array($outcome, array(self::RESULT_PASS, self::RESULT_FAIL, self::RESULT_SKIPPED), true)) {
 			return 0;
 		}
 		$stamped = 0;
-		foreach (self::history_rows($chain_id, $seq, $profile) as $row) {
+		foreach ($rows as $row) {
 			if (empty($result['run_time'])) {
 				$result['run_time'] = (string)$row->get('bkh_start_time');
 			}
@@ -759,8 +1046,23 @@ class BackupVerifier {
 	 * @return int rows stamped
 	 */
 	public static function note_history($chain_id, $seq, $profile, $message) {
+		return self::note_rows(self::history_rows($chain_id, $seq, $profile), $message);
+	}
+
+	/**
+	 * note_history() for a standalone backup, on the same row stamp_standalone()
+	 * would stamp.
+	 *
+	 * @return int rows stamped
+	 */
+	public static function note_standalone($archive, $profile, $message) {
+		return self::note_rows(self::standalone_rows($archive, $profile), $message);
+	}
+
+	/** @param BackupHistory[] $rows */
+	private static function note_rows(array $rows, $message) {
 		$stamped = 0;
-		foreach (self::history_rows($chain_id, $seq, $profile) as $row) {
+		foreach ($rows as $row) {
 			$row->set('bkh_verify_message', mb_substr('Could not verify the backup of '
 				. self::when_words((string)$row->get('bkh_start_time')) . ': ' . trim((string)$message), 0, 4000));
 			$row->save();
@@ -777,6 +1079,28 @@ class BackupVerifier {
 		$out = array();
 		foreach ($rows as $row) { $out[] = $row; }
 		return $out;
+	}
+
+	/**
+	 * This machine's history row for one standalone backup: the newest of the
+	 * profile whose uploads name the archive, and never a chain's run. At most
+	 * one. Rows from before runs carried a profile are the site's own, as
+	 * MultiBackupHistory's 'profile' option has it.
+	 */
+	private static function standalone_rows($archive, $profile) {
+		$archive = (string)$archive;
+		if ($archive === '') {
+			return array();
+		}
+		$profile = BackupProfile::normalize((string)$profile);
+		$q = DbConnector::get_instance()->get_db_link()->prepare(
+			"SELECT bkh_backup_history_id FROM bkh_backup_history"
+			. " WHERE bkh_chain_id IS NULL AND bkh_delete_time IS NULL AND bkh_artifacts @> ?::jsonb"
+			. " AND (bkh_profile = ?" . ($profile === BackupProfile::SITE ? " OR bkh_profile IS NULL" : "") . ")"
+			. " ORDER BY bkh_start_time DESC NULLS LAST, bkh_backup_history_id DESC LIMIT 1");
+		$q->execute(array(json_encode(array(array('name' => $archive))), $profile));
+		$id = $q->fetchColumn();
+		return $id ? array(new BackupHistory((int)$id, TRUE)) : array();
 	}
 
 	/** "2026-09-13 04:45 UTC" from a stored UTC time, or "an unknown time". */
@@ -799,16 +1123,39 @@ class BackupVerifier {
 		return $t ? gmdate('Y-m-d H:i:s', $t) : '';
 	}
 
+	/**
+	 * When a standalone backup was taken, in the platform's stored-time form:
+	 * the UTC stamp its run put at the end of the archive's name. '' for a name
+	 * that carries none.
+	 */
+	public static function archive_time($archive) {
+		if (!preg_match('/(\d{4})(\d{2})(\d{2})_(\d{2})(\d{2})(\d{2})\.(?:tar|sql)\.gz(?:\.enc)?\z/', (string)$archive, $m)
+				|| !checkdate((int)$m[2], (int)$m[3], (int)$m[1])) {
+			return '';
+		}
+		return $m[1] . '-' . $m[2] . '-' . $m[3] . ' ' . $m[4] . ':' . $m[5] . ':' . $m[6];
+	}
+
 	/** A result with every counter at zero, before anything has been read. */
 	private static function blank(array $manifest, $seq, $level) {
 		$runs = $manifest['runs'] ?? array();
 		if ($seq === null && $runs) { $seq = count($runs) - 1; }
+		return self::blank_result((string)($manifest['chain_id'] ?? '') . '/' . ($seq === null ? '' : (int)$seq),
+			self::run_time($manifest, $seq), ($seq === null) ? null : (int)$seq, $level);
+	}
+
+	/** blank() for a standalone backup: its run is its archive's name. */
+	private static function blank_standalone($archive, $level) {
+		return self::blank_result((string)$archive, self::archive_time($archive), null, $level);
+	}
+
+	private static function blank_result($run, $run_time, $seq, $level) {
 		return array(
 			'result'    => self::RESULT_FAIL,
 			'level'     => (int)$level,
-			'seq'       => ($seq === null) ? null : (int)$seq,
-			'run'       => (string)($manifest['chain_id'] ?? '') . '/' . ($seq === null ? '' : (int)$seq),
-			'run_time'  => self::run_time($manifest, $seq),
+			'seq'       => $seq,
+			'run'       => $run,
+			'run_time'  => $run_time,
 			'artifacts' => 0,
 			'bytes'     => 0,
 			'files'     => 0,
@@ -926,13 +1273,13 @@ class BackupVerifier {
 	 * in open_sample()'s words, or '' when every one holds or nothing is
 	 * staged. A missing or unreadable index is left for open_sample() to say.
 	 */
-	private static function check_sample_bytes($work, array $plan, ?array $objects) {
+	private static function check_sample_bytes($index_path, ?array $objects) {
 		$staged = ($objects !== null) ? (array)($objects['objects'] ?? array()) : array();
-		if (!$staged || empty($plan['objects']['name'])) {
+		if (!$staged || (string)$index_path === '') {
 			return '';
 		}
 		try {
-			$entries = BackupObjects::index_entries(BackupObjects::read_index_file(rtrim($work, '/') . '/' . $plan['objects']['name']));
+			$entries = BackupObjects::index_entries(BackupObjects::read_index_file($index_path));
 		} catch (\Throwable $e) {
 			return '';
 		}
@@ -953,23 +1300,23 @@ class BackupVerifier {
 
 	/**
 	 * Level 3's proof for offloaded files: each staged sample object is
-	 * checked against the index's recorded hash, decrypted with its epoch's
-	 * key, and — when the rehearsed database has the blob's row — its
+	 * checked against the hash the index at $index_path ('' for a run with no
+	 * index) records, decrypted with its epoch's key, and — when the rehearsed database has the blob's row — its
 	 * plaintext compared to fbb_sha256 where the row records one, to
 	 * fbb_size_bytes otherwise. One plaintext on disk at a time, removed
 	 * before the next. Nothing staged means nothing sampled, and that is
 	 * a pass with 0 opened, never a failure.
 	 */
-	private static function open_sample($work, array $plan, ?array $objects, ?PDO $pdo) {
+	private static function open_sample($work, $index_path, ?array $objects, ?PDO $pdo) {
 		$staged = ($objects !== null) ? (array)($objects['objects'] ?? array()) : array();
 		if (!$staged) {
 			return array('ok' => true, 'error' => '', 'sampled' => 0);
 		}
-		if (empty($plan['objects']['name'])) {
+		if ((string)$index_path === '') {
 			return array('ok' => false, 'error' => 'offloaded files were staged for a run that carries no index of them', 'sampled' => 0);
 		}
 		try {
-			$index = BackupObjects::read_index_file(rtrim($work, '/') . '/' . $plan['objects']['name']);
+			$index = BackupObjects::read_index_file($index_path);
 		} catch (\Throwable $e) {
 			return array('ok' => false, 'error' => $e->getMessage(), 'sampled' => 0);
 		}
@@ -1041,18 +1388,21 @@ class BackupVerifier {
 		$pipeline = '( set -o pipefail; '
 			. 'openssl enc -aes-256-cbc -d -pbkdf2 -pass fd:3 -in ' . escapeshellarg($path)
 			. ' | gunzip -c'
-			. ' | { head -c ' . (int)self::DUMP_HEAD_BYTES . ' > ' . escapeshellarg($head) . '; cat > /dev/null; }'
+			. ' | ' . self::ends_stage($head)
 			. ' ) 3< ' . escapeshellarg($key_file);
 		$run = self::run_command($pipeline, array());
 		$sample = (string)@file_get_contents($head);
 		@unlink($head);
 		if ($run['rc'] !== 0) {
-			return array('ok' => false, 'error' => 'could not be decrypted and decompressed to the end with the chain key ('
+			return array('ok' => false, 'error' => 'could not be decrypted and decompressed to the end with its key ('
 				. self::tail($run['output']) . ')');
 		}
 		$custom = (strpos($sample, 'PGDMP') === 0);
 		if (!$custom && strpos($sample, 'PostgreSQL database dump') === false) {
 			return array('ok' => false, 'error' => 'decrypts and decompresses, but does not look like a PostgreSQL dump');
+		}
+		if (!$custom && !self::dump_is_complete($sample)) {
+			return array('ok' => false, 'error' => 'decrypts and decompresses, but stops before the line a PostgreSQL dump ends with, so rows or tables are missing');
 		}
 		if ($custom) {
 			$pipeline = '( set -o pipefail; '
@@ -1066,6 +1416,205 @@ class BackupVerifier {
 			}
 		}
 		return array('ok' => true, 'error' => '');
+	}
+
+	/**
+	 * The last stage of a dump's pipe: its first and its last bytes into $file,
+	 * and everything between them read. It reads to the end, because a stage
+	 * that stopped after the first bytes would end the others with a broken pipe.
+	 */
+	private static function ends_stage($file) {
+		return '{ head -c ' . (int)self::DUMP_HEAD_BYTES . '; rc=$?; tail -c ' . (int)self::DUMP_TAIL_BYTES . ' && exit $rc; } > '
+			. escapeshellarg($file);
+	}
+
+	/**
+	 * Whether a plain dump goes on to the line pg_dump writes when it is done. One
+	 * that stopped part way can be compressed and sealed whole, and psql loads
+	 * what there is of it without a complaint. A row cannot pass for the line:
+	 * a line break inside a value is written as \n.
+	 */
+	private static function dump_is_complete($ends) {
+		return preg_match('/^-- PostgreSQL database dump complete$/m', substr((string)$ends, -self::DUMP_TAIL_BYTES)) === 1;
+	}
+
+	// -------------------------------------------- inside a whole-site archive
+
+	/** Openssl reading $path (or, with '', its input) with the key on descriptor $fd, as every backup here is encrypted. */
+	private static function decrypt_stage($path, $key_file, $fd) {
+		return 'openssl enc -aes-256-cbc -d -pbkdf2 -pass fd:' . (int)$fd
+			. ($path === '' ? '' : ' -in ' . escapeshellarg($path))
+			. ' ' . (int)$fd . '< ' . escapeshellarg($key_file);
+	}
+
+	/**
+	 * Run a pipe and answer for every stage of it. $stages is command => what
+	 * it does, in order. A pipe's own status is its last command's, and pipefail
+	 * says that one failed but not which; this reads each one's.
+	 *
+	 * @return array ['error' => '' when every stage ended well, 'output' => string]
+	 */
+	private static function run_stages(array $stages, array $env = array()) {
+		$run = self::run_command(implode(' | ', array_keys($stages))
+			. '; s=("${PIPESTATUS[@]}"); echo "STAGES ${s[*]}"', $env);
+		// The first such line is the one written here: what a stage printed on
+		// the way out of the pipe carries no line of an archive's own making,
+		// and what they said on stderr comes after it.
+		$said = preg_match('/^STAGES ([0-9 ]+)$/m', $run['output'], $m) ? explode(' ', $m[1]) : array();
+		if (count($said) !== count($stages)) {
+			return array('error' => 'reading it was stopped before it ended', 'output' => $run['output']);
+		}
+		$failed = array();
+		foreach (array_values($stages) as $i => $what) {
+			if ($said[$i] !== '0') { $failed[] = $what . ' failed (exit ' . (int)$said[$i] . ')'; }
+		}
+		if (!$failed) {
+			return array('error' => '', 'output' => $run['output']);
+		}
+		$why = self::said($run['output'], 6, '');
+		return array('error' => implode(', ', $failed) . ($why === '' ? '' : ': ' . $why), 'output' => $run['output']);
+	}
+
+	/**
+	 * Level 2 for a whole-site archive: list it to its end, hold it to the
+	 * layout a restore reads, and read the dump inside it to that one's end.
+	 *
+	 * The layout is backup_project.sh's: one top folder with the site under
+	 * project_files/ and one encrypted dump directly in it. The top folder's
+	 * name comes from the listing, never from the archive's file name: a renamed
+	 * archive is still that backup.
+	 *
+	 * Member names are the archive's own and may hold anything. tar writes them
+	 * escaped, one to a line, so none can pass for two; the two that are used
+	 * again are turned back to their exact bytes here.
+	 *
+	 * @return array ['ok', 'error', 'files' (entries under project_files/, directories excluded),
+	 *               'root', 'dump' (the dump's name in it), 'unpacked' (bytes)]
+	 */
+	private static function read_site_archive($path, $key_file) {
+		$awk = '{ i = index($0, "/"); top = i ? substr($0, 1, i - 1) : ($0 "") }'
+			. ' NR == 1 { first = top }'
+			. ' top != first { more = 1 }'
+			. ' !i || /\/$/ { next }'
+			. ' { rest = substr($0, i + 1) }'
+			. ' index(rest, "project_files/") == 1 { files++; next }'
+			. ' index(rest, "/") { next }'
+			. ' rest == "NO_DATABASE.txt" { none = 1 }'
+			. ' rest ~ /\.sql(\.gz(\.enc)?)?$/ { dumps++; dump = rest }'
+			. ' END { print "FILES " files + 0; print "MORE " more + 0; print "NONE " none + 0;'
+			. ' print "DUMPS " dumps + 0; print "TOP " first; print "DUMP " dump }';
+		$run = self::run_stages(array(
+			self::decrypt_stage($path, $key_file, 3) => 'decrypting it',
+			'LC_ALL=C tar -tz --totals --quoting-style=escape' => 'listing it',
+			'LC_ALL=C awk ' . escapeshellarg($awk) => 'counting what it holds',
+		));
+		if ($run['error'] !== '') {
+			return array('ok' => false, 'error' => 'could not be decrypted and listed to its end with its key (' . $run['error'] . ')');
+		}
+		$found = array();
+		foreach (array('FILES', 'MORE', 'NONE', 'DUMPS', 'TOP', 'DUMP') as $what) {
+			$found[$what] = preg_match('/^' . $what . ' (.*)$/m', $run['output'], $m) ? $m[1] : '';
+		}
+		$root = stripcslashes($found['TOP']);
+		$dump = stripcslashes($found['DUMP']);
+
+		$error = '';
+		if (in_array($root, array('', '.', '..'), true) || (int)$found['MORE'] > 0) {
+			$error = 'is not laid out as a backup of a site: everything in one is under a single folder';
+		} elseif ((int)$found['FILES'] === 0) {
+			$error = 'holds no site files (nothing under project_files/)';
+		} elseif ((int)$found['DUMPS'] === 0) {
+			$error = 'holds no database dump, so it cannot bring the site back'
+				. ((int)$found['NONE'] > 0 ? ' (its NO_DATABASE.txt says no database was found when it was made)' : '');
+		} elseif ((int)$found['DUMPS'] > 1) {
+			$error = 'holds ' . (int)$found['DUMPS'] . ' database dumps, and a backup of a site holds one';
+		} elseif (substr($dump, -11) !== '.sql.gz.enc') {
+			$error = 'holds a database dump that is not encrypted, and a backup\'s is';
+		}
+		if ($error !== '') {
+			return array('ok' => false, 'error' => $error);
+		}
+
+		$read = self::read_inner_dump($path, $key_file, $root . '/' . $dump);
+		if (!$read['ok']) {
+			return $read;
+		}
+		return array('ok' => true, 'error' => '', 'files' => (int)$found['FILES'], 'root' => $root, 'dump' => $dump,
+			'unpacked' => preg_match('/^Total bytes read: (\d+)/m', $run['output'], $m) ? (int)$m[1] : 0);
+	}
+
+	/**
+	 * Read the dump inside a whole-site archive to its end, without putting it
+	 * on disk: the archive is read again and only that member passed on.
+	 *
+	 * The key is opened twice, on two descriptors: two programs reading one
+	 * share its position, and the second would get an empty key. The last stage
+	 * reads to the end, because one that stopped after the dump's first bytes
+	 * would end the others with a broken pipe.
+	 *
+	 * The member's name reaches tar in its environment, not in the command, so
+	 * no shell ever reads it. -- keeps tar from taking it for an option, and
+	 * --no-unquote from reading escapes in it; tar reads no pattern in one
+	 * unless told to.
+	 */
+	private static function read_inner_dump($path, $key_file, $member) {
+		$head = tempnam(sys_get_temp_dir(), 'jy_verify_head_');
+		@chmod($head, 0600);
+		$run = self::run_stages(array(
+			self::decrypt_stage($path, $key_file, 3) => 'decrypting the archive',
+			'LC_ALL=C tar -xzO --no-unquote -- "$JY_MEMBER"' => 'taking the dump out of it',
+			self::decrypt_stage('', $key_file, 4) => 'decrypting the dump',
+			'gunzip -c' => 'decompressing the dump',
+			self::ends_stage($head) => 'reading the dump to its end',
+		), array('JY_MEMBER' => (string)$member));
+		$sample = (string)@file_get_contents($head);
+		@unlink($head);
+		if ($run['error'] !== '') {
+			return array('ok' => false, 'error' => 'the database dump inside it could not be read to its end (' . $run['error'] . ')');
+		}
+		if (strpos($sample, 'PostgreSQL database dump') === false) {
+			return array('ok' => false, 'error' => 'the database dump inside it decrypts and decompresses, but does not look like a PostgreSQL dump');
+		}
+		if (!self::dump_is_complete($sample)) {
+			return array('ok' => false, 'error' => 'the database dump inside it stops before the line a PostgreSQL dump ends with, so rows or tables are missing');
+		}
+		return array('ok' => true, 'error' => '');
+	}
+
+	/**
+	 * Unpack a whole-site archive into $work/scratch, count the site's files,
+	 * move the dump out to $inner, and remove the rest: the load needs the room.
+	 *
+	 * @return array ['ok', 'error', 'files', 'bytes']
+	 */
+	private static function unpack_site_archive($work, $archive, $key_file, $root, $dump, $inner) {
+		$scratch = $work . '/scratch';
+		self::remove_tree($scratch);
+		if (!@mkdir($scratch, 0700, true)) {
+			return array('ok' => false, 'error' => 'could not make the scratch directory at ' . $scratch);
+		}
+		try {
+			$run = self::run_stages(array(
+				self::decrypt_stage($work . '/' . $archive, $key_file, 3) => 'decrypting it',
+				'LC_ALL=C tar -xz --no-same-owner -C ' . escapeshellarg($scratch) => 'unpacking it',
+			));
+			if ($run['error'] !== '') {
+				return array('ok' => false, 'error' => 'could not be unpacked into scratch (' . $run['error'] . ')');
+			}
+			$tree = self::count_tree($scratch . '/' . $root . '/project_files');
+			if ($tree['files'] === 0) {
+				return array('ok' => false, 'error' => 'unpacked to no site files');
+			}
+			$from = $scratch . '/' . $root . '/' . $dump;
+			if (is_link($from) || !is_file($from) || !@rename($from, $inner)) {
+				return array('ok' => false, 'error' => 'unpacked, but its database dump did not come out as a file');
+			}
+			return array('ok' => true, 'error' => '') + $tree;
+		} catch (\Throwable $e) {
+			return array('ok' => false, 'error' => 'unpacked, but the files could not be counted: ' . $e->getMessage());
+		} finally {
+			self::remove_tree($scratch);
+		}
 	}
 
 	/**
@@ -1212,9 +1761,9 @@ class BackupVerifier {
 	 * own marker lines, the tools' own complaints, and each database error
 	 * reduced to its kind. A restore's output also holds the rows that would
 	 * not load and the names of the files that would not unpack, and those
-	 * stay here.
+	 * stay here. $nothing is the answer when no line of it may leave.
 	 */
-	public static function said($output, $lines = 6) {
+	public static function said($output, $lines = 6, $nothing = 'the restore named no reason') {
 		$kept = array();
 		foreach (explode("\n", (string)$output) as $line) {
 			$line = trim($line);
@@ -1230,7 +1779,7 @@ class BackupVerifier {
 			}
 		}
 		$kept = array_slice(array_values(array_unique($kept)), -$lines);
-		return $kept ? implode(' | ', $kept) : 'the restore named no reason';
+		return $kept ? implode(' | ', $kept) : $nothing;
 	}
 
 	private static function tail($output, $lines = 6) {

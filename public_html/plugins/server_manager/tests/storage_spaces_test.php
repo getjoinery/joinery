@@ -34,6 +34,7 @@
  *
  * Run: php plugins/server_manager/tests/storage_spaces_test.php
  *
+ * @version 1.6 - a backup's name is worked out from one clock, so a second that passes between two uses changes nothing
  * @version 1.5 - a node's backups are judged by what is there, by the last verify of each and by type: a deleted verified
  *                copy, leftovers of a delete, 250 newer verifies, a later failure, and two old spaces
  * @version 1.4 - its rows are named by harness_fixture_name(), so another run leaves them alone while this one lives
@@ -573,7 +574,9 @@ check((new StorageSpace($n6a->key, TRUE))->is_active(), 'opening one draining le
 // ── What counts as a backup, in a node's retention ─────────────────────
 // Every case is one node of its own, window 28 days. A pass 21 hours after the
 // first deletes what the first found surplus.
-$at = function (int $days) { return gmdate('Ymd_His', time() - $days * 86400); };
+// One clock for the file: a name asked for twice is the same name, whatever second it is.
+$at_now = time();
+$at = function (int $days) use ($at_now) { return gmdate('Ymd_His', $at_now - $days * 86400); };
 $chain_at = function (int $days) use ($at) { return 'chain-' . $at($days); };
 $whole_at = function (int $days) use ($at) { return 'jy-' . $at($days) . '.tar.gz.enc'; };
 $dump_at = function (int $days) use ($at) { return 'jy-' . $at($days) . '.sql.gz.enc'; };

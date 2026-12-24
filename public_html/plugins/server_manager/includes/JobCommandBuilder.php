@@ -8,6 +8,8 @@
  * the two bootstrap jobs, which the plane runs itself before the machine has an
  * agent to dispatch to.
  *
+ * @version 1.210 - a verify takes a standalone backup by its archive's name (filename): three links and no others,
+ *                  refused for an agent below 1.156.3 or a site below release 0.8.804 (StandaloneVerifyRefused)
  * @version 1.209 - a survey of a run's offloaded files carries its epochs' envelope links, so the node names the files it
  *                  can open first
  * @version 1.208 - no_backup_word() tells an agent that has not said yet what it can do, and one that does not offer
@@ -493,6 +495,13 @@
 
 require_once(PathHelper::getIncludePath('includes/DnsResolver.php'));
 
+/**
+ * A verify of a standalone backup that was not sent, because the node's agent
+ * or its site's release is too old to do one. A class of its own because it is
+ * no fault: the weekly pass says it and goes on (FleetBackupRun).
+ */
+class StandaloneVerifyRefused extends Exception {}
+
 class JobCommandBuilder {
 
 	// ── Transport capability helpers ──
@@ -866,11 +875,25 @@ class JobCommandBuilder {
 	const LOCK_MIN_CORE_VERSION = '0.8.474';
 
 	/**
+	 * The first release whose utils/verify_backup.php reads a standalone
+	 * backup. An older one would refuse the request, and that refusal would be
+	 * stamped as a failed verify, so it is never sent one.
+	 */
+	const VERIFY_FILENAME_MIN_CORE_VERSION = '0.8.804';
+
+	/**
 	 * The first agent whose copy_take_key reads the backup at its provider
 	 * itself (manifest_url, specs/storage_targets.md F7). An older one refuses
 	 * the parameter; it is refused here, naming the update.
 	 */
 	const COPY_TAKE_KEY_MIN_AGENT_VERSION = '1.68.0';
+
+	/**
+	 * The first agent whose verify_backup takes a standalone backup, by its
+	 * archive's name (filename). An older one refuses the parameter, and a
+	 * refused job reads as a failed verify, so it is never sent one.
+	 */
+	const VERIFY_FILENAME_MIN_AGENT_VERSION = '1.156.3';
 
 	/** The agent that reports its own X-Wing key at poll, which a copy export is sealed to. */
 	const COPY_EXPORT_KEM_MIN_AGENT_VERSION = '1.99.0';
@@ -5425,24 +5448,29 @@ class JobCommandBuilder {
 		$ceiling  = ManagementJob::params_ceiling($word);
 		$links    = count($primitive_params['artifact_urls'] ?? []);
 		$size     = strlen((string)json_encode($primitive_params));
-		$chain_id = (string)($primitive_params['chain_id'] ?? '');
+		$name     = (string)($primitive_params['chain_id'] ?? $primitive_params['filename'] ?? '');
 		if ($links <= $max && $size <= $ceiling) {
 			return;
 		}
 		$what = ($links > $max)
 			? "{$links} objects, over the {$max} links"
 			: "{$size} bytes of signed links, over the {$ceiling}-byte limit";
-		throw new Exception("{$chain_id} holds {$what} a single job can carry. "
-			. 'Start a fresh chain, or restore it from a shell.');
+		throw new Exception("{$name} holds {$what} a single job can carry. "
+			. (isset($primitive_params['filename']) ? 'Restore it from a shell.' : 'Start a fresh chain, or restore it from a shell.'));
 	}
 
 	/**
 	 * Prove one of a node's backups recoverable, without restoring it.
 	 *
-	 * The same links stage_chain signs — every object under the chain's prefix,
-	 * keyed by bare name, the node deciding which it needs — plus a level: 2
-	 * opens and reads every artifact to the end; 3 rehearses a restore into a
-	 * scratch tree and a throwaway database on the node. Nothing on the live
+	 * Which backup is named one of two ways, never both: chain_id for a chain,
+	 * filename for a standalone backup, by its archive's name.
+	 *
+	 * A chain gets the same links stage_chain signs — every object under its
+	 * prefix, keyed by bare name, the node deciding which it needs; a
+	 * standalone backup gets its archive's, its key file's and its index's.
+	 *
+	 * Level 2 opens and reads every artifact to the end; 3 rehearses a restore
+	 * into a scratch tree and a throwaway database on the node. Nothing on the live
 	 * site is touched at either level, which is what lets the fleet pass
 	 * dispatch a level 2 on a schedule with no approval. Level 3 is only ever
 	 * asked for by a person, and there is no schedule that can select it.
@@ -5469,6 +5497,9 @@ class JobCommandBuilder {
 		if (!BackupVerifier::is_runnable_level($level)) {
 			throw new Exception('Verifying a backup needs a level: 2 to open and read it, or 3 to rehearse a restore.');
 		}
+		if (trim((string)($params['filename'] ?? '')) !== '') {
+			return self::build_verify_archive($node, $params, $level);
+		}
 
 		$signed = self::sign_chain_links($node, $params, 'verify_backup');
 		$primitive_params = $signed['params'];
@@ -5489,6 +5520,51 @@ class JobCommandBuilder {
 			self::assert_chain_job_fits('verify_backup', $primitive_params);
 		}
 		return ['primitive' => 'verify_backup', 'params' => $primitive_params];
+	}
+
+	/**
+	 * build_verify_backup() for a standalone backup. The build also names the
+	 * space the archive was found in (space_id, beside the params and never
+	 * sent to the node): what the job proved is filed under that space
+	 * (FleetBackupRetention::verified_chains()), so the job record needs it.
+	 */
+	private static function build_verify_archive($node, array $params, int $level): array {
+		if (trim((string)($params['chain_id'] ?? '')) !== '') {
+			throw new Exception('A verify names one backup: a chain or an archive, not both.');
+		}
+		if (isset($params['seq']) && $params['seq'] !== '') {
+			throw new Exception('A standalone backup has no runs to choose from.');
+		}
+		self::assert_node_verifies_archive($node);
+		$signed = self::sign_archive_links($node, $params, 'verify_backup');
+		$primitive_params = $signed['params'] + ['level' => $level];
+
+		$index_name = BackupChainListHelper::archive_files($primitive_params['filename'])['index'] ?? '';
+		$index = isset($primitive_params['artifact_urls'][$index_name])
+			? self::read_shelf_index($signed['target'], $signed['base'] . $index_name) : null;
+		if ($index !== null) {
+			require_once(PathHelper::getIncludePath('includes/BackupVerifyLauncher.php'));
+			$primitive_params = array_merge($primitive_params, BackupVerifyLauncher::object_links($index, $level,
+				self::shelf_object_signer($node, $signed['target'], $signed['base'], self::signed_link_seconds('verify_backup'))));
+		}
+		self::assert_chain_job_fits('verify_backup', $primitive_params);
+		return ['primitive' => 'verify_backup', 'params' => $primitive_params, 'space_id' => $signed['space_id']];
+	}
+
+	/** Refuse a standalone verify the node's agent, or its site's release, would answer with a refusal of its own. */
+	public static function assert_node_verifies_archive($node) {
+		$agent = AgentVocabulary::version($node);
+		if ($agent === '' || version_compare($agent, self::VERIFY_FILENAME_MIN_AGENT_VERSION, '<')) {
+			throw new StandaloneVerifyRefused("Node '{$node->get('mgn_slug')}' runs agent " . ($agent ?: 'of an unknown version')
+				. ', which cannot verify a standalone backup. Update its agent to '
+				. self::VERIFY_FILENAME_MIN_AGENT_VERSION . ' or newer.');
+		}
+		$core = trim((string)$node->get('mgn_joinery_version'));
+		if ($core === '' || version_compare($core, self::VERIFY_FILENAME_MIN_CORE_VERSION, '<')) {
+			throw new StandaloneVerifyRefused("Node '{$node->get('mgn_slug')}' runs release " . ($core === '' ? '(unknown)' : $core)
+				. ', which cannot verify a standalone backup. Upgrade it to release '
+				. self::VERIFY_FILENAME_MIN_CORE_VERSION . ' or newer.');
+		}
 	}
 
 	/**
@@ -5513,14 +5589,19 @@ class JobCommandBuilder {
 		if (!$names) { return null; }
 		$name = $names[($seq !== null) ? (int)$seq : self::shelf_newest_run($signed['params']['artifact_urls'])] ?? null;
 		if ($name === null) { return null; }
-		$key = $signed['chain_key'] . '/' . $name;
+		return self::read_shelf_index($signed['target'], $signed['chain_key'] . '/' . $name);
+	}
+
+	/** One objects index read from backup storage, or null when it could not be (logged). */
+	private static function read_shelf_index($target, string $key) {
+		$name = basename($key);
 		try {
 			if (self::$shelf_listing_for_tests !== null) {
 				$body = self::$shelf_bodies_for_tests[$key] ?? null;
 				if ($body === null) { return null; }
 				return is_array($body) ? $body : BackupObjects::decode_index((string)$body, $name);
 			}
-			$resp = S3Signer::get($signed['target']->get_credentials(), $signed['target']->get('bkt_bucket'), '/' . ltrim($key, '/'));
+			$resp = S3Signer::get($target->get_credentials(), $target->get('bkt_bucket'), '/' . ltrim($key, '/'));
 			if ((int)($resp['status'] ?? 0) !== 200) { return null; }
 			return BackupObjects::decode_index((string)($resp['body'] ?? ''), $name);
 		} catch (Throwable $e) {
@@ -5721,6 +5802,75 @@ class JobCommandBuilder {
 	public static function set_shelf_listing_for_tests(?array $listing, array $bodies = []) {
 		self::$shelf_listing_for_tests = $listing;
 		self::$shelf_bodies_for_tests  = $bodies;
+	}
+
+	/**
+	 * Signed links for a standalone backup: its archive, its key file, and its
+	 * offloaded-files index when there is one. The owner, the space and the
+	 * expiry follow sign_chain_links().
+	 *
+	 * The listing is of names backup storage holds, not of names this
+	 * management node chose, and another archive may begin the same: a link is
+	 * signed only for a key that equals one of its own. Only an encrypted
+	 * archive is taken, and only with its key file: nobody can open one without.
+	 *
+	 * @return array ['params' => [filename, profile, artifact_urls], 'base' => the profile folder's key, ending in '/',
+	 *                'space_id' => the space it is in, 'target' => the BackupTarget]
+	 */
+	private static function sign_archive_links($node, array $params, $operation) {
+		$archive = trim((string)($params['filename'] ?? ''));
+		if (!BackupChainListHelper::is_archive_name($archive) || !BackupNaming::is_encrypted($archive)) {
+			throw new Exception('Verifying a standalone backup needs the name of an encrypted archive '
+				. '(for example mysite-20260807_231507.tar.gz.enc).');
+		}
+		$owner = ManagedNode::backup_node_of($node);
+		$profile = BackupProfile::normalize(trim((string)($params['profile'] ?? '')) ?: BackupProfile::MANAGER);
+		$space_id = (int)($params['space_id'] ?? 0);
+		$spaces = $space_id > 0 ? [self::read_space($owner, $space_id)]
+			: StorageSpace::of_owner(StorageSpace::OWNER_NODE, (int)$owner->key);
+		if (!$spaces) {
+			throw new Exception("Node '{$owner->get('mgn_slug')}' has no backup storage to read from.");
+		}
+
+		$files = BackupChainListHelper::archive_files($archive);
+		foreach ($spaces as $space) {
+			$target = $space->target();
+			if (!$target) {
+				continue;
+			}
+			$creds = $target->get_credentials();
+			if (empty($creds)) {
+				throw new Exception('The backup target "' . $target->get('bkt_name') . '" has no stored credentials, so no download can be signed.');
+			}
+			$base = $space->base() . BackupProfile::path_segment($profile) . '/';
+			$listing = (self::$shelf_listing_for_tests !== null)
+				? self::$shelf_listing_for_tests
+				: S3Signer::list($creds, $target->get('bkt_bucket'), $base . BackupChainListHelper::archive_stem($archive) . '.');
+			$there = [];
+			foreach ((array)$listing as $object) {
+				$there[(string)($object['key'] ?? $object['Key'] ?? '')] = true;
+			}
+			if (!isset($there[$base . $files['archive']])) {
+				continue;
+			}
+			if (!isset($there[$base . $files['key']])) {
+				throw new Exception("The backup {$archive} has no key file in backup storage, so nobody can open it.");
+			}
+			$expires = self::signed_link_seconds($operation);
+			$urls = [];
+			foreach ($files as $name) {
+				if (isset($there[$base . $name])) {
+					$urls[$name] = self::sign_shelf_key($target, $base . $name, $expires);
+				}
+			}
+			return [
+				'params'   => ['filename' => $archive, 'profile' => BackupProfile::path_segment($profile), 'artifact_urls' => $urls],
+				'base'     => $base,
+				'space_id' => (int)$space->key,
+				'target'   => $target,
+			];
+		}
+		throw new Exception("{$archive} is not in this node's backup storage, so there is nothing to verify.");
 	}
 
 	private static function sign_chain_links($node, array $params, $operation) {

@@ -2,9 +2,12 @@
  * A node's Backups tab (includes/node_detail_tabs/backups.php): scanning,
  * restoring, verifying, bringing back and uploading backups. The page's
  * #node-backups-config carries the node id, how old the last scan is,
- * whether it failed, the storage space of each listed backup and chain, and
+ * whether it failed, the storage space of each listed chain, and
  * the runs prepared on the node.
  *
+ * @version 1.3 - a standalone backup is verified by its archive's name (openArchiveVerifyModal); deleting one says that
+ *                its key file and index go with it; Bring back to node names whose folder the file is in; what a button
+ *                answers can be seen: the line it is written on starts hidden, and only its hidden attribute shows it
  * @version 1.2 - the page scans by itself only where the node can (scan_by_itself)
  * @version 1.1 - an upload refused for its missing key file can be sent anyway, asked first
  * @version 1.0
@@ -15,10 +18,10 @@ var backupLastScanAge = BK.last_scan_age | 0;
 var BACKUP_STALE_SECONDS = 60;
 // smApiPost / smEsc come from the shared server_manager.js asset.
 var backupScansByItself = !!BK.scan_by_itself;
-// The storage space each listed backup is in, so every action reaches the
+// The storage space each listed chain is in, so every action reaches the
 // bucket that holds it (a node moved to another target keeps its older
-// backups where they were).
-var backupSpaceOfPath = BK.space_of_path || {};
+// backups where they were). A file's button names its space itself: two
+// buckets may hold a file at the same path.
 var backupSpaceOfChain = BK.space_of_chain || {};
 // The runs prepared on the node, by chain: only those are offered for restore.
 var backupStagedRuns = BK.staged_runs || {};
@@ -33,7 +36,7 @@ function refreshBackupList() {
 	if (!btn) { window.location.reload(); return; }   // a server that cannot list its files
 	btn.disabled = true;
 	btn.textContent = 'Scanning...';
-	status.style.display = 'block';
+	status.hidden = false;
 	status.innerHTML = '<span class="text-muted"><span class="spinner-border spinner-border-sm me-1"></span> Scanning backup files...</span>';
 
 	smApiPost('backup_list', { action: 'refresh_list', node_id: backupNodeId })
@@ -82,7 +85,7 @@ function pollBackupList(jobId, retries) {
 				return;
 			}
 			status.innerHTML = '<span class="text-success">Scan complete</span>';
-			setTimeout(function() { status.style.display = 'none'; }, 2000);
+			setTimeout(function() { status.hidden = true; }, 2000);
 			// Reload page to show updated file list
 			window.location.reload();
 		})
@@ -106,7 +109,7 @@ function openRestoreModal(type, filename, localPath, cloudPath) {
 	document.getElementById('rm_local_path').value = localPath || '';
 	document.getElementById('rm_cloud_path').value = cloudPath || '';
 	document.getElementById('rm_title').textContent = filename;
-	document.getElementById('rm_component_error').style.display = 'none';
+	document.getElementById('rm_component_error').hidden = true;
 
 	var isProject = (type === 'project');
 	document.getElementById('rm_action').value = isProject ? 'restore_project' : 'restore_database';
@@ -184,10 +187,10 @@ function submitRestoreModal() {
 		var boxes = document.querySelectorAll('#restoreForm input[type=checkbox]:checked');
 		var err = document.getElementById('rm_component_error');
 		if (boxes.length === 0) {
-			err.style.display = 'block';
+			err.hidden = false;
 			return;
 		}
-		err.style.display = 'none';
+		err.hidden = true;
 		var domain = (document.getElementById('rm_domain').value || '').trim();
 		if (!domain) {
 			alert('Enter the domain the restored site is to answer to.');
@@ -215,7 +218,7 @@ function submitRestoreModal() {
 function uploadBackup(filename, localPath, btn, withoutKey) {
 	var status = document.getElementById('backupScanStatus');
 	if (btn) { btn.disabled = true; btn.textContent = 'Uploading...'; }
-	status.style.display = 'block';
+	showBackupStatus(status);
 	status.innerHTML = '<span class="text-muted"><span class="spinner-border spinner-border-sm me-1"></span> Uploading '
 		+ smEsc(filename) + ' to cloud storage...</span>';
 
@@ -246,15 +249,15 @@ function uploadBackup(filename, localPath, btn, withoutKey) {
 // pollBackupList's: a transfer can genuinely fail, and a failed transfer
 // reported as done is the exact thing that would send someone into a restore
 // with nothing there.
-function downloadBackup(filename, cloudPath, btn) {
+function downloadBackup(filename, cloudPath, spaceId, profile, btn) {
 	var status = document.getElementById('backupScanStatus');
 	if (btn) { btn.disabled = true; btn.textContent = 'Fetching...'; }
-	status.style.display = 'block';
+	showBackupStatus(status);
 	status.innerHTML = '<span class="text-muted"><span class="spinner-border spinner-border-sm me-1"></span> Bringing '
 		+ smEsc(filename) + ' back onto the node...</span>';
 
 	smApiPost('backup_actions', { action: 'download_file', node_id: backupNodeId,
-			filename: filename, cloud_path: cloudPath, space_id: backupSpaceOfPath[cloudPath] || 0 })
+			filename: filename, cloud_path: cloudPath, profile: profile, space_id: spaceId })
 		.then(function(data) {
 			if (!data.success) {
 				downloadBackupFailed(btn, smEsc(data.message));
@@ -281,7 +284,7 @@ function downloadBackupFailed(btn, html) {
 function stageChain(chainId, profile, seq, btn) {
 	var status = document.getElementById('backupScanStatus');
 	if (btn) { btn.disabled = true; btn.textContent = 'Preparing...'; }
-	status.style.display = 'block';
+	showBackupStatus(status);
 	status.innerHTML = '<span class="text-muted"><span class="spinner-border spinner-border-sm me-1"></span> Downloading '
 		+ smEsc(chainId) + ' onto the node and recovering its key there...</span>';
 
@@ -314,7 +317,14 @@ function stageChainFailed(btn, html) {
 // the poller reports what it said.
 var verifyPending = null;
 function openVerifyModal(chainId, profile, seq, when, needs, btn) {
-	verifyPending = { chainId: chainId, profile: profile, seq: seq, btn: btn };
+	askVerify({ chain_id: chainId, profile: profile, seq: seq, space_id: backupSpaceOfChain[chainId] || 0 }, when, needs, btn);
+}
+// A standalone backup is one archive, named by its file name; it has no runs.
+function openArchiveVerifyModal(filename, profile, spaceId, when, needs, btn) {
+	askVerify({ filename: filename, profile: profile, space_id: spaceId }, when, needs, btn);
+}
+function askVerify(backup, when, needs, btn) {
+	verifyPending = { backup: backup, btn: btn };
 	document.getElementById('vm_title').textContent = when;
 	document.getElementById('vm_needs').textContent = needs;
 	document.getElementById('verifyModal').showModal();
@@ -329,12 +339,11 @@ function submitVerifyModal(level) {
 	var status = document.getElementById('backupScanStatus');
 	var btn = v.btn;
 	if (btn) { btn.disabled = true; btn.textContent = 'Verifying...'; }
-	status.style.display = 'block';
+	showBackupStatus(status);
 	status.innerHTML = '<span class="text-muted"><span class="spinner-border spinner-border-sm me-1"></span> '
 		+ (level === 3 ? 'Rehearsing a restore of ' : 'Opening and reading ') + 'the backup on the node...</span>';
 
-	smApiPost('backup_actions', { action: 'verify_backup', node_id: backupNodeId,
-			chain_id: v.chainId, profile: v.profile, seq: v.seq, level: level, space_id: backupSpaceOfChain[v.chainId] || 0 })
+	smApiPost('backup_actions', Object.assign({ action: 'verify_backup', node_id: backupNodeId, level: level }, v.backup))
 		.then(function(data) {
 			if (!data.success) {
 				verifyBackupFailed(btn, smEsc(data.message));
@@ -357,7 +366,7 @@ function bringBackObjects(chainId, profile, seq, when, btn) {
 		+ when + '? Only files the file store cannot serve are touched; nothing on the node is overwritten and nothing in any bucket is deleted.', function() {
 		var status = document.getElementById('backupScanStatus');
 		if (btn) { btn.disabled = true; btn.textContent = 'Asking the node...'; }
-		status.style.display = 'block';
+		showBackupStatus(status);
 		status.innerHTML = '<span class="text-muted"><span class="spinner-border spinner-border-sm me-1"></span> '
 			+ 'Asking the node which offloaded files its file store cannot serve...</span>';
 		smApiPost('backup_actions', { action: 'restore_objects', node_id: backupNodeId,
@@ -377,6 +386,12 @@ function bringBackObjects(chainId, profile, seq, when, btn) {
 				status.innerHTML = '<span class="text-danger">Request failed</span>';
 			});
 	});
+}
+// The line a button's answer is written on is above the backups, which can be a
+// long list: pressing a button brings it into view, clear of the page's header.
+function showBackupStatus(status) {
+	status.hidden = false;
+	status.scrollIntoView({ block: 'center' });
 }
 function verifyBackupFailed(btn, html) {
 	if (btn) { btn.disabled = false; btn.textContent = 'Verify'; }
@@ -451,16 +466,18 @@ function pollUploadJob(jobId, btn, retries) {
 		});
 }
 
-function deleteBackup(target, filename, localPath, cloudPath) {
+function deleteBackup(target, filename, localPath, cloudPath, spaceId, withKeyFile) {
 	var locations;
 	if (target === 'both')       locations = 'BOTH the local copy and the cloud copy';
 	else if (target === 'local') locations = 'the local copy';
 	else                         locations = 'the cloud copy';
 
-	JoineryModal.confirm('Delete ' + filename + '? This will remove ' + locations + '. This cannot be undone.', function() {
+	JoineryModal.confirm('Delete ' + filename + '? This will remove ' + locations + '.'
+		+ (withKeyFile ? ' The cloud copy\'s key file and its offloaded-files index go with it.' : '')
+		+ ' This cannot be undone.', function() {
 		smApiPost('backup_actions', {
 			action: 'delete_file', node_id: backupNodeId, target: target,
-			local_path: localPath, cloud_path: cloudPath, space_id: backupSpaceOfPath[cloudPath] || 0
+			local_path: localPath, cloud_path: cloudPath, space_id: spaceId
 		})
 			.then(function(data) {
 				if (!data.success) {
@@ -484,7 +501,7 @@ var SM_DO = {
 	refreshBackupList: refreshBackupList,
 	openRestoreModal: openRestoreModal, closeRestoreModal: closeRestoreModal, submitRestoreModal: submitRestoreModal,
 	openChainRestoreModal: openChainRestoreModal, closeChainRestoreModal: closeChainRestoreModal, submitChainRestoreModal: submitChainRestoreModal,
-	openVerifyModal: openVerifyModal, closeVerifyModal: closeVerifyModal, submitVerifyModal: submitVerifyModal,
+	openVerifyModal: openVerifyModal, openArchiveVerifyModal: openArchiveVerifyModal, closeVerifyModal: closeVerifyModal, submitVerifyModal: submitVerifyModal,
 	downloadBackup: downloadBackup, uploadBackup: uploadBackup, deleteBackup: deleteBackup,
 	stageChain: stageChain, bringBackObjects: bringBackObjects,
 	verifyNewest: function () {

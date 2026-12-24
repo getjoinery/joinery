@@ -4,21 +4,23 @@
  *
  * A backup that has never been opened is a hope. On the interval the site sets
  * (backup_verify_every_days, 7 by default, 0 never) this opens and reads the
- * newest backup the site took of itself: every archive a restore of it would
- * need is downloaded from the site's own target, decrypted with the site's own
- * key and read to the end, then removed. Nothing on the site is touched. The
- * proof lands on the run's own history row, where the Backups page shows
- * "verified restorable" with the date.
+ * newest backup the site took of itself, a run of a chain or a standalone
+ * backup: every archive a restore of it would need is downloaded from the
+ * site's own target, decrypted with the site's own key and read to the end,
+ * then removed. Nothing on the site is touched. The proof lands on the run's
+ * own history row, where the Backups page shows "verified restorable" with the
+ * date.
  *
  * Always level 2. A rehearsal (level 3: replaying into scratch and a throwaway
  * database) is the Backups page's own button, chosen by a person; no schedule
  * runs one.
  *
  * Activated alongside BackupRun (BackupNightly): a site that backs itself up
- * verifies itself. A site that takes no backups of its own has nothing to
- * verify and says so, as a skip — a management node's backups of it are
- * verified from that management node.
+ * verifies itself. A site with no backup of its own in backup storage has
+ * nothing to verify and says so, as a skip — a management node's backups of it
+ * are verified from that management node.
  *
+ * @version 1.4 - a dry run says what the newest backup is, a standalone one or a run of a chain
  * @version 1.3 - the interval is BackupRunner::verify_every_days(): one that is not a number is 7 days, not never
  * @version 1.2 - holds off for BackupVerifyLauncher::COOLDOWN_SECONDS after any verify on this machine, a management
  *                node's included, so the two never read back to back
@@ -64,9 +66,12 @@ class BackupVerify implements ScheduledTaskInterface, ScheduledTaskDryRunnable {
 		if ($run === null) {
 			return array('status' => 'skipped', 'message' => $due['reason']);
 		}
+		// Only an incremental needs other backups beside its own archives.
+		$incremental = (string)$run->get('bkh_chain_id') !== '' && (int)$run->get('bkh_chain_seq') > 0;
 		$which = 'the backup of ' . BackupVerifier::when_words((string)$run->get('bkh_start_time'))
-			. ' (' . BackupFetch::human((int)$run->get('bkh_bytes')) . ' in its own archives, plus the full backup and '
-			. 'every incremental it depends on)';
+			. ' (' . BackupFetch::human((int)$run->get('bkh_bytes'))
+			. ($incremental ? ' in its own archives, plus the full backup and every incremental it depends on' : '')
+			. ((string)$run->get('bkh_type') === 'database' ? ', database only' : '') . ')';
 		if (!$due['due']) {
 			return array('status' => 'skipped', 'message' => 'Would not verify today: ' . $due['reason']
 				. ' The next one would open and read ' . $which . '.');

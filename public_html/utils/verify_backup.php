@@ -16,6 +16,11 @@
  *   under the backup working area and loads the dump into a throwaway database
  *   on this machine's own PostgreSQL, counts what came back, and deletes both.
  *
+ * A standalone backup (one archive that needs no other) is proven the same way:
+ * its key file is opened with this machine's own key, the archive and its
+ * offloaded-files index are staged, and a whole-site archive must hold the
+ * site's files and exactly one database dump, read to its end like the rest.
+ *
  * Offloaded files (specs/implemented/backup_offloaded_files.md § Verification) are proven
  * with the rest. Level 2 opens the epoch envelope of every epoch the run's
  * index names with this machine's own key — no request per object; backup storage
@@ -57,6 +62,18 @@
  * level-3 sample, keyed by the object's name in the index. Both are optional
  * on the wire and bounded (BackupStaging::link_map).
  *
+ * A standalone backup is named by its archive's file name, with neither a
+ * manifest nor a run number. artifact_urls carries the archive, its key file
+ * and, when it has one, its offloaded-files index:
+ *
+ *   {"filename":"site-20260912_044520.tar.gz.enc","profile":"manager","level":2,
+ *    "artifact_urls":{"site-20260912_044520.tar.gz.enc":"https://…",
+ *                     "site-20260912_044520.tar.gz.enc.keys.json":"https://…",
+ *                     "site-20260912_044520.objects.json.gz":"https://…"},
+ *    "epoch_envelope_urls":{"epoch-20260901_000000":"https://…"}}
+ *
+ * A request names a chain or an archive; both, or neither, is malformed.
+ *
  * The shell entry (maintenance_scripts/sysadmin_tools/verify_backup.sh) drives
  * the same engine over a chain an operator downloaded by hand, with a key the
  * operator recovered — the one path that exercises the recovery private key.
@@ -72,8 +89,8 @@
  *
  *   VERIFY_RESULT=pass|fail|skipped
  *   VERIFY_LEVEL=2|3
- *   VERIFY_RUN=<chain_id>/<seq>
- *   VERIFY_RUN_TIME=<manifest run time, UTC>
+ *   VERIFY_RUN=<chain_id>/<seq>, or the archive's name for a standalone backup
+ *   VERIFY_RUN_TIME=<when the run was taken, UTC>
  *   VERIFY_ARTIFACTS=<n read>
  *   VERIFY_BYTES=<bytes read>
  *   VERIFY_FILES=<entries listed (2) or files restored (3)>
@@ -96,6 +113,7 @@
  * Validate with `php -l` only — never the file validator (this is a CLI with a
  * run-on-include body).
  *
+ * @version 1.7 - a standalone backup, named by its archive (filename in the request); a chain's request and answer are as they were
  * @version 1.6 - a disk too small for the next download is a skip with its two numbers, not a backup that failed to open
  * @version 1.5 - the refuse and finish helpers are declared never; a failed offloaded-file read before the plan is known still reports the run
  * @version 1.4 - a verify that read from backup storage stamps the machine (BackupVerifyLauncher::note_verified)
@@ -137,7 +155,11 @@ function verify_backup_refuse($message, $code = 2): never {
 	$row = $GLOBALS['verify_backup_row'] ?? null;
 	if (is_array($row)) {
 		try {
-			BackupVerifier::note_history($row['chain_id'], $row['seq'], $row['profile'], $message);
+			if (isset($row['archive'])) {
+				BackupVerifier::note_standalone($row['archive'], $row['profile'], $message);
+			} else {
+				BackupVerifier::note_history($row['chain_id'], $row['seq'], $row['profile'], $message);
+			}
 		} catch (\Throwable $e) {
 			fwrite(STDERR, 'could not note the history row: ' . $e->getMessage() . "\n");
 		}
@@ -181,6 +203,66 @@ function verify_backup_stamp(array $result, $chain_id, $seq, $profile = null) {
 	} catch (\Throwable $e) {
 		fwrite(STDERR, 'could not stamp the history row: ' . $e->getMessage() . "\n");
 	}
+}
+
+/** verify_backup_stamp() for a standalone backup, whose row is found by its archive's name. */
+function verify_backup_stamp_standalone(array $result, $archive, $profile) {
+	try {
+		BackupVerifier::stamp_standalone($result, $archive, $profile);
+	} catch (\Throwable $e) {
+		fwrite(STDERR, 'could not stamp the history row: ' . $e->getMessage() . "\n");
+	}
+}
+
+/**
+ * A result for a set that could not be staged, from the exception that said
+ * so. $fetching is the file that was on its way. An object retention deleted
+ * from under this verify is named as `gone`, so the next pass verifies a newer
+ * backup rather than retrying. A disk with no room for the next file is a skip
+ * with its two numbers: it says nothing about the backup.
+ */
+function verify_backup_not_staged(\Throwable $e, $level, $run, $run_time, $fetching) {
+	$reason = $e->getMessage();
+	if ($fetching !== '' && preg_match('/HTTP 40[34]\b/', $reason)) {
+		$reason = 'gone: ' . $fetching . ' is no longer in backup storage (' . $reason . ')';
+	}
+	$failed = array('result' => BackupVerifier::RESULT_FAIL, 'level' => $level, 'run' => $run, 'run_time' => $run_time,
+		'reason' => $reason);
+	if ($e instanceof BackupStagingException && $e->short !== null) {
+		$failed = array('result' => BackupVerifier::RESULT_SKIPPED, 'reason' => 'disk') + $e->short + $failed;
+	}
+	return $failed;
+}
+
+/**
+ * The verify of one standalone backup, from its first download to its answer.
+ * The locks are held and the clean-up is registered by the time this runs.
+ */
+function verify_backup_standalone($archive, $profile, $level, $work, array $artifact_urls, array $envelope_urls, array $object_urls): never {
+	$fetching = '';
+	try {
+		BackupStaging::prepare_workspace($work);
+		$staged = BackupVerifier::stage_standalone($profile, $work, $archive, $level, $artifact_urls, $envelope_urls, $object_urls,
+			function ($what, $name) use (&$fetching) { $fetching = ($what === 'fetching') ? $name : ''; });
+		if ($staged['skip'] !== null) {
+			$result = $staged['skip'];
+		} elseif ($level === BackupVerifier::LEVEL_REHEARSE) {
+			$db = verify_backup_db();
+			$GLOBALS['verify_backup_cleanup']['db']      = $db;
+			$GLOBALS['verify_backup_cleanup']['db_name'] = BackupVerifier::throwaway_db_name($archive);
+			$result = BackupVerifier::rehearse_standalone($work, $archive, $staged['key_file'], $db, $staged['objects']);
+			$GLOBALS['verify_backup_cleanup']['db_name'] = '';   // the rehearsal dropped it on its way out
+		} else {
+			$result = BackupVerifier::read_standalone($work, $archive, $staged['key_file'], $staged['objects']);
+		}
+	} catch (BackupStagingException | BackupObjectsException $e) {
+		if ($e instanceof BackupStagingException && $e->getCode() === BackupStagingException::MALFORMED) {
+			verify_backup_refuse($e->getMessage(), $e->getCode());
+		}
+		$result = verify_backup_not_staged($e, $level, $archive, BackupVerifier::archive_time($archive), $fetching);
+	}
+	verify_backup_stamp_standalone($result, $archive, $profile);
+	verify_backup_finish($result);
 }
 
 /** The newest run this machine's history holds for a chain, or 0. */
@@ -279,7 +361,7 @@ if (is_array($config) && array_key_exists('artifacts_dir', $config)) {
 }
 
 try {
-	$request = BackupStaging::parse_request($config, array('level', 'epoch_envelope_urls', 'object_urls'));
+	$request = BackupStaging::parse_request($config, array('level', 'epoch_envelope_urls', 'object_urls'), true);
 	$envelope_urls = BackupStaging::link_map($request['epoch_envelope_urls'] ?? null, 'epoch_envelope_urls',
 		BackupStaging::EPOCH_ID_PATTERN, 64);
 	$object_urls   = BackupStaging::link_map($request['object_urls'] ?? null, 'object_urls');
@@ -288,11 +370,12 @@ try {
 }
 unset($config);
 
-$chain_id      = $request['chain_id'];
+$archive       = $request['filename'] ?? '';   // a standalone backup; '' for a chain
+$chain_id      = $request['chain_id'] ?? '';
 $profile       = $request['profile'];
-$manifest_url  = $request['manifest_url'];
+$manifest_url  = $request['manifest_url'] ?? '';
 $artifact_urls = $request['artifact_urls'];
-$seq           = $request['seq'];
+$seq           = $request['seq'] ?? null;
 $level         = isset($request['level']) ? (int)$request['level'] : 0;
 unset($request);
 if ($object_urls && $level !== BackupVerifier::LEVEL_REHEARSE) {
@@ -301,9 +384,12 @@ if ($object_urls && $level !== BackupVerifier::LEVEL_REHEARSE) {
 
 // From here a refusal names its run. A seq of null is the newest run in the
 // manifest, which is not known yet; the note then goes to the newest row of
-// the chain, which is what a person asked to verify.
-$GLOBALS['verify_backup_row'] = array('chain_id' => $chain_id, 'profile' => $profile,
-	'seq' => ($seq === null) ? verify_backup_newest_seq($chain_id, $profile) : (int)$seq);
+// the chain, which is what a person asked to verify. A standalone backup is
+// one run, and its row is found by its archive's name.
+$GLOBALS['verify_backup_row'] = ($archive !== '')
+	? array('archive' => $archive, 'profile' => $profile)
+	: array('chain_id' => $chain_id, 'profile' => $profile,
+		'seq' => ($seq === null) ? verify_backup_newest_seq($chain_id, $profile) : (int)$seq);
 
 if (!BackupVerifier::is_runnable_level($level)) {
 	verify_backup_refuse("'level' must be 2 (open and read) or 3 (rehearse a restore)");
@@ -338,7 +424,13 @@ while (($locks = BackupRunner::take_locks($lock_plan)) === false) {
 			'reason' => 'busy: another backup was running on this machine for the whole of the '
 				. (int)(VERIFY_LOCK_WAIT_SECONDS / 60) . ' minutes this verify waited',
 		);
-		verify_backup_stamp($busy, $chain_id, $GLOBALS['verify_backup_row']['seq'], $profile);
+		if ($archive !== '') {
+			$busy['run']      = $archive;
+			$busy['run_time'] = BackupVerifier::archive_time($archive);
+			verify_backup_stamp_standalone($busy, $archive, $profile);
+		} else {
+			verify_backup_stamp($busy, $chain_id, $GLOBALS['verify_backup_row']['seq'], $profile);
+		}
 		verify_backup_finish($busy);
 	}
 	sleep(VERIFY_LOCK_POLL_SECONDS);
@@ -362,6 +454,10 @@ register_shutdown_function(function () {
 		BackupRunner::release_locks($c['locks']);
 	}
 });
+
+if ($archive !== '') {
+	verify_backup_standalone($archive, $profile, $level, $work, $artifact_urls, $envelope_urls, $object_urls);   // never returns
+}
 
 // ── Stage the set ───────────────────────────────────────────────────────────
 $fetching = '';
@@ -412,35 +508,11 @@ try {
 		verify_backup_refuse('the request links offloaded files, but run ' . (int)$plan['seq'] . ' of '
 			. $chain_id . ' carries no index of them');
 	}
-} catch (BackupObjectsException $e) {
-	$failed = array(
-		'result'   => BackupVerifier::RESULT_FAIL,
-		'level'    => $level,
-		'run'      => $chain_id . '/' . (isset($plan) ? (int)$plan['seq'] : ($seq === null ? '' : (int)$seq)),
-		'run_time' => isset($manifest, $plan) ? BackupVerifier::run_time($manifest, $plan['seq']) : '',
-		'reason'   => $e->getMessage(),
-	);
-	verify_backup_stamp($failed, $chain_id, isset($plan) ? $plan['seq'] : $GLOBALS['verify_backup_row']['seq'], $profile);
-	verify_backup_finish($failed);
-} catch (BackupStagingException $e) {
+} catch (BackupObjectsException | BackupStagingException $e) {
 	// The set could not be staged, which is a verify failure with the node's own
-	// reason. An object retention deleted from under this verify is named as
-	// `gone`, so the next pass verifies the newer chain rather than retrying.
-	$reason = $e->getMessage();
-	if ($fetching !== '' && preg_match('/HTTP 40[34]\b/', $reason)) {
-		$reason = 'gone: ' . $fetching . ' is no longer in backup storage (' . $reason . ')';
-	}
-	$failed = array(
-		'result'   => BackupVerifier::RESULT_FAIL,
-		'level'    => $level,
-		'run'      => $chain_id . '/' . (isset($plan) ? (int)$plan['seq'] : ($seq === null ? '' : (int)$seq)),
-		'run_time' => isset($manifest, $plan) ? BackupVerifier::run_time($manifest, $plan['seq']) : '',
-		'reason'   => $reason,
-	);
-	if ($e->short !== null) {
-		// No room to fetch it says nothing about the backup.
-		$failed = array('result' => BackupVerifier::RESULT_SKIPPED, 'reason' => 'disk') + $e->short + $failed;
-	}
+	// reason, or a skip when it was for want of disk.
+	$failed = verify_backup_not_staged($e, $level, $chain_id . '/' . (isset($plan) ? (int)$plan['seq'] : ($seq === null ? '' : (int)$seq)),
+		isset($manifest, $plan) ? BackupVerifier::run_time($manifest, $plan['seq']) : '', $fetching);
 	verify_backup_stamp($failed, $chain_id, isset($plan) ? $plan['seq'] : $GLOBALS['verify_backup_row']['seq'], $profile);
 	verify_backup_finish($failed);
 }

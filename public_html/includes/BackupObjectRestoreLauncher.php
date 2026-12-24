@@ -29,6 +29,7 @@
  *
  * No key and no credential is printed or written anywhere by this class.
  *
+ * @version 1.4.0 - newest_run() asks for a chain itself: the newest backup to verify may be a standalone one
  * @version 1.3.0 - every epoch's key is opened before the first file, and the files that have one go first, on any page
  * @version 1.2.0 - carries on past a file that cannot be brought back; the record counts them and names the first few
  * @version 1.1.0 - a run's files are brought back from the target it went to (BackupRunner::plan_for_run())
@@ -92,9 +93,20 @@ class BackupObjectRestoreLauncher {
 		return $started !== false && (($now_ts ?? time()) - $started) < self::STALE_SECONDS;
 	}
 
-	/** The newest backup of this site's own that a restore can read from. */
+	/**
+	 * The newest backup of this site's own that offloaded files are brought
+	 * back from: the newest successful offsite run of a chain, whatever
+	 * standalone backups are newer (request() names a chain and a run of it).
+	 *
+	 * @return BackupHistory|null
+	 */
 	public static function newest_run() {
-		return BackupVerifyLauncher::newest_run();
+		$rows = new MultiBackupHistory(
+			array('profile' => BackupProfile::SITE, 'outcome' => 'success', 'offsite' => true,
+			      'deleted' => false, 'chained' => true, 'type' => 'project'),
+			array('bkh_start_time' => 'DESC'), 1, 0);
+		foreach ($rows as $row) { return $row; }
+		return null;
 	}
 
 	/**

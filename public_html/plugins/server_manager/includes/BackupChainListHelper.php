@@ -11,6 +11,11 @@
  * So chains are listed as chains: one row per chain, with the runs inside it as
  * the restore points, read from the manifest that is the restore contract.
  *
+ * Standalone archives come back too, in a list of their own ('archives'): one
+ * file is one restore point, with its key file and its offloaded-files index.
+ *
+ * @version 1.11 - standalone archives are listed ('archives'), all of them; archive_files(), archive_stem() and
+ *                 is_archive_name() are the one answer to which files belong to an archive
  * @version 1.10 - staged_runs(): which runs of which chains a Prepare has put on the node, from its stage
  *                  jobs' STAGE_CHAIN / STAGE_SEQ lines; a restore is offered only for those (B39, B40)
  * @version 1.9 - each run names its own manifest and the sha256 the broker recorded for it, and a chain whose
@@ -52,6 +57,38 @@ class BackupChainListHelper {
 	}
 
 	/**
+	 * Whether this is the bare name of a backup archive, as the agent takes one
+	 * (backupFileName): no folder in it, and short enough that its key file's
+	 * name is taken too.
+	 */
+	public static function is_archive_name($name): bool {
+		$name = (string)$name;
+		return BackupNaming::is_backup($name)
+			&& strlen(BackupEnvelope::sidecar_name($name)) <= 255
+			&& preg_match('/^[A-Za-z0-9][A-Za-z0-9._-]*\z/', $name) === 1;
+	}
+
+	/** An archive's name without its ending: what its index's name begins with. */
+	public static function archive_stem($archive): string {
+		return substr((string)$archive, 0, -strlen(BackupNaming::extension_of($archive)));
+	}
+
+	/**
+	 * The files a standalone backup is made of, by bare name: the archive, its
+	 * key file, and for a whole site its offloaded-files index. One from a run
+	 * with no offloaded files has no index, and one that is not encrypted has
+	 * no key file. A database-only backup never has an index: one that would
+	 * carry its name is a whole-site backup's.
+	 *
+	 * @return array{archive:string, key:string, index?:string}
+	 */
+	public static function archive_files($archive): array {
+		$archive = (string)$archive;
+		return ['archive' => $archive, 'key' => BackupEnvelope::sidecar_name($archive)]
+			+ (BackupNaming::restore_type($archive) === 'project' ? ['index' => BackupNaming::index_for_archive($archive)] : []);
+	}
+
+	/**
 	 * The bucket path a chain lives at, in the storage space that holds it.
 	 *
 	 * `{space base}{profile}/{chain_id}`. The profile segment is not
@@ -72,14 +109,20 @@ class BackupChainListHelper {
 	 *
 	 * Each: ['chain_id', 'space_id', 'space_state', 'target_name', 'created', 'updated',
 	 * 'runs' => [['seq','level','time','bytes', 'artifacts' => [kind => bytes]]], 'bytes'].
-	 * Returns ['chains' => [...], 'objects' => [profile => ['count', 'bytes', 'epochs']],
-	 * 'error' => ?string]. 'objects' is the object store — the offloaded files
-	 * each profile keeps once under objects/ — as the listings show it.
+	 * Returns ['chains' => [...], 'archives' => [...], 'objects' => [profile => ['count', 'bytes', 'epochs']],
+	 * 'listings' => [space id => the space's whole listing], 'error' => ?string].
+	 * 'archives' is every standalone archive, newest first (archives_in()); it
+	 * is not cut, since one costs no request of its own. 'objects' is the
+	 * object store — the offloaded files each profile keeps once under
+	 * objects/ — as the listings show it. 'listings' is for a caller that
+	 * wants more from them (BackupListHelper::get_for_node()).
 	 * A space that cannot be listed is named in 'error'; the others still list.
 	 */
 	public static function for_node($node, $max_chains = 20) {
 		$chains = [];
+		$archives = [];
 		$objects = [];
+		$listings = [];
 		$errors = [];
 		foreach (StorageSpace::of_owner(StorageSpace::OWNER_NODE, (int)$node->key) as $space) {
 			$one = self::for_space($space, $max_chains);
@@ -87,6 +130,8 @@ class BackupChainListHelper {
 				$errors[] = $one['error'];
 			}
 			foreach ($one['chains'] as $c) { $chains[] = $c; }
+			foreach ($one['archives'] as $a) { $archives[] = $a; }
+			if (isset($one['listing'])) { $listings[(int)$space->key] = $one['listing']; }
 			foreach ($one['objects'] as $profile => $o) {
 				$objects[$profile] = $objects[$profile] ?? ['count' => 0, 'bytes' => 0, 'epochs' => 0];
 				$objects[$profile]['count']  += $o['count'];
@@ -95,16 +140,17 @@ class BackupChainListHelper {
 			}
 		}
 		usort($chains, function ($a, $b) { return strcmp($b['chain_id'], $a['chain_id']); });
-		return ['chains' => array_slice($chains, 0, $max_chains), 'objects' => $objects,
-			'error' => $errors ? implode('; ', $errors) : null];
+		usort($archives, [self::class, 'newest_archive_first']);
+		return ['chains' => array_slice($chains, 0, $max_chains), 'archives' => $archives, 'objects' => $objects,
+			'listings' => $listings, 'error' => $errors ? implode('; ', $errors) : null];
 	}
 
-	/** for_node() for one space. */
+	/** for_node() for one space, whose whole listing is 'listing' (not there when it could not be read). */
 	public static function for_space(StorageSpace $space, $max_chains = 20) {
 		try {
 			list($target, $creds, $bucket) = $space->reach();
 		} catch (StorageSpaceException $e) {
-			return ['chains' => [], 'objects' => [], 'error' => $e->getMessage()];
+			return ['chains' => [], 'archives' => [], 'objects' => [], 'error' => $e->getMessage()];
 		}
 		$node_prefix = $space->base();
 		// This space only, every page of it: backup storage holds one object
@@ -112,7 +158,7 @@ class BackupChainListHelper {
 		try {
 			$files = S3Signer::list($creds, $bucket, $node_prefix);
 		} catch (Exception $e) {
-			return ['chains' => [], 'objects' => [], 'error' => $space->describe() . ': ' . $e->getMessage()];
+			return ['chains' => [], 'archives' => [], 'objects' => [], 'error' => $space->describe() . ': ' . $e->getMessage()];
 		}
 
 		// Gather the manifests, the byte total of each chain's objects, and the
@@ -229,7 +275,62 @@ class BackupChainListHelper {
 			];
 		}
 
-		return ['chains' => $chains, 'objects' => $objects, 'error' => null];
+		$archives = self::archives_in($files, $node_prefix, [
+			'space_id'    => (int)$space->key,
+			'space_state' => (string)$space->get('sps_state'),
+			'target_name' => (string)$target->get('bkt_name'),
+		]);
+		return ['chains' => $chains, 'archives' => $archives, 'objects' => $objects, 'listing' => $files, 'error' => null];
+	}
+
+	/**
+	 * The standalone archives in one space's listing, newest first.
+	 *
+	 * Each: ['name', 'key', 'profile', 'time' => unix time from the name, 0 for a name with no
+	 * stamp, 'stored' => when the file landed, 'type' => 'project' | 'database', 'encrypted',
+	 * 'complete' => whether its key file is there (FleetBackupRetention::is_complete()),
+	 * 'bytes' => of the archive and its index, 'index_bytes'], and $space's fields.
+	 * Pure: the listing decides everything.
+	 */
+	public static function archives_in(array $listing, string $node_prefix, array $space): array {
+		$loose = [];
+		foreach ($listing as $f) {
+			$parts = strpos((string)$f['key'], $node_prefix) === 0 ? explode('/', substr((string)$f['key'], strlen($node_prefix))) : [];
+			if (count($parts) === 2 && in_array($parts[0], BackupProfile::names(), true)) {
+				$loose[$parts[0]][$parts[1]] = $f;
+			}
+		}
+		$out = [];
+		foreach ($loose as $profile => $by_name) {
+			foreach ($by_name as $name => $f) {
+				$name = (string)$name;
+				if (!self::is_archive_name($name)) {
+					continue;
+				}
+				$files_of = self::archive_files($name);
+				$index_bytes = (int)($by_name[$files_of['index'] ?? '']['size'] ?? 0);
+				$out[] = [
+					'name'        => $name,
+					'key'         => (string)$f['key'],
+					'profile'     => (string)$profile,
+					'time'        => FleetBackupRetention::start_time_of($name),
+					'stored'      => (string)($f['last_modified'] ?? ''),
+					'type'        => BackupNaming::restore_type($name),
+					'encrypted'   => BackupNaming::is_encrypted($name),
+					'complete'    => FleetBackupRetention::is_complete(['name' => $name,
+						'keys' => array_filter($files_of, function ($n) use ($by_name) { return isset($by_name[$n]); })]),
+					'bytes'       => (int)$f['size'] + $index_bytes,
+					'index_bytes' => $index_bytes,
+				] + $space;
+			}
+		}
+		usort($out, [self::class, 'newest_archive_first']);
+		return $out;
+	}
+
+	/** Newest first by the time in the name; the name decides between two of one time. */
+	private static function newest_archive_first(array $a, array $b): int {
+		return ($b['time'] <=> $a['time']) ?: strcmp($b['name'], $a['name']);
 	}
 
 	/** Bytes as a short human string — BackupRunner::human(), the one backup-size format. */

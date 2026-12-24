@@ -2299,6 +2299,97 @@ if (!$verify_target) {
 	$pages = $walk($short_sign);
 	check(count($pages) === 3 && count($pages[0]['params']['object_urls']) === BackupObjectRestore::PAGE_MAX && $ok_max,
 		'with short links the page stops at PAGE_MAX (' . BackupObjectRestore::PAGE_MAX . ') objects', count($pages) . ' pages');
+
+	section('verify_backup: a standalone backup is named by its archive, and gets its own three links');
+	$sbase = dirname(rtrim($vprefix, '/')) . '/';
+	$whole = 'mysite-20261008_030000.tar.gz.enc';
+	$whole_files = array($whole, $whole . '.keys.json', 'mysite-20261008_030000.objects.json.gz');
+	$slisting = array();
+	foreach (array_merge($whole_files, array(
+		'mysite-20261008_030000.sql.gz.enc', 'mysite-20261008_030000.sql.gz.enc.keys.json',         // another archive of the same time
+		'mysite-20261008_030000.1.tar.gz.enc', 'mysite-20261008_030000.1.tar.gz.enc.keys.json',     // others that begin the same
+		'mysite-20261008_030000.1.objects.json.gz', 'mysite-20261008_030000.tar.gz.enc.1', 'mysite-20261008_030000.tar.gz',
+		'mysite-20261008_030000.tar.gz.enc.keys.json/deep', 'mysite-20261007_030000.tar.gz.enc')) as $name) {
+		$slisting[] = array('key' => $sbase . $name, 'size' => 10);
+	}
+	$slisting[] = array('key' => str_replace('/manager/', '/site/', $sbase) . $whole . '.keys.json', 'size' => 10);
+	JobCommandBuilder::set_shelf_listing_for_tests($slisting, array($sbase . 'mysite-20261008_030000.objects.json.gz' => $vindex));
+	$ready = array('mgn_agent_version' => JobCommandBuilder::VERIFY_FILENAME_MIN_AGENT_VERSION,
+		'mgn_joinery_version' => JobCommandBuilder::VERIFY_FILENAME_MIN_CORE_VERSION);
+	$with = function (array $fields) use ($verify_node, $ready) {
+		foreach ($fields + $ready as $k => $v) { $verify_node->set($k, $v); }   // read off the row in hand, never saved
+		return $verify_node;
+	};
+	$ask = array('filename' => $whole, 'level' => 2);
+	$sv = JobCommandBuilder::build_verify_backup($with(array()), $ask);
+	check($sv['primitive'] === 'verify_backup' && array_keys($sv['params']) === array('filename', 'profile', 'artifact_urls', 'level', 'epoch_envelope_urls')
+		&& $sv['params']['filename'] === $whole && $sv['params']['profile'] === 'manager' && $sv['params']['level'] === 2,
+		'filename, profile, level and links: no chain id, no manifest and no run number', json_encode(array_keys($sv['params'])));
+	check(array_map($strip, $sv['params']['artifact_urls']) === array_combine($whole_files, array_map(function ($n) use ($sbase) { return 'https://shelf.invalid/' . $sbase . $n; }, $whole_files)),
+		'exactly the archive, its key file and its index, whatever else begins the same', json_encode(array_keys($sv['params']['artifact_urls'])));
+	check(strpos($sv['params']['artifact_urls'][$whole], 'X-Amz-Expires=' . ManagementJob::PRIMITIVE_CLAIM_BUDGETS['verify_backup']) !== false,
+		'each link expires with the job');
+	check(array_map($strip, $sv['params']['epoch_envelope_urls']) === array(
+			'epoch-20260801_000000' => 'https://shelf.invalid/' . $sbase . 'objects/epoch-20260801_000000/envelope.json',
+			'epoch-20260901_000000' => 'https://shelf.invalid/' . $sbase . 'objects/epoch-20260901_000000/envelope.json'),
+		'its index\'s epochs are linked from the same folder', json_encode($sv['params']['epoch_envelope_urls']));
+	check((int)$sv['space_id'] === (int)JobCommandBuilder::node_space($verify_node)->key && !isset($sv['params']['space_id']),
+		'the build names the space it was found in, and the node is not sent it');
+	$sv3 = JobCommandBuilder::build_verify_backup($with(array()), array('level' => 3) + $ask);
+	check(array_keys($sv3['params']['object_urls'] ?? array()) === array('beach.jpg', 'dune.png'), 'a rehearsal carries the sample too');
+	$refused = function (array $fields, array $params) use ($with) {
+		try { JobCommandBuilder::build_verify_backup($with($fields), $params); }
+		catch (Exception $e) { return $e; }
+		return new Exception('built');
+	};
+	$slug = (string)$verify_node->get('mgn_slug');
+
+	// Too old, the agent or the site: said here, in words, and never sent.
+	$e = $refused(array('mgn_agent_version' => '1.156.2'), $ask);
+	check($e instanceof StandaloneVerifyRefused && $e->getMessage() === "Node '{$slug}' runs agent 1.156.2, which cannot verify a standalone backup. "
+		. 'Update its agent to ' . JobCommandBuilder::VERIFY_FILENAME_MIN_AGENT_VERSION . ' or newer.', 'an agent below its floor is refused with the sentence', $e->getMessage());
+	$e = $refused(array('mgn_joinery_version' => '0.8.802'), $ask);
+	check($e instanceof StandaloneVerifyRefused && $e->getMessage() === "Node '{$slug}' runs release 0.8.802, which cannot verify a standalone backup. "
+		. 'Upgrade it to release ' . JobCommandBuilder::VERIFY_FILENAME_MIN_CORE_VERSION . ' or newer.', 'and so is a site below its own, whatever its agent', $e->getMessage());
+	foreach (array('', null) as $unknown) {
+		$e = $refused(array('mgn_joinery_version' => $unknown), $ask);
+		check($e instanceof StandaloneVerifyRefused && strpos($e->getMessage(), 'runs release (unknown), which cannot') !== false,
+			'and one whose release is not known (' . var_export($unknown, true) . ')', $e->getMessage());
+	}
+	JobCommandBuilder::set_shelf_listing_for_tests(array());
+	$e = $refused(array('mgn_agent_version' => '1.156.2'), $ask);
+	check($e instanceof StandaloneVerifyRefused, 'before backup storage is listed at all', $e->getMessage());
+	JobCommandBuilder::set_shelf_listing_for_tests($vlisting);
+	$old_chain = JobCommandBuilder::build_verify_backup($with(array('mgn_agent_version' => AgentVocabulary::FLOOR, 'mgn_joinery_version' => '')),
+		array('chain_id' => 'chain-20260901_040000', 'profile' => 'manager', 'level' => 2, 'filename' => ''));
+	check($old_chain === $verify, 'a chain is still asked for in the same form, of every agent above the floor and any site', json_encode($old_chain));
+
+	JobCommandBuilder::set_shelf_listing_for_tests($slisting);
+	check($refused(array(), $ask + array('chain_id' => 'chain-20260901_040000'))->getMessage() === 'A verify names one backup: a chain or an archive, not both.',
+		'a chain id beside it is refused');
+	check($refused(array(), $ask + array('seq' => 0))->getMessage() === 'A standalone backup has no runs to choose from.', 'and so is a run number');
+	foreach (array('mysite-20261008_030000.tar.gz', $whole . '.keys.json', '../' . $whole, 'manager/' . $whole, '.' . $whole, 'my site.tar.gz.enc',
+			str_repeat('a', 236) . '.tar.gz.enc', 'chain-20260901_040000') as $bad) {
+		$said = $refused(array(), array('filename' => $bad, 'level' => 2))->getMessage();
+		check(strpos($said, 'needs the name of an encrypted archive') !== false, 'not an encrypted archive\'s bare name: ' . substr(json_encode($bad), 0, 60), $said);
+	}
+	check($refused(array(), array('filename' => 'mysite-20261007_030000.tar.gz.enc', 'level' => 2))->getMessage()
+		=== 'The backup mysite-20261007_030000.tar.gz.enc has no key file in backup storage, so nobody can open it.', 'an archive without its key file is not sent');
+	check(strpos($refused(array(), array('filename' => 'mysite-20261008_0300.tar.gz.enc', 'level' => 2))->getMessage(), 'is not in this node\'s backup storage') !== false,
+		'nor one that is not there, though another begins the same');
+	check(strpos($refused(array(), array('profile' => 'site') + $ask)->getMessage(), 'is not in this node\'s backup storage') !== false,
+		'nor one of the other party\'s of the same name');
+	$sdump = JobCommandBuilder::build_verify_backup($with(array()), array('filename' => 'mysite-20261008_030000.sql.gz.enc', 'level' => 3));
+	check(array_keys($sdump['params']['artifact_urls']) === array('mysite-20261008_030000.sql.gz.enc', 'mysite-20261008_030000.sql.gz.enc.keys.json')
+		&& !isset($sdump['params']['epoch_envelope_urls']) && !isset($sdump['params']['object_urls']),
+		'a dump beside a site backup of the same time is not given that backup\'s index', json_encode($sdump['params']));
+	$no_index = array_values(array_filter($slisting, function ($o) use ($sbase) { return $o['key'] !== $sbase . 'mysite-20261008_030000.objects.json.gz'; }));
+	JobCommandBuilder::set_shelf_listing_for_tests($no_index);
+	$sv2 = JobCommandBuilder::build_verify_backup($with(array()), $ask);
+	check(array_keys($sv2['params']['artifact_urls']) === array($whole, $whole . '.keys.json') && !isset($sv2['params']['epoch_envelope_urls']),
+		'a backup with no index gets two links', json_encode($sv2['params']));
+	$sjson = (string)json_encode($sv3);
+	check(strpos($sjson, 'recovery') === false && strpos($sjson, 'credential') === false && strpos($sjson, 'access_key') === false, 'no key and no credential travel', $sjson);
 	JobCommandBuilder::set_shelf_listing_for_tests(null);
 }
 

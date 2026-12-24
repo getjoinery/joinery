@@ -14,11 +14,14 @@
  * must add to that map, never replace it, or the rest of the pass loses track
  * of every machine and the next sibling's backup starts beside the verify.
  *
- * Run as a dry pass, so nothing is dispatched. Rows go to the test database,
- * which carries no nodes of its own, and are deleted.
+ * Run as a dry pass, so nothing is dispatched, but for the last section: which
+ * backup a verify opens, and what becomes of a node too old for it, is decided
+ * as it is sent, so that pass is a real one over the loopback S3 fixture. Rows
+ * go to the test database, which carries no nodes of its own, and are deleted.
  *
  * Run: php tests/run.php --only=plugins/server_manager/tests/fleet_backup_run_pass_test.php
  *
+ * @version 1.4 - a real pass: a node too old to verify a standalone backup is named and backed up, and the next node verified
  * @version 1.3 - the fleet's days are saved as whole numbers only, and a blank or a word already stored is the shipped number
  * @version 1.2 - a node whose machine was busy waits, is named, and is sent its backup again
  * @version 1.1 - its rows are named by harness_fixture_name(), so another run leaves them alone while this one lives
@@ -175,5 +178,107 @@ foreach (array(
 }
 check(FleetBackupPolicy::retention_days(FleetBackupPolicy::fleet_defaults(), $short) === 7,
 	'so a site that asks for 2 days is still kept for 7 when the floor is a word');
+
+section('A node too old to verify a standalone backup is named, backed up, and holds nobody else up');
+
+require_once(PathHelper::getIncludePath('tests/lib/s3_fixtures.php'));
+$fx = s3fx_start();
+if ($fx === null) {
+	harness_skip('a real pass', 'could not start a local PHP HTTP server on 127.0.0.1');
+	harness_finish();
+}
+harness_defer(function () use ($fx) { s3fx_stop($fx); });
+foreach (array($verifying, $sibling, $waiting) as $done) { $done->set('mgn_enabled', false); $done->save(); }
+$target = new BackupTarget(NULL);
+$target->set('bkt_name', harness_fixture_name('fbrp ' . $suffix));
+$target->set('bkt_provider', 's3');
+$target->set('bkt_bucket', 'fbrp');
+$target->set('bkt_path_prefix', 'fbrp');
+$target->set('bkt_credentials', s3fx_creds($fx));
+$target->set('bkt_enabled', true);
+$target->save();
+harness_register_row('bkt_backup_targets', 'bkt_backup_target_id', $target->key);
+$words = array();
+foreach (get_class_methods('JobCommandBuilder') as $m) {
+	if (preg_match('/^build_([a-z0-9_]+)_primitive$/', $m, $mm)) { $words[] = $mm[1]; }
+}
+$archive = 'fbrp-' . gmdate('Ymd_His', time() - 86400) . '.tar.gz.enc';
+$passed = gmdate('Y-m-d H:i:s', time() - 30 * 86400);
+/** A node with one standalone backup in backup storage, verified a month ago. */
+$standalone = function (string $slug, string $agent, string $address) use ($target, $words, $fx, $archive, $passed) {
+	$node = fbrp_node($slug, 0, array(
+		'mgn_mgh_managed_host_id' => null,
+		'mgn_host' => $address,
+		'mgn_agent_public_key' => base64_encode(random_bytes(32)),
+		'mgn_agent_version' => $agent,
+		'mgn_agent_primitives' => implode(',', $words),
+		'mgn_agent_last_poll' => gmdate('Y-m-d H:i:s'),
+		'mgn_joinery_version' => JobCommandBuilder::VERIFY_FILENAME_MIN_CORE_VERSION,
+		'mgn_last_backup_outcome' => 'success',
+		'mgn_last_backup_time' => gmdate('Y-m-d H:i:s', time() - 86400),
+		'mgn_backup_verify_outcome' => 'pass',
+		'mgn_backup_verify_time' => $passed,
+		'mgn_backup_verify_message' => 'Opened and read the backup of a month ago.'));
+	$space = StorageSpace::open(new BackupTarget($target->key, TRUE), StorageSpace::OWNER_NODE, (int)$node->key, $slug);
+	harness_register_row('sps_storage_spaces', 'sps_storage_space_id', $space->key);
+	$key_file = json_encode(array('version' => BackupEnvelope::READABLE_VERSIONS[0], 'recipients' => array(array('kind' => 'recovery'))));
+	foreach (array($archive => 'x', $archive . '.keys.json' => $key_file) as $name => $bytes) {
+		$f = tempnam(sys_get_temp_dir(), 'fbrp');
+		file_put_contents($f, $bytes);
+		S3Signer::put_file(s3fx_creds($fx), 'fbrp', '/' . $space->base() . 'manager/' . $name, $f);
+		@unlink($f);
+	}
+	return array($node, $space);
+};
+list($behind) = $standalone('fbrp-d-' . $suffix, '1.156.2', '198.51.100.62');
+list($ready, $ready_space) = $standalone('fbrp-e-' . $suffix, JobCommandBuilder::VERIFY_FILENAME_MIN_AGENT_VERSION, '198.51.100.63');
+$said = (string)(new FleetBackupRun())->run(array())['message'];
+$jobs_of = function ($node, string $type): array {
+	$out = array();
+	foreach (new MultiManagementJob(array('node_id' => $node->key, 'job_type' => $type)) as $job) {
+		harness_register_row('mjb_management_jobs', 'mjb_management_job_id', $job->key);
+		$out[] = (array)json_decode((string)$job->get('mjb_parameters'), true);
+	}
+	return $out;
+};
+$behind_verifies = $jobs_of($behind, 'verify_backup');
+$behind_backups = $jobs_of($behind, 'backup_run');
+$ready_verifies = $jobs_of($ready, 'verify_backup');
+$ready_backups = $jobs_of($ready, 'backup_run');
+$sentence = "Node '" . $behind->get('mgn_slug') . "' runs agent 1.156.2, which cannot verify a standalone backup. Update its agent to "
+	. JobCommandBuilder::VERIFY_FILENAME_MIN_AGENT_VERSION . ' or newer.';
+check(strpos($said, 'verification skipped ' . $behind->get('mgn_slug') . ' (' . $sentence . ')') !== false && strpos($said, 'problems:') === false,
+	'the pass says which node, why and what to do, and does not call it a problem', $said);
+check($behind_verifies === array(), 'the node is sent no verify');
+$behind->load();
+check((string)$behind->get('mgn_backup_verify_message') === 'Could not start a verification: ' . $sentence
+	&& (string)$behind->get('mgn_backup_verify_outcome') === 'pass' && strpos((string)$behind->get('mgn_backup_verify_time'), $passed) === 0,
+	'its card says so beside the last real result, which stands: no failed verify is recorded',
+	$behind->get('mgn_backup_verify_outcome') . ' ' . $behind->get('mgn_backup_verify_time') . ' ' . $behind->get('mgn_backup_verify_message'));
+check(count($behind_backups) === 1, 'and it is backed up in the same pass', $said);
+check(count($ready_verifies) === 1 && ($ready_verifies[0]['filename'] ?? '') === $archive && ($ready_verifies[0]['level'] ?? 0) === 2
+	&& ($ready_verifies[0]['space_id'] ?? 0) === (int)$ready_space->key && ($ready_verifies[0]['profile'] ?? '') === 'manager' && !isset($ready_verifies[0]['chain_id']),
+	'the next node is sent a verify of its archive, with the names retention reads', json_encode($ready_verifies));
+check($ready_backups === array() && strpos($said, 'verifying 1 node') !== false, 'and its backup waits for it', $said);
+
+// A node whose policy is a full backup every time is asked its versions first:
+// it is due at every tick until it is updated. Its storage cannot be read here,
+// so a pass that listed it would say that instead.
+$behind->set('mgn_backup_policy', array('window_start' => '00:00', 'window_minutes' => 1, 'mode' => 'full'));
+$behind->save();
+s3fx_stop($fx);
+$dispatch = new ReflectionMethod('FleetBackupRun', 'dispatch_verify');
+$why = null;
+try {
+	$dispatch->invoke(null, $behind, FleetBackupPolicy::for_node($behind));
+} catch (Throwable $e) { $why = $e; }
+check($why instanceof StandaloneVerifyRefused && $why->getMessage() === $sentence,
+	'one that takes a full backup every time is refused before its storage is listed', $why ? get_class($why) . ': ' . $why->getMessage() : 'nothing thrown');
+$why = null;
+try {
+	$dispatch->invoke(null, $ready, FleetBackupPolicy::for_node($ready));
+} catch (Throwable $e) { $why = $e; }
+check($why !== null && !($why instanceof StandaloneVerifyRefused) && strpos($why->getMessage(), 'could not be listed') !== false,
+	'where one that can verify has its storage listed', $why ? get_class($why) . ': ' . $why->getMessage() : 'nothing thrown');
 
 harness_finish();

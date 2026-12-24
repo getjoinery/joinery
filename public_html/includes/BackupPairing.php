@@ -118,10 +118,10 @@ class BackupPairing {
 	 *
 	 * $complete_listing lets a caller that has ALREADY listed this node's
 	 * objects answer from what it holds, with no second request. Pass it only
-	 * when the listing is complete for this node's prefix: a truncated one — a
-	 * capped listing such as a page's 500-object S3Signer::list() cap — would report a
-	 * stored envelope as absent, turning a safety check into a source of false
-	 * alarms. When in doubt, pass nothing and let this make its own request.
+	 * when the listing is complete for this node's prefix: a truncated one,
+	 * such as one page of S3Signer::list(), would report a stored envelope as
+	 * absent, turning a safety check into a source of false alarms. When in
+	 * doubt, pass nothing and let this make its own request.
 	 *
 	 * The request it makes when it must is a small control call, but it is a
 	 * NETWORK call on a path where an operator is waiting: S3Signer allows a

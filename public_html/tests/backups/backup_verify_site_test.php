@@ -13,8 +13,13 @@
  * In the test database, because every answer here is "the newest row of a
  * kind" and only an empty history can be reasoned about from a fixture:
  *
- *   * with no backups of its own the task says so and does nothing — a
- *     management node's backups are verified from that management node
+ *   * with no backup of its own in backup storage the task says so and does
+ *     nothing — a management node's backups are verified from that management
+ *     node
+ *   * a site on Full every time is due for its newest standalone backup, and so
+ *     is one that moved there from chains, whatever its old chain was verified
+ *   * only a passed whole-site backup lets this server's disk be encrypted
+ *     where it stands; a database-only one neither does nor hides one
  *   * the Status box picks the newest PASS as "last verified restorable",
  *     and shows a failure only when it is newer than that pass
  *   * the task is due on the interval, of a backup newer than the last verify
@@ -28,6 +33,7 @@ harness_test_mode();
 
 require_once(PathHelper::getIncludePath('includes/BackupVerifyLauncher.php'));
 require_once(PathHelper::getIncludePath('includes/BackupVerifier.php'));
+require_once(PathHelper::getIncludePath('includes/DataRootStatus.php'));
 require_once(PathHelper::getIncludePath('adm/logic/admin_backups_logic.php'));
 require_once(PathHelper::getIncludePath('tasks/BackupVerify.php'));
 require_once(PathHelper::getIncludePath('data/backup_history_class.php'));
@@ -41,11 +47,11 @@ section('A site with no backups of its own has nothing to verify');
 $task = new BackupVerify();
 $r = $task->run(array());
 check($r['status'] === 'skipped', 'the task skips', $r['status']);
-check(strpos($r['message'], 'takes no backups of its own') !== false
+check(strpos($r['message'], 'has no backup of its own in backup storage') !== false
 	&& strpos($r['message'], 'management node') !== false,
 	'and says so in one sentence, naming who does verify them', $r['message']);
 $r = $task->dryRun(array());
-check($r['status'] === 'skipped' && strpos($r['message'], 'takes no backups of its own') !== false,
+check($r['status'] === 'skipped' && strpos($r['message'], 'has no backup of its own in backup storage') !== false,
 	'a dry run says the same');
 
 $m = _admin_backups_milestones();
@@ -54,23 +60,109 @@ check($m['verified'] === null && $m['verify_failed'] === null, 'the Status box h
 // ── Fixture rows ────────────────────────────────────────────────────────────
 $mk = function (array $f) {
 	$row = new BackupHistory(NULL);
-	$row->set('bkh_type', 'project');
+	$row->set('bkh_type', $f['type'] ?? 'project');
 	$row->set('bkh_slug', 'testsite');
 	$row->set('bkh_profile', $f['profile'] ?? 'site');
 	$row->set('bkh_outcome', $f['outcome'] ?? 'success');
-	$row->set('bkh_chain_id', $f['chain'] ?? 'chain-20260901_040000');
-	$row->set('bkh_chain_seq', $f['seq'] ?? 0);
 	$row->set('bkh_start_time', $f['start']);
 	$row->set('bkh_finish_time', $f['start']);
-	$row->set('bkh_upload_time', $f['start']);
+	$row->set('bkh_upload_time', ($f['offsite'] ?? true) ? $f['start'] : null);
 	$row->set('bkh_target_name', 'Test shelf');
-	$row->set_artifacts(array(array('kind' => 'files', 'name' => 'files.tar.gz.enc', 'bytes' => 12345, 'level' => (int)($f['seq'] ?? 0))));
-	foreach (array('verify_time', 'verify_level', 'verify_outcome', 'verify_message') as $k) {
+	if (!empty($f['alone'])) {
+		// A standalone backup: no chain, and an archive named by its stamp.
+		$name = 'testsite-' . gmdate('Ymd_His', strtotime($f['start'] . ' UTC')) . (($f['type'] ?? 'project') === 'database' ? '.sql.gz.enc' : '.tar.gz.enc');
+		$row->set_artifacts(array(array('kind' => 'archive', 'name' => $name, 'bytes' => 54321),
+			array('kind' => 'envelope', 'name' => $name . '.keys.json', 'bytes' => 900)));
+	} else {
+		$row->set('bkh_chain_id', $f['chain'] ?? 'chain-20260901_040000');
+		$row->set('bkh_chain_seq', $f['seq'] ?? 0);
+		$row->set_artifacts(array(array('kind' => 'files', 'name' => 'files.tar.gz.enc', 'bytes' => 12345, 'level' => (int)($f['seq'] ?? 0))));
+	}
+	foreach (array('verify_time', 'verify_level', 'verify_outcome', 'verify_message', 'pruned_time', 'delete_time') as $k) {
 		if (isset($f[$k])) { $row->set('bkh_' . $k, $f[$k]); }
 	}
 	$row->save();
 	return $row;
 };
+
+/** An empty history again, through the model. */
+$clear = function () {
+	foreach (new MultiBackupHistory(array()) as $row) { $row->permanent_delete(); }
+};
+
+// ── Full every time ─────────────────────────────────────────────────────────
+section('A site that has always been on Full every time verifies its newest backup');
+
+harness_set_setting_mem('backup_verify_every_days', '7');
+$mk(array('alone' => true, 'start' => '2026-09-01 04:00:00'));
+$a2 = $mk(array('alone' => true, 'start' => '2026-09-02 04:00:00'));
+// None of these is one to verify, however new.
+$mk(array('alone' => true, 'start' => '2026-09-03 04:00:00', 'pruned_time' => '2026-09-04 04:00:00', 'delete_time' => '2026-09-04 04:00:00'));
+$mk(array('alone' => true, 'start' => '2026-09-04 04:00:00', 'delete_time' => '2026-09-04 05:00:00'));
+$mk(array('alone' => true, 'start' => '2026-09-05 04:00:00', 'offsite' => false));
+$mk(array('alone' => true, 'start' => '2026-09-06 04:00:00', 'outcome' => 'failed'));
+$mk(array('alone' => true, 'start' => '2026-09-07 04:00:00', 'profile' => 'manager'));
+
+$d = BackupVerifyLauncher::due(7, '2026-09-08 04:30:00');
+check($d['due'] && $d['run'] !== null && (int)$d['run']->key === (int)$a2->key && $d['reason'] === 'never verified',
+	'it is due, for the newest one this site still keeps in backup storage', $d['reason'] . ', row ' . ($d['run'] ? $d['run']->key : 'none'));
+$r = $task->dryRun(array());
+check($r['status'] === 'success' && strpos($r['message'], 'Would open and read the backup of 2026-09-02 04:00 UTC (55.2 KB)') === 0,
+	'the dry run names it, and no full backup it depends on', $r['message']);
+$a3 = $mk(array('alone' => true, 'type' => 'database', 'start' => '2026-09-08 04:00:00'));
+$r = $task->dryRun(array());
+check($r['status'] === 'success' && strpos($r['message'], 'the backup of 2026-09-08 04:00 UTC (55.2 KB, database only)') !== false,
+	'a newer database-only one is the one to open, and is said to be one', $r['message']);
+$db->exec("UPDATE bkh_backup_history SET bkh_verify_time = '2026-09-08 04:31:00', bkh_verify_level = 2, bkh_verify_outcome = 'pass' WHERE bkh_backup_history_id = " . (int)$a3->key);
+$d = BackupVerifyLauncher::due(7, '2026-09-20 04:30:00');
+check(!$d['due'] && strpos($d['reason'], 'the one last verified') !== false, 'once verified, it is not opened again', $d['reason']);
+
+section('A site that moved from chains to Full every time verifies its newest backup, not the old chain');
+
+$clear();
+$mk(array('seq' => 3, 'start' => '2026-09-01 04:00:00', 'verify_time' => '2026-09-01 10:00:00', 'verify_level' => 2, 'verify_outcome' => 'pass'));
+$moved = $mk(array('alone' => true, 'start' => '2026-09-09 04:00:00'));
+$d = BackupVerifyLauncher::due(7, '2026-09-09 04:30:00');
+check($d['due'] && (int)$d['run']->key === (int)$moved->key, 'due, for the newest standalone one', $d['reason'] . ', row ' . $d['run']->key);
+// Somebody pressed Verify when only chains could be: the chain was opened after the newest backup was taken.
+$db->exec("UPDATE bkh_backup_history SET bkh_verify_time = '2026-09-09 10:00:00' WHERE bkh_chain_id IS NOT NULL");
+$d = BackupVerifyLauncher::due(7, '2026-09-10 04:30:00');
+check(!$d['due'] && strpos($d['reason'], 'due on 2026-09-16') !== false && strpos($d['reason'], 'the one last verified') === false,
+	'the old chain opened since: the interval holds, and nobody says the newest one was verified', $d['reason']);
+$d = BackupVerifyLauncher::due(7, '2026-09-16 10:30:00');
+check($d['due'] && (int)$d['run']->key === (int)$moved->key, 'and it is due when the interval is over, with no newer backup needed', $d['reason']);
+
+// ── The disk may be encrypted ───────────────────────────────────────────────
+section('Only a passed whole-site backup lets this server\'s disk be encrypted where it stands');
+
+$ago = function ($hours) { return gmdate('Y-m-d H:i:s', time() - (int)($hours * 3600)); };
+$proof = function (array $f) use ($mk, $ago) {
+	return $mk($f + array('start' => $ago(30), 'verify_level' => 2, 'verify_time' => $ago($f['hours'])));
+};
+$clear();
+check(!DataRootStatus::verified_backup_recent(), 'nothing verified: no');
+$proof(array('alone' => true, 'type' => 'database', 'hours' => 2, 'verify_outcome' => 'pass'));
+check(BackupVerifyLauncher::last_verified() !== null && !DataRootStatus::verified_backup_recent(),
+	'a database-only backup that passed two hours ago holds no files: no');
+harness_set_setting_mem('data_root_encryption_offered', '1');
+$offer = DataRootStatus::encrypt_offer(array('backing' => 'file', 'encrypted' => '0'));
+check(!$offer['ready'] && strpos(implode(' ', $offer['reasons']), 'Verify a whole-site backup first') !== false,
+	'and the page says which kind it takes', implode(' ', $offer['reasons']));
+$proof(array('alone' => true, 'hours' => 5, 'verify_outcome' => 'pass'));
+check(DataRootStatus::verified_backup_recent(), 'a whole-site one passed earlier the same day: yes, the database-only pass hides nothing');
+$proof(array('alone' => true, 'type' => 'database', 'hours' => 1, 'verify_outcome' => 'fail'));
+check(DataRootStatus::verified_backup_recent(), 'nor does a database-only one that failed');
+$proof(array('alone' => true, 'hours' => 0.5, 'verify_outcome' => 'fail'));
+check(!DataRootStatus::verified_backup_recent(), 'a whole-site one that failed since: no');
+$proof(array('chain' => 'chain-20260901_040000', 'hours' => 0.2, 'verify_outcome' => 'pass'));
+check(DataRootStatus::verified_backup_recent(), 'a chain that passed after it: yes');
+$clear();
+$proof(array('alone' => true, 'hours' => 25, 'verify_outcome' => 'pass'));
+check(!DataRootStatus::verified_backup_recent(), 'one that passed more than a day ago: no');
+$proof(array('alone' => true, 'profile' => 'manager', 'hours' => 1, 'verify_outcome' => 'pass'));
+check(!DataRootStatus::verified_backup_recent(), 'nor one of the management node\'s copies');
+harness_set_setting_mem('data_root_encryption_offered', '0');
+$clear();
 
 $r0 = $mk(array('seq' => 0, 'start' => '2026-09-01 04:00:00', 'verify_time' => '2026-09-02 10:00:00',
 	'verify_level' => 2, 'verify_outcome' => 'pass',
@@ -205,6 +297,7 @@ $plan = null; $plan_problem = '';
 try { $plan = BackupRunner::plan(); } catch (Exception $e) { $plan_problem = $e->getMessage(); }
 $task = _admin_backups_task_state();
 $is_managed = false; $manager_url = '';
+$download = null; $download_offer = null;
 $safety = _admin_backups_safety();
 $cleanup = array();
 $page = new BvsStubPage();
@@ -315,5 +408,41 @@ check(substr_count($rendered, 'verified restorable &middot;') === 1 && strpos($r
 check(strpos($rendered, 'Last attempt: Could not verify the backup of 2026-09-09') !== false,
 	'the Status box shows it too, since it is about the backup last proven');
 
-$db->exec('DELETE FROM bkh_backup_history');
+// ── A site on Full every time ───────────────────────────────────────────────
+section('The page of a site on Full every time offers both buttons and says what passed');
+
+$clear();
+$alone = $mk(array('alone' => true, 'start' => '2026-09-01 04:00:00'));
+$target = new BackupTarget(NULL);
+$target->set('bkt_name', 'Test shelf');
+$plan = array('project' => 'testsite', 'type' => 'project', 'target' => $target, 'keep_days' => 28);
+$plan_problem = '';
+$render = function (array $safety) use ($source, $status_start, $status_end, $page, $task, $when, $verify_every, $recovery, $ceremony, $plan, $plan_problem) {
+	$is_managed = false; $manager_url = ''; $cleanup = array(); $download = null; $download_offer = null;
+	$milestones = _admin_backups_milestones();
+	$history = array();
+	ob_start();
+	try {
+		eval('?>' . '<?php ' . substr($source, $status_start, $status_end - $status_start));
+	} finally {
+		$out = ob_get_clean();
+	}
+	return $out;
+};
+$html = $render(array(array('kind' => 'verify', 'since' => null)));
+check(strpos($html, 'Verify the newest backup</button>') !== false && strpos($html, 'Rehearse a restore</button>') !== false,
+	'Verify the newest backup and Rehearse a restore are there');
+check(strpos($html, 'No backup this site took has passed verification yet.') !== false && strpos($html, 'Backups are kept until') === false,
+	'with nothing passed yet it does not say that backups are kept until one passes');
+$html = $render(array(array('kind' => 'verify', 'since' => strtotime('2026-08-01 04:00:00 UTC'))));
+check(strpos($html, 'Backups are kept until a newer one passes') !== false, 'and says it once one has');
+$db->exec("UPDATE bkh_backup_history SET bkh_verify_time = '2026-09-01 04:35:00', bkh_verify_level = 2, bkh_verify_outcome = 'pass'");
+$html = $render(array());
+check(strpos($html, 'Sep 1, 2026 4:35 AM UTC') !== false && strpos($html, 'the backup of Sep 1, 2026 4:00 AM UTC') !== false,
+	'the date and the backup of the last verify are shown');
+$mk(array('alone' => true, 'type' => 'database', 'start' => '2026-09-02 04:00:00', 'verify_time' => '2026-09-08 04:35:00', 'verify_level' => 2, 'verify_outcome' => 'pass'));
+$html = $render(array());
+check(strpos($html, 'the database-only backup of Sep 2, 2026 4:00 AM UTC') !== false, 'a database-only one is said to be one');
+
+$clear();
 harness_finish();

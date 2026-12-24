@@ -263,16 +263,25 @@ split: one `files-NNNN.tar.gz.enc` a run, the whole site directory, and one
 of a chain. A runner never extends a chain of another version: the next run
 starts a new chain (`layout_split`).
 
-**Full every time.** One self-contained archive per run:
+**Full every time.** One self-contained archive per run, a **standalone
+backup**:
 
 ```
 {path_prefix}/{slug}/{profile}/{project}-{YYYYMMDD_HHMMSS}.tar.gz.enc            the archive
-{path_prefix}/{slug}/{profile}/{project}-{YYYYMMDD_HHMMSS}.tar.gz.enc.keys.json  its envelope
+{path_prefix}/{slug}/{profile}/{project}-{YYYYMMDD_HHMMSS}.tar.gz.enc.keys.json  its key file (the envelope)
+{path_prefix}/{slug}/{profile}/{project}-{YYYYMMDD_HHMMSS}.objects.json.gz       its offloaded-files index, when the site has offloaded files
 ```
 
+Inside a whole-site archive is one folder, `{project}-{YYYYMMDD_HHMMSS}/`: the
+database dump, encrypted a second time with the same key, and the site under
+`project_files/`.
+
 A database-only backup is the same shape with `{database}-{YYYYMMDD_HHMMSS}.sql.gz.enc`
-as the archive. All three families carry the same stamp, which is what a
-management node's retention sorts backup storage by.
+as the archive, which is the dump itself, and no index. Every family carries the
+same stamp, which is what a management node's retention sorts backup storage by.
+
+Both shapes are verified the same way: the newest backup is opened and read on
+a schedule, whichever shape it has ([Verifying backups](#verifying-backups)).
 
 A whole-site archive always holds the site's database, the one its config
 names. When PostgreSQL does not answer, or has no such database, the run fails
@@ -1155,6 +1164,7 @@ not an integer, is refused by the writer and by every reader.
 | `restore_project.sh`, `restore_database.sh` | Open the sidecar beside an archive with `--archive`, and stop on exit 3 rather than trying another key. Given `--key-file` they check nothing themselves: that key came from `open` or from a chain restore, which did |
 | `BackupStaging::write_chain_key()` | The chain's tags, before the key is written and before any archive is downloaded |
 | `BackupVerifier::read_all()` | The chain's tags, on every scheduled verify |
+| `BackupVerifier::read_standalone()` | A standalone backup's tag, over its archive and its index, on every scheduled verify |
 
 The rules are written twice — `BackupEnvelope` and `BackupChain` in core, and
 `backup_envelope.php`, which loads no site — and
@@ -2140,13 +2150,14 @@ a date, and the level it was proven at:
 
 | Level | Where it runs | What it does | What it proves | Cost |
 |---|---|---|---|---|
-| **Checked in backup storage** | The management node, on every retention listing | Every artifact each backup's manifest names is in the bucket listing at the recorded size, and the manifest carries its envelope. Every offloaded file each restore point's index (every run of every chain still held, and each standalone full's index) marks stored is in the listing under `objects/` at its recorded encrypted size, and its epoch's envelope is there; a problem names the restore points that cannot bring a file back, by time | Present and complete | The listing the pass already takes, plus one small read per backup and one per restore point's index. Seconds, no disk |
-| **Opened and read** | The node (or the site itself), on a schedule | The set a restore of the run needs — the full, every incremental up to it, that run's database dump, metadata and offloaded-files index — is downloaded, checked against the manifest's sizes and hashes, decrypted with the machine's own key and read to the end: `tar -tz` for the archives, a full decompression and a header check for the dump. Every epoch envelope the index names is fetched and opened with the machine's own key; no request is made per offloaded file, because backup storage listing already proved each one present at its size | Decryptable and structurally sound with the key this machine holds, offloaded files included | Downloads the whole set once; disk equal to the set, freed at the end; a minute or three |
-| **Rehearsed** | The node (or the site itself), only when a person asks | Opened and read, then the files are replayed into a scratch directory under the backup working area and the dump is loaded into a throwaway database on the machine's own PostgreSQL; what came back is counted (files, bytes, tables, rows in `usr_users` and the three largest tables) and both are deleted. A sample of the offloaded files — the 5 largest and 15 drawn at random — is downloaded, checked against the index's hash, decrypted with its epoch key and compared to the rehearsed database's row for it: `fbb_sha256` where the row records one, `fbb_size_bytes` otherwise | Recoverable | The set plus the sample plus roughly twice the site plus the database, freed at the end; a few minutes |
+| **Checked in backup storage** | The management node, on every retention listing | Every artifact each chain's manifest names is in the bucket listing at the recorded size, and the manifest carries its envelope. Beside every standalone archive is its key file, and the archive and its index are there at the sizes the key file records. Every offloaded file each restore point's index (every run of every chain still held, and each standalone full's index) marks stored is in the listing under `objects/` at its recorded encrypted size, and its epoch's envelope is there; a problem names the restore points that cannot bring a file back, by time | Present and complete | The listing the pass already takes, plus one small read per backup and one per restore point's index. Seconds, no disk |
+| **Opened and read** | The node (or the site itself), on a schedule | The set a restore of the run needs is downloaded, checked against its recorded sizes and hashes, decrypted with the machine's own key and read to the end: `tar -tz` for the archives, a full decompression for the dump, which must open with `pg_dump`'s header and close with the line it writes last, so a dump that stopped part way fails. For a run of a chain the set is the full, every incremental up to it, and that run's database dump, metadata and offloaded-files index; for a standalone backup, its archive and index. A whole-site archive must hold `project_files/` and exactly one dump, which is read to its end too: one with no database in it fails. Every epoch envelope the index names is fetched and opened with the machine's own key; no request is made per offloaded file, because backup storage listing already proved each one present at its size | Decryptable and structurally sound with the key this machine holds, offloaded files included | Downloads the whole set once; disk equal to the set, freed at the end; a minute or three |
+| **Rehearsed** | The node (or the site itself), only when a person asks | Opened and read, then the files are unpacked into a scratch directory under the backup working area (a chain's replayed in order) and the dump is loaded into a throwaway database on the machine's own PostgreSQL; what came back is counted (files, bytes, tables, rows in `usr_users` and the three largest tables) and both are deleted. A sample of the offloaded files — the 5 largest and 15 drawn at random — is downloaded, checked against the index's hash, decrypted with its epoch key and compared to the rehearsed database's row for it: `fbb_sha256` where the row records one, `fbb_size_bytes` otherwise | Recoverable | The set, the sample and the room to unpack and load it ([Disk and egress](#disk-and-egress)), freed at the end; a few minutes |
 
 Nothing on the live site is touched at any level. The run verified is always the
-newest: it is the one a restore would start from, and it exercises everything
-beneath it.
+newest, of either shape: it is the one a restore would start from, and a run of
+a chain exercises everything beneath it. A database-only backup holds no files,
+so its verify proves the database and nothing else.
 
 **What no level proves, and how the ceremony closes it.** No level accepts a
 private key — for the same reason `stage_chain.php` refuses one, a key on the
@@ -2178,36 +2189,44 @@ not a fresh full. A failing verify is a person's problem to look at.
 
 `utils/verify_backup.php` is the script a node runs (as the `verify_backup`
 agent primitive, or from the site's own scheduled task and Backups page). It
-takes JSON on stdin and nothing on argv: the chain, the profile, the level, a
-signed link to the manifest and a signed link to every object under the chain,
-keyed by bare name, optionally the run, and — when the run carries offloaded
-files — a signed link per epoch envelope the run's index names
-(`epoch_envelope_urls`, keyed by epoch id) and, for a rehearsal, the sample
-(`object_urls`, keyed by the object's name in the index, at most 20). Whoever
+takes JSON on stdin and nothing on argv: which backup, the `profile`, the
+`level` and signed links. The backup is named by exactly one of two fields, and
+the links follow from it:
+
+| | A run of a chain | A standalone backup |
+|---|---|---|
+| Named by | `chain_id`, and optionally `seq`, the run | `filename`, the archive's bare name (`*.tar.gz.enc` or `*.sql.gz.enc`) |
+| `manifest_url` | The newest manifest | Not taken |
+| `artifact_urls`, keyed by bare name | Every object under the chain | The archive, `{archive}.keys.json`, and `{stem}.objects.json.gz` when there is one |
+
+When the run carries offloaded files the request also holds a signed link per
+epoch envelope the run's index names (`epoch_envelope_urls`, keyed by epoch id)
+and, for a rehearsal, the sample (`object_urls`, keyed by the object's name in
+the index, at most 20). Whoever
 signs the links reads the run's index from backup storage to pick them: the site's
 own launcher (`BackupVerifyLauncher::object_links()`) and the management
 node's builder alike. Everything about *what may be fetched* is
 `BackupStaging`'s, shared with Prepare, so a verify can never fetch
-something a Prepare would refuse: the manifest is read on the machine, the
-artifact list comes from `BackupChain::restore_plan()`, every fetch is checked
-against the upload ledger, and the chain key is recovered from the machine's
-own `config/backup_site_key`. Offloaded files are not ledgered — their index
-is — so `BackupStaging::fetch_objects()` checks each sampled object against the
+something a Prepare would refuse: a chain's manifest is read on the machine and
+its artifact list comes from `BackupChain::restore_plan()`, a standalone
+backup's files are the three its name gives, every archive is checked against
+the upload ledger, and the data key is recovered from the machine's own
+`config/backup_site_key`. Prepare takes a chain only. Offloaded files are not
+ledgered — their index is — so `BackupStaging::fetch_objects()` checks each sampled object against the
 index's recorded size and hash instead, and lands it under
 `objects/{epoch}/` in the working directory. `BackupVerifier` is the level 2
-and 3 engine over an already-staged directory (`read_all`, `rehearse`,
-`disk_needed`, `sample_objects`). A management node sends the two link maps
-with every verify of a run whose index names offloaded files;
-a run that carries offloaded files but whose request links no envelope for an
+and 3 engine over an already-staged directory: `read_all` and `rehearse` for a
+chain, `read_standalone` and `rehearse_standalone` for a standalone backup. A management node
+sends the two link maps with every verify of a run whose index names offloaded
+files; a run that carries offloaded files but whose request links no envelope for an
 epoch they need fails by name, because the objects under it cannot be opened
 here.
 
 The script works in `{site}/backups/{profile}/verify-{pid}/`, under the same
 two locks as a backup run (so it never reads a chain a run is writing), checks
-free disk before downloading anything (the set for level 2; the set plus twice
-each tree archive's full plus three times the dump for level 3), and removes
-its working directory, scratch tree and throwaway database on every exit path,
-including a fatal. The local sweep removes any `verify-*` directory older than
+free disk before it downloads an archive ([Disk and egress](#disk-and-egress)),
+and removes its working directory, scratch tree and throwaway database on every
+exit path, including a fatal. The local sweep removes any `verify-*` directory older than
 a day that a killed process left behind.
 
 It answers with one key per line:
@@ -2215,8 +2234,8 @@ It answers with one key per line:
 ```
 VERIFY_RESULT=pass|fail|skipped
 VERIFY_LEVEL=2|3
-VERIFY_RUN=<chain_id>/<seq>
-VERIFY_RUN_TIME=<manifest run time, UTC>
+VERIFY_RUN=<chain_id>/<seq>, or a standalone backup's archive name
+VERIFY_RUN_TIME=<when the backup was taken, UTC>
 VERIFY_ARTIFACTS=<n read>
 VERIFY_BYTES=<bytes read>
 VERIFY_FILES=<entries listed (2) or files restored (3)>
@@ -2247,10 +2266,13 @@ scheduled task (`tasks/BackupVerify.php`, switched on together with **Backup**
 by `BackupNightly`) opens and reads the site's newest own backup every
 `backup_verify_every_days` (7 by default; 0 never), signing the links from
 the site's own target through `S3Signer::presign_get` — no credential reaches
-the script. It is due when the interval has passed since the last verify (pass
-or fail) and a newer backup exists, or when nothing has ever been verified. A
-site that takes no backups of its own has nothing to verify and the task says
-so, once, as a skip. The Backups page's **Verify the newest backup** button
+the script. The newest is the newest successful run still kept in backup
+storage, of either shape and either type, so a site that moved from chains to
+Full every time verifies its newest standalone backup, not its old chain. It is
+due when the interval has passed since the last verify (pass or fail) and that
+verify was of another backup, or when nothing has ever been verified. A
+site with no backup of its own in backup storage has nothing to verify and the
+task says so as a skip. The Backups page's **Verify the newest backup** button
 runs the same thing on demand, and **Rehearse a restore** runs level 3; both
 run in the background like *Run a backup now* (the request crosses on the
 detached process's stdin, handed over on an explicit descriptor —
@@ -2263,8 +2285,18 @@ says **not verified** with the reason, or **since then:** beside a proof that
 still stands, and the Status box says **Last attempt:** when it is about a
 backup no older than the last proof.
 
-`BackupVerifyLauncher` is the site side (`newest_run`, `due`, `request`, `run`,
-`start`).
+`BackupVerifyLauncher` is the site side (`newest_run`, `last_verified`,
+`last_passed_whole_site`, `due`, `request`, `run`, `start`). `request()` signs
+for a standalone backup only the three names it is made of, since every such
+backup of the site lies in one folder; a key file or an index that is missing
+gets no link, and the verify fails on it by name.
+
+**Encrypting a disk where it stands asks for a whole-site proof.** It goes
+ahead only when a whole-site backup of the site's own passed a verify within
+the last day and none has failed since (`DataRootStatus::encrypt_offer()`,
+through `verified_backup_recent()` and `last_passed_whole_site()`). A
+database-only backup holds no files, so its pass does not count, and does not
+hide a whole-site one either.
 
 ### The file store is checked too
 
@@ -2281,9 +2313,9 @@ with **Bring them back** beside it:
 
 - **A site with a backup target of its own** runs it here, in the background
   (`BackupObjectRestoreLauncher::start_newest()` → `utils/bring_back_objects.php`,
-  the request on stdin as a verify's is). The launcher reads the newest run's
-  offloaded-files index off the site's own backup storage, surveys it in `missing` mode
-  (the bucket is `HEAD`ed per file, so a file the bucket has recovered by then
+  the request on stdin as a verify's is). The launcher reads the
+  offloaded-files index of the newest run of a chain off the site's own backup
+  storage, surveys it in `missing` mode (the bucket is `HEAD`ed per file, so a file the bucket has recovered by then
   is left alone), and brings the rest home a page at a time — each page's
   object and envelope links signed here with the site's own credential
   (`S3Signer::presign_get`) and opened with its own key; the engine is the
@@ -2311,8 +2343,9 @@ php public_html/utils/bring_back_objects.php --chain chain-20260912_044520 --seq
 
 `maintenance_scripts/sysadmin_tools/verify_backup.sh` drives the same engine
 over a chain directory an operator downloaded by hand, with a key the operator
-recovered. This is the **one verification path that exercises the recovery
-private key**, and the runbook for proving that the key in a password manager
+recovered. (A standalone backup is opened by hand as in [Opening a backup with
+no Joinery anywhere](#opening-a-backup-with-no-joinery-anywhere).) This is the
+**one verification path that exercises the recovery private key**, and the runbook for proving that the key in a password manager
 still opens a real backup:
 
 ```bash
@@ -2345,11 +2378,22 @@ key.
 ### Disk and egress
 
 Opened-and-read downloads the whole set each time; on Backblaze that is egress.
-At the monthly default on a 1 GB set it is inside the free allowance for a
-fleet of nodes; weekly across nine nodes would still be under 40 GB a month.
-A rehearsal needs scratch disk of roughly twice the site plus the database, and
-a PostgreSQL role that can create a database. Both are checked before anything
-is downloaded, and the machine says the numbers when it declines.
+At the default of every 7 days, nine nodes with a 1 GB set each download under
+40 GB a month.
+
+Free disk is checked before an archive is downloaded:
+
+| | Opened and read | Rehearsed |
+|---|---|---|
+| A run of a chain | The set | The set, twice each tree archive's full, three times the dump, and the sample |
+| A standalone whole-site backup | The archive and its index | That, twice the archive, and the sample |
+| A standalone database-only backup | The archive | That and three times the archive |
+
+The size of the dump inside a whole-site archive is known only once it is
+unpacked, so a rehearsal checks again before it loads one: three times the dump
+must be free. Too little disk is a skip, and the machine says both numbers. A
+rehearsal also needs a PostgreSQL role that can create a database; a role that
+cannot is a skip too, found when the throwaway database is created.
 
 A **backup** needs no scratch disk beyond the site itself. Every archive and
 every dump streams from its engine into the bucket; a chain run's peak disk is

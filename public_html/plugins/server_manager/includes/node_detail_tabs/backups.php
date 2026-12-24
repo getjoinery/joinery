@@ -9,6 +9,8 @@
  * In scope: $node, $page, $session, $base_url, $node_name, $page_regex,
  * $skip_joinery, $tab.
  *
+ * @version 1.32 - standalone backups are rows of the Backups box, each with Verify and its file buttons
+ *                 (BackupListHelper::backup_rows(), file_buttons()); Other backup files lists the rest
  * @version 1.31 - the recent runs list asks for the skipped runs too
  * @version 1.30 - says a backup waits while its machine is busy, and when it is tried again
  * @version 1.29 - the boxes about the target stand out: their classes had no rule
@@ -402,10 +404,13 @@ $sm_do = function (string $fn, array $args = array(), bool $btn_last = false): s
 
 	// ── Backup File Browser ──
 	require_once(PathHelper::getIncludePath('plugins/server_manager/includes/BackupListHelper.php'));
-	require_once(PathHelper::getIncludePath('includes/BackupNaming.php'));
-	$backup_list = BackupListHelper::get_for_node($node);
+	// What backup storage holds, chains and standalone archives, and the file
+	// list with it: one listing of each space serves both.
+	$chain_list = BackupChainListHelper::for_node($node);
+	$backup_list = BackupListHelper::get_for_node($node, $chain_list['listings']);
 	$last_scan = $backup_list['last_scan'];
 	$files = $backup_list['files'];
+	$shelf = BackupListHelper::backup_rows($chain_list['chains'], $chain_list['archives'], $files);
 	$cloud_error = $backup_list['cloud_error'];
 	if ($cloud_error) {
 		echo '<div class="alert alert-warning">Cloud listing failed: ' . htmlspecialchars($cloud_error) . '</div>';
@@ -415,14 +420,13 @@ $sm_do = function (string $fn, array $args = array(), bool $btn_last = false): s
 	// backups, so it is in view of the buttons that start them.
 	echo '<div id="backupScanStatus" hidden class="mb-2"></div>';
 
-	// The standalone archives box goes last: rendered here, shown below the
+	// The box of every other file goes last: rendered here, shown below the
 	// backups, which are what a person comes to this tab for.
 	ob_start();
 	$pageoptions = ['title' => 'Other backup files'];
 	$page->begin_box($pageoptions);
-	echo '<p class="text-muted small">Single-file backups, in this node\'s backup storage or on the node, that are '
-	   . 'not part of the backups above: a whole-site download, or a backup taken before backups were kept in sets. '
-	   . 'Usually empty.</p>';
+	echo '<p class="text-muted small">Files on the node or in its backup storage that are not one of the backups above: '
+	   . 'a backup that is only on the node, one whose key file is missing, or a file a deleted backup left behind.</p>';
 
 	echo '<div class="d-flex justify-content-between align-items-center mb-2">';
 	if ($last_scan) {
@@ -439,9 +443,9 @@ $sm_do = function (string $fn, array $args = array(), bool $btn_last = false): s
 	echo '<thead><tr><th>Filename</th><th>Size</th><th>Date</th><th>Location</th><th>Actions</th></tr></thead>';
 	echo '<tbody>';
 
-	if (!empty($files)) {
+	if ($shelf['rest']) {
 		$location_labels = ['local' => 'Local', 'cloud' => 'Cloud', 'both' => 'Local + Cloud'];
-		foreach ($files as $f) {
+		foreach ($shelf['rest'] as $f) {
 			$fn = htmlspecialchars($f['filename']);
 			$loc = $location_labels[$f['location'] ?? 'local'] ?? $f['location'];
 			$loc_class = ($f['location'] === 'both') ? 'success' : (($f['location'] === 'cloud') ? 'info' : 'secondary');
@@ -451,52 +455,7 @@ $sm_do = function (string $fn, array $args = array(), bool $btn_last = false): s
 			echo '<td>' . htmlspecialchars($f['size'] ?? '-') . '</td>';
 			echo '<td>' . htmlspecialchars($f['date'] ?? '-') . '</td>';
 			echo '<td><span class="badge bg-' . $loc_class . '">' . htmlspecialchars((string)$loc, ENT_QUOTES, 'UTF-8') . '</span></td>';
-			echo '<td>';
-
-			$local_path = $f['local_path'] ?? '';
-			$cloud_path = $f['cloud_path'] ?? '';
-			$has_local = !empty($local_path);
-			$has_cloud = !empty($cloud_path);
-
-			if ($has_local && $has_cloud) {
-				$target = 'both';
-			} elseif ($has_local) {
-				$target = 'local';
-			} elseif ($has_cloud) {
-				$target = 'cloud';
-			} else {
-				$target = '';
-			}
-
-			$restore_type = BackupNaming::restore_type($f['filename']);
-
-			if ($restore_type) {
-				echo '<button type="button" class="btn btn-outline-warning btn-sm me-1"' . $sm_do('openRestoreModal', array($restore_type, (string)$f['filename'], $local_path, $cloud_path)) . '>Restore</button>';
-			}
-
-			// A backup that exists ONLY in the cloud cannot be restored — the
-			// node's restore takes a name it resolves in its own backup
-			// directory, and every node in this fleet deletes its local copy
-			// after upload, so this is the normal state rather than an unusual
-			// one. Bringing it back is a separate, non-destructive step: the
-			// object is signed here and the node checks what arrives against its
-			// own upload ledger before it lands.
-			if ($has_cloud && !$has_local) {
-				echo '<button type="button" class="btn btn-outline-primary btn-sm me-1"' . $sm_do('downloadBackup', array((string)$f['filename'], $cloud_path), true) . '>Bring back to node</button>';
-			}
-
-			// A backup that exists only on the node is one disk failure from gone —
-			// which is the state an upload interrupted by a transient provider error
-			// leaves behind. Offer the push whenever there is somewhere to push to.
-			if ($has_local && !$has_cloud && $cloud_target) {
-				echo '<button type="button" class="btn btn-outline-primary btn-sm me-1"' . $sm_do('uploadBackup', array((string)$f['filename'], $local_path), true) . '>Upload to cloud</button>';
-			}
-
-			if ($target) {
-				echo '<button type="button" class="btn btn-outline-danger btn-sm"' . $sm_do('deleteBackup', array($target, (string)$f['filename'], $local_path, $cloud_path)) . '>Delete</button>';
-			}
-
-			echo '</td>';
+			echo '<td>' . BackupListHelper::file_buttons($f, (bool)$cloud_target, $sm_do) . '</td>';
 			echo '</tr>';
 		}
 	} else {
@@ -510,17 +469,15 @@ $sm_do = function (string $fn, array $args = array(), bool $btn_last = false): s
 
 	// ── Backups in backup storage ──
 	//
-	// One row per run, newest first, whichever chain it sits in. A chain (one
+	// One row per backup, newest first: every run of a chain, whichever chain it
+	// sits in, and every standalone archive. A chain (one
 	// full plus the incrementals after it) is how backup storage is organised and how
 	// a restore replays; what an operator asks is when the last backup was, when
 	// the last full was, and how far back the oldest reaches — so those are
-	// stated first, and every run is offered for restore on its own row. Chain
+	// stated first, and every backup is offered for restore on its own row. Chain
 	// artifacts are deliberately absent from the flat file list above, which
 	// would otherwise offer an incremental with no full under it.
-	require_once(PathHelper::getIncludePath('plugins/server_manager/includes/BackupChainListHelper.php'));
-	$chain_list = BackupChainListHelper::for_node($node);
-
-	if ($chain_list['error'] || !empty($chain_list['chains'])) {
+	if ($chain_list['error'] || $shelf['rows']) {
 		$pageoptions = ['title' => 'Backups'];
 		$page->begin_box($pageoptions);
 
@@ -528,17 +485,9 @@ $sm_do = function (string $fn, array $args = array(), bool $btn_last = false): s
 			echo '<div class="alert alert-warning">Could not read all of the backup listing: '
 			   . htmlspecialchars($chain_list['error']) . '</div>';
 		}
-		if (!empty($chain_list['chains'])) {
+		if ($shelf['rows']) {
 			$profile_labels = ['manager' => 'This management node', 'site' => 'The site itself'];
-			$shelf_runs = [];
-			foreach ($chain_list['chains'] as $c) {
-				foreach ($c['runs'] as $r) {
-					$shelf_runs[] = ['chain' => $c, 'run' => $r];
-				}
-			}
-			usort($shelf_runs, function ($x, $y) {
-				return strcmp((string)$y['run']['time'], (string)$x['run']['time']);
-			});
+			$shelf_runs = $shelf['rows'];
 			$run_when = function ($r) { return $r['time'] !== '' ? substr((string)$r['time'], 0, 16) . ' UTC' : 'unknown time'; };
 			$run_line = function ($entry) use ($run_when, $profile_labels) {
 				if (!$entry) { return '<span class="text-muted">none</span>'; }
@@ -573,7 +522,7 @@ $sm_do = function (string $fn, array $args = array(), bool $btn_last = false): s
 			echo '<tr><th>Last full backup</th><td>' . $run_line($newest_full) . '</td></tr>';
 			echo '<tr><th>Oldest backup held</th><td>' . $run_line($shelf_runs ? end($shelf_runs) : null) . '</td></tr>';
 			echo '<tr><th>Last verified restorable</th><td>' . $verify_line . '</td></tr>';
-			// Offloaded files: the newest run that carries an offloaded-files
+			// Offloaded files: the newest run of a chain that carries an offloaded-files
 			// index is the one they come home from. The node checks its file
 			// store daily and shows what is missing on its own Backups page;
 			// bringing them back is this plane's job to run, so the button is here.
@@ -605,8 +554,9 @@ $sm_do = function (string $fn, array $args = array(), bool $btn_last = false): s
 			}
 			echo '</tbody></table>';
 
-			// Each run's newest verify, from the verify jobs this plane sent:
-			// their results name the run as "<chain>/<seq>".
+			// Each backup's newest verify, from the verify jobs this plane sent:
+			// their results name a run as "<chain>/<seq>", a standalone backup
+			// by its archive's name.
 			$verified_runs = array();
 			foreach (new MultiManagementJob(['node_id' => $node->key, 'job_type' => 'verify_backup', 'deleted' => false],
 					['mjb_management_job_id' => 'DESC'], 50) as $vjob) {
@@ -625,29 +575,43 @@ $sm_do = function (string $fn, array $args = array(), bool $btn_last = false): s
 			$staged_runs = BackupChainListHelper::staged_runs($node);
 			echo '<table class="table table-striped table-sm">';
 			echo '<thead><tr><th>When</th><th>Backup</th><th>Taken by</th><th>Size</th><th>Verified</th><th>Actions</th></tr></thead><tbody>';
+			$newest_verify_id = ' id="verifyNewestBtn"';   // the first row that can be verified takes it
 			foreach ($shelf_runs as $entry) {
-				$c = $entry['chain']; $r = $entry['run'];
+				$c = $entry['chain']; $r = $entry['run']; $a = $entry['archive'];
 				echo '<tr>';
 				echo '<td>' . htmlspecialchars($run_when($r)) . '</td>';
 				// The run's manifest and the hash recorded when it was written:
 				// what a shell restore of this run checks its manifest against.
 				echo '<td>' . ($r['level'] === 0 ? 'Full' : 'Incremental')
+				   . ($a !== null && $a['type'] === 'database' ? ', database only' : '')
 				   . (($c['space_state'] ?? '') === StorageSpace::STATE_DRAINING
 						? ' <span class="text-muted small">on ' . htmlspecialchars($c['target_name']) . ', moved away from</span>' : '')
 				   . (($r['manifest_sha256'] ?? '') !== ''
 						? '<div class="text-muted small svm-break">' . htmlspecialchars($r['manifest']) . ' sha256 <code class="user-select-all">'
 							. htmlspecialchars($r['manifest_sha256']) . '</code></div>' : '')
+				   . ($a !== null ? '<div class="text-muted small svm-break">' . htmlspecialchars($a['name']) . '</div>' : '')
 				   . (!empty($c['manifest_mismatch'])
 						? '<div class="text-danger small">The newest manifest of this backup set in backup storage is not the one its run wrote.</div>' : '')
 				   . '</td>';
 				echo '<td><small>' . htmlspecialchars($profile_labels[$c['profile']] ?? $c['profile']) . '</small></td>';
 				echo '<td>' . htmlspecialchars(BackupChainListHelper::format_size($r['bytes'])) . '</td>';
-				$v = $verified_runs[$c['chain_id'] . '/' . (int)$r['seq']] ?? null;
+				$v = $verified_runs[$a !== null ? $a['name'] : $c['chain_id'] . '/' . (int)$r['seq']] ?? null;
 				echo '<td>' . ($v === null ? '<span class="text-muted small">not yet</span>'
 					: '<span class="badge bg-' . ($v['pass'] ? 'success' : 'danger') . '">' . ($v['pass'] ? 'verified' : 'failed') . '</span>'
 					  . ' <span class="text-muted small">' . htmlspecialchars($v['when']) . ' UTC'
 					  . ($v['level'] !== '' ? ' &middot; ' . htmlspecialchars($v['level']) : '') . '</span>') . '</td>';
 				echo '<td>';
+				if ($a !== null) {
+					// A standalone backup is one file: Verify, and that file's own buttons.
+					if ($a['encrypted']) {
+						echo '<button type="button" class="btn btn-outline-secondary btn-sm me-1"' . $newest_verify_id
+						   . $sm_do('openArchiveVerifyModal', array($a['name'], $a['profile'], $a['space_id'], $run_when($r),
+								BackupChainListHelper::format_size(BackupListHelper::rehearsal_bytes($a))), true) . '>Verify</button>';
+						$newest_verify_id = '';
+					}
+					echo BackupListHelper::file_buttons($entry['file'], (bool)$cloud_target, $sm_do) . '</td></tr>';
+					continue;
+				}
 				$ca = array($c['chain_id'], $c['profile'], array_map(function ($x) {
 						return ['seq' => $x['seq'], 'level' => $x['level'], 'time' => substr((string)$x['time'], 0, 16)];
 					}, $c['runs']), (int)$r['seq']);
@@ -677,8 +641,9 @@ $sm_do = function (string $fn, array $args = array(), bool $btn_last = false): s
 				$va = array($c['chain_id'], $c['profile'], (int)$r['seq'], $run_when($r), BackupChainListHelper::format_size($needs));
 				echo '<button type="button" class="btn btn-outline-primary btn-sm me-1"' . $sm_do('stageChain', $sa, true) . '>Prepare</button>';
 				echo '<button type="button" class="btn btn-outline-secondary btn-sm me-1"'
-				   . ($entry === $shelf_runs[0] ? ' id="verifyNewestBtn"' : '')
+				   . $newest_verify_id
 				   . $sm_do('openVerifyModal', $va, true) . '>Verify</button>';
+				$newest_verify_id = '';
 				echo '<button type="button" class="btn btn-outline-warning btn-sm" id="' . $restore_id . '"'
 				   . ($is_staged ? '' : ' disabled title="Prepare this backup first: it downloads what restoring this run needs onto the node."')
 				   . $sm_do('openChainRestoreModal', $ca) . '>Restore</button>';
@@ -686,7 +651,7 @@ $sm_do = function (string $fn, array $args = array(), bool $btn_last = false): s
 			}
 			echo '</tbody></table>';
 			echo '<p class="text-muted small mb-2"><strong>Verify</strong> proves a backup restorable without restoring '
-			   . 'it: the node downloads what a restore of that run would need, opens every archive with its own key '
+			   . 'it: the node downloads what a restore of it would need, opens every archive with its own key '
 			   . 'and reads it to the end &mdash; or, for a rehearsal, replays it into a scratch directory and a '
 			   . 'throwaway database and counts what came back. Nothing on the site is touched either way. The '
 			   . 'result is shown above and on the node\'s card.</p>';
@@ -696,7 +661,8 @@ $sm_do = function (string $fn, array $args = array(), bool $btn_last = false): s
 			   . '&mdash; that downloads what restoring that run needs onto the node and recovers its data key there, '
 			   . 'and Restore is offered for it once it is done; '
 			   . 'the restore itself then has to be approved on the node\'s own Backups page with its backup '
-			   . 'recovery key.</p>';
+			   . 'recovery key. A full backup kept as one file has no Prepare: <strong>Bring back to node</strong> '
+			   . 'downloads it, and Restore follows.</p>';
 		}
 
 		$page->end_box();
@@ -782,7 +748,7 @@ $sm_do = function (string $fn, array $args = array(), bool $btn_last = false): s
 		<label class="form-label">What to restore</label>
 		<?php
 		echo '<div id="rm_files_wrap">';
-		$fw_restore->checkboxinput('restore_files', 'Project files (<code>' . htmlspecialchars((string)$node->get('mgn_web_root')) . '</code>)', ['checked' => true, 'id' => 'rm_files']);
+		$fw_restore->checkboxinput('restore_files', 'Project files (' . $node->get('mgn_web_root') . ')', ['checked' => true, 'id' => 'rm_files']);
 		echo '</div>';
 		$fw_restore->checkboxinput('restore_database', 'Database', ['checked' => true, 'id' => 'rm_database']);
 		?>
@@ -843,19 +809,14 @@ $sm_do = function (string $fn, array $args = array(), bool $btn_last = false): s
 $bk_last = ManagementJob::latestForNode($node->key, 'list_backups');
 $scan_by_itself = JobCommandBuilder::no_backup_word($node, 'list_backups') === ''
 	&& !($bk_last && $bk_last->get('mjb_status') === 'failed');
-$space_of_path = [];
-foreach (($files ?? []) as $f) {
-	if (!empty($f['cloud_path']) && !empty($f['space_id'])) { $space_of_path[(string)$f['cloud_path']] = (int)$f['space_id']; }
-}
 $space_of_chain = [];
-foreach ((($chain_list ?? [])['chains'] ?? []) as $c) {
+foreach ($chain_list['chains'] as $c) {
 	$space_of_chain[(string)$c['chain_id']] = (int)($c['space_id'] ?? 0);
 }
 echo PageScript::json('node-backups-config', array(
 	'node_id'             => (int)$node->key,
 	'last_scan_age'       => $last_scan ? (time() - strtotime($last_scan)) : 99999,
 	'scan_by_itself'      => $scan_by_itself,
-	'space_of_path'       => (object)$space_of_path,
 	'space_of_chain'      => (object)$space_of_chain,
 	'staged_runs'         => (object)($staged_runs ?? array()),
 )), PageScript::src('plugins/server_manager/assets/js/node-backups.js');

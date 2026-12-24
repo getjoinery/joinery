@@ -22,6 +22,8 @@
  * incrementals whose full is gone, which is not a smaller backup — it is no
  * backup, and it looks like a restore point right up until someone needs it.
  *
+ * @version 1.21 - check_shelf() reads each standalone backup's key file: one without it is named, and so are an archive and
+ *                 an index that are gone or not the size it records (compare_archive()); shelf_reader() reads key files
  * @version 1.20 - a chain retention leans on is held against its own manifest: one with a file gone releases nothing
  *                 (is_whole()); a manifest that cannot be read lets nothing go in that pass
  * @version 1.19 - a backup is let go only by a verified one that could replace it (its type travels to BackupSafety) and that
@@ -700,6 +702,10 @@ class FleetBackupRetention {
 	 * artifacts were pruned — three ways a backup can look present on the
 	 * dashboard and be nothing when it is needed.
 	 *
+	 * A standalone backup is held against its key file the same way
+	 * (compare_archive()), one small GET each: without the key file nobody can
+	 * open the archive.
+	 *
 	 * Offloaded files are checked the same way for both families: every run's
 	 * index of each chain — each one a restore point backup storage still
 	 * holds — and the index beside each standalone full, is read, and every
@@ -712,7 +718,7 @@ class FleetBackupRetention {
 	 *   problem  what is wrong with a backup whose manifest WAS read — one line
 	 *            naming it, '' when every backup read is whole. A fact about
 	 *            backup storage, stamped on the node's card.
-	 *   unread   manifests that could not be fetched this pass (a transport
+	 *   unread   manifests and key files that could not be fetched this pass (a transport
 	 *            error, an HTTP status) — one line naming them, '' when all
 	 *            were read. A fact about this pass, not backup storage: reported in
 	 *            the pass and never stamped, so a network blip is not shown as
@@ -726,8 +732,8 @@ class FleetBackupRetention {
 	 *
 	 * @param array  $objects The listing under $base, as prune() returned it
 	 * @param string $base    The manager-profile prefix the listing was taken under
-	 * @param callable|null $read fn(string $key): array — the decoded manifest,
-	 *                      or throws; defaults to a signed GET from the bucket
+	 * @param callable|null $read fn(string $key): array — the decoded manifest, index or
+	 *                      key file, or throws; defaults to a signed GET from the bucket
 	 * @return array{problem:string, unread:string, missing:string[]}
 	 */
 	public static function check_shelf(array $objects, $base, array $creds, $bucket, $read = null, $space_id = 0) {
@@ -735,19 +741,21 @@ class FleetBackupRetention {
 		$present = array();      // chain dir => [name => size]
 		$manifests = array();    // chain dir => manifest key
 		$standalone = array();   // index key => the archive's name, for a standalone full
+		$loose = array();        // the files directly in the folder: name => size
 		foreach ($objects as $obj) {
 			if (!is_array($obj)) { continue; }
 			$key = (string)($obj['key'] ?? $obj['Key'] ?? '');
 			if ($key === '' || strpos($key, $base) !== 0) { continue; }
 			$rel = substr($key, strlen($base));
 			$parts = explode('/', $rel);
-			if (count($parts) === 1 && BackupNaming::is_index($rel)) {
-				$standalone[$key] = BackupNaming::archive_stem_for_index($rel);
+			$size = $obj['size'] ?? $obj['Size'] ?? null;
+			if (count($parts) === 1) {
+				$loose[$rel] = is_numeric($size) ? (int)$size : null;
+				if (BackupNaming::is_index($rel)) { $standalone[$key] = BackupNaming::archive_stem_for_index($rel); }
 				continue;
 			}
 			if (count($parts) !== 2 || strpos($parts[0], BackupChain::DIR_PREFIX) !== 0) { continue; }
 			list($dir, $name) = $parts;
-			$size = $obj['size'] ?? $obj['Size'] ?? null;
 			$present[$dir][$name] = is_numeric($size) ? (int)$size : null;
 		}
 		// Each chain's newest manifest: a version-3 chain writes one per run.
@@ -810,6 +818,37 @@ class FleetBackupRetention {
 			}
 		}
 
+		// A standalone backup against its key file.
+		ksort($loose);
+		foreach (array_keys($loose) as $name) {
+			$name = (string)$name;
+			if (!BackupNaming::is_encrypted($name)) { continue; }
+			$key_file = null;
+			if (array_key_exists(BackupEnvelope::sidecar_name($name), $loose)) {
+				try {
+					$key_file = $read($base . BackupEnvelope::sidecar_name($name));
+					if (!is_array($key_file)) {
+						throw new Exception('not a key file');
+					}
+				} catch (BackupEnvelopeException $e) {
+					// It came, and is no key file: that is the backup's state, not this pass's.
+					$problems[] = self::archive_words($name) . ' has a key file that does not read, so nobody can open it';
+					continue;
+				} catch (Throwable $e) {
+					$unread[] = 'the key file of ' . self::archive_words($name) . ' could not be read (' . $e->getMessage() . ')';
+					continue;
+				}
+			}
+			$bad_index = false;
+			$problem = self::compare_archive($name, $key_file, $loose, $bad_index);
+			if ($problem !== '') {
+				$problems[] = $problem;
+			}
+			if ($bad_index) {
+				unset($standalone[$base . BackupNaming::index_for_archive($name)]);   // said already
+			}
+		}
+
 		// A standalone full's index, beside its archive: the same rule.
 		ksort($standalone);
 		foreach ($standalone as $key => $stem) {
@@ -833,7 +872,7 @@ class FleetBackupRetention {
 		return array('problem' => implode('; ', $problems), 'unread' => implode('; ', $unread), 'missing' => $missing);
 	}
 
-	/** The default reader: a signed GET, decoded as a manifest or as a gzipped objects index by name. */
+	/** The default reader: a signed GET, decoded by name as a gzipped objects index, a key file or a manifest. */
 	public static function shelf_reader(array $creds, $bucket) {
 		return function ($key) use ($creds, $bucket) {
 			$resp = S3Signer::get($creds, $bucket, '/' . ltrim($key, '/'));
@@ -843,6 +882,9 @@ class FleetBackupRetention {
 			$body = (string)($resp['body'] ?? '');
 			if (substr($key, -8) === '.json.gz') {
 				return BackupObjects::decode_index($body);
+			}
+			if (BackupEnvelope::is_sidecar_name($key)) {
+				return BackupEnvelope::decode($body);
 			}
 			return BackupChain::decode($body);
 		};
@@ -1201,6 +1243,50 @@ class FleetBackupRetention {
 			}
 		}
 		return '';
+	}
+
+	/**
+	 * The pure rule behind the check of one standalone backup: its archive and
+	 * its offloaded-files index are there at the sizes its key file records. A
+	 * key file from before tamper tags records neither, and then only that it
+	 * is there counts. Returns '' when whole, else one line saying what is
+	 * wrong, in words a person reads on the node's card.
+	 *
+	 * @param array|null $key_file the decoded key file, null when there is none
+	 * @param array      $present  the folder's files, name => bytes, null for a size not known
+	 * @param bool       $bad_index set true when what is wrong is the index
+	 */
+	public static function compare_archive(string $archive, ?array $key_file, array $present, &$bad_index = false): string {
+		$bad_index = false;
+		$set = self::archive_words($archive);
+		if ($key_file === null) {
+			return $set . ' has no key file in backup storage, so nobody can open it';
+		}
+		$recorded = is_array($key_file['archive'] ?? null) ? (int)($key_file['archive']['bytes'] ?? 0) : 0;
+		$actual = $present[$archive] ?? null;
+		if ($recorded > 0 && $actual !== null && $actual !== $recorded) {
+			return $set . ' is ' . $actual . ' bytes in backup storage where its key file records ' . $recorded;
+		}
+		if (!is_array($key_file['index'] ?? null)) {
+			return '';
+		}
+		$index = BackupNaming::index_for_archive($archive);
+		$recorded = (int)($key_file['index']['bytes'] ?? 0);
+		$bad_index = true;
+		if (!array_key_exists($index, $present)) {
+			return $set . ' has an offloaded-files index by its key file but it is not in backup storage';
+		}
+		if ($recorded > 0 && $present[$index] !== null && $present[$index] !== $recorded) {
+			return $set . ' holds its offloaded-files index at ' . $present[$index]
+				. ' bytes in backup storage where its key file records ' . $recorded;
+		}
+		$bad_index = false;
+		return '';
+	}
+
+	/** One standalone backup for a person: by when it was begun, or by its name when that carries no time. */
+	private static function archive_words(string $archive): string {
+		return 'the backup ' . (self::start_time_of($archive) ? self::set_words($archive, null) : $archive);
 	}
 
 	/** "begun 2026-09-12 04:45 UTC" for a person, from the manifest or the directory's stamp. */

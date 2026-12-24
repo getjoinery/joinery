@@ -15,6 +15,7 @@
  *
  * Run: php tests/backups/backup_verify_cooldown_test.php
  *
+ * @version 1.1 - the task is run only behind a stamp that holds
  * @version 1.0
  */
 
@@ -40,7 +41,12 @@ check($left > BackupVerifyLauncher::COOLDOWN_SECONDS - 60 && $left <= BackupVeri
 check(BackupVerifyLauncher::cooldown_left(time() + BackupVerifyLauncher::COOLDOWN_SECONDS + 1) === 0,
 	'once the cooldown has passed: it may verify');
 
-$r = (new BackupVerify())->run(array());
-check(($r['status'] ?? '') === 'skipped', 'the scheduled task skips while the cooldown runs');
+// Only behind a stamp that holds: without one the task would start a real verify.
+if ($left > 0) {
+	$r = (new BackupVerify())->run(array());
+	check(($r['status'] ?? '') === 'skipped', 'the scheduled task skips while the cooldown runs');
+} else {
+	check(false, 'the scheduled task skips while the cooldown runs', 'not tried: no stamp was written to ' . dirname($stamp));
+}
 
 harness_finish();

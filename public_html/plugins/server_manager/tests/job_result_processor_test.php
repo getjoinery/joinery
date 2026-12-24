@@ -1950,6 +1950,18 @@ $vres = json_decode((string)$vfail_job->get('mjb_result'), true);
 check(is_array($vres) && $vres['verify_status'] === 'fail' && strpos($vres['message'], 'failed:') !== false,
 	'and the job records the result and the sentence', (string)$vfail_job->get('mjb_result'));
 check(($vres['verdict'] ?? null) === true, 'and that it is a verdict on the backup');
+// A standalone backup is named by its archive: no chain, no run number.
+$sname = 'jy-20260913_044520.tar.gz.enc';
+$sjob = $mk_vjob(str_replace('chain-20260912_044520/3', $sname, $vpass), 'completed');
+JobResultProcessor::process($sjob);
+$sjob->load();
+$jrp_vnode->load();
+$vres = json_decode((string)$sjob->get('mjb_result'), true);
+check(($vres['run'] ?? '') === $sname && ($vres['verify_status'] ?? '') === 'pass' && ($vres['verdict'] ?? null) === true && ($vres['level'] ?? 0) === 2,
+	'a result that names an archive is recorded under that name', (string)$sjob->get('mjb_result'));
+check((string)$jrp_vnode->get('mgn_backup_verify_outcome') === 'pass'
+	&& strpos((string)$jrp_vnode->get('mgn_backup_verify_message'), 'Opened and read the backup of 2026-09-13 04:45 UTC') === 0,
+	'and says the same sentence on the card', (string)$jrp_vnode->get('mgn_backup_verify_message'));
 $vlate_job = $mk_vjob('', 'failed');
 JobResultProcessor::process($vlate_job);
 $vlate_job->load();
@@ -2534,6 +2546,8 @@ if (!$ro_target) {
 	$mute_job->load();
 	check(($listed['job_status'] ?? '') === 'failed' && strpos((string)$mute_job->get('mjb_error_message'), 'the node reported no result') !== false,
 		'and so is the Backups tab', json_encode($listed) . ' ' . $mute_job->get('mjb_error_message'));
+	check(array_keys($listed) === array('success', 'status', 'job_status'),
+		'whose answer about a job carries no list: making one reads the whole of backup storage', json_encode($listed));
 	JobCommandBuilder::set_shelf_listing_for_tests($ro_shelf, array($ro_prefix . 'objects-0001.json.gz' => $ro_index));
 
 	// 6. A stale chain-restore result does not start anything; a node without the word is told so.

@@ -205,6 +205,8 @@ try {
 	$req = BackupVerifyLauncher::request($h1, 2);
 	check(strpos((string)$req['manifest_url'], '/bkt-a/') !== false, 'verifying the first run signs links into A, not the current B',
 		(string)$req['manifest_url']);
+	check(($req['chain_id'] ?? '') === $c1 && ($req['seq'] ?? null) === 0 && count($req['artifact_urls']) >= 4 && !isset($req['filename']),
+		'and names the chain and its run, never an archive', json_encode(array_keys($req)));
 } catch (\Throwable $e) {
 	check(false, 'verifying the first run signs links into A, not the current B', $e->getMessage());
 }

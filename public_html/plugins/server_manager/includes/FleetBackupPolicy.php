@@ -530,10 +530,10 @@ class FleetBackupPolicy {
 	 *
 	 * "Attempted" is the word: the last verify is the LATER of the node's
 	 * verify stamp and the creation of its newest verify_backup job, whatever
-	 * became of that job. A verify that failed on the node comes back as a
-	 * failed job, and a failed job is never folded into the node's columns, so
+	 * became of that job. A result stamps the node when it is read, but a job
+	 * still waiting, or one lost with no result, has stamped nothing, and
 	 * the stamp alone would say "never verified" and re-dispatch the whole
-	 * download every tick until one passed. Keyed on the attempt, as is_due()
+	 * download every tick. Keyed on the attempt, as is_due()
 	 * is for backups, a failing verify runs once per interval and is surfaced
 	 * as a problem by the health check in between. A pending or running job
 	 * counts the same way, so the rule never asks for a second verify beside

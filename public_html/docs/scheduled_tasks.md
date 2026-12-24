@@ -688,11 +688,11 @@ supports dry run. See the
 policy model and the `backup_run` job type.
 
 The same pass proves the backups it takes. Every retention listing is checked
-against each backup's own manifest (the backup storage check, stamped on
-`mgn_backup_shelf_problem`), and when a node's policy says a verification is
-due (`verify_every_days`, fleet default 7) the pass dispatches a
-`verify_backup` job that opens and reads the node's newest backup to the end
-on the node — under the same concurrency cap, never beside a running backup,
+against each backup's own record, a chain's manifest or a standalone archive's
+key file (the backup storage check, stamped on `mgn_backup_shelf_problem`), and
+when a node's policy says a verification is due (`verify_every_days`, fleet
+default 7) the pass dispatches a `verify_backup` job that opens and reads the
+node's newest backup to the end on the node — under the same concurrency cap, never beside a running backup,
 Prepare or verify of that node. See
 [Verifying backups](backups.md#verifying-backups).
 
@@ -701,14 +701,15 @@ Prepare or verify of that node. See
 The core **Backup verification** task (`tasks/BackupVerify.php`, daily) is
 switched on together with **Backup** by `BackupNightly`. Every
 `backup_verify_every_days` (7 by default; 0 never) it opens and reads the
-site's newest own backup: every archive the backup depends on is downloaded
-from the site's target with links the site signs itself, decrypted with the
-site's own key and read to the end, then removed. Nothing on the site is
-touched. The result is stamped on the backup's own history row, where the
-Backups page shows it as verified restorable. A site that takes no backups of
-its own has nothing to verify and the task skips, saying so; a dry run names
-the backup it would open and how big it is. It only ever runs level 2 — a
-rehearsal (level 3) is the Backups page's own button, a person's choice.
+site's newest own backup, a run of a chain or a standalone backup: every
+archive the backup depends on is downloaded from the site's target with links
+the site signs itself, decrypted with the site's own key and read to the end,
+then removed. Nothing on the site is touched. The result is stamped on the
+backup's own history row, where the Backups page shows it as verified
+restorable. A site with no backup of its own in backup storage has nothing to
+verify and the task skips, saying so; a dry run names the backup it would open
+and how big it is. It only ever runs level 2 — a rehearsal (level 3) is the
+Backups page's own button, a person's choice.
 
 ## Related Files
 

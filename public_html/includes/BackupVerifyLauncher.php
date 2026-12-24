@@ -19,6 +19,9 @@
  * level in the background the way Run now starts a backup, and the result
  * lands on the run's own history row where Recent backups shows it.
  *
+ * @version 1.7 - a standalone backup is verified as a chain is: newest_run() is the newest backup of either kind, and
+ *                request() names a standalone one by its archive; last_passed_whole_site() is what encrypting the
+ *                disk asks; due() says a backup was verified only of that backup
  * @version 1.6 - php() is PhpCli's: the CLI php found beside this one, not PATH's when the web tier runs php-fpm
  * @version 1.5 - the folder is BackupTarget::normalise_prefix(), the rule the engine writes by (WP4 review L12)
  * @version 1.4 - note_verified() / cooldown_left(): every verify leaves a machine-wide stamp, and the site's own
@@ -56,15 +59,16 @@ class BackupVerifyLauncher {
 
 	/**
 	 * The site's newest backup of its own that a verify can open: the newest
-	 * successful, offsite, chained site-profile run. Null when the site has
-	 * none — a site that takes no backups of its own has nothing to verify.
+	 * successful offsite site-profile run still kept, a run of a chain or a
+	 * standalone backup, a whole site or its database alone. Null when the
+	 * site has none. A caller that needs a chain asks for one itself
+	 * (BackupObjectRestoreLauncher::newest_run()).
 	 *
 	 * @return BackupHistory|null
 	 */
 	public static function newest_run() {
 		$rows = new MultiBackupHistory(
-			array('profile' => BackupProfile::SITE, 'outcome' => 'success', 'offsite' => true,
-			      'deleted' => false, 'chained' => true, 'type' => 'project'),
+			array('profile' => BackupProfile::SITE, 'outcome' => 'success', 'offsite' => true, 'deleted' => false),
 			array('bkh_start_time' => 'DESC'), 1, 0);
 		foreach ($rows as $row) { return $row; }
 		return null;
@@ -81,6 +85,25 @@ class BackupVerifyLauncher {
 			array('profile' => BackupProfile::SITE, 'verified' => true, 'deleted' => false),
 			array('bkh_verify_time' => 'DESC'), 1, 0);
 		foreach ($rows as $row) { return $row; }
+		return null;
+	}
+
+	/**
+	 * The whole-site backup of this site's own that last passed a verify, or
+	 * null: what a disk encrypted where it stands could be rebuilt from
+	 * (DataRootStatus::verified_backup_recent()). A database-only backup holds
+	 * no files, so its verify counts for nothing here and hides nothing. A
+	 * whole-site backup that failed since is the last word, and answers null.
+	 *
+	 * @return BackupHistory|null
+	 */
+	public static function last_passed_whole_site() {
+		$rows = new MultiBackupHistory(
+			array('profile' => BackupProfile::SITE, 'type' => 'project', 'verified' => true, 'deleted' => false),
+			array('bkh_verify_time' => 'DESC'), 1, 0);
+		foreach ($rows as $row) {
+			return (string)$row->get('bkh_verify_outcome') === BackupVerifier::RESULT_PASS ? $row : null;
+		}
 		return null;
 	}
 
@@ -111,7 +134,9 @@ class BackupVerifyLauncher {
 	 * Whether the scheduled verify is due. The same rule the fleet applies to a
 	 * node: the interval is on, there is a backup to verify, and either nothing
 	 * has ever been verified or the last verify — pass or fail — is older than
-	 * the interval and a newer backup exists.
+	 * the interval and was of another backup than the newest. Which backup it
+	 * was of is read from its row, not from the times: a chain's last run
+	 * verified this morning is not last night's standalone backup.
 	 *
 	 * No settling wait on a never-verified site: a successful offsite run's
 	 * row is written after its upload landed, and the two tasks run daily, so
@@ -129,16 +154,15 @@ class BackupVerifyLauncher {
 		}
 		$run = self::newest_run();
 		if ($run === null) {
-			return array('due' => false, 'reason' => 'This site takes no backups of its own, so there is nothing to verify. '
-				. 'A management node\'s backups of it are verified from there.', 'run' => null);
+			return array('due' => false, 'reason' => 'This site has no backup of its own in backup storage, so there is nothing '
+				. 'to verify. A management node\'s backups of it are verified from there.', 'run' => null);
 		}
-		$run_ts = strtotime((string)$run->get('bkh_start_time') . ' UTC');
 		$last = self::last_verified();
 		if ($last === null) {
 			return array('due' => true, 'reason' => 'never verified', 'run' => $run);
 		}
 		$last_ts = strtotime((string)$last->get('bkh_verify_time') . ' UTC');
-		if ($run_ts !== false && $last_ts !== false && $run_ts <= $last_ts) {
+		if ((int)$last->key === (int)$run->key) {
 			return array('due' => false, 'reason' => 'The newest backup is the one last verified ('
 				. BackupVerifier::when_words((string)$last->get('bkh_verify_time')) . ').', 'run' => $run);
 		}
@@ -152,10 +176,12 @@ class BackupVerifyLauncher {
 
 	/**
 	 * The request utils/verify_backup.php takes, for one of this site's own
-	 * runs: the chain, the level, the run, and a signed link to every object
-	 * under the chain on this site's own target. Credentials are read from the
-	 * site's plan and never leave this process.
+	 * backups: which one, the level, and a signed link to every file it is made
+	 * of on this site's own target. A run of a chain is named by chain_id and
+	 * seq, a standalone backup by the name of its archive (filename). Credentials
+	 * are read from the site's plan and never leave this process.
 	 *
+	 * @param int|null $seq a chain's run, the row's own when null; a standalone backup has none
 	 * @throws BackupVerifyLauncherException
 	 */
 	public static function request(BackupHistory $run, $level, $seq = null) {
@@ -163,8 +189,9 @@ class BackupVerifyLauncher {
 			throw new BackupVerifyLauncherException('A verify is level 2 (open and read) or 3 (rehearse a restore).');
 		}
 		$chain_id = trim((string)$run->get('bkh_chain_id'));
-		if (!preg_match('/^chain-[0-9_]+$/', $chain_id)) {
-			throw new BackupVerifyLauncherException('That backup is not part of a set this site can verify.');
+		$filename = $chain_id === '' ? self::archive_of($run) : '';
+		if ($filename === '' && !preg_match(BackupStaging::CHAIN_ID_PATTERN, $chain_id)) {
+			throw new BackupVerifyLauncherException('That backup is not one this site can verify: it is neither part of a set nor an encrypted archive.');
 		}
 		// The run is read where it went, never from the target configured now.
 		try {
@@ -180,8 +207,90 @@ class BackupVerifyLauncher {
 		}
 		$prefix = BackupTarget::normalise_prefix((string)$target->get('bkt_path_prefix'));
 		$slug   = (string)($run->get('bkh_slug') ?: $plan['slug']);
-		$chain_key = $prefix . '/' . $slug . '/' . BackupProfile::path_segment(BackupProfile::SITE) . '/' . $chain_id;
+		$base   = $prefix . '/' . $slug . '/' . BackupProfile::path_segment(BackupProfile::SITE) . '/';
+		$sign   = function ($relname) use ($creds, $bucket, $base) {
+			return S3Signer::presign_get($creds, $bucket, '/' . ltrim($base . $relname, '/'), self::LINK_SECONDS);
+		};
 
+		$request = array('profile' => BackupProfile::SITE, 'level' => (int)$level);
+		if ($filename !== '') {
+			$request['filename'] = $filename;
+			$request['artifact_urls'] = self::archive_links($creds, $bucket, $base, $filename, $sign);
+			$folder = '';
+			$index_name = BackupNaming::index_for_archive($filename);
+		} else {
+			$request['chain_id'] = $chain_id;
+			$request += self::chain_links($creds, $bucket, $base, $chain_id, $sign);
+			$request['seq'] = ($seq === null) ? (int)$run->get('bkh_chain_seq') : (int)$seq;
+			$folder = $chain_id . '/';
+			$index_name = BackupChain::artifact_name('objects', $request['seq']);
+		}
+
+		// The run's offloaded files: its index, read from backup storage, says which
+		// epoch envelopes the verify must open and — for a rehearsal — which
+		// objects to open. A run with no index in backup storage gets no links;
+		// the verify then fails on the missing artifact, by name.
+		$index = null;
+		if (isset($request['artifact_urls'][$index_name])) {
+			try {
+				$resp = S3Signer::get($creds, $bucket, '/' . ltrim($base . $folder . $index_name, '/'));
+				if ((int)($resp['status'] ?? 0) === 200) {
+					$index = BackupObjects::decode_index((string)($resp['body'] ?? ''), $index_name);
+				}
+			} catch (\Throwable $e) {
+				error_log('BackupVerifyLauncher: could not read ' . $index_name . ': ' . $e->getMessage());
+			}
+		}
+		if ($index !== null) {
+			$request = array_merge($request, self::object_links($index, (int)$level, $sign));
+		}
+		return $request;
+	}
+
+	/** The archive a standalone run stored, by its bare name; '' when its record names no encrypted one. */
+	private static function archive_of(BackupHistory $run) {
+		foreach ($run->artifacts() as $a) {
+			$name = (string)($a['name'] ?? '');
+			if (BackupNaming::is_encrypted($name) && preg_match(BackupStaging::LINK_NAME_PATTERN, $name)) {
+				return $name;
+			}
+		}
+		return '';
+	}
+
+	/**
+	 * The links of a standalone backup: its archive, its key file, and its
+	 * offloaded-files index when there is one. Every site backup of this kind
+	 * lies in one folder, so only names that start like this one, up to the
+	 * dot, are listed and only these three are signed. A key file or an index
+	 * that is not there gets no link, and the verify fails on it by name.
+	 *
+	 * @throws BackupVerifyLauncherException when the archive is not there
+	 */
+	private static function archive_links($creds, $bucket, $base, $filename, callable $sign) {
+		$stem = substr($filename, 0, -strlen(BackupNaming::extension_of($filename)));
+		$stored = array_column(S3Signer::list($creds, $bucket, $base . $stem . '.'), 'key');
+		$links = array();
+		foreach (array($filename, BackupEnvelope::sidecar_name($filename), BackupNaming::index_for_archive($filename)) as $name) {
+			if (in_array($base . $name, $stored, true)) {
+				$links[$name] = $sign($name);
+			}
+		}
+		if (!isset($links[$filename])) {
+			throw new BackupVerifyLauncherException('The archive of that backup, ' . $filename
+				. ', was not found in backup storage, so there is nothing to verify.');
+		}
+		return $links;
+	}
+
+	/**
+	 * The links of a chain: its newest manifest, and every artifact beside it.
+	 *
+	 * @return array{manifest_url:string, artifact_urls:array}
+	 * @throws BackupVerifyLauncherException
+	 */
+	private static function chain_links($creds, $bucket, $base, $chain_id, callable $sign) {
+		$chain_key = $base . $chain_id;
 		$listing = S3Signer::list($creds, $bucket, $chain_key . '/');
 		if (empty($listing) || !is_array($listing)) {
 			throw new BackupVerifyLauncherException('Nothing is stored under that backup on the target, so there is nothing to verify.');
@@ -193,19 +302,18 @@ class BackupVerifyLauncher {
 			if ($key === '' || strpos($key, $chain_key . '/') !== 0) { continue; }
 			$name = substr($key, strlen($chain_key) + 1);
 			if ($name === '' || strpos($name, '/') !== false) { continue; }
-			$names[$name] = $key;
+			$names[] = $name;
 		}
 		// The newest manifest names every run; a version-3 chain's others stay put.
-		$manifest_name = BackupChain::newest_manifest_name(array_keys($names));
+		$manifest_name = BackupChain::newest_manifest_name($names);
 		$manifest_url = '';
 		$artifact_urls = array();
-		foreach ($names as $name => $key) {
+		foreach ($names as $name) {
 			if (BackupChain::is_manifest_name($name) && $name !== $manifest_name) { continue; }
-			$url = S3Signer::presign_get($creds, $bucket, '/' . ltrim($key, '/'), self::LINK_SECONDS);
 			if ($name === $manifest_name) {
-				$manifest_url = $url;
-			} elseif (preg_match('/^[A-Za-z0-9][A-Za-z0-9._-]*$/', $name)) {
-				$artifact_urls[$name] = $url;
+				$manifest_url = $sign($chain_id . '/' . $name);
+			} elseif (preg_match(BackupStaging::LINK_NAME_PATTERN, $name)) {
+				$artifact_urls[$name] = $sign($chain_id . '/' . $name);
 			}
 		}
 		if ($manifest_url === '') {
@@ -214,41 +322,7 @@ class BackupVerifyLauncher {
 		if (!$artifact_urls) {
 			throw new BackupVerifyLauncherException('That backup has a manifest but no archives on the target.');
 		}
-
-		$request = array(
-			'chain_id'      => $chain_id,
-			'profile'       => BackupProfile::SITE,
-			'level'         => (int)$level,
-			'manifest_url'  => $manifest_url,
-			'artifact_urls' => $artifact_urls,
-		);
-		$seq = ($seq === null) ? (int)$run->get('bkh_chain_seq') : (int)$seq;
-		$request['seq'] = $seq;
-
-		// The run's offloaded files: its index, read from backup storage, says which
-		// epoch envelopes the verify must open and — for a rehearsal — which
-		// objects to open. A run with no index in backup storage gets no links;
-		// the verify then fails on the missing artifact, by name.
-		$index_name = BackupChain::artifact_name('objects', $seq);
-		$index = null;
-		if (isset($artifact_urls[$index_name])) {
-			try {
-				$resp = S3Signer::get($creds, $bucket, '/' . ltrim($chain_key . '/' . $index_name, '/'));
-				if ((int)($resp['status'] ?? 0) === 200) {
-					$index = BackupObjects::decode_index((string)($resp['body'] ?? ''), $index_name);
-				}
-			} catch (\Throwable $e) {
-				error_log('BackupVerifyLauncher: could not read ' . $index_name . ': ' . $e->getMessage());
-			}
-		}
-		if ($index !== null) {
-			$objects_base = $prefix . '/' . $slug . '/' . BackupProfile::path_segment(BackupProfile::SITE) . '/';
-			$links = self::object_links($index, (int)$level, function ($relname) use ($creds, $bucket, $objects_base) {
-				return S3Signer::presign_get($creds, $bucket, '/' . ltrim($objects_base . $relname, '/'), self::LINK_SECONDS);
-			});
-			$request = array_merge($request, $links);
-		}
-		return $request;
+		return array('manifest_url' => $manifest_url, 'artifact_urls' => $artifact_urls);
 	}
 
 	/**

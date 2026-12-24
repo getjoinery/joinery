@@ -177,6 +177,15 @@ OUT=$(bash "$VERIFY" --artifacts "$W/arts" --key-file "$W/badkey" --level 2 2>/d
 chk "a wrong key fails" "$(kv "$OUT" VERIFY_RESULT)" "fail"
 chk "naming the first artifact it could not open" "$(kv "$OUT" VERIFY_REASON | grep -c "$(basename "$F0")")" "1"
 
+# A dump that stops half way, compressed and sealed whole, with its right hash
+# in the manifest: psql would load it without a complaint.
+cp -r "$W/arts" "$W/arts_half"; HALF="$W/arts_half/db-0001.sql.gz.enc"
+openssl enc -d -aes-256-cbc -pbkdf2 -pass "file:$W/chain.key" -in "$W/arts/db-0001.sql.gz.enc" | gunzip > "$W/whole.sql"
+head -c $(($(stat -c %s "$W/whole.sql") / 2)) "$W/whole.sql" | gzip | openssl enc -aes-256-cbc -salt -pbkdf2 -pass "file:$W/chain.key" > "$HALF"
+sed -i "s/$D1H/$(sha256sum "$HALF" | cut -d' ' -f1)/; s/\"bytes\": $D1B/\"bytes\": $(stat -c %s "$HALF")/" "$W/arts_half/manifest.json"
+OUT=$(bash "$VERIFY" --artifacts "$W/arts_half" --key-file "$W/chain.key" --level 2 2>/dev/null)
+chk "a dump that stops half way fails" "$(kv "$OUT" VERIFY_RESULT) $(kv "$OUT" VERIFY_REASON | grep -c 'stops before the line')" "fail 1"
+
 # ── Level 3: rehearsed ──────────────────────────────────────────────────────
 echo "== Level 3: rehearsed =="
 BEFORE_DBS=$(leftover_dbs)

@@ -3,6 +3,8 @@
 /**
  * admin_backups — the Backups page.
  *
+ * @version 1.40 - verifying and rehearsing are offered for a standalone backup too, and their text is true of both kinds;
+ *                while nothing has passed a verification, Status no longer says that backups are kept until one does
  * @version 1.39 - Status says what clean-ups after the backups have not finished for days, since when and why
  * @version 1.38 - the How row says the full interval BackupRunner reads, 7 days for a blank one, and says what 0 means
  * @version 1.37 - a refused save of what to keep leaves its form open, with what was typed
@@ -167,20 +169,21 @@ if ($is_managed) {
 	   . 'keeping ' . (int)$plan['keep_days'] . ' days of backups.</div>';
 }
 
-// What this site's own backups are missing. Retention keeps the newest
-// verified backup and everything newer, so neither gap loses a stored
-// backup; both need a person.
+// What this site's own backups are missing; both need a person. Once one has
+// passed, retention keeps it and everything newer until a newer one passes.
+// Until then the window alone decides what goes.
 if (!$is_managed) {
 	foreach ($safety as $gap) {
 		$since = $gap['since'] !== null ? gmdate('Y-m-d H:i:s', $gap['since']) : null;
 		if ($gap['kind'] === 'offsite') {
-			echo '<div class="alert alert-danger mb-2"><strong>No backup has finished going offsite '
+			echo '<div class="alert alert-danger mb-2"><strong>No backup this site took has finished going offsite '
 			   . ($since !== null ? 'since ' . htmlspecialchars($when($since)) : 'yet') . '.</strong> '
 			   . 'Nothing newer is in backup storage. Recent backups below says why the runs failed.</div>';
 		} else {
-			echo '<div class="alert alert-warning mb-2"><strong>No backup has passed verification '
+			echo '<div class="alert alert-warning mb-2"><strong>No backup this site took has passed verification '
 			   . ($since !== null ? 'since ' . htmlspecialchars($when($since)) : 'yet') . '.</strong> '
-			   . 'Backups are kept until a newer one passes, so storage grows meanwhile. '
+			   . ($since !== null ? 'Backups are kept until a newer one passes, so storage grows meanwhile. '
+			                      : 'Until one passes, nothing shows that a backup can be restored. ')
 			   . 'Use Verify the newest backup below, and fix what it reports.</div>';
 		}
 	}
@@ -236,7 +239,8 @@ echo '<tr><th>Last verified restorable</th><td>';
 if ($verified) {
 	echo htmlspecialchars($when($verified->get('bkh_verify_time')))
 	   . ' <span class="text-muted small">&middot; ' . htmlspecialchars(BackupVerifier::level_name((int)$verified->get('bkh_verify_level')) ?: 'verified')
-	   . ' &middot; the backup of ' . htmlspecialchars($when($verified->get('bkh_start_time')))
+	   . ' &middot; the ' . ((string)$verified->get('bkh_type') === 'database' ? 'database-only ' : '') . 'backup of '
+	   . htmlspecialchars($when($verified->get('bkh_start_time')))
 	   . ((string)$verified->get('bkh_verify_message') !== ''
 	       ? ' &middot; ' . htmlspecialchars((string)$verified->get('bkh_verify_message')) : '')
 	   . '</span>';
@@ -455,8 +459,8 @@ if ($plan) {
 	// Prove the newest backup restorable, without restoring it. Two buttons
 	// for two levels: opening and reading (what the schedule does), and a
 	// rehearsal into scratch and a throwaway database (a person's choice; no
-	// schedule runs one). Only offered once there is a backup of the site's
-	// own to open.
+	// schedule runs one). Offered once there is a backup of the site's own to
+	// open, a run of a chain or a standalone one, a whole site or its database.
 	$newest_own = BackupVerifyLauncher::newest_run();
 	if ($newest_own) {
 		$fv = $page->getFormWriter('verify_form');
@@ -471,13 +475,12 @@ if ($plan) {
 		$fw3->hiddeninput('level', '', array('value' => BackupVerifier::LEVEL_REHEARSE));
 		$fw3->submitbutton('btn_rehearse', 'Rehearse a restore', array('class' => 'btn btn-sm btn-outline-secondary mt-2'));
 		$fw3->end_form();
-		echo '<p class="text-muted small mt-2 mb-0"><strong>Verify</strong> downloads every archive the newest backup '
-		   . 'depends on, opens each with this site\'s own key and reads it to the end, then removes them. '
-		   . '<strong>Rehearse</strong> does that and then replays the files into a scratch directory and loads '
-		   . 'the database into a throwaway one on this machine\'s PostgreSQL, counts what came back, and deletes '
-		   . 'both &mdash; it needs free disk of roughly twice the site plus the database, and a PostgreSQL role '
-		   . 'that can create a database; both are checked before anything is downloaded. Nothing on the live '
-		   . 'site is touched either way. Each verification downloads the whole set once.</p>';
+		echo '<p class="text-muted small mt-2 mb-0"><strong>Verify</strong> downloads the newest backup, and for an '
+		   . 'incremental one the backups it builds on, opens it with this site\'s own key, reads it to the end and '
+		   . 'removes it. <strong>Rehearse</strong> does that, then unpacks the files it holds into a scratch folder and '
+		   . 'loads its database into a throwaway one on this server, counts what came back, and deletes both. It needs '
+		   . 'free disk of up to about four times what it downloads, checked before the download, and a PostgreSQL role that can '
+		   . 'create a database. Nothing on the live site is touched either way.</p>';
 	}
 }
 

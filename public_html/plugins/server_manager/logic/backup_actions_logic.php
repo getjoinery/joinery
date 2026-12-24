@@ -5,11 +5,14 @@
  * Input: action ∈ {refresh_list, delete_file, upload_file, download_file,
  * stage_chain, verify_backup, restore_objects, list_status} + node_id (+ target/local_path/cloud_path
  * for delete_file, local_path for upload_file, cloud_path for download_file,
- * chain_id/profile[/seq] for stage_chain, chain_id/profile/level[/seq] for
- * verify_backup, chain_id/profile[/seq][/mode] for restore_objects, job_id for
+ * chain_id/profile[/seq] for stage_chain, chain_id/profile/level[/seq] or
+ * filename/profile/level for verify_backup, chain_id/profile[/seq][/mode] for restore_objects, job_id for
  * list_status). Everything but list_status creates a job; list_status returns
  * the cached backup list. Superadmin only (floor 10).
  *
+ * @version 1.10.0 - verify_backup takes a standalone backup by its archive's name (filename); deleting an archive in
+ *                  backup storage takes its key file and its index with it (NodeBackupShelf::delete_file()); the answer
+ *                  about a finished job carries no list
  * @version 1.9.3 - list_status answers with the job's status after its result is read, which can fail a completed job
  * @version 1.9.2 - a delete the server cannot do is refused before the cloud copy is gone; a scan it cannot do says why
  * @version 1.9.1 - a local backup is named by the path the node's listing gives (its site's own backups folder)
@@ -156,8 +159,6 @@ function backup_actions_logic(array $input): LogicResult {
 		// credentials on agent >= 0.4.0 and otherwise no-ops while the job still
 		// reports "completed" (the step is continue_on_error).
 		if ($want_cloud) {
-			require_once(PathHelper::getIncludePath('includes/TargetBackups.php'));
-			require_once(PathHelper::getIncludePath('data/backup_targets_class.php'));
 			// The space is the one the listing named, so a node can delete what it
 			// was shown; and the key must be inside that space, THIS node's own
 			// folder, so one node's page cannot delete another node's backups
@@ -171,7 +172,7 @@ function backup_actions_logic(array $input): LogicResult {
 				return LogicResult::render(['success' => false, 'message' => 'That file is not one of this node\'s backups.']);
 			}
 			try {
-				TargetBackups::delete_object($tgt, $cloud_path);
+				NodeBackupShelf::delete_file($space, $cloud_path);
 			} catch (Exception $e) {
 				return LogicResult::render(['success' => false, 'message' => 'Cloud delete failed: ' . $e->getMessage()]);
 			}
@@ -218,9 +219,8 @@ function backup_actions_logic(array $input): LogicResult {
 			try {
 				// The node's own last scan says whether the envelope is on disk.
 				// Read from the cached list, NOT from BackupListHelper: that one
-				// also makes a live cloud listing capped at 500 objects, and a
-				// truncated listing reports a stored envelope as absent — turning
-				// a safety check into a false alarm that blocks good uploads.
+				// also lists the whole of backup storage, which upload_verdict()
+				// answers with one small request.
 				$verdict = BackupPairing::upload_verdict(
 					$space->target(), $space->folder(), $profile, $filename,
 					backup_actions_envelope_on_node($node, $filename));
@@ -331,7 +331,8 @@ function backup_actions_logic(array $input): LogicResult {
 
 	// ── Prove a backup restorable, without restoring it ─────────────────────
 	//
-	// Same links as a Prepare, plus a level: 2 opens and reads every artifact
+	// A run of a chain (chain_id) gets the links a Prepare gets, a standalone
+	// backup (filename) its archive's, plus a level: 2 opens and reads every artifact
 	// to the end on the node; 3 rehearses a restore into a scratch tree and a
 	// throwaway database there. Nothing on the site is touched, so it is a job
 	// like staging — no approval — and the node's answer lands on its card.
@@ -342,6 +343,9 @@ function backup_actions_logic(array $input): LogicResult {
 			'profile'  => trim((string)($input['profile'] ?? '')),
 			'level'    => (int)($input['level'] ?? 0),
 		];
+		if (trim((string)($input['filename'] ?? '')) !== '') {
+			$params['filename'] = trim((string)$input['filename']);
+		}
 		if (isset($input['seq']) && $input['seq'] !== '') {
 			$params['seq'] = (int)$input['seq'];
 		}
@@ -350,6 +354,12 @@ function backup_actions_logic(array $input): LogicResult {
 			$built = JobCommandBuilder::build_verify_backup($node, $params);
 		} catch (Exception $e) {
 			return LogicResult::render(['success' => false, 'message' => $e->getMessage()]);
+		}
+		// What the job record says it read is what retention goes by: one
+		// standalone backup, in the space it was found in.
+		if (isset($params['filename'])) {
+			unset($params['chain_id']);
+			$params['space_id'] = (int)$built['space_id'];
 		}
 
 		$job = ManagementJob::createFromBuild($node->key, 'verify_backup', $built, $params, $session->get_user_id());
@@ -400,8 +410,8 @@ function backup_actions_logic(array $input): LogicResult {
 				$node->load(); // refresh cached data
 			}
 			if ($status !== 'pending' && $status !== 'running') {
-				require_once(PathHelper::getIncludePath('plugins/server_manager/includes/BackupListHelper.php'));
-				$bl = BackupListHelper::get_for_node($node);
+				// No list here: making one reads the whole of backup storage, and
+				// who waits for a job reads its outcome. Ask without a job for it.
 				return LogicResult::render([
 					'success'     => true,
 					'status'      => 'complete',
@@ -410,9 +420,6 @@ function backup_actions_logic(array $input): LogicResult {
 					// job that does work — an upload — has to be able to tell a
 					// finished job from a successful one.
 					'job_status'  => $status,
-					'backup_list' => ['files' => $bl['files']],
-					'last_scan'   => $bl['last_scan'],
-					'cloud_error' => $bl['cloud_error'],
 				]);
 			}
 			return LogicResult::render(['success' => true, 'status' => $status]);
@@ -447,6 +454,7 @@ function backup_actions_logic_descriptor(): array {
 			'local_path' => ['type' => 'string', 'required' => false, 'label' => 'Local path'],
 			'cloud_path' => ['type' => 'string', 'required' => false, 'label' => 'Cloud path'],
 			'chain_id'   => ['type' => 'string', 'required' => false, 'label' => 'Backup set (stage_chain / verify_backup)'],
+			'filename'   => ['type' => 'string', 'required' => false, 'label' => 'Standalone backup, by its archive\'s name (verify_backup, in place of chain_id; download_file)'],
 			'space_id'   => ['type' => 'int',    'required' => false, 'label' => 'Storage space the backup is in, as the listing names it (default: found, or where new backups go)'],
 			'profile'    => ['type' => 'string', 'required' => false, 'label' => 'Whose backup storage: site or manager'],
 			'seq'        => ['type' => 'int',    'required' => false, 'label' => 'Run within the set (default newest)'],
