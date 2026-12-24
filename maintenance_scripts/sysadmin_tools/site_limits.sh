@@ -4,6 +4,8 @@
 # rebuilding it: its memory, its CPU ceiling and its disk allowance, and say
 # what is now in force, as ONE JSON object on stdout.
 #
+# Version: 1.5 - a restart may take 120 seconds, as restart_container.sh's may, and the host's outbound
+#                limits are put back after it
 # Version: 1.4 - a restart that failed lets the site's agent go on
 # Version: 1.3 - the site's agent is held between two jobs before the restart a memory change makes
 #                (site_agent_hold, _site_run_spec.sh), so no job it had just been handed is lost with it
@@ -51,6 +53,7 @@ export LC_ALL=C
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 TOOLS="${SITE_LIMITS_TOOLS:-$HERE/../install_tools}"
 CMD_TIMEOUT=30
+RESTART_TIMEOUT=120     # a restart waits up to the container's own stop timeout first
 
 run() { timeout "$CMD_TIMEOUT" "$@"; }
 json_safe() {
@@ -125,8 +128,13 @@ if [[ "$DONE" == true && "$MEM" != "$OLD_MEM" ]]; then
     AT_WORK=false
     site_agent_hold "$NAME" 30
     [[ $? -eq 2 ]] && AT_WORK=true
-    if run "$ENGINE" restart "$NAME" >/dev/null 2>&1; then
+    if timeout "$RESTART_TIMEOUT" "$ENGINE" restart "$NAME" >/dev/null 2>&1; then
         RESTARTED=true; CUT_OFF="$AT_WORK"
+        # The restart made the site's bridge anew, without its limits. The host's
+        # unit puts them back; where it fails its timer runs within five minutes.
+        if [[ -f "${SITE_LIMITS_ETC:-/etc}/systemd/system/joinery-limits.service" ]]; then
+            timeout 30 systemctl start joinery-limits.service >/dev/null 2>&1 || true
+        fi
     else
         DONE=false; REASON="restart_failed"
         site_agent_release "$NAME"

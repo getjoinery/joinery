@@ -57,13 +57,17 @@ case "$1" in
     exec) echo "docker exec $2 ${6:-}" >> "$GATE_LOG"; [ ! -f "$GATE_LOG.at_work" ] || exit 75 ;;
 esac
 STUB
-chmod 755 "$T/bin/docker" "$T/tools/docker_disk_pool.sh"
+# What the restart may take, noted on its way to the real timeout; and the host's limits unit.
+printf '#!/bin/bash\n[ "$3" = restart ] && echo "$1" >> "$GATE_LOG.waits"\nexec /usr/bin/timeout "$@"\n' > "$T/bin/timeout"
+printf '#!/bin/bash\necho "systemctl $*" >> "$GATE_LOG"\n' > "$T/bin/systemctl"
+chmod 755 "$T/bin/docker" "$T/bin/timeout" "$T/bin/systemctl" "$T/tools/docker_disk_pool.sh"
+mkdir -p "$T/etc/systemd/system"
 SPEC="$T/root/etc/joinery/sites/sitea/run_spec"
 reset() {
     printf 'spec_version=2\nhostname=sitea\nrestart=unless-stopped\nmemory=512m\ncpus=0.5\npids_limit=512\ndisk=1G\n' > "$SPEC"
     : > "$T/log"; touch "$T/pool"
 }
-run() { PATH="$T/bin:$PATH" JOINERY_SITE_STATE_ROOT="$T/root" SITE_LIMITS_TOOLS="$T/tools" bash "$SCRIPT" "$@"; }
+run() { PATH="$T/bin:$PATH" JOINERY_SITE_STATE_ROOT="$T/root" SITE_LIMITS_TOOLS="$T/tools" SITE_LIMITS_ETC="$T/etc" bash "$SCRIPT" "$@"; }
 key() { sed -n "s/^$1=//p" "$SPEC"; }
 # The host's CPU count (run_spec_host_cpus, docker info) is the stub's: 2.
 
@@ -76,6 +80,11 @@ chk "the allowance goes to the disk pool" "$(grep -c '^pool allow sitea 2G$' "$T
 chk "the run spec records both, and keeps the CPU ceiling" "$(key memory)|$(key cpus)|$(key disk)" "768m|0.5|2G"
 chk "the memory change restarts the site" "$(grep -c '^docker restart sitea$' "$T/log")|$(grep -c '"restarted":true' <<< "$out")" "1|1"
 chk "its agent is held between two jobs before that restart" "$(grep -E '^docker (exec|restart)' "$T/log" | tr '\n' '|')" "docker exec sitea joinery-agent-hold|docker restart sitea|"
+chk "the restart may take two minutes, and a host without outbound limits starts nothing" "$(cat "$T/log.waits")|$(grep -c '^systemctl' "$T/log")" "120|0"
+reset; : > "$T/etc/systemd/system/joinery-limits.service"
+run sitea 768m keep keep >/dev/null
+chk "a host with them puts them back after the restart" "$(grep -E '^(docker restart|systemctl)' "$T/log" | tr '\n' '|')" "docker restart sitea|systemctl start joinery-limits.service|"
+rm -f "$T/etc/systemd/system/joinery-limits.service"
 chk "the object says what is in force" "$(grep -o '"memory":"[^"]*","cpus":"[^"]*","disk":"[^"]*"' <<< "$out")" '"memory":"768m","cpus":"0.5","disk":"2G"'
 reset; touch "$T/log.at_work"
 # Both streams, as the agent keeps them (its script.go).

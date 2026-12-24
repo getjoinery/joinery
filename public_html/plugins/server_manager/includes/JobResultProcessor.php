@@ -5,6 +5,9 @@
  * Called when a job transitions to 'completed'. Extracts meaningful data
  * from raw command output and updates related records.
  *
+ * @version 1.213 - process_site_limits: a change to a site's limits the host did not make, or made in part, is a failed
+ *                  job that says so; so is a container hold_container did not stop or start; a restart says whether
+ *                  it cut a job of the site's agent off
  * @version 1.212 - a verify's stored result says whether the backup was judged at all ('verdict'): a job that was refused,
  *                  or that ended without an answer, says nothing about it
  * @version 1.211 - a run's BACKUP_CLEANUP_PROBLEM line is kept on its result ('cleanup'): what clean-ups on the node
@@ -3825,19 +3828,17 @@ HTML;
 	 * A hold_container job's result (site_copy.md WP14): what became of a
 	 * switch-over's old container on its host. Facts only, from the script's
 	 * one object: done is true when the container reached the state asked for
-	 * (stopped and held, or running with the hold lifted).
+	 * (stopped and held, or running with the hold lifted). One that did not is
+	 * a failed job, held or not: the hold is written before the stop. So is an
+	 * answer that cannot be read.
 	 *
 	 * What the host said is also its newest word on that container, so it is
 	 * written into the host's last report and the site's row follows it now,
 	 * not at the next report (multi_tenant_docker_hosts WP7).
 	 */
 	private static function process_hold_container($job) {
-		$data = self::extract_api_envelope_data($job->get('mjb_output') ?: '');
-		$o = null;
-		if (is_array($data) && isset($data['output'])) {
-			$o = json_decode(trim((string)$data['output']), true);
-		}
-		$ok = (string)$job->get('mjb_status') === 'completed' && is_array($o);
+		$o = self::script_json($job);
+		$ok = is_array($o) && self::host_report_name($o['container'] ?? '') !== '';
 		$result = [
 			'container' => $ok ? self::host_report_name($o['container'] ?? '') : '',
 			'action'    => $ok && in_array($o['action'] ?? '', ['stop', 'start'], true) ? $o['action'] : '',
@@ -3846,6 +3847,12 @@ HTML;
 			'state'     => $ok ? self::unit_journal_word($o['state'] ?? '') : '',
 		];
 		$job->set('mjb_result', json_encode($result));
+		if ((string)$job->get('mjb_status') === 'completed' && !$result['done']) {
+			$job->set('mjb_status', 'failed');
+			$job->set('mjb_error_message', !$ok ? 'the host\'s answer could not be read, so it is not known what became of the container'
+				: 'the container was not ' . ($result['action'] === 'start' ? 'started' : 'stopped')
+				. ' (it is ' . $result['state'] . ($result['held'] ? ', and held: it will not start again by itself' : '') . ')');
+		}
 		$job->save();
 
 		if ($result['container'] === '' || !$job->get('mjb_mgn_managed_node_id')) {
@@ -3928,15 +3935,65 @@ HTML;
 		}
 	}
 
+	/** Why site_limits.sh left a change unfinished, and what that leaves the site with. */
+	const SITE_LIMITS_REASONS = [
+		'update_refused'    => 'the container engine did not take the new memory or CPU figure; the figures on record stay as they were',
+		'spec_not_written'  => 'the host could not record every new figure, so a rebuild of the site would put an old one back; the site was not restarted',
+		'allowance_not_set' => 'the new disk allowance was not set; a memory or CPU figure asked for with it is in force, but the site was not restarted: restart it if its memory changed',
+		'restart_failed'    => 'the new figures are in force, but the restart of the site\'s container did not finish: check that the site is up',
+	];
+
+	/**
+	 * A site_limits job's result (multi_tenant_docker_hosts WP6): the figures
+	 * the site's run spec now holds, whether the site was restarted for its
+	 * memory, and whether that cut a job of its agent off. The script exits 0
+	 * whenever it could say what happened, so a change it did not finish is
+	 * told by done, and is a failed job; so is an answer that cannot be read,
+	 * since nobody knows then what the site has. Either way a host report
+	 * follows, so the Site containers list shows the figures in force.
+	 */
+	private static function process_site_limits($job) {
+		$d = self::script_json($job);
+		$completed = $job->get('mjb_status') === 'completed';
+		if (!is_array($d) || !isset($d['site'], $d['done'])) {
+			$job->set('mjb_result', json_encode(['read' => false]));
+			if ($completed) {
+				$job->set('mjb_status', 'failed');
+				$job->set('mjb_error_message', 'the host\'s answer could not be read, so it is not known whether the limits changed');
+			}
+			$job->save();
+			if ($completed) { self::report_after_machine_change($job); }
+			return;
+		}
+		$figure = function ($v) { return is_string($v) && preg_match('/^[0-9.]{1,12}[bkmgt]?\z/i', $v) ? $v : ''; };
+		$result = [
+			'read'              => true,
+			'site'              => self::host_report_name($d['site']),
+			'done'              => $d['done'] === true,
+			'memory'            => $figure($d['memory'] ?? ''),
+			'cpus'              => $figure($d['cpus'] ?? ''),
+			'disk'              => $figure($d['disk'] ?? ''),
+			'restarted'         => ($d['restarted'] ?? false) === true,
+			'reason'            => self::host_report_name($d['reason'] ?? ''),
+			'agent_job_cut_off' => ($d['agent_job_cut_off'] ?? false) === true,
+		];
+		$job->set('mjb_result', json_encode($result));
+		if ($completed && !$result['done']) {
+			$job->set('mjb_status', 'failed');
+			$job->set('mjb_error_message', self::SITE_LIMITS_REASONS[$result['reason']]
+				?? 'the host did not finish the change' . ($result['reason'] !== '' ? ' (' . $result['reason'] . ')' : ''));
+		}
+		$job->save();
+		self::report_after_machine_change($job);
+	}
+
 	/** A restart_container job's result, the same shape for a container. */
 	private static function process_restart_container($job) {
 		self::process_restart($job, 'container');
 	}
 
 	private static function process_restart($job, $kind) {
-		$data = self::extract_api_envelope_data($job->get('mjb_output') ?: '');
-		$text = (is_array($data) && isset($data['output'])) ? (string)$data['output'] : '';
-		$decoded = ($text !== '') ? json_decode(trim($text), true) : null;
+		$decoded = self::script_json($job);
 		if (!is_array($decoded) || !isset($decoded[$kind])) {
 			$job->set('mjb_result', json_encode(['read' => false]));
 			$job->save();
@@ -3959,6 +4016,7 @@ HTML;
 			'target'    => self::host_report_name($decoded[$kind] ?? ''),
 			'absent'    => ($decoded['absent'] ?? false) === true,
 			'restarted' => $restarted,
+			'agent_job_cut_off' => ($decoded['agent_job_cut_off'] ?? false) === true,
 			'before'    => $state($decoded['before'] ?? null),
 			'after'     => $state($decoded['after'] ?? null),
 		]));

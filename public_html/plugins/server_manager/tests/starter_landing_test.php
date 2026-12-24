@@ -264,17 +264,17 @@ $sl_age_holds();
 check($shut->invoke($watch, $ok, $trial) === 0 && $sl_holds() === array('failed', 'pending'),
 	'an hour on, its host is asked again', json_encode($sl_holds()));
 
-// The host answered, but the container did not stop: its script ends cleanly
-// either way, so the job is completed. That is not a held site.
+// The host answered, but the container did not stop: a failed job, though its
+// script ended cleanly. That is not a held site.
 $sl_answer(false);
 check($shut->invoke($watch, $ok, $trial) === 0, 'a hold the host answered without stopping the container is not taken for a held site');
 $trial->load();
 $site_node->load();
 check((string)$trial->get('htr_state') === HostedTrial::STATE_GRACE && $site_node->get('mgn_uptime_enabled'),
 	'the site stays in grace and its uptime checks stay on: it may still be serving');
-check($sl_holds() === array('failed', 'completed'), 'and its host is not asked again within the hour', json_encode($sl_holds()));
+check($sl_holds() === array('failed', 'failed'), 'and its host is not asked again within the hour', json_encode($sl_holds()));
 $sl_age_holds();
-check($shut->invoke($watch, $ok, $trial) === 0 && $sl_holds() === array('failed', 'completed', 'pending'),
+check($shut->invoke($watch, $ok, $trial) === 0 && $sl_holds() === array('failed', 'failed', 'pending'),
 	'an hour on, its host is asked again', json_encode($sl_holds()));
 
 // The host held it: now it is shut down, quietened, and a person is told.

@@ -19,9 +19,11 @@
  *     agent source when this box has it: three copies on purpose, never three
  *     lists.
  *   - Each result handler keeps compiled facts only, bounded, and turns a
- *     restart the node did not accept, or an installer that never reached its
- *     ok line, into a failed job.
+ *     restart the node did not accept, an installer that never reached its
+ *     ok line, or a change to a site's limits that was not finished, into a
+ *     failed job.
  *
+ * @version 1.3 - site_limits: what the host answers of a change to a site's limits
  * @version 1.2 - its rows are named by harness_fixture_name(), so another run leaves them alone while this one lives
  * @version 1.1 - file_head cases read rspamd's worker-proxy.inc and dkim_signing.conf (agent 1.57.0)
  * @version 1.0
@@ -221,6 +223,41 @@ JobResultProcessor::process($no);
 $no->load();
 check($no->get('mjb_status') === 'failed' && strpos((string)$no->get('mjb_error_message'), 'not accepted') !== false,
 	'a restart the node did not accept is a failed job');
+$cut = avw_job($node, 'restart_container', "restart_container: a note on stderr\n" . json_encode(array('container' => 'site1', 'before' => array('state' => 'running', 'health' => 'none'),
+	'restarted' => true, 'agent_job_cut_off' => true, 'after' => array('state' => 'running', 'health' => 'none'))) . "\n");
+JobResultProcessor::process($cut);
+$cut->load();
+$r = json_decode((string)$cut->get('mjb_result'), true);
+check($cut->get('mjb_status') === 'completed' && ($r['restarted'] ?? false) === true && ($r['agent_job_cut_off'] ?? false) === true,
+	'one that cut a job of the site\'s agent off says so, a note ahead of the answer or not', (string)$cut->get('mjb_result'));
+
+$node_sl = avw_node();
+$limits = function ($answer) use ($node_sl) {
+	$j = avw_job($node_sl, 'site_limits', is_array($answer) ? json_encode($answer + array('site' => 'site1', 'done' => true, 'memory' => '768m', 'cpus' => '0.5', 'disk' => '',
+		'restarted' => false, 'reason' => '', 'agent_job_cut_off' => false)) : $answer);
+	JobResultProcessor::process($j);
+	$j->load();
+	return array($j, json_decode((string)$j->get('mjb_result'), true), (string)$j->get('mjb_error_message'));
+};
+list($j, $r) = $limits(array('restarted' => true, 'agent_job_cut_off' => true));
+check($j->get('mjb_status') === 'completed' && $r == array('read' => true, 'site' => 'site1', 'done' => true, 'memory' => '768m', 'cpus' => '0.5', 'disk' => '', 'restarted' => true, 'reason' => '', 'agent_job_cut_off' => true),
+	'a change to a site\'s limits that was made is done, with the figures in force and what the restart cut off', json_encode($r));
+$q = DbConnector::get_instance()->get_db_link()->prepare("SELECT mjb_management_job_id FROM mjb_management_jobs WHERE mjb_mgn_managed_node_id = ? AND mjb_job_type = 'host_report' AND mjb_delete_time IS NULL");
+$q->execute(array((int)$node_sl->key));
+$reports = $q->fetchAll(PDO::FETCH_COLUMN);
+foreach ($reports as $id) { harness_register_row('mjb_management_jobs', 'mjb_management_job_id', (int)$id); }
+check(count($reports) === 1, 'and a host report follows, for the node page');
+foreach (array('update_refused' => 'on record stay', 'spec_not_written' => 'rebuild', 'allowance_not_set' => 'disk allowance was not set', 'restart_failed' => 'did not finish') as $reason => $says) {
+	list($j, $r, $err) = $limits(array('done' => false, 'reason' => $reason));
+	check($j->get('mjb_status') === 'failed' && $r['done'] === false && $r['reason'] === $reason && strpos($err, $says) !== false, "one that ended $reason is a failed job that says what it left", $err);
+}
+$script = (string)file_get_contents(dirname(PathHelper::getIncludePath('')) . '/maintenance_scripts/sysadmin_tools/site_limits.sh');
+preg_match_all('/REASON="([a-z_]+)"/', $script, $m);
+check($m[1] && array_diff(array_unique($m[1]), array_keys(JobResultProcessor::SITE_LIMITS_REASONS)) === array(), 'every reason the script gives has its sentence here', implode(' ', array_unique($m[1])));
+list($j, $r, $err) = $limits(array('done' => false, 'reason' => 'new_<b>thing', 'memory' => '<script>', 'site' => 'a<b>'));
+check($j->get('mjb_status') === 'failed' && $r['memory'] === '' && $r['site'] === 'ab' && strpos($err, 'new_bthing') !== false, 'a reason nobody knows is named, and nothing but figures and names is kept', $err . json_encode($r));
+list($j, $r, $err) = $limits('Killed');
+check($j->get('mjb_status') === 'failed' && $r === array('read' => false) && strpos($err, 'could not be read') !== false, 'an answer that cannot be read is no success', $err);
 
 $ri = avw_job($node, 'run_installer', "core installers: running render_vhost.sh\ncore installers: render_vhost.sh: ok\n", array('name' => 'render_vhost.sh'));
 JobResultProcessor::process($ri);

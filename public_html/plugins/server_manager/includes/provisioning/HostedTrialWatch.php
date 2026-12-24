@@ -772,7 +772,7 @@ class HostedTrialWatch {
 		}
 
 		$db = DbConnector::get_instance()->get_db_link();
-		$q = $db->prepare("SELECT mjb_management_job_id, mjb_status,
+		$q = $db->prepare("SELECT mjb_management_job_id, mjb_status, mjb_error_message,
 				EXTRACT(EPOCH FROM (now() - COALESCE(mjb_completed_time, mjb_create_time)))::int AS age
 			FROM mjb_management_jobs
 			WHERE mjb_mgn_managed_node_id = ? AND mjb_job_type = 'hold_container' AND mjb_delete_time IS NULL
@@ -802,7 +802,8 @@ class HostedTrialWatch {
 			if ($status !== '') {
 				$this->errors[] = $provision->get('cvp_domain') . ': its host did not hold the container (job #'
 					. (int)$last['mjb_management_job_id'] . ': '
-					. ($status === 'completed' ? 'it answered, but the container is not stopped and held' : $status)
+					. ($status === 'completed' ? 'it answered, but the container is not stopped and held'
+						: $status . (trim((string)$last['mjb_error_message']) !== '' ? ': ' . trim((string)$last['mjb_error_message']) : ''))
 					. '); asked again once an hour.';
 				if ((int)$last['age'] < self::HOLD_RETRY_SECONDS) {
 					return 0;

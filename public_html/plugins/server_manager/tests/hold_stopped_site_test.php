@@ -174,7 +174,9 @@ try {
 	check($state($site_b) === '', 'Setup: site b is a working site');
 	// The script writes the hold before docker stop, so a stop that timed out
 	// still leaves the container held (done false, held true, still running).
-	$hold_result($c_b, 'stop', false, true, 'running', array('action' => 'stop', 'name' => $c_b, 'reason' => 'Stop timed out'));
+	$late = $hold_result($c_b, 'stop', false, true, 'running', array('action' => 'stop', 'name' => $c_b, 'reason' => 'Stop timed out'));
+	check($late->get('mjb_status') === 'failed' && strpos((string)$late->get('mjb_error_message'), 'not stopped (it is running, and held') !== false,
+		'a container that did not stop is a failed job that says so', $late->get('mjb_status') . ' ' . $late->get('mjb_error_message'));
 	check($state($site_b) === 'held' && $reported_held($c_b) === true, 'a stop that timed out still holds it, and the row follows');
 	check(substr(ManagementJob::hold_words((int)$host_node->key, $c_b), -strlen(': Stop timed out')) === ': Stop timed out',
 		'and that job is who held it', ManagementJob::hold_words((int)$host_node->key, $c_b));
@@ -185,6 +187,20 @@ try {
 	$words = ManagementJob::hold_words((int)$host_node->key, $c_b);
 	check(strpos($words, 'Held by ') === 0 && substr($words, -strlen(': Unpaid since September')) === ': Unpaid since September',
 		'who held it, when and why are read back from the job', $words);
+	$took = $hold_result($c_b, 'stop', true, true, 'exited', array('action' => 'stop', 'name' => $c_b, 'reason' => 'Unpaid since September'));
+	check($took->get('mjb_status') === 'completed', 'and one that stopped is a completed job');
+	// Starts the host never carried out: refused by its agent, and an answer nobody can read.
+	$refused = $job('hold_container', 'hold_container: ' . $c_b . ' is being replaced (recreate_site); hold it once that is done', array('action' => 'start', 'name' => $c_b));
+	$refused->set('mjb_status', 'failed');
+	$refused->save();
+	JobResultProcessor::process($refused);
+	$words = ManagementJob::hold_words((int)$host_node->key, $c_b);
+	check(substr($words, -strlen(': Unpaid since September')) === ': Unpaid since September', 'a start its host refused lifted nothing: who held it still stands', $words . ' ' . $refused->get('mjb_result'));
+	$unread = $job('hold_container', json_encode(array('api_version' => '1.0', 'data' => array('output' => 'Killed'))), array('action' => 'start', 'name' => $c_b));
+	JobResultProcessor::process($unread);
+	$words = ManagementJob::hold_words((int)$host_node->key, $c_b);
+	check(substr($words, -strlen(': Unpaid since September')) === ': Unpaid since September', 'nor one whose answer cannot be read', $words);
+	check($unread->get('mjb_status') === 'failed', 'and that one is no success', $unread->get('mjb_status'));
 
 	$hold_result($c_old, 'stop', true, true, 'exited', array('action' => 'stop', 'name' => $c_old, 'site_copy_id' => 77));
 	$words = ManagementJob::hold_words((int)$host_node->key, $c_old);

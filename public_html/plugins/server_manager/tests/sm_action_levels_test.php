@@ -49,7 +49,8 @@ check(SmActionLevels::level('node_detail', 'no_such_action') === 10, 'an action 
 section('every page action is placed');
 foreach (array('index', 'job_detail', 'publish_upgrade', 'incident', 'incidents', 'fleet_security') as $page) {
 	$src = (string)file_get_contents(PathHelper::getIncludePath("plugins/server_manager/views/admin/$page.php"));
-	preg_match_all("/(?:action'\\] \\?\\? ''\\) === |post_action === |\\\$action === )'([a-z_]+)'/", $src, $m);
+	// What a request asks for; a stored job's own action (a hold's stop or start) is none.
+	preg_match_all("/(?:\\\$_POST\\['action'\\] \\?\\? ''\\) === |post_action === |\\\$action === )'([a-z_]+)'/", $src, $m);
 	if (preg_match("/in_array\\(\\\$_POST\\['action'\\] \\?\\? '', \\[([^\\]]*)\\]/", $src, $in)) {
 		preg_match_all("/'([a-z_]+)'/", $in[1], $mm);
 		$m[1] = array_merge($m[1], $mm[1]);

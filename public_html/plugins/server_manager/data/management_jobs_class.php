@@ -860,18 +860,21 @@ class ManagementJob extends SystemBase {
 	 *
 	 * Read from the newest job here that changed the hold: a stop the host
 	 * says left it held (held, whether or not the container had stopped yet:
-	 * the hold is written before the stop), or a start that lifted it. When
-	 * that is a start, a hold seen now was placed on the host by hand, and
-	 * nothing here says who placed it: ''. '' too when no such job is on
-	 * record. Holds and starts made on the host by hand are invisible here.
+	 * the hold is written before the stop, so a failed job can have placed
+	 * it), or a start that lifted it. Only a job whose host answered counts,
+	 * and its result then names the container: a start the host refused lifted
+	 * nothing. When the newest is a start, a hold seen now was placed on the
+	 * host by hand, and nothing here says who placed it: ''. '' too when no
+	 * such job is on record. Holds and starts made on the host by hand are
+	 * invisible here.
 	 */
 	static function hold_words($host_node_id, $name) {
 		$db = DbConnector::get_instance()->get_db_link();
 		$q = $db->prepare(
 			"SELECT mjb_management_job_id FROM mjb_management_jobs
 			 WHERE mjb_mgn_managed_node_id = ? AND mjb_job_type = 'hold_container'
-			   AND mjb_status = 'completed' AND mjb_delete_time IS NULL
-			   AND mjb_parameters->>'name' = ?
+			   AND mjb_status IN ('completed', 'failed') AND mjb_delete_time IS NULL
+			   AND mjb_parameters->>'name' = ? AND mjb_result->>'container' <> ''
 			   AND ((mjb_parameters->>'action' = 'stop' AND mjb_result->>'held' = 'true')
 			     OR (mjb_parameters->>'action' = 'start' AND mjb_result->>'held' = 'false'))
 			 ORDER BY mjb_management_job_id DESC LIMIT 1"

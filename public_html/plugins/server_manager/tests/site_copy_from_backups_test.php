@@ -420,7 +420,7 @@ $not_stopped = array('completed', array('output' => json_encode(array('container
 $ops = $drive($ccopy, array(SiteCopy::STATUS_STARTING), array('hold_container:stop@host' => $not_stopped));
 check($ops === array('take_node_id@copy', 'site_quiet:off@source', 'provision_certificate@source', 'hold_container:stop@host'),
 	'the old container is stopped last: the copy takes the node, starts and gets its certificate first', json_encode($ops));
-check($ccopy->status() === SiteCopy::STATUS_HALTED && strpos((string)$ccopy->get('scp_halt_reason'), 'not stopped (it is running)') !== false,
+check($ccopy->status() === SiteCopy::STATUS_HALTED && strpos((string)$ccopy->get('scp_halt_reason'), 'not stopped (it is running, and held') !== false,
 	'an old container its host did not stop halts the start, and says so', $ccopy->status() . ' ' . $ccopy->get('scp_halt_reason'));
 $hold_job = null;
 foreach ($ccopy->steps() as $st) {

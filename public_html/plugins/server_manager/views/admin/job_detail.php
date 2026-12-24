@@ -6,6 +6,8 @@
  *
  * Shows job output with live polling for running jobs.
  *
+ * @version 1.76 - what a change to a site's limits, and a container stopped or started, left in force; a restart that cut
+ *                 a job of the site's agent off says so
  * @version 1.75 - Security updates: a refresh that missed some package lists says a newer update may be missing
  * @version 1.74 - highlighted rows, lists and long lines use classes the page has rules for
  * @version 1.73 - php_sandbox is gone; a fence's details are php_sandbox_status alone
@@ -464,6 +466,7 @@ $status_class = match($job->get('mjb_status')) {
 $result = $job->get('mjb_result');
 if ($result) {
 	$result_data = is_string($result) ? json_decode($result, true) : $result;
+	$cut_off_line = '<div class="text-warning mt-1">The site\'s agent was still at work on a job when the container restarted, so that job was cut off. Run it again.</div>';
 	$job_type    = (string)$job->get('mjb_job_type');
 	if (is_array($result_data) && in_array($job_type, ManagementJob::LOG_EXCERPT_TYPES, true)
 		&& array_key_exists('read', $result_data) && !$result_data['read']) {
@@ -1736,7 +1739,27 @@ if ($result) {
 			. '</small></div><div class="card-body">'
 			. '<div>Before: ' . $state($result_data['before'] ?? null) . '</div>'
 			. '<div>After: ' . $state($result_data['after'] ?? null) . '</div>'
+			. (!empty($result_data['agent_job_cut_off']) ? $cut_off_line : '')
 			. '</div></div>';
+		$result_data = null;
+	} elseif (is_array($result_data) && $job_type === 'site_limits' && !empty($result_data['read'])) {
+		// The figures the site's run spec holds after the change, made or not.
+		$sl_figure = function ($v) { return (string)$v !== '' ? htmlspecialchars((string)$v) : 'no limit'; };
+		echo '<div class="card mb-3"><div class="card-header"><strong>' . htmlspecialchars((string)($result_data['site'] ?? ''))
+			. '</strong> <small class="text-muted">— ' . (!empty($result_data['done']) ? 'limits changed' : 'the change was not finished') . '</small></div>'
+			. '<div class="card-body"><div>On record for this site: memory ' . $sl_figure($result_data['memory'] ?? '')
+			. ', CPU ceiling ' . $sl_figure($result_data['cpus'] ?? '') . ', disk allowance ' . $sl_figure($result_data['disk'] ?? '') . '</div>'
+			. '<div>' . (!empty($result_data['restarted']) ? 'The site was restarted, so it sizes itself to its memory.'
+				: (($result_data['reason'] ?? '') === 'restart_failed' ? 'Its restart did not finish.' : 'The site was not restarted.')) . '</div>'
+			. (!empty($result_data['agent_job_cut_off']) ? $cut_off_line : '')
+			. '</div></div>';
+		$result_data = null;
+	} elseif (is_array($result_data) && $job_type === 'hold_container' && ($result_data['container'] ?? '') !== '') {
+		$hc_start = ($result_data['action'] ?? '') === 'start';
+		echo '<div class="card mb-3"><div class="card-header"><strong>' . htmlspecialchars((string)$result_data['container'])
+			. '</strong> <small class="text-muted">— ' . (!empty($result_data['done']) ? '' : 'not ') . ($hc_start ? 'started' : 'stopped') . '</small></div>'
+			. '<div class="card-body">It is ' . htmlspecialchars((string)($result_data['state'] ?? 'unknown')) . ', and '
+			. (!empty($result_data['held']) ? 'held: it does not start again by itself.' : 'not held.') . '</div></div>';
 		$result_data = null;
 	} elseif (is_array($result_data) && $job_type === 'unban_address' && !empty($result_data['read'])) {
 		$ub_count = $result_data['unbanned'] ?? 'unknown';
