@@ -23,6 +23,7 @@
  * still answers with its placeholder, as the certificate incident's evidence
  * (mgn_cert_problem). See check_cert_expiry().
  *
+ * @version 2.24.1 - a node that cannot be saved is logged and named in the result, and the rest are still checked
  * @version 2.24 - the certificate of a node reached by an IPv6 address is read, so its expiry is watched
  * @version 2.23 - a site waiting for its buyer's address record is not probed: the error a probe stored while the name
  *                led nowhere opened a monitoring incident for the minutes between the record and the next probe
@@ -145,74 +146,80 @@ class RunNodeUptimeChecks implements ScheduledTaskInterface {
 		$now_utc = gmdate('Y-m-d H:i:s');
 
 		foreach ($nodes as $node) {
-			if (!$node->get('mgn_enabled') || !$node->get('mgn_uptime_enabled')) {
-				continue;
-			}
-			if (!$node->is_operational()) {
-				continue;
-			}
-			if (self::leave_waiting_site($node)) {
-				$skipped++;
-				continue;
-			}
-			// Whether this node can be probed at all depends on its check type,
-			// so ask the shared evaluator rather than assuming a site URL.
-			$target = NodeMonitorHealth::describe_target($node);
-			if ($target['problem'] !== '') {
-				$skipped++;
-				$node->set('mgn_uptime_last_error', mb_substr($target['problem'], 0, 255));
-				$node->save();
-				$errors[] = "Node '" . $node->get('mgn_slug') . "': " . $target['problem'];
-				continue;
-			}
-
-			// Task frequency is only a floor. The node's own interval is the real
-			// cadence, so probe volume stays fixed no matter how often cron ticks.
-			if (!$this->is_node_due($node, $now_utc)) {
-				$not_due++;
-				continue;
-			}
-			$node->set('mgn_uptime_last_check', $now_utc);
-
-			$result = $this->run_check($node);
-
-			// 'skip' means we can't conclude up/down (e.g. api missing keys). The
-			// cert check below still runs — it is independent of the up/down probe.
-			if ($result['status'] === 'skip') {
-				$skipped++;
-				// Record WHY it could not conclude. Without this the node is
-				// indistinguishable from a healthy one on every surface, which is
-				// how broken monitoring stays invisible.
-				$node->set('mgn_uptime_last_error',
-					mb_substr($result['message'] ?? 'check could not conclude up or down', 0, 255));
-				// Persist the attempt stamp anyway: a node that cannot conclude
-				// up/down must still respect its interval, or it would be retried
-				// on every single tick.
-				$node->save();
-				if (!empty($result['message'])) {
-					$errors[] = "Node '" . $node->get('mgn_slug') . "': " . $result['message'];
+			// A node that cannot be saved is reported; the nodes after it are still checked.
+			try {
+				if (!$node->get('mgn_enabled') || !$node->get('mgn_uptime_enabled')) {
+					continue;
 				}
-			} else {
-				$checked++;
-				// Conclusive: clear any recorded fault and stamp the success, so
-				// staleness is measured from real results only.
-				$node->set('mgn_uptime_last_error', null);
-				$node->set('mgn_uptime_last_conclusive', $now_utc);
-				// A site going down or coming back is an incident
-				// (IncidentSourceSiteDown, from these columns), not a mail here.
-				if (!empty($result['locked'])) {
-					$this->apply_locked($node);
+				if (!$node->is_operational()) {
+					continue;
+				}
+				if (self::leave_waiting_site($node)) {
+					$skipped++;
+					continue;
+				}
+				// Whether this node can be probed at all depends on its check type,
+				// so ask the shared evaluator rather than assuming a site URL.
+				$target = NodeMonitorHealth::describe_target($node);
+				if ($target['problem'] !== '') {
+					$skipped++;
+					$node->set('mgn_uptime_last_error', mb_substr($target['problem'], 0, 255));
+					$node->save();
+					$errors[] = "Node '" . $node->get('mgn_slug') . "': " . $target['problem'];
+					continue;
+				}
+
+				// Task frequency is only a floor. The node's own interval is the real
+				// cadence, so probe volume stays fixed no matter how often cron ticks.
+				if (!$this->is_node_due($node, $now_utc)) {
+					$not_due++;
+					continue;
+				}
+				$node->set('mgn_uptime_last_check', $now_utc);
+
+				$result = $this->run_check($node);
+
+				// 'skip' means we can't conclude up/down (e.g. api missing keys). The
+				// cert check below still runs — it is independent of the up/down probe.
+				if ($result['status'] === 'skip') {
+					$skipped++;
+					// Record WHY it could not conclude. Without this the node is
+					// indistinguishable from a healthy one on every surface, which is
+					// how broken monitoring stays invisible.
+					$node->set('mgn_uptime_last_error',
+						mb_substr($result['message'] ?? 'check could not conclude up or down', 0, 255));
+					// Persist the attempt stamp anyway: a node that cannot conclude
+					// up/down must still respect its interval, or it would be retried
+					// on every single tick.
+					$node->save();
+					if (!empty($result['message'])) {
+						$errors[] = "Node '" . $node->get('mgn_slug') . "': " . $result['message'];
+					}
 				} else {
-					$this->apply_state($node, $result['ok'], (string)($result['message'] ?? ''), $result['answered'] ?? null);
+					$checked++;
+					// Conclusive: clear any recorded fault and stamp the success, so
+					// staleness is measured from real results only.
+					$node->set('mgn_uptime_last_error', null);
+					$node->set('mgn_uptime_last_conclusive', $now_utc);
+					// A site going down or coming back is an incident
+					// (IncidentSourceSiteDown, from these columns), not a mail here.
+					if (!empty($result['locked'])) {
+						$this->apply_locked($node);
+					} else {
+						$this->apply_state($node, $result['ok'], (string)($result['message'] ?? ''), $result['answered'] ?? null);
+					}
+					$node->save();
 				}
-				$node->save();
-			}
 
-			// Independent TLS certificate check on the node's own address; a no-op
-			// (and no save) when the node presents no certificate for its name.
-			// What it finds is the certificate incident's to say.
-			if ($this->check_cert_expiry($node)['modified']) {
-				$node->save();
+				// Independent TLS certificate check on the node's own address; a no-op
+				// (and no save) when the node presents no certificate for its name.
+				// What it finds is the certificate incident's to say.
+				if ($this->check_cert_expiry($node)['modified']) {
+					$node->save();
+				}
+			} catch (Throwable $e) {
+				error_log('RunNodeUptimeChecks: ' . $node->get('mgn_slug') . ': ' . $e->getMessage());
+				$errors[] = "Node '" . $node->get('mgn_slug') . "': " . $e->getMessage();
 			}
 		}
 

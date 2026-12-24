@@ -910,7 +910,7 @@ validator flags the empty required fields instead of running the action).
 ### Server-side validation not catching errors
 
 **Problem:** Invalid data saved to database
-- **Check:** Is `prepare()` called before `save()`?
+- **Check:** Is the rule in the model's `prepare()`? `save()` runs it on every save, and a rule that throws refuses the save.
 - **Check:** Are field_specifications validation rules defined?
 - **Check:** Is exception being caught and handled?
 

@@ -558,10 +558,13 @@ function get_leader() {
 			&& in_array((string)$this->get('evt_link'), self::RESERVED_SLUGS, true)) {
 			throw new SystemDisplayableErrorNoLog("An event's link may not be '" . $this->get('evt_link') . "': the events pages use it. Choose another link.");
 		}
-		// Both local times are in the event's own timezone, so they compare directly.
+		// Both local times are in the event's own timezone, so they compare
+		// directly. Judged when one of them is set: a row stored before the rule
+		// keeps saving until its times are touched.
 		$start = (string)$this->get('evt_start_time_local');
 		$end = (string)$this->get('evt_end_time_local');
-		if ($start !== '' && $end !== '' && strtotime($end) < strtotime($start)) {
+		if (($this->value_changes('evt_start_time_local') || $this->value_changes('evt_end_time_local'))
+			&& $start !== '' && $end !== '' && strtotime($end) < strtotime($start)) {
 			throw new SystemDisplayableErrorNoLog('The event ends before it starts. Set the end time after the start time.');
 		}
 	}

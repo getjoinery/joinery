@@ -405,7 +405,7 @@ if ($aq_window_capable) {
 	$recipe->set('rcp_owner_user_id', $owner_id);
 	$recipe->set('rcp_max_iterations', 5);
 	$recipe->set('rcp_max_tokens', 5000);
-	$recipe->prepare();
+	$recipe->assertReadyToRun();
 	$recipe->save();
 	harness_register_row('rcp_recipes', 'rcp_recipe_id', (int)$recipe->key);
 

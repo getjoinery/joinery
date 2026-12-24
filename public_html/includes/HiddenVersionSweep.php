@@ -20,6 +20,7 @@
  * the target row (bkt_hidden_sweep), so every pruner can call this on every
  * pass and it costs a lookup until the folder is due.
  *
+ * @version 1.4 - what a sweep found is written alone, so a target deleted meanwhile is not stored again as an empty row
  * @version 1.3 - last_problem(): what the last sweep of a folder could not do, for a pass that did not repeat it
  * @version 1.2 - $replaced_too: a file store's folder also loses the older copies of live keys a put replaced
  * @version 1.1 - $test_hooks['run']: a test's offload tick sweeps no real file store
@@ -164,8 +165,9 @@ class HiddenVersionSweep {
 		// next day's sweep; only keys the budget left are taken up next call.
 		$state[$prefix] = array('time' => $now, 'keys' => $out['keys'], 'left' => $out['left'], 'refused' => $out['refused'],
 			'problem' => $out['problem']);
-		$fresh->set('bkt_hidden_sweep', $state);
-		$fresh->save();
+		// Only this column: a target deleted while its sweep ran has no row to
+		// write, and a whole save would try to store an empty one.
+		BackupTarget::updateColumns((int)$target->key, array('bkt_hidden_sweep' => json_encode($state)));
 		$target->set('bkt_hidden_sweep', $state);
 	}
 }

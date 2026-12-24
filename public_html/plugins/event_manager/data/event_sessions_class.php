@@ -239,10 +239,13 @@ class EventSession extends SystemBase {
 	}
 
 	function prepare() {
-		// Both local times are in the parent event's timezone, so they compare directly.
+		// Both local times are in the parent event's timezone, so they compare
+		// directly. Judged when one of them is set: a row stored before the rule
+		// keeps saving until its times are touched.
 		$start = (string)$this->get('evs_start_time_local');
 		$end = (string)$this->get('evs_end_time_local');
-		if ($start !== '' && $end !== '' && strtotime($end) < strtotime($start)) {
+		if (($this->value_changes('evs_start_time_local') || $this->value_changes('evs_end_time_local'))
+			&& $start !== '' && $end !== '' && strtotime($end) < strtotime($start)) {
 			throw new SystemDisplayableErrorNoLog('The session ends before it starts. Set the end time after the start time.');
 		}
 	}

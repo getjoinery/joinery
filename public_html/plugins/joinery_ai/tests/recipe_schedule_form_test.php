@@ -48,7 +48,7 @@ $recipe->set('rcp_owner_user_id', (int)$admin->key);
 $recipe->set('rcp_enabled', false);
 $recipe->set('rcp_mode', Recipe::MODE_AGENT);
 $recipe->set('rcp_prompt', 'Do the thing.');
-$recipe->prepare();
+$recipe->assertReadyToRun();
 $recipe->save();
 harness_register_row('rcp_recipes', 'rcp_recipe_id', (int)$recipe->key);
 $recipe_id = (int)$recipe->key;

@@ -12,6 +12,8 @@
  *    elsewhere are not; a site on a server is where its server is.
  *  - Hide then Restore: the node is listed again, its drained backup space
  *    takes backups again, a cancelled job stays cancelled.
+ *  - A hidden node whose name a newer node took can still be written to, and is
+ *    not restored beside it.
  *  - Remove Permanently takes every record the node owns: jobs, incidents and
  *    their events, its provisioning record with its trial and transfer, its
  *    backup space with its runs and ledger rows. A copy, and a copy's
@@ -185,6 +187,23 @@ check((string)$hr->get('mgn_agent_public_key') === 'nhr-agent-key-' . $suffix,
 check((string)(new StorageSpace($hr_space, TRUE))->get('sps_state') === StorageSpace::STATE_ACTIVE,
 	'the space its hiding drained takes its backups again');
 check((string)(new ManagementJob($hr_job, TRUE))->get('mjb_status') === 'cancelled', 'a job cancelled when it was hidden stays cancelled');
+
+// A hidden node keeps its name, and a newer node may have taken it: what is
+// still written to the hidden one (that its host removed it) is saved.
+$hr_old = nhr_node('reused');
+$hr_old->soft_delete();
+$hr_new = nhr_node('reused');
+$hr_old = new ManagedNode($hr_old->key, TRUE);
+$said = '';
+try { $hr_old->set('mgn_site_removed_time', gmdate('Y-m-d H:i:s')); $hr_old->save(); } catch (Throwable $e) { $said = $e->getMessage(); }
+check($said === '' && (string)(new ManagedNode($hr_old->key, TRUE))->get('mgn_site_removed_time') !== '',
+	'a hidden node whose name a newer one took is still saved', $said);
+$said = '';
+try { $hr_new->set('mgn_name', harness_fixture_name('NHR reused again')); $hr_new->save(); nhr_node('reused'); } catch (Throwable $e) { $said = $e->getMessage(); }
+check($said === 'A node with this slug already exists.', 'a third live node cannot take it, and the live one is saved', $said);
+$said = '';
+try { (new ManagedNode($hr_old->key, TRUE))->undelete(); } catch (Throwable $e) { $said = $e->getMessage(); }
+check(strpos($said, 'Another site now uses the slug') === 0, 'and the hidden one is not restored beside it', $said);
 
 $hr2 = nhr_node('hide2');
 $hr2_old = nhr_space((int)$hr2->key, 'draining');

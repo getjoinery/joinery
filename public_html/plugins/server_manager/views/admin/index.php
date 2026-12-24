@@ -4,6 +4,7 @@
  * Server Manager Dashboard
  * URL: /admin/server_manager
  *
+ * @version 1.76.1 - a job result that cannot be recorded is logged and the page is still drawn
  * @version 1.76 - the row chooser of an asking data root has the look of the form fields
  * @version 1.75 - a finished test site is listed on the board, so it can still be discarded: finished sites were listed
  *                 only while their install password was held, and with no password kept none was
@@ -432,8 +433,12 @@ $q = $db->prepare(
 );
 $q->execute(array_merge($terminal, $processable));
 foreach ($q->fetchAll(PDO::FETCH_ASSOC) as $row) {
-	$unprocessed_job = new ManagementJob($row['mjb_management_job_id'], TRUE);
-	JobResultProcessor::process($unprocessed_job);
+	// A result that cannot be recorded is logged; the dashboard and the other jobs go on.
+	try {
+		JobResultProcessor::process(new ManagementJob($row['mjb_management_job_id'], TRUE));
+	} catch (Throwable $e) {
+		error_log('The result of job ' . $row['mjb_management_job_id'] . ' was not recorded: ' . $e->getMessage());
+	}
 }
 
 // Load hosts (ordered by name)

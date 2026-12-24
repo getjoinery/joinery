@@ -4,6 +4,7 @@
  * /{blog area word}/post/{pst_link} (Post::$url_area); its tag listing is
  * Post::tagUrl().
  *
+ * @version 2.3.1 - a link is judged among live posts only
  * @version 2.3.0 - an unlisted post is not in the sitemap; the 'tag' option and tagsWithPosts(): a tag's listing follows the blog's own listing rule
  * @version 2.2.0 - bodyExcerpt() shows no more of a post kept for a subscription tier than the site's preview length
  * @version 2.1.0 - bodyExcerpt(): the plain start of a post, for a listing
@@ -126,8 +127,8 @@ class Post extends SystemBase {	public static $prefix = 'pst';
 	);
 
 function prepare() {	
-		//CHECK FOR DUPLICATES
-		if($this->check_for_duplicate(array('pst_link'))){
+		// Two live posts never share a link; one in the trash keeps its own.
+		if(!$this->get('pst_delete_time') && $this->check_for_duplicate(array('pst_link'))){
 			throw new DisplayableUserException(
 					'This page link is a duplicate.');
 		}

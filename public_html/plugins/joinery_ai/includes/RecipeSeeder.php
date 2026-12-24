@@ -276,9 +276,10 @@ class RecipeSeeder {
         $recipe->set('rcp_enabled', false);
         $recipe->set('rcp_allow_tainted_writes', false);
 
-        // No prepare() — a pipeline recipe with no mailbox bound cannot satisfy
-        // its job's config descriptor, and that unbound state is exactly what a
-        // template is. The edit form validates when the operator sets it up.
+        // Not asked assertReadyToRun(): a pipeline recipe with no mailbox bound
+        // cannot satisfy its job's config descriptor, and that unbound state is
+        // exactly what a template is. The edit form asks when the operator sets
+        // it up.
         $recipe->save();
         $recipe->load();
         return $recipe;

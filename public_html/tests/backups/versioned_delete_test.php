@@ -20,6 +20,7 @@
  *
  * Run: php tests/backups/versioned_delete_test.php
  *
+ * @version 1.4 - a target deleted while its sweep runs
  * @version 1.3 - what a sweep could not do is still known to a run that does not repeat it
  * @version 1.2 - its rows are named by harness_fixture_name(), so another run leaves them alone while this one lives
  * @version 1.1 - the file store's put, and its daily sweep, keep one copy of a key
@@ -126,6 +127,16 @@ $t->set('bkt_hidden_sweep', $kept);
 $state = (new BackupTarget($t->key, TRUE))->get('bkt_hidden_sweep');
 $state = is_string($state) ? json_decode($state, true) : $state;
 check(isset($state['harness/vd/']) && (int)$state['harness/vd/']['keys'] === 0, 'what each folder found is kept on the target row', json_encode($state));
+$gone = new BackupTarget(NULL);
+foreach (array('bkt_name' => harness_fixture_name('versioned gone ' . bin2hex(random_bytes(3))), 'bkt_provider' => 's3', 'bkt_bucket' => 'vb',
+	'bkt_path_prefix' => 'harness/vd', 'bkt_credentials' => $creds, 'bkt_enabled' => false) as $k => $v) { $gone->set($k, $v); }
+$gone->save();
+harness_register_row('bkt_backup_targets', 'bkt_backup_target_id', $gone->key);
+$gone = new BackupTarget($gone->key, TRUE);
+(new BackupTarget($gone->key, TRUE))->permanent_delete();
+$said = '';
+try { $r = HiddenVersionSweep::run($gone, 'harness/vd/', null, $now + 86400 * 3); } catch (Throwable $e) { $said = $e->getMessage(); }
+check($said === '' && $r !== null, 'a target deleted while its sweep runs ends the sweep quietly', $said);
 check(strpos(HiddenVersionSweep::sentence(array('keys' => 2, 'versions' => 4, 'bytes' => 10, 'left' => 0, 'refused' => 0, 'problem' => ''), 'X'),
 	'removed 2 deleted objects still held as hidden versions in X') === 0 && HiddenVersionSweep::sentence(null, 'X') === '',
 	'a pass says what it removed, and nothing when it did nothing');

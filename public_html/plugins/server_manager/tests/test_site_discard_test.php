@@ -180,6 +180,7 @@ $site = function (string $label, bool $test_mode = true) use ($node, $uid, $tag,
 	$host->set('mgh_name', '192.0.2.60');
 	$host->set('mgh_host', '192.0.2.60');
 	$host->set('mgh_mgn_managed_node_id', $agent->key);
+	$host->set('mgh_max_sites', 5);
 	$host->set('mgh_provisioning_enabled', true);
 	$host->set('mgh_cloud_account', CloudAccounts::TEST);
 	$host->save();

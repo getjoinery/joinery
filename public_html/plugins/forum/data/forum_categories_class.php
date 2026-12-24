@@ -25,6 +25,8 @@ class ForumCategory extends SystemBase {
 	/** The posts a category holds; their $write_permission is the moderator level. */
 	public static $post_model = 'ForumPost';
 
+	public static $test_fixture = array('formats' => array('fcg_slug' => 'slug'));
+
 	public static $field_specifications = array(
 		'fcg_forum_category_id' => array('type' => 'int8', 'is_nullable' => false, 'serial' => true),
 		'fcg_name'              => array('type' => 'varchar(100)', 'is_nullable' => false, 'required' => true),

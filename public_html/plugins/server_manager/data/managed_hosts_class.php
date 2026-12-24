@@ -6,6 +6,7 @@
  * bare machine is only a node — its box identity IS its node — and has no
  * record here.
  *
+ * @version 1.15.1 - a name is judged among live hosts only
  * @version 1.15 - a host record made for a node is filed under the node's account, not this management node's default
  * @version 1.14 - starter_plan_refusal(): a starter host is made on a 4 GB plan or bigger, the size its 7 places are counted for;
  *   the refusal names the provider's own smallest plan that is big enough
@@ -184,11 +185,12 @@ class ManagedHost extends SystemBase {
 			throw new ManagedHostException('Set Max Sites before turning provisioning on: it is how many sites this host can hold, and new sites are only placed up to it.');
 		}
 
-		$existing = new MultiManagedHost(array('slug' => $slug, 'deleted' => false));
-		$existing->load();
-		foreach ($existing as $ex) {
-			if ($ex->key != $this->key) {
-				throw new ManagedHostException('A host with this slug already exists.');
+		// Two live hosts never share a slug; a retired one keeps its own.
+		if (!$this->get('mgh_delete_time')) {
+			foreach (new MultiManagedHost(array('slug' => $slug, 'deleted' => false)) as $ex) {
+				if ($ex->key != $this->key) {
+					throw new ManagedHostException('A host with this slug already exists.');
+				}
 			}
 		}
 

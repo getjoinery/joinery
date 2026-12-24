@@ -3402,16 +3402,13 @@ abstract class SystemBase {
 		}
 	}
 
-	/** 'log' while the [MODEL_RULES] log is burned down; 'refuse' once it is clean. */
-	const MODEL_RULES = 'log';
-
 	/** Set while save() runs prepare(), so a prepare() that saves does not loop. */
 	private static $running_model_rules = false;
 
 	/** Set by soft_delete() around its save: the rules do not judge a row going to the trash. */
 	private $deleting = false;
 
-	/** save()'s call of prepare(): refused, or logged while MODEL_RULES is 'log'. */
+	/** save()'s call of prepare(): a rule that throws refuses the save. */
 	private function run_model_rules(): void {
 		if (self::$running_model_rules || $this->deleting) {
 			return;
@@ -3419,17 +3416,6 @@ abstract class SystemBase {
 		self::$running_model_rules = true;
 		try {
 			$this->prepare();
-		} catch (Throwable $e) {
-			// A command-line run may ask for refusal ahead of the flip
-			// (JOINERY_MODEL_RULES=refuse) to find what the flip would break.
-			if (static::MODEL_RULES === 'refuse'
-				|| (PHP_SAPI === 'cli' && getenv('JOINERY_MODEL_RULES') === 'refuse')) {
-				throw $e;
-			}
-			$where = PHP_SAPI === 'cli' ? 'cli ' . ($_SERVER['argv'][0] ?? '?')
-				: (($_SERVER['REQUEST_METHOD'] ?? '?') . ' ' . ($_SERVER['REQUEST_URI'] ?? '?'));
-			error_log('[MODEL_RULES] ' . static::class . ' (' . ($this->key ? 'key ' . $this->key : 'new') . ') at ' . $where
-				. ': ' . get_class($e) . ': ' . $e->getMessage() . "\n" . (new Exception())->getTraceAsString());
 		} finally {
 			self::$running_model_rules = false;
 		}
@@ -3695,11 +3681,10 @@ abstract class SystemBase {
 		}
 		$this->drop_nuls();
 
-		// The model's own rules run on every save, whoever saves it (spec
-		// model_rules_on_every_save). Until the log they write is clean, a rule
-		// that would refuse is logged as [MODEL_RULES] and the save goes ahead;
-		// MODEL_RULES = 'refuse' then refuses it. prepare() is safe to run again
-		// after a caller ran it, so one that did changes nothing.
+		// The model's own rules run on every save, whoever saves it, and one
+		// that throws refuses the save (spec model_rules_on_every_save).
+		// prepare() is safe to run again after a caller ran it, so one that did
+		// changes nothing.
 		$this->run_model_rules();
 
 		// A column declared 'stamp_on_save' holds when the row was last written,

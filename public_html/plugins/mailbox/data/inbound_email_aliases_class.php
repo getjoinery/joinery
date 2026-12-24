@@ -18,6 +18,7 @@
  * decision asks the alias; domain identity (DKIM, protected identity, DNS shape,
  * relay export) keeps asking the domain.
  *
+ * @version 2.2.1 - an address is judged among live mailboxes only, and what is refused is said to the person
  * @version 2.2 - iea_ai_processing_enabled + ai_switch_is_own() + ai_processing_allowed(): a mailbox
  *   sealed at a level of its own answers the AI question with its own switch (off until turned on),
  *   one inheriting its domain's level with the domain's
@@ -41,7 +42,7 @@
 
 require_once(PathHelper::getIncludePath('includes/SystemBase.php'));
 
-class InboundEmailAliasException extends SystemBaseException {}
+class InboundEmailAliasException extends SystemBaseException implements DisplayableErrorMessage {}
 
 require_once(PathHelper::getIncludePath('plugins/mailbox/includes/NotifiesRelayMapOnChange.php'));
 
@@ -172,17 +173,17 @@ class InboundEmailAlias extends SystemBase {
 			$this->set('iea_destinations', '');
 		}
 
-		// Check for duplicate alias within domain
-		$domain_id = $this->get('iea_ied_inbound_email_domain_id');
-		$existing = new MultiInboundEmailAlias(array(
-			'domain_id' => $domain_id,
-			'alias' => $alias,
-			'deleted' => false
-		));
-		$existing->load();
-		foreach ($existing as $ex) {
-			if ($ex->key != $this->key) {
-				throw new InboundEmailAliasException('This alias already exists for this domain.');
+		// Two live mailboxes of a domain never share an address; one in the trash keeps its own.
+		if (!$this->get('iea_delete_time')) {
+			$existing = new MultiInboundEmailAlias(array(
+				'domain_id' => $this->get('iea_ied_inbound_email_domain_id'),
+				'alias' => $alias,
+				'deleted' => false
+			));
+			foreach ($existing as $ex) {
+				if ($ex->key != $this->key) {
+					throw new InboundEmailAliasException('This alias already exists for this domain.');
+				}
 			}
 		}
 

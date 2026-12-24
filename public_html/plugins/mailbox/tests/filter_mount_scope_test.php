@@ -25,6 +25,7 @@
  *
  * Run: php tests/run.php db --filter=filter_mount_scope
  *
+ * @version 1.1 - a filter stored without a criterion can be switched off, never on
  * @version 1.0
  */
 
@@ -144,6 +145,20 @@ try {
 		'and not the domain-wide filter');
 	check(isset($operator[_filter_model_scope($wide)]),
 		'the operator reaches the domain-wide filter');
+
+	section('a filter stored without a criterion');
+	DbConnector::get_instance()->get_db_link()->prepare('UPDATE ief_inbound_email_filters SET ief_match_from = NULL WHERE ief_inbound_email_filter_id = ?')
+		->execute(array(intval($filter->key)));
+	$switch = function (bool $on) use ($filter): string {
+		$f = new InboundEmailFilter(intval($filter->key), TRUE);
+		$f->set('ief_is_enabled', $on);
+		try { $f->save(); } catch (InboundEmailFilterException $e) { return $e->getMessage(); }
+		return '';
+	};
+	check($switch(false) === '' && !(new InboundEmailFilter(intval($filter->key), TRUE))->get('ief_is_enabled'), 'can be switched off');
+	$said = $switch(true);
+	check(strpos($said, 'at least one matching criterion') !== false && !(new InboundEmailFilter(intval($filter->key), TRUE))->get('ief_is_enabled'),
+		'and not on again: it would match every message', $said);
 
 } catch (Throwable $harness_e) {
 	check(false, 'the suite ran to completion without throwing',

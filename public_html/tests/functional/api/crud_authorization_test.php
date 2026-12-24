@@ -183,7 +183,7 @@ try {
 	$page_b = new Page(NULL);
 	$page_b->set('pag_usr_user_id', $user_b->key);
 	$page_b->set('pag_title', 'Public Page ' . $suffix);
-	$page_b->set('pag_link', 'crud-public-page-' . $suffix);
+	$page_b->set('pag_link', 'crud-public-page-' . strtolower($suffix));
 	$page_b->set('pag_published_time', gmdate('Y-m-d H:i:s'));
 	$page_b->save();
 	$page_b->load();

@@ -27,6 +27,7 @@
  * Setup tab re-runs everything live and is the only thing that claims a domain
  * is correct or broken.
  *
+ * @version 1.0.1 - a domain that cannot be saved is logged and the rest are still checked
  * @version 1.0
  */
 
@@ -77,9 +78,13 @@ class CheckDomainSetup implements ScheduledTaskInterface {
 				continue;
 			}
 
-			$domain->set('ied_setup_status', $status);
-			$domain->set('ied_setup_checked_time', gmdate('Y-m-d H:i:s'));
-			$domain->save();
+			try {
+				$domain->set('ied_setup_status', $status);
+				$domain->set('ied_setup_checked_time', gmdate('Y-m-d H:i:s'));
+				$domain->save();
+			} catch (\Throwable $e) {
+				error_log('CheckDomainSetup: ' . $name . ' was not saved: ' . $e->getMessage());
+			}
 		}
 
 		$message = 'Domain setup: ' . $counts['ok'] . ' ok, ' . $counts['attention'] . ' need attention'

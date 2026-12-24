@@ -17,6 +17,7 @@
  * seals; get_credentials() unseals. A legacy plaintext credential object reads
  * back unchanged, so existing rows migrate the next time they are saved.
  *
+ * @version 3.14.1 - a name is judged among live targets only: one in the trash whose name a newer one took can still be saved
  * @version 3.14 - suggested_lock_days() reads a blank full interval as BackupRunner does, 7 days, not 1
  * @version 3.13 - suggested_lock_days() reads a blank retention as BackupRunner does, 28 days, not 1
  * @version 3.12 - location_refusal() no longer names the lock: the lock days of a target in use can be raised
@@ -145,8 +146,8 @@ class BackupTarget extends SystemBase {
 
 	/**
 	 * Seal credentials before persisting. Encryption is mandatory data
-	 * transformation, so it lives in save() (prepare() is not guaranteed to run
-	 * before save()).
+	 * transformation, so it lives in save(), which a row going to the trash
+	 * passes through too (prepare() is skipped for one).
 	 */
 	function save($debug = false) {
 		$this->assert_own_name();
@@ -167,9 +168,12 @@ class BackupTarget extends SystemBase {
 	/**
 	 * A name says which target a backup went to: a management node sends it
 	 * with every run, and a node's chain starts again when it changes. Two
-	 * targets of one name would read as one, so a name is never shared.
+	 * targets of one name would read as one, so two live ones never share it.
 	 */
 	private function assert_own_name(): void {
+		if ($this->get('bkt_delete_time')) {
+			return;
+		}
 		$name = trim((string)$this->get('bkt_name'));
 		$q = DbConnector::get_instance()->get_db_link()->prepare("SELECT 1 FROM bkt_backup_targets
 			WHERE lower(bkt_name) = lower(?) AND bkt_delete_time IS NULL AND bkt_backup_target_id <> ? LIMIT 1");

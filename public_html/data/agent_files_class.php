@@ -86,7 +86,7 @@ class AgentFile extends SystemBase {
 
 	protected function validate_target_filenames_unique() {
 		$my_targets = $this->get_target_filenames_array();
-		if (empty($my_targets)) {
+		if (empty($my_targets) || $this->get('agf_delete_time')) {
 			return;
 		}
 
@@ -133,9 +133,8 @@ class AgentFile extends SystemBase {
 	}
 
 	public function save($debug = false) {
-		// These rules refuse here today; save() runs them again, log-only,
-		// until SystemBase::MODEL_RULES refuses (spec model_rules_on_every_save
-		// WP5), when this call goes.
+		// Run here too, ahead of parent::save(): the version check below
+		// compares the content with its line breaks already evened out.
 		$this->prepare();
 
 		// Determine whether this save should produce a new content version snapshot.

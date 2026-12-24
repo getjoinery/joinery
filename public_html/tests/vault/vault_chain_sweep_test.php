@@ -79,7 +79,7 @@ $recipe->set('rcp_allowed_tools', json_encode(array()));
 $recipe->set('rcp_allowed_models', json_encode(array()));
 $recipe->set('rcp_max_iterations', 1);
 $recipe->set('rcp_max_tokens', 100);
-$recipe->prepare();
+$recipe->assertReadyToRun();
 $recipe->save();
 harness_register_row('rcp_recipes', 'rcp_recipe_id', (int)$recipe->key);
 

@@ -91,7 +91,7 @@ $recipe->set('rcp_owner_user_id', $owner_uid);
 $recipe->set('rcp_source_config', ['mailbox_aliases' => [$address]]);
 $recipe->set('rcp_max_iterations', 5);
 $recipe->set('rcp_max_tokens', 5000);
-$recipe->prepare();
+$recipe->assertReadyToRun();
 $recipe->save();
 harness_register_row('rcp_recipes', 'rcp_recipe_id', (int)$recipe->key);
 

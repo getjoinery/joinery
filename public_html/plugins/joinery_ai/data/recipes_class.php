@@ -148,14 +148,14 @@ class Recipe extends SystemBase {
     }
 
     /**
-     * Validation only (per the prepare() rule — see docs/logic_architecture.md /
-     * repo conventions: prepare() isn't guaranteed to run before save(), so it
-     * never mutates state, only rejects invalid state). Pipeline mode requires
-     * a registered job whose configDescriptor() the stored rcp_source_config
-     * must satisfy — coerced and re-validated at read time by PipelineRunner,
-     * not persisted here.
+     * Throws unless this recipe is set up to run: pipeline mode needs a
+     * registered job whose configDescriptor() the stored rcp_source_config
+     * satisfies (PipelineRunner coerces it again when it reads it). It changes
+     * nothing. The edit form asks it before saving. It is not a prepare() rule:
+     * a shipped recipe is stored before a mailbox is chosen for it, and a
+     * recipe whose mailbox was since protected still has to record its runs.
      */
-    function prepare() {
+    function assertReadyToRun(): void {
         if ((string)$this->get('rcp_mode') !== self::MODE_PIPELINE) return;
 
         require_once(PathHelper::getIncludePath('plugins/joinery_ai/includes/PipelineJobRegistry.php'));
@@ -177,7 +177,7 @@ class Recipe extends SystemBase {
     }
 
     /** Decode rcp_source_config (jsonb, may arrive as a JSON string or an
-     *  already-decoded array) to a plain array. Shared by prepare() and
+     *  already-decoded array) to a plain array. Shared by assertReadyToRun() and
      *  PipelineRunner so both read the column the same way. */
     public static function decodeSourceConfig(Recipe $recipe): array {
         $value = $recipe->get('rcp_source_config');

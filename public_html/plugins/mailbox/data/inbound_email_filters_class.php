@@ -37,6 +37,7 @@
  * wrapper differs.
  *
  * @see specs/implemented/inbound_email_filters.md
+ * @version 1.15 - switching a stored filter off is never refused
  * @version 1.14 - a rule's forward is relayed from the message in hand and logged by what the relay answered;
  *   the match log names its message, and carries no sender for sealed mail
  * @version 1.13 - a filter that carries a value binds it (SqlCondition); no value is joined into a condition
@@ -253,6 +254,11 @@ class InboundEmailFilter extends SystemBase {
 	}
 
 	function prepare() {
+
+		// Switching a stored filter off is never refused, whatever it holds.
+		if ($this->key && !$this->get('ief_is_enabled') && $this->changed_columns() === array('ief_is_enabled')) {
+			return;
+		}
 
 		// A filter must do something to one of the criteria — reject an all-empty
 		// rule so a stray save can't match (and act on) every message.

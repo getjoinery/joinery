@@ -90,9 +90,9 @@ class AiMemory extends SystemBase {
         'update_field' => 'mem_content',
     );
 
-    /** Validation runs from BOTH prepare() and save() — prepare() is not
-     *  guaranteed to run first, and a bad scope/source must fail closed rather
-     *  than become an unqueryable row. */
+    /** Runs from prepare(), and from save() for a row going to the trash, whose
+     *  prepare() is skipped: a bad scope or source must fail closed rather than
+     *  become an unqueryable row. */
     private function validateRow() {
         // Normalize nulls to the spec defaults so a fresh row validates the
         // same values save() would persist.

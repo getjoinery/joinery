@@ -21,6 +21,7 @@
  *
  * @see specs/implemented/inbound_email_filters.md
  * @see specs/inbound_email_filter_import.md
+ * @version 2.4 - a filter that cannot be switched on says why
  * @version 2.3 - turning a filter on or off, deleting, saving and importing are a POST only
  * @version 2.2 - text cut to a length is cut between characters, never inside one
  * @version 2.1 - labels are the filter's mailbox's; a domain-wide filter cannot apply one
@@ -93,10 +94,13 @@ function mailbox_filters_logic(array $input, array $mount = array()): LogicResul
 				_filter_flash($session, $locked_msg, $scoped_list($return_scope), 'Nothing changed');
 				return LogicResult::redirect($scoped_list($return_scope));
 			}
-			// Flip the bool directly (no prepare(), so criteria validation does not
-			// re-fire on a simple enable/disable).
 			$f->set('ief_is_enabled', $f->get('ief_is_enabled') ? false : true);
-			$f->save();
+			try {
+				$f->save();
+			} catch (InboundEmailFilterException $e) {
+				// A filter stored without a criterion cannot be switched on.
+				_filter_flash($session, $e->getMessage(), $scoped_list($return_scope), 'Nothing changed');
+			}
 		}
 		return LogicResult::redirect($scoped_list($return_scope));
 	}

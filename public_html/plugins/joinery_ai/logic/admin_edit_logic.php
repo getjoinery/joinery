@@ -315,7 +315,7 @@ function admin_joinery_ai_edit_logic(array $input): LogicResult {
         $recipe->set('rcp_update_time', gmdate('Y-m-d H:i:s'));
 
         try {
-            $recipe->prepare();
+            $recipe->assertReadyToRun();
         } catch (SystemBaseException $e) {
             return LogicResult::error($e->getMessage(), ['recipe' => $recipe, 'session' => $session]);
         }

@@ -28,6 +28,7 @@ class BasicProductRequirementException extends SystemBaseException {}
  * this site does not register, and an ownership tag on a product with a subscription version. Every
  * writer that calls it keeps those rules: the admin form, the REST create and update, content packs.
  *
+ * @version 1.18.1 - a link is judged among live products only
  * @version 1.18 - get_product_versions() answers the oldest first, always; number_left(): how many of a limited product can
  *                still be sold, never below zero
  * @version 1.17 - the description is held back while the product's subscription tier is not met ($tier_gated_fields)
@@ -1037,8 +1038,8 @@ public function get_requirement_info($output='text') {
 	}
 
 	function prepare(){
-		//DO NOT ALLOW DUPLICATE PRODUCT LINKS
-		if($product = Product::get_by_link($this->get('pro_link'))){
+		// Two live products never share a link; one in the trash keeps its own.
+		if(!$this->get('pro_delete_time') && ($product = Product::get_by_link($this->get('pro_link')))){
 			if($product->key != $this->key){
 				throw new SystemDisplayableError('This product link already exists.');
 				exit;

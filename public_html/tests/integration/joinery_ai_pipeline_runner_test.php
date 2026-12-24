@@ -144,7 +144,7 @@ function make_recipe_and_run(int $owner_uid, int $max_iterations, int $token_bud
     $recipe->set('rcp_owner_user_id', $owner_uid);
     $recipe->set('rcp_max_iterations', $max_iterations);
     $recipe->set('rcp_max_tokens', $token_budget);
-    $recipe->prepare();
+    $recipe->assertReadyToRun();
     $recipe->save();
 
     // Crash-safe teardown registered at creation (LIFO): drop the recipe's logs

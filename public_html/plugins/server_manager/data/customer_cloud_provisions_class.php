@@ -374,7 +374,6 @@ class CustomerCloudProvision extends SystemBase {
 		$this->validate_row();
 	}
 
-	// Validation lives in save(): prepare() is not guaranteed to run first.
 	function save($debug = false) {
 		$this->normalize_addresses();
 		$this->stamp_account();

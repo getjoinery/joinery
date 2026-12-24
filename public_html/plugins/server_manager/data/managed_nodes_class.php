@@ -2,6 +2,7 @@
 /**
  * ManagedNode - A remote Joinery server or container managed by the management node.
  *
+ * @version 1.97.1 - a slug is judged among live nodes only: a hidden node whose name a newer one took can still be saved
  * @version 1.97 - whether a site's hosting still bills is asked of the line that pays for it now, which a plan change moves
  * @version 1.96 - mgn_backups_resumed_time: when backups of this node last became possible again
  * @version 1.95 - probe_joinery_version() is gone: the node's agent reports the release at every check-in
@@ -206,6 +207,8 @@ class ManagedNode extends SystemBase {
 		// A server its owner added stays managed when their account is removed; it is then nobody's on Your Sites.
 		'mgn_owner_usr_user_id' => ['action' => 'null', 'source_table' => 'usr_users'],
 	];
+
+	public static $test_fixture = array('formats' => array('mgn_host' => 'domain', 'mgn_ssh_user' => 'slug'));
 
 	public static $field_specifications = array(
 		'mgn_managed_node_id'                  => array('type'=>'int8', 'is_nullable'=>false, 'serial'=>true),
@@ -1807,12 +1810,13 @@ class ManagedNode extends SystemBase {
 			throw new ManagedNodeException('SSH host must be a hostname or an IP address.');
 		}
 
-		// Check for duplicate slug
-		$existing = new MultiManagedNode(array('slug' => $slug, 'deleted' => false));
-		$existing->load();
-		foreach ($existing as $ex) {
-			if ($ex->key != $this->key) {
-				throw new ManagedNodeException('A node with this slug already exists.');
+		// Two live nodes never share a slug. A hidden one keeps its own, which a
+		// newer node may have taken (AgentChannelEndpoint::freeSlug()).
+		if (!$this->get('mgn_delete_time')) {
+			foreach (new MultiManagedNode(array('slug' => $slug, 'deleted' => false)) as $ex) {
+				if ($ex->key != $this->key) {
+					throw new ManagedNodeException('A node with this slug already exists.');
+				}
 			}
 		}
 

@@ -462,11 +462,26 @@ paths is reported wherever it is read. A file that is included with variables
 already in scope says which, in one docblock of `@var` lines at its top
 (`includes/setup_steps/encryption_key.php`), and a helper that always exits or
 throws is declared `: never`, so the code after a call to it is not read as
-reachable. An edited file that lives in a class folder (`includes/`, `data/`, a
-plugin's) is left out of the folders Psalm resolves classes from, so its
-copy is the one checked, and the suite plants a read in a class of
-`includes/` on every run to prove it. `api/apiv1.php` is given to Psalm so
-`api_error()` is known to never return. A Psalm run and its workers may hold
+reachable. `api/apiv1.php` is given to Psalm so `api_error()` is known to never
+return.
+
+Psalm keeps what it learned of each file until the file's text changes, but
+starts from nothing when its settings change or it is started from another
+folder. So the check copies the class folders (`includes/`, `data/`, every
+plugin's) and the edited files, each at its own path, to one place in
+`~/.cache/joinery_undefined_variables`, starts Psalm there, and names the edited
+files on its command line. Every session's private copy is checked in that same
+place, one at a time, so a run reads again only the files that differ. Psalm
+checks nothing inside the second class of a name and does not say so, so a class
+exists once in that copy: a checked class whose name another file uses too (each
+theme's `PublicPage`) is renamed there. The suite plants four reads on every run:
+one in a plain file, one in a class of `includes/` that another class file loads
+by path, one in a class whose name `includes/` has too, and one whose answer
+hangs on a class that changes every time, which fails if Psalm goes by what it
+remembered of that class. Past 2 GB
+(`UNDEFVAR_CACHE_LIMIT_BYTES`) what Psalm keeps is cleared.
+
+A Psalm run and its workers may hold
 5 GB together (`UNDEFVAR_MEMORY_LIMIT`): one that goes over is killed, and the
 suite fails saying so, where without a limit it could run the whole machine out
 of memory. The limit comes from the user's own systemd manager; a user without
@@ -1368,9 +1383,7 @@ Declare a fixture only when the field specs genuinely cannot express the rule.
 
 The model suites build every row through `save()`, which runs the model's own
 rules (`prepare()`). A row the rules refuse fails the check that built it, so a
-fixture is how a model's test data meets its rules. A command-line run with
-`JOINERY_MODEL_RULES=refuse` in its environment refuses rule-breaking saves
-even while `SystemBase::MODEL_RULES` is `log`.
+fixture is how a model's test data meets its rules.
 
 ## Plugin tests
 

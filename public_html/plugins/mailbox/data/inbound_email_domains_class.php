@@ -43,6 +43,7 @@
  * Either one hardens its holders (userHasHardenedDomain): short unlock-window
  * caps.
  *
+ * @version 1.22 - a domain is judged on every save of a live row, so one is not restored beside a newer row of its name
  * @version 1.21 - unmatched_policy(): what becomes of mail for an address no mailbox answers, the one answer the router, the status word and the Setup tab read
  * @version 1.20 - $anchor_fact = 'domain': every row carries a Fortress anchor seal
  *   (ied_anchor_seal, ied_anchor_counter; specs/fortress_new_material_anchors.md); security_level() checks it
@@ -73,7 +74,7 @@
 
 require_once(PathHelper::getIncludePath('includes/SystemBase.php'));
 
-class InboundEmailDomainException extends SystemBaseException {}
+class InboundEmailDomainException extends SystemBaseException implements DisplayableErrorMessage {}
 
 require_once(PathHelper::getIncludePath('plugins/mailbox/includes/NotifiesRelayMapOnChange.php'));
 
@@ -322,11 +323,12 @@ class InboundEmailDomain extends SystemBase {
 			}
 		}
 
-		// Check for duplicate domain
-		if (!$this->key) {
-			$existing = new MultiInboundEmailDomain(array('domain' => $domain, 'deleted' => false));
-			if ($existing->count_all() > 0) {
-				throw new InboundEmailDomainException('Domain already exists.');
+		// A domain is live once, so one in the trash is not restored beside its successor.
+		if (!$this->get('ied_delete_time')) {
+			foreach (new MultiInboundEmailDomain(array('domain' => $domain, 'deleted' => false)) as $ex) {
+				if ($ex->key != $this->key) {
+					throw new InboundEmailDomainException('Domain already exists.');
+				}
 			}
 		}
 

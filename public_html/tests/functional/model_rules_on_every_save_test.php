@@ -9,14 +9,18 @@
  * A model's own rules run on every save (spec model_rules_on_every_save),
  * whether or not the caller ran prepare():
  *
- *  - a save that breaks a rule, with no prepare() call, reaches the rule: while
- *    SystemBase::MODEL_RULES is 'log' it is logged as [MODEL_RULES] and the
- *    save goes ahead
+ *  - a save that breaks a rule, with no prepare() call, is refused with the
+ *    rule's own words and writes nothing, on a new row and on a stored one
  *  - a 'stamp_on_save' column is set on insert and on update
  *  - a name stored as it is survives an unrelated save; a name being changed
  *    is still tidied
+ *  - a name rule holds among live rows: one in the trash is saved, and is not
+ *    restored beside a newer row of its name
  *  - a boards rule refuses (it used to return a result nobody read)
  *
+ * @version 1.4 - the same for backup targets, hosts, mailboxes, agent files, products and posts
+ * @version 1.3 - names among live rows and rows in the trash
+ * @version 1.2 - a broken rule refuses the save
  * @version 1.1 - reads the mode a command-line run asks for (JOINERY_MODEL_RULES);
  *                the trash case breaks its rule in the table, so it runs in either mode
  * @version 1.0
@@ -25,37 +29,150 @@
 require_once(__DIR__ . '/../lib/harness.php');
 harness_boot();
 
-$log = harness_scratch_dir('model_rules') . '/error-' . getmypid() . '.log';
-@unlink($log);
-$previous_log = ini_set('error_log', $log);
-harness_defer(function () use ($log, $previous_log) {
-	ini_set('error_log', (string)$previous_log);
-	@unlink($log);
-});
-
-$refusing = SystemBase::MODEL_RULES === 'refuse' || getenv('JOINERY_MODEL_RULES') === 'refuse';
-
-section('A broken rule is reached without prepare()');
+section('A broken rule refuses the save, without prepare()');
+$db = DbConnector::get_instance()->get_db_link();
+$refusal = function (SystemBase $row): string {
+	try { $row->save(); } catch (Throwable $e) { return $e->getMessage(); }
+	return '';
+};
+$code_name = 'MRTEST' . strtoupper(bin2hex(random_bytes(4)));
 $code = new CouponCode(NULL);
-$code->set('ccd_code', 'MRTEST' . strtoupper(bin2hex(random_bytes(4))));
+$code->set('ccd_code', $code_name);
 $code->set('ccd_amount_discount', 5);
 $code->set('ccd_percent_discount', 10);   // CouponCode::prepare(): an amount or a percent, not both
-$saved = true;
-try {
-	$code->save();
-} catch (Throwable $e) {
-	$saved = false;
-}
+$said = $refusal($code);
 if ($code->key) {
 	harness_register_row('ccd_coupon_codes', 'ccd_coupon_code_id', (int)$code->key);
 }
-$logged = is_file($log) ? (string)file_get_contents($log) : '';
-if ($refusing) {
-	check(!$saved, 'refuse mode: the save is refused');
+check(strpos($said, 'Coupon cannot have an amount and a percent') !== false, 'a new row is refused in the rule\'s own words', $said);
+check(!$code->key && CouponCode::GetByColumn('ccd_code', $code_name, true) === NULL, 'and nothing is written');
+$code->set('ccd_percent_discount', NULL);
+check($refusal($code) === '' && $code->key, 'the same row put right is saved');
+harness_register_row('ccd_coupon_codes', 'ccd_coupon_code_id', (int)$code->key);
+$code = new CouponCode((int)$code->key, true);
+$code->set('ccd_percent_discount', 10);
+$said = $refusal($code);
+$stored = new CouponCode((int)$code->key, true);
+check($said !== '' && !$stored->get('ccd_percent_discount'), 'a stored row is refused the same, and keeps what it held', $said);
+
+section('A name is unique among live rows');
+$mail_name = 'mrtest-' . strtolower(bin2hex(random_bytes(4))) . '.example';
+$mail_domain = function () use ($mail_name): InboundEmailDomain {
+	$d = new InboundEmailDomain(NULL);
+	$d->set('ied_domain', $mail_name);
+	$d->save();
+	harness_register_row('ied_inbound_email_domains', 'ied_inbound_email_domain_id', (int)$d->key);
+	return new InboundEmailDomain((int)$d->key, true);
+};
+if (PluginHelper::isPluginActive('mailbox')) {
+	$old = $mail_domain();
+	$old->soft_delete();
+	$new = $mail_domain();
+	$old = new InboundEmailDomain((int)$old->key, true);
+	check($refusal($old) === '', 'one in the trash is saved while a newer one holds the name', $refusal($old));
+	$said = '';
+	$shown = false;
+	try { $old->undelete(); } catch (Throwable $e) { $said = $e->getMessage(); $shown = $e instanceof DisplayableErrorMessage; }
+	check($said === 'Domain already exists.' && $shown, 'it is not restored beside it, and the person is told why', $said);
+	check((string)(new InboundEmailDomain((int)$old->key, true))->get('ied_delete_time') !== '', 'and stays in the trash');
+	check($refusal($new) === '', 'the live one is saved', $refusal($new));
 } else {
-	check($saved && $code->key, 'log mode: the save goes ahead');
-	check(strpos($logged, '[MODEL_RULES] CouponCode') !== false && strpos($logged, 'Coupon cannot have an amount and a percent') !== false,
-		'and the broken rule is logged as [MODEL_RULES], naming the model and the rule', substr($logged, 0, 300));
+	harness_skip('a mail domain in the trash', 'the mailbox plugin is not active here');
+}
+
+// The other models that name a thing: [table, key column, the refusal's first words, a new row of the name].
+$named = array();
+$tag = strtolower(bin2hex(random_bytes(4)));
+$named['BackupTarget'] = array('bkt_backup_targets', 'bkt_backup_target_id', 'Another backup target is already called', function () use ($tag) {
+	$t = new BackupTarget(NULL);
+	foreach (array('bkt_name' => harness_fixture_name('MR target ' . $tag), 'bkt_provider' => 'generic', 'bkt_bucket' => 'mrtest', 'bkt_enabled' => false,
+		'bkt_credentials' => array('access_key' => 'TESTKEY', 'secret_key' => 'TESTSECRET', 'region' => 'x', 'endpoint' => 'http://127.0.0.1:9')) as $k => $v) {
+		$t->set($k, $v);
+	}
+	return $t;
+});
+if (PluginHelper::isPluginActive('server_manager')) {
+	$named['ManagedHost'] = array('mgh_managed_hosts', 'mgh_managed_host_id', 'A host with this slug already exists.', function () use ($tag) {
+		$h = new ManagedHost(NULL);
+		foreach (array('mgh_slug' => 'mrtest-' . $tag, 'mgh_name' => harness_fixture_name('MR host ' . $tag), 'mgh_host' => '192.0.2.63') as $k => $v) {
+			$h->set($k, $v);
+		}
+		return $h;
+	});
+}
+if (PluginHelper::isPluginActive('mailbox')) {
+	$named['InboundEmailAlias'] = array('iea_inbound_email_aliases', 'iea_inbound_email_alias_id', 'This alias already exists for this domain.', function () use ($new) {
+		$a = new InboundEmailAlias(NULL);
+		foreach (array('iea_ied_inbound_email_domain_id' => (int)$new->key, 'iea_alias' => 'mrtest', 'iea_delivery_mode' => InboundEmailAlias::MODE_STORE) as $k => $v) {
+			$a->set($k, $v);
+		}
+		return $a;
+	});
+}
+if (PluginHelper::isPluginActive('store')) {
+	$named['Product'] = array('pro_products', 'pro_product_id', 'This product link already exists.', function () use ($tag) {
+		$p = new Product(NULL);
+		$p->set('pro_name', harness_fixture_name('MR product ' . $tag));
+		$p->set('pro_link', 'mrtest-product-' . $tag);
+		return $p;
+	});
+}
+if (PluginHelper::isPluginActive('joinery_blog')) {
+	$post_author = User::CreateNew(array(
+		'usr_email' => 'mrtest-' . bin2hex(random_bytes(4)) . '@example.com',
+		'password' => bin2hex(random_bytes(12)),
+		'usr_first_name' => 'Post',
+		'usr_last_name' => 'Author',
+	), true);
+	harness_register_row('usr_users', 'usr_user_id', (int)$post_author->key);
+	$named['Post'] = array('pst_posts', 'pst_post_id', 'This page link is a duplicate.', function () use ($tag, $post_author) {
+		$p = new Post(NULL);
+		$p->set('pst_usr_user_id', (int)$post_author->key);
+		$p->set('pst_title', harness_fixture_name('MR post ' . $tag));
+		$p->set('pst_link', 'mrtest-post-' . $tag);
+		return $p;
+	});
+}
+foreach ($named as $class => $n) {
+	list($table, $pkey, $words, $make) = $n;
+	$row = function () use ($class, $table, $pkey, $make) {
+		$o = $make();
+		$o->save();
+		harness_register_row($table, $pkey, (int)$o->key);
+		return new $class((int)$o->key, true);
+	};
+	$old_row = $row();
+	$old_row->soft_delete();
+	$row();
+	$old_row = new $class((int)$old_row->key, true);
+	check($refusal($old_row) === '', "$class: one in the trash is saved while a newer one holds the name", $refusal($old_row));
+	$said = '';
+	$shown = false;
+	try { $old_row->undelete(); } catch (Throwable $e) { $said = $e->getMessage(); $shown = $e instanceof DisplayableErrorMessage; }
+	check(strpos($said, $words) === 0 && (string)(new $class((int)$old_row->key, true))->get($class::$prefix . '_delete_time') !== '',
+		"$class: and is not restored beside it", $said);
+	if ($class === 'InboundEmailAlias') {
+		// The Mailboxes page restores one with nothing to catch the refusal, so the person reads these words.
+		check($shown, 'InboundEmailAlias: and the person is told why');
+	}
+}
+
+// An agent file names the files it is written to. Asked in memory: no agent file is stored by this test.
+$live_file = (new MultiAgentFile(array('deleted' => false)))->first();
+$live_targets = $live_file ? $live_file->get_target_filenames_array() : array();
+if ($live_targets) {
+	$asked = function (bool $in_trash) use ($live_targets): string {
+		$f = new AgentFile(NULL);
+		$f->set('agf_name', 'model rules test, never saved');
+		$f->set('agf_target_filenames', $live_targets);
+		if ($in_trash) { $f->set('agf_delete_time', '2001-01-01 00:00:00'); }
+		try { $f->prepare(); } catch (Throwable $e) { return $e->getMessage(); }
+		return '';
+	};
+	check($asked(true) === '', 'AgentFile: one in the trash keeps a file name a live one took', $asked(true));
+	check(strpos($asked(false), 'already used by agent file') !== false, 'AgentFile: a live one is refused it', $asked(false));
+} else {
+	harness_skip('an agent file in the trash', 'no live agent file names a file here');
 }
 
 section('stamp_on_save');
@@ -66,7 +183,6 @@ $job->save();
 harness_register_row('mjb_management_jobs', 'mjb_management_job_id', (int)$job->key);
 $first = (string)$job->get('mjb_update_time');
 check($first !== '', 'set on insert', $first);
-$db = DbConnector::get_instance()->get_db_link();
 $db->prepare('UPDATE mjb_management_jobs SET mjb_update_time = ? WHERE mjb_management_job_id = ?')
 	->execute(array('2001-01-01 00:00:00', (int)$job->key));
 $job = new ManagementJob((int)$job->key, true);
@@ -107,12 +223,10 @@ harness_register_row('ccd_coupon_codes', 'ccd_coupon_code_id', (int)$bad->key);
 // An old row that breaks a rule written since: the table holds both discounts.
 $db->prepare('UPDATE ccd_coupon_codes SET ccd_percent_discount = 10 WHERE ccd_coupon_code_id = ?')->execute(array((int)$bad->key));
 $bad = new CouponCode((int)$bad->key, true);
-$before = is_file($log) ? substr_count((string)file_get_contents($log), '[MODEL_RULES] CouponCode') : 0;
 if (isset(CouponCode::$field_specifications['ccd_delete_time'])) {
 	$thrown = '';
 	try { $bad->soft_delete(); } catch (Throwable $e) { $thrown = $e->getMessage(); }
-	$after = is_file($log) ? substr_count((string)file_get_contents($log), '[MODEL_RULES] CouponCode') : 0;
-	check($thrown === '' && $after === $before, 'soft_delete() runs no model rule on a row that breaks one', "$before -> $after $thrown");
+	check($thrown === '', 'soft_delete() runs no model rule on a row that breaks one', $thrown);
 } else {
 	check(true, 'coupon codes have no soft delete here (skipped)');
 }

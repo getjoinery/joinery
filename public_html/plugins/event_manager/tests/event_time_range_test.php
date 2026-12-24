@@ -16,6 +16,7 @@
  *
  * Run: php tests/run.php db --filter=event_time_range
  *
+ * @version 1.3 - a row saved before the rule keeps saving until its times are set
  * @version 1.2 - the line that says when a session is
  * @version 1.1 - its rows are named by harness_fixture_name(), so another run leaves them alone while this one lives
  * @version 1.0
@@ -108,5 +109,15 @@ $threw = null;
 try { $links = (new EventSession($s->key, TRUE))->get_add_to_calendar_links(); } catch (\Throwable $e) { $threw = $e; }
 check($threw === null, 'a backwards session does not fail', $threw ? $threw->getMessage() : '');
 check($threw === null && $links === array(), 'and offers no calendar links');
+
+section('a row saved before the rule keeps saving until its times are set');
+$db->prepare("UPDATE evt_events SET evt_end_time_local = evt_start_time_local - interval '1 hour' WHERE evt_event_id = ?")->execute(array($event->key));
+foreach (array('evt' => array('Event', $event->key, 'evt_short_description'), 'evs' => array('EventSession', $s->key, 'evs_title')) as $p => $row) {
+	list($class, $id, $column) = $row;
+	$msg = $refused(function () use ($class, $id, $column) { $o = new $class($id, TRUE); $o->set($column, 'Changed on an old row'); $o->save(); });
+	check($msg === false && (new $class($id, TRUE))->get($column) === 'Changed on an old row', "$class: another column of a backwards row is saved", (string)$msg);
+	$msg = $refused(function () use ($class, $id, $p) { $o = new $class($id, TRUE); $o->set($p . '_end_time_local', '2030-03-04 16:59:00'); $o->save(); });
+	check($msg !== false && strpos($msg, 'ends before it starts') !== false, "$class: setting its end is judged, by save() alone", (string)$msg);
+}
 
 harness_finish();

@@ -113,7 +113,7 @@ $recipe->set('rcp_max_iterations', 5);
 $recipe->set('rcp_max_tokens', 5000);
 
 $prepare_failed_without_grant = false;
-try { $recipe->prepare(); } catch (RecipeException $e) { $prepare_failed_without_grant = true; }
+try { $recipe->assertReadyToRun(); } catch (RecipeException $e) { $prepare_failed_without_grant = true; }
 ok('save fails: owner has no mailbox grant yet', $prepare_failed_without_grant);
 
 // Grant the owner access, then the same recipe validates.
@@ -132,7 +132,7 @@ if (count($pre_existing_grant) === 0) {
 }
 
 $prepare_ok = true;
-try { $recipe->prepare(); } catch (RecipeException $e) { $prepare_ok = false; }
+try { $recipe->assertReadyToRun(); } catch (RecipeException $e) { $prepare_ok = false; }
 ok('save succeeds once the owner holds a grant', $prepare_ok);
 $recipe->save();
 $recipe_cleanup_id = (int)$recipe->key;

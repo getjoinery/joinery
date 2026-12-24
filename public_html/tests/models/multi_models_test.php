@@ -87,7 +87,7 @@ foreach ($with_multi as $class) {
 	}
 
 	if ($status === 'skip') {
-		harness_skip('Multi' . $class, 'configuration required');
+		harness_skip('Multi' . $class, 'no row to query could be saved: ' . $tester->last_refusal());
 	} else {
 		check($status === 'pass', 'Multi' . $class, $detail);
 	}
