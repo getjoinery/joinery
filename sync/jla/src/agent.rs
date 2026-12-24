@@ -180,6 +180,28 @@ struct Paired {
     /// The extra models of that answer.
     optional: Vec<Value>,
     answered: bool,
+    /// When a program's request through it was last answered.
+    program: Option<Instant>,
+}
+
+impl Paired {
+    fn poll_every(&self) -> Duration {
+        match self.program.map(|t| t.elapsed()) {
+            Some(ago) if ago < SOON_FOR => POLL_SOON,
+            Some(ago) if ago < LATER_FOR => POLL_LATER,
+            _ => POLL_EVERY,
+        }
+    }
+}
+
+/// What one look at this computer found.
+#[derive(Clone)]
+struct Looked {
+    at: Instant,
+    state: State,
+    /// Its own model, once it is ready.
+    ready_model: Option<String>,
+    report: Value,
 }
 
 struct Pairing {
@@ -219,6 +241,7 @@ pub struct Agent {
     slot_tried: Instant,
     /// Its own model, while that can be asked.
     ready: Option<String>,
+    looked: Option<Looked>,
     /// Downloading this app's Ollama (Windows).
     dist: Arc<Mutex<Prep>>,
     /// The old copies are removed once the pinned one runs.
@@ -232,6 +255,14 @@ pub struct Agent {
 /// Stands for a site in `Followed` when the app chose the model itself.
 const OWN_PICK: &str = "";
 const POLL_EVERY: Duration = Duration::from_secs(2);
+/// How often a site is asked for work while a program uses this AI through it,
+/// and how long after its last request: a coding tool asks again the moment it
+/// has the answer, or a little later when it ran something in between. Each ask
+/// counts against the person's limit on the site, their mail program's too.
+const POLL_SOON: Duration = Duration::from_millis(250);
+const SOON_FOR: Duration = Duration::from_secs(12);
+const POLL_LATER: Duration = Duration::from_secs(1);
+const LATER_FOR: Duration = Duration::from_secs(60);
 const RETRY_SITE_AFTER: Duration = Duration::from_secs(10);
 /// The longest wait for one that stays away; each failure doubles it.
 const RETRY_SITE_AT_LEAST: Duration = Duration::from_secs(60);
@@ -307,6 +338,7 @@ impl Agent {
             extras_read: None,
             slot_tried: Instant::now(),
             ready: None,
+            looked: None,
             dist: Arc::new(Mutex::new(Prep::Idle)),
             old_ollamas_removed: false,
             gpu,
@@ -430,7 +462,7 @@ impl Agent {
                     Err(TryRecvError::Empty) => break,
                 }
             }
-            asked.retain(|a| !a.over());
+            asked.retain(|a| !a.gone());
             if let Some(a) = asked.pop_front() {
                 self.command(Command::Answer(a));
             }
@@ -455,6 +487,7 @@ impl Agent {
             return self.answer(asked);
         }
         self.notice = None;
+        self.looked = None;
         match c {
             Command::Pair(base) => self.begin_pairing(&base),
             Command::Leave(id) => self.leave_site(&id),
@@ -475,15 +508,8 @@ impl Agent {
             // After the read, which may have waited for a person: a minute from the answer.
             self.slot_tried = Instant::now();
         }
-        self.follow();
         let prep = self.prep.lock().unwrap().clone();
-        let (state, ready_model) = self.prepare(&prep);
-        let report = self.report(&prep, ready_model.as_deref(), false);
-        self.set_models(ready_model.as_deref(), report["models"].as_array().map_or(&[], Vec::as_slice));
-        self.tend_splash(ready_model.as_deref());
-        let extras = self.step_extras(ready_model.as_deref());
-        self.status.lock().unwrap().extras = extras;
-        self.set_state(state.clone());
+        let Looked { state, ready_model, report, .. } = self.look(&prep);
 
         // Sites in turn, starting after the one last served.
         let n = self.sites.len();
@@ -509,6 +535,11 @@ impl Agent {
             self.set_state(State::Working);
             let id = self.sites[i].saved.id.clone();
             let outcome = self.work(i, &job, &prep, ready_model.as_deref());
+            if job["path"].is_string() {
+                if let Some(p) = self.sites.iter_mut().find(|p| p.saved.id == id) {
+                    p.program = Some(Instant::now());
+                }
+            }
             self.all_due();
             // By id: what the other sites answered meanwhile may have dropped
             // one, and the sites after it moved up.
@@ -531,6 +562,27 @@ impl Agent {
             .min()
             .unwrap_or(POLL_EVERY)
             .clamp(Duration::from_millis(50), POLL_EVERY)
+    }
+
+    /// See to this computer and its programs, and what it can say of itself. It
+    /// starts several small programs and asks Ollama, so while a site is asked
+    /// more often than `POLL_EVERY`, what was found last is said again.
+    fn look(&mut self, prep: &Prep) -> Looked {
+        let soon = self.sites.iter().any(|p| p.poll_every() < POLL_EVERY);
+        if let Some(l) = self.looked.as_ref().filter(|l| soon && l.ready_model.is_some() && l.at.elapsed() < POLL_EVERY) {
+            return l.clone();
+        }
+        self.follow();
+        let (state, ready_model) = self.prepare(prep);
+        let report = self.report(prep, ready_model.as_deref(), false);
+        self.set_models(ready_model.as_deref(), report["models"].as_array().map_or(&[], Vec::as_slice));
+        self.tend_splash(ready_model.as_deref());
+        let extras = self.step_extras(ready_model.as_deref());
+        self.status.lock().unwrap().extras = extras;
+        self.set_state(state.clone());
+        let looked = Looked { at: Instant::now(), state, ready_model, report };
+        self.looked = Some(looked.clone());
+        looked
     }
 
     /// Everyone is due at once, so the turn order decides who is asked next
@@ -583,7 +635,7 @@ impl Agent {
             }
         };
         let p = &mut self.sites[i];
-        p.due = Instant::now() + POLL_EVERY;
+        p.due = Instant::now() + p.poll_every();
         p.failed = 0;
         p.answered = true;
         if let Some(name) = data["name"].as_str() {
@@ -686,7 +738,14 @@ impl Agent {
     /// Do one job for site `i`.
     fn work(&mut self, i: usize, job: &Value, prep: &Prep, ready_model: Option<&str>) -> Outcome {
         let runners = self.runners();
-        self.while_busy(Some(i), prep, ready_model, |sites| relay::run_job(&sites[i].client, &runners, job))
+        if !job["path"].is_string() {
+            return self.while_busy(Some(i), prep, ready_model, |sites| relay::run_job(&sites[i].client, &runners, job));
+        }
+        let (models, window) = {
+            let s = self.status.lock().unwrap();
+            (s.models.clone(), s.window)
+        };
+        self.while_busy(Some(i), prep, ready_model, |sites| relay::run_program_job(&sites[i].client, &runners, job, &models, window))
     }
 
     /// Do `doing`, for site `i` or for another computer. Meanwhile the other
@@ -1132,6 +1191,8 @@ impl Agent {
             "models": models,
             "own_model": own,
             "busy": busy,
+            // A program's own request is answered too (`relay::run_program_job`).
+            "answers_programs": true,
         })
     }
 }
@@ -1153,6 +1214,7 @@ fn new_paired(saved: &SavedSite) -> Paired {
         offer: None,
         optional: Vec::new(),
         answered: false,
+        program: None,
     }
 }
 
@@ -1487,6 +1549,37 @@ mod tests {
 
     fn shown(agent: &Agent) -> State {
         agent.status.lock().unwrap().state.clone()
+    }
+
+    #[test]
+    fn a_site_a_program_asks_through_is_asked_for_work_sooner_without_another_look_at_the_computer() {
+        let ollama = pretend_ollama(Duration::ZERO);
+        let handed = AtomicBool::new(false);
+        let a = stand(move |path, body| {
+            let job = path.ends_with("/ai_host_poll") && body["want_job"] == true && !handed.swap(true, Ordering::SeqCst);
+            let job = if job { json!({"id": 1, "model": OWN, "path": "/v1/chat/completions", "body": "{\"stream\":true}"}) } else { Value::Null };
+            (200, json!({"data": {"status": "running", "profile": {"key": "k", "model": OWN}, "job": job}}).to_string())
+        });
+        let b = pretend_site(Some(OWN), vec![]);
+        let (mut agent, _) = agent_for("sooner", &[&a, &b], &ollama);
+        while calls(&a, "/ai_host_finish") == 0 {
+            agent.step();
+        }
+        assert!(polls(&a)[0]["report"]["answers_programs"] == true);
+        agent.step(); // everybody is due after a job
+        let looks = calls(&ollama, "/api/show");
+        let wait = agent.step();
+        assert!(wait <= POLL_SOON, "{wait:?}");
+        assert!(agent.sites[0].due <= Instant::now() + POLL_SOON && agent.sites[1].due > Instant::now() + POLL_SOON, "the other site as always");
+        std::thread::sleep(POLL_SOON);
+        let before = polls(&a).len();
+        agent.step();
+        assert_eq!(polls(&a).len(), before + 1);
+        assert_eq!(calls(&ollama, "/api/show"), looks, "what was found last is said again");
+        for (ago, every) in [(0, POLL_SOON), (13, POLL_LATER), (61, POLL_EVERY)] {
+            agent.sites[0].program = Instant::now().checked_sub(Duration::from_secs(ago));
+            assert_eq!(agent.sites[0].poll_every(), every, "{ago} s after a request");
+        }
     }
 
     #[test]

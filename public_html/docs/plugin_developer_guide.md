@@ -921,8 +921,10 @@ A plugin whose feature a program outside the browser uses — a mail app, a cale
 - `label` is what the person sees on App Sessions and the lock chip.
 - `borrowsUnlock` lets the credential read sealed content through a window borrowed from the person's website unlock. Leave it off unless the feature reads sealed content.
 - `requiresSetting` (optional) names the plugin's on/off setting for the feature. While it is off, credentials of the purpose are refused and none can be made.
+- `permission` (optional) says who may have one: a level (`8`) or a `class:verb` (`config:write`). Any member may without it. It is asked when a password is made and at every use.
+- `linkPage` (optional, a site path) makes it a purpose the program links itself, approved on that page.
 
-The plugin's actions for that purpose declare `'app_purpose' => 'mail'` at the top of their descriptor. They then admit that purpose's credentials and nothing else, and those credentials reach nothing else. Making one goes through core's `app_password_create` action (step-up), from the plugin's own page. Deactivating the plugin refuses every credential of the purpose at once; uninstalling it deletes them. Never decide anything on the credential's kind (`apk_type`): rules attach to the purpose and the credential's id, so a second kind (browser sign-in) can arrive without touching plugin code. See [API § App credentials](api.md#app-credentials). The `mail_apps` plugin is the reference implementation.
+The plugin's actions for that purpose declare `'app_purpose' => 'mail'` at the top of their descriptor. They then admit that purpose's credentials and nothing else, and those credentials reach nothing else. Making one goes through core's `app_password_create` action (step-up), from the plugin's own page. Deactivating the plugin refuses every credential of the purpose at once; uninstalling it deletes them. Never decide anything on the credential's kind (`apk_type`): rules attach to the purpose and the credential's id, so a second kind (browser sign-in) can arrive without touching plugin code. See [API § App credentials](api.md#app-credentials). The `mail_apps` plugin is the reference implementation. A plugin that answers such a program on a route of its own signs it in with `ApiAuth::authenticateProgram()`; `joinery_ai`'s `/joinery_ai/use/` does.
 
 ### Data Models
 

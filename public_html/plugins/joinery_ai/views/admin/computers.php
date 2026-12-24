@@ -4,15 +4,19 @@
  * Joinery AI - Your Computers
  * URL: /admin/joinery_ai/computers
  *
- * Computers paired with this site to run its AI work (the Joinery Local AI
- * app on a Mac or a Windows PC). Each row says what the computer is, what it serves, and when
+ * Two lists. Computers that run AI are paired with this site to do its AI work
+ * (the Joinery Local AI app on a Mac or a Windows PC). Each row says what the computer is, what it serves, and when
  * it last checked in; Remove revokes its credential. A computer's own model is
  * always offered; any other model it serves is offered only when ticked here.
+ * Computers that use AI each have an address (AiUse) a program on them takes,
+ * made by Add a computer and shown once; Remove ends it. The app opens the page
+ * with ?add for that.
  *
  * The app sends the admin here with ?code= to approve a pairing; the approval
  * card shows what is asking and pairs it (plugins/joinery_ai/assets/js/computers.js,
  * joinery_ai/ai_host_link_approve).
  *
+ * @version 1.1.0 - Computers that use AI: Add a computer, its address, Remove
  * @version 1.0.8 - the empty list names the app's own button
  * @version 1.0.7 - the pairing form is a popup behind a Pair a computer button, opened by itself when the app sends a code
  * @version 1.0.6 - after a pairing the page is the list, with the computer in it and a line saying so
@@ -26,6 +30,7 @@
 require_once(PathHelper::getIncludePath('includes/AdminPage.php'));
 require_once(PathHelper::getIncludePath('plugins/joinery_ai/logic/ai_host_remove_logic.php'));
 require_once(PathHelper::getIncludePath('plugins/joinery_ai/logic/ai_host_offer_logic.php'));
+require_once(PathHelper::getIncludePath('plugins/joinery_ai/logic/ai_use_remove_logic.php'));
 
 $session = SessionControl::get_instance();
 $settings = Globalvars::get_instance();
@@ -49,6 +54,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'offer
 	exit;
 }
 
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'remove_user') {
+	$result = ai_use_remove_logic(array('credential_id' => (int)($_POST['credential_id'] ?? 0)));
+	$session->save_message($result->error
+		? new DisplayMessage($result->error, 'Not removed', NULL, DisplayMessage::MESSAGE_ERROR)
+		: new DisplayMessage('Its address no longer works.', 'Computer removed', NULL, DisplayMessage::MESSAGE_ANNOUNCEMENT));
+	header('Location: /admin/joinery_ai/computers');
+	exit;
+}
+
 $enabled = (string)$settings->get_setting('joinery_ai_paired_hosts_enabled') === '1';
 $code = substr(preg_replace('/[^A-Za-z0-9\-]/', '', (string)($_GET['code'] ?? '')), 0, 16);
 $stale_minutes = (int)$settings->get_setting('joinery_ai_paired_host_stale_minutes') ?: 10;
@@ -65,7 +79,8 @@ $page->admin_header(array(
 echo '<p>A computer of your own can run this site\'s AI. Install <strong>Joinery Local AI</strong> on '
 	. htmlspecialchars(implode(', or ', array_filter(array(AiHostProfiles::requirement('macos'), AiHostProfiles::requirement('windows')))))
 	. ', and it downloads a model sized for that computer, pairs with this site and keeps itself running. '
-	. 'Requests reach it through this site, and nothing goes to an AI company.</p>';
+	. 'Requests reach it through this site, and nothing goes to an AI company. '
+	. 'Your other computers can use it too, from anywhere.</p>';
 echo AiHostProfiles::downloadHtml();
 
 if (!$enabled) {
@@ -103,7 +118,7 @@ if ($enabled) {
 
 $hosts = new MultiAiHost(array('deleted' => false), array('aih_create_time' => 'ASC'));
 $page->tableheader(array('Computer', 'State', 'Model', 'Last checked in', 'Actions'),
-	array('title' => 'Paired computers (' . count($hosts) . ')'));
+	array('title' => 'Computers that run AI (' . count($hosts) . ')'));
 
 foreach ($hosts as $host) {
 	$age = $host->secondsSincePoll();
@@ -177,6 +192,59 @@ if (!count($hosts)) {
 }
 $page->endtable();
 
-echo PageScript::json('ai-computers-config', array('code' => $code)),
+// ---- Computers that use AI -------------------------------------------------
+
+$users = AiUse::computers();
+if ($enabled) {
+	echo '<p class="mt-4"><button type="button" id="aihAddOpen" class="btn btn-primary">Add a computer</button></p>';
+	echo '<div id="aihAddBox" hidden>';
+	echo '<h3>Add a computer</h3>';
+	echo '<div id="aihAddAlert" class="jy-alert" role="status" hidden></div>';
+	echo '<div id="aihAddForm">';
+	echo '<p class="jy-muted">Programs on it can then use this AI from anywhere: a coding tool, an editor, a chat program. Nothing is installed on it.</p>';
+	$formwriter = $page->getFormWriter('aih_add', array('action' => '/admin/joinery_ai/computers'));
+	$formwriter->begin_form();
+	$formwriter->textinput('user_name', 'Name of the computer', array('required' => true, 'maxlength' => 32,
+		'value' => mb_substr(trim((string)($_GET['add'] ?? '')), 0, 32), 'placeholder' => 'Windows PC',
+		'helptext' => 'Shown in this list, so you know which one to remove.'));
+	$formwriter->submitbutton('btn_add', 'Add this computer');
+	$formwriter->end_form();
+	echo '</div>';
+	echo '<div id="aihAddress" hidden>';
+	echo '<p>Paste this address into the program on <strong id="aihAddedName"></strong>, where it lets you add an AI provider of your own. '
+		. 'Programs call it <em>base URL</em> or <em>endpoint</em>.</p>';
+	echo '<p><input type="text" id="aihAddressText" class="form-control" style="width:100%" readonly aria-label="Address"></p>';
+	echo '<p class="jy-muted">If the program wants a key as well, type anything. The address is shown only now. '
+		. 'Whoever has it can use this AI: if it gets into other hands, remove the computer here and add it again.</p>';
+	echo '</div>';
+	echo '</div>';
+}
+
+$page->tableheader(array('Computer', 'Added', 'Last used', 'Actions'), array('title' => 'Computers that use AI (' . count($users) . ')'));
+foreach ($users as $id => $credential) {
+	$name = (string)$credential->get('apk_name');
+	$page->disprow(array(
+		Markup::format('<strong>%s</strong>', $name),
+		$credential->get_local('apk_create_time', 'M j, Y g:i A'),
+		$credential->get('apk_last_used_time') ? $credential->get_local('apk_last_used_time', 'M j, Y g:i A') : 'never',
+		Markup::of(AdminPage::action_button('Remove', '/admin/joinery_ai/computers', array(
+			'hidden'        => array('action' => 'remove_user', 'credential_id' => $id),
+			'confirm'       => 'Remove ' . $name . '? Programs on it lose this AI at once; adding it again gives it a new address.',
+			'confirm_label' => 'Remove',
+			'confirm_style' => 'danger',
+			'class'         => 'btn btn-soft-danger btn-sm',
+		))),
+	));
+}
+if (!$users) {
+	echo '<tr><td colspan="4" class="text-center text-muted py-4">None yet. Press <em>Add a computer</em>, and paste the address it gives you into a program on that computer.</td></tr>';
+}
+$page->endtable();
+if ($enabled && $users && !AiHost::forPrograms()) {
+	echo Markup::format('<p class="jy-muted">They get no answer at the moment. %s</p>', AiUse::nobodyThere());
+}
+
+echo PageScript::src('assets/js/passkeys.js'),
+	PageScript::json('ai-computers-config', array('code' => $code, 'add' => isset($_GET['add']), 'purpose' => AiUse::PURPOSE, 'address' => AiUse::address('PASSWORD'))),
 	PageScript::src('plugins/joinery_ai/assets/js/computers.js');
 $page->admin_footer();

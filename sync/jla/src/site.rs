@@ -9,6 +9,9 @@
 //! A refused credential (401/403), or an answer saying the computer is no
 //! longer paired, is `SiteError::Unpaired`: the app forgets the credential and
 //! offers to pair again.
+//!
+//! An answer that sends on to another address is never followed: the credential
+//! would go there with the request.
 
 use serde_json::{json, Value};
 use std::time::Duration;
@@ -67,22 +70,16 @@ pub struct Site {
 impl Site {
     /// `base` is the site's address, e.g. `https://example.com`.
     pub fn new(base: &str, secret: Option<String>) -> Site {
-        Site {
-            base: normalize_base(base),
-            agent: ureq::AgentBuilder::new()
-                .timeout_connect(Duration::from_secs(10))
-                .timeout_read(Duration::from_secs(30))
-                .timeout_write(Duration::from_secs(30))
+        let agent = |connect: u64, wait: u64| {
+            ureq::AgentBuilder::new()
+                .timeout_connect(Duration::from_secs(connect))
+                .timeout_read(Duration::from_secs(wait))
+                .timeout_write(Duration::from_secs(wait))
+                .redirects(0)
                 .user_agent(concat!("JoineryLocalAI/", env!("CARGO_PKG_VERSION")))
-                .build(),
-            quick: ureq::AgentBuilder::new()
-                .timeout_connect(Duration::from_secs(5))
-                .timeout_read(Duration::from_secs(10))
-                .timeout_write(Duration::from_secs(10))
-                .user_agent(concat!("JoineryLocalAI/", env!("CARGO_PKG_VERSION")))
-                .build(),
-            secret,
-        }
+                .build()
+        };
+        Site { base: normalize_base(base), agent: agent(10, 30), quick: agent(5, 10), secret }
     }
 
     pub fn base(&self) -> &str {
@@ -170,6 +167,11 @@ impl Site {
 
 fn read(res: Result<ureq::Response, ureq::Error>) -> SiteResult<Value> {
     match res {
+        // With redirects off, ureq hands one over as an answer like any other.
+        Ok(r) if (300..400).contains(&r.status()) => {
+            let to = normalize_base(r.header("location").unwrap_or_default());
+            Err(SiteError::Refused(r.status(), format!("it sends this app on to {to}, which it does not follow")))
+        }
         Ok(r) => r
             .into_json::<Value>()
             .map_err(|e| SiteError::Network(format!("unreadable answer: {e}"))),
@@ -232,6 +234,43 @@ mod tests {
         assert_eq!(normalize_base("example.com"), "https://example.com");
         assert_eq!(normalize_base(" https://example.com/admin/joinery_ai/ "), "https://example.com");
         assert_eq!(normalize_base("http://127.0.0.1:8080/x"), "http://127.0.0.1:8080");
+    }
+
+    #[test]
+    fn an_answer_that_sends_on_is_not_followed() {
+        use std::io::{BufRead, BufReader, Read, Write};
+        let other = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let there = format!("http://{}", other.local_addr().unwrap());
+        let first = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", first.local_addr().unwrap());
+        let to = there.clone();
+        std::thread::spawn(move || {
+            for (code, conn) in [301, 302, 307, 308, 303].iter().zip(first.incoming()) {
+                let mut conn = conn.unwrap();
+                let mut asked = BufReader::new(conn.try_clone().unwrap());
+                let (mut line, mut length) = (String::new(), 0);
+                while asked.read_line(&mut line).unwrap() > 2 {
+                    let header = line.to_ascii_lowercase();
+                    length = header.strip_prefix("content-length:").map_or(length, |n| n.trim().parse().unwrap());
+                    line.clear();
+                }
+                // All of it, or Windows drops the answer with the connection.
+                asked.read_exact(&mut vec![0; length]).unwrap();
+                write!(conn, "HTTP/1.1 {code} x\r\nLocation: {to}/api/v1/x\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+            }
+        });
+        let site = Site::new(&base, Some("the credential".into()));
+        let mut answers: Vec<SiteResult<Value>> = (0..2).map(|_| site.action("ai_host_poll", &json!({}))).collect();
+        answers.extend((0..2).map(|_| site.quick_action("ai_host_poll", &json!({}))));
+        for (answer, code) in answers.into_iter().zip([301, 302, 307, 308]) {
+            match answer {
+                Err(SiteError::Refused(c, m)) => assert!(c == code && m.contains(&there), "{c} {m}"),
+                other => panic!("a {code} read as {other:?}"),
+            }
+        }
+        assert!(matches!(site.begin_link("PC", "windows"), Err(SiteError::Refused(303, _))));
+        other.set_nonblocking(true).unwrap();
+        assert!(other.accept().is_err(), "nothing reached the address it was sent on to");
     }
 
     #[test]

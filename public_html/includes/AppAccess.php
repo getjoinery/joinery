@@ -28,6 +28,12 @@
  *                  (POST /api/v1/auth/device_link with `purpose`); one that
  *                  does not is minted only by a person on a page (mail apps).
  *
+ *   permission     who may have a credential of this purpose: a level, or
+ *                  class:verb of permissions.json ("config:write"). Without it
+ *                  any member may. Asked when one is made and at every use, so
+ *                  a person who loses the permission loses the credential's use
+ *                  with it.
+ *
  * Everything that governs an app credential — which actions accept it, whether
  * it borrows the unlock, where it is listed, revocation — is keyed to the
  * purpose and the credential's apk_api_keys id, never to HOW the credential
@@ -38,6 +44,7 @@
  * ApiAuth refuses every credential of an undeclared purpose — so turning the
  * plugin off is what turns its credentials off, with no sweep to run.
  *
+ * @version 1.3.0 - permission: who may have a credential of a purpose
  * @version 1.2.0 - linkPage: a purpose a program links through a device-link ceremony
  * @version 1.1.0 - requiresSetting: a purpose is available only while its switch is on
  * @version 1.0.0
@@ -83,12 +90,22 @@ class AppAccess {
 					continue;
 				}
 				$declaration = is_array($declaration) ? $declaration : array();
+				// Written but empty (null) is no "any member" either.
+				$permission = array_key_exists('permission', $declaration) ? $declaration['permission'] : 0;
+				try {
+					Access::level($permission);
+				} catch (InvalidArgumentException $e) {
+					// Read as "any member", a misspelled one would let everybody in.
+					error_log('AppAccess: plugin ' . $plugin . ' declares purpose "' . $name . '" with an unusable permission; ignored. ' . $e->getMessage());
+					continue;
+				}
 				$registry[$name] = array(
 					'label'           => trim((string)($declaration['label'] ?? '')) !== ''
 										? trim((string)$declaration['label']) : $name,
 					'borrowsUnlock'   => !empty($declaration['borrowsUnlock']),
 					'requiresSetting' => trim((string)($declaration['requiresSetting'] ?? '')),
 					'linkPage'        => self::sitePath($declaration['linkPage'] ?? ''),
+					'permission'      => $permission,
 					'plugin'          => (string)$plugin,
 				);
 			}
@@ -125,6 +142,11 @@ class AppAccess {
 		} catch (\Throwable $e) {
 			return false;
 		}
+	}
+
+	/** May a person of level $permission have, and use, a credential of $purpose? */
+	public static function mayHave(?string $purpose, int $permission): bool {
+		return self::isDeclared($purpose) && Access::allows(self::purposes()[$purpose]['permission'], $permission);
 	}
 
 	/** True when credentials of $purpose borrow the website unlock (and it is available). */

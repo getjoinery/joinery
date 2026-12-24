@@ -2,8 +2,8 @@
 //! app's Ollama, or on an M1 or M2 Mac its Splash) and pass its streamed answer
 //! back. Ollama gets the request unchanged; `splash` says what Splash gets.
 //!
-//! The answer goes back in whole lines, at most every half second (sooner once
-//! 4 KB is waiting), through `ai_host_stream`. Each of those answers says
+//! The answer goes back in parts (`Parts`), its first words at once and then at most
+//! every half second (sooner once 4 KB is waiting), through `ai_host_stream`. Each of those answers says
 //! whether the job is still wanted; when it is not (the person stopped, the
 //! site gave up), reading stops and the request to Ollama is dropped, which
 //! frees the model. While there is no first word yet (Splash starting, the model
@@ -24,7 +24,15 @@
 //! program that dies closes the connection just as one that is finished does.
 //! An error the program reports inside its stream is a failure too.
 
+//!
+//! **A program's own request.** Somebody's program on another computer asked the
+//! site, which hands the request over as it was written, with the form it has
+//! and the model it is for. `others` answers it as one that came here itself, and what
+//! that program would have got goes back whole: status, content type and every
+//! byte of the answer (`AtSite`).
+
 use crate::ollama::truncate;
+use crate::others::{self, Asker, Question, Refusal, PATHS};
 use crate::site::{Site, SiteError};
 use crate::splash::{Runners, Turn};
 use serde_json::{json, Value};
@@ -40,6 +48,11 @@ pub const ASK_WHEN_QUIET: Duration = Duration::from_secs(2);
 /// The longest wait for Ollama's first words: the default of the site's
 /// `joinery_ai_local_timeout_seconds`.
 pub const FIRST_WORD_LIMIT: Duration = Duration::from_secs(300);
+/// How long a site may be out of reach before its answer is given up: the
+/// other sites wait meanwhile.
+const LOST_AFTER: Duration = Duration::from_secs(60);
+/// The most one part holds; the site takes four times that.
+const PART_BYTES: usize = 64 * 1024;
 
 #[derive(Debug, PartialEq)]
 pub enum Outcome {
@@ -154,6 +167,162 @@ fn pass_on(reader: impl Read, turn: &Turn, tx: &Sender<Piece>) -> Ended {
     }
 }
 
+/// An answer on its way to the site. A part whose reply was lost goes again as
+/// it was, and says where in the answer it begins: the site takes it once.
+struct Parts<'a> {
+    site: &'a Site,
+    id: i64,
+    /// What came and is in no part yet.
+    waiting: Vec<u8>,
+    /// The part the site has not said it has.
+    part: String,
+    /// Where it begins, in characters.
+    at: usize,
+    /// How the answer to a program begins, until the site has it.
+    head: Option<(u16, String)>,
+    tried: Instant,
+    heard: Instant,
+}
+
+impl<'a> Parts<'a> {
+    fn new(site: &'a Site, id: i64) -> Parts<'a> {
+        Parts { site, id, waiting: Vec::new(), part: String::new(), at: 0, head: None, tried: Instant::now(), heard: Instant::now() }
+    }
+
+    fn all_there(&self) -> bool {
+        self.waiting.is_empty() && self.part.is_empty()
+    }
+
+    /// How many bytes of `waiting` go into the next part: whole characters, and
+    /// at the end of the answer whatever there is.
+    fn ready(&self, ended: bool) -> usize {
+        let end = self.waiting.len().min(PART_BYTES);
+        match std::str::from_utf8(&self.waiting[..end]) {
+            Ok(_) => end,
+            // The rest of its last character is still to come.
+            Err(e) if e.error_len().is_none() && (end < self.waiting.len() || !ended) => e.valid_up_to(),
+            Err(e) => e.valid_up_to() + e.error_len().unwrap_or(end - e.valid_up_to()),
+        }
+    }
+
+    /// Send what is due, or ask whether to go on when nothing came for a while.
+    /// The outcome when the answer is not wanted any more, or cannot get there.
+    fn send(&mut self, ended: bool) -> Option<Outcome> {
+        loop {
+            let again = !self.part.is_empty();
+            let ready = self.ready(ended);
+            let since = self.tried.elapsed();
+            let due = match ready {
+                _ if again => since >= FLUSH_EVERY,
+                0 => !ended && since >= ASK_WHEN_QUIET,
+                n => ended || self.at == 0 || n >= FLUSH_BYTES || since >= FLUSH_EVERY,
+            };
+            if !due {
+                return None;
+            }
+            if !again {
+                self.part = String::from_utf8_lossy(&self.waiting[..ready]).into_owned();
+                self.waiting.drain(..ready);
+            }
+            self.tried = Instant::now();
+            let mut body = json!({"job_id": self.id, "lines": self.part, "at": self.at});
+            if let Some((code, kind)) = self.head.as_ref().filter(|_| !self.part.is_empty()) {
+                body["code"] = json!(code);
+                body["type"] = json!(kind);
+            }
+            match self.site.action("ai_host_stream", &body) {
+                Ok(v) if v["status"].as_str() == Some("running") => {
+                    self.heard = Instant::now();
+                    if !self.part.is_empty() {
+                        self.at += self.part.chars().count();
+                        self.part.clear();
+                        self.head = None;
+                    }
+                }
+                Ok(_) => return Some(Outcome::Stopped),
+                Err(SiteError::Unpaired(_)) => return Some(Outcome::Unpaired),
+                // 502 and 503 come from the web server while the site itself is
+                // away for a moment, as in an update: no more an answer than none.
+                Err(e @ (SiteError::Network(_) | SiteError::Refused(502 | 503, _))) => {
+                    if self.heard.elapsed() < LOST_AFTER {
+                        return None;
+                    }
+                    return Some(Outcome::Failed(e.to_string()));
+                }
+                Err(SiteError::Refused(_, _)) => return Some(Outcome::Stopped),
+            }
+        }
+    }
+
+    /// Send all there is left.
+    fn send_all(&mut self) -> Option<Outcome> {
+        while !self.all_there() {
+            if let Some(over) = self.send(true) {
+                return Some(over);
+            }
+            if !self.all_there() {
+                std::thread::sleep(FLUSH_EVERY);
+            }
+        }
+        None
+    }
+}
+
+/// A program that asked through a site.
+struct AtSite<'a> {
+    parts: Parts<'a>,
+    outcome: &'a mut Outcome,
+}
+
+impl Asker for AtSite<'_> {
+    fn over(&mut self) -> bool {
+        match self.parts.send(false) {
+            Some(why) => {
+                *self.outcome = why;
+                true
+            }
+            None => false,
+        }
+    }
+
+    fn head(&mut self, code: u16, kind: &str) -> std::io::Result<()> {
+        self.parts.head = Some((code, kind.to_string()));
+        Ok(())
+    }
+
+    fn piece(&mut self, data: &[u8]) -> std::io::Result<()> {
+        self.parts.waiting.extend_from_slice(data);
+        Ok(())
+    }
+
+    fn end(mut self, whole: bool) {
+        *self.outcome = match self.parts.send_all() {
+            Some(over) => over,
+            None => finish(self.parts.site, self.parts.id, whole, "the model's answer broke off"),
+        };
+    }
+
+    fn refuse(self, _code: u16, why: &str) {
+        *self.outcome = finish(self.parts.site, self.parts.id, false, why);
+    }
+}
+
+/// Answer what a program asked through this site. `models` and `window` are
+/// what `others` goes by for one that asks here.
+pub fn run_program_job(site: &Site, runners: &Runners, job: &Value, models: &[String], window: Option<u64>) -> Outcome {
+    let id = job["id"].as_i64().unwrap_or(0);
+    let Some(path) = PATHS.into_iter().find(|p| job["path"].as_str() == Some(*p)) else {
+        return finish(site, id, false, "this computer does not know that way to ask. Install the new Joinery Local AI on it");
+    };
+    let body = job["body"].as_str().unwrap_or_default().to_string();
+    let mut outcome = Outcome::Stopped;
+    match Question::read(path, body, job["model"].as_str(), models, window) {
+        Ok(question) => others::answer_to(runners, question, AtSite { parts: Parts::new(site, id), outcome: &mut outcome }),
+        Err(Refusal(_, why)) => outcome = finish(site, id, false, &why),
+    }
+    outcome
+}
+
 pub fn run_job(site: &Site, runners: &Runners, job: &Value) -> Outcome {
     run_job_within(site, runners, job, FIRST_WORD_LIMIT)
 }
@@ -178,53 +347,34 @@ fn run_job_within(site: &Site, runners: &Runners, job: &Value, first_word_limit:
 
     let started = Instant::now();
     let mut heard = false;
-    let mut pending = String::new();
-    let mut last_send = Instant::now();
-    // Set once the answer ended; what is pending is still sent first.
+    let mut parts = Parts::new(site, id);
+    // Set once the answer ended; what is left is still sent first.
     let mut ended: Option<Result<(), String>> = None;
     let outcome = loop {
-        if ended.is_none() {
-            match rx.recv_timeout(Duration::from_millis(100)) {
-                Ok(Piece::Line(l)) => {
-                    heard = true;
-                    pending.push_str(&l);
-                }
-                Ok(Piece::End) => ended = Some(Ok(())),
-                Ok(Piece::Broke(e)) => ended = Some(Err(e)),
-                Ok(Piece::Refused(e)) => break finish(site, id, false, &e),
-                Err(RecvTimeoutError::Timeout) => {}
-                Err(RecvTimeoutError::Disconnected) => ended = Some(Err("the answer stopped".to_string())),
+        match rx.recv_timeout(Duration::from_millis(100)) {
+            Ok(Piece::Line(l)) => {
+                heard = true;
+                parts.waiting.extend_from_slice(l.as_bytes());
             }
-            if !heard && ended.is_none() && started.elapsed() >= first_word_limit {
-                turn.over.store(true, Ordering::Relaxed);
-                runners.broke(&turn, "no first word");
-                break finish(site, id, false, &format!("the model did not start answering within {} seconds", first_word_limit.as_secs()));
-            }
-        } else {
-            std::thread::sleep(Duration::from_millis(500));
+            Ok(Piece::End) => ended = Some(Ok(())),
+            Ok(Piece::Broke(e)) => ended = Some(Err(e)),
+            Ok(Piece::Refused(e)) => break finish(site, id, false, &e),
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => ended = Some(Err("the answer stopped".to_string())),
         }
-        let due = (!pending.is_empty() && (ended.is_some() || pending.len() >= FLUSH_BYTES || last_send.elapsed() >= FLUSH_EVERY))
-            || (pending.is_empty() && ended.is_none() && last_send.elapsed() >= ASK_WHEN_QUIET);
-        if due {
-            let lines = std::mem::take(&mut pending);
-            last_send = Instant::now();
-            match site.action("ai_host_stream", &json!({"job_id": id, "lines": lines})) {
-                Ok(v) if v["status"].as_str() == Some("running") => {}
-                Ok(_) => break Outcome::Stopped,
-                Err(SiteError::Unpaired(_)) => break Outcome::Unpaired,
-                Err(SiteError::Refused(_, _)) => break Outcome::Stopped,
-                Err(SiteError::Network(_)) => {
-                    // Keep what could not be sent, and send it with the next batch.
-                    pending = lines + &pending;
-                }
-            }
+        if !heard && ended.is_none() && started.elapsed() >= first_word_limit {
+            turn.over.store(true, Ordering::Relaxed);
+            runners.broke(&turn, "no first word");
+            break finish(site, id, false, &format!("the model did not start answering within {} seconds", first_word_limit.as_secs()));
         }
-        if pending.is_empty() {
-            match &ended {
-                Some(Ok(())) => break finish(site, id, true, ""),
-                Some(Err(e)) => break finish(site, id, false, &format!("the model's answer broke off: {e}")),
-                None => {}
-            }
+        let over = if ended.is_some() { parts.send_all() } else { parts.send(false) };
+        if let Some(over) = over {
+            break over;
+        }
+        match &ended {
+            Some(Ok(())) => break finish(site, id, true, ""),
+            Some(Err(e)) => break finish(site, id, false, &format!("the model's answer broke off: {e}")),
+            None => {}
         }
     };
     turn.over.store(true, Ordering::Relaxed);
@@ -349,7 +499,8 @@ mod tests {
         let ollama = ollama_saying(": ping\n\ndata: {\"choices\":[{\"delta\":{\"role\":\"assistant\"}}]}\n\n: ping\n\ndata: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\n: ping\n\ndata: [DONE]\n\n");
         assert_eq!(run_job(&site, &only_ollama(&ollama), &job()), Outcome::Done);
         assert_eq!(*lines.lock().unwrap(), whole);
-        assert_eq!(calls.lock().unwrap().clone(), ["ai_host_stream", "ai_host_finish"]);
+        let calls = calls.lock().unwrap().clone();
+        assert!(calls.len() >= 2 && calls[..calls.len() - 1].iter().all(|c| c == "ai_host_stream") && calls.last().unwrap() == "ai_host_finish", "{calls:?}");
     }
 
     #[test]
@@ -432,6 +583,110 @@ mod tests {
         // The reader saw the connection close too, which is no end of an answer.
         std::thread::sleep(Duration::from_millis(500));
         assert_eq!(rig.splash().failures(), 1);
+    }
+
+    /// Where the parts of the answer began, and what came with them, as one text.
+    type Sent = Arc<Mutex<Vec<Value>>>;
+
+    /// A site that takes each part as the real one does, by where it begins.
+    /// `lose` parts are taken and their reply is lost; after `stop_after`
+    /// calls it wants no more.
+    fn strict_site(lose: usize, stop_after: usize) -> (String, Sent, Arc<Mutex<String>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let (calls, text): (Sent, Arc<Mutex<String>>) = Default::default();
+        let (seen, got) = (calls.clone(), text.clone());
+        std::thread::spawn(move || {
+            let mut lost = 0;
+            for mut stream in listener.incoming().flatten() {
+                let request = read_request(&mut stream);
+                let mut sent: Value = request.split_once("\r\n\r\n").and_then(|(_, b)| serde_json::from_str(b).ok()).unwrap_or(Value::Null);
+                sent["action"] = json!(request.split_whitespace().nth(1).and_then(|p| p.rsplit('/').next()));
+                let lines = sent["lines"].as_str().unwrap_or_default().to_string();
+                let mut whole = got.lock().unwrap();
+                if sent["at"].as_u64() == Some(whole.chars().count() as u64) {
+                    whole.push_str(&lines);
+                }
+                drop(whole);
+                let mut all = seen.lock().unwrap();
+                all.push(sent);
+                if !lines.is_empty() && lost < lose {
+                    lost += 1;
+                    if lost == 2 {
+                        let _ = write!(stream, "HTTP/1.1 503 x\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                    }
+                    continue; // taken, and nobody says so
+                }
+                let status = if all.len() > stop_after { "cancelled" } else { "running" };
+                let body = json!({"data": {"status": status}}).to_string();
+                let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+            }
+        });
+        (base, calls, text)
+    }
+
+    fn asked_there(body: &str) -> Value {
+        json!({"id": 5, "model": "own", "path": "/v1/responses", "body": body})
+    }
+
+    fn ask_there(site: &str, ollama: &str, job: &Value) -> Outcome {
+        run_program_job(&Site::new(site, Some("secret".into())), &only_ollama(ollama), job, &["own".into(), "other".into()], Some(1000))
+    }
+
+    const WHOLE: &str = "event: response.output_text.delta\ndata: {\"delta\":\"h\u{e9}llo \u{1f600}\"}\n\nevent: response.completed\ndata: {\"response\":{\"usage\":{\"input_tokens\":3,\"total_tokens\":4}}}\n\n";
+
+    #[test]
+    fn a_programs_request_through_a_site_gets_the_whole_answer_even_when_a_reply_is_lost() {
+        // The first reply is lost, and in place of the second the web server says 503.
+        for lose in [0, 1, 2] {
+            let (site, calls, text) = strict_site(lose, usize::MAX);
+            let outcome = ask_there(&site, &ollama_saying(WHOLE), &asked_there("{\"model\":\"own\",\"stream\":true}"));
+            assert_eq!(outcome, Outcome::Done);
+            assert_eq!(*text.lock().unwrap(), WHOLE, "{lose} lost");
+            let calls = calls.lock().unwrap();
+            assert_eq!((calls[0]["code"].as_u64(), calls[0]["type"].as_str(), calls[0]["at"].as_u64()), (Some(200), Some("text/event-stream"), Some(0)), "{calls:?}");
+            assert_eq!(calls.last().unwrap()["ok"], true);
+        }
+    }
+
+    #[test]
+    fn the_model_is_the_one_the_site_picked() {
+        let said = |job: Value| {
+            let (site, calls, _) = strict_site(0, usize::MAX);
+            let outcome = ask_there(&site, &ollama_saying(WHOLE), &job);
+            let last = calls.lock().unwrap().last().unwrap().clone();
+            (outcome, last["error"].as_str().unwrap_or_default().to_string())
+        };
+        assert_eq!(said(asked_there("{\"model\":\"gpt-5\",\"stream\":true}")).0, Outcome::Done);
+        let mut gone = asked_there("{}");
+        gone["model"] = json!("removed");
+        assert!(said(gone).1.contains("does not have removed any more"));
+        let mut unknown = asked_there("{}");
+        unknown["path"] = json!("/v1/videos");
+        assert!(said(unknown).1.contains("Install the new"));
+        assert!(said(asked_there("[]")).1.contains("not a JSON object"));
+    }
+
+    #[test]
+    fn a_program_that_left_the_site_frees_the_model() {
+        let (site, calls, _) = strict_site(0, 1);
+        let started = Instant::now();
+        assert_eq!(ask_there(&site, &silent_ollama(), &asked_there("{\"stream\":true}")), Outcome::Stopped);
+        assert!(started.elapsed() < Duration::from_secs(8), "{:?}", started.elapsed());
+        assert!(calls.lock().unwrap().iter().all(|c| c["action"] == "ai_host_stream"), "nothing is said to be finished");
+    }
+
+    #[test]
+    fn a_part_never_ends_inside_a_character() {
+        let site = Site::new("http://127.0.0.1:1", None);
+        let mut parts = Parts::new(&site, 1);
+        parts.waiting = "a\u{1f600}".as_bytes()[..3].to_vec();
+        assert_eq!((parts.ready(false), parts.ready(true)), (1, 3));
+        parts.waiting = "\u{1f600}".repeat(PART_BYTES / 4 + 1).into_bytes();
+        parts.waiting.insert(0, b'a');
+        assert_eq!(parts.ready(true), PART_BYTES - 3);
+        parts.waiting = vec![b'a', 0xff, b'b'];
+        assert_eq!(parts.ready(false), 2, "what is no character at all does not hold it up");
     }
 
     #[test]

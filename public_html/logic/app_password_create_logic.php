@@ -15,6 +15,7 @@
  *
  * specs/mail_apps_plugin.md § Core: app access.
  *
+ * @version 1.2.0 - a purpose may say who can have a password for it (AppAccess::mayHave)
  * @version 1.1.0 - a purpose a program links itself (AppAccess::linkPage) is refused here
  * @version 1.0.0
  */
@@ -36,6 +37,9 @@ function app_password_create_logic(array $input): LogicResult {
 	// page, AppAccess::linkPage) is minted only there, never typed in.
 	if (AppAccess::linkPage($purpose) !== null) {
 		return LogicResult::error(AppAccess::label($purpose) . ' are paired from the program itself, not with a typed password.');
+	}
+	if (!AppAccess::mayHave($purpose, (int)$session->get_permission())) {
+		return LogicResult::error('Your account may not have a password for ' . AppAccess::label($purpose) . ' on this site.');
 	}
 	if ($device_name === '') {
 		return LogicResult::error('Name the device this password is for, such as "Laptop".');

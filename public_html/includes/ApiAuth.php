@@ -62,6 +62,8 @@
  * the purpose and the key's id, never to the kind
  * (specs/mail_apps_plugin.md § Core: app access).
  *
+ * @version 1.16.0 - authenticateProgram(): a page that speaks a program's own protocol signs its app password in; the key
+ *                   checks are one function (checkKey()) for both ways in, and ask AppAccess::mayHave()
  * @version 1.15.3 - a wrong second-factor code counts for the account too (SecondFactorCode); accountRefusal() is asked
  *                   by the website's passkey sign-in as well, and refusalWords() holds what the website says
  * @version 1.15.2 - a password sign-in during a DNS account recovery's waiver is not asked the old factor; both app
@@ -236,77 +238,132 @@ class ApiAuth {
 			return self::authenticateBrowserSession($headers);
 		}
 
+		$found = self::checkKey((string)$public_key, (string)$secret_key, (string)$source_ip, self::$app_access_attempt !== null);
+		if (isset($found['refused'])) {
+			self::auth_failure(...$found['refused']);
+		}
+		return self::accepted($found['api_entry'], $found['api_user'], $source_ip);
+	}
+
+	/**
+	 * Sign in a program that brings its app password itself, in an address or
+	 * a header of its own protocol, to a page that speaks that protocol
+	 * ($purpose is what the page is for). The checks are authenticate()'s, one
+	 * function for both. It answers instead of exiting, since how a refusal is
+	 * written is the protocol's.
+	 *
+	 * A refusal is not held against the caller's address, as a session key's is
+	 * not (isSessionKeyShaped()): the password is 256 random bits, so nobody
+	 * finds one by guessing, and what fails most is a person's own program
+	 * after its password was ended. Counted, it would lock their other devices
+	 * on that network out. Its log rows are limited instead.
+	 *
+	 * @return array{api_entry?:ApiKey,api_user?:User,auth_data?:array,refused?:string} `refused`: what to tell the caller
+	 */
+	public static function authenticateProgram(string $app_password, string $purpose): array {
+		$source_ip = (string)($_SERVER['REMOTE_ADDR'] ?? '');
+		$split = ApiKey::SplitAppPassword($app_password);
+		$found = $split === null
+			? array('refused' => array(401, 'App credential not in a recognised form', 'The password is missing or not whole'))
+			: self::checkKey($split['public_key'], $split['secret_key'], $source_ip, true);
+		if (!isset($found['refused']) && $found['api_entry']->purpose() !== $purpose) {
+			$found = array('refused' => array(401, 'App credential of purpose "' . $found['api_entry']->purpose() . '" presented for "' . $purpose . '"',
+				'This password is for something else'));
+		}
+		if (isset($found['refused'])) {
+			list($status_code, $note, $message) = $found['refused'];
+			if (RequestLogger::rate_limit_state(self::PROGRAM_FEATURE, self::APP_ACCESS_NETWORK_FAILURE_LIMIT, self::APP_ACCESS_FAILURE_WINDOW, false)['allowed']) {
+				RequestLogger::log(self::PROGRAM_FEATURE, 'auth_failure', false, array(
+					'status_code' => $status_code, 'error_type' => 'AuthenticationError', 'note' => $note));
+			}
+			return array('refused' => $message);
+		}
+		return self::accepted($found['api_entry'], $found['api_user'], $source_ip);
+	}
+
+	/** The request-log feature a refused program's password is recorded in. */
+	const PROGRAM_FEATURE = 'app_program_auth';
+
+	/**
+	 * Is this a live key with this secret, of an account that may use it?
+	 * $as_app: it was presented as an app credential, and only one passes;
+	 * otherwise none does. Records nothing.
+	 *
+	 * @return array{api_entry?:ApiKey,api_user?:User,refused?:array{0:int,1:string,2:string}}
+	 *   `refused`: the status, the note for the log, what to tell the caller
+	 */
+	private static function checkKey(string $public_key, string $secret_key, string $source_ip, bool $as_app): array {
 		try {
 			$api_entry = ApiKey::GetByColumn('apk_public_key', $public_key, true);
 		} catch (Exception $e) {
-			self::auth_failure(400, 'Unable to find the api key', 'Unable to find the api key');
+			return array('refused' => array(400, 'Unable to find the api key', 'Unable to find the api key'));
 		}
 
 		// An unknown public key finds no row at all (null), not an empty one.
 		if (!$api_entry || !$api_entry->key) {
-			self::auth_failure(400, 'Unable to find the api key', 'Unable to find the api key');
+			return array('refused' => array(400, 'Unable to find the api key', 'Unable to find the api key'));
 		}
 
 		// Validate API key status
 		if ($api_entry->get('apk_delete_time')) {
-			self::auth_failure(401, 'API key has been revoked', 'API key has been revoked');
+			return array('refused' => array(401, 'API key has been revoked', 'API key has been revoked'));
 		}
 
 		if (!$api_entry->get('apk_is_active')) {
-			self::auth_failure(401, 'API key is not active', 'API key is not active');
+			return array('refused' => array(401, 'API key is not active', 'API key is not active'));
 		}
 
 		if ($api_entry->get('apk_start_time')) {
 			if (gmdate('Y-m-d H:i:s') < $api_entry->get('apk_start_time')) {
-				self::auth_failure(401, 'API key is not yet active', 'API key is not yet active');
+				return array('refused' => array(401, 'API key is not yet active', 'API key is not yet active'));
 			}
 		}
 
 		if ($api_entry->get('apk_expires_time')) {
 			if (gmdate('Y-m-d H:i:s') > $api_entry->get('apk_expires_time')) {
-				self::auth_failure(401, 'API key has expired', 'API key has expired');
+				return array('refused' => array(401, 'API key has expired', 'API key has expired'));
 			}
 		}
 
 		try {
 			$api_user = new User($api_entry->get('apk_usr_user_id'), TRUE);
 		} catch (Exception $e) {
-			self::auth_failure(400, 'Unable to find the api user', 'Unable to find the api user');
+			return array('refused' => array(400, 'Unable to find the api user', 'Unable to find the api user'));
 		}
 
 		if (!$api_user->key) {
-			self::auth_failure(400, 'Unable to find the api user', 'Unable to find the api user');
+			return array('refused' => array(400, 'Unable to find the api user', 'Unable to find the api user'));
 		}
 
 		if ($authorized_ips = $api_entry->get('apk_ip_restriction')) {
 			if (!self::restrictionAllows((string)$authorized_ips, (string)$source_ip)) {
-				self::auth_failure(401, 'Unauthorized IP: ' . $source_ip, 'Unauthorized IP');
+				return array('refused' => array(401, 'Unauthorized IP: ' . $source_ip, 'Unauthorized IP'));
 			}
 		}
 
 		if (!$api_entry->check_secret_key($secret_key)) {
-			self::auth_failure(401, 'Incorrect secret key', 'Incorrect secret key');
+			return array('refused' => array(401, 'Incorrect secret key', 'Incorrect secret key'));
 		}
 
 		// What became of the account is said only to a caller holding the
 		// secret: a public key alone learns nothing about it.
 		if ($api_user->get('usr_delete_time')) {
-			self::auth_failure(400, 'API user has been deleted', 'API user has been deleted');
+			return array('refused' => array(400, 'API user has been deleted', 'API user has been deleted'));
 		}
 
 		// A disabled account signs in nowhere, the website included: every key
 		// it owns is refused while it stays disabled, and works again if it is
 		// re-enabled (disabling is undone, so its keys are not revoked).
 		if (!$api_user->actions_allowed()) {
-			self::auth_failure(401, 'API user is disabled', 'This account is disabled');
+			return array('refused' => array(401, 'API user is disabled', 'This account is disabled'));
 		}
 
 		// A machine account works through the machine keys an admin issued it.
 		// A session key or app password comes from someone signing in, which a
 		// machine account never does; one minted before it was marked is refused.
 		if ($api_user->is_machine_account() && $api_entry->get('apk_type') !== ApiKey::TYPE_MACHINE) {
-			self::auth_failure(401, 'Non-machine key presented for a machine account',
-				'This key type is not accepted for a machine account');
+			return array('refused' => array(401, 'Non-machine key presented for a machine account',
+				'This key type is not accepted for a machine account'));
 		}
 
 		// An app credential is good only while its purpose is declared: the
@@ -314,18 +371,28 @@ class ApiAuth {
 		// And one presented through the ordinary key headers is refused — the
 		// app-access path is the one that counts its failures where they belong.
 		if ($api_entry->is_app_credential()) {
-			if (self::$app_access_attempt === null) {
-				self::auth_failure(401, 'App credential presented as an API key', 'Incorrect secret key');
+			if (!$as_app) {
+				return array('refused' => array(401, 'App credential presented as an API key', 'Incorrect secret key'));
 			}
 			if (!AppAccess::isAvailable($api_entry->purpose())) {
-				self::auth_failure(401, 'App purpose "' . $api_entry->purpose() . '" is not declared by an active plugin, or is switched off',
-					'Access for this kind of app is turned off on this site');
+				return array('refused' => array(401, 'App purpose "' . $api_entry->purpose() . '" is not declared by an active plugin, or is switched off',
+					'Access for this kind of app is turned off on this site'));
 			}
-		} elseif (self::$app_access_attempt !== null) {
-			self::auth_failure(401, 'App-access headers carried a key that is not an app credential',
-				'Incorrect username or app password');
+			// Who may have one is asked at every use: a person who lost the
+			// permission does not keep what it opened.
+			if (!AppAccess::mayHave($api_entry->purpose(), (int)$api_user->get('usr_permission'))) {
+				return array('refused' => array(401, 'The account may no longer have app credentials of purpose "' . $api_entry->purpose() . '"',
+					'This account may no longer use this kind of app'));
+			}
+		} elseif ($as_app) {
+			return array('refused' => array(401, 'App-access headers carried a key that is not an app credential',
+				'Incorrect username or app password'));
 		}
+		return array('api_entry' => $api_entry, 'api_user' => $api_user);
+	}
 
+	/** Record the use of a key that passed checkKey(), and answer its principal. */
+	private static function accepted(ApiKey $api_entry, User $api_user, $source_ip): array {
 		// Authentication passed — stamp the key type onto every subsequent log
 		// row and record key usage (written at most once per hour, or when the
 		// address changes).

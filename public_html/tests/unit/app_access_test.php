@@ -12,7 +12,8 @@
  *
  * Covers:
  *  - AppAccess: purposes come from active plugins' `appAccess`; a bad name,
- *    and a purpose two plugins claim, are refused; borrowsUnlock and labels
+ *    and a purpose two plugins claim, are refused; borrowsUnlock and labels;
+ *    who may have one, by a level or a class and verb
  *  - ApiAuth::authorize(): a purpose credential reaches only an action that
  *    declares its purpose, and such an action admits nothing else (browser,
  *    session key, machine key, a credential of another purpose)
@@ -47,6 +48,8 @@ AppAccess::setDeclarationsForTests(array(
 	'two'       => array('shared' => array()),
 	'switched'  => array('gated' => array('label' => 'Gated apps', 'borrowsUnlock' => true,
 		'requiresSetting' => 'app_access_test_switch')),
+	'levels'    => array('level' => array('permission' => 8), 'verb' => array('permission' => 'config:write')),
+	'misspelt'  => array('nolevel' => array('permission' => 'confg:write'), 'novalue' => array('permission' => array()), 'nothing' => array('permission' => null)),
 ));
 
 function credential($purpose, $type = ApiKey::TYPE_APP_PASSWORD) {
@@ -97,6 +100,15 @@ check(!AppAccess::borrowsUnlock('gated') && !in_array('gated', AppAccess::borrow
 harness_set_setting_mem('app_access_test_switch', '1');
 check(AppAccess::isAvailable('gated') && AppAccess::borrowsUnlock('gated'), 'Switched on, it is available and borrows');
 check(AppAccess::isAvailable('mail'), 'A purpose with no switch is available whenever it is declared');
+
+section('Who may have a purpose');
+check(AppAccess::mayHave('mail', 0), 'A purpose that names nobody is for every member');
+check(!AppAccess::mayHave('level', 7) && AppAccess::mayHave('level', 8), 'A level is asked');
+check(AppAccess::mayHave('verb', 10) && !AppAccess::mayHave('verb', 0)
+	&& AppAccess::mayHave('verb', 8) === Access::allows('config:write', 8), 'A class and verb is asked as the site decides it');
+check(!AppAccess::isDeclared('nolevel') && !AppAccess::isDeclared('novalue') && !AppAccess::isDeclared('nothing') && !AppAccess::mayHave('nolevel', 10),
+	'A misspelt permission leaves no purpose, rather than one for everybody');
+check(!AppAccess::mayHave('nonexistent', 10) && !AppAccess::mayHave(null, 10), 'Nobody may have an undeclared purpose');
 
 section('A purpose credential reaches only its purpose');
 $mail = credential('mail');

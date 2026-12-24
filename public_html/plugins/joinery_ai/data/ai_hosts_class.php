@@ -17,6 +17,7 @@
  * (AiEndpointRegistry, models_source paired_hosts) while it is ready and has
  * asked within joinery_ai_paired_host_stale_minutes.
  *
+ * @version 1.3.0 - an app that answers any program's request says so (aih_answers_programs); forPrograms()
  * @version 1.2.0 - a computer says which model is its own (aih_own_model) and when it is busy (aih_busy_time); other models it serves are offered only when an admin ticks them (aih_offered_models); busyFor()
  * @version 1.1.0 - aih_gpu, aih_gpu_memory_gb (a PC's graphics card); lastPollAge()
  * @version 1.0.0
@@ -76,6 +77,8 @@ class AiHost extends SystemBase {
 		'aih_offered_models'  => array('type' => 'jsonb', 'is_nullable' => true),
 		// When it last said it was working a job (for this site or another); null when it last said it was not.
 		'aih_busy_time'       => array('type' => 'timestamp(6)', 'is_nullable' => true),
+		// Its app takes a request as a program wrote it (AiHostJob, aij_path), which an app before 0.2.10 does not.
+		'aih_answers_programs' => array('type' => 'bool', 'is_nullable' => false, 'default' => false),
 		'aih_on_ac'           => array('type' => 'bool', 'is_nullable' => true),
 		'aih_free_disk_gb'    => array('type' => 'int4', 'is_nullable' => true),
 		'aih_last_poll_time'  => array('type' => 'timestamp(6)', 'is_nullable' => true),
@@ -252,6 +255,32 @@ class AiHost extends SystemBase {
 			}
 		}
 		return $best;
+	}
+
+	/**
+	 * The computers that answer a program's request (AiUse), first-paired
+	 * first, as id => the facts of the models this site offers from each, its
+	 * own model first. Those there now, or with $now false also one that is
+	 * asleep: what it serves is known all the same.
+	 *
+	 * @return array<int,array>
+	 */
+	public static function forPrograms(bool $now = true): array {
+		$out = array();
+		foreach (new MultiAiHost(array('deleted' => false), array('aih_ai_host_id' => 'ASC')) as $host) {
+			$age = $host->secondsSincePoll();
+			if (!$host->get('aih_answers_programs') || $host->get('aih_state') !== self::STATE_READY
+					|| $age === null || ($now && $age > self::REACHABLE_SECONDS) || !$host->credentialLive()) {
+				continue;
+			}
+			$own = $host->ownModel();
+			$facts = $host->offeredFacts();
+			usort($facts, function ($a, $b) use ($own) { return ($b['id'] === $own) <=> ($a['id'] === $own); });
+			if ($facts) {
+				$out[(int)$host->key] = $facts;
+			}
+		}
+		return $out;
 	}
 
 	/**

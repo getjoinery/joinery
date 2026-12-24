@@ -330,7 +330,7 @@ mod menu {
                     let extra = |model: &str| snapshot.extras.iter().find(|e| e.model == model);
                     match act {
                         Act::Pair => {
-                            if let Some(site) = os::ask_site(None) {
+                            if let Some(site) = os::ask_site(&face::site_question(snapshot.sites.is_empty(), os::COMPUTER)) {
                                 let _ = commands.send(Command::Pair(site));
                             }
                         }
@@ -341,7 +341,7 @@ mod menu {
                         }
                         Act::Open(id) => {
                             if let Some(base) = base(&id) {
-                                let _ = jd_platform::browser::open_url(&format!("{base}/admin/joinery_ai/computers"));
+                                let _ = jd_platform::browser::open_url(&format!("{base}/admin/joinery_ai/computers?add"));
                             }
                         }
                         Act::Leave(id) => {
@@ -617,8 +617,8 @@ mod menu {
             }
         }
 
-        pub fn ask_site(current: Option<&str>) -> Option<String> {
-            window::ask_line("The address of your Joinery site:", current.unwrap_or("https://"), "Pair")
+        pub fn ask_site(question: &str) -> Option<String> {
+            window::ask_line(question, "https://", "Connect")
         }
 
         pub fn tell(what: &str, _trouble: bool) {
@@ -832,15 +832,15 @@ mod menu {
         }
 
         /// Windows' own input box, through PowerShell started with no console.
-        /// The current address reaches it through the environment, never
-        /// through the script's text.
-        pub fn ask_site(current: Option<&str>) -> Option<String> {
+        /// The question reaches it through the environment, never through the
+        /// script's text.
+        pub fn ask_site(question: &str) -> Option<String> {
             let script = "Add-Type -AssemblyName Microsoft.VisualBasic; \
                 [Console]::OutputEncoding = [Text.Encoding]::UTF8; \
-                [Microsoft.VisualBasic.Interaction]::InputBox('The address of your Joinery site:', 'Joinery Local AI', $env:JLA_ASK_DEFAULT)";
+                [Microsoft.VisualBasic.Interaction]::InputBox($env:JLA_ASK, 'Joinery Local AI', 'https://')";
             let mut asking = jla::host::command("powershell.exe");
             asking.args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script])
-                .env("JLA_ASK_DEFAULT", current.unwrap_or("https://"))
+                .env("JLA_ASK", question)
                 .stdin(std::process::Stdio::null());
             let out = window::meanwhile(move || asking.output()).ok()?;
             let site = String::from_utf8_lossy(&out.stdout).trim().to_string();

@@ -13,6 +13,7 @@
  * nothing this site can reach. A computer working a job for another site says
  * `busy`, so requests here wait for it instead of calling it unreachable.
  *
+ * @version 1.4.0 - the report's answers_programs: this computer is handed the requests of computers that use this site's AI
  * @version 1.3.0 - answers with the models the computer may have beside its own (optional_models)
  * @version 1.2.0 - the report's own_model (always offered, the default at first ready) and busy; up to 64 models read; a job is handed over only for a model this site offers
  * @version 1.1.0 - reads the graphics card (gpu, gpu_memory_gb); the profile by forComputer(); a computer below every profile is told what it lacks (shortfall)
@@ -91,6 +92,7 @@ function ai_host_poll_logic(array $input): LogicResult {
 	$host->set('aih_models', $models);
 	$own = trim((string)(is_scalar($report['own_model'] ?? null) ? $report['own_model'] : ''));
 	$host->set('aih_own_model', $own !== '' && in_array($own, array_column($models, 'id'), true) ? $own : null);
+	$host->set('aih_answers_programs', !empty($report['answers_programs']));
 	$host->set('aih_busy_time', !empty($report['busy']) ? gmdate('Y-m-d H:i:s') : null);
 	$host->set('aih_state', $state);
 	$host->set('aih_last_poll_time', gmdate('Y-m-d H:i:s'));
@@ -108,7 +110,8 @@ function ai_host_poll_logic(array $input): LogicResult {
 
 	$job = null;
 	if ($state === AiHost::STATE_READY && !empty($input['want_job'])) {
-		$job = AiHostJob::claimFor((int)$host->key, array_column($host->offeredFacts(), 'id'));
+		$job = AiHostJob::claimFor((int)$host->key, array_column($host->offeredFacts(), 'id'),
+			(bool)$host->get('aih_answers_programs'));
 	}
 
 	return LogicResult::render(array(

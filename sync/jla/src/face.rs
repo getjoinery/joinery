@@ -10,7 +10,7 @@ use crate::others::Address;
 pub enum Act {
     Pair,
     Approve,
-    /// Open this site's page of computers.
+    /// Open this site's page of computers, where one is added that uses this AI.
     Open(String),
     Leave(String),
     InstallExtra(String),
@@ -60,6 +60,9 @@ impl Item {
         self
     }
 }
+
+/// Under the first site that is all right: it is the same for each.
+const FROM_ANYWHERE: &str = "Another computer you add to the site can use this AI on any network.";
 
 /// One line saying what the app is doing.
 pub fn describe(s: &Status) -> String {
@@ -134,6 +137,15 @@ fn address_item(s: &Status, address: Option<&Result<Address, String>>, computer:
     })
 }
 
+/// What is asked for a site to pair with. Whoever has none learns here what it is for.
+pub fn site_question(first: bool, computer: &str) -> String {
+    let what = format!(
+        "Your own Joinery site makes this AI reachable from anywhere: your programs ask the site, and the site asks this {computer}. The site can use the AI too.\n\n\
+         A Joinery site is your own website, mail and files on a server of yours. No site yet? getjoinery.com shows how to get one.\n\n"
+    );
+    format!("{}The address of your Joinery site:", if first { &what } else { "" })
+}
+
 /// Everything under the line that says what the app is doing. `address` is
 /// what `Others::address` says; `computer` is Mac or PC.
 pub fn items(s: &Status, address: Option<&Result<Address, String>>, computer: &str) -> Vec<Item> {
@@ -142,18 +154,19 @@ pub fn items(s: &Status, address: Option<&Result<Address, String>>, computer: &s
         out.push(Item::default().button("Open the approval page", Act::Approve));
     }
     out.extend(address_item(s, address, computer));
-    for site in &s.sites {
+    let good = s.sites.iter().position(|site| site.trouble.is_empty() && !s.models.is_empty());
+    for (i, site) in s.sites.iter().enumerate() {
         out.push(
             Item::new(true, &site.base)
-                .note(&site.trouble)
-                .button("Open Your Computers", Act::Open(site.id.clone()))
+                .note(if good == Some(i) { FROM_ANYWHERE } else { &site.trouble })
+                .button("Use it from anywhere…", Act::Open(site.id.clone()))
                 .button("Leave", Act::Leave(site.id.clone())),
         );
     }
     match (s.sites.is_empty(), &s.state) {
         // Nothing to offer a site.
         (true, State::TooSmall(_)) => {}
-        (true, _) => out.push(Item::new(true, "Have a Joinery site? It can use this AI too.").button("Pair with your site…", Act::Pair)),
+        (true, _) => out.push(Item::new(true, "To use this AI away from home too, connect your own Joinery site.").button("Use it from anywhere…", Act::Pair)),
         _ => out.push(Item::new(true, "").button("Add a site…", Act::Pair)),
     }
     for (i, e) in s.extras.iter().enumerate() {
@@ -217,6 +230,15 @@ mod tests {
             ]
         );
         assert_eq!((on[1].text.as_str(), on[1].note.as_str()), ("https://a.example", "cannot be reached"));
+        s.sites[0].trouble.clear();
+        assert_eq!(items(&s, None, "Mac")[1].note, FROM_ANYWHERE, "and what it is good for once nothing is wrong");
+        s.sites.push(s.sites[0].clone());
+        let notes: Vec<String> = items(&s, None, "Mac")[1..3].iter().map(|i| i.note.clone()).collect();
+        assert_eq!(notes, [FROM_ANYWHERE, ""], "said once");
+        s.sites.pop();
+        s.models.clear();
+        assert_eq!(items(&s, None, "Mac")[0].note, "", "not before the AI can answer");
+        assert!(site_question(true, "PC").contains("this PC") && !site_question(false, "PC").contains("getjoinery"));
     }
 
     #[test]

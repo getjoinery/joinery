@@ -957,8 +957,9 @@ and answers the site's requests. The site cannot reach the computer, so
 the computer asks for work.
 
 The app also works without any site. It then chooses the model itself and gives its
-owner one address for the programs they use (*The address* below). A site is one more
-user of it.
+owner one address for the programs they use at home (*The address* below). With a site,
+the owner's other computers use the same AI through the site, from any network
+(*Computers that use AI* below).
 
 **What a person sees of it.** The app has a window: what it is doing, the address to copy,
 its sites, and a button for everything it can do. The window opens on the first start and
@@ -1168,6 +1169,11 @@ fewest of them print with it. Ollama's own cloud is switched off (`OLLAMA_NO_CLO
 no request leaves the computer for ollama.com, a site's neither. `--others on` and
 `--others off` do the same from a terminal while the app is not running.
 
+*Tools that nobody here can run.* A program may offer the model tools that its maker runs
+on its own servers, such as a web search. Splash refuses a request with one, and no model
+here could use it, so they are left out of the request (`without_hosted_tools`); the tools
+the program runs itself stay as they are.
+
 *Long chats.* A program that shortens a chat when it nears its model's window does not
 know this computer's window, since it named another model. Once three quarters of the
 real one are used, a streamed `/v1/responses` answer reports 2,000,000 tokens used
@@ -1273,6 +1279,62 @@ job (`aij_claim_time`; `api_no_response`). Once words flow, a gap longer than
 Every call counts against the admin's app-credential request limit
 (`ApiAuth::APP_REQUEST_LIMIT`); a computer polling every two seconds uses under a tenth
 of it.
+
+**A site that sends the app elsewhere.** The app follows no redirect: its credential
+would go to the other address with the request. It says where the site sent it.
+
+### Computers that use AI (`/joinery_ai/use/`)
+
+An admin's other computers use the AI of their paired computers through the site, from any
+network and over https, with no program of ours on them. *Your Computers* has two lists:
+**Computers that run AI**, and **Computers that use AI** (name, last used, Remove). *Add a
+computer* asks for a name and, after a step-up, shows one address once, with Copy:
+
+```
+https://SITE/joinery_ai/use/PASSWORD/v1
+```
+
+That address is all there is to set up. It goes into any program that lets its user add an
+AI of their own, as the provider's address (base URL); whatever such a program also wants
+as a key may be anything, and a model it names that no computer has is answered with the
+site's own default model, or else the first computer's. A program that asks for address and
+key apart takes `https://SITE/joinery_ai/use/v1` and the password as `Authorization: Bearer`
+or `x-api-key`. The app's window opens the page with *Use it from anywhere…*.
+
+- *The credential* is an app password for the purpose `ai_use` (`appAccess` in
+  `plugin.json`, `permission` `config:write`, switched by `joinery_ai_paired_hosts_enabled`),
+  made by core's `app_password_create` and removed by `ai_use_remove`. It reaches this page
+  and nothing else on the site. One per computer, so one can be removed alone.
+- *What it answers* (`includes/AiUse.php`, `includes/AiUseAnswer.php`, route in `serve.php`):
+  `GET models` and POST to `chat/completions`, `responses` and `messages`, with or without
+  `/v1`. Models are those of the running computers whose app answers programs
+  (`AiHost::forPrograms()`; the app says `answers_programs` in its report, from 0.2.10). A
+  program that sends `client_version` gets the list in the form Codex reads, so it shows the
+  model's real name.
+- *The way through.* The request is queued as an `AiHostJob` with the path it came for
+  (`aij_path`) and its body untouched, and the first computer free that has the model takes
+  it. The computer answers it like a request at its own address and sends the answer back
+  as it is, with its status and type; the site passes each piece on. Request and answer
+  are deleted when the program has them.
+- *Waiting.* A computer checks in every two seconds. After a program's request it does so
+  four times a second for 12 seconds, then once a second up to a minute (`POLL_SOON`,
+  `POLL_LATER` in `sync/jla/src/agent.rs`), so only the first request of a chat waits for a
+  check-in. After ten seconds with nothing to pass on, a
+  streamed answer begins without words, and a comment line every two seconds keeps the
+  connection open; an answer in one piece begins after sixty. A computer not heard from
+  for a minute has failed. A program that hangs up frees the computer within seconds.
+- *Pieces.* Apache holds back an answer from PHP until about 8 KB are there. So each piece
+  of a stream is followed by a comment line of that length, which programs skip.
+- *How many at once.* `joinery_ai_use_at_once` (10) requests may be open, since each keeps
+  a web worker of the site; one more is refused with *try again*. What the paired computer
+  itself sends for it, up to four requests a second, counts against its admin's
+  app-credential request limit like the rest of its work.
+- *Refusals* are sentences a person can act on: which computer is off, or needs a newer
+  app. Over an address with the password in it every refusal is a 400, which the fewest
+  programs print with the address.
+- *In the wrong hands.* Whoever has the address can use the AI, and nothing else. Remove
+  ends it at once. The password is in the address, so it is in the web server's own access
+  log, which only the server's administrators read; the site's logs do not hold it.
 
 ### What a recipe states
 

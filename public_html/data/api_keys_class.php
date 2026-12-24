@@ -160,6 +160,10 @@ public static function GenerateKey($key) {
 		if (!AppAccess::isAvailable($purpose)) {
 			throw new ApiKeyException(AppAccess::label($purpose) . ' are turned off on this site.');
 		}
+		$owner = new User($user_id, TRUE);
+		if (!$owner->key || !AppAccess::mayHave($purpose, (int)$owner->get('usr_permission'))) {
+			throw new ApiKeyException('This account may not have a password for ' . AppAccess::label($purpose) . '.');
+		}
 		$device_name = trim(preg_replace('/\s+/', ' ', $device_name));
 		if ($device_name === '') {
 			throw new ApiKeyException('Name the device this password is for.');

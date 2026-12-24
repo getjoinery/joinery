@@ -19,6 +19,8 @@
  *    answers, and the answer comes back streamed and assembled
  *  - a failure in Ollama reaches the caller with Ollama's reason
  *  - a stop reaches the app, which drops its request to Ollama
+ *  - a program that asks through the site gets the stand-in's stream as it is,
+ *    its next request waits for no ordinary check-in, and a failure is told
  *  - removing the computer on the site stops the app, which says so
  *
  * The app says it has 16 GB, so it runs the small profile's model: a computer
@@ -182,6 +184,23 @@ $deadline = microtime(true) + 15;
 while (microtime(true) < $deadline && strpos((string)@file_get_contents($ollama_log), 'ABORTED') === false) usleep(300000);
 check(strpos((string)@file_get_contents($ollama_log), 'ABORTED') !== false, 'and the app drops its request to Ollama', (string)@file_get_contents($ollama_log));
 check($wait_for('/Ready, running/', 10) !== null, 'the app is ready again');
+
+section('A program on another computer asks through the site');
+$pc = ApiKey::CreateAppPassword((int)$admin->key, AiUse::PURPOSE, 'Stand-in PC');
+harness_register_model('ApiKey', (int)$pc['api_key']->key);
+$ask = function (string $prompt, bool $streamed = true) use ($pc, $model) {
+	return api_request('POST', '/joinery_ai/use/' . $pc['password'] . '/v1/chat/completions', array(),
+		array('model' => $model, 'stream' => $streamed, 'messages' => array(array('role' => 'user', 'content' => $prompt))));
+};
+check(array_column(AiHost::forPrograms()[$host_id] ?? array(), 'id') === array($model), 'the app says it answers programs');
+$r = $ask('Say hi to the program');
+check($r['status'] === 200 && strpos($r['raw'], 'data: [DONE]') !== false && strpos($r['raw'], 'stand-in') !== false,
+	'the program gets the stand-in\'s own stream', $r['status'] . ' ' . substr(preg_replace('/^: *$/m', '', $r['raw']), 0, 400));
+$t = microtime(true);
+$again = $ask('Say hi again');
+check($again['status'] === 200 && microtime(true) - $t < 1.8, 'the next request does not wait for the app\'s ordinary check-in', round(microtime(true) - $t, 2) . ' s');
+$r = $ask('FAIL please');
+check($r['status'] === 400 && strpos($r['raw'], 'stand-in failure') !== false, 'a failure in Ollama reaches the program with its reason', $r['status'] . ' ' . substr($r['raw'], 0, 300));
 
 section('Removing the computer');
 SessionControl::get_instance()->set_api_user((int)$admin->key);

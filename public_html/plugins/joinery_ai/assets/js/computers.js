@@ -1,6 +1,6 @@
 /**
  * Your Computers (plugins/joinery_ai/views/admin/computers.php): approving a
- * computer that asked to pair.
+ * computer that asked to pair, and adding one that uses the AI.
  *
  * The pairing form is a popup: Pair a computer opens it, and so does arriving
  * with a code.
@@ -14,6 +14,12 @@
  * this tab's sessionStorage, never the address: a link cannot ask this page to
  * approve a code.
  *
+ * Add a computer makes the address a program on that computer is given: an app
+ * password (app_password_create) in the site's address for it. It is shown in
+ * the popup once and kept nowhere. The confirmation goes as above, the name
+ * kept in the note.
+ *
+ * @version 1.1.0 - Add a computer
  * @version 1.0.3 - the form is a popup (JoineryModal) behind Pair a computer; arriving with a code opens it
  * @version 1.0.2 - coming back from the confirmation finishes the pairing without a second press; a pairing ends on the list, with the computer in it
  * @version 1.0.1 - the name typed so far survives the confirmation step
@@ -27,9 +33,16 @@
 	var $ = function (id) { return document.getElementById(id); };
 	/** sessionStorage: the code whose pairing waits on the confirmation step. */
 	var PENDING = 'aih-pairing-after-confirm';
+	/** sessionStorage: the name of the computer whose adding waits on it. */
+	var ADDING = 'aih-adding-after-confirm';
 
-	function alertBox(message, kind) {
-		var box = $('aihAlert');
+	function note(key, value) { try { sessionStorage.setItem(key, value); } catch (ignore) {} }
+	function takeNote(key) {
+		try { var v = sessionStorage.getItem(key); sessionStorage.removeItem(key); return v; } catch (ignore) { return null; }
+	}
+
+	function alertBox(message, kind, id) {
+		var box = $(id || 'aihAlert');
 		if (!box) { return; }
 		box.className = 'jy-alert jy-alert-' + (kind || 'info');
 		box.textContent = message;
@@ -40,7 +53,7 @@
 	function code() { var f = field('code'); return f ? (f.value || '').trim() : ''; }
 
 	function lockForm() {
-		document.querySelectorAll('form [name="code"], form [name="name"], form button').forEach(function (el) {
+		$('aihPairBox').querySelectorAll('input, button').forEach(function (el) {
 			el.disabled = true;
 		});
 		if ($('aihDeny')) { $('aihDeny').disabled = true; }
@@ -77,7 +90,7 @@
 			if (e && e.data && e.data.requires_stepup) {
 				// The name typed so far comes back with the code, and the
 				// pairing goes ahead on return.
-				try { sessionStorage.setItem(PENDING, code()); } catch (ignore) {}
+				note(PENDING, code());
 				var back = '/admin/joinery_ai/computers?code=' + encodeURIComponent(code())
 					+ (name && name.value ? '&name=' + encodeURIComponent(name.value.trim()) : '');
 				window.location = '/profile/verify-stepup?return=' + encodeURIComponent(back);
@@ -138,7 +151,89 @@
 		if (f) { f.focus(); }
 	}
 
+	// ---- adding a computer that uses the AI ----------------------------------
+
+	function openAdd() {
+		var box = $('aihAddBox');
+		if (!box || !window.JoineryModal) { return; }
+		box.hidden = false;
+		alertBox('', 'info', 'aihAddAlert');
+		var form = box.querySelector('form');
+		box.querySelectorAll('form button').forEach(function (b) { b.hidden = true; });
+		JoineryModal.open(box, { buttons: [
+			{ label: 'Close', style: 'secondary' },
+			{ label: 'Add this computer', style: 'primary', close: false, onClick: function () {
+				if (form && form.requestSubmit) { form.requestSubmit(); } else { add(); }
+			} }
+		] });
+		field('user_name').focus();
+	}
+
+	/** The address, in place of the form. The list has the computer in it once the popup is closed. */
+	function showAddress(name, password) {
+		var box = $('aihAddBox');
+		$('aihAddForm').hidden = true;
+		$('aihAddress').hidden = false;
+		$('aihAddedName').textContent = name;
+		var text = $('aihAddressText');
+		text.value = CFG.address.replace('PASSWORD', password);
+		text.onfocus = function () { text.select(); };
+		// Closing is told a moment later, so what follows waits for it.
+		var dialog = box.closest('dialog');
+		dialog.addEventListener('close', function () { openAddress(box, text); }, { once: true });
+		dialog.close();
+	}
+
+	function openAddress(box, text) {
+		var popup = JoineryModal.open(box, { buttons: [
+			{ label: 'Done', style: 'secondary' },
+			{ label: 'Copy the address', style: 'primary', close: false, onClick: async function () {
+				try {
+					await navigator.clipboard.writeText(text.value);
+				} catch (e) {
+					text.select();
+					alertBox('Press Ctrl+C (on a Mac: Command+C) to copy the address.', 'info', 'aihAddAlert');
+					return;
+				}
+				alertBox('Copied.', 'success', 'aihAddAlert');
+			} }
+		] });
+		popup.dialog.addEventListener('close', function () { window.location = '/admin/joinery_ai/computers'; }, { once: true });
+	}
+
+	var addingNow = false;
+	async function add() {
+		var name = (field('user_name').value || '').trim();
+		if (!name) { alertBox('Give the computer a name.', 'danger', 'aihAddAlert'); return; }
+		if (addingNow) { return; }
+		addingNow = true;
+		var call = function () { return api.post('app_password_create', { purpose: CFG.purpose, device_name: name }); };
+		note(ADDING, name);
+		try {
+			var made = window.JoineryPasskeys
+				? await window.JoineryPasskeys.withStepUp(call, '/admin/joinery_ai/computers?add=' + encodeURIComponent(name))
+				: await call();
+			showAddress(made.device_name, made.password);
+		} catch (e) {
+			alertBox((e && e.message) || 'The computer could not be added.', 'danger', 'aihAddAlert');
+		} finally {
+			addingNow = false;
+			takeNote(ADDING);
+		}
+	}
+
+	function initAdd() {
+		var f = field('user_name');
+		if (!f) { return; }
+		$('aihAddOpen').onclick = openAdd;
+		interceptSubmit(f.closest('form'), add);
+		var pending = takeNote(ADDING);
+		if (CFG.add) { openAdd(); }
+		if (CFG.add && pending && pending === f.value.trim()) { add(); }
+	}
+
 	function init() {
+		initAdd();
 		var f = field('code');
 		if (!f) { return; }
 		if ($('aihPairOpen')) { $('aihPairOpen').onclick = openForm; }
@@ -148,8 +243,7 @@
 		if ($('aihDeny')) { $('aihDeny').onclick = deny; }
 		// Back from confirming a pairing this tab asked for: finish it. The
 		// code is used up by that, so it is not also looked up.
-		var pending = null;
-		try { pending = sessionStorage.getItem(PENDING); sessionStorage.removeItem(PENDING); } catch (ignore) {}
+		var pending = takeNote(PENDING);
 		if (pending && pending === code()) { approve(); }
 		else if (CFG.code) { resolve(); }
 	}

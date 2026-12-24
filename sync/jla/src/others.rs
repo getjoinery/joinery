@@ -18,7 +18,8 @@
 //! **What they can ask.** The list of models and the three common ways to ask
 //! one (`PATHS`), which Ollama and Splash both speak. The request goes to them
 //! as it was written, with none of its headers, and the answer comes back
-//! piece by piece. Nothing of either is written to disk or to a log. Ollama
+//! piece by piece. Only tools that the maker of a program runs on its own
+//! servers are left out (`without_hosted_tools`): nobody here can. Nothing of either is written to disk or to a log. Ollama
 //! and Splash themselves stay on the loopback address.
 //!
 //! **One address for any program.** Some have no box for a key, some want one
@@ -35,6 +36,10 @@
 //! **The number in it.** It is this computer's number on the network, not its name:
 //! Windows does not find a Mac by name every time. A router may hand out another
 //! one, so the number last copied is kept and compared (`Address::changed`).
+//!
+//! **Through a site.** What a program asks a paired site from anywhere comes as
+//! that site's job (`relay::run_program_job`). It is a `Question` like one asked
+//! here, and answered by the same code; only the way back differs (`Asker`).
 //!
 //! **Taking turns.** A request is a `Command` to the agent, which does it on
 //! its own thread like a site's job: the sites hear that this computer is busy
@@ -172,9 +177,8 @@ enum Stands {
     Inside { _place: Place },
 }
 
-/// A request that was let in, for the agent to answer.
-pub struct Asked {
-    stream: TcpStream,
+/// What a program asked, as it wrote it.
+pub(crate) struct Question {
     path: &'static str,
     model: String,
     body: String,
@@ -182,6 +186,26 @@ pub struct Asked {
     streamed: bool,
     /// The model's window, when the program that asks does not know it.
     untold: Option<u64>,
+}
+
+/// Who waits for the answer to a `Question`.
+pub(crate) trait Asker {
+    /// Nobody waits any more. Asked every `LOOK_EVERY`.
+    fn over(&mut self) -> bool;
+    /// The answer begins, with this status and content type.
+    fn head(&mut self, code: u16, kind: &str) -> std::io::Result<()>;
+    /// Some of it; never empty.
+    fn piece(&mut self, data: &[u8]) -> std::io::Result<()>;
+    /// It came to its end; not `whole` when it broke off.
+    fn end(self, whole: bool);
+    /// Said in place of an answer.
+    fn refuse(self, code: u16, why: &str);
+}
+
+/// A request that was let in, for the agent to answer.
+pub struct Asked {
+    stream: TcpStream,
+    question: Question,
     /// The key came in the address.
     in_address: bool,
     closed: Arc<AtomicBool>,
@@ -578,7 +602,8 @@ pub fn hand_to(program: &mut std::process::Command, text: &str) {
 }
 
 /// A refusal, as OpenAI's API writes one.
-struct Refusal(u16, String);
+#[derive(Debug)]
+pub(crate) struct Refusal(pub u16, pub String);
 
 struct Head {
     method: String,
@@ -603,8 +628,8 @@ impl Door {
                 let list: Vec<Value> = names.iter().map(|n| json!({"id": n, "object": "model", "created": 0, "owned_by": "joinery-local-ai"})).collect();
                 say(&mut stream, 200, in_address, &json!({"object": "list", "data": list}));
             }
-            Ok(Wanted::Answer { path, model, body, streamed, untold }) => {
-                let asked = Asked { stream, path, model, body, streamed, untold, in_address, closed: self.closed, _stands: stands };
+            Ok(Wanted::Answer(question)) => {
+                let asked = Asked { stream, question, in_address, closed: self.closed, _stands: stands };
                 // Only an app that is closing does not take it.
                 let _ = self.commands.send(Command::Answer(asked));
             }
@@ -660,7 +685,16 @@ impl Door {
         if read.is_err() || body.len() < length {
             return Err(Refusal(400, "The request broke off.".into()));
         }
-        let mut body = String::from_utf8(body).map_err(|_| Refusal(400, "The request is not text.".into()))?;
+        let body = String::from_utf8(body).map_err(|_| Refusal(400, "The request is not text.".into()))?;
+        Question::read(path, body, None, &models, window).map(Wanted::Answer)
+    }
+}
+
+impl Question {
+    /// `models` are those of this computer, its own first, and `window` what
+    /// one takes in. `chosen` is the one a site picked; without it the request
+    /// is for the model it names, or for this computer's own.
+    pub(crate) fn read(path: &'static str, mut body: String, chosen: Option<&str>, models: &[String], window: Option<u64>) -> Result<Question, Refusal> {
         let Ok(Value::Object(asked)) = serde_json::from_str::<Value>(&body) else {
             return Err(Refusal(400, "The request is not a JSON object.".into()));
         };
@@ -669,20 +703,28 @@ impl Door {
         if asked.keys().any(|k| k != "model" && k.eq_ignore_ascii_case("model")) {
             return Err(Refusal(400, "The request names its model twice, or not as \"model\".".into()));
         }
-        let mut model = asked.get("model").and_then(Value::as_str).unwrap_or_default().to_string();
+        let named = asked.get("model").and_then(Value::as_str).unwrap_or_default().to_string();
         let streamed = asked.get("stream") == Some(&Value::Bool(true));
         if models.is_empty() {
             return Err(Refusal(503, "The AI on this computer is not ready. Joinery Local AI says why.".into()));
         }
-        let mut untold = None;
         // By the exact name: Splash is started for one, and Ollama would take
         // a name it does not have for a model to be found elsewhere.
-        if !models.contains(&model) {
-            model = models[0].clone();
+        let model = match chosen {
+            Some(site) if models.iter().any(|m| m == site) => site.to_string(),
+            Some(site) => return Err(Refusal(503, format!("This computer does not have {site} any more."))),
+            None if models.contains(&named) => named.clone(),
+            None => models[0].clone(),
+        };
+        let mut untold = None;
+        if model != named {
             body = with_model(&body, &model);
             untold = window;
         }
-        Ok(Wanted::Answer { path, model, body, streamed, untold })
+        if let Some(rest) = without_hosted_tools(&body) {
+            body = rest;
+        }
+        Ok(Question { path, model, body, streamed, untold })
     }
 }
 
@@ -703,7 +745,7 @@ enum Wanted {
     /// A page's engine asks whether the page may.
     MayI,
     Models(Vec<String>),
-    Answer { path: &'static str, model: String, body: String, streamed: bool, untold: Option<u64> },
+    Answer(Question),
 }
 
 /// The request line and the headers, read within `HEAD_LIMIT` as a whole: a
@@ -808,9 +850,8 @@ fn refuse(stream: &mut TcpStream, code: u16, in_address: bool, why: &str) {
 }
 
 impl Asked {
-    /// Nobody waits for the answer any more: the other side hung up, or other
-    /// computers are no longer let in.
-    pub(crate) fn over(&self) -> bool {
+    /// The other side hung up, or other computers are no longer let in.
+    pub(crate) fn gone(&self) -> bool {
         if self.closed.load(Ordering::SeqCst) || self.stream.set_nonblocking(true).is_err() {
             return true;
         }
@@ -821,19 +862,50 @@ impl Asked {
         self.stream.set_nonblocking(false).is_err() || gone
     }
 
+    /// The question, to be answered to `self`.
+    fn take(&mut self) -> Question {
+        let q = &mut self.question;
+        Question { path: q.path, model: std::mem::take(&mut q.model), body: std::mem::take(&mut q.body), streamed: q.streamed, untold: q.untold }
+    }
+
     /// On a thread of its own, because `refuse` lingers and the agent has work.
     pub fn refuse(mut self, code: u16, why: &str) {
         let why = why.to_string();
         std::thread::spawn(move || refuse(&mut self.stream, code, self.in_address, &why));
     }
 
-    /// Send a piece of the answer. The end is a piece of its own, so an answer
-    /// that broke off is told from a whole one.
-    fn piece(&mut self, data: &[u8]) -> std::io::Result<()> {
+    fn chunk(&mut self, data: &[u8]) -> std::io::Result<()> {
         let mut out = format!("{:x}\r\n", data.len()).into_bytes();
         out.extend_from_slice(data);
         out.extend_from_slice(b"\r\n");
         self.stream.write_all(&out)
+    }
+}
+
+impl Asker for Asked {
+    fn over(&mut self) -> bool {
+        self.gone()
+    }
+
+    fn head(&mut self, code: u16, kind: &str) -> std::io::Result<()> {
+        let head = format!("{}Cache-Control: no-store\r\nTransfer-Encoding: chunked\r\n\r\n", opening(code, kind, self.in_address));
+        self.stream.write_all(head.as_bytes())
+    }
+
+    fn piece(&mut self, data: &[u8]) -> std::io::Result<()> {
+        self.chunk(data)
+    }
+
+    /// The end is a piece of nothing, so an answer that broke off is told from
+    /// a whole one.
+    fn end(mut self, whole: bool) {
+        if whole {
+            let _ = self.chunk(b"");
+        }
+    }
+
+    fn refuse(self, code: u16, why: &str) {
+        Asked::refuse(self, code, why);
     }
 }
 
@@ -847,22 +919,27 @@ enum Piece {
 }
 
 /// Have the model answer one request, and pass the answer on as it comes.
-pub fn answer(runners: &Runners, asked: Asked) {
-    answer_within(runners, asked, SILENT_LIMIT, WHOLE_LIMIT)
+pub fn answer(runners: &Runners, mut asked: Asked) {
+    let question = asked.take();
+    answer_to(runners, question, asked)
 }
 
-fn answer_within(runners: &Runners, mut asked: Asked, silent_limit: Duration, whole_limit: Duration) {
-    if asked.over() {
+pub(crate) fn answer_to(runners: &Runners, question: Question, asker: impl Asker) {
+    answer_within(runners, question, asker, SILENT_LIMIT, WHOLE_LIMIT)
+}
+
+fn answer_within(runners: &Runners, question: Question, mut asker: impl Asker, silent_limit: Duration, whole_limit: Duration) {
+    if asker.over() {
         return;
     }
+    let Question { path, model, body, streamed, untold } = question;
     let turn = Arc::new(Turn::default());
     let (tx, rx) = mpsc::channel();
     {
         // On a thread of its own, as in `relay`: Splash may have to start, and
         // a long prompt may be read, while the other side hangs up.
-        let (runners, turn, path) = (runners.clone(), turn.clone(), asked.path);
-        let (model, body) = (std::mem::take(&mut asked.model), std::mem::take(&mut asked.body));
-        let filling = asked.untold.map(Filling::new);
+        let (runners, turn) = (runners.clone(), turn.clone());
+        let filling = untold.map(Filling::new);
         std::thread::spawn(move || {
             let mut events = Events::default();
             let last = match runners.pass(path, &model, &body, &turn) {
@@ -891,25 +968,27 @@ fn answer_within(runners: &Runners, mut asked: Asked, silent_limit: Duration, wh
         let sent = match rx.recv_timeout(LOOK_EVERY) {
             Ok(Piece::Head(code, kind)) => {
                 begun = true;
-                let head = format!("{}Cache-Control: no-store\r\nTransfer-Encoding: chunked\r\n\r\n", opening(code, &kind, asked.in_address));
-                asked.stream.write_all(head.as_bytes())
+                asker.head(code, &kind)
             }
             Ok(Piece::Some(data, spoke)) => {
                 if spoke {
                     heard = Instant::now();
                 }
                 // A piece of nothing would be the end: a long line is held back until it is whole.
-                if data.is_empty() { Ok(()) } else { asked.piece(&data) }
+                if data.is_empty() { Ok(()) } else { asker.piece(&data) }
             }
             Ok(Piece::End) => {
-                let _ = asked.piece(b"");
+                asker.end(true);
                 break;
             }
             Ok(Piece::Refused(why)) => {
-                asked.refuse(502, &why);
+                asker.refuse(502, &why);
                 break;
             }
-            Ok(Piece::Broke) | Err(RecvTimeoutError::Disconnected) => break,
+            Ok(Piece::Broke) | Err(RecvTimeoutError::Disconnected) => {
+                asker.end(false);
+                break;
+            }
             Err(RecvTimeoutError::Timeout) => Ok(()),
         };
         if sent.is_err() {
@@ -917,7 +996,7 @@ fn answer_within(runners: &Runners, mut asked: Asked, silent_limit: Duration, wh
         }
         if looked.elapsed() >= LOOK_EVERY {
             looked = Instant::now();
-            if asked.over() {
+            if asker.over() {
                 break;
             }
         }
@@ -925,14 +1004,16 @@ fn answer_within(runners: &Runners, mut asked: Asked, silent_limit: Duration, wh
         if silent || started.elapsed() >= whole_limit {
             turn.over.store(true, Ordering::Relaxed);
             // An answer in one piece is silent until it is there: no fault of the program's.
-            if silent && asked.streamed {
+            if silent && streamed {
                 runners.broke(&turn, "it said nothing for too long");
             }
-            if !begun {
+            if begun {
+                asker.end(false);
+            } else {
                 let minutes = if silent { silent_limit } else { whole_limit }.as_secs() / 60;
-                let why = if asked.streamed { "The model said nothing" } else { "The answer was not there" };
-                let hint = if asked.streamed { "" } else { " Ask for it as a stream (\"stream\": true), which may take longer." };
-                asked.refuse(504, &format!("{why} after {minutes} minutes.{hint}"));
+                let why = if streamed { "The model said nothing" } else { "The answer was not there" };
+                let hint = if streamed { "" } else { " Ask for it as a stream (\"stream\": true), which may take longer." };
+                asker.refuse(504, &format!("{why} after {minutes} minutes.{hint}"));
             }
             break;
         }
@@ -1110,6 +1191,30 @@ fn with_model(body: &str, model: &str) -> String {
     format!("{{\"model\":{}{}}}", json!(model), others.collect::<String>())
 }
 
+/// `body` without the tools that run on the servers of a program's maker, such
+/// as OpenAI's and Anthropic's web search: Splash refuses a request with one, and
+/// no model here could use it. What the program runs itself has one of these
+/// types or none. None when there is nothing to leave out.
+fn without_hosted_tools(body: &str) -> Option<String> {
+    let named: BTreeMap<String, &RawValue> = serde_json::from_str(body).ok()?;
+    let tools: Vec<&RawValue> = serde_json::from_str(named.get("tools")?.get()).ok()?;
+    let own = |tool: &&&RawValue| {
+        let tool: Value = serde_json::from_str(tool.get()).unwrap_or_default();
+        tool["type"].as_str().is_none_or(|t| ["function", "custom", "namespace"].contains(&t))
+    };
+    let kept: Vec<&str> = tools.iter().filter(own).map(|t| t.get()).collect();
+    if kept.len() == tools.len() {
+        return None;
+    }
+    // Which of them to use is no question any more when none is left.
+    let others = named.iter().filter(|(n, _)| *n != "tools" && (*n != "tool_choice" || !kept.is_empty()));
+    let mut parts: Vec<String> = others.map(|(n, v)| format!("{}:{v}", json!(n))).collect();
+    if !kept.is_empty() {
+        parts.push(format!("\"tools\":[{}]", kept.join(",")));
+    }
+    Some(format!("{{{}}}", parts.join(",")))
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -1121,6 +1226,11 @@ pub(crate) mod tests {
     const MODEL: &str = "own-model";
     const SPOKEN: &str = "event: response.output_text.delta\ndata: {\"delta\":\"hi\"}\n\n";
     const ENDED: &str = "event: response.completed\ndata: {}\n\n";
+
+    fn answer_in(runners: &Runners, mut asked: Asked, silent_limit: Duration, whole_limit: Duration) {
+        let question = asked.take();
+        answer_within(runners, question, asked, silent_limit, whole_limit)
+    }
 
     /// An app letting other computers in at a free port, with `model` ready.
     struct App {
@@ -1346,7 +1456,7 @@ pub(crate) mod tests {
         stream.read_exact(&mut said).unwrap();
         assert_eq!(&said, b"HTTP/1.1 100 Continue\r\n\r\n");
         stream.write_all(body.as_bytes()).unwrap();
-        assert!(matches!(app.commands.recv_timeout(Duration::from_secs(10)), Ok(Command::Answer(a)) if a.body == body));
+        assert!(matches!(app.commands.recv_timeout(Duration::from_secs(10)), Ok(Command::Answer(a)) if a.question.body == body));
     }
 
     #[test]
@@ -1410,7 +1520,7 @@ pub(crate) mod tests {
         pieces.extend(std::iter::repeat_n("event: response.in_progress\ndata: {}\n\n: still here\n\n", 600));
         let (stream, asked) = app.asked(&format!(r#"{{"model":"{MODEL}","stream":true}}"#));
         let started = Instant::now();
-        answer_within(&ollama(pieces).0, asked, Duration::from_millis(500), WHOLE_LIMIT);
+        answer_in(&ollama(pieces).0, asked, Duration::from_millis(500), WHOLE_LIMIT);
         assert!((500..5000).contains(&(started.elapsed().as_millis() as u64)));
         assert!(!rest_of(stream).ends_with("0\r\n\r\n"));
     }
@@ -1423,7 +1533,7 @@ pub(crate) mod tests {
         let (runners, _sent, hung_up) = ollama(pieces);
         let (stream, asked) = app.asked(&format!(r#"{{"model":"{MODEL}","stream":true}}"#));
         let started = Instant::now();
-        answer_within(&runners, asked, SILENT_LIMIT, Duration::from_millis(700));
+        answer_in(&runners, asked, SILENT_LIMIT, Duration::from_millis(700));
         assert!((700..5000).contains(&(started.elapsed().as_millis() as u64)));
         let said = rest_of(stream);
         assert!(said.contains(SPOKEN) && !said.ends_with("0\r\n\r\n"), "{said:?}");
@@ -1454,7 +1564,7 @@ pub(crate) mod tests {
         for (more, hint) in [("", true), (r#","stream":true"#, false)] {
             let (runners, _sent, closed) = mute();
             let (stream, asked) = app.asked(&format!(r#"{{"model":"{MODEL}"{more}}}"#));
-            answer_within(&runners, asked, Duration::from_millis(300), WHOLE_LIMIT);
+            answer_in(&runners, asked, Duration::from_millis(300), WHOLE_LIMIT);
             let said = rest_of(stream);
             assert!(said.starts_with("HTTP/1.1 504 ") && said.contains("Ask for it as a stream") == hint, "{said}");
             until("the model goes on", || closed.load(Ordering::SeqCst));
@@ -1742,7 +1852,7 @@ pub(crate) mod tests {
                 stream.write_all(format!("POST /{}{way} HTTP/1.1\r\nx-api-key: whatever\r\nContent-Length: 2\r\n\r\n{{}}", app.key).as_bytes()).unwrap();
                 stream
             };
-            assert!(matches!(app.commands.recv_timeout(Duration::from_secs(10)), Ok(Command::Answer(a)) if a.path == path), "{way}");
+            assert!(matches!(app.commands.recv_timeout(Duration::from_secs(10)), Ok(Command::Answer(a)) if a.question.path == path), "{way}");
         }
         for way in ["/v1", "/v1/", "/v2/models", "/v1x/models", "/models/v1", "/v1/api/tags"] {
             assert!(app.raw("127.0.0.1", &format!("GET /{}{way} HTTP/1.1\r\n\r\n", app.key)).contains("Nothing answers GET"), "{way}");
@@ -1804,7 +1914,7 @@ pub(crate) mod tests {
         let app = App::new("others-model");
         let went_on = |body: &str| {
             let (_stream, asked) = app.asked(body);
-            (asked.model.clone(), asked.body.clone(), asked.untold)
+            (asked.question.model.clone(), asked.question.body.clone(), asked.question.untold)
         };
         let own = |body: &str| (MODEL.to_string(), body.to_string(), Some(65536));
         assert_eq!(
@@ -1843,7 +1953,7 @@ pub(crate) mod tests {
         let app = App::new("others-filling");
         let answered = |untold| {
             let (stream, mut asked) = app.asked(&format!(r#"{{"model":"{MODEL}","stream":true}}"#));
-            asked.untold = untold;
+            asked.question.untold = untold;
             answer(&ollama(vec![STREAM, SPOKEN, "event: response.completed\ndata: {\"response\":{\"usage\":{\"total_", "tokens\":60000,\"output_tokens\":5}}}\n\n"]).0, asked);
             rest_of(stream)
         };
@@ -1874,7 +1984,7 @@ pub(crate) mod tests {
         let app = App::new("others-long-line");
         let through = |pieces: &[&'static str]| {
             let (stream, mut asked) = app.asked(&format!(r#"{{"model":"{MODEL}","stream":true}}"#));
-            asked.untold = Some(65536);
+            asked.question.untold = Some(65536);
             answer(&ollama([&[STREAM], pieces].concat()).0, asked);
             unchunked(&rest_of(stream))
         };
@@ -1927,6 +2037,20 @@ pub(crate) mod tests {
             "data: {\"choices\":[{\"delta\":{\"content\":\"{\\\"error\\\":1}\"}}]}\n\n".into(),
         ] {
             assert!(!failed(&fine), "{fine}");
+        }
+    }
+
+    #[test]
+    fn a_tool_that_runs_on_its_makers_servers_is_left_out() {
+        let read = |body: &str| Question::read(PATHS[1], body.into(), None, &[MODEL.into()], None).unwrap().body;
+        let mine = r#"{"type":"function","name":"run","parameters":{"n":1.0}},{"name":"no type"},{"type":"namespace","name":"n","tools":[]}"#;
+        assert_eq!(
+            read(&format!(r#"{{"model":"{MODEL}","tools":[{mine},{{"type":"web_search"}},{{"type":"web_search_20250305","name":"w"}}],"tool_choice":"auto"}}"#)),
+            format!(r#"{{"model":"{MODEL}","tool_choice":"auto","tools":[{mine}]}}"#)
+        );
+        assert_eq!(read(&format!(r#"{{"input":"x","model":"{MODEL}","tools":[{{"type":"web_search"}}],"tool_choice":{{"type":"web_search"}}}}"#)), format!(r#"{{"input":"x","model":"{MODEL}"}}"#));
+        for same in [format!(r#"{{ "model":"{MODEL}", "tools":[{mine}] }}"#), format!(r#"{{"model":"{MODEL}","tools":[]}}"#), format!(r#"{{"model":"{MODEL}","tools":null}}"#)] {
+            assert_eq!(read(&same), same, "nothing to leave out, so not a letter changed");
         }
     }
 
@@ -1988,7 +2112,7 @@ pub(crate) mod tests {
             let body = format!(r#"{{"model":"known","stream":{stream},"messages":[{{"role":"user","content":"hello"}}]}}"#);
             asking.write_all(app.post("/v1/chat/completions", &body).as_bytes()).unwrap();
             let Ok(Command::Answer(asked)) = app.commands.recv_timeout(Duration::from_secs(10)) else { panic!("it did not reach the agent") };
-            answer_within(&rig.runners, asked, Duration::from_millis(silent), Duration::from_millis(whole));
+            answer_in(&rig.runners, asked, Duration::from_millis(silent), Duration::from_millis(whole));
             assert_eq!(rig.splash().failures(), 0, "stream {stream}");
         }
         rig.mode("cut");
@@ -2005,17 +2129,17 @@ pub(crate) mod tests {
     fn a_new_address_and_a_stop_end_what_is_under_way() {
         let app = App::new("others-under-way");
         let (_program, asked) = app.asked("{}");
-        assert!(!asked.over());
+        assert!(!asked.gone());
         app.others.new_address().unwrap();
-        assert!(asked.over(), "asked at the old address");
+        assert!(asked.gone(), "asked at the old address");
         app.wait_open();
         let key = saved_key(&app.dir).unwrap();
         let mut stream = app.connect("127.0.0.1").unwrap();
         stream.write_all(format!("POST /{key}/v1/responses HTTP/1.1\r\nContent-Length: 2\r\n\r\n{{}}").as_bytes()).unwrap();
         let Ok(Command::Answer(asked)) = app.commands.recv_timeout(Duration::from_secs(10)) else { panic!("it did not reach the agent") };
-        assert!(!asked.over());
+        assert!(!asked.gone());
         app.others.switch_off().unwrap();
-        assert!(asked.over(), "asked before the stop");
+        assert!(asked.gone(), "asked before the stop");
     }
 
     #[test]
