@@ -1325,13 +1325,16 @@ or `x-api-key`. The app's window opens the page with *Use it from anywhere…*.
   for a minute has failed. A program that hangs up frees the computer within seconds.
 - *Pieces.* Apache holds back an answer from PHP until about 8 KB are there. So each piece
   of a stream is followed by a comment line of that length, which programs skip.
-- *How many at once.* `joinery_ai_use_at_once` (10) requests may be open, since each keeps
-  a web worker of the site; one more is refused with *try again*. What the paired computer
+- *How many at once.* Each open request keeps one of the site's PHP workers, and a site has
+  between 3 and 80 of them, by its memory. So programs may hold a third of them, and never more
+  than `joinery_ai_use_at_once` (10): 3 requests on a site with 8 workers
+  (`AiUse::atOnce()`). One more gets a 503 with `Retry-After`, at which programs ask again by
+  themselves. What the paired computer
   itself sends for it, up to four requests a second, counts against its admin's
   app-credential request limit like the rest of its work.
 - *Refusals* are sentences a person can act on: which computer is off, or needs a newer
-  app. Over an address with the password in it every refusal is a 400, which the fewest
-  programs print with the address.
+  app. Over an address with the password in it every refusal but *busy* is a 400, which the
+  fewest programs print with the address.
 - *In the wrong hands.* Whoever has the address can use the AI, and nothing else. Remove
   ends it at once. The password is in the address, so it is in the web server's own access
   log, which only the server's administrators read; the site's logs do not hold it.

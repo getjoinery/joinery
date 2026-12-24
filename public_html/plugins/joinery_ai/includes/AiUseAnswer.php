@@ -4,11 +4,11 @@
  * answer with what makes Apache hand them on at once, a refusal in the form
  * programs read, and whether the program is still there.
  *
- * @version 1.0.0
+ * @version 1.1.0 - busy is a 503 with Retry-After; programs hold a third of the PHP workers at most
  */
 class AiUseAnswer {
 
-	/** @var bool the password stood in the address: a refusal is a 400, and a program made of web pages may read the answer */
+	/** @var bool the password stood in the address: a refusal for good is a 400, and a program made of web pages may read the answer */
 	private $in_address;
 	private $begun = false;
 	/** @var bool the answer was begun before the computer said how it begins */
@@ -101,10 +101,17 @@ class AiUseAnswer {
 		$this->write("\n\n" . ($event !== null ? "event: error\n" : '') . 'data: ' . self::json($event ?? self::refusal($why)) . "\n\n");
 	}
 
-	/** Refuse the request; nothing was written yet. */
-	public function refuse(int $code, string $why): void {
+	/**
+	 * Refuse the request; nothing was written yet. With $again_after seconds it
+	 * is only for now: programs ask again by themselves when they are told so
+	 * with the real code, and give up at a 400.
+	 */
+	public function refuse(int $code, string $why, int $again_after = 0): void {
 		$this->begun = true;
-		$this->head($code, 'application/json');
+		if ($again_after > 0 && !headers_sent()) {
+			header('Retry-After: ' . $again_after);
+		}
+		$this->head($code, 'application/json', $again_after > 0);
 		$this->write(self::json(self::refusal($why)));
 	}
 
@@ -140,11 +147,11 @@ class AiUseAnswer {
 		return ':' . str_repeat(' ', AiUse::FILLER_BYTES) . "\n\n";
 	}
 
-	private function head(int $code, string $type): void {
+	private function head(int $code, string $type, bool $as_it_is = false): void {
 		if (headers_sent()) {
 			return;
 		}
-		http_response_code($this->in_address && $code !== 200 ? 400 : $code);
+		http_response_code($this->in_address && $code !== 200 && !$as_it_is ? 400 : $code);
 		header('Content-Type: ' . $type);
 		header('Cache-Control: no-store');
 		if ($this->in_address) {

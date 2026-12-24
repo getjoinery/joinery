@@ -69,7 +69,7 @@ if [ -n "${MACOS_NOTARY_PROFILE:-}" ] && [ -z "${MACOS_INSTALLER_IDENTITY:-}" ];
 fi
 echo "=== $APP_NAME $JD_VERSION for macOS (arm64), Ollama $OLLAMA_VERSION, Splash $SPLASH_VERSION ==="
 
-if ! rustup target list --installed | grep -qx "$TARGET"; then
+if ! grep -qx "$TARGET" < <(rustup target list --installed); then
 	echo "error: rustup target add $TARGET" >&2
 	exit 1
 fi

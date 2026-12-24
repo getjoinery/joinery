@@ -66,6 +66,12 @@ $m = $list['models'][0] ?? array();
 check(($m['slug'] ?? '') === 'own' && $m['context_window'] === 65536 && $m['visibility'] === 'list' && $m['input_modalities'] === array('text', 'image'),
 	'Codex is told the model with the window it really has', json_encode($m));
 
+check(AiUse::workersIn("[www]\npm = ondemand\npm.max_children = 5\n[other]\npm.max_children = 40\n; pm.max_children = 9\n[www]\npm.max_children = 8\n[global]\n") === 8
+	&& AiUse::workersIn("[global]\n;[www]\npm.max_children = 4\n") === null, 'the site\'s PHP workers are read as PHP reads them');
+harness_set_setting_mem('joinery_ai_use_at_once', '10');
+check(array_map(array('AiUse', 'atOnce'), array(1, 3, 5, 8, 17, 48)) === array(1, 1, 2, 3, 6, 10), 'programs hold a third of them at most, and one always',
+	json_encode(array_map(array('AiUse', 'atOnce'), array(1, 3, 5, 8, 17, 48))));
+
 // ===========================================================================
 section('An answer begun before the computer said anything');
 // ===========================================================================
@@ -300,15 +306,19 @@ check($went_right($pid), 'a program that hangs up frees the computer within seco
 for ($i = 0; $i < 30 && $rows(); $i++) usleep(100000);
 check($rows() === 0, 'nothing of any request is left in the database');
 
-$most = (int)Globalvars::get_instance()->get_setting('joinery_ai_use_at_once');
+$most = AiUse::atOnce();
 $waiting = array();
-for ($i = 0; $i < $most; $i++) $waiting[] = AiHostJob::enqueueForProgram('nobody-has-this', '/v1/responses', '{}');
+for ($i = 0; $i < $most - 1; $i++) $waiting[] = AiHostJob::enqueueForProgram('nobody-has-this', '/v1/responses', '{}');
+$a = $program('/responses', '{"model":"' . $MODEL . '"}', 1);
+check($a['status'] !== 503, 'the web server lets in as many as this side counts, so it reads the workers too', $a['status'] . ' ' . $a['text']);
+for ($i = 0; $i < 50 && $rows() > $most - 1; $i++) usleep(100000);
+$waiting[] = AiHostJob::enqueueForProgram('nobody-has-this', '/v1/responses', '{}');
 $past = AiHostJob::enqueueForProgram('nobody-has-this', '/v1/responses', '{}', $most);
 if ($past !== null) $waiting[] = $past;
 check($past === null, 'no row is made past the limit');
 $a = $program('/responses', '{"model":"' . $MODEL . '"}');
 foreach ($waiting as $id) AiHostJob::release($id);
-check($a['status'] === 400 && strpos($a['text'], 'busy') !== false, 'one more than the site takes at once is refused', $a['status'] . ' ' . $a['text']);
+check($a['status'] === 503 && strpos($a['text'], 'busy') !== false, 'one more than the site takes at once is told to come back, with the code programs do that at', $a['status'] . ' ' . $a['text']);
 
 // ===========================================================================
 section('Removed');

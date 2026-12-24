@@ -32,7 +32,7 @@
  * Nothing of a request or an answer is logged, and the row it passes through is
  * deleted at the end.
  *
- * @version 1.0.0
+ * @version 1.1.0 - busy is a 503 with Retry-After; programs hold a third of the PHP workers at most
  */
 class AiUse {
 
@@ -65,6 +65,42 @@ class AiUse {
 
 	/** Seconds a computer that has the request may be silent: it asks every two whether to go on. */
 	const HEARD_SECONDS = 60;
+
+	/** Seconds after which a program told that the computer is busy should ask again. */
+	const BUSY_ASK_AGAIN = 2;
+
+	/**
+	 * How many requests may be open at once: the setting, and never more than a
+	 * third of the site's PHP workers. An open request keeps one, and the others
+	 * answer the site's visitors and the computer that runs the AI: with all of
+	 * them taken, the answer they wait for could not come in.
+	 */
+	public static function atOnce(?int $workers = null): int {
+		$set = (int)Globalvars::get_instance()->get_setting('joinery_ai_use_at_once');
+		return max(1, min($set, (int)round(($workers ?? self::phpWorkers()) / 3)));
+	}
+
+	/** This server's PHP workers; the 5 PHP comes with when that cannot be read. */
+	private static function phpWorkers(): int {
+		$conf = '';
+		foreach (glob('/etc/php/' . PHP_MAJOR_VERSION . '.' . PHP_MINOR_VERSION . '/fpm/pool.d/*.conf') ?: array() as $file) {
+			$conf .= (string)@file_get_contents($file) . "\n";
+		}
+		return self::workersIn($conf) ?? 5;
+	}
+
+	/** `pm.max_children` of the [www] pool as PHP-FPM reads its files: the last one counts. Pure. */
+	public static function workersIn(string $conf): ?int {
+		$pool = $workers = null;
+		foreach (explode("\n", $conf) as $line) {
+			if (preg_match('/^\s*\[([^\]]+)\]/', $line, $m)) {
+				$pool = trim($m[1]);
+			} elseif ($pool === 'www' && preg_match('/^\s*pm\.max_children\s*=\s*"?(\d+)/', $line, $m)) {
+				$workers = (int)$m[1];
+			}
+		}
+		return $workers;
+	}
 
 	/** The address a computer is given, with its password in it. */
 	public static function address(string $password): string {
@@ -130,7 +166,7 @@ class AiUse {
 			$answer->refuse(503, self::nobodyThere());
 			return;
 		}
-		$most = max(1, (int)Globalvars::get_instance()->get_setting('joinery_ai_use_at_once'));
+		$most = self::atOnce();
 		$model = self::modelFor(is_string($asked->model ?? null) ? $asked->model : '', $there,
 			(string)Globalvars::get_instance()->get_setting('joinery_ai_default_model'));
 		$streamed = ($asked->stream ?? false) === true;
@@ -138,7 +174,7 @@ class AiUse {
 		$job = AiHostJob::enqueueForProgram($model, $form, $body, $most);
 		unset($body);
 		if ($job === null) {
-			$answer->refuse(429, 'The computer that runs the AI is busy: ' . $most . ' request' . ($most === 1 ? '' : 's') . ' wait here already. Try again in a moment.');
+			$answer->refuse(503, 'The computer that runs the AI is busy: ' . $most . ' request' . ($most === 1 ? '' : 's') . ' wait here already. Try again in a moment.', self::BUSY_ASK_AGAIN);
 			return;
 		}
 		self::passThrough($answer, $job, $model, $form, $streamed);
