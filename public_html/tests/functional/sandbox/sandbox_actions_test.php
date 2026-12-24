@@ -2,10 +2,11 @@
 /** @joinery-test
  * name: sandbox_actions
  * tier: db
+ * slow: true
  * env: dev-only
  * needs: []
  * timeout: 240
- * covers: [public_html/utils/sandbox_*.php]
+ * covers: [public_html/includes/Sandbox*.php, public_html/utils/sandbox_*.php, public_html/data/sandbox_*.php, public_html/adm/admin_sandbox_*.php, public_html/docs/examples/notes_sample/**, public_html/tests/lib/sandbox.php]
  */
 /**
  * A sandboxed plugin's own API actions (spec sandboxed_plugin_api_actions,

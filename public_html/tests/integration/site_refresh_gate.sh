@@ -7,7 +7,7 @@
 # env: any
 # needs: []
 # timeout: 900
-# covers: [maintenance_scripts/install_tools/site_refresh.sh, maintenance_scripts/install_tools/_site_run_spec.sh, maintenance_scripts/sysadmin_tools/recreate_site.sh, maintenance_scripts/install_tools/Dockerfile.template, maintenance_scripts/install_tools/Dockerfile.base, maintenance_scripts/install_tools/install.sh, maintenance_scripts/install_tools/_site_start.sh, maintenance_scripts/install_tools/_tree_trust.sh, maintenance_scripts/install_tools/default_virtualhost.conf]
+# covers: [maintenance_scripts/install_tools/site_refresh.sh, maintenance_scripts/install_tools/_site_run_spec.sh, maintenance_scripts/sysadmin_tools/recreate_site.sh, maintenance_scripts/install_tools/Dockerfile.template, maintenance_scripts/install_tools/Dockerfile.base, maintenance_scripts/install_tools/install.sh, maintenance_scripts/install_tools/_site_start.sh, maintenance_scripts/install_tools/_tree_trust.sh, maintenance_scripts/install_tools/default_virtualhost.conf, maintenance_scripts/install_tools/_site_engine.sh]
 #
 # A site container's OS is replaced when Ubuntu ships a fix
 # (specs/multi_tenant_host_hardening.md D9). recreate_site.sh replaces one

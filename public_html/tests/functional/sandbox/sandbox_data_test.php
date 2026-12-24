@@ -45,7 +45,7 @@
  * slow: true
  * env: dev-only
  * needs: [installed-site]
- * covers: [includes/SandboxModelFile.php, includes/SandboxModels.php, includes/SandboxModelDeclarations.php]
+ * covers: [public_html/includes/Sandbox*.php, public_html/utils/sandbox_*.php, public_html/data/sandbox_*.php, public_html/adm/admin_sandbox_*.php, public_html/docs/examples/notes_sample/**, public_html/tests/lib/sandbox.php]
  * timeout: 240
  */
 require_once(__DIR__ . '/../api/api_test_harness.php');

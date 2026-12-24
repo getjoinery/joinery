@@ -32,6 +32,7 @@
  *
  * Run: php tests/backups/backup_safety_test.php
  *
+ * @version 1.8 - no more rows than it takes to pass every page size and a thousand
  * @version 1.7 - a backup is released only by one that could replace it: a site that moved to a full backup every time,
  *                and one on database-only backups
  * @version 1.6 - both limits follow the schedule: a weekly site, and a customer's own as its row holds it
@@ -434,9 +435,9 @@ $db->beginTransaction();
 for ($i = 0; $i < 560; $i++) {
 	$time = $real_now - $i * $D - 3600;
 	$key = 'jb/' . $years . '/site/run-' . $i . '.tar.gz.enc';
-	if (in_array($i, array(0, 100, 101, 559), true)) { $put($key, 'run ' . $i); }
+	if (in_array($i, array(0, 300, 301, 559), true)) { $put($key, 'run ' . $i); }
 	// One day in the middle is the newest run proven restorable.
-	$day[$i] = $y_row(array('time' => $time, 'verified' => $i === 100, 'artifacts' => array(
+	$day[$i] = $y_row(array('time' => $time, 'verified' => $i === 300, 'artifacts' => array(
 		array('name' => 'run-' . $i . '.tar.gz.enc', 'kind' => 'archive', 'key' => $key))));
 }
 // Rows retention has no say over: another party's, another site's, one that
@@ -459,23 +460,23 @@ $n = BackupRunner::enforce_cloud_retention($y_plan, $idx, $real_now);
 check($n === 0 && $still($day) === 560, 'the first pass deletes none of them', (string)$n);
 $marked = (int)DbConnector::get_instance()->get_db_link()->query("SELECT count(*) FROM bkh_backup_history
 	WHERE bkh_surplus_time IS NOT NULL AND bkh_slug = '" . $years . "'")->fetchColumn();
-check($marked === 459, 'it finds surplus every run older than the newest proven one', (string)$marked);
+check($marked === 259, 'it finds surplus every run older than the newest proven one', (string)$marked);
 $n = BackupRunner::enforce_cloud_retention($y_plan, $idx, $real_now + 19 * $H);
 check($n === 0 && $still($day) === 560, 'nor does one 19 hours later');
 $n = BackupRunner::enforce_cloud_retention($y_plan, $idx, $real_now + 21 * $H);
-check($n === 459 && $still(array_slice($day, 101)) === 0,
-	'a day later every one of them goes, the oldest too', $n . ' deleted, ' . $still(array_slice($day, 101)) . ' left');
-check($still(array_slice($day, 0, 101)) === 101, 'the proven run and all the newer ones stay');
-check($in_bucket('jb/' . $years . '/site/run-0.tar.gz.enc') && $in_bucket('jb/' . $years . '/site/run-100.tar.gz.enc')
-	&& !$in_bucket('jb/' . $years . '/site/run-101.tar.gz.enc') && !$in_bucket('jb/' . $years . '/site/run-559.tar.gz.enc'),
+check($n === 259 && $still(array_slice($day, 301)) === 0,
+	'a day later every one of them goes, the oldest too', $n . ' deleted, ' . $still(array_slice($day, 301)) . ' left');
+check($still(array_slice($day, 0, 301)) === 301, 'the proven run and all the newer ones stay');
+check($in_bucket('jb/' . $years . '/site/run-0.tar.gz.enc') && $in_bucket('jb/' . $years . '/site/run-300.tar.gz.enc')
+	&& !$in_bucket('jb/' . $years . '/site/run-301.tar.gz.enc') && !$in_bucket('jb/' . $years . '/site/run-559.tar.gz.enc'),
 	'and so in the bucket');
 check($still($others) === 4, 'no run of another party or site, and none that never got there, is touched');
 $n = BackupRunner::enforce_cloud_retention($y_plan, $idx, $real_now + 60 * $H);
-check($n === 0 && $still($day) === 101, 'a later pass finds no more', (string)$n);
+check($n === 0 && $still($day) === 301, 'a later pass finds no more', (string)$n);
 
-// Chains, and the files their indexes name: ten the window keeps, 1600 runs in
+// Chains, and the files their indexes name: ten the window keeps, 1050 runs in
 // all, and one older. The oldest kept chain alone names one of the files, in
-// its first run, the 1600th row.
+// its first run, the 1050th row.
 $oslug = 'safety-files-' . getmypid();
 $obase = 'jb/' . $oslug . '/site/';
 $epoch = 'epoch-20250101_000000';
@@ -499,7 +500,7 @@ for ($c = 0; $c < 11; $c++) {
 	$names = $c === 10 ? array('both.jpg', 'oldest_kept.jpg', 'gone.jpg') : ($c === 9 ? array('both.jpg', 'oldest_kept.jpg') : array('both.jpg'));
 	$key = $index($cid, $names);
 	$chains[$c] = array('cid' => $cid, 'key' => $key, 'rows' => array());
-	for ($seq = 0; $seq < 160; $seq++) {
+	for ($seq = 0; $seq < 105; $seq++) {
 		// Only the full of a chain names files, so its row is the one that counts.
 		$chains[$c]['rows'][] = $y_row(array('slug' => $oslug, 'chain' => $cid, 'seq' => $seq, 'time' => $start + $seq * 1500,
 			'artifacts' => $seq === 0 ? array(array('name' => 'objects-0000.json.gz', 'kind' => 'objects', 'key' => $key)) : array()));
@@ -515,22 +516,22 @@ check($n === 1 && $still($chains[10]['rows']) === 0 && !$in_bucket($chains[10]['
 	'the one chain older than the window needs goes, though it lies past a thousand newer runs', (string)$n);
 $left = 0;
 for ($c = 0; $c < 10; $c++) { $left += $still($chains[$c]['rows']); }
-check($left === 1600, 'every run of the kept chains stays', (string)$left);
+check($left === 1050, 'every run of the kept chains stays', (string)$left);
 $n = BackupRunner::enforce_object_retention($o_plan, $ix);
 $obj = function ($f) use ($in_bucket, $obase, $epoch) { return $in_bucket($obase . 'objects/' . $epoch . '/' . $f . '.enc'); };
 check($n === 1 && !$obj('gone.jpg'), 'an offloaded file only the deleted chain named goes', (string)$n);
 check($obj('both.jpg') && $obj('oldest_kept.jpg'), 'one a kept chain names stays, also when only the oldest names it');
 
-// The newest index is 159 runs back. It is what tells a file backup storage
+// The newest index is 104 runs back, more than a page. It is what tells a file backup storage
 // lost, which is then stored again under a new key, never the old one.
 $previous = new ReflectionMethod('BackupRunner', 'previous_index_key');
 $newest_index = $previous->invoke(null, $o_plan);
-check($newest_index === $chains[0]['key'], 'the newest index is found past 159 runs that carry none', $newest_index);
+check($newest_index === $chains[0]['key'], 'the newest index is found past 104 runs that carry none', $newest_index);
 S3Signer::delete($creds, 'bkt', '/' . $obase . 'objects/' . $epoch . '/both.jpg.enc');
 $picture = BackupObjects::held($o_plan, $newest_index);
 check($picture['lost'] === array($epoch . '/both.jpg') && $picture['lost_epochs'] === array($epoch),
 	'and by it a file backup storage no longer holds is known lost, with the key it was stored under', json_encode(array_intersect_key($picture, array('lost' => 1, 'lost_epochs' => 1))));
-check($previous->invoke(null, array_merge($o_plan, array('slug' => $years))) === '', 'a site with a hundred runs and no index has none');
+check($previous->invoke(null, array_merge($o_plan, array('slug' => $years))) === '', 'a site with three hundred runs and no index has none');
 
 // ─────────────────────────────────────────────────────────────────────────
 section('A site that moved from chains to a full backup every time');
@@ -552,21 +553,21 @@ $both = function (array $a_plan, $at) use (&$idx) {
 $moved = 'safety-moved-' . getmypid();
 $m_plan = array_merge($plan, array('slug' => $moved, 'keep_days' => 28));
 $db->beginTransaction();
-$m_chain = $y_row(array('slug' => $moved, 'chain' => 'chain-moved-200', 'time' => $real_now - 200 * $D - 7200, 'verified' => true));
+$m_chain = $y_row(array('slug' => $moved, 'chain' => 'chain-moved-60', 'time' => $real_now - 60 * $D - 7200, 'verified' => true));
 $nights = array();
-for ($i = 0; $i < 200; $i++) { $nights[$i] = $y_row(array('slug' => $moved, 'time' => $real_now - $i * $D - 3600)); }
+for ($i = 0; $i < 60; $i++) { $nights[$i] = $y_row(array('slug' => $moved, 'time' => $real_now - $i * $D - 3600)); }
 $db->commit();
 $n = $both($m_plan, $real_now);
 $n += $both($m_plan, $real_now + 21 * $H);
-check($n === 0 && $listed_of($nights) === array(), 'while only the old chain is verified, all 200 nights stay and none is found surplus', (string)$n);
+check($n === 0 && $listed_of($nights) === array(), 'while only the old chain is verified, all 60 nights stay and none is found surplus', (string)$n);
 $pass($nights[0]);
 $n = $both($m_plan, $real_now + 22 * $H);
-check($n === 0 && $listed_of($nights) === range(29, 199), 'the first pass after a night is verified deletes none, and finds surplus the ones the window lets go',
+check($n === 0 && $listed_of($nights) === range(29, 59), 'the first pass after a night is verified deletes none, and finds surplus the ones the window lets go',
 	$n . ' deleted, ' . count($listed_of($nights)) . ' found surplus');
 $n = $both($m_plan, $real_now + 41 * $H);
-check($n === 0 && $still($nights) === 200 && $still(array($m_chain)) === 1, '19 hours on, still none', (string)$n);
+check($n === 0 && $still($nights) === 60 && $still(array($m_chain)) === 1, '19 hours on, still none', (string)$n);
 $n = $both($m_plan, $real_now + 43 * $H);
-check($n === 171 && $still(array_slice($nights, 0, 29)) === 29 && $still(array_slice($nights, 29)) === 0,
+check($n === 31 && $still(array_slice($nights, 0, 29)) === 29 && $still(array_slice($nights, 29)) === 0,
 	'21 hours on, exactly those outside the window go; the newest before it stays, as does the verified one', (string)$n);
 check($still(array($m_chain)) === 1, 'and the newest chain');
 

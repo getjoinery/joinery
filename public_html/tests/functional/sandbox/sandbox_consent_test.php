@@ -5,7 +5,7 @@
  * slow: true
  * env: dev-only
  * needs: []
- * covers: [public_html/plugins/**plugin.json, public_html/includes/SandboxConsent.php, public_html/includes/SandboxCredentials.php]
+ * covers: [public_html/includes/Sandbox*.php, public_html/utils/sandbox_*.php, public_html/data/sandbox_*.php, public_html/adm/admin_sandbox_*.php, public_html/docs/examples/notes_sample/**, public_html/tests/lib/sandbox.php, public_html/plugins/**plugin.json]
  * timeout: 300
  */
 /**

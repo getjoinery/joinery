@@ -29,7 +29,7 @@
  *   reach is complete (the files its process loaded plus its covers globs),
  *   the result is a pass (a fail is re-proven first-hand: rerunning a red
  *   suite alone is how a flaky one is told from a real one), the debug
- *   environment matches, and none of the files that reach names differ
+ *   environment and the installed PHP, PostgreSQL and Apache match, and none of the files that reach names differ
  *   between the record's tree and this one — one `git diff-tree` per record
  *   answers that for every suite at once. A PHP file whose difference is only
  *   comments and layout does not count against what loads it, and one whose
@@ -50,6 +50,9 @@
  * while the real gate is held; JOINERY_GATE_CUTOFF (same gating) lowers the
  * queue cutoff so such a test can exercise the wait.
  *
+ * @version 2.2 - a pass is lent only under the same PHP, PostgreSQL and Apache (gate_software_id()); a record that
+ *                ran slow suites keeps their results past a week, for the runs that take a slow pass of the last
+ *                seven days; no pass is lent past a later fail on the same code, in a private copy or not
  * @version 2.1 - a web suite's reach is complete when a private copy's own server answered it
  * @version 2.0 - a pass of a suite that reads the agent's source is lent only on the same agent (gate_agent_id())
  * @version 1.9 - a shared fixture refuses only the suites whose test code names one (coverage_fixture_readers())
@@ -78,6 +81,12 @@ const GATE_WAIT_PROGRESS_S = 30;
 /** How long a run record is kept. Git prunes unreachable tree objects after
  *  two weeks, so every record's tree outlives the record. */
 const GATE_RECORD_TTL_S = 172800;
+/** How old a slow suite's pass may be when a run of everything takes it
+ *  (--slow-weekly): each of them runs at least once a week, changed or not. */
+const GATE_SLOW_PASS_S = 604800;
+/** How long a record that ran slow suites is kept: past the age of the oldest pass
+ *  a run may take, and short of the two weeks git keeps its tree. */
+const GATE_SLOW_RECORD_TTL_S = 691200;
 /** Exit code of --no-wait when the gate is held. */
 const GATE_EXIT_HELD = 3;
 
@@ -341,6 +350,18 @@ function gate_agent_id($source) {
 	return is_dir($source) ? gate_tree_id($source) : 'none';
 }
 
+/**
+ * The PHP, PostgreSQL and Apache installed here, as one id: a change to one can
+ * break a test whose files are what they were. Ubuntu's own package versions, since
+ * a security fix changes no version the programs report. Without dpkg, PHP's own.
+ */
+function gate_software_id(): string {
+	exec("dpkg-query -W -f '\${Package} \${Version}\n' 'php[0-9]*' 'libapache2-mod-php*' 'postgresql*' 'apache2*' 2>/dev/null", $lines);
+	$lines = preg_grep('/ \S/', $lines);
+	sort($lines);
+	return md5(PHP_VERSION . "\n" . implode("\n", $lines));
+}
+
 function gate_tree_id_unlink($tmp) {
 	@unlink($tmp);
 	return null;
@@ -374,7 +395,7 @@ function gate_changed_between($site_root, $tree_a, $tree_b, &$code_unchanged = n
 		$path = $parts[$i + 1];
 		if ($path === '') continue;
 		$paths[] = $path;
-		if (count($f) >= 4 && strtolower(pathinfo($path, PATHINFO_EXTENSION)) === 'php') $blobs[$path] = array($f[2], $f[3]);
+		if (count($f) >= 4 && coverage_hashes($path)) $blobs[$path] = array($f[2], $f[3]);
 	}
 	gate_blob_changes($site_root, $blobs, $code_unchanged, $fn_changes);
 	return $paths;
@@ -388,24 +409,26 @@ function gate_changed_between($site_root, $tree_a, $tree_b, &$code_unchanged = n
  * records whose changes share most of their blobs.
  */
 function gate_blob_changes($site_root, array $blobs, &$code_unchanged, &$fn_changes) {
-	static $seen = array(); // blob id => [code hash, regions] (nulls: absent, not PHP, or unparsable)
+	static $seen = array(); // blob id => [code hash, regions] (nulls: absent or unparsable; a lock file has no regions)
 	$code_unchanged = array();
 	$fn_changes = array();
-	$need = array();
-	foreach ($blobs as $ids) {
+	$need = array(); // blob id => the path it stands at
+	foreach ($blobs as $path => $ids) {
 		foreach ($ids as $id) {
-			if (!preg_match('/^0+$/', $id) && !array_key_exists($id, $seen)) $need[$id] = true;
+			if (!preg_match('/^0+$/', $id) && !array_key_exists($id, $seen)) $need[$id] = $path;
 		}
 	}
 	if ($need) {
 		foreach (coverage_git_objects($site_root, array_keys($need)) as $id => $src) {
-			$seen[$id] = $src === null ? array(null, null) : array(coverage_php_code_hash($src), coverage_php_regions($src));
+			$seen[$id] = $src === null ? array(null, null)
+				: array(coverage_source_hash($need[$id], $src), basename($need[$id]) === 'Cargo.lock' ? null : coverage_php_regions($src));
 		}
 	}
 	foreach ($blobs as $path => $ids) {
 		$a = $seen[$ids[0]] ?? array(null, null);
 		$b = $seen[$ids[1]] ?? array(null, null);
 		if ($a[0] !== null && $a[0] === $b[0]) { $code_unchanged[$path] = true; continue; }
+		if (basename($path) === 'Cargo.lock') continue;
 		$fn_changes[$path] = preg_grep('/^0+$/', $ids) ? COVERAGE_SEEN_UNLOADED : coverage_regions_change($a[1], $b[1]);
 	}
 }
@@ -450,12 +473,13 @@ function gate_record_finish($dir, $id, array $extra) {
  * Yields them one at a time, each read only when it is asked for: the records
  * of two days come to over a gigabyte, and the plan stops at the first few.
  */
-function gate_records_load($dir, $except_id = ''): Generator {
+function gate_records_load($dir, $except_id = '', $max_age_s = GATE_RECORD_TTL_S): Generator {
 	$files = glob($dir . '/runs/*.json') ?: array();
 	rsort($files, SORT_STRING);
+	$oldest = gmdate('Ymd\THis\Z', time() - $max_age_s); // an id begins with when its run did
 	foreach ($files as $f) {
 		$id = basename($f, '.json');
-		if ($id === $except_id) continue;
+		if ($id === $except_id || strcmp($id, $oldest) < 0) continue;
 		$run = json_decode((string)@file_get_contents($f), true);
 		if (!is_array($run) || empty($run['tree'])) continue;
 		$run['run_id'] = $id;
@@ -477,12 +501,36 @@ function gate_records_load($dir, $except_id = ''): Generator {
 
 /** Records older than the TTL go, .json and .jsonl together. */
 function gate_prune($dir) {
-	$cutoff = time() - GATE_RECORD_TTL_S;
 	foreach (glob($dir . '/runs/*.json') ?: array() as $f) {
-		if (@filemtime($f) >= $cutoff) continue;
-		@unlink($f);
-		@unlink(substr($f, 0, -5) . '.jsonl');
+		$age = time() - ($then = (int)@filemtime($f));
+		if ($age <= GATE_RECORD_TTL_S) continue;
+		$lines = substr($f, 0, -5) . '.jsonl';
+		$run = $age <= GATE_SLOW_RECORD_TTL_S ? json_decode((string)@file_get_contents($f), true) : null;
+		if (empty($run['slow_ran'])) {
+			@unlink($f);
+			@unlink($lines);
+			continue;
+		}
+		if (!empty($run['slow_only'])) continue;
+		$keep = '';
+		foreach (@file($lines) ?: array() as $line) {
+			$path = json_decode($line, true)['path'] ?? null;
+			if ($path !== null && isset($run['slow_ran'][$path])) $keep .= $line;
+		}
+		foreach (array($lines => $keep, $f => json_encode(array('slow_only' => true) + $run)) as $to => $text) {
+			$tmp = $to . '.' . getmypid() . '.tmp';
+			if (@file_put_contents($tmp, $text) !== strlen($text) || !@touch($tmp, $then) || !@rename($tmp, $to)) { @unlink($tmp); break; }
+		}
 	}
+}
+
+/** The function sets named by the slow suites of the records kept: coverage_fnsets_prune() leaves them. */
+function gate_slow_sets($dir): array {
+	$sets = array();
+	foreach (glob($dir . '/runs/*.json') ?: array() as $f) {
+		foreach (json_decode((string)@file_get_contents($f), true)['slow_ran'] ?? array() as $set) if ($set !== '') $sets[$set] = true;
+	}
+	return $sets;
 }
 
 // ---------------------------------------------------------------------------
@@ -545,22 +593,30 @@ function gate_reuse_refusal(array $result, array $meta, $rel, array $changed, $d
  * lends only to another: a copy lacks what git ignores and nobody linked (a
  * built app, for one), and a suite that found nothing to check there has not
  * checked it in the real tree. $agent is gate_agent_id(): a suite that reads the
- * agent's source borrows only from a run on the same one. $why collects, for each
+ * agent's source borrows only from a run on the same one. $software is
+ * gate_software_id(), and a run under another lends nothing; null asks for none. $why collects, for each
  * suite NOT borrowed, the refusal from the newest record that had it, so the
  * summary can say what blocked reuse (usually one widely loaded file).
  */
-function gate_reuse_plan(array $to_run, iterable $records, $my_tree, $site_root, $root, $debug_on, &$why = null, $agent = null) {
+function gate_reuse_plan(array $to_run, iterable $records, $my_tree, $site_root, $root, $debug_on, &$why = null, $agent = null, $software = null) {
 	$reused = array();
 	if (!is_array($why)) $why = array();
 	if ($my_tree === null) return $reused;
 	$pending = array();
 	foreach ($to_run as $d) $pending[harness_rel($d['path'], $root)] = $d['meta'];
+	$failed = array(); // suite => what changed since each newer run it failed in
 	$in_copy = private_copy_shared_root($root) !== null;
 	foreach ($records as $run) {
 		if (!$pending) break;
-		if (!empty($run['private_copy']) && !$in_copy) continue;
 		$wanted = array_intersect_key($run['results'], $pending);
+		// Not lent here, but a fail there still ends an older pass.
+		$fails_only = !empty($run['private_copy']) && !$in_copy;
+		if ($fails_only) $wanted = array_filter($wanted, function ($r) { return ($r['status'] ?? '') === 'fail'; });
 		if (!$wanted) continue;
+		if ($software !== null && ($run['software'] ?? null) !== $software) {
+			foreach ($wanted as $rel => $r) $why[$rel] = $why[$rel] ?? 'PHP, PostgreSQL or Apache was another version';
+			continue;
+		}
 		$changed = gate_changed_between($site_root, $run['tree'], $my_tree, $code_unchanged, $fn_changes);
 		$local = array_filter($fn_changes, 'is_array');
 		if ($changed === null) continue;
@@ -574,7 +630,16 @@ function gate_reuse_plan(array $to_run, iterable $records, $my_tree, $site_root,
 				if ($set !== null) $r['functions'] = $set;
 			}
 			$refusal = gate_reuse_refusal($r, $pending[$rel], $rel, $changed, $debug_matches, $code_unchanged, $fn_changes, coverage_fixture_readers($root));
+			// Failed since, on code that is the same to it: the older pass says nothing.
+			foreach ($refusal === '' ? $failed[$rel] ?? array() : array() as $since) {
+				if (gate_reuse_refusal($r, $pending[$rel], $rel, $since[0], true, $since[1], $since[2], coverage_fixture_readers($root)) !== '') continue;
+				$why[$rel] = 'failed on this same code in a later run';
+				unset($pending[$rel]);
+				continue 2;
+			}
 			unset($r['functions']);
+			if (($r['status'] ?? '') === 'fail') $failed[$rel][] = array($changed, $code_unchanged, $fn_changes);
+			if ($fails_only) continue;
 			if ($refusal === '' && !$same_agent && coverage_reads_agent('public_html/' . $rel, $r, $root)) $refusal = "the agent's source is another";
 			if ($refusal !== '') { if (!isset($why[$rel])) $why[$rel] = $refusal; continue; }
 			unset($why[$rel]);

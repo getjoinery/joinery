@@ -7,7 +7,7 @@
 # env: any
 # needs: []
 # timeout: 60
-# covers: [maintenance_scripts/install_tools/_site_run_spec.sh, maintenance_scripts/install_tools/install.sh, maintenance_scripts/sysadmin_tools/rebase_site_container.sh, maintenance_scripts/sysadmin_tools/migrate_site_to_code_volumes.sh, maintenance_scripts/sysadmin_tools/remove_account.sh, maintenance_scripts/sysadmin_tools/move_site_to_own_network.sh]
+# covers: [maintenance_scripts/install_tools/_site_run_spec.sh, maintenance_scripts/install_tools/install.sh, maintenance_scripts/sysadmin_tools/rebase_site_container.sh, maintenance_scripts/sysadmin_tools/migrate_site_to_code_volumes.sh, maintenance_scripts/sysadmin_tools/remove_account.sh, maintenance_scripts/sysadmin_tools/move_site_to_own_network.sh, maintenance_scripts/install_tools/_site_engine.sh]
 #
 # A site container's limits live in its docker run arguments, so anything that
 # recreated the container from what Docker shows of it dropped them

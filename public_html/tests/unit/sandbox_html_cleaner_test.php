@@ -2,8 +2,10 @@
 /** @joinery-test
  * name: sandbox_html_cleaner
  * tier: safe
+ * slow: true
  * env: any
  * needs: []
+ * covers: [public_html/includes/Sandbox*.php, public_html/utils/sandbox_*.php, public_html/data/sandbox_*.php, public_html/adm/admin_sandbox_*.php, public_html/docs/examples/notes_sample/**, public_html/tests/lib/sandbox.php]
  * timeout: 60
  */
 /**

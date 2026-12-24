@@ -53,6 +53,7 @@
  * Lower the ceilings: php tests/security/inline_script_walk_test.php --lower
  * First ceilings only: php tests/security/inline_script_walk_test.php --baseline
  *
+ * @version 1.6 - pages asked six at a time, three signed-in users of each kind
  * @version 1.5 - an area page is walked at its public address, the word its internal address forwards to
  * @version 1.4 - a plugin view a route serves is walked at the route's address, not the plugin's own
  * @version 1.3 - a newly skipped page is named as not on the skipped list (it may never have been walked)
@@ -139,17 +140,24 @@ function isw_refused(string $html): array {
 }
 
 // ── Who walks ───────────────────────────────────────────────────────────────
+// Several of each, so the pages are asked several at a time (harness_requests()
+// never sends two at once on one jar).
+const ISW_JARS_EACH = 3;
 $suffix = strtoupper(LibraryFunctions::random_string(6));
-$jars = array('signed out' => harness_jar_new('iswout'));
-foreach (array('member' => 0, 'superadmin' => 10) as $who => $level) {
-	$user = make_user($suffix . 'W' . $level, $level);
-	$jar = harness_jar_new('isw' . $level);
-	if (harness_web_login($jar, $user->get('usr_email'), 'TestPassword_' . $suffix . 'W' . $level) === null) {
-		check(false, "the $who signs in");
-		harness_finish();
-		exit;
+$jars = array();
+foreach (array('signed out' => null, 'member' => 0, 'superadmin' => 10) as $who => $level) {
+	for ($n = 0; $n < ISW_JARS_EACH; $n++) {
+		$jar = harness_jar_new('isw' . ($level ?? 'out') . '_' . $n);
+		$jars[$who][] = $jar;
+		if ($level === null) continue;
+		$tag = $suffix . 'W' . $level . 'N' . $n;
+		$user = make_user($tag, $level);
+		if (harness_web_login($jar, $user->get('usr_email'), 'TestPassword_' . $tag) === null) {
+			check(false, "the $who signs in");
+			harness_finish();
+			exit;
+		}
 	}
-	$jars[$who] = $jar;
 }
 
 // ── Which pages ─────────────────────────────────────────────────────────────
@@ -236,17 +244,20 @@ $known_skipped = array_flip((array)($ceilings_doc['skipped'] ?? array()));
 $nonce_pages = array();
 $counts = array();
 $skipped = array();
-$by_who = array();
+$by_who = $jobs = array();
 foreach ($pages as $url => $who) {
+	$jobs[$url] = array('GET', $url, array('jar' => $jars[$who][count($by_who[$who] ?? array()) % ISW_JARS_EACH],
+		'accept' => 'text/html', 'follow' => false, 'timeout' => 60));
 	$by_who[$who][] = $url;
 }
+$answers = harness_requests($jobs, 6);
 foreach ($by_who as $who => $urls) {
 	section("Pages as the $who");
 	$over = array();
 	$under = array();
 	$clean = 0;
 	foreach ($urls as $url) {
-		$r = harness_request('GET', $url, array('jar' => $jars[$who], 'accept' => 'text/html', 'follow' => false, 'timeout' => 60));
+		$r = $answers[$url];
 		if ($r['status'] !== 200 || stripos((string)$r['content_type'], 'text/html') === false) {
 			$skipped[$url] = $r['status'];
 			continue;

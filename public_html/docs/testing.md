@@ -124,6 +124,7 @@ php tests/run.php db --timeout=30   # override every test's declared wall-clock 
 php tests/run.php --list       # list discovered tests, run nothing
 php tests/run.php --json       # emit the aggregate JSON contract (for CI)
 php tests/run.php db --fresh   # run every selected suite; borrow no earlier result
+php tests/run.php db --copy --slow-weekly  # the pre-publish gate: a slow suite's pass of the last seven days stands while it holds
 php tests/run.php db --mine --slow  # with the slow suites the change can reach
 php tests/run.php db --files=includes/Foo.php,tests/unit/foo_test.php  # the last commit plus these files only
 php tests/run.php db --copy=HEAD    # everything, on the last commit with nobody's edits
@@ -190,9 +191,10 @@ files at run time: unless its `covers:` names a folder with a `**` glob,
 discovery counts the whole of `public_html/` as covered
 (`harness_covers_with_walk()`). One that lists a folder with `glob()` names it
 in `covers:`, and `tests/unit/test_covers_declared_test.php` fails one that does
-not. A shell gate's `covers:` is its whole
-declaration, so a shell gate without one is never reused, and `--changed`
-selects it on every change.
+not. A shell gate reaches what its `covers:` says and every file its code calls
+by name (`coverage_gate_names()`), but for `public_html/VERSION`: that one, and a file
+that only another script reads for it, has to be in `covers:`. A shell gate without `covers:` is never reused, and
+`--changed` selects it on every change.
 
 **Finer reach: the functions a suite ran.** Where the PHP extension xhprof is
 loaded (on dev, for the command line only: Ubuntu ships no xhprof package
@@ -213,8 +215,7 @@ a small suite about 5-10% and a long one nothing measurable.
 holds, and the summary names which:
 
 - the map has no entry for it — unknown means run, never skip;
-- its own file changed, or a fixture in its area (`tests/X/fixtures/` selects
-  the suites under `tests/X/`; for `tests/fixtures/` see below);
+- its own file changed, or a fixture it reads (see below);
 - a changed file is in its recorded `files` or matches its `covers`;
 - it drives the web server (`needs: [dev-web]`, or its last run requested a
   page from this site through `harness_request()`, which the result records as
@@ -238,7 +239,9 @@ A comment still selects where its text is the subject — the suite's own file (
 `@joinery-test` header is a comment), a fixture, a `covers:` glob. Only PHP
 counts; a comment in any other file may be what something reads. The summary
 names such files on a line under `Changed:`, and the JSON `selection` lists
-them as `comment_only`.
+them as `comment_only`. A `Cargo.lock` counts the same way when it differs only in the
+version of a crate of our own: every release raises those, and the locked dependencies are
+what a build could differ by.
 
 **An edit inside function bodies reaches only the suites that ran them.**
 When a changed PHP file differs only inside the bodies of its functions and
@@ -273,8 +276,12 @@ other file:
   printed, and selects the suites that load it or name it in `covers:`.
 - Any other file under `tests/lib/`, a fixture library or the HTTP or logic
   helpers, selects the suites that load it.
-- A shared fixture (`tests/fixtures/`) selects the suites whose own text, or a
-  test file they load, says `fixtures` (`coverage_fixture_readers()`).
+- A fixture (any `fixtures/` folder under a `tests/`) selects the suites that read it, which
+  nothing records, so it is read from the test code (`coverage_fixture_readers()`): a suite
+  whose own text, or a test file it loads or runs, writes a path to it. The path's literal
+  start is what counts (`fixtures/mail_` stands for every fixture whose name begins so). Text
+  that says `fixtures/` without a name reads any fixture of its own area, or any shared one
+  (`tests/fixtures/`). `harness_contract` fails a fixture under `tests/` nobody is known to read.
 
 **What a change to the agent selects.** The agent is a repository of its own, so no
 file list here shows a change to it. The runner names its source by the files as they
@@ -505,8 +512,8 @@ every prepared-commit index stay untouched. Records are kept for 48 hours.
 Each result also says whether its **reach is complete**: the files the
 suite's process loaded (the same list the coverage map records) plus its
 `covers` globs are a complete statement of what the result depends on. That
-is true of a PHP suite that reported its files and of a shell gate, whose
-`covers` is its whole declaration. It is false for a crash or timeout, for a
+is true of a PHP suite that reported its files and of a shell gate with a
+`covers`, whose code is read for the files it names. It is false for a crash or timeout, for a
 suite with `needs: [dev-web]` or a result marked `web` (Apache-side reach is
 not in its include list) unless a private copy's own server answered it (`web_traced`),
 and for `live`, `prod-verify` and `deploy` suites, which are never reused.
@@ -517,13 +524,15 @@ when all of these hold:
 1. the recorded reach is complete and the result is a pass. A fail is never
    borrowed: a red suite is re-proven on the current tree, which is also what
    lets a rerun alone tell a flaky suite from a broken one. A skip, crash or
-   timeout is never borrowed either;
+   timeout is never borrowed either. Nor is a pass older than a fail, crash or
+   timeout on code that is the same to the suite;
 2. nothing in that reach differs between the record's tree and this run's —
    one `git diff-tree` per record answers it for every suite at once, and the
    decision is the `--changed` selection applied to that diff, so the two can
    never disagree about what a change reaches (comment-only and
    function-level PHP differences included);
-3. the record's debug environment matches.
+3. the record's debug environment matches, and so does the software the suites run on: the
+   installed versions of PHP, PostgreSQL and Apache (`gate_software_id()`).
 
 The newest valid record wins. A borrowed result counts in the totals exactly
 as a fresh one, is marked on its line and in the JSON contract
@@ -552,17 +561,25 @@ always points at the run that produced the result.
 
 A result's function set travels with it: a borrowed result is spared by an
 edit inside function bodies exactly as `--changed` would spare the suite.
-Sets the coverage map does not name are pruned with the records, after 48
-hours; a record whose set is gone is file level.
+A record is kept 48 hours, and after that its slow suites' results for eight days. Sets that
+neither the coverage map nor those results name are pruned after 48 hours; a record whose set
+is gone is file level.
 
 What reuse does not know: it knows what a suite loaded and ran, not what the
 database held, what a setting was, or what another process wrote while the
 suite ran. That is the assumption `--changed` already makes when it skips a
 suite, and a result that was wrong for one of those reasons stays wrong when
-borrowed. `--fresh` looks at no record, and **the pre-publish gate is
-`php tests/run.php db --copy --fresh`**: a release proves the tree it ships, on the
-box, now, and an edit made while the gate runs is not in it. Reuse is for the working loop and the pre-checkin gate, where the
-question is "did my change break something".
+borrowed. So the runs that prove a whole tree borrow little or nothing:
+
+- `--fresh` looks at no record;
+- `--slow-weekly` runs every everyday suite, and a slow one unless a pass of it from the
+  last seven days still holds by the rules above and skipped no check the suite once ran. Each slow suite so runs at least once a week,
+  whatever changed. **The pre-publish gate is `php tests/run.php db --copy --slow-weekly`**, and the
+  night run borrows by the same rule: the tree tested is the one shipped, on the box, now,
+  and an edit made while the gate runs is not in it.
+
+Reuse of everything is for the working loop and the pre-checkin gate, where the question is
+"did my change break something".
 
 ### Everyday and slow suites
 
@@ -577,8 +594,9 @@ hold about two thirds of the work. So a suite is one of two kinds (`tests/lib/ev
   file that only those suites open or run (*Not tested by this run*): a green run says nothing about
   one. A suite that only reads the text of all the source does not count as testing a file.
 
-*Named directly* is one file (`maintenance_scripts/install_tools/install.sh`) or one whole folder
-(`sync/**`). A pattern that picks files out of folders (`views/*.php`) is not, and neither is
+*Named directly* is one file (`maintenance_scripts/install_tools/install.sh`), one whole folder
+(`sync/jd-core/**`), or the files of one folder whose names begin alike
+(`public_html/includes/Sandbox*.php`). A pattern that picks files out of folders (`views/*.php`) is not, and neither is
 a folder everything is in (`public_html/**`). Such a glob still selects an everyday suite. A slow
 suite names at least one file or folder: what a person changing it would expect to be tested.
 `harness_contract` fails one that does not.
@@ -606,9 +624,17 @@ only renamed is neither brought in nor taken out.
 *A suite that takes longer and cannot be slow* is listed in `EVERYDAY_LONG` with the reason.
 `undefined_variables` is one: it reads the files being edited, so on a commit it has nothing to read.
 
+*A feature that is off by default is tested when its own code changes.* The suites of sandboxed plugins
+are slow whatever they take (`EVERYDAY_SET_ASIDE`): a change to the sandbox's code runs them, and so do
+the whole-tier runs. The rules the rest of the platform must keep for it, such as `sandbox_models`, are
+everyday suites. The disk encryption of a host's data root is offered to nobody, and its
+checks (`joinery_data_root_encryption`) say `needs: [data-root-encryption]`: met where the setting
+`data_root_encryption_offered` is on, and by a run that names the suite with `--only`.
+
 **The night run.** `maintenance_scripts/dev_tools/nightly_tests.sh`, from the crontab of the
-account that owns the development tree, runs `db --copy=HEAD --fresh`: every suite, slow ones
-included, on the last commit. What failed goes to `logs/nightly_tests.log` and to a card on the work
+account that owns the development tree, runs `db --copy=HEAD --slow-weekly`: every everyday suite on
+the last commit, and every slow one without a pass of the last seven days that still holds. Its line
+in the log says how many of those stood. What failed goes to `logs/nightly_tests.log` and to a card on the work
 board, "Night test run failed", which gets a note each night it goes on and closes itself
 after a night that passes. Every scoped run then names the suites that already failed there, so a
 session can tell its own break from one that landed before it.
@@ -616,7 +642,8 @@ session can tell its own break from one that landed before it.
 A night passes only when everything was tested. It fails for a suite that did not run because
 something this machine has was missing, one that checked nothing, and one that skipped a check the
 same test file once ran. `EVERYDAY_NIGHT_WITHOUT` lists the suites that never run fully there, with why,
-and `EVERYDAY_NIGHT_NEEDS` the needs that hang on another machine, an outside account or root. The few
+and `EVERYDAY_NIGHT_NEEDS` the needs that hang on another machine, an outside account, root or a feature
+the platform does not offer. The few
 suites about the installed site run in the shared tree, unfinished edits included, and the report says so.
 
 ### `deploy` is not a development tier
@@ -670,11 +697,12 @@ currently checks.
 The working loop is a scoped run: `php tests/run.php --mine` executes only
 the safe suites the edited files can reach — typically seconds. Pre-checkin,
 `php tests/run.php db --mine` does the same over the full gate's batch, without most
-slow suites. The complete gate, `php tests/run.php db --copy --fresh`, is the pre-publish proof:
+slow suites. The complete gate, `php tests/run.php db --copy --slow-weekly`, is the pre-publish proof:
 some 1,340 suites in roughly 20 minutes on the dev box. Four fifths of them are done
 in the first six minutes; the rest of the time is the long shell gates, nearly all of them
-slow suites. Without `--copy` the database suites run one after another, and it takes longer.
-Without `--fresh` a run borrows whatever earlier results still hold, so a full
+slow suites, and those with a pass of the week that holds take no time. Without `--copy` the database
+suites run one after another, and it takes longer.
+With neither `--fresh` nor `--slow-weekly` a run borrows whatever earlier results still hold, so a full
 `db` run takes anywhere from seconds to that, depending on how widely loaded
 the edited files are.
 
@@ -722,7 +750,7 @@ test simply does not run until its header is corrected. `env` fails closed the
 same way, defaulting to `dev-only`.
 
 A test's `needs` are enforced: before running, the runner probes each declared
-dependency (`macmini`, `node`, `rust`, `curl`, `chrome`, `psalm`, `stripe-test-keys`, `mailgun`, `b2`, `root`, …). An unmet
+dependency (`macmini`, `node`, `rust`, `curl`, `chrome`, `psalm`, `data-root-encryption`, `stripe-test-keys`, `mailgun`, `b2`, `root`, …). An unmet
 need makes the test a reported **SKIP** with its reason — never a silent pass and
 never a hard failure — so a box without the dependency stays green honestly. An
 unrecognized need name is treated as met (it never blindly skips).

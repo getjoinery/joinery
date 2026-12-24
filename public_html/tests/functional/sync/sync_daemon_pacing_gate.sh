@@ -6,7 +6,7 @@
 # parallel: true
 # env: any
 # needs: [rust]
-# covers: [sync/**]
+# covers: [sync/jd-core/**, sync/jd-crypto/**, sync/jd-daemon/**, sync/jd-platform/**, sync/jd-proto/**, sync/jd-shell/**, sync/jd-sim/**, sync/jd-soak/**, sync/jd-vfs/**, sync/Cargo.toml, sync/Cargo.lock, sync/packaging/windows/resource.rs]
 # timeout: 300
 #
 # The sync daemon's pacing against a server that is down, refusing, or failing

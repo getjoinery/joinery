@@ -5,6 +5,7 @@
  * parallel: true
  * env: any
  * needs: []
+ * covers: [public_html/tests/tools/make_drive_container_fixture.mjs]
  */
 require_once(__DIR__ . '/../lib/harness.php');
 harness_boot();

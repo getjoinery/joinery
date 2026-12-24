@@ -36,6 +36,7 @@ $names = function (array $records) { return implode(',', array_map(function ($d)
 
 section('Which slow suites a change runs');
 foreach (array('sync/**' => true, 'public_html/adm/**' => true, 'maintenance_scripts/install_tools/install.sh' => true, 'maintenance_scripts/install_tools/joinery_unseal/**' => true,
+		'public_html/includes/Sandbox*.php' => true, 'public_html/plugins/**Sandbox*.php' => false, 'public_html/includes/a*.php' => false,
 		'public_html/**' => false, 'maintenance_scripts/**' => false, 'public_html/plugins/**' => false, 'public_html/views/*.php' => false, 'public_html/plugins/**admin/**' => false,
 		'public_html/**.php' => false, 'maintenance_scripts/install_tools/*.sh' => false) as $glob => $direct) {
 	check(everyday_names_directly($glob) === $direct, $glob . ($direct ? ' names its subject' : ' does not'));
@@ -78,6 +79,11 @@ check($s2['over'] === array() && $s2['once'] === array('tests/a/long_test.php' =
 $s2 = everyday_state($estate, array(), $root);
 check(!$s2['known'] && $s2['untimed'] === 2 && strpos(everyday_summary($s2), 'not timed') !== false, 'with no times the total is not judged, and the line says so');
 check(everyday_state(array($suite(array_key_first(EVERYDAY_LONG))), array('public_html/' . array_key_first(EVERYDAY_LONG) => $entry(40, 40, 40)), $root)['over'] === array(), 'one allowed to take longer is not named');
+foreach (EVERYDAY_SET_ASIDE as $begins => $why) {
+	$some = array_map(function ($f) { return substr($f, strlen(dirname(__DIR__, 2)) + 1); }, glob(dirname(__DIR__, 2) . '/' . $begins . '*_test.php') ?: array());
+	$one = $suite($some[0] ?? 'none', array('slow' => true));
+	check($some && $why !== '' && everyday_state(array($one), array('public_html/' . ($some[0] ?? 'none') => $entry(1, 1, 1)), $root)['quick'] === array(), $begins . ' is there, says why, and is not called quick enough to be everyday');
+}
 foreach (EVERYDAY_LONG as $rel => $why) check(is_file(dirname(__DIR__, 2) . '/' . $rel) && $why !== '', $rel . ' is there and says why');
 
 section('What a change may not do');

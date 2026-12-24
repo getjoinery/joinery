@@ -3,7 +3,9 @@
 #
 # Slow suites (slow: true, public_html/tests/lib/everyday.php) are left out of the runs a
 # commit waits for, so this is where they run. It tests the last commit in a private
-# copy, with nobody's unfinished edits, and borrows no earlier result.
+# copy, with nobody's unfinished edits. Every everyday suite runs; a slow one runs
+# unless its pass of the last seven days still holds (run.php --slow-weekly), so each
+# runs at least once a week.
 #
 # What it finds goes to three places:
 #   logs/nightly_tests.log   one line a night, and the suites that failed with their
@@ -21,7 +23,7 @@
 # Installed by hand in the crontab of the account that owns the tree:
 #   10 7 * * * /var/www/html/SITE/maintenance_scripts/dev_tools/nightly_tests.sh
 #
-# @version 1.0
+# @version 1.1 - a slow suite's pass of the last seven days stands while nothing it tests has changed
 
 set -u
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -62,7 +64,8 @@ read_result() {
         foreach ($e["over"] ?? array() as $path => $seconds) $wrong[] = sprintf("%s takes %.0f s and is not marked slow.", $path, $seconds);
         $t = $j["totals"];
         echo $wrong ? "fail" : "pass", "\n";
-        printf("%s: %d of %d suites passed%s\n", $j["last_full"]["commit"] ?? "?", $t["tests_passed"], $t["tests"], $e && $e["known"] ? sprintf(", everyday tests %.1f minutes, slow %.0f", $e["minutes"], $e["slow_minutes"]) : "");
+        $lent = (int)($j["reuse"]["reused"] ?? 0);
+        printf("%s: %d of %d suites passed%s%s\n", $j["last_full"]["commit"] ?? "?", $t["tests_passed"], $t["tests"], $lent ? ", $lent of them slow ones on a pass of the last seven days" : "", $e && $e["known"] ? sprintf(", everyday tests %.1f minutes, slow %.0f", $e["minutes"], $e["slow_minutes"]) : "");
         foreach ($wrong as $w) echo "- ", $w, "\n";
     ' "$1" "$2" "$ROOT/public_html/tests/lib/everyday.php"
 }
@@ -101,5 +104,5 @@ fi
 
 out="$(mktemp)" || exit 1
 trap 'rm -f "${out:?}"' EXIT
-php "$ROOT/public_html/tests/run.php" db --copy=HEAD --fresh --json > "$out" 2>> "$LOG"
+php "$ROOT/public_html/tests/run.php" db --copy=HEAD --slow-weekly --json > "$out" 2>> "$LOG"
 report "$out" "$?"

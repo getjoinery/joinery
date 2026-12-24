@@ -6,7 +6,7 @@
 # parallel: true
 # env: any
 # needs: [rust]
-# covers: [sync/**]
+# covers: [sync/jd-core/**, sync/jd-crypto/**, sync/jd-daemon/**, sync/jd-platform/**, sync/jd-proto/**, sync/jd-shell/**, sync/jd-sim/**, sync/jd-soak/**, sync/jd-vfs/**, sync/Cargo.toml, sync/Cargo.lock, sync/packaging/windows/resource.rs, sync/packaging/icons/joinery-drive*.svg, public_html/tests/vault/fixtures/xwing_vector.json]
 # timeout: 300
 #
 # The sync client's decision-making, everywhere it is a pure function
@@ -42,11 +42,11 @@ if ! command -v cargo >/dev/null 2>&1; then
 	fi
 fi
 
-nice -n 19 cargo test -p jd-vfs -p jd-core -p jd-platform -p jd-daemon \
+nice -n 19 cargo test -p jd-crypto -p jd-vfs -p jd-core -p jd-platform -p jd-daemon \
 	--manifest-path "$SYNC_DIR/Cargo.toml" --quiet
 
 # jd-shell has no library target, so its pure presentation logic is reached
 # through the binary's own tests rather than a lib test.
 nice -n 19 cargo test --bin joinery-drive-tray --manifest-path "$SYNC_DIR/Cargo.toml" --quiet
 
-echo "sync engine gate: jd-vfs + jd-core + jd-platform + jd-daemon + jd-shell green"
+echo "sync engine gate: jd-crypto + jd-vfs + jd-core + jd-platform + jd-daemon + jd-shell green"

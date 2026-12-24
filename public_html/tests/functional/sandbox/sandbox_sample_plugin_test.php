@@ -2,10 +2,11 @@
 /** @joinery-test
  * name: sandbox_sample_plugin
  * tier: db
+ * slow: true
  * env: dev-only
  * needs: [dev-web, installed-site]
  * timeout: 240
- * covers: [public_html/docs/examples/notes_sample/**]
+ * covers: [public_html/includes/Sandbox*.php, public_html/utils/sandbox_*.php, public_html/data/sandbox_*.php, public_html/adm/admin_sandbox_*.php, public_html/docs/examples/notes_sample/**, public_html/tests/lib/sandbox.php]
  */
 /**
  * The author kit's sample plugin, docs/examples/notes_sample

@@ -2,9 +2,10 @@
 /** @joinery-test
  * name: sandbox_model_files
  * tier: db
+ * slow: true
  * env: dev-only
  * needs: []
- * covers: [public_html/data/*.php, public_html/plugins/**data/*.php, public_html/includes/*.php]
+ * covers: [public_html/includes/Sandbox*.php, public_html/utils/sandbox_*.php, public_html/data/sandbox_*.php, public_html/adm/admin_sandbox_*.php, public_html/docs/examples/notes_sample/**, public_html/tests/lib/sandbox.php, public_html/data/*.php, public_html/plugins/**data/*.php, public_html/includes/*.php]
  */
 /**
  * A sandboxed plugin's model files (spec sandboxed_plugin_model_files): the

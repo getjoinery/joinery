@@ -29,6 +29,8 @@
  * makes one shorter, so a suite's time is its quickest pass, in the total too: the
  * total moves when tests do, not with what else the machine was doing.
  *
+ * @version 1.1 - a pattern over the files whose names begin alike (includes/Sandbox*.php) names its subject; the suites
+ *                of a feature that is off by default are slow whatever they take (EVERYDAY_SET_ASIDE)
  * @version 1.0
  */
 
@@ -51,8 +53,13 @@ const EVERYDAY_NIGHT_WITHOUT = array(
 	'tests/schema/db_role_ownership_test.php' => 'the test connection is not a superuser; the live rehearsal covers it',
 	'tests/security/unseal_daemon_gate.sh' => 'the machine runs no unseal daemon',
 );
-/** Needs that hang on another machine, an outside account or root: a night may go without them. */
-const EVERYDAY_NIGHT_NEEDS = array('root', 'macmini', 'test-cloud', 'stripe-test-keys', 'mailgun', 'b2');
+/** Needs that hang on another machine, an outside account, root or a feature the platform does not offer: a night may go without them. */
+const EVERYDAY_NIGHT_NEEDS = array('root', 'macmini', 'test-cloud', 'stripe-test-keys', 'mailgun', 'b2', 'data-root-encryption');
+/** Suites that are slow whatever they take, by how their path begins, with why. */
+const EVERYDAY_SET_ASIDE = array(
+	'tests/functional/sandbox/' => 'sandboxed plugins are experimental and off by default: their suites run when their code changes',
+	'tests/unit/sandbox_' => 'the same',
+);
 /** The tiers a change is tested with. */
 const EVERYDAY_TIERS = array('safe', 'db', 'test-db');
 /** A glob for all of one of these is no more a suite's subject than any other file. */
@@ -61,17 +68,25 @@ const EVERYDAY_WIDE = array('public_html', 'public_html/plugins', 'public_html/t
 const EVERYDAY_SCANNED = array('', 'public_html', 'public_html/adm', 'public_html/data', 'public_html/includes', 'public_html/logic', 'public_html/plugins',
 	'public_html/tests', 'public_html/theme', 'public_html/utils', 'public_html/views', 'maintenance_scripts', 'maintenance_scripts/install_tools');
 
+/** Is this suite (from public_html) slow whatever it takes? */
+function everyday_set_aside(string $rel): bool {
+	foreach (EVERYDAY_SET_ASIDE as $begins => $why) if (strpos($rel, $begins) === 0) return true;
+	return false;
+}
+
 /** Is a suite with this header one of the everyday ones? */
 function everyday_counts(array $meta): bool {
 	return in_array($meta['tier'] ?? '', EVERYDAY_TIERS, true) && ($meta['env'] ?? '') !== 'prod-verify' && empty($meta['slow']);
 }
 
 /**
- * Does this covers glob name its subject: one file, or one whole folder
- * (`sync/**`)? A pattern that picks files out of folders (`views/*.php`) does
- * not, and neither does a folder everything is in.
+ * Does this covers glob name its subject: one file, one whole folder
+ * (`sync/**`), or the files of one folder whose names begin alike
+ * (`includes/Sandbox*.php`)? A pattern that picks files out of folders
+ * (`views/*.php`) does not, and neither does a folder everything is in.
  */
 function everyday_names_directly(string $glob): bool {
+	if (preg_match('#^[^*?\[]*/[A-Za-z0-9_-]{4,}\*[^*?\[/]*$#', $glob)) return true;
 	$folder = substr($glob, -3) === '/**' ? substr($glob, 0, -3) : $glob;
 	return strpbrk($folder, '*?[') === false && !in_array($folder, EVERYDAY_WIDE, true);
 }
@@ -214,7 +229,7 @@ function everyday_state(array $declared, array $map, string $root): array {
 			$s['slow_suites']++;
 			if ($time === null) continue;
 			$s['slow_minutes'] += $time['quickest'] / 60;
-			if ($time['passes'] >= EVERYDAY_SURE_FROM && $time['quickest'] < EVERYDAY_SUITE_S / 2) $s['quick'][$rel] = $time['quickest'];
+			if ($time['passes'] >= EVERYDAY_SURE_FROM && $time['quickest'] < EVERYDAY_SUITE_S / 2 && !everyday_set_aside($rel)) $s['quick'][$rel] = $time['quickest'];
 		}
 	}
 	$s['known'] = $s['suites'] > 0 && $s['untimed'] <= $s['suites'] * EVERYDAY_UNTIMED_SHARE;

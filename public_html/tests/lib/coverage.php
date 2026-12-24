@@ -8,7 +8,8 @@
  * folds those into one JSON map, refreshed every time a suite runs. A suite
  * that reaches files without loading them — data it reads, scripts it runs, a
  * shell gate's whole subject — declares them with a `covers:` header of
- * repo-relative globs. Selection then intersects a change (git status) with
+ * repo-relative globs. A shell gate reaches the files its code names as well
+ * (coverage_gate_names()). Selection then intersects a change (git status) with
  * each suite's recorded reach; a suite the map has never seen simply runs.
  *
  * A suite run with the function trace on (tests/lib/function_trace.php, the
@@ -23,6 +24,8 @@
  * tests/unit/changed_selection_test.php exercises the selection logic with
  * fabricated maps and change lists.
  *
+ * @version 1.12 - a shell gate is selected by every file its code names; a changed fixture selects the suites whose test code names it, not every suite of its folder;
+ *                 a Cargo.lock that differs only in the version of a crate of our own is no change
  * @version 1.11 - each entry keeps what the suite's last passes took (everyday.php); a plugin's .md file selects no web suite
  * @version 1.10 - a web suite whose pages were traced (web_traced) is selected by what they ran, and by what
  *                 shows without being loaded (COVERAGE_SEEN_UNLOADED, files that are not PHP); an admin
@@ -316,6 +319,26 @@ function coverage_git_objects($repo_root, array $specs) {
 	return $out;
 }
 
+/** Can two versions of this file differ in text and still be the same code? */
+function coverage_hashes($path): bool {
+	return strtolower(pathinfo($path, PATHINFO_EXTENSION)) === 'php' || basename($path) === 'Cargo.lock';
+}
+
+/**
+ * What a file's text comes to as code: a PHP file without its comments and
+ * layout, a Cargo.lock without the versions of the crates it has from this
+ * repository (a block with no source), which build nothing differently: that
+ * crate's own Cargo.toml changes with it. Null when the text cannot be read.
+ */
+function coverage_source_hash($path, $src) {
+	if (basename($path) !== 'Cargo.lock') return coverage_php_code_hash($src);
+	$blocks = explode('[[package]]', (string)$src);
+	foreach ($blocks as &$b) {
+		if (!preg_match('/^source\s*=/m', $b) && preg_match('/^name\s*=/m', $b)) $b = preg_replace('/^version\s*=.*$/m', '', $b);
+	}
+	return md5(implode('[[package]]', $blocks));
+}
+
 /**
  * Which of $pairs changed only comments and layout: $pairs is
  * [path => [old content, new content]] (null where a side does not exist).
@@ -325,10 +348,9 @@ function coverage_git_objects($repo_root, array $specs) {
 function coverage_code_unchanged(array $pairs) {
 	$same = array();
 	foreach ($pairs as $path => $p) {
-		if (strtolower(pathinfo($path, PATHINFO_EXTENSION)) !== 'php') continue;
-		if ($p[0] === null || $p[1] === null) continue;
-		$a = coverage_php_code_hash($p[0]);
-		if ($a !== null && $a === coverage_php_code_hash($p[1])) $same[$path] = true;
+		if (!coverage_hashes($path) || $p[0] === null || $p[1] === null) continue;
+		$a = coverage_source_hash($path, $p[0]);
+		if ($a !== null && $a === coverage_source_hash($path, $p[1])) $same[$path] = true;
 	}
 	return $same;
 }
@@ -339,9 +361,7 @@ function coverage_code_unchanged(array $pairs) {
  * has to be prose against both to be prose). Returns [path => true].
  */
 function coverage_changed_code_unchanged($repo_root, array $changed, $ref = '') {
-	$php = array_values(array_filter($changed, function ($p) {
-		return strtolower(pathinfo($p, PATHINFO_EXTENSION)) === 'php';
-	}));
+	$php = array_values(array_filter($changed, 'coverage_hashes'));
 	if (!$php) return array();
 	$bases = $ref !== '' ? array('HEAD', $ref) : array('HEAD');
 	$same = null;
@@ -597,8 +617,7 @@ function coverage_fnset_get($root, $id) {
  * Sets older than $ttl seconds that the coverage map does not name go. A
  * record whose set is gone falls back to file level, never to a skip.
  */
-function coverage_fnsets_prune($root, $ttl) {
-	$keep = array();
+function coverage_fnsets_prune($root, $ttl, array $keep = array()) {
 	foreach (coverage_map_load($root) as $entry) {
 		if (!empty($entry['functions_set'])) $keep[$entry['functions_set']] = true;
 	}
@@ -654,6 +673,22 @@ function coverage_changed_function_changes($repo_root, array $changed, array $co
 	return $out;
 }
 
+/**
+ * Whether a shell gate's code names this file, by the file's own name and comments
+ * apart. Two files of one name both count, and so does a stand-in the gate writes:
+ * a run too many, where a missed one lends a pass the change may have ended. The
+ * release number is left out: every release changes it, and the gates that name it
+ * write one of their own; one that reads the real file says so in its covers.
+ */
+function coverage_gate_names($gate, $path): bool {
+	static $code = array();
+	$name = basename($path);
+	if (strlen($name) < 6 || substr($name, -3) === '.md' || $path === 'public_html/VERSION') return false;
+	$code[$gate] = $code[$gate] ?? preg_replace('/^\s*#.*$/m', '', (string)@file_get_contents(dirname(__DIR__, 3) . '/' . $gate));
+	return strpos($code[$gate], $name) !== false
+		&& preg_match('#(?<![A-Za-z0-9_.-])' . preg_quote($name, '#') . '(?![A-Za-z0-9_-])#', $code[$gate]) === 1;
+}
+
 /** Does one covers-glob match a repo path? ** crosses slashes, * does not. */
 function coverage_glob_match($glob, $path) {
 	$rx = preg_quote($glob, '#');
@@ -688,12 +723,15 @@ function coverage_select_agent(array $tests, array $map, $agent, $root) {
 }
 
 /**
- * The test code that could read a shared fixture (tests/fixtures/): every PHP
- * file and shell gate of the estate whose text says `fixtures`, as [repo path
- * => true]. A suite reads one only through its own code or a test file it
- * loads, however the rest of the path is put together, so a suite that is not
- * here and loads nothing that is cannot depend on one. The runner's own
- * libraries and the harness say the word and read none.
+ * The test code that reads fixtures, and which: every file of the estate's tests
+ * whose text writes a path into a fixtures/ folder, as [repo path => names], or
+ * => true where the text does not say which (fixtures/$name, a list of the
+ * folder). A name is what follows `fixtures/`, up to where the text stops
+ * saying it, so `fixtures/mail_` stands for all that begin with it. A file that
+ * names another one of these (a gate that starts a helper) reads what that one
+ * does. A suite reads a fixture only through its own code or a test file it
+ * loads, so one that is not here and loads nothing that is cannot depend on
+ * one. The runner and its libraries and the harness read none.
  */
 function coverage_fixture_readers($root) {
 	return coverage_test_code($root)['fixtures'];
@@ -704,23 +742,70 @@ function coverage_agent_readers($root) {
 	return coverage_test_code($root)['agent'];
 }
 
+/**
+ * Is one of these files a reader of this fixture? $name is its path inside the
+ * fixtures/ folder; $near whether it could be meant by a reader that does not say
+ * which it reads: it is a shared one, or lies in the suite's own area.
+ *
+ * @param array $files repo path => anything: the suite and what it loaded
+ * @param array $readers coverage_fixture_readers()
+ */
+function coverage_reads_fixture(string $name, bool $near, array $files, array $readers): bool {
+	foreach (array_intersect_key($readers, $files) as $names) {
+		if ($names === true) { if ($near) return true; continue; }
+		foreach ($names as $n) if (strpos($name, $n) === 0) return true;
+	}
+	return false;
+}
+
+/**
+ * The fixtures a text names: a list of names, true where it does not say which,
+ * or none. The word in a sentence is no path.
+ *
+ * @return array|true
+ */
+function coverage_fixtures_named(string $text) {
+	if (!preg_match_all('#(?<![A-Za-z0-9_])fixtures(?:/([A-Za-z0-9_.-]*)|(?=["\']))|(?<=/)fixtures(?![A-Za-z0-9_])#', $text, $m)) return array();
+	$names = array_values(array_unique($m[1]));
+	return in_array('', $names, true) ? true : $names;
+}
+
 /** Both sets, from one walk of the test code. */
 function coverage_test_code($root) {
 	static $found = array();
 	if (isset($found[$root])) return $found[$root];
 	$out = array('fixtures' => array(), 'agent' => array());
 	$skip = array('harness.php', 'coverage.php', 'discovery.php', 'gate.php', 'batches.php', 'launch.php', 'private_copy.php');
+	$says = array(); // repo path => the test files its text names, by their bare names
 	foreach (array_merge(array($root . '/tests'), glob($root . '/plugins/*/tests', GLOB_ONLYDIR) ?: array()) as $dir) {
 		$it = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($dir, FilesystemIterator::SKIP_DOTS), RecursiveIteratorIterator::LEAVES_ONLY, RecursiveIteratorIterator::CATCH_GET_CHILD);
 		foreach ($it as $f) {
-			if (!in_array(strtolower($f->getExtension()), array('php', 'sh'), true)) continue;
+			if (!in_array(strtolower($f->getExtension()), array('php', 'sh', 'js', 'mjs', 'py'), true)) continue;
 			$rel = 'public_html/' . ltrim(substr($f->getPathname(), strlen($root)), '/');
-			if (strpos($rel, 'public_html/tests/lib/') === 0 && in_array($f->getFilename(), $skip, true)) continue;
+			if ($rel === 'public_html/tests/run.php' || (strpos($rel, 'public_html/tests/lib/') === 0 && in_array($f->getFilename(), $skip, true))) continue;
 			$text = (string)@file_get_contents($f->getPathname());
-			if (stripos($text, 'fixtures') !== false) $out['fixtures'][$rel] = true;
+			if ($named = coverage_fixtures_named($text)) $out['fixtures'][$rel] = $named;
+			if (preg_match_all('#[A-Za-z0-9_-]+\.(?:php|sh|js|mjs|py)\b#', $text, $m)) $says[$rel] = array_flip($m[0]);
 			if (preg_match(COVERAGE_AGENT_NAMED, $text)) $out['agent'][$rel] = true;
 		}
 	}
+	// Who names a reader reads what it does, however many hands it goes through.
+	do {
+		$before = $out['fixtures'];
+		$by_name = array();
+		foreach ($before as $rel => $names) {
+			$b = basename($rel);
+			$had = $by_name[$b] ?? array();
+			$by_name[$b] = $names === true || $had === true ? true : array_merge($had, $names);
+		}
+		foreach ($says as $rel => $others) {
+			foreach (array_intersect_key($by_name, $others) as $b => $names) {
+				if ($b === basename($rel)) continue;
+				$had = $out['fixtures'][$rel] ?? array();
+				if ($had !== true) $out['fixtures'][$rel] = $names === true ? true : array_values(array_unique(array_merge($had, $names)));
+			}
+		}
+	} while ($out['fixtures'] !== $before);
 	return $found[$root] = $out;
 }
 
@@ -738,9 +823,9 @@ function coverage_test_code($root) {
  * coverage_map_with_functions()) holds one of the changed keys; a file with no
  * answer, a whole-file answer, or a suite with no set selects as a file.
  * COVERAGE_SEEN_UNLOADED as the answer selects every suite that asks for pages.
- * $fixture_readers: coverage_fixture_readers(), the test code that names a
- * shared fixture; null means unknown, and a shared fixture then selects
- * every suite.
+ * $fixture_readers: coverage_fixture_readers(), which test code names which
+ * fixtures; null means unknown, and a shared fixture then selects every suite,
+ * one in an area's own folder every suite of that area.
  * Returns ['run_all' => reason|'', 'selected' => [path => reason],
  *          'uncovered' => [path, ...]].
  */
@@ -802,19 +887,18 @@ function coverage_select($tests, $map, $changed, $code_unchanged = array(), $fn_
 			}
 			if ($hit === '' && strpos($c, '/fixtures/') !== false) {
 				$fx_parent = substr($c, 0, strpos($c, '/fixtures/') + 1);
-				if ($fx_parent === 'public_html/tests/') {
-					// The shared fixtures: every suite whose test code could name one.
-					if ($fixture_readers === null || isset($fixture_readers[$path]) || array_intersect_key($reach, $fixture_readers)) {
-						$hit = 'shares fixtures with ' . $c;
-					}
-				} elseif (strpos($path, $fx_parent) === 0) {
+				$near = $fx_parent === 'public_html/tests/' || strpos($path, $fx_parent) === 0;
+				if ($fixture_readers === null ? $near : coverage_reads_fixture(substr($c, strlen($fx_parent) + strlen('fixtures/')), $near, array($path => true) + $reach, $fixture_readers)) {
 					$hit = 'shares fixtures with ' . $c;
 				}
 			}
-			if ($hit === '') {
+			if ($hit === '' && !(isset($code_unchanged[$c]) && basename($c) === 'Cargo.lock')) {
 				foreach ($covers as $g) {
 					if (coverage_glob_match($g, $c)) { $hit = 'covers ' . $c . ' (' . $g . ')'; break; }
 				}
+			}
+			if ($hit === '' && substr($path, -3) === '.sh' && !isset($code_unchanged[$c]) && coverage_gate_names($path, $c)) {
+				$hit = 'names ' . $c;
 			}
 			// A page may read a file that is not PHP, find one that came or went, and turn a
 			// visitor away by a line of one it never loads. Where the pages' own reach is known,

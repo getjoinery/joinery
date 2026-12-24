@@ -17,6 +17,7 @@
  * The fixture plugin is written under plugins/ for the run and installed on
  * the test database.
  *
+ * @version 1.1 - one Sync answers for the new block and the refused one
  * @version 1.0
  */
 if (php_sapi_name() !== 'cli') { echo "This test must be run from the command line.\n"; exit(1); }
@@ -70,13 +71,6 @@ $manager->activate($name);
 $type = Component::GetByColumn('com_type_key', $type_key, true);
 check($type && $type->get('com_is_active'), 'is on again once the plugin is');
 
-section('A block added by a newer version of a plugin that is on');
-file_put_contents("$dir/views/components/zzblocks_second.json", json_encode(array('title' => 'HarnessTest second', 'config_schema' => array('fields' => array()))));
-file_put_contents("$dir/views/components/zzblocks_second.php", '<p>second</p>');
-$result = $manager->sync();
-$second = Component::GetByColumn('com_type_key', 'zzblocks_second', true);
-check($second && $second->get('com_is_active'), 'Sync with Filesystem registers it', json_encode($result['warnings'] ?? array()));
-
 section('A block the database refuses');
 $manager->deactivate($name);
 $too_long = array('title' => 'HarnessTest widget', 'category' => str_repeat('c', 80), 'config_schema' => array('fields' => array()));
@@ -99,8 +93,14 @@ try {
 	$inside = DbConnector::transaction(function () { ThemeManager::getInstance()->syncComponentTypes(); return (int)DbConnector::get_instance()->get_db_link()->query('SELECT 1')->fetchColumn(); });
 } catch (Throwable $e) { $inside = $e->getMessage(); }
 check($inside === 1, 'and a transaction it runs in stays usable', (string)$inside);
+
+section('A block added by a newer version of a plugin that is on');
+file_put_contents("$dir/views/components/zzblocks_second.json", json_encode(array('title' => 'HarnessTest second', 'config_schema' => array('fields' => array()))));
+file_put_contents("$dir/views/components/zzblocks_second.php", '<p>second</p>');
 $result = $manager->sync();
+$second = Component::GetByColumn('com_type_key', 'zzblocks_second', true);
+check($second && $second->get('com_is_active'), 'Sync with Filesystem registers it, beside the refused one', json_encode($result['warnings'] ?? array()));
 check(strpos(implode(' ', (array)($result['warnings'] ?? array())), 'page blocks not registered') !== false,
-	'and Sync says so under what needs attention', json_encode($result['warnings'] ?? array()));
+	'and says the refused one under what needs attention', json_encode($result['warnings'] ?? array()));
 
 harness_finish();

@@ -59,6 +59,9 @@ echo "== a night that passes, with no card open =="
 night "$T/pass.json"
 chk "it is logged in one line, with the commit and the minutes" "$(cut -d' ' -f2- "$T/log")" "pass abc1234: 3 of 3 suites passed, everyday tests 25.5 minutes, slow 61"
 chk "and no card is made or touched" "$(calls new)$(calls note)$(calls done)" "000"
+sed 's/^{/{"reuse":{"reused":2},/' "$T/pass.json" > "$T/lent.json"; : > "$T/log"; night "$T/lent.json"
+chk "slow suites whose pass of the week stood are counted" "$(cut -d' ' -f2- "$T/log")" "pass abc1234: 3 of 3 suites passed, 2 of them slow ones on a pass of the last seven days, everyday tests 25.5 minutes, slow 61"
+chk "the night runs every everyday suite, and the slow ones by that rule" "$(grep -c 'run.php" db --copy=HEAD --slow-weekly --json' "$SCRIPT")" "1"
 
 echo "== a night with failures =="
 night "$T/fail.json" 1

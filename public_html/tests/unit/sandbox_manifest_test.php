@@ -2,9 +2,11 @@
 /** @joinery-test
  * name: sandbox_manifest
  * tier: safe
+ * slow: true
  * parallel: true
  * env: any
  * needs: []
+ * covers: [public_html/includes/Sandbox*.php, public_html/utils/sandbox_*.php, public_html/data/sandbox_*.php, public_html/adm/admin_sandbox_*.php, public_html/docs/examples/notes_sample/**, public_html/tests/lib/sandbox.php]
  */
 /**
  * A sandboxed plugin's manifest (SandboxManifest) and the contents rule

@@ -4,7 +4,7 @@
  * tier: safe
  * env: any
  * needs: []
- * covers: [maintenance_scripts/install_tools/**, maintenance_scripts/sysadmin_tools/**, public_html/composer.json, public_html/includes/cloudflare_ip_ranges.txt, public_html/plugins/mail_apps/provisioning/**, public_html/plugins/mailbox/provisioning/**, public_html/utils/*.php, public_html/plugins/server_manager/includes/SupportBundlePublisher.php, public_html/tests/email/auth_analysis.php]
+ * covers: [maintenance_scripts/install_tools/**, maintenance_scripts/sysadmin_tools/**, public_html/composer.json, public_html/includes/cloudflare_ip_ranges.txt, public_html/plugins/mail_apps/provisioning/**, public_html/plugins/mailbox/provisioning/**, public_html/utils/*.php, public_html/plugins/server_manager/includes/SupportBundlePublisher.php, public_html/tests/email/auth_analysis.php, public_html/tests/integration/*_gate.sh, public_html/tests/lib/joinery_data_root_rig.sh]
  */
 /**
  * The promises the published install path makes, held to the code that makes them.
@@ -4633,9 +4633,14 @@ check(strpos($pool_src, 'MNT="${ROOT}/srv/joinery"') !== false && strpos($pool_s
 	'the disk pool is the data root, and Docker keeps its data at /srv/joinery/docker');
 check(preg_match('/if \\[\\[ -n "\\$ROOT" && "\\$EUID" -eq 0 \\]\\]; then\\n(?:[^\\n]*\\n){0,2}\\s*exit 1/', $pool_src) === 1,
 	'the disk pool refuses its test root as root, where the data root tool would write the real host (reviewer2 F3)');
-foreach (array('joinery_data_root_gate.sh', 'docker_disk_pool_gate.sh') as $gate_name) {
-	$gate_src = (string)@file_get_contents(PathHelper::getIncludePath('tests/integration/' . $gate_name));
-	check(strpos($gate_src, 'if [ "$(id -u)" = "0" ]; then echo "  SKIP: this gate runs unprivileged"') !== false,
+// The two data-root gates share their stubs, and the line, in one file they source.
+$rig_src = (string)@file_get_contents(PathHelper::getIncludePath('tests/lib/joinery_data_root_rig.sh'));
+foreach (array('joinery_data_root_gate.sh', 'joinery_data_root_encryption_gate.sh', 'docker_disk_pool_gate.sh') as $gate_name) {
+	$gate_src = str_replace('. "$ROOT_DIR/public_html/tests/lib/joinery_data_root_rig.sh"', $rig_src,
+		(string)@file_get_contents(PathHelper::getIncludePath('tests/integration/' . $gate_name)));
+	$skips = strpos($gate_src, 'if [ "$(id -u)" = "0" ]; then echo "  SKIP: this gate runs unprivileged"');
+	$stubs = strpos($gate_src, 'mktemp -d');
+	check($skips !== false && $stubs !== false && $skips < $stubs,
 		"{$gate_name} skips as root, where its stubs would report the real host rewritten as success");
 }
 check(strpos($install_src, '. "$SCRIPT_DIR/_docker_daemon_json.sh"') !== false && strpos($install_src, 'python3 - "$DAEMON_JSON" "$1" "$2"') === false,

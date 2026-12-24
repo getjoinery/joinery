@@ -5,6 +5,7 @@
  * parallel: true
  * env: dev-only
  * needs: []
+ * covers: [public_html/**, sync/Cargo.toml]
  */
 /**
  * Standing gate on the shape of the test estate itself (read-only, no DB).
@@ -45,6 +46,10 @@
  *    by name; and one that builds with cargo needs `rust`, which is what keeps
  *    two of them apart.
  *
+ * 7. What a suite reads without loading is known: every fixture has test code
+ *    that names it, and the Drive sync gates cover every crate they build.
+ *
+ * @version 1.4 - every fixture has a reader, and the sync gates name their crates
  * @version 1.3 - every suite that can meet a fixture plugin walks with tree_walk(), not only those of the test-db lane
  * @version 1.2 - what a pooled shell gate may not do, and the runner's order for them
  * @version 1.1 - `alone: true`: the split, and which suites must say it
@@ -216,6 +221,30 @@ foreach (harness_discover($public_root)['declared'] as $d) {
 }
 check(!$slow_silent, 'each names a file or a whole folder in covers:, so a change to that runs it (tests/lib/everyday.php)', implode('; ', $slow_silent));
 check(!$slow_tier, 'and is of a tier a change is tested with: no other one runs unless named', implode('; ', $slow_tier));
+
+section('What a test reads is known to the runner');
+$readers = coverage_fixture_readers($public_root);
+$orphans = array();
+foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator($public_root . '/tests', FilesystemIterator::SKIP_DOTS)) as $f) {
+	$rel = 'public_html/' . substr($f->getPathname(), strlen($public_root) + 1);
+	if (($at = strpos($rel, '/fixtures/')) === false) continue;
+	$near = substr($rel, 0, $at + 1);
+	$name = substr($rel, $at + strlen('/fixtures/'));
+	foreach ($readers as $reader => $names) {
+		if (coverage_reads_fixture($name, $near === 'public_html/tests/' || strpos($reader, $near) === 0, array($reader => true), $readers)) continue 2;
+	}
+	$orphans[] = $rel;
+}
+check(!$orphans, 'every fixture under tests/ has test code that names it, or a change to it would run nothing (coverage_fixture_readers())', implode('; ', $orphans));
+$workspace = (string)@file_get_contents(dirname($public_root) . '/sync/Cargo.toml');
+$members = preg_match('/^members\s*=\s*\[(.*?)\]/ms', $workspace, $m) && preg_match_all('/"([^"]+)"/', $m[1], $mm) ? $mm[1] : array();
+// The Local AI app shares the workspace and has tests of its own; the Drive client uses nothing of it.
+$unsaid = array();
+foreach (array('sync_engine', 'sync_sim', 'sync_daemon_pacing') as $gate) {
+	$covers = harness_parse_metadata($public_root . '/tests/functional/sync/' . $gate . '_gate.sh')['covers'] ?? array();
+	foreach (array_diff($members, array('jla')) as $crate) if (!in_array('sync/' . $crate . '/**', $covers, true)) $unsaid[] = $gate . ': sync/' . $crate . '/**';
+}
+check(count($members) > 5 && !$unsaid, 'the Drive sync gates cover every crate of the workspace they build but jla', implode('; ', $unsaid) ?: count($members) . ' members');
 
 section('Nothing that looks like a test is invisible to the runner');
 check(empty($undeclared),

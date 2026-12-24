@@ -5,6 +5,7 @@
  * parallel: true
  * env: any
  * needs: []
+ * covers: [public_html/tests/integration/site_run_spec_gate.sh, public_html/tests/integration/agent_job_marker_gate.sh]
  */
 /**
  * The --changed selection logic, fed fabricated maps and change lists.
@@ -120,6 +121,17 @@ $readers = coverage_fixture_readers(dirname(__DIR__, 2));
 check(isset($readers['public_html/tests/unit/changed_selection_test.php']) && !isset($readers[$hp]) && !isset($readers['public_html/tests/lib/http.php']),
 	'read from the test code itself; the harness says the word and reads none', count($readers) . ' files');
 
+check(coverage_fixtures_named('the fixtures of a suite, and FIXTURES') === array() && coverage_fixtures_named("'/fixtures/mail_' . \$x") === array('mail_')
+	&& coverage_fixtures_named('"$HERE/fixtures/$name"') === true && coverage_fixtures_named("__DIR__ . '/fixtures'") === true && coverage_fixtures_named('F=$HERE/fixtures') === true,
+	'a text names the fixtures it writes a path to, by the start of the name, or does not say which');
+$named = array($own_area = 'public_html/tests/vault/registry_test.php' => array('sealed.'), $gate['path'] => array('sealed.bin'), $mailbox['path'] => true);
+$pick = function (string $fixture) use ($tests, $map, $named) {
+	return array_keys(coverage_select($tests, $map, array($fixture), array(), array(), $named)['selected']);
+};
+check($pick('public_html/tests/vault/fixtures/sealed.bin') === array($own_area, $gate['path']), 'a fixture selects the suites that name it, wherever they are', json_encode($pick('public_html/tests/vault/fixtures/sealed.bin')));
+check($pick('public_html/tests/vault/fixtures/other.bin') === array(), 'and no suite of its area that names another');
+check($pick('public_html/plugins/mailbox/tests/fixtures/any.eml') === array($mailbox['path']), 'one that does not say which it reads is selected by any fixture of its own area');
+
 section('covers: globs — reach without loading');
 
 check(coverage_glob_match('sync/**', 'sync/jd-core/src/reconcile.rs'), '** crosses directories');
@@ -138,6 +150,16 @@ $bare = $T('public_html/tests/integration/bare_gate.sh');
 $r = coverage_select(array($bare), array($bare['path'] => array('files' => array(), 'covers' => array())), array('public_html/includes/Anything.php'));
 check(isset($r['selected'][$bare['path']]) && strpos($r['selected'][$bare['path']], 'no covers') !== false,
 	'a shell gate that declares no covers: is selected by any change: it never said what it tests', json_encode($r['selected']));
+
+// This file's own folder holds the gate: its code is read where it stands.
+$names = $T('public_html/tests/integration/site_run_spec_gate.sh', array(), array('maintenance_scripts/install_tools/_site_run_spec.sh'));
+$sel_names = function ($file) use ($names) {
+	return coverage_select(array($names), array($names['path'] => array('files' => array(), 'covers' => array())), array($file))['selected'][$names['path']] ?? '';
+};
+check($sel_names('maintenance_scripts/sysadmin_tools/recreate_site.sh') === 'names maintenance_scripts/sysadmin_tools/recreate_site.sh',
+	'a shell gate is selected by a file its code names and its covers: does not');
+check($sel_names('maintenance_scripts/sysadmin_tools/site_reads_of_nothing.sh') === '' && $sel_names('public_html/docs/installation.md') === ''
+	&& $sel_names('public_html/VERSION') === '', 'and by no other, nor by the release number, of which it writes one of its own');
 
 section('Uncovered names code, not prose');
 
@@ -187,6 +209,15 @@ $gate_php = $T('public_html/tests/functional/sync/php_reader_gate.sh', array(), 
 $r = coverage_select(array($gate_php), array($gate_php['path'] => array('files' => array(), 'covers' => array())), array('public_html/includes/Reader.php'), array('public_html/includes/Reader.php' => true));
 check(count($r['selected']) === 1 && strpos(reset($r['selected']), 'covers') === 0,
 	'a covers: glob still selects: the suite declares it reads the text', json_encode($r['selected']));
+
+$lock = "version = 4\n\n[[package]]\nname = \"ours\"\nversion = \"0.2.5\"\ndependencies = [\n \"serde\",\n]\n\n[[package]]\nname = \"serde\"\nversion = \"1.0.1\"\nsource = \"registry\"\n";
+$locks = coverage_code_unchanged(array('sync/Cargo.lock' => array($lock, str_replace('0.2.5', '0.2.6', $lock)), 'other/Cargo.lock' => array($lock, str_replace('1.0.1', '1.0.2', $lock))));
+check($locks === array('sync/Cargo.lock' => true), 'a Cargo.lock with another version of a crate of our own is the same code; with another dependency it is not', json_encode($locks));
+$rust = $T('public_html/tests/functional/sync/rust_gate.sh', array(), array('sync/Cargo.lock'));
+$sel_lock = function (array $same) use ($rust) {
+	return count(coverage_select(array($rust), array($rust['path'] => array('files' => array(), 'covers' => array())), array('sync/Cargo.lock'), $same)['selected']);
+};
+check($sel_lock($locks) === 0 && $sel_lock(array()) === 1, 'and then it selects no suite that covers it');
 
 section('An edit inside function bodies reaches only who ran them');
 

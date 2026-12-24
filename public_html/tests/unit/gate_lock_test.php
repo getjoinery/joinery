@@ -5,8 +5,8 @@
  * slow: true
  * env: dev-only
  * needs: []
- * covers: [public_html/tests/lib/gate.php, public_html/tests/run.php, public_html/tests/lib/discovery.php]
- * timeout: 120
+ * covers: [public_html/tests/lib/gate.php, public_html/tests/run.php, public_html/tests/lib/discovery.php, public_html/tests/integration/agent_job_marker_gate.sh]
+ * timeout: 300
  */
 /**
  * The gate: one run at a time per box, run records, and result reuse
@@ -124,6 +124,24 @@ check(gate_reuse_refusal($res, array('needs' => array('dev-web')) + $meta, $rel,
 check(strpos(gate_reuse_refusal($res + array('header' => 'x'), $meta, $rel, array(), true), 'its header reads differently') === 0
 	&& gate_reuse_refusal($res + array('header' => coverage_header_id($meta)), $meta, $rel, array(), true) === '',
 	'one run under a header that reads differently today refuses');
+$under = function ($then, $now) use ($res, $rel, $meta, $SITE_ROOT, $ROOT, &$why) {
+	$why = array();
+	$run = array('tree' => 'T', 'run_id' => 'r', 'debug_env' => true, 'results' => array($rel => $res)) + ($then === null ? array() : array('software' => $then));
+	return isset(gate_reuse_plan(array(array('path' => $ROOT . '/' . $rel, 'meta' => $meta)), array($run), 'T', $SITE_ROOT, $ROOT, true, $why, null, $now)[$rel]);
+};
+check($under('one', 'one') && !$under('one', 'two') && strpos($why[$rel] ?? '', 'PHP, PostgreSQL or Apache') === 0 && !$under(null, 'one'),
+	'a pass under another PHP, PostgreSQL or Apache, or one that is not on record, is not lent, and the refusal says so', json_encode($why));
+$after = function (array $newer, string $then = 'T', string $mine = 'T', array $files = array()) use ($res, $rel, $meta, $SITE_ROOT, $ROOT, &$why) {
+	$why = array();
+	$res['files'] = array_merge($res['files'], $files);
+	$runs = array(array('tree' => $then, 'run_id' => 'r2', 'debug_env' => true, 'results' => array($rel => $newer + $res)), array('tree' => $mine, 'run_id' => 'r1', 'debug_env' => true, 'results' => array($rel => $res)));
+	return gate_reuse_plan(array(array('path' => $ROOT . '/' . $rel, 'meta' => $meta)), $runs, $mine, $SITE_ROOT, $ROOT, true, $why)[$rel]['reused_from']['run_id'] ?? 'none';
+};
+check($after(array('status' => 'pass')) === 'r2' && $after(array('status' => 'fail')) === 'none' && ($why[$rel] ?? '') === 'failed on this same code in a later run',
+	'a pass is not lent past a later fail on the same code, and the refusal says so', json_encode($why));
+check($after(array('status' => 'fail', 'reach_complete' => false, 'files' => array(), 'note' => 'timed out')) === 'none', 'nor past a later crash or timeout there');
+check($after(array('status' => 'skip')) === 'r1', 'a later run that skipped it says nothing');
+check(preg_match('/^[0-9a-f]{32}$/', gate_software_id()) === 1 && gate_software_id() === gate_software_id(), 'what is installed has one id');
 $copy_run = array('tree' => 'T', 'run_id' => 'r', 'private_copy' => true, 'debug_env' => true, 'results' => array($rel => $res));
 $elsewhere = $gate_dir . '/elsewhere'; // stands for the real tree a copy was made from
 mkdir($elsewhere . '/tests', 0755, true);
@@ -137,6 +155,12 @@ $lent = function ($run, $to) use ($rel, $meta, $SITE_ROOT, $ROOT, $elsewhere) {
 };
 check($lent(array('private_copy' => false) + $copy_run, 'real') && !$lent($copy_run, 'real') && $lent($copy_run, 'copy'),
 	'a private copy lends its results to another copy, never to the real tree');
+$copy_fail = array('results' => array($rel => array('status' => 'fail') + $res)) + $copy_run;
+$was_copy = getenv(PRIVATE_COPY_ENV);
+putenv(PRIVATE_COPY_ENV);
+check(gate_reuse_plan(array(array('path' => $rel, 'meta' => $meta)), array($copy_fail, array('private_copy' => false) + $copy_run), 'T', $SITE_ROOT, $ROOT, true) === array(),
+	'but a fail in one ends an older pass of the real tree');
+if ($was_copy !== false) putenv(PRIVATE_COPY_ENV . '=' . $was_copy);
 $reads = 'tests/integration/agent_job_marker_gate.sh';
 $lends = function ($run_agent, $my_agent, $suite) use ($res, $meta, $SITE_ROOT, $ROOT, &$why) {
 	$why = array();
@@ -191,6 +215,8 @@ $tree7 = $probe_tree("<?php class P { const X = 1; function a() { return 2; } fu
 $diff = gate_changed_between($SITE_ROOT, $tree2, $tree, $cu);
 check($rc_ui === 0 && $diff === array($probe_rel), 'a tree with one extra file differs by exactly that path', json_encode($diff));
 check($cu === array(), 'an added file is never a comment-only change');
+check($after(array('status' => 'fail'), $tree2, $tree, array($probe_rel)) === 'r1' && $after(array('status' => 'fail'), $tree2, $tree) === 'none',
+	'a later fail stands in the way only where what the suite reaches was the same', json_encode($why));
 $diff = gate_changed_between($SITE_ROOT, $tree2, $tree3, $cu);
 check($diff === array($probe_rel) && isset($cu[$probe_rel]), 'a PHP file whose comment changed differs, and is named comment-only', json_encode($cu));
 $diff = gate_changed_between($SITE_ROOT, $tree2, $tree4, $cu);
@@ -223,6 +249,37 @@ check($r2['exit'] === 0 && strpos($r2['out'], 'Reused: 1 of 1 results from 1 ear
 check(strpos($r2['out'], '[reused: ') !== false, 'the result line says it was borrowed');
 $r3 = $runner('--only=' . $CHEAP . ' --fresh');
 check($r3['exit'] === 0 && strpos($r3['out'], 'Reused:') === false, '--fresh borrows nothing');
+$r3w = $runner('--only=' . $CHEAP . ' --slow-weekly');
+check($r3w['exit'] === 0 && strpos($r3w['out'], 'Reused:') === false, '--slow-weekly runs an everyday suite again', $r3w['out']);
+// A slow suite that is quick: sandboxed plugins are off by default (EVERYDAY_SET_ASIDE).
+$slow_one = '--only=tests/unit/sandbox_manifest_test.php';
+$before = glob($gate_dir . '/runs/*.json');
+// Read as the run goes on: a killed one leaves its record as it stood then.
+$going = proc_open('exec env JOINERY_GATE_DIR=' . escapeshellarg($gate_dir) . ' ' . escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg($ROOT . '/tests/run.php') . ' ' . $slow_one . ' --fresh',
+	array(1 => array('file', '/dev/null', 'w'), 2 => array('file', '/dev/null', 'w')), $going_pipes);
+$at_start = null;
+for ($i = 0; $i < 3000 && $at_start === null && proc_get_status($going)['running']; $i++) {
+	usleep(5000);
+	foreach (array_diff(glob($gate_dir . '/runs/*.json'), $before) as $f) $at_start = json_decode((string)file_get_contents($f), true);
+}
+proc_close($going);
+check(is_array($at_start) && $at_start['finished'] === null && count($at_start['slow_ran'] ?? array()) === 1, 'a record says from its start which slow suites it runs', json_encode($at_start));
+$own = array_values(array_diff(glob($gate_dir . '/runs/*.json'), $before));
+$three_days = $gate_dir . '/runs/' . gmdate('Ymd\THis\Z', time() - 3 * 86400) . '-9.json';
+check(count($own) === 1 && array_filter(json_decode(file_get_contents($own[0]), true)['slow_ran'] ?? array()) !== array(), 'and in the end with the function set of each');
+rename($own[0], $three_days);
+rename($own[0] . 'l', $three_days . 'l');
+$w2 = $runner($slow_one . ' --slow-weekly');
+check($w2['exit'] === 0 && strpos($w2['out'], 'Reused: 1 of 1') !== false, '--slow-weekly takes a slow suite\'s pass of three days ago', $w2['out']);
+$w3 = $runner($slow_one);
+check($w3['exit'] === 0 && strpos($w3['out'], 'Reused:') === false, 'which no other run does', $w3['out']);
+foreach (array_diff(glob($gate_dir . '/runs/*'), $before, array_map(function ($f) { return $f . 'l'; }, $before), array($three_days, $three_days . 'l')) as $f) unlink($f);
+$less = json_decode(trim(file_get_contents($three_days . 'l')), true);
+$less['stats']['skipped'] = 1;
+file_put_contents($three_days . 'l', json_encode($less) . "\n");
+$w4 = $runner($slow_one . ' --slow-weekly');
+check($w4['exit'] === 0 && strpos($w4['out'], 'Reused:') === false && strpos($w4['out'], 'skipped checks it once ran') !== false, 'but not a pass that skipped a check the suite once ran', $w4['out']);
+foreach (array_diff(glob($gate_dir . '/runs/*'), $before, array_map(function ($f) { return $f . 'l'; }, $before)) as $f) unlink($f);
 $r3j = $runner('--only=' . $CHEAP . ' --json');
 $j = json_decode($r3j['out'], true);
 check(is_array($j) && ($j['reuse']['reused'] ?? 0) === 1 && !empty($j['results'][0]['reused_from']['run_id']),
@@ -255,6 +312,32 @@ file_put_contents($gate_dir . '/runs/' . $old . '.jsonl', '');
 touch($gate_dir . '/runs/' . $old . '.json', time() - GATE_RECORD_TTL_S - 60);
 gate_prune($gate_dir);
 check(!file_exists($gate_dir . '/runs/' . $old . '.json') && !file_exists($gate_dir . '/runs/' . $old . '.jsonl'), 'a record past the TTL goes, both files');
+$kept_at = function (int $age_s, array $record) use ($gate_dir, $old) {
+	$f = $gate_dir . '/runs/' . $old . '.json';
+	file_put_contents($f, json_encode($record));
+	file_put_contents($f . 'l', "{\"path\":\"a_gate.sh\"}\n{\"path\":\"b_test.php\"}\n");
+	touch($f, $then = time() - $age_s);
+	gate_prune($gate_dir);
+	gate_prune($gate_dir);
+	clearstatcache();
+	$left = !file_exists($f) ? (file_exists($f . 'l') ? 'lines without a record' : 'gone') : trim(file_get_contents($f . 'l')) . (filemtime($f) === $then ? '' : ' (younger)') . implode(',', array_keys(gate_slow_sets($gate_dir)));
+	@unlink($f); @unlink($f . 'l');
+	return $left;
+};
+$slow_run = array('tree' => 'T', 'slow_ran' => array('a_gate.sh' => '', 'c_test.php' => 'set1'));
+check($kept_at(GATE_RECORD_TTL_S + 60, $slow_run) === '{"path":"a_gate.sh"}set1', 'one that ran slow suites keeps their lines alone, its own age and their function sets', $kept_at(GATE_RECORD_TTL_S + 60, $slow_run));
+check($kept_at(GATE_RECORD_TTL_S + 60, array('slow_ran' => array())) === 'gone' && $kept_at(GATE_SLOW_RECORD_TTL_S + 60, $slow_run) === 'gone', 'one that ran none goes, and so does that one once the week its passes may stand is over');
+check(substr_count($kept_at(60, $slow_run), 'path') === 2, 'a young one is kept whole');
+$ids = function (int $max_age_s) use ($gate_dir) {
+	$seen = array();
+	foreach (gate_records_load($gate_dir, '', $max_age_s) as $run) $seen[] = $run['run_id'];
+	return $seen;
+};
+$aged = gmdate('Ymd\THis\Z', time() - 3 * 86400) . '-7';
+file_put_contents($gate_dir . '/runs/' . $aged . '.json', json_encode(array('tree' => 'T')));
+check(!in_array($aged, $ids(GATE_RECORD_TTL_S), true) && in_array($aged, $ids(GATE_SLOW_PASS_S), true) && GATE_SLOW_PASS_S < GATE_SLOW_RECORD_TTL_S,
+	'a pass three days old is on offer only to a run that takes slow passes of the last seven days');
+@unlink($gate_dir . '/runs/' . $aged . '.json');
 
 // ---------------------------------------------------------------------------
 section('One gate at a time');

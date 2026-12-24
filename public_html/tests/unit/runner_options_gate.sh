@@ -37,7 +37,7 @@ echo "== --help prints usage and runs nothing =="
 php "$RUNNER" --help >"$T/out" 2>"$T/err"; rc=$?
 chk "--help exits 0" "$rc" "0"
 chk "--help prints the usage line" "$(grep -c '^Usage: php tests/run.php' "$T/out")" "1"
-chk "--help names every option" "$(grep -cE '^  --(filter|only|changed|mine|files|copy|slow|fresh|no-wait|serial|timeout|json|list|help)' "$T/out")" "14"
+chk "--help names every option" "$(grep -cE '^  --(filter|only|changed|mine|files|copy|slow|fresh|slow-weekly|no-wait|serial|timeout|json|list|help)' "$T/out")" "15"
 chk "--help runs no test" "$(grep -c 'PASS\|FAIL' "$T/out")" "0"
 php "$RUNNER" -h >"$T/out2" 2>/dev/null; rc=$?
 chk "-h is the same" "$rc:$(cmp -s "$T/out" "$T/out2" && echo same)" "0:same"
@@ -68,6 +68,10 @@ chk "--list --json exits 0 with JSON" "$rc:$(head -c1 "$T/out")" "0:{"
 echo "== --slow and --copy=HEAD parse; a copy holds one thing =="
 php "$RUNNER" --list --slow >"$T/out" 2>"$T/err"; rc=$?
 chk "--slow is an option" "$rc" "0"
+php "$RUNNER" --list --slow-weekly >"$T/out" 2>"$T/err"; rc=$?
+chk "--slow-weekly is an option" "$rc" "0"
+php "$RUNNER" db --fresh --slow-weekly >"$T/out" 2>"$T/err"; rc=$?
+chk "with --fresh it is refused" "$rc:$(grep -c 'conflict' "$T/err")" "2:1"
 php "$RUNNER" db --mine --copy=HEAD >"$T/out" 2>"$T/err"; rc=$?
 chk "--mine with --copy=HEAD is refused" "$rc:$(grep -c 'conflict' "$T/err")" "2:1"
 php "$RUNNER" db --copy=HAED >"$T/out" 2>"$T/err"; rc=$?

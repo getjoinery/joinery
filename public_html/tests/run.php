@@ -20,6 +20,7 @@
  *   php tests/run.php --list          # list discovered tests, run nothing
  *   php tests/run.php --help          # usage; an option nobody declared is refused, not ignored
  *   php tests/run.php db --fresh      # run every selected suite; borrow no result
+ *   php tests/run.php db --slow-weekly # the same, but a slow suite's pass of the last seven days that still holds stands
  *   php tests/run.php db --no-wait    # exit 3 at once if another run holds the gate or the test database
  *   php tests/run.php db --mine --slow # with the slow suites the change can reach
  *
@@ -33,8 +34,9 @@
  * lock frees. Smaller runs (a --only, a narrow --filter or --changed) never
  * queue. Every run leaves a record of the tree it tested and the files each
  * suite reached, and a later run borrows a suite's result when none of those
- * files differ between the two trees — --fresh refuses to. The pre-publish
- * gate is `db --fresh`. See tests/lib/gate.php.
+ * files differ between the two trees — --fresh refuses to, and --slow-weekly
+ * borrows for slow suites alone. The night run and the pre-publish gate are
+ * `db --slow-weekly` in a private copy. See tests/lib/gate.php.
  *
  * tier and env are separate axes: tier (safe|db|test-db|live|deploy) is blast radius
  * and drives which batch runs; env (any|prod-verify|dev-only) is where a test
@@ -89,10 +91,12 @@ $timeout_override = null;     // --timeout= overrides every test's declared time
 $copy_mode = '';              // --mine, --files or --copy: run in a private copy of the tree
 $mine_named = array();        // --mine=PATH,...: files to test beside the ones the log says are mine; --files=PATH,...: only these
 $want_fresh = false;          // --fresh: run everything selected, borrow no result
+$slow_weekly = false;         // --slow-weekly: borrow for slow suites alone, a pass of the last seven days
 $want_slow = false;           // --slow: a scoped run keeps every slow suite the change can reach
 $no_wait = false;             // --no-wait: exit 3 when the gate is held instead of waiting
 foreach ($args as $a) {
 	if ($a === '--fresh') { $want_fresh = true; continue; }
+	if ($a === '--slow-weekly') { $slow_weekly = true; continue; }
 	if ($a === '--no-wait') { $no_wait = true; continue; }
 	if ($a === '--slow') { $want_slow = true; continue; }
 	if (strpos($a, '--filter=') === 0)  { $filter = substr($a, strlen('--filter=')); continue; }
@@ -138,6 +142,7 @@ function runner_usage(): string {
 		. "  --copy[=HEAD]    run in a private copy of the whole tree as it stands now, or of the last commit\n"
 		. "  --slow           with --changed, --mine or --files: also the slow suites the files can reach\n"
 		. "  --fresh          run every selected suite; borrow no earlier result\n"
+		. "  --slow-weekly    the same, but a slow suite is not run again while a pass of the last seven days holds\n"
 		. "  --no-wait        exit 3 at once if another run holds the gate or the test database\n"
 		. "  --serial         disable the test-db lane overlap\n"
 		. "  --timeout=SECS   override every test's declared timeout\n"
@@ -160,6 +165,11 @@ if ($changed_mode && $only !== '') {
 }
 if (!in_array($tier_arg, $valid_tiers, true)) {
 	fwrite(STDERR, "Unknown tier '$tier_arg'. Use one of: " . implode(', ', $valid_tiers) . "\n\n" . runner_usage());
+	exit(2);
+}
+
+if ($want_fresh && $slow_weekly) {
+	fwrite(STDERR, "--fresh and --slow-weekly conflict: --fresh borrows no pass, --slow-weekly those of slow suites.\n");
 	exit(2);
 }
 
@@ -354,6 +364,11 @@ function harness_unmet_needs(array $needs) {
 					$cache[$need] = runner_plugin_need($need)
 						&& trim((string)shell_exec('command -v sshpass 2>/dev/null')) !== '';
 					break;
+				case 'data-root-encryption':
+					// The host's own encryption of its data root is offered to nobody
+					// until this setting is on. A run that names the suite has it.
+					$cache[$need] = (string)$settings->get_setting('data_root_encryption_offered') === '1';
+					break;
 				case 'psalm':
 					// Psalm is a developer tool outside the repository
 					// (tests/lib/undefined_variables.php says where it is found).
@@ -441,7 +456,8 @@ $collect = function () use (&$declared, &$to_run, &$skipped_env, &$skipped_needs
 
 		// needs gate: an unmet dependency (macmini off, node absent, missing creds)
 		// is a SKIP with a reason — not a hard failure, and not a silent pass.
-		$unmet = harness_unmet_needs($d['meta']['needs'] ?? array());
+		// A feature that is not offered is tested when the run names its suite.
+		$unmet = harness_unmet_needs(array_diff($d['meta']['needs'] ?? array(), $only !== '' ? array('data-root-encryption') : array()));
 		if ($unmet) {
 			$skipped_needs[] = $d + array('reason' => 'unmet needs: ' . implode(', ', $unmet));
 			continue;
@@ -592,12 +608,20 @@ $gate_dir = gate_dir($ROOT, $debug_on);
 gate_prune($gate_dir);
 $SITE_ROOT = dirname($ROOT);
 $my_tree = $tier_arg === 'deploy' ? null : gate_tree_id($SITE_ROOT);
+$my_software = $tier_arg === 'deploy' ? '' : gate_software_id();
 $reused = array();      // rel path => a result borrowed from an earlier run
 $reuse_runs = array();  // run_id => how many results came from it
 $reuse_why = array();   // rel path => why the newest record that had it was refused
-$take_reuse = function () use (&$selection, &$to_run, &$reused, &$reuse_runs, &$reuse_why, $gate_dir, &$my_tree, &$my_agent, $SITE_ROOT, $ROOT, $debug_on, $want_fresh) {
-	if ($want_fresh || $my_tree === null || !$to_run) return;
-	$plan = gate_reuse_plan($to_run, gate_records_load($gate_dir), $my_tree, $SITE_ROOT, $ROOT, $debug_on, $reuse_why, $my_agent);
+$take_reuse = function () use (&$selection, &$to_run, &$reused, &$reuse_runs, &$reuse_why, $gate_dir, &$my_tree, &$my_agent, $SITE_ROOT, $ROOT, $debug_on, $want_fresh, $slow_weekly, $my_software) {
+	$ask = $slow_weekly ? array_values(array_filter($to_run, function ($d) { return !empty($d['meta']['slow']); })) : $to_run;
+	if ($want_fresh || $my_tree === null || !$ask) return;
+	$records = gate_records_load($gate_dir, '', $slow_weekly ? GATE_SLOW_PASS_S : GATE_RECORD_TTL_S);
+	$plan = gate_reuse_plan($ask, $records, $my_tree, $SITE_ROOT, $ROOT, $debug_on, $reuse_why, $my_agent, $my_software);
+	// A run that proves the whole tree takes no pass that checked less than the suite can here: run, it may check all.
+	if ($slow_weekly) foreach (array_filter($plan, 'coverage_checked_nothing') + coverage_skipped_more($plan, coverage_map_load($ROOT), $ROOT) as $rel => $how) {
+		unset($plan[$rel]);
+		$reuse_why[$rel] = 'skipped checks it once ran';
+	}
 	if ($selection !== null) foreach ($to_run as $d) {
 		$rel = harness_rel($d['path'], $ROOT);
 		if (isset($plan[$rel]) && everyday_time_again($rel, $d['meta'], $selection['changed'], (int)$plan[$rel]['duration_ms'])) unset($plan[$rel]);
@@ -724,12 +748,16 @@ if ($uses_test_db && $debug_on) {
 	if ($test_db_refresh !== '' && !$want_json) echo $test_db_refresh . "\n";
 }
 
+// The slow suites this run runs itself: what of its record is worth more than two days
+// (gate_prune()). Written at the start, so that a run that is killed keeps it.
+$slow_ran = array();
+foreach ($to_run as $d) if (!empty($d['meta']['slow'])) $slow_ran[harness_rel($d['path'], $ROOT)] = '';
 $run_info = array(
 	'pid' => getmypid(), 'started' => gmdate('Y-m-d\TH:i:s\Z'), 'started_ts' => time(),
 	'tier' => $tier_arg, 'args' => array_values(array_filter($args, function ($a) { return strpos($a, '--') === 0; })),
 	'filter' => $filter, 'only' => $only, 'changed_mode' => $changed_mode,
-	'selected' => count($to_run) + count($reused), 'tree' => $my_tree, 'agent' => $my_agent, 'debug_env' => $debug_on,
-	'locked' => $gate_held, 'private_copy' => $shared_root !== null,
+	'selected' => count($to_run) + count($reused), 'tree' => $my_tree, 'agent' => $my_agent, 'software' => $my_software, 'debug_env' => $debug_on,
+	'locked' => $gate_held, 'private_copy' => $shared_root !== null, 'slow_ran' => $slow_ran,
 ) + gate_session_identity();
 $run_id = gate_record_start($gate_dir, $run_info);
 // Everything, on a commit as it is: what this run finds is kept for the ones after it.
@@ -1049,7 +1077,7 @@ if ($debug_on && $only === '' && array_intersect($selected_tiers, EVERYDAY_TIERS
 	}
 }
 // Function sets live as long as a record could still name them.
-coverage_fnsets_prune($ROOT, GATE_RECORD_TTL_S);
+coverage_fnsets_prune($ROOT, GATE_RECORD_TTL_S, gate_slow_sets($gate_dir));
 
 // The real repository, compared with how this run found it. A change a suite
 // made fails the run as an entry of its own, saying what to put back; a
@@ -1100,9 +1128,10 @@ $not_borrowed = array(); // refusal reason => suites it blocked, most first
 foreach ($reuse_why as $rel => $w) $not_borrowed[$w] = ($not_borrowed[$w] ?? 0) + 1;
 arsort($not_borrowed);
 $reuse_summary = array('reused' => count($reused), 'ran' => $tests_total - count($reused),
-	'from_runs' => $reuse_runs, 'not_borrowed' => $not_borrowed, 'fresh' => $want_fresh);
+	'from_runs' => $reuse_runs, 'not_borrowed' => $not_borrowed, 'fresh' => $want_fresh, 'slow_weekly' => $slow_weekly);
 $gate_summary = array('locked' => $gate_held, 'waited_s' => $gate_waited_s, 'cutoff' => $gate_cutoff);
-gate_record_finish($gate_dir, $run_id, array('totals' => $totals, 'reuse' => $reuse_summary, 'waited_s' => $gate_waited_s));
+foreach ($results as $r) if (isset($slow_ran[$r['path']])) $slow_ran[$r['path']] = $r['functions_set'] ?? '';
+gate_record_finish($gate_dir, $run_id, array('totals' => $totals, 'reuse' => $reuse_summary, 'waited_s' => $gate_waited_s, 'slow_ran' => $slow_ran));
 // What a whole run of a commit found is kept for the runs after it: a suite that failed
 // there fails for a reason the next session's change did not bring.
 $last_full = everyday_last_full($gate_dir);
