@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 
 # reconcile_site.sh - a site's SHAPE: read it, or make a site match this machine's
+# Version: 1.6.2 - a yes or no is asked with nothing piped into grep -q: under pipefail that now and then read as no
 # Version: 1.6.1 - an Apache this starts (no systemd, and it was stopped) is not handed the restore's locks: it held
 #                  the host converger off for as long as it ran
 # Version: 1.6.0 - a new name warns who loses their passkeys: those made for the domain the site leaves
@@ -176,7 +177,7 @@ fi
 # backup_files.sh 1.1.2. Listing sends none of the mail an attempt would.
 SUDO=""
 if [ "$(id -u)" -ne 0 ]; then
-    if command -v sudo > /dev/null 2>&1 && sudo -n -l 2>/dev/null | grep -Eq 'NOPASSWD:([[:space:]]*[A-Z]+:)*[[:space:]]*ALL([[:space:]]|$)'; then
+    if command -v sudo > /dev/null 2>&1 && grep -Eq 'NOPASSWD:([[:space:]]*[A-Z]+:)*[[:space:]]*ALL([[:space:]]|$)' < <(sudo -n -l 2>/dev/null); then
         SUDO="sudo"
     fi
 fi
@@ -580,9 +581,9 @@ if [ -n "$LEAVING_HOST" ] && [ "$LEAVING_HOST" != "$(host_of "$DOMAIN")" ]; then
     else
         DBC_RC=0
         DBC_OUT="$($SUDO php "$DBC" --from "$LEAVING_HOST" 2>&1)" || DBC_RC=$?
-        if [ "$DBC_RC" -ne 0 ] || ! printf '%s\n' "$DBC_OUT" | grep -q '^DOMAIN_BOUND='; then
+        if [ "$DBC_RC" -ne 0 ] || ! grep -q '^DOMAIN_BOUND=' <<< "$DBC_OUT"; then
             echo "RECONCILE_DOMAIN_BOUND unknown"
-            print_warning "Could not count who uses a passkey: $(printf '%s\n' "$DBC_OUT" | grep -m1 -E '^ERROR' || printf '%s\n' "$DBC_OUT" | tail -n 1)"
+            print_warning "Could not count who uses a passkey: $(grep -m1 -E '^ERROR' <<< "$DBC_OUT" || printf '%s\n' "$DBC_OUT" | tail -n 1)"
             print_warning "Passkeys made on ${LEAVING_HOST} do not work on ${DOMAIN}."
         else
             echo "RECONCILE_DOMAIN_BOUND $(printf '%s\n' "$DBC_OUT" | sed -n 's/^DOMAIN_BOUND=//p' | head -1)"

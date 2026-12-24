@@ -696,7 +696,7 @@ else
     else
         FIX="jygaterm_${RANDOM}_${RANDOM}"
         # Guard: never touch a real site name.
-        if docker ps -a --format '{{.Names}}' | grep -qx "$FIX" || [ -d "/var/www/html/$FIX" ]; then
+        if grep -qx "$FIX" < <(docker ps -a --format '{{.Names}}') || [ -d "/var/www/html/$FIX" ]; then
             echo "  FAIL: fixture name $FIX unexpectedly already exists; aborting"
             failed=$((failed+1))
         else
@@ -707,17 +707,17 @@ else
                 || docker run -d --name "$FIX" -v "${FIX}_postgres:/fixture" "joinery-${FIX}:latest" >/dev/null 2>&1
 
             out="$(bash "$SCRIPT" "$FIX" -y 2>&1)"
-            echo "$out" | grep -q "REMOVE_ACCOUNT_OK" && m=yes || m=no
+            grep -q "REMOVE_ACCOUNT_OK" <<< "$out" && m=yes || m=no
             chk "removal prints REMOVE_ACCOUNT_OK" "$m" "yes"
 
-            docker ps -a --format '{{.Names}}' | grep -qx "$FIX" && stillc=yes || stillc=no
+            grep -qx "$FIX" < <(docker ps -a --format '{{.Names}}') && stillc=yes || stillc=no
             chk "container is gone after removal" "$stillc" "no"
-            docker volume ls --format '{{.Name}}' | grep -q "^${FIX}_" && stillv=yes || stillv=no
+            grep -q "^${FIX}_" < <(docker volume ls --format '{{.Name}}') && stillv=yes || stillv=no
             chk "the \${site}_ volume is gone after removal" "$stillv" "no"
 
             # Idempotent re-run: nothing left → REMOVE_ACCOUNT_NOTHING, exit 0.
             out2="$(bash "$SCRIPT" "$FIX" -y 2>&1)"; rc=$?
-            echo "$out2" | grep -q "REMOVE_ACCOUNT_NOTHING" && n=yes || n=no
+            grep -q "REMOVE_ACCOUNT_NOTHING" <<< "$out2" && n=yes || n=no
             chk "a second run reports REMOVE_ACCOUNT_NOTHING" "$n" "yes"
             chk "a second run exits 0 (idempotent)" "$rc" "0"
 

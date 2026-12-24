@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 
 # verify_backup.sh - Prove a downloaded backup chain can be recovered, without restoring it
+# Version: 1.1.3 - a yes or no is asked with nothing piped into grep -q: under pipefail that now and then read as no
 # Version: 1.1.2 - the help opens a chain on its tamper tags; --manifest-sha256 is for a chain that carries none
 # Version: 1.1.1 - colours only on a terminal: captured output carries no escape codes
 # Version: 1.1.0 - a version-3 chain's run manifests are read in place of manifest.json
@@ -89,7 +90,7 @@ done
 
 [ -n "$ARTIFACT_DIR" ] || { print_error "--artifacts is required."; exit 2; }
 [ -d "$ARTIFACT_DIR" ] || { print_error "Artifact directory not found: $ARTIFACT_DIR"; exit 2; }
-if [ ! -f "$ARTIFACT_DIR/manifest.json" ] && ! { ls -1 "$ARTIFACT_DIR" 2>/dev/null | grep -qE '^manifest-[0-9]{4,}\.json$'; }; then
+if [ ! -f "$ARTIFACT_DIR/manifest.json" ] && ! grep -qE '^manifest-[0-9]{4,}\.json$' < <(ls -1 "$ARTIFACT_DIR" 2>/dev/null); then
     print_error "No manifest.json or manifest-NNNN.json in $ARTIFACT_DIR"; exit 2
 fi
 [ -n "$KEY_FILE" ] || { print_error "--key-file is required (recover it with backup_envelope.php open)."; exit 2; }

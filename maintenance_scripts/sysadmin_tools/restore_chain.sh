@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 
 # restore_chain.sh - Restore a project from an incremental backup chain
+# Version: 1.16.2 - a yes or no is asked with nothing piped into grep -q: under pipefail that now and then read as no
 # Version: 1.16.1 - what the run lists at the site root is compared in the shell. Piped into grep -q, which stops
 #   reading at its match, the comparison now and then failed under pipefail, and a listed entry was removed
 # Version: 1.16.0 - the data root grows as the restore fills it (keep_data_root_growing): the converger that
@@ -556,7 +557,7 @@ fi
 # backup_files.sh 1.1.2. Listing sends none of the mail an attempt would.
 SUDO=""
 if [ "$(id -u)" -ne 0 ]; then
-    if command -v sudo >/dev/null 2>&1 && sudo -n -l 2>/dev/null | grep -Eq 'NOPASSWD:([[:space:]]*[A-Z]+:)*[[:space:]]*ALL([[:space:]]|$)'; then SUDO="sudo"; fi
+    if command -v sudo >/dev/null 2>&1 && grep -Eq 'NOPASSWD:([[:space:]]*[A-Z]+:)*[[:space:]]*ALL([[:space:]]|$)' < <(sudo -n -l 2>/dev/null); then SUDO="sudo"; fi
 fi
 
 # One runner at a time: the host converger runs the plugin installers and

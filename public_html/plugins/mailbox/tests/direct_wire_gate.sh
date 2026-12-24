@@ -65,9 +65,9 @@ echo "== PHP and Go sign the same bytes =="
 GATE_OUT="$(bash "${SEALER}/direct_wire_gate.sh" 2>&1)"
 GATE_CODE=$?
 echo "${GATE_OUT}" | sed 's/^/  /'
-if [ "${GATE_CODE}" -eq 0 ] && echo "${GATE_OUT}" | grep -q "RESULT: PASS"; then
+if [ "${GATE_CODE}" -eq 0 ] && grep -q "RESULT: PASS" <<< "${GATE_OUT}"; then
     ok "the interop gate passed"
-elif echo "${GATE_OUT}" | grep -q "^SKIP:"; then
+elif grep -q "^SKIP:" <<< "${GATE_OUT}"; then
     echo "  SKIP: the interop gate could not run here"
 else
     bad "the interop gate failed — every Direct delivery or relay pull would fail verification"

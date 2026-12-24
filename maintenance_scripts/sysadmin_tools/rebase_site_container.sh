@@ -2,6 +2,7 @@
 # rebase_site_container.sh — move a Docker site onto a newer base image whose
 # PostgreSQL is a newer major version, carrying its database across.
 #
+# Version: 1.23 - a yes or no is asked with nothing piped into grep -q: under pipefail that now and then read as no
 # Version: 1.22 - the site's agent is held between two jobs before its writes stop or its container goes: a job it
 #                had in hand, or had just been handed, died with it and was never reported. swap refuses
 #                while it is at work, with nothing changed
@@ -568,7 +569,7 @@ if [ "$STAGE" = "prepare" ]; then
     NOT_CARRIED=""
     while IFS= read -r l; do
         [ -z "$l" ] && continue
-        printf '%s\n' "$FOREIGN" | grep -qxF -- "$l" || NOT_CARRIED="${NOT_CARRIED} ${l#publish=}"
+        grep -qxF -- "$l" <<< "$FOREIGN" || NOT_CARRIED="${NOT_CARRIED} ${l#publish=}"
     done <<< "$EXTRA_SPEC"
     [ -z "$NOT_CARRIED" ] || die "${SITE} publishes${NOT_CARRIED}, which its run spec does not carry — the rebuild would drop it and whatever depends on it. Nothing was changed."
     save_run_spec || die "could not keep ${SITE}'s run spec and environment in ${WORK}; nothing was changed"
@@ -733,7 +734,7 @@ if [ "$STAGE" = "swap" ]; then
     say "Restoring roles, then ${DB}"
     psql_in postgres < "${WORK}/roles.sql" > /dev/null \
         || die "the roles did not restore. Roll back with: $0 ${SITE} rollback"
-    if printf '%s\n' "SELECT 1 FROM pg_database WHERE datname = '${DB}'" | psql_in postgres | grep -q 1; then
+    if grep -q 1 < <(printf '%s\n' "SELECT 1 FROM pg_database WHERE datname = '${DB}'" | psql_in postgres); then
         # The rebuilt container's own first start may have made an empty one.
         printf '%s\n' "DROP DATABASE \"${DB}\";" | psql_in postgres > /dev/null
     fi
@@ -743,7 +744,8 @@ if [ "$STAGE" = "swap" ]; then
 
     count_rows "$DB" > "${WORK}/counts.after.tsv"
     if ! diff -q "${WORK}/counts.before.tsv" "${WORK}/counts.after.tsv" > /dev/null; then
-        diff "${WORK}/counts.before.tsv" "${WORK}/counts.after.tsv" | head -20 >&2
+        # diff says 1 when they differ, which would end the script before the way back is told.
+        diff "${WORK}/counts.before.tsv" "${WORK}/counts.after.tsv" | head -20 >&2 || true
         die "row counts differ after the restore (above). Roll back with: $0 ${SITE} rollback"
     fi
     say "Row counts match: $(wc -l < "${WORK}/counts.after.tsv") tables"

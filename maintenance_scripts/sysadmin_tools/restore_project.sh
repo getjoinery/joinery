@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 
 # restore_project.sh - Complete project restore script
+# Version: 1.10.1 - a yes or no is asked with nothing piped into grep -q: under pipefail that now and then read as no
 # Version: 1.10.0 - the data root grows as the restore fills it (keep_data_root_growing): the converger that
 #   grows it is held off until the restore ends, and a large site filled it before that
 # Version: 1.9.0 - the envelope beside an archive is opened with --archive: one whose key says it carries a
@@ -284,7 +285,7 @@ PROJECT_DIR="/var/www/html/${PROJECT_NAME}"
 # Lists the rules and requires NOPASSWD: ALL; see backup_files.sh 1.1.2 for why -v was wrong.
 SUDO=""
 if [ "$(id -u)" -ne 0 ]; then
-    if command -v sudo > /dev/null 2>&1 && sudo -n -l 2>/dev/null | grep -Eq 'NOPASSWD:([[:space:]]*[A-Z]+:)*[[:space:]]*ALL([[:space:]]|$)'; then
+    if command -v sudo > /dev/null 2>&1 && grep -Eq 'NOPASSWD:([[:space:]]*[A-Z]+:)*[[:space:]]*ALL([[:space:]]|$)' < <(sudo -n -l 2>/dev/null); then
         SUDO="sudo"
     fi
 fi
@@ -539,7 +540,7 @@ perform_restore() {
             # Check if database exists and warn
             # As the user the engine will restore as, against the postgres
             # database: a site's own role has no database of its own name.
-            DB_EXISTS=$(psql -U "${DB_USER:-postgres}" -d postgres -lqt 2>/dev/null | cut -d \| -f 1 | grep -qw "$PROJECT_NAME" && echo "yes" || echo "no")
+            DB_EXISTS=$(grep -qw "$PROJECT_NAME" < <(psql -U "${DB_USER:-postgres}" -d postgres -lqt 2>/dev/null | cut -d \| -f 1) && echo "yes" || echo "no")
 
             # Declining the DB stage must skip ONLY the DB stage — files and
             # Apache config still restore. A bare `return 0` here used to abort
@@ -747,7 +748,7 @@ perform_restore() {
         if [ -n "$missing_list" ]; then
             missing_count=$(printf '%s\n' "$missing_list" | grep -c .)
             print_error "Restore verification failed: $missing_count file(s) did not land in $PROJECT_DIR"
-            printf '%s\n' "$missing_list" | head -20 | sed 's/^/    /'
+            head -20 <<< "$missing_list" | sed 's/^/    /'
             return 1
         fi
 

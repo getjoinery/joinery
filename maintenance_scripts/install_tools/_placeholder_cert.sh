@@ -4,6 +4,7 @@
 # a real one. Sourced by install.sh (write_universal_vhost) and render_vhost.sh
 # (every converge); never run on its own.
 #
+# Version: 1.2 - a yes or no is asked with nothing piped into grep -q: under pipefail that now and then read as no
 # Version: 1.1 - The placeholder is a leaf: basicConstraints CA:FALSE, keyUsage
 #                digitalSignature, extendedKeyUsage serverAuth. openssl req -x509
 #                takes its config's v3_ca section otherwise, and Apache logged
@@ -43,7 +44,7 @@ mint_placeholder_cert() {
     if [ -f "${dir}/fullchain.pem" ] && [ -f "${dir}/privkey.pem" ]; then
         # One minted before 1.1 says it is a CA; mint it again as a leaf.
         command -v openssl >/dev/null 2>&1 || return 0
-        openssl x509 -in "${dir}/fullchain.pem" -noout -ext basicConstraints 2>/dev/null | grep -q 'CA:TRUE' || return 0
+        grep -q 'CA:TRUE' < <(openssl x509 -in "${dir}/fullchain.pem" -noout -ext basicConstraints 2>/dev/null) || return 0
     fi
     command -v openssl >/dev/null 2>&1 || { echo "placeholder: openssl is not installed; ${domain} has no TLS listener until a certificate is issued" >&2; return 1; }
 

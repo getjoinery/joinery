@@ -21,6 +21,7 @@
 # "user data" or "startup script" box; it then prints its short code to the
 # server's console.
 #
+# Version: 1.4 - a yes or no is asked with nothing piped into grep -q: under pipefail that now and then read as no
 # Version: 1.3 - a server whose confirmed address is on none of its interfaces (behind NAT) stops before setting
 #                anything up, and says why to the site (reviewer2 Z2)
 # Version: 1.2 - the linking gives up on a family only after its second failed try; a site error is printed every
@@ -136,7 +137,7 @@ say "Confirmed."
 # behind another machine's address (a private address on its own interface)
 # would install and then never be believed: stop now, and tell the site why.
 CONFIRMED_AT="$(printf '%s' "${answer}" | field address)"
-if [[ -n "${CONFIRMED_AT}" ]] && ! ip -o addr show 2>/dev/null | awk '{print $4}' | cut -d/ -f1 | grep -qixF "${CONFIRMED_AT}"; then
+if [[ -n "${CONFIRMED_AT}" ]] && ! grep -qixF "${CONFIRMED_AT}" < <(ip -o addr show 2>/dev/null | awk '{print $4}' | cut -d/ -f1); then
     why="the site sees this server at ${CONFIRMED_AT}, which no interface here holds: it reaches the internet through another machine's address. It needs a public address of its own."
     umask 077
     printf 'X-Joinery-Rollout-Token: %s\n' "${CODE#*-}" > "${DIR}/header"

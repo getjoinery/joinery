@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+#VERSION 2.7 - two A records of one name no longer stop the install now and then
 #VERSION 2.6 - The closing summary says SSH login is off for every account (install.sh server's default).
 #VERSION 2.5 - With the certificate deferred, the summary says the site can be signed in to now at the
 #              server's address over http (the password crosses unprotected, and a new one is asked for
@@ -316,7 +317,7 @@ if [ -n "$LINODE_TOKEN" ] && [ -n "$DOMAIN" ]; then
             RECORD_IDS=$(grep -o "{[^{]*\"type\": *\"A\"[^}]*}" /tmp/joinery_dns_records.json 2>/dev/null \
                 | grep "\"name\": *\"${RECORD}\"" \
                 | grep -o '"id": *[0-9]*' | grep -o '[0-9]*' || true)
-            RECORD_ID=$(printf '%s\n' "$RECORD_IDS" | head -1)
+            RECORD_ID=${RECORD_IDS%%$'\n'*}
             if [ -n "$RECORD_ID" ]; then
                 DID="updated"; DOING="updating"
                 HTTP_CODE=$(curl -s -o /tmp/joinery_dns_result.json -w '%{http_code}' --max-time 15 \

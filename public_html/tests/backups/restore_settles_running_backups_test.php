@@ -4,6 +4,7 @@
  * tier: db
  * env: dev-only
  * needs: []
+ * slow: true
  * covers: [maintenance_scripts/sysadmin_tools/restore_database.sh, maintenance_scripts/sysadmin_tools/restore_chain.sh]
  */
 /**
@@ -28,6 +29,7 @@
  *
  * Run: php tests/backups/restore_settles_running_backups_test.php
  *
+ * @version 1.3 - a warning psql prints before its answer is not taken for the answer
  * @version 1.2 - the engine's helper _dump_without_owners.sh is copied beside it (mail_access_hardening WP4)
  * @version 1.1 - the database is closed to everything else while it loads (B24)
  * @version 1.0
@@ -210,7 +212,27 @@ list($marker, ) = rsrb_restore($engine, $scratch, $dump, $tmp . '/home', $db_use
 list(, $kept) = rsrb_psql("SELECT to_regclass('public.marker') IS NOT NULL", $scratch, $db_user, $db_pass);
 check($marker === 'RESTORE_DB_BUSY' && $kept === 't',
 	'beside a work database an earlier restore left, which is the site\'s is not guessed: nothing is touched', $marker . ' ' . $kept);
+
+// After a system upgrade psql can print a warning before every answer.
+$real = trim((string)shell_exec('command -v psql'));
+mkdir($tmp . '/warns', 0755, true);
+file_put_contents($tmp . '/warns/psql', "#!/bin/bash\necho 'WARNING:  database \"x\" has a collation version mismatch' >&2\nexec "
+	. escapeshellarg($real) . " \"\$@\"\n");
+chmod($tmp . '/warns/psql', 0755);
+$path = (string)getenv('PATH');
+putenv('PATH=' . $tmp . '/warns:' . $path);
+list($marker, ) = rsrb_restore($engine, $scratch, $dump, $tmp . '/home', $db_user, $db_pass);
+putenv('PATH=' . $path);
+list(, $kept) = rsrb_psql("SELECT to_regclass('public.marker') IS NOT NULL", $scratch, $db_user, $db_pass);
+list(, $left) = rsrb_psql("SELECT count(*) FROM pg_database WHERE datname = '{$work}'", $live_db, $db_user, $db_pass);
+check($marker === 'RESTORE_DB_BUSY' && $kept === 't' && $left === '1', 'nor when psql prints a warning before its answers', "$marker $kept $left");
 rsrb_psql("DROP DATABASE IF EXISTS {$work}", $live_db, $db_user, $db_pass);
+file_put_contents($dump, "CREATE TABLE marker (id int);\nCREATE TABLE warned (id int);\nALTER TABLE warned OWNER TO \"{$db_user}\";\n");
+putenv('PATH=' . $tmp . '/warns:' . $path);
+list($marker, $err) = rsrb_restore($engine, $scratch, $dump, $tmp . '/home', $db_user, $db_pass);
+putenv('PATH=' . $path);
+list(, $loaded) = rsrb_psql("SELECT to_regclass('public.warned') IS NOT NULL", $scratch, $db_user, $db_pass);
+check($marker === 'RESTORE_OK' && $loaded === 't', 'a restore over a database that exists goes through with such a warning', $marker . ' ' . mb_substr($err, -300));
 
 section('The chain restore names the run it restores');
 

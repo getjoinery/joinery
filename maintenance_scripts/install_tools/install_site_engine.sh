@@ -3,6 +3,7 @@
 # install_site_engine.sh - install or converge the site container engine on a
 # container host (specs/site_container_engine.md D2, D3).
 #
+# Version: 1.9 - a yes or no is asked with nothing piped into grep -q: under pipefail that now and then read as no
 # Version: 1.8 - a container's health checks are no longer each written to the host's journal
 # Version: 1.7 - preflight: refuses, before install.sh changes anything, a machine that is not the Ubuntu
 #               release every engine is built on (ENGINE_UBUNTU, which build.sh enforces); on 24.04 the
@@ -248,7 +249,7 @@ host_packages() {
     [[ -z "$ROOT" ]] || return 0
     local installed="" missing="" p
     for p in $UBUNTU_ENGINE_PACKAGES; do
-        dpkg-query -W -f='${Status}\n' "$p" 2>/dev/null | grep -q '^install ok installed$' && installed="$installed $p"
+        grep -q '^install ok installed$' < <(dpkg-query -W -f='${Status}\n' "$p" 2>/dev/null) && installed="$installed $p"
     done
     if [[ -n "$installed" ]]; then
         say "removing Ubuntu's own engine packages:${installed}"
@@ -256,7 +257,7 @@ host_packages() {
             || die "could not remove${installed}; nothing else was changed"
     fi
     for p in $UBUNTU_KEPT_PACKAGES; do
-        dpkg-query -W -f='${Status}\n' "$p" 2>/dev/null | grep -q '^install ok installed$' || missing="$missing $p"
+        grep -q '^install ok installed$' < <(dpkg-query -W -f='${Status}\n' "$p" 2>/dev/null) || missing="$missing $p"
     done
     if [[ -n "$missing" ]]; then
         say "installing from Ubuntu's archive:${missing}"

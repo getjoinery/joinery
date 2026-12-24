@@ -3,6 +3,7 @@
 # _site_run_spec.sh - how a site's container is run, recorded once on its
 # Docker host (specs/multi_tenant_docker_hosts.md WP0).
 #
+# Version: 1.23 - a yes or no is asked with nothing piped into grep -q: under pipefail that now and then read as no
 # Version: 1.22 - site_agent_hold, site_agent_hold_or_say, site_agent_release: a site's agent starts no job while its container is
 #                about to be stopped
 # Version: 1.21 - run_spec_save_env keeps nothing a first boot read (every JOINERY_ name, UPGRADE_SERVER, the
@@ -890,7 +891,7 @@ run_spec_add_volume() {  # SITE NAME DEST
     local p
     p="$(run_spec_path "$1")" || return 1
     [[ -f "$p" ]] || { echo "run spec: ${1} has none to change" >&2; return 1; }
-    run_spec_list "$1" volume | grep -qE ":$3(:r[ow])?\$" && return 0
+    grep -qE ":$3(:r[ow])?\$" < <(run_spec_list "$1" volume) && return 0
     { grep -v '^#' "$p"; printf 'volume=%s:%s\n' "$2" "$3"; } | run_spec_write "$1"
 }
 

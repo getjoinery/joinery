@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+#VERSION 3.81 - a yes or no is asked with nothing piped into grep -q: under pipefail that now and then read as no
 #VERSION 3.80 - site on a site that is here already: its agent is held between two jobs before its container stops, so no
 #              job it had just been handed is lost with it
 #VERSION 3.79 - .htaccess is off in every folder, and the SOAP extension is not installed: nothing here uses either
@@ -1259,7 +1260,7 @@ emit_site_agent_key() {
     while [ "$waited" -lt 90 ]; do
         line=$("$@" 2>/dev/null | grep -i '^ *key fingerprint:' | head -1) || line=""
         key=$(printf '%s' "$line" | sed 's/^[^:]*://; s/[[:space:]]//g' | tr 'A-F' 'a-f')
-        if printf '%s' "$key" | grep -Eq '^[0-9a-f]{16}$'; then
+        if grep -Eq '^[0-9a-f]{16}$' <<< "$key"; then
             echo "SITE_AGENT_KEY=$key"
             return 0
         fi
@@ -2487,7 +2488,7 @@ provision_origin_cert() {
         if [ -r "$cred" ]; then
             # Status rather than `dpkg -s`, which exits 0 for a package apt
             # removed without purging and would skip a reinstall it needs.
-            if ! dpkg-query -W -f='${Status}' "python3-${plugin}" 2>/dev/null | grep -q '^install ok installed$' \
+            if ! grep -q '^install ok installed$' < <(dpkg-query -W -f='${Status}' "python3-${plugin}" 2>/dev/null) \
                && ! pip3 show "$plugin" >/dev/null 2>&1; then
                 print_info "Installing ${plugin}..."
                 apt-get install -y -qq "python3-${plugin}" 2>/dev/null \
@@ -2580,18 +2581,18 @@ is_port_in_use() {
 
     # Check system ports using ss (preferred) or netstat
     if command -v ss &> /dev/null; then
-        if ss -tuln | grep -q ":${port} "; then
+        if grep -q ":${port} " < <(ss -tuln); then
             return 0
         fi
     elif command -v netstat &> /dev/null; then
-        if netstat -tuln | grep -q ":${port} "; then
+        if grep -q ":${port} " < <(netstat -tuln); then
             return 0
         fi
     fi
 
     # Check Docker container port mappings
     if command -v "$(site_engine_bin)" &> /dev/null && site_engine info &> /dev/null 2>&1; then
-        if site_engine ps --format '{{.Ports}}' 2>/dev/null | grep -q ":${port}->"; then
+        if grep -q ":${port}->" < <(site_engine ps --format '{{.Ports}}' 2>/dev/null); then
             return 0
         fi
     fi
@@ -2845,7 +2846,7 @@ download_themes_and_plugins() {
             # Parse JSON and download each system theme
             local system_themes=$(echo "$themes_json" | grep -oP '"name"\s*:\s*"\K[^"]+' | while read theme_name; do
                 # Check if this theme is a system theme
-                if echo "$themes_json" | grep -A5 "\"name\".*\"$theme_name\"" | grep -q '"is_system"\s*:\s*true'; then
+                if grep -q '"is_system"\s*:\s*true' < <(grep -A5 "\"name\".*\"$theme_name\"" <<< "$themes_json"); then
                     echo "$theme_name"
                 fi
             done)
@@ -2863,7 +2864,7 @@ download_themes_and_plugins() {
             # Parse JSON and download each system plugin
             local system_plugins=$(echo "$plugins_json" | grep -oP '"name"\s*:\s*"\K[^"]+' | while read plugin_name; do
                 # Check if this plugin is a system plugin
-                if echo "$plugins_json" | grep -A5 "\"name\".*\"$plugin_name\"" | grep -q '"is_system"\s*:\s*true'; then
+                if grep -q '"is_system"\s*:\s*true' < <(grep -A5 "\"name\".*\"$plugin_name\"" <<< "$plugins_json"); then
                     echo "$plugin_name"
                 fi
             done)
@@ -6070,7 +6071,7 @@ assert_rebuild_moves_code_forward() {
 
     if [ "$DEPLOY_MODE" = "docker" ]; then
         # Nothing installed under this name yet — there is no code to move backward.
-        if ! site_engine ps -a --format '{{.Names}}' 2>/dev/null | grep -q "^${SITENAME}$"; then
+        if ! grep -q "^${SITENAME}$" < <(site_engine ps -a --format '{{.Names}}' 2>/dev/null); then
             return 0
         fi
 
@@ -6362,7 +6363,7 @@ do_site_docker() {
     # domain→port mapping on rebuild). The container-exists block below still
     # runs and does the actual `docker rm` (and --wipe-data if requested).
     STOPPED_FOR_PORT_CHECK=""
-    if site_engine ps --format '{{.Names}}' 2>/dev/null | grep -q "^${SITENAME}$"; then
+    if grep -q "^${SITENAME}$" < <(site_engine ps --format '{{.Names}}' 2>/dev/null); then
         print_info "Existing container '${SITENAME}' is running — stopping it before port check"
         site_agent_hold_or_say "$SITENAME" 30
         site_engine stop "$SITENAME" > /dev/null 2>&1 || true
@@ -6486,7 +6487,7 @@ do_site_docker() {
     # Check for existing container
     print_step "Checking for existing container named '$SITENAME'..."
 
-    if site_engine ps -a --format '{{.Names}}' | grep -q "^${SITENAME}$"; then
+    if grep -q "^${SITENAME}$" < <(site_engine ps -a --format '{{.Names}}'); then
         print_warning "A container named '$SITENAME' already exists"
 
         if [ "$ASSUME_YES" -eq 1 ]; then
@@ -6708,7 +6709,7 @@ EOF
     if run_spec_exists "$SITENAME"; then
         while IFS= read -r OLD_LINE; do
             case "$OLD_LINE" in publish=*|volume=*) ;; *) continue ;; esac
-            printf '%s\n' "$RENDERED" "$SPEC_FOREIGN" | grep -qxF -- "$OLD_LINE" \
+            grep -qxF -- "$OLD_LINE" < <(printf '%s\n' "$RENDERED" "$SPEC_FOREIGN") \
                 || print_warning "Not kept from the run spec: ${OLD_LINE}"
         done < "$(run_spec_path "$SITENAME")"
     fi
@@ -7368,7 +7369,7 @@ do_list() {
                 local ports=$(site_engine port "$name" 2>/dev/null | head -1 | sed 's/.*://')
 
                 # Only show joinery containers
-                if [[ "$name" == joinery-* ]] || site_engine_image "$(site_engine inspect "$name" --format '{{.Config.Image}}' 2>/dev/null)" | grep -q "^joinery-"; then
+                if [[ "$name" == joinery-* ]] || grep -q "^joinery-" < <(site_engine_image "$(site_engine inspect "$name" --format '{{.Config.Image}}' 2>/dev/null)"); then
                     echo "  $name	$status	Port: ${ports:-N/A}"
                     found=true
                 fi
@@ -7379,7 +7380,7 @@ do_list() {
         local stopped=$(site_engine ps -a --filter "status=exited" --format "{{.Names}}" 2>/dev/null | grep "^joinery-")
         if [ -n "$stopped" ]; then
             echo "$stopped" | while read name; do
-                if ! site_engine ps --format "{{.Names}}" 2>/dev/null | grep -q "^${name}$"; then
+                if ! grep -q "^${name}$" < <(site_engine ps --format "{{.Names}}" 2>/dev/null); then
                     echo "  ${name}	(stopped)"
                     found=true
                 fi

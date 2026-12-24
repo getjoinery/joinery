@@ -78,13 +78,13 @@ for target in x86_64-pc-windows-gnu aarch64-apple-darwin; do
 	# A target whose standard library was never installed is a setup gap, not a
 	# code failure, and saying which is the difference between a fix and an
 	# afternoon. Install it if rustup is here; report clearly if it is not.
-	if ! rustup target list --installed 2>/dev/null | grep -qx "$target"; then
+	if ! grep -qx "$target" < <(rustup target list --installed 2>/dev/null); then
 		if command -v rustup >/dev/null 2>&1; then
 			echo "installing missing target $target"
 			rustup target add "$target" >/dev/null 2>&1 || true
 		fi
 	fi
-	if ! rustup target list --installed 2>/dev/null | grep -qx "$target"; then
+	if ! grep -qx "$target" < <(rustup target list --installed 2>/dev/null); then
 		echo "FAIL: the $target standard library is not installed."
 		echo "      fix with: rustup target add $target"
 		status=1

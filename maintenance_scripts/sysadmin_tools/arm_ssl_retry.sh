@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 
 # arm_ssl_retry.sh - watch for the name to reach this box, then issue the certificate on its own
+# Version: 1.3.1 - a yes or no is asked with nothing piped into grep -q: under pipefail that now and then read as no
 # Version: 1.3.0 - Each tick writes /etc/joinery/ssl-retry/DOMAIN.status (world-readable: CHECKED, STATE, DETAIL),
 #                  which the site's /https-status page, the setup wizard and joinery-https-check read; a failed
 #                  attempt's DETAIL is Let's Encrypt's own reason. Arming also installs /usr/local/sbin/joinery-https-check
@@ -237,8 +238,8 @@ have_real_cert && give_up "Certificate issued for $DOMAIN. Retry timer disabled.
 
 # The certificate authority's own reason, which sees the server from outside:
 # a firewall in front of the box shows here and nowhere else.
-reason="$(printf '%s\n' "$ssl_out" | grep -m1 -E '^[[:space:]]*Detail:' | sed -E 's/^[[:space:]]*Detail:[[:space:]]*//')"
-[ -n "$reason" ] || reason="$(printf '%s\n' "$ssl_out" | grep -m1 -iE 'too many|rate limit|CAA|unauthorized|timeout|connection refused' )"
+reason="$(grep -m1 -E '^[[:space:]]*Detail:' <<< "$ssl_out" | sed -E 's/^[[:space:]]*Detail:[[:space:]]*//')"
+[ -n "$reason" ] || reason="$(grep -m1 -iE 'too many|rate limit|CAA|unauthorized|timeout|connection refused' <<< "$ssl_out")"
 status failed "$reason"
 echo "Still no CA-issued certificate for $DOMAIN — will try again."
 exit 0

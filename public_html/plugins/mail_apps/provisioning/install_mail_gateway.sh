@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 # install_mail_gateway.sh - host installer for the mail_apps plugin.
+# Version: 2.12 - a yes or no is asked with nothing piped into grep -q: under pipefail that now and then read as no;
+#                a certificate that cannot be issued always says so
 # Version: 2.11 - ufw's answer is read whole before it is searched: with a long rule list an active firewall read as
 #                none, and the gateway's rules were not written
 # Version: 2.10 - no sudo rule: the site asks for the helper through root's request queue (the host_helper kind),
@@ -366,7 +368,7 @@ reaches_here() {
     local host="$1" addr own
     own="$(own_addresses)"
     for addr in $(getent ahosts "${host}" 2>/dev/null | awk '{print $1}' | sort -u); do
-        if printf '%s\n' "${own}" | grep -qxF "${addr}"; then
+        if grep -qxF "${addr}" <<< "${own}"; then
             return 0
         fi
     done
@@ -408,10 +410,11 @@ issue_certificate() {
             --keep-until-expiring --key-type ecdsa >&2; then
         return 0
     fi
-    # The port-80 default site: the first "default server" line under *:80.
+    # The port-80 default site: the first "default server" line under *:80. Neither line may end
+    # the helper: Apache may be refusing its configuration, and the caller says what went wrong.
     local conf
-    conf="$(apache2ctl -S 2>/dev/null | awk '/^\*:80 / {f=1} f && /default server/ {sub(/.*\(/, ""); sub(/:[0-9]+\).*/, ""); print; exit}')"
-    docroot="$(grep -h -m1 -i '^[[:space:]]*DocumentRoot' "${conf:-/etc/apache2/sites-enabled/000-default.conf}" 2>/dev/null | awk '{print $2}' | tr -d '"')"
+    conf="$(apache2ctl -S 2>/dev/null | awk '/^\*:80 / {f=1} f && /default server/ {sub(/.*\(/, ""); sub(/:[0-9]+\).*/, ""); print; exit}' || true)"
+    docroot="$(grep -h -m1 -i '^[[:space:]]*DocumentRoot' "${conf:-/etc/apache2/sites-enabled/000-default.conf}" 2>/dev/null | awk '{print $2}' | tr -d '"' || true)"
     if [[ -n "${docroot}" && -d "${docroot}" ]]; then
         certbot certonly --webroot -w "${docroot}" -d "${host}" --non-interactive --agree-tos \
             --register-unsafely-without-email --keep-until-expiring --key-type ecdsa >&2 || true
@@ -501,7 +504,7 @@ converge_access() {
         fi
     done
     for ip in $(cat "${DIR}/ufw_relays" 2>/dev/null); do
-        if ! printf '%s\n' "${relays}" | grep -qxF "${ip}"; then
+        if ! grep -qxF "${ip}" <<< "${relays}"; then
             for port in 993 465 "${RELAY_SUBMISSION_PORT}"; do
                 ufw delete allow proto tcp from "${ip}" to any port "${port}" >/dev/null 2>&1 || true
             done
@@ -1029,7 +1032,7 @@ case "${VERB}" in
         fi
         chain="$(mktemp)"
         head -c 65536 > "${chain}"
-        if ! openssl x509 -in "${chain}" -noout -checkhost "${MAILHOST}" 2>/dev/null | grep -q "does match"; then
+        if ! grep -q "does match" < <(openssl x509 -in "${chain}" -noout -checkhost "${MAILHOST}" 2>/dev/null); then
             rm -f "${chain}"
             echo "joinery-mail-gateway: the certificate does not name ${MAILHOST}" >&2
             exit 5

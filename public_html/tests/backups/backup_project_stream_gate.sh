@@ -302,7 +302,7 @@ fi
 # node) leaves it out and says so; any other unreadable file still fails the
 # run. Only meaningful for an account that is not root and has no sudo, which
 # is the web user's own backup.
-if [ "$(id -u)" -ne 0 ] && ! sudo -n -l 2>/dev/null | grep -Eq 'NOPASSWD:([[:space:]]*[A-Z]+:)*[[:space:]]*ALL([[:space:]]|$)'; then
+if [ "$(id -u)" -ne 0 ] && ! grep -Eq 'NOPASSWD:([[:space:]]*[A-Z]+:)*[[:space:]]*ALL([[:space:]]|$)' < <(sudo -n -l 2>/dev/null); then
     echo "== A root-only config/ file is left out; any other unreadable file fails the run =="
     echo "first-login password" > "$W/site/config/admin_credentials.txt"; chmod 000 "$W/site/config/admin_credentials.txt"
     bash "$BACKUP" "$PROJ" --non-interactive --key-file "$W/key" --output-dir "$W/stream" --project-dir "$W/site" \

@@ -5,6 +5,7 @@
 # (spam_learning_in_core.md § One rspamd configuration,
 # mail_checking_in_rspamd.md).
 #
+# Version: 2.4 - a yes or no is asked with nothing piped into grep -q: under pipefail that now and then read as no
 # Version: 2.3 - Writes the override.d file that makes "local" mean this box alone, and
 #                restarts rspamd when its milter's listening address changed (a reload
 #                keeps the old socket open). Postfix is told rspamd is its only milter
@@ -115,7 +116,7 @@ postfix_present() {
 # Installed, not merely known to dpkg: `dpkg -s` exits 0 for a removed-but-not-
 # purged package whose files are gone.
 pkg_installed() {
-    dpkg-query -W -f='${Status}' "$1" 2>/dev/null | grep -q '^install ok installed$'
+    grep -q '^install ok installed$' < <(dpkg-query -W -f='${Status}' "$1" 2>/dev/null)
 }
 
 # write_if_changed <dest> - content on stdin. Returns 0 when it WROTE and 1 when
@@ -402,12 +403,12 @@ do_status() {
     echo "retired_configs=${retired}"
 
     if postfix_present; then
-        if postconf -h smtpd_milters 2>/dev/null | grep -q "${MILTER_ENTRY}"; then
+        if grep -q "${MILTER_ENTRY}" < <(postconf -h smtpd_milters 2>/dev/null); then
             echo "milter_wired=yes"
         else
             echo "milter_wired=no"
         fi
-        if postconf -h non_smtpd_milters 2>/dev/null | grep -q "${MILTER_ENTRY}"; then
+        if grep -q "${MILTER_ENTRY}" < <(postconf -h non_smtpd_milters 2>/dev/null); then
             echo "signing_wired=yes"
         else
             echo "signing_wired=no"

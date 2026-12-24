@@ -272,6 +272,7 @@ cat > "$T/bin/certbot" <<CERTBOT
 echo "certbot \$*" >> "$T/calls"
 if [ "\$1" = delete ]; then rm -rf "$R/etc/letsencrypt/live/\$3" "$R/etc/letsencrypt/renewal/\$3.conf"; exit 0; fi
 w=""; d=""
+[ -e "$T/apache_refuses" ] && [ "\$2" = --apache ] && exit 1
 while [ \$# -gt 0 ]; do case "\$1" in -w) w="\$2"; shift ;; -d) d="\$2"; shift ;; esac; shift; done
 case "\$d" in *nocert*) exit 1 ;; esac
 [ -e "$T/certfail_\$d" ] && exit 1
@@ -406,6 +407,27 @@ printf '<VirtualHost *:80>\n    ServerName bare.example\n    ServerAlias *.wild.
 clear_beta; ask beta '{"on": true, "name": "mx.wild.beta.example"}'; helper converge > /dev/null
 chk "a name a wildcard ServerAlias answers belongs to that site" "$(said beta | grep -c 'belongs to another site')" "1"
 rm -f "$R/etc/apache2/sites-available/barehand.conf"
+
+echo
+echo "=== A site machine: a certificate that cannot be issued says so ==="
+setup one
+touch "$T/apache_refuses"
+mkdir -p "$T/www"
+printf '<VirtualHost *:80>\n    DocumentRoot "%s"\n</VirtualHost>\n' "$T/www" > "$T/default.conf"
+# More sites than a pipe holds, the default one first: the listing is still being written when it is found.
+{ echo '#!/bin/bash'; echo "echo '*:80                   is a NameVirtualHost'"
+  echo "echo '         default server main.example ($T/default.conf:1)'"
+  echo "seq -f '         port 80 namevhost site%g.example (/etc/apache2/sites-enabled/site.conf:1)' 1 3000"
+} > "$T/bin/apache2ctl"
+: > "$T/calls"
+out="$(helper on one mail.nocert.example)"; rc=$?
+chk "with a long list of sites, the default site's folder is tried" "$(grep -c -- "certbot certonly --webroot -w $T/www -d mail.nocert.example" "$T/calls")" "1"
+chk "  and that it could not be issued is said" "$rc/$(grep -c 'the certificate could not be issued' <<< "$out")" "5/1"
+printf '#!/bin/bash\necho "Syntax error" >&2\nexit 1\n' > "$T/bin/apache2ctl"
+rm -f "$R/etc/joinery/mail-gateway/sites/one.certattempt"
+out="$(helper on one mail.nocert.example)"; rc=$?
+chk "with an Apache that refuses its configuration it is said too" "$rc/$(grep -c 'the certificate could not be issued' <<< "$out")" "5/1"
+rm -f "$T/apache_refuses"
 
 echo
 echo "=== The installer on a Docker host with no sites yet ==="

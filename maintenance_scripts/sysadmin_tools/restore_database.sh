@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+#Version 3.27 - a yes or no is asked with nothing piped into grep -q: under pipefail that now and then read as no;
+#                a warning psql prints before its answer is not taken for the answer
 #Version 3.26 - The site script it starts is not handed the pipe a restore keeps the data root growing with (8>&-)
 #Version 3.25 - One schema is dropped at a time on a server: many restores at once filled PostgreSQL's room for
 #              locks and all failed. The wait comes before the database is closed
@@ -415,7 +417,7 @@ fi
 case "$INPUT_FILE" in
     *.enc|*.sql.gz) : ;;
     *)
-        if ! head -n 50 "$SQL_TMP" | grep -qiE '^(--|SET |CREATE |INSERT |COPY |ALTER |BEGIN|START |\\)' ; then
+        if ! grep -qiE '^(--|SET |CREATE |INSERT |COPY |ALTER |BEGIN|START |\\)' < <(head -n 50 "$SQL_TMP"); then
             info "✗ File does not look like SQL (no dump header or SQL statement in the first 50 lines). Database untouched."
             echo "ARCHIVE_CORRUPT"
             exit 5
@@ -543,6 +545,9 @@ dump_role_names() {
     done | LC_ALL=C sort -u
 }
 
+# In the two questions below psql's words are kept for the message when it fails. When it answers,
+# a warning (a collation version mismatch after a system upgrade) can come before the answer, so
+# the answer is the last line.
 ROLES_CREATED=()
 while IFS= read -r ROLE; do
     [ -n "$ROLE" ] || continue
@@ -552,7 +557,7 @@ while IFS= read -r ROLE; do
         echo "DB_UNREACHABLE"
         exit 7
     fi
-    [ "$ROLE_EXISTS" = "1" ] && continue
+    [ "${ROLE_EXISTS##*$'\n'}" = "1" ] && continue
     if ! printf 'CREATE ROLE :"r" NOLOGIN;\n' \
             | psql -U "$DB_USER" -d postgres -XqA -v ON_ERROR_STOP=1 -v r="$ROLE" 1>&2; then
         info "✗ The dump names the role '$ROLE', which this server lacks, and '$DB_USER'"
@@ -631,6 +636,7 @@ if ! DB_EXISTS=$(psql -U "$DB_USER" -d postgres -XtAc "SELECT 1 FROM pg_database
     echo "DB_UNREACHABLE"
     exit 7
 fi
+DB_EXISTS="${DB_EXISTS##*$'\n'}"
 # A restore stopped where no trap runs (killed) leaves the database under the
 # work name. With nothing under the site's own name, it is that database, and
 # this restore replaces it. With both, which is the site's is not guessed.

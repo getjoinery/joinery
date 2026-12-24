@@ -14,6 +14,7 @@
 # comment text changed in them, no setting, so they moved no RELAY_VERSION; a
 # relay picks up the text when it is next rebuilt.
 #
+# Version: 3.23 - a yes or no is asked with nothing piped into grep -q: under pipefail that now and then read as no
 # Version: 3.22 - the sealer holds no forwarding code: a pushed map that asks the relay to forward is refused (one
 #                accepted earlier still serves, its forwards told to try again), and the merge always closes outbound port 25; the sealer's outbound guard (Direct egress) refuses
 #                every address outside the block the internet's addresses are given from
@@ -258,7 +259,7 @@ sync_service() {
 
 ufw_allow_once() {
     local rules="$1" spec="$2"
-    if printf '%s\n' "${rules}" | grep -qE "^${spec}[[:space:]]+ALLOW"; then
+    if grep -qE "^${spec}[[:space:]]+ALLOW" <<< "${rules}"; then
         echo "firewall: ${spec} already allowed"
     else
         ufw allow "${spec}" >/dev/null 2>&1 || true
@@ -281,11 +282,11 @@ converge_firewall() {
     verbose="$(ufw status verbose 2>/dev/null || true)"
     rules="$(ufw status 2>/dev/null || true)"
 
-    if ! printf '%s\n' "${verbose}" | grep -q 'deny (incoming)'; then
+    if ! grep -q 'deny (incoming)' <<< "${verbose}"; then
         ufw default deny incoming >/dev/null 2>&1 || true
         echo "firewall: default incoming set to deny"
     fi
-    if ! printf '%s\n' "${verbose}" | grep -q 'allow (outgoing)'; then
+    if ! grep -q 'allow (outgoing)' <<< "${verbose}"; then
         ufw default allow outgoing >/dev/null 2>&1 || true
         echo "firewall: default outgoing set to allow"
     fi
@@ -304,15 +305,15 @@ converge_firewall() {
     if [[ "${KEEP_SSHD}" -eq 1 ]]; then
         ufw_allow_once "${rules}" '22/tcp'
         echo "firewall: 22/tcp kept open (--keep-sshd: a hand run on a box you can watch)"
-    elif printf '%s\n' "${rules}" | grep -qE '^22/tcp[[:space:]]+ALLOW'; then
+    elif grep -qE '^22/tcp[[:space:]]+ALLOW' <<< "${rules}"; then
         ufw delete allow 22/tcp >/dev/null 2>&1 || true
         echo "firewall: 22/tcp rule removed (a relay has no shell)"
     fi
-    if printf '%s\n' "${rules}" | grep -qE '^(OpenSSH|22)[[:space:]]+ALLOW'; then
+    if grep -qE '^(OpenSSH|22)[[:space:]]+ALLOW' <<< "${rules}"; then
         ufw delete allow OpenSSH >/dev/null 2>&1 || true
     fi
 
-    if printf '%s\n' "${verbose}" | grep -qE '^Status:[[:space:]]+active'; then
+    if grep -qE '^Status:[[:space:]]+active' <<< "${verbose}"; then
         echo "firewall: already active - not re-enabled"
     else
         ufw --force enable >/dev/null 2>&1 || true

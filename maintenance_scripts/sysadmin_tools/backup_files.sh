@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 
 # backup_files.sh - Archive a project's files, optionally as an incremental
+# Version: 1.8.2 - a yes or no is asked with nothing piped into grep -q: under pipefail that now and then read as no
 # Version: 1.8.1 - colours only on a terminal: an error PHP captures into a backup record carries
 #                  no escape codes
 # Version: 1.8.0 - the root-only config files are left out of every archive, a root run's too
@@ -414,7 +415,7 @@ done
 # information" mail that running a command would (mail_no_user is on by default).
 SUDO=""
 if [ "$(id -u)" -ne 0 ]; then
-    if command -v sudo >/dev/null 2>&1 && sudo -n -l 2>/dev/null | grep -Eq 'NOPASSWD:([[:space:]]*[A-Z]+:)*[[:space:]]*ALL([[:space:]]|$)'; then
+    if command -v sudo >/dev/null 2>&1 && grep -Eq 'NOPASSWD:([[:space:]]*[A-Z]+:)*[[:space:]]*ALL([[:space:]]|$)' < <(sudo -n -l 2>/dev/null); then
         SUDO="sudo"
     else
         print_warning "No passwordless sudo — reading as $(whoami); an unreadable file will fail this backup"

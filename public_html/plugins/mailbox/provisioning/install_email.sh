@@ -2,6 +2,8 @@
 #
 # install_email.sh - host installer + base configurator for Mailbox.
 #
+# Version: 2.43 - a yes or no is asked with nothing piped into grep -q: under pipefail that now and then read as no;
+#                a warning psql prints before its answer is not taken for the answer
 # Version: 2.42 - ufw's answer is read whole before it is searched: with a long rule list the firewall step read an
 #                active firewall as none, and port 25 stayed as it was
 # Version: 2.41 - the note on a listener recorded as decommissioned names the button that puts local mail back
@@ -581,17 +583,19 @@ fi
 
 # The role's GRANT needs the domains table, which update_database creates after
 # the plugin is activated. Fail clearly rather than half-configure.
+# psql's words are kept for the message when it fails. When it answers, a warning (a collation
+# version mismatch after a system upgrade) can come before the answer, so the answer is the last line.
 TABLE_CHECK="$(db_psql -c "SELECT to_regclass('public.ied_inbound_email_domains') IS NOT NULL" 2>&1)" || {
     echo "ERROR: could not query PostgreSQL database '${DBNAME}' as '${DBUSER}': ${TABLE_CHECK}" >&2
     exit 1
 }
-if [[ "${TABLE_CHECK}" == "t" ]]; then
+if [[ "${TABLE_CHECK##*$'\n'}" == "t" ]]; then
     TABLE_CHECK="$(db_psql -c "SELECT to_regclass('public.iea_inbound_email_aliases') IS NOT NULL" 2>&1)" || {
         echo "ERROR: could not query PostgreSQL database '${DBNAME}' as '${DBUSER}': ${TABLE_CHECK}" >&2
         exit 1
     }
 fi
-if [[ "${TABLE_CHECK}" != "t" ]]; then
+if [[ "${TABLE_CHECK##*$'\n'}" != "t" ]]; then
     echo "ERROR: the mailbox tables (ied_inbound_email_domains, iea_inbound_email_aliases) do not exist in database '${DBNAME}'." >&2
     echo "       Activate the Mailbox plugin and run update_database, then re-run this script." >&2
     exit 1
@@ -631,7 +635,7 @@ LISTENER_RECORDED="$(db_psql -c "SELECT stg_value FROM stg_settings WHERE stg_na
     echo "       deliberately decommissioned. Fix database access and re-run." >&2
     exit 1
 }
-LISTENER_RECORDED="$(printf '%s' "${LISTENER_RECORDED}" | head -1 | tr -d '[:space:]')"
+LISTENER_RECORDED="$(printf '%s' "${LISTENER_RECORDED##*$'\n'}" | tr -d '[:space:]')"
 if [[ "${LISTENER_RECORDED,,}" == "decommissioned" ]]; then
     LISTENER_DECOMMISSIONED=1
     echo
@@ -893,7 +897,7 @@ TLS_CERT=""
 if [[ -n "${AUTHSERV_ID}" && -d /etc/letsencrypt/live ]]; then
     for lineage in /etc/letsencrypt/live/*/; do
         [[ -f "${lineage}fullchain.pem" && -f "${lineage}privkey.pem" ]] || continue
-        if openssl x509 -in "${lineage}fullchain.pem" -noout -checkhost "${AUTHSERV_ID}" 2>/dev/null | grep -q 'does match'; then
+        if grep -q 'does match' < <(openssl x509 -in "${lineage}fullchain.pem" -noout -checkhost "${AUTHSERV_ID}" 2>/dev/null); then
             TLS_CERT="${lineage}fullchain.pem"
             TLS_KEY="${lineage}privkey.pem"
             break

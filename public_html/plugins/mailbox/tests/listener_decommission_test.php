@@ -17,6 +17,7 @@
  *
  * Run: php tests/run.php db --filter=listener_decommission
  *
+ * @version 1.5 - what the installer reads as the recorded state, with and without a warning from psql
  * @version 1.4 - local mail that came back: what the red box offers with and without a relay
  * @version 1.3 - a silent port 25 passes only while a relay is enabled
  * @version 1.2
@@ -273,6 +274,21 @@ check(strpos($src, "stg_name = 'mailbox_local_listener'") !== false,
 	'install_email.sh reads the recorded listener state');
 check(preg_match('/LISTENER_DECOMMISSIONED=1/', $src) === 1,
 	'install_email.sh sets a decommissioned flag from that reading');
+
+// The reading itself, run as it is written, with psql's answer made up.
+$from = strpos($src, 'LISTENER_RECORDED="$(db_psql');
+$to = $from === false ? false : strpos($src, "\nfi\n", $from);
+check($to !== false, 'the reading is found in install_email.sh');
+$reads = function (string $says) use ($src, $from, $to): string {
+	return trim((string)shell_exec('bash -c ' . escapeshellarg("set -euo pipefail\nDBNAME=x\ndb_psql() { $says; }\n"
+		. substr($src, (int)$from, (int)$to - (int)$from + 4) . "echo \"flag=\$LISTENER_DECOMMISSIONED\"") . ' 2>/dev/null | tail -n 1'));
+};
+$warns = 'echo "WARNING:  database \"x\" has a collation version mismatch" >&2; echo "HINT:  Rebuild all objects" >&2';
+check($reads('echo decommissioned') === 'flag=1' && $reads('echo active') === 'flag=0' && $reads(':') === 'flag=0',
+	'recorded as decommissioned is read so; active and no row are not');
+check($reads("$warns; echo decommissioned") === 'flag=1' && $reads("$warns; echo active") === 'flag=0' && $reads($warns) === 'flag=0',
+	'and the same when psql prints a warning before its answer', $reads("$warns; echo decommissioned"));
+check($reads('echo "connection refused" >&2; return 2') === '', 'a read that fails stops the installer');
 
 // Every line that ARMS a named mail unit must sit inside a block the guard
 // controls. Arming through arm_service() uses "${svc}" and so never matches;

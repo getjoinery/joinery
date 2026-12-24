@@ -38,7 +38,7 @@ swap_step() {
     # when the mapping is up AT this size; anything else is replaced.
     local CRYPT_NODE
     CRYPT_NODE=$(readlink -f "$CRYPT_DEV" 2>/dev/null || echo "$CRYPT_DEV")
-    if swapon --show=NAME --noheadings 2>/dev/null | grep -qx "$CRYPT_NODE" \
+    if grep -qx "$CRYPT_NODE" < <(swapon --show=NAME --noheadings 2>/dev/null) \
             && [ "${SWAP_KB:-0}" -ge $((SWAP_GB * 1000000)) ] \
             && [ "${SWAP_KB:-0}" -le $((SWAP_GB * 1100000)) ]; then
         print_info "Encrypted swap already active at $CRYPT_DEV ($((SWAP_KB / 1024))M) — keeping it"

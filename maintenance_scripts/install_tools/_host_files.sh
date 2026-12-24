@@ -3,6 +3,7 @@
 # converge, and the repair of reclaim_managed_file). Functions only; sourcing
 # it runs nothing.
 #
+# Version: 1.13 - a yes or no is asked with nothing piped into grep -q: under pipefail that now and then read as no
 # Version: 1.12 - host_files_tune_php_ini() writes the lines it names and no other: memory_limit also matched PHP
 #                8.5's max_memory_limit, so no script could raise its limit above 128M (B183).
 #                host_files_memory_ceiling_ours() and host_files_lift_memory_ceiling() put it right on a server
@@ -409,7 +410,7 @@ host_files_write_release_verify_keys() {  # $1 the site root
 host_files_url_open_off() {
     local lines
     lines="$(grep -iE '^[[:space:]]*allow_url_fopen[[:space:]]*=' "$1" 2>/dev/null)" || return 1
-    ! printf '%s\n' "${lines}" | grep -qviE '^[[:space:]]*allow_url_fopen[[:space:]]*=[[:space:]]*"?(off|0|false|no)"?[[:space:]]*(;.*)?$'
+    ! grep -qviE '^[[:space:]]*allow_url_fopen[[:space:]]*=[[:space:]]*"?(off|0|false|no)"?[[:space:]]*(;.*)?$' <<< "${lines}"
 }
 
 # The files beside the php.ini of the PHP-FPM folder $1 that turn
@@ -420,13 +421,14 @@ host_files_url_open_overrides() {
     local f
     for f in "$1"/conf.d/*.ini; do
         [[ -f "${f}" ]] || continue
-        grep -iE '^[[:space:]]*allow_url_fopen[[:space:]]*=' "${f}" 2>/dev/null | tail -n 1 \
-            | grep -qviE '=[[:space:]]*"?(off|0|false|no)"?[[:space:]]*(;.*)?$' && printf '%s\n' "${f}"
+        grep -qviE '=[[:space:]]*"?(off|0|false|no)"?[[:space:]]*(;.*)?$' \
+            < <(grep -iE '^[[:space:]]*allow_url_fopen[[:space:]]*=' "${f}" 2>/dev/null | tail -n 1) && printf '%s\n' "${f}"
     done
     for f in "$1"/pool.d/*.conf; do
         [[ -f "${f}" ]] || continue
-        grep -iE '^[[:space:]]*php_(admin_)?(value|flag)\[[[:space:]]*allow_url_fopen[[:space:]]*\][[:space:]]*=' "${f}" 2>/dev/null \
-            | grep -qviE '=[[:space:]]*"?(off|0|false|no)"?[[:space:]]*(;.*)?$' && printf '%s\n' "${f}"
+        grep -qviE '=[[:space:]]*"?(off|0|false|no)"?[[:space:]]*(;.*)?$' \
+            < <(grep -iE '^[[:space:]]*php_(admin_)?(value|flag)\[[[:space:]]*allow_url_fopen[[:space:]]*\][[:space:]]*=' "${f}" 2>/dev/null) \
+            && printf '%s\n' "${f}"
     done
     return 0
 }

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # install_office_editor.sh - host installer for the office_editor plugin.
+# Version: 0.2.2 - a yes or no is asked with nothing piped into grep -q: under pipefail that now and then read as no
 # Version: 0.2.1 - the editor stopped at the end of a first install is not left marked failed
 # Version: 0.2.0 - no sudo rule. The site starts the editor by writing a file a path unit of root's watches
 #                (joinery-office-editor-start.path); switching it off is asked for through root's request
@@ -173,7 +174,7 @@ if [[ ! -f "${SOURCES}" ]] || [[ "$(cat "${SOURCES}")" != "${WANT_SOURCES}" ]]; 
     chmod 644 "${SOURCES}"
     APT_UPDATE=1
 fi
-if ! dpkg-query -W -f='${Status}' coolwsd 2>/dev/null | grep -q "install ok installed"; then
+if ! grep -q "install ok installed" < <(dpkg-query -W -f='${Status}' coolwsd 2>/dev/null); then
     APT_UPDATE=1
 fi
 if [[ "${APT_UPDATE:-0}" == "1" ]]; then
@@ -185,7 +186,7 @@ if [[ "${APT_UPDATE:-0}" == "1" ]]; then
         || refuse "The editor's packages could not be installed; see the installer log"
     FRESH_INSTALL=1
 fi
-if dpkg-query -W -f='${Status}' code-brand 2>/dev/null | grep -q "install ok installed"; then
+if grep -q "install ok installed" < <(dpkg-query -W -f='${Status}' code-brand 2>/dev/null); then
     apt-get remove -y -qq code-brand || true
 fi
 # The site starts it when someone opens a document; nothing starts it at boot.

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 
 # backup_project.sh - Complete project backup script
+# Version: 2.16.1 - a yes or no is asked with nothing piped into grep -q: under pipefail that now and then read as no
 # Version: 2.16.0 - a site's archive always holds its database: the one its config names, asked for by its exact
 #   name; a PostgreSQL that does not answer, or has no such database, fails the run. A project with no config
 #   no longer ends the run without a word
@@ -670,7 +671,7 @@ mkdir -p "${TEMP_DIR}/${BACKUP_NAME}/project_files"
 # backup_files.sh 1.1.2. Listing sends none of the mail an attempt would.
 SUDO=""
 if [ "$(id -u)" -ne 0 ]; then
-    if command -v sudo >/dev/null 2>&1 && sudo -n -l 2>/dev/null | grep -Eq 'NOPASSWD:([[:space:]]*[A-Z]+:)*[[:space:]]*ALL([[:space:]]|$)'; then
+    if command -v sudo >/dev/null 2>&1 && grep -Eq 'NOPASSWD:([[:space:]]*[A-Z]+:)*[[:space:]]*ALL([[:space:]]|$)' < <(sudo -n -l 2>/dev/null); then
         SUDO="sudo"
     else
         print_warning "No passwordless sudo — copying as $(whoami); any unreadable file will fail the backup"
@@ -835,7 +836,7 @@ if [ "$STREAM" = true ]; then
     # targets too, since they name another member of this same archive.
     SUDO_TAR=""
     if [ "$(id -u)" -ne 0 ]; then
-        if command -v sudo >/dev/null 2>&1 && sudo -n -l 2>/dev/null | grep -Eq 'NOPASSWD:([[:space:]]*[A-Z]+:)*[[:space:]]*ALL([[:space:]]|$)'; then
+        if command -v sudo >/dev/null 2>&1 && grep -Eq 'NOPASSWD:([[:space:]]*[A-Z]+:)*[[:space:]]*ALL([[:space:]]|$)' < <(sudo -n -l 2>/dev/null); then
             SUDO_TAR="sudo"
         else
             print_warning "No passwordless sudo — reading as $(whoami); an unreadable file will fail this backup"

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # migrate_site_to_code_volumes.sh — move a site's code onto named volumes.
 #
+# Version: 1.7 - a yes or no is asked with nothing piped into grep -q: under pipefail that now and then read as no
 # Version: 1.6 - the site's agent is held between two jobs before its container stops (site_agent_hold,
 #                _site_run_spec.sh), so no job it had just been handed is lost with it
 # Version: 1.5 - a site its host holds quiet is refused before anything changes (run_spec_quiet_refusal,
@@ -100,7 +101,7 @@ mounted_destinations() {
 }
 
 is_mounted() {
-    mounted_destinations | grep -qx "$1"
+    grep -qx "$1" < <(mounted_destinations)
 }
 
 # The code trees, plus EVERY other site-root directory that has no volume.

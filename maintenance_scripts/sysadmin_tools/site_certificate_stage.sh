@@ -9,6 +9,7 @@
 # the export's host bundle takes it (sealed to the copy, approved by the site's
 # owner, as on bare metal); then it clears it.
 #
+# Version: 1.1 - a yes or no is asked with nothing piped into grep -q: under pipefail that now and then read as no
 # Version: 1.0
 #
 #   site_certificate_stage.sh stage SITE DOMAIN
@@ -135,7 +136,7 @@ stage_site() {  # SITE DOMAIN
         done < <(names_of "$name")
         # A lineage for another site entirely is passed over; one that names
         # this site beside another is refused, so nobody else's key travels.
-        if ! names_of "$name" | grep -qxF -e "$domain" -e "www.${domain}"; then
+        if ! grep -qxF -e "$domain" -e "www.${domain}" < <(names_of "$name"); then
             continue
         fi
         (( n > 0 && allowed )) || refuse "the lineage ${name} names ${domain} beside other names; it is not staged"

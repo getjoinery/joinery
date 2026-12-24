@@ -68,6 +68,20 @@ command. `tests/unit/sudo_helper_search_path_test.php` checks every helper on
 that list, and fails if any file in the tree writes a sudoers rule granting
 root.
 
+## A yes or no in a script
+
+A script under `set -o pipefail`, or a file one loads, does not pipe into `grep -q`. `grep -q`
+stops at its match, whatever feeds it can be killed while still writing, and pipefail makes that
+the answer: a line that is there reads as missing, now and then. Let `grep` read directly:
+
+```bash
+grep -qx "$name" <<< "$list"                     # a variable
+grep -qx "$name" < <(podman ps --format '{{.Names}}')   # a command
+```
+
+`tests/unit/shell_yes_no_pipe_test.php` fails a script that does not. Where a wrong no would
+delete something, compare in the shell itself (`case`), as `restore_chain.sh` does.
+
 ## The test
 
 `maintenance_scripts/dev_tools/list_shell_exec_sites.php` lists every call to

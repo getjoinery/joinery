@@ -4,6 +4,7 @@
 # names, and gives each back to Ubuntu once Ubuntu's own build carries the same
 # fixes (specs/package_fixes_ahead_of_ubuntu.md WP3).
 #
+# Version: 1.13 - a yes or no is asked with nothing piped into grep -q: under pipefail that now and then read as no
 # Version: 1.12 - a tree whose site holds no release keys yet (install.sh server before any site) asks the agent
 #                or says nothing here can check the channel, never that the channel is not ours
 # Version: 1.11 - a box is the channel's issuer only when its root_node names its own site and it holds a signing
@@ -362,7 +363,7 @@ verify_channel() {  # DIR
         out="$(php "$site/public_html/utils/verify_package.php" "$1" 2>&1)" && return 0
         echo "$out" >&2; return 1
     fi
-    if command -v joinery-agent > /dev/null 2>&1 && joinery-agent help 2>&1 | grep -q 'verify-package'; then
+    if command -v joinery-agent > /dev/null 2>&1 && grep -q 'verify-package' < <(joinery-agent help 2>&1); then
         out="$(joinery-agent verify-package "$1" 2>&1)" && return 0
         echo "$out" >&2; return 1
     fi
@@ -623,7 +624,7 @@ update_one() {  # LIST DIR
     if [[ "$rc" -eq 0 ]] && ! grep -qE '^E: ' "${LIB}/.update.log"; then
         return 0
     fi
-    grep -E '^(E|W): ' "${LIB}/.update.log" | grep -qF "${2#"$TROOT"}" && return 1
+    grep -qF "${2#"$TROOT"}" < <(grep -E '^(E|W): ' "${LIB}/.update.log") && return 1
     return 2
 }
 

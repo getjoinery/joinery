@@ -4,6 +4,7 @@
 # security fix for something in their image (specs/multi_tenant_host_hardening.md
 # D9, B7), on a site container engine host and on a Docker host alike.
 #
+# Version: 1.11 - a yes or no is asked with nothing piped into grep -q: under pipefail that now and then read as no
 # Version: 1.10 - a package list the check container could not fetch fails the check, naming it
 #                (APT::Update::Error-Mode=any: by itself apt-get update answers 0, and a base read
 #                against its own old lists waits for nothing)
@@ -401,8 +402,8 @@ host_sites() {
         if ! run_spec_exists "$c"; then
             site_engine_is_podman && continue
             # Stdin is /dev/null: it is this loop's list of containers.
-            site_engine inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$c" 2> /dev/null < /dev/null \
-                | grep -qx "SITENAME=${c}" || continue
+            grep -qx "SITENAME=${c}" \
+                < <(site_engine inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$c" 2> /dev/null < /dev/null) || continue
         fi
         printf '%s\n' "$c"
     done < <(site_engine ps --format '{{.Names}}' 2>/dev/null | sort)
@@ -432,7 +433,7 @@ site_due() {
     # unsigned value.
     if [ -n "$(run_spec_get "$site" memory 2>/dev/null)" ]; then
         label="$(site_engine inspect -f '{{range .HostConfig.Ulimits}}{{.Name}}={{.Hard}} {{end}}' "$site" 2>/dev/null)" || return 1
-        if ! printf '%s\n' $label | tr 'A-Z' 'a-z' | grep -qxE '(rlimit_)?memlock=(-1|18446744073709551615)'; then
+        if ! grep -qxE '(rlimit_)?memlock=(-1|18446744073709551615)' < <(printf '%s\n' $label | tr 'A-Z' 'a-z'); then
             DUE_WHY="no unbounded memory locking"; return 0
         fi
     fi

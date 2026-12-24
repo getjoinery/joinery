@@ -5,6 +5,7 @@
 # run: provision_spam_scanner.sh (a deployment's own box) and provision_relay.sh
 # (a relay) both source it and write the same files from it.
 #
+# Version: 1.4 - a yes or no is asked with nothing piped into grep -q: under pipefail that now and then read as no
 # Version: 1.3 - rspamd_milter_answers waits up to 30 seconds: asked straight after a restart, a
 #                one-CPU box was not listening yet, and the installer left Postfix's milters as they were.
 # Version: 1.2 - The milter listens on the loopback only, and "local" means the loopback
@@ -226,13 +227,13 @@ mail_checkers_retire_old() {
     fi
 
     for svc in opendkim opendmarc; do
-        if systemctl list-unit-files "${svc}.service" --no-legend 2>/dev/null | grep -q "${svc}"; then
+        if grep -q "${svc}" < <(systemctl list-unit-files "${svc}.service" --no-legend 2>/dev/null); then
             systemctl disable --now "${svc}" >/dev/null 2>&1 || true
         fi
         service "${svc}" stop >/dev/null 2>&1 || true
     done
     for svc in opendkim opendkim-tools opendmarc; do
-        if dpkg-query -W -f='${Status}' "${svc}" 2>/dev/null | grep -q '^install ok installed$'; then
+        if grep -q '^install ok installed$' < <(dpkg-query -W -f='${Status}' "${svc}" 2>/dev/null); then
             purge+=("${svc}")
         fi
     done

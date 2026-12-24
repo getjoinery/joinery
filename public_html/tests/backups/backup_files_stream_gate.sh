@@ -141,7 +141,7 @@ chk "the two snapshots record the same tree" \
 
 # ── A tar failure is reported after the stream ──────────────────────────────
 echo "== A tar failure of 2 or more is reported and the exit status says so =="
-if sudo -n -l 2>/dev/null | grep -Eq 'NOPASSWD:([[:space:]]*[A-Z]+:)*[[:space:]]*ALL([[:space:]]|$)'; then
+if grep -Eq 'NOPASSWD:([[:space:]]*[A-Z]+:)*[[:space:]]*ALL([[:space:]]|$)' < <(sudo -n -l 2>/dev/null); then
     echo "  SKIP: this account has passwordless sudo, so no file is unreadable to tar"
 else
     head -c 2000 /dev/urandom > "$W/site/sub/secret.bin"; chmod 000 "$W/site/sub/secret.bin"
