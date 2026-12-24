@@ -1995,6 +1995,17 @@ older tools. `restore_chain.sh` copies this release's `sysadmin_tools/` and the
 `install_tools/` scripts aside before extracting, and runs the database restore
 and `reconcile_site.sh` from that copy.
 
+**A restore grows the data root as it fills it.** On a server whose data root is
+a file on the root disk, the host converger grows that file when room runs low,
+and a restore holds the converger off. So `restore_chain.sh` and
+`restore_project.sh` look every five seconds themselves, by the same rule
+(`joinery_data_root.sh grow nowait`), from the moment they hold the lock until
+they end (`keep_data_root_growing()` in `host_runner_lock.sh`). When the root disk
+has nothing left to give, or the data root is being encrypted, decrypted or
+re-keyed, the restore says so once and goes on. It does nothing in a
+site container, on a host without a data root, or where the data root is a device
+the provider grows.
+
 **What a database restore leaves behind, and what it does not roll back.** A
 database restore replaces the database and nothing else, so a dump taken before
 an upgrade lands under files that are still on the newer release: the site's

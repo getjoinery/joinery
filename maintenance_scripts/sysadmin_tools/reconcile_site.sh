@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 
 # reconcile_site.sh - a site's SHAPE: read it, or make a site match this machine's
+# Version: 1.6.1 - an Apache this starts (no systemd, and it was stopped) is not handed the restore's locks: it held
+#                  the host converger off for as long as it ran
 # Version: 1.6.0 - a new name warns who loses their passkeys: those made for the domain the site leaves
 #                  (the backup's, else the one its settings named) are counted and the effects printed
 #                  (domain_bound_credentials.php --from); a warning, since the data is already in place
@@ -509,7 +511,7 @@ else
         $SUDO a2ensite "$SITENAME" > /dev/null 2>&1 || true
         if $SUDO apache2ctl configtest > /dev/null 2>&1; then
             $SUDO systemctl reload apache2 > /dev/null 2>&1 \
-                || $SUDO apache2ctl graceful > /dev/null 2>&1 || true
+                || $SUDO apache2ctl graceful > /dev/null 2>&1 9>&- 8>&- || true
             print_success "Apache reloaded with the regenerated virtualhost."
         else
             print_error "Apache rejected the regenerated configuration — not reloading."

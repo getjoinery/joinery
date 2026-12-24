@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 
 # restore_project.sh - Complete project restore script
+# Version: 1.10.0 - the data root grows as the restore fills it (keep_data_root_growing): the converger that
+#   grows it is held off until the restore ends, and a large site filled it before that
 # Version: 1.9.0 - the envelope beside an archive is opened with --archive: one whose key says it carries a
 #   tamper tag opens only when the archive is the one the tag names, and a mismatch stops the restore instead of
 #   falling through to another key
@@ -293,6 +295,8 @@ fi
 # shellcheck source=host_runner_lock.sh
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/host_runner_lock.sh"
 hold_host_runner_lock "$(basename "$PROJECT_DIR")" "$PROJECT_DIR" || exit 1
+# The converger also grows the data root as it fills; held off, it cannot.
+keep_data_root_growing "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../install_tools"
 
 # Create the extraction directory, beside the ARCHIVE rather than in /tmp.
 #

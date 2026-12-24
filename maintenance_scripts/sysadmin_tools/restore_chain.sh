@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 
 # restore_chain.sh - Restore a project from an incremental backup chain
+# Version: 1.16.0 - the data root grows as the restore fills it (keep_data_root_growing): the converger that
+#   grows it is held off until the restore ends, and a large site filled it before that
 # Version: 1.15.1 - the offloaded-files engine is started with the host runner lock closed (9>&-): the uploads
 #   owner is never handed a descriptor on root's lock (specs/root_loads_no_plugin_class.md WP9)
 # Version: 1.15.0 - tamper tags: with the key in hand, backup_envelope.php verify-chain checks every run's tag
@@ -561,6 +563,8 @@ fi
 # shellcheck source=host_runner_lock.sh
 source "${SCRIPT_DIR}/host_runner_lock.sh"
 hold_host_runner_lock "$(basename "$PROJECT_DIR")" "$PROJECT_DIR" || exit 1
+# The converger also grows the data root as it fills; held off, it cannot.
+keep_data_root_growing "${SCRIPT_DIR}/../install_tools"
 
 mkdir -p "$PARENT"
 
@@ -1034,7 +1038,7 @@ if [ -n "$OBJECTS_DIR" ]; then
         # often root with a private umask; the engine runs as the uploads
         # owner and has to be able to read them, or it refuses the request
         # by a message that looks like a missing file.
-        if [ ${#RUN_AS[@]} -gt 0 ] && ! "${RUN_AS[@]}" test -r "$INDEX_FILE" -a -r "$OBJECTS_DIR" -a -x "$OBJECTS_DIR"; then
+        if [ ${#RUN_AS[@]} -gt 0 ] && ! "${RUN_AS[@]}" test -r "$INDEX_FILE" -a -r "$OBJECTS_DIR" -a -x "$OBJECTS_DIR" 9>&- 8>&-; then
             print_error "The offloaded files at ${OBJECTS_DIR} (or the index ${INDEX_FILE}) are not readable by ${UPLOADS_OWNER},"
             print_error "who owns the uploads directory and runs this step. Make them readable, then run:"
             print_error "  php ${OBJECTS_ENGINE} --index ${INDEX_FILE} --objects ${OBJECTS_DIR} --mode ${OBJECTS_MODE}"
@@ -1042,8 +1046,8 @@ if [ -n "$OBJECTS_DIR" ]; then
         else
         print_info "Bringing offloaded files home from ${OBJECTS_DIR} (${OBJECTS_MODE})"
         # 9>&-: the engine runs as the uploads owner, who is never handed the
-        # host runner lock this restore holds on 9.
-        if ${RUN_AS[@]+"${RUN_AS[@]}"} php "$OBJECTS_ENGINE" "${OBJECTS_ARGS[@]}" 9>&-; then
+        # host runner lock this restore holds on 9, nor the pipe on 8.
+        if ${RUN_AS[@]+"${RUN_AS[@]}"} php "$OBJECTS_ENGINE" "${OBJECTS_ARGS[@]}" 9>&- 8>&-; then
             print_success "Offloaded files brought home"
         else
             print_error "Not every offloaded file came home; see the RESTORE_OBJECTS_ lines above."

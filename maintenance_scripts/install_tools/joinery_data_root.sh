@@ -4,6 +4,13 @@
 # /srv/joinery, on a filesystem of its own (specs/one_data_root.md), and on an
 # encrypted volume where it was made so (specs/hosted_data_promise_disk_encryption.md).
 #
+# Version: 1.44 - grow is refused while an encryption, its undo or a re-key rewrites the volume, as the tick's is, and goes
+#                ahead once an encryption only waits for its last step; grow nowait, for a restore: another run at work
+#                is no reason to wait. A growth cut short between the file and its filesystem is finished by the next
+#                tick or grow (it said it could not grow, with the room already in the file). encrypt, and the end of an
+#                encryption or its undo, hold every site's restores and converger off while they stop services, as
+#                migrate does; the end waits for one at work in place, holding no lock between two tries. An encrypted
+#                volume whose table has more than one line is not resized
 # Version: 1.43 - migrate: the agent in each container is held between two jobs before Docker's containers stop
 #                (site_agent_hold, _site_run_spec.sh), so no job it had just been handed is lost with it. One
 #                at work for 30 seconds more ends the move with nothing moved
@@ -205,9 +212,11 @@
 #                     0 when the data root is mounted as it should be; 1, with
 #                     the reason, when this host has one and it is not; 2 when
 #                     this host has none.
-#   joinery_data_root.sh grow [SIZE]
+#   joinery_data_root.sh grow [SIZE|nowait]
 #                     Root. A file grows in place, to SIZE or by D7's step. A
-#                     device grows once its provider has grown it.
+#                     device grows once its provider has grown it. Refused
+#                     while an encryption, its undo or a re-key runs. nowait:
+#                     by D7's step, unless another run is at work here.
 #   joinery_data_root.sh status
 #                     What backs it, its size, use and free space, whether it
 #                     can still grow, and what is under it.
@@ -2092,21 +2101,35 @@ migrate_holders() {  # PATH...
     return 0
 }
 
-# Hold every host converger off for the life of this run: each one's lock, by
-# the converger's own rule (host_runner_lock.sh), so no installer runs against
-# a site whose folders are moving.
-migrate_hold_runners() {  # SITE...
-    local dir="${ROOT}/run/joinery" f fd name
+# Hold every host converger and every restore off for the life of this run: each
+# one's lock, by the converger's own rule (host_runner_lock.sh), so nothing
+# writes a site whose folders move or whose services stop. A run the converger
+# started (a site's own request) has that one's lock already, on descriptor 9.
+# Every site here has its lock file made: after a boot none is there until the
+# site's converger has run, and a restore could begin on one not held.
+# Names in RUNNER_HELD the one that did not come within SECONDS.
+RUNNER_HELD=""
+RUNNER_FDS=()
+hold_runners() {  # SECONDS
+    local wait="$1" dir="${ROOT}/run/joinery" f fd name
+    [[ -z "$ROOT" ]] || wait="${JOINERY_LOCK_WAIT_SECONDS:-$wait}"   # a test's shorter wait
     mkdir -p "$dir"
-    for name in "$@" host; do
+    for name in $(migrate_places | sed -n 's#^sites/\([^/]*\)/.*#\1#p' | sort -u) host; do
         f="${dir}/host-installers.${name}.lock"
         [[ -e "$f" ]] || ( umask 077; : >> "$f" )
     done
     for f in "$dir"/host-installers.*.lock; do
-        [[ -e "$f" ]] || continue
+        [[ -e "$f" && ! /proc/self/fd/9 -ef "$f" ]] || continue
         exec {fd}>>"$f"
-        flock -w 600 "$fd" || die "a host converger run ($(basename "$f")) did not finish in ten minutes. ${MIGRATE_NOTHING}"
+        RUNNER_FDS+=("$fd")
+        flock -w "$wait" "$fd" || { RUNNER_HELD="$(basename "$f")"; return 1; }
     done
+}
+# Every lock hold_runners took, let go: a run that waits on holds none meanwhile.
+release_runners() {
+    local fd
+    for fd in "${RUNNER_FDS[@]}"; do exec {fd}>&-; done
+    RUNNER_FDS=()
 }
 
 # What a move that did not finish leaves: the folders put back where they
@@ -2361,7 +2384,7 @@ do_migrate() {
     if (( ${#MIGRATE_TIMERS[@]} > 0 )); then
         systemctl stop "${MIGRATE_TIMERS[@]}" || die "the host converger's ${MIGRATE_TIMERS[*]} did not stop"
     fi
-    migrate_hold_runners "${sites[@]}"
+    hold_runners 600 || die "a host converger run (${RUNNER_HELD}) did not finish in ten minutes. ${MIGRATE_NOTHING}"
     # A run that started before its timer stopped and still waits for a lock
     # this move now holds has changed nothing: it takes the lock before its
     # first change. Stopped, it lets go of the logs it writes to.
@@ -2717,6 +2740,21 @@ luks_dev() {
 
 reencrypt_mode() { conf_get reencrypt; }
 
+# Whether a run is at work on the volume's table, so nothing may resize it. An
+# encryption whose work is done, and that only waits for a restore to end before
+# its last step, is not: the data root grows then, since that restore is what
+# may be filling it. cryptsetup loads the final table before it takes its mark
+# off the header. The table an undo leaves is a plain one, which nothing here
+# resizes. A header that cannot be read answers yes.
+run_rewrites() {
+    local mode dev dump
+    mode="$(reencrypt_mode)"
+    [[ -n "$mode" ]] || return 1
+    [[ "$mode" == encrypt ]] && mapping_open && dev="$(luks_dev)" || return 0
+    dump="$(cryptsetup luksDump "$dev" 2>/dev/null)" && [[ -n "$dump" ]] || return 0
+    [[ "$dump" == *online-reencrypt* ]]
+}
+
 # The filesystem's size in bytes, from XFS itself.
 xfs_bytes() {
     local bsize blocks
@@ -2770,8 +2808,10 @@ do_encrypt() {
         esac
     done
     need_root
-    take_lock
     [[ -f "$CONF" ]] || die "this host has no data root to encrypt"
+    # Before this script's own lock, which a converger run may be waiting for.
+    hold_runners 60 || die "a restore or a host converger run is at work on this machine (${RUNNER_HELD}), and an encryption's start stops the services under it. Nothing was changed; run it again once that has ended."
+    take_lock
     is_luks && die "the data root is encrypted already$( [[ -n "$(reencrypt_mode)" ]] && printf ' (its %s is running: joinery_data_root.sh status)' "$(reencrypt_mode)")"
     backing="$(conf_get backing)"; source="$(conf_get source)"
 
@@ -3030,9 +3070,27 @@ do_encrypt_resume() {
     esac
 }
 
+# The end of an encryption or of its undo stops services, so it waits for a
+# restore to end: in place, however long that takes, since a unit that ends and
+# is started again reads as a broken service. Between two short tries it holds
+# no lock, so the other sites' convergers run meanwhile. The pause is not the
+# rest of a minute: the convergers start on the minute, and a try that always
+# fell in the same part of it could always meet the same one.
+finish_hold_runners() {
+    local said="" pause=35
+    [[ -z "$ROOT" ]] || pause="${JOINERY_FINISH_PAUSE_SECONDS:-$pause}"   # a test's shorter pause
+    until hold_runners 10; do
+        release_runners
+        [[ -n "$said" ]] || say "data root: done, but a restore or a host converger run is at work (${RUNNER_HELD}); its services stop for the last step once that has ended"
+        said=1
+        sleep "$pause"
+    done
+}
+
 # D5 step 6: the driving slot and its pending copy go, the header is backed up.
 encrypt_finish() {  # DEV KEYFILE
     local dev="$1" key="$2"
+    finish_hold_runners
     # A TPM2 chip is enrolled now, through the driving slot before it goes: no
     # slot can be added while an encryption is part-way.
     if tpm2_wanted && ! "$AGENT_BIN" data-root slots "$dev" 2>/dev/null | grep -q 'token=systemd-tpm2'; then
@@ -3232,6 +3290,7 @@ do_decrypt() {
 # that is already plain XFS comes here to finish it.
 decrypt_finish() {  # DEV
     local dev="$1" backing plain
+    finish_hold_runners
     # The tick starts a data root it finds unmounted unless a run has the lock.
     take_lock
     backing="$(conf_get backing)"; plain="${backing#luks-}"
@@ -3539,11 +3598,23 @@ image_fill_holes() {
     say "data root: allocated again $(gib $(( size - alloc ))) of ${IMAGE_REAL} that a discard had handed back to the root disk"
 }
 
+# A growth cut short left the file larger than its filesystem, by a whole step
+# at least: an encrypted one's file is always larger by its header.
+growth_cut_short() {
+    local cur have
+    cur="$(image_bytes)" && have="$(xfs_bytes "$MNT")" && (( cur - have >= GROW_STEP_MIN ))
+}
+
 # D7: what a file-backed data root should grow to now, or nothing when it
 # need not. Sets PLAN_TARGET (bytes, or empty) and PLAN_NOTE (why not).
 plan_growth() {
     local fsize used avail cur want givable
     PLAN_TARGET=""; PLAN_NOTE=""
+    # Before anything else, and however much room there is.
+    if growth_cut_short; then
+        PLAN_TARGET="$(image_bytes)"
+        return 0
+    fi
     read -r fsize used avail < <(df_bytes "$MNT") || { PLAN_NOTE="its figures cannot be read"; return 0; }
     (( avail < $(max "$GROW_WHEN_MIN" $(( fsize * GROW_WHEN_PCT / 100 ))) )) || return 0
     cur="$(image_bytes)" || { PLAN_NOTE="its file cannot be read"; return 0; }
@@ -3564,6 +3635,7 @@ plan_growth() {
 grow_file_to() {
     local target="$1" cur dev
     cur="$(image_bytes)"
+    ! growth_cut_short || cur="$(xfs_bytes "$MNT")"
     fallocate -l "$target" "$IMAGE" || die "could not extend ${IMAGE_REAL} to $(gib "$target")"
     while IFS= read -r dev; do
         [[ -z "$dev" ]] || losetup -c "$dev" || die "${IMAGE_REAL} is $(gib "$target"), but ${dev} did not reread it; run: losetup -c ${dev} && xfs_growfs ${MNT_REAL}"
@@ -3585,6 +3657,9 @@ grow_file_to() {
 mapping_resize() {
     local table len dev offset sectors want
     table="$(dmsetup table "$MAPPING" 2>/dev/null)" || return 1
+    # One line is a finished volume. More is one part-way, or whose encryption
+    # could not load its last table: the reload below would keep the first only.
+    [[ "$table" != *$'\n'* ]] || return 1
     read -r _ len _ _ _ _ dev offset _ <<< "$table"
     [[ "$len" =~ ^[0-9]+$ && "$offset" =~ ^[0-9]+$ && "$dev" =~ ^[0-9]+:[0-9]+$ ]] || return 1
     sectors="$(cat "${ROOT}/sys/dev/block/${dev}/size" 2>/dev/null)"
@@ -3638,7 +3713,14 @@ do_grow() {
     local want="${1:-}" bytes cur givable
     need_root
     do_check ready >/dev/null || die "there is no data root here to grow, or it is not mounted"
-    take_lock
+    if [[ "$want" == nowait ]]; then
+        want=""
+        take_lock nowait || { say "data root: another run is at work on it; nothing to grow now"; return 0; }
+    else
+        take_lock
+    fi
+    # Its table is that run's: no reload, so no growth until it is done.
+    ! run_rewrites || die "cannot grow while its $(reencrypt_mode)ion is running (joinery_data_root.sh status shows how far)"
     case "$(conf_get backing)" in
         device|luks-device)
             [[ -z "$want" ]] || die "a data root on a device grows when its provider grows the device; then run: joinery_data_root.sh grow"
@@ -3648,7 +3730,13 @@ do_grow() {
             if [[ -n "$want" ]]; then
                 bytes="$(size_bytes "$want")" || die "the size is a number with G, M or T (32G), not '${want}'"
                 cur="$(image_bytes)"
-                (( bytes > cur )) || die "the data root is $(gib "$cur") already; a data root grows, it never shrinks"
+                if growth_cut_short; then
+                    # The file has the room already; it never shrinks.
+                    (( bytes > $(xfs_bytes "$MNT") )) || die "the data root is $(gib "$(xfs_bytes "$MNT")") already; a data root grows, it never shrinks"
+                    (( bytes > cur )) || bytes="$cur"
+                else
+                    (( bytes > cur )) || die "the data root is $(gib "$cur") already; a data root grows, it never shrinks"
+                fi
                 givable="$(root_givable)" || die "could not read the root disk's free space"
                 (( bytes - cur <= givable )) || die "growing to ${want} would leave the root disk under its reserve; it can give $(gib "$givable")"
                 grow_file_to "$bytes"
@@ -3741,7 +3829,7 @@ tick_upkeep() {
         luks_log_sweep || true
     fi
     # While the volume is being encrypted or decrypted its table is the run's:
-    # no reload, so no growth until it is done. The run itself is kept going:
+    # no reload, so no growth until that work is done. The run itself is kept going:
     # a boot that opened the volume and did not start it (T-F2: after a cut
     # during a decrypt) leaves it waiting for nothing.
     if [[ -n "$(conf_get reencrypt)" ]]; then
@@ -3750,7 +3838,7 @@ tick_upkeep() {
             say "data root: its $(conf_get reencrypt)ion was not running; started again"
             systemctl start --no-block "$ENCRYPT_UNIT" 2>/dev/null || true
         fi
-        return 0
+        ! run_rewrites || return 0
     fi
     case "$(conf_get backing)" in
         file|luks-file)
@@ -4204,5 +4292,5 @@ case "${1:-}" in
     stop)    do_stop; write_public_status ;;
     start)   do_start; write_public_status ;;
     tpm2)    do_tpm2 "${2:-}" ;;
-    *) die "usage: joinery_data_root.sh create [--encrypted [--no-tpm2]] [SIZE] [DEVICE] | recipient [--set-by=site|operator] [PUBLIC_KEY] | provider-layer [enabled|disabled] | check | grow [SIZE] | status | units | tick | bind REL TARGET | move-in REL TARGET | unbind TARGET | remove-site NAME | migrate [SIZE|DEVICE] | encrypt [--keep-provider-layer] [--no-tpm2] | decrypt | rekey | stop | start | tpm2 on|off" ;;
+    *) die "usage: joinery_data_root.sh create [--encrypted [--no-tpm2]] [SIZE] [DEVICE] | recipient [--set-by=site|operator] [PUBLIC_KEY] | provider-layer [enabled|disabled] | check | grow [SIZE|nowait] | status | units | tick | bind REL TARGET | move-in REL TARGET | unbind TARGET | remove-site NAME | migrate [SIZE|DEVICE] | encrypt [--keep-provider-layer] [--no-tpm2] | decrypt | rekey | stop | start | tpm2 on|off" ;;
 esac

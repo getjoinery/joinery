@@ -1,5 +1,6 @@
 # host_runner_lock.sh - sourced, not run. Holds a site's host runner lock for the
 # life of the calling script.
+# Version: 1.3 - keep_data_root_growing: a restore grows the data root itself while it holds the converger off
 # Version: 1.2 - root's lock file is tightened to 0600 when found wider, as the converger's is
 # Version: 1.1 - A third argument ends the refusal in the caller's own words: site_quiet.sh holds it too
 # Version: 1.0 - restore_chain.sh and restore_project.sh hold the lock the host converger takes
@@ -69,4 +70,55 @@ hold_host_runner_lock() {
     # temp file and mv, which would leave the flock on an inode nobody opens.
     printf '%s\n%s\n' "$$" "$(date -u +%s)" > "$lock_file" 2>/dev/null || true
     return 0
+}
+
+# The converger is also what grows the data root as it fills (joinery_data_root.sh
+# tick, every minute), and a restore can write more than the room that is left
+# while it holds the converger off. So a restore grows it itself, by the same
+# rule, looking every few seconds until it ends.
+#
+#   keep_data_root_growing TOOLS_DIR   TOOLS_DIR holds joinery_data_root.sh
+#
+# Nothing to do where the data root is not a file on the root disk: a site
+# container, a host without one, or one on a device its provider grows.
+#
+# The loop reads from a pipe this script holds open, so it ends when the script
+# does, however that ends. A growth under way is finished first, also when the
+# whole group is told to stop (TERM, HUP; Ctrl-C does not reach it); only a
+# SIGKILL to the group cuts one, and the next growth finishes that. It never
+# waits for the data root's own lock: a restore that has ended would seem to run
+# on. The pipe is descriptor 8: a child that must not hold it is started with
+# 8>&-. The loop runs a copy: a restore replaces the tools it was started from.
+keep_data_root_growing() {
+    local root="" every=5 owner=$$ copy
+    if [ "$(id -u)" != "0" ]; then
+        # Only a test: a root it names, and a shorter wait.
+        root="${JOINERY_HOST_ROOT:-}"
+        [ -n "$root" ] || return 0
+        every="${JOINERY_GROW_EVERY_SECONDS:-5}"
+    fi
+    grep -Eqs '^backing=(luks-)?file$' "${root}/etc/joinery/data_root" || return 0
+    if ! copy="$(mktemp)" || ! cp "$1/joinery_data_root.sh" "$copy" 2>/dev/null; then
+        rm -f "${copy:-}"
+        echo "WARNING: joinery_data_root.sh could not be copied, so the data root does not grow while this runs." >&2
+        return 0
+    fi
+    exec 8> >(
+        exec 9>&-
+        set +e
+        trap '' TERM HUP
+        told=""
+        while :; do
+            said="$(bash "$copy" grow nowait 2>&1 < /dev/null)"
+            case "$said" in
+                *"grew from "*) printf '%s\n' "$said" ;;
+                *"nothing to grow"*) ;;
+                *) [ -n "$told" ] || printf 'WARNING: %s\n' "$said" >&2; told=1 ;;
+            esac
+            read -r -t "$every"
+            # Over 128 is the wait running out; anything else, the script has ended.
+            [ $? -gt 128 ] && kill -0 "$owner" 2>/dev/null || break
+        done
+        rm -f "$copy"
+    )
 }

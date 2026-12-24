@@ -4735,7 +4735,7 @@ check(strpos($du_src, 'printf \'"data_root":%s,\' "$(emit_data_root)"') !== fals
 
 section('An existing install moves onto the data root (specs/one_data_root.md WP3, D5)');
 $mig_body = preg_match('/^do_migrate\(\) \{.*?^\}/ms', $data_root_src, $mgm) ? $mgm[0] : '';
-$m_locks = strpos($mig_body, 'migrate_hold_runners');
+$m_locks = strpos($mig_body, 'hold_runners 600');
 $m_trap = strpos($mig_body, 'trap migrate_abort EXIT');
 $m_stop = strpos($mig_body, 'docker stop -t 60 "${MIGRATE_CONTAINERS[@]}"');
 $m_stop_units = strpos($mig_body, 'systemctl stop "${first[@]}"');

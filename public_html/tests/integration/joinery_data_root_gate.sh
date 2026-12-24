@@ -123,6 +123,8 @@ stub du 'p="${@: -1}"; case "$p" in *joinery.img) if [ -f "$GATE_T/holes" ]; the
 
 figs() { echo "$(( $2 )) $(( $3 )) $(( $4 ))" > "$T/fig_$1"; }
 run() { PATH="$T/bin:$PATH" JOINERY_HOST_ROOT="$T/root" bash "$SCRIPT" "$@"; }
+# This machine's own filesystem is never what a check reads.
+stub xfs_info 'exit 1'
 unmount() { rm -f "$T/mounted"; }
 # chattr and lsattr as on a filesystem that has the immutable flag: +i is
 # recorded, and lsattr reads it back. Unprivileged, the real chattr cannot set it.
@@ -540,6 +542,47 @@ figs root 100*G 60*G 40*G
 run tick >/dev/null 2>&1
 chk "once it can grow again, it does, and the note is cleared" \
     "$(grep -c '^fallocate' "$LOG")|$( [ -e "$T/root/run/joinery/data-root.cannot-grow" ] && echo kept || echo cleared)" "1|cleared"
+
+echo "=== a growth cut short between the file and its filesystem is finished by the next one ==="
+# Killed after fallocate: the file is 40 GiB, the filesystem still 35, and the root disk has nothing more to give.
+figs root 100*G 84*G 15*G+512*1024*1024
+figs data 35*G 33*G 2*G
+truncate -s $(( 40 * G )) "$T/root/srv/joinery.img"
+stub xfs_info 'echo "data     =                       bsize=4096   blocks=$(cat "$GATE_T/xfs_blocks"), imaxpct=25"'
+echo $(( 35 * G / 4096 )) > "$T/xfs_blocks"
+for how in tick "grow nowait"; do
+    : > "$LOG"; out="$(run $how 2>&1)"; rc=$?
+    chk "$how: the loop device rereads the file, the filesystem follows, and what it says is the filesystem's size" \
+        "$rc|$(grep -e '^losetup -c' -e '^xfs_growfs' "$LOG" | cut -d' ' -f1 | paste -sd,)|$out" "0|losetup,xfs_growfs|data root: grew from 35.0 GiB to 40.0 GiB"
+done
+echo $(( 40 * G / 4096 )) > "$T/xfs_blocks"; : > "$LOG"
+out="$(run grow 2>&1)"
+chk "the filesystem fills its file: not again, and it cannot grow" "$(grep -c '^xfs_growfs' "$LOG")|$(grep -c 'cannot grow: 2.0 GiB free' <<< "$out")" "0|1"
+# With room left it is finished all the same, and a hand that asks for the size the file has gets it.
+echo $(( 35 * G / 4096 )) > "$T/xfs_blocks"; figs data 35*G 10*G 25*G
+for how in tick grow "grow 40G" "grow 37G"; do
+    : > "$LOG"; out="$(run $how 2>&1)"; rc=$?
+    chk "$how with room left: finished too" \
+        "$rc|$(grep -c "^fallocate -l $((40 * G)) " "$LOG")|$(grep -c '^xfs_growfs' "$LOG")|$out" "0|1|1|data root: grew from 35.0 GiB to 40.0 GiB"
+done
+: > "$LOG"; out="$(run grow 35G 2>&1)"; rc=$?
+chk "grow to the size the filesystem has: refused" "$rc|$(grep -c 'is 35.0 GiB already' <<< "$out")|$(grep -c '^fallocate' "$LOG")" "1|1|0"
+# An encrypted volume's file is larger than its filesystem by its 32 MiB header, always: no growth was cut short.
+truncate -s $(( 35 * G + 32 * 1024 * 1024 )) "$T/root/srv/joinery.img"
+: > "$LOG"; out="$(run tick 2>&1)"
+chk "a file larger by a header, with room left: nothing to do" "$(grep -c -e '^fallocate' -e '^xfs_growfs' "$LOG")|$out" "0|"
+figs root 100*G 20*G 80*G; figs data 35*G 33*G 2*G
+: > "$LOG"; out="$(run tick 2>&1)"
+chk "and filling: an ordinary growth, to 48 GiB" "$(grep -c "^fallocate -l $((48 * G)) " "$LOG")|$out" "1|data root: grew from 35.0 GiB to 48.0 GiB"
+truncate -s $(( 40 * G )) "$T/root/srv/joinery.img"
+stub xfs_info 'exit 1'
+
+echo "=== grow nowait, a restore's: another run at work is no reason to wait ==="
+figs root 100*G 20*G 80*G
+( exec 8>>"$T/root/run/joinery/data-root.lock"; flock 8; : > "$LOG"; SECONDS=0
+  out="$(run grow nowait 2>&1 8>&-)"; rc=$?
+  echo "$rc|$(grep -c 'another run is at work on it; nothing to grow now' <<< "$out")|$(grep -c '^fallocate' "$LOG")|$(( SECONDS < 5 ))" > "$T/nowait" )
+chk "exit 0, says so, grows nothing, at once" "$(cat "$T/nowait")" "0|1|0|1"
 
 echo "=== tick: upkeep that fails on a mounted data root is said, and is not 'not ready' (reviewer2 F1) ==="
 figs root 100*G 20*G 80*G
@@ -1412,8 +1455,15 @@ held_binds; touch "$T/mounted"
 printf 'url=https://holder.example\nslot=0\n' > "$R/etc/joinery/data-root/holder"
 # What opened a volume earlier this boot (a decrypt before this fix left it).
 mkdir -p "$R/run/joinery"; echo 'the escrow holder, https://holder.example, at 2026-10-14 17:31:22 UTC' > "$R/run/joinery/data-root.opened-by"
+# A restore holds its site's converger off by this lock, and writes its database while it does.
+RL="$R/run/joinery/host-installers.s1.lock"
 : > "$LOG"
-out="$(run encrypt 2>&1)"; rc=$?
+( exec 8>>"$RL"; flock 8; JOINERY_LOCK_WAIT_SECONDS=0 run encrypt 8>&- > "$T/busy" 2>&1; echo $? > "$T/busy.rc" )
+chk "encrypt while a restore runs: refused, says what, nothing stopped or written" \
+    "$(cat "$T/busy.rc")|$(grep -c 'a restore or a host converger run is at work on this machine (host-installers.s1.lock)' "$T/busy")|$(grep -c -e '^systemctl stop' -e '^cryptsetup reencrypt' -e '^fallocate' -e '^agent data-root seal' "$LOG")" "1|1|0"
+: > "$LOG"
+# Asked for on a site's Backups page, it is started by that site's converger, which has the lock itself.
+out="$( { exec 9>>"$RL"; flock 9; JOINERY_LOCK_WAIT_SECONDS=0 run encrypt; } 2>&1)"; rc=$?
 chk "a service that keeps a file on a bind: stopped for the start, the bind unmounted, started again after" \
     "$(grep -c 'rsyslog.service keep a file on it' <<< "$out")|$(grep -c '^systemctl stop rsyslog.service$' "$LOG")|$(grep -c '^systemctl stop var-spool-postfix.mount$' "$LOG")|$(grep -c '^systemctl start .*rsyslog.service' "$LOG")" "1|1|1|1"
 chk "but never the service this run is part of (B42)" "$(grep -c 'joinery-host-converger' "$LOG")|$(grep -c 'joinery-host-converger' <<< "$out")" "0|0"
@@ -1445,6 +1495,23 @@ out="$(run encrypt 2>&1)"; rc=$?
 chk "a second encrypt: refused, it is running" "$rc|$(grep -c 'encrypted already' <<< "$out")" "1|1"
 : > "$LOG"; run tick >/dev/null 2>&1
 chk "no growth while it runs: the table is the run's" "$(grep -c -e '^fallocate' -e '^dmsetup reload' "$LOG")" "0"
+# The volume open and the data root filling: the tick, a hand's grow and a restore's.
+cp "$T/fig_data" "$T/fig_data.held"; figs data 8*G 7*G 1*G
+mkdir -p "$R/dev/mapper"; : > "$R/dev/mapper/joinery-data"
+: > "$LOG"; run tick >/dev/null 2>&1; rc=$?
+chk "the tick with the volume open and little room left: no growth either" "$rc|$(grep -c -e '^fallocate' -e '^dmsetup reload' "$LOG")" "0|0"
+# Growing one on a device would go straight to the volume's table: 7 GiB more to take there.
+cp "$R/sys/dev/block/7:7/size" "$T/size.held"; echo $(( 32 * G / 512 )) > "$R/sys/dev/block/7:7/size"
+for backing in luks-device luks-file; do
+    sed -i "s/^backing=.*/backing=${backing}/" "$C"
+    for how in "grow" "grow 20G" "grow nowait"; do
+        : > "$LOG"; out="$(run $how 2>&1)"; rc=$?
+        chk "$how while it runs ($backing): refused, says why, touches nothing" \
+            "$rc|$(grep -c 'cannot grow while its encryption is running' <<< "$out")|$(grep -c -e '^fallocate' -e '^dmsetup reload' -e '^losetup -c' -e '^xfs_growfs' "$LOG")" "1|1|0"
+    done
+done
+mv "$T/size.held" "$R/sys/dev/block/7:7/size"
+mv "$T/fig_data.held" "$T/fig_data"; rm -f "$R/dev/mapper/joinery-data"
 # A boot that opened the volume and never started the run (T-F2, after a cut in a decrypt).
 mkdir -p "$R/dev/mapper"; : > "$R/dev/mapper/joinery-data"; cp "$T/bin/systemctl" "$T/systemctl.run"
 stub systemctl 'echo "systemctl $*" >> "$GATE_LOG"; [ "$2" = is-active ] && exit 3; exit 0'
@@ -1454,6 +1521,60 @@ chk "a recorded run that is not running: the tick starts it again" \
 cp "$T/systemctl.run" "$T/bin/systemctl"; : > "$LOG"; run tick >/dev/null 2>&1
 chk "and leaves a running one alone" "$(grep -c '^systemctl start --no-block joinery-data-encrypt.service$' "$LOG")" "0"
 rm -f "$R/dev/mapper/joinery-data"
+
+# encrypt-resume at its last step while a restore holds its site's converger off, looked at, then let go.
+# WAITED: still waiting | times it says so | another site's converger gets its turns | what it touched. LAST_RC, LAST_SAID after.
+last_step_waits() {
+    local holder p n=0 free=0 alive=0
+    : > "$LOG"; : > "$R/run/joinery/host-installers.a1.lock"; : > "$T/busy"
+    ( exec 8>>"$RL"; flock 8; : > "$T/holding"; while [ -e "$T/holding" ]; do sleep 0.05; done ) & holder=$!
+    until [ -e "$T/holding" ]; do sleep 0.02; done
+    JOINERY_LOCK_WAIT_SECONDS=0 JOINERY_FINISH_PAUSE_SECONDS=0.2 run encrypt-resume > "$T/busy" 2>&1 & p=$!
+    until grep -q 'is at work (host-installers.s1.lock)' "$T/busy" || [ $((n++)) -gt 100 ]; do sleep 0.05; done
+    for n in 1 2 3 4 5 6 7 8 9 10; do flock -n "$R/run/joinery/host-installers.a1.lock" true && free=$((free+1)); sleep 0.1; done
+    kill -0 "$p" 2>/dev/null && alive=1
+    WAITED="$alive|$(grep -c 'is at work (host-installers.s1.lock)' "$T/busy")|$(( free >= 7 ))|$(grep -c -e '^systemctl stop' -e '^cryptsetup luksRemoveKey' -e '^cryptsetup close' "$LOG")"
+    [ $# = 0 ] || "$@"
+    rm -f "$T/holding"; wait "$holder"
+    # Given 20 seconds to end: one that waits on a lock it holds itself never would, and is a failed check.
+    for ((n = 0; n < 200; n++)); do kill -0 "$p" 2>/dev/null || break; sleep 0.1; done
+    pkill -P "$p" 2>/dev/null; wait "$p"; LAST_RC=$?; LAST_SAID="$(cat "$T/busy")"
+}
+
+echo "--- an encryption that is done, and waits for a restore to end before its last step ---"
+cp -a "$R" "$T/root.held"; cp -a "$T/bin" "$T/bin.held"; cp "$T/fig_data" "$T/fig_data.held"
+: > "$R/dev/mapper/joinery-data"; echo $(( 32 * G / 512 )) > "$R/sys/dev/block/7:7/size"
+stub cryptsetup 'echo "cryptsetup $*" >> "$GATE_LOG"; [ "$1" = luksDump ] && cat "$GATE_T/dump.txt"; exit 0'
+stub fstrim 'echo "fstrim $*" >> "$GATE_LOG"'
+grep -q '^tpm2=' "$C" || echo 'tpm2=off' >> "$C"
+figs root 100*G 20*G 80*G; figs data 8*G 7*G 1*G
+grown() { grep -e '^fallocate -l' -e '^losetup -c' -e '^dmsetup reload' -e '^dmsetup resume' -e '^xfs_growfs' "$LOG" | cut -d' ' -f1-2 | paste -sd,; }
+printf 'LUKS header information\nRequirements:\tonline-reencrypt-v2 \n' > "$T/dump.txt"
+: > "$LOG"; out="$(run grow nowait 2>&1)"; rc=$?
+chk "its header still marked: no growth" "$rc|$(grep -c 'cannot grow while its encryption' <<< "$out")|$(grown)" "1|1|"
+printf 'LUKS header information\nRequirements:\t(no requirements)\n' > "$T/dump.txt"
+sed -i 's/^reencrypt=.*/reencrypt=decrypt/' "$C"; : > "$LOG"; out="$(run grow nowait 2>&1)"; rc=$?
+sed -i 's/^reencrypt=.*/reencrypt=reencrypt/' "$C"; out2="$(run grow nowait 2>&1)"; rc2=$?
+sed -i 's/^reencrypt=.*/reencrypt=encrypt/' "$C"
+chk "an undo or a re-key never grows, its header marked or not" \
+    "$rc|$rc2|$(grep -c 'cannot grow while its' <<< "$out")$(grep -c 'cannot grow while its' <<< "$out2")|$(grown)" "1|1|11|"
+cp -a "$R" "$T/root.tick"; : > "$LOG"; run tick >/dev/null 2>&1
+chk "the converger's tick grows it as well" "$(grown)" "fallocate -l,losetup -c,dmsetup reload,dmsetup resume,xfs_growfs $R/srv/joinery"
+rm -rf "${R:?}"; mv "$T/root.tick" "$R"
+grow_while_it_waits() { : > "$T/log.held"; cat "$LOG" > "$T/log.held"; : > "$LOG"; GREW="$(run grow nowait 2>&1)|$(grown)"; }
+mkdir -p "$R/var/www/html/fresh/config"; : > "$R/var/www/html/fresh/config/Globalvars_site.php"; rm -f "$R/run/joinery/host-installers.fresh.lock"
+last_step_waits grow_while_it_waits
+chk "its last step waits in place, says so once, holds no other site's converger off, and touches nothing" "$WAITED" "1|1|1|0"
+chk "the data root grows meanwhile: that restore may be what fills it" "$GREW" \
+    "data root: grew from 8.0 GiB to 19.0 GiB|fallocate -l,losetup -c,dmsetup reload,dmsetup resume,xfs_growfs $R/srv/joinery"
+chk "once the restore has ended it goes on: the driving slot gone, the header backed up, encrypted on record" \
+    "$LAST_RC|$(grep -c '^cryptsetup luksRemoveKey' "$LOG")|$(grep -c '^cryptsetup luksHeaderBackup' "$LOG")|$(grep -c '^reencrypt=encrypt$' "$C")|$(grep -c 'data root: encrypted\.' <<< "$LAST_SAID")" "0|1|1|0|1"
+chk "a site whose converger has not run since the boot is held off as well" "$( [ -e "$R/run/joinery/host-installers.fresh.lock" ] && echo held)" "held"
+stub dmsetup 'echo "dmsetup $*" >> "$GATE_LOG"; [ "$1" = table ] && printf "0 1000 crypt aes-xts-plain64 :0: 0 7:7 32768\n1000 52427800 linear 252:9 0\n"; exit 0'
+: > "$LOG"; out="$(run grow nowait 2>&1)"; rc=$?
+chk "a volume whose table has more than one line is never resized: the reload would keep the first only" \
+    "$rc|$(grep -c 'the encrypted volume did not grow with it' <<< "$out")|$(grep -c '^dmsetup reload' "$LOG")" "1|1|0"
+rm -rf "${R:?}" "${T:?}/bin"; mv "$T/root.held" "$R"; mv "$T/bin.held" "$T/bin"; mv "$T/fig_data.held" "$T/fig_data"
 
 echo "--- an encrypt cut off in its start, after cryptsetup wrote the header (T-F2) ---"
 # The header a power cut left on a 1 GB Linode, 2026-10-12: cryptsetup had moved the first
@@ -1659,7 +1780,10 @@ chk "a line that is there is left alone" "$(grep -c '/srv/joinery.img /srv/joine
 rm -f "$T/bin/cp"; cp "$T/mount.ok" "$T/bin/mount"; cp "$T/systemctl.ok" "$T/bin/systemctl"; cp "$T/conf.decrypt" "$C"
 mkdir -p "$R/run/joinery"; echo 'the escrow holder, https://holder.example, at 2026-10-14 17:31:22 UTC' > "$R/run/joinery/data-root.opened-by"
 rm -f "$R/dev/mapper/joinery-data" "$R/run/joinery/data-root.not-mounted"; touch "$T/mounted"; : > "$LOG"
-out="$(run encrypt-resume 2>&1)"; rc=$?
+still_decrypting() { RECORDED="$(grep -c '^reencrypt=decrypt$' "$C")"; }
+last_step_waits still_decrypting
+chk "its last step while a restore runs: waits in place, says so once, holds no other site's converger off, touches nothing" "$WAITED|$RECORDED" "1|1|1|0|1"
+out="$LAST_SAID"; rc=$LAST_RC
 chk "plain again, and the record of what opened the volume gone with the volume" \
     "$rc|$(grep -c '^backing=file$' "$C")|$(grep -c 'decrypted, and mounted as it was' <<< "$out")|$( [ -e "$R/run/joinery/data-root.opened-by" ] && echo kept || echo gone)" "0|1|1|gone"
 chk "and the TPM2 choice goes with the encryption (B43)" "$(grep -c '^tpm2=' "$C")" "0"

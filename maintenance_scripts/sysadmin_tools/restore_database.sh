@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+#Version 3.26 - The site script it starts is not handed the pipe a restore keeps the data root growing with (8>&-)
 #Version 3.25 - One schema is dropped at a time on a server: many restores at once filled PostgreSQL's room for
 #              locks and all failed. The wait comes before the database is closed
 #Version 3.24 - An option with no value after it is refused (the script looped on it forever), and an unknown
@@ -830,7 +831,7 @@ check_secret_key() {
     # Only for the site's own database: a restore into another (a backup
     # verification's scratch copy) is not what the site's code would read.
     state="$(php -r 'require $argv[1] . "/includes/PathHelper.php"; if ((string)Globalvars::get_instance()->get_setting("dbname", false, true) !== $argv[2]) { echo "other"; exit; } try { echo SecretBox::canaryState(); } catch (Throwable $e) { echo "unknown"; }' \
-        "$public_html" "$DB_NAME" 2>/dev/null 9>&- | tail -n1)"
+        "$public_html" "$DB_NAME" 2>/dev/null 9>&- 8>&- | tail -n1)"
     if [ "$state" = "dead" ]; then
         info "⚠ The restored database's sealed values do not open with this site's secret_box_key:"
         info "  it came from a site with another key. Its secret settings (mail, payment and API"

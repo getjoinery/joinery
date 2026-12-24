@@ -17,6 +17,9 @@
 # Unprivileged, on a fixture tree: the unprivileged rule is the site's cache,
 # which is where a non-root converger locks too. The root rule is checked by
 # reading both scripts, which must name the same file.
+#
+# What the converger does meanwhile that a restore has to do itself, growing the
+# data root, is restore_grows_data_root's.
 
 set -u
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
