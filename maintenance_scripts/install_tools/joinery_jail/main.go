@@ -38,6 +38,9 @@
 // discarded and replaced: a setuid binary that honours the caller's
 // environment is a privilege bug waiting for a library that reads one.
 //
+// Version 2.3.1 - a folder removed while a --read-php grant lists it is passed over, as a file that went
+// is; it used to refuse the whole run (landlock.go walkPHP).
+//
 // Version 2.3.0 - the socket entrance (socket.go, specs/php_service_sandbox.md Piece 2): a caller that
 // cannot become root hands its command line and descriptors to a root daemon over
 // /run/joinery-jail/launch.sock, which starts one serving process per connection. A socket run must name

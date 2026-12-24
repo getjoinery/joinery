@@ -245,6 +245,9 @@ func (r *ruleset) walkPHP(dfd int, depth int) error {
 		return errors.New("php grant: directories nested too deep")
 	}
 	names, err := readDirNames(dfd)
+	if err == syscall.ENOENT && depth > 0 {
+		return nil // removed since it was opened: it holds nothing to grant, as with a file that went
+	}
 	if err != nil {
 		return err
 	}

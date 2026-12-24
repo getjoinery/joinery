@@ -3,6 +3,7 @@
 # install_parser_jail.sh - install or converge the parser jail's launcher on
 # this machine (specs/parser_jail.md, docs/document_text.md).
 #
+# Version: 2.7 - ships launcher 2.3.1: a folder removed while a grant lists it refuses no run
 # Version: 2.6 - ships launcher 2.3.0 (JOINERY_JAIL_FEATURES=...,socket) and its daemon
 #              (joinery-jail-daemon.service): a caller that may not gain privileges, which is a PHP
 #              service under "no new privileges", reaches the launcher through the daemon's socket

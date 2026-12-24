@@ -288,3 +288,28 @@ func TestInheritedDescriptorsKeptFromChildNotClosed(t *testing.T) {
 		t.Fatalf("the runtime's poller no longer works: %d %v", n, err)
 	}
 }
+
+// A folder can go between being opened and being listed (a file set swapped, a
+// scratch folder removed). The run starts without it; a grant whose own folder
+// is gone is still refused.
+func TestFolderRemovedWhileListed(t *testing.T) {
+	for _, c := range []struct {
+		depth   int
+		refused bool
+	}{{1, false}, {0, true}} {
+		dir := t.TempDir() + "/gone"
+		if err := os.Mkdir(dir, 0755); err != nil {
+			t.Fatal(err)
+		}
+		fd, err := syscall.Open(dir, syscall.O_RDONLY|syscall.O_DIRECTORY|syscall.O_CLOEXEC, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Remove(dir); err != nil {
+			t.Fatal(err)
+		}
+		if err := (&ruleset{}).walkPHP(fd, c.depth); (err != nil) != c.refused {
+			t.Errorf("depth %d: got %v, refused should be %v", c.depth, err, c.refused)
+		}
+	}
+}
