@@ -11,6 +11,7 @@
  *  - one product that sells the event: one Register Now button to it;
  *  - several (a member and a guest price): one button per product, named after
  *    it, each to its own page, for a visitor and for a registrant who pays more;
+ *  - a product that costs nothing gets no Make a payment button for a registrant;
  *  - a sold-out, inactive or deleted product gets no button, and with none left
  *    the page says there is no registration;
  *  - the page prints each link and name escaped.
@@ -107,6 +108,20 @@ $sign_in($member);
 $data = $page();
 check(array_slice($data['register_urls'], 0, 2) === $both && ($data['register_urls'][2]['label'] ?? '') === 'View Course' && count($data['register_urls']) === 3,
 	'a registrant gets the same buttons, then View Course', json_encode($data['register_urls']));
+foreach (array($member_price, $guest_price) as $i => $product) {
+	$version = new ProductVersion(NULL);
+	foreach (array('prv_pro_product_id' => $product->key, 'prv_version_name' => 'Only', 'prv_version_price' => $i * 10, 'prv_price_type' => 'single', 'prv_status' => 1) as $k => $v) { $version->set($k, $v); }
+	$version->save();
+	$version->load();
+	harness_register_row('prv_product_versions', 'prv_product_version_id', $version->key);
+}
+$data = $page();
+check(array_column($data['register_urls'], 'label') === array($guest_price->get('pro_name'), 'View Course'),
+	'a registrant is not sent to pay for the free one', json_encode($data['register_urls']));
+$sign_in(null);
+$data = $page();
+check($data['register_urls'] === $both, 'a visitor still gets both', json_encode($data['register_urls']));
+$sign_in($member);
 $event->set('evt_is_accepting_signups', false);
 $event->save();
 $data = $page();

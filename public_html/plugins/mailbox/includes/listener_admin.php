@@ -12,6 +12,7 @@
  * the mailbox_local_listener setting ('active' | 'decommissioned') so the
  * setup and health checks can compare expectation with reality.
  *
+ * @version 1.8 - an uninstall the helper found not done says what is still on, and claims nothing about the rest
  * @version 1.7 - local mail that came back outside this page can be kept (Reinstall local mail); with no relay enabled that
  *                is the only offer, since the uninstall would be refused. Postfix running with port 25 silent counts too,
  *                as it does in the setup check
@@ -255,7 +256,7 @@ function mailbox_listener_run(string $verb): array {
 	if ($code !== 0 || strpos($text, $marker) === false) {
 		return array('ok' => false, 'message' =>
 			'The listener helper did not complete (exit ' . intval($code) . '): '
-			. ($text !== '' ? $text : 'no output') . ' — nothing was recorded; the listener state is unchanged.');
+			. ($text !== '' ? $text : 'no output') . ' — nothing was recorded.');
 	}
 	return array('ok' => true, 'message' => $text);
 }

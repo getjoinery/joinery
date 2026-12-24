@@ -7,6 +7,7 @@
  *
  * Phase 1: Standalone implementation (no breaking changes to v1)
  *
+ * @version 2.38.3 - a checkbox list takes true for disabled or readonly: every option
  * @version 2.38.2 - read_datetimeinput() refuses what is no date or time, in words, before it reaches a conversion or the model
  * @version 2.38.1 - a form built on the command line never starts a session: it emptied the person a run had signed in
  * @version 2.38.0 - read_datetimeinput() reads a posted date and time as left alone / cleared / set / refused; datetimeinput takes 'posted', what a refused save sent, and draws it as typed
@@ -3510,13 +3511,15 @@ abstract class FormWriterV2Base {
         if ($type === 'radio' && !empty($options['readonly'])) {
             throw new DisplayableUserException('Radio checkboxList does not support readonly');
         }
+        // Either names its options; true, as every other field takes it, names them all.
+        $named = fn($which) => $which === true ? array_keys($options_list) : (array)($which ?: []);
         return [
             'name' => $name, 'label' => $label,
             'id' => $options['id'] ?? $name,
             'options_list' => $options_list,
             'checked' => $checked,
-            'disabled' => $options['disabled'] ?? [],
-            'readonly' => $options['readonly'] ?? [],
+            'disabled' => $named($options['disabled'] ?? []),
+            'readonly' => $named($options['readonly'] ?? []),
             'type' => $type,
             'has_errors' => isset($this->errors[$name]),
             'errors' => $this->errors[$name] ?? [],

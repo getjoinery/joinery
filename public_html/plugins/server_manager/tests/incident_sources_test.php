@@ -19,6 +19,7 @@
  *
  * Run: php plugins/server_manager/tests/incident_sources_test.php
  *
+ * @version 1.19 - plane:recovery_key_changed: two checks half an hour apart that say the keys differ, or that the record cannot be read
  * @version 1.18 - a node with no backup yet is told its first run comes at once
  * @version 1.17 - its rows are named by harness_fixture_name(), so another run leaves them alone while this one lives
  * @version 1.16 - plane:security_fix_pending: a report held until the publishing site's next publish does not read as a check that stopped
@@ -90,7 +91,8 @@ foreach (array('plane:site_down', 'plane:backup_failed', 'plane:backups_stopped'
 	'plane:release_log', 'plane:release_log_blind', 'plane:agent_update_refused',
 	'plane:release_log_entry', 'plane:release_log_tail_blind', 'plane:mail_gateway', 'plane:site_code_unverified',
 	'plane:cloud_account_key', 'plane:kernel_warning', 'plane:kernel_settings', 'plane:site_refresh',
-	'plane:security_fix_pending', 'plane:old_code_serving', 'plane:parser_jail', 'plane:docker_series', 'plane:copy_holds_updates') as $want) {
+	'plane:security_fix_pending', 'plane:old_code_serving', 'plane:parser_jail', 'plane:docker_series', 'plane:copy_holds_updates',
+	'plane:recovery_key_changed') as $want) {
 	check(in_array($want, $names, true), $want . ' is registered');
 }
 
@@ -208,6 +210,59 @@ check($ks->evaluate($node) === null, 'A container, or a report that could not re
 $set(array('mgn_last_host_report' => JobResultProcessor::sanitise_host_report(array())));
 check($ks->evaluate($node) === null && JobResultProcessor::sanitise_host_report(array())['hardening'] === null,
 	'A report from before the field: nothing');
+
+// ---------------------------------------------------------------------------
+section('A recovery key that is not the recorded one');
+
+$rks = new IncidentSourceRecoveryKeyChanged();
+$rk_old = str_repeat('a', 64);
+$rk_new = str_repeat('b', 64);
+$rk_said = function (array $over) use ($rk_old) {
+	return array('recovery_key' => JobResultProcessor::status_recovery_key($over + array('recorded' => true, 'fingerprint' => $rk_old,
+		'how' => 'first seen', 'pinned_time' => '2026-11-01 08:00:00')));
+};
+$rk_differs = $rk_said(array('site_fingerprint' => $rk_new, 'matches' => false));
+$rk_agrees = $rk_said(array('site_fingerprint' => $rk_old, 'matches' => true));
+$rk_check = function ($before, array $said, string $time) use ($set) {
+	$after = JobResultProcessor::fold_status_data($before, $said, 'primitive', $time);
+	$set(array('mgn_last_status_data' => json_encode($after)));
+	return $after;
+};
+$st = $rk_check(null, $rk_agrees, '2026-12-01 09:00:00');
+check($rks->evaluate($node) === null && !isset($st[JobResultProcessor::RECOVERY_KEY_WRONG_SINCE]), 'The two keys agree: nothing');
+$st = $rk_check($st, $rk_differs, '2026-12-01 10:00:00');
+check($rks->evaluate($node) === null && $st[JobResultProcessor::RECOVERY_KEY_WRONG_SINCE] === '2026-12-01 10:00:00',
+	'The first check that says they differ raises nothing: the change may be being confirmed');
+$st = $rk_check($st, $rk_differs, '2026-12-01 10:05:00');
+check($rks->evaluate($node) === null, 'nor does another five minutes on');
+$st = $rk_check($st, array('load_1m' => 0.2), '2026-12-01 12:00:00');
+check($rks->evaluate($node) === null, 'nor a later check that did not compare them');
+$st = $rk_check($st, $rk_differs, '2026-12-01 12:30:00');
+$v = $rks->evaluate($node);
+check($v !== null && $v['severity'] === 'warning' && $v['detail']['Since'] === '2026-12-01 10:00:00 UTC'
+	&& $v['detail']['The site\'s key'] === str_repeat('b', 16) && strpos($v['detail']['Recorded key'], str_repeat('a', 16)) === 0
+	&& !isset($v['detail']['Declined']), 'A later check that still says so: a warning, with both keys and since when', json_encode($v));
+$st = $rk_check($st, $rk_said(array('site_fingerprint' => $rk_new, 'matches' => false, 'declined_fingerprint' => $rk_new,
+	'declined_time' => '2026-12-01 13:00:00')), '2026-12-01 13:30:00');
+check(strpos($rks->evaluate($node)['detail']['Declined'] ?? '', '2026-12-01 13:00:00') !== false, 'A change that was declined says so');
+$st = $rk_check($st, $rk_agrees, '2026-12-01 14:30:00');
+check($rks->evaluate($node) === null && !isset($st[JobResultProcessor::RECOVERY_KEY_WRONG_SINCE])
+	&& strpos($rks->cleared_text($node), 'are the same') !== false, 'Confirmed: gone, and the clock with it');
+$st = $rk_check($st, $rk_differs, '2026-12-01 15:30:00');
+check($rks->evaluate($node) === null, 'A second change starts its own clock');
+$st = $rk_check(null, array(JobResultProcessor::RECOVERY_KEY_WRONG_SINCE => '2020-01-01 00:00:00') + $rk_differs, '2026-12-01 16:00:00');
+check($st[JobResultProcessor::RECOVERY_KEY_WRONG_SINCE] === '2026-12-01 16:00:00', 'A node does not set the clock');
+$st = $rk_check(null, array(JobResultProcessor::RECOVERY_KEY_WRONG_SINCE => '2020-01-01 00:00:00', 'load_1m' => 0.2), '2026-12-01 16:00:00');
+check(!isset($st[JobResultProcessor::RECOVERY_KEY_WRONG_SINCE]), 'nor in a check that says nothing of the key', json_encode($st));
+$rk_broken = array('recovery_key' => JobResultProcessor::status_recovery_key(array('recorded' => false, 'error' => 'root\'s record is unusable')));
+$st = $rk_check(null, $rk_broken, '2026-12-01 09:00:00');
+$st = $rk_check($st, $rk_broken, '2026-12-01 10:00:00');
+$v = $rks->evaluate($node);
+check($v !== null && $v['severity'] === 'critical' && strpos($v['detail']['Fix'], 'recovery-key accept') !== false,
+	'A record root cannot read: critical, with the fix', json_encode($v));
+check(JobResultProcessor::status_recovery_key($st['recovery_key'])['unusable'] === true, 'which the stored status still says when it is read back, as the node page does');
+$rk_check($st, $rk_said(array('site_fingerprint' => null)), '2026-12-01 11:00:00');
+check($rks->evaluate($node) === null && strpos($rks->cleared_text($node), 'compares no') !== false, 'A site with no proven key: nothing to compare (its missing backups are another incident)');
 
 // ---------------------------------------------------------------------------
 section('The parser jail cannot run');

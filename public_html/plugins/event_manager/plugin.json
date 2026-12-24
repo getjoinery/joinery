@@ -188,21 +188,15 @@
             "name": "event_email_outer_template",
             "default": "default_outer_template",
             "legacy_core": true,
-            "group": "email",
-            "label": "Event email outer template",
-            "type": "select",
-            "options_from": "CoreSettingOptions::outerTemplates",
-            "options_include": "includes/CoreSettingOptions.php"
+            "managed": true,
+            "helptext": "DEAD. No reader. Declared so the surviving row is not an orphan. Safe to purge."
         },
         {
             "name": "event_email_footer_template",
             "default": "event_bulk_footer",
             "legacy_core": true,
-            "group": "email",
-            "label": "Event email footer template",
-            "type": "select",
-            "options_from": "CoreSettingOptions::footerTemplates",
-            "options_include": "includes/CoreSettingOptions.php"
+            "managed": true,
+            "helptext": "DEAD. No reader. A message to registrants uses default_footer. Declared so the surviving row is not an orphan. Safe to purge."
         }
     ],
     "signals": {

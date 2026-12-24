@@ -1,6 +1,7 @@
 /**
  * Joinery Validation System - Pure JavaScript validation library
  * No jQuery dependencies, works alongside jQuery validation if present
+ * @version 1.2.9 - the error of a field with text before it goes under the row, not into it
  * @version 1.2.8 - the re-submit passes a submitter only while it is still a submit button, else carries its name and value in the hidden input (requestSubmit threw and posted nothing); a refused submission drops the carried name and value
  * @version 1.2.7 - the load banner prints only with window.JOINERY_VALIDATE_DEBUG
  * @version 1.2.6 - an empty field nobody has typed in is not judged as it
@@ -689,8 +690,10 @@ if (window.JOINERY_VALIDATE_DEBUG) console.log('%c=== JOINERY VALIDATION v1.2.7 
                     container.parentNode.insertBefore(error, container.nextSibling);
                 }
             } else {
-                // Regular field - insert error after field
-                field.parentNode.insertBefore(error, field.nextSibling);
+                // Regular field - insert error after field, or under the row it
+                // shares with the text before it
+                const anchor = field.closest('.input-group') || field;
+                anchor.parentNode.insertBefore(error, anchor.nextSibling);
             }
 
             // Record for the error summary. Updates a visible summary's item;

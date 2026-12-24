@@ -21,6 +21,7 @@
  *   - a field with no error writes no error block and no pointer
  *   - help text is written once
  *   - autofocus lands on exactly one control
+ *   - a read-only choice in a checkbox list is disabled and still submitted
  *   - the error block and the help line each have one writer in the source
  *
  * Runs offline — no network, no DB.
@@ -117,6 +118,21 @@ foreach (['text', 'drop', 'date', 'textarea', 'textbox'] as $name) {
     $html = render_field(fn() => $fields[$name][1]($fw, ['autocomplete' => 'off']));
     check(substr_count($html, ' autocomplete="off"') === 1, "$name: written once");
 }
+
+section('A read-only choice in a checkbox list');
+$fw = new FormWriterV2HTML5('ro_list');
+$html = render_field(fn() => $fw->checkboxList('ro', 'List', ['options' => [1 => 'One', 2 => 'Two', 3 => 'Three'], 'checked' => [1, 2], 'readonly' => [2, 3]]));
+$box = function (int $n) use ($html): string { return preg_match('/<input type="checkbox"[^>]* value="' . $n . '"[^>]*>/', $html, $m) ? $m[0] : ''; };
+check($box(1) !== '' && strpos($box(1), ' disabled') === false, 'the other choice can be changed', $box(1));
+check(strpos($box(2), ' checked') !== false && strpos($box(2), ' disabled') !== false && strpos($box(3), ' disabled') !== false,
+    'a read-only choice cannot', $box(2) . $box(3));
+preg_match_all('/<input type="hidden" name="ro\[\]" value="(\d+)"/', $html, $hidden);
+check($hidden[1] === ['2'], 'a checked one is still submitted, an unchecked one is not', json_encode($hidden[1]));
+$html = render_field(fn() => $fw->checkboxList('ro2', 'List', ['options' => [1 => 'One', 2 => 'Two'], 'checked' => [2], 'readonly' => true]));
+check(substr_count($html, ' disabled') === 2 && preg_match_all('/<input type="hidden" name="ro2\[\]" value="2"/', $html) === 1,
+    'readonly true is every choice, and the checked one is still submitted', $html);
+$html = render_field(fn() => $fw->checkboxList('ro3', 'List', ['options' => [1 => 'One', 2 => 'Two'], 'disabled' => true, 'readonly' => false]));
+check(substr_count($html, ' disabled') === 2 && strpos($html, 'type="hidden"') === false, 'disabled true is every choice, readonly false is none', $html);
 
 section('One writer each');
 $source = file_get_contents(PathHelper::getIncludePath('includes/FormWriterV2HTML5.php'));

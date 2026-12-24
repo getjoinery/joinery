@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 # install_mail_gateway.sh - host installer for the mail_apps plugin.
+# Version: 2.11 - ufw's answer is read whole before it is searched: with a long rule list an active firewall read as
+#                none, and the gateway's rules were not written
 # Version: 2.10 - no sudo rule: the site asks for the helper through root's request queue (the host_helper kind),
 #                and the rule file earlier versions wrote is removed
 # Version: 2.9 - every certificate is asked for with an elliptic-curve key (--key-type ecdsa), not left to
@@ -296,8 +298,10 @@ elif [[ ! "${SITE}" =~ ^[a-z0-9_-]+$ ]] || { [[ "${VERB}" != "remove" ]] && [[ !
     exit 2
 fi
 
+# The whole answer is read before it is searched: grep -q on the pipe leaves at its
+# first match, and under pipefail a ufw cut off there makes the test false.
 ufw_active() {
-    command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q "^Status: active"
+    command -v ufw >/dev/null 2>&1 && grep -q "^Status: active" <<<"$(ufw status 2>/dev/null || true)"
 }
 
 served_sites() {

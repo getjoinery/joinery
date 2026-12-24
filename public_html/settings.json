@@ -1288,20 +1288,14 @@
     {
       "name": "bulk_footer",
       "default": "default_footer",
-      "group": "email_templates",
-      "label": "Bulk email footer",
-      "type": "select",
-      "options_from": "CoreSettingOptions::footerTemplates",
-      "options_include": "includes/CoreSettingOptions.php"
+      "managed": true,
+      "helptext": "DEAD. No reader. A mailing list's footer is mailing_list_footer. Declared so the surviving row is not an orphan. Safe to purge."
     },
     {
       "name": "bulk_outer_template",
       "default": "default_outer_template",
-      "group": "email_templates",
-      "label": "Bulk email outer template",
-      "type": "select",
-      "options_from": "CoreSettingOptions::outerTemplates",
-      "options_include": "includes/CoreSettingOptions.php"
+      "managed": true,
+      "helptext": "DEAD. No reader. Declared so the surviving row is not an orphan. Safe to purge."
     },
     {
       "name": "group_email_inner_template",
@@ -1315,20 +1309,14 @@
     {
       "name": "group_email_outer_template",
       "default": "default_outer_template",
-      "group": "email_templates",
-      "label": "Group email outer template",
-      "type": "select",
-      "options_from": "CoreSettingOptions::outerTemplates",
-      "options_include": "includes/CoreSettingOptions.php"
+      "managed": true,
+      "helptext": "DEAD. No reader. Declared so the surviving row is not an orphan. Safe to purge."
     },
     {
       "name": "group_email_footer_template",
       "default": "event_bulk_footer",
-      "group": "email_templates",
-      "label": "Group email footer template",
-      "type": "select",
-      "options_from": "CoreSettingOptions::footerTemplates",
-      "options_include": "includes/CoreSettingOptions.php"
+      "managed": true,
+      "helptext": "DEAD. No reader. A message to a group uses default_footer. Declared so the surviving row is not an orphan. Safe to purge."
     },
     {
       "name": "individual_email_inner_template",

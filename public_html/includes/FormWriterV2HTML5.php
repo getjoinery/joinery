@@ -5,6 +5,7 @@
  * Pure HTML5 form generation with semantic markup and no CSS framework dependencies.
  * Provides accessible, standards-compliant forms that any theme can style.
  *
+ * @version 2.14.2 - a text field shows its 'prepend' text before the box; a checkbox list draws its 'readonly' choices disabled and submits them
  * @version 2.14.1 - a time field's selects carry required, disabled and the error mark
  * @version 2.14.0 - textbox markdownmode option preview_doc (a help doc's preview opens its links to other docs)
  * @version 2.13.0 - one error block and one help line for every field type (buildErrorBlock, buildHelpText); autofocus and autocomplete reach every field type; the checkbox list, time and date-time controls point at their error; the image picker shows its errors and help
@@ -85,6 +86,12 @@ class FormWriterV2HTML5 extends FormWriterV2Base {
             $html .= '</label>';
         }
 
+        // Text that belongs before what is typed ('example.com/page/'), in one row with the box.
+        $prepend = (string)($data['prepend'] ?? '');
+        if ($prepend !== '') {
+            $html .= '<div class="input-group"><span class="input-group-text">' . htmlspecialchars($prepend) . '</span>';
+        }
+
         $html .= '<input type="' . htmlspecialchars($data['type']) . '"';
         $html .= ' name="' . htmlspecialchars($data['name']) . '"';
         $html .= ' id="' . htmlspecialchars($data['id']) . '"';
@@ -105,6 +112,9 @@ class FormWriterV2HTML5 extends FormWriterV2Base {
         $html .= $this->storedSecretAttributes($data);
 
         $html .= '>';
+        if ($prepend !== '') {
+            $html .= '</div>';
+        }
         $html .= $data['after_control'] ?? '';
 
         $html .= $this->buildErrorBlock($data);
@@ -450,10 +460,13 @@ class FormWriterV2HTML5 extends FormWriterV2Base {
             $html .= ' class="form-check-input' . ($class ? ' ' . htmlspecialchars($class) : '') . '"';
             $html .= ' value="' . htmlspecialchars($opt_value) . '"';
 
-            if (in_array((string)$opt_value, array_map('strval', $data['checked']))) {
+            // A read-only choice is drawn disabled; a hidden input still submits it.
+            $checked = in_array((string)$opt_value, array_map('strval', $data['checked']));
+            $readonly = in_array((string)$opt_value, array_map('strval', $data['readonly']), true);
+            if ($checked) {
                 $html .= ' checked';
             }
-            if (in_array($opt_value, $data['disabled'])) {
+            if ($readonly || in_array($opt_value, $data['disabled'])) {
                 $html .= ' disabled';
             }
             if ($first_choice) {
@@ -463,6 +476,9 @@ class FormWriterV2HTML5 extends FormWriterV2Base {
             $html .= $this->buildErrorAttributes($data);
 
             $html .= '>';
+            if ($readonly && $checked) {
+                $html .= '<input type="hidden" name="' . htmlspecialchars($data['name']) . '[]" value="' . htmlspecialchars($opt_value) . '">';
+            }
             $html .= '<label for="' . htmlspecialchars($checkbox_id) . '" class="form-check-label">' . htmlspecialchars((string)$opt_label) . '</label>';
             $html .= '</div>';
         }

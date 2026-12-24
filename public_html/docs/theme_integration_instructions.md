@@ -278,7 +278,6 @@ Create `theme/$THEME_NAME/theme.json` with minimal, accurate configuration:
     "description": "Brief theme description",
     "author": "Joinery Team",
     "cssFramework": "bootstrap",
-    "formWriterBase": "FormWriterV2HTML5",
     "publicPageBase": "PublicPageBase"
 }
 ```
@@ -294,40 +293,18 @@ Create `theme/$THEME_NAME/theme.json` with minimal, accurate configuration:
     "receives_upgrades": true,
     "included_in_publish": true,
     "cssFramework": "html5",
-    "formWriterBase": "FormWriterV2HTML5",
     "publicPageBase": "PublicPageBase"
 }
 ```
 
 **Important field notes:**
-- `cssFramework`: Declares which CSS the theme's chrome loads — `"bootstrap"` for Bootstrap themes, `"html5"` for zero-dependency themes. This is independent of FormWriter.
-- `formWriterBase`: Always `"FormWriterV2HTML5"`. FormWriter renders semantic HTML5 regardless of the theme's `cssFramework`.
+- `cssFramework`: Declares which CSS the theme's chrome loads — `"bootstrap"` for Bootstrap themes, `"html5"` for zero-dependency themes. Forms are the same either way: one class, `FormWriterV2HTML5`, writes them for every theme.
 - `publicPageBase`: Always use `"PublicPageBase"`
 - `styles` (optional): the theme's own stylesheets, e.g. `["assets/css/mytheme.css"]`. Core's page class (`includes/PublicPage.php`) links them after the kit and the plugins' stylesheets and before an applied look, each versioned by its file time. A theme with no `includes/PublicPage.php` of its own renders with core's page class, so its header, menus, member nav and footer come from core and the kit; a `styles` stylesheet and `brand_tokens` are then the theme's whole look (the `xandyliberato-html5` and `galactictribune-html5` themes are built this way). A theme with its own page class links its stylesheets itself. A theme's CSS is plain CSS of its own; a pre-built utility stylesheet is refused by `tests/integration/no_prebuilt_tailwind_test.php`.
 - `scripts` (optional): the theme's own script files, e.g. `["assets/js/mytheme.js"]`, relative to the theme directory. Core's page class links each in the page head, after the stylesheets, versioned by its file time, on every page the theme renders. Only `.js` files inside the theme that exist are linked. They load for a registered page theme only: a style theme runs nothing, and a theme carrying a `.js` file is a page theme. The admin pages have their own page class and never load them. A theme with its own `includes/PublicPage.php` links its scripts itself.
 - `publicPaths` (optional): the theme's own public pages for the sitemap and the SEO inventory, e.g. `["/pricing"]`. A theme view of a core page (its own index or blog) needs no entry; a view not declared is not listed. See [SEO Metadata](seo_metadata.md#what-is-enumerated).
 
-### Step 5: Create FormWriter.php
-
-Create `theme/$THEME_NAME/includes/FormWriter.php`:
-
-```php
-<?php
-// FormWriter for theme - extends the HTML renderer
-require_once(PathHelper::getIncludePath('includes/FormWriterV2HTML5.php'));
-
-class FormWriter extends FormWriterV2HTML5 {
-    // Inherits all form methods from FormWriterV2HTML5
-    // Add theme-specific overrides here if needed
-}
-?>
-```
-
-Every theme extends `FormWriterV2HTML5` (or `FormWriterV2Base`), regardless of its `cssFramework`.
-
-**Important:** `FormWriterV2HTML5` generates semantic HTML form elements with CSS classes like `.form-group`, `.form-control`, `.form-label`, `.btn`, and `.form-check`. Your theme CSS must style these classes — see the [HTML5 Zero-Dependency Themes](#html5-zero-dependency-themes) section for required form CSS.
-
-### Step 6: Create PublicPage.php (Most Critical File)
+### Step 5: Create PublicPage.php (Most Critical File)
 
 Create `theme/$THEME_NAME/includes/PublicPage.php`:
 
@@ -518,7 +495,7 @@ Your theme's `BeginPage`/`EndPage` should use your CSS framework's container cla
 
 **App surfaces:** Views that are applications rather than documents (mailbox, calendar, drive) pass `'app' => true` in the `BeginPage()` options. In the core kit this renders a full-bleed page that fills the viewport below the header — no max-width column, a compact title bar (`.jy-app-bar`) instead of the large page heading, and a flex column so the view's main component can stretch to the fold. An optional `'header_action'` option accepts HTML (e.g. an actions dropdown) rendered on the right side of the title bar. Member-area pages always render through the core kit (the member-area app chrome pin), so themes do not need to implement this mode.
 
-### Step 7: Extract and Create Homepage Template
+### Step 6: Extract and Create Homepage Template
 
 **CRITICAL:** Use actual HTML from source template, not placeholder content!
 
@@ -555,7 +532,7 @@ $page->public_footer();
 
 **Note:** Theme-specific views (homepage, blog, events, posts) use their own `<section>` wrappers with full-width layouts. They call `public_header()` / `public_footer()` but do **not** call `BeginPage()` / `EndPage()`. The `BeginPage`/`EndPage` container is only used by base views in `/views/` (profile pages, cart, lists, etc.) that don't have theme-specific overrides. See the "Content Container Pattern" section in Step 6.
 
-### Step 8: Set File Permissions (CRITICAL!)
+### Step 7: Set File Permissions (CRITICAL!)
 
 **This step is often missed but is absolutely required:**
 
@@ -571,13 +548,12 @@ ls -la theme/$THEME_NAME/includes/PublicPage.php  # Should show -rw-r--r--
 ls -la theme/$THEME_NAME/                          # Should show drwxr-xr-x
 ```
 
-### Step 9: Validate PHP Files
+### Step 8: Validate PHP Files
 
 Run syntax validation on all PHP files:
 
 ```bash
 # Check PHP syntax
-php -l theme/$THEME_NAME/includes/FormWriter.php
 php -l theme/$THEME_NAME/includes/PublicPage.php
 php -l theme/$THEME_NAME/views/index.php
 
@@ -586,7 +562,7 @@ php /var/www/html/joinerytest/maintenance_scripts/dev_tools/validate_php_file.ph
     theme/$THEME_NAME/includes/PublicPage.php
 ```
 
-### Step 10: Test Theme
+### Step 9: Test Theme
 
 1. Open browser to your site
 2. Check browser console for JavaScript errors
@@ -738,7 +714,7 @@ Before declaring theme complete:
 - [ ] All directories created with 755 permissions
 - [ ] All files have 644 permissions
 - [ ] theme.json exists and is valid JSON
-- [ ] FormWriter.php extends correct base class
+- [ ] theme CSS styles the form classes (`.form-group`, `.form-control`, `.form-label`, `.btn`, `.form-check`)
 - [ ] PublicPage.php extends PublicPageBase
 - [ ] PublicPage implements getTableClasses() method
 - [ ] PublicPage overrides BeginPage()/EndPage() with theme-appropriate container markup
@@ -930,7 +906,7 @@ foreach ($menus as $menu) {
 </div>
 ```
 
-**Styling example (add to joinery-custom.css):**
+**Styling example (add to the theme's own stylesheet):**
 ```css
 /* User menu (login/logout/profile) styling */
 .user-menu {
@@ -1688,11 +1664,11 @@ The source files typically include:
 
 ### Step-by-Step: HTML5 Theme Creation
 
-Follow the same 10-step process from the main guide above, with these specific differences:
+Follow the same 9-step process from the main guide above, with these specific differences:
 
 #### 1. Configuration Files
 
-**theme.json** — Use `"html5"` framework and `"FormWriterV2HTML5"` base:
+**theme.json** — Use the `"html5"` framework:
 ```json
 {
     "name": "mytheme-html5",
@@ -1703,19 +1679,8 @@ Follow the same 10-step process from the main guide above, with these specific d
     "receives_upgrades": true,
     "included_in_publish": true,
     "cssFramework": "html5",
-    "formWriterBase": "FormWriterV2HTML5",
     "publicPageBase": "PublicPageBase"
 }
-```
-
-**FormWriter.php** — Extend `FormWriterV2HTML5`:
-```php
-<?php
-require_once(PathHelper::getIncludePath('includes/FormWriterV2HTML5.php'));
-
-class FormWriter extends FormWriterV2HTML5 {
-}
-?>
 ```
 
 **serve.php** — HTML5 themes should have their own serve.php for custom routes:
@@ -2003,7 +1968,6 @@ When creating HTML5 theme views from an existing Bootstrap theme:
 | **Logic files** (`index_logic.php`, etc.) | Copy verbatim — no framework dependency |
 | **Views** (`index.php`, `blog.php`, etc.) | Rewrite HTML structure using source template classes, keep all PHP logic |
 | **PublicPage.php** | Full rewrite — HTML structure from source, PHP patterns from existing theme |
-| **FormWriter.php** | Trivial — just change the extends |
 | **theme.json** | New file — change 3 values |
 | **serve.php** | Copy from existing theme or create new |
 
@@ -2066,8 +2030,7 @@ The post page's comment system requires these styles:
 
 Beyond the standard validation checklist, HTML5 themes must verify:
 
-- [ ] `theme.json` has `cssFramework: "html5"` and `formWriterBase: "FormWriterV2HTML5"`
-- [ ] `FormWriter.php` extends `FormWriterV2HTML5`
+- [ ] `theme.json` has `cssFramework: "html5"`
 - [ ] All inline CSS from source HTML files extracted into single `style.css`
 - [ ] Utility CSS classes defined (`.mb-*`, `.mt-*`, `.text-center`, `.text-muted`, `.badge`, etc.)
 - [ ] Grid CSS defined (`.row`, `.col-lg-*`, `.col-md-*` with responsive breakpoints)

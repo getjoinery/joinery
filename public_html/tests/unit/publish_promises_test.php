@@ -61,6 +61,8 @@ check(strpos($publisher_src, "JobCommandBuilder::build_run_plugin_installers(\$s
 check(preg_match('/^[^*\n]*_plugin_installers_start\.sh/m', $publisher_src) === 1
     && strpos($publisher_src, 'no paired agent of its own') !== false,
     'a site with no agent of its own is told the one command instead');
+check(preg_match('/if \(\$republish\) \{\s*publish_output\("[^"]*ran them when it installed the release\."\);\s*\} elseif \(\$self_node !== null/', $publisher_src) === 1,
+    'a site that republishes is told nothing to run: its upgrade ran them');
 
 section('A fresh install can obtain the plugins its bundle names');
 

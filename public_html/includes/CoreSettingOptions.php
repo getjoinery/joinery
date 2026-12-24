@@ -11,6 +11,7 @@
  * returns an empty array rather than throwing when the thing it reads is
  * absent — a settings page has to render even on a half-configured install.
  *
+ * @version 1.5 - no footer list, and outer templates for the one setting that is read
  * @version 1.4 - emailServices() leaves out the Joinery email service where it is neither offered nor in use
  * @version 1.3 - published pages come from SiteLinkRegistry's homepage role too (Joinery Pages)
  * @version 1.2 - homepage candidates from plugins come from SiteLinkRegistry's homepage role
@@ -166,8 +167,7 @@ class CoreSettingOptions {
 
 	public static function outerTemplates(): array {
 		return self::templates(EmailTemplate::TEMPLATE_TYPE_OUTER, array(
-			'default_email_template', 'bulk_outer_template',
-			'group_email_outer_template', 'event_email_outer_template',
+			'default_email_template',
 		));
 	}
 
@@ -175,12 +175,6 @@ class CoreSettingOptions {
 		return self::templates(EmailTemplate::TEMPLATE_TYPE_INNER, array(
 			'individual_email_inner_template', 'group_email_inner_template',
 			'event_email_inner_template',
-		));
-	}
-
-	public static function footerTemplates(): array {
-		return self::templates(EmailTemplate::TEMPLATE_TYPE_FOOTER, array(
-			'bulk_footer', 'group_email_footer_template', 'event_email_footer_template',
 		));
 	}
 

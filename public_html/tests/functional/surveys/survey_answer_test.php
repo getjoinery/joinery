@@ -119,6 +119,33 @@ function sa_answers($survey_id, $user_id) {
 $user = make_user('survey_answer');
 
 // ============================================================================
+section('The order of a survey\'s questions');
+// ============================================================================
+
+// The admin adds a question without placing it, and a change to a row moves it
+// in the table: the questions still come in the order they were added.
+$order_survey = sa_make_survey('Order probe');
+$order_rows = array();
+foreach (array('first', 'second', 'third') as $name) {
+	$order_rows[$name] = sa_attach($order_survey, sa_make_question("Order probe $name", Question::TYPE_SHORT_TEXT, array()), NULL);
+}
+$order_of = function () use ($order_survey, $order_rows): string {
+	$names = array();
+	foreach (new MultiSurveyQuestion(array('survey_id' => $order_survey->key, 'deleted' => false)) as $row) {
+		foreach ($order_rows as $name => $known) { if ((int)$known->key === (int)$row->key) { $names[] = $name; } }
+	}
+	return implode(' ', $names);
+};
+foreach (array(9, NULL) as $placed) {
+	$order_rows['first']->set('srq_order', $placed);
+	$order_rows['first']->save();
+}
+check($order_of() === 'first second third', 'unplaced questions come in the order they were added', $order_of());
+$order_rows['third']->set('srq_order', 1);
+$order_rows['third']->save();
+check($order_of() === 'third first second', 'a placed one comes before them', $order_of());
+
+// ============================================================================
 section('The rule engine: what one answer must satisfy');
 // ============================================================================
 

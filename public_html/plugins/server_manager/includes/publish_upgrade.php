@@ -1642,10 +1642,13 @@
 		// every other node gets from its upgrade, on this site's own paired
 		// agent, which runs the installers as root against the manifest this
 		// publish has just signed. Queued, not run inline: the agent verifies
-		// what it runs, and a job row is how work reaches root here.
+		// what it runs, and a job row is how work reaches root here. A site that
+		// republishes ran them when it installed the release it is passing on.
 		try {
 			$self_node = class_exists('ManagedNode') ? ManagedNode::self_node() : null;
-			if ($self_node !== null && JobCommandBuilder::has_primitive($self_node, 'run_plugin_installers')) {
+			if ($republish) {
+				publish_output("\nHost installers: this site ran them when it installed the release.");
+			} elseif ($self_node !== null && JobCommandBuilder::has_primitive($self_node, 'run_plugin_installers')) {
 				$converge = ManagementJob::createFromBuild($self_node->key, 'run_plugin_installers',
 					JobCommandBuilder::build_run_plugin_installers($self_node), [], 0);
 				publish_output("\nHost installers queued on this node as job #" . ($converge ? $converge->key : '?')

@@ -52,7 +52,7 @@ All features including visibility rules, custom scripts, CSRF protection, and va
 **In a view file with PublicPage or AdminPage:**
 
 ```php
-// Get FormWriter instance (automatically selects correct theme)
+// Get the page's FormWriter
 $formwriter = $page->getFormWriter('contact_form');
 
 // Start the form
@@ -317,11 +317,11 @@ $formwriter->dropinput('country', 'Country', [
     'autocomplete' => 'country'
 ]);
 
-// With prepend text (Bootstrap)
+// With text before the box; it is not part of the value
 $formwriter->textinput('pag_link', 'Link', [
     'prepend' => $settings->get_setting('webDir').'/page/'
 ]);
-// Shows as: [/page/][user types here]
+// Shows as: [example.com/page/][user types here]
 ```
 
 ### Password Inputs
@@ -647,8 +647,8 @@ $formwriter->checkboxList('newsletter_subscriptions', 'Select Newsletters:', [
 **Option Keys:**
 - `options` (required) - Associative array of value => label pairs
 - `checked` - Array of values that should be checked initially
-- `disabled` - Array of values to disable (user cannot interact)
-- `readonly` - Array of values that are read-only (disabled visually, but submitted via hidden input)
+- `disabled` - Array of values to disable (user cannot interact), or `true` for every one
+- `readonly` - Array of values that are read-only (disabled visually, but submitted via hidden input), or `true` for every one
 
 **Form Submission:**
 When the form submits, checked values are sent as an array:
@@ -1539,8 +1539,6 @@ fill in: a blank required field is unchanged, and would pass.
 
 ```php
 // In logic file
-require_once(PathHelper::getIncludePath('data/user_class.php'));
-
 $user = new User(NULL);
 $user->set('usr_email', $_POST['email']);
 $user->set('usr_username', $_POST['username']);
@@ -1819,24 +1817,6 @@ $formwriter->end_form();
 3. Converts from UTC to user's timezone automatically
 4. Formats as `Y-m-d H:i:s` for display
 
-### Input Group Prepend Text (Bootstrap)
-
-Bootstrap theme supports prepending text to input fields:
-
-```php
-// Show URL prefix before the input field
-$formwriter->textinput('pag_link', 'Link', [
-    'prepend' => $settings->get_setting('webDir').'/page/'
-]);
-// Shows as: [/page/][user types here]
-
-// Currency prefix
-$formwriter->textinput('price', 'Price', [
-    'prepend' => '$'
-]);
-// Shows as: [$][user types here]
-```
-
 ### Debug Mode
 
 Enable console logging during development:
@@ -1894,7 +1874,7 @@ FormWriter provides:
 - Automatic timezone conversion
 - Dynamic field visibility with smooth transitions
 - No inline script: field scripts are files, their settings are data on the page
-- Theme-aware styling
+- Markup that every theme styles with its own CSS
 - Accessibility features
 - Model Form Helpers - Reusable form field sets from data models
 
@@ -1914,11 +1894,11 @@ FormWriter provides:
 
 ## 10. Architecture: Base Class vs. Renderers
 
-The FormWriter v2 system uses a **prepare/render split** to ensure behavioral consistency across all themes.
+The FormWriter v2 system uses a **prepare/render split** so a form behaves the same as HTML and as JSON.
 
 ### How It Works
 
-All behavioral logic (value resolution, state determination, option normalization) lives in `FormWriterV2Base`. Subclasses are responsible **only** for generating themed HTML.
+All behavioral logic (value resolution, state determination, option normalization) lives in `FormWriterV2Base`. Subclasses are responsible **only** for the output.
 
 ```
 FormWriterV2Base (concrete output methods)
@@ -1930,12 +1910,12 @@ FormWriterV2Base (concrete output methods)
 FormWriterV2HTML5::renderCheckboxInput($data)     ── HTML only
 ```
 
-### Creating a New Theme
+### Writing a Renderer
 
 Implement only `render*()` methods. Never implement `output*()` methods. The base class handles all data preparation.
 
 ```php
-class FormWriterV2MyTheme extends FormWriterV2Base {
+class FormWriterV2MyFormat extends FormWriterV2Base {
     protected function renderTextInput($data) {
         $class = $data['class'] ?: 'my-input-class';
         $html = '<div class="my-wrapper">';
@@ -2016,7 +1996,7 @@ function account_edit_logic_form($formwriter, $user = null, $input = []) {
 }
 ```
 
-- `$formwriter` — any FormWriter implementation. The web view calls the builder with its theme FormWriter (between `begin_form()`/`end_form()`); the API calls it with `FormWriterV2JSON`.
+- `$formwriter` — any FormWriter implementation. The web view calls the builder with the page's FormWriter (between `begin_form()`/`end_form()`); the API calls it with `FormWriterV2JSON`.
 - `$user` — the acting user for prefill and conditional fields (null for sessionless forms like `register`).
 - `$input` — request parameters (the web view passes `array_merge($_GET, $_POST)`, the API endpoint passes `$_GET`), for forms that carry request context such as `password_reset_2`'s `act_code`.
 

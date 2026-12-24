@@ -310,9 +310,11 @@ function get_leader() {
 	 * a guest price), one per product, named after it. A sold-out product gets
 	 * no button. An empty list: there is nowhere to register.
 	 *
+	 * @param bool $to_pay for somebody registered already, who comes back only
+	 *        to pay: a product that costs nothing gets no button either
 	 * @return array{label: string, link: string}[]
 	 */
-	public function registration_buttons(string $label): array {
+	public function registration_buttons(string $label, bool $to_pay = false): array {
 		if($this->get('evt_external_register_link')){
 			return array(array('label' => $label, 'link' => $this->get('evt_external_register_link')));
 		}
@@ -325,7 +327,7 @@ function get_leader() {
 			'fulfillment_ref' => $this->key, 'is_active' => true, 'deleted' => false), array('pro_name' => 'ASC'));
 		$buttons = array();
 		foreach ($products as $product){
-			if(!$product->is_sold_out()){
+			if(!$product->is_sold_out() && !($to_pay && $product->is_free())){
 				$buttons[] = array('label' => count($products) > 1 ? (string)$product->get('pro_name') : $label,
 					'link' => $product->get_url());
 			}

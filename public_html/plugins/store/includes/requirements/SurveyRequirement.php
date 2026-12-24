@@ -34,8 +34,7 @@ class SurveyRequirement extends AbstractProductRequirement {
             $this->survey_questions = array();
             if (!empty($this->config['survey_id'])) {
                 $sq = new MultiSurveyQuestion(
-                    array('survey_id' => $this->config['survey_id'], 'deleted' => false),
-                    array('srq_order' => 'ASC')
+                    array('survey_id' => $this->config['survey_id'], 'deleted' => false)
                 );
                 $sq->load();
                 foreach ($sq as $survey_question) {

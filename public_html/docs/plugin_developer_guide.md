@@ -2491,8 +2491,7 @@ Themes can range from simple presentation layers to complex integrations with mu
 │   ├── js/
 │   └── images/
 └── includes/                   # Theme-specific classes
-    ├── PublicPage.php          # Theme-specific PublicPage implementation
-    └── FormWriter.php          # Theme-specific FormWriter (optional)
+    └── PublicPage.php          # Theme-specific PublicPage implementation
 ```
 
 **Advanced Theme with Plugin Integration:**
@@ -2763,7 +2762,6 @@ customer work out of everyone's marketplace, not to keep a secret.
     "joinery": ">=1.0.0"
   },
   "cssFramework": "bootstrap",
-  "formWriterBase": "FormWriterV2HTML5",
   "publicPageBase": "PublicPageBase"
 }
 ```
@@ -2782,9 +2780,7 @@ customer work out of everyone's marketplace, not to keep a secret.
     "php": ">=8.0",
     "joinery": ">=1.0.0"
   },
-  "supports_plugins": ["controld", "items"],
   "cssFramework": "bootstrap",
-  "formWriterBase": "FormWriterV2HTML5",
   "publicPageBase": "PublicPageBase",
   "features": {
     "responsive": true,
@@ -2809,7 +2805,6 @@ customer work out of everyone's marketplace, not to keep a secret.
     "joinery": ">=1.0.0"
   },
   "cssFramework": "html5",
-  "formWriterBase": "FormWriterV2HTML5",
   "publicPageBase": "PublicPageBase"
 }
 ```
@@ -2822,7 +2817,6 @@ customer work out of everyone's marketplace, not to keep a secret.
   "version": "1.0.0",
   "requires_plugins": ["scrolldaddy"],
   "cssFramework": "html5",
-  "formWriterBase": "FormWriterV2HTML5",
   "publicPageBase": "PublicPageBase"
 }
 ```
@@ -2940,82 +2934,21 @@ $css_framework = ThemeHelper::config('cssFramework', 'bootstrap', 'theme-name');
 $supports_plugins = ThemeHelper::config('supports_plugins', [], 'theme-name');
 ```
 
-## Migration from Old Architecture
+## Working with Forms in Views
 
-### For Existing Plugins
+One class writes every form, whatever the theme: `FormWriterV2HTML5`. Views and admin pages ask the page object for it:
 
-1. **Remove user-facing routes** from plugin serve.php files
-2. **Keep admin interfaces** and backend functionality  
-3. **Ensure plugin.json exists** with proper versioning
-4. **Convert migrations** to new format if needed
-5. **Add uninstall script** for clean removal
-6. **Update view paths** to work with the new resolution system
-
-### For Themes Using Plugin Features
-
-1. **Move plugin routes to theme serve.php** using RouteHelper format
-2. **Update view templates** to use plugin data models directly
-3. **Ensure assets are in theme/assets/** not plugin directories  
-4. **Test plugin admin access** via `/plugins/{plugin}/admin/*`
-5. **Create theme.json** with proper metadata and plugin support
-6. **Implement theme-specific classes** (PublicPage, FormWriter) if needed
-7. **Test view resolution chain** to ensure fallbacks work correctly
-
-### Working with Forms in Views
-
-#### Getting FormWriter Instances
-
-In views with PublicPage available (most frontend views):
 ```php
-// Preferred method in views - uses PublicPage wrapper
 $formwriter = $page->getFormWriter('form1');
 ```
 
-In different contexts:
-```php
-// Admin pages - use the page object
-$formwriter = $page->getFormWriter('form1'); // $page is AdminPage instance
+Where there is no page object (a utility, a logic file):
 
-// Utilities and logic files - direct instantiation
-require_once(PathHelper::getThemeFilePath('FormWriter.php', 'includes'));
-$formwriter = new FormWriter('form1');
+```php
+$formwriter = new FormWriterV2HTML5('form1');
 ```
 
-The `$page->getFormWriter()` method automatically:
-- Loads the theme's `FormWriter.php` if it provides one
-- Falls back to the system `FormWriterV2HTML5` renderer otherwise
-- Handles all the complexity internally
-
-#### FormWriter Class
-- FormWriter renders semantic HTML5 via `FormWriterV2HTML5`, regardless of the theme's `cssFramework`.
-- A theme's `FormWriter.php` extends `FormWriterV2HTML5` (or `FormWriterV2Base`) to add theme-specific overrides.
-
-### Example: ControlD Plugin Migration
-
-**Before (Plugin served routes):**
-```php
-// plugins/controld/serve.php (REMOVED)
-$routes = [
-    '/profile/device_edit' => ['view' => 'views/profile/ctlddevice_edit'],
-    '/create_account' => ['view' => 'views/create_account'],
-];
-```
-
-**After (Theme serves routes):**
-```php
-// theme/sassa/serve.php (CURRENT)
-$routes = [
-    'dynamic' => [
-        '/profile/device_edit' => ['view' => 'views/profile/ctlddevice_edit'],
-        '/pricing' => ['view' => 'views/pricing'],
-    ],
-];
-```
-
-**Plugin now only provides:**
-- Admin interface: `/plugins/controld/admin/*`
-- Data models: `CtldAccount`, `CtldDevice`, etc.
-- Business logic: `ControlDHelper` class and logic files
+A theme styles what it emits with CSS; it has no form class of its own. See [FormWriter](formwriter.md).
 
 ## Hybrid Architecture
 
@@ -3172,7 +3105,6 @@ This shows detailed routing information in HTML comments.
 **CSS framework conflicts:**
 - Verify theme.json cssFramework matches actual implementation
 - Check PublicPage class extends proper base and implements getTableClasses()
-- Ensure the theme's `FormWriter.php` extends `FormWriterV2HTML5` (the HTML renderer used by every theme)
 - Validate CSS classes match framework documentation
 
 **Assets not loading:**
@@ -3228,8 +3160,6 @@ A theme's `cssFramework` declares which CSS its chrome loads; FormWriter is unaf
 - No framework-specific classes
 - Themes can apply any CSS styling
 
-In every case FormWriter renders through `FormWriterV2HTML5`; a theme may extend it (or `FormWriterV2Base`) for custom output.
-
 ### Framework-Specific Implementations
 
 **PublicPage Class Implementations:**
@@ -3253,42 +3183,6 @@ protected function getTableClasses() {
     ];
 }
 ```
-
-## Current Plugin Status
-
-### Active Plugins
-
-**ControlD (Backend-only)**
-- Location: `/plugins/controld/`
-- Admin: `/plugins/controld/admin/*`
-- Data models: Account, Device, Filter, etc.
-- User routes: Moved to sassa theme
-
-**Items (Backend-only)**  
-- Location: `/plugins/items/`
-- Admin: `/plugins/items/admin/*`
-- Data models: Item, ItemRelation, etc.
-- User routes: Moved to sassa theme
-
-### Theme Integration Examples
-
-**Sassa Theme (Plugin-enabled, Bootstrap)**
-- CSS Framework: `bootstrap`
-- Includes ControlD routes: `/profile/*`, `/pricing`
-- Includes Items routes: `/items`, `/item/{slug}`
-- File: `/theme/sassa/serve.php`
-- Custom PublicPage with Bootstrap table classes
-
-**Jeremy Tunnell Theme (WordPress CSS)**
-- CSS Framework: `wordpress`
-- PublicPage with WordPress-specific table classes
-- FormWriter using default base
-- Theme.json accurately reflects implementation
-
-**Other Themes (Various Frameworks)**
-- Falcon (Bootstrap), Default (minimal)
-- Each with framework-appropriate implementations
-- Clean separation of concerns maintained
 
 ## Best Practices Summary
 
@@ -3314,8 +3208,6 @@ protected function getTableClasses() {
 3. **View fallbacks** - Automatic resolution chain prevents 404s
 4. **Framework support** - Multiple CSS frameworks supported cleanly
 5. **Maintainability** - Updates to plugins don't break theme functionality
-
-This hybrid architecture provides maximum flexibility while maintaining clean separation of concerns and ensuring backward compatibility across all existing themes and plugins.
 
 ## Plugin Theme System
 
@@ -3356,16 +3248,15 @@ The plugin theme system allows plugins to act as complete theme providers, repla
 
 #### 2. Theme Provider Plugins
 **Purpose**: Complete UI replacement when selected as active theme
-**Examples**: ControlD, White-label solutions, Custom branded interfaces
+**Examples**: White-label solutions, custom branded interfaces
 
 **Required Files**:
 ```
-/plugins/controld/
-├── plugin.json (with "provides_theme": true)
+/plugins/my-app/
+├── plugin.json
 ├── serve.php
 ├── includes/
-│   ├── PublicPage.php (required - base page class)
-│   └── FormWriter.php (required - form generation)
+│   └── PublicPage.php (required - base page class)
 ├── views/
 │   ├── index.php (homepage view)
 │   ├── profile.php (user profile)
@@ -3378,11 +3269,11 @@ The plugin theme system allows plugins to act as complete theme providers, repla
 
 **How Theme Provider Mode Works**:
 1. Admin selects "plugin" as the theme
-2. Admin selects specific plugin (e.g., "controld") as the theme provider
+2. Admin selects specific plugin (e.g., "my-app") as the theme provider
 3. System modifications activate:
-   - PathHelper loads PHP classes from `/plugins/controld/includes/`
-   - RouteHelper loads views from `/plugins/controld/views/`
-   - ThemeHelper loads assets from `/plugins/controld/assets/`
+   - PathHelper loads PHP classes from `/plugins/my-app/includes/`
+   - RouteHelper loads views from `/plugins/my-app/views/`
+   - ThemeHelper loads assets from `/plugins/my-app/assets/`
 4. Plugin provides complete UI while system handles core functionality
 
 #### 3. Hybrid Plugins
@@ -3394,39 +3285,12 @@ The plugin theme system allows plugins to act as complete theme providers, repla
 - **Theme Mode**: When selected as theme provider, replaces entire UI
 - Same codebase, different activation modes
 
-## System Configuration Documentation
+### Choosing the Plugin
 
-### New Database Settings
+Two settings, both on the admin settings page:
 
-**`active_theme_plugin`**
-- **Type**: String (plugin directory name)
-- **Default**: Empty string
-- **Purpose**: Specifies which plugin provides the complete UI when plugin theme is active
-- **Valid Values**: Must match an installed plugin directory name
-- **Dependencies**: Only used when `theme_template = 'plugin'`
-- **Example**: `'controld'` to use ControlD plugin as theme
-
-### Modified Settings
-
-**`theme_template`**
-- **New Option**: `'plugin'` - Delegates all theme functionality to a plugin
-- **Existing Options**: `'falcon'`, `'sassa'`, `'default'`, etc.
-
-## Admin Interface Documentation
-
-### Settings Page Updates (`/adm/admin_settings.php`)
-
-**Theme Selection Enhancement**:
-When "Plugin-Provided Theme" is selected from the theme dropdown:
-1. A new dropdown appears labeled "Active Theme Plugin"
-2. Dropdown populates with all installed plugins
-3. Plugins with `"provides_theme": true` are prioritized
-4. Help text explains the plugin must provide theme infrastructure
-
-**JavaScript Behavior**:
-- Plugin selector is hidden when regular themes are selected
-- Plugin selector shows immediately when "plugin" theme is selected
-- Settings save normally through existing form processing
+- **`theme_template`**: `plugin` hands the whole interface to a plugin.
+- **`active_theme_plugin`**: the folder name of that plugin. Its field shows once "Plugin-Provided Theme" is the chosen theme, lists the installed plugins, and must be filled in for the choice to save.
 
 ## Technical Implementation Notes
 

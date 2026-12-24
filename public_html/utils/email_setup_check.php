@@ -48,7 +48,7 @@ $page->admin_header([
         echo '</div>';
 
         echo '<div class="col-12">';
-        echo $formwriter->submitbutton('btn_submit', '<i class="fas fa-search"></i> Check Domain', ['class' => 'btn btn-primary']);
+        echo $formwriter->submitbutton('btn_submit', 'Check Domain', ['class' => 'btn btn-primary']);
         echo '</div>';
         echo '</div>';
 

@@ -53,8 +53,7 @@ function checkout_submit_survey_logic(array $input): LogicResult {
 	}
 
 	$sq = new MultiSurveyQuestion(
-		array('survey_id' => $survey_id, 'deleted' => false),
-		array('srq_order' => 'ASC')
+		array('survey_id' => $survey_id, 'deleted' => false)
 	);
 	$sq->load();
 

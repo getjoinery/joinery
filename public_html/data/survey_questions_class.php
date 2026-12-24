@@ -71,7 +71,11 @@ class MultiSurveyQuestion extends SystemMultiBase {
         }
         
         
-        return $this->_get_resultsv2('srq_survey_questions', $filters, $this->order_by, $only_count, $debug);
+        // A survey's questions come in the order they were placed, then the order
+        // they were added; a list that sorts by a column of its own says so.
+        $order = $this->order_by ?: array('srq_order' => 'ASC', 'srq_survey_question_id' => 'ASC');
+
+        return $this->_get_resultsv2('srq_survey_questions', $filters, $order, $only_count, $debug);
     }
 
 }

@@ -5,6 +5,8 @@
  * Called when a job transitions to 'completed'. Extracts meaningful data
  * from raw command output and updates related records.
  *
+ * @version 1.214 - a status keeps since when a site's recovery key and root's record of it have disagreed; a record
+ *                  root cannot read is still unusable when the stored status is read back
  * @version 1.213 - process_site_limits: a change to a site's limits the host did not make, or made in part, is a failed
  *                  job that says so; so is a container hold_container did not stop or start; a restart says whether
  *                  it cut a job of the site's agent off
@@ -441,6 +443,9 @@ class JobResultProcessor {
 	/** The provenance entry describing the fold itself rather than any one key. */
 	const STATUS_FOLD_KEY = '_fold';
 
+	/** Since when a node's recovery key and root's record of it have disagreed; absent while they agree. */
+	const RECOVERY_KEY_WRONG_SINCE = 'recovery_key_wrong_since';
+
 	/** Provenance for a key that predates provenance — measured at an unknown time. */
 	const STATUS_TRANSPORT_LEGACY = 'legacy';
 
@@ -532,6 +537,18 @@ class JobResultProcessor {
 			if ($measured['settings'] === null) {
 				unset($measured['settings']);
 			}
+		}
+
+		// Since when root's record of the recovery key and the site's own have
+		// disagreed, or the record could not be read: kept here from one check to
+		// the next, never taken from a node (IncidentSourceRecoveryKeyChanged).
+		unset($measured[self::RECOVERY_KEY_WRONG_SINCE]);
+		if (array_key_exists('recovery_key', $measured)) {
+			$rk = self::status_recovery_key($measured['recovery_key']);
+			if ($rk !== null && ($rk['unusable'] || $rk['matches'] === false)) {
+				$measured[self::RECOVERY_KEY_WRONG_SINCE] = $previous[self::RECOVERY_KEY_WRONG_SINCE] ?? $now;
+			}
+			unset($previous[self::RECOVERY_KEY_WRONG_SINCE]);
 		}
 
 		$folded   = $measured;
@@ -7158,7 +7175,8 @@ HTML;
 			'accepted as root at this machine'), true) ? $v['how'] : null;
 		return array(
 			'recorded'             => ($v['recorded'] ?? null) === true,
-			'unusable'             => isset($v['error']),
+			// 'error' as the agent sends it, 'unusable' as it is stored: a stored one is read through here too.
+			'unusable'             => isset($v['error']) || ($v['unusable'] ?? null) === true,
 			'fingerprint'          => $fpr($v['fingerprint'] ?? null),
 			'how'                  => $how,
 			'pinned_time'          => $time($v['pinned_time'] ?? null),

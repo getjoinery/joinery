@@ -57,6 +57,9 @@
 			report('a bad email and a short name are refused: nothing is sent', submitted.length === 0, JSON.stringify(submitted));
 			report('the bad email is marked', $('fwb_email').classList.contains('is-invalid'), $('fwb_email').className);
 			report('the short name is marked', $('fwb_name').classList.contains('is-invalid'), $('fwb_name').className);
+			var row = $('fwb_name').closest('.input-group');
+			report('its error stands under the row it shares with the text before it', !!row && !row.querySelector('.joinery-error-label')
+				&& row.nextElementSibling && row.nextElementSibling.classList.contains('joinery-error-label'), row ? row.parentNode.innerHTML.slice(0, 300) : 'no row');
 			$('fwb_email').value = 'a@example.com';
 			$('fwb_name').value = 'Abe';
 			input($('fwb_email')); input($('fwb_name'));

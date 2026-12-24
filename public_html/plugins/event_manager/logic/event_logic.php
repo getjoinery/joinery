@@ -116,7 +116,7 @@ function event_logic(array $input): LogicResult {
 	if($is_registered){
 		// With registration closed the store sells nothing here; an outside page decides for itself.
 		$register_urls = $event->get('evt_is_accepting_signups') || $event->get('evt_external_register_link')
-			? $event->registration_buttons('Make a payment') : array();
+			? $event->registration_buttons('Make a payment', true) : array();
 		$register_urls[] = array('label' => 'View Course', 'link' => $event->sessions_page_url());
 	}
 	else{

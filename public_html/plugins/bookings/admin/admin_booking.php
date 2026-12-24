@@ -64,11 +64,12 @@ if ($active) {
 	echo '<hr><div class="bkn-admin-actions">';
 
 	if ($booking->can_cancel()) {
-		echo '<form method="post" class="bkn-admin-form">';
-		echo '<input type="hidden" name="bkn_booking_id" value="' . $booking->key . '">';
-		echo '<label>Cancel reason (optional). The invitee will read it in the email.<br><input type="text" name="cancel_reason"></label>';
-		echo '<button class="btn btn-danger" name="cancel_booking" value="1" type="submit">Cancel booking</button>';
-		echo '</form>';
+		$formwriter = $page->getFormWriter('cancel_booking_form', array('method' => 'POST'));
+		$formwriter->begin_form();
+		$formwriter->hiddeninput('bkn_booking_id', '', array('value' => $booking->key));
+		$formwriter->textinput('cancel_reason', 'Cancel reason (optional)', array('helptext' => 'The invitee will read it in the email.'));
+		$formwriter->submitbutton('cancel_booking', 'Cancel booking', array('class' => 'btn btn-danger'));
+		$formwriter->end_form();
 	}
 
 	echo '<form method="post"><input type="hidden" name="bkn_booking_id" value="' . $booking->key . '">';

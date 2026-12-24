@@ -139,7 +139,7 @@ if (!$run_test) {
             echo '</div>';
 
             echo '<div class="col-12">';
-            echo $formwriter->submitbutton('btn_submit', '<i class="fas fa-microscope"></i> Run Advanced Analysis', ['class' => 'btn btn-primary']);
+            echo $formwriter->submitbutton('btn_submit', 'Run Advanced Analysis', ['class' => 'btn btn-primary']);
             echo '</div>';
             echo '</div>';
 

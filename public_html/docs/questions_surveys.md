@@ -131,9 +131,7 @@ $questions->load();
 ## MultiSurveyQuestion filter keys
 
 ```php
-$survey_questions = new MultiSurveyQuestion(
-    ['survey_id' => $survey_id, 'deleted' => false],
-    ['srq_order' => 'ASC']
-);
-$survey_questions->load();
+$survey_questions = new MultiSurveyQuestion(['survey_id' => $survey_id, 'deleted' => false]);
 ```
+
+The questions come in the order they were placed (`srq_order`), then the order they were added. A question added in the admin is not placed.

@@ -113,8 +113,7 @@ $page->public_header([
                 require_once(PathHelper::getIncludePath('data/questions_class.php'));
                 foreach ($confirmation_surveys as $survey_info):
                     $survey_questions = new MultiSurveyQuestion(
-                        array('survey_id' => $survey_info['survey_id'], 'deleted' => false),
-                        array('srq_order' => 'ASC')
+                        array('survey_id' => $survey_info['survey_id'], 'deleted' => false)
                     );
                     $survey_questions->load();
                     if (count($survey_questions) > 0):

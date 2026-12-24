@@ -2,6 +2,7 @@
 /**
  * Full order history sub-page, with the user's plugin license keys.
  *
+ * @version 2.5 - money given back on an order is shown under its total
  * @version 2.4 - an order's total is in the site's currency
  * @version 2.3
  */
@@ -50,6 +51,10 @@ $currency = Globalvars::get_instance()->get_setting('site_currency');
                         <div>
                             <p class="jy-orders-num">Order #<?php echo htmlspecialchars($order->key); ?></p>
                             <p class="muted text-sm jy-tight"><?php echo CurrencyHelper::money($order->get('ord_total_cost'), $currency); ?></p>
+                            <?php if ((float)$order->get('ord_refund_amount') > 0): ?>
+                            <p class="muted text-sm jy-tight"><?php echo CurrencyHelper::money($order->get('ord_refund_amount'), $currency); ?> refunded<?php
+                                echo $order->get('ord_refund_time') ? ' ' . $order->get_local('ord_refund_time', 'M j, Y') : ''; ?></p>
+                            <?php endif; ?>
                         </div>
                         <div class="text-end">
                             <p class="muted text-sm jy-tight">

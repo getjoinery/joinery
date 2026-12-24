@@ -1702,7 +1702,7 @@ never on the wire.
 
 **Inline images in the readers.** `MailboxService::resolveInlineImages()` — the
 single `cid:` rewrite implementation, shared by the Mailbox Reader thread
-endpoint (`ajax/mailbox_thread.php`), the single-message detail page
+action (`logic/thread_logic.php`), the single-message detail page
 (`admin_mailbox_message.php`), and the native transport
 (`withSignedTransport()`) — resolves each `cid:<id>` reference in an HTML body
 to a short-lived **signed URL** (`docs/file_signed_urls.md`, 1-hour TTL for the
@@ -4664,7 +4664,7 @@ see "New message" below for what differs.
   rendered with `csrf => false` (FormWriter's single-use, 2-hour token would
   break a second compose in a long-lived reader); the send is an API action, and
   carries the browser session's `X-Joinery-Csrf` header as every one does.
-- **Identity & transport.** `mailbox_send.php` resolves the mailbox to a
+- **Identity & transport.** The `send` action (`logic/send_logic.php`, through `MailboxSender`) resolves the mailbox to a
   transport with `resolveOutboundTransport()` and sends through the one
   `EmailSender` pipeline. An **IMAP-source** mailbox (a connected account) sends
   through the feed's own SMTP as the feed address; a **hosted alias**

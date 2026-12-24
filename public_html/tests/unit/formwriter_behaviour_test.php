@@ -62,7 +62,7 @@ $fw = new FormWriterV2HTML5('fwb_form', array('action' => '/fwb-nowhere', 'csrf'
 ob_start();
 $fw->begin_form();
 $fw->textinput('fwb_email', 'Email', array('validation' => array('required' => true, 'email' => true)));
-$fw->textinput('fwb_name', 'Name', array('validation' => array('required' => true, 'minlength' => 3)));
+$fw->textinput('fwb_name', 'Name', array('prepend' => 'example.com/<b>/', 'validation' => array('required' => true, 'minlength' => 3)));
 
 $fw->dropinput('fwb_mode', 'Mode', array(
 	'options' => array('a' => 'A', 'b' => 'B'),
@@ -127,6 +127,8 @@ $fw3->submitbutton('fwb_ask3', 'Do it', array('confirm' => 'Sure?', 'value' => '
 $fw3->end_form();
 $form_html = (string)ob_get_clean();
 
+check(strpos($form_html, '<div class="input-group"><span class="input-group-text">example.com/&lt;b&gt;/</span><input type="text" name="fwb_name"') !== false
+	&& substr_count($form_html, 'input-group-text') === 1, 'a field with text before it shows that text in one row with the box, and no other field does');
 check(strpos($form_html, '<form') !== false && strpos($form_html, 'fwb_api') !== false, 'the form rendered', strlen($form_html) . ' bytes');
 
 // Site-absolute asset paths point into the tree, so the page loads the real files.

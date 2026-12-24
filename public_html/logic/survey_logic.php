@@ -30,12 +30,10 @@ require_once(PathHelper::getIncludePath('includes/LogicResult.php'));
 	$survey = new Survey($survey_id, TRUE);
 	$page_vars['survey'] = $survey;
 	
-	// Every question of the survey is on the one page, in the order they
-	// were placed (srq_order, then the order they were added). The page has
-	// no pager: limiting it would leave the later questions unasked.
+	// Every question of the survey is on the one page. The page has no
+	// pager: limiting it would leave the later questions unasked.
 	$survey_questions = new MultiSurveyQuestion(
-		array('survey_id' => $survey->key, 'deleted' => FALSE),
-		array('srq_order' => 'ASC', 'srq_survey_question_id' => 'ASC')
+		array('survey_id' => $survey->key, 'deleted' => FALSE)
 	);
 	$survey_questions->load();
 	$page_vars['survey_questions'] = $survey_questions;

@@ -36,7 +36,7 @@ class PublicPage extends PublicPageBase {
 					'showheader' => TRUE
 				),
 				$options));
-		echo PublicPage::BeginPage($title);
+		echo PublicPage::BeginPage($header);
 		echo PublicPage::BeginPanel();
 		echo '<div class="text-lg max-w-prose mx-auto">';
 		echo '<div>'.$body.'</div>';

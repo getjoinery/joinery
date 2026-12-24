@@ -653,6 +653,17 @@ public function get_requirement_info($output='text') {
 		return $product_versions;
 	}
 	
+	/** Whether every version on sale costs nothing: a fixed price of zero, never one the buyer names. */
+	public function is_free(): bool {
+		$versions = $this->get_product_versions();
+		foreach ($versions as $version) {
+			if ($version->get('prv_price_type') === 'user' || (float)$version->get('prv_version_price') > 0) {
+				return false;
+			}
+		}
+		return count($versions) > 0;
+	}
+
 	public function count_product_versions($active=TRUE) {
 		$product_versions = new MultiProductVersion(
 			array('product_id' => $this->key, 'is_active' => $active), 

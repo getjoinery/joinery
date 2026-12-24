@@ -2,6 +2,8 @@
 #
 # install_email.sh - host installer + base configurator for Mailbox.
 #
+# Version: 2.42 - ufw's answer is read whole before it is searched: with a long rule list the firewall step read an
+#                active firewall as none, and port 25 stayed as it was
 # Version: 2.41 - the note on a listener recorded as decommissioned names the button that puts local mail back
 # Version: 2.40 - a site with a relay, or whose own listener is recorded as decommissioned, gets the relay's root
 #                helpers from here (relay_helper_set): a relay made on the Server tab never runs the script by hand
@@ -946,13 +948,18 @@ section_mark "6. firewall"
 # --- 6. firewall -------------------------------------------------------------
 # Never reopen 25/tcp on a decommissioned box: closing it is half of what the
 # decommission did, and nothing would be listening behind it anyway.
+# ufw's whole answer is read before it is searched: grep -q on the pipe leaves at
+# its first match, and under pipefail a ufw cut off there (a long rule list)
+# makes the test false.
+UFW_STATUS=""
+command -v ufw >/dev/null 2>&1 && UFW_STATUS="$(ufw status 2>/dev/null || true)"
 if [[ "${LISTENER_DECOMMISSIONED}" -eq 1 ]]; then
-    if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q "Status: active"; then
+    if grep -q "^Status: active" <<<"${UFW_STATUS}"; then
         ufw delete allow 25/tcp >/dev/null 2>&1 || true
         ufw deny 25/tcp >/dev/null 2>&1 || true
     fi
     echo "firewall: 25/tcp kept closed (listener decommissioned)."
-elif command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q "Status: active"; then
+elif grep -q "^Status: active" <<<"${UFW_STATUS}"; then
     ufw allow 25/tcp >/dev/null 2>&1 || true
     echo "firewall: ufw allow 25/tcp"
 fi

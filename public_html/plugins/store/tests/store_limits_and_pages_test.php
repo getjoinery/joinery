@@ -4,7 +4,7 @@
  * tier: db
  * env: dev-only
  * needs: []
- * covers: [plugins/items/admin/admin_item.php, plugins/store/admin/admin_orders.php]
+ * covers: [plugins/items/admin/admin_item.php, plugins/store/admin/admin_orders.php, plugins/store/views/profile/orders.php]
  */
 /**
  * What the store sells, and what its pages show of it.
@@ -24,7 +24,7 @@
  *  - **The apps' order list is the web page's** (B224).
  *  - **An order with a paid item is on its buyer's lists** whatever the order
  *    itself says: the Orders page, the apps' list, the Subscriptions page and
- *    the payment history.
+ *    the payment history. What was given back on it is shown.
  *  - **An item's admin page** reads the columns an item has: published, description (B226).
  *
  * No payment provider is asked anything.
@@ -363,6 +363,14 @@ $lists = array(
 foreach ($lists as $where => $shown) {
 	check($shown === array_reverse($paid_item), $where . ' has every order of theirs with a paid item, and no other', json_encode(array($shown, $paid_item)));
 }
+
+$given_back = slp_sold($any, $holder, array('ord_total_cost' => 31, 'ord_refund_amount' => 12.5, 'ord_refund_time' => '2026-03-04 12:00:00'));
+ob_start();
+$_SERVER['REQUEST_URI'] = '/profile/orders';
+(function () { $params = array(); require PathHelper::getIncludePath('plugins/store/views/profile/orders.php'); })();
+$shown = preg_replace('/\s+/', ' ', strip_tags((string)ob_get_clean()));
+check(preg_match('/Order #' . $given_back->key . ' \S*31\.00 \S*12\.50 refunded Mar 4, 2026/', $shown) === 1 && substr_count($shown, ' refunded') === 1,
+	'the Orders page says what was given back, on that order alone', substr($shown, (int)strpos($shown, 'Order History'), 300));
 
 // ---------------------------------------------------------------------------
 section('An item\'s admin page reads columns an item has');

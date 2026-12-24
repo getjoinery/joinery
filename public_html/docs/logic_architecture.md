@@ -505,10 +505,8 @@ harness_finish();
 Plugins can provide their own logic files following the same patterns:
 
 ```php
-// plugins/bookings/logic/booking_logic.php
+// plugins/my-plugin/logic/booking_logic.php
 function booking_logic(array $input): LogicResult {
-    require_once(PathHelper::getIncludePath('plugins/bookings/data/bookings_class.php'));
-
     // Plugin-specific logic
     $booking = new Booking($input['id'], TRUE);
 

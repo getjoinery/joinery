@@ -99,7 +99,7 @@ The plugin exposes its logic layer as REST API actions under the `dns_filtering/
 | `test_domain` | Test one domain against a device's filter |
 | `scan_url` | Fetch a page and test its external domains; heavy (seconds). SSRF-guarded — see below |
 
-The web AJAX endpoints (`ajax/block_rule_add.php`, `block_rule_delete.php`, `block_filter_set.php`, `purge_querylog.php`, `test_domain.php`, `scan_url.php`) are thin wrappers over the same logic functions, preserving their original JSON shapes (and `test_domain`'s GET contract).
+The site's own pages call the same actions, with the browser-session credential.
 
 `scan_url`'s SSRF boundary is the platform-shared `UrlSafetyValidator` (`includes/UrlSafetyValidator.php`), called from `logic/scan_url_logic.php` with `allowed_ports => null` so the page scanner can reach dev sites on non-standard ports: scheme allowlist, all-resolved-IPs private/loopback/link-local/reserved rejection (fail closed), `CURLOPT_RESOLVE` IP pinning, and manual redirect walking with per-hop revalidation. Covered by `tests/unit/url_safety_validator_test.php`.
 
@@ -190,7 +190,7 @@ Only a machine key scoped to this action can call it (`requires_scoped_key`; see
 
 ## Key Files
 
-- **Data model:** `plugins/dns_filtering/data/scheduled_blocks_class.php`, `scheduled_block_filters_class.php`, `scheduled_block_services_class.php`, `scheduled_block_rules_class.php`, `devices_class.php`, `profiles_class.php`
+- **Data model:** `plugins/dns_filtering/data/scheduled_blocks_class.php`, `scheduled_block_filters_class.php`, `scheduled_block_services_class.php`, `scheduled_block_rules_class.php`, `devices_class.php`, `device_backups_class.php`
 - **UI:** `plugins/dns_filtering/views/profile/scheduled_block_edit.php`, `devices.php`
 - **Business logic:** `plugins/dns_filtering/logic/` — page logic (`scheduled_block_edit_logic.php`, `devices_logic.php`, …) plus the API action logic (`block_rule_add_logic.php`, `scan_url_logic.php`, `catalog_logic.php`, …)
 - **API actions:** `POST /api/v1/action/dns_filtering/{scan_url|test_domain|purge_querylog|block_rule_add|block_rule_delete|block_filter_set}` — the editor's page JS calls these with the browser-session credential; each has a `_logic_descriptor()` on its logic file

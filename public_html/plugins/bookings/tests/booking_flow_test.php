@@ -893,8 +893,9 @@ foreach ($bk_cancel as $who => $cancel) {
 	$bn2->set('bkn_status', Booking::BOOKING_STATUS_BOOKED);
 	SystemBase::rule_checked_write(function () use ($bn2) { $bn2->save(); });
 	list($html) = harness_page_in_child(...$bk_forms[$who]);
-	check(preg_match('~<label[^>]*>([^<]*)<br><input type="text" name="cancel_reason">~', $html, $m) === 1 && strpos($m[1], 'The invitee will read it') !== false,
-		"The form of $who says who reads the reason", $m[1] ?? substr(strip_tags($html), 0, 200));
+	check(preg_match('~<form(?:(?!</form>).)*name="cancel_reason".*?</form>~s', $html, $m) === 1 && strpos($m[0], 'The invitee will read it') !== false
+		&& strpos($m[0], 'name="cancel_booking"') !== false,
+		"The form of $who says who reads the reason", strip_tags($m[0] ?? substr(strip_tags($html), 0, 200)));
 	$bk_mails = array();
 	$to = $cancel($bn2);
 	$bn2->load();

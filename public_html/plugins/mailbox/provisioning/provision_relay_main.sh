@@ -21,6 +21,10 @@
 #     ordinary signing key when it has none, so switching send protection off
 #     leaves something signing (specs/send_protection_one_press.md WP2)
 #
+# Version: 3.11 - joinery-mail-listener: 'off' answers LISTENER_OFF only when Postfix is stopped, will not start at the
+#                next boot, and no firewall rule lets port 25 in; else exit 4 or 5 and what is still on, with the
+#                rules it could not remove. A rule for mail out is no rule for mail in, one that opens 25 by
+#                number, list, range or Postfix's own name is, and ufw's answer is read whole before it is searched
 # Version: 3.10 - no sudo rule: the site asks for the helpers through root's request queue, and both rule files
 #                this script used to write are removed. Each helper is written beside its place and renamed
 #                in, so a copy that is being run is never a half-written file.
@@ -99,7 +103,7 @@ LISTENER_HELPER="/usr/local/sbin/joinery-mail-listener"
 if [[ "${MODE}" == "full" ]]; then
 install_helper "${LISTENER_HELPER}" <<'LISTENERHELPER'
 #!/bin/bash
-# Version: 3.10
+# Version: 3.11
 # Its own search path, whoever runs it: the site asks root for this, so no tool
 # it calls by name is looked up where a caller says.
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/snap/bin; export PATH
@@ -107,6 +111,7 @@ PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/snap/bin; exp
 LC_ALL=C; export LC_ALL
 # joinery-mail-listener off|on|status
 # off:    stop+disable postfix, close 25/tcp at the firewall -> LISTENER_OFF
+#         (exit 4 or 5, and what is wrong, when it is not off afterwards)
 # on:     enable+start it, reopen 25/tcp                     -> LISTENER_ON
 # status: report unit + firewall + port state                -> LISTENER_STATUS ...
 # rspamd is deliberately untouched: with Postfix stopped nothing hands it mail.
@@ -116,12 +121,47 @@ set -euo pipefail
 UNITS="postfix"
 VERB="${1:-}"
 
+# A command's whole answer is read before anything searches it: grep -q on the
+# pipe leaves at its first match, and under pipefail a command cut off there (ufw
+# with a long rule list) makes the test false.
 unit_known() {
-    systemctl list-unit-files "$1.service" --no-legend 2>/dev/null | grep -q "$1" || return 1
+    grep -q "$1" <<<"$(systemctl list-unit-files "$1.service" --no-legend 2>/dev/null || true)"
+}
+
+ufw_text() {
+    command -v ufw >/dev/null 2>&1 || return 0
+    ufw status 2>/dev/null || true
 }
 
 ufw_active() {
-    command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q "^Status: active"
+    grep -q "^Status: active" <<<"$(ufw_text)"
+}
+
+# The rules that let port 25 in, one a line: by its number, in a list or a range,
+# or by the name of Postfix's own application profile. 'ALLOW OUT' and 'ALLOW FWD'
+# are mail this machine sends or passes on, not mail it takes.
+ufw_rules_25_in() {
+    awk '
+        { sub(/[[:space:]]+#.*$/, "") }
+        match($0, /[[:space:]](ALLOW|LIMIT)([[:space:]]+(IN|OUT|FWD))?[[:space:]]/) {
+            if (substr($0, RSTART, RLENGTH) ~ /OUT|FWD/) next
+            to = substr($0, 1, RSTART)
+            hit = (to ~ /(^|[[:space:]])Postfix([[:space:]]+\(v6\))?([[:space:]]+on[[:space:]].*)?[[:space:]]*$/)
+            n = split(to, part, /[[:space:]]+/)
+            for (i = 1; i <= n; i++) {
+                if (part[i] ~ /\/udp$/) continue
+                sub(/\/tcp$/, "", part[i])
+                m = split(part[i], port, ",")
+                for (j = 1; j <= m; j++) {
+                    if (port[j] == "25") hit = 1
+                    if (port[j] ~ /^[0-9]+:[0-9]+$/) {
+                        split(port[j], ends, ":")
+                        if (ends[1] + 0 <= 25 && ends[2] + 0 >= 25) hit = 1
+                    }
+                }
+            }
+            if (hit) { gsub(/[[:space:]]+/, " "); sub(/ $/, ""); print }
+        }' <<<"$(ufw_text)"
 }
 
 case "${VERB}" in
@@ -132,8 +172,30 @@ case "${VERB}" in
             fi
         done
         if ufw_active; then
-            ufw delete allow 25/tcp >/dev/null 2>&1 || true
+            # The rules that open port 25 and nothing else, however they were written.
+            for rule in 25/tcp 25 Postfix; do
+                ufw delete allow "${rule}" >/dev/null 2>&1 || true
+            done
             ufw deny 25/tcp >/dev/null 2>&1 || true
+        fi
+        # Said off only when it is: the site tells its admin what this answers.
+        for u in ${UNITS}; do
+            unit_known "$u" || continue
+            if systemctl is-active --quiet "$u"; then
+                echo "joinery-mail-listener: ${u} is still running" >&2
+                exit 4
+            fi
+            if [[ "$(systemctl is-enabled "$u" 2>/dev/null || true)" == "enabled" ]]; then
+                echo "joinery-mail-listener: ${u} is stopped but would start again at the next boot" >&2
+                exit 4
+            fi
+        done
+        if ufw_active; then
+            rules="$(ufw_rules_25_in)"
+            if [[ -n "${rules}" ]]; then
+                echo "joinery-mail-listener: Postfix is off, but the firewall still lets port 25 in. Delete by hand (sudo ufw status numbered, then sudo ufw delete NUMBER, the highest number first) and try again: ${rules//$'\n'/; }" >&2
+                exit 5
+            fi
         fi
         echo "LISTENER_OFF"
         ;;
@@ -162,7 +224,7 @@ case "${VERB}" in
             fi
         done
         if ufw_active; then
-            if ufw status 2>/dev/null | grep -q "^25/tcp.*ALLOW"; then
+            if [[ -n "$(ufw_rules_25_in)" ]]; then
                 echo "firewall_25=open"
             else
                 echo "firewall_25=closed"
@@ -195,7 +257,7 @@ DKIM_REMOVE_HELPER="/usr/local/sbin/joinery-dkim-remove"
 if [[ "${MODE}" == "full" ]]; then
 install_helper "${DKIM_REMOVE_HELPER}" <<'DKIMREMOVEHELPER'
 #!/bin/bash
-# Version: 3.10
+# Version: 3.11
 # Its own search path, whoever runs it: the site asks root for this, so no tool
 # it calls by name is looked up where a caller says.
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/snap/bin; export PATH
@@ -276,7 +338,7 @@ fi
 DKIM_ADD_HELPER="/usr/local/sbin/joinery-dkim-add"
 install_helper "${DKIM_ADD_HELPER}" <<'DKIMADDHELPER'
 #!/bin/bash
-# Version: 3.10
+# Version: 3.11
 # Its own search path, whoever runs it: the site asks root for this, so no tool
 # it calls by name is looked up where a caller says.
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/snap/bin; export PATH
