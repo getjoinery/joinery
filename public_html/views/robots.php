@@ -1,9 +1,10 @@
 <?php
-	
-	require_once(PathHelper::getIncludePath('/data/settings_class.php'));
-	$settings = Globalvars::get_instance();
-	
+/**
+ * /robots.txt: the site's robots_text setting, and where the sitemap is
+ * (SeoPageMetadata::robots_txt()).
+ */
 header('Content-Type: text/plain');
-echo $settings->get_setting('robots_text');
-
-?>
+echo SeoPageMetadata::robots_txt(
+	(string)Globalvars::get_instance()->get_setting('robots_text'),
+	LibraryFunctions::get_absolute_url('/sitemap.xml')
+);

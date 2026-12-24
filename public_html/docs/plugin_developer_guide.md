@@ -2,7 +2,7 @@
 
 ## Licensing
 
-The Joinery license includes a **plugin and theme exception**. Plugins and themes you create are yours — you may license them under any terms you choose, including commercial terms. The PolyForm Noncommercial license covers Joinery's core code, not your extensions. See the [Plugin and Theme Exception](../../LICENSE.md#plugin-and-theme-exception) in LICENSE.md for the full text.
+The Joinery license includes a **plugin and theme exception**. Plugins and themes you create are yours — you may license them under any terms you choose, including commercial terms. The PolyForm Noncommercial license covers Joinery's core code, not your extensions. See the [Plugin and Theme Exception](https://developers.getjoinery.com/license#plugin-and-theme-exception) in LICENSE.md for the full text.
 
 ## Overview
 
@@ -928,7 +928,7 @@ The plugin's actions for that purpose declare `'app_purpose' => 'mail'` at the t
 
 Plugins provide data models using the SystemBase pattern. For a complete annotated reference model
 covering every property — schema, REST API exposure/authorization, AI surface, deletion, and the
-Multi collection class — see **[`docs/example_class.php`](example_class.php)**.
+Multi collection class — see **`docs/example_class.php`**.
 
 ```php
 // plugins/my-plugin/data/my_data_class.php

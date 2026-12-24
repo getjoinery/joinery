@@ -1,6 +1,6 @@
 {
     "name": "Store",
-    "version": "1.0.28",
+    "version": "1.0.29",
     "ownContracts": {
         "fulfillment": {
             "summary": "delivers what a customer bought",
@@ -108,6 +108,9 @@
             }
         }
     },
+    "publicPaths": [
+        {"path": "{area:products}", "setting": "products_list_items_active", "lists": "product"}
+    ],
     "description": "Sell products: cart, checkout, orders, coupons, Stripe/PayPal, Apple/Google mobile billing, recurring subscriptions, billing portal, and product requirements",
     "author": "Joinery",
     "license": "PolyForm-Noncommercial-1.0.0",

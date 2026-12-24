@@ -5,6 +5,7 @@ require_once(PathHelper::getThemeFilePath('index_logic.php', 'logic'));
 $page_vars = process_logic(index_logic(array_merge($_GET, $_POST)));
 $page = new PublicPage();
 $page->public_header(array(
+    'is_valid_page' => $is_valid_page ?? true,
     'title' => 'Home - Phillyzouk Modern Blog',
     'showheader' => true
 ));

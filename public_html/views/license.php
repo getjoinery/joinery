@@ -19,7 +19,9 @@ if (file_exists($license_path)) {
 $business_path = dirname($license_path) . '/LICENSE-BUSINESS.md';
 $business_html = '';
 if (file_exists($business_path)) {
-	$business_html = MarkdownRenderer::render(file_get_contents($business_path));
+	// It names the core license by its file name; on this page that is the text above.
+	$business_html = str_replace('href="LICENSE.md"', 'href="/license"',
+		MarkdownRenderer::render(file_get_contents($business_path)));
 }
 
 $page = new PublicPage();

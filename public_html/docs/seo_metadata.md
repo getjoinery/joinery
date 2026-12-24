@@ -20,7 +20,7 @@ A row in `spm_seo_page_metadata` with sparse, all-NULL fields contributes nothin
 - `<title>`
 - `<meta name="description">`
 - `<meta name="robots">` (auto-emits `noindex` when `is_valid_page === false`, the `noindex` option is set, or `spm_noindex` is true)
-- `<link rel="canonical">`: the site's address and the request path, with no query string (`og:url` carries the same). A page is identified by its path; what follows the `?` is one visit's state and is never published as the page's address.
+- `<link rel="canonical">`: the site's address and the request path, with no query string (`og:url` carries the same). A page is identified by its path; what follows the `?` is one visit's state and is never published as the page's address. A page whose address is not its path here gives it whole in `canonical_url`. The documentation does: every site serves a copy of it, and each document names the one at developers.getjoinery.com (`DocsScanner::published_address()`), so the copies do not compete with it. The documentation of a plugin Joinery does not publish, or of a local fork, names the site's own address.
 - `<meta property="og:title">`, `og:description`, `og:url`, `og:type`, `og:site_name`, `og:locale`, `og:image`
 - `<meta name="twitter:card">` (auto-selects `summary_large_image` when a preview image is present, otherwise `summary`), `twitter:title`, `twitter:description`, `twitter:image`
 
@@ -57,6 +57,7 @@ Site-wide title format is hardcoded as `{title} | {site_name}` inside `SeoPageMe
 | `entity_body_untrusted_html` | The same, for a body someone other than the site's staff wrote (a member's forum post). It is summarized by stripping tags as text (`SeoPageMetadata::summarize_untrusted_html()`), never parsed, and no image is inferred from it. `entity_body_html` is for staff-written content only: a test lists every view that passes it |
 | `is_valid_page` | When `false`, auto-emits `<meta name="robots" content="noindex">` |
 | `noindex` | Explicit noindex flag |
+| `canonical_url` | The page's address, whole, where that is not its path on this site: a view that serves many pages by a parameter, or a copy of a page published elsewhere |
 
 Entity views should pass `entity_type` and `entity_body_html` so the inference layer can produce sensible descriptions / preview images when `short_description` / `og_image` aren't set. A view of something that can be kept for a [subscription tier](subscription_tiers.md#tier-gating-content-access-control) passes the body only when `authenticate_tier()` allows it: a description is as public as the page.
 
@@ -103,7 +104,7 @@ Both categories show up in the **Find orphans** view on the admin SEO list page 
 
 `SeoPageMetadata::enumerate_public_paths()` lists four kinds of path:
 
-- **Core public pages** — `SeoPageMetadata::CORE_PUBLIC_PATHS`: `/`, `/blog`, `/lists`, `/site-directory`, `/documentation`, `/license`. A view file is not a public page (most of core's are sign-in steps, callbacks, endpoints or member pages), so no other core view is listed.
+- **Core public pages** — `SeoPageMetadata::CORE_PUBLIC_PATHS`: `/`, `/site-directory`, `/documentation`, `/license`. A view file is not a public page (most of core's are sign-in steps, callbacks, endpoints or member pages), so no other core view is listed.
 - **Theme public pages** — the paths the active theme declares in `theme.json` (`"publicPaths": ["/pricing"]`). A theme's view of a core page is that core page.
 - **Plugin public pages** — the paths each active plugin declares in `plugin.json`. A plugin's view files are not a list of public pages (most are member, admin, endpoint or placeholder views), so nothing is listed that is not declared:
 
@@ -115,6 +116,12 @@ Both categories show up in the **Find orphans** view on the admin SEO list page 
 
   ```json
   "publicPaths": [{"path": "/support_desk/ask", "setting": "support_desk_widget_enabled"}]
+  ```
+
+  A list page names the entity type it lists, and is left out while no entity of that type is listed, since the page would be empty:
+
+  ```json
+  "publicPaths": [{"path": "{area:events}", "lists": "event"}]
   ```
 
   A page in one of the plugin's areas is written with its area, not its word, since the area may answer at its fallback or internal address: `"publicPaths": ["{area:cart}"]` is listed at the area's current address, and not at all while the plugin is off ([Plugin Developer Guide](plugin_developer_guide.md#areas-and-words)).
@@ -157,7 +164,9 @@ Both categories show up in the **Find orphans** view on the admin SEO list page 
 
 ## Sitemap
 
-`views/sitemap.php` is a thin XML wrapper around `SeoPageMetadata::enumerate_public_paths()`. Both the sitemap and the SEO row-population step share their discovery code — when a new entity type is added to enumeration, both systems pick it up. Paths with `spm_noindex = true` are excluded. Each path segment is percent-encoded in `<loc>`, so a slug holding `?`, `#` or a non-ASCII character is the page's address and not a query string. `<lastmod>` uses the entity's `modify_time` for entity URLs, `spm_update_time` for static rows, and current date as the final fallback.
+`views/sitemap.php` is a thin XML wrapper around `SeoPageMetadata::enumerate_public_paths()`. Both the sitemap and the SEO row-population step share their discovery code — when a new entity type is added to enumeration, both systems pick it up. Paths with `spm_noindex = true` are excluded, and so is a path on the URL redirects list (`SeoPageMetadata::without_redirected()`), since the site sends its visitors elsewhere. `/documentation` is listed only by the site the documentation is published at, with every document under it. Each path segment is percent-encoded in `<loc>`, so a slug holding `?`, `#` or a non-ASCII character is the page's address and not a query string. `<lastmod>` uses the entity's `modify_time` for entity URLs, `spm_update_time` for static rows, and current date as the final fallback.
+
+`/robots.txt` answers the `robots_text` setting followed by the sitemap's address, which is how a search engine finds a sitemap nobody submitted (`SeoPageMetadata::robots_txt()`). Nothing is added to a text that names a sitemap itself, or that keeps every crawler out of the whole site.
 
 ## Limitations of the lazy/enumeration approach
 

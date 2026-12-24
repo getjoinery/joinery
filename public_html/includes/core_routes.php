@@ -11,6 +11,7 @@
  * call or constant only the new release has would stop the upgrade.
  * tests/integration/plugin_page_addresses_test.php holds it to that.
  *
+ * @version 1.4.4 — the page shown at / is a valid page there, a plugin's or a theme's own (indexed, counted as a visit); robots.txt and the SSL probe are never cached.
  * @version 1.4.3 — /profile/conversations and /profile/conversation serve the older pages where the messenger is off.
  * @version 1.4.2 — /tests goes to /tests/, the dashboard's address.
  * @version 1.4.1 — a plugin admin page's file is AdminPageAccess's answer, and its level is asked before it runs.
@@ -88,10 +89,12 @@ return [
         // this installation. Without this route the front controller would 404
         // the file and a Cloudflare-proxied domain could never verify routing.
         // See views/sm_ssl_probe.php.
-        '/sm-ssl-probe.txt' => ['view' => 'views/sm_ssl_probe'],
+        '/sm-ssl-probe.txt' => ['view' => 'views/sm_ssl_probe', 'static_cache' => false],
 
         // Simple view routes (explicit view files)
-        '/robots.txt' => ['view' => 'views/robots'],
+        // Never cached: the page cache sends what it holds as HTML, and a changed
+        // robots.txt must reach a crawler at once.
+        '/robots.txt' => ['view' => 'views/robots', 'static_cache' => false],
         '/sitemap.xml' => ['view' => 'views/sitemap'],
         '/manifest.webmanifest' => ['view' => 'views/manifest', 'valid_page' => false],
         '/index' => ['view' => 'views/index'],
@@ -238,6 +241,10 @@ return [
                 $first_segment = $page_pieces[1] ?? '';
                 $plugin_page = RouteHelper::pluginPageAt($alternate_page);
                 if($plugin_page !== null && $plugin_page['route'] !== null){
+                    // The router marks the page of a route it matched itself; it
+                    // never saw this one. Unmarked, the homepage tells search
+                    // engines not to index it and its visits are not counted.
+                    $GLOBALS['is_valid_page'] = (bool)($plugin_page['route']['valid_page'] ?? true);
                     return RouteHelper::handleDynamicRoute($plugin_page['route'], $params, $template_directory);
                 } else if($plugin_page !== null && $plugin_page['off']){
                     // The plugin, or the page's setting, is off: the welcome
@@ -263,7 +270,9 @@ return [
                 $base_file = PathHelper::getIncludePath('views/index.php');
             }
 
-            // RouteHelper automatically sets $is_valid_page = true when a route matches
+            // A theme's own homepage reads this; no matched route set it for a page
+            // drawn here, and without it the homepage goes out as noindex.
+            $is_valid_page = true;
 
             if(file_exists($template_file)){
                 require_once($template_file);

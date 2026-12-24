@@ -648,7 +648,6 @@ Always use these standard variable names:
 - [Plugin Developer Guide](plugin_developer_guide.md) - For plugin-specific logic patterns
 - [Admin Pages Documentation](admin_pages.md) - For admin interface logic
 - [Scaffolding / Code Generator](scaffolding.md) - Generate logic + view + data class from one manifest
-- [Main Architecture Guide](../CLAUDE.md) - For overall system architecture
 
 ## Specifications
 

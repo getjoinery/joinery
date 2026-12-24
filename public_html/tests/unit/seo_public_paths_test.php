@@ -15,6 +15,8 @@
  *
  * Run: php tests/run.php db --filter=seo_public_paths
  *
+ * @version 1.4 - a list page is listed while it has something to list; what robots.txt says of the sitemap
+ * @version 1.3 - an address the site forwards elsewhere is not in the sitemap
  * @version 1.2 - every entity type lists only what its page shows, and every type is known on the command line
  * @version 1.1 - a publicPaths entry may name a setting; pages list only published, products only active
  * @version 1.0
@@ -48,6 +50,8 @@ check($entry->invoke(null, '/forum') === '/forum', 'a plain entry is its path');
 check($entry->invoke(null, array('path' => '/x', 'setting' => 'no_such_setting_' . getmypid())) === false,
 	'an entry whose setting is off (or absent) is left out');
 check($entry->invoke(null, array('path' => '/x')) === '/x', 'an entry naming no setting is listed');
+check($entry->invoke(null, array('path' => '/x', 'lists' => 'no_such_type')) === false,
+	'a list page of a type the site does not have is left out');
 $widget_on = (string)Globalvars::get_instance()->get_setting('support_desk_widget_enabled', true, true) === '1';
 if (PluginHelper::isPluginActive('support_desk')) {
 	check(in_array('/support_desk/ask', $static, true) === $widget_on, '/support_desk/ask is listed exactly while the widget is on');
@@ -66,6 +70,17 @@ if (!empty($by_type['product'])) {
 	$ids = implode(',', array_map('intval', $by_type['product']));
 	check((int)$db->query("SELECT count(*) FROM pro_products WHERE pro_product_id IN ($ids) AND pro_is_active IS NOT TRUE")->fetchColumn() === 0,
 		'no inactive product is listed (product_logic shows them a 404)');
+}
+
+$list_pages = array(
+	'event_manager' => array('events', 'event', true),
+	'store'         => array('products', 'product', (string)Globalvars::get_instance()->get_setting('products_list_items_active', true, true) === '1'),
+);
+foreach ($list_pages as $plugin => list($area, $type, $open)) {
+	if (!PluginHelper::isPluginActive($plugin)) continue;
+	$address = PluginAreas::resolveLink(PluginAreas::expandToken($plugin, '{area:' . $area . '}'));
+	check(in_array($address, $static, true) === ($open && !empty($by_type[$type])),
+		"$address is listed exactly while the page is on and there is a $type to list");
 }
 
 $listed_none = function ($type, $table, $pkey, $hidden_where, $label) use ($by_type, $db) {
@@ -95,5 +110,46 @@ foreach (array('event_manager' => array('event', 'location'), 'store' => array('
 }
 check(SeoPageMetadata::public_link_records('Page', '', array('no_such_setting_' . getmypid())) === array(),
 	'a type whose feature switch is off lists nothing');
+
+section('an address the site forwards elsewhere is not in the sitemap');
+harness_test_mode();
+$gone = 'spp-gone-' . getmypid();
+$kept = 'spp-kept-' . getmypid();
+foreach (array($gone => null, $kept => 'now()') as $incoming => $deleted) {
+	$url = new Url(NULL);
+	$url->set('url_incoming', $incoming);
+	$url->set('url_redirect_url', 'https://example.com/elsewhere');
+	$url->set('url_type', 301);
+	if ($deleted !== null) $url->set('url_delete_time', $deleted);
+	$url->save();
+	harness_register_row(Url::$tablename, Url::$pkey_column, $url->key);
+}
+$records = array(array('path' => '/'), array('path' => '/' . $gone), array('path' => '/' . $kept));
+$memory = new ReflectionProperty('Globalvars', 'settings');
+$globalvars = Globalvars::get_instance();
+$globalvars->get_setting('urls_active');
+$stored = (array)$memory->getValue($globalvars);
+$memory->setValue($globalvars, array_merge($stored, array('urls_active' => '1')));
+check(array_column(SeoPageMetadata::without_redirected($records), 'path') === array('/', '/' . $kept),
+	'a redirected address is left out; one whose redirect was deleted stays');
+$memory->setValue($globalvars, array_merge($stored, array('urls_active' => '0')));
+check(count(SeoPageMetadata::without_redirected($records)) === 3, 'with redirects switched off every address stays');
+$memory->setValue($globalvars, $stored);
+
+section('robots.txt names the sitemap');
+$map = 'https://example.com/sitemap.xml';
+$named = "Sitemap: $map\n";
+$robots = function (string $text) use ($map): string { return SeoPageMetadata::robots_txt($text, $map); };
+check($robots('') === $named, 'on a site with no text of its own');
+check($robots("User-agent: *\r\nDisallow: /admin\r\n") === "User-agent: *\r\nDisallow: /admin\n\n" . $named, 'after the text the site has');
+check(substr($robots("User-agent: GPTBot\nDisallow: /\n\nUser-agent: *\nDisallow: /admin"), -strlen($named)) === $named,
+	'where only one crawler is kept out');
+foreach (array(
+	"User-agent: *\r\nDisallow: /" => 'not where every crawler is kept out',
+	"user-agent: *\nUser-agent: GPTBot\nAllow: /x\ndisallow: /  # all of it" => 'nor where the rule is shared with another crawler',
+	"User-agent: *\nDisallow:\nsitemap: https://example.com/mine.xml" => 'nor where the text names a sitemap itself',
+) as $text => $label) {
+	check($robots($text) === $text, $label);
+}
 
 harness_finish();

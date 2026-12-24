@@ -516,7 +516,7 @@ model surface) read the **same** declarations below, so you configure each fact 
 
 The rest of this section is the reference detail behind each step. For a complete annotated
 reference model that declares every property above (and the deletion/validation conventions), see
-**[`docs/example_class.php`](example_class.php)** — the canonical data-model template.
+**`docs/example_class.php`** — the canonical data-model template.
 
 ### Resource exposure (opt-in)
 

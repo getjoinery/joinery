@@ -471,6 +471,59 @@ class SeoPageMetadata extends SystemBase {
 	}
 
 	/**
+	 * The records whose address this site answers itself. An address on the
+	 * URL redirects list (Url) sends the visitor elsewhere before any page is
+	 * looked for (RouteHelper::checkUrlRedirects()), so a sitemap naming it
+	 * lists a page the site does not have.
+	 *
+	 * @param array $records rows of enumerate_public_paths()
+	 * @return array the rows left, renumbered
+	 */
+	public static function without_redirected(array $records): array {
+		if (!Globalvars::get_instance()->get_setting('urls_active')) {
+			return $records;
+		}
+		$redirected = array();
+		foreach (new MultiUrl(array('deleted' => false)) as $url) {
+			$redirected['/' . $url->get('url_incoming')] = true;
+		}
+		return array_values(array_filter($records, function ($rec) use ($redirected) {
+			return !isset($redirected[$rec['path']]);
+		}));
+	}
+
+	/**
+	 * What /robots.txt answers: the operator's text, then the sitemap's address,
+	 * which is how a search engine finds a sitemap nobody submitted. Nothing is
+	 * added to a text that names a sitemap itself, or that keeps every crawler
+	 * out of the whole site.
+	 */
+	public static function robots_txt(string $text, string $sitemap_url): string {
+		$agents = array();
+		$in_rules = false;
+		foreach (preg_split('/\R/', $text) as $line) {
+			if (!preg_match('/^\s*([a-z-]+)\s*:\s*([^#]*)/i', $line, $m)) continue;
+			$field = strtolower($m[1]);
+			$value = trim($m[2]);
+			if ($field === 'sitemap') {
+				return $text;
+			}
+			if ($field === 'user-agent') {
+				// Agents named one after another share the rules that follow.
+				if ($in_rules) $agents = array();
+				$in_rules = false;
+				$agents[] = $value;
+			} elseif ($field === 'allow' || $field === 'disallow') {
+				$in_rules = true;
+				if ($field === 'disallow' && in_array($value, array('/', '/*'), true) && in_array('*', $agents, true)) {
+					return $text;
+				}
+			}
+		}
+		return ltrim(rtrim($text) . "\n\nSitemap: " . $sitemap_url . "\n");
+	}
+
+	/**
 	 * Core's public, indexable pages. A view file is not a public page: most
 	 * of core's are sign-in steps, callbacks, endpoints or member pages, which
 	 * are wrong, private or broken as a bare URL, so only these are listed.
@@ -498,9 +551,11 @@ class SeoPageMetadata extends SystemBase {
 
 	/**
 	 * One publicPaths entry: a path, or {"path": "/x", "setting": "name"} for a
-	 * page that exists only while that setting is on ("1"). Returns the path,
-	 * false for a page whose setting is off, or the entry itself when it is
-	 * neither shape (is_declarable_path() then refuses it with a log line).
+	 * page that exists only while that setting is on ("1"). "lists": "event"
+	 * names the entity type a list page shows: with none a visitor may see, the
+	 * page is empty and is left out. Returns the path, false for a page left out,
+	 * or the entry itself when it is neither shape (is_declarable_path() then
+	 * refuses it with a log line).
 	 *
 	 * @return mixed
 	 */
@@ -513,6 +568,13 @@ class SeoPageMetadata extends SystemBase {
 		if (is_string($setting) && $setting !== ''
 			&& (string)Globalvars::get_instance()->get_setting($setting, true, true) !== '1') {
 			return false;
+		}
+		$lists = $entry['lists'] ?? null;
+		if (is_string($lists) && $lists !== '') {
+			$info = self::entity_classes()[$lists] ?? null;
+			if ($info === null || !self::enumerate_entity_records($lists, $info)) {
+				return false;
+			}
 		}
 		return $path;
 	}

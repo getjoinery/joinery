@@ -25,7 +25,7 @@ $positional = array();
 $gv = Globalvars::get_instance();
 $ref = new ReflectionProperty('Globalvars', 'settings');
 foreach ($rest as $arg) {
-	if (preg_match('/^([a-z0-9_]+)=(.*)$/', $arg, $m)) {
+	if (preg_match('/^([A-Za-z0-9_]+)=(.*)$/s', $arg, $m)) {
 		$gv->get_setting($m[1]);
 		$arr = (array)$ref->getValue($gv);
 		$arr[$m[1]] = $m[2];

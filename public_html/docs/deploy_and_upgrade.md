@@ -1899,7 +1899,6 @@ The `publish_theme.php` catalog endpoints (`?list=themes`, `?list=plugins`) incl
 
 ## Related Documentation
 
-- **[CLAUDE.md](/CLAUDE.md)** - System architecture and development guidelines
 - **[Plugin Developer Guide](/docs/plugin_developer_guide.md)** - Plugin development
 - **[Server Manager](/plugins/server_manager/docs/overview.md)** - Server management, publishing, and backup targets
 - **Specifications:**

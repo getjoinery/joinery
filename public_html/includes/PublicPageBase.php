@@ -799,11 +799,18 @@ abstract class PublicPageBase {
 	
 	/**
 	 * Generate canonical URL for SEO
-	 * Strips pagination parameters and uses configured domain
+	 * Strips the query string and uses configured domain
 	 *
+	 * @param array $options 'canonical_url' is the page's address where that is
+	 *                       not its path here: a view that serves many pages by
+	 *                       a parameter, or a copy of a page published elsewhere
 	 * @return string Canonical URL
 	 */
-	private function get_canonical_url() {
+	private function get_canonical_url($options = array()) {
+		if (!empty($options['canonical_url'])) {
+			return $options['canonical_url'];
+		}
+
 		$settings = Globalvars::get_instance();
 
 		// A page is its path. What follows the ? is one visit's state (a coupon,
@@ -826,8 +833,8 @@ abstract class PublicPageBase {
 
 		require_once(PathHelper::getIncludePath('data/seo_page_metadata_class.php'));
 
-		// Canonical URL (absolute, query-string stripped, pagination removed)
-		$canonical_url = $this->get_canonical_url();
+		// Canonical URL (absolute; no query string unless the page declares its address)
+		$canonical_url = $this->get_canonical_url($options);
 		$canonical_url = SeoPageMetadata::absolutize_url($canonical_url, $site_url);
 		echo '<link rel="canonical" href="' . htmlspecialchars($canonical_url, ENT_QUOTES, 'UTF-8') . '">' . "\n";
 

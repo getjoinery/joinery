@@ -14,11 +14,20 @@ $error = $page_vars['error'];
 $base_url = $page_vars['base_url'];
 $meta_description = $page_vars['meta_description'];
 
+// A document that is not there is a 404, with the list of the ones that are.
+if ($error !== '') {
+	http_response_code(404);
+	$is_valid_page = false;
+}
+
 $page = new PublicPage();
 $header_options = array(
 	'is_valid_page' => $is_valid_page ?? true,
 	'title' => empty($selected_doc) ? 'Documentation' : ($page_title . ' | Documentation'),
 );
+if ($error === '') {
+	$header_options['canonical_url'] = DocsScanner::published_address(empty($selected_doc) ? '' : $selected_doc);
+}
 if (!empty($meta_description)) {
 	$header_options['meta_description'] = $meta_description;
 } elseif (empty($selected_doc)) {

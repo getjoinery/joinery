@@ -215,12 +215,16 @@ try {
 		. 'AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0 Safari/537.36';
 	harness_request('GET', '/page/quickstart', array('jar' => $jar, 'headers' => array($browser_ua)));
 	$hit = null;
-	// 8, not 5: the entry is known to exist now, so this only has to absorb the
-	// 1% serve-time freshness roll, which an all-miss run across 8 fetches
-	// cannot realistically survive.
+	// One serve in 100 throws the saved page away, and the page cache can be
+	// cleared at any time. This suite's own requests never save a page, so once
+	// the entry is gone every later one misses: each miss warms the page again.
 	for ($i = 0; $i < 8 && $hit === null; $i++) {
 		$p = harness_request('GET', '/page/quickstart', array('jar' => $jar));
-		if (harness_header_matches($p['headers'], '/^X-Cache:\s*HIT/i')) $hit = $p;
+		if (harness_header_matches($p['headers'], '/^X-Cache:\s*HIT/i')) {
+			$hit = $p;
+		} else {
+			harness_request('GET', '/page/quickstart', array('jar' => $jar, 'headers' => array($browser_ua)));
+		}
 	}
 	check($hit !== null,
 		'an X-Cache HIT was observed on a public page after warming the page cache (else the static cache is disabled on dev — see /admin/admin_static_cache)');

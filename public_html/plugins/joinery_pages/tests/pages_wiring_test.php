@@ -211,6 +211,8 @@ if (!$site_has_pages || $site_slug === '') {
 	list($status, $out) = pw_child($child, array('route', '/', 'alternate_homepage=/page/' . $site_slug, 'page_contents_active=1'));
 	check($status === 200 && strpos($out, 'Welcome to') === false && stripos($out, 'Page not found') === false,
 		'a homepage set to a page renders it there', 'status ' . $status);
+	check(stripos($out, '<title>') !== false && !preg_match('/<meta name="robots"[^>]*noindex/i', $out),
+		'and does not tell search engines to leave it out');
 	list($status, $out) = pw_child($child, array('route', '/', 'alternate_homepage=/page/' . $site_slug, 'page_contents_active=0'));
 	check($status === 200 && strpos($out, 'Welcome to') !== false, 'with pages switched off it is the welcome page', 'status ' . $status);
 	list($status, $out) = pw_child($child, array('route', '/', 'alternate_homepage=/site-directory'));

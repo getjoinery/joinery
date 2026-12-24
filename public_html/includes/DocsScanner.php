@@ -11,6 +11,35 @@
 class DocsScanner {
 
 	/**
+	 * The one address a document is published at, for search engines. Every site
+	 * serves a copy of the platform's documentation, and all of them name
+	 * Joinery's own (SupportChatClient::PUBLIC_DOCS_URL), so the copies do not
+	 * compete with it. The documentation of a plugin Joinery does not publish, or
+	 * of a local fork, is this site's.
+	 *
+	 * @param string $doc_key a key load_doc() found, or '' for the index
+	 */
+	public static function published_address($doc_key = ''): string {
+		if ($doc_key === 'index') $doc_key = '';
+		$base = SupportChatClient::PUBLIC_DOCS_URL;
+		$segments = explode('/', $doc_key);
+		if (count($segments) > 2 && $segments[0] === 'plugin') {
+			$manifest = json_decode((string)@file_get_contents(
+				PathHelper::getIncludePath('plugins/' . $segments[1] . '/plugin.json')), true);
+			if (empty($manifest['included_in_publish']) || empty($manifest['receives_upgrades'])) {
+				$base = LibraryFunctions::get_absolute_url('/documentation');
+			}
+		}
+		return $base . ($doc_key === '' ? '' : '?doc=' . $doc_key);
+	}
+
+	/** Whether this site is the one the documentation is published at. */
+	public static function is_published_here(): bool {
+		return strcasecmp((string)parse_url(LibraryFunctions::get_absolute_url('/'), PHP_URL_HOST),
+			(string)parse_url(SupportChatClient::PUBLIC_DOCS_URL, PHP_URL_HOST)) === 0;
+	}
+
+	/**
 	 * Resolve a markdown link href to a canonical doc key, or null if it
 	 * doesn't point at a known doc file inside an allowed root.
 	 *
@@ -272,6 +301,10 @@ class DocsScanner {
 	 * inside that plugin's docs/ directory.
 	 */
 	public static function resolve_path($doc_key, $docs_dir) {
+		// ?doc[]=x arrives as an array.
+		if (!is_string($doc_key)) {
+			return array('path' => '', 'error' => 'Invalid document name.');
+		}
 		$segments = explode('/', $doc_key);
 
 		if (count($segments) >= 2 && $segments[0] === 'plugin') {

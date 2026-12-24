@@ -29,10 +29,10 @@ Welcome to the Joinery platform documentation. Select a topic from the sidebar, 
 - [Analytics](analytics.md) -- Visitor events, conversion tracking, and attribution reporting
 - [A/B Testing](../plugins/joinery_pages/docs/ab_testing.md) -- Experiments, variant assignment, and conversion measurement (Joinery Pages plugin)
 - [Personal Calendar](calendar.md) -- Subject-owned timeline, item-source registry, busy projection, and recurring native entries
-- [Recurring Events](recurring_events.md) -- Virtual/materialized instance pattern for recurring events
+- [Recurring Events](../plugins/event_manager/docs/recurring_events.md) -- Virtual/materialized instance pattern for recurring events
 - [Subscription Tiers](subscription_tiers.md) -- Subscription management and feature-based access control
-- [Product Purchase Hooks](product_purchase_hooks.md) -- Plugin hooks triggered on product purchase
-- [Product Requirements](product_requirements.md) -- Collecting data from buyers at checkout
+- [Product Purchase Hooks](../plugins/store/docs/product_purchase_hooks.md) -- Plugin hooks triggered on product purchase
+- [Product Requirements](../plugins/store/docs/product_requirements.md) -- Collecting data from buyers at checkout
 - [Questions & Surveys](questions_surveys.md) -- Built-in questionnaire system: question types, surveys, answer storage
 - [Social Features](social_features.md) -- Like/favorite, block, report, and messaging systems
 - [Scheduled Tasks](scheduled_tasks.md) -- Cron-based task runner and task development

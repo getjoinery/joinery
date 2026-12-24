@@ -273,7 +273,7 @@ Career Area
             <div class="loading-container">
                 <div class="loading"></div>
                 <div class="preloader-logo">
-                    <a class="icon-masking" href="home-hr-management.html"><span data-mask-src="/theme/scrolldaddy/assets/img/preloader.svg" class="mask-icon"></span><img src="/theme/scrolldaddy/assets/img/preloader.svg" alt="Sassa"></a>
+                    <a class="icon-masking" href="/"><span data-mask-src="/theme/scrolldaddy/assets/img/preloader.svg" class="mask-icon"></span><img src="/theme/scrolldaddy/assets/img/preloader.svg" alt="Sassa"></a>
                 </div>
             </div>
         </div>

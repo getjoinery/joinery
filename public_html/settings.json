@@ -2202,7 +2202,8 @@
       "group": "site_identity",
       "label": "Robots.txt entry",
       "type": "textarea",
-      "rows": 10
+      "rows": 10,
+      "helptext": "What crawlers may read. The sitemap's address is added to it, unless the text names one or keeps every crawler out."
     },
     {
       "name": "site_template",

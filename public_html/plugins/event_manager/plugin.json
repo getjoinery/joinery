@@ -1,6 +1,6 @@
 {
     "name": "Event Manager",
-    "version": "0.9.15",
+    "version": "0.9.16",
     "contracts": {
         "store.fulfillment": [
             { "key": "event_registration", "class": "EventRegistrationFulfillment" }
@@ -70,6 +70,9 @@
             }
         }
     },
+    "publicPaths": [
+        {"path": "{area:events}", "lists": "event"}
+    ],
     "description": "Events toolkit: events, locations, event sessions and waiting lists, with store integration for ticketed events and event surveys at checkout",
     "author": "Joinery",
     "license": "PolyForm-Noncommercial-1.0.0",

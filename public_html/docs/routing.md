@@ -130,7 +130,7 @@ View-based routes, with optional URL placeholders captured into `$params`.
 ```php
 'dynamic' => [
     // Simple view — explicit file path
-    '/robots.txt' => ['view' => 'views/robots'],
+    '/robots.txt' => ['view' => 'views/robots', 'static_cache' => false],
 
     // Slug-based content route — {slug} captured into $params['slug']
     '/video/{slug}' => [
@@ -252,7 +252,7 @@ A handler that returns `true` and writes nothing is answered with a 500 and a `R
 ## Common Patterns
 
 ### The site root
-`/` is a custom route driven by two settings. `alternate_homepage` (factory `/welcome`) is where a visitor who is not signed in lands; `alternate_loggedin_homepage` (factory `/profile`) is where a member lands, and falls back to the public one when blank. A value of `/welcome` renders the welcome page at the root: `views/index.php` through the theme chain, so the built-in front door (the site's name, a line saying it is private, a Sign in button, and a register link only where `register_active` is on) or the active theme's own homepage. A plugin's page (the blog's listing at `/blog`, or a page at `/page/{slug}`, say) renders that content at the root; a plugin page that is switched off (its plugin inactive, or its route's `check_setting` off) renders the welcome page instead, and so does an address under the word of a plugin that moved out of core and is not on this site (`PluginAddressMoves::absentPluginWord()`). Any other path is a 302 to it. The homepage choices the settings page offers beyond the core ones come from plugins, as `SiteLinkRegistry` links in the `homepage` role. Both blank renders `views/index.php` too. A signed-in member who reaches `/login` is sent to the signed-in homepage.
+`/` is a custom route driven by two settings. `alternate_homepage` (factory `/welcome`) is where a visitor who is not signed in lands; `alternate_loggedin_homepage` (factory `/profile`) is where a member lands, and falls back to the public one when blank. A value of `/welcome` renders the welcome page at the root: `views/index.php` through the theme chain, so the built-in front door (the site's name, a line saying it is private, a Sign in button, and a register link only where `register_active` is on) or the active theme's own homepage. A plugin's page (the blog's listing at `/blog`, or a page at `/page/{slug}`, say) renders that content at the root as a valid page (indexed, and its visits counted); a plugin page that is switched off (its plugin inactive, or its route's `check_setting` off) renders the welcome page instead, and so does an address under the word of a plugin that moved out of core and is not on this site (`PluginAddressMoves::absentPluginWord()`). Any other path is a 302 to it. The homepage choices the settings page offers beyond the core ones come from plugins, as `SiteLinkRegistry` links in the `homepage` role. Both blank renders `views/index.php` too. A signed-in member who reaches `/login` is sent to the signed-in homepage.
 
 ### Simple public page
 ```
