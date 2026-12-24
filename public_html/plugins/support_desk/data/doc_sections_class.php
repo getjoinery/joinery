@@ -11,11 +11,15 @@
  *   page       a public page of this node (page contents), tagged `current`
  *   local_faq  an entry an operator wrote here (SupportFaqEntry), tagged `current`
  *
- * A release's rows are written once by SupportDocIndex and never edited; the
- * `current` rows are rebuilt (pages) or rewritten on save (local FAQ).
+ * Releases share their rows: a section that reads the same in many releases is
+ * one row tagged `shared`, found by its hash, and each release's
+ * sdr_section_ids lists the rows it reads. A shared row is written once and
+ * never edited; the `current` rows are rebuilt (pages) or rewritten on save
+ * (local FAQ).
  * Search is Postgres full text over sds_search_text, through FullTextSearch so
  * the query expression is exactly the index's.
  *
+ * @version 0.2.0 - a section is stored once for every release it reads the same in (SHARED, sds_hash)
  * @version 0.1.0
  */
 
@@ -27,6 +31,9 @@ class SupportDocSection extends SystemBase {
 
 	/** The release tag of rows that belong to no release. */
 	const CURRENT = 'current';
+
+	/** The release tag of rows any number of releases read (SupportDocRelease's sdr_section_ids). */
+	const SHARED = 'shared';
 
 	const KIND_DOC       = 'doc';
 	const KIND_FAQ       = 'faq';
@@ -47,6 +54,8 @@ class SupportDocSection extends SystemBase {
 		'sds_body'           => array('type' => 'text', 'is_nullable' => false),
 		// Heading chain + body: what full text search reads.
 		'sds_search_text'    => array('type' => 'text', 'is_nullable' => false),
+		// What makes a shared row the same section (hashOf); null on the others.
+		'sds_hash'           => array('type' => 'varchar(64)', 'is_nullable' => true, 'unique' => true),
 		// The local FAQ entry or page a `current` row was made from.
 		'sds_ref_id'         => array('type' => 'int8', 'is_nullable' => true),
 		'sds_create_time'    => array('type' => 'timestamp(6)', 'is_nullable' => false, 'default' => 'now()'),
@@ -58,6 +67,10 @@ class SupportDocSection extends SystemBase {
 		array('columns' => array("to_tsvector('english', sds_search_text)"), 'method' => 'gin'),
 	);
 
+	/** Two sections with one hash are the same section: same kind, place and text. */
+	public static function hashOf(string $kind, string $path, string $heading, int $part, string $body): string {
+		return hash('sha256', implode("\0", array($kind, $path, $heading, $part, $body)));
+	}
 }
 
 class MultiSupportDocSection extends SystemMultiBase {

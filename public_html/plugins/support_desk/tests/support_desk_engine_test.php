@@ -40,6 +40,7 @@ if (php_sapi_name() !== 'cli') { echo "This test must be run from the command li
 require_once(__DIR__ . '/../../../tests/lib/harness.php');
 harness_boot();
 require_once(PathHelper::getIncludePath('tests/lib/llm_fixtures.php'));
+require_once(__DIR__ . '/support_desk_test_support.php');
 
 if (!class_exists('SupportDocIndex')) {
 	section('Support desk engine');
@@ -87,9 +88,8 @@ function sde_tool_use($id, $name, array $input) {
 }
 
 $db = DbConnector::get_instance()->get_db_link();
-$cleanup_release = function () use ($db) {
-	$db->prepare('DELETE FROM sds_doc_sections WHERE sds_release = ?')->execute(array(SDE_RELEASE));
-	$db->prepare('DELETE FROM sdr_doc_releases WHERE sdr_release = ?')->execute(array(SDE_RELEASE));
+$cleanup_release = function () {
+	support_desk_forget_releases(array(SDE_RELEASE));
 };
 $cleanup_release();
 harness_defer($cleanup_release);

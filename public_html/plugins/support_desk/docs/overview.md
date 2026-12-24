@@ -14,8 +14,12 @@ as "support is not offered here".
 ## What it knows
 
 **The index.** `SupportDocIndex` splits a release's documents by heading into
-`sds_doc_sections` rows (release, path, heading chain, body), searched with
-Postgres full text through `FullTextSearch`. A release's documents are
+`sds_doc_sections` rows (path, heading chain, body), searched with
+Postgres full text through `FullTextSearch`. A section that reads the same in
+many releases is one row, tagged `shared` and found by its hash; each release
+lists the rows it reads, in document order, in
+`sdr_doc_releases.sdr_section_ids`. So another release costs the sections that
+changed and one list, and every release a site may still run stays indexed. A release's documents are
 `docs/**/*.md` and the `docs/**/*.md` of every plugin that goes out with
 releases (`included_in_publish` not false). A release is indexed once and never edited;
 `sdr_doc_releases` holds one row per indexed release with its docs map (one
@@ -31,6 +35,9 @@ indexes what the node holds and has not indexed: its own release (from the
 archive it serves when it serves one, else from its tree) and the newest five
 `static_files/joinery-core-*.tar.gz` archives, with plugin docs from the
 archives in `static_files/plugins/`. **Index now** on the admin page runs it.
+A release whose sections are still rows of its own (`sdr_section_ids` null)
+reads the same; each sweep moves up to forty such releases to shared rows, and names
+one it could not move, which keeps its own.
 
 A site on a release with no index here reads the nearest indexed release not
 newer than its own, and the model is told so.
@@ -209,6 +216,8 @@ the retention sweep applies to closed threads, with their transcripts.
 
 ## Tests
 
+- `tests/support_desk_shared_sections_test.php` (test-db): releases share the
+  sections they have in common, and an older release moves to shared rows.
 - `tests/support_desk_engine_test.php` (db): index, search, prompt layers,
   intake, a scripted turn, escalation, budgets, local FAQ.
 - `tests/support_desk_node_reads_test.php` (live): reads of this node's own

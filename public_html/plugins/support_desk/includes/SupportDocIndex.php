@@ -16,7 +16,9 @@
  * FAQ in docs/faq/ among them) and every published plugin's docs/, split by
  * heading into rows of sds_doc_sections. A section
  * longer than SECTION_CAP is split at paragraph boundaries with its heading
- * chain repeated. Beside the rows, a SupportDocRelease row carries the
+ * chain repeated. One release differs from the next in a few sections, so a
+ * section is stored once and shared: the release's SupportDocRelease row lists
+ * the rows it reads (sdr_section_ids). That row also carries the
  * release's docs map (one line a document) and its shipped FAQ; the fixed
  * prefix of every thread on that release carries the map and the FAQ's
  * questions, and the answers are read from the index.
@@ -35,6 +37,7 @@
  * The documents are this platform's own, read from its own archives; nothing
  * here reads a path a request named.
  *
+ * @version 0.5.0 - releases share their section rows; shareSections() converts a release that has rows of its own
  * @version 0.4.2 - indexMarketing() indexes nothing without Joinery Pages
  * @version 0.4.1 - atomically() uses DbConnector::savepoint()
  * @version 0.4.0 - a release's index carries its menus: every page and its address (menuText, menuFor)
@@ -50,6 +53,9 @@ class SupportDocIndex {
 
 	/** How many of the newest held release archives a sweep indexes. */
 	const ARCHIVES_KEPT = 5;
+
+	/** How many releases with rows of their own a sweep moves to shared ones. */
+	const SHARED_PER_SWEEP = 40;
 
 	/** Results search() returns at most. */
 	const SEARCH_LIMIT = 8;
@@ -128,8 +134,9 @@ class SupportDocIndex {
 
 	/**
 	 * Index what this node holds and has not indexed: its own release, then the
-	 * newest ARCHIVES_KEPT release archives it serves; and rebuild the public
-	 * pages. Returns one message per thing done.
+	 * newest ARCHIVES_KEPT release archives it serves; rebuild the public
+	 * pages; and move SHARED_PER_SWEEP releases that have rows of their own to
+	 * shared ones. Returns one message per thing done.
 	 */
 	public static function sweep(): array {
 		$messages = array();
@@ -148,6 +155,21 @@ class SupportDocIndex {
 		}
 		$pages = self::indexMarketing();
 		$messages[] = 'Public pages indexed: ' . $pages . '.';
+		$shared = 0;
+		$own_rows = DbConnector::get_instance()->get_db_link()->query('SELECT sdr_release FROM sdr_doc_releases
+			WHERE sdr_section_ids IS NULL ORDER BY sdr_doc_release_id DESC LIMIT ' . self::SHARED_PER_SWEEP);
+		foreach ($own_rows->fetchAll(PDO::FETCH_COLUMN) as $version) {
+			// One that fails (two sweeps meeting on the same new sections, say)
+			// keeps its own rows, and the ones after it still move.
+			try {
+				$shared += self::shareSections($version) ? 1 : 0;
+			} catch (\Throwable $e) {
+				$messages[] = "Release $version was not moved to shared sections: " . $e->getMessage();
+			}
+		}
+		if ($shared > 0) {
+			$messages[] = 'Releases moved to shared sections: ' . $shared . '.';
+		}
 		return $messages;
 	}
 
@@ -155,22 +177,20 @@ class SupportDocIndex {
 	private static function store(string $version, string $source, array $files, string $menu = ''): array {
 		ksort($files);
 		$db = DbConnector::get_instance()->get_db_link();
-		$count = 0;
+		$ids = array();
 		$map_lines = array();
 		$faq_parts = array();
 		try {
-			self::atomically($db, function () use ($db, $version, $source, $files, $menu, &$count, &$map_lines, &$faq_parts) {
+			self::atomically($db, function () use ($db, $version, $source, $files, $menu, &$ids, &$map_lines, &$faq_parts) {
 				// The release row first: its unique release name makes a second
 				// sweep running at the same moment wait here and then fail, rather
-				// than write every section twice.
+				// than index the release twice.
 				$release = new SupportDocRelease(NULL);
 				$release->set('sdr_release', $version);
 				$release->set('sdr_source', $source);
 				$release->save();
 
-				$insert = $db->prepare('INSERT INTO sds_doc_sections
-					(sds_release, sds_kind, sds_path, sds_heading, sds_part, sds_body, sds_search_text)
-					VALUES (?, ?, ?, ?, ?, ?, ?)');
+				$shared = self::sharedRow($db);
 				foreach ($files as $path => $abs) {
 					$markdown = @file_get_contents($abs);
 					if (!is_string($markdown) || trim($markdown) === '') {
@@ -179,9 +199,7 @@ class SupportDocIndex {
 					$kind = self::isFaqPath($path) ? SupportDocSection::KIND_FAQ : SupportDocSection::KIND_DOC;
 					$sections = self::sectionsOf($path, $markdown);
 					foreach ($sections as $s) {
-						$insert->execute(array($version, $kind, $path, $s['heading'], $s['part'], $s['body'],
-							$s['heading'] . "\n" . $s['body']));
-						$count++;
+						$ids[] = $shared($kind, $path, $s['heading'], (int)$s['part'], $s['body']);
 					}
 					if ($kind === SupportDocSection::KIND_FAQ) {
 						$faq_parts[] = self::faqBlock($path, $sections);
@@ -189,7 +207,8 @@ class SupportDocIndex {
 						$map_lines[] = self::mapLines($path, $markdown, $sections);
 					}
 				}
-				$release->set('sdr_sections', $count);
+				$release->set('sdr_sections', count($ids));
+				$release->set('sdr_section_ids', '{' . implode(',', $ids) . '}');
 				$release->set('sdr_map', implode("\n", $map_lines));
 				$release->set('sdr_faq', implode("\n\n", array_filter($faq_parts)));
 				$release->set('sdr_menu', $menu !== '' ? $menu : null);
@@ -198,8 +217,63 @@ class SupportDocIndex {
 		} catch (\Throwable $e) {
 			return array('built' => false, 'sections' => 0, 'message' => "Release $version was not indexed: " . $e->getMessage());
 		}
-		return array('built' => true, 'sections' => $count,
-			'message' => "Release $version indexed from its " . $source . ': ' . count($files) . ' files, ' . $count . ' sections.');
+		return array('built' => true, 'sections' => count($ids),
+			'message' => "Release $version indexed from its " . $source . ': ' . count($files) . ' files, ' . count($ids) . ' sections.');
+	}
+
+	/**
+	 * A function that gives the id of the shared row for one section
+	 * (kind, path, heading, part, body), writing the row when no release has
+	 * had that section before.
+	 */
+	private static function sharedRow(PDO $db): callable {
+		$find = $db->prepare('SELECT sds_doc_section_id FROM sds_doc_sections WHERE sds_hash = ?');
+		$insert = $db->prepare('INSERT INTO sds_doc_sections
+			(sds_release, sds_kind, sds_path, sds_heading, sds_part, sds_body, sds_search_text, sds_hash)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT (sds_hash) DO NOTHING');
+		return function (string $kind, string $path, string $heading, int $part, string $body) use ($find, $insert): int {
+			$hash = SupportDocSection::hashOf($kind, $path, $heading, $part, $body);
+			$find->execute(array($hash));
+			$id = $find->fetchColumn();
+			if ($id === false) {
+				$insert->execute(array(SupportDocSection::SHARED, $kind, $path, $heading, $part, $body, $heading . "\n" . $body, $hash));
+				$find->execute(array($hash));
+				$id = $find->fetchColumn();
+			}
+			if ($id === false) {
+				throw new RuntimeException("The section '$heading' of $path was not stored.");
+			}
+			return (int)$id;
+		};
+	}
+
+	/**
+	 * Move a release that has section rows of its own to shared ones: the same
+	 * sections in the same order, and its own rows gone. True when it moved.
+	 */
+	public static function shareSections(string $version): bool {
+		$db = DbConnector::get_instance()->get_db_link();
+		return (bool)self::atomically($db, function () use ($db, $version) {
+			$lock = $db->prepare('SELECT sdr_doc_release_id FROM sdr_doc_releases
+				WHERE sdr_release = ? AND sdr_section_ids IS NULL FOR UPDATE');
+			$lock->execute(array($version));
+			$id = (int)$lock->fetchColumn();
+			if ($id <= 0) {
+				return false;
+			}
+			$rows = $db->prepare('SELECT sds_kind, sds_path, sds_heading, sds_part, sds_body FROM sds_doc_sections
+				WHERE sds_release = ? ORDER BY sds_doc_section_id ASC');
+			$rows->execute(array($version));
+			$shared = self::sharedRow($db);
+			$ids = array();
+			foreach ($rows->fetchAll(PDO::FETCH_ASSOC) as $r) {
+				$ids[] = $shared($r['sds_kind'], $r['sds_path'], $r['sds_heading'], (int)$r['sds_part'], (string)$r['sds_body']);
+			}
+			SupportDocRelease::updateColumns($id, array('sdr_section_ids' => '{' . implode(',', $ids) . '}'));
+			$db->prepare('DELETE FROM sds_doc_sections WHERE sds_release = ?')->execute(array($version));
+			return true;
+		});
 	}
 
 	/**
@@ -676,7 +750,7 @@ class SupportDocIndex {
 	}
 
 	/**
-	 * Search a release's rows and the `current` rows. Every word must match;
+	 * Search the rows a release reads and the `current` rows. Every word must match;
 	 * when none does, any word may. Returns rows of
 	 * [path, heading, part, kind, body, ref_id, snippet], best first.
 	 */
@@ -720,11 +794,15 @@ class SupportDocIndex {
 		$sql = 'SELECT sds_path, sds_heading, sds_part, sds_kind, sds_body, sds_ref_id,
 				' . $rank_sql . " * CASE WHEN sds_kind IN ('faq', 'local_faq') THEN 2 ELSE 1 END AS score
 			FROM sds_doc_sections
-			WHERE sds_release IN (?, ?) AND " . $match_sql . '
+			WHERE sds_release IN (?, ?, ?)
+				AND (sds_release <> ? OR sds_doc_section_id IN (
+					SELECT unnest(sdr_section_ids::int8[]) FROM sdr_doc_releases WHERE sdr_release = ?))
+				AND " . $match_sql . '
 			ORDER BY score DESC, sds_doc_section_id ASC
 			LIMIT ' . (int)$limit;
 		$stmt = DbConnector::get_instance()->get_db_link()->prepare($sql);
-		$stmt->execute(array_merge($rank_params, array($release, SupportDocSection::CURRENT), $match_params));
+		$stmt->execute(array_merge($rank_params, array($release, SupportDocSection::CURRENT, SupportDocSection::SHARED,
+			SupportDocSection::SHARED, $release), $match_params));
 		return $stmt->fetchAll(PDO::FETCH_ASSOC);
 	}
 
@@ -735,9 +813,16 @@ class SupportDocIndex {
 	 */
 	public static function readSection(string $release, string $path, string $heading): ?array {
 		$db = DbConnector::get_instance()->get_db_link();
+		// Shared rows come in the order the release lists them: a section that
+		// changed has a newer row than the ones after it in the document.
 		$stmt = $db->prepare('SELECT sds_heading, sds_part, sds_body, sds_kind, sds_ref_id FROM sds_doc_sections
-			WHERE sds_release IN (?, ?) AND sds_path = ? ORDER BY sds_doc_section_id ASC');
-		$stmt->execute(array($release, SupportDocSection::CURRENT, $path));
+			LEFT JOIN (SELECT u.id, u.place FROM sdr_doc_releases,
+					unnest(sdr_section_ids::int8[]) WITH ORDINALITY AS u(id, place)
+					WHERE sdr_release = ?) listed ON listed.id = sds_doc_section_id
+			WHERE sds_release IN (?, ?, ?) AND sds_path = ? AND (sds_release <> ? OR listed.id IS NOT NULL)
+			ORDER BY listed.place, sds_doc_section_id');
+		$stmt->execute(array($release, $release, SupportDocSection::CURRENT, SupportDocSection::SHARED, $path,
+			SupportDocSection::SHARED));
 		$rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
 		if (!$rows) {
 			return null;

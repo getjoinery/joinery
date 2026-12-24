@@ -6,8 +6,10 @@
  * index is never edited, and a republish of the same release leaves it. It
  * carries the release's docs map (every indexed path and heading chain, the
  * fixed prefix's map block) and how large the fixed prefix is, so the admin
- * page can say what warming a release's cache costs.
+ * page can say what warming a release's cache costs. Its documents are the
+ * shared section rows sdr_section_ids lists.
  *
+ * @version 0.3.0 - sdr_section_ids: the shared section rows the release reads
  * @version 0.2.0 - sdr_menu: the release's menus, every page and its address
  * @version 0.1.0
  */
@@ -27,6 +29,10 @@ class SupportDocRelease extends SystemBase {
 		'sdr_release'        => array('type' => 'varchar(64)', 'is_nullable' => false, 'unique' => true),
 		'sdr_source'         => array('type' => 'varchar(16)', 'is_nullable' => false),
 		'sdr_sections'       => array('type' => 'int4', 'is_nullable' => false, 'default' => 0),
+		// The section rows the release reads, in document order, written as a
+		// Postgres array ({12,13,40}). Null while the release still has rows of
+		// its own (SupportDocIndex::shareSections).
+		'sdr_section_ids'    => array('type' => 'text', 'is_nullable' => true),
 		// The docs map: one line per indexed path and heading chain.
 		'sdr_map'            => array('type' => 'text', 'is_nullable' => true),
 		// The shipped FAQ of this release, whole, as the fixed prefix carries it.
