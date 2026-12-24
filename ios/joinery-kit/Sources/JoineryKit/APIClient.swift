@@ -31,6 +31,10 @@ public final class APIClient: @unchecked Sendable {
     /// revoked out from under us (App Sessions page, password change).
     public var sessionInvalidatedHandler: (@Sendable () -> Void)?
 
+    /// Fired when an authenticated request comes back 403 `AccountHold`, so the
+    /// app shows the page that settles it no matter which call met it.
+    public var accountHoldHandler: (@Sendable (_ owed: String, _ settle: String, _ message: String) -> Void)?
+
     private let urlSession: URLSession
 
     public init(config: JoineryConfig, urlSession: URLSession = .shared) {
@@ -271,6 +275,16 @@ public final class APIClient: @unchecked Sendable {
         }
         if errortype == "RateLimitError" {
             return .rateLimited(message: message)
+        }
+        if errortype == "SecondFactorRequired" {
+            return .secondFactor(reason: envelope["data"]?["reason"]?.stringValue ?? "",
+                                 message: message, status: status)
+        }
+        if errortype == "AccountHold" {
+            let owed = envelope["data"]?["owed"]?.stringValue ?? ""
+            let settle = envelope["data"]?["settle"]?.stringValue ?? ""
+            if authenticated && !settle.isEmpty { accountHoldHandler?(owed, settle, message) }
+            return .accountHold(owed: owed, settle: settle, message: message)
         }
         if errortype == "AuthenticationError" {
             if authenticated && status == 401 {

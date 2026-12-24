@@ -151,7 +151,15 @@ fun LoginScreen(session: SessionController) {
         OutlinedTextField(
             value = email,
             // An address never holds whitespace; keyboards insert it through word suggestions.
-            onValueChange = { email = it.filterNot(Char::isWhitespace) },
+            onValueChange = {
+                val typed = it.filterNot(Char::isWhitespace)
+                if (typed != email) {
+                    email = typed
+                    // Another account may owe no code.
+                    askCode = false
+                    code = ""
+                }
+            },
             label = { Text("Email") },
             singleLine = true,
             keyboardOptions = KeyboardOptions(

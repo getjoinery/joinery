@@ -13,6 +13,8 @@
 # JOINERY_BASE_URL), orchestrating the
 # server-side state each suite needs:
 #   1. Auth: login/logout, invalid-credential error
+#   1b. Sign-in gates: a code asked at every sign-in, then an owed password
+#      change, with a member made for it (signin_gates_fixture.php)
 #   2. Forms: account_edit renders + submits from the server definition
 #   3. Server-driven change: probe field added server-side appears with NO
 #      app rebuild, then is removed
@@ -31,6 +33,7 @@
 # account/password saves re-validate the fixture address, and the run must
 # not depend on public DNS.
 #
+# Version: 1.3.0 (the sign-in gates suite)
 # Version: 1.2.0 (this site, not dev.getjoinery.com; its own simulator; the reset email through the local sink)
 
 set -u
@@ -41,6 +44,7 @@ SIM_NAME='Joinery Gate iPhone'
 DEST="platform=iOS Simulator,name=$SIM_NAME"
 CLIENT_APP='joinery-member-ios'
 SETTING_CTL="php $PUBLIC_HTML/tests/functional/ios/setting_ctl.php"
+GATES_FIXTURE="php $PUBLIC_HTML/tests/functional/ios/signin_gates_fixture.php"
 # The site the suites sign in to and the psql checks read: this one.
 BASE_URL="https://$($SETTING_CTL get webDir)"
 source "$PUBLIC_HTML/tests/functional/ios/mini_sim.sh"
@@ -99,6 +103,7 @@ cleanup() {
     # If the run died inside the reset leg, put the mail settings back.
     mail_sink_off
     remove_probe
+    [ -n "${GATES_EMAIL:-}" ] && $GATES_FIXTURE drop "$GATES_EMAIL"
     mini_sim_off "$SIM_NAME"
     echo "restored: email_validation_mx_check=$MX_BEFORE, api_min_client_versions restored, probe removed"
 }
@@ -156,6 +161,15 @@ ssh macmini "cd dev/joinery-ios/joinery-member-ios && \
 # ---- 1. auth ----------------------------------------------------------------
 
 run_suite "Auth (login/logout, invalid credentials)" "JoineryMemberUITests/AuthUITests"
+
+# ---- 1b. sign-in gates --------------------------------------------------------
+
+GATES_MEMBER=$($GATES_FIXTURE make)
+GATES_EMAIL=$(echo "$GATES_MEMBER" | grep '^email=' | cut -d= -f2-)
+run_suite "Sign-in gates (code, owed password)" "JoineryMemberUITests/SignInGatesUITests" \
+    "TEST_RUNNER_JOINERY_TEST_EMAIL='$GATES_EMAIL'" \
+    "TEST_RUNNER_JOINERY_TEST_PASSWORD='$(echo "$GATES_MEMBER" | grep '^password=' | cut -d= -f2-)'" \
+    "TEST_RUNNER_JOINERY_TEST_CODE='$(echo "$GATES_MEMBER" | grep '^code=' | cut -d= -f2-)'"
 
 # ---- 2. forms ----------------------------------------------------------------
 

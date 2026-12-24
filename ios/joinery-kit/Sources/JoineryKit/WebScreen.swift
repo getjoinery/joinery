@@ -19,15 +19,19 @@ public struct WebScreen: View {
     let target: String
     let client: APIClient
     let web: WebSessionCoordinator
+    /// Runs after every page that finished loading.
+    let onPageLoaded: (() -> Void)?
 
     @State private var pageState = WebPageState()
     @State private var reloadToken = 0
 
-    public init(title: String, target: String, client: APIClient, web: WebSessionCoordinator) {
+    public init(title: String, target: String, client: APIClient, web: WebSessionCoordinator,
+                onPageLoaded: (() -> Void)? = nil) {
         self.title = title
         self.target = target
         self.client = client
         self.web = web
+        self.onPageLoaded = onPageLoaded
     }
 
     public var body: some View {
@@ -40,7 +44,8 @@ public struct WebScreen: View {
                 client: client,
                 web: web,
                 pageState: $pageState,
-                reloadToken: reloadToken
+                reloadToken: reloadToken,
+                onPageLoaded: onPageLoaded
             )
 
             if pageState.isLoading {
@@ -114,6 +119,7 @@ private struct WebViewRepresentable: UIViewRepresentable {
     let web: WebSessionCoordinator
     @Binding var pageState: WebPageState
     let reloadToken: Int
+    let onPageLoaded: (() -> Void)?
 
     func makeCoordinator() -> WebCoordinator {
         WebCoordinator(target: target, client: client, web: web)
@@ -135,6 +141,7 @@ private struct WebViewRepresentable: UIViewRepresentable {
         context.coordinator.attach(webView: webView) { update in
             pageState = update(pageState)
         }
+        context.coordinator.onPageLoaded = onPageLoaded
         context.coordinator.startInitialLoad()
         return webView
     }
@@ -143,6 +150,7 @@ private struct WebViewRepresentable: UIViewRepresentable {
         context.coordinator.onStateWrite = { update in
             pageState = update(pageState)
         }
+        context.coordinator.onPageLoaded = onPageLoaded
         context.coordinator.consumeGoBack(requests: pageState.goBackRequests)
         context.coordinator.retryIfRequested(token: reloadToken)
     }
@@ -158,6 +166,7 @@ final class WebCoordinator: NSObject {
 
     private weak var webView: WKWebView?
     var onStateWrite: ((@escaping (WebPageState) -> WebPageState) -> Void)?
+    var onPageLoaded: (() -> Void)?
 
     /// The path the user is meant to be on — re-bridges land back here.
     private var intendedPath: String
@@ -364,6 +373,7 @@ extension WebCoordinator: WKNavigationDelegate {
         didRebridge = false
         write { state in var s = state; s.isLoading = false; return s }
         webView.scrollView.refreshControl?.endRefreshing()
+        onPageLoaded?()
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {

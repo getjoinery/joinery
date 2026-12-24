@@ -172,11 +172,21 @@ What the kit provides:
   API JSON is parsed with an order-preserving parser (`JSONValue`) because
   form `options` order is meaningful and Foundation's decoders lose it.
 - **SessionController + KeychainStore** — login (`auth/login` with a
-  `device_label`), Keychain-only secret storage, launch bootstrap via
+  `device_label`; when the server answers `SecondFactorRequired` the login
+  screen asks for an authenticator or backup code and sends the same sign-in
+  again with `totp_code`), Keychain-only secret storage, launch bootstrap via
   `auth/session`, logout (`auth/logout`), and global handling of two
   cross-cutting signals: any 426 flips the app into the blocking
   `UpgradeRequiredView`, and a 401 on an authenticated call (key revoked —
-  App Sessions page or password change) signs the app out.
+  App Sessions page or password change) signs the app out. An account whose
+  second factor is a passkey asked at every sign-in cannot sign in here: the
+  kit has no passkey sign-in.
+- **Account holds** — a 403 `AccountHold` on any call, or a `hold` in
+  `auth/session` at launch or sign-in, puts the app in `State.held`:
+  `AccountHoldView` shows only the settling page (`data.settle`, through the
+  web-session bridge) and a Sign Out button. Every page load asks
+  `auth/session` again: no hold enters the app; a settled password change
+  revoked the key, so the 401 returns it to sign-in.
 - **Generic form renderer** — `FormScreen` fetches
   `GET /api/v1/form/{action}`, renders every schema-v1 field type
   (`docs/formwriter.md` § JSON Output Mode) including `visibility_rules`
@@ -1235,7 +1245,7 @@ Stable `testTag` values: `billing_list`, `billing_current_tier`,
   live fixtures).
 - `tests/functional/ios/phase2_gate.sh` — the native-core gate: drives the
   JoineryMember XCUITest suites in the Simulator against dev, orchestrating
-  server state per suite (probe field for the no-rebuild form-change proof,
+  server state per suite (a member made for the sign-in gates suite, probe field for the no-rebuild form-change proof,
   reset-code extraction from `iem_inbound_email_messages` with outbound mail
   flipped to localhost SMTP for that leg so the locally-hosted fixture inbox
   receives in seconds, 426 via `api_min_client_versions`, failed-auth rate

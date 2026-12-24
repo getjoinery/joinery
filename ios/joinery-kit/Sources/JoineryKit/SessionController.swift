@@ -12,6 +12,10 @@ public final class SessionController: ObservableObject {
         case loggedIn(UserSummary)
         /// Blocking 426 upgrade screen; `message` is the server's text.
         case upgradeRequired(message: String)
+        /// The person owes a password change, terms or a second factor (403
+        /// `AccountHold`): the app shows `settle`, the website page that
+        /// settles it, and nothing else until `checkHold()` finds it settled.
+        case held(owed: String, settle: String, message: String)
     }
 
     @Published public private(set) var state: State = .launching
@@ -68,6 +72,12 @@ public final class SessionController: ObservableObject {
                 self?.signOutLocally(revoked: true)
             }
         }
+        client.accountHoldHandler = { [weak self] owed, settle, message in
+            Task { @MainActor in
+                guard let self, self.client.credentials != nil else { return }
+                self.state = .held(owed: owed, settle: settle, message: message)
+            }
+        }
     }
 
     // MARK: Lifecycle
@@ -83,7 +93,7 @@ public final class SessionController: ObservableObject {
         do {
             let envelope = try await client.request("GET", "/api/v1/auth/session")
             if let user = UserSummary(json: envelope["data"]) {
-                state = .loggedIn(user)
+                enterUnlessHeld(envelope, user: user)
             } else {
                 // Not the site's answer (a portal's JSON): keep the session.
                 state = .loggedIn(UserSummary.offlinePlaceholder)
@@ -111,26 +121,58 @@ public final class SessionController: ObservableObject {
         return false
     }
 
-    /// `auth/login`: mints a session key, stores it, enters the app.
-    public func login(email: String, password: String, deviceLabel: String) async throws {
-        let body = JSONValue.object([
+    /// `auth/login`: mints a session key, stores it, enters the app. An
+    /// account that proves a second factor at every sign-in is refused with
+    /// `JoineryAPIError.secondFactor` until `totpCode` (an authenticator or
+    /// backup code) rides along.
+    public func login(email: String, password: String, deviceLabel: String, totpCode: String? = nil) async throws {
+        var fields: [(key: String, value: JSONValue)] = [
             (key: "email", value: .string(email)),
             (key: "password", value: .string(password)),
             (key: "device_label", value: .string(deviceLabel)),
-        ])
+        ]
+        let code = (totpCode ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !code.isEmpty { fields.append((key: "totp_code", value: .string(code))) }
         let envelope = try await client.request(
             "POST", "/api/v1/auth/login",
-            body: body, authenticated: false
+            body: .object(fields), authenticated: false
         )
         guard let result = LoginResult(data: envelope["data"]) else {
             throw JoineryAPIError.malformedResponse
         }
         client.setCredentials(result.credentials)
         keychain.saveCredentials(result.credentials)
-        if let user = result.user {
+        // A held person's key still answers auth/session, which says what is owed.
+        await refreshUser(fallback: result.user)
+    }
+
+    /// Ask the server whether a hold is over: `auth/session` carries `hold`
+    /// (null, or what is owed and the page that settles it). Settled terms
+    /// enter the app; a settled password change revoked this key, so the call
+    /// answers 401 and the client's handler signs the app out to sign in again.
+    public func checkHold() async {
+        await refreshUser()
+    }
+
+    /// Enter the app, or the hold screen when `auth/session` says one is owed.
+    private func enterUnlessHeld(_ envelope: JSONValue, user: UserSummary) {
+        let hold = envelope["data"]?["hold"]
+        let settle = hold?["settle"]?.stringValue ?? ""
+        guard !settle.isEmpty else {
             state = .loggedIn(user)
-        } else {
-            await refreshUser()
+            return
+        }
+        let owed = hold?["owed"]?.stringValue ?? ""
+        state = .held(owed: owed, settle: settle, message: Self.holdMessage(owed))
+    }
+
+    /// What the hold screen says for what is owed (`auth/session` `hold.owed`).
+    nonisolated static func holdMessage(_ owed: String) -> String {
+        switch owed {
+        case "terms": return "Please accept the terms to continue."
+        case "password_change": return "Please choose a new password to continue."
+        case "second_factor": return "Please set up a second sign-in step (an authenticator app or a passkey) to continue."
+        default: return "Please finish this step on the website to continue."
         }
     }
 
@@ -143,11 +185,22 @@ public final class SessionController: ObservableObject {
     }
 
     /// Re-fetch the user summary (e.g. after account_edit changes the name).
-    public func refreshUser() async {
+    /// `fallback` is entered with when the fetch fails (sign-in already handed
+    /// one over).
+    public func refreshUser(fallback: UserSummary? = nil) async {
         guard client.credentials != nil else { return }
-        if let envelope = try? await client.request("GET", "/api/v1/auth/session"),
-           let user = UserSummary(json: envelope["data"]) {
-            state = .loggedIn(user)
+        do {
+            let envelope = try await client.request("GET", "/api/v1/auth/session")
+            // Signed out while the answer was on its way: it changes nothing.
+            guard client.credentials != nil else { return }
+            if let user = UserSummary(json: envelope["data"]) ?? fallback {
+                enterUnlessHeld(envelope, user: user)
+            }
+        } catch {
+            // A refused key has signed the app out, and an app too old shows
+            // the upgrade screen: neither enters.
+            if case .upgradeRequired = error as? JoineryAPIError { return }
+            if let fallback, !Self.signsOut(on: error) { state = .loggedIn(fallback) }
         }
     }
 

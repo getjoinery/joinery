@@ -7,6 +7,11 @@ public struct LoginView: View {
 
     @State private var email = ""
     @State private var password = ""
+    /// Shown once the server asks for a second factor; the email and password
+    /// stay filled so the same sign-in is sent again with the code.
+    @State private var askCode = false
+    @State private var code = ""
+    @FocusState private var codeFocused: Bool
     @State private var errorMessage: String?
     @State private var busy = false
     @State private var showReset = false
@@ -39,6 +44,16 @@ public struct LoginView: View {
                     SecureField("Password", text: $password)
                         .textContentType(.password)
                         .accessibilityIdentifier("login_password")
+                    if askCode {
+                        // A 6-digit authenticator code or an 8-character backup code.
+                        TextField("Authenticator or backup code", text: $code)
+                            .keyboardType(.asciiCapable)
+                            .textInputAutocapitalization(.characters)
+                            .autocorrectionDisabled()
+                            .textContentType(.oneTimeCode)
+                            .focused($codeFocused)
+                            .accessibilityIdentifier("login_code")
+                    }
                 } footer: {
                     if let errorMessage {
                         Text(errorMessage)
@@ -56,7 +71,7 @@ public struct LoginView: View {
                             Text("Sign In").frame(maxWidth: .infinity)
                         }
                     }
-                    .disabled(busy || email.isEmpty || password.isEmpty)
+                    .disabled(busy || email.isEmpty || password.isEmpty || (askCode && code.isEmpty))
                     .accessibilityIdentifier("login_submit")
                 }
                 Section {
@@ -76,6 +91,11 @@ public struct LoginView: View {
             .frame(maxWidth: 520)
             .frame(maxWidth: .infinity)
             .background(Color(.systemGroupedBackground))
+            // Another account may owe no code.
+            .onChange(of: email) { _ in
+                askCode = false
+                code = ""
+            }
             .navigationDestination(isPresented: $showReset) {
                 PasswordResetFlow(client: session.client) {
                     showReset = false
@@ -97,12 +117,18 @@ public struct LoginView: View {
             try await session.login(
                 email: email,
                 password: password,
-                deviceLabel: UIDevice.current.name
+                deviceLabel: UIDevice.current.name,
+                totpCode: askCode ? code : nil
             )
         } catch let error as JoineryAPIError {
             // 426 flips the session state globally; everything else shows here.
             if case .upgradeRequired = error { return }
             errorMessage = error.displayMessage
+            if error.asksForCode {
+                askCode = true
+                code = ""
+                codeFocused = true
+            }
         } catch {
             errorMessage = "Could not sign in. Please try again."
         }
