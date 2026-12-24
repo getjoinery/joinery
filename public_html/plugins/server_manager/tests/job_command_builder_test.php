@@ -2813,9 +2813,10 @@ section('unit_journal / disk_usage: why a unit failed, and where the disk went (
 	}
 	check(!array_key_exists('sshd', JobCommandBuilder::UNIT_JOURNAL_UNITS),
 		'sshd is not on the list: that journal is who connected and from where, which host_report counts and refuses to quote');
-	check(count(JobCommandBuilder::UNIT_JOURNAL_UNITS) === 14 && array_key_exists('joinery-mail-gateway', JobCommandBuilder::UNIT_JOURNAL_UNITS)
-		&& array_key_exists('joinery-host-converger', JobCommandBuilder::UNIT_JOURNAL_UNITS),
-		'the mirrored list is the twelve units disk_headroom_and_unit_diagnosis.md names, the mail apps gateway (mail_apps_plugin.md, Running the gateway) and the host converger');
+	$ujn_script = (string)file_get_contents(dirname(PathHelper::getIncludePath('VERSION')) . '/../maintenance_scripts/sysadmin_tools/unit_journal.sh');
+	preg_match('/^UNITS=\((.*?)^\)/ms', $ujn_script, $ujn_names);
+	check(preg_split('/\s+/', trim($ujn_names[1] ?? '')) === array_keys(JobCommandBuilder::UNIT_JOURNAL_UNITS) && count(JobCommandBuilder::UNIT_JOURNAL_UNITS) === 18,
+		'the list is the script\'s, name for name', trim($ujn_names[1] ?? 'no list found'));
 
 	// A window and a count: two integers and a word from the list, from the
 	// agent that takes them.
@@ -2855,8 +2856,8 @@ section('unit_journal / disk_usage: why a unit failed, and where the disk went (
 	check(array_keys(JobCommandBuilder::UNIT_JOURNAL_COUNT_MARKERS) === array('not_run', 'installer_failed', 'exit_70'),
 		'the markers are the three the node compiles');
 
-	// The converger is a per-value floor: an agent before it refuses the
-	// value, so the plane neither offers it nor sends it.
+	// A unit added after the word is a per-value floor: an agent before it
+	// refuses the value, so the plane neither offers it nor sends it.
 	$old_agent = jcb_node(array(
 		'mgn_agent_public_key' => base64_encode(str_repeat("\x0a", 32)),
 		'mgn_agent_version'    => '1.96.0',
@@ -2865,16 +2866,31 @@ section('unit_journal / disk_usage: why a unit failed, and where the disk went (
 	));
 	$new_agent = jcb_node(array(
 		'mgn_agent_public_key' => base64_encode(str_repeat("\x0b", 32)),
-		'mgn_agent_version'    => JobCommandBuilder::UNIT_JOURNAL_CONVERGER_MIN_AGENT_VERSION,
+		'mgn_agent_version'    => JobCommandBuilder::UNIT_JOURNAL_UNIT_MIN_AGENT['joinery-host-converger'],
 		'mgn_agent_primitives' => 'check_status,host_report,unit_journal,reset_failed_unit',
 		'mgn_agent_log_access' => 'on',
 	));
 	check(!array_key_exists('joinery-host-converger', JobCommandBuilder::unit_journal_units_for($old_agent))
 		&& array_key_exists('joinery-host-converger', JobCommandBuilder::unit_journal_units_for($new_agent)),
-		'the converger is offered only to an agent at UNIT_JOURNAL_CONVERGER_MIN_AGENT_VERSION or newer');
+		'the converger is offered only to an agent that knows it');
+	$timed = array('joinery-security-check', 'joinery-package-fix-auto', 'joinery-site-refresh', 'joinery-limits');
+	$timed_agent = jcb_node(array(
+		'mgn_agent_public_key' => base64_encode(str_repeat("\x0c", 32)),
+		'mgn_agent_version'    => JobCommandBuilder::UNIT_JOURNAL_UNIT_MIN_AGENT['joinery-limits'],
+		'mgn_agent_primitives' => 'check_status,host_report,unit_journal,reset_failed_unit',
+		'mgn_agent_log_access' => 'on',
+	));
+	check(!array_intersect($timed, array_keys(JobCommandBuilder::clearable_units_for($new_agent)))
+		&& !array_diff($timed, array_keys(JobCommandBuilder::unit_journal_readable_units_for($timed_agent)))
+		&& !array_diff($timed, array_keys(JobCommandBuilder::clearable_units_for($timed_agent))),
+		'the platform\'s own timed services are read and cleared from the agent that knows them, and offered to no older one');
+	$msg = '';
+	try { JobCommandBuilder::build_unit_journal($new_agent, 'joinery-limits', 50); } catch (Exception $e) { $msg = $e->getMessage(); }
+	check(strpos($msg, JobCommandBuilder::UNIT_JOURNAL_UNIT_MIN_AGENT['joinery-limits'] . ' or newer') !== false,
+		'and the refusal names the version that unit needs, not another\'s', $msg);
 	$msg = '';
 	try { JobCommandBuilder::build_unit_journal($old_agent, 'joinery-host-converger', 50); } catch (Exception $e) { $msg = $e->getMessage(); }
-	check(strpos($msg, JobCommandBuilder::UNIT_JOURNAL_CONVERGER_MIN_AGENT_VERSION . ' or newer') !== false,
+	check(strpos($msg, JobCommandBuilder::UNIT_JOURNAL_UNIT_MIN_AGENT['joinery-host-converger'] . ' or newer') !== false,
 		'an older agent is refused on the plane with the version it needs', $msg);
 	$msg = '';
 	try { JobCommandBuilder::build_reset_failed_unit($old_agent, 'joinery-host-converger'); } catch (Exception $e) { $msg = $e->getMessage(); }

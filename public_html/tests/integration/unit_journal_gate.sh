@@ -220,7 +220,7 @@ PATH="$T/win:$PATH" bash "$SCRIPT" cron 5 0 5 not_run > "$T/count_bad.json" 2>/d
 chk "a journal that could not be read is unknown, not zero" "$(jv "$T/count_bad.json" count.matches)|$(jv "$T/count_bad.json" window.lines)" "unknown|unknown"
 
 echo "=== Static pins ==="
-chk "the unit list holds fourteen names" "$(sed -n '/^UNITS=(/,/^)/p' "$SCRIPT" | tr ' ' '\n' | grep -c -E '^[a-z0-9][a-z0-9._-]*$')" "14"
+chk "the unit list holds eighteen names" "$(sed -n '/^UNITS=(/,/^)/p' "$SCRIPT" | tr ' ' '\n' | grep -c -E '^[a-z0-9][a-z0-9._-]*$')" "18"
 chk "sshd is not one of them" "$(sed -n '/^UNITS=(/,/^)/p' "$SCRIPT" | grep -c -w -E 'sshd|ssh')" "0"
 chk "the line cap is 200" "$(grep -c '^MAX_LINES=200' "$SCRIPT")" "1"
 chk "every command runs under the per-command timeout" "$(grep -c '^run() { timeout "\$CMD_TIMEOUT"' "$SCRIPT")" "1"

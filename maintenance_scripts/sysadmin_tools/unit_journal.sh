@@ -4,6 +4,8 @@
 # object on stdout: the unit's state, the result systemd recorded, its exit
 # status, when it last ran, and the last N lines of its journal.
 #
+# Version: 1.5 - the platform's own timed services: joinery-security-check, joinery-package-fix-auto,
+#                joinery-site-refresh, joinery-limits (agent 1.156.4)
 # Version: 1.4 - a window anywhere in the last week (two integers, minutes back from now) and a count of
 #                one compiled marker over a window (agent 1.149.4). The answer gains window and count,
 #                null when not asked for.
@@ -78,6 +80,7 @@ UNITS=(
     fstrim e2scrub_all
     joinery-mail-gateway
     joinery-host-converger
+    joinery-security-check joinery-package-fix-auto joinery-site-refresh joinery-limits
 )
 
 MAX_AGO_MINUTES=10080   # a week: how far back a window may end, and how long a counted one may be

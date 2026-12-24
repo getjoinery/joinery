@@ -3,6 +3,7 @@
 # reset_failed_unit.sh - clear systemd's record that one unit failed, and say
 # what the unit's state was before and after, as ONE JSON object on stdout.
 #
+# Version: 1.4 - the platform's own timed services, as unit_journal.sh 1.5
 # Version: 1.3 - the cloud-init units (CLEAR_ONLY) can be cleared: a server this platform made can show
 #                them failed after a power cycle, and nothing else clears the record. Their journals
 #                are not read by unit_journal.sh
@@ -50,6 +51,7 @@ UNITS=(
     fstrim e2scrub_all
     joinery-mail-gateway
     joinery-host-converger
+    joinery-security-check joinery-package-fix-auto joinery-site-refresh joinery-limits
 )
 # cloud-init's five stage services on Ubuntu 26.04 (cloud-config.target and
 # cloud-init-hotplugd are not stages). Cleared here and never read by unit_journal.sh: a cloud-init journal can
