@@ -1344,7 +1344,7 @@
       "group": "cms",
       "label": "Page to use as the signed-in homepage",
       "type": "text",
-      "helptext": "Where a signed-in member lands at the site root. A path, e.g. /profile or /profile/mailbox. Blank falls back to the homepage above."
+      "helptext": "Where a signed-in member lands at the site root and after signing in. A path, e.g. /profile or /profile/mailbox. Blank: the homepage above at the site root, /profile after signing in."
     },
     {
       "name": "api_allowed_origins",

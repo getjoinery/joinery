@@ -56,7 +56,7 @@ function passkey_login_verify_logic(array $input): LogicResult {
 	$returnurl = $session->get_return();
 	$session->clear_return();
 	if (!$returnurl || !SessionControl::is_safe_return($returnurl)) {
-		$returnurl = $settings->get_setting('alternate_loggedin_homepage') ?: '/profile';
+		$returnurl = RouteHelper::memberHomepage();
 	}
 	return LogicResult::render([
 		'user' => [

@@ -609,11 +609,54 @@ check($res->redirect === '/profile/server_manager/configure' && empty($_SESSION[
 	'a signed-in visitor handed a return goes straight there, and the slot is not left behind',
 	'redirect: ' . var_export($res->redirect, true));
 
+harness_set_setting_mem('alternate_loggedin_homepage', '/welcome');
+$res = harness_call_logic('logic/login_logic.php', 'login_logic', array(), 'GET');
+check($res->redirect === '/', 'a signed-in homepage drawn at / is reached there', 'redirect: ' . var_export($res->redirect, true));
+
 $_SESSION = array();
 $res = harness_call_logic('logic/login_logic.php', 'login_logic', array(), 'GET');
 check($res->redirect === null,
 	'a signed-out visitor still gets the form',
 	'redirect: ' . var_export($res->redirect, true));
+
+// ---------------------------------------------------------------------------
+section('Where a member lands who asked for no page');
+
+$res = login_post(array('email' => $totp_email, 'password' => $totp_pass));
+check($res->redirect === '/', 'a password sign-in goes to / when the homepage is drawn there', 'redirect: ' . var_export($res->redirect, true));
+$_SESSION = array();
+$dest = Login2fa::completePendingLogin($totp_user);
+check($dest === '/', 'and so does one that proved a second factor', $dest);
+$_SESSION = array();
+
+$own = rtrim(LibraryFunctions::get_absolute_url('/'), '/');
+foreach (array(
+	array('/profile/mailbox', '/profile/mailbox', 'an address / forwards to is gone to directly'),
+	array($own . '/profile/mailbox', '/profile/mailbox', "this site's full address is its path"),
+	array('https://example.com/members', 'https://example.com/members', "another site's address is kept"),
+	// By the plugin's own name: a test database holds no area words, so /page/... names no plugin there.
+	array('/joinery_pages/page/no-such-page', '/', "a plugin's page is reached at /, there or not"),
+	array($own . '/joinery_pages/page/no-such-page', '/', 'by its full address too'),
+	array('/joinery_pages/page/no-such-page?part=2#end', '/?part=2#end', 'with what the address asks of the page'),
+	array($own . '//example.com/x', $own . '//example.com/x', "an address of this site never becomes another site's"),
+	array('/', '/', '/ is /'),
+	array('/login', '/profile', 'the sign-in form is never where a sign-in ends'),
+	array($own . '/login', '/profile', 'by its full address neither'),
+) as list($setting, $expected, $label)) {
+	harness_set_setting_mem('alternate_loggedin_homepage', $setting);
+	check(RouteHelper::memberHomepage() === $expected, $label, $setting . ' gives ' . RouteHelper::memberHomepage());
+}
+harness_set_setting_mem('alternate_loggedin_homepage', '/profile');
+
+$readers = array();
+foreach (array('includes/*.php', 'logic/*.php', 'adm/logic/*.php', 'views/*.php', 'plugins/*/includes/*.php', 'plugins/*/logic/*.php', 'plugins/*/views/*.php') as $glob) {
+	foreach (glob(PathHelper::getIncludePath($glob)) as $file) {
+		if (strpos((string)file_get_contents($file), "'alternate_loggedin_homepage'") !== false) $readers[] = basename($file);
+	}
+}
+sort($readers);
+check($readers === array('RouteHelper.php', 'admin_settings_logic.php', 'core_routes.php'),
+	'every way of signing in asks memberHomepage(), and none reads the setting itself', implode(', ', $readers));
 
 // ---------------------------------------------------------------------------
 section('A username signs in wherever an email does');

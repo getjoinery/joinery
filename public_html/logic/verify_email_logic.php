@@ -19,6 +19,7 @@
  * scanner fetching it cannot verify the address, or confirm what verifying it
  * confirms (account.email_verified, method activation), on the person's behalf.
  *
+ * @version 1.5 - with nowhere claimed, a member lands where RouteHelper::memberHomepage() says
  * @version 1.4 - a DNS account recovery's reset code is refused here (it opens the password page only)
  * @version 1.3 - the button's sign-in is Login2fa::signInVouched(), the step every vouched sign-in shares
  * @version 1.2 - A verified member lands on core pages, never a content page a site may not have (a fresh
@@ -92,7 +93,7 @@ function verify_email_logic(array $input): LogicResult {
 	if ($signs_in && Login2fa::mayBeVouched($activated_user)) {
 		Activation::deleteTempCode($act_code);
 		$dest = $then === 'profile' ? '/profile'
-			: ($landing ?: ($settings->get_setting('alternate_loggedin_homepage') ?: '/profile'));
+			: ($landing ?: RouteHelper::memberHomepage());
 		return LogicResult::redirect(Login2fa::signInVouched($activated_user, $dest, 'activation link'));
 	}
 

@@ -184,8 +184,7 @@ require_once(PathHelper::getIncludePath('includes/LogicResult.php'));
 		if ($returnurl) {
 			return LogicResult::redirect($returnurl);
 		} else {
-			$alternate_homepage = $settings->get_setting('alternate_loggedin_homepage');
-			return LogicResult::redirect($alternate_homepage ?: '/profile');
+			return LogicResult::redirect(RouteHelper::memberHomepage());
 		}
 	}
 
@@ -214,8 +213,7 @@ require_once(PathHelper::getIncludePath('includes/LogicResult.php'));
 			$session->clear_return();
 			return LogicResult::redirect($handed_return);
 		}
-		$alternate_homepage = $settings->get_setting('alternate_loggedin_homepage');
-		return LogicResult::redirect($alternate_homepage ?: '/profile');
+		return LogicResult::redirect(RouteHelper::memberHomepage());
 	}
 
 	// A remembered sign-in waiting on its second factor: the form would ask

@@ -29,6 +29,7 @@
  *
  * Run: php tests/run.php db --filter=joinery_sso
  *
+ * @version 1.1 - an address of its own for each run, whose failures it removes; where an arrival with no page to go to lands
  * @version 1.0
  */
 
@@ -54,6 +55,14 @@ if ($own === null) {
 	harness_finish();
 	exit;
 }
+
+// An address of this run's own. The callback refuses an address after 30
+// failures in 15 minutes, which a third run from one address reached.
+$_SERVER['REMOTE_ADDR'] = '2001:db8:' . bin2hex(random_bytes(2)) . ':' . bin2hex(random_bytes(2)) . '::1';
+harness_defer(function () {
+	DbConnector::get_instance()->get_db_link()->prepare('DELETE FROM rql_request_logs WHERE rql_ip_address = ?')
+		->execute(array($_SERVER['REMOTE_ADDR']));
+});
 
 $suffix = strtolower(LibraryFunctions::random_string(6));
 $home_address   = 'https://home-' . $suffix . '.example';
@@ -375,8 +384,10 @@ $res = sso_finish_logic(array());
 $seen = new User($local->key, TRUE);
 check($res->redirect === '/forum' && strtolower($seen->get('usr_email')) === strtolower($taken_email) && $seen->get('usr_first_name') === 'Mallory',
 	'which brings the account up to date and sends the person where they were headed', json_encode($res->redirect));
+harness_set_setting_mem('alternate_loggedin_homepage', '/welcome');
 $res = sso_finish_logic(array());
 check($res->redirect !== '/forum' && empty($res->data['refusal']), 'the waiting arrival is used once');
+check($res->redirect === '/', 'and with no page to go to, a signed-in homepage drawn at / is reached there', json_encode($res->redirect));
 
 sso_fresh_browser();
 $_SESSION[JoinerySso::PENDING_KEY] = array('user_id' => (int)$local->key, 'home' => $home_address,
@@ -395,6 +406,8 @@ $res = sso_callback_logic($trip, $answer(array('account' => $name_of(2), 'email'
 check($res->redirect && (int)($_SESSION['usr_user_id'] ?? 0) === (int)$local->key
 	&& strtolower((new User($local->key, TRUE))->get('usr_email')) === strtolower($taken_email),
 	'an account whose factor this arrival did not ask keeps its email');
+check($res->redirect === '/', 'an arrival that asked for no page lands on the signed-in homepage, at /', json_encode($res->redirect));
+harness_set_setting_mem('alternate_loggedin_homepage', '/profile');
 
 section('The arriving site: a first link needs no less than Forgot Password');
 

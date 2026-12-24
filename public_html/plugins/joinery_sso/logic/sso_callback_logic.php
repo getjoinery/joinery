@@ -12,6 +12,7 @@
  * cadence: Forgot Password would.
  *
  * @param callable|null $redeemer In place of the call to the home site (tests)
+ * @version 1.1 - with no page asked for, a member lands where RouteHelper::memberHomepage() says
  * @version 1.0
  */
 function sso_callback_logic(array $input, ?callable $redeemer = null): LogicResult {
@@ -27,8 +28,7 @@ function sso_callback_logic(array $input, ?callable $redeemer = null): LogicResu
 		$plan = $arrival['plan'];
 		$user = $plan['user'];
 		$note = 'single sign-on from ' . JoinerySso::hostOf($home);
-		$dest = $arrival['return'] !== '' ? $arrival['return']
-			: (Globalvars::get_instance()->get_setting('alternate_loggedin_homepage') ?: '/profile');
+		$dest = $arrival['return'] !== '' ? $arrival['return'] : RouteHelper::memberHomepage();
 		$cannot = 'Your account on this site cannot be signed in from here. Ask an admin of this site.';
 
 		$email_follows = true;

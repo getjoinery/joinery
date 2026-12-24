@@ -8,6 +8,7 @@
  * so the session establishment, remember-me cookie, trusted-device cookie, and
  * pending-state teardown are defined once.
  *
+ * @version 1.7 - with no page asked for, a member lands where RouteHelper::memberHomepage() says
  * @version 1.6 - owesFactor(): a sign-in during the days after a DNS account recovery is not asked the factor the
  *   account still holds (DnsRecovery::factorWaived()); with $always it still is
  * @version 1.5 - the session id changes through SessionGuard::rotate()
@@ -31,7 +32,6 @@ class Login2fa {
 	 */
 	public static function completePendingLogin(User $user, bool $trust_device = false): string {
 		$session = SessionControl::get_instance();
-		$settings = Globalvars::get_instance();
 
 		$remember  = !empty($_SESSION['totp_pending_remember']);
 		// A remembered browser that was asked for the factor (its cookie carried
@@ -66,8 +66,7 @@ class Login2fa {
 			$session->set_trusted_device_cookie($user);
 		}
 
-		$alternate = $settings->get_setting('alternate_loggedin_homepage');
-		return $returnurl ?: ($alternate ?: '/profile');
+		return $returnurl ?: RouteHelper::memberHomepage();
 	}
 
 	/**

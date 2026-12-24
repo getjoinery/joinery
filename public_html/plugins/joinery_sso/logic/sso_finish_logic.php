@@ -9,6 +9,7 @@
  * used once. Without one, the page sends a signed-in member on and anyone
  * else to the sign-in page.
  *
+ * @version 1.1 - with no page asked for, a member lands where RouteHelper::memberHomepage() says
  * @version 1.0
  */
 function sso_finish_logic(array $input): LogicResult {
@@ -19,7 +20,7 @@ function sso_finish_logic(array $input): LogicResult {
 	if (!$session->is_logged_in()) {
 		return LogicResult::redirect('/login');
 	}
-	$fallback = Globalvars::get_instance()->get_setting('alternate_loggedin_homepage') ?: '/profile';
+	$fallback = RouteHelper::memberHomepage();
 	if (!is_array($pending) || (int)($pending['expires'] ?? 0) < time()
 			|| (int)($pending['user_id'] ?? 0) !== (int)$session->get_user_id()) {
 		return LogicResult::redirect($fallback);

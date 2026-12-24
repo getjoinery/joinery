@@ -2154,6 +2154,34 @@ class RouteHelper {
         return ['route' => null, 'forward' => $address];
     }
 
+    /**
+     * Where a member goes who has signed in and asked for no page: the
+     * signed-in homepage (alternate_loggedin_homepage), or /profile when it is
+     * blank. Every way of signing in asks here.
+     *
+     * A page '/' draws is reached at '/', which shows the welcome page while
+     * that page is not there (deleted, or switched off): its own address would
+     * be a 404. An address '/' only forwards to is returned as it is, and so
+     * is another site's.
+     */
+    public static function memberHomepage(): string {
+        $address = (string)Globalvars::get_instance()->get_setting('alternate_loggedin_homepage');
+        if ($address === '') {
+            return '/profile';
+        }
+        $site = LibraryFunctions::get_absolute_url('/');
+        $path = strpos($address, $site) === 0 ? '/' . substr($address, strlen($site)) : $address;
+        if (!SessionControl::is_local_path($path)) {
+            return $address;
+        }
+        if (!SessionControl::is_safe_return($path)) {
+            // /login sends a signed-in member here again.
+            return '/profile';
+        }
+        // The page drawn at '/' reads what the address asks of it (?board=3).
+        return self::homepageAnswer($path)['forward'] ?? '/' . strpbrk($path, '?#');
+    }
+
     public static function loadPluginRoutes() {
         $all_plugin_routes = ['static' => [], 'dynamic' => [], 'custom' => []];
         

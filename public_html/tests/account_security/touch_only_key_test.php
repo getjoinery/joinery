@@ -432,6 +432,11 @@ check(strpos((string)$res->error, 'Sign in with your password, then touch your k
 $new_browser();
 $res = $by_key($door_key, $both_ways, true);
 check($res->error === null && $signed_in($both_ways), 'the same key with a PIN does', $said($res));
+$new_browser();
+harness_set_setting_mem('alternate_loggedin_homepage', '/welcome');
+$res = $by_key($door_key, $both_ways, true);
+check(($res->data['redirect'] ?? '') === '/' && $signed_in($both_ways), 'and lands at / when the signed-in homepage is drawn there', var_export($res->data['redirect'] ?? null, true));
+harness_set_setting_mem('alternate_loggedin_homepage', '/profile');
 $beside = new SoftKey(-7);
 $register($both_ways, $beside, 'key');
 $new_browser();

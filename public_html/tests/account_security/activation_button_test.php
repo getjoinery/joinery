@@ -38,6 +38,7 @@
  *
  * Run: php tests/run.php db --filter=activation_button
  *
+ * @version 1.4 - the button's sign-in lands where RouteHelper::memberHomepage() says
  * @version 1.3 - a recovery address is confirmed by the button too
  * @version 1.2 - its rows are named by harness_fixture_name(), so another run leaves them alone while this one lives
  * @version 1.1 - the button signs in for a short while, once, and lands where a plugin says
@@ -134,6 +135,14 @@ check(count($got) === 1 && ($got[0]['user_id'] ?? 0) === (int)$u1->key && ($got[
 	&& ($got[0]['email'] ?? '') === $u1->get('usr_email'), 'account.email_verified fired once, method activation', json_encode($got));
 harness_call_logic('logic/verify_email_logic.php', 'verify_email_logic', array('act_code' => $c1), 'POST');
 check(count($queued($m)) === 1, 'pressing it again fires nothing more');
+
+list($u7, $c7) = $unverified('ActBtnHome');
+$_SESSION = array();
+harness_set_setting_mem('alternate_loggedin_homepage', '/welcome');
+$res = harness_call_logic('logic/verify_email_logic.php', 'verify_email_logic', array('act_code' => $c7), 'POST');
+check($res->redirect === '/' && (int)($_SESSION['usr_user_id'] ?? 0) === (int)$u7->key,
+	'a signed-in homepage drawn at / is reached there', var_export($res->redirect, true));
+harness_set_setting_mem('alternate_loggedin_homepage', '/profile');
 
 section('The button signs in only for a short while, and once');
 $age = function (string $code) use ($db) {
