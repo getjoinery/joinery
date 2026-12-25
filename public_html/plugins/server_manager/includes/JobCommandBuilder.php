@@ -8,6 +8,7 @@
  * the two bootstrap jobs, which the plane runs itself before the machine has an
  * agent to dispatch to.
  *
+ * @version 1.212 - FORWARD_REACH_MIN_VERSION: the first release a copy can be issued its certificate through
  * @version 1.211 - Why? and Clear for the platform's own timed services (security check, package fix builds, site
  *                  refresh, outbound limits) from agent 1.156.4; the agent a unit needs is one list (UNIT_JOURNAL_UNIT_MIN_AGENT)
  * @version 1.210 - a verify takes a standalone backup by its archive's name (filename): three links and no others,
@@ -927,6 +928,14 @@ class JobCommandBuilder {
 	 * site_quiet refuses the forward action as a value it does not know.
 	 */
 	const FORWARD_MIN_AGENT_VERSION = '1.84.0';
+
+	/**
+	 * The first release whose forwarding site passes on the test file a
+	 * server fetches to see that a name reaches it (_site_state.sh 1.16), so
+	 * a copy with no certificate can be issued one through it. Under an older
+	 * one the site's address moves first.
+	 */
+	const FORWARD_REACH_MIN_VERSION = '0.8.808';
 	/**
 	 * The agents that cannot move a quiet site's backup data: from the first
 	 * that ran those steps as the web user (1.117.0, which a quiet site's

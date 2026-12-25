@@ -64,6 +64,7 @@
  * source or dead (runs_from_backups()); a living source is still frozen and
  * copied once more at the switch.
  *
+ * @version 1.9 - visitors_forwarded(): a copy that started before its address moved serves visitors through the old server
  * @version 1.8 - copy_is_the_site(): when nothing done on the copy is undone any more
  * @version 1.7 - frozen_for_visitors(): not once the copy answers, the letting go included
  * @version 1.6 - scp_dns_credential: the DNS token typed to start a switch-over, sealed, held until the
@@ -205,14 +206,35 @@ class SiteCopy extends SystemBase {
 	}
 
 	/**
-	 * Whether the copy is the site now: the site's address is at it, or its
-	 * last steps, after the switch, are running or stopped. Open to everyone,
-	 * so nothing done there is undone. A switch gone back puts the address at
-	 * the source again.
+	 * Whether the copy is the site now: the site's address is at it, the old
+	 * server passes its visitors to it, or its last steps, after the switch,
+	 * are running or stopped. Open to everyone, so nothing done there is
+	 * undone. A switch gone back puts the address at the source again.
 	 */
 	public function copy_is_the_site(): bool {
 		$switch = $this->switch_record();
-		return ($switch['phase'] ?? '') === 'settle' || ($switch['address_at'] ?? '') === 'copy';
+		return ($switch['phase'] ?? '') === 'settle' || ($switch['address_at'] ?? '') === 'copy' || $this->visitors_forwarded();
+	}
+
+	/**
+	 * Does the old server pass visitors to the copy, which answers them as the
+	 * site: its forward is on, and the certificate the copy was to be issued
+	 * is there. True before the address has moved, where the copy starts first.
+	 */
+	public function visitors_forwarded(): bool {
+		$switch = $this->switch_record();
+		if (empty($switch['start_first']) || ($switch['phase'] ?? '') !== 'start') {
+			return false;
+		}
+		$forwards = false;
+		foreach ($this->steps() as $s) {
+			if ($s['op'] === 'site_quiet' && ($s['arg'] ?? '') === 'forward') {
+				$forwards = $s['verdict'] === 'passed';
+			} elseif ($s['op'] === 'provision_certificate' && $s['verdict'] !== 'passed') {
+				return false;
+			}
+		}
+		return $forwards;
 	}
 
 	public function set_switch_record(array $record): void {
@@ -301,8 +323,9 @@ class SiteCopy extends SystemBase {
 	/**
 	 * Whether visitors of the source's name meet its maintenance page: it was
 	 * frozen for the switch-over and the copy does not answer for it yet. Not
-	 * once the address names the copy and it is starting, nor from then on,
-	 * while the old server is let go (settle) included.
+	 * once the address names the copy and it is starting, or the old server
+	 * passes them to it, nor from then on, while the old server is let go
+	 * (settle) included.
 	 */
 	public function frozen_for_visitors(): bool {
 		$switch = $this->switch_record();
@@ -310,6 +333,7 @@ class SiteCopy extends SystemBase {
 		return !$dead_source && !empty($switch['frozen_time'])
 			&& ($switch['phase'] ?? '') !== 'settle'
 			&& !($this->status() === self::STATUS_STARTING && ($switch['address_at'] ?? '') === 'copy')
+			&& !$this->visitors_forwarded()
 			&& !in_array($this->status(), array(self::STATUS_SWITCHED, self::STATUS_RETURNING), true);
 	}
 
@@ -327,6 +351,9 @@ class SiteCopy extends SystemBase {
 	}
 
 	public function status_label(): string {
+		if ($this->status() === self::STATUS_READY && !empty($this->switch_record()['start_first'])) {
+			return 'Switching over: ready to start the copy';
+		}
 		return self::STATUS_LABELS[$this->status()] ?? $this->status();
 	}
 

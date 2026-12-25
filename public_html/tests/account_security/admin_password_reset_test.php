@@ -37,9 +37,9 @@ $tool = dirname(PathHelper::getRootDir()) . '/maintenance_scripts/sysadmin_tools
 /**
  * Run the tool with a password handed over in a file, the way callers are
  * expected to (an argument would be visible in ps and in shell history).
- * Returns [exit_code, combined_output].
+ * $prepend: a PHP file run before the tool. Returns [exit_code, combined_output].
  */
-function apr_run($tool, array $args, $password = null) {
+function apr_run($tool, array $args, $password = null, $prepend = null) {
 	$pw_file = null;
 	if ($password !== null) {
 		$pw_file = tempnam(sys_get_temp_dir(), 'apr');
@@ -47,7 +47,7 @@ function apr_run($tool, array $args, $password = null) {
 		file_put_contents($pw_file, $password . "\n");
 		$args[] = '--password-file=' . $pw_file;
 	}
-	$cmd = escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg($tool);
+	$cmd = escapeshellarg(PHP_BINARY) . ($prepend !== null ? ' -d auto_prepend_file=' . escapeshellarg($prepend) : '') . ' ' . escapeshellarg($tool);
 	foreach ($args as $arg) {
 		$cmd .= ' ' . escapeshellarg($arg);
 	}
@@ -101,6 +101,44 @@ $reloaded = apr_reload($target->key);
 check($reloaded->check_password($chosen_password), 'the chosen password authenticates');
 check(!(bool)$reloaded->get('usr_force_password_change'),
 	'with --chosen the account is not flagged for a change at next sign-in');
+
+
+section('On a site still being installed, and when it fails');
+
+// An install sets the admin password before it installs the Composer packages.
+$prepend = tempnam(sys_get_temp_dir(), 'aprp');
+harness_defer(function () use ($prepend) { @unlink($prepend); });
+$no_packages = '<?php require_once(' . var_export(PathHelper::getIncludePath('includes/PathHelper.php'), true) . ");\n"
+	. "PathHelper::setComposerVendorPath('/nonexistent/vendor');\n";
+file_put_contents($prepend, $no_packages);
+$early_password = 'HarnessEarly_' . bin2hex(random_bytes(6));
+list($rc, $out) = apr_run($tool, array('--email=' . $target_email, '--yes'), $early_password, $prepend);
+check($rc === 0, 'the reset needs no Composer package', $out);
+check(apr_reload($target->key)->check_password($early_password), 'and the password authenticates');
+
+// The installer sets the owner's address in the same run.
+$owner_email = 'harness_owner_' . bin2hex(random_bytes(4)) . '@' . substr(strrchr($target_email, '@'), 1);
+list($rc, $out) = apr_run($tool, array('--user-id=' . $target->key, '--set-email=' . $owner_email, '--yes'), $early_password . 'b', $prepend);
+$after = apr_reload($target->key);
+check($rc === 0 && $after->check_password($early_password . 'b') && $after->get('usr_email') === $owner_email, 'nor does one that sets the address too', $out);
+list($rc, $out) = apr_run($tool, array('--user-id=' . $target->key, '--set-email=' . $target_email, '--yes'), $early_password, $prepend);
+check($rc === 0 && apr_reload($target->key)->check_password($early_password), 'fixture: the address and the password are put back', $out);
+
+// The save's last step, signing the other sessions out, logs its own failure
+// and carries on. PostgreSQL then writes nothing at the commit, and the commit
+// does not say so. A temporary table of the same name makes that step fail.
+file_put_contents($prepend, $no_packages . "class Activation { public static function endAccountLinks(\$id) {\n"
+	. "\tDbConnector::get_instance()->get_db_link()->exec('CREATE TEMP TABLE usr_users (usr_user_id int)');\n} }\n");
+list($rc, $out) = apr_run($tool, array('--email=' . $target_email, '--yes'), 'HarnessQuiet_1234', $prepend);
+check(!apr_reload($target->key)->check_password('HarnessQuiet_1234'), 'fixture: a step that failed quietly took the new password with it', $out);
+check($rc !== 0 && strpos($out, 'Password reset for') === false, 'and the tool does not say the password was set', $out);
+
+// A step after the row is written fails.
+file_put_contents($prepend, $no_packages . 'require_once(PathHelper::getIncludePath(\'includes/ClassAutoloader.php\'));' . "\n"
+	. "class Activation { public static function endAccountLinks(\$id) { throw new Error('the links were not ended'); } }\n");
+list($rc, $out) = apr_run($tool, array('--email=' . $target_email, '--yes'), 'HarnessLost_1234', $prepend);
+check($rc !== 0 && strpos($out, 'ERROR: the links were not ended') !== false, 'a reset that fails says why', $out);
+check(apr_reload($target->key)->check_password($early_password), 'and leaves the password as it was');
 
 
 section('The account is chosen deliberately');

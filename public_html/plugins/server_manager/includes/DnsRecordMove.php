@@ -34,6 +34,7 @@
  *
  * The DNS credential lives for one request, as ProxiedOriginMove's does.
  *
+ * @version 1.4 - check(): what would stop the move, asked before the copy starts; begun(): has a move its owner makes begun
  * @version 1.3 - every record handed to the DNS host is first refused if it is an account recovery record
  * @version 1.2 - lower_ttl reads back the TTL the DNS host holds and records it (ttl_held); a later attempt knows
  *                a record that host lowered by that value, not by TTL (B12)
@@ -195,6 +196,26 @@ class DnsRecordMove {
 		}
 	}
 
+	/**
+	 * Can the planned records still be moved with this token? Each is in the
+	 * zone and names the site's server or the copy. Read-only.
+	 *
+	 * @throws DnsRecordMoveException naming the first that cannot
+	 */
+	public static function check(DnsProvider $driver, array $plan): void {
+		$live = self::live_by_id($driver, (string)$plan['zone']);
+		foreach ((array)$plan['records'] as $rec) {
+			$r = $live[$rec['id']] ?? null;
+			if (!$r) {
+				throw new DnsRecordMoveException("{$rec['name']} ({$rec['type']}) is gone from the zone. Go back, then switch over again.");
+			}
+			if (!self::among($r->value, array($rec['from'], $rec['to']))) {
+				throw new DnsRecordMoveException("{$rec['name']} ({$rec['type']}) now points at {$r->value}, not the site's {$rec['from']}. "
+					. 'Go back, then switch over again.');
+			}
+		}
+	}
+
 	/** Point each planned record at the copy. A failed write puts back the ones already written, then throws. */
 	public static function move(DnsProvider $driver, array $plan): void {
 		self::apply($driver, $plan, 'from', 'to');
@@ -298,6 +319,34 @@ class DnsRecordMove {
 		$by_time = !($agree && $now >= $until) && $now >= $moved + self::MAX_WAIT;
 		return array('settled' => ($agree && $now >= $until) || $by_time, 'agree' => $agree, 'by_time' => $by_time,
 			'wait_until' => $until, 'waiting_on' => $waiting_on);
+	}
+
+	/**
+	 * Has the move begun: does any public resolver name the copy's address for
+	 * a planned record, or does none that answers name the old server's any
+	 * more (its owner put a proxy in front as they changed it, say)?
+	 */
+	public static function begun(array $plan): bool {
+		foreach ((array)$plan['records'] as $rec) {
+			if ((string)$rec['to'] === '') {
+				continue;
+			}
+			$names = array();
+			foreach (PublicResolvers::answers((string)$rec['name'], (string)$rec['type']) as $answer) {
+				$names = $answer['ok'] ? array_merge($names, (array)$answer['values']) : $names;
+			}
+			$old = false;
+			foreach ($names as $v) {
+				if (self::among((string)$v, array($rec['to']))) {
+					return true;
+				}
+				$old = $old || self::among((string)$v, array($rec['from']));
+			}
+			if ($names && !$old) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	/** Does every public resolver name each of $want for the name, and none of $gone? */

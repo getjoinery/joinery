@@ -252,6 +252,7 @@ $permitted = array(
 	'includes/Access.php'                                     => 'the access_refused / access_granted audit row decide() writes, on the request it decides',
 	'includes/PageProbe.php'                                  => 'a page_probe grant consumed and its render report written, by the probe request itself from this machine',
 	'includes/RequestLogger.php'                              => 'request log rows, including for reads',
+	'includes/DnsRecovery.php'                                => 'the DNS account recovery waits of other accounts stopped as a top administrator\'s session opens, which a remembered browser does on a page view',
 	'includes/SessionControl.php'                             => 'a visitor event and its A/B counters, recorded on the page view they describe; and logout\'s cleanup (this device\'s remember-me token, its push destination), on whichever request ended the session',
 	'includes/LibraryFunctions.php'                           => 'the scheme a request arrived on, recorded once when it changes, on whatever request saw it',
 	'data/app_bridge_tokens_class.php'                        => 'an app bridge token claimed when the app opens the bridge page: the token is the authority',

@@ -1,17 +1,11 @@
 <?php
 
 require_once(__DIR__ . '/PathHelper.php');
-require_once(PathHelper::getIncludePath('includes/SystemBase.php'));
 
-require_once(PathHelper::getIncludePath('includes/DbConnector.php'));
-require_once(PathHelper::getIncludePath('includes/SmtpMailer.php'));
-require_once(PathHelper::getIncludePath('includes/EmailTemplateRenderer.php'));
-require_once(PathHelper::getIncludePath('includes/EmailSender.php'));
-require_once(PathHelper::getIncludePath('includes/EmailMessage.php'));
-require_once(PathHelper::getIncludePath('includes/Activation.php'));
-
-require_once(PathHelper::getIncludePath('data/users_class.php'));
-require_once(PathHelper::getIncludePath('data/phone_numbers_class.php'));
+// Nothing else is loaded here: every class resolves by name when it is used. A
+// changed password ends the account's links (User::save()), so this file loads
+// while a site is being installed, before its Composer packages are there, and
+// the mail classes need those.
 
 class ActivationError extends SystemBaseException {}
 

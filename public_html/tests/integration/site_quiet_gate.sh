@@ -210,11 +210,11 @@ bash "$Q" on >/dev/null 2>&1
 out="$(bash "$Q" forward 198.51.100.9 2>&1)"; rc=$?
 chk "a frozen site forwards: exit 0, the address recorded" "$rc:$(cat "$SD/forward")" "0:198.51.100.9"
 chk "the web user may reach that one address on 80 and 443, before the reject" "$(grep -c 'ip daddr 198.51.100.9 tcp dport { 80, 443 } accept' "$ST/nft_loaded"):$(( $(grep -n -m1 'ip daddr 198.51.100.9' "$ST/nft_loaded" | cut -d: -f1) < $(grep -n -m1 'reject' "$ST/nft_loaded" | cut -d: -f1) ))" "1:1"
-chk "every request is proxied to the copy over https" "$(grep -c 'ProxyPass "https://198.51.100.9/"' "$CONF"):$(grep -c 'ProxyPreserveHost On' "$CONF")" "1:2"
+chk "every request is proxied to the copy over https" "$(grep -c 'ProxyPass "https://198.51.100.9/"' "$CONF"):$(grep -c 'ProxyPreserveHost On' "$CONF")" "1:3"
 chk "its certificate checked against the site's own name" "$(grep -c -e '^SSLProxyVerify require$' -e '^SSLProxyCheckPeerName on$' -e '^SSLProxyCheckPeerExpire on$' "$CONF")" "3"
 chk "its whole chain checked, not refused past the first certificate" "$(grep -c '^SSLProxyVerifyDepth 10$' "$CONF")" "1"
 chk "the ACME challenge goes over http, so the copy can be issued one" "$(grep -c 'ProxyPass "http://198.51.100.9/.well-known/acme-challenge/"' "$CONF")" "1"
-chk "any other http request goes to https first (unless the host's proxy says it came over https), and a refused request does not hold the copy off" "$(grep -c "If \"%{HTTPS} != 'on' && %{HTTP:X-Forwarded-Proto} != 'https' && ! %{REQUEST_URI} =~ m#^/\\\\.well-known/acme-challenge/#\"" "$CONF"):$(grep -c 'Redirect 301 "https://%{HTTP_HOST}%{REQUEST_URI}"' "$CONF"):$(grep -c 'retry=0$' "$CONF")" "1:1:2"
+chk "any other http request goes to https first (unless the host's proxy says it came over https), and a refused request does not hold the copy off" "$(grep -c "If \"%{HTTPS} != 'on' && %{HTTP:X-Forwarded-Proto} != 'https' && ! %{REQUEST_URI} =~ m#^/\\\\.well-known/acme-challenge/#\"" "$CONF"):$(grep -c 'Redirect 301 "https://%{HTTP_HOST}%{REQUEST_URI}"' "$CONF"):$(grep -c 'retry=0$' "$CONF")" "1:1:3"
 chk "no maintenance page while forwarding" "$(grep -c 'Redirect 503' "$CONF")" "0"
 cp "$CONF" "$T/forward.conf"
 chk "the proxy modules are enabled, and Apache reloaded" "$(grep -c -e 'a2enmod -q proxy$' -e 'a2enmod -q proxy_http$' -e 'a2enmod -q ssl$' "$ST/calls"):$(grep -c 'systemctl reload apache2' "$ST/calls")" "3:1"
@@ -346,6 +346,43 @@ PY
         chk "a visitor the host's proxy took over https is forwarded, not sent back to itself (a container: B48)" "$(answer qsite.example /x '' 'X-Forwarded-Proto: https' | cut -d'|' -f1)" "503"
         chk "the ACME challenge is forwarded over http" "$(answer qsite.example /.well-known/acme-challenge/t | cut -d'|' -f1)" "503"
         /usr/sbin/apache2 -k stop -f "$AP/fwd_main.conf" >/dev/null 2>&1
+        for _ in $(seq 50); do [ -e "$AP/logs/pid" ] || break; sleep 0.1; done
+
+        # The copy's machine asks whether the site's name reaches it before it
+        # asks for a certificate: its one-use file, and nothing beside it, goes
+        # to the copy over http while the copy's https is still a placeholder.
+        # The copy here redirects http to https, as one does once it holds its
+        # certificate, unless it is told the visitor is on https already.
+        SPORT="$(free_port)"
+        RF="reach-$(printf 'ab%.0s' $(seq 16)).txt"
+        mkdir -p "$AP/copy/static_files"; echo "the copy" > "$AP/copy/static_files/$RF"; echo "the copy" > "$AP/copy/static_files/other.txt"
+        cat > "$AP/copy.py" <<'PY'
+import http.server, sys
+class Copy(http.server.SimpleHTTPRequestHandler):
+    def do_GET(self):
+        open(sys.argv[2] + ".seen", "a").write(self.path + " " + str(self.headers.get("Cookie")) + " " + str(self.headers.get("Authorization")) + "\n")
+        if '"scheme":"https"' not in self.headers.get("CF-Visitor", ""):
+            self.send_response(308)
+            self.send_header("Location", "https://qsite.example" + self.path)
+            self.end_headers()
+            return
+        super().do_GET()
+http.server.ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), lambda *a: Copy(*a, directory=sys.argv[2])).serve_forever()
+PY
+        python3 "$AP/copy.py" "$SPORT" "$AP/copy" >/dev/null 2>&1 &
+        SPID=$!
+        sed "s#http://127\.0\.0\.1:9/#http://127.0.0.1:${SPORT}/#g" "$AP/forward.conf" > "$AP/forward_rf.conf"
+        sed "s#Include $AP/forward.conf#Include $AP/forward_rf.conf#" "$AP/fwd_main.conf" > "$AP/fwd_rf_main.conf"
+        /usr/sbin/apache2 -k start -f "$AP/fwd_rf_main.conf" 2>"$AP/start.err"
+        for _ in $(seq 50); do [ -s "$AP/logs/pid" ] && python3 -c "import socket; socket.create_connection(('127.0.0.1',$APORT),1); socket.create_connection(('127.0.0.1',$SPORT),1)" 2>/dev/null && break; sleep 0.1; done
+        rf() { curl -s -w '|%{http_code}' -H 'Host: qsite.example' -H 'X-Forwarded-Proto: https' "http://127.0.0.1:$APORT$1" | tr -d '\n'; }
+        chk "the file that shows a name reaches the copy goes to it over http, whether or not it has its certificate" "$(rf "/static_files/$RF")" "the copy|200"
+        curl -s -o /dev/null -H 'Host: qsite.example' -H 'X-Forwarded-Proto: https' -H 'Cookie: sess=secret' -H 'Authorization: Bearer secret' "http://127.0.0.1:$APORT/static_files/$RF"
+        curl -s -o /dev/null -H 'Host: qsite.example' -H 'Cookie: sess=secret' -H 'Authorization: Bearer secret' "http://127.0.0.1:$APORT/.well-known/acme-challenge/x"
+        chk "what goes to the copy over http carries no cookie and no sign-in" "$(grep -c secret "$AP/copy.seen")" "0"
+        chk "and no other file does" "$(rf /static_files/other.txt | grep -c '|503$'):$(rf /static_files/reach-ab.txt | grep -c '|503$')" "1:1"
+        /usr/sbin/apache2 -k stop -f "$AP/fwd_rf_main.conf" >/dev/null 2>&1
+        kill "$SPID" 2>/dev/null
         for _ in $(seq 50); do [ -e "$AP/logs/pid" ] || break; sleep 0.1; done
 
         # A copy that answers TLS with a placeholder certificate (a copy onto a

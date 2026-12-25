@@ -64,7 +64,7 @@
  *   finish()        the owner keeps the switch: the retired row leaves the
  *                   dashboard and its server is named for deleting.
  *
- * The address moves one of three ways (switch_methods()):
+ * The address moves one of four ways (switch_methods()):
  *
  *   proxied_origin  the proxy in front of the site forwards to the copy (WP7a,
  *                   above). The token typed at the first press is held,
@@ -77,8 +77,15 @@
  *                   provider credential this management node already holds for
  *                   the servers it created. Unproven, the swap is undone
  *                   (undoing) and the source is started again, still frozen.
- *   manual          a copy from backups only: the owner points the site's DNS
- *                   at the copy and says so; the look path proves it.
+ *   dns             this management node changes the site's own A and AAAA
+ *                   records (DnsRecordMove), with the token held.
+ *   manual          the owner changes them at their DNS host.
+ *
+ * By dns and manual the copy is proven at its own address. Where the old
+ * server can forward, the copy starts first (start_first): the old server
+ * passes every visitor to it, the certificate issuer among them, and the
+ * records change once the copy holds its certificate, as the start's last
+ * step (dns_move) or by their owner. Where it cannot, they change first.
  *
  * A copy from backups (WP10, scp_from 'backups') is for a site whose server is
  * dead. Nothing is asked of the source: its run is host_report, copy_look (the
@@ -98,6 +105,11 @@
  * that keeps advancing the copy until it waits on an agent job or stops, so a
  * machine's reboot is followed in seconds rather than at the next task tick.
  *
+ * @version 1.54 - owner_command: a release download that is cut or goes silent is tried again, and unpacked only when whole
+ * @version 1.53 - a switch by DNS or by hand whose old server forwards starts the copy first: it is issued its
+ *                 certificate through the old server, and only then does the address move, by this management node
+ *                 (dns_move) or by its owner; the address moved first, and visitors met a certificate warning until
+ *                 the copy had one. A certificate job that issued none stops a start whose address has not moved
  * @version 1.52 - a backup of the site that did not start because its server was busy with another backup or a
  *                 verification is asked for again, for as long as a backup may take, instead of stopping the run
  * @version 1.51 - a move through the proxy is proven by the probe step, as an IP swap is, for up to its five minutes
@@ -310,6 +322,7 @@ class SiteCopyRunner {
 		'site_quiet:on/copy'               => 'The old server goes quiet again',
 		'site_quiet:forward/copy'          => 'The old server forwards visitors still sent to it to the copy',
 		'site_quiet_host:forward/source_host' => 'The old container\'s host lets it reach the copy, to forward',
+		'dns_move/source'                  => 'Change the site\'s records to the copy',
 		'trust_forwarder:trust/source'     => 'The copy believes the addresses the old server forwards',
 		'trust_forwarder:trust/copy_host'  => 'The copy\'s host believes the addresses the old server forwards',
 		'trust_forwarder:untrust/source'   => 'The copy stops believing the old server',
@@ -367,8 +380,14 @@ class SiteCopyRunner {
 	/** How long the copy's machine believes the old server, in hours: past any watch's wait. */
 	const FORWARDER_TRUST_HOURS = 72;
 
+	/**
+	 * The same where the owner changes the records by hand once the copy has
+	 * started: a week, the longest a machine takes, since the watch waits on them.
+	 */
+	const FORWARDER_TRUST_HOURS_BY_HAND = 168;
+
 	/** Steps this management node does itself, with no agent job. */
-	const LOCAL_STEPS = array('go_back', 'power_off', 'power_on', 'power_cycle', 'ip_swap', 'probe');
+	const LOCAL_STEPS = array('go_back', 'power_off', 'power_on', 'power_cycle', 'ip_swap', 'probe', 'dns_move');
 
 	/** A step's verdicts the run goes on from: passed, or an old container's stop left owed (owe_hold()). */
 	const DONE_VERDICTS = array('passed', 'owed');
@@ -1413,8 +1432,12 @@ class SiteCopyRunner {
 		$key = trim((string)$source->get('mgn_agent_public_key'));
 		$lines = array(
 			'mkdir -p /root/joinery-copy && cd /root/joinery-copy',
-			'curl -sL ' . escapeshellarg($stream . '/utils/latest_release?version=' . $release) . ' | tar xz',
-			'cd maintenance_scripts/install_tools',
+			// A new server's connections can be cut in its first minutes: the
+			// download is tried again, and what did not come whole is not unpacked.
+			// Only then does the next line find an install.sh: not one an earlier
+			// try left in this folder.
+			'curl -fL --retry 5 --retry-delay 10 --retry-all-errors --speed-limit 1024 --speed-time 30 --max-time 900 -o release.tar.gz '
+				. escapeshellarg($stream . '/utils/latest_release?version=' . $release) . ' && tar xzf release.tar.gz && cd maintenance_scripts/install_tools',
 			// A release that signs root in to PostgreSQL by peer keeps no postgres
 			// password; an older one is handed one, as it expects.
 			'PWF=""; grep -q "peer map=joinery_admin" install.sh || { POSTGRES_PASSWORD=$(openssl rand -base64 18 | tr -d \'/+=\' | head -c 24); echo "$POSTGRES_PASSWORD" > /root/.joinery_postgres_password && chmod 600 /root/.joinery_postgres_password && export POSTGRES_PASSWORD && PWF=--password-file=/root/.joinery_postgres_password; }',
@@ -2187,7 +2210,7 @@ class SiteCopyRunner {
 				$on = (string)$step['on'];
 				$machine = $on === 'copy_host' ? self::switch_host($copy, 'copy_host') : ($on === 'source' ? $source : $node);
 				return JobCommandBuilder::build_trust_forwarder($machine, (string)$step['arg'],
-					(string)($copy->switch_record()['forward_from'] ?? ''), self::FORWARDER_TRUST_HOURS);
+					(string)($copy->switch_record()['forward_from'] ?? ''), self::forwarder_trust_hours($copy));
 			case 'backup_run':
 				// A run's first backup takes the source's own chain policy; the
 				// final one of a switch-over must extend the chain the copy holds.
@@ -2465,6 +2488,17 @@ class SiteCopyRunner {
 				$r = json_decode((string)$job->get('mjb_result'), true);
 				return (is_array($r) && (string)($r['chain_id'] ?? '') === (string)$copy->get('scp_chain_id')) ? null
 					: 'the copy took no key for chain ' . $copy->get('scp_chain_id');
+			case 'provision_certificate':
+				// Its script passes whether or not it issued one. An address
+				// already at the copy stays there, and the copy's own retry
+				// timer issues it; one still at the site never moves to a copy
+				// without.
+				if (!self::address_waits($copy)) {
+					return null;
+				}
+				$o = SslProvisionOutcome::classify((string)$job->get('mjb_output'));
+				return SslProvisionOutcome::is_issued($o['state']) ? null
+					: 'the copy has no certificate yet, so the address has not moved. ' . $o['detail'];
 			case 'hold_container':
 				$r = json_decode((string)$job->get('mjb_result'), true);
 				if (is_array($r) && !empty($r['done']) && ($r['action'] ?? '') === ($step['arg'] ?? '')) {
@@ -2890,6 +2924,7 @@ class SiteCopyRunner {
 					$record['forward_from'] = '';
 					$record['no_forward'] = implode(' ', $why);
 				}
+				$record['start_first'] = self::can_start_first($copy, $record);
 				// The old server is powered off once the move settles, when this
 				// management node created it.
 				$sp = IpSwapMove::provision_of($source);
@@ -3067,14 +3102,53 @@ class SiteCopyRunner {
 	}
 
 	/**
-	 * The start of a switch by DNS (D1), once its records name the copy: the
-	 * copy takes the node and starts as the site, its machine believes the old
-	 * server's forwarded addresses, the old server forwards every visitor whose
-	 * resolver still names it, and then the copy is issued its certificate,
-	 * since the issuer's own resolver may still be one of those. After the
-	 * row swap the copy's machine is the node's row ('source') and the old
-	 * machine the retired one ('copy'). An old container is held stopped only
-	 * once the move settles: it forwards until then.
+	 * Can the copy start before the site's address moves? Where the old server
+	 * forwards, yes: it passes every visitor to the copy, and the certificate
+	 * issuer with them, so the address moves only to a server that already
+	 * answers for the site with its certificate. The old server's release must
+	 * let the copy's machine see that the name reaches it before it holds one
+	 * (FORWARD_REACH_MIN_VERSION), unless the certificate travelled. By hand,
+	 * the watch must know a record to wait for: with none, the owner's press
+	 * is the word that the address has moved.
+	 */
+	private static function can_start_first(SiteCopy $copy, array $record): bool {
+		if (!$copy->source_alive() || (string)($record['forward_to'] ?? '') === '' || (string)($record['forward_from'] ?? '') === '') {
+			return false;
+		}
+		if ((string)($record['method'] ?? '') === self::METHOD_MANUAL
+				&& !array_filter((array)($record['records'] ?? array()), function ($r) { return (string)($r['to'] ?? '') !== ''; })) {
+			return false;
+		}
+		$carried = !$copy->runs_from_backups() && !is_array($record['hold'] ?? null);
+		return $carried || version_compare((string)$copy->get('scp_release'), JobCommandBuilder::FORWARD_REACH_MIN_VERSION, '>=');
+	}
+
+	/** Is this a switch-over whose copy starts before the site's address moves? */
+	public static function starts_first(SiteCopy $copy): bool {
+		return !empty($copy->switch_record()['start_first']);
+	}
+
+	/** Is this a switch-over whose copy starts first, with the site's address still to move? */
+	public static function address_waits(SiteCopy $copy): bool {
+		return self::starts_first($copy) && ($copy->switch_record()['address_at'] ?? 'source') !== 'copy';
+	}
+
+	/** How long this switch-over's copy believes the old server's forwarded addresses, in hours. */
+	public static function forwarder_trust_hours(SiteCopy $copy): int {
+		return self::starts_first($copy) && ($copy->switch_record()['method'] ?? '') === self::METHOD_MANUAL
+			? self::FORWARDER_TRUST_HOURS_BY_HAND : self::FORWARDER_TRUST_HOURS;
+	}
+
+	/**
+	 * The start of a switch by DNS (D1): the copy takes the node and starts as
+	 * the site, its machine believes the old server's forwarded addresses, the
+	 * old server forwards every visitor whose resolver still names it, and then
+	 * the copy is issued its certificate, since the issuer's own resolver may
+	 * still be one of those. Last, where the copy starts first (start_first),
+	 * the site's records change to it. After the row swap the copy's machine is
+	 * the node's row ('source') and the old machine the retired one ('copy').
+	 * An old container is held stopped only once the move settles: it forwards
+	 * until then.
 	 */
 	private static function dns_start_steps(SiteCopy $copy, ?ManagedNode $node): array {
 		$steps = array();
@@ -3094,6 +3168,9 @@ class SiteCopyRunner {
 		}
 		if (!self::copy_carries_certificate($copy)) {
 			$steps[] = array('op' => 'provision_certificate', 'on' => 'source');
+		}
+		if (self::address_waits($copy) && ($copy->switch_record()['method'] ?? '') === self::METHOD_DNS) {
+			$steps[] = array('op' => 'dns_move', 'on' => 'source');
 		}
 		// An old container that forwards nobody is held stopped now, as after
 		// any other move.
@@ -3132,8 +3209,10 @@ class SiteCopyRunner {
 	/**
 	 * A switched copy whose address moved by DNS: ask the public resolvers,
 	 * and once they agree on the copy and one old TTL has passed, let go of
-	 * the old server (settle_steps()). Called every tick for a switched copy
-	 * still watching; never throws.
+	 * the old server (settle_steps()). Where the owner changes the records
+	 * after the copy has started, the move begins when one of them first names
+	 * the copy. Called every tick for a switched copy still watching; never
+	 * throws.
 	 */
 	public static function advance_watch(SiteCopy $copy): void {
 		if (!self::lock()) {
@@ -3147,6 +3226,22 @@ class SiteCopyRunner {
 				return;
 			}
 			$watch = $switch['watch'];
+			if (!empty($watch['awaits_records'])) {
+				// The copy started first and its owner changes the records: the
+				// move begins when a public resolver first names the copy, and
+				// until then the old server is never let go.
+				if (!DnsRecordMove::begun(array('records' => (array)($switch['records'] ?? array())))) {
+					$watch['last_check'] = gmdate('Y-m-d H:i:s');
+					$switch['watch'] = $watch;
+					$copy->set_switch_record($switch);
+					$copy->save();
+					return;
+				}
+				unset($watch['awaits_records']);
+				$watch['moved_time'] = gmdate('Y-m-d H:i:s');
+				$switch['moved_time'] = $watch['moved_time'];
+				$switch['address_at'] = 'copy';
+			}
 			$r = DnsRecordMove::settled(array('records' => (array)($switch['records'] ?? array())), (string)$watch['moved_time']);
 			$watch['last_check'] = gmdate('Y-m-d H:i:s');
 			$watch['agree'] = $r['agree'];
@@ -3316,14 +3411,17 @@ class SiteCopyRunner {
 	 * proxy, the records move here and now, with the owner's DNS token, and the
 	 * proof is a local step the worker follows: unproven, the records move back
 	 * and the site stays frozen. By IP swap, as local steps the worker follows:
-	 * unproven, the swap is undone. By the owner's own DNS change: the copy's
-	 * answer at the site's name is the proof.
+	 * unproven, the swap is undone. By the site's DNS records or by hand, the
+	 * copy is proven at its own address; where the old server forwards
+	 * (start_first), it then starts and is issued its certificate, and the
+	 * records change after that, as the start's last step or by their owner.
 	 *
-	 * $on_moved is called once the records name the copy, before the proof
-	 * begins: a token typed for this press is held there, since moving the
-	 * records back needs it after the press has ended.
+	 * $hold_token holds a token typed for this press, once it has proven good
+	 * and before anything that needs it after the press has ended: through the
+	 * proxy, moving the records back when the proof fails; by DNS, the start's
+	 * own change of the records.
 	 */
-	public static function move_address(SiteCopy $copy, ?DnsProvider $driver, $user_id, ?callable $on_moved = null): void {
+	public static function move_address(SiteCopy $copy, ?DnsProvider $driver, $user_id, ?callable $hold_token = null): void {
 		if (!self::lock()) {
 			throw new SiteCopyException('This copy is being moved along right now; try again in a moment.');
 		}
@@ -3380,24 +3478,39 @@ class SiteCopyRunner {
 						. $proof['seconds'] . ' seconds (last answer: ' . $proof['last'] . '), so nothing moved. The site is still frozen: '
 						. 'try again, or go back.');
 				}
+				$plan = array('zone' => $switch['zone'] ?? '', 'records' => $switch['records'] ?? array());
+				$start_first = !empty($switch['start_first']);
 				if ($method === self::METHOD_DNS) {
 					if (!$driver) {
 						throw new SiteCopyException('Enter the DNS token.');
 					}
 					try {
-						DnsRecordMove::move($driver, array('zone' => $switch['zone'] ?? '', 'records' => $switch['records'] ?? array()));
+						if ($start_first) {
+							// The records change as the start's last step, with the
+							// held token: what would stop that is said now. Where
+							// this install can hold none, they change now.
+							DnsRecordMove::check($driver, $plan);
+							if ($hold_token) {
+								$hold_token();
+							}
+							$start_first = self::held_dns_driver($copy) !== null;
+						}
+						if (!$start_first) {
+							DnsRecordMove::move($driver, $plan);
+						}
 					} catch (Exception $e) {
 						throw new SiteCopyException('The address did not move. ' . $e->getMessage());
 					}
 				}
-				$switch['address_at'] = 'copy';
-				$switch['moved_time'] = gmdate('Y-m-d H:i:s');
-				$copy->set_switch_record($switch);
-				// Watched until the old server can be let go, when there is
-				// anything of it to let go: a forward, or its power.
-				if (self::settle_steps($copy)) {
-					$switch['watch'] = array('state' => 'watching', 'moved_time' => $switch['moved_time']);
+				$switch['start_first'] = $start_first;
+				if ($start_first) {
 					$copy->set_switch_record($switch);
+					if ($method === self::METHOD_MANUAL) {
+						$switch['watch'] = array('state' => 'watching', 'awaits_records' => true);
+						$copy->set_switch_record($switch);
+					}
+				} else {
+					self::address_moved($copy, $switch);
 				}
 				$template = self::dns_start_steps($copy, $node);
 				self::lay_steps($copy, $template, SiteCopy::STATUS_STARTING, 'start');
@@ -3423,8 +3536,8 @@ class SiteCopyRunner {
 			$switch['proof'] = null;
 			$copy->set_switch_record($switch);
 			$copy->save();
-			if ($on_moved) {
-				$on_moved();
+			if ($hold_token) {
+				$hold_token();
 			}
 			$template = array(array('op' => 'probe', 'on' => 'copy'));
 			self::lay_steps($copy, array_merge($template, self::start_steps($copy, $node)), SiteCopy::STATUS_STARTING, 'start');
@@ -3435,19 +3548,58 @@ class SiteCopyRunner {
 		}
 	}
 
-	/** Start the copy again after its start stopped: what of step 10 is left. */
-	public static function retry_start(SiteCopy $copy): void {
+	/**
+	 * The site's records name the copy (by DNS, or the owner's word that they
+	 * do): recorded, and watched until the old server can be let go, when there
+	 * is anything of it to let go: a forward, or its power.
+	 */
+	private static function address_moved(SiteCopy $copy, array $switch): array {
+		$switch['address_at'] = 'copy';
+		$switch['moved_time'] = gmdate('Y-m-d H:i:s');
+		$copy->set_switch_record($switch);
+		if (self::settle_steps($copy)) {
+			$switch['watch'] = array('state' => 'watching', 'moved_time' => $switch['moved_time']);
+			$copy->set_switch_record($switch);
+		}
+		return $switch;
+	}
+
+	/** Can a start that stopped be tried again: its address is at the copy, or waits for the copy to start? */
+	public static function start_retries(SiteCopy $copy): bool {
+		$switch = $copy->switch_record();
+		return $copy->status() === SiteCopy::STATUS_HALTED && ($switch['phase'] ?? '') === 'start'
+			&& (($switch['address_at'] ?? '') === 'copy' || self::address_waits($copy));
+	}
+
+	/**
+	 * Start the copy again after its start stopped: what of step 10 is left.
+	 * Records still to change need the DNS token: $driver, checked first, and
+	 * $hold_token, as move_address() takes them.
+	 */
+	public static function retry_start(SiteCopy $copy, ?DnsProvider $driver = null, ?callable $hold_token = null): void {
 		if (!self::lock()) {
 			throw new SiteCopyException('This copy is being moved along right now; try again in a moment.');
 		}
 		try {
 			$copy->load();
-			$switch = $copy->switch_record();
-			if ($copy->status() !== SiteCopy::STATUS_HALTED || ($switch['phase'] ?? '') !== 'start'
-					|| ($switch['address_at'] ?? '') !== 'copy') {
-				throw new SiteCopyException('Only a start that stopped, with the address at the copy, is tried again.');
+			if (!self::start_retries($copy)) {
+				throw new SiteCopyException('Only a start that stopped, with the address at the copy or waiting for it to start, is tried again.');
 			}
+			$switch = $copy->switch_record();
 			$method = (string)($switch['method'] ?? '');
+			if ($method === self::METHOD_DNS && self::address_waits($copy)) {
+				if (!$driver) {
+					throw new SiteCopyException('The site\'s records change once the copy has started: enter the DNS token.');
+				}
+				try {
+					DnsRecordMove::check($driver, array('zone' => $switch['zone'] ?? '', 'records' => $switch['records'] ?? array()));
+				} catch (Exception $e) {
+					throw new SiteCopyException('The start was not tried again. ' . $e->getMessage());
+				}
+				if ($hold_token) {
+					$hold_token();
+				}
+			}
 			$steps = in_array($method, array(self::METHOD_DNS, self::METHOD_MANUAL), true)
 				? self::dns_start_steps($copy, self::copy_row($copy, true)) : self::start_steps($copy, self::copy_row($copy, true));
 			self::lay_steps($copy, $steps, SiteCopy::STATUS_STARTING, 'start');
@@ -3607,8 +3759,10 @@ class SiteCopyRunner {
 				}
 				$plan = array('zone' => $switch['zone'] ?? '', 'records' => $switch['records'] ?? array());
 				try {
+					// Asked whatever is recorded: a change that stopped half way, or
+					// died before it was recorded, may have left one at the copy.
+					$switch['moved_back_notes'] = DnsRecordMove::move_back($driver, $plan);
 					if (($switch['address_at'] ?? 'source') === 'copy') {
-						$switch['moved_back_notes'] = DnsRecordMove::move_back($driver, $plan);
 						$switch['address_at'] = 'source';
 						$switch['moved_back_time'] = gmdate('Y-m-d H:i:s');
 					}
@@ -3617,10 +3771,11 @@ class SiteCopyRunner {
 				} catch (Exception $e) {
 					throw new SiteCopyException('The records did not move back, and nothing else was done. ' . $e->getMessage());
 				}
-			} elseif ($method === self::METHOD_MANUAL && ($switch['address_at'] ?? 'source') === 'copy') {
+			} elseif ($method === self::METHOD_MANUAL && (($switch['address_at'] ?? 'source') === 'copy' || $swapped)) {
 				// The owner changes the records back at their DNS host; the tab
 				// names them (manual_records_back), and keeps naming any DNS
-				// still points at the copy (went_back_notes).
+				// still points at the copy (went_back_notes). A copy that had
+				// started may have been given them already, not yet seen here.
 				$switch['address_at'] = 'source';
 				$switch['moved_back_time'] = gmdate('Y-m-d H:i:s');
 			}
@@ -3831,6 +3986,14 @@ class SiteCopyRunner {
 				$switch['proof'] = $proof;
 				$done = !empty($proof['proven']);
 				$state['last'] = (string)$proof['last'];
+			} elseif ($op === 'dns_move') {
+				$driver = self::held_dns_driver($copy);
+				if (!$driver) {
+					throw new SiteCopyException('the DNS token is no longer held, so the records were not changed');
+				}
+				DnsRecordMove::move($driver, array('zone' => $switch['zone'] ?? '', 'records' => $switch['records'] ?? array()));
+				$switch = self::address_moved($copy, $switch);
+				$done = true;
 			} else {
 				$plan = $switch['swap'] ?? $switch['power'] ?? null;
 				if (!is_array($plan)) {

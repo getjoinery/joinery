@@ -19,6 +19,8 @@
  * is no known action (the shell then renders the page). The shell owns the
  * actual header()/redirect — logic files never exit().
  *
+ * @version 1.124 - a site copy's move and its start tried again say what follows where the copy starts first, and the
+ *                  start tried again takes the DNS token its records still need
  * @version 1.123 - saving the API credential and disconnecting the agent say what follows: no job goes over SSH or the API
  * @version 1.122 - a token typed to move the address through the proxy is held as the records move, for moving them back
  * @version 1.121 - php_sandbox, the switch for a machine's PHP fence, is gone
@@ -1548,6 +1550,12 @@ class NodeDetailActions {
 						self::takes_dns_token($method) ? self::copy_dns_driver($node, true, $method, $site_copy) : null, $uid,
 						function () use ($site_copy) { self::hold_typed_dns($site_copy); });
 					self::hold_typed_dns($site_copy);
+					if (SiteCopyRunner::starts_first($site_copy)) {
+						self::ok($session, $page_regex, 'The copy is taking over as the site, and the old server passes visitors on to it. '
+							. ($method === SiteCopyRunner::METHOD_DNS ? 'The site\'s records change once the copy holds its certificate; this page follows it.'
+								: 'Once it has started, this page says which records to change at your DNS host.'));
+						return $copy_url;
+					}
 					self::ok($session, $page_regex, $method === SiteCopyRunner::METHOD_PROXIED
 						? 'The records name the copy. It takes over as the site once the proxy reaches it; this page follows it.'
 						: ($method === SiteCopyRunner::METHOD_DNS || $method === SiteCopyRunner::METHOD_MANUAL
@@ -1557,7 +1565,11 @@ class NodeDetailActions {
 					return $copy_url;
 				}
 				if ($action === 'copy_retry_start') {
-					SiteCopyRunner::retry_start($site_copy);
+					// Records still to change take the token, held or typed now.
+					$method = (string)($site_copy->switch_record()['method'] ?? '');
+					SiteCopyRunner::retry_start($site_copy, $method === SiteCopyRunner::METHOD_DNS
+						? self::copy_dns_driver($node, SiteCopyRunner::address_waits($site_copy), $method, $site_copy) : null,
+						function () use ($site_copy) { self::hold_typed_dns($site_copy); });
 					return $copy_url;
 				}
 				if ($action === 'copy_retry_settle') {

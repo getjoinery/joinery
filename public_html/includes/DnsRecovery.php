@@ -1043,7 +1043,11 @@ final class DnsRecovery {
 			$waits = new MultiDnsRecoveryWait(array('state' => DnsRecoveryWait::STATE_WAITING, 'waives_factor' => true));
 			foreach ($waits as $wait) {
 				if ((int)$wait->get('drw_usr_user_id') !== (int)$user->key) {
-					self::cancel($wait, self::REASON_SUPERADMIN, (int)$user->key);
+					// A remembered browser opens its session on a page view, and
+					// nobody pressed anything: the server stops the wait.
+					SystemBase::server_initiated_write(function () use ($wait, $user) {
+						self::cancel($wait, self::REASON_SUPERADMIN, (int)$user->key);
+					});
 				}
 			}
 		} catch (Throwable $e) {

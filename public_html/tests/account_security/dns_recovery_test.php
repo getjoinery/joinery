@@ -511,6 +511,24 @@ check(strpos((string)file_get_contents(PathHelper::getIncludePath('includes/Vaul
 $stops('another top administrator opening a session (any website door, the app bridge included)', function () use ($admin, $session) {
 	$session->store_session_variables($admin);
 }, DnsRecovery::REASON_SUPERADMIN);
+$stops('a top administrator\'s remembered browser opening its session on a page view', function () use ($admin, $session) {
+	$was = array(GuardedPdo::$sapi, $_SERVER, ini_get('error_log'));
+	$log = tempnam(sys_get_temp_dir(), 'drlog');
+	ini_set('error_log', $log);
+	GuardedPdo::$sapi = 'fpm-fcgi';
+	$_SERVER['REQUEST_METHOD'] = 'GET';
+	$_SERVER['REQUEST_URI'] = '/admin/admin_users';
+	try {
+		$session->store_session_variables($admin);
+	} finally {
+		GuardedPdo::$sapi = $was[0];
+		$_SERVER = $was[1];
+		ini_set('error_log', (string)$was[2]);
+	}
+	$lines = (string)file_get_contents($log);
+	unlink($log);
+	check(strpos($lines, '[GET_WRITE]') === false, 'the stop counts as the server\'s own write, not the page\'s', $lines);
+}, DnsRecovery::REASON_SUPERADMIN);
 $leaves('Log in as user: the session becomes the account\'s without a sign-in', function () use ($holder, $session) {
 	$session->store_session_variables($holder);
 });

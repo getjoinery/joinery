@@ -18,6 +18,9 @@
  * In scope: $node, $page, $session, $base_url, $node_name, $page_regex,
  * $skip_joinery, $tab.
  *
+ * @version 1.50 - a switch-over whose copy starts first says so: its stage, its press, the records its owner changes
+ *                 once it has started, and a start tried again before the address has moved; another DNS token can be
+ *                 entered in place of the held one
  * @version 1.49 - an IPv6 address is put in brackets by IpAddress::inUrl(), the one rule for it
  * @version 1.48 - the rows and boxes that ask for something stand out again: their classes had no rule
  * @version 1.47 - says how long visitors take to follow through the proxy, and that a move that did not finish was put back
@@ -612,10 +615,12 @@ if (SiteCopyRunner::in_switch_over($site_copy) || in_array($copy_status, array(S
 		list($copy_stage, $copy_stage_state) = array($copy_stage_phase === 'settle' ? 3 : ($copy_stage_phase === 'start' ? 2 : 1), 'stopped');
 	}
 }
+$copy_by_hand = (string)($site_copy->switch_record()['method'] ?? '') === SiteCopyRunner::METHOD_MANUAL;
 $copy_stage_names = array(
 	1 => $site_copy->from_backups() && !$site_copy->on_host() ? 'Check the copy' : 'Freeze the site and copy it one last time',
-	2 => 'Move the address and start the copy',
-	3 => 'Keep the switch-over',
+	2 => !SiteCopyRunner::starts_first($site_copy) ? 'Move the address and start the copy'
+		: ($copy_by_hand ? 'Start the copy' : 'Start the copy and move the address'),
+	3 => SiteCopyRunner::starts_first($site_copy) && $copy_by_hand ? 'Change the records and keep the switch-over' : 'Keep the switch-over',
 );
 
 $copy_steps = $site_copy->steps();
@@ -737,7 +742,8 @@ if ($census) {
 	}
 }
 
-if (!$site_copy->copy_is_the_site() && $site_copy->get('scp_look_path') && $copy_node && in_array($copy_status, array(SiteCopy::STATUS_DORMANT, SiteCopy::STATUS_HALTED), true)) {
+if (!$site_copy->copy_is_the_site() && (string)($site_copy->switch_record()['phase'] ?? '') !== 'start' && $site_copy->get('scp_look_path')
+		&& $copy_node && in_array($copy_status, array(SiteCopy::STATUS_DORMANT, SiteCopy::STATUS_HALTED), true)) {
 	$domain = SiteCopyRunner::site_domain($node);
 	$look_ip = (string)$copy_node->get('mgn_host');
 	$hosts_line = '<code>' . $copy_h($look_ip . ' ' . $domain) . '</code>';
@@ -829,12 +835,14 @@ $copy_press_form = function ($action, $button, $btn_class, $confirm_label = '', 
 	$held = ($token_class && $action !== 'copy_switch') ? $site_copy->held_dns_credential($token_class) : null;
 	if ($held !== null) {
 		echo '<p class="small text-muted mb-1">Uses the DNS token entered at ' . htmlspecialchars(gmdate('M j, H:i', (int)$held['held']))
-			. ' UTC. It is erased when the switch-over is kept or gone back from.</p>';
-	} elseif ($token_class) {
+			. ' UTC. It is erased when the switch-over is kept or gone back from.</p>'
+			. '<details class="small mb-2"><summary>Use another token</summary>';
+	}
+	if ($token_class) {
 		$guide = $token_class::credentialGuide();
 		foreach ($token_class::credentialFields() as $field => $spec) {
-			$opts = ['autocomplete' => 'off', 'required' => true, 'help_modal' => $guide,
-				'helptext' => in_array($action, array('copy_switch', 'copy_move'), true)
+			$opts = ['autocomplete' => 'off', 'required' => $held === null, 'help_modal' => $guide,
+				'helptext' => in_array($action, array('copy_switch', 'copy_move', 'copy_retry_start'), true)
 					? 'Entered once. Held until the switch-over is kept or gone back from, then erased.'
 					: 'Used for this press only, and not kept.'];
 			$guide = null;
@@ -843,6 +851,9 @@ $copy_press_form = function ($action, $button, $btn_class, $confirm_label = '', 
 			} else {
 				$fw->textinput('dns_cred_' . $field, $spec['label'] ?? $field, $opts);
 			}
+		}
+		if ($held !== null) {
+			echo '</details>';
 		}
 	}
 	$btn_opts = ['class' => 'btn ' . $btn_class];
@@ -977,8 +988,8 @@ if ($copy_status === SiteCopy::STATUS_DORMANT && !$in_switch) {
 					. 'address has to. Both servers restart, a few minutes. IPv6 addresses do not move.</p>';
 				$copy_press_form('copy_switch', 'Check the servers and start', 'btn-warning', $confirm, array('copy_method' => $method));
 			} else {
-				echo '<p class="small">You change ' . $copy_h($copy_domain) . '\'s DNS records yourself; this page says when the move has '
-					. 'settled. ' . ($copy_dead_source ? 'Visitors still sent to the old server fail until DNS catches up.'
+				echo '<p class="small">You change ' . $copy_h($copy_domain) . '\'s DNS records yourself; this page says when to, and when the '
+					. 'move has settled. ' . ($copy_dead_source ? 'Visitors still sent to the old server fail until DNS catches up.'
 						: 'Visitors still sent to the old server are forwarded to the copy.') . '</p>';
 				$copy_press_form('copy_switch', 'Start, and I will change DNS', 'btn-warning', $confirm, array('copy_method' => $method));
 			}
@@ -1016,6 +1027,8 @@ if ($copy_status === SiteCopy::STATUS_DORMANT && !$in_switch) {
 	if ($site_copy->frozen_for_visitors()) {
 		echo '<p><strong>This site has been frozen since ' . $copy_h($copy_switch['frozen_time']) . ' UTC.</strong> Visitors see the '
 			. 'maintenance page.</p>';
+	} elseif ($site_copy->visitors_forwarded() && !$copy_address_at_copy) {
+		echo '<p><strong>The site runs on the copy.</strong> The old server passes its visitors on to it.</p>';
 	} elseif ($copy_serving_soon) {
 		echo '<p><strong>The address has moved to the copy.</strong> Visitors reach the site again as soon as the copy has started.</p>';
 	}
@@ -1044,14 +1057,24 @@ if ($copy_status === SiteCopy::STATUS_DORMANT && !$in_switch) {
 
 	$phase = (string)($copy_switch['phase'] ?? '');
 	if ($copy_status === SiteCopy::STATUS_READY) {
+		$copy_starts_first = SiteCopyRunner::starts_first($site_copy);
 		echo '<p>' . ($copy_dead_source ? 'The copy is ready.' : 'The final copy matches this site exactly.')
-			. ' Move the address now' . ($copy_dead_source ? '.' : ': the site is down until you do, or until you go back.') . '</p>';
+			. ($copy_starts_first ? ' Start the copy now' : ' Move the address now') . ($copy_dead_source ? '.' : ': the site is down until you do, or until you go back.') . '</p>';
 		if ($copy_method === SiteCopyRunner::METHOD_PROXIED) {
 			$copy_press_form('copy_move', 'Move the address to the copy', 'btn-primary', '', array(), true);
 		} elseif ($copy_method === SiteCopyRunner::METHOD_IP_SWAP) {
 			$copy_press_form('copy_move', 'Swap the addresses now', 'btn-primary');
 		} elseif ($copy_method === SiteCopyRunner::METHOD_DNS) {
-			$copy_press_form('copy_move', 'Change the records to the copy', 'btn-primary', '', array(), 'records');
+			if ($copy_starts_first) {
+				echo '<p>The old server passes visitors on to the copy as soon as it has started. The records change once the copy holds the '
+					. 'site\'s certificate.</p>';
+			}
+			$copy_press_form('copy_move', $copy_starts_first ? 'Start the copy and change the records' : 'Change the records to the copy',
+				'btn-primary', '', array(), 'records');
+		} elseif ($copy_starts_first) {
+			echo '<p>The old server passes visitors on to the copy as soon as it has started. Leave your DNS records as they are for now: '
+				. 'this page says when to change them.</p>';
+			$copy_press_form('copy_move', 'Start the copy', 'btn-primary');
 		} else {
 			$to = (array)($copy_switch['to'] ?? array());
 			echo '<p>At your DNS host, point ' . $copy_h($copy_domain) . ' (and any other name served by the old server) at the copy: <code>'
@@ -1062,7 +1085,12 @@ if ($copy_status === SiteCopy::STATUS_DORMANT && !$in_switch) {
 	}
 	$copy_watch = is_array($copy_switch['watch'] ?? null) ? $copy_switch['watch'] : array();
 	if ($copy_watch && in_array($copy_status, array(SiteCopy::STATUS_SWITCHED, SiteCopy::STATUS_SETTLING), true)) {
-		if (($copy_watch['state'] ?? '') === 'watching') {
+		if (($copy_watch['state'] ?? '') === 'watching' && !empty($copy_watch['awaits_records'])) {
+			echo '<div class="alert alert-warning"><div><strong>Now change your DNS records.</strong> At your DNS host, change the records above '
+				. 'to the copy\'s address, and any other name that leads to the old server, such as the one its mail goes to. Do it now: until then '
+				. 'the old server passes visitors on to the copy, but not mail, whose senders give up after a few days. This page sees the change '
+				. 'when it is made.</div></div>';
+		} elseif (($copy_watch['state'] ?? '') === 'watching') {
 			echo '<div class="alert alert-info small"><strong>The address is still moving.</strong> '
 				. (!empty($copy_watch['agree']) ? 'Keep opens at ' . $copy_h($copy_watch['wait_until'] ?? '') . ' UTC.'
 					: 'Waiting on the public resolvers' . (($copy_watch['waiting_on'] ?? '') !== '' ? ' for ' . $copy_h($copy_watch['waiting_on']) : '') . '.')
@@ -1088,14 +1116,18 @@ if ($copy_status === SiteCopy::STATUS_DORMANT && !$in_switch) {
 			. ($copy_old_is_container ? 'remove the old container with Permanently Delete Site on its record.'
 				: 'delete the old server at its provider.') . '</p>';
 	}
-	if ($copy_status === SiteCopy::STATUS_HALTED && $phase === 'start' && $copy_address_at_copy) {
-		$copy_plain_form('copy_retry_start', 'Try starting the copy again', 'btn-primary');
+	if (SiteCopyRunner::start_retries($site_copy)) {
+		if ($copy_method === SiteCopyRunner::METHOD_DNS && !$copy_address_at_copy) {
+			$copy_press_form('copy_retry_start', 'Try starting the copy again', 'btn-primary', '', array(), 'records');
+		} else {
+			$copy_plain_form('copy_retry_start', 'Try starting the copy again', 'btn-primary');
+		}
 	}
 	if ($copy_status === SiteCopy::STATUS_HALTED && $phase === 'settle') {
 		// The site runs on the copy; what stopped is letting go of the old server.
 		echo '<p>The site runs on this server, and its address has moved. Letting go of the old server stopped: until it is let go, '
 			. 'the old server may still forward visitors here, and this server believes its forwarded addresses until '
-			. SiteCopyRunner::FORWARDER_TRUST_HOURS . ' hours after the switch-over began.</p>';
+			. SiteCopyRunner::forwarder_trust_hours($site_copy) . ' hours after the copy started.</p>';
 		$copy_plain_form('copy_retry_settle', 'Try letting go of the old server again', 'btn-primary');
 		echo '<p class="small text-muted mt-2">Or keep the switch-over as it is: the old server is then yours to turn off or delete at '
 			. 'its provider.</p>';
@@ -1127,7 +1159,7 @@ if ($copy_status === SiteCopy::STATUS_DORMANT && !$in_switch) {
 		$confirm = $copy_swapped ? 'Go back to this server. What was written on the new server since it started is lost.' : '';
 		if ($copy_method === SiteCopyRunner::METHOD_PROXIED && $copy_address_at_copy) {
 			$copy_press_form('copy_go_back', 'Go back', 'btn-outline-danger', $confirm, array(), true);
-		} elseif ($copy_method === SiteCopyRunner::METHOD_DNS && $copy_address_at_copy) {
+		} elseif ($copy_method === SiteCopyRunner::METHOD_DNS && ($copy_address_at_copy || !empty($copy_switch['ttl_lowered']))) {
 			$copy_press_form('copy_go_back', 'Go back', 'btn-outline-danger', $confirm, array(), 'records');
 		} elseif ($copy_method === SiteCopyRunner::METHOD_MANUAL && $copy_address_at_copy) {
 			// Only the owner moves the records back; going back without them

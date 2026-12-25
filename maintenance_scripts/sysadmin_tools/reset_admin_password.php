@@ -296,8 +296,17 @@ try {
     if ($new_email !== '') {
         $user->set('usr_email', $new_email);
     }
-    $user->save();
-} catch (Exception $e) {
+    // All of it or none: an install told the reset failed shows no password and
+    // tries again only while the account is still locked.
+    DbConnector::transaction(function () use ($user) {
+        $user->save();
+    });
+    // A query that fails under the save and is caught there leaves nothing to
+    // commit, and the commit does not say so: what is stored does.
+    if (!(new User($user->key, TRUE))->check_password($password)) {
+        throw new Exception('the database did not keep the new password. Nothing has been changed; see the site\'s error log.');
+    }
+} catch (Throwable $e) {
     fwrite(STDERR, 'ERROR: ' . $e->getMessage() . "\n");
     exit(1);
 }

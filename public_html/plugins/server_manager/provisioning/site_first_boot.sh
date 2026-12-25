@@ -18,6 +18,7 @@
 # the admin password is fetched once and handed to the installer through its
 # environment, and the root keys it may install are public keys.
 #
+# Version: 1.3 - a release download that goes silent is started again
 # Version: 1.2
 set -euo pipefail
 
@@ -143,7 +144,8 @@ fi
 
 # --- the release, pinned by hash -------------------------------------------------------
 say "fetching the release"
-curl -sfL --retry 5 --retry-delay 10 --retry-all-errors --max-time 900 -o "${BOOT}/release.tar.gz" "${RELEASE_URL}"
+curl -sfL --retry 5 --retry-delay 10 --retry-all-errors --speed-limit 1024 --speed-time 30 --max-time 900 \
+    -o "${BOOT}/release.tar.gz" "${RELEASE_URL}"
 echo "${RELEASE_SHA256}  ${BOOT}/release.tar.gz" | sha256sum -c --quiet - \
     || { say "ERROR: the release is not the one the management node pinned (sha256 mismatch)"; exit 1; }
 # Kept on the server, outside /tmp: the certificate timer may run its

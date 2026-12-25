@@ -1,4 +1,5 @@
 #!/bin/bash
+#VERSION 2.4 - A release download that is cut part way is tried again, up to five times
 #VERSION 2.3 - The sending key field names the providers a key sets up, and says a blank field leaves the choice
 #              for later or for SMTP
 #VERSION 2.2 - Blank email and backup fields say the setup wizard offers getjoinery's
@@ -112,10 +113,15 @@ run_install() {
     mkdir -p "$WORKDIR"
 
     echo "Fetching the current release..."
-    if ! curl -sfL --max-time 300 "$RELEASE_URL" | tar xz -C "$WORKDIR"; then
+    # A server's connections can be cut in its first minutes, so a download
+    # that stops part way is started again, also one that goes silent without
+    # an end (under 1 KB a second for 30 seconds).
+    if ! curl -sfL --retry 5 --retry-delay 10 --retry-all-errors --speed-limit 1024 --speed-time 30 --max-time 900 -o "$WORKDIR/release.tar.gz" "$RELEASE_URL" \
+        || ! tar xzf "$WORKDIR/release.tar.gz" -C "$WORKDIR"; then
         echo "ERROR: could not fetch the release archive from $RELEASE_URL" >&2
         exit 1
     fi
+    rm -f "$WORKDIR/release.tar.gz"
 
     HANDOFF="$WORKDIR/maintenance_scripts/install_tools/linode_stackscript.sh"
     if [ ! -f "$HANDOFF" ]; then

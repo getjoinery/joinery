@@ -19,6 +19,11 @@
  *    own address before any record moves; then the records, the copy taking
  *    the node, its machine believing the old server, the old server
  *    forwarding;
+ *  - where the token can be held, or the owner changes the records, the copy
+ *    starts first: the old server forwards, the copy is issued its
+ *    certificate, and only then do the records change; one it was not issued
+ *    stops the start with the address where it was; by hand, the watch waits
+ *    for the owner's change however long it takes;
  *  - the watch: Keep refused while it runs; it settles only once every
  *    resolver names the copy and one old TTL has passed; then the copy stops
  *    believing the old server and the old server is powered off;
@@ -30,6 +35,7 @@
  *  - a manual switch's way back: the records the owner points back, named
  *    before going back and, after, while DNS still names the copy.
  *
+ * @version 1.9 - the copy starts before its address moves, by DNS and by hand
  * @version 1.8 - its rows are named by harness_fixture_name(), so another run leaves them alone while this one lives
  * @version 1.7 - its sources sit at JobCommandBuilder::COPY_SOURCE_MIN_VERSION, the copy floor (B115)
  * @version 1.6 - a container site's DNS move takes the AAAA naming its host's IPv6 (C7's B47)
@@ -210,7 +216,7 @@ harness_defer(function () { SiteCopyRunner::$chain_lister = null; SiteCopyRunner
 JobCommandBuilder::set_shelf_listing_for_tests(array());
 
 $words = 'copy_export,copy_vouch,site_census,site_quiet,backup_run,check_status';
-$copy_words = 'host_report,copy_import,copy_take_vouch,copy_stage,copy_restore,site_census,take_node_id,site_quiet,trust_forwarder';
+$copy_words = 'host_report,copy_import,copy_take_vouch,copy_stage,copy_restore,site_census,take_node_id,site_quiet,trust_forwarder,provision_certificate';
 $pair = function (string $n) use ($mk_node, $domain, $S4, $S6, $T4, $T6, $words, $copy_words, $chain_id, $look, $tag) {
 	$src = $mk_node('src' . $n, array('mgn_web_root' => '/var/www/html/scd' . $n . '/public_html', 'mgn_site_url' => 'https://' . $domain,
 		'mgn_host' => $S4, 'mgn_agent_public_key' => base64_encode(random_bytes(32)), 'mgn_agent_version' => JobCommandBuilder::QUIET_TRANSFER_MIN_AGENT_VERSION,
@@ -263,8 +269,8 @@ $pair = function (string $n) use ($mk_node, $domain, $S4, $S6, $T4, $T6, $words,
 	return array($src, $cnode, $c);
 };
 
-/** Finish each queued step's job as the node would, until the copy leaves $status. */
-$drive = function (SiteCopy $copy, string $status) use ($finish, $census, $chain_id) {
+/** Finish each queued step's job as the node would, until the copy leaves $status. $outputs: a step's job output, by step. */
+$drive = function (SiteCopy $copy, string $status, array $outputs = array()) use ($finish, $census, $chain_id) {
 	$ops = array();
 	$jobs = array();
 	for ($guard = 0; $guard < 30 && $copy->status() === $status; $guard++) {
@@ -300,6 +306,7 @@ $drive = function (SiteCopy $copy, string $status) use ($finish, $census, $chain
 			if ($current['op'] === 'backup_run') { $r = array('backup_status' => 'success'); }
 			if ($current['op'] === 'copy_vouch') { $r = array('vouched' => true, 'vouch' => '{"body":"v","signature":"s"}', 'chain_id' => $chain_id); }
 			if ($current['op'] === 'site_census') { $r = $census(); }
+			if (isset($outputs[$key])) { $job->set('mjb_output', $outputs[$key]); }
 			$finish($job, 'completed', $r);
 		}
 		$job->load();
@@ -817,6 +824,230 @@ check(ScdFakeDns::$records['r1']['ttl'] === 3600 && ScdFakeDns::$records['r2']['
 	'going back puts each original back', json_encode(ScdFakeDns::$records));
 $retire($src, $cnode);
 
+// ---------------------------------------------------------------------------
+section('The copy starts first: the records change once it holds its certificate');
+
+$start_first = new ReflectionMethod('SiteCopyRunner', 'can_start_first');
+$asks = function (array $set, array $record) use ($start_first) {
+	$c = new SiteCopy(NULL);
+	foreach ($set + array('scp_release' => JobCommandBuilder::FORWARD_REACH_MIN_VERSION) as $k => $v) {
+		$c->set($k, $v);
+	}
+	return $start_first->invoke(null, $c, $record + array('method' => 'dns', 'forward_to' => '198.51.100.72', 'forward_from' => '203.0.113.71'));
+};
+$held_old = array('scp_release' => '0.8.700');
+$hold = array('hold' => array('host_node_id' => 1, 'name' => 'x'));
+$rec = array('type' => 'A', 'name' => $domain, 'from' => $S4, 'to' => $T4, 'ttl_was' => null);
+check($asks(array(), array()) && $asks(array(), $hold) && $asks($held_old, array()) && !$asks($held_old, $hold)
+	&& !$asks($held_old + array('scp_mgh_managed_host_id' => 1), array()) && $asks(array('scp_mgh_managed_host_id' => 1), array()),
+	'wherever the old server forwards; for a copy to be issued its certificate, from the release that lets it be issued one that way');
+check(!$asks(array(), array('forward_to' => '')) && !$asks(array('scp_from' => SiteCopy::FROM_BACKUPS), array()),
+	'not where nothing forwards, nor from a dead site');
+check(!$asks(array(), array('method' => 'manual')) && $asks(array(), array('method' => 'manual', 'records' => array($rec)))
+	&& !$asks(array(), array('method' => 'manual', 'records' => array(array('to' => '') + $rec))),
+	'by hand, only with a record to wait for');
+
+SiteCopyRunner::$held_driver = function ($copy) use ($dns) { return $dns(); };
+harness_defer(function () { SiteCopyRunner::$held_driver = null; });
+$cert_step = 'provision_certificate@source';
+$none = "No origin cert issued for {$domain} (the name does not reach this box and no DNS-01 provider was detected).\nA retry timer asks every five minutes\n";
+$issued = "[OK] Issued LE certificate for {$domain} (HTTP-01)\nApache reloaded.\n";
+/** The final copy taken as matched: the sections above drive it. */
+$frozen = function (SiteCopy $copy) use ($finish) {
+	foreach ($copy->steps() as $s) {
+		if (!empty($s['job_id'])) {
+			$job = new ManagementJob((int)$s['job_id'], TRUE);
+			harness_register_row('mjb_management_jobs', 'mjb_management_job_id', $job->key);
+			$finish($job, 'cancelled', null);
+		}
+	}
+	$copy->set('scp_status', SiteCopy::STATUS_READY);
+	$copy->save();
+};
+/** A pair ready to move whose copy, its source having been a container, holds no certificate. */
+$ready = function (string $n) use ($pair, $reset_zone, $dns, $frozen, $dhost) {
+	list($src, $cnode, $copy) = $pair($n);
+	$reset_zone();
+	SiteCopyRunner::begin_switch($copy, SiteCopyRunner::METHOD_DNS, $dns(), 1);
+	$copy->load();
+	$frozen($copy);
+	$sw = $copy->switch_record();
+	$sw['hold'] = array('host_node_id' => (int)$dhost->key, 'name' => 'scddock');
+	$copy->set_switch_record($sw);
+	$copy->save();
+	return array($src, $cnode, $copy);
+};
+list($src, $cnode, $copy) = $ready('i');
+check(!empty($copy->switch_record()['start_first']) && $copy->status() === SiteCopy::STATUS_READY
+	&& $copy->status_label() === 'Switching over: ready to start the copy', 'the switch-over records the order it takes, and says what is next');
+ScdFakeDns::$records['r1']['value'] = '192.0.2.250';
+$threw = '';
+try { SiteCopyRunner::move_address($copy, $dns(), 1); } catch (Exception $e) { $threw = $e->getMessage(); }
+$copy->load();
+check(strpos($threw, 'now points at 192.0.2.250') !== false && $copy->status() === SiteCopy::STATUS_READY,
+	'a record someone changed meanwhile stops it before the copy starts', $threw);
+ScdFakeDns::$records['r1']['value'] = $S4;
+ScdFakeDns::$writes = array();
+$held_at = null;
+SiteCopyRunner::move_address($copy, $dns(), 1, function () use (&$held_at, $copy) { $held_at = $copy->status(); });
+$copy->load();
+check($held_at === SiteCopy::STATUS_READY && ScdFakeDns::$writes === array() && ($copy->switch_record()['address_at'] ?? '') === 'source'
+	&& $copy->frozen_for_visitors() && !$copy->copy_is_the_site(),
+	'the token is held before the copy starts, and no record has changed', json_encode(array($held_at, ScdFakeDns::$writes)));
+list($ops, ) = $drive($copy, SiteCopy::STATUS_STARTING, array($cert_step => $none));
+check($ops === array('take_node_id@copy', 'site_quiet:off@source', 'trust_forwarder:trust@source', 'site_quiet:forward@copy', $cert_step),
+	'the copy starts, the old server forwards, and the copy asks for its certificate', json_encode($ops));
+check($copy->status() === SiteCopy::STATUS_HALTED && ScdFakeDns::$writes === array()
+	&& strpos((string)$copy->get('scp_halt_reason'), 'the address has not moved') !== false && $copy->frozen_for_visitors(),
+	'none was issued: it stops there, its records untouched, and says so', $copy->status() . ' ' . $copy->get('scp_halt_reason'));
+$threw = '';
+try { SiteCopyRunner::retry_start($copy); } catch (Exception $e) { $threw = $e->getMessage(); }
+check(SiteCopyRunner::start_retries($copy) && strpos($threw, 'DNS token') !== false, 'tried again it needs the token, for the records still to change', $threw);
+SiteCopyRunner::retry_start($copy, $dns());
+$copy->load();
+list($ops, ) = $drive($copy, SiteCopy::STATUS_STARTING, array($cert_step => $issued));
+$sw = $copy->switch_record();
+check($ops === array('site_quiet:off@source', 'trust_forwarder:trust@source', 'site_quiet:forward@copy', $cert_step)
+	&& $copy->status() === SiteCopy::STATUS_SWITCHED && ScdFakeDns::$records['r1']['value'] === $T4 && ScdFakeDns::$records['r3']['value'] === $T6
+	&& ($sw['address_at'] ?? '') === 'copy' && ($sw['watch']['state'] ?? '') === 'watching' && !empty($sw['watch']['moved_time']),
+	'issued: the records change as the last step, and the move is watched', json_encode(array($ops, $copy->status(), $copy->get('scp_halt_reason'), $sw['watch'] ?? null)));
+check($op_list($copy) !== array() && end($sw['records']) && in_array('dns_move@source', $op_list($copy), true), 'which the steps name', json_encode($op_list($copy)));
+$retire($src, $cnode);
+
+// ---------------------------------------------------------------------------
+section('Records that cannot be changed at the last step, then the way back');
+
+list($src, $cnode, $copy) = $ready('j');
+ScdFakeDns::$writes = array();
+SiteCopyRunner::move_address($copy, $dns(), 1);
+$copy->load();
+ScdFakeDns::$refuse = 'r3';
+$drive($copy, SiteCopy::STATUS_STARTING, array($cert_step => $issued));
+ScdFakeDns::$refuse = '';
+check($copy->status() === SiteCopy::STATUS_HALTED && strpos((string)$copy->get('scp_halt_reason'), 'refused the write') !== false
+	&& ScdFakeDns::$records['r1']['value'] === $S4 && ($copy->switch_record()['address_at'] ?? '') === 'source',
+	'a write the DNS host refuses stops it, the ones already changed put back', $copy->status() . ' ' . $copy->get('scp_halt_reason'));
+check($copy->visitors_forwarded() && !$copy->frozen_for_visitors() && $copy->copy_is_the_site(),
+	'the site is not called frozen: the old server passes its visitors to the copy');
+// One record left at the copy by a change that stopped half way.
+ScdFakeDns::$records['r2']['value'] = $T4;
+SiteCopyRunner::go_back($copy, $dns());
+$copy->load();
+check(ScdFakeDns::$records['r2']['value'] === $S4 && ScdFakeDns::$records['r1']['ttl'] === 3600 && ScdFakeDns::$records['r2']['ttl'] === 300,
+	'going back puts back a record found at the copy, though the move was never recorded', json_encode(ScdFakeDns::$records));
+check(array_slice($op_list($copy), 0, 3) === array('site_quiet:on@source', 'go_back@source', 'trust_forwarder:untrust@copy')
+	&& in_array('site_quiet:off@source', $op_list($copy), true) && !$copy->visitors_forwarded(),
+	'the copy quieted, the rows back, and the site runs again', json_encode($op_list($copy)));
+$retire($src, $cnode);
+
+// ---------------------------------------------------------------------------
+section('No token can be held: the records change at the press, as before the copy starts');
+
+list($src, $cnode, $copy) = $ready('k');
+SiteCopyRunner::$held_driver = function ($copy) { return null; };
+SiteCopyRunner::move_address($copy, $dns(), 1);
+$copy->load();
+check(ScdFakeDns::$records['r1']['value'] === $T4 && empty($copy->switch_record()['start_first'])
+	&& !in_array('dns_move@source', $op_list($copy), true), 'the records name the copy at once', json_encode($op_list($copy)));
+$drive($copy, SiteCopy::STATUS_STARTING, array($cert_step => $none));
+check($copy->status() === SiteCopy::STATUS_SWITCHED, 'a certificate not issued yet does not stop a copy the address is already at', $copy->status());
+SiteCopyRunner::$held_driver = function ($copy) use ($dns) { return $dns(); };
+$retire($src, $cnode);
+
+// ---------------------------------------------------------------------------
+section('By hand: the copy starts, then the owner changes the records');
+
+$zone = array($domain . '|' . DNS_A => array(array('ip' => $S4)), 'www.' . $domain . '|' . DNS_A => array(array('ip' => $S4)));
+DnsResolver::setBackend(new FakeDnsBackend($zone));
+harness_defer(function () { DnsResolver::clearBackend(); });
+list($src, $cnode, $copy) = $pair('l');
+SiteCopyRunner::begin_switch($copy, SiteCopyRunner::METHOD_MANUAL, null, 1);
+$copy->load();
+$frozen($copy);
+$resolve = array($domain . ' A' => array($S4), 'www.' . $domain . ' A' => array($S4));
+SiteCopyRunner::move_address($copy, null, 1);
+$copy->load();
+list($ops, $jobs) = $drive($copy, SiteCopy::STATUS_STARTING);
+$sw = $copy->switch_record();
+check($copy->status() === SiteCopy::STATUS_SWITCHED && ($sw['address_at'] ?? '') === 'source' && !empty($sw['watch']['awaits_records'])
+	&& !in_array('dns_move@source', $op_list($copy), true) && $copy->copy_is_the_site(),
+	'the copy runs as the site with its address still at the old server, waiting for the owner', json_encode($sw['watch'] ?? null));
+check((int)($params($jobs['trust_forwarder:trust@source'])['hours'] ?? 0) === SiteCopyRunner::FORWARDER_TRUST_HOURS_BY_HAND,
+	'the old server\'s addresses are believed for the week the owner has');
+$sw['switched_time'] = gmdate('Y-m-d H:i:s', time() - 3 * DnsRecordMove::MAX_WAIT);
+$copy->set_switch_record($sw);
+$copy->save();
+SiteCopyRunner::advance_watch($copy);
+$copy->load();
+check($copy->status() === SiteCopy::STATUS_SWITCHED && !empty($copy->switch_record()['watch']['awaits_records']),
+	'days later, the records unchanged: the old server is still not let go');
+$threw = '';
+try { SiteCopyRunner::finish($copy); } catch (Exception $e) { $threw = $e->getMessage(); }
+check(strpos($threw, 'still moving') !== false, 'and the switch-over cannot be kept yet', $threw);
+$resolve[$domain . ' A'] = array($T4);
+SiteCopyRunner::advance_watch($copy);
+$copy->load();
+$sw = $copy->switch_record();
+check(($sw['address_at'] ?? '') === 'copy' && empty($sw['watch']['awaits_records']) && !empty($sw['watch']['moved_time'])
+	&& ($sw['watch']['waiting_on'] ?? '') === 'www.' . $domain . ' (A)' && $copy->status() === SiteCopy::STATUS_SWITCHED,
+	'the first record seen at the copy: the move has begun, and waits on the other', json_encode($sw['watch']));
+$resolve['www.' . $domain . ' A'] = array($T4);
+$sw['watch']['moved_time'] = gmdate('Y-m-d H:i:s', time() - 7200);
+$copy->set_switch_record($sw);
+$copy->save();
+SiteCopyRunner::advance_watch($copy);
+$copy->load();
+check($copy->status() === SiteCopy::STATUS_SETTLING, 'both seen and an old TTL past: the old server is let go', $copy->status());
+$retire($src, $cnode);
+
+list($src, $cnode, $copy) = $pair('m');
+$resolve = array($domain . ' A' => array($S4));
+SiteCopyRunner::begin_switch($copy, SiteCopyRunner::METHOD_MANUAL, null, 1);
+$copy->load();
+$frozen($copy);
+SiteCopyRunner::move_address($copy, null, 1);
+$copy->load();
+$drive($copy, SiteCopy::STATUS_STARTING);
+SiteCopyRunner::go_back($copy, null);
+$copy->load();
+check(SiteCopyRunner::went_back_notes($copy->switch_record()) === array(), 'gone back with the records unchanged: nothing to point back');
+$zone[$domain . '|' . DNS_A] = array(array('ip' => $T4));
+DnsResolver::setBackend(new FakeDnsBackend($zone));
+check(strpos(implode(' ', SiteCopyRunner::went_back_notes($copy->switch_record())), $domain . ' A from ' . $T4 . ' to ' . $S4) !== false,
+	'a record the owner had already changed is named to point back', json_encode(SiteCopyRunner::went_back_notes($copy->switch_record())));
+DnsResolver::clearBackend();
+$retire($src, $cnode);
+
+section('By hand, the records leave the old server for an address that is not the copy\'s');
+
+DnsResolver::setBackend(new FakeDnsBackend(array($domain . '|' . DNS_A => array(array('ip' => $S4)))));
+list($src, $cnode, $copy) = $pair('n');
+$resolve = array($domain . ' A' => array($S4));
+SiteCopyRunner::begin_switch($copy, SiteCopyRunner::METHOD_MANUAL, null, 1);
+$copy->load();
+$frozen($copy);
+SiteCopyRunner::move_address($copy, null, 1);
+$copy->load();
+$drive($copy, SiteCopy::STATUS_STARTING);
+$resolve = array($domain . ' A' => array());
+SiteCopyRunner::advance_watch($copy);
+$copy->load();
+check(!empty($copy->switch_record()['watch']['awaits_records']), 'resolvers that name no address say nothing: it still waits');
+// A proxy put in front with the same change: the resolvers name the proxy.
+$resolve = array($domain . ' A' => array('192.0.2.77'));
+SiteCopyRunner::advance_watch($copy);
+$copy->load();
+$sw = $copy->switch_record();
+check(empty($sw['watch']['awaits_records']) && $copy->status() === SiteCopy::STATUS_SWITCHED, 'none names the old server any more: the move has begun', json_encode($sw['watch']));
+$sw['watch']['moved_time'] = gmdate('Y-m-d H:i:s', time() - DnsRecordMove::MAX_WAIT - 60);
+$copy->set_switch_record($sw);
+$copy->save();
+SiteCopyRunner::advance_watch($copy);
+$copy->load();
+check($copy->status() === SiteCopy::STATUS_SETTLING, 'and two days on the old server is let go, so the switch-over can be kept', $copy->status());
+DnsResolver::clearBackend();
+$retire($src, $cnode);
+
 section('A manual switch\'s way back names the records to point back (B28)');
 $man = array('method' => SiteCopyRunner::METHOD_MANUAL, 'records' => array(
 	array('id' => '', 'type' => 'A', 'name' => 'site.example.org', 'from' => '192.0.2.10', 'to' => '198.51.100.20', 'ttl_was' => null),
@@ -892,7 +1123,7 @@ if (!$can_seal) {
 	check(trim((string)$tk->get('scp_dns_credential')) === '' && $tk->held_dns_credential() === null, 'keeping or going back erases it');
 }
 $logic_src = (string)file_get_contents(PathHelper::getIncludePath('plugins/server_manager/logic/node_detail_actions_logic.php'));
-check(substr_count($logic_src, 'self::hold_typed_dns($site_copy);') === 3 && substr_count($logic_src, '$site_copy->drop_dns_credential();') === 2,
+check(substr_count($logic_src, 'self::hold_typed_dns($site_copy);') === 4 && substr_count($logic_src, '$site_copy->drop_dns_credential();') === 2,
 	'the presses that start and move hold it; the presses that keep and go back erase it');
 check(strpos($logic_src, 'function () use ($site_copy) { self::hold_typed_dns($site_copy); });') !== false,
 	'the press that moves holds it as the records move, so an unproven move can put them back');

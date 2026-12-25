@@ -3,6 +3,9 @@
 # _site_state.sh - the quiet state: a site that runs nothing and sends nothing,
 # enforced by the machine, never by the site's code (specs/site_copy.md WP5).
 #
+# Version: 1.16 - forward: the test file a server fetches to see that a name reaches it goes to the copy over http,
+#                as the ACME challenge does, so a copy with no certificate yet finds that the name reaches it and
+#                asks for one while the site's address still names this server
 # Version: 1.15 - an empty firewall rule is never written: a render that produced nothing (no web user on the
 #                machine) was written and loaded as a file with no table, and the step said the rule was written.
 #                The comment on the rule says who carries a quiet site's backup data (the agent's transfer proxy)
@@ -347,6 +350,14 @@ EOF
         # the moving page. A 500 the copy answers passes through untouched. The
         # chain is checked to its root: a site's chain is several certificates
         # long, and Apache's own depth (1) refuses every one of them.
+        # Before it asks for a certificate, the copy's machine fetches a file of
+        # one use through the site's name (install.sh, name_reaches_here): that
+        # goes over http too, since the copy has only its placeholder until then.
+        # A copy that has been issued one sends http to https, and is asked again
+        # when a stopped start is tried again: it is told the visitor's own
+        # connection is https, as Cloudflare tells it, so it answers the file.
+        # A visitor sent to either address by a link brings their cookies, which
+        # neither needs: they never go over http.
         local addr="$3" url
         url="${addr}"
         [[ "${addr}" == *:* ]] && url="[${addr}]"
@@ -367,8 +378,17 @@ SSLProxyVerifyDepth 10
 </Location>
 <Location "/.well-known/acme-challenge/">
     ProxyPreserveHost On
+    RequestHeader unset Cookie
+    RequestHeader unset Authorization
     ProxyPass "http://${url}/.well-known/acme-challenge/" retry=0
 </Location>
+<LocationMatch "^/static_files/(reach-[0-9a-f]{32}\\.txt)\$">
+    ProxyPreserveHost On
+    RequestHeader unset Cookie
+    RequestHeader unset Authorization
+    RequestHeader set CF-Visitor '{"scheme":"https"}'
+    ProxyPassMatch "http://${url}/static_files/\$1" retry=0
+</LocationMatch>
 ErrorDocument 502 "<!doctype html><title>Moving</title><h1>Back in a few minutes</h1><p>This site is moving to a new server. Please try again in a few minutes.</p>"
 ErrorDocument 500 "<!doctype html><title>Moving</title><h1>Back in a few minutes</h1><p>This site is moving to a new server. Please try again in a few minutes.</p>"
 EOF

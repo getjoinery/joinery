@@ -470,6 +470,23 @@ check(strpos($cmd, "/utils/latest_release?version=0.8.580'") !== false
 	&& strpos($cmd, 'grep -q "peer map=joinery_admin" install.sh') !== false
 	&& strpos($cmd, '--dormant --copy-of=' . (int)$src->key . " --copy-of-key='" . $source_key . "'") !== false,
 	'the owner\'s command installs the source\'s release, site name and domain, dormant, recording the source', $cmd);
+check(preg_match('/curl [^\n]*--retry-all-errors[^\n]* -o release\.tar\.gz [^\n]* && tar xzf release\.tar\.gz && cd maintenance_scripts\/install_tools$/m', $cmd) === 1 && strpos($cmd, '| tar') === false,
+	'a download that is cut is tried again, and unpacked only when it is whole', $cmd);
+// The lines are pasted one after another, here with a download that fails and
+// a folder an earlier try left: its install.sh must not run.
+$own_dir = sys_get_temp_dir() . '/scprun_own_' . bin2hex(random_bytes(4));
+mkdir($own_dir . '/bin', 0700, true);
+mkdir($own_dir . '/copy/maintenance_scripts/install_tools', 0700, true);
+harness_defer(function () use ($own_dir) { exec('rm -rf ' . escapeshellarg($own_dir)); });
+file_put_contents($own_dir . '/bin/curl', "#!/bin/bash\nexit 18\n");
+file_put_contents($own_dir . '/copy/maintenance_scripts/install_tools/install.sh', "#!/bin/bash\n# peer map=joinery_admin\necho EARLIER_RELEASE_RAN\n");
+chmod($own_dir . '/bin/curl', 0700);
+chmod($own_dir . '/copy/maintenance_scripts/install_tools/install.sh', 0700);
+file_put_contents($own_dir . '/paste.sh', 'PATH=' . escapeshellarg($own_dir . '/bin') . ':$PATH' . "\n"
+	. preg_replace('/^PWF=.*$/m', 'PWF=""', str_replace('/root/joinery-copy', $own_dir . '/copy', $cmd)) . "\n");
+$own_out = (string)shell_exec('bash ' . escapeshellarg($own_dir . '/paste.sh') . ' 2>&1');
+check(strpos($own_out, 'EARLIER_RELEASE_RAN') === false && strpos($own_out, 'install.sh') !== false,
+	'and when it does not come, the release an earlier try left is not installed', $own_out);
 check(strpos($cmd, '--keep-root-login') === false,
 	'and leaves root SSH login to the self-hosted default: nothing logs in to the owner\'s server over SSH after it', $cmd);
 $threw = '';
@@ -716,8 +733,8 @@ foreach (array(
 }
 $copy->set_switch_record($was_switch);
 $tab = (string)file_get_contents(PathHelper::getIncludePath('plugins/server_manager/includes/node_detail_tabs/copy.php'));
-check(preg_match('/\nif \(!\$site_copy->copy_is_the_site\(\) && \$site_copy->get\(\'scp_look_path\'\)/', $tab) === 1
-	&& substr_count($tab, 'Look at the copy.') === 2, 'and the Copy tab shows its look box by that');
+check(strpos($tab, "\nif (!\$site_copy->copy_is_the_site() && (string)(\$site_copy->switch_record()['phase'] ?? '') !== 'start' && \$site_copy->get('scp_look_path')") !== false
+	&& substr_count($tab, 'Look at the copy.') === 2, 'and the Copy tab shows its look box by that, and not once a switch-over has started the copy');
 
 // Memory: a copy holds at least its source's, except a container site's,
 // whose report is its whole shared server's.
