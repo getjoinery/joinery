@@ -48,8 +48,8 @@ $answers_a_browser = array(
 );
 
 /** Every script that runs for a signed-in admin who asks: a new one, or one that lost its check, is looked at here. */
-$checks_permission = array('admin_stripe_invoices_synchronize', 'component_preview', 'email_setup_check', 'fix_sequences', 'products_list',
-	'regenerate_image_sizes', 'stripe_charges_synchronize', 'update_database');
+$checks_permission = array('component_preview', 'email_setup_check', 'fix_sequences', 'products_list',
+	'regenerate_image_sizes', 'update_database');
 
 /** Those of them that only show something, so a GET may run them. */
 $only_shows = array('component_preview', 'email_setup_check', 'products_list');

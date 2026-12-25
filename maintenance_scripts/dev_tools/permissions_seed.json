@@ -666,9 +666,6 @@
   "/plugins/store/admin/admin_store_product_mappings": {
    "class": "money"
   },
-  "/plugins/store/admin/admin_stripe_invoices": {
-   "class": "personal"
-  },
   "/plugins/store/admin/admin_stripe_orders": {
    "class": "personal"
   },
@@ -1820,11 +1817,6 @@
    "confidence": "instinct"
   },
   "StripeCustomer": {
-   "class": "personal",
-   "confidence": "instinct",
-   "owner_column": false
-  },
-  "StripeInvoice": {
    "class": "personal",
    "confidence": "instinct",
    "owner_column": false

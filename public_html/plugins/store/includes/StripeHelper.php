@@ -1006,11 +1006,6 @@ class StripeHelper {
 		return $charges;
 	}
 
-	public function get_invoices($params){
-		$invoices = $this->client()->invoices->all($params);
-		return $invoices;
-	}
-	
 	public function get_payment_intent($stripe_payment_intent_id){
 		$intent = $this->client()->paymentIntents->retrieve($stripe_payment_intent_id);
 		return $intent;

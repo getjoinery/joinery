@@ -6,7 +6,7 @@ The Store plugin (`/plugins/store/`) is the platform's commerce subsystem: produ
 
 The plugin is free for noncommercial use (`license: PolyForm-Noncommercial-1.0.0`, terms in its `LICENSE.md`); business use is covered by the Joinery Business License. A product that runs `mint_license_key_product_script` on purchase issues the buyer a license key by email, also listed with the buyer's order history on their profile.
 
-**Owns:** `pro_products` (+ versions, groups, details), `ord_orders` / `odi_order_items`, coupon codes, product requirements, `stc_stripe_customers`, Stripe invoices.
+**Owns:** `pro_products` (+ versions, groups, details), `ord_orders` / `odi_order_items`, coupon codes, product requirements, `stc_stripe_customers`.
 
 **Pages:** three areas (plugin.json `areas`), routed in the store's `serve.php` at their internal addresses and answering at the words the site gave them: `products` (`/products`, `/products/{slug}`; fallback `shop`), `cart` (`/cart`, `/cart/checkout`, `/cart/charge`, `/cart/confirm`, `/cart/clear`; fallback `basket`) and the member's `account` (`/profile/billing`, `/profile/billing/orders`, `/profile/billing/subscriptions`, `/profile/billing/orders_recurring_action`, `/profile/billing/change-tier`). The store's own code builds these with `StoreAddress::get(area, page)`; other plugins with `PluginHelper::url('store', ...)`. `/pricing` is core's plans page; the store supplies each tier's offers to it (`TierBilling::tierOffers()`, declared in `plugin.json` under `contracts.tier_offers`, while products and subscriptions are on). The addresses below are the words a site gets when they are free. Admin pages live at `/plugins/store/admin/*`.
 

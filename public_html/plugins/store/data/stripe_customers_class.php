@@ -52,20 +52,6 @@ class StripeCustomer extends SystemBase {
 		return $sc;
 	}
 
-	/**
-	 * Look up the user id behind a Stripe customer id, honoring the mode column.
-	 *
-	 * @param string $customer_id Stripe customer id
-	 * @param bool   $test_mode   Match the test-mode column instead of live
-	 * @return int|null           usr_user_id or null
-	 */
-	public static function GetUserIdByCustomerId($customer_id, $test_mode = false) {
-		$column = $test_mode ? 'stc_customer_id_test' : 'stc_customer_id';
-		$data = SingleRowFetch('stc_stripe_customers', $column, $customer_id,
-			PDO::PARAM_STR, SINGLE_ROW_ALL_COLUMNS);
-		return ($data && isset($data->stc_usr_user_id)) ? $data->stc_usr_user_id : null;
-	}
-
 }
 
 class MultiStripeCustomer extends SystemMultiBase {

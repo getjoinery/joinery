@@ -2,6 +2,7 @@
 /**
  * Store plugin migrations.
  *
+ * @version 1.4 - store_006 drops the stored copy of Stripe's invoices
  * @version 1.3 - store_005 remembers the tiers admins gave by hand before gifts were remembered
  * @version 1.2 - store_004 adds the refund email template
  * @version 1.1 - store_002 carries the receipt and reminder marks to the outbox and drops their columns
@@ -151,6 +152,21 @@ return [
 				$count++;
 			}
 			error_log('store_005: ' . $count . ' member(s) hold a tier an admin gave them by hand; it is remembered.');
+			return true;
+		},
+	],
+	[
+		// The copy of Stripe's invoices two hand-run pages filled, for one site's
+		// orders. Checkout and the webhook record sales, renewals and refunds, and
+		// Stripe has the invoices. Its deletion rule goes with it: deleting a
+		// person asks every rule's table. Idempotent.
+		'id' => 'store_006_drop_stripe_invoices',
+		'version' => '1.0.35',
+		'up' => function($dbconnector) {
+			$db = $dbconnector->get_db_link();
+			$db->exec("DELETE FROM del_deletion_rules WHERE del_target_table = 'siv_stripe_invoices' OR del_source_table = 'siv_stripe_invoices'");
+			$db->exec('DROP TABLE IF EXISTS siv_stripe_invoices');
+			$db->exec('DROP SEQUENCE IF EXISTS siv_stripe_invoices_siv_stripe_invoice_id_seq');
 			return true;
 		},
 	],
