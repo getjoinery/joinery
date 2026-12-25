@@ -57,6 +57,24 @@ check(strpos($text, 'test crashed before harness_finish()') !== false && strpos(
 check(preg_match('/RuntimeException: (long message ){20,}[^\n]{0,20}\.\.\.$/m', $text) === 1
 	&& strpos($text, str_repeat('long message ', 40) . 'at ') === false, 'a long message is cut short in the report');
 
+section('What was to run at the end of the process still runs after a crash');
+// The report ends the process, and an exit() in a shutdown function stops the
+// ones registered after it: here the suite's own, and one that registers another.
+foreach (array('a throw' => "throw new RuntimeException('late');", 'an early exit(0)' => 'exit(0);') as $how => $end) {
+	$late = $dir . '/crash_late_test.php';
+	file_put_contents($late, "<?php\nrequire " . var_export(PathHelper::getSiteRoot() . '/public_html/tests/lib/harness.php', true) . ";\n"
+		. "harness_boot(array('name' => 'crash_late', 'tier' => 'safe', 'env' => 'any', 'needs' => array()));\n"
+		. "harness_defer(function () { echo \"TEARDOWN\\n\"; });\n"
+		. "register_shutdown_function(function () { echo \"OWN\\n\"; register_shutdown_function(function () { echo \"NESTED\\n\"; }); });\n"
+		. "check(true, 'before the end');\n" . $end . "\n");
+	$out = array();
+	exec(escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg($late) . ' 2>&1', $out, $rc);
+	$text = implode("\n", $out);
+	check(array_values(array_intersect($out, array('TEARDOWN', 'OWN', 'NESTED'))) === array('TEARDOWN', 'OWN', 'NESTED'),
+		"after $how: the teardown, then the suite's own, then what that one registered", substr($text, -400));
+	check($rc === 1 && preg_match_all('/^PASSED: \d+   FAILED: 1 /m', $text) === 1, "after $how: it is a failure, reported once", 'exit ' . $rc . ' ' . substr($text, -300));
+}
+
 section('Half a character in a detail does not lose the result');
 $half = $dir . '/half_character_test.php';
 file_put_contents($half, "<?php\nrequire " . var_export(PathHelper::getSiteRoot() . '/public_html/tests/lib/harness.php', true) . ";\n"

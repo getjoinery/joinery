@@ -2321,7 +2321,28 @@ function harness_finish() {
 			harness_remove_ram_store($dir);
 		});
 	}
-	exit($h['failed'] > 0 ? 1 : 0);
+	$code = $h['failed'] > 0 ? 1 : 0;
+	if (!empty($h['in_shutdown'])) {
+		harness_exit_last($code);
+		return;
+	}
+	exit($code);
+}
+
+/**
+ * End a process that is already shutting down with $code, after every other
+ * shutdown function. An exit() in one stops all that were registered after it:
+ * a suite's own clean-up, and FileBlob's flush of the stored files the
+ * teardown deleted. $steps is how many deep one of them may register another.
+ */
+function harness_exit_last(int $code, int $steps = 3) {
+	register_shutdown_function(function () use ($code, $steps) {
+		if ($steps > 0) {
+			harness_exit_last($code, $steps - 1);
+			return;
+		}
+		exit($code);
+	});
 }
 
 /**
@@ -2339,6 +2360,7 @@ function harness_finish() {
 function harness_shutdown_report() {
 	$h = &$GLOBALS['__harness'];
 	if ($h['finished'] || !$h['booted']) return;
+	$h['in_shutdown'] = true;
 
 	if (!empty($h['sigint'])) {
 		// Ctrl-C. Our handler exit()ed here so teardown still runs.
